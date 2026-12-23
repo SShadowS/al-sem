@@ -14,7 +14,7 @@ run (a missing folder or list, git failed): nothing may be pushed then either.
 The rules (owner, 2026-12-20, q-20261220T011339-15646bb6, q-20261220T011410-b4bda51e):
   source  an added line holding a line of the private source, 40 characters or
           more after whitespace is collapsed (copied code; object and app names are
-          allowed, so short lines never count)
+          allowed, so short lines never count), also with its quotes escaped (`\\"`)
   path    a private source path (relative to its root) or a private `.al` file name; and in
           any scanned text (TLS-454) the name of an `.al` file of the private source or the
           released snapshot, a private checkout folder (paths.txt), and anything below the
@@ -34,6 +34,9 @@ The rules (owner, 2026-12-20, q-20261220T011339-15646bb6, q-20261220T011410-b4bd
   goldens an added or changed file under tests/cli-output-goldens/cdo/ (TLS-449): the CDO
           rendering goldens live in the private store, named by the committed
           tests/cli-output-goldens/cdo.manifest (tests/common/cdo_goldens.rs)
+
+`source`, `name` and `partner` also look at each two lines in a row of which at least one is
+added, joined without the second's comment marker (TLS-425: a name wrapped over a line break).
 
 Every private name and path lives in the privacy folder, never in this public script:
   partners.txt  partner names
@@ -59,6 +62,8 @@ import sys
 import zlib
 
 MIN_LINE = 40
+ESCAPE_RE = re.compile(r"""\\(["'\\])""")
+WRAP_START_RE = re.compile(r'^(?:(?://[/!]?|#+|\*+|>+|--)\s*)+')  # a comment or quote marker
 OBJECT_RE = re.compile(
     r'^\s*(table|tableextension|page|pageextension|codeunit|report|reportextension|query|xmlport|'
     r'enum|enumextension|interface|controladdin|permissionset|permissionsetextension|profile|entitlement)'
@@ -347,12 +352,18 @@ def main(argv):
     for l in do_lines:
         by_prefix.setdefault(l[:MIN_LINE], []).append(l)
 
+    # ⟨TLS-425⟩ In a string literal or JSON a quote is written `\"`, or `\\\"` one level
+    # deeper: each level is taken off and looked up too.
     def copied(n):
-        for i in range(len(n) - MIN_LINE + 1):
-            for l in by_prefix.get(n[i:i + MIN_LINE], ()):
-                if n.startswith(l, i):
-                    return True
-        return False
+        while True:
+            for i in range(len(n) - MIN_LINE + 1):
+                for l in by_prefix.get(n[i:i + MIN_LINE], ()):
+                    if n.startswith(l, i):
+                        return True
+            plain = ESCAPE_RE.sub(r"\1", n)
+            if plain == n:
+                return False
+            n = plain
 
     def text_rules(text):
         found = []
@@ -397,6 +408,20 @@ def main(argv):
         for k, (where, text) in enumerate(block):
             if a_count(text) and any(owner_named(t) for _, t in block[max(0, k - 2):k + 3]):
                 hits.append(f"{where}: count (a count of objects, findings or files beside an owner name)")
+
+    # ⟨TLS-425⟩ A name or a copied line that two lines in a row, at least one of them added, hold
+    # only together. `lines`: (where, text, added). The line may break where it had no space.
+    def wrap_hits(lines):
+        for (_, a, a_added), (where, b, b_added) in zip(lines, lines[1:]):
+            if not (a_added or b_added):
+                continue
+            a, b = norm(a).rstrip("\\").rstrip(), WRAP_START_RE.sub("", norm(b))
+            both = f"{a} {b}"
+            for what, names in (("name", name_res), ("partner", partner_res)):
+                if any(m.start() < len(a) < m.end() for r in names for m in r.finditer(both)):
+                    hits.append(f"{where}: {what} (wrapped: it starts on the line before)")
+            if (copied(both) or copied(a + b)) and not copied(a) and not copied(b):
+                hits.append(f"{where}: source (a copied line, wrapped: it starts on the line before)")
 
     def path_hits(where, path):
         lp = path.lower()
@@ -459,6 +484,7 @@ def main(argv):
             text_hits(f"commit {short} message line {k}", line)
             block.append((f"commit {short} message line {k}", line))
         count_hits(block)
+        wrap_hits([(*x, True) for x in block])
         # -m: a merge against each parent; --no-renames: a rename is a delete and an add.
         # The names come from git's NUL-separated list, never the patch's `+++` lines: those are
         # quoted (a non-ASCII name), end in a tab (a name with a space), or are missing (an
@@ -490,7 +516,7 @@ def main(argv):
                   "--no-renames", "--no-color", "--no-ext-diff", "--no-commit-id", c).decode(errors="replace")
         # A file's header runs from its `diff ` line to its first `@@`; inside a hunk a line
         # `+++ x` is an ADDED line whose text starts `++ ` (sol r2), never a header.
-        path, ln, block, in_hunk = None, 0, [], False
+        path, ln, block, lines, in_hunk = None, 0, [], [], False
         # At `\n` only: splitlines also cuts at U+2028, a form feed and others, and what
         # follows one inside an added line has no `+` and would go unscanned.
         for line in out.split("\n"):
@@ -498,7 +524,8 @@ def main(argv):
                 in_hunk = False
             if line.startswith(("diff ", "@@")) or (line.startswith("+++ ") and not in_hunk):
                 count_hits(block)  # a hunk's added lines are one block
-                block = []
+                wrap_hits(lines)
+                block, lines = [], []
             if line.startswith("+++ ") and not in_hunk:
                 # Every added line is scanned; the name only labels the hit.
                 p = line[4:].rstrip("\t").strip('"')
@@ -512,10 +539,13 @@ def main(argv):
             elif line.startswith("+") and in_hunk:
                 text_hits(f"commit {short} {path or '?'}:{ln}", line[1:])
                 block.append((f"commit {short} {path or '?'}:{ln}", line[1:]))
+                lines.append((*block[-1], True))
                 ln += 1
             elif line.startswith(" "):
+                lines.append((f"commit {short} {path or '?'}:{ln}", line[1:], False))
                 ln += 1
         count_hits(block)
+        wrap_hits(lines)
     seen = set()
     for h in hits:
         if h not in seen:
