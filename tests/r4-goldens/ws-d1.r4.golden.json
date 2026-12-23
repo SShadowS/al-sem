@@ -215,7 +215,7 @@
       "rootCauseKey": "d1/11111111-d100-0000-0000-000000000001:Codeunit:63101#5130f21d38f7950dee5d05a7b6c89f2a52ba7f8e74640f75de417b51a206199a/11111111-d100-0000-0000-000000000001:Codeunit:63101#5130f21d38f7950dee5d05a7b6c89f2a52ba7f8e74640f75de417b51a206199a/op0",
       "title": "Database operation inside a loop",
       "rootCause": "A loop in NestedLoop reaches FindSet on Customer.",
-      "severity": "high",
+      "severity": "medium",
       "confidence": {
         "level": "likely",
         "evidence": []
@@ -251,7 +251,7 @@
       ],
       "cohortContexts": [
         {
-          "severity": "high",
+          "severity": "medium",
           "verdict": "physical",
           "depthBucket": 2,
           "uncertain": false,

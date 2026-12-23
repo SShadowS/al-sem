@@ -70,7 +70,7 @@
       "rootCauseKey": "d52/11111111-0000-0000-0000-00000000d520:Codeunit:50920#30299262220cc23fd0b46fd32089dfa0cd5e42647361fa5e74bc8a8c1f3978ae/11111111-0000-0000-0000-00000000d520:Codeunit:50920#30299262220cc23fd0b46fd32089dfa0cd5e42647361fa5e74bc8a8c1f3978ae/op0",
       "title": "DeleteAll on unguarded record parameter",
       "rootCause": "NukeBuffer calls DeleteAll on the var record parameter Buffer (D52 Buffer) without proving it temporary (no `temporary` declaration, no IsTemporary entry guard) and without a local filter — called with a real record this bulk-writes the whole table.",
-      "severity": "high",
+      "severity": "medium",
       "confidence": {
         "level": "possible",
         "evidence": []

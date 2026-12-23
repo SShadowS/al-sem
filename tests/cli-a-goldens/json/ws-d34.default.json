@@ -100,7 +100,7 @@
           "routineName": "NestedCommit"
         },
         "rootCause": "NestedCommit calls Commit inside a for loop — per-iteration commits break atomicity and prevent the job from being retried safely.",
-        "severity": "critical",
+        "severity": "medium",
         "title": "Commit inside a nested loop"
       },
       {
@@ -130,7 +130,7 @@
           "routineName": "DirectCommitInLoop"
         },
         "rootCause": "DirectCommitInLoop calls Commit inside a for loop — per-iteration commits break atomicity and prevent the job from being retried safely.",
-        "severity": "high",
+        "severity": "medium",
         "title": "Commit inside a loop"
       }
     ],
@@ -140,9 +140,8 @@
         "d34-commit-in-loop": 2
       },
       "bySeverity": {
-        "critical": 1,
-        "high": 1,
-        "info": 2
+        "info": 2,
+        "medium": 2
       },
       "detectorStats": [
         {

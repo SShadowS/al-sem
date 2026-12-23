@@ -37,9 +37,7 @@ body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans);line
 .detector{font-family:var(--mono);font-size:0.76rem;color:var(--muted);
   background:oklch(0.96 0.006 260);padding:2px 7px;border-radius:5px}
 .finding-head h3{font-size:1.02rem;font-weight:620;margin:0;flex:1 1 auto;letter-spacing:-0.01em}
-.conf{font-size:0.72rem;font-weight:600;color:var(--conf);
-  border:1px solid color-mix(in oklch,var(--conf) 40%,transparent);
-  background:color-mix(in oklch,var(--conf) 10%,transparent);padding:2px 9px;border-radius:20px;white-space:nowrap}
+.cov{font-size:0.78rem;color:var(--muted)}
 .root-cause{color:var(--ink);margin:11px 0 4px;max-width:74ch}
 .flow{list-style:none;margin:16px 0 4px;padding:0}
 .flow-step{display:flex;gap:14px;position:relative}
@@ -97,15 +95,14 @@ body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans);line
     2/2 source units parsed ·
     0 opaque app(s)
   </div>
-  <div class="tally"><span style="flex:2;background:oklch(0.62 0.18 45);color:oklch(0.99 0 0)" title="high">2</span><span style="flex:2;background:oklch(0.62 0.02 255);color:oklch(0.99 0 0)" title="info">2</span></div>
-  <div class="tally-legend"><span><i style="background:oklch(0.52 0.20 25)"></i>critical 0</span><span><i style="background:oklch(0.62 0.18 45)"></i>high 2</span><span><i style="background:oklch(0.74 0.14 80)"></i>medium 0</span><span><i style="background:oklch(0.62 0.11 240)"></i>low 0</span><span><i style="background:oklch(0.62 0.02 255)"></i>info 2</span></div>
-  <section class="sev-group"><h2>high (2)</h2>
-  <article class="finding" data-sev="high" style="--sev:oklch(0.62 0.18 45)">
+  <div class="tally"><span style="flex:2;background:oklch(0.74 0.14 80);color:oklch(0.26 0.04 80)" title="medium">2</span><span style="flex:2;background:oklch(0.62 0.02 255);color:oklch(0.99 0 0)" title="info">2</span></div>
+  <div class="tally-legend"><span><i style="background:oklch(0.52 0.20 25)"></i>critical 0</span><span><i style="background:oklch(0.62 0.18 45)"></i>high 0</span><span><i style="background:oklch(0.74 0.14 80)"></i>medium 2</span><span><i style="background:oklch(0.62 0.11 240)"></i>low 0</span><span><i style="background:oklch(0.62 0.02 255)"></i>info 2</span></div>
+  <section class="sev-group"><h2>medium (2)</h2>
+  <article class="finding" data-sev="medium" style="--sev:oklch(0.74 0.14 80)">
     <header class="finding-head">
       <span class="sev-dot"></span>
       <code class="detector">d8-commit-in-transaction</code>
       <h3>Commit inside a posting transaction span</h3>
-      <span class="conf" style="--conf:oklch(0.60 0.11 240)">likely</span>
     </header>
     <p class="root-cause">HandlePosted calls Commit while reachable from PostSalesDoc, which writes 2 tables before it. A mid-transaction Commit breaks rollback semantics — if the surrounding operation later fails, the data is left half-written.</p>
     <ol class="flow">
@@ -129,12 +126,11 @@ body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans);line
     <details class="fix"><summary>Fix options</summary><ul><li><span class="safety safety-low">low</span> Remove the Commit, or restructure so the surrounding transaction completes (returns control to its caller) before this code runs.</li></ul></details>
     <div class="co">co-located: <code>d35-commit-in-event-subscriber</code></div>
   </article>
-  <article class="finding" data-sev="high" style="--sev:oklch(0.62 0.18 45)">
+  <article class="finding" data-sev="medium" style="--sev:oklch(0.74 0.14 80)">
     <header class="finding-head">
       <span class="sev-dot"></span>
       <code class="detector">d35-commit-in-event-subscriber</code>
       <h3>Commit reachable from event subscriber</h3>
-      <span class="conf" style="--conf:oklch(0.60 0.11 240)">likely</span>
     </header>
     <p class="root-cause">HandlePosted is an event subscriber that calls Commit directly — the publisher cannot roll back the committed state if its work later fails.</p>
     <ol class="flow">
@@ -163,7 +159,6 @@ body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans);line
       <span class="sev-dot"></span>
       <code class="detector">d9-transaction-span-summary</code>
       <h3>Transaction span summary</h3>
-      <span class="conf" style="--conf:oklch(0.72 0.13 80)">possible</span>
     </header>
     <p class="root-cause">Transaction ending at HandlePosted&#39;s Commit spans 3 routines, writes 3 known table(s) before it, publishes 1 event(s) before it. Consider whether all of this needs to be atomic.</p>
     <ol class="flow">
@@ -184,7 +179,6 @@ body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans);line
       <span class="sev-dot"></span>
       <code class="detector">d45-event-transitive-table-exposure</code>
       <h3>Event subscribers expose table transitively from publisher</h3>
-      <span class="conf" style="--conf:oklch(0.60 0.11 240)">likely</span>
     </header>
     <p class="root-cause">Publisher 469fd5cc0952e4c7/cef6be65ffad540c497f12505e92be6971f278eddb0f9cf1180f61e12fe6ef20 dispatches to 1 subscriber(s) that write table 11111111-0000-0000-0000-00000000d80a/table/50100; reach=direct; publisherAlsoWrites=yes; subscriberCoverage=complete</p>
     <ol class="flow">

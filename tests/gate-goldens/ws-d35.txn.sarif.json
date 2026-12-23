@@ -449,7 +449,7 @@
       "results": [
         {
           "ruleId": "d35-commit-in-event-subscriber",
-          "level": "error",
+          "level": "warning",
           "message": {
             "text": "Commit reachable from event subscriber (via callee) — OnAfterValidateTransitive is an event subscriber that transitively reaches Commit through its callees — the publisher cannot roll back the committed state if its work later fails."
           },
@@ -535,7 +535,7 @@
         },
         {
           "ruleId": "d35-commit-in-event-subscriber",
-          "level": "error",
+          "level": "warning",
           "message": {
             "text": "Commit reachable from event subscriber — OnAfterPostDirect is an event subscriber that calls Commit directly — the publisher cannot roll back the committed state if its work later fails."
           },

@@ -36,7 +36,7 @@ your `app.json`. Run `alsem <command> --help` for every flag.
 Two small examples:
 
 ```bash
-alsem analyze ./MyApp --min-severity high
+alsem analyze ./MyApp --min-severity medium
 alsem prove ./MyApp PostDocument may-commit
 ```
 

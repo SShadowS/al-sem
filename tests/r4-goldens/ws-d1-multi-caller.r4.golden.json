@@ -11,7 +11,7 @@
       "rootCauseKey": "d1/11111111-0000-0000-0000-00000000d01a:Codeunit:50101#bba09dc4564face513d34012aa979e52fafbbb67925ac7625604faf279c99a9f/11111111-0000-0000-0000-00000000d01a:Codeunit:50101#bba09dc4564face513d34012aa979e52fafbbb67925ac7625604faf279c99a9f/op0",
       "title": "Database operation inside a loop",
       "rootCause": "A loop in CallerA reaches Modify on MC Customer in ModifyHelper, which has no loop of its own — the operation runs once per iteration of that loop. (Also reached from 2 other in-loop ancestors.)",
-      "severity": "high",
+      "severity": "medium",
       "confidence": {
         "level": "likely",
         "evidence": []
@@ -47,7 +47,7 @@
       ],
       "cohortContexts": [
         {
-          "severity": "high",
+          "severity": "medium",
           "verdict": "physical",
           "depthBucket": 1,
           "uncertain": false,

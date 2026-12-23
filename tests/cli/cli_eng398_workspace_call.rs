@@ -167,11 +167,11 @@ fn two_operations_behind_one_call_are_one_finding_on_the_call() {
     let f = &found[0];
     assert_eq!(f["primaryLocation"]["routineName"], "Both");
     assert_eq!(f["primaryLocation"]["line"], 10, "the call, not the loop");
-    assert_eq!(f["severity"], "high");
+    assert_eq!(f["severity"], "medium");
     assert_eq!(
         operations(f),
         [
-            ("Insert on E398 Log", "high", "physical"),
+            ("Insert on E398 Log", "medium", "physical"),
             ("FindFirst on E398 Log", "medium", "physical")
         ]
     );
@@ -242,7 +242,8 @@ fn an_undecided_record_counts_one_level_lower() {
             .find(|f| f["primaryLocation"]["routineName"] == name)
             .unwrap_or_else(|| panic!("{name}: {found:#?}"))
     };
-    assert_eq!(of("Known")["severity"], "high");
+    // `high` and one level lower: a report shows at most `medium` (ENG-1023). The read below shows it.
+    assert_eq!(of("Known")["severity"], "medium");
     assert_eq!(of("Undecided")["severity"], "medium");
     assert_eq!(
         operations(of("Undecided")),
@@ -265,11 +266,11 @@ fn a_physical_operation_is_worse_than_an_undecided_one() {
     let ws = looping("Two", "var L: Record \"E398 Log\"", "D.WriteTwo(L);");
     let found = d1(DEP, "primary", &ws);
     assert_eq!(found.len(), 1, "{found:#?}");
-    assert_eq!(found[0]["severity"], "high");
+    assert_eq!(found[0]["severity"], "medium");
     assert_eq!(
         operations(&found[0]),
         [
-            ("Insert on E398 More", "high", "physical"),
+            ("Insert on E398 More", "medium", "physical"),
             ("Modify on E398 Log", "medium", "uncertain")
         ]
     );
@@ -286,26 +287,32 @@ fn a_finding_names_the_objects_and_tables_of_all_its_operations() {
     assert_eq!(count("affectedObjects"), 3, "the loop's and both callees'");
 }
 
+/// The report shows `medium` for all of them (ENG-1023), so the order shows what each counts with. The
+/// chosen loop is in unused code: only what a live loop reaches too has a confidence above `possible`.
 #[test]
 fn critical_needs_a_confidence_above_possible() {
-    let nested = "for j := 1 to 9 do\n D.ReadAndWrite();";
-    let dynamic = "for j := 1 to 9 do begin\n Codeunit.Run(Id);\n D.ReadAndWrite();\n end;";
-    let row = |f: &Value| {
-        (
-            f["severity"].as_str().unwrap().to_string(),
-            f["confidence"]["level"].as_str().unwrap().to_string(),
-            operations(f)[0].1.to_string(),
-        )
+    let order = |live: &str| {
+        let ws = looping("Unused", "", "for j := 1 to 9 do\n Both();").replacen(
+            "procedure",
+            "local procedure",
+            1,
+        ) + "    local procedure Both()\n    var\n        D: Codeunit \"E398 Dep\";\n    begin\n        D.ReadOne();\n        D.ReadAndWrite();\n    end;\n"
+            + &looping("Live", "", live);
+        let found = d1(DEP, "primary", &ws);
+        assert_eq!(found.len(), 1, "{found:#?}");
+        assert_eq!(found[0]["severity"], "medium");
+        operations(&found[0])
+            .iter()
+            .map(|o| o.0.split(' ').next().unwrap().to_string())
+            .collect::<Vec<_>>()
     };
-    let certain = d1(DEP, "primary", &looping("Nested", "", nested));
-    let unsure = d1(DEP, "primary", &looping("Nested", "Id: Integer", dynamic));
-    assert_eq!((certain.len(), unsure.len()), (1, 1));
-    let s = |a: &str, b: &str, c: &str| (a.to_string(), b.to_string(), c.to_string());
-    assert_eq!(row(&certain[0]), s("critical", "likely", "critical"));
-    assert_eq!(row(&unsure[0]), s("high", "possible", "high"));
-    // Both count as `high`; alone the write is `critical`, and the read comes first in the source.
-    let names: Vec<_> = operations(&unsure[0]).iter().map(|o| o.0).collect();
-    assert_eq!(names, ["Insert on E398 Log", "FindFirst on E398 Log"]);
+    // The write is `critical` and sure.
+    assert_eq!(
+        order("D.ReadAndWrite();"),
+        ["Insert", "FindFirst", "FindFirst"]
+    );
+    // The write counts as `high`, as the reads do: the surer read first, then the write.
+    assert_eq!(order("D.ReadOne();"), ["FindFirst", "Insert", "FindFirst"]);
 }
 
 /// Of two equally severe operations the finding takes the one d1 is surer of, whichever id is first.
@@ -323,7 +330,7 @@ fn the_surer_of_two_equally_severe_operations_stands_for_the_call() {
         assert_eq!(found.len(), 1, "{found:#?}");
         assert_eq!(found[0]["primaryLocation"]["routineName"], "Unused");
         let severities: Vec<_> = operations(&found[0]).iter().map(|o| o.1).collect();
-        assert_eq!(severities, ["high", "high"]);
+        assert_eq!(severities, ["medium", "medium"]);
         found[0]["confidence"]["level"]
             .as_str()
             .unwrap()
@@ -360,10 +367,7 @@ fn the_dependency_can_change_without_changing_the_identity() {
         (operations(&old[0]).len(), operations(&new[0]).len()),
         (1, 2)
     );
-    assert_eq!(
-        (&old[0]["severity"], &new[0]["severity"]),
-        (&"medium".into(), &"high".into())
-    );
+    assert_eq!(operations(&new[0])[0].0, "Insert on E398 More");
     for key in ["id", "fingerprint", "looseFingerprint"] {
         assert_eq!(old[0][key], new[0][key], "{key}");
     }

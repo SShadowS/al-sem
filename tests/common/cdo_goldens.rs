@@ -21,6 +21,11 @@ use std::sync::Mutex;
 /// The committed manifest, relative to the crate root.
 pub const MANIFEST: &str = "tests/cli-output-goldens/cdo.manifest";
 
+/// ⟨TLS-470⟩ The exact counts of the baseline workspace that tests pin ([`check_counts`]), one
+/// `<name>=<count>` line each: the owner allows none of them in the public repo. One file with
+/// a random `salt=` line, because the hash of a lone small number is found by trying them all.
+pub const COUNTS: &str = "PINNED-COUNTS.txt";
+
 /// Serializes manifest rewrites: two tests of one run may each re-mint a golden.
 static MANIFEST_LOCK: Mutex<()> = Mutex::new(());
 
@@ -193,16 +198,30 @@ impl Store {
 
     /// Re-mint golden `name`: write its blob (never over another) and its manifest line.
     pub fn write(&mut self, name: &str, text: &str) {
+        manifest_locked(|| self.write_locked(name, text));
+    }
+
+    fn write_locked(&mut self, name: &str, text: &str) {
         let hash = sha256_hex(text.as_bytes());
         let blob = self.blobs.join(&hash);
         if !blob.exists() {
             crate::regen::write_golden(&blob, text).unwrap();
         }
-        self.names.insert(name.to_string(), hash.clone());
+        // The manifest as it is now: another test may have re-minted a golden meanwhile.
+        self.names = parse_manifest(&std::fs::read_to_string(manifest_path()).unwrap());
+        self.names.insert(name.to_string(), hash);
+        crate::regen::write_golden(manifest_path(), render_manifest(&self.names)).unwrap();
+    }
+
+    /// Re-mint `counts` in [`COUNTS`]; its other lines, which other tests own, stay.
+    fn pin_counts(&mut self, counts: &[(&str, usize)]) {
         manifest_locked(|| {
-            let mut now = parse_manifest(&std::fs::read_to_string(manifest_path()).unwrap());
-            now.insert(name.to_string(), hash);
-            crate::regen::write_golden(manifest_path(), render_manifest(&now)).unwrap();
+            self.names = parse_manifest(&std::fs::read_to_string(manifest_path()).unwrap());
+            let old = match self.names.contains_key(COUNTS) {
+                true => self.read(COUNTS).unwrap_or_else(|e| panic!("{e}")),
+                false => String::new(),
+            };
+            self.write_locked(COUNTS, &counts_text(&old, counts));
         });
     }
 
@@ -230,6 +249,85 @@ impl Store {
             .map(|n| (n.clone(), self.read(n)))
             .collect()
     }
+}
+
+/// Compare `counts`, measured on CDO workspace `ws`, with the pinned ones: every name must be
+/// pinned with exactly its number. `REGEN_TEMP_GOLDENS=1` pins them instead. A failure names the
+/// counts, never a number: test logs get copied. To see the numbers, re-mint and compare the
+/// two blobs in the store.
+#[track_caller]
+pub fn check_counts(ws: &Path, counts: &[(&str, usize)]) {
+    let regen = crate::regen::regen_mode();
+    let Some(mut store) = Store::open(ws, regen) else {
+        return;
+    };
+    if regen {
+        return store.pin_counts(counts);
+    }
+    let text = store.read(COUNTS).unwrap_or_else(|e| panic!("{e}"));
+    let wrong = count_failures(&text, counts);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+fn count_failures(text: &str, counts: &[(&str, usize)]) -> Vec<String> {
+    counts
+        .iter()
+        .filter_map(|(name, got)| {
+            match text
+                .lines()
+                .find_map(|l| l.strip_prefix(name)?.strip_prefix('='))
+            {
+                None => Some(format!("{name}: no such count in {COUNTS}")),
+                Some(pinned) if pinned == got.to_string() => None,
+                Some(_) => Some(format!("{name}: not the count in {COUNTS}")),
+            }
+        })
+        .collect()
+}
+
+/// [`COUNTS`]' text `old` with `counts` in it: sorted lines, `old`'s salt kept (a new file
+/// gets a random one).
+fn counts_text(old: &str, counts: &[(&str, usize)]) -> String {
+    use std::hash::{BuildHasher, RandomState};
+    let mut lines: BTreeMap<String, String> = old
+        .lines()
+        .map(|l| l.split_once('=').expect("a `<name>=<count>` line"))
+        .map(|(n, v)| (n.to_string(), v.to_string()))
+        .collect();
+    lines.entry("salt".into()).or_insert_with(|| {
+        let random = RandomState::new();
+        format!("{:016x}{:016x}", random.hash_one(0), random.hash_one(1))
+    });
+    for (name, count) in counts {
+        lines.insert(name.to_string(), count.to_string());
+    }
+    lines.iter().map(|(n, v)| format!("{n}={v}\n")).collect()
+}
+
+/// ⟨TLS-470⟩ A pinned count: a wrong number and a missing name are failures, every one is
+/// named, no number is; a re-mint keeps the salt and the other tests' lines. Breaks: compare nothing, take
+/// a missing name as right, a new salt per re-mint.
+#[test]
+fn cdo_goldens_counts_rules() {
+    let text = counts_text("", &[("a", 7), ("a b", 12)]);
+    let salt = text
+        .lines()
+        .find_map(|l| l.strip_prefix("salt="))
+        .expect("a salt");
+    assert_eq!(salt.len(), 32);
+    assert_ne!(text, counts_text("", &[("a", 7), ("a b", 12)]), "random");
+    assert!(count_failures(&text, &[("a", 7), ("a b", 12)]).is_empty());
+    assert_eq!(
+        count_failures(&text, &[("a", 1), ("a b", 12), ("b", 7)]),
+        [
+            format!("a: not the count in {COUNTS}"),
+            format!("b: no such count in {COUNTS}"),
+        ]
+    );
+    assert_eq!(
+        counts_text(&text, &[("a", 8)]),
+        format!("a=8\na b=12\nsalt={salt}\n")
+    );
 }
 
 /// The helper's rules without a CDO workspace: the manifest round-trips and refuses a bad

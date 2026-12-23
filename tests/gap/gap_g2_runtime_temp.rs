@@ -157,7 +157,7 @@ fn d1_keeps_its_severity_on_a_plain_local_of_a_guarded_table() {
     ];
     let findings = run_gap_detectors(&files, &["d1-db-op-in-loop"]);
     let severities: Vec<_> = findings.iter().map(|f| f.severity.as_str()).collect();
-    assert_eq!(severities, ["high"]);
+    assert_eq!(severities, ["medium"]);
 }
 
 #[test]

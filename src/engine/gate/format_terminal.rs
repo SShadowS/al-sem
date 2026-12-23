@@ -181,6 +181,17 @@ fn loc_str(loc: &FindingLocation) -> String {
     format!("{}:{}:{}{}", loc.file, loc.line, loc.column, where_part)
 }
 
+/// What the analysis could not see. The confidence level itself is not printed (ENG-1023):
+/// it does not tell a useful finding from a useless one. JSON keeps it.
+fn push_coverage(capped_by: &[String], lines: &mut Vec<String>) {
+    if !capped_by.is_empty() {
+        lines.push(format!(
+            "    coverage: partial — capped by: {}",
+            capped_by.join(", ")
+        ));
+    }
+}
+
 fn render_single(f: &FindingSummary, lines: &mut Vec<String>) {
     lines.push(format!(
         "  [{}] {} \u{2014} {}",
@@ -190,17 +201,7 @@ fn render_single(f: &FindingSummary, lines: &mut Vec<String>) {
     if let Some(ref tl) = f.terminal_location {
         lines.push(format!("    terminal: {}", loc_str(tl)));
     }
-    // TS uses a bare truthy check (`f.confidence.cappedBy ? ...`). The `!is_empty()`
-    // guard is equivalent because `cappedBy` is NEVER `[]` — producers emit `undefined`
-    // (None) or a non-empty array (confidence.ts:64 / path-merge.ts:106). An empty array
-    // would diverge from TS's ` (capped by )`; the guard keeps the safer behavior and is
-    // consistent with `render_rolled`. NOT sorted here (TS `renderSingle` joins as-is —
-    // only `renderRolled` sorts its deduped union).
-    let cap_str = match &f.confidence_capped_by {
-        Some(cb) if !cb.is_empty() => format!(" (capped by {})", cb.join(", ")),
-        _ => String::new(),
-    };
-    lines.push(format!("    confidence: {}{}", f.confidence_level, cap_str));
+    push_coverage(f.confidence_capped_by.as_deref().unwrap_or_default(), lines);
     let pc = f.path_count;
     if pc > 1 {
         let noun = if pc - 1 == 1 {
@@ -233,13 +234,6 @@ fn render_rolled(
     for c in contributors {
         lines.push(format!("    [{}] {} ({})", c.detector, c.title, c.severity));
     }
-    // Worst-case confidence (lowest): confirmed > likely > possible
-    let conf_order = ["confirmed", "likely", "possible"];
-    let worst_conf = conf_order
-        .iter()
-        .find(|&&lvl| contributors.iter().any(|c| c.confidence_level == lvl))
-        .copied()
-        .unwrap_or("possible");
     // Union of cappedBys — sorted
     let mut capped_bys: Vec<String> = Vec::new();
     for c in contributors {
@@ -252,12 +246,7 @@ fn render_rolled(
         }
     }
     capped_bys.sort();
-    let cap_str = if !capped_bys.is_empty() {
-        format!(" (capped by {})", capped_bys.join(", "))
-    } else {
-        String::new()
-    };
-    lines.push(format!("    confidence: {}{}", worst_conf, cap_str));
+    push_coverage(&capped_bys, lines);
 
     // Aggregate fixes sorted by safety (high→low) — STABLE sort.
     let mut fixes: Vec<(&str, &str, &str)> = contributors
@@ -709,73 +698,36 @@ mod tests {
         );
     }
 
-    /// Oracle 3: render_single capped-by suffix (comma-joined, join-as-is order).
+    /// Oracle 3: render_single says what capped the finding (in the finding's own order), and
+    /// nothing when nothing did. The confidence level is never printed (ENG-1023).
     #[test]
     fn oracle_render_single_capped_by() {
         let mut f = make_finding("f1", "d1", "high", "ws:src/A.al", 10, 5, vec![]);
         f.confidence_level = "possible".to_string();
-        // TS renderSingle does NOT sort — joins in array order. Use a non-sorted
-        // order to prove we mirror the join-as-is behavior.
+        let mut plain = Vec::new();
+        render_single(&f, &mut plain);
+        assert!(
+            !plain
+                .iter()
+                .any(|l| l.contains("possible") || l.contains("coverage")),
+            "{plain:#?}"
+        );
         f.confidence_capped_by = Some(vec!["zeta".to_string(), "alpha".to_string()]);
         let mut lines = Vec::new();
         render_single(&f, &mut lines);
         assert!(
             lines
                 .iter()
-                .any(|l| l == "    confidence: possible (capped by zeta, alpha)"),
-            "expected join-as-is capped-by suffix, got:\n{lines:#?}"
+                .any(|l| l == "    coverage: partial — capped by: zeta, alpha"),
+            "{lines:#?}"
         );
+        assert!(!lines.iter().any(|l| l.contains("possible")), "{lines:#?}");
     }
 
     /// Build a rolled group from contributors directly (canonical = first).
     fn rolled_from(contributors: Vec<FindingSummary>) -> (FindingLocation, Vec<FindingSummary>) {
         let primary = contributors[0].primary_location.clone();
         (primary, contributors)
-    }
-
-    /// Oracle 4: render_rolled worst-confidence selection.
-    #[test]
-    fn oracle_render_rolled_worst_confidence() {
-        // Case A: includes "confirmed" + "possible" → worst (lowest in order found
-        // first: confirmed) — al-sem `order.find` returns the FIRST level present in
-        // [confirmed, likely, possible], i.e. the BEST present, labeled "worst-case".
-        let mut a1 = make_finding("a1", "d1", "high", "ws:src/A.al", 1, 1, vec![]);
-        a1.confidence_level = "confirmed".to_string();
-        let mut a2 = make_finding("a2", "d2", "high", "ws:src/A.al", 1, 1, vec![]);
-        a2.confidence_level = "possible".to_string();
-        let (loc_a, contrib_a) = rolled_from(vec![a1, a2]);
-        let mut lines = Vec::new();
-        render_rolled(&loc_a, &contrib_a, &mut lines);
-        assert!(
-            lines.iter().any(|l| l == "    confidence: confirmed"),
-            "case A: expected 'confidence: confirmed', got:\n{lines:#?}"
-        );
-
-        // Case B: only "possible" present → "possible".
-        let mut b1 = make_finding("b1", "d1", "high", "ws:src/A.al", 1, 1, vec![]);
-        b1.confidence_level = "possible".to_string();
-        let mut b2 = make_finding("b2", "d2", "high", "ws:src/A.al", 1, 1, vec![]);
-        b2.confidence_level = "possible".to_string();
-        let (loc_b, contrib_b) = rolled_from(vec![b1, b2]);
-        let mut lines_b = Vec::new();
-        render_rolled(&loc_b, &contrib_b, &mut lines_b);
-        assert!(
-            lines_b.iter().any(|l| l == "    confidence: possible"),
-            "case B: expected 'confidence: possible', got:\n{lines_b:#?}"
-        );
-
-        // Case C: all-unknown confidence levels → unwrap_or("possible") fallback.
-        let mut c1 = make_finding("c1", "d1", "high", "ws:src/A.al", 1, 1, vec![]);
-        c1.confidence_level = "weird".to_string();
-        let mut c2 = make_finding("c2", "d2", "high", "ws:src/A.al", 1, 1, vec![]);
-        c2.confidence_level = "alsoweird".to_string();
-        let (loc_c, contrib_c) = rolled_from(vec![c1, c2]);
-        let mut lines_c = Vec::new();
-        render_rolled(&loc_c, &contrib_c, &mut lines_c);
-        assert!(
-            lines_c.iter().any(|l| l == "    confidence: possible"),
-            "case C: expected fallback 'confidence: possible', got:\n{lines_c:#?}"
-        );
     }
 
     /// Oracle 5: render_rolled SAFETY_RANK reorder (high → medium → low).
@@ -829,8 +781,9 @@ mod tests {
         assert!(
             lines
                 .iter()
-                .any(|l| l == "    confidence: likely (capped by alpha, beta, zeta)"),
+                .any(|l| l == "    coverage: partial — capped by: alpha, beta, zeta"),
             "expected deduped+sorted union, got:\n{lines:#?}"
         );
+        assert!(!lines.iter().any(|l| l.contains("likely")), "{lines:#?}");
     }
 }

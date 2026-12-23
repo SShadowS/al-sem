@@ -839,14 +839,22 @@ codeunit 50129 "Workflow Response Handling"
                 "unknown",
             ),
             (after, "Two.Validate(A, 'X')", arm, "no"),
+            // ENG-953: the write of an earlier pass.
+            (after, "repeat Mid() until Two.Next() = 0", arm, "unknown"),
+            (after, "repeat Mid() until Two.Next() = 0", "", "no"),
         ] {
+            let mid = op.contains("Mid()");
+            let mid_code = "\n    local procedure Mid()\n    var\n        Two: Record \"Pw Two\";\n        \
+                            Target: Codeunit \"Pw Target\";\n    begin\n        Target.R();\n        \
+                            Two.Validate(A, 'X');\n    end;\n";
             let c = cu(
                 50110,
                 "C1",
                 &format!(
                     "    local procedure P()\n    var\n        Two: Record \"Pw Two\";\n        \
                  Target: Codeunit \"Pw Target\";\n    begin\n        {op};\n    end;\n\n    \
-                 local procedure GetTwo(): Record \"Pw Two\"\n    begin\n    end;\n"
+                 local procedure GetTwo(): Record \"Pw Two\"\n    begin\n    end;\n{}",
+                    if mid { mid_code } else { "" }
                 ),
             );
             let w = ws(&[
@@ -856,7 +864,7 @@ codeunit 50129 "Workflow Response Handling"
                     "Two.al",
                     &format!(
                         "table 50126 \"Pw Two\"\n{{\n    fields\n    {{\n        field(1; A; Code[20]) {{ {} }}\n    }}\n}}\n",
-                        if op.contains("Target.R()") {
+                        if mid || op.contains("Target.R()") {
                             ""
                         } else {
                             "trigger OnValidate() var T: Codeunit \"Pw Target\"; begin T.R(); end;"
@@ -876,7 +884,11 @@ codeunit 50129 "Workflow Response Handling"
             );
             assert_eq!(answer(&v), want, "{event} {op} {body}: {v:#}");
             let by_arm = blocked(&v).iter().any(|k| k == "configured-dispatch");
-            assert_eq!(by_arm, want == "unknown", "{event} {op} {body}: {v:#}");
+            assert_eq!(
+                by_arm,
+                want == "unknown" && !mid,
+                "{event} {op} {body}: {v:#}"
+            );
         }
     }
 }
@@ -2237,5 +2249,283 @@ fn a_write_at_a_call_or_with_no_table_to_name_is_pending() {
     ] {
         let a = ask(event, sub, body);
         assert_eq!(answer(&a), want, "{event} | {sub} | {body}: {a:#}");
+    }
+}
+
+/// ENG-953: a loop runs a call again, and the called routine wrote after the routine asked about
+/// ran in the pass before. Only ever `unknown` (a sure write too): what may undo it is not read.
+#[test]
+fn a_write_after_the_call_may_be_open_in_the_next_pass_of_a_loop_above() {
+    let ask = |again: &str, mid: &str, top: &str, attr: &str| {
+        let c = cu(
+            50110,
+            "C1",
+            &format!(
+                "    {attr}\n    local procedure Top(N: Integer; B: Boolean)\n    var\n        Two: Record \"Pw \
+                 Rec\";\n    begin\n        {top}\n    end;\n\n    local procedure Mid(N: Integer; B: \
+                 Boolean)\n    var\n        T: Codeunit \"Pw Target\";\n    begin\n        {mid}\n    end;\n\n    local procedure Again(N: Integer; B: \
+                 Boolean)\n    var\n        Two: Record \"Pw Rec\";\n        Tmp: Record \"Pw Rec\" \
+                 temporary;\n        Ref: RecordRef;\n        T: Codeunit \"Pw Target\";\n    begin\n        \
+                 {again}\n    end;\n\n    local procedure Write()\n    var\n        Two: Record \"Pw \
+                 Rec\";\n    begin\n        Two.Modify();\n    end;\n\n    local procedure Only()\n    var\n        T: Codeunit \"Pw Target\";\n    begin\n        T.R();\n    end;\n\n    local procedure Save()\n    begin\n        Commit();\n    end;\n\n    local procedure Buf(var Any: Record \"Pw Rec\")\n    begin\n        Any.Modify();\n    end;\n"
+            ),
+        ) + "codeunit 50111 \"C2\" { trigger OnRun() var Two: Record \"Pw Rec\"; begin Two.Modify(); end; }\n";
+        pending(&[("C.al", &c)])
+    };
+    let w = "T.R(); Two.Modify();";
+    let again = "Again(N, B);";
+    let looped = "repeat Mid(N, B); until Two.Next() = 0;";
+    for (body, mid, top, want) in [
+        (w, again, looped, "unknown"),
+        (w, again, "while B do Mid(N, B);", "unknown"),
+        (w, "repeat Again(N, B); until B;", "Mid(N, B);", "unknown"),
+        // One pass only, or the write is not after it.
+        (w, again, "Mid(N, B);", "no"),
+        (w, again, "Mid(N, B); Mid(N, B);", "yes"),
+        (w, again, "repeat until B; Mid(N, B);", "no"),
+        ("T.R();", again, looped, "no"),
+        ("T.R(); Tmp.Modify();", again, looped, "no"),
+        ("T.R(); Buf(Tmp);", again, looped, "unknown"),
+        // One call site above is met twice: from T.R(), where the write is two calls down (may be
+        // on a temporary record), and from Again, where it is one call down.
+        (
+            "T.R(); Write();",
+            "if B then T.R() else Again(N, B);",
+            looped,
+            "unknown",
+        ),
+        // Mid leaves with Again's write open when it came through Only, and with nothing open when
+        // it came through Again, which commits: Top asks about each (`unknown` is the safe answer,
+        // as Only's branch doesn't read that Commit).
+        (
+            "T.R(); Two.Modify(); Commit();",
+            "if B then Only() else Again(N, B);",
+            looped,
+            "unknown",
+        ),
+        // The write is in a call, on a table not known, or in another frame.
+        ("T.R(); Write();", again, looped, "unknown"),
+        (
+            "T.R(); IsolatedStorage.Set('k', 'v');",
+            again,
+            looped,
+            "unknown",
+        ),
+        (
+            "T.R(); Ref.Open(N, B); Ref.Modify();",
+            again,
+            looped,
+            "unknown",
+        ),
+        ("T.R();", "Again(N, B); Write();", looped, "unknown"),
+        // A Commit surely runs between them: after the write, or in the loop.
+        ("T.R(); Two.Modify(); Commit();", again, looped, "no"),
+        (
+            "T.R(); Two.Modify(); if B then exit; Commit();",
+            again,
+            looped,
+            "unknown",
+        ),
+        // Something there may end or undo it, or may write itself.
+        ("T.R(); Two.Modify(); Save();", again, looped, "unknown"),
+        (
+            "T.R(); if B then begin Two.Modify(); Error('x'); end;",
+            again,
+            looped,
+            "unknown",
+        ),
+        (
+            "T.R(); Two.Modify(); Codeunit.Run(N);",
+            again,
+            looped,
+            "unknown",
+        ),
+        ("T.R(); Codeunit.Run(N);", again, looped, "unknown"),
+        ("T.R();", "Again(N, B); Codeunit.Run(N);", looped, "unknown"),
+        (
+            w,
+            again,
+            "repeat Mid(N, B); Codeunit.Run(N); until B;",
+            "unknown",
+        ),
+        (w, "Again(N, B); Commit();", looped, "no"),
+        (w, "Commit(); Again(N, B);", looped, "no"),
+        (w, again, "repeat Mid(N, B); Commit(); until B;", "no"),
+        (w, again, "repeat Commit(); Mid(N, B); until B;", "no"),
+        // One before the loop ends nothing for the second pass.
+        (w, again, "Commit(); repeat Mid(N, B); until B;", "unknown"),
+        (
+            w,
+            "Commit(); Again(N, B);",
+            "Commit(); repeat Mid(N, B); until B;",
+            "no",
+        ),
+        (
+            w,
+            again,
+            "repeat Mid(N, B); if B then continue; Commit(); until B;",
+            "unknown",
+        ),
+        // The write is in a branch the first pass took.
+        (
+            "if B then T.R() else Two.Modify();",
+            again,
+            looped,
+            "unknown",
+        ),
+        // A checked run has its own transaction.
+        ("T.R(); if Codeunit.Run(N) then;", again, looped, "no"),
+        (
+            "T.R(); if Codeunit.Run(Codeunit::\"C2\") then;",
+            again,
+            looped,
+            "no",
+        ),
+        (
+            "T.R(); Codeunit.Run(Codeunit::\"C2\");",
+            again,
+            looped,
+            "unknown",
+        ),
+        (
+            w,
+            again,
+            "repeat Mid(N, B); if B then Commit(); until B;",
+            "unknown",
+        ),
+    ] {
+        let a = ask(body, mid, top, "");
+        assert_eq!(answer(&a), want, "{body} | {mid} | {top}: {a:#}");
+        let why = "a write from an earlier pass may still be open";
+        if want == "unknown" {
+            assert!(a.to_string().contains(why), "{body} | {mid} | {top}: {a:#}");
+        }
+    }
+    // A Commit that a caller's behavior may stop decides nothing.
+    // With one pass there is no earlier one.
+    let ignore = "[CommitBehavior(CommitBehavior::Ignore)]";
+    let commits = "T.R(); Two.Modify(); Commit();";
+    for (body, top, want) in [
+        (commits, looped, "unknown"),
+        (w, "repeat Mid(N, B); Commit(); until B;", "unknown"),
+        (commits, "Mid(N, B);", "no"),
+    ] {
+        let a = ask(body, again, top, ignore);
+        assert_eq!(answer(&a), want, "{body} | {top}: {a:#}");
+        let why = a
+            .to_string()
+            .contains("a write from an earlier pass may still be open");
+        assert_eq!(why, want == "unknown", "{body} | {top}: {a:#}");
+    }
+}
+
+/// ENG-958: the write is in another routine that the same statement runs. ENG-953: the platform
+/// is the loop (`DeleteAll`).
+#[test]
+fn another_routine_at_the_same_statement_may_leave_a_write_for_the_next_pass() {
+    let line = ["OnDelete", "OnModify", "OnInsert"].map(|t| {
+        format!(
+            "    trigger {t}() var T: Codeunit \"Pw Target\"; L: Record \"Pw Rec\"; begin T.R(); L.Insert(); end;\n"
+        )
+    });
+    let line = format!(
+        "table 50150 \"Lp Line\"\n{{\n    fields {{ field(1; K; Integer) {{ }} field(2; V; Integer) {{ }} }}\n{}}}\n\
+         xmlport 50151 \"Lp In\" {{ schema {{ textelement(Root) {{ tableelement(T; \"Lp Line\") {{ \
+         \n#if LP_TEMP\nUseTemporary = true;\n#endif\nfieldelement(K; T.K) {{ }} }} }} }} }}\n",
+        line.concat()
+    );
+    let line = line.as_str();
+    // The trigger commits, and P's CommitBehavior stops that.
+    let commits = line.replace("L.Insert();", "L.Insert(); Commit();");
+    let commits = commits.as_str();
+    let posts = "interface \"Lp Post\" { procedure Post(); }\nenum 50152 \"Lp Kind\" implements \"Lp \
+                 Post\"\n{\n    value(0; A) { Implementation = \"Lp Post\" = \"Lp A\"; }\n    value(1; B) \
+                 { Implementation = \"Lp Post\" = \"Lp B\"; }\n}\ncodeunit 50153 \"Lp A\" implements \"Lp \
+                 Post\" { procedure Post() var T: Codeunit \"Pw Target\"; begin T.R(); end; \
+                 }\ncodeunit 50154 \"Lp B\" implements \"Lp Post\" { procedure Post() var L: Record \
+                 \"Pw Rec\"; begin L.Insert(); end; }\n";
+    for (file, stmts, want) in [
+        (posts, "H := K; H.Post();", "no"),
+        (posts, "repeat H := K; H.Post(); until B;", "unknown"),
+        (
+            posts,
+            "Commit(); repeat H := K; H.Post(); until B;",
+            "unknown",
+        ),
+        (line, "Tmp.Delete(true);", "no"),
+        // `unknown` for another reason: whether a call's result is temporary is not read
+        // (ENG-955). With no loop, no earlier pass is named.
+        (line, "GetTmp().Delete(true);", "unknown"),
+        (
+            line,
+            "repeat GetTmp().Delete(true); until Tmp.Next() = 0;",
+            "unknown",
+        ),
+        (line, "Tmp.DeleteAll(true);", "unknown"),
+        (line, "Commit(); Tmp.DeleteAll(true);", "unknown"),
+        (line, "Tmp.ModifyAll(V, 1, true);", "unknown"),
+        (commits, "Tmp.DeleteAll(true);", "unknown"),
+        (commits, "Tmp.Delete(true);", "no"),
+        // An import runs OnInsert only for an element that is not temporary; one build's is not.
+        (line, "Xmlport.Import(Xmlport::\"Lp In\", InS);", "unknown"),
+    ] {
+        let get = if file != posts {
+            "\n    local procedure GetTmp() Tmp: Record \"Lp Line\" temporary\n    begin\n    end;\n"
+        } else {
+            ""
+        };
+        let attr = if file == commits {
+            "[CommitBehavior(CommitBehavior::Ignore)]"
+        } else {
+            ""
+        };
+        let (tmp, post) = if file != posts {
+            (
+                "        Tmp: Record \"Lp Line\" temporary;\n        InS: InStream;\n",
+                "",
+            )
+        } else {
+            (
+                "",
+                "        H: Interface \"Lp Post\";\n        K: Enum \"Lp Kind\";\n        B: Boolean;\n",
+            )
+        };
+        let c = cu(
+            50110,
+            "C1",
+            &format!(
+                "    {attr}\n    local procedure P()\n    var\n{tmp}{post}    begin\n        {stmts}\n    end;\n{get}"
+            ),
+        );
+        let a = pending(&[("L.al", file), ("C.al", &c)]);
+        assert_eq!(answer(&a), want, "{stmts}: {a:#}");
+        let why = a
+            .to_string()
+            .contains("a write from an earlier pass may still be open");
+        let again = want == "unknown" && stmts != "GetTmp().Delete(true);";
+        assert_eq!(why, again, "{stmts}: {a:#}");
+    }
+}
+
+/// ENG-953: a codeunit's own `OnRun` is the routine on the path, not another one that the same
+/// `Codeunit.Run` runs: what it surely commits is not left open for the next pass.
+#[test]
+fn a_codeunit_run_in_a_loop_is_judged_by_its_own_on_run() {
+    for (body, want) in [
+        ("T.R(); L.Insert(); Commit();", "no"),
+        ("T.R(); L.Insert();", "unknown"),
+    ] {
+        let job = format!(
+            "codeunit 50155 \"Lp Job\"\n{{\n    trigger OnRun()\n    var\n        T: Codeunit \"Pw \
+             Target\";\n        L: Record \"Pw Rec\";\n    begin\n        {body}\n    end;\n}}\n"
+        );
+        let c = cu(
+            50110,
+            "C1",
+            "    local procedure P(B: Boolean)\n    begin\n        repeat Codeunit.Run(Codeunit::\"Lp \
+             Job\"); until B;\n    end;\n",
+        );
+        let a = pending(&[("J.al", &job), ("C.al", &c)]);
+        assert_eq!(answer(&a), want, "{body}: {a:#}");
     }
 }

@@ -11,7 +11,7 @@
       "rootCauseKey": "d49/11111111-0000-0000-0000-0000000d4901:Codeunit:50000#62ac09d40ac27912236d1c7a1170a332ba0d8e8605d00dda84e62c8f20a35dfe",
       "title": "Uncommitted write before window-opening UI",
       "rootCause": "ModifyThenMessage calls Message (UI_MESSAGE) while a database write is still pending (uncommitted). BC's test runner does not refuse Message here; an interactive client is not measured yet (ENG-515). If Message waits for the user, the write's locks stay held meanwhile.",
-      "severity": "high",
+      "severity": "medium",
       "confidence": {
         "level": "likely",
         "evidence": []

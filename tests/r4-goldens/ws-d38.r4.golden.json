@@ -11,7 +11,7 @@
       "rootCauseKey": "d38/11111111-0000-0000-0000-00000000d380:Codeunit:51401#0ead17e6292911ebecd7119d64c047b938740d568e76139b0eb637ebac001614/11111111-0000-0000-0000-00000000d380/Codeunit/51400/event/onafterdostuffremoved",
       "title": "Subscriber bound to obsolete event (Removed)",
       "rootCause": "HandleRemoved subscribes to 'OnAfterDoStuffRemoved', whose publisher OnAfterDoStuffRemoved is [Obsolete(Removed)] — the subscriber will stop firing once the publisher is removed.",
-      "severity": "high",
+      "severity": "medium",
       "confidence": {
         "level": "confirmed",
         "evidence": []

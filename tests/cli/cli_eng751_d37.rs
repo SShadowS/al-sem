@@ -22,6 +22,11 @@ const SOURCE: &str = r#"table 50750 "D37 Item"
     {
         key(PK; Code) { Clustered = true; }
     }
+
+    procedure Reload()
+    begin
+        Rec.Get(Rec.Code);
+    end;
 }
 page 50751 "D37 Card"
 {
@@ -402,6 +407,266 @@ codeunit 50758 "D37 Unused Global"
         G.Validate(Name, 'Only');
     end;
 }
+codeunit 50776 "D37 Own Loader"
+{
+    var
+        G: Record "D37 Item";
+
+    // medium: the only hand-out calls a procedure of the object that reloads G first (ENG-906).
+    procedure ValidateOwnLoader()
+    begin
+        G.Validate(Name, 'OL');
+    end;
+
+    procedure GetAfterOwnLoader(): Record "D37 Item"
+    begin
+        LoadG();
+        exit(G);
+    end;
+
+    local procedure LoadG()
+    begin
+        G.Get('A');
+    end;
+}
+codeunit 50777 "D37 This Loader"
+{
+    var
+        G: Record "D37 Item";
+
+    // medium: as above, through `this`.
+    procedure ValidateThisLoader()
+    begin
+        G.Validate(Name, 'TL');
+    end;
+
+    procedure GetAfterThisLoader(): Record "D37 Item"
+    begin
+        this.LoadG();
+        exit(G);
+    end;
+
+    local procedure LoadG()
+    begin
+        G.Get('A');
+    end;
+}
+codeunit 50778 "D37 Called On"
+{
+    var
+        G: Record "D37 Item";
+
+    // medium: a table procedure called ON G reloads it before the only persist.
+    procedure ValidateCalledOn()
+    begin
+        G.Validate(Name, 'CO');
+    end;
+
+    procedure SaveAfterReload()
+    begin
+        this.G.Reload();
+        G.Modify();
+    end;
+}
+codeunit 50779 "D37 Platform Call"
+{
+    var
+        G: Record "D37 Item";
+
+    // info: a platform method before the hand-out loads nothing.
+    procedure ValidateMessage()
+    begin
+        G.Validate(Name, 'PM');
+    end;
+
+    procedure GetAfterMessage(): Record "D37 Item"
+    begin
+        Message('x');
+        exit(G);
+    end;
+}
+codeunit 50780 "D37 With Witness"
+{
+    var
+        G: Record "D37 Item";
+        Other: Record "D37 Item";
+
+    // medium: in a routine with a `with` a call's arguments are not read, so what reloads G
+    // before the persist is not known. (The loader is another object's: a call to one of this
+    // object's own procedures keeps `medium` by itself.)
+    procedure ValidateWithWitness()
+    begin
+        G.Validate(Name, 'WW');
+    end;
+
+    procedure SaveInWith()
+    var
+        Reloader: Codeunit "D37 Reloader";
+    begin
+        with Other do
+            Find('-');
+        Reloader.ReloadIt(G);
+        G.Modify();
+    end;
+}
+codeunit 50782 "D37 Reloader"
+{
+    procedure ReloadIt(var R: Record "D37 Item")
+    begin
+        R.Get('A');
+    end;
+}
+codeunit 50783 "D37 This Argument"
+{
+    var
+        G: Record "D37 Item";
+        Reloader: Codeunit "D37 Reloader";
+
+    // medium: the loader gets `this.G` before the only hand-out.
+    procedure ValidateThisArgument()
+    begin
+        G.Validate(Name, 'TA');
+    end;
+
+    procedure GetAfterThisArgument(): Record "D37 Item"
+    begin
+        Reloader.ReloadIt(this.G);
+        exit(G);
+    end;
+}
+codeunit 50784 "D37 Quoted Argument"
+{
+    var
+        "G-1": Record "D37 Item";
+        Reloader: Codeunit "D37 Reloader";
+
+    // medium: the same with a name that needs quotes.
+    procedure ValidateQuotedArgument()
+    begin
+        "G-1".Validate(Name, 'QA');
+    end;
+
+    procedure GetAfterQuotedArgument(): Record "D37 Item"
+    begin
+        Reloader.ReloadIt("G-1");
+        exit("G-1");
+    end;
+}
+codeunit 50785 "D37 Own Reload"
+{
+    var
+        G: Record "D37 Item";
+        "G-1": Record "D37 Item";
+        Other: Record "D37 Item";
+        Reloader: Codeunit "D37 Reloader";
+
+    // medium: the loader gets `this.G` after the Validate.
+    procedure ValidateThenThisArgument()
+    begin
+        G.Validate(Name, 'VT');
+        Reloader.ReloadIt(this.G);
+    end;
+
+    // medium: another record replaces "G-1" after the Validate.
+    procedure ValidateThenQuotedAssign()
+    begin
+        "G-1".Validate(Name, 'VQ');
+        "G-1" := Other;
+    end;
+
+    // info: `GetCleanQuoted` hands it out, so a quoted global can have a witness.
+    procedure ValidateQuotedKept()
+    begin
+        "G-1".Validate(Name, 'QK');
+    end;
+
+    procedure GetClean(): Record "D37 Item"
+    begin
+        exit(G);
+    end;
+
+    procedure GetCleanQuoted(): Record "D37 Item"
+    begin
+        exit("G-1");
+    end;
+}
+codeunit 50786 "D37 Cache"
+{
+    var
+        Cached: Record "D37 Item";
+
+    procedure Fetch(var R: Record "D37 Item")
+    begin
+        R := Cached;
+    end;
+}
+codeunit 50787 "D37 Assigned"
+{
+    var
+        G: Record "D37 Item";
+        Cache: Codeunit "D37 Cache";
+
+    // medium: `Fetch` gives G another record by an assignment to its parameter.
+    procedure ValidateAssigned()
+    begin
+        G.Validate(Name, 'AS');
+    end;
+
+    procedure GetAfterFetch(): Record "D37 Item"
+    begin
+        Cache.Fetch(G);
+        exit(G);
+    end;
+}
+table 50788 "D37 Holder"
+{
+    fields
+    {
+        field(1; Code; Code[20]) { }
+    }
+    keys
+    {
+        key(PK; Code) { Clustered = true; }
+    }
+    var
+        G: Record "D37 Item";
+
+    // medium: in a table, `Rec.LoadG()` runs on the same object and its globals.
+    procedure ValidateInTable()
+    begin
+        G.Validate(Name, 'IT');
+    end;
+
+    procedure GetAfterRecLoader(): Record "D37 Item"
+    begin
+        Rec.LoadG();
+        exit(G);
+    end;
+
+    local procedure LoadG()
+    begin
+        G.Get('A');
+    end;
+}
+codeunit 50781 "D37 With Validate"
+{
+    var
+        G: Record "D37 Item";
+        Other: Record "D37 Item";
+
+    // medium: the same for what the validating routine does with G after the Validate.
+    procedure ValidateInWith()
+    begin
+        G.Validate(Name, 'WV');
+        with Other do
+            Find('-');
+    end;
+
+    procedure GetWith(): Record "D37 Item"
+    begin
+        exit(G);
+    end;
+}
 codeunit 50759 "D37 Local Rec"
 {
     // medium: a local record, never persisted.
@@ -466,6 +731,24 @@ fn d37_skips_page_persisted_rec_and_downgrades_handed_out_globals() {
         ("ValidateShadow", "G", "medium", None),
         ("ValidateOnly", "G", "medium", None),
         ("ValidateLocal", "L", "medium", None),
+        ("ValidateOwnLoader", "G", "medium", None),
+        ("ValidateThisLoader", "G", "medium", None),
+        ("ValidateCalledOn", "G", "medium", None),
+        ("ValidateMessage", "G", "info", Some("GetAfterMessage")),
+        ("ValidateWithWitness", "G", "medium", None),
+        ("ValidateInWith", "G", "medium", None),
+        ("ValidateThisArgument", "G", "medium", None),
+        ("ValidateQuotedArgument", "\"G-1\"", "medium", None),
+        ("ValidateThenThisArgument", "G", "medium", None),
+        ("ValidateThenQuotedAssign", "\"G-1\"", "medium", None),
+        (
+            "ValidateQuotedKept",
+            "\"G-1\"",
+            "info",
+            Some("GetCleanQuoted"),
+        ),
+        ("ValidateAssigned", "G", "medium", None),
+        ("ValidateInTable", "G", "medium", None),
     ]
     .into_iter()
     .map(|(r, n, s, w)| {
@@ -523,7 +806,7 @@ fn d37_skips_page_persisted_rec_and_downgrades_handed_out_globals() {
         .expect("d37 stats");
     for (counter, n) in [
         ("pagePersistsRec", 1),
-        ("downgradedHandedOut", 3),
+        ("downgradedHandedOut", 5),
         ("downgradedPersistedElsewhere", 1),
     ] {
         assert_eq!(stats["skipped"][counter], n, "{counter}: {stats}");
@@ -535,11 +818,14 @@ fn d37_skips_page_persisted_rec_and_downgrades_handed_out_globals() {
 
 const DEP751: &str = "e7510751-0000-4000-8000-00000000000d";
 
-/// The downgrade applies only to the workspace's own code: in a dependency the facts that
-/// rule a witness out (a var helper that may reload the global first) are not all there, so
-/// a dependency's handed-out global keeps its `medium` finding at `--scope all`.
+/// ENG-906: the downgrade applies to dependency code too, where a call's callee is not known.
+/// `ValidateIt` hands G out after a platform method and `ValidateShown` after a by-value call:
+/// `info`. `Reload` and `Show` are another object's, so only the argument tells.
+/// `ValidateReloaded` hands G out after a `var` call that may reload it: `medium`.
+/// DISCRIMINATION: no load point for a call whose edges are not kept makes
+/// `ValidateReloaded` `info`.
 #[test]
-fn d37_keeps_a_dependency_handed_out_global_at_full_weight() {
+fn d37_downgrades_a_dependency_global_only_when_no_call_may_reload_it() {
     let t = tempfile::tempdir().unwrap();
     let ws = t.path();
     std::fs::create_dir_all(ws.join("src")).unwrap();
@@ -557,18 +843,45 @@ fn d37_keeps_a_dependency_handed_out_global_at_full_weight() {
     procedure Run()
     var
         D: Codeunit "Dep Dialog";
+        E: Codeunit "Dep Reload";
+        F: Codeunit "Dep Show";
         R: Record "Dep Item";
     begin
         D.ValidateIt();
         R := D.GetG();
+        E.ValidateReloaded();
+        R := E.GetReloaded();
+        F.ValidateShown();
+        R := F.GetShown();
         R.Modify();
     end;
 }
 "#,
     )
     .unwrap();
+    let codeunits = [
+        (70761, "Dep Dialog", "ValidateIt", "GetG"),
+        (70762, "Dep Reload", "ValidateReloaded", "GetReloaded"),
+        (70763, "Dep Show", "ValidateShown", "GetShown"),
+    ]
+    .map(|(id, name, validate, get)| {
+        format!(
+            r#"{{"Id":{id},"Name":"{name}","Methods":[{{"Name":"{validate}","Parameters":[]}},{{"Name":"{get}","Parameters":[],"ReturnTypeDefinition":{{"Name":"Record","Subtype":{{"Name":"Dep Item"}}}}}}]}}"#
+        )
+    })
+    .join(",");
+    let helper = ["true", "false"].map(|var| {
+        let name = if var == "true" { "Reload" } else { "Show" };
+        format!(
+            r#"{{"Name":"{name}","Parameters":[{{"Name":"R","IsVar":{var},"TypeDefinition":{{"Name":"Record","Subtype":{{"Name":"Dep Item","Id":70760}}}}}}]}}"#
+        )
+    });
+    let codeunits = format!(
+        r#"{codeunits},{{"Id":70764,"Name":"Dep Helper","Methods":[{}]}}"#,
+        helper.join(",")
+    );
     let symbols = format!(
-        r#"{{"RuntimeVersion":"13.0","Tables":[{{"Id":70760,"Name":"Dep Item","Fields":[{{"Id":1,"Name":"Code","TypeDefinition":{{"Name":"Code"}}}},{{"Id":2,"Name":"Name","TypeDefinition":{{"Name":"Text"}}}}]}}],"Codeunits":[{{"Id":70761,"Name":"Dep Dialog","Methods":[{{"Name":"ValidateIt","Parameters":[]}},{{"Name":"GetG","Parameters":[],"ReturnTypeDefinition":{{"Name":"Record","Subtype":{{"Name":"Dep Item"}}}}}}]}}],"AppId":"{DEP751}","Name":"Dep751","Publisher":"probe","Version":"1.0.0.0"}}"#
+        r#"{{"RuntimeVersion":"13.0","Tables":[{{"Id":70760,"Name":"Dep Item","Fields":[{{"Id":1,"Name":"Code","TypeDefinition":{{"Name":"Code"}}}},{{"Id":2,"Name":"Name","TypeDefinition":{{"Name":"Text"}}}}]}}],"Codeunits":[{codeunits}],"AppId":"{DEP751}","Name":"Dep751","Publisher":"probe","Version":"1.0.0.0"}}"#
     );
     crate::symbol_app::write_source_app(
         &ws.join(".alpackages/probe_Dep751_1.0.0.0.app"),
@@ -607,7 +920,66 @@ fn d37_keeps_a_dependency_handed_out_global_at_full_weight() {
 
     procedure GetG(): Record "Dep Item"
     begin
+        Message('x');
         exit(G);
+    end;
+}
+"#,
+            ),
+            (
+                "src/DepReload.Codeunit.al",
+                r#"codeunit 70762 "Dep Reload"
+{
+    var
+        G: Record "Dep Item";
+        H: Codeunit "Dep Helper";
+
+    procedure ValidateReloaded()
+    begin
+        G.Validate(Name, 'Dep');
+    end;
+
+    procedure GetReloaded(): Record "Dep Item"
+    begin
+        H.Reload(G);
+        exit(G);
+    end;
+}
+"#,
+            ),
+            (
+                "src/DepShow.Codeunit.al",
+                r#"codeunit 70763 "Dep Show"
+{
+    var
+        G: Record "Dep Item";
+        H: Codeunit "Dep Helper";
+
+    procedure ValidateShown()
+    begin
+        G.Validate(Name, 'Dep');
+    end;
+
+    procedure GetShown(): Record "Dep Item"
+    begin
+        H.Show(G);
+        exit(G);
+    end;
+}
+"#,
+            ),
+            (
+                "src/DepHelper.Codeunit.al",
+                r#"codeunit 70764 "Dep Helper"
+{
+    procedure Reload(var R: Record "Dep Item")
+    begin
+        R.Get('A');
+    end;
+
+    procedure Show(R: Record "Dep Item")
+    begin
+        Message(R.Name);
     end;
 }
 "#,
@@ -624,21 +996,26 @@ fn d37_keeps_a_dependency_handed_out_global_at_full_weight() {
         .expect("spawn alsem");
     let v: serde_json::Value = serde_json::from_slice(&out.stdout)
         .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stderr)));
-    let got: Vec<(String, String)> = v["payload"]["findings"]
+    let mut got: Vec<(&str, &str)> = v["payload"]["findings"]
         .as_array()
         .expect("findings")
         .iter()
         .map(|f| {
             let rc = f["rootCause"].as_str().unwrap();
             (
-                rc.split_whitespace().next().unwrap().to_string(),
-                f["severity"].as_str().unwrap().to_string(),
+                rc.split_whitespace().next().unwrap(),
+                f["severity"].as_str().unwrap(),
             )
         })
         .collect();
+    got.sort_unstable();
     assert_eq!(
         got,
-        vec![("ValidateIt".to_string(), "medium".to_string())],
+        [
+            ("ValidateIt", "info"),
+            ("ValidateReloaded", "medium"),
+            ("ValidateShown", "info"),
+        ],
         "{v}"
     );
 }

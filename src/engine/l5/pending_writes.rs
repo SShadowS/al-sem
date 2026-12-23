@@ -1806,9 +1806,12 @@ pub(crate) fn commits_last(r: &ModelRoutine, writes: &BTreeSet<&str>) -> bool {
     }
     let commits = commit_ids(r);
     r.statement_tree.as_ref().is_some_and(|t| {
-        // A write the tree does not hold has no known place.
-        writes.iter().all(|w| holds(t, &BTreeSet::from([*w])))
-            && pending(t, false, writes, &commits) == Some(false)
+        // A write the tree does not hold has no known place. That test reads the tree once per
+        // write, so it goes last. No write needs no commit.
+        writes.is_empty()
+            || !commits.is_empty()
+                && pending(t, false, writes, &commits) == Some(false)
+                && writes.iter().all(|w| holds(t, &BTreeSet::from([*w])))
     })
 }
 

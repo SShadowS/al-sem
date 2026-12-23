@@ -175,7 +175,7 @@ fn hidden_counts_are_taken_before_the_baseline() {
     assert_eq!(v["payload"]["summary"]["hidden"]["total"], 2);
 }
 
-/// The hidden counts are taken after `--min-severity`: at `critical` the two
+/// The hidden counts are taken after `--min-severity`: at `medium` the two
 /// `info` d19 findings are gone before focus sees them, so nothing is counted.
 ///
 /// Mutation (2026-11-20): moved the focus partition above `filter_findings` in
@@ -184,9 +184,16 @@ fn hidden_counts_are_taken_before_the_baseline() {
 fn hidden_counts_are_taken_after_min_severity() {
     let ws = d34_ws();
     let mut a = args(&ws, OutputFormat::Json, Some("behaviour"));
-    a.min_severity = Some("critical".to_string());
+    a.min_severity = Some("medium".to_string());
     let v = json(&a);
-    assert_eq!(detectors(&v), ["d34-commit-in-loop"]);
+    assert_eq!(
+        detectors(&v),
+        [
+            "d34-commit-in-callee",
+            "d34-commit-in-loop",
+            "d34-commit-in-loop"
+        ]
+    );
     assert_eq!(v["payload"]["summary"]["hidden"]["total"], 0);
     assert_eq!(
         v["payload"]["summary"]["hidden"]["byDetector"],

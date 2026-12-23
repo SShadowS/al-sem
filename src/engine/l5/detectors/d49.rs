@@ -1049,12 +1049,16 @@ codeunit 50000 "D49 RP Sender"
             .unwrap_or_else(|| panic!("routine {name} in the model"))
     }
 
+    /// The detector's own grades: a report shows at most `medium` (`cap_severity`).
     fn d49(m: &Model) -> Vec<Finding> {
-        let d49: Vec<_> = crate::engine::l5::detectors::registered_detectors()
-            .into_iter()
-            .filter(|d| d.name == super::DETECTOR)
-            .collect();
-        crate::engine::l5::registry::run_detectors(m, &d49).findings
+        use crate::engine::l5::registry::substrate;
+        let owned = crate::engine::l5::detector_context::build_detector_context(
+            m,
+            substrate::ALL | substrate::ORDERING_FACTS,
+        );
+        super::detect_d49(m, &owned.ctx())
+            .expect("d49 runs")
+            .findings
     }
 
     fn for_routine<'f>(fs: &'f [Finding], name: &str) -> Vec<&'f Finding> {

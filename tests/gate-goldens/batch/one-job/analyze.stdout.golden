@@ -36,7 +36,7 @@
           "routineName": "ModifyHelper"
         },
         "rootCause": "A loop in CallerA reaches Modify on MC Customer in ModifyHelper, which has no loop of its own — the operation runs once per iteration of that loop. (Also reached from 2 other in-loop ancestors.)",
-        "severity": "high",
+        "severity": "medium",
         "title": "Database operation inside a loop"
       }
     ],
@@ -45,7 +45,7 @@
         "d1-db-op-in-loop": 1
       },
       "bySeverity": {
-        "high": 1
+        "medium": 1
       },
       "detectorStats": [
         {

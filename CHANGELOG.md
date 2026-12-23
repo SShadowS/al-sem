@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (TLS-470: exact counts of the baseline workspace are pinned outside the repo)
+
+- The tests that compare exact counts of the pinned baseline workspace read them from the private
+  golden store (`tests/common/cdo_goldens.rs`, `check_counts`); the repo keeps one hash. A failure
+  names the count that differs and prints no number.
+
 ### Security (TLS-425: the privacy scan sees escaped quotes and wrapped text)
 
 - `scripts/privacy-scan` now finds a copied private line whose quotes are escaped, as in a string
@@ -20,6 +26,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (about what a new gate costs), and says so. One failed lookup used to cost the receipt, and the
   whole gate ran again. What the answers must say has not changed, and a wrong answer is not asked
   for again.
+
+### Changed (ENG-1023: no check reports above `medium` until half of its findings are useful)
+
+- **If your build runs `alsem analyze --fail-on high` or `--fail-on critical`, read this first.** Only
+  `d2-event-fanout-in-loop` still reports `high`, and nothing reports `critical`. Such a build now
+  passes on every other finding: use `--fail-on medium`. The run says so itself, on stderr and in
+  every report but the terminal's, and names the checks in it that can reach the level.
+  `--min-severity` says the same.
+- Every other check of `alsem analyze` reports at most `medium`, by the owner's decision after an
+  independent judging of findings on Microsoft's open code: a `high` finding was hardly more often
+  useful than any other. In SARIF these findings go from `error` to `warning`, so a code-scanning rule
+  that blocks on `error` no longer stops on them. The PR summary lists ten findings per level, so more
+  of these now fall under "more" there.
+- The operations that a `d1-db-op-in-loop` finding lists in JSON (ENG-398) stop at `medium` as well. The
+  worst is still first.
+- `alsem policy check` and `alsem diff` keep their severities, and no fingerprint changes.
+- The terminal and HTML reports no longer print a finding's confidence (`confirmed`, `likely`, `possible`):
+  the same judging showed that it does not tell useful findings from useless ones. What the analysis could
+  not see is still printed when it has a reason with a name, now as `coverage: partial — capped by: …`,
+  the PR summary's words. A few findings have none, such as one behind a search that stopped at its limit
+  (ENG-1062). JSON keeps `confidence` unchanged, so a program that reads it needs no change; SARIF never
+  had it.
 
 ### Security (TLS-476: the nightly's files are checked again around the tag move)
 
@@ -167,6 +195,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   known to be temporary only when every declaration says so. When they disagree, or when
   `UseTemporary` itself stands in an `#if`, the engine says it can't tell, and the write counts.
 - **`alsem impact`:** summary schema 31, so a cached base is built again.
+
+### Fixed (ENG-906: ENG-769 and ENG-414, calls that may load a record)
+
+- **`d40-transitive-load-missing` (opt-in) no longer reports a record that code the engine cannot
+  see may have loaded** (ENG-414). `Dep.Load(Rec); Reader(Rec);`, where `Load` takes the record as
+  `var` and its app ships only symbols, is no finding about `Reader` any more. The same holds for a
+  call the engine cannot resolve, an interface call, and a procedure that hands the record on to
+  such a call, assigns another record to its parameter (`Rec := Cached`) or uses `with`. The run
+  says how many arguments it left out for this. A record whose name needs quotes now counts as
+  loaded after its own `Get` or `Find`, here and in `d39-record-left-dirty-across-chain`, which now
+  sees its `Modify` too. With `--single-app`, where no call into a dependency can be followed, d40
+  therefore reports less: no finding is no clean result. Some cases are still reported wrongly
+  (ENG-967): for example a table procedure called on the record (`Rec.Reload()`), and a procedure
+  that only hands the record on to a call without a known target, which is every call into a
+  dependency with `--single-app`. The change in d39 is covered by tests only: it moved no finding on
+  the real code we compared.
+- **`d37-validate-without-persist` lowers a dependency's finding to `info` too** when another
+  procedure of the same object hands the global record out or saves it (ENG-769). Until now only the
+  workspace's own code had that.
+- **d37 no longer lowers a finding when that other procedure may have loaded another record first.**
+  These calls before the hand-out or save now keep it at `medium`: one that takes the record as `var`
+  and may load it, a procedure called on the record (`Item.Reload()`), and one of the object's own
+  (`LoadItem()`). So does a `with` in either procedure. Some findings go from `info` back to
+  `medium`. A few ways to load a record are still not seen, such as an event that passes it on
+  (ENG-967). d37's two changes are covered by tests only too.
+- A symbol-only codeunit now carries its `SingleInstance` property (ENG-414).
+
+### Fixed (ENG-953, ENG-958: a write left open by an earlier pass of a loop)
+
+- `prove callers-have-pending-writes` answered `no` for a routine called in a loop when the write ran
+  after the call: with `repeat Again(); until ..`, where `Again` does `Target(); Rec.Modify();`, the
+  first pass's write is open in the second `Target()`. The answer is now `unknown`, with the reason
+  "a write from an earlier pass may still be open". It is never `yes` for this reason alone: a
+  rollback or a commit in between may not be seen. It stays `no` when a `Commit` surely runs between
+  the write and the next pass.
+- The same when another routine run by the same statement writes (two implementations of an
+  interface), and for a table trigger that `DeleteAll`, `ModifyAll` or an import into a table
+  runs per record.
+- Two such shapes still answer `no`: a routine in a loop that writes itself (ENG-1036), and a
+  report's or XmlPort's own trigger that runs once per record (ENG-1037).
+- So far this shows only in tests: in samples of the called routines of two real workspaces no
+  answer changed.
 
 ### Changed (ENG-746: d43 runs only when asked for)
 

@@ -11,7 +11,7 @@
       "rootCauseKey": "d47/11111111-0000-0000-0000-0000000d4702:Codeunit:50000#ac74742b81f7f1f1ddeda902e79e314c6d65bb8e97f49257b6268d29e0cabe95",
       "title": "External IO inside an open write transaction",
       "rootCause": "SendThenCommit performs HTTP Get while a database write is still pending (uncommitted). The external call happens inside an open write transaction — if it blocks or fails the transaction is held open across the network round-trip, and BC's runtime forbids HTTP during a write transaction.",
-      "severity": "critical",
+      "severity": "medium",
       "confidence": {
         "level": "likely",
         "evidence": []

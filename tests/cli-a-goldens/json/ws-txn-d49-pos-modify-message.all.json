@@ -34,7 +34,7 @@
           "routineName": "ModifyThenMessage"
         },
         "rootCause": "ModifyThenMessage calls Message (UI_MESSAGE) while a database write is still pending (uncommitted). BC's test runner does not refuse Message here; an interactive client is not measured yet (ENG-515). If Message waits for the user, the write's locks stay held meanwhile.",
-        "severity": "high",
+        "severity": "medium",
         "title": "Uncommitted write before window-opening UI"
       }
     ],
@@ -43,7 +43,7 @@
         "d49-uncommitted-write-before-ui": 1
       },
       "bySeverity": {
-        "high": 1
+        "medium": 1
       },
       "detectorStats": [
         {
