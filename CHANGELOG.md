@@ -20,6 +20,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   two lines in a row, with or without a comment marker, in files and in commit messages. One of the
   two lines may have been there before.
 
+### Fixed (ENG-1046: a field name is not taken for a procedure)
+
+- `Rec.SetRange(Code)` names the field `Code`, also when the object has a procedure `Code`. The
+  engine added a call to that procedure, which could turn an answer of `prove` into a wrong `yes`.
+  Where a record method names a field, a bare name is no longer a call. A value argument still is,
+  and so is an argument of a `RecordRef`. Nothing changes where a procedure of the table may take
+  the call: the table has one with the record method's name, or the engine may not see them all.
+  That is so when the table is missing, when it is another app's and a dependency is missing or too
+  old, and when its file or an extension's has a parse error.
+- On Microsoft's Base App five calls go, all wrong, and with them 20 findings of `d1-db-op-in-loop`
+  in "Create Put-away". They named a loop that never reaches those reads. The reads can still repeat,
+  because two places run the codeunit in a loop through a variable (`CreatePutAway.Run(...)`), which
+  `d1` does not follow yet (ENG-1072).
+
 ### Fixed (TLS-482: a green GitHub gate is not lost to one failed lookup)
 
 - After a green run `scripts/gh-gate` repeats a call to GitHub that failed, for up to 20 minutes

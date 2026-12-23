@@ -165,6 +165,23 @@ pub(crate) fn platform_can_take(method_lc: &str, args: &[ArgFacts]) -> Option<Fi
     Some(if any { Fit::May } else { Fit::Cannot })
 }
 
+/// ENG-1046: whether argument `k` of the platform Record method `method_lc` names a field in every
+/// overload that has it. The compiler's table calls `CopyFilter`'s first one a value, but alc
+/// 18.0.41 takes only a field there (AL0166).
+pub(crate) fn names_a_field(method_lc: &str, k: usize) -> bool {
+    let sigs = sigs::PLATFORM_RECORD_SIGS;
+    let Ok(i) = sigs.binary_search_by(|(n, _)| (*n).cmp(method_lc)) else {
+        return false;
+    };
+    let mut at = sigs[i]
+        .1
+        .iter()
+        .filter_map(|ps| ps.get(k).or_else(|| ps.last().filter(|p| p.variadic)))
+        .peekable();
+    (method_lc == "copyfilter" && k == 0)
+        || (at.peek().is_some() && at.all(|p| p.kind == ParamKind::Field))
+}
+
 fn overload_may_take(params: &[PlatformParam], args: &[ArgFacts]) -> bool {
     let required = params.iter().filter(|p| !p.optional && !p.variadic).count();
     let variadic = params.last().is_some_and(|p| p.variadic);

@@ -170,6 +170,22 @@ codeunit 50104 "W Own"
         exit(true);
     end;
 
+    // ENG-1046: a field position of a record method, for the own `Ping`.
+    procedure FO()
+    var
+        R: Record "B Tab";
+    begin
+        R.SetRange(Ping);
+    end;
+
+    procedure FM()
+    var
+        R: Record "B Tab";
+    begin
+        if R.FieldNo(Ping) = 2 then
+            exit;
+    end;
+
     // ENG-639 (sol r2 P1-2): `Pong` is the workspace's own extension field on B's table.
     procedure WPE()
     var
@@ -605,6 +621,20 @@ fn a_record_operation_an_old_version_table_may_shadow_is_unresolved() {
 fn a_record_operation_name_the_workspaces_procedure_takes_stays_resolved() {
     let got = rows(&b_tab("", ""), &[(50106, "WT", "B Log")]);
     assert_eq!(got, [row("50106 WT", "yes", "yes")]);
+}
+
+/// ENG-1046: `R.SetRange(Ping)` names R's field, not the codeunit's own `Ping`, which writes. The
+/// version of B that runs may declare a `SetRange(Boolean)`, which takes the procedure's value (alc
+/// 18.0.41), so the call stays there.
+#[test]
+fn a_field_position_on_an_old_version_table_keeps_the_call() {
+    assert_eq!(
+        rows(
+            &b_tab("        field(2; Ping; Boolean) { }", ""),
+            &[(50104, "FO", "B Log"), (50104, "FM", "B Log")]
+        ),
+        [row("50104 FO", "yes", "no"), row("50104 FM", "yes", "no")]
+    );
 }
 
 /// Probe row 2: the loaded B has a field `Ping`; in the required version `Ping` may be a
