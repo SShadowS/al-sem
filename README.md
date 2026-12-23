@@ -59,10 +59,9 @@ are named per platform (for example `alsem-linux-x64`): rename the one you need 
 ### Nightly build
 
 A pre-release named `nightly` carries a build of a recent master commit (Linux x64 and
-Windows x64; a Windows binary is published only when it is validly signed). It is rebuilt from
-the newest master commit with green CI. For now a maintainer starts each rebuild; a nightly
-schedule comes later. The download URLs stay the same from one build to the next (they work
-once the first nightly has been published):
+Windows x64; a Windows binary is published only when it is validly signed). It is rebuilt
+every night from the newest master commit with green CI, when there is a new one. The download
+URLs stay the same from one build to the next:
 
 ```
 https://github.com/SShadowS/al-sem/releases/download/nightly/<asset>
@@ -75,6 +74,17 @@ same on `al-call-hierarchy` and `aldump`).
 The release notes link the commit and its CI run. A rebuild replaces the assets one at a time,
 so for a few seconds per asset a download can fail or still get the previous build, and a
 rebuild that fails part way can leave mixed or missing assets until the next run redoes it.
+
+Only the [Nightly workflow](https://github.com/SShadowS/al-sem/actions/workflows/nightly.yml)
+may write this release; nobody uploads to it by hand. To check a download:
+
+- **Digest, every file:** on that workflow page, open the newest run on `master` that has a finished
+  `publish` job (GitHub asks you to sign in to read its log). Below `nightly-publish: built from
+  <commit>` it lists each file's SHA-256. Compare that with `sha256sum <file>` (Windows:
+  `Get-FileHash <file>`; upper or lower case doesn't matter). The release page itself only shows
+  what is there now, not what the workflow built.
+- **Signature, Windows files:** `Get-AuthenticodeSignature <file>` must say `Valid`, and its
+  `SignerCertificate.Subject` must start with `CN=Sleight of Hand`. The Linux files are not signed.
 
 What a nightly guarantees: green master CI on that exact commit (GitHub's CI run for the push
 of that commit to master), plus the release build's own checks (tests, signing, version and
