@@ -613,7 +613,7 @@ fn checked_runs_siblings_in_the_span_and_unknown_code_behind_a_call() {
 
 /// Finding 5, as the orchestrator narrowed it: a sibling's physical tables
 /// reach the explicit-commit spans (`pending_order_unknown_tables`), but the
-/// default d9 gates on the tables whose order is known. Sibling-only tables
+/// d9 gates on the tables whose order is known. Sibling-only tables
 /// make no finding (`Sub4Commits`); next to known ones they are named as
 /// possibly also pending (`Sub5Commits`).
 /// Breaks (2026-11-13): d9 gates on `pending_physical_tables.len()` ->

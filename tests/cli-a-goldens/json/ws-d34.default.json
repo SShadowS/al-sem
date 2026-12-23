@@ -1,7 +1,13 @@
 {
   "alsemVersion": "cli-a-json-v1",
   "deterministic": true,
-  "diagnostics": [],
+  "diagnostics": [
+    {
+      "code": "DIAG-detect",
+      "message": "d34-commit-in-loop: 1 call inside a loop to a routine that commits not reported (--detector d34-commit-in-callee lists them).",
+      "severity": "info"
+    }
+  ],
   "fingerprintScheme": "al-sem/v2",
   "generatedAt": "1970-01-01T00:00:00Z",
   "kind": "analyze-report",
@@ -103,36 +109,6 @@
         ],
         "affectedTables": [],
         "confidence": {
-          "level": "possible"
-        },
-        "detector": "d34-commit-in-loop",
-        "fingerprint": "359e46389835e5ab",
-        "fixHint": {
-          "description": "Verify the callee really needs to Commit. If the loop is correct as written, hoist the work that requires a Commit (or the Commit itself) outside the loop.",
-          "safety": "medium"
-        },
-        "id": "d34/a75a3c25c5320dcd/5bf249a23dc88d7f4b70ae320b08debd53d26bf9a6eb6a46584f9deee1d574bf/a75a3c25c5320dcd/5bf249a23dc88d7f4b70ae320b08debd53d26bf9a6eb6a46584f9deee1d574bf/loop0/a75a3c25c5320dcd/5bf249a23dc88d7f4b70ae320b08debd53d26bf9a6eb6a46584f9deee1d574bf/cs0",
-        "looseFingerprint": "95d5ae8e23c2da74",
-        "pathCount": 1,
-        "primaryLocation": {
-          "column": 13,
-          "file": "ws:src/Codeunit.al",
-          "line": 31,
-          "objectId": "11111111-0000-0000-0000-00000000d340/Codeunit/51000",
-          "objectName": "D34 Demo",
-          "routineId": "a75a3c25c5320dcd/5bf249a23dc88d7f4b70ae320b08debd53d26bf9a6eb6a46584f9deee1d574bf",
-          "routineName": "TransitiveCommit"
-        },
-        "rootCause": "TransitiveCommit's for loop calls Persist, which commits — per-iteration commits break atomicity even when the Commit isn't visible at the loop site.",
-        "severity": "medium",
-        "title": "Loop reaches a Commit through a callee"
-      },
-      {
-        "affectedObjects": [
-          "11111111-0000-0000-0000-00000000d340/Codeunit/51000"
-        ],
-        "affectedTables": [],
-        "confidence": {
           "level": "likely"
         },
         "detector": "d34-commit-in-loop",
@@ -161,13 +137,12 @@
     "summary": {
       "byDetector": {
         "d19-unused-parameter": 2,
-        "d34-commit-in-loop": 3
+        "d34-commit-in-loop": 2
       },
       "bySeverity": {
         "critical": 1,
         "high": 1,
-        "info": 2,
-        "medium": 1
+        "info": 2
       },
       "detectorStats": [
         {
@@ -328,8 +303,10 @@
         {
           "candidatesConsidered": 6,
           "detector": "d34-commit-in-loop",
-          "findingsEmitted": 3,
-          "skipped": {}
+          "findingsEmitted": 2,
+          "skipped": {
+            "calleeOptIn": 1
+          }
         },
         {
           "candidatesConsidered": 0,
@@ -396,7 +373,7 @@
       "opaqueApps": [],
       "routinesAnalyzed": 6,
       "sourceUnitsParsed": 1,
-      "totalFindings": 5
+      "totalFindings": 4
     }
   },
   "schemaVersion": "1.0.0"

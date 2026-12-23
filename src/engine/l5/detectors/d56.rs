@@ -30,8 +30,8 @@
 //! `(start_line, start_column, field_name)` matches a recorded
 //! `var_assignments` LHS — the same G-15(a) proof d3 uses (a plain read of a
 //! key field, e.g. in a condition, never matches an assignment LHS position
-//! and so never triggers the skip). This closes the residual that kept d56
-//! OPT-IN; it now ships DEFAULT.
+//! and so never triggers the skip). OPT-IN since ENG-994: few of its
+//! findings are useful on real code.
 //!
 //! Severity: medium. Confidence: likely.
 

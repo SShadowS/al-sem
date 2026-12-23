@@ -2628,7 +2628,7 @@ impl<'e> SiteEdge<'e> {
 /// Deliberate detector policy (engine-switch S3.6 audit). The only call sites
 /// with several targeted edges are interface dispatches with several workspace
 /// implementers; the adapter emits those sorted by target id, as L3 did, so the
-/// detectors that read this map (d40/d41/d42/d53/d55/d61 and the shared
+/// detectors that read this map (d40/d41/d42/d55/d61 and the shared
 /// by-var-argument helpers) analyse the implementer with the smallest id. They
 /// read the callee's parameters and parameter roles; implementers share the
 /// interface's signature, but not their bodies. Analysing every implementer is

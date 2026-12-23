@@ -15,8 +15,8 @@
 
 use std::process::Command;
 
-/// Both d10 ids: the default one and, for an unknown key, the opt-in one (ENG-833).
-const DETECTOR: &str = "d10-self-modifying-loop,d10-key-unknown";
+/// The default d10 id and the opt-in ones for an unknown key (ENG-833) or unknown fields (ENG-994).
+const DETECTOR: &str = "d10-self-modifying-loop,d10-key-unknown,d10-writes-unknown";
 
 const SOURCE: &str = r#"table 50870 "G Row"
 {

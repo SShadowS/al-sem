@@ -16,3 +16,8 @@ and its warning line left `policy-diagnostics-out.merged.golden`. Nothing else m
 
 Edited by hand 2026-12-22 (ENG-757): d44 is opt-in, so its statistics row left `degraded-analyze.merged.golden`.
 Nothing else moved.
+
+Edited by hand (ENG-993): d53 was removed, so its statistics row left `degraded-analyze.merged.golden`.
+
+Edited by hand (ENG-994): 24 detectors are opt-in (`FEW_USEFUL` in `src/engine/l5/detectors/mod.rs`), so
+their statistics rows left the same file. So did d10's, opt-in with all its ids.

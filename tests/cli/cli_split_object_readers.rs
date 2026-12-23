@@ -548,11 +548,14 @@ fn policy_hits(order: Order, rule: &str) -> Vec<(String, u64)> {
 /// `analyze --format json` (exit 0): every finding of the detector whose id
 /// starts with `prefix` as `(routineName, objectName, rootCause)`.
 fn analyze_hits(order: Order, prefix: &str) -> Vec<(String, String, String)> {
-    let doc = alsem(
-        order,
-        &["analyze", "{ws}", "--format", "json", "--deterministic"],
-        0,
-    );
+    let name = al_sem::engine::l5::detectors::registered_detectors()
+        .into_iter()
+        .map(|d| d.name)
+        .find(|n| n.starts_with(prefix))
+        .unwrap_or_else(|| panic!("no detector {prefix}"));
+    let mut args = vec!["analyze", "{ws}", "--format", "json", "--deterministic"];
+    args.extend(["--detector", &name]);
+    let doc = alsem(order, &args, 0);
     let mut hits: Vec<(String, String, String)> = doc["payload"]["findings"]
         .as_array()
         .unwrap_or_else(|| panic!("no findings array: {doc}"))

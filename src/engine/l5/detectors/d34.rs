@@ -11,6 +11,8 @@
 //!     commit on the SAME loop. edge.kind == "event-dispatch" → skip.
 //!     Severity: medium. Confidence: possible.
 //!     id = `d34/{routineId}/{loopId}/{callsiteId}`.
+//!     ENG-994: these have the opt-in id [`IN_CALLEE`], since few of them are useful on real code;
+//!     the default id counts them as `calleeOptIn`.
 //!
 //! Within-detector sort by `a.id.cmp(&b.id)` (byte order).
 
@@ -25,18 +27,48 @@ use crate::engine::l5::finding::{
     Evidence, EvidenceStep, Finding, FindingConfidence, FixOption, SourceAnchor,
 };
 use crate::engine::l5::registry::{
-    CONFIGURED_COVER, CONFIGURED_ONLY, DetectorError, DetectorOutput, DetectorStats,
+    CONFIGURED_COVER, CONFIGURED_ONLY, DetectorError, DetectorOutput, DetectorStats, NotReported,
 };
 use crate::program::body::features::{PAnchor, PLoop};
 use crate::program::model::workspace::Model;
 
 pub(crate) const DETECTOR: &str = "d34-commit-in-loop";
+/// ENG-994: the opt-in id for the loops that reach a Commit through a call.
+pub(crate) const IN_CALLEE: &str = "d34-commit-in-callee";
 
+/// (a): the Commits written in the loop itself.
 pub fn detect_d34(
     resolved: &Model,
     ctx: &DetectorContext,
 ) -> Result<DetectorOutput, DetectorError> {
+    detect(resolved, ctx, DETECTOR)
+}
+
+/// (b): the calls in a loop to a routine that commits.
+pub fn detect_d34_in_callee(
+    resolved: &Model,
+    ctx: &DetectorContext,
+) -> Result<DetectorOutput, DetectorError> {
+    detect(resolved, ctx, IN_CALLEE)
+}
+
+/// The run's line on the calls the default id left to [`IN_CALLEE`].
+pub(crate) fn not_reported_line(left_out: &[NotReported]) -> String {
+    let n = left_out.len();
+    let s = if n == 1 { "" } else { "s" };
+    format!(
+        "{DETECTOR}: {n} call{s} inside a loop to a routine that commits not reported \
+         (--detector {IN_CALLEE} lists them)."
+    )
+}
+
+fn detect(
+    resolved: &Model,
+    ctx: &DetectorContext,
+    detector: &'static str,
+) -> Result<DetectorOutput, DetectorError> {
     let ws = &resolved.workspace;
+    let mut not_reported: Vec<NotReported> = Vec::new();
     let fp_index = &ctx.fingerprint_index;
     let mut findings: Vec<Finding> = Vec::new();
     let mut candidates_considered = 0usize;
@@ -71,7 +103,7 @@ pub fn detect_d34(
 
         // (a) Direct: operation_sites kind=="commit" with non-empty loop_stack.
         for site in &routine.operation_sites {
-            if site.kind != "commit" {
+            if detector != DETECTOR || site.kind != "commit" {
                 continue;
             }
             if site.loop_stack.is_empty() {
@@ -99,7 +131,9 @@ pub fn detect_d34(
             );
         }
 
-        // (b) Transitive: in-loop call_sites.
+        // (b) Transitive: in-loop call_sites. This runs for both ids. A call that is no finding is
+        // counted under the callee id alone, so a run of both counts it once (ENG-994).
+        let is_callee_id = detector != DETECTOR;
         for cs in &routine.call_sites {
             if cs.loop_stack.is_empty() {
                 continue;
@@ -145,6 +179,9 @@ pub fn detect_d34(
 
             let call_is_an_arms = only_an_arm(&cs.source_anchor, loop_info);
             if direct_on_same_loop.peek().is_some() {
+                if !is_callee_id {
+                    continue;
+                }
                 // ENG-762: an arm's commit, which (a) left out, still suppresses a code call, as
                 // it always did: its finding would be a new fingerprint. ENG-757 may lift this.
                 let only_by_arms = direct_on_same_loop.all(|s| {
@@ -161,7 +198,17 @@ pub fn detect_d34(
                 continue;
             }
             if !commits || call_is_an_arms {
-                configured_only_sites.insert(cs.id.as_str());
+                if is_callee_id {
+                    configured_only_sites.insert(cs.id.as_str());
+                }
+                continue;
+            }
+
+            if !is_callee_id {
+                not_reported.push(NotReported {
+                    routine_id: routine.id.clone(),
+                    opt_in: Some(IN_CALLEE),
+                });
                 continue;
             }
 
@@ -190,7 +237,9 @@ pub fn detect_d34(
     findings.sort_by(|a, b| a.id.cmp(&b.id));
 
     let emitted = findings.len();
-    let mut stats = DetectorStats::new(DETECTOR, candidates_considered, emitted);
+    let mut stats = DetectorStats::new(detector, candidates_considered, emitted);
+    stats.add_skip("calleeOptIn", not_reported.len() as u64);
+    stats.not_reported = not_reported;
     stats.add_skip("parseIncomplete", skipped_parse_incomplete);
     stats.add_skip("suppressedByDirect", skipped_suppressed_by_direct);
     stats.add_skip(CONFIGURED_ONLY, configured_only_sites.len() as u64);
@@ -361,7 +410,7 @@ fn emit_transitive(
     let mut finding = Finding {
         id,
         root_cause_key,
-        detector: DETECTOR.to_string(),
+        detector: IN_CALLEE.to_string(),
         title: "Loop reaches a Commit through a callee".into(),
         root_cause: format!(
             "{}'s {} loop calls {}, which commits \u{2014} per-iteration commits break atomicity \

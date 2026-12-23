@@ -105,6 +105,8 @@ fn manifest_named_goldens_exist() {
 /// is byte-equivalent (see presets.rs `resolve_analyze_detectors` doc).
 fn inline_suppress_detectors() -> String {
     let mut names: Vec<String> = default_detectors().into_iter().map(|d| d.name).collect();
+    // d3 (the fixture's witness finding) is opt-in since ENG-994.
+    names.push("d3-missing-setloadfields".to_string());
     names.push("d47-io-unsafe-txn".to_string());
     names.join(",")
 }

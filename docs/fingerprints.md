@@ -41,8 +41,8 @@ So:
 | The findings' own record variables renamed | changes | same (the tables are known) |
 | A `Modify` or a `Get` on the same variable added above the findings | changes for the findings on the operations it renumbers; not for d4, whose key names the loop and the variable | same |
 
-`tests/cli/cli_tls403_fingerprint_edits.rs` pins each row for d1, d3, d4, d10, d22, d34
-and d53, one fixture and one edit per row, with `--single-app` on a workspace with no
+`tests/cli/cli_tls403_fingerprint_edits.rs` pins each row for d1, d3, d4, d10, d22
+and d34, one fixture and one edit per row, with `--single-app` on a workspace with no
 dependencies. Other checks and shapes are not measured there: d60, for one, keys the loop
 and the variable as d4 does. For d4, d18 and d60 a renamed variable changes the loose key
 when the table is unknown.

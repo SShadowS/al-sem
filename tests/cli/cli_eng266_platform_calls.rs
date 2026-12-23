@@ -818,7 +818,14 @@ rules:
 
 /// The analyze findings of `detector` on routine `routine`.
 fn findings_of(ws: &Path, detector: &str, routine: &str) -> (Vec<Value>, String) {
-    let (v, raw) = json_of(&["analyze", ws_str(ws), "--format", "json"]);
+    let (v, raw) = json_of(&[
+        "analyze",
+        ws_str(ws),
+        "--format",
+        "json",
+        "--detector",
+        detector,
+    ]);
     let f = v["payload"]["findings"]
         .as_array()
         .into_iter()

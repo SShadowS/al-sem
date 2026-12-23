@@ -80,6 +80,13 @@
               }
             },
             {
+              "id": "d10-writes-unknown",
+              "name": "SelfModifyingLoopWritesUnknown",
+              "shortDescription": {
+                "text": "Loop changes its own record; which fields change is not known"
+              }
+            },
+            {
               "id": "d10-writes-unseen",
               "name": "SelfModifyingLoopWritesUnseen",
               "shortDescription": {
@@ -182,6 +189,13 @@
               "name": "UnfilteredBulkWrite",
               "shortDescription": {
                 "text": "DeleteAll/ModifyAll without a narrowing filter"
+              }
+            },
+            {
+              "id": "d34-commit-in-callee",
+              "name": "CommitInLoopCallee",
+              "shortDescription": {
+                "text": "Loop reaches a Commit through a callee"
               }
             },
             {
@@ -318,13 +332,6 @@
               }
             },
             {
-              "id": "d53-ignored-tryfunction-result",
-              "name": "IgnoredTryFunctionResult",
-              "shortDescription": {
-                "text": "TryFunction result ignored"
-              }
-            },
-            {
               "id": "d54-publish-in-tryfunction-cone",
               "name": "PublishInTryFunctionCone",
               "shortDescription": {
@@ -439,62 +446,7 @@
           ]
         }
       },
-      "results": [
-        {
-          "ruleId": "d14-dead-routine",
-          "level": "note",
-          "message": {
-            "text": "Routine is unreachable from any entry point — DeadHelper on D14EntryPoints is not called from any page action, trigger, OnRun, web service, or event subscriber in this app — appears to be dead code."
-          },
-          "fingerprints": {
-            "al-sem/v2": "8fe74e63d2a7b4e2"
-          },
-          "locations": [
-            {
-              "physicalLocation": {
-                "artifactLocation": {
-                  "uri": "ws:src/codeunit.al"
-                },
-                "region": {
-                  "startLine": 10,
-                  "startColumn": 2
-                }
-              },
-              "logicalLocations": [
-                {
-                  "name": "D14EntryPoints :: DeadHelper"
-                }
-              ]
-            }
-          ],
-          "codeFlows": [
-            {
-              "threadFlows": [
-                {
-                  "locations": [
-                    {
-                      "location": {
-                        "physicalLocation": {
-                          "artifactLocation": {
-                            "uri": "ws:src/codeunit.al"
-                          },
-                          "region": {
-                            "startLine": 10,
-                            "startColumn": 2
-                          }
-                        },
-                        "message": {
-                          "text": "DeadHelper (no inbound edges from entry-point closure)"
-                        }
-                      }
-                    }
-                  ]
-                }
-              ]
-            }
-          ]
-        }
-      ]
+      "results": []
     }
   ]
 }

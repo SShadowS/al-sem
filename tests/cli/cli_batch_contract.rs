@@ -43,6 +43,9 @@ const SEAM: (&str, &str) = ("ALSEM_TEST_SUMMARIZE_DIAGNOSTIC", "1");
 #[cfg(debug_assertions)]
 const SEAM_LINE: &str = "warning: summarize: test seam: a forced non-convergence";
 
+/// What differs between workspace D's two scopes; opt-in (ENG-994).
+const D35: &str = "d35-commit-in-event-subscriber";
+
 /// `exe <args>` from `cwd` with `stdin` piped in: census and trace off,
 /// `RUST_LOG=off`, `env` set.
 fn spawn(exe: &str, args: &[String], cwd: &Path, env: &[(&str, &str)], stdin: &[u8]) -> Output {
@@ -371,8 +374,17 @@ impl Fixture {
             det(&["digest", s, "--routine", "DoWork"]),
             det(&["digest", s, "--routine", "CallLib"]),
             // D, cross-app: the two scopes, two runs on one view.
-            det(&["analyze", d, "--format", "json"]),
-            det(&["analyze", d, "--scope", "all", "--format", "json"]),
+            det(&["analyze", d, "--detector", D35, "--format", "json"]),
+            det(&[
+                "analyze",
+                d,
+                "--detector",
+                D35,
+                "--scope",
+                "all",
+                "--format",
+                "json",
+            ]),
         ]);
         jobs
     }
@@ -543,7 +555,15 @@ fn batch_equals_standalone() {
         let seam = String::from_utf8_lossy(&stderr).matches(SEAM_LINE).count();
         assert_eq!(seam, 1, "B1's precondition: digest's l4 line, once");
     }
-    let primary = index_of(&["analyze", &fx.d, "--format", "json", "--deterministic"]);
+    let primary = index_of(&[
+        "analyze",
+        &fx.d,
+        "--detector",
+        D35,
+        "--format",
+        "json",
+        "--deterministic",
+    ]);
     let scope = |i: usize| alsem(&jobs[i], cwd.path(), &[], b"").stdout;
     let (p, all) = (scope(primary), scope(primary + 1));
     assert!(

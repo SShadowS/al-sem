@@ -20,6 +20,7 @@ fn every_sarif_result_rule_id_is_in_the_rules_catalog() {
         .args(["analyze"])
         .arg(&ws)
         .args(["--format", "sarif", "--single-app"])
+        .args(["--detector", "d19-unused-parameter,d34-commit-in-loop"])
         .output()
         .expect("spawn alsem");
     let stdout = String::from_utf8_lossy(&out.stdout);

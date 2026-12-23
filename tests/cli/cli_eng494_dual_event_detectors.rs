@@ -68,9 +68,26 @@ fn findings_in(
         .clone()
 }
 
-/// `"dNN | <object> | <routine>"` for every finding, primary scope, sorted.
+/// `"dNN | <object> | <routine>"` for every finding of the default set and the opt-in d7, d12, d54,
+/// d55 and d59, primary scope, sorted.
 fn rows() -> Vec<String> {
-    let mut rows: Vec<String> = findings(Scope::Primary, None, false)
+    let mut ids: Vec<String> = al_sem::engine::l5::detectors::default_detectors()
+        .into_iter()
+        .map(|d| d.name)
+        .collect();
+    // One of them may be in the default set again: name each detector once.
+    for id in [
+        "d7-recursive-event-expansion",
+        "d12-dead-integration-event",
+        "d54-publish-in-tryfunction-cone",
+        "d55-event-publish-in-loop",
+        "d59-integrationevent-var-boolean-guard",
+    ] {
+        if !ids.iter().any(|i| i == id) {
+            ids.push(id.to_string());
+        }
+    }
+    let mut rows: Vec<String> = findings(Scope::Primary, Some(&ids.join(",")), false)
         .iter()
         .map(|f| {
             let loc = &f["primaryLocation"];

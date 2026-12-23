@@ -391,9 +391,11 @@ fn findings_of(report: &Value, detector: &str) -> Vec<Value> {
 #[test]
 fn step5_t7_d35_unknown_commit_from_the_fold() {
     let (_dir, ws) = workspace();
-    let (report, err, code) = alsem_json(&["analyze", "<ws>", "--single-app"], &ws);
+    const D35: &str = "d35-commit-in-event-subscriber";
+    let args = ["analyze", "<ws>", "--single-app", "--detector", D35];
+    let (report, err, code) = alsem_json(&args, &ws);
     assert_eq!(code, 0, "analyze exit: {err}");
-    let d35 = findings_of(&report, "d35-commit-in-event-subscriber");
+    let d35 = findings_of(&report, D35);
     assert_eq!(d35.len(), 1, "one d35 finding: {d35:#?}");
     assert_eq!(
         d35[0]["title"], "Commit may be reachable from event subscriber (incomplete call coverage)",

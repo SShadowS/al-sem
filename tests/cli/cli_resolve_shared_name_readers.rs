@@ -214,7 +214,9 @@ fn an_extension_and_a_source_table_of_a_shared_name_keep_their_edges() {
 fn an_event_subscribed_through_a_shared_name_is_not_dead() {
     let t = tempfile::tempdir().unwrap();
     let ws = workspace(t.path());
-    let out = alsem(&ws, &["analyze", "--scope", "all", "--format", "json"]);
+    let mut args = vec!["analyze", "--scope", "all", "--format", "json"];
+    args.extend(["--detector", "d12-dead-integration-event"]);
+    let out = alsem(&ws, &args);
     let v: serde_json::Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}"));
     let d12: Vec<String> = v["payload"]["findings"]
         .as_array()

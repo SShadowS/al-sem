@@ -80,6 +80,13 @@
               }
             },
             {
+              "id": "d10-writes-unknown",
+              "name": "SelfModifyingLoopWritesUnknown",
+              "shortDescription": {
+                "text": "Loop changes its own record; which fields change is not known"
+              }
+            },
+            {
               "id": "d10-writes-unseen",
               "name": "SelfModifyingLoopWritesUnseen",
               "shortDescription": {
@@ -182,6 +189,13 @@
               "name": "UnfilteredBulkWrite",
               "shortDescription": {
                 "text": "DeleteAll/ModifyAll without a narrowing filter"
+              }
+            },
+            {
+              "id": "d34-commit-in-callee",
+              "name": "CommitInLoopCallee",
+              "shortDescription": {
+                "text": "Loop reaches a Commit through a callee"
               }
             },
             {
@@ -318,13 +332,6 @@
               }
             },
             {
-              "id": "d53-ignored-tryfunction-result",
-              "name": "IgnoredTryFunctionResult",
-              "shortDescription": {
-                "text": "TryFunction result ignored"
-              }
-            },
-            {
               "id": "d54-publish-in-tryfunction-cone",
               "name": "PublishInTryFunctionCone",
               "shortDescription": {
@@ -439,164 +446,7 @@
           ]
         }
       },
-      "results": [
-        {
-          "ruleId": "d35-commit-in-event-subscriber",
-          "level": "error",
-          "message": {
-            "text": "Commit reachable from event subscriber (via callee) — OnAfterValidateTransitive is an event subscriber that transitively reaches Commit through its callees — the publisher cannot roll back the committed state if its work later fails."
-          },
-          "fingerprints": {
-            "al-sem/v2": "b3ca233d9570d451"
-          },
-          "locations": [
-            {
-              "physicalLocation": {
-                "artifactLocation": {
-                  "uri": "ws:src/Codeunit.al"
-                },
-                "region": {
-                  "startLine": 12,
-                  "startColumn": 5
-                }
-              },
-              "logicalLocations": [
-                {
-                  "name": "D35 Demo :: OnAfterValidateTransitive"
-                }
-              ]
-            }
-          ],
-          "codeFlows": [
-            {
-              "threadFlows": [
-                {
-                  "locations": [
-                    {
-                      "location": {
-                        "physicalLocation": {
-                          "artifactLocation": {
-                            "uri": "ws:src/Codeunit.al"
-                          },
-                          "region": {
-                            "startLine": 12,
-                            "startColumn": 5
-                          }
-                        },
-                        "message": {
-                          "text": "[EventSubscriber] OnAfterValidateTransitive transitively commits (mayCommit(summary) == \"yes\")"
-                        }
-                      }
-                    },
-                    {
-                      "location": {
-                        "physicalLocation": {
-                          "artifactLocation": {
-                            "uri": "ws:src/Codeunit.al"
-                          },
-                          "region": {
-                            "startLine": 14,
-                            "startColumn": 9
-                          }
-                        },
-                        "message": {
-                          "text": "calls PersistAudit"
-                        }
-                      }
-                    },
-                    {
-                      "location": {
-                        "physicalLocation": {
-                          "artifactLocation": {
-                            "uri": "ws:src/Codeunit.al"
-                          },
-                          "region": {
-                            "startLine": 32,
-                            "startColumn": 9
-                          }
-                        },
-                        "message": {
-                          "text": "Commit"
-                        }
-                      }
-                    }
-                  ]
-                }
-              ]
-            }
-          ]
-        },
-        {
-          "ruleId": "d35-commit-in-event-subscriber",
-          "level": "error",
-          "message": {
-            "text": "Commit reachable from event subscriber — OnAfterPostDirect is an event subscriber that calls Commit directly — the publisher cannot roll back the committed state if its work later fails."
-          },
-          "fingerprints": {
-            "al-sem/v2": "aa8df1015850eade"
-          },
-          "locations": [
-            {
-              "physicalLocation": {
-                "artifactLocation": {
-                  "uri": "ws:src/Codeunit.al"
-                },
-                "region": {
-                  "startLine": 7,
-                  "startColumn": 9
-                }
-              },
-              "logicalLocations": [
-                {
-                  "name": "D35 Demo :: OnAfterPostDirect"
-                }
-              ]
-            }
-          ],
-          "codeFlows": [
-            {
-              "threadFlows": [
-                {
-                  "locations": [
-                    {
-                      "location": {
-                        "physicalLocation": {
-                          "artifactLocation": {
-                            "uri": "ws:src/Codeunit.al"
-                          },
-                          "region": {
-                            "startLine": 5,
-                            "startColumn": 5
-                          }
-                        },
-                        "message": {
-                          "text": "[EventSubscriber] OnAfterPostDirect"
-                        }
-                      }
-                    },
-                    {
-                      "location": {
-                        "physicalLocation": {
-                          "artifactLocation": {
-                            "uri": "ws:src/Codeunit.al"
-                          },
-                          "region": {
-                            "startLine": 7,
-                            "startColumn": 9
-                          }
-                        },
-                        "message": {
-                          "text": "Commit"
-                        }
-                      }
-                    }
-                  ]
-                }
-              ]
-            }
-          ]
-        }
-      ]
+      "results": []
     }
   ]
 }

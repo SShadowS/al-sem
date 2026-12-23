@@ -17,12 +17,6 @@
   },
   {
     "candidatesConsidered": 5,
-    "detector": "d3-missing-setloadfields",
-    "findingsEmitted": 0,
-    "skipped": {}
-  },
-  {
-    "candidatesConsidered": 5,
     "detector": "d4-repeated-lookup-in-loop",
     "findingsEmitted": 0,
     "skipped": {
@@ -38,6 +32,89 @@
     }
   },
   {
+    "candidatesConsidered": 3,
+    "detector": "d13-cross-app-internal-call",
+    "findingsEmitted": 0,
+    "skipped": {
+      "other": 3
+    }
+  },
+  {
+    "candidatesConsidered": 0,
+    "detector": "d29-subscriber-modify-on-event-record",
+    "findingsEmitted": 0,
+    "skipped": {}
+  },
+  {
+    "candidatesConsidered": 0,
+    "detector": "d32-constant-boolean-parameter",
+    "findingsEmitted": 0,
+    "skipped": {
+      "noBooleanParams": 1,
+      "nonLocal": 4
+    }
+  },
+  {
+    "candidatesConsidered": 5,
+    "detector": "d34-commit-in-loop",
+    "findingsEmitted": 0,
+    "skipped": {}
+  },
+  {
+    "candidatesConsidered": 0,
+    "detector": "d36-late-setloadfields",
+    "findingsEmitted": 0,
+    "skipped": {}
+  },
+  {
+    "candidatesConsidered": 0,
+    "detector": "d42-cross-call-wrong-setloadfields",
+    "findingsEmitted": 0,
+    "skipped": {}
+  },
+  {
+    "candidatesConsidered": 0,
+    "detector": "d17-min-version-drift",
+    "findingsEmitted": 0,
+    "skipped": {}
+  },
+  {
+    "candidatesConsidered": 0,
+    "detector": "d8-commit-in-transaction",
+    "findingsEmitted": 0,
+    "skipped": {}
+  },
+  {
+    "candidatesConsidered": 0,
+    "detector": "d45-event-transitive-table-exposure",
+    "findingsEmitted": 0,
+    "skipped": {}
+  },
+  {
+    "candidatesConsidered": 5,
+    "detector": "d10-self-modifying-loop",
+    "findingsEmitted": 0,
+    "skipped": {}
+  },
+  {
+    "candidatesConsidered": 0,
+    "detector": "d43-event-ishandled-skip",
+    "findingsEmitted": 0,
+    "skipped": {}
+  },
+  {
+    "candidatesConsidered": 0,
+    "detector": "d44-event-multi-subscriber-overlap",
+    "findingsEmitted": 0,
+    "skipped": {}
+  },
+  {
+    "candidatesConsidered": 5,
+    "detector": "d3-missing-setloadfields",
+    "findingsEmitted": 0,
+    "skipped": {}
+  },
+  {
     "candidatesConsidered": 0,
     "detector": "d7-recursive-event-expansion",
     "findingsEmitted": 0,
@@ -46,12 +123,6 @@
   {
     "candidatesConsidered": 0,
     "detector": "d9-transaction-span-summary",
-    "findingsEmitted": 0,
-    "skipped": {}
-  },
-  {
-    "candidatesConsidered": 5,
-    "detector": "d10-self-modifying-loop",
     "findingsEmitted": 0,
     "skipped": {}
   },
@@ -66,14 +137,6 @@
     "detector": "d12-dead-integration-event",
     "findingsEmitted": 0,
     "skipped": {}
-  },
-  {
-    "candidatesConsidered": 3,
-    "detector": "d13-cross-app-internal-call",
-    "findingsEmitted": 0,
-    "skipped": {
-      "other": 3
-    }
   },
   {
     "candidatesConsidered": 5,
@@ -123,40 +186,13 @@
   },
   {
     "candidatesConsidered": 0,
-    "detector": "d29-subscriber-modify-on-event-record",
-    "findingsEmitted": 0,
-    "skipped": {}
-  },
-  {
-    "candidatesConsidered": 0,
-    "detector": "d32-constant-boolean-parameter",
-    "findingsEmitted": 0,
-    "skipped": {
-      "noBooleanParams": 1,
-      "nonLocal": 4
-    }
-  },
-  {
-    "candidatesConsidered": 0,
     "detector": "d33-unfiltered-bulk-write",
-    "findingsEmitted": 0,
-    "skipped": {}
-  },
-  {
-    "candidatesConsidered": 5,
-    "detector": "d34-commit-in-loop",
     "findingsEmitted": 0,
     "skipped": {}
   },
   {
     "candidatesConsidered": 0,
     "detector": "d35-commit-in-event-subscriber",
-    "findingsEmitted": 0,
-    "skipped": {}
-  },
-  {
-    "candidatesConsidered": 0,
-    "detector": "d36-late-setloadfields",
     "findingsEmitted": 0,
     "skipped": {}
   },
@@ -181,42 +217,6 @@
   {
     "candidatesConsidered": 0,
     "detector": "d41-transitive-filter-loss",
-    "findingsEmitted": 0,
-    "skipped": {}
-  },
-  {
-    "candidatesConsidered": 0,
-    "detector": "d42-cross-call-wrong-setloadfields",
-    "findingsEmitted": 0,
-    "skipped": {}
-  },
-  {
-    "candidatesConsidered": 0,
-    "detector": "d17-min-version-drift",
-    "findingsEmitted": 0,
-    "skipped": {}
-  },
-  {
-    "candidatesConsidered": 0,
-    "detector": "d8-commit-in-transaction",
-    "findingsEmitted": 0,
-    "skipped": {}
-  },
-  {
-    "candidatesConsidered": 0,
-    "detector": "d45-event-transitive-table-exposure",
-    "findingsEmitted": 0,
-    "skipped": {}
-  },
-  {
-    "candidatesConsidered": 0,
-    "detector": "d43-event-ishandled-skip",
-    "findingsEmitted": 0,
-    "skipped": {}
-  },
-  {
-    "candidatesConsidered": 0,
-    "detector": "d44-event-multi-subscriber-overlap",
     "findingsEmitted": 0,
     "skipped": {}
   }

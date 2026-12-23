@@ -789,7 +789,7 @@ fn d44_anchors_on_the_workspace_subscriber() {
 /// reports the same findings through `project_r4_findings_cross_app` as through the
 /// single-app `project_r4_findings` over the program-backed model. Before S7.6 the
 /// cross-app context had no call-site index, root classifications or ordering
-/// facts, so the detectors reading them (d40/d41/d42/d47/d49/d50/d51/d53/d55/d61)
+/// facts, so the detectors reading them (d40/d41/d42/d47/d49/d50/d51/d55/d61)
 /// were blind there.
 ///
 /// Discrimination (2026-10-06): restoring the EMPTY call-site index in

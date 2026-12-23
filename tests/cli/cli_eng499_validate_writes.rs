@@ -627,6 +627,7 @@ fn reported(dir: &Path) -> BTreeSet<String> {
 fn d11_findings(dir: &Path, extra: &[&str]) -> Vec<serde_json::Value> {
     let out = Command::new(env!("CARGO_BIN_EXE_alsem"))
         .args(["analyze", "ws", "--format", "json"])
+        .args(["--detector", "d11-modify-without-get"])
         .args(extra)
         .current_dir(dir)
         .env("RUST_LOG", "off")

@@ -1,8 +1,8 @@
 //! The ported L5 detectors. Each module ports one al-sem detector; the registered
 //! list grows as each wave lands. Currently: d4 (R4-0), d5/d10/d11/d18/d21/d36 (R4-A),
 //! d22/d33 (R4-B), d7/d12/d38 (R4-C), d8/d9/d34/d35 (R4-D), d32 (reverse-call-graph wave),
-//! d50 (R4-H checked-run-implicit-commit), d52/d53/d54/d55/d56/d57/d58/d59/d60
-//! (BCQuality wave, bulk-write-param-no-temp-guard / ignored-tryfunction-result /
+//! d50 (R4-H checked-run-implicit-commit), d52/d54/d55/d56/d57/d58/d59/d60
+//! (BCQuality wave, bulk-write-param-no-temp-guard /
 //! publish-in-tryfunction-cone / event-publish-in-loop /
 //! clone-before-write-in-loop / singleinstance-growing-state /
 //! query-filter-after-open / integrationevent-var-boolean-guard /
@@ -53,7 +53,6 @@ pub mod d5;
 pub mod d50;
 pub mod d51;
 pub mod d52;
-pub mod d53;
 pub mod d54;
 pub mod d55;
 pub mod d56;
@@ -2608,30 +2607,66 @@ pub(crate) fn dedupe_alternate_declarations(
 /// [`default_detectors`] defines that default set; this list is it followed by
 /// [`opt_in_detectors`].
 ///
-/// DEFAULT order (38): d1, d2, d3, d4, d5, d7, d9, d10, d11, d12, d13, d14,
-///   d16, d18, d19, d20, d21, d22, d29, d32, d33, d34, d35, d36, d37, d38,
-///   d39, d41, d42, d52, d53, d54, d55, d56, d57, d58, d59, d60.
-/// OPT_IN order (23):  d40, d46, d47, d48, d49, d50, d51, d17, d8, d45, d61, d62, d63, d64,
-///   d65, d68, d69, d70, d66, d10-key-unknown, d10-writes-unseen, d43, d44.
+/// DEFAULT order (12): d1, d2, d4, d5, d13, d29, d32, d34, d36, d42, d57, d60.
+/// OPT_IN order (26, then [`FEW_USEFUL`]):  d40, d46, d47, d48, d49, d50, d51, d17, d8, d45, d61, d62, d63, d64,
+///   d65, d68, d69, d70, d66, d10, d10-key-unknown, d10-writes-unseen, d43, d44, d10-writes-unknown,
+///   d34-commit-in-callee.
 pub fn registered_detectors() -> Vec<Detector> {
     let mut all = default_detectors();
     all.extend(opt_in_detectors());
     all
 }
 
+/// Former default detectors that are opt-in because few of their findings are useful on real code
+/// (ENG-994): the owner's list of 2026-12-22, after an independent judging of findings on Microsoft's
+/// open code. To bring one back: delete its line, and move its name in `default_and_opt_in_membership`.
+const FEW_USEFUL: &[&str] = &[
+    d3::DETECTOR,
+    d7::DETECTOR,
+    d9::DETECTOR,
+    d11::DETECTOR,
+    d12::DETECTOR,
+    d14::DETECTOR,
+    d16::DETECTOR,
+    d18::DETECTOR,
+    d19::DETECTOR,
+    d20::DETECTOR,
+    d21::DETECTOR,
+    d22::DETECTOR,
+    d33::DETECTOR,
+    d35::DETECTOR,
+    d37::DETECTOR,
+    d38::DETECTOR,
+    d39::DETECTOR,
+    d41::DETECTOR,
+    d52::DETECTOR,
+    d54::DETECTOR,
+    d55::DETECTOR,
+    d56::DETECTOR,
+    d58::DETECTOR,
+    d59::DETECTOR,
+];
+
 /// The DEFAULT detector set: what `alsem analyze` runs with no `--detector` or
 /// `--preset`, and what digest, prove, fingerprint, `diff --strict`, events and
 /// policy check run (on their `View`, #160).
-/// Which function a detector sits in IS its class: demote one by moving its
-/// entry to [`opt_in_detectors`].
+/// Demote a detector by moving its entry from [`default_candidates`] to
+/// [`opt_in_detectors`], or by a line in [`FEW_USEFUL`].
 pub fn default_detectors() -> Vec<Detector> {
+    let mut all = default_candidates();
+    all.retain(|d| !FEW_USEFUL.contains(&d.name.as_str()));
+    all
+}
+
+/// The default set with the [`FEW_USEFUL`] detectors still in it.
+fn default_candidates() -> Vec<Detector> {
     // `requires` bits (W1.0): derived from the per-detector `ctx.<field>` audit +
     // the indirect-consumption grep (helpers reading substrate fields are attributed
     // to their callers). `0` = core-only (reads only always-built context). See
     // `registry::substrate`. Under-declaration is caught by the full-vs-minimal
     // parity test (`tests/gap/gap_detector_substrate_parity.rs`).
     vec![
-        // --- DEFAULT_DETECTORS (40: al-sem registry order, then the BCQuality-wave defaults) ---
+        // --- DEFAULT_DETECTORS (al-sem registry order, then the BCQuality-wave defaults) ---
         Detector {
             name: d1::DETECTOR.to_string(),
             run: d1::detect_d1,
@@ -2696,14 +2731,6 @@ pub fn default_detectors() -> Vec<Detector> {
             short_description: "Transaction span summary (info)",
             concern: Concern::Behaviour,
             requires: substrate::TRANSACTION_SPANS,
-        },
-        Detector {
-            name: d10::DETECTOR.to_string(),
-            run: d10::detect_d10,
-            rule_name: "SelfModifyingLoop",
-            short_description: "Self-modifying loop",
-            concern: Concern::Behaviour,
-            requires: substrate::CLOSED_WORLD_TEMP,
         },
         Detector {
             name: d11::DETECTOR.to_string(),
@@ -2888,15 +2915,6 @@ pub fn default_detectors() -> Vec<Detector> {
             concern: Concern::Behaviour,
             requires: substrate::CLOSED_WORLD_TEMP,
         },
-        // d53: BCQuality wave (ignored-tryfunction-result).
-        Detector {
-            name: d53::DETECTOR.to_string(),
-            run: d53::detect_d53,
-            rule_name: "IgnoredTryFunctionResult",
-            short_description: "TryFunction result ignored",
-            concern: Concern::Behaviour,
-            requires: 0,
-        },
         // d54: BCQuality wave (publish-in-tryfunction-cone).
         Detector {
             name: d54::DETECTOR.to_string(),
@@ -2967,9 +2985,10 @@ pub fn default_detectors() -> Vec<Detector> {
 }
 
 /// The OPT-IN detector set: run only when named by `--detector` or a preset.
+/// The [`FEW_USEFUL`] detectors come last.
 pub fn opt_in_detectors() -> Vec<Detector> {
-    vec![
-        // --- OPT_IN_DETECTORS (18: al-sem opt-in order, then the BCQuality-wave opt-ins, then
+    let mut all = vec![
+        // --- OPT_IN_DETECTORS (al-sem opt-in order, then the BCQuality-wave opt-ins, then
         // ENG-719's and ENG-718's) ---
         // d40: OPT-IN in al-sem (transitive-load-missing).
         Detector {
@@ -3167,6 +3186,17 @@ pub fn opt_in_detectors() -> Vec<Detector> {
             concern: Concern::Maintainability,
             requires: 0,
         },
+        // d10: OPT-IN with all its ids (ENG-994, owner decision 2026-12-22); not back before ENG-834.
+        // It stays before its other ids: the first one registered prints as the bare `d10`
+        // (`focus.rs`).
+        Detector {
+            name: d10::DETECTOR.to_string(),
+            run: d10::detect_d10,
+            rule_name: "SelfModifyingLoop",
+            short_description: "Self-modifying loop",
+            concern: Concern::Behaviour,
+            requires: substrate::CLOSED_WORLD_TEMP,
+        },
         // d10-key-unknown: OPT-IN (ENG-833) until the engine reads more of these keys (ENG-834).
         Detector {
             name: d10::KEY_UNKNOWN.to_string(),
@@ -3206,7 +3236,29 @@ pub fn opt_in_detectors() -> Vec<Detector> {
             concern: Concern::Behaviour,
             requires: substrate::SUMMARIES,
         },
-    ]
+        // d10-writes-unknown: OPT-IN (ENG-994), as FEW_USEFUL.
+        Detector {
+            name: d10::WRITES_UNKNOWN.to_string(),
+            run: d10::detect_d10_writes_unknown,
+            rule_name: "SelfModifyingLoopWritesUnknown",
+            short_description: "Loop changes its own record; which fields change is not known",
+            concern: Concern::Behaviour,
+            requires: substrate::CLOSED_WORLD_TEMP,
+        },
+        // d34-commit-in-callee: OPT-IN (ENG-994), as FEW_USEFUL.
+        Detector {
+            name: d34::IN_CALLEE.to_string(),
+            run: d34::detect_d34_in_callee,
+            rule_name: "CommitInLoopCallee",
+            short_description: "Loop reaches a Commit through a callee",
+            concern: Concern::Behaviour,
+            requires: substrate::SUMMARIES,
+        },
+    ];
+    let mut few_useful = default_candidates();
+    few_useful.retain(|d| FEW_USEFUL.contains(&d.name.as_str()));
+    all.extend(few_useful);
+    all
 }
 
 #[cfg(test)]
@@ -3242,7 +3294,8 @@ mod tests {
         // (3) the opt-in set is exactly the owner-decided 15, plus d68/d69 (ENG-719), d70
         // (ENG-718) and d66 (ENG-741), opt-in until their CDO/DO triage, and d10-key-unknown
         // (ENG-833) and d10-writes-unseen (ENG-871), opt-in until ENG-834 and ENG-793, d43
-        // (ENG-746, owner decision 2026-12-22), and d44 (ENG-757), opt-in until ENG-972.
+        // (ENG-746, owner decision 2026-12-22), d44 (ENG-757), opt-in until ENG-972, and
+        // ENG-994's d10, two new ids and FEW_USEFUL (owner decisions 2026-12-22).
         let expected_opt_in = [
             "d40-transitive-load-missing",
             "d46-commit-in-lifecycle",
@@ -3263,16 +3316,58 @@ mod tests {
             "d69-findfirst-before-next-loop",
             "d70-hard-coded-object-id",
             "d66-hard-coded-related-value",
+            "d10-self-modifying-loop",
             "d10-key-unknown",
             "d10-writes-unseen",
             "d43-event-ishandled-skip",
             "d44-event-multi-subscriber-overlap",
+            "d10-writes-unknown",
+            "d34-commit-in-callee",
+            // FEW_USEFUL.
+            "d3-missing-setloadfields",
+            "d7-recursive-event-expansion",
+            "d9-transaction-span-summary",
+            "d11-modify-without-get",
+            "d12-dead-integration-event",
+            "d14-dead-routine",
+            "d16-obsolete-routine-call",
+            "d18-constant-filter-in-loop",
+            "d19-unused-parameter",
+            "d20-unreachable-after-exit",
+            "d21-read-without-load",
+            "d22-flowfield-without-calcfields",
+            "d33-unfiltered-bulk-write",
+            "d35-commit-in-event-subscriber",
+            "d37-validate-without-persist",
+            "d38-subscriber-to-obsolete-event",
+            "d39-record-left-dirty-across-chain",
+            "d41-transitive-filter-loss",
+            "d52-bulk-write-param-no-temp-guard",
+            "d54-publish-in-tryfunction-cone",
+            "d55-event-publish-in-loop",
+            "d56-clone-before-write-in-loop",
+            "d58-query-filter-after-open",
+            "d59-integrationevent-var-boolean-guard",
         ];
         assert_eq!(opt_in, expected_opt_in, "opt-in set changed");
 
-        // (4) counts: a default deleted outright passes (1)-(3).
-        assert_eq!(default.len(), 38, "default_detectors() count");
-        assert_eq!(all.len(), 61, "registered_detectors() count");
+        // (4) the default set, whole: a detector deleted outright, or a name in FEW_USEFUL that
+        // matches no entry, passes (1)-(3).
+        let expected_default = [
+            "d1-db-op-in-loop",
+            "d2-event-fanout-in-loop",
+            "d4-repeated-lookup-in-loop",
+            "d5-set-based-opportunity",
+            "d13-cross-app-internal-call",
+            "d29-subscriber-modify-on-event-record",
+            "d32-constant-boolean-parameter",
+            "d34-commit-in-loop",
+            "d36-late-setloadfields",
+            "d42-cross-call-wrong-setloadfields",
+            "d57-singleinstance-growing-state",
+            "d60-upgrade-loop-should-be-datatransfer",
+        ];
+        assert_eq!(default, expected_default, "default set changed");
     }
 
     fn rec_var(id: &str, name: &str, table_id: Option<&str>) -> ModelRecordVariable {

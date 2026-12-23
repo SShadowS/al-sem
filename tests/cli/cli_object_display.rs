@@ -1036,8 +1036,7 @@ fn escaped_names_are_logical_in_contract_and_shape_hashes() {
 
 /// T9. A record variable of a table that is not loaded is described by its
 /// declared type text, unescaped once: d1's "type not loaded" text and d52's
-/// fallback both read `Missing "Z" T`. Both detectors are default, so this runs
-/// the real `alsem analyze`.
+/// fallback both read `Missing "Z" T`. This runs the real `alsem analyze`.
 ///
 /// Discrimination: revert the unescape in `table_display::describe_table` tier 2
 /// -> `Missing ""Z"" T (type not loaded)`; fails. Revert it in d52 -> d52's text
@@ -1057,6 +1056,8 @@ fn unloaded_escaped_table_is_described_by_its_logical_name() {
         "--format",
         "json",
         "--deterministic",
+        "--detector",
+        "d1-db-op-in-loop,d52-bulk-write-param-no-temp-guard",
     ]);
     assert_eq!(code, 0, "{doc}");
     let causes: Vec<&str> = doc["payload"]["findings"]
@@ -1357,6 +1358,8 @@ fn split_object_analyze_locations_name_the_declaring_object() {
         "--format",
         "json",
         "--deterministic",
+        "--detector",
+        "d33-unfiltered-bulk-write",
     ]);
     assert_eq!(code, 0, "{doc}");
     let mut got: Vec<(String, String, String)> = doc["payload"]["findings"]

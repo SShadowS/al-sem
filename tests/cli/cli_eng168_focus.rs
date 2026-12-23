@@ -21,11 +21,15 @@ fn corpus(fixture: &str) -> PathBuf {
         .join(fixture)
 }
 
+/// The detectors these fixtures' findings come from, named: some are opt-in.
+const DETECTORS: &str = "d14-dead-routine,d19-unused-parameter,d34-commit-in-callee,\
+                         d34-commit-in-loop,d35-commit-in-event-subscriber";
+
 fn args(ws: &Path, format: OutputFormat, focus: Option<&str>) -> AnalyzeArgs {
     AnalyzeArgs {
         workspace: ws.to_string_lossy().to_string(),
         min_severity: None,
-        detector: None,
+        detector: Some(DETECTORS.to_string()),
         preset: None,
         scope: Scope::Primary,
         limit: None,
@@ -87,7 +91,7 @@ fn behaviour_hides_maintainability_and_keeps_shown_findings_byte_equal() {
         .as_array()
         .unwrap()
         .iter()
-        .filter(|f| f["detector"] == "d34-commit-in-loop")
+        .filter(|f| f["detector"].as_str().unwrap().starts_with("d34-"))
         .collect();
     let shown: Vec<&Value> = focused["payload"]["findings"]
         .as_array()
@@ -120,14 +124,14 @@ fn behaviour_hides_maintainability_and_keeps_shown_findings_byte_equal() {
 ///
 /// Mutation (2026-11-20): moved the focus partition after `--limit` in
 /// `analyze_view` -> the limit kept a d19 that focus then hid: the run showed
-/// `[]`, not `["d34-commit-in-loop"]` (red); restored, green.
+/// `[]`, not the d34 finding (red); restored, green.
 #[test]
 fn focus_applies_before_limit() {
     let ws = d34_ws();
     let mut a = args(&ws, OutputFormat::Json, Some("behaviour"));
     a.limit = Some(1);
     let v = json(&a);
-    assert_eq!(detectors(&v), ["d34-commit-in-loop"]);
+    assert_eq!(detectors(&v), ["d34-commit-in-callee"]);
     assert_eq!(v["payload"]["summary"]["hidden"]["total"], 2);
 }
 
@@ -162,7 +166,7 @@ fn hidden_counts_are_taken_before_the_baseline() {
     let shown = v["payload"]["findings"].as_array().unwrap();
     assert_eq!(shown.len(), 3, "{shown:#?}");
     for f in shown {
-        assert_eq!(f["detector"], "d34-commit-in-loop");
+        assert!(f["detector"].as_str().unwrap().starts_with("d34-"));
         assert!(
             f["evidencePath"].as_array().is_some_and(|p| !p.is_empty()),
             "d34 carries its evidence: {f:#}"
@@ -442,7 +446,14 @@ fn sarif_states_hidden_and_warns_beside_the_degraded_warning() {
         .iter()
         .map(|r| r["ruleId"].as_str().unwrap())
         .collect();
-    assert_eq!(rules, ["d34-commit-in-loop"; 3]);
+    assert_eq!(
+        rules,
+        [
+            "d34-commit-in-callee",
+            "d34-commit-in-loop",
+            "d34-commit-in-loop"
+        ]
+    );
     assert_eq!(
         warnings.last().map(String::as_str),
         Some("--focus: a partial report (2 findings hidden); do not upload it as the full scan")
@@ -546,6 +557,7 @@ fn a_refused_batch_job_keeps_the_baseline_it_names() {
 fn preset_member_of_another_concern_is_hidden_and_counted() {
     let ws = corpus("ws-txn-d48-pos");
     let mut a = args(&ws, OutputFormat::Json, None);
+    a.detector = None;
     a.preset = Some("transaction-integrity".to_string());
     let plain = json(&a);
     let d48 = detectors(&plain)

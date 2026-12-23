@@ -799,11 +799,20 @@ fn evidence_anchors_open_to_what_they_describe() {
     let mut all = Checked::default();
     let mut per_run = Vec::new();
     let mut failures = Vec::new();
+    // Every detector: the more findings, the more anchors.
+    let detectors: Vec<String> = al_sem::engine::l5::detectors::registered_detectors()
+        .into_iter()
+        .map(|d| d.name)
+        .collect();
+    let detectors = detectors.join(",");
     for (ws, argv) in &runs {
         let ws_s = ws.to_string_lossy().into_owned();
         let label = format!("{} {}", argv.join(" "), ws.file_name().unwrap().display());
         let mut a = argv.clone();
         a.extend([ws_s.as_str(), "--format", "json"]);
+        if argv[0] == "analyze" {
+            a.extend(["--detector", detectors.as_str()]);
+        }
         let (out, err, code) = run_alsem(&a);
         assert_eq!(code, 0, "{label}: {err}");
         let doc: Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{label}: {e}"));

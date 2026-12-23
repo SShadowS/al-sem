@@ -187,7 +187,7 @@ impl TransactionSpan {
 
     /// ENG-24 (orchestrator ruling): the pending physical tables whose order
     /// is known (`pending_physical_tables` minus
-    /// `pending_order_unknown_tables`): what the default detectors d8 and d9
+    /// `pending_order_unknown_tables`): what the detectors d8 and d9
     /// gate on and list; the order-unknown ones only appear in their text.
     pub fn known_order_pending_tables(&self) -> Vec<String> {
         self.pending_physical_tables

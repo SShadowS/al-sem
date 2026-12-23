@@ -1112,7 +1112,7 @@
       "findings": [
         "d19-unused-parameter|al-sem/v2=44cb8ee13ebd0cd9",
         "d19-unused-parameter|al-sem/v2=a9096532f23fe9ec",
-        "d34-commit-in-loop|al-sem/v2=359e46389835e5ab",
+        "d34-commit-in-callee|al-sem/v2=bf32e4b2eafaa961",
         "d34-commit-in-loop|al-sem/v2=567b88834bfe6be3",
         "d34-commit-in-loop|al-sem/v2=5d72d4ffd244bc51"
       ],
@@ -1130,7 +1130,7 @@
         "11111111-0000-0000-0000-00000000d340:Codeunit:51000#a1b9cc4ad880cc9614f28dfa11dcdc8eeca1411055296c89a3f5c9590d6848f7/op0",
         "11111111-0000-0000-0000-00000000d340:Codeunit:51000#fc47fa3cd873bd2861e56846998566c2c2f273bd68a11f52e7bee8c3d2d1d021"
       ],
-      "baseline": "{\n  \"schemaVersion\": \"3\",\n  \"fingerprintScheme\": \"al-sem/v2\",\n  \"generatedAt\": \"1970-01-01T00:00:00.000Z\",\n  \"universe\": \"cross-app\",\n  \"primaryApp\": \"11111111-0000-0000-0000-00000000d340\",\n  \"bodiedApps\": [],\n  \"loadedApps\": [],\n  \"fingerprints\": [\n    \"359e46389835e5ab\",\n    \"44cb8ee13ebd0cd9\",\n    \"567b88834bfe6be3\",\n    \"5d72d4ffd244bc51\",\n    \"a9096532f23fe9ec\"\n  ],\n  \"entries\": [\n    {\n      \"fingerprint\": \"359e46389835e5ab\",\n      \"detector\": \"d34-commit-in-loop\",\n      \"scope\": \"primary\"\n    },\n    {\n      \"fingerprint\": \"44cb8ee13ebd0cd9\",\n      \"detector\": \"d19-unused-parameter\",\n      \"scope\": \"primary\"\n    },\n    {\n      \"fingerprint\": \"567b88834bfe6be3\",\n      \"detector\": \"d34-commit-in-loop\",\n      \"scope\": \"primary\"\n    },\n    {\n      \"fingerprint\": \"5d72d4ffd244bc51\",\n      \"detector\": \"d34-commit-in-loop\",\n      \"scope\": \"primary\"\n    },\n    {\n      \"fingerprint\": \"a9096532f23fe9ec\",\n      \"detector\": \"d19-unused-parameter\",\n      \"scope\": \"primary\"\n    }\n  ]\n}\n"
+      "baseline": "{\n  \"schemaVersion\": \"3\",\n  \"fingerprintScheme\": \"al-sem/v2\",\n  \"generatedAt\": \"1970-01-01T00:00:00.000Z\",\n  \"universe\": \"cross-app\",\n  \"primaryApp\": \"11111111-0000-0000-0000-00000000d340\",\n  \"bodiedApps\": [],\n  \"loadedApps\": [],\n  \"fingerprints\": [\n    \"44cb8ee13ebd0cd9\",\n    \"567b88834bfe6be3\",\n    \"5d72d4ffd244bc51\",\n    \"a9096532f23fe9ec\",\n    \"bf32e4b2eafaa961\"\n  ],\n  \"entries\": [\n    {\n      \"fingerprint\": \"44cb8ee13ebd0cd9\",\n      \"detector\": \"d19-unused-parameter\",\n      \"scope\": \"primary\"\n    },\n    {\n      \"fingerprint\": \"567b88834bfe6be3\",\n      \"detector\": \"d34-commit-in-loop\",\n      \"scope\": \"primary\"\n    },\n    {\n      \"fingerprint\": \"5d72d4ffd244bc51\",\n      \"detector\": \"d34-commit-in-loop\",\n      \"scope\": \"primary\"\n    },\n    {\n      \"fingerprint\": \"a9096532f23fe9ec\",\n      \"detector\": \"d19-unused-parameter\",\n      \"scope\": \"primary\"\n    },\n    {\n      \"fingerprint\": \"bf32e4b2eafaa961\",\n      \"detector\": \"d34-commit-in-callee\",\n      \"scope\": \"primary\"\n    }\n  ]\n}\n"
     },
     "r0-corpus/ws-d35": {
       "findings": [
@@ -1527,20 +1527,16 @@
       "baseline": "{\n  \"schemaVersion\": \"1\",\n  \"generatedAt\": \"1970-01-01T00:00:00.000Z\",\n  \"fingerprints\": [\n    \"918d6dcea706ee09\",\n    \"993c163b4ffb3b67\",\n    \"ba313684458dfc60\"\n  ]\n}\n"
     },
     "r0-corpus/ws-d53": {
-      "findings": [
-        "d53-ignored-tryfunction-result|al-sem/v2=a39f02abb637417c"
-      ],
+      "findings": [],
       "stableIds": [
         "11111111-0000-0000-0000-00000000d530:Codeunit:50921#44a6f7238defa280add677e4daec5815b559b5c37c2d172a0d2d80c0024fb5e3",
-        "11111111-0000-0000-0000-00000000d530:Codeunit:50921#44a6f7238defa280add677e4daec5815b559b5c37c2d172a0d2d80c0024fb5e3/cs0",
         "11111111-0000-0000-0000-00000000d530:Codeunit:50921#5a684eccf9f933ae662b358ce1e29b0bfa3feaf2e2d8fc19472457d1e49a7ed1",
         "11111111-0000-0000-0000-00000000d530:Codeunit:50921#808b8052c72f9f3463ca6f2a715bb10047ff2bbddee109368a62e607a6f40098",
         "11111111-0000-0000-0000-00000000d530:Codeunit:50921#80f6fa0e50070ff33e0d57ae4baf67d444d42e6b502a370366a8361f8f34dacb",
         "11111111-0000-0000-0000-00000000d530:Codeunit:50921#cb1fd9660d03679855f00336952d90d707f3c0f51e2471da7b39054b97a0cc98",
         "11111111-0000-0000-0000-00000000d530:Codeunit:50921#e5c095b5eb7fa21ae672740a23619929e1151d3a2c3dc689e69466aefeba4536",
         "11111111-0000-0000-0000-00000000d530:Codeunit:50921#e8e2ae5edb7f60956d926d8c16f99ead2e0a4e514ed80f7581b3cb3609a65a54"
-      ],
-      "baseline": "{\n  \"schemaVersion\": \"3\",\n  \"fingerprintScheme\": \"al-sem/v2\",\n  \"generatedAt\": \"1970-01-01T00:00:00.000Z\",\n  \"universe\": \"cross-app\",\n  \"primaryApp\": \"11111111-0000-0000-0000-00000000d530\",\n  \"bodiedApps\": [],\n  \"loadedApps\": [],\n  \"fingerprints\": [\n    \"a39f02abb637417c\"\n  ],\n  \"entries\": [\n    {\n      \"fingerprint\": \"a39f02abb637417c\",\n      \"detector\": \"d53-ignored-tryfunction-result\",\n      \"scope\": \"primary\"\n    }\n  ]\n}\n"
+      ]
     },
     "r0-corpus/ws-d54": {
       "findings": [
@@ -3573,7 +3569,7 @@
     "r0-corpus/ws-xhop-loop": {
       "findings": [
         "d1-db-op-in-loop|al-sem/v2=fe9b8685ffd9f1cf",
-        "d34-commit-in-loop|al-sem/v2=074fd34351d6c837"
+        "d34-commit-in-callee|al-sem/v2=f1a3e153baaf51e4"
       ],
       "stableIds": [
         "aaaaaaaa-0000-0000-0000-000000xl0001:Codeunit:50101#6bf80111aebf6d3c40772006086d325f1752159652b265cb97fbb581f8023fb0",
@@ -3582,18 +3578,14 @@
         "aaaaaaaa-0000-0000-0000-000000xl0001:Codeunit:50102#234129ee000c7de20fad2dc35dbe5676a8ba94802c5c0d9c411bf712350377a6/loop0",
         "aaaaaaaa-0000-0000-0000-000000xl0001:Codeunit:50102#234129ee000c7de20fad2dc35dbe5676a8ba94802c5c0d9c411bf712350377a6/op1"
       ],
-      "baseline": "{\n  \"schemaVersion\": \"3\",\n  \"fingerprintScheme\": \"al-sem/v2\",\n  \"generatedAt\": \"1970-01-01T00:00:00.000Z\",\n  \"universe\": \"cross-app\",\n  \"primaryApp\": \"aaaaaaaa-0000-0000-0000-000000xl0001\",\n  \"bodiedApps\": [],\n  \"loadedApps\": [],\n  \"fingerprints\": [\n    \"074fd34351d6c837\",\n    \"fe9b8685ffd9f1cf\"\n  ],\n  \"entries\": [\n    {\n      \"fingerprint\": \"074fd34351d6c837\",\n      \"detector\": \"d34-commit-in-loop\",\n      \"scope\": \"primary\"\n    },\n    {\n      \"fingerprint\": \"fe9b8685ffd9f1cf\",\n      \"detector\": \"d1-db-op-in-loop\",\n      \"scope\": \"primary\"\n    }\n  ]\n}\n"
+      "baseline": "{\n  \"schemaVersion\": \"3\",\n  \"fingerprintScheme\": \"al-sem/v2\",\n  \"generatedAt\": \"1970-01-01T00:00:00.000Z\",\n  \"universe\": \"cross-app\",\n  \"primaryApp\": \"aaaaaaaa-0000-0000-0000-000000xl0001\",\n  \"bodiedApps\": [],\n  \"loadedApps\": [],\n  \"fingerprints\": [\n    \"f1a3e153baaf51e4\",\n    \"fe9b8685ffd9f1cf\"\n  ],\n  \"entries\": [\n    {\n      \"fingerprint\": \"f1a3e153baaf51e4\",\n      \"detector\": \"d34-commit-in-callee\",\n      \"scope\": \"primary\"\n    },\n    {\n      \"fingerprint\": \"fe9b8685ffd9f1cf\",\n      \"detector\": \"d1-db-op-in-loop\",\n      \"scope\": \"primary\"\n    }\n  ]\n}\n"
     },
     "r0-corpus/ws-xhop-tryfunction-committer": {
-      "findings": [
-        "d53-ignored-tryfunction-result|al-sem/v2=9bc7f299828faabc"
-      ],
+      "findings": [],
       "stableIds": [
         "aaaaaaaa-0000-0000-0000-000000xt0001:Codeunit:50101#b2b3bf9c2ed79490ce442d67e21816cb122cfa60ea09b017a8cdfa72dfd4e740",
-        "aaaaaaaa-0000-0000-0000-000000xt0001:Codeunit:50102#234129ee000c7de20fad2dc35dbe5676a8ba94802c5c0d9c411bf712350377a6",
-        "aaaaaaaa-0000-0000-0000-000000xt0001:Codeunit:50102#234129ee000c7de20fad2dc35dbe5676a8ba94802c5c0d9c411bf712350377a6/cs0"
-      ],
-      "baseline": "{\n  \"schemaVersion\": \"3\",\n  \"fingerprintScheme\": \"al-sem/v2\",\n  \"generatedAt\": \"1970-01-01T00:00:00.000Z\",\n  \"universe\": \"cross-app\",\n  \"primaryApp\": \"aaaaaaaa-0000-0000-0000-000000xt0001\",\n  \"bodiedApps\": [],\n  \"loadedApps\": [],\n  \"fingerprints\": [\n    \"9bc7f299828faabc\"\n  ],\n  \"entries\": [\n    {\n      \"fingerprint\": \"9bc7f299828faabc\",\n      \"detector\": \"d53-ignored-tryfunction-result\",\n      \"scope\": \"primary\"\n    }\n  ]\n}\n"
+        "aaaaaaaa-0000-0000-0000-000000xt0001:Codeunit:50102#234129ee000c7de20fad2dc35dbe5676a8ba94802c5c0d9c411bf712350377a6"
+      ]
     },
     "r0-corpus/ws-xhop-write-commit": {
       "findings": [],
