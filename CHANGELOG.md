@@ -1133,9 +1133,10 @@ any other app is ordinary code, and nothing about it changes.
 - **Detectors.** d1, d2, d34, d35, d43, d44, d45 and d48 judge code facts; a finding that only an
   arm makes is dropped and counted in the detector's `configuredOnly` skip counter (once per
   dispatch site; d44: per event and table), never silently. Cause and effect in the same arm stay
-  as before. What a kept finding's fingerprint and location are built from does not change. At
-  `--scope all` d43 reports fewer findings, because a route that only a configured workflow runs
-  no longer counts as certain. A d44 finding no longer names a table or a subscriber that only
+  as before. What a kept finding's fingerprint and location are built from does not change. A
+  write that a literal argument rules out (see "An effect in a branch no caller takes") is
+  dropped without being counted there. d45 (opt-in) shows at most 16 tables per publisher: where
+  such writes go away, tables that the cap hid before can appear as new findings. A d44 finding no longer names a table or a subscriber that only
   such a route brings in, and the calls it shows never go through one; it goes away when nothing
   else is left. When the only subscriber of yours that writes a table does so through such a route,
   what is left is a finding at the publisher (`--scope all`). An arm's own Commit still covers a
