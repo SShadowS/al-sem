@@ -4,7 +4,7 @@
 
 use std::process::Command;
 
-const DETECTOR: &str = "d10-self-modifying-loop,d10-key-unknown";
+const DETECTOR: &str = "d10-self-modifying-loop,d10-key-unknown,d10-writes-unknown";
 
 const SOURCE: &str = r#"table 50860 "O Row"
 {

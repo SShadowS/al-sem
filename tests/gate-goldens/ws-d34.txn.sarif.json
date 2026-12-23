@@ -80,6 +80,13 @@
               }
             },
             {
+              "id": "d10-writes-unknown",
+              "name": "SelfModifyingLoopWritesUnknown",
+              "shortDescription": {
+                "text": "Loop changes its own record; which fields change is not known"
+              }
+            },
+            {
               "id": "d10-writes-unseen",
               "name": "SelfModifyingLoopWritesUnseen",
               "shortDescription": {
@@ -182,6 +189,13 @@
               "name": "UnfilteredBulkWrite",
               "shortDescription": {
                 "text": "DeleteAll/ModifyAll without a narrowing filter"
+              }
+            },
+            {
+              "id": "d34-commit-in-callee",
+              "name": "CommitInLoopCallee",
+              "shortDescription": {
+                "text": "Loop reaches a Commit through a callee"
               }
             },
             {
@@ -318,13 +332,6 @@
               }
             },
             {
-              "id": "d53-ignored-tryfunction-result",
-              "name": "IgnoredTryFunctionResult",
-              "shortDescription": {
-                "text": "TryFunction result ignored"
-              }
-            },
-            {
               "id": "d54-publish-in-tryfunction-cone",
               "name": "PublishInTryFunctionCone",
               "shortDescription": {
@@ -441,6 +448,76 @@
       },
       "results": [
         {
+          "ruleId": "d34-commit-in-callee",
+          "level": "warning",
+          "message": {
+            "text": "Loop reaches a Commit through a callee — TransitiveCommit's for loop calls Persist, which commits — per-iteration commits break atomicity even when the Commit isn't visible at the loop site."
+          },
+          "fingerprints": {
+            "al-sem/v2": "bf32e4b2eafaa961"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "ws:src/Codeunit.al"
+                },
+                "region": {
+                  "startLine": 31,
+                  "startColumn": 13
+                }
+              },
+              "logicalLocations": [
+                {
+                  "name": "D34 Demo :: TransitiveCommit"
+                }
+              ]
+            }
+          ],
+          "codeFlows": [
+            {
+              "threadFlows": [
+                {
+                  "locations": [
+                    {
+                      "location": {
+                        "physicalLocation": {
+                          "artifactLocation": {
+                            "uri": "ws:src/Codeunit.al"
+                          },
+                          "region": {
+                            "startLine": 30,
+                            "startColumn": 9
+                          }
+                        },
+                        "message": {
+                          "text": "for loop"
+                        }
+                      }
+                    },
+                    {
+                      "location": {
+                        "physicalLocation": {
+                          "artifactLocation": {
+                            "uri": "ws:src/Codeunit.al"
+                          },
+                          "region": {
+                            "startLine": 31,
+                            "startColumn": 13
+                          }
+                        },
+                        "message": {
+                          "text": "calls Persist (transitively commits)"
+                        }
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
           "ruleId": "d34-commit-in-loop",
           "level": "error",
           "message": {
@@ -501,76 +578,6 @@
                         },
                         "message": {
                           "text": "Commit (loop depth 2)"
-                        }
-                      }
-                    }
-                  ]
-                }
-              ]
-            }
-          ]
-        },
-        {
-          "ruleId": "d34-commit-in-loop",
-          "level": "warning",
-          "message": {
-            "text": "Loop reaches a Commit through a callee — TransitiveCommit's for loop calls Persist, which commits — per-iteration commits break atomicity even when the Commit isn't visible at the loop site."
-          },
-          "fingerprints": {
-            "al-sem/v2": "359e46389835e5ab"
-          },
-          "locations": [
-            {
-              "physicalLocation": {
-                "artifactLocation": {
-                  "uri": "ws:src/Codeunit.al"
-                },
-                "region": {
-                  "startLine": 31,
-                  "startColumn": 13
-                }
-              },
-              "logicalLocations": [
-                {
-                  "name": "D34 Demo :: TransitiveCommit"
-                }
-              ]
-            }
-          ],
-          "codeFlows": [
-            {
-              "threadFlows": [
-                {
-                  "locations": [
-                    {
-                      "location": {
-                        "physicalLocation": {
-                          "artifactLocation": {
-                            "uri": "ws:src/Codeunit.al"
-                          },
-                          "region": {
-                            "startLine": 30,
-                            "startColumn": 9
-                          }
-                        },
-                        "message": {
-                          "text": "for loop"
-                        }
-                      }
-                    },
-                    {
-                      "location": {
-                        "physicalLocation": {
-                          "artifactLocation": {
-                            "uri": "ws:src/Codeunit.al"
-                          },
-                          "region": {
-                            "startLine": 31,
-                            "startColumn": 13
-                          }
-                        },
-                        "message": {
-                          "text": "calls Persist (transitively commits)"
                         }
                       }
                     }

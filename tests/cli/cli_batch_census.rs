@@ -127,8 +127,8 @@ fn batch_arc_census() {
         })
         .collect();
 
-    // Precondition (O19): every job's run mask is the union mask, so `det`
-    // and `l4` built at the union equal each job's own.
+    // Precondition (O19): every run asks for the same facts. What a job reads after its run
+    // (digest: the transaction spans) is not in this mask; digest's `det` is the largest.
     let demanded = |keys: &[String]| -> BTreeSet<u64> {
         keys.iter()
             .map(|k| {

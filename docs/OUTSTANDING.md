@@ -206,7 +206,7 @@ throughout (deleted in engine-switch S9); the items below note where the code li
     with S8 (dependency bodies), when such a trigger can be analysed instead.
   - `resolved_call_edge_by_callsite` (`detector_context::first_resolved_edge_per_callsite`)
     keeps one implementer of a multi-implementer interface site, the smallest id, for
-    d40/d41/d42/d53/d55/d61 and the by-var-argument helpers. Analysing every
+    d40/d41/d42/d55/d61 and the by-var-argument helpers. Analysing every
     implementer is more complete; measure the finding delta before choosing.
 
 - [x] **Dependency diagnostics for the other subcommands** — DONE 2026-10-16 (#91).
@@ -1173,7 +1173,8 @@ throughout (deleted in engine-switch S9); the items below note where the code li
 - [x] condition_references consumer audit — CLEAN, no consumer bitten
   (`.superpowers/sdd/condref-audit-report.md`)
 - [x] d56 re-promotion OPT-IN → DEFAULT via keyRemappedClone analysis (`752a496`;
-  DO: no findings, the real key-remap sites verified excluded)
+  DO: no findings, the real key-remap sites verified excluded). Opt-in again since ENG-994:
+  few of its findings are useful on real code
 - [x] MERGE-TIME CRLF re-materialization on master (552 files; detection law: use
   `file`/`od`, never grep — MSYS grep strips CR)
 - [x] Stale-section corrections: deep-review T0-T4 ALL merged long ago (T2 `542740e`,
@@ -1188,7 +1189,7 @@ throughout (deleted in engine-switch S9); the items below note where the code li
 
 2026-07-16/17, BCQuality detector wave (`8bb9756`):
 - [x] 13 detectors d52–d64 + `bcquality` preset; FP triage on DO; root-cause fixes for
-  d53/d56/d60/d63 (only d56 was temporarily opt-in, since re-promoted)
+  d53/d56/d60/d63 (d56 went opt-in, then default, and is opt-in again since ENG-994)
 
 ## d1-db-op-in-loop cohort redesign — RESOLVED 2026-07-21 (merged ee3aa45)
 

@@ -144,7 +144,7 @@ fn temp_workspace_files(tag: &str, files: &[(&str, &str)]) -> (tempfile::TempDir
 }
 
 fn analyze_json(ws: &Path) -> serde_json::Value {
-    analyze_json_with(ws, None, false)
+    analyze_json_with(ws, Some(D11), false)
 }
 
 /// `detector`: the `--detector` selection (`None` = the default set).

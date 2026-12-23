@@ -301,7 +301,7 @@ fn coverage_yaml_edit_after_read() {
 #[test]
 fn al_text_edit_after_read() {
     let d = tempfile::tempdir().unwrap();
-    crate::copy_dir(&r0("ws-d14-dead-routine"), d.path());
+    crate::copy_dir(&r0("ws-d1-multi-caller"), d.path());
     let first = findings(&analyze_json(&read(d.path())));
     let f = &first[0];
     let det = f["detector"].as_str().unwrap().to_string();

@@ -29,6 +29,7 @@ use crate::engine::l5::finding::{Evidence, EvidenceStep, Finding, FixOption, id_
 use crate::engine::l5::registry::{DetectorError, DetectorOutput, DetectorStats};
 use crate::program::body::features::PAnchor;
 use crate::program::model::workspace::{Model, ModelRecordOperation};
+use crate::program::resolve::member_catalog::{MemberCatalogKind, member_builtin};
 
 pub(crate) const DETECTOR: &str = "d42-cross-call-wrong-setloadfields";
 
@@ -50,12 +51,18 @@ fn compute_narrow_at_callsite(
     callsite_anchor: &PAnchor,
 ) -> Narrow {
     // pending: "none" | "unknown" | Vec<field>
+    #[derive(Clone)]
     enum Pending {
         None,
         Unknown,
         Known(Vec<String>),
     }
     let mut pending = Pending::None;
+    // A `SetLoadFields()` with no field loads every field from the NEXT load on (`clears`); until
+    // then the row in hand keeps the narrow it was loaded with (`row`). `Next` counts as a load,
+    // the silent answer: whether a running `FindSet` takes up the new list is not measured.
+    let mut row = Pending::None;
+    let mut clears = false;
     for op in ops {
         if al_syntax::fold_identifier(&op.record_variable_name) != var_name_lc {
             continue;
@@ -63,8 +70,21 @@ fn compute_narrow_at_callsite(
         if !before_anchor(&op.source_anchor, callsite_anchor) {
             continue;
         }
+        let loads = crate::engine::record_state::l4_role(&op.op) == "loadsFromDb";
+        if clears && (loads || op.op == "AddLoadFields") {
+            pending = Pending::None;
+            clears = false;
+        }
+        if loads {
+            row = pending.clone();
+        }
         match op.op.as_str() {
+            "SetLoadFields" if op.field_arguments.as_ref().is_none_or(Vec::is_empty) => {
+                pending = row.clone();
+                clears = true;
+            }
             "SetLoadFields" => {
+                clears = false;
                 let set: BTreeSet<String> = op
                     .field_arguments
                     .as_ref()
@@ -187,9 +207,18 @@ pub fn detect_d42(
                 // ignores them, so a FlowField the callee reads never forces a
                 // wider narrow / extra round-trip). An unresolved table excludes
                 // nothing (keep firing).
-                let excluded_fields = ctx
-                    .table_by_id
-                    .get(callee_role.table_id.as_str())
+                let table = ctx.table_by_id.get(callee_role.table_id.as_str()).copied();
+                // `P.RecordId`, `P.ReadIsolation`, `P.Count`: a platform member read without
+                // parentheses, not a field. The table is asked first: a field may have that
+                // name. A name neither knows stays (a field of an extension not loaded).
+                let platform_member = |name: &str| {
+                    table.is_some_and(|t| {
+                        !t.fields
+                            .iter()
+                            .any(|f| normalize_load_field_arg(&f.name) == name)
+                    }) && member_builtin(MemberCatalogKind::Record, name)
+                };
+                let excluded_fields = table
                     .map(|t| {
                         let mut s = primary_key_field_names_lc(t);
                         s.extend(flow_field_names_lc(t));
@@ -198,7 +227,10 @@ pub fn detect_d42(
                     .unwrap_or_default();
                 let rf: Vec<String> = rf
                     .into_iter()
-                    .filter(|f| !excluded_fields.contains(&normalize_load_field_arg(f)))
+                    .filter(|f| {
+                        let name = normalize_load_field_arg(f);
+                        !excluded_fields.contains(&name) && !platform_member(&name)
+                    })
                     .collect();
                 if rf.is_empty() {
                     skipped_pk_only += 1;

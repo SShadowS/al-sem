@@ -1,3 +1,3 @@
 ### Transaction integrity — no findings
 
-No transaction-integrity findings detected.
+No findings to report from the detectors that ran.

@@ -160,11 +160,11 @@ fn a_dependency_call_with_no_edge_keeps_d11_silent() {
     // ENG-489 (sol after-review): the silence is not a routine d11 never saw. In the model `analyze`
     // hands d11 (cross-app), `NoEdge` is there with a body, a complete parse and its `Modify`.
     let inputs = al_sem::program::inputs::WorkspaceInputs::read(t.path(), &Default::default());
-    let d11: Vec<_> = al_sem::engine::l5::detectors::default_detectors()
+    let d11: Vec<_> = al_sem::engine::l5::detectors::registered_detectors()
         .into_iter()
         .filter(|d| d.name == D11)
         .collect();
-    assert_eq!(d11.len(), 1, "d11 is a default detector");
+    assert_eq!(d11.len(), 1, "d11 is a registered detector");
     let built = al_sem::engine::gate::run::build_analysis_model(&inputs, false, &d11);
     let target = built.model.unwrap_or_else(|_| panic!("analysis model"));
     assert!(

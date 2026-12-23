@@ -450,7 +450,6 @@ mod tests {
             ("d50", B),
             ("d51", B),
             ("d52", B),
-            ("d53", B),
             ("d54", B),
             ("d58", B),
             ("d59", B),
@@ -472,11 +471,14 @@ mod tests {
             ("d69", P),
             ("d70", M),
             ("d66", M),
-            // d10-key-unknown (ENG-833), d10-writes-unseen (ENG-871)
+            // d10-key-unknown (ENG-833), d10-writes-unseen (ENG-871), and ENG-994's
+            // d10-writes-unknown and d34-commit-in-callee
             ("d10", B),
             ("d10", B),
+            ("d10", B),
+            ("d34", B),
         ];
-        assert_eq!(table.len(), 61);
+        assert_eq!(table.len(), 62);
         let registry = registered_detectors();
         assert_eq!(registry.len(), table.len(), "detector count");
         for d in &registry {

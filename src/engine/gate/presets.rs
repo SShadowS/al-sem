@@ -9,11 +9,12 @@
 use crate::engine::l5::detectors::registered_detectors;
 use crate::engine::l5::registry::Detector;
 
-/// The `transaction-integrity` preset members — verbatim from al-sem
-/// `presets.ts` `PRESET_NAMES["transaction-integrity"]`.
+/// The `transaction-integrity` preset members — from al-sem
+/// `presets.ts` `PRESET_NAMES["transaction-integrity"]`, whose d34 is two ids since ENG-994.
 pub const PRESET_TRANSACTION_INTEGRITY: &[&str] = &[
     "d8-commit-in-transaction",
     "d34-commit-in-loop",
+    "d34-commit-in-callee",
     "d35-commit-in-event-subscriber",
     "d46-commit-in-lifecycle",
     "d47-io-unsafe-txn",
@@ -21,11 +22,10 @@ pub const PRESET_TRANSACTION_INTEGRITY: &[&str] = &[
     "d49-uncommitted-write-before-ui",
 ];
 
-/// The `bcquality` preset — the full BCQuality wave (d52–d64), including its
-/// opt-in members (the preset IS the explicit opt-in for them).
+/// The `bcquality` preset — the full BCQuality wave (d52–d64, less the removed
+/// d53), including its opt-in members (the preset IS the explicit opt-in for them).
 pub const PRESET_BCQUALITY: &[&str] = &[
     "d52-bulk-write-param-no-temp-guard",
-    "d53-ignored-tryfunction-result",
     "d54-publish-in-tryfunction-cone",
     "d55-event-publish-in-loop",
     "d56-clone-before-write-in-loop",
@@ -71,16 +71,33 @@ pub fn resolve_preset(name: &str) -> Result<Vec<String>, String> {
         })
 }
 
+/// Detectors that were removed, each with the reason a user who still names it reads.
+const REMOVED_DETECTORS: &[(&str, &str)] = &[(
+    "d53-ignored-tryfunction-result",
+    "a try method called as a statement is an ordinary call: its error is raised, not \
+     swallowed. Take it out of --detector",
+)];
+
 /// All registered `Detector`s whose name is in `names`, preserving the registry's
 /// order. A name not found in the registry is an error (mirrors al-sem's
-/// `resolveDetectorsByName` / `resolvePreset` throwing on an unknown detector).
+/// `resolveDetectorsByName` / `resolvePreset` throwing on an unknown detector); a
+/// removed one's error says why it is gone.
 pub fn select_detectors(names: &[String]) -> Result<Vec<Detector>, String> {
     let all = registered_detectors();
     let mut out: Vec<Detector> = Vec::new();
     for name in names {
         match all.iter().find(|d| &d.name == name) {
             Some(d) => out.push(d.clone()),
-            None => return Err(format!("Unknown detector: {name}")),
+            None => {
+                // The short id (`d53`) too: it names nothing else.
+                let removed = REMOVED_DETECTORS
+                    .iter()
+                    .find(|(n, _)| n == name || n.split('-').next() == Some(name));
+                return Err(match removed {
+                    Some((n, why)) => format!("Detector {n} was removed: {why}."),
+                    None => format!("Unknown detector: {name}"),
+                });
+            }
         }
     }
     Ok(out)
@@ -199,7 +216,23 @@ mod tests {
     fn preset_resolves_bcquality() {
         let names = resolve_preset("bcquality").unwrap();
         assert_eq!(names, PRESET_BCQUALITY);
-        assert_eq!(names.len(), 13);
+        assert_eq!(names.len(), 12);
+    }
+
+    /// A user who still names a removed detector reads why it is gone, not "Unknown
+    /// detector". Break: drop the `REMOVED_DETECTORS` lookup in `select_detectors`.
+    #[test]
+    fn a_removed_detector_says_why() {
+        let e = |ids| resolve_analyze_detectors(None, Some(ids)).err().unwrap();
+        for ids in ["d1-db-op-in-loop,d53-ignored-tryfunction-result", "d53"] {
+            assert_eq!(
+                e(ids),
+                "Detector d53-ignored-tryfunction-result was removed: a try method called as a \
+                 statement is an ordinary call: its error is raised, not swallowed. Take it out \
+                 of --detector."
+            );
+        }
+        assert_eq!(e("d53-nope"), "Unknown detector: d53-nope");
     }
 
     #[test]

@@ -133,9 +133,11 @@ fn may_commit(ws: &Path, routine: &str) -> (String, Vec<String>) {
     (result["answer"].as_str().unwrap().to_string(), places)
 }
 
-/// The findings' detector names, sorted, and their ids.
-fn findings(ws: &Path) -> Vec<(String, String)> {
-    let (code, stdout) = alsem(&["analyze", ws.to_str().unwrap()]);
+/// The findings' detector names, sorted, and their ids, of `analyze <ws> <extra>`.
+fn findings(ws: &Path, extra: &[&str]) -> Vec<(String, String)> {
+    let mut args = vec!["analyze", ws.to_str().unwrap()];
+    args.extend_from_slice(extra);
+    let (code, stdout) = alsem(&args);
     assert!(code.is_some(), "analyze: {stdout}");
     let v: Value = serde_json::from_str(&stdout).expect("analyze JSON");
     let mut out: Vec<(String, String)> = v["payload"]["findings"]
@@ -236,7 +238,8 @@ fn explain_and_digest_list_the_database_commit() {
 fn analyze_reports_the_database_commits() {
     let t = tempfile::tempdir().unwrap();
     let ws = workspace(t.path());
-    let got = findings(&ws);
+    let ids = "d34-commit-in-loop,d35-commit-in-event-subscriber";
+    let got = findings(&ws, &["--detector", ids]);
     let detectors: Vec<&str> = got.iter().map(|(d, _)| d.as_str()).collect();
     assert_eq!(
         detectors,
@@ -253,6 +256,35 @@ fn analyze_reports_the_database_commits() {
             && d35.iter().any(|id| id.ends_with("/transitive")),
         "one direct, one transitive: {d35:?}"
     );
+}
+
+/// ENG-994: a `Commit` in the loop itself keeps the default id; a call in a loop to a routine that
+/// commits has an opt-in one, and a run without it says how many it left out. `ws-d34` has two of
+/// the first and one of the second.
+///
+/// Break: `detect_d34` reports the callee arm again (`if !is_callee_id` before the `not_reported` push never true) -> the
+/// default run has three findings and no line.
+#[test]
+fn a_commit_in_a_callee_has_its_own_id() {
+    const LINE: &str = "d34-commit-in-loop: 1 call inside a loop to a routine that commits not \
+                        reported (--detector d34-commit-in-callee lists them).";
+    let ws = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/r0-corpus/ws-d34");
+    let ws_arg = ws.to_str().unwrap();
+    let ids = |selected: &str| -> Vec<String> {
+        findings(&ws, &["--detector", selected])
+            .into_iter()
+            .map(|(d, _)| d)
+            .collect()
+    };
+    let (own, callee) = ("d34-commit-in-loop", "d34-commit-in-callee");
+    let both = format!("{own},{callee}");
+    assert_eq!(ids(own), [own, own]);
+    assert_eq!(ids(callee), [callee]);
+    assert_eq!(ids(&both), [callee, own, own]);
+    let (_, text) = alsem(&["analyze", ws_arg]);
+    assert!(text.contains(LINE), "{text}");
+    let (_, text) = alsem(&["analyze", ws_arg, "--detector", &both]);
+    assert!(!text.contains("not reported"), "{text}");
 }
 
 /// A posting chain whose event subscriber writes and then commits (the
@@ -345,8 +377,10 @@ table 50160 "Tx Audit"
 #[test]
 fn the_transaction_span_is_the_same_for_both_spellings() {
     let t = tempfile::tempdir().unwrap();
+    // d9 is opt-in.
+    let ids = "d35-commit-in-event-subscriber,d9-transaction-span-summary";
     let detectors = |commit: &str| -> Vec<String> {
-        findings(&posting_workspace(t.path(), commit))
+        findings(&posting_workspace(t.path(), commit), &["--detector", ids])
             .into_iter()
             .map(|(d, _)| d)
             .collect()

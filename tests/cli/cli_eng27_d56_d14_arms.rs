@@ -251,6 +251,8 @@ fn run(source: &str, format: &str) -> serde_json::Value {
             "--format",
             format,
             "--deterministic",
+            "--detector",
+            "d14-dead-routine,d56-clone-before-write-in-loop",
         ])
         .env("RUST_LOG", "off")
         .output()

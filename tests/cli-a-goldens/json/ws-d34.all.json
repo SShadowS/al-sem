@@ -73,6 +73,36 @@
         ],
         "affectedTables": [],
         "confidence": {
+          "level": "possible"
+        },
+        "detector": "d34-commit-in-callee",
+        "fingerprint": "bf32e4b2eafaa961",
+        "fixHint": {
+          "description": "Verify the callee really needs to Commit. If the loop is correct as written, hoist the work that requires a Commit (or the Commit itself) outside the loop.",
+          "safety": "medium"
+        },
+        "id": "d34/a75a3c25c5320dcd/5bf249a23dc88d7f4b70ae320b08debd53d26bf9a6eb6a46584f9deee1d574bf/a75a3c25c5320dcd/5bf249a23dc88d7f4b70ae320b08debd53d26bf9a6eb6a46584f9deee1d574bf/loop0/a75a3c25c5320dcd/5bf249a23dc88d7f4b70ae320b08debd53d26bf9a6eb6a46584f9deee1d574bf/cs0",
+        "looseFingerprint": "5908537ef366ff6d",
+        "pathCount": 1,
+        "primaryLocation": {
+          "column": 13,
+          "file": "ws:src/Codeunit.al",
+          "line": 31,
+          "objectId": "11111111-0000-0000-0000-00000000d340/Codeunit/51000",
+          "objectName": "D34 Demo",
+          "routineId": "a75a3c25c5320dcd/5bf249a23dc88d7f4b70ae320b08debd53d26bf9a6eb6a46584f9deee1d574bf",
+          "routineName": "TransitiveCommit"
+        },
+        "rootCause": "TransitiveCommit's for loop calls Persist, which commits — per-iteration commits break atomicity even when the Commit isn't visible at the loop site.",
+        "severity": "medium",
+        "title": "Loop reaches a Commit through a callee"
+      },
+      {
+        "affectedObjects": [
+          "11111111-0000-0000-0000-00000000d340/Codeunit/51000"
+        ],
+        "affectedTables": [],
+        "confidence": {
           "level": "likely"
         },
         "detector": "d34-commit-in-loop",
@@ -96,36 +126,6 @@
         "rootCause": "NestedCommit calls Commit inside a for loop — per-iteration commits break atomicity and prevent the job from being retried safely.",
         "severity": "critical",
         "title": "Commit inside a nested loop"
-      },
-      {
-        "affectedObjects": [
-          "11111111-0000-0000-0000-00000000d340/Codeunit/51000"
-        ],
-        "affectedTables": [],
-        "confidence": {
-          "level": "possible"
-        },
-        "detector": "d34-commit-in-loop",
-        "fingerprint": "359e46389835e5ab",
-        "fixHint": {
-          "description": "Verify the callee really needs to Commit. If the loop is correct as written, hoist the work that requires a Commit (or the Commit itself) outside the loop.",
-          "safety": "medium"
-        },
-        "id": "d34/a75a3c25c5320dcd/5bf249a23dc88d7f4b70ae320b08debd53d26bf9a6eb6a46584f9deee1d574bf/a75a3c25c5320dcd/5bf249a23dc88d7f4b70ae320b08debd53d26bf9a6eb6a46584f9deee1d574bf/loop0/a75a3c25c5320dcd/5bf249a23dc88d7f4b70ae320b08debd53d26bf9a6eb6a46584f9deee1d574bf/cs0",
-        "looseFingerprint": "95d5ae8e23c2da74",
-        "pathCount": 1,
-        "primaryLocation": {
-          "column": 13,
-          "file": "ws:src/Codeunit.al",
-          "line": 31,
-          "objectId": "11111111-0000-0000-0000-00000000d340/Codeunit/51000",
-          "objectName": "D34 Demo",
-          "routineId": "a75a3c25c5320dcd/5bf249a23dc88d7f4b70ae320b08debd53d26bf9a6eb6a46584f9deee1d574bf",
-          "routineName": "TransitiveCommit"
-        },
-        "rootCause": "TransitiveCommit's for loop calls Persist, which commits — per-iteration commits break atomicity even when the Commit isn't visible at the loop site.",
-        "severity": "medium",
-        "title": "Loop reaches a Commit through a callee"
       },
       {
         "affectedObjects": [
@@ -161,7 +161,8 @@
     "summary": {
       "byDetector": {
         "d19-unused-parameter": 2,
-        "d34-commit-in-loop": 3
+        "d34-commit-in-callee": 1,
+        "d34-commit-in-loop": 2
       },
       "bySeverity": {
         "critical": 1,
@@ -184,12 +185,6 @@
         },
         {
           "candidatesConsidered": 6,
-          "detector": "d3-missing-setloadfields",
-          "findingsEmitted": 0,
-          "skipped": {}
-        },
-        {
-          "candidatesConsidered": 6,
           "detector": "d4-repeated-lookup-in-loop",
           "findingsEmitted": 0,
           "skipped": {
@@ -205,90 +200,12 @@
           }
         },
         {
-          "candidatesConsidered": 0,
-          "detector": "d7-recursive-event-expansion",
-          "findingsEmitted": 0,
-          "skipped": {}
-        },
-        {
-          "candidatesConsidered": 4,
-          "detector": "d9-transaction-span-summary",
-          "findingsEmitted": 0,
-          "skipped": {
-            "other": 4
-          }
-        },
-        {
-          "candidatesConsidered": 6,
-          "detector": "d10-self-modifying-loop",
-          "findingsEmitted": 0,
-          "skipped": {}
-        },
-        {
-          "candidatesConsidered": 6,
-          "detector": "d11-modify-without-get",
-          "findingsEmitted": 0,
-          "skipped": {}
-        },
-        {
-          "candidatesConsidered": 0,
-          "detector": "d12-dead-integration-event",
-          "findingsEmitted": 0,
-          "skipped": {}
-        },
-        {
           "candidatesConsidered": 3,
           "detector": "d13-cross-app-internal-call",
           "findingsEmitted": 0,
           "skipped": {
             "other": 3
           }
-        },
-        {
-          "candidatesConsidered": 6,
-          "detector": "d14-dead-routine",
-          "findingsEmitted": 0,
-          "skipped": {
-            "other": 6
-          }
-        },
-        {
-          "candidatesConsidered": 3,
-          "detector": "d16-obsolete-routine-call",
-          "findingsEmitted": 0,
-          "skipped": {
-            "other": 3
-          }
-        },
-        {
-          "candidatesConsidered": 6,
-          "detector": "d18-constant-filter-in-loop",
-          "findingsEmitted": 0,
-          "skipped": {}
-        },
-        {
-          "candidatesConsidered": 2,
-          "detector": "d19-unused-parameter",
-          "findingsEmitted": 2,
-          "skipped": {}
-        },
-        {
-          "candidatesConsidered": 6,
-          "detector": "d20-unreachable-after-exit",
-          "findingsEmitted": 0,
-          "skipped": {}
-        },
-        {
-          "candidatesConsidered": 6,
-          "detector": "d21-read-without-load",
-          "findingsEmitted": 0,
-          "skipped": {}
-        },
-        {
-          "candidatesConsidered": 6,
-          "detector": "d22-flowfield-without-calcfields",
-          "findingsEmitted": 0,
-          "skipped": {}
         },
         {
           "candidatesConsidered": 0,
@@ -306,50 +223,16 @@
           }
         },
         {
-          "candidatesConsidered": 0,
-          "detector": "d33-unfiltered-bulk-write",
-          "findingsEmitted": 0,
-          "skipped": {}
-        },
-        {
           "candidatesConsidered": 6,
           "detector": "d34-commit-in-loop",
-          "findingsEmitted": 3,
-          "skipped": {}
-        },
-        {
-          "candidatesConsidered": 0,
-          "detector": "d35-commit-in-event-subscriber",
-          "findingsEmitted": 0,
-          "skipped": {}
+          "findingsEmitted": 2,
+          "skipped": {
+            "calleeOptIn": 1
+          }
         },
         {
           "candidatesConsidered": 0,
           "detector": "d36-late-setloadfields",
-          "findingsEmitted": 0,
-          "skipped": {}
-        },
-        {
-          "candidatesConsidered": 0,
-          "detector": "d37-validate-without-persist",
-          "findingsEmitted": 0,
-          "skipped": {}
-        },
-        {
-          "candidatesConsidered": 0,
-          "detector": "d38-subscriber-to-obsolete-event",
-          "findingsEmitted": 0,
-          "skipped": {}
-        },
-        {
-          "candidatesConsidered": 0,
-          "detector": "d39-record-left-dirty-across-chain",
-          "findingsEmitted": 0,
-          "skipped": {}
-        },
-        {
-          "candidatesConsidered": 0,
-          "detector": "d41-transitive-filter-loss",
           "findingsEmitted": 0,
           "skipped": {}
         },
@@ -361,49 +244,7 @@
         },
         {
           "candidatesConsidered": 0,
-          "detector": "d52-bulk-write-param-no-temp-guard",
-          "findingsEmitted": 0,
-          "skipped": {}
-        },
-        {
-          "candidatesConsidered": 0,
-          "detector": "d53-ignored-tryfunction-result",
-          "findingsEmitted": 0,
-          "skipped": {}
-        },
-        {
-          "candidatesConsidered": 0,
-          "detector": "d54-publish-in-tryfunction-cone",
-          "findingsEmitted": 0,
-          "skipped": {}
-        },
-        {
-          "candidatesConsidered": 0,
-          "detector": "d55-event-publish-in-loop",
-          "findingsEmitted": 0,
-          "skipped": {}
-        },
-        {
-          "candidatesConsidered": 0,
-          "detector": "d56-clone-before-write-in-loop",
-          "findingsEmitted": 0,
-          "skipped": {}
-        },
-        {
-          "candidatesConsidered": 0,
           "detector": "d57-singleinstance-growing-state",
-          "findingsEmitted": 0,
-          "skipped": {}
-        },
-        {
-          "candidatesConsidered": 0,
-          "detector": "d58-query-filter-after-open",
-          "findingsEmitted": 0,
-          "skipped": {}
-        },
-        {
-          "candidatesConsidered": 0,
-          "detector": "d59-integrationevent-var-boolean-guard",
           "findingsEmitted": 0,
           "skipped": {}
         },
@@ -533,6 +374,12 @@
         },
         {
           "candidatesConsidered": 6,
+          "detector": "d10-self-modifying-loop",
+          "findingsEmitted": 0,
+          "skipped": {}
+        },
+        {
+          "candidatesConsidered": 6,
           "detector": "d10-key-unknown",
           "findingsEmitted": 0,
           "skipped": {}
@@ -552,6 +399,168 @@
         {
           "candidatesConsidered": 0,
           "detector": "d44-event-multi-subscriber-overlap",
+          "findingsEmitted": 0,
+          "skipped": {}
+        },
+        {
+          "candidatesConsidered": 6,
+          "detector": "d10-writes-unknown",
+          "findingsEmitted": 0,
+          "skipped": {}
+        },
+        {
+          "candidatesConsidered": 6,
+          "detector": "d34-commit-in-callee",
+          "findingsEmitted": 1,
+          "skipped": {}
+        },
+        {
+          "candidatesConsidered": 6,
+          "detector": "d3-missing-setloadfields",
+          "findingsEmitted": 0,
+          "skipped": {}
+        },
+        {
+          "candidatesConsidered": 0,
+          "detector": "d7-recursive-event-expansion",
+          "findingsEmitted": 0,
+          "skipped": {}
+        },
+        {
+          "candidatesConsidered": 4,
+          "detector": "d9-transaction-span-summary",
+          "findingsEmitted": 0,
+          "skipped": {
+            "other": 4
+          }
+        },
+        {
+          "candidatesConsidered": 6,
+          "detector": "d11-modify-without-get",
+          "findingsEmitted": 0,
+          "skipped": {}
+        },
+        {
+          "candidatesConsidered": 0,
+          "detector": "d12-dead-integration-event",
+          "findingsEmitted": 0,
+          "skipped": {}
+        },
+        {
+          "candidatesConsidered": 6,
+          "detector": "d14-dead-routine",
+          "findingsEmitted": 0,
+          "skipped": {
+            "other": 6
+          }
+        },
+        {
+          "candidatesConsidered": 3,
+          "detector": "d16-obsolete-routine-call",
+          "findingsEmitted": 0,
+          "skipped": {
+            "other": 3
+          }
+        },
+        {
+          "candidatesConsidered": 6,
+          "detector": "d18-constant-filter-in-loop",
+          "findingsEmitted": 0,
+          "skipped": {}
+        },
+        {
+          "candidatesConsidered": 2,
+          "detector": "d19-unused-parameter",
+          "findingsEmitted": 2,
+          "skipped": {}
+        },
+        {
+          "candidatesConsidered": 6,
+          "detector": "d20-unreachable-after-exit",
+          "findingsEmitted": 0,
+          "skipped": {}
+        },
+        {
+          "candidatesConsidered": 6,
+          "detector": "d21-read-without-load",
+          "findingsEmitted": 0,
+          "skipped": {}
+        },
+        {
+          "candidatesConsidered": 6,
+          "detector": "d22-flowfield-without-calcfields",
+          "findingsEmitted": 0,
+          "skipped": {}
+        },
+        {
+          "candidatesConsidered": 0,
+          "detector": "d33-unfiltered-bulk-write",
+          "findingsEmitted": 0,
+          "skipped": {}
+        },
+        {
+          "candidatesConsidered": 0,
+          "detector": "d35-commit-in-event-subscriber",
+          "findingsEmitted": 0,
+          "skipped": {}
+        },
+        {
+          "candidatesConsidered": 0,
+          "detector": "d37-validate-without-persist",
+          "findingsEmitted": 0,
+          "skipped": {}
+        },
+        {
+          "candidatesConsidered": 0,
+          "detector": "d38-subscriber-to-obsolete-event",
+          "findingsEmitted": 0,
+          "skipped": {}
+        },
+        {
+          "candidatesConsidered": 0,
+          "detector": "d39-record-left-dirty-across-chain",
+          "findingsEmitted": 0,
+          "skipped": {}
+        },
+        {
+          "candidatesConsidered": 0,
+          "detector": "d41-transitive-filter-loss",
+          "findingsEmitted": 0,
+          "skipped": {}
+        },
+        {
+          "candidatesConsidered": 0,
+          "detector": "d52-bulk-write-param-no-temp-guard",
+          "findingsEmitted": 0,
+          "skipped": {}
+        },
+        {
+          "candidatesConsidered": 0,
+          "detector": "d54-publish-in-tryfunction-cone",
+          "findingsEmitted": 0,
+          "skipped": {}
+        },
+        {
+          "candidatesConsidered": 0,
+          "detector": "d55-event-publish-in-loop",
+          "findingsEmitted": 0,
+          "skipped": {}
+        },
+        {
+          "candidatesConsidered": 0,
+          "detector": "d56-clone-before-write-in-loop",
+          "findingsEmitted": 0,
+          "skipped": {}
+        },
+        {
+          "candidatesConsidered": 0,
+          "detector": "d58-query-filter-after-open",
+          "findingsEmitted": 0,
+          "skipped": {}
+        },
+        {
+          "candidatesConsidered": 0,
+          "detector": "d59-integrationevent-var-boolean-guard",
           "findingsEmitted": 0,
           "skipped": {}
         }

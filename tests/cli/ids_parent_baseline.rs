@@ -195,6 +195,15 @@
 //! `f7433c50ff2d4592`). The evidence now shows the write or read itself, which adds its operation
 //! id; no stable id is lost. Every other fixture's record is byte-identical.
 //!
+//! Edited by hand (ENG-993): d53 was removed, so `r0-corpus/ws-d53` and
+//! `r0-corpus/ws-xhop-tryfunction-committer` each lost their one finding, their baseline and the
+//! call site only that finding named (`…/cs0`).
+//!
+//! Edited by hand (ENG-994): d34's findings through a callee have their own id,
+//! `d34-commit-in-callee`, and that id is hashed. One fingerprint changed in each of two fixtures,
+//! with its baseline entry: `r0-corpus/ws-d34` (`359e46389835e5ab` to `bf32e4b2eafaa961`) and
+//! `r0-corpus/ws-xhop-loop` (`074fd34351d6c837` to `f1a3e153baaf51e4`). No stable id moved.
+//!
 //! A recorded string is a stable id and nothing else (`stable_id_re`), so the
 //! record cannot move for the reason the migration legitimately moves other
 //! output: internal ids and the hashes derived from them.

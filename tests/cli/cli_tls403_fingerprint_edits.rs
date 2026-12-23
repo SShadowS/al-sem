@@ -28,6 +28,11 @@ type Keys = (String, String);
 /// (detector, the `// @tag` on the finding's line) → the finding's keys.
 type Findings = BTreeMap<(String, String), Keys>;
 
+/// The detectors the fixture's findings come from, named: some are opt-in.
+const DETECTORS: &str = "d1-db-op-in-loop,d3-missing-setloadfields,d4-repeated-lookup-in-loop,\
+                         d10-self-modifying-loop,d11-modify-without-get,\
+                         d22-flowfield-without-calcfields,d34-commit-in-loop";
+
 /// Analyze `files` and key each finding by the fixture tag (`// @tag`) on its primary line: the tag names the
 /// statement, so a finding is matched to the same source site in both states whatever the edit renames or shifts.
 fn analyze(dir: &Path, files: &Files) -> Findings {
@@ -49,6 +54,7 @@ fn analyze(dir: &Path, files: &Files) -> Findings {
     }
     let out = Command::new(env!("CARGO_BIN_EXE_alsem"))
         .args(["analyze", "ws", "--single-app", "--format", "json"])
+        .args(["--detector", DETECTORS])
         .current_dir(dir)
         .env("RUST_LOG", "off")
         .output()
@@ -114,7 +120,7 @@ table 50406 "T403 Setup"
 "#;
 
 /// The codeunit: `Work` holds the findings (record ops, a repeated literal lookup, a FlowField read with no
-/// CalcFields and a commit in a loop; retrievals with no SetLoadFields; an ignored TryFunction result). `above` is
+/// CalcFields and a commit in a loop; retrievals with no SetLoadFields). `above` is
 /// inserted before its loop; `item` names the loop's record variable (and prefixes the lookup's, `{item}Setup`);
 /// `note` names an unrelated local; `swap` puts `TryIt` before `Work`. `Entry` is never renamed: its d3 finding is the
 /// control of the rename case.
@@ -180,7 +186,7 @@ fn families(by: &Findings) -> Vec<String> {
 }
 
 /// The CentralGauge families this fixture must fire (a fixture that stops firing one fails here).
-const FAMILIES: &[&str] = &["d1", "d3", "d4", "d10", "d22", "d34", "d53"];
+const FAMILIES: &[&str] = &["d1", "d3", "d4", "d10", "d22", "d34"];
 
 fn base_state(dir: &Path) -> Findings {
     let b = analyze(dir, &base());
@@ -286,7 +292,7 @@ fn table<const N: usize>(rows: [(&str, Moved); N]) -> BTreeMap<String, Moved> {
 
 /// Edit 2b: the findings' own record variables renamed (`Item` → `Itm`, `ItemSetup` → `ItmSetup`). The variable is in
 /// the site key, so every finding on them moves its `fingerprint`; every `looseFingerprint` stays (their tables are
-/// known). `Entry`'s d3 finding and the findings on no record variable (d34's commit, d53's call) keep both.
+/// known). `Entry`'s d3 finding and the finding on no record variable (d34's commit) keep both.
 #[test]
 fn own_record_variable_renamed() {
     let t = tempfile::tempdir().unwrap();
@@ -309,7 +315,6 @@ fn own_record_variable_renamed() {
         ("d3-missing-setloadfields get1", StrictOnly),
         ("d34-commit-in-loop commit", Neither),
         ("d4-repeated-lookup-in-loop get1", StrictOnly),
-        ("d53-ignored-tryfunction-result try", Neither),
     ]);
     let m = moved(&before, &after);
     assert_eq!(m, expected, "{m:#?}");
@@ -345,7 +350,6 @@ fn same_class_modify_above() {
         ("d3-missing-setloadfields get1", Neither),
         ("d34-commit-in-loop commit", Neither),
         ("d4-repeated-lookup-in-loop get1", Neither),
-        ("d53-ignored-tryfunction-result try", Neither),
     ]);
     let m = moved(&before, &after);
     assert_eq!(m, expected, "{m:#?}");
@@ -386,7 +390,6 @@ fn same_class_get_above() {
         ("d3-missing-setloadfields get1", StrictOnly),
         ("d34-commit-in-loop commit", Neither),
         ("d4-repeated-lookup-in-loop get1", Neither),
-        ("d53-ignored-tryfunction-result try", Neither),
     ]);
     let m = moved(&before, &after);
     assert_eq!(m, expected, "{m:#?}");

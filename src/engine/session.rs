@@ -119,8 +119,9 @@ pub struct Plan {
     need_l4: bool,
     /// The substrate bits a post-run projection reads off `det`: digest and
     /// prove `TRANSACTION_SPANS` (the tx map), events `SUMMARIES` (the fanout
-    /// report's coverage read). `prepare` asserts every run's union holds
-    /// them, naming the missing bit (A2.10).
+    /// report's coverage read). [`Plan::union`] holds them, so `prepare` builds
+    /// them though no detector of the run asks (no default one has asked for
+    /// the spans since d9 is opt-in).
     after_run: u32,
     /// The substrate bits the command reads off the view itself, outside any
     /// detector run (rules-to-policy spec §2.6): `prepare` fills them as it
@@ -847,8 +848,13 @@ impl Plan {
         self.runs.iter().map(key).collect()
     }
 
+    /// What `det` holds: the bits every run demands and the ones the command
+    /// reads after its run.
     pub(crate) fn union(&self) -> u32 {
-        self.runs.iter().map(|(r, _)| mask(r)).fold(0, |a, m| a | m)
+        self.runs
+            .iter()
+            .map(|(r, _)| mask(r))
+            .fold(self.after_run, |a, m| a | m)
     }
 
     /// The substrate bits the command reads off the view itself
@@ -1314,7 +1320,7 @@ impl View {
     /// released, step 9 D5); det (it
     /// consumes `caps`, then `l4`, then its harvest; `Caps` is released), then
     /// the runs. A plan with no run: rel, then `l4` alone. Rule 1's asserts
-    /// (a), (b), (c), the one-witness assertion and the `after_run` assertion
+    /// (a), (b), (c) and the one-witness assertion
     /// hold in release builds too. A view composes once, so a witness request
     /// comes with its first composing `prepare` or not at all.
     pub fn prepare(&mut self, plan: &Plan) {
@@ -1397,12 +1403,6 @@ impl View {
                 }
             );
         }
-        let missing = plan.after_run & !union;
-        assert!(
-            missing == 0,
-            "the plan reads {} off det after its run, but no run demands it",
-            bit_names(missing)
-        );
         // (b) a filled det covers the new plan, so output never depends on
         // fill state (A2.5).
         if let Some(det) = &self.det {
@@ -2042,51 +2042,46 @@ mod tests {
             .unwrap_or_default()
     }
 
-    /// DISCRIMINATION: removing `prepare`'s `after_run` assertion makes this
-    /// fail (no panic).
+    /// `det` holds what a command reads after its run, though no detector of the
+    /// run (here one that asks for nothing) demands it. DISCRIMINATION:
+    /// `Plan::union` folding from 0 fails every case; `after_run: 0` in
+    /// `digest_plan`, separately in `with_default_run`, `events_plan`,
+    /// `policy_plan` and `fingerprint_plan`, fails that case.
     #[test]
-    #[should_panic(expected = "TRANSACTION_SPANS")]
-    fn after_run_bits_must_be_in_the_union() {
-        let plan = Plan::for_test(
-            vec![vec![probe(0, noop)]],
-            true,
-            false,
-            substrate::TRANSACTION_SPANS,
-        );
-        view().prepare(&plan);
-    }
-
-    /// Pins the factories, not their use (spec §8.4). DISCRIMINATION:
-    /// `after_run: 0` in `digest_plan`, separately in `events_plan`, in
-    /// `policy_plan` and in `fingerprint_plan`, fails that case.
-    #[test]
-    fn command_plans_declare_after_run() {
+    fn command_plans_build_what_they_read_after_the_run() {
+        // The default set would ask this empty model for facts it lacks.
+        let mut explain = with_default_run(query_plan());
+        explain.runs[0].0 = vec![probe(0, noop)];
         for (name, plan, bit) in [
             (
                 "digest",
                 digest_plan(vec![probe(0, noop)], BTreeSet::new(), false),
-                "TRANSACTION_SPANS",
+                substrate::TRANSACTION_SPANS,
             ),
-            ("events", events_plan(vec![probe(0, noop)]), "SUMMARIES"),
+            (
+                "explain --callers-context",
+                explain,
+                substrate::TRANSACTION_SPANS,
+            ),
+            (
+                "events",
+                events_plan(vec![probe(0, noop)]),
+                substrate::SUMMARIES,
+            ),
             (
                 "policy",
                 policy_plan(vec![probe(0, noop)], true, false),
-                "SUMMARIES",
+                substrate::SUMMARIES,
             ),
             (
                 "fingerprint",
                 fingerprint_plan(vec![probe(0, noop)]),
-                "SUMMARIES",
+                substrate::SUMMARIES,
             ),
         ] {
-            let msg = panic_text(
-                name,
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| view().prepare(&plan))),
-            );
-            assert!(
-                msg.contains(&format!("reads {bit} off det")),
-                "{name}: {msg}"
-            );
+            let mut v = view();
+            v.prepare(&plan);
+            assert!(v.det().demanded & bit != 0, "{name}");
         }
     }
 

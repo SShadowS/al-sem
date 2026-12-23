@@ -45,6 +45,66 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sends the request has not committed: `WRITE_PENDING_AT_EXTERNAL_IO` is now there. The same goes for
   a request after a loop whose every pass commits and then exits.
 
+### Changed (ENG-994: many checks run only when asked for)
+
+- **If your build runs `alsem analyze --fail-on`, read this first.** A run without `--detector` or
+  `--preset` that failed only because of a check named below now passes. An example is
+  `d35-commit-in-event-subscriber`, a `Commit` in an event subscriber: get it back with
+  `--detector d35-commit-in-event-subscriber`, in a second run beside the default one, since
+  `--detector` runs only the checks you name. `--preset transaction-integrity` has d35 too, but also
+  checks that were never in the default set, so it can report more than before.
+- **`alsem analyze` runs far fewer checks by default.** These 24 leave the default set: the
+  owner's list after an independent judging of findings on Microsoft's open code. Run them with
+  `--detector`:
+  `d3-missing-setloadfields`, `d7-recursive-event-expansion`, `d9-transaction-span-summary`,
+  `d11-modify-without-get`, `d12-dead-integration-event`, `d14-dead-routine`, `d16-obsolete-routine-call`,
+  `d18-constant-filter-in-loop`, `d19-unused-parameter`, `d20-unreachable-after-exit`,
+  `d21-read-without-load`, `d22-flowfield-without-calcfields`, `d33-unfiltered-bulk-write`,
+  `d35-commit-in-event-subscriber`, `d37-validate-without-persist`,
+  `d38-subscriber-to-obsolete-event`, `d39-record-left-dirty-across-chain`,
+  `d41-transitive-filter-loss`, `d52-bulk-write-param-no-temp-guard`,
+  `d54-publish-in-tryfunction-cone`, `d55-event-publish-in-loop`, `d56-clone-before-write-in-loop`,
+  `d58-query-filter-after-open` and `d59-integrationevent-var-boolean-guard`.
+- **`d10-self-modifying-loop` leaves the default set too**, so no part of d10 runs unless you name
+  it. Its findings on a loop where the engine cannot see which fields change have an id of their
+  own, `d10-writes-unknown`, beside `d10-key-unknown` and `d10-writes-unseen`.
+- **d34 keeps one part in the default set.** Its findings on a call in a loop to a routine that
+  commits have an id of their own, `d34-commit-in-callee`. A `Commit` written in the loop itself is
+  still `d34-commit-in-loop`.
+- A run with `d10-self-modifying-loop` or `d34-commit-in-loop` says how many findings it left to the
+  other ids, and names them. A run without a d10 id says nothing about d10.
+- **The findings that moved to a new id have a new fingerprint.** To accept them again, run with the
+  new id and `--update-baseline`. An `// al-sem-ignore` comment for them must name the new id.
+- `--detector` runs only the checks you name. The commands that run the default set (`digest`,
+  `prove`, `fingerprint`, `impact`, `diff --strict`, `events fanout`, `events chains`,
+  `policy check`, `explain --callers-context`) no longer run these checks either; their answers stay
+  the same.
+- The presets run the same checks as before, but for d53 (below). `transaction-integrity` also names
+  `d34-commit-in-callee`, so it reports the same places.
+- An ordinary run ignores these checks' entries in a baseline, and `--update-baseline` keeps them.
+- With nothing to report, the pull request summary says "No findings to report from the detectors
+  that ran." It said "No transaction-integrity findings detected.", also when those checks had not
+  run.
+- **For readers of the output:** `detectorStats` has no row for a check that did not run, and a run
+  of every detector lists these last. The SARIF rule list has the two new ids. d34's skip counters
+  for a call (`suppressedByDirect`, `configuredOnly`, `configuredCover`) are now in the row of
+  `d34-commit-in-callee`, so only a run with that id shows them; the row of `d34-commit-in-loop` has
+  `calleeOptIn`, the number of calls that are the other id's findings.
+
+### Removed (ENG-993: d53, an ignored result of a try method)
+
+- **`d53-ignored-tryfunction-result` is gone, because its claim was wrong.** It said that a try
+  method (`[TryFunction]`) called as a statement swallows the error. Microsoft documents the
+  opposite: when the call doesn't use the return value, the try method works as an ordinary method
+  and its error is raised as usual.
+- `--detector d53-ignored-tryfunction-result` now stops with exit 3 and a message that says why the
+  check was removed. The `bcquality` preset runs the other twelve checks. d53 entries in a baseline
+  do no harm: they match nothing, and `--update-baseline` keeps them and says so ("detector no longer
+  registered"). An `// al-sem-ignore` comment that names d53 does nothing; delete it.
+- A run with `--fail-on` that failed only because of d53 (`high`) now passes.
+- **For readers of the output:** d53's row leaves `detectorStats`, and its rule leaves the SARIF rule
+  list.
+
 ### Changed (ENG-746: d43 runs only when asked for)
 
 - **`d43-event-ishandled-skip` is no longer in the default set of `alsem analyze`.** Ask for it
@@ -157,6 +217,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The context server lost such a cancel: the call ran to its end and was answered. It now stops the
   call. A second call with the same id sent right after the first is now refused.
 - A call that cannot be started is answered with an error. It got no answer before.
+
+### Fixed (ENG-1000: d42, d36: what needs loading, and an empty `SetLoadFields()`)
+
+- **`d42-cross-call-wrong-setloadfields` no longer counts `RecordId`, `ReadIsolation` and the other
+  members every record has as fields to load.** A table field with such a name still counts.
+- **d42 and `d36-late-setloadfields` read `SetLoadFields()` without a field as what it is**: it
+  clears the list, so the next read loads every field. d42 treated it as "load no field", and d36
+  as an optimisation that came too late, so d36 no longer reports a routine that only clears the
+  list after its read. The record already in hand keeps the fields it was loaded
+  with, and d42 still reports that.
 
 ### Fixed (ENG-939: d10 watches the key the loop walks, not every key the routine may select)
 
@@ -435,7 +505,7 @@ the coverage half of d2's, d46's and d48's confidence (ENG-570).
 - When the engine cannot see which key a loop walks, or which way it walks when that decides (a
   change through another variable), the finding is now `d10-key-unknown`, and that id is opt-in:
   `alsem analyze <ws> --detector d10-key-unknown`. `d10-self-modifying-loop` keeps
-  every other finding, unchanged, and stays in the default set. Why: read against the source of a
+  every other finding, unchanged (it is opt-in too since ENG-994, above). Why: read against the source of a
   private workspace, a random sample of the moved kind held no confirmed defect, and most were false.
 - A finding whose key is unknown stays under `d10-self-modifying-loop`, with its text unchanged,
   when the routine itself assigns or validates a primary key field of the loop's record inside the
@@ -444,10 +514,10 @@ the coverage half of d2's, d46's and d48's confidence (ENG-570).
   count.
 - **The moved findings get a new `fingerprint` and `looseFingerprint`**, since both contain the
   detector id. Their finding `id`, `rootCauseKey`, text and severity do not change. A baseline
-  entry for one of them no longer matches, and `--update-baseline` with the default detectors drops
-  it; a tool that maps detector ids needs the new one. An `al-sem-ignore d10-self-modifying-loop`
+  entry for one of them no longer matches, and `--update-baseline` in a run with
+  `d10-self-modifying-loop` drops it; a tool that maps detector ids needs the new one. An `al-sem-ignore d10-self-modifying-loop`
   comment does not cover `d10-key-unknown`.
-- A default run says how many it handed over: `skipped.keyUnknownOptIn` in d10's `detectorStats`
+- A run with `d10-self-modifying-loop` says how many it handed over: `skipped.keyUnknownOptIn` in d10's `detectorStats`
   (the opt-in id counts the others as `keyKnown`).
 - The line `--focus` prints names the new id in full; there, `d10` alone is the default id's label.
 - Opt-in is not where they stay: ENG-834 teaches the engine to read more of these keys.
@@ -1063,9 +1133,10 @@ any other app is ordinary code, and nothing about it changes.
 - **Detectors.** d1, d2, d34, d35, d43, d44, d45 and d48 judge code facts; a finding that only an
   arm makes is dropped and counted in the detector's `configuredOnly` skip counter (once per
   dispatch site; d44: per event and table), never silently. Cause and effect in the same arm stay
-  as before. What a kept finding's fingerprint and location are built from does not change. At
-  `--scope all` d43 reports fewer findings, because a route that only a configured workflow runs
-  no longer counts as certain. A d44 finding no longer names a table or a subscriber that only
+  as before. What a kept finding's fingerprint and location are built from does not change. A
+  write that a literal argument rules out (see "An effect in a branch no caller takes") is
+  dropped without being counted there. d45 (opt-in) shows at most 16 tables per publisher: where
+  such writes go away, tables that the cap hid before can appear as new findings. A d44 finding no longer names a table or a subscriber that only
   such a route brings in, and the calls it shows never go through one; it goes away when nothing
   else is left. When the only subscriber of yours that writes a table does so through such a route,
   what is left is a finding at the publisher (`--scope all`). An arm's own Commit still covers a

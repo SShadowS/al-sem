@@ -630,6 +630,7 @@ codeunit 50501 "E Mgt"
 fn reported(dir: &Path, detector: &str) -> BTreeSet<String> {
     let out = Command::new(env!("CARGO_BIN_EXE_alsem"))
         .args(["analyze", "ws", "--single-app", "--format", "json"])
+        .args(["--detector", detector])
         .current_dir(dir)
         .env("RUST_LOG", "off")
         .output()

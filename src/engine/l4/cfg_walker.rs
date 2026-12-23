@@ -1186,7 +1186,12 @@ fn apply_op(state: PerParamState, op: &ModelRecordOperation, param: &ParamCtx) -
             if op.op == "SetLoadFields" {
                 let mut fields: Vec<String> = dedup_sorted(op.field_arguments.as_deref());
                 fields.sort();
-                out.pending_narrow = PendingNarrow::List(fields);
+                // `SetLoadFields()` clears the list: the next load takes every field.
+                out.pending_narrow = if fields.is_empty() {
+                    PendingNarrow::None
+                } else {
+                    PendingNarrow::List(fields)
+                };
             } else if op.op == "AddLoadFields" {
                 let additions = op.field_arguments.clone().unwrap_or_default();
                 match &out.pending_narrow {

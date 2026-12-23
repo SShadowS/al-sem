@@ -80,6 +80,13 @@
               }
             },
             {
+              "id": "d10-writes-unknown",
+              "name": "SelfModifyingLoopWritesUnknown",
+              "shortDescription": {
+                "text": "Loop changes its own record; which fields change is not known"
+              }
+            },
+            {
               "id": "d10-writes-unseen",
               "name": "SelfModifyingLoopWritesUnseen",
               "shortDescription": {
@@ -182,6 +189,13 @@
               "name": "UnfilteredBulkWrite",
               "shortDescription": {
                 "text": "DeleteAll/ModifyAll without a narrowing filter"
+              }
+            },
+            {
+              "id": "d34-commit-in-callee",
+              "name": "CommitInLoopCallee",
+              "shortDescription": {
+                "text": "Loop reaches a Commit through a callee"
               }
             },
             {
@@ -315,13 +329,6 @@
               "name": "BulkWriteParamNoTempGuard",
               "shortDescription": {
                 "text": "Bulk write on a var record parameter with no temporary guard"
-              }
-            },
-            {
-              "id": "d53-ignored-tryfunction-result",
-              "name": "IgnoredTryFunctionResult",
-              "shortDescription": {
-                "text": "TryFunction result ignored"
               }
             },
             {

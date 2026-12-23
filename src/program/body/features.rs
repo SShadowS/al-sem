@@ -374,8 +374,8 @@ pub struct PCallSite {
     pub order: Option<Box<OperationOrder>>,
     /// True iff this call is the OUTERMOST expression of a bare call statement
     /// (`StmtKind::Call`) — the result is discarded. Expression-position calls
-    /// (if-conditions, assignment RHS, arguments) are `false`. Consumed by d53
-    /// (ignored TryFunction result).
+    /// (if-conditions, assignment RHS, arguments) are `false`. Consumed by
+    /// `l5::traps` (a `[TryFunction]` called as a statement is an ordinary call).
     ///
     /// INTERNAL-ONLY (`serde(skip)`): never serialized, so every feature-level
     /// golden stays byte-identical; deserialized goldens default it to `false`.

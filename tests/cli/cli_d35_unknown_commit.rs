@@ -12,7 +12,8 @@
 //! Five #148 variants run the REAL gate `analyze` pipeline (`run_analyze_with_exit`,
 //! `--format json --with-evidence`) on inline tempdir workspaces (no r0-corpus
 //! fixture, so no golden family):
-//!   V1 the repro: no finding, under the default selection AND `--detector d35`;
+//!   V1 the repro: no finding, with d35 beside the default set ("default selection" below: d35 is
+//!      opt-in since ENG-994) AND with `--detector d35` alone;
 //!   V2 `Commit()` instead of RunModal: the unchanged YES wording;
 //!   V3 RunModal removed: no finding;
 //!   V4 the page's source declares an empty `OnOpenPage`: no finding;
@@ -148,6 +149,21 @@ fn analyze_with(ws: &Path, detector: Option<&str>, fail_on: Option<&str>) -> (Va
     analyze_in(ws, detector, fail_on, Scope::Primary, false)
 }
 
+/// `None`: the default set and the opt-in d35.
+fn selection(detector: Option<&str>) -> String {
+    detector.map_or_else(
+        || {
+            let mut ids: Vec<String> = al_sem::engine::l5::detectors::default_detectors()
+                .into_iter()
+                .map(|d| d.name)
+                .collect();
+            ids.push(D35.to_string());
+            ids.join(",")
+        },
+        str::to_string,
+    )
+}
+
 /// As [`analyze_with`], at `scope`, and with `--single-app` when `single_app`.
 fn analyze_in(
     ws: &Path,
@@ -159,7 +175,7 @@ fn analyze_in(
     let args = AnalyzeArgs {
         workspace: ws.to_string_lossy().to_string(),
         min_severity: None,
-        detector: detector.map(str::to_string),
+        detector: Some(selection(detector)),
         preset: None,
         scope,
         limit: None,
@@ -551,7 +567,7 @@ const CG_SUBSCRIBER_DIRECT: &str = r#"codeunit 50104 "Demo Subscriber"
 
 /// Run CentralGauge's workspace with `subscriber` under the DEFAULT detector
 /// selection; assert its one d35 finding is the unknown arm at `medium` with
-/// `confidence` and `fix`, and that the run counts `{"medium": 2}` (d3 + d35).
+/// `confidence` and `fix`, and that the run counts `{"medium": 1}` (d35).
 fn assert_cg_unknown_medium(tag: &str, subscriber: &str, confidence: Value, fix: &str) {
     let (_tmp, ws) = write_files(
         tag,
@@ -587,7 +603,7 @@ fn assert_cg_unknown_medium(tag: &str, subscriber: &str, confidence: Value, fix:
     assert_transitive_id(f);
     assert_eq!(
         by_severity(&report),
-        &json!({"medium": 2}),
+        &json!({"medium": 1}),
         "{tag}: bySeverity"
     );
 }
@@ -2000,7 +2016,7 @@ fn dependency_uncertainty_index_has_a_census_row() {
     let (_tmp, ws) = dependency_subscriber_ws();
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_alsem"))
         .args(["analyze", &ws.to_string_lossy(), "--scope", "all"])
-        .args(["--format", "json"])
+        .args(["--format", "json", "--detector", D35])
         .env("RUST_LOG", "off")
         .env("ALSEM_RETAINED_CENSUS", "1")
         .env_remove("ALSEM_TRACE")

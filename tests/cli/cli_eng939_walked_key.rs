@@ -370,7 +370,7 @@ fn only_a_field_of_the_key_the_loop_may_walk_is_reported() {
         .args([
             "analyze",
             "--detector",
-            "d10-self-modifying-loop,d10-key-unknown,d10-writes-unseen",
+            "d10-self-modifying-loop,d10-key-unknown,d10-writes-unseen,d10-writes-unknown",
             "--format",
             "json",
         ])

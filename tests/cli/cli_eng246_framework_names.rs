@@ -444,6 +444,7 @@ report 50603 "S Rep"
 fn reported(dir: &Path, detector: &str) -> BTreeSet<String> {
     let out = Command::new(env!("CARGO_BIN_EXE_alsem"))
         .args(["analyze", "ws", "--single-app", "--format", "json"])
+        .args(["--detector", detector])
         .current_dir(dir)
         .env("RUST_LOG", "off")
         .output()
@@ -1265,6 +1266,7 @@ fn receiver_form_matrix_in_a_tableno_on_run() {
     // The semantic d-rules: `Rec.DeleteAll()` is an unfiltered bulk delete of the run record's table.
     let out = Command::new(env!("CARGO_BIN_EXE_alsem"))
         .args(["analyze", "ws", "--single-app", "--format", "json"])
+        .args(["--detector", "d33-unfiltered-bulk-write"])
         .current_dir(t.path())
         .env("RUST_LOG", "off")
         .output()
