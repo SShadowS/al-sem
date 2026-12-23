@@ -4,7 +4,7 @@
 #
 # scripts/build-host: server1 as a second, UNTIMED build host for the lanes (TLS-414).
 #
-#   scripts/build-host status
+#   scripts/build-host status [--nuc]
 #   scripts/build-host run [--any | --nuc | --cdo [--nuc]] [--lane <name>] [--fetch <path>]... -- <command> [args...]
 #   scripts/build-host stop <run>
 #   scripts/build-host goldens <store>
@@ -94,6 +94,13 @@
 # with `blobs/`) that server1's or the NUC's store lacks. It never changes or deletes one; every
 # blob's name is its sha256, checked on both sides. It prints counts only.
 #
+# ⟨TLS-491⟩ A file `closed/<host>` beside the hosts file (server1 or nuc; its first line is the reason)
+# closes that host: no command connects to it (`status` names the reason, `goldens` brings the other
+# host its blobs and ends with 75, `run` ends with 75, --any goes to the other host under its rules).
+# The file is read before every connection, and every 5 s while a run waits there: that run, an --any
+# run too, gives up its place (75). A push under way, and a run that has started, go on to their end,
+# --fetch files included. Only `stop` still connects, as it takes one of our own runs off the host.
+#
 # Exactly these hosts, this key and these pinned host keys (no ~/.ssh/config can move
 # the destination); tests put a stub `ssh` first on PATH.
 set -uo pipefail
@@ -103,6 +110,13 @@ keys=/work/.al-sem/build-host
 # ⟨TLS-488⟩ `server1=<user>@<address>` and `nuc=...`: private, as this script is public.
 hosts_file=/work/.al-sem/build-host/hosts
 host_at() { sed -nE "s/^$1=([a-z_][a-z0-9_-]*@[A-Za-z0-9.-]+)$/\1/p" "$hosts_file" 2>/dev/null; }
+# closed: is the chosen host closed for us? Then `why` says so.
+closed() {
+    local file=${hosts_file%/*}/closed/$name reason=""
+    [[ -e "$file" ]] || return 1
+    read -r reason 2>/dev/null <"$file"
+    why="$name is closed: ${reason:-no reason given}"
+}
 # use_host <server1|nuc>: the host every call after it goes to, and its run places.
 use_host() {
     local connect=10
@@ -123,7 +137,7 @@ wait_s="${ALSEM_BUILD_HOST_WAIT_S:-1800}"
 silence_s="${ALSEM_BUILD_HOST_SILENCE_S:-120}"
 
 usage() {
-    echo "usage: scripts/build-host status" >&2
+    echo "usage: scripts/build-host status [--nuc]" >&2
     echo "       scripts/build-host run [--any | --nuc | --cdo [--nuc]] [--lane <name>] [--fetch <path>]... -- <command> [args...]" >&2
     echo "       scripts/build-host stop <run>" >&2
     echo "       scripts/build-host goldens <store>" >&2
@@ -520,6 +534,7 @@ exit 0'
 remote_call() {
     # One command line: bash with the script above, then its arguments, each quoted.
     local line="bash -c $(q "$remote") build-host" a
+    [[ "$1" = stop ]] || ! closed || return 75
     # ⟨TLS-426⟩ What marks a run's processes there (end_run); a status or a stop has no mark.
     # Not an ALSEM_ name: cdo-speed's child_env drops those from the engines it starts.
     [[ "$1" != run ]] || line="BUILD_HOST_RUN=$(q "$run") $line"
@@ -533,15 +548,19 @@ server1_at=$(host_at server1) nuc_at=$(host_at nuc)
     || { say "$hosts_file must name both hosts once (server1=<user>@<address>, nuc=<user>@<address>); nothing ran"; exit 2; }
 case "$1" in
 status)
-    [[ $# -eq 1 ]] || usage
-    rc=0
-    for h in server1 nuc; do
+    [[ $# -eq 1 || "$*" = "status --nuc" ]] || usage
+    rc=0 all=(server1 nuc)
+    [[ $# -eq 1 ]] || all=(nuc)
+    for h in "${all[@]}"; do
         use_host "$h"
-        if out=$(remote_call status "$places" 2>&1); then
+        if closed; then
+            echo "build-host: $why"
+        elif out=$(remote_call status "$places" 2>&1); then
             sed "s/^build-host: /build-host: $h: /" <<<"$out"
         else
-            say "$h unavailable: $(tail -n 1 <<<"$out")"
-            [[ "$h" = nuc ]] || rc=75
+            closed || why="$h unavailable: $(tail -n 1 <<<"$out")"
+            say "$why"
+            [[ "$h $#" = "nuc 1" ]] || rc=75
         fi
     done
     exit "$rc"
@@ -556,6 +575,7 @@ stop)
     # First the mark, then the host: a run that is just moving to server1 sees one or the other.
     touch "$out_root/$run/stopped"
     use_host "$(cat "$out_root/$run/host" 2>/dev/null || echo server1)"
+    ! closed || say "$why; stop connects there all the same, to end the run"
     out=$(remote_call stop "$run" 2>&1) || { say "$name unavailable: $(tail -n 1 <<<"$out") (the run may still go on)"; exit 75; }
     echo "$out"
     [[ "$(tail -n 1 <<<"$out")" =~ ^build-host:\ exit\ ([0-9]+)$ ]] || { say "$name gave no answer; the run may still go on"; exit 75; }
@@ -567,18 +587,23 @@ goldens)
     names() { awk 'length($1) == 64 { if ($1 != $2) bad = 1; print $2 } END { exit bad }' | LC_ALL=C sort; }
     here_names=$(cd "$2/blobs" 2>/dev/null && find . -type f -printf '%f\0' | xargs -0 -r sha256sum -- | names) && [[ -n "$here_names" ]] \
         || { say "$2: no golden store, or a blob whose name is not its sha256; nothing sent"; exit 2; }
-    rc=0
+    rc=0 later=()
     for h in server1 nuc; do
         use_host "$h"
+        if closed; then later+=("$why"); continue; fi
         out=$(remote_call goldens list 2>&1) && [[ "$out" == *"build-host: listed" ]] || { say "$h: no list of its blobs: $(grep -m 1 -E '^(build-host|ssh): ' <<<"$out" || echo "no whole answer")"; rc=75; continue; }
         there=$(names <<<"$out") || { say "$h: a blob there is not what its name says; nothing sent"; rc=1; continue; }
         mapfile -t add < <(LC_ALL=C comm -23 <(echo "$here_names") <(echo "$there"))
         if ((${#add[@]})); then
             out=$(tar -C "$2/blobs" -cf - -- "${add[@]}" | remote_call goldens add 2>&1)
             there=$(names <<<"$out") && [[ -z "$(LC_ALL=C comm -23 <(echo "$here_names") <(echo "$there"))" ]] \
-                || { say "$h: not every blob arrived whole"; rc=1; continue; }
+                || { if closed; then later+=("$why"); else say "$h: not every blob arrived whole"; rc=1; fi; continue; }
         fi
         say "$h: ${#add[@]} blobs added, all $(wc -l <<<"$here_names") from here are there"
+    done
+    for why in "${later[@]}"; do
+        say "$why; call again when it is open"
+        ((rc)) || rc=75
     done
     exit "$rc"
     ;;
@@ -654,6 +679,7 @@ push() {
     local try gitssh
     printf -v gitssh '%q ' "${ssh_cmd[@]}"
     for try in 1 2 3; do
+        ! closed || return 1
         GIT_SSH_COMMAND="$gitssh" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
             git -C "$1" -c core.hooksPath=/dev/null -c protocol.allow=never -c protocol.ssh.allow=always \
             -c protocol.https.allow=never -c protocol.http.allow=never -c protocol.file.allow=never \
@@ -666,12 +692,12 @@ push() {
 }
 # A first call makes the bare repos (a status), so the pushes have somewhere to go.
 send() {
-    remote_call status "$places" >"$out/status" 2>&1 || { why="$name unavailable: $(tail -n 1 "$out/status")"; return 1; }
+    remote_call status "$places" >"$out/status" 2>&1 || { closed || why="$name unavailable: $(tail -n 1 "$out/status")"; return 1; }
     local pushed=$SECONDS
     push "$top" alsem.git "$1" >"$out/push" 2>&1 \
-        || { why="the push to $name failed: $(tail -n 1 "$out/push")"; return 1; }
+        || { closed || why="the push to $name failed: $(tail -n 1 "$out/push")"; return 1; }
     push "$clone" grammar.git "$gsha" >>"$out/push" 2>&1 \
-        || { why="the grammar push to $name failed: $(tail -n 1 "$out/push")"; return 1; }
+        || { closed || why="the grammar push to $name failed: $(tail -n 1 "$out/push")"; return 1; }
     # ⟨TLS-437⟩ For the wait figures: the pushes' seconds, then the run's line says its wait there.
     echo "build-host: pushed in $((SECONDS - pushed)) s" >>"$out/push"
 }
@@ -682,10 +708,14 @@ mem="${ALSEM_BUILD_HOST_MEM_MIN_GB:-$mem}"
 # ⟨TLS-426⟩ ssh's input: a line every 5 s while this process lives. It gives up the pipe to
 # `tee` (stderr) first, so its last `sleep` keeps no one waiting for the end of the log. The state is read too: a
 # killed process nobody has waited for yet still takes a `kill -0`.
+# ⟨TLS-491⟩ The lines also end, and with them the run there, when it still waits on a host that has
+# been closed.
 beats() {
     local st
-    while read -r _ _ st _ <"/proc/$$/stat" && [[ "$st" != [ZX] ]] && echo; do sleep 5; done
+    while read -r _ _ st _ <"/proc/$$/stat" && [[ "$st" != [ZX] ]] \
+        && { ! closed || started; } && echo; do sleep 5; done
 }
+started() { grep -q "^build-host: run $run in " "$out/log" 2>/dev/null; }
 mkdir -p "$lanes" || { say "cannot make $lanes"; exit 2; }
 # A run that `stop` ended says so, with an exit code that no caller takes for "try again".
 unless_stopped() { [[ ! -e "$out/stopped" ]] || { say "run $run was stopped by build-host stop"; exit 77; }; }
@@ -713,11 +743,12 @@ attempt() {
     # such a line and then loses the connection is ssh's 255).
     if ((src != 0)) || [[ ! "$last" =~ ^build-host:\ exit\ ([0-9]+)$ ]]; then
         unless_stopped
+        ! closed || started || unavailable "$why; run $run gave up its place"
         say "$name dropped the run (ssh exit $src) before it ended; see $out/log"
         exit 75
     fi
     rc=${BASH_REMATCH[1]}
-    if ! grep -q "^build-host: run $run in " "$out/log"; then
+    if ! started; then
         unless_stopped
         why="$(tail -n 2 "$out/log" | sed -n '1s/^build-host: //p')"
         return 1
@@ -743,7 +774,8 @@ cdo_free() { [[ "$state" == *"; cdo slot free, "* ]]; }
 # ⟨TLS-481⟩ server1_waits: what a run sent to server1 now waits for there.
 server1_waits() {
     use_host server1
-    if ! look; then echo "server1 doesn't answer"
+    if closed; then echo "$why"
+    elif ! look; then echo "server1 doesn't answer"
     elif ((own)); then echo "it waits for the lane's other run there"
     elif ((free == 0)); then echo "it waits for a run place there ($runs)"
     else echo "a place there is free"
@@ -797,7 +829,7 @@ nuc_takes() {
     look
     if ((free > 0)) && [[ "$(cat "$lanes/$lane.host" 2>/dev/null)" != nuc ]]; then why="it is the first choice"; return 2; fi
     use_host nuc
-    look || { why="the NUC doesn't answer"; return 2; }
+    look || { closed || why="the NUC doesn't answer"; return 2; }
     ((free > 0)) || { why="the NUC is busy"; return 2; }
     public_commit "$@"
 }
@@ -821,9 +853,15 @@ public_commit() {
 }
 # busy: the last attempt only waited in vain (`why` is the host's own line).
 busy() { [[ "$why" == *" stayed busy for "* || "$why" == *" GB available after "* ]]; }
+refused=2
+if ((any)) && use_host server1 && closed; then
+    say "$why; --any goes to the NUC"
+    # 75 for what the NUC may not take: server1 will take it when it is open.
+    any=0 nuc=1 refused=75 why=""
+fi
 if ((nuc)); then
     if ((cdo)); then nuc_may "$@" && one_commit "$@"; else text_allows "$@" && public_commit "$@"; fi \
-        || { say "not on the NUC: ${why:-cannot make the commit for it}"; exit 2; }
+        || { say "not on the NUC: ${why:-cannot make the commit for it}"; exit "$refused"; }
     use_host nuc
     say "on the NUC, as ${nsha:0:12}"
     attempt "$nsha" "$wait_s" "$@" || unavailable "$why"

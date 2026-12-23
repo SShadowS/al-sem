@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (TLS-491: a build machine can be closed)
+
+- `scripts/build-host`: a file `closed/<host>` beside its private hosts file, with the reason in its
+  first line, closes that host. `run`, `status` and `goldens` then don't connect to it and say why,
+  `--any` takes the other host, and a run that still waits there gives up its place. A run that has
+  started goes on to its end, and `stop` still reaches it.
+- `scripts/build-host status --nuc` asks the NUC only.
+
 ### Fixed (TLS-490: a build could wait behind every later run on the build machine with one run place)
 
 - `scripts/build-host`: on the NUC `--cdo` runs and builds wait in one line, in order of arrival.
