@@ -264,6 +264,24 @@ codeunit 50107 "W Newer"
             exit;
     end;
 }
+// ENG-682: a run of B's query, read as a value and as a statement.
+codeunit 50109 "W Query"
+{
+    procedure QV()
+    var
+        Q: Query "B Query";
+    begin
+        if Q.Open then
+            exit;
+    end;
+
+    procedure QS()
+    var
+        Q: Query "B Query";
+    begin
+        Q.Open();
+    end;
+}
 // ENG-631: B's field against the page's own procedure.
 page 50108 "W Page Own"
 {
@@ -478,6 +496,36 @@ fn a_codeunit_member_an_old_version_lacks_is_a_call() {
         answer(&ws, 50107, "CN", "B Log")
     });
     assert_eq!(got, ["unknown", "unknown", "unknown", "no"]);
+}
+
+/// ENG-682 (review): the loaded B's query has no column `Open`, the version that runs may have
+/// one, and then `if Q.Open then` runs nothing. `Q.Open()` is the run in every version.
+/// DISCRIMINATION, in `full::query_column_takes_name`: drop `unsure` from `may_have`: `QV` reads
+/// `yes` on the old version.
+#[test]
+fn a_query_of_an_old_version_may_have_a_column_named_open() {
+    let query = r#"query 50004 "B Query"
+{
+    elements { dataitem(T; "B Tab") { column(Code; Code) { } } }
+
+    trigger OnBeforeOpen()
+    var
+        L: Record "B Log";
+    begin
+        L.Insert();
+    end;
+}
+"#;
+    assert_eq!(
+        rows(
+            &(b_tab("", "") + query),
+            &[(50109, "QV", "B Log"), (50109, "QS", "B Log")]
+        ),
+        [
+            row("50109 QV", "unknown", "yes"),
+            row("50109 QS", "yes", "yes")
+        ]
+    );
 }
 
 /// ENG-631: B's field takes a page's bare name before the page's own procedure, which writes.

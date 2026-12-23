@@ -526,3 +526,55 @@ fn whole_copies_of_a_query_keep_the_columns_of_each() {
         ],
     );
 }
+
+/// ENG-682 (review): a query whose column `Open` was lost to a syntax error. It may take the
+/// value, so `if Q.Open then` is not surely the run; `Q.Open()` is.
+/// DISCRIMINATION, in `full::query_column_takes_name`: drop `node.parse_incomplete`: `Value`
+/// reads `yes`.
+#[test]
+fn a_query_with_a_syntax_error_may_have_lost_the_column() {
+    let source = tables()
+        + r#"query 50083 "N Damaged"
+{
+    elements
+    {
+        dataitem(D; "N Log")
+        {
+            column(Open; K { }
+        }
+    }
+
+    trigger OnBeforeOpen()
+    var
+        L: Record "N Log";
+    begin
+        L.Insert();
+    end;
+}
+codeunit 50084 "N Reads Damaged"
+{
+    procedure Value()
+    var
+        Q: Query "N Damaged";
+    begin
+        if Q.Open then
+            exit;
+    end;
+
+    procedure Run()
+    var
+        Q: Query "N Damaged";
+    begin
+        Q.Open();
+    end;
+}
+"#;
+    check(
+        &source,
+        "writes-table:N Log",
+        &[
+            ("N Reads Damaged::Value", "unknown"),
+            ("N Reads Damaged::Run", "yes"),
+        ],
+    );
+}

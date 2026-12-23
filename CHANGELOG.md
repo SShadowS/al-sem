@@ -156,6 +156,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The same holds on a page, on a page extension and in the `OnRun` of a codeunit with `TableNo`
   (ENG-197, its call half): a field of the source table takes the name before the object's own
   procedure, also a field named `GuiAllowed`. `query touches --field` still misses such a read.
+- In the editor, the call hierarchy may keep the old call after an edit that only changes a field's
+  `Access`, until the next rebuild (ENG-1044). `alsem` is not affected.
 - When the record's table is not loaded and the object itself, the page it extends or another
   extension of that page declares a procedure of the name, the read is now `unknown`. It was
   dropped, which could give a wrong `no`.
@@ -174,9 +176,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reads when the object declares no trigger. The query's table reads were missing, and `prove` could
   answer a wrong `no` for the tables an import writes and for `reaches-ui`. They now count as runs,
   as with parentheses. On a query with a column named `Open`, `Q.Open` reads the column and runs
-  nothing; it is `unknown` when the column has a `Method` or only some builds or versions have it.
-- A query declared as two whole copies, one in each arm of an `#if`, now keeps the columns of both;
-  it kept the first copy's. A column with two different source fields has no known type. An object
+  nothing; it is `unknown` when the column has a `Method`, when only some builds or versions have it,
+  and when the loaded query has no such column but has a syntax error, or belongs to a dependency
+  while one of the app's dependencies is missing or older than required.
+- A query declared as two whole copies (one in each arm of an `#if`, or in two files) now keeps the
+  columns of both; it kept the first copy's. A column that only one copy has may be absent, and a
+  column with two different source fields has no known type. An object
   with a syntax error in any of its copies counts as damaged, not only when the first copy has it.
 
 ### Fixed (ENG-933: a damaged lookup page beside a clean one)

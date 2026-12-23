@@ -1763,24 +1763,26 @@ fn table_field_takes_name(
 /// ENG-682: whether a column of `query` takes the member name `name_lc` read without parentheses
 /// (alc 18.0.41, probe c1: `Q.Open` is the column `Open`, `Q.Open()` the method). `Some(false)`:
 /// maybe, when only some builds or versions have the column, or it has a `Method` (alc is not
-/// asked). `None`: no such column.
+/// asked). `None`: no such column. A query of an unsure version, or whose file has errors, may
+/// have one that the loaded text lacks (`Some(false)`, as [`table_may_gain_field`]).
 fn query_column_takes_name(
     query: &ObjectNodeId,
     name_lc: &str,
     from: AppRef,
     graph: &dyn GraphReads,
 ) -> Option<bool> {
-    let mut columns = graph
-        .object_first(query)?
+    let node = graph.object_first(query)?;
+    let unsure = version_unsure(query.app, from, graph);
+    let mut columns = node
         .query_columns
         .iter()
         .filter(|c| c.name_lc.as_ref() == name_lc)
         .peekable();
-    columns.peek()?;
-    Some(
-        !version_unsure(query.app, from, graph)
-            && columns.all(|c| !c.conditional && !c.field_lc.is_empty()),
-    )
+    if columns.peek().is_none() {
+        let may_have = query.kind == ObjectKind::Query && (unsure || node.parse_incomplete);
+        return may_have.then_some(false);
+    }
+    Some(!unsure && columns.all(|c| !c.conditional && !c.field_lc.is_empty()))
 }
 
 /// ENG-631, ENG-197: whether a field takes a parens-less bare name before the procedure the call

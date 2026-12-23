@@ -10,7 +10,9 @@ use crate::program::dep_cache::{DepCache, DepKey, DepNodes};
 use crate::program::dep_summary::{BuildParse, DepUnitSummary, summarize_file};
 use crate::program::graph::{AbiIngestError, ObjectIndex, ProgramGraph};
 use crate::program::node::{AppRef, AppRegistry, ObjectNodeId, RoutineNodeId};
-use crate::program::node_extract::{AbiParams, Access, ObjectNode, RoutineNode, extract_nodes};
+use crate::program::node_extract::{
+    AbiParams, Access, ObjectNode, QueryColumnNode, RoutineNode, extract_nodes,
+};
 use crate::program::node_set::NodeSet;
 use crate::program::profile::BuildProfile;
 use crate::program::resolve::decl_surface::{DepMeta, RoutineMeta};
@@ -1136,13 +1138,20 @@ fn dedup_objects(objects: &mut Vec<ObjectNode>) {
                 kept.interface_bases.push(name);
             }
         }
-        // ENG-682 (review): the lowerer marks every column of a whole-object copy `conditional`,
-        // as it does a field, so a column one copy lacks is marked already.
-        for column in std::mem::take(&mut dup.query_columns) {
-            if !kept.query_columns.contains(&column) {
-                kept.query_columns.push(column);
-            }
+        // ENG-682 (reviews): a column that one copy lacks is `conditional`. The lowerer marks
+        // those of `#if` copies; two plain copies may sit in two files.
+        let same = |a: &QueryColumnNode, b: &QueryColumnNode| {
+            (&a.name_lc, &a.source_table, &a.field_lc) == (&b.name_lc, &b.source_table, &b.field_lc)
+        };
+        let mut added = std::mem::take(&mut dup.query_columns);
+        for column in &mut kept.query_columns {
+            let twin = added.iter().position(|c| same(c, column));
+            column.conditional |= twin.is_none_or(|i| added.remove(i).conditional);
         }
+        kept.query_columns.extend(added.into_iter().map(|mut c| {
+            c.conditional = true;
+            c
+        }));
         // Two files may hold the copies.
         kept.parse_incomplete |= dup.parse_incomplete;
         kept.closed_enum &= dup.closed_enum;
@@ -3619,6 +3628,44 @@ codeunit 50110 "Repro Obj Sub"
             dedup_objects(&mut objects);
             assert_eq!(objects.len(), 1);
             assert!(objects[0].parse_incomplete);
+        }
+    }
+
+    /// ENG-682 (review): of two plain copies in two files, a column that only one has is
+    /// `conditional`, whichever copy comes first; one that both have stays one plain column, and
+    /// a third copy adds no second entry. Break: do not set `conditional`; `is_none_or` to
+    /// `is_some_and`.
+    #[test]
+    fn dedup_objects_marks_a_query_column_one_copy_lacks() {
+        use crate::program::node_extract::ObjectRef;
+        let copy = |names: &[&str]| {
+            let mut o = crate::program::node_extract::test_fixtures::fully_populated_object_node();
+            o.query_columns = names
+                .iter()
+                .map(|n| QueryColumnNode {
+                    name_lc: (*n).into(),
+                    source_table: ObjectRef::Id(1),
+                    field_lc: "f".into(),
+                    conditional: false,
+                })
+                .collect();
+            o
+        };
+        let (short, long) = (copy(&["k"]), copy(&["k", "open"]));
+        for copies in [
+            vec![short.clone(), long.clone()],
+            vec![long.clone(), short.clone()],
+            vec![short, long.clone(), long],
+        ] {
+            let mut objects = copies;
+            dedup_objects(&mut objects);
+            assert_eq!(objects.len(), 1);
+            let got: Vec<(&str, bool)> = objects[0]
+                .query_columns
+                .iter()
+                .map(|c| (c.name_lc.as_ref(), c.conditional))
+                .collect();
+            assert_eq!(got, [("k", false), ("open", true)]);
         }
     }
 
