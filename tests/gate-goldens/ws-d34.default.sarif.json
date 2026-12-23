@@ -80,6 +80,13 @@
               }
             },
             {
+              "id": "d10-writes-unknown",
+              "name": "SelfModifyingLoopWritesUnknown",
+              "shortDescription": {
+                "text": "Loop changes its own record; which fields change is not known"
+              }
+            },
+            {
               "id": "d10-writes-unseen",
               "name": "SelfModifyingLoopWritesUnseen",
               "shortDescription": {
@@ -182,6 +189,13 @@
               "name": "UnfilteredBulkWrite",
               "shortDescription": {
                 "text": "DeleteAll/ModifyAll without a narrowing filter"
+              }
+            },
+            {
+              "id": "d34-commit-in-callee",
+              "name": "CommitInLoopCallee",
+              "shortDescription": {
+                "text": "Loop reaches a Commit through a callee"
               }
             },
             {
@@ -318,13 +332,6 @@
               }
             },
             {
-              "id": "d53-ignored-tryfunction-result",
-              "name": "IgnoredTryFunctionResult",
-              "shortDescription": {
-                "text": "TryFunction result ignored"
-              }
-            },
-            {
               "id": "d54-publish-in-tryfunction-cone",
               "name": "PublishInTryFunctionCone",
               "shortDescription": {
@@ -441,114 +448,6 @@
       },
       "results": [
         {
-          "ruleId": "d19-unused-parameter",
-          "level": "note",
-          "message": {
-            "text": "Procedure parameter is never used — DoWork declares parameter '_n' (Integer) at position 0 but the body never references it."
-          },
-          "fingerprints": {
-            "al-sem/v2": "44cb8ee13ebd0cd9"
-          },
-          "locations": [
-            {
-              "physicalLocation": {
-                "artifactLocation": {
-                  "uri": "ws:src/Codeunit.al"
-                },
-                "region": {
-                  "startLine": 44,
-                  "startColumn": 5
-                }
-              },
-              "logicalLocations": [
-                {
-                  "name": "D34 Demo :: DoWork"
-                }
-              ]
-            }
-          ],
-          "codeFlows": [
-            {
-              "threadFlows": [
-                {
-                  "locations": [
-                    {
-                      "location": {
-                        "physicalLocation": {
-                          "artifactLocation": {
-                            "uri": "ws:src/Codeunit.al"
-                          },
-                          "region": {
-                            "startLine": 44,
-                            "startColumn": 5
-                          }
-                        },
-                        "message": {
-                          "text": "parameter '_n: Integer' declared but never referenced"
-                        }
-                      }
-                    }
-                  ]
-                }
-              ]
-            }
-          ]
-        },
-        {
-          "ruleId": "d19-unused-parameter",
-          "level": "note",
-          "message": {
-            "text": "Procedure parameter is never used — Persist declares parameter '_n' (Integer) at position 0 but the body never references it."
-          },
-          "fingerprints": {
-            "al-sem/v2": "a9096532f23fe9ec"
-          },
-          "locations": [
-            {
-              "physicalLocation": {
-                "artifactLocation": {
-                  "uri": "ws:src/Codeunit.al"
-                },
-                "region": {
-                  "startLine": 46,
-                  "startColumn": 5
-                }
-              },
-              "logicalLocations": [
-                {
-                  "name": "D34 Demo :: Persist"
-                }
-              ]
-            }
-          ],
-          "codeFlows": [
-            {
-              "threadFlows": [
-                {
-                  "locations": [
-                    {
-                      "location": {
-                        "physicalLocation": {
-                          "artifactLocation": {
-                            "uri": "ws:src/Codeunit.al"
-                          },
-                          "region": {
-                            "startLine": 46,
-                            "startColumn": 5
-                          }
-                        },
-                        "message": {
-                          "text": "parameter '_n: Integer' declared but never referenced"
-                        }
-                      }
-                    }
-                  ]
-                }
-              ]
-            }
-          ]
-        },
-        {
           "ruleId": "d34-commit-in-loop",
           "level": "error",
           "message": {
@@ -609,76 +508,6 @@
                         },
                         "message": {
                           "text": "Commit (loop depth 2)"
-                        }
-                      }
-                    }
-                  ]
-                }
-              ]
-            }
-          ]
-        },
-        {
-          "ruleId": "d34-commit-in-loop",
-          "level": "warning",
-          "message": {
-            "text": "Loop reaches a Commit through a callee — TransitiveCommit's for loop calls Persist, which commits — per-iteration commits break atomicity even when the Commit isn't visible at the loop site."
-          },
-          "fingerprints": {
-            "al-sem/v2": "359e46389835e5ab"
-          },
-          "locations": [
-            {
-              "physicalLocation": {
-                "artifactLocation": {
-                  "uri": "ws:src/Codeunit.al"
-                },
-                "region": {
-                  "startLine": 31,
-                  "startColumn": 13
-                }
-              },
-              "logicalLocations": [
-                {
-                  "name": "D34 Demo :: TransitiveCommit"
-                }
-              ]
-            }
-          ],
-          "codeFlows": [
-            {
-              "threadFlows": [
-                {
-                  "locations": [
-                    {
-                      "location": {
-                        "physicalLocation": {
-                          "artifactLocation": {
-                            "uri": "ws:src/Codeunit.al"
-                          },
-                          "region": {
-                            "startLine": 30,
-                            "startColumn": 9
-                          }
-                        },
-                        "message": {
-                          "text": "for loop"
-                        }
-                      }
-                    },
-                    {
-                      "location": {
-                        "physicalLocation": {
-                          "artifactLocation": {
-                            "uri": "ws:src/Codeunit.al"
-                          },
-                          "region": {
-                            "startLine": 31,
-                            "startColumn": 13
-                          }
-                        },
-                        "message": {
-                          "text": "calls Persist (transitively commits)"
                         }
                       }
                     }
@@ -755,6 +584,19 @@
                   ]
                 }
               ]
+            }
+          ]
+        }
+      ],
+      "invocations": [
+        {
+          "executionSuccessful": true,
+          "toolExecutionNotifications": [
+            {
+              "level": "note",
+              "message": {
+                "text": "d34-commit-in-loop: 1 call inside a loop to a routine that commits not reported (--detector d34-commit-in-callee lists them)."
+              }
             }
           ]
         }

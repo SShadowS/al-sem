@@ -525,7 +525,7 @@ callers' question reads (`commit_scope::declared`).
   subscriber or an event subscriber; callees of the same phase in either order), a span member
   among them, each through its cone minus its own checked runs. Their physical tables join the
   span's pending tables and `pending_order_unknown_tables` lists the ones only they write. d50
-  (opt-in) counts them, marked "(order unknown)"; the default d8 and d9 gate on and list only
+  (opt-in) counts them, marked "(order unknown)"; d8 and d9 (opt-in too, but default then) gate on and list only
   the tables whose order is known (`known_order_pending_tables`, orchestrator ruling: precision
   a default detector cannot measure is noise), so the others never make a d8/d9 finding nor push
   d9 over its two-table gate, and appear only in the text ("possibly also pending (order

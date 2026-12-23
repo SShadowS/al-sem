@@ -110,7 +110,8 @@ fn findings_summary(
         } else {
             lines.push("### Transaction integrity — no findings".to_string());
             lines.push(String::new());
-            lines.push("No transaction-integrity findings detected.".to_string());
+            // "to report": a baseline or a filter may have taken some away.
+            lines.push("No findings to report from the detectors that ran.".to_string());
         }
         return lines.join("\n");
     }

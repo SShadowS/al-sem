@@ -52,10 +52,17 @@
 //! field of the key it walks stays in the default id, and its text says that more may change. On
 //! another app's table a workspace subscriber that does more than write a field (it calls, or
 //! re-keys the record) names no field, so it does not keep the default; on a workspace table it
-//! does, as before. One write gives one finding, by the first that holds: `Rename`, `DeleteAll` or a
+//! gives `d10-writes-unknown`. One write gives one finding, by the first that holds: `Rename`, `DeleteAll` or a
 //! loop that re-positions its record; `ModifyAll` of a filter field; a key or direction that is not
 //! known (ENG-833); a loop body that resets or copies the record; a write read that moves the row;
 //! code that is not seen. Reading that code is ENG-793.
+//!
+//! ENG-994: a finding that says only that the engine cannot see which fields change
+//! ([`Risk::WritesUnknown`]) has the opt-in id `d10-writes-unknown`: few of them are useful on real
+//! code. The default id counts them as `writesUnknownOptIn`.
+//! Since ENG-994 no d10 id is in the default set: "the default id" in this file is
+//! `d10-self-modifying-loop`, the one without a suffix of its own. It alone words the line on what
+//! the other ids hold, so a run without it says nothing.
 //!
 //! ENG-939: the key the loop walks is the one the last `SetCurrentKey` or `Reset` that ran selects,
 //! also one after the find: the table's first declared key that starts with its fields, an
@@ -87,6 +94,8 @@ pub(crate) const DETECTOR: &str = "d10-self-modifying-loop";
 pub(crate) const KEY_UNKNOWN: &str = "d10-key-unknown";
 /// ENG-871: the opt-in id for the writes that may run code the engine cannot see.
 pub(crate) const WRITES_UNSEEN: &str = "d10-writes-unseen";
+/// ENG-994: the opt-in id for the loops where the engine cannot see which fields change.
+pub(crate) const WRITES_UNKNOWN: &str = "d10-writes-unknown";
 
 // Rename moves the driving record to a new key, the strongest self-modify.
 const MUTATING_OPS: &[&str] = &[
@@ -140,12 +149,13 @@ enum Risk {
 
 impl Risk {
     /// The detector id that reports it. A finding that says what the engine cannot see, not that a
-    /// row moves, has an opt-in one: of the loop's order (ENG-833), or of the code that runs
-    /// (ENG-871).
+    /// row moves, has an opt-in one: of the loop's order (ENG-833), of the code that runs
+    /// (ENG-871), or of the fields that change (ENG-994).
     fn detector(&self) -> &'static str {
         match self {
             Risk::KeyUnknown(_) | Risk::DirectionUnknown { .. } => KEY_UNKNOWN,
             Risk::CodeUnseen(_) => WRITES_UNSEEN,
+            Risk::WritesUnknown(_) => WRITES_UNKNOWN,
             _ => DETECTOR,
         }
     }
@@ -2148,6 +2158,14 @@ pub fn detect_d10_writes_unseen(
     detect(resolved, ctx, WRITES_UNSEEN)
 }
 
+/// ENG-994: only [`Risk::WritesUnknown`]'s.
+pub fn detect_d10_writes_unknown(
+    resolved: &Model,
+    ctx: &DetectorContext,
+) -> Result<DetectorOutput, DetectorError> {
+    detect(resolved, ctx, WRITES_UNKNOWN)
+}
+
 /// ENG-871: the run's line on what the default id left to the opt-in ones.
 pub(crate) fn not_reported_line(left_out: &[NotReported]) -> String {
     let n = left_out.len();
@@ -2161,6 +2179,7 @@ pub(crate) fn not_reported_line(left_out: &[NotReported]) -> String {
             WRITES_UNSEEN,
             "all code that runs on the record's table, mostly another app's",
         ),
+        (WRITES_UNKNOWN, "which fields change"),
     ]
     .into_iter()
     .filter_map(|(id, unseen)| {
@@ -2177,7 +2196,7 @@ pub(crate) fn not_reported_line(left_out: &[NotReported]) -> String {
     )
 }
 
-/// All three ids judge the same writes; each reports its own and counts the others' as skips.
+/// All four ids judge the same writes; each reports its own and counts the others' as skips.
 fn detect(
     resolved: &Model,
     ctx: &DetectorContext,
@@ -2185,6 +2204,7 @@ fn detect(
 ) -> Result<DetectorOutput, DetectorError> {
     let mut skipped_other_id = 0u64;
     let mut skipped_writes_unseen = 0u64;
+    let mut skipped_writes_unknown = 0u64;
     let mut not_reported: Vec<NotReported> = Vec::new();
     let ws = &resolved.workspace;
     let fp_index = &ctx.fingerprint_index;
@@ -2368,10 +2388,10 @@ fn detect(
             };
             let id = risk.detector();
             if id != detector {
-                if id == WRITES_UNSEEN {
-                    skipped_writes_unseen += 1;
-                } else {
-                    skipped_other_id += 1;
+                match id {
+                    WRITES_UNSEEN => skipped_writes_unseen += 1,
+                    WRITES_UNKNOWN => skipped_writes_unknown += 1,
+                    _ => skipped_other_id += 1,
                 }
                 if detector == DETECTOR {
                     not_reported.push(NotReported {
@@ -2477,11 +2497,12 @@ fn detect(
     let mut stats = DetectorStats::new(detector, candidates_considered, emitted);
     let other_id = match detector {
         KEY_UNKNOWN => "keyKnown",
-        WRITES_UNSEEN => "otherD10Id",
+        WRITES_UNSEEN | WRITES_UNKNOWN => "otherD10Id",
         _ => "keyUnknownOptIn",
     };
     stats.add_skip(other_id, skipped_other_id);
     stats.add_skip("writesUnseenOptIn", skipped_writes_unseen);
+    stats.add_skip("writesUnknownOptIn", skipped_writes_unknown);
     stats.add_skip("parseIncomplete", skipped_parse_incomplete);
     stats.add_skip("tempRecord", skipped_temp_record);
     stats.add_skip("measuredSafe", skipped_measured_safe);

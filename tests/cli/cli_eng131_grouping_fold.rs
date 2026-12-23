@@ -20,6 +20,10 @@ fn analyze(src: &str) -> Value {
         .arg("analyze")
         .arg(t.path())
         .args(["--format", "json", "--deterministic", "--single-app"])
+        .args([
+            "--detector",
+            "d4-repeated-lookup-in-loop,d18-constant-filter-in-loop",
+        ])
         .env("RUST_LOG", "off")
         .output()
         .expect("spawn alsem");

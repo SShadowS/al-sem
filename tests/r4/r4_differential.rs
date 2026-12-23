@@ -203,13 +203,6 @@ const WAVE_BCQ: &[Smoke] = &[
         corpus_dir: None,
     },
     Smoke {
-        fixture: "ws-d53",
-        wave: "R4-BCQ",
-        detectors: &["d53-ignored-tryfunction-result"],
-        ported: true,
-        corpus_dir: None,
-    },
-    Smoke {
         fixture: "ws-d54",
         wave: "R4-BCQ",
         detectors: &["d54-publish-in-tryfunction-cone"],
@@ -646,7 +639,7 @@ const WAVE_D: &[Smoke] = &[
     Smoke {
         fixture: "ws-d34",
         wave: "R4-D",
-        detectors: &["d34-commit-in-loop"],
+        detectors: &["d34-commit-in-loop", "d34-commit-in-callee"],
         ported: true,
         corpus_dir: None,
     },
@@ -1144,13 +1137,6 @@ const NEGATIVES: &[NegativeAssertion] = &[
     // candidates_considered stays 0 and the detector emits 0.
     NegativeAssertion {
         detector: "d52-bulk-write-param-no-temp-guard",
-        neutral_fixture: "ws-e2e",
-    },
-    // d53: ws-e2e has no [TryFunction] procedures at all (grep-verified) — the
-    // resolved-callee attribute check never matches, so candidates_considered
-    // stays 0 and the detector emits 0.
-    NegativeAssertion {
-        detector: "d53-ignored-tryfunction-result",
         neutral_fixture: "ws-e2e",
     },
     // d54: ws-e2e has no [TryFunction] procedures at all (grep-verified) — the

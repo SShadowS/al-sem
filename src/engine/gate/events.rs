@@ -565,16 +565,7 @@ pub struct EventsFanoutOptions<'a> {
 /// Run the fanout pipeline: load the workspace, compute indexes, compute the
 /// report, format it, return the result. Mirrors `runEventsFanout` in al-sem.
 pub fn run_events_fanout(opts: &EventsFanoutOptions) -> EventsRunResult {
-    events_fanout_with(crate::engine::l5::detectors::default_detectors(), opts)
-}
-
-/// [`run_events_fanout`] over a given detector set (#160 §4.4.4): the plan is
-/// built from `detectors` by `events_plan`, so a set without `SUMMARIES` makes
-/// `prepare` panic (A2.10).
-pub(crate) fn events_fanout_with(
-    detectors: Vec<Detector>,
-    opts: &EventsFanoutOptions,
-) -> EventsRunResult {
+    let detectors = crate::engine::l5::detectors::default_detectors();
     EventsJob::with(detectors, EventsReport::Fanout(*opts), None).run()
 }
 
@@ -703,15 +694,7 @@ pub struct EventsChainsOptions<'a> {
 /// Run the chains pipeline: load the workspace, compute indexes, walk chains,
 /// format result, return. Mirrors `runEventsChains` in al-sem.
 pub fn run_events_chains(opts: &EventsChainsOptions) -> EventsRunResult {
-    events_chains_with(crate::engine::l5::detectors::default_detectors(), opts)
-}
-
-/// [`run_events_chains`] over a given detector set: the same plan as
-/// [`events_fanout_with`] (A2.10).
-pub(crate) fn events_chains_with(
-    detectors: Vec<Detector>,
-    opts: &EventsChainsOptions,
-) -> EventsRunResult {
+    let detectors = crate::engine::l5::detectors::default_detectors();
     EventsJob::with(detectors, EventsReport::Chains(*opts), None).run()
 }
 
@@ -765,63 +748,6 @@ mod tests {
     };
     use crate::program::model::events::{EventEdge, EventGraph, EventSymbol, Evidence};
     use std::collections::{BTreeSet, HashMap};
-
-    /// A2.10: the bits the events report reads off `det` (`SUMMARIES`), and the
-    /// one that also builds summaries (`TRANSACTION_SPANS`): d1 and d9 today.
-    const DROPPED: u32 = crate::engine::l5::registry::substrate::SUMMARIES
-        | crate::engine::l5::registry::substrate::TRANSACTION_SPANS;
-
-    /// A2.10: fanout builds its plan from the set it is given.
-    #[test]
-    fn fanout_without_d1_d9() {
-        crate::engine::l5::digest_cli::assert_prepare_refuses_a_reduced_set(
-            DROPPED,
-            "SUMMARIES",
-            "ws-event-fanout",
-            |set, inputs| {
-                let _ = events_fanout_with(
-                    set,
-                    &EventsFanoutOptions {
-                        inputs,
-                        format: "json",
-                        scope: Scope::Primary,
-                        coverage_policy: "warn",
-                        driver_version: "test",
-                        deterministic: true,
-                        strict: false,
-                        single_app: false,
-                    },
-                );
-            },
-        );
-    }
-
-    /// A2.10: chains builds its plan from the set it is given.
-    #[test]
-    fn chains_without_d1_d9() {
-        crate::engine::l5::digest_cli::assert_prepare_refuses_a_reduced_set(
-            DROPPED,
-            "SUMMARIES",
-            "ws-event-fanout",
-            |set, inputs| {
-                let _ = events_chains_with(
-                    set,
-                    &EventsChainsOptions {
-                        inputs,
-                        format: "json",
-                        scope: Scope::Primary,
-                        coverage_policy: "warn",
-                        max_depth: None,
-                        max_nodes: None,
-                        driver_version: "test",
-                        deterministic: true,
-                        strict: false,
-                        single_app: false,
-                    },
-                );
-            },
-        );
-    }
 
     fn ev_sym(id: &str, pub_routine: Option<&str>, name: &str) -> EventSymbol {
         EventSymbol {

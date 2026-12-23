@@ -87,6 +87,19 @@ fn update_baseline_write_failure() {
 /// (d14, d33 in the dependency's source), at the default scope only primary ones.
 const DEP_WS: &str = "tests/fixtures/mcp-output/ws";
 
+/// `extra`, and the detectors these workspaces' findings come from when it names none (some are
+/// opt-in).
+fn selecting<'a>(extra: &[&'a str]) -> Vec<&'a str> {
+    let mut args = extra.to_vec();
+    if !extra.iter().any(|a| ["--detector", "--preset"].contains(a)) {
+        args.extend([
+            "--detector",
+            "d14-dead-routine,d19-unused-parameter,d33-unfiltered-bulk-write",
+        ]);
+    }
+    args
+}
+
 fn alsem(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_alsem"))
         .args(args)
@@ -106,7 +119,7 @@ fn update_dep_ws(base: &str, extra: &[&str]) -> Output {
         base,
         "--update-baseline",
     ];
-    args.extend_from_slice(extra);
+    args.extend(selecting(extra));
     alsem(&args)
 }
 
@@ -226,7 +239,7 @@ fn update_json(ws: &str, base: &str, extra: &[&str]) -> (Option<i32>, serde_json
         "--format",
         "json",
     ];
-    args.extend_from_slice(extra);
+    args.extend(selecting(extra));
     let out = alsem(&args);
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| {
         panic!(
@@ -457,20 +470,8 @@ fn a_moved_away_dependency_keeps_its_entries() {
         "{counts}"
     );
     std::fs::rename(&away, &app).unwrap();
-    let out = alsem(&[
-        "analyze",
-        &ws,
-        "--deterministic",
-        "--scope",
-        "all",
-        "--baseline",
-        &path,
-        "--format",
-        "json",
-    ]);
-    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(
-        v["payload"]["findings"],
+        reported(&ws, &path, &["--scope", "all"]),
         serde_json::json!([]),
         "nothing new"
     );
@@ -488,10 +489,31 @@ fn reported(ws: &str, base: &str, extra: &[&str]) -> serde_json::Value {
         "--format",
         "json",
     ];
-    args.extend_from_slice(extra);
+    args.extend(selecting(extra));
     let out = alsem(&args);
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     v["payload"]["findings"].clone()
+}
+
+/// ENG-994: when a baseline accepts every finding, the detectors found some, so the pull request
+/// summary says there are none "to report".
+///
+/// Break: `apply_baseline` keeps every finding.
+#[test]
+fn the_pr_summary_of_an_accepted_finding_says_nothing_to_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, _) = seed_of(&dir, DEP_WS, &[]);
+    let summary = |extra: &[&str]| {
+        let mut args = vec!["analyze", DEP_WS, "--format", "pr-summary"];
+        args.extend(selecting(extra));
+        String::from_utf8(alsem(&args).stdout).unwrap()
+    };
+    let all = summary(&[]);
+    assert!(!all.contains("no findings"), "precondition: {all}");
+    assert_eq!(
+        summary(&["--baseline", &path]).trim_end(),
+        "### Transaction integrity — no findings\n\nNo findings to report from the detectors that ran."
+    );
 }
 
 /// TLS-106 (review r3, sol): a symbol-only dependency the seed loaded, moved

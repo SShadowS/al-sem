@@ -787,7 +787,10 @@ fn d10_reads_what_a_delete_loop_changes() {
     let out = Command::new(env!("CARGO_BIN_EXE_alsem"))
         .args(["analyze"])
         .arg(t.path())
-        .args(["--detector", "d10-self-modifying-loop,d10-key-unknown"])
+        .args([
+            "--detector",
+            "d10-self-modifying-loop,d10-key-unknown,d10-writes-unknown",
+        ])
         .args(["--format", "json", "--scope", "all"])
         .env("RUST_LOG", "off")
         .output()
@@ -801,9 +804,12 @@ fn d10_reads_what_a_delete_loop_changes() {
         .map(|f| {
             let rc = f["rootCause"].as_str().unwrap();
             let name = rc.split_whitespace().next().unwrap_or_default();
-            // ENG-833: a loop whose key is unknown has the opt-in id, and only such a loop.
+            // ENG-833, ENG-994: a loop whose key is unknown, or whose changed fields are, has an
+            // opt-in id, and only such a loop.
             let id = if kind(rc) == "key?" {
                 "d10-key-unknown"
+            } else if rc.contains("cannot see which fields change") {
+                "d10-writes-unknown"
             } else {
                 DETECTOR
             };

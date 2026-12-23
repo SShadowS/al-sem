@@ -3,7 +3,8 @@
 
 use std::process::Command;
 
-const ALL_IDS: &str = "d10-self-modifying-loop,d10-key-unknown,d10-writes-unseen";
+const ALL_IDS: &str =
+    "d10-self-modifying-loop,d10-key-unknown,d10-writes-unseen,d10-writes-unknown";
 const MORE: &str = "More fields may change: the engine cannot see this table's triggers and subscribers: the table belongs to another app.";
 
 const DEP: &str = r#"table 70020 "E871 Other"
@@ -296,7 +297,11 @@ fn rows(v: &serde_json::Value) -> Vec<(String, String, &'static str)> {
 const DEFAULT: &str = "self-modifying-loop";
 const UNSEEN: &str = "writes-unseen";
 
-/// Every operation has one finding, under one of the three ids.
+/// ENG-994. Break: `Risk::detector` without its `WritesUnknown` arm -> these three have the
+/// default id, and the default run's line says 4.
+const UNKNOWN: &str = "writes-unknown";
+
+/// Every operation has one finding, under one of the four ids.
 fn want() -> Vec<(String, String, &'static str)> {
     let mut want: Vec<_> = [
         ("Plain", UNSEEN, "unseen"),
@@ -308,10 +313,10 @@ fn want() -> Vec<(String, String, &'static str)> {
         ("PrimaryKey", DEFAULT, "No."),
         ("AllPlain", UNSEEN, "unseen"),
         ("AllFiltered", DEFAULT, "ModifyAll Status"),
-        ("InitBefore", DEFAULT, "reset"),
-        ("InitAfter", DEFAULT, "reset"),
+        ("InitBefore", UNKNOWN, "reset"),
+        ("InitAfter", UNKNOWN, "reset"),
         ("CallersKey", "key-unknown", "key"),
-        ("OwnTable", DEFAULT, "calls"),
+        ("OwnTable", UNKNOWN, "calls"),
     ]
     .into_iter()
     .map(|(r, d, s)| (r.to_string(), d.to_string(), s))
@@ -358,18 +363,19 @@ fn the_default_run_counts_each_id_it_left_out() {
     let text = v.to_string();
     assert!(
         text.contains(
-            "4 writes to the row a loop stands on not reported, where rows may be skipped or \
+            "7 writes to the row a loop stands on not reported, where rows may be skipped or \
              visited again: 1 where the engine cannot see which key the loop walks, or in which \
              direction (--detector d10-key-unknown lists them); 3 where the engine cannot see all \
              code that runs on the record's table, mostly another app's (--detector \
-             d10-writes-unseen lists them)."
+             d10-writes-unseen lists them); 3 where the engine cannot see which fields change \
+             (--detector d10-writes-unknown lists them)."
         ),
         "{text}"
     );
-    // With one of them on, only the other is left out.
+    // With one of them on, only the others are left out.
     let text = analyze(None, "d10-self-modifying-loop,d10-key-unknown").to_string();
     assert!(
-        text.contains("3 writes to the row a loop") && !text.contains("in which direction (--"),
+        text.contains("6 writes to the row a loop") && !text.contains("in which direction (--"),
         "{text}"
     );
 }

@@ -4320,7 +4320,7 @@ pub fn run_prove_pipeline(
 }
 
 /// [`run_prove_pipeline`] over a given detector set: the plan is digest's,
-/// built from `detectors` (#160 §4.4.4, A2.10). Prove is digest with one root
+/// built from `detectors` (#160 §4.4.4). Prove is digest with one root
 /// (#160 step 9 D2): the cross-app view by default (`single_app` the
 /// workspace alone), the root resolved from the model before `prepare`, its
 /// effects, unresolved cone and gap count read off the view's tree inside it.
@@ -6057,27 +6057,6 @@ mod tests {
             SnapshotKeys::Inventory,
         );
         assert_eq!(keys.len(), 5, "the inventory assembled without a panic");
-    }
-
-    /// A2.10: prove builds digest's plan from the set it is given.
-    #[test]
-    fn tx_context_without_d9() {
-        crate::engine::l5::digest_cli::assert_prepare_refuses_a_reduced_set(
-            crate::engine::l5::registry::substrate::TRANSACTION_SPANS,
-            "TRANSACTION_SPANS",
-            "ws-d8-commit-in-tx",
-            |set, inputs| {
-                let _ = prove_pipeline_with(
-                    set,
-                    inputs,
-                    "PostSalesDoc",
-                    "may-commit",
-                    "test",
-                    true,
-                    false,
-                );
-            },
-        );
     }
 
     /// Build a minimal DigestEntryFull for oracle tests.

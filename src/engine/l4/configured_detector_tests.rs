@@ -162,14 +162,23 @@ fn run_ws_at(ws: &Path, primary: bool) -> Run {
     Run { out, names }
 }
 
+fn stats<'a>(run: &'a Run, detector: &str) -> &'a crate::engine::l5::registry::DetectorStats {
+    let mut all = run.out.detector_stats.iter();
+    all.find(|s| s.detector == detector)
+        .unwrap_or_else(|| panic!("{detector} ran"))
+}
+
+/// ENG-994: the number in d34's "not reported" line is what `--detector d34-commit-in-callee`
+/// lists. DISCRIMINATION: leaving a call out before it is known to be suppressed, or an arm's.
+fn d34_leaves_out_what_the_callee_id_lists(run: &Run, what: &str) {
+    let left_out = stats(run, D34).skipped.get("calleeOptIn").copied();
+    let listed = stats(run, D34_CALLEE).findings_emitted as u64;
+    assert_eq!(left_out.unwrap_or(0), listed, "{what}");
+}
+
 /// `detector`'s (`CONFIGURED_ONLY`, `CONFIGURED_COVER`) counts; 0 = not emitted.
 fn counts(run: &Run, detector: &str) -> (u64, u64) {
-    let s = run
-        .out
-        .detector_stats
-        .iter()
-        .find(|s| s.detector == detector)
-        .unwrap_or_else(|| panic!("{detector} ran"));
+    let s = stats(run, detector);
     let of = |k: &str| s.skipped.get(k).copied().unwrap_or(0);
     assert!(s.skipped.values().all(|&n| n > 0), "only above zero: {s:?}");
     (of(CONFIGURED_ONLY), of(CONFIGURED_COVER))
@@ -178,6 +187,8 @@ fn counts(run: &Run, detector: &str) -> (u64, u64) {
 const D1: &str = "d1-db-op-in-loop";
 const D2: &str = "d2-event-fanout-in-loop";
 const D34: &str = "d34-commit-in-loop";
+/// ENG-994: a call in a loop to a routine that commits.
+const D34_CALLEE: &str = "d34-commit-in-callee";
 const D35: &str = "d35-commit-in-event-subscriber";
 const D43: &str = "d43-event-ishandled-skip";
 const D44: &str = "d44-event-multi-subscriber-overlap";
@@ -192,7 +203,8 @@ fn findings<'a>(run: &'a Run, detector: &str) -> Vec<&'a crate::engine::l5::find
         .collect()
 }
 
-/// `LoopArm`, `LoopBoth` and `LoopEvent` commit only through the arm (d34: 3), so does the
+/// `LoopArm`, `LoopBoth` and `LoopEvent` commit only through the arm (d34's callee id: 3, its
+/// default id none: a call is counted under one id), so does the
 /// subscriber `HandleStep` (d35: 1), and the first two reach its HTTP call (d48: 2, not 3:
 /// d48's own walk follows no subscriber, so master reported nothing at `LoopEvent`).
 /// `HandleStep` writes "WF Deep Log" only through the arm (d45: 1). d1 reports the dispatcher's
@@ -202,10 +214,11 @@ fn findings<'a>(run: &'a Run, detector: &str) -> Vec<&'a crate::engine::l5::find
 #[test]
 fn a_finding_that_happens_only_through_an_arm_is_dropped_and_counted_once_per_site() {
     let out = run(&[], false);
-    for (d, n) in [(D34, 3), (D35, 1), (D48, 2), (D45, 1)] {
+    for (d, n) in [(D34_CALLEE, 3), (D34, 0), (D35, 1), (D48, 2), (D45, 1)] {
         assert!(findings(&out, d).is_empty(), "{d}: {:?}", findings(&out, d));
         assert_eq!(counts(&out, d), (n, 0), "{d}");
     }
+    d34_leaves_out_what_the_callee_id_lists(&out, "only through the arm");
     // d1 and d2 see the dispatcher's own code read. d2's finding is one per raise: kept.
     assert!(!findings(&out, D1).is_empty());
     assert_eq!(d1_at(&out, "Look"), 0, "{:?}", findings(&out, D1));
@@ -326,7 +339,7 @@ fn a_loop_and_what_an_arm_calls_are_code_only_in_the_same_arm() {
     let same = dispatcher(false, &post_arm(&in_a_loop), "");
     let around = dispatcher(true, &post_arm(CALLS), "");
     let beside = dispatcher(true, &post_arm(CALLS), CALLS);
-    for d in [D1, D2, D34, D48] {
+    for d in [D1, D2, D34_CALLEE, D48] {
         assert_eq!(kept(&plain, d), 0, "{d}: no loop");
         let (no_loop, _) = counts(&plain, d);
 
@@ -339,6 +352,19 @@ fn a_loop_and_what_an_arm_calls_are_code_only_in_the_same_arm() {
         // The callers reach all of it by code now: only the arm's own site is counted.
         assert_eq!(kept(&beside, d), 1, "{d}: code beside it");
         assert_eq!(counts(&beside, d), (1, 0), "{d}: code beside it");
+    }
+    // ENG-994: an arm's call is counted under the callee id alone. DISCRIMINATION: count it
+    // under both.
+    for (what, run) in [
+        ("the same arm", &same),
+        ("round the case", &around),
+        ("code beside it", &beside),
+    ] {
+        assert_eq!(
+            (kept(run, D34), counts(run, D34)),
+            (0, (0, 0)),
+            "{D34}: {what}"
+        );
     }
 }
 
@@ -371,25 +397,46 @@ fn a_loop_and_an_arms_own_operation_are_code_only_in_the_same_arm() {
 /// An arm's own `Commit` is no finding, but it still suppresses a code call that commits in the
 /// same loop, as on master: that finding would be a new fingerprint (ENG-757 may lift this). It
 /// is counted as covered. Without the arm's commit the call is the finding; beside a commit by
-/// code it is suppressed as ever.
+/// code it is suppressed as ever. ENG-994: the call's finding and its three counters are the
+/// callee id's, the commit's are the default id's.
+/// DISCRIMINATION: counting `suppressedByDirect`, or the covered call, under both ids fails here.
 #[test]
 fn d34_an_arms_commit_still_suppresses_a_code_call_in_its_loop() {
     const CALL: &str = "            Deep.CommitIt();\n";
     let none = post_arm("                    Deep.Look();\n");
     let arm = post_arm("                    Commit();\n");
     let commit_and_call = format!("            Commit();\n{CALL}");
-    for (what, out, kept, count) in [
-        ("an arm's commit", dispatcher(true, &arm, CALL), 0, (1, 1)),
-        ("no commit", dispatcher(true, &none, CALL), 1, (0, 0)),
+    let suppressed = |run: &Run, d: &str| {
+        let skipped = &stats(run, d).skipped;
+        skipped.get("suppressedByDirect").copied().unwrap_or(0)
+    };
+    // Per id: (findings in the loop, the configured counts, `suppressedByDirect`).
+    for (what, out, own, callee) in [
+        (
+            "an arm's commit",
+            dispatcher(true, &arm, CALL),
+            (0, (1, 0), 0),
+            (0, (0, 1), 0),
+        ),
+        (
+            "no commit",
+            dispatcher(true, &none, CALL),
+            (0, (0, 0), 0),
+            (1, (0, 0), 0),
+        ),
         (
             "a code commit",
             dispatcher(true, &none, &commit_and_call),
-            1,
-            (0, 0),
+            (1, (0, 0), 0),
+            (0, (0, 0), 1),
         ),
     ] {
-        assert_eq!(in_loop_of(&out, D34, "ExecuteResponse"), kept, "{what}");
-        assert_eq!(counts(&out, D34), count, "{what}");
+        d34_leaves_out_what_the_callee_id_lists(&out, what);
+        for (d, want) in [(D34, own), (D34_CALLEE, callee)] {
+            let kept = in_loop_of(&out, d, "ExecuteResponse");
+            let got = (kept, counts(&out, d), suppressed(&out, d));
+            assert_eq!(got, want, "{what}: {d}");
+        }
     }
 }
 
@@ -488,7 +535,7 @@ fn d2_keeps_the_first_raise_as_its_location_when_an_arm_raises_first() {
 fn a_checked_run_in_an_arm_is_no_commit_for_d34_and_d35() {
     let arm = post_arm("                    if Codeunit.Run(Codeunit::\"WF Deep\") then;\n");
     let out = dispatcher(true, &arm, "");
-    for d in [D34, D35] {
+    for d in [D34, D34_CALLEE, D35] {
         assert!(findings(&out, d).is_empty(), "{d}: {:?}", findings(&out, d));
         assert_eq!(counts(&out, d), (0, 0), "{d}");
     }
@@ -508,10 +555,10 @@ fn a_loop_in_a_routine_an_arm_calls_stays() {
         false,
     );
     assert_eq!((d1_at(&plain, "Look"), d1_at(&out, "Look")), (0, 1));
-    for d in [D34, D48] {
+    for d in [D34_CALLEE, D48] {
         assert_eq!(in_loop_of(&out, d, "PostIt"), 1, "{d}");
     }
-    for d in [D1, D34, D48] {
+    for d in [D1, D34, D34_CALLEE, D48] {
         assert_eq!(counts(&out, d), counts(&plain, d), "{d}");
     }
 }

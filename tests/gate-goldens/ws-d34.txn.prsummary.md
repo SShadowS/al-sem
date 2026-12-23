@@ -12,7 +12,7 @@
   ws:src/Codeunit.al:10  Commit
   coverage: complete
 
-**MEDIUM**  [d34-commit-in-loop] Loop reaches a Commit through a callee
+**MEDIUM**  [d34-commit-in-callee] Loop reaches a Commit through a callee
   App: PT/D34 Commit In Loop 1.0.0.0  —  "D34 Demo".TransitiveCommit()
   ws:src/Codeunit.al:30  for loop
   ws:src/Codeunit.al:31  calls Persist (transitively commits)

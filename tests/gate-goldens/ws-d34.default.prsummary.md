@@ -1,4 +1,4 @@
-### ⛔ Transaction integrity — 1 critical, 1 high, 1 medium, 2 info
+### ⛔ Transaction integrity — 1 critical, 1 high
 
 **CRITICAL**  [d34-commit-in-loop] Commit inside a nested loop
   App: PT/D34 Commit In Loop 1.0.0.0  —  "D34 Demo".NestedCommit()
@@ -12,18 +12,4 @@
   ws:src/Codeunit.al:10  Commit
   coverage: complete
 
-**MEDIUM**  [d34-commit-in-loop] Loop reaches a Commit through a callee
-  App: PT/D34 Commit In Loop 1.0.0.0  —  "D34 Demo".TransitiveCommit()
-  ws:src/Codeunit.al:30  for loop
-  ws:src/Codeunit.al:31  calls Persist (transitively commits)
-  coverage: complete
-
-**INFO**  [d19-unused-parameter] Procedure parameter is never used
-  App: PT/D34 Commit In Loop 1.0.0.0  —  "D34 Demo".DoWork()
-  ws:src/Codeunit.al:44  parameter '_n: Integer' declared but never referenced
-  coverage: complete
-
-**INFO**  [d19-unused-parameter] Procedure parameter is never used
-  App: PT/D34 Commit In Loop 1.0.0.0  —  "D34 Demo".Persist()
-  ws:src/Codeunit.al:46  parameter '_n: Integer' declared but never referenced
-  coverage: complete
+_d34-commit-in-loop: 1 call inside a loop to a routine that commits not reported (--detector d34-commit-in-callee lists them)._

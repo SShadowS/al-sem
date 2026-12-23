@@ -236,7 +236,7 @@ pub(crate) const CONFIGURED_ONLY: &str = "configuredOnly";
 
 /// ENG-762: the other counter, never mixed with [`CONFIGURED_ONLY`]: the sites where a detector
 /// stayed quiet because something it needs NOT to happen may happen through a configured
-/// dispatch (d34: the loop itself may commit, which suppresses its calls; d43: the setter may
+/// dispatch (d34's callee id: the loop itself may commit, which suppresses its calls; d43: the setter may
 /// write the guarded table; d44: the reader may write it too).
 /// At most once per site (d44: per event and table), so it can differ from the number of
 /// findings held back.
@@ -588,6 +588,7 @@ pub fn incompleteness_signals(detector: &str) -> Option<&'static [Incomplete]> {
         | d10::DETECTOR
         | d10::KEY_UNKNOWN
         | d10::WRITES_UNSEEN
+        | d10::WRITES_UNKNOWN
         | d11::DETECTOR
         | d12::DETECTOR
         | d13::DETECTOR
@@ -603,6 +604,7 @@ pub fn incompleteness_signals(detector: &str) -> Option<&'static [Incomplete]> {
         | d32::DETECTOR
         | d33::DETECTOR
         | d34::DETECTOR
+        | d34::IN_CALLEE
         | d35::DETECTOR
         | d36::DETECTOR
         | d37::DETECTOR
@@ -616,7 +618,6 @@ pub fn incompleteness_signals(detector: &str) -> Option<&'static [Incomplete]> {
         | d50::DETECTOR
         | d51::DETECTOR
         | d52::DETECTOR
-        | d53::DETECTOR
         | d55::DETECTOR
         | d56::DETECTOR
         | d57::DETECTOR
@@ -937,6 +938,7 @@ fn not_reported_lines(
         // Each detector words its own line; one that has none yet is still counted.
         .map(|(detector, records)| match *detector {
             super::detectors::d10::DETECTOR => super::detectors::d10::not_reported_line(records),
+            super::detectors::d34::DETECTOR => super::detectors::d34::not_reported_line(records),
             _ => format!("{detector}: {} not reported", records.len()),
         })
         .collect()

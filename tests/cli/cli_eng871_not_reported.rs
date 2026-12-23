@@ -147,7 +147,10 @@ fn the_formats_carry_it_as_a_note_beside_an_empty_result() {
     let terminal = analyze(&ws, D10, &["--format", "terminal"]);
     assert!(terminal.contains("No findings."), "{terminal}");
     let pr = analyze(&ws, D10, &["--format", "pr-summary"]);
-    assert!(pr.contains("No transaction-integrity findings"), "{pr}");
+    assert!(
+        pr.contains("No findings to report from the detectors that ran."),
+        "{pr}"
+    );
 }
 
 #[test]

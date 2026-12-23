@@ -1337,8 +1337,8 @@ const TX_UNKNOWN_BY_ARM: TransactionContext = TransactionContext {
 };
 
 /// The transaction-context map: `commit_operation_id → TransactionContext`, over
-/// the spans of a `det` cell whose run demanded `TRANSACTION_SPANS` (digest and
-/// prove's plan asserts it, #160 A2.10).
+/// the spans of a `det` cell built with `TRANSACTION_SPANS` (digest and
+/// prove's plan names it, `session::digest_plan`).
 /// Mirrors TS: `computeTransactionSpans` + `transactionContextByOperationId` build.
 /// "Known writes" are the physical writes PENDING at the Commit
 /// (`pending_physical_tables`): a write after the Commit, or in a branch that
@@ -5557,8 +5557,7 @@ pub struct DigestRequest<'a> {
 }
 
 /// [`run_digest_pipeline`] over a given detector set (#160 §4.4.4): the plan
-/// is built from `detectors` by `digest_plan`, so a set without
-/// `TRANSACTION_SPANS` makes `prepare` panic (A2.10).
+/// is built from `detectors` by `digest_plan`.
 pub(crate) fn digest_pipeline_with(
     detectors: Vec<crate::engine::l5::registry::Detector>,
     req: DigestRequest<'_>,
@@ -6199,54 +6198,6 @@ pub(crate) fn lookup_next(
     out
 }
 
-/// A2.10's use test, shared by digest, prove and events: `pipeline` runs over
-/// the default set minus every detector whose `requires` holds a bit of
-/// `dropped`, on `tests/r0-corpus/<fixture>`, and must hit `prepare`'s panic
-/// naming `missing`. Not `#[should_panic]`: a failed precondition assert would
-/// also "pass" one.
-#[cfg(test)]
-pub(crate) fn assert_prepare_refuses_a_reduced_set(
-    dropped: u32,
-    missing: &str,
-    fixture: &str,
-    pipeline: impl FnOnce(
-        Vec<crate::engine::l5::registry::Detector>,
-        &std::sync::Arc<crate::program::inputs::WorkspaceInputs>,
-    ),
-) {
-    let set: Vec<_> = crate::engine::l5::detectors::default_detectors()
-        .into_iter()
-        .filter(|d| d.requires & dropped == 0)
-        .collect();
-    assert_eq!(
-        set.iter().fold(0, |m, d| m | d.requires) & dropped,
-        0,
-        "precondition: the reduced union lacks the bits"
-    );
-    let ws = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/r0-corpus")
-        .join(fixture);
-    let inputs = crate::program::inputs::WorkspaceInputs::read(
-        &ws,
-        &crate::program::inputs::WorkspaceNeeds {
-            fingerprint_rows: true,
-            ..Default::default()
-        },
-    );
-    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pipeline(set, &inputs)));
-    let Err(err) = r else {
-        panic!("prepare must refuse a plan whose union lacks {missing}; the run completed")
-    };
-    let msg = err
-        .downcast_ref::<String>()
-        .cloned()
-        .or_else(|| err.downcast_ref::<&str>().map(|s| s.to_string()))
-        .unwrap_or_default();
-    // `prepare`'s own `after_run` text: a bare `missing` would also match a
-    // panic naming `CORE_SUMMARIES` when `missing` is `SUMMARIES`.
-    assert!(msg.contains(&format!("reads {missing} off det")), "{msg}");
-}
-
 // #160 step 6 Task 2b-2 acceptance tests (digest on the cone graph, rule B).
 #[cfg(test)]
 #[path = "digest_rule_b_tests.rs"]
@@ -6451,33 +6402,6 @@ pub(crate) mod tests {
         let b = first_blocker(&[meta]).unwrap();
         assert_eq!(b["kind"], "analysis-gap");
         assert!(b["site"].is_null());
-    }
-
-    /// A2.10: digest builds its plan from the set it is given.
-    #[test]
-    fn tx_context_without_d9() {
-        assert_prepare_refuses_a_reduced_set(
-            crate::engine::l5::registry::substrate::TRANSACTION_SPANS,
-            "TRANSACTION_SPANS",
-            "ws-d8-commit-in-tx",
-            |set, inputs| {
-                let _ = digest_pipeline_with(
-                    set,
-                    DigestRequest {
-                        inputs,
-                        changed_files: None,
-                        changed_routines: Some(vec!["PostSalesDoc".to_string()]),
-                        diff_text: None,
-                        alsem_ver: "test",
-                        deterministic: true,
-                        single_app: false,
-                        tests: false,
-                        include_reads: false,
-                        diff_root: PathRoot::default(),
-                    },
-                );
-            },
-        );
     }
 
     /// #254 R4: a resolved root the query built no entry for (stated by hand: no

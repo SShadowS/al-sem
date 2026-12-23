@@ -875,7 +875,7 @@ fn firing_why(ws: &std::path::Path) -> BTreeSet<(String, &'static str)> {
         .arg(ws)
         .args([
             "--detector",
-            "d10-self-modifying-loop,d10-key-unknown,d10-writes-unseen",
+            "d10-self-modifying-loop,d10-key-unknown,d10-writes-unseen,d10-writes-unknown",
             "--format",
             "json",
             "--scope",
@@ -905,6 +905,12 @@ fn firing_why(ws: &std::path::Path) -> BTreeSet<(String, &'static str)> {
                     assert_eq!(
                         m["detector"] == "d10-writes-unseen",
                         unseen.iter().any(|u| rc.contains(u)),
+                        "{rc}"
+                    );
+                    // ENG-994: exactly the writes whose fields the engine cannot see.
+                    assert_eq!(
+                        m["detector"] == "d10-writes-unknown",
+                        rc.contains("cannot see which fields change"),
                         "{rc}"
                     );
                     names.insert((

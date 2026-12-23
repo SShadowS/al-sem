@@ -43,9 +43,9 @@ alsem prove ./MyApp PostDocument may-commit
 By default the commands load the dependencies the workspace needs. `--single-app` (on most
 commands) analyses the workspace alone, which is faster but sees less.
 
-Some checks are opt-in: name them with `--detector <ids>` or a bundle with
-`--preset <name>`. To accept one finding, put `// al-sem-ignore <check-id>: <reason>` on
-the line above it. In CI, add `--require-dependencies`: without it, a dependency that
+Most checks are opt-in, mostly by the owner's list after an independent judging of findings on
+Microsoft's open code: name them with `--detector <ids>` or a bundle with `--preset <name>`. To accept one finding,
+put `// al-sem-ignore <check-id>: <reason>` on the line above it. In CI, add `--require-dependencies`: without it, a dependency that
 cannot be read only warns, and the run reports fewer findings. Comparing two JSON
 reports: [docs/fingerprints.md](docs/fingerprints.md).
 
