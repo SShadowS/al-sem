@@ -721,6 +721,10 @@ with the IR cache off.
   lock. At most 2 runs at once, one per lane. `scripts/build-host status` says what is free.
   - Its results are evidence for you, not for a landing: no gate record, stamp or presubmit record.
   - Never a timed run there, and never `land`.
+  - `run --any` may use a second build machine, the NUC, when that is free first. It is for public
+    code only: no `--cdo`, no private data, no timed run, one run at a time. build-host sends the
+    working tree with its uncommitted and new files, so nothing private (DO or CDO source, private
+    names, private question files) may lie in the tree at that moment.
   - Build a copy of the crate (a `git archive` of a base) only into a CARGO_TARGET_DIR of its own that starts empty, wherever the copy sits; never seed it from the other side's target. Built into the lane's target/, or into a seeded one, the copy shares the head's cargo records: `git archive` gives its files old times, and a build says "Fresh" and keeps the wrong binary (TLS-439). Before the command, build-host removes any record of a workspace crate that names a copy's sources, and warns about a copy under target/; it cannot see a seeded folder.
 - "OUT OF MEMORY" from a gate means: run it again. Never score it as a test failure.
 - Memory: our container 17 GB, the gate container 10 GB, neither with swap. `land` and the CDO
@@ -1245,4 +1249,10 @@ not by assertion.
   Edit. Bulk mechanical changes across many files are still one Edit per site (use
   `replace_all` within a file). Files a repo script generates (`gen-syntax`, golden
   regen, `rustfmt`) are the only exception.
+- **A new coord card needs one of two things** (owner, 2026-12-23; all lanes; cards that
+  existed before stay): (1) a real place in code where the problem happens (object, file,
+  line), or (2) a wrong answer someone can reproduce (the question or command, what it says,
+  what is right). Anything else becomes one line in `/coord/handoff/small-findings.md`, not a
+  card. Why: about three cards were created for each one solved. Private names stay in the
+  private card or that file, never in public text.
 - Exception: the alsem orchestrator lands lane branches on master only through `scripts/land --push`, after `ci-steps all` (or its GitHub CI equivalent), `cdo-gate` and the pre-submit record have passed. No other agent pushes to master.
