@@ -1177,6 +1177,17 @@ pub fn render(roots: &Value, parts: &[Part], opts: RenderOpts) -> Rendered {
         add("no-test-scope", 0, "no test code was considered".into());
     }
     let complete = fallback.is_empty();
+    // ENG-1068: the apps the production program or a test universe lacks, each once. A test part is
+    // cross-app under `--single-app` too, which says nothing of them.
+    let mut not_loaded: Vec<Value> = Vec::new();
+    let docs = std::iter::once(roots).chain(ok_parts.iter().copied());
+    for doc in docs.filter(|_| !opts.single_app) {
+        for a in doc["appsNotLoaded"].as_array().into_iter().flatten() {
+            if !not_loaded.iter().any(|n| n["appId"] == a["appId"]) {
+                not_loaded.push(a.clone());
+            }
+        }
+    }
     let exit = if changed.is_empty() { 2 } else { 0 };
 
     // The next step when the test app's dependencies are missing: printed
@@ -1417,7 +1428,7 @@ pub fn render(roots: &Value, parts: &[Part], opts: RenderOpts) -> Rendered {
                 }
             ),
         };
-        let mut h = Header::new("tests", inputs, opts.single_app);
+        let mut h = Header::new("tests", inputs, opts.single_app, &not_loaded);
         h.answer = if changed.is_empty() {
             "no answer — no changed routine resolved".to_string()
         } else {
@@ -1453,7 +1464,8 @@ pub fn render(roots: &Value, parts: &[Part], opts: RenderOpts) -> Rendered {
                 .to_string(),
         ];
         if limited {
-            h.limits = vec!["a walk stopped at its state budget".to_string()];
+            h.limits
+                .push("a walk stopped at its state budget".to_string());
         }
         // Output validation r3 L4: past the per-root walk's limit a changed
         // routine's reach is incomplete, never "no modeled path".

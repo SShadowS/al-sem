@@ -317,6 +317,9 @@ pub struct SitedGraph {
     /// ENG-593: the files the parser lost code in, named
     /// ([`crate::snapshot::parse::name_recovered`]).
     pub(crate) parse_errors: Option<String>,
+    /// ENG-1068: the rows of the program's apps that are not loaded
+    /// ([`crate::engine::result_header::not_loaded`]).
+    pub(crate) apps_not_loaded: Vec<serde_json::Value>,
 }
 
 impl SitedGraph {
@@ -353,6 +356,7 @@ impl SitedGraph {
             configured_arms,
             catalog,
             parse_errors: _,
+            apps_not_loaded: _,
         } = self;
         vec![
             ("sited.nodes", Box::new(nodes)),
@@ -1377,6 +1381,7 @@ impl SitedBuilder {
             configured_arms: self.configured_arms,
             catalog: inp.facts.catalog.clone(),
             parse_errors: None,
+            apps_not_loaded: Vec::new(),
         }
     }
 }

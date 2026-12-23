@@ -384,6 +384,7 @@ pub fn sited_from_program(
     )
     .map(|mut g| {
         g.parse_errors = crate::snapshot::parse::name_recovered(&ctx.lost_files());
+        g.apps_not_loaded = crate::engine::result_header::not_loaded(&program.loaded_apps());
         g
     })
 }
@@ -437,6 +438,10 @@ fn export_as(
         .unwrap_or_default();
     let mut any_local = false;
     for a in &mut apps {
+        // ENG-1068: not a key of this schema, which bc-dev-mcp reads.
+        if let Some(row) = a.as_object_mut() {
+            row.remove("reason");
+        }
         let local = matches!(
             a["source"].as_str(),
             Some("localApproximate" | "localVerified")

@@ -141,7 +141,9 @@ use crate::program::resolve::full::LoadedDependencies;
 /// reason `configured-dispatch` in a touches answer, the field-mode scope `conditional`;
 /// `payload.conditionalPlaces`, the literal route status `onlyConfiguredDispatch` and its count
 /// in `summary.literalRoutes`.
-const QUERY_SCHEMA_VERSION: &str = "3.14.0";
+/// 3.15.0 (ENG-1068, additive): a `dependencies.apps[]` row may say why its app is not loaded
+/// (`reason`).
+const QUERY_SCHEMA_VERSION: &str = "3.15.0";
 
 /// Which direction(s) a `query touches` run reports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -356,7 +358,7 @@ pub struct QueryJob<'a> {
     show_source: bool,
     /// `--surface` (output validation §6.1): the words of every follow-up.
     surface: Surface,
-    /// `--schema`: 5 (the default, [`super::query_v5`]), 4 (the 4.1.0
+    /// `--schema`: 5 (the default, [`super::query_v5`]), 4 (the 4.2.0
     /// document) or 3 (the 3.x document), each previous one kept for one
     /// release.
     schema: u32,
@@ -472,7 +474,7 @@ impl<'a> QueryJob<'a> {
     }
 
     /// `--schema 3` (output validation §7.2): the 3.x document; `--schema 4`
-    /// (round-2 §4.6): the 4.1.0 document; each kept for one release; any
+    /// (round-2 §4.6): the 4.2.0 document; each kept for one release; any
     /// other value is 5.1.0.
     #[must_use]
     pub fn schema(mut self, schema: u32) -> QueryJob<'a> {
@@ -1967,7 +1969,7 @@ fn query_scope_json(payload: &Value, deps: &LoadedDependencies) -> Value {
                     .is_some_and(|r| r != "resolved")
             })
         });
-    let mut h = Header::new("query", String::new(), !deps.cross_app);
+    let mut h = Header::new("query", String::new(), !deps.cross_app, &deps.apps);
     if failed {
         h.analysis = Analysis::NotAnalyzed("the input did not resolve".to_string());
     } else if payload
@@ -2006,7 +2008,7 @@ fn query_scope_json(payload: &Value, deps: &LoadedDependencies) -> Value {
                 .collect()
         })
         .unwrap_or_default();
-    scope.push(dependencies_clause(deps.apps.len()));
+    scope.push(dependencies_clause(&deps.apps));
     h.scope = scope.join("; ");
     // The families' blockers decide `analysis` too (`Header::scope_json`).
     let mut extra = Map::new();
@@ -2367,7 +2369,7 @@ impl QueryHeaderCx {
 /// order. An answer with no title (a selector failure) is `no answer`.
 fn query_with_header(
     text: &str,
-    deps: usize,
+    deps: &[Value],
     exit: u8,
     hc: &QueryHeaderCx,
     families: Option<&Value>,
@@ -2383,7 +2385,7 @@ fn query_with_header(
         .first()
         .and_then(|l| l.strip_prefix("--- "))
         .and_then(|l| l.strip_suffix(" ---"));
-    let mut h = Header::new(tool, String::new(), hc.single_app);
+    let mut h = Header::new(tool, String::new(), hc.single_app, deps);
     let mut body: Vec<String> = Vec::new();
     let mut scope: Vec<String> = Vec::new();
     match title {
@@ -2547,7 +2549,7 @@ fn finish_human(
     };
     r.human_text = query_with_header(
         &r.human_text,
-        deps.apps.len(),
+        &deps.apps,
         r.exit_code,
         hc,
         families.as_ref(),
@@ -7997,7 +7999,7 @@ tableextension 50101 \"Cust Ext\" extends Cust
             up: false,
             asked: "Y".into(),
         };
-        let out = query_with_header(body, 0, 0, &hc, Some(&families));
+        let out = query_with_header(body, &[], 0, &hc, Some(&families));
         let third = out.lines().nth(2).unwrap();
         assert!(out.contains("not inventoried"), "{out}");
         assert!(!third.contains("limits: none"), "{third}");

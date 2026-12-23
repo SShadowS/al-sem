@@ -798,13 +798,16 @@ pub(crate) fn missing_dependencies(
     g: &SitedGraph,
     declared: &[(String, String, String)],
 ) -> Vec<Value> {
-    let loaded: HashSet<String> = g
-        .apps()
-        .map(|(guid, _)| guid.to_ascii_lowercase())
-        .collect();
+    let missing = |id: &str| {
+        (g.apps_not_loaded.iter()).any(|a| {
+            a["appId"]
+                .as_str()
+                .is_some_and(|x| x.eq_ignore_ascii_case(id))
+        })
+    };
     declared
         .iter()
-        .filter(|(id, _, _)| !loaded.contains(&id.to_ascii_lowercase()))
+        .filter(|(id, _, _)| missing(id))
         .map(|(id, name, publisher)| json!({"id": id, "name": name, "publisher": publisher}))
         .collect()
 }
@@ -1181,6 +1184,7 @@ fn select_mapped_with(
         "hidden": hidden,
         "unresolvedTestCalls": unresolved,
         "missingDependencies": missing,
+        "appsNotLoaded": g.apps_not_loaded,
         "limits": limits,
         "probes": args.probes.iter().map(|p| probe(g, p, &opts)).collect::<Vec<_>>(),
     });

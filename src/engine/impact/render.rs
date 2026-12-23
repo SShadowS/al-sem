@@ -1372,6 +1372,11 @@ pub fn render(
         0
     };
     let mut limits: Vec<String> = Vec::new();
+    limits.extend(
+        main["appsNotLoaded"]
+            .as_array()
+            .and_then(|a| crate::engine::result_header::missing_apps(a)),
+    );
     if let Err(e) = up {
         limits.push(format!("callers and entries not computed: {e}"));
     }
@@ -2109,7 +2114,7 @@ fn impact_header(
         "{what} → {}",
         plural(roots.len(), "changed routine", "changed routines")
     );
-    let mut h = Header::new("impact", inputs, opts.single_app);
+    let mut h = Header::new("impact", inputs, opts.single_app, &[]);
     h.answer = match (roots.is_empty(), exit) {
         (true, 0) => {
             "no routine changed — every changed line is accounted outside routines (outcome: \
@@ -2169,6 +2174,7 @@ fn impact_header(
         }
     }
     h.assumptions = assumptions.to_vec();
+    // The document's `limits` name the apps not loaded (`render`).
     h.limits = limits
         .iter()
         .filter(|l| !l.starts_with("callers and entries not computed"))

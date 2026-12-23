@@ -423,7 +423,7 @@ pub(crate) fn dependency_fingerprint(apps: &[Value]) -> String {
     format!("apps-v1:{}", &hash[..16])
 }
 
-/// G38: `dependencies.apps` leaves in 5.0.0; `dependencyCount` and
+/// G38: `dependencies.apps` leaves in 5.0.0; `dependencyCount` (loaded apps only, ENG-1068) and
 /// `dependencyFingerprint` ([`dependency_fingerprint`]; r3 H6 renamed it
 /// from `dependencyClosure` inside the unreleased 5.0.0) take its place (an
 /// empty `dependencies` object leaves too).
@@ -439,7 +439,8 @@ pub(crate) fn fold_dependencies(payload: &mut Value) {
     if empty {
         m.remove("dependencies");
     }
-    m.insert("dependencyCount".into(), apps.len().into());
+    let loaded = apps.len() - crate::engine::result_header::not_loaded(&apps).len();
+    m.insert("dependencyCount".into(), loaded.into());
     m.insert(
         "dependencyFingerprint".into(),
         dependency_fingerprint(&apps).into(),

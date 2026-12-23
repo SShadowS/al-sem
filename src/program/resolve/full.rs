@@ -6862,7 +6862,8 @@ pub fn build_program_with_coverage_profiled(
 /// Which dependency apps a cross-app build loaded, and how: one row per required
 /// dependency (`appId`, `name`, `publisher`, `version`, `source`), plus one
 /// `source: "missing"` row per declared dependency the ledger did not find, sorted
-/// by name then appId. The ONE producer of `alsem graph`'s `meta.apps` and of the
+/// by name then appId. `reason` (ENG-1068) says why an app is not loaded when that is
+/// more than "not found". The ONE producer of `alsem graph`'s `meta.apps` and of the
 /// `dependencies.apps` statement in `alsem digest` / `alsem query` (#66) and
 /// `alsem events` / `alsem policy check` (#70), so they cannot describe the same
 /// build differently.
@@ -6874,22 +6875,39 @@ pub fn loaded_apps(ctx: &ProgramContext, coverage: &FreshCoverage) -> Vec<serde_
         .iter()
         .filter(|u| ctx.is_required_dependency(&u.id))
         .map(|u| {
-            serde_json::json!({
+            let mut row = serde_json::json!({
                 "appId": u.id.guid.to_ascii_lowercase(),
                 "name": u.id.name,
                 "publisher": u.id.publisher,
                 "version": u.id.version,
                 "source": source_label(u.source.as_ref().map(|s| s.tier)),
-            })
+            });
+            let empty = |l: &LedgerEntry| {
+                l.guid.eq_ignore_ascii_case(&u.id.guid)
+                    && l.found.as_ref().is_some_and(|f| f.ingest_error.is_some())
+            };
+            if coverage.ledger.iter().any(empty) {
+                row["reason"] = "its symbols could not be read".into();
+            }
+            row
         })
         .collect();
     for missing in coverage.ledger.iter().filter(|l| l.found.is_none()) {
-        apps.push(serde_json::json!({
+        let mut row = serde_json::json!({
             "appId": missing.guid,
             "name": missing.name,
             "version": missing.declared_version,
             "source": "missing",
-        }));
+        });
+        // Which app a package with an unreadable manifest is, nobody knows.
+        let unknown = coverage.unidentified_packages.len();
+        if missing.unreadable.is_some() {
+            row["reason"] = "could not be read".into();
+        } else if unknown > 0 {
+            let s = if unknown == 1 { "" } else { "s" };
+            row["reason"] = format!("not found, but {unknown} package{s} could not be read").into();
+        }
+        apps.push(row);
     }
     apps.sort_by(|a, b| {
         (a["name"].as_str(), a["appId"].as_str()).cmp(&(b["name"].as_str(), b["appId"].as_str()))

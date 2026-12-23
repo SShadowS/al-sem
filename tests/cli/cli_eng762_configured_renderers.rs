@@ -1020,7 +1020,7 @@ fn the_documents_list_an_arms_effects_apart() {
     }
 }
 
-/// A 5.x document read back through `to_v4` says 4.1.0 and carries `conditional`, equal to the
+/// A 5.x document read back through `to_v4` says 4.2.0 and carries `conditional`, equal to the
 /// `--schema 4` document's.
 #[test]
 fn a_rebuilt_v4_document_carries_the_conditional_rows() {
@@ -1037,8 +1037,8 @@ fn a_rebuilt_v4_document_carries_the_conditional_rows() {
         (&rebuilt, &v4, "/payload/entries/0/conditional"),
         (&query_rebuilt, &query_v4, "/payload/conditional"),
     ] {
-        assert_eq!(a["schemaVersion"], "4.1.0");
-        assert_eq!(b["schemaVersion"], "4.1.0");
+        assert_eq!(a["schemaVersion"], "4.2.0");
+        assert_eq!(b["schemaVersion"], "4.2.0");
         let rows = a.pointer(at).unwrap_or_else(|| panic!("{at}: {a}"));
         assert!(!rows.as_array().unwrap().is_empty(), "{at}");
         assert_eq!(Some(rows), b.pointer(at), "{at}");

@@ -1,6 +1,6 @@
 tests Codeunit "TU Core"::Post   [cross-app]
 answer: run first (app "TU Production Tests"): codeunits 50850 — a superset: whole codeunits, for the 1 selected test procedure on a local path; selection complete
-analysis complete · assumptions: static reachability, not coverage: a reached test may not exercise the changed lines · limits: none · scope: tests on a local path
+analysis complete · assumptions: static reachability, not coverage: a reached test may not exercise the changed lines · limits: 1 app not loaded: "Library Assert" (not found) · scope: tests on a local path
 more: --tier dependency adds tests whose path passes dependency code; --format json for every selected test and its path
 test scope: workspace 0 [Test] procedures; 1 test app (TU Production Tests: production source projection approximate), 2 tests; 1 app skipped: --format json lists why
 changed: 1 routine (Codeunit "TU Core"::Post — tests with a modeled path)
