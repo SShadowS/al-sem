@@ -151,6 +151,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `UseTemporary` itself stands in an `#if`, the engine says it can't tell, and the write counts.
 - **`alsem impact`:** summary schema 31, so a cached base is built again.
 
+### Fixed (ENG-953, ENG-958: a write left open by an earlier pass of a loop)
+
+- `prove callers-have-pending-writes` answered `no` for a routine called in a loop when the write ran
+  after the call: with `repeat Again(); until ..`, where `Again` does `Target(); Rec.Modify();`, the
+  first pass's write is open in the second `Target()`. The answer is now `unknown`, with the reason
+  "a write from an earlier pass may still be open". It is never `yes` for this reason alone: a
+  rollback or a commit in between may not be seen. It stays `no` when a `Commit` surely runs between
+  the write and the next pass.
+- The same when another routine run by the same statement writes (two implementations of an
+  interface), and for a table trigger that `DeleteAll`, `ModifyAll` or an import into a table
+  runs per record.
+- Two such shapes still answer `no`: a routine in a loop that writes itself (ENG-1036), and a
+  report's or XmlPort's own trigger that runs once per record (ENG-1037).
+- So far this shows only in tests: in samples of the called routines of two real workspaces no
+  answer changed.
+
 ### Changed (ENG-746: d43 runs only when asked for)
 
 - **`d43-event-ishandled-skip` is no longer in the default set of `alsem analyze`.** Ask for it
