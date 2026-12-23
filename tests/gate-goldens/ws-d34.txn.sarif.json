@@ -519,7 +519,7 @@
         },
         {
           "ruleId": "d34-commit-in-loop",
-          "level": "error",
+          "level": "warning",
           "message": {
             "text": "Commit inside a nested loop — NestedCommit calls Commit inside a for loop — per-iteration commits break atomicity and prevent the job from being retried safely."
           },
@@ -589,7 +589,7 @@
         },
         {
           "ruleId": "d34-commit-in-loop",
-          "level": "error",
+          "level": "warning",
           "message": {
             "text": "Commit inside a loop — DirectCommitInLoop calls Commit inside a for loop — per-iteration commits break atomicity and prevent the job from being retried safely."
           },

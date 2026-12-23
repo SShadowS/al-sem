@@ -319,7 +319,8 @@ fn assert_yes_finding_for(
         json!({"level": "possible"}),
         "{label}: confidence"
     );
-    assert_eq!(f["severity"], "high", "{label}: severity");
+    // At most `medium` in a report (ENG-1023).
+    assert_eq!(f["severity"], "medium", "{label}: severity");
     assert_transitive_id(f);
     let path = f["evidencePath"].as_array().expect("evidencePath");
     let note = format!(
@@ -361,20 +362,18 @@ fn v1_runmodal_of_a_page_without_triggers_has_no_finding() {
     assert!(d35.is_empty(), "V1 --detector d35: got {d35:#?}");
 }
 
-/// #256: an unknown-only d35 run no longer trips `--fail-on high`; `--fail-on
-/// medium` still does. On the symbol-only callee's workspace (its one finding is
-/// the unknown arm, [`symbol_only_callee_is_unknown_at_medium`]).
+/// #256: an unknown-only d35 run trips `--fail-on medium`. On the symbol-only callee's workspace
+/// (its one finding is the unknown arm, [`symbol_only_callee_is_unknown_at_medium`]). No d35
+/// finding trips `--fail-on high` (ENG-1023).
 #[test]
-fn unknown_only_passes_fail_on_high_and_fails_fail_on_medium() {
+fn unknown_only_fails_fail_on_medium() {
     let (_tmp, ws) = sym_workspace("failon");
-    let (report, high) = analyze_with(&ws, Some(D35), Some("high"));
+    let (report, medium) = analyze_with(&ws, Some(D35), Some("medium"));
     assert_eq!(
         by_severity(&report),
         &json!({"medium": 1}),
         "precondition: one unknown finding, at medium"
     );
-    assert_eq!(high, 0, "--fail-on high on an unknown-only run");
-    let (_, medium) = analyze_with(&ws, Some(D35), Some("medium"));
     assert_eq!(medium, 1, "--fail-on medium on an unknown-only run");
 }
 

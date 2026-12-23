@@ -35,7 +35,7 @@
           "routineName": "SendOne"
         },
         "rootCause": "A repeat loop in ProcessAll reaches HTTP Send in SendOne on every iteration.",
-        "severity": "high",
+        "severity": "medium",
         "title": "External IO inside a loop"
       },
       {
@@ -74,8 +74,7 @@
         "d48-io-in-loop": 2
       },
       "bySeverity": {
-        "high": 1,
-        "medium": 1
+        "medium": 2
       },
       "detectorStats": [
         {

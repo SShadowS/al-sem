@@ -1097,7 +1097,7 @@ fn d1_rates_a_link_write_in_a_loop_as_a_write() {
         })
         .map(|f| f["severity"].as_str().unwrap_or("").to_string())
         .collect();
-    assert_eq!(link, ["high"], "{v}");
+    assert_eq!(link, ["medium"], "{v}");
 }
 
 /// `digest` lists the link write as an insert into Record Link, and

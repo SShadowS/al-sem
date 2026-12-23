@@ -84,7 +84,7 @@
       "rootCauseKey": "d40/11111111-0000-0000-0000-000000abc440:Codeunit:50410#efb3d05c0a29bd2db887819cfcf137d829d4295363b5591d8625f2517399ba6a/11111111-0000-0000-0000-000000abc440:Codeunit:50410#efb3d05c0a29bd2db887819cfcf137d829d4295363b5591d8625f2517399ba6a/cs0/0",
       "title": "Forwarded record not loaded before mutating helper",
       "rootCause": "DoesNotLoadThenForwardsToMutator forwards customer to MutatingHelper, which mutates the record without loading it — the caller must Get/Find the record before the call.",
-      "severity": "high",
+      "severity": "medium",
       "confidence": {
         "level": "likely",
         "evidence": []

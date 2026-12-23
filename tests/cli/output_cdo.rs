@@ -1359,9 +1359,12 @@ fn cdo_rendering_goldens() {
     let mut store = crate::cdo_goldens::Store::open(&a.ws, regen)
         .expect("stamp_matches opened this store a moment ago");
     let mut failures = Vec::new();
-    // Every golden this test renders, plus the stamp: a manifest line for any other name is
-    // stale (a renamed or removed golden).
-    let mut rendered = std::collections::BTreeSet::from(["STAMP.json".to_string()]);
+    // Every golden this test renders, plus the stamp and the pinned counts: a manifest line for
+    // any other name is stale (a renamed or removed golden).
+    let mut rendered = std::collections::BTreeSet::from([
+        "STAMP.json".to_string(),
+        crate::cdo_goldens::COUNTS.to_string(),
+    ]);
     for (label, ..) in ROUTINES {
         let mut files: Vec<(String, String)> = RENDERED
             .iter()

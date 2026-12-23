@@ -849,8 +849,10 @@ pub(crate) fn finish_run(
 ) -> RunOutput {
     let summarize_diagnostics: Vec<Diagnostic> =
         summarize.iter().map(from_summarize_diagnostic).collect();
-    let (mut findings, mut diagnostics, mut detector_stats, d1_cohort_index) =
+    let (mut findings, mut diagnostics, mut detector_stats, mut d1_cohort_index) =
         run_each(resolved, ctx, detectors);
+    // After the detectors: d1 picks the route it shows by its own severity.
+    super::detectors::cap_severity(&mut findings, d1_cohort_index.as_mut());
     // A single-app model holds only the workspace's routines.
     let not_reported = not_reported_lines(
         resolved,
@@ -944,6 +946,7 @@ fn not_reported_lines(
             super::detectors::d1::DETECTOR => super::detectors::d1::not_reported_line(records),
             super::detectors::d10::DETECTOR => super::detectors::d10::not_reported_line(records),
             super::detectors::d34::DETECTOR => super::detectors::d34::not_reported_line(records),
+            super::detectors::d40::DETECTOR => super::detectors::d40::not_reported_line(records),
             _ => format!("{detector}: {} not reported", records.len()),
         })
         .collect()
@@ -1877,6 +1880,32 @@ mod tests {
             offenders.is_empty(),
             "undeclared substrate / view-need readers: {offenders:?}"
         );
+    }
+
+    /// ENG-479: d1 grades a link write in a loop as a write. A report shows at most `medium`, a read's
+    /// grade (ENG-1023), so this reads d1's own grade, before `cap_severity`.
+    #[test]
+    fn d1_grades_a_link_write_as_a_write() {
+        let source = "table 50991 \"Link T\" { fields { field(1; Id; Integer) { } } keys { key(PK; Id) { } } } \
+             codeunit 50991 \"Link C\" { procedure Loop() var T: Record \"Link T\"; i: Integer; \
+             begin for i := 1 to 9 do begin T.AddLink('x'); if T.FindFirst() then; end; end; }";
+        let model =
+            crate::program::model::program_calls::assemble_and_resolve_inline_program_default(
+                &[("src/L.al".to_string(), source.to_string())],
+                "99999999-0000-0000-0000-0000000e1023",
+            );
+        let d1 = crate::engine::l5::detectors::registered_detectors()
+            .into_iter()
+            .find(|d| d.name == "d1-db-op-in-loop")
+            .unwrap();
+        let owned = build_detector_context(&model, d1.requires);
+        let (findings, ..) = run_each(&model, &owned.ctx(), &[d1]);
+        let grade = |op: &str| -> Vec<&str> {
+            let of_op = findings.iter().filter(|f| f.root_cause.contains(op));
+            of_op.map(|f| f.severity.as_str()).collect()
+        };
+        assert_eq!(grade("AddLink"), ["high"]);
+        assert_eq!(grade("FindFirst"), ["medium"]);
     }
 
     /// Filling `RULES` from a model built without rules panics (the

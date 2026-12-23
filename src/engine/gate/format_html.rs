@@ -61,14 +61,6 @@ fn sev_fg(sev: &str) -> &'static str {
     }
 }
 
-fn conf_color(level: &str) -> &'static str {
-    match level {
-        "confirmed" => "oklch(0.58 0.13 150)",
-        "likely" => "oklch(0.60 0.11 240)",
-        _ => "oklch(0.72 0.13 80)", // possible + fallback
-    }
-}
-
 const SAFETY_RANK_HIGH: i32 = 3;
 const SAFETY_RANK_MEDIUM: i32 = 2;
 const SAFETY_RANK_LOW: i32 = 1;
@@ -289,7 +281,7 @@ fn render_flow(finding: &Finding, m: &Maps) -> String {
 //       <span class="sev-dot"></span>
 //       <code class="detector">${h(finding.detector)}</code>
 //       <h3>${h(finding.title)}</h3>
-//       <span class="conf" style="--conf:${confColor}">${h(conf.level)}${h(capped)}</span>
+//       (Rust: `<span class="cov">` only when the finding is capped)
 //     </header>
 //     <p class="root-cause">${h(finding.rootCause)}</p>
 //     ${renderFlow(finding, m)}
@@ -311,12 +303,13 @@ fn render_finding(
     co_located: &[String],
 ) -> String {
     let sev = &finding.severity;
-    let conf_level = &finding.confidence.level;
-    let conf_color_val = conf_color(conf_level);
 
-    // cappedBy suffix
-    let capped = match &finding.confidence.capped_by {
-        Some(cb) if !cb.is_empty() => format!(" · capped by {}", cb.join(", ")),
+    // What the analysis could not see. The confidence level is not shown (ENG-1023).
+    let coverage = match &finding.confidence.capped_by {
+        Some(cb) if !cb.is_empty() => format!(
+            "\n      <span class=\"cov\">coverage: partial — capped by: {}</span>",
+            h(&cb.join(", "))
+        ),
         _ => String::new(),
     };
 
@@ -375,12 +368,10 @@ fn render_finding(
     // Mirror the exact TS template literal — each `\n    ${expr}` emits `\n    ` + expr,
     // even when expr is "". This produces the golden's exact whitespace.
     format!(
-        "\n  <article class=\"finding\" data-sev=\"{sev}\" style=\"--sev:{sev_color}\">\n    <header class=\"finding-head\">\n      <span class=\"sev-dot\"></span>\n      <code class=\"detector\">{detector}</code>\n      <h3>{title}</h3>\n      <span class=\"conf\" style=\"--conf:{conf_color_val}\">{conf_level_h}{capped_h}</span>\n    </header>\n    <p class=\"root-cause\">{root_cause_h}</p>\n    {flow_html}\n    {tables_section}\n    {fixes_section}\n    {co_html}\n  </article>",
+        "\n  <article class=\"finding\" data-sev=\"{sev}\" style=\"--sev:{sev_color}\">\n    <header class=\"finding-head\">\n      <span class=\"sev-dot\"></span>\n      <code class=\"detector\">{detector}</code>\n      <h3>{title}</h3>{coverage}\n    </header>\n    <p class=\"root-cause\">{root_cause_h}</p>\n    {flow_html}\n    {tables_section}\n    {fixes_section}\n    {co_html}\n  </article>",
         sev_color = sev_color(sev),
         detector = h(&finding.detector),
         title = h(&finding.title),
-        conf_level_h = h(conf_level),
-        capped_h = h(&capped),
         root_cause_h = h(&finding.root_cause),
     )
 }
@@ -735,9 +726,7 @@ body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans);line
 .detector{font-family:var(--mono);font-size:0.76rem;color:var(--muted);
   background:oklch(0.96 0.006 260);padding:2px 7px;border-radius:5px}
 .finding-head h3{font-size:1.02rem;font-weight:620;margin:0;flex:1 1 auto;letter-spacing:-0.01em}
-.conf{font-size:0.72rem;font-weight:600;color:var(--conf);
-  border:1px solid color-mix(in oklch,var(--conf) 40%,transparent);
-  background:color-mix(in oklch,var(--conf) 10%,transparent);padding:2px 9px;border-radius:20px;white-space:nowrap}
+.cov{font-size:0.78rem;color:var(--muted)}
 .root-cause{color:var(--ink);margin:11px 0 4px;max-width:74ch}
 .flow{list-style:none;margin:16px 0 4px;padding:0}
 .flow-step{display:flex;gap:14px;position:relative}
@@ -1222,6 +1211,32 @@ mod tests {
             cohort_contexts: None,
             loose_subject: None,
         }
+    }
+
+    /// ENG-1023: a card shows what the analysis could not see, never the confidence level.
+    #[test]
+    fn a_card_shows_partial_coverage_and_no_confidence_level() {
+        use crate::engine::gate::projection::{ProjectionIndex, project_finding};
+        let mut f = minimal_finding(
+            "f",
+            "d1-db-op-in-loop",
+            anchor("ws:Foo.al", 9, 4, "r"),
+            None,
+        );
+        let card = |f: &Finding| {
+            let summary = project_finding(f, &ProjectionIndex::build(&[], &[]));
+            render_finding(f, &summary, &empty_maps(), &[])
+        };
+        assert!(!card(&f).contains("likely") && !card(&f).contains("coverage"));
+        f.confidence.capped_by = Some(vec!["opaque-callee".into(), "a<b".into()]);
+        let capped = card(&f);
+        assert!(
+            capped.contains(
+                "<span class=\"cov\">coverage: partial — capped by: opaque-callee, a&lt;b</span>"
+            ),
+            "{capped}"
+        );
+        assert!(!capped.contains("likely"), "{capped}");
     }
 
     #[test]

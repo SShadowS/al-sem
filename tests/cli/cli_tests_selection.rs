@@ -586,12 +586,14 @@ pub(crate) fn cdo_selection_ratchets() {
     crate::output_cdo::release_cdo_server("cdo_test_selection_ratchets");
     let tier_hint = al_sem::engine::follow_up::Input::TierDependency
         .on(al_sem::engine::follow_up::Surface::Mcp);
-    assert!(
-        human.lines().any(|l| l.starts_with("[via-dependency] 376 tests in ")
-            && l.contains(" — a broad set: each one's path enters dependency code that may run more than half of the program")
-            && l.ends_with(&format!("; {tier_hint} lists them"))),
-        "{human}"
-    );
+    let via_dependency: usize = human
+        .lines()
+        .filter(|l| {
+            l.contains(" — a broad set: each one's path enters dependency code that may run more than half of the program")
+                && l.ends_with(&format!("; {tier_hint} lists them"))
+        })
+        .find_map(|l| l.strip_prefix("[via-dependency] ")?.split_once(" tests in ")?.0.parse().ok())
+        .expect("a broad via-dependency set");
     let v = telemetry;
     let names: Vec<&str> = v["runFirst"]
         .as_array()
@@ -599,27 +601,34 @@ pub(crate) fn cdo_selection_ratchets() {
         .iter()
         .map(|t| t["procedure"].as_str().unwrap())
         .collect();
-    assert_eq!(names.len(), 3, "{names:?}");
     for t in v["runFirst"].as_array().unwrap() {
         assert_eq!(t["codeunit"], "CDO Telemetry Tests");
         assert_eq!(t["pathTier"], "local");
         assert_eq!(t["hops"], 1);
     }
-    for n in [
+    let want = [
         "UpdateLastUpload_ShouldSetLastTelemetryUploadToToday",
         "UpdateLastUpload_WhenNeverUploaded",
         "UpdateLastUpload_WhenCalledMultipleTimes",
-    ] {
+    ];
+    for n in want {
         assert!(names.iter().any(|x| x.starts_with(n)), "{n}: {names:?}");
     }
     let v = both;
     let local: Vec<&Value> = v["runFirst"].as_array().unwrap().iter().collect();
-    assert_eq!(local.len(), 68);
     let codeunits: std::collections::BTreeSet<&str> = local
         .iter()
         .map(|t| t["codeunit"].as_str().unwrap())
         .collect();
-    assert_eq!(codeunits.len(), 7, "{codeunits:?}");
+    crate::cdo_goldens::check_counts(
+        &ws,
+        &[
+            ("tests RunReportID: via dependency", via_dependency),
+            ("tests UpdateLastUpload: run first", names.len()),
+            ("tests two routines: run first", local.len()),
+            ("tests two routines: codeunits", codeunits.len()),
+        ],
+    );
     let ir = v["changed"]
         .as_array()
         .unwrap()

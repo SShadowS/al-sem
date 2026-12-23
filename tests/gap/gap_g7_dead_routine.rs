@@ -119,8 +119,8 @@ codeunit 50711 "G7 Dead"
     );
     let f = &findings[0];
     assert_eq!(
-        f.severity, "high",
-        "severity must be UNCHANGED (write at loop depth 1 = high). rootCause: {}",
+        f.severity, "medium",
+        "severity must be UNCHANGED (the most d1 reports, ENG-1023). rootCause: {}",
         f.root_cause
     );
     assert_eq!(
@@ -222,7 +222,7 @@ codeunit 50712 "G7 Live"
         root_causes(&findings)
     );
     let f = &findings[0];
-    assert_eq!(f.severity, "high");
+    assert_eq!(f.severity, "medium");
     assert_eq!(
         f.confidence.level, "likely",
         "a live caller keeps FULL confidence. rootCause: {}",

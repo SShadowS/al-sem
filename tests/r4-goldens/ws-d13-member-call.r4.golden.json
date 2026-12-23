@@ -11,7 +11,7 @@
       "rootCauseKey": "d13/11111111-0000-0000-0000-0000000d13mc:Codeunit:50114#9d5617297360fc8d21d4f3270b09dbb5db7318b4cfc666d6b35ae7660f3d48bc/11111111-0000-0000-0000-0000000d13mc:Codeunit:50114#9d5617297360fc8d21d4f3270b09dbb5db7318b4cfc666d6b35ae7660f3d48bc/cs0",
       "title": "Cross-extension call into an internal procedure",
       "rootCause": "OnRun calls InternalMethod (app dddddddd-0000-0000-0000-0000000d13mc), which is declared Internal. Crossing this boundary breaks encapsulation and can stop compiling on any minor version bump of the dependency.",
-      "severity": "high",
+      "severity": "medium",
       "confidence": {
         "level": "confirmed",
         "evidence": []

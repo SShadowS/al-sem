@@ -37,9 +37,7 @@ body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans);line
 .detector{font-family:var(--mono);font-size:0.76rem;color:var(--muted);
   background:oklch(0.96 0.006 260);padding:2px 7px;border-radius:5px}
 .finding-head h3{font-size:1.02rem;font-weight:620;margin:0;flex:1 1 auto;letter-spacing:-0.01em}
-.conf{font-size:0.72rem;font-weight:600;color:var(--conf);
-  border:1px solid color-mix(in oklch,var(--conf) 40%,transparent);
-  background:color-mix(in oklch,var(--conf) 10%,transparent);padding:2px 9px;border-radius:20px;white-space:nowrap}
+.cov{font-size:0.78rem;color:var(--muted)}
 .root-cause{color:var(--ink);margin:11px 0 4px;max-width:74ch}
 .flow{list-style:none;margin:16px 0 4px;padding:0}
 .flow-step{display:flex;gap:14px;position:relative}
@@ -98,15 +96,14 @@ body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans);line
     0 opaque app(s)
   </div>
   <div class="coverage">d34-commit-in-loop: 1 call inside a loop to a routine that commits not reported (--detector d34-commit-in-callee lists them).</div>
-  <div class="tally"><span style="flex:1;background:oklch(0.52 0.20 25);color:oklch(0.99 0 0)" title="critical">1</span><span style="flex:1;background:oklch(0.62 0.18 45);color:oklch(0.99 0 0)" title="high">1</span><span style="flex:2;background:oklch(0.62 0.02 255);color:oklch(0.99 0 0)" title="info">2</span></div>
-  <div class="tally-legend"><span><i style="background:oklch(0.52 0.20 25)"></i>critical 1</span><span><i style="background:oklch(0.62 0.18 45)"></i>high 1</span><span><i style="background:oklch(0.74 0.14 80)"></i>medium 0</span><span><i style="background:oklch(0.62 0.11 240)"></i>low 0</span><span><i style="background:oklch(0.62 0.02 255)"></i>info 2</span></div>
-  <section class="sev-group"><h2>critical (1)</h2>
-  <article class="finding" data-sev="critical" style="--sev:oklch(0.52 0.20 25)">
+  <div class="tally"><span style="flex:2;background:oklch(0.74 0.14 80);color:oklch(0.26 0.04 80)" title="medium">2</span><span style="flex:2;background:oklch(0.62 0.02 255);color:oklch(0.99 0 0)" title="info">2</span></div>
+  <div class="tally-legend"><span><i style="background:oklch(0.52 0.20 25)"></i>critical 0</span><span><i style="background:oklch(0.62 0.18 45)"></i>high 0</span><span><i style="background:oklch(0.74 0.14 80)"></i>medium 2</span><span><i style="background:oklch(0.62 0.11 240)"></i>low 0</span><span><i style="background:oklch(0.62 0.02 255)"></i>info 2</span></div>
+  <section class="sev-group"><h2>medium (2)</h2>
+  <article class="finding" data-sev="medium" style="--sev:oklch(0.74 0.14 80)">
     <header class="finding-head">
       <span class="sev-dot"></span>
       <code class="detector">d34-commit-in-loop</code>
       <h3>Commit inside a nested loop</h3>
-      <span class="conf" style="--conf:oklch(0.60 0.11 240)">likely</span>
     </header>
     <p class="root-cause">NestedCommit calls Commit inside a for loop — per-iteration commits break atomicity and prevent the job from being retried safely.</p>
     <ol class="flow">
@@ -129,13 +126,12 @@ body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans);line
     
     <details class="fix"><summary>Fix options</summary><ul><li><span class="safety safety-medium">medium</span> Move the Commit outside the loop. If progress-saving is genuinely required, document a chunking strategy and consider a job queue.</li></ul></details>
     
-  </article></section><section class="sev-group"><h2>high (1)</h2>
-  <article class="finding" data-sev="high" style="--sev:oklch(0.62 0.18 45)">
+  </article>
+  <article class="finding" data-sev="medium" style="--sev:oklch(0.74 0.14 80)">
     <header class="finding-head">
       <span class="sev-dot"></span>
       <code class="detector">d34-commit-in-loop</code>
       <h3>Commit inside a loop</h3>
-      <span class="conf" style="--conf:oklch(0.60 0.11 240)">likely</span>
     </header>
     <p class="root-cause">DirectCommitInLoop calls Commit inside a for loop — per-iteration commits break atomicity and prevent the job from being retried safely.</p>
     <ol class="flow">
@@ -164,7 +160,6 @@ body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans);line
       <span class="sev-dot"></span>
       <code class="detector">d19-unused-parameter</code>
       <h3>Procedure parameter is never used</h3>
-      <span class="conf" style="--conf:oklch(0.60 0.11 240)">likely</span>
     </header>
     <p class="root-cause">DoWork declares parameter &#39;_n&#39; (Integer) at position 0 but the body never references it.</p>
     <ol class="flow">
@@ -185,7 +180,6 @@ body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans);line
       <span class="sev-dot"></span>
       <code class="detector">d19-unused-parameter</code>
       <h3>Procedure parameter is never used</h3>
-      <span class="conf" style="--conf:oklch(0.60 0.11 240)">likely</span>
     </header>
     <p class="root-cause">Persist declares parameter &#39;_n&#39; (Integer) at position 0 but the body never references it.</p>
     <ol class="flow">

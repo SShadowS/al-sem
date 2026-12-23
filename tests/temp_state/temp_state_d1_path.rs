@@ -89,11 +89,11 @@ codeunit 50111 "MT D1 Mixed"
     );
     let f = &findings[0];
 
-    // Worst severity wins: the physical path fires at "high" (Modify-in-loop), the
-    // temp path would be "info". The winner (physical) drives the finding severity.
+    // Worst severity wins: the physical path fires at "high" (Modify-in-loop), reported as
+    // "medium" (ENG-1023), the temp path would be "info". The winner (physical) drives it.
     assert_eq!(
-        f.severity, "high",
-        "worst severity must win (physical 'high' over temp 'info'). rootCause: {}",
+        f.severity, "medium",
+        "worst severity must win (physical over temp 'info'). rootCause: {}",
         f.root_cause
     );
 
@@ -232,7 +232,7 @@ codeunit 50114 "UT D1 Mixed"
 "#;
     let findings = run_d1(&[al("UTD1Mixed", src)]);
     assert_eq!(findings.len(), 1, "{findings:#?}");
-    assert_eq!(findings[0].severity, "high");
+    assert_eq!(findings[0].severity, "medium");
     let verdicts: Vec<&str> = findings[0]
         .cohort_contexts
         .iter()
@@ -287,7 +287,7 @@ codeunit 50116 "TT D1 Trigger"
         .map(|f| (f.severity.as_str(), f.root_cause.contains("TT Log")))
         .collect();
     got.sort_unstable();
-    assert_eq!(got, [("high", true), ("info", false)], "{findings:#?}");
+    assert_eq!(got, [("info", false), ("medium", true)], "{findings:#?}");
 }
 
 /// Why each finding on a temporary record is kept: its note. They are all `info`.

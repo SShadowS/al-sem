@@ -45,7 +45,7 @@
           "routineName": "HandlePosted"
         },
         "rootCause": "HandlePosted calls Commit while reachable from PostSalesDoc, which writes 2 tables before it. A mid-transaction Commit breaks rollback semantics — if the surrounding operation later fails, the data is left half-written.",
-        "severity": "high",
+        "severity": "medium",
         "title": "Commit inside a posting transaction span"
       },
       {
@@ -109,7 +109,7 @@
           "routineName": "HandlePosted"
         },
         "rootCause": "HandlePosted is an event subscriber that calls Commit directly — the publisher cannot roll back the committed state if its work later fails.",
-        "severity": "high",
+        "severity": "medium",
         "title": "Commit reachable from event subscriber"
       },
       {
@@ -151,8 +151,8 @@
         "d9-transaction-span-summary": 1
       },
       "bySeverity": {
-        "high": 2,
-        "info": 2
+        "info": 2,
+        "medium": 2
       },
       "detectorStats": [
         {

@@ -11,7 +11,7 @@
       "rootCauseKey": "d61/11111111-0000-0000-0000-00000000d610:Codeunit:50937#69da3a5a5b5b3eb8cca4fa3198c06e2ef39cc161fdb7b807b8dc70586fb47181/11111111-0000-0000-0000-00000000d610:Codeunit:50937#69da3a5a5b5b3eb8cca4fa3198c06e2ef39cc161fdb7b807b8dc70586fb47181/cs0",
       "title": "IsHandled bypasses critical write",
       "rootCause": "Post guards a Modify on Item behind `if not ishandled` after publishing OnBeforePost; subscriber HandlePost sets ishandled := true unconditionally — the write is silently skipped.",
-      "severity": "high",
+      "severity": "medium",
       "confidence": {
         "level": "likely",
         "evidence": []

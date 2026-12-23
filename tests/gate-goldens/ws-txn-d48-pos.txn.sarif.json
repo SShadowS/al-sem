@@ -449,7 +449,7 @@
       "results": [
         {
           "ruleId": "d48-io-in-loop",
-          "level": "error",
+          "level": "warning",
           "message": {
             "text": "External IO inside a loop — A repeat loop in ProcessAll reaches HTTP Send in SendOne on every iteration."
           },
