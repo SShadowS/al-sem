@@ -879,10 +879,10 @@ fn both_places_held(h: &Host) -> [crate::cdo_slot::Reap; 2] {
 
 /// Waits until `lane` has a ticket in the line for `what` (`cdo` or `run`); the PID it names.
 fn queued(h: &Host, what: &str, lane: &str) -> String {
-    let dir = h.path("home/work/locks").join(format!("queue-{what}"));
+    let dirs = ["home", "home-nuc"].map(|d| h.path(d).join(format!("work/locks/queue-{what}")));
     let pid = || {
-        std::fs::read_dir(&dir)
-            .into_iter()
+        dirs.iter()
+            .flat_map(std::fs::read_dir)
             .flatten()
             .filter_map(|e| e.unwrap().file_name().into_string().ok())
             .find(|n| n.split('.').nth(1) == Some(lane))
@@ -1375,6 +1375,45 @@ fn an_any_run_goes_to_the_nuc_when_server1_is_full() {
     let (code, text) = h.run(&ANY, &[]);
     assert_eq!(code, Some(0), "{text}");
     assert_eq!(h.ran(), (1, 2), "the lane is warm on the NUC: {text}");
+}
+
+/// ⟨TLS-490⟩ The NUC has one place, so its CDO slot is free whenever that is: a `--cdo` run waits in
+/// one line with the builds there, and does not go before one that came earlier.
+#[test]
+fn on_the_nuc_all_runs_wait_in_one_line() {
+    let h = Host::new();
+    h.published();
+    let ws = h.path("home-nuc/data/ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    let place = h.hold("home-nuc", "build0.lock");
+    let conf = format!("cdo_ws={}\n", ws.display());
+    std::fs::write(h.path("home-nuc/work/build-host.conf"), conf).unwrap();
+    std::fs::write(h.repo.join("order.sh"), "echo \"$1\" >> \"$HOME/order\"\n").unwrap();
+    let mut waiting = Vec::new();
+    for (lane, flags) in [
+        ("d", &["--nuc"][..]),
+        ("b", &["--cdo", "--nuc"]),
+        ("e", &["--nuc"]),
+    ] {
+        let command = ["--lane", lane, "--", "sh", "order.sh", lane];
+        waiting.push(h.client(lane, &[&["run"], flags, &command].concat()));
+        queued(&h, "run", lane);
+    }
+    let (_, text) = h.run(&["status"], &[]);
+    let line = text.split_once("nuc: waiting, first to last: ").unwrap().1;
+    let at = |what: &str| {
+        line.find(what)
+            .unwrap_or_else(|| panic!("no {what}: {text}"))
+    };
+    assert!(line.starts_with("for the cdo slot: nobody; "), "{text}");
+    assert!(
+        at(" d since ") < at(" b since ") && at(" b since ") < at(" e since "),
+        "{text}"
+    );
+    drop(place);
+    let order = || std::fs::read_to_string(h.path("home-nuc/order")).unwrap_or_default();
+    until("all three ran", &|| order().lines().count() == 3);
+    assert_eq!(order(), "d\nb\ne\n");
 }
 
 /// ⟨TLS-487⟩ `--nuc` runs on the NUC or not at all, under the rules of `--any`. `--cdo --nuc` is a
