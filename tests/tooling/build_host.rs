@@ -16,7 +16,7 @@ use std::process::Command;
 /// Under SSH_DROP_RUN a `run` call loses its connection (255) after the script ended.
 /// Under SSH_PUSH_FAILS=N the first N pushes (git-receive-pack) fail, as a push racing
 /// another run's did on server1 (TLS-420). Under SSH_PUSH_WAITS=<file> a push waits until
-/// that file is there.
+/// that file is there. Under SSH_CUT_GOLDENS=N only N bytes of a copy of goldens arrive.
 const SSH: &str = r#"#!/bin/bash
 echo "$*" >> "$STUB_DIR/ssh-calls"
 if [ -n "${SSH_DOWN:-}" ]; then echo "ssh: connect to host 100.100.153.108 port 22: Connection refused" >&2; exit 255; fi
@@ -42,6 +42,9 @@ cd "$FAKE_HOME" || exit 255
 if [ -n "${tap:-}" ]; then
     tee "$tap" | HOME="$FAKE_HOME" setsid -w bash -c "$*"
     rc=${PIPESTATUS[1]}
+elif [[ -n "${SSH_CUT_GOLDENS:-}" && "$*" == *"build-host 'goldens' 'add'"* ]]; then
+    head -c "$SSH_CUT_GOLDENS" | HOME="$FAKE_HOME" setsid -w bash -c "$*"
+    rc=$?
 else
     HOME="$FAKE_HOME" setsid -w bash -c "$*"
     rc=$?
@@ -1346,9 +1349,186 @@ fn an_any_run_goes_to_the_nuc_when_server1_is_full() {
     assert_eq!(h.ran(), (1, 2), "the lane is warm on the NUC: {text}");
 }
 
+/// ⟨TLS-487⟩ `--nuc` runs on the NUC or not at all, under the rules of `--any`. `--cdo --nuc` is a
+/// CDO run there, with the NUC's own slot and workspace; private text may go then, the lane's
+/// history not. `--cdo` stays on server1 and says when the NUC's slot is free instead. `--any` with
+/// either is refused: the lane, not the script, knows where its binaries are.
+#[test]
+fn a_nuc_run_goes_to_the_nuc_or_nowhere() {
+    let h = Host::new();
+    let lane = h.published();
+    let nuc_ws = h.path("home-nuc/data/ws");
+    let wait = [("ALSEM_BUILD_HOST_WAIT_S", "1")];
+    let on = |flags: &[&str], more: &str| {
+        let cmd = format!("sh once.sh; echo \"cdo=${{CDO_WS:-none}}\"; {more}");
+        h.run(
+            &[&["run"], flags, &["--", "sh", "-c", &cmd]].concat(),
+            &wait,
+        )
+    };
+    let cdo: &[&str] = &["--cdo", "--nuc"];
+
+    let (code, text) = on(&["--nuc"], "");
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("cdo=none"), "{text}");
+    assert_eq!(h.ran(), (0, 1), "{text}");
+    for (flags, more, exit, why) in [
+        (&["--nuc"][..], ": PRIVATE", 2, "the privacy scan found"),
+        (&["--nuc"], ": --test tooling", 2, "the tooling tests"),
+        (&["--any", "--cdo"], "", 2, "--any picks the host itself"),
+        (&["--any", "--nuc"], "", 2, "--any picks the host itself"),
+        (cdo, ": --test tooling", 2, "the tooling tests"),
+        (cdo, ": scripts/cdo-speed x", 2, "nothing timed runs"),
+        (cdo, ": --test perf_bounds", 2, "nothing timed runs"),
+        (cdo, ": scripts/cdo-gate x", 2, "nothing timed runs"),
+        (cdo, ": cargo +1.96.0 bench", 2, "nothing timed runs"),
+        (cdo, ": git show HEAD~1", 2, "one commit on the merge base"),
+        (cdo, ": git show @^", 2, "one commit on the merge base"),
+        (cdo, "", 75, "no CDO workspace"),
+    ] {
+        let (code, text) = on(flags, more);
+        assert_eq!(code, Some(exit), "{flags:?} {more}: {text}");
+        assert!(text.contains(why), "{flags:?} {more}: {text}");
+    }
+    // The config names a folder that is not there.
+    let conf = format!("cdo_ws={}\n", nuc_ws.display());
+    std::fs::write(h.path("home-nuc/work/build-host.conf"), conf).unwrap();
+    let (code, text) = on(cdo, "");
+    assert_eq!(code, Some(75), "{text}");
+    assert!(text.contains("no CDO workspace"), "{text}");
+    assert_eq!(h.ran(), (0, 1), "{text}");
+
+    std::fs::create_dir_all(&nuc_ws).unwrap();
+    std::fs::write(h.repo.join("new.txt"), "PRIVATE\n").unwrap();
+    let (code, text) = on(cdo, ": scripts/cdo-gate --only l4 PRIVATE; cat new.txt");
+    assert_eq!(code, Some(0), "{text}");
+    assert_eq!(h.ran(), (0, 2), "{text}");
+    let ws = format!("cdo={}\n", nuc_ws.display());
+    assert!(
+        text.contains(&ws) && text.contains("PRIVATE\n") && text.contains("CDO slot held"),
+        "{text}"
+    );
+    let mut has = Command::new("git");
+    has.arg("-C").arg(h.path("home-nuc/work/alsem.git"));
+    has.args(["cat-file", "-e", &lane]);
+    assert!(!has.output().unwrap().status.success(), "the lane's commit");
+
+    std::fs::remove_file(h.repo.join("new.txt")).unwrap();
+
+    // Each waits for its own host, whatever the other one does; `--cdo` names the free NUC slot.
+    let hint = "the NUC's CDO slot is free: build there with --nuc, then use --cdo --nuc";
+    let (code, text) = on(&["--cdo"], "");
+    assert_eq!(code, Some(0), "{text}");
+    assert!(!text.contains(hint), "server1's slot is free: {text}");
+    assert_eq!(h.ran(), (1, 2), "{text}");
+    let slot = h.hold("home", "cdo.lock");
+    let (code, text) = on(&["--cdo"], "");
+    assert_eq!(code, Some(75), "{text}");
+    assert!(text.contains(hint), "{text}");
+    let place = h.hold("home-nuc", "build0.lock");
+    let (code, text) = on(&["--nuc"], "");
+    assert_eq!(code, Some(75), "{text}");
+    drop(place);
+    let _nuc_slot = h.hold("home-nuc", "cdo.lock");
+    let (code, text) = on(&["--cdo"], "");
+    assert_eq!(code, Some(75), "{text}");
+    assert!(!text.contains(hint), "{text}");
+    drop(slot);
+    let (code, text) = on(cdo, "");
+    assert_eq!(code, Some(75), "{text}");
+    assert_eq!(h.ran(), (1, 2), "{text}");
+}
+
+/// ⟨TLS-487⟩ Fetched files that no client took (a lost connection) go from the host after a day.
+#[test]
+fn old_run_folders_go() {
+    let h = Host::new();
+    let runs = h.path("home/work/runs");
+    for (name, age) in [("old", "2 days ago"), ("new", "1 hour ago")] {
+        std::fs::create_dir_all(runs.join(name)).unwrap();
+        std::fs::write(runs.join(name).join("x.txt"), "x").unwrap();
+        let mut touch = Command::new("touch");
+        touch.args(["-d", age]).arg(runs.join(name));
+        assert!(touch.status().unwrap().success());
+    }
+    let (code, text) = h.run(&["run", "--", "true"], &[]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(!runs.join("old").exists() && runs.join("new/x.txt").exists());
+}
+
+/// ⟨TLS-487⟩ `goldens` adds the blobs a host's store lacks, on both hosts; it changes and deletes
+/// none there, and a blob whose name is not its sha256, here or there, stops it.
+#[test]
+fn goldens_only_adds_whole_blobs_to_both_hosts() {
+    let h = Host::new();
+    let blob = |store: &Path, text: &str| {
+        let dir = store.join("blobs");
+        std::fs::create_dir_all(&dir).unwrap();
+        let tmp = h.path("blob.tmp");
+        std::fs::write(&tmp, text).unwrap();
+        let sum = Command::new("sha256sum").arg(&tmp).output().unwrap().stdout;
+        let to = dir.join(String::from_utf8_lossy(&sum[..64]).into_owned());
+        std::fs::rename(tmp, &to).unwrap();
+        to
+    };
+    let here = h.path("store");
+    let there = |home: &str| h.path(&format!("{home}/data/ws.private-goldens/cli-output/cdo"));
+    let name = |p: &Path| p.file_name().unwrap().to_owned();
+    let (a, b) = (blob(&here, "a\n"), blob(&here, "b\n"));
+    let go = || h.run(&["goldens", here.to_str().unwrap()], &[]);
+
+    // The NUC has no store yet: said, 75; server1 gets what it lacks.
+    crate::git::run(&h.path("home/data/ws"), &["init", "-q"]);
+    blob(&there("home"), "a\n");
+    let kept = blob(&there("home"), "only there\n");
+    let (code, text) = go();
+    assert_eq!(code, Some(75), "{text}");
+    assert!(text.contains("build-host: no golden store"), "{text}");
+    assert!(text.contains("server1: 1 blobs added, all 2 "), "{text}");
+    let copy = there("home").join("blobs").join(name(&b));
+    assert_eq!(std::fs::read_to_string(copy).unwrap(), "b\n");
+    assert!(kept.exists());
+
+    std::fs::create_dir_all(h.path("home-nuc/data/ws")).unwrap();
+    crate::git::run(&h.path("home-nuc/data/ws"), &["init", "-q"]);
+    std::fs::create_dir_all(there("home-nuc").join("blobs")).unwrap();
+    let conf = format!("cdo_ws={}\n", h.path("home-nuc/data/ws").display());
+    std::fs::write(h.path("home-nuc/work/build-host.conf"), conf).unwrap();
+    // A copy cut in the middle of a blob: that blob is not taken, and the next call sends it.
+    let store = here.to_str().unwrap();
+    let (code, text) = h.run(&["goldens", store], &[("SSH_CUT_GOLDENS", "513")]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("nuc: not every blob arrived whole"), "{text}");
+    let arrived = there("home-nuc").join("blobs");
+    assert_eq!(std::fs::read_dir(arrived).unwrap().count(), 0, "{text}");
+    let (code, text) = go();
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("server1: 0 blobs added"), "{text}");
+    assert!(text.contains("nuc: 2 blobs added, all 2 "), "{text}");
+    let left = std::fs::read_dir(there("home-nuc")).unwrap().count();
+    assert_eq!(left, 1, "only blobs/ is left there");
+
+    // A damaged blob there: named as such, not replaced, nothing else sent.
+    let bad = there("home").join("blobs").join(name(&a));
+    std::fs::write(&bad, "changed\n").unwrap();
+    let c = blob(&here, "c\n");
+    let (code, text) = go();
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("server1: a blob there is not"), "{text}");
+    assert_eq!(std::fs::read_to_string(&bad).unwrap(), "changed\n");
+    assert!(!there("home").join("blobs").join(name(&c)).exists());
+    // And one here: nothing goes anywhere.
+    std::fs::write(&c, "changed\n").unwrap();
+    let calls = || std::fs::read_to_string(h.path("ssh-calls")).unwrap();
+    let before = calls();
+    let (code, text) = go();
+    assert_eq!(code, Some(2), "{text}");
+    assert_eq!(calls(), before, "{text}");
+}
+
 /// ⟨TLS-480⟩ What keeps an `--any` run on server1, each with a line saying why: the scan's hits
 /// (tree, command) or its private lists replaced, a command whose text hides what it runs,
-/// `--cdo`, the tooling tests, a grammar that is not public, a NUC that is busy or down.
+/// the tooling tests, a grammar that is not public, a NUC that is busy or down.
 #[test]
 fn an_any_run_stays_on_server1_for_a_reason() {
     let h = Host::new();
@@ -1383,7 +1563,6 @@ fn an_any_run_stays_on_server1_for_a_reason() {
         let cmd = format!("sh once.sh; {more}");
         stays(&["--", "sh", "-c", &cmd], &[], why);
     }
-    stays(&["--cdo", "--", "sh", "once.sh"], &[], "--cdo runs only");
     let plain = ["--", "sh", "once.sh"];
     let fetch = ["--fetch", "PRIVATE.json", "--", "sh", "once.sh"];
     stays(&fetch, &[], "the privacy scan found something");
@@ -1598,13 +1777,12 @@ fn a_build_beside_the_lanes_waiting_cdo_run_goes_to_the_nuc() {
     assert_eq!(h.ran(), (0, 1), "{text}");
 }
 
-/// ⟨TLS-481⟩ The "on server1" line names what the run waits for: a place, the CDO slot, nothing.
+/// ⟨TLS-481⟩ The "on server1" line names what the run waits for: a place, or nothing.
 #[test]
 fn a_run_sent_to_server1_says_what_it_waits_for() {
     let h = Host::new();
     h.published();
     let wait = [("ALSEM_BUILD_HOST_WAIT_S", "1")];
-    let cdo = ["run", "--any", "--cdo", "--", "sh", "once.sh"];
     let says = |args: &[&str], code: i32, line: &str| {
         let (found, text) = h.run(args, &wait);
         assert_eq!(found, Some(code), "{text}");
@@ -1612,13 +1790,12 @@ fn a_run_sent_to_server1_says_what_it_waits_for() {
     };
     says(&ANY, 0, "it is the first choice; a place there is free");
     let _nuc = h.hold("home-nuc", "build0.lock");
-    let slot = h.hold("home", "cdo.lock");
-    says(&cdo, 75, "; it waits for the CDO slot there (held by ?)");
-    drop(slot);
     let _full = [h.hold("home", "build0.lock"), h.hold("home", "build1.lock")];
-    let place = "; it waits for a run place there (held by ?/held by ?)";
-    says(&ANY, 75, place);
-    says(&cdo, 75, place);
+    says(
+        &ANY,
+        75,
+        "; it waits for a run place there (held by ?/held by ?)",
+    );
 }
 
 /// ⟨TLS-480⟩ While one run of a lane is on the NUC, its next goes to server1, with `--any` or

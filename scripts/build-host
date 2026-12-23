@@ -5,8 +5,9 @@
 # scripts/build-host: server1 as a second, UNTIMED build host for the lanes (TLS-414).
 #
 #   scripts/build-host status
-#   scripts/build-host run [--cdo | --any] [--lane <name>] [--fetch <path>]... -- <command> [args...]
+#   scripts/build-host run [--any | --nuc | --cdo [--nuc]] [--lane <name>] [--fetch <path>]... -- <command> [args...]
 #   scripts/build-host stop <run>
+#   scripts/build-host goldens <store>
 #
 # `run`, from a lane's worktree: the working tree as it is (committed or not, new
 # files included, ignored ones not) goes to server1 as one commit, pushed over ssh
@@ -67,17 +68,30 @@
 # makes on server1 is pushed anywhere; the data there stays read-only.
 #
 # ⟨TLS-480⟩ `--any`: the NUC, a second host with ONE run place, may take the run. The caller
-# promises that the command needs only the working tree: no $BUILD_HOST_DATA (the NUC has none), no
+# promises that the command needs only the working tree: no $BUILD_HOST_DATA, no
 # commit of the lane by its sha, nothing private in its text. It goes there when the NUC is free
 # and server1 has no free place, or the lane already has a run on server1, or the lane's last run
 # was on the NUC. So a lane can have one run on each host at once (⟨TLS-481⟩; their worktrees are
 # separate). What is sent is one commit: the tree on the lane's merge base with origin/master, the
 # command as its message; origin/master's privacy-scan reads it first. The run goes to server1
 # instead, with one line saying why and what it waits for there, on a hit, for a command whose text
-# hides what it runs, for --cdo and the tooling tests, and when the NUC is busy or does not answer
+# hides what it runs, for the tooling tests, and when the NUC is busy or does not answer
 # in 3 s. A run that could go to the NUC looks at it again every 30 s while it waits, and takes the
 # host that is free first. Without --any everything goes to server1; a run that must wait there says
 # so when the NUC is free. A run starts once: one that got lost on the NUC ends with 75.
+#
+# ⟨TLS-487⟩ `--nuc`: the run goes to the NUC and waits there, never to server1; the rules and the scan
+# are those of --any, and what they stop is refused (2). `--cdo --nuc`: the same with a CDO slot of
+# the NUC's own, the 20 GB floor and no privacy scan, as the NUC has the CDO workspace and the
+# other private data too (the owner, 2026-12-23). The lane names the host of a --cdo run, because only
+# the lane knows where it built the binaries: build with --nuc (not --any, which may pick server1),
+# then measure with --cdo --nuc.
+# In every case the NUC gets one commit without the lane's history, and never a timed run or the
+# tooling tests.
+#
+# `goldens <store>`: after a re-mint, adds the blobs of the private golden store here (the folder
+# with `blobs/`) that server1's or the NUC's store lacks. It never changes or deletes one; every
+# blob's name is its sha256, checked on both sides. It prints counts only.
 #
 # Exactly these hosts, this key and these pinned host keys (no ~/.ssh/config can move
 # the destination); tests put a stub `ssh` first on PATH.
@@ -106,8 +120,9 @@ silence_s="${ALSEM_BUILD_HOST_SILENCE_S:-120}"
 
 usage() {
     echo "usage: scripts/build-host status" >&2
-    echo "       scripts/build-host run [--cdo | --any] [--lane <name>] [--fetch <path>]... -- <command> [args...]" >&2
+    echo "       scripts/build-host run [--any | --nuc | --cdo [--nuc]] [--lane <name>] [--fetch <path>]... -- <command> [args...]" >&2
     echo "       scripts/build-host stop <run>" >&2
+    echo "       scripts/build-host goldens <store>" >&2
     exit 2
 }
 say() { echo "build-host: $*" >&2; }
@@ -287,6 +302,28 @@ if [ "$1" = status ]; then
     echo "build-host: waiting, first to last: for the cdo slot: $(queue cdo); for a run place: $(queue run)"
     exit 0
 fi
+# The CDO workspace: a line `cdo_ws=<path>` in ~/work/build-host.conf on that host
+# (written there by hand; no host path lives in this public script).
+cdo_ws=$(sed -n "s/^cdo_ws=//p" build-host.conf 2>/dev/null | tail -n 1)
+# ⟨TLS-487⟩ goldens <list|add>: `<sha256>  <name>` of each blob in the store beside the CDO workspace;
+# `add` first takes the blobs of the tar on its input that are whole and not there yet.
+if [ "$1" = goldens ]; then
+    top=$(git -C "${cdo_ws:-/nonexistent}" rev-parse --show-toplevel 2>/dev/null)
+    store=$top.private-goldens/cli-output/cdo/blobs
+    [ -n "$top" ] && [ -d "$store" ] || { echo "build-host: no golden store beside its CDO workspace"; exit 1; }
+    if [ "$2" = add ]; then
+        # A copy that was killed leaves its folder; it goes with the next one, a day later.
+        find "$store/.." -mindepth 1 -maxdepth 1 -name "new.*" -mtime +0 -exec rm -rf -- {} +
+        new=$(mktemp -d "$store/../new.XXXXXX") || exit 1
+        tar --no-same-owner -xf - -C "$new" 2>/dev/null
+        for f in "$new"/*; do
+            [ "$(sha256sum <"$f")" = "${f##*/}  -" ] && mv -n -- "$f" "$store/"
+        done
+        rm -rf -- "$new"
+    fi
+    find "$store" -type f -printf "%f\0" | (cd "$store" && xargs -0 -r sha256sum --) && echo "build-host: listed"
+    exit
+fi
 shift
 lane=$1 sha=$2 gsha=$3 cdo=$4 mem=$5 wait_s=$6 run=$7 silence_s=$8 places=$9 nfetch=${10}
 shift 10
@@ -324,13 +361,9 @@ for r in alsem.git grammar.git; do
         fi
     done
 done
-# The CDO workspace of a --cdo run: a line `cdo_ws=<path>` in ~/work/build-host.conf on
-# server1 (written there by hand; no host path lives in this public script).
-cdo_ws=""
-if [ "$cdo" = 1 ]; then
-    cdo_ws=$(sed -n "s/^cdo_ws=//p" build-host.conf 2>/dev/null | tail -n 1)
-    [ -n "$cdo_ws" ] && [ -d "$cdo_ws" ] || fail "no CDO workspace: put a line cdo_ws=<folder> in $w/build-host.conf"
-fi
+# ⟨TLS-487⟩ Fetched files a lost client never took: private output, so it goes after a day.
+find runs -mindepth 1 -maxdepth 1 -mtime +0 -exec rm -rf -- {} +
+[ "$cdo" = 0 ] || [ -n "$cdo_ws" -a -d "$cdo_ws" ] || fail "no CDO workspace: put a line cdo_ws=<folder> in $w/build-host.conf"
 began=$SECONDS deadline=$((SECONDS + wait_s))
 # The lane first (one run per lane: its worktree is moved to the commit of each run;
 # waiting for it takes no ticket and holds nothing), then in ONE step a run place and, for --cdo,
@@ -517,15 +550,37 @@ stop)
     [[ "$(tail -n 1 <<<"$out")" =~ ^build-host:\ exit\ ([0-9]+)$ ]] || { say "$name gave no answer; the run may still go on"; exit 75; }
     exit "${BASH_REMATCH[1]}"
     ;;
+goldens)
+    [[ $# -eq 2 ]] || usage
+    # `<sha256>  <name>` lines on stdin: the names, or a failure when one is not its blob's sha256.
+    names() { awk 'length($1) == 64 { if ($1 != $2) bad = 1; print $2 } END { exit bad }' | LC_ALL=C sort; }
+    here_names=$(cd "$2/blobs" 2>/dev/null && find . -type f -printf '%f\0' | xargs -0 -r sha256sum -- | names) && [[ -n "$here_names" ]] \
+        || { say "$2: no golden store, or a blob whose name is not its sha256; nothing sent"; exit 2; }
+    rc=0
+    for h in server1 nuc; do
+        use_host "$h"
+        out=$(remote_call goldens list 2>&1) && [[ "$out" == *"build-host: listed" ]] || { say "$h: no list of its blobs: $(grep -m 1 -E '^(build-host|ssh): ' <<<"$out" || echo "no whole answer")"; rc=75; continue; }
+        there=$(names <<<"$out") || { say "$h: a blob there is not what its name says; nothing sent"; rc=1; continue; }
+        mapfile -t add < <(LC_ALL=C comm -23 <(echo "$here_names") <(echo "$there"))
+        if ((${#add[@]})); then
+            out=$(tar -C "$2/blobs" -cf - -- "${add[@]}" | remote_call goldens add 2>&1)
+            there=$(names <<<"$out") && [[ -z "$(LC_ALL=C comm -23 <(echo "$here_names") <(echo "$there"))" ]] \
+                || { say "$h: not every blob arrived whole"; rc=1; continue; }
+        fi
+        say "$h: ${#add[@]} blobs added, all $(wc -l <<<"$here_names") from here are there"
+    done
+    exit "$rc"
+    ;;
 run) shift ;;
 *) usage ;;
 esac
 
-cdo=0 any=0 lane="" fetch=()
+cdo=0 any=0 nuc=0 lane="" fetch=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
     --cdo) cdo=1 ;;
     --any) any=1 ;;
+    --nuc) nuc=1 ;;
     --lane) [[ $# -ge 2 ]] || usage; lane=$2; shift ;;
     --fetch) [[ $# -ge 2 ]] || usage; fetch+=("$2"); shift ;;
     --) shift; break ;;
@@ -534,6 +589,10 @@ while [[ $# -gt 0 ]]; do
     shift
 done
 [[ $# -ge 1 ]] || usage
+if ((any && (cdo || nuc))); then
+    say "--any picks the host itself, and a --cdo run needs the host its binaries were built on: use --cdo (server1) or --cdo --nuc"
+    exit 2
+fi
 top=$(git rev-parse --show-toplevel 2>/dev/null) || { say "not in a git checkout"; exit 2; }
 lane=${lane:-$(basename "$top")}
 # A lane name is part of a git ref name (refs/build/<run>/<sha>, refs/keep/<lane>): no `..`, no
@@ -665,41 +724,60 @@ look() {
     while read -r -d / p; do [[ "$p" != free ]] || free=$((free + 1)); done <<<"$runs/"
     [[ "$state" == *"for a run place: nobody"* && "$own" = 0 ]] || free=0
 }
+# Of the last `look`: is the CDO slot there free? (While it is free and a run waits for it, `free` is 0.)
+cdo_free() { [[ "$state" == *"; cdo slot free, "* ]]; }
 # ⟨TLS-481⟩ server1_waits: what a run sent to server1 now waits for there.
 server1_waits() {
     use_host server1
     if ! look; then echo "server1 doesn't answer"
     elif ((own)); then echo "it waits for the lane's other run there"
-    elif ((cdo)) && [[ "$state" =~ cdo\ slot\ (held\ [^,]*), ]]; then echo "it waits for the CDO slot there (${BASH_REMATCH[1]})"
     elif ((free == 0)); then echo "it waits for a run place there ($runs)"
     else echo "a place there is free"
     fi
 }
 # nuc_takes <command...>: may and should this --any run go to the NUC? 0: yes, as commit `nsha`.
-# 1: no (`why`). 2: not now (`why`). Only public code may go there, so what is sent is one commit on
-# the lane's last public commit (no history of the lane) with every other text the NUC gets (the
-# lane, the --fetch paths, the command) as its message, and origin/master's own privacy-scan reads
-# it all, against the real lists only (as gh-gate does). text_allows: the usual ways a command hides
+# 1: no (`why`). 2: not now (`why`). Only public code goes there without --cdo, so what is sent
+# (`public_commit`) is one commit on the lane's last public commit (no history of the lane) with every
+# other text the NUC gets (the lane, the --fetch paths, the command) as its message, and
+# origin/master's own privacy-scan reads it all, against the real lists only (as gh-gate does).
+# text_allows: the usual ways a command hides
 # what it runs, or reads outside the tree, keep it on server1; the rest is the caller's promise.
 hidden='base64|xxd|openssl|fromhex|<\(|<<|\|[[:space:]]*(ba)?sh([^A-Za-z0-9_]|$)|\.\./|~|HOME|BUILD_HOST_DATA|(^|[^A-Za-z0-9_.)}*?-])/[A-Za-z0-9_]'
 some_tests='cargo[[:space:]]+([+][^[:space:]]+[[:space:]]+)?(nextest|test|t)([[:space:]]|$)'
 chosen='[[:space:]]--(lib|bin|test|bench|example|doc)([^A-Za-z0-9_-]|$)'
+other_base='HEAD[~^@]|(^|[[:space:]])@[~^{]'
 text_allows() {
     local text="$*"
-    if ((cdo)); then why="--cdo runs only there"; return 1; fi
     if [[ "${text//\/dev\/null/}" =~ $hidden ]]; then
         why="the privacy scan can't read all this command runs (encoded text, a heredoc or a path outside the tree)"
         return 1
     fi
+    nuc_may "$@"
+}
+# What never runs on the NUC, private or not.
+nuc_may() {
+    local text="$*"
     # The tooling tests cost 35 min of CPU, and a run with no target chosen includes them.
     if [[ "$text" =~ tooling|ci-steps|check-goldens ]] \
         || [[ "$text" =~ $some_tests && ! "$text" =~ $chosen ]]; then
         why="the tooling tests don't go to the NUC"
         return 1
     fi
+    if [[ "$text" =~ cdo-speed|perf[-_]bounds|--timed|cargo[[:space:]]+([+][^[:space:]]+[[:space:]]+)?bench ]] \
+        || [[ "$text" == *cdo-gate* && "$text" != *--only* ]]; then
+        why="nothing timed runs on the NUC (cdo-gate only with --only)"
+        return 1
+    fi
+    if [[ "$text" =~ $other_base ]]; then
+        why="the NUC gets one commit on the merge base with master, so HEAD~, HEAD^ and HEAD@{..} name another commit there"
+        return 1
+    fi
+}
+one_commit() {
+    base=$(git -C "$top" merge-base "$sha" refs/remotes/origin/master) \
+        && nsha=$(git -C "$top" commit-tree -p "$base" -m "$lane ${fetch[*]} $*" "$tree")
 }
 nuc_takes() {
-    local text="$*" base rc=0
     text_allows "$@" || return 1
     use_host server1
     look
@@ -707,10 +785,14 @@ nuc_takes() {
     use_host nuc
     look || { why="the NUC doesn't answer"; return 2; }
     ((free > 0)) || { why="the NUC is busy"; return 2; }
+    public_commit "$@"
+}
+# `nsha`, once the scan has read it; else 1 and `why`.
+public_commit() {
+    local base rc=0
     git -C "$clone" merge-base --is-ancestor "$gsha" refs/remotes/origin/main 2>/dev/null \
         || { why="grammar ${gsha:0:12} isn't on its public main"; return 1; }
-    base=$(git -C "$top" merge-base "$sha" refs/remotes/origin/master) \
-        && nsha=$(git -C "$top" commit-tree -p "$base" -m "$lane ${fetch[*]} $text" "$tree") \
+    one_commit "$@" \
         && git -C "$top" show refs/remotes/origin/master:scripts/privacy-scan >"$tmp/privacy-scan" 2>/dev/null \
         && chmod +x "$tmp/privacy-scan" || { why="the privacy scan could not run"; return 1; }
     compgen -e -- ALSEM_PRIVACY_ >/dev/null || rc=$?
@@ -725,7 +807,13 @@ nuc_takes() {
 }
 # busy: the last attempt only waited in vain (`why` is the host's own line).
 busy() { [[ "$why" == *" stayed busy for "* || "$why" == *" GB available after "* ]]; }
-if ((any)); then
+if ((nuc)); then
+    if ((cdo)); then nuc_may "$@" && one_commit "$@"; else text_allows "$@" && public_commit "$@"; fi \
+        || { say "not on the NUC: ${why:-cannot make the commit for it}"; exit 2; }
+    use_host nuc
+    say "on the NUC, as ${nsha:0:12}"
+    attempt "$nsha" "$wait_s" "$@" || unavailable "$why"
+elif ((any)); then
     # ⟨TLS-481⟩ The first host that gets free: ask server1 for 30 s at a time (it keeps the lane's place
     # in its queue for 2 min, see `late`) and look at the NUC again in between.
     end=$((SECONDS + wait_s)) said="" missed=0
@@ -753,7 +841,12 @@ if ((any)); then
         ((end > SECONDS)) || unavailable "$why (the last try of $wait_s s in all)"
     done
 else
-    if text_allows "$@" && use_host server1 && look && ((free == 0)) && use_host nuc && look && ((free > 0)); then
+    if ((cdo)); then
+        use_host server1
+        if nuc_may "$@" && look && ! cdo_free && use_host nuc && look && ((free > 0)) && cdo_free; then
+            say "the NUC's CDO slot is free: build there with --nuc, then use --cdo --nuc"
+        fi
+    elif text_allows "$@" && use_host server1 && look && ((free == 0)) && use_host nuc && look && ((free > 0)); then
         say "the NUC is free; add --any if this needs only the working tree"
     fi
     use_host server1
