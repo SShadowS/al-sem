@@ -296,6 +296,14 @@ vanishingly rare), DOCUMENT the hazard inline, and note a future detector candid
 ("temp-contract violation": substitution can already detect a resolved caller passing
 known-physical into a temp-keyword param). Out of this epoch's scope.
 
+**Measured (ENG-754, 2026-12-22, BC 28.4 on Linux).** A physical record passed to a
+`var ... temporary` parameter, straight or through a plain `var` parameter, stays physical:
+`IsTemporary()` is false in the callee and its `Insert` lands in the database. Passed by value to a
+`temporary` parameter, the callee gets a temporary copy and the database is untouched. d1 therefore
+no longer takes the `var` keyword as proof: it asks the callers
+(`closed_world_temp::passed_to_keyword_params`). `Known(true)` still stands in the model for every
+other reader.
+
 ### RV-4 — ABI carries the markers; capture is a parser read, not a format gap (verified) [supersedes §1d]
 Inspected the real Continia Core 29.0 `SymbolReference.json`: record parameters carry
 `TypeDefinition: { Name: "Record", Subtype: {...}, "Temporary": true }` (175 occurrences), and

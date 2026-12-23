@@ -37,7 +37,9 @@ use crate::engine::gate::baseline::{
 use crate::engine::gate::exit_code::{compute_finding_exit, exit};
 use crate::engine::gate::filter::{FilterOptions, Scope, filter_findings, scope_filter};
 use crate::engine::gate::format_html::{HtmlFormatInputs, format_html};
-use crate::engine::gate::format_json::{FindingEvidence, JsonFormatInputs, build_analyze_json};
+use crate::engine::gate::format_json::{
+    FindingEvidence, JsonFormatInputs, build_analyze_json, operations_to_value,
+};
 use crate::engine::gate::format_pr_summary::format_pr_summary;
 use crate::engine::gate::format_sarif::format_sarif;
 use crate::engine::gate::format_terminal::{GroupBy, format_terminal, format_terminal_grouped};
@@ -1250,6 +1252,12 @@ fn analyze_view(
                     evidence: evidence.as_deref(),
                     hidden: focus_json,
                     baseline_update: baseline_update.as_ref().map(BaselineUpdate::to_json),
+                    operations: run
+                        .d1_cohort_index
+                        .iter()
+                        .flat_map(|d1| &d1.operations)
+                        .map(|(id, ops)| (id.as_str(), operations_to_value(ops, &idx)))
+                        .collect(),
                 })
             }
             OutputFormat::Terminal => {
@@ -1437,6 +1445,7 @@ pub(crate) fn empty_output_result(
                 },
                 hidden: focus_json,
                 baseline_update: None,
+                operations: Default::default(),
             })
         }
         OutputFormat::Terminal => {

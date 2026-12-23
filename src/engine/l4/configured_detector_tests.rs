@@ -541,6 +541,103 @@ fn a_checked_run_in_an_arm_is_no_commit_for_d34_and_d35() {
     }
 }
 
+/// ENG-754: d1 leaves out an operation on a `var ... temporary` parameter when its callers pass
+/// temporary records. A call in an arm proves nothing of the kind, but a physical record it passes
+/// counts. (An arm that forwards a parameter: `closed_world_temp`'s own tests, as the one
+/// catalogued dispatcher has no record parameter to forward by reference.)
+#[test]
+fn an_arm_does_not_prove_a_parameter_temporary() {
+    const VARS: &str = "        WorkflowResponse: Record \"Workflow Response\";\n";
+    const CASE: &str = "        case WorkflowResponse.\"Function Name\" of\n            PostCode():\n                PostIt(Variant);\n        end;\n";
+    let vars = format!(
+        "{VARS}        TempLog: Record \"WF Deep Log\" temporary;\n        PhysicalLog: Record \"WF Deep Log\";\n        Filler: Codeunit \"WF Filler\";\n"
+    );
+    let filler = r#"codeunit 52947 "WF Filler"
+{
+    procedure Fill(var TempLog: Record "WF Deep Log" temporary)
+    var
+        I: Integer;
+    begin
+        for I := 1 to 10 do
+            TempLog.Insert();
+    end;
+}
+"#;
+    let kept = |arm: &str, code: &str| {
+        let body = format!(
+            "        case WorkflowResponse.\"Function Name\" of\n{}        end;\n{code}",
+            post_arm(arm)
+        );
+        let out = run_files(
+            &[(WORKFLOW, VARS, &vars), (WORKFLOW, CASE, &body)],
+            false,
+            &[("ws/src/Filler.al", filler)],
+        );
+        d1_at(&out, "Fill")
+    };
+    const TEMP: &str = "        Filler.Fill(TempLog);\n";
+    const PHYSICAL: &str = "        Filler.Fill(PhysicalLog);\n";
+    for (arm, code, want) in [
+        ("", TEMP, 0),
+        (TEMP, "", 1),
+        (TEMP, TEMP, 0),
+        (PHYSICAL, TEMP, 1),
+    ] {
+        assert_eq!(kept(arm, code), want, "arm {arm:?}, code {code:?}");
+    }
+}
+
+/// ENG-398: d1 places a dependency's operation on the workspace call that reaches it from the loop.
+/// An arm's call is no such place: alone it gives no finding, and beside the same call by code the
+/// finding is on the code's, though the arm's comes first.
+#[test]
+fn an_arms_call_gives_a_dependencys_operation_no_place() {
+    const VARS: &str = "        WorkflowResponse: Record \"Workflow Response\";\n";
+    const CASE: &str = "        case WorkflowResponse.\"Function Name\" of\n            PostCode():\n                PostIt(Variant);\n        end;\n";
+    const STORE: &str = "        Lib.Store();\n";
+    let vars = format!("{VARS}        Lib: Codeunit \"WF Lib\";\n        I: Integer;\n");
+    let places = |arm: &str, code: &str| {
+        let body = format!(
+            "        for I := 1 to 10 do begin\n        case WorkflowResponse.\"Function Name\" of\n{}        end;\n        I := I;\n{code}        end;\n",
+            post_arm(arm)
+        );
+        // Without the fixture's own loops around the dispatcher: d1 would pick one of them.
+        let once = |root: &str| {
+            let call = format!("            {root}();\n");
+            (format!("        for I := 1 to 10 do\n{call}"), call)
+        };
+        let (arm_root, both_root) = (once("ArmRoot"), once("BothRoot"));
+        let t = workspace(
+            &[
+                (WORKFLOW, VARS, &vars),
+                (WORKFLOW, CASE, &body),
+                (WORKFLOW, &arm_root.0, &arm_root.1),
+                (WORKFLOW, &both_root.0, &both_root.1),
+            ],
+            false,
+            &[],
+        );
+        let text = std::fs::read_to_string(t.path().join(WORKFLOW)).unwrap();
+        let out = run_ws(&t.path().join("ws"));
+        assert_eq!(d1_at(&out, "Store"), 0, "none is placed in the dependency");
+        findings(&out, D1)
+            .iter()
+            .filter(|f| {
+                out.names[&f.primary_location.enclosing_routine_id] == "ExecuteResponse"
+                    && f.affected_tables.iter().any(|t| t.contains("52700"))
+            })
+            .map(|f| {
+                let line = f.primary_location.start_line as usize;
+                // The line before the call says which of the two it is.
+                text.lines().nth(line - 1).unwrap().trim().to_string()
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(places("", STORE), ["I := I;"], "by code");
+    assert_eq!(places(STORE, ""), Vec::<String>::new(), "by the arm");
+    assert_eq!(places(STORE, STORE), ["I := I;"], "both");
+}
+
 /// A loop in a routine the arm calls is code of that routine: it stays, and nothing more is
 /// counted.
 #[test]

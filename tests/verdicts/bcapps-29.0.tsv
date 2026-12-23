@@ -13,14 +13,14 @@
 detector	fingerprint	app	file	line	others	verdict	cause	judge	earlier	removed_by
 d1-db-op-in-loop	00017df42e3394a4	BaseApp	System/DataExchange/PremapIncomingPurchDoc.Codeunit.al	904		NOISE	needed-read-per-row	fable	TRUE opus	
 d1-db-op-in-loop	0001a03841e08a4e	BaseApp	Inventory/Journal/ItemJournalLine.Table.al	3325		FALSE	branch-ruled-out	opus		
-d1-db-op-in-loop	0009771f6eaea00e	EDocument	src/Format/EDocImportPEPPOLBIS30.Codeunit.al	267		NOISE	temporary-info	opus		
+d1-db-op-in-loop	0009771f6eaea00e	EDocument	src/Format/EDocImportPEPPOLBIS30.Codeunit.al	267		NOISE	temporary-info	opus		ENG-754
 d1-db-op-in-loop	000dd5d700e560e8	HybridGP	src/Migration/Support/HelperFunctions.codeunit.al	1167		TRUE		opus		
 d1-db-op-in-loop	000eb246c9f49225	BaseApp	Sales/Document/SalesHeader.Table.al	7131		NOISE	once-per-document-or-web-call	opus		ENG-762
 d1-db-op-in-loop	001643896413da2e	BaseApp	Finance/GeneralLedger/Journal/GenJnlCheckLine.Codeunit.al	1325		UNSURE	unmarked-gap-in-path	opus		
 d1-db-op-in-loop	0018c7c51f9b43db	BaseApp	Inventory/Costing/InventoryAdjustment.Codeunit.al	2797		UNSURE	unmarked-gap-in-path	opus		
 d1-db-op-in-loop	001cb83f8437e675	BaseApp	Inventory/Availability/CalcItemAvailability.Codeunit.al	608		TRUE		opus		
 d1-db-op-in-loop	001d8dddbb6c4b02	BaseApp	Finance/Dimension/DefaultDimension.Table.al	1421		FALSE	branch-ruled-out	opus		
-d1-db-op-in-loop	001e33232e51bb56	BaseApp	OtherCapabilities/Email/EmailAddressLookupSubs.Codeunit.al	299		NOISE	temporary-info	opus		
+d1-db-op-in-loop	001e33232e51bb56	BaseApp	OtherCapabilities/Email/EmailAddressLookupSubs.Codeunit.al	299		NOISE	temporary-info	opus		ENG-754
 d1-db-op-in-loop	002727b3e9759d7b	BaseApp	eServices/EDocument/DocExchServiceSetup.Table.al	574		FALSE	branch-ruled-out	opus		
 d1-db-op-in-loop	00290eadebd26ba7	BaseApp	Sales/Pricing/SalesPriceandLineDiscBuff.Table.al	945		FALSE	branch-ruled-out	opus		
 d1-db-op-in-loop	003055761052a87c	AMCBanking365Fundamentals	Codeunits/AMCBankExpCTFeedback.Codeunit.al	59		NOISE	needed-write-per-row	opus		

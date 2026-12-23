@@ -400,6 +400,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The order (event, trigger, "after" event; record by record in the two bulk operations) was
   measured on BC 28.4 on Linux.
 
+### Changed (ENG-754: d1 leaves out loops over temporary records)
+
+- **`d1-db-op-in-loop` gives no finding for an operation whose record is temporary on every path**
+  that reaches it. Such an operation costs no SQL round trip. These `info` findings are gone; the
+  operations are counted instead. One path with a physical or undecided record keeps the finding, at
+  the severity it had.
+- Still reported on a temporary record: `CalcFields` of a FlowField, which queries the tables behind
+  it. And, at `info` as before, now with the reason in its text:
+  - a read that computes a FlowField over a table not proven temporary, because the routine calls
+    `SetAutoCalcFields` for it or filters the record on it;
+  - an operation whose trigger or table-event subscriber reaches a physical table, or may: its
+    table's code is not loaded, a subscriber's attribute cannot be read, or the parser lost code;
+  - an operation on a `var ... temporary` parameter, unless every caller, followed up through
+    forwarded parameters, passes a record known to be temporary. The AL compiler accepts a physical
+    record there without a warning, so the keyword alone proves nothing. A trigger's and an event
+    subscriber's callers are never all known. Callers in apps that depend on the workspace, and in
+    dependency code the workspace never reaches, are not loaded and do not count. A caller can also
+    be missed when an `#if` inside a call changes its procedure or its arguments (ENG-1026);
+  - an operation on a record that is no variable of its routine: a RecordRef, an array's element.
+- `alsem analyze` says in one line how many operations it left out. In the detector's stats
+  `temporaryRecord` counts them; `downgradedToInfo` is gone.
+- The fingerprints of these `info` findings no longer appear; `--update-baseline` drops them from a
+  baseline. No other finding changes.
+
+### Changed (ENG-398: d1 reports a workspace loop's call into a dependency on the call)
+
+- **`d1-db-op-in-loop` puts a loop in the workspace that reaches database operations in a dependency
+  on the call inside the loop**, as one finding per call. Before, it was one finding per operation,
+  placed in the dependency, so the default scope did not show it. More loops are reported there now.
+- The finding carries the worst operation's severity. An operation on a record that may be temporary
+  counts one level lower, and `critical` needs a confidence above `possible`.
+- `alsem analyze --format json` has a new field `operations` on such a finding: each operation d1
+  reached through the call, with its table, place, former id and the severity it counts with, so none
+  stands above its finding.
+- An operation in the workspace, or a loop in a dependency, is reported as before.
+- The new findings have new ids and fingerprints, and a baseline that lists the old ones shows those
+  as gone. The new ones name the call, not what is behind it: they stay when the dependency changes,
+  as long as d1 still picks the same loop and call for one of the operations. So an accepted finding
+  can come to stand for a worse operation (ENG-963).
+- d1 picks one loop and one call for each operation: when two loops, or two calls in a loop, reach the
+  same operation, only one of them lists it. A call whose operations are all listed elsewhere has no
+  finding until that one is fixed.
+
 ### Fixed (ENG-873, ENG-869, ENG-876: writes by table-event subscribers, page runs)
 
 - **`prove callers-have-pending-writes` missed a write made by a table event's subscriber**

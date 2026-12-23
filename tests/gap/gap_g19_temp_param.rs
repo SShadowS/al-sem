@@ -13,8 +13,8 @@
 //!   temporary (directly, or recursively through another closed-world-proven
 //!   `local` forwarding param).
 //!
-//! Only that exact proof suppresses (d3/d10 skip; d1 downgrades to `info` like
-//! any other Known(true) temp). EVERY control below must keep firing:
+//! Only that exact proof suppresses (d3/d10 skip; d1 leaves it out like any
+//! other Known(true) temp). EVERY control below must keep firing:
 //!   - one caller passes a PHYSICAL record            → fires
 //!   - the routine is public/internal (open world)    → fires
 //!   - an unresolved same-object call names the routine → fires
@@ -399,14 +399,13 @@ codeunit 50199 "G19 Keyword"
 }
 
 // ---------------------------------------------------------------------------
-// d1 — proven param resolves Known(true): severity downgraded to info.
+// d1 — proven param resolves Known(true): no finding (ENG-754).
 // ---------------------------------------------------------------------------
 
-/// The d1 in-loop Delete inside the proven-temp local routine must be
-/// downgraded to `info` (the Known(true) temp treatment), not fire as a
-/// temp-state-uncertain warning.
+/// The d1 in-loop Delete inside the proven-temp local routine must be left out
+/// (the Known(true) temp treatment), not fire as a temp-state-uncertain warning.
 #[test]
-fn d1_local_all_temp_callers_downgraded_to_info() {
+fn d1_local_all_temp_callers_left_out() {
     let cu = r#"
 codeunit 50200 "G19 D1 Temp"
 {
@@ -431,12 +430,8 @@ codeunit 50200 "G19 D1 Temp"
         &[al("G19Line", TABLE_SRC), al("G19D1Temp", cu)],
     );
     assert!(
-        !findings.is_empty(),
-        "d1 still reports the in-loop op (as info)"
-    );
-    assert!(
-        findings.iter().all(|f| f.severity == "info"),
-        "a closed-world proven-temp param must downgrade every d1 path to info. findings: {:#?}",
+        findings.is_empty(),
+        "a closed-world proven-temp param is temporary on every d1 path. findings: {:#?}",
         summarize(&findings)
     );
 }

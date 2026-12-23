@@ -108,7 +108,7 @@ impl<'a> ProjectionIndex<'a> {
 
 /// `toLocation(anchor)` — resolve an internal anchor to a 1-based display location
 /// with the owning routine + object display names.
-fn to_location(anchor: &SourceAnchor, pidx: &ProjectionIndex) -> FindingLocation {
+pub(crate) fn to_location(anchor: &SourceAnchor, pidx: &ProjectionIndex) -> FindingLocation {
     let idx = &pidx.fingerprints;
     let routine = idx.routine(anchor.enclosing_routine_id.as_str());
     // Object-level finding convention (d64): `enclosing_routine_id` IS the

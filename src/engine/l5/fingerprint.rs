@@ -1488,7 +1488,9 @@ mod tests {
 
     /// The derived-set detectors: their tables are a span's or a cone's, so their loose key
     /// is a stated subject without tables (design r3; d43 since ENG-746: the near tables a
-    /// subscriber skips; d44 since ENG-757: all the tables an event's subscribers share).
+    /// subscriber skips; d44 since ENG-757: all the tables an event's subscribers share). Not d1,
+    /// whose findings on a call into a dependency (ENG-398) state one too: these single-app runs
+    /// have none.
     const DERIVED_SET: [&str; 6] = [
         "d2-event-fanout-in-loop",
         "d8-commit-in-transaction",

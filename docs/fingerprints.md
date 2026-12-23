@@ -101,6 +101,9 @@ Limits:
     the same name share a d59 key.
   - d48: the object that holds the loop, and the IO kind and method.
   - d7: the events and objects of the cycle.
+  - d1, when the finding is on a workspace loop's call into a dependency: the called
+    routine's name. Not the tables, which change with the dependency. Two such calls to
+    routines of one name share a key.
 - Every other check builds its loose key by cutting the routine out of `rootCauseKey`,
   and adds the table of the finding's own operation.
   What is left can still hold text that belongs to the routine, so for these a move can

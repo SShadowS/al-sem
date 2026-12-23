@@ -1032,11 +1032,12 @@ fn coverage_note_a_dependency_routine_with_an_undecided_site_caps_its_finding() 
             1,
             "{pre:?}: precondition: W's loop gives one d1: {raw}"
         );
-        // Precondition: the path from W's loop ends in the dependency routine D4, where the
-        // finding is anchored (the JSON prints no evidence path; the anchor is its last step).
+        // Precondition: the path from W's loop ends in the dependency routine D4 (the JSON prints no
+        // evidence path; the operation is its last step). The finding is on W's call (ENG-398).
         assert!(
-            f[0]["primaryLocation"]["routineName"] == "D4"
-                && f[0]["primaryLocation"]["file"]
+            f[0]["primaryLocation"]["routineName"] == "W"
+                && f[0]["operations"][0]["location"]["routineName"] == "D4"
+                && f[0]["operations"][0]["location"]["file"]
                     .as_str()
                     .is_some_and(|p| p.starts_with(&format!("dep:{H4_DEP_GUID}:")))
                 && f[0]["rootCause"]

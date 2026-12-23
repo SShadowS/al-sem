@@ -340,6 +340,29 @@ pub struct JsonFormatInputs<'a> {
     /// `payload.summary.baselineUpdate` (TLS-106). `None` without the flag, so
     /// every other output is byte-identical.
     pub baseline_update: Option<serde_json::Value>,
+    /// ENG-398: finding id → `operations`, the dependency operations a d1 finding on a workspace
+    /// call stands for. Additive: a finding without an entry has no such key.
+    pub operations: std::collections::HashMap<&'a str, serde_json::Value>,
+}
+
+/// One d1 finding's `operations` ([`JsonFormatInputs::operations`]).
+pub fn operations_to_value(
+    operations: &[crate::engine::l5::finding::D1Operation],
+    idx: &crate::engine::gate::projection::ProjectionIndex,
+) -> serde_json::Value {
+    operations
+        .iter()
+        .map(|o| {
+            serde_json::json!({
+                "id": o.id,
+                "location": location_to_value(&crate::engine::gate::projection::to_location(&o.location, idx)),
+                "operation": o.operation,
+                "severity": o.severity,
+                "tableId": o.table_id.as_deref(),
+                "verdict": o.verdict,
+            })
+        })
+        .collect()
 }
 
 /// Build the `DocumentEnvelope<"analyze-report", _>` as a `serde_json::Value`,
@@ -427,7 +450,13 @@ pub fn build_analyze_json(inputs: &JsonFormatInputs<'_>) -> String {
         .findings
         .iter()
         .enumerate()
-        .map(|(i, f)| finding_summary_to_value(f, inputs.evidence.and_then(|e| e.get(i))))
+        .map(|(i, f)| {
+            let mut v = finding_summary_to_value(f, inputs.evidence.and_then(|e| e.get(i)));
+            if let Some(operations) = inputs.operations.get(f.id.as_str()) {
+                v["operations"] = operations.clone();
+            }
+            v
+        })
         .collect();
 
     // --- payload ---

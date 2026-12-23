@@ -656,7 +656,7 @@ pub fn detect_d3(resolved: &Model, ctx: &DetectorContext) -> Result<DetectorOutp
     stats.add_skip("temporaryRecord", skipped_temporary_record);
     stats.add_skip("parseIncomplete", skipped_parse_incomplete);
     stats.add_skip("unknownReads", skipped_unknown_reads);
-    // Not skips: emitted, at `info` (d1's `downgradedToInfo` precedent).
+    // Not skips: emitted, at `info` (d1's `downgradedSetupSingleton` precedent).
     stats.add_skip("expectedTemporaryToInfo", lowered);
     Ok(DetectorOutput {
         findings: deduped,
