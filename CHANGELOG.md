@@ -26,6 +26,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The tests' watchdog looked once for processes to end. It now looks until its test ends, so a
   process that starts late is ended too.
 
+### Fixed (ENG-348: triggers of queries, XMLports and report extensions are entries too)
+
+- The platform runs these triggers, but alsem did not count them as entries. So for code that an API
+  query's trigger runs, `alsem prove <routine> callers-may-run-noninteractive` could answer `no`; it now
+  answers `yes`. `alsem impact` and the callers part of `alsem explain` list these triggers as entries, so the
+  total in "of the program's entries" grows.
+- `alsem fingerprint` and a snapshot (`rootClassifications`) list these triggers as roots, and a policy
+  rule on root kinds can name them. An older snapshot can still be read and compared: `alsem diff` does
+  not call a trigger new because the older file does not list it.
+- An object is an API page or an API query when any `#if` branch of its `PageType` or `QueryType` says
+  so; before, only the first branch counted. An API query in a dependency that ships its compiled C#
+  but no AL source is seen too.
+- d51's finding on a trigger of an XMLport, a query or a report extension that commits is now `low`, not
+  `medium`: `XmlPort.Run` and a query's `Open` may run inside a caller's transaction. For the query this
+  is measured (BC 28 for Linux, in a test session): a `Commit` in `OnBeforeOpen` also commits the
+  caller's writes. `alsem digest` shows the same doubt in `commitEffectiveness`.
+- The default policy's rules on API and web service roots do not cover API queries yet.
+- **For readers of the output:** there are three new root kinds, `api-query`, `query-trigger` and
+  `xmlport-trigger`, last in the list. A report extension's trigger is a `report-trigger`, and a trigger
+  of an API query has both query kinds. `roots.config.json` and `alsem diff --entry-kind` take the new
+  names too.
+
 ### Added (TLS-487: CDO runs can use the second build host)
 
 - `scripts/build-host run --nuc` runs on the second build host and waits there. `--cdo --nuc` is a CDO

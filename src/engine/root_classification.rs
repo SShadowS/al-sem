@@ -24,13 +24,13 @@ use crate::program::model::declaring::DeclaringObjects;
 use crate::program::model::workspace::{ModelEntities, ModelObject, ModelRoutine};
 
 // ---------------------------------------------------------------------------
-// RootKind — the 13-value union, declaration order is ROOT_KIND_VALUES.
+// RootKind — the 16-value union, declaration order is ROOT_KIND_VALUES.
 // ---------------------------------------------------------------------------
 
 /// Canonical RootKind values in declaration order (al-sem `ROOT_KIND_VALUES`).
 /// The single source of truth for valid kinds + the canonical sort order.
 ///
-/// ELEVEN of the thirteen are DERIVED by the AST pass ([`kinds_for`]). The remaining
+/// FOURTEEN of the sixteen are DERIVED by the AST pass ([`kinds_for`]). The remaining
 /// two — `web-service-exposed` and `job-queue-entrypoint` — are currently
 /// supplied only by the config overlay. Source may indicate capability; the
 /// overlay supplies user-asserted publication or scheduling information (a
@@ -38,16 +38,18 @@ use crate::program::model::workspace::{ModelEntities, ModelObject, ModelRoutine}
 /// [`overlay_config_roots`]).
 ///
 /// Half of that split is asserted executably, and the honest half is worth
-/// naming: `ast_pass_emits_exactly_the_eleven_derivable_kinds` proves the eleven ARE
+/// naming: `ast_pass_emits_exactly_the_derivable_kinds` proves the fourteen ARE
 /// emitted, over one hand-built witness set, and
-/// `declared_kinds_minus_the_derivable_eleven_are_exactly_the_overlay_only_two`
+/// `declared_kinds_minus_the_derivable_ones_are_exactly_the_overlay_only_two`
 /// bounds the complement over the CONSTANTS.
 ///
 /// Neither proves the other direction -- that the remaining two are NEVER
-/// emitted. A twelfth insertion added in a branch no witness exercises (a
-/// `Query` arm, say) would leave both tests green. Saying "asserted executably"
-/// flat would be the over-claim CLAUDE.md legislates against.
-pub const ROOT_KIND_VALUES: [&str; 13] = [
+/// emitted. An insertion added in a branch no witness exercises would leave
+/// both tests green. Saying "asserted executably" flat would be the over-claim
+/// CLAUDE.md legislates against.
+///
+/// A mask of kinds is a `u16`: these sixteen fill it.
+pub const ROOT_KIND_VALUES: [&str; 16] = [
     "trigger-table",
     "trigger-page",
     // Derived: a Page / PageExtension trigger whose enclosing member is an action
@@ -70,6 +72,11 @@ pub const ROOT_KIND_VALUES: [&str; 13] = [
     // declaration order, so appending leaves every existing kind's relative
     // order — and therefore every existing golden — unchanged.
     "onrun-codeunit",
+    // ENG-348. A `QueryType = API` query's trigger has both query kinds, as an
+    // API page's trigger has both page kinds.
+    "api-query",
+    "query-trigger",
+    "xmlport-trigger",
 ];
 
 /// The triggers the platform runs in a `Subtype = Install` codeunit (folded).
@@ -183,11 +190,8 @@ pub struct RootClassification {
 /// applicability, which would skip the routine, and an `except:` clause, which
 /// would fail to suppress.
 ///
-/// That object-type arm list is a PRE-EXISTING vocabulary boundary and widening
-/// it is not this predicate's business: the same list drops `ReportExtension`
-/// entirely, and an XmlPort request-page action trigger gets no kind at all and
-/// is skipped from the output. Fixing only Report would leave the arm list just
-/// as arbitrary as it is now.
+/// The same holds for an XmlPort's request page: such a trigger is an
+/// `xmlport-trigger` (ENG-348).
 ///
 /// CLOSED (#41), and it used to be the known gap here: an action MODIFICATION
 /// (`actions { modify(SomeAction) { trigger OnAfterAction() … } }`) now gains
@@ -228,7 +232,8 @@ pub(crate) struct RootShape<'a> {
     pub member_wrapper: Option<&'a str>,
     /// The object's `Subtype` property text (codeunits).
     pub object_subtype: Option<&'a str>,
-    /// The object's `PageType` property text (pages and page extensions).
+    /// The object's `PageType` property text (pages and page extensions), or
+    /// `QueryType` (queries).
     pub page_type: Option<&'a str>,
     /// The routine carries `[Test]`.
     pub test_attribute: bool,
@@ -260,6 +265,7 @@ pub fn root_kinds_of_mask(mask: u16) -> impl Iterator<Item = &'static str> {
 pub(crate) fn root_kind_mask(shape: &RootShape<'_>) -> u16 {
     let bit = |k: &str| root_kind_bit(k).expect("a ROOT_KIND_VALUES kind");
     let mut set = 0u16;
+    let api = shape.page_type.is_some_and(|t| t.eq_fold_identifier("api"));
 
     // Trigger kinds — gated on routine.kind === "trigger".
     if shape.routine_kind == "trigger" {
@@ -274,7 +280,14 @@ pub(crate) fn root_kind_mask(shape: &RootShape<'_>) -> u16 {
                     set |= bit("page-action");
                 }
             }
-            "Report" => set |= bit("report-trigger"),
+            "Report" | "ReportExtension" => set |= bit("report-trigger"),
+            "Query" => {
+                set |= bit("query-trigger");
+                if api {
+                    set |= bit("api-query");
+                }
+            }
+            "XMLport" => set |= bit("xmlport-trigger"),
             _ => {}
         }
     }
@@ -309,9 +322,7 @@ pub(crate) fn root_kind_mask(shape: &RootShape<'_>) -> u16 {
     }
 
     // Page with PageType=API (case-insensitive) — every routine is HTTP-exposed.
-    if (shape.object_type == "Page" || shape.object_type == "PageExtension")
-        && shape.page_type.map(str::to_lowercase).as_deref() == Some("api")
-    {
+    if (shape.object_type == "Page" || shape.object_type == "PageExtension") && api {
         set |= bit("api-page");
     }
 
@@ -882,11 +893,11 @@ pub fn project_r4f_root_classifications(
 // the exact failure CLAUDE.md records five instances of.
 //
 // The one deliberate exception is
-// `declared_kinds_minus_the_derivable_eleven_are_exactly_the_overlay_only_two`,
+// `declared_kinds_minus_the_derivable_ones_are_exactly_the_overlay_only_two`,
 // which runs through NEITHER -- it is a pure assertion over two constants, and
 // so it also passes under the discrimination break. That is correct for what it
 // guards (a newly declared kind nobody emits) and is why
-// `ast_pass_emits_exactly_the_eleven_derivable_kinds` exists to cover the other
+// `ast_pass_emits_exactly_the_derivable_kinds` exists to cover the other
 // direction. The two are complementary; neither alone covers both. Every precondition is hand-stated by ASSIGNMENT — no production
 // code is asked to produce a shape for the test.
 // ---------------------------------------------------------------------------
@@ -898,10 +909,10 @@ mod tests {
     use crate::program::body::features::PAnchor;
     use crate::program::model::workspace::RoutineVariables;
 
-    /// The eleven kinds the AST pass derives. A8 asserts the union of `classify_roots`
+    /// The kinds the AST pass derives. A8 asserts the union of `classify_roots`
     /// over the witness workspace EQUALS this; A9 asserts `ROOT_KIND_VALUES` minus
     /// this is exactly the two overlay-only kinds.
-    const DERIVABLE_KINDS: [&str; 11] = [
+    const DERIVABLE_KINDS: [&str; 14] = [
         "trigger-table",
         "trigger-page",
         "page-action",
@@ -913,6 +924,9 @@ mod tests {
         "public-procedure",
         "test-procedure",
         "onrun-codeunit",
+        "api-query",
+        "query-trigger",
+        "xmlport-trigger",
     ];
 
     // -- hand-state constructors -------------------------------------------
@@ -1200,13 +1214,13 @@ mod tests {
 
     // -- A8 -----------------------------------------------------------------
 
-    /// Witnesses covering all eleven derivable kinds, INCLUDING a real action
+    /// Witnesses covering all derivable kinds, INCLUDING a real action
     /// trigger. Note what that witness does and does not buy, since an earlier
     /// version of this comment overstated it: because `DERIVABLE_KINDS` now
     /// LISTS `page-action`, omitting the action witness makes A8 fail
     /// immediately, not silently pass after a deletion. The witness is required
     /// for A8 to pass at all; it is not what makes the deletion detectable.
-    fn eleven_kind_witness_workspace() -> ModelEntities {
+    fn derivable_kind_witness_workspace() -> ModelEntities {
         let mut objects = Vec::new();
         let mut routines = Vec::new();
 
@@ -1272,12 +1286,43 @@ mod tests {
         onrun.name = "OnRun".to_string();
         routines.push(onrun);
 
+        // api-query and query-trigger; xmlport-trigger
+        let mut api_query = object("app/Query/10", "Query");
+        api_query.page_type = Some("API".to_string());
+        objects.push(api_query);
+        routines.push(routine("r12", "app/Query/10", "trigger"));
+        objects.push(object("app/XMLport/11", "XMLport"));
+        routines.push(routine("r13", "app/XMLport/11", "trigger"));
+
         workspace(objects, routines)
     }
 
+    /// ENG-348: only an API query is an `api-query`; a report extension's trigger is a report's.
     #[test]
-    fn ast_pass_emits_exactly_the_eleven_derivable_kinds() {
-        let ws = eleven_kind_witness_workspace();
+    fn query_xmlport_and_report_extension_triggers_have_a_kind() {
+        let kinds = |object_type, query_type| {
+            root_kinds_of_mask(root_kind_mask(&RootShape {
+                routine_kind: "trigger",
+                routine_name: "OnBeforeOpen",
+                object_type,
+                member_wrapper: None,
+                object_subtype: None,
+                page_type: query_type,
+                test_attribute: false,
+                default_access: true,
+            }))
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(kinds("Query", Some("api")), ["api-query", "query-trigger"]);
+        assert_eq!(kinds("Query", Some("Normal")), ["query-trigger"]);
+        assert_eq!(kinds("Query", None), ["query-trigger"]);
+        assert_eq!(kinds("XMLport", None), ["xmlport-trigger"]);
+        assert_eq!(kinds("ReportExtension", None), ["report-trigger"]);
+    }
+
+    #[test]
+    fn ast_pass_emits_exactly_the_derivable_kinds() {
+        let ws = derivable_kind_witness_workspace();
         // UNFILTERED union — every kind any witness produces, nothing dropped.
         let emitted: BTreeSet<String> = classify_roots(&ws, &DeclaringObjects::new(&ws.objects))
             .iter()
@@ -1286,15 +1331,15 @@ mod tests {
         let expected: BTreeSet<String> = DERIVABLE_KINDS.iter().map(|k| (*k).to_string()).collect();
         assert_eq!(
             emitted, expected,
-            "the AST pass must emit exactly the eleven derivable kinds"
+            "the AST pass must emit exactly the derivable kinds"
         );
     }
 
     // -- A9 -----------------------------------------------------------------
 
     #[test]
-    fn declared_kinds_minus_the_derivable_eleven_are_exactly_the_overlay_only_two() {
-        // Asserted, not merely documented: without this a FOURTEENTH declared-but-
+    fn declared_kinds_minus_the_derivable_ones_are_exactly_the_overlay_only_two() {
+        // Asserted, not merely documented: without this one more declared-but-
         // unemitted kind would leave A8 green.
         let unemitted: Vec<&str> = ROOT_KIND_VALUES
             .iter()

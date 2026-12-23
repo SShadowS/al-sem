@@ -64,7 +64,7 @@
 //! # Non-interactive (§6.5)
 //!
 //! Independent of a UI kind. A path is a witness when it reaches an entry no
-//! user answers: an API page, a web-service or job-queue root (from
+//! user answers: an API page or API query, a web-service or job-queue root (from
 //! `roots.config.json`), an install or upgrade codeunit, or a codeunit a
 //! static `StartSession`/`TaskScheduler.CreateTask`/`EnqueueBackgroundTask`
 //! starts (the target of a [`Boundary::Background`] site, F3: R0 reports it
@@ -2777,6 +2777,7 @@ impl ConeVisitor for Visitor<'_, '_> {
                         self.tests.insert(n);
                     }
                     EntryKind::ApiPage
+                    | EntryKind::ApiQuery
                     | EntryKind::WebServiceExposed
                     | EntryKind::JobQueueEntrypoint
                     | EntryKind::InstallCodeunit
@@ -3264,6 +3265,8 @@ fn entry_kind_rank(word: &str) -> usize {
         "page action",
         "page trigger",
         "report trigger",
+        "query trigger",
+        "XMLport trigger",
         "table trigger",
         "event subscriber",
         "codeunit OnRun",

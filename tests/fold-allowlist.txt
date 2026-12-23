@@ -75,7 +75,7 @@
 2 src/engine/perf_trace.rs
 1 src/engine/resident/budget.rs
 1 src/engine/result_header.rs
-2 src/engine/root_classification.rs
+1 src/engine/root_classification.rs
 3 src/engine/snapshot.rs
 5 src/engine/source_excerpt.rs
 1 src/engine/test_select/events.rs
