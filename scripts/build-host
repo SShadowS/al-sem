@@ -42,7 +42,8 @@
 # for its slot and memory, then gives up (75). ⟨TLS-486⟩ The order: its lane, then the CDO slot and
 # a run place in one step (it holds neither while it waits for the other), then the memory (it keeps
 # both while it waits for that). ⟨TLS-436⟩ A --cdo run that
-# lacks only a place gets the next free one before plain runs. Its first line there says how long it waited; the run folder's `push` file how long the
+# lacks only a place gets the next free one before plain runs; not on the NUC, whose one place
+# goes to all runs in order of arrival (⟨TLS-490⟩). Its first line there says how long it waited; the run folder's `push` file how long the
 # pushes took. ⟨TLS-437⟩ Each bare repo keeps `refs/keep/<lane>` at what the lane ran last, so a
 # push sends only what server1 does not have. ⟨TLS-474⟩ The CDO slot and the places go to waiters
 # in order of arrival (~/work/locks/queue-*); one that gives up and asks again within a minute keeps
@@ -371,7 +372,7 @@ began=$SECONDS deadline=$((SECONDS + wait_s))
 # The lane first (one run per lane: its worktree is moved to the commit of each run;
 # waiting for it takes no ticket and holds nothing), then in ONE step a run place and, for --cdo,
 # the CDO slot; then the memory. ⟨TLS-486⟩ No run waits for one of the two while it holds the other.
-# ⟨TLS-436⟩ A --cdo run that lacks only a place gets the next one before plain runs (`cdo_ready`);
+# ⟨TLS-436⟩ With two places a --cdo run that lacks only a place gets the next one before plain runs (`cdo_ready`);
 # one that waits for the CDO slot stops no plain run. Copies from before TLS-486, until their lanes
 # rebase: a --cdo run keeps the slot and locks/cdo-next.lock while it waits for a place, so it gets
 # the next one; a plain run does not ask `cdo_ready` and may go first.
@@ -421,6 +422,7 @@ try() {
     flock -w 1 4 || return 1
     if [ "$cdo" = 1 ]; then
         busy="the line for the CDO slot"
+        [ "$joined" = cdo ] || busy="every run place"
         if turn; then
             busy="the CDO slot"
             if flock -n 6; then
@@ -435,9 +437,11 @@ try() {
     flock -u 4
     return "$rc"
 }
-# A plain run asks more often than a --cdo run: a place kept for a ready --cdo run stands free for
+# With two places a plain run asks more often than a --cdo run: a place kept for a ready --cdo run stands free for
 # at most a second.
-if [ "$cdo" = 1 ]; then poll=1; enqueue cdo; else poll=0.2; enqueue run; fi
+# ⟨TLS-490⟩ With one place the CDO slot is free whenever the place is, so `cdo_ready` would send every
+# --cdo run ahead of a waiting build: there all runs wait in one line, for the place.
+if [ "$cdo" = 1 ] && [ "$places" -gt 1 ]; then poll=1; enqueue cdo; else poll=0.2; enqueue run; fi
 busy=""
 until try; do
     [ "$SECONDS" -lt "$deadline" ] || late "${busy:-every run place} stayed busy for ${wait_s} s"
