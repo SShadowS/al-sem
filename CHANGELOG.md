@@ -24,6 +24,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   server1. Each lane has one run over both hosts, and a run lost on the NUC is never started again.
   `status` shows both hosts.
 
+### Added (TLS-479: judged findings that later changes are held to)
+
+- `tests/verdicts/bcapps-29.0.tsv` lists 882 findings on Microsoft's open BCApps source, each judged
+  by an AI model that read the code: worth acting on, noise, wrong (with the cause) or unsure.
+  `scripts/verdict-check <BCApps checkout> --alsem <binary>` runs alsem there again. It fails when a
+  finding is still reported after the card that should have removed it, when something new is reported
+  where such a finding was, or when a true one is gone and no card says why. The rows of a detector
+  that alsem no longer has count as gone. It is run by hand; no gate runs it. The sample was not random, so its shares
+  are not al-sem's precision.
+
 ### Fixed (TLS-478: a seeded build folder no longer brings another branch's code)
 
 - `scripts/seed-target` copied the build records of the repo's own packages too. Cargo decides by
