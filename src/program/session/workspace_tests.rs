@@ -2754,12 +2754,13 @@ fn symbol_only_package_change_rebuilds_the_abi_block(mode: MemoryMode) {
 
 /// T-rows: a file's PARENS-LESS calls are an input of its rows that its own
 /// text does not decide. `L.V` (no parentheses) in an unchanged file is a call
-/// while `Val` declares a procedure `V`; renaming it (S) leaves the file's
+/// while the table `Val` declares a procedure `V`; renaming it (S) leaves the file's
 /// text and parse as they were but drops the read from the program's
-/// parens-less calls, so the file's kept rows must not be reused.
+/// parens-less calls, so the file's kept rows must not be reused. A table: a codeunit's
+/// member that is not found stays a call (ENG-603).
 fn parenless_calls_of_an_unchanged_file_change_under_s(mode: MemoryMode) {
-    let val = "codeunit 50109 \"Val\"\n{\n    procedure V(): Integer\n    begin\n        exit(1);\n    end;\n}\n";
-    let reader = "codeunit 50107 \"Reader\"\n{\n    procedure Go()\n    var\n        L: Codeunit \"Val\";\n        N: Integer;\n    begin\n        N := L.V;\n    end;\n}\n";
+    let val = "table 50109 \"Val\"\n{\n    fields { field(1; K; Integer) { } }\n    keys { key(PK; K) { } }\n    procedure V(): Integer\n    begin\n        exit(1);\n    end;\n}\n";
+    let reader = "codeunit 50107 \"Reader\"\n{\n    procedure Go()\n    var\n        L: Record \"Val\";\n        N: Integer;\n    begin\n        N := L.V;\n    end;\n}\n";
     let ws = Ws::new(&[("Val.Codeunit.al", val), ("Reader.Codeunit.al", reader)]);
     let parenless = |ws: &Ws| {
         let p = ResolvedProgram::build(&ws.inputs(), ProgramScope::CrossApp).unwrap();

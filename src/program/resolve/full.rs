@@ -1716,6 +1716,141 @@ fn reads_version_unsure_field(
     }
 }
 
+/// Whether a field of `table`'s scope takes the bare name `name_lc` in `from`. `Some(true)`: in
+/// every build and in the version that runs. `Some(false)`: maybe. `None`: no, there is none, or
+/// `from` cannot see it (ENG-631, alc 18.0.41 probes c2, c3: the search goes past such a field,
+/// as past a procedure it cannot see).
+/// ENG-628: a field another app declares, while `from`'s closure is not complete, may be a
+/// procedure in the version that runs. The table's app counts too: the workspace's own extension
+/// field on it passes the index, but the receiver's type may differ there (sol r2 P1-2).
+fn table_field_takes_name(
+    table: &ObjectNodeId,
+    name_lc: &str,
+    from: &ObjectNode,
+    graph: &dyn GraphReads,
+    index: &dyn IndexReads,
+) -> Option<bool> {
+    use crate::program::node_extract::Access;
+    if !index.table_scope_may_have_field(graph, from, table, name_lc) {
+        return None;
+    }
+    let Some((field, owner)) = index.field_with_owner_in_table(graph, from, table, name_lc) else {
+        return Some(false);
+    };
+    // alc is not asked about an app's `Internal` field in a friend (`internalsVisibleTo`).
+    let friends_internal = field.access == Some(Access::Internal)
+        && owner.app != from.id.app
+        && graph.is_friend(owner.app, from.id.app);
+    if version_unsure(table.app, from.id.app, graph)
+        || version_unsure(owner.app, from.id.app, graph)
+        || field.access.is_none()
+        || friends_internal
+    {
+        return Some(false);
+    }
+    if !crate::program::resolve::resolver::object_access_visible_from(
+        &owner,
+        field.access,
+        &from.id,
+        graph,
+        index,
+    ) {
+        return None;
+    }
+    Some(index.table_scope_field_in_every_build(graph, from, table, name_lc))
+}
+
+/// ENG-682: whether a column of `query` takes the member name `name_lc` read without parentheses
+/// (alc 18.0.41, probe c1: `Q.Open` is the column `Open`, `Q.Open()` the method). `Some(false)`:
+/// maybe, when only some builds or versions have the column, or it has a `Method` (alc is not
+/// asked). `None`: no such column.
+fn query_column_takes_name(
+    query: &ObjectNodeId,
+    name_lc: &str,
+    from: AppRef,
+    graph: &dyn GraphReads,
+) -> Option<bool> {
+    let mut columns = graph
+        .object_first(query)?
+        .query_columns
+        .iter()
+        .filter(|c| c.name_lc.as_ref() == name_lc)
+        .peekable();
+    columns.peek()?;
+    Some(
+        !version_unsure(query.app, from, graph)
+            && columns.all(|c| !c.conditional && !c.field_lc.is_empty()),
+    )
+}
+
+/// ENG-631, ENG-197: whether a field takes a parens-less bare name before the procedure the call
+/// search found for it (`routes`). alc 18.0.41 looks in the implicit records first, in order
+/// (ENG-595's places), and in each at its procedures, then its fields (probe b6page); the call
+/// search reads the procedures only. `Some(true)`: a field surely takes it. `Some(false)`: not
+/// known (a field [`table_field_takes_name`] is not sure of, a place's procedure only some
+/// builds hold, implicit `with` not known, a record that cannot be searched). `None`: `routes`
+/// stand. A table's or table extension's own record is no such place.
+#[allow(clippy::too_many_arguments)] // the bare call's own lookup inputs.
+fn field_takes_bare_name(
+    name_lc: &str,
+    routes: &[Route],
+    routine: &al_syntax::ir::RoutineDecl,
+    obj: &al_syntax::ir::ObjectDecl,
+    from: &ObjectNode,
+    graph: &dyn GraphReads,
+    index: &dyn IndexReads,
+    surface: &dyn SurfaceReads,
+    build: &[(String, bool)],
+) -> Option<bool> {
+    use crate::program::resolve::receiver::{ImplicitRec, ImplicitWith, implicit_rec_of};
+    let finds_procedure = routes.iter().any(|r| {
+        matches!(
+            r.target,
+            RouteTarget::Routine(_) | RouteTarget::AbiSymbol { .. }
+        )
+    });
+    // The search met a record or a base that is not loaded, so it did not answer with the
+    // procedure of the name that the own object, its base or a sibling extension declares; that
+    // procedure may still take it.
+    let own_undecided = !finds_procedure
+        && routes.iter().any(|r| {
+            matches!(
+                r.evidence,
+                Evidence::Unknown(UnknownReason::ReceiverOutOfClosure)
+            )
+        })
+        && (index
+            .routines_in_object(graph, &from.id, name_lc)
+            .any(|rid| rid.params_count == 0)
+            || crate::program::resolve::resolver::base_or_sibling_declares(
+                from, name_lc, 0, graph, index,
+            ));
+    if !finds_procedure && !own_undecided {
+        return None;
+    }
+    // No place so far has a procedure that takes the name in some builds only.
+    let mut sure = true;
+    for place in implicit_rec_of(routine, obj, from, graph, index) {
+        if place.with == ImplicitWith::Off {
+            continue;
+        }
+        let ImplicitRec::Table { table, .. } = &place.rec else {
+            return Some(false);
+        };
+        match crate::program::resolve::resolver::table_scope_takes_bare_name(
+            from, table, name_lc, graph, index, surface, build,
+        ) {
+            Some(true) => break,
+            Some(false) => sure = false,
+            None => {}
+        }
+        if let Some(field) = table_field_takes_name(table, name_lc, from, graph, index) {
+            return Some(sure && field && place.with == ImplicitWith::On);
+        }
+    }
+    own_undecided.then_some(false)
+}
+
 /// ENG-639, ENG-627: what `with X do` makes of a bare name. X's members come before every
 /// other scope, the routine's variables included.
 enum WithFrame {
@@ -1765,23 +1900,25 @@ fn with_frame(
         return WithFrame::Unsure;
     };
     let name_lc = name.fold_identifier();
-    // A parens-less name X's table declares as a field reads the field, before any procedure or
-    // Record method of the name (ENG-25: `if Delete then` on a field `Delete`). With parentheses
-    // a field of the name leaves the call not known here.
+    // A parens-less name X's table declares as a field reads the field, before any Record method
+    // of the name (ENG-25: `if Delete then` on a field `Delete`). With parentheses a field of the
+    // name leaves the call not known here. ENG-631: so does a field this caller cannot see, or a
+    // procedure of the name beside it: alc is not asked about them inside a `with`.
     if index.table_scope_may_have_field(graph, from, table, &name_lc) {
         if !site.parenless {
             return WithFrame::Unsure;
         }
-        // ENG-628: a field another app declares, while `from`'s closure is not complete, may be
-        // a procedure in the version that runs. The table's app counts too: the workspace's own
-        // extension field on it passes the index, but the receiver's type may differ there
-        // (sol r2 P1-2).
-        let version_sure = !version_unsure(table.app, from.id.app, graph)
-            && index
-                .field_with_owner_in_table(graph, from, table, &name_lc)
-                .is_some_and(|(_, owner)| !version_unsure(owner.app, from.id.app, graph));
-        return if version_sure
-            && index.table_scope_field_in_every_build(graph, from, table, &name_lc)
+        return if table_field_takes_name(table, &name_lc, from, graph, index) == Some(true)
+            && crate::program::resolve::resolver::table_scope_takes_bare_name(
+                from,
+                table,
+                &name_lc,
+                graph,
+                index,
+                surface,
+                file.ir.preproc_context(site.expr),
+            )
+            .is_none()
         {
             WithFrame::Field
         } else {
@@ -3734,6 +3871,52 @@ pub(crate) fn resolve_file_obligations(
                         surface,
                     );
                 }
+                // ENG-631, ENG-197: an implicit record's field takes the name before the procedure
+                // found for it. Inside a `with`, `with_frame` weighed the fields already.
+                let record_field = match (&site.shape, obj_node_opt) {
+                    (CalleeShape::Bare { name }, Some(from))
+                        if site.parenless && with_frame.is_none() =>
+                    {
+                        field_takes_bare_name(
+                            &name.fold_identifier(),
+                            &routes,
+                            routine,
+                            obj,
+                            from,
+                            graph,
+                            index,
+                            surface,
+                            pf.file.ir.preproc_context(site.expr),
+                        )
+                    }
+                    _ => None,
+                };
+                if record_field == Some(true) {
+                    // As a declared variable's read above: no GuiAllowed guard.
+                    if matches!(&site.shape, CalleeShape::Bare { name }
+                        if name.eq_fold_identifier("guiallowed"))
+                    {
+                        bare_verdicts.push((site.expr, PlatformVerdict::Declared));
+                    }
+                    continue;
+                }
+                // ENG-682: so does a query's column, before the method that runs the query.
+                let query_column = match (&site.shape, &facts.rare().dataset_run, obj_node_opt) {
+                    (CalleeShape::Member { method, .. }, Some(run), Some(from))
+                        if site.parenless =>
+                    {
+                        query_column_takes_name(
+                            &run.object,
+                            &method.fold_identifier(),
+                            from.id.app,
+                            graph,
+                        )
+                    }
+                    _ => None,
+                };
+                if query_column == Some(true) {
+                    continue;
+                }
                 // A parens-less value read is a call only when it reaches a
                 // routine, or (ENG-25) is a record operation the extractor
                 // classified (`if R.FindFirst then`, `exit(R.IsEmpty)`) whose
@@ -3789,6 +3972,7 @@ pub(crate) fn resolve_file_obligations(
                 // every build (an `#if` arm, or a lookup that declined): the read is the field
                 // or the operation, so the site is one unresolved call (`unknown`, never `no`
                 // and never a definite write), for ENG-25's rule and ENG-26's alike.
+                // ENG-631: so is a bare name a record's field may take before the procedure found.
                 let field_maybe = site.parenless
                     && ((matches!(site.shape, CalleeShape::RecordOp { .. })
                         && kind == EdgeKind::ImplicitTrigger
@@ -3823,7 +4007,9 @@ pub(crate) fn resolve_file_obligations(
                                     graph,
                                     index,
                                 )
-                        }));
+                        })
+                        || record_field == Some(false)
+                        || query_column == Some(false));
                 let mut parenless_undecided = false;
                 if site.parenless
                     && !parenless_record_op
@@ -3907,11 +4093,33 @@ pub(crate) fn resolve_file_obligations(
                             RouteTarget::Routine(_) | RouteTarget::AbiSymbol { .. }
                         )
                     });
-                    // ENG-837: `if P.RunModal = Action::OK then` runs the page, also one with no
-                    // trigger of its own: its events and its parts' triggers run.
-                    let page_run =
-                        !page_events.is_empty() || !facts.rare().part_triggers.is_empty();
-                    if !parenless_undecided && !user_reading && !page_run {
+                    // ENG-682: `Ok := Q.Open;` and `if P.RunModal = Action::OK then` run the object,
+                    // also one with no trigger of its own: a query's dataset is read, a page's
+                    // window, events (ENG-837) and parts run. The start may be undecided too.
+                    let starts =
+                        facts.starts_object != crate::program::resolve::dataset::ObjectStart::No;
+                    // ENG-603: an interface's, codeunit's, page's, report's or XMLport's member is
+                    // never a value to read, so one that is not found is a call all the same,
+                    // whatever the reason: an interface no loaded object implements, an object
+                    // not loaded, or one loaded too old (the member missing, or there with other
+                    // parameters or access). A table's member may be a field, a query's a column.
+                    let unseen_call = if facts.rare().interface.is_some() {
+                        routes.iter().all(|r| r.target == RouteTarget::Unresolved)
+                    } else {
+                        matches!(
+                            facts.receiver.as_ref().map(|r| &r.ty),
+                            Some(ReceiverFactType::Object {
+                                kind: ObjectKind::Codeunit
+                                    | ObjectKind::Page
+                                    | ObjectKind::Report
+                                    | ObjectKind::XmlPort,
+                                ..
+                            })
+                        ) && routes
+                            .iter()
+                            .any(|r| matches!(r.evidence, Evidence::Unknown(_)))
+                    };
+                    if !parenless_undecided && !user_reading && !starts && !unseen_call {
                         continue;
                     }
                 }
@@ -3931,8 +4139,9 @@ pub(crate) fn resolve_file_obligations(
                     )
                 } else if field_maybe {
                     // Not the operation's trigger events, nor (ENG-26) the operation the model
-                    // appends for a call-result record.
+                    // appends for a call-result record, nor (ENG-682) a query's run.
                     table_events.clear();
+                    facts.drop_platform_reading();
                     if facts.rare().call_result_record.is_some() {
                         facts.rare_mut().call_result_record = None;
                     }

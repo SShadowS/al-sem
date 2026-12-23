@@ -39,12 +39,13 @@ pub struct ObjectDecl {
     /// The [`Self::dataitems`] names (as declared) whose own properties set
     /// `UseTemporary = true`: the record behind the name is temporary.
     pub temporary_dataitems: Vec<String>,
-    /// Query `column(Name; "Source Field")` declarations with no `Method` property, as
-    /// (column name, enclosing dataitem's source table, source field), all unquoted,
-    /// document order — Query only (empty otherwise). Such a column has its source
-    /// field's type (alc 18.0.41.45789: assigning an Enum-field column to a `Date`
-    /// fails AL0122 naming the enum); a `Method` column's type is not modelled.
-    pub query_columns: Vec<(String, String, String)>,
+    /// Query `column(Name; "Source Field")` declarations, as (column name, enclosing
+    /// dataitem's source table, source field, whether only some builds have it), names
+    /// unquoted, document order — Query only (empty otherwise). A column has its source
+    /// field's type (alc 18.0.41.45789: assigning an Enum-field column to a `Date` fails
+    /// AL0122 naming the enum), but for one with a `Method` property: its type is not
+    /// modelled, so its source field is empty.
+    pub query_columns: Vec<(String, String, String, bool)>,
     /// The tables the platform reads or writes by itself when the object runs (B6):
     /// every report `dataitem` (Report / ReportExtension), XmlPort `tableelement` and
     /// query `dataitem`, nested ones included, `#if` arms included (every arm),

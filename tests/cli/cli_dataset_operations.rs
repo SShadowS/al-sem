@@ -174,6 +174,39 @@ query 50631 "DS Trig Query"
         S.Insert();
     end;
 }
+query 50632 "DS Open Column"
+{
+    elements
+    {
+        dataitem(OQ; "DS Read")
+        {
+            column(Open; K) { }
+        }
+    }
+}
+query 50633 "DS Open Sum"
+{
+    elements
+    {
+        dataitem(SQ; "DS Read")
+        {
+            column(Open; K) { Method = Sum; }
+        }
+    }
+}
+query 50634 "DS Open Arm"
+{
+    elements
+    {
+        dataitem(AQ; "DS Read")
+        {
+            column(K; K) { }
+#if CLEAN
+            column(Open; K) { }
+#endif
+        }
+    }
+}
 codeunit 50640 "DS Subscriber"
 {
     [EventSubscriber(ObjectType::Table, Database::"DS Line", 'OnAfterInsertEvent', '', false, false)]
@@ -320,7 +353,65 @@ codeunit 50650 "DS Logic"
         K.Init();
         K.Insert();
     end;
+
+    // ENG-682: runs written as values, without parentheses.
+    procedure OpenQueryValue()
+    var
+        Q: Query "DS Query";
+    begin
+        if Q.Open then
+            exit;
+    end;
+
+    procedure ImportValue()
+    var
+        Xp: XmlPort "DS Import";
+    begin
+        if Xp.Import then
+            exit;
+    end;
+
+    procedure RunModalValue()
+    var
+        P: Page "DS Page";
+    begin
+        if P.RunModal = Action::OK then
+            exit;
+    end;
+
+    procedure OpenColumnValue()
+    var
+        Q: Query "DS Open Column";
+    begin
+        if Q.Open then
+            exit;
+    end;
+
+    procedure OpenSumValue()
+    var
+        Q: Query "DS Open Sum";
+    begin
+        if Q.Open then
+            exit;
+    end;
+
+    procedure OpenArmValue()
+    var
+        Q: Query "DS Open Arm";
+    begin
+        if Q.Open then
+            exit;
+    end;
+
+    procedure OpenColumnParens()
+    var
+        Q: Query "DS Open Column";
+    begin
+        if Q.Open() then
+            exit;
+    end;
 }
+page 50660 "DS Page" { }
 "#;
 
 fn workspace() -> tempfile::TempDir {
@@ -535,6 +626,55 @@ fn a_report_and_a_query_read_their_dataitems() {
         ],
     );
     assert!(touches.contains("FindSet"), "{touches}");
+}
+
+/// ENG-682: a run read as a value without parentheses (`if Q.Open then`) runs the object as
+/// `Q.Open()` does, also an object with no trigger. The site was dropped as a value read, so the
+/// query's read was missing, and prove said `no` for the import's writes and the page's window.
+/// DISCRIMINATION: drop `starts` from the parens-less filter in `full::resolve_file_obligations`:
+/// all three fail.
+#[test]
+fn a_run_read_as_a_value_without_parentheses_runs_the_object() {
+    let t = workspace();
+    let ws = t.path();
+    let e = effects(ws, "OpenQueryValue");
+    assert!(
+        e.contains("(platform: Query \"DS Query\" reads table \"DS Read\" (dataitem Q))"),
+        "{e}"
+    );
+    let got = [
+        prove(ws, "ImportValue", "writes-table:DS Line"),
+        prove(ws, "RunModalValue", "reaches-ui"),
+    ];
+    assert!(got.iter().all(|a| a.starts_with("answer: yes")), "{got:?}");
+}
+
+/// ENG-682: on a query with a column named `Open`, `if Q.Open then` reads the column and runs
+/// nothing; `Q.Open()` is the run (alc 18.0.41, probes c1, c1call). One unresolved call when only
+/// some builds have the column, or when it has a `Method` (alc is not asked).
+/// DISCRIMINATION, in `full::query_column_takes_name`: return `None` always: the three values
+/// show the platform read; drop `!c.conditional`: `OpenArmValue` reads `no`; drop the `field_lc`
+/// test: `OpenSumValue` does. In `full::resolve_file_obligations`, drop `drop_platform_reading`:
+/// those two show the read.
+#[test]
+fn a_query_column_named_open_takes_the_value() {
+    let t = workspace();
+    let ws = t.path();
+    let parens = effects(ws, "OpenColumnParens");
+    assert!(
+        parens.contains("(platform: Query \"DS Open Column\" reads table \"DS Read\""),
+        "{parens}"
+    );
+    for (routine, answer) in [
+        ("OpenColumnValue", "answer: no"),
+        ("OpenSumValue", "answer: unknown"),
+        ("OpenArmValue", "answer: unknown"),
+    ] {
+        let value = effects(ws, routine);
+        assert!(!value.contains("(platform: Query"), "{value}");
+        let got = prove(ws, routine, "writes-table:DS Line");
+        assert!(got.starts_with(answer), "{routine}: {got}");
+    }
 }
 
 /// A report's `SaveAs*`/`Execute` (static or on a variable) and a query's

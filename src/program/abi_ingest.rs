@@ -331,6 +331,7 @@ fn abi_table_fields(tables: &[AbiTable], object_number: i64, name: &str) -> Vec<
                     type_text: f.data_type.as_str().into(),
                     number: Some(f.field_number),
                     conditional: false,
+                    access: Access::of_field(f.access.as_deref()),
                 })
                 .collect()
         })

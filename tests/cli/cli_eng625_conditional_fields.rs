@@ -233,9 +233,9 @@ fn field_cases(field: &str) -> [(&'static str, String); 3] {
 }
 
 /// A positive control (sol r1): a name no catalog has, so the field-free build reads the
-/// request page table's procedure and writes (`yes`), and so does a field in an `#if` arm (the
-/// call runs in the builds without it). A PLAIN field also reads `yes` today, which is wrong
-/// (alc binds the dataitem's field first) and older than ENG-625: ENG-631, not pinned here.
+/// request page table's procedure and writes (`yes`). ENG-631: a plain field takes the name
+/// first (alc), so nothing runs (`no`); a field in an `#if` arm does so in its builds only,
+/// which leaves the name undecided (`unknown`).
 #[test]
 fn a_non_catalog_name_reads_yes_without_the_field() {
     let source = |field: &str| {
@@ -273,12 +273,15 @@ table 50002 "UT Item"
     };
     let got: Vec<_> = field_cases("        field(2; MyFlag; Boolean) { }")
         .into_iter()
-        .filter(|(case, _)| *case != "plain")
         .map(|(case, field)| (case, answer(&source(&field), HOLDERS[0].1)))
         .collect();
     assert_eq!(
         got,
-        [("arm", "yes".to_string()), ("absent", "yes".to_string())]
+        [
+            ("arm", "unknown".to_string()),
+            ("plain", "no".to_string()),
+            ("absent", "yes".to_string()),
+        ]
     );
 }
 

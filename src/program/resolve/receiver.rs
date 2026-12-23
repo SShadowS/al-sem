@@ -5906,6 +5906,7 @@ mod tests {
             type_text: "Blob".into(),
             number: None,
             conditional: false,
+            access: Some(Access::Public),
         });
         let index = ResolveIndex::build(&graph);
         let routine = routine_with_locals(vec![]);
@@ -9050,6 +9051,7 @@ codeunit 50100 "C"
             type_text: "Blob".into(),
             number: None,
             conditional: false,
+            access: Some(Access::Public),
         });
         let index = ResolveIndex::build(&graph);
         let routine = routine_with_locals(vec![var_decl("Rec", "Record Customer")]);
@@ -9107,6 +9109,7 @@ codeunit 50100 "C"
             type_text: "Enum \"DS\"".into(),
             number: None,
             conditional: false,
+            access: Some(Access::Public),
         });
         let index = ResolveIndex::build(&graph);
         let routine = routine_with_locals(vec![
@@ -9185,6 +9188,7 @@ codeunit 50100 "C"
             type_text: "Enum \"Linked To Table Type\"".into(),
             number: None,
             conditional: false,
+            access: Some(Access::Public),
         });
         let index = ResolveIndex::build(&graph);
         let routine = routine_with_locals(vec![
@@ -9256,6 +9260,7 @@ codeunit 50100 "C"
             type_text: "Option Open,Closed".into(),
             number: None,
             conditional: false,
+            access: Some(Access::Public),
         });
         let index = ResolveIndex::build(&graph);
         let routine = routine_with_locals(vec![
@@ -9814,6 +9819,7 @@ codeunit 50100 "C"
             type_text: "Blob".into(),
             number: None,
             conditional: false,
+            access: Some(Access::Public),
         });
         let customer_id = graph.objects[customer_idx].id.clone();
         let index = ResolveIndex::build(&graph);
@@ -9862,6 +9868,7 @@ codeunit 50100 "C"
             type_text: "Blob".into(),
             number: None,
             conditional: false,
+            access: Some(Access::Public),
         });
         let index = ResolveIndex::build(&graph);
         let routine = routine_with_locals(vec![]);
@@ -9910,6 +9917,7 @@ codeunit 50100 "C"
             type_text: "Blob".into(),
             number: None,
             conditional: false,
+            access: Some(Access::Public),
         });
         let index = ResolveIndex::build(&graph);
         let routine = routine_with_locals(vec![]);
@@ -9952,6 +9960,7 @@ codeunit 50100 "C"
             type_text: "Blob".into(),
             number: None,
             conditional: false,
+            access: Some(Access::Public),
         });
         let mut ext_obj = make_object_node(
             app,
@@ -9965,6 +9974,7 @@ codeunit 50100 "C"
             type_text: "Text[100]".into(),
             number: None,
             conditional: false,
+            access: Some(Access::Public),
         });
         graph.objects.push(ext_obj);
         graph.objects.sort_by(|a, b| a.id.cmp(&b.id));
@@ -10031,6 +10041,7 @@ codeunit 50100 "C"
             type_text: "Blob".into(),
             number: None,
             conditional: false,
+            access: Some(Access::Public),
         });
         let index = ResolveIndex::build(&graph);
         let routine = routine_with_locals(vec![]);
@@ -10078,6 +10089,7 @@ codeunit 50100 "C"
             type_text: "Blob".into(),
             number: None,
             conditional: false,
+            access: Some(Access::Public),
         });
         let index = ResolveIndex::build(&graph);
         let routine = routine_with_locals(vec![]);
@@ -10149,6 +10161,7 @@ codeunit 50100 "C"
             type_text: "Blob".into(),
             number: None,
             conditional: false,
+            access: Some(Access::Public),
         });
         let index = ResolveIndex::build(&graph);
         let routine = routine_with_locals(vec![]);
@@ -10202,6 +10215,7 @@ codeunit 50100 "C"
             type_text: "Blob".into(),
             number: None,
             conditional: false,
+            access: Some(Access::Public),
         });
         let customer_id = graph.objects[customer_idx].id.clone();
         graph
@@ -10261,6 +10275,7 @@ codeunit 50100 "C"
             type_text: "Blob".into(),
             number: None,
             conditional: false,
+            access: Some(Access::Public),
         });
         let mut page = make_object_node(
             w,
@@ -10370,6 +10385,7 @@ codeunit 50100 "C"
             type_text: "Blob".into(),
             number: None,
             conditional: false,
+            access: Some(Access::Public),
         });
         let index = ResolveIndex::build(&graph);
         let routine = routine_with_locals(vec![]);
@@ -10411,6 +10427,7 @@ codeunit 50100 "C"
             type_text: "Blob".into(),
             number: None,
             conditional: false,
+            access: Some(Access::Public),
         });
         let index = ResolveIndex::build(&graph);
         let routine = routine_with_locals(vec![]);
@@ -10453,6 +10470,7 @@ codeunit 50100 "C"
             type_text: "Blob".into(),
             number: None,
             conditional: false,
+            access: Some(Access::Public),
         });
         let customer_id = graph.objects[customer_idx].id.clone();
         // `make_routine_node`'s name arg mirrors `RoutineDecl.name` (already
@@ -10520,6 +10538,7 @@ codeunit 50100 "C"
             type_text: "Blob".into(),
             number: None,
             conditional: false,
+            access: Some(Access::Public),
         });
         let customer_id = graph.objects[customer_idx].id.clone();
         graph
@@ -10934,6 +10953,7 @@ codeunit 50100 "C"
             type_text: "Blob".into(),
             number: None,
             conditional: false,
+            access: Some(Access::Public),
         });
         let index = ResolveIndex::build(&graph);
         let routine = routine_with_locals(vec![]);
@@ -10968,6 +10988,7 @@ codeunit 50100 "C"
             type_text: "Blob".into(),
             number: None,
             conditional: false,
+            access: Some(Access::Public),
         });
         let mut ext_obj = make_object_node(
             app,
@@ -10981,6 +11002,7 @@ codeunit 50100 "C"
             type_text: "Text[100]".into(),
             number: None,
             conditional: false,
+            access: Some(Access::Public),
         });
         graph.objects.push(ext_obj);
         graph.objects.sort_by(|a, b| a.id.cmp(&b.id));
@@ -11036,6 +11058,7 @@ codeunit 50100 "C"
             type_text: "Blob".into(),
             number: None,
             conditional: false,
+            access: Some(Access::Public),
         });
         let customer_id = graph.objects[customer_idx].id.clone();
         graph
@@ -11103,6 +11126,7 @@ codeunit 50100 "C"
             type_text: "Blob".into(),
             number: None,
             conditional: false,
+            access: Some(Access::Public),
         });
         let index = ResolveIndex::build(&graph);
         let routine = routine_with_locals(vec![]);
@@ -11145,6 +11169,7 @@ codeunit 50100 "C"
             type_text: "Text[50]".into(),
             number: None,
             conditional: false,
+            access: Some(Access::Public),
         });
         let customer_id = graph.objects[customer_idx].id.clone();
         let index = ResolveIndex::build(&graph);
@@ -11187,6 +11212,7 @@ codeunit 50100 "C"
             type_text: "Blob".into(),
             number: None,
             conditional: false,
+            access: Some(Access::Public),
         });
         let index = ResolveIndex::build(&graph);
         let routine = routine_with_locals(vec![]);

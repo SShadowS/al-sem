@@ -253,6 +253,36 @@ codeunit 50106 "W This"
                 exit;
     end;
 }
+// ENG-603: a codeunit's member the loaded B lacks, or holds in another form.
+codeunit 50107 "W Newer"
+{
+    procedure CN()
+    var
+        C: Codeunit "B Cu";
+    begin
+        if C.Added then
+            exit;
+    end;
+}
+// ENG-631: B's field against the page's own procedure.
+page 50108 "W Page Own"
+{
+    SourceTable = "B Tab";
+
+    procedure PO()
+    begin
+        if Ping then
+            exit;
+    end;
+
+    procedure Ping(): Boolean
+    var
+        L: Record "B Log";
+    begin
+        L.Insert();
+        exit(true);
+    end;
+}
 tableextension 50104 "W Ext" extends "B Tab"
 {
     // ENG-639 (sol r2 P1-2): the workspace's own field on B's table, for `WPE`.
@@ -428,6 +458,56 @@ fn a_procedure_of_an_old_version_table_does_not_take_a_parensless_name() {
     );
 }
 
+/// ENG-603: a codeunit has no value members, so `C.Added`, which the loaded B lacks, or holds
+/// only with a parameter or as `local`, is a call of code not loaded (`no` before), whatever the
+/// reason it is not found. Control: the loaded B declares it, and it writes nothing.
+/// DISCRIMINATION, in `unseen_call` (`full::resolve_file_obligations`): keep only
+/// `ObjectNotInGraph`: the first three read `no`; add `MemberNotFound`: the second and third do.
+#[test]
+fn a_codeunit_member_an_old_version_lacks_is_a_call() {
+    let got = [
+        ("procedure Old()", "2.0.0.0"),
+        ("procedure Added(X: Integer)", "2.0.0.0"),
+        ("local procedure Added(): Boolean", "2.0.0.0"),
+        ("procedure Added(): Boolean", "1.0.0.0"),
+    ]
+    .map(|(member, required)| {
+        let b_cu = format!("codeunit 50003 \"B Cu\"\n{{\n    {member}\n    begin\n    end;\n}}\n");
+        let t = tempfile::tempdir().unwrap();
+        let ws = workspace(t.path(), &(b_tab("", "") + &b_cu), required);
+        answer(&ws, 50107, "CN", "B Log")
+    });
+    assert_eq!(got, ["unknown", "unknown", "unknown", "no"]);
+}
+
+/// ENG-631: B's field takes a page's bare name before the page's own procedure, which writes.
+/// Not known on the old version, where the field may be gone. An `Internal` field, which the page
+/// cannot see, does not take it (alc 18.0.41, probe c2proc); not known for a friend of B, which
+/// alc is not asked about.
+/// DISCRIMINATION, in `full::table_field_takes_name`: drop both `version_unsure` tests: the first
+/// row's old version reads `no`; drop the access test: the second row's control does; drop
+/// `friends_internal`: the friend does.
+#[test]
+fn a_field_of_another_app_before_the_pages_own_procedure() {
+    let got = |field: &str| rows(&b_tab(field, ""), &[(50108, "PO", "B Log")]);
+    assert_eq!(
+        got("        field(2; Ping; Boolean) { }"),
+        [row("50108 PO", "unknown", "no")]
+    );
+    let internal = "        field(2; Ping; Boolean) { Access = Internal; }";
+    assert_eq!(got(internal), [row("50108 PO", "unknown", "yes")]);
+
+    let t = tempfile::tempdir().unwrap();
+    let ws = workspace(t.path(), &b_tab(internal, ""), "1.0.0.0");
+    write(
+        &t.path().join("b/app.json"),
+        &format!(
+            r#"{{"id":"{B_ID}","name":"B628","publisher":"t","version":"1.0.0.0","runtime":"15.0","dependencies":[],"internalsVisibleTo":[{{"id":"62862862-0000-4000-8000-000000000629","name":"W628","publisher":"t"}}]}}"#
+        ),
+    );
+    assert_eq!(answer(&ws, 50108, "PO", "B Log"), "unknown");
+}
+
 /// ENG-647: the loaded B declares no field `Delete`, but the required version may add one, and
 /// then a parens-less `Delete` read is that field, not the operation (alc 18.0.41, probe
 /// `/work/.al-sem/engine-notes/eng647/probe.md`: `I := R.Delete;` binds the Record method
@@ -551,7 +631,7 @@ fn a_bare_name_in_an_extension_of_an_old_version_table_is_undecided() {
 /// table passes the field lookup on the old version too, but B's table may not be the version
 /// that runs (a receiver typed by B may be another table there), so the frame is not decided:
 /// `unknown`, never the `no` of a dropped field read. Control: the field read, `no`.
-/// DISCRIMINATION: drop `!version_unsure(table.app, ..)` from `with_frame`'s `version_sure`.
+/// DISCRIMINATION: drop `!version_unsure(table.app, ..)` from `full::table_field_takes_name`.
 #[test]
 fn a_workspace_field_on_an_old_version_table_inside_a_with_is_undecided() {
     let got = rows(&b_tab("", ""), &[(50104, "WPE", "B Log")]);
