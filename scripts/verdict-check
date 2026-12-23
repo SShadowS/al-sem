@@ -3,31 +3,43 @@
 # cdo-slot-guard: cdo info-any=-h,--help,--reports values=--alsem,--out,--table
 __doc__ = """scripts/verdict-check: do the judged findings still come out as they should? (TLS-479)
 
-    verdict-check <BCApps checkout> --alsem <binary> [--out <folder>] [--table <file>]
-    verdict-check --reports <folder> [--table <file>]
+    verdict-check <BCApps checkout> --alsem <binary> [--out <folder>] [--table <file>]...
+    verdict-check --reports <folder> [--table <file>]...
 
-`tests/verdicts/bcapps-29.0.tsv` holds findings on Microsoft's open BCApps source that
-were judged by reading the code: TRUE, NOISE, FALSE or UNSURE. This runs `alsem analyze`
-on each app the table names, on the commit the table names, and compares. The columns are
-explained at the top of the table. A run takes the Base App alone first (about 9 minutes
-on 6 cores), then the other apps two at a time. `--out` keeps the reports in a new or
+The tables in `tests/verdicts/` hold what alsem said about Microsoft's open BCApps source,
+judged by reading the code: findings (TRUE, NOISE, FALSE or UNSURE) and, in a table with a
+`question` column, answers of `alsem prove`. This runs alsem again on the commit the tables
+name, and compares. The columns are explained at the top of each table. Without `--table` it
+takes them all. A run takes the Base App's findings alone first (about 9 minutes on 6 cores),
+then the other apps two at a time, then the questions. `--out` keeps the reports in a new or
 empty folder; `--reports` judges such a folder again and runs nothing.
 
-A finding is known by its fingerprint. It fails (exit 1) when
+A finding is known by its fingerprint. A finding with a list of operations (d1's stands for a
+loop) is not looked at itself but by its operations, each known by its id at its place (file
+and line): a d1 row has that id in `fingerprint`. It fails (exit 1) when
   - a row with a `removed_by` card is still reported: the fix did not do its work;
   - such a row is gone, but its detector, or another one with the same number (d34-...),
     reports something at its place (file and line) that was not there when it was judged
     (`others`): perhaps the same finding under a new fingerprint. Read it, then give the
     row the new fingerprint or add that one to `others`;
-  - a TRUE row without a card is gone: a change hides a real finding.
+  - a TRUE row without a card is gone: a change hides a real finding;
+  - a TRUE operation is reported, but its line in the loop is not among those the finding's
+    text names: the terminal shows only that text;
+  - over a quarter of the operations without a card, and at least 10, are gone: perhaps only
+    their ids have changed.
 It only tells about other rows that are gone (a fix fills in `removed_by`).
 
 Every detector of the table, and every other one alsem has with the same number, is asked for
 by name, so one that is off by default is judged like any other; a report that does not list
 all of them as run is refused. One alsem does not have any more counts as removed.
 
+An answer is right when it is the row's `truth` (`unknown` for `open`), wrong when it is
+another yes or no, and else undecided. It fails when it is worse than the row's `answer`, and
+tells about the ones that are better: the change that made them so writes the new answer into
+the row, with its card in `fixed_by`. The path an answer shows is not looked at.
+
 Exit 2: refused (another commit, a changed checkout or one with ignored files in it, an
-app that failed, a bad table).
+app that failed, a question without an answer, a bad table).
 """
 import argparse
 import json
@@ -40,9 +52,11 @@ from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-TABLE = Path(__file__).resolve().parents[1] / "tests/verdicts/bcapps-29.0.tsv"
+TABLES = Path(__file__).resolve().parents[1] / "tests/verdicts"
 COLUMNS = ["detector", "fingerprint", "app", "file", "line", "others", "verdict", "cause",
            "judge", "earlier", "removed_by"]
+QUESTION_COLUMNS = ["question", "routine", "answer", "truth", "verdict", "cause", "judge", "fixed_by"]
+CARD = re.compile(r"([A-Z]+-\d+)?")
 SOURCE = re.compile(r"# source: microsoft/BCApps ([0-9a-f]{40})")
 BASE = {"BaseApp": "Layers/W1/BaseApp", "SystemApp": "System Application/App",
         "BusinessFoundation": "Business Foundation/App"}
@@ -53,23 +67,42 @@ def die(why):
     sys.exit(2)
 
 
-def read_table(path):
-    """(the source commit, the rows as dicts)."""
-    commit, rows, seen = None, [], set()
+def good_finding(r):
+    return (r["verdict"] in ("TRUE", "NOISE", "FALSE", "UNSURE") and r["line"].isdigit()
+            and re.fullmatch(r"([0-9a-z/]+(,[0-9a-z/]+)*)?", r["others"]) and CARD.fullmatch(r["removed_by"]))
+
+
+def rank(answer, truth):
+    """2: right, 1: undecided, 0: wrong."""
+    if answer == {"open": "unknown"}.get(truth, truth):
+        return 2
+    return 1 if answer == "unknown" else 0
+
+
+def good_question(r):
+    if r["answer"] not in ("yes", "no", "unknown") or r["truth"] not in ("yes", "no", "open"):
+        return False
+    ranks = {"RIGHT": (2,), "FAIR": (2,), "SOLVABLE": (1,), "WRONG": (0,), "WEAK": (0, 2)}
+    return rank(r["answer"], r["truth"]) in ranks.get(r["verdict"], ()) and CARD.fullmatch(r["fixed_by"])
+
+
+def read_table(path, seen):
+    """(the source commit, the rows as dicts). `seen`: the rows of all tables so far."""
+    commit, rows = None, []
     lines = [x for x in path.read_text(encoding="utf-8").split("\n") if x]
     for x in lines:
         m = SOURCE.fullmatch(x)
         commit = m[1] if m else commit
     body = [x.split("\t") for x in lines if not x.startswith("#")]
-    if commit is None or not body or body[0] != COLUMNS:
-        die(f"{path}: no `# source: microsoft/BCApps <commit>` line, or other columns than {COLUMNS}")
+    if commit is None or not body or body[0] not in (COLUMNS, QUESTION_COLUMNS):
+        die(f"{path}: no `# source: microsoft/BCApps <commit>` line, or other columns than {COLUMNS} or {QUESTION_COLUMNS}")
+    if len(body) == 1:
+        die(f"{path}: no rows")
+    good, names = (good_finding, 3) if body[0] == COLUMNS else (good_question, 2)
     for f in body[1:]:
-        r = dict(zip(COLUMNS, f))
-        key = tuple(f[:3])
-        if (len(f) != len(COLUMNS) or r["verdict"] not in ("TRUE", "NOISE", "FALSE", "UNSURE")
-                or not r["line"].isdigit() or key in seen
-                or not re.fullmatch(r"([0-9a-f]+(,[0-9a-f]+)*)?", r["others"])
-                or not re.fullmatch(r"([A-Z]+-\d+)?", r["removed_by"])):
+        r = dict(zip(body[0], f))
+        key = tuple(f[:names])
+        if len(f) != len(body[0]) or key in seen or not good(r):
             die(f"{path}: a bad or repeated row: {f}")
         seen.add(key)
         rows.append(r)
@@ -100,13 +133,45 @@ def known_detectors(alsem):
             die(f"{alsem} does not list its detectors ({e!r}) {said}")
 
 
-def analyze(alsem, app, folders, detectors, work, out):
-    """One app's report into `out`."""
+def workspace(app, folders, work):
+    """A copy of the app: the list of source folders goes into it, and the checkout stays clean."""
     deps = [] if app == "SystemApp" else [str(p) for n, p in folders.items() if n in BASE and n != app]
     ws = work / app
-    # A copy: the list of source folders goes into the workspace, and the checkout stays clean.
     shutil.copytree(folders[app], ws)
     (ws / "al-sem.dependencies.json").write_text(json.dumps({"sources": deps}))
+    return ws
+
+
+def prove(alsem, folders, questions, work, out):
+    """The answers, in the rows' order, into `out`."""
+    ws, answers = workspace("BaseApp", folders, work), []
+    # 40 at a time: one batch of 258 took more than 17 GB.
+    for i in range(0, len(questions), 40):
+        jobs = [{"argv": ["prove", str(ws), r["routine"], r["question"], "--deterministic"],
+                 "stdout": str(work / f"{n}.json"), "stderr": str(work / f"{n}.err")}
+                for n, r in enumerate(questions[i:i + 40], i)]
+        (work / "jobs.json").write_text(json.dumps({"jobs": jobs}))
+        run = subprocess.run([alsem, "batch", str(work / "jobs.json")], capture_output=True, text=True)
+        # One line per job, in order. For a routine it does not find, prove writes `unknown` and exits 2.
+        lines = run.stdout.splitlines()
+        for n, j in enumerate(jobs):
+            try:
+                if (code := json.loads(lines[n])["exit"]) != 0:
+                    raise ValueError(f"exit {code}")
+                p = json.loads(Path(j["stdout"]).read_text())["payload"]
+                answers.append([p["question"], j["argv"][2], p["result"]["answer"]])
+            except (OSError, ValueError, LookupError, TypeError) as e:
+                err = Path(j["stderr"])
+                said = (err.read_text() if err.is_file() else "") + run.stderr
+                raise RuntimeError(f"no answer to {j['argv'][2:4]} ({e!r}), alsem batch exit {run.returncode}: "
+                                   f"{said.strip()[-400:]}")
+    (out / "prove.json").write_text(json.dumps(answers))
+    shutil.rmtree(ws)
+
+
+def analyze(alsem, app, folders, detectors, work, out):
+    """One app's report into `out`."""
+    ws = workspace(app, folders, work)
     with open(out / f"{app}.json", "wb") as f:
         r = subprocess.run([alsem, "analyze", str(ws), "--format", "json", "--deterministic",
                             "--detector", ",".join(detectors)],
@@ -116,7 +181,7 @@ def analyze(alsem, app, folders, detectors, work, out):
     shutil.rmtree(ws)
 
 
-def run_all(checkout, commit, alsem, rows, out):
+def run_all(checkout, commit, alsem, rows, questions, out):
     def git(*a):
         return subprocess.run(["git", "-C", checkout, *a], capture_output=True, text=True, check=True).stdout.strip()
     try:
@@ -130,6 +195,17 @@ def run_all(checkout, commit, alsem, rows, out):
     apps = sorted({r["app"] for r in rows})
     if missing := [a for a in apps if a not in folders]:
         die(f"no folder for {missing} in {checkout}")
+    if rows:
+        run_findings(alsem, folders, rows, apps, out)
+    if questions:
+        with tempfile.TemporaryDirectory() as t:
+            try:
+                prove(alsem, folders, questions, Path(t), out)
+            except (OSError, RuntimeError) as e:
+                die(e)
+
+
+def run_findings(alsem, folders, rows, apps, out):
     named, known = {r["detector"] for r in rows}, known_detectors(alsem)
     # With every id of the same number: a finding can move to an id that has no row yet.
     detectors = sorted(d for d in known if family(d) in {family(n) for n in named})
@@ -158,35 +234,72 @@ def place(detector, app, file, line):
     return family(detector), app, file, line
 
 
+def parts(f):
+    """(fingerprint or id, location, whether the text shows it) of a finding, or of each of its operations."""
+    if "operations" not in f:
+        return [(f["fingerprint"], f["primaryLocation"], True)]
+    lines = set(re.findall(r"^line (\d+)[:,]", f["rootCause"], re.M))
+    return [(o["id"], o["location"], str(o["inLoop"]["location"]["line"]) in lines) for o in f["operations"]]
+
+
 def read_reports(rows, folder):
-    """(the rows reported, the other fingerprints per place, the detectors alsem dropped)."""
+    """(the rows reported, with whether the text shows them; the other fingerprints per place; the
+    detectors alsem dropped)."""
     try:
         # Written last: without it the run did not finish.
         ids = json.loads((folder / "detectors.json").read_text())
         asked, removed = set(ids["asked"]), set(ids["removed"])
     except (OSError, ValueError, KeyError, TypeError) as e:
         die(f"{folder}/detectors.json cannot be read ({e!r})")
-    labelled = {(r["detector"], r["fingerprint"], r["app"]) for r in rows}
+    labelled = {(r["detector"], r["fingerprint"], r["app"]): place(r["detector"], r["app"], r["file"], r["line"])
+                for r in rows}
     want = defaultdict(set)
     for r in rows:
         want[r["app"]].add(r["detector"])
-    reported, unlabelled = set(), defaultdict(set)
+    reported, unlabelled = {}, defaultdict(set)
     for app, names in want.items():
         try:
             p = json.loads((folder / f"{app}.json").read_text())["payload"]
             ran = {s["detector"] for s in p["summary"]["detectorStats"]}
             for f in p["findings"]:
-                key, at = (f["detector"], f["fingerprint"], app), f["primaryLocation"]
-                if key in labelled:
-                    reported.add(key)
-                else:
-                    unlabelled[place(key[0], app, at["file"].removeprefix("ws:"), str(at["line"]))].add(key[1])
+                for name, at, shown in parts(f):
+                    key = (f["detector"], name, app)
+                    here = place(key[0], app, at["file"].removeprefix("ws:"), str(at["line"]))
+                    # An operation's id ends in its number in the routine: at another place it is another operation.
+                    if key in labelled and ("operations" not in f or labelled[key] == here):
+                        reported[key] = shown
+                    else:
+                        unlabelled[here].add(name)
         except (OSError, ValueError, KeyError, TypeError) as e:
             die(f"{folder}/{app}.json cannot be read ({e!r})")
         # An id without a row too: alsem goes on when a detector fails, and a finding may be under it now.
         if not_run := (names | asked) - ran - removed:
             die(f"{app}: the report does not say these detectors ran: {sorted(not_run)}")
     return reported, unlabelled, removed
+
+
+def judge_answers(questions, folder):
+    """(what fails, what is better than its row says), as text."""
+    try:
+        now = {(q, routine): answer for q, routine, answer in json.loads((folder / "prove.json").read_text())}
+        missing = [r["routine"] for r in questions if now.get((r["question"], r["routine"])) not in ("yes", "no", "unknown")]
+    except (OSError, ValueError, TypeError) as e:
+        die(f"{folder}/prove.json cannot be read ({e!r})")
+    if missing:
+        die(f"{folder}/prove.json has no answer for {missing}")
+
+    failed, better, count = [], [], Counter()
+    for r in questions:
+        a = now[r["question"], r["routine"]]
+        was, is_now = rank(r["answer"], r["truth"]), rank(a, r["truth"])
+        count[is_now] += 1
+        name = f"{r['question']} {r['routine']}: {a}, was {r['answer']}, truth {r['truth']} ({r['verdict']} {r['cause']})"
+        if is_now < was:
+            failed.append(f"a worse answer: {name}")
+        elif is_now > was:
+            better.append(f"better than the row says: {name}")
+    print(f"prove: {count[2]} right, {count[1]} undecided, {count[0]} wrong")
+    return failed, better
 
 
 def main():
@@ -196,21 +309,27 @@ def main():
     ap.add_argument("--alsem")
     ap.add_argument("--out", type=Path)
     ap.add_argument("--reports", type=Path)
-    ap.add_argument("--table", type=Path, default=TABLE)
+    ap.add_argument("--table", type=Path, action="append")
     a = ap.parse_args()
     if bool(a.reports) == bool(a.checkout and a.alsem):
         ap.error("give a checkout and --alsem, or --reports")
-    commit, rows = read_table(a.table)
+    seen = set()
+    tables = [read_table(t, seen) for t in a.table or sorted(TABLES.glob("*.tsv"))]
+    if len({c for c, _ in tables}) != 1:
+        die("the tables name different commits, or there is none")
+    commit, every = tables[0][0], [r for _, t in tables for r in t]
+    rows, questions = [r for r in every if "detector" in r], [r for r in every if "question" in r]
     with tempfile.TemporaryDirectory() as t:
         folder = a.reports or a.out or Path(t)
         if not a.reports:
             folder.mkdir(parents=True, exist_ok=True)
             if any(folder.iterdir()):
                 die(f"{folder} is not empty: another run's reports would be judged with this one's")
-            run_all(a.checkout, commit, a.alsem, rows, folder)
-        reported, unlabelled, removed = read_reports(rows, folder)
+            run_all(a.checkout, commit, a.alsem, rows, questions, folder)
+        reported, unlabelled, removed = read_reports(rows, folder) if rows else ({}, {}, set())
+        failed, better = judge_answers(questions, folder) if questions else ([], [])
 
-    failed, gone, left = [], [], defaultdict(Counter)
+    gone, left = [], defaultdict(Counter)
     for r in rows:
         there = (r["detector"], r["fingerprint"], r["app"]) in reported
         name = f"{r['detector']} {r['fingerprint']} {r['app']} {r['file']}:{r['line']} ({r['verdict']} {r['cause']})"
@@ -218,6 +337,8 @@ def main():
         if there:
             if r["removed_by"]:
                 failed.append(f"still reported after {r['removed_by']}: {name}")
+            elif r["verdict"] == "TRUE" and not reported[r["detector"], r["fingerprint"], r["app"]]:
+                failed.append(f"a TRUE operation is not in the finding's text: {name}")
             continue
         new = unlabelled[place(r["detector"], r["app"], r["file"], r["line"])] - set(r["others"].split(","))
         if new:
@@ -227,16 +348,21 @@ def main():
                 f"{'a TRUE finding is gone' if r['verdict'] == 'TRUE' else 'gone, no removed_by yet'}: {name}")
         elif new:
             failed.append(f"gone after {r['removed_by']}, but read this: {name}")
+    # Only an operation's id has a slash.
+    operations = [(r["detector"], r["fingerprint"], r["app"]) in reported
+                  for r in rows if "/" in r["fingerprint"] and not r["removed_by"] and r["detector"] not in removed]
+    if (lost := operations.count(False)) >= 10 and lost * 4 > len(operations):
+        failed.append(f"{lost} of {len(operations)} operations are gone: the ids may have changed")
     for d in sorted(removed):
         print(f"alsem has no detector {d} any more: its rows count as gone")
-    for x in gone:
+    for x in better + gone:
         print(x)
     print("still reported, per detector (TRUE NOISE FALSE UNSURE):")
     for d, c in sorted(left.items()):
         print(f"  {d}: {c['TRUE']} {c['NOISE']} {c['FALSE']} {c['UNSURE']}")
     for x in failed:
         print(f"FAIL: {x}")
-    print(f"verdict-check: {'FAILED' if failed else 'PASS'} ({len(rows)} rows, {len(gone)} gone without a card, {len(failed)} wrong)")
+    print(f"verdict-check: {'FAILED' if failed else 'PASS'} ({len(every)} rows, {len(gone)} gone without a card, {len(failed)} wrong)")
     return 1 if failed else 0
 
 
