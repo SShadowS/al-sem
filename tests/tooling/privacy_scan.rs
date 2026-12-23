@@ -402,6 +402,94 @@ fn paths_and_ratios_in_a_text_line() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// ⟨TLS-425⟩ A copied line whose quotes are escaped, and a name or a copied line that only two
+/// lines in a row hold together. `hit` is empty for a clean text.
+#[test]
+fn escaped_and_wrapped_text_is_seen() {
+    let escaped = PRIVATE.replace('"', "\\\"");
+    let twice = escaped.replace('\\', "\\\\").replace('"', "\\\"");
+    let (a, b) = PRIVATE.split_at(PRIVATE.find("\"Amount\"").unwrap());
+    let cases = [
+        (format!("let x = \"{escaped}\";\n"), "n.md:1: source"),
+        (format!("{{\"x\": \"{twice}\"}}\n"), "n.md:1: source"),
+        // Another field: no copy.
+        (
+            format!("let x = \"{}\";\n", escaped.replace("Including", "Without")),
+            "",
+        ),
+        (
+            "/// the Unreleased\n    /// Ledger table\n".into(),
+            "n.md:2: name (wrapped",
+        ),
+        (
+            "let x = \"the Unreleased \\\n    Ledger table\";\n".into(),
+            "n.md:2: name (wrapped",
+        ),
+        (
+            "- for Acme\n  Partner only\n".into(),
+            "n.md:2: partner (wrapped",
+        ),
+        (
+            format!("// {a}\n// {b}\n"),
+            "n.md:2: source (a copied line, wrapped",
+        ),
+        (
+            format!(
+                "let x = \"{} \\\n    {}\";\n",
+                a.trim().replace('"', "\\\""),
+                b.replace('"', "\\\"")
+            ),
+            "n.md:2: source (a copied line, wrapped",
+        ),
+        // Broken where the private line has no space.
+        (
+            PRIVATE.replace('(', "(\n    "),
+            "n.md:2: source (a copied line, wrapped",
+        ),
+        // The words apart, or in the other order.
+        ("the Unreleased\nold Ledger\n".into(), ""),
+        ("the Ledger\nUnreleased\n".into(), ""),
+        ("the Unreleased\n\nLedger\n".into(), ""),
+    ];
+    for (text, hit) in &cases {
+        let f = Fixture::new();
+        // Twice: a hunk that another file follows, and the last one.
+        f.commit(&[("n.md", text.as_bytes()), ("z.md", text.as_bytes())], "c");
+        let (code, out) = f.scan(&[]);
+        assert_eq!(code, Some(i32::from(!hit.is_empty())), "{text}: {out}");
+        assert!(out.contains(hit), "{text}: {out}");
+        let last = hit.replace("n.md", "z.md");
+        assert!(out.contains(&last), "{text}: {out}");
+    }
+    // In a commit message too.
+    let f = Fixture::new();
+    f.commit(&[], "c\n\nabout the Unreleased\nLedger table");
+    let (code, out) = f.scan(&[]);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(out.contains("message line 4: name (wrapped"), "{out}");
+    // (the file before, the file after, the hit): one half may be older than the commit, two
+    // added lines with an old one between them are no pair, and what was there stays quiet.
+    let hit = "n.md:2: name (wrapped";
+    for (before, after, hit) in [
+        ("the Unreleased\n", "the Unreleased\nLedger table\n", hit),
+        ("Ledger table\n", "the Unreleased\nLedger table\n", hit),
+        ("middle\n", "the Unreleased\nmiddle\nLedger table\n", ""),
+        (
+            "the Unreleased\nLedger table\n",
+            "the Unreleased\nLedger table\nmore\n",
+            "",
+        ),
+    ] {
+        let mut f = Fixture::new();
+        f.commit(&[("n.md", before.as_bytes())], "c");
+        f.base = "HEAD~1".into();
+        f.commit(&[("n.md", after.as_bytes())], "c");
+        let (code, out) = f.scan(&[]);
+        assert_eq!(code, Some(i32::from(!hit.is_empty())), "{after}: {out}");
+        assert!(out.contains(hit), "{after}: {out}");
+    }
+}
+
 /// ⟨TLS-454⟩ A path list with no `checkout=` line, or an empty one, is refused, and so is a
 /// released snapshot with no .al file; with no path list at all the verdict line says what
 /// was not checked.
