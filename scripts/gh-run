@@ -26,6 +26,7 @@ ghr_find() {
     local ghr_out
     ghr_out=$(ghr_call run list --workflow "$1" --branch "$2" --event workflow_dispatch \
         --json databaseId,headSha,displayTitle --limit 50) || return 1
+    [[ -n "$ghr_out" ]] || return 1 # ⟨TLS-483⟩ no run is `[]`; nothing at all is no answer
     ghr_ids=$(jq -r --arg s "$3" --arg t "$4" \
         '.[] | select(($s == "" or .headSha == $s) and .displayTitle == $t) | .databaseId' <<<"$ghr_out") || return 1
     ghr_heads=$(jq -r --arg s "$3" --arg t "$4" \

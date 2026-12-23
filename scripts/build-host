@@ -478,6 +478,8 @@ export CDO_SLOT_DIR=$w/cdo-slot
 export ALSEM_BUILD_HOST_RUN=$run # cdo-before-after then times nothing
 [ "$cdo" = 1 ] && export CDO_WS=$cdo_ws
 cd "$t" || fail "no $t"
+# From this line on the run counts as started: no `fail` after it, and --any shows what follows.
+echo "build-host: run $run in $t at ${sha:0:12}, grammar ${gsha:0:12}, cores 0-$hi$([ "$cdo" = 1 ] && echo ", CDO slot held"), waited $waited s"
 # ⟨TLS-439⟩ A copy of the crate (same names and versions) built into this target/ shares the cargo
 # records of the head, wherever the copy sits; one inside target/ leaves records whose paths point
 # at the copy, and later head builds check its files (tar keeps old times), say "Fresh" and keep an
@@ -492,7 +494,6 @@ for c in $(git ls-files -- "*Cargo.toml" | xargs -r sed -n "s/^name = \"\([A-Za-
 done
 copy=$(find target -maxdepth 3 -name Cargo.toml -exec grep -l "^name = \"al-sem\"" {} + 2>/dev/null | head -n 1)
 [ -z "$copy" ] || echo "build-host: warning: a copy of the crate in $t/$copy; build it only into a CARGO_TARGET_DIR of its own, or later builds here keep an old binary (TLS-439)"
-echo "build-host: run $run in $t at ${sha:0:12}, grammar ${gsha:0:12}, cores 0-$hi$([ "$cdo" = 1 ] && echo ", CDO slot held"), waited $waited s"
 rc=0
 # A process the command leaves behind holds no run or CDO slot, but keeps its lane (fd 5):
 # the next run of the lane would move the worktree under it.
@@ -684,6 +685,9 @@ beats() {
 mkdir -p "$lanes" || { say "cannot make $lanes"; exit 2; }
 # A run that `stop` ended says so, with an exit code that no caller takes for "try again".
 unless_stopped() { [[ ! -e "$out/stopped" ]] || { say "run $run was stopped by build-host stop"; exit 77; }; }
+# ⟨TLS-483⟩ shown: an --any run asks again and again, so what a try says before the run has started
+# stays in the log; `why` says it once.
+shown() { if ((any)); then sed -un "/^build-host: run $run in /,\$p"; else cat; fi; }
 # attempt <sha> <wait_s> <command...>: one try on the chosen host. 0: the command ran to its end
 # (`rc`). 1: it surely never started there (`why`). A session lost on the way ends this run (75):
 # the command may have started, so nothing may start it a second time.
@@ -696,7 +700,7 @@ attempt() {
     unless_stopped
     send "$commit" || return 1
     remote_call run "$lane" "$commit" "$gsha" "$cdo" "$mem" "$wait" "$run" "$silence_s" "$places" \
-        "${#fetch[@]}" "${fetch[@]}" "$@" 2>&1 < <(exec 2>/dev/null 9>&-; beats) | tee -a "$out/log"
+        "${#fetch[@]}" "${fetch[@]}" "$@" 2>&1 < <(exec 2>/dev/null 9>&-; beats) | tee -a "$out/log" | shown
     st=("${PIPESTATUS[@]}")
     src=${st[0]}
     ((st[1] == 0)) || { say "could not keep the run's log in $out/log (tee exit ${st[1]}); exit unknown"; exit 75; }

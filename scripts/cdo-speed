@@ -4754,6 +4754,10 @@ def main():
     if bad:
         log(f"REFUSED: {'; '.join(bad)}")
         return 2
+    # ⟨TLS-483⟩ Another lane's run may go on beside this one there. Its builds are fine.
+    if os.environ.get("ALSEM_BUILD_HOST_RUN") and not (args.warm or args.build_only):
+        log("REFUSED: a scripts/build-host run times nothing (other runs go on beside it)")
+        return 2
 
     if not sys.platform.startswith("linux"):
         log("this gate reads /proc: Linux only")

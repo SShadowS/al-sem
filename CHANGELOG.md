@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (TLS-483: an empty answer from GitHub, and three smaller points)
+
+- `scripts/gh-gate` refuses a green run whose details come back empty; the check passed before.
+  Its "trying again" line names the exit code of the failed call.
+- `scripts/build-host run --any` no longer prints `build-host: exit 75` for every try while it
+  still waits.
+- `scripts/cdo-speed` times nothing inside a `scripts/build-host` run; it still builds there.
+
 ### Changed (TLS-488: the build machines are named in a private file)
 
 - `scripts/build-host` and `scripts/remote-gate` read their machines from
