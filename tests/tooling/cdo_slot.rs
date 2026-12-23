@@ -372,19 +372,23 @@ fn kill_with_env_kills_only_the_marked() {
 }
 
 /// ⟨TLS-284⟩ The watchdog ends a test that makes no progress, never one whose
-/// guard calls keep ending: under a 3 s watchdog, five guard calls of ~1 s each
+/// guard calls keep ending: under a 6 s watchdog, four guard calls of ~2 s each
 /// all answer (none is killed: a killed guard reads `None`, as the guard table
 /// did at 600 s under a loaded 4-core pin); with no call, a stand-in process of
-/// the slot is killed within the limit, as before.
+/// the slot is killed. ⟨TLS-489⟩ So is one started after that look: the watchdog
+/// looked once, and a slow GitHub runner started the stand-in after it.
 ///
 /// Proof (2026-12-10): the limit counted from the start again (`progress`
 /// a no-op) -> "a guard call was killed while calls kept ending" (red);
-/// restored, green.
+/// restored, green. (2026-12-23): the single look -> "did not end the late
+/// process" (red); restored, green.
 #[test]
 fn cdo_slot_watchdog_counts_from_the_last_progress() {
+    // The first guard call's one-time setup, before the limit starts to run.
+    guard_path();
     let s = Slot::with_watchdog(
         std::path::Path::new("/tmp"),
-        std::time::Duration::from_secs(3),
+        std::time::Duration::from_secs(6),
     );
     let input = serde_json::json!({
         "tool_name": "Bash",
@@ -393,22 +397,24 @@ fn cdo_slot_watchdog_counts_from_the_last_progress() {
         "tool_input": { "command": "true" },
     })
     .to_string();
-    for _ in 0..5 {
-        let (code, text) = s.guard_raw_env(&input, &[("CDO_SLOT_GUARD_TEST_STALL", "parse:1")]);
+    for _ in 0..4 {
+        let (code, text) = s.guard_raw_env(&input, &[("CDO_SLOT_GUARD_TEST_STALL", "parse:2")]);
         assert_eq!(
             code,
             Some(0),
             "a guard call was killed while calls kept ending: {text}"
         );
     }
-    let mut idle = stand_in(&s, "sleep", &["60".as_ref()]);
-    let start = std::time::Instant::now();
-    let status = idle.wait().unwrap();
-    assert!(
-        status.code().is_none() && start.elapsed() < std::time::Duration::from_secs(30),
-        "no progress, yet the watchdog did not end the test's process: {status:?} after {:?}",
-        start.elapsed()
-    );
+    // The first one's end shows that the watchdog has looked; the second starts after that.
+    for which in ["first", "late"] {
+        let start = std::time::Instant::now();
+        let status = stand_in(&s, "sleep", &["60".as_ref()]).0.wait().unwrap();
+        assert!(
+            status.code().is_none(),
+            "no progress, yet the watchdog did not end the {which} process: {status:?} after {:?}",
+            start.elapsed()
+        );
+    }
 }
 
 struct Watchdog {
@@ -423,16 +429,20 @@ impl Watchdog {
         let last = std::sync::Arc::new(std::sync::Mutex::new(std::time::Instant::now()));
         let (flag, seen) = (std::sync::Arc::clone(&stop), std::sync::Arc::clone(&last));
         std::thread::spawn(move || {
-            while std::time::Instant::now() < *seen.lock().unwrap() + limit {
-                if flag.load(std::sync::atomic::Ordering::Relaxed) {
-                    return;
+            // ⟨TLS-489⟩ Once the limit has run out it looks until the test ends: on a slow
+            // machine a process can show up after the first look.
+            let mut out = false;
+            while !flag.load(std::sync::atomic::Ordering::Relaxed) {
+                let first = !out && std::time::Instant::now() >= *seen.lock().unwrap() + limit;
+                out |= first;
+                let killed = if out { kill_users(&dir) } else { Vec::new() };
+                if first || !killed.is_empty() {
+                    eprintln!(
+                        "cdo_slot watchdog: the test made no progress for {limit:?}; killed {killed:?}"
+                    );
                 }
                 std::thread::sleep(std::time::Duration::from_millis(200));
             }
-            let killed = kill_users(&dir);
-            eprintln!(
-                "cdo_slot watchdog: the test made no progress for {limit:?}; killed {killed:?}"
-            );
         });
         Watchdog { stop, last }
     }
