@@ -38,9 +38,10 @@
 # untimed CDO probe) also takes ~/work/locks/cdo.lock, one at a time, starts with
 # 20 GB available, and sets CDO_WS to the `cdo_ws=` line of ~/work/build-host.conf there
 # (kept on server1 only). A run waits up to 30 min
-# for its slot and memory, then gives up (75). ⟨TLS-436⟩ The order: its lane, the CDO slot, a run
-# place, the memory. A --cdo run that holds the CDO slot gets the next free place before plain
-# runs. Its first line there says how long it waited; the run folder's `push` file how long the
+# for its slot and memory, then gives up (75). ⟨TLS-486⟩ The order: its lane, then the CDO slot and
+# a run place in one step (it holds neither while it waits for the other), then the memory (it keeps
+# both while it waits for that). ⟨TLS-436⟩ A --cdo run that
+# lacks only a place gets the next free one before plain runs. Its first line there says how long it waited; the run folder's `push` file how long the
 # pushes took. ⟨TLS-437⟩ Each bare repo keeps `refs/keep/<lane>` at what the lane ran last, so a
 # push sends only what server1 does not have. ⟨TLS-474⟩ The CDO slot and the places go to waiters
 # in order of arrival (~/work/locks/queue-*); one that gives up and asks again within a minute keeps
@@ -155,10 +156,19 @@ held() {
 # ⟨TLS-474⟩ The CDO slot and the run places serve in arrival order. A waiter has a ticket,
 # locks/queue-<cdo|run>/<arrival, ns>.<lane>.<PID>, and keeps it locked: one nobody locks is dead.
 waits() { [ -e "$1" ] && ! flock -n -s 0 2>/dev/null <"$1"; }
+# Does a --cdo run lack only a place? The CDO slot is free and somebody waits for it.
+cdo_ready() {
+    local t
+    flock -n locks/cdo.lock true 2>/dev/null || return 1
+    for t in locks/queue-cdo/*; do
+        waits "$t" && return 0
+    done
+    return 1
+}
 queue() {
     local t n list=""
-    # Held whole only by the CDO slot holder that waits for a place; it goes before the tickets.
-    [ "$1" = run ] && ! flock -n -s locks/cdo-next.lock true 2>/dev/null && list="the cdo slot holder"
+    # It goes before the tickets for a place.
+    [ "$1" = run ] && cdo_ready && list="the first cdo run"
     for t in "locks/queue-$1"/*; do
         waits "$t" || continue
         t=${t##*/} n=${t%.*} # <arrival>.<lane>
@@ -268,6 +278,8 @@ if [ "$1" = stop ]; then
     exit 0
 fi
 if [ "$1" = status ]; then
+    # Its looks take each lock for a moment: kept apart from the tries, which would find it busy.
+    exec 4>locks/cdo-next.lock; flock -w 5 4
     lanes=$(cd wt && ls -1 2>/dev/null | tr "\n" " ")
     runs=""
     for ((i = 0; i < $2; i++)); do runs+="${runs:+/}$(held "locks/build$i.lock")"; done
@@ -321,10 +333,12 @@ if [ "$cdo" = 1 ]; then
 fi
 began=$SECONDS deadline=$((SECONDS + wait_s))
 # The lane first (one run per lane: its worktree is moved to the commit of each run;
-# waiting for it holds no run slot), then the CDO slot for --cdo, a run slot (2), the memory.
-# ⟨TLS-436⟩ The CDO slot before a run slot: a --cdo run waiting for the CDO slot holds no run
-# place, so it never stops a plain run. One that has the CDO slot and waits for a place holds
-# locks/cdo-next.lock: plain runs take a place only while nobody holds it, so it gets the next.
+# waiting for it takes no ticket and holds nothing), then in ONE step a run place and, for --cdo,
+# the CDO slot; then the memory. ⟨TLS-486⟩ No run waits for one of the two while it holds the other.
+# ⟨TLS-436⟩ A --cdo run that lacks only a place gets the next one before plain runs (`cdo_ready`);
+# one that waits for the CDO slot stops no plain run. Copies from before TLS-486, until their lanes
+# rebase: a --cdo run keeps the slot and locks/cdo-next.lock while it waits for a place, so it gets
+# the next one; a plain run does not ask `cdo_ready` and may go first.
 exec 5>"locks/lane-$lane.lock"
 until flock -n 5; do
     [ "$SECONDS" -lt "$deadline" ] || fail "another run of lane $lane stayed busy for ${wait_s} s"
@@ -357,45 +371,43 @@ turn() {
 # Served: the ticket goes, and the lock names its holder.
 served() { rm -f "$ticket"; exec 3>&-; echo "$$ $lane since $(date -u +%H:%MZ)" >"locks/$1.by"; }
 late() { rm -f "$ticket"; echo "$came $(date +%s%N)" >"locks/left-$joined-$lane"; fail "$@"; }
-if [ "$cdo" = 1 ]; then
-    exec 6>locks/cdo.lock
-    enqueue cdo
-    until turn && flock -n 6; do
-        [ "$SECONDS" -lt "$deadline" ] || late "the CDO slot stayed busy for ${wait_s} s"
-        sleep 5
-    done
-    served cdo.lock
-fi
-exec 4>locks/cdo-next.lock 7>/dev/null
-# A place: a --cdo run asks with cdo-next held (exclusive, kept until it has one), a plain
-# run only with it shared (no --cdo run waits), and lets it go at once.
+exec 4>locks/cdo-next.lock 6>locks/cdo.lock 7>/dev/null
 place() {
-    if [ "$cdo" = 1 ]; then
-        flock -n 4 || return 1
-    else
-        flock -n -s 4 || return 1
-    fi
     for ((i = 0; i < places; i++)); do
         got=build$i.lock
-        exec 7>"locks/$got" && flock -n 7 && { flock -u 4; return 0; }
+        exec 7>"locks/$got" && flock -n 7 && return 0
     done
-    [ "$cdo" = 1 ] || flock -u 4
     return 1
 }
-# Plain runs ask often (a try costs nothing); the CDO holder needs no hurry: nobody else takes the place.
-poll=0.2
-# A plain run holds cdo-next shared for a few ms: the CDO holder waits those out once, so no
-# place that frees in its first second goes to a plain run.
-if [ "$cdo" = 1 ]; then
-    poll=1
-    flock -w 5 4 || late "cannot claim the next run place"
-else
-    enqueue run
-fi
-until { [ "$cdo" = 1 ] || turn; } && place; do
-    [ "$SECONDS" -lt "$deadline" ] || late "every run place stayed busy for ${wait_s} s"
+# One try, alone under cdo-next (held for a few ms): all this run needs, or nothing.
+try() {
+    local rc=1
+    flock -w 1 4 || return 1
+    if [ "$cdo" = 1 ]; then
+        busy="the line for the CDO slot"
+        if turn; then
+            busy="the CDO slot"
+            if flock -n 6; then
+                busy="every run place"
+                place && rc=0 || flock -u 6
+            fi
+        fi
+    else
+        busy="every run place"
+        turn && ! cdo_ready && place && rc=0
+    fi
+    flock -u 4
+    return "$rc"
+}
+# A plain run asks more often than a --cdo run: a place kept for a ready --cdo run stands free for
+# at most a second.
+if [ "$cdo" = 1 ]; then poll=1; enqueue cdo; else poll=0.2; enqueue run; fi
+busy=""
+until try; do
+    [ "$SECONDS" -lt "$deadline" ] || late "${busy:-every run place} stayed busy for ${wait_s} s"
     sleep "$poll"
 done
+[ "$cdo" = 0 ] || served cdo.lock
 served "$got"
 exec 4>&-
 until [ "$(avail)" -ge "$mem" ]; do
