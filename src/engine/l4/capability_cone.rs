@@ -383,16 +383,6 @@ fn parse_data_scope(text: &str) -> String {
 
 use crate::program::body::capability::io::is_file_write_call;
 
-/// True when a declared type names a Page or Report (al-sem
-/// `ui-window-open.ts` `isPageOrReportType`).
-fn is_page_or_report_type(declared_type: &str) -> bool {
-    let lower = declared_type.fold_identifier();
-    lower == "page"
-        || lower == "report"
-        || lower.starts_with("page ")
-        || lower.starts_with("report ")
-}
-
 /// Confidence derivation from a `ValueSource` (al-sem `confidenceFromSource`).
 fn confidence_from_source(vs: &ValueSource) -> &'static str {
     match vs {
@@ -1249,40 +1239,10 @@ fn make_direct_facts(
         });
     }
 
-    // ── ui-window-open family (al-sem ui-window-open.ts) ───────────────────
-    // Bare StrMenu; Page.Run / Report.Run (object-run); Run / RunModal on the
-    // static keyword receiver OR a Page/Report-typed variable receiver (`Run` on
-    // a variable was missed, G15).
+    // ── ui-window-open family ───────────────────────────────────────────────
+    // `StrMenu` and the runs of a page or report, by the one rule every reader asks.
     for cs in &call_sites {
-        // ENG-266: a declaration that takes the name switches off only the keyword
-        // readings (`StrMenu`, the `Page` / `Report` keyword); a declared receiver still
-        // opens a window when its declared type is a page or report (`Page: Page X`).
-        // ENG-382: an undecided one switches them off too (no direct fact).
-        let declared = !cs.platform_firm();
-        let matched = match &cs.callee {
-            PCallee::Bare { name } => !declared && name.fold_identifier() == "strmenu",
-            PCallee::ObjectRun { object_kind, .. } => {
-                !declared && (object_kind == "Page" || object_kind == "Report")
-            }
-            PCallee::Member { receiver, method } => {
-                let method = method.fold_identifier();
-                // ENG-266 (sol r3 P1-3): the resolver bound it to the object's own
-                // procedure, not to its start.
-                if (method != "runmodal" && method != "run") || cs.runs_own_procedure {
-                    false
-                } else {
-                    let r = receiver.fold_identifier();
-                    if !declared && (r == "page" || r == "report") {
-                        true
-                    } else {
-                        let declared = receiver_type_of(&r);
-                        declared != "unknown" && is_page_or_report_type(&declared)
-                    }
-                }
-            }
-            _ => false,
-        };
-        if !matched {
+        if crate::engine::l5::ui_call::window_call(cs, routine).is_none() {
             continue;
         }
         facts.push(CapabilityFact {

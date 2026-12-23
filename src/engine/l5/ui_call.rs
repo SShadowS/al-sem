@@ -63,10 +63,11 @@ pub(crate) fn window_calls_of<'a>(
         .collect()
 }
 
-/// The kind of the window-opening call `cs` in `routine`, matched as the cone's
-/// ui-window-open family matches it; `None` for any other call.
+/// The kind of the window-opening call `cs` in `routine`; `None` for any other call. The one
+/// rule: the cone's ui-window-open family and `commit_between` ask it too. A declaration that
+/// takes the name (ENG-266), or may (ENG-382), switches off only the keyword readings: a
+/// declared receiver still opens a window when its type is a page or report (`Page: Page X`).
 pub(crate) fn window_call(cs: &PCallSite, routine: &ModelRoutine) -> Option<WindowCall> {
-    // As the cone's family: an undecided site (ENG-382) switches the keyword readings off too.
     let declared = !cs.platform_firm();
     let report = |var: Option<&str>| {
         WindowCall::Report(if request_page_provably_off(cs, var, routine) {
@@ -109,10 +110,12 @@ pub(crate) fn window_call(cs: &PCallSite, routine: &ModelRoutine) -> Option<Wind
             if !declared && r == "report" {
                 return Some(report(None));
             }
+            // Two `#if` arms may declare one local twice: the last, as the cone's variable map.
             let ty = routine
                 .variables
                 .iter()
-                .find(|v| v.name.fold_identifier() == r)?
+                .filter(|v| v.name.fold_identifier() == r)
+                .last()?
                 .declared_type
                 .fold_identifier();
             if ty == "report" || ty.starts_with("report ") {
