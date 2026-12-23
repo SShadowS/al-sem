@@ -270,7 +270,7 @@ pub(crate) fn arms_add_a_terminal(
 }
 
 /// ENG-762: `e`, an edge of routine `from`, is at a site in an arm.
-fn edge_at_arm_site(configured: &ConfiguredSites, from: &str, e: &CombinedEdge) -> bool {
+pub(crate) fn edge_at_arm_site(configured: &ConfiguredSites, from: &str, e: &CombinedEdge) -> bool {
     configured.at_arm_site(from, [e.callsite_id.as_deref(), e.operation_id.as_deref()])
 }
 

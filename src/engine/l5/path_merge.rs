@@ -50,7 +50,7 @@ pub(crate) fn sev_rank(sev: &str) -> i32 {
 }
 
 /// Confidence rank: confirmed > likely > possible. Unknown levels rank 0.
-fn conf_rank(level: &str) -> i32 {
+pub(crate) fn conf_rank(level: &str) -> i32 {
     match level {
         "confirmed" => 3,
         "likely" => 2,

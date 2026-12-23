@@ -756,7 +756,7 @@ codeunit 50350 \"AR Temp\"
     let owned = build_detector_context(&m, substrate::ALL);
     let ctx = owned.ctx();
     let d1 = crate::engine::l5::detectors::d1::detect_d1(&m, &ctx).expect("d1 runs");
-    assert_all_temporary(&d1.findings);
+    assert_all_temporary(&d1);
 }
 
 /// Impact's effect evidence (`explain::effect_evidence`) joins an operation to
@@ -816,16 +816,10 @@ codeunit 50352 \"AR Assign\"
     );
 }
 
-fn assert_all_temporary(findings: &[Finding]) {
-    assert!(!findings.is_empty(), "precondition: a d1 finding");
-    for f in findings {
-        assert!(
-            f.root_cause.contains("temporary record") && f.severity == "info",
-            "every path's insert is temporary: {} ({})",
-            f.root_cause,
-            f.severity
-        );
-    }
+/// Every path to the insert is temporary: d1 reaches it, counts it and reports nothing (ENG-754).
+fn assert_all_temporary(d1: &crate::engine::l5::registry::DetectorOutput) {
+    assert!(d1.findings.is_empty(), "{:#?}", d1.findings);
+    assert_eq!(d1.stats.not_reported.len(), 1, "the insert is reached");
 }
 
 /// As [`d1_temp_reads_each_arms_binding`], with `Mid`'s arm A FORWARDING its
@@ -877,5 +871,5 @@ codeunit 50351 \"AR Fwd\"
     let owned = build_detector_context(&m, substrate::ALL);
     let ctx = owned.ctx();
     let d1 = crate::engine::l5::detectors::d1::detect_d1(&m, &ctx).expect("d1 runs");
-    assert_all_temporary(&d1.findings);
+    assert_all_temporary(&d1);
 }

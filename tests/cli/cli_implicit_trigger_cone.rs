@@ -1417,7 +1417,7 @@ codeunit 50341 "D1 Loop"
 /// and `d1_liveness`) binds a trigger's `Rec` to the firing op. A loop that
 /// reaches the trigger's `Rec.Modify()` through a REAL record is a physical
 /// finding with no "(temp state uncertain)"; through a TEMPORARY record it is
-/// downgraded to info with the temporary-record note.
+/// counted and not reported (ENG-754).
 #[test]
 fn d1_binds_the_trigger_rec_to_the_firing_op() {
     let m = inline_model(D1_SRC);
@@ -1426,7 +1426,8 @@ fn d1_binds_the_trigger_rec_to_the_firing_op() {
         .filter(|d| d.name == "d1-db-op-in-loop")
         .collect();
     assert_eq!(d1.len(), 1, "d1 is registered once");
-    let findings = run_detectors(&m, &d1).findings;
+    let run = run_detectors(&m, &d1);
+    let findings = &run.findings;
     // The finding for `loop` reaching the trigger's `Rec.Modify()` on `table`.
     let modify_in = |lp: &str, table: &str, trigger: &str| -> Vec<(&str, &str)> {
         let head = format!("A loop in {lp} reaches Modify on {table} in {trigger},");
@@ -1451,11 +1452,11 @@ fn d1_binds_the_trigger_rec_to_the_firing_op() {
         }
     }
     let got = modify_in("LoopTemp", "D1 TempTrig", "OnValidate");
-    match got.as_slice() {
-        [("info", rc)] if rc.contains("(temporary record") => {}
-        _ => f.push(format!(
-            "LoopTemp: want one info temporary-record finding, got {got:?}"
-        )),
+    let temporary = run.detector_stats[0].skipped.get("temporaryRecord");
+    if !got.is_empty() || temporary != Some(&1) {
+        f.push(format!(
+            "LoopTemp: want no finding and 1 temporary operation, got {got:?}, {temporary:?}"
+        ));
     }
     let all: Vec<(&str, &str)> = findings
         .iter()

@@ -685,6 +685,14 @@ pub(crate) fn reachable_verdicts_of(
     out
 }
 
+/// ENG-754: no loop reaches the terminal with any verdict but `Temporary`.
+pub(crate) fn only_temporary(verdict_sets: &[GroupBitmap; 4]) -> bool {
+    VERDICT_ORDER
+        .iter()
+        .zip(verdict_sets)
+        .all(|(v, loops)| *v == TempVerdict::Temporary || loops.is_empty())
+}
+
 // ===========================================================================
 // Census (Hot-tier — zero cost when tracing is off)
 // ===========================================================================

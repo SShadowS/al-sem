@@ -271,7 +271,7 @@ pub fn detect_d4(resolved: &Model, ctx: &DetectorContext) -> Result<DetectorOutp
     let mut stats = DetectorStats::new(DETECTOR, candidates_considered, emitted);
     stats.add_skip("other", skipped_other);
     stats.add_skip("tempRecord", skipped_temp_record);
-    // Not skips: emitted, at `info` (d1's `downgradedToInfo` precedent).
+    // Not skips: emitted, at `info` (d1's `downgradedSetupSingleton` precedent).
     stats.add_skip("expectedTemporaryToInfo", lowered);
     Ok(DetectorOutput {
         findings,

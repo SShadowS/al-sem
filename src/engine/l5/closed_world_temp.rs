@@ -43,13 +43,16 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use al_syntax::IdentifierFoldExt;
 
-use crate::engine::l4::combined_graph::PrimaryGraph;
+use crate::engine::l4::combined_graph::{PrimaryGraph, TypedEdge};
 use crate::engine::l4::effect_lattice::TempStateKind;
 use crate::engine::l5::d1_graph::edge_kind_binding_ok;
 use crate::engine::l5::path_temp_resolve::step_one_frame;
 use crate::engine::l5::reverse_call_graph::{ReverseCallGraph, callers_of};
-use crate::program::body::features::{PCallee, PTempState, RECEIVER_PARAM_INDEX};
+use crate::program::body::features::{
+    PCallee, PTempState, RECEIVER_PARAM_INDEX, known_temp_suppresses,
+};
 use crate::program::model::calls::PlatformSites;
+use crate::program::model::projection::ArmRows;
 use crate::program::model::workspace::{ModelObject, ModelRoutine, ModelTable};
 
 /// The proven set: `(internal RoutineId, parameter index)` pairs whose
@@ -101,12 +104,24 @@ impl<'a> UnresolvedCalls<'a> {
         graph: &PrimaryGraph,
         platform_sites: &PlatformSites,
     ) -> Self {
-        let resolved = resolved_callsites(graph);
+        Self::among(
+            routines.iter().filter(|r| !dep_routine_ids.contains(&r.id)),
+            &resolved_callsites(graph),
+            platform_sites,
+        )
+    }
+
+    /// The calls of `routines` that are not in `resolved`.
+    pub(crate) fn among(
+        routines: impl Iterator<Item = &'a ModelRoutine>,
+        resolved: &HashSet<&str>,
+        platform_sites: &PlatformSites,
+    ) -> Self {
         let mut out = Self {
             unresolved: HashMap::new(),
             unknown_from: HashSet::new(),
         };
-        for r in routines.iter().filter(|r| !dep_routine_ids.contains(&r.id)) {
+        for r in routines {
             for cs in &r.call_sites {
                 let name = match &cs.callee {
                     PCallee::Bare { name } => name,
@@ -126,18 +141,18 @@ impl<'a> UnresolvedCalls<'a> {
         out
     }
 
-    /// Whether one of them may call `r`: only code of its own object calls a `local` routine.
+    /// Whether one of them may call `r`: only code of its own object calls a `local` routine. By name
+    /// alone: an `#if` can change a call's arguments or a routine's parameters.
     pub(crate) fn may_call(&self, r: &ModelRoutine) -> bool {
-        let object = r.object_id.as_str();
         let local = r.access_modifier.as_deref() == Some("local");
-        let from = self
-            .unresolved
-            .get(&al_syntax::fold_identifier(strip_quotes(&r.name)));
-        if local {
-            self.unknown_from.contains(object) || from.is_some_and(|f| f.contains(object))
-        } else {
-            !self.unknown_from.is_empty() || from.is_some()
-        }
+        let may_name = |object: &str| !local || object == r.object_id;
+        self.unknown_from.iter().any(|&o| may_name(o))
+            || self
+                .unresolved
+                .get(&al_syntax::fold_identifier(strip_quotes(&r.name)))
+                .into_iter()
+                .flatten()
+                .any(|&o| may_name(o))
     }
 }
 
@@ -286,6 +301,230 @@ pub fn expected_temp_params(
         .difference(&real)
         .map(|&(rid, i)| (rid.to_string(), i))
         .collect()
+}
+
+/// What the callers of a by-reference record parameter pass it, as bits.
+pub(crate) mod passed {
+    /// A record known to be temporary.
+    pub(crate) const TEMPORARY: u8 = 1;
+    /// No caller is seen, or the platform is one: a trigger, an event subscriber.
+    pub(crate) const NO_CALLER: u8 = 2;
+    /// A caller the model does not show may call it.
+    pub(crate) const UNSEEN: u8 = 4;
+    /// A record whose temporariness is not decided.
+    pub(crate) const UNCERTAIN: u8 = 8;
+    /// A record known to be physical.
+    pub(crate) const PHYSICAL: u8 = 16;
+    /// A record the model may call temporary, but nothing names what makes it so.
+    pub(crate) const UNNAMED: u8 = 32;
+}
+
+/// A call or a fired trigger, as [`passed_to_keyword_params`] reads it.
+pub(crate) struct Call<'a> {
+    pub(crate) from: &'a str,
+    pub(crate) to: &'a str,
+    pub(crate) kind: &'a str,
+    pub(crate) callsite_id: Option<&'a str>,
+    pub(crate) operation_id: Option<&'a str>,
+    /// ENG-762: in an arm of a configured dispatch.
+    pub(crate) configured: bool,
+    /// The asker's paths go through it.
+    pub(crate) followed: bool,
+}
+
+impl<'a> Call<'a> {
+    /// `None`: `e` names no target.
+    pub(crate) fn typed(e: &'a TypedEdge, followed: bool) -> Option<Self> {
+        Some(Self {
+            from: &e.from,
+            to: e.to.as_deref()?,
+            kind: &e.kind,
+            callsite_id: e.callsite_id.as_deref(),
+            operation_id: e.operation_id.as_deref(),
+            configured: e.configured,
+            followed,
+        })
+    }
+}
+
+/// ENG-754: whether only its callers can make parameter `i` of `r` temporary, though the model says it is.
+/// A `var ... temporary` parameter accepts a physical record (alc 18.0.41 compiles it without a warning),
+/// and the record stays physical in the callee (measured on BC 28.4), so the keyword proves nothing about
+/// it; nor does what `event_param_temp` wrote on a subscriber's parameter, which may rest on such a
+/// keyword. A by-value one is a temporary copy.
+fn rests_on_callers(r: &ModelRoutine, i: u32, table_by_id: &HashMap<&str, &ModelTable>) -> bool {
+    r.parameters.iter().any(|p| p.index == i && p.is_var)
+        && r.record_variables.iter().any(|v| {
+            let table = v.table_id.as_deref().and_then(|t| table_by_id.get(t));
+            v.parameter_index == Some(i)
+                && known_temp_suppresses(v.temp_state_known_value())
+                && !table.is_some_and(|t| t.is_temporary)
+                && !r
+                    .entry_temp_guard_receiver
+                    .as_deref()
+                    .is_some_and(|g| name_matches(g, &v.name))
+        })
+}
+
+/// ENG-754: for each record parameter in `asked` (a table method's `Rec` is [`RECEIVER_PARAM_INDEX`]):
+/// what the callers of every parameter that [`rests_on_callers`] and that its record may come through
+/// pass, followed up through forwarded parameters ([`passed`]). Absent: no such parameter is involved.
+/// Also counted, whatever it calls: a followed call whose temporary record has no name to follow.
+/// `calls` are the ones the graph shows, a dependency's too; `unseen` answers for the others.
+pub(crate) fn passed_to_keyword_params<'a>(
+    asked: impl Iterator<Item = (&'a str, u32)>,
+    routine_by_id: &HashMap<&'a str, &'a ModelRoutine>,
+    arm_rows: &ArmRows<'a>,
+    table_by_id: &HashMap<&'a str, &'a ModelTable>,
+    calls: &[Call<'a>],
+    unseen: &dyn Fn(&ModelRoutine) -> bool,
+) -> HashMap<(&'a str, u32), u8> {
+    type Pair<'a> = (&'a str, u32);
+    let mut callers: HashMap<&str, Vec<&Call<'a>>> = HashMap::new();
+    for c in calls {
+        callers.entry(c.to).or_default().push(c);
+    }
+    // What the caller of one edge passes: its own parameter, or bits.
+    let origin = |e: &Call<'a>, i: u32| -> Result<Pair<'a>, u8> {
+        let caller = *routine_by_id.get(e.from).ok_or(passed::UNNAMED)?;
+        // Two `#if` arms may share the caller's id: the one that holds the site.
+        let site = e.callsite_id.or(e.operation_id);
+        let caller = site.map_or(caller, |s| arm_rows.row_for(e.from, s, caller));
+        if caller.parse_incomplete {
+            return Err(passed::UNNAMED);
+        }
+        let (state, name) = match e.kind {
+            "direct-call" | "variable-typed-call" | "direct" | "method" => {
+                let cs = caller
+                    .call_sites
+                    .iter()
+                    .find(|c| Some(c.id.as_str()) == e.callsite_id)
+                    .ok_or(passed::UNNAMED)?;
+                let name = match &cs.callee {
+                    PCallee::Member { receiver, .. } if i == RECEIVER_PARAM_INDEX => {
+                        Some(receiver.as_str())
+                    }
+                    _ => cs
+                        .argument_bindings
+                        .iter()
+                        .find(|b| b.parameter_index == i)
+                        .and_then(|b| b.source_variable_name.as_deref()),
+                };
+                (cs.source_temp_state_for(i), name)
+            }
+            "implicit-trigger" if i == RECEIVER_PARAM_INDEX => {
+                let op = caller
+                    .record_operations
+                    .iter()
+                    .find(|o| Some(o.id.as_str()) == e.operation_id)
+                    .ok_or(passed::UNNAMED)?;
+                (
+                    op.temp_state.get(caller),
+                    Some(op.record_variable_name.as_str()),
+                )
+            }
+            _ => return Err(passed::UNCERTAIN),
+        };
+        match TempStateKind::from_p_temp_state(state.ok_or(passed::UNCERTAIN)?) {
+            TempStateKind::ParameterDependent(j) => Ok((e.from, j)),
+            TempStateKind::Known(true) => {
+                let v = name
+                    .and_then(|n| {
+                        caller
+                            .record_variables
+                            .iter()
+                            .find(|v| name_matches(n, &v.name))
+                    })
+                    .ok_or(passed::UNNAMED)?;
+                v.parameter_index
+                    .filter(|&j| rests_on_callers(caller, j, table_by_id))
+                    .map(|j| (e.from, j))
+                    .ok_or(passed::TEMPORARY)
+            }
+            TempStateKind::Known(false) => Err(passed::PHYSICAL),
+            TempStateKind::Unknown => Err(passed::UNCERTAIN),
+        }
+    };
+
+    // The bits an edge may tell. A configured call runs only where somebody set it up (ENG-762), so it
+    // proves no record temporary.
+    let told_by = |e: &Call| if e.configured { !passed::TEMPORARY } else { !0 };
+
+    // Up every chain, then the bits back down to whoever gets the record.
+    let mut real: HashMap<Pair<'a>, u8> = asked.map(|p| (p, 0)).collect();
+    let mut gives: HashMap<Pair<'a>, Vec<(Pair<'a>, u8)>> = HashMap::new();
+    let mut unnamed: Vec<Pair<'a>> = Vec::new();
+    let mut todo: Vec<Pair<'a>> = real.keys().copied().collect();
+    while let Some(pair) = todo.pop() {
+        let edges = callers.get(pair.0).map_or(&[][..], Vec::as_slice);
+        let r = routine_by_id.get(pair.0);
+        // The platform fires a trigger too, from a page or another app.
+        let mut bits = if r.is_none_or(|r| r.kind != "procedure") {
+            passed::NO_CALLER
+        } else {
+            0
+        };
+        if arm_rows.is_collided(pair.0) || r.is_none_or(|r| unseen(r)) {
+            bits |= passed::UNSEEN;
+        }
+        for e in edges {
+            match origin(e, pair.1) {
+                Ok(from) => {
+                    gives.entry(from).or_default().push((pair, told_by(e)));
+                    if let std::collections::hash_map::Entry::Vacant(v) = real.entry(from) {
+                        v.insert(0);
+                        todo.push(from);
+                    }
+                }
+                Err(b) => {
+                    bits |= b & told_by(e);
+                    if b == passed::UNNAMED && e.followed {
+                        unnamed.push(pair);
+                    }
+                }
+            }
+        }
+        *real.get_mut(&pair).expect("inserted when found") |= bits;
+    }
+    let spread = |bits: &mut HashMap<Pair<'a>, u8>| {
+        let mut todo: Vec<Pair<'a>> = bits.keys().copied().collect();
+        while let Some(p) = todo.pop() {
+            let b = bits.get(&p).copied().unwrap_or(0);
+            for &(to, told) in gives.get(&p).into_iter().flatten() {
+                let old = bits.get(&to).copied().unwrap_or(0);
+                if old | (b & told) != old {
+                    bits.insert(to, old | (b & told));
+                    todo.push(to);
+                }
+            }
+        }
+    };
+    spread(&mut real);
+    // Nothing at all: nobody calls it, or only it itself or its own callees do.
+    for b in real.values_mut().filter(|b| **b == 0) {
+        *b = passed::NO_CALLER;
+    }
+    spread(&mut real);
+    // Only these parameters' own callers count: d1 follows any other path by path, but there it takes
+    // the model's word for a record without a name. Of a routine with several `#if` arms, one such
+    // arm is enough.
+    let mut through: HashMap<Pair<'a>, u8> = real
+        .iter()
+        .filter(|((rid, i), _)| {
+            routine_by_id.get(rid).is_some_and(|r| {
+                arm_rows
+                    .rows_or(rid, r)
+                    .iter()
+                    .any(|r| rests_on_callers(r, *i, table_by_id))
+            })
+        })
+        .map(|(&p, &b)| (p, b))
+        .collect();
+    for p in unnamed {
+        *through.entry(p).or_default() |= passed::UNNAMED;
+    }
+    spread(&mut through);
+    through
 }
 
 fn strip_quotes(s: &str) -> &str {
@@ -510,6 +749,65 @@ mod tests {
     use crate::engine::l5::detector_context::build_detector_context;
     use crate::engine::l5::registry::substrate;
     use crate::program::model::program_calls::assemble_and_resolve_inline_program_default;
+
+    /// ENG-754: a configured call that forwards a temporary parameter proves nothing; stated by hand,
+    /// as no catalogued dispatcher takes a record by reference.
+    #[test]
+    fn a_configured_call_that_forwards_a_parameter_proves_nothing() {
+        let source = r#"
+table 50900 "E754 T"
+{
+    fields { field(1; "No."; Code[20]) { } }
+}
+codeunit 50901 "E754 C"
+{
+    procedure Root()
+    var
+        X: Record "E754 T" temporary;
+    begin
+        Forward(X);
+    end;
+
+    procedure Forward(var R: Record "E754 T" temporary)
+    begin
+        Fill(R);
+    end;
+
+    procedure Fill(var R: Record "E754 T" temporary)
+    begin
+        R.Insert();
+    end;
+}
+"#;
+        let m = assemble_and_resolve_inline_program_default(
+            &[("src/T.al".to_string(), source.to_string())],
+            "11111111-0000-0000-0000-000000000754",
+        );
+        let owned = build_detector_context(&m, substrate::ALL);
+        let ctx = owned.ctx();
+        let id = |name: &str| {
+            let r = m.workspace.routines.iter().find(|r| r.name == name);
+            r.expect("declared").id.as_str()
+        };
+        let passed_to_fill = |configured: bool| {
+            let call = |e| {
+                let c = Call::typed(e, true)?;
+                let configured = configured && c.from == id("Forward");
+                Some(Call { configured, ..c })
+            };
+            let calls: Vec<Call> = ctx.cone.iter().filter_map(call).collect();
+            passed_to_keyword_params(
+                std::iter::once((id("Fill"), 0)),
+                &ctx.routine_by_id,
+                &ctx.arm_rows,
+                &ctx.table_by_id,
+                &calls,
+                &|_| false,
+            )[&(id("Fill"), 0)]
+        };
+        assert_eq!(passed_to_fill(false), passed::TEMPORARY, "by code");
+        assert_eq!(passed_to_fill(true), passed::NO_CALLER, "configured");
+    }
 
     /// ENG-541: one temporary caller clears `Walk`'s parameter; each doubt about the caller, the
     /// edge or the ids, stated by hand, takes the clearance back.

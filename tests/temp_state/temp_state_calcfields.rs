@@ -3,11 +3,11 @@
 //! A TEMPORARY record's FlowField is still computed by evaluating its CalcFormula
 //! against the (physical) flow-target tables — a REAL SQL query, host tempness
 //! irrelevant. Blob/Normal field loads on a temp record ARE in-memory. So d1's
-//! blanket "temp record ⇒ downgrade to info" is WRONG for `CalcFields` /
+//! "temp record ⇒ no finding" (ENG-754) is WRONG for `CalcFields` /
 //! `SetAutoCalcFields` when a FlowField is involved.
 //!
 //! RV-1 policy: for a `CalcFields`/`SetAutoCalcFields` op on a record d1 resolved
-//! to Temporary, downgrade to info ONLY when EVERY named field argument resolves
+//! to Temporary, no finding ONLY when EVERY named field argument resolves
 //! (via the table model) to `field_class != "FlowField"`. If ANY field arg is a
 //! FlowField, OR any field arg is unresolvable (name not in table / table not
 //! resolved / no field args) ⇒ KEEP FIRING at normal severity with the honest
@@ -34,7 +34,7 @@ fn run_d1(files: &[(String, String)]) -> Vec<Finding> {
     run_detectors(&resolved, &d1).findings
 }
 
-/// Run d1 and return its `DetectorStats` (for the `downgradedToInfo` stat assertions).
+/// Run d1 and return its `DetectorStats` (for the `temporaryRecord` skip).
 fn run_d1_stats(files: &[(String, String)]) -> DetectorStats {
     let resolved = assemble_and_resolve_inline_program_default(files, APP_GUID);
     let d1: Vec<_> = registered_detectors()
@@ -49,9 +49,9 @@ fn run_d1_stats(files: &[(String, String)]) -> DetectorStats {
         .expect("d1 stats must be present")
 }
 
-/// The `downgradedToInfo` skip counter (absent ⇒ 0).
-fn downgraded_to_info(stats: &DetectorStats) -> u64 {
-    stats.skipped.get("downgradedToInfo").copied().unwrap_or(0)
+/// The `temporaryRecord` skip counter (absent ⇒ 0).
+fn temporary_record(stats: &DetectorStats) -> u64 {
+    stats.skipped.get("temporaryRecord").copied().unwrap_or(0)
 }
 
 fn al(name: &str, body: &str) -> (String, String) {
@@ -60,13 +60,13 @@ fn al(name: &str, body: &str) -> (String, String) {
 
 const FLOWFIELD_NOTE: &str = "temporary record, but FlowField calculation queries the flow targets";
 
-// --- (a) CalcFields on a Blob field of a temp record → info (in-memory) -------
+// --- (a) CalcFields on a Blob field of a temp record → no finding (in-memory) -
 
 /// The CDO LoadFiles case: a TEMPORARY record, `CalcFields("File Blob")` where
 /// "File Blob" is a Blob field (field_class "Normal", is_blob_like). The Blob load
-/// is in-memory, so d1 downgrades to info exactly as before.
+/// is in-memory.
 #[test]
-fn calcfields_blob_on_temp_downgrades_to_info() {
+fn calcfields_blob_on_temp_gives_no_finding() {
     let src = r#"
 table 50121 "CF Files"
 {
@@ -96,28 +96,7 @@ codeunit 50121 "CF D1 Blob"
 }
 "#;
     let findings = run_d1(&[al("CFD1Blob", src)]);
-    assert_eq!(
-        findings.len(),
-        1,
-        "one finding expected. findings: {findings:#?}"
-    );
-    let f = &findings[0];
-    assert_eq!(
-        f.severity, "info",
-        "CalcFields on a Blob (Normal) field of a temp record is in-memory → info. rootCause: {}",
-        f.root_cause
-    );
-    assert!(
-        f.root_cause
-            .contains("temporary record — not a SQL round-trip"),
-        "Blob-field temp CalcFields keeps the in-memory temporary note. rootCause: {}",
-        f.root_cause
-    );
-    assert!(
-        !f.root_cause.contains(FLOWFIELD_NOTE),
-        "a pure-Normal-field temp CalcFields must NOT carry the FlowField note. rootCause: {}",
-        f.root_cause
-    );
+    assert!(findings.is_empty(), "{findings:#?}");
 }
 
 // --- (b) CalcFields on a FlowField of a temp record → keeps firing ------------
@@ -280,13 +259,12 @@ codeunit 50127 "MX D1 Mixed"
     );
 }
 
-// --- (e) non-CalcFields temp op unchanged (regression guard) ------------------
+// --- (e) non-CalcFields temp op -----------------------------------------------
 
 /// A TEMPORARY record DeleteAll inside a loop. The RV-1 gate only touches
-/// CalcFields/SetAutoCalcFields; a DeleteAll on a temp record still downgrades to
-/// info exactly as Task 10 (regression guard).
+/// CalcFields/SetAutoCalcFields.
 #[test]
-fn non_calcfields_temp_op_still_downgrades_to_info() {
+fn non_calcfields_temp_op_gives_no_finding() {
     let src = r#"
 table 50129 "NC Files"
 {
@@ -305,39 +283,16 @@ codeunit 50129 "NC D1 NonCalc"
 }
 "#;
     let findings = run_d1(&[al("NCD1NonCalc", src)]);
-    assert_eq!(
-        findings.len(),
-        1,
-        "one finding expected. findings: {findings:#?}"
-    );
-    let f = &findings[0];
-    assert_eq!(
-        f.severity, "info",
-        "a non-CalcFields temp op still downgrades to info (gate only affects CalcFields). \
-         rootCause: {}",
-        f.root_cause
-    );
-    assert!(
-        f.root_cause
-            .contains("temporary record — not a SQL round-trip"),
-        "non-CalcFields temp op keeps the in-memory temporary note. rootCause: {}",
-        f.root_cause
-    );
-    assert!(
-        !f.root_cause.contains(FLOWFIELD_NOTE),
-        "non-CalcFields temp op must NOT carry the FlowField note. rootCause: {}",
-        f.root_cause
-    );
+    assert!(findings.is_empty(), "{findings:#?}");
 }
 
-// --- (f) downgradedToInfo stat excludes a gated FlowField CalcFields ----------
+// --- (f) the temporaryRecord skip excludes a gated FlowField CalcFields -------
 
-/// The `downgradedToInfo` stat counts a direct in-loop known-temp op ONLY when it
-/// genuinely downgrades. A Blob CalcFields on a temp record downgrades → counted.
-/// A FlowField CalcFields on a temp record is GATED (fires, not info) → NOT counted.
+/// The `temporaryRecord` skip counts what gives no finding: a Blob CalcFields on a temp
+/// record, never a FlowField CalcFields on one (GATED: it fires).
 #[test]
-fn downgraded_to_info_stat_excludes_gated_flowfield_calcfields() {
-    // Blob CalcFields on a temp record → genuinely downgrades → stat counts it.
+fn temporary_record_skip_excludes_gated_flowfield_calcfields() {
+    // Blob CalcFields on a temp record → no finding → counted.
     let blob_src = r#"
 table 50131 "ST Blob Files"
 {
@@ -360,11 +315,7 @@ codeunit 50131 "ST D1 Blob"
 }
 "#;
     let blob_stats = run_d1_stats(&[al("STD1Blob", blob_src)]);
-    assert_eq!(
-        downgraded_to_info(&blob_stats),
-        1,
-        "a Blob CalcFields on a temp record genuinely downgrades → counted. stats: {blob_stats:#?}"
-    );
+    assert_eq!(temporary_record(&blob_stats), 1, "stats: {blob_stats:#?}");
 
     // FlowField CalcFields on a temp record → GATED (fires) → NOT counted.
     let flow_src = r#"
@@ -395,12 +346,7 @@ codeunit 50133 "ST D1 Flow"
 }
 "#;
     let flow_stats = run_d1_stats(&[al("STD1Flow", flow_src)]);
-    assert_eq!(
-        downgraded_to_info(&flow_stats),
-        0,
-        "a GATED FlowField CalcFields fires (not info) → must NOT increment downgradedToInfo. \
-         stats: {flow_stats:#?}"
-    );
+    assert_eq!(temporary_record(&flow_stats), 0, "stats: {flow_stats:#?}");
 }
 
 // --- (g) merge: FlowFieldGated path + physical path on the same op ------------

@@ -522,7 +522,7 @@ fn var_key(raw: &str) -> String {
 /// A record receiver's key, spelled as a retrieval's receiver is
 /// (`record_ops::receiver_key_text`: `Recs[ 1 ]` is `Recs[1]`, `this.G` is `G`).
 /// Not for a declared name: its spaces are the name's (`Line [Temp]`).
-fn receiver_key(raw: &str) -> String {
+pub(crate) fn receiver_key(raw: &str) -> String {
     var_key(&crate::record_ops::receiver_key_text(raw))
 }
 
@@ -565,6 +565,18 @@ fn auto_calc_calls(routine: &ModelRoutine) -> Vec<(String, String, bool)> {
         }
     }
     out
+}
+
+/// ENG-754: whether `op` retrieves a record of a table that is not known, on which `routine` calls
+/// `SetAutoCalcFields`: [`Pass::attach`] records no read there, for it has no table to look in.
+pub(crate) fn auto_calculates_unknown_table(
+    routine: &ModelRoutine,
+    op: &ModelRecordOperation,
+) -> bool {
+    op.table_id.is_none() && is_retrieval(&op.op) && {
+        let key = receiver_key(&op.record_variable_name);
+        auto_calc_calls(routine).iter().any(|(k, ..)| *k == key)
+    }
 }
 
 /// What an object's routines share an implicit record with (module doc):
