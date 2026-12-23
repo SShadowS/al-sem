@@ -33,6 +33,10 @@
 //! reach a physical table (`ops_running_physical_code`), or whose record is only
 //! temporary by a `var` parameter's keyword (`resting_on_a_keyword`).
 //!
+//! ENG-398: when the operation is in a dependency and the loop in the workspace, one
+//! finding stands for every operation behind the loop's call and is placed on that call
+//! ([`fold_by_workspace_call`], id `d1/{loop routine}/{call site}`).
+//!
 //! `id = root_cause_key = "d1/{terminal_routine_id}/{op_id}"` — TERMINAL-based
 //! identity (the schema change: the old per-loop `d1/{loop}/{routine}/{op}` ids
 //! are gone). Two defect classes the redesign closes: **D-A** (the 500-node
@@ -46,14 +50,8 @@
 //! SOURCE-ONLY Rust pipeline every routine is primary, so that fallback never
 //! engages; it is documented inline but not implemented (mirrors `run_detectors`).
 
-// `BTreeMap` is test-only (Task C9 replaced the production `by_rv` grouping's
-// `BTreeMap<Vec<i32>, GroupBitmap>` with a bitmap partition — see the
-// finest-cohort assembly below); `assemble_findings` (the `#[cfg(test)]`
-// shadow-oracle path) still groups aggregates with one.
 use al_syntax::IdentifierFoldExt;
-#[cfg(test)]
-use std::collections::BTreeMap;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::engine::l4::combined_graph::{CombinedEdge, SOURCE_LOST};
@@ -90,13 +88,13 @@ use crate::engine::l5::detectors::{
     anchor_of, is_terminator_next, op_targets_virtual_system_table, unquoted_field_name,
 };
 use crate::engine::l5::finding::{
-    D1CohortContext, D1CohortIndex, Evidence, EvidenceStep, Finding, FindingConfidence, FixOption,
-    SourceAnchor,
+    D1CohortContext, D1CohortIndex, D1Operation, Evidence, EvidenceStep, Finding,
+    FindingConfidence, FixOption, LooseSubject, SourceAnchor,
 };
 #[cfg(test)]
 use crate::engine::l5::finding::{LoopContext, id_list};
 use crate::engine::l5::op_classification::{classify_op, is_db_touching_class, is_db_write};
-use crate::engine::l5::path_merge::{annotate_root_cause, sev_rank};
+use crate::engine::l5::path_merge::{annotate_root_cause, conf_rank, sev_rank};
 use crate::engine::l5::registry::{
     CONFIGURED_ONLY, DetectorError, DetectorOutput, DetectorStats, NotReported,
 };
@@ -2448,8 +2446,14 @@ pub fn detect_d1(resolved: &Model, ctx: &DetectorContext) -> Result<DetectorOutp
     }
 
     drop(g_g7);
-    // Fingerprint: rootCauseKey + terminal primary location + affected tables —
-    // all UNCHANGED by the cutover, so the edit-stable identity is preserved.
+    let primary: HashSet<&str> = ws
+        .routines
+        .iter()
+        .filter(|r| resolved.routine_role(r) == crate::program::model::role::Role::Primary)
+        .map(|r| r.id.as_str())
+        .collect();
+    let (mut findings, operations) = fold_by_workspace_call(findings, &primary);
+    // From the rootCauseKey: the operation, or the call of a folded finding.
     let g_fp = pt::span("d1", "fingerprint_pass");
     for f in &mut findings {
         f.fingerprint = Some(fp_index.fingerprint_of(f));
@@ -2476,8 +2480,126 @@ pub fn detect_d1(resolved: &Model, ctx: &DetectorContext) -> Result<DetectorOutp
         d1_cohort_index: Some(D1CohortIndex {
             catalog: run.catalog,
             registry,
+            operations,
         }),
     })
+}
+
+/// ENG-398: the findings whose operation is in a dependency and whose chosen loop is in the workspace
+/// become one finding per call inside that loop, placed on the call: that is the line the user can
+/// move out of the loop. Every other finding is unchanged. Also gives each new finding's operations,
+/// the worst first: by [`counted_severity`], then the one d1 is surer of, then the one whose own
+/// severity is higher. (Today d1's graph follows only calls of workspace routines, so a dependency's
+/// loop has no call.)
+///
+/// The id and the fingerprint name the call and nothing behind it, so they stay as long as d1 chooses
+/// a loop and a path through that call: a worse loop, or an equal one that sorts first, takes an
+/// operation with it. An accepted finding (a baseline entry) stays accepted when a worse operation
+/// appears behind the same call; a baseline holds no severity that could show it (ENG-963).
+///
+/// d1 keeps one path per loop and operation, so of two calls in a loop that reach the same operation
+/// only one lists it.
+fn fold_by_workspace_call(
+    findings: Vec<Finding>,
+    primary: &HashSet<&str>,
+) -> (Vec<Finding>, BTreeMap<String, Vec<D1Operation>>) {
+    let mut out: Vec<Finding> = Vec::new();
+    let mut by_call: BTreeMap<String, Vec<Finding>> = BTreeMap::new();
+    for f in findings {
+        let call = winner_call(&f).filter(|c| {
+            primary.contains(c.routine_id.as_str())
+                && !primary.contains(f.primary_location.enclosing_routine_id.as_str())
+        });
+        match call.and_then(|c| c.callsite_id.clone()) {
+            Some(site) => by_call.entry(site).or_default().push(f),
+            None => out.push(f),
+        }
+    }
+    let mut operations = BTreeMap::new();
+    for (site, mut group) in by_call {
+        group.sort_by(|a, b| {
+            sev_rank(counted_severity(b))
+                .cmp(&sev_rank(counted_severity(a)))
+                .then_with(|| conf_rank(&b.confidence.level).cmp(&conf_rank(&a.confidence.level)))
+                .then_with(|| sev_rank(&b.severity).cmp(&sev_rank(&a.severity)))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        let listed: Vec<D1Operation> = group.iter().map(operation_of).collect();
+        let objects: BTreeSet<Arc<str>> = group
+            .iter()
+            .flat_map(|f| f.affected_objects.clone())
+            .collect();
+        let tables: BTreeSet<Arc<str>> = group
+            .iter()
+            .flat_map(|f| f.affected_tables.clone())
+            .collect();
+        let more = group.len() - 1;
+        let mut f = group.swap_remove(0);
+        let call = winner_call(&f).expect("grouped by its call").clone();
+        f.severity = counted_severity(&f).to_string();
+        f.id = format!("d1/{}/{site}", call.routine_id);
+        f.root_cause_key = f.id.clone();
+        // Not the tables, which change with the dependency.
+        f.loose_subject = Some(LooseSubject {
+            object_id: None,
+            // The name is the dependency's: another letter case is the same routine.
+            key: format!("d1/{}", call.note.fold_identifier()),
+            own_table: false,
+        });
+        f.primary_location = call.source_anchor;
+        f.affected_objects = objects.into_iter().collect();
+        f.affected_tables = tables.into_iter().collect();
+        if more > 0 {
+            let s = if more == 1 { "" } else { "s" };
+            f.root_cause
+                .push_str(&format!(" {more} more operation{s} behind the same call."));
+        }
+        operations.insert(f.id.clone(), listed);
+        out.push(f);
+    }
+    (out, operations)
+}
+
+/// The call inside the winner loop on the way to the operation; `None` for an operation of the
+/// loop's own routine.
+fn winner_call(f: &Finding) -> Option<&EvidenceStep> {
+    let witness = &f.cohort_contexts.as_ref()?.first()?.witness;
+    witness
+        .first_steps
+        .iter()
+        .map(|s| &**s)
+        .find(|s| s.callsite_id.is_some())
+}
+
+/// ENG-398: the severity one operation gives the finding of its call: one level lower when it is not
+/// decided whether the record is temporary, and never `critical` at confidence `possible`.
+fn counted_severity(f: &Finding) -> &str {
+    let uncertain = f
+        .cohort_contexts
+        .iter()
+        .flatten()
+        .next()
+        .is_some_and(|c| c.verdict == TempVerdict::Uncertain.label());
+    match f.severity.as_str() {
+        "critical" if uncertain => "high",
+        "high" if uncertain => "medium",
+        "medium" if uncertain => "low",
+        "low" if uncertain => "info",
+        "critical" if f.confidence.level == "possible" => "high",
+        other => other,
+    }
+}
+
+fn operation_of(f: &Finding) -> D1Operation {
+    let winner = &f.cohort_contexts.as_ref().expect("a cohort finding")[0];
+    D1Operation {
+        id: f.id.clone(),
+        operation: winner.witness.terminal_step.note.clone(),
+        table_id: f.affected_tables.first().cloned(),
+        location: f.primary_location.clone(),
+        severity: counted_severity(f).to_string(),
+        verdict: winner.verdict.clone(),
+    }
 }
 
 /// The fixed temp-note fragments (leading space included) the assembly appends to

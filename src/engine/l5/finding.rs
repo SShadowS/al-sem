@@ -214,6 +214,24 @@ pub struct LoopContext {
 pub struct D1CohortIndex {
     pub catalog: Vec<LoopCatalogEntry>,
     pub registry: LoopSetRegistry,
+    /// ENG-398: finding id → the dependency operations a finding on a workspace call stands for,
+    /// the worst first.
+    pub operations: std::collections::BTreeMap<String, Vec<D1Operation>>,
+}
+
+/// ENG-398: one dependency operation behind a workspace loop's call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct D1Operation {
+    /// The id the operation's own d1 finding would have.
+    pub id: String,
+    /// `<operation> on <table>`.
+    pub operation: String,
+    pub table_id: Option<Arc<str>>,
+    pub location: SourceAnchor,
+    /// The one it counts with (`counted_severity`), so never above its finding's.
+    pub severity: String,
+    /// `TempVerdict::label`.
+    pub verdict: String,
 }
 
 /// One entry in a d1 run's loop catalog — the shared, run-level identity table a

@@ -424,6 +424,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The fingerprints of these `info` findings no longer appear; `--update-baseline` drops them from a
   baseline. No other finding changes.
 
+### Changed (ENG-398: d1 reports a workspace loop's call into a dependency on the call)
+
+- **`d1-db-op-in-loop` puts a loop in the workspace that reaches database operations in a dependency
+  on the call inside the loop**, as one finding per call. Before, it was one finding per operation,
+  placed in the dependency, so the default scope did not show it. More loops are reported there now.
+- The finding carries the worst operation's severity. An operation on a record that may be temporary
+  counts one level lower, and `critical` needs a confidence above `possible`.
+- `alsem analyze --format json` has a new field `operations` on such a finding: each operation d1
+  reached through the call, with its table, place, former id and the severity it counts with, so none
+  stands above its finding.
+- An operation in the workspace, or a loop in a dependency, is reported as before.
+- The new findings have new ids and fingerprints, and a baseline that lists the old ones shows those
+  as gone. The new ones name the call, not what is behind it: they stay when the dependency changes,
+  as long as d1 still picks the same loop and call for one of the operations. So an accepted finding
+  can come to stand for a worse operation (ENG-963).
+- d1 picks one loop and one call for each operation: when two loops, or two calls in a loop, reach the
+  same operation, only one of them lists it. A call whose operations are all listed elsewhere has no
+  finding until that one is fixed.
+
 ### Fixed (ENG-873, ENG-869, ENG-876: writes by table-event subscribers, page runs)
 
 - **`prove callers-have-pending-writes` missed a write made by a table event's subscriber**

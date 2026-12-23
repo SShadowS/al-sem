@@ -587,6 +587,57 @@ fn an_arm_does_not_prove_a_parameter_temporary() {
     }
 }
 
+/// ENG-398: d1 places a dependency's operation on the workspace call that reaches it from the loop.
+/// An arm's call is no such place: alone it gives no finding, and beside the same call by code the
+/// finding is on the code's, though the arm's comes first.
+#[test]
+fn an_arms_call_gives_a_dependencys_operation_no_place() {
+    const VARS: &str = "        WorkflowResponse: Record \"Workflow Response\";\n";
+    const CASE: &str = "        case WorkflowResponse.\"Function Name\" of\n            PostCode():\n                PostIt(Variant);\n        end;\n";
+    const STORE: &str = "        Lib.Store();\n";
+    let vars = format!("{VARS}        Lib: Codeunit \"WF Lib\";\n        I: Integer;\n");
+    let places = |arm: &str, code: &str| {
+        let body = format!(
+            "        for I := 1 to 10 do begin\n        case WorkflowResponse.\"Function Name\" of\n{}        end;\n        I := I;\n{code}        end;\n",
+            post_arm(arm)
+        );
+        // Without the fixture's own loops around the dispatcher: d1 would pick one of them.
+        let once = |root: &str| {
+            let call = format!("            {root}();\n");
+            (format!("        for I := 1 to 10 do\n{call}"), call)
+        };
+        let (arm_root, both_root) = (once("ArmRoot"), once("BothRoot"));
+        let t = workspace(
+            &[
+                (WORKFLOW, VARS, &vars),
+                (WORKFLOW, CASE, &body),
+                (WORKFLOW, &arm_root.0, &arm_root.1),
+                (WORKFLOW, &both_root.0, &both_root.1),
+            ],
+            false,
+            &[],
+        );
+        let text = std::fs::read_to_string(t.path().join(WORKFLOW)).unwrap();
+        let out = run_ws(&t.path().join("ws"));
+        assert_eq!(d1_at(&out, "Store"), 0, "none is placed in the dependency");
+        findings(&out, D1)
+            .iter()
+            .filter(|f| {
+                out.names[&f.primary_location.enclosing_routine_id] == "ExecuteResponse"
+                    && f.affected_tables.iter().any(|t| t.contains("52700"))
+            })
+            .map(|f| {
+                let line = f.primary_location.start_line as usize;
+                // The line before the call says which of the two it is.
+                text.lines().nth(line - 1).unwrap().trim().to_string()
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(places("", STORE), ["I := I;"], "by code");
+    assert_eq!(places(STORE, ""), Vec::<String>::new(), "by the arm");
+    assert_eq!(places(STORE, STORE), ["I := I;"], "both");
+}
+
 /// A loop in a routine the arm calls is code of that routine: it stays, and nothing more is
 /// counted.
 #[test]

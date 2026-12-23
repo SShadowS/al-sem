@@ -684,7 +684,11 @@ pub(crate) fn note_binding_undecided<'u>(
     let map = crate::engine::l4::summary::build_routine_stable_map(routines);
     let stable = |r: &str| crate::engine::l4::summary::stable_routine_id(r, &map);
     for f in findings.iter_mut() {
+        // d1 stores no evidence path. The routine of its worst operation is where the finding is,
+        // or behind the call the finding is on (ENG-398).
+        let worst = f.cohort_contexts.iter().flatten().next();
         let mut hit: Vec<&str> = std::iter::once(f.primary_location.enclosing_routine_id.as_str())
+            .chain(worst.map(|c| c.witness.terminal_step.routine_id.as_str()))
             .chain(f.evidence_path.iter().map(|s| s.routine_id.as_str()))
             .filter(|r| marked.contains(r))
             .collect();

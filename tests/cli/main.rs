@@ -303,6 +303,7 @@ mod cli_eng361_keyed_setup_get;
 mod cli_eng382_join_harness;
 mod cli_eng382_undecided_sites;
 mod cli_eng382_unknown_code;
+mod cli_eng398_workspace_call;
 mod cli_eng479_record_builtin_writes;
 mod cli_eng480_consistent;
 mod cli_eng482_truncate_errors;
