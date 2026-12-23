@@ -1011,7 +1011,10 @@ fn ratchet(label: &str, call: &str) -> Budget {
         // a 33-hop route (4,568 B), not `unknown` with folded blockers.
         // ENG-159 (2026-11-20): the sound rule (as for explain above): 22 lines, 7,446 B.
         // ENG-161 should bring it back down.
-        ("IssueReminder", "prove writes-table data-exch human") => (30, 5_000),
+        // ENG-1056 (2026-12-23): that `yes` was wrong: its route runs only for a
+        // posted sales document. The answer is `unknown` and lists its blockers by
+        // kind, the check on the lost record among them: 38 lines, 5,201 B.
+        ("IssueReminder", "prove writes-table data-exch human") => (40, 5_400),
         // Any other routine's answer is short: the two above name what only a
         // configured workflow writes (ENG-762, 2026-12-22).
         (_, "prove writes-table data-exch human") => (30, 3_000),
