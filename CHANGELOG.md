@@ -13,6 +13,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   golden store (`tests/common/cdo_goldens.rs`, `check_counts`); the repo keeps one hash. A failure
   names the count that differs and prints no number.
 
+### Fixed (TLS-486: a `--cdo` run waiting for a run place no longer keeps server1's CDO slot)
+
+- `scripts/build-host run --cdo` took server1's CDO slot first and kept it while it waited for a run
+  place. It now takes both in one step, or neither. It still gets the next free place before runs
+  without `--cdo`, but only when the slot is free too. `status` names such a run as "the first cdo
+  run". A run that waits for memory still keeps both. Rebase each lane's
+  worktree: `build-host` runs from the lane's own checkout, and an older copy still keeps the slot
+  while it waits, or lets a plain run go ahead of a waiting `--cdo` run.
+
 ### Security (TLS-425: the privacy scan sees escaped quotes and wrapped text)
 
 - `scripts/privacy-scan` now finds a copied private line whose quotes are escaped, as in a string

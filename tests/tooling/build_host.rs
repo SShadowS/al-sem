@@ -841,34 +841,57 @@ fn a_run_waiting_for_the_cdo_slot_holds_no_place() {
     assert!(!h.path("t/y").exists(), "y never had the CDO slot");
 }
 
-/// ⟨TLS-436⟩ A `--cdo` run that has the CDO slot gets the next free place before plain runs
-/// that came after it. Both places are held by plain runs; `b` takes the CDO slot and waits;
-/// `d` and `e` come later; one place frees: `b` runs first. (Without the rule `b` and `d`
-/// race; `d` asks five times as often, so a break of it fails most times, not always.)
-#[test]
-fn a_cdo_slot_holder_gets_the_next_place() {
-    let h = Host::new();
+/// Runs `a` and `c`, one on each run place, for 300 s.
+fn both_places_held(h: &Host) -> [crate::cdo_slot::Reap; 2] {
     std::fs::create_dir_all(h.path("t")).unwrap();
-    // Each run writes what it saw there when it began, then its own name.
-    let seen = "ls \"$1\" > \"$1/$2.seen\"; touch \"$1/$2\"";
-    let long = format!("{seen}; sleep 300");
-    let a = job(&h, "a", &[], &long);
-    let _c = job(&h, "c", &[], &long);
+    let up = "touch \"$1/$2\"; sleep 300";
+    let held = [job(h, "a", &[], up), job(h, "c", &[], up)];
     until("both places held", &|| {
         h.path("t/a").exists() && h.path("t/c").exists()
     });
-    let _b = job(&h, "b", &["--cdo"], seen);
-    until("b has the CDO slot", &|| !h.free("cdo.lock"));
-    until("status names it first", &|| {
-        let (_, text) = h.run(&["status"], &[]);
-        text.contains("for a run place: the cdo slot holder")
-    });
+    held
+}
+
+/// Waits until `lane` has a ticket in the line for `what` (`cdo` or `run`); the PID it names.
+fn queued(h: &Host, what: &str, lane: &str) -> String {
+    let dir = h.path("home/work/locks").join(format!("queue-{what}"));
+    let pid = || {
+        std::fs::read_dir(&dir)
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.unwrap().file_name().into_string().ok())
+            .find(|n| n.split('.').nth(1) == Some(lane))
+            .map(|n| n.rsplit('.').next().unwrap().to_string())
+    };
+    until(&format!("{lane} waits"), &|| pid().is_some());
+    pid().unwrap()
+}
+
+/// ⟨TLS-486⟩ ⟨TLS-436⟩ A `--cdo` run that waits for a place leaves the CDO slot free, and still
+/// gets the next place before plain runs, also one that came before it. Both places are held;
+/// `d`, `b` (`--cdo`) and `e` wait in that order; one place frees: `b` runs first.
+#[test]
+fn a_cdo_run_takes_the_slot_only_with_a_place() {
+    let h = Host::new();
+    let [a, _c] = both_places_held(&h);
+    // Each run writes what it saw there when it began, then its own name.
+    let seen = "ls \"$1\" > \"$1/$2.seen\"; touch \"$1/$2\"";
     let _d = job(&h, "d", &[], seen);
+    queued(&h, "run", "d");
+    let _b = job(&h, "b", &["--cdo"], seen);
+    queued(&h, "cdo", "b");
     let _e = job(&h, "e", &[], seen);
-    until("d and e wait", &|| {
-        !h.free("lane-d.lock") && !h.free("lane-e.lock")
-    });
-    std::thread::sleep(std::time::Duration::from_secs(2));
+    queued(&h, "run", "e");
+    // Longer than a `--cdo` run's second between two tries.
+    for _ in 0..5 {
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        let (_, text) = h.run(&["status"], &[]);
+        assert!(text.contains("cdo slot free, "), "{text}");
+        assert!(
+            text.contains("for a run place: the first cdo run, d since "),
+            "{text}"
+        );
+    }
     assert!(!h.path("t/b").exists(), "precondition: b waits for a place");
     kill(format!("-{}", a.0.id()), "-KILL");
     until("b ran", &|| h.path("t/b").exists());
@@ -880,6 +903,80 @@ fn a_cdo_slot_holder_gets_the_next_place() {
     until("d and e ran after it", &|| {
         h.path("t/d").exists() && h.path("t/e").exists()
     });
+}
+
+/// ⟨TLS-486⟩ `--cdo` runs that all wait for a place run in order of arrival, one at a time, also
+/// when both places free at once. `x`, the first, is stopped for a while: nobody overtakes it.
+#[test]
+fn waiting_cdo_runs_take_their_turns() {
+    let h = Host::new();
+    let held = both_places_held(&h);
+    let one = "mkdir \"$1/in\" || touch \"$1/two\"; echo \"$2\" >> \"$1/order\"; sleep 2; rmdir \"$1/in\"";
+    let (mut waiting, mut pids) = (Vec::new(), Vec::new());
+    for lane in ["x", "y", "z"] {
+        waiting.push(job(&h, lane, &["--cdo"], one));
+        pids.push(queued(&h, "cdo", lane));
+    }
+    // Not in the middle of a try: it would hold everyone back by its lock, not by its ticket.
+    until("x is stopped between two tries", &|| {
+        kill(pids[0].clone(), "-STOP");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let between = h.free("cdo-next.lock");
+        if !between {
+            kill(pids[0].clone(), "-CONT");
+        }
+        between
+    });
+    for run in &held {
+        kill(format!("-{}", run.0.id()), "-KILL");
+    }
+    until("both places are given up", &|| {
+        h.free("lane-a.lock") && h.free("lane-c.lock")
+    });
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    let overtaken = h.path("t/order").exists();
+    kill(pids[0].clone(), "-CONT");
+    assert!(!overtaken, "a later run overtook x");
+    let order = || std::fs::read_to_string(h.path("t/order")).unwrap_or_default();
+    until("all three ran", &|| order().lines().count() == 3);
+    assert_eq!(order(), "x\ny\nz\n");
+    assert!(!h.path("t/two").exists(), "two --cdo runs at once");
+}
+
+/// ⟨TLS-486⟩ A `--cdo` run killed while it waits for a place leaves nothing taken and holds nobody
+/// back: the plain run after it gets the next place.
+#[test]
+fn a_killed_cdo_waiter_holds_nobody_back() {
+    let h = Host::new();
+    let [a, _c] = both_places_held(&h);
+    let b = job(&h, "b", &["--cdo"], "true");
+    queued(&h, "cdo", "b");
+    let _d = job(&h, "d", &[], "touch \"$1/$2\"");
+    queued(&h, "run", "d");
+    kill(format!("-{}", b.0.id()), "-KILL");
+    until("b has ended there", &|| h.free("lane-b.lock"));
+    kill(format!("-{}", a.0.id()), "-KILL");
+    until("d ran", &|| h.path("t/d").exists());
+    let (_, text) = h.run(&["status"], &[]);
+    assert!(text.contains("cdo slot free, "), "{text}");
+    let nobody = "for the cdo slot: nobody; for a run place: nobody";
+    assert!(text.contains(nobody), "{text}");
+}
+
+/// ⟨TLS-486⟩ A `--cdo` run whose own lane is busy cannot start, so it keeps no place from others:
+/// `c` has a run going and a `--cdo` run waiting behind it; `d` gets the place `a` frees.
+#[test]
+fn a_cdo_run_behind_its_own_lane_holds_nobody_back() {
+    let h = Host::new();
+    let [a, _c] = both_places_held(&h);
+    let _second = h.client("second", &["run", "--cdo", "--lane", "c", "--", "true"]);
+    let run = h.run_id("second");
+    until("the second run is there", &|| !marked(&run).is_empty());
+    let _d = job(&h, "d", &[], "touch \"$1/$2\"");
+    queued(&h, "run", "d");
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    kill(format!("-{}", a.0.id()), "-KILL");
+    until("d ran", &|| h.path("t/d").exists());
 }
 
 /// ⟨TLS-474⟩ The CDO slot goes to its waiters in arrival order, and `status` names holder and
