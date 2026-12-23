@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (TLS-487: CDO runs can use the second build host)
+
+- `scripts/build-host run --nuc` runs on the second build host and waits there. `--cdo --nuc` is a CDO
+  run there, with a CDO slot of its own. Build with the first (not with `--any`, which picks the host
+  itself), then measure with the second. `--cdo --any` is refused: it could measure an old binary on
+  the other host.
+- The second host refuses timed work, and commands that name `HEAD~` or `HEAD^` (it gets one commit
+  without the lane's history).
+- `scripts/build-host goldens <store>` adds the blobs of the private golden store that a build host
+  lacks, on both hosts. It checks every sha256 and changes or deletes nothing there.
+- A run removes fetched files on its build host that nobody took for a day.
+
 ### Changed (TLS-470: exact counts of the baseline workspace are pinned outside the repo)
 
 - The tests that compare exact counts of the pinned baseline workspace read them from the private
