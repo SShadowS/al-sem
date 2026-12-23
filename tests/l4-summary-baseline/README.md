@@ -395,8 +395,8 @@ CDO_WS=<path> ENFORCE_CDO_WS=1 L4_CANONICAL_DUMP=/tmp/l4-cdo.txt \
   - `fix/r2-temp-events` (`88ba4f76`): 19 % of the routines, x0.91 as many effect keys added as gone.
     RecordRef on one table: `CDO File::GetNextEntryNo`'s `RecRef.FindLast()`
     (`RecRef.GetTable(Rec)`) is now typed to CDO File instead of `unknown` in all
-    routines that reach it (temp state stays `u`). Temp-record guard: page 6175284 "CDO
-    E-Mail/Print Statement"'s `UpdateFilterWithMark` runs `CustomerTemp.DeleteAll()` on a
+    routines that reach it (temp state stays `u`). Temp-record guard: the page
+    "CDO E-Mail/Print Statement" has a routine that empties a
     `temporary` Customer with `RunTrigger` false, so Customer `OnAfterDeleteEvent`'s
     `OnAfterDeleteCustomer` (`if not RunTrigger then exit`) and
     `OnAfterDeleteCustomer_RemoveConflict` (`if Rec.IsTemporary() then exit`) no longer

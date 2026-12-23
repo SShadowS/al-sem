@@ -1719,8 +1719,8 @@ as shares of each row:
 | RR | EVENT_PUBLISH | — | — | all (KindNotJudged) |
 
 IR's `NoEntry` resources sit on crossings the root's search never takes (G48 drops those rows
-whole already, e.g. `Sales-Calc. Discount::OnRun` behind `if RecRef.Number <> Database::"Sales
-Header" then exit;`). The pass costs 0.58 s for IR and 3.28 s for RR (`cdo` profile, census).
+whole already, e.g. `Sales-Calc. Discount::OnRun` behind a guard that leaves unless the RecordRef
+holds a Sales Header). The pass costs 0.58 s for IR and 3.28 s for RR (`cdo` profile, census).
 The one disproved resource: IR's `DB_INSERT` `Email Connector Logo` beyond `Codeunit Email
 Account::IsAnyAccountRegistered` (called from the
 e-mail codeunit); the only candidate is `Email Account Impl.::ImportLogo`. Checked in System Application's
