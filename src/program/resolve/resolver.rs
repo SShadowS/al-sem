@@ -2273,6 +2273,9 @@ pub(crate) static INSTANCE_ONLY_NEVER_BARE: phf::Set<&'static str> = phf_set! {
 /// catalog fallback (`resolve_bare_with_args`'s own body). A proven name
 /// short-circuits BOTH to "not a builtin reading" — never a partial fix
 /// applied to only one of the two call sites.
+///
+/// ENG-1059: alc 18.0.41 does take a bare `Run()` / `RunModal()`: it runs the object itself
+/// (`full::own_object_run`). Still never a catalog reading of the name.
 fn is_proven_never_bare_call(name_lc: &str) -> bool {
     INSTANCE_ONLY_NEVER_BARE.contains(name_lc) || NO_BARE_GLOBAL_FORM.contains(name_lc)
 }

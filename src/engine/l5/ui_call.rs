@@ -13,6 +13,7 @@
 //! a later op split (ENG-517) can reuse it.
 
 use al_syntax::IdentifierFoldExt;
+use al_syntax::ir::ObjectKind;
 
 use crate::program::body::features::{PCallSite, PCallee, PExpressionInfo};
 use crate::program::model::workspace::ModelRoutine;
@@ -83,6 +84,23 @@ pub(crate) fn window_call(cs: &PCallSite, routine: &ModelRoutine) -> Option<Wind
             RequestPage::MayShow
         })
     };
+    // ENG-1059: the object runs itself. Whether its request page shows is not read.
+    if let Some(kind) = cs.own_run() {
+        let method = match &cs.callee {
+            PCallee::Bare { name } => name,
+            PCallee::Member { method, .. } => method,
+            _ => return None,
+        }
+        .fold_identifier();
+        return match (kind, method.as_str()) {
+            (ObjectKind::Page, "runmodal") => Some(WindowCall::PageRunModal),
+            (ObjectKind::Page, "run") => Some(WindowCall::PageRun),
+            (ObjectKind::Report, "run" | "runmodal") => {
+                Some(WindowCall::Report(RequestPage::MayShow))
+            }
+            _ => None,
+        };
+    }
     match &cs.callee {
         PCallee::Bare { name } if !declared && name.fold_identifier() == "strmenu" => {
             Some(WindowCall::StrMenu)
