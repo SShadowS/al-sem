@@ -99,12 +99,15 @@ set -uo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd) || exit 2
 keys=/work/.al-sem/build-host
+# ⟨TLS-488⟩ `server1=<user>@<address>` and `nuc=...`: private, as this script is public.
+hosts_file=/work/.al-sem/build-host/hosts
+host_at() { sed -nE "s/^$1=([a-z_][a-z0-9_-]*@[A-Za-z0-9.-]+)$/\1/p" "$hosts_file" 2>/dev/null; }
 # use_host <server1|nuc>: the host every call after it goes to, and its run places.
 use_host() {
     local connect=10
-    name=$1 host=alsem-build@100.100.153.108 places=2
+    name=$1 host=$server1_at places=2
     # 3 s: after a power cut the NUC's encrypted disk waits for its owner, and no run waits for that.
-    [[ "$name" != nuc ]] || { host=alsem-build@100.90.112.104 places=1 connect=3; }
+    [[ "$name" != nuc ]] || { host=$nuc_at places=1 connect=3; }
     ssh_cmd=(ssh -F /dev/null -i "$keys/id_server1" -o IdentitiesOnly=yes
         -o UserKnownHostsFile="$keys/known_hosts" -o StrictHostKeyChecking=yes
         -o GlobalKnownHostsFile=none -o ConnectTimeout="$connect" -o BatchMode=yes
@@ -520,6 +523,9 @@ remote_call() {
 }
 
 [[ $# -ge 1 ]] || usage
+server1_at=$(host_at server1) nuc_at=$(host_at nuc)
+[[ -n "$server1_at" && -n "$nuc_at" && "$server1_at$nuc_at" != *$'\n'* ]] \
+    || { say "$hosts_file must name both hosts once (server1=<user>@<address>, nuc=<user>@<address>); nothing ran"; exit 2; }
 case "$1" in
 status)
     [[ $# -eq 1 ]] || usage

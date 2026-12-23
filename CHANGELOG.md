@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (TLS-488: the build machines are named in a private file)
+
+- `scripts/build-host` and `scripts/remote-gate` read their machines from
+  `/work/.al-sem/build-host/hosts`. Without that file both stop with exit 2; `remote-gate` then
+  starts no local run.
+
 ### Added (TLS-487: CDO runs can use the second build host)
 
 - `scripts/build-host run --nuc` runs on the second build host and waits there. `--cdo --nuc` is a CDO
@@ -4799,7 +4805,7 @@ shellcheck archives have their own sha256 pins.
 
 **`scripts/remote-gate`** reaches the laptop's gate container from the laptop itself:
 - When the push cannot connect to the usual address (ssh exit 255), it is tried once at
-  `172.17.0.1`, which inside a container means the machine it runs on. The run is requested
+  the address of the machine a container runs on. The run is requested
   once, at the address whose push worked. Both addresses must show the same pinned host key;
   the system-wide key file is no longer read.
 - Both addresses are checked for git URL rewrites first, and a git config that cannot be read

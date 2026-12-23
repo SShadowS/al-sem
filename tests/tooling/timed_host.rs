@@ -122,8 +122,7 @@ impl Laptop {
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path().join("repo");
         copy_gate_scripts(&repo);
-        let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/remote-gate");
-        std::fs::copy(from, repo.join("scripts/remote-gate")).unwrap();
+        crate::gate_scripts::copy_with_own_hosts(&repo, "remote-gate");
         std::fs::write(
             repo.join("scripts/timed-hosts"),
             format!("# a line\n{json}\n"),
@@ -586,7 +585,7 @@ true"#
     assert_eq!(calls.len(), 2, "{calls:?}");
     assert!(
         calls[0].contains("StrictHostKeyChecking=yes")
-            && calls[0].contains(" gate@192.168.2.164 hold 11"),
+            && calls[0].contains(" runner@gate-one.invalid hold 11"),
         "{calls:?}"
     );
     assert_eq!(calls[1], "end");
@@ -647,10 +646,13 @@ fn laptop_run_starts_nothing_without_the_exact_held() {
         }
         s.spawn(|| {
             let l = Laptop::new();
-            let ssh = format!(r#"case "$*" in *@192.*) exit 255 ;; esac; {HELD}"#);
+            let ssh = format!(r#"case "$*" in *@gate-one.*) exit 255 ;; esac; {HELD}"#);
             let (code, text) = l.speed(&ssh, &[]);
             assert_eq!(code, Some(0), "the second address: {text}");
-            assert!(l.ssh_calls()[1].contains("@172.17.0.1 hold 1"), "{text}");
+            assert!(
+                l.ssh_calls()[1].contains("@gate-two.invalid hold 1"),
+                "{text}"
+            );
         });
     });
 }

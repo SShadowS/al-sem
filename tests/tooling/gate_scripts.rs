@@ -481,6 +481,27 @@ pub(crate) fn own_owner_yes_folder(script: &std::path::Path, bin: &std::path::Pa
     std::fs::set_permissions(script, mode).unwrap();
 }
 
+/// ⟨TLS-488⟩ Copy scripts/`name` (build-host, remote-gate) into a test's `repo` with a hosts file
+/// of made-up machines beside that repo instead of the private one.
+pub(crate) fn copy_with_own_hosts(repo: &std::path::Path, name: &str) {
+    let from = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts");
+    let to = repo.join("scripts").join(name);
+    std::fs::copy(from.join(name), &to).unwrap();
+    let hosts = repo.parent().unwrap().join("hosts");
+    let text = std::fs::read_to_string(&to).unwrap();
+    let real = "\nhosts_file=/work/.al-sem/build-host/hosts\n";
+    assert_eq!(text.matches(real).count(), 1, "{name}'s {real}");
+    let own = format!("\nhosts_file='{}'\n", hosts.display());
+    std::fs::write(&to, text.replace(real, &own)).unwrap();
+    std::fs::write(
+        hosts,
+        "# made up\nserver1=build@server1.invalid\nnuc=build@nuc.invalid\n\
+         gate=runner@gate-one.invalid\ngate-docker=runner@gate-two.invalid\n\
+         gate-key=gate-key.invalid\n",
+    )
+    .unwrap();
+}
+
 /// `name` on PATH (the real tool a test's wrapper hands over to).
 #[cfg(unix)]
 fn real_tool(name: &str) -> std::path::PathBuf {
