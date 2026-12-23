@@ -58,6 +58,14 @@ pub enum ProveQuestion {
     ThrowsError,
 }
 
+impl ProveQuestion {
+    /// `writes-table:T` for each of `tables` (explain's and digest's `--writes-table`).
+    pub(crate) fn of_tables(tables: &[String]) -> Vec<ProveQuestion> {
+        let ask = |t: &String| ProveQuestion::WritesTable { table: t.clone() };
+        tables.iter().map(ask).collect()
+    }
+}
+
 /// Parse a question text string into a ProveQuestion. Returns None for invalid input.
 pub fn parse_question(text: &str) -> Option<ProveQuestion> {
     match text {
@@ -1163,6 +1171,101 @@ fn configured_blockers(entry: &DigestEntryFull, question: &ProveQuestion) -> Vec
         .collect()
 }
 
+/// ENG-1056: the blocker kind of a row that runs only on a lost table.
+pub(crate) const LOST_TABLE: &str = "record-table-lost";
+
+/// ENG-1056: whether an answer to one of `asks` may read a live row of `effects`: a superset of
+/// the rows [`evaluate_may_question`] and [`evaluate_must_question`] match.
+pub(crate) fn reads_a_row(
+    asks: &[ProveQuestion],
+    effects: &[crate::engine::l5::digest::DigestEffectResult],
+) -> bool {
+    let reads = |e: &crate::engine::l5::digest::DigestEffectResult, q: &ProveQuestion| {
+        let ty = e.effect_type.as_str();
+        let held = |key: &str| {
+            e.detail
+                .iter()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| v.as_str())
+        };
+        // A group is its resources (its writes with no known table are never a `yes`).
+        if e.boundary_group && !e.group_resources.is_empty() {
+            let mut resources = e.group_resources.iter();
+            return resources.any(|(id, display)| is_asked(ty, Some(id), Some(display), q));
+        }
+        is_asked(ty, held("resourceId"), held("resourceDisplay"), q)
+    };
+    effects
+        .iter()
+        .filter(|e| !e.literal_unreachable)
+        .any(|e| asks.iter().any(|q| reads(e, q)))
+}
+
+/// ENG-1056: why row `i` of `entry`, which matches `question`, is no `yes`: it runs only if a
+/// RecordRef's lost table is the one a check asks for. A group's asked resources must all rest on
+/// that.
+fn lost_table<'e>(
+    entry: &'e DigestEntryFull,
+    i: usize,
+    question: &ProveQuestion,
+) -> Option<&'e crate::engine::l5::literal_reach::lost::LostTable> {
+    let eff = &entry.effects[i];
+    // Nobody judged the rows for this question: a defect ([`reads_a_row`] missed the row), and no
+    // `yes` may rest on it.
+    if let Some(why) = entry.lost_unsaid.as_deref()
+        && !eff.literal_unreachable
+    {
+        debug_assert!(
+            false,
+            "a {} row {question:?} reads was not judged",
+            eff.effect_type
+        );
+        return Some(why);
+    }
+    let notes = eff.flow_notes.as_deref()?;
+    if notes.lost.is_some() {
+        return notes.lost.as_deref();
+    }
+    let why = |id: &str| notes.lost_resources.iter().find(|(r, _)| r == id);
+    let mut first = None;
+    for (id, display) in &eff.group_resources {
+        let ty = eff.effect_type.as_str();
+        if !is_asked(ty, Some(id), Some(display.as_str()), question) {
+            continue;
+        }
+        let (_, l) = why(id)?;
+        first.get_or_insert(&**l);
+    }
+    first
+}
+
+/// ENG-1056: one blocker per reason among the rows `lost`.
+fn lost_blockers(
+    entry: &DigestEntryFull,
+    lost: &[usize],
+    question: &ProveQuestion,
+) -> Vec<ProveBlocker> {
+    let mut seen: Vec<&crate::engine::l5::literal_reach::lost::LostTable> = Vec::new();
+    for l in lost.iter().filter_map(|&i| lost_table(entry, i, question)) {
+        if !seen.contains(&l) {
+            seen.push(l);
+        }
+    }
+    seen.into_iter()
+        .map(|l| ProveBlocker {
+            kind: LOST_TABLE,
+            detail: l.detail.clone(),
+            anchor: l.at.as_ref().map(|(file, line, column)| BlockerAnchor {
+                source_kind: "source".to_string(),
+                file: Some(file.clone()),
+                line: Some(*line),
+                column: Some(*column),
+                excerpt: None,
+            }),
+        })
+        .collect()
+}
+
 // ---------------------------------------------------------------------------
 // MAY-question evaluation
 // ---------------------------------------------------------------------------
@@ -1195,6 +1298,10 @@ fn evaluate_may_question(
         })
         .map(|(i, _)| i)
         .collect();
+    // ENG-1056: a row that runs only on a lost table is no `yes`; it rules out `no` below.
+    let (matching, lost): (Vec<usize>, Vec<usize>) = matching
+        .into_iter()
+        .partition(|&i| lost_table(entry, i, question).is_none());
 
     if !matching.is_empty() {
         return ProveResult {
@@ -1273,6 +1380,7 @@ fn evaluate_may_question(
     if caller_dependent.is_empty()
         && unknown_table.is_empty()
         && configured.is_empty()
+        && lost.is_empty()
         && obligations_clear(&oblg, witness_truncated)
     {
         return ProveResult {
@@ -1287,6 +1395,7 @@ fn evaluate_may_question(
     blockers.extend(caller_dependent);
     blockers.extend(unknown_table);
     blockers.extend(configured);
+    blockers.extend(lost_blockers(entry, &lost, question));
     ProveResult {
         answer: ProveAnswer::Unknown,
         evidence: None,
@@ -1360,6 +1469,11 @@ fn evaluate_must_question(
     let ob = build_obligation_blockers(entry, &oblg, witness_truncated);
     blockers.extend(ob);
     blockers.extend(configured);
+    blockers.extend(lost_blockers(
+        entry,
+        &commit_indices,
+        &ProveQuestion::CommitsOnSuccessPath,
+    ));
 
     // non-unconditional-effect-exists blockers for each non-unconditional COMMIT
     for idx in &non_unconditional_indices {
@@ -2660,8 +2774,9 @@ fn resolved_target(
 /// (G44). 2.13.0 (ENG-762, additive): the blocker kind `configured-dispatch` and
 /// `transactionContextReason`; 2.12.0 was taken by the filtered document. 2.15.0 (ENG-591,
 /// additive): `payload.result.candidateSelectors` and `payload.routine.declarations`; 2.14.0
-/// was taken by the filtered document, which has neither.
-pub const PROVE_SCHEMA_VERSION: &str = "2.15.0";
+/// was taken by the filtered document, which has neither. 2.16.0 (ENG-1056, additive): the
+/// blocker kind `record-table-lost`.
+pub const PROVE_SCHEMA_VERSION: &str = "2.16.0";
 
 /// A filtered prove document's `schemaVersion` (agent-tasks E1, additive:
 /// `payload.filter`, `payload.slice`, slice-shaped evidence rows). An
@@ -2669,7 +2784,8 @@ pub const PROVE_SCHEMA_VERSION: &str = "2.15.0";
 /// 2.11.0: V4's `result.scope` and `result.followUps`, as unfiltered.
 /// 2.12.0: `volatile` (round-2 G44), as unfiltered.
 /// 2.14.0: ENG-762's additions, as unfiltered 2.13.0.
-pub const PROVE_SLICE_SCHEMA_VERSION: &str = "2.14.0";
+/// 2.17.0: ENG-1056's blocker kind, as unfiltered 2.16.0.
+pub const PROVE_SLICE_SCHEMA_VERSION: &str = "2.17.0";
 
 /// Build the DocumentEnvelope<"prove", ProvePayload> as a serde_json::Value,
 /// then serialize with serialize_document_value (sorted keys, null-drop, trailing \n).
@@ -4586,13 +4702,15 @@ impl Job for ProveJob<'_> {
         } else {
             changed_roots.roots.first().cloned()
         };
+        let asks: Vec<ProveQuestion> = parse_question(self.question_text).into_iter().collect();
         let plan = match &self.slice {
             Some(s) => crate::engine::session::prove_slice_plan(
                 self.detectors.clone(),
                 tree_root,
+                &asks,
                 s.clone(),
             ),
-            None => prove_plan(self.detectors.clone(), tree_root),
+            None => prove_plan(self.detectors.clone(), tree_root, &asks),
         };
         // ENG-382: the pending-writes callers' question reads the relation's unknown-code
         // facts (`callers_answer`), so it declares `rel`: in a batch, an earlier demand on the
@@ -6158,6 +6276,7 @@ mod tests {
             try_root_refusal: false,
             conditional: Vec::new(),
             arm_places: Default::default(),
+            lost_unsaid: None,
         }
     }
 

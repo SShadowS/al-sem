@@ -384,15 +384,18 @@ fn recordref_guard_answers(source: &str) {
     // Variant's GetTable alike, so the write cannot run in fact. ENG-145's
     // sound rule loses that: the handler's global and the Variant parameter may
     // be kept by code the routine cannot see, so a call that may run user code
-    // before the guard may rebind them (`yes`). Winning it back soundly
-    // (interprocedural escape analysis) is ENG-159.
+    // before the guard may rebind them. No code names a Doc for them, so it is
+    // `unknown`, not `yes` (ENG-1056). Winning the `no` back soundly
+    // (interprocedural escape analysis) is ENG-161.
     let entry = prove("PrintEntry");
-    assert_eq!(entry["answer"], "yes", "{entry}");
+    assert_eq!(entry["answer"], "unknown", "{entry}");
 
     // Rebinding the RecordRef after it went into the global rebinds the
-    // global too (`HeldRecRef := RecRef` shares it): it may hold a Doc.
+    // global too (`HeldRecRef := RecRef` shares it): it holds a Doc, and BC
+    // writes. A called procedure put it into the global, which the engine takes
+    // as possible, not as known: no firm `yes` rests on it (ENG-1056; ENG-1063).
     let reopened = prove("PrintEntryReopened");
-    assert_eq!(reopened["answer"], "yes", "{reopened}");
+    assert_eq!(reopened["answer"], "unknown", "{reopened}");
 
     // `Alias := RecRef` shares the RecordRef, so reopening the alias reopens
     // the caller's (passed by value, still the same RecordRef).
@@ -453,7 +456,9 @@ fn a_branch_on_the_variants_table_rebinds_it_only_for_that_table() {
 
     // A batch takes neither branch on any round, so the log is not written in
     // fact; ENG-145's sound rule loses that (a Variant parameter may be kept
-    // elsewhere and rebound by the loop's calls): `yes` until ENG-159.
+    // elsewhere and rebound by the loop's calls). `Release` opens a Doc only
+    // once the Variant holds an approval, which nothing puts there: `unknown`,
+    // not `yes` (ENG-1056).
     let batch = prove("FromBatch");
-    assert_eq!(batch["answer"], "yes", "{batch}");
+    assert_eq!(batch["answer"], "unknown", "{batch}");
 }

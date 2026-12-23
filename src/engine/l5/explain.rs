@@ -412,9 +412,10 @@ impl Job for ExplainJob<'_> {
         let mut plan = if self.writes_tables.is_empty() {
             explain_plan(resolved.roots.iter().cloned().collect())
         } else {
-            crate::engine::session::counting_cone_gaps(explain_plan(
-                resolved.roots.iter().cloned().collect(),
-            ))
+            crate::engine::session::counting_cone_gaps(
+                explain_plan(resolved.roots.iter().cloned().collect()),
+                &crate::engine::l5::prove::ProveQuestion::of_tables(&self.writes_tables),
+            )
         };
         // `--callers-context`: the callers' walk reads the detector run's
         // summaries and cone writes, as prove's callers' questions do.
@@ -3371,6 +3372,7 @@ fn empty_entry(rid: &str) -> DigestEntryFull {
         try_root_refusal: false,
         conditional: Vec::new(),
         arm_places: Default::default(),
+        lost_unsaid: None,
     }
 }
 

@@ -38,6 +38,7 @@ use crate::engine::l5::detector_context::{
 use crate::engine::l5::digest::DigestEntryResult;
 use crate::engine::l5::digest_cli::DigestEffects;
 use crate::engine::l5::explain::ExplainIndexes;
+use crate::engine::l5::prove::ProveQuestion;
 use crate::engine::l5::registry::{RunOutput, substrate};
 use crate::engine::l5::rules_index::RulesIndex;
 use crate::engine::resident::store::{
@@ -858,7 +859,7 @@ impl Revision {
         }
         // One witness per root of every effects read (plan 2026-11-03, W),
         // filled off that read's tree (an earlier phase).
-        for (_, include_reads, roots) in self.witness_groups(plan) {
+        for (_, include_reads, roots, _) in self.witness_groups(plan) {
             for root in roots {
                 let k = ArtifactKey::Witness {
                     root,
@@ -904,8 +905,12 @@ impl Revision {
     /// Each MEMOIZED effects read's tree group (see
     /// [`WITNESS_MEMO_MAX_ROOTS`]): its tree's subjects (the group's
     /// [`Revision::tree_scopes`] entry), its `include_reads`, and the
-    /// distinct roots (stable ids) of its readers, sorted.
-    fn witness_groups(&self, plan: &Plan) -> Vec<(BTreeSet<String>, bool, Vec<String>)> {
+    /// distinct roots (stable ids) of its readers, sorted, and the readers' questions.
+    #[allow(clippy::type_complexity)]
+    fn witness_groups(
+        &self,
+        plan: &Plan,
+    ) -> Vec<(BTreeSet<String>, bool, Vec<String>, Vec<ProveQuestion>)> {
         let trees = plan.tree_demands();
         tree_groups(trees)
             .iter()
@@ -924,9 +929,10 @@ impl Revision {
                     scope,
                     trees[g[0]].1.include_reads,
                     roots.into_iter().collect::<Vec<_>>(),
+                    crate::engine::session::asked_by(trees, g),
                 )
             })
-            .filter(|(_, _, roots)| self.memoizes(roots.len()))
+            .filter(|(_, _, roots, _)| self.memoizes(roots.len()))
             .collect()
     }
 
@@ -956,7 +962,7 @@ impl Revision {
             return Ok(Arc::clone(e));
         }
         let model = self.target.resolved();
-        for (scope, include_reads, roots) in self.witness_groups(plan) {
+        for (scope, include_reads, roots, asks) in self.witness_groups(plan) {
             let absent: Vec<String> = roots
                 .into_iter()
                 .filter(|root| {
@@ -988,6 +994,7 @@ impl Revision {
                 include_reads,
                 BoundaryMode::On,
                 self.pass_workers(),
+                &asks,
             );
             for (root, entry) in absent.into_iter().zip(entries) {
                 held.insert(

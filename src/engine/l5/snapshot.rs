@@ -1387,6 +1387,9 @@ pub struct CapabilitySnapshot {
     /// ENG-464: what the trap search reads as unknown code ([`TreeUnknownCode`]). Shared;
     /// never serialized.
     pub unknown_code: std::sync::Arc<TreeUnknownCode>,
+    /// ENG-1056: the value flows over this tree's edges, kept once built. Shared; never
+    /// serialized.
+    pub flows: std::sync::Arc<crate::engine::l5::recref_flow::FlowSlot>,
     /// ENG-762 stage (d): the configured dispatch in this tree ([`TreeConfigured`]). Shared;
     /// never serialized.
     pub configured: TreeConfigured,
@@ -2103,6 +2106,7 @@ pub fn compose_snapshot_from_base(
             .into(),
         extra_builtin_sites: extra_builtin_sites.into(),
         unknown_code: unknown_code.into(),
+        flows: Default::default(),
         configured,
     })
 }
@@ -2285,6 +2289,7 @@ pub struct TreeBase {
     callsite_resolutions: std::sync::Arc<Vec<SnapshotCallsiteResolution>>,
     extra_builtin_sites: std::sync::Arc<Vec<String>>,
     unknown_code: std::sync::Arc<TreeUnknownCode>,
+    flows: std::sync::Arc<crate::engine::l5::recref_flow::FlowSlot>,
     analysis_gaps: std::sync::Arc<Vec<SnapshotAnalysisGap>>,
     coverage: std::sync::Arc<Vec<SnapshotCoverageRecord>>,
     event_declarations: std::sync::Arc<Vec<SnapshotEventDeclaration>>,
@@ -2314,6 +2319,7 @@ impl TreeBase {
             callsite_resolutions,
             extra_builtin_sites,
             unknown_code,
+            flows,
             analysis_gaps,
             coverage,
             event_declarations,
@@ -2335,6 +2341,7 @@ impl TreeBase {
                 Box::new(extra_builtin_sites),
             ),
             ("tree_base.unknown_code", Box::new(unknown_code)),
+            ("tree_base.flows", Box::new(flows)),
             ("tree_base.analysis_gaps", Box::new(analysis_gaps)),
             ("tree_base.coverage", Box::new(coverage)),
             ("tree_base.event_declarations", Box::new(event_declarations)),
@@ -2471,6 +2478,7 @@ pub(crate) fn derive_tree_base(
         callsite_resolutions: callsite_resolutions.into(),
         extra_builtin_sites: extra_builtin_sites.into(),
         unknown_code: unknown_code.into(),
+        flows: Default::default(),
         analysis_gaps: analysis_gaps.into(),
         coverage: coverage.into(),
         event_declarations: event_declarations.into(),
@@ -2577,6 +2585,7 @@ pub(crate) fn compose_tree_over(
         callsite_resolutions,
         extra_builtin_sites,
         unknown_code,
+        flows,
         analysis_gaps,
         coverage,
         event_declarations,
@@ -2590,6 +2599,7 @@ pub(crate) fn compose_tree_over(
             b.callsite_resolutions,
             b.extra_builtin_sites,
             b.unknown_code,
+            b.flows,
             b.analysis_gaps,
             b.coverage,
             b.event_declarations,
@@ -2603,6 +2613,7 @@ pub(crate) fn compose_tree_over(
             std::sync::Arc::clone(&b.callsite_resolutions),
             std::sync::Arc::clone(&b.extra_builtin_sites),
             std::sync::Arc::clone(&b.unknown_code),
+            std::sync::Arc::clone(&b.flows),
             std::sync::Arc::clone(&b.analysis_gaps),
             std::sync::Arc::clone(&b.coverage),
             std::sync::Arc::clone(&b.event_declarations),
@@ -2636,6 +2647,7 @@ pub(crate) fn compose_tree_over(
         .into(),
         extra_builtin_sites,
         unknown_code,
+        flows,
         configured,
     })
 }

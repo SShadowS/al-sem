@@ -13,6 +13,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Before, every waiting `--cdo` run went ahead of a build that had come earlier. On server1, with
   two places, nothing changes.
 
+### Fixed (ENG-1056: no firm `yes` that rests only on a record whose table is not known)
+
+- AL code often checks which table a `RecordRef` holds (`if R.Number <> Database::"X" then exit;`).
+  When the engine lost track of the table on the way, it counted as "any table", passed every such
+  check, and `alsem prove` said a firm `yes` for a write no known table reaches. It now searches a
+  second time over known tables only. An effect found only through a lost table is `unknown`, with
+  the new reason `record-table-lost`, which names the table and the statement that loses it. No
+  answer becomes `no` through this.
+- Something else that surely happens no longer stands in for such an effect: a write to a temporary
+  record (also through a parameter or an event), a commit that is ignored, an error that is caught.
+  `commit-between` follows the same rule.
+- This covers `prove` with every question and filter, and `--writes-table` of `explain` and `digest`.
+- `prove`'s document version is 2.16.0, and 2.17.0 for a filtered document (the new reason).
+
+### Fixed (ENG-1056: a called procedure that only reads a RecordRef keeps its table)
+
+- A procedure that leaves its `RecordRef` parameter alone no longer counts as filling it, and a
+  by-value parameter of a plain type (a number, a text) is a copy. Both used to make the engine lose
+  the caller's table.
+
+### Fixed (ENG-1056: an `Error` behind a check of a record's table)
+
+- `if R.Number <> Database::"X" then exit; Error('…');`: the check did not count for the `Error`, so
+  `prove throws-error` said a firm `yes` even when the record surely holds another table. It is `no`
+  there now, and `unknown` when the table is not known.
+
+### Changed (ENG-1056: the table flow is kept per model revision)
+
+- `prove`, `digest` and `explain` build the flow of tables through RecordRefs once per revision and
+  share it; a refresh drops it. `prove` takes instructions x0.98 on 16 routines, the second search
+  included.
+
 ### Fixed (TLS-483: an empty answer from GitHub, and three smaller points)
 
 - `scripts/gh-gate` refuses a green run whose details come back empty; the check passed before.

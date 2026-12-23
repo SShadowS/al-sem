@@ -176,6 +176,7 @@ fn a_tree_read_is_a_pure_read() {
             false,
             mode,
             ReachWorkers::SERIAL,
+            &[],
         )
     };
     let (first, second) = (read(BoundaryMode::On), read(BoundaryMode::On));
@@ -1104,6 +1105,7 @@ fn streamed_effects_equal_one_read(case: &Case, seen: &mut Seen) {
             false,
             BoundaryMode::On,
             ReachWorkers::SERIAL,
+            &[],
         )
         .pop()
         .unwrap();
@@ -1129,6 +1131,7 @@ fn streamed_effects_equal_one_read(case: &Case, seen: &mut Seen) {
                 true,
                 false,
                 ReachWorkers::SERIAL,
+                &[],
                 |b, e| {
                     assert!(b.len() <= chunk);
                     batches.extend(b.iter().cloned());
@@ -1687,6 +1690,7 @@ fn cones_off_shared_indexes_equal_the_legacy_search() {
                 true,
                 false,
                 ReachWorkers::SERIAL,
+                &[],
                 |_, _| {},
             );
             if builds() != 1 {
@@ -1798,6 +1802,7 @@ fn the_literal_pass_answers_the_same_at_any_worker_count() {
                 false,
                 BoundaryMode::On,
                 ReachWorkers::new(n).with_probe(Arc::clone(&probe)),
+                &[],
             )
             .iter()
             .map(|e| format!("{e:?}"))
@@ -1865,6 +1870,7 @@ fn the_literal_pass_runs_exactly_its_worker_count_at_once() {
             false,
             BoundaryMode::On,
             ReachWorkers::new(n).with_probe(Arc::clone(&probe)),
+            &[],
         );
         assert!(
             entries.iter().flatten().count() > n,
@@ -1906,7 +1912,15 @@ fn two_passes_at_once_share_the_pool() {
                 w: ReachWorkers| {
         format!(
             "{:?}",
-            passed_root_entries(tree, target.resolved(), roots, false, BoundaryMode::On, w)
+            passed_root_entries(
+                tree,
+                target.resolved(),
+                roots,
+                false,
+                BoundaryMode::On,
+                w,
+                &[]
+            )
         )
     };
     let serial: Vec<String> = trees
@@ -1951,7 +1965,15 @@ fn inside_a_rayon_worker_the_pass_runs_serially() {
     let read = |w: ReachWorkers| {
         format!(
             "{:?}",
-            passed_root_entries(&tree, target.resolved(), &roots, false, BoundaryMode::On, w)
+            passed_root_entries(
+                &tree,
+                target.resolved(),
+                &roots,
+                false,
+                BoundaryMode::On,
+                w,
+                &[]
+            )
         )
     };
     let serial = read(ReachWorkers::SERIAL);
