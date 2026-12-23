@@ -569,8 +569,17 @@ fn fixture_graph() -> (
     SitedGraph,
     std::sync::Arc<crate::program::inputs::WorkspaceInputs>,
 ) {
+    graph_of(&fixture())
+}
+
+fn graph_of(
+    ws: &std::path::Path,
+) -> (
+    SitedGraph,
+    std::sync::Arc<crate::program::inputs::WorkspaceInputs>,
+) {
     let inputs = crate::program::inputs::WorkspaceInputs::read(
-        &fixture(),
+        ws,
         &crate::engine::resident::session::REVISION_READ,
     );
     let p = crate::program::resolved::ResolvedProgram::build(
@@ -656,7 +665,39 @@ fn stable_ids_in_the_node_table_equal_the_exports() {
 /// procedures (`public-procedure` appears; the first is `RoundToNickel`).
 #[test]
 fn root_kinds_equal_the_models_classification() {
-    let (g, inputs) = fixture_graph();
+    let checked = check_root_kinds(&fixture());
+    assert!(checked > 10, "checked {checked}");
+    // ENG-348: the object kinds the fixture lacks, and a type that only a later `#if` arm has.
+    let ws = tempfile::tempdir().unwrap();
+    let write = |name: &str, text: &str| std::fs::write(ws.path().join(name), text).unwrap();
+    write(
+        "app.json",
+        r#"{"id":"0a5e0000-0000-0000-0000-00000000a348","name":"Kinds","publisher":"probe","version":"1.0.0.0","runtime":"13.0","idRanges":[{"from":50100,"to":50199}]}"#,
+    );
+    write(
+        "T.al",
+        "table 50100 \"K T\"\n{\n    fields { field(1; No; Code[20]) { } }\n}\n",
+    );
+    write(
+        "Q.al",
+        "query 50101 \"K Query\"\n{\n#if CLEAN27\n    QueryType = Normal;\n#else\n    QueryType = API;\n#endif\n    elements { dataitem(T; \"K T\") { column(No; No) { } } }\n    \
+         trigger OnBeforeOpen()\n    begin\n    end;\n}\n",
+    );
+    write(
+        "X.al",
+        "xmlport 50102 \"K Port\"\n{\n    schema { textelement(Root) { } }\n    trigger OnPreXmlPort()\n    begin\n    end;\n}\n",
+    );
+    write(
+        "R.al",
+        "report 50103 \"K Report\"\n{\n}\n\nreportextension 50104 \"K Ext\" extends \"K Report\"\n{\n    \
+         trigger OnPreReport()\n    begin\n    end;\n}\n",
+    );
+    assert_eq!(check_root_kinds(ws.path()), 3);
+}
+
+/// Compares the graph's kinds with the model's; the number of routines compared.
+fn check_root_kinds(ws: &std::path::Path) -> usize {
+    let (g, inputs) = graph_of(ws);
     let model = crate::program::model::program_calls::assemble_and_resolve_workspace_program(
         &inputs,
         true,
@@ -693,7 +734,7 @@ fn root_kinds_equal_the_models_classification() {
             assert!(classified.contains(id.as_str()), "{}", g.display(n));
         }
     }
-    assert!(checked > 10, "checked {checked}");
+    checked
 }
 
 /// A recorder whose consumer bits come from the sites it steps over: the

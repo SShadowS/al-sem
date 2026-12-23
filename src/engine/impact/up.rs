@@ -75,6 +75,9 @@ pub fn user_or_job(k: EntryKind) -> bool {
             | EntryKind::BackgroundStart
             | EntryKind::ReportTrigger
             | EntryKind::TriggerPage
+            | EntryKind::ApiQuery
+            | EntryKind::QueryTrigger
+            | EntryKind::XmlportTrigger
     )
 }
 
@@ -2021,6 +2024,18 @@ mod tests {
             s["population"].is_null(),
             "the label is on `ancestors` only"
         );
+    }
+
+    /// ENG-348: a user or a web service call starts these.
+    #[test]
+    fn query_and_xmlport_triggers_are_started_by_a_user_or_a_job() {
+        for k in [
+            EntryKind::ApiQuery,
+            EntryKind::QueryTrigger,
+            EntryKind::XmlportTrigger,
+        ] {
+            assert!(user_or_job(k), "{}", k.as_str());
+        }
     }
 
     /// Round-2 r2 §2.1 (W1): the changed routine is not listed as an entry it

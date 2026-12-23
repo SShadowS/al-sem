@@ -769,6 +769,9 @@ fn write_object(
             }
         }
         "Queries" => {
+            if let Some(v) = prop(o, "QueryType") {
+                w.out.line(1, &format!("QueryType = {v};"));
+            }
             w.out.line(1, "elements");
             w.out.line(1, "{");
             w.out.line(1, "}");
@@ -893,6 +896,24 @@ mod tests {
             })
             .collect();
         assert_eq!(ids, vec![Some(-324976780), Some(798086828)], "{text}");
+    }
+
+    /// ENG-348: an API query keeps its `QueryType`: its triggers run in a web service call.
+    #[test]
+    fn a_querys_type_is_written() {
+        let symbols: Value = serde_json::from_str(
+            r#"{ "Queries": [ { "Id": 50100, "Name": "Q", "Properties": [
+                { "Name": "QueryType", "Value": "API" } ] } ] }"#,
+        )
+        .expect("json");
+        let files = synthesize(&symbols, &[]);
+        let [(_, text)] = files.as_slice() else {
+            panic!("one file: {files:?}")
+        };
+        let f = al_syntax::parse(text);
+        assert_eq!(f.parse_status, al_syntax::ir::ParseStatus::Clean, "{text}");
+        let api = |p: &al_syntax::ir::ObjectProperty| p.name == "querytype" && p.value == "API";
+        assert!(f.objects[0].properties.iter().any(api), "{text}");
     }
 
     /// ENG-142: an interface's `ExtendedInterfaces` become its `extends` list, so

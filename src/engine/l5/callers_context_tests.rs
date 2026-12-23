@@ -1481,6 +1481,120 @@ fn no_roots_config_blocks_no() {
     assert_eq!(answer(&v), "no", "{v:#}");
 }
 
+/// ENG-348: an API query's trigger runs in a web service call, a plain query's in the call that
+/// opens it. A sure caller beats an open one (a codeunit run by a variable id).
+#[test]
+fn an_api_querys_trigger_is_non_interactive_a_plain_ones_is_not() {
+    let query = |props: &str| {
+        format!(
+            "query 50130 \"Pw Query\"\n{{\n{props}    elements\n    {{\n        dataitem(C; \"Pw T\")\n        {{\n            \
+             column(No; No) {{ }}\n        }}\n    }}\n\n    trigger OnBeforeOpen()\n    var\n        \
+             Target: Codeunit \"Pw Gui Target\";\n    begin\n        Target.RIn();\n    end;\n}}\n"
+        )
+    };
+    let api = query("    QueryType = API;\n");
+    let plain = query("");
+    let table = "table 50131 \"Pw T\"\n{\n    fields { field(1; No; Code[20]) { } }\n}\n";
+    let hub = "codeunit 50132 \"Pw Any\"\n{\n    Access = Internal;\n    local procedure Go(Id: Integer)\n    \
+               begin\n        Codeunit.Run(Id);\n    end;\n}\n";
+    for extra in [vec![], vec![("H.al", hub)]] {
+        let mut files = vec![
+            ("Q.al", api.as_str()),
+            ("T.al", table),
+            ("G.al", GUI_TARGET),
+        ];
+        files.extend(extra);
+        let v = noninteractive(&files, "Pw Gui Target::RIn", true);
+        assert_eq!(answer(&v), "yes", "{v:#}");
+        let entry = &v["payload"]["result"]["evidence"][0]["entry"];
+        assert_eq!(entry["kind"], "api-query", "{v:#}");
+    }
+    let opener = cu(
+        50133,
+        "Pw Opener",
+        "    local procedure Go()\n    var\n        Q: Query \"Pw Query\";\n    begin\n        Q.Open();\n    end;\n",
+    );
+    let files = [
+        ("Q.al", plain.as_str()),
+        ("T.al", table),
+        ("G.al", GUI_TARGET),
+        ("O.al", &opener),
+    ];
+    let v = noninteractive(&files, "Pw Gui Target::RIn", true);
+    assert_eq!(answer(&v), "no", "{v:#}");
+}
+
+/// ENG-348: `API` in any `#if` arm makes a query or a page an API entry: some build is one.
+#[test]
+fn an_api_type_in_a_later_if_arm_is_non_interactive() {
+    let arms = |p: &str, a: &str, b: &str| {
+        format!("#if CLEAN27\n    {p} = {a};\n#else\n    {p} = {b};\n#endif\n")
+    };
+    let body = "()\n    var\n        Target: Codeunit \"Pw Gui Target\";\n    begin\n        \
+                Target.RIn();\n    end;\n}\n";
+    let query = |t: String| {
+        format!(
+            "query 50130 \"Pw Query\"\n{{\n{t}    elements\n    {{\n        dataitem(C; \"Pw T\") {{ \
+             column(No; No) {{ }} }}\n    }}\n\n    trigger OnBeforeOpen{body}"
+        )
+    };
+    let page = |t: String| format!("page 50130 \"Pw Page\"\n{{\n{t}\n    trigger OnOpenPage{body}");
+    let table = "table 50131 \"Pw T\"\n{\n    fields { field(1; No; Code[20]) { } }\n}\n";
+    for (object, want) in [
+        (query(arms("QueryType", "Normal", "API")), "yes"),
+        (query(arms("QueryType", "Normal", "Normal")), "no"),
+        (page(arms("PageType", "Card", "API")), "yes"),
+        (page(arms("PageType", "Card", "List")), "no"),
+    ] {
+        let files = [
+            ("O.al", object.as_str()),
+            ("T.al", table),
+            ("G.al", GUI_TARGET),
+        ];
+        let v = noninteractive(&files, "Pw Gui Target::RIn", true);
+        assert_eq!(answer(&v), want, "{object}\n{v:#}");
+    }
+}
+
+/// Every kind word but `procedure` ranks above it, so a routine that `roots.config.json` names too
+/// is counted as what it is (ENG-348: the words of a query's and an XMLport's trigger).
+#[test]
+fn every_kind_word_ranks_above_procedure() {
+    for k in crate::program::impact_graph::reverse::EntryKind::ALL {
+        let w = crate::engine::vocab::entry_kind(k);
+        assert!(
+            w == "procedure" || super::entry_kind_rank(w) < super::entry_kind_rank("procedure"),
+            "{w}"
+        );
+    }
+}
+
+/// ENG-348: an XMLport run by an id nobody knows, from an install codeunit, is no firm `no`: the
+/// answer of the same run of a report.
+#[test]
+fn an_xmlport_run_by_an_unknown_id_is_no_firm_no() {
+    let target = "    var\n        Target: Codeunit \"Pw Gui Target\";\n    begin\n        Target.RIn();\n    end;\n}\n";
+    let port = format!(
+        "xmlport 50134 \"Pw Port\"\n{{\n    schema {{ textelement(Root) {{ }} }}\n\n    trigger OnPreXmlPort()\n{target}"
+    );
+    let report = format!("report 50134 \"Pw Report\"\n{{\n    trigger OnPreReport()\n{target}");
+    let install = |run: &str| {
+        format!(
+            "codeunit 50135 \"Pw Installer\"\n{{\n    Subtype = Install;\n    Access = Internal;\n    \
+             trigger OnInstallAppPerCompany()\n    var\n        Id: Integer;\n    begin\n        {run}(Id);\n    end;\n}}\n"
+        )
+    };
+    let ask = |object: &str, run: &str| {
+        let install = install(run);
+        let files = [("O.al", object), ("G.al", GUI_TARGET), ("I.al", &install)];
+        noninteractive(&files, "Pw Gui Target::RIn", true)
+    };
+    let (x, r) = (ask(&port, "Xmlport.Run"), ask(&report, "Report.Run"));
+    assert_ne!(answer(&x), "no", "{x:#}");
+    assert_eq!(answer(&x), answer(&r), "{x:#} {r:#}");
+    assert_eq!(blocked(&x), blocked(&r), "{x:#} {r:#}");
+}
+
 // ---------------------------------------------------------------------------
 // Shared: external and hidden callers
 // ---------------------------------------------------------------------------

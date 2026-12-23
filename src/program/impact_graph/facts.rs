@@ -184,7 +184,8 @@ pub fn extract_source_facts(
                         .find(|p| p.name == name)
                         .map(|p| p.value.as_str())
                 };
-                let (subtype, page_type) = (obj_prop("subtype"), obj_prop("pagetype"));
+                let subtype = obj_prop("subtype");
+                let page_type = crate::program::body::ir_walk::ir_page_type(obj, object_type);
                 for (routine_ix, routine) in obj.routines.iter().enumerate() {
                     places
                         .entry(decl_nodes[obj_ix][routine_ix].clone())
@@ -211,8 +212,7 @@ pub fn extract_source_facts(
                                     .as_ref()
                                     .map(|m| m.1.kind_text()),
                                 object_subtype: subtype.filter(|_| object_type == "Codeunit"),
-                                page_type: page_type
-                                    .filter(|_| matches!(object_type, "Page" | "PageExtension")),
+                                page_type,
                                 test_attribute: routine
                                     .attributes_parsed
                                     .iter()
