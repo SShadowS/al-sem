@@ -105,6 +105,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **For readers of the output:** d53's row leaves `detectorStats`, and its rule leaves the SARIF rule
   list.
 
+### Fixed (ENG-666: a dataitem that is temporary in one `#if` arm only)
+
+- **`prove writes-table` could say a wrong `no`** for a report whose dataitem (or an XMLport whose
+  table element) is declared in two `#if` arms, with `UseTemporary = true` in one of them. A write
+  through its name was read as a write to a temporary record in every build. Now the record is
+  known to be temporary only when every declaration says so. When they disagree, or when
+  `UseTemporary` itself stands in an `#if`, the engine says it can't tell, and the write counts.
+- **`alsem impact`:** summary schema 31, so a cached base is built again.
+
 ### Changed (ENG-746: d43 runs only when asked for)
 
 - **`d43-event-ishandled-skip` is no longer in the default set of `alsem analyze`.** Ask for it
