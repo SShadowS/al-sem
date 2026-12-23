@@ -15,6 +15,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   serves. The message names the file. The publish job's log lists each file's SHA-256, and the README
   says how to check a download's digest and signer.
 
+### Fixed (ENG-1038: a size test no longer depends on the folder it runs in)
+
+- The test of `alsem mcp`'s compact status counted the workspace's path, so it failed under a long
+  folder name. It now measures the text without the path.
+
 ### Added (TLS-480: a second build host for the lanes)
 
 - `scripts/build-host run --any` may send a run to a second host, the NUC, when server1 has no free
