@@ -15,6 +15,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   still waits.
 - `scripts/cdo-speed` times nothing inside a `scripts/build-host` run; it still builds there.
 
+### Added (two more tables of judged results)
+
+- `tests/verdicts/bcapps-29.0-d1-400.tsv`: verdicts on 400 findings of d1, one per loop, drawn with
+  quotas by path length (so its counts are not shares of d1), and
+  `tests/verdicts/bcapps-29.0-prove.tsv`: 120 answers of `alsem prove`, each with what the source
+  says. Both are on Microsoft's open BCApps source, judged by an AI model that read the code; a
+  second one judged part of the rows again, and the `judge` column says where it disagreed.
+- `scripts/verdict-check` runs all the tables, or the ones named with `--table`. It fails
+  when an answer is worse than its row says.
+- Since ENG-1024 a d1 finding is a whole loop. A d1 row in these tables is still the one operation
+  that was judged, known by its id and place in the report's `operations`: a row on the loop would
+  stay green when its own operation is gone. `scripts/verdict-check` also fails when a TRUE
+  operation's line is not in the finding's text, and when so many operations are gone that their
+  ids may have changed.
+
 ### Changed (TLS-488: the build machines are named in a private file)
 
 - `scripts/build-host` and `scripts/remote-gate` read their machines from
@@ -70,8 +85,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   call in an obsolete loop speaks for that loop only. A comment at the operation itself holds for every
   loop that reaches it. When a comment at a loop, or at a loop's call into a dependency, silences
   operations that other loops reach too, a note of the run counts them and names up to three.
-- The d1 rows of `tests/verdicts/bcapps-29.0.tsv` moved to the loops. Three pairs met in one loop, so
-  the table has 879 rows.
 
 ### Added (ENG-963: a baseline knows what was accepted)
 

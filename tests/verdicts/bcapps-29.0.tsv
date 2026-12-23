@@ -10,41 +10,40 @@
 # judge: who gave the verdict (an AI model). earlier: the verdict it replaced, and whose that was.
 # removed_by: the card that removed the finding. Not for a detector that is only off by default now:
 # scripts/verdict-check, which reads this file, asks for every detector by name.
-# d1 since ENG-1024: one finding per loop. Each verdict was given to one operation, and its row was moved to
-# the loop that has the operation now (file, line and fingerprint are the loop's). Where two rows met, one
-# is left, TRUE when one of them was: cc28c04c817dcde8 (NOISE setup-or-migration 003b075cbc04b3d1, TRUE
-# 009695d8bf56d4c2), ce6a37448e342ac1 (UNSURE 001643896413da2e, UNSURE 0018c7c51f9b43db) and
-# e98f7bef15211faf (FALSE 001d8dddbb6c4b02, FALSE 00290eadebd26ba7). These rows are for the regression check
-# only: no loop was judged as a whole, so they are no share of useful findings. d1 rows with a removed_by
-# keep the operation's old key.
+# d1 since ENG-1024: one finding stands for a whole loop, and its report lists the loop's operations. The
+# verdicts were given to single operations, so a d1 row's fingerprint is its operation's id, and file and line
+# are the operation's.
 detector	fingerprint	app	file	line	others	verdict	cause	judge	earlier	removed_by
-d1-db-op-in-loop	5f0c2501800b6f37	BaseApp	System/DataExchange/PremapIncomingPurchDoc.Codeunit.al	39		NOISE	needed-read-per-row	fable	TRUE opus	
-d1-db-op-in-loop	2f1dde931f8bf20b	BaseApp	Manufacturing/Document/ProdOrderStatusManagement.Codeunit.al	1017		FALSE	branch-ruled-out	opus		
-d1-db-op-in-loop	0009771f6eaea00e	EDocument	src/Format/EDocImportPEPPOLBIS30.Codeunit.al	267		NOISE	temporary-info	opus		ENG-754
-d1-db-op-in-loop	1562702c5ad6c35d	HybridGP	src/Migration/Support/HelperFunctions.codeunit.al	1163		TRUE		opus		
-d1-db-op-in-loop	000eb246c9f49225	BaseApp	Sales/Document/SalesHeader.Table.al	7131		NOISE	once-per-document-or-web-call	opus		ENG-762
-d1-db-op-in-loop	ce6a37448e342ac1	BaseApp	Purchases/Document/PurchGetDropShpt.Codeunit.al	99		UNSURE	unmarked-gap-in-path	opus		
-d1-db-op-in-loop	8af8856fe66f2e97	BaseApp	Inventory/Availability/CalcItemAvailability.Codeunit.al	538		TRUE		opus		
-d1-db-op-in-loop	e98f7bef15211faf	BaseApp	Inventory/Analysis/AnalysisReport.Report.al	817		FALSE	branch-ruled-out	opus		
-d1-db-op-in-loop	001e33232e51bb56	BaseApp	OtherCapabilities/Email/EmailAddressLookupSubs.Codeunit.al	299		NOISE	temporary-info	opus		ENG-754
-d1-db-op-in-loop	83341eb0af929c5d	BaseApp	Foundation/Reporting/DocumentSendingProfile.Table.al	453		FALSE	branch-ruled-out	opus		
-d1-db-op-in-loop	e268fdcc4d241d5e	AMCBanking365Fundamentals	Codeunits/AMCBankExpCTFeedback.Codeunit.al	50		NOISE	needed-write-per-row	opus		
-d1-db-op-in-loop	cc28c04c817dcde8	HybridBC14	src/Configuration/BC14CloudMigrationMgmtExt.PageExt.al	230		TRUE		opus		
-d1-db-op-in-loop	1571b25c618c3685	Quality_Management	src/Dispositions/Move/QltyDispMoveAutoChoose.Codeunit.al	62		NOISE	few-rows	opus		
-d1-db-op-in-loop	25fdb5e14cac3e98	Shopify	src/Base/Pages/ShpfyConnectorGuide.Page.al	573		NOISE	setup-or-migration	opus		
-d1-db-op-in-loop	f29fc7fdab4327a5	Shopify	src/Webhooks/Codeunits/ShpfyWebhooksMgt.Codeunit.al	213		NOISE	setup-or-migration	opus		
-d1-db-op-in-loop	6dbf2d22b1ff5441	Quality_Management	src/Reports/QltyReportMgmt.Codeunit.al	444		NOISE	few-rows	opus		
-d1-db-op-in-loop	dc5f24b37759d1bf	SAF_T	src/ExportEngineSAFT/GenerateFileSAFT.Codeunit.al	177		TRUE		opus		
-d1-db-op-in-loop	14ace023474d1621	SystemApp	Privacy Notice/src/PrivacyNotices.Page.al	125		NOISE	setup-or-migration	opus		
-d1-db-op-in-loop	4133c94e4028e682	HybridGP	src/Migration/Items/GPItemMigrator.codeunit.al	171		NOISE	temporary-info	opus		
-d1-db-op-in-loop	dc3d662a33aa2b83	Sustainability	src/ExciseTax/SustExciseJnlPost.Codeunit.al	73		NOISE	needed-write-per-row	opus		
-d1-db-op-in-loop	7e9b28c229e2841a	HybridGP	src/Migration/Customers/GPCustomerMigrator.codeunit.al	438		TRUE		opus		
-d1-db-op-in-loop	35980bef559b0772	ExcelReports	src/Customer/EXRCustomerTopList.Report.al	237		NOISE	few-rows	opus		
-d1-db-op-in-loop	abcd3fa7bbb0ad41	SystemApp	Guided Experience/src/Checklist Banner/ChecklistBannerImpl.Codeunit.al	734		TRUE		opus		
-d1-db-op-in-loop	a73006f415e33fec	SystemApp	Azure AD User Management/src/AzureADUserMgmtImpl.Codeunit.al	108		NOISE	once-per-document-or-web-call	opus		
-d1-db-op-in-loop	5a8388c8d6378c9b	ExpenseAgent	src/Setup/Codeunits/CreateExpenseCategories.Codeunit.al	832		NOISE	setup-or-migration	opus		
-d1-db-op-in-loop	39e7e9d8a47b1d7e	EDocument	src/Processing/EDocImport.Codeunit.al	50		NOISE	once-per-document-or-web-call	opus		
-d1-db-op-in-loop	984379c6960e17c2	AgentDesignExperience	CustomAgent/Samples/Internal/CustomAgentsWizardSetup.Codeunit.al	56		FALSE	loop-left-after-call	opus		
+d1-db-op-in-loop	d1/7e4174f0bd0627e1/7fe47b21dbb1a1e7bad3f47b51e6abf7af621c0047b0074861bebdc577266bae/7e4174f0bd0627e1/7fe47b21dbb1a1e7bad3f47b51e6abf7af621c0047b0074861bebdc577266bae/op0	BaseApp	System/DataExchange/PremapIncomingPurchDoc.Codeunit.al	904		NOISE	needed-read-per-row	fable	TRUE opus	
+d1-db-op-in-loop	d1/7e4174f0bd0627e1/1e50603b7c13c0a15bb9852abc558c1b658d755e8f326164612948913df2adbf/7e4174f0bd0627e1/1e50603b7c13c0a15bb9852abc558c1b658d755e8f326164612948913df2adbf/op3	BaseApp	Inventory/Journal/ItemJournalLine.Table.al	3325		FALSE	branch-ruled-out	opus		
+d1-db-op-in-loop	d1/58d7cf3015ceebb1/66759d2b73b968392c572681e2a6be20d05d59e4820dd8467e64a8517b364cfe/58d7cf3015ceebb1/66759d2b73b968392c572681e2a6be20d05d59e4820dd8467e64a8517b364cfe/op3	EDocument	src/Format/EDocImportPEPPOLBIS30.Codeunit.al	267		NOISE	temporary-info	opus		ENG-754
+d1-db-op-in-loop	d1/b8f9626a3820f0d9/9467d9f1c5b7cb903bf349134fea7ddb07e00cad57cf410c975496937d4fc441/b8f9626a3820f0d9/9467d9f1c5b7cb903bf349134fea7ddb07e00cad57cf410c975496937d4fc441/op6	HybridGP	src/Migration/Support/HelperFunctions.codeunit.al	1167		TRUE		opus		
+d1-db-op-in-loop	d1/7e4174f0bd0627e1/ed014e7295455d9f0e6948c0b69fc5a3cebd12383b97059dc8ef0b19ac87d985/7e4174f0bd0627e1/ed014e7295455d9f0e6948c0b69fc5a3cebd12383b97059dc8ef0b19ac87d985/op1	BaseApp	Sales/Document/SalesHeader.Table.al	7131		NOISE	once-per-document-or-web-call	opus		ENG-762
+d1-db-op-in-loop	d1/7e4174f0bd0627e1/f102fc3b3916ab429d96abc1b438fd315129735158f2c0183d585aa7cb385da0/7e4174f0bd0627e1/f102fc3b3916ab429d96abc1b438fd315129735158f2c0183d585aa7cb385da0/op0	BaseApp	Finance/GeneralLedger/Journal/GenJnlCheckLine.Codeunit.al	1325		UNSURE	unmarked-gap-in-path	opus		
+d1-db-op-in-loop	d1/7e4174f0bd0627e1/2966f9546ac823eae80dd3119c82c1d0be32f13606d9b67c3c7a1d84ff66fba8/7e4174f0bd0627e1/2966f9546ac823eae80dd3119c82c1d0be32f13606d9b67c3c7a1d84ff66fba8/op10	BaseApp	Inventory/Costing/InventoryAdjustment.Codeunit.al	2797		UNSURE	unmarked-gap-in-path	opus		
+d1-db-op-in-loop	d1/7e4174f0bd0627e1/4e2659468f5fd55dd9fad1be3a6aa8f70706d6bdd37c12bf113a566503ad7810/7e4174f0bd0627e1/4e2659468f5fd55dd9fad1be3a6aa8f70706d6bdd37c12bf113a566503ad7810/op0	BaseApp	Inventory/Availability/CalcItemAvailability.Codeunit.al	608		TRUE		opus		
+d1-db-op-in-loop	d1/7e4174f0bd0627e1/df618cefc5de60971fc702e1a0ec7d5e2754bc93419fcaddf6a65b7008ee9936/7e4174f0bd0627e1/df618cefc5de60971fc702e1a0ec7d5e2754bc93419fcaddf6a65b7008ee9936/op1	BaseApp	Finance/Dimension/DefaultDimension.Table.al	1421		FALSE	branch-ruled-out	opus		
+d1-db-op-in-loop	d1/7e4174f0bd0627e1/25cf489a3423dd5dc3c587301e7a0378ed83baa9a760429745a0ab8b24dfbfba/7e4174f0bd0627e1/25cf489a3423dd5dc3c587301e7a0378ed83baa9a760429745a0ab8b24dfbfba/op3	BaseApp	OtherCapabilities/Email/EmailAddressLookupSubs.Codeunit.al	299		NOISE	temporary-info	opus		ENG-754
+d1-db-op-in-loop	d1/7e4174f0bd0627e1/37fb170cb7e6fe9a04d1b816bb3190d5ab23001db54cf48d71655c9df3c4c212/7e4174f0bd0627e1/37fb170cb7e6fe9a04d1b816bb3190d5ab23001db54cf48d71655c9df3c4c212/op2	BaseApp	eServices/EDocument/DocExchServiceSetup.Table.al	574		FALSE	branch-ruled-out	opus		
+d1-db-op-in-loop	d1/7e4174f0bd0627e1/d451f5003a9e0f351e8161d5c5443f4f43356fe2d6b97096c9bc8bf8f807b16a/7e4174f0bd0627e1/d451f5003a9e0f351e8161d5c5443f4f43356fe2d6b97096c9bc8bf8f807b16a/op2	BaseApp	Sales/Pricing/SalesPriceandLineDiscBuff.Table.al	945		FALSE	branch-ruled-out	opus		
+d1-db-op-in-loop	d1/89d175f55a71e4a6/35e793687abbc47d540057b4a050af0f58a75eeb8960ebada1c064a432405788/89d175f55a71e4a6/35e793687abbc47d540057b4a050af0f58a75eeb8960ebada1c064a432405788/op3	AMCBanking365Fundamentals	Codeunits/AMCBankExpCTFeedback.Codeunit.al	59		NOISE	needed-write-per-row	opus		
+d1-db-op-in-loop	d1/1353d3e49dce0099/a08ed0eb81746c26bcff61abd97190aba82d0780720274c24257011a12cd00a4/1353d3e49dce0099/a08ed0eb81746c26bcff61abd97190aba82d0780720274c24257011a12cd00a4/op0	HybridBC14	src/Migration/Master/BC14VendBankAcctMigrator.Codeunit.al	61		NOISE	setup-or-migration	opus		
+d1-db-op-in-loop	d1/10178b2c4fb3b3d1/a52cb0b9fe7d6795adffd1db08fb7cb64b1e53106a154fb2c5b4e217ab3ecea5/10178b2c4fb3b3d1/a52cb0b9fe7d6795adffd1db08fb7cb64b1e53106a154fb2c5b4e217ab3ecea5/op1	Quality_Management	src/Dispositions/Move/QltyDispMoveAutoChoose.Codeunit.al	65		NOISE	few-rows	opus		
+d1-db-op-in-loop	d1/87de6079fb5dc6f4/630338a5ba07c544e0cf516a02d54a9a13fe38b066f2aa289e6965db8797ef16/87de6079fb5dc6f4/630338a5ba07c544e0cf516a02d54a9a13fe38b066f2aa289e6965db8797ef16/op0	Shopify	src/Base/Pages/ShpfyConnectorGuide.Page.al	954		NOISE	setup-or-migration	opus		
+d1-db-op-in-loop	d1/87de6079fb5dc6f4/f68ac2889ce31f6fc31763479aaedbc6efde3a1718d02882675e34cf37ca277e/87de6079fb5dc6f4/f68ac2889ce31f6fc31763479aaedbc6efde3a1718d02882675e34cf37ca277e/op7	Shopify	src/Webhooks/Codeunits/ShpfyWebhooksMgt.Codeunit.al	181		NOISE	setup-or-migration	opus		
+d1-db-op-in-loop	d1/10178b2c4fb3b3d1/5f9e99f09429c121940f823dbc49ec78f386fc9838eac212e2abd6339c623f8a/10178b2c4fb3b3d1/5f9e99f09429c121940f823dbc49ec78f386fc9838eac212e2abd6339c623f8a/op8	Quality_Management	src/Reports/QltyReportMgmt.Codeunit.al	445		NOISE	few-rows	opus		
+d1-db-op-in-loop	d1/1eb0b500e411390a/250422d1099d848a6345d6c8d89e61c46c4468a55fa8bea493ab20b1892f0454/1eb0b500e411390a/250422d1099d848a6345d6c8d89e61c46c4468a55fa8bea493ab20b1892f0454/op1	SAF_T	src/ExportEngineSAFT/GenerateFileSAFT.Codeunit.al	1529		TRUE		opus		
+d1-db-op-in-loop	d1/a0c3d591715be6e3/d975ac454e4ed88cab098bf03af88c5dcfe9434cae7c693f056a197f7317f9b1/a0c3d591715be6e3/d975ac454e4ed88cab098bf03af88c5dcfe9434cae7c693f056a197f7317f9b1/op1	SystemApp	Privacy Notice/src/PrivacyNoticeApproval.Codeunit.al	27		NOISE	setup-or-migration	opus		
+d1-db-op-in-loop	d1/b8f9626a3820f0d9/a6fdcb0c9755548f5ffda6c1098b4f788651db0ab0422eda89f91bfebbdd51d8/b8f9626a3820f0d9/a6fdcb0c9755548f5ffda6c1098b4f788651db0ab0422eda89f91bfebbdd51d8/op2	HybridGP	src/Migration/Items/GPItemMigrator.codeunit.al	405		NOISE	temporary-info	opus		
+d1-db-op-in-loop	d1/4aba94bbc7e4c923/df4acbeb3719225e1a84bde41f71db3c7167944665b920dee4e8b4558240065b/4aba94bbc7e4c923/df4acbeb3719225e1a84bde41f71db3c7167944665b920dee4e8b4558240065b/op1	Sustainability	src/ExciseTax/SustainabilityExcisePostMgt.Codeunit.al	102		NOISE	needed-write-per-row	opus		
+d1-db-op-in-loop	d1/b8f9626a3820f0d9/f31a9fb7bdc8bed9766a0964071df5ad625f8618c9e3ded37a101465076ddf66/b8f9626a3820f0d9/f31a9fb7bdc8bed9766a0964071df5ad625f8618c9e3ded37a101465076ddf66/op0	HybridGP	src/Migration/Customers/GPCustomerAddress.Table.al	85		TRUE		opus		
+d1-db-op-in-loop	d1/b8eacf1f2d3f67bc/ae406f73590f0d81aa2c7a5295dce017743133213f801faf7c8dc2f01cc77035/b8eacf1f2d3f67bc/ae406f73590f0d81aa2c7a5295dce017743133213f801faf7c8dc2f01cc77035/op2	ExcelReports	src/Customer/EXRCustomerTopList.Report.al	241		NOISE	few-rows	opus		
+d1-db-op-in-loop	d1/a0c3d591715be6e3/2d9626553525654033070ca3358dc0e2138b9c3ac65e96f1951f5059c74718b2/a0c3d591715be6e3/2d9626553525654033070ca3358dc0e2138b9c3ac65e96f1951f5059c74718b2/op0	SystemApp	Guided Experience/src/Guided Experience/GuidedExperienceImpl.Codeunit.al	668		TRUE		opus		
+d1-db-op-in-loop	d1/1353d3e49dce0099/e1db43747c3da54e2099ecfff8ce6cd1ff3ff1e6edb7ca098d47be07a91971d0/1353d3e49dce0099/e1db43747c3da54e2099ecfff8ce6cd1ff3ff1e6edb7ca098d47be07a91971d0/op2	HybridBC14	src/Migration/Historical/BC14OldCustLedgerMigr.Codeunit.al	211		TRUE		opus		
+d1-db-op-in-loop	d1/a0c3d591715be6e3/b762c76f6700359abc033222480a45381bed3536ae68495113120c408319f4dd/a0c3d591715be6e3/b762c76f6700359abc033222480a45381bed3536ae68495113120c408319f4dd/op1	SystemApp	Azure AD Plan/src/AzureADPlanImpl.Codeunit.al	121		NOISE	once-per-document-or-web-call	opus		
+d1-db-op-in-loop	d1/263ff388dd293926/dcdab8859c48c532c4d09cf0a4a41d0a1b17383beb22e9dc3a744af2445c2f90/263ff388dd293926/dcdab8859c48c532c4d09cf0a4a41d0a1b17383beb22e9dc3a744af2445c2f90/op7	ExpenseAgent	src/Setup/Codeunits/CreateExpenseCategories.Codeunit.al	1440		NOISE	setup-or-migration	opus		
+d1-db-op-in-loop	d1/58d7cf3015ceebb1/6c985e9e6d15624ac8276f35e4dbe1c6de8a986355f49bc4834335e33fff52db/58d7cf3015ceebb1/6c985e9e6d15624ac8276f35e4dbe1c6de8a986355f49bc4834335e33fff52db/op2	EDocument	src/Processing/Import/Sales/EDocSalesDocHelper.Codeunit.al	97		NOISE	once-per-document-or-web-call	opus		
+d1-db-op-in-loop	d1/8cec7e9af2ac5cbd/7fe5b55de1afbfe808c62774a39439db0d5ed6b764fa6727c1247cd178b2b2a3/8cec7e9af2ac5cbd/7fe5b55de1afbfe808c62774a39439db0d5ed6b764fa6727c1247cd178b2b2a3/op1	AgentDesignExperience	Interaction/Template/AgentTaskTemplate.Codeunit.al	153		FALSE	loop-left-after-call	opus		
 d10-self-modifying-loop	0af4095ff51c5606	BaseApp	Inventory/Analysis/InsertAnalysisLine.Codeunit.al	171		FALSE	key-unknown	opus		
 d10-self-modifying-loop	0ecb699b2f05bbcc	BaseApp	Service/Utilities/ServIntegrationMgt.Codeunit.al	218		UNSURE	own-row-leaves-one-value-filter	opus		
 d10-self-modifying-loop	1760e59ba976af3e	BaseApp	Manufacturing/WorkCenter/WorkCenter.Table.al	356		FALSE	key-unknown	opus		
