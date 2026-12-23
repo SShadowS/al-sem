@@ -19,7 +19,7 @@ use std::process::Command;
 /// that file is there. Under SSH_CUT_GOLDENS=N only N bytes of a copy of goldens arrive.
 const SSH: &str = r#"#!/bin/bash
 echo "$*" >> "$STUB_DIR/ssh-calls"
-if [ -n "${SSH_DOWN:-}" ]; then echo "ssh: connect to host 100.100.153.108 port 22: Connection refused" >&2; exit 255; fi
+if [ -n "${SSH_DOWN:-}" ]; then echo "ssh: connect to host server1.invalid port 22: Connection refused" >&2; exit 255; fi
 case "$*" in *git-receive-pack*)
     while [ -n "${SSH_PUSH_WAITS:-}" ] && [ ! -e "$SSH_PUSH_WAITS" ]; do sleep 0.1; done
     n=$(cat "$STUB_DIR/push-fails" 2>/dev/null || echo 0)
@@ -31,8 +31,8 @@ case "$*" in *git-receive-pack*)
 esac
 while [ $# -gt 0 ]; do case "$1" in -F|-i|-o|-p) shift 2 ;; -*) shift ;; *) break ;; esac; done
 # ⟨TLS-480⟩ The NUC has a home of its own; NUC_DOWN and NUC_DROP_RUN are the two above for it alone.
-case "$1" in *@100.90.112.104)
-    if [ -n "${NUC_DOWN:-}" ]; then echo "ssh: connect to host 100.90.112.104 port 22: timed out" >&2; exit 255; fi
+case "$1" in *@nuc.invalid)
+    if [ -n "${NUC_DOWN:-}" ]; then echo "ssh: connect to host nuc.invalid port 22: timed out" >&2; exit 255; fi
     FAKE_HOME=$FAKE_HOME-nuc SSH_DROP_RUN=${NUC_DROP_RUN:-} ;;
 esac
 shift
@@ -64,8 +64,7 @@ impl Host {
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path().join("repo");
         crate::gate_scripts::copy_gate_scripts(&repo);
-        let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/build-host");
-        std::fs::copy(from, repo.join("scripts/build-host")).unwrap();
+        crate::gate_scripts::copy_with_own_hosts(&repo, "build-host");
         crate::git::run(&repo, &["init", "-q", "-b", "master"]);
         crate::git::run(&repo, &["config", "user.name", "t"]);
         crate::git::run(&repo, &["config", "user.email", "t@example.invalid"]);
@@ -244,7 +243,7 @@ fn run_sends_the_working_tree_and_returns_the_commands_exit() {
     std::fs::write(
         &gcfg,
         format!(
-            "[url \"{}/\"]\n\tinsteadOf = alsem-build@100.100.153.108:work/\n",
+            "[url \"{}/\"]\n\tinsteadOf = build@server1.invalid:work/\n",
             h.dir.path().display()
         ),
     )
@@ -300,6 +299,29 @@ fn run_sends_the_working_tree_and_returns_the_commands_exit() {
         text.contains("server1: up, ") && text.contains("nuc unavailable"),
         "{text}"
     );
+}
+
+/// ⟨TLS-488⟩ The machines' addresses stand in a private file: without one whole line for each,
+/// nothing is called.
+#[test]
+fn nothing_runs_without_both_hosts_in_the_private_file() {
+    let h = Host::new();
+    let (one, two) = ("server1=build@server1.invalid\n", "nuc=build@nuc.invalid\n");
+    for text in [
+        String::new(),
+        one.into(),
+        two.into(),
+        format!("{one}nuc=build@-o x\n"),
+        format!("{one}{two}{two}"),
+    ] {
+        std::fs::write(h.path("hosts"), &text).unwrap();
+        for args in [&["status"][..], &["run", "--", "true"]] {
+            let (code, said) = h.run(args, &[]);
+            assert_eq!(code, Some(2), "{text:?}: {said}");
+            assert!(said.contains("must name both hosts"), "{text:?}: {said}");
+        }
+    }
+    assert!(!h.path("ssh-calls").exists());
 }
 
 /// ⟨TLS-420⟩ Every lane pushes the one grammar commit, and often one alsem commit: each run
@@ -1569,7 +1591,7 @@ fn an_any_run_stays_on_server1_for_a_reason() {
     let calls = std::fs::read_to_string(h.path("ssh-calls")).unwrap();
     let to_nuc: Vec<_> = calls
         .split("\n-F ")
-        .filter(|c| c.contains("@100.90.112.104"))
+        .filter(|c| c.contains("@nuc.invalid"))
         .collect();
     assert!(!to_nuc.is_empty(), "the NUC was asked for its places");
     assert!(!to_nuc.iter().any(|c| c.contains("PRIVATE")));
