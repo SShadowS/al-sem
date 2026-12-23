@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security (TLS-425: the privacy scan sees escaped quotes and wrapped text)
+
+- `scripts/privacy-scan` now finds a copied private line whose quotes are escaped, as in a string
+  literal or JSON. It also finds a private name, a partner name or a copied line that is wrapped over
+  two lines in a row, with or without a comment marker, in files and in commit messages. One of the
+  two lines may have been there before.
+
 ### Fixed (TLS-482: a green GitHub gate is not lost to one failed lookup)
 
 - After a green run `scripts/gh-gate` repeats a call to GitHub that failed, for up to 20 minutes
