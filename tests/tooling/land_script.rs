@@ -2547,6 +2547,41 @@ fn land_checks_the_pre_submit_cdo_record() {
     assert_eq!(code, Some(0), "{text}");
     assert!(!text.contains("pre-submit"), "{text}");
 
+    // ⟨TLS-162⟩ The test runner's configuration needs none either (break: the filter back to
+    // `^tests/`). Beside a source file it does, and so does another file of .config/ (breaks:
+    // the filter on all of .config/, and without its `$`).
+    r.branch(
+        "tools/tls-69-nextest",
+        &[
+            (".config/nextest.toml", b"# x\n"),
+            ("tests/cli/other.rs", b"// x\n"),
+        ],
+    );
+    let (code, text) = r.land(&["--dry-run", "tools/tls-69-nextest"], &require);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(!text.contains("pre-submit"), "{text}");
+    r.branch(
+        "tools/tls-70-both",
+        &[
+            (".config/nextest.toml", b"# x\n"),
+            ("src/lib.rs", b"// x\n"),
+        ],
+    );
+    r.branch("tools/tls-71-config", &[(".config/other.toml", b"# x\n")]);
+    r.branch("tools/tls-72-near", &[(".config/nextest.toml.x", b"# x\n")]);
+    for b in [
+        "tools/tls-70-both",
+        "tools/tls-71-config",
+        "tools/tls-72-near",
+    ] {
+        let (code, text) = r.land(&["--dry-run", b], &require);
+        assert_eq!(code, Some(1), "{b}: {text}");
+        assert!(
+            text.contains("missing program_resolve_harness l4_summary_differential output_cdo"),
+            "{b}: {text}"
+        );
+    }
+
     // Review r1 (sol): the branch gains a commit after the checks (here: moved
     // to one adding a source file): the landing merges the commit that was
     // checked, not the new tip. Break: the merge by branch name.
