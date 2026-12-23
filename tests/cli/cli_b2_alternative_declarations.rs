@@ -1781,6 +1781,172 @@ fn the_callers_questions_can_name_a_split_subscriber() {
     );
 }
 
+/// ENG-591: a callers' question by name reads the callers of BOTH declarations. `Holder::Go`
+/// writes, then raises `OnX`, which only one declaration subscribes to.
+///
+/// Break: `callers_answer` reading the first root only is not `yes` in the shapes where the
+/// `OnY` declaration's id comes first.
+#[test]
+fn the_callers_questions_read_both_declarations_of_a_split_subscriber() {
+    let on_x = sub_decl("AD Pub", "OnX", "", "", "");
+    let on_y = sub_decl("AD Pub", "OnY", "", "", "");
+    let holder = "codeunit 50493 \"AD Holder\"\n{\n    procedure Go()\n    var\n        W: Record \"AD W\";\n        P: Codeunit \"AD Pub\";\n    begin\n        W.Insert();\n        P.RaiseX();\n    end;\n}\n";
+    each_shape(
+        &on_x,
+        &on_y,
+        &[("p.al", PUB_XY), ("w.al", W_TABLE), ("h.al", holder)],
+        |ws, _, at| {
+            let ask =
+                |r: &str| prove_with(ws, r, "callers-have-pending-writes", &["--no-dependents"]);
+            let alone: Vec<Value> = split_ids(ws).iter().map(|id| ask(id)).collect();
+            assert_eq!(
+                alone.iter().filter(|r| r["answer"] == "yes").count(),
+                1,
+                "{at}, precondition: one declaration has the caller: {alone:#?}"
+            );
+            let name = "AD Sub::H";
+            let by_name = ask(name);
+            assert_eq!(by_name["answer"], "yes", "{at}: {by_name:#}");
+            // It names the routine asked for, never one declaration: that id can say `no`.
+            let args = [
+                "prove",
+                ".",
+                name,
+                "callers-have-pending-writes",
+                "--no-dependents",
+            ];
+            let v: Value = serde_json::from_slice(&run(ws, &args)).expect("json");
+            let r = &v["payload"]["routine"];
+            let base = split_ids(ws)[0].rsplit_once('~').unwrap().0.to_string();
+            assert_eq!(r["selector"], name, "{at}: {r:#}");
+            assert_eq!(r["stableId"], base, "{at}: {r:#}");
+            assert_eq!(r["declarations"], 2, "{at}: {r:#}");
+            // Its place is the first declaration's, not that of the lowest id (a hash).
+            // Break: the header from `roots[0]`.
+            let first = split_ids(ws)
+                .iter()
+                .map(|id| {
+                    let args = ["prove", ".", id, "callers-have-pending-writes"];
+                    let v: Value = serde_json::from_slice(&run(ws, &args)).expect("json");
+                    let a = &v["payload"]["routine"]["anchor"];
+                    (a["file"].as_str().unwrap().to_string(), a["line"].as_u64())
+                })
+                .min();
+            let a = &r["anchor"];
+            let place = (a["file"].as_str().unwrap().to_string(), a["line"].as_u64());
+            assert_eq!(Some(place), first, "{at}: {r:#}");
+            assert_eq!(ask(&base)["answer"], "yes", "{at}");
+        },
+    );
+}
+
+/// ENG-591: the call that a callers' answer offers next asks about both declarations too, by the
+/// name asked with. Nothing in the workspace writes before `RaiseX`, so only callers in other
+/// apps keep the answer open.
+///
+/// Break: `callers_answer` keeping the first declaration's `selector` offers a call with its id.
+#[test]
+fn a_callers_follow_up_asks_about_both_declarations() {
+    let on_x = sub_decl("AD Pub", "OnX", "", "", "");
+    let on_y = sub_decl("AD Pub", "OnY", "", "", "");
+    each_shape(&on_x, &on_y, &[("p.al", PUB_XY)], |ws, _, at| {
+        let r = prove_with(ws, "AD Sub::H", "callers-have-pending-writes", &[]);
+        assert_eq!(r["answer"], "unknown", "{at}: {r:#}");
+        let calls = r["followUps"].as_array().expect("followUps");
+        assert!(!calls.is_empty(), "{at}: {r:#}");
+        for call in calls {
+            let call = call.to_string();
+            assert!(call.contains("AD Sub::H"), "{at}: {call}");
+            assert!(!call.contains('~'), "{at}: {call}");
+        }
+    });
+}
+
+/// ENG-591: a subscriber declared twice with different skip flags is two routines, one of which
+/// commits. An effect question by name (or by the id without its `~` part) answered for the
+/// first of them only: a false `no`. It names two declarations, so it is ambiguous (exit 2),
+/// with each one's id; asked by id, one says `yes` and the other `no`.
+///
+/// Break: `ProveJob::resolve` keeping both roots answers for one (`yes` or `no`, exit 0).
+#[test]
+fn an_effect_question_never_answers_for_one_of_two_declarations() {
+    let commits = sub_decl("AD Pub", "OnX", "", "", "        Commit();\n");
+    let empty = sub_decl("AD Pub", "OnX", "", "", "").replace("false, false", "true, true");
+    each_shape(&commits, &empty, &[("p.al", PUB_XY)], |ws, extra, at| {
+        let ids = split_ids(ws);
+        let base = ids[0].rsplit_once('~').unwrap().0;
+        for selector in ["AD Sub::H", base] {
+            let mut listed = one_commits_of_two(ws, selector, extra, at);
+            listed.sort();
+            assert_eq!(listed, ids, "{at}, {selector}");
+        }
+    });
+}
+
+/// ENG-591: the same for two codeunits of one name, `H` of one of which commits. They are two
+/// routines, not one split routine, and their names are equal too.
+///
+/// Break: `ambiguity_lines` printing ids only for one split routine's declarations.
+#[test]
+fn two_codeunits_of_one_name_are_told_apart_by_id() {
+    let unit = |id: u32, body: &str| {
+        format!("codeunit {id} \"AD Sub\"\n{{\n    procedure H()\n    begin\n{body}    end;\n}}\n")
+    };
+    let (commits, empty) = (unit(50481, "        Commit();\n"), unit(50482, ""));
+    each_shape(&commits, &empty, &[], |ws, extra, at| {
+        one_commits_of_two(ws, "AD Sub::H", extra, at);
+    });
+}
+
+/// `may-commit` of `selector` is ambiguous (exit 2) between two routines, of which one commits.
+/// They are listed by file and line, each with the id that asks for the routine at that place,
+/// in the text and in `candidateSelectors`. The ids, as listed.
+fn one_commits_of_two(ws: &Path, selector: &str, extra: &[&str], at: &str) -> Vec<String> {
+    let out = Command::new(env!("CARGO_BIN_EXE_alsem"))
+        .args(["prove", ".", selector, "may-commit"])
+        .args(extra)
+        .current_dir(ws)
+        .env("RUST_LOG", "off")
+        .output()
+        .expect("spawn alsem");
+    assert_eq!(out.status.code(), Some(2), "{at}, {selector}");
+    let v: Value = serde_json::from_slice(&out.stdout).expect("json");
+    let r = &v["payload"]["result"];
+    assert_eq!(r["answer"], "unknown", "{at}, {selector}: {v:#}");
+    let blocker = &r["blockedBy"][0];
+    assert_eq!(blocker["kind"], "routine-ambiguous", "{at}: {v:#}");
+    let listed: Vec<(&str, u64, &str)> = blocker["detail"]
+        .as_str()
+        .unwrap()
+        .lines()
+        .filter_map(|l| {
+            let (l, id) = l.rsplit_once(", selector ")?;
+            let (file, line) = l.rsplit_once(" at ")?.1.rsplit_once(':')?;
+            Some((file, line.parse().ok()?, id))
+        })
+        .collect();
+    assert!(
+        listed.len() == 2 && listed[0] < listed[1],
+        "{at}, {selector}: {listed:?} in {v:#}"
+    );
+    let ids: Vec<String> = listed.iter().map(|l| l.2.to_string()).collect();
+    assert_eq!(r["candidateSelectors"], serde_json::json!(ids), "{at}");
+    let mut answers = Vec::new();
+    for (file, line, id) in listed {
+        let mut args = vec!["prove", ".", id, "may-commit"];
+        args.extend_from_slice(extra);
+        let one: Value = serde_json::from_slice(&run(ws, &args)).expect("json");
+        let one = &one["payload"];
+        let place = &one["routine"]["anchor"];
+        assert_eq!(place["file"], file, "{at}, {id}: {one:#}");
+        assert_eq!(place["line"], line, "{at}, {id}: {one:#}");
+        answers.push(one["result"]["answer"].as_str().unwrap().to_string());
+    }
+    answers.sort();
+    assert_eq!(answers, ["no", "yes"], "{at}");
+    ids
+}
+
 /// The callgraph contract (spec 2026-10-13, the join): a change at a
 /// declaration's lines maps to a node. A split subscriber's declarations are
 /// a node each, each with its own lines. An unsplit routine declared twice
