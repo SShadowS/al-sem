@@ -1506,6 +1506,148 @@ fn a_nuc_run_goes_to_the_nuc_or_nowhere() {
     assert_eq!(h.ran(), (1, 2), "{text}");
 }
 
+impl Host {
+    /// Closes `host` with a reason, or opens it again.
+    fn close(&self, host: &str, yes: bool) {
+        let file = self.path("closed").join(host);
+        std::fs::create_dir_all(self.path("closed")).unwrap();
+        if yes {
+            std::fs::write(file, "someone measures there\n").unwrap();
+        } else {
+            std::fs::remove_file(file).unwrap();
+        }
+    }
+
+    /// How many connections were made: (server1, NUC).
+    fn calls(&self) -> (usize, usize) {
+        let text = std::fs::read_to_string(self.path("ssh-calls")).unwrap_or_default();
+        let n = |host: &str| text.matches(&format!("build@{host}.invalid")).count();
+        (n("server1"), n("nuc"))
+    }
+}
+
+/// ⟨TLS-491⟩ No command connects to a closed host; each says why, and `--any` takes the other host.
+#[test]
+fn a_closed_host_gets_no_connection() {
+    let h = Host::new();
+    h.published();
+    let why = "server1 is closed: someone measures there";
+    h.close("server1", true);
+    for flags in [&["run"][..], &["run", "--cdo"]] {
+        let (code, text) = h.run(&[flags, &["--", "sh", "once.sh"]].concat(), &[]);
+        assert_eq!(code, Some(75), "{flags:?}: {text}");
+        assert!(text.contains(why), "{flags:?}: {text}");
+        assert_eq!(h.calls(), (0, 0), "{flags:?}: {text}");
+    }
+    for flags in [&["status"][..], &["status", "--nuc"]] {
+        let before = h.calls();
+        let (code, text) = h.run(flags, &[]);
+        assert_eq!(code, Some(0), "{text}");
+        assert_eq!(text.contains(why), flags.len() == 1, "{text}");
+        assert!(text.contains("build-host: nuc: "), "{text}");
+        assert_eq!(h.calls(), (0, before.1 + 1), "{text}");
+    }
+    let (code, text) = h.run(&ANY, &[]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains(why), "{text}");
+    assert_eq!(h.ran(), (0, 1), "{text}");
+    // The NUC's rules stay; 75, as server1 will take it once it is open.
+    let (code, text) = h.run(&["run", "--any", "--", "sh", "-c", ": --test tooling"], &[]);
+    assert_eq!(code, Some(75), "{text}");
+    assert!(text.contains("the tooling tests"), "{text}");
+
+    h.close("nuc", true);
+    let before = h.calls();
+    for args in [&ANY, &["run", "--nuc", "--", "sh", "once.sh"]] {
+        let (code, text) = h.run(args, &[]);
+        assert_eq!(code, Some(75), "{args:?}: {text}");
+        assert!(text.contains("nuc is closed: "), "{args:?}: {text}");
+    }
+    assert_eq!(h.calls(), before);
+    assert_eq!(before.0, 0);
+
+    h.close("server1", false);
+    let (code, text) = h.run(&ANY, &[]);
+    assert_eq!(code, Some(0), "{text}");
+    assert_eq!((h.ran(), h.calls().1), ((1, 1), before.1), "{text}");
+}
+
+/// ⟨TLS-491⟩ When the host is closed, a run that waits there gives up its place, and one that has
+/// started goes on to its end and brings its files; `stop` still reaches it.
+#[test]
+fn closing_a_host_ends_the_waiting_runs_only() {
+    let h = Host::new();
+    std::fs::create_dir_all(h.path("t")).unwrap();
+    let up = "touch \"$1/$2\"; while [ ! -e \"$1/go\" ]; do sleep 0.1; done; echo done >f";
+    let mut a = job(&h, "a", &["--fetch", "f"], up);
+    let mut b = job(&h, "b", &[], up);
+    until("both places held", &|| {
+        h.path("t/a").exists() && h.path("t/b").exists()
+    });
+    let mut w = job(&h, "w", &[], up);
+    let pid = queued(&h, "run", "w");
+    h.close("server1", true);
+    let says = |name: &str| std::fs::read_to_string(h.path(&format!("{name}.txt"))).unwrap();
+    until("it gives up", &|| says("w").contains("gave up its place"));
+    assert_eq!(w.0.wait().unwrap().code(), Some(75), "{}", says("w"));
+    until("its shell there ends", &|| {
+        !Path::new("/proc").join(&pid).exists()
+    });
+    assert!(!h.path("t/w").exists());
+
+    // Longer than the time between two lines to the host.
+    std::thread::sleep(std::time::Duration::from_secs(6));
+    assert!(b.0.try_wait().unwrap().is_none(), "{}", says("b"));
+    let (code, text) = h.run(&["stop", &h.run_id("b")], &[]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("stop connects there all the same"), "{text}");
+    assert_eq!(b.0.wait().unwrap().code(), Some(77), "{}", says("b"));
+    std::fs::write(h.path("t/go"), "").unwrap();
+    assert_eq!(a.0.wait().unwrap().code(), Some(0), "{}", says("a"));
+    assert!(h.path("out").join(h.run_id("a")).join("f").exists());
+}
+
+/// ⟨TLS-491⟩ A host closed during a push gets no further connection from that run.
+#[test]
+fn closing_a_host_during_a_push_ends_the_run() {
+    let h = Host::new();
+    let go = h.path("go");
+    let out = std::fs::File::create(h.path("p.txt")).unwrap();
+    let env = [("SSH_PUSH_WAITS", go.to_str().unwrap())];
+    let mut cmd = h.cmd(&["run", "--", "touch", "ran"], &env);
+    cmd.stderr(out.try_clone().unwrap()).stdout(out);
+    let mut run = crate::cdo_slot::Reap(crate::cdo_slot::owned(&mut cmd).spawn().unwrap());
+    until("it pushes", &|| {
+        std::fs::read_to_string(h.path("ssh-calls")).is_ok_and(|s| s.contains("receive-pack"))
+    });
+    h.close("server1", true);
+    let before = h.calls();
+    std::fs::write(&go, "").unwrap();
+    let code = run.0.wait().unwrap().code();
+    let text = std::fs::read_to_string(h.path("p.txt")).unwrap();
+    assert_eq!(code, Some(75), "{text}");
+    assert!(text.contains("server1 is closed: "), "{text}");
+    assert_eq!(h.calls(), before, "{text}");
+}
+
+/// ⟨TLS-491⟩ An `--any` run gives up its place on a host that is closed too, in the middle of a try.
+#[test]
+fn an_any_run_leaves_a_host_that_closes() {
+    let h = Host::new();
+    h.published();
+    let _nuc = h.hold("home-nuc", "build0.lock");
+    let _one = h.hold("home", "build0.lock");
+    let _two = h.hold("home", "build1.lock");
+    let mut run = h.client("any", &ANY);
+    queued(&h, "run", "repo");
+    h.close("server1", true);
+    let code = run.0.wait().unwrap().code();
+    let text = std::fs::read_to_string(h.path("any.txt")).unwrap();
+    assert_eq!(code, Some(75), "{text}");
+    assert!(text.contains("gave up its place"), "{text}");
+    assert_eq!(h.ran(), (0, 0), "{text}");
+}
+
 /// ⟨TLS-487⟩ Fetched files that no client took (a lost connection) go from the host after a day.
 #[test]
 fn old_run_folders_go() {
@@ -1574,6 +1716,21 @@ fn goldens_only_adds_whole_blobs_to_both_hosts() {
     assert!(text.contains("nuc: 2 blobs added, all 2 "), "{text}");
     let left = std::fs::read_dir(there("home-nuc")).unwrap().count();
     assert_eq!(left, 1, "only blobs/ is left there");
+
+    // ⟨TLS-491⟩ A closed host gets no connection, the other one its blobs; a later call brings the rest.
+    blob(&here, "d\n");
+    h.close("server1", true);
+    let before = h.calls().0;
+    let (code, text) = go();
+    assert_eq!(code, Some(75), "{text}");
+    assert!(text.contains("nuc: 1 blobs added"), "{text}");
+    let last = "server1 is closed: someone measures there; call again when it is open\n";
+    assert!(text.ends_with(last), "{text}");
+    assert_eq!(h.calls().0, before, "{text}");
+    h.close("server1", false);
+    let (code, text) = go();
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("server1: 1 blobs added"), "{text}");
 
     // A damaged blob there: named as such, not replaced, nothing else sent.
     let bad = there("home").join("blobs").join(name(&a));
