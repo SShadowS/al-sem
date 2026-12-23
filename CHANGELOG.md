@@ -212,6 +212,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ssh. They used to live on until the time limit (up to an hour) and hold the container's push lock,
   so others had to wait. The time limit still ends a push that hangs, its ssh included.
 
+### Fixed (ENG-631: a field read without parentheses taken for a procedure call)
+
+- `if MyFlag then` in a report's dataitem trigger reads the field `MyFlag` of the dataitem's table.
+  The engine went past the field to a procedure of the same name in the request page's table, or in
+  the object itself, and `prove` could answer a wrong `yes`. The field now takes the name, as in the
+  AL compiler. The answer is `unknown` when only some builds or versions of the table hold the field,
+  or when an earlier table holds a procedure of the name in some builds only.
+- As in the compiler, a procedure of the same table still comes before the field, and a field the
+  reading code cannot see (`Access = Local` or `Protected`, or another app's `Internal`) does not
+  take the name. The answer is `unknown` when only some builds limit the access, when the field's app
+  names the reading app in `internalsVisibleTo`, and for both cases inside `with X do`.
+- The same holds on a page, on a page extension and in the `OnRun` of a codeunit with `TableNo`
+  (ENG-197, its call half): a field of the source table takes the name before the object's own
+  procedure, also a field named `GuiAllowed`. `query touches --field` still misses such a read.
+- In the editor, the call hierarchy may keep the old call after an edit that only changes a field's
+  `Access`, until the next rebuild (ENG-1044). `alsem` is not affected.
+- When the record's table is not loaded and the object itself, the page it extends or another
+  extension of that page declares a procedure of the name, the read is now `unknown`. It was
+  dropped, which could give a wrong `no`.
+
+### Fixed (ENG-603: a call without parentheses to code that is not loaded)
+
+- `X := I.Name;` on an interface that no loaded object implements was dropped as a value read, so
+  `prove` answered `no` where `X := I.Name();` answered `unknown`. Both now answer `unknown`.
+- The same for a codeunit, page, report or XMLport variable whose object is not loaded, or is loaded
+  in a form that has no such member to call: an older version may lack it, or hold it only with other
+  parameters or as `local`.
+
+### Fixed (ENG-682: an object run read as a value without parentheses)
+
+- `if Q.Open then`, `if Xp.Import then` and `if P.RunModal = Action::OK then` were dropped as value
+  reads when the object declares no trigger. The query's table reads were missing, and `prove` could
+  answer a wrong `no` for the tables an import writes and for `reaches-ui`. They now count as runs,
+  as with parentheses. On a query with a column named `Open`, `Q.Open` reads the column and runs
+  nothing; it is `unknown` when the column has a `Method`, when only some builds or versions have it,
+  and when the loaded query has no such column but has a syntax error, or belongs to a dependency
+  while one of the app's dependencies is missing or older than required.
+- A query declared as two whole copies (one in each arm of an `#if`, or in two files) now keeps the
+  columns of both; it kept the first copy's. A column that only one copy has may be absent, and a
+  column with two different source fields has no known type. An object
+  with a syntax error in any of its copies counts as damaged, not only when the first copy has it.
+
 ### Fixed (ENG-933: a damaged lookup page beside a clean one)
 
 - `Page.Run(0, Rec)` may show one of several lookup pages. When one of them is in a file with

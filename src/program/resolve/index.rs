@@ -1315,10 +1315,11 @@ impl ResolveIndex {
         // function's doc for why (harmless #if/#else re-parse duplication
         // must never manufacture an artificial ambiguity).
         // Each kept field carries whether any of its equal copies is in some builds only
-        // (ENG-625): the fold must not lose that.
-        let mut deduped: Vec<(&ObjectNodeId, &FieldNode, bool)> = Vec::new();
+        // (ENG-625), and their access, `None` when they differ (ENG-631): the fold must not
+        // lose that.
+        let mut deduped: Vec<(&ObjectNodeId, &FieldNode, bool, _)> = Vec::new();
         for m in matches {
-            match deduped.iter_mut().find(|(oid, f, _)| {
+            match deduped.iter_mut().find(|(oid, f, _, _)| {
                 // The name and number too (ENG-06): two `#if` declarations
                 // of one number with different names, or of one name with
                 // different numbers, are two fields.
@@ -1327,15 +1328,21 @@ impl ResolveIndex {
                     && f.name_lc == m.1.name_lc
                     && f.number == m.1.number
             }) {
-                Some((_, _, conditional)) => *conditional |= m.1.conditional,
-                None => deduped.push((m.0, m.1, m.1.conditional)),
+                Some((_, _, conditional, access)) => {
+                    *conditional |= m.1.conditional;
+                    if *access != m.1.access {
+                        *access = None;
+                    }
+                }
+                None => deduped.push((m.0, m.1, m.1.conditional, m.1.access)),
             }
         }
 
         match deduped.as_slice() {
-            [(owner, f, conditional)] => Some((
+            [(owner, f, conditional, access)] => Some((
                 FieldNode {
                     conditional: *conditional,
+                    access: *access,
                     ..(*f).clone()
                 },
                 (*owner).clone(),
@@ -1347,7 +1354,7 @@ impl ResolveIndex {
                      (candidates: {:?})",
                     deduped
                         .iter()
-                        .map(|(oid, _, _)| (*oid).clone())
+                        .map(|(oid, ..)| (*oid).clone())
                         .collect::<Vec<_>>()
                 );
                 None
@@ -3043,6 +3050,7 @@ mod tests {
                 type_text: "Code[20]".into(),
                 number: None,
                 conditional: false,
+                access: Some(Access::Public),
             });
         let idx = ResolveIndex::build(&graph);
         let from_obj = graph
@@ -3060,6 +3068,7 @@ mod tests {
                 type_text: "Code[20]".into(),
                 number: None,
                 conditional: false,
+                access: Some(Access::Public),
             })
         );
     }
@@ -3075,6 +3084,7 @@ mod tests {
                 type_text: "Code[20]".into(),
                 number: None,
                 conditional: false,
+                access: Some(Access::Public),
             });
         let idx = ResolveIndex::build(&graph);
         let from_obj = graph
@@ -3103,6 +3113,7 @@ mod tests {
             type_text: "Blob".into(),
             number: None,
             conditional: false,
+            access: Some(Access::Public),
         });
         let idx = ResolveIndex::build(&graph);
         // Referencing object lives in App A — sees both Customer (its dep,
@@ -3123,6 +3134,7 @@ mod tests {
                 type_text: "Blob".into(),
                 number: None,
                 conditional: false,
+                access: Some(Access::Public),
             }),
             "an extension field visible in from_object's closure must fold into the base scope"
         );
@@ -3141,6 +3153,7 @@ mod tests {
             type_text: "Blob".into(),
             number: None,
             conditional: false,
+            access: Some(Access::Public),
         });
         let idx = ResolveIndex::build(&graph);
         // Referencing object lives in App B — App B does NOT depend on App A
@@ -3178,12 +3191,14 @@ mod tests {
                 type_text: "Blob".into(),
                 number: None,
                 conditional: false,
+                access: Some(Access::Public),
             });
         find_obj_mut(&mut graph, &ext_id).fields.push(FieldNode {
             name_lc: "dup field".into(),
             type_text: "Text[50]".into(),
             number: None,
             conditional: false,
+            access: Some(Access::Public),
         });
         let idx = ResolveIndex::build(&graph);
         let from_obj = graph
@@ -3216,12 +3231,14 @@ mod tests {
             type_text: "Code[20]".into(),
             number: None,
             conditional: false,
+            access: Some(Access::Public),
         });
         obj.fields.push(FieldNode {
             name_lc: "no.".into(),
             type_text: "Code[20]".into(),
             number: None,
             conditional: false,
+            access: Some(Access::Public),
         });
         let idx = ResolveIndex::build(&graph);
         let from_obj = graph
@@ -3239,6 +3256,7 @@ mod tests {
                 type_text: "Code[20]".into(),
                 number: None,
                 conditional: false,
+                access: Some(Access::Public),
             }),
             "an identical (object, name, type) duplicate must dedupe to one candidate, not decline"
         );
@@ -3252,12 +3270,13 @@ mod tests {
         let (mut graph, _a, b) = build_fixture();
         let customer_id = customer_table_id(b);
         let obj = find_obj_mut(&mut graph, &customer_id);
-        for conditional in [false, true] {
+        for (conditional, access) in [(false, Access::Public), (true, Access::Local)] {
             obj.fields.push(FieldNode {
                 name_lc: "no.".into(),
                 type_text: "Code[20]".into(),
                 number: None,
                 conditional,
+                access: Some(access),
             });
         }
         let idx = ResolveIndex::build(&graph);
@@ -3271,6 +3290,7 @@ mod tests {
             .field_in_table(&graph, &from_obj, &customer_id, "no.")
             .expect("precondition: the equal entries fold to one field");
         assert!(found.conditional, "the fold lost the conditional copy");
+        assert_eq!(found.access, None, "the fold lost that the access differs");
     }
 
     // -- table_scope_has_routine tests (round-2, Task 4) -----------------------

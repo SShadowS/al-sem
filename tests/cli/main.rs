@@ -321,6 +321,7 @@ mod cli_eng602_record_table_between;
 mod cli_eng624_value_places;
 mod cli_eng625_conditional_fields;
 mod cli_eng628_old_version_hits;
+mod cli_eng631_names_without_parens;
 mod cli_eng639_with_frames;
 mod cli_eng651_conditional_table_procedure;
 mod cli_eng652_whole_object_copies;

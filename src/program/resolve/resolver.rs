@@ -1361,7 +1361,7 @@ fn lookup_routine_access(graph: &dyn GraphReads, rid: &RoutineNodeId) -> Option<
 ///   (Task 1): AL lets a workspace extension of a dep object call the dep's
 ///   `protected` members, and `object_extends` is already tier-agnostic.
 /// - Lookup miss (`None`) → fails closed (excluded), never assumed visible.
-fn object_access_visible_from(
+pub(crate) fn object_access_visible_from(
     obj_id: &ObjectNodeId,
     access: Option<Access>,
     from_object: &ObjectNodeId,
@@ -1974,6 +1974,41 @@ fn resolve_in_table_scope(
         ZeroMatchStrategy::AccessExcludedReason,
         true,
     )
+}
+
+/// ENG-631: whether a visible procedure in `table_id`'s scope takes a bare call of `name_lc` with
+/// no arguments. `Some(true)`: in every build the call's `build` allows. `Some(false)`: maybe not
+/// in all of them. `None`: no, the next place decides (a procedure the caller may not see is
+/// skipped, as in [`resolve_bare_with_args`]).
+pub(crate) fn table_scope_takes_bare_name(
+    from_object: &ObjectNode,
+    table_id: &ObjectNodeId,
+    name_lc: &str,
+    graph: &dyn GraphReads,
+    index: &dyn IndexReads,
+    surface: &dyn SurfaceReads,
+    build: &[(String, bool)],
+) -> Option<bool> {
+    match resolve_in_table_scope(
+        from_object,
+        table_id.clone(),
+        name_lc,
+        0,
+        graph,
+        index,
+        surface,
+        &[],
+        build,
+    ) {
+        TableScopeOutcome::Resolved(_, routes) => Some(routes.iter().all(|r| match &r.target {
+            RouteTarget::Routine(rid) => routine_in_every_build(rid, build, &from_object.id, graph),
+            _ => true,
+        })),
+        TableScopeOutcome::Ambiguous => Some(true),
+        TableScopeOutcome::NotVisible { access_excluded } => access_excluded
+            .is_some_and(|r| !is_access_exclusion(r))
+            .then_some(false),
+    }
 }
 
 /// Resolve `name_lc`/`arity` against the VISIBILITY-SCOPED Page **object**
@@ -2673,19 +2708,32 @@ pub(crate) fn bare_record_op_is_a_call(
     {
         return false;
     }
+    // ENG-613: a base that is not known may declare it.
+    matches!(extension_base(from_object, graph, index), Some(None))
+        || base_or_sibling_declares(from_object, name_lc, arity, graph, index)
+}
+
+/// Whether the loaded base of the extension `from_object`, or another extension of that base,
+/// declares a procedure `name_lc` that is not `local` (or may: [`Siblings::undecided`]). `false`
+/// for an object that extends nothing, and for a base that is not known (the caller's to weigh).
+pub(crate) fn base_or_sibling_declares(
+    from_object: &ObjectNode,
+    name_lc: &str,
+    arity: usize,
+    graph: &dyn GraphReads,
+    index: &dyn IndexReads,
+) -> bool {
     let declares = |o: &ObjectNodeId| {
         graph
             .routines_named(o, name_lc)
             .any(|r| !r.is_trigger && r.access != Access::Local)
     };
-    // ENG-613: a base that is not known may declare it.
-    let base_declares = match extension_base(from_object, graph, index) {
-        Some(Some(b)) => declares(&b.id),
-        Some(None) => true,
-        None => false,
-    };
     let siblings = sibling_extensions(from_object, name_lc, arity, graph, index);
-    base_declares || siblings.undecided || siblings.found.iter().any(|(e, _)| declares(e))
+    extension_base(from_object, graph, index)
+        .flatten()
+        .is_some_and(|b| declares(&b.id))
+        || siblings.undecided
+        || siblings.found.iter().any(|(e, _)| declares(e))
 }
 
 /// ENG-595: what the own object, its base and the base's other extensions hold for a page,
