@@ -69,6 +69,8 @@ pub fn entry_kind(k: EntryKind) -> &'static str {
         EntryKind::OnrunCodeunit | EntryKind::BackgroundStart => "codeunit OnRun",
         EntryKind::JobQueueEntrypoint | EntryKind::WebServiceExposed => "procedure",
         EntryKind::TestProcedure => "test procedure",
+        EntryKind::ApiQuery | EntryKind::QueryTrigger => "query trigger",
+        EntryKind::XmlportTrigger => "XMLport trigger",
     }
 }
 
@@ -129,6 +131,7 @@ pub fn entry_context(k: EntryKind) -> Option<&'static str> {
         EntryKind::BackgroundStart => Some("background session or task"),
         EntryKind::JobQueueEntrypoint => Some("background session or task (job queue)"),
         EntryKind::ApiPage => Some("API page"),
+        EntryKind::ApiQuery => Some("API query"),
         EntryKind::WebServiceExposed => Some("web service"),
         EntryKind::InstallCodeunit => Some("install"),
         EntryKind::UpgradeCodeunit => Some("upgrade"),
@@ -373,6 +376,8 @@ pub const REPLACED: &[&str] = &[
     "page-event",
     "trigger-table",
     "report-trigger",
+    "query-trigger",
+    "xmlport-trigger",
     "onrun-codeunit",
     "install-codeunit",
     "upgrade-codeunit",

@@ -159,11 +159,15 @@ pub enum EntryKind {
     UpgradeCodeunit,
     OnrunCodeunit,
     TestProcedure,
+    // Appended (ENG-348): a kind's place here is its bit.
+    ApiQuery,
+    QueryTrigger,
+    XmlportTrigger,
 }
 
 impl EntryKind {
     /// Every kind, in print order.
-    pub const ALL: [EntryKind; 13] = [
+    pub const ALL: [EntryKind; 16] = [
         EntryKind::PageAction,
         EntryKind::ApiPage,
         EntryKind::WebServiceExposed,
@@ -177,9 +181,12 @@ impl EntryKind {
         EntryKind::UpgradeCodeunit,
         EntryKind::OnrunCodeunit,
         EntryKind::TestProcedure,
+        EntryKind::ApiQuery,
+        EntryKind::QueryTrigger,
+        EntryKind::XmlportTrigger,
     ];
 
-    /// The kind's name: the root classifier's for the twelve it shares.
+    /// The kind's name: the root classifier's for the fifteen it shares.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
@@ -196,6 +203,9 @@ impl EntryKind {
             EntryKind::UpgradeCodeunit => "upgrade-codeunit",
             EntryKind::OnrunCodeunit => "onrun-codeunit",
             EntryKind::TestProcedure => "test-procedure",
+            EntryKind::ApiQuery => "api-query",
+            EntryKind::QueryTrigger => "query-trigger",
+            EntryKind::XmlportTrigger => "xmlport-trigger",
         }
     }
 

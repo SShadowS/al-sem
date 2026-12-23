@@ -548,6 +548,68 @@ fn mixed_and_file_sides() {
     assert_eq!(exit, 1);
 }
 
+/// ENG-348: a snapshot from before the query and XMLport kinds has no root row for such a trigger.
+/// It is read, and against the same code nothing is new, neither in the raise view nor in the diff.
+/// Break: in `Cx::entries` make `status_of` ask whether the side lists the routine as a root.
+#[test]
+fn a_snapshot_without_the_query_kinds_shows_no_change() {
+    let ws = tempfile::tempdir().expect("tempdir");
+    let write = |name: &str, text: &str| std::fs::write(ws.path().join(name), text).expect("write");
+    write(
+        "app.json",
+        r#"{"id":"0a5e0000-0000-0000-0000-00000000b348","name":"OldKinds","publisher":"probe","version":"1.0.0.0","runtime":"13.0","idRanges":[{"from":50100,"to":50199}]}"#,
+    );
+    write(
+        "T.al",
+        "table 50100 \"O T\"\n{\n    fields { field(1; No; Code[20]) { } }\n}\n",
+    );
+    write(
+        "Q.al",
+        "query 50101 \"O Query\"\n{\n    QueryType = API;\n    elements { dataitem(T; \"O T\") { column(No; No) { } } }\n    \
+         trigger OnBeforeOpen()\n    begin\n        OnOpenIt();\n    end;\n\n    [IntegrationEvent(false, false)]\n    \
+         local procedure OnOpenIt()\n    begin\n    end;\n}\n",
+    );
+    let ws_arg = ws.path().to_string_lossy().to_string();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let old = snapshot_file(&ws_arg, dir.path(), "old.json");
+    let mut snap: Value =
+        serde_json::from_str(&std::fs::read_to_string(&old).expect("read")).expect("JSON");
+    let roots = snap["rootClassifications"].as_array_mut().expect("roots");
+    let before = roots.len();
+    roots.retain(|r| {
+        !r["kinds"]
+            .as_array()
+            .is_some_and(|k| k.contains(&"query-trigger".into()))
+    });
+    assert_eq!(before - roots.len(), 1, "precondition: one query trigger");
+    std::fs::write(&old, snap.to_string()).expect("write");
+
+    let o = run(&old, &ws_arg, &kinds(&["query-trigger"]), "json");
+    assert!(o.error_message.is_none(), "{:?}", o.error_message);
+    let doc: Value = serde_json::from_str(&o.output.expect("output")).expect("JSON");
+    let all = doc["payload"]["entries"].as_array().expect("entries");
+    assert_eq!(all.len(), 1, "{all:?}");
+    assert_eq!(all[0]["status"], "present");
+    assert!(rows(&all[0]).is_empty(), "{all:?}");
+    assert_eq!(o.exit_code, 0);
+
+    let plain = run_diff(&DiffCliOptions {
+        old_arg: &old,
+        new_arg: &ws_arg,
+        format: "json",
+        out: None,
+        coverage_policy: CoveragePolicy::Loose,
+        renames_path: None,
+        fail_on: Some(Severity::Info),
+        strict: false,
+        deterministic: true,
+        driver_version: VERSION,
+        raise: None,
+    });
+    assert!(plain.error_message.is_none(), "{:?}", plain.error_message);
+    assert_eq!(plain.exit_code, 0, "{:?}", plain.output);
+}
+
 /// Fable r1 P2-1: mixed mode (old side a snapshot file) reads a plain selector
 /// on the file side too, so it gives what two workspaces give. A: `Send`
 /// moved: removed + added, `--fail-on medium` fails. B: the old-only

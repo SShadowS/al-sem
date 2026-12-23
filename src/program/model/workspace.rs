@@ -98,8 +98,8 @@ pub struct ModelObject {
     /// projection's `object_subtype` (it DOES expose it for Codeunits — native+ABI
     /// agree on shape). Consumed by d46 to classify lifecycle objects.
     pub object_subtype: Option<String>,
-    /// Object `PageType` property (Page / PageExtension only; e.g. "API" /
-    /// "Card" / "List"), else `None`. Additive L2→L3 forward — ModelObject is NOT
+    /// Object `PageType` property (Page / PageExtension; e.g. "API" /
+    /// "Card" / "List") or a Query's `QueryType` (ENG-348), else `None`. Additive L2→L3 forward — ModelObject is NOT
     /// Serialize-derived into any gate surface (R0–R3 goldens are
     /// field-allowlisted projections), so adding this never touches a golden.
     /// Populated at L3 assembly (native path) from the `PageType` property; dep
@@ -2388,12 +2388,10 @@ fn project_ir(
         };
         // Object `PageType` — Page / PageExtension only (object-indexer.ts
         // `pageType` parity). R4-F `root_classification` reads this to classify
-        // `api-page` roots (PageType == "API", case-insensitive).
-        let page_type = if object_type == "Page" || object_type == "PageExtension" {
-            ir_prop("pagetype")
-        } else {
-            None
-        };
+        // `api-page` roots (PageType == "API", case-insensitive), and a query's
+        // `QueryType` for `api-query` (ENG-348).
+        let page_type =
+            crate::program::body::ir_walk::ir_page_type(o, object_type).map(str::to_string);
         // Object `InherentCommitBehavior` — Codeunit / Table / TableExtension only
         // (object-indexer.ts parity): the L2 reading, one rule for both
         // (`ir_object_metadata`: the member after "::", lower-cased; with one

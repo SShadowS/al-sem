@@ -5161,6 +5161,31 @@ pub(crate) fn ir_object_name(o: &al_syntax::ir::ObjectDecl) -> String {
 
 // ---- object metadata (subtype / pageType / sourceTable / inherentCommit) ----
 
+/// A page's `PageType` or a query's `QueryType` (ENG-348). One entry per `#if` arm: `API` when any
+/// arm says it, so that no build's API entry is lost; else the first.
+pub(crate) fn ir_page_type<'a>(
+    o: &'a al_syntax::ir::ObjectDecl,
+    object_type: &str,
+) -> Option<&'a str> {
+    let name = match object_type {
+        "Page" | "PageExtension" => "pagetype",
+        "Query" => "querytype",
+        _ => return None,
+    };
+    let mut arms = o
+        .properties
+        .iter()
+        .filter(|p| p.name == name)
+        .map(|p| p.value.as_str());
+    let first = arms.next()?;
+    Some(
+        std::iter::once(first)
+            .chain(arms)
+            .find(|v| v.eq_fold_identifier("api"))
+            .unwrap_or(first),
+    )
+}
+
 /// Object metadata from the IR's properties — mirrors `extract_object_metadata`.
 /// Returns (object_subtype, page_type, source_table_name, inherent_commit_behavior).
 pub fn ir_object_metadata(
@@ -5186,7 +5211,7 @@ pub fn ir_object_metadata(
         object_subtype = prop("subtype");
     }
     if object_type == "Page" || object_type == "PageExtension" {
-        page_type = prop("pagetype");
+        page_type = ir_page_type(o, object_type).map(str::to_string);
         source_table_name = prop("sourcetable").map(|s| s.trim().trim_matches('"').to_string());
     }
     if object_type == "Codeunit" || object_type == "Table" || object_type == "TableExtension" {

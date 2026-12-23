@@ -134,6 +134,11 @@ fn is_untrusted_root_kind(kind: &str) -> bool {
             | "trigger-table"
             | "trigger-page"
             | "report-trigger"
+            // ENG-348: `XmlPort.Run`/`Import` runs in its caller's transaction, like `Codeunit.Run`.
+            | "xmlport-trigger"
+            // So does `Q.Open()`, which runs `OnBeforeOpen`. Measured on BC 28: a `Commit` there also
+            // commits the caller's writes.
+            | "query-trigger"
             | "onrun-codeunit"
     )
 }
@@ -1712,10 +1717,17 @@ mod tests {
         // A purely overlay-supplied job-queue root stays trusted.
         std::sync::Arc::make_mut(&mut snap.root_classifications)
             .push(slot("r3", vec!["job-queue-entrypoint"]));
+        // ENG-348: `XmlPort.Run` runs its triggers in the caller's transaction too.
+        std::sync::Arc::make_mut(&mut snap.root_classifications)
+            .push(slot("r4", vec!["xmlport-trigger"]));
+        std::sync::Arc::make_mut(&mut snap.root_classifications)
+            .push(slot("r5", vec!["query-trigger"]));
 
         assert!(!is_trusted_commit_root("r1", &snap));
         assert!(!is_trusted_commit_root("r2", &snap));
         assert!(is_trusted_commit_root("r3", &snap));
+        assert!(!is_trusted_commit_root("r4", &snap));
+        assert!(!is_trusted_commit_root("r5", &snap));
     }
 
     #[test]
