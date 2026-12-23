@@ -15,16 +15,16 @@ empty folder; `--reports` judges such a folder again and runs nothing.
 
 A finding is known by its fingerprint. It fails (exit 1) when
   - a row with a `removed_by` card is still reported: the fix did not do its work;
-  - such a row is gone, but its detector, or another asked-for one with the same number (d34-...),
+  - such a row is gone, but its detector, or another one with the same number (d34-...),
     reports something at its place (file and line) that was not there when it was judged
     (`others`): perhaps the same finding under a new fingerprint. Read it, then give the
     row the new fingerprint or add that one to `others`;
   - a TRUE row without a card is gone: a change hides a real finding.
 It only tells about other rows that are gone (a fix fills in `removed_by`).
 
-Every detector of the table is asked for by name, so one that is off by default is judged
-like any other; a report that does not list it as run is refused. A detector alsem does not
-know any more counts as removed.
+Every detector of the table, and every other one alsem has with the same number, is asked for
+by name, so one that is off by default is judged like any other; a report that does not list
+all of them as run is refused. One alsem does not have any more counts as removed.
 
 Exit 2: refused (another commit, a changed checkout or one with ignored files in it, an
 app that failed, a bad table).
@@ -86,29 +86,34 @@ def app_folders(src):
     return found
 
 
+def known_detectors(alsem):
+    """Every detector id alsem has: its SARIF report has one rule for each, on any app."""
+    with tempfile.TemporaryDirectory() as t:
+        (Path(t) / "app.json").write_text('{"id": "00000000-0000-0000-0000-000000000001", "name": "x",'
+                                          ' "publisher": "x", "version": "1.0.0.0"}')
+        said = ""
+        try:
+            r = subprocess.run([alsem, "analyze", t, "--format", "sarif"], capture_output=True, text=True)
+            said = r.stderr.strip()[-400:]
+            return {x["id"] for x in json.loads(r.stdout)["runs"][0]["tool"]["driver"]["rules"]}
+        except (OSError, ValueError, LookupError, TypeError) as e:
+            die(f"{alsem} does not list its detectors ({e!r}) {said}")
+
+
 def analyze(alsem, app, folders, detectors, work, out):
-    """One app's report into `out`; the detectors alsem does not know."""
+    """One app's report into `out`."""
     deps = [] if app == "SystemApp" else [str(p) for n, p in folders.items() if n in BASE and n != app]
     ws = work / app
     # A copy: the list of source folders goes into the workspace, and the checkout stays clean.
     shutil.copytree(folders[app], ws)
     (ws / "al-sem.dependencies.json").write_text(json.dumps({"sources": deps}))
-    known, unknown = list(detectors), []
-    while known:
-        with open(out / f"{app}.json", "wb") as f:
-            r = subprocess.run([alsem, "analyze", str(ws), "--format", "json", "--deterministic",
-                                "--detector", ",".join(known)],
-                               stdout=f, stderr=subprocess.PIPE, text=True)
-        m = re.search(r"Unknown detector: (\S+)|Detector (\S+) was removed", r.stderr)
-        if r.returncode and m and (gone := m[1] or m[2]) in known:
-            known.remove(gone)
-            unknown.append(gone)
-            continue
-        if r.returncode:
-            raise RuntimeError(f"{app}: alsem analyze exit {r.returncode}: {r.stderr.strip()[-400:]}")
-        break
+    with open(out / f"{app}.json", "wb") as f:
+        r = subprocess.run([alsem, "analyze", str(ws), "--format", "json", "--deterministic",
+                            "--detector", ",".join(detectors)],
+                           stdout=f, stderr=subprocess.PIPE, text=True)
+    if r.returncode:
+        raise RuntimeError(f"{app}: alsem analyze exit {r.returncode}: {r.stderr.strip()[-400:]}")
     shutil.rmtree(ws)
-    return unknown
 
 
 def run_all(checkout, commit, alsem, rows, out):
@@ -125,32 +130,42 @@ def run_all(checkout, commit, alsem, rows, out):
     apps = sorted({r["app"] for r in rows})
     if missing := [a for a in apps if a not in folders]:
         die(f"no folder for {missing} in {checkout}")
-    detectors = sorted({r["detector"] for r in rows})
+    named, known = {r["detector"] for r in rows}, known_detectors(alsem)
+    # With every id of the same number: a finding can move to an id that has no row yet.
+    detectors = sorted(d for d in known if family(d) in {family(n) for n in named})
+    if not detectors:
+        die(f"{alsem} has none of the table's detectors: {sorted(named)}")
     with tempfile.TemporaryDirectory() as t:
         def one(app):
-            return analyze(alsem, app, folders, detectors, Path(t), out)
+            analyze(alsem, app, folders, detectors, Path(t), out)
         try:
-            removed = one("BaseApp") if "BaseApp" in apps else []
+            if "BaseApp" in apps:
+                one("BaseApp")
             with ThreadPoolExecutor(2) as pool:
-                for u in pool.map(one, [a for a in apps if a != "BaseApp"]):
-                    removed += u
+                list(pool.map(one, [a for a in apps if a != "BaseApp"]))
         except (OSError, RuntimeError) as e:
             die(e)
-    (out / "removed-detectors.json").write_text(json.dumps(sorted(set(removed))))
+    (out / "detectors.json").write_text(json.dumps({"asked": detectors, "removed": sorted(named - known)}))
+
+
+def family(detector):
+    """Its number: d34-commit-in-loop and d34-commit-in-callee were one detector."""
+    return detector.split("-")[0]
 
 
 def place(detector, app, file, line):
-    """Where a finding is, for its whole family: d34-commit-in-loop and d34-commit-in-callee were one."""
-    return detector.split("-")[0], app, file, line
+    """Where a finding is, for its whole family."""
+    return family(detector), app, file, line
 
 
 def read_reports(rows, folder):
     """(the rows reported, the other fingerprints per place, the detectors alsem dropped)."""
     try:
         # Written last: without it the run did not finish.
-        removed = set(json.loads((folder / "removed-detectors.json").read_text()))
-    except (OSError, ValueError, TypeError) as e:
-        die(f"{folder}/removed-detectors.json cannot be read ({e!r})")
+        ids = json.loads((folder / "detectors.json").read_text())
+        asked, removed = set(ids["asked"]), set(ids["removed"])
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        die(f"{folder}/detectors.json cannot be read ({e!r})")
     labelled = {(r["detector"], r["fingerprint"], r["app"]) for r in rows}
     want = defaultdict(set)
     for r in rows:
@@ -168,7 +183,8 @@ def read_reports(rows, folder):
                     unlabelled[place(key[0], app, at["file"].removeprefix("ws:"), str(at["line"]))].add(key[1])
         except (OSError, ValueError, KeyError, TypeError) as e:
             die(f"{folder}/{app}.json cannot be read ({e!r})")
-        if not_run := names - ran - removed:
+        # An id without a row too: alsem goes on when a detector fails, and a finding may be under it now.
+        if not_run := (names | asked) - ran - removed:
             die(f"{app}: the report does not say these detectors ran: {sorted(not_run)}")
     return reported, unlabelled, removed
 

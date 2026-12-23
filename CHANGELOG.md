@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (TLS-485: verdict-check sees a finding that moved to a new detector id)
+
+- `scripts/verdict-check` now asks alsem for every detector with the same number as one in the
+  table, also when the table has no row for that id. A judged finding that went on under such an id
+  used to count as gone. The script reads alsem's detector ids from its SARIF report, and refuses a
+  report in which one of the asked detectors did not run. Folders for `--reports` must be made again.
+
 ### Changed (TLS-470: exact counts of the baseline workspace are pinned outside the repo)
 
 - The tests that compare exact counts of the pinned baseline workspace read them from the private
