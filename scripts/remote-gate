@@ -90,23 +90,37 @@
 #   starts.
 #
 # The laptop side (`gate-cmd`) is kraken's (images/laptop-gate/gate-cmd.sh). There is
-# no host, port or ssh override: tests put a stub `ssh` first on PATH.
+# no host, port or ssh override: the addresses come from one private file (laptop_setup), and
+# tests put a stub `ssh` first on PATH.
 # test-hooks: ALSEM_REMOTE_GATE_TIMEOUT_S
 set -uo pipefail
 
 # The card's options, exactly (ServerAlive: a laptop that sleeps or drops off
 # mid-run ends with 255 in about 2 min, not hours later), after `-F /dev/null`
 # (r2: no ~/.ssh/config HostName, HostKeyAlias or Port can move the destination).
-# ⟨TLS-322⟩ One pinned key for both addresses, looked up under the first one's name, and
-# from no system-wide file: an address that is another machine (172.17.0.1 on server1 is
-# server1) is refused by its key.
-ssh_cmd=(ssh -F /dev/null -i /run/kraken-secrets/laptop-gate.key -o IdentitiesOnly=yes
-    -o UserKnownHostsFile=/run/kraken-secrets/laptop-gate.known_hosts -o StrictHostKeyChecking=yes
-    -o GlobalKnownHostsFile=none -o HostKeyAlias=192.168.2.164
-    -o ConnectTimeout=10 -o BatchMode=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=4)
-# ⟨TLS-322⟩ The laptop's address, then the address of the machine a container runs on (the
-# laptop, for a container there).
-hosts=(gate@192.168.2.164 gate@172.17.0.1)
+# ⟨TLS-322⟩ One pinned key for both addresses, looked up under one name, and from no
+# system-wide file: an address that is another machine (the second one, on server1) is
+# refused by its key.
+# ⟨TLS-488⟩ The addresses are private, this script is public: `gate=<user>@<address>` (the
+# laptop's), `gate-docker=<user>@<address>` (⟨TLS-322⟩ of the machine a container runs on: the
+# laptop, for a container there) and `gate-key=<the name the pinned key is listed under>`.
+# Without them exit 2, never 75 or 255: a setup fault must not start a local run.
+hosts_file=/work/.al-sem/build-host/hosts
+laptop_setup() {
+    local a b k re='^[a-z_][a-z0-9_-]*@[A-Za-z0-9.-]+$'
+    a=$(sed -n 's/^gate=//p' "$hosts_file" 2>/dev/null)
+    b=$(sed -n 's/^gate-docker=//p' "$hosts_file" 2>/dev/null)
+    k=$(sed -n 's/^gate-key=//p' "$hosts_file" 2>/dev/null)
+    [[ "$a" =~ $re && "$b" =~ $re && "$k" =~ ^[A-Za-z0-9.-]+$ ]] || {
+        echo "remote-gate: $hosts_file must have one line each of gate=<user>@<address>, gate-docker=<user>@<address> and gate-key=<name>; nothing was tested, and no local run is started" >&2
+        exit 2
+    }
+    hosts=("$a" "$b")
+    ssh_cmd=(ssh -F /dev/null -i /run/kraken-secrets/laptop-gate.key -o IdentitiesOnly=yes
+        -o UserKnownHostsFile=/run/kraken-secrets/laptop-gate.known_hosts -o StrictHostKeyChecking=yes
+        -o GlobalKnownHostsFile=none -o HostKeyAlias="$k"
+        -o ConnectTimeout=10 -o BatchMode=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=4)
+}
 path=/srv/alsem-gate/alsem.git
 cap="${ALSEM_REMOTE_GATE_TIMEOUT_S:-3600}"
 
@@ -124,6 +138,7 @@ usage() {
 if [[ "${1:-}" == --ssh-rc && $# -ge 3 ]]; then
     rc_file=$2 ssh_s=$3
     shift 3
+    laptop_setup
     rc=0
     timeout --foreground -k 10 "$ssh_s" "${ssh_cmd[@]}" "$@" || rc=$?
     echo "$rc" >"$rc_file"
@@ -134,6 +149,7 @@ fi
 # process's place, so its exit is gate-cmd's own (255: ssh's), and the hold ends when the
 # caller closes stdin or dies.
 if [[ "${1:-}" == --hold && $# == 3 && "$2" =~ ^[01]$ && "$3" =~ ^[1-9][0-9]{0,3}$ ]]; then
+    laptop_setup
     exec "${ssh_cmd[@]}" "${hosts[$2]}" "hold $3"
 fi
 request=run-test count_file="" commit="" receipt="" stage=laptop
@@ -229,6 +245,7 @@ if [[ -n "$gh_request" ]]; then
 fi
 # (An assume-unchanged or skip-worktree entry: ci-steps' remote_attempt runs locally
 # before it starts this, TLS-291 item 2; its hidden_flags is the one check.)
+laptop_setup
 tmp="$(mktemp -d)" || local_run "no temp folder (mktemp -d failed)"
 # ⟨TLS-374⟩ Flow marks, only with FLOW_CARD=<card> set: this attempt (`laptop-gate`, from
 # here to this script's exit, with its exit code; a lane marks its whole `gate` step

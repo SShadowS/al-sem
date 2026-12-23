@@ -17,7 +17,7 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-const HOST: &str = "gate@192.168.2.164";
+const HOST: &str = "runner@gate-one.invalid";
 
 const SSH_STUB: &str = r#"
 echo "ARGV $*" >> "$SSH_LOG"
@@ -148,7 +148,6 @@ impl Fixture {
             "build-entry",
             // TLS-308: build-entry's heal_target runs it.
             "target_heal.py",
-            "remote-gate",
             "tree-stamp",
             "awake-clock",
             // TLS-374: remote-gate marks its flow phases through it.
@@ -157,6 +156,7 @@ impl Fixture {
             let to = repo.join("scripts").join(s);
             std::fs::copy(format!("{}/scripts/{s}", env!("CARGO_MANIFEST_DIR")), &to).unwrap();
         }
+        crate::gate_scripts::copy_with_own_hosts(&repo, "remote-gate");
         for s in [
             "require-rttime",
             "nextest-priority-check",
@@ -472,7 +472,7 @@ fn remote_gate_falls_back_only_when_unavailable_and_stamps_only_a_checked_green(
     let opts = "-F /dev/null -i /run/kraken-secrets/laptop-gate.key -o IdentitiesOnly=yes \
                 -o UserKnownHostsFile=/run/kraken-secrets/laptop-gate.known_hosts \
                 -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=none \
-                -o HostKeyAlias=192.168.2.164 -o ConnectTimeout=10 -o BatchMode=yes \
+                -o HostKeyAlias=gate-key.invalid -o ConnectTimeout=10 -o BatchMode=yes \
                 -o ServerAliveInterval=30 -o ServerAliveCountMax=4";
     assert!(
         r.ssh
@@ -573,7 +573,7 @@ fn remote_gate_falls_back_only_when_unavailable_and_stamps_only_a_checked_green(
     let why = "ssh: connect to host stub port 22: Connection refused";
     assert!(
         r.text.contains(&format!(
-            "laptop unavailable (rc 255) ({HOST}: {why}; gate@172.17.0.1: {why}), running locally"
+            "laptop unavailable (rc 255) ({HOST}: {why}; runner@gate-two.invalid: {why}), running locally"
         )),
         "{}",
         r.text
@@ -652,10 +652,10 @@ fn remote_gate_tries_the_second_address_only_for_an_unreachable_push() {
             .filter(|l| !l.contains(" -G "))
             .map(|l| {
                 assert!(
-                    l.contains(" -o GlobalKnownHostsFile=none -o HostKeyAlias=192.168.2.164 "),
+                    l.contains(" -o GlobalKnownHostsFile=none -o HostKeyAlias=gate-key.invalid "),
                     "{l}"
                 );
-                let to = l.split(' ').find(|w| w.starts_with("gate@")).unwrap();
+                let to = l.split(' ').find(|w| w.starts_with("runner@")).unwrap();
                 let kind = if l.contains("git-receive-pack") {
                     "push"
                 } else {
@@ -665,7 +665,7 @@ fn remote_gate_tries_the_second_address_only_for_an_unreachable_push() {
             })
             .collect()
     };
-    let (first, second) = (HOST, "gate@172.17.0.1");
+    let (first, second) = (HOST, "runner@gate-two.invalid");
     let all = [
         format!("push {first}"),
         format!("push {second}"),
@@ -882,7 +882,7 @@ fn remote_gate_tests_only_the_claimed_tree() {
 
 /// ⟨r1 item 2⟩ The rule: no override can replace the laptop or its ssh options.
 /// remote-gate reads no ssh, host or port variable (the old test-only names set
-/// here change nothing): the run goes to `gate@192.168.2.164` with the card's
+/// here change nothing): the run goes to the private file's `gate=` address with the card's
 /// options through the `ssh` on PATH.
 #[test]
 fn remote_gate_honours_no_host_or_ssh_override() {
@@ -915,6 +915,40 @@ fn remote_gate_honours_no_host_or_ssh_override() {
         "{}",
         r.ssh
     );
+}
+
+/// ⟨TLS-488⟩ Without the private file, or with a line missing or bad, the run is red: no ssh, and
+/// no local run started by a setup fault.
+#[test]
+fn remote_gate_without_its_private_addresses_starts_no_local_run() {
+    let f = Fixture::new();
+    let hosts = f.root.join("hosts");
+    let whole = std::fs::read_to_string(&hosts).unwrap();
+    for bad in [
+        whole.replace("gate-key=", "x="),
+        whole.replace("gate-docker=", "x="),
+        whole.replace("gate=runner@", "gate="),
+        format!("{whole}{whole}"),
+        whole.replace('\n', "\r\n"),
+        "no file".to_owned(),
+    ] {
+        std::fs::write(&hosts, &bad).unwrap();
+        if bad == "no file" {
+            std::fs::remove_file(&hosts).unwrap();
+        }
+        // Never 75 or 255, which start a local run.
+        let r = f.run(&["remote-gate", "--hold", "0", "11"], &[]);
+        assert_eq!(r.code, Some(2), "{bad:?}: {}", r.text);
+        let r = f.run(&["ci-steps", "test"], &[REMOTE]);
+        assert!(r.code.is_some_and(|c| c != 0), "{bad:?}: {}", r.text);
+        assert!(!r.local && r.ssh.is_empty(), "{bad:?}: {}", r.text);
+        assert!(r.stamp.is_none(), "{bad:?}: {}", r.text);
+        assert!(
+            r.text.contains("no local run is started"),
+            "{bad:?}: {}",
+            r.text
+        );
+    }
 }
 
 /// ⟨r1 item 6, r2 item 1⟩ The push sends the one `refs/gate/<sha>` ref: not a tag at
@@ -965,7 +999,11 @@ fn remote_gate_refuses_a_rewritten_url() {
     for (base, key, host) in [
         ("evil@example:", "insteadOf", HOST),
         ("evil@example:", "pushInsteadOf", HOST),
-        ("evil@example:a b", "pushInsteadOf", "gate@172.17.0.1"),
+        (
+            "evil@example:a b",
+            "pushInsteadOf",
+            "runner@gate-two.invalid",
+        ),
     ] {
         let f = Fixture::new();
         f.git(&["config", &format!("url.{base}.{key}"), host]);
