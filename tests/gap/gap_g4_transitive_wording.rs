@@ -148,8 +148,10 @@ codeunit 50702 "G4 Direct"
         "the direct in-loop Insert must fire. findings: {:#?}",
         root_causes(&findings)
     );
+    // The list of the loop's operations follows on lines of its own.
     assert_eq!(
-        findings[0].root_cause, "A loop in DirectLoop reaches Insert on G4 Log.",
+        findings[0].root_cause.lines().next(),
+        Some("A loop in DirectLoop reaches Insert on G4 Log."),
         "a direct in-loop op must keep the ORIGINAL wording unchanged"
     );
     assert_eq!(findings[0].severity, "medium");

@@ -114,13 +114,12 @@ fn ids_named(resolved: &Model, name: &str) -> Vec<String> {
 /// Returns how many routines were forced, so callers can assert the fixture
 /// precondition.
 ///
+/// The loops' ids are rewritten too, with every `loop_stack` that names them: a finding's
+/// id is its loop's (ENG-1024), and d1 reads the loop by an id under its routine's.
+///
 /// **What is deliberately NOT rewritten, and why.** A real collision also collides
-/// `{rid}/op{n}`, `{rid}/loop{n}` and the other derived ids. Those are irrelevant to
-/// this guard and rewriting them would weaken the tests, not strengthen them: d1
-/// resolves a call site's loop against `routine.loops` — the OWNING routine's own vec
-/// — so colliding loop ids changes no lookup, while rewriting `loops[].id` without
-/// also rewriting every `loop_stack` entry that references it would break the
-/// `loop_by_id` lookup and make these tests vacuously green. The collision this guard
+/// `{rid}/op{n}` and the other derived ids. Those are irrelevant to this guard. The
+/// collision this guard
 /// exists for is exactly (shared routine id) × (shared call-site id), which is what
 /// makes `edges_by_from[{rid}].find(callsite_id == cs.id)` able to return the sibling
 /// body's edge. That is what this states.
@@ -140,6 +139,16 @@ fn force_id_collision(resolved: &mut Model, routine_name: &str, shared_id: &str)
             continue;
         }
         let old_id = std::mem::replace(&mut r.id, shared_id.to_string());
+        // A loop's id and every place that names it.
+        let ops = r.record_operations.iter_mut().map(|o| &mut o.loop_stack);
+        let calls = r.call_sites.iter_mut().map(|c| &mut c.loop_stack);
+        let sites = r.operation_sites.iter_mut().map(|o| &mut o.loop_stack);
+        let named = ops.chain(calls).chain(sites).flatten();
+        for id in r.loops.iter_mut().map(|l| &mut l.id).chain(named) {
+            if let Some(new) = rebase(&old_id, shared_id, id) {
+                *id = new;
+            }
+        }
         for cs in r.call_sites.iter_mut() {
             if let Some(new) = rebase(&old_id, shared_id, &cs.id) {
                 cs.id = new;

@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use crate::engine::gate::projection::FindingSummary;
 
 /// Severity rank (finding-filters.ts `SEV_RANK`).
-fn sev_rank(sev: &str) -> u8 {
+pub(crate) fn sev_rank(sev: &str) -> u8 {
     match sev {
         "critical" => 5,
         "high" => 4,

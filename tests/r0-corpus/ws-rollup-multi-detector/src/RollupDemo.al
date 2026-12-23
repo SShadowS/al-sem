@@ -1,8 +1,7 @@
 // ws-rollup-multi-detector — anti-degenerate fixture for the terminal-format rollup.
-// D1 (db-op-in-loop) + D5 (set-based-opportunity) + D10 (self-modifying-loop) all
-// fire on the single Customer.Modify() at the same (file, line, column, table).
-// The repeat…Modify…Next pattern with no callSites, no conditional DB ops, and
-// the iterating record variable satisfies all three detectors simultaneously.
+// D5 (set-based-opportunity) + D10 (self-modifying-loop) both fire on the single
+// Customer.Modify() at the same (file, line, column, table): the loop walks the key
+// whose field it changes. D1 (db-op-in-loop) stands at the loop (ENG-1024).
 
 table 50500 "Rollup Customer"
 {
@@ -12,20 +11,20 @@ table 50500 "Rollup Customer"
         field(2; Name; Text[100]) { }
         field(3; Status; Option) { OptionMembers = ,Active,Inactive; }
     }
-    keys { key(PK; "No.") { } }
+    keys { key(PK; "No.") { } key(ByStatus; Status) { } }
 }
 
 codeunit 50500 "Rollup Demo"
 {
-    /// D1 + D5 + D10 all fire on the Modify() call on line 28.
-    /// D1 : Modify is a db-write inside the repeat loop.
+    /// D5 + D10 fire on the Modify() call.
     /// D5 : exactly one Modify on the iterating record (Cust), no callSites in
     ///      the loop, all other in-loop ops are Next (ALLOWED) — qualifies for ModifyAll.
-    /// D10: Modify runs on the record variable (Cust) that Next() is advancing.
+    /// D10: Modify changes Status, a field of the key that Next() walks.
     procedure BulkMarkActive()
     var
         Cust: Record "Rollup Customer";
     begin
+        Cust.SetCurrentKey(Status);
         if Cust.FindSet() then
             repeat
                 Cust.Status := 1;

@@ -14,12 +14,14 @@
     {
       "fingerprint": "5cd454a40f16b1f1",
       "detector": "d8-commit-in-transaction",
-      "scope": "primary"
+      "scope": "primary",
+      "severity": "high"
     },
     {
       "fingerprint": "e82b21c4153c8d6d",
       "detector": "d35-commit-in-event-subscriber",
-      "scope": "primary"
+      "scope": "primary",
+      "severity": "high"
     }
   ]
 }

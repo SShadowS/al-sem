@@ -234,7 +234,7 @@ fn render_flow(finding: &Finding, m: &Maps) -> String {
     // For a d1 COHORT finding, render the compressed per-verdict-class summary
     // (each class's loop_count) instead of the old "+ N other paths" note — the
     // representative witness above is ONE class's; this names how many loops each
-    // class covers. Non-d1 findings keep the additional-paths note unchanged.
+    // class covers. Not a class's severity: the finding's can be lower (ENG-1057). Non-d1 findings keep the additional-paths note unchanged.
     let extra = if let Some(cohorts) = &finding.cohort_contexts {
         let total_loops: u64 = cohorts.iter().map(|c| c.loop_count).sum();
         let n = cohorts.len();
@@ -246,16 +246,14 @@ fn render_flow(finding: &Finding, m: &Maps) -> String {
                 let ln = if c.loop_count == 1 { "loop" } else { "loops" };
                 let unc = if c.uncertain { ", uncertain" } else { "" };
                 format!(
-                    "\n        <li>{} \u{2014} {} {ln} (severity {}{})</li>",
+                    "\n        <li>{} \u{2014} {} {ln}{unc}</li>",
                     h(&c.verdict),
                     c.loop_count,
-                    h(&c.severity),
-                    unc
                 )
             })
             .collect();
         format!(
-            r#"<p class="flow-extra">Reached by {total_loops} {loop_noun} across {n} verdict {class_noun}:</p><ul class="cohort-classes">{items}</ul>"#
+            r#"<p class="flow-extra">Its worst operation is reached by {total_loops} {loop_noun} across {n} verdict {class_noun}:</p><ul class="cohort-classes">{items}</ul>"#
         )
     } else {
         match &finding.additional_paths {
@@ -372,7 +370,7 @@ fn render_finding(
         sev_color = sev_color(sev),
         detector = h(&finding.detector),
         title = h(&finding.title),
-        root_cause_h = h(&finding.root_cause),
+        root_cause_h = h(&finding.root_cause).replace('\n', "<br>"),
     )
 }
 

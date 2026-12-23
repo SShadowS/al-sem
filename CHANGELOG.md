@@ -45,6 +45,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   used to count as gone. The script reads alsem's detector ids from its SARIF report, and refuses a
   report in which one of the asked detectors did not run. Folders for `--reports` must be made again.
 
+### Changed (ENG-1024: d1 reports a loop once, not every operation it reaches)
+
+- **`d1-db-op-in-loop` now makes one finding per loop**, placed on the loop. The text lists the lines in
+  the loop that lead to the database, each with a table, its operations and their severity, the worst
+  first: five of them, one per line in the loop before a second table of the same line. It says how
+  many are left out. JSON has every operation in `operations`, with the step in the loop that leads to
+  it (`inLoop`), and the loops without a finding of their own in `otherLoops`. The finding's severity
+  is that of its worst operation, as before.
+- **Every d1 `id` and `fingerprint` changes once.** At the first run against a `--baseline` file from
+  before, every d1 finding counts as new, and a note of the run says so. Write the file again with
+  `--update-baseline`. Accepted findings of the other checks stay accepted. The new keys name the
+  routine and the loop, not what is in it: an operation added to or taken out of a loop no longer moves
+  them (`docs/fingerprints.md`). d1 stands on the loop, so the terminal report no longer folds it into
+  one entry with d4, d5 or d10.
+- A loop in a procedure marked `[Obsolete]` that nothing in the workspace calls steps back: another loop
+  of the workspace that reaches the same operation gets the finding, unless every other one reaches it
+  only with a temporary record. Between a loop of the workspace and an equally severe one of a dependency, the
+  workspace's now gets it: before, the default `--scope primary` could leave such an operation out.
+- An `al-sem-ignore` comment at an operation, or at the call into a dependency that leads to it, takes
+  that operation out of the loop's finding. The severity and the text follow what is left, and the text
+  says how many operations were silenced (alsem never gave such a count before). The finding goes when
+  none is left, or when the comment is at the loop and covers no operation d1 reports. A comment at a
+  call in an obsolete loop speaks for that loop only. A comment at the operation itself holds for every
+  loop that reaches it. When a comment at a loop, or at a loop's call into a dependency, silences
+  operations that other loops reach too, a note of the run counts them and names up to three.
+- The d1 rows of `tests/verdicts/bcapps-29.0.tsv` moved to the loops. Three pairs met in one loop, so
+  the table has 879 rows.
+
+### Added (ENG-963: a baseline knows what was accepted)
+
+- `--update-baseline` writes two more fields per entry: `severity`, and for d1 `operations`, the
+  fingerprint and severity of each of the loop's operations. An accepted finding is shown again, marked
+  "Changed since the baseline" (JSON `changedSinceAccepted`), when its loop reaches an operation that no
+  accepted loop had, when one of its operations ranks higher than it did, or when it does itself. An
+  operation that another accepted loop had is only counted, in a note of the run. A renumbered or
+  renamed operation counts as new; the text says so when as many accepted ones are gone.
+- `severity` is the check's own, before ENG-1023's limit of `medium`. So a check that may report above
+  `medium` again later does not bring its accepted findings back.
+- The file stays schema 3. An entry without the fields is matched by its fingerprint alone, as before.
+
 ### Changed (TLS-470: exact counts of the baseline workspace are pinned outside the repo)
 
 - The tests that compare exact counts of the pinned baseline workspace read them from the private

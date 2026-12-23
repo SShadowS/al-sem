@@ -1291,7 +1291,8 @@ struct AnalyzeCli {
     #[arg(long = "require-dependencies", default_value_t = false)]
     require_dependencies: bool,
 
-    /// Path to a baseline file: findings whose fingerprint is listed are suppressed.
+    /// Path to a baseline file: findings whose fingerprint is listed are suppressed, unless
+    /// they now rank higher or reach a database operation that was not accepted.
     #[arg(long = "baseline")]
     baseline: Option<String>,
 

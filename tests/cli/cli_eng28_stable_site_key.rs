@@ -4,8 +4,8 @@
 //! moved it, and the user's baseline stopped suppressing an unchanged finding (seen in ENG-25's CDO triage).
 //!
 //! Each case analyzes one workspace in two states through the real binary: the fingerprint of the same finding is
-//! equal, and a baseline written from the first state suppresses it in the second. The same-class case (an op of the
-//! same kind on the same receiver inserted above) is the one the owner's key still moves, asserted as such.
+//! equal, and a baseline written from the first state suppresses it in the second. The same-class case (for d1, a loop
+//! of the same kind inserted above) is the one the owner's key still moves, asserted as such.
 
 use std::path::Path;
 use std::process::Command;
@@ -111,18 +111,19 @@ codeunit 50282 "S Cu"
     )
 }
 
-/// An unrelated record op (another receiver) added above: the d1 finding keyed on `WriteInLoop`'s own record op keeps
-/// its fingerprint (the red proof with site ids left raw moves it), and a baseline written before suppresses after. The
-/// `Helper` finding is keyed on `Helper`'s own op, which the edit does not touch (a control). Call-site keys (`cs{n}`
-/// and a call's `operation_id`) are pinned through the index in `l5::fingerprint`'s `eng28_*` tests.
+/// An unrelated record op (another receiver) added above: the d1 findings of the two loops keep their fingerprint, and
+/// a baseline written before suppresses after. d1 names the loop since ENG-1024, not the operation; the operation's key
+/// is pinned end to end by d3 and d10 in `cli_tls403_fingerprint_edits`. Call-site keys (`cs{n}` and a call's
+/// `operation_id`) are pinned through the index in `l5::fingerprint`'s `eng28_*` tests.
 #[test]
 fn an_unrelated_op_above_keeps_every_fingerprint_and_the_baseline() {
     let t = tempfile::tempdir().unwrap();
     workspace(t.path(), &codeunit(""));
     let before = fingerprints(t.path(), "d1-db-op-in-loop");
     assert!(
-        before.iter().any(|(r, _)| r == "WriteInLoop") && before.iter().any(|(r, _)| r == "Helper"),
-        "precondition: a d1 finding in WriteInLoop and one in Helper: {before:?}"
+        before.iter().any(|(r, _)| r == "WriteInLoop")
+            && before.iter().any(|(r, _)| r == "CallInLoop"),
+        "precondition: a d1 finding in WriteInLoop and one in CallInLoop: {before:?}"
     );
     let baseline = t.path().join("baseline.json");
     let (code, _) = alsem(
@@ -178,26 +179,27 @@ fn an_unrelated_op_above_keeps_every_fingerprint_and_the_baseline() {
     );
 }
 
-/// The owner's key still moves for the same class: a `Get` on the same receiver added above the finding's `Get`
-/// makes it the second `Get` of `T`.
+/// The owner's key still moves for the same class, which for d1 is the loop: another `for` above it makes it the
+/// second. A `Get` on the finding's record above it does not move it.
 #[test]
-fn a_same_class_op_above_moves_the_fingerprint() {
+fn a_same_class_loop_above_moves_the_fingerprint() {
     let t = tempfile::tempdir().unwrap();
-    workspace(t.path(), &codeunit(""));
-    let before = fingerprints(t.path(), "d1-db-op-in-loop");
-    workspace(
-        t.path(),
-        &codeunit("        if O.FindFirst() then;").replace(
-            "        for I := 1 to 10 do begin\n            T.Get(I);",
-            "        T.Get(0);\n        for I := 1 to 10 do begin\n            T.Get(I);",
-        ),
-    );
-    let after = fingerprints(t.path(), "d1-db-op-in-loop");
+    let with = |above: &str| {
+        let at = "        for I := 1 to 10 do begin";
+        workspace(
+            t.path(),
+            &codeunit("").replace(at, &format!("{above}\n{at}")),
+        );
+        fingerprints(t.path(), "d1-db-op-in-loop")
+    };
+    let before = with("");
+    assert_eq!(with("        T.Get(0);"), before);
+    let after = with("        for I := 1 to 2 do\n            O.Init();");
     let fp =
         |v: &[(String, String)], r: &str| v.iter().find(|(x, _)| x == r).map(|(_, f)| f.clone());
     assert_ne!(
         fp(&after, "WriteInLoop"),
         fp(&before, "WriteInLoop"),
-        "a same-class op above is the one case the key still moves"
+        "a same-class loop above is the one case the key still moves"
     );
 }

@@ -52,6 +52,28 @@ fn only_a_detector_with_enough_useful_findings_reports_above_medium() {
     assert!(got.iter().any(|s| s == "high"), "{D2}: {got:?}");
 }
 
+/// ENG-963: a baseline holds the detector's own severity, so one that leaves the cap later brings none
+/// of its accepted findings back.
+#[test]
+fn a_baseline_holds_the_detectors_own_severity() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("baseline.json");
+    let baseline = ["--baseline", file.to_str().unwrap(), "--format", "json"];
+    analyze(
+        "ws-d33",
+        D33,
+        &[&baseline[..], &["--update-baseline"]].concat(),
+    );
+    let accepted = std::fs::read_to_string(&file).unwrap();
+    assert!(
+        accepted.contains("\"severity\": \"critical\""),
+        "{accepted}"
+    );
+    let (out, ..) = analyze("ws-d33", D33, &baseline);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["payload"]["findings"], serde_json::json!([]));
+}
+
 #[test]
 fn fail_on_follows_the_reported_severity() {
     let exit = |ws, detector, level| analyze(ws, detector, &["--fail-on", level]).2;

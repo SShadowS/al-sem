@@ -7,104 +7,10 @@
   "findings": [
     {
       "detector": "d1-db-op-in-loop",
-      "id": "d1/11111111-0000-0000-0000-00000000d100:Codeunit:50200#d28a13803355bdc65d2b049d02654c7a9cdb316b3eb5388254a4fd1e5b1167d2/11111111-0000-0000-0000-00000000d100:Codeunit:50200#d28a13803355bdc65d2b049d02654c7a9cdb316b3eb5388254a4fd1e5b1167d2/op0",
-      "rootCauseKey": "d1/11111111-0000-0000-0000-00000000d100:Codeunit:50200#d28a13803355bdc65d2b049d02654c7a9cdb316b3eb5388254a4fd1e5b1167d2/11111111-0000-0000-0000-00000000d100:Codeunit:50200#d28a13803355bdc65d2b049d02654c7a9cdb316b3eb5388254a4fd1e5b1167d2/op0",
+      "id": "d1/11111111-0000-0000-0000-00000000d100:Codeunit:50200#25865effffcc669ff268e9507fec23dad768e4fc3240cb58133301a3d7b23a40/loop:for#0",
+      "rootCauseKey": "d1/11111111-0000-0000-0000-00000000d100:Codeunit:50200#25865effffcc669ff268e9507fec23dad768e4fc3240cb58133301a3d7b23a40/loop:for#0",
       "title": "Database operation inside a loop",
-      "rootCause": "A loop in InLoopSetupGet reaches Get on Sales Receivables Setup (Setup singleton — BC caches Get() per session, so the round-trip happens at most once.).",
-      "severity": "info",
-      "confidence": {
-        "level": "likely",
-        "evidence": []
-      },
-      "primaryLocation": {
-        "sourceUnitId": "ws:src/Codeunit.al",
-        "range": {
-          "startLine": 10,
-          "startColumn": 12,
-          "endLine": 10,
-          "endColumn": 28
-        },
-        "enclosingRoutineId": "11111111-0000-0000-0000-00000000d100:Codeunit:50200#d28a13803355bdc65d2b049d02654c7a9cdb316b3eb5388254a4fd1e5b1167d2",
-        "syntaxKind": "call_expression"
-      },
-      "evidencePath": [],
-      "affectedObjects": [
-        "11111111-0000-0000-0000-00000000d100:Codeunit:50200"
-      ],
-      "affectedTables": [
-        "11111111-0000-0000-0000-00000000d100:Table:50200"
-      ],
-      "fixOptions": [
-        {
-          "description": "Setup tables are session-cached by BC, so a Get() inside a loop is typically O(1) after the first hit. Hoist the Get() outside the loop only if the call site shows up in a CPU profile.",
-          "safety": "high"
-        }
-      ],
-      "provenance": [
-        {
-          "source": "tree-sitter"
-        }
-      ],
-      "cohortContexts": [
-        {
-          "severity": "info",
-          "verdict": "physical",
-          "depthBucket": 1,
-          "uncertain": false,
-          "reachableVerdicts": [
-            "physical"
-          ],
-          "loopSet": 0,
-          "loopCount": 1,
-          "witness": {
-            "totalHops": 0,
-            "firstSteps": [
-              {
-                "routineId": "11111111-0000-0000-0000-00000000d100:Codeunit:50200#d28a13803355bdc65d2b049d02654c7a9cdb316b3eb5388254a4fd1e5b1167d2",
-                "sourceAnchor": {
-                  "sourceUnitId": "ws:src/Codeunit.al",
-                  "range": {
-                    "startLine": 9,
-                    "startColumn": 8,
-                    "endLine": 10,
-                    "endColumn": 28
-                  },
-                  "enclosingRoutineId": "11111111-0000-0000-0000-00000000d100:Codeunit:50200#d28a13803355bdc65d2b049d02654c7a9cdb316b3eb5388254a4fd1e5b1167d2",
-                  "syntaxKind": "for_statement"
-                },
-                "note": "for loop",
-                "loopId": "11111111-0000-0000-0000-00000000d100:Codeunit:50200#d28a13803355bdc65d2b049d02654c7a9cdb316b3eb5388254a4fd1e5b1167d2/loop0"
-              }
-            ],
-            "omittedHops": 0,
-            "lastSteps": [],
-            "terminalStep": {
-              "routineId": "11111111-0000-0000-0000-00000000d100:Codeunit:50200#d28a13803355bdc65d2b049d02654c7a9cdb316b3eb5388254a4fd1e5b1167d2",
-              "sourceAnchor": {
-                "sourceUnitId": "ws:src/Codeunit.al",
-                "range": {
-                  "startLine": 10,
-                  "startColumn": 12,
-                  "endLine": 10,
-                  "endColumn": 28
-                },
-                "enclosingRoutineId": "11111111-0000-0000-0000-00000000d100:Codeunit:50200#d28a13803355bdc65d2b049d02654c7a9cdb316b3eb5388254a4fd1e5b1167d2",
-                "syntaxKind": "call_expression"
-              },
-              "note": "Get on Sales Receivables Setup",
-              "operationId": "11111111-0000-0000-0000-00000000d100:Codeunit:50200#d28a13803355bdc65d2b049d02654c7a9cdb316b3eb5388254a4fd1e5b1167d2/op0"
-            }
-          }
-        }
-      ],
-      "fingerprint": "eace77ba85325590"
-    },
-    {
-      "detector": "d1-db-op-in-loop",
-      "id": "d1/11111111-0000-0000-0000-00000000d100:Codeunit:50200#25865effffcc669ff268e9507fec23dad768e4fc3240cb58133301a3d7b23a40/11111111-0000-0000-0000-00000000d100:Codeunit:50200#25865effffcc669ff268e9507fec23dad768e4fc3240cb58133301a3d7b23a40/op0",
-      "rootCauseKey": "d1/11111111-0000-0000-0000-00000000d100:Codeunit:50200#25865effffcc669ff268e9507fec23dad768e4fc3240cb58133301a3d7b23a40/11111111-0000-0000-0000-00000000d100:Codeunit:50200#25865effffcc669ff268e9507fec23dad768e4fc3240cb58133301a3d7b23a40/op0",
-      "title": "Database operation inside a loop",
-      "rootCause": "A loop in InLoopCustomerGet reaches Get on Customer.",
+      "rootCause": "A loop in InLoopCustomerGet reaches Get on Customer.\nline 21: Customer (Get 1) [medium]",
       "severity": "medium",
       "confidence": {
         "level": "likely",
@@ -113,13 +19,13 @@
       "primaryLocation": {
         "sourceUnitId": "ws:src/Codeunit.al",
         "range": {
-          "startLine": 20,
-          "startColumn": 12,
+          "startLine": 19,
+          "startColumn": 8,
           "endLine": 20,
           "endColumn": 33
         },
         "enclosingRoutineId": "11111111-0000-0000-0000-00000000d100:Codeunit:50200#25865effffcc669ff268e9507fec23dad768e4fc3240cb58133301a3d7b23a40",
-        "syntaxKind": "call_expression"
+        "syntaxKind": "for_statement"
       },
       "evidencePath": [],
       "affectedObjects": [
@@ -191,14 +97,14 @@
           }
         }
       ],
-      "fingerprint": "1ea2bf0f8fb4a1f7"
+      "fingerprint": "56b09075910ebfed"
     },
     {
       "detector": "d1-db-op-in-loop",
-      "id": "d1/11111111-0000-0000-0000-00000000d100:Codeunit:50200#16310a28bb3f0f3f2e4f8125ed31e55b2287ecc328eb0e550dcee3904c991a25/11111111-0000-0000-0000-00000000d100:Codeunit:50200#16310a28bb3f0f3f2e4f8125ed31e55b2287ecc328eb0e550dcee3904c991a25/op0",
-      "rootCauseKey": "d1/11111111-0000-0000-0000-00000000d100:Codeunit:50200#16310a28bb3f0f3f2e4f8125ed31e55b2287ecc328eb0e550dcee3904c991a25/11111111-0000-0000-0000-00000000d100:Codeunit:50200#16310a28bb3f0f3f2e4f8125ed31e55b2287ecc328eb0e550dcee3904c991a25/op0",
+      "id": "d1/11111111-0000-0000-0000-00000000d100:Codeunit:50200#16310a28bb3f0f3f2e4f8125ed31e55b2287ecc328eb0e550dcee3904c991a25/loop:for#0",
+      "rootCauseKey": "d1/11111111-0000-0000-0000-00000000d100:Codeunit:50200#16310a28bb3f0f3f2e4f8125ed31e55b2287ecc328eb0e550dcee3904c991a25/loop:for#0",
       "title": "Database operation inside a loop",
-      "rootCause": "A loop in InLoopSetupFindSet reaches FindSet on Sales Receivables Setup.",
+      "rootCause": "A loop in InLoopSetupFindSet reaches FindSet on Sales Receivables Setup.\nline 31: Sales Receivables Setup (FindSet 1) [medium]",
       "severity": "medium",
       "confidence": {
         "level": "likely",
@@ -207,13 +113,13 @@
       "primaryLocation": {
         "sourceUnitId": "ws:src/Codeunit.al",
         "range": {
-          "startLine": 30,
-          "startColumn": 12,
+          "startLine": 29,
+          "startColumn": 8,
           "endLine": 30,
           "endColumn": 32
         },
         "enclosingRoutineId": "11111111-0000-0000-0000-00000000d100:Codeunit:50200#16310a28bb3f0f3f2e4f8125ed31e55b2287ecc328eb0e550dcee3904c991a25",
-        "syntaxKind": "call_expression"
+        "syntaxKind": "for_statement"
       },
       "evidencePath": [],
       "affectedObjects": [
@@ -285,7 +191,101 @@
           }
         }
       ],
-      "fingerprint": "9e46396b4f6e8d94"
+      "fingerprint": "b4626e39204ae851"
+    },
+    {
+      "detector": "d1-db-op-in-loop",
+      "id": "d1/11111111-0000-0000-0000-00000000d100:Codeunit:50200#d28a13803355bdc65d2b049d02654c7a9cdb316b3eb5388254a4fd1e5b1167d2/loop:for#0",
+      "rootCauseKey": "d1/11111111-0000-0000-0000-00000000d100:Codeunit:50200#d28a13803355bdc65d2b049d02654c7a9cdb316b3eb5388254a4fd1e5b1167d2/loop:for#0",
+      "title": "Database operation inside a loop",
+      "rootCause": "A loop in InLoopSetupGet reaches Get on Sales Receivables Setup (Setup singleton — BC caches Get() per session, so the round-trip happens at most once.).\nline 11: Sales Receivables Setup (Get 1) [info]",
+      "severity": "info",
+      "confidence": {
+        "level": "likely",
+        "evidence": []
+      },
+      "primaryLocation": {
+        "sourceUnitId": "ws:src/Codeunit.al",
+        "range": {
+          "startLine": 9,
+          "startColumn": 8,
+          "endLine": 10,
+          "endColumn": 28
+        },
+        "enclosingRoutineId": "11111111-0000-0000-0000-00000000d100:Codeunit:50200#d28a13803355bdc65d2b049d02654c7a9cdb316b3eb5388254a4fd1e5b1167d2",
+        "syntaxKind": "for_statement"
+      },
+      "evidencePath": [],
+      "affectedObjects": [
+        "11111111-0000-0000-0000-00000000d100:Codeunit:50200"
+      ],
+      "affectedTables": [
+        "11111111-0000-0000-0000-00000000d100:Table:50200"
+      ],
+      "fixOptions": [
+        {
+          "description": "Setup tables are session-cached by BC, so a Get() inside a loop is typically O(1) after the first hit. Hoist the Get() outside the loop only if the call site shows up in a CPU profile.",
+          "safety": "high"
+        }
+      ],
+      "provenance": [
+        {
+          "source": "tree-sitter"
+        }
+      ],
+      "cohortContexts": [
+        {
+          "severity": "info",
+          "verdict": "physical",
+          "depthBucket": 1,
+          "uncertain": false,
+          "reachableVerdicts": [
+            "physical"
+          ],
+          "loopSet": 0,
+          "loopCount": 1,
+          "witness": {
+            "totalHops": 0,
+            "firstSteps": [
+              {
+                "routineId": "11111111-0000-0000-0000-00000000d100:Codeunit:50200#d28a13803355bdc65d2b049d02654c7a9cdb316b3eb5388254a4fd1e5b1167d2",
+                "sourceAnchor": {
+                  "sourceUnitId": "ws:src/Codeunit.al",
+                  "range": {
+                    "startLine": 9,
+                    "startColumn": 8,
+                    "endLine": 10,
+                    "endColumn": 28
+                  },
+                  "enclosingRoutineId": "11111111-0000-0000-0000-00000000d100:Codeunit:50200#d28a13803355bdc65d2b049d02654c7a9cdb316b3eb5388254a4fd1e5b1167d2",
+                  "syntaxKind": "for_statement"
+                },
+                "note": "for loop",
+                "loopId": "11111111-0000-0000-0000-00000000d100:Codeunit:50200#d28a13803355bdc65d2b049d02654c7a9cdb316b3eb5388254a4fd1e5b1167d2/loop0"
+              }
+            ],
+            "omittedHops": 0,
+            "lastSteps": [],
+            "terminalStep": {
+              "routineId": "11111111-0000-0000-0000-00000000d100:Codeunit:50200#d28a13803355bdc65d2b049d02654c7a9cdb316b3eb5388254a4fd1e5b1167d2",
+              "sourceAnchor": {
+                "sourceUnitId": "ws:src/Codeunit.al",
+                "range": {
+                  "startLine": 10,
+                  "startColumn": 12,
+                  "endLine": 10,
+                  "endColumn": 28
+                },
+                "enclosingRoutineId": "11111111-0000-0000-0000-00000000d100:Codeunit:50200#d28a13803355bdc65d2b049d02654c7a9cdb316b3eb5388254a4fd1e5b1167d2",
+                "syntaxKind": "call_expression"
+              },
+              "note": "Get on Sales Receivables Setup",
+              "operationId": "11111111-0000-0000-0000-00000000d100:Codeunit:50200#d28a13803355bdc65d2b049d02654c7a9cdb316b3eb5388254a4fd1e5b1167d2/op0"
+            }
+          }
+        }
+      ],
+      "fingerprint": "4a29f443dd12ff61"
     }
   ],
   "loopCatalog": [

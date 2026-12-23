@@ -214,24 +214,37 @@ pub struct LoopContext {
 pub struct D1CohortIndex {
     pub catalog: Vec<LoopCatalogEntry>,
     pub registry: LoopSetRegistry,
-    /// ENG-398: finding id → the dependency operations a finding on a workspace call stands for,
-    /// the worst first.
-    pub operations: std::collections::BTreeMap<String, Vec<D1Operation>>,
+    /// ENG-1024: finding id → what the finding of a loop stands for.
+    pub loops: std::collections::BTreeMap<String, D1LoopFinding>,
 }
 
-/// ENG-398: one dependency operation behind a workspace loop's call.
+/// ENG-1024: what one d1 finding, the finding of a loop, stands for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct D1LoopFinding {
+    /// The loop.
+    pub anchor: SourceAnchor,
+    /// Its loose key (`FingerprintIndex::loop_key`).
+    pub loose_key: String,
+    /// The worst first; never empty.
+    pub operations: Vec<D1Operation>,
+    /// How many more an `al-sem-ignore` comment silences.
+    pub silenced: usize,
+    /// Loops that reach some of the operations and have no finding of their own. Each is on one
+    /// finding only.
+    pub other_loops: Vec<SourceAnchor>,
+}
+
+/// ENG-398, ENG-1024: one operation a loop reaches. Its methods are in `d1_loop_finding`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct D1Operation {
-    /// The id the operation's own d1 finding would have.
-    pub id: String,
-    /// `<operation> on <table>`.
-    pub operation: String,
-    pub table_id: Option<Arc<str>>,
-    pub location: SourceAnchor,
-    /// The one it counts with (`counted_severity`), so never above its finding's.
+    /// d1's finding of this operation alone.
+    pub finding: Finding,
+    /// The one it counts with (`counted_severity`), so never above its loop's. d1's own: a report
+    /// prints `shown_severity`.
     pub severity: String,
-    /// `TempVerdict::label`.
-    pub verdict: String,
+    /// It is in a dependency and the loop is in the workspace, so the user's line is the call in the
+    /// loop (ENG-398).
+    pub on_call: bool,
 }
 
 /// One entry in a d1 run's loop catalog — the shared, run-level identity table a

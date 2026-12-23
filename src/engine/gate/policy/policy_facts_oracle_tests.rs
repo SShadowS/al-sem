@@ -127,6 +127,11 @@
 //! Re-recorded (2026-12-08, ENG-494: new fixture `r0-corpus/ws-event-dual-role`) with
 //! `REMINT_POLICY_FACTS_ORACLE=1`: only its two cases were added (single and cross: routines
 //! 26, `direct` 26, `inherited` 65, `any` 91); every other case is identical.
+//!
+//! Re-recorded (2026-12-23, ENG-1024: `ws-rollup-multi-detector`'s loop walks the key it
+//! changes) with `REMINT_POLICY_FACTS_ORACLE=1`: only the `sha256` of its two cases moved. The
+//! facts were printed before and after: the added `SetCurrentKey` takes `op0` and gives no fact,
+//! so every other operation's number is one higher, and nothing else differs.
 
 use super::*;
 use crate::engine::gate::policy::policy_loader::{LoadResult, load_policy_from_string};

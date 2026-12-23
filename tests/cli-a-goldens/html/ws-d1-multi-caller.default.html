@@ -104,7 +104,7 @@ body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans);line
       <code class="detector">d1-db-op-in-loop</code>
       <h3>Database operation inside a loop</h3>
     </header>
-    <p class="root-cause">A loop in CallerA reaches Modify on MC Customer in ModifyHelper, which has no loop of its own — the operation runs once per iteration of that loop. (Also reached from 2 other in-loop ancestors.)</p>
+    <p class="root-cause">A loop in CallerA reaches Modify on MC Customer in ModifyHelper, which has no loop of its own — the operation runs once per iteration of that loop.<br>line 27, calls ModifyHelper: MC Customer (Modify 1) [medium]<br>Also reached from loops without a finding of their own: ws:src/D1MultiCaller.al:34, ws:src/D1MultiCaller.al:42</p>
     <ol class="flow">
       <li class="flow-step">
         <span class="flow-rail"><span class="flow-dot"></span></span>
@@ -129,8 +129,8 @@ body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans);line
           <span class="flow-note">Modify on MC Customer</span>
           <span class="flow-loc">src/D1MultiCaller.al:19</span>
         </span>
-      </li></ol><p class="flow-extra">Reached by 3 loops across 1 verdict class:</p><ul class="cohort-classes">
-        <li>physical — 3 loops (severity medium)</li></ul>
+      </li></ol><p class="flow-extra">Its worst operation is reached by 3 loops across 1 verdict class:</p><ul class="cohort-classes">
+        <li>physical — 3 loops</li></ul>
     <div class="tables"><span class="lbl">writes</span><span class="chip">MC Customer</span></div>
     <details class="fix"><summary>Fix options</summary><ul><li><span class="safety safety-medium">medium</span> Move the database operation outside the loop, or batch it into a set-based operation.</li></ul></details>
     

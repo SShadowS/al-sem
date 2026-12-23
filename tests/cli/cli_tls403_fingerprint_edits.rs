@@ -10,10 +10,10 @@
 //! - the findings' own record variables renamed: `fingerprint` changes; `looseFingerprint` survives (the tables are
 //!   known);
 //! - a `Modify` or a `Get` on the same variable added above: the findings on the operations it renumbers change
-//!   `fingerprint` (ENG-28's `#n`), except d4 (its key names the loop and the variable); `looseFingerprint` survives.
+//!   `fingerprint` (ENG-28's `#n`), except d1 and d4 (their keys name the loop); `looseFingerprint` survives.
 //!
-//! `--baseline` matches `fingerprint` only (`gate::baseline::apply_baseline`), so the last two are the edits a baseline
-//! does not survive.
+//! `--baseline` finds an accepted finding by `fingerprint` (`gate::baseline::Accepted::check`), so the last two are the
+//! edits a baseline does not survive. For d1 it also compares the loop's operations, whose keys the last edit renumbers.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -141,7 +141,7 @@ fn codeunit(above: &str, item: &str, note: &str, swap: bool) -> String {
         // Keeps d10 firing (FAMILIES): ENG-720, a loop that changes a field in no key is safe.
         {item}.SetCurrentKey(Qty); // @key
         if {item}.FindSet() then // @findset
-            repeat
+            repeat // @loop
                 {item}Setup.Get('A'); // @get1
                 Sum += {item}Setup.Rate; // @rate
                 {item}Setup.Get('A'); // @get2
@@ -306,9 +306,7 @@ fn own_record_variable_renamed() {
     );
     use Moved::*;
     let expected = table([
-        ("d1-db-op-in-loop get1", StrictOnly),
-        ("d1-db-op-in-loop get2", StrictOnly),
-        ("d1-db-op-in-loop modify", StrictOnly),
+        ("d1-db-op-in-loop loop", StrictOnly),
         ("d10-self-modifying-loop modify", StrictOnly),
         ("d22-flowfield-without-calcfields total", StrictOnly),
         ("d3-missing-setloadfields entry-find", Neither),
@@ -321,7 +319,7 @@ fn own_record_variable_renamed() {
 }
 
 /// Edit 3b: a statement of a finding's own class added above it: `Item.Modify()` before the loop makes the loop's
-/// `Modify` the second of its class (ENG-28's `#n`). The findings on that op (d1, d10) move their `fingerprint`;
+/// `Modify` the second of its class (ENG-28's `#n`). The finding on that op (d10) moves its `fingerprint`;
 /// every `looseFingerprint` stays; the findings on other ops keep both. The added `Modify` is itself a new d11
 /// finding.
 #[test]
@@ -340,9 +338,7 @@ fn same_class_modify_above() {
     );
     use Moved::*;
     let expected = table([
-        ("d1-db-op-in-loop get1", Neither),
-        ("d1-db-op-in-loop get2", Neither),
-        ("d1-db-op-in-loop modify", StrictOnly),
+        ("d1-db-op-in-loop loop", Neither),
         ("d10-self-modifying-loop modify", StrictOnly),
         ("d11-modify-without-get above", New),
         ("d22-flowfield-without-calcfields total", Neither),
@@ -356,8 +352,8 @@ fn same_class_modify_above() {
 }
 
 /// Edit 3c: a `Get` on the lookup's own variable added above the loop makes both of the loop's `Get`s one later in
-/// their class. The d1 and d3 findings on them move their `fingerprint`. d4 does not: its key names the loop and the
-/// variable, not the `Get`'s place. Every `looseFingerprint` stays; the added `Get` is itself a new d3 finding, and it
+/// their class. The d3 finding on them moves its `fingerprint`. d1 and d4 do not: d1's key names the loop, d4's the
+/// loop and the variable, not the `Get`'s place. Every `looseFingerprint` stays; the added `Get` is itself a new d3 finding, and it
 /// takes over the keys the loop's first `Get` had.
 #[test]
 fn same_class_get_above() {
@@ -380,9 +376,7 @@ fn same_class_get_above() {
     );
     use Moved::*;
     let expected = table([
-        ("d1-db-op-in-loop get1", StrictOnly),
-        ("d1-db-op-in-loop get2", StrictOnly),
-        ("d1-db-op-in-loop modify", Neither),
+        ("d1-db-op-in-loop loop", Neither),
         ("d10-self-modifying-loop modify", Neither),
         ("d22-flowfield-without-calcfields total", Neither),
         ("d3-missing-setloadfields above", New),

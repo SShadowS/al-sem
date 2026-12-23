@@ -100,6 +100,7 @@ pub(crate) mod d1_cohort;
 // instead of `d1_dataflow::build_transitive_witness`'s (now `#[cfg(test)]`-only)
 // per-(loop, terminal) full witness. LIVE — `d1_dataflow::build_cohort_rep`
 // calls it to materialize each cohort's witness lazily.
+pub(crate) mod d1_loop_finding;
 pub(crate) mod d1_witness;
 // Shared event-flow substrate (al-sem `src/engine/event-flow.ts`) the d43/d44/d45
 // event-flow detectors consume. NO detectors yet — index + query + fan-out +

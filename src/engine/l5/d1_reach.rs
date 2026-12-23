@@ -820,6 +820,19 @@ pub(crate) fn search_loops<'a>(
 pub(crate) struct D1CohortRun<'a> {
     pub terminals: Vec<TerminalCohorts<'a>>,
     pub catalog: Vec<LoopCatalogEntry>,
+    /// Per loop, by `loop_ix`.
+    pub ranks: Vec<LoopRank>,
+}
+
+/// ENG-1024: which of several equally bad loops shows an operation: the lowest. The app's own come first,
+/// as `--scope primary` shows no other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum LoopRank {
+    App,
+    /// The app's, in a routine of `d1::obsolete_without_caller`: it steps back for an [`LoopRank::App`]
+    /// that is less bad too.
+    AppObsolete,
+    Dependency,
 }
 
 /// Run the reachability search over every loop group, EMITTING per-terminal
@@ -833,20 +846,27 @@ pub(crate) struct D1CohortRun<'a> {
 /// is byte-for-byte the same, so the per-`(loop, terminal)` verdict / depth_bucket
 /// / unc / reachable_verdicts are identical to `search_loops`' aggregates — the
 /// differential (`d1_dataflow::score_batch_to_sink_matches_old`) proves it.
+///
+/// ENG-1024: the loops are numbered by `rank_of` their routine first. A cohort shows its first loop, so
+/// one of the best rank it has.
 pub(crate) fn search_loops_cohorts<'a>(
     graph: &D1Graph<'a>,
     seeds: &[D1Seed<'a>],
     direct_ops: &[DirectOp<'a>],
     ctx: &'a DetectorContext,
     cw: &ClosedWorldTempParams,
+    rank_of: &dyn Fn(&ModelRoutine) -> LoopRank,
 ) -> D1CohortRun<'a> {
-    // The loop-group universe — IDENTICAL construction/ordering to `search_loops`
-    // (BTreeMap by (loop_routine_id, loop_id) => deterministic, sorted group order;
-    // group i owns bit i / catalog index i).
-    let mut groups: BTreeMap<(&'a str, &'a str), GroupSpec<'a>> = BTreeMap::new();
+    // The loop-group universe — `search_loops`' construction, by rank
+    // (BTreeMap by (rank, loop_routine_id, loop_id) => deterministic, sorted
+    // group order; group i owns bit i / catalog index i).
+    let key = |routine: &'a ModelRoutine, loop_id: &'a str| {
+        (rank_of(routine), routine.id.as_str(), loop_id)
+    };
+    let mut groups: BTreeMap<(LoopRank, &'a str, &'a str), GroupSpec<'a>> = BTreeMap::new();
     for (i, seed) in seeds.iter().enumerate() {
         groups
-            .entry((seed.loop_routine.id.as_str(), seed.loop_id))
+            .entry(key(seed.loop_routine, seed.loop_id))
             .or_insert_with(|| GroupSpec {
                 loop_routine: seed.loop_routine,
                 loop_id: seed.loop_id,
@@ -859,7 +879,7 @@ pub(crate) fn search_loops_cohorts<'a>(
     }
     for (i, d) in direct_ops.iter().enumerate() {
         groups
-            .entry((d.routine.id.as_str(), d.loop_id))
+            .entry(key(d.routine, d.loop_id))
             .or_insert_with(|| GroupSpec {
                 loop_routine: d.routine,
                 loop_id: d.loop_id,
@@ -870,6 +890,7 @@ pub(crate) fn search_loops_cohorts<'a>(
             .direct_indices
             .push(i);
     }
+    let ranks = groups.keys().map(|(rank, _, _)| *rank).collect();
     let groups: Vec<GroupSpec<'a>> = groups.into_values().collect();
 
     // The run-level loop catalog: one entry per group, positional by GLOBAL group
@@ -947,7 +968,11 @@ pub(crate) fn search_loops_cohorts<'a>(
 
     let terminals = sink.finalize();
     emit_finalize_census(&terminals, &ctx.uncertainties);
-    D1CohortRun { terminals, catalog }
+    D1CohortRun {
+        terminals,
+        catalog,
+        ranks,
+    }
 }
 
 #[cfg(test)]
