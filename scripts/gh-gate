@@ -282,8 +282,21 @@ fi
 # click) of a run that was red, and its cache probe (in a job not re-run) proves nothing.
 [[ "$ghr_attempt" == 1 ]] || red "run $run_id is attempt $ghr_attempt, a re-run: only a run's first attempt counts"
 
+# ⟨TLS-482⟩ `out` from one gh call. After a green run a call that fails is repeated for up to
+# 20 min, about what a new gate costs. What an answer says is judged once, and is final.
+ghr_retry() {
+    local from=$SECONDS
+    while :; do
+        rm -rf "$tmp/receipt" # a download cut short
+        out="$(ghr_call "$@")" && return 0
+        ((SECONDS - from < 1200 && SECONDS < deadline)) || return 1
+        say "run $run_id is green, but a call to GitHub failed ($(tail -n 1 "$ghr_log")); trying again"
+        sleep "$poll_s"
+    done
+}
+
 # The run, by the API: this workflow file, dispatched, on master.
-out="$(ghr_call api "repos/$repo_slug/actions/runs/$run_id")" || red "cannot read run $run_id"
+ghr_retry api "repos/$repo_slug/actions/runs/$run_id" || red "cannot read run $run_id"
 why="$(jq -r --arg t "$title" --arg s "$master_run" --arg a "$ghr_attempt" '
     if .path != ".github/workflows/gate.yml" then "its workflow is \(.path)"
     elif .event != "workflow_dispatch" then "its event is \(.event)"
@@ -317,16 +330,16 @@ done
 # cache-mode: read's live proof: the saves the run tried must not have happened, in gate.yml's
 # own job and in suite.yml's test-build, where lane code runs (Opus r1).
 for probe in "gate-cache-mode-probe-$run_id-$ghr_attempt" "gate-cache-mode-probe-suite-$run_id-$ghr_attempt"; do
-    out="$(ghr_call api "repos/$repo_slug/actions/caches?key=$probe")" || red "cannot look up the cache probe $probe"
+    ghr_retry api "repos/$repo_slug/actions/caches?key=$probe" || red "cannot look up the cache probe $probe"
     n="$(jq --arg k "$probe" '[.actions_caches[] | select(.key == $k)] | length' <<<"$out")" || red "cannot read the cache list"
     [[ "$n" == 0 ]] || red "run $run_id SAVED the cache entry $probe: cache-mode read does not hold, so its caches cannot be trusted (tell the orchestrator)"
 done
 
 # The receipt: exactly one artifact of that name.
-out="$(ghr_call api "repos/$repo_slug/actions/runs/$run_id/artifacts?name=gate-receipt")" || red "cannot list run $run_id's artifacts"
+ghr_retry api "repos/$repo_slug/actions/runs/$run_id/artifacts?name=gate-receipt" || red "cannot list run $run_id's artifacts"
 [[ "$(jq '[.artifacts[] | select(.name == "gate-receipt" and .expired == false)] | length' <<<"$out")" == 1 ]] \
     || red "run $run_id has not exactly one gate-receipt artifact"
-ghr_call run download "$run_id" --repo "$repo_slug" -n gate-receipt -D "$tmp/receipt" >/dev/null \
+ghr_retry run download "$run_id" --repo "$repo_slug" -n gate-receipt -D "$tmp/receipt" \
     || red "cannot download run $run_id's receipt"
 r="$tmp/receipt/gate-receipt.txt"
 [[ -f "$r" ]] || red "run $run_id's receipt has no gate-receipt.txt"
