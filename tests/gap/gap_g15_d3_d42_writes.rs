@@ -315,6 +315,198 @@ codeunit 50168 "G15 PreInit"
     );
 }
 
+// --- d42 / d36: platform members and an empty SetLoadFields() --------------------
+
+/// d42's findings for a routine `Run` with body `body` over the table `fields` plus "No." (key).
+/// `body` may hand `Item` to the readers below.
+fn d42_run(extra_field: &str, body: &str) -> Vec<Finding> {
+    let table = format!(
+        "table 50169 \"G15 Row\"\n{{\n    fields\n    {{\n        field(1; \"No.\"; Code[20]) {{ }}\n        field(2; Name; Text[50]) {{ }}\n        field(3; Amount; Decimal) {{ }}\n        {extra_field}\n    }}\n    keys {{ key(PK; \"No.\") {{ }} }}\n}}\n"
+    );
+    let cu = format!(
+        r#"
+codeunit 50169 "G15 Rows"
+{{
+    procedure Run()
+    var
+        Item: Record "G15 Row";
+    begin
+        {body}
+    end;
+
+    local procedure ReadsId(var P: Record "G15 Row")
+    begin
+        Message(Format(P.RecordId));
+    end;
+
+    local procedure ReadsIsolation(var P: Record "G15 Row")
+    begin
+        Message(Format(P.ReadIsolation));
+    end;
+
+    local procedure ReadsIdAndAmount(var P: Record "G15 Row")
+    begin
+        Message(Format(P.RecordId) + Format(P.Amount));
+    end;
+
+    local procedure ReadsUnknown(var P: Record "G15 Row")
+    begin
+        Message(Format(P."Not Loaded Ext Field"));
+    end;
+
+    local procedure ReadsCaption(var P: Record "G15 Row")
+    begin
+        Message(Format(P.Caption));
+    end;
+
+    local procedure ReadsAmount(var P: Record "G15 Row")
+    begin
+        Message(Format(P.Amount));
+    end;
+}}
+"#
+    );
+    findings_on(
+        &run_d42(&[al("G15Row", &table), al("G15Rows", &cu)]),
+        "Run narrowed",
+    )
+}
+
+/// A platform member read without parentheses is no field to load. Break: drop
+/// `!platform_member(&name)` -> both rows fire.
+#[test]
+fn d42_a_platform_member_needs_no_load() {
+    for reader in ["ReadsId", "ReadsIsolation"] {
+        let body = format!(
+            "Item.SetLoadFields(Name);\n        Item.FindFirst();\n        {reader}(Item);"
+        );
+        let hits = d42_run("", &body);
+        assert!(hits.is_empty(), "{reader}: {hits:#?}");
+    }
+}
+
+/// What stays: a field beside the member, a field with the member's name, and a name the table
+/// does not know (an extension that is not loaded). Breaks: `platform_member` answers true for
+/// every name -> all rows go silent; the table is not asked -> the second row does;
+/// the member catalog is not asked -> the third does; a RecordRef's names count too
+/// (`record_builtin_access`) -> the last does, a field `Caption` of an extension not loaded.
+#[test]
+fn d42_a_field_beside_or_named_as_a_platform_member_still_fires() {
+    for (extra, reader, names, not) in [
+        ("", "ReadsIdAndAmount", "reads Amount", "RecordId"),
+        (
+            "field(4; ReadIsolation; Integer) { }",
+            "ReadsIsolation",
+            "reads ReadIsolation",
+            "Amount",
+        ),
+        ("", "ReadsUnknown", "reads Not Loaded Ext Field", "Amount"),
+        ("", "ReadsCaption", "reads Caption", "Amount"),
+    ] {
+        let body = format!(
+            "Item.SetLoadFields(Name);\n        Item.FindFirst();\n        {reader}(Item);"
+        );
+        let hits = d42_run(extra, &body);
+        assert_eq!(hits.len(), 1, "{reader}: {hits:#?}");
+        assert!(hits[0].root_cause.contains(names), "{}", hits[0].root_cause);
+        assert!(!hits[0].root_cause.contains(not), "{}", hits[0].root_cause);
+    }
+}
+
+/// `SetLoadFields()` loads every field. Break: drop d42's empty arm -> every row fires.
+#[test]
+fn d42_an_empty_setloadfields_clears_the_list() {
+    for body in [
+        "Item.SetLoadFields(); Item.FindFirst(); ReadsAmount(Item);",
+        "Item.SetLoadFields(Name); Item.SetLoadFields(); Item.FindFirst(); ReadsAmount(Item);",
+        "Item.SetLoadFields(Name); Item.FindFirst(); Item.SetLoadFields(); Item.FindFirst(); ReadsAmount(Item);",
+    ] {
+        let hits = d42_run("", body);
+        assert!(hits.is_empty(), "{body}: {hits:#?}");
+    }
+}
+
+/// What stays: the row in hand is still the narrow one. Breaks: the empty arm sets
+/// `Pending::None` -> the first two rows go silent; it keeps `pending` instead of `row` -> the
+/// second does; `clears` is not dropped by a later `SetLoadFields(Name)` -> the third does;
+/// `clears` is not read for `AddLoadFields` -> the fourth names `Name` as loaded.
+#[test]
+fn d42_an_empty_setloadfields_does_not_reload_the_row() {
+    for (body, narrowed) in [
+        (
+            "Item.SetLoadFields(Name); Item.FindFirst(); Item.SetLoadFields(); ReadsAmount(Item);",
+            "load to Name but",
+        ),
+        (
+            "Item.SetLoadFields(Name); Item.FindFirst(); Item.SetLoadFields(Amount); Item.SetLoadFields(); ReadsAmount(Item);",
+            "load to Name but",
+        ),
+        (
+            "Item.FindFirst(); Item.SetLoadFields(); Item.SetLoadFields(Name); Item.FindFirst(); ReadsAmount(Item);",
+            "load to Name but",
+        ),
+        (
+            "Item.SetLoadFields(Name); Item.FindFirst(); Item.SetLoadFields(); Item.AddLoadFields(\"No.\"); Item.FindFirst(); ReadsAmount(Item);",
+            "load to \"No.\" but",
+        ),
+    ] {
+        let hits = d42_run("", body);
+        assert_eq!(hits.len(), 1, "{body}: {hits:#?}");
+        assert!(
+            hits[0].root_cause.contains(narrowed),
+            "{}",
+            hits[0].root_cause
+        );
+    }
+}
+
+/// The same reading in the parameter roles: `Outer` clears the list and loads, and its `Reset`
+/// sends d42 to the role's fields at exit. Break: `cfg_walker`'s empty arm keeps
+/// `PendingNarrow::List(vec![])` -> `Outer` fires.
+#[test]
+fn d42_the_role_reads_an_empty_setloadfields_as_all_fields() {
+    let cu = r#"
+codeunit 50170 "G15 Role"
+{
+    procedure Outer(var P: Record "G15 Item")
+    begin
+        P.SetLoadFields();
+        P.FindFirst();
+        P.Reset();
+        Reads(P);
+    end;
+
+    local procedure Reads(var P: Record "G15 Item")
+    begin
+        Message(P.Description);
+    end;
+}
+"#;
+    let hits = run_d42(&[al("G15Item", TABLE_SRC), al("G15Role", cu)]);
+    assert!(hits.is_empty(), "{hits:#?}");
+}
+
+/// d36: an empty `SetLoadFields()` after the load clears the list on purpose; one that lists a
+/// field came too late, and so did an `AddLoadFields`. Breaks: drop d36's empty test -> the first
+/// row fires; make it true for every operation -> the other two go silent.
+#[test]
+fn d36_an_empty_setloadfields_is_not_late() {
+    for (call, fires) in [
+        ("Item.SetLoadFields();", false),
+        ("Item.SetLoadFields(Description);", true),
+        ("Item.AddLoadFields(Description);", true),
+    ] {
+        let cu = format!(
+            "codeunit 50171 \"G15 Late\"\n{{\n    procedure Run()\n    var\n        Item: Record \"G15 Item\";\n    begin\n        Item.Get('A');\n        {call}\n        Message(Item.Description);\n    end;\n}}\n"
+        );
+        let hits = run_detector(
+            "d36-late-setloadfields",
+            &[al("G15Item", TABLE_SRC), al("G15Late", &cu)],
+        );
+        assert_eq!(hits.len(), usize::from(fires), "{call}: {hits:#?}");
+    }
+}
+
 /// d42 control: a callee requiring a NORMAL non-PK field outside the caller's
 /// narrow must still fire.
 #[test]

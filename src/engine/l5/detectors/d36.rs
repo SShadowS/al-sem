@@ -64,6 +64,11 @@ pub fn detect_d36(
             if !LOAD_FIELDS_OPS.contains(&op.op.as_str()) {
                 continue;
             }
+            // `SetLoadFields()` lists no field: it clears the list (all fields from the next load
+            // on), so it is no optimisation that came too late.
+            if op.op == "SetLoadFields" && op.field_arguments.as_ref().is_none_or(Vec::is_empty) {
+                continue;
+            }
             candidates_considered += 1;
 
             let var_key = op.record_variable_name.fold_identifier();

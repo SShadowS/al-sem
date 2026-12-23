@@ -141,6 +141,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   call. A second call with the same id sent right after the first is now refused.
 - A call that cannot be started is answered with an error. It got no answer before.
 
+### Fixed (ENG-1000: d42, d36: what needs loading, and an empty `SetLoadFields()`)
+
+- **`d42-cross-call-wrong-setloadfields` no longer counts `RecordId`, `ReadIsolation` and the other
+  members every record has as fields to load.** A table field with such a name still counts.
+- **d42 and `d36-late-setloadfields` read `SetLoadFields()` without a field as what it is**: it
+  clears the list, so the next read loads every field. d42 treated it as "load no field", and d36
+  as an optimisation that came too late, so d36 no longer reports a routine that only clears the
+  list after its read. The record already in hand keeps the fields it was loaded
+  with, and d42 still reports that.
+
 ### Fixed (ENG-939: d10 watches the key the loop walks, not every key the routine may select)
 
 - **`d10-self-modifying-loop` no longer takes a field of another key for one of the key the loop
