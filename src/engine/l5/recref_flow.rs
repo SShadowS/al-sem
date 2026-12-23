@@ -1,14 +1,13 @@
 //! G34: where the table a RecordRef (or a record in a Variant) holds comes
 //! from, so a guard on `R.Number` can be read against the root's own record.
 //!
-//! On Continia DO, `VendorLedgerPrint` puts a Vendor Ledger Entry in a
-//! RecordRef, hands it to the e-mail handler (`SetRecRefFilter` keeps it in a
-//! codeunit global), and prints through that handler. The print path copies the
-//! global (with `Duplicate()`) and passes the copy down to
-//! `CDO File.CalcSalesDisc`, which starts with `if RecRef.Number <>
-//! Database::"Sales Header" then exit;`: its `Codeunit.Run(Sales-Calc.
-//! Discount)` cannot run from there, but `prove … writes-table:Vendor` answered
-//! `yes` through it.
+//! Example: a routine puts a Vendor Ledger Entry in a RecordRef, hands it to a
+//! print handler that keeps it in a codeunit global, and prints through that
+//! handler. The print path copies the global (with `Duplicate()`) and passes
+//! the copy down to a routine that leaves at once when the RecordRef holds no
+//! Sales Header, and otherwise runs `Sales-Calc. Discount`. That codeunit
+//! cannot run from there, but `prove … writes-table:Vendor` answered `yes`
+//! through it.
 //!
 //! Each routine gets a flow-insensitive summary: for each of its RecordRef and
 //! Variant variables, the [`Atom`]s it may hold anywhere in the routine (its
@@ -2596,9 +2595,8 @@ fn exclusive(n: &PCFNNode, a: (u32, u32), b: (u32, u32)) -> bool {
 
 /// Whether `V.GetTable(X)` at `cs` runs only past an exit guard that `V`
 /// held table `T`, with `X` a record of table `T`: `V` then already held `T`,
-/// so the rebinding adds no table (CDO File's `CalcSalesDisc` puts its own
-/// Sales Header back after `if RecRef.Number <> Database::"Sales Header"
-/// then exit;`).
+/// so the rebinding adds no table (a routine that leaves unless `V` holds a
+/// Sales Header, and later puts its own Sales Header back in `V`).
 fn rebinds_to_guarded(
     r: &ModelRoutine,
     guards: &[(String, Vec<String>, HashSet<String>)],
