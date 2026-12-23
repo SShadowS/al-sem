@@ -612,8 +612,8 @@ fn stop_ends_only_the_own_lanes_run() {
     assert!(text.contains(&format!("run {run}: ended ")), "{text}");
     assert_eq!(strays(&h.path("one")), [""; 0], "{text}");
     assert!(marked(&run).is_empty() && h.free("cdo.lock"), "{text}");
-    // Its client says the run was dropped; the waiting one now has the lane, and runs.
-    assert_eq!(client.0.wait().unwrap().code(), Some(75));
+    // Its client says so, with a code of its own; the waiting one now has the lane, and runs.
+    assert_eq!(client.0.wait().unwrap().code(), Some(77));
     assert_eq!(next.0.wait().unwrap().code(), Some(0));
     assert!(h.path("next-ran").exists());
 }
@@ -693,9 +693,9 @@ fn stop_ends_nothing_it_cannot_prove() {
     let (code, text) = h.run(&["stop", &h.run_id("early")], &[]);
     assert_eq!(code, Some(0), "{text}");
     std::fs::write(h.path("go"), "").unwrap();
-    assert_eq!(early.0.wait().unwrap().code(), Some(75));
+    assert_eq!(early.0.wait().unwrap().code(), Some(77));
     let text = std::fs::read_to_string(h.path("early.txt")).unwrap();
-    assert!(text.contains("was stopped before it started"), "{text}");
+    assert!(text.contains("was stopped by build-host stop"), "{text}");
     assert!(!h.path("ran").exists());
 
     // The client waits for no sign of life of its own (one every 5 s) after the run's end.
@@ -1218,7 +1218,10 @@ fn an_any_run_goes_to_the_nuc_when_server1_is_full() {
     let lane = h.published();
     let (code, text) = h.run(&ANY, &[]);
     assert_eq!(code, Some(0), "{text}");
-    assert!(text.contains("on server1: it has a free place"), "{text}");
+    assert!(
+        text.contains("on server1: it is the first choice"),
+        "{text}"
+    );
     assert_eq!(h.ran(), (1, 0), "{text}");
 
     let full = [h.hold("home", "build0.lock"), h.hold("home", "build1.lock")];
@@ -1368,11 +1371,163 @@ fn a_run_lost_on_the_nuc_never_starts_again() {
     assert_eq!(h.ran(), (1, 3), "{text}");
 }
 
-/// ⟨TLS-480⟩ One run per lane over both hosts: while one is on the NUC, the lane's next waits,
-/// with `--any` or without, though server1 is free. `stop` reaches the NUC: the run ends there
-/// and starts nowhere else, and the waiting one goes.
+/// ⟨TLS-481⟩ A lane may have one run on each host at once. While it has one on server1, its `--any`
+/// run goes to the NUC although server1 has a free place, and a third says what it waits for.
+/// `stop` ends the NUC's run only, which starts nowhere else.
 #[test]
-fn a_lane_has_one_run_over_both_hosts() {
+fn a_lane_has_one_run_on_each_host() {
+    let h = Host::new();
+    h.published();
+    let long = |name: &str| {
+        let up = h.path(name);
+        let text = format!("echo x >> '{}'; sleep 300", up.display());
+        std::fs::write(h.repo.join(format!("{name}.sh")), text).unwrap();
+        up
+    };
+    let (up1, up2) = (long("one"), long("two"));
+    let mut one = h.client("c1", &["run", "--", "sh", "one.sh"]);
+    until("the run on server1 is up", &|| up1.exists());
+    let mut two = h.client("c2", &["run", "--any", "--", "sh", "two.sh"]);
+    until("the run on the NUC is up", &|| up2.exists());
+    let text = std::fs::read_to_string(h.path("c2.txt")).unwrap();
+    assert!(text.contains("build-host: on the NUC"), "{text}");
+
+    let (code, text) = h.run(&ANY, &[("ALSEM_BUILD_HOST_WAIT_S", "1")]);
+    assert_eq!(code, Some(75), "{text}");
+    let line = "on server1: the NUC is busy; it waits for the lane's other run there";
+    assert!(text.contains(line), "{text}");
+
+    let (one_id, two_id) = (h.run_id("c1"), h.run_id("c2"));
+    let (code, text) = h.run(&["stop", &two_id], &[]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(marked(&two_id).is_empty(), "{text}");
+    assert_eq!(two.0.wait().unwrap().code(), Some(77));
+    let ups = std::fs::read_to_string(&up2).unwrap();
+    assert_eq!(ups, "x\n", "the stopped run started once");
+    assert!(!marked(&one_id).is_empty(), "the run on server1 goes on");
+    let (code, text) = h.run(&["stop", &one_id], &[]);
+    assert_eq!(code, Some(0), "{text}");
+    assert_eq!(one.0.wait().unwrap().code(), Some(77));
+}
+
+/// ⟨TLS-481⟩ A run still pushing to server1 counts: started right after it, an `--any` run of the
+/// lane goes to the NUC.
+#[test]
+fn a_run_on_its_way_to_server1_sends_the_next_to_the_nuc() {
+    let h = Host::new();
+    h.published();
+    let go = h.path("go");
+    let out = std::fs::File::create(h.path("c.txt")).unwrap();
+    let plain = ["run", "--", "sh", "once.sh"];
+    let mut cmd = h.cmd(&plain, &[("SSH_PUSH_WAITS", go.to_str().unwrap())]);
+    cmd.stderr(out.try_clone().unwrap()).stdout(out);
+    let mut first = crate::cdo_slot::Reap(crate::cdo_slot::owned(&mut cmd).spawn().unwrap());
+    let calls = || std::fs::read_to_string(h.path("ssh-calls")).unwrap_or_default();
+    until("it pushes", &|| calls().contains("git-receive-pack"));
+    let (code, text) = h.run(&ANY, &[]);
+    assert_eq!(code, Some(0), "{text}");
+    assert_eq!(h.ran(), (0, 1), "{text}");
+    std::fs::write(&go, "").unwrap();
+    assert_eq!(first.0.wait().unwrap().code(), Some(0));
+    assert_eq!(h.ran(), (1, 1));
+}
+
+/// ⟨TLS-481⟩ A waiting `--any` run takes the host that gets free first, and starts once.
+#[test]
+fn a_waiting_any_run_takes_the_first_free_host() {
+    let h = Host::new();
+    h.published();
+    for (i, first) in ["home-nuc", "home"].into_iter().enumerate() {
+        let nuc = h.hold("home-nuc", "build0.lock");
+        let one = h.hold("home", "build0.lock");
+        let _two = h.hold("home", "build1.lock");
+        let name = format!("any{i}");
+        let mut run = h.client(&name, &ANY);
+        let says = || std::fs::read_to_string(h.path(&format!("{name}.txt"))).unwrap();
+        until("it waits", &|| {
+            says().contains("on server1: the NUC is busy; it waits for a run place there")
+        });
+        // Kept to the end: the other host stays full, so only the freed one can have run it.
+        let _kept = if first == "home" {
+            // It asks server1 again, and does not take itself for the lane's other run.
+            let asked = || std::fs::read_to_string(h.path("ssh-calls")).unwrap();
+            let queue = h.path("home/work/locks/queue-run");
+            until("it has a ticket", &|| {
+                std::fs::read_dir(&queue).is_ok_and(|mut d| d.next().is_some())
+            });
+            let before = asked().matches("build-host 'run'").count();
+            until("it asks again", &|| {
+                asked().matches("build-host 'run'").count() > before
+            });
+            assert!(!says().contains("the lane's other run"), "{}", says());
+            drop(one);
+            nuc
+        } else {
+            drop(nuc);
+            one
+        };
+        assert_eq!(run.0.wait().unwrap().code(), Some(0), "{}", says());
+        assert_eq!(h.ran(), (i, 1), "{first}: {}", says());
+        for lock in ["home-nuc-build0", "home-build0", "home-build1"] {
+            std::fs::remove_file(h.path(&format!("{lock}.lock.held"))).unwrap();
+        }
+    }
+}
+
+/// ⟨TLS-481⟩ A lane whose `--cdo` run waits for the CDO slot can still build: with `--any` on the
+/// NUC. Without it the build waits behind that run, and one line says that the NUC is free, but
+/// not for a command that could not go there.
+#[test]
+fn a_build_beside_the_lanes_waiting_cdo_run_goes_to_the_nuc() {
+    let h = Host::new();
+    h.published();
+    let _slot = h.hold("home", "cdo.lock");
+    let _cdo = h.client("cdo", &["run", "--cdo", "--", "sh", "once.sh"]);
+    let queue = h.path("home/work/locks/queue-cdo");
+    until("it waits for the CDO slot", &|| {
+        std::fs::read_dir(&queue).is_ok_and(|mut d| d.next().is_some())
+    });
+    let hint = "the NUC is free; add --any if this needs only the working tree";
+    let wait = [("ALSEM_BUILD_HOST_WAIT_S", "1")];
+    let (code, text) = h.run(&["run", "--", "sh", "once.sh"], &wait);
+    assert_eq!(code, Some(75), "{text}");
+    assert_eq!(text.matches(hint).count(), 1, "{text}");
+    let private = ["run", "--", "sh", "-c", ": \"$BUILD_HOST_DATA\""];
+    let (code, text) = h.run(&private, &wait);
+    assert_eq!(code, Some(75), "{text}");
+    assert!(!text.contains(hint), "{text}");
+    let (code, text) = h.run(&ANY, &wait);
+    assert_eq!(code, Some(0), "{text}");
+    assert_eq!(h.ran(), (0, 1), "{text}");
+}
+
+/// ⟨TLS-481⟩ The "on server1" line names what the run waits for: a place, the CDO slot, nothing.
+#[test]
+fn a_run_sent_to_server1_says_what_it_waits_for() {
+    let h = Host::new();
+    h.published();
+    let wait = [("ALSEM_BUILD_HOST_WAIT_S", "1")];
+    let cdo = ["run", "--any", "--cdo", "--", "sh", "once.sh"];
+    let says = |args: &[&str], code: i32, line: &str| {
+        let (found, text) = h.run(args, &wait);
+        assert_eq!(found, Some(code), "{text}");
+        assert!(text.contains(line), "want {line:?}: {text}");
+    };
+    says(&ANY, 0, "it is the first choice; a place there is free");
+    let _nuc = h.hold("home-nuc", "build0.lock");
+    let slot = h.hold("home", "cdo.lock");
+    says(&cdo, 75, "; it waits for the CDO slot there (held by ?)");
+    drop(slot);
+    let _full = [h.hold("home", "build0.lock"), h.hold("home", "build1.lock")];
+    let place = "; it waits for a run place there (held by ?/held by ?)";
+    says(&ANY, 75, place);
+    says(&cdo, 75, place);
+}
+
+/// ⟨TLS-480⟩ While one run of a lane is on the NUC, its next goes to server1, with `--any` or
+/// without. `stop` reaches the NUC: the run ends there and starts nowhere else.
+#[test]
+fn a_run_on_the_nuc_leaves_server1_to_the_lane() {
     let h = Host::new();
     h.published();
     h.last_host("repo", "nuc");
@@ -1385,17 +1540,14 @@ fn a_lane_has_one_run_over_both_hosts() {
     let run = h.run_id("first");
 
     for args in [&ANY[..], &["run", "--", "sh", "once.sh"]] {
-        let (code, text) = h.run(args, &[("ALSEM_BUILD_HOST_WAIT_S", "1")]);
-        assert_eq!(code, Some(75), "{text}");
-        assert!(text.contains("on the NUC stayed busy"), "{text}");
+        let (code, text) = h.run(args, &[]);
+        assert_eq!(code, Some(0), "{text}");
     }
-    let mut next = h.client("next", &["run", "--", "sh", "once.sh"]);
     let (code, text) = h.run(&["stop", &run], &[]);
     assert_eq!(code, Some(0), "{text}");
     assert!(marked(&run).is_empty(), "{text}");
-    assert_eq!(first.0.wait().unwrap().code(), Some(75));
-    assert_eq!(next.0.wait().unwrap().code(), Some(0));
-    assert_eq!(h.ran(), (1, 0));
+    assert_eq!(first.0.wait().unwrap().code(), Some(77));
+    assert_eq!(h.ran(), (2, 0));
     let ups = std::fs::read_to_string(&up).unwrap();
     assert_eq!(ups, "x\n", "the stopped run started once");
 }
@@ -1418,9 +1570,9 @@ fn a_run_stopped_on_its_way_to_the_nuc_starts_nowhere() {
     let (code, text) = h.run(&["stop", &run], &[]);
     std::fs::write(&go, "").unwrap();
     assert_eq!(code, Some(0), "{text}");
-    assert_eq!(client.0.wait().unwrap().code(), Some(75));
+    assert_eq!(client.0.wait().unwrap().code(), Some(77));
     let text = std::fs::read_to_string(h.path("c.txt")).unwrap();
-    assert!(text.contains("was stopped before it started"), "{text}");
+    assert!(text.contains("was stopped by build-host stop"), "{text}");
     assert_eq!(h.ran(), (0, 0), "{text}");
     assert!(!h.path("home/work/wt/repo").exists(), "{text}");
 }

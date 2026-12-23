@@ -21,8 +21,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   place. `--any` is the caller's promise that the command needs only the working tree. The NUC gets
   one commit on the lane's last public commit, after origin/master's `scripts/privacy-scan` has read
   the tree and the command. `--cdo`, the tooling tests and a command that hides what it runs stay on
-  server1. Each lane has one run over both hosts, and a run lost on the NUC is never started again.
-  `status` shows both hosts.
+  server1. A run lost on the NUC is never started again. `status` shows both hosts.
+- A lane can have one run on each of the two hosts at once (TLS-481). An `--any` run that goes to
+  server1 says why and what it waits for there, and moves to the NUC if that is free first. A run
+  without `--any` that must wait says when the NUC is free. A run that `build-host stop` ended says
+  so and exits 77, not 75, which means that nothing ran.
 
 ### Fixed (TLS-478: a seeded build folder no longer brings another branch's code)
 
