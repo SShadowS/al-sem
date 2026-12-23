@@ -432,8 +432,8 @@ fn update_baseline_writes_the_committed_fingerprints() {
 }
 
 /// The exit-code matrix matches suppress-baseline-exit.json:
-///   fail-on=critical → 0 for noBaseline / full / partial (ws-d8 findings are 'high').
-///   fail-on=high     → noBaseline=1, full=0, partial=1 (the 1→0 transition).
+///   fail-on=high   → 0 for noBaseline / full / partial (ws-d8 findings are 'medium').
+///   fail-on=medium → noBaseline=1, full=0, partial=1 (the 1→0 transition).
 #[test]
 fn exit_code_matrix_matches_golden() {
     let exit_golden: serde_json::Value =
@@ -458,7 +458,7 @@ fn exit_code_matrix_matches_golden() {
         code
     };
 
-    for fail_on in ["critical", "high"] {
+    for fail_on in ["high", "medium"] {
         let key = format!("fail-on={fail_on}");
         let g = &m[&key];
         let expect = |k: &str| -> u8 { g[k].as_u64().unwrap() as u8 };
@@ -481,8 +481,8 @@ fn exit_code_matrix_matches_golden() {
     }
 }
 
-/// Anti-degenerate (baseline): full baseline → 0 results + exit CLEAN(0) at fail-on=high;
-/// partial baseline → 1 result + exit FINDINGS(1) at fail-on=high.
+/// Anti-degenerate (baseline): full baseline → 0 results + exit CLEAN(0) at fail-on=medium;
+/// partial baseline → 1 result + exit FINDINGS(1) at fail-on=medium.
 #[test]
 fn anti_degenerate_baseline_zero_vs_partial_and_exit() {
     let full = goldens_dir()
@@ -494,7 +494,7 @@ fn anti_degenerate_baseline_zero_vs_partial_and_exit() {
         .to_string_lossy()
         .to_string();
 
-    let args = d8_args(Some(&full), false, Some("high"));
+    let args = d8_args(Some(&full), false, Some("medium"));
     let (full_out, full_exit, ..) = run_analyze_with_exit(
         &args.read_inputs(),
         &args.read_request(),
@@ -509,7 +509,7 @@ fn anti_degenerate_baseline_zero_vs_partial_and_exit() {
     );
     assert_eq!(full_exit, 0, "full baseline → exit CLEAN");
 
-    let args = d8_args(Some(&partial), false, Some("high"));
+    let args = d8_args(Some(&partial), false, Some("medium"));
     let (partial_out, partial_exit, ..) = run_analyze_with_exit(
         &args.read_inputs(),
         &args.read_request(),

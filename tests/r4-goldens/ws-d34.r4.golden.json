@@ -85,7 +85,7 @@
       "rootCauseKey": "d34/11111111-0000-0000-0000-00000000d340:Codeunit:51000#a1b9cc4ad880cc9614f28dfa11dcdc8eeca1411055296c89a3f5c9590d6848f7/11111111-0000-0000-0000-00000000d340:Codeunit:51000#a1b9cc4ad880cc9614f28dfa11dcdc8eeca1411055296c89a3f5c9590d6848f7/loop1/11111111-0000-0000-0000-00000000d340:Codeunit:51000#a1b9cc4ad880cc9614f28dfa11dcdc8eeca1411055296c89a3f5c9590d6848f7/op0",
       "title": "Commit inside a nested loop",
       "rootCause": "NestedCommit calls Commit inside a for loop — per-iteration commits break atomicity and prevent the job from being retried safely.",
-      "severity": "critical",
+      "severity": "medium",
       "confidence": {
         "level": "likely",
         "evidence": []
@@ -158,7 +158,7 @@
       "rootCauseKey": "d34/11111111-0000-0000-0000-00000000d340:Codeunit:51000#0fc05684eea4c93694ab363754c6385862712ddc26ea6b78d79572fa55cd707c/11111111-0000-0000-0000-00000000d340:Codeunit:51000#0fc05684eea4c93694ab363754c6385862712ddc26ea6b78d79572fa55cd707c/loop0/11111111-0000-0000-0000-00000000d340:Codeunit:51000#0fc05684eea4c93694ab363754c6385862712ddc26ea6b78d79572fa55cd707c/op0",
       "title": "Commit inside a loop",
       "rootCause": "DirectCommitInLoop calls Commit inside a for loop — per-iteration commits break atomicity and prevent the job from being retried safely.",
-      "severity": "high",
+      "severity": "medium",
       "confidence": {
         "level": "likely",
         "evidence": []

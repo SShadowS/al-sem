@@ -219,15 +219,17 @@ fn run_prsummary(fixture: &str, preset: Option<&str>, detector: Option<&str>) ->
 }
 
 /// `run_analyze_with_exit` over `args`: `(output, exit_code, stderr_warning)`.
-/// Without `--focus` the only warning is the degraded preflight's.
+/// Without `--focus` the only warning is the degraded preflight's, beside the note on a
+/// `--fail-on` above `medium` (ENG-1023).
 fn analyze(args: &AnalyzeArgs) -> (String, u8, Option<String>) {
-    let (out, exit, warnings, _) = run_analyze_with_exit(
+    let (out, exit, mut warnings, _) = run_analyze_with_exit(
         &args.read_inputs(),
         &args.read_request(),
         args,
         "engine-default",
     )
     .expect("run_analyze_with_exit");
+    warnings.retain(|w| !w.starts_with("--fail-on "));
     assert!(warnings.len() <= 1, "one warning at most: {warnings:?}");
     (out, exit, warnings.into_iter().next())
 }
@@ -531,17 +533,17 @@ fn gate_exit_code_matrix_matches() {
 // Anti-degenerate checks.
 // ---------------------------------------------------------------------------
 
-/// ws-txn-d47-pos-http-nocommit (txn) → a "**CRITICAL**" section + the app-attribution line.
+/// ws-txn-d47-pos-http-nocommit (txn) → a "**MEDIUM**" section + the app-attribution line.
 #[test]
-fn anti_degenerate_critical_section_and_app_attribution() {
+fn anti_degenerate_severity_section_and_app_attribution() {
     let md = run_prsummary(
         "ws-txn-d47-pos-http-nocommit",
         Some("transaction-integrity"),
         None,
     );
     assert!(
-        md.contains("**CRITICAL**"),
-        "expected a CRITICAL section in the d47 http-nocommit txn PR-summary:\n{md}"
+        md.contains("**MEDIUM**"),
+        "expected a MEDIUM section in the d47 http-nocommit txn PR-summary:\n{md}"
     );
     assert!(
         md.contains("  App: "),
@@ -564,27 +566,25 @@ fn anti_degenerate_clean_fixture_no_findings() {
     );
 }
 
-/// The exit-code 0→1 transition across `--fail-on` for a high-only fixture
-/// (ws-d8-commit-in-tx: fail-on high → 1, critical → 0).
+/// The exit-code 0→1 transition across `--fail-on` for a fixture whose worst finding is
+/// `medium`, the most its detectors report (ENG-1023; ws-d8-commit-in-tx: fail-on medium → 1,
+/// high → 0).
 #[test]
 fn anti_degenerate_exit_zero_to_one_transition() {
+    let medium = run_exit_fail_on(
+        "ws-d8-commit-in-tx",
+        Some("transaction-integrity"),
+        None,
+        "medium",
+    );
     let high = run_exit_fail_on(
         "ws-d8-commit-in-tx",
         Some("transaction-integrity"),
         None,
         "high",
     );
-    let critical = run_exit_fail_on(
-        "ws-d8-commit-in-tx",
-        Some("transaction-integrity"),
-        None,
-        "critical",
-    );
-    assert_eq!(high, 1, "ws-d8-commit-in-tx fail-on=high should exit 1");
-    assert_eq!(
-        critical, 0,
-        "ws-d8-commit-in-tx fail-on=critical should exit 0"
-    );
+    assert_eq!(medium, 1, "ws-d8-commit-in-tx fail-on=medium should exit 1");
+    assert_eq!(high, 0, "ws-d8-commit-in-tx fail-on=high should exit 0");
 }
 
 /// The preflight exit-4 (ws-txn-d47-pos-file --require-dependencies → 4).
@@ -668,10 +668,10 @@ fn oracle_f2_preflight_degraded_warning_without_require_deps() {
 
 /// Oracle 5 — exit precedence: `--require-dependencies` + `--fail-on` combined.
 ///
-/// (a) degraded fixture + `--require-dependencies` + `--fail-on critical` → exit 4
+/// (a) degraded fixture + `--require-dependencies` + `--fail-on medium` → exit 4
 ///     (PREFLIGHT_FAILED (4) takes precedence over FINDINGS (1)).
-///     ws-txn-d47-pos-file txn slot has findings at critical severity
-///     (exit-codes golden: critical → 1 without require-deps).
+///     ws-txn-d47-pos-file txn slot has findings at medium severity
+///     (exit-codes golden: medium → 1 without require-deps).
 ///
 /// (b) invalid `--fail-on` string → `Err(...)` from `run_analyze_with_exit`
 ///     (the bin maps this to CONFIG_ERROR (3)).
@@ -685,15 +685,15 @@ fn oracle_f2_preflight_degraded_warning_without_require_deps() {
 /// needed; the precedence property (PREFLIGHT_FAILED beats FINDINGS) is unchanged.
 #[test]
 fn oracle_exit_precedence_preflight_wins_over_findings() {
-    // (a) --require-dependencies + --fail-on critical on a degraded fixture
-    // The fixture has critical findings (exit-codes golden: critical → 1 for txn slot).
+    // (a) --require-dependencies + --fail-on medium on a degraded fixture
+    // The fixture has medium findings (exit-codes golden: medium → 1 for txn slot).
     // With --require-dependencies, preflight exit 4 must win over findings exit 1.
     let (_, exit_code, _) = run_prsummary_full(
         "ws-txn-d47-pos-file",
         Some("transaction-integrity"),
         None,
-        Some("critical"), // --fail-on critical
-        true,             // --require-dependencies
+        Some("medium"), // --fail-on medium
+        true,           // --require-dependencies
     );
     assert_eq!(
         exit_code, 4,

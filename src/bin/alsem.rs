@@ -1252,7 +1252,8 @@ struct AnalyzeCli {
     #[arg(long, default_value_t = false)]
     deterministic: bool,
 
-    /// Drop findings below this severity: critical|high|medium|low|info.
+    /// Drop findings below this severity: critical|high|medium|low|info. Most detectors report at
+    /// most `medium`.
     #[arg(long = "min-severity")]
     min_severity: Option<String>,
 
@@ -1282,6 +1283,7 @@ struct AnalyzeCli {
     sarif_version_override: Option<String>,
 
     /// Exit 1 if any kept finding is at/above this severity: critical|high|medium|low|info.
+    /// Most detectors report at most `medium`; a run says which of its detectors can report more.
     #[arg(long = "fail-on")]
     fail_on: Option<String>,
 

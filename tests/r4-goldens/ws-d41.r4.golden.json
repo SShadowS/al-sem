@@ -11,7 +11,7 @@
       "rootCauseKey": "d41/11111111-0000-0000-0000-000000abc410:Codeunit:50420#2fcef404b402c9f21041f67cd90328ae4154ef18bd4572d2b2ba52c502758c41/11111111-0000-0000-0000-000000abc410:Codeunit:50420#2fcef404b402c9f21041f67cd90328ae4154ef18bd4572d2b2ba52c502758c41/cs0/0",
       "title": "Filter silently lost across helper call",
       "rootCause": "FilterThenCallResetThenFind filters customer before calling ResettingHelper, which calls Reset; the subsequent FindFirst operates on the unfiltered set.",
-      "severity": "high",
+      "severity": "medium",
       "confidence": {
         "level": "likely",
         "evidence": []

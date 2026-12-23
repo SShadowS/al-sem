@@ -34,7 +34,7 @@
           "routineName": "OnInstallAppPerCompany"
         },
         "rootCause": "OnInstallAppPerCompany is an Install codeunit trigger that reaches Commit — the platform's deploy transaction becomes non-atomic and cannot be rolled back if an error occurs after the Commit.",
-        "severity": "high",
+        "severity": "medium",
         "title": "Commit reachable from Install/Upgrade lifecycle trigger"
       },
       {
@@ -64,7 +64,7 @@
           "routineName": "OnUpgradePerCompany"
         },
         "rootCause": "OnUpgradePerCompany is an Upgrade codeunit trigger that reaches Commit — the platform's deploy transaction becomes non-atomic and cannot be rolled back if an error occurs after the Commit.",
-        "severity": "high",
+        "severity": "medium",
         "title": "Commit reachable from Install/Upgrade lifecycle trigger"
       }
     ],
@@ -73,7 +73,7 @@
         "d46-commit-in-lifecycle": 2
       },
       "bySeverity": {
-        "high": 2
+        "medium": 2
       },
       "detectorStats": [
         {

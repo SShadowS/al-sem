@@ -11,7 +11,7 @@
       "rootCauseKey": "d48/11111111-0000-0000-0000-00000000d480:Codeunit:50001#341ea40393c719987aa24f563f883e09ab6132174f4ef8275f8d997ecbf8650e",
       "title": "External IO inside a loop",
       "rootCause": "A repeat loop in ProcessAll reaches HTTP Send in SendOne on every iteration.",
-      "severity": "high",
+      "severity": "medium",
       "confidence": {
         "level": "likely",
         "evidence": []

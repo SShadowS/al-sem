@@ -449,7 +449,7 @@
       "results": [
         {
           "ruleId": "d46-commit-in-lifecycle",
-          "level": "error",
+          "level": "warning",
           "message": {
             "text": "Commit reachable from Install/Upgrade lifecycle trigger — OnInstallAppPerCompany is an Install codeunit trigger that reaches Commit — the platform's deploy transaction becomes non-atomic and cannot be rolled back if an error occurs after the Commit."
           },
@@ -535,7 +535,7 @@
         },
         {
           "ruleId": "d46-commit-in-lifecycle",
-          "level": "error",
+          "level": "warning",
           "message": {
             "text": "Commit reachable from Install/Upgrade lifecycle trigger — OnUpgradePerCompany is an Upgrade codeunit trigger that reaches Commit — the platform's deploy transaction becomes non-atomic and cannot be rolled back if an error occurs after the Commit."
           },

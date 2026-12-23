@@ -353,9 +353,9 @@ fn report_first_diff(label: &str, golden: &str, rust: &str) {
 }
 
 /// Anti-degenerate: the d47 http-nocommit txn fixture produces EXACTLY 1 SARIF result,
-/// ruleId d47-io-unsafe-txn, level error.
+/// ruleId d47-io-unsafe-txn, level warning (d47 reports at most `medium`, ENG-1023).
 #[test]
-fn anti_degenerate_d47_single_error_result() {
+fn anti_degenerate_d47_single_warning_result() {
     let sarif = run_gate(
         "ws-txn-d47-pos-http-nocommit",
         Some("transaction-integrity"),
@@ -364,7 +364,7 @@ fn anti_degenerate_d47_single_error_result() {
     let (count, rule_ids, levels, code_flows) = parse_results(&sarif);
     assert_eq!(count, 1, "expected exactly 1 result for d47 http-nocommit");
     assert_eq!(rule_ids, vec!["d47-io-unsafe-txn".to_string()]);
-    assert_eq!(levels, vec!["error".to_string()]);
+    assert_eq!(levels, vec!["warning".to_string()]);
     assert!(code_flows, "the d47 result must carry codeFlows");
 }
 

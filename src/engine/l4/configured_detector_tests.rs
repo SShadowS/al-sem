@@ -736,7 +736,8 @@ fn the_two_counters_tell_a_dropped_finding_from_a_covered_one() {
 }
 
 /// d43: "the setter does not write it" and "nobody else writes it" count the arms, so no
-/// finding appears and no severity rises because an arm left the code cone.
+/// finding appears and no other writer is lost because an arm left the code cone (d43 grades by
+/// the coverage; a report shows at most `medium`).
 #[test]
 fn d43_judges_what_must_not_happen_with_the_arms() {
     let out = run(&[], true);
@@ -744,16 +745,17 @@ fn d43_judges_what_must_not_happen_with_the_arms() {
         .iter()
         .map(|f| {
             let setter = f.evidence_path[1].routine_id.as_str();
-            (out.names[setter].as_str(), f.severity.as_str())
+            let coverage = f.root_cause.rsplit("coverage=").next().unwrap();
+            (out.names[setter].as_str(), coverage)
         })
         .collect();
     got.sort_unstable();
     assert_eq!(
         got,
         [
-            ("SetOthers", "medium"),
-            ("SetQuiet", "high"),
-            ("SetSmaller", "medium"),
+            ("SetOthers", "candidate-coverage"),
+            ("SetQuiet", "no-other-writers"),
+            ("SetSmaller", "candidate-coverage"),
         ]
     );
 }

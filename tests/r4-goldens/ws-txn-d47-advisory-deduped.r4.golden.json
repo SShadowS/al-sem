@@ -11,7 +11,7 @@
       "rootCauseKey": "d47/11111111-0000-0000-0000-0000000d4709:Codeunit:50000#c060142e805d125abdc32d8cda876e933b88a991122461776aab7a80ef79c434",
       "title": "External IO inside an open write transaction",
       "rootCause": "ModifyPostThenCommit performs HTTP Post while a database write is still pending (uncommitted). The external call happens inside an open write transaction — if it blocks or fails the transaction is held open across the network round-trip, and BC's runtime forbids HTTP during a write transaction.",
-      "severity": "critical",
+      "severity": "medium",
       "confidence": {
         "level": "likely",
         "evidence": []

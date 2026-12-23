@@ -1,6 +1,6 @@
 Analysed 5 routines (5 with bodies, 0 parse-incomplete); 1/1 source units parsed; 0 opaque app(s).
 
-HIGH (2):
+MEDIUM (2):
   [d35-commit-in-event-subscriber] Commit reachable from event subscriber — OnAfterPostDirect is an event subscriber that calls Commit directly — the publisher cannot roll back the committed state if its work later fails.
     ws:src/Codeunit.al:7:9 in D35 Demo :: OnAfterPostDirect
     confidence: likely

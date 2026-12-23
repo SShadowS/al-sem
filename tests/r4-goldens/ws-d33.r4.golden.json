@@ -11,7 +11,7 @@
       "rootCauseKey": "d33/11111111-0000-0000-0000-00000000d330:Codeunit:50900#d65f1284ff921af155971313733aa2cb6741c387217914d28f7e46c0e8690c3b/11111111-0000-0000-0000-00000000d330:Codeunit:50900#d65f1284ff921af155971313733aa2cb6741c387217914d28f7e46c0e8690c3b/op0",
       "title": "Unfiltered ModifyAll",
       "rootCause": "ModifyAllCustomers calls ModifyAll on Customer (Customer) with no SetRange/SetFilter applied since the last Reset — the operation affects every row in the table.",
-      "severity": "high",
+      "severity": "medium",
       "confidence": {
         "level": "likely",
         "evidence": []
@@ -70,7 +70,7 @@
       "rootCauseKey": "d33/11111111-0000-0000-0000-00000000d330:Codeunit:50900#f82cf961aad91dfd2e7d6b108623a55bf58eec19f31b9ae305298128c941b299/11111111-0000-0000-0000-00000000d330:Codeunit:50900#f82cf961aad91dfd2e7d6b108623a55bf58eec19f31b9ae305298128c941b299/op2",
       "title": "Unfiltered DeleteAll",
       "rootCause": "FilterThenResetThenDelete calls DeleteAll on Customer (Customer) with no SetRange/SetFilter applied since the last Reset — the operation affects every row in the table.",
-      "severity": "critical",
+      "severity": "medium",
       "confidence": {
         "level": "likely",
         "evidence": []
@@ -129,7 +129,7 @@
       "rootCauseKey": "d33/11111111-0000-0000-0000-00000000d330:Codeunit:50900#40bbe95b9c6cfb03b8f0ed251431e02c4acf2fd83d685ce2d2dc1159f41f2179/11111111-0000-0000-0000-00000000d330:Codeunit:50900#40bbe95b9c6cfb03b8f0ed251431e02c4acf2fd83d685ce2d2dc1159f41f2179/op0",
       "title": "Unfiltered DeleteAll",
       "rootCause": "NukeAllCustomers calls DeleteAll on Customer (Customer) with no SetRange/SetFilter applied since the last Reset — the operation affects every row in the table.",
-      "severity": "critical",
+      "severity": "medium",
       "confidence": {
         "level": "likely",
         "evidence": []

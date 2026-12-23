@@ -97,10 +97,10 @@ body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans);line
     1/1 source units parsed ·
     0 opaque app(s)
   </div>
-  <div class="tally"><span style="flex:1;background:oklch(0.62 0.18 45);color:oklch(0.99 0 0)" title="high">1</span></div>
-  <div class="tally-legend"><span><i style="background:oklch(0.52 0.20 25)"></i>critical 0</span><span><i style="background:oklch(0.62 0.18 45)"></i>high 1</span><span><i style="background:oklch(0.74 0.14 80)"></i>medium 0</span><span><i style="background:oklch(0.62 0.11 240)"></i>low 0</span><span><i style="background:oklch(0.62 0.02 255)"></i>info 0</span></div>
-  <section class="sev-group"><h2>high (1)</h2>
-  <article class="finding" data-sev="high" style="--sev:oklch(0.62 0.18 45)">
+  <div class="tally"><span style="flex:1;background:oklch(0.74 0.14 80);color:oklch(0.26 0.04 80)" title="medium">1</span></div>
+  <div class="tally-legend"><span><i style="background:oklch(0.52 0.20 25)"></i>critical 0</span><span><i style="background:oklch(0.62 0.18 45)"></i>high 0</span><span><i style="background:oklch(0.74 0.14 80)"></i>medium 1</span><span><i style="background:oklch(0.62 0.11 240)"></i>low 0</span><span><i style="background:oklch(0.62 0.02 255)"></i>info 0</span></div>
+  <section class="sev-group"><h2>medium (1)</h2>
+  <article class="finding" data-sev="medium" style="--sev:oklch(0.74 0.14 80)">
     <header class="finding-head">
       <span class="sev-dot"></span>
       <code class="detector">d1-db-op-in-loop</code>
@@ -133,7 +133,7 @@ body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans);line
           <span class="flow-loc">src/D1MultiCaller.al:19</span>
         </span>
       </li></ol><p class="flow-extra">Reached by 3 loops across 1 verdict class:</p><ul class="cohort-classes">
-        <li>physical — 3 loops (severity high)</li></ul>
+        <li>physical — 3 loops (severity medium)</li></ul>
     <div class="tables"><span class="lbl">writes</span><span class="chip">MC Customer</span></div>
     <details class="fix"><summary>Fix options</summary><ul><li><span class="safety safety-medium">medium</span> Move the database operation outside the loop, or batch it into a set-based operation.</li></ul></details>
     

@@ -2647,6 +2647,69 @@ const FEW_USEFUL: &[&str] = &[
     d59::DETECTOR,
 ];
 
+/// The detectors that keep a severity above `medium`, each with the highest one it gives (ENG-1023,
+/// owner decision 2026-12-22): at least half of its judged findings were useful. A detector moves in
+/// or out by its line here, with the numbers behind it.
+const HALF_USEFUL: &[(&str, &str)] = &[
+    // 15 of 30 useful, 2026-12-22
+    (d2::DETECTOR, "high"),
+];
+
+/// Lowers `high` and `critical` to `medium` for every detector not in [`HALF_USEFUL`], in the finding
+/// and in the routes and operations it lists (d1). Their order stays: worst first by d1's own grade.
+pub(crate) fn cap_severity(
+    findings: &mut [crate::engine::l5::finding::Finding],
+    d1_index: Option<&mut crate::engine::l5::finding::D1CohortIndex>,
+) {
+    let capped = |detector: &str| HALF_USEFUL.iter().all(|(name, _)| *name != detector);
+    let listed = d1_index
+        .filter(|_| capped(d1::DETECTOR))
+        .into_iter()
+        .flat_map(|index| index.operations.values_mut().flatten())
+        .map(|operation| &mut operation.severity);
+    let own = findings
+        .iter_mut()
+        .filter(|f| capped(&f.detector))
+        .flat_map(|f| {
+            let routes = f.cohort_contexts.iter_mut().flatten();
+            std::iter::once(&mut f.severity).chain(routes.map(|c| &mut c.severity))
+        });
+    for severity in own.chain(listed) {
+        if matches!(severity.as_str(), "high" | "critical") {
+            *severity = "medium".to_string();
+        }
+    }
+}
+
+/// What a run with `flag` (`--fail-on` or `--min-severity`) at a `level` above `medium` says: which of
+/// its detectors can reach that level at all. `None` at `medium` and below.
+pub(crate) fn severity_threshold_note(
+    flag: &str,
+    level: Option<&str>,
+    running: &[Detector],
+) -> Option<String> {
+    let level = level.filter(|l| matches!(*l, "high" | "critical"))?;
+    let reach: Vec<&str> = HALF_USEFUL
+        .iter()
+        .filter(|(name, max)| {
+            (*max == level || *max == "critical") && running.iter().any(|d| d.name == *name)
+        })
+        .map(|(name, _)| *name)
+        .collect();
+    Some(if reach.is_empty() {
+        format!(
+            "{flag} {level}: no detector in this run reports {level}, so no finding can reach this \
+             level; use {flag} medium"
+        )
+    } else {
+        format!(
+            "{flag} {level}: in this run only {} can report {level}; every other detector reports \
+             at most medium",
+            reach.join(", ")
+        )
+    })
+}
+
 /// The DEFAULT detector set: what `alsem analyze` runs with no `--detector` or
 /// `--preset`, and what digest, prove, fingerprint, `diff --strict`, events and
 /// policy check run (on their `View`, #160).

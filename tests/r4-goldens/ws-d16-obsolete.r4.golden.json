@@ -69,7 +69,7 @@
       "rootCauseKey": "d16/11111111-0000-0000-0000-00000000d16a:Codeunit:50116#554d7344008fe86f4d44536f5f89a688c5d690dc0c2948afd011074464656afd/11111111-0000-0000-0000-00000000d16a:Codeunit:50116#554d7344008fe86f4d44536f5f89a688c5d690dc0c2948afd011074464656afd/cs0/dddddddd-0000-0000-0000-0000000000d16:Codeunit:60161#9d5617297360fc8d21d4f3270b09dbb5db7318b4cfc666d6b35ae7660f3d48bc",
       "title": "Call to obsolete routine (Removed)",
       "rootCause": "UseVeryOld calls OnRun — Removed in v26.",
-      "severity": "high",
+      "severity": "medium",
       "confidence": {
         "level": "confirmed",
         "evidence": []

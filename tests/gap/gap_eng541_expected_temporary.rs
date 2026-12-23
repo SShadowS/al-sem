@@ -660,7 +660,7 @@ fn d10_keeps_its_severity() {
     end;
 "#;
     let found = run(&[table(&on_insert(GUARD)), codeunit(moves_its_key)], D10);
-    assert_eq!(only(&found), ("high", false));
+    assert_eq!(only(&found), ("medium", false));
 }
 
 #[test]
