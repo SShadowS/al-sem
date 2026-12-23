@@ -285,19 +285,23 @@ fi
 # ⟨TLS-482⟩ `out` from one gh call. After a green run a call that fails is repeated for up to
 # 20 min, about what a new gate costs. What an answer says is judged once, and is final.
 ghr_retry() {
-    local from=$SECONDS
+    local from=$SECONDS rc
     while :; do
         rm -rf "$tmp/receipt" # a download cut short
-        out="$(ghr_call "$@")" && return 0
+        rc=0
+        out="$(ghr_call "$@")" || rc=$?
+        ((rc != 0)) || return 0
         ((SECONDS - from < 1200 && SECONDS < deadline)) || return 1
-        say "run $run_id is green, but a call to GitHub failed ($(tail -n 1 "$ghr_log")); trying again"
+        # ⟨TLS-483⟩ The exit code: a call that timed out (124) writes no line of its own.
+        say "run $run_id is green, but a call to GitHub failed (exit $rc; gh's last line: $(tail -n 1 "$ghr_log")); trying again"
         sleep "$poll_s"
     done
 }
 
 # The run, by the API: this workflow file, dispatched, on master.
 ghr_retry api "repos/$repo_slug/actions/runs/$run_id" || red "cannot read run $run_id"
-why="$(jq -r --arg t "$title" --arg s "$master_run" --arg a "$ghr_attempt" '
+# -e: an empty answer is no answer, and not "nothing wrong".
+why="$(jq -er --arg t "$title" --arg s "$master_run" --arg a "$ghr_attempt" '
     if .path != ".github/workflows/gate.yml" then "its workflow is \(.path)"
     elif .event != "workflow_dispatch" then "its event is \(.event)"
     elif .head_branch != "master" then "its branch is \(.head_branch)"
@@ -331,7 +335,7 @@ done
 # own job and in suite.yml's test-build, where lane code runs (Opus r1).
 for probe in "gate-cache-mode-probe-$run_id-$ghr_attempt" "gate-cache-mode-probe-suite-$run_id-$ghr_attempt"; do
     ghr_retry api "repos/$repo_slug/actions/caches?key=$probe" || red "cannot look up the cache probe $probe"
-    n="$(jq --arg k "$probe" '[.actions_caches[] | select(.key == $k)] | length' <<<"$out")" || red "cannot read the cache list"
+    n="$(jq -e --arg k "$probe" '[.actions_caches[] | select(.key == $k)] | length' <<<"$out")" || red "cannot read the cache list"
     [[ "$n" == 0 ]] || red "run $run_id SAVED the cache entry $probe: cache-mode read does not hold, so its caches cannot be trusted (tell the orchestrator)"
 done
 

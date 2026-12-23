@@ -31,7 +31,9 @@ title() { echo "gate $(inp sha) $(inp request) $(inp nonce)"; }
 # GH_FAIL: a pattern; the first GH_FAIL_N calls it matches fail after half an answer.
 case "$*" in ${GH_FAIL:-no-call-matches-this})
     n=$(cat "$S/failed" 2>/dev/null || echo 0); echo $((n + 1)) > "$S/failed"
-    [ "$n" -ge "$GH_FAIL_N" ] || { echo '{"half'; echo "HTTP 502" >&2; exit 1; } ;; esac
+    [ "$n" -ge "$GH_FAIL_N" ] || { echo '{"half'; echo "HTTP 502" >&2; exit "${GH_FAIL_RC:-1}"; } ;; esac
+# GH_EMPTY: a pattern; a call it matches ends well and says nothing.
+case "$*" in ${GH_EMPTY:-no-call-matches-this}) exit 0 ;; esac
 case "$1 $2" in
 "auth status") exit "${GH_AUTH_RC:-0}" ;;
 "workflow run")
@@ -854,6 +856,67 @@ fn a_read_after_a_green_run_is_tried_again() {
         assert_eq!(r.receipt, None, "{call}");
         assert_eq!(f.gate_refs(), "", "{call}");
     }
+}
+
+/// ⟨TLS-483⟩ An answer with nothing in it proves nothing: each read of a green run refuses it.
+#[test]
+fn an_empty_answer_after_a_green_run_gives_no_receipt() {
+    for (call, why) in [
+        ("api */actions/runs/77", "cannot read run 77"),
+        (
+            "api *key=gate-cache-mode-probe-77-*",
+            "cannot read the cache list",
+        ),
+        (
+            "api *key=gate-cache-mode-probe-suite-*",
+            "cannot read the cache list",
+        ),
+        ("api */artifacts*", "not exactly one gate-receipt"),
+        ("run download *", "no gate-receipt.txt"),
+    ] {
+        let f = Fixture::new();
+        let r = f.run("run-test", &[("GH_EMPTY", call)]);
+        assert_eq!(r.code, Some(1), "{call}: {}", r.out);
+        assert!(r.out.contains(why), "{call}: {}", r.out);
+        assert_eq!(r.receipt, None, "{call}");
+    }
+    // The list of runs too: a run may be going, so this is red and never 75 (a second run).
+    let f = Fixture::new();
+    let env = [
+        ("GH_EMPTY", "run list *displayTitle*"),
+        ("ALSEM_GH_GATE_TIMEOUT_S", "6"),
+    ];
+    let r = f.run("run-test", &env);
+    assert_eq!(r.code, Some(1), "{}", r.out);
+    assert!(
+        r.out.contains("could not list the runs within"),
+        "{}",
+        r.out
+    );
+}
+
+/// ⟨TLS-483⟩ A read that keeps failing ends after its own 20 minutes (3 s in this copy),
+/// long before the run's cap; each new try names the exit code, 124 for a call that timed out.
+#[test]
+fn a_read_that_keeps_failing_ends_after_its_own_limit() {
+    let f = Fixture::new();
+    let gate = f.repo.join("scripts/gh-gate");
+    let text = std::fs::read_to_string(&gate).unwrap();
+    let limit = "SECONDS - from < 1200 &&";
+    assert_eq!(text.matches(limit).count(), 1);
+    std::fs::write(&gate, text.replace(limit, "SECONDS - from < 3 &&")).unwrap();
+    let env = [
+        ("GH_FAIL", "api */actions/runs/77"),
+        ("GH_FAIL_N", "99"),
+        ("GH_FAIL_RC", "124"),
+        ("ALSEM_GH_GATE_TIMEOUT_S", "60"),
+    ];
+    let start = std::time::Instant::now();
+    let r = f.run("run-test", &env);
+    assert_eq!(r.code, Some(1), "{}", r.out);
+    assert!(start.elapsed().as_secs() < 50, "{}", r.out);
+    assert!(r.out.contains("(exit 124;"), "{}", r.out);
+    assert_eq!(r.receipt, None);
 }
 
 /// ⟨TLS-482⟩ A ref that can't be deleted costs a warning, not the receipt; the next run deletes it.

@@ -1263,7 +1263,13 @@ fn a_record_naming_a_crate_copy_is_removed() {
             "{name}: {text}"
         );
     }
-    assert!(text.contains("warning: a copy of the crate in"), "{text}");
+    // ⟨TLS-483⟩ After the line that says the run has started, or an --any run would not show it.
+    let (_, after) = text
+        .split_once("build-host: run ")
+        .and_then(|(_, t)| t.split_once(" in "))
+        .unwrap();
+    assert!(after.contains("warning: a copy of the crate in"), "{text}");
+    assert!(after.contains("build-host: removed "), "{text}");
 
     std::fs::remove_file(&copy).unwrap();
     let text = run();
@@ -1645,9 +1651,14 @@ fn a_run_lost_on_the_nuc_never_starts_again() {
     assert_eq!(h.ran(), (0, 1), "{text}");
 
     // The command's own 75 is its answer, not "could not start".
-    let own = "sh once.sh; exit 75";
+    let own = "sh once.sh; echo its output; exit 75";
     let (code, text) = h.run(&["run", "--any", "--", "sh", "-c", own], &[]);
     assert_eq!(code, Some(75), "{text}");
+    // ⟨TLS-483⟩ What the command says is shown, and its end.
+    assert!(
+        text.contains("\nits output\n\nbuild-host: exit 75\n"),
+        "{text}"
+    );
     assert_eq!(h.ran(), (0, 2), "{text}");
 
     // It ran there, but the note of where can't be written (a folder is in its place).
@@ -1758,6 +1769,9 @@ fn a_waiting_any_run_takes_the_first_free_host() {
                 asked().matches("build-host 'run'").count() > before
             });
             assert!(!says().contains("the lane's other run"), "{}", says());
+            // ⟨TLS-483⟩ Its first try is over, and it still waits: no end is said.
+            assert!(!says().contains("build-host: exit"), "{}", says());
+            assert!(!says().contains("stayed busy"), "{}", says());
             drop(one);
             nuc
         } else {
