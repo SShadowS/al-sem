@@ -20,6 +20,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The test of `alsem mcp`'s compact status counted the workspace's path, so it failed under a long
   folder name. It now measures the text without the path.
 
+### Changed (TLS-472: comments and two unit tests reworded)
+
+- Comments in the engine give measurements as shares or in words, and name objects instead of files.
+  The inputs of two `digest` unit tests are invented names of the same length. No behaviour changed.
+
 ### Added (TLS-480: a second build host for the lanes)
 
 - `scripts/build-host run --any` may send a run to a second host, the NUC, when server1 has no free

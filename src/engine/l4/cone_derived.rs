@@ -982,8 +982,8 @@ impl ConeDerivedStore {
     //
     // Its doc also carried the claim that the collapse hit "a handful of routines
     // per workspace". That was measured and is wrong by three orders of magnitude:
-    // 1 157 of 4 842 DO routines (23.9 %) and 16 906 of 100 941 8020 routines
-    // (16.7 %). See `.superpowers/sdd/scope-routine-id-collision.md`.
+    // 23.9 % of the routines of one measured workspace and 16.7 % of another's.
+    // See `.superpowers/sdd/scope-routine-id-collision.md`.
 
     /// ENG-480: set `bit` on every row of `reach` and clear it on every other row (a resident
     /// fold copies rows with their old bits, so the bit is recomputed whole). For a presence bit

@@ -41,7 +41,7 @@
 //!   analogue; L3 keeps these as operation sites, code map A6);
 //! - a call or run with an L3 operation site at the same key:
 //!   `op_shape_mismatch` (L3 says record op, the program says call; until
-//!   engine-switch S3.5 the bare implicit-`Rec` op, 571 sites on CDO, now 0).
+//!   engine-switch S3.5 the bare implicit-`Rec` op; none on CDO now).
 //!   No L3 call site is involved, but the adapter takes implicit-trigger
 //!   edges from the program, so these would get none;
 //! - otherwise `program_only_site`.
@@ -5087,7 +5087,7 @@ mod tests {
 
     /// A bare implicit-`Rec` record op in a table: both engines make it a
     /// record op (S3.5; before, the program engine made it a bare call, the
-    /// 571 `op_shape_mismatch` sites on CDO).
+    /// `op_shape_mismatch` sites on CDO).
     #[test]
     fn bare_implicit_rec_op_is_a_record_op_in_both_engines() {
         let table = "table 50100 \"T\"\n{\n    fields\n    {\n        field(1; Code; Code[20]) { }\n    }\n    trigger OnModify()\n    begin\n    end;\n\n    procedure P()\n    begin\n        Modify();\n    end;\n}\n";

@@ -1619,7 +1619,7 @@ fn prove_in_world(
     // exist, so neither can hide a match: a `no` stands. The MUST question
     // judges "unconditional" over a COMMIT's paths, so a COMMIT whose paths
     // were cut short still blocks it. (It blocked every question on any
-    // effect's truncation: 49 of Continia DO's undecided claims.)
+    // effect's truncation, which left many claims undecided.)
     match question {
         ProveQuestion::CommitsOnSuccessPath => {
             let commit_paths_truncated = entry
@@ -4057,9 +4057,9 @@ fn blocker_item(b: &ProveBlocker) -> String {
 /// grouped by kind, in the order the kinds first appear, each kind with its
 /// count split by where the call site is (this workspace, dependency code,
 /// not placed) and its first [`BLOCKERS_PER_KIND`] items, workspace ones
-/// first. `detail` (`--detail`) lists every item. IssueReminder's
-/// `writes-table:Data Exch.` on CDO has 287 blockers: one line each was 294
-/// lines and 47,875 bytes, over the 40 KiB inline cap. The JSON
+/// first. `detail` (`--detail`) lists every item. On the pinned baseline
+/// workspace a routine can have so many blockers that one line each
+/// goes over the 40 KiB inline cap. The JSON
 /// (`blockedBy`) is unchanged and always complete.
 fn blocker_lines(
     blockers: &[ProveBlocker],

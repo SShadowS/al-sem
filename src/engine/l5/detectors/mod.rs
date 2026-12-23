@@ -3073,7 +3073,7 @@ pub fn opt_in_detectors() -> Vec<Detector> {
             requires: 0,
         },
         // d8: OPT-IN since engine-switch S8 (owner decision 2026-10-07). It now
-        // counts only the writes pending at the Commit (S8 gap 3: CDO 36 -> 9),
+        // counts only the writes pending at the Commit (S8 gap 3: x0.25 on CDO),
         // but its verified false-positive rate is still above 30% and the real
         // findings are small intended Commits. Wake: the causes in OUTSTANDING
         // ("d8 after S8 gap 3").
