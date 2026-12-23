@@ -37,9 +37,7 @@ body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans);line
 .detector{font-family:var(--mono);font-size:0.76rem;color:var(--muted);
   background:oklch(0.96 0.006 260);padding:2px 7px;border-radius:5px}
 .finding-head h3{font-size:1.02rem;font-weight:620;margin:0;flex:1 1 auto;letter-spacing:-0.01em}
-.conf{font-size:0.72rem;font-weight:600;color:var(--conf);
-  border:1px solid color-mix(in oklch,var(--conf) 40%,transparent);
-  background:color-mix(in oklch,var(--conf) 10%,transparent);padding:2px 9px;border-radius:20px;white-space:nowrap}
+.cov{font-size:0.78rem;color:var(--muted)}
 .root-cause{color:var(--ink);margin:11px 0 4px;max-width:74ch}
 .flow{list-style:none;margin:16px 0 4px;padding:0}
 .flow-step{display:flex;gap:14px;position:relative}
@@ -106,7 +104,6 @@ body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans);line
       <span class="sev-dot"></span>
       <code class="detector">d34-commit-in-loop</code>
       <h3>Commit inside a nested loop</h3>
-      <span class="conf" style="--conf:oklch(0.60 0.11 240)">likely</span>
     </header>
     <p class="root-cause">NestedCommit calls Commit inside a for loop — per-iteration commits break atomicity and prevent the job from being retried safely.</p>
     <ol class="flow">
@@ -135,7 +132,6 @@ body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans);line
       <span class="sev-dot"></span>
       <code class="detector">d34-commit-in-loop</code>
       <h3>Commit inside a loop</h3>
-      <span class="conf" style="--conf:oklch(0.60 0.11 240)">likely</span>
     </header>
     <p class="root-cause">DirectCommitInLoop calls Commit inside a for loop — per-iteration commits break atomicity and prevent the job from being retried safely.</p>
     <ol class="flow">
@@ -164,7 +160,6 @@ body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans);line
       <span class="sev-dot"></span>
       <code class="detector">d19-unused-parameter</code>
       <h3>Procedure parameter is never used</h3>
-      <span class="conf" style="--conf:oklch(0.60 0.11 240)">likely</span>
     </header>
     <p class="root-cause">DoWork declares parameter &#39;_n&#39; (Integer) at position 0 but the body never references it.</p>
     <ol class="flow">
@@ -185,7 +180,6 @@ body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans);line
       <span class="sev-dot"></span>
       <code class="detector">d19-unused-parameter</code>
       <h3>Procedure parameter is never used</h3>
-      <span class="conf" style="--conf:oklch(0.60 0.11 240)">likely</span>
     </header>
     <p class="root-cause">Persist declares parameter &#39;_n&#39; (Integer) at position 0 but the body never references it.</p>
     <ol class="flow">

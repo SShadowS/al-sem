@@ -36,6 +36,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The operations that a `d1-db-op-in-loop` finding lists in JSON (ENG-398) stop at `medium` as well. The
   worst is still first.
 - `alsem policy check` and `alsem diff` keep their severities, and no fingerprint changes.
+- The terminal and HTML reports no longer print a finding's confidence (`confirmed`, `likely`, `possible`):
+  the same judging showed that it does not tell useful findings from useless ones. What the analysis could
+  not see is still printed when it has a reason with a name, now as `coverage: partial — capped by: …`,
+  the PR summary's words. A few findings have none, such as one behind a search that stopped at its limit
+  (ENG-1062). JSON keeps `confidence` unchanged, so a program that reads it needs no change; SARIF never
+  had it.
 
 ### Security (TLS-476: the nightly's files are checked again around the tag move)
 
