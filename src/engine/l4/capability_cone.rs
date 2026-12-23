@@ -9339,7 +9339,8 @@ codeunit 50111 "Cell Calls"
         // 90: + `raise-diff/{dropped,moved,holes,unknown,pairing}/{old,new}`
         // (ENG-253, 2026-12-02).
         // 92: + `configured-detectors/{ws,lib}` (ENG-762)
-        ("fixtures", 92),
+        // 93: + `baseline-before-loops/ws` (ENG-1024)
+        ("fixtures", 93),
         ("r3a4-fixtures", 1),
         ("r3a5-fixtures", 1),
         ("r2-5b-fixtures", 1),

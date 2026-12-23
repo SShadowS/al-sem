@@ -4,7 +4,8 @@
 //! Schema 3 (ENG-154; `--update-baseline` writes it):
 //! `{ schemaVersion: "3", fingerprintScheme: "al-sem/v2", generatedAt, universe,
 //! primaryApp, bodiedApps: string[], loadedApps: string[], fingerprints: string[],
-//! entries: [{ fingerprint, detector, scope }] }`, every field required.
+//! entries: [{ fingerprint, detector, scope, severity?, operations? }] }`, every field but
+//! the last two required.
 //!   - `fingerprintScheme` names the scheme of every fingerprint in the file
 //!     ([`FINGERPRINT_SCHEME`](crate::engine::l5::fingerprint::FINGERPRINT_SCHEME)); a
 //!     file of another scheme is refused, never silently matched.
@@ -13,7 +14,12 @@
 //!     breaks either is refused as inconsistent.
 //!   - `entries` says which detector produced each fingerprint and whether it was in
 //!     the primary scope or a dependency's, so an update can tell "fixed" from "not
-//!     looked at" ([`update_baseline`], the rule of TLS-106 §3).
+//!     looked at" ([`update_baseline`], the rule of TLS-106 §3). Two optional fields say
+//!     what was accepted (ENG-1024, ENG-963): `severity`, the detector's own, before
+//!     `cap_severity`, so a detector that leaves the cap brings nothing back; and
+//!     `operations`, for a d1 finding, `{ fingerprint: severity }` of each operation its loop
+//!     reaches. A known finding with more than that is shown again ([`Accepted::check`]). An entry
+//!     without a field is not compared by it.
 //!   - `universe` (`cross-app` / `single-app`) and `primaryApp` bind the file to the
 //!     runs that may update it; an empty `primaryApp` is not stamped yet.
 //!   - `bodiedApps` lists the dependency apps (lowercase guids) the file's runs had
@@ -46,7 +52,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use crate::engine::gate::projection::FindingSummary;
+use crate::engine::gate::filter::sev_rank;
 use crate::program::inputs::FileInput;
 
 /// The pinned `generatedAt` value — `new Date(0).toISOString()`.
@@ -63,10 +69,11 @@ pub const EPOCH_GENERATED_AT: &str = "1970-01-01T00:00:00.000Z";
 ///   The Rust caller must map `Err` to the same exit-2 path and emit NO report.
 /// - **Other I/O errors** (unreadable / permission denied): also returns `Err(message)`.
 pub fn load_baseline(path: &Path) -> Result<BTreeSet<String>, String> {
-    load_baseline_bytes(&FileInput {
+    let accepted = load_baseline_bytes(&FileInput {
         path: path.to_path_buf(),
         bytes: std::fs::read(path),
-    })
+    })?;
+    Ok(accepted.findings.into_keys().collect())
 }
 
 /// [`load_baseline`] over a file already read (the command's `RequestInputs`, #160).
@@ -74,9 +81,9 @@ pub fn load_baseline(path: &Path) -> Result<BTreeSet<String>, String> {
 /// exactly the files an update refuses: a missing file is an empty set; an unreadable,
 /// non-JSON, malformed or inconsistent file, or one of another schema or fingerprint
 /// scheme, is an error (exit 2). [`check_read_file`] runs it before the analysis.
-pub fn load_baseline_bytes(file: &FileInput) -> Result<BTreeSet<String>, String> {
+pub fn load_baseline_bytes(file: &FileInput) -> Result<Accepted, String> {
     match read_old(file, false) {
-        Ok(old) => Ok(old.fingerprints),
+        Ok(old) => Ok(Accepted::of(old.entries)),
         Err(Refusal::Malformed(m) | Refusal::OtherRun(m)) => Err(m),
     }
 }
@@ -187,16 +194,156 @@ fn old_scheme_steps(v: &serde_json::Value, path: &str) -> String {
     )
 }
 
-/// Return only findings whose fingerprint is NOT in the baseline. Order-preserving.
-pub fn apply_baseline(
-    findings: &[FindingSummary],
-    baseline: &BTreeSet<String>,
-) -> Vec<FindingSummary> {
-    findings
-        .iter()
-        .filter(|f| !baseline.contains(&f.fingerprint))
-        .cloned()
-        .collect()
+/// What a finding was when it was accepted. `None`: the entry does not say.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Extent {
+    /// The detector's own, before `cap_severity`.
+    pub severity: Option<String>,
+    /// The operations a d1 finding stands for.
+    pub operations: Option<Operations>,
+}
+
+/// Operations by fingerprint, each with its severity before `cap_severity`.
+pub type Operations = BTreeMap<String, String>;
+
+/// `list` by fingerprint, the higher severity of two with one.
+pub fn operations_of(list: Vec<(String, String)>) -> Operations {
+    let mut out = Operations::new();
+    add_operations(&mut out, list);
+    out
+}
+
+/// Adds `more`; an operation in both keeps the higher severity.
+fn add_operations(to: &mut Operations, more: impl IntoIterator<Item = (String, String)>) {
+    for (o, severity) in more {
+        let known = to.entry(o).or_default();
+        if sev_rank(&severity) > sev_rank(known) {
+            *known = severity;
+        }
+    }
+}
+
+impl Extent {
+    /// Of two findings with one fingerprint: the higher severity and both lists. What one of them does
+    /// not say, the other does.
+    fn join(self, other: Extent) -> Extent {
+        let higher = |a: String, b: String| {
+            if sev_rank(&b) > sev_rank(&a) { b } else { a }
+        };
+        Extent {
+            severity: match (self.severity, other.severity) {
+                (Some(a), Some(b)) => Some(higher(a, b)),
+                (a, b) => a.or(b),
+            },
+            operations: match (self.operations, other.operations) {
+                (Some(mut a), Some(b)) => {
+                    add_operations(&mut a, b);
+                    Some(a)
+                }
+                (a, b) => a.or(b),
+            },
+        }
+    }
+}
+
+/// How a finding of the baseline differs from what was accepted. Operations by index in the finding's.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SinceAccepted {
+    /// Those no accepted finding has.
+    pub new_operations: Vec<usize>,
+    /// The new ones may be old ones with another key: at least as many of this finding's accepted
+    /// operations are nowhere in the run.
+    pub maybe_renamed: bool,
+    /// Those that rank higher than they did.
+    pub worse_operations: Vec<usize>,
+    /// How many it did not have, and another accepted finding has, no less severe.
+    pub moved_here: usize,
+    pub ranks_higher: bool,
+}
+
+impl SinceAccepted {
+    /// Nothing that nobody accepted.
+    pub fn is_accepted(&self) -> bool {
+        self.new_operations.is_empty() && self.worse_operations.is_empty() && !self.ranks_higher
+    }
+}
+
+/// A baseline, as a run reads it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Accepted {
+    /// By fingerprint.
+    pub findings: BTreeMap<String, Extent>,
+    /// The operations of all of them.
+    operations: Operations,
+    /// It has d1 entries and none lists operations: each is one operation's, from before ENG-1024, and
+    /// no d1 finding of today can match it.
+    pub d1_per_operation: bool,
+}
+
+impl Accepted {
+    fn of(entries: Vec<Entry>) -> Self {
+        let mut d1 = entries
+            .iter()
+            .filter(|e| e.detector == "d1-db-op-in-loop")
+            .peekable();
+        let mut out = Accepted {
+            d1_per_operation: d1.peek().is_some() && d1.all(|e| e.extent.operations.is_none()),
+            ..Default::default()
+        };
+        for e in entries {
+            let operations = e.extent.operations.clone();
+            add_operations(&mut out.operations, operations.unwrap_or_default());
+            let known = match out.findings.remove(&e.fingerprint) {
+                Some(other) => other.join(e.extent),
+                None => e.extent,
+            };
+            out.findings.insert(e.fingerprint, known);
+        }
+        out
+    }
+
+    /// Whether an accepted finding has the operation, no less severe.
+    pub fn has_operation(&self, fingerprint: &str, severity: &str) -> bool {
+        let then = self.operations.get(fingerprint);
+        then.is_some_and(|then| sev_rank(then) >= sev_rank(severity))
+    }
+
+    /// `None`: not in the baseline. `operations`: each one's fingerprint and severity. `present`: whether
+    /// an operation is anywhere in the run. An accepted operation without a severity al-sem knows
+    /// counts as not accepted.
+    pub fn check(
+        &self,
+        fingerprint: &str,
+        severity: &str,
+        operations: &[(String, String)],
+        present: impl Fn(&str) -> bool,
+    ) -> Option<SinceAccepted> {
+        let then = self.findings.get(fingerprint)?;
+        let mut since = SinceAccepted {
+            ranks_higher: then
+                .severity
+                .as_ref()
+                .is_some_and(|s| sev_rank(severity) > sev_rank(s)),
+            ..Default::default()
+        };
+        if let Some(own) = &then.operations {
+            for (i, (o, severity)) in operations.iter().enumerate() {
+                let here = own.get(o);
+                let then = here.or_else(|| self.operations.get(o));
+                let then = then.map_or(0, |s| sev_rank(s));
+                if then == 0 {
+                    since.new_operations.push(i);
+                } else if sev_rank(severity) > then {
+                    since.worse_operations.push(i);
+                } else if here.is_none() {
+                    since.moved_here += 1;
+                }
+            }
+            let new = since.new_operations.len();
+            since.maybe_renamed = new > 0 && own.keys().filter(|o| !present(o)).count() >= new;
+        }
+        Some(since)
+    }
 }
 
 /// A finding's scope: in the primary app's scope, or a dependency's (by the
@@ -225,12 +372,41 @@ impl EntryScope {
     }
 }
 
-/// One baseline entry (schema 3). Sorted by (fingerprint, detector, scope).
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+/// One baseline entry (schema 3). A file has one per (fingerprint, detector, scope), sorted so.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
     pub fingerprint: String,
     pub detector: String,
     pub scope: EntryScope,
+    pub extent: Extent,
+}
+
+/// `entries` in the file's order, those with one key joined.
+fn one_per_key(entries: impl IntoIterator<Item = Entry>) -> BTreeMap<EntryKey, Extent> {
+    let mut out: BTreeMap<EntryKey, Extent> = BTreeMap::new();
+    for e in entries {
+        let key = (e.fingerprint, e.detector, e.scope);
+        let extent = match out.remove(&key) {
+            Some(other) => other.join(e.extent),
+            None => e.extent,
+        };
+        out.insert(key, extent);
+    }
+    out
+}
+
+/// (fingerprint, detector, scope).
+type EntryKey = (String, String, EntryScope);
+
+fn entries_of(rows: BTreeMap<EntryKey, Extent>) -> Vec<Entry> {
+    rows.into_iter()
+        .map(|((fingerprint, detector, scope), extent)| Entry {
+            fingerprint,
+            detector,
+            scope,
+            extent,
+        })
+        .collect()
 }
 
 /// Why an update kept an entry it could not check (TLS-106 §3). Every kept
@@ -456,14 +632,34 @@ fn read_old(file: &FileInput, update: bool) -> Result<OldFile, Refusal> {
                 "inconsistent: the entry for {fingerprint} is not in 'fingerprints'"
             )));
         }
+        let severity = match row.get("severity") {
+            None => None,
+            Some(s) => match s.as_str().filter(|s| sev_rank(s) > 0) {
+                Some(s) => Some(s.to_string()),
+                None => return Err(bad(format!("unknown entry severity {s}"))),
+            },
+        };
+        let operations = match row.get("operations") {
+            None => None,
+            Some(list) => Some(
+                list.as_object()
+                    .ok_or_else(|| bad("an entry's 'operations' is not an object".into()))?
+                    .iter()
+                    .map(|(o, s)| (o.clone(), s.as_str().unwrap_or_default().to_string()))
+                    .collect(),
+            ),
+        };
         entries.push(Entry {
             fingerprint,
             detector: text_field(row, "detector")?,
             scope,
+            extent: Extent {
+                severity,
+                operations,
+            },
         });
     }
-    entries.sort();
-    entries.dedup();
+    let entries = entries_of(one_per_key(entries));
     // ENG-154: the reverse check. An update writes an entry for every fingerprint, so one
     // with none is a hand edit; refused rather than kept with no detector known.
     let with_entry: BTreeSet<&str> = entries.iter().map(|e| e.fingerprint.as_str()).collect();
@@ -572,8 +768,15 @@ pub fn update_baseline(old: &FileInput, run: &UpdateRun) -> Result<BaselineUpdat
     // Every old fingerprint has its entries (`read_old` refuses one without).
     for (fp, rows) in &old_by_fp {
         match seen.get(fp) {
-            // Seen: the run's own entries (detector and scope) replace the old.
-            Some(found) => entries.extend(found.iter().map(|e| (*e).clone())),
+            // Seen: the run's own entries (detector and scope) replace the old. What was
+            // accepted stays until the run shows the finding (below).
+            Some(found) => entries.extend(found.iter().map(|e| {
+                let then = rows.iter().map(|r| r.extent.clone());
+                Entry {
+                    extent: then.reduce(Extent::join).unwrap_or_default(),
+                    ..(*e).clone()
+                }
+            })),
             None => {
                 for e in rows {
                     if let Some(reason) = unchecked_reason(e, run, inputs_whole) {
@@ -584,9 +787,9 @@ pub fn update_baseline(old: &FileInput, run: &UpdateRun) -> Result<BaselineUpdat
             }
         }
     }
-    entries.extend(run.shown.iter().cloned());
-    entries.sort();
-    entries.dedup();
+    let mut rows = one_per_key(entries);
+    rows.extend(one_per_key(run.shown.iter().cloned()));
+    let entries = entries_of(rows);
     fingerprints.extend(entries.iter().map(|e| e.fingerprint.clone()));
     let written = fingerprints.len();
     let dropped = old.fingerprints.difference(&fingerprints).count();
@@ -652,13 +855,28 @@ fn serialize_v3(header: &Header, fingerprints: &BTreeSet<String>, entries: &[Ent
         let rows: Vec<String> = entries
             .iter()
             .map(|e| {
-                format!(
+                let mut row = format!(
                     "    {{\n      \"fingerprint\": {},\n      \"detector\": {},\n      \
-                     \"scope\": \"{}\"\n    }}",
+                     \"scope\": \"{}\"",
                     json_str(&e.fingerprint),
                     json_str(&e.detector),
                     e.scope.as_str()
-                )
+                );
+                if let Some(s) = &e.extent.severity {
+                    row.push_str(&format!(",\n      \"severity\": {}", json_str(s)));
+                }
+                // Never empty: a loop's finding has an operation.
+                if let Some(list) = e.extent.operations.as_ref().filter(|l| !l.is_empty()) {
+                    let list: Vec<String> = list
+                        .iter()
+                        .map(|(o, s)| format!("        {}: {}", json_str(o), json_str(s)))
+                        .collect();
+                    row.push_str(&format!(
+                        ",\n      \"operations\": {{\n{}\n      }}",
+                        list.join(",\n")
+                    ));
+                }
+                row + "\n    }"
             })
             .collect();
         out.push_str(&format!("  \"entries\": [\n{}\n  ]\n", rows.join(",\n")));
@@ -670,44 +888,147 @@ fn serialize_v3(header: &Header, fingerprints: &BTreeSet<String>, entries: &[Ent
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::gate::projection::FindingLocation;
 
-    fn mk(fp: &str) -> FindingSummary {
-        FindingSummary {
-            id: fp.to_string(),
-            fingerprint: fp.to_string(),
-            loose_fingerprint: String::new(),
-            detector: "d".to_string(),
-            title: String::new(),
-            root_cause: String::new(),
-            severity: "high".to_string(),
-            confidence_level: "high".to_string(),
-            confidence_capped_by: None,
-            primary_location: FindingLocation {
-                file: "ws:src/A.al".to_string(),
-                line: 1,
-                column: 1,
-                object_id: None,
-                object_name: None,
-                routine_id: None,
-                routine_name: None,
-            },
-            terminal_location: None,
-            affected_objects: vec![],
-            affected_tables: vec![],
-            path_count: 1,
-            overlaps_rule: None,
-            fix_hint: None,
-        }
+    /// ENG-1024, ENG-963: a known finding is compared with what was accepted, through the file.
+    #[test]
+    fn a_known_finding_is_compared_with_what_was_accepted() {
+        let old = v3(&[
+            x("aa", D1, "medium", &["o1", "o2"]),
+            x("bb", D1, "low", &["o3"]),
+            x("cc", D3, "high", &[]),
+            p("dd", D1),
+        ]);
+        let accepted = load_baseline_bytes(&file(Some(&old))).unwrap();
+        let since = |fp: &str, severity: &str, operations: &[&str]| {
+            let operations: Vec<_> = operation_set(severity, operations).into_iter().collect();
+            let present = |o: &str| operations.iter().any(|(k, _)| k == o);
+            accepted.check(fp, severity, &operations, present)
+        };
+        let check = |fp: &str, severity: &str, operations: &[&str]| {
+            let since = since(fp, severity, operations)?;
+            assert_eq!(since.worse_operations, Vec::<usize>::new());
+            Some((since.new_operations, since.moved_here, since.ranks_higher))
+        };
+        assert_eq!(check("zz", "info", &[]), None, "not in the baseline");
+        // As accepted, or less.
+        assert_eq!(
+            check("aa", "medium", &["o1", "o2"]),
+            Some((vec![], 0, false))
+        );
+        assert_eq!(check("aa", "low", &["o2"]), Some((vec![], 0, false)));
+        assert_eq!(check("cc", "high", &[]), Some((vec![], 0, false)));
+        // An operation nothing had; one that another finding had is only counted.
+        assert_eq!(
+            check("aa", "medium", &["o1", "o3=low", "o9"]),
+            Some((vec![2], 1, false))
+        );
+        assert_eq!(check("aa", "high", &["o1=medium"]), Some((vec![], 0, true)));
+        assert_eq!(check("cc", "critical", &[]), Some((vec![], 0, true)));
+        // An entry from before says neither.
+        assert_eq!(check("dd", "critical", &["o9"]), Some((vec![], 0, false)));
+        // One operation worse, one better, one as it was; and one that is worse at another finding.
+        let old = v3(&[
+            x("aa", D1, "high", &["o1=low", "o2", "o4=info"]),
+            x("bb", D1, "low", &["o3"]),
+        ]);
+        let accepted = load_baseline_bytes(&file(Some(&old))).unwrap();
+        let now = ["o1=medium", "o2=low", "o3=medium", "o4=info"];
+        let now: Vec<_> = operation_set("high", &now).into_iter().collect();
+        let since = accepted.check("aa", "high", &now, |_| true).unwrap();
+        assert_eq!(since.worse_operations, [0, 2]);
+        assert!(since.new_operations.is_empty() && since.moved_here == 0 && !since.ranks_higher);
+        assert!(!since.is_accepted());
     }
 
+    /// New operations are perhaps renamed ones only when as many of the finding's are gone from the run.
     #[test]
-    fn apply_baseline_keeps_unbaselined() {
-        let findings = vec![mk("aaa"), mk("bbb")];
-        let baseline: BTreeSet<String> = ["aaa".to_string()].into_iter().collect();
-        let kept = apply_baseline(&findings, &baseline);
-        assert_eq!(kept.len(), 1);
-        assert_eq!(kept[0].fingerprint, "bbb");
+    fn as_many_operations_must_go_as_come_for_a_rename() {
+        let old = v3(&[x("aa", D1, "low", &["o1", "o2"])]);
+        let accepted = load_baseline_bytes(&file(Some(&old))).unwrap();
+        let renamed = |now: &[&str], elsewhere: &str| {
+            let now: Vec<_> = operation_set("low", now).into_iter().collect();
+            let present = |o: &str| o == elsewhere || now.iter().any(|(k, _)| k == o);
+            let since = accepted.check("aa", "low", &now, present).unwrap();
+            (since.new_operations.len(), since.maybe_renamed)
+        };
+        assert_eq!(renamed(&["o1", "o9"], ""), (1, true));
+        assert_eq!(renamed(&["o1", "o8", "o9"], ""), (2, false));
+        assert_eq!(renamed(&["o1", "o2", "o9"], ""), (1, false));
+        assert_eq!(
+            renamed(&["o1", "o9"], "o2"),
+            (1, false),
+            "o2 moved to another loop"
+        );
+    }
+
+    /// What the loop's own entry says of an operation counts before another entry's.
+    #[test]
+    fn the_own_entry_answers_first() {
+        let old = v3(&[
+            x("aa", D1, "low", &["o1=huge"]),
+            x("bb", D1, "low", &["o1", "o2"]),
+        ]);
+        let accepted = load_baseline_bytes(&file(Some(&old))).unwrap();
+        let of = |o: &str| {
+            let now: Vec<_> = operation_set("low", &[o]).into_iter().collect();
+            let since = accepted.check("aa", "low", &now, |_| true).unwrap();
+            (since.new_operations.len(), since.moved_here)
+        };
+        assert_eq!((of("o1"), of("o2")), ((1, 0), (0, 1)));
+    }
+
+    /// Of two entries with one fingerprint, the one that says what was accepted counts.
+    #[test]
+    fn an_entry_that_says_nothing_does_not_switch_off_its_twin() {
+        let said = x("aa", D1, "low", &["o1"]).extent;
+        assert_eq!(Extent::default().join(said.clone()), said);
+        assert_eq!(said.clone().join(Extent::default()), said);
+    }
+
+    /// Two findings with one fingerprint are one entry, with the worst of both.
+    #[test]
+    fn findings_of_one_fingerprint_are_accepted_together() {
+        let mut r = run();
+        r.shown = vec![x("aa", D1, "low", &["o2"]), x("aa", D1, "medium", &["o1"])];
+        r.before_filters = r.shown.clone();
+        let u = update(&v3(&[]), &r);
+        assert_eq!(text(&u), v3(&[x("aa", D1, "medium", &["o1", "o2=low"])]));
+    }
+
+    /// An update accepts what the run shows. A finding it saw and does not show (`--min-severity`)
+    /// keeps what was accepted.
+    #[test]
+    fn an_update_accepts_only_what_it_shows() {
+        let old = v3(&[x("aa", D1, "low", &["o1"]), p("bb", D1)]);
+        let mut r = run();
+        r.before_filters = vec![p("aa", D1), p("bb", D1)];
+        assert_eq!(text(&update(&old, &r)), old);
+        r.shown = vec![x("aa", D1, "high", &["o2"]), x("bb", D1, "low", &["o3"])];
+        assert_eq!(text(&update(&old, &r)), v3(&r.shown));
+    }
+
+    /// The two fields are optional, and refused when they say nothing readable. An operation whose
+    /// severity is not readable is not accepted.
+    #[test]
+    fn a_broken_severity_or_operation_list_is_refused() {
+        let good = v3(&[x("aa", D1, "low", &["o1"])]);
+        let with = |from: &str, to: &str| {
+            assert_eq!(good.matches(from).count(), 1, "precondition: {from}");
+            load_baseline_bytes(&file(Some(&good.replace(from, to))))
+        };
+        for (from, to) in [
+            ("\"severity\": \"low\"", "\"severity\": \"huge\""),
+            ("\"severity\": \"low\"", "\"severity\": 3"),
+            ("{\n        \"o1\": \"low\"\n      }", "[\"o1\"]"),
+        ] {
+            assert!(with(from, to).is_err(), "{to}");
+        }
+        for (severity, new) in [("\"low\"", 0), ("\"huge\"", 1), ("3", 1)] {
+            let accepted = with("\"o1\": \"low\"", &format!("\"o1\": {severity}")).unwrap();
+            let now = [("o1".to_string(), "low".to_string())];
+            let since = accepted.check("aa", "low", &now, |_| true).unwrap();
+            assert_eq!(since.new_operations.len(), new, "{severity}");
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -805,7 +1126,28 @@ mod tests {
             fingerprint: fp.to_string(),
             detector: detector.to_string(),
             scope,
+            extent: Extent::default(),
         }
+    }
+
+    /// [`p`] with what was accepted.
+    fn x(fp: &str, detector: &str, severity: &str, operations: &[&str]) -> Entry {
+        Entry {
+            extent: Extent {
+                severity: Some(severity.to_string()),
+                operations: (detector == D1).then(|| operation_set(severity, operations)),
+            },
+            ..p(fp, detector)
+        }
+    }
+
+    /// `o1=low`, or `o1` for one of `severity`.
+    fn operation_set(severity: &str, operations: &[&str]) -> Operations {
+        let of = |o: &&str| {
+            let (o, s) = o.split_once('=').unwrap_or((o, severity));
+            (o.to_string(), s.to_string())
+        };
+        operations.iter().map(of).collect()
     }
 
     fn p(fp: &str, detector: &str) -> Entry {
@@ -849,8 +1191,7 @@ mod tests {
     /// The schema-3 bytes of `entries` (every fingerprint with its entries).
     fn v3(entries: &[Entry]) -> String {
         let fps: BTreeSet<String> = entries.iter().map(|e| e.fingerprint.clone()).collect();
-        let mut entries = entries.to_vec();
-        entries.sort();
+        let entries = entries_of(one_per_key(entries.to_vec()));
         let bodied = set(&[BODIED]);
         let loaded = set(&[BODIED, OPAQUE]);
         let header = Header {
@@ -1129,7 +1470,7 @@ mod tests {
         let good = v3(&[p("aa", D1)]);
         assert_eq!(
             load_baseline_bytes(&file(Some(&good))).unwrap(),
-            set(&["aa"])
+            Accepted::of(vec![p("aa", D1)])
         );
         let scheme = format!(
             "\"fingerprintScheme\": \"{}\"",

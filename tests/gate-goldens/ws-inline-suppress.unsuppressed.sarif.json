@@ -451,10 +451,10 @@
           "ruleId": "d1-db-op-in-loop",
           "level": "warning",
           "message": {
-            "text": "Database operation inside a loop — A loop in UnsuppressedD3 reaches Get on IS Rec."
+            "text": "Database operation inside a loop — A loop in UnsuppressedD3 reaches Get on IS Rec.\nline 42: IS Rec (Get 1) [medium]"
           },
           "fingerprints": {
-            "al-sem/v2": "022864c759a0ad9e"
+            "al-sem/v2": "d4f7460d3a2d472c"
           },
           "locations": [
             {
@@ -463,8 +463,8 @@
                   "uri": "ws:src/Sender.Codeunit.al"
                 },
                 "region": {
-                  "startLine": 42,
-                  "startColumn": 17
+                  "startLine": 41,
+                  "startColumn": 13
                 }
               },
               "logicalLocations": [
@@ -477,7 +477,7 @@
           "codeFlows": [
             {
               "message": {
-                "text": "Reached by 1 loop — physical verdict, 0 total hops"
+                "text": "The worst operation is reached by 1 loop — physical verdict, 0 total hops"
               },
               "threadFlows": [
                 {

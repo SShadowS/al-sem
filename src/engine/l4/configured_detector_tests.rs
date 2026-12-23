@@ -227,12 +227,24 @@ fn a_finding_that_happens_only_through_an_arm_is_dropped_and_counted_once_per_si
     assert_eq!(counts(&out, D2), (0, 0));
 }
 
-/// How many d1 findings are at an operation of `routine`.
+/// The operations d1's findings stand for, with the routine of the loop.
+fn d1_operations(run: &Run) -> Vec<(&str, &crate::engine::l5::finding::D1Operation)> {
+    let loops = &run.out.d1_cohort_index.as_ref().expect("d1 ran").loops;
+    loops
+        .values()
+        .flat_map(|l| {
+            let routine = run.names[&l.anchor.enclosing_routine_id].as_str();
+            l.operations.iter().map(move |o| (routine, o))
+        })
+        .collect()
+}
+
+/// How many operations of `routine` d1 reports.
 fn d1_at(run: &Run, routine: &str) -> usize {
-    let at = |f: &&&crate::engine::l5::finding::Finding| {
-        run.names[&f.primary_location.enclosing_routine_id] == routine
+    let of = |o: &crate::engine::l5::finding::D1Operation| {
+        run.names[&o.finding.primary_location.enclosing_routine_id] == routine
     };
-    findings(run, D1).iter().filter(at).count()
+    d1_operations(run).iter().filter(|(_, o)| of(o)).count()
 }
 
 /// Without the dispatcher's own read the table is touched only through the arm: d1 counts
@@ -619,15 +631,17 @@ fn an_arms_call_gives_a_dependencys_operation_no_place() {
         );
         let text = std::fs::read_to_string(t.path().join(WORKFLOW)).unwrap();
         let out = run_ws(&t.path().join("ws"));
-        assert_eq!(d1_at(&out, "Store"), 0, "none is placed in the dependency");
-        findings(&out, D1)
-            .iter()
-            .filter(|f| {
-                out.names[&f.primary_location.enclosing_routine_id] == "ExecuteResponse"
-                    && f.affected_tables.iter().any(|t| t.contains("52700"))
+        d1_operations(&out)
+            .into_iter()
+            .filter(|(routine, o)| {
+                *routine == "ExecuteResponse"
+                    && o.finding
+                        .affected_tables
+                        .iter()
+                        .any(|t| t.contains("52700"))
             })
-            .map(|f| {
-                let line = f.primary_location.start_line as usize;
+            .map(|(_, o)| {
+                let line = o.in_loop().source_anchor.start_line as usize;
                 // The line before the call says which of the two it is.
                 text.lines().nth(line - 1).unwrap().trim().to_string()
             })

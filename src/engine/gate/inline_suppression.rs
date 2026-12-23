@@ -13,6 +13,11 @@
 //! `+1` is exact: a blank line between directive and finding is NOT covered. Keyed by
 //! `(file, detectorId)` — robust to exact column position.
 //!
+//! ENG-1024: a d1 finding stands on a loop, but a directive still works where d1 reported the one
+//! operation before: at the operation, or at the call into a dependency. It takes that operation out of
+//! the loop's finding (`d1_loop_finding::silence`). One that covers a loop and no such operation
+//! suppresses the loop's whole finding.
+//!
 //! DEFAULT-ON: applied automatically like a compiler pragma. The count of suppressed
 //! findings is surfaced to the caller (the bin emits it to stderr).
 
@@ -205,6 +210,16 @@ where
     map
 }
 
+/// Whether a directive for `detector` covers the 1-based `line` of `file`: it is on that line or the one
+/// above.
+pub(crate) fn covers(suppressions: &SuppressionMap, detector: &str, file: &str, line: u32) -> bool {
+    suppressions.get(file).is_some_and(|in_file| {
+        in_file.iter().any(|s| {
+            s.detector_id == detector && (line == s.directive_line || line == s.directive_line + 1)
+        })
+    })
+}
+
 /// Result of applying inline suppressions: the kept and the suppressed indices into the
 /// caller's finding list.
 pub struct SuppressionOutcome {
@@ -236,13 +251,7 @@ pub fn apply_inline_suppressions(
     let mut kept = Vec::new();
     let mut suppressed = Vec::new();
     for (i, finding) in findings.iter().enumerate() {
-        let covered = |file: &str, line: u32| match suppressions.get(file) {
-            None => false,
-            Some(file_suppressions) => file_suppressions.iter().any(|s| {
-                s.detector_id == finding.detector
-                    && (line == s.directive_line || line == s.directive_line + 1)
-            }),
-        };
+        let covered = |file: &str, line: u32| covers(suppressions, &finding.detector, file, line);
         let matched = match sites.get(i).and_then(|s| s.as_deref()) {
             Some(sites) => sites.iter().all(|(file, line)| covered(file, *line)),
             None => covered(

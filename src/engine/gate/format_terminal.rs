@@ -195,7 +195,9 @@ fn push_coverage(capped_by: &[String], lines: &mut Vec<String>) {
 fn render_single(f: &FindingSummary, lines: &mut Vec<String>) {
     lines.push(format!(
         "  [{}] {} \u{2014} {}",
-        f.detector, f.title, f.root_cause
+        f.detector,
+        f.title,
+        f.root_cause.replace('\n', "\n      ")
     ));
     lines.push(format!("    {}", loc_str(&f.primary_location)));
     if let Some(ref tl) = f.terminal_location {
@@ -209,8 +211,14 @@ fn render_single(f: &FindingSummary, lines: &mut Vec<String>) {
         } else {
             "other paths"
         };
+        // A d1 finding stands for a loop; its paths are those of one operation.
+        let what = if f.detector == crate::engine::l5::detectors::d1::DETECTOR {
+            "its worst operation is also reached"
+        } else {
+            "also reached"
+        };
         lines.push(format!(
-            "    also reached from {} {} (full traces in SARIF output / explain_path MCP tool)",
+            "    {what} from {} {} (full traces in SARIF output / explain_path MCP tool)",
             pc - 1,
             noun
         ));

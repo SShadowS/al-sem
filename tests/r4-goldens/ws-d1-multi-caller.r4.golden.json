@@ -7,10 +7,10 @@
   "findings": [
     {
       "detector": "d1-db-op-in-loop",
-      "id": "d1/11111111-0000-0000-0000-00000000d01a:Codeunit:50101#bba09dc4564face513d34012aa979e52fafbbb67925ac7625604faf279c99a9f/11111111-0000-0000-0000-00000000d01a:Codeunit:50101#bba09dc4564face513d34012aa979e52fafbbb67925ac7625604faf279c99a9f/op0",
-      "rootCauseKey": "d1/11111111-0000-0000-0000-00000000d01a:Codeunit:50101#bba09dc4564face513d34012aa979e52fafbbb67925ac7625604faf279c99a9f/11111111-0000-0000-0000-00000000d01a:Codeunit:50101#bba09dc4564face513d34012aa979e52fafbbb67925ac7625604faf279c99a9f/op0",
+      "id": "d1/11111111-0000-0000-0000-00000000d01a:Codeunit:50101#b2ad4cc8e18349f86facdc5d49d913638d7b4cbfa6a8ef368516b4840dca7a6c/loop:for#0",
+      "rootCauseKey": "d1/11111111-0000-0000-0000-00000000d01a:Codeunit:50101#b2ad4cc8e18349f86facdc5d49d913638d7b4cbfa6a8ef368516b4840dca7a6c/loop:for#0",
       "title": "Database operation inside a loop",
-      "rootCause": "A loop in CallerA reaches Modify on MC Customer in ModifyHelper, which has no loop of its own — the operation runs once per iteration of that loop. (Also reached from 2 other in-loop ancestors.)",
+      "rootCause": "A loop in CallerA reaches Modify on MC Customer in ModifyHelper, which has no loop of its own — the operation runs once per iteration of that loop.\nline 27, calls ModifyHelper: MC Customer (Modify 1) [medium]\nAlso reached from loops without a finding of their own: ws:src/D1MultiCaller.al:34, ws:src/D1MultiCaller.al:42",
       "severity": "medium",
       "confidence": {
         "level": "likely",
@@ -19,13 +19,13 @@
       "primaryLocation": {
         "sourceUnitId": "ws:src/D1MultiCaller.al",
         "range": {
-          "startLine": 18,
+          "startLine": 25,
           "startColumn": 8,
-          "endLine": 18,
-          "endColumn": 21
+          "endLine": 26,
+          "endColumn": 30
         },
-        "enclosingRoutineId": "11111111-0000-0000-0000-00000000d01a:Codeunit:50101#bba09dc4564face513d34012aa979e52fafbbb67925ac7625604faf279c99a9f",
-        "syntaxKind": "call_expression"
+        "enclosingRoutineId": "11111111-0000-0000-0000-00000000d01a:Codeunit:50101#b2ad4cc8e18349f86facdc5d49d913638d7b4cbfa6a8ef368516b4840dca7a6c",
+        "syntaxKind": "for_statement"
       },
       "evidencePath": [],
       "affectedObjects": [
@@ -113,7 +113,7 @@
           }
         }
       ],
-      "fingerprint": "4cb07c00b750d2f7"
+      "fingerprint": "a23d328ad3aea615"
     }
   ],
   "loopCatalog": [

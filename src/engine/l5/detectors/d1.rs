@@ -33,13 +33,11 @@
 //! reach a physical table (`ops_running_physical_code`), or whose record is only
 //! temporary by a `var` parameter's keyword (`resting_on_a_keyword`).
 //!
-//! ENG-398: when the operation is in a dependency and the loop in the workspace, one
-//! finding stands for every operation behind the loop's call and is placed on that call
-//! ([`fold_by_workspace_call`], id `d1/{loop routine}/{call site}`).
+//! ENG-1024: the operations of one loop then become one finding on that loop
+//! ([`one_per_loop`], id `d1/{loop routine}/{loop key}`).
 //!
-//! `id = root_cause_key = "d1/{terminal_routine_id}/{op_id}"` — TERMINAL-based
-//! identity (the schema change: the old per-loop `d1/{loop}/{routine}/{op}` ids
-//! are gone). Two defect classes the redesign closes: **D-A** (the 500-node
+//! Until then `id = root_cause_key = "d1/{terminal_routine_id}/{op_id}"` — TERMINAL-based
+//! identity, which stays the operation's id in the JSON. Two defect classes the redesign closes: **D-A** (the 500-node
 //! budget silently under-found deep terminals) and **D-B** (DFS-order-accidental
 //! verdicts + canonical-loop merge accidents + best-confidence-across-loops
 //! mismatch).
@@ -51,13 +49,17 @@
 //! engages; it is documented inline but not implemented (mirrors `run_detectors`).
 
 use al_syntax::IdentifierFoldExt;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+#[cfg(test)]
+use std::collections::BTreeMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::engine::l4::combined_graph::{CombinedEdge, SOURCE_LOST};
+use crate::program::attributes::parse_routine_attributes;
 use crate::program::body::features::RECEIVER_PARAM_INDEX;
 use crate::program::model::calls::ConfiguredSites;
 use crate::program::model::flow_fields::{auto_calculates_unknown_table, receiver_key};
+use crate::program::model::role::Role;
 use crate::program::model::workspace::ModelTable;
 use crate::program::model::workspace::{Model, ModelEntities, ModelRecordOperation, ModelRoutine};
 // Only the `search_loops`/`WalkResult` shadow oracle still handles OWNED
@@ -77,7 +79,8 @@ use crate::engine::l5::d1_cohort::{
 use crate::engine::l5::d1_graph::{
     arms_add_a_terminal, build_d1_graph_by_code, edge_at_arm_site, edge_kind_binding_ok,
 };
-use crate::engine::l5::d1_reach::{D1CohortRun, DirectOp, search_loops_cohorts};
+use crate::engine::l5::d1_loop_finding::one_per_loop;
+use crate::engine::l5::d1_reach::{D1CohortRun, DirectOp, LoopRank, search_loops_cohorts};
 #[cfg(test)]
 use crate::engine::l5::d1_reach::{LoopTerminalAgg, search_loops};
 use crate::engine::l5::d1_witness::StepInterner;
@@ -88,13 +91,15 @@ use crate::engine::l5::detectors::{
     anchor_of, is_terminator_next, op_targets_virtual_system_table, unquoted_field_name,
 };
 use crate::engine::l5::finding::{
-    D1CohortContext, D1CohortIndex, D1Operation, Evidence, EvidenceStep, Finding,
-    FindingConfidence, FixOption, LooseSubject, SourceAnchor,
+    D1CohortContext, D1CohortIndex, Evidence, EvidenceStep, Finding, FindingConfidence, FixOption,
+    SourceAnchor,
 };
 #[cfg(test)]
 use crate::engine::l5::finding::{LoopContext, id_list};
 use crate::engine::l5::op_classification::{classify_op, is_db_touching_class, is_db_write};
-use crate::engine::l5::path_merge::{annotate_root_cause, conf_rank, sev_rank};
+#[cfg(test)]
+use crate::engine::l5::path_merge::annotate_root_cause;
+use crate::engine::l5::path_merge::sev_rank;
 use crate::engine::l5::registry::{
     CONFIGURED_ONLY, DetectorError, DetectorOutput, DetectorStats, NotReported,
 };
@@ -1840,18 +1845,32 @@ fn assemble_cohort_findings(
 
         // WINNER ContextKey cohort: max (sev_rank, verdict quality), tie → min
         // representative group (reproduces the old winner-context selection).
-        let winner_ix = tc
-            .cohorts
-            .iter()
-            .enumerate()
-            .max_by(|(_, a), (_, b)| {
-                sev_rank(a.0.severity)
-                    .cmp(&sev_rank(b.0.severity))
-                    .then_with(|| a.0.verdict.quality().cmp(&b.0.verdict.quality()))
-                    .then_with(|| min_group(&b.1).cmp(&min_group(&a.1)))
-            })
-            .map(|(i, _)| i)
-            .expect("tc.cohorts is non-empty");
+        let best = |may: &dyn Fn(LoopRank, TempVerdict) -> bool| {
+            tc.cohorts
+                .iter()
+                .enumerate()
+                .map(|(i, (ck, bm, _))| (i, ck, min_group(bm)))
+                .filter(|(_, ck, g)| may(run.ranks[*g as usize], ck.verdict))
+                .max_by(|(_, a, ga), (_, b, gb)| {
+                    sev_rank(a.severity)
+                        .cmp(&sev_rank(b.severity))
+                        .then_with(|| a.verdict.quality().cmp(&b.verdict.quality()))
+                        .then_with(|| gb.cmp(ga))
+                })
+                .map(|(i, _, _)| i)
+        };
+        let worst = best(&|_, _| true).expect("tc.cohorts is non-empty");
+        // ENG-1024: an obsolete one of the app steps back for the app's best other one, unless that would
+        // hide a real table behind a temporary record. Never for a dependency's: `--scope primary` would
+        // then lose the operation. A cohort has the rank of its first loop.
+        let (worst_ck, worst_bm, _) = &tc.cohorts[worst];
+        let obsolete = run.ranks[min_group(worst_bm) as usize] == LoopRank::AppObsolete;
+        let instead = best(&|other, verdict| {
+            obsolete
+                && other == LoopRank::App
+                && (verdict != TempVerdict::Temporary || worst_ck.verdict == TempVerdict::Temporary)
+        });
+        let winner_ix = instead.unwrap_or(worst);
         let (winner_ck, _winner_bm, winner_rep) = &tc.cohorts[winner_ix];
 
         // The winner's loop routine (from the representative witness's loop step).
@@ -1909,8 +1928,8 @@ fn assemble_cohort_findings(
         // reach v) for every verdict bit — the SAME partition the old per-loop
         // `by_rv: BTreeMap<Vec<i32>, _>` built, via ≤16 bitmap AND/AND-NOT ops
         // per cohort instead of one step per loop.
-        let mut finest: Vec<(i32, i32, u32, GroupBitmap, D1CohortContext)> = Vec::new();
-        for (ck, bm, rep) in &tc.cohorts {
+        let mut finest: Vec<(bool, i32, i32, u32, GroupBitmap, D1CohortContext)> = Vec::new();
+        for (ix, (ck, bm, rep)) in tc.cohorts.iter().enumerate() {
             for mask in 0u32..(1 << tc.verdict_sets.len()) {
                 let mut sub_bm = bm.clone();
                 for (i, vset) in tc.verdict_sets.iter().enumerate() {
@@ -1936,6 +1955,7 @@ fn assemble_cohort_findings(
                     .collect();
                 let loop_count = sub_bm.count();
                 finest.push((
+                    instead.is_some_and(|w| w != ix),
                     sev_rank(ck.severity),
                     ck.verdict.quality(),
                     g0,
@@ -1955,18 +1975,18 @@ fn assemble_cohort_findings(
                 ));
             }
         }
-        // Order: winner class first (sev desc, verdict quality desc, min group asc).
-        // `min_group` is unique per finest cohort (a loop lands in exactly one), so
+        // Order: winner class first (the one stepped back for, sev desc, verdict quality desc, min group
+        // asc). `min_group` is unique per finest cohort (a loop lands in exactly one), so
         // this is a TOTAL order — a stable, input-only interning sequence.
         finest.sort_by(|a, b| {
-            b.0.cmp(&a.0)
+            a.0.cmp(&b.0)
                 .then_with(|| b.1.cmp(&a.1))
-                .then_with(|| a.2.cmp(&b.2))
+                .then_with(|| b.2.cmp(&a.2))
+                .then_with(|| a.3.cmp(&b.3))
         });
-        let total_loops: u64 = finest.iter().map(|(_, _, _, _, c)| c.loop_count).sum();
         let cohort_contexts: Vec<D1CohortContext> = finest
             .into_iter()
-            .map(|(_, _, _, sub_bm, mut c)| {
+            .map(|(_, _, _, _, sub_bm, mut c)| {
                 c.loop_set = registry.intern(&sub_bm);
                 c
             })
@@ -2004,7 +2024,7 @@ fn assemble_cohort_findings(
 
         let pure_transitive =
             terminal_routine_id != loop_routine_id && terminal_op.loop_stack.is_empty();
-        let base_root_cause = if pure_transitive {
+        let root_cause = if pure_transitive {
             format!(
                 "A loop in {} reaches {} in {}, which has no loop of its own \u{2014} the \
                  operation runs once per iteration of that loop{}{}.",
@@ -2023,9 +2043,6 @@ fn assemble_cohort_findings(
                 setup_note
             )
         };
-        // "(Also reached from N other in-loop ancestors.)" over TOTAL reaching
-        // loops — the same count the old per-loop `ctxs.len()` gave.
-        let root_cause = annotate_root_cause(&base_root_cause, total_loops as usize);
 
         // affectedObjects = every reaching loop's routine object + the terminal's.
         // Borrowed into the `BTreeSet` (the ids live in the workspace, which
@@ -2288,6 +2305,53 @@ fn resting_on_a_keyword<'a>(
     out
 }
 
+/// ENG-1024: the procedures (by id) marked obsolete that nothing loaded is seen to call, and that no call
+/// al-sem cannot name may mean. A loop of one is not chosen for an operation another loop reaches too.
+/// Not "dead": another app may call it.
+fn obsolete_without_caller<'a>(model: &'a Model, ctx: &DetectorContext) -> HashSet<&'a str> {
+    let cone = ctx
+        .cone
+        .iter()
+        .map(|e| (&e.from, e.to.as_ref(), e.callsite_id.as_deref()));
+    let graph = ctx.graph.edges_by_from.values().flatten();
+    let graph = graph.map(|e| (&e.from, Some(&e.to), e.callsite_id.as_deref()));
+    let (mut called, mut resolved) = (HashSet::<&str>::new(), HashSet::new());
+    for (from, to, site) in cone.chain(graph) {
+        // A call to itself is no caller.
+        called.extend(to.filter(|to| *to != from).map(String::as_str));
+        resolved.extend(site);
+    }
+    let routines = || model.workspace.routines.iter();
+    let marked = |r: &ModelRoutine| {
+        parse_routine_attributes(&r.attributes_parsed)
+            .obsolete_state
+            .is_some()
+    };
+    let mut obsolete: Vec<_> = routines()
+        .filter(|r| {
+            r.kind == "procedure"
+                && !called.contains(r.id.as_str())
+                && marked(r)
+                && !model.may_have_unseen_caller(r)
+        })
+        .collect();
+    if obsolete.is_empty() {
+        return HashSet::new();
+    }
+    // The `#if` arms of one procedure share an id: marked in one arm only, it is not obsolete.
+    let unmarked: HashSet<&str> = routines()
+        .filter(|r| !marked(r))
+        .map(|r| r.id.as_str())
+        .collect();
+    obsolete.retain(|r| !unmarked.contains(r.id.as_str()));
+    let unresolved = UnresolvedCalls::among(routines(), &resolved, &model.calls.platform_sites);
+    obsolete
+        .into_iter()
+        .filter(|r| !unresolved.may_call(r))
+        .map(|r| r.id.as_str())
+        .collect()
+}
+
 /// ENG-754: whether `op`, on a temporary record of `routine`, computes a FlowField over a table not
 /// proven temporary, or may: `SetAutoCalcFields` makes every retrieval compute the field, and a
 /// filter on the field makes every operation under that filter compute it. A filter set in another
@@ -2363,12 +2427,23 @@ pub fn detect_d1(resolved: &Model, ctx: &DetectorContext) -> Result<DetectorOutp
     // class instead of one full witness per (loop, terminal). Winner selection is
     // byte-identical to the old aggregate path — see `search_loops_cohorts`.
     let g_scl = pt::span("d1", "search_loops_cohorts");
+    let obsolete = obsolete_without_caller(resolved, ctx);
+    let rank = |r: &ModelRoutine| {
+        if resolved.routine_role(r) == Role::Dependency {
+            LoopRank::Dependency
+        } else if obsolete.contains(r.id.as_str()) {
+            LoopRank::AppObsolete
+        } else {
+            LoopRank::App
+        }
+    };
     let run = search_loops_cohorts(
         &graph,
         &seeds,
         &direct_ops,
         ctx,
         &ctx.closed_world_temp_params,
+        &rank,
     );
     drop(g_scl);
 
@@ -2452,15 +2527,13 @@ pub fn detect_d1(resolved: &Model, ctx: &DetectorContext) -> Result<DetectorOutp
         .filter(|r| resolved.routine_role(r) == crate::program::model::role::Role::Primary)
         .map(|r| r.id.as_str())
         .collect();
-    let (mut findings, operations) = fold_by_workspace_call(findings, &primary);
-    // From the rootCauseKey: the operation, or the call of a folded finding.
+    let (mut findings, loops) = one_per_loop(findings, &primary, &run.catalog, &registry, fp_index);
+    // From the rootCauseKey, the loop.
     let g_fp = pt::span("d1", "fingerprint_pass");
     for f in &mut findings {
         f.fingerprint = Some(fp_index.fingerprint_of(f));
     }
     drop(g_fp);
-    // Deterministic output order by the terminal-based id.
-    findings.sort_by(|a, b| a.id.cmp(&b.id));
 
     let emitted = findings.len();
     let mut stats = DetectorStats::new(DETECTOR, dstats.candidates_considered, emitted);
@@ -2480,126 +2553,9 @@ pub fn detect_d1(resolved: &Model, ctx: &DetectorContext) -> Result<DetectorOutp
         d1_cohort_index: Some(D1CohortIndex {
             catalog: run.catalog,
             registry,
-            operations,
+            loops,
         }),
     })
-}
-
-/// ENG-398: the findings whose operation is in a dependency and whose chosen loop is in the workspace
-/// become one finding per call inside that loop, placed on the call: that is the line the user can
-/// move out of the loop. Every other finding is unchanged. Also gives each new finding's operations,
-/// the worst first: by [`counted_severity`], then the one d1 is surer of, then the one whose own
-/// severity is higher. (Today d1's graph follows only calls of workspace routines, so a dependency's
-/// loop has no call.)
-///
-/// The id and the fingerprint name the call and nothing behind it, so they stay as long as d1 chooses
-/// a loop and a path through that call: a worse loop, or an equal one that sorts first, takes an
-/// operation with it. An accepted finding (a baseline entry) stays accepted when a worse operation
-/// appears behind the same call; a baseline holds no severity that could show it (ENG-963).
-///
-/// d1 keeps one path per loop and operation, so of two calls in a loop that reach the same operation
-/// only one lists it.
-fn fold_by_workspace_call(
-    findings: Vec<Finding>,
-    primary: &HashSet<&str>,
-) -> (Vec<Finding>, BTreeMap<String, Vec<D1Operation>>) {
-    let mut out: Vec<Finding> = Vec::new();
-    let mut by_call: BTreeMap<String, Vec<Finding>> = BTreeMap::new();
-    for f in findings {
-        let call = winner_call(&f).filter(|c| {
-            primary.contains(c.routine_id.as_str())
-                && !primary.contains(f.primary_location.enclosing_routine_id.as_str())
-        });
-        match call.and_then(|c| c.callsite_id.clone()) {
-            Some(site) => by_call.entry(site).or_default().push(f),
-            None => out.push(f),
-        }
-    }
-    let mut operations = BTreeMap::new();
-    for (site, mut group) in by_call {
-        group.sort_by(|a, b| {
-            sev_rank(counted_severity(b))
-                .cmp(&sev_rank(counted_severity(a)))
-                .then_with(|| conf_rank(&b.confidence.level).cmp(&conf_rank(&a.confidence.level)))
-                .then_with(|| sev_rank(&b.severity).cmp(&sev_rank(&a.severity)))
-                .then_with(|| a.id.cmp(&b.id))
-        });
-        let listed: Vec<D1Operation> = group.iter().map(operation_of).collect();
-        let objects: BTreeSet<Arc<str>> = group
-            .iter()
-            .flat_map(|f| f.affected_objects.clone())
-            .collect();
-        let tables: BTreeSet<Arc<str>> = group
-            .iter()
-            .flat_map(|f| f.affected_tables.clone())
-            .collect();
-        let more = group.len() - 1;
-        let mut f = group.swap_remove(0);
-        let call = winner_call(&f).expect("grouped by its call").clone();
-        f.severity = counted_severity(&f).to_string();
-        f.id = format!("d1/{}/{site}", call.routine_id);
-        f.root_cause_key = f.id.clone();
-        // Not the tables, which change with the dependency.
-        f.loose_subject = Some(LooseSubject {
-            object_id: None,
-            // The name is the dependency's: another letter case is the same routine.
-            key: format!("d1/{}", call.note.fold_identifier()),
-            own_table: false,
-        });
-        f.primary_location = call.source_anchor;
-        f.affected_objects = objects.into_iter().collect();
-        f.affected_tables = tables.into_iter().collect();
-        if more > 0 {
-            let s = if more == 1 { "" } else { "s" };
-            f.root_cause
-                .push_str(&format!(" {more} more operation{s} behind the same call."));
-        }
-        operations.insert(f.id.clone(), listed);
-        out.push(f);
-    }
-    (out, operations)
-}
-
-/// The call inside the winner loop on the way to the operation; `None` for an operation of the
-/// loop's own routine.
-fn winner_call(f: &Finding) -> Option<&EvidenceStep> {
-    let witness = &f.cohort_contexts.as_ref()?.first()?.witness;
-    witness
-        .first_steps
-        .iter()
-        .map(|s| &**s)
-        .find(|s| s.callsite_id.is_some())
-}
-
-/// ENG-398: the severity one operation gives the finding of its call: one level lower when it is not
-/// decided whether the record is temporary, and never `critical` at confidence `possible`.
-fn counted_severity(f: &Finding) -> &str {
-    let uncertain = f
-        .cohort_contexts
-        .iter()
-        .flatten()
-        .next()
-        .is_some_and(|c| c.verdict == TempVerdict::Uncertain.label());
-    match f.severity.as_str() {
-        "critical" if uncertain => "high",
-        "high" if uncertain => "medium",
-        "medium" if uncertain => "low",
-        "low" if uncertain => "info",
-        "critical" if f.confidence.level == "possible" => "high",
-        other => other,
-    }
-}
-
-fn operation_of(f: &Finding) -> D1Operation {
-    let winner = &f.cohort_contexts.as_ref().expect("a cohort finding")[0];
-    D1Operation {
-        id: f.id.clone(),
-        operation: winner.witness.terminal_step.note.clone(),
-        table_id: f.affected_tables.first().cloned(),
-        location: f.primary_location.clone(),
-        severity: counted_severity(f).to_string(),
-        verdict: winner.verdict.clone(),
-    }
 }
 
 /// The fixed temp-note fragments (leading space included) the assembly appends to
@@ -4310,6 +4266,7 @@ mod assembly_tests {
             &direct_ops,
             ctx,
             &ctx.closed_world_temp_params,
+            &|_| LoopRank::App,
         );
         assemble_cohort_findings(
             &run,

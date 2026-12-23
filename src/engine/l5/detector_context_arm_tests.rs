@@ -209,8 +209,14 @@ codeunit 50340 \"AR Work\"
     let owned = build_detector_context(&m, substrate::ALL);
     let ctx = owned.ctx();
     let d1 = crate::engine::l5::detectors::d1::detect_d1(&m, &ctx).expect("d1 runs");
-    // A d1 finding's id ends with its terminal operation.
-    let ids: Vec<&str> = d1.findings.iter().map(|f| f.id.as_str()).collect();
+    // What the loop's finding stands for: an operation's own finding ends with its id.
+    let loops = d1.d1_cohort_index.expect("d1's index").loops;
+    let operations: Vec<Finding> = loops
+        .into_values()
+        .flat_map(|l| l.operations)
+        .map(|o| o.finding)
+        .collect();
+    let ids: Vec<&str> = operations.iter().map(|f| f.id.as_str()).collect();
     for r in &write {
         let op = &r.record_operations[0].id;
         assert!(
@@ -218,7 +224,7 @@ codeunit 50340 \"AR Work\"
             "each arm's write ({op}) is a terminal: {ids:?}"
         );
     }
-    assert_steps_cite_their_sites(&m, &d1.findings, "d1");
+    assert_steps_cite_their_sites(&m, &operations, "d1");
 }
 
 /// d8: `PostIt` (a transaction-managing name) calls `DoCommit`, declared in

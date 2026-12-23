@@ -189,6 +189,15 @@ impl<'a> FingerprintIndex<'a> {
         Some(memo.entry((*key).to_string()).or_insert(built).clone())
     }
 
+    /// ENG-1024: d1's key, and its loose form, of the loop `loop_id` of routine id `routine_id`
+    /// ([`loop_keys_by_record`](crate::engine::l5::stable_site::loop_keys_by_record)); `None` for a loop
+    /// the model does not hold.
+    pub(crate) fn loop_key(&self, routine_id: &str, loop_id: &str) -> Option<(String, String)> {
+        let rows = self.rows_by_id.get(routine_id)?;
+        let suffix = loop_id.strip_prefix(routine_id)?.strip_prefix('/')?;
+        crate::engine::l5::stable_site::loop_keys_by_record(routine_id, rows).remove(suffix)
+    }
+
     /// The model routine with internal id `id`.
     pub fn routine(&self, id: &str) -> Option<&'a ModelRoutine> {
         self.routines_by_id.get(id).copied()
@@ -1488,10 +1497,10 @@ mod tests {
 
     /// The derived-set detectors: their tables are a span's or a cone's, so their loose key
     /// is a stated subject without tables (design r3; d43 since ENG-746: the near tables a
-    /// subscriber skips; d44 since ENG-757: all the tables an event's subscribers share). Not d1,
-    /// whose findings on a call into a dependency (ENG-398) state one too: these single-app runs
-    /// have none.
-    const DERIVED_SET: [&str; 6] = [
+    /// subscriber skips; d44 since ENG-757: all the tables an event's subscribers share; d1 since
+    /// ENG-1024: all the tables a loop reaches).
+    const DERIVED_SET: [&str; 7] = [
+        "d1-db-op-in-loop",
         "d2-event-fanout-in-loop",
         "d8-commit-in-transaction",
         "d9-transaction-span-summary",

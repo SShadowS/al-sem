@@ -340,29 +340,49 @@ pub struct JsonFormatInputs<'a> {
     /// `payload.summary.baselineUpdate` (TLS-106). `None` without the flag, so
     /// every other output is byte-identical.
     pub baseline_update: Option<serde_json::Value>,
-    /// ENG-398: finding id → `operations`, the dependency operations a d1 finding on a workspace
-    /// call stands for. Additive: a finding without an entry has no such key.
-    pub operations: std::collections::HashMap<&'a str, serde_json::Value>,
+    /// ENG-1024: finding id → what a d1 finding, one loop, stands for ([`loop_to_value`]). A finding
+    /// of another detector has no such keys.
+    pub loops: std::collections::HashMap<&'a str, serde_json::Map<String, serde_json::Value>>,
+    /// ENG-963: finding id → `changedSinceAccepted`, for a finding of the baseline that is more than
+    /// what was accepted.
+    pub changed: std::collections::HashMap<&'a str, serde_json::Value>,
 }
 
-/// One d1 finding's `operations` ([`JsonFormatInputs::operations`]).
-pub fn operations_to_value(
-    operations: &[crate::engine::l5::finding::D1Operation],
+/// The keys of one d1 finding: `operations`, all the loop's, the worst first, each with the step
+/// `inLoop` that leads to it and, with `path_ids` (`--with-evidence`), its `evidencePath`; and
+/// `otherLoops`, the loops without a finding that reach some of them.
+pub(crate) fn loop_to_value(
+    l: &crate::engine::l5::finding::D1LoopFinding,
     idx: &crate::engine::gate::projection::ProjectionIndex,
-) -> serde_json::Value {
-    operations
-        .iter()
-        .map(|o| {
-            serde_json::json!({
-                "id": o.id,
-                "location": location_to_value(&crate::engine::gate::projection::to_location(&o.location, idx)),
-                "operation": o.operation,
-                "severity": o.severity,
-                "tableId": o.table_id.as_deref(),
-                "verdict": o.verdict,
-            })
-        })
-        .collect()
+    path_ids: Option<&std::collections::HashMap<String, String>>,
+) -> serde_json::Map<String, serde_json::Value> {
+    let place = |a: &crate::engine::l5::finding::SourceAnchor| {
+        location_to_value(&crate::engine::gate::projection::to_location(a, idx))
+    };
+    let operations = l.operations.iter().map(|o| {
+        let step = o.in_loop();
+        let mut v = serde_json::json!({
+            "id": o.finding.id,
+            "inLoop": { "location": place(&step.source_anchor), "note": step.note },
+            "location": place(&o.finding.primary_location),
+            "operation": o.note(),
+            "severity": o.shown_severity(),
+            "tableId": o.finding.affected_tables.first().map(|t| &**t),
+            "verdict": o.verdict(),
+        });
+        if let Some(ids) = path_ids {
+            let steps = crate::engine::l5::d1_witness::flatten_witness(o.witness());
+            v["evidencePath"] = evidence_path_to_value(
+                &crate::engine::l5::finding::project_evidence_path(&steps, ids),
+            );
+        }
+        v
+    });
+    let mut out = serde_json::Map::new();
+    out.insert("operations".to_string(), operations.collect());
+    let others = l.other_loops.iter().map(place);
+    out.insert("otherLoops".to_string(), others.collect());
+    out
 }
 
 /// Build the `DocumentEnvelope<"analyze-report", _>` as a `serde_json::Value`,
@@ -452,8 +472,11 @@ pub fn build_analyze_json(inputs: &JsonFormatInputs<'_>) -> String {
         .enumerate()
         .map(|(i, f)| {
             let mut v = finding_summary_to_value(f, inputs.evidence.and_then(|e| e.get(i)));
-            if let Some(operations) = inputs.operations.get(f.id.as_str()) {
-                v["operations"] = operations.clone();
+            for (key, value) in inputs.loops.get(f.id.as_str()).into_iter().flatten() {
+                v[key] = value.clone();
+            }
+            if let Some(changed) = inputs.changed.get(f.id.as_str()) {
+                v["changedSinceAccepted"] = changed.clone();
             }
             v
         })

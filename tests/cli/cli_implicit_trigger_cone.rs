@@ -1427,7 +1427,14 @@ fn d1_binds_the_trigger_rec_to_the_firing_op() {
         .collect();
     assert_eq!(d1.len(), 1, "d1 is registered once");
     let run = run_detectors(&m, &d1);
-    let findings = &run.findings;
+    // d1's finding of each operation, which the loops' findings stand for.
+    let index = run.d1_cohort_index.as_ref().expect("d1's index");
+    let findings: Vec<_> = index
+        .loops
+        .values()
+        .flat_map(|l| &l.operations)
+        .map(|o| &o.finding)
+        .collect();
     // The finding for `loop` reaching the trigger's `Rec.Modify()` on `table`.
     let modify_in = |lp: &str, table: &str, trigger: &str| -> Vec<(&str, &str)> {
         let head = format!("A loop in {lp} reaches Modify on {table} in {trigger},");

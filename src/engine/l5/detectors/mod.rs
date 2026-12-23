@@ -2731,30 +2731,34 @@ const HALF_USEFUL: &[(&str, &str)] = &[
     (d2::DETECTOR, "high"),
 ];
 
-/// Lowers `high` and `critical` to `medium` for every detector not in [`HALF_USEFUL`], in the finding
-/// and in the routes and operations it lists (d1). Their order stays: worst first by d1's own grade.
+/// The severity a report shows for a detector's own: at most `medium` unless it is in [`HALF_USEFUL`].
+pub(crate) fn shown_severity<'a>(detector: &str, own: &'a str) -> &'a str {
+    let capped = HALF_USEFUL.iter().all(|(name, _)| *name != detector);
+    if capped && matches!(own, "high" | "critical") {
+        "medium"
+    } else {
+        own
+    }
+}
+
+/// Lowers each finding, and the routes it lists, to [`shown_severity`]. Gives back the own severity of
+/// those it lowered, by id. The operations of a d1 finding keep theirs, so their order (worst first)
+/// and a baseline read it; whoever prints one asks `shown_severity`.
 pub(crate) fn cap_severity(
     findings: &mut [crate::engine::l5::finding::Finding],
-    d1_index: Option<&mut crate::engine::l5::finding::D1CohortIndex>,
-) {
-    let capped = |detector: &str| HALF_USEFUL.iter().all(|(name, _)| *name != detector);
-    let listed = d1_index
-        .filter(|_| capped(d1::DETECTOR))
-        .into_iter()
-        .flat_map(|index| index.operations.values_mut().flatten())
-        .map(|operation| &mut operation.severity);
-    let own = findings
-        .iter_mut()
-        .filter(|f| capped(&f.detector))
-        .flat_map(|f| {
-            let routes = f.cohort_contexts.iter_mut().flatten();
-            std::iter::once(&mut f.severity).chain(routes.map(|c| &mut c.severity))
-        });
-    for severity in own.chain(listed) {
-        if matches!(severity.as_str(), "high" | "critical") {
-            *severity = "medium".to_string();
+) -> std::collections::HashMap<String, String> {
+    let mut lowered = std::collections::HashMap::new();
+    for f in findings {
+        for c in f.cohort_contexts.iter_mut().flatten() {
+            c.severity = shown_severity(&f.detector, &c.severity).to_string();
+        }
+        let shown = shown_severity(&f.detector, &f.severity).to_string();
+        if shown != f.severity {
+            let own = std::mem::replace(&mut f.severity, shown);
+            lowered.insert(f.id.clone(), own);
         }
     }
+    lowered
 }
 
 /// What a run with `flag` (`--fail-on` or `--min-severity`) at a `level` above `medium` says: which of

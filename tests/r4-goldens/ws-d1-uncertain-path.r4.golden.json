@@ -7,10 +7,10 @@
   "findings": [
     {
       "detector": "d1-db-op-in-loop",
-      "id": "d1/11111111-d100-0000-0000-000000000002:Codeunit:63203#4f1cb1a45323c2e4642edf159d530eb5be1fac2d3889c1a8b6a22744289b7683/11111111-d100-0000-0000-000000000002:Codeunit:63203#4f1cb1a45323c2e4642edf159d530eb5be1fac2d3889c1a8b6a22744289b7683/op0",
-      "rootCauseKey": "d1/11111111-d100-0000-0000-000000000002:Codeunit:63203#4f1cb1a45323c2e4642edf159d530eb5be1fac2d3889c1a8b6a22744289b7683/11111111-d100-0000-0000-000000000002:Codeunit:63203#4f1cb1a45323c2e4642edf159d530eb5be1fac2d3889c1a8b6a22744289b7683/op0",
+      "id": "d1/11111111-d100-0000-0000-000000000002:Codeunit:63201#234129ee000c7de20fad2dc35dbe5676a8ba94802c5c0d9c411bf712350377a6/loop:for#0",
+      "rootCauseKey": "d1/11111111-d100-0000-0000-000000000002:Codeunit:63201#234129ee000c7de20fad2dc35dbe5676a8ba94802c5c0d9c411bf712350377a6/loop:for#0",
       "title": "Database operation inside a loop",
-      "rootCause": "A loop in Run reaches FindSet on D1U Customer in Touch, which has no loop of its own — the operation runs once per iteration of that loop.",
+      "rootCause": "A loop in Run reaches FindSet on D1U Customer in Touch, which has no loop of its own — the operation runs once per iteration of that loop.\nline 60, calls Enter: D1U Customer (FindSet 1) [medium]",
       "severity": "medium",
       "confidence": {
         "level": "possible",
@@ -52,13 +52,13 @@
       "primaryLocation": {
         "sourceUnitId": "ws:src/chain.al",
         "range": {
-          "startLine": 107,
+          "startLine": 58,
           "startColumn": 8,
-          "endLine": 107,
-          "endColumn": 26
+          "endLine": 59,
+          "endColumn": 23
         },
-        "enclosingRoutineId": "11111111-d100-0000-0000-000000000002:Codeunit:63203#4f1cb1a45323c2e4642edf159d530eb5be1fac2d3889c1a8b6a22744289b7683",
-        "syntaxKind": "call_expression"
+        "enclosingRoutineId": "11111111-d100-0000-0000-000000000002:Codeunit:63201#234129ee000c7de20fad2dc35dbe5676a8ba94802c5c0d9c411bf712350377a6",
+        "syntaxKind": "for_statement"
       },
       "evidencePath": [],
       "affectedObjects": [
@@ -180,7 +180,7 @@
           }
         }
       ],
-      "fingerprint": "a00b7395da468f6b"
+      "fingerprint": "b418818263ecc873"
     }
   ],
   "loopCatalog": [

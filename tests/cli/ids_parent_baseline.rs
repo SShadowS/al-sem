@@ -204,6 +204,13 @@
 //! with its baseline entry: `r0-corpus/ws-d34` (`359e46389835e5ab` to `bf32e4b2eafaa961`) and
 //! `r0-corpus/ws-xhop-loop` (`074fd34351d6c837` to `f1a3e153baaf51e4`). No stable id moved.
 //!
+//! Re-minted 2026-12-23 (ENG-1024, licensed by the orchestrator) at `12de9acde+ENG-1024`: d1 has one
+//! finding per loop, keyed by the loop, so d1's fingerprints moved in 17 fixtures. In 16 of them
+//! nothing else did. `r0-corpus/ws-rollup-multi-detector` was edited too (its loop now walks the key
+//! it changes): it gained d10's `2e4e154f981e71ea`, and the operation it names went from `…/op0` to
+//! `…/op2`. The stored baselines have ENG-963's new fields: `severity`, and for d1 `operations`, each
+//! with its severity.
+//!
 //! A recorded string is a stable id and nothing else (`stable_id_re`), so the
 //! record cannot move for the reason the migration legitimately moves other
 //! output: internal ids and the hashes derived from them.
