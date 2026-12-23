@@ -1245,4 +1245,10 @@ not by assertion.
   Edit. Bulk mechanical changes across many files are still one Edit per site (use
   `replace_all` within a file). Files a repo script generates (`gen-syntax`, golden
   regen, `rustfmt`) are the only exception.
+- **A new coord card needs one of two things** (owner, 2026-12-23; all lanes; cards that
+  existed before stay): (1) a real place in code where the problem happens (object, file,
+  line), or (2) a wrong answer someone can reproduce (the question or command, what it says,
+  what is right). Anything else becomes one line in `/coord/handoff/small-findings.md`, not a
+  card. Why: about three cards were created for each one solved. Private names stay in the
+  private card or that file, never in public text.
 - Exception: the alsem orchestrator lands lane branches on master only through `scripts/land --push`, after `ci-steps all` (or its GitHub CI equivalent), `cdo-gate` and the pre-submit record have passed. No other agent pushes to master.
