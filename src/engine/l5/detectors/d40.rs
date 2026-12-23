@@ -9,7 +9,11 @@
 //! "Loaded before the callsite" is lexical and lenient (any earlier load, even on
 //! one branch): the routine's own Get/Find*/Next/Init/Copy/TransferFields on the
 //! record, or an earlier call that hands the record `var` to a helper whose
-//! parameter role loads it (`record_load_points`, shared with d39). A routine
+//! parameter role loads it (`record_load_points`, shared with d39). When the engine cannot
+//! tell whether such a call loads the record (ENG-906: `LoadPoint::proven`), nothing is
+//! reported either, and the run's line on what was left out counts it (`maybeLoaded`,
+//! [`not_reported_line`]). Under `--single-app` a call into a dependency has no target, so
+//! d40 reports less there: silence is no clean result. A routine
 //! that forwards its own parameter is not blamed when that parameter's role
 //! requires it loaded at entry AND its callers are visible (`owner_is_judged`):
 //! the caller owns the load, and this detector judges the caller through that
@@ -37,10 +41,24 @@ use crate::engine::l5::detectors::{
     record_load_points,
 };
 use crate::engine::l5::finding::{Evidence, EvidenceStep, Finding, FixOption, id_list};
-use crate::engine::l5::registry::{DetectorError, DetectorOutput, DetectorStats};
+use crate::engine::l5::registry::{DetectorError, DetectorOutput, DetectorStats, NotReported};
 use crate::program::model::workspace::Model;
 
 pub(crate) const DETECTOR: &str = "d40-transitive-load-missing";
+
+/// The run's line on the arguments left out because an earlier call may have loaded the record.
+pub(crate) fn not_reported_line(left_out: &[NotReported]) -> String {
+    let n = left_out.len();
+    let what = if n == 1 {
+        "argument that needs"
+    } else {
+        "arguments that need"
+    };
+    format!(
+        "{DETECTOR}: {n} {what} a loaded record not reported: a call before may load it, and the \
+         engine cannot see whether it does."
+    )
+}
 
 pub fn detect_d40(
     resolved: &Model,
@@ -57,6 +75,7 @@ pub fn detect_d40(
     let mut skipped_caller_loaded = 0u64;
     let mut skipped_callee_unknown = 0u64;
     let mut skipped_caller_owns_load = 0u64;
+    let mut not_reported: Vec<NotReported> = Vec::new();
 
     for routine in &ws.routines {
         // roleOf(routine) !== "primary" → skip. Source-only ⇒ all primary.
@@ -139,10 +158,14 @@ pub fn detect_d40(
                     .map(Vec::as_slice)
                     .unwrap_or_default();
                 let source_id = binding.source_record_variable_id.as_deref();
-                let loaded_before = bucket.iter().any(|load| {
-                    before_anchor(load.anchor, &cs.source_anchor) && load.is_variable(source_id)
-                });
-                if loaded_before {
+                let loaded_before = |proven: bool| {
+                    bucket.iter().any(|load| {
+                        load.proven == proven
+                            && before_anchor(load.anchor, &cs.source_anchor)
+                            && load.is_variable(source_id)
+                    })
+                };
+                if loaded_before(true) {
                     skipped_caller_loaded += 1;
                     continue;
                 }
@@ -164,6 +187,14 @@ pub fn detect_d40(
                         .is_some_and(|r| r.requires_loaded_at_entry == EffectPresence::Yes)
                 {
                     skipped_caller_owns_load += 1;
+                    continue;
+                }
+                // Last, so that the line counts only would-be findings.
+                if loaded_before(false) {
+                    not_reported.push(NotReported {
+                        routine_id: routine.id.clone(),
+                        opt_in: None,
+                    });
                     continue;
                 }
 
@@ -263,5 +294,7 @@ pub fn detect_d40(
     stats.add_skip("callerLoaded", skipped_caller_loaded);
     stats.add_skip("calleeUnknown", skipped_callee_unknown);
     stats.add_skip("callerOwnsLoad", skipped_caller_owns_load);
+    stats.add_skip("maybeLoaded", not_reported.len() as u64);
+    stats.not_reported = not_reported;
     Ok(DetectorOutput::no_diag(findings, stats))
 }

@@ -68,9 +68,9 @@ pub(crate) fn dep_object_to_l3(o: &ProjectedObject) -> ModelObject {
                 target: t.clone(),
             })
             .collect(),
-        // The page write-surface booleans come from the symbols (#302). The ABI
-        // projection does not carry `SingleInstance` or a decl anchor.
-        single_instance: None,
+        // The page write-surface booleans (#302) and `SingleInstance` (ENG-414) come from
+        // the symbols. The ABI projection does not carry a decl anchor.
+        single_instance: o.single_instance,
         editable: o.page_props.editable,
         insert_allowed: o.page_props.insert_allowed,
         modify_allowed: o.page_props.modify_allowed,
@@ -360,6 +360,35 @@ mod tests {
     use super::*;
     use crate::engine::deps::projection::project_abi_to_index;
     use crate::engine::deps::symbol_reference::parse_symbol_reference;
+
+    /// ENG-414: a symbol-only codeunit carries its `SingleInstance`; absent stays unknown, and
+    /// a page with a property of that name has none.
+    /// DISCRIMINATION: `single_instance: None` in `dep_object_to_l3` fails "yes" and "no".
+    #[test]
+    fn a_symbol_only_codeunit_carries_single_instance() {
+        let json = r#"{"AppId":"g","Name":"D","Publisher":"p","Version":"1.0.0.0",
+            "Codeunits":[{"Id":1,"Name":"yes","Properties":[{"Name":"SingleInstance","Value":"1"}]},
+                         {"Id":2,"Name":"no","Properties":[{"Name":"SingleInstance","Value":"0"}]},
+                         {"Id":3,"Name":"absent"}],
+            "Pages":[{"Id":4,"Name":"page","Properties":[{"Name":"SingleInstance","Value":"1"}]}]}"#;
+        let abi = parse_symbol_reference(json);
+        assert_eq!(abi.error, None);
+        let projected = project_abi_to_index(&abi, "app");
+        let mut got: Vec<(String, Option<bool>)> = projected
+            .objects
+            .iter()
+            .map(dep_object_to_l3)
+            .map(|o| (o.name, o.single_instance))
+            .collect();
+        got.sort();
+        let want = [
+            ("absent", None),
+            ("no", Some(false)),
+            ("page", None),
+            ("yes", Some(true)),
+        ];
+        assert_eq!(got, want.map(|(n, s)| (n.to_string(), s)));
+    }
 
     /// ENG-750: a symbol-only table's model keys are its ENABLED keys, numbered
     /// among themselves (the PK is the first enabled key), with members

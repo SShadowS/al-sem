@@ -280,6 +280,14 @@ impl RecordRoleSummary {
             || self.initialises_param == EffectPresence::Yes
             || self.copies_into_param == EffectPresence::Yes
     }
+
+    /// One of the [`Self::puts_in_loaded_state`] facts is not known: the routine hands the
+    /// record on to code the engine does not see (ENG-906).
+    pub fn load_not_known(&self) -> bool {
+        self.loads_from_db_param == EffectPresence::Unknown
+            || self.initialises_param == EffectPresence::Unknown
+            || self.copies_into_param == EffectPresence::Unknown
+    }
 }
 
 /// A field list value: a sorted list of field ids, or a sentinel.

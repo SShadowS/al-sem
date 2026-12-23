@@ -939,6 +939,7 @@ fn not_reported_lines(
         .map(|(detector, records)| match *detector {
             super::detectors::d10::DETECTOR => super::detectors::d10::not_reported_line(records),
             super::detectors::d34::DETECTOR => super::detectors::d34::not_reported_line(records),
+            super::detectors::d40::DETECTOR => super::detectors::d40::not_reported_line(records),
             _ => format!("{detector}: {} not reported", records.len()),
         })
         .collect()

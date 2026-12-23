@@ -151,6 +151,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `UseTemporary` itself stands in an `#if`, the engine says it can't tell, and the write counts.
 - **`alsem impact`:** summary schema 31, so a cached base is built again.
 
+### Fixed (ENG-906: ENG-769 and ENG-414, calls that may load a record)
+
+- **`d40-transitive-load-missing` (opt-in) no longer reports a record that code the engine cannot
+  see may have loaded** (ENG-414). `Dep.Load(Rec); Reader(Rec);`, where `Load` takes the record as
+  `var` and its app ships only symbols, is no finding about `Reader` any more. The same holds for a
+  call the engine cannot resolve, an interface call, and a procedure that hands the record on to
+  such a call, assigns another record to its parameter (`Rec := Cached`) or uses `with`. The run
+  says how many arguments it left out for this. A record whose name needs quotes now counts as
+  loaded after its own `Get` or `Find`, here and in `d39-record-left-dirty-across-chain`, which now
+  sees its `Modify` too. With `--single-app`, where no call into a dependency can be followed, d40
+  therefore reports less: no finding is no clean result. Some cases are still reported wrongly
+  (ENG-967): for example a table procedure called on the record (`Rec.Reload()`), and a procedure
+  that only hands the record on to a call without a known target, which is every call into a
+  dependency with `--single-app`. The change in d39 is covered by tests only: it moved no finding on
+  the real code we compared.
+- A symbol-only codeunit now carries its `SingleInstance` property (ENG-414).
+
 ### Changed (ENG-746: d43 runs only when asked for)
 
 - **`d43-event-ishandled-skip` is no longer in the default set of `alsem analyze`.** Ask for it

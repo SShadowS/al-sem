@@ -153,6 +153,8 @@ pub struct ProjectedObject {
     pub page_controls: Vec<(String, String, String)>,
     /// A page's write-surface booleans (#302), forwarded from the ABI.
     pub page_props: crate::engine::deps::symbol_reference::AbiPageProps,
+    /// A codeunit's `SingleInstance` (ENG-414), forwarded from the ABI.
+    pub single_instance: Option<bool>,
     /// ENG-741: an Enum's or EnumExtension's values (`AbiObject::enum_values`).
     pub enum_values: Vec<crate::program::model::workspace::ModelEnumValue>,
 }
@@ -388,6 +390,7 @@ pub fn project_abi_to_index(abi: &SymbolReferenceAbi, app_guid: &str) -> Project
             inherent_commit_behavior: o.inherent_commit_behavior.clone(),
             page_controls: o.page_controls.clone(),
             page_props: o.page_props,
+            single_instance: o.single_instance,
             enum_values: o.enum_values.clone(),
         });
         for r in &o.routines {
