@@ -28,6 +28,10 @@ push_master() {
         "$(git -C "$BARE" -c user.name=x -c user.email=x@x commit-tree -p "$m" -m more "$m^{tree}")"
 }
 title() { echo "gate $(inp sha) $(inp request) $(inp nonce)"; }
+# GH_FAIL: a pattern; the first GH_FAIL_N calls it matches fail after half an answer.
+case "$*" in ${GH_FAIL:-no-call-matches-this})
+    n=$(cat "$S/failed" 2>/dev/null || echo 0); echo $((n + 1)) > "$S/failed"
+    [ "$n" -ge "$GH_FAIL_N" ] || { echo '{"half'; echo "HTTP 502" >&2; exit 1; } ;; esac
 case "$1 $2" in
 "auth status") exit "${GH_AUTH_RC:-0}" ;;
 "workflow run")
@@ -667,6 +671,14 @@ fn every_red_after_the_run_exists_is_final() {
         assert!(r.out.contains(why), "{env:?}: {}", r.out);
         assert_eq!(r.receipt, None, "{env:?}");
         assert_eq!(f.gate_refs(), "", "{env:?}");
+        // ⟨TLS-482⟩ A wrong answer is final: no read is made twice.
+        let log = f.log("gh.log");
+        let reads = || {
+            log.lines()
+                .filter(|l| l.starts_with("GH api ") || l.starts_with("GH run download "))
+        };
+        let once: std::collections::BTreeSet<_> = reads().collect();
+        assert_eq!(once.len(), reads().count(), "{env:?}: {log}");
     }
 }
 
@@ -805,6 +817,62 @@ fn another_origin_is_75_before_anything() {
     assert!(r.out.contains("origin is not SShadowS/al-sem"), "{}", r.out);
     assert_eq!(f.log("gh.log"), "");
     assert_eq!(f.log("push.log"), "");
+}
+
+/// ⟨TLS-482⟩ After a green run each read may fail a few times and still give the receipt; one
+/// that keeps failing gives none.
+#[test]
+fn a_read_after_a_green_run_is_tried_again() {
+    for (call, why) in [
+        ("api */actions/runs/77", "cannot read run 77"),
+        (
+            "api *key=gate-cache-mode-probe-77-*",
+            "cannot look up the cache probe gate-cache-mode-probe-77-1",
+        ),
+        (
+            "api *key=gate-cache-mode-probe-suite-*",
+            "cannot look up the cache probe gate-cache-mode-probe-suite-77-1",
+        ),
+        ("api */artifacts*", "cannot list run 77's artifacts"),
+        ("run download *", "cannot download run 77's receipt"),
+    ] {
+        let f = Fixture::new();
+        let r = f.run("run-test", &[("GH_FAIL", call), ("GH_FAIL_N", "2")]);
+        assert_eq!(r.code, Some(0), "{call}: {}", r.out);
+        assert!(r.receipt.is_some(), "{call}: {}", r.out);
+        assert_eq!(f.state("failed").trim(), "3", "{call}");
+
+        let f = Fixture::new();
+        let env = [
+            ("GH_FAIL", call),
+            ("GH_FAIL_N", "99"),
+            ("ALSEM_GH_GATE_TIMEOUT_S", "4"),
+        ];
+        let r = f.run("run-test", &env);
+        assert_eq!(r.code, Some(1), "{call}: {}", r.out);
+        assert!(r.out.contains(why), "{call}: {}", r.out);
+        assert_eq!(r.receipt, None, "{call}");
+        assert_eq!(f.gate_refs(), "", "{call}");
+    }
+}
+
+/// ⟨TLS-482⟩ A ref that can't be deleted costs a warning, not the receipt; the next run deletes it.
+#[test]
+fn a_ref_that_stays_does_not_cost_the_receipt() {
+    let f = Fixture::new();
+    let hook = f.bare.join("hooks/update");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    exe(&hook, r#"case "$3" in *[!0]*) ;; *) exit 1 ;; esac"#);
+    let r = f.run("run-test", &[]);
+    assert_eq!(r.code, Some(0), "{}", r.out);
+    assert!(r.receipt.is_some(), "{}", r.out);
+    assert!(r.out.contains("could not delete refs/gate/"), "{}", r.out);
+    assert_ne!(f.gate_refs(), "");
+    assert_eq!(f.journals(), 1);
+    std::fs::remove_file(&hook).unwrap();
+    let r = f.run("run-test", &[]);
+    assert_eq!(r.code, Some(0), "{}", r.out);
+    assert_eq!((f.gate_refs().as_str(), f.journals()), ("", 0));
 }
 
 /// A journal left by a dead gh-gate names a ref the next run deletes.
