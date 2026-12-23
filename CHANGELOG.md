@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (TLS-489: a slow machine could fail a cdo-slot test)
+
+- The tests' watchdog looked once for processes to end. It now looks until its test ends, so a
+  process that starts late is ended too.
+
 ### Added (TLS-487: CDO runs can use the second build host)
 
 - `scripts/build-host run --nuc` runs on the second build host and waits there. `--cdo --nuc` is a CDO
