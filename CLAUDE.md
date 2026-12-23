@@ -266,7 +266,8 @@ Every test still runs before a merge; the tiers decide HOW OFTEN each one runs.
 
 - **`.config/nextest.toml` needs no pre-submit record (TLS-162).** It holds test-runner settings and
   reaches no product build. Only that exact file, not the rest of `.config/`. A change there still
-  gets a review, because a filter, retries or a skip in it can hide a failing test.
+  gets a review, because a filter, retries or a skip in it can hide a failing test. (The table's list
+  of what is not product code does not name the file; this rule adds it.)
 - **Lane gates run on GitHub first (TLS-412).** `ALSEM_REMOTE_GATE=gh scripts/ci-steps task` (or
   `test`) pushes the commit to `refs/gate/<sha>/<nonce>` on the public repo (deleted after the run),
   starts `gate.yml` on master and waits for it. Green = `ci-steps: PASS (on GitHub, 7 steps)`; it
