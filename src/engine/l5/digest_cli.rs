@@ -6210,45 +6210,45 @@ pub(crate) mod tests {
     /// c25's 20 roots (round 2): the selectors after the owner, as the
     /// result index gave them.
     const C25_SELECTORS: [&str; 20] = [
-        "BCSendMail",
-        "SendMail(var Record \"CDO Document Template Line\", var Record \"CDO File\", var Record \"CDO Template Line Attachment\", var RecordRef, Text, Text, Text, Text, Text, Text, Text, Boolean, Integer, Boolean, Boolean, Boolean, Boolean, Boolean, Boolean)",
-        "SendMail(var Record \"CDO E-Mail Template Line\", var Record \"CDO File\", var Record \"CDO E-Mail Template Attachment\", var RecordRef, Text, Text, Text, Text, Text, Text, Text, Boolean, Integer, Boolean, Boolean, Boolean, Boolean)",
-        "SendMail(var Record \"CDO E-Mail Template Line\", var Record \"CDO File\", var Record \"CDO E-Mail Template Attachment\", var RecordRef, Text, Text, Text, Text, Text, Text, Text, Boolean, Integer, Boolean, Boolean, Boolean, Boolean, Boolean, Boolean, Dictionary of [Code[10], Text])",
-        "SetSendUsingBCEmailAccount",
-        "SendMail(var Record \"CDO Document Template Line\", var Record \"CDO File\", var Record \"CDO Template Line Attachment\", var RecordRef, Text, Text, Text, Text, Text, Text, Text, Boolean, Integer, Boolean, Boolean, Boolean, Boolean)",
-        "SealDocumentsBeforeSending",
-        "SendMSGraphMail",
-        "SendMail(var Record \"CDO E-Mail Template Line\", var Record \"CDO File\", var Record \"CDO E-Mail Template Attachment\", var RecordRef, Text, Text, Text, Text, Text, Text, Text, Boolean, Integer, Boolean, Boolean, Boolean, Boolean, Boolean, Boolean)",
-        "CreateLog(var Record \"CDO Document Template Line\", var Record \"CDO File\", var Record \"CDO Template Line Attachment\", var RecordRef, Text, Text, Text, Text, Text, Text, Boolean, Boolean)",
-        "WaitForMailLimit",
-        "StartEvents",
-        "InsertImageAttachmentsAsBase64",
-        "GetMailBodyAndCIDAttachemntsAsXmlDocument(var Record \"CDO Template Line Attachment\", Text)",
-        "EndEvents",
-        "SendMail(var Record \"CDO Document Template Line\", var Record \"CDO File\", var Record \"CDO Template Line Attachment\", var RecordRef, Text, Text, Text, Text, Text, Text, Text, Boolean, Integer, Boolean, Boolean, Boolean, Boolean, Boolean, Boolean, Dictionary of [Code[10], Text])",
-        "CreateLog(var Record \"CDO Document Template Line\", var Record \"CDO File\", var Record \"CDO Template Line Attachment\", var RecordRef, Text, Text, Text, Text, Text, Text, Boolean, Boolean, Dictionary of [Code[10], Text])",
-        "SetSendUsingAzureApp",
-        "GetMailBodyAndCIDAttachemntsAsXmlDocument(var Record \"CDO E-Mail Template Attachment\", Text)",
-        "SetSendUsingDOSMTP",
+        "PostLetter",
+        "SendNote(var Record \"Order Confirmation Setting\", var Record \"My Paper\", var Record \"Order Confirmation Enclosure\", var RecordRef, Text, Text, Text, Text, Text, Text, Text, Boolean, Integer, Boolean, Boolean, Boolean, Boolean, Boolean, Boolean)",
+        "SendNote(var Record \"Reminder Message Setting\", var Record \"My Paper\", var Record \"Reminder Message Enclosure Row\", var RecordRef, Text, Text, Text, Text, Text, Text, Text, Boolean, Integer, Boolean, Boolean, Boolean, Boolean)",
+        "SendNote(var Record \"Reminder Message Setting\", var Record \"My Paper\", var Record \"Reminder Message Enclosure Row\", var RecordRef, Text, Text, Text, Text, Text, Text, Text, Boolean, Integer, Boolean, Boolean, Boolean, Boolean, Boolean, Boolean, Dictionary of [Code[10], Text])",
+        "SetRouteUsingSharedMailbox",
+        "SendNote(var Record \"Order Confirmation Setting\", var Record \"My Paper\", var Record \"Order Confirmation Enclosure\", var RecordRef, Text, Text, Text, Text, Text, Text, Text, Boolean, Integer, Boolean, Boolean, Boolean, Boolean)",
+        "StampLettersBeforeDelivery",
+        "PostCourierNote",
+        "SendNote(var Record \"Reminder Message Setting\", var Record \"My Paper\", var Record \"Reminder Message Enclosure Row\", var RecordRef, Text, Text, Text, Text, Text, Text, Text, Boolean, Integer, Boolean, Boolean, Boolean, Boolean, Boolean, Boolean)",
+        "WriteMemo(var Record \"Order Confirmation Setting\", var Record \"My Paper\", var Record \"Order Confirmation Enclosure\", var RecordRef, Text, Text, Text, Text, Text, Text, Boolean, Boolean)",
+        "WaitForPostQuota",
+        "BeginNotify",
+        "EmbedPictureInsideLetterAsText",
+        "GetNoteTextAndAllEnclosuresAsJsonDocument(var Record \"Order Confirmation Enclosure\", Text)",
+        "EndNotify",
+        "SendNote(var Record \"Order Confirmation Setting\", var Record \"My Paper\", var Record \"Order Confirmation Enclosure\", var RecordRef, Text, Text, Text, Text, Text, Text, Text, Boolean, Integer, Boolean, Boolean, Boolean, Boolean, Boolean, Boolean, Dictionary of [Code[10], Text])",
+        "WriteMemo(var Record \"Order Confirmation Setting\", var Record \"My Paper\", var Record \"Order Confirmation Enclosure\", var RecordRef, Text, Text, Text, Text, Text, Text, Boolean, Boolean, Dictionary of [Code[10], Text])",
+        "SetRouteUsingCourier",
+        "GetNoteTextAndAllEnclosuresAsJsonDocument(var Record \"Reminder Message Enclosure Row\", Text)",
+        "SetRouteUsingPlane",
     ];
 
     /// One full summary row of c25's shape: identity, a long full answer,
     /// the totals, and the short answer `short`.
     fn c25_row(i: usize, selector: &str, short: &str) -> serde_json::Value {
-        let selector = format!("Codeunit \"CDO Send Mail Management\"::{selector}");
+        let selector = format!("Codeunit \"Outgoing Message Handler\"::{selector}");
         serde_json::json!({
             "routine": selector,
             "selector": selector,
-            "stableId": format!("f4b69b55-c90d-4937-8f53-2742898fa948:Codeunit:6175335#{i:064x}"),
-            "signature": "(var Record \"CDO Document Template Line\", var Record \"CDO File\")",
+            "stableId": format!("11111111-2222-3333-4444-555555555555:Codeunit:7000001#{i:064x}"),
+            "signature": "(var Record \"Order Confirmation Setting\", var Record \"My Paper\")",
             "analysis": "partial",
-            "answer": "writes: may write 15 tables (4 owned by this app, 11 by dependencies) and 1 \
-                       write on a table not resolved; 8 of them beyond Codeunit Email (8901)::Send \
-                       (entered at ws:src/Features/Email/Sending/CDOSendMailManagement.Codeunit.al:260)",
+            "answer": "writes: may write 16 tables (6 owned by this app, 10 by dependencies) and 1 \
+                       write on a table not resolved; 7 of them beyond Codeunit Email (8901)::Send \
+                       (entered at ws:src/Messages/Order/Posting/OutgoingMessageRouter.Codeunit.al:300)",
             "shortAnswer": short,
-            "effects": 221,
-            "effectsByType": {"DB_INSERT": 8, "DB_MODIFY": 3, "ERROR_IMPLICIT": 27, "HTTP": 7},
-            "summary": {"callerDependentTables": 1, "gaps": {"workspace": 3, "dependency": 14}},
+            "effects": 200,
+            "effectsByType": {"DB_INSERT": 6, "DB_MODIFY": 4, "ERROR_IMPLICIT": 30, "HTTP": 5},
+            "summary": {"callerDependentTables": 1, "gaps": {"workspace": 2, "dependency": 10}},
             "testStatus": "not loaded",
         })
     }
@@ -6259,15 +6259,15 @@ pub(crate) mod tests {
     /// persistence, uncertainty and test status. A wider selection still
     /// truncates under the overflow contract: `summaryTruncated`, and the
     /// complete index. Hand-stated rows (c25's selectors; short answers of
-    /// the longest shapes the render gives, the six SendMail overloads
+    /// the longest shapes the render gives, the six SendNote overloads
     /// sharing one).
     #[test]
     fn digest_summary_rows_fit_and_overflow_keeps_the_index() {
         use crate::engine::result_index::{INDEX_RESERVE_BYTES, ROWS_KEY};
-        let long = "may write 15 tables (4 owned by this app, 11 by dependencies), 1 write on a \
+        let long = "may write 16 tables (6 owned by this app, 10 by dependencies), 1 write on a \
                     table not resolved, caller-dependent writes on 1 table (only when the \
-                    caller's record is not temporary); commits: may; UI 3; HTTP 2; isolated \
-                    storage 4; errors 40; analysis partial (21 calls not resolved (6 in this \
+                    caller's record is not temporary); commits: may; UI 2; HTTP 3; isolated \
+                    storage 5; errors 30; analysis partial (20 calls not resolved (5 in this \
                     workspace))";
         let short = |i: usize| -> String {
             match i % 4 {
@@ -6286,7 +6286,7 @@ pub(crate) mod tests {
             .iter()
             .enumerate()
             .map(|(i, s)| {
-                let a = if s.starts_with("SendMail(") {
+                let a = if s.starts_with("SendNote(") {
                     long.to_string()
                 } else {
                     short(i)
@@ -6300,7 +6300,7 @@ pub(crate) mod tests {
             "status": "partial", "reasons": ["no-test-code", "test-apps-not-loaded"],
             "testProceduresConsidered": 0,
             "testAppsNotLoaded": ["Continia Document Output 365 - Test"],
-            "next": {"tool": "alsem_tests", "arguments": {"files": ["src/Features/Email/Sending/CDOSendMailManagement.Codeunit.al"]},
+            "next": {"tool": "alsem_tests", "arguments": {"files": ["src/Messages/Order/Posting/OutgoingMessageRouter.Codeunit.al"]},
                      "why": "selects the tests of the sibling test apps this engine does not load", "kind": "ordinary"},
         });
         let s = compact_digest_summary(head(), rows.clone(), Some(scope.clone()));
@@ -6390,15 +6390,12 @@ pub(crate) mod tests {
             serde_json::json!({"kind": "analysis-gap", "detail": "1 analysis gap(s) in cone"});
         let site = serde_json::json!({
             "kind": "open-world-dispatch",
-            "detail": "Provider.GetCache().GetSubscription in GetLicenseState",
-            "anchor": {"file": "dep:Continia Core:src/LicenseManagement.Codeunit.al", "line": 456},
+            "detail": "Shop.CurrentBasket().GetDiscount in GetOrderState",
+            "anchor": {"file": "dep:Shop Core:src/OrderState.Codeunit.al", "line": 42},
         });
         let b = first_blocker(&[meta.clone(), site]).unwrap();
         assert_eq!(b["kind"], "open-world-dispatch");
-        assert_eq!(
-            b["site"],
-            "dep:Continia Core:src/LicenseManagement.Codeunit.al:456"
-        );
+        assert_eq!(b["site"], "dep:Shop Core:src/OrderState.Codeunit.al:42");
         let b = first_blocker(&[meta]).unwrap();
         assert_eq!(b["kind"], "analysis-gap");
         assert!(b["site"].is_null());
@@ -7361,9 +7358,9 @@ pub(crate) mod tests {
     }
 
     /// Round-4 n10: "dependency routines entered that commit" counts distinct
-    /// ROUTINES, never crossings (CDO DocSave printed 3 for `Sales-Calc.
-    /// Discount`::OnRun once and `CSC Core`::IsAppActiveOrAskToActivate twice,
-    /// which are 2 routines at 3 call sites), and the ruled-out commits count
+    /// ROUTINES, never crossings (one answer counted a dependency routine
+    /// once for each call site that entered it, so a routine entered at two
+    /// call sites counted as two), and the ruled-out commits count
     /// the same way (they counted COMMIT ROWS: two dead rows of one crossing
     /// were 2). Hand-stated crossings: live COMMIT rows through `cs:a` (into
     /// `dep:Calc`), `cs:b` and `cs:c` (both into `dep:Core`), and `cs:g` (into

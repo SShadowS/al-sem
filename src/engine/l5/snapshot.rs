@@ -1568,8 +1568,8 @@ pub type StateIx = usize;
 /// Index into `CapabilitySnapshot::typed_edges` (after its sort and filter).
 pub type EdgeIx = usize;
 /// Stable routine id (the snapshot's routine identity).
-/// A state's stable routine id, shared (ENG-111): on CDO 1,229,877 projected states name only
-/// 4,685 routines, and as one `String` each they held 133 MiB of id text. A `SharedStr`
+/// A state's stable routine id, shared (ENG-111): on CDO hundreds of projected states name
+/// each routine, and as one `String` each they held 133 MiB of id text. A `SharedStr`
 /// compares, hashes, orders, prints and serializes as its text.
 pub type RoutineId = crate::program::str_pool::SharedStr;
 

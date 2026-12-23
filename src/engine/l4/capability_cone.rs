@@ -1731,10 +1731,10 @@ fn typed_edge_graph(
 /// about the SAME table collide, one of the two is discarded at every reduction
 /// site, and which one survives is decided by distance / `rep_key` / BFS arrival
 /// — none of which is about evidence quality. On the pinned CDO baseline
-/// (CROSS-APP scope) that hid a physical obligation behind a temp one at 1,755
-/// keys: 292 of them WRITES across 222 routines, and **1,463 of them READS** —
-/// the read set is the bigger mover, by roughly 5x. Source-only scope: 820
-/// hidden, 89 writes and 731 reads.
+/// (CROSS-APP scope) that hid a physical obligation behind a temp one for
+/// writes, and for **many more READS** —
+/// the read set is the bigger mover, by roughly 5x. Source-only scope hid
+/// about half as many, reads leading there too.
 ///
 /// Splitting the classes is what makes the fix ADDITIVE: no reduction site
 /// changes its comparison, the widened key's candidate group is a SUBSET of the
@@ -3997,7 +3997,7 @@ pub(crate) mod raw_fold_hook {
 type Digest32 = [u8; 32];
 
 /// An incremental BLAKE3 over length-delimited parts. (BLAKE3, not SHA-256:
-/// a cold fold fingerprints every non-root cone, 4.7 M entries on CDO, and
+/// a cold fold fingerprints every non-root cone, millions of entries, and
 /// SHA-256 over them cost about 2 s of the cold fold.)
 struct Hasher(blake3::Hasher);
 
