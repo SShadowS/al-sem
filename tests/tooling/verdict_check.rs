@@ -58,8 +58,8 @@ fn each_row_is_held_to_its_verdict_and_its_card() {
     let t = tempfile::tempdir().unwrap();
     let (tsv, reports) = (t.path().join("t.tsv"), t.path().join("r"));
     std::fs::create_dir(&reports).unwrap();
-    let removed = reports.join("removed-detectors.json");
-    std::fs::write(&removed, "[]").unwrap();
+    let ids = reports.join("detectors.json");
+    std::fs::write(&ids, r#"{"asked": ["d1"], "removed": []}"#).unwrap();
     let judge = |rows: &[Row], ran: &[&str], found: &[Found]| {
         table(&tsv, COMMIT, rows);
         std::fs::write(reports.join("A.json"), report(ran, found)).unwrap();
@@ -136,14 +136,16 @@ fn each_row_is_held_to_its_verdict_and_its_card() {
         assert_eq!(code, Some(2), "{bad:?}: {text}");
         assert!(text.contains("a bad or repeated row"), "{bad:?}: {text}");
     }
-    // A run that did not finish has no list of removed detectors: refused.
-    std::fs::remove_file(&removed).unwrap();
+    // ⟨TLS-485⟩ Nor does one without a row that was asked for: a finding may be under it now.
+    std::fs::write(&ids, r#"{"asked": ["d1", "d1-new"], "removed": []}"#).unwrap();
     let (code, text) = judge(&two[..1], &["d1"], same);
     assert_eq!(code, Some(2), "{text}");
-    assert!(
-        text.contains("removed-detectors.json cannot be read"),
-        "{text}"
-    );
+    assert!(text.contains("detectors ran: ['d1-new']"), "{text}");
+    // A run that did not finish has no list of detectors: refused.
+    std::fs::remove_file(&ids).unwrap();
+    let (code, text) = judge(&two[..1], &["d1"], same);
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("detectors.json cannot be read"), "{text}");
 }
 
 /// The whole run: only the table's commit, unchanged; every detector by name; one alsem
@@ -166,21 +168,34 @@ fn a_run_asks_for_every_detector_on_the_commit_it_names() {
     let head = String::from_utf8_lossy(&head).trim().to_string();
     let (asked, broken) = (t.path().join("asked"), t.path().join("broken"));
     let alsem = t.path().join("alsem");
-    // The real one says it so, exit 3; with `broken` it writes a whole report and exits 2.
-    std::fs::write(
-        &alsem,
-        format!(
-            "#!/bin/sh\necho \"$*\" >> '{asked}'\ngrep -q 'System Application' \
-             \"$2/al-sem.dependencies.json\" || exit 9\ncase \"$*\" in *d-old*) echo \
-             'al-sem: Unknown detector: d-old' >&2; exit 3;; *d-gone*) echo 'al-sem: Detector \
-             d-gone was removed: why.' >&2; exit 3;; esac\ncat <<'EOF'\n{report}\nEOF\n\
-             [ ! -e '{broken}' ] || exit 2\n",
-            asked = asked.display(),
-            broken = broken.display(),
-            report = report(&["d1"], &[("d1", "aa", "x.al", 7)]),
-        ),
-    )
-    .unwrap();
+    let has = |ids: &[&str]| {
+        let rules: Vec<_> = ids.iter().map(|d| serde_json::json!({"id": d})).collect();
+        serde_json::json!({"runs": [{"tool": {"driver": {"rules": rules}}}]}).to_string()
+    };
+    // Its SARIF report lists its detectors; one it does not have is an error, as in the real
+    // one; the finding of d1-new only comes when asked for. With `broken` it writes a whole
+    // report and exits 2.
+    let write_alsem = |sarif: &str| {
+        std::fs::write(
+            &alsem,
+            format!(
+                "#!/bin/sh\ncase \"$*\" in *' sarif') echo '{sarif}'; exit 0;; esac\n\
+                 echo \"$*\" >> '{asked}'\ngrep -q 'System Application' \
+                 \"$2/al-sem.dependencies.json\" || exit 9\ncase \"$*\" in *d8-old*) exit 3;; \
+                 *d1-new*) echo '{both}';; *) echo '{one}';; esac\n\
+                 [ ! -e '{broken}' ] || exit 2\n",
+                asked = asked.display(),
+                broken = broken.display(),
+                one = report(&["d1-x"], &[("d1-x", "aa", "x.al", 7)]),
+                both = report(
+                    &["d1-x", "d1-new"],
+                    &[("d1-x", "aa", "x.al", 7), ("d1-new", "bb", "x.al", 8)]
+                ),
+            ),
+        )
+        .unwrap();
+    };
+    write_alsem(&has(&["d1-x", "d1-new", "d10-other"]));
     std::fs::set_permissions(&alsem, std::fs::Permissions::from_mode(0o755)).unwrap();
     let tsv = t.path().join("t.tsv");
     let go = |out: &str| {
@@ -195,25 +210,28 @@ fn a_run_asks_for_every_detector_on_the_commit_it_names() {
         ])
     };
     let rows = [
-        ("d-gone", "ff", 9, "", "FALSE", "ENG-3"),
-        ("d-old", "ee", 9, "", "FALSE", "ENG-2"),
-        ("d1", "aa", 7, "", "TRUE", ""),
+        ("d8-old", "ee", 9, "", "FALSE", "ENG-2"),
+        ("d1-x", "aa", 7, "", "TRUE", ""),
     ];
     table(&tsv, &head, &rows);
     let (code, text) = go("o1");
     assert_eq!(code, Some(0), "{text}");
-    for d in ["d-gone", "d-old"] {
-        assert!(
-            text.contains(&format!("no detector {d} any more")),
-            "{text}"
-        );
-    }
+    assert!(text.contains("no detector d8-old any more"), "{text}");
     let calls = || std::fs::read_to_string(&asked).unwrap();
-    let last: Vec<_> = calls()
-        .lines()
-        .map(|l| l.rsplit(' ').next().unwrap().to_string())
-        .collect();
-    assert_eq!(last, ["d-gone,d-old,d1", "d-gone,d1", "d1"]);
+    // Asked once, with the other id of the same number, not with d10's.
+    assert_eq!(calls().lines().count(), 1, "{}", calls());
+    assert!(calls().trim_end().ends_with(" d1-new,d1-x"), "{}", calls());
+
+    // ⟨TLS-485⟩ A finding that went on under an id without a row does not count as gone.
+    table(&tsv, &head, &[("d1-x", "ab", 8, "", "FALSE", "ENG-4")]);
+    let (code, text) = go("o1b");
+    assert_eq!(code, Some(1), "{text}");
+    let says = "gone after ENG-4, but read this: d1-x ab";
+    assert!(
+        text.contains(says) && text.contains("same finding: bb"),
+        "{text}"
+    );
+    table(&tsv, &head, &rows);
     let status = crate::git::run(&bc, &["status", "--porcelain"]).stdout;
     assert!(status.is_empty(), "the checkout was changed");
 
@@ -238,6 +256,11 @@ fn a_run_asks_for_every_detector_on_the_commit_it_names() {
     std::fs::remove_dir_all(bc.join("src/.alpackages")).unwrap();
     std::fs::write(&broken, "").unwrap();
     refused("o4", "alsem analyze exit 2");
+    // So is one that has none of them, or does not list its detectors: every row would count as gone.
+    write_alsem(&has(&["d10-other"]));
+    refused("o6", "has none of the table's detectors");
+    write_alsem("{}");
+    refused("o5", "does not list its detectors");
 }
 
 /// The table in the repo is one the script accepts (it then asks for the reports).
