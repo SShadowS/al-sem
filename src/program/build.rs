@@ -1136,6 +1136,15 @@ fn dedup_objects(objects: &mut Vec<ObjectNode>) {
                 kept.interface_bases.push(name);
             }
         }
+        // ENG-682 (review): the lowerer marks every column of a whole-object copy `conditional`,
+        // as it does a field, so a column one copy lacks is marked already.
+        for column in std::mem::take(&mut dup.query_columns) {
+            if !kept.query_columns.contains(&column) {
+                kept.query_columns.push(column);
+            }
+        }
+        // Two files may hold the copies.
+        kept.parse_incomplete |= dup.parse_incomplete;
         kept.closed_enum &= dup.closed_enum;
         // ENG-142 (review, sol r2): internal only when every copy is: a copy
         // that is public in some build can be named, and implemented, by any app
@@ -3594,6 +3603,22 @@ codeunit 50110 "Repro Obj Sub"
                 "{:?}",
                 objects[0].enum_impls
             );
+        }
+    }
+
+    /// ENG-682 (review): two copies in two files, one of them with a parse error: the object may
+    /// have lost members, whichever copy comes first. Break: drop the `parse_incomplete` line.
+    #[test]
+    fn dedup_objects_is_incomplete_when_any_copy_is() {
+        let mut clean = crate::program::node_extract::test_fixtures::fully_populated_object_node();
+        clean.parse_incomplete = false;
+        let mut damaged = clean.clone();
+        damaged.parse_incomplete = true;
+        for pair in [[clean.clone(), damaged.clone()], [damaged, clean]] {
+            let mut objects = pair.to_vec();
+            dedup_objects(&mut objects);
+            assert_eq!(objects.len(), 1);
+            assert!(objects[0].parse_incomplete);
         }
     }
 

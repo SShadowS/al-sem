@@ -175,6 +175,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   answer a wrong `no` for the tables an import writes and for `reaches-ui`. They now count as runs,
   as with parentheses. On a query with a column named `Open`, `Q.Open` reads the column and runs
   nothing; it is `unknown` when the column has a `Method` or only some builds or versions have it.
+- A query declared as two whole copies, one in each arm of an `#if`, now keeps the columns of both;
+  it kept the first copy's. A column with two different source fields has no known type. An object
+  with a syntax error in any of its copies counts as damaged, not only when the first copy has it.
 
 ### Fixed (ENG-933: a damaged lookup page beside a clean one)
 

@@ -447,3 +447,82 @@ fn a_member_whose_code_is_not_loaded_is_a_call() {
         ],
     );
 }
+
+/// `first` and `second`, two whole copies of one object in the two arms of an `#if`.
+fn copies(first: &str, second: &str) -> String {
+    format!("#if CLEAN\n{first}#else\n{second}#endif\n")
+}
+
+/// ENG-682 (review): a query declared as two whole `#if` copies keeps the columns of both.
+/// `build::dedup_objects` kept the first copy's only: a column `Open` in the second one did not
+/// take the value, so the query surely ran, and `Kind` had the first copy's type.
+/// DISCRIMINATION, in `build::dedup_objects`: do not merge `query_columns`: `Second` and `Kind`
+/// read `no`.
+#[test]
+fn whole_copies_of_a_query_keep_the_columns_of_each() {
+    let query = |id: u32, name: &str, column: &str| {
+        format!(
+            "query {id} \"{name}\"\n{{\n    elements\n    {{\n        dataitem(D; \"N Kinds\")\n        {{\n            column({column}) {{ }}\n        }}\n    }}\n}}\n"
+        )
+    };
+    let source = [
+        tables(),
+        "enum 50080 \"N Kind\"\n{\n    value(0; A) { }\n}\n".into(),
+        table(
+            50080,
+            "N Kinds",
+            "field(2; E; Enum \"N Kind\") { }\n        field(3; N; Integer) { }",
+            "",
+        ),
+        copies(
+            &query(50080, "N Second", "Other; N"),
+            &query(50080, "N Second", "Open; N"),
+        ),
+        copies(
+            &query(50081, "N First", "Open; N"),
+            &query(50081, "N First", "Other; N"),
+        ),
+        copies(
+            &query(50082, "N Types", "Kind; E"),
+            &query(50082, "N Types", "Kind; N"),
+        ),
+        r#"codeunit 50086 "N Copies"
+{
+    procedure Second()
+    var
+        Q: Query "N Second";
+    begin
+        if Q.Open then
+            exit;
+    end;
+
+    procedure First()
+    var
+        Q: Query "N First";
+    begin
+        if Q.Open then
+            exit;
+    end;
+
+    procedure Kind()
+    var
+        Q: Query "N Types";
+    begin
+        if Q.Kind.AsInteger() = 1 then
+            exit;
+    end;
+}
+"#
+        .into(),
+    ]
+    .concat();
+    check(
+        &source,
+        "writes-table:N Log",
+        &[
+            ("N Copies::Second", "unknown"),
+            ("N Copies::First", "unknown"),
+            ("N Copies::Kind", "unknown"),
+        ],
+    );
+}
