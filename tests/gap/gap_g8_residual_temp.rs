@@ -142,18 +142,13 @@ fn case_a_global_temporary_record_ops_resolve_known_true() {
 }
 
 #[test]
-fn case_a_d1_downgrades_global_temp_in_loop_insert_to_info() {
+fn case_a_d1_leaves_out_global_temp_in_loop_insert() {
     let files = [al("G8Dispatcher", DISPATCHER_SRC)];
     let findings = run_gap_detectors(&files, &["d1-db-op-in-loop"]);
-    let non_info: Vec<_> = findings.iter().filter(|f| f.severity != "info").collect();
     assert!(
-        non_info.is_empty(),
-        "d1 must downgrade in-loop ops on the codeunit-global temporary record \
-         to info (Known(true) tempness); got: {:?}",
-        non_info
-            .iter()
-            .map(|f| (&f.severity, &f.title))
-            .collect::<Vec<_>>()
+        findings.is_empty(),
+        "d1 must leave out in-loop ops on the codeunit-global temporary record \
+         (Known(true) tempness, ENG-754); got: {findings:#?}"
     );
 }
 
@@ -235,23 +230,14 @@ codeunit 50986 "G8 Fwd Dispatcher Plain"
 "#;
 
 #[test]
-fn case_a_forwarded_global_temp_resolves_info_along_path() {
+fn case_a_forwarded_global_temp_is_left_out_along_path() {
     let files = [al("G8FwdDispatcher", FORWARDING_SRC)];
     let findings = run_gap_detectors(&files, &["d1-db-op-in-loop"]);
     assert!(
-        !findings.is_empty(),
-        "the transitive loop→call→Insert path must produce a d1 finding"
-    );
-    let non_info: Vec<_> = findings.iter().filter(|f| f.severity != "info").collect();
-    assert!(
-        non_info.is_empty(),
+        findings.is_empty(),
         "the by-var-forwarded GLOBAL temp record must resolve Known(true) along \
-         the path (promoted-global binding → PD substitution) and downgrade to \
-         info; got: {:?}",
-        non_info
-            .iter()
-            .map(|f| (&f.severity, &f.title))
-            .collect::<Vec<_>>()
+         the path (promoted-global binding → PD substitution), so d1 leaves it \
+         out (ENG-754); got: {findings:#?}"
     );
 }
 
@@ -361,8 +347,9 @@ fn case_b_keyword_temp_by_var_param_resolves_known_true() {
 }
 
 #[test]
-fn case_b_d1_downgrades_keyword_temp_param_loop_insert_to_info() {
-    // Only the keyword-temp routine in scope: every d1 finding must be info.
+fn case_b_d1_leaves_out_a_keyword_temp_param_only_for_a_temporary_caller() {
+    // ENG-754: BC takes a physical record for a `var ... temporary` parameter and
+    // writes it, so the keyword alone proves nothing: the callers decide.
     let single = r#"
 table 50982 "G8 Upgrade Buffer"
 {
@@ -384,17 +371,27 @@ codeunit 50983 "G8 Upgrade Mgt"
     end;
 }
 "#;
-    let files = [al("G8UpgradeMgt", single)];
-    let findings = run_gap_detectors(&files, &["d1-db-op-in-loop"]);
-    let non_info: Vec<_> = findings.iter().filter(|f| f.severity != "info").collect();
+    let caller = r#"
+codeunit 50984 "G8 Upgrade Caller"
+{
+    procedure Load()
+    var
+        TempLocal: Record "G8 Upgrade Buffer" temporary;
+        UpgradeMgt: Codeunit "G8 Upgrade Mgt";
+    begin
+        UpgradeMgt.GetUpgradeData(TempLocal);
+    end;
+}
+"#;
+    let alone = [al("G8UpgradeMgt", single)];
+    let kept = run_gap_detectors(&alone, &["d1-db-op-in-loop"]);
+    assert_eq!(kept.len(), 1, "no caller seen keeps it; got: {kept:#?}");
+
+    let called = [al("G8UpgradeMgt", single), al("G8UpgradeCaller", caller)];
+    let findings = run_gap_detectors(&called, &["d1-db-op-in-loop"]);
     assert!(
-        non_info.is_empty(),
-        "d1 must downgrade the in-loop Insert on a keyword-temp by-var param to \
-         info; got: {:?}",
-        non_info
-            .iter()
-            .map(|f| (&f.severity, &f.title))
-            .collect::<Vec<_>>()
+        findings.is_empty(),
+        "a temporary caller drops it; got: {findings:#?}"
     );
 }
 

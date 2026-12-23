@@ -8,8 +8,8 @@
 //! `detect_d1` no longer walks every simple path (the old `walk_evidence`
 //! exhaustive enumeration, silently truncated at a 500-node budget). Instead:
 //!   1. [`enumerate_direct_ops`] — the production direct-op (old branch (a))
-//!      enumeration + the `candidatesConsidered`/`skipped_*`/`downgradedToInfo`
-//!      stat counting (the branch-(b) callsite skips are counted alongside).
+//!      enumeration + the `candidatesConsidered`/`skipped_*` stat counting (the
+//!      branch-(b) callsite skips are counted alongside).
 //!   2. [`build_d1_graph_by_code`] (`d1_graph`) — the compact filtered call graph + the
 //!      in-loop-call seed set.
 //!   3. [`search_loops`] (`d1_reach`) — one unbounded multi-source label search
@@ -23,6 +23,15 @@
 //!      confidence, `evidence_path`, temp/setup notes and wording — all from the
 //!      SAME context (fixing the old best-confidence-across-loops mismatch). The
 //!      non-winner witnesses become `additional_paths`.
+//!
+//! ENG-754: an operation whose record is proven temporary on EVERY path gives no
+//! finding (skip `temporaryRecord`, and one line per run): it costs no SQL round
+//! trip. One physical or uncertain path keeps it. Still reported on a temporary
+//! record: `CalcFields` of a FlowField, which queries the flow's tables, and (at
+//! `info`) an operation that computes a FlowField over a table not proven temporary
+//! (`computes_physical_flow_field`), whose trigger or table-event subscriber may
+//! reach a physical table (`ops_running_physical_code`), or whose record is only
+//! temporary by a `var` parameter's keyword (`resting_on_a_keyword`).
 //!
 //! `id = root_cause_key = "d1/{terminal_routine_id}/{op_id}"` — TERMINAL-based
 //! identity (the schema change: the old per-loop `d1/{loop}/{routine}/{op}` ids
@@ -47,8 +56,10 @@ use std::collections::BTreeMap;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use crate::engine::l4::combined_graph::CombinedEdge;
+use crate::engine::l4::combined_graph::{CombinedEdge, SOURCE_LOST};
+use crate::program::body::features::RECEIVER_PARAM_INDEX;
 use crate::program::model::calls::ConfiguredSites;
+use crate::program::model::flow_fields::{auto_calculates_unknown_table, receiver_key};
 use crate::program::model::workspace::ModelTable;
 use crate::program::model::workspace::{Model, ModelEntities, ModelRecordOperation, ModelRoutine};
 // Only the `search_loops`/`WalkResult` shadow oracle still handles OWNED
@@ -57,13 +68,17 @@ use crate::program::model::workspace::{Model, ModelEntities, ModelRecordOperatio
 #[cfg(test)]
 use crate::engine::l4::summary::Uncertainty;
 use crate::engine::l5::actionable_anchor::pick_actionable_anchor;
-#[cfg(test)]
-use crate::engine::l5::capability_query::{EffectPresence, touches_db_derived};
+use crate::engine::l5::capability_query::{EffectPresence, touches_physical_table_derived};
+use crate::engine::l5::closed_world_temp::{
+    Call, UnresolvedCalls, passed, passed_to_keyword_params,
+};
 use crate::engine::l5::confidence::{UncertaintyLite, to_confidence};
 use crate::engine::l5::d1_cohort::{
-    GroupBitmap, LoopSetId, LoopSetRegistry, UncertaintyId, reachable_verdicts_of,
+    GroupBitmap, LoopSetId, LoopSetRegistry, UncertaintyId, only_temporary, reachable_verdicts_of,
 };
-use crate::engine::l5::d1_graph::{arms_add_a_terminal, build_d1_graph_by_code};
+use crate::engine::l5::d1_graph::{
+    arms_add_a_terminal, build_d1_graph_by_code, edge_at_arm_site, edge_kind_binding_ok,
+};
 use crate::engine::l5::d1_reach::{D1CohortRun, DirectOp, search_loops_cohorts};
 #[cfg(test)]
 use crate::engine::l5::d1_reach::{LoopTerminalAgg, search_loops};
@@ -72,8 +87,7 @@ use crate::engine::l5::d1_witness::StepInterner;
 use crate::engine::l5::detector_context::OwnedUncertainties;
 use crate::engine::l5::detector_context::{DetectorContext, UncertaintyIndex};
 use crate::engine::l5::detectors::{
-    anchor_of, is_known_temp, is_terminator_next, op_targets_virtual_system_table,
-    unquoted_field_name,
+    anchor_of, is_terminator_next, op_targets_virtual_system_table, unquoted_field_name,
 };
 use crate::engine::l5::finding::{
     D1CohortContext, D1CohortIndex, Evidence, EvidenceStep, Finding, FindingConfidence, FixOption,
@@ -81,9 +95,11 @@ use crate::engine::l5::finding::{
 };
 #[cfg(test)]
 use crate::engine::l5::finding::{LoopContext, id_list};
-use crate::engine::l5::op_classification::{classify_op, is_db_touching_class};
+use crate::engine::l5::op_classification::{classify_op, is_db_touching_class, is_db_write};
 use crate::engine::l5::path_merge::{annotate_root_cause, sev_rank};
-use crate::engine::l5::registry::{CONFIGURED_ONLY, DetectorError, DetectorOutput, DetectorStats};
+use crate::engine::l5::registry::{
+    CONFIGURED_ONLY, DetectorError, DetectorOutput, DetectorStats, NotReported,
+};
 use crate::engine::l5::table_display::{DescribeOp, describe_table};
 use crate::engine::perf_trace as pt;
 
@@ -95,6 +111,8 @@ use crate::engine::perf_trace as pt;
 // `#[cfg(test)]`-gated: it never enters a release build.
 #[cfg(test)]
 use crate::engine::l4::effect_lattice::TempStateKind;
+#[cfg(test)]
+use crate::engine::l5::capability_query::touches_db_derived;
 #[cfg(test)]
 use crate::engine::l5::closed_world_temp::ClosedWorldTempParams;
 #[cfg(test)]
@@ -1281,10 +1299,10 @@ pub(crate) fn detect_d1_premerge(resolved: &Model, ctx: &DetectorContext) -> Vec
 
 /// The d1 `DetectorStats` counters the production enumeration accumulates. The
 /// branch-(a) direct-op ladder yields `candidates_considered` /
-/// `skipped_parse_incomplete` / `skipped_virtual_table` / `downgraded_to_info`;
-/// the branch-(b) in-loop-call ladder yields `skipped_opaque_callee` /
-/// `skipped_dynamic_dispatch` (the production seeds themselves are built by
-/// `build_d1_graph`, which does not surface those skip reasons).
+/// `skipped_parse_incomplete` / `skipped_virtual_table`; the branch-(b)
+/// in-loop-call ladder yields `skipped_opaque_callee` / `skipped_dynamic_dispatch`
+/// (the production seeds themselves are built by `build_d1_graph`, which does not
+/// surface those skip reasons).
 #[derive(Default)]
 struct DirectOpStats {
     candidates_considered: usize,
@@ -1292,7 +1310,6 @@ struct DirectOpStats {
     skipped_opaque_callee: u64,
     skipped_dynamic_dispatch: u64,
     skipped_virtual_table: u64,
-    downgraded_to_info: u64,
     skipped_configured_only: u64,
 }
 
@@ -1303,8 +1320,8 @@ struct DirectOpStats {
 /// terminator-`Next`, G-6 virtual-system-table) as a [`DirectOp`] the
 /// reachability search folds into its per-`(loop, terminal-op)` aggregation, PLUS
 /// the [`DirectOpStats`]. Every predicate mirrors the OLD `detect_d1_premerge`
-/// ladder EXACTLY so the reported stats are byte-identical (pinned by
-/// `tests/cli/d1_downgraded_to_info_oracle.rs` + the cli-a stats goldens).
+/// ladder EXACTLY so the reported stats are byte-identical (pinned by the cli-a
+/// stats goldens).
 fn enumerate_direct_ops<'a>(
     ws: &'a ModelEntities,
     ctx: &DetectorContext,
@@ -1380,15 +1397,6 @@ fn enumerate_direct_ops<'a>(
             ) {
                 configured_only_sites.insert(op.id.as_str());
                 continue;
-            }
-            // downgradedToInfo: PER DIRECT IN-LOOP OP (mirrors d1.ts:320-322). A
-            // known-temp FlowField-gated CalcFields/SetAutoCalcFields still FIRES
-            // (RV-1), so it is excluded here so the stat tracks the ops that
-            // genuinely downgrade.
-            let flowfield_gated_direct = FLOWFIELD_GATED_OPS.contains(&op.op.as_str())
-                && flowfield_gate_blocks_downgrade(op, &ctx.table_by_id);
-            if is_known_temp(op, routine) && !flowfield_gated_direct {
-                s.downgraded_to_info += 1;
             }
             out.push(DirectOp {
                 routine,
@@ -1747,8 +1755,11 @@ fn assemble_cohort_findings(
     run: &D1CohortRun,
     ctx: &DetectorContext,
     role_by_routine: &HashMap<&str, &str>,
-) -> (Vec<Finding>, LoopSetRegistry) {
+    runs_code: &HashSet<&str>,
+    keyword: &HashMap<&str, u8>,
+) -> (Vec<Finding>, LoopSetRegistry, Vec<NotReported>) {
     let mut registry = LoopSetRegistry::new();
+    let mut temporary: Vec<NotReported> = Vec::new();
     // Hash-cons for the witness steps the findings are about to RETAIN. The sink's
     // copies are transient (freed with the run); these are not, and they repeat
     // 4.29x across cohorts on Base App 8020. Local, so it is dropped with this
@@ -1852,6 +1863,35 @@ fn assemble_cohort_findings(
             .first()
             .map(|s| s.routine_id.as_str())
             .unwrap_or(terminal_routine.id.as_str());
+
+        // ENG-754: temporary on every path of every loop, and it neither runs code that may reach a
+        // physical table nor computes a FlowField over one, so no SQL round trip. Every verdict a
+        // loop reaches the op with counts, not the winner's alone. Counted where the loop is, as
+        // `--scope` keeps the finding.
+        // A kept one says why.
+        let kept_note = if computes_physical_flow_field(terminal_op, terminal_routine) {
+            NOTE_TEMP_FLOWFIELD
+        } else if runs_code.contains(terminal_op.id.as_str()) {
+            NOTE_TEMP_RUNS_CODE
+        } else if let Some(p) = keyword
+            .get(terminal_op.id.as_str())
+            .filter(|p| **p != passed::TEMPORARY)
+        {
+            if p & !passed::TEMPORARY == passed::UNNAMED {
+                NOTE_TEMP_UNNAMED
+            } else {
+                NOTE_TEMP_KEYWORD
+            }
+        } else if only_temporary(&tc.verdict_sets) {
+            temporary.push(NotReported {
+                routine_id: loop_routine_id.to_string(),
+                opt_in: None,
+            });
+            continue;
+        } else {
+            NOTE_TEMPORARY
+        };
+
         let loop_routine = ctx.routine_by_id.get(loop_routine_id).copied();
         let loop_routine_name = loop_routine.map(|r| r.name.as_str()).unwrap_or("");
 
@@ -1951,7 +1991,7 @@ fn assemble_cohort_findings(
         let root_cause_key = id.clone();
 
         let temp_note = match winner_ck.verdict {
-            TempVerdict::Temporary => NOTE_TEMPORARY,
+            TempVerdict::Temporary => kept_note,
             TempVerdict::Uncertain => NOTE_UNCERTAIN,
             TempVerdict::FlowFieldGated => NOTE_TEMP_FLOWFIELD,
             TempVerdict::Physical => "",
@@ -2105,7 +2145,191 @@ fn assemble_cohort_findings(
         out.push(finding);
     }
 
-    (out, registry)
+    (out, registry, temporary)
+}
+
+/// ENG-754: the record operations (by id) whose trigger or table-event subscriber reaches a physical
+/// table, or may: code not seen counts. d1 does not start from an operation's trigger (ENG-350), so
+/// a loop over a temporary record would else say nothing of the writes that code does.
+fn ops_running_physical_code<'a>(model: &'a Model, ctx: &'a DetectorContext) -> HashSet<&'a str> {
+    let reaches_none = |to: &str| {
+        ctx.summaries.get(to).is_some_and(|s| {
+            touches_physical_table_derived(&ctx.cone_derived, s) == EffectPresence::No
+        })
+    };
+    let seen = ctx
+        .cone
+        .iter()
+        .filter(|e| matches!(e.kind.as_str(), "implicit-trigger" | "table-event"))
+        .filter(|e| !e.to.as_deref().is_some_and(reaches_none))
+        .filter_map(|e| e.operation_id.as_deref());
+    // Every uncertainty that names the operation: its table's code is not loaded, a subscriber the
+    // engine cannot read may be for its event, or the parser lost its table's trigger.
+    let uncertain = || {
+        [
+            &ctx.uncertainty_edges_by_from,
+            &ctx.dependency_uncertainty_edges_by_from,
+        ]
+        .into_iter()
+        .flatten()
+    };
+    let open = uncertain()
+        .flat_map(|(_, us)| us)
+        .filter_map(|u| u.operation_id.as_deref());
+    // Lost code that may be anywhere, a trigger of any table included, is marked on the routine.
+    let lost = uncertain()
+        .filter(|(_, us)| {
+            us.iter()
+                .any(|u| u.kind == SOURCE_LOST && u.operation_id.is_none())
+        })
+        .filter_map(|(from, _)| ctx.routine_by_id.get(from.as_str()).copied())
+        .flat_map(|r| &r.record_operations)
+        .filter(|op| is_db_write(&op.op))
+        .map(|op| op.id.as_str());
+    // A trigger outside the model has no edge; it is listed under the operation's id.
+    let outside = model
+        .calls
+        .external_targets
+        .iter()
+        .map(|t| t.callsite_id.as_str());
+    seen.chain(open).chain(lost).chain(outside).collect()
+}
+
+/// ENG-754: the operations `run` reaches only with a temporary record, but where a parameter's callers
+/// are what says so (by id), and what they pass ([`passed_to_keyword_params`]). An operation whose
+/// record is no variable of the routine (a RecordRef, an array's element) is `UNNAMED`: the model
+/// may have copied its state from such a parameter.
+fn resting_on_a_keyword<'a>(
+    run: &D1CohortRun<'a>,
+    model: &'a Model,
+    ctx: &'a DetectorContext,
+) -> HashMap<&'a str, u8> {
+    let mut out: HashMap<&'a str, u8> = HashMap::new();
+    let mut ops: Vec<(&'a str, (&'a str, u32))> = Vec::new();
+    for tc in run
+        .terminals
+        .iter()
+        .filter(|tc| only_temporary(&tc.verdict_sets))
+    {
+        let (r, op) = tc.key;
+        let record = r
+            .record_variables
+            .iter()
+            .find(|v| receiver_key(&v.name) == receiver_key(&op.record_variable_name));
+        match record {
+            None => {
+                out.insert(&op.id, passed::UNNAMED);
+            }
+            Some(v) if v.is_receiver => ops.push((&op.id, (&r.id, RECEIVER_PARAM_INDEX))),
+            // A by-value one is the routine's own copy.
+            Some(v) => ops.extend(
+                v.parameter_index
+                    .filter(|i| r.parameters.iter().any(|p| p.index == *i && p.is_var))
+                    .map(|i| (op.id.as_str(), (r.id.as_str(), i))),
+            ),
+        }
+    }
+    // d1 follows a workspace routine's calls, but none in a configured arm.
+    let mut calls: Vec<Call> = ctx
+        .cone
+        .iter()
+        .filter_map(|e| {
+            let followed = !e.configured && !ctx.dep_routine_ids.contains(&e.from);
+            Call::typed(e, followed)
+        })
+        .collect();
+    let typed: HashSet<&str> = calls.iter().filter_map(|c| c.callsite_id).collect();
+    // A call that may run the platform's method instead has no typed edge: `UnresolvedCalls` holds
+    // it, but d1 follows it.
+    let maybe = ctx.graph.edges_by_from.values().flatten().filter(|e| {
+        edge_kind_binding_ok(&e.kind)
+            && e.callsite_id.as_deref().is_some_and(|c| !typed.contains(c))
+            && !edge_at_arm_site(&model.calls.configured, &e.from, e)
+    });
+    calls.extend(maybe.map(|e| Call {
+        from: &e.from,
+        to: &e.to,
+        kind: &e.kind,
+        callsite_id: e.callsite_id.as_deref(),
+        operation_id: e.operation_id.as_deref(),
+        configured: false,
+        followed: true,
+    }));
+    let unresolved = |dependencies: bool| {
+        UnresolvedCalls::among(
+            model
+                .workspace
+                .routines
+                .iter()
+                .filter(|r| dependencies || !ctx.dep_routine_ids.contains(&r.id)),
+            &typed,
+            &model.calls.platform_sites,
+        )
+    };
+    // No dependency calls the workspace.
+    let (workspace, all) = (unresolved(false), unresolved(true));
+    let passed = passed_to_keyword_params(
+        ops.iter().map(|&(_, p)| p),
+        &ctx.routine_by_id,
+        &ctx.arm_rows,
+        &ctx.table_by_id,
+        &calls,
+        &|r| {
+            let calls = if ctx.dep_routine_ids.contains(&r.id) {
+                &all
+            } else {
+                &workspace
+            };
+            model.may_have_unseen_caller(r) || calls.may_call(r)
+        },
+    );
+    out.extend(
+        ops.into_iter()
+            .filter_map(|(op, p)| Some((op, *passed.get(&p)?))),
+    );
+    out
+}
+
+/// ENG-754: whether `op`, on a temporary record of `routine`, computes a FlowField over a table not
+/// proven temporary, or may: `SetAutoCalcFields` makes every retrieval compute the field, and a
+/// filter on the field makes every operation under that filter compute it. A filter set in another
+/// routine is not seen here.
+fn computes_physical_flow_field(op: &ModelRecordOperation, routine: &ModelRoutine) -> bool {
+    let physical = |o: &ModelRecordOperation| o.flow_field_reads.iter().any(|r| !r.temporary());
+    let filtered = matches!(
+        op.op.as_str(),
+        "Find"
+            | "FindFirst"
+            | "FindLast"
+            | "FindSet"
+            | "Next"
+            | "Count"
+            | "CountApprox"
+            | "IsEmpty"
+            | "CalcSums"
+            | "ModifyAll"
+            | "DeleteAll"
+            | "Truncate"
+    );
+    physical(op)
+        || auto_calculates_unknown_table(routine, op)
+        || (filtered
+            && routine.record_operations.iter().any(|f| {
+                matches!(f.op.as_str(), "SetRange" | "SetFilter")
+                    && physical(f)
+                    && receiver_key(&f.record_variable_name)
+                        == receiver_key(&op.record_variable_name)
+            }))
+}
+
+/// ENG-754: the run's line on the operations left out because their record is temporary.
+pub(crate) fn not_reported_line(left_out: &[NotReported]) -> String {
+    let n = left_out.len();
+    let (s, are) = if n == 1 { ("", "is") } else { ("s", "are") };
+    format!(
+        "{DETECTOR}: {n} operation{s} on temporary records in loops {are} not reported: they cost no \
+         SQL round trip."
+    )
 }
 
 /// D1 — database operation inside a loop. The production cohort pipeline (see the
@@ -2172,7 +2396,13 @@ pub fn detect_d1(resolved: &Model, ctx: &DetectorContext) -> Result<DetectorOutp
     // (4) Assemble ONE compressed terminal-centric finding per reached terminal;
     // the run-level loop-set registry is built as cohorts are interned.
     let g_asm = pt::span("d1", "assemble_cohort_findings");
-    let (mut findings, registry) = assemble_cohort_findings(&run, ctx, &role_by_routine);
+    let (mut findings, registry, temporary) = assemble_cohort_findings(
+        &run,
+        ctx,
+        &role_by_routine,
+        &ops_running_physical_code(resolved, ctx),
+        &resting_on_a_keyword(&run, resolved, ctx),
+    );
     drop(g_asm);
 
     // downgradedSetupSingleton: counted POST-assembly by rootCause text (mirrors
@@ -2235,7 +2465,8 @@ pub fn detect_d1(resolved: &Model, ctx: &DetectorContext) -> Result<DetectorOutp
     stats.add_skip("parseIncomplete", dstats.skipped_parse_incomplete);
     stats.add_skip("virtualTable", dstats.skipped_virtual_table);
     stats.add_skip(CONFIGURED_ONLY, dstats.skipped_configured_only);
-    stats.add_skip("downgradedToInfo", dstats.downgraded_to_info);
+    stats.add_skip("temporaryRecord", temporary.len() as u64);
+    stats.not_reported = temporary;
     stats.add_skip("downgradedSetupSingleton", downgraded_setup_singleton);
     stats.add_skip("downConfidencedDeadRoutine", down_confidenced_dead_routine);
     Ok(DetectorOutput {
@@ -2252,6 +2483,15 @@ pub fn detect_d1(resolved: &Model, ctx: &DetectorContext) -> Result<DetectorOutp
 /// The fixed temp-note fragments (leading space included) the assembly appends to
 /// a finding's rootCause, keyed off the WINNER context's verdict.
 const NOTE_TEMPORARY: &str = " (temporary record — not a SQL round-trip)";
+/// ENG-754: on a finding `ops_running_physical_code` keeps.
+const NOTE_TEMP_RUNS_CODE: &str =
+    " (temporary record, but its trigger or a subscriber may use a physical table)";
+/// ENG-754: on a finding `resting_on_a_keyword` keeps.
+const NOTE_TEMP_KEYWORD: &str =
+    " (temporary record, but it may come from a caller that passes a physical one)";
+/// ENG-754: the same, where nothing names what makes the record temporary.
+const NOTE_TEMP_UNNAMED: &str =
+    " (temporary record, but al-sem cannot tell what makes it temporary)";
 const NOTE_UNCERTAIN: &str = " (temp state uncertain)";
 /// RV-1 (Task 11): the temp-record CalcFields/SetAutoCalcFields finding that the
 /// FlowField gate KEEPS FIRING (a FlowField field arg, or an unresolvable one).
@@ -3949,7 +4189,14 @@ mod assembly_tests {
             ctx,
             &ctx.closed_world_temp_params,
         );
-        assemble_cohort_findings(&run, ctx, &role_map(routines)).0
+        assemble_cohort_findings(
+            &run,
+            ctx,
+            &role_map(routines),
+            &HashSet::new(),
+            &HashMap::new(),
+        )
+        .0
     }
 
     /// R's loop calls A; A reaches the terminal T BOTH directly (`A/csT`, no loop)

@@ -469,7 +469,7 @@ mod cli_workspace_fingerprint_closure;
 mod cli_workspace_layout;
 mod cli_workspace_source;
 mod cli_write_failure;
-mod d1_downgraded_to_info_oracle;
+mod d1_temporary_record;
 mod d5_packages;
 mod engine_host;
 mod gate_prsummary_differential;

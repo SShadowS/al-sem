@@ -19,6 +19,24 @@ const DEP: &str = r#"table 70010 "E871 Dep Row"
         key(PK; "No.") { Clustered = true; }
     }
 }
+table 70012 "E871 Dep Buffer"
+{
+    fields
+    {
+        field(1; "No."; Code[20]) { }
+    }
+    keys
+    {
+        key(PK; "No.") { Clustered = true; }
+    }
+
+    trigger OnInsert()
+    var
+        D: Record "E871 Dep Row";
+    begin
+        D.Insert();
+    end;
+}
 codeunit 70011 "E871 Dep Loops"
 {
     procedure WalkDep(var D: Record "E871 Dep Row")
@@ -29,12 +47,19 @@ codeunit 70011 "E871 Dep Loops"
                 D.Modify();
             until D.Next() = 0;
     end;
+
+    procedure FillTemporary()
+    var
+        T: Record "E871 Dep Row" temporary;
+    begin
+        T.Insert();
+    end;
 }
 "#;
 
 const DEP_SYMBOLS: &str = r#"{"AppId":"e8040871-0000-4000-8000-0000000000bb","Name":"E871 Dep","Publisher":"t","Version":"1.0.0.0",
-"Tables":[{"Id":70010,"Name":"E871 Dep Row","Fields":[{"Id":1,"Name":"No.","TypeDefinition":{"Name":"Code[20]"}},{"Id":2,"Name":"Note","TypeDefinition":{"Name":"Text[50]"}}],"Keys":[{"Name":"PK","FieldNames":["No."]}]}],
-"Codeunits":[{"Id":70011,"Name":"E871 Dep Loops","Methods":[{"Id":1,"Name":"WalkDep","Parameters":[{"Name":"D","IsVar":true,"TypeDefinition":{"Name":"Record","Subtype":{"Id":70010,"Name":"E871 Dep Row"}}}]}]}]}"#;
+"Tables":[{"Id":70010,"Name":"E871 Dep Row","Fields":[{"Id":1,"Name":"No.","TypeDefinition":{"Name":"Code[20]"}},{"Id":2,"Name":"Note","TypeDefinition":{"Name":"Text[50]"}}],"Keys":[{"Name":"PK","FieldNames":["No."]}]},{"Id":70012,"Name":"E871 Dep Buffer","Fields":[{"Id":1,"Name":"No.","TypeDefinition":{"Name":"Code[20]"}}],"Keys":[{"Name":"PK","FieldNames":["No."]}]}],
+"Codeunits":[{"Id":70011,"Name":"E871 Dep Loops","Methods":[{"Id":1,"Name":"WalkDep","Parameters":[{"Name":"D","IsVar":true,"TypeDefinition":{"Name":"Record","Subtype":{"Id":70010,"Name":"E871 Dep Row"}}}]},{"Id":2,"Name":"FillTemporary","Parameters":[]}]}]}"#;
 
 /// A workspace whose one loop walks a key only the caller knows (`own`), and which calls a dependency
 /// procedure with such a loop.
@@ -76,6 +101,24 @@ codeunit 50871 "E871 Loops"
         L: Codeunit "E871 Dep Loops";
     begin
         L.WalkDep(D);
+    end;
+
+    procedure LoopFill()
+    var
+        L: Codeunit "E871 Dep Loops";
+        i: Integer;
+    begin
+        for i := 1 to 10 do
+            L.FillTemporary();
+    end;
+
+    procedure LoopBuffer()
+    var
+        T: Record "E871 Dep Buffer" temporary;
+        i: Integer;
+    begin
+        for i := 1 to 10 do
+            T.Insert(true);
     end;
 }}
 "#
@@ -168,6 +211,40 @@ fn the_count_follows_the_scope() {
     assert!(out.contains(ONE), "{out}");
 }
 
+/// ENG-754: d1 counts where the loop is, as `--scope` keeps its findings: a workspace loop over a
+/// dependency's temporary record is the workspace's.
+#[test]
+fn d1_counts_a_dependencys_temporary_record_where_the_loop_is() {
+    let ws = workspace(false);
+    let out = analyze(
+        &ws,
+        "d1-db-op-in-loop",
+        &["--format", "terminal", "--scope", "primary"],
+    );
+    let line = "d1-db-op-in-loop: 1 operation on temporary records in loops is not reported";
+    assert!(out.contains(line), "{out}");
+}
+
+/// ENG-754: `LoopBuffer`'s insert runs a dependency's trigger, which writes a physical table. It keeps
+/// its finding, also where the model does not hold that trigger (`--single-app`).
+#[test]
+fn d1_keeps_a_temporary_operation_whose_trigger_is_a_dependencys() {
+    let ws = workspace(false);
+    for mode in [&[][..], &["--single-app"][..]] {
+        let args = [&["--format", "json", "--scope", "primary"], mode].concat();
+        let json: serde_json::Value =
+            serde_json::from_str(&analyze(&ws, "d1-db-op-in-loop", &args)).unwrap();
+        let findings = json["payload"]["findings"].as_array().unwrap();
+        let info: Vec<&str> = findings
+            .iter()
+            .filter(|f| f["severity"] == "info")
+            .map(|f| f["rootCause"].as_str().unwrap())
+            .collect();
+        assert_eq!(info.len(), 1, "{mode:?} {findings:#?}");
+        assert!(info[0].contains("LoopBuffer"), "{mode:?} {info:?}");
+    }
+}
+
 #[test]
 fn what_an_opt_in_detector_reports_is_not_left_out() {
     let ws = workspace(true);
@@ -191,4 +268,146 @@ fn a_run_that_left_nothing_out_says_nothing() {
         assert!(!out.contains(ANY), "{args:?}\n{out}");
         assert!(!out.contains("invocations"), "{args:?}\n{out}");
     }
+}
+
+/// ENG-754: the callers of a dependency's `var ... temporary` parameter count wherever they are: in the
+/// workspace, or in the dependency itself.
+#[test]
+fn d1_keeps_a_dependencys_temporary_parameter_that_gets_a_physical_record() {
+    let dep = r#"table 70020 "E754 Row"
+{
+    fields { field(1; "No."; Code[20]) { } }
+    keys { key(PK; "No.") { Clustered = true; } }
+}
+codeunit 70021 "E754 Dep"
+{
+    procedure Fill(var TempR: Record "E754 Row" temporary)
+    var
+        i: Integer;
+    begin
+        for i := 1 to 10 do
+            TempR.Insert();
+    end;
+
+    procedure FillPhysical()
+    var
+        R: Record "E754 Row";
+    begin
+        Fill(R);
+    end;
+
+    procedure Put(var TempR: Record "E754 Row" temporary; A: Integer)
+    var
+        i: Integer;
+    begin
+        for i := 1 to 10 do
+            TempR.Insert();
+    end;
+
+    procedure Put(var TempR: Record "E754 Row" temporary; A: Text)
+    begin
+    end;
+
+    procedure PutUnresolved()
+    var
+        R: Record "E754 Row";
+    begin
+        Put(R, NotDeclared);
+    end;
+
+    procedure Raise()
+    var
+        TempR: Record "E754 Row" temporary;
+    begin
+        OnRaise(TempR);
+    end;
+
+    procedure RaisePhysical()
+    begin
+        RaiseWith();
+    end;
+
+    local procedure RaiseWith()
+    var
+        R: Record "E754 Row";
+    begin
+        OnRaise(R);
+    end;
+
+    [IntegrationEvent(false, false)]
+    procedure OnRaise(var TempR: Record "E754 Row" temporary)
+    begin
+    end;
+}
+"#;
+    let symbols = r#"{"AppId":"e8040754-0000-4000-8000-0000000000bb","Name":"E754 Dep","Publisher":"t","Version":"1.0.0.0",
+"Tables":[{"Id":70020,"Name":"E754 Row","Fields":[{"Id":1,"Name":"No.","TypeDefinition":{"Name":"Code[20]"}}],"Keys":[{"Name":"PK","FieldNames":["No."]}]}],
+"Codeunits":[{"Id":70021,"Name":"E754 Dep","Methods":[{"Id":1,"Name":"Fill","Parameters":[{"Name":"TempR","IsVar":true,"TypeDefinition":{"Name":"Record","Temporary":true,"Subtype":{"Id":70020,"Name":"E754 Row"}}}]},{"Id":2,"Name":"FillPhysical","Parameters":[]},
+{"Id":3,"Name":"Put","Parameters":[{"Name":"TempR","IsVar":true,"TypeDefinition":{"Name":"Record","Temporary":true,"Subtype":{"Id":70020,"Name":"E754 Row"}}},{"Name":"A","TypeDefinition":{"Name":"Integer"}}]},
+{"Id":4,"Name":"Put","Parameters":[{"Name":"TempR","IsVar":true,"TypeDefinition":{"Name":"Record","Temporary":true,"Subtype":{"Id":70020,"Name":"E754 Row"}}},{"Name":"A","TypeDefinition":{"Name":"Text"}}]},
+{"Id":5,"Name":"PutUnresolved","Parameters":[]},{"Id":6,"Name":"Raise","Parameters":[]},{"Id":7,"Name":"RaisePhysical","Parameters":[]},
+{"Id":8,"Name":"OnRaise","Attributes":[{"Name":"IntegrationEvent","Arguments":[{"Value":"False"},{"Value":"False"}]}],"Parameters":[{"Name":"TempR","IsVar":true,"TypeDefinition":{"Name":"Record","Temporary":true,"Subtype":{"Id":70020,"Name":"E754 Row"}}}]}]}]}"#;
+    let handler = r#"
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"E754 Dep", 'OnRaise', '', false, false)]
+    local procedure Handle(var TempR: Record "E754 Row" temporary)
+    var
+        i: Integer;
+    begin
+        for i := 1 to 10 do
+            TempR.Insert();
+    end;
+"#;
+    let kept = |calls: &str| {
+        let handler = if calls.contains("Raise") { handler } else { "" };
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("app.json"),
+            r#"{"id":"e8040754-0000-4000-8000-0000000000aa","name":"E754","publisher":"t","version":"1.0.0.0",
+                "dependencies":[{"id":"e8040754-0000-4000-8000-0000000000bb","name":"E754 Dep","publisher":"t","version":"1.0.0.0"}]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("E754.al"),
+            format!(
+                "codeunit 50754 \"E754 Start\"\n{{\n    procedure Start()\n    var\n        D: Codeunit \"E754 Dep\";\n        R: Record \"E754 Row\";\n        TempR: Record \"E754 Row\" temporary;\n    begin\n        {calls}\n    end;\n{handler}}}\n"
+            ),
+        )
+        .unwrap();
+        crate::symbol_app::write_source_app(
+            &dir.path().join(".alpackages/t_E754 Dep_1.0.0.0.app"),
+            "e8040754-0000-4000-8000-0000000000bb",
+            "E754 Dep",
+            "1.0.0.0",
+            symbols,
+            &[("src/Dep.al", dep)],
+            "",
+        );
+        let args = ["--format", "json", "--scope", "all"];
+        let json: serde_json::Value =
+            serde_json::from_str(&analyze(&dir, "d1-db-op-in-loop", &args)).unwrap();
+        let findings = json["payload"]["findings"].as_array().unwrap();
+        for f in findings {
+            let text = f["rootCause"].as_str().unwrap();
+            assert!(
+                text.contains("may come from a caller that passes a physical one"),
+                "{text}"
+            );
+        }
+        findings.len()
+    };
+    assert_eq!(kept("D.Fill(TempR);"), 0, "a temporary record");
+    assert_eq!(kept("D.Fill(R);"), 1, "the workspace passes a physical one");
+    assert_eq!(
+        kept("D.Fill(TempR); D.FillPhysical();"),
+        1,
+        "the dependency passes a physical one"
+    );
+    assert_eq!(kept("D.Put(TempR, 1);"), 0, "a temporary record");
+    assert_eq!(
+        kept("D.Put(TempR, 1); D.PutUnresolved();"),
+        1,
+        "a dependency's call that does not resolve"
+    );
+    // The client can run `RaisePhysical`, which the workspace never calls.
+    assert_eq!(kept("D.Raise();"), 1, "an event the dependency raises");
 }

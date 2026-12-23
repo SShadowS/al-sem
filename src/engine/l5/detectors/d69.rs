@@ -287,7 +287,7 @@ pub fn detect_d69(
     stats.add_skip("parseIncomplete", skipped_parse_incomplete);
     stats.add_skip("tempRecord", skipped_temp);
     stats.add_skip("loopRepositions", skipped_repositions);
-    // Not skips: emitted, at `info` (d1's `downgradedToInfo` precedent).
+    // Not skips: emitted, at `info` (d1's `downgradedSetupSingleton` precedent).
     stats.add_skip("expectedTemporaryToInfo", lowered);
     Ok(DetectorOutput::no_diag(findings, stats))
 }

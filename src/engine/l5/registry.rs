@@ -217,9 +217,9 @@ pub struct DetectorStats {
 /// One thing a detector left out of its findings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NotReported {
-    /// The routine it is in: `--scope primary` counts only the workspace's. What is left out must
-    /// lie in that routine's own source: the `dep:` location rule findings also have
-    /// (`in_primary_scope`) is not applied here.
+    /// The routine whose line a finding would name: `--scope primary` counts only the workspace's.
+    /// d1 gives the loop's routine; the operation it left out may lie in a dependency. The `dep:`
+    /// location rule findings also have (`in_primary_scope`) is not applied here.
     pub routine_id: String,
     /// The opt-in detector that reports it. When that one runs too, it is not left out.
     pub opt_in: Option<&'static str>,
@@ -937,6 +937,7 @@ fn not_reported_lines(
         .filter(|(_, records)| !records.is_empty())
         // Each detector words its own line; one that has none yet is still counted.
         .map(|(detector, records)| match *detector {
+            super::detectors::d1::DETECTOR => super::detectors::d1::not_reported_line(records),
             super::detectors::d10::DETECTOR => super::detectors::d10::not_reported_line(records),
             super::detectors::d34::DETECTOR => super::detectors::d34::not_reported_line(records),
             _ => format!("{detector}: {} not reported", records.len()),

@@ -541,6 +541,52 @@ fn a_checked_run_in_an_arm_is_no_commit_for_d34_and_d35() {
     }
 }
 
+/// ENG-754: d1 leaves out an operation on a `var ... temporary` parameter when its callers pass
+/// temporary records. A call in an arm proves nothing of the kind, but a physical record it passes
+/// counts. (An arm that forwards a parameter: `closed_world_temp`'s own tests, as the one
+/// catalogued dispatcher has no record parameter to forward by reference.)
+#[test]
+fn an_arm_does_not_prove_a_parameter_temporary() {
+    const VARS: &str = "        WorkflowResponse: Record \"Workflow Response\";\n";
+    const CASE: &str = "        case WorkflowResponse.\"Function Name\" of\n            PostCode():\n                PostIt(Variant);\n        end;\n";
+    let vars = format!(
+        "{VARS}        TempLog: Record \"WF Deep Log\" temporary;\n        PhysicalLog: Record \"WF Deep Log\";\n        Filler: Codeunit \"WF Filler\";\n"
+    );
+    let filler = r#"codeunit 52947 "WF Filler"
+{
+    procedure Fill(var TempLog: Record "WF Deep Log" temporary)
+    var
+        I: Integer;
+    begin
+        for I := 1 to 10 do
+            TempLog.Insert();
+    end;
+}
+"#;
+    let kept = |arm: &str, code: &str| {
+        let body = format!(
+            "        case WorkflowResponse.\"Function Name\" of\n{}        end;\n{code}",
+            post_arm(arm)
+        );
+        let out = run_files(
+            &[(WORKFLOW, VARS, &vars), (WORKFLOW, CASE, &body)],
+            false,
+            &[("ws/src/Filler.al", filler)],
+        );
+        d1_at(&out, "Fill")
+    };
+    const TEMP: &str = "        Filler.Fill(TempLog);\n";
+    const PHYSICAL: &str = "        Filler.Fill(PhysicalLog);\n";
+    for (arm, code, want) in [
+        ("", TEMP, 0),
+        (TEMP, "", 1),
+        (TEMP, TEMP, 0),
+        (PHYSICAL, TEMP, 1),
+    ] {
+        assert_eq!(kept(arm, code), want, "arm {arm:?}, code {code:?}");
+    }
+}
+
 /// A loop in a routine the arm calls is code of that routine: it stays, and nothing more is
 /// counted.
 #[test]

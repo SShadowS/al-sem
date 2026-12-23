@@ -564,7 +564,7 @@ fn a_platform_method_of_the_same_name_is_no_caller() {
 #[test]
 fn an_unresolved_call_reaches_a_local_procedure_only_in_its_own_object() {
     let local = WALK.replace("procedure", "local procedure") + &GO_TEMP.replace("Go()", "GoTemp()");
-    let call = "    procedure Go()\n    var\n        Missing: Codeunit \"E541 Not Loaded\";\n    begin\n        Missing.Walk();\n    end;\n";
+    let call = "    procedure Go()\n    var\n        Missing: Codeunit \"E541 Not Loaded\";\n        X: Record \"E541 T\" temporary;\n    begin\n        Missing.Walk(X);\n    end;\n";
     let elsewhere = format!("\ncodeunit 50906 \"E541 D\"\n{{\n{call}\n}}\n");
     let guarded = || table(&on_insert(GUARD));
     let same = run(&[guarded(), codeunit(&format!("{local}{call}"))], D69);

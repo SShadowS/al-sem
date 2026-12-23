@@ -281,7 +281,7 @@ pub fn detect_d37(
     stats.add_skip("triggerRec", skipped_trigger_rec);
     stats.add_skip("callerOwnedRec", skipped_caller_owned_rec);
     stats.add_skip("pagePersistsRec", skipped_page_persists_rec);
-    // Not skips: these findings are emitted, at `info` (d1's `downgradedToInfo` precedent).
+    // Not skips: these findings are emitted, at `info` (d1's `downgradedSetupSingleton` precedent).
     stats.add_skip("downgradedHandedOut", downgraded_handed_out);
     stats.add_skip(
         "downgradedPersistedElsewhere",

@@ -400,6 +400,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The order (event, trigger, "after" event; record by record in the two bulk operations) was
   measured on BC 28.4 on Linux.
 
+### Changed (ENG-754: d1 leaves out loops over temporary records)
+
+- **`d1-db-op-in-loop` gives no finding for an operation whose record is temporary on every path**
+  that reaches it. Such an operation costs no SQL round trip. These `info` findings are gone; the
+  operations are counted instead. One path with a physical or undecided record keeps the finding, at
+  the severity it had.
+- Still reported on a temporary record: `CalcFields` of a FlowField, which queries the tables behind
+  it. And, at `info` as before, now with the reason in its text:
+  - a read that computes a FlowField over a table not proven temporary, because the routine calls
+    `SetAutoCalcFields` for it or filters the record on it;
+  - an operation whose trigger or table-event subscriber reaches a physical table, or may: its
+    table's code is not loaded, a subscriber's attribute cannot be read, or the parser lost code;
+  - an operation on a `var ... temporary` parameter, unless every caller, followed up through
+    forwarded parameters, passes a record known to be temporary. The AL compiler accepts a physical
+    record there without a warning, so the keyword alone proves nothing. A trigger's and an event
+    subscriber's callers are never all known. Callers in apps that depend on the workspace, and in
+    dependency code the workspace never reaches, are not loaded and do not count. A caller can also
+    be missed when an `#if` inside a call changes its procedure or its arguments (ENG-1026);
+  - an operation on a record that is no variable of its routine: a RecordRef, an array's element.
+- `alsem analyze` says in one line how many operations it left out. In the detector's stats
+  `temporaryRecord` counts them; `downgradedToInfo` is gone.
+- The fingerprints of these `info` findings no longer appear; `--update-baseline` drops them from a
+  baseline. No other finding changes.
+
 ### Fixed (ENG-873, ENG-869, ENG-876: writes by table-event subscribers, page runs)
 
 - **`prove callers-have-pending-writes` missed a write made by a table event's subscriber**
