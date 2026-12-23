@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security (TLS-476: the nightly's files are checked again around the tag move)
+
+- `scripts/nightly-publish` checked the uploaded files once, so a file replaced after that check
+  could go out under the new tag. It now checks all six again right before the tag moves (a wrong file
+  stops the move) and once more after it (a wrong file fails the run), on the release the download URL
+  serves. The message names the file. The publish job's log lists each file's SHA-256, and the README
+  says how to check a download's digest and signer.
+
+### Added (TLS-480: a second build host for the lanes)
+
+- `scripts/build-host run --any` may send a run to a second host, the NUC, when server1 has no free
+  place. `--any` is the caller's promise that the command needs only the working tree. The NUC gets
+  one commit on the lane's last public commit, after origin/master's `scripts/privacy-scan` has read
+  the tree and the command. `--cdo`, the tooling tests and a command that hides what it runs stay on
+  server1. Each lane has one run over both hosts, and a run lost on the NUC is never started again.
+  `status` shows both hosts.
+
 ### Fixed (TLS-478: a seeded build folder no longer brings another branch's code)
 
 - `scripts/seed-target` copied the build records of the repo's own packages too. Cargo decides by

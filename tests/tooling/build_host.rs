@@ -30,6 +30,11 @@ case "$*" in *git-receive-pack*)
     tap="$STUB_DIR/sent.$(date +%s%N)" ;;
 esac
 while [ $# -gt 0 ]; do case "$1" in -F|-i|-o|-p) shift 2 ;; -*) shift ;; *) break ;; esac; done
+# ⟨TLS-480⟩ The NUC has a home of its own; NUC_DOWN and NUC_DROP_RUN are the two above for it alone.
+case "$1" in *@100.90.112.104)
+    if [ -n "${NUC_DOWN:-}" ]; then echo "ssh: connect to host 100.90.112.104 port 22: timed out" >&2; exit 255; fi
+    FAKE_HOME=$FAKE_HOME-nuc SSH_DROP_RUN=${NUC_DROP_RUN:-} ;;
+esac
 shift
 cd "$FAKE_HOME" || exit 255
 # In a session of its own, as sshd starts it: a kill of the client's group never reaches it.
@@ -69,7 +74,7 @@ impl Host {
         crate::git::run(&repo, &["add", "-A"]);
         crate::git::run(&repo, &["commit", "-qm", "base"]);
         let h = Host { dir, repo, grammar };
-        for d in ["bin", "home/work", "home/data/ws", "out"] {
+        for d in ["bin", "home/work", "home/data/ws", "home-nuc/work", "out"] {
             std::fs::create_dir_all(h.path(d)).unwrap();
         }
         // The --cdo workspace, named only in server1's own config file.
@@ -274,12 +279,22 @@ fn run_sends_the_working_tree_and_returns_the_commands_exit() {
     let rerouted = crate::git::run(&elsewhere, &["for-each-ref"]).stdout;
     assert!(rerouted.is_empty(), "a push went elsewhere");
 
-    // status: one line naming the lane, one naming the waiters.
+    // status, per host: one line naming the lanes, one naming the waiters. Two places on
+    // server1, one on the NUC; a host that is down does not hide the other.
     let (code, text) = h.run(&["status"], &[]);
     assert_eq!(code, Some(0), "{text}");
-    assert_eq!(text.lines().count(), 2, "{text}");
+    assert_eq!(text.lines().count(), 4, "{text}");
     assert!(
-        text.starts_with("build-host: up, ") && text.contains("lanes: repo"),
+        text.starts_with("build-host: server1: up, ")
+            && text.contains(", runs free/free; lanes: repo")
+            && text.contains("\nbuild-host: nuc: up, ")
+            && text.contains(", runs free; lanes: none"),
+        "{text}"
+    );
+    let (code, text) = h.run(&["status"], &[("NUC_DOWN", "1")]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(
+        text.contains("server1: up, ") && text.contains("nuc unavailable"),
         "{text}"
     );
 }
@@ -1134,6 +1149,280 @@ fn a_record_naming_a_crate_copy_is_removed() {
         !text.contains("removed ") && !text.contains("warning:"),
         "{text}"
     );
+}
+
+impl Host {
+    /// The state `--any` needs: origin/master and the grammar's origin/main are public, with
+    /// a stand-in for master's privacy-scan (an added line or a message holding PRIVATE is a
+    /// hit). Then a commit of the lane that never became public, and `once.sh`, which counts
+    /// its runs per host. Returns the lane's commit.
+    fn published(&self) -> String {
+        let write = |rel: &str, text: &str| std::fs::write(self.repo.join(rel), text).unwrap();
+        let git = |args: &[&str]| crate::git::run(&self.repo, args).stdout;
+        write(
+            "scripts/privacy-scan",
+            "#!/usr/bin/env bash\n\
+             git log -p --format=%B \"$1..$2\" | grep PRIVATE >/dev/null && exit 1\nexit 0\n",
+        );
+        git(&["add", "scripts/privacy-scan"]);
+        git(&["commit", "-qm", "scan"]);
+        git(&["update-ref", "refs/remotes/origin/master", "HEAD"]);
+        let main = ["update-ref", "refs/remotes/origin/main", &self.grammar];
+        crate::git::run(&self.path("grammar"), &main);
+        write("lane.txt", "PRIVATE once\n");
+        git(&["add", "lane.txt"]);
+        git(&["commit", "-qm", "history that stays here"]);
+        write("lane.txt", "clean now\n");
+        write("once.sh", "echo x >> \"$HOME/ran\"; cat lane.txt\n");
+        let lane = String::from_utf8(git(&["rev-parse", "HEAD"])).unwrap();
+        lane.trim().to_string()
+    }
+
+    /// Holds a lock of a host (`home` or `home-nuc`) until dropped.
+    fn hold(&self, home: &str, lock: &str) -> crate::cdo_slot::Reap {
+        let dir = self.path(home).join("work/locks");
+        std::fs::create_dir_all(&dir).unwrap();
+        let up = self.path(&format!("{home}-{lock}.held"));
+        let mut cmd = Command::new("flock");
+        cmd.arg(dir.join(lock)).args(["sh", "-c"]);
+        cmd.arg(format!("touch '{}'; exec sleep 300", up.display()));
+        let held = crate::cdo_slot::Reap(crate::cdo_slot::owned(&mut cmd).spawn().unwrap());
+        until("the lock is held", &|| up.exists());
+        held
+    }
+
+    /// Notes `host` as where `lane` ran last.
+    fn last_host(&self, lane: &str, host: &str) {
+        std::fs::create_dir_all(self.path("lanes")).unwrap();
+        std::fs::write(self.path(&format!("lanes/{lane}.host")), host).unwrap();
+    }
+
+    /// How often `once.sh` ran: (server1, NUC).
+    fn ran(&self) -> (usize, usize) {
+        let n = |home: &str| {
+            std::fs::read_to_string(self.path(home).join("ran")).map_or(0, |s| s.lines().count())
+        };
+        (n("home"), n("home-nuc"))
+    }
+}
+
+const ANY: [&str; 5] = ["run", "--any", "--", "sh", "once.sh"];
+
+/// ⟨TLS-480⟩ `--any`: server1 while it has a free place, the NUC when it has none, and the NUC
+/// again while the lane's last run was there. The NUC gets one commit on the public base: the
+/// lane's own commit, with a private line in its past, never arrives. Without `--any` nothing
+/// goes there.
+#[test]
+fn an_any_run_goes_to_the_nuc_when_server1_is_full() {
+    let h = Host::new();
+    let lane = h.published();
+    let (code, text) = h.run(&ANY, &[]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("on server1: it has a free place"), "{text}");
+    assert_eq!(h.ran(), (1, 0), "{text}");
+
+    let full = [h.hold("home", "build0.lock"), h.hold("home", "build1.lock")];
+    let (code, text) = h.run(&ANY, &[]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("clean now"), "{text}");
+    assert_eq!(h.ran(), (1, 1), "{text}");
+    let nuc = h.path("home-nuc/work/alsem.git");
+    let base = crate::git::run(&h.repo, &["rev-parse", "origin/master"]).stdout;
+    let parent = crate::git::run(&nuc, &["log", "-1", "--format=%P", "refs/keep/repo"]).stdout;
+    assert_eq!(parent, base, "one commit on the public base");
+    let mut has = Command::new("git");
+    has.arg("-C").arg(&nuc).args(["cat-file", "-e", &lane]);
+    let has = has.output().unwrap().status.success();
+    assert!(!has, "the lane's own commit is on the NUC");
+
+    let plain = ["run", "--", "sh", "once.sh"];
+    let (code, text) = h.run(&plain, &[("ALSEM_BUILD_HOST_WAIT_S", "1")]);
+    assert_eq!(code, Some(75), "without --any it waits for server1: {text}");
+    assert_eq!(h.ran(), (1, 1), "{text}");
+    drop(full);
+
+    let (code, text) = h.run(&ANY, &[]);
+    assert_eq!(code, Some(0), "{text}");
+    assert_eq!(h.ran(), (1, 2), "the lane is warm on the NUC: {text}");
+}
+
+/// ⟨TLS-480⟩ What keeps an `--any` run on server1, each with a line saying why: the scan's hits
+/// (tree, command) or its private lists replaced, a command whose text hides what it runs,
+/// `--cdo`, the tooling tests, a grammar that is not public, a NUC that is busy or down.
+#[test]
+fn an_any_run_stays_on_server1_for_a_reason() {
+    let h = Host::new();
+    h.published();
+    let stays = |args: &[&str], env: &[(&str, &str)], why: &str| {
+        h.last_host("repo", "nuc"); // else a free server1 takes it first
+        let before = h.ran();
+        let (code, text) = h.run(&[&["run", "--any"], args].concat(), env);
+        assert_eq!(code, Some(0), "{args:?}: {text}");
+        let why = format!("on server1: {why}");
+        assert!(text.contains(&why), "{args:?}: want {why:?}: {text}");
+        assert_eq!(h.ran(), (before.0 + 1, before.1), "{args:?}: {text}");
+    };
+    for (more, why) in [
+        (
+            ": \"$(echo eA== | base64 -d)\"",
+            "the privacy scan can't read all",
+        ),
+        (": '<(' x", "the privacy scan can't read all"),
+        ("cat <<E\nx\nE", "the privacy scan can't read all"),
+        ("echo true | sh", "the privacy scan can't read all"),
+        (": ../x", "the privacy scan can't read all"),
+        (": \"$HOME\"", "the privacy scan can't read all"),
+        (": \"$BUILD_HOST_DATA\"", "the privacy scan can't read all"),
+        (": /etc/x", "the privacy scan can't read all"),
+        (": --test tooling", "the tooling tests"),
+        (": scripts/ci-steps test", "the tooling tests"),
+        (": cargo nextest run --no-fail-fast", "the tooling tests"),
+        (": cargo +1.96.0  test --tests", "the tooling tests"),
+        (": PRIVATE", "the privacy scan found something"),
+    ] {
+        let cmd = format!("sh once.sh; {more}");
+        stays(&["--", "sh", "-c", &cmd], &[], why);
+    }
+    stays(&["--cdo", "--", "sh", "once.sh"], &[], "--cdo runs only");
+    let plain = ["--", "sh", "once.sh"];
+    let fetch = ["--fetch", "PRIVATE.json", "--", "sh", "once.sh"];
+    stays(&fetch, &[], "the privacy scan found something");
+    let calls = std::fs::read_to_string(h.path("ssh-calls")).unwrap();
+    let to_nuc: Vec<_> = calls
+        .split("\n-F ")
+        .filter(|c| c.contains("@100.90.112.104"))
+        .collect();
+    assert!(!to_nuc.is_empty(), "the NUC was asked for its places");
+    assert!(!to_nuc.iter().any(|c| c.contains("PRIVATE")));
+    std::fs::write(h.repo.join("new.txt"), "PRIVATE\n").unwrap();
+    stays(&plain, &[], "the privacy scan found something");
+    std::fs::remove_file(h.repo.join("new.txt")).unwrap();
+    let lists = [("ALSEM_PRIVACY_DIR", "/nonexistent")];
+    stays(&plain, &lists, "ALSEM_PRIVACY_* is set");
+    stays(&plain, &[("NUC_DOWN", "1")], "the NUC doesn't answer");
+    let held = h.hold("home-nuc", "build0.lock");
+    stays(&plain, &[], "the NUC is busy");
+    drop(held);
+    let g = h.path("grammar");
+    let main = "refs/remotes/origin/main";
+    crate::git::run(&g, &["update-ref", "-d", main]);
+    stays(&plain, &[], "grammar ");
+    crate::git::run(&g, &["update-ref", main, &h.grammar]);
+
+    // Normal commands may go, and a file comes back from there.
+    for (i, more) in [
+        ": cargo nextest run --lib x >/dev/null",
+        ": cargo test --lib; echo back | sha256sum > sum.txt",
+        ": cargo clippy --all-targets -- -D warnings",
+    ]
+    .iter()
+    .enumerate()
+    {
+        h.last_host("repo", "nuc");
+        let cmd = format!("sh once.sh; echo back > back.txt; {more}");
+        let args = [
+            "run", "--any", "--fetch", "back.txt", "--", "sh", "-c", &cmd,
+        ];
+        let (code, text) = h.run(&args, &[]);
+        assert_eq!(code, Some(0), "{text}");
+        assert_eq!(h.ran().1, i + 1, "{text}");
+        let back = h.runs().last().unwrap().join("back.txt");
+        assert_eq!(std::fs::read_to_string(back).unwrap(), "back\n");
+    }
+}
+
+/// ⟨TLS-480⟩ A run starts once. One the NUC could not start runs on server1; one whose session
+/// was lost there may have started, so it ends with 75 and server1 never sees it.
+#[test]
+fn a_run_lost_on_the_nuc_never_starts_again() {
+    let h = Host::new();
+    h.published();
+    h.last_host("repo", "nuc");
+    let (code, text) = h.run(&ANY, &[("NUC_DROP_RUN", "1")]);
+    assert_eq!(code, Some(75), "{text}");
+    assert!(text.contains("nuc dropped the run"), "{text}");
+    assert_eq!(h.ran(), (0, 1), "{text}");
+
+    // The command's own 75 is its answer, not "could not start".
+    let own = "sh once.sh; exit 75";
+    let (code, text) = h.run(&["run", "--any", "--", "sh", "-c", own], &[]);
+    assert_eq!(code, Some(75), "{text}");
+    assert_eq!(h.ran(), (0, 2), "{text}");
+
+    // It ran there, but the note of where can't be written (a folder is in its place).
+    let full = [h.hold("home", "build0.lock"), h.hold("home", "build1.lock")];
+    std::fs::create_dir(h.path("lanes/third.host")).unwrap();
+    let args = ["run", "--any", "--lane", "third", "--", "sh", "once.sh"];
+    let (code, text) = h.run(&args, &[("ALSEM_BUILD_HOST_WAIT_S", "1")]);
+    assert_eq!(code, Some(0), "{text}");
+    assert_eq!(h.ran(), (0, 3), "{text}");
+    drop(full);
+
+    // The NUC answers, then can't make the lane's worktree (a file is in its place).
+    std::fs::write(h.path("home-nuc/work/wt/other"), "").unwrap();
+    h.last_host("other", "nuc");
+    let args = ["run", "--any", "--lane", "other", "--", "sh", "once.sh"];
+    let (code, text) = h.run(&args, &[]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("on server1: cannot make"), "{text}");
+    assert_eq!(h.ran(), (1, 3), "{text}");
+}
+
+/// ⟨TLS-480⟩ One run per lane over both hosts: while one is on the NUC, the lane's next waits,
+/// with `--any` or without, though server1 is free. `stop` reaches the NUC: the run ends there
+/// and starts nowhere else, and the waiting one goes.
+#[test]
+fn a_lane_has_one_run_over_both_hosts() {
+    let h = Host::new();
+    h.published();
+    h.last_host("repo", "nuc");
+    // In the tree: a command naming a path outside it stays on server1.
+    let up = h.path("up");
+    let long = format!("echo x >> '{}'; sleep 300", up.display());
+    std::fs::write(h.repo.join("long.sh"), long).unwrap();
+    let mut first = h.client("first", &["run", "--any", "--", "sh", "long.sh"]);
+    until("the first run is up", &|| up.exists());
+    let run = h.run_id("first");
+
+    for args in [&ANY[..], &["run", "--", "sh", "once.sh"]] {
+        let (code, text) = h.run(args, &[("ALSEM_BUILD_HOST_WAIT_S", "1")]);
+        assert_eq!(code, Some(75), "{text}");
+        assert!(text.contains("on the NUC stayed busy"), "{text}");
+    }
+    let mut next = h.client("next", &["run", "--", "sh", "once.sh"]);
+    let (code, text) = h.run(&["stop", &run], &[]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(marked(&run).is_empty(), "{text}");
+    assert_eq!(first.0.wait().unwrap().code(), Some(75));
+    assert_eq!(next.0.wait().unwrap().code(), Some(0));
+    assert_eq!(h.ran(), (1, 0));
+    let ups = std::fs::read_to_string(&up).unwrap();
+    assert_eq!(ups, "x\n", "the stopped run started once");
+}
+
+/// ⟨TLS-480⟩ A run stopped while it still pushes to the NUC does not move on to server1.
+#[test]
+fn a_run_stopped_on_its_way_to_the_nuc_starts_nowhere() {
+    let h = Host::new();
+    h.published();
+    h.last_host("repo", "nuc");
+    let go = h.path("go");
+    let out = std::fs::File::create(h.path("c.txt")).unwrap();
+    let mut cmd = h.cmd(&ANY, &[("SSH_PUSH_WAITS", go.to_str().unwrap())]);
+    cmd.stderr(out.try_clone().unwrap()).stdout(out);
+    let mut client = crate::cdo_slot::Reap(crate::cdo_slot::owned(&mut cmd).spawn().unwrap());
+    let run = h.run_id("c");
+    let host = h.path("out").join(&run).join("host");
+    until("it is on its way", &|| host.exists());
+    assert_eq!(std::fs::read_to_string(&host).unwrap(), "nuc\n");
+    let (code, text) = h.run(&["stop", &run], &[]);
+    std::fs::write(&go, "").unwrap();
+    assert_eq!(code, Some(0), "{text}");
+    assert_eq!(client.0.wait().unwrap().code(), Some(75));
+    let text = std::fs::read_to_string(h.path("c.txt")).unwrap();
+    assert!(text.contains("was stopped before it started"), "{text}");
+    assert_eq!(h.ran(), (0, 0), "{text}");
+    assert!(!h.path("home/work/wt/repo").exists(), "{text}");
 }
 
 /// An assume-unchanged entry hides edits from git, so nothing is sent and nothing runs (exit

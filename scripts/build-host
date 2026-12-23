@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# cdo-slot-guard: none skip=build,cdo,scripts,dynamic reason=it runs its command on server1 over ssh, never here: in this container it only snapshots the tree (git), asks cdo-speed --revision-grammar for the grammar commit, and pushes and streams over ssh
+# cdo-slot-guard: none skip=build,cdo,scripts,dynamic reason=it runs its command on server1 or the NUC over ssh, never here: in this container it only snapshots the tree (git), asks cdo-speed --revision-grammar for the grammar commit, and pushes and streams over ssh
 # test-hooks: ALSEM_BUILD_HOST_WAIT_S ALSEM_BUILD_HOST_MEM_MIN_GB ALSEM_BUILD_HOST_OUT ALSEM_BUILD_HOST_SILENCE_S
 #
 # scripts/build-host: server1 as a second, UNTIMED build host for the lanes (TLS-414).
 #
 #   scripts/build-host status
-#   scripts/build-host run [--cdo] [--lane <name>] [--fetch <path>]... -- <command> [args...]
+#   scripts/build-host run [--cdo | --any] [--lane <name>] [--fetch <path>]... -- <command> [args...]
 #   scripts/build-host stop <run>
 #
 # `run`, from a lane's worktree: the working tree as it is (committed or not, new
@@ -65,25 +65,43 @@
 # here, and land re-runs or re-proves every CDO phase on the Snapdragon. Nothing it
 # makes on server1 is pushed anywhere; the data there stays read-only.
 #
-# Exactly this host, this key and this pinned host key (no ~/.ssh/config can move
+# ⟨TLS-480⟩ `--any`: the NUC, a second host with ONE run place, may take the run. The caller
+# promises that the command needs only the working tree: no $BUILD_HOST_DATA (the NUC has none), no
+# commit of the lane by its sha, nothing private in its text. It goes there when server1 has no
+# free place, or when the lane's last run was there, and the NUC is free. What is sent is one commit:
+# the tree on the lane's merge base with origin/master, the command as its message; origin/master's
+# privacy-scan reads it first. The run goes to server1 instead, with one line saying why, on a hit, for
+# a command whose text hides what it runs, for --cdo and the tooling tests, while another run of
+# the lane is going, and when the NUC is busy or does not answer in 3 s. Without --any
+# everything goes to server1. A run starts once: one that got lost on the NUC ends with 75.
+#
+# Exactly these hosts, this key and these pinned host keys (no ~/.ssh/config can move
 # the destination); tests put a stub `ssh` first on PATH.
 set -uo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd) || exit 2
 keys=/work/.al-sem/build-host
-host=alsem-build@100.100.153.108
-ssh_cmd=(ssh -F /dev/null -i "$keys/id_server1" -o IdentitiesOnly=yes
-    -o UserKnownHostsFile="$keys/known_hosts" -o StrictHostKeyChecking=yes
-    -o GlobalKnownHostsFile=none -o ConnectTimeout=10 -o BatchMode=yes
-    -o ForwardAgent=no -o ClearAllForwardings=yes
-    -o ServerAliveInterval=30 -o ServerAliveCountMax=4)
+# use_host <server1|nuc>: the host every call after it goes to, and its run places.
+use_host() {
+    local connect=10
+    name=$1 host=alsem-build@100.100.153.108 places=2
+    # 3 s: after a power cut the NUC's encrypted disk waits for its owner, and no run waits for that.
+    [[ "$name" != nuc ]] || { host=alsem-build@100.90.112.104 places=1 connect=3; }
+    ssh_cmd=(ssh -F /dev/null -i "$keys/id_server1" -o IdentitiesOnly=yes
+        -o UserKnownHostsFile="$keys/known_hosts" -o StrictHostKeyChecking=yes
+        -o GlobalKnownHostsFile=none -o ConnectTimeout="$connect" -o BatchMode=yes
+        -o ForwardAgent=no -o ClearAllForwardings=yes
+        -o ServerAliveInterval=30 -o ServerAliveCountMax=4)
+}
 out_root="${ALSEM_BUILD_HOST_OUT:-$keys/runs}"
+# Per lane, here: a lock (one run over both hosts) and the host of its last run (its target/ is warm there).
+lanes="$(dirname "$out_root")/lanes"
 wait_s="${ALSEM_BUILD_HOST_WAIT_S:-1800}"
 silence_s="${ALSEM_BUILD_HOST_SILENCE_S:-120}"
 
 usage() {
     echo "usage: scripts/build-host status" >&2
-    echo "       scripts/build-host run [--cdo] [--lane <name>] [--fetch <path>]... -- <command> [args...]" >&2
+    echo "       scripts/build-host run [--cdo | --any] [--lane <name>] [--fetch <path>]... -- <command> [args...]" >&2
     echo "       scripts/build-host stop <run>" >&2
     exit 2
 }
@@ -247,13 +265,15 @@ if [ "$1" = stop ]; then
 fi
 if [ "$1" = status ]; then
     lanes=$(cd wt && ls -1 2>/dev/null | tr "\n" " ")
-    echo "build-host: up, $(nproc) cores, $(avail) GB available; cdo slot $(held locks/cdo.lock), runs $(held locks/build0.lock)/$(held locks/build1.lock); lanes: ${lanes:-none}"
+    runs=""
+    for ((i = 0; i < $2; i++)); do runs+="${runs:+/}$(held "locks/build$i.lock")"; done
+    echo "build-host: up, $(nproc) cores, $(avail) GB available; cdo slot $(held locks/cdo.lock), runs $runs; lanes: ${lanes:-none}"
     echo "build-host: waiting, first to last: for the cdo slot: $(queue cdo); for a run place: $(queue run)"
     exit 0
 fi
 shift
-lane=$1 sha=$2 gsha=$3 cdo=$4 mem=$5 wait_s=$6 run=$7 silence_s=$8 nfetch=$9
-shift 9
+lane=$1 sha=$2 gsha=$3 cdo=$4 mem=$5 wait_s=$6 run=$7 silence_s=$8 places=$9 nfetch=${10}
+shift 10
 fetch=("${@:1:nfetch}")
 shift "$nfetch"
 # ⟨TLS-426⟩ The watcher, before any lock is taken: while the client sends its lines and this
@@ -351,11 +371,12 @@ place() {
     else
         flock -n -s 4 || return 1
     fi
-    { got=build0.lock; exec 7>locks/build0.lock && flock -n 7; } || { got=build1.lock; exec 7>locks/build1.lock && flock -n 7; } || {
-        [ "$cdo" = 1 ] || flock -u 4
-        return 1
-    }
-    flock -u 4
+    for ((i = 0; i < places; i++)); do
+        got=build$i.lock
+        exec 7>"locks/$got" && flock -n 7 && { flock -u 4; return 0; }
+    done
+    [ "$cdo" = 1 ] || flock -u 4
+    return 1
 }
 # Plain runs ask often (a try costs nothing); the CDO holder needs no hurry: nobody else takes the place.
 poll=0.2
@@ -368,7 +389,7 @@ else
     enqueue run
 fi
 until { [ "$cdo" = 1 ] || turn; } && place; do
-    [ "$SECONDS" -lt "$deadline" ] || late "both run slots stayed busy for ${wait_s} s"
+    [ "$SECONDS" -lt "$deadline" ] || late "every run place stayed busy for ${wait_s} s"
     sleep "$poll"
 done
 served "$got"
@@ -453,9 +474,17 @@ remote_call() {
 case "$1" in
 status)
     [[ $# -eq 1 ]] || usage
-    out=$(remote_call status 2>&1) || unavailable "server1 unavailable: $(tail -n 1 <<<"$out")"
-    echo "$out"
-    exit 0
+    rc=0
+    for h in server1 nuc; do
+        use_host "$h"
+        if out=$(remote_call status "$places" 2>&1); then
+            sed "s/^build-host: /build-host: $h: /" <<<"$out"
+        else
+            say "$h unavailable: $(tail -n 1 <<<"$out")"
+            [[ "$h" = nuc ]] || rc=75
+        fi
+    done
+    exit "$rc"
     ;;
 stop)
     [[ $# -eq 2 ]] || usage
@@ -464,19 +493,23 @@ stop)
     top=$(git rev-parse --show-toplevel 2>/dev/null) || { say "not in a git checkout"; exit 2; }
     owner=$(cat "$out_root/$run/owner" 2>/dev/null) || { say "no run $run was started here (no owner file); nothing stopped"; exit 2; }
     [[ "$owner" == "$(realpath "$top")" ]] || { say "run $run was started from $owner, another lane's checkout; nothing stopped"; exit 2; }
-    out=$(remote_call stop "$run" 2>&1) || { say "server1 unavailable: $(tail -n 1 <<<"$out") (the run may still go on)"; exit 75; }
+    # First the mark, then the host: a run that is just moving to server1 sees one or the other.
+    touch "$out_root/$run/stopped"
+    use_host "$(cat "$out_root/$run/host" 2>/dev/null || echo server1)"
+    out=$(remote_call stop "$run" 2>&1) || { say "$name unavailable: $(tail -n 1 <<<"$out") (the run may still go on)"; exit 75; }
     echo "$out"
-    [[ "$(tail -n 1 <<<"$out")" =~ ^build-host:\ exit\ ([0-9]+)$ ]] || { say "server1 gave no answer; the run may still go on"; exit 75; }
+    [[ "$(tail -n 1 <<<"$out")" =~ ^build-host:\ exit\ ([0-9]+)$ ]] || { say "$name gave no answer; the run may still go on"; exit 75; }
     exit "${BASH_REMATCH[1]}"
     ;;
 run) shift ;;
 *) usage ;;
 esac
 
-cdo=0 lane="" fetch=()
+cdo=0 any=0 lane="" fetch=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
     --cdo) cdo=1 ;;
+    --any) any=1 ;;
     --lane) [[ $# -ge 2 ]] || usage; lane=$2; shift ;;
     --fetch) [[ $# -ge 2 ]] || usage; fetch+=("$2"); shift ;;
     --) shift; break ;;
@@ -522,18 +555,18 @@ clone=${TREE_SITTER_AL_PATH:-$(dirname "$(git -C "$top" rev-parse --path-format=
 run="$(date -u +%Y%m%dT%H%M%SZ)-$lane-$$"
 out="$out_root/$run"
 mkdir -p "$out" && realpath "$top" >"$out/owner" || { say "cannot make $out"; exit 2; }
-say "run $run: $lane at ${sha:0:12} (grammar ${gsha:0:12}) on server1; output in $out"
+say "run $run: $lane at ${sha:0:12} (grammar ${gsha:0:12}); output in $out"
 
-# Both pushes go to server1 only, by this script's own ssh (GIT_SSH_COMMAND): no global or
+# Both pushes go to the chosen host only, by this script's own ssh (GIT_SSH_COMMAND): no global or
 # system git config (an insteadOf there could reroute the URL), only the ssh transport (a
 # rewrite in the repo's own config to another host fails the pinned host key), no submodules.
-printf -v gitssh '%q ' "${ssh_cmd[@]}"
 # The ref is this run's own (refs/build/<run>/<sha>; TLS-420): lanes push one grammar commit, and
 # often one alsem commit, at once, and a shared refs/build/<sha> collided with another run's push or
 # delete. Two receive-packs writing the same objects at once can still fail ("SHA1 COLLISION FOUND"):
 # a failed push is tried again, and by then the objects are there.
 push() {
-    local try
+    local try gitssh
+    printf -v gitssh '%q ' "${ssh_cmd[@]}"
     for try in 1 2 3; do
         GIT_SSH_COMMAND="$gitssh" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
             git -C "$1" -c core.hooksPath=/dev/null -c protocol.allow=never -c protocol.ssh.allow=always \
@@ -546,14 +579,16 @@ push() {
     return 1
 }
 # A first call makes the bare repos (a status), so the pushes have somewhere to go.
-remote_call status >"$out/status" 2>&1 || unavailable "server1 unavailable: $(tail -n 1 "$out/status")"
-pushed=$SECONDS
-push "$top" alsem.git "$sha" >"$out/push" 2>&1 \
-    || unavailable "the push to server1 failed: $(tail -n 1 "$out/push")"
-push "$clone" grammar.git "$gsha" >>"$out/push" 2>&1 \
-    || unavailable "the grammar push to server1 failed: $(tail -n 1 "$out/push")"
-# ⟨TLS-437⟩ For the wait figures: the pushes' seconds, then the run's line says its wait there.
-echo "build-host: pushed in $((SECONDS - pushed)) s" >>"$out/push"
+send() {
+    remote_call status "$places" >"$out/status" 2>&1 || { why="$name unavailable: $(tail -n 1 "$out/status")"; return 1; }
+    local pushed=$SECONDS
+    push "$top" alsem.git "$1" >"$out/push" 2>&1 \
+        || { why="the push to $name failed: $(tail -n 1 "$out/push")"; return 1; }
+    push "$clone" grammar.git "$gsha" >>"$out/push" 2>&1 \
+        || { why="the grammar push to $name failed: $(tail -n 1 "$out/push")"; return 1; }
+    # ⟨TLS-437⟩ For the wait figures: the pushes' seconds, then the run's line says its wait there.
+    echo "build-host: pushed in $((SECONDS - pushed)) s" >>"$out/push"
+}
 
 mem=6
 ((cdo)) && mem=20
@@ -565,19 +600,109 @@ beats() {
     local st
     while read -r _ _ st _ <"/proc/$$/stat" && [[ "$st" != [ZX] ]] && echo; do sleep 5; done
 }
-remote_call run "$lane" "$sha" "$gsha" "$cdo" "$mem" "$wait_s" "$run" "$silence_s" "${#fetch[@]}" "${fetch[@]}" "$@" \
-    2>&1 < <(exec 2>/dev/null; beats) | tee "$out/log"
-st=("${PIPESTATUS[@]}")
-src=${st[0]}
-((st[1] == 0)) || { say "could not keep the run's log in $out/log (tee exit ${st[1]}); exit unknown"; exit 75; }
-last=$(tail -n 1 "$out/log")
-# Both: the script there ended (ssh exit 0) and its own last line (a command that prints
-# such a line and then loses the connection is ssh's 255).
-if ((src != 0)) || [[ ! "$last" =~ ^build-host:\ exit\ ([0-9]+)$ ]]; then
-    say "server1 dropped the run (ssh exit $src) before it ended; see $out/log"
-    exit 75
+mkdir -p "$lanes" && exec 9>"$lanes/$lane.lock" || { say "cannot make $lanes/$lane.lock"; exit 2; }
+# attempt <sha> <wait_s> <command...>: one try on the chosen host. 0: the command ran to its end
+# (`rc`). 1: it surely never started there (`why`). A session lost on the way ends this run (75):
+# the command may have started, so nothing may start it a second time.
+attempt() {
+    local commit=$1 wait=$2 st src last
+    shift 2
+    echo "$name" >"$out/host" || unavailable "cannot write $out/host, which \`stop\` reads"
+    # `stop` leaves this file, then reads `host`: a run stopped on one host starts on no other.
+    [[ ! -e "$out/stopped" ]] || unavailable "run $run was stopped before it started"
+    send "$commit" || return 1
+    remote_call run "$lane" "$commit" "$gsha" "$cdo" "$mem" "$wait" "$run" "$silence_s" "$places" \
+        "${#fetch[@]}" "${fetch[@]}" "$@" 2>&1 < <(exec 2>/dev/null 9>&-; beats) | tee -a "$out/log"
+    st=("${PIPESTATUS[@]}")
+    src=${st[0]}
+    ((st[1] == 0)) || { say "could not keep the run's log in $out/log (tee exit ${st[1]}); exit unknown"; exit 75; }
+    last=$(tail -n 1 "$out/log")
+    # Both: the script there ended (ssh exit 0) and its own last line (a command that prints
+    # such a line and then loses the connection is ssh's 255).
+    if ((src != 0)) || [[ ! "$last" =~ ^build-host:\ exit\ ([0-9]+)$ ]]; then
+        say "$name dropped the run (ssh exit $src) before it ended; see $out/log"
+        exit 75
+    fi
+    rc=${BASH_REMATCH[1]}
+    if ! grep -q "^build-host: run $run in " "$out/log"; then
+        why="$(tail -n 2 "$out/log" | sed -n '1s/^build-host: //p')"
+        return 1
+    fi
+    echo "$name" >"$lanes/$lane.host"
+    return 0 # it ran, whether or not that note could be written
+}
+# free_places: how many run places the chosen host has free (0 while anyone waits for one).
+# Fails when it does not answer.
+free_places() {
+    local s n=0 p
+    s=$(remote_call status "$places" 2>/dev/null) || return 1
+    [[ "$s" =~ ,\ runs\ ([^\;]*)\; ]] || return 1
+    while read -r -d / p; do [[ "$p" != free ]] || n=$((n + 1)); done <<<"${BASH_REMATCH[1]}/"
+    [[ "$s" == *"for a run place: nobody"* ]] || n=0
+    echo "$n"
+}
+# nuc_takes <command...>: may and should this --any run go to the NUC? 0: yes, as commit `nsha`.
+# 1: no (`why`). Only public code may go there, so what is sent is one commit on the lane's last
+# public commit (no history of the lane) with every other text the NUC gets (the lane, the --fetch
+# paths, the command) as its message, and origin/master's own privacy-scan reads it all, against
+# the real lists only (as gh-gate does). The usual ways a command hides what it runs, or reads
+# outside the tree, keep it on server1; the rest is the caller's promise.
+hidden='base64|xxd|openssl|fromhex|<\(|<<|\|[[:space:]]*(ba)?sh([^A-Za-z0-9_]|$)|\.\./|~|HOME|BUILD_HOST_DATA|(^|[^A-Za-z0-9_.)}*?-])/[A-Za-z0-9_]'
+some_tests='cargo[[:space:]]+([+][^[:space:]]+[[:space:]]+)?(nextest|test|t)([[:space:]]|$)'
+chosen='[[:space:]]--(lib|bin|test|bench|example|doc)([^A-Za-z0-9_-]|$)'
+nuc_takes() {
+    local text="$*" free1 base rc=0
+    if ((cdo)); then why="--cdo runs only there"; return 1; fi
+    if [[ "${text//\/dev\/null/}" =~ $hidden ]]; then
+        why="the privacy scan can't read all this command runs (encoded text, a heredoc or a path outside the tree)"
+        return 1
+    fi
+    # The tooling tests cost 35 min of CPU, and a run with no target chosen includes them.
+    if [[ "$text" =~ tooling|ci-steps|check-goldens ]] \
+        || [[ "$text" =~ $some_tests && ! "$text" =~ $chosen ]]; then
+        why="the tooling tests don't go to the NUC"
+        return 1
+    fi
+    flock -n 9 || { why="another run of lane $lane is going"; return 1; }
+    use_host server1
+    free1=$(free_places) || free1=0
+    if ((free1 > 0)) && [[ "$(cat "$lanes/$lane.host" 2>/dev/null)" != nuc ]]; then why="it has a free place"; return 1; fi
+    use_host nuc
+    case "$(free_places || echo down)" in
+        down) why="the NUC doesn't answer"; return 1 ;;
+        0) why="the NUC is busy"; return 1 ;;
+    esac
+    git -C "$clone" merge-base --is-ancestor "$gsha" refs/remotes/origin/main 2>/dev/null \
+        || { why="grammar ${gsha:0:12} isn't on its public main"; return 1; }
+    base=$(git -C "$top" merge-base "$sha" refs/remotes/origin/master) \
+        && nsha=$(git -C "$top" commit-tree -p "$base" -m "$lane ${fetch[*]} $text" "$tree") \
+        && git -C "$top" show refs/remotes/origin/master:scripts/privacy-scan >"$tmp/privacy-scan" 2>/dev/null \
+        && chmod +x "$tmp/privacy-scan" || { why="the privacy scan could not run"; return 1; }
+    compgen -e -- ALSEM_PRIVACY_ >/dev/null || rc=$?
+    ((rc == 1)) || { why="ALSEM_PRIVACY_* is set, and the privacy scan reads only the real lists"; return 1; }
+    rc=0
+    (cd "$top" && "$tmp/privacy-scan" "$base" "$nsha") >"$out/privacy" 2>&1 || rc=$?
+    case $rc in
+        0) ;;
+        1) why="the privacy scan found something (see $out/privacy)"; return 1 ;;
+        *) why="the privacy scan could not run (see $out/privacy)"; return 1 ;;
+    esac
+}
+ran=0
+if ((any)); then
+    if nuc_takes "$@"; then
+        use_host nuc
+        say "on the NUC, as ${nsha:0:12}"
+        attempt "$nsha" 0 "$@" && ran=1
+    fi
+    ((ran)) || say "on server1: $why"
 fi
-rc=${BASH_REMATCH[1]}
+if ! ((ran)); then
+    use_host server1
+    # Shared: runs of one lane queue on server1 itself, but none goes beside the lane's run on the NUC.
+    flock -s -w "$wait_s" 9 || unavailable "the run of lane $lane on the NUC stayed busy for $wait_s s"
+    attempt "$sha" "$wait_s" "$@" || unavailable "$why"
+fi
 # The paths the run staged for it (under its lane lock), then their folder there goes.
 if ((${#fetch[@]})); then
     "${ssh_cmd[@]}" "$host" "cd work/runs/$(q "$run") && tar -cf - . && cd .. && rm -rf -- $(q "$run")" \
