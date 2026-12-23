@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (TLS-490: a build could wait behind every later run on the build machine with one run place)
+
+- `scripts/build-host`: on the NUC `--cdo` runs and builds wait in one line, in order of arrival.
+  Before, every waiting `--cdo` run went ahead of a build that had come earlier. On server1, with
+  two places, nothing changes.
+
 ### Fixed (TLS-483: an empty answer from GitHub, and three smaller points)
 
 - `scripts/gh-gate` refuses a green run whose details come back empty; the check passed before.
