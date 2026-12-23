@@ -1624,6 +1624,34 @@ fn table_may_gain_field(table: &ObjectNodeId, from: &ObjectNode, graph: &dyn Gra
     version_unsure(table.app, from.id.app, graph)
 }
 
+/// ENG-1046: whether `table` surely has no procedure `name_lc` for a caller in `from`: none is
+/// declared, whatever its access (two `#if` copies are one row with the first one's access), and
+/// none can be missing: the table and its extensions are loaded, in the version that runs, with no
+/// parse error, and no extension of a table not known declares the name.
+fn table_surely_lacks_procedure(
+    table: &ObjectNodeId,
+    name_lc: &str,
+    from: &ObjectNode,
+    graph: &dyn GraphReads,
+    index: &dyn IndexReads,
+) -> bool {
+    let Some(node) = graph.object_first(table) else {
+        return false;
+    };
+    !version_unsure(table.app, from.id.app, graph)
+        && !node.parse_incomplete
+        && index
+            .table_extensions_of(&node.name.fold_identifier())
+            .iter()
+            .chain(index.untargeted_table_extensions_in(graph, from))
+            .chain(index.guid_targeted_table_extensions_in(graph, from))
+            .all(|e| graph.object_first(e).is_none_or(|e| !e.parse_incomplete))
+        && !index.table_scope_has_routine(graph, from, table, name_lc)
+        && !crate::program::resolve::resolver::unplaced_extension_declares(
+            from, name_lc, graph, index,
+        )
+}
+
 /// ENG-628: a parens-less site's routes all bind procedures, one of them a table's or a table
 /// extension's in a [`version_unsure`] app: the version that runs may hold a field there.
 fn binds_version_unsure_table_procedure(
@@ -2431,6 +2459,8 @@ fn resolve_call_site_obligation(
     // its edge carries no `Record::setfilter` catalog route): `Some(table)`, the receiver's
     // table when known, for the site's `PlatformEvent` edge. Every other site leaves `None`.
     setfilter_out: &mut Option<Option<ObjectNodeId>>,
+    // ENG-1046: the table of a receiver that is a record, never a RecordRef.
+    record_table_out: &mut Option<ObjectNodeId>,
 ) -> (
     EdgeKind,
     DispatchShape,
@@ -2569,6 +2599,9 @@ fn resolve_call_site_obligation(
                     receiver.map(|id| (file, id)),
                     Some((surface, with_state)),
                 );
+                if let ReceiverType::Record { table: Some(t) } = &recv {
+                    *record_table_out = Some(t.clone());
+                }
                 if let ReceiverType::Interface { name_lc, .. } = &recv {
                     facts_out.rare_mut().interface = Some(name_lc.clone());
                     facts_out.rare_mut().interface_binding = recv.interface_binding(graph);
@@ -3285,6 +3318,7 @@ fn resolve_call_site_obligation(
                         table: Some(ref tid),
                     } => {
                         record_receiver = true;
+                        *record_table_out = Some(tid.clone());
                         graph.object_first(tid)
                     }
                     ReceiverType::Record { table: None } => {
@@ -3690,7 +3724,21 @@ pub(crate) fn resolve_file_obligations(
                 routine_shadows.contains(name_lc) || object_shadows.contains(name_lc)
             };
 
+            // ENG-1046: bare names at a record method's field positions, never a call.
+            let mut field_names: crate::fxhash::FxHashSet<al_syntax::ir::ExprId> =
+                Default::default();
+
             for site in &sites {
+                // A call comes before its arguments (`extract::collect_calls_v2`).
+                if site.parenless && field_names.contains(&site.expr) {
+                    // As a declared variable's read below: no GuiAllowed guard.
+                    if matches!(&site.shape, CalleeShape::Bare { name }
+                        if name.eq_fold_identifier("guiallowed"))
+                    {
+                        bare_verdicts.push((site.expr, PlatformVerdict::Declared));
+                    }
+                    continue;
+                }
                 // Inside such a `with`, the frame's record members come first,
                 // so a same-named variable does not settle the name.
                 // Only a bare RECORD-OPERATION name (`IsEmpty`): inside a `with`
@@ -3839,6 +3887,7 @@ pub(crate) fn resolve_file_obligations(
                 let mut table_events: Vec<Route> = Vec::new();
                 let mut page_events: Vec<Route> = Vec::new();
                 let mut setfilter: Option<Option<ObjectNodeId>> = None;
+                let mut record_table: Option<ObjectNodeId> = None;
                 let (kind, shape, completeness, routes, finding) = resolve_call_site_obligation(
                     site_shape,
                     site.arity,
@@ -3860,7 +3909,42 @@ pub(crate) fn resolve_file_obligations(
                     &mut table_events,
                     &mut page_events,
                     &mut setfilter,
+                    &mut record_table,
                 );
+                // ENG-1046: alc 18.0.41 takes only a member of the record there (AL0166), whatever
+                // procedure has the name; not on a RecordRef (its arguments are numbers), nor
+                // where a procedure of the table may take the call.
+                let bare = |a: &al_syntax::ir::ExprId| {
+                    matches!(
+                        pf.file.ir.expr(*a).kind,
+                        al_syntax::ir::ExprKind::Identifier(_)
+                            | al_syntax::ir::ExprKind::QuotedIdentifier(_)
+                    )
+                };
+                if let (Some(table), Some(from)) = (record_table, obj_node_opt)
+                    && let CalleeShape::RecordOp { op: method, .. }
+                    | CalleeShape::Member { method, .. } = site_shape
+                    && site.args.iter().any(bare)
+                {
+                    let method_lc = method.fold_identifier();
+                    let mut names = site
+                        .args
+                        .iter()
+                        .enumerate()
+                        .filter(|(k, a)| {
+                            bare(a)
+                                && crate::program::resolve::platform_record_fit::names_a_field(
+                                    &method_lc, *k,
+                                )
+                        })
+                        .map(|(_, a)| *a)
+                        .peekable();
+                    if names.peek().is_some()
+                        && table_surely_lacks_procedure(&table, &method_lc, from, graph, index)
+                    {
+                        field_names.extend(names);
+                    }
+                }
                 // B6: what the platform does with the run object's dataset.
                 if facts.rare().dataset_run.is_some()
                     && let Some(run) = facts.rare_mut().dataset_run.as_mut()
@@ -8112,6 +8196,171 @@ mod tests {
             vec![],
             "a local named IsOn shadows the procedure"
         );
+    }
+
+    /// ENG-1046: a bare name where a record method names a field is that field (alc 18.0.41:
+    /// AL0166 refuses anything else), never the procedure of the name beside it. Every other
+    /// position is a value, so the procedure is called there.
+    #[test]
+    fn a_field_position_of_a_record_method_calls_no_procedure() {
+        let field_positions = [
+            "Validate(Code, 'A')",
+            "SetRange(Code)",
+            "SetRange(\"Code\", 'A')",
+            "SetFilter(Code, 'A')",
+            "GetFilter(Code)",
+            "GetRangeMin(Code)",
+            "GetRangeMax(Code)",
+            "CopyFilter(Code, O.Loc)",
+            "SetCurrentKey(Loc, Code)",
+            "SetLoadFields(Loc, Code)",
+            "AddLoadFields(Code)",
+            "CalcFields(Loc, Code)",
+            "SetAutoCalcFields(Code)",
+            "TestField(Code)",
+            "FieldError(Code)",
+            "ModifyAll(Code, 'A', true)",
+            "FieldNo(Code)",
+            "FieldCaption(Code)",
+            "FieldName(Code)",
+            "FieldActive(Code)",
+            "LoadFields(Loc, Code)",
+            "AreFieldsLoaded(Code)",
+            "SetAscending(Code, false)",
+            "GetAscending(Code)",
+            "Relation(Code)",
+        ];
+        let on = |receiver: &str| -> String {
+            field_positions
+                .iter()
+                .map(|m| format!("{receiver}{m};\n"))
+                .collect()
+        };
+        let code = "procedure Code(): Boolean begin exit(true); end;";
+        let vars = "var X: Record Bin; A: array[2] of Record Bin; Own: Record Own; Gone: Record Gone; \
+                    Bad: Record Bad; BadExt: Record BadExt; Two: Record Two; \
+                    R: RecordRef; O: Record Bin;";
+        let bodies = [
+            // The field, or a member the compiler wants there: no call.
+            ("fields", on("X."), 0),
+            ("fields_of_element", on("A[1]."), 0),
+            // A frame, and a page below, whose own table has no such field.
+            ("in_with", "with Own do X.SetRange(Code);".into(), 0),
+            ("call_result", "GetBin().SetRange(Code);".into(), 0),
+            // A value: the procedure.
+            (
+                "second",
+                "X.SetFilter(Code, Code); X.Validate(Code, Code);".into(),
+                2,
+            ),
+            ("no_field_method", "X.Get(Code);".into(), 1),
+            (
+                "in_an_expression",
+                "X.SetRange(Loc, Code = true);".into(),
+                1,
+            ),
+            // A RecordRef takes numbers, and "Own" has procedures of its own with these names.
+            (
+                "recordref",
+                "R.SetLoadFields(Code); this.GR.AddLoadFields(Code);".into(),
+                2,
+            ),
+            (
+                "table_procedure",
+                "Own.SetFilter(Code); Own.SetRange(Code); Own.FieldNo(Code);".into(),
+                3,
+            ),
+            // Public in one build, local in the other.
+            (
+                "table_procedure_by_build",
+                "Own.SetLoadFields(Code); Own.FieldName(Code);".into(),
+                2,
+            ),
+            // Two procedures of the table's scope may take the call, neither is chosen.
+            ("overloads", "Two.GetFilter(Code);".into(), 1),
+            ("receiver_not_known", "Missing.SetRange(Code);".into(), 1),
+            // A table not loaded may have such a procedure too.
+            (
+                "table_not_loaded",
+                "Gone.SetFilter(Code); Gone.FieldNo(Code);".into(),
+                2,
+            ),
+            // So may one whose file, or whose extension's file, has errors, and one that an
+            // extension of a table not known may extend.
+            (
+                "parse_error",
+                "Bad.FieldNo(Code); BadExt.FieldNo(Code);".into(),
+                2,
+            ),
+            ("unplaced_extension", "X.CalcSums(Code);".into(), 1),
+        ];
+        let procedures: String = bodies
+            .iter()
+            .map(|(name, body, _)| format!("procedure {name}() {vars} begin {body} end;\n"))
+            .collect();
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_minimal_workspace(dir.path());
+        std::fs::write(
+            dir.path().join("C.al"),
+            format!(
+                "table 50000 Bin {{ fields {{ field(1; Loc; Code[20]) {{ }} field(2; Code; Code[20]) \
+                 {{ trigger OnValidate() begin end; }} }} trigger OnModify() begin end; }}\n\
+                 table 50001 Own {{ fields {{ field(1; Loc; Code[20]) {{ }} }} procedure SetFilter(B: Boolean) begin end; \
+                 procedure SetRange(B: Boolean) begin end; procedure FieldNo(B: Boolean): Integer begin end; }}\n\
+                 codeunit 50002 C {{ {code} procedure GetBin(): Record Bin begin end; {procedures} var GR: RecordRef; }}\n\
+                 page 50005 Q {{ SourceTable = Own; {code}\n\
+                 procedure page_other() var O: Record Bin; begin O.SetRange(Code); end; }}\n\
+                 table 50010 Two {{ fields {{ field(1; Loc; Code[20]) {{ }} }} \
+                 procedure GetFilter(B: Boolean): Text begin end; }}\n\
+                 tableextension 50011 TwoE extends Two {{ procedure GetFilter(D: Date): Text begin end; }}\n\
+                 table 50006 BadExt {{ fields {{ field(1; Code; Code[20]) {{ }} }} }}\n\
+                 codeunit 50004 S {{ {code} procedure SetRange(B: Boolean) begin end;\n\
+                 procedure own_set_range() begin SetRange(Code); end; }}\n",
+            ),
+        )
+        .expect("write C.al");
+        for (name, text) in [
+            (
+                "OwnE.al",
+                "tableextension 50003 OwnE extends Own {\n#if A\n\
+                 local procedure SetLoadFields(B: Boolean) begin end;\n\
+                 local procedure FieldName(B: Boolean): Text begin end;\n#else\n\
+                 procedure SetLoadFields(B: Boolean) begin end;\n\
+                 procedure FieldName(B: Boolean): Text begin end;\n#endif\n}",
+            ),
+            (
+                "Bad.al",
+                "table 50007 Bad { fields { field(1; Code; Code[20]) { } } procedure (: begin end; }",
+            ),
+            (
+                "BadExt.al",
+                "tableextension 50008 E extends BadExt { procedure (: begin end; }",
+            ),
+            (
+                "Unplaced.al",
+                "#if A\ntableextension 50009 U extends Bin { procedure CalcSums(B: Boolean) begin end; }\n\
+                 #else\ntableextension 50009 U extends Own { procedure CalcSums(B: Boolean) begin end; }\n#endif\n",
+            ),
+        ] {
+            std::fs::write(dir.path().join(name), text).expect(name);
+        }
+        let report = resolve_full_program(dir.path()).expect("resolve_full_program");
+        let to_code = |caller: &str| {
+            report
+                .edges
+                .iter()
+                .filter(|ce| ce.edge.from.name_lc == caller)
+                .flat_map(|ce| ce.edge.routes.iter())
+                .filter(|r| matches!(&r.target, RouteTarget::Routine(id) if id.name_lc == "code"))
+                .count()
+        };
+        let want = bodies
+            .iter()
+            .map(|(n, _, calls)| (*n, *calls))
+            .chain([("page_other", 0), ("own_set_range", 1)]);
+        for (caller, calls) in want {
+            assert_eq!(to_code(caller), calls, "{caller}");
+        }
     }
 
     /// ENG-382: a workspace whose listed calls sit inside `with L do`, so each is undecided:

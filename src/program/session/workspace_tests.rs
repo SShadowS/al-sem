@@ -3041,6 +3041,25 @@ fn parenless_gui_allowed_of_an_unchanged_page_changes_under_s(mode: MemoryMode) 
     assert_eq!(rows(&r).workspace_projected, 2);
 }
 
+/// ENG-1046: a field named `GuiAllowed` where a record method names a field is no GuiAllowed guard.
+#[test]
+fn a_field_named_gui_allowed_at_a_field_position_is_declared() {
+    let ws = Ws::new(&[
+        (
+            "GuiF.Table.al",
+            "table 50139 \"GuiF\"\n{\n    fields { field(1; GuiAllowed; Code[20]) { } }\n}\n",
+        ),
+        (
+            "GuiC.Codeunit.al",
+            "codeunit 50139 \"GuiC\"\n{\n    procedure Can(R: Record \"GuiF\"): Boolean\n    begin\n        if R.GetFilter(GuiAllowed) = '' then\n            exit(true);\n    end;\n}\n",
+        ),
+    ]);
+    assert_eq!(
+        verdicts_of(&ws, "src/GuiC.Codeunit.al").0,
+        [crate::program::resolve::full::PlatformVerdict::Declared]
+    );
+}
+
 /// ENG-266 S-c (P2-3): a page extension's `Page.RunModal(true, true, true)` is a keyword run
 /// until its base page declares `protected var Page: Codeunit "RunFake"`; then it is a call
 /// of that codeunit's procedure (`Declared`). The extension's text never changes; its kept
