@@ -1,4 +1,4 @@
-### ⛔ Transaction integrity — 2 medium
+### ⛔ al-sem — 2 medium
 
 **MEDIUM**  [d46-commit-in-lifecycle] Commit reachable from Install/Upgrade lifecycle trigger
   App: PT/D46 Commit In Lifecycle Pos 1.0.0.0  —  "Install Handler".OnInstallAppPerCompany()

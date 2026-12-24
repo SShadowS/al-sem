@@ -529,6 +529,94 @@ fn configured_test_kind_is_not_a_root() {
     assert_eq!(b["covered"][0]["display"], "Charged", "{b}");
 }
 
+/// ENG-323: the test runner runs a test's own codeunit's `OnRun` too. A route from there is a
+/// route from the test, as `alsem tests` reads it; no other `OnRun` runs by itself, and one in a
+/// test codeunit with no `[Test]` procedure runs for no test.
+///
+/// Discrimination: without the test -> `OnRun` edges `ByRunner` and `ByRunnerDeep` read `no-path`;
+/// with an edge to every `OnRun`, `ByNormal` and `ByNoTest` read covered.
+#[test]
+fn a_test_reaches_what_its_codeunits_on_run_reaches() {
+    let t = tempfile::tempdir().unwrap();
+    std::fs::create_dir(t.path().join(".git")).unwrap();
+    std::fs::write(
+        t.path().join("app.json"),
+        r#"{"id": "32300000-0000-4000-8000-000000000001", "name": "Runner", "publisher": "t",
+            "version": "1.0.0.0"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        t.path().join("Runner.al"),
+        r#"codeunit 50140 "Rn Product"
+{
+    procedure ByRunner() begin ByRunnerDeep(); end;
+    procedure ByRunnerDeep() begin end;
+    procedure ByNormal() begin end;
+    procedure ByNoTest() begin end;
+}
+codeunit 50141 "Rn Tests"
+{
+    Subtype = Test;
+    trigger OnRun() var P: Codeunit "Rn Product"; begin P.ByRunner(); end;
+    [Test]
+    procedure Check() begin end;
+}
+codeunit 50142 "Rn Normal"
+{
+    trigger OnRun() var P: Codeunit "Rn Product"; begin P.ByNormal(); end;
+}
+codeunit 50143 "Rn No Test"
+{
+    Subtype = Test;
+    trigger OnRun() var P: Codeunit "Rn Product"; begin P.ByNoTest(); end;
+}
+"#,
+    )
+    .unwrap();
+    let names = ["ByNoTest", "ByNormal", "ByRunner", "ByRunnerDeep"];
+    let (_, doc) = with_tests(t.path(), &routines(&names));
+    let b = block(&doc);
+    let check = {
+        let (_, d) = digest_raw(t.path(), &["--routine", "Check"]);
+        let id = &d["payload"]["entries"][0]["routine"]["stableId"];
+        id.as_str().unwrap().to_string()
+    };
+    assert_eq!(
+        covered(&b),
+        vec![
+            ("ByRunner".to_string(), check.clone(), false),
+            ("ByRunnerDeep".to_string(), check, false),
+        ],
+        "{b}"
+    );
+    assert_eq!(
+        uncovered(&b),
+        vec![
+            unc("ByNoTest", "Codeunit Rn Product", "no-path"),
+            unc("ByNormal", "Codeunit Rn Product", "no-path"),
+        ],
+        "{b}"
+    );
+    assert_eq!(b["testProceduresConsidered"].as_u64(), Some(1), "{b}");
+
+    // `alsem tests` gives each routine the same answer.
+    for (name, status) in [
+        ("ByNoTest", "no modeled path"),
+        ("ByNormal", "no modeled path"),
+        ("ByRunner", "tests with a modeled path"),
+        ("ByRunnerDeep", "tests with a modeled path"),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_alsem"))
+            .arg("tests")
+            .arg(t.path())
+            .args(["--routine", name, "--format", "json"])
+            .output()
+            .expect("spawn alsem");
+        let v: Value = serde_json::from_slice(&out.stdout).expect("tests json");
+        assert_eq!(v["changed"][0]["testStatus"], status, "{name}: {v:#}");
+    }
+}
+
 /// A `[Test]` that reaches a dependency publisher: `RaisesDep` -> `Ws Work.RaiseDep`
 /// -> `Dep Lib.OnDepEvent` (the source-bearing dependency of
 /// `tests/common/dep_dispatch_fixture.rs`), to which the workspace's
