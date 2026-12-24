@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # cdo-slot-guard: none
-# scripts/closed-host <server1|nuc> [<folder>]: is that build machine closed for us?
+# scripts/closed-host <server1|nuc|workstation> [<folder>]: is that build machine closed for us?
 # ⟨TLS-491, TLS-494⟩ The one reader of the marker `<folder>/closed/<host>` (the folder:
 # /work/.al-sem/build-host), for scripts/build-host and scripts/claude-hooks/cdo-slot-guard.
 # Exit 0: closed, and the reason on stdout (the marker's first line). Exit 1: open, there is no

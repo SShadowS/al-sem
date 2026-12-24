@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (TLS-495: a third, temporary build host)
+
+- `scripts/build-host run --workstation` (and `status --workstation`): a third build host with two run
+  places, there only while the private hosts file names it. The NUC's rules and privacy scan hold; no
+  `--cdo` run goes there and `goldens` leaves it out. When it is not there, a run ends with 75: use
+  `--nuc`. `--any` asks it beside the NUC, and with server1 closed a run waits for the first of the two
+  that gets free. Lanes start at most one release build at a time there.
+
 ### Changed (ENG-1077: the default policy's API rules cover API queries)
 
 - `alsem policy check` without a policy of your own: `api-no-interactive-ui`,
