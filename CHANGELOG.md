@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (TLS-492: judged findings can be checked in parts)
+
+- `scripts/verdict-check --part K/N --out <folder>` runs one share: part 1 all findings, the others
+  the questions in equal shares. `--reports` takes the folders of all parts and judges them as one
+  run. It refuses a part that is missing, doubled or did not finish, parts of different alsem builds,
+  and a question answered twice or not at all. A whole run no longer fits a 20-minute limit.
+
+### Fixed (TLS-492: a lane's new run could pass one that already waited)
+
+- `scripts/build-host`: the runs of one lane on a build machine now start in order of arrival. A run
+  that waited for its lane's other run looked at the lock every 5 s, and a new one could take it in
+  between. One that gives up and asks again within a minute keeps its place there too.
+
 ### Added (TLS-491: a build machine can be closed)
 
 - `scripts/build-host`: a file `closed/<host>` beside its private hosts file, with the reason in its
