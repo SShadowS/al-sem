@@ -46,12 +46,24 @@ pub(crate) fn checkout() -> &'static std::path::Path {
                 std::fs::copy(&from, &to).unwrap(); // its mode too
             }
         }
+        own_build_hosts(&root);
         repo_git(&root, &["init", "-q", "-b", "master"]);
         repo_git(&root, &["add", "-A", "."]);
         repo_git(&root, &["commit", "-qm", "x"]);
         repo_git(&root, &["update-ref", "refs/remotes/origin/master", "HEAD"]);
         root
     })
+}
+
+/// ⟨TLS-494⟩ Points the guard copied to `root` at `<root>/bh` for the build machines, so that no
+/// test reads this machine's own marker or addresses. No such folder: server1 is open.
+fn own_build_hosts(root: &std::path::Path) {
+    let guard = root.join("scripts/claude-hooks/cdo-slot-guard");
+    let text = std::fs::read_to_string(&guard).unwrap();
+    let real = "\nBUILD_HOSTS = \"/work/.al-sem/build-host\"\n";
+    assert_eq!(text.matches(real).count(), 1);
+    let own = format!("\nBUILD_HOSTS = \"{}/bh\"\n", root.display());
+    std::fs::write(&guard, text.replace(real, &own)).unwrap();
 }
 
 /// ⟨TLS-349⟩ cdo-slot's compared set, read from its `SLOT_FILES` array (one path per
@@ -4234,6 +4246,8 @@ fn guard_repo(root: &std::path::Path, files: &[(&str, &str, bool)]) -> std::path
     for f in slot_files() {
         std::fs::copy(src.join(&f), root.join("scripts").join(&f)).unwrap();
     }
+    std::fs::copy(src.join("closed-host"), root.join("scripts/closed-host")).unwrap();
+    own_build_hosts(root);
     for (name, text, exec) in files {
         let p = root.join(name);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -4262,6 +4276,263 @@ fn guard_repo(root: &std::path::Path, files: &[(&str, &str, bool)]) -> std::path
         "x",
     ]);
     hooks.join("cdo-slot-guard")
+}
+
+/// ⟨TLS-494⟩ A repository whose guard has two made-up build machines, and server1's marker.
+/// Nothing connects: the guard only reads command text.
+struct ClosedHost {
+    slot: Slot,
+    root: std::path::PathBuf,
+    guard: std::path::PathBuf,
+}
+
+impl ClosedHost {
+    fn new() -> ClosedHost {
+        let slot = Slot::new();
+        let root = std::fs::canonicalize(slot.0.path()).unwrap().join("repo");
+        let guard = guard_repo(&root, &[]);
+        std::fs::create_dir_all(root.join("bh/closed")).unwrap();
+        std::fs::write(
+            root.join("bh/hosts"),
+            "server1=build@one.invalid\nnuc=build@two.invalid\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("bh/closed/server1"), "someone measures there\n").unwrap();
+        ClosedHost { slot, root, guard }
+    }
+
+    fn ask(&self, command: &str) -> (Option<i32>, String) {
+        let input = serde_json::json!({
+            "tool_name": "Bash", "session_id": "me", "cwd": self.root,
+            "tool_input": { "command": command },
+        });
+        self.slot
+            .guard_raw_env_at(&self.guard, &input.to_string(), &[])
+    }
+
+    /// Each is refused with the marker's reason and whom to ask, and passes once server1 is open.
+    fn refuses(&self, commands: &[&str]) {
+        let marker = self.root.join("bh/closed/server1");
+        for c in commands {
+            let (code, text) = self.ask(c);
+            assert_eq!(code, Some(2), "{c}: {text}");
+            assert!(
+                text.contains("server1 is closed: someone measures there"),
+                "{c}: {text}"
+            );
+            assert!(text.contains("alsem-orchestrator"), "{c}: {text}");
+        }
+        let text = std::fs::read(&marker).unwrap();
+        std::fs::remove_file(&marker).unwrap();
+        self.passes(commands);
+        std::fs::write(&marker, text).unwrap();
+    }
+
+    fn passes(&self, commands: &[&str]) {
+        for c in commands {
+            let (code, text) = self.ask(c);
+            assert_eq!(code, Some(0), "{c}: {text}");
+        }
+    }
+}
+
+/// ⟨TLS-494⟩ BC runs on server1: `kraken siphon start` and `reset` are refused while it is closed,
+/// and nothing else of kraken's. Breaks: `start` or `reset` out of reaches_closed's list; the
+/// scripts not read (no `expand` in refused_closed).
+#[test]
+fn a_closed_server1_gets_no_bc_start() {
+    let h = ClosedHost::new();
+    std::fs::write(h.root.join("bc.sh"), "kraken siphon start bc\n").unwrap();
+    h.refuses(&[
+        "kraken siphon start bc --no-wait",
+        "kraken siphon reset bc",
+        "cd /tmp && timeout 9 bash -c 'kraken siphon start bc'",
+        "bash bc.sh",
+        "kraken --json siphon start bc",
+        "for a in stop start; do kraken siphon \"$a\" bc; done",
+    ]);
+    h.passes(&[
+        "kraken siphon stop bc",
+        "kraken siphon status bc",
+        "for a in stop status; do kraken siphon \"$a\" bc; done",
+        "kraken siphon \"$1\" bc",
+        "kraken coord questions",
+        "echo kraken siphon start bc",
+    ]);
+}
+
+/// ⟨TLS-494⟩ ssh by hand to server1, by name or address, from the line or a script it runs.
+/// Breaks: `ssh` out of reaches_closed's list; SSH_FIRST_ARG never matching (the two functions);
+/// the array's branch gone; READS_MARKER excusing a host written out in the command; the text
+/// searched for functions again at every command (long.sh passes: out of time).
+#[test]
+fn a_closed_server1_gets_no_ssh() {
+    let h = ClosedHost::new();
+    std::fs::write(
+        h.root.join("ps.sh"),
+        "host=$(sed -n 's/^server1=//p' bh/hosts)\nssh -i k \"$host\" ps\n",
+    )
+    .unwrap();
+    h.refuses(&[
+        "ssh -i k -o BatchMode=yes build@one.invalid ls",
+        "ssh server1 ls",
+        "ssh -J one.invalid build@two.invalid ls",
+        "ssh -o HostName=one.invalid x ls",
+        "H=build@one.invalid; ssh \"$H\" ls",
+        "python3 -c 'import subprocess; subprocess.run([\"ssh\", \"one.invalid\", \"ls\"])'",
+        "bash ps.sh",
+        "for h in server1 two.invalid; do ssh \"$h\" ls; done",
+        "from=build@one.invalid; h() { ssh -F none -i \"k/x\" \"$@\"; }; h \"$from\" ls",
+        "f() { ssh \"$1\" ls; }; f server1",
+        "S=(ssh -i k); \"${S[@]}\" build@one.invalid ls",
+        "S=( ssh -i k build@one.invalid ); \"${S[@]}\" ls",
+        "cat bh/closed/server1; ssh server1 ls",
+        "cat bh/closed/server1; ssh \"$USER@server1\" ls",
+        "cat bh/closed/server1; ssh -o HostName=server1 x ls",
+    ]);
+    // A long script is read to its end in the time there is (its functions are looked up once).
+    let long = format!(
+        "f() {{ ssh \"$1\" ls; }}\n{}f server1\n",
+        "echo a line of a long script\n".repeat(4000)
+    );
+    std::fs::write(h.root.join("long.sh"), long).unwrap();
+    let (code, text) = h.ask("bash long.sh");
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("server1 is closed"), "{text}");
+}
+
+/// ⟨TLS-494⟩ Break: `scp` out of reaches_closed's list.
+#[test]
+fn a_closed_server1_gets_no_scp() {
+    ClosedHost::new().refuses(&[
+        "scp -P 22 f build@one.invalid:/tmp/",
+        "scp scp://build@one.invalid/f .",
+        "H=build@one.invalid; scp f \"$H:/tmp\"",
+    ]);
+}
+
+/// ⟨TLS-494⟩ Break: `sftp` out of reaches_closed's list.
+#[test]
+fn a_closed_server1_gets_no_sftp() {
+    ClosedHost::new().refuses(&["sftp -b cmds build@one.invalid", "sftp -p one.invalid:dir"]);
+}
+
+/// ⟨TLS-494⟩ Break: `rsync` out of reaches_closed's list.
+#[test]
+fn a_closed_server1_gets_no_rsync() {
+    ClosedHost::new().refuses(&[
+        "rsync -a -e 'ssh -i k' d/ build@one.invalid:d/",
+        "rsync -a one.invalid:d/ d/",
+    ]);
+}
+
+/// ⟨TLS-494⟩ It goes by destination: a run on the NUC passes, with server1's key, its name in the
+/// remote command or a path, and from a script that asks the marker itself. Breaks: SERVER1
+/// without its look-behind; the first ssh operand's `break` gone; READS_MARKER never matching;
+/// every unreadable scp operand taken for a host; NOT_SERVER1 never matching.
+#[test]
+fn a_closed_server1_leaves_the_nuc_alone() {
+    let h = ClosedHost::new();
+    std::fs::write(
+        h.root.join("nuc.sh"),
+        "host=$(sed -n 's/^nuc=//p' /k/id_server1.hosts)\nssh -i /k/id_server1 \"$host\" ps\n",
+    )
+    .unwrap();
+    std::fs::write(
+        h.root.join("either.sh"),
+        "[ ! -e bh/closed/${1:-server1} ] || exit 75\n\
+         host=$(sed -n \"s/^${1:-server1}=//p\" bh/hosts)\nssh \"$host\" ps\n",
+    )
+    .unwrap();
+    h.passes(&[
+        "ssh -i /k/id_server1 build@two.invalid ls",
+        "ssh two.invalid echo one.invalid server1",
+        "scp server1 build@two.invalid:",
+        "rsync -a d/ build@two.invalid:server1/",
+        "git log --grep server1",
+        "bash nuc.sh",
+        "bash either.sh nuc",
+        "F=$(ls -t out/server1/*.log | head -1); scp \"$F\" build@two.invalid:/tmp/",
+        "D=$(mktemp -d /tmp/server1.XXXX); rsync -a build@two.invalid:d/ \"$D/\"",
+        "ssh \"$(grep -v '^server1=' bh/hosts | cut -d= -f2)\" ls",
+        "h() { ssh -i k \"$@\"; }; h build@two.invalid \"cat $D/server1\"",
+        "h() { ssh -i \"$1\" build@two.invalid; }; h \"$K/server1\"",
+        "S=(ssh -i k build@two.invalid); \"${S[@]}\" \"cat $D/server1/log\"",
+        "scp \"${F:-out/server1/a.log}\" build@two.invalid:",
+        "say() { ssh -tt two.invalid \"echo $1\"; }; say server1",
+        "H=server1; [ -e bh/closed/server1 ] && H=build@two.invalid; ssh \"$H\" ls",
+    ]);
+}
+
+/// ⟨TLS-494⟩ The guard's old verdicts stay while server1 is closed: a CDO script is refused under
+/// another session's hold for the slot's reason, and an ordinary command passes, also when the
+/// closed-host reading fails or takes too long. Breaks: refused_closed returning True after its
+/// reading; no time given back to the guard's own reading (`setitimer` after it).
+#[test]
+fn a_closed_server1_keeps_the_slot_verdicts() {
+    let h = ClosedHost::new();
+    std::fs::write(
+        h.root.join("cdo.sh"),
+        "alsem analyze /work/src/cdo-baseline/Cloud\n",
+    )
+    .unwrap();
+    let (code, text) = h.slot.run("A", &["acquire", "a", "hold"], &[]);
+    assert_eq!(code, Some(0), "{text}");
+    for stall in ["", "closed:raise", "closed:9"] {
+        let ask = |command: &str| {
+            let input = serde_json::json!({
+                "tool_name": "Bash", "session_id": "B", "cwd": h.root,
+                "tool_input": { "command": command },
+            });
+            let env = [("CDO_SLOT_GUARD_TEST_STALL", stall)];
+            h.slot.guard_raw_env_at(&h.guard, &input.to_string(), &env)
+        };
+        let (code, text) = ask("bash cdo.sh");
+        assert_eq!(code, Some(2), "{stall}: {text}");
+        assert!(text.contains("the CDO slot is held by"), "{stall}: {text}");
+        let (code, text) = ask("git status");
+        assert_eq!(code, Some(0), "{stall}: {text}");
+    }
+}
+
+/// ⟨TLS-494⟩ A marker that cannot be looked up or read counts as closed, for the guard and for
+/// scripts/closed-host's own answer; an empty one closes too. Break: closed-host's `if` taking
+/// any failed `stat` for "no marker"; closed_host taking any exit but 0 for "open".
+#[test]
+fn an_unreadable_marker_counts_as_closed() {
+    let h = ClosedHost::new();
+    let closed = h.root.join("bh/closed");
+    let start = "kraken siphon start bc";
+    std::fs::write(closed.join("server1"), "").unwrap();
+    let (code, text) = h.ask(start);
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("no reason given"), "{text}");
+    // Text that is no UTF-8.
+    std::fs::write(closed.join("server1"), b"m\xe5ling\n").unwrap();
+    let (code, text) = h.ask(start);
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("server1 is closed: m"), "{text}");
+    // A folder in its place; then `closed` is a file, so the marker cannot be looked up.
+    std::fs::remove_file(closed.join("server1")).unwrap();
+    std::fs::create_dir(closed.join("server1")).unwrap();
+    let (code, text) = h.ask(start);
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("cannot be read"), "{text}");
+    std::fs::remove_dir_all(&closed).unwrap();
+    std::fs::write(&closed, "").unwrap();
+    let (code, text) = h.ask(start);
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("cannot be read"), "{text}");
+    // No answer from the reader: it fails, then it is gone.
+    std::fs::remove_file(&closed).unwrap();
+    h.passes(&[start]);
+    let reader = h.root.join("scripts/closed-host");
+    std::fs::write(&reader, "#!/bin/sh\nexit 2\n").unwrap();
+    let (code, text) = h.ask(start);
+    assert_eq!(code, Some(2), "{text}");
+    std::fs::remove_file(&reader).unwrap();
+    let (code, text) = h.ask(start);
+    assert_eq!(code, Some(2), "{text}");
 }
 
 /// The header check's problems for a repository (`--check-headers <root>`).
