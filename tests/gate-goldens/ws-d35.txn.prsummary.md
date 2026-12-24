@@ -1,4 +1,4 @@
-### ⛔ Transaction integrity — 2 medium
+### ⛔ al-sem — 2 medium
 
 **MEDIUM**  [d35-commit-in-event-subscriber] Commit reachable from event subscriber
   App: PT/D35 Commit in Subscriber 1.0.0.0  —  "D35 Demo".OnAfterPostDirect()

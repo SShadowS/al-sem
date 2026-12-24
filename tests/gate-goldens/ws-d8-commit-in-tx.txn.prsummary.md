@@ -1,4 +1,4 @@
-### ⛔ Transaction integrity — 2 medium
+### ⛔ al-sem — 2 medium
 
 **MEDIUM**  [d8-commit-in-transaction] Commit inside a posting transaction span
   App: PT/D8 Tx Span 1.0.0.0  —  "D8BadSubscriber".HandlePosted()

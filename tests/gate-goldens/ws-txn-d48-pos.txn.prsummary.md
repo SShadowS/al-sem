@@ -1,4 +1,4 @@
-### ⛔ Transaction integrity — 2 medium
+### ⛔ al-sem — 2 medium
 
 **MEDIUM**  [d48-io-in-loop] External IO inside a loop
   App: PT/D48 IO In Loop Pos 1.0.0.0  —  "D48 File Loop".ExportAll()

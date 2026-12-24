@@ -1,4 +1,4 @@
-### ⛔ Transaction integrity — 3 medium
+### ⛔ al-sem — 3 medium
 
 **MEDIUM**  [d34-commit-in-loop] Commit inside a nested loop
   App: PT/D34 Commit In Loop 1.0.0.0  —  "D34 Demo".NestedCommit()

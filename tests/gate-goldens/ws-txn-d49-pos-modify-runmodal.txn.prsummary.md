@@ -1,4 +1,4 @@
-### ⛔ Transaction integrity — 1 medium
+### ⛔ al-sem — 1 medium
 
 **MEDIUM**  [d49-uncommitted-write-before-ui] Page.RunModal inside an open write transaction
   App: PT/D49 Pos Modify RunModal 1.0.0.0  —  "D49 Sender".ModifyThenRunModal()

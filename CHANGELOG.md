@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (ENG-331, ENG-1028: two headings that promised the wrong thing)
+
+- **`alsem tests` said "analysis complete" over a selection that fell back to the whole suite**
+  (ENG-331). Four reasons for falling back never reached the header: a call no static target resolves,
+  routines with a way to run no edge shows, test calls that resolve nowhere, and no test code at all.
+  The header, and `result.scope.analysis` in the JSON, now say "partial" for each and name the reason.
+  Which tests are selected does not change.
+- **The pull request summary's heading was always "Transaction integrity"**, whichever detectors ran
+  (ENG-1028). It now says `al-sem`. A script that looks for the old heading must look for the new one.
+
 ### Added (TLS-497: `build-host` looks at the free disk)
 
 - `scripts/build-host run` ends with 75 when the host has less than 25 GB of disk free, and `status`
