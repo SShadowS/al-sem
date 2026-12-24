@@ -7,11 +7,16 @@
 //! (different appGuid — the CROSS-APP gate), and (c) the callee carries `[InternalProc]`
 //! or its `access_modifier == "internal"`.
 //!
+//! **It has nothing to report on code that compiles** (ENG-1085; opt-in for that reason): a call to
+//! another app's internal procedure does not compile unless that app names the caller as a friend
+//! (`internalsVisibleTo`), and friends are skipped here. So are event subscribers: nobody calls them.
+//!
 //! Within-detector dedup by `id` (`d13/{from}/{callsiteId}`) then sort by
 //! `compareStrings(id)`. Fingerprint computed pre-projection over internal ids.
 
 use std::collections::HashSet;
 
+use crate::engine::l4::combined_graph::is_subscriber_edge;
 use crate::engine::l5::confidence::to_confidence;
 use crate::engine::l5::detector_context::DetectorContext;
 use crate::engine::l5::finding::{
@@ -63,6 +68,12 @@ pub fn detect_d13(
             };
             // Only flag cross-app boundaries.
             if caller_obj.app_guid == callee_obj.app_guid {
+                skipped_other += 1;
+                continue;
+            }
+
+            // The platform runs an internal subscriber; the caller only raised its event.
+            if is_subscriber_edge(&e.kind) {
                 skipped_other += 1;
                 continue;
             }

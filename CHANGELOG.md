@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (ENG-1085: d4, d13 and d57 run only when asked for)
+
+- **If your build runs `alsem analyze --fail-on`, read this first.** A run without `--detector` or
+  `--preset` that failed only because of one of these three checks now passes. Get a check back with
+  `--detector <id>`, in a second run beside the default one, since `--detector` runs only the checks
+  you name.
+- `d4-repeated-lookup-in-loop` leaves the default set: it compares only the first part of the key, so
+  it can call two lookups of different rows the same one.
+- `d13-cross-app-internal-call` leaves the default set. **It has nothing to report on code that
+  compiles**, so do not turn it on as a check: a call to another app's internal procedure does not
+  compile unless that app names the caller as a friend (`internalsVisibleTo`), and d13 skips friends.
+- d13 no longer reports an internal event subscriber in another app as a call: nobody calls it, the
+  platform runs it when its event is raised.
+- `d57-singleinstance-growing-state` leaves the default set. `--preset bcquality` still runs it, with a
+  known false case under `--scope all`: of a dependency, the engine loads only the routines your code
+  reaches, so d57 can say that nothing clears a variable when a routine that was not loaded does.
+- The commands that run the default set (such as `digest`, `prove` and `fingerprint`) no longer run
+  these checks either.
+- An ordinary run ignores these checks' entries in a baseline, and `--update-baseline` keeps them.
+- **For readers of the output:** `detectorStats` has no row for a check that did not run, and a run of
+  every detector lists these three among the opt-in ones.
+
 ### Added (TLS-491: a build machine can be closed)
 
 - `scripts/build-host`: a file `closed/<host>` beside its private hosts file, with the reason in its
