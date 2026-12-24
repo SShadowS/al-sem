@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# cdo-slot-guard: none
+# scripts/closed-host <server1|nuc> [<folder>]: is that build machine closed for us?
+# ⟨TLS-491, TLS-494⟩ The one reader of the marker `<folder>/closed/<host>` (the folder:
+# /work/.al-sem/build-host), for scripts/build-host and scripts/claude-hooks/cdo-slot-guard.
+# Exit 0: closed, and the reason on stdout (the marker's first line). Exit 1: open, there is no
+# marker. A marker that cannot be looked up or read counts as closed. It connects nowhere.
+set -u
+file=${2:-/work/.al-sem/build-host}/closed/${1:?a host}
+# lstat: a link that leads nowhere is a marker too.
+if ! said=$(LC_ALL=C stat -- "$file" 2>&1) && [[ "$said" == *": No such file or directory" ]]; then
+    exit 1
+fi
+reason=""
+if [[ -f "$file" && -r "$file" ]]; then
+    read -r reason <"$file"
+    echo "${reason:-no reason given}"
+else
+    echo "its marker $file cannot be read"
+fi
+exit 0
