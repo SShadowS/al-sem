@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (TLS-496: `build-host` let a public run name the home folder)
+
+- `scripts/build-host run` with `--nuc`, `--workstation` or `--any` now also stops a command that says
+  `Path.home()` or `expanduser`, as it does for `~` and `$HOME`: `--any` keeps it on server1, the other
+  two refuse it. This guards against an accident: what a script file reads stays the caller's promise.
+
 ### Added (TLS-495: a third, temporary build host)
 
 - `scripts/build-host run --workstation` (and `status --workstation`): a third build host with two run

@@ -2069,6 +2069,11 @@ fn an_any_run_stays_on_server1_for_a_reason() {
         ("echo true | sh", "the privacy scan can't read all"),
         (": ../x", "the privacy scan can't read all"),
         (": \"$HOME\"", "the privacy scan can't read all"),
+        (": 'Path.home()'", "the privacy scan can't read all"),
+        (
+            ": 'os.path.expanduser(chr(126))'",
+            "the privacy scan can't read all",
+        ),
         (": \"$BUILD_HOST_DATA\"", "the privacy scan can't read all"),
         (": /etc/x", "the privacy scan can't read all"),
         (": --test tooling", "the tooling tests"),
