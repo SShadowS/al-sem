@@ -821,7 +821,7 @@ server1_waits() {
 # origin/master's own privacy-scan reads it all, against the real lists only (as gh-gate does).
 # text_allows: the usual ways a command hides
 # what it runs, or reads outside the tree, keep it on server1; the rest is the caller's promise.
-hidden='base64|xxd|openssl|fromhex|<\(|<<|\|[[:space:]]*(ba)?sh([^A-Za-z0-9_]|$)|\.\./|~|HOME|BUILD_HOST_DATA|(^|[^A-Za-z0-9_.)}*?-])/[A-Za-z0-9_]'
+hidden='base64|xxd|openssl|fromhex|<\(|<<|\|[[:space:]]*(ba)?sh([^A-Za-z0-9_]|$)|\.\./|~|HOME|[Hh]ome\(|expanduser|BUILD_HOST_DATA|(^|[^A-Za-z0-9_.)}*?-])/[A-Za-z0-9_]'
 some_tests='cargo[[:space:]]+([+][^[:space:]]+[[:space:]]+)?(nextest|test|t)([[:space:]]|$)'
 chosen='[[:space:]]--(lib|bin|test|bench|example|doc)([^A-Za-z0-9_-]|$)'
 other_base='HEAD[~^@]|(^|[[:space:]])@[~^{]'

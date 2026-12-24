@@ -662,6 +662,8 @@ with the IR cache off.
 - **Start it** with `kraken siphon start bc --no-wait`, then `kraken siphon status bc` until
   ready. A cold BC takes about 3 minutes, longer than the Bash tool's 120 s default. It
   stops itself after a quiet spell.
+- While server1 is closed for us, the slot hook refuses `kraken siphon start` and `reset` and ssh by
+  hand to it (TLS-494); the NUC stays open.
 - **Ask the owner for what you cannot fix yourself** (a BC restart, memory, network, config,
   access): `kraken coord ask --to owner --kind <bc-restart|resource|network|config|access|other>
   [--target <x>] [--task <id>] "<what and why, at most 300 chars>"`. Keep the id it prints and
