@@ -27,7 +27,7 @@
 //! Plus NATIVE ORACLES (no fixture needed) for each predicate kind / operator / the
 //! 3 Kleene tables / onUnknown both ways / the coverage gate / each finding variant.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use al_sem::engine::gate::policy::pipeline::{
     PolicyCheckOptions, PolicyExplainOptions, run_policy_check, run_policy_explain,
@@ -121,11 +121,14 @@ const DEFAULT_CORPUS: &[&str] = &[
 ];
 
 fn check_text(fixture: &str, format: &str, no_policy: bool) -> String {
-    let ws = fixtures_dir().join(fixture);
+    check_ws(&fixtures_dir().join(fixture), format, no_policy)
+}
+
+fn check_ws(ws: &Path, format: &str, no_policy: bool) -> String {
     let opts = PolicyCheckOptions {
-        inputs: &al_sem::program::inputs::WorkspaceInputs::read(&ws, &Default::default()),
+        inputs: &al_sem::program::inputs::WorkspaceInputs::read(ws, &Default::default()),
         request: &al_sem::program::inputs::RequestInputs::read(
-            &ws,
+            ws,
             al_sem::engine::gate::policy::pipeline::policy_request(None, no_policy),
             None,
         ),
@@ -138,8 +141,10 @@ fn check_text(fixture: &str, format: &str, no_policy: bool) -> String {
     };
     let outcome = run_policy_check(&opts);
     assert_eq!(
-        outcome.exit_code, 0,
-        "{fixture} ({format}) must exit 0; stderr={:?}",
+        outcome.exit_code,
+        0,
+        "{} ({format}) must exit 0; stderr={:?}",
+        ws.display(),
         outcome.stderr_lines
     );
     outcome.text.expect("check must produce output text")
@@ -158,6 +163,98 @@ fn default_policy_human_json_sarif_byte_match() {
             check_or_regen(&format!("{fixture}.default.{ext}"), &got);
         }
     }
+}
+
+/// The detectors `policy check` reports on a query of `query_type` whose
+/// `OnBeforeOpen` calls a procedure with `body`.
+fn query_findings(query_type: &str, body: &str) -> Vec<String> {
+    let ws = tempfile::tempdir().expect("temp dir");
+    let write = |name: &str, text: &str| std::fs::write(ws.path().join(name), text).expect("write");
+    write(
+        "app.json",
+        r#"{"id":"10000012-0000-0000-0000-000000000000","name":"WSPolicyApiQuery","publisher":"Test","version":"1.0.0.0","platform":"26.0.0.0","runtime":"13.0","dependencies":[]}"#,
+    );
+    write(
+        "Tables.al",
+        r#"table 50110 "Sales Ledger Entry"
+{
+    fields { field(1; "Entry No."; Integer) { } }
+    keys { key(PK; "Entry No.") { Clustered = true; } }
+}
+
+table 50111 "Dispatch Setup"
+{
+    fields { field(1; "No."; Integer) { } field(2; "Codeunit Id"; Integer) { } }
+    keys { key(PK; "No.") { Clustered = true; } }
+}
+"#,
+    );
+    write(
+        "Query.al",
+        &format!(
+            r#"query 50110 "Sales Query"
+{{
+    QueryType = {query_type};
+
+    elements
+    {{
+        dataitem(Entry; "Sales Ledger Entry") {{ column(entryNo; "Entry No.") {{ }} }}
+    }}
+
+    trigger OnBeforeOpen()
+    begin
+        DoWork();
+    end;
+
+    local procedure DoWork()
+    var
+        LedgerEntry: Record "Sales Ledger Entry";
+        Setup: Record "Dispatch Setup";
+    begin
+        {body}
+    end;
+}}
+"#
+        ),
+    );
+    let doc: serde_json::Value =
+        serde_json::from_str(&check_ws(ws.path(), "json", false)).expect("JSON");
+    doc["findings"]
+        .as_array()
+        .expect("findings")
+        .iter()
+        .map(|f| f["detector"].as_str().expect("detector").to_string())
+        .collect()
+}
+
+/// ENG-1077: the four API rules cover an API query's triggers, and only an API
+/// query's: the same code in a normal query is no entry point from outside.
+#[test]
+fn the_api_rules_cover_api_queries_only() {
+    let rows = [
+        (
+            "policy-api-no-interactive-ui",
+            "if Confirm('Continue?') then;",
+        ),
+        (
+            "policy-api-no-user-dynamic-dispatch",
+            r#"Setup.Get(1); Codeunit.Run(Setup."Codeunit Id");"#,
+        ),
+        (
+            "policy-exposed-root-no-isolated-storage-write",
+            "IsolatedStorage.Set('key', 'value', DataScope::Module);",
+        ),
+        (
+            "policy-exposed-root-no-direct-ledger-write",
+            r#"LedgerEntry."Entry No." := 1; LedgerEntry.Insert(true);"#,
+        ),
+    ];
+    let api = "API;\n    APIPublisher = 'test';\n    APIGroup = 'test';\n    \
+               APIVersion = 'v1.0';\n    EntityName = 'sale';\n    EntitySetName = 'sales'";
+    let got = rows.map(|(_, body)| query_findings(api, body));
+    assert_eq!(got, rows.map(|(rule, _)| vec![rule.to_string()]));
+    let got = rows.map(|(_, body)| query_findings("Normal", body));
+    assert_eq!(got, rows.map(|_| Vec::<String>::new()));
 }
 
 // ---------------------------------------------------------------------------

@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (ENG-1077: the default policy's API rules cover API queries)
+
+- `alsem policy check` without a policy of your own: `api-no-interactive-ui`,
+  `api-no-user-dynamic-dispatch`, `exposed-root-no-isolated-storage-write` and
+  `exposed-root-no-direct-ledger-write` now also check the triggers of a query with `QueryType = API`.
+  `policy check` itself still exits 0, but **a gate that reads its findings can now fail** on such a
+  query. A normal query stays out.
+
 ### Added (TLS-494: nothing of ours starts BC or opens ssh to a closed build machine)
 
 - `scripts/claude-hooks/cdo-slot-guard` refuses `kraken siphon start` and `reset`, and ssh, scp, sftp
