@@ -98,9 +98,13 @@ impl Host {
             ),
         )
         .unwrap();
-        std::fs::write(h.path("bin/ssh"), SSH).unwrap();
-        std::fs::set_permissions(h.path("bin/ssh"), std::fs::Permissions::from_mode(0o755))
-            .unwrap();
+        // ⟨TLS-497⟩ The hosts' disk: `df-gb` GB free, 100 without that file.
+        let df = "#!/bin/bash\ngb=$(cat \"$STUB_DIR/df-gb\" 2>/dev/null || echo 100)\n[ \"$gb\" != x ] || exit 1\n\
+                  echo Filesystem; echo \"d 1 1 $((gb * 1048576)) 1% /\"\n";
+        for (name, text) in [("bin/ssh", SSH), ("bin/df", df)] {
+            std::fs::write(h.path(name), text).unwrap();
+            std::fs::set_permissions(h.path(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
         h
     }
 
@@ -818,6 +822,22 @@ fn nothing_ran_is_75_and_bad_arguments_are_2() {
     assert_eq!(code, Some(75), "{text}");
     assert!(text.contains("100000 GB needed"), "{text}");
     assert!(!ran.exists());
+
+    // ⟨TLS-497⟩ Too little disk, or a df that says nothing; `status` names it.
+    for (gb, free) in [("24", "24"), ("x", "0")] {
+        std::fs::write(h.path("df-gb"), gb).unwrap();
+        let (code, text) = h.run(&touch, &[]);
+        assert_eq!(code, Some(75), "{text}");
+        let why = format!("only {free} GB of disk free, 25 GB needed");
+        assert!(text.contains(&why), "{text}");
+        assert!(!ran.exists());
+    }
+    std::fs::write(h.path("df-gb"), "25").unwrap();
+    let (_, text) = h.run(&["status"], &[]);
+    assert!(
+        text.contains(" GB available, 25 GB of disk free; "),
+        "{text}"
+    );
 
     // Dropped mid-run: the run's shell killed, so no `build-host: exit` line.
     let (code, text) = h.run(&["run", "--", "sh", "-c", "kill -9 $PPID"], &[]);

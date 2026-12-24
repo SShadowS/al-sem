@@ -48,7 +48,11 @@
 # push sends only what server1 does not have. ⟨TLS-474⟩ ⟨TLS-492⟩ The CDO slot, the places and a lane go to waiters
 # in order of arrival (~/work/locks/queue-*); one that gives up and asks again within a minute keeps
 # its place (in its lane's line: when it asks for the same command on the same tree). `status` names the holders and
-# the waiters of the slot and the places.
+# the waiters of the slot and the places. ⟨TLS-497⟩ A run also needs 25 GB of free disk, a little more
+# than our largest target folder (23 GB), or it ends with 75 at once: a full disk does not empty by
+# waiting. `status` and the run's first line name what is free. In a container `df` may count the
+# container's disk file, not what the machine under it has left: there it can pass on a full machine.
+# It looks once, at the start: two runs that start together can still fill the disk.
 #
 # ⟨TLS-426⟩ A run ends with its client. This side sends a line every 5 s while it lives;
 # when they end (a kill, a closed connection) or stay away for 120 s (this machine asleep
@@ -190,6 +194,8 @@ avail() {
     done
     echo $(( m / 1048576 ))
 }
+# ⟨TLS-497⟩ GB free on the drive of the work folder; 0 when df says nothing.
+room() { df -Pk "$w" 2>/dev/null | awk "NR == 2 { gb = int(\$4 / 1048576) } END { print gb + 0 }"; }
 # A lock: free, or who holds it (`<lock>.by`: its last holder, right only while that shell lives).
 held() {
     local pid="" who=""
@@ -328,7 +334,7 @@ if [ "$1" = status ]; then
     lanes=$(cd wt && ls -1 2>/dev/null | tr "\n" " ")
     runs=""
     for ((i = 0; i < $2; i++)); do runs+="${runs:+/}$(held "locks/build$i.lock")"; done
-    echo "build-host: up, $(nproc) cores, $(avail) GB available; cdo slot $(held locks/cdo.lock), runs $runs; lanes: ${lanes:-none}"
+    echo "build-host: up, $(nproc) cores, $(avail) GB available, $(room) GB of disk free; cdo slot $(held locks/cdo.lock), runs $runs; lanes: ${lanes:-none}"
     echo "build-host: waiting, first to last: for the cdo slot: $(queue cdo); for a run place: $(queue run)"
     exit 0
 fi
@@ -489,6 +495,8 @@ until [ "$(avail)" -ge "$mem" ]; do
     [ "$SECONDS" -lt "$deadline" ] || late "only $(avail) GB available after ${wait_s} s, $mem GB needed"
     sleep 5
 done
+disk=$(room)
+[ "$disk" -ge 25 ] || fail "only $disk GB of disk free, 25 GB needed"
 waited=$((SECONDS - began))
 g=$w/grammar-wt/$gsha
 # Lanes share a grammar checkout: one makes it, under a lock, the others wait for it.
@@ -518,7 +526,7 @@ export ALSEM_BUILD_HOST_RUN=$run # cdo-before-after then times nothing
 [ "$cdo" = 1 ] && export CDO_WS=$cdo_ws
 cd "$t" || fail "no $t"
 # From this line on the run counts as started: no `fail` after it, and --any shows what follows.
-echo "build-host: run $run in $t at ${sha:0:12}, grammar ${gsha:0:12}, cores 0-$hi$([ "$cdo" = 1 ] && echo ", CDO slot held"), waited $waited s"
+echo "build-host: run $run in $t at ${sha:0:12}, grammar ${gsha:0:12}, cores 0-$hi$([ "$cdo" = 1 ] && echo ", CDO slot held"), waited $waited s, $disk GB of disk free"
 # ⟨TLS-439⟩ A copy of the crate (same names and versions) built into this target/ shares the cargo
 # records of the head, wherever the copy sits; one inside target/ leaves records whose paths point
 # at the copy, and later head builds check its files (tar keeps old times), say "Fresh" and keep an
