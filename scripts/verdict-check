@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 ''''exec python3 "$0" "$@" || exit 127 #''' # TLS-306: under bash or sh, run as Python
-# cdo-slot-guard: cdo info-any=-h,--help,--reports values=--alsem,--out,--table
+# cdo-slot-guard: cdo info-any=-h,--help,--reports values=--alsem,--out,--part,--table
 __doc__ = """scripts/verdict-check: do the judged findings still come out as they should? (TLS-479)
 
-    verdict-check <BCApps checkout> --alsem <binary> [--out <folder>] [--table <file>]...
-    verdict-check --reports <folder> [--table <file>]...
+    verdict-check <BCApps checkout> --alsem <binary> [--out <folder>] [--part K/N] [--table <file>]...
+    verdict-check --reports <folder>... [--table <file>]...
 
 The tables in `tests/verdicts/` hold what alsem said about Microsoft's open BCApps source,
 judged by reading the code: findings (TRUE, NOISE, FALSE or UNSURE) and, in a table with a
@@ -13,6 +13,12 @@ name, and compares. The columns are explained at the top of each table. Without 
 takes them all. A run takes the Base App's findings alone first (about 9 minutes on 6 cores),
 then the other apps two at a time, then the questions. `--out` keeps the reports in a new or
 empty folder; `--reports` judges such a folder again and runs nothing.
+
+⟨TLS-492⟩ `--part K/N` (with `--out`) runs and judges one share: part 1 all findings, the others
+the questions in equal shares (without findings, all N share the questions). With N = 7 a part asks
+20 questions of the 120. A part's PASS is not the tables' PASS: `--reports` with the folders of all
+N parts gives that. It refuses a part that is missing, doubled or did not finish, and parts of
+different alsem builds.
 
 A finding is known by its fingerprint. A finding with a list of operations (d1's stands for a
 loop) is not looked at itself but by its operations, each known by its id at its place (file
@@ -42,6 +48,7 @@ Exit 2: refused (another commit, a changed checkout or one with ignored files in
 app that failed, a question without an answer, a bad table).
 """
 import argparse
+import hashlib
 import json
 import re
 import shutil
@@ -205,6 +212,48 @@ def run_all(checkout, commit, alsem, rows, questions, out):
                 die(e)
 
 
+def share(rows, questions, part):
+    """The rows and questions of part (k, n)."""
+    k, n = part
+    if n == 1:
+        return rows, questions
+    if rows and k == 1:
+        return rows, []
+    first = 1 if rows else 0
+    mine = questions[k - 1 - first::n - first]
+    if not mine:
+        die(f"part {k}/{n} is empty: {len(questions)} questions{' beside the findings' if rows else ''}")
+    return [], mine
+
+
+def digest(alsem):
+    try:
+        return hashlib.sha256(Path(shutil.which(alsem) or alsem).read_bytes()).hexdigest()
+    except OSError as e:
+        die(f"{alsem} cannot be read ({e})")
+
+
+def all_parts(folders, commit):
+    """The folders of one whole run, part 1 first."""
+    try:
+        if len(folders) == 1 and not (folders[0] / "part.json").exists():
+            return folders  # a whole run from before TLS-492
+        # Filled in last: that of a run that did not finish is empty.
+        found = [(json.loads((f / "part.json").read_text()), f) for f in folders]
+        found.sort(key=lambda x: x[0]["part"])
+        parts, n = [p["part"] for p, _ in found], found[0][0]["part"][1]
+        builds, sources = {p["alsem"] for p, _ in found}, {p["source"] for p, _ in found}
+    except (OSError, ValueError, LookupError, TypeError) as e:
+        die(f"not the reports of finished runs ({e!r})")
+    if parts != [[k, n] for k in range(1, n + 1)]:
+        die(f"the reports are of parts {', '.join(f'{k}/{m}' for k, m in parts)}, not of each of the {n} once")
+    if len(builds) != 1:
+        die("the parts were made by different alsem builds")
+    if sources != {commit}:
+        die(f"the reports are of another BCApps commit than the tables' {commit}")
+    return [f for _, f in found]
+
+
 def run_findings(alsem, folders, rows, apps, out):
     named, known = {r["detector"] for r in rows}, known_detectors(alsem)
     # With every id of the same number: a finding can move to an id that has no row yet.
@@ -278,15 +327,18 @@ def read_reports(rows, folder):
     return reported, unlabelled, removed
 
 
-def judge_answers(questions, folder):
+def judge_answers(questions, folders):
     """(what fails, what is better than its row says), as text."""
     try:
-        now = {(q, routine): answer for q, routine, answer in json.loads((folder / "prove.json").read_text())}
+        answers = [x for f in folders for x in json.loads((f / "prove.json").read_text())]
+        now = {(q, routine): answer for q, routine, answer in answers}
         missing = [r["routine"] for r in questions if now.get((r["question"], r["routine"])) not in ("yes", "no", "unknown")]
     except (OSError, ValueError, TypeError) as e:
-        die(f"{folder}/prove.json cannot be read ({e!r})")
+        die(f"prove.json cannot be read ({e!r})")
     if missing:
-        die(f"{folder}/prove.json has no answer for {missing}")
+        die(f"prove.json has no answer for {missing}")
+    if len(now) != len(answers):
+        die("prove.json answers a question twice")
 
     failed, better, count = [], [], Counter()
     for r in questions:
@@ -308,11 +360,16 @@ def main():
     ap.add_argument("checkout", nargs="?")
     ap.add_argument("--alsem")
     ap.add_argument("--out", type=Path)
-    ap.add_argument("--reports", type=Path)
+    ap.add_argument("--reports", type=Path, nargs="+")
+    ap.add_argument("--part", default="1/1")
     ap.add_argument("--table", type=Path, action="append")
     a = ap.parse_args()
     if bool(a.reports) == bool(a.checkout and a.alsem):
         ap.error("give a checkout and --alsem, or --reports")
+    m = re.fullmatch(r"([1-9]\d*)/([1-9]\d*)", a.part)
+    part = [int(m[1]), int(m[2])] if m else [1, 0]
+    if part[0] > part[1] or (part[1] > 1 and not a.out):
+        ap.error("--part takes K/N with K from 1 to N, and needs --out")
     seen = set()
     tables = [read_table(t, seen) for t in a.table or sorted(TABLES.glob("*.tsv"))]
     if len({c for c, _ in tables}) != 1:
@@ -320,14 +377,25 @@ def main():
     commit, every = tables[0][0], [r for _, t in tables for r in t]
     rows, questions = [r for r in every if "detector" in r], [r for r in every if "question" in r]
     with tempfile.TemporaryDirectory() as t:
-        folder = a.reports or a.out or Path(t)
-        if not a.reports:
+        if a.reports:
+            folders = all_parts(a.reports, commit)
+        else:
+            rows, questions = share(rows, questions, part)
+            folder = a.out or Path(t)
             folder.mkdir(parents=True, exist_ok=True)
             if any(folder.iterdir()):
                 die(f"{folder} is not empty: another run's reports would be judged with this one's")
+            build = digest(a.alsem)
+            (folder / "part.json").write_text("{}")  # so a refused run is not taken for an old whole one
             run_all(a.checkout, commit, a.alsem, rows, questions, folder)
-        reported, unlabelled, removed = read_reports(rows, folder) if rows else ({}, {}, set())
-        failed, better = judge_answers(questions, folder) if questions else ([], [])
+            if digest(a.alsem) != build:
+                die(f"{a.alsem} was built again during the run")
+            (folder / "part.json").write_text(json.dumps({"part": part, "alsem": build, "source": commit}))
+            folders = [folder]
+        reported, unlabelled, removed = read_reports(rows, folders[0]) if rows else ({}, {}, set())
+        # Of several parts the first holds the findings, if there are any.
+        asked = folders[1:] if rows and len(folders) > 1 else folders
+        failed, better = judge_answers(questions, asked) if questions else ([], [])
 
     gone, left = [], defaultdict(Counter)
     for r in rows:
@@ -362,7 +430,8 @@ def main():
         print(f"  {d}: {c['TRUE']} {c['NOISE']} {c['FALSE']} {c['UNSURE']}")
     for x in failed:
         print(f"FAIL: {x}")
-    print(f"verdict-check: {'FAILED' if failed else 'PASS'} ({len(every)} rows, {len(gone)} gone without a card, {len(failed)} wrong)")
+    here = f"all {len(folders)} parts, " if len(folders) > 1 else "" if a.reports or part[1] == 1 else f"part {a.part} only, "
+    print(f"verdict-check: {'FAILED' if failed else 'PASS'} ({here}{len(rows) + len(questions)} rows, {len(gone)} gone without a card, {len(failed)} wrong)")
     return 1 if failed else 0
 
 
