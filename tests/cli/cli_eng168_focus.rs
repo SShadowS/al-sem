@@ -380,7 +380,7 @@ fn every_format_states_what_was_hidden_when_nothing_is_shown() {
 
     let (out, ..) = run(&args(&ws, OutputFormat::PrSummary, Some("performance"))).unwrap();
     assert!(
-        out.starts_with("### Transaction integrity — No findings in this view."),
+        out.starts_with("### al-sem — No findings in this view."),
         "{out}"
     );
     assert!(out.contains(&format!("_{line}_")), "{out}");

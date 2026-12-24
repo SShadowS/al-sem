@@ -881,6 +881,67 @@ pub(crate) fn scope_line(
     (line, ws_tests > 0 || !apps.is_empty())
 }
 
+/// Why the selection falls back to the whole suite (`result.selection.fallback`).
+#[derive(Clone, Copy)]
+enum Fallback {
+    RootNotInProjection,
+    RootNotLoaded,
+    RootAnalysisIncomplete,
+    UniversalHub,
+    ParseErrors,
+    HiddenCallers,
+    UnresolvedTestCalls,
+    DiscoveryIncomplete,
+    TestAppNotAnalyzed,
+    WalkLimited,
+    NoTestScope,
+}
+
+impl Fallback {
+    fn key(self) -> &'static str {
+        match self {
+            Fallback::RootNotInProjection => "root-not-in-projection",
+            Fallback::RootNotLoaded => "root-not-loaded",
+            Fallback::RootAnalysisIncomplete => "root-analysis-incomplete",
+            Fallback::UniversalHub => "universal-hub",
+            Fallback::ParseErrors => "parse-errors",
+            Fallback::HiddenCallers => "hidden-callers",
+            Fallback::UnresolvedTestCalls => "unresolved-test-calls",
+            Fallback::DiscoveryIncomplete => "discovery-incomplete",
+            Fallback::TestAppNotAnalyzed => "test-app-not-analyzed",
+            Fallback::WalkLimited => "walk-limited",
+            Fallback::NoTestScope => "no-test-scope",
+        }
+    }
+
+    /// The header's words. ENG-331: every reason has some, so the header never says "analysis
+    /// complete" over a selection that fell back.
+    fn header(self, n: usize, detail: &str) -> String {
+        match self {
+            Fallback::RootNotInProjection => {
+                format!("{} not in projection", n_of(n, "routine", "routines"))
+            }
+            Fallback::RootNotLoaded => format!("{} not loaded", n_of(n, "routine", "routines")),
+            Fallback::RootAnalysisIncomplete => {
+                format!("{} with an incomplete cone", n_of(n, "routine", "routines"))
+            }
+            Fallback::UniversalHub => "a cone reaches the universal hub".to_string(),
+            Fallback::ParseErrors => detail.to_string(),
+            Fallback::HiddenCallers => format!(
+                "{} with a way to run no edge shows",
+                n_of(n, "node", "nodes")
+            ),
+            Fallback::UnresolvedTestCalls => {
+                format!("{} unresolved", n_of(n, "test call", "test calls"))
+            }
+            Fallback::DiscoveryIncomplete => "test app discovery incomplete".to_string(),
+            Fallback::TestAppNotAnalyzed => "a test app not analyzed".to_string(),
+            Fallback::WalkLimited => "a walk stopped at its state budget".to_string(),
+            Fallback::NoTestScope => "no test code considered".to_string(),
+        }
+    }
+}
+
 /// Render the answer (see the module doc).
 #[must_use]
 pub fn render(roots: &Value, parts: &[Part], opts: RenderOpts) -> Rendered {
@@ -904,8 +965,10 @@ pub fn render(roots: &Value, parts: &[Part], opts: RenderOpts) -> Rendered {
         _ => 5,
     };
     let mut fallback: Vec<Value> = Vec::new();
-    let mut add = |reason: &str, count: usize, detail: String| {
-        fallback.push(json!({"reason": reason, "count": count, "detail": detail}));
+    let mut header_reasons: Vec<String> = Vec::new();
+    let mut add = |reason: Fallback, count: usize, detail: String| {
+        header_reasons.push(reason.header(count, &detail));
+        fallback.push(json!({"reason": reason.key(), "count": count, "detail": detail}));
     };
     let ok_parts: Vec<&Value> = parts
         .iter()
@@ -989,11 +1052,15 @@ pub fn render(roots: &Value, parts: &[Part], opts: RenderOpts) -> Rendered {
         changed_out.push(out);
         changed_v3.push((selector, nearest_candidate));
     }
-    for st in ["not-in-projection", "not-loaded", "analysis-incomplete"] {
+    for (st, reason) in [
+        ("not-in-projection", Fallback::RootNotInProjection),
+        ("not-loaded", Fallback::RootNotLoaded),
+        ("analysis-incomplete", Fallback::RootAnalysisIncomplete),
+    ] {
         let n = changed_out.iter().filter(|c| s(c, "status") == st).count();
         if n > 0 {
             add(
-                &format!("root-{st}"),
+                reason,
                 n,
                 match st {
                     "not-in-projection" => "a changed routine is not in any test universe's graph, so no test path to it is known".to_string(),
@@ -1075,7 +1142,7 @@ pub fn render(roots: &Value, parts: &[Part], opts: RenderOpts) -> Rendered {
     let universal = ok_parts.iter().any(|p| p["universalHub"] == json!(true));
     if universal {
         add(
-            "universal-hub",
+            Fallback::UniversalHub,
             1,
             "a cone reaches the universal hub (a call no static target resolves): any test may reach the change".into(),
         );
@@ -1088,7 +1155,7 @@ pub fn render(roots: &Value, parts: &[Part], opts: RenderOpts) -> Rendered {
         .collect();
     for files in &lost {
         add(
-            "parse-errors",
+            Fallback::ParseErrors,
             1,
             crate::snapshot::parse::lost_code_reason(files),
         );
@@ -1107,7 +1174,7 @@ pub fn render(roots: &Value, parts: &[Part], opts: RenderOpts) -> Rendered {
             *by.entry(s(h, "class").to_string()).or_default() += 1;
         }
         add(
-            "hidden-callers",
+            Fallback::HiddenCallers,
             relevant.len(),
             format!(
                 "the cones hold {} with a way to run no edge shows ({}); one that cannot be shown covered counts",
@@ -1131,7 +1198,7 @@ pub fn render(roots: &Value, parts: &[Part], opts: RenderOpts) -> Rendered {
     if unresolved > 0 {
         let names: Vec<&str> = missing.iter().map(|m| s(m, "name")).collect();
         add(
-            "unresolved-test-calls",
+            Fallback::UnresolvedTestCalls,
             unresolved,
             if names.is_empty() {
                 format!(
@@ -1149,7 +1216,7 @@ pub fn render(roots: &Value, parts: &[Part], opts: RenderOpts) -> Rendered {
     }
     if roots["scope"]["complete"] == json!(false) {
         add(
-            "discovery-incomplete",
+            Fallback::DiscoveryIncomplete,
             1,
             "test app discovery did not finish: a test app may exist that was not found".into(),
         );
@@ -1157,7 +1224,7 @@ pub fn render(roots: &Value, parts: &[Part], opts: RenderOpts) -> Rendered {
     for p in parts {
         if let Err(e) = &p.result {
             add(
-                "test-app-not-analyzed",
+                Fallback::TestAppNotAnalyzed,
                 1,
                 format!("{}: {e}", s(&p.app, "name")),
             );
@@ -1168,13 +1235,17 @@ pub fn render(roots: &Value, parts: &[Part], opts: RenderOpts) -> Rendered {
         .any(|p| p["limits"].as_array().is_some_and(|l| !l.is_empty()));
     if limited {
         add(
-            "walk-limited",
+            Fallback::WalkLimited,
             1,
             "a walk stopped at its state budget".into(),
         );
     }
     if !any_scope {
-        add("no-test-scope", 0, "no test code was considered".into());
+        add(
+            Fallback::NoTestScope,
+            0,
+            "no test code was considered".into(),
+        );
     }
     let complete = fallback.is_empty();
     // ENG-1068: the apps the production program or a test universe lacks, each once. A test part is
@@ -1434,30 +1505,10 @@ pub fn render(roots: &Value, parts: &[Part], opts: RenderOpts) -> Rendered {
         } else {
             run_line.clone()
         };
-        let reasons: Vec<String> = fallback
-            .iter()
-            .filter_map(|f| {
-                let n = u(f, "count");
-                Some(match s(f, "reason") {
-                    "walk-limited" => "a walk stopped at its state budget".to_string(),
-                    "root-analysis-incomplete" => {
-                        format!("{} with an incomplete cone", n_of(n, "routine", "routines"))
-                    }
-                    "root-not-loaded" => format!("{} not loaded", n_of(n, "routine", "routines")),
-                    "root-not-in-projection" => {
-                        format!("{} not in projection", n_of(n, "routine", "routines"))
-                    }
-                    "discovery-incomplete" => "test app discovery incomplete".to_string(),
-                    "test-app-not-analyzed" => "a test app not analyzed".to_string(),
-                    "parse-errors" => s(f, "detail").to_string(),
-                    _ => return None,
-                })
-            })
-            .collect();
         h.analysis = if changed.is_empty() {
             Analysis::NotAnalyzed("no changed routine resolved".to_string())
         } else {
-            Analysis::of(reasons.is_empty(), reasons)
+            Analysis::of(header_reasons.is_empty(), header_reasons)
         };
         h.assumptions = vec![
             "static reachability, not coverage: a reached test may not exercise the changed lines"
@@ -2461,6 +2512,64 @@ mod tests {
                 schema,
             },
         )
+    }
+
+    /// ENG-331: a selection that falls back never has the header "analysis complete".
+    ///
+    /// Discrimination: one reason without its header words fails this.
+    #[test]
+    fn every_fallback_reason_makes_the_header_partial() {
+        let roots = json!({
+            "roots": [{"stableId": "r1", "display": "Codeunit X::A"}],
+            "scope": {"apps": [{"name": "T"}], "summary": "one", "complete": true},
+            "workspaceTests": 3,
+        });
+        let text = |extra: Value, scope: bool| {
+            let mut result = json!({"roots": [{"stableId": "r1", "status": "no-known-path"}],
+                                    "tests": [], "reachesComplete": true});
+            result
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            let mut roots = roots.clone();
+            if !scope {
+                roots["workspaceTests"] = json!(0);
+                roots["scope"]["apps"] = json!([]);
+            }
+            let part = Part {
+                app: json!({"name": "T", "root": "t"}),
+                result: Ok(result),
+            };
+            render_v(&roots, &[part], 3, false).text
+        };
+        let full = text(json!({}), true);
+        assert!(full.contains("analysis complete"), "control: {full}");
+        // Every row is judged, so one failing run names all the reasons that are lost.
+        let mut wrong = Vec::new();
+        for (extra, scope, words) in [
+            (
+                json!({"universalHub": true}),
+                true,
+                "a cone reaches the universal hub",
+            ),
+            (
+                json!({"hidden": [{"selectionRelevant": true, "class": "webhook"}]}),
+                true,
+                "1 node with a way to run no edge shows",
+            ),
+            (
+                json!({"unresolvedTestCalls": 2}),
+                true,
+                "2 test calls unresolved",
+            ),
+            (json!({}), false, "no test code considered"),
+        ] {
+            let t = text(extra, scope);
+            if !t.contains(&format!("analysis partial ({words})")) {
+                wrong.push(format!("{words}: {t}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
     }
 
     /// Output validation r3 T1: the schema 3 shape — keyed `changed[]`, one

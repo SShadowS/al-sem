@@ -560,8 +560,7 @@ fn anti_degenerate_severity_section_and_app_attribution() {
 fn anti_degenerate_clean_fixture_no_findings() {
     let md = run_prsummary("ws-txn-d46-neg", Some("transaction-integrity"), None);
     assert_eq!(
-        md,
-        "### Transaction integrity — no findings\n\nNo findings to report from the detectors that ran.",
+        md, "### al-sem — no findings\n\nNo findings to report from the detectors that ran.",
         "expected the 'no findings' summary for the clean d46 negative fixture"
     );
 }

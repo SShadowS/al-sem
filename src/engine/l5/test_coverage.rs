@@ -631,6 +631,20 @@ impl CoverageGraph {
             }
         }
 
+        // ENG-323: the test runner runs a test's own codeunit, so its `OnRun` too: the impact
+        // graph's `testRunner` edge (`alsem tests`), which the typed edges do not carry.
+        let mut on_run: HashMap<&str, Vec<&str>> = HashMap::new();
+        for r in routines().filter(|r| r.kind == "trigger" && r.name.eq_fold_identifier("OnRun")) {
+            let of_object = on_run.entry(r.object_id.as_str()).or_default();
+            of_object.push(r.stable_routine_id.as_str());
+        }
+        for r in routines().filter(|r| g.roots.contains(&r.stable_routine_id)) {
+            for to in on_run.get(r.object_id.as_str()).into_iter().flatten() {
+                let from = g.edges.entry(r.stable_routine_id.clone()).or_default();
+                from.push((to.to_string(), false));
+            }
+        }
+
         for e in snap.typed_edges.iter() {
             let from = e.edge_from();
             match e.edge_to() {

@@ -104,11 +104,11 @@ fn findings_summary(
 
     if count_parts.is_empty() {
         if let Some(l) = focus_line {
-            lines.push("### Transaction integrity — No findings in this view.".to_string());
+            lines.push("### al-sem — No findings in this view.".to_string());
             lines.push(String::new());
             lines.push(format!("_{l}_"));
         } else {
-            lines.push("### Transaction integrity — no findings".to_string());
+            lines.push("### al-sem — no findings".to_string());
             lines.push(String::new());
             // "to report": a baseline or a filter may have taken some away.
             lines.push("No findings to report from the detectors that ran.".to_string());
@@ -116,10 +116,7 @@ fn findings_summary(
         return lines.join("\n");
     }
 
-    lines.push(format!(
-        "### ⛔ Transaction integrity — {}",
-        count_parts.join(", ")
-    ));
+    lines.push(format!("### ⛔ al-sem — {}", count_parts.join(", ")));
     lines.push(String::new());
     if let Some(l) = focus_line {
         lines.push(format!("_{l}_"));
@@ -576,6 +573,24 @@ mod tests {
         assert!(
             !md.contains("coverage: complete"),
             "must NOT emit 'coverage: complete' when capped_by is non-empty:\n{md}"
+        );
+    }
+
+    /// ENG-1028: the three headings name the tool, not one group of detectors. The summary is not
+    /// told which detectors ran, so a name for them is wrong for some run.
+    #[test]
+    fn the_heading_is_true_whichever_detectors_ran() {
+        let finding = make_finding("f1", "medium", "r1", None, None);
+        let pairs = vec![(make_summary("f1", "medium", Some("r1")), &finding)];
+        let heading = |pairs: &[(FindingSummary, &Finding)], focus: Option<&str>| {
+            let md = format_pr_summary(pairs, &[], &[], focus, &[]);
+            md.lines().next().unwrap().to_string()
+        };
+        assert_eq!(heading(&pairs, None), "### ⛔ al-sem — 1 medium");
+        assert_eq!(heading(&[], None), "### al-sem — no findings");
+        assert_eq!(
+            heading(&[], Some("focus")),
+            "### al-sem — No findings in this view."
         );
     }
 }
