@@ -723,7 +723,8 @@ with the IR cache off.
   working tree as it is (uncommitted and new files included, ignored ones not) to server1 over ssh and
   runs the command there in the lane's own warm worktree, with the tree's grammar. Output streams here
   and is kept in `/work/.al-sem/build-host/runs/<run>/`; `--fetch <path>` brings a file back; the exit
-  code is the command's, or 75 when nothing ran. `--cdo` sets `CDO_WS` and takes server1's own CDO
+  code is the command's, 75 when nothing ran, or 74 when it passed but a --fetch
+  file is missing or incomplete. `--cdo` sets `CDO_WS` and takes server1's own CDO
   lock. At most 2 runs at once, one per lane. `scripts/build-host status` says what is free.
   - Its results are evidence for you, not for a landing: no gate record, stamp or presubmit record.
   - Never a timed run there, and never `land`.
