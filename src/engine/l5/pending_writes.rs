@@ -1688,9 +1688,19 @@ pub(crate) struct HandedRecords {
     /// what each caller hands it, together ([`passed`](crate::engine::l5::closed_world_temp::passed):
     /// `PHYSICAL` alone is every caller seen, none unclear). Undecided ones are left out.
     decided: HashMap<String, Vec<(u32, u8)>>,
+    /// ENG-1073, by routine id: the parameters every caller hands the same, with no doubt left: no call
+    /// that did not resolve, no expression and no lost code may be one more caller, of the routine or of
+    /// one that hands its own parameter on to it, and no copy on the way may be of a temporary record.
+    alike: HashMap<String, Vec<(u32, Handed)>>,
 }
 
 impl HandedRecords {
+    /// ENG-1073: the parameters of `routine` that every caller hands a temporary record, or every caller a
+    /// physical one, by index. A public procedure may still have callers in another app.
+    pub(crate) fn alike(&self, routine: &str) -> &[(u32, Handed)] {
+        self.alike.get(routine).map_or(&[], Vec::as_slice)
+    }
+
     /// `model`'s, built on the first read and kept with `det`, which must be of the same view (as
     /// [`UnknownCode::kept`]): a refreshed revision has a new `det`.
     pub(crate) fn kept<'d>(
@@ -1756,13 +1766,10 @@ impl HandedRecords {
             of.map(|i| (r.id.as_str(), i))
         });
         let varying = UnresolvedCalls::varying(rows);
-        // A dependency may also run a workspace routine, through an interface: its call is not read,
-        // or it ships no source at all.
         let ws = &model.workspace;
         let declaring = crate::program::model::declaring::DeclaringObjects::new(&ws.objects);
-        let may_run = crate::engine::l5::detectors::dependency_may_run_test(ws);
-        let dependency_calls = |r: &ModelRoutine| {
-            !calls.keeps(r) || (calls.misses_dependency_calls() && may_run(declaring.of(r), r))
+        let own = |o: &crate::program::model::workspace::ModelObject| {
+            model.object_role(o) == crate::program::model::role::Role::Primary
         };
         // A call that did not resolve may be one more caller. An interface call may have an edge to one
         // implementation and none to another.
@@ -1777,30 +1784,60 @@ impl HandedRecords {
         // `may_have_unseen_caller` asks whether lost code may run from elsewhere; here it is enough that
         // it may call: any lost routine may call one that is not `local`.
         let any_lost = !model.events.graph.lost_code.files.is_empty();
-        let doubted = |r: &ModelRoutine| {
-            dependency_calls(r)
+        let missed = |r: &ModelRoutine| {
+            !calls.keeps(r)
                 || varying.may_call(r)
                 || unresolved.may_call(r)
                 || model.may_have_unseen_caller(r)
                 || (any_lost && r.access_modifier.as_deref() != Some("local"))
         };
-        let bits = passed_to_params(
+        // A dependency may also run a workspace routine, through an interface: its call is not read,
+        // or it ships no source at all.
+        let may_run = crate::engine::l5::detectors::dependency_may_run_test(ws);
+        let may_run_otherwise =
+            crate::engine::l5::detectors::dependency_may_run_but_by_own_interfaces(ws, own);
+        // `decided` still doubts a call through our own interface (ENG-1093); `alike` need not.
+        // With a dependency not loaded, one name may be its interface and ours.
+        let unseen = |r: &ModelRoutine| {
+            if missed(r) {
+                passed::UNSEEN
+            } else if !calls.misses_dependency_calls() || !may_run(declaring.of(r), r) {
+                0
+            } else if calls.dependencies_left_out || may_run_otherwise(declaring.of(r), r) {
+                passed::UNSEEN
+            } else {
+                passed::OWN_INTERFACE
+            }
+        };
+        let all = passed_to_params(
             asked,
             &by_id,
             &crate::program::model::projection::ArmRows::build(rows),
             &crate::program::model::workspace::table_by_id_preferring_real(&model.workspace.tables),
             &edges,
-            &doubted,
-        )
-        .real;
+            &unseen,
+        );
+        let doubted = all.doubted();
         let mut decided: HashMap<String, Vec<(u32, u8)>> = HashMap::new();
-        for ((routine, i), b) in bits {
+        let mut alike: HashMap<String, Vec<(u32, Handed)>> = HashMap::new();
+        for ((routine, i), b) in all.real {
             let keyword = || by_id.get(routine).is_some_and(|r| declares_temporary(r, i));
             if b == passed::TEMPORARY && keyword() || b & passed::PHYSICAL != 0 {
                 decided.entry(routine.to_string()).or_default().push((i, b));
             }
+            let same = match b & !passed::OWN_INTERFACE {
+                passed::TEMPORARY => Handed::Temporary,
+                passed::PHYSICAL => Handed::Physical,
+                _ => continue,
+            };
+            if !doubted.contains(&(routine, i)) {
+                alike
+                    .entry(routine.to_string())
+                    .or_default()
+                    .push((i, same));
+            }
         }
-        Self { decided }
+        Self { decided, alike }
     }
 }
 
@@ -3441,6 +3478,149 @@ codeunit 50872 "PD Own"
         };
         assert_eq!(of("Called"), Handed::Physical);
         assert_eq!(of("Uncalled"), Handed::Undecided);
+        // ENG-1073: the dependency's other callers are not all seen.
+        for r in &model.workspace.routines {
+            assert_eq!(handed.alike(&r.id), [], "{}", r.name);
+        }
+    }
+
+    /// ENG-1073: a dependency can only hold an interface it knows. `Impl`'s `Take` gets a temporary record
+    /// from the workspace; is that every caller? For `prove` (`of`) it never is here (ENG-1093); without
+    /// `temporary` on the parameter that half would hold by itself ([`declares_temporary`]).
+    #[test]
+    fn a_dependency_does_not_call_through_the_workspaces_own_interface() {
+        const DEP: &str = r#"table 50893 "PI Row" { fields { field(1; K; Integer) { } } }
+interface "PI Theirs" { procedure Take(var Row: Record "PI Row" temporary); }
+interface "PI Theirs Too" { procedure Other(); }
+interface "PI Both" { procedure Take(var Row: Record "PI Row" temporary); }"#;
+        let answer = |interfaces: &str, implements: &str, all_loaded: bool| {
+            let ws = format!(
+                r#"{interfaces}
+codeunit 50894 "PI Impl" implements {implements}
+{{
+    procedure Take(var Row: Record "PI Row" temporary) begin Row.Insert(); end;
+    procedure Other() begin end;
+}}
+codeunit 50895 "PI Ws"
+{{
+    procedure Start() var TempRow: Record "PI Row" temporary; Impl: Codeunit "PI Impl"; begin Impl.Take(TempRow); end;
+}}"#
+            );
+            let dep = r#"{"id":"37373737-0000-4000-8000-000000000083","name":"PID","publisher":"t","version":"1.0.0.0"}"#;
+            let more = if all_loaded {
+                ""
+            } else {
+                r#",{"id":"37373737-0000-4000-8000-000000000085","name":"PIM","publisher":"t","version":"1.0.0.0"}"#
+            };
+            let app = format!(
+                r#"{{"id":"37373737-0000-4000-8000-000000000084","name":"PIW","publisher":"t","version":"1.0.0.0","dependencies":[{dep}{more}]}}"#
+            );
+            let dir = tempfile::tempdir().unwrap();
+            for (path, text) in [
+                ("dep/app.json", dep),
+                ("dep/a.al", DEP),
+                ("ws/app.json", &app),
+                ("ws/al-sem.dependencies.json", r#"{"sources":["../dep"]}"#),
+                ("ws/a.al", &ws),
+            ] {
+                let path = dir.path().join(path);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, text).unwrap();
+            }
+            let inputs = crate::program::inputs::WorkspaceInputs::read(
+                &dir.path().join("ws"),
+                &Default::default(),
+            );
+            let base = crate::engine::l4::capability_cone::build_cross_app_base(&inputs)
+                .unwrap_or_else(|_| panic!("cross-app base"));
+            let model = &base.resolved;
+            let mut take = model
+                .workspace
+                .routines
+                .iter()
+                .filter(|r| r.name == "Take" && r.object_type == "Codeunit");
+            let id = &take.next().expect("a row").id;
+            let handed = HandedRecords::build(model, base.rel().cone());
+            (handed.of(id, 0), !handed.alike(id).is_empty())
+        };
+        let ours = r#"interface "PI Ours" { procedure Take(var Row: Record "PI Row" temporary); }"#;
+        let extends =
+            |base: &str| format!(r#"interface "PI Ours" extends "{base}" {{ procedure Mine(); }}"#);
+        let named =
+            r#"interface "PI Both" { procedure Take(var Row: Record "PI Row" temporary); }"#;
+        // `Far` hands its record on to `Take`; `calls` may run it.
+        let far = |calls: &str| {
+            format!(
+                r#"{ours}
+interface "PI Far" {{ procedure Far(var Row: Record "PI Row" temporary); }}
+codeunit 50896 "PI Fwd" implements "PI Far"
+{{
+    procedure Far(var Row: Record "PI Row" temporary) var Impl: Codeunit "PI Impl"; begin Impl.Take(Row); end;
+    {calls}
+}}"#
+            )
+        };
+        let sure = (Handed::Undecided, true);
+        let open = (Handed::Undecided, false);
+        for (name, interfaces, implements, expected) in [
+            ("our own", ours, r#""PI Ours""#, sure),
+            (
+                "our own, and a dependency's without the member",
+                ours,
+                r#""PI Ours", "PI Theirs Too""#,
+                sure,
+            ),
+            ("a dependency's", "", r#""PI Theirs""#, open),
+            ("both, ours first", ours, r#""PI Ours", "PI Theirs""#, open),
+            ("both, ours last", ours, r#""PI Theirs", "PI Ours""#, open),
+            (
+                "our own extends a dependency's",
+                &extends("PI Theirs"),
+                r#""PI Ours""#,
+                open,
+            ),
+            (
+                "our own declares it too, and extends a dependency's",
+                &ours.replace("\"PI Ours\"", "\"PI Ours\" extends \"PI Theirs\""),
+                r#""PI Ours""#,
+                open,
+            ),
+            ("one that is not loaded", "", r#""PI Not There""#, open),
+            (
+                "our own, and one that is not loaded",
+                ours,
+                r#""PI Ours", "PI Not There""#,
+                open,
+            ),
+            (
+                "our own extends one that is not loaded",
+                &extends("PI Not There"),
+                r#""PI Ours""#,
+                open,
+            ),
+            ("one name in both apps", named, r#""PI Both""#, open),
+            (
+                "our own, handed on by one nobody calls",
+                &far(""),
+                r#""PI Ours""#,
+                open,
+            ),
+            (
+                "our own, handed on by one that is called",
+                &far(
+                    r#"procedure Go() var TempRow: Record "PI Row" temporary; begin Far(TempRow); end;"#,
+                ),
+                r#""PI Ours""#,
+                sure,
+            ),
+        ] {
+            assert_eq!(answer(interfaces, implements, true), expected, "{name}");
+        }
+        assert_eq!(
+            answer(ours, r#""PI Ours""#, false),
+            open,
+            "a package is missing"
+        );
     }
 
     /// ENG-1026: a workspace-only build reads no dependency, so nobody sees whether one calls `Behind`
@@ -3493,6 +3673,8 @@ codeunit 50888 "PO Ws"
     /// edge to one implementation only).
     #[test]
     fn a_caller_nobody_sees_leaves_no_proof_of_temporary() {
+        const T: Handed = Handed::Temporary;
+        const U: Handed = Handed::Undecided;
         let answers = |lost: &str, objects: &str| {
             let ws = format!(
                 r#"table 50890 "PU Row" {{ fields {{ field(1; K; Integer) {{ }} }} }}
@@ -3537,11 +3719,14 @@ codeunit 50892 "PU Ws"
                     .routines
                     .iter()
                     .filter(|r| r.name == name && r.object_type == "Codeunit");
-                handed.of(&named.next().expect("a row").id, 0)
+                let id = &named.next().expect("a row").id;
+                let of = handed.of(id, 0);
+                // ENG-1073: the same doubt takes d1's answer away.
+                let alike: &[_] = if of == T { &[(0, T)] } else { &[] };
+                assert_eq!(handed.alike(id), alike, "{name}, {lost}");
+                of
             })
         };
-        const T: Handed = Handed::Temporary;
-        const U: Handed = Handed::Undecided;
         let page = r#"page 50893 "PU Page"
 {
     layout { area(Content) { field(X; Own.Near(Row, 2.5)) { } } }

@@ -362,8 +362,8 @@ pub struct ResolvedCalls {
     /// page field's source, a property value). It makes no edge, so "no edge reaches it"
     /// is no "nobody calls it" for them. Set at attach; empty without a program build.
     pub expression_called: std::sync::Arc<std::collections::HashSet<String>>,
-    /// ENG-1026: a workspace-only build of an app that declares dependencies. Set at attach; read
-    /// it through [`Self::misses_dependency_calls`].
+    /// ENG-1026: the app declares dependencies, and this is a workspace-only build or one of them is not
+    /// loaded. Set at attach; for "may a dependency call it" ask [`Self::misses_dependency_calls`].
     pub(crate) dependencies_left_out: bool,
 }
 

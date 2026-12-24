@@ -17,7 +17,8 @@
 //!    `GetUpgradeData(var Temp...: Record ... temporary)` from a Page caller):
 //!    a by-var param is PD(i), with the `temporary` keyword or without it
 //!    (ENG-1026: BC writes a physical record passed to it). A PD op whose path
-//!    roots in its own routine (no caller hop) stays Unknown → "uncertain";
+//!    roots in its own routine (no caller hop) is what all its callers pass, and
+//!    "uncertain" when they differ or not all are seen (ENG-1073);
 //!    with the keyword d1 takes the author's word until a caller is known to
 //!    pass a physical record.
 //!
@@ -299,9 +300,7 @@ codeunit 50983 "G8 Upgrade Mgt"
 "#;
 
 /// A Page caller passing a temp LOCAL into the keyword-less by-var param —
-/// the batch-7 caller shape. The op inside `GetUpgradeDataPlain` is PD(0);
-/// d1's DIRECT finding (loop and op in the same routine) has no caller hop on
-/// its path, so per-path resolution correctly stays Unknown → "uncertain".
+/// the batch-7 caller shape. The op inside `GetUpgradeDataPlain` is PD(0).
 const PAGE_CALLER_SRC: &str = r#"
 page 50984 "G8 Upgrade Page"
 {
@@ -387,13 +386,10 @@ codeunit 50984 "G8 Upgrade Caller"
 }
 
 #[test]
-fn case_b_keywordless_by_var_param_is_pd_and_stays_uncertain_per_path() {
-    // OUT-OF-MODEL DOCUMENTATION (not a bug): the keyword-LESS by-var param is
-    // PD(0). The d1 DIRECT finding's path roots in GetUpgradeDataPlain itself —
-    // no caller hop to chase — so per-path resolution collapses to Unknown and
-    // the finding fires "uncertain" EVEN IF the only in-workspace caller (the
-    // page) passes a temp local. That caller-side truth belongs to the
-    // transitive finding rooted at the caller, not to the direct one.
+fn case_b_keywordless_by_var_param_is_pd_and_its_callers_decide_in_d1() {
+    // The keyword-LESS by-var param is PD(0) in the model. d1's path starts in
+    // GetUpgradeDataPlain itself, so d1 asks its callers (ENG-1073): without one
+    // the record is uncertain, and with only the page's temp local it is temporary.
     let files = [
         al("G8UpgradeMgt", UPGRADE_SRC),
         al("G8UpgradePage", PAGE_CALLER_SRC),
@@ -416,17 +412,15 @@ fn case_b_keywordless_by_var_param_is_pd_and_stays_uncertain_per_path() {
          path can bind it",
     );
 
-    // The direct d1 finding inside GetUpgradeDataPlain keeps firing above info
-    // (uncertain — NOT downgraded by the page's temp local).
-    let findings = run_gap_detectors(&files, &["d1-db-op-in-loop"]);
-    let above_info: Vec<_> = findings.iter().filter(|f| f.severity != "info").collect();
-    assert!(
-        !above_info.is_empty(),
-        "the PD in-loop Insert must keep firing above info somewhere (uncertain \
-         per-path is the conservative, correct verdict); all findings: {:?}",
+    let in_plain = |files: &[(String, String)]| {
+        let findings = run_gap_detectors(files, &["d1-db-op-in-loop"]);
+        let plain = |f: &&Finding| f.root_cause.contains("GetUpgradeDataPlain");
         findings
             .iter()
-            .map(|f| (&f.severity, &f.title))
+            .filter(plain)
+            .map(|f| f.severity.clone())
             .collect::<Vec<_>>()
-    );
+    };
+    assert_eq!(in_plain(&files[..1]), ["medium"], "no caller seen");
+    assert!(in_plain(&files).is_empty(), "the page's is temporary");
 }

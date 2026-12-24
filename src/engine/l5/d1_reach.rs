@@ -69,7 +69,7 @@ use crate::engine::l5::d1_dataflow::{
 use crate::engine::l5::d1_graph::{D1Edge, D1Terminal, NodeIx};
 use crate::engine::l5::d1_graph::{D1Graph, D1Seed};
 use crate::engine::l5::d1_liveness::compute_liveness;
-use crate::engine::l5::d1_temp::ParamTemp;
+use crate::engine::l5::d1_temp::{HandedIn, ParamTemp};
 #[cfg(test)]
 use crate::engine::l5::d1_temp::{TempVec, cross_hop, resolve_terminal, root_state};
 use crate::engine::l5::detector_context::DetectorContext;
@@ -114,6 +114,7 @@ pub(crate) struct LoopTerminalAgg<'a> {
 }
 
 /// A direct in-loop db op (old branch (a)) folded into the same aggregation.
+#[derive(Clone, Copy)]
 pub(crate) struct DirectOp<'a> {
     pub routine: &'a ModelRoutine,
     pub loop_id: &'a str,
@@ -849,12 +850,16 @@ pub(crate) enum LoopRank {
 ///
 /// ENG-1024: the loops are numbered by `rank_of` their routine first. A cohort shows its first loop, so
 /// one of the best rank it has.
+///
+/// ENG-1073: `handed` is what the callers of a loop's routine hand its record parameters. `search_loops`
+/// has no such thing.
 pub(crate) fn search_loops_cohorts<'a>(
     graph: &D1Graph<'a>,
     seeds: &[D1Seed<'a>],
     direct_ops: &[DirectOp<'a>],
     ctx: &'a DetectorContext,
     cw: &ClosedWorldTempParams,
+    handed: HandedIn<'_>,
     rank_of: &dyn Fn(&ModelRoutine) -> LoopRank,
 ) -> D1CohortRun<'a> {
     // The loop-group universe — `search_loops`' construction, by rank
@@ -954,6 +959,7 @@ pub(crate) fn search_loops_cohorts<'a>(
             direct_ops,
             ctx,
             cw,
+            handed,
             &plan,
             batch,
             bi * BATCH_WIDTH,

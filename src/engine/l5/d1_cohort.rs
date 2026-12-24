@@ -687,10 +687,15 @@ pub(crate) fn reachable_verdicts_of(
 
 /// ENG-754: no loop reaches the terminal with any verdict but `Temporary`.
 pub(crate) fn only_temporary(verdict_sets: &[GroupBitmap; 4]) -> bool {
-    VERDICT_ORDER
-        .iter()
-        .zip(verdict_sets)
-        .all(|(v, loops)| *v == TempVerdict::Temporary || loops.is_empty())
+    not_temporary(verdict_sets).next().is_none()
+}
+
+/// The loops that reach the terminal with another verdict than `Temporary`; one may come twice.
+pub(crate) fn not_temporary(verdict_sets: &[GroupBitmap; 4]) -> impl Iterator<Item = GroupIx> + '_ {
+    let other = VERDICT_ORDER.iter().zip(verdict_sets);
+    other
+        .filter(|(v, _)| **v != TempVerdict::Temporary)
+        .flat_map(|(_, loops)| loops.iter())
 }
 
 // ===========================================================================

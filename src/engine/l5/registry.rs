@@ -223,6 +223,10 @@ pub struct NotReported {
     pub routine_id: String,
     /// The opt-in detector that reports it. When that one runs too, it is not left out.
     pub opt_in: Option<&'static str>,
+    /// d1 (ENG-1073): it is left out only because every caller al-sem sees hands the loop's routine a
+    /// temporary record. The loops (routine id, loop id) that reach it and no reported operation; all in
+    /// the workspace, as a dependency's callers are never all seen.
+    pub by_callers: Option<Vec<(String, String)>>,
 }
 
 /// ENG-762: the skip counter of the detectors that judge by the code-only cone: the sites where

@@ -43,6 +43,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   19 GB asked for 15. From 24 GB on it is 20 GB, and `LAND_MEM_MIN_GB` and `CDO_SLOT_MEM_MIN_GB` still win.
 - `.kraken/project.yaml` and CLAUDE.md now say the 19 GB the container has.
 
+### Changed (ENG-1073: d1 asks the callers what record a loop works on)
+
+- `d1-db-op-in-loop` said "(temp state uncertain)" for a record that comes in as a `var` parameter, even
+  when every caller al-sem sees passes the same kind of record. Now it uses what they pass:
+  - **every one a stored record:** the words go, and the operation counts as certain;
+  - **every one a temporary record:** the operation is not reported, because it costs no SQL round trip.
+    It stays when it reaches the database all the same: it calculates a FlowField over stored rows, or
+    runs trigger or subscriber code. In the second case it can drop to `info`.
+- **When it stays uncertain:** no caller seen, callers that differ, or something that may be one more
+  caller: a call that al-sem could not resolve, or code in a file it could not read whole. The same goes
+  for callers further up, where a routine hands its own parameter on. A parameter without `var` is a
+  copy; handed on, it counts as stored only when every caller passes a stored record.
+- **Not seen: a caller in an app that is not loaded.** It could pass a stored record to a public
+  procedure. The run's notes say how many operations were left out only because of the callers, and how
+  many loops have no finding for that reason.
+- **Not seen either: a page opened on a temporary record** (`Page.RunModal(Page::X, TempRec)`). The
+  page's own `Rec` counts as stored, so the words can go where they should stay. No operation is lost.
+- On Microsoft's open Business Central code (98 projects) 87 findings go, 80 of them among Base App's
+  3,116, and 5 are new. The new ones carry operations that another loop reported before. No operation is
+  new and none goes up in severity. 10 findings drop from `medium` to `info`, because the operations that
+  counted most are gone or dropped to `info` themselves.
+- A default `alsem analyze` runs at most x1.004 the instructions (x1.001 on Base App). Peak memory stays
+  within x1.005.
+- README: d1 does not follow a codeunit started through a variable (`Worker.Run(Rec)`), so no finding
+  there does not mean the loop is clean.
+
 ### Added (TLS-492: judged findings can be checked in parts)
 
 - `scripts/verdict-check --part K/N --out <folder>` runs one share: part 1 all findings, the others

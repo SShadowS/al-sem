@@ -295,9 +295,13 @@ codeunit 50116 "TT D1 Trigger"
 }
 
 /// Why each finding on a temporary record is kept: its note. They are all `info`, but for a `var`
-/// parameter to which a caller does pass a physical record: `high`, as without the keyword (ENG-1026).
+/// parameter to which a caller does pass a physical record: `high`, as without the keyword (ENG-1026), and
+/// without a note when every caller does (ENG-1073).
 fn kept_because(findings: &[Finding]) -> Vec<&'static str> {
     let note = |f: &Finding| {
+        if f.severity == "high" && !f.root_cause.contains("temp") {
+            return ALL_PHYSICAL;
+        }
         if f.root_cause.contains(&format!("({PHYSICAL})")) {
             assert_eq!(f.severity, "high", "{f:#?}");
             return PHYSICAL;
@@ -316,6 +320,7 @@ const COMPUTES: &str = "FlowField calculation queries the flow targets";
 const KEYWORD: &str = "it may come from a caller that passes a physical one";
 const UNNAMED: &str = "al-sem cannot tell what makes it temporary";
 const PHYSICAL: &str = "temp state uncertain";
+const ALL_PHYSICAL: &str = "every caller passes a physical record";
 
 /// Why d1 keeps its findings for `for i := 1 to 10 do {op}` on a temporary `TC Buffer`, whose
 /// `OnInsert` runs `on_insert`; `more` is further objects. No finding: the empty list.
@@ -701,11 +706,11 @@ codeunit 50126 "KW D1"
     let parameter = "var TempR: Record \"KW Row\" temporary";
     let insert = "for i := 1 to 10 do TempR.Insert();";
     let of = |callers: &str| fill(parameter, insert, callers);
-    let (physical, kept) = ([PHYSICAL], [KEYWORD]);
+    let (physical, kept) = ([ALL_PHYSICAL], [KEYWORD]);
     let none: [&str; 0] = [];
     assert_eq!(of("Fill(TempR);"), none, "every caller's is temporary");
     assert_eq!(of("Fill(R);"), physical, "a physical record");
-    assert_eq!(of("Fill(TempR); Fill(R);"), physical, "one of two");
+    assert_eq!(of("Fill(TempR); Fill(R);"), [PHYSICAL], "one of two");
     assert_eq!(of("Plain(TempR);"), none, "through a plain parameter");
     assert_eq!(of("Plain(R);"), physical, "a physical one through it");
     assert_eq!(of("Keyword(TempR);"), none, "through a second keyword");
@@ -790,7 +795,7 @@ codeunit 50133 "IF Caller"
     let inside = "for i := 1 to 10 do TempR.Insert();";
     let of_inside = |go: &str, more: &str| kept_because(&of(inside, go, more));
     assert_eq!(of_inside("Sink.Fill(TempR);", ""), none, "temporary");
-    let both = [PHYSICAL, PHYSICAL];
+    let both = [ALL_PHYSICAL, ALL_PHYSICAL];
     assert_eq!(of_inside("Sink.Fill(R);", ""), both, "physical");
     let mixed = "Sink.Fill(TempR); One.Fill(R);";
     assert_eq!(of_inside(mixed, ""), [PHYSICAL], "one of them directly");

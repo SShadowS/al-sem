@@ -639,6 +639,15 @@ pub(crate) enum IfaceMember {
 pub(crate) fn interface_member_test(
     ws: &ModelEntities,
 ) -> impl Fn(Option<&ModelObject>, &ModelRoutine) -> IfaceMember + '_ {
+    interface_member_among(ws, |_| true)
+}
+
+/// [`interface_member_test`], where only the members of the interfaces `counts` names make a
+/// [`IfaceMember::Member`]. Two interfaces of one name are not told apart: one of them is enough.
+fn interface_member_among(
+    ws: &ModelEntities,
+    counts: impl Fn(&ModelObject) -> bool,
+) -> impl Fn(Option<&ModelObject>, &ModelRoutine) -> IfaceMember + '_ {
     // Object, member and routine names are logical already; `implements` and
     // `extends` entries are reference text as written (quoted, escaped), so
     // only they are unquoted and unescaped (review, Fable: unescaping a
@@ -652,7 +661,11 @@ pub(crate) fn interface_member_test(
     let objects: HashMap<&str, &ModelObject> =
         ws.objects.iter().map(|o| (o.id.as_str(), o)).collect();
     let mut bases: HashMap<String, Vec<String>> = HashMap::new();
+    let mut counted: HashSet<String> = HashSet::new();
     for o in ws.objects.iter().filter(|o| o.object_type == "Interface") {
+        if counts(o) {
+            counted.insert(fold(&o.name));
+        }
         bases
             .entry(fold(&o.name))
             .or_default()
@@ -698,7 +711,7 @@ pub(crate) fn interface_member_test(
                 unknown = true; // not in the model: its members are unknown
                 continue;
             };
-            if members.get(&i).is_some_and(|m| m.contains(&key)) {
+            if counted.contains(&i) && members.get(&i).is_some_and(|m| m.contains(&key)) {
                 return IfaceMember::Member;
             }
             stack.extend(more.iter().cloned());
@@ -721,7 +734,21 @@ pub(crate) fn interface_member_test(
 pub(crate) fn dependency_may_run_test(
     ws: &ModelEntities,
 ) -> impl Fn(Option<&ModelObject>, &ModelRoutine) -> bool + '_ {
-    let member = interface_member_test(ws);
+    dependency_may_run_by(interface_member_test(ws))
+}
+
+/// ENG-1073: [`dependency_may_run_test`], less the members that only the workspace's own interfaces
+/// (`own`) declare: a dependency is compiled before them and cannot hold one.
+pub(crate) fn dependency_may_run_but_by_own_interfaces(
+    ws: &ModelEntities,
+    own: impl Fn(&ModelObject) -> bool,
+) -> impl Fn(Option<&ModelObject>, &ModelRoutine) -> bool + '_ {
+    dependency_may_run_by(interface_member_among(ws, move |o| !own(o)))
+}
+
+fn dependency_may_run_by(
+    member: impl Fn(Option<&ModelObject>, &ModelRoutine) -> IfaceMember,
+) -> impl Fn(Option<&ModelObject>, &ModelRoutine) -> bool {
     move |object: Option<&ModelObject>, r: &ModelRoutine| {
         r.kind == "trigger"
             || r.kind == "event-subscriber"

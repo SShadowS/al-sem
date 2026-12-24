@@ -84,6 +84,7 @@ pub(crate) struct D1Graph<'a> {
 
 /// One in-loop call-site seed surviving `detect_d1` branch (b)'s ladder
 /// (d1.rs:1094-1139).
+#[derive(Clone, Copy)]
 pub(crate) struct D1Seed<'a> {
     pub loop_routine: &'a ModelRoutine,
     /// Representative (innermost) loop id — `cs.loop_stack.last()`.

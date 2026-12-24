@@ -192,6 +192,7 @@ pub fn detect_d40(
                     not_reported.push(NotReported {
                         routine_id: routine.id.clone(),
                         opt_in: None,
+                        by_callers: None,
                     });
                     continue;
                 }

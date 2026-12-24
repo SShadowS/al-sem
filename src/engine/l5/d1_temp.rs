@@ -122,6 +122,25 @@ pub(crate) fn root_state(routine_id: &str, cw: &ClosedWorldTempParams) -> TempVe
     proven_entries(routine_id, cw)
 }
 
+/// ENG-1073: by routine id, the parameters every caller hands the same kind of record. d1's own reading,
+/// not a proof (another app may call too), so it speaks only for the root of a path.
+pub(crate) type HandedIn<'h> = &'h dyn Fn(&str) -> TempVec;
+
+/// [`root_state`], and what `handed` says of the parameters without a proof.
+pub(crate) fn root_state_handed(
+    routine_id: &str,
+    cw: &ClosedWorldTempParams,
+    handed: HandedIn<'_>,
+) -> TempVec {
+    let mut state = root_state(routine_id, cw);
+    for (i, record) in handed(routine_id) {
+        if lookup(&state, i) == ParamTemp::Unknown {
+            insert_sorted(&mut state, i, record);
+        }
+    }
+    state
+}
+
 /// Cross one hop caller -> callee, producing the callee frame's [`TempVec`].
 /// A non-allowlisted `edge_kind` ([`edge_kind_binding_ok`]) yields
 /// all-Unknown-except-proven. See module docs for the exact check order this

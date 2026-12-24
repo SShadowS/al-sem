@@ -699,7 +699,13 @@ fn attach_program_calls_with(
         std::sync::Arc::new(called.map(|(r, _)| r.id.clone()).collect())
     };
     let snap = program.body().ctx.snapshot();
-    calls.dependencies_left_out = program.meta().scope() == ProgramScope::Workspace
+    let graph = program.body().ctx.graph();
+    let all_loaded = || {
+        let app = graph.apps.find(&snap.workspace_app);
+        app.is_some_and(|a| graph.topology.closure_complete(a))
+    };
+    calls.dependencies_left_out = (program.meta().scope() == ProgramScope::Workspace
+        || !all_loaded())
         && snap
             .apps
             .iter()

@@ -43,6 +43,9 @@ alsem prove ./MyApp PostDocument may-commit
 By default the commands load the dependencies the workspace needs. `--single-app` (on most
 commands) analyses the workspace alone, which is faster but sees less.
 
+The check for database calls in a loop follows calls out of the loop. A loop that starts a codeunit through a
+variable (`Worker.Run(Rec)`) is not followed, so no finding there does not mean the loop is clean.
+
 Most checks are opt-in, mostly by the owner's list after an independent judging of findings on
 Microsoft's open code: name them with `--detector <ids>` or a bundle with `--preset <name>`. To accept one finding,
 put `// al-sem-ignore <check-id>: <reason>` on the line above it. In CI, add `--require-dependencies`: without it, a dependency that

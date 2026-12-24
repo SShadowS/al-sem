@@ -411,6 +411,9 @@ pub(crate) mod passed {
     pub(crate) const PHYSICAL: u8 = 16;
     /// A record the model may call temporary, but nothing names what makes it so.
     pub(crate) const UNNAMED: u8 = 32;
+    /// ENG-1073: [`UNSEEN`], but for the calls a dependency would make through an interface only the
+    /// workspace declares, which it cannot know.
+    pub(crate) const OWN_INTERFACE: u8 = 64;
 }
 
 /// A call or a fired trigger, as [`passed_to_keyword_params`] reads it.
@@ -523,7 +526,10 @@ pub(crate) fn passed_to_keyword_params<'a>(
         real,
         gives,
         unnamed,
-    } = passed_to_params(asked, routine_by_id, arm_rows, table_by_id, calls, unseen);
+        ..
+    } = passed_to_params(asked, routine_by_id, arm_rows, table_by_id, calls, &|r| {
+        if unseen(r) { passed::UNSEEN } else { 0 }
+    });
     // Only these parameters' own callers count: d1 follows any other path by path, but there it takes
     // the model's word for a record without a name. Of a routine with several `#if` arms, one such
     // arm is enough.
@@ -555,7 +561,41 @@ pub(crate) struct Passed<'a> {
     pub(crate) real: HashMap<Pair<'a>, u8>,
     /// The parameters each one's record is handed on to, with the bits the call may tell.
     gives: HashMap<Pair<'a>, Vec<(Pair<'a>, u8)>>,
+    /// The same for a parameter without `var`, a copy of its caller's record.
+    copies: HashMap<Pair<'a>, Vec<(Pair<'a>, u8)>>,
+    /// Those a call hands a temporary record without `real` saying so: it may not run, or run the
+    /// platform's method instead ([`Call::configured`]).
+    untold: Vec<Pair<'a>>,
     unnamed: Vec<Pair<'a>>,
+}
+
+impl<'a> Passed<'a> {
+    /// ENG-1073: the parameters `real` says too much of, and every one their record is handed on to.
+    /// - A call may hand it a temporary record that `real` does not tell.
+    /// - `real` calls a copy physical, but whether a temporary record's copy is one is not measured: one
+    ///   counts only when every caller passes a physical record.
+    pub(crate) fn doubted(&self) -> HashSet<Pair<'a>> {
+        let of_copies = self
+            .copies
+            .iter()
+            .filter(|(p, _)| {
+                let real = self.real.get(*p).copied().unwrap_or(0);
+                real & !passed::OWN_INTERFACE != passed::PHYSICAL
+            })
+            .flat_map(|(_, to)| to.iter().map(|(to, _)| to));
+        let mut doubted: HashMap<Pair<'a>, u8> = of_copies
+            .chain(&self.untold)
+            .map(|&p| (p, passed::UNSEEN))
+            .collect();
+        loop {
+            let before = doubted.len();
+            spread(&self.gives, &mut doubted);
+            spread(&self.copies, &mut doubted);
+            if doubted.len() == before {
+                break doubted.into_keys().collect();
+            }
+        }
+    }
 }
 
 /// Each parameter's bits, added to those it hands its record on to.
@@ -573,21 +613,23 @@ fn spread<'a>(gives: &HashMap<Pair<'a>, Vec<(Pair<'a>, u8)>>, bits: &mut HashMap
     }
 }
 
-/// [`passed_to_keyword_params`]' walk, for any record parameter: with the keyword or without.
+/// [`passed_to_keyword_params`]' walk, for any record parameter: with the keyword or without. `unseen`:
+/// the bits a routine gets for callers `calls` does not show.
 pub(crate) fn passed_to_params<'a>(
     asked: impl Iterator<Item = Pair<'a>>,
     routine_by_id: &HashMap<&'a str, &'a ModelRoutine>,
     arm_rows: &ArmRows<'a>,
     table_by_id: &HashMap<&'a str, &'a ModelTable>,
     calls: &[Call<'a>],
-    unseen: &dyn Fn(&ModelRoutine) -> bool,
+    unseen: &dyn Fn(&ModelRoutine) -> u8,
 ) -> Passed<'a> {
     let mut callers: HashMap<&str, Vec<&Call<'a>>> = HashMap::new();
     for c in calls {
         callers.entry(c.to).or_default().push(c);
     }
     // What the caller of one edge passes: its own parameter, or bits.
-    let origin = |e: &Call<'a>, i: u32| -> Result<Pair<'a>, u8> {
+    let mut copies: HashMap<Pair<'a>, Vec<(Pair<'a>, u8)>> = HashMap::new();
+    let mut origin = |e: &Call<'a>, i: u32| -> Result<Pair<'a>, u8> {
         let caller = *routine_by_id.get(e.from).ok_or(passed::UNNAMED)?;
         // Two `#if` arms may share the caller's id: the one that holds the site.
         let site = e.callsite_id.or(e.operation_id);
@@ -661,7 +703,18 @@ pub(crate) fn passed_to_params<'a>(
             {
                 Err(passed::UNCERTAIN)
             }
-            TempStateKind::Known(false) => Err(passed::PHYSICAL),
+            TempStateKind::Known(false) => {
+                let copied = name
+                    .and_then(|n| {
+                        let mut of_caller = caller.record_variables.iter();
+                        of_caller.find(|v| name_matches(n, &v.name))
+                    })
+                    .and_then(|v| v.parameter_index);
+                if let Some(j) = copied {
+                    copies.entry((e.from, j)).or_default().push(((e.to, i), !0));
+                }
+                Err(passed::PHYSICAL)
+            }
             TempStateKind::Unknown => Err(passed::UNCERTAIN),
         }
     };
@@ -673,7 +726,7 @@ pub(crate) fn passed_to_params<'a>(
     // Up every chain, then the bits back down to whoever gets the record.
     let mut real: HashMap<Pair<'a>, u8> = asked.map(|p| (p, 0)).collect();
     let mut gives: HashMap<Pair<'a>, Vec<(Pair<'a>, u8)>> = HashMap::new();
-    let mut unnamed: Vec<Pair<'a>> = Vec::new();
+    let (mut unnamed, mut untold): (Vec<Pair<'a>>, Vec<Pair<'a>>) = (Vec::new(), Vec::new());
     let mut todo: Vec<Pair<'a>> = real.keys().copied().collect();
     while let Some(pair) = todo.pop() {
         let edges = callers.get(pair.0).map_or(&[][..], Vec::as_slice);
@@ -684,9 +737,10 @@ pub(crate) fn passed_to_params<'a>(
         } else {
             0
         };
-        if arm_rows.is_collided(pair.0) || r.is_none_or(|r| unseen(r)) {
-            bits |= passed::UNSEEN;
-        }
+        bits |= match r {
+            Some(r) if !arm_rows.is_collided(pair.0) => unseen(r),
+            _ => passed::UNSEEN,
+        };
         for e in edges {
             match origin(e, pair.1) {
                 Ok(from) => {
@@ -698,6 +752,9 @@ pub(crate) fn passed_to_params<'a>(
                 }
                 Err(b) => {
                     bits |= b & told_by(e);
+                    if b & !told_by(e) != 0 {
+                        untold.push(pair);
+                    }
                     if b == passed::UNNAMED && e.followed {
                         unnamed.push(pair);
                     }
@@ -708,13 +765,21 @@ pub(crate) fn passed_to_params<'a>(
     }
     spread(&gives, &mut real);
     // Nothing at all: nobody calls it, or only it itself or its own callees do.
-    for b in real.values_mut().filter(|b| **b == 0) {
-        *b = passed::NO_CALLER;
+    for b in real.values_mut() {
+        if *b & !passed::OWN_INTERFACE == 0 {
+            *b |= passed::NO_CALLER;
+        }
     }
     spread(&gives, &mut real);
+    for (from, given) in &gives {
+        let hidden = given.iter().filter(|(_, told)| real[from] & !told != 0);
+        untold.extend(hidden.map(|&(to, _)| to));
+    }
     Passed {
         real,
         gives,
+        copies,
+        untold,
         unnamed,
     }
 }
@@ -1141,7 +1206,7 @@ codeunit 50901 "E1026 C"
                 &ArmRows::build(&rows),
                 &ctx.table_by_id,
                 &calls,
-                &seen,
+                &|_| 0,
             );
             [
                 local.contains(&pair),
