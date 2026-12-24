@@ -792,15 +792,14 @@ pub struct PRecordOperation {
     /// (`serde(skip)`, excluded from `PartialEq`).
     #[serde(skip)]
     pub in_statement_position: bool,
-    /// Detector-audit d29 FP-1: the literal `RunTrigger` argument of a mutating
+    /// The literal `RunTrigger` argument of a mutating
     /// op — `Insert([RunTrigger])` / `Modify([RunTrigger])` / `Delete([RunTrigger])` /
     /// `DeleteAll([RunTrigger])` (arg 0) and `ModifyAll(Field, Value[, RunTrigger])`
-    /// (arg 2). `Some(false)` ⇒ the canonical RunTrigger=false pattern that
-    /// SUPPRESSES trigger re-firing (so no recursive-event loop); `Some(true)` ⇒
-    /// triggers run; `None` ⇒ no literal arg captured / not a mutating op (the
-    /// default — keeps the detector firing). Only `false` (an exact literal) is a
-    /// suppression signal. The typed `implicit-trigger` edge's `fires` also reads
-    /// it (#96: `Some(true)` ⇒ the trigger always fires).
+    /// (arg 2). `Some(false)` ⇒ the table's triggers do not run (its platform events,
+    /// such as `OnAfterModifyEvent`, still do: ENG-1086); `Some(true)` ⇒
+    /// triggers run; `None` ⇒ no literal arg captured / not a mutating op.
+    /// Read by d29 and by the typed `implicit-trigger` edge's `fires`
+    /// (#96: `Some(true)` ⇒ the trigger always fires).
     ///
     /// INTERNAL-ONLY (`serde(skip)`, excluded from `PartialEq`): never serialized,
     /// so every serde-based feature golden stays byte-identical and baseline

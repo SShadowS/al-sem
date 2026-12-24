@@ -4,15 +4,15 @@
 //! Port of al-sem `src/detectors/d29-subscriber-modify-on-event-record.ts`.
 //!
 //! Two conditions:
-//!  1. Routine carries `[EventSubscriber(..., '<eventName>', ...)]` and
-//!     `<eventName>` matches a Modify/Delete-shaped pattern.
+//!  1. Routine subscribes to an event (`EventGraph`, so in every spelling of its
+//!     name) whose name matches a Modify/Delete-shaped pattern.
 //!  2. Body has a Modify/ModifyAll/Delete/DeleteAll on a record-typed parameter.
 //!
 //! event-subscriber only + bodyAvailable + !parseIncomplete; skip when there is no
 //! record-typed parameter. Within-detector sort by `compareStrings(a.id, b.id)`.
 
 use al_syntax::IdentifierFoldExt;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::engine::l5::confidence::to_confidence;
 use crate::engine::l5::detector_context::DetectorContext;
@@ -22,20 +22,56 @@ use crate::engine::l5::finding::{
 };
 use crate::engine::l5::fingerprint::FingerprintIndex;
 use crate::engine::l5::registry::{DetectorError, DetectorOutput, DetectorStats};
-use crate::program::attributes::{AttributeInfo, find_attribute, string_arg};
+use crate::program::model::events::{EventGraph, EventSymbol, unreadable_gap};
 use crate::program::model::workspace::{Model, ModelRecordOperation, ModelRoutine};
+use crate::program::resolve::resolver::table_event_names;
 
 pub(crate) const DETECTOR: &str = "d29-subscriber-modify-on-event-record";
 
 const MUTATING_OPS: &[&str] = &["Modify", "ModifyAll", "Delete", "DeleteAll"];
 
-/// Extract the publisher-event name from a routine's `[EventSubscriber(...)]`
-/// attribute. Returns the third positional arg (the event name), lowercased, or
-/// None when the routine isn't a subscriber / the event-name arg is missing.
-/// Mirrors al-sem `eventName` (reuses `find_attribute` / `string_arg`).
-fn event_name(attrs: &[AttributeInfo]) -> Option<String> {
-    let attr = find_attribute(attrs, "EventSubscriber")?;
-    string_arg(attr, 2).map(|s| s.fold_identifier())
+/// The modify or delete event a routine subscribes to.
+struct ModifyEvent {
+    name_lc: String,
+    /// BC raises it itself for the table (`OnAfterModifyEvent`), so `Modify(false)`
+    /// raises it too (measured, TLS-50). A declared event may be raised from the
+    /// table's trigger only, which `false` skips.
+    of_table: bool,
+}
+
+/// Each subscriber routine's modify and delete events, read from the event graph: the
+/// resolver knows every spelling of the name (`'OnAfterModifyEvent'`, with or without
+/// quotes, or as a quoted identifier; ENG-1086). An attribute it could read only in
+/// part counts too, when it could read the event's name.
+fn modify_events_by_subscriber(graph: &EventGraph) -> HashMap<&str, Vec<ModifyEvent>> {
+    let event_by_id: HashMap<&str, &EventSymbol> =
+        graph.events.iter().map(|e| (e.id.as_str(), e)).collect();
+    let mut out: HashMap<&str, Vec<ModifyEvent>> = HashMap::new();
+    for edge in &graph.edges {
+        let event = event_by_id.get(edge.event_id.as_str());
+        let name = match event {
+            Some(e) => Some(e.event_name.as_str()),
+            None => unreadable_gap(edge).and_then(|g| g.event_lc),
+        };
+        let Some(name_lc) = name.map(|n| n.fold_identifier()) else {
+            continue;
+        };
+        if !is_modify_event(&name_lc) {
+            continue;
+        }
+        let declared = event
+            .is_some_and(|e| matches!(&*e.event_kind, "integration" | "business" | "internal"));
+        let of_table = !declared
+            && ["modify", "delete"]
+                .iter()
+                .filter_map(|op| table_event_names(op))
+                .flatten()
+                .any(|n| n == name_lc);
+        out.entry(edge.subscriber_routine_id.as_str())
+            .or_default()
+            .push(ModifyEvent { name_lc, of_table });
+    }
+    out
 }
 
 /// Hand-rolled faithful reproduction of al-sem's `MODIFY_EVENT_PATTERNS`
@@ -65,11 +101,8 @@ const MODIFY_EVENT_CORES: &[&str] = &[
     "onbeforedelete",
 ];
 
-fn is_modify_event(name: Option<&str>) -> bool {
-    let Some(name) = name else {
-        return false;
-    };
-    // `name` is already lowercased by `event_name`; the cores are lowercase.
+/// `name` is folded; the cores are lowercase.
+fn is_modify_event(name: &str) -> bool {
     MODIFY_EVENT_CORES.iter().any(|core| name.contains(core))
 }
 
@@ -85,6 +118,7 @@ pub fn detect_d29(
     let mut skipped_no_record_param = 0u64;
     let mut skipped_run_trigger_false = 0u64;
     let mut skipped_temp_record = 0u64;
+    let modify_events = modify_events_by_subscriber(&ctx.event_graph);
 
     for routine in &ws.routines {
         // roleOf(routine) !== "primary" → skip. Source-only: every routine is
@@ -101,11 +135,11 @@ pub fn detect_d29(
         // al-sem's `void parseRoutineAttributes(routine)` cross-check is a
         // side-effect-free no-op that does not affect output — OMITTED.
 
-        let evt = event_name(&routine.attributes_parsed);
-        if !is_modify_event(evt.as_deref()) {
+        // Two or more when `#if` arms put different attributes on one procedure.
+        let Some(events) = modify_events.get(routine.id.as_str()) else {
             skipped_non_modify_event += 1;
             continue;
-        }
+        };
 
         let record_param_names: HashSet<String> = routine
             .parameters
@@ -119,8 +153,6 @@ pub fn detect_d29(
         }
         candidates_considered += 1;
 
-        let evt_lc = evt.as_deref().unwrap_or("<unknown event>");
-
         for op in &routine.record_operations {
             if !MUTATING_OPS.contains(&op.op.as_str()) {
                 continue;
@@ -129,22 +161,20 @@ pub fn detect_d29(
             if !record_param_names.contains(&var_key) {
                 continue;
             }
-            // FP-1: `Modify(false)` / `Delete(false)` / `ModifyAll(..., false)`
-            // (RunTrigger=false) is the canonical pattern to AVOID recursive
-            // trigger re-fire — the platform skips the modify/delete triggers, so
-            // the same event is NOT raised again. No recursion → no finding.
-            // (Only an exact `false` literal suppresses; `true`/unknown keep firing.)
-            if op.run_trigger == Some(false) {
+            let Some(event) = events
+                .iter()
+                .find(|e| e.of_table || op.run_trigger != Some(false))
+            else {
                 skipped_run_trigger_false += 1;
                 continue;
-            }
+            };
             // A provably-temporary record (in-memory) fires no database triggers,
             // so a Modify/Delete on it cannot re-raise the publisher event.
             if is_known_temp(op, routine) {
                 skipped_temp_record += 1;
                 continue;
             }
-            emit(routine, op, evt_lc, &mut findings, fp_index);
+            emit(routine, op, &event.name_lc, &mut findings, fp_index);
         }
     }
 
@@ -218,11 +248,16 @@ fn emit(
         affected_objects: vec![routine.object_id.as_str().into()],
         affected_tables: id_list(affected_tables),
         fix_options: vec![FixOption {
-            description:
-                "Either use Modify(false) to suppress trigger re-firing, perform the mutation \
-                 on a fresh record loaded by primary key, or move the work outside the \
-                 subscriber path."
-                    .into(),
+            description: if op.op.starts_with("Delete") {
+                "In a delete event, drop the call: the delete that raised the event removes the \
+                 record. Otherwise move the work outside the subscriber path."
+            } else {
+                "Leave the subscriber early when the change is already made, so that its second \
+                 run writes nothing, or move the work outside the subscriber path. RunTrigger = \
+                 false does not help with OnBeforeModifyEvent and OnAfterModifyEvent: BC raises \
+                 them all the same."
+            }
+            .into(),
             safety: "medium".into(),
         }],
         provenance: vec![Evidence {
