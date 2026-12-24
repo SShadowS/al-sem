@@ -182,8 +182,10 @@ pub(crate) fn checked_run(cs: &PCallSite, callee: TrapCallee<'_>) -> bool {
             };
             codeunit && cs.object_run_return_used == Some(true)
         }
-        PCallee::Member { method, .. } => {
-            method.eq_fold_identifier("run")
+        // ENG-1059: a bare `Run()` that runs its own codeunit, as `this.Run()`.
+        PCallee::Member { .. } | PCallee::Bare { .. } => {
+            (matches!(&cs.callee, PCallee::Member { method, .. } if method.eq_fold_identifier("run"))
+                || cs.own_run() == Some(al_syntax::ir::ObjectKind::Codeunit))
                 && !cs.in_statement_position
                 && match callee {
                     TrapCallee::Object { codeunit } => codeunit,

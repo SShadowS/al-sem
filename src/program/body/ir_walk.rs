@@ -1943,6 +1943,7 @@ impl<'a> SpineCtx<'a> {
                         consistent: None,
                         under_with,
                         unmodelled_table_write: false,
+                        own_run: None,
                         loop_condition,
                     })
                 });

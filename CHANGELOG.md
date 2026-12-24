@@ -66,6 +66,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   share it; a refresh drops it. `prove` takes instructions x0.98 on 16 routines, the second search
   included.
 
+### Fixed (ENG-1059: an object that runs itself)
+
+- `CurrPage.Run()`, `CurrPage.RunModal()`, `CurrReport.RunModal()`, `currXMLport.Export()`,
+  `this.Run()` and a bare `Run()` now lead to the object they are written in (in an extension: the
+  object it extends). Before, they counted as "runs any page", "any report" or "any object", or led
+  nowhere, so such a routine looked like a possible caller of every page. This affects
+  `alsem graph`, `impact`, `tests`, `prove` and the detectors.
+- The `alsem graph` export can have fewer nodes and edges: a page that runs itself no longer points
+  to "some page", so code that reached the project only that way drops out. A test that runs such a
+  page is still selected for it; one that runs another page no longer is.
+- Such a run is now treated like a run through a variable in every other way too: `if Run() then` in
+  a codeunit catches the error and commits on its own, and `CurrPage.RunModal()` opens a window.
+- The call stays open, as before, where something else may take the name: a procedure `Run` with other
+  parameters, a `with`, a request page, or a procedure in a package that is not loaded. A field
+  named `Run` is read as the field.
+- Measured on BC 28.4. Linux, test session: reports, XMLports and codeunits run their own triggers in
+  the same instance, and `if this.Run() then` and `if Run() then` commit, refuse an open write and
+  catch the error exactly like `if Codeunit.Run(...) then`. Windows, web client: a page's own call
+  opens that page and a page extension's call the page it extends, in the same instance; on a page
+  that is already open, `CurrPage.Run()` and `CurrPage.RunModal()` raise an error.
+
 ### Fixed (TLS-483: an empty answer from GitHub, and three smaller points)
 
 - `scripts/gh-gate` refuses a green run whose details come back empty; the check passed before.

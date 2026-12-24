@@ -738,6 +738,130 @@ codeunit 50444 "HB Mgt"
     );
 }
 
+/// ENG-1059: a codeunit that runs itself (`this.Run()`, a bare `Run()`) runs its `OnRun` on the same
+/// instance (BC 28.4), so what `OnRun` puts in a global is there for the next call; through a
+/// variable of its type it is another instance's global. [`KeptElsewhere::Nothing`] as in
+/// [`a_this_qualified_global_is_the_global`].
+#[test]
+fn a_codeunit_that_runs_itself_keeps_its_instance() {
+    use crate::engine::l5::literal_reach::KeptElsewhere;
+    let src = r#"table 50450 "SR Doc" { fields { field(1; K; Integer) { } } }
+table 50451 "SR Log" { fields { field(1; K; Integer) { } } }
+table 50452 "SR Other" { fields { field(1; K; Integer) { } } }
+codeunit 50453 "SR Box"
+{
+    trigger OnRun()
+    var
+        L: Record "SR Log";
+    begin
+        G.GetTable(L);
+    end;
+
+    var
+        G: RecordRef;
+
+    procedure SetDoc()
+    var
+        D: Record "SR Doc";
+    begin
+        G.GetTable(D);
+    end;
+
+    procedure ByThis()
+    begin
+        this.Run();
+    end;
+
+    procedure ByName()
+    begin
+        Run();
+    end;
+
+    procedure ByVariable()
+    var
+        V: Codeunit "SR Box";
+    begin
+        V.Run();
+    end;
+
+    procedure Use()
+    var
+        O: Record "SR Other";
+    begin
+        if G.Number <> Database::"SR Log" then
+            exit;
+        O.Insert();
+    end;
+}
+codeunit 50454 "SR Mgt"
+{
+    procedure ThisRoot()
+    var
+        Box: Codeunit "SR Box";
+    begin
+        Box.SetDoc();
+        Box.ByThis();
+        Box.Use();
+    end;
+
+    procedure NameRoot()
+    var
+        Box: Codeunit "SR Box";
+    begin
+        Box.SetDoc();
+        Box.ByName();
+        Box.Use();
+    end;
+
+    procedure VariableRoot()
+    var
+        Box: Codeunit "SR Box";
+    begin
+        Box.SetDoc();
+        Box.ByVariable();
+        Box.Use();
+    end;
+}
+"#;
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        tmp.path().join("app.json"),
+        r#"{"id":"e1059000-0000-4000-8000-000000001059","name":"ENG1059","publisher":"t","version":"1.0.0.0"}"#,
+    )
+    .unwrap();
+    std::fs::write(tmp.path().join("Box.al"), src).unwrap();
+    let (base, tree) = crate::engine::l5::digest::wave2_index_tests::tree_over(
+        tmp.path(),
+        crate::engine::l4::cone_derived::WitnessScope::All,
+    );
+    let model = &base.resolved;
+    let reach = LiteralReach::with_kept(&tree, model, KeptElsewhere::Nothing);
+    let dead = |name: &str| -> bool {
+        let root = &model
+            .workspace
+            .routines
+            .iter()
+            .find(|r| r.name == name)
+            .unwrap_or_else(|| panic!("precondition: {name} is a model routine"))
+            .stable_routine_id;
+        let fx = crate::engine::l5::digest::wave2_index_tests::effects_of(&tree, model, root);
+        let insert = fx
+            .iter()
+            .position(|e| e.effect_type == "DB_INSERT")
+            .expect("precondition: the SR Other insert is in the root's effects");
+        reach
+            .unreachable_effects(root, &fx, &[])
+            .0
+            .contains(&insert)
+    };
+    assert!(
+        dead("VariableRoot"),
+        "another instance's global stays its own"
+    );
+    assert!(!dead("ThisRoot"), "`this.Run()` rebinds the global G");
+    assert!(!dead("NameRoot"), "a bare `Run()` rebinds the global G");
+}
+
 /// TLS-22: two workers that both miss one evaluation's key (forced: the hook
 /// holds each after its miss until both have missed) get the serial answer,
 /// and the read keeps one answer per key. A third ask after them reads the

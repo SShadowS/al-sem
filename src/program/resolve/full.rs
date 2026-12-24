@@ -668,6 +668,7 @@ impl SiteFacts {
         self.request_page_may_cancel = false;
         if let Some(r) = self.rare.as_deref_mut() {
             r.run_target = None;
+            r.own_run = None;
             r.part_triggers.clear();
             r.part_hosts.clear();
             r.run_trigger_excluded.clear();
@@ -753,6 +754,7 @@ impl std::fmt::Debug for SiteFacts {
             interface_holder,
             argument_codeunits,
             run_target,
+            own_run,
             part_triggers,
             part_hosts,
             build_context,
@@ -778,6 +780,7 @@ impl std::fmt::Debug for SiteFacts {
             .field("argument_codeunits", argument_codeunits)
             .field("receiver", receiver)
             .field("run_target", run_target)
+            .field("own_run", own_run)
             .field("part_triggers", part_triggers)
             .field("part_hosts", part_hosts)
             .field("build_context", build_context)
@@ -844,6 +847,9 @@ pub struct RareSiteFacts {
     /// object's source declares none). The edge itself then names no routine;
     /// the adapter needs the object to keep its run shape.
     pub run_target: Option<ObjectNodeId>,
+    /// ENG-1059: the call names the running object itself (`CurrPage.RunModal()`, `this.Run()`,
+    /// a bare `Run()`) and runs an object of this kind ([`own_object_run`]).
+    pub own_run: Option<ObjectKind>,
     /// ENG-828: the run triggers of the pages a page run shows as parts, and
     /// of their parts ([`crate::program::resolve::resolver::page_part_triggers`]):
     /// they run when the page opens, beside the edge's own routes, which stay
@@ -1819,11 +1825,13 @@ fn query_column_takes_name(
 /// search reads the procedures only. `Some(true)`: a field surely takes it. `Some(false)`: not
 /// known (a field [`table_field_takes_name`] is not sure of, a place's procedure only some
 /// builds hold, implicit `with` not known, a record that cannot be searched). `None`: `routes`
-/// stand. A table's or table extension's own record is no such place.
+/// stand. A table's or table extension's own record is no such place. `own_run`: the call would
+/// run the object itself (ENG-1059), which a field takes before too.
 #[allow(clippy::too_many_arguments)] // the bare call's own lookup inputs.
 fn field_takes_bare_name(
     name_lc: &str,
     routes: &[Route],
+    own_run: bool,
     routine: &al_syntax::ir::RoutineDecl,
     obj: &al_syntax::ir::ObjectDecl,
     from: &ObjectNode,
@@ -1833,12 +1841,13 @@ fn field_takes_bare_name(
     build: &[(String, bool)],
 ) -> Option<bool> {
     use crate::program::resolve::receiver::{ImplicitRec, ImplicitWith, implicit_rec_of};
-    let finds_procedure = routes.iter().any(|r| {
-        matches!(
-            r.target,
-            RouteTarget::Routine(_) | RouteTarget::AbiSymbol { .. }
-        )
-    });
+    let finds_procedure = own_run
+        || routes.iter().any(|r| {
+            matches!(
+                r.target,
+                RouteTarget::Routine(_) | RouteTarget::AbiSymbol { .. }
+            )
+        });
     // The search met a record or a base that is not loaded, so it did not answer with the
     // procedure of the name that the own object, its base or a sibling extension declares; that
     // procedure may still take it.
@@ -2404,6 +2413,80 @@ fn recordref_constant_table<'g>(
     graph.object_first(&table?)
 }
 
+/// ENG-1059: the object a call runs when the running object names itself (`CurrPage.RunModal()`,
+/// `CurrReport.Run()`, `currXMLport.Export()`, `this.Run()`, a bare `Run()`): its own object, an
+/// extension's base for an extension. BC 28.4: a report, XMLport and codeunit run their own
+/// triggers in the same instance; an open page answers that this same page is open already.
+///
+/// `routes`: what the receiver alone gave. Only a run whose object it does not name (a catalog
+/// run), or a name found nowhere, is the object's own run: a procedure of the name wins.
+/// `singleton`: the receiver is `Curr…` of this kind, never the keyword (`Page.Run(Id)`).
+/// `None` too where the base is not known, and for a bare or `this.` call in a request page
+/// (whose run it is there was not measured): the call stays as it was.
+#[allow(clippy::too_many_arguments)] // the call's own lookup inputs.
+fn own_object_run(
+    from: &ObjectNode,
+    routine: &al_syntax::ir::RoutineDecl,
+    obj: &al_syntax::ir::ObjectDecl,
+    singleton: Option<&FrameworkKind>,
+    method_lc: &str,
+    routes: &[Route],
+    graph: &dyn GraphReads,
+    index: &dyn IndexReads,
+) -> Option<ReceiverType> {
+    if singleton.is_none()
+        && obj
+            .request_pages
+            .iter()
+            .any(|rp| rp.byte().contains(&routine.origin.byte().start))
+    {
+        return None;
+    }
+    let own = match crate::program::resolve::receiver::extension_base_object(from, graph, index) {
+        None => from,
+        // The version of the base that runs may declare the name (`Curr…` binds to no procedure).
+        Some(_) if singleton.is_none() && !graph.closure_complete(from.id.app) => return None,
+        Some(base) => base?,
+    };
+    let kind = own.id.kind;
+    let names_itself = singleton.is_none_or(|fk| {
+        matches!(
+            (fk, kind),
+            (FrameworkKind::PageInstance, ObjectKind::Page)
+                | (FrameworkKind::ReportInstance, ObjectKind::Report)
+                | (FrameworkKind::XmlPortInstance, ObjectKind::XmlPort)
+        )
+    });
+    // Not proven by a test: with this left out every test still passes. The lookup through the
+    // object's type decides by the arguments itself whether an own procedure is meant. Tried: an
+    // own procedure with the call's parameters and with others, public and local, in a codeunit
+    // and in a page extension, and one under `#if`. It stays so that a call left open for
+    // another reason is not taken for the object's own run.
+    let unnamed = !routes.is_empty()
+        && routes.iter().all(|r| match &r.target {
+            // The second: a bare `Export()` met the catalog of every type's methods.
+            RouteTarget::Builtin(b) => {
+                matches!(dispatching_builtin(b), Some(DispatchingBuiltin::Run(_)))
+                    || b.0 == method_lc
+            }
+            // Found nowhere; a codeunit's or report's search ends with "and no record here".
+            _ => matches!(
+                r.evidence,
+                Evidence::Unknown(
+                    UnknownReason::MemberNotFound
+                        | UnknownReason::CodeunitTableNoExcluded
+                        | UnknownReason::ReportRecExcluded
+                )
+            ),
+        });
+    (names_itself && unnamed && crate::program::resolve::dataset::starts_object(kind, method_lc))
+        .then(|| ReceiverType::Object {
+            kind,
+            name_lc: own.name.fold_identifier(),
+            id: Some(own.id.clone()),
+        })
+}
+
 /// Resolve one call-site obligation to `(kind, shape, completeness, routes,
 /// builtin_dispatch_finding)`. The 5th element is the T0.3 audit signal
 /// (`Some` only from the `CalleeShape::Member` arm — see
@@ -2520,6 +2603,84 @@ fn resolve_call_site_obligation(
         }
         _ => shape,
     };
+    // ENG-1059: a bare `Run()` that binds to nothing else runs the object itself, as
+    // `this.Run()` does. Not where a `with`, a declared name (a dataitem, an XMLport element) or
+    // an implicit record's procedure in a package that is not loaded may take the name.
+    let as_own;
+    let mut own_bare = false;
+    let shape = match (shape, obj_node_opt) {
+        (CalleeShape::Bare { name }, Some(obj_node))
+            if (outer_of_with || with_state == WithState::NoWithProven)
+                && crate::program::resolve::dataset::starts_object(
+                    obj_node
+                        .id
+                        .kind
+                        .extension_base_kind()
+                        .unwrap_or(obj_node.id.kind),
+                    &name.fold_identifier(),
+                ) =>
+        {
+            let name_lc = name.fold_identifier();
+            let places = crate::program::resolve::receiver::implicit_rec_of(
+                routine, obj, obj_node, graph, index,
+            );
+            let (_, routes) = resolve_bare_with_args(
+                obj_node,
+                &name_lc,
+                arity,
+                graph,
+                index,
+                surface,
+                WithState::NoWithProven,
+                &args_info,
+                build,
+                &places,
+                &mut facts_out.bare_scope_complete,
+            );
+            let records_searched = places
+                .iter()
+                .all(|p| p.with == crate::program::resolve::receiver::ImplicitWith::Off)
+                || (graph.closure_complete(obj_node.id.app)
+                    && !crate::program::resolve::resolver::unplaced_extension_declares(
+                        obj_node, &name_lc, graph, index,
+                    ));
+            let undeclared = || {
+                infer_receiver_type(
+                    &name_lc, routine, &globals, obj_node, graph, index, None, None,
+                ) == ReceiverType::Unknown
+            };
+            if records_searched
+                && own_object_run(
+                    obj_node, routine, obj, None, &name_lc, &routes, graph, index,
+                )
+                .is_some()
+                && undeclared()
+            {
+                own_bare = true;
+                as_own = CalleeShape::Member {
+                    receiver_text: "this".to_string(),
+                    method: name.clone(),
+                    receiver: None,
+                };
+                &as_own
+            } else if routes
+                .iter()
+                .any(|r| matches!(&r.target, RouteTarget::Builtin(b) if b.0 == name_lc))
+            {
+                // The catalog of every type's methods is no answer for `Export()`: open, as `Run()`.
+                return (
+                    EdgeKind::Call,
+                    DispatchShape::Exact,
+                    completeness_for_shape(DispatchShape::Exact),
+                    vec![unknown_route(UnknownReason::MemberNotFound)],
+                    None,
+                );
+            } else {
+                shape
+            }
+        }
+        _ => shape,
+    };
 
     match shape {
         CalleeShape::Bare { name } => {
@@ -2589,16 +2750,20 @@ fn resolve_call_site_obligation(
             let method_lc = method.fold_identifier();
             let mut finding: Option<BuiltinDispatchFinding> = None;
             let (member_shape, mut routes) = if let Some(obj_node) = obj_node_opt {
-                let recv = infer_receiver_type(
-                    &receiver_lc,
-                    routine,
-                    &globals,
-                    obj_node,
-                    graph,
-                    index,
-                    receiver.map(|id| (file, id)),
-                    Some((surface, with_state)),
-                );
+                let recv = if own_bare {
+                    ReceiverType::SelfObject
+                } else {
+                    infer_receiver_type(
+                        &receiver_lc,
+                        routine,
+                        &globals,
+                        obj_node,
+                        graph,
+                        index,
+                        receiver.map(|id| (file, id)),
+                        Some((surface, with_state)),
+                    )
+                };
                 if let ReceiverType::Record { table: Some(t) } = &recv {
                     *record_table_out = Some(t.clone());
                 }
@@ -2606,18 +2771,51 @@ fn resolve_call_site_obligation(
                     facts_out.rare_mut().interface = Some(name_lc.clone());
                     facts_out.rare_mut().interface_binding = recv.interface_binding(graph);
                 }
+                let (mut s, mut r) = resolve_member_with_args(
+                    &recv, &method_lc, arity, obj_node, graph, index, surface, &args_info, build,
+                );
+                // ENG-1059: the object runs itself: as through a variable of its type.
+                let own = match &recv {
+                    ReceiverType::SelfObject => {
+                        own_object_run(obj_node, routine, obj, None, &method_lc, &r, graph, index)
+                    }
+                    ReceiverType::Framework(fk) if receiver_lc.starts_with("curr") => {
+                        own_object_run(
+                            obj_node,
+                            routine,
+                            obj,
+                            Some(fk),
+                            &method_lc,
+                            &r,
+                            graph,
+                            index,
+                        )
+                    }
+                    _ => None,
+                };
+                let recv = match own {
+                    Some(own) => {
+                        (s, r) = resolve_member_with_args(
+                            &own, &method_lc, arity, obj_node, graph, index, surface, &args_info,
+                            build,
+                        );
+                        if let ReceiverType::Object { kind, .. } = &own {
+                            facts_out.rare_mut().own_run = Some(*kind);
+                        }
+                        own
+                    }
+                    None => recv,
+                };
                 facts_out.receiver = Some(receiver_fact(
                     &recv,
-                    &receiver_lc,
+                    // A bare call has no receiver: never a variable named `This`.
+                    if own_bare { "" } else { &receiver_lc },
                     routine,
                     &globals,
                     obj_node,
                     graph,
                     index,
                 ));
-                let (mut s, mut r) = resolve_member_with_args(
-                    &recv, &method_lc, arity, obj_node, graph, index, surface, &args_info, build,
-                );
                 // ENG-173: the table's procedure was found before the catalog, but it only
                 // overloads the platform method of its name; alc binds by the arguments (BC 28.4:
                 // `E.Find('-')` runs the platform over a user `Find(Text)`). When the platform may
@@ -3727,6 +3925,8 @@ pub(crate) fn resolve_file_obligations(
             // ENG-1046: bare names at a record method's field positions, never a call.
             let mut field_names: crate::fxhash::FxHashSet<al_syntax::ir::ExprId> =
                 Default::default();
+            // The same positions where the table, or what its method binds to, is not known.
+            let mut maybe_field_names = field_names.clone();
 
             for site in &sites {
                 // A call comes before its arguments (`extract::collect_calls_v2`).
@@ -3921,13 +4121,17 @@ pub(crate) fn resolve_file_obligations(
                             | al_syntax::ir::ExprKind::QuotedIdentifier(_)
                     )
                 };
-                if let (Some(table), Some(from)) = (record_table, obj_node_opt)
+                if let Some(from) = obj_node_opt
                     && let CalleeShape::RecordOp { op: method, .. }
                     | CalleeShape::Member { method, .. } = site_shape
                     && site.args.iter().any(bare)
+                    && !matches!(
+                        facts.receiver.as_ref().map(|r| &r.ty),
+                        Some(ReceiverFactType::Object { .. })
+                    )
                 {
                     let method_lc = method.fold_identifier();
-                    let mut names = site
+                    let names: Vec<_> = site
                         .args
                         .iter()
                         .enumerate()
@@ -3938,12 +4142,21 @@ pub(crate) fn resolve_file_obligations(
                                 )
                         })
                         .map(|(_, a)| *a)
-                        .peekable();
-                    if names.peek().is_some()
+                        .collect();
+                    maybe_field_names.extend(names.iter().copied());
+                    if !names.is_empty()
+                        && let Some(table) = record_table
                         && table_surely_lacks_procedure(&table, &method_lc, from, graph, index)
                     {
                         field_names.extend(names);
                     }
+                }
+                // ENG-1059: there `Run` is a field, or a value as before; never the object's run.
+                if site.parenless
+                    && facts.rare().own_run.is_some()
+                    && maybe_field_names.contains(&site.expr)
+                {
+                    continue;
                 }
                 // B6: what the platform does with the run object's dataset.
                 if facts.rare().dataset_run.is_some()
@@ -3966,6 +4179,7 @@ pub(crate) fn resolve_file_obligations(
                         field_takes_bare_name(
                             &name.fold_identifier(),
                             &routes,
+                            facts.rare().own_run.is_some(),
                             routine,
                             obj,
                             from,

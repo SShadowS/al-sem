@@ -778,6 +778,12 @@ fn attach_program_calls_with(
             .get_or_insert_with(Default::default)
             .consistent = Some(mark);
     }
+    for (ri, ci, kind) in dataset_ops.own_run_sites {
+        rows.workspace.routines[ri].call_sites[ci]
+            .rare
+            .get_or_insert_with(Default::default)
+            .own_run = Some(kind);
+    }
     for (ri, ci) in dataset_ops.checked_run_sites {
         rows.workspace.routines[ri].call_sites[ci].checked_run = true;
     }
@@ -2144,6 +2150,14 @@ fn convert<'a>(
             // when the resolver decided the call starts the codeunit (not a
             // procedure named `Run`), whether or not its `OnRun` is a row here
             // (none declared, or a symbol-only dependency).
+            let own_run = program_edge
+                .and_then(|ce| conv.site_facts.get(&ce.obligation_id()))
+                // Not a call the object's own procedure of the name takes.
+                .filter(|f| f.starts_object != crate::program::resolve::dataset::ObjectStart::No)
+                .and_then(|f| f.rare().own_run);
+            if let Some(kind) = own_run {
+                dataset_ops.own_run_sites.push((ri, ci, kind));
+            }
             let starts_codeunit = program_edge
                 .and_then(|ce| conv.site_facts.get(&ce.obligation_id()))
                 .is_some_and(|f| {
@@ -2160,10 +2174,10 @@ fn convert<'a>(
                 });
             if crate::engine::l5::traps::is_checked_run(cs, None)
                 || (starts_codeunit
-                    && crate::engine::l5::traps::checked_run(
+                    && (crate::engine::l5::traps::checked_run(
                         cs,
                         crate::engine::l5::traps::TrapCallee::Object { codeunit: true },
-                    ))
+                    ) || (own_run.is_some() && !cs.in_statement_position)))
             {
                 dataset_ops.checked_run_sites.push((ri, ci));
             }
@@ -2469,6 +2483,9 @@ struct DatasetOps {
     /// ENG-09: the (row, call site) indexes of checked `Codeunit.Run`s
     /// (`PCallSite::checked_run`).
     checked_run_sites: Vec<(usize, usize)>,
+    /// ENG-1059: the sites that run the object they stand in, with its kind
+    /// (`PCallSiteRare::own_run`).
+    own_run_sites: Vec<(usize, usize, ObjectKind)>,
     /// ENG-22: the sites that call the platform's `IsInWriteTransaction()`
     /// (`PCallSite::write_txn_query`).
     write_txn_query_sites: Vec<(usize, usize)>,
@@ -2863,6 +2880,15 @@ impl<'a> Converter<'a> {
         // its receiver keyword names.
         let mut e = CallEdge::base(ix, &r.id, &cs.id, &cs.operation_id);
         e.dispatch_kind = match &cs.callee {
+            // ENG-1059: a bare `Run()` that runs its own object, as `this.Run()`.
+            PCallee::Bare { .. }
+                if self
+                    .site_facts
+                    .get(&ce.obligation_id())
+                    .is_some_and(|f| f.rare().own_run.is_some()) =>
+            {
+                DispatchKind::Method
+            }
             PCallee::Bare { .. } => DispatchKind::Direct,
             PCallee::Member { receiver, .. }
                 if is_run
@@ -3145,7 +3171,8 @@ impl<'a> Converter<'a> {
                 {
                     e.fires = Some(crate::engine::l4::combined_graph::TriggerFires::Maybe);
                 }
-                if let PCallee::Member { method, .. } = &cs.callee {
+                if let PCallee::Member { method, .. } | PCallee::Bare { name: method } = &cs.callee
+                {
                     if method.fold_identifier() == "run"
                         && id.object.kind == al_syntax::ir::ObjectKind::Codeunit
                         && id.name_lc == "onrun"
