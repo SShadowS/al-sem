@@ -2519,7 +2519,7 @@ fn cdo_gate_runs_lane_two_beside_impact_only_with_the_memory() {
 
 /// ⟨TLS-322⟩ The one memory rule (`scripts/mem-floor`) land, cdo-slot and cdo-gate's
 /// layout share: free memory is the host's MemAvailable AND the container's, the
-/// default floor the smaller of 20 GB and the container's limit - 4 GB, 20 when the
+/// default floor the container's limit - 4 GB, at most 20 (13 below 24 GB), 20 when the
 /// limit cannot be read; no `memory.max` at all is no limit. Amounts are whole MiB,
 /// never bytes: some awks print a large number with an exponent.
 #[cfg(unix)]
@@ -2588,12 +2588,18 @@ fn mem_floor_judges_host_and_container() {
     assert_eq!(rule(19, Some(&l48), Some(0)), "20 short 49152 49152");
     let used = Some(28 * GIB + 1);
     assert_eq!(rule(60, Some(&l48), used), "20 short 49152 20479");
-    // A small one: its limit - 4, never below 1.
+    // A small one: its limit - 4, from 1 to 13.
     let l12 = limit(12);
     assert_eq!(rule(60, Some(&l12), Some(4 * GIB)), "8 fits 12288 8192");
     let used = Some(4 * GIB + 1);
     assert_eq!(rule(60, Some(&l12), used), "8 short 12288 8191");
     assert_eq!(rule(60, Some(&limit(3)), Some(0)), "1 fits 3072 3072");
+    // Below 24 GB never above 13 (TLS-493); 24 GB is a large one.
+    assert_eq!(rule(60, Some(&limit(17)), Some(0)), "13 fits 17408 17408");
+    assert_eq!(rule(60, Some(&limit(19)), Some(0)), "13 fits 19456 19456");
+    let almost_24 = (24 * GIB - 1).to_string();
+    assert_eq!(rule(60, Some(&almost_24), Some(0)), "13 fits 24575 24575");
+    assert_eq!(rule(60, Some(&limit(24)), Some(0)), "20 fits 24576 24576");
     // No limit, said or by no file: the host alone.
     assert_eq!(rule(20, Some("max"), None), "20 fits unlimited unlimited");
     assert_eq!(rule(20, None, None), "20 fits unlimited unlimited");

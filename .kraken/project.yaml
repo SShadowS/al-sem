@@ -3,7 +3,7 @@ name: alsem
 repo: https://github.com/SShadowS/al-sem.git
 image: .kraken/Dockerfile
 ssh_port: 2210 # both hosts (server1, snapdragon) use the range 2210-2299
-mem_limit: 17g # snapdragon: only this container's limit counts there, at most 17g (the gate container has 10g); the bc sidecar counts on server1
+mem_limit: 19g # snapdragon: only this container's limit counts there, at most 19g (the gate container has 10g); the bc sidecar counts on server1
 swap: false
 cap_add: [PERFMON] # TLS-70: Docker's default seccomp allows perf_event_open (samply) only with CAP_PERFMON
 agents:
@@ -33,7 +33,7 @@ agents:
     start: [/kraken:kraken-join]
   # third and fourth engine lanes (kraken decision on the owner's behalf, 2026-12-20): same scope
   # and rules as lane-engine2; they build mostly on the server1 build host (scripts/build-host,
-  # TLS-414), since this container stays at 17 GB
+  # TLS-414), since this container stays at 19 GB
   - name: lane-engine3
     branch: alsem/lane-engine3
     model: opus
@@ -59,7 +59,7 @@ env:
   # not CDO_WS: set globally it turns every cargo test into a CDO run (al-sem CLAUDE.md);
   # agents pass /work/src/cdo-baseline to scripts/cdo-gate themselves
   TREE_SITTER_AL_PATH: /work/src/tree-sitter-al
-  # 4 build jobs keep a build inside the 17g (TLS-322); kraken wants env numbers in quotes
+  # 4 build jobs keep a build inside the 19g (TLS-322); kraken wants env numbers in quotes
   CARGO_BUILD_JOBS: "4"
   # TLS-335: and 4 test threads, not one per core (12 on the Snapdragon); a hand value or
   # --test-threads still wins. The gate container and GitHub do not read this file.
