@@ -8,8 +8,11 @@
 #   mem_fits <MiB>   whether both have that much free. Sets mem_host and mem_container:
 #                    MiB, or `unknown` (counts as no room); mem_container also
 #                    `unlimited` when the container has no limit.
-#   mem_floor_gb     the floor in GB: min(20, the container's limit - 4), at least 1;
-#                    20 with no limit or one that cannot be read.
+#   mem_floor_gb     the floor in GB: the container's limit - 4, at least 1 and at most 20;
+#                    at most 13 with a limit below 24 GB. 20 with no limit or one that
+#                    cannot be read. The 13 is no general law (TLS-493): it is the floor
+#                    kraken set for the one small container we have, 19 GB. Measure before
+#                    a second one relies on it.
 #   mem_free_said    the last mem_fits' readings in words.
 #   mem_small        ⟨TLS-325⟩ whether this container is too small for a build beside a
 #                    CDO hold: its limit is below 24 GB, or cannot be read. A host with
@@ -59,10 +62,13 @@ mem_fits() {
         || { [[ "$mem_container" =~ ^[0-9]+$ ]] && ((mem_container >= $1)); }
 }
 mem_floor_gb() {
-    local max gb=20
+    local max gb=20 most=20
     max=$(container_limit_mib)
-    [[ ! "$max" =~ ^[0-9]+$ ]] || gb=$((max / 1024 - 4))
-    ((gb <= 20)) || gb=20
+    if [[ "$max" =~ ^[0-9]+$ ]]; then
+        gb=$((max / 1024 - 4))
+        ((max >= 24 * 1024)) || most=13
+    fi
+    ((gb <= most)) || gb=$most
     ((gb >= 1)) || gb=1
     echo "$gb"
 }

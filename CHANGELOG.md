@@ -28,6 +28,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `false` still counts as safe. The fix hint no longer proposes `Modify(false)` or a second record
   variable, which raise the table's events too.
 
+### Fixed (TLS-493: more memory for a small container did not shorten a landing's wait)
+
+- `scripts/mem-floor`: in a container below 24 GB, `land` and `cdo-slot` ask for at most 13 GB free
+  before they start. The rule was the container's limit less 4 GB, so a container raised from 17 to
+  19 GB asked for 15. From 24 GB on it is 20 GB, and `LAND_MEM_MIN_GB` and `CDO_SLOT_MEM_MIN_GB` still win.
+- `.kraken/project.yaml` and CLAUDE.md now say the 19 GB the container has.
+
 ### Added (TLS-492: judged findings can be checked in parts)
 
 - `scripts/verdict-check --part K/N --out <folder>` runs one share: part 1 all findings, the others

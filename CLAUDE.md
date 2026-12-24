@@ -732,8 +732,8 @@ with the IR cache off.
     included, so private text (private names, question files) goes there only with `--cdo --nuc`.
   - Build a copy of the crate (a `git archive` of a base) only into a CARGO_TARGET_DIR of its own that starts empty, wherever the copy sits; never seed it from the other side's target. Built into the lane's target/, or into a seeded one, the copy shares the head's cargo records: `git archive` gives its files old times, and a build says "Fresh" and keeps the wrong binary (TLS-439). Before the command, build-host removes any record of a workspace crate that names a copy's sources, and warns about a copy under target/; it cannot see a seeded folder.
 - "OUT OF MEMORY" from a gate means: run it again. Never score it as a test failure.
-- Memory: our container 17 GB, the gate container 10 GB, neither with swap. `land` and the CDO
-  slot start only with min(20, container limit - 4) GB free, so 13 there. **During another
+- Memory: our container 19 GB, the gate container 10 GB, neither with swap. `land` and the CDO
+  slot start only with 13 GB free there (20 on a machine with 24 GB or more). **During another
   session's landing or CDO run no lane builds in our container**: the scripts refuse it with
   `ci-steps: NOT RUN`, exit 69 (TLS-325). Send the gate to GitHub with
   `ALSEM_REMOTE_GATE=gh`, and builds and tests to server1 with `scripts/build-host run`.

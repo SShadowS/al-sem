@@ -128,7 +128,7 @@ than one engine lane clears it.
   who holds it. kraken allocates these at the redeploy that adds `lane-engine2`; until then the orchestrator
   keeps the record.
 - **Build budget on the Snapdragon** (since the move on 2026-12-13; memory is the limit, not heat: the owner set no
-  heat limits there). Our container has 17 GB and one test build needs about 7.5 GB, so **one lane builds in it at a
+  heat limits there). Our container has 19 GB and one test build needs about 7.5 GB, so **one lane builds in it at a
   time**, with the 4 jobs that `CARGO_BUILD_JOBS` sets. Each lane checks for the other lanes' cargo in the same
   command that starts its build, and waits if it sees one. Whole suites go to the gate container with
   `ALSEM_REMOTE_GATE=1`. No lane builds during another session's landing or CDO run; the scripts refuse it
