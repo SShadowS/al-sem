@@ -17,6 +17,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The pull request summary's heading was always "Transaction integrity"**, whichever detectors ran
   (ENG-1028). It now says `al-sem`. A script that looks for the old heading must look for the new one.
 
+### Fixed (ENG-323: `digest --tests` missed what a test codeunit's `OnRun` reaches)
+
+- The test runner runs a test codeunit's `OnRun` with its tests. `alsem digest --tests` and the tests in
+  `alsem explain` now follow it, as `alsem tests` does. Until now a routine reached only that way read
+  `no-path`, also with the search called `complete`. The `OnRun` of any other codeunit, and of a test
+  codeunit without a `[Test]` procedure, still counts only where something runs it.
+
+### Fixed (ENG-357: `al-sem-ignore` in a string or a block comment silenced a finding)
+
+- `// al-sem-ignore <check-id>` now works only as a line comment, which the parser decides. In a string or
+  inside `/* */` it is text and silences nothing. **If you have one inside a block comment, move it to a
+  line comment of its own**: its finding shows again until you do.
+
 ### Added (TLS-497: `build-host` looks at the free disk)
 
 - `scripts/build-host run` ends with 75 when the host has less than 25 GB of disk free, and `status`
