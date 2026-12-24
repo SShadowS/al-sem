@@ -22,7 +22,10 @@
 # the CDO baseline and its packages). Its output streams here and is kept, with
 # each `--fetch` path (relative to the worktree: a BA report, a gate's logs), in
 # /work/.al-sem/build-host/runs/<run>/. Exit: the command's own; 75 when server1
-# cannot be reached or could not start the run (nothing ran); 77 when `stop` ended it.
+# cannot be reached or could not start the run (nothing ran); 77 when `stop` ended it. ⟨TLS-498⟩ 74 when
+# the command passed, but a --fetch file did not arrive whole: what came is then in the run folder's
+# INCOMPLETE-files/, never beside the log. A --fetch path that the command never made, or one outside the
+# worktree, is only named, and the exit stays the command's own: it is no 74.
 # ⟨TLS-439⟩ Build a copy of the crate (a `git archive` of a base) only into a CARGO_TARGET_DIR of its
 # own that starts empty, wherever the copy sits: built into the lane's target/, it shares the head's
 # cargo records, and a build of one then says "Fresh" and keeps the other's binary. Never seed that
@@ -157,6 +160,8 @@ usage() {
     echo "       scripts/build-host run [--any | --nuc | --workstation | --cdo [--nuc]] [--lane <name>] [--fetch <path>]... -- <command> [args...]" >&2
     echo "       scripts/build-host stop <run>" >&2
     echo "       scripts/build-host goldens <store>" >&2
+    echo "exit of run: the command's own; 75 nothing ran; 77 stopped; 74 the command passed, but a --fetch file did" >&2
+    echo "       not arrive whole (a path the command never made is only named, and is no 74)" >&2
     exit 2
 }
 say() { echo "build-host: $*" >&2; }
@@ -998,10 +1003,21 @@ else
     attempt "$sha" "$wait_s" "$@" || unavailable "$why"
 fi
 # The paths the run staged for it (under its lane lock), then their folder there goes.
+# ⟨TLS-498⟩ They arrive in a folder of their own, and move to the run's folder once all are whole.
 if ((${#fetch[@]})); then
-    "${ssh_cmd[@]}" "$host" "cd work/runs/$(q "$run") && tar -cf - . && cd .. && rm -rf -- $(q "$run")" \
-        2>>"$out/fetch.err" | tar -xf - --no-same-owner -C "$out" 2>>"$out/fetch.err" \
-        || say "could not fetch every --fetch path (see $out/fetch.err)"
     grep -E '^build-host: fetch ' "$out/log" >&2
+    part=$out/INCOMPLETE-files
+    if ! { mkdir "$part" \
+        && "${ssh_cmd[@]}" "$host" "cd work/runs/$(q "$run") && tar -cf - . && cd .. && rm -rf -- $(q "$run")" \
+            | tar -xf - --no-same-owner -C "$part" \
+        && ! grep -qE '^build-host: fetch .*: copy failed$' "$out/log" \
+        && find "$part" -mindepth 1 -maxdepth 1 -exec mv -f -t "$out" -- {} + \
+        && rmdir "$part"; } 2>>"$out/fetch.err"; then
+        say "could not fetch every --fetch path (see $out/fetch.err); what came is in $part"
+        if ((rc == 0)); then
+            say "the run passed, but the files are incomplete"
+            rc=74
+        fi
+    fi
 fi
 exit "$rc"

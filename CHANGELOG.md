@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (TLS-498: `build-host` reported a green run whose files had not all arrived)
+
+- `scripts/build-host run --fetch` ends with **74** when the command passed but a fetched file did not
+  arrive whole (a connection cut during the copy, a failed copy on the host). It ended with 0 and one
+  line of warning. A red command keeps its own code. What came is in the run folder's
+  `INCOMPLETE-files/`, so nobody reads half a file for a whole one. A `--fetch` path that was not there
+  is only named, as before.
+
 ### Added (TLS-497: `build-host` looks at the free disk)
 
 - `scripts/build-host run` ends with 75 when the host has less than 25 GB of disk free, and `status`
