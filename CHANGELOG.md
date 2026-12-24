@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (TLS-497: `build-host` looks at the free disk)
+
+- `scripts/build-host run` ends with 75 when the host has less than 25 GB of disk free, and `status`
+  and a run's first line name what is free. Until now a run looked at the free memory only, and a full
+  drive showed as a read error in the middle of a run. In a container the figure may be that of the
+  container's disk file, so it can still miss a full machine under it.
+
 ### Fixed (TLS-496: `build-host` let a public run name the home folder)
 
 - `scripts/build-host run` with `--nuc`, `--workstation` or `--any` now also stops a command that says
