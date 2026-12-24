@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (TLS-494: nothing of ours starts BC or opens ssh to a closed build machine)
+
+- `scripts/claude-hooks/cdo-slot-guard` refuses `kraken siphon start` and `reset`, and ssh, scp, sftp
+  and rsync to server1, while server1 is closed for us; in a script a command runs too. Only
+  `scripts/build-host` looked at the closing until now, and BC runs on the same machine. It goes by
+  destination: work on the NUC is never refused.
+- `scripts/closed-host` is the one reader of that closing, for the hook and `scripts/build-host`. A
+  marker that cannot be read now counts as closed.
+
 ### Fixed (ENG-1086: d29 missed two shapes of a subscriber that writes its event's record)
 
 - `d29-subscriber-modify-on-event-record` now also reports a subscriber whose attribute names the event

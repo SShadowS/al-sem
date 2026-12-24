@@ -32,6 +32,12 @@ small container it does not share that hold, so a build in it passes here: the
 `run` queues behind a bound hold (its land or cdo-gate), and cdo-slot refuses it
 under a hold taken by hand until that is released.
 
+While server1 is closed for us (scripts/closed-host, TLS-494) it also refuses, whatever
+the slot's state: `kraken siphon start` and `reset` (BC runs there), and ssh, scp, sftp
+and rsync whose destination is server1, by name or by its address in the private hosts
+file; also in a script the line runs. It goes by destination, so the NUC always passes,
+as does scripts/build-host, which asks closed-host itself.
+
 TLS-60. Wired per session in `.claude/settings.local.json` (or settings.json)
 `hooks.PreToolUse`: {"matcher": "Bash", "hooks": [{"type": "command", "command":
 "python3 \"$CLAUDE_PROJECT_DIR/scripts/claude-hooks/cdo-slot-guard\"", "timeout": 30}]}
@@ -546,6 +552,7 @@ class Ctx:
     no_files = False  # judge scripts by name only (the command line's code word scan)
     github = False  # ⟨TLS-423⟩ the script being read was started by to_github's command
     known = {}  # the values the command line gives its variables (readings, the CDO check)
+    closed = frozenset()  # ⟨TLS-494⟩ server1's names, while decide looks for what reaches it
     scope = Scope(os.getcwd())
 
 
@@ -2012,6 +2019,11 @@ def guarded_segment(words, line, stdin=(), sudo=True):
     w, rest = words[i], words[i + 1:]
     base = os.path.basename(w)
     if name_unreadable(w):
+        # ⟨TLS-494⟩ An array that starts with ssh: `S=(ssh -i k); "${S[@]}" me@host`.
+        array = CTX.closed and re.match(r"\$\{(\w+)\[[@*]\]\}$", w)
+        ssh = array and re.search(rf"\b{array.group(1)}=\(\s*(?:\S*/)?(ssh|scp|sftp|rsync)\s([^)]*)\)", line)
+        if ssh and reaches_closed(ssh.group(1), [a.strip("\"'") for a in ssh.group(2).split()] + rest, line):
+            return [hz("closed", "closed-host")]
         # ⟨TLS-248⟩ The program's name is unknown (`$E cargo test`, `"$CARGO"
         # build`, `$(which cargo) test`): the rest may be the command a wrapper in
         # it runs; if not, it is unknown (an aldump or alsem run on CDO takes no
@@ -2038,6 +2050,8 @@ def guarded_segment(words, line, stdin=(), sudo=True):
         return [] if rest[j] in CARGO_NO_BUILD else line_unknown("cargo-alias", UNKNOWN_SUB, line)
     if base in ("aldump", "alsem"):
         return cdo_hz("cdo-run") if names_cdo(line) else []
+    if CTX.closed and reaches_closed(base, rest, line):
+        return [hz("closed", "closed-host")]
     if base in BUILD_RUNNERS:
         return runner_build(base, rest)
     # cdo-slot is also run from PATH (review r8, sol); judged here, not by file.
@@ -2054,6 +2068,111 @@ def guarded_segment(words, line, stdin=(), sudo=True):
     # ⟨TLS-256 D3⟩ A bare name: read only under the narrow roots, by PATH from each
     # folder of the text (review r3).
     return run_file(w, rest, None, line, bare=True) if bare_may_hit(w) else []
+
+
+# ⟨TLS-494⟩ server1 closed (scripts/closed-host): what may not run then. Its address is private.
+BUILD_HOSTS = "/work/.al-sem/build-host"
+# Their options that take a value.
+SSH_VALUES = {"ssh": set("BbcDEeFIiJLlmOoPpQRSWw"), "scp": set("cDFiJloPSX"), "sftp": set("BbcDFiJloPRSsX")}
+# server1 by name, but not the key's name (`id_server1`, which the NUC takes too).
+SERVER1 = re.compile(r"(?<![\w.-])server1(?![\w-])", re.I)
+# What drops server1's line of the hosts file (`grep -v '^server1='`).
+NOT_SERVER1 = re.compile(r"\bgrep\s+(?:-\w+\s+)*-\w*v\w*\s+\S*server1=\S*")
+READS_MARKER = re.compile(r"\bclosed-host\b|/closed/")
+# `$(...)` (one level inside it), backticks and `${...}`: a colon in them is no `host:path`.
+EXPANSIONS = re.compile(r"\$\((?:[^()]|\([^()]*\))*\)|`[^`]*`|\$\{[^}]*\}")
+FUNCTION = re.compile(r"(?:^|[\s;&|])([\w.:-]+)\s*\(\)\s*\{(.*?)(?:\n\s*\}|;\s*\})", re.S)
+# A function's ssh whose destination is the function's first argument (`h() { ssh -i k "$@"; }`).
+SSH_FIRST_ARG = re.compile(r"\b(?:ssh|sftp)(?:\s+(?:-\w*[BbcDEeFIiJLlmOoPpQRSWw]\s+\S+"
+                           r"|-(?!\w*[BbcDEeFIiJLlmOoPpQRSWw]\s)\S+))*\s+[\"']?\$\{?[@*1]")
+
+
+@functools.lru_cache(maxsize=64)
+def ssh_functions(text):
+    """The functions of a text that are ssh to their first argument: read once per text."""
+    return frozenset(m.group(1) for m in FUNCTION.finditer(text.replace("\\\n", " "))
+                     if SSH_FIRST_ARG.search(m.group(2))) if "()" in text else frozenset()
+
+
+def closed_host():
+    """Why server1 is closed for us, or None when it is open. Only exit 1 of the one reader
+    of the marker is "open"."""
+    try:
+        r = subprocess.run([os.path.join(HERE, "..", "closed-host"), "server1", BUILD_HOSTS],
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
+                           timeout=2)
+    except Exception as e:
+        return f"its marker could not be asked for ({e})"
+    return None if r.returncode == 1 else r.stdout.strip() or f"scripts/closed-host exit {r.returncode}"
+
+
+def server1_names():
+    """server1's address from the private hosts file (none when it cannot be read), and its name."""
+    try:
+        with open(f"{BUILD_HOSTS}/hosts", encoding="utf-8", errors="replace") as f:
+            found = re.findall(r"(?m)^server1=[^@\s]+@(\S+)$", f.read())
+    except OSError:
+        found = []
+    return frozenset(["server1", *(a.lower() for a in found)])
+
+
+def is_server1(place, line):
+    """Whether an ssh destination (`[user@]host`, a `ssh://` URL's too) is server1. One the guard
+    cannot read is, when the text that gives it names server1; otherwise it passes, so that a run
+    on the NUC is not refused. One whose host is not written out in the command passes where the
+    text asks the marker itself."""
+    def host_of(v):
+        return re.sub(r"^\w+://", "", v).split("/", 1)[0].rsplit("@", 1)[-1].split(":", 1)[0]
+
+    written = re.compile(rf"(?<![\w.-]){re.escape(host_of(place))}(?![\w-])")
+    if (unreadable(host_of(place)) or not CTX.seg or not any(map(written.search, CTX.seg.words))) \
+            and READS_MARKER.search(line):
+        return False
+    values = [place]
+    for _ in range(4):  # `$HOST` with the values the text gives it
+        values += [v for w in values for m in VAR_REF.finditer(w)
+                   for v in CTX.known.get(m.group(1) or m.group(2), []) if v not in values]
+    for v in values:
+        if unreadable(v):
+            if SERVER1.search(NOT_SERVER1.sub("", v)):
+                return True
+            continue
+        if host_of(v).lower() in CTX.closed:
+            return True
+    return False
+
+
+def reaches_closed(base, args, line):
+    """⟨TLS-494⟩ Whether a command starts BC (it runs on server1) or opens ssh to server1. Meant
+    for accidents: ssh or scp started by `find -exec`, `flock` or `sshpass` is not seen, nor in a
+    function that puts its argument into a variable first."""
+    if base == "kraken":
+        ops = [a for a in args if not a.startswith("-")]
+        return ops[:1] == ["siphon"] and ops[1:2] in (["start"], ["reset"])
+    if base not in ("ssh", "scp", "sftp", "rsync"):
+        return bool(args) and base in ssh_functions(line) and is_server1(args[0], line)
+    places, k = [], 0
+    while k < len(args):
+        a = args[k]
+        k += 1
+        if base == "rsync" or not a.startswith("-") or a == "-":
+            # ssh and sftp: the first operand is the host, the rest a command. scp and rsync: any
+            # `host:path` or URL; a word with no colon of its own is a local file.
+            if base in ("ssh", "sftp"):
+                places.append(a)
+                break
+            if ":" in EXPANSIONS.sub("", a):
+                places.append(a)
+            continue
+        for j, ch in enumerate(a[1:]):
+            if ch in SSH_VALUES[base]:
+                value = a[j + 2 :] or " ".join(args[k : k + 1])
+                k += not a[j + 2 :]
+                jump = re.match(r"(?i)\s*(?:HostName|ProxyJump)\s*[=\s]\s*(.*)", value) if ch == "o" else None
+                if ch == "J" or jump:
+                    places += (jump.group(1) if jump else value).split(",")
+                break
+    return any(is_server1(p, line) for p in places)
 
 
 # ⟨TLS-256 D1⟩ Build runners, by name or path (`/usr/bin/make`): what only prints.
@@ -3613,14 +3732,49 @@ def undecided(limit, why=None, code="deadline"):
     return 2
 
 
+def refused_closed(line, folder, left):
+    """⟨TLS-494⟩ While server1 is closed: whether the line, or a script it runs, starts BC or opens
+    ssh to server1, whatever the slot's state. A reading of its own, scripts included, in at most
+    half the time left. A line it cannot read in time or at all passes here (a run on the NUC must
+    not be refused for that) and is judged below as always."""
+    why = closed_host()
+    if why is None:
+        return False
+    hs = []
+    signal.setitimer(signal.ITIMER_REAL, left / 2)
+    try:
+        with scoped(scope=Scope(folder), closed=server1_names()):
+            hs = guarded_line(line)
+            stall("closed")
+            hs = expand(hs, lambda: guarded_line(line))
+    except (Exception, Deadline):
+        pass
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        MEMO.clear()  # the next reading asks other questions
+    h = next((h for h in hs if h.kind == "closed"), None)
+    if h is None:
+        return False
+    log_refusal("any", "closed", h.code)
+    print(f"cdo-slot-guard: server1 is closed: {why}. Not run: {message(h)}. BC runs there too"
+          " (`kraken siphon start` and `reset`). Ask alsem-orchestrator. For the NUC use"
+          " `scripts/build-host run --nuc`, or write its host out in the ssh command; a script that"
+          " may take either machine asks `scripts/closed-host server1` first.", file=sys.stderr)
+    return True
+
+
 def decide(data, limit, start):
     line = (data.get("tool_input") or {}).get("command") or ""
     cwd = data.get("cwd")
     global STATE
     state = None
     hazards = []
+    folder = cwd if isinstance(cwd, str) and os.path.isabs(cwd) else os.getcwd()
     try:
-        CTX.scope = Scope(cwd if isinstance(cwd, str) and os.path.isabs(cwd) else os.getcwd())
+        if refused_closed(line, folder, limit - (time.monotonic() - start)):
+            return 2
+        signal.setitimer(signal.ITIMER_REAL, max(limit - (time.monotonic() - start), 0.001))
+        CTX.scope = Scope(folder)
         try:
             stall("parse")
             hazards = guarded_line(line)

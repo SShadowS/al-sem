@@ -487,6 +487,8 @@ pub(crate) fn copy_with_own_hosts(repo: &std::path::Path, name: &str) {
     let from = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts");
     let to = repo.join("scripts").join(name);
     std::fs::copy(from.join(name), &to).unwrap();
+    // ⟨TLS-494⟩ build-host asks it whether a machine is closed.
+    std::fs::copy(from.join("closed-host"), repo.join("scripts/closed-host")).unwrap();
     let hosts = repo.parent().unwrap().join("hosts");
     let text = std::fs::read_to_string(&to).unwrap();
     let real = "\nhosts_file=/work/.al-sem/build-host/hosts\n";

@@ -111,12 +111,12 @@ keys=/work/.al-sem/build-host
 # ⟨TLS-488⟩ `server1=<user>@<address>` and `nuc=...`: private, as this script is public.
 hosts_file=/work/.al-sem/build-host/hosts
 host_at() { sed -nE "s/^$1=([a-z_][a-z0-9_-]*@[A-Za-z0-9.-]+)$/\1/p" "$hosts_file" 2>/dev/null; }
-# closed: is the chosen host closed for us? Then `why` says so.
+# closed: is the chosen host closed for us? Then `why` says so. ⟨TLS-494⟩ Only an exit 1 is "open".
 closed() {
-    local file=${hosts_file%/*}/closed/$name reason=""
-    [[ -e "$file" ]] || return 1
-    read -r reason 2>/dev/null <"$file"
-    why="$name is closed: ${reason:-no reason given}"
+    local reason rc=0
+    reason=$("$here/closed-host" "$name" "${hosts_file%/*}") || rc=$?
+    ((rc != 1)) || return 1
+    why="$name is closed: ${reason:-scripts/closed-host failed (exit $rc)}"
 }
 # use_host <server1|nuc>: the host every call after it goes to, and its run places.
 use_host() {
