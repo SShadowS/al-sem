@@ -12,8 +12,8 @@
 #
 #   acquire <owner> <reason> [--wait] [--timeout S] [--bind PID] [--timed]
 #       Take the slot. It is taken when nobody holds it, no timing runs,
-#       host and container both have CDO_SLOT_MEM_MIN_GB free (default: the smaller
-#       of 20 and the container's limit - 4; scripts/mem-floor), and no earlier waiter
+#       host and container both have CDO_SLOT_MEM_MIN_GB free (default: scripts/mem-floor's
+#       floor: the container's limit - 4, at most 20, or 13 below 24 GB), and no earlier waiter
 #       that can run now is waiting (see the queue below). Without --wait it refuses at
 #       once (exit 1, naming the holder); with --wait it polls every 15 s, prints
 #       the holder about every 60 s, and gives up after --timeout seconds of
@@ -214,7 +214,7 @@ set +m
 
 usage() {
     sed -n '/^#   acquire/,/^#       hold and just runs/p' "$0" | sed 's/^# \{0,1\}//'
-    echo "Environment: CDO_SLOT_DIR, CDO_SLOT_MEM_MIN_GB (min(20, container limit - 4)), CDO_SLOT_POLL_S (15),"
+    echo "Environment: CDO_SLOT_DIR, CDO_SLOT_MEM_MIN_GB (container limit - 4, at most 20, or 13 below 24 GB), CDO_SLOT_POLL_S (15),"
     echo "CDO_SLOT_TIMED_WAIT_S (1800), CDO_SLOT_TIMED_GRACE_S (3), CDO_SLOT_LOCK_WAIT_S (30), CDO_SLOT_ENTRY_WAIT_S (3600),"
     echo "CDO_SLOT_BUILD_NAMES (cargo cargo-nextest rustc rustdoc), CDO_SLOT_BUILD_SCRIPTS (ci-steps check-goldens)."
 }
