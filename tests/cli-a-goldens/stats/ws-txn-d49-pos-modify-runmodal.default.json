@@ -13,25 +13,11 @@
   },
   {
     "candidatesConsidered": 1,
-    "detector": "d4-repeated-lookup-in-loop",
-    "findingsEmitted": 0,
-    "skipped": {
-      "other": 1
-    }
-  },
-  {
-    "candidatesConsidered": 1,
     "detector": "d5-set-based-opportunity",
     "findingsEmitted": 0,
     "skipped": {
       "other": 1
     }
-  },
-  {
-    "candidatesConsidered": 0,
-    "detector": "d13-cross-app-internal-call",
-    "findingsEmitted": 0,
-    "skipped": {}
   },
   {
     "candidatesConsidered": 0,
@@ -108,6 +94,14 @@
     "skipped": {}
   },
   {
+    "candidatesConsidered": 1,
+    "detector": "d4-repeated-lookup-in-loop",
+    "findingsEmitted": 0,
+    "skipped": {
+      "other": 1
+    }
+  },
+  {
     "candidatesConsidered": 0,
     "detector": "d7-recursive-event-expansion",
     "findingsEmitted": 0,
@@ -128,6 +122,12 @@
   {
     "candidatesConsidered": 0,
     "detector": "d12-dead-integration-event",
+    "findingsEmitted": 0,
+    "skipped": {}
+  },
+  {
+    "candidatesConsidered": 0,
+    "detector": "d13-cross-app-internal-call",
     "findingsEmitted": 0,
     "skipped": {}
   },

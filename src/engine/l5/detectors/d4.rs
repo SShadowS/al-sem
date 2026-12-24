@@ -8,6 +8,9 @@
 //! hoistable). The dedup key uses the unquoted `.value` (falling back to `.text`)
 //! so `'X'` and `"X"` group together.
 //!
+//! Opt-in (ENG-1085): only the FIRST key argument is compared, so `Get('X', A)` and `Get('X', B)`
+//! count as the same lookup, which is wrong (ENG-1087).
+//!
 //! Lookups on a provably `temporary` record (`temp_state` Known(true)) are
 //! skipped — in-memory, no SQL round-trip to hoist (same gate as d1/d3/d33).
 //! When the same (routine, loop, variable) has MULTIPLE distinct repeated

@@ -495,6 +495,45 @@ fn d13_does_not_flag_a_call_the_dependency_allows() {
     assert_eq!(d13_count(stranger.path()), 0);
 }
 
+/// ENG-1085: an insert into a dependency's table runs the dependency's `internal` subscriber.
+/// Nobody calls it, and both apps compile (alc 18.0.41), so d13 is silent.
+///
+/// Discrimination (2026-12-24): without the subscriber skip in `detect_d13` this fails (`left: 1`).
+#[test]
+fn d13_does_not_flag_a_dependencys_internal_subscriber() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path();
+    write(
+        &ws.join("app.json"),
+        &format!(
+            r#"{{"id":"{WS_GUID}","name":"XWs","publisher":"probe","version":"1.0.0.0","runtime":"13.0","idRanges":[{{"from":50200,"to":50299}}],"dependencies":[{{"id":"{DEP_GUID}","name":"XDep","publisher":"probe","version":"1.0.0.0"}}]}}"#
+        ),
+    );
+    write(
+        &ws.join("src/Main.al"),
+        "codeunit 50201 \"Ws Main\"\n{\n    procedure Go()\n    var\n        R: Record \"Dep Row\";\n    begin\n        R.Insert(true);\n    end;\n}\n",
+    );
+    let symbols = format!(
+        r#"{{"RuntimeVersion":"13.0","AppId":"{DEP_GUID}","Name":"XDep","Publisher":"probe","Version":"1.0.0.0"}}"#
+    );
+    write_source_app(
+        &ws.join(".alpackages/probe_XDep_1.0.0.0.app"),
+        DEP_GUID,
+        "XDep",
+        "1.0.0.0",
+        &symbols,
+        &[
+            ("src/Row.al", &table(50110, "Dep Row")),
+            (
+                "src/Subs.al",
+                "codeunit 50111 \"Dep Subs\"\n{\n    [EventSubscriber(ObjectType::Table, Database::\"Dep Row\", 'OnAfterInsertEvent', '', false, false)]\n    internal procedure OnRowInsert(var Rec: Record \"Dep Row\"; RunTrigger: Boolean)\n    begin\n    end;\n}\n",
+            ),
+        ],
+        "",
+    );
+    assert_eq!(d13_count(ws), 0);
+}
+
 /// An API page with no write-surface property: d64's shape B.
 fn api_page(number: u32, name: &str, table: &str) -> String {
     format!(

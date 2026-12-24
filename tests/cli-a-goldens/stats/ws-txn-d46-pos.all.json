@@ -13,26 +13,10 @@
   },
   {
     "candidatesConsidered": 4,
-    "detector": "d4-repeated-lookup-in-loop",
-    "findingsEmitted": 0,
-    "skipped": {
-      "other": 4
-    }
-  },
-  {
-    "candidatesConsidered": 4,
     "detector": "d5-set-based-opportunity",
     "findingsEmitted": 0,
     "skipped": {
       "other": 4
-    }
-  },
-  {
-    "candidatesConsidered": 2,
-    "detector": "d13-cross-app-internal-call",
-    "findingsEmitted": 0,
-    "skipped": {
-      "other": 2
     }
   },
   {
@@ -64,12 +48,6 @@
   {
     "candidatesConsidered": 0,
     "detector": "d42-cross-call-wrong-setloadfields",
-    "findingsEmitted": 0,
-    "skipped": {}
-  },
-  {
-    "candidatesConsidered": 0,
-    "detector": "d57-singleinstance-growing-state",
     "findingsEmitted": 0,
     "skipped": {}
   },
@@ -246,6 +224,14 @@
     "skipped": {}
   },
   {
+    "candidatesConsidered": 4,
+    "detector": "d4-repeated-lookup-in-loop",
+    "findingsEmitted": 0,
+    "skipped": {
+      "other": 4
+    }
+  },
+  {
     "candidatesConsidered": 0,
     "detector": "d7-recursive-event-expansion",
     "findingsEmitted": 0,
@@ -270,6 +256,14 @@
     "detector": "d12-dead-integration-event",
     "findingsEmitted": 0,
     "skipped": {}
+  },
+  {
+    "candidatesConsidered": 2,
+    "detector": "d13-cross-app-internal-call",
+    "findingsEmitted": 0,
+    "skipped": {
+      "other": 2
+    }
   },
   {
     "candidatesConsidered": 4,
@@ -376,6 +370,12 @@
   {
     "candidatesConsidered": 0,
     "detector": "d56-clone-before-write-in-loop",
+    "findingsEmitted": 0,
+    "skipped": {}
+  },
+  {
+    "candidatesConsidered": 0,
+    "detector": "d57-singleinstance-growing-state",
     "findingsEmitted": 0,
     "skipped": {}
   },
