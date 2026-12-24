@@ -2247,9 +2247,7 @@
           {
             "id": "678b099f036b6ca7/d5ed750183a3931b8dfd3ae04a24ede246517bd5c0db81f4520f46675b473ff7/op0",
             "kind": "record-op",
-            "loopStack": [
-              "678b099f036b6ca7/d5ed750183a3931b8dfd3ae04a24ede246517bd5c0db81f4520f46675b473ff7/loop0"
-            ],
+            "loopStack": [],
             "sourceAnchor": {
               "sourceUnitId": "ws:src/Codeunit.al",
               "startLine": 247,
@@ -2277,9 +2275,7 @@
               "kind": "known",
               "value": false
             },
-            "loopStack": [
-              "678b099f036b6ca7/d5ed750183a3931b8dfd3ae04a24ede246517bd5c0db81f4520f46675b473ff7/loop0"
-            ],
+            "loopStack": [],
             "sourceAnchor": {
               "sourceUnitId": "ws:src/Codeunit.al",
               "startLine": 247,

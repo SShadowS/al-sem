@@ -1611,10 +1611,10 @@ fn risk_of(
     // The loop body moves or re-filters its own record: not measured (ENG-726), keep firing. The
     // loop's own advance is the `Next` in its `until` condition, or in this loop's own `while`
     // condition (triage: `while R.Next() = 1 do ... R.Delete()`); a loop nested in this one
-    // advancing the same record is an extra advance.
+    // advancing the same record is an extra advance. A `for` header is not in its loop (ENG-1078).
     if let Some(o) = r.record_operations.iter().find(|o| {
         field_key(&o.record_variable_name) == var
-            && within(&o.source_anchor, scope)
+            && o.loop_stack.contains(&lp.id)
             && (REPOSITIONING_OPS.contains(&o.op.as_str())
                 || (o.op == "Next" && !is_own_advance(lp, o)))
     }) {

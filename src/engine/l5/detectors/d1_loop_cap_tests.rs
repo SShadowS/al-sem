@@ -126,7 +126,35 @@ fn b(level: &str) -> BTreeMap<&'static str, String> {
 /// condition leaves fails "in the loop's condition"; restored, it passes.
 #[test]
 fn a_gap_caps_a_loop_finding_only_when_it_may_run_inside_the_loop() {
-    let cases: [(&str, String, BTreeMap<&str, String>); 13] = [
+    let cases: [(&str, String, BTreeMap<&str, String>); 18] = [
+        // ENG-1078: a `for` or `foreach` header runs once, before the loop.
+        (
+            "in the `foreach`'s own list",
+            "foreach Id in DoesNotExist() do S.Get(R.\"No.\");".to_string(),
+            b("likely"),
+        ),
+        (
+            "in the `for`'s own bound",
+            "for Id := 1 to DoesNotExist() do S.Get(R.\"No.\");".to_string(),
+            b("likely"),
+        ),
+        (
+            "in the bound of a `for` inside the loop",
+            "if R.FindSet() then repeat S.Get(R.\"No.\"); for Id := 1 to DoesNotExist() do; \
+             until R.Next() = 0;"
+                .to_string(),
+            b("possible"),
+        ),
+        (
+            "the operation only in the `for`'s own bound",
+            "for Id := 1 to S.Count() do;".to_string(),
+            BTreeMap::new(),
+        ),
+        (
+            "the operation in a `while` condition",
+            "while Id < S.Count() do Id += 1;".to_string(),
+            b("likely"),
+        ),
         (
             "two loops, the second reaching its operation through a callee",
             "if R.FindSet() then repeat S.Get(R.\"No.\"); DoesNotExist(); until R.Next() = 0; \

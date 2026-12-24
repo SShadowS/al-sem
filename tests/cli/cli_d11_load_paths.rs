@@ -609,6 +609,62 @@ codeunit 50501 "E Mgt"
         A.Modify();
     end;
 
+    // Reported (ENG-1078): the bound runs once, before the body's Get.
+    procedure ForBoundOnce()
+    var
+        N, A: Record "E Entry";
+        I: Integer;
+    begin
+        A.Get(1);
+        A := N;
+        for I := 1 to Num(A.Modify()) do
+            A.Get(2);
+    end;
+
+    // Reported: a `foreach` list too.
+    procedure ForeachListOnce()
+    var
+        N, A: Record "E Entry";
+        I: Integer;
+    begin
+        A.Get(1);
+        A := N;
+        foreach I in Nums(A.Modify()) do
+            A.Get(2);
+    end;
+
+    local procedure Nums(Done: Boolean) L: List of [Integer]
+    begin
+        L.Add(3);
+    end;
+
+    // Silent: a `while` condition runs again after the body's Get.
+    procedure WhileCondAgain()
+    var N, A: Record "E Entry";
+    begin
+        A.Get(1);
+        A := N;
+        while Num(A.Modify()) < 3 do
+            A.Get(2);
+    end;
+
+    // Silent: the bound's own Get loads the record for the body.
+    procedure ForBoundLoads()
+    var
+        N, A: Record "E Entry";
+        I: Integer;
+    begin
+        A.Get(1);
+        A := N;
+        for I := 1 to Num(A.Get(2)) do
+            A.Modify();
+    end;
+
+    local procedure Num(Done: Boolean): Integer
+    begin
+        exit(3);
+    end;
+
     local procedure Log(R: Record "E Entry")
     begin
         Message('%1', R.K);
@@ -711,6 +767,8 @@ fn a_load_must_reach_the_operation_on_some_path() {
             "ErrorArgKeepsKill",
             "ErrorKills",
             "ExitKills",
+            "ForBoundOnce",
+            "ForeachListOnce",
             "OrTestedExit",
             "ParenlessKill",
             "PlatformMethodKeepsKill",
