@@ -400,6 +400,7 @@ fn a_run_asks_for_every_detector_on_the_commit_it_names() {
     let head = crate::git::run(&bc, &["rev-parse", "HEAD"]).stdout;
     let head = String::from_utf8_lossy(&head).trim().to_string();
     let (asked, broken) = (t.path().join("asked"), t.path().join("broken"));
+    let rebuilt = t.path().join("rebuilt");
     let alsem = t.path().join("alsem");
     let has = |ids: &[&str]| {
         let rules: Vec<_> = ids.iter().map(|d| serde_json::json!({"id": d})).collect();
@@ -408,7 +409,11 @@ fn a_run_asks_for_every_detector_on_the_commit_it_names() {
     // Its SARIF report lists its detectors; one it does not have is an error, as in the real
     // one; the finding of d1-new only comes when asked for. With `broken` it writes a whole
     // report and exits 2. A batch of questions gets `no` from an app with its dependencies.
-    let ask = r#"import json, sys
+    // With `rebuilt` it changes during the batch, as under a build.
+    let ask = r#"import json, os, sys
+here = os.path.dirname(os.path.abspath(__file__))
+if os.path.exists(here + "/rebuilt"):
+    open(here + "/alsem", "a").write(": new\n")
 for j in json.load(open(sys.argv[1]))["jobs"]:
     _, ws, routine, q, _ = j["argv"]
     deps = open(ws + "/al-sem.dependencies.json").read()
@@ -497,6 +502,108 @@ for j in json.load(open(sys.argv[1]))["jobs"]:
     asked_as("Lost", "q2");
     question(&tsv, &head, "unknown", "no", "SOLVABLE", "");
     asked_as("Gone", "q3");
+
+    // ⟨TLS-492⟩ In parts: the findings, then the three questions in two shares.
+    let ask3 = t.path().join("ask3.tsv");
+    question(&ask3, &head, "no", "no", "RIGHT", "");
+    let one = std::fs::read_to_string(&ask3).unwrap();
+    let row = one.lines().last().unwrap();
+    let more = ["X::Z", "X::W"].map(|r| row.replace("X::Y", r) + "\n");
+    std::fs::write(&ask3, one.clone() + &more.concat()).unwrap();
+    table(&tsv, &head, &rows);
+    let tables = [
+        "--table",
+        tsv.to_str().unwrap(),
+        "--table",
+        ask3.to_str().unwrap(),
+    ];
+    let at = |out: &str| t.path().join(out).to_str().unwrap().to_string();
+    let part = |k: &str, out: &str| {
+        let out = at(out);
+        let mut args = vec![bc.to_str().unwrap(), "--alsem", alsem.to_str().unwrap()];
+        args.extend(["--part", k, "--out", &out]);
+        args.extend(tables);
+        run(&args)
+    };
+    for (k, out, says) in [
+        ("1/3", "p1", "PASS (part 1/3 only, 2 rows"),
+        ("2/3", "p2", "PASS (part 2/3 only, 2 rows"),
+        ("3/3", "p3", "PASS (part 3/3 only, 1 rows"),
+        ("1/4", "n1", "PASS (part 1/4 only, 2 rows"),
+    ] {
+        let (code, text) = part(k, out);
+        assert_eq!(code, Some(0), "{k}: {text}");
+        assert!(text.contains(says), "{k}: {text}");
+    }
+    let (code, text) = part("5/5", "p5");
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("part 5/5 is empty: 3 questions"), "{text}");
+    for k in ["0/3", "4/3", "2", "1/0"] {
+        assert_eq!(part(k, "bad").0, Some(2), "{k}");
+    }
+    let together = |folders: &[&str], exit: i32, says: &str| {
+        let folders: Vec<_> = folders.iter().map(|f| at(f)).collect();
+        let mut args = vec!["--reports"];
+        args.extend(folders.iter().map(String::as_str));
+        args.extend(tables);
+        let (code, text) = run(&args);
+        assert_eq!(code, Some(exit), "{folders:?}: {text}");
+        assert!(text.contains(says), "{folders:?}: {text}");
+    };
+    // In any order; a missing, doubled, foreign or unfinished part is refused.
+    together(&["p3", "p1", "p2"], 0, "PASS (all 3 parts, 5 rows, 0 gone");
+    together(&["p1", "p1", "p2"], 2, "parts 1/3, 1/3, 2/3, not of each");
+    // An alsem that stops with an error leaves an unfinished part.
+    std::fs::write(&broken, "").unwrap();
+    let (code, text) = part("1/3", "b1");
+    assert_eq!(code, Some(2), "{text}");
+    assert!(!text.contains("0 wrong"), "{text}");
+    together(&["b1", "p2", "p3"], 2, "not the reports of finished runs");
+    std::fs::remove_file(&broken).unwrap();
+    // A question that came into the table after the run is refused, not left out.
+    let rows3 = std::fs::read_to_string(&ask3).unwrap();
+    std::fs::write(&ask3, rows3.clone() + &row.replace("X::Y", "X::V") + "\n").unwrap();
+    together(&["p1", "p2", "p3"], 2, "no answer for ['X::V']");
+    std::fs::write(&ask3, rows3).unwrap();
+    together(&["p1", "p2"], 2, "parts 1/3, 2/3, not of each of the 3");
+    together(&["p2"], 2, "parts 2/3, not of each");
+    together(&["p1", "p2", "p3", "p3"], 2, "3/3, 3/3, not of each");
+    together(&["p1", "p2", "n1"], 2, "not of each");
+    let (p2, p3) = (t.path().join("p2"), t.path().join("p3"));
+    let (made, answers) = (p3.join("part.json"), p3.join("prove.json"));
+    let (was, said) = (
+        std::fs::read_to_string(&made).unwrap(),
+        std::fs::read_to_string(&answers).unwrap(),
+    );
+    let mut other: serde_json::Value = serde_json::from_str(&was).unwrap();
+    other["alsem"] = "other".into();
+    std::fs::write(&made, other.to_string()).unwrap();
+    together(&["p1", "p2", "p3"], 2, "different alsem builds");
+    std::fs::write(&made, was.replace(&head, COMMIT)).unwrap();
+    together(&["p1", "p2", "p3"], 2, "of another BCApps commit");
+    // An alsem built again during the run: which one answered is not known.
+    std::fs::write(&rebuilt, "").unwrap();
+    for (k, out) in [("2/3", "b2"), ("1/1", "b3")] {
+        let (code, text) = part(k, out);
+        assert_eq!(code, Some(2), "{text}");
+        assert!(text.contains("was built again during the run"), "{text}");
+    }
+    std::fs::remove_file(&rebuilt).unwrap();
+    // Nor is such a whole run taken for one from before the parts, which has no part.json.
+    together(&["b3"], 2, "not the reports of finished runs");
+    together(&["p1", "b2", "p3"], 2, "not the reports of finished runs");
+    std::fs::remove_file(&made).unwrap();
+    together(&["p1", "p2", "p3"], 2, "not the reports of finished runs");
+    std::fs::write(&made, was).unwrap();
+    std::fs::write(&answers, "[]").unwrap();
+    together(&["p1", "p2", "p3"], 2, "no answer for ['X::Z']");
+    let twice = std::fs::read_to_string(p2.join("prove.json")).unwrap();
+    let twice = twice.replace("X::W", "X::Z");
+    std::fs::write(&answers, twice).unwrap();
+    together(&["p1", "p2", "p3"], 2, "answers a question twice");
+    // A worse answer in one part fails the whole.
+    std::fs::write(&answers, said.replace("\"no\"", "\"yes\"")).unwrap();
+    together(&["p1", "p2", "p3"], 1, "a worse answer: may-commit X::Z");
     table(&tsv, &head, &rows);
     let status = crate::git::run(&bc, &["status", "--porcelain"]).stdout;
     assert!(status.is_empty(), "the checkout was changed");

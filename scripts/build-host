@@ -45,9 +45,10 @@
 # lacks only a place gets the next free one before plain runs; not on the NUC, whose one place
 # goes to all runs in order of arrival (⟨TLS-490⟩). Its first line there says how long it waited; the run folder's `push` file how long the
 # pushes took. ⟨TLS-437⟩ Each bare repo keeps `refs/keep/<lane>` at what the lane ran last, so a
-# push sends only what server1 does not have. ⟨TLS-474⟩ The CDO slot and the places go to waiters
+# push sends only what server1 does not have. ⟨TLS-474⟩ ⟨TLS-492⟩ The CDO slot, the places and a lane go to waiters
 # in order of arrival (~/work/locks/queue-*); one that gives up and asks again within a minute keeps
-# its place. `status` names the holders and the waiters.
+# its place (in its lane's line: when it asks for the same command on the same tree). `status` names the holders and
+# the waiters of the slot and the places.
 #
 # ⟨TLS-426⟩ A run ends with its client. This side sends a line every 5 s while it lives;
 # when they end (a kill, a closed connection) or stay away for 120 s (this machine asleep
@@ -384,17 +385,12 @@ find runs -mindepth 1 -maxdepth 1 -mtime +0 -exec rm -rf -- {} +
 [ "$cdo" = 0 ] || [ -n "$cdo_ws" -a -d "$cdo_ws" ] || fail "no CDO workspace: put a line cdo_ws=<folder> in $w/build-host.conf"
 began=$SECONDS deadline=$((SECONDS + wait_s))
 # The lane first (one run per lane: its worktree is moved to the commit of each run;
-# waiting for it takes no ticket and holds nothing), then in ONE step a run place and, for --cdo,
+# waiting for it takes no ticket for a place and holds nothing), then in ONE step a run place and, for --cdo,
 # the CDO slot; then the memory. ⟨TLS-486⟩ No run waits for one of the two while it holds the other.
 # ⟨TLS-436⟩ With two places a --cdo run that lacks only a place gets the next one before plain runs (`cdo_ready`);
 # one that waits for the CDO slot stops no plain run. Copies from before TLS-486, until their lanes
 # rebase: a --cdo run keeps the slot and locks/cdo-next.lock while it waits for a place, so it gets
 # the next one; a plain run does not ask `cdo_ready` and may go first.
-exec 5>"locks/lane-$lane.lock"
-until flock -n 5; do
-    [ "$SECONDS" -lt "$deadline" ] || fail "another run of lane $lane stayed busy for ${wait_s} s"
-    sleep 5
-done
 ticket="" joined="" came=0
 # Take a ticket. A lane that gave up less than two minutes ago (`late`) gets its old place back:
 # one minute to ask again, one for its pushes.
@@ -402,10 +398,10 @@ enqueue() {
     local from at
     joined=$1 came=$(date +%s%N)
     mkdir -p "locks/queue-$1"
-    if read -r from at 2>/dev/null <"locks/left-$1-$lane" && [ $((came - at)) -lt 120000000000 ]; then
+    if read -r from at 2>/dev/null <"locks/left-$1-$who" && [ $((came - at)) -lt 120000000000 ]; then
         came=$from
     fi
-    rm -f "locks/left-$1-$lane"
+    rm -f "locks/left-$1-$who"
     ticket="locks/queue-$1/$(printf "%020d" "$came").$lane.$$"
     # Locked before it is seen, so nobody takes it for a dead one.
     exec 3>"locks/ticket.$$" && flock -n 3 && mv "locks/ticket.$$" "$ticket" || fail "cannot take a ticket"
@@ -421,7 +417,21 @@ turn() {
 }
 # Served: the ticket goes, and the lock names its holder.
 served() { rm -f "$ticket"; exec 3>&-; echo "$$ $lane since $(date -u +%H:%MZ)" >"locks/$1.by"; }
-late() { rm -f "$ticket"; echo "$came $(date +%s%N)" >"locks/left-$joined-$lane"; fail "$@"; }
+late() { rm -f "$ticket"; echo "$came $(date +%s%N)" >"locks/left-$joined-$who"; fail "$@"; }
+# ⟨TLS-492⟩ The runs of one lane have a line of their own: without it a new run passed one that waited.
+# Several of them wait here, so a place is kept for the same command on the same tree, not for the lane.
+# It is kept while a run waits here: one that gives up later has left this line.
+exec 5>"locks/lane-$lane.lock"
+who=$(printf "%s\0" "$(git -C alsem.git rev-parse "$sha^{tree}")" "$@" | sha256sum | cut -c1-16)
+find locks -maxdepth 1 -name "left-lane-*" -mmin +5 -delete
+enqueue "lane-$lane"
+until turn && flock -n 5; do
+    [ "$SECONDS" -lt "$deadline" ] || late "another run of lane $lane stayed busy for ${wait_s} s"
+    sleep 1
+done
+rm -f "$ticket"
+exec 3>&-
+who=$lane
 exec 4>locks/cdo-next.lock 6>locks/cdo.lock 7>/dev/null
 place() {
     for ((i = 0; i < places; i++)); do
