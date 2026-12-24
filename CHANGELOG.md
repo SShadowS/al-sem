@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (ENG-1078: the header of a `for` or `foreach` is not inside its loop)
+
+- Business Central works out the start and end value of a `for`, and the list of a `foreach`, once,
+  before the first pass (measured on BC 28.4 on Linux). alsem read them as run on every pass. So
+  `d1-db-op-in-loop` and the other loop detectors reported `for I := 1 to CountLines() do` as database
+  work inside the loop, when only the end value reads the database. Those findings are gone, and such a
+  call is no longer listed as an operation of the loop.
+- In a loop inside another loop, the inner header still runs on each pass of the outer one, and it is
+  still reported there. The conditions of `while` and `until` run on every pass, as before.
+- `d11-modify-without-get` reports a `Modify` in the header when only the loop's body loads the record.
+  A record that the header reads and the body changes now counts as changed and not saved.
+- The transaction answers count a `Commit` that follows an inner `for` or `foreach` for a call in that
+  loop's header. They said `unknown`, as if the header ran again before the `Commit`.
+- `d10-self-modifying-loop` no longer names an operation in a `for` header as one the loop runs.
+- **A few findings get a new fingerprint:** a `d1` or `d34` finding that named the inner loop for a
+  call in its header now names the outer one. A baseline entry for it no longer matches.
+
 ### Fixed (TLS-483: an empty answer from GitHub, and three smaller points)
 
 - `scripts/gh-gate` refuses a green run whose details come back empty; the check passed before.

@@ -19,7 +19,7 @@
 //! - `site-multi-edge`: one site has two or more edges into the span (a trigger and a subscriber).
 //! - `member-unsited`: an edge with no site into the span (an event dispatch from a publisher).
 //! - `member-loop`, `seed-commit-loop`: a target under a loop node (structural, conditions
-//!   included, no termination pruning).
+//!   included but not the header of a `for`/`foreach`, no termination pruning).
 //! - `edge-kind:<kind>`, `edge-op-unknown`, `edge-bulk-op`, `edge-conditional-dispatch`,
 //!   `edge-per-row-trigger`: an edge into the span not proven to fire its target once (an
 //!   allow-list of kinds; a record operation the row does not hold; a bulk operation; a
@@ -127,16 +127,9 @@ fn holds(n: &PCFNNode, id: &str) -> bool {
     n.operation_id.as_deref() == Some(id) || n.callsite_id.as_deref() == Some(id)
 }
 
-fn kids(n: &PCFNNode) -> impl Iterator<Item = &PCFNNode> {
-    n.condition_leaves
-        .iter()
-        .chain(n.children.iter())
-        .chain(n.else_children.iter())
-        .flatten()
-}
-
 /// Where `id` sits in `tree`: `None` when no node holds it, else whether a loop node encloses
-/// it (its body or its condition). An operation on a call's result or a FieldRef (ENG-479,
+/// it (its body or its condition; the header of a `for`/`foreach` runs once, so only a loop further
+/// out encloses it: ENG-1078). An operation on a call's result or a FieldRef (ENG-479,
 /// `<cs>/callresult`) has no node: it sits at its call site, as `sites_before` reads it.
 pub(super) fn loop_of(tree: &PCFNNode, id: &str) -> Option<bool> {
     let id = crate::engine::l5::pending_writes::statement_site(id);
@@ -144,8 +137,19 @@ pub(super) fn loop_of(tree: &PCFNNode, id: &str) -> Option<bool> {
         if holds(n, id) {
             return Some(in_loop);
         }
-        let in_loop = in_loop || matches!(n.kind.as_str(), "for" | "foreach" | "while" | "repeat");
-        kids(n).find_map(|k| go(k, id, in_loop))
+        let head = in_loop || matches!(n.kind.as_str(), "while" | "repeat");
+        let body = head || matches!(n.kind.as_str(), "for" | "foreach");
+        n.condition_leaves
+            .iter()
+            .flatten()
+            .find_map(|k| go(k, id, head))
+            .or_else(|| {
+                [&n.children, &n.else_children]
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .find_map(|k| go(k, id, body))
+            })
     }
     go(tree, id, false)
 }
@@ -587,6 +591,24 @@ pub(super) fn write(path: &std::path::Path, lines: &[serde_json::Value]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ENG-1078: a `for`/`foreach` header is under the loop around it, not under its own.
+    #[test]
+    fn loop_of_reads_a_for_header_outside_its_loop() {
+        let tree: PCFNNode = serde_json::from_value(serde_json::json!({"kind": "block", "children": [
+            {"kind": "for", "conditionLeaves": [{"kind": "call", "callsiteId": "bound"}],
+             "children": [{"kind": "block", "children": [
+                {"kind": "call", "callsiteId": "body"},
+                {"kind": "foreach", "conditionLeaves": [{"kind": "call", "callsiteId": "inner-list"}],
+                 "children": [{"kind": "call", "callsiteId": "inner-body"}]}]}]},
+            {"kind": "foreach", "conditionLeaves": [{"kind": "call", "callsiteId": "list"}]},
+            {"kind": "repeat", "conditionLeaves": [{"kind": "call", "callsiteId": "until"}]},
+        ]}))
+        .expect("a tree");
+        let got = ["bound", "body", "inner-list", "inner-body", "list", "until"]
+            .map(|id| loop_of(&tree, id));
+        assert_eq!(got, [false, true, true, true, false, true].map(Some));
+    }
 
     /// A target in a loop's body or its condition is under the loop; one in an `if` arm next
     /// to a loop is not; one no node holds is `None`.

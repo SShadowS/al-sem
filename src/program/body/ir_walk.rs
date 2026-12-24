@@ -1585,10 +1585,16 @@ impl<'a> SpineCtx<'a> {
                 body,
                 ..
             } => {
+                // ENG-1078: BC evaluates both bounds once, before the first pass, but an index in
+                // the variable (`for Slot[Pick()] := ..`) on every pass (measured on BC 28.4; the
+                // grammar does not parse that form yet, so no test reaches it).
+                // The variable goes first: ids and field accesses follow the source order.
                 self.enter_loop("for", &st.origin);
                 self.walk_expr(*var);
+                let own = self.cur_loops.pop();
                 self.walk_expr(*from);
                 self.walk_expr(*to);
+                self.cur_loops.extend(own);
                 self.walk_block(*body);
                 self.cur_loops.pop();
             }
@@ -1597,9 +1603,10 @@ impl<'a> SpineCtx<'a> {
                 iterable,
                 body,
             } => {
-                self.enter_loop("foreach", &st.origin);
+                // The list too (ENG-1078).
                 self.walk_expr(*var);
                 self.walk_expr(*iterable);
+                self.enter_loop("foreach", &st.origin);
                 self.walk_block(*body);
                 self.cur_loops.pop();
             }
@@ -5995,6 +6002,77 @@ report 50102 R
             "undecided Quit may return: {:?}",
             ru.unreachable_statements
         );
+    }
+
+    /// ENG-1078: how many loops each call runs in. BC evaluates the bounds of a `for` and the list
+    /// of a `foreach` once, before the first pass (measured on BC 28.4: 1 time for 5 passes; a
+    /// `while` condition 6, an `until` 5), so they are in no loop of their own, but an inner
+    /// header still runs on each pass of the loop around it.
+    #[test]
+    fn a_for_or_foreach_header_is_outside_its_own_loop() {
+        const SRC: &str = r#"
+codeunit 50005 C
+{
+    procedure Caller()
+    var
+        I: Integer;
+        J: Integer;
+        T: Text;
+    begin
+        for I := N('from') to N('to') do begin
+            N('body');
+            for J := N('inner from') to N('inner to') do
+                N('inner body');
+            foreach T in L('inner list') do
+                N('inner foreach body');
+        end;
+        for I := N('down from') downto N('down to') do
+            N('down body');
+        foreach T in L('list') do
+            N('foreach body');
+        while N('while') < 3 do
+            N('while body');
+        repeat
+            N('repeat body');
+        until N('until') = 3;
+    end;
+
+    local procedure N(What: Text): Integer
+    begin
+    end;
+
+    local procedure L(What: Text): List of [Text]
+    begin
+    end;
+}
+"#;
+        let (features, _, _) =
+            ir_features_for_named_routine(SRC, "Caller", "g", "u").expect("routine");
+        let got: std::collections::BTreeMap<&str, usize> = features
+            .call_sites
+            .iter()
+            .map(|c| (c.argument_texts[0].as_str(), c.loop_stack.len()))
+            .collect();
+        let want = [
+            ("'from'", 0),
+            ("'to'", 0),
+            ("'body'", 1),
+            ("'inner from'", 1),
+            ("'inner to'", 1),
+            ("'inner body'", 2),
+            ("'inner list'", 1),
+            ("'inner foreach body'", 2),
+            ("'down from'", 0),
+            ("'down to'", 0),
+            ("'down body'", 1),
+            ("'list'", 0),
+            ("'foreach body'", 1),
+            ("'while'", 1),
+            ("'while body'", 1),
+            ("'repeat body'", 1),
+            ("'until'", 1),
+        ];
+        assert_eq!(got, want.into_iter().collect());
     }
 
     /// Which condition shapes `condition_references` records (#24, and the

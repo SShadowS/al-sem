@@ -68,7 +68,7 @@ pub(crate) fn coverage_lites<'r>(
 }
 
 /// ENG-842: [`coverage_lites`] of a loop's routine, built only from the gaps that may run INSIDE
-/// the loop (its condition and body, [`sites_in_loop`](crate::engine::l5::site_order::sites_in_loop)),
+/// the loop (its body and what runs on each pass, [`sites_in_loop`](crate::engine::l5::site_order::sites_in_loop)),
 /// or at a site the tree does not hold. A d1 finding claims that a database operation runs per
 /// iteration; code after the loop cannot change that, nor can code before it (a record's
 /// temporariness comes from its declaration or its callers, a RecordRef's table only when

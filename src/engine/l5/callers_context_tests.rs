@@ -2377,7 +2377,7 @@ fn a_write_after_the_call_may_be_open_in_the_next_pass_of_a_loop_above() {
             &format!(
                 "    {attr}\n    local procedure Top(N: Integer; B: Boolean)\n    var\n        Two: Record \"Pw \
                  Rec\";\n    begin\n        {top}\n    end;\n\n    local procedure Mid(N: Integer; B: \
-                 Boolean)\n    var\n        T: Codeunit \"Pw Target\";\n    begin\n        {mid}\n    end;\n\n    local procedure Again(N: Integer; B: \
+                 Boolean): Integer\n    var\n        T: Codeunit \"Pw Target\";\n    begin\n        {mid}\n    end;\n\n    local procedure Again(N: Integer; B: \
                  Boolean)\n    var\n        Two: Record \"Pw Rec\";\n        Tmp: Record \"Pw Rec\" \
                  temporary;\n        Ref: RecordRef;\n        T: Codeunit \"Pw Target\";\n    begin\n        \
                  {again}\n    end;\n\n    local procedure Write()\n    var\n        Two: Record \"Pw \
@@ -2466,6 +2466,32 @@ fn a_write_after_the_call_may_be_open_in_the_next_pass_of_a_loop_above() {
         (w, "Commit(); Again(N, B);", looped, "no"),
         (w, again, "repeat Mid(N, B); Commit(); until B;", "no"),
         (w, again, "repeat Commit(); Mid(N, B); until B;", "no"),
+        // ENG-1078: an inner `for` reads its bounds once, so the Commit after it ends the write
+        // (also past a `break` of that loop); an inner `while` runs its condition again first.
+        (
+            w,
+            again,
+            "repeat for N := Mid(N, B) to 3 do if B then break; Commit(); until B;",
+            "no",
+        ),
+        (
+            w,
+            again,
+            "repeat foreach N in Mid(N, B) do; Commit(); until B;",
+            "no",
+        ),
+        (
+            w,
+            again,
+            "repeat for N := Mid(N, B) to 3 do; until B;",
+            "unknown",
+        ),
+        (
+            w,
+            again,
+            "repeat while Mid(N, B) < 3 do; Commit(); until B;",
+            "unknown",
+        ),
         // One before the loop ends nothing for the second pass.
         (w, again, "Commit(); repeat Mid(N, B); until B;", "unknown"),
         (

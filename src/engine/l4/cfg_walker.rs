@@ -739,9 +739,16 @@ fn walk_cfg(
                     &body_pre,
                     &loop_stack.last().expect("just pushed").continues,
                 );
+                // A `while` condition runs before every pass, the header of a `for`/`foreach` once
+                // (ENG-1078).
+                let each_pass = if node.kind == "while" {
+                    node.condition_leaves.as_deref()
+                } else {
+                    None
+                };
                 let next_iter_pre = apply_condition_leaves(
                     body_post,
-                    node.condition_leaves.as_deref(),
+                    each_pass,
                     param,
                     routine,
                     snapshot,
@@ -2144,6 +2151,60 @@ codeunit 50390 "Eng80 B4"
         let f = walked(src, &["Unproven", "Proven"]);
         assert_eq!(f[0].dirty_at_exit, EffectPresence::Yes, "Unproven");
         assert_eq!(f[1].dirty_at_exit, EffectPresence::Yes, "Proven");
+    }
+
+    /// ENG-1078: the header of a `for`/`foreach` runs once, before the first pass, so its `Find`
+    /// does not load over what the body changes: the record leaves changed and not written. A
+    /// `while` condition runs after every pass and loads over it. Break: `each_pass` for every
+    /// kind.
+    #[test]
+    fn a_for_header_does_not_load_over_what_its_body_changes() {
+        let src = r#"table 50391 "Loop Head T"
+{
+    fields
+    {
+        field(1; "No."; Code[20]) { }
+        field(2; Name; Text[50]) { }
+    }
+}
+
+codeunit 50391 "Loop Head"
+{
+    procedure ForTo(var Rec: Record "Loop Head T")
+    var
+        I: Integer;
+    begin
+        for I := 1 to Num(Rec.Find()) do
+            Rec.Validate(Name, 'x');
+    end;
+
+    procedure ForeachIn(var Rec: Record "Loop Head T")
+    var
+        T: Text;
+    begin
+        foreach T in Texts(Rec.Find()) do
+            Rec.Validate(Name, 'x');
+    end;
+
+    procedure WhileDo(var Rec: Record "Loop Head T")
+    begin
+        while Num(Rec.Find()) < 3 do
+            Rec.Validate(Name, 'x');
+    end;
+
+    local procedure Num(Done: Boolean): Integer
+    begin
+    end;
+
+    local procedure Texts(Done: Boolean): List of [Text]
+    begin
+    end;
+}
+"#;
+        let f = walked(src, &["ForTo", "ForeachIn", "WhileDo"]);
+        assert_ne!(f[0].dirty_at_exit, EffectPresence::No, "ForTo");
+        assert_ne!(f[1].dirty_at_exit, EffectPresence::No, "ForeachIn");
+        assert_eq!(f[2].dirty_at_exit, EffectPresence::No, "WhileDo");
     }
 
     /// ENG-80 (spec §4.1): the may-raise nodes after an unproven `Error` take a zero-width range
