@@ -1098,6 +1098,56 @@ fn plain_runs_get_the_places_in_arrival_order() {
     assert_eq!(order(), "d\ne\nf\n");
 }
 
+/// ⟨TLS-492⟩ The runs of one lane start in arrival order. `x` has a run going; `g` gives up after
+/// 20 s and asks again, so it keeps its place before `d`, `e` and `f`; `b`, which came in between,
+/// does not get it. `e` is killed while it waits and holds up nobody.
+#[test]
+fn the_runs_of_one_lane_start_in_arrival_order() {
+    let h = Host::new();
+    std::fs::create_dir_all(h.path("t")).unwrap();
+    let _x = job(
+        &h,
+        "x",
+        &[],
+        "touch \"$1/x\"; until [ -e \"$1/go\" ]; do sleep 0.2; done",
+    );
+    until("x runs", &|| h.path("t/x").exists());
+    let line = h.path("home/work/locks/queue-lane-x");
+    let waiting = |n: usize| {
+        until(&format!("{n} wait"), &|| {
+            std::fs::read_dir(&line).is_ok_and(|names| names.count() == n)
+        });
+    };
+    let order = h.path("t/order");
+    // One command for all, on trees of their own.
+    let ask = |name: &str, wait: &str| {
+        let note = format!("echo {name} >> '{}'\n", order.display());
+        std::fs::write(h.repo.join("note.sh"), note).unwrap();
+        let args = ["run", "--lane", "x", "--", "sh", "note.sh"];
+        let mut cmd = h.cmd(&args, &[("ALSEM_BUILD_HOST_WAIT_S", wait)]);
+        crate::cdo_slot::Reap(crate::cdo_slot::owned(&mut cmd).spawn().unwrap())
+    };
+    let mut g = ask("g", "20");
+    waiting(1);
+    let _d = ask("d", "300");
+    waiting(2);
+    let e = ask("e", "300");
+    waiting(3);
+    let _f = ask("f", "300");
+    waiting(4);
+    assert_eq!(g.0.wait().unwrap().code(), Some(75), "g gave up");
+    waiting(3);
+    let _b = ask("b", "300");
+    waiting(4);
+    let _g = ask("g", "300");
+    waiting(5);
+    kill(format!("-{}", e.0.id()), "-KILL");
+    std::fs::write(h.path("t/go"), "").unwrap();
+    let order = || std::fs::read_to_string(&order).unwrap_or_default();
+    until("the four left ran", &|| order().lines().count() == 4);
+    assert_eq!(order(), "g\nd\nf\nb\n");
+}
+
 /// The objects in each push this test's ssh saw, oldest first (0 for no pack).
 fn pushed_objects(h: &Host) -> Vec<u32> {
     let mut files: Vec<_> = std::fs::read_dir(h.dir.path())
