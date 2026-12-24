@@ -129,7 +129,7 @@ pub struct AnalyzeArgs {
     pub with_evidence: bool,
     /// `--single-app` — analyse the workspace alone, as before engine-switch S8.3.
     /// The default analyses the workspace with the dependencies it requires (the
-    /// cross-app model: dependency bodies, events, d13/d16/d17).
+    /// cross-app model: dependency bodies and events).
     pub single_app: bool,
     /// `--focus` (ENG-168): keep only these concerns' findings and state the rest
     /// (`engine::gate::focus`). `None` (no flag) leaves every output as before.

@@ -7,6 +7,9 @@
 //!
 //! Every uncertainty (non-global receiver, unknown scope, cleared-somewhere)
 //! SKIPS — advisory precision-first. Severity: medium. Confidence: possible.
+//!
+//! Opt-in (ENG-1085; the preset `bcquality` runs it): of a dependency the model holds only the routines
+//! the workspace reaches, so a clearing one can be missing, and a finding there (shown with `--scope all`) can be false (ENG-1088).
 
 use std::collections::{HashMap, HashSet};
 

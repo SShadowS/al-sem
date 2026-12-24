@@ -2683,8 +2683,8 @@ pub(crate) fn dedupe_alternate_declarations(
 /// [`default_detectors`] defines that default set; this list is it followed by
 /// [`opt_in_detectors`].
 ///
-/// DEFAULT order (12): d1, d2, d4, d5, d13, d29, d32, d34, d36, d42, d57, d60.
-/// OPT_IN order (26, then [`FEW_USEFUL`]):  d40, d46, d47, d48, d49, d50, d51, d17, d8, d45, d61, d62, d63, d64,
+/// DEFAULT order (9): d1, d2, d5, d29, d32, d34, d36, d42, d60.
+/// OPT_IN order (26, then [`FEW_USEFUL`]): d40, d46, d47, d48, d49, d50, d51, d17, d8, d45, d61, d62, d63, d64,
 ///   d65, d68, d69, d70, d66, d10, d10-key-unknown, d10-writes-unseen, d43, d44, d10-writes-unknown,
 ///   d34-commit-in-callee.
 pub fn registered_detectors() -> Vec<Detector> {
@@ -2693,15 +2693,21 @@ pub fn registered_detectors() -> Vec<Detector> {
     all
 }
 
-/// Former default detectors that are opt-in because few of their findings are useful on real code
-/// (ENG-994): the owner's list of 2026-12-22, after an independent judging of findings on Microsoft's
-/// open code. To bring one back: delete its line, and move its name in `default_and_opt_in_membership`.
+/// Former default detectors that are opt-in. Those without a comment: few of their findings are useful
+/// on real code (ENG-994), the owner's list of 2026-12-22, after an independent judging of findings on
+/// Microsoft's open code. The three with one: the owner's decision of 2026-12-23 (ENG-1085). To bring one
+/// back: delete its line, and move its name in `default_and_opt_in_membership`.
 const FEW_USEFUL: &[&str] = &[
     d3::DETECTOR,
+    // Compares only the first part of the key, so it calls two rows "the same key". Back in the
+    // default set: ENG-1087 landed, and useful findings in a judged sample.
+    d4::DETECTOR,
     d7::DETECTOR,
     d9::DETECTOR,
     d11::DETECTOR,
     d12::DETECTOR,
+    // Has nothing to report on code that compiles (its module doc), so nothing brings it back.
+    d13::DETECTOR,
     d14::DETECTOR,
     d16::DETECTOR,
     d18::DETECTOR,
@@ -2719,6 +2725,10 @@ const FEW_USEFUL: &[&str] = &[
     d54::DETECTOR,
     d55::DETECTOR,
     d56::DETECTOR,
+    // Says that nothing clears the variable when the clearing routine is in a dependency's object of
+    // which the model holds only a part. The preset `bcquality` still runs it, with that false case.
+    // Back in the default set: ENG-1088 landed, and useful findings in a judged sample.
+    d57::DETECTOR,
     d58::DETECTOR,
     d59::DETECTOR,
 ];
@@ -3466,12 +3476,14 @@ mod tests {
             "d44-event-multi-subscriber-overlap",
             "d10-writes-unknown",
             "d34-commit-in-callee",
-            // FEW_USEFUL.
+            // FEW_USEFUL; d4, d13 and d57 since ENG-1085.
             "d3-missing-setloadfields",
+            "d4-repeated-lookup-in-loop",
             "d7-recursive-event-expansion",
             "d9-transaction-span-summary",
             "d11-modify-without-get",
             "d12-dead-integration-event",
+            "d13-cross-app-internal-call",
             "d14-dead-routine",
             "d16-obsolete-routine-call",
             "d18-constant-filter-in-loop",
@@ -3489,6 +3501,7 @@ mod tests {
             "d54-publish-in-tryfunction-cone",
             "d55-event-publish-in-loop",
             "d56-clone-before-write-in-loop",
+            "d57-singleinstance-growing-state",
             "d58-query-filter-after-open",
             "d59-integrationevent-var-boolean-guard",
         ];
@@ -3499,15 +3512,12 @@ mod tests {
         let expected_default = [
             "d1-db-op-in-loop",
             "d2-event-fanout-in-loop",
-            "d4-repeated-lookup-in-loop",
             "d5-set-based-opportunity",
-            "d13-cross-app-internal-call",
             "d29-subscriber-modify-on-event-record",
             "d32-constant-boolean-parameter",
             "d34-commit-in-loop",
             "d36-late-setloadfields",
             "d42-cross-call-wrong-setloadfields",
-            "d57-singleinstance-growing-state",
             "d60-upgrade-loop-should-be-datatransfer",
         ];
         assert_eq!(default, expected_default, "default set changed");

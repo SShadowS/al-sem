@@ -1315,7 +1315,7 @@ struct AnalyzeCli {
 
     /// Analyse the workspace alone. The default analyses it with the dependencies it
     /// requires (their code the workspace reaches, and around the dependency events it
-    /// subscribes to): cross-app findings such as d13/d16/d17, at more memory and time.
+    /// subscribes to), which finds more, at more memory and time.
     #[arg(long = "single-app", default_value_t = false)]
     single_app: bool,
 

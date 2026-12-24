@@ -96,26 +96,10 @@
         },
         {
           "candidatesConsidered": 5,
-          "detector": "d4-repeated-lookup-in-loop",
-          "findingsEmitted": 0,
-          "skipped": {
-            "other": 5
-          }
-        },
-        {
-          "candidatesConsidered": 5,
           "detector": "d5-set-based-opportunity",
           "findingsEmitted": 0,
           "skipped": {
             "other": 5
-          }
-        },
-        {
-          "candidatesConsidered": 1,
-          "detector": "d13-cross-app-internal-call",
-          "findingsEmitted": 0,
-          "skipped": {
-            "other": 1
           }
         },
         {
@@ -150,12 +134,6 @@
         {
           "candidatesConsidered": 0,
           "detector": "d42-cross-call-wrong-setloadfields",
-          "findingsEmitted": 0,
-          "skipped": {}
-        },
-        {
-          "candidatesConsidered": 0,
-          "detector": "d57-singleinstance-growing-state",
           "findingsEmitted": 0,
           "skipped": {}
         },
@@ -332,6 +310,14 @@
           "skipped": {}
         },
         {
+          "candidatesConsidered": 5,
+          "detector": "d4-repeated-lookup-in-loop",
+          "findingsEmitted": 0,
+          "skipped": {
+            "other": 5
+          }
+        },
+        {
           "candidatesConsidered": 0,
           "detector": "d7-recursive-event-expansion",
           "findingsEmitted": 0,
@@ -356,6 +342,14 @@
           "detector": "d12-dead-integration-event",
           "findingsEmitted": 0,
           "skipped": {}
+        },
+        {
+          "candidatesConsidered": 1,
+          "detector": "d13-cross-app-internal-call",
+          "findingsEmitted": 0,
+          "skipped": {
+            "other": 1
+          }
         },
         {
           "candidatesConsidered": 5,
@@ -466,6 +460,12 @@
         {
           "candidatesConsidered": 0,
           "detector": "d56-clone-before-write-in-loop",
+          "findingsEmitted": 0,
+          "skipped": {}
+        },
+        {
+          "candidatesConsidered": 0,
+          "detector": "d57-singleinstance-growing-state",
           "findingsEmitted": 0,
           "skipped": {}
         },
