@@ -16,7 +16,8 @@ use std::process::Command;
 /// Under SSH_DROP_RUN a `run` call loses its connection (255) after the script ended.
 /// Under SSH_PUSH_FAILS=N the first N pushes (git-receive-pack) fail, as a push racing
 /// another run's did on server1 (TLS-420). Under SSH_PUSH_WAITS=<file> a push waits until
-/// that file is there. Under SSH_CUT_GOLDENS=N only N bytes of a copy of goldens arrive.
+/// that file is there. Under SSH_CUT_GOLDENS=N only N bytes of a copy of goldens arrive, under
+/// SSH_CUT_FETCH=N only N bytes of the fetched files, and then the connection is lost (TLS-498).
 const SSH: &str = r#"#!/bin/bash
 echo "$*" >> "$STUB_DIR/ssh-calls"
 if [ -n "${SSH_DOWN:-}" ]; then echo "ssh: connect to host server1.invalid port 22: Connection refused" >&2; exit 255; fi
@@ -55,6 +56,9 @@ if [ -n "${tap:-}" ]; then
 elif [[ -n "${SSH_CUT_GOLDENS:-}" && "$*" == *"build-host 'goldens' 'add'"* ]]; then
     head -c "$SSH_CUT_GOLDENS" | HOME="$FAKE_HOME" setsid -w bash -c "$*"
     rc=$?
+elif [[ -n "${SSH_CUT_FETCH:-}" && "$*" == *"tar -cf - ."* ]]; then
+    HOME="$FAKE_HOME" bash -c "$*" | head -c "$SSH_CUT_FETCH"
+    rc=255
 else
     HOME="$FAKE_HOME" setsid -w bash -c "$*"
     rc=$?
@@ -1959,6 +1963,35 @@ fn with_server1_closed_an_any_run_waits_for_the_nuc_and_the_workstation() {
     assert!(text.contains("the privacy scan found"), "{text}");
     assert_eq!((h.calls(), h.workstation()), before);
     assert_eq!(before.0.0, 0, "server1 is closed");
+}
+
+/// ⟨TLS-498⟩ A green run whose files were cut off on the way ends with 74, a red one with its own
+/// code; the half file is not where a whole one would be. A whole fetch leaves no such folder.
+#[test]
+fn a_cut_fetch_is_no_green_run() {
+    let h = Host::new();
+    let run = |exit: &str, env: &[(&str, &str)]| {
+        let cmd = format!("seq 2000 > f.txt; exit {exit}");
+        h.run(&["run", "--fetch", "f.txt", "--", "sh", "-c", &cmd], env)
+    };
+    let cut = [("SSH_CUT_FETCH", "3000")];
+    for (exit, code) in [("0", 74), ("3", 3)] {
+        let (got, text) = run(exit, &cut);
+        assert_eq!(got, Some(code), "{text}");
+        let said = text.contains("the run passed, but the files are incomplete");
+        assert_eq!(said, code == 74, "{text}");
+        let out = h.runs().pop().unwrap();
+        assert!(!out.join("f.txt").exists(), "{text}");
+        assert!(out.join("INCOMPLETE-files").exists(), "{text}");
+        // Run folders are named by the second.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+    }
+    let (code, text) = run("0", &[]);
+    assert_eq!(code, Some(0), "{text}");
+    let out = h.runs().pop().unwrap();
+    let whole = std::fs::read_to_string(out.join("f.txt")).unwrap();
+    assert!(whole.ends_with("\n2000\n"));
+    assert!(!out.join("INCOMPLETE-files").exists(), "{text}");
 }
 
 /// ⟨TLS-487⟩ Fetched files that no client took (a lost connection) go from the host after a day.
