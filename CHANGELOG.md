@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (ENG-1086: d29 missed two shapes of a subscriber that writes its event's record)
+
+- `d29-subscriber-modify-on-event-record` now also reports a subscriber whose attribute names the event
+  without quotes (`OnAfterModifyEvent`) or as a quoted identifier (`"OnAfterModifyEvent"`). It read text
+  literals only. When `#if` arms put different attributes on one procedure, every one counts; it read the
+  first only.
+- On a table's own events (`OnAfterModifyEvent`, `OnBeforeDeleteEvent`, ...) it also reports
+  `Modify(false)`, `ModifyAll(..., false)`, `Delete(false)` and `DeleteAll(false)`. BC skips the table's
+  triggers then, not these events, so the subscriber runs again. On an event a developer declared,
+  `false` still counts as safe. The fix hint no longer proposes `Modify(false)` or a second record
+  variable, which raise the table's events too.
+
 ### Added (TLS-492: judged findings can be checked in parts)
 
 - `scripts/verdict-check --part K/N --out <folder>` runs one share: part 1 all findings, the others

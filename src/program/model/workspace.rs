@@ -828,10 +828,9 @@ pub struct ModelRecordOperation {
     /// import's Tenant Media insert, `program_calls::media_import_operation`).
     /// Never serialized.
     pub in_statement_position: bool,
-    /// Detector-audit d29 FP-1: literal `RunTrigger` arg of a mutating op
-    /// (`Modify`/`Delete`/`DeleteAll`/`ModifyAll`). `Some(false)` ⇒ trigger
-    /// re-firing suppressed (no recursive-event loop). Forwarded for d29. Never
-    /// serialized (the L3 projection is field-allowlisted).
+    /// Literal `RunTrigger` arg of a mutating op (`Modify`/`Delete`/`DeleteAll`/
+    /// `ModifyAll`). `Some(false)` ⇒ the table's triggers do not run, its platform
+    /// events still do. Never serialized (the L3 projection is field-allowlisted).
     pub run_trigger: Option<bool>,
     /// For a `ModifyAll(Field, Value, ...)`: its first argument as written,
     /// the field it writes (intent-evidence step 6, `l5::field_writers`).

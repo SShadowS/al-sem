@@ -68,7 +68,7 @@
       ],
       "fixOptions": [
         {
-          "description": "Either use Modify(false) to suppress trigger re-firing, perform the mutation on a fresh record loaded by primary key, or move the work outside the subscriber path.",
+          "description": "In a delete event, drop the call: the delete that raised the event removes the record. Otherwise move the work outside the subscriber path.",
           "safety": "medium"
         }
       ],
@@ -142,7 +142,7 @@
       ],
       "fixOptions": [
         {
-          "description": "Either use Modify(false) to suppress trigger re-firing, perform the mutation on a fresh record loaded by primary key, or move the work outside the subscriber path.",
+          "description": "Leave the subscriber early when the change is already made, so that its second run writes nothing, or move the work outside the subscriber path. RunTrigger = false does not help with OnBeforeModifyEvent and OnAfterModifyEvent: BC raises them all the same.",
           "safety": "medium"
         }
       ],
