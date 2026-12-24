@@ -1838,9 +1838,15 @@ pub(crate) fn commits_later_in_pass(r: &ModelRoutine, t: &str) -> bool {
         if is_site(n, t) {
             return later;
         }
+        let in_header = kids(&n.condition_leaves).iter().any(|l| contains(l, t));
+        // ENG-1078: the header of a `for`/`foreach` runs once, and a `break` in its body ends
+        // only that loop.
+        if in_header && matches!(n.kind.as_str(), "for" | "foreach") {
+            return later;
+        }
         // An inner loop runs `t` again before what follows that loop.
         let later = later && within(n, Via::Falls) == Via::Falls;
-        if kids(&n.condition_leaves).iter().any(|l| contains(l, t)) {
+        if in_header {
             return later && !may_skip(n);
         }
         find(kids(&n.children), t, later, commits)

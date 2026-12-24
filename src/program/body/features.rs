@@ -574,6 +574,11 @@ pub struct PCallSiteRare {
     /// fact stands for (`member_catalog::builtin_may_write_unmodelled_table`): `query touches`
     /// cannot say such a cone does not touch a table. Set by `program_calls` after resolution.
     pub unmodelled_table_write: bool,
+    /// ENG-1059: the call names the running object itself and runs an object of this kind
+    /// (`CurrPage.RunModal()`, `this.Run()`, a bare `Run()`): its text names no kind, so a reader
+    /// that asks "which object does this run" reads it here first ([`PCallSite::own_run`]). Set
+    /// by `program_calls` after resolution, never by the body walk.
+    pub own_run: Option<al_syntax::ir::ObjectKind>,
     /// ENG-784: the call stands in the condition of its innermost loop. An operation made from
     /// the call (`program_calls`: a base object's protected record, a call's result) reads it,
     /// as the body walk's own operations read `in_until_condition` and `PLoop::condition_ops`.
@@ -683,6 +688,12 @@ impl PCallSite {
     #[must_use]
     pub fn consistent(&self) -> Option<crate::record_ops::ConsistentSite> {
         self.rare.as_deref()?.consistent
+    }
+
+    /// [`PCallSiteRare::own_run`].
+    #[must_use]
+    pub fn own_run(&self) -> Option<al_syntax::ir::ObjectKind> {
+        self.rare.as_deref()?.own_run
     }
 
     /// ENG-266: the resolver's binding of this call's platform spelling ([`Self::platform`]).

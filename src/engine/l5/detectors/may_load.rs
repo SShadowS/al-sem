@@ -545,14 +545,25 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// `while`, `for`, `foreach`: the condition at the head, then the body, to a fixed point.
+    /// `while`, `for`, `foreach`: the condition at the head, then the body, to a fixed point. The
+    /// header of a `for`/`foreach` runs once, before the first pass (ENG-1078).
     fn head_loop(&mut self, n: &PCFNNode, pre: State, depth: usize) -> State {
+        let each_pass = n.kind == "while";
+        let pre = if each_pass {
+            pre
+        } else {
+            self.leaves(n, pre, depth)
+        };
         self.loops.push(LoopFrame::default());
         let mut head = pre.clone();
         let mut settled = false;
         for _ in 0..MAX_LOOP_ROUNDS {
-            let (cond, _) = self.cond(n, head.clone(), depth);
-            let body = self.seq(n.children.as_ref(), cond, depth);
+            let start = if each_pass {
+                self.cond(n, head.clone(), depth).0
+            } else {
+                head.clone()
+            };
+            let body = self.seq(n.children.as_ref(), start, depth);
             let continues = self.loops.last_mut().and_then(|f| f.continues.take());
             let next = join(join(pre.clone(), &body), &continues);
             if next == head {
@@ -566,8 +577,12 @@ impl<'a> Walk<'a> {
             self.gave_up = true;
             return None;
         }
-        // The loop ends where the condition is false (a `for`/`foreach` has no CondOp).
-        let (_, out) = self.cond(n, head, depth);
+        // A `while` ends where its condition is false.
+        let out = if each_pass {
+            self.cond(n, head, depth).1
+        } else {
+            head
+        };
         join(out, &frame.breaks)
     }
 

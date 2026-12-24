@@ -211,6 +211,12 @@
 //! `…/op2`. The stored baselines have ENG-963's new fields: `severity`, and for d1 `operations`, each
 //! with its severity.
 //!
+//! Edited by hand 2026-12-24 (ENG-1078, licensed by the orchestrator): the start value of a `for`
+//! runs once, so d1 no longer reports the `Count` in `for I := Customer.Count() to 10 do`
+//! (`r0-corpus/ws-statement-tree`, `ForStartCall`). Its finding `583934fca9d7f96f` left the record,
+//! with its baseline entry and the two stable ids only it named (that routine's `/loop0` and `/op0`).
+//! Every other fixture's record is unchanged.
+//!
 //! A recorded string is a stable id and nothing else (`stable_id_re`), so the
 //! record cannot move for the reason the migration legitimately moves other
 //! output: internal ids and the hashes derived from them.

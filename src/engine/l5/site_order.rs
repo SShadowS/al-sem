@@ -77,8 +77,8 @@ pub(crate) fn sites_after_all(tree: &PCFNNode, targets: &[&str]) -> Option<BTree
 }
 
 /// ENG-842: the sites of the loop node of `tree` whose source range is `range` (its condition,
-/// its body, every level below), and every site of `tree`. `None` when not exactly one loop
-/// node has that range.
+/// its body, every level below; not its own header for a `for`/`foreach`, which runs once:
+/// ENG-1078), and every site of `tree`. `None` when not exactly one loop node has that range.
 pub(crate) fn sites_in_loop(
     tree: &PCFNNode,
     range: (u32, u32, u32, u32),
@@ -99,7 +99,13 @@ pub(crate) fn sites_in_loop(
         return None;
     };
     let (mut inside, mut all) = (BTreeSet::new(), BTreeSet::new());
-    collect_all(lp, &mut inside);
+    if matches!(lp.kind.as_str(), "for" | "foreach") {
+        for c in kids(&lp.children) {
+            collect_all(c, &mut inside);
+        }
+    } else {
+        collect_all(lp, &mut inside);
+    }
     collect_all(tree, &mut all);
     Some((inside, all))
 }

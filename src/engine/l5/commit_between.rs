@@ -1323,54 +1323,19 @@ fn cone_record<'a>(
 /// The label of a window-opening call with a write that may be pending:
 /// `None` for a `StrMenu` (no page or report).
 fn window_kind(w: &Walk<'_, '_>, rec: &TerminalRecord<'_>) -> Option<&'static str> {
-    use crate::program::body::features::{PCallee, PlatformBinding};
-    use al_syntax::IdentifierFoldExt;
+    use crate::engine::l5::ui_call::{WindowCall, window_call};
     let id = rec.terminal.id();
     let row = w.reach.row_at(rec.owner, id)?;
     let cs = row
         .call_sites
         .iter()
         .find(|c| c.id == id || c.operation_id == id)?;
-    // ENG-266: a `Page.RunModal` a declaration takes opens a window only when the
-    // declared receiver is a page or report (`Page: Page X`, P1-1), never by its name.
-    // A Declared site is never an `ObjectRun`: the walker builds none for it
-    // (`ir_walk.rs` `classify_callee`, pinned by T6), so only the member arm asks the
-    // verdict. An undecided site never gets here: `capability_cone` records no window
-    // opening for it (ENG-382, design §3.2).
-    let declared_site = cs.platform() == PlatformBinding::Declared;
-    let (kind, method) = match &cs.callee {
-        PCallee::ObjectRun { object_kind, .. } => (object_kind.fold_identifier(), None),
-        PCallee::Member { receiver, method } => {
-            let r = receiver.fold_identifier();
-            // The keyword, or a variable read by its declared type (a
-            // `Report` variable's run is a report's, not a page's).
-            let declared = row
-                .variables
-                .iter()
-                .find(|v| v.name.fold_identifier() == r)
-                .map(|v| v.declared_type.fold_identifier());
-            let window_type = |t: &str| {
-                t == "page" || t == "report" || t.starts_with("page ") || t.starts_with("report ")
-            };
-            if declared_site && !declared.as_deref().is_some_and(window_type) {
-                return None;
-            }
-            let k = if (!declared_site && r == "report")
-                || declared.is_some_and(|t| t == "report" || t.starts_with("report "))
-            {
-                "report".to_string()
-            } else {
-                "page".to_string()
-            };
-            (k, Some(method.fold_identifier()))
-        }
-        _ => return None,
-    };
-    Some(match (kind.as_str(), method.as_deref()) {
-        ("page", Some("runmodal")) => "runmodal-pending-write",
-        ("page", _) => "page-run-if-a-write-is-pending (measured for RunModal only)",
-        _ => "unmeasured: report run with a pending write",
-    })
+    match window_call(cs, row)? {
+        WindowCall::StrMenu => None,
+        WindowCall::PageRunModal => Some("runmodal-pending-write"),
+        WindowCall::PageRun => Some("page-run-if-a-write-is-pending (measured for RunModal only)"),
+        WindowCall::Report(_) => Some("unmeasured: report run with a pending write"),
+    }
 }
 
 /// Whether B surely runs once the path reaches the site toward B in the

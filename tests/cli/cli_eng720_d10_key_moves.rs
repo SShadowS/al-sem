@@ -273,6 +273,25 @@ codeunit 50810 "K Loops"
                 R.Delete();
     end;
 
+    // ENG-1078: the bound's FindSet runs once, before the loop: the body's Next is what moves it.
+    procedure ForBoundFind()
+    var
+        R: Record "K Row";
+        I: Integer;
+    begin
+        for I := 1 to Cap(R.FindSet(true)) do begin
+            R.Note := 'x';
+            R.Modify();
+            R.Next();
+        end;
+    end;
+
+    local procedure Cap(Found: Boolean): Integer
+    begin
+        if Found then
+            exit(5);
+    end;
+
     // The same loop with an extra Next in its body: rows are skipped.
     procedure WhileExtraNext()
     var
@@ -837,7 +856,8 @@ fn workspace() -> tempfile::TempDir {
 
 /// Why d10 fired, from its finding text: `key` (a field of the key the loop walks), `pk` (a
 /// primary-key field before `Modify`), `key?` (the key not known), `writes?` (the changed fields not
-/// known), `rename`, `deleteall`, `modifyall-filter`.
+/// known), `next` (the loop also runs `Next`), `repos` (or another operation that moves the
+/// record), `rename`, `deleteall`, `modifyall-filter`.
 fn kind(rc: &str) -> &'static str {
     if rc.contains("a primary key field") {
         "pk"
@@ -846,6 +866,8 @@ fn kind(rc: &str) -> &'static str {
         && rc.contains("after changing")
     {
         "key"
+    } else if rc.contains("and the loop also runs Next") {
+        "next"
     } else if rc.contains("and the loop also runs") {
         "repos"
     } else if rc.contains("cannot see which key") {
@@ -988,7 +1010,8 @@ fn d10_fires_only_where_the_record_moves_in_its_loop_order() {
         ("CondKey", "key?"),
         ("DeleteAfterKeyChange", "key"),
         ("GetInLoop", "repos"),
-        ("BodyNext", "repos"),
+        ("BodyNext", "next"),
+        ("ForBoundFind", "next"),
         ("GlobalRecord", "key?"),
         ("LoopSelf", "key?"),
         ("ValidateChain", "writes?"),
@@ -999,7 +1022,7 @@ fn d10_fires_only_where_the_record_moves_in_its_loop_order() {
         ("InitInLoop", "writes?"),
         ("BuiltinVarOut", "key?"),
         ("CalcSumsInLoop", "key"),
-        ("WhileExtraNext", "repos"),
+        ("WhileExtraNext", "next"),
         ("AssignWhole", "writes?"),
         ("WithRoutine", "writes?"),
         ("ValidateTrigger", "key"),
