@@ -337,6 +337,11 @@ fn each_answer_is_held_to_the_truth() {
             "assumedCommitsNotIgnored",
             "assuming no Commit on the way is ignored",
         ),
+        // Break: without the script's entry for it, this row fails.
+        (
+            "assumedUnseenCode",
+            "assuming something about code al-sem does not see",
+        ),
     ] {
         let limited = format!(r#"[["may-commit", "X::Y", "no", ["{key}"]]]"#);
         std::fs::write(&answers, limited).unwrap();
