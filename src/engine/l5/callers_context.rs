@@ -281,10 +281,9 @@ pub struct CallersAnswer {
     pub unrecognized_guards: Vec<String>,
     /// `assumeNoDependents` was given.
     pub assume_no_dependents: bool,
-    /// ENG-322: a `no` assumes that no caller the analysis cannot see catches the error above
-    /// this code, which may open any page: the first [`OPENERS_NAMED`], and how many there are.
-    pub page_openers: Vec<String>,
-    pub page_opener_count: usize,
+    /// ENG-322: a `no` assumes that this code, which the analysis cannot see, does not catch the
+    /// error; empty when it assumes nothing of the kind.
+    pub unseen_code: Vec<UnseenCode>,
     /// ENG-322: a `no` that rests on what a page's code does in the client ([`CLIENT_USER_ONLY`]).
     pub client_user_only: bool,
     /// Of the `external-callers`, how many are a page another app may open (ENG-322).
@@ -1470,6 +1469,19 @@ pub(crate) struct PageOpeners {
 
 /// How many openers an answer names.
 const OPENERS_NAMED: usize = 5;
+
+/// Code the analysis cannot see, of one kind, that a `no` assumes does not catch the error.
+#[derive(Clone, Debug)]
+pub struct UnseenCode {
+    /// The word in the JSON, and the words in the answer line.
+    pub kind: (&'static str, &'static str),
+    pub count: usize,
+    /// At most [`OPENERS_NAMED`].
+    pub examples: Vec<String>,
+}
+
+/// ENG-322: code that opens a page chosen at run time, and what calls it.
+const OPENS_ANY_PAGE: (&str, &str) = ("opens-any-page", "code that may open any page");
 
 impl PageOpeners {
     fn get<'k>(cx: &CallersCx<'k>, ix: &Index<'k>, modal_only: bool) -> std::borrow::Cow<'k, Self> {
@@ -4854,14 +4866,20 @@ fn answer_once<'a>(
     }
     let mut scratch = WalkScratch::default();
     let stats = walk_multi(g, roots, &opts, &mut scratch, &mut v);
-    let mut page_openers = (Vec::new(), 0);
+    let mut unseen_code = Vec::new();
     if v.any_page_open != [false; 2] {
         // What any run hands on is the wider walk of the two.
         let mut above = PageOpeners::get(cx, ix, !v.any_page_open[0]);
         if above.any_run && !v.any_page_open[0] {
             above = PageOpeners::get(cx, ix, false);
         }
-        page_openers = (above.unseen.clone(), above.unseen_count);
+        if above.unseen_count > 0 {
+            unseen_code.push(UnseenCode {
+                kind: OPENS_ANY_PAGE,
+                count: above.unseen_count,
+                examples: above.unseen.clone(),
+            });
+        }
         for (kind, key, detail, at) in &above.blocks {
             v.block(kind, key.clone(), detail.clone(), at.clone());
         }
@@ -4899,7 +4917,7 @@ fn answer_once<'a>(
         ProveAnswer::Unknown
     };
     if answer != ProveAnswer::No {
-        page_openers = Default::default();
+        unseen_code.clear();
     }
     let mut witnesses = v.witnesses;
     // A collectible-only trap, and an isolated event's (it holds only with no
@@ -4925,8 +4943,7 @@ fn answer_once<'a>(
         commit_assumptions,
         direct_callers,
         question: q,
-        page_openers: page_openers.0,
-        page_opener_count: page_openers.1,
+        unseen_code,
         client_user_only: answer == ProveAnswer::No && v.met_page,
         external_pages: v.open_pages.len(),
         answer,
@@ -5057,41 +5074,53 @@ pub fn result_value(a: &CallersAnswer) -> serde_json::Value {
     if a.client_user_only {
         v["clientUserOnly"] = true.into();
     }
-    if a.page_opener_count > 0 {
-        v["assumedPageOpeners"] = json!({"count": a.page_opener_count, "examples": a.page_openers});
+    if !a.unseen_code.is_empty() {
+        let rows = a.unseen_code.iter();
+        v["assumedUnseenCode"] = assumed_json(rows.map(|c| (c.kind.0, c.count, &c.examples)));
     }
     add_commit_assumptions(&mut v, a);
     v
 }
 
-/// ENG-1095: `assumedCommitsNotIgnored` on `v`, only where a `no` rests on it: `count`, at most
-/// [`BLOCKER_SAMPLES`] `examples` (one of each kind first), and `kinds`, the count per kind.
+/// ENG-1095: `assumedCommitsNotIgnored` on `v`, only where a `no` rests on it.
 pub(crate) fn add_commit_assumptions(v: &mut serde_json::Value, a: &CallersAnswer) {
-    let all = &a.commit_assumptions;
-    if all.is_empty() {
+    if a.commit_assumptions.is_empty() {
         return;
     }
-    let first = all.iter().flat_map(|c| c.examples.iter().take(1));
-    let rest = all.iter().flat_map(|c| c.examples.iter().skip(1));
-    let kinds: BTreeMap<&str, usize> = all.iter().map(|c| (c.kind.names().0, c.count)).collect();
-    v["assumedCommitsNotIgnored"] = serde_json::json!({
+    let rows = a.commit_assumptions.iter();
+    v["assumedCommitsNotIgnored"] =
+        assumed_json(rows.map(|c| (c.kind.names().0, c.count, &c.examples)));
+}
+
+/// What a `no` assumes, from each kind's name, count and examples: `count`, at most
+/// [`BLOCKER_SAMPLES`] `examples` (one of each kind first), and `kinds`, the count per kind.
+fn assumed_json<'a>(
+    rows: impl Iterator<Item = (&'a str, usize, &'a Vec<String>)> + Clone,
+) -> serde_json::Value {
+    let first = rows.clone().flat_map(|(_, _, e)| e.iter().take(1));
+    let rest = rows.clone().flat_map(|(_, _, e)| e.iter().skip(1));
+    let kinds: BTreeMap<&str, usize> = rows.clone().map(|(kind, n, _)| (kind, n)).collect();
+    serde_json::json!({
         "count": kinds.values().sum::<usize>(),
         "examples": first.chain(rest).take(BLOCKER_SAMPLES).collect::<Vec<_>>(),
         "kinds": kinds,
-    });
+    })
+}
+
+/// One kind of what a `no` assumes, with an example.
+fn assumed_kind(words: &str, count: usize, examples: &[String]) -> String {
+    let more = match count {
+        0 | 1 => String::new(),
+        n => format!(" and {} more", n - 1),
+    };
+    let example = examples.first().map_or("", String::as_str);
+    format!("{words} ({example}{more})")
 }
 
 /// What a `no` assumes, after its answer line: each kind with an example, nothing for a firm one.
 fn assumed_words(a: &CallersAnswer) -> String {
     let kinds: Vec<String> = (a.commit_assumptions.iter())
-        .map(|c| {
-            let more = match c.count {
-                0 | 1 => String::new(),
-                n => format!(" and {} more", n - 1),
-            };
-            let example = c.examples.first().map_or("", String::as_str);
-            format!("{} ({example}{more})", c.kind.names().1)
-        })
+        .map(|c| assumed_kind(c.kind.names().1, c.count, &c.examples))
         .collect();
     if kinds.is_empty() {
         return String::new();
@@ -5280,7 +5309,7 @@ pub fn summary_line(a: &CallersAnswer) -> String {
 /// The words of a callers' context `no`: the whole cone was seen and nothing blocks it (§8.1), or,
 /// with an assumption, never called decided. `--no-dependents` is one too.
 fn no_words(a: &CallersAnswer) -> &'static str {
-    if a.assume_no_dependents || a.page_opener_count > 0 || !a.commit_assumptions.is_empty() {
+    if a.assume_no_dependents || !a.unseen_code.is_empty() || !a.commit_assumptions.is_empty() {
         "no, under an assumption"
     } else {
         crate::engine::vocab::NO_EVERY_CANDIDATE_DECIDED
@@ -5773,7 +5802,7 @@ fn short_answer(a: &CallersAnswer) -> String {
             "{label}: yes ({})",
             plural(a.witness_count, "witness", "witnesses")
         ),
-        ProveAnswer::No if a.page_opener_count > 0 || !a.commit_assumptions.is_empty() => {
+        ProveAnswer::No if !a.unseen_code.is_empty() || !a.commit_assumptions.is_empty() => {
             format!("{label}: no, under an assumption (below)")
         }
         ProveAnswer::No if a.client_user_only => {
@@ -5841,18 +5870,18 @@ fn no_limits(a: &CallersAnswer) -> String {
     } else {
         ""
     };
-    if a.page_opener_count == 0 {
-        return format!("{scope}{}", assumed_words(a));
-    }
-    let more = match a.page_opener_count - a.page_openers.len() {
-        0 => String::new(),
-        n => format!(" and {n} more"),
+    let unseen: Vec<String> = (a.unseen_code.iter())
+        .map(|c| assumed_kind(c.kind.1, c.count, &c.examples))
+        .collect();
+    let unseen = if unseen.is_empty() {
+        String::new()
+    } else {
+        format!(
+            ", assuming that no code the analysis cannot see catches it: {}",
+            unseen.join(", ")
+        )
     };
-    format!(
-        "{scope}, assuming that no caller the analysis cannot see catches it above code that may \
-         open any page: {}{more}",
-        a.page_openers.join(", ")
-    )
+    format!("{scope}{unseen}{}", assumed_words(a))
 }
 
 /// prove's human answer for a callers' context question.

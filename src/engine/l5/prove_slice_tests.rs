@@ -244,7 +244,7 @@ fn e2_match_by_label_value_and_label_name() {
         "{human}"
     );
     // ENG-591's fields are not in a filtered answer: they would need a version of its own.
-    assert_eq!(v["schemaVersion"], "2.23.0");
+    assert_eq!(v["schemaVersion"], "2.27.0");
     assert!(v["payload"]["result"].get("candidateSelectors").is_none());
     assert!(v["payload"]["routine"].get("declarations").is_none());
     assert_eq!(v["payload"]["filter"]["match"], "customer is BLOCKED");

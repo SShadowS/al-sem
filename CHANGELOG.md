@@ -119,9 +119,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   answer line too.
   - `clientUserOnly: true`: the `no` is about a user in the client, not about a test that takes the page
     with a handler. Alone it reads `no (every candidate decided), for a user in the client`.
-  - `assumedPageOpeners` (`count`, `examples`): the `no` assumes that no caller the analysis can't see
-    catches the error above the code named there, which may open any page. It comes only with
-    `--no-dependents`: without it such an error is `unknown` already.
+  - `assumedUnseenCode` (`count`, at most 5 `examples`, and `kinds`, the count per kind): the `no` assumes
+    that no code the analysis can't see catches the error. The kind `opens-any-page` is code that may open
+    any page, and what calls it. The key comes only with `--no-dependents`: without it such an error is
+    `unknown` already.
   - With the last one the answer starts with `no, under an assumption`: such a `no` is not a proof.
     Every `no` under `--no-dependents` starts so, for all three callers' questions.
 - `callers-have-pending-writes` (but for a page's closing triggers, ENG-1125) and
@@ -129,7 +130,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Cost:** a very broad question (thousands of callers above pages) takes up to about x1.11 the
   instructions, each time. The first question in a process that comes to code opening a page by a
   run-time number pays once more: `alsem` then works out what is above such code, and keeps it.
-- `prove`'s schema is 2.22.0. `scripts/verdict-check` counts these two kinds of `no` apart.
+- `prove`'s schema is 2.26.0 (2.27.0 for a filtered answer). `scripts/verdict-check` counts these two kinds of `no` apart.
 
 ### Fixed (ENG-1116: a report named in `roots.config.json` counted with one trigger only)
 

@@ -3486,7 +3486,7 @@ fn unloaded_code_that_may_open_any_page_is_the_named_assumption() {
     // Without the switch the page itself has unseen callers, so there is no `no` to qualify.
     let (v, _) = prove_mode(&w, "Pw Target::R", "callers-intercept-errors", false, false);
     assert_eq!(answer(&v), "unknown", "{v:#}");
-    let openers = &v["payload"]["result"]["assumedPageOpeners"];
+    let openers = &v["payload"]["result"]["assumedUnseenCode"];
     assert!(openers.is_null(), "{v:#}");
     let (v, human) = prove_mode(&w, "Pw Target::R", "callers-intercept-errors", true, false);
     assert_eq!(answer(&v), "no", "{v:#}");
@@ -3496,8 +3496,12 @@ fn unloaded_code_that_may_open_any_page_is_the_named_assumption() {
         "{v:#}"
     );
     // The opener first, then what calls it.
-    let openers = &v["payload"]["result"]["assumedPageOpeners"];
+    let openers = &v["payload"]["result"]["assumedUnseenCode"];
     assert_eq!(openers["count"], 2, "{v:#}");
+    let kinds = serde_json::json!({"opens-any-page": 2});
+    assert_eq!(openers["kinds"], kinds, "{v:#}");
+    // ENG-1099: the key's old name is gone, not kept beside the new one.
+    assert!(!v.to_string().contains("assumedPageOpeners"), "{v:#}");
     let name = |i: usize| openers["examples"][i].as_str().unwrap().to_string();
     assert!(name(0).contains("::OpenAny"), "{v:#}");
     assert!(name(1).contains("::Above"), "{v:#}");
@@ -3505,7 +3509,11 @@ fn unloaded_code_that_may_open_any_page_is_the_named_assumption() {
     assert!(
         line.contains("answer: no, under an assumption — ")
             && line.contains("for a user in the client")
-            && line.contains(&format!("may open any page: {}, {}", name(0), name(1)))
+            && line.contains(&format!(
+                "assuming that no code the analysis cannot see catches it: code that may open any \
+                 page ({} and 1 more)",
+                name(0)
+            ))
             && human.contains("assumptions: assumeNoDependents ("),
         "{human}"
     );
@@ -3665,7 +3673,7 @@ fn a_hidden_caller_blocks_only_above_code_that_opens_this_page() {
             assert_eq!(why, ["hidden-callers"], "{open}: {v:#}");
         } else {
             // The opener of this page is known, and `Page.Run` does not hand the error on.
-            let assumed = !v["payload"]["result"]["assumedPageOpeners"].is_null();
+            let assumed = !v["payload"]["result"]["assumedUnseenCode"].is_null();
             assert_eq!(assumed, open == "Page.RunModal(Id);", "{open}: {v:#}");
         }
     }
