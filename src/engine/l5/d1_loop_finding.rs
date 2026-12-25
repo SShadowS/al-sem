@@ -321,6 +321,7 @@ pub(crate) struct Changed {
     /// The finding, with a line that says so.
     pub finding: Finding,
     new_operations: Vec<String>,
+    maybe_renamed: bool,
     worse_operations: Vec<String>,
     ranks_higher: bool,
 }
@@ -375,6 +376,7 @@ impl Changed {
         Changed {
             finding,
             new_operations: ids(&since.new_operations),
+            maybe_renamed: since.maybe_renamed,
             worse_operations: ids(&since.worse_operations),
             ranks_higher: since.ranks_higher,
         }
@@ -383,6 +385,7 @@ impl Changed {
     pub(crate) fn to_value(&self) -> serde_json::Value {
         serde_json::json!({
             "newOperations": self.new_operations,
+            "maybeRenamed": self.maybe_renamed,
             "worseOperations": self.worse_operations,
             "ranksHigher": self.ranks_higher,
         })

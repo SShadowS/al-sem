@@ -24,6 +24,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The letter case of an entry's `objectId` no longer matters. An app id in another case than in `app.json` made the
   entry useless; such an entry now takes effect, so answers and findings can change with an unchanged file.
 
+### Fixed (ENG-1112: the JSON called a renumbered operation new without a word)
+
+- `changedSinceAccepted` has a new field, `maybeRenamed`. It is `true` when the operations in
+  `newOperations` may only have been renumbered or renamed: at least as many accepted ones are gone.
+  Only the finding's text said so.
+
 ### Fixed (ENG-1110: d1's text counted operations on temporary records at the line's severity)
 
 - When a line in a loop reaches both stored and temporary records of one table, `d1-db-op-in-loop` now
