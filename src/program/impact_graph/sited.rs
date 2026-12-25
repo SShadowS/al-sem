@@ -638,6 +638,22 @@ impl SitedGraph {
         self.node_of(&Key::Hub(Hub::Any))
     }
 
+    /// The hubs of a page chosen at run time (ENG-322): `Page.Run(Id)`, and a run of any kind.
+    pub fn page_run_hubs(&self) -> Vec<u32> {
+        [Some(al_syntax::ir::ObjectKind::Page), None]
+            .into_iter()
+            .filter_map(|k| self.node_of(&Key::Hub(Hub::Run(k))))
+            .collect()
+    }
+
+    pub fn is_page_run_hub(&self, n: u32) -> bool {
+        use al_syntax::ir::ObjectKind;
+        matches!(
+            self.nodes[n as usize],
+            Key::Hub(Hub::Run(None | Some(ObjectKind::Page)))
+        )
+    }
+
     /// ENG-124: `k`'s node, by binary search of the sorted index.
     fn node_of(&self, k: &Key) -> Option<u32> {
         self.node_ix

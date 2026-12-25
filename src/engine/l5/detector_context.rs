@@ -1161,6 +1161,10 @@ pub struct DetectorArtifacts {
     /// (`HandedRecords::kept`).
     pub(crate) handed_records:
         std::sync::OnceLock<crate::engine::l5::pending_writes::HandedRecords>,
+    /// ENG-322: what is above the code that opens a page chosen at run time, kept as above, by
+    /// whether only `RunModal` counts.
+    pub(crate) page_openers:
+        [std::sync::OnceLock<crate::engine::l5::callers_context::PageOpeners>; 2],
 }
 
 /// SCCs and the very graph (`Arc`) they are of. [`DetectorArtifacts::graph_sccs`] refuses them for
@@ -2432,6 +2436,7 @@ pub(crate) fn harvest_detector_artifacts(
         cross_extension_subscribers,
         unknown_reach: std::sync::OnceLock::new(),
         handed_records: std::sync::OnceLock::new(),
+        page_openers: Default::default(),
     };
     if crate::engine::census::enabled() {
         crate::census_hook::mark("census.context");

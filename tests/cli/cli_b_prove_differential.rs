@@ -11,7 +11,7 @@
 //!
 //! ## Acceptance gate
 //!
-//! All 18 × 2 = 36 regular goldens + the 2 dummy-doc goldens (= 38 total) MUST
+//! All 16 × 2 = 32 regular goldens + the 2 dummy-doc goldens (= 34 total) MUST
 //! byte-match. This is ungated: divergence is either a Rust bug to fix or a model
 //! difference to BLOCK — never something to tolerate.
 //!
@@ -177,6 +177,15 @@ const PROVE_CORPUS: &[(&str, &str, &str, &str, u8)] = &[
         "ws-d35.throws-error",
         "OnBeforePrintSafe",
         "throws-error",
+        0,
+    ),
+    // callers-intercept-errors, past a page (ENG-322). Not in `r0-corpus`: a fixture there moves
+    // other golden families too.
+    (
+        "../fixtures/page-errors/ws",
+        "page-errors.callers-intercept-errors",
+        "Check",
+        "callers-intercept-errors",
         0,
     ),
     // dummy-doc case (exit 2)
