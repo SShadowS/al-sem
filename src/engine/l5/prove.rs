@@ -2883,7 +2883,9 @@ fn resolved_target(
 /// coverage reason `call-varies-by-build` and the blocker kind `record-not-known`; 2.17.0 was
 /// taken by the filtered document. 2.20.0 (ENG-345, additive): the blocker kind
 /// `call-may-raise` and `payload.result.notChecked`; 2.19.0 was taken by the filtered document.
-pub const PROVE_SCHEMA_VERSION: &str = "2.20.0";
+/// 2.22.0 (ENG-322, additive): `payload.result.clientUserOnly` and `payload.result.assumedPageOpeners`;
+/// 2.21.0 was taken by the filtered document.
+pub const PROVE_SCHEMA_VERSION: &str = "2.22.0";
 
 /// A filtered prove document's `schemaVersion` (agent-tasks E1, additive:
 /// `payload.filter`, `payload.slice`, slice-shaped evidence rows). An
@@ -2894,7 +2896,8 @@ pub const PROVE_SCHEMA_VERSION: &str = "2.20.0";
 /// 2.17.0: ENG-1056's blocker kind, as unfiltered 2.16.0.
 /// 2.19.0: ENG-1026's coverage reason and blocker kind, as unfiltered 2.18.0.
 /// 2.21.0: ENG-345's additions, as unfiltered 2.20.0.
-pub const PROVE_SLICE_SCHEMA_VERSION: &str = "2.21.0";
+/// 2.23.0: ENG-322's keys, as unfiltered 2.22.0.
+pub const PROVE_SLICE_SCHEMA_VERSION: &str = "2.23.0";
 
 /// Build the DocumentEnvelope<"prove", ProvePayload> as a serde_json::Value,
 /// then serialize with serialize_document_value (sorted keys, null-drop, trailing \n).
@@ -5963,6 +5966,7 @@ pub(crate) fn callers_answer(
         cancel: None,
         unknown: unknown.as_ref(),
         names: &names,
+        page_openers: &det.page_openers,
     };
     // The first by place: the ids are hashes.
     let mut header = roots

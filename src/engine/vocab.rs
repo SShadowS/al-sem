@@ -160,6 +160,7 @@ pub fn blocker(key: &str) -> String {
         "hidden-callers" => "hidden callers",
         "only-open" => "over a hub",
         "order-unknown" => "order not resolved",
+        "client-not-judged" => "not judged by alsem yet",
         "publication-unknown" => "publication data not loaded",
         "unread-publication-file" => "publication file not read",
         "unrecognized-guard" => "guard not recognized",
@@ -388,6 +389,7 @@ pub const REPLACED: &[&str] = &[
     // blocker kinds
     "external-callers",
     "order-unknown",
+    "client-not-judged",
     "publication-unknown",
     "unread-publication-file",
     "unrecognized-guard",
@@ -442,6 +444,7 @@ mod tests {
             "external-callers",
             "only-open",
             "order-unknown",
+            "client-not-judged",
             "unresolved-callsite",
             "open-world-dispatch",
             "non-unconditional-effect-exists",

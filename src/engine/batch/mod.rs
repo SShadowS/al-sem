@@ -208,7 +208,7 @@ type Side = (Result<SideDoc, JobFailure>, Vec<String>);
 /// The driver: hands each job's document and job lines to `done` as the job
 /// finalizes; `done` returns the bytes of the finished outputs it now holds
 /// (the `batch.held` census, D6.3).
-fn drive(jobs: &[&dyn Job], done: &mut dyn FnMut(usize, Doc, Vec<String>) -> u64) {
+pub(crate) fn drive(jobs: &[&dyn Job], done: &mut dyn FnMut(usize, Doc, Vec<String>) -> u64) {
     // A demand is dropped with its view, and with it its workspace read
     // (E12-C2).
     let mut demands: Vec<Vec<Option<ViewDemand>>> = jobs

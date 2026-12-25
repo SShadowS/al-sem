@@ -1393,8 +1393,11 @@ struct ProveCli {
 
     /// Callers' context questions: assume no app outside the program depends
     /// on the workspace, so its public, protected and friend-visible
-    /// procedures have no callers beyond the loaded ones. Without it such a
-    /// caller blocks a `no`. Its own flag, not `--closed-world`; a result
+    /// procedures have no callers beyond the loaded ones, and no app outside
+    /// opens a page. Without it such a caller blocks a `no`. It removes that
+    /// one reason only: an answer that is unknown for another reason too, such
+    /// as page code whose errors `alsem` does not judge yet, stays
+    /// unknown. Its own flag, not `--closed-world`; a result
     /// that relies on it carries `assumptions: ["assume-no-dependents"]`.
     #[arg(long = "no-dependents", default_value_t = false)]
     no_dependents: bool,
