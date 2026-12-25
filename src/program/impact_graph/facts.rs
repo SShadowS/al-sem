@@ -11,10 +11,13 @@ use al_syntax::IdentifierFoldExt;
 use al_syntax::ir::{ObjectDecl, ObjectKind};
 
 use crate::program::graph::ProgramGraph;
-use crate::program::node::{ObjKey, ObjectNodeId, RoutineNodeId};
+use crate::program::node::{AppRef, ObjKey, ObjectNodeId, RoutineNodeId};
 use crate::program::node_extract::ObjectRef;
+use crate::program::resolve::edge::CanonicalSpan;
 use crate::program::resolve::index::{ObjectRefResolution, ResolveIndex};
-use crate::program::resolve::receiver::{ParsedType, classify_type_text, unquote_identifier};
+use crate::program::resolve::receiver::{
+    ParsedType, classify_type_text, receiver_declared_type, strip_namespace, unquote_identifier,
+};
 use crate::snapshot::ParsedUnit;
 
 /// What a declaration may run.
@@ -111,7 +114,19 @@ pub struct SourceFacts {
     /// ENG-1095: the routines some build declares a `CommitBehavior::Ignore` on, by attribute or
     /// by their object's `InherentCommitBehavior`.
     pub ignores_commits: std::collections::HashSet<RoutineNodeId>,
+    /// ENG-1099: the pages (or extensions of them) whose number the source hands on
+    /// ([`pages_out`]), so that code nobody can read may open them, with the first place (path,
+    /// 1-based line); `None` for a page the source does not name. Empty when no loaded app may do
+    /// that ([`super::unread_page_openers`]).
+    pub numbers_out: std::collections::BTreeMap<Option<ObjectNodeId>, (String, u32)>,
+    /// ENG-1099: the pages whose plain number a call gets as an argument. The number is handed on
+    /// where the call may land in such an app.
+    pub numbers_given: Vec<GivenNumber>,
 }
+
+/// A page, the call that gets its number (with its app, as two may have a file of one path) and the
+/// place (path, 1-based line).
+pub type GivenNumber = (ObjectNodeId, (AppRef, CanonicalSpan), (String, u32));
 
 /// Read the facts from every unit in `units` (the workspace and the dependency
 /// bodies). Units whose app is not in `graph` are skipped.
@@ -122,6 +137,21 @@ pub fn extract_source_facts(
     units: &[&ParsedUnit],
 ) -> SourceFacts {
     let mut out = SourceFacts::default();
+    let unread = super::unread_page_openers(graph);
+    let unread_names = (graph.routines.iter())
+        .filter(|r| r.id.params_count > 0 && unread.contains(&r.id.object.app))
+        .map(|r| r.id.name_lc.to_string())
+        .collect();
+    let mut pages: HashMap<i64, Vec<&ObjectNodeId>> = HashMap::new();
+    for o in graph
+        .objects
+        .iter()
+        .filter(|o| o.id.kind == ObjectKind::Page)
+    {
+        if let Some(number) = o.declared_id {
+            pages.entry(number).or_default().push(&o.id);
+        }
+    }
     // Per event subscriber (every `#if` arm of it): the guard all its arms
     // share (the intersection; see `RoutineFacts::table_event_exits`).
     let mut exits: HashMap<RoutineNodeId, crate::program::table_event_guard::EntryExits> =
@@ -143,6 +173,21 @@ pub fn extract_source_facts(
                 app,
                 &crate::program::split_decls::unit_of_parsed(pf),
             );
+            let mut numbers = Vec::new();
+            if !unread.is_empty() {
+                numbers = numbers_out(&pf.file);
+                for (number, line, call) in plain_arguments(&pf.file) {
+                    for page in pages.get(&number).into_iter().flatten() {
+                        let call = CanonicalSpan {
+                            unit: pf.virtual_path.as_str().into(),
+                            start: call.start.into(),
+                            end: call.end.into(),
+                        };
+                        let at = (pf.virtual_path.clone(), line);
+                        out.numbers_given.push(((*page).clone(), (app, call), at));
+                    }
+                }
+            }
             for (obj_ix, obj) in pf.file.objects.iter().enumerate() {
                 let obj_id = ObjectNodeId {
                     app,
@@ -168,6 +213,21 @@ pub fn extract_source_facts(
                         .entry(obj_id.clone())
                         .and_modify(|x| *x &= t)
                         .or_insert(t);
+                }
+                if !unread.is_empty() {
+                    for (page, line) in pages_out(
+                        obj,
+                        &obj_id,
+                        &pf.text,
+                        &numbers,
+                        &unread_names,
+                        graph,
+                        index,
+                    ) {
+                        let at = (pf.virtual_path.clone(), line);
+                        let first = out.numbers_out.entry(page).or_insert_with(|| at.clone());
+                        *first = at.min(first.clone());
+                    }
                 }
                 let of = object_facts(obj, &obj_id, graph, index);
                 if of != ObjectFacts::default() {
@@ -462,6 +522,236 @@ pub(crate) fn first_string_arg(
         }
         _ => None,
     }
+}
+
+/// A page's number as an expression gives it.
+enum PageNumber<'f> {
+    /// `Page::"X"`.
+    Named(&'f str),
+    /// `X.ObjectId()` of this name.
+    Of(&'f str),
+    /// `ObjectId()` of anything else.
+    Any,
+    /// `ObjectId` with nothing before it.
+    Bare,
+}
+
+/// The expressions in `file` that may hand a page's number on, each with its start and 1-based line:
+/// `Page::X`, or `ObjectId()`, whose text holds the number. Not one that a run alsem follows names, one that is only compared, or one in an attribute
+/// (`[EventSubscriber(…, Page::X, …)]` gives it to no code).
+fn numbers_out(file: &al_syntax::ir::AlFile) -> Vec<(usize, u32, PageNumber<'_>)> {
+    use al_syntax::ir::{BinaryOp, ExprId, ExprKind, StmtKind};
+    let start = |e: ExprId| file.ir.expr(e).origin.byte().start;
+    let values = |e| values(file, e);
+    let mut stay = std::collections::HashSet::new();
+    for r in file.objects.iter().flat_map(|o| &o.routines) {
+        for arg in r.attributes_parsed.iter().flat_map(|a| &a.args) {
+            stay.extend(values(*arg).into_iter().map(start));
+        }
+    }
+    for e in file.ir.iter_exprs() {
+        match &e.kind {
+            ExprKind::Binary { op, lhs, rhs } => {
+                use BinaryOp::{Eq, Ge, Gt, In, Le, Lt, Ne};
+                if matches!(op, Eq | Ne | Lt | Le | Gt | Ge | In) {
+                    stay.extend(values(*lhs).into_iter().chain(values(*rhs)).map(start));
+                }
+            }
+            ExprKind::Call { function, args } => {
+                if let ExprKind::Member { object, member, .. } = &file.ir.expr(*function).kind
+                    && let ExprKind::Identifier(to) = &file.ir.expr(*object).kind
+                    && to.eq_fold_identifier("page")
+                    && ["run", "runmodal"]
+                        .iter()
+                        .any(|m| member.eq_fold_identifier(m))
+                {
+                    let page = args.first().map(|p| values(*p)).unwrap_or_default();
+                    stay.extend(page.into_iter().map(start));
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut withs = Vec::new();
+    for s in file.ir.iter_stmts() {
+        match &s.kind {
+            StmtKind::Case { branches, .. } => {
+                let labels = branches.iter().flat_map(|b| &b.patterns);
+                stay.extend(labels.flat_map(|p| values(*p)).map(start));
+            }
+            StmtKind::With { .. } => withs.push(s.origin.byte()),
+            _ => {}
+        }
+    }
+    let named = file.ir.iter_exprs().filter_map(|e| {
+        let page = match &e.kind {
+            ExprKind::DatabaseReference(text) => {
+                let (kind, _) = text.split_once("::")?;
+                (kind.trim().eq_fold_identifier("page")).then_some(PageNumber::Named(text))?
+            }
+            ExprKind::Member { object, member, .. } if is_object_id(member) => {
+                match &file.ir.expr(*object).kind {
+                    ExprKind::Identifier(n) | ExprKind::QuotedIdentifier(n) => PageNumber::Of(n),
+                    _ => PageNumber::Any,
+                }
+            }
+            // `with PageVar do … ObjectId()`.
+            ExprKind::Identifier(n) | ExprKind::QuotedIdentifier(n) if is_object_id(n) => {
+                let at = e.origin.byte().start;
+                if withs.iter().any(|w| w.contains(&at)) {
+                    PageNumber::Any
+                } else {
+                    PageNumber::Bare
+                }
+            }
+            _ => return None,
+        };
+        Some((e.origin.byte().start, e.origin.start.row + 1, page))
+    });
+    named.filter(|(at, ..)| !stay.contains(at)).collect()
+}
+
+fn is_object_id(name: &str) -> bool {
+    name.trim_matches('"').eq_fold_identifier("objectid")
+}
+
+/// The expressions `e` may stand for: through parentheses, lists, ranges and `? :`.
+fn values(file: &al_syntax::ir::AlFile, e: al_syntax::ir::ExprId) -> Vec<al_syntax::ir::ExprId> {
+    use al_syntax::ir::ExprKind;
+    let (mut out, mut next) = (Vec::new(), vec![e]);
+    while let Some(e) = next.pop() {
+        match &file.ir.expr(e).kind {
+            ExprKind::Parenthesized(x) => next.push(*x),
+            ExprKind::List(xs) => next.extend(xs),
+            ExprKind::RangeExpr { start, end } => next.extend([*start, *end]),
+            ExprKind::Ternary {
+                then_value,
+                else_value,
+                ..
+            } => next.extend([*then_value, *else_value]),
+            _ => out.push(e),
+        }
+    }
+    out
+}
+
+/// The plain numbers `file` gives as an argument, each with its 1-based line and the call.
+fn plain_arguments(
+    file: &al_syntax::ir::AlFile,
+) -> impl Iterator<Item = (i64, u32, &al_syntax::ir::Origin)> {
+    use al_syntax::ir::{ExprKind, Literal};
+    let calls = file.ir.iter_exprs().filter_map(|e| match &e.kind {
+        ExprKind::Call { args, .. } => Some((&e.origin, args)),
+        _ => None,
+    });
+    calls.flat_map(move |(call, args)| {
+        (args.iter().flat_map(|a| values(file, *a))).filter_map(move |e| {
+            let e = file.ir.expr(e);
+            match &e.kind {
+                ExprKind::Literal(Literal::Int(n)) => {
+                    Some((n.parse().ok()?, e.origin.start.row + 1, call))
+                }
+                _ => None,
+            }
+        })
+    })
+}
+
+/// The pages of [`SourceFacts::numbers_out`] that `obj`, with id `from`, hands on, each with its
+/// 1-based line. `numbers` are its file's ([`numbers_out`]), `text` is that file, and `unread_names`
+/// are the folded names of the routines with parameters of the apps nobody can read.
+fn pages_out(
+    obj: &ObjectDecl,
+    from: &ObjectNodeId,
+    text: &str,
+    numbers: &[(usize, u32, PageNumber<'_>)],
+    unread_names: &std::collections::HashSet<String>,
+    graph: &ProgramGraph,
+    index: &ResolveIndex,
+) -> Vec<(Option<ObjectNodeId>, u32)> {
+    let mut out = Vec::new();
+    // Every page a name may mean: two pages of one name are two pages, not any page.
+    let objects =
+        |r: &ObjectRef| index.object_ref_candidates(graph, from.clone(), ObjectKind::Page, r);
+    let own_object_id = obj.routines.iter().any(|r| is_object_id(&r.name));
+    let inside = obj.origin.byte();
+    for (at, line, number) in numbers.iter().filter(|(at, ..)| inside.contains(at)) {
+        // The declared type of a variable in the routine around it.
+        let typed = |name: &str| {
+            let routine = (obj.routines.iter()).find(|r| r.origin.byte().contains(at))?;
+            receiver_declared_type(&name.fold_identifier(), routine, &obj.globals)
+                .map(classify_type_text)
+        };
+        let pages = match number {
+            PageNumber::Named(page) => objects(&property_object_ref(page)),
+            PageNumber::Of(name) if name.eq_fold_identifier("currpage") => vec![from.clone()],
+            PageNumber::Of(name) => match typed(name) {
+                Some(ParsedType::Object {
+                    kind: ObjectKind::Page,
+                    object_ref,
+                }) => objects(&object_ref),
+                Some(_) => continue,
+                // The platform's own objects, and a record without a declaration.
+                None if ["currreport", "currxmlport", "rec", "xrec"]
+                    .into_iter()
+                    .chain(obj.dataitems.iter().map(|(item, _)| item.as_str()))
+                    .any(|n| n.eq_fold_identifier(name.trim_matches('"'))) =>
+                {
+                    continue;
+                }
+                None => {
+                    out.push((None, *line));
+                    continue;
+                }
+            },
+            // A procedure or variable of that name.
+            PageNumber::Bare if own_object_id || typed("objectid").is_some() => continue,
+            PageNumber::Any | PageNumber::Bare => {
+                out.push((None, *line));
+                continue;
+            }
+        };
+        out.extend(pages.into_iter().map(|p| (Some(p), *line)));
+    }
+    // Outside a routine (a field's source, a property) the IR keeps how many arguments a call has,
+    // not which, and makes no edge: a name one of those apps has is enough.
+    for c in (obj.declared_calls.iter()).filter(|c| c.args.unwrap_or(0) > 0) {
+        if unread_names.contains(&c.name.fold_identifier()) || names_a_page(text, c) {
+            out.push((None, c.origin.start.row + 1));
+        }
+    }
+    // `Page.RunModal(0, Rec)` opens a table's pages: no number needed.
+    if matches!(obj.kind, ObjectKind::Table | ObjectKind::TableExtension) {
+        for p in (obj.properties.iter())
+            .filter(|p| p.name == "lookuppageid" || p.name == "drilldownpageid")
+        {
+            let page = property_object_ref(strip_namespace(&p.value));
+            let line = p.origin.start.row + 1;
+            out.extend((objects(&page).into_iter()).map(|page| (Some(page), line)));
+        }
+    }
+    out
+}
+
+/// Whether the arguments of `c`, in the file `text`, hold `Page::X` or `ObjectId`.
+fn names_a_page(text: &str, c: &al_syntax::ir::DeclaredCall) -> bool {
+    let (mut depth, mut quote, mut args) = (0, None, String::new());
+    for ch in text[c.origin.byte().end..].chars() {
+        match (quote, ch) {
+            (Some(q), _) if q == ch => quote = None,
+            // A name in quotes, not a text: `Pg."ObjectId"(false)`.
+            (Some('"'), _) => args.push(ch),
+            (Some(_), _) => {}
+            (None, '\'' | '"') => quote = Some(ch),
+            (None, '(') => depth += 1,
+            (None, ')') if depth <= 1 => break,
+            (None, ')') => depth -= 1,
+            (None, _) if ch.is_whitespace() => {}
+            (None, _) => args.push(ch),
+        }
+    }
+    let args = args.fold_identifier();
+    args.contains("page::") || args.contains("objectid")
 }
 
 /// A property's object reference: `"Customer List"`, `22`, `Page::"X"`.

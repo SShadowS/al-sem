@@ -2943,8 +2943,10 @@ fn resolved_target(
 /// 2.22.0 (ENG-322, additive): `payload.result.clientUserOnly` and `payload.result.assumedPageOpeners`;
 /// 2.21.0 was taken by the filtered document. 2.24.0 (ENG-1095, additive):
 /// `payload.result.assumedCommitsNotIgnored` (`count`, `examples`, `kinds`) and the assumption
-/// `commits-not-ignored`; 2.23.0 was taken by the filtered document.
-pub const PROVE_SCHEMA_VERSION: &str = "2.24.0";
+/// `commits-not-ignored`; 2.23.0 was taken by the filtered document. 2.26.0 (ENG-1099):
+/// `assumedPageOpeners` is now `assumedUnseenCode`, with `kinds` (the count per kind) beside
+/// `count` and `examples`.
+pub const PROVE_SCHEMA_VERSION: &str = "2.26.0";
 
 /// A filtered prove document's `schemaVersion` (agent-tasks E1, additive:
 /// `payload.filter`, `payload.slice`, slice-shaped evidence rows). An
@@ -2956,7 +2958,8 @@ pub const PROVE_SCHEMA_VERSION: &str = "2.24.0";
 /// 2.19.0: ENG-1026's coverage reason and blocker kind, as unfiltered 2.18.0.
 /// 2.21.0: ENG-345's additions, as unfiltered 2.20.0.
 /// 2.23.0: ENG-322's keys, as unfiltered 2.22.0.
-pub const PROVE_SLICE_SCHEMA_VERSION: &str = "2.23.0";
+/// 2.27.0: `assumedUnseenCode`, as unfiltered 2.26.0.
+pub const PROVE_SLICE_SCHEMA_VERSION: &str = "2.27.0";
 
 /// Build the DocumentEnvelope<"prove", ProvePayload> as a serde_json::Value,
 /// then serialize with serialize_document_value (sorted keys, null-drop, trailing \n).

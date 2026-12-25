@@ -3531,6 +3531,332 @@ fn with_dependency(
     t.join("ws")
 }
 
+/// An `.app` package of these files.
+fn package(files: &[(&str, &str)]) -> Vec<u8> {
+    use std::io::Write as _;
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    let mut zip = zip::ZipWriter::new(&mut bytes);
+    let opts =
+        zip::write::SimpleFileOptions::default().last_modified_time(zip::DateTime::default());
+    for (name, text) in files {
+        zip.start_file(*name, opts).unwrap();
+        zip.write_all(text.as_bytes()).unwrap();
+    }
+    zip.finish().unwrap();
+    let mut package = vec![0u8; 40];
+    package.extend_from_slice(bytes.get_ref());
+    package
+}
+
+/// ENG-1099: a loaded app without source may open a page in a trap by the number our code hands on. It
+/// does not know our page, so no symbol shows it: never a `no` then. A number that stays in code alsem
+/// reads keeps the `no`, which names the app: the number may come from data. An app without any code
+/// (Microsoft's `Application` has no object at all) opens nothing and is not named. One that depends on
+/// ours can open the page by name, so it is named with nothing public too.
+#[test]
+fn a_page_number_handed_on_beside_an_app_without_source_blocks() {
+    const CODEUNIT: &str = r#","Codeunits":[{"Id":50250,"Name":"P Open","Methods":[{"Id":1,"Name":"TryOpen","Attributes":[{"Name":"TryFunction"}],"ReturnTypeDefinition":{"Name":"Boolean"},"Parameters":[{"Name":"PageId","TypeDefinition":{"Name":"Integer"}}]},{"Id":2,"Name":"Open","Parameters":[{"Name":"PageId","TypeDefinition":{"Name":"Integer"}}]},{"Id":3,"Name":"Show","Parameters":[{"Name":"T","TypeDefinition":{"Name":"Text"}}]},{"Id":4,"Name":"OnAsk","Attributes":[{"Name":"IntegrationEvent","Arguments":[{"Value":"False"},{"Value":"False"}]}],"Parameters":[{"Name":"PageId","IsVar":true,"TypeDefinition":{"Name":"Integer"}}]}]},{"Id":50121,"Name":"P Same"}],"Reports":[{"Id":50254,"Name":"P Rep"}],"Tables":[{"Id":50253,"Name":"P Setup","Fields":[{"Id":1,"Name":"Number","TypeDefinition":{"Name":"Integer"}}],"Methods":[{"Id":5,"Name":"OpenPage","Parameters":[{"Name":"PageId","TypeDefinition":{"Name":"Integer"}}]},{"Id":6,"Name":"Get","Parameters":[{"Name":"PageId","TypeDefinition":{"Name":"Integer"}},{"Name":"Modal","TypeDefinition":{"Name":"Boolean"}}]}]}]"#;
+    // Symbols list a codeunit without a public method, and an internal one, as well.
+    const QUIET: &str = r#","Codeunits":[{"Id":50252,"Name":"P Quiet"}]"#;
+    const CARD: &str = r#","Pages":[{"Id":50260,"Name":"P Card"}]"#;
+    const ENUM: &str =
+        r#","EnumTypes":[{"Id":50251,"Name":"P Kind","Values":[{"Name":"A","Ordinal":0}]}]"#;
+    let page = page_with("OnOpenPage()");
+    let target = TARGET.replace("\n{\n", "\n{\n    Access = Internal;\n");
+    let code = |stmts: &str| {
+        cu(
+            50110,
+            "C1",
+            &format!(
+                "    local procedure P()\n    var\n        D: Codeunit \"P Open\";\n        Id: Integer;\n        T: Text;\n        \
+                 Pg: Page \"Pw Page\";\n        Pages: array[2] of Page \"Pw Page\";\n        R: Record \"Pw Rec\";\n        \
+                 Own: Codeunit \"Pw Target\";\n        \"D Q\": Codeunit \"P Open\";\n        Ds: array[2] of Codeunit \"P Open\";\n        \
+                 S: Record \"P Setup\";\n        \"Pg Q\": Page \"Pw Page\";\n        Rp: Report \"P Rep\";\n        OBJECTID: Integer;\n    \
+                 begin\n        {stmts}\n    end;\n\n    local procedure GetD() D: Codeunit \"P Open\"\n    begin\n    end;\n\n    \
+                 local procedure Keep(N: Integer)\n    begin\n    end;\n\n    [IntegrationEvent(false, false)]\n    \
+                 local procedure OnOpen(N: Integer)\n    begin\n    end;"
+            ),
+        )
+    };
+    // The app's own procedure, called by its bare name.
+    let inherited = "tableextension 50131 \"Pw Setup\" extends \"P Setup\"\n{\n    procedure Go()\n    begin\n        \
+                     OpenPage(50121);\n    end;\n}\n"
+        .to_string();
+    let table = |property: &str| {
+        format!(
+            "table 50129 \"Pw Look\"\n{{\n    {property} = \"Pw Page\";\n    fields\n    {{\n        field(1; K; Integer) {{ }}\n    \
+             }}\n}}\n"
+        )
+    };
+    let subscriber = cu(
+        50110,
+        "C1",
+        "    [EventSubscriber(ObjectType::Codeunit, Codeunit::\"P Open\", 'OnAsk', '', false, false)]\n    local procedure \
+         Asked(var PageId: Integer)\n    begin\n        PageId := Page::\"Pw Page\";\n    end;",
+    );
+    let returned = cu(
+        50110,
+        "C1",
+        "    procedure Number(): Integer\n    begin\n        exit(Page::\"Pw Page\");\n    end;",
+    );
+    let number_returned = returned.replace("Page::\"Pw Page\"", "50121");
+    let attribute = cu(
+        50110,
+        "C1",
+        "    [EventSubscriber(ObjectType::Page, Page::\"Pw Page\", 'OnClosePageEvent', '', false, false)]\n    local \
+         procedure Closed()\n    begin\n    end;",
+    );
+    let tells = "    procedure Tell()\n    var\n        D: Codeunit \"P Open\";\n    begin\n        \
+                 D.Show(CurrPage.ObjectId(false));\n    end;\n}\n";
+    let from_extension = format!("pageextension 50124 \"Pw Ext\" extends \"Pw Page\"\n{{\n{tells}");
+    let from_other_page = format!("page 50125 \"Pw Other\"\n{{\n{tells}");
+    let from_report =
+        format!("report 50126 \"Pw Rep\"\n{{\n{tells}").replace("CurrPage", "CurrReport");
+    let handed = "Id := Page::\"Pw Page\";";
+    // A page field's source: outside any routine.
+    let field = |source: &str| {
+        format!(
+            "page 50127 \"Pw Field\"\n{{\n    layout\n    {{\n        area(Content)\n        {{\n            field(F; {source}) {{ }}\n        \
+             }}\n    }}\n    var\n        D: Codeunit \"P Open\";\n        Own: Codeunit \"Pw Target\";\n\n    \
+             local procedure Flag(T: Text; N: Integer): Boolean\n    begin\n    end;\n}}\n"
+        )
+    };
+    // The page of the app without source, opened by it; and our page, by the same extension.
+    let extends = |base: &str| {
+        page_with("OnOpenPage()")
+            .replace(
+                "page 50121 \"Pw Page\"",
+                &format!("pageextension 50128 \"Pw More\" extends \"{base}\""),
+            )
+            .replace("    SourceTable = \"Pw Rec\";\n", "")
+    };
+    // Two pages of this name, ours and a dependency's: neither is the page asked about.
+    let twin = format!(
+        "page 50130 \"Twin\"\n{{\n}}\n{}",
+        code("Id := Page::\"Twin\";")
+    );
+    // The table's event, on the table of that app, has a subscriber.
+    let validated = code("S.Validate(Number, 50121); // subscribed")
+        + &cu(
+            50111,
+            "C2",
+            "    [EventSubscriber(ObjectType::Table, Database::\"P Setup\", 'OnAfterValidateEvent', 'Number', false, false)]\n    \
+             local procedure Validated(var Rec: Record \"P Setup\")\n    begin\n    end;",
+        );
+    // The page's event has a subscriber too.
+    let opened = |stmts: &str| {
+        code(stmts)
+            + &cu(
+                50111,
+                "C2",
+                "    [EventSubscriber(ObjectType::Page, Page::\"Pw Page\", 'OnOpenPageEvent', '', false, false)]\n    \
+                 local procedure Opened(var Rec: Record \"Pw Rec\")\n    begin\n    end;",
+            )
+    };
+    const NO: &str = "";
+    const ITS: &str = " may hand on its number, and an app without source (Pack Dep) may open it";
+    const ANY: &str =
+        " may hand on any page's number, and an app without source (Pack Dep) may open it";
+    const OWNER: &str = "it belongs to Pack Dep, an app without source, which may open it";
+    let mut wrong: Vec<String> = Vec::new();
+    // (code beside the page, the objects of the app without source, why that blocks)
+    for (what, objects, why) in [
+        (code("if D.TryOpen(Page::\"Pw Page\") then;"), CODEUNIT, ITS),
+        (
+            code("Id := Page::\"Pw Page\";\n        D.Open(Id);"),
+            CODEUNIT,
+            ITS,
+        ),
+        (code("D.Open(Page::\"Pw Page\" + 0);"), CODEUNIT, ITS),
+        (from_extension, CODEUNIT, ITS),
+        (subscriber, CODEUNIT, ITS),
+        (returned, CODEUNIT, ITS),
+        (table("LookupPageId"), CODEUNIT, ITS),
+        (table("DrillDownPageId"), CODEUNIT, ITS),
+        (
+            table("LookupPageId").replace("= \"", "= Pw.Pages.\""),
+            CODEUNIT,
+            ITS,
+        ),
+        (code("Page.Run(Page::\"Pw Page\");"), CODEUNIT, NO),
+        (code("Page.RunModal((Page::\"Pw Page\"));"), CODEUNIT, NO),
+        (code("if Id = Page::\"Pw Page\" then;"), CODEUNIT, NO),
+        (code("if Id in [Page::\"Pw Page\", 5] then;"), CODEUNIT, NO),
+        (
+            code("case Id of\n            Page::\"Pw Page\":\n                ;\n        end;"),
+            CODEUNIT,
+            NO,
+        ),
+        (attribute, CODEUNIT, NO),
+        (from_other_page, CODEUNIT, NO),
+        (from_report, CODEUNIT, NO),
+        (twin, CODEUNIT, NO),
+        // A plain number is a page's only where the app without source gets it.
+        (code("D.Open((50121));"), CODEUNIT, ITS),
+        (code("\"D Q\".Open(50121);"), CODEUNIT, ITS),
+        (code("Ds[1].Open(50121);"), CODEUNIT, ITS),
+        (code("GetD().Open(50121);"), CODEUNIT, ITS),
+        (code("with D do\n            Open(50121);"), CODEUNIT, ITS),
+        (code("S.OpenPage(50121);"), CODEUNIT, ITS),
+        (inherited, CODEUNIT, ITS),
+        // The table's own `Get` may take it, and such an app may subscribe to the event.
+        (code("S.Get(50121, true);"), CODEUNIT, ITS),
+        (code("OnOpen(50121);"), CODEUNIT, ITS),
+        // Not known where it lands.
+        (code("Own.Missing(50121);"), CODEUNIT, ITS),
+        (code("D.Open(50122);"), CODEUNIT, NO),
+        (code("Id := 50121;"), CODEUNIT, NO),
+        (code("T := CopyStr(T, 1, 50121);"), CODEUNIT, NO),
+        (code("Codeunit.Run(50121);"), CODEUNIT, NO),
+        (code("StartSession(Id, 50121);"), CODEUNIT, NO),
+        (code("Keep(50121);"), CODEUNIT, NO),
+        (code("S.Validate(Number, 50121);"), CODEUNIT, NO),
+        (validated, CODEUNIT, NO),
+        (opened("Page.RunModal(50121);"), CODEUNIT, NO),
+        (
+            opened("Page.RunModal(50121);\n        D.Open(50121);"),
+            CODEUNIT,
+            ITS,
+        ),
+        (number_returned, CODEUNIT, NO),
+        // `ObjectId()` is what its variable is.
+        (code("T := Pg.ObjectId(false);"), CODEUNIT, ITS),
+        (code("T := Pg.\"ObjectId\"(false);"), CODEUNIT, ITS),
+        (code("T := \"Pg Q\".ObjectId(false);"), CODEUNIT, ITS),
+        (code("T := R.ObjectId;"), CODEUNIT, NO),
+        (code("T := Rp.ObjectId(false);"), CODEUNIT, NO),
+        (code("T := Rec.ObjectId;"), CODEUNIT, NO),
+        (code("OBJECTID := 1;"), CODEUNIT, NO),
+        (code("T := Pages[1].ObjectId(false);"), CODEUNIT, ANY),
+        (
+            code("T := Pages[1].ObjectId(false);\n        Id := Page::\"Pw Page\";"),
+            CODEUNIT,
+            ITS,
+        ),
+        (
+            code("with Pg do\n            T := ObjectId(false);"),
+            CODEUNIT,
+            ANY,
+        ),
+        (
+            code("with Pg do\n            T := ObjectId;"),
+            CODEUNIT,
+            ANY,
+        ),
+        // Outside a routine only the text of the arguments is known.
+        (field("Flag(Pg.\"ObjectId\"(false), 1)"), CODEUNIT, ANY),
+        (field("D.TryOpen(Page::\"Pw Page\")"), CODEUNIT, ANY),
+        (field("D.TryOpen(Rec.K)"), CODEUNIT, ANY),
+        (field("Flag(')', Page :: \"Pw Page\")"), CODEUNIT, ANY),
+        (field("Flag('Page::', 1)"), CODEUNIT, NO),
+        (field("D.TryOpen()"), CODEUNIT, NO),
+        (field("Own.Total(1)"), CODEUNIT, NO),
+        (extends("P Card"), CARD, OWNER),
+        (extends("Pw Page"), CARD, NO),
+        (code("Id := 1;"), QUIET, NO),
+        (code(handed), ENUM, NO),
+        (code(handed), "", NO),
+    ] {
+        let blocks = why != NO;
+        let t = tempfile::tempdir().unwrap();
+        let files = [
+            ("Target.al", target.as_str()),
+            ("Page.al", page.as_str()),
+            ("C.al", what.as_str()),
+        ];
+        let w = with_dependency(t.path(), &["page 50290 \"Twin\"\n{\n}\n"], &files);
+        let guid = "0a5e0000-0000-0000-0000-00000000a0e0";
+        let symbols = format!(
+            r#"{{"RuntimeVersion":"13.0","AppId":"{guid}","Name":"Pack Dep","Publisher":"probe","Version":"1.0.0.0"{objects}}}"#
+        );
+        // Our app depends on the package, or the package on ours.
+        let dependent = objects == QUIET;
+        let needs = if dependent {
+            r#"<Dependencies><Dependency Id="0a5e0000-0000-0000-0000-00000000a001" Name="CallersWs" Publisher="probe" MinVersion="1.0.0.0" /></Dependencies>"#
+        } else {
+            ""
+        };
+        let manifest = format!(
+            r#"<?xml version="1.0" encoding="utf-8"?><Package xmlns="http://schemas.microsoft.com/navx/2015/manifest"><App Id="{guid}" Name="Pack Dep" Publisher="probe" Version="1.0.0.0" Runtime="13.0" />{needs}</Package>"#
+        );
+        std::fs::create_dir_all(w.join(".alpackages")).unwrap();
+        std::fs::write(
+            w.join(".alpackages/probe_Pack Dep_1.0.0.0.app"),
+            package(&[
+                ("NavxManifest.xml", &manifest),
+                ("SymbolReference.json", &symbols),
+            ]),
+        )
+        .unwrap();
+        let app = std::fs::read_to_string(w.join("app.json")).unwrap();
+        let both = app.replace(
+            "\"dependencies\":[",
+            &format!(
+                r#""dependencies":[{{"id":"{guid}","name":"Pack Dep","publisher":"probe","version":"1.0.0.0"}},"#
+            ),
+        );
+        assert_ne!(app, both);
+        if !dependent {
+            std::fs::write(w.join("app.json"), both).unwrap();
+        }
+        for switch in [false, true] {
+            let at = format!("{switch} {objects:.12} {what}");
+            let (v, human) = prove_mode(
+                &w,
+                "Pw Target::R",
+                "callers-intercept-errors",
+                switch,
+                false,
+            );
+            let r = &v["payload"]["result"];
+            let opened: Vec<&str> = (r["blockedBy"].as_array().unwrap().iter())
+                .filter(|b| b["kind"] == "order-unknown")
+                .map(|b| b["detail"].as_str().unwrap())
+                .collect();
+            // All such rows at once, each with its own code only.
+            if opened.len() != usize::from(blocks) || !opened.iter().all(|d| d.contains(why)) {
+                let field = what.lines().find(|l| l.contains("field(F;"));
+                let body = what.split_once("begin\n").map(|(_, c)| c);
+                let body = body.and_then(|c| c.split("end;").next());
+                let body = body.filter(|c| !c.trim().is_empty());
+                let code = field.or(body).unwrap_or(&what);
+                let code = code.split_whitespace().collect::<Vec<_>>().join(" ");
+                wrong.push(format!(
+                    "{switch} {objects:.12} {code} => {opened:?}, not {why}"
+                ));
+                continue;
+            }
+            if let [detail] = opened[..] {
+                // The place it names is the line that hands the number on.
+                if why != OWNER {
+                    let (_, line) = detail.split_once("C.al:").unwrap();
+                    let line: usize = line[..line.find(' ').unwrap()].parse().unwrap();
+                    let text = what.lines().nth(line - 1).unwrap();
+                    assert!(
+                        ["Page::", "50121", "ObjectId", "PageId", "field(F"]
+                            .iter()
+                            .any(|n| text.contains(n)),
+                        "{at}: {detail}"
+                    );
+                }
+            }
+            let want = if blocks || !switch { "unknown" } else { "no" };
+            assert_eq!(answer(&v), want, "{at}: {v:#}");
+            // Only a `no` rests on it, and only where the app has code.
+            let named = serde_json::json!({
+                "count": 1, "examples": ["Pack Dep"], "kinds": {"unread-app-opens-page": 1},
+            });
+            let assumed = want == "no" && [CODEUNIT, QUIET, CARD].contains(&objects);
+            assert_eq!(r["assumedUnseenCode"] == named, assumed, "{at}: {v:#}");
+            assert_eq!(r["assumedUnseenCode"].is_null(), !assumed, "{at}: {v:#}");
+            let words = "assuming that no code the analysis cannot see catches it: an app without \
+                         source that may open the page (Pack Dep)";
+            assert_eq!(human.contains(words), assumed, "{at}: {human}");
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// A dependency's codeunit that opens a page chosen at run time, and what calls it.
 const DEP_OPENER: &str = "codeunit 50200 \"Dep Opener\"\n{\n    Access = Internal;\n\n    procedure OpenAny(PageId: Integer)\n    \
          begin\n        Page.RunModal(PageId);\n    end;\n\n    procedure Above()\n    begin\n        \
@@ -3547,7 +3873,7 @@ fn unloaded_code_that_may_open_any_page_is_the_named_assumption() {
     // Without the switch the page itself has unseen callers, so there is no `no` to qualify.
     let (v, _) = prove_mode(&w, "Pw Target::R", "callers-intercept-errors", false, false);
     assert_eq!(answer(&v), "unknown", "{v:#}");
-    let openers = &v["payload"]["result"]["assumedPageOpeners"];
+    let openers = &v["payload"]["result"]["assumedUnseenCode"];
     assert!(openers.is_null(), "{v:#}");
     let (v, human) = prove_mode(&w, "Pw Target::R", "callers-intercept-errors", true, false);
     assert_eq!(answer(&v), "no", "{v:#}");
@@ -3557,8 +3883,12 @@ fn unloaded_code_that_may_open_any_page_is_the_named_assumption() {
         "{v:#}"
     );
     // The opener first, then what calls it.
-    let openers = &v["payload"]["result"]["assumedPageOpeners"];
+    let openers = &v["payload"]["result"]["assumedUnseenCode"];
     assert_eq!(openers["count"], 2, "{v:#}");
+    let kinds = serde_json::json!({"opens-any-page": 2});
+    assert_eq!(openers["kinds"], kinds, "{v:#}");
+    // ENG-1099: the key's old name is gone, not kept beside the new one.
+    assert!(!v.to_string().contains("assumedPageOpeners"), "{v:#}");
     let name = |i: usize| openers["examples"][i].as_str().unwrap().to_string();
     assert!(name(0).contains("::OpenAny"), "{v:#}");
     assert!(name(1).contains("::Above"), "{v:#}");
@@ -3566,7 +3896,11 @@ fn unloaded_code_that_may_open_any_page_is_the_named_assumption() {
     assert!(
         line.contains("answer: no, under an assumption — ")
             && line.contains("for a user in the client")
-            && line.contains(&format!("may open any page: {}, {}", name(0), name(1)))
+            && line.contains(&format!(
+                "assuming that no code the analysis cannot see catches it: code that may open any \
+                 page ({} and 1 more)",
+                name(0)
+            ))
             && human.contains("assumptions: assumeNoDependents ("),
         "{human}"
     );
@@ -3726,7 +4060,7 @@ fn a_hidden_caller_blocks_only_above_code_that_opens_this_page() {
             assert_eq!(why, ["hidden-callers"], "{open}: {v:#}");
         } else {
             // The opener of this page is known, and `Page.Run` does not hand the error on.
-            let assumed = !v["payload"]["result"]["assumedPageOpeners"].is_null();
+            let assumed = !v["payload"]["result"]["assumedUnseenCode"].is_null();
             assert_eq!(assumed, open == "Page.RunModal(Id);", "{open}: {v:#}");
         }
     }
@@ -4043,7 +4377,6 @@ fn the_analyzed_direct_callers_are_one_hop_up() {
 /// The fixture's workspace in a temporary folder, with the dependency packed
 /// as a symbol-only `.app`. The folder must outlive the use.
 fn isolated_ws() -> (tempfile::TempDir, std::path::PathBuf) {
-    use std::io::Write;
     let fixture =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/isolated-events");
     let t = tempfile::tempdir().unwrap();
@@ -4059,19 +4392,10 @@ fn isolated_ws() -> (tempfile::TempDir, std::path::PathBuf) {
     let manifest = format!(
         r#"<?xml version="1.0" encoding="utf-8"?><Package xmlns="http://schemas.microsoft.com/navx/2015/manifest"><App Id="{guid}" Name="Iso Dep" Publisher="probe" Version="1.0.0.0" Runtime="13.0" /></Package>"#
     );
-    let mut bytes = std::io::Cursor::new(Vec::new());
-    {
-        let mut zip = zip::ZipWriter::new(&mut bytes);
-        let opts =
-            zip::write::SimpleFileOptions::default().last_modified_time(zip::DateTime::default());
-        zip.start_file("NavxManifest.xml", opts).unwrap();
-        zip.write_all(manifest.as_bytes()).unwrap();
-        zip.start_file("SymbolReference.json", opts).unwrap();
-        zip.write_all(symbols.as_bytes()).unwrap();
-        zip.finish().unwrap();
-    }
-    let mut out = vec![0u8; 40];
-    out.extend_from_slice(bytes.get_ref());
+    let out = package(&[
+        ("NavxManifest.xml", &manifest),
+        ("SymbolReference.json", &symbols),
+    ]);
     std::fs::create_dir_all(ws.join(".alpackages")).unwrap();
     std::fs::write(ws.join(".alpackages/probe_Iso Dep_1.0.0.0.app"), out).unwrap();
     (t, ws)

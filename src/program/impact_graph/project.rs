@@ -16,7 +16,8 @@ use crate::program::node::{AppRef, ObjectNodeId, RoutineNodeId};
 use crate::program::node_extract::{Access, ObjectNode, ObjectRef, PageControlKind, RoutineNode};
 use crate::program::resolve::decl_surface::DeclSurface;
 use crate::program::resolve::edge::{
-    AbiRoutineKey, Condition, DispatchShape, EdgeKind, EvidenceKind, OpenBound, Route, RouteTarget,
+    AbiRoutineKey, CanonicalSpan, Condition, DispatchShape, EdgeKind, EvidenceKind, OpenBound,
+    Route, RouteTarget,
 };
 use crate::program::resolve::event::PublisherKind;
 use crate::program::resolve::full::{FieldRefValidate, ObligationId, ObligationKind};
@@ -1335,6 +1336,74 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// ENG-1099: the page nodes whose number the source hands on. A page extension's own number is
+    /// the page's.
+    fn page_numbers(&mut self) {
+        let mut out = self.inp.facts.numbers_out.clone();
+        let given = &self.inp.facts.numbers_given;
+        if !given.is_empty() {
+            // Whether each of those calls stays in code alsem reads. One without an edge may not.
+            let mut stays: HashMap<(AppRef, &CanonicalSpan), Option<bool>> =
+                (given.iter().map(|(_, (app, call), _)| ((*app, call), None))).collect();
+            let unread = super::unread_page_openers(self.inp.graph);
+            for ce in self.inp.edges.all_edges() {
+                let call = (ce.edge.from.object.app, &ce.edge.site.span);
+                if let Some(stays) = stays.get_mut(&call) {
+                    // An object's run or start hands its code no number (`Codeunit.Run(50121)` names
+                    // one), nor does a table's or page's event: the site's own edge says where the
+                    // call lands.
+                    let run = matches!(
+                        ce.edge.kind,
+                        EdgeKind::Run
+                            | EdgeKind::BackgroundStart
+                            | EdgeKind::TableEvent
+                            | EdgeKind::PlatformEvent
+                    );
+                    // A table's own procedure may take a record operation's call.
+                    let facts = self.inp.edges.site_facts.get(&ce.obligation_id());
+                    let own = facts.map_or(&[][..], |f| f.rare().table_procedure.as_slice());
+                    let read = run
+                        || ce.edge.routes.iter().chain(own).all(|r| {
+                            r.evidence.kind() != EvidenceKind::Unknown
+                                && match &r.target {
+                                    // An event may reach a subscriber no symbol shows.
+                                    RouteTarget::Routine(to) => {
+                                        !unread.contains(&to.object.app)
+                                            && (self.rtn_by_id.get(to))
+                                                .is_none_or(|n| n.publisher_kind.is_none())
+                                    }
+                                    RouteTarget::AbiSymbol { key } => !unread.contains(&key.app),
+                                    RouteTarget::Builtin(_) => true,
+                                    RouteTarget::Unresolved => false,
+                                }
+                        });
+                    *stays = Some(stays.unwrap_or(true) && read);
+                }
+            }
+            for (page, (app, call), at) in given {
+                if stays[&(*app, call)] != Some(true) {
+                    let first = out.entry(Some(page.clone())).or_insert_with(|| at.clone());
+                    *first = at.min(first).clone();
+                }
+            }
+        }
+        if let Some(at) = out.get(&None) {
+            self.sited.page_numbers.push((u32::MAX, at.clone()));
+        }
+        for page in self.objects.iter().filter(|o| o.kind == ObjectKind::Page) {
+            let extensions = self.exts_of.get(page).into_iter().flatten().copied();
+            let at = std::iter::once(page)
+                .chain(extensions)
+                .filter_map(|o| out.get(&Some(o.clone())))
+                .min();
+            if let Some(at) = at
+                && let Some(page) = self.sited.ix(&Key::Object(page.clone()))
+            {
+                self.sited.page_numbers.push((page, at.clone()));
+            }
+        }
+    }
+
     /// Rules 2-4 and the opaque-body edges, per routine.
     fn routine_rules(&mut self) {
         let inp = self.inp;
@@ -1724,6 +1793,7 @@ fn build<'a>(
     }
     b.hub_expansions();
     // Hub expansion adds object nodes only from the runnable set, already done.
+    b.page_numbers();
     let hidden = b.hidden_callers();
     if b.cancelled || cancel() {
         return Err(Cancelled);
