@@ -368,7 +368,23 @@ fn a_written_snapshot_holds_the_arm_facts_marked_and_the_permissions() {
             rows[side].sort();
         }
         assert!(!rows[0].is_empty());
-        assert_eq!(rows[0], rows[1], "{key}");
+        // ENG-345: one row more, the error of `Send`'s `HttpClient.Get`, which the old file's
+        // program did not know.
+        let [old_rows, new_rows] = &mut rows;
+        let more: Vec<String> = new_rows
+            .extract_if(.., |r| old_rows.binary_search(r).is_err())
+            .collect();
+        assert_eq!(old_rows, new_rows, "{key}");
+        let more: Vec<(Value, Value)> = more
+            .iter()
+            .map(|r| serde_json::from_str::<Value>(r).unwrap())
+            .map(|r| (name_of(&r["subject"]), r["op"].clone()))
+            .collect();
+        if key == "capabilityFacts" {
+            assert_eq!(more, [("Send".into(), "error-implicit".into())]);
+        } else {
+            assert!(more.is_empty(), "{more:?}");
+        }
     }
 
     marked.sort();
@@ -445,8 +461,10 @@ fn a_right_code_needs_too_carries_no_mark() {
 // Diff
 // ---------------------------------------------------------------------------
 
-/// A version 5 file against the same AL: nothing changed, in either order (the cone alone gave
-/// 51 findings: 36 effects and 14 rights lost, and one effect a subscriber adds).
+/// The guarantee: a version 5 file, as the old side, against the same AL finds nothing (the cone
+/// alone gave 51 findings: 36 effects and 14 rights lost, and one effect a subscriber adds).
+/// The other order (an old program's file as the new side) only records what happens: an error
+/// that program did not know counts as lost.
 #[test]
 fn diff_of_a_version_5_file_with_the_same_code_finds_nothing() {
     let (t, ws) = edited(&[]);
@@ -454,7 +472,10 @@ fn diff_of_a_version_5_file_with_the_same_code_finds_nothing() {
     assert_eq!(diff(&v5(), &ws), nothing);
     let file = path(&t.path().join("new.cbor.gz"));
     alsem(&["fingerprint", &ws, "--format", "cbor.gz", "--out", &file]);
-    assert_eq!(diff(&file, &v5()), nothing);
+    // No guarantee: `Send`'s `HttpClient.Get` raises an error (ENG-345).
+    let http = ("capability-lost", "Send", "error-implicit");
+    let http = (http.0.to_string(), http.1.to_string(), http.2.to_string());
+    assert_eq!(diff(&file, &v5()), [(http.0, http.1, http.2, false)]);
 }
 
 /// A direct call goes away while the arm still reaches its effects: moved, never lost, and no
@@ -498,8 +519,8 @@ fn a_loss_says_when_only_an_arm_had_the_effect() {
         .map(|s| (s, true))
         .chain([("PostIt", false)])
         .flat_map(|(s, arm)| {
+            // No `error-implicit`: the arm still sends (ENG-345), and that may fail too.
             [
-                ("capability-lost", "error-implicit"),
                 ("capability-lost", "insert"),
                 ("permission-target-removed", "-"),
             ]
@@ -532,7 +553,7 @@ fn a_loss_says_when_only_an_arm_had_the_effect() {
     assert!(line("ArmRoot").ends_with(&format!(" [{ONLY}]")));
     assert!(line("PostIt").ends_with("capability-lost: PostIt"));
     let sarif = alsem(&["diff", &old, &new, "--format", "sarif"]);
-    assert_eq!(sarif.matches(ONLY).count(), 19, "22 findings, 3 of PostIt");
+    assert_eq!(sarif.matches(ONLY).count(), 13, "15 findings, 2 of PostIt");
 }
 
 /// The raise view: `BothRoot` stops raising `OnTold` itself while the arm still does. Nothing is

@@ -1,11 +1,13 @@
 //! Inline `// al-sem-ignore <detectorId>[: reason]` suppression — faithful port of
 //! al-sem `src/cli/inline-suppression.ts`.
 //!
-//! The parse tree is not retained after indexing, so directives are scanned in the
-//! workspace `.al` text the command's `WorkspaceInputs` read (#160), never the disk again.
+//! Neither the parse tree nor the comments are retained after indexing, so a file that names
+//! the directive is parsed again from the workspace `.al` text the command's `WorkspaceInputs`
+//! read (#160), never from the disk.
 //! A workspace source unit's id is `ws:<relpath>`; `<relpath>` keys the set's file.
 //!
-//! DIRECTIVE SYNTAX: `// al-sem-ignore <detector-id>[: <reason>]`.
+//! DIRECTIVE SYNTAX: `// al-sem-ignore <detector-id>[: <reason>]`, in a line comment. In a string
+//! or a `/* */` comment it is text (ENG-357).
 //!
 //! SUPPRESSION WINDOW: a directive suppresses a finding whose `primary_location.line`
 //! (1-based) equals the directive's line OR the directive's line + 1 (same line OR the
@@ -39,7 +41,11 @@ pub struct InlineSuppression {
 /// Map of sourceUnitId → InlineSuppression[].
 pub type SuppressionMap = HashMap<String, Vec<InlineSuppression>>;
 
-/// Parse `// al-sem-ignore` directives from raw source text. Line numbers are 1-based.
+/// The word every directive has.
+const LIT: &str = "al-sem-ignore";
+
+/// Parse the `// al-sem-ignore` directives of a source file's line comments. Line numbers are 1-based.
+/// The parser says what is a comment (ENG-357): run it on a big stack.
 ///
 /// Mirrors the al-sem regex `/\/\/\s*al-sem-ignore\s+([\w-]+)(?:\s*:\s*(.+))?/`:
 ///   - optional whitespace after `//`,
@@ -47,16 +53,14 @@ pub type SuppressionMap = HashMap<String, Vec<InlineSuppression>>;
 ///   - ≥1 whitespace, then the detector id `[\w-]+` (word chars + hyphen),
 ///   - optionally `:` (with surrounding whitespace) then a non-empty reason `(.+)`.
 ///
-/// The regex is UNANCHORED (matches anywhere in the line) and takes the FIRST match,
+/// The regex is UNANCHORED (matches anywhere in the comment) and takes the FIRST match,
 /// exactly like `DIRECTIVE_RE.exec(line)`.
 pub fn parse_inline_suppressions_from_source(source: &str) -> Vec<InlineSuppression> {
-    let mut result = Vec::new();
-    for (i, line) in source.split('\n').enumerate() {
-        if let Some(s) = match_directive(line, (i + 1) as u32) {
-            result.push(s);
-        }
-    }
-    result
+    let file = al_syntax::parse(source);
+    let line_comments = file.comments.iter().filter(|c| !c.block);
+    line_comments
+        .filter_map(|c| match_directive(&c.text, c.origin.start.row + 1))
+        .collect()
 }
 
 /// Match the al-sem `DIRECTIVE_RE` against one line. Returns the parsed directive or
@@ -71,8 +75,6 @@ fn match_directive(line: &str, line_no: u32) -> Option<InlineSuppression> {
         let mut p = slash + 2; // past "//"
         // \s* — optional whitespace (Unicode-aware: JS \s covers NBSP etc.).
         p = skip_js_ws(line, p);
-        // literal "al-sem-ignore"
-        const LIT: &str = "al-sem-ignore";
         if line[p..].starts_with(LIT) {
             let mut q = p + LIT.len();
             // \s+ — at least one whitespace before the detector id.
@@ -186,7 +188,7 @@ fn is_word_or_hyphen(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
 }
 
-/// Build a `SuppressionMap` by scanning the given workspace source units. Only `ws:`
+/// Build a `SuppressionMap` from the given workspace source units. Only `ws:`
 /// prefixed units are scanned (dependency `.app` sources are not workspace-authored).
 /// The text is the one the command's `WorkspaceInputs` read (#160), never a later disk
 /// read; a file the set could not read (or did not list) yields no suppressions.
@@ -194,20 +196,26 @@ pub fn build_suppression_map<'a, I>(inputs: &WorkspaceInputs, source_unit_ids: I
 where
     I: IntoIterator<Item = &'a str>,
 {
-    let mut map: SuppressionMap = HashMap::new();
+    // Few files name the directive: only those are parsed.
+    let mut named: Vec<(&str, &str)> = Vec::new();
     for unit_id in source_unit_ids {
-        let Some(rel) = unit_id.strip_prefix("ws:") else {
-            continue;
-        };
-        let suppressions = match inputs.file(rel).map(|f| &f.text) {
-            Some(Ok(text)) => parse_inline_suppressions_from_source(text),
-            _ => Vec::new(),
-        };
-        if !suppressions.is_empty() {
-            map.insert(unit_id.to_string(), suppressions);
+        let file = unit_id.strip_prefix("ws:").and_then(|rel| inputs.file(rel));
+        if let Some(Ok(text)) = file.map(|f| &f.text)
+            && text.contains(LIT)
+        {
+            named.push((unit_id, text));
         }
     }
-    map
+    if named.is_empty() {
+        return SuppressionMap::new();
+    }
+    crate::big_stack::run_with_big_stack(|| {
+        named
+            .iter()
+            .map(|(id, text)| (id.to_string(), parse_inline_suppressions_from_source(text)))
+            .filter(|(_, suppressions)| !suppressions.is_empty())
+            .collect()
+    })
 }
 
 /// Whether a directive for `detector` covers the 1-based `line` of `file`: it is on that line or the one
@@ -435,6 +443,75 @@ mod tests {
         let s = parse_inline_suppressions_from_source("x := 1; // al-sem-ignore d47");
         assert_eq!(s.len(), 1, "mid-line pragma must match (JS unanchored)");
         assert_eq!(s[0].detector_id, "d47");
+    }
+
+    /// ENG-357: only a line comment holds a directive; in a string or a block comment it is text.
+    ///
+    /// Discrimination: matching every line of the text again finds `in-string` and the two
+    /// `in-block`; without the `block` check, the two `in-block`.
+    #[test]
+    fn only_a_line_comment_holds_a_directive() {
+        let s = parse_inline_suppressions_from_source(
+            r#"codeunit 50100 "Il"
+{
+    procedure P()
+    begin
+        Message('see // al-sem-ignore in-string');
+        /* // al-sem-ignore in-block-one-line */
+        /*
+          // al-sem-ignore in-block
+        */
+        // al-sem-ignore own-line
+        Message('http://a.b'); // al-sem-ignore behind-a-string: why
+        /* note */ // al-sem-ignore behind-a-block
+    end;
+}
+"#,
+        );
+        let found: Vec<(&str, u32)> = s
+            .iter()
+            .map(|s| (s.detector_id.as_str(), s.directive_line))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("own-line", 10),
+                ("behind-a-string", 11),
+                ("behind-a-block", 12)
+            ]
+        );
+        assert_eq!(s[1].reason.as_deref(), Some("why"));
+    }
+
+    /// ENG-357: a syntax error in the file takes no directive away, before it, in it or after it.
+    #[test]
+    fn a_directive_works_in_a_file_with_a_syntax_error() {
+        let s = parse_inline_suppressions_from_source(
+            r#"codeunit 50100 "Il"
+{
+    procedure A()
+    begin
+        // al-sem-ignore before
+        Foo();
+    end;
+
+    procedure B()
+    begin
+        if x then then @@@ ( // al-sem-ignore on-it
+        // al-sem-ignore in-it
+        Bar(;
+    end;
+
+    procedure C()
+    begin
+        // al-sem-ignore after
+        Foo();
+    end;
+}
+"#,
+        );
+        let ids: Vec<&str> = s.iter().map(|s| s.detector_id.as_str()).collect();
+        assert_eq!(ids, ["before", "on-it", "in-it", "after"]);
     }
 
     // -------------------------------------------------------------------------

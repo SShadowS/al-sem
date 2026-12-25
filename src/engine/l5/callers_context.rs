@@ -61,6 +61,15 @@
 //! using Try methods"); nothing here says it does. A trap does not cross a
 //! session or task boundary: a background start ends the path.
 //!
+//! Pages (ENG-322): who catches an error raised in a page's code was measured in the web client
+//! (BC 28.4), and [`Visitor::past_page_code`] is that table. An error of `OnInit` reaches the code that
+//! called `RunModal` or `Page.Run`, one of `OnOpenPage` only the code that called `RunModal` (and, in a
+//! test, an `asserterror` on `Page.Run`); one of
+//! an action, `OnAfterGetRecord`, `OnQueryClosePage` or `OnClosePage` reaches the user and no code
+//! (measured under a TryFunction; under a checked `Codeunit.Run` that is a conclusion, not measured).
+//! Of a page extension's code only `OnOpenPage` is judged. Other page code blocks a `no`, and so does a loaded test that may take the
+//! page: in a test session more of these errors are caught. A `no` says that it is about the client.
+//!
 //! # Non-interactive (§6.5)
 //!
 //! Independent of a UI kind. A path is a witness when it reaches an entry no
@@ -102,6 +111,7 @@ use crate::engine::l5::prove::{BlockerAnchor, ProveAnswer, ProveBlocker};
 use crate::engine::l5::traps::{
     TrapCallee, TrapKind, call_trap, checked_run, is_checked_run, is_try_function,
 };
+use crate::engine::l5::ui_call::{WindowCall, window_call};
 use crate::program::body::features::{PCallSite, PCallee};
 use crate::program::impact_graph::SitedGraph;
 use crate::program::impact_graph::reverse::{
@@ -263,6 +273,14 @@ pub struct CallersAnswer {
     pub unrecognized_guards: Vec<String>,
     /// `assumeNoDependents` was given.
     pub assume_no_dependents: bool,
+    /// ENG-322: a `no` assumes that no caller the analysis cannot see catches the error above
+    /// this code, which may open any page: the first [`OPENERS_NAMED`], and how many there are.
+    pub page_openers: Vec<String>,
+    pub page_opener_count: usize,
+    /// ENG-322: a `no` that rests on what a page's code does in the client ([`CLIENT_USER_ONLY`]).
+    pub client_user_only: bool,
+    /// Of the `external-callers`, how many are a page another app may open (ENG-322).
+    pub external_pages: usize,
     pub states: usize,
     pub nodes: usize,
     /// Round-2 G24: the distinct direct callers the walk analyzed (the
@@ -314,6 +332,8 @@ pub struct CallersCx<'a> {
     /// The model's routine names with no app label (`RoutineNames::new(model, &[])`), built
     /// once by the caller and shared by every answer it asks.
     pub names: &'a crate::engine::l5::routine_rollup::RoutineNames<'a>,
+    /// ENG-322: kept with the model's detector run ([`PageOpeners`]).
+    pub(crate) page_openers: &'a [std::sync::OnceLock<PageOpeners>; 2],
 }
 
 /// The ext bit: a write is pending on this path (pending writes).
@@ -321,7 +341,22 @@ const PENDING: u8 = 1;
 /// The ext bit (pending writes, ENG-382 design §4.1): unknown code ran on this path after
 /// its caller frames, so it may have ended the transaction they opened: a write found above
 /// is a candidate, never a firm witness.
+///
+/// For intercepted errors (ENG-322): the path passed a page opened in a way the walk cannot read,
+/// so a trap found above blocks a `no` and is no witness.
 const UNCERTAIN: u8 = 2;
+/// The ext bit (intercepted errors, ENG-322; [`PENDING`]'s bit, which that question lacks): the
+/// path passed from a page's code to whoever opens the page. A way over a hub past it says
+/// nothing by itself: only a trap on it does.
+const PAGE: u8 = 1;
+/// The ext bit (intercepted errors, ENG-322; [`CANDIDATE`]'s bit): on the page itself, the error
+/// is one that only `RunModal` hands to its caller, not `Page.Run` (but to an `asserterror` there).
+const MODAL_ONLY: u8 = 4;
+/// The ext bit (intercepted errors, ENG-322; [`LATER_IF_KEPT`]'s bit): every page on the path was
+/// passed from its `OnOpenPageEvent`, none from a trigger of its own.
+const PAGE_EVENT: u8 = 8;
+/// The ext bit (intercepted errors, ENG-322; [`LATER`]'s bit): the last page was passed so.
+const LAST_BY_EVENT: u8 = 16;
 /// The ext bit (pending writes, sol rebase review P2): a write found on this path is only a
 /// candidate (unknown code after it may have ended it), while the frames above are still firm
 /// on some path (no may-clear on every path, no Commit): the walk keeps looking above for a
@@ -353,6 +388,8 @@ struct Index<'a> {
     collided: HashSet<&'a str>,
     /// Per node, its model rows (cached).
     rows: std::cell::RefCell<HashMap<NodeIx, Vec<&'a ModelRoutine>>>,
+    /// Per node, its name ([`Self::display`], cached).
+    displays: std::cell::RefCell<HashMap<NodeIx, String>>,
     /// Forward sites per node: `fwd_sites[fwd_off[n]..fwd_off[n + 1]]`.
     fwd_off: Vec<u32>,
     fwd_sites: Vec<u32>,
@@ -559,6 +596,7 @@ impl<'a> Index<'a> {
             objects,
             collided,
             rows: Default::default(),
+            displays: Default::default(),
             fwd_off: count,
             fwd_sites,
             names,
@@ -675,10 +713,15 @@ impl<'a> Index<'a> {
     /// (§2.2), else its key.
     fn display(&self, g: &SitedGraph, n: NodeIx) -> String {
         use crate::engine::l5::routine_rollup::{format_routine, graph_display};
-        match self.rows_of(g, n).first() {
+        if let Some(d) = self.displays.borrow().get(&n) {
+            return d.clone();
+        }
+        let d = match self.rows_of(g, n).first() {
             Some(r) => format_routine(&self.names.parts_of(r), false),
             None => graph_display(g, n, Some(self.model)).unwrap_or_else(|| g.display(n)),
-        }
+        };
+        self.displays.borrow_mut().insert(n, d.clone());
+        d
     }
 }
 
@@ -735,6 +778,7 @@ fn pending_call_words(
 }
 
 /// A site of a caller's body, found by its anchor.
+#[derive(Clone, Copy)]
 enum BodySite<'r> {
     Call(&'r PCallSite),
     Record(&'r crate::program::model::workspace::ModelRecordOperation),
@@ -814,6 +858,53 @@ fn attr_member(r: &ModelRoutine, name: &str) -> Option<String> {
 /// ([`starter_of_site`]).
 fn background_start(cs: &PCallSite) -> Option<&'static Starter> {
     starter_of_site(cs)
+}
+
+fn is_page_kind(kind: al_syntax::ir::ObjectKind) -> bool {
+    use al_syntax::ir::ObjectKind;
+    matches!(kind, ObjectKind::Page | ObjectKind::PageExtension)
+}
+
+/// Whether node `n` is a page or page extension object.
+fn is_page(g: &SitedGraph, n: NodeIx) -> bool {
+    g.object_node(n).is_some_and(|o| is_page_kind(o.kind))
+}
+
+/// The folded name of node `n`, a routine of a page or page extension.
+fn page_routine_name(g: &SitedGraph, n: NodeIx) -> Option<&str> {
+    use crate::program::impact_graph::project::Key;
+    match &g.nodes[n as usize] {
+        Key::Routine(id) if is_page_kind(id.object.kind) => Some(id.name_lc.as_str()),
+        _ => None,
+    }
+}
+
+/// The bits past a page whose `OnOpenPageEvent` a path with bits `ext` came from (ENG-322).
+fn past_open_event(ext: u8) -> u8 {
+    let only_events = ext & PAGE == 0 || ext & PAGE_EVENT != 0;
+    ext & UNCERTAIN | PAGE | MODAL_ONLY | LAST_BY_EVENT | if only_events { PAGE_EVENT } else { 0 }
+}
+
+/// Whether the path passed a page from a trigger of its own. Only a TryFunction was measured around
+/// that in the client. A subscriber's error had its `yes` before pages were followed, and keeps it.
+fn past_a_page_trigger(s: WalkState) -> bool {
+    s.ext & (PAGE | PAGE_EVENT) == PAGE
+}
+
+/// Whether `site` raises a page's `OnOpenPageEvent` and is the call's only way to that page: a
+/// lookup page (`Page.RunModal(0, Rec)`) that declares no trigger has no run edge. A part's event
+/// comes from its host's call; the walk meets the part on its other way up (and blocks there, also
+/// for a lookup page that some page shows as a part: the graph does not say which one opened it).
+fn only_raises_the_event(g: &SitedGraph, site: SiteIx) -> bool {
+    let st = g.sites()[site as usize];
+    if st.via() != "platformEvent" || page_routine_name(g, st.to) != Some("onopenpageevent") {
+        return false;
+    }
+    let sites = |n: NodeIx| g.sites_into(n).iter().map(|&s| g.sites()[s as usize]);
+    let mut pages = sites(st.to)
+        .filter(|p| p.boundary == Boundary::Lifecycle && is_page(g, p.from))
+        .map(|p| p.from);
+    pages.all(|p| sites(p).all(|o| o.via() != "part" && (o.from, o.anchor) != (st.from, st.anchor)))
 }
 
 fn boundary_str(b: Boundary) -> &'static str {
@@ -1075,6 +1166,67 @@ struct CallerFacts {
 /// A source unit and a 1-based line.
 type Place = Option<(String, u32)>;
 
+/// A blocker's kind, key, detail and place.
+type PageBlock = (&'static str, String, String, Place);
+
+/// What is above the code that opens a page chosen at run time (ENG-322): it can open every page,
+/// so the walk above it is the same for all of them, and is kept with the detector run
+/// (`det.page_openers`, by whether only `RunModal` counts). Only a `no` reads it, and past a page
+/// there is one only with `assume_no_dependents`, so the walk assumes that too.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct PageOpeners {
+    blocks: Vec<PageBlock>,
+    /// The routines there whose code or callers nobody sees, those that open the page themselves
+    /// first: the first [`OPENERS_NAMED`], and how many there are.
+    unseen: Vec<String>,
+    unseen_count: usize,
+    /// Whether an error of an `OnInit` reaches such code again above ([`Visitor::any_page_open`]).
+    any_run: bool,
+}
+
+/// How many openers an answer names.
+const OPENERS_NAMED: usize = 5;
+
+impl PageOpeners {
+    fn get<'k>(cx: &CallersCx<'k>, ix: &Index<'k>, modal_only: bool) -> std::borrow::Cow<'k, Self> {
+        use std::borrow::Cow;
+        let slot = &cx.page_openers[usize::from(modal_only)];
+        if let Some(kept) = slot.get() {
+            return Cow::Borrowed(kept);
+        }
+        let mut v = Visitor::new(CallersQuestion::InterceptErrors, cx, ix, Some(modal_only));
+        let opts = WalkOptions {
+            assume_no_dependents: true,
+            cancel: cx.cancel,
+            ..WalkOptions::default()
+        };
+        let stats = walk_multi(
+            cx.g,
+            &cx.g.page_run_hubs(),
+            &opts,
+            &mut WalkScratch::default(),
+            &mut v,
+        );
+        let got = PageOpeners {
+            unseen: v
+                .unseen
+                .intersection(&v.openers)
+                .chain(v.unseen.difference(&v.openers))
+                .take(OPENERS_NAMED)
+                .cloned()
+                .collect(),
+            unseen_count: v.unseen.len(),
+            any_run: v.any_page_open[0],
+            blocks: v.blocks,
+        };
+        // A walk that stopped early (cancelled, or at its limit) answers this question only.
+        if stats.limited {
+            return Cow::Owned(got);
+        }
+        Cow::Borrowed(slot.get_or_init(|| got))
+    }
+}
+
 /// The walk's visitor: one per question.
 struct Visitor<'a, 'c> {
     q: CallersQuestion,
@@ -1084,8 +1236,11 @@ struct Visitor<'a, 'c> {
     hops: HashMap<WalkState, u32>,
     parent: HashMap<WalkState, (WalkState, SiteIx)>,
     /// Per site and whether the path to it carries [`UNCERTAIN`] (ENG-382: one site met on a
-    /// firm and on an uncertain path is two evaluations).
-    evals: HashMap<(SiteIx, u8), SiteEval>,
+    /// firm and on an uncertain path is two evaluations). Past a page (ENG-322) also per its
+    /// other bits, and whether it passed a hub.
+    evals: HashMap<(SiteIx, u8, bool), SiteEval>,
+    /// Per site, the caller's row and the call in it ([`Self::eval_at`]).
+    bodies: HashMap<SiteIx, (&'a ModelRoutine, Option<BodySite<'a>>)>,
     witnesses: Vec<Witness>,
     /// Witnesses whose path uses an open site (a hub), or after unknown code: listed, but
     /// they make no `yes` alone.
@@ -1114,6 +1269,26 @@ struct Visitor<'a, 'c> {
     tests: BTreeSet<NodeIx>,
     unrecognized: BTreeSet<String>,
     nodes: HashSet<NodeIx>,
+    /// ENG-322: this is the walk above the code that opens a page chosen at run time
+    /// ([`PageOpeners`]), not a question's own; and whether only a `RunModal` there counts.
+    any_page: Option<bool>,
+    /// Whether the walk came to such code from a page ([`PageOpeners`] answers for what is above):
+    /// with an error any run hands on, and with one only `RunModal` does.
+    any_page_open: [bool; 2],
+    /// The walk came to a page's code: a `no` is about a user in the client.
+    met_page: bool,
+    /// The pages an app that is not loaded may open ([`Self::past_page_code`]).
+    open_pages: BTreeSet<String>,
+    /// The state [`Self::eval`] is asked for, as the walk reached it: a witness's path starts there
+    /// (an edge of a page changes the bits it is judged by).
+    walked: Option<WalkState>,
+    /// [`Self::test_of_page`]: a test of a page whose name fits several, once looked for.
+    unsure_test: Option<Option<NodeIx>>,
+    /// [`Self::any_page`]: every blocker, and the routines there that code nobody sees may call.
+    blocks: Vec<PageBlock>,
+    unseen: BTreeSet<String>,
+    /// [`Self::any_page`]: the routines that open a page chosen at run time.
+    openers: BTreeSet<String>,
     behavior_done: HashSet<NodeIx>,
     /// ENG-942: `(key, detail, at)` of each subscriber left out because it commits its writes, and
     /// (ENG-953) of each repeated call whose earlier pass committed them: a blocker when a routine
@@ -1125,6 +1300,58 @@ struct Visitor<'a, 'c> {
 }
 
 impl<'a, 'c> Visitor<'a, 'c> {
+    fn new(
+        q: CallersQuestion,
+        cx: &'c CallersCx<'a>,
+        ix: &'c Index<'a>,
+        any_page: Option<bool>,
+    ) -> Self {
+        Visitor {
+            q,
+            cx,
+            ix,
+            hops: HashMap::new(),
+            parent: HashMap::new(),
+            evals: HashMap::new(),
+            bodies: HashMap::new(),
+            witnesses: Vec::new(),
+            open_witnesses: Vec::new(),
+            witness_keys: HashSet::new(),
+            uncertain_witness_count: 0,
+            next_words: None,
+            next_write: None,
+            witness_count: 0,
+            open_witness_count: 0,
+            blockers: BTreeMap::new(),
+            blocker_keys: HashSet::new(),
+            blocked_counts: BTreeMap::new(),
+            entries: BTreeMap::new(),
+            entry_words: BTreeMap::new(),
+            uncaught: None,
+            stopped: BTreeMap::new(),
+            commit_behavior: BTreeSet::new(),
+            try_function_callers: BTreeSet::new(),
+            not_intercepted: BTreeSet::new(),
+            tests: BTreeSet::new(),
+            unrecognized: BTreeSet::new(),
+            nodes: HashSet::new(),
+            behavior_done: HashSet::new(),
+            commit_skips: Vec::new(),
+            facts: HashMap::new(),
+            guards: Default::default(),
+            page_stops: HashSet::new(),
+            any_page,
+            any_page_open: [false; 2],
+            met_page: false,
+            open_pages: BTreeSet::new(),
+            walked: None,
+            unsure_test: None,
+            blocks: Vec::new(),
+            unseen: BTreeSet::new(),
+            openers: BTreeSet::new(),
+        }
+    }
+
     /// What an edge into node `to` enters, for the trap rule: an object node
     /// (an object run's target), else the node's routine row.
     fn trap_callee(&self, to: NodeIx) -> TrapCallee<'a> {
@@ -1144,7 +1371,11 @@ impl<'a, 'c> Visitor<'a, 'c> {
         detail: String,
         at: Option<(String, u32)>,
     ) {
-        if !self.blocker_keys.insert((kind, key)) {
+        if !self.blocker_keys.insert((kind, key.clone())) {
+            return;
+        }
+        if self.any_page.is_some() {
+            self.blocks.push((kind, key, detail, at));
             return;
         }
         *self.blocked_counts.entry(kind).or_default() += 1;
@@ -1214,6 +1445,28 @@ impl<'a, 'c> Visitor<'a, 'c> {
         // The human words set for this witness (r3 H4), if any.
         let words = self.next_words.take();
         let write = self.next_write.take();
+        let walked = self.walked.unwrap_or(from);
+        if self.past_a_page(from) && (from.ext & UNCERTAIN != 0 || from.tier == Tier::OnlyOpen) {
+            let why = if from.ext & UNCERTAIN != 0 {
+                "whether this call opens the page with RunModal is not known".to_string()
+            } else {
+                // The path of the walk above any page starts at the hub that opens one.
+                match self.path_of(walked).as_slice() {
+                    [.., opener, hub] if self.any_page.is_some() && hub.hub.is_some() => format!(
+                        "whether the page that {} opens is this one is not known",
+                        opener.display
+                    ),
+                    _ => "whether the call opens this page is not known".to_string(),
+                }
+            };
+            self.block(
+                "order-unknown",
+                format!("{caller}|{site}|{kind}|page"),
+                format!("{}: {detail}; {why}", self.ix.display(self.cx.g, caller)),
+                at,
+            );
+            return;
+        }
         if !self.witness_keys.insert((caller, site, kind, uncertain)) {
             return;
         }
@@ -1240,8 +1493,8 @@ impl<'a, 'c> Visitor<'a, 'c> {
         } else if self.witnesses.len() >= MAX_WITNESSES {
             return;
         }
-        let guards = self.witness_guards(site, from, write.as_ref());
-        let hops = self.hops.get(&from).copied().unwrap_or(0) + 1;
+        let guards = self.witness_guards(site, walked, write.as_ref());
+        let hops = self.hops.get(&walked).copied().unwrap_or(0) + 1;
         let mut path = vec![PathHop {
             display: self.ix.display(g, caller),
             stable_id: g.stable_id(caller),
@@ -1250,7 +1503,7 @@ impl<'a, 'c> Visitor<'a, 'c> {
             boundary: Some(boundary_str(st.boundary)),
             hub: crate::engine::l5::routine_rollup::hub_kind_of(g, caller),
         }];
-        path.extend(self.path_of(from));
+        path.extend(self.path_of(walked));
         let w = Witness {
             kind,
             words,
@@ -1337,11 +1590,17 @@ impl<'a, 'c> Visitor<'a, 'c> {
         if cf & flag::HUB != 0 || g.object_node(c).is_some() {
             return SiteEval::default();
         }
+        if self.any_page.is_some() && g.is_page_run_hub(from.node) {
+            self.openers.insert(self.ix.display(g, c));
+        }
         // An error crossing an event dispatch is decided by the publisher's
         // declaration alone, so its body facts are not needed (a symbol-only
         // publisher, such as System's `OnCompanyOpenCompleted`, has none).
         if self.q == CallersQuestion::InterceptErrors && st.boundary == Boundary::EventDispatch {
             return self.eval_intercept_dispatch(from, site, c);
+        }
+        if let Some(&(r, body)) = self.bodies.get(&site) {
+            return self.eval_at(from, site, r, body);
         }
         let unit = st.anchor.map(|a| g.unit(a.unit).to_string());
         // Engine limits B2: of the routine's rows in the site's file (two
@@ -1357,6 +1616,11 @@ impl<'a, 'c> Visitor<'a, 'c> {
         };
         let Some(r) = holding.or_else(|| self.ix.row_for(g, c, unit.as_deref())) else {
             let d = self.ix.display(g, c);
+            // Code that may open any page, and what calls it: the `no` names that assumption.
+            if self.any_page.is_some() {
+                self.unseen.insert(d);
+                return SiteEval::default();
+            }
             self.block(
                 "order-unknown",
                 d.clone(),
@@ -1365,11 +1629,27 @@ impl<'a, 'c> Visitor<'a, 'c> {
             );
             return SiteEval::default();
         };
-        let at = st.anchor.map(|a| anchor_place(g, c, &a));
         let body = match (&st.anchor, &unit) {
             (Some(a), Some(u)) => body_site(r, u, a),
             _ => None,
         };
+        self.bodies.insert(site, (r, body));
+        self.eval_at(from, site, r, body)
+    }
+
+    /// [`Self::eval`] once the caller's row and the call in it are found: they are the same however
+    /// the walk came here.
+    fn eval_at(
+        &mut self,
+        from: WalkState,
+        site: SiteIx,
+        r: &'a ModelRoutine,
+        body: Option<BodySite<'a>>,
+    ) -> SiteEval {
+        let g = self.cx.g;
+        let st = g.sites()[site as usize];
+        let c = st.from;
+        let at = st.anchor.map(|a| anchor_place(g, c, &a));
         // Async: a background start begins a new session (and transaction).
         if let Some(BodySite::Call(cs)) = &body
             && background_start(cs).is_some()
@@ -1381,7 +1661,39 @@ impl<'a, 'c> Visitor<'a, 'c> {
         }
         match self.q {
             CallersQuestion::PendingWrites => self.eval_pending(from, site, c, r, body, at),
-            CallersQuestion::InterceptErrors => self.eval_intercept(from, site, c, r, body, at),
+            CallersQuestion::InterceptErrors => {
+                // ENG-322: whether the call that opens the page gets this error ([`Self::past_page_code`]).
+                let mut from = from;
+                if is_page(g, st.to)
+                    || st.via() == "platformEvent" && page_routine_name(g, st.to).is_some()
+                    || self.any_page.is_some() && g.is_page_run_hub(st.to)
+                {
+                    let modal_only = from.ext & MODAL_ONLY != 0
+                        || self.any_page == Some(true) && g.is_page_run_hub(st.to);
+                    let window = match &body {
+                        Some(BodySite::Call(cs)) => window_call(cs, r),
+                        _ => None,
+                    };
+                    match window {
+                        Some(WindowCall::PageRunModal) => {}
+                        Some(WindowCall::PageRun) if !modal_only => {}
+                        // A test's: measured in a test session, where it gets the error too.
+                        Some(WindowCall::PageRun)
+                            if matches!(&body, Some(BodySite::Call(cs))
+                                if cs.under_asserterror == Some(true)) => {}
+                        Some(WindowCall::PageRun) => {
+                            return SiteEval {
+                                stop: Some("page-event"),
+                                bits: 0,
+                            };
+                        }
+                        _ => from.ext |= UNCERTAIN,
+                    }
+                }
+                let mut e = self.eval_intercept(from, site, c, r, body, at);
+                e.bits |= from.ext & UNCERTAIN;
+                e
+            }
             CallersQuestion::NonInteractive => self.eval_gui(site, c, r, at),
         }
     }
@@ -2405,7 +2717,14 @@ impl<'a, 'c> Visitor<'a, 'c> {
         let display = self.ix.display(g, c);
         let collect =
             attr_member(r, "ErrorBehavior").is_some_and(|m| m.eq_fold_identifier("collect"));
-        if collect {
+        if collect && past_a_page_trigger(from) {
+            self.not_judged(
+                &display,
+                site,
+                &format!("{display} (ErrorBehavior::Collect)"),
+                &at,
+            );
+        } else if collect {
             self.witness(
                 "collectible",
                 c,
@@ -2463,6 +2782,13 @@ impl<'a, 'c> Visitor<'a, 'c> {
             Some(TrapKind::TryFunction) if st.boundary != Boundary::Sync => None,
             t => t,
         };
+        if trap == Some(TrapKind::CheckedRun) && past_a_page_trigger(from) {
+            self.not_judged(&display, site, &cs.callee_text, &at);
+            return SiteEval {
+                stop: Some("checked-run-trap"),
+                bits: 0,
+            };
+        }
         if trap == Some(TrapKind::CheckedRun) {
             self.witness(
                 "catch-and-return-false",
@@ -2527,6 +2853,26 @@ impl<'a, 'c> Visitor<'a, 'c> {
                 bits: 0,
             };
         }
+        // Past a page a hub blocks nothing by itself, so a trap this call may set must (ENG-322).
+        if self.past_a_page(from)
+            && cs.result_tested
+            && g.flags(st.to) & flag::HUB != 0
+            && window_call(cs, r).is_none()
+            // It returns the parameters as text, and catches nothing.
+            && !matches!(&cs.callee, PCallee::Member { method, .. }
+                if !cs.runs_own_procedure && method.fold_identifier() == "runrequestpage")
+        {
+            self.block(
+                "order-unknown",
+                format!("{display}#{site}"),
+                format!(
+                    "{display}: the result of {} is tested, and its target is not known: it may \
+                     catch the error",
+                    cs.callee_text
+                ),
+                at,
+            );
+        }
         SiteEval::default()
     }
 
@@ -2545,6 +2891,11 @@ impl<'a, 'c> Visitor<'a, 'c> {
         let st = g.sites()[site as usize];
         if st.via() == "eventFlow" && g.is_isolated_publisher(c) {
             let display = self.ix.display(g, c);
+            if past_a_page_trigger(from) {
+                let trap = format!("the isolated event {display}");
+                self.not_judged(&display, site, &trap, &None);
+                return SiteEval::default();
+            }
             self.witness(
                 "isolated-event",
                 c,
@@ -2797,7 +3148,7 @@ impl ConeVisitor for Visitor<'_, '_> {
             self.parent.insert(s, (f, site));
         }
         let pending = self.q == CallersQuestion::PendingWrites && s.ext & PENDING != 0;
-        if s.tier == Tier::OnlyOpen && !pending {
+        if s.tier == Tier::OnlyOpen && !pending && !self.past_a_page(s) {
             let d = self.ix.display(self.cx.g, s.node);
             self.block(
                 "only-open",
@@ -2812,6 +3163,10 @@ impl ConeVisitor for Visitor<'_, '_> {
     }
 
     fn hidden(&mut self, _root: u32, n: NodeIx, ch: HiddenChannel) {
+        if self.any_page.is_some() {
+            self.unseen.insert(self.ix.display(self.cx.g, n));
+            return;
+        }
         let d = self.ix.display(self.cx.g, n);
         let what = match ch {
             HiddenChannel::Universal => "the universal hub (a caller of every node)".to_string(),
@@ -2836,6 +3191,10 @@ impl ConeVisitor for Visitor<'_, '_> {
 
     fn entry(&mut self, _root: u32, n: NodeIx, kinds: &[EntryKind], s: WalkState, hops: u32) {
         use crate::engine::vocab;
+        if self.past_a_page(s) && (s.ext & UNCERTAIN != 0 || s.tier == Tier::OnlyOpen) {
+            // The page's own trigger is the entry the error surely reaches (ENG-322).
+            return;
+        }
         let pending = pending_any(s.ext);
         // ENG-382: reached with a write unknown code may have ended: a candidate entry (also
         // one reached with a candidate write only, sol rebase review P2).
@@ -2906,10 +3265,16 @@ impl ConeVisitor for Visitor<'_, '_> {
             ExternalWhy::Protected => "protected: an extension in another app may call it",
             ExternalWhy::Friend => "internal, and the app names internalsVisibleTo friends",
         };
+        // Past a page a hub is no reason of its own, so this one names it.
+        let hub = (self.past_a_page(s) && s.tier == Tier::OnlyOpen)
+            .then(|| self.path_of(s).into_iter().rev().find_map(|h| h.hub))
+            .flatten()
+            .map(|h| format!("; it reaches the page only over a hub ({h})"))
+            .unwrap_or_default();
         self.block(
             "external-callers",
             d.clone(),
-            format!("{d} is {reason}"),
+            format!("{d} is {reason}{hub}"),
             None,
         );
     }
@@ -2922,9 +3287,32 @@ impl ConeVisitor for Visitor<'_, '_> {
         self.block("limit", what.clone(), what, None);
     }
 
-    fn step(&mut self, _g: &SitedGraph, from: WalkState, site: SiteIx) -> Option<u8> {
+    fn step(&mut self, g: &SitedGraph, mut from: WalkState, site: SiteIx) -> Option<u8> {
+        let st = g.sites()[site as usize];
+        let intercept = self.q == CallersQuestion::InterceptErrors;
+        let walked = from;
         if self.page_event(from, site) {
-            return None;
+            return if intercept {
+                self.past_page_code(from, site)
+            } else {
+                None
+            };
+        }
+        if intercept && (is_page(g, st.to) || page_routine_name(g, st.to).is_some()) {
+            if g.is_page_run_hub(st.from) {
+                self.any_page_open[usize::from(from.ext & MODAL_ONLY != 0)] = true;
+                return None;
+            }
+            // The page's own edge to its event leads to the same calls that open it, but for
+            // [`only_raises_the_event`]; the platform opens a lookup page of a request page; a test
+            // blocked in [`Self::past_page_code`].
+            if only_raises_the_event(g, site) {
+                from.ext = past_open_event(from.ext);
+            } else if st.boundary == Boundary::Lifecycle
+                || matches!(st.via(), "platformEvent" | "declaredRunnable")
+            {
+                return None;
+            }
         }
         if self.q == CallersQuestion::PendingWrites && from.ext & PENDING != 0 {
             // A write is pending on this path already: follow it only to
@@ -2935,11 +3323,17 @@ impl ConeVisitor for Visitor<'_, '_> {
         // are evaluated for a firm write; past a stop none can be, and the candidate stays
         // pending there, so the path goes on as a settled candidate (its entries only).
         let candidate = self.q == CallersQuestion::PendingWrites && from.ext & CANDIDATE != 0;
-        let key = (site, from.ext & (UNCERTAIN | LATER_BITS));
+        let key = if self.past_a_page(from) {
+            (site, from.ext, from.tier == Tier::OnlyOpen)
+        } else {
+            (site, from.ext & (UNCERTAIN | LATER_BITS), false)
+        };
         let e = match self.evals.get(&key) {
             Some(e) => e.clone(),
             None => {
+                self.walked = Some(walked);
                 let e = self.eval(from, site);
+                self.walked = None;
                 self.evals.insert(key, e.clone());
                 if let Some(why) = e.stop {
                     *self.stopped.entry(why).or_default() += 1;
@@ -2961,7 +3355,140 @@ impl ConeVisitor for Visitor<'_, '_> {
 }
 
 impl Visitor<'_, '_> {
-    /// Whether `site` is a page's lifecycle edge, where the walk stops. An
+    /// Whether the path to `s` passed from a page's code to whoever opens the page (ENG-322).
+    fn past_a_page(&self, s: WalkState) -> bool {
+        self.any_page.is_some() || self.q == CallersQuestion::InterceptErrors && s.ext & PAGE != 0
+    }
+
+    /// Where an error of page code goes (ENG-322): `site` is a page's lifecycle edge, and the walk
+    /// goes on above the page only where the code that opened it gets the error. The table was
+    /// measured on BC 28.4 in the web client, each time with a TryFunction around the call.
+    fn past_page_code(&mut self, from: WalkState, site: SiteIx) -> Option<u8> {
+        use crate::program::impact_graph::project::Key;
+        use al_syntax::ir::ObjectKind;
+        let g = self.cx.g;
+        let st = g.sites()[site as usize];
+        self.met_page = true;
+        let on = from.ext & UNCERTAIN | PAGE;
+        let next = match &g.nodes[st.to as usize] {
+            Key::Routine(id) => {
+                let of_page = id.enclosing_member_lc.is_none() && !id.request_page;
+                let own = id.object.kind == ObjectKind::Page;
+                match id.name_lc.as_str() {
+                    "oninit" if of_page && own => Some(Some(on)),
+                    // Also a page extension's, and a subscriber to the event.
+                    "onopenpage" if of_page && is_page_kind(id.object.kind) => {
+                        Some(Some(on | MODAL_ONLY))
+                    }
+                    "onopenpageevent" if of_page => Some(Some(past_open_event(from.ext))),
+                    "onaftergetrecord" | "onqueryclosepage" | "onclosepage" if of_page && own => {
+                        Some(None)
+                    }
+                    "onaction" if own => Some(None),
+                    _ => None,
+                }
+            }
+            // A part: its `OnOpenPage` was measured, its `OnInit` and its event were not.
+            _ if st.via() == "part" => {
+                (from.ext & (MODAL_ONLY | LAST_BY_EVENT) == MODAL_ONLY).then_some(None)
+            }
+            // What an action or a lookup runs: the platform runs it, with no code around it.
+            _ => Some(None),
+        };
+        let d = self.ix.display(g, st.to);
+        // A page the action opens has a check of its own, at its trigger.
+        if !is_page(g, st.to)
+            && let Some(test) = self.test_of_page(st.from)
+        {
+            self.block(
+                "order-unknown",
+                format!("{}|test", st.from),
+                format!(
+                    "{} may take the page that runs {d}: a test can catch errors there that the \
+                     client does not hand on",
+                    self.ix.display(g, test)
+                ),
+                None,
+            );
+        }
+        let Some(next) = next else {
+            let (kind, why) = if st.via() == "part" && from.ext & LAST_BY_EVENT != 0 {
+                let why = format!(
+                    "{d} is shown as a part: al-sem can't tell which page opened it here, and who \
+                     gets an error of a part's event is open"
+                );
+                ("order-unknown", why)
+            } else {
+                let why = format!(
+                    "{d}: who gets an error raised here is open: alsem does not judge this trigger yet"
+                );
+                ("client-not-judged", why)
+            };
+            self.block(kind, format!("{}|page", st.to), why, None);
+            return None;
+        };
+        if next.is_none() && self.page_stops.insert(site) {
+            *self.stopped.entry("page-event").or_default() += 1;
+        }
+        // Any page can be opened from another app (AL has no `Access` property on one), as a
+        // public procedure can be called (agent-tasks A-11).
+        if next.is_some() && !self.cx.assume_no_dependents && self.any_page.is_none() {
+            let page = self.ix.display(g, st.from);
+            self.open_pages.insert(page.clone());
+            self.block(
+                "external-callers",
+                page.clone(),
+                format!("{page}: an app that is not loaded may open this page and catch the error"),
+                None,
+            );
+        }
+        next
+    }
+
+    /// A trap past a page's own trigger ([`past_a_page_trigger`]): neither a witness nor a `no`.
+    fn not_judged(&mut self, display: &str, site: SiteIx, trap: &str, at: &Place) {
+        self.block(
+            "client-not-judged",
+            format!("{display}#{site}|page"),
+            format!(
+                "{display}: whether {trap} gets an error of a page opened in it is open: alsem does \
+                 not judge this trap yet"
+            ),
+            at.clone(),
+        );
+    }
+
+    /// A loaded test routine that names `page`, or a page that shows it as a part, as a `TestPage`.
+    /// A name that fits several pages may be this one.
+    fn test_of_page(&mut self, page: NodeIx) -> Option<NodeIx> {
+        let g = self.cx.g;
+        let unsure = *self.unsure_test.get_or_insert_with(|| {
+            g.page_run_hubs().into_iter().find_map(|h| {
+                let sites = g.sites_into(h).iter().map(|&s| &g.sites()[s as usize]);
+                sites
+                    .clone()
+                    .find(|st| st.via() == "declaredRunnable")
+                    .map(|st| st.from)
+            })
+        });
+        let mut pages = vec![page];
+        let mut i = 0;
+        while let Some(&p) = pages.get(i) {
+            i += 1;
+            for &s in g.sites_into(p) {
+                let st = &g.sites()[s as usize];
+                match st.via() {
+                    "declaredRunnable" => return Some(st.from),
+                    "part" if !pages.contains(&st.from) => pages.push(st.from),
+                    _ => {}
+                }
+            }
+        }
+        unsure
+    }
+
+    /// Whether `site` is a page's lifecycle edge, where the walk stops (for
+    /// intercepted errors [`Self::past_page_code`] decides). An
     /// open page runs its triggers and actions on user events, after the code
     /// that opened it has finished: the opener's transaction and its error
     /// handling are not around them, and a page needs a user. The page's
@@ -2971,20 +3498,14 @@ impl Visitor<'_, '_> {
     fn page_event(&mut self, from: WalkState, site: SiteIx) -> bool {
         let g = self.cx.g;
         let st = g.sites()[site as usize];
-        let page = st.boundary == Boundary::Lifecycle
-            && g.object_node(st.from).is_some_and(|o| {
-                matches!(
-                    o.kind,
-                    al_syntax::ir::ObjectKind::Page | al_syntax::ir::ObjectKind::PageExtension
-                )
-            });
-        if !page {
+        if st.boundary != Boundary::Lifecycle || !is_page(g, st.from) {
             return false;
         }
         if g.is_action_run(site) {
             let counts = match self.q {
                 CallersQuestion::PendingWrites => pending_any(from.ext),
-                CallersQuestion::InterceptErrors => true,
+                // Past a page, that page's own trigger is the entry (ENG-322).
+                CallersQuestion::InterceptErrors => from.ext & PAGE == 0,
                 CallersQuestion::NonInteractive => false,
             };
             if counts {
@@ -3003,7 +3524,7 @@ impl Visitor<'_, '_> {
                     .insert(st.from);
             }
         }
-        if self.page_stops.insert(site) {
+        if self.q != CallersQuestion::InterceptErrors && self.page_stops.insert(site) {
             *self.stopped.entry("page-event").or_default() += 1;
         }
         true
@@ -3096,6 +3617,9 @@ impl Visitor<'_, '_> {
     }
 }
 
+const NO_ROOTS_CONFIG: &str = "no roots.config.json in the workspace: job-queue entries and \
+    published web services live in data, not in source";
+
 /// Answer `q` for the routine nodes `roots` (one routine; several nodes for
 /// `#if` arms).
 pub fn answer(q: CallersQuestion, roots: &[NodeIx], cx: &CallersCx<'_>) -> CallersAnswer {
@@ -3109,54 +3633,26 @@ pub fn answer(q: CallersQuestion, roots: &[NodeIx], cx: &CallersCx<'_>) -> Calle
         extra_entries: Some(&config),
         ..WalkOptions::default()
     };
-    let mut v = Visitor {
-        q,
-        cx,
-        ix: &ix,
-        hops: HashMap::new(),
-        parent: HashMap::new(),
-        evals: HashMap::new(),
-        witnesses: Vec::new(),
-        open_witnesses: Vec::new(),
-        witness_keys: HashSet::new(),
-        uncertain_witness_count: 0,
-        next_words: None,
-        next_write: None,
-        witness_count: 0,
-        open_witness_count: 0,
-        blockers: BTreeMap::new(),
-        blocker_keys: HashSet::new(),
-        blocked_counts: BTreeMap::new(),
-        entries: BTreeMap::new(),
-        entry_words: BTreeMap::new(),
-        uncaught: None,
-        stopped: BTreeMap::new(),
-        commit_behavior: BTreeSet::new(),
-        try_function_callers: BTreeSet::new(),
-        not_intercepted: BTreeSet::new(),
-        tests: BTreeSet::new(),
-        unrecognized: BTreeSet::new(),
-        nodes: HashSet::new(),
-        behavior_done: HashSet::new(),
-        commit_skips: Vec::new(),
-        facts: HashMap::new(),
-        guards: Default::default(),
-        page_stops: HashSet::new(),
-    };
+    let mut v = Visitor::new(q, cx, &ix, None);
     // The question's own blockers, before the walk.
     if q == CallersQuestion::NonInteractive {
-        let has_config = cx
-            .inputs
-            .is_none_or(|i| matches!(i.roots_config, Some(Ok(_))));
-        if !has_config {
-            v.block(
+        match cx.inputs.map(|i| i.roots_config.as_ref()) {
+            Some(None) => v.block(
                 "publication-unknown",
                 "roots.config.json".into(),
-                "no roots.config.json in the workspace: job-queue entries and published web \
-                 services live in data, not in source"
-                    .into(),
+                NO_ROOTS_CONFIG.into(),
                 None,
-            );
+            ),
+            // ENG-1107: what the file names and the overlay leaves out may be the way in.
+            Some(Some(_)) => {
+                for gap in &cx.model.roots_config_gaps {
+                    let why = gap.text.clone();
+                    let detail =
+                        format!("roots.config.json: {why}; so not every entry point is known");
+                    v.block("publication-unknown", why, detail, None);
+                }
+            }
+            None => {}
         }
         if let Some(i) = cx.inputs {
             let wsp = i.workspace.join("WebServicePublish.xml");
@@ -3182,6 +3678,18 @@ pub fn answer(q: CallersQuestion, roots: &[NodeIx], cx: &CallersCx<'_>) -> Calle
     }
     let mut scratch = WalkScratch::default();
     let stats = walk_multi(g, roots, &opts, &mut scratch, &mut v);
+    let mut page_openers = (Vec::new(), 0);
+    if v.any_page_open != [false; 2] {
+        // What any run hands on is the wider walk of the two.
+        let mut above = PageOpeners::get(cx, &ix, !v.any_page_open[0]);
+        if above.any_run && !v.any_page_open[0] {
+            above = PageOpeners::get(cx, &ix, false);
+        }
+        page_openers = (above.unseen.clone(), above.unseen_count);
+        for (kind, key, detail, at) in &above.blocks {
+            v.block(kind, key.clone(), detail.clone(), at.clone());
+        }
+    }
     if !v.commit_behavior.is_empty() {
         for (key, detail, at) in std::mem::take(&mut v.commit_skips) {
             v.block("effects-incomplete", key, detail, at);
@@ -3192,7 +3700,8 @@ pub fn answer(q: CallersQuestion, roots: &[NodeIx], cx: &CallersCx<'_>) -> Calle
     blocked_by.sort_by(|a, b| a.kind.cmp(b.kind).then(a.detail.cmp(&b.detail)));
     // A witness only through an open site (a hub's stand-in for "any page
     // run", "any call of this name") makes no `yes`: the hub over-approximates.
-    // It is listed, and the `only-open` blocker it came with keeps a `no` out.
+    // It is listed, and the `only-open` blocker it came with keeps a `no` out (past a page the trap
+    // itself is that blocker, and no witness).
     let firm = witness_count - v.open_witness_count;
     let answer = if firm > 0 {
         ProveAnswer::Yes
@@ -3201,6 +3710,9 @@ pub fn answer(q: CallersQuestion, roots: &[NodeIx], cx: &CallersCx<'_>) -> Calle
     } else {
         ProveAnswer::Unknown
     };
+    if answer != ProveAnswer::No {
+        page_openers = Default::default();
+    }
     let mut witnesses = v.witnesses;
     // A collectible-only trap, and an isolated event's (it holds only with no
     // write pending), after the ones that catch every error.
@@ -3224,6 +3736,10 @@ pub fn answer(q: CallersQuestion, roots: &[NodeIx], cx: &CallersCx<'_>) -> Calle
     CallersAnswer {
         direct_callers,
         question: q,
+        page_openers: page_openers.0,
+        page_opener_count: page_openers.1,
+        client_user_only: answer == ProveAnswer::No && v.met_page,
+        external_pages: v.open_pages.len(),
         answer,
         witnesses,
         witness_count,
@@ -3320,7 +3836,7 @@ pub fn result_value(a: &CallersAnswer) -> serde_json::Value {
             a.uncertain_witness_count.into(),
         );
     }
-    json!({
+    let mut v = json!({
         "answer": a.answer.as_str(),
         "evidence": evidence,
         "evidenceCount": a.witness_count,
@@ -3345,7 +3861,14 @@ pub fn result_value(a: &CallersAnswer) -> serde_json::Value {
         "cone": {"states": a.states, "nodes": a.nodes},
         // Round-2 G24 (additive): the population explain's answers name.
         "directCallersAnalyzed": a.direct_callers,
-    })
+    });
+    if a.client_user_only {
+        v["clientUserOnly"] = true.into();
+    }
+    if a.page_opener_count > 0 {
+        v["assumedPageOpeners"] = json!({"count": a.page_opener_count, "examples": a.page_openers});
+    }
+    v
 }
 
 fn plural(n: usize, one: &str, many: &str) -> String {
@@ -3518,14 +4041,21 @@ pub fn summary_line(a: &CallersAnswer) -> String {
                 .collect();
             s.push_str(&format!(" (blockers: {})", kinds.join(", ")));
         }
-        ProveAnswer::No => s = format!("{label}: {}", NO_WORDS),
+        ProveAnswer::No => s = format!("{label}: {}{}", no_words(a), no_limits(a)),
     }
     s
 }
 
-/// The §8.1 negative-certainty words of a callers' context `no`: the whole
-/// cone was seen and nothing blocks it.
-const NO_WORDS: &str = crate::engine::vocab::NO_EVERY_CANDIDATE_DECIDED;
+/// The words of a callers' context `no`: the whole cone was seen and nothing blocks it (§8.1), or,
+/// with an assumption about code the analysis cannot see, never called decided. `--no-dependents`
+/// is one too.
+fn no_words(a: &CallersAnswer) -> &'static str {
+    if a.assume_no_dependents || a.page_opener_count > 0 {
+        "no, under an assumption"
+    } else {
+        crate::engine::vocab::NO_EVERY_CANDIDATE_DECIDED
+    }
+}
 
 /// The population a question's answer is about, for an `unknown`'s answer
 /// line (§3.1: the question's own population, not all callers).
@@ -3649,7 +4179,7 @@ fn narrow_line(a: &CallersAnswer) -> Option<String> {
             "unrecognized-guard" => {
                 format!("{n} guards are not recognized (the first{place})")
             }
-            "publication-unknown" => {
+            "publication-unknown" if first.is_none_or(|b| b.detail == NO_ROOTS_CONFIG) => {
                 "a roots.config.json would name the background targets (job-queue entries and \
                  published web services live in data, not in source)"
                     .to_string()
@@ -3734,7 +4264,15 @@ fn stop_words(key: &str) -> &str {
 fn reanalysis_line(a: &CallersAnswer, detail: bool, hcx: &HumanCx<'_>) -> Option<String> {
     let call = reanalysis_follow_up(a, hcx)?;
     let external = a.blocked_counts.get("external-callers").copied()?;
+    let calls = if a.external_pages == 0 {
+        "calls"
+    } else {
+        "calls or opens"
+    };
     let who = match external {
+        1 if a.external_pages == 1 => "this page".to_string(),
+        _ if a.external_pages == external => format!("these {external} pages"),
+        _ if a.external_pages > 0 => format!("these {external} routines and pages"),
         1 => "this routine".to_string(),
         2..=5 => format!("these {external} routines"),
         _ => format!("the {external} routines other apps may call"),
@@ -3761,7 +4299,7 @@ fn reanalysis_line(a: &CallersAnswer, detail: bool, hcx: &HumanCx<'_>) -> Option
         }
     };
     Some(format!(
-        "  re-analysis under an assumption: {how} — only if no other app calls {who}; {removes}"
+        "  re-analysis under an assumption: {how} — only if no other app {calls} {who}; {removes}"
     ))
 }
 
@@ -3783,13 +4321,37 @@ pub fn reanalysis_follow_up(
             hcx.selector,
             a.question.id(),
             &format!(
-                "removes the external callers blockers ({external}), only if no other app calls \
-                 them"
+                "removes the external callers blockers ({external}), only if no other app calls {}\
+                 them",
+                if a.external_pages > 0 {
+                    "or opens "
+                } else {
+                    ""
+                }
             ),
         )
         .arg("assumeNoDependents", true)
         .conditional(),
     )
+}
+
+/// The `n` external callers of `a` in words.
+fn external_words(a: &CallersAnswer, n: usize) -> String {
+    let routines = n.saturating_sub(a.external_pages);
+    let mut out = Vec::new();
+    if routines > 0 {
+        out.push(format!(
+            "{} other apps may call",
+            plural(routines, "routine", "routines")
+        ));
+    }
+    if a.external_pages > 0 {
+        out.push(format!(
+            "{} other apps may open",
+            plural(a.external_pages, "page", "pages")
+        ));
+    }
+    out.join(" and ")
 }
 
 /// The `plain reading:` line of an `unknown` (§4.4): what the analyzed
@@ -3816,9 +4378,7 @@ fn plain_reading(a: &CallersAnswer) -> String {
         .into_iter()
         .take(3)
         .map(|(k, n)| match k.as_str() {
-            "external callers" => {
-                format!("{} other apps may call", plural(n, "routine", "routines"))
-            }
+            "external callers" => external_words(a, n),
             // Round-3 c02: a noun phrase after "because of".
             "over a hub" => format!(
                 "{} that {} it only over a hub",
@@ -3973,6 +4533,12 @@ fn short_answer(a: &CallersAnswer) -> String {
             "{label}: yes ({})",
             plural(a.witness_count, "witness", "witnesses")
         ),
+        ProveAnswer::No if a.page_opener_count > 0 => {
+            format!("{label}: no, under an assumption (below)")
+        }
+        ProveAnswer::No if a.client_user_only => {
+            format!("{label}: no, for a user in the client")
+        }
         ProveAnswer::No => format!("{label}: no"),
         ProveAnswer::Unknown => format!("{label}: unknown"),
     }
@@ -4009,9 +4575,7 @@ fn found_among_line(a: &CallersAnswer) -> String {
     let why: Vec<String> = blocker_counts(a)
         .into_iter()
         .map(|(k, n)| match k.as_str() {
-            "external callers" => {
-                format!("{} other apps may call", plural(n, "routine", "routines"))
-            }
+            "external callers" => external_words(a, n),
             // Round-3 c02: a noun phrase after "because of".
             "over a hub" => format!(
                 "{} that {} it only over a hub",
@@ -4023,6 +4587,31 @@ fn found_among_line(a: &CallersAnswer) -> String {
         .collect();
     // ENG-251: the blockers lead; what was (not) found among the callers follows.
     format!("{label}: unknown because of {}; {found}", why.join(", "))
+}
+
+/// ENG-322: what a `no` past a page's code is about.
+const CLIENT_USER_ONLY: &str =
+    ", for a user in the client (not for a test that takes the page with a handler)";
+
+/// ENG-322: what a `no` does not cover and what it assumes; nothing for a plain `no`.
+fn no_limits(a: &CallersAnswer) -> String {
+    let scope = if a.client_user_only {
+        CLIENT_USER_ONLY
+    } else {
+        ""
+    };
+    if a.page_opener_count == 0 {
+        return scope.to_string();
+    }
+    let more = match a.page_opener_count - a.page_openers.len() {
+        0 => String::new(),
+        n => format!(" and {n} more"),
+    };
+    format!(
+        "{scope}, assuming that no caller the analysis cannot see catches it above code that may \
+         open any page: {}{more}",
+        a.page_openers.join(", ")
+    )
 }
 
 /// prove's human answer for a callers' context question.
@@ -4041,7 +4630,12 @@ pub fn format_human(header: &str, a: &CallersAnswer, detail: bool, hcx: &HumanCx
     let kinds = blocker_counts(a);
     lines.push(match a.answer {
         ProveAnswer::Yes => format!("  answer:   yes — {}", q.yes_text()),
-        ProveAnswer::No => format!("  answer:   {NO_WORDS} — {}", q.no_text()),
+        ProveAnswer::No => format!(
+            "  answer:   {} — {}{}",
+            no_words(a),
+            q.no_text(),
+            no_limits(a)
+        ),
         // §3.1 (F10): only candidates over a hub were found; the answer
         // names the hub kinds on their paths, never presents them as
         // evidence.

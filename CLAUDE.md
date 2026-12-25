@@ -662,6 +662,8 @@ with the IR cache off.
 - **Start it** with `kraken siphon start bc --no-wait`, then `kraken siphon status bc` until
   ready. A cold BC takes about 3 minutes, longer than the Bash tool's 120 s default. It
   stops itself after a quiet spell.
+- While server1 is closed for us, the slot hook refuses `kraken siphon start` and `reset` and ssh by
+  hand to it (TLS-494); the NUC stays open.
 - **Ask the owner for what you cannot fix yourself** (a BC restart, memory, network, config,
   access): `kraken coord ask --to owner --kind <bc-restart|resource|network|config|access|other>
   [--target <x>] [--task <id>] "<what and why, at most 300 chars>"`. Keep the id it prints and
@@ -721,7 +723,8 @@ with the IR cache off.
   working tree as it is (uncommitted and new files included, ignored ones not) to server1 over ssh and
   runs the command there in the lane's own warm worktree, with the tree's grammar. Output streams here
   and is kept in `/work/.al-sem/build-host/runs/<run>/`; `--fetch <path>` brings a file back; the exit
-  code is the command's, or 75 when nothing ran. `--cdo` sets `CDO_WS` and takes server1's own CDO
+  code is the command's, 75 when nothing ran, or 74 when it passed but a --fetch
+  file is missing or incomplete. `--cdo` sets `CDO_WS` and takes server1's own CDO
   lock. At most 2 runs at once, one per lane. `scripts/build-host status` says what is free.
   - Its results are evidence for you, not for a landing: no gate record, stamp or presubmit record.
   - Never a timed run there, and never `land`.

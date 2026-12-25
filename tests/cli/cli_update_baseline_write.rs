@@ -512,7 +512,7 @@ fn the_pr_summary_of_an_accepted_finding_says_nothing_to_report() {
     assert!(!all.contains("no findings"), "precondition: {all}");
     assert_eq!(
         summary(&["--baseline", &path]).trim_end(),
-        "### Transaction integrity — no findings\n\nNo findings to report from the detectors that ran."
+        "### al-sem — no findings\n\nNo findings to report from the detectors that ran."
     );
 }
 

@@ -484,11 +484,12 @@ struct RootsConfigEntry {
     externally_reachable: Option<bool>,
 }
 
-/// A loaded + validated roots.config (al-sem `RootsConfig`). `None` ⇒ missing /
-/// malformed at the top level (the overlay then passes AST roots through).
+/// A loaded + validated roots.config (al-sem `RootsConfig`).
 #[derive(Debug, Clone, Default)]
 struct RootsConfig {
     roots: Vec<RootsConfigEntry>,
+    /// What the validation left out, one line each (ENG-1107).
+    dropped: Vec<RootsConfigGap>,
 }
 
 /// Parse a target object into one of two accepted shapes. `routineId` takes
@@ -511,35 +512,50 @@ fn parse_target(t: &serde_json::Value) -> Option<RootsConfigTarget> {
 
 /// Validate a parsed JSON value into a `RootsConfig`. Faithfully ports the
 /// ACCEPTANCE logic of `validateRootsConfig` (which entries survive + their
-/// canonicalized kinds). Diagnostics text is intentionally not reproduced.
-fn validate_roots_config(parsed: &serde_json::Value) -> Option<RootsConfig> {
-    let obj = parsed.as_object()?;
+/// canonicalized kinds). What it leaves out is in `dropped`; `Err`: nothing can be used, and why.
+fn validate_roots_config(parsed: &serde_json::Value) -> Result<RootsConfig, String> {
+    let obj = parsed.as_object().ok_or("not a JSON object")?;
     // version === 1. al-sem gates on JS `obj.version !== 1` (numeric), which accepts
     // `1`, `1.0`, and `1e0` alike — so compare numerically via `as_f64`, not `as_i64`
     // (the latter would reject the float spelling `1.0` and discard the whole config).
     if obj.get("version").and_then(|v| v.as_f64()) != Some(1.0) {
-        return None;
+        return Err("\"version\" is not 1".to_string());
     }
-    let roots = obj.get("roots").and_then(|v| v.as_array())?;
+    let roots = obj
+        .get("roots")
+        .and_then(|v| v.as_array())
+        .ok_or("no \"roots\" list")?;
 
     let valid_kinds: BTreeSet<&str> = ROOT_KIND_VALUES.iter().copied().collect();
     let mut entries: Vec<RootsConfigEntry> = Vec::new();
     let mut seen_ids: BTreeSet<String> = BTreeSet::new();
+    let mut dropped: Vec<RootsConfigGap> = Vec::new();
+    let wrong = |text: String| RootsConfigGap::new(text, true);
 
-    for entry_v in roots {
+    for (at, entry_v) in roots.iter().enumerate() {
         let Some(entry) = entry_v.as_object() else {
+            dropped.push(wrong(format!("entry {}: not a JSON object", at + 1)));
             continue;
         };
         let Some(id) = entry.get("id").and_then(|v| v.as_str()) else {
+            dropped.push(wrong(format!("entry {}: no \"id\"", at + 1)));
             continue;
         };
         if seen_ids.contains(id) {
+            dropped.push(wrong(format!(
+                "entry {}: the id \"{id}\" is used twice",
+                at + 1
+            )));
             continue;
         }
         let Some(target) = entry.get("target").and_then(parse_target) else {
+            dropped.push(wrong(format!(
+                "entry \"{id}\": \"target\" needs a \"routineId\", or an \"objectId\" and a \"routineName\""
+            )));
             continue;
         };
         let Some(kinds_arr) = entry.get("kinds").and_then(|v| v.as_array()) else {
+            dropped.push(wrong(format!("entry \"{id}\": no \"kinds\" list")));
             continue;
         };
         // Canonicalize: dedup (silent) + sort in ROOT_KIND_VALUES order.
@@ -549,10 +565,15 @@ fn validate_roots_config(parsed: &serde_json::Value) -> Option<RootsConfig> {
                 && valid_kinds.contains(ks)
             {
                 kind_set.insert(ks.to_string());
+            } else {
+                dropped.push(wrong(format!("entry \"{id}\": unknown kind {k}")));
             }
         }
         let kinds = canonical_kinds(&kind_set);
         if kinds.is_empty() {
+            if kinds_arr.is_empty() {
+                dropped.push(wrong(format!("entry \"{id}\": \"kinds\" is empty")));
+            }
             continue;
         }
 
@@ -561,6 +582,19 @@ fn validate_roots_config(parsed: &serde_json::Value) -> Option<RootsConfig> {
             Some(v) => v.as_bool(), // wrong-typed → None (dropped), matching al-sem.
             None => None,
         };
+        // Parts of an entry that counts, so no reason to stop `policy check`.
+        let ignored = |text: String| RootsConfigGap::new(text, false);
+        if externally_reachable.is_none() && entry.contains_key("externallyReachable") {
+            dropped.push(ignored(format!(
+                "entry \"{id}\": \"externallyReachable\" is neither true nor false, so it is ignored"
+            )));
+        }
+        let given = |key: &str| entry["target"].get(key).is_some();
+        if given("routineId") && (given("objectId") || given("routineName")) {
+            dropped.push(ignored(format!(
+                "entry \"{id}\": of its \"target\" only the \"routineId\" counts"
+            )));
+        }
 
         entries.push(RootsConfigEntry {
             id: id.to_string(),
@@ -571,7 +605,10 @@ fn validate_roots_config(parsed: &serde_json::Value) -> Option<RootsConfig> {
         seen_ids.insert(id.to_string());
     }
 
-    Some(RootsConfig { roots: entries })
+    Ok(RootsConfig {
+        roots: entries,
+        dropped,
+    })
 }
 
 /// True when the `roots.config.json` bytes (as the command's `WorkspaceInputs` read
@@ -579,12 +616,263 @@ fn validate_roots_config(parsed: &serde_json::Value) -> Option<RootsConfig> {
 /// undefined`. The cli-b snapshot `deriveInputs` includes a `roots-config`
 /// input iff this holds (`WorkspaceInputs::roots_config_loaded`).
 pub(crate) fn roots_config_bytes_load(bytes: &[u8]) -> bool {
-    roots_config_from_bytes(bytes).is_some()
+    roots_config_from_bytes(bytes).is_ok()
+}
+
+/// One thing a `roots.config.json` says that this analysis does not use (ENG-1107, ENG-1108).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RootsConfigGap {
+    /// The entry (none when the whole file is unusable) and the reason.
+    pub text: String,
+    /// The file is wrong: `policy check` stops (kraken, q-20261225T003308-cf57a1c4).
+    pub wrong: bool,
+    /// `warning`, or `info` for a correct entry that only has no effect here.
+    pub severity: &'static str,
+}
+
+impl RootsConfigGap {
+    fn new(text: String, wrong: bool) -> Self {
+        RootsConfigGap {
+            text,
+            wrong,
+            severity: "warning",
+        }
+    }
+
+    /// The message every command shows that shows the analyzer's diagnostics.
+    #[must_use]
+    pub fn diagnostic(&self) -> InfraDiagnostic {
+        InfraDiagnostic {
+            severity: self.severity.to_string(),
+            stage: "discover".to_string(),
+            message: format!("[roots-config/not-used] roots.config.json: {}", self.text),
+        }
+    }
+}
+
+/// What a `roots.config.json` says that the overlay leaves out: the whole file, an invalid entry or
+/// kind, a target that is no routine of `workspace`, or the overloads beside the one
+/// [`overlay_config_roots`] picks. Empty: every root the file names counts.
+pub(crate) fn roots_config_gaps(
+    file: &Result<Vec<u8>, String>,
+    workspace: &ModelEntities,
+    program: &crate::program::resolve::full::ProgramContext,
+) -> Vec<RootsConfigGap> {
+    let config = match file.as_ref().map(|b| roots_config_from_bytes(b)) {
+        Ok(Ok(config)) => config,
+        Ok(Err(why)) => return vec![RootsConfigGap::new(why, true)],
+        Err(e) => return vec![RootsConfigGap::new(format!("can't be read: {e}"), true)],
+    };
+    let mut gaps = config.dropped;
+    for entry in &config.roots {
+        // As the overlay picks: the rows of one id are one routine, the lowest id counts.
+        let rows: BTreeMap<&str, &ModelRoutine> = resolve_target(&entry.target, workspace)
+            .into_iter()
+            .map(|r| (r.id.as_str(), r))
+            .collect();
+        let mut rows = rows.into_iter();
+        let Some((_, first)) = rows.next() else {
+            let mut gap = missing_target(&entry.target, program);
+            gap.text = format!("entry \"{}\": {}", entry.id, gap.text);
+            gaps.push(gap);
+            continue;
+        };
+        let others: Vec<String> = rows
+            .map(|(id, r)| format!("{} is \"{id}\"", signature(r)))
+            .collect();
+        // The model holds only the overloads of a dependency that our code reaches.
+        let unreached = if first.app_guid == program.snapshot().workspace_app.guid {
+            0
+        } else {
+            program_routines(&entry.target, program).saturating_sub(others.len() + 1)
+        };
+        if others.is_empty() && unreached == 0 {
+            continue;
+        }
+        let mut text = format!(
+            "entry \"{}\": {} routines are {}, and only {} counts; no command, `policy check` \
+             included, takes the others for entry points",
+            entry.id,
+            others.len() + 1 + unreached,
+            target_text(&entry.target),
+            signature(first),
+        );
+        if !others.is_empty() {
+            text += &format!(". Name another by its \"routineId\": {}", others.join(", "));
+        }
+        if unreached > 0 {
+            text += &format!(". The code analysed here never reaches {unreached} of them");
+        }
+        gaps.push(RootsConfigGap::new(text, false));
+    }
+    gaps
+}
+
+fn target_text(target: &RootsConfigTarget) -> String {
+    match target {
+        RootsConfigTarget::RoutineId(id) => id.clone(),
+        RootsConfigTarget::ObjectRoutine {
+            object_id,
+            routine_name,
+        } => format!("{routine_name} of {object_id}"),
+    }
+}
+
+/// `Name(type; type)`, to tell overloads apart.
+fn signature(r: &ModelRoutine) -> String {
+    let types: Vec<&str> = r.parameters.iter().map(|p| p.type_text.as_str()).collect();
+    let member = r.enclosing_member.as_ref();
+    let member = member.map_or_else(String::new, |m| format!("{m} - "));
+    format!("{member}{}({})", r.name, types.join("; "))
+}
+
+/// Why `target` is no routine of the model, which holds only the dependency routines our code
+/// reaches: the whole program says whether the routine exists at all.
+fn missing_target(
+    target: &RootsConfigTarget,
+    program: &crate::program::resolve::full::ProgramContext,
+) -> RootsConfigGap {
+    use crate::engine::ids;
+    let what = target_text(target);
+    let units = &program.snapshot().apps;
+    let absent = |unit: &crate::snapshot::AppUnit| {
+        // A file that did not parse may have held it.
+        let file = format!("{}::", unit.id.name);
+        if program
+            .lost_files()
+            .iter()
+            .any(|f| f.path.starts_with(&file))
+        {
+            let text =
+                format!("no routine {what} was found, but a file of its app has a syntax error");
+            return RootsConfigGap::new(text, false);
+        }
+        RootsConfigGap::new(format!("there is no routine {what}"), true)
+    };
+    let not_loaded = || {
+        let text = format!("the app of {what} is not loaded, so the entry has no effect here");
+        RootsConfigGap::new(text, false)
+    };
+    let object_id = match target {
+        RootsConfigTarget::RoutineId(id) => {
+            let hex = |s: &str, n: usize| s.len() == n && s.bytes().all(ids::is_lower_hex);
+            let Some((scope, _)) = id
+                .split_once('/')
+                .filter(|(scope, hash)| hex(scope, 16) && hex(hash, 64))
+            else {
+                return RootsConfigGap::new(format!("\"{id}\" is no routine id"), true);
+            };
+            return match units
+                .iter()
+                .position(|u| ids::routine_app_scope(&u.id.guid) == scope)
+            {
+                None => not_loaded(),
+                Some(0) => absent(&units[0]),
+                // The hash can't be looked up without the routine's row.
+                Some(_) => RootsConfigGap::new(
+                    format!(
+                        "{what} is not in the code analysed here; name it by \"objectId\" and \
+                         \"routineName\" to learn whether it exists"
+                    ),
+                    false,
+                ),
+            };
+        }
+        RootsConfigTarget::ObjectRoutine { object_id, .. } => object_id,
+    };
+    let parts: Vec<&str> = object_id.split('/').collect();
+    let [guid, _, _] = parts[..] else {
+        return RootsConfigGap::new(
+            format!(
+                "\"{object_id}\" is no object id (app id/object type/object number, or @name without a number)"
+            ),
+            true,
+        );
+    };
+    let Some(unit_ix) = units
+        .iter()
+        .position(|u| u.id.guid.eq_ignore_ascii_case(guid))
+    else {
+        return not_loaded();
+    };
+    let unit = &units[unit_ix];
+    if program_routines(target, program) > 0 {
+        if unit_ix == 0 {
+            // An interface's or a control add-in's: the model has no row for it.
+            return RootsConfigGap::new(
+                format!("{what} is only declared there and has no code, so it is no entry point"),
+                false,
+            );
+        }
+        return RootsConfigGap {
+            text: format!("{what} is not in the code analysed here, so the entry has no effect"),
+            wrong: false,
+            severity: "info",
+        };
+    }
+    // Symbols list no triggers and no local procedures, and neither does source made from them.
+    let whole = unit.source.as_ref().is_some_and(|s| {
+        !s.files.is_empty()
+            && !s
+                .files
+                .iter()
+                .any(|f| f.virtual_path.starts_with("transpiled/"))
+    });
+    if !whole {
+        return RootsConfigGap::new(
+            format!("{what} is not in the symbols of its app, which has no source here"),
+            false,
+        );
+    }
+    absent(unit)
+}
+
+/// How many routines of the whole program an `objectId` and `routineName` name.
+fn program_routines(
+    target: &RootsConfigTarget,
+    program: &crate::program::resolve::full::ProgramContext,
+) -> usize {
+    use crate::engine::ids;
+    use crate::program::node::ObjKey;
+    let RootsConfigTarget::ObjectRoutine {
+        object_id,
+        routine_name,
+    } = target
+    else {
+        return 0;
+    };
+    let parts: Vec<&str> = object_id.split('/').collect();
+    let [guid, object_type, object_key] = parts[..] else {
+        return 0;
+    };
+    let graph = program.graph();
+    let units = &program.snapshot().apps;
+    let unit = units.iter().find(|u| u.id.guid.eq_ignore_ascii_case(guid));
+    let Some(app) = unit.and_then(|u| graph.apps.find(&u.id)) else {
+        return 0;
+    };
+    let name_lc = routine_name.fold_identifier();
+    graph
+        .routines
+        .iter()
+        .filter(|r| {
+            let object = &r.id.object;
+            let key = || match &object.key {
+                ObjKey::Id(n) => ids::object_key(Some(*n), ""),
+                ObjKey::Name(name) => ids::object_key(None, name),
+            };
+            object.app == app
+                && *r.id.name_lc == *name_lc
+                && crate::program::body::ir_walk::ir_object_type(&object.kind)
+                    .is_some_and(|t| t.eq_fold_identifier(object_type))
+                && key().eq_fold_identifier(object_key)
+        })
+        .count()
 }
 
 /// Load + validate the `roots.config.json` bytes (al-sem `loadRootsConfig`).
-/// Parse / validation failure ⇒ `None`. Never throws / panics.
-fn roots_config_from_bytes(bytes: &[u8]) -> Option<RootsConfig> {
+/// Parse / validation failure ⇒ `Err` with the reason. Never throws / panics.
+fn roots_config_from_bytes(bytes: &[u8]) -> Result<RootsConfig, String> {
     // Strip a leading UTF-8 BOM (EF BB BF) before JSON parse — mirrors the
     // `charCodeAt(0) === 0xFEFF` slice in al-sem (here on the byte form).
     let slice: &[u8] = if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
@@ -592,8 +880,8 @@ fn roots_config_from_bytes(bytes: &[u8]) -> Option<RootsConfig> {
     } else {
         bytes
     };
-    let text = std::str::from_utf8(slice).ok()?;
-    let parsed: serde_json::Value = serde_json::from_str(text).ok()?;
+    let parsed: serde_json::Value =
+        serde_json::from_slice(slice).map_err(|e| format!("not valid JSON: {e}"))?;
     validate_roots_config(&parsed)
 }
 
@@ -623,7 +911,9 @@ fn resolve_target<'a>(
             workspace
                 .routines
                 .iter()
-                .filter(|r| &r.object_id == object_id && r.name.fold_identifier() == lc)
+                .filter(|r| {
+                    r.object_id.eq_fold_identifier(object_id) && r.name.fold_identifier() == lc
+                })
                 .collect()
         }
     }
@@ -634,9 +924,8 @@ fn resolve_target<'a>(
 ///
 /// Precedence discipline mirrors al-sem exactly: `ast_by_routine` is a FROZEN
 /// snapshot of the AST baseline; `by_routine` is the accumulator (a `BTreeMap`
-/// here for deterministic, hash-free iteration). A second config entry on the
-/// same routine still unions against the ORIGINAL AST kinds, not entry-1's
-/// merged result.
+/// here for deterministic, hash-free iteration). Entries for one routine
+/// add up ([`add_config_root`]); al-sem kept only the last one's kinds (ENG-1094).
 /// A single infrastructure diagnostic emitted during root-classification overlay.
 /// Mirrors the `Diagnostic` shape from `src/model/finding.ts`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -644,6 +933,29 @@ pub struct InfraDiagnostic {
     pub severity: String,
     pub stage: String,
     pub message: String,
+}
+
+/// Add one entry's `root` to what earlier entries said of the same routine: the kinds add up, one
+/// reachable or ambiguous entry is enough, and the last entry's id is kept.
+fn add_config_root(
+    by_routine: &mut BTreeMap<String, RootClassification>,
+    root: RootClassification,
+) {
+    use std::collections::btree_map::Entry;
+    match by_routine.entry(root.routine_id.clone()) {
+        Entry::Vacant(e) => {
+            e.insert(root);
+        }
+        Entry::Occupied(mut e) => {
+            let sum = e.get_mut();
+            sum.kinds = canonical_kinds(&sum.kinds.drain(..).chain(root.kinds).collect());
+            sum.externally_reachable |= root.externally_reachable;
+            if sum.resolution_status.as_deref() != Some("ambiguous") {
+                sum.resolution_status = root.resolution_status;
+            }
+            sum.config_entry_id = root.config_entry_id;
+        }
+    }
 }
 
 fn overlay_config_roots(
@@ -696,8 +1008,8 @@ fn overlay_config_roots(
                 let externally_reachable = entry
                     .externally_reachable
                     .unwrap_or_else(|| kinds.iter().any(|k| is_externally_reachable_kind(k)));
-                by_routine.insert(
-                    winner.id.clone(),
+                add_config_root(
+                    &mut by_routine,
                     RootClassification {
                         routine_id: winner.id.clone(),
                         kinds,
@@ -752,8 +1064,8 @@ fn overlay_config_roots(
                 let externally_reachable = entry
                     .externally_reachable
                     .unwrap_or_else(|| kinds.iter().any(|k| is_externally_reachable_kind(k)));
-                by_routine.insert(
-                    winner.id.clone(),
+                add_config_root(
+                    &mut by_routine,
                     RootClassification {
                         routine_id: winner.id.clone(),
                         kinds,
@@ -801,7 +1113,7 @@ pub fn compute_root_classifications(
     // config, as a failed disk read did.
     let config = roots_config
         .and_then(|r| r.as_ref().ok())
-        .and_then(|b| roots_config_from_bytes(b));
+        .and_then(|b| roots_config_from_bytes(b).ok());
     overlay_config_roots(ast_roots, config.as_ref(), workspace, &declaring)
 }
 
@@ -1546,6 +1858,51 @@ mod tests {
 
     const MISMATCH_PREFIX: &str =
         "[roots-config/kinds-mismatch] roots.config.json entry \"E1\" disagrees with AST: ";
+
+    /// ENG-1094: entries for one routine add up, in either order. `r1` has no kind from the source,
+    /// `r2` (an action's trigger) has two.
+    #[test]
+    fn two_config_entries_for_one_routine_add_up() {
+        let mut obj = object("app/Page/50100", "Page");
+        obj.page_type = Some("Card".to_string());
+        let mut plain = routine("r1", "app/Page/50100", "procedure");
+        plain.access_modifier = Some("local".to_string());
+        let mut action = routine("r2", "app/Page/50100", "trigger");
+        action.enclosing_member_range = Some(anchor("action_declaration"));
+        let ws = workspace(vec![obj], vec![plain, action]);
+        let own = |id: &str| -> Vec<String> {
+            let roots = classify_roots(&ws, &DeclaringObjects::new(&ws.objects));
+            let of_id = roots.into_iter().find(|r| r.routine_id == id);
+            of_id.map(|r| r.kinds).unwrap_or_default()
+        };
+        assert!(own("r1").is_empty(), "precondition");
+        assert!(!own("r2").is_empty(), "precondition");
+        for id in ["r1", "r2"] {
+            let web = format!(
+                r#"{{"id":"web","target":{{"routineId":"{id}"}},"kinds":["web-service-exposed"]}}"#
+            );
+            // `false` said here must not undo the web service's.
+            let job = format!(
+                r#"{{"id":"job","target":{{"routineId":"{id}"}},"kinds":["job-queue-entrypoint"],"externallyReachable":false}}"#
+            );
+            let row = |entries: &str| {
+                let config = format!(r#"{{"version":1,"roots":[{entries}]}}"#);
+                let (roots, _) = compute_root_classifications(&ws, Some(&Ok(config.into_bytes())));
+                roots.into_iter().find(|r| r.routine_id == id).unwrap()
+            };
+            assert!(
+                !row(&job).externally_reachable,
+                "{id}: alone, `false` counts"
+            );
+            let mut want: BTreeSet<String> = own(id).into_iter().collect();
+            want.extend(["web-service-exposed", "job-queue-entrypoint"].map(String::from));
+            for entries in [format!("{web},{job}"), format!("{job},{web}")] {
+                let got = row(&entries);
+                assert_eq!(got.kinds, canonical_kinds(&want), "{id}: {entries}");
+                assert!(got.externally_reachable, "{id}: {entries}");
+            }
+        }
+    }
 
     #[test]
     fn overlay_config_asserting_only_page_action_still_warns_ast_only_trigger_page() {

@@ -16,7 +16,8 @@ use std::process::Command;
 /// Under SSH_DROP_RUN a `run` call loses its connection (255) after the script ended.
 /// Under SSH_PUSH_FAILS=N the first N pushes (git-receive-pack) fail, as a push racing
 /// another run's did on server1 (TLS-420). Under SSH_PUSH_WAITS=<file> a push waits until
-/// that file is there. Under SSH_CUT_GOLDENS=N only N bytes of a copy of goldens arrive.
+/// that file is there. Under SSH_CUT_GOLDENS=N only N bytes of a copy of goldens arrive, under
+/// SSH_CUT_FETCH=N only N bytes of the fetched files, and then the connection is lost (TLS-498).
 const SSH: &str = r#"#!/bin/bash
 echo "$*" >> "$STUB_DIR/ssh-calls"
 if [ -n "${SSH_DOWN:-}" ]; then echo "ssh: connect to host server1.invalid port 22: Connection refused" >&2; exit 255; fi
@@ -34,6 +35,16 @@ while [ $# -gt 0 ]; do case "$1" in -F|-i|-o|-p) shift 2 ;; -*) shift ;; *) brea
 case "$1" in *@nuc.invalid)
     if [ -n "${NUC_DOWN:-}" ]; then echo "ssh: connect to host nuc.invalid port 22: timed out" >&2; exit 255; fi
     FAKE_HOME=$FAKE_HOME-nuc SSH_DROP_RUN=${NUC_DROP_RUN:-} ;;
+*@workstation.invalid) # ⟨TLS-495⟩ the third host, the same way
+    if [ -n "${WORKSTATION_DOWN:-}" ]; then echo "ssh: connect to host workstation.invalid port 22: timed out" >&2; exit 255; fi
+    if [[ -n "${WORKSTATION_NO_PUSH:-}" && "$*" == *git-receive-pack* ]]; then exit 1; fi
+    FAKE_HOME=$FAKE_HOME-workstation
+    # WORKSTATION_NO_MEM: its status says that no memory is left.
+    if [[ -n "${WORKSTATION_NO_MEM:-}" && "$*" == *"build-host 'status'"* ]]; then
+        shift; cd "$FAKE_HOME" || exit 255
+        HOME="$FAKE_HOME" bash -c "$*" | sed 's/ [0-9]* GB available/ 0 GB available/'
+        exit
+    fi ;;
 esac
 shift
 cd "$FAKE_HOME" || exit 255
@@ -45,6 +56,9 @@ if [ -n "${tap:-}" ]; then
 elif [[ -n "${SSH_CUT_GOLDENS:-}" && "$*" == *"build-host 'goldens' 'add'"* ]]; then
     head -c "$SSH_CUT_GOLDENS" | HOME="$FAKE_HOME" setsid -w bash -c "$*"
     rc=$?
+elif [[ -n "${SSH_CUT_FETCH:-}" && "$*" == *"tar -cf - ."* ]]; then
+    HOME="$FAKE_HOME" bash -c "$*" | head -c "$SSH_CUT_FETCH"
+    rc=255
 else
     HOME="$FAKE_HOME" setsid -w bash -c "$*"
     rc=$?
@@ -88,9 +102,13 @@ impl Host {
             ),
         )
         .unwrap();
-        std::fs::write(h.path("bin/ssh"), SSH).unwrap();
-        std::fs::set_permissions(h.path("bin/ssh"), std::fs::Permissions::from_mode(0o755))
-            .unwrap();
+        // ⟨TLS-497⟩ The hosts' disk: `df-gb` GB free, 100 without that file.
+        let df = "#!/bin/bash\ngb=$(cat \"$STUB_DIR/df-gb\" 2>/dev/null || echo 100)\n[ \"$gb\" != x ] || exit 1\n\
+                  echo Filesystem; echo \"d 1 1 $((gb * 1048576)) 1% /\"\n";
+        for (name, text) in [("bin/ssh", SSH), ("bin/df", df)] {
+            std::fs::write(h.path(name), text).unwrap();
+            std::fs::set_permissions(h.path(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
         h
     }
 
@@ -808,6 +826,22 @@ fn nothing_ran_is_75_and_bad_arguments_are_2() {
     assert_eq!(code, Some(75), "{text}");
     assert!(text.contains("100000 GB needed"), "{text}");
     assert!(!ran.exists());
+
+    // ⟨TLS-497⟩ Too little disk, or a df that says nothing; `status` names it.
+    for (gb, free) in [("24", "24"), ("x", "0")] {
+        std::fs::write(h.path("df-gb"), gb).unwrap();
+        let (code, text) = h.run(&touch, &[]);
+        assert_eq!(code, Some(75), "{text}");
+        let why = format!("only {free} GB of disk free, 25 GB needed");
+        assert!(text.contains(&why), "{text}");
+        assert!(!ran.exists());
+    }
+    std::fs::write(h.path("df-gb"), "25").unwrap();
+    let (_, text) = h.run(&["status"], &[]);
+    assert!(
+        text.contains(" GB available, 25 GB of disk free; "),
+        "{text}"
+    );
 
     // Dropped mid-run: the run's shell killed, so no `build-host: exit` line.
     let (code, text) = h.run(&["run", "--", "sh", "-c", "kill -9 $PPID"], &[]);
@@ -1698,6 +1732,268 @@ fn an_any_run_leaves_a_host_that_closes() {
     assert_eq!(h.ran(), (0, 0), "{text}");
 }
 
+impl Host {
+    /// Names the third host in the hosts file, with a home of its own.
+    fn with_workstation(&self, line: &str) {
+        std::fs::create_dir_all(self.path("home-workstation/work")).unwrap();
+        let hosts = std::fs::read_to_string(self.path("hosts")).unwrap();
+        let kept: Vec<_> = hosts
+            .lines()
+            .filter(|l| !l.starts_with("workstation="))
+            .collect();
+        std::fs::write(self.path("hosts"), format!("{}\n{line}\n", kept.join("\n"))).unwrap();
+    }
+
+    /// How often `once.sh` ran on the workstation, and how many connections went there.
+    fn workstation(&self) -> (usize, usize) {
+        let ran = std::fs::read_to_string(self.path("home-workstation/ran")).unwrap_or_default();
+        let calls = std::fs::read_to_string(self.path("ssh-calls")).unwrap_or_default();
+        (
+            ran.lines().count(),
+            calls.matches("@workstation.invalid").count(),
+        )
+    }
+}
+
+const PC: &str = "workstation=build@workstation.invalid";
+
+/// ⟨TLS-495⟩ `--workstation`: the third host, with two places and the NUC's rules, there only while the
+/// hosts file names it. Without the line, or when it is down or closed: 75, and use --nuc. Never a
+/// `--cdo` run, and no golden goes there.
+#[test]
+fn a_workstation_run_goes_there_or_nowhere() {
+    let h = Host::new();
+    h.published();
+    let on = |flags: &[&str], more: &str, env: &[(&str, &str)]| {
+        let cmd = format!("sh once.sh; {more}");
+        let env = [&[("ALSEM_BUILD_HOST_WAIT_S", "1")], env].concat();
+        h.run(&[&["run"], flags, &["--", "sh", "-c", &cmd]].concat(), &env)
+    };
+    let pc: &[&str] = &["--workstation"];
+    for (code, text) in [on(pc, "", &[]), h.run(&["status", "--workstation"], &[])] {
+        assert_eq!(code, Some(75), "{text}");
+        assert!(text.contains("the workstation isn't there"), "{text}");
+    }
+    assert!(on(pc, "", &[]).1.contains("use --nuc"));
+    for bad in [
+        "workstation=build@-o x",
+        "workstation=build@workstation.invalid\nworkstation=build@workstation.invalid",
+        "workstation=build@workstation.invalid\nworkstation=",
+    ] {
+        h.with_workstation(bad);
+        let (code, text) = h.run(&["status"], &[]);
+        assert_eq!(code, Some(2), "{bad}: {text}");
+    }
+    assert!(!h.path("ssh-calls").exists());
+
+    h.with_workstation(PC);
+    let (code, text) = on(pc, "", &[]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("clean now"), "{text}");
+    assert_eq!((h.ran(), h.workstation().0), ((0, 0), 1), "{text}");
+    let base = crate::git::run(&h.repo, &["rev-parse", "origin/master"]).stdout;
+    let sem = h.path("home-workstation/work/alsem.git");
+    let parent = crate::git::run(&sem, &["log", "-1", "--format=%P", "refs/keep/repo"]).stdout;
+    assert_eq!(parent, base, "one commit on the public base");
+    let run = h.runs().pop().unwrap();
+    let run = run.file_name().unwrap().to_str().unwrap().to_string();
+
+    let before = h.workstation();
+    for (flags, more, why) in [
+        (pc, ": PRIVATE", "the privacy scan found"),
+        (pc, ": --test tooling", "the tooling tests"),
+        (
+            &["--cdo", "--workstation"],
+            "",
+            "too little memory for a --cdo run",
+        ),
+        (
+            &["--any", "--workstation"],
+            "",
+            "--any picks the host itself",
+        ),
+        (&["--nuc", "--workstation"], "", "usage: "),
+    ] {
+        let (code, text) = on(flags, more, &[]);
+        assert_eq!(code, Some(2), "{flags:?} {more}: {text}");
+        assert!(text.contains(why), "{flags:?} {more}: {text}");
+    }
+    let empty = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    std::fs::create_dir_all(h.path("store/blobs")).unwrap();
+    std::fs::write(h.path("store/blobs").join(empty), "").unwrap();
+    let (_, text) = h.run(&["goldens", h.path("store").to_str().unwrap()], &[]);
+    assert!(text.contains("nuc: "), "{text}");
+    h.close("workstation", true);
+    let (code, text) = on(pc, "", &[]);
+    assert_eq!(code, Some(75), "{text}");
+    assert!(
+        text.contains("workstation is closed: ") && text.contains("use --nuc"),
+        "{text}"
+    );
+    h.close("workstation", false);
+    assert_eq!(h.workstation(), before);
+
+    let (code, text) = on(pc, "", &[("WORKSTATION_DOWN", "1")]);
+    assert_eq!(code, Some(75), "{text}");
+    assert!(text.contains("use --nuc"), "{text}");
+    let (code, text) = h.run(&["status"], &[("WORKSTATION_DOWN", "1")]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("workstation unavailable"), "{text}");
+    let (code, text) = h.run(&["status", "--workstation"], &[]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(
+        text.starts_with("build-host: workstation: up,") && text.contains(", runs free/free; "),
+        "{text}"
+    );
+
+    let _one = h.hold("home-workstation", "build0.lock");
+    let (code, text) = on(pc, "", &[]);
+    assert_eq!(code, Some(0), "the second place: {text}");
+    let _two = h.hold("home-workstation", "build1.lock");
+    let (code, text) = on(pc, "", &[]);
+    assert_eq!(code, Some(75), "{text}");
+    assert_eq!((h.ran(), h.workstation().0), ((0, 0), 2), "{text}");
+
+    let before = h.workstation().1;
+    let (code, text) = h.run(&["stop", &run], &[]);
+    assert_eq!(code, Some(0), "{text}");
+    assert_eq!(h.workstation().1, before + 1, "{text}");
+    h.with_workstation("");
+    let (code, text) = h.run(&["stop", &run], &[]);
+    assert_eq!(code, Some(75), "{text}");
+    assert!(text.contains("the workstation isn't there"), "{text}");
+}
+
+/// ⟨TLS-495⟩ `--any` takes the workstation when server1 and the NUC are full, and again while the lane is warm
+/// there. When neither of the two answers, server1 as before.
+#[test]
+fn an_any_run_goes_to_the_workstation_too() {
+    let h = Host::new();
+    h.published();
+    h.with_workstation(PC);
+    let full = [h.hold("home", "build0.lock"), h.hold("home", "build1.lock")];
+    let nuc = h.hold("home-nuc", "build0.lock");
+    let (code, text) = h.run(&ANY, &[]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("build-host: on the workstation"), "{text}");
+    drop((full, nuc));
+    let (code, text) = h.run(&ANY, &[]);
+    assert_eq!(code, Some(0), "{text}");
+    assert_eq!(
+        (h.ran(), h.workstation().0),
+        ((0, 0), 2),
+        "the lane is warm there: {text}"
+    );
+    let (code, text) = h.run(&ANY, &[("WORKSTATION_DOWN", "1"), ("NUC_DOWN", "1")]);
+    assert_eq!(code, Some(0), "{text}");
+    let why = "on server1: the workstation doesn't answer, the NUC doesn't answer; ";
+    assert!(text.contains(why), "{text}");
+    assert_eq!((h.ran(), h.workstation().0), ((1, 0), 2), "{text}");
+}
+
+/// ⟨TLS-495⟩ With server1 closed, a waiting `--any` run takes the first of the other two that gets
+/// free, and never connects to server1; nothing private leaves, and with both down it ends with 75.
+#[test]
+fn with_server1_closed_an_any_run_waits_for_the_nuc_and_the_workstation() {
+    let h = Host::new();
+    h.published();
+    h.with_workstation(PC);
+    h.close("server1", true);
+    for (i, first) in ["workstation", "nuc"].into_iter().enumerate() {
+        std::fs::remove_file(h.path("lanes/repo.host")).ok();
+        let nuc = h.hold("home-nuc", "build0.lock");
+        let one = h.hold("home-workstation", "build0.lock");
+        let _two = h.hold("home-workstation", "build1.lock");
+        let name = format!("any{i}");
+        let mut run = h.client(&name, &ANY);
+        let says = || std::fs::read_to_string(h.path(&format!("{name}.txt"))).unwrap();
+        until("it waits", &|| {
+            says().contains("waiting on the NUC: the NUC is busy, the workstation is busy")
+        });
+        // Kept to the end: only the freed host can have run it.
+        let _kept = if first == "workstation" {
+            drop(one);
+            nuc
+        } else {
+            drop(nuc);
+            one
+        };
+        assert_eq!(run.0.wait().unwrap().code(), Some(0), "{}", says());
+        assert_eq!(
+            (h.ran(), h.workstation().0),
+            ((0, i), 1),
+            "{first}: {}",
+            says()
+        );
+        for lock in [
+            "home-nuc-build0",
+            "home-workstation-build0",
+            "home-workstation-build1",
+        ] {
+            std::fs::remove_file(h.path(&format!("{lock}.lock.held"))).unwrap();
+        }
+    }
+    // One that answers but can't start a run, or has no memory for it, does not keep it from the NUC.
+    for (i, (env, why)) in [
+        (("WORKSTATION_NO_PUSH", "1"), "; on to the other host"),
+        (("WORKSTATION_NO_MEM", "1"), "on the NUC"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        h.last_host("repo", "workstation"); // it is asked first
+        let (code, text) = h.run(&ANY, &[env, ("ALSEM_BUILD_HOST_MEM_MIN_GB", "1")]);
+        assert_eq!(code, Some(0), "{text}");
+        assert!(text.contains(why), "{text}");
+        assert_eq!((h.ran(), h.workstation().0), ((0, i + 2), 1), "{text}");
+    }
+    let down = [("WORKSTATION_DOWN", "1"), ("NUC_DOWN", "1")];
+    let (code, text) = h.run(&ANY, &down);
+    assert_eq!(code, Some(75), "{text}");
+    let calls = std::fs::read_to_string(h.path("ssh-calls")).unwrap();
+    let short = |c: &&str| c.contains("@workstation.invalid") && c.contains("ConnectTimeout=3 ");
+    assert_eq!(
+        calls.split("\n-F ").filter(short).count(),
+        h.workstation().1
+    );
+    let before = (h.calls(), h.workstation());
+    let private = ["run", "--any", "--", "sh", "-c", ": PRIVATE"];
+    let (code, text) = h.run(&private, &[]);
+    assert_eq!(code, Some(75), "{text}");
+    assert!(text.contains("the privacy scan found"), "{text}");
+    assert_eq!((h.calls(), h.workstation()), before);
+    assert_eq!(before.0.0, 0, "server1 is closed");
+}
+
+/// ⟨TLS-498⟩ A green run whose files were cut off on the way ends with 74, a red one with its own
+/// code; the half file is not where a whole one would be. A whole fetch leaves no such folder.
+#[test]
+fn a_cut_fetch_is_no_green_run() {
+    let h = Host::new();
+    let run = |exit: &str, env: &[(&str, &str)]| {
+        let cmd = format!("seq 2000 > f.txt; exit {exit}");
+        h.run(&["run", "--fetch", "f.txt", "--", "sh", "-c", &cmd], env)
+    };
+    let cut = [("SSH_CUT_FETCH", "3000")];
+    for (exit, code) in [("0", 74), ("3", 3)] {
+        let (got, text) = run(exit, &cut);
+        assert_eq!(got, Some(code), "{text}");
+        let said = text.contains("the run passed, but the files are incomplete");
+        assert_eq!(said, code == 74, "{text}");
+        let out = h.runs().pop().unwrap();
+        assert!(!out.join("f.txt").exists(), "{text}");
+        assert!(out.join("INCOMPLETE-files").exists(), "{text}");
+        // Run folders are named by the second.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+    }
+    let (code, text) = run("0", &[]);
+    assert_eq!(code, Some(0), "{text}");
+    let out = h.runs().pop().unwrap();
+    let whole = std::fs::read_to_string(out.join("f.txt")).unwrap();
+    assert!(whole.ends_with("\n2000\n"));
+    assert!(!out.join("INCOMPLETE-files").exists(), "{text}");
+}
+
 /// ⟨TLS-487⟩ Fetched files that no client took (a lost connection) go from the host after a day.
 #[test]
 fn old_run_folders_go() {
@@ -1826,6 +2122,11 @@ fn an_any_run_stays_on_server1_for_a_reason() {
         ("echo true | sh", "the privacy scan can't read all"),
         (": ../x", "the privacy scan can't read all"),
         (": \"$HOME\"", "the privacy scan can't read all"),
+        (": 'Path.home()'", "the privacy scan can't read all"),
+        (
+            ": 'os.path.expanduser(chr(126))'",
+            "the privacy scan can't read all",
+        ),
         (": \"$BUILD_HOST_DATA\"", "the privacy scan can't read all"),
         (": /etc/x", "the privacy scan can't read all"),
         (": --test tooling", "the tooling tests"),

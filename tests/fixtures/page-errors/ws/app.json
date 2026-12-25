@@ -1,0 +1,8 @@
+{
+  "id": "d0d00322-0000-4000-8000-000000000001",
+  "name": "Page Errors",
+  "publisher": "probe",
+  "version": "1.0.0.0",
+  "idRanges": [{ "from": 53100, "to": 53199 }],
+  "runtime": "14.0"
+}

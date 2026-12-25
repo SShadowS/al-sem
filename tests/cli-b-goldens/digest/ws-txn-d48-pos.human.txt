@@ -5,31 +5,35 @@ more: --detail lists every list in full; --format json for every effect row
 computed: current effects of the 5 routines these files touches, in the working tree (every routine in the files); no before/after computed — alsem impact --base compares two revisions
 --- Codeunit "D48 Sender"::SendOne ---
   summary — writes: no (every candidate decided)
-  transaction, UI and errors: commits: no (every candidate decided); UI and errors: none observed
+  transaction, UI and errors: commits: no (every candidate decided); errors at 1 place
   other effects: events: 0 (0 raised in workspace code); HTTP at 1 place
   uncertainty: gaps: 0 in workspace code, 0 in dependency code, 0 not placed
   HTTP at 1 place: HTTP at ws:src/D48Pos.Codeunit.al:15 (unconditional on success)
+  errors at 1 place: ERROR_IMPLICIT at ws:src/D48Pos.Codeunit.al:15 (unconditional on success)
 
 --- Codeunit "D48 Loop Caller"::ProcessAll ---
   summary — writes: no (every candidate decided)
-  transaction, UI and errors: commits: no (every candidate decided); UI and errors: none observed
+  transaction, UI and errors: commits: no (every candidate decided); errors at 1 place
   other effects: events: 0 (0 raised in workspace code); HTTP at 1 place
   uncertainty: gaps: 0 in workspace code, 0 in dependency code, 0 not placed
   HTTP at 1 place: HTTP at ws:src/D48Pos.Codeunit.al:15 (1 guard on the route, 0 evaluated)
+  errors at 1 place: ERROR_IMPLICIT at ws:src/D48Pos.Codeunit.al:15 (1 guard on the route, 0 evaluated)
 
 --- Codeunit "D48 Loop Caller"::SendOne ---
   summary — writes: no (every candidate decided)
-  transaction, UI and errors: commits: no (every candidate decided); UI and errors: none observed
+  transaction, UI and errors: commits: no (every candidate decided); errors at 1 place
   other effects: events: 0 (0 raised in workspace code); HTTP at 1 place
   uncertainty: gaps: 0 in workspace code, 0 in dependency code, 0 not placed
   HTTP at 1 place: HTTP at ws:src/D48Pos.Codeunit.al:15 (unconditional on success)
+  errors at 1 place: ERROR_IMPLICIT at ws:src/D48Pos.Codeunit.al:15 (unconditional on success)
 
 --- Codeunit "D48 Non Loop Caller"::DoSendOnce ---
   summary — writes: no (every candidate decided)
-  transaction, UI and errors: commits: no (every candidate decided); UI and errors: none observed
+  transaction, UI and errors: commits: no (every candidate decided); errors at 1 place
   other effects: events: 0 (0 raised in workspace code); HTTP at 1 place
   uncertainty: gaps: 0 in workspace code, 0 in dependency code, 0 not placed
   HTTP at 1 place: HTTP at ws:src/D48Pos.Codeunit.al:15 (unconditional on success)
+  errors at 1 place: ERROR_IMPLICIT at ws:src/D48Pos.Codeunit.al:15 (unconditional on success)
 
 --- Codeunit "D48 File Loop"::ExportAll ---
   summary — writes: none observed (searched: the cone through every resolved call; not searched: unresolved-call)

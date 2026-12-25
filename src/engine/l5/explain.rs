@@ -70,11 +70,11 @@ use crate::engine::l5::field_writers::{WriteKind, field_writes};
 use crate::engine::l5::prove::TableAnswers;
 use crate::engine::l5::rollup::classify_detail;
 use crate::engine::l5::routine_rollup::{
-    FAMILIES, HeaderFacts, OTHER_KINDS, RenderOpts, RollupCx, RollupTotals, RoutineRollup,
-    TableWrites, beyond_lines, caller_dependent_lines, caps, class_json, commit_lines,
-    crossing_key, dependency_gap_lines, event_lines, family_of, fold, format_routine, header_facts,
-    is_group, kind_lines, literal_dead_lines, no_path_lines, plural as rf_plural, temporary_lines,
-    workspace_write_lines,
+    ERRORS_FOR_SOME_VALUES, FAMILIES, HeaderFacts, OTHER_KINDS, RenderOpts, RollupCx, RollupTotals,
+    RoutineRollup, TableWrites, beyond_lines, caller_dependent_lines, caps, class_json,
+    commit_lines, crossing_key, dependency_gap_lines, event_lines, family_of_row, fold,
+    format_routine, header_facts, is_group, kind_lines, literal_dead_lines, no_path_lines,
+    plural as rf_plural, temporary_lines, workspace_write_lines,
 };
 use crate::engine::l5::rules_index::{FieldWriters, RulesIndex, WriteSite, Writer as IndexWriter};
 use crate::engine::session::{Cell, explain_plan};
@@ -481,6 +481,7 @@ impl Job for ExplainJob<'_> {
                         cancel: None,
                         unknown: Some(&unknown),
                         names: &bare_names,
+                        page_openers: &det.page_openers,
                     };
                     // §6.1: the section's follow-ups name each card's selector.
                     let apps = cx.view().target().dependencies().apps;
@@ -3388,6 +3389,7 @@ fn empty_entry(rid: &str) -> DigestEntryFull {
         try_root_refusal: false,
         conditional: Vec::new(),
         arm_places: Default::default(),
+        not_checked: Default::default(),
         lost_unsaid: None,
         ops_run: Default::default(),
     }
@@ -4771,8 +4773,8 @@ impl Card {
                     "COMMIT" => commit_sites.push(v),
                     "EVENT_PUBLISH" => events.push(v),
                     "UI_ERROR" => families.entry("errors").or_default().push(v),
-                    other => {
-                        if let Some(f) = family_of(other) {
+                    _ => {
+                        if let Some(f) = family_of_row(e) {
                             families.entry(f).or_default().push(v);
                         }
                     }
@@ -4972,7 +4974,7 @@ impl Card {
                         human,
                     ));
                 }
-            } else if let Some(f) = family_of(ty) {
+            } else if let Some(f) = family_of_row(e) {
                 // 2e: every kind family. The routine's own `Error` is a check,
                 // shown under `rules` (as `prove reaches-ui` treats it).
                 let mut v = json!({
@@ -5574,6 +5576,9 @@ impl Card {
                 continue;
             }
             effects[*key] = json!(rows);
+        }
+        if let Some(rows) = self.families.get(ERRORS_FOR_SOME_VALUES) {
+            effects[ERRORS_FOR_SOME_VALUES] = json!(rows);
         }
         // `via` and `tooltip` of a page action only with `--detail` (§4.2).
         let reached_from: Vec<Value> = self

@@ -36,7 +36,6 @@ use crate::engine::gate::policy::policy_loader::{
 use crate::engine::gate::policy::policy_types::{PolicyDoc, predicate_to_json};
 use crate::engine::gate::run::{analyzer_diagnostics_of_view, diagnostic_lines};
 use crate::engine::l5::detectors::default_detectors;
-use crate::engine::root_classification::classify_roots;
 use crate::engine::session::{Cell, policy_plan};
 use crate::program::inputs::{PolicyOrigin, PolicyRequest, RequestInputs};
 use crate::program::model::declaring::DeclaringObjects;
@@ -187,7 +186,8 @@ pub struct PolicyCheckOptions<'a> {
 }
 
 /// `runPolicyCheck`. Exit: 0 on success ALWAYS (no fail-on gate); non-zero only on
-/// invalid format / strict analyzer error / policy-load error / write failure.
+/// invalid format / strict analyzer error / policy-load error / a `roots.config.json` with
+/// something wrong in it / write failure.
 pub fn run_policy_check(opts: &PolicyCheckOptions) -> PolicyCheckOutcome {
     match PolicyJob::new(*opts) {
         Err(early) => early,
@@ -361,6 +361,23 @@ impl PolicyJob<'_> {
     /// The check off its prepared view.
     fn check(&self, cx: &mut ViewCx<'_>) -> PolicyCheckOutcome {
         let opts = self.opts;
+        // ENG-1094: without its roots the rules on exposed roots would silently match nothing.
+        let wrong: Vec<String> = cx
+            .view()
+            .model()
+            .roots_config_gaps
+            .iter()
+            .filter(|gap| gap.wrong)
+            .map(|gap| format!("roots.config.json error: {}", gap.text))
+            .collect();
+        if self.policy.is_some() && !wrong.is_empty() {
+            return PolicyCheckOutcome {
+                text: None,
+                exit_code: 1,
+                stderr_lines: wrong,
+                out_path: None,
+            };
+        }
         let source = self.source.clone();
         // #160 §4.4.4: analyzeWorkspace diagnostics come off the view's run of
         // the default detector set, so detector-stage diagnostics surface
@@ -397,9 +414,7 @@ impl PolicyJob<'_> {
             Some(policy) => {
                 let det = view.det();
                 let ws = &resolved.workspace;
-                // One declaring-row index for the AST pass and the policy model.
                 let declaring = DeclaringObjects::new(&ws.objects);
-                let root_classifications = classify_roots(ws, &declaring);
                 // #70: rules evaluate WORKSPACE routines only; the dependency routines
                 // stay in the model for lookup (tables, objects, inherited facts).
                 let routines: std::borrow::Cow<[ModelRoutine]> =
@@ -417,7 +432,7 @@ impl PolicyJob<'_> {
                     ws,
                     declaring,
                     &det.event_graph.events,
-                    &root_classifications,
+                    &resolved.root_classifications,
                     &det.summaries,
                     view.raw(),
                 )

@@ -10,6 +10,17 @@
     "result": {
       "answer": "no",
       "followUps": [],
+      "notChecked": {
+        "always": [
+          "arithmetic",
+          "text length",
+          "array index",
+          "date and text functions",
+          "filter texts",
+          "rights and locks"
+        ],
+        "calls": []
+      },
       "obligations": {
         "analysisGaps": 0,
         "coneTruncated": false,
@@ -27,7 +38,9 @@
         "assumptions": [
           "none (default world: an interface call may reach an implementation that is not loaded)"
         ],
-        "limits": [],
+        "limits": [
+          "not checked: arithmetic, text length, array index, date and text functions, filter texts, rights and locks"
+        ],
         "reasons": [],
         "scope": "existing effects (what the routine and its callees already do); dependencies: 0 apps",
         "universe": "cross-app"
@@ -50,6 +63,6 @@
     },
     "workspaceFingerprint": "f6926434e3c7c47f07ebe2d627f769e903e898f08ea05d5357827ef685db3a81"
   },
-  "schemaVersion": "2.18.0",
+  "schemaVersion": "2.22.0",
   "volatile": []
 }

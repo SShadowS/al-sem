@@ -42,7 +42,8 @@ all of them as run is refused. One alsem does not have any more counts as remove
 An answer is right when it is the row's `truth` (`unknown` for `open`), wrong when it is
 another yes or no, and else undecided. It fails when it is worse than the row's `answer`, and
 tells about the ones that are better: the change that made them so writes the new answer into
-the row, with its card in `fixed_by`. The path an answer shows is not looked at.
+the row, with its card in `fixed_by`. The path an answer shows is not looked at. The count
+line says how many `no` hold only for a user in the client, or assume something of page openers.
 
 Exit 2: refused (another commit, a changed checkout or one with ignored files in it, an
 app that failed, a question without an answer, a bad table).
@@ -65,6 +66,8 @@ COLUMNS = ["detector", "fingerprint", "app", "file", "line", "others", "verdict"
 QUESTION_COLUMNS = ["question", "routine", "answer", "truth", "verdict", "cause", "judge", "fixed_by"]
 CARD = re.compile(r"([A-Z]+-\d+)?")
 SOURCE = re.compile(r"# source: microsoft/BCApps ([0-9a-f]{40})")
+# ENG-322: the keys of a `no` that does not hold for every caller, and what each says.
+LIMITS = {"clientUserOnly": "only for a user in the client", "assumedPageOpeners": "with assumed page openers"}
 BASE = {"BaseApp": "Layers/W1/BaseApp", "SystemApp": "System Application/App",
         "BusinessFoundation": "Business Foundation/App"}
 
@@ -166,7 +169,7 @@ def prove(alsem, folders, questions, work, out):
                 if (code := json.loads(lines[n])["exit"]) != 0:
                     raise ValueError(f"exit {code}")
                 p = json.loads(Path(j["stdout"]).read_text())["payload"]
-                answers.append([p["question"], j["argv"][2], p["result"]["answer"]])
+                answers.append([p["question"], j["argv"][2], p["result"]["answer"], [k for k in LIMITS if k in p["result"]]])
             except (OSError, ValueError, LookupError, TypeError) as e:
                 err = Path(j["stderr"])
                 said = (err.read_text() if err.is_file() else "") + run.stderr
@@ -331,7 +334,8 @@ def judge_answers(questions, folders):
     """(what fails, what is better than its row says), as text."""
     try:
         answers = [x for f in folders for x in json.loads((f / "prove.json").read_text())]
-        now = {(q, routine): answer for q, routine, answer in answers}
+        now = {(q, routine): answer for q, routine, answer, *_ in answers}
+        limited = Counter(k for _, _, answer, *limits in answers if answer == "no" for x in limits for k in x)
         missing = [r["routine"] for r in questions if now.get((r["question"], r["routine"])) not in ("yes", "no", "unknown")]
     except (OSError, ValueError, TypeError) as e:
         die(f"prove.json cannot be read ({e!r})")
@@ -350,7 +354,8 @@ def judge_answers(questions, folders):
             failed.append(f"a worse answer: {name}")
         elif is_now > was:
             better.append(f"better than the row says: {name}")
-    print(f"prove: {count[2]} right, {count[1]} undecided, {count[0]} wrong")
+    print(f"prove: {count[2]} right, {count[1]} undecided, {count[0]} wrong"
+          + "".join(f"; {limited[k]} no {said}" for k, said in LIMITS.items() if limited[k]))
     return failed, better
 
 

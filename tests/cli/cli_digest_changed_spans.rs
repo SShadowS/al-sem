@@ -20,7 +20,7 @@ use al_sem::engine::ids::{
     normalized_signature_hash, object_key, to_stable_object_id, to_stable_routine_id_from_parts,
 };
 use al_sem::engine::l5::diff_parser::parse_unified_diff;
-use al_sem::engine::l5::prove::run_prove_pipeline;
+use al_sem::engine::l5::prove::{PROVE_SCHEMA_VERSION, run_prove_pipeline};
 use al_sem::engine::l5::snapshot::compose_snapshot;
 use al_sem::program::model::program_calls::assemble_and_resolve_workspace_program;
 
@@ -1898,8 +1898,8 @@ fn declaration_only_procedures_are_roots() {
         "(a) {doc}"
     );
     assert!(diags(&doc).is_empty(), "(a) {doc}");
-    // (f) the additive keys shipped in digest 1.5.0 (current: 2.2.0).
-    assert_eq!(doc["schemaVersion"], "2.5.0");
+    // (f) the additive keys shipped in digest 1.5.0.
+    assert_eq!(doc["schemaVersion"], "2.6.0");
 
     // (b) `--file` on IFoo: both methods.
     let (doc, code) = digest(ws, &["--file", "src/IFoo.Interface.al"], None);
@@ -2080,7 +2080,7 @@ fn entry_anchor_is_the_declaration() {
     )
     .expect("prove runs");
     let p: Value = serde_json::from_str(&prove.json_text).unwrap();
-    assert_eq!(p["schemaVersion"], "2.18.0");
+    assert_eq!(p["schemaVersion"], PROVE_SCHEMA_VERSION);
     let a = &p["payload"]["routine"]["anchor"];
     assert_eq!(
         (

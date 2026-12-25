@@ -2161,6 +2161,10 @@ mod tests {
         }
         for (part, ids) in [("member", members), ("global", globals.collect())] {
             for id in ids {
+                // ENG-345: the same for the error a call raises.
+                if crate::program::resolve::raise_class::builtin_raise_class(&id).is_none() {
+                    missing.push(format!("{} (raise class)", id.0));
+                }
                 match builtin_write_txn_class(&id) {
                     Some(c) => *counts.entry(format!("{part} {c:?}")).or_default() += 1,
                     None => missing.push(id.0),

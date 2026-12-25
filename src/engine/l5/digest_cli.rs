@@ -1422,6 +1422,8 @@ pub struct DigestEntryFull {
     pub conditional: Vec<crate::engine::l5::digest::ConditionalEffect>,
     /// ENG-762 ([`crate::engine::l5::digest::DigestEntryResult::arm_places`]).
     pub arm_places: crate::engine::l5::arm_places::ArmPlaces,
+    /// ENG-345 ([`crate::engine::l5::digest::DigestEntryResult::not_checked`]).
+    pub(crate) not_checked: crate::engine::l5::not_checked::NotCheckedCalls,
     /// ENG-1056: a row may rest on a RecordRef's lost table without its notes saying so
     /// ([`LostMark::unsaid`]): prove reads no `yes` off one. Its reason, in words.
     pub(crate) lost_unsaid: Option<Arc<crate::engine::l5::literal_reach::lost::LostTable>>,
@@ -1458,15 +1460,17 @@ pub(crate) fn is_try_refusal_row(effect_type: &str, detail: &[(String, String)])
         })
 }
 
-/// ENG-482: the name of the error BC raises at a `Truncate` (resource
-/// `capability_cone::truncate_error` on an implicit error); `None` for any
-/// other row.
-pub(crate) fn truncate_error_label(
+pub(crate) const CALL_MAY_RAISE_LABEL: &str =
+    "ERROR (a platform call, for some values; not known whether it meets one)";
+
+/// ENG-482, ENG-345: the name of an implicit error with a marker of its own
+/// (`capability_cone::is_error_marker`); `None` for any other row.
+pub(crate) fn error_marker_label(
     effect_type: &str,
     detail: &[(String, String)],
 ) -> Option<&'static str> {
     use crate::engine::l4::capability_cone::{
-        TRUNCATE_MAY_BE_TEMPORARY, TRUNCATE_SUBSCRIBED, TRUNCATE_TEMPORARY,
+        CALL_MAY_RAISE, TRUNCATE_MAY_BE_TEMPORARY, TRUNCATE_SUBSCRIBED, TRUNCATE_TEMPORARY,
     };
     if effect_type != "ERROR_IMPLICIT" {
         return None;
@@ -1481,6 +1485,7 @@ pub(crate) fn truncate_error_label(
         TRUNCATE_MAY_BE_TEMPORARY => {
             "ERROR (Truncate on a record that may be temporary: BC refuses a temporary one)"
         }
+        CALL_MAY_RAISE => CALL_MAY_RAISE_LABEL,
         _ => return None,
     })
 }
@@ -1524,6 +1529,9 @@ pub struct DigestEffectFull {
     /// ENG-876: what a `UI_WINDOW_OPEN` row's call opens; `None` where its site is not known (a
     /// boundary group), and off such a row. Not serialized.
     pub(crate) window: Option<crate::engine::l5::ui_call::WindowCall>,
+    /// ENG-345: `call_raises::may_raise_text` of the row's call; `None` off a call that may raise
+    /// and where its site is not known (a boundary group). Not serialized.
+    pub(crate) may_raise: Option<String>,
     /// G23: unreachable from the root once literal Boolean arguments are
     /// followed ([`crate::engine::l5::literal_reach`]); a MAY question does not
     /// count it. Not serialized.
@@ -1841,6 +1849,9 @@ pub struct DigestEffects {
     pub background_starts: Arc<HashMap<String, crate::program::model::calls::BackgroundStart>>,
     /// ENG-876: the window-opening calls the rows of `entries` name, by call-site id.
     pub(crate) window_calls: Arc<HashMap<String, crate::engine::l5::ui_call::WindowCall>>,
+    /// ENG-345: the calls the `ERROR_IMPLICIT` rows of `entries` name that may raise, by call-site
+    /// id (`call_raises::may_raise_text`).
+    pub(crate) may_raise_calls: Arc<HashMap<String, String>>,
     /// The files the parser lost code in, to name beside a `source-lost`
     /// coverage reason (`LostCode::named`).
     pub lost_code: Option<Arc<str>>,
@@ -2529,6 +2540,15 @@ impl<'t> FinishCx<'t> {
                         .filter_map(|e| e.evidence_callsite_id.as_deref()),
                     self.model,
                 )),
+                may_raise_calls: Arc::new(crate::engine::l5::ui_call::calls_of(
+                    entries
+                        .iter()
+                        .flat_map(|e: &DigestEntryResult| &e.effects)
+                        .filter(|e| e.effect_type == "ERROR_IMPLICIT" && !e.boundary_group)
+                        .filter_map(|e| e.evidence_callsite_id.as_deref()),
+                    self.model,
+                    |_, cs| crate::program::model::call_raises::may_raise_text(cs, false),
+                )),
                 entries,
                 unresolved,
                 coverage: Arc::clone(&tree.coverage),
@@ -3037,6 +3057,7 @@ fn caught_sites(
         try_root_refusal: false,
         conditional: Vec::new(),
         arm_places: Default::default(),
+        not_checked: Default::default(),
         lost: Default::default(),
         ops_run: Default::default(),
     };
@@ -3164,7 +3185,7 @@ fn literal_reach_entries(pass: &LiteralPass<'_>, entries: &mut [DigestEntryResul
                             .find(|(k, v)| {
                                 ty == "ERROR_IMPLICIT"
                                     && k == "resourceId"
-                                    && crate::engine::l4::capability_cone::is_truncate_error(v)
+                                    && crate::engine::l4::capability_cone::is_error_marker(v)
                             })
                             .map(|(_, v)| v.as_str())
                     });
@@ -3305,6 +3326,13 @@ fn literal_reach_entries(pass: &LiteralPass<'_>, entries: &mut [DigestEntryResul
             LostMark::judge(entry, reach, || {
                 known[usize::from(code.is_some())].get_or_init(|| reach.known_tables(tree, model))
             });
+        }
+        // ENG-345: the calls a `no` counts as no error without knowing.
+        if asks.contains(&ProveQuestion::ThrowsError) {
+            let live = root_tree.get_or_insert_with(|| reach.live_tree_of(&entry.routine_id));
+            entry.not_checked = crate::engine::l5::not_checked::NotCheckedCalls::of(
+                live.as_ref().map(|live| (reach, live)),
+            );
         }
         // ENG-762: every code row is ruled now, so the conditional list becomes final.
         crate::engine::l5::digest::promote_conditional(entry, &escapes, tree, promote_idx);
@@ -3525,6 +3553,7 @@ pub fn run_digest_query_full_from_entries(
     let mut query_diagnostics: Vec<DigestQueryDiagnostic> = Vec::new();
     let background_starts = Arc::clone(&effects.background_starts);
     let window_calls = Arc::clone(&effects.window_calls);
+    let may_raise_calls = Arc::clone(&effects.may_raise_calls);
     let lost_code = effects.lost_code.clone();
 
     // Coverage map
@@ -3618,6 +3647,7 @@ pub fn run_digest_query_full_from_entries(
                 try_root_refusal: false,
                 conditional: Vec::new(),
                 arm_places: Default::default(),
+                not_checked: Default::default(),
                 lost_unsaid: None,
                 ops_run: Default::default(),
             });
@@ -3666,6 +3696,7 @@ pub fn run_digest_query_full_from_entries(
         let mut try_root_refusal = false;
         let mut conditional = Vec::new();
         let mut arm_places = Default::default();
+        let mut not_checked = Default::default();
         let mut lost_unsaid = None;
         let mut ops_run = Default::default();
 
@@ -3676,6 +3707,7 @@ pub fn run_digest_query_full_from_entries(
                 .unsaid()
                 .then(crate::engine::l5::literal_reach::lost::unexplained);
             arm_places = std::mem::take(&mut entry.arm_places);
+            not_checked = std::mem::take(&mut entry.not_checked);
             suppressed_commits = std::mem::take(&mut entry.suppressed_commits);
             try_root_refusal = entry.try_root_refusal;
             conditional = std::mem::take(&mut entry.conditional);
@@ -3903,6 +3935,11 @@ pub fn run_digest_query_full_from_entries(
                         .as_ref()
                         .filter(|_| eff.effect_type == "UI_WINDOW_OPEN" && !eff.boundary_group)
                         .and_then(|cs| window_calls.get(cs).copied()),
+                    may_raise: eff
+                        .evidence_callsite_id
+                        .as_ref()
+                        .filter(|_| eff.effect_type == "ERROR_IMPLICIT" && !eff.boundary_group)
+                        .and_then(|cs| may_raise_calls.get(cs).cloned()),
                     literal_unreachable: eff.literal_unreachable,
                     flow_notes: eff.flow_notes.take(),
                     crossing: eff.crossing.clone(),
@@ -3941,6 +3978,7 @@ pub fn run_digest_query_full_from_entries(
             try_root_refusal,
             conditional,
             arm_places,
+            not_checked,
             lost_unsaid,
             ops_run,
         });
@@ -4763,6 +4801,8 @@ pub fn project_digest_document(
     // `refutableGuarantees` (the labels valid for refutation, written only
     // when one is; a label not listed is descriptive only), and the summary
     // row's `guaranteeLabels`.
+    // 3.6.0 / 2.6.0 (ENG-345): an entry's `summary.errorsForSomeValues`, not in `kinds.errors`;
+    // `moreSitesForSomeValues` (3.6.0) and a summary row's `effectCountsForSomeValues`.
     // 3.5.0 / 2.5.0 (ENG-1068, additive): a `dependencies.apps[]` row's `reason`.
     // 3.4.0 / 2.4.0 (ENG-762, additive): an entry's `conditional` (what runs only through a
     // configured dispatch), its totals' `conditional`, and `transactionContextReason`.
@@ -4770,7 +4810,7 @@ pub fn project_digest_document(
     let table_answers = v3.as_ref().map(|v| v.table_answers);
     env.insert(
         "schemaVersion".into(),
-        if v3.is_some() { "3.5.0" } else { "2.5.0" }.into(),
+        if v3.is_some() { "3.6.0" } else { "2.6.0" }.into(),
     );
 
     // The block goes in after the null drop, so its `ratio: null` survives; the
@@ -5180,11 +5220,18 @@ fn digest_entry_summary(
 ) -> serde_json::Value {
     use serde_json::json;
     let mut by_type: BTreeMap<&str, u64> = BTreeMap::new();
+    // ENG-345: the errors raised for some values only count apart.
+    let mut for_some: BTreeMap<&str, u64> = BTreeMap::new();
     // §9.8 (F73): guarantee labels on effect rows, refutable and
     // descriptive-only counted apart.
     let (mut refutable, mut descriptive) = (0usize, 0usize);
     for f in &e.effects {
-        *by_type.entry(f.effect_type.as_str()).or_default() += 1;
+        let counts = if crate::engine::l5::prove::is_call_may_raise(f) {
+            &mut for_some
+        } else {
+            &mut by_type
+        };
+        *counts.entry(f.effect_type.as_str()).or_default() += 1;
         for g in &f.guarantees {
             if guarantee_refutable(f, g) {
                 refutable += 1;
@@ -5224,6 +5271,9 @@ fn digest_entry_summary(
         // `descriptiveOnly` the rest of `guarantees` (not listed there).
         "guaranteeLabels": {"refutable": refutable, "descriptiveOnly": descriptive},
     });
+    if !for_some.is_empty() {
+        v["effectCountsForSomeValues"] = json!(for_some);
+    }
     for (k, x) in cx.names.identity_json(&e.routine_id) {
         if k != "display" {
             v[k] = x;
@@ -5437,6 +5487,7 @@ const INDEX_ROW_KEYS: &[&str] = &[
     // r3 §5.1 (A P10): `effectsByType` is `effectCounts` by construction
     // (one map under two names); the index keeps the one that stays.
     "effectCounts",
+    "effectCountsForSomeValues",
     "summary",
     "guaranteeLabels",
     "observedWrites",
@@ -5579,7 +5630,9 @@ fn short_answer(
     t: &crate::engine::l5::routine_rollup::RollupTotals,
     analysis: &crate::engine::result_header::Analysis,
 ) -> String {
-    use crate::engine::l5::routine_rollup::{FAMILIES, ONLY_CONFIGURED, plural, thousands};
+    use crate::engine::l5::routine_rollup::{
+        FAMILIES, ONLY_CONFIGURED, at_least, count_words, plural, thousands,
+    };
     let mut parts: Vec<String> = Vec::new();
     let mut writes: Vec<String> = Vec::new();
     if t.may_write_tables > 0 {
@@ -5633,22 +5686,20 @@ fn short_answer(
             c => c,
         }
     ));
-    let kinds: Vec<&str> = FAMILIES
-        .iter()
-        .filter(|(k, _)| only.families.contains(k))
-        .map(|(_, l)| *l)
-        .collect();
+    let kinds = crate::engine::l5::routine_rollup::configured_labels(|k| only.families.contains(k));
     if !kinds.is_empty() {
         parts.push(format!("{} {ONLY_CONFIGURED}", kinds.join(", ")));
     }
     for (key, label) in FAMILIES {
-        if let Some(n) = t.kinds.get(*key).filter(|n| **n > 0) {
-            let least = if t.kinds_partial.contains(*key) {
-                "at least "
-            } else {
-                ""
-            };
-            parts.push(format!("{label} {least}{}", thousands(*n)));
+        let n = t.kinds.get(*key).copied().unwrap_or(0);
+        let some = if *key == "errors" {
+            t.errors_for_some_values
+        } else {
+            0
+        };
+        if n + some > 0 {
+            let least = at_least(t.kinds_partial.contains(*key));
+            parts.push(format!("{label} {least}{}", count_words(n, some)));
         }
     }
     if !complete {
@@ -7023,6 +7074,7 @@ pub(crate) mod tests {
             try_root_refusal: false,
             conditional: Vec::new(),
             arm_places: Default::default(),
+            not_checked: Default::default(),
             lost_unsaid: None,
             ops_run: Default::default(),
         }
@@ -7066,6 +7118,7 @@ pub(crate) mod tests {
             origin_operation_ids: vec![],
             effect_is_kt: false,
             window: None,
+            may_raise: None,
             literal_unreachable: false,
             flow_notes: None,
             crossing: None,
@@ -7122,6 +7175,46 @@ pub(crate) mod tests {
         e.effects = vec![dead()];
         let r = crate::engine::l5::routine_rollup::RoutineRollup::build(&e, &cx);
         assert_eq!(r.crossings[0].prefix_row, None, "a dead row gives none");
+    }
+
+    /// ENG-345: the errors a platform call raises for some values only are no part of the count of
+    /// errors known to be raised, and a crossing with nothing else names them as such.
+    #[test]
+    fn errors_for_some_values_count_apart() {
+        let marker = crate::engine::l5::prove::CALL_MAY_RAISE;
+        let some = || effect("ERROR_IMPLICIT", &[("resourceId", marker)], &[]);
+        let known = || effect("ERROR_IMPLICIT", &[], &[]);
+        let beyond = |mut e: DigestEffectFull| {
+            let at = ("boundary".to_string(), "Codeunit Dep::Entry".to_string());
+            e.detail.push(at);
+            e
+        };
+        let mut e = entry_with(vec![]);
+        let model = ws_model();
+        let cx = crate::engine::l5::routine_rollup::RollupCx::new(&model, &[]);
+        let build = |e: &_| crate::engine::l5::routine_rollup::RoutineRollup::build(e, &cx);
+        let kinds = |r: &crate::engine::l5::routine_rollup::RoutineRollup| -> Vec<Vec<String>> {
+            let of = |c: &crate::engine::l5::routine_rollup::CrossingView| {
+                c.kinds.iter().cloned().collect()
+            };
+            r.crossings.iter().map(of).collect()
+        };
+        // One crossing with both is one with an error known to be raised.
+        e.effects = vec![beyond(some()), beyond(known())];
+        assert_eq!(kinds(&build(&e)), [["ERROR_IMPLICIT"]]);
+        e.effects = vec![known(), some(), beyond(some())];
+        let r = build(&e);
+        assert_eq!(kinds(&r), [["ERROR_IMPLICIT for some values"]]);
+        let s = digest_summary(&[e], &[r], &cx, 1, 0);
+        let row = &s[crate::engine::result_index::ROWS_KEY][0];
+        assert_eq!(
+            row["effectCounts"],
+            serde_json::json!({"ERROR_IMPLICIT": 1})
+        );
+        assert_eq!(
+            row["effectCountsForSomeValues"],
+            serde_json::json!({"ERROR_IMPLICIT": 2})
+        );
     }
 
     /// Output validation §8.2 (F53, c15) and §9.8 (F73): the summary row

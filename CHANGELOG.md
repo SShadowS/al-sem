@@ -30,6 +30,155 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Neither form counts for a `RecordRef` any more: the routine may open a stored table with it after the
   guard, and one named `Rec` hid that write.
 
+### Fixed (ENG-322: an error raised as a page opens reaches the code that opened it)
+
+- `alsem prove <routine> callers-intercept-errors`, and the callers part of `alsem explain`, stopped at
+  every page and said a firm `no`, even where a TryFunction around `Page.RunModal` catches the error.
+  They now follow what the web client does (measured on BC 28.4): an error in `OnOpenPage`, of the page
+  or of an extension of it, or in a subscriber to its `OnOpenPageEvent`, reaches the code that called
+  `RunModal`; one in `OnInit` also the code that called `Page.Run`.
+- An error in an action, `OnAfterGetRecord`, `OnQueryClosePage` or `OnClosePage` of the page, in the
+  `OnOpenPage` of a part, or in what `RunObject` runs reaches the user and no code: the answer is `no`.
+  The same holds for a page the platform opens as a lookup page or a card page. Measured under a
+  TryFunction around `RunModal`; that a checked `Codeunit.Run` there gets none of these errors either
+  is a conclusion, not measured.
+- **A `no` can now be `unknown`:** below page code `alsem` does not judge yet (field triggers,
+  `OnAfterGetCurrRecord`, the page's triggers for a new, changed or deleted record, its source table's
+  triggers and events, an extension's other triggers, the page's other events, a part's events), and where a loaded
+  test names the page as a `TestPage`. Only a TryFunction around the page is judged, so a checked
+  `Codeunit.Run`, an isolated event or `ErrorBehavior::Collect` around it gives `unknown` too (not where
+  only a subscriber to `OnOpenPageEvent` raises the error, below `RunModal`: that `yes` stays).
+  The old `no` was not proven in these cases: the search stopped at the page without asking who gets
+  the error.
+- **A `yes` can also change, where a subscriber to a page's event raises the error.** It is now `no` when
+  `Page.Run` opened the page. It is `unknown` for the page's other events, and for the `OnOpenPageEvent`
+  of a page that some page shows as a part (also when it is a table's lookup page: `alsem` can't tell
+  which page opened it).
+- In a test, `asserterror Page.Run(...)` gets an `OnOpenPage` error: `yes` (measured in a test session).
+- **An app that is not loaded may open any page** (AL has no internal pages), so where the code that
+  opens the page would get the error the answer is `unknown` (`external-callers`, naming the page), as
+  for a public procedure. `--no-dependents` (`assumeNoDependents`) removes this one reason and lists the
+  assumption. It does not give every such `no` back: where another reason is left, such as page code
+  `alsem` does not judge yet, the answer stays `unknown`.
+- **Code that opens a page by a number known only at run time can open any page.** Where such code, or
+  code above it, may catch the error, the answer stays `unknown`, also with `--no-dependents`.
+- **New reason `client-not-judged`** in `blockedBy` and `blockedByCounts` ("not judged by alsem yet" in
+  the text), for page code and for a trap around a page that `alsem` does not judge yet. A reader that does not know the value still reads `unknown`.
+- **`answer` in JSON is still `no` in two cases a reader must tell apart by a new key.**
+  `clientUserOnly: true`: the `no` is about a user in the client, not about a test that takes the page
+  with a handler. `assumedPageOpeners` (`count`, `examples`): the `no` assumes that no caller the
+  analysis can't see catches the error above the code named there, which may open any page. Both are in
+  the answer line too, which then starts with `no, under an assumption` instead of `no (every candidate decided)`:
+  such a `no` is not a proof. Every `no` under `--no-dependents` starts so, for all three callers' questions.
+  `assumedPageOpeners` comes only with `--no-dependents`: without it, an error the
+  opening code would get is `unknown` already, since an unloaded app may open the page.
+- `callers-have-pending-writes` and `callers-may-run-noninteractive` still stop at a page.
+- **Cost:** a very broad question (thousands of callers above pages) takes up to about x1.11 the
+  instructions, each time. The first question in a process that comes to code opening a page by a
+  run-time number pays once more: `alsem` then works out what is above such code, and keeps it.
+- `prove`'s schema is 2.22.0. `scripts/verdict-check` counts these two kinds of `no` apart.
+
+### Changed (ENG-1108: commands say what of `roots.config.json` they do not use; `policy check` can now fail on it)
+
+- **Change of behaviour: a gate that was green can turn red.** `alsem policy check` now ends with exit 1 when an
+  entry of `roots.config.json` is wrong: a misspelled kind, no usable `id` or `target`, or a routine that does not
+  exist in an app that is loaded. A renamed procedure is the usual case: its rules used to stop matching without a
+  word. The message names the entry and the reason. A file that can't be read at all stopped the check already.
+- Only a message, and no failure, when the file may well be right: the entry's app is not loaded; its app comes
+  without source and the symbols don't list the routine; the code analysed leaves the routine of a
+  dependency out; or the name has several overloads, of which one counts. That last message says which one counts and
+  gives the `routineId` of the others.
+- Parts of an entry that are ignored get a message too: an `externallyReachable` that is neither true nor false, and
+  an `objectId` or `routineName` beside a `routineId`.
+- `analyze`, `events`, `diff`, `fingerprint`, `digest`, `prove` and `impact` show the same messages among their
+  diagnostics and keep their exit code, with `--strict` too. `impact` lists them with the kind `roots-config`.
+- The letter case of an entry's `objectId` no longer matters. An app id in another case than in `app.json` made the
+  entry useless; such an entry now takes effect, so answers and findings can change with an unchanged file.
+
+### Fixed (ENG-1110: d1's text counted operations on temporary records at the line's severity)
+
+- When a line in a loop reaches both stored and temporary records of one table, `d1-db-op-in-loop` now
+  counts the temporary ones apart: `T (Modify 1) [medium]; 8 more on temporary records`. The text said
+  `T (Insert 8, Modify 1) [medium]`, although each of those eight counts as `info`. The JSON
+  `operations`, the severities, the ids and the fingerprints stay as they were.
+
+### Fixed (ENG-1107: a broken `roots.config.json` gave a firm `no`)
+
+- `alsem prove … callers-may-run-noninteractive` could say a firm `no` when `roots.config.json` was not JSON, had
+  another `version`, or held an entry with a misspelled kind or routine: any file that could be read counted as "we
+  know what is published". The answer is now `unknown` (`publication-unknown`) as soon as one thing the file names
+  is not used, and it says which entry and why. `alsem explain` shows the same.
+- That includes an entry whose routine is not in the code analysed.
+- An entry that fits several overloads of a name now gives `unknown` too, although the file looks correct: only one
+  of the overloads counts as an entry point. Name the routine by its `routineId` instead.
+- A `yes` found without the file stays, and so does a `no` with a correct file.
+
+### Fixed (ENG-1094: `alsem policy check` ignored `roots.config.json`)
+
+- `alsem policy check` now reads the roots that `roots.config.json` names, as `analyze` and `prove` do. Rules on
+  `web-service-exposed` or `job-queue-entrypoint` could never match before: the built-in
+  `api-no-interactive-ui`, `api-no-user-dynamic-dispatch`, `exposed-root-no-isolated-storage-write` and
+  `exposed-root-no-direct-ledger-write` said nothing about a codeunit published as a web service. A gate that
+  reads the findings can now fail on them.
+- Several entries for the same routine now add up, in every command that reads the file. The last one used to
+  replace the others without a word: a codeunit listed as a web service and then as a job queue entry was only a job
+  queue entry.
+- When `roots.config.json` exists but can't be used as a whole (unreadable, no JSON object, a `version` other than
+  1, no `roots` list), `alsem policy check` now stops with exit code 1 and names the reason. Such a file used to be
+  ignored without a word. Without a file, and with `--no-policy`, nothing changes.
+
+### Fixed (TLS-498: `build-host` reported a green run whose files had not all arrived)
+
+- `scripts/build-host run --fetch` ends with **74** when the command passed but a fetched file did not
+  arrive whole (a connection cut during the copy, a failed copy on the host). It ended with 0 and one
+  line of warning. A red command keeps its own code. What came is in the run folder's
+  `INCOMPLETE-files/`, so nobody reads half a file for a whole one. A `--fetch` path that was not there
+  is only named, as before.
+
+### Fixed (ENG-331, ENG-1028: two headings that promised the wrong thing)
+
+- **`alsem tests` said "analysis complete" over a selection that fell back to the whole suite**
+  (ENG-331). Four reasons for falling back never reached the header: a call no static target resolves,
+  routines with a way to run no edge shows, test calls that resolve nowhere, and no test code at all.
+  The header, and `result.scope.analysis` in the JSON, now say "partial" for each and name the reason.
+  Which tests are selected does not change.
+- **The pull request summary's heading was always "Transaction integrity"**, whichever detectors ran
+  (ENG-1028). It now says `al-sem`. A script that looks for the old heading must look for the new one.
+
+### Fixed (ENG-323: `digest --tests` missed what a test codeunit's `OnRun` reaches)
+
+- The test runner runs a test codeunit's `OnRun` with its tests. `alsem digest --tests` and the tests in
+  `alsem explain` now follow it, as `alsem tests` does. Until now a routine reached only that way read
+  `no-path`, also with the search called `complete`. The `OnRun` of any other codeunit, and of a test
+  codeunit without a `[Test]` procedure, still counts only where something runs it.
+
+### Fixed (ENG-357: `al-sem-ignore` in a string or a block comment silenced a finding)
+
+- `// al-sem-ignore <check-id>` now works only as a line comment, which the parser decides. In a string or
+  inside `/* */` it is text and silences nothing. **If you have one inside a block comment, move it to a
+  line comment of its own**: its finding shows again until you do.
+
+### Added (TLS-497: `build-host` looks at the free disk)
+
+- `scripts/build-host run` ends with 75 when the host has less than 25 GB of disk free, and `status`
+  and a run's first line name what is free. Until now a run looked at the free memory only, and a full
+  drive showed as a read error in the middle of a run. In a container the figure may be that of the
+  container's disk file, so it can still miss a full machine under it.
+
+### Fixed (TLS-496: `build-host` let a public run name the home folder)
+
+- `scripts/build-host run` with `--nuc`, `--workstation` or `--any` now also stops a command that says
+  `Path.home()` or `expanduser`, as it does for `~` and `$HOME`: `--any` keeps it on server1, the other
+  two refuse it. This guards against an accident: what a script file reads stays the caller's promise.
+
+### Added (TLS-495: a third, temporary build host)
+
+- `scripts/build-host run --workstation` (and `status --workstation`): a third build host with two run
+  places, there only while the private hosts file names it. The NUC's rules and privacy scan hold; no
+  `--cdo` run goes there and `goldens` leaves it out. When it is not there, a run ends with 75: use
+  `--nuc`. `--any` asks it beside the NUC, and with server1 closed a run waits for the first of the two
+  that gets free. Lanes start at most one release build at a time there.
+
 ### Changed (ENG-1077: the default policy's API rules cover API queries)
 
 - `alsem policy check` without a policy of your own: `api-no-interactive-ui`,
@@ -37,6 +186,74 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `exposed-root-no-direct-ledger-write` now also check the triggers of a query with `QueryType = API`.
   `policy check` itself still exits 0, but **a gate that reads its findings can now fail** on such a
   query. A normal query stays out.
+
+### Added (ENG-345: a `no` to `throws-error` says what it did not check)
+
+- The `limits:` line of such a `no` names what the answer never counts (arithmetic, a text that is too
+  long, an array index, date and text functions, filter texts, rights and locks) and lists the calls
+  it could not judge, with their place: a filter text that comes from data, `FieldRef.SetRange`, a
+  number sequence the project does not create, a call whose errors nobody has measured. The answer
+  stays `no`. An unmeasured call inside an expression is listed when it makes a value of data
+  (`Enum.FromInteger`, `Version.Create`, `RecordRef` and `FieldRef` calls); others, such as
+  `Dictionary.ContainsKey`, are not.
+- **For readers of the JSON:** new key `payload.result.notChecked`, with at most 20 places per reason and
+  the rest counted. A reader that takes only `result.answer` misses it. If the search for the calls
+  hits its limit, `callsNotListed` says so.
+
+### Fixed (ENG-345, ENG-1083: `throws-error` said `no` past a platform call that can fail)
+
+- `alsem prove … throws-error` knew about a dozen platform calls that raise an error by themselves and
+  took every other one for safe. There is now one table of them, measured on BC 28.4 on Linux (not on
+  Windows).
+- **`yes`** for an `HttpClient` call whose result nobody checks (it raises without a network), and for
+  `FieldRef.TestField` and `FieldRef.FieldError`.
+- **`unknown`** for a call that fails only for some values, when the engine cannot tell the value: a
+  table number from a field or a parameter in `RecordRef.Open`, a missing key or index in Json, Xml, a
+  list or a dictionary, a key added twice, `AsValue` on an object. The new reason `call-may-raise`
+  names the call and its place, also inside a dependency.
+- **Some answers that were right are now `unknown`:** the engine does not follow every check that makes
+  such a call safe, for example `AsValue` behind `IsValue` in the same `if`, or `JsonObject.Add` with
+  different fixed keys on a new object (ENG-1100).
+- A table number or a header written in the code stays `no`, also when `local` procedures pass it on:
+  there a failure is a coding mistake. A name in `XmlElement.Create`, `XmlAttribute.Create` or
+  `XmlProcessingInstruction.Create` must also be a valid XML name (letters A-Z, digits, `_`, `.`, `-`);
+  `XmlElement.Create('a b')` is `unknown`.
+- `digest`, `explain` and `impact` list these errors too, and count the ones that depend on a value
+  apart: "errors at 6 places, at 1 more for some values". The text cards name the errors known to be
+  raised first and fold the rest (`--detail` lists all).
+- **For readers of the JSON:** errors that depend on a value are never among the errors known to be
+  raised; they have keys of their own:
+  - in a routine's `summary` (`digest`, `explain`, `impact`): the counts `errorsForSomeValues` and
+    `caughtErrorsForSomeValues` (those a trap catches, not in `caughtErrors`);
+  - in a filtered `prove … throws-error`: `forSomeValues: true` on a site, a caught one included;
+  - in an `explain` card's `effects`: `errorsForSomeValues`, a list beside `errors`;
+  - in a `digest` entry: `moreSitesForSomeValues`, beside `moreSites` and of the same shape. The one
+    row each type shows in full is an error known to be raised if there is one; else its
+    `detail.resourceId` is `call-may-raise`;
+  - in a `digest` summary's result index: `effectCountsForSomeValues`, beside `effectCounts`;
+  - in `prove … commit-between`: the label `for-some-values`, in `labels` and `conditional`;
+  - an effect only a configured workflow runs: `resourceId` `call-may-raise`, and
+    `errorsForSomeValues` among the `kinds`.
+- **`alsem policy check`:** a rule of your own on `capability.resourceKind: error` now also fires for
+  errors that depend on a value, and cannot tell them apart. No bundled rule looks at errors.
+- **`alsem diff`:** give the older file as the old side. A snapshot an older alsem wrote does not hold
+  these errors, so as the new side it reports them as lost.
+- `prove`'s document version is 2.20.0, and 2.21.0 for a filtered document (the new reason and
+  `notChecked`), `digest`'s is 5.2.0 (`--schema` 4: 4.3.0, 3: 3.6.0, 2: 2.6.0). Kept impact answers are
+  built again once.
+
+### Changed (ENG-345: d47, d49 and d51 take fewer instructions)
+
+- The facts these three detectors share (what runs before what) no longer search the places of effects
+  they never use, such as implicit errors. Instructions x0.58 and x0.65 for `alsem analyze --scope all`
+  with every detector, on two versions of one large extension and its dependencies: this change with
+  the rest of ENG-345 against master `1f77abf8d`, one run each, IR cache off. The findings are the
+  same. A run with the default detectors does not use these facts and costs the same as before.
+- `digest`, `explain` and `prove` worked out the order of every two effects of a routine. They now do
+  so only for the pairs some answer asks for, such as a write and a later commit; errors are never
+  among them. The answers are the same. Instructions x0.98 (`digest`, 40 routines), x0.99 (`explain`,
+  the same 40) and x0.97 to x0.99 (`prove`, 480 questions in parts): all of ENG-345 against the same
+  code without it (master `f7960e80d` with ENG-1026), one run each, IR cache off.
 
 ### Added (TLS-494: nothing of ours starts BC or opens ssh to a closed build machine)
 
@@ -234,7 +451,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Cost: `alsem analyze` with the default detectors takes instructions x1.031 to x1.032 on Microsoft's
   Base App (IR cache off, two runs).
 - `alsem digest`, `alsem explain` and `alsem query effects` need somewhat more memory than before (about
-  6 % at peak on a large project, ENG-1103). They take instructions at most x1.02 for a batch of
+  6 to 7 % at peak on a large project, ENG-1103). They take instructions at most x1.02 for a batch of
   questions.
 - Known to be wrong: 3 new d1 findings on BCApps, in `DimPerspectiveBusinessUnit`, `DimPerspectiveCustom`
   and `DimPerspectiveDimension`. Their routines start with `if not X.IsTemporary() then exit;`, which
@@ -284,7 +501,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `prove`, `digest` and `explain` build the flow of tables through RecordRefs once per revision and
   share it; a refresh drops it. `prove` takes instructions x0.98 on 16 routines, the second search
-  included.
+  included, and x1.04 on the landing's own speed check, which asks other routines.
 
 ### Fixed (ENG-1059: an object that runs itself)
 

@@ -1,4 +1,4 @@
-### ⛔ Transaction integrity — 1 medium
+### ⛔ al-sem — 1 medium
 
 **MEDIUM**  [d47-io-unsafe-txn] External IO inside an open write transaction
   App: PT/D47 HTTP No Commit Pos 1.0.0.0  —  "D47 Sender".SendAfterModify()

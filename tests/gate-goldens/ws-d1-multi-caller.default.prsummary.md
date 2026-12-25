@@ -1,4 +1,4 @@
-### ⛔ Transaction integrity — 1 medium
+### ⛔ al-sem — 1 medium
 
 **MEDIUM**  [d1-db-op-in-loop] Database operation inside a loop
   App: PT/D1 Multi Caller 1.0.0.0  —  "D1 Multi Caller".CallerA()

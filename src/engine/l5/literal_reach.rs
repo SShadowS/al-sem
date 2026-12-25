@@ -2049,6 +2049,8 @@ pub(crate) struct ReachBase<'a> {
     /// Model table id -> the table (a real one over an extension stub), for
     /// the labels of a record field ([`values::resolve_label`]).
     tables_by_id: HashMap<&'a str, &'a crate::program::model::workspace::ModelTable>,
+    /// ENG-345: what `Database::T` is ([`values::table_numbers`]).
+    table_numbers: values::TableNumbers,
     /// Model table id -> its logical name, folded.
     table_names: FxHashMap<&'a str, Arc<str>>,
     /// Operation id → the stable id of the routine it sits in.
@@ -2760,6 +2762,7 @@ impl<'a> ReachBase<'a> {
         builtin_sites.extend(tree.builtin_callsites());
         let tables_by_id =
             crate::program::model::workspace::table_by_id_preferring_real(&model.workspace.tables);
+        let table_numbers = values::table_numbers(&model.workspace.tables);
         let mut frames = FxHashMap::default();
         let mut tables = HashMap::new();
         let mut value_frames = FxHashMap::default();
@@ -2843,7 +2846,7 @@ impl<'a> ReachBase<'a> {
                 value_passes_by_value(r, cs_id, arg, &callees, &model.calls.platform_sites, &by_id)
             };
             let resolve = |l: &crate::program::body::features::ValueLabel| {
-                values::resolve_label(r, &tables_by_id, l)
+                values::resolve_label(r, &tables_by_id, &table_numbers, l)
             };
             kept.insert(row_key(r), values::kept_params(r, passes_by_value));
             if let Some(v) = values::value_frame(r, passes_by_value, &resolve)
@@ -2950,6 +2953,7 @@ impl<'a> ReachBase<'a> {
             keep_info,
             flow_cache: std::sync::Mutex::new(HashMap::new()),
             tables_by_id,
+            table_numbers,
             table_names,
             op_owner,
             enum_impls: EnumImpls::new(model),
@@ -3143,7 +3147,7 @@ impl<'a> LiteralReach<'a> {
         }
         let r = self.by_stable.get(routine)?;
         let resolve = |l: &crate::program::body::features::ValueLabel| {
-            values::resolve_label(r, &self.tables_by_id, l)
+            values::resolve_label(r, &self.tables_by_id, &self.table_numbers, l)
         };
         // The verdicts the evaluation asks about: an evaluation answers the
         // same under any keep choice that answers these the same way
@@ -3378,7 +3382,7 @@ impl<'a> LiteralReach<'a> {
                 .argument_infos
                 .get(*j as usize)
                 .and_then(crate::program::body::features::ValueLabel::of_info)
-                .and_then(|l| values::resolve_label(r, &self.tables_by_id, &l))
+                .and_then(|l| values::resolve_label(r, &self.tables_by_id, &self.table_numbers, &l))
                 .and_then(|v| values::in_domain(&v, d))
                 .map(|v| VSet::from([v]));
             let in_d = |held: &[values::Val]| -> Option<VSet> {
@@ -3416,7 +3420,14 @@ impl<'a> LiteralReach<'a> {
                             .argument_infos
                             .get(*j as usize)
                             .and_then(crate::program::body::features::ValueLabel::of_info)
-                            .and_then(|l| values::resolve_label(r, &self.tables_by_id, &l))
+                            .and_then(|l| {
+                                values::resolve_label(
+                                    r,
+                                    &self.tables_by_id,
+                                    &self.table_numbers,
+                                    &l,
+                                )
+                            })
                             .map(|v| Arc::from([v])),
                     }
                 })
@@ -3709,6 +3720,24 @@ impl<'a> LiteralReach<'a> {
         let (&root, _) = self.by_stable.get_key_value(root)?;
         self.tree_from((root, Bindings::default()), STATE_CAP, &|| false)
             .ok()
+    }
+
+    /// ENG-345: the routines `tree` runs, each once, with every `#if` arm's row.
+    pub(crate) fn live_routines(&self, tree: &LiveTree<'a>) -> Vec<&'a ModelRoutine> {
+        let ids: std::collections::BTreeSet<&'a str> = tree.order.iter().map(|(r, _)| *r).collect();
+        ids.into_iter()
+            .flat_map(|id| match self.arm_rows.get(id) {
+                Some(rows) => rows.clone(),
+                None => self.by_stable.get(id).copied().into_iter().collect(),
+            })
+            .collect()
+    }
+
+    /// ENG-345: whether `tree` runs `site` of `routine` in one of its states.
+    pub(crate) fn tree_runs(&self, tree: &LiveTree<'a>, routine: &str, site: &str) -> bool {
+        tree.states_of(routine)
+            .iter()
+            .any(|&i| !self.dead_at(routine, site, &tree.order[i as usize].1))
     }
 
     /// The guarded search from `start` (a routine entered with known
@@ -5946,7 +5975,7 @@ impl<'a> LiteralReach<'a> {
             return Vec::new();
         };
         let resolve = |l: &crate::program::body::features::ValueLabel| {
-            values::resolve_label(r, &self.tables_by_id, l)
+            values::resolve_label(r, &self.tables_by_id, &self.table_numbers, l)
         };
         let mut conds = HashMap::new();
         if let Some(p) = prog {

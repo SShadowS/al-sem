@@ -952,6 +952,7 @@ fn model_parts(x: &CrossAppProgram) -> Vec<Part<'_>> {
         root_classifications,
         primary_app,
         infra_diagnostics,
+        roots_config_gaps,
         workspace_diagnostics,
         dependency_diagnostics,
         dependency_package_not_loaded,
@@ -1017,7 +1018,7 @@ fn model_parts(x: &CrossAppProgram) -> Vec<Part<'_>> {
         Part::Text(Box::new(move |w| {
             writeln!(
                 w,
-                "{primary_app:?}\n{infra_diagnostics:?}\n{workspace_diagnostics:?}\n{dependency_diagnostics:?}\n{dependency_package_not_loaded}\n{friended_apps:?}\n{declared_filled}\n{no_implicit_with_apps:?}\n{table_scope:?}"
+                "{primary_app:?}\n{infra_diagnostics:?}\n{roots_config_gaps:?}\n{workspace_diagnostics:?}\n{dependency_diagnostics:?}\n{dependency_package_not_loaded}\n{friended_apps:?}\n{declared_filled}\n{no_implicit_with_apps:?}\n{table_scope:?}"
             )
         })),
         Part::Seq("declared", Box::new(declared_rows)),

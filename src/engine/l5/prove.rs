@@ -227,6 +227,8 @@ pub struct ProveObligations {
     /// ENG-762: the places only a configured dispatch reaches, of every effect. From the entry;
     /// an answer states the question's ([`places_asked`]).
     pub(crate) arm_places: crate::engine::l5::arm_places::ArmPlaces,
+    /// ENG-345: what a `no` to `throws-error` did not check ([`not_checked`]). From the entry.
+    pub(crate) not_checked: crate::engine::l5::not_checked::NotCheckedCalls,
     /// B7 review: a `no` or `unknown` that left out an error caught by a
     /// trap, where a checked `Codeunit.Run` with no write pending within the
     /// root may be the trap: it holds only if the root's own callers have
@@ -578,6 +580,7 @@ fn compute_obligations(
         universe: String::new(),
         suppressed_commits: entry.suppressed_commits.clone(),
         arm_places: entry.arm_places.clone(),
+        not_checked: entry.not_checked.clone(),
         trap_assumes_clean_entry: false,
         trap_assumes_normal_commit: false,
         try_root_refusal: entry.try_root_refusal,
@@ -1208,6 +1211,28 @@ pub(crate) const TEMP_BY_CALLER: &str = "temp-state-depends-on-caller";
 /// ENG-1026: the blocker kind of a write on a record that is not known, so it may be temporary.
 pub(crate) const RECORD_LOST: &str = "record-not-known";
 
+/// ENG-345: the blocker kind of an error a call raises only for a value that is not followed (the
+/// row's resource has the same name).
+pub(crate) const CALL_MAY_RAISE: &str = crate::engine::l4::capability_cone::CALL_MAY_RAISE;
+
+pub(crate) fn is_call_may_raise(e: &DigestEffectFull) -> bool {
+    e.effect_type == "ERROR_IMPLICIT"
+        && e.detail
+            .iter()
+            .any(|(k, v)| k == "resourceId" && v == CALL_MAY_RAISE)
+}
+
+/// ENG-345: what `r`, an answer to `question`, did not check: only a `no` to `throws-error` says
+/// so, a `yes` and an `unknown` claim no absence.
+fn not_checked<'r>(
+    question: &str,
+    r: &'r ProveResult,
+) -> Option<&'r crate::engine::l5::not_checked::NotCheckedCalls> {
+    let says =
+        r.answer == ProveAnswer::No && parse_question(question) == Some(ProveQuestion::ThrowsError);
+    says.then_some(&r.obligations.not_checked)
+}
+
 /// ENG-1056: whether an answer to one of `asks` may read a live row of `effects`: a superset of
 /// the rows [`evaluate_may_question`] and [`evaluate_must_question`] match.
 pub(crate) fn reads_a_row(
@@ -1337,6 +1362,10 @@ fn evaluate_may_question(
     let (matching, lost): (Vec<usize>, Vec<usize>) = matching
         .into_iter()
         .partition(|&i| lost_table(entry, i, question).is_none());
+    // ENG-345: nor is an error a call raises only for a value that is not followed.
+    let (matching, may_raise): (Vec<usize>, Vec<usize>) = matching
+        .into_iter()
+        .partition(|&i| !is_call_may_raise(&entry.effects[i]));
 
     if !matching.is_empty() {
         return ProveResult {
@@ -1420,6 +1449,7 @@ fn evaluate_may_question(
         && unknown_table.is_empty()
         && configured.is_empty()
         && lost.is_empty()
+        && may_raise.is_empty()
         && obligations_clear(&oblg, witness_truncated)
     {
         return ProveResult {
@@ -1435,6 +1465,26 @@ fn evaluate_may_question(
     blockers.extend(unknown_table);
     blockers.extend(configured);
     blockers.extend(lost_blockers(entry, &lost, question));
+    blockers.extend(may_raise.iter().map(|&i| {
+        let at = &entry.effects[i].evidence;
+        // Behind a dependency's entry the anchor is the entry: name the call itself.
+        let text = match &entry.effects[i].group_terminal_path {
+            Some(Ok(path)) => path.terminal.may_raise.as_deref(),
+            _ => entry.effects[i].may_raise.as_deref(),
+        };
+        let text = text.unwrap_or("this platform call can raise an error if a value does not fit");
+        ProveBlocker {
+            kind: CALL_MAY_RAISE,
+            detail: format!("{text}, and whether it fits here is not known"),
+            anchor: Some(BlockerAnchor {
+                source_kind: at.source_kind.to_string(),
+                file: at.file.clone(),
+                line: at.line,
+                column: at.column,
+                excerpt: at.excerpt.clone(),
+            }),
+        }
+    }));
     ProveResult {
         answer: ProveAnswer::Unknown,
         evidence: None,
@@ -2312,6 +2362,21 @@ fn caught_count(effects: &[DigestEffectFull], types: &[&str]) -> usize {
     caught_rows(effects, types).count()
 }
 
+/// How many error sites `rows` are, those raised for some values only apart (ENG-345).
+fn sites_words(rows: &[&DigestEffectFull]) -> String {
+    let some = rows.iter().filter(|e| is_call_may_raise(e)).count();
+    crate::engine::l5::routine_rollup::plural_some(rows.len(), some, "error site", "error sites")
+}
+
+/// An error row's type in words.
+fn type_words(e: &DigestEffectFull) -> &str {
+    if is_call_may_raise(e) {
+        crate::engine::l5::routine_rollup::SOME_ERROR_KIND
+    } else {
+        &e.effect_type
+    }
+}
+
 /// B7/L23: the one line naming the error rows of `effects` a definite trap
 /// catches on every route: their count, and the first one's site and trap.
 /// `None` when there is none.
@@ -2339,8 +2404,8 @@ pub(crate) fn caught_line(effects: &[DigestEffectFull], types: &[&str]) -> Optio
         lines.push(format!(
             "  may escape {}: {} (first: {} at {}, on every code route held by the {}); not counted",
             crate::engine::l5::routine_rollup::ONLY_CONFIGURED,
-            crate::engine::l5::routine_rollup::plural(by_arm.len(), "error site", "error sites"),
-            first.effect_type,
+            sites_words(&by_arm),
+            type_words(first),
             site(first),
             caught_at(first)?.words()
         ));
@@ -2349,8 +2414,8 @@ pub(crate) fn caught_line(effects: &[DigestEffectFull], types: &[&str]) -> Optio
         let at = caught_at(first)?;
         lines.push(format!(
             "  caught on every route by a trap: {} (first: {} at {}, by the {}); not counted",
-            crate::engine::l5::routine_rollup::plural(caught.len(), "error site", "error sites"),
-            first.effect_type,
+            sites_words(&caught),
+            type_words(first),
             site(first),
             at.words()
         ));
@@ -2871,8 +2936,11 @@ fn resolved_target(
 /// was taken by the filtered document, which has neither. 2.16.0 (ENG-1056, additive): the
 /// blocker kind `record-table-lost`. 2.18.0 (ENG-1026, additive): the
 /// coverage reason `call-varies-by-build` and the blocker kind `record-not-known`; 2.17.0 was
-/// taken by the filtered document.
-pub const PROVE_SCHEMA_VERSION: &str = "2.18.0";
+/// taken by the filtered document. 2.20.0 (ENG-345, additive): the blocker kind
+/// `call-may-raise` and `payload.result.notChecked`; 2.19.0 was taken by the filtered document.
+/// 2.22.0 (ENG-322, additive): `payload.result.clientUserOnly` and `payload.result.assumedPageOpeners`;
+/// 2.21.0 was taken by the filtered document.
+pub const PROVE_SCHEMA_VERSION: &str = "2.22.0";
 
 /// A filtered prove document's `schemaVersion` (agent-tasks E1, additive:
 /// `payload.filter`, `payload.slice`, slice-shaped evidence rows). An
@@ -2882,7 +2950,9 @@ pub const PROVE_SCHEMA_VERSION: &str = "2.18.0";
 /// 2.14.0: ENG-762's additions, as unfiltered 2.13.0.
 /// 2.17.0: ENG-1056's blocker kind, as unfiltered 2.16.0.
 /// 2.19.0: ENG-1026's coverage reason and blocker kind, as unfiltered 2.18.0.
-pub const PROVE_SLICE_SCHEMA_VERSION: &str = "2.19.0";
+/// 2.21.0: ENG-345's additions, as unfiltered 2.20.0.
+/// 2.23.0: ENG-322's keys, as unfiltered 2.22.0.
+pub const PROVE_SLICE_SCHEMA_VERSION: &str = "2.23.0";
 
 /// Build the DocumentEnvelope<"prove", ProvePayload> as a serde_json::Value,
 /// then serialize with serialize_document_value (sorted keys, null-drop, trailing \n).
@@ -3049,6 +3119,9 @@ pub fn project_prove_document(args: ProveDocumentArgs<'_>) -> String {
         && let Some(p) = places_asked(question, &prove_result.obligations)
     {
         result_obj.insert("conditionalPlaces".into(), p.json(true));
+    }
+    if let Some(n) = not_checked(question, prove_result) {
+        result_obj.insert("notChecked".into(), n.json());
     }
     // G24/G29: the label a KB needs for an answer that holds only in a world
     // beyond the open one.
@@ -3539,9 +3612,18 @@ pub fn format_prove_human(
             let caught = caught_count(effects, caught_types(question)) - unraised - unrefused;
             let mut left_out: Vec<String> = Vec::new();
             if caught > 0 {
+                // The checked runs' and try calls' own errors are never of this kind.
+                let some = caught_rows(effects, caught_types(question))
+                    .filter(|e| is_call_may_raise(e))
+                    .count();
                 left_out.push(format!(
                     "{} caught on every route by a trap",
-                    crate::engine::l5::routine_rollup::plural(caught, "error site", "error sites")
+                    crate::engine::l5::routine_rollup::plural_some(
+                        caught,
+                        some,
+                        "error site",
+                        "error sites"
+                    )
                 ));
             }
             if unraised > 0 {
@@ -3738,7 +3820,7 @@ pub fn format_prove_human(
             }
             // ENG-482: the error BC raises at a `Truncate`.
             if let Some(l) =
-                crate::engine::l5::digest_cli::truncate_error_label(&eff.effect_type, &eff.detail)
+                crate::engine::l5::digest_cli::error_marker_label(&eff.effect_type, &eff.detail)
             {
                 return l.to_string();
             }
@@ -4068,6 +4150,7 @@ pub fn format_prove_human(
     lines.extend(coverage_lines(
         &prove_result.obligations,
         paths.map(|p| p.pointers),
+        not_checked(question, prove_result),
     ));
 
     lines.push(String::new());
@@ -4420,7 +4503,12 @@ fn assumption_sentences(o: &ProveObligations) -> Vec<String> {
     out
 }
 
-fn coverage_lines(o: &ProveObligations, pointers: Option<&ObligationPointers>) -> Vec<String> {
+/// `not_checked`: what the answer leaves out ([`not_checked`]).
+fn coverage_lines(
+    o: &ProveObligations,
+    pointers: Option<&ObligationPointers>,
+    not_checked: Option<&crate::engine::l5::not_checked::NotCheckedCalls>,
+) -> Vec<String> {
     use crate::engine::l5::routine_rollup::plural;
     let ws = |n: usize| match pointers {
         Some(_) => format!(" ({n} in this workspace)"),
@@ -4486,6 +4574,7 @@ fn coverage_lines(o: &ProveObligations, pointers: Option<&ObligationPointers>) -
     if o.cone_truncated {
         limits.push("cone truncated".to_string());
     }
+    limits.extend(not_checked.iter().flat_map(|n| n.limits()));
     let limits = if limits.is_empty() {
         "limits: none".to_string()
     } else {
@@ -4922,6 +5011,7 @@ fn prove_view(cx: &mut ViewCx<'_>, job: &ProveJob<'_>) -> Result<ProveRunResult,
             universe: String::new(),
             suppressed_commits: Vec::new(),
             arm_places: Default::default(),
+            not_checked: Default::default(),
             trap_assumes_clean_entry: false,
             trap_assumes_normal_commit: false,
             try_root_refusal: false,
@@ -5835,7 +5925,11 @@ fn format_prove_slice_human(
     {
         lines.extend(blocker_lines(blockers, paths.detail, Some(paths.fcx)));
     }
-    lines.extend(coverage_lines(&result.obligations, Some(paths.pointers)));
+    lines.extend(coverage_lines(
+        &result.obligations,
+        Some(paths.pointers),
+        not_checked(question, result),
+    ));
     lines.push(String::new());
     lines.join("\n")
 }
@@ -5946,6 +6040,7 @@ pub(crate) fn callers_answer(
         cancel: None,
         unknown: unknown.as_ref(),
         names: &names,
+        page_openers: &det.page_openers,
     };
     // The first by place: the ids are hashes.
     let mut header = roots
@@ -6398,6 +6493,7 @@ mod tests {
             try_root_refusal: false,
             conditional: Vec::new(),
             arm_places: Default::default(),
+            not_checked: Default::default(),
             lost_unsaid: None,
             ops_run: Default::default(),
         }
@@ -6479,6 +6575,7 @@ mod tests {
             origin_operation_ids: vec![],
             effect_is_kt: false,
             window: None,
+            may_raise: None,
             literal_unreachable: false,
             flow_notes: None,
             crossing: None,
@@ -6556,6 +6653,7 @@ mod tests {
             origin_operation_ids: vec![],
             effect_is_kt: false,
             window: None,
+            may_raise: None,
             literal_unreachable: dead,
             crossing: None,
             flow_notes: None,
@@ -6745,6 +6843,7 @@ mod tests {
             origin_operation_ids: vec![],
             effect_is_kt: false,
             window: None,
+            may_raise: None,
             literal_unreachable: false,
             flow_notes: None,
             crossing: None,
@@ -6812,6 +6911,7 @@ mod tests {
             origin_operation_ids: vec![],
             effect_is_kt: false,
             window: None,
+            may_raise: None,
             literal_unreachable: false,
             flow_notes: None,
             crossing: None,
@@ -6951,6 +7051,7 @@ mod tests {
             origin_operation_ids: vec![],
             effect_is_kt: false,
             window: None,
+            may_raise: None,
             literal_unreachable: false,
             flow_notes: None,
             crossing: None,
@@ -7007,6 +7108,7 @@ mod tests {
             origin_operation_ids: vec![],
             effect_is_kt: false,
             window: None,
+            may_raise: None,
             literal_unreachable: false,
             flow_notes: None,
             crossing: None,

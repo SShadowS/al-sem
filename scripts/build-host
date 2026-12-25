@@ -4,8 +4,8 @@
 #
 # scripts/build-host: server1 as a second, UNTIMED build host for the lanes (TLS-414).
 #
-#   scripts/build-host status [--nuc]
-#   scripts/build-host run [--any | --nuc | --cdo [--nuc]] [--lane <name>] [--fetch <path>]... -- <command> [args...]
+#   scripts/build-host status [--nuc | --workstation]
+#   scripts/build-host run [--any | --nuc | --workstation | --cdo [--nuc]] [--lane <name>] [--fetch <path>]... -- <command> [args...]
 #   scripts/build-host stop <run>
 #   scripts/build-host goldens <store>
 #
@@ -22,7 +22,10 @@
 # the CDO baseline and its packages). Its output streams here and is kept, with
 # each `--fetch` path (relative to the worktree: a BA report, a gate's logs), in
 # /work/.al-sem/build-host/runs/<run>/. Exit: the command's own; 75 when server1
-# cannot be reached or could not start the run (nothing ran); 77 when `stop` ended it.
+# cannot be reached or could not start the run (nothing ran); 77 when `stop` ended it. ⟨TLS-498⟩ 74 when
+# the command passed, but a --fetch file did not arrive whole: what came is then in the run folder's
+# INCOMPLETE-files/, never beside the log. A --fetch path that the command never made, or one outside the
+# worktree, is only named, and the exit stays the command's own: it is no 74.
 # ⟨TLS-439⟩ Build a copy of the crate (a `git archive` of a base) only into a CARGO_TARGET_DIR of its
 # own that starts empty, wherever the copy sits: built into the lane's target/, it shares the head's
 # cargo records, and a build of one then says "Fresh" and keeps the other's binary. Never seed that
@@ -48,7 +51,11 @@
 # push sends only what server1 does not have. ⟨TLS-474⟩ ⟨TLS-492⟩ The CDO slot, the places and a lane go to waiters
 # in order of arrival (~/work/locks/queue-*); one that gives up and asks again within a minute keeps
 # its place (in its lane's line: when it asks for the same command on the same tree). `status` names the holders and
-# the waiters of the slot and the places.
+# the waiters of the slot and the places. ⟨TLS-497⟩ A run also needs 25 GB of free disk, a little more
+# than our largest target folder (23 GB), or it ends with 75 at once: a full disk does not empty by
+# waiting. `status` and the run's first line name what is free. In a container `df` may count the
+# container's disk file, not what the machine under it has left: there it can pass on a full machine.
+# It looks once, at the start: two runs that start together can still fill the disk.
 #
 # ⟨TLS-426⟩ A run ends with its client. This side sends a line every 5 s while it lives;
 # when they end (a kill, a closed connection) or stay away for 120 s (this machine asleep
@@ -91,11 +98,19 @@
 # In every case the NUC gets one commit without the lane's history, and never a timed run or the
 # tooling tests.
 #
+# ⟨TLS-495⟩ `--workstation`: a third build host with 2 run places, temporary: it goes when server1 is
+# back, and may vanish before. The rules and the scan are the NUC's; no --cdo run goes there and
+# `goldens` leaves it out, as it has too little memory for one. Without its line in the hosts file, or
+# when it does not answer in 3 s, a --workstation run ends with 75: use --nuc. `--any` asks it beside
+# the NUC, the lane's last host first; with server1 closed, a run waits for the first of the two that
+# gets free. **At most one release build at a time there** (one takes 8 GB): nothing checks that, the
+# lanes keep to it.
+#
 # `goldens <store>`: after a re-mint, adds the blobs of the private golden store here (the folder
 # with `blobs/`) that server1's or the NUC's store lacks. It never changes or deletes one; every
 # blob's name is its sha256, checked on both sides. It prints counts only.
 #
-# ⟨TLS-491⟩ A file `closed/<host>` beside the hosts file (server1 or nuc; its first line is the reason)
+# ⟨TLS-491⟩ A file `closed/<host>` beside the hosts file (server1, nuc or workstation; its first line is the reason)
 # closes that host: no command connects to it (`status` names the reason, `goldens` brings the other
 # host its blobs and ends with 75, `run` ends with 75, --any goes to the other host under its rules).
 # The file is read before every connection, and every 5 s while a run waits there: that run, an --any
@@ -108,7 +123,7 @@ set -uo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd) || exit 2
 keys=/work/.al-sem/build-host
-# ⟨TLS-488⟩ `server1=<user>@<address>` and `nuc=...`: private, as this script is public.
+# ⟨TLS-488⟩ `server1=<user>@<address>`, `nuc=...` and perhaps `workstation=...`: private, as this script is public.
 hosts_file=/work/.al-sem/build-host/hosts
 host_at() { sed -nE "s/^$1=([a-z_][a-z0-9_-]*@[A-Za-z0-9.-]+)$/\1/p" "$hosts_file" 2>/dev/null; }
 # closed: is the chosen host closed for us? Then `why` says so. ⟨TLS-494⟩ Only an exit 1 is "open".
@@ -118,12 +133,15 @@ closed() {
     ((rc != 1)) || return 1
     why="$name is closed: ${reason:-scripts/closed-host failed (exit $rc)}"
 }
-# use_host <server1|nuc>: the host every call after it goes to, and its run places.
+# use_host <server1|nuc|workstation>: the host every call after it goes to, and its run places.
 use_host() {
     local connect=10
-    name=$1 host=$server1_at places=2
+    name=$1 label=$1 host=$server1_at places=2
     # 3 s: after a power cut the NUC's encrypted disk waits for its owner, and no run waits for that.
-    [[ "$name" != nuc ]] || { host=$nuc_at places=1 connect=3; }
+    case "$name" in
+    nuc) label="the NUC" host=$nuc_at places=1 connect=3 ;;
+    workstation) label="the workstation" host=$workstation_at connect=3 ;;
+    esac
     ssh_cmd=(ssh -F /dev/null -i "$keys/id_server1" -o IdentitiesOnly=yes
         -o UserKnownHostsFile="$keys/known_hosts" -o StrictHostKeyChecking=yes
         -o GlobalKnownHostsFile=none -o ConnectTimeout="$connect" -o BatchMode=yes
@@ -138,10 +156,12 @@ wait_s="${ALSEM_BUILD_HOST_WAIT_S:-1800}"
 silence_s="${ALSEM_BUILD_HOST_SILENCE_S:-120}"
 
 usage() {
-    echo "usage: scripts/build-host status [--nuc]" >&2
-    echo "       scripts/build-host run [--any | --nuc | --cdo [--nuc]] [--lane <name>] [--fetch <path>]... -- <command> [args...]" >&2
+    echo "usage: scripts/build-host status [--nuc | --workstation]" >&2
+    echo "       scripts/build-host run [--any | --nuc | --workstation | --cdo [--nuc]] [--lane <name>] [--fetch <path>]... -- <command> [args...]" >&2
     echo "       scripts/build-host stop <run>" >&2
     echo "       scripts/build-host goldens <store>" >&2
+    echo "exit of run: the command's own; 75 nothing ran; 77 stopped; 74 the command passed, but a --fetch file did" >&2
+    echo "       not arrive whole (a path the command never made is only named, and is no 74)" >&2
     exit 2
 }
 say() { echo "build-host: $*" >&2; }
@@ -179,6 +199,8 @@ avail() {
     done
     echo $(( m / 1048576 ))
 }
+# ⟨TLS-497⟩ GB free on the drive of the work folder; 0 when df says nothing.
+room() { df -Pk "$w" 2>/dev/null | awk "NR == 2 { gb = int(\$4 / 1048576) } END { print gb + 0 }"; }
 # A lock: free, or who holds it (`<lock>.by`: its last holder, right only while that shell lives).
 held() {
     local pid="" who=""
@@ -317,7 +339,7 @@ if [ "$1" = status ]; then
     lanes=$(cd wt && ls -1 2>/dev/null | tr "\n" " ")
     runs=""
     for ((i = 0; i < $2; i++)); do runs+="${runs:+/}$(held "locks/build$i.lock")"; done
-    echo "build-host: up, $(nproc) cores, $(avail) GB available; cdo slot $(held locks/cdo.lock), runs $runs; lanes: ${lanes:-none}"
+    echo "build-host: up, $(nproc) cores, $(avail) GB available, $(room) GB of disk free; cdo slot $(held locks/cdo.lock), runs $runs; lanes: ${lanes:-none}"
     echo "build-host: waiting, first to last: for the cdo slot: $(queue cdo); for a run place: $(queue run)"
     exit 0
 fi
@@ -478,6 +500,8 @@ until [ "$(avail)" -ge "$mem" ]; do
     [ "$SECONDS" -lt "$deadline" ] || late "only $(avail) GB available after ${wait_s} s, $mem GB needed"
     sleep 5
 done
+disk=$(room)
+[ "$disk" -ge 25 ] || fail "only $disk GB of disk free, 25 GB needed"
 waited=$((SECONDS - began))
 g=$w/grammar-wt/$gsha
 # Lanes share a grammar checkout: one makes it, under a lock, the others wait for it.
@@ -507,7 +531,7 @@ export ALSEM_BUILD_HOST_RUN=$run # cdo-before-after then times nothing
 [ "$cdo" = 1 ] && export CDO_WS=$cdo_ws
 cd "$t" || fail "no $t"
 # From this line on the run counts as started: no `fail` after it, and --any shows what follows.
-echo "build-host: run $run in $t at ${sha:0:12}, grammar ${gsha:0:12}, cores 0-$hi$([ "$cdo" = 1 ] && echo ", CDO slot held"), waited $waited s"
+echo "build-host: run $run in $t at ${sha:0:12}, grammar ${gsha:0:12}, cores 0-$hi$([ "$cdo" = 1 ] && echo ", CDO slot held"), waited $waited s, $disk GB of disk free"
 # ⟨TLS-439⟩ A copy of the crate (same names and versions) built into this target/ shares the cargo
 # records of the head, wherever the copy sits; one inside target/ leaves records whose paths point
 # at the copy, and later head builds check its files (tar keeps old times), say "Fresh" and keep an
@@ -553,14 +577,20 @@ remote_call() {
 }
 
 [[ $# -ge 1 ]] || usage
-server1_at=$(host_at server1) nuc_at=$(host_at nuc)
+server1_at=$(host_at server1) nuc_at=$(host_at nuc) workstation_at=$(host_at workstation)
 [[ -n "$server1_at" && -n "$nuc_at" && "$server1_at$nuc_at" != *$'\n'* ]] \
-    || { say "$hosts_file must name both hosts once (server1=<user>@<address>, nuc=<user>@<address>); nothing ran"; exit 2; }
+    && (($(grep -c '^workstation=' "$hosts_file") == (${#workstation_at} > 0))) \
+    || { say "$hosts_file must name both hosts once (server1=<user>@<address>, nuc=<user>@<address>), and workstation at most once; nothing ran"; exit 2; }
+# The hosts beside server1. ⟨TLS-495⟩ The workstation is there only while the hosts file names it.
+others=(nuc)
+[[ -z "$workstation_at" ]] || others+=(workstation)
+no_workstation="the workstation isn't there (no workstation= line in the hosts file)"
 case "$1" in
 status)
-    [[ $# -eq 1 || "$*" = "status --nuc" ]] || usage
-    rc=0 all=(server1 nuc)
-    [[ $# -eq 1 ]] || all=(nuc)
+    [[ $# -eq 1 || "$*" = "status --nuc" || "$*" = "status --workstation" ]] || usage
+    [[ "$*" != "status --workstation" || -n "$workstation_at" ]] || { say "$no_workstation"; exit 75; }
+    rc=0 all=(server1 "${others[@]}")
+    [[ $# -eq 1 ]] || all=("${2#--}")
     for h in "${all[@]}"; do
         use_host "$h"
         if closed; then
@@ -570,7 +600,7 @@ status)
         else
             closed || why="$h unavailable: $(tail -n 1 <<<"$out")"
             say "$why"
-            [[ "$h $#" = "nuc 1" ]] || rc=75
+            [[ "$h" != server1 && $# -eq 1 ]] || rc=75
         fi
     done
     exit "$rc"
@@ -585,6 +615,7 @@ stop)
     # First the mark, then the host: a run that is just moving to server1 sees one or the other.
     touch "$out_root/$run/stopped"
     use_host "$(cat "$out_root/$run/host" 2>/dev/null || echo server1)"
+    [[ -n "$host" ]] || { say "$no_workstation; the run may still go on"; exit 75; }
     ! closed || say "$why; stop connects there all the same, to end the run"
     out=$(remote_call stop "$run" 2>&1) || { say "$name unavailable: $(tail -n 1 <<<"$out") (the run may still go on)"; exit 75; }
     echo "$out"
@@ -621,12 +652,12 @@ run) shift ;;
 *) usage ;;
 esac
 
-cdo=0 any=0 nuc=0 lane="" fetch=()
+cdo=0 any=0 only="" lane="" fetch=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
     --cdo) cdo=1 ;;
     --any) any=1 ;;
-    --nuc) nuc=1 ;;
+    --nuc | --workstation) [[ -z "$only" || "$only" = "${1#--}" ]] || usage; only=${1#--} ;;
     --lane) [[ $# -ge 2 ]] || usage; lane=$2; shift ;;
     --fetch) [[ $# -ge 2 ]] || usage; fetch+=("$2"); shift ;;
     --) shift; break ;;
@@ -635,9 +666,13 @@ while [[ $# -gt 0 ]]; do
     shift
 done
 [[ $# -ge 1 ]] || usage
-if ((any && (cdo || nuc))); then
+if ((any)) && { ((cdo)) || [[ -n "$only" ]]; }; then
     say "--any picks the host itself, and a --cdo run needs the host its binaries were built on: use --cdo (server1) or --cdo --nuc"
     exit 2
+fi
+if [[ "$only" = workstation ]]; then
+    ((!cdo)) || { say "the workstation has too little memory for a --cdo run: use --cdo --nuc"; exit 2; }
+    [[ -n "$workstation_at" ]] || unavailable "$no_workstation: use --nuc"
 fi
 top=$(git rev-parse --show-toplevel 2>/dev/null) || { say "not in a git checkout"; exit 2; }
 lane=${lane:-$(basename "$top")}
@@ -791,14 +826,15 @@ server1_waits() {
     else echo "a place there is free"
     fi
 }
-# nuc_takes <command...>: may and should this --any run go to the NUC? 0: yes, as commit `nsha`.
-# 1: no (`why`). 2: not now (`why`). Only public code goes there without --cdo, so what is sent
+# other_takes <command...>: may and should this --any run go to the NUC or the workstation? 0: yes, to
+# `to` as commit `nsha`. 1: no (`why`). 2: not now (`why`; `up`: the first of them that answered, if
+# any). Only public code goes there without --cdo, so what is sent
 # (`public_commit`) is one commit on the lane's last public commit (no history of the lane) with every
 # other text the NUC gets (the lane, the --fetch paths, the command) as its message, and
 # origin/master's own privacy-scan reads it all, against the real lists only (as gh-gate does).
 # text_allows: the usual ways a command hides
 # what it runs, or reads outside the tree, keep it on server1; the rest is the caller's promise.
-hidden='base64|xxd|openssl|fromhex|<\(|<<|\|[[:space:]]*(ba)?sh([^A-Za-z0-9_]|$)|\.\./|~|HOME|BUILD_HOST_DATA|(^|[^A-Za-z0-9_.)}*?-])/[A-Za-z0-9_]'
+hidden='base64|xxd|openssl|fromhex|<\(|<<|\|[[:space:]]*(ba)?sh([^A-Za-z0-9_]|$)|\.\./|~|HOME|[Hh]ome\(|expanduser|BUILD_HOST_DATA|(^|[^A-Za-z0-9_.)}*?-])/[A-Za-z0-9_]'
 some_tests='cargo[[:space:]]+([+][^[:space:]]+[[:space:]]+)?(nextest|test|t)([[:space:]]|$)'
 chosen='[[:space:]]--(lib|bin|test|bench|example|doc)([^A-Za-z0-9_-]|$)'
 other_base='HEAD[~^@]|(^|[[:space:]])@[~^{]'
@@ -810,22 +846,22 @@ text_allows() {
     fi
     nuc_may "$@"
 }
-# What never runs on the NUC, private or not.
+# What never runs on the NUC (or the workstation), private or not.
 nuc_may() {
     local text="$*"
     # The tooling tests cost 35 min of CPU, and a run with no target chosen includes them.
     if [[ "$text" =~ tooling|ci-steps|check-goldens ]] \
         || [[ "$text" =~ $some_tests && ! "$text" =~ $chosen ]]; then
-        why="the tooling tests don't go to the NUC"
+        why="the tooling tests don't go to the NUC or the workstation"
         return 1
     fi
     if [[ "$text" =~ cdo-speed|perf[-_]bounds|--timed|cargo[[:space:]]+([+][^[:space:]]+[[:space:]]+)?bench ]] \
         || [[ "$text" == *cdo-gate* && "$text" != *--only* ]]; then
-        why="nothing timed runs on the NUC (cdo-gate only with --only)"
+        why="nothing timed runs on the NUC or the workstation (cdo-gate only with --only)"
         return 1
     fi
     if [[ "$text" =~ $other_base ]]; then
-        why="the NUC gets one commit on the merge base with master, so HEAD~, HEAD^ and HEAD@{..} name another commit there"
+        why="the NUC and the workstation get one commit on the merge base with master, so HEAD~, HEAD^ and HEAD@{..} name another commit there"
         return 1
     fi
 }
@@ -833,15 +869,37 @@ one_commit() {
     base=$(git -C "$top" merge-base "$sha" refs/remotes/origin/master) \
         && nsha=$(git -C "$top" commit-tree -p "$base" -m "$lane ${fetch[*]} $*" "$tree")
 }
-nuc_takes() {
+other_takes() {
+    local h last no="" order=()
+    to="" up=""
     text_allows "$@" || return 1
-    use_host server1
-    look
-    if ((free > 0)) && [[ "$(cat "$lanes/$lane.host" 2>/dev/null)" != nuc ]]; then why="it is the first choice"; return 2; fi
-    use_host nuc
-    look || { closed || why="the NUC doesn't answer"; return 2; }
-    ((free > 0)) || { why="the NUC is busy"; return 2; }
-    public_commit "$@"
+    last=$(cat "$lanes/$lane.host" 2>/dev/null)
+    if ((!shut)); then
+        use_host server1
+        look
+        if ((free > 0)) && [[ " ${others[*]} " != *" $last "* ]]; then why="it is the first choice"; return 2; fi
+    fi
+    for h in "${others[@]}"; do
+        if [[ "$h" = "$last" ]]; then order=("$h" "${order[@]}"); else order+=("$h"); fi
+    done
+    for h in "${order[@]}"; do
+        use_host "$h"
+        if look; then
+            why="$label is busy"
+            # Its second place is no use to this run while the first one's build has the memory.
+            if [[ "$h" = workstation && "$state" =~ ([0-9]+)\ GB\ available ]] && ((BASH_REMATCH[1] < mem)); then
+                free=0 why="$label is short of memory"
+            fi
+            # With server1 closed, `nsha` is read before the first look, and the tree stays the same.
+            ((free == 0)) || { to=$h; ((shut)) || public_commit "$@"; return; }
+            up=${up:-$h}
+        else
+            closed || why="$label doesn't answer"
+        fi
+        no+="${no:+, }$why"
+    done
+    why=$no
+    return 2
 }
 # `nsha`, once the scan has read it; else 1 and `why`.
 public_commit() {
@@ -863,42 +921,72 @@ public_commit() {
 }
 # busy: the last attempt only waited in vain (`why` is the host's own line).
 busy() { [[ "$why" == *" stayed busy for "* || "$why" == *" GB available after "* ]]; }
-refused=2
+# next_host: with server1 closed, the chosen host answered but could not start the run: leave it out
+# from now on, if the other one is left.
+next_host() {
+    local h kept=()
+    ((shut && ${#others[@]} > 1)) && ! busy || return 1
+    for h in "${others[@]}"; do [[ "$h" = "$name" ]] || kept+=("$h"); done
+    others=("${kept[@]}")
+    say "$why; on to the other host"
+}
+refused=2 shut=0
 if ((any)) && use_host server1 && closed; then
-    say "$why; --any goes to the NUC"
     # 75 for what the NUC may not take: server1 will take it when it is open.
-    any=0 nuc=1 refused=75 why=""
+    refused=75
+    if [[ -z "$workstation_at" ]]; then
+        say "$why; --any goes to the NUC"
+        any=0 only=nuc
+    else
+        say "$why; --any goes to the NUC or the workstation"
+        shut=1
+    fi
+    why=""
 fi
-if ((nuc)); then
+if [[ -n "$only" ]]; then
+    use_host "$only"
     if ((cdo)); then nuc_may "$@" && one_commit "$@"; else text_allows "$@" && public_commit "$@"; fi \
-        || { say "not on the NUC: ${why:-cannot make the commit for it}"; exit "$refused"; }
-    use_host nuc
-    say "on the NUC, as ${nsha:0:12}"
-    attempt "$nsha" "$wait_s" "$@" || unavailable "$why"
+        || { say "not on $label: ${why:-cannot make the commit for it}"; exit "$refused"; }
+    say "on $label, as ${nsha:0:12}"
+    attempt "$nsha" "$wait_s" "$@" \
+        || { [[ "$only" != workstation ]] || why+="; use --nuc"; unavailable "$why"; }
 elif ((any)); then
     # ⟨TLS-481⟩ The first host that gets free: ask server1 for 30 s at a time (it keeps the lane's place
-    # in its queue for 2 min, see `late`) and look at the NUC again in between.
+    # in its queue for 2 min, see `late`) and look at the NUC again in between. ⟨TLS-495⟩ With server1
+    # closed (`shut`), the same with the first of the other two that answers in its place.
     end=$((SECONDS + wait_s)) said="" missed=0
+    if ((shut)); then
+        text_allows "$@" && public_commit "$@" || { say "not on the NUC or the workstation: $why"; exit "$refused"; }
+    fi
     while :; do
         takes=0
-        nuc_takes "$@" || takes=$?
+        other_takes "$@" || takes=$?
         if ((takes == 0)); then
-            use_host nuc
-            say "on the NUC, as ${nsha:0:12}"
+            use_host "$to"
+            say "on $label, as ${nsha:0:12}"
             attempt "$nsha" 0 "$@" && break
             exec 9>&-
+            ! next_host || continue
+            up=$to
             # Another lane was faster; the second time, something else keeps the lane out: server1 then.
             takes=1
             busy && ((++missed < 2)) && takes=2
         fi
-        line="on server1: $why; $(server1_waits)"
+        if ((shut)); then
+            [[ -n "$up" ]] || unavailable "$why"
+            use_host "$up"
+            line="waiting on $label: $why" commit=$nsha
+        else
+            line="on server1: $why; $(server1_waits)" commit=$sha
+            use_host server1
+        fi
         [[ "$line" = "$said" ]] || say "$line"
         said=$line
         left=$((end > SECONDS ? end - SECONDS : 0))
-        ((takes == 1 || left < 30)) || left=30
-        use_host server1
-        attempt "$sha" "$left" "$@" && break
+        (((takes == 1 && !shut) || left < 30)) || left=30
+        attempt "$commit" "$left" "$@" && break
         exec 9>&- # or `look` takes this run for the lane's other one
+        ! next_host || continue
         busy || unavailable "$why"
         ((end > SECONDS)) || unavailable "$why (the last try of $wait_s s in all)"
     done
@@ -915,10 +1003,21 @@ else
     attempt "$sha" "$wait_s" "$@" || unavailable "$why"
 fi
 # The paths the run staged for it (under its lane lock), then their folder there goes.
+# ⟨TLS-498⟩ They arrive in a folder of their own, and move to the run's folder once all are whole.
 if ((${#fetch[@]})); then
-    "${ssh_cmd[@]}" "$host" "cd work/runs/$(q "$run") && tar -cf - . && cd .. && rm -rf -- $(q "$run")" \
-        2>>"$out/fetch.err" | tar -xf - --no-same-owner -C "$out" 2>>"$out/fetch.err" \
-        || say "could not fetch every --fetch path (see $out/fetch.err)"
     grep -E '^build-host: fetch ' "$out/log" >&2
+    part=$out/INCOMPLETE-files
+    if ! { mkdir "$part" \
+        && "${ssh_cmd[@]}" "$host" "cd work/runs/$(q "$run") && tar -cf - . && cd .. && rm -rf -- $(q "$run")" \
+            | tar -xf - --no-same-owner -C "$part" \
+        && ! grep -qE '^build-host: fetch .*: copy failed$' "$out/log" \
+        && find "$part" -mindepth 1 -maxdepth 1 -exec mv -f -t "$out" -- {} + \
+        && rmdir "$part"; } 2>>"$out/fetch.err"; then
+        say "could not fetch every --fetch path (see $out/fetch.err); what came is in $part"
+        if ((rc == 0)); then
+            say "the run passed, but the files are incomplete"
+            rc=74
+        fi
+    fi
 fi
 exit "$rc"

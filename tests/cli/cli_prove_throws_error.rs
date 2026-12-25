@@ -8,7 +8,7 @@
 //! engine and the detectors keep reading `error-throw` as an explicit `Error`.
 //!
 //! Each routine of one temp workspace is asked through the real binary. The
-//! guarded forms and an `HttpClient.Get` statement (no record) are controls.
+//! guarded forms are controls.
 
 use std::path::Path;
 use std::process::Command;
@@ -458,6 +458,8 @@ fn throws_error_sees_implicit_runtime_errors() {
         ("FieldErrorCall", "T.FieldError"),
         ("EvaluateStatement", "Evaluate"),
         ("ReadJsonStatement", "Json.ReadFrom"),
+        // ENG-345: no network, and the result is discarded (measured on BC 28.4).
+        ("HttpGet", "Client.Get"),
         ("EvaluateUnlockedGuidLabel", "Evaluate"),
         ("EvaluateLockedTextIntoGuid", "Evaluate"),
         ("EvaluateUnbracedGuid", "Evaluate"),
@@ -491,7 +493,6 @@ fn throws_error_sees_implicit_runtime_errors() {
     for routine in [
         "GuardedGet",
         "GuardedFindSet",
-        "HttpGet",
         "EvaluateChecked",
         "EvaluateLockedGuidLabel",
         "EvaluateGuidLiteral",

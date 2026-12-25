@@ -54,13 +54,11 @@
 //!   `a and TryIt()` is counted as an ordinary call: an error there is
 //!   reported as escaping (it may be caught at run time; never a false
 //!   "no"). **A TryFunction does not roll back the database changes made
-//!   before the error** (same page); nothing here says it does. Two points
-//!   are not modeled. (1) On premises with `DisableWriteInsideTryFunctions`
-//!   (the default there) a write inside a try method is itself a run-time
-//!   error. The answers do not add it, and Learn does not say whether the
-//!   try call catches it; if it does not, `throws-error` under-reports it,
-//!   so this is NOT known to be safe (engine limits L23, left). (2) Learn
-//!   says "Arguments for a try function are evaluated inside the try
+//!   before the error** (same page); nothing here says it does. On
+//!   premises with `DisableWriteInsideTryFunctions` (the default there) a
+//!   write inside a try method is itself a run-time error no try call
+//!   catches: [`TrapKind::TryRefusal`] rules it. One point is not modeled:
+//!   Learn says "Arguments for a try function are evaluated inside the try
 //!   function", so an error in such an argument is caught too, while the
 //!   answers report it as escaping (safe: an over-report).
 //! - **asserterror** ([`TrapKind::Asserterror`]): a call or record operation

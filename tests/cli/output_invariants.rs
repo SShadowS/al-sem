@@ -1328,7 +1328,7 @@ fn digest_path_caps_keys_and_flags_on_the_fixture() {
     assert_eq!(out.trim_end().lines().count(), 1, "compact is one line");
     let (out, _, _) = run_alsem(&["digest", &ws, "--routine", ISSUE_DOC, "--schema", "2"]);
     let v2: Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(v2["schemaVersion"], "2.5.0");
+    assert_eq!(v2["schemaVersion"], "2.6.0");
 }
 
 /// W2-2, T-W2-11 on the fixture: query effects' summary buckets are
@@ -1537,16 +1537,13 @@ fn explain_digest_and_prove_agree_on_the_fixture() {
         default_rows.iter().all(|r| detail_rows.contains(r)),
         "default rows are --detail rows"
     );
-    let more_items: usize = entry["moreSites"]
-        .as_object()
-        .map(|types| {
-            types
-                .values()
-                .flat_map(|places| places.as_object().unwrap().values())
-                .map(|items| items.as_str().unwrap().split("; ").count())
-                .sum()
-        })
-        .unwrap_or(0);
+    let more_items: usize = ["moreSites", "moreSitesForSomeValues"]
+        .iter()
+        .filter_map(|key| entry[key].as_object())
+        .flat_map(|types| types.values())
+        .flat_map(|places| places.as_object().unwrap().values())
+        .map(|items| items.as_str().unwrap().split("; ").count())
+        .sum();
     assert_eq!(
         folded.len(),
         more_items,

@@ -214,9 +214,8 @@ impl<'a> PolicyModel<'a> {
     /// Build the model-input view. `event_names` is the (id → name) map for the
     /// `capability.resource.event.name` field; callers derive it from the event
     /// graph. `workspace` gives the object and table rows (`routines` is the
-    /// evaluated subset); `declaring` is built over `workspace.objects`, the
-    /// same index the caller gave `classify_roots` (#279: one per policy
-    /// build).
+    /// evaluated subset); `declaring` is built over `workspace.objects`
+    /// (#279: one per policy build).
     pub fn new(
         routines: &'a [ModelRoutine],
         workspace: &'a ModelEntities,
