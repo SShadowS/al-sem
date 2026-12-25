@@ -241,10 +241,20 @@ impl D1LoopFinding {
                     first: o,
                     table,
                     kinds: BTreeMap::new(),
+                    temporary: BTreeMap::new(),
                 });
                 entries.len() - 1
             });
-            *entries[i].kinds.entry(kind).or_default() += 1;
+            let kinds = if o.verdict() == TempVerdict::Temporary.label() {
+                &mut entries[i].temporary
+            } else {
+                // One on a temporary record can come before it, both at `info`: name the call to this one.
+                if entries[i].kinds.is_empty() {
+                    entries[i].first = o;
+                }
+                &mut entries[i].kinds
+            };
+            *kinds.entry(kind).or_default() += 1;
         }
         let mut lines: HashSet<u32> = HashSet::new();
         let (first, rest): (Vec<usize>, Vec<usize>) =
@@ -381,21 +391,29 @@ impl Changed {
 
 struct Entry<'a> {
     line: u32,
-    /// The worst.
+    /// The worst; not one on a temporary record while there is another.
     first: &'a D1Operation,
     table: &'a str,
     kinds: BTreeMap<&'a str, usize>,
+    /// Those on temporary records: the severity shown is not theirs (ENG-1110).
+    temporary: BTreeMap<&'a str, usize>,
 }
 
 impl Entry<'_> {
-    /// `line 12, calls Post: Item Ledger Entry (Insert 2, Get 1) [critical]`, the writes first.
+    /// `line 12, calls Post: Item Ledger Entry (Insert 2, Get 1) [critical]`, the writes first; then
+    /// `; 3 more on temporary records`, unless all of them are.
     fn write(&self, text: &mut String) {
         let _ = write!(text, "\nline {}", self.line);
         let step = self.first.in_loop();
         if step.callsite_id.is_some() {
             let _ = write!(text, ", {}", step.note);
         }
-        let mut kinds: Vec<(&str, usize)> = self.kinds.iter().map(|(k, n)| (*k, *n)).collect();
+        let (kinds, more) = if self.kinds.is_empty() {
+            (&self.temporary, 0)
+        } else {
+            (&self.kinds, self.temporary.values().sum())
+        };
+        let mut kinds: Vec<(&str, usize)> = kinds.iter().map(|(k, n)| (*k, *n)).collect();
         kinds.sort_by_key(|&(k, n)| (!is_db_write(k), std::cmp::Reverse(n)));
         let kinds: Vec<String> = kinds.iter().map(|(k, n)| format!("{k} {n}")).collect();
         let _ = write!(
@@ -405,6 +423,14 @@ impl Entry<'_> {
             kinds.join(", "),
             self.first.shown_severity()
         );
+        if more > 0 {
+            let records = if more == 1 {
+                "a temporary record"
+            } else {
+                "temporary records"
+            };
+            let _ = write!(text, "; {more} more on {records}");
+        }
     }
 }
 
