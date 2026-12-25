@@ -9313,7 +9313,8 @@ codeunit 50111 "Cell Calls"
         // (ENG-253, 2026-12-02).
         // 92: + `configured-detectors/{ws,lib}` (ENG-762)
         // 93: + `baseline-before-loops/ws` (ENG-1024)
-        ("fixtures", 93),
+        // 94: + `page-errors/ws` (ENG-322)
+        ("fixtures", 94),
         ("r3a4-fixtures", 1),
         ("r3a5-fixtures", 1),
         ("r2-5b-fixtures", 1),

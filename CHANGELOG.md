@@ -39,6 +39,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The reason "an expression outside a routine may call it" now reads "an expression al-sem does not follow may call
   it".
 
+### Fixed (ENG-322: an error raised as a page opens reaches the code that opened it)
+
+- `alsem prove <routine> callers-intercept-errors`, and the callers part of `alsem explain`, stopped at
+  every page and said a firm `no`, even where a TryFunction around `Page.RunModal` catches the error.
+  They now follow what the web client does (measured on BC 28.4): an error in `OnOpenPage`, of the page
+  or of an extension of it, or in a subscriber to its `OnOpenPageEvent`, reaches the code that called
+  `RunModal`; one in `OnInit` also the code that called `Page.Run`.
+- An error in an action, `OnAfterGetRecord`, `OnQueryClosePage` or `OnClosePage` of the page, in the
+  `OnOpenPage` of a part, or in what `RunObject` runs reaches the user and no code: the answer is `no`.
+  The same holds for a page the platform opens as a lookup page or a card page. Measured under a
+  TryFunction around `RunModal`; that a checked `Codeunit.Run` there gets none of these errors either
+  is a conclusion, not measured.
+- **A `no` can now be `unknown`:** below page code `alsem` does not judge yet (field triggers,
+  `OnAfterGetCurrRecord`, the page's triggers for a new, changed or deleted record, its source table's
+  triggers and events, an extension's other triggers, the page's other events, a part's events), and where a loaded
+  test names the page as a `TestPage`. Only a TryFunction around the page is judged, so a checked
+  `Codeunit.Run`, an isolated event or `ErrorBehavior::Collect` around it gives `unknown` too (not where
+  only a subscriber to `OnOpenPageEvent` raises the error, below `RunModal`: that `yes` stays).
+  The old `no` was not proven in these cases: the search stopped at the page without asking who gets
+  the error.
+- **A `yes` can also change, where a subscriber to a page's event raises the error.** It is now `no` when
+  `Page.Run` opened the page. It is `unknown` for the page's other events, and for the `OnOpenPageEvent`
+  of a page that some page shows as a part (also when it is a table's lookup page: `alsem` can't tell
+  which page opened it).
+- In a test, `asserterror Page.Run(...)` gets an `OnOpenPage` error: `yes` (measured in a test session).
+- **An app that is not loaded may open any page** (AL has no internal pages), so where the code that
+  opens the page would get the error the answer is `unknown` (`external-callers`, naming the page), as
+  for a public procedure. `--no-dependents` (`assumeNoDependents`) removes this one reason and lists the
+  assumption. It does not give every such `no` back: where another reason is left, such as page code
+  `alsem` does not judge yet, the answer stays `unknown`.
+- **Code that opens a page by a number known only at run time can open any page.** Where such code, or
+  code above it, may catch the error, the answer stays `unknown`, also with `--no-dependents`.
+- **New reason `client-not-judged`** in `blockedBy` and `blockedByCounts` ("not judged by alsem yet" in
+  the text), for page code and for a trap around a page that `alsem` does not judge yet. A reader that does not know the value still reads `unknown`.
+- **`answer` in JSON is still `no` in two cases a reader must tell apart by a new key.**
+  `clientUserOnly: true`: the `no` is about a user in the client, not about a test that takes the page
+  with a handler. `assumedPageOpeners` (`count`, `examples`): the `no` assumes that no caller the
+  analysis can't see catches the error above the code named there, which may open any page. Both are in
+  the answer line too, which then starts with `no, under an assumption` instead of `no (every candidate decided)`:
+  such a `no` is not a proof. Every `no` under `--no-dependents` starts so, for all three callers' questions.
+  `assumedPageOpeners` comes only with `--no-dependents`: without it, an error the
+  opening code would get is `unknown` already, since an unloaded app may open the page.
+- `callers-have-pending-writes` and `callers-may-run-noninteractive` still stop at a page.
+- **Cost:** a very broad question (thousands of callers above pages) takes up to about x1.11 the
+  instructions, each time. The first question in a process that comes to code opening a page by a
+  run-time number pays once more: `alsem` then works out what is above such code, and keeps it.
+- `prove`'s schema is 2.22.0. `scripts/verdict-check` counts these two kinds of `no` apart.
+
 ### Changed (ENG-1108: commands say what of `roots.config.json` they do not use; `policy check` can now fail on it)
 
 - **Change of behaviour: a gate that was green can turn red.** `alsem policy check` now ends with exit 1 when an

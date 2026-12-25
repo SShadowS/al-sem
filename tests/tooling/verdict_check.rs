@@ -324,6 +324,16 @@ fn each_answer_is_held_to_the_truth() {
         assert_eq!(code, Some(exit), "{row}");
         assert!(text.contains(says), "{row}");
     }
+    // A `no` that does not hold for every caller is counted apart (ENG-322).
+    question(&tsv, COMMIT, "no", "no", "RIGHT", "");
+    let limited = r#"[["may-commit", "X::Y", "no", ["clientUserOnly"]]]"#;
+    std::fs::write(&answers, limited).unwrap();
+    let (code, text) = judge(&[&tsv]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(
+        text.contains("0 wrong; 1 no only for a user in the client\n"),
+        "{text}"
+    );
     // Findings and answers together, as in a run without --table: both are judged.
     let other = t.path().join("other.tsv");
     table(&other, COMMIT, &[("d1", "aa", 7, "", "TRUE", "")]);
@@ -422,7 +432,7 @@ for j in json.load(open(sys.argv[1]))["jobs"]:
     a, code = ("unknown", 2) if routine == "Gone" else ("no", 0)
     if routine != "Lost":
         open(j["stdout"], "w").write(json.dumps(
-            {"payload": {"question": q, "result": {"answer": a}}}))
+            {"payload": {"question": q, "result": {"answer": a, "clientUserOnly": True}}}))
     print(json.dumps({"exit": code}))
 "#;
     let ask_py = t.path().join("ask.py");
@@ -552,6 +562,9 @@ for j in json.load(open(sys.argv[1]))["jobs"]:
     };
     // In any order; a missing, doubled, foreign or unfinished part is refused.
     together(&["p3", "p1", "p2"], 0, "PASS (all 3 parts, 5 rows, 0 gone");
+    // Each part counts its own such `no`; together they are added up (ENG-322).
+    let all = "3 right, 0 undecided, 0 wrong; 3 no only for a user in the client\n";
+    together(&["p1", "p2", "p3"], 0, all);
     together(&["p1", "p1", "p2"], 2, "parts 1/3, 1/3, 2/3, not of each");
     // An alsem that stops with an error leaves an unfinished part.
     std::fs::write(&broken, "").unwrap();

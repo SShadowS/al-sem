@@ -1055,6 +1055,7 @@ JSON (prove 2.4.0): the same `result` object as every prove answer (`answer`, `e
 
 `evidence.file/line` is the decisive site (the pending write, the trap, the entry), so
 `verify.py` reads it as it reads today's rows (T-W2-21). `blockedBy[]` kinds: `order-unknown`,
+`client-not-judged` (ENG-322: page code, or a trap around a page, that `alsem` does not judge yet),
 `tryfunction-caller`, `effects-incomplete`, `hidden-callers`, `only-open`, `external-callers`,
 `publication-unknown`, `unread-publication-file`, `unresolved-background-target`,
 `unrecognized-guard`, `limit`.

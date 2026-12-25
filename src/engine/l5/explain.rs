@@ -478,6 +478,7 @@ impl Job for ExplainJob<'_> {
                         cancel: None,
                         unknown: Some(&unknown),
                         names: &bare_names,
+                        page_openers: &det.page_openers,
                     };
                     // §6.1: the section's follow-ups name each card's selector.
                     let apps = cx.view().target().dependencies().apps;
