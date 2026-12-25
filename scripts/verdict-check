@@ -66,8 +66,10 @@ COLUMNS = ["detector", "fingerprint", "app", "file", "line", "others", "verdict"
 QUESTION_COLUMNS = ["question", "routine", "answer", "truth", "verdict", "cause", "judge", "fixed_by"]
 CARD = re.compile(r"([A-Z]+-\d+)?")
 SOURCE = re.compile(r"# source: microsoft/BCApps ([0-9a-f]{40})")
-# ENG-322: the keys of a `no` that does not hold for every caller, and what each says.
-LIMITS = {"clientUserOnly": "only for a user in the client", "assumedPageOpeners": "with assumed page openers"}
+# The keys of a `no` that does not hold for every caller, and what each says (ENG-322, ENG-1097, ENG-1095).
+LIMITS = {"clientUserOnly": "only for a user in the client", "assumedPageOpeners": "with assumed page openers",
+          "assumedNoUnloadedPageCalls": "assuming no unloaded app calls Update or its like in a trap",
+          "assumedCommitsNotIgnored": "assuming no Commit on the way is ignored"}
 BASE = {"BaseApp": "Layers/W1/BaseApp", "SystemApp": "System Application/App",
         "BusinessFoundation": "Business Foundation/App"}
 
