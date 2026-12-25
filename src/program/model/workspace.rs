@@ -1251,11 +1251,13 @@ pub struct ModelRoutine {
     /// golden. (RE-2)
     pub enclosing_member_range: Option<crate::program::body::features::PAnchor>,
     /// G-2 Part 2 (runtime-implied tempness): the lowercased receiver name of a
-    /// routine ENTRY guard `if not <X>.IsTemporary[()] then Error(...)` — the
+    /// routine ENTRY guard `if not <X>.IsTemporary[()] then Error(...)`, or
+    /// `then exit` (ENG-1090) — the
     /// routine's FIRST executable statement, with `<X>` a record var/param
     /// (incl. promoted globals) or the implicit `Rec`/`xRec`. The guard PROVES
-    /// `<X>` is temporary for the entire body (the routine errors at runtime
-    /// otherwise); `record_types.rs` upgrades `<X>`'s ops to `Known(true)`.
+    /// `<X>` is temporary for the rest of the body, which does not run
+    /// otherwise; `record_types.rs` upgrades `<X>`'s ops to `Known(true)`. It
+    /// says nothing about the caller's record: after an `exit` the caller goes on.
     /// `None` for any other shape (conservative — detectors keep firing).
     /// Additive — `ModelRoutine` is NOT Serialize-derived, never reaches a golden.
     pub entry_temp_guard_receiver: Option<String>,
@@ -2837,13 +2839,13 @@ fn project_ir(
                 }
             }
             // G-2 Part 2: the routine's entry guard
-            // `if not <X>.IsTemporary[()] then Error(...)` (first executable
-            // statement, <X> a record var/param or implicit Rec/xRec) proves <X>
-            // temporary for the whole body; `record_types.rs` consumes this.
+            // `if not <X>.IsTemporary[()] then Error(...)` or `then exit` (first
+            // executable statement, <X> a record var/param or implicit Rec/xRec) proves
+            // <X> temporary for the rest of the body; `record_types.rs` consumes this.
             // Computed AFTER global promotion so a guarded object-global
             // receiver also qualifies.
             let entry_temp_guard_receiver =
-                crate::program::body::ir_walk::ir_entry_temp_guard_receiver(ir_file, ir_routine)
+                crate::program::body::ir_walk::ir_entry_temp_guard_receiver(ir_file, o, ir_routine)
                     .filter(|receiver| {
                         receiver == "rec"
                             || receiver == "xrec"

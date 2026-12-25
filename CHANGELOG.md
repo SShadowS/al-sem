@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (ENG-1090: a routine that exits unless its record is temporary)
+
+- `if not X.IsTemporary() then exit;` as a routine's first statement now counts as a guard, as the same
+  line with `Error(...)` did: what the routine does with `X` after it works on a temporary record. `d1`
+  reported loops behind it, `d52` bulk writes, and `prove` and `query` counted the writes as possibly
+  stored. `exit(<literal>)` counts too; any other value does not, as it may work on the stored record
+  (`exit(X.Delete())`). The caller goes on after the `exit`, so its own record and writes keep the state
+  they have, and a table whose `OnInsert` exits still takes stored records.
+- With either form, a call that hands `X` on after the guard, or runs on it (`Put(X)`, `X.Put()`), now
+  hands on a temporary record. Only the routine's own operations on `X` counted as such.
+- Neither form counts for a `RecordRef` any more: the routine may open a stored table with it after the
+  guard, and one named `Rec` hid that write.
+
 ### Changed (ENG-1077: the default policy's API rules cover API queries)
 
 - `alsem policy check` without a policy of your own: `api-no-interactive-ui`,

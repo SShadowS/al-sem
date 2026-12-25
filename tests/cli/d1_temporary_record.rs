@@ -165,6 +165,21 @@ const STORED: &str = r#"
     end;
 "#;
 
+/// ENG-1090: `Walk` leaves at once for a stored record, so its loop never works on one. As the second
+/// statement the same `if` is no entry guard.
+#[test]
+fn a_loop_behind_an_exit_for_a_stored_record_is_not_reported() {
+    let walk = |first: &str| {
+        assert!(WALK.contains("    begin\n"));
+        let walk = WALK.replacen("    begin\n", &format!("    begin\n        {first}\n"), 1);
+        run_d1(&format!("{walk}{STORED}")).findings.len()
+    };
+    let guard = "if not C.IsTemporary() then exit;";
+    assert_eq!(walk(guard), 0);
+    assert_eq!(walk(&format!("i := 1; {guard}")), 1);
+    assert_eq!(walk(""), 1);
+}
+
 const TEMPORARY_THROUGH_OUTER: &str = r#"
     procedure ThroughOuter()
     var TempC: Record "T1 Cust" temporary;

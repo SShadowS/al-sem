@@ -4710,11 +4710,13 @@ fn ir_istemporary_receiver(file: &AlFile, eid: ExprId, bare_is_rec: bool) -> Opt
 /// The receiver of an `if not <X>.IsTemporary[()] then Error(...)` (or
 /// `<X>.IsTemporary = false`) guard STATEMENT — `<X>` a bare identifier, the
 /// then-branch a single PARENFUL `Error(...)` call. Mirrors `is_temporary_error_guard`.
-/// `bare_is_rec`: see [`ir_istemporary_receiver`].
-fn ir_is_temporary_error_guard(
+/// `bare_is_rec`: see [`ir_istemporary_receiver`]. `or_exit` (ENG-1090): `exit;` and `exit(<literal>)`
+/// count too. Any other value may work on the stored record: `exit(X.Delete())`.
+fn ir_is_temporary_guard(
     file: &AlFile,
     sid: al_syntax::ir::StmtId,
     bare_is_rec: bool,
+    or_exit: bool,
 ) -> Option<String> {
     use al_syntax::ir::{BinaryOp, BlockItem, Literal, UnaryOp};
     let StmtKind::If {
@@ -4756,13 +4758,19 @@ fn ir_is_temporary_error_guard(
         _ => return None,
     };
     // then-branch: a single PARENFUL `Error(...)` call (call_expression, not a parenless
-    // call statement — matching legacy `is_error_call`'s `kind == "call_expression"`).
-    // An `#if` group in the branch is no guard: some build may not raise the error.
+    // call statement — matching legacy `is_error_call`'s `kind == "call_expression"`), or the `exit`.
+    // An `#if` group in the branch is no guard: some build may go on.
     let [BlockItem::Stmt(only)] = file.ir.block(*then_block).items.as_slice() else {
         return None;
     };
-    let StmtKind::Call(call_eid) = &file.ir.stmt(*only).kind else {
-        return None;
+    let call_eid = match &file.ir.stmt(*only).kind {
+        StmtKind::Call(call_eid) => call_eid,
+        StmtKind::Exit(value) => {
+            let harmless =
+                value.is_none_or(|v| matches!(file.ir.expr(v).kind, ExprKind::Literal(_)));
+            return (or_exit && harmless).then_some(receiver);
+        }
+        _ => return None,
     };
     let call = file.ir.expr(*call_eid);
     if call.origin.kind_text() != "call_expression" {
@@ -4778,21 +4786,29 @@ fn ir_is_temporary_error_guard(
 }
 
 /// IR port of `entry_temp_guard_receiver_of` (the receiver only — the caller verifies it
-/// is a record var). The guard must be the FIRST body statement.
-pub fn ir_entry_temp_guard_receiver(file: &AlFile, routine: &RoutineDecl) -> Option<String> {
+/// is a record var). The guard must be the FIRST body statement. It speaks of the body after it only:
+/// where it exits, the caller goes on, with a record that may be stored (ENG-1090). A `RecordRef` has no
+/// guard: the body may open a stored table with it.
+pub fn ir_entry_temp_guard_receiver(
+    file: &AlFile,
+    o: &al_syntax::ir::ObjectDecl,
+    routine: &RoutineDecl,
+) -> Option<String> {
     let body = routine.body?;
     // A leading `#if` group is not the guard: some build may skip it (B2).
     let first = match file.ir.block(body).items.first()? {
         al_syntax::ir::BlockItem::Stmt(s) => *s,
         al_syntax::ir::BlockItem::Preproc(_) => return None,
     };
-    ir_is_temporary_error_guard(file, first, false)
+    ir_is_temporary_guard(file, first, false, true)
+        .filter(|receiver| !record_ref_names(o, routine).contains(receiver))
 }
 
 /// ENG-541: does the table's `OnInsert` refuse a real record, in every build? Its FIRST statement is
 /// `if not [Rec.]IsTemporary[()] then Error(...)`. That says what the table EXPECTS, never that a record is
 /// temporary: an insert without the trigger skips it. Strict: a later guard may be skipped by an `exit`, and a
-/// declaration named `IsTemporary`, `Error` or `Rec` may take the platform's name.
+/// declaration named `IsTemporary`, `Error` or `Rec` may take the platform's name. An `exit` instead of the
+/// `Error` refuses nothing: BC inserts the record all the same.
 pub fn ir_table_expects_temporary(file: &AlFile, o: &al_syntax::ir::ObjectDecl) -> bool {
     use al_syntax::ir::{BlockItem, RoutineKind};
     const NAMES: [&str; 3] = ["IsTemporary", "Error", "Rec"];
@@ -4826,7 +4842,7 @@ pub fn ir_table_expects_temporary(file: &AlFile, o: &al_syntax::ir::ObjectDecl) 
     }
     let first = r.body.and_then(|b| file.ir.block(b).items.first());
     matches!(first, Some(BlockItem::Stmt(s))
-        if ir_is_temporary_error_guard(file, *s, true).as_deref() == Some("rec"))
+        if ir_is_temporary_guard(file, *s, true, false).as_deref() == Some("rec"))
 }
 
 // ---- variables (PVariableSymbol: params + locals + object globals) ----
@@ -6866,7 +6882,7 @@ codeunit 50002 T
         };
         let guard = |src: &str| {
             let f = al_syntax::parse(src);
-            super::ir_entry_temp_guard_receiver(&f, &f.objects[0].routines[0])
+            super::ir_entry_temp_guard_receiver(&f, &f.objects[0], &f.objects[0].routines[0])
         };
         let plain = "        if not Rec.IsTemporary then\n            Error('temp only');\n";
         assert_eq!(guard(&src(plain)).as_deref(), Some("rec"), "precondition");
@@ -6876,6 +6892,50 @@ codeunit 50002 T
         // not the first statement either.
         let after = format!("#if not CLEAN99\n        Message('x');\n#endif\n{plain}");
         assert_eq!(guard(&src(&after)), None);
+    }
+
+    /// ENG-1090: `exit` guards the rest of the body as `Error` does, when it does nothing else with the
+    /// stored record. A table whose `OnInsert` exits still takes stored records.
+    #[test]
+    fn an_exit_guards_the_body_and_refuses_no_insert() {
+        let read = |first: &str| {
+            let f = al_syntax::parse(&format!(
+                "table 50003 T\n{{\n    fields {{ field(1; A; Integer) {{ }} }}\n    trigger \
+                 OnInsert()\n    begin\n        {first}\n        Rec.Modify();\n    end;\n}}\n"
+            ));
+            (
+                super::ir_entry_temp_guard_receiver(&f, &f.objects[0], &f.objects[0].routines[0])
+                    .is_some(),
+                super::ir_table_expects_temporary(&f, &f.objects[0]),
+            )
+        };
+        let not_temporary = "if not Rec.IsTemporary() then";
+        for branch in ["exit;", "exit(false);", "exit(0);", "begin exit; end;"] {
+            let first = format!("{not_temporary} {branch}");
+            assert_eq!(read(&first), (true, false), "{first}");
+        }
+        assert_eq!(
+            read("if Rec.IsTemporary() = false then exit;"),
+            (true, false)
+        );
+        let error = format!("{not_temporary} Error('refused');");
+        assert_eq!(read(&error), (true, true), "the control");
+        for branch in [
+            "exit(Rec.Delete());",
+            "exit(Foo);",
+            "exit(Foo());",
+            "exit else Message('x');",
+            "begin Message('x'); exit; end;",
+        ] {
+            let first = format!("{not_temporary} {branch}");
+            assert_eq!(read(&first), (false, false), "{first}");
+        }
+        for first in [
+            "if Rec.IsTemporary() then exit;".to_string(),
+            format!("Message('x'); {not_temporary} exit;"),
+        ] {
+            assert_eq!(read(&first), (false, false), "{first}");
+        }
     }
 
     #[test]

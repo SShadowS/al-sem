@@ -301,6 +301,31 @@ fn a_caller_that_writes_only_after_the_call_answers_no() {
     assert_eq!(answer(&v), "no", "{v:#}");
 }
 
+/// ENG-1090: `Fill` exits for the stored record it is handed, so its own write is not pending in R. The
+/// caller goes on after that `exit`, so what the caller wrote before the call still is.
+#[test]
+fn a_callee_that_exits_for_a_stored_record_leaves_the_callers_write_pending() {
+    let exits = "        if not X.IsTemporary() then\n            exit;\n";
+    for (own, guard, want) in [
+        ("        Rec.Modify();\n", exits, "yes"),
+        ("", exits, "no"),
+        ("", "", "yes"),
+    ] {
+        let c = cu(
+            50110,
+            "C1",
+            &format!(
+                "    local procedure P()\n    var\n        Rec: Record \"Pw Rec\";\n        Target: \
+                 Codeunit \"Pw Target\";\n    begin\n{own}        Fill(Rec);\n        \
+                 Target.R();\n    end;\n\n    local procedure Fill(var X: Record \"Pw Rec\")\n    \
+                 begin\n{guard}        X.Insert();\n    end;\n"
+            ),
+        );
+        let v = pending(&[("C.al", &c)]);
+        assert_eq!(answer(&v), want, "{own:?} {guard:?}: {v:#}");
+    }
+}
+
 #[test]
 fn a_loop_counts_a_write_after_the_call_in_an_earlier_iteration() {
     // A-1b.
