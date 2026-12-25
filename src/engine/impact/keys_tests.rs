@@ -51,6 +51,23 @@ fn a_conditional_effect_has_a_cone_key_of_its_own() {
     );
 }
 
+/// ENG-345: an error a platform call raises for some values only is named so, not as one known
+/// to be raised.
+#[test]
+fn an_error_for_some_values_is_named_so() {
+    use crate::engine::l5::digest_cli::tests::{effect, entry_with};
+    let mut entry = entry_with(Vec::new());
+    let marker = crate::engine::l5::prove::CALL_MAY_RAISE;
+    entry.effects = vec![
+        effect("ERROR_IMPLICIT", &[], &[]),
+        effect("ERROR_IMPLICIT", &[("resourceId", marker)], &[]),
+    ];
+    let mut labels = BTreeMap::new();
+    cone_keys(&entry, &mut labels);
+    let labels: Vec<&str> = labels.values().map(String::as_str).collect();
+    assert_eq!(labels, ["ERROR_IMPLICIT", "ERROR_IMPLICIT for some values"]);
+}
+
 /// Engine limits B2 (per-arm ids): `Work` is declared in two `#if` arms (arm A
 /// inserts `IK A`, arm B, the second row, inserts `IK B` after a call), and
 /// `Target` is called from both arms of `Caller`. A summary holds every arm's

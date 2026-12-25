@@ -784,6 +784,14 @@ fn attach_program_calls_with(
             .get_or_insert_with(Default::default)
             .unmodelled_table_write = true;
     }
+    super::call_raises::mark(
+        &mut rows.workspace,
+        &dataset_ops.raise_sites,
+        calls
+            .all_edges()
+            .expect("the adapter keeps every caller's edges"),
+        &calls.expression_called,
+    );
     for (ri, ci, mark) in dataset_ops.consistent_sites {
         rows.workspace.routines[ri].call_sites[ci]
             .rare
@@ -2264,6 +2272,17 @@ fn convert<'a>(
             }) {
                 dataset_ops.unmodelled_table_write_sites.push((ri, ci));
             }
+            // ENG-345: a builtin that raises an error by what it is given or finds.
+            if let Some(class) = program_edge.and_then(|ce| {
+                ce.edge.routes.iter().find_map(|r| match &r.target {
+                    RouteTarget::Builtin(b) if r.fires_by_default() => {
+                        super::call_raises::class_to_mark(b, cs)
+                    }
+                    _ => None,
+                })
+            }) {
+                dataset_ops.raise_sites.push((ri, ci, class));
+            }
             // ENG-480: the platform's `Record.Consistent`, as the resolver bound it. ENG-707: not
             // one reading of two (a table's own `Consistent` may bind instead): the site then reads
             // as a non-literal argument does, neither marked nor cleared.
@@ -2507,6 +2526,12 @@ struct DatasetOps {
     /// ENG-679: the sites whose builtin may write a table no operation fact stands for
     /// (`PCallSiteRare::unmodelled_table_write`).
     unmodelled_table_write_sites: Vec<(usize, usize)>,
+    /// ENG-345: the platform calls that raise an error, or may ([`super::call_raises::mark`]).
+    raise_sites: Vec<(
+        usize,
+        usize,
+        crate::program::resolve::raise_class::RaiseClass,
+    )>,
     /// ENG-480: the `Record.Consistent` sites, each a mark or a clear
     /// (`PCallSite::consistent`).
     consistent_sites: Vec<(usize, usize, crate::record_ops::ConsistentSite)>,

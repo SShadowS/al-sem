@@ -356,8 +356,18 @@ fn policy_selects_the_parents_facts_per_primary_routine() {
     // The recorder is gone (module doc), so an INTENDED change of what policy
     // sees re-records the cases from this run, explicitly, and the module doc
     // says why. The precondition above was checked on the oracle as it was.
+    //
+    // `impact` keeps the same facts in its base cache, keyed by `SUMMARY_SCHEMA`: facts that
+    // move under the old number would leave old bases answering (ENG-345).
+    let schema = crate::engine::impact::keys::SUMMARY_SCHEMA;
+    let recorded = oracle["impactSummarySchema"].as_u64();
     if std::env::var_os("REMINT_POLICY_FACTS_ORACLE").is_some() {
+        assert!(
+            recorded != Some(u64::from(schema)) || want.iter().all(|(k, v)| got.get(k) == Some(v)),
+            "facts moved: raise `impact::keys::SUMMARY_SCHEMA` first"
+        );
         let mut doc = oracle.clone();
+        doc["impactSummarySchema"] = schema.into();
         doc["cases"] = serde_json::Value::Object(got.clone());
         std::fs::write(&path, serde_json::to_string_pretty(&doc).unwrap() + "\n").unwrap();
         return;
@@ -377,6 +387,11 @@ fn policy_selects_the_parents_facts_per_primary_routine() {
         "{} case(s) differ:\n{}",
         bad.len(),
         bad.join("\n")
+    );
+    assert_eq!(
+        recorded,
+        Some(u64::from(schema)),
+        "re-record the oracle with the new `SUMMARY_SCHEMA`"
     );
 }
 

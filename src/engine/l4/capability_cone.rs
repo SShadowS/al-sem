@@ -256,12 +256,17 @@ pub(crate) const TRUNCATE_SUBSCRIBED: &str = "truncate-subscribed";
 /// error when it is temporary.
 pub(crate) const TRUNCATE_MAY_BE_TEMPORARY: &str = "truncate-may-be-temporary";
 
-/// ENG-482: whether `rid` is one of the `Truncate` error markers (a marker, no
-/// resource the fact touches: digest groups and impact keys keep it apart).
-pub(crate) fn is_truncate_error(rid: &str) -> bool {
+/// ENG-345: the resource of an error a platform call raises only for a value the engine does not
+/// follow (`CallRaises::NotFollowed`), on an `error-implicit` fact witnessed by the call. `prove
+/// throws-error` never answers `yes` by it alone.
+pub(crate) const CALL_MAY_RAISE: &str = "call-may-raise";
+
+/// ENG-482, ENG-345: whether `rid` is a `Truncate` error marker or [`CALL_MAY_RAISE`] (a marker,
+/// no resource the fact touches: digest groups and impact keys keep it apart).
+pub(crate) fn is_error_marker(rid: &str) -> bool {
     matches!(
         rid,
-        TRUNCATE_TEMPORARY | TRUNCATE_SUBSCRIBED | TRUNCATE_MAY_BE_TEMPORARY
+        TRUNCATE_TEMPORARY | TRUNCATE_SUBSCRIBED | TRUNCATE_MAY_BE_TEMPORARY | CALL_MAY_RAISE
     )
 }
 
@@ -1393,6 +1398,14 @@ fn make_direct_facts(
         for cs in &call_sites {
             if implicit_error_call(cs, &receiver_type_of, &var_facts).is_some() {
                 facts.push(implicit(None, Some(cs.id.clone())));
+            } else if cs.rare.as_ref().is_some_and(|x| {
+                use crate::program::body::features::CallRaises;
+                matches!(x.raises, Some(CallRaises::NotFollowed(_)))
+            }) {
+                facts.push(CapabilityFact {
+                    resource_id: Some(CALL_MAY_RAISE.to_string()),
+                    ..implicit(None, Some(cs.id.clone()))
+                });
             }
         }
         // ENG-22: a checked `Codeunit.Run` with a write pending raises an

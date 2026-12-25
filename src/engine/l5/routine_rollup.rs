@@ -1351,7 +1351,7 @@ pub fn family_of(ty: &str) -> Option<&'static str> {
         "BACKGROUND_TASK" => "backgroundTasks",
         "ISOLATED_STORAGE" => "isolatedStorage",
         "TELEMETRY" => "telemetry",
-        "ERROR_THROW" | "ERROR_IMPLICIT" => "errors",
+        "ERROR_THROW" | "ERROR_IMPLICIT" | SOME_ERROR_KIND => "errors",
         // Not a kind family: the DB types, COMMIT and events have their own
         // sections, and the routine's own `UI_ERROR` is a check (rules).
         t if t.starts_with("DB_") => return None,
@@ -1360,6 +1360,31 @@ pub fn family_of(ty: &str) -> Option<&'static str> {
         // its own explicit bucket, printed by its type name.
         _ => OTHER_KINDS,
     })
+}
+
+/// ENG-345: where a document lists or names the errors a platform call raises for some values
+/// only. Never under `errors`: a reader of that key takes its rows for errors known to be raised.
+pub const ERRORS_FOR_SOME_VALUES: &str = "errorsForSomeValues";
+
+/// Such an error's type in a crossing's `kinds`.
+pub(crate) const SOME_ERROR_KIND: &str = "ERROR_IMPLICIT for some values";
+
+/// [`family_of`] an effect row, or [`ERRORS_FOR_SOME_VALUES`].
+#[must_use]
+pub fn family_of_row(e: &DigestEffectFull) -> Option<&'static str> {
+    if crate::engine::l5::prove::is_call_may_raise(e) {
+        Some(ERRORS_FOR_SOME_VALUES)
+    } else {
+        family_of(&e.effect_type)
+    }
+}
+
+/// The labels of the families only a configured dispatch reaches.
+#[must_use]
+pub fn configured_labels(has: impl Fn(&str) -> bool) -> Vec<&'static str> {
+    let some = has(ERRORS_FOR_SOME_VALUES).then_some("errors for some values");
+    let known = FAMILIES.iter().filter(|(k, _)| has(k)).map(|(_, l)| *l);
+    known.chain(some).collect()
 }
 
 /// The explicit bucket of an effect type no family names (W2-5).
@@ -1419,6 +1444,9 @@ pub struct CrossingView {
     pub events: BTreeSet<String>,
     /// Non-DB effect types the crossing carries.
     pub kinds: BTreeSet<String>,
+    /// ENG-345: one of `kinds` is an error known to be raised, not only
+    /// [`crate::engine::l5::prove::CALL_MAY_RAISE`] rows.
+    pub known_error: bool,
     pub commit: bool,
     /// A COMMIT group row of this crossing is literal-dead (round-4 n10: the
     /// ruled-out commit entries are counted per crossing, then per routine,
@@ -1503,7 +1531,8 @@ pub struct ConfiguredOnly {
     pub unresolved_reads: bool,
     pub commits: bool,
     pub events: usize,
-    /// The kind families ([`FAMILIES`]) with such an effect.
+    /// The kind families ([`FAMILIES`]) with such an effect; [`ERRORS_FOR_SOME_VALUES`] when no
+    /// error is known to be raised.
     pub families: BTreeSet<&'static str>,
 }
 
@@ -1564,11 +1593,22 @@ impl ConfiguredOnly {
                 ("UI_ERROR", _) => {
                     out.families.insert("errors");
                 }
+                (_, Some(crate::engine::l5::prove::CALL_MAY_RAISE)) => {
+                    out.families.insert(ERRORS_FOR_SOME_VALUES);
+                }
                 (ty, _) => out.families.extend(family_of(ty)),
             }
         }
-        if !r.arm_errors.is_empty() {
-            out.families.insert("errors");
+        for &i in &r.arm_errors {
+            let some = crate::engine::l5::prove::is_call_may_raise(&entry.effects[i]);
+            out.families.insert(if some {
+                ERRORS_FOR_SOME_VALUES
+            } else {
+                "errors"
+            });
+        }
+        if out.families.contains("errors") {
+            out.families.remove(ERRORS_FOR_SOME_VALUES);
         }
         out.code_tables = tables
             .iter()
@@ -1698,9 +1738,14 @@ pub struct RollupTotals {
     pub events_in_workspace: usize,
     /// Per kind family ([`FAMILIES`]): places (own sites + crossings).
     pub kinds: BTreeMap<&'static str, usize>,
+    /// ENG-345: places whose only error is one a platform call raises for
+    /// some values, not known whether it meets one (not in `kinds`).
+    pub errors_for_some_values: usize,
     /// B7/L23: error places a definite trap catches on every route (not in
     /// `kinds`).
     pub caught_errors: usize,
+    /// ENG-345: those raised for some values only (not in `caught_errors`).
+    pub caught_for_some_values: usize,
     /// ENG-10: try calls' write-refusal errors not raised (nothing inside
     /// may be refused): no error, so not among `caught_errors`.
     pub not_raised: usize,
@@ -1786,7 +1831,39 @@ impl SiblingTests {
     }
 }
 
+/// ENG-345: `n` counted, and apart from them `some` errors raised for some values only.
+#[must_use]
+pub fn count_words(n: usize, some: usize) -> String {
+    match (n, some) {
+        (n, 0) => thousands(n),
+        (0, some) => format!("{} for some values", thousands(some)),
+        (n, some) => format!("{}, {} more for some values", thousands(n), thousands(some)),
+    }
+}
+
 impl RollupTotals {
+    /// How many places family `key` has, in words; `None` for none.
+    fn places(&self, key: &str) -> Option<String> {
+        let n = self.kinds.get(key).copied().unwrap_or(0);
+        let some = if key == "errors" {
+            self.errors_for_some_values
+        } else {
+            0
+        };
+        let least = at_least(self.kinds_partial.contains(key));
+        let places = |n| plural(n, "place", "places");
+        match (n, some) {
+            (0, 0) => None,
+            (n, 0) => Some(format!("{least}{}", places(n))),
+            (0, some) => Some(format!("{least}{} for some values", places(some))),
+            (n, some) => Some(format!(
+                "{least}{}, at {} more for some values",
+                places(n),
+                thousands(some)
+            )),
+        }
+    }
+
     /// The one serialization (T-W2-13).
     #[must_use]
     pub fn to_json(&self) -> Value {
@@ -1874,9 +1951,16 @@ impl RollupTotals {
         if !self.kinds_partial.is_empty() {
             v["kindsAtLeast"] = json!(self.kinds_partial);
         }
+        // ENG-345 (additive): errors not known to be raised, not in `kinds`.
+        if self.errors_for_some_values > 0 {
+            v["errorsForSomeValues"] = json!(self.errors_for_some_values);
+        }
         // B7/L23 (additive): errors caught on every route by a trap.
         if self.caught_errors > 0 {
             v["caughtErrors"] = json!(self.caught_errors);
+        }
+        if self.caught_for_some_values > 0 {
+            v["caughtErrorsForSomeValues"] = json!(self.caught_for_some_values);
         }
         // ENG-10 (additive): try calls' write-refusal errors not raised.
         if self.not_raised > 0 {
@@ -2009,16 +2093,17 @@ impl RollupTotals {
             }
         };
         let family = |key: &str, label: &str| -> Option<String> {
-            let configured = self.configured.families.contains(key);
-            let Some(&n) = self.kinds.get(key).filter(|n| **n > 0) else {
-                return configured.then(|| format!("{label} {ONLY_CONFIGURED}"));
+            let only = &self.configured.families;
+            let some = key == "errors" && only.contains(ERRORS_FOR_SOME_VALUES);
+            let configured = some || only.contains(key);
+            let words = if some { "for some values " } else { "" };
+            let Some(places) = self.places(key) else {
+                return configured.then(|| format!("{label} {words}{ONLY_CONFIGURED}"));
             };
             Some(format!(
-                "{label} at {}{}{}",
-                at_least(self.kinds_partial.contains(key)),
-                plural(n, "place", "places"),
+                "{label} at {places}{}",
                 if configured {
-                    format!(", more {ONLY_CONFIGURED}")
+                    format!(", more {words}{ONLY_CONFIGURED}")
                 } else {
                     String::new()
                 }
@@ -2031,10 +2116,16 @@ impl RollupTotals {
             .collect();
         // B7/L23: errors a trap catches on every route are no error places;
         // their count is said apart.
-        let caught = if self.caught_errors > 0 {
+        let some = self.caught_for_some_values;
+        let caught = if self.caught_errors + some > 0 {
             format!(
                 "; {} caught on every route by a trap",
-                plural(self.caught_errors, "error place", "error places")
+                plural_some(
+                    self.caught_errors + some,
+                    some,
+                    "error place",
+                    "error places"
+                )
             )
         } else {
             String::new()
@@ -2327,6 +2418,20 @@ fn not_searched(entry: &DigestEntryFull) -> String {
 #[must_use]
 pub fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{} {}", thousands(n), if n == 1 { one } else { many })
+}
+
+/// ENG-345: `n` places in all, `some` of them only for some values, in words, the two apart.
+#[must_use]
+pub fn plural_some(all: usize, some: usize, one: &str, many: &str) -> String {
+    match (all - some, some) {
+        (n, 0) => plural(n, one, many),
+        (0, some) => format!("{} for some values", plural(some, one, many)),
+        (n, some) => format!(
+            "{}, {} more for some values",
+            plural(n, one, many),
+            thousands(some)
+        ),
+    }
 }
 
 /// `"at least "` for a count that is a lower bound, else nothing.
@@ -2639,7 +2744,11 @@ impl RoutineRollup {
                     }
                     "DB_READ" => {}
                     other => {
-                        c.kinds.insert(other.to_string());
+                        let some = crate::engine::l5::prove::is_call_may_raise(e);
+                        let kind = if some { SOME_ERROR_KIND } else { other };
+                        c.kinds.insert(kind.to_string());
+                        c.known_error |=
+                            !some && (family_of(other) == Some("errors") || other == "UI_ERROR");
                     }
                 }
                 continue;
@@ -2786,7 +2895,10 @@ impl RoutineRollup {
         });
         // The kind indices point into the sorted list.
         r.kind_crossings.clear();
-        for (ci, c) in crossings.iter().enumerate() {
+        for (ci, c) in crossings.iter_mut().enumerate() {
+            if c.kinds.contains("ERROR_IMPLICIT") {
+                c.kinds.remove(SOME_ERROR_KIND);
+            }
             for k in &c.kinds {
                 let f = family_of(k).or((k == "UI_ERROR").then_some("errors"));
                 if let Some(f) = f {
@@ -2819,6 +2931,7 @@ impl RoutineRollup {
             && !entry.unresolved_traversal.truncated;
         r.totals = r.totals_of(
             cx,
+            entry,
             &caller_own,
             complete,
             crate::engine::l5::digest_cli::sites_partial(entry, "COMMIT"),
@@ -2859,11 +2972,14 @@ impl RoutineRollup {
     fn totals_of(
         &self,
         cx: &RollupCx<'_>,
+        entry: &DigestEntryFull,
         caller_own: &BTreeSet<String>,
         complete: bool,
         commit_sites_partial: bool,
     ) -> RollupTotals {
         let live = &self.may_write;
+        let some = |i: &&usize| crate::engine::l5::prove::is_call_may_raise(&entry.effects[**i]);
+        let caught_some = self.caught_errors.iter().filter(some).count();
         let owned = live.keys().filter(|id| cx.table_is_own(id)).count();
         let commit_entries = crossing_counts(self.crossings.iter().filter(|c| c.commit));
         // A crossing with a live COMMIT row is a live entry, not a ruled-out one.
@@ -2878,9 +2994,21 @@ impl RoutineRollup {
             "may"
         };
         let mut kinds = BTreeMap::new();
+        let for_some = self.kind_sites.get("errors").map_or(0, |v| {
+            v.iter()
+                .filter(|&&i| crate::engine::l5::prove::is_call_may_raise(&entry.effects[i]))
+                .count()
+        }) + self.kind_crossings.get("errors").map_or(0, |v| {
+            v.iter()
+                .filter(|&&ci| !self.crossings[ci].known_error)
+                .count()
+        });
         for (key, _) in FAMILIES {
-            let n = self.kind_sites.get(key).map_or(0, Vec::len)
+            let mut n = self.kind_sites.get(key).map_or(0, Vec::len)
                 + self.kind_crossings.get(key).map_or(0, Vec::len);
+            if *key == "errors" {
+                n -= for_some;
+            }
             if n > 0 {
                 kinds.insert(*key, n);
             }
@@ -2939,13 +3067,15 @@ impl RoutineRollup {
             commit_entries,
             commit_sites_partial,
             kinds_partial: BTreeSet::new(),
-            caught_errors: self.caught_errors.len(),
+            caught_errors: self.caught_errors.len() - caught_some,
+            caught_for_some_values: caught_some,
             not_raised: self.not_raised.len(),
             caught_assumes: self.caught_assumes,
             entry_points_partial: false,
             events: self.events_ws.len() + self.events_beyond.len(),
             events_in_workspace: self.events_ws.len(),
             kinds,
+            errors_for_some_values: for_some,
             gaps_workspace: self.gaps.workspace.len(),
             gaps_dependency: self.gaps.dependency,
             gaps_not_placed: self.gaps.not_placed.len(),
@@ -3115,7 +3245,7 @@ impl Place {
         } else if crate::engine::l5::digest_cli::is_try_refusal_row(&e.effect_type, &e.detail) {
             crate::engine::l5::digest_cli::TRY_REFUSAL_LABEL.to_string()
         } else if let Some(l) =
-            crate::engine::l5::digest_cli::truncate_error_label(&e.effect_type, &e.detail)
+            crate::engine::l5::digest_cli::error_marker_label(&e.effect_type, &e.detail)
         {
             // ENG-482: so does the error BC raises at a `Truncate`.
             l.to_string()
@@ -4372,12 +4502,8 @@ pub fn configured_lines(
         what.push("commits".to_string());
     }
     what.extend(up_to("raises", c.events, "event", "events"));
-    what.extend(
-        FAMILIES
-            .iter()
-            .filter(|(k, _)| c.families.contains(k))
-            .map(|(_, l)| (*l).to_string()),
-    );
+    let labels = configured_labels(|k| c.families.contains(k));
+    what.extend(labels.into_iter().map(str::to_string));
     let mut out = vec![format!("{}: {}", c.via(), what.join(", "))];
     let effect = |e: &crate::engine::l5::digest::ConditionalEffect| -> String {
         let name = e.resource_display.as_deref().or(e.resource_id.as_deref());
@@ -5051,12 +5177,13 @@ pub fn kind_lines(r: &RoutineRollup, entry: &DigestEntryFull, o: RenderOpts) -> 
     let detail = o.detail;
     let mut out = Vec::new();
     for (key, label) in FAMILIES {
-        let n = r.totals.kinds.get(key).copied().unwrap_or(0);
-        if n == 0 || (*key == "telemetry" && !detail) {
+        let Some(n) = r.totals.places(key) else {
+            continue;
+        };
+        if *key == "telemetry" && !detail {
             continue;
         }
-        // Each item: its text and how many places it stands for.
-        let mut places: Vec<(Place, usize)> = r
+        let mut places: Vec<CountedPlace> = r
             .kind_sites
             .get(key)
             .into_iter()
@@ -5080,30 +5207,11 @@ pub fn kind_lines(r: &RoutineRollup, entry: &DigestEntryFull, o: RenderOpts) -> 
                     " ({}){starts}",
                     crate::engine::l5::prove::condition_words(e)
                 );
-                (Place::of_row(e, note), 1)
+                CountedPlace::of_row(e, note)
             })
             .collect();
-        places.extend(
-            crossing_places(r, key, detail)
-                .into_iter()
-                .map(|(t, k)| (Place::text(t), k)),
-        );
-        // MCP output step 2: the first places, the rest counted (a grouped
-        // item hides all of its places).
-        let shown = fold_len(places.len(), caps::KIND_PLACES, detail);
-        let hidden: usize = places[shown..].iter().map(|(_, k)| k).sum();
-        let shown: Vec<Place> = places.into_iter().take(shown).map(|(t, _)| t).collect();
-        out.push(format!(
-            "{label} at {}{}: {}{}",
-            at_least(r.totals.kinds_partial.contains(key)),
-            plural(n, "place", "places"),
-            places_words(&shown),
-            if hidden > 0 {
-                format!("; … +{hidden} places ({} lists them)", o.detail_input())
-            } else {
-                String::new()
-            }
-        ));
+        places.extend(crossing_places(r, key, detail));
+        out.push(format!("{label} at {n}: {}", folded_places(places, o)));
     }
     // ENG-10: try calls whose write-refusal error is not raised: a count.
     if !r.not_raised.is_empty() {
@@ -5124,22 +5232,17 @@ pub fn kind_lines(r: &RoutineRollup, entry: &DigestEntryFull, o: RenderOpts) -> 
         }
         // Engine limits wave 2 (compact card): a trap in the error's own
         // file is named by its line, and places in one file share it.
-        let places: Vec<Place> = rows
+        let places: Vec<CountedPlace> = rows
             .iter()
             .filter_map(|&i| {
                 let e = &entry.effects[i];
                 let at = crate::engine::l5::prove::caught_at(e)?;
                 let note = format!(" (by the {})", at.words_from(e.evidence.file.as_deref()));
-                Some(Place::of_row(e, note))
+                Some(CountedPlace::of_row(e, note))
             })
             .collect();
-        let n = places.len();
-        let f = fold(places, caps::KIND_PLACES, "places", detail);
-        let more = if f.hidden > 0 {
-            format!("; … +{} places ({} lists them)", f.hidden, o.detail_input())
-        } else {
-            String::new()
-        };
+        let some = places.iter().filter(|p| p.some_values).count();
+        let n = plural_some(places.len(), some, "place", "places");
         // B7 review round 2: a ruling that rests on the root's callers says
         // so here too; ENG-762 (size): by reference, the header's assumptions
         // line states the assumption once.
@@ -5153,13 +5256,55 @@ pub fn kind_lines(r: &RoutineRollup, entry: &DigestEntryFull, o: RenderOpts) -> 
         } else {
             format!("errors caught on every route by a trap ({leave})")
         };
-        out.push(format!(
-            "{what}: {}: {}{more}",
-            plural(n, "place", "places"),
-            places_words(&f.shown)
-        ));
+        out.push(format!("{what}: {n}: {}", folded_places(places, o)));
     }
     out
+}
+
+/// One item of a [`kind_lines`] list.
+struct CountedPlace {
+    place: Place,
+    /// How many places it stands for (a grouped crossing: several).
+    count: usize,
+    /// ENG-345: an error raised for some values only, not known whether it meets one.
+    some_values: bool,
+}
+
+impl CountedPlace {
+    fn of_row(e: &DigestEffectFull, note: String) -> Self {
+        Self {
+            place: Place::of_row(e, note),
+            count: 1,
+            some_values: crate::engine::l5::prove::is_call_may_raise(e),
+        }
+    }
+}
+
+/// The first places and what the rest count (MCP output step 2). ENG-345: the errors raised for
+/// some values only come last and count apart, so a card shows the errors known to be raised.
+fn folded_places(mut places: Vec<CountedPlace>, o: RenderOpts) -> String {
+    places.sort_by_key(|p| p.some_values);
+    let rest = places.split_off(fold_len(places.len(), caps::KIND_PLACES, o.detail));
+    let hidden = |some: bool| -> usize {
+        rest.iter()
+            .filter(|p| p.some_values == some)
+            .map(|p| p.count)
+            .sum()
+    };
+    let more = match (hidden(false), hidden(true)) {
+        (0, 0) => String::new(),
+        (n, 0) => format!("; … +{n} places ({} lists them)", o.detail_input()),
+        (0, some) => format!(
+            "; … +{some} places for some values ({} lists them)",
+            o.detail_input()
+        ),
+        (n, some) => format!(
+            "; … +{n} places and {some} for some values ({} lists them)",
+            o.detail_input()
+        ),
+    };
+    let shown: Vec<Place> = places.into_iter().map(|p| p.place).collect();
+    format!("{}{more}", places_words(&shown))
 }
 
 /// The places of family `key` beyond dependency calls, for [`kind_lines`]:
@@ -5171,20 +5316,30 @@ pub fn kind_lines(r: &RoutineRollup, entry: &DigestEntryFull, o: RenderOpts) -> 
 /// once per site, about 5 KB, while the sites themselves were never shown.
 /// Now the names print once and the group lists where it is entered; a
 /// group of one crossing prints as before.
-fn crossing_places(r: &RoutineRollup, key: &str, detail: bool) -> Vec<(String, usize)> {
-    // (types, name) → (crossings, their distinct sites in order).
-    let mut groups: Vec<((String, &str), usize, Vec<&str>)> = Vec::new();
-    let mut index: HashMap<(String, &str), usize> = HashMap::new();
+fn crossing_places(r: &RoutineRollup, key: &str, detail: bool) -> Vec<CountedPlace> {
+    /// (types, name, for some values)
+    type Group<'a> = (String, &'a str, bool);
+    // group → (crossings, their distinct sites in order).
+    let mut groups: Vec<(Group, usize, Vec<&str>)> = Vec::new();
+    let mut index: HashMap<Group, usize> = HashMap::new();
     let mut seen: HashSet<(usize, &str)> = HashSet::new();
     for &ci in r.kind_crossings.get(key).into_iter().flatten() {
         let c = &r.crossings[ci];
+        let some_values = key == "errors" && !c.known_error;
         let types: Vec<&str> = c
             .kinds
             .iter()
             .map(String::as_str)
             .filter(|k| family_of(k) == Some(key) || (key == "errors" && *k == "UI_ERROR"))
+            .map(|k| {
+                if k == SOME_ERROR_KIND {
+                    crate::engine::l5::digest_cli::CALL_MAY_RAISE_LABEL
+                } else {
+                    k
+                }
+            })
             .collect();
-        let id = (types.join(", "), crossing_name(c));
+        let id = (types.join(", "), crossing_name(c), some_values);
         let g = *index.entry(id.clone()).or_insert_with(|| {
             groups.push((id, 0, Vec::new()));
             groups.len() - 1
@@ -5198,7 +5353,7 @@ fn crossing_places(r: &RoutineRollup, key: &str, detail: bool) -> Vec<(String, u
     }
     groups
         .into_iter()
-        .map(|((types, name), k, sites)| {
+        .map(|((types, name, some_values), k, sites)| {
             let mut text = format!("{types} beyond {name}");
             if k > 1 {
                 text.push_str(&format!(" ({k} places"));
@@ -5211,7 +5366,11 @@ fn crossing_places(r: &RoutineRollup, key: &str, detail: bool) -> Vec<(String, u
                 }
                 text.push(')');
             }
-            (text, k)
+            CountedPlace {
+                place: Place::text(text),
+                count: k,
+                some_values,
+            }
         })
         .collect()
 }

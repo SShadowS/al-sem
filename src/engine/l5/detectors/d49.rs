@@ -491,6 +491,26 @@ codeunit 50000 "D49 Repeat Sender"
             "expected EXTERNAL_IO_BEFORE_COMMIT, got {labels:?}"
         );
     }
+
+    /// ENG-345: the ordering engine reads no implicit error, so no path to one is searched
+    /// (searching each place of each one made every detector together cost x1.4).
+    #[test]
+    fn the_ordering_facts_search_no_path_to_an_implicit_error() {
+        let m = model();
+        let id = &routine(&m, "PostUntilCommit").stable_routine_id;
+        let effects =
+            crate::engine::l5::digest::compute_digest_effects_for_ordering_with(&m, |e| e)
+                .into_iter()
+                .find(|e| e.routine_id == *id)
+                .expect("the root's entry")
+                .effects;
+        let paths = |ty: &str| -> Vec<usize> {
+            let of_type = effects.iter().filter(|e| e.effect_type == ty);
+            of_type.map(|e| e.via_paths.len()).collect()
+        };
+        assert_eq!(paths("HTTP"), [1], "`Post` reaches the call");
+        assert_eq!(paths("ERROR_IMPLICIT"), [0], "which raises an error too");
+    }
 }
 
 /// ENG-487: the measured rows (BC 28.4 sidecar, test runner, no handler;

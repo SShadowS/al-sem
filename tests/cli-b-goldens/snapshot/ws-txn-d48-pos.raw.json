@@ -148,6 +148,15 @@
   ],
   "capabilityFacts": [
     {
+      "confidence": "static",
+      "op": "error-implicit",
+      "provenance": "direct",
+      "resourceKind": "error",
+      "subject": "11111111-0000-0000-0000-00000000d480:Codeunit:50000#575f7874587897f82348220d404de819860d274571630bbafa38721de672ef16",
+      "via": "self",
+      "witnessCallsiteId": "afc8e541f7a82fb4/0111c3fe83ddeeebad9d2c78e9c8ed9e21034f7922c67bd2eb59f8a2cd305dda/cs0"
+    },
+    {
       "confidence": "unresolved",
       "extra": {
         "bodyArgSource": {
@@ -169,6 +178,15 @@
       "subject": "11111111-0000-0000-0000-00000000d480:Codeunit:50000#575f7874587897f82348220d404de819860d274571630bbafa38721de672ef16",
       "via": "self",
       "witnessCallsiteId": "afc8e541f7a82fb4/0111c3fe83ddeeebad9d2c78e9c8ed9e21034f7922c67bd2eb59f8a2cd305dda/cs0"
+    },
+    {
+      "confidence": "static",
+      "op": "error-implicit",
+      "provenance": "inherited",
+      "resourceKind": "error",
+      "subject": "11111111-0000-0000-0000-00000000d480:Codeunit:50001#341ea40393c719987aa24f563f883e09ab6132174f4ef8275f8d997ecbf8650e",
+      "via": "call",
+      "witnessCallsiteId": "afc8e541f7a82fb4/f873cf14844a1f76705035492ed87950710976b98936aa66391b519d9b334e3f/cs0"
     },
     {
       "confidence": "unresolved",
@@ -194,6 +212,15 @@
       "witnessCallsiteId": "afc8e541f7a82fb4/f873cf14844a1f76705035492ed87950710976b98936aa66391b519d9b334e3f/cs0"
     },
     {
+      "confidence": "static",
+      "op": "error-implicit",
+      "provenance": "inherited",
+      "resourceKind": "error",
+      "subject": "11111111-0000-0000-0000-00000000d480:Codeunit:50001#575f7874587897f82348220d404de819860d274571630bbafa38721de672ef16",
+      "via": "call",
+      "witnessCallsiteId": "afc8e541f7a82fb4/8deffcc89d69cfc1a44fb4d04f8e93cf1a5c97179335c1a07a3470072a8813e4/cs0"
+    },
+    {
       "confidence": "unresolved",
       "extra": {
         "bodyArgSource": {
@@ -215,6 +242,15 @@
       "subject": "11111111-0000-0000-0000-00000000d480:Codeunit:50001#575f7874587897f82348220d404de819860d274571630bbafa38721de672ef16",
       "via": "call",
       "witnessCallsiteId": "afc8e541f7a82fb4/8deffcc89d69cfc1a44fb4d04f8e93cf1a5c97179335c1a07a3470072a8813e4/cs0"
+    },
+    {
+      "confidence": "static",
+      "op": "error-implicit",
+      "provenance": "inherited",
+      "resourceKind": "error",
+      "subject": "11111111-0000-0000-0000-00000000d480:Codeunit:50002#197d34c68565ddcb1cc7fa6474f1b19b163362119fb2dcd8b8eaff37d3af2ce9",
+      "via": "call",
+      "witnessCallsiteId": "afc8e541f7a82fb4/cf856b410849ac97b032223989840a829e729ed218bec7539601956a501ebcf6/cs0"
     },
     {
       "confidence": "unresolved",

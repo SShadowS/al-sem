@@ -511,6 +511,8 @@ pub struct SliceSite {
     /// trap (a [`TrapVerdict::SomeRoutes`] site's escaping route); `false`
     /// when that search could not give one and `route` is a trapped one.
     pub(crate) route_trap_free: bool,
+    /// ENG-345: an error a platform call raises for some values only.
+    pub for_some_values: bool,
 }
 
 /// B7/L23: an error site a definite trap catches on every route from the
@@ -525,6 +527,8 @@ pub struct CaughtSite {
     /// ENG-762: caught on every code route, but not on the slice over every edge
     /// ([`SliceOut::uncut`]).
     pub escapes_by_arm: bool,
+    /// ENG-345: an error a platform call raises for some values only.
+    pub for_some_values: bool,
 }
 
 /// One site's enumerated routes (agent-tasks E2, design §11): shortest
@@ -1374,6 +1378,7 @@ fn slice_over<'a>(
                 routes: None,
                 trap: None,
                 route_trap_free: false,
+                for_some_values: false,
             };
             sites.push((site, None));
             continue;
@@ -1441,6 +1446,9 @@ fn slice_over<'a>(
             out.not_raised += 1;
             continue;
         }
+        let for_some_values = rec.effect_type == "ERROR_IMPLICIT"
+            && tree.capability_facts[rec.fact].resource_id()
+                == Some(crate::engine::l5::prove::CALL_MAY_RAISE);
         if let Some(TrapVerdict::Caught(at)) = &trap {
             let anchor = r.and_then(|r| anchor_in(r, rec.terminal.id()));
             // B7 review: the ruling may rest on a checked run, which holds
@@ -1464,6 +1472,7 @@ fn slice_over<'a>(
                 at: at.clone(),
                 site: rec.terminal.id().to_string(),
                 escapes_by_arm: false,
+                for_some_values,
             });
             continue;
         }
@@ -1513,8 +1522,13 @@ fn slice_over<'a>(
             routes: None,
             trap,
             route_trap_free: false,
+            for_some_values,
         };
         site.outcome = outcome(req, &site, rec.temp);
+        // ENG-345: a match that needs a value nobody follows is not decided.
+        if for_some_values && matches!(site.outcome, Outcome::Match { .. }) {
+            site.outcome = Outcome::Undecided(crate::engine::l5::prove::CALL_MAY_RAISE);
+        }
         sites.push((site, Some(ops)));
     }
     // ENG-10: a refused operation with no error of its own (a `Commit()`, a
@@ -1553,6 +1567,7 @@ fn slice_over<'a>(
                 routes: None,
                 trap: Some(TrapVerdict::UnlessWritePending(at)),
                 route_trap_free: false,
+                for_some_values: false,
             };
             site.outcome = outcome(req, &site, TerminalTemp::Absent);
             sites.push((site, Some(vec![op.to_string()])));
@@ -1678,10 +1693,17 @@ pub const OTHER_SITES: usize = 5;
 /// `(implicit error)` after an implicit one, else the effect type.
 fn site_op(s: &SliceSite) -> String {
     match (&s.op_name, s.effect_type) {
+        (Some(o), _) if s.for_some_values => format!("{o} (implicit error, for some values)"),
         (Some(o), "ERROR_IMPLICIT") => format!("{o} (implicit error)"),
         (Some(o), _) => o.clone(),
         (None, t) => t.to_string(),
     }
+}
+
+/// How many caught sites, those raised for some values only apart (ENG-345).
+fn caught_words(sites: &[&CaughtSite]) -> String {
+    let some = sites.iter().filter(|c| c.for_some_values).count();
+    crate::engine::l5::routine_rollup::plural_some(sites.len(), some, "error site", "error sites")
 }
 
 /// The other reachable sites (outside the filter) as JSON
@@ -1710,6 +1732,9 @@ pub fn other_sites_value(slice: &SliceOut) -> serde_json::Value {
                 m.insert("routine".into(), s.owner.clone().into());
                 if let Outcome::Undecided(r) = s.outcome {
                     m.insert("undecided".into(), r.into());
+                }
+                if s.for_some_values {
+                    m.insert("forSomeValues".into(), true.into());
                 }
                 serde_json::Value::Object(m)
             })
@@ -1782,6 +1807,9 @@ pub fn undecided_detail(reason: &str, count: usize) -> String {
         }
         "record-table-lost" => format!(
             "{sites} that run only behind a check of a record's table, where which table the record holds is not known"
+        ),
+        "call-may-raise" => format!(
+            "{sites} that raise an error for some values, where whether they meet one is not known"
         ),
         "no-site" => {
             format!("{sites} with no site of their own (a platform routine that may raise one)")
@@ -2085,7 +2113,7 @@ pub fn human_lines(
         lines.push(format!(
             "  may escape {}: {} (first: {}, on every code route held by the {})",
             crate::engine::l5::routine_rollup::ONLY_CONFIGURED,
-            plural(by_arm.len(), "error site", "error sites"),
+            caught_words(&by_arm),
             location(first.file.as_deref(), first.line),
             first.at.words()
         ));
@@ -2094,7 +2122,7 @@ pub fn human_lines(
         lines.push(format!(
             "  caught on every route by a trap: {} (first: {}, by the {}); not reachable as an \
              error of this routine",
-            plural(caught.len(), "error site", "error sites"),
+            caught_words(&caught),
             location(first.file.as_deref(), first.line),
             first.at.words()
         ));
@@ -2241,6 +2269,9 @@ pub fn site_value(s: &SliceSite) -> serde_json::Value {
             m.insert("undecided".into(), r.into());
         }
     }
+    if s.for_some_values {
+        m.insert("forSomeValues".into(), true.into());
+    }
     // B7/L23 (additive): the traps on its routes.
     if let Some(t) = &s.trap {
         m.insert("trap".into(), trap_verdict_value(t));
@@ -2307,6 +2338,9 @@ pub fn slice_value(slice: &SliceOut) -> serde_json::Value {
             });
             if c.escapes_by_arm {
                 v["escapesThroughConfiguredDispatch"] = true.into();
+            }
+            if c.for_some_values {
+                v["forSomeValues"] = true.into();
             }
             v
         })

@@ -420,6 +420,25 @@ fn typed_label(type_text: &str, member: &str) -> Option<Val> {
     enum_name(type_text).map(|e| Val::Enum(e, Arc::from(member)))
 }
 
+/// ENG-345: a loaded table's folded name -> its number; `None` for a name two loaded tables
+/// with different numbers have (two namespaces).
+pub(super) type TableNumbers = HashMap<String, Option<i64>>;
+
+/// [`TableNumbers`] of the model's tables. A `tableextension` stub is no table of its own.
+pub(super) fn table_numbers(tables: &[ModelTable]) -> TableNumbers {
+    let mut out = TableNumbers::new();
+    for t in tables.iter().filter(|t| !t.is_extension_stub) {
+        out.entry(fold(&t.name))
+            .and_modify(|n| {
+                if *n != Some(t.table_number) {
+                    *n = None;
+                }
+            })
+            .or_insert(Some(t.table_number));
+    }
+    out
+}
+
 /// What a label means in routine `r`'s scope (`tables`: the model's tables
 /// by id, a real table preferred over an extension stub):
 /// - an integer literal is itself, a text literal its text ([`Val::Text`],
@@ -430,18 +449,21 @@ fn typed_label(type_text: &str, member: &str) -> Option<Val> {
 ///   (blank members counted) or the enum value; with no variable `V`, a field
 ///   `V` of the implicit `Rec`, as below;
 /// - `R.F::M`, `R` a record variable of known table whose field `F` is an
-///   Enum (or an Option whose members the model knows), likewise.
+///   Enum (or an Option whose members the model knows), likewise;
+/// - ENG-345: `Database::T` is `T`'s number (`numbers`: [`table_numbers`]).
 ///
 /// `None` when the label is not one of these or does not resolve (an Option
 /// member the type does not list, a field the table does not have).
 pub(super) fn resolve_label(
     r: &ModelRoutine,
     tables: &HashMap<&str, &ModelTable>,
+    numbers: &TableNumbers,
     l: &ValueLabel,
 ) -> Option<Val> {
     let (path, member) = match l {
         ValueLabel::Int(n) => return Some(Val::Int(*n)),
         ValueLabel::Text(s) => return Some(Val::Text(Arc::from(s.as_str()))),
+        ValueLabel::Table(t) => return numbers.get(t).copied().flatten().map(Val::Int),
         ValueLabel::Qualified { path, member } => (path, member.as_str()),
     };
     if path.len() >= 2 && path[0] == "enum" {

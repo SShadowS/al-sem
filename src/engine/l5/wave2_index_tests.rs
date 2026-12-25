@@ -1393,6 +1393,7 @@ fn w2_0c_prove_pass_drops_a_disproved_resource_from_the_refined_list() {
         try_root_refusal: false,
         conditional: Vec::new(),
         arm_places: Default::default(),
+        not_checked: Default::default(),
         lost: Default::default(),
         ops_run: Default::default(),
     }];
@@ -1538,6 +1539,7 @@ fn an_own_row_whose_listed_paths_cannot_run_gets_a_searched_witness() {
         try_root_refusal: false,
         conditional: Vec::new(),
         arm_places: Default::default(),
+        not_checked: Default::default(),
         lost: Default::default(),
         ops_run: Default::default(),
     }];
@@ -1699,6 +1701,7 @@ fn cdo_crossing_census() {
             try_root_refusal: false,
             conditional: Vec::new(),
             arm_places: Default::default(),
+            not_checked: Default::default(),
             lost: Default::default(),
             ops_run: Default::default(),
         }];

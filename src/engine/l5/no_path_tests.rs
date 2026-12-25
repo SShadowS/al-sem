@@ -386,6 +386,8 @@ fn an_unresolved_write_is_never_witnessed_by_a_typed_one() {
             // Both statement inserts discard their Boolean (G20).
             "ERROR_IMPLICIT group=false ".to_string(),
             "ERROR_IMPLICIT group=true boundary=Codeunit Dep Rec Lib::Unresolved".to_string(),
+            // `RR.Open(TableNo)`: a number not followed (ENG-345).
+            "ERROR_IMPLICIT group=true boundary=Codeunit Dep Rec Lib::Unresolved;resourceId=call-may-raise".to_string(),
         ],
         "{effects:?}"
     );

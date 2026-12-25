@@ -167,7 +167,7 @@
         "entryDiagnosticCounts": {},
         "moreSites": {
           "ERROR_IMPLICIT": {
-            "ws:src/Sender.Codeunit.al": "16 unconditional-on-success"
+            "ws:src/Sender.Codeunit.al": "16 unconditional-on-success; 17 unconditional-on-success"
           }
         },
         "routine": {
@@ -212,7 +212,7 @@
             "workspace": 0
           },
           "kinds": {
-            "errors": 2,
+            "errors": 3,
             "http": 1
           },
           "literalDeadTables": 0,
@@ -268,11 +268,11 @@
     "summary": {
       "rootsRequested": 1,
       "rootsResolved": 1,
-      "totalEffects": 4,
+      "totalEffects": 5,
       "totalUnresolved": 0
     },
     "workspaceFingerprint": "0d6c610dea8d73d6142bb6b9375463620d7e10a84ead5599d3040ada0008b395"
   },
-  "schemaVersion": "5.1.0",
+  "schemaVersion": "5.2.0",
   "volatile": []
 }
