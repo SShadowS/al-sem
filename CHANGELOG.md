@@ -24,6 +24,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The letter case of an entry's `objectId` no longer matters. An app id in another case than in `app.json` made the
   entry useless; such an entry now takes effect, so answers and findings can change with an unchanged file.
 
+### Fixed (ENG-1110: d1's text counted operations on temporary records at the line's severity)
+
+- When a line in a loop reaches both stored and temporary records of one table, `d1-db-op-in-loop` now
+  counts the temporary ones apart: `T (Modify 1) [medium]; 8 more on temporary records`. The text said
+  `T (Insert 8, Modify 1) [medium]`, although each of those eight counts as `info`. The JSON
+  `operations`, the severities, the ids and the fingerprints stay as they were.
+
 ### Fixed (ENG-1107: a broken `roots.config.json` gave a firm `no`)
 
 - `alsem prove … callers-may-run-noninteractive` could say a firm `no` when `roots.config.json` was not JSON, had
