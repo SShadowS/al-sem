@@ -2996,6 +2996,9 @@ impl Visitor<'_, '_> {
     }
 }
 
+const NO_ROOTS_CONFIG: &str = "no roots.config.json in the workspace: job-queue entries and \
+    published web services live in data, not in source";
+
 /// Answer `q` for the routine nodes `roots` (one routine; several nodes for
 /// `#if` arms).
 pub fn answer(q: CallersQuestion, roots: &[NodeIx], cx: &CallersCx<'_>) -> CallersAnswer {
@@ -3045,18 +3048,24 @@ pub fn answer(q: CallersQuestion, roots: &[NodeIx], cx: &CallersCx<'_>) -> Calle
     };
     // The question's own blockers, before the walk.
     if q == CallersQuestion::NonInteractive {
-        let has_config = cx
-            .inputs
-            .is_none_or(|i| matches!(i.roots_config, Some(Ok(_))));
-        if !has_config {
-            v.block(
+        match cx.inputs.map(|i| i.roots_config.as_ref()) {
+            Some(None) => v.block(
                 "publication-unknown",
                 "roots.config.json".into(),
-                "no roots.config.json in the workspace: job-queue entries and published web \
-                 services live in data, not in source"
-                    .into(),
+                NO_ROOTS_CONFIG.into(),
                 None,
-            );
+            ),
+            // ENG-1107: what the file names and the overlay leaves out may be the way in.
+            Some(Some(file)) => {
+                for why in
+                    crate::engine::root_classification::roots_config_gaps(file, &cx.model.workspace)
+                {
+                    let detail =
+                        format!("roots.config.json: {why}; so not every entry point is known");
+                    v.block("publication-unknown", why, detail, None);
+                }
+            }
+            None => {}
         }
         if let Some(i) = cx.inputs {
             let wsp = i.workspace.join("WebServicePublish.xml");
@@ -3549,7 +3558,7 @@ fn narrow_line(a: &CallersAnswer) -> Option<String> {
             "unrecognized-guard" => {
                 format!("{n} guards are not recognized (the first{place})")
             }
-            "publication-unknown" => {
+            "publication-unknown" if first.is_none_or(|b| b.detail == NO_ROOTS_CONFIG) => {
                 "a roots.config.json would name the background targets (job-queue entries and \
                  published web services live in data, not in source)"
                     .to_string()
