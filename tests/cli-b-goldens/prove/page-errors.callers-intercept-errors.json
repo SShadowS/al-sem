@@ -1,0 +1,95 @@
+{
+  "alsemVersion": "cli-b-v1",
+  "deterministic": true,
+  "diagnostics": [],
+  "generatedAt": "1970-01-01T00:00:00Z",
+  "kind": "prove",
+  "payload": {
+    "lineBase": 1,
+    "question": "callers-intercept-errors",
+    "questionScope": "callers-context",
+    "result": {
+      "answer": "unknown",
+      "assumptions": [],
+      "blockedBy": [
+        {
+          "detail": "Page \"Pe Order Card\".Amount::OnValidate: who gets an error raised here is open: alsem does not judge this trigger yet",
+          "kind": "client-not-judged"
+        },
+        {
+          "detail": "Page \"Pe Order Card\": an app that is not loaded may open this page and catch the error",
+          "kind": "external-callers"
+        }
+      ],
+      "blockedByCounts": {
+        "client-not-judged": 1,
+        "external-callers": 1
+      },
+      "candidateWitnesses": {
+        "byTier": {},
+        "count": 0
+      },
+      "commitBehavior": [],
+      "cone": {
+        "nodes": 6,
+        "states": 6
+      },
+      "directCallersAnalyzed": 3,
+      "entries": {
+        "trigger-page": 3
+      },
+      "establishedWitnesses": 0,
+      "evidence": [],
+      "evidenceCount": 0,
+      "evidenceThroughOpenSites": 0,
+      "followUps": [
+        {
+          "arguments": {
+            "assumeNoDependents": true,
+            "question": "callers-intercept-errors",
+            "routine": "Codeunit \"Pe Target\"::Check"
+          },
+          "kind": "conditional",
+          "tool": "alsem_prove",
+          "why": "removes the external callers blockers (1), only if no other app calls or opens them"
+        }
+      ],
+      "notIntercepted": [],
+      "scope": {
+        "analysis": "partial",
+        "assumptions": [
+          "none (apps that depend on this app are not loaded; their calls block a no)"
+        ],
+        "limits": [],
+        "reasons": [
+          "1 path stopped; stopped: says where"
+        ],
+        "scope": "callers' context (not about the routine's own effects); dependencies: 0 apps",
+        "universe": "cross-app"
+      },
+      "stopped": {
+        "page-event": 1
+      },
+      "testEntries": 0,
+      "tryFunctionCallers": [],
+      "unrecognizedGuards": []
+    },
+    "routine": {
+      "anchor": {
+        "file": "ws:src/PeTarget.Codeunit.al",
+        "line": 5,
+        "role": "definition",
+        "sourceKind": "source"
+      },
+      "display": "Check",
+      "objectDisplay": "Codeunit Pe Target",
+      "qualifiedDisplay": "Codeunit \"Pe Target\"::Check",
+      "selector": "Codeunit \"Pe Target\"::Check",
+      "signature": "(Decimal)",
+      "stableId": "d0d00322-0000-4000-8000-000000000001:Codeunit:53100#814676e9c5378250e1193fd6c04c71e8666137263be1c6b0cd564cea14800fb0"
+    },
+    "workspaceFingerprint": "6df3e04a69ce5f80f377c64413a0bea2400bcf75dc32a89d53907548240aea9a"
+  },
+  "schemaVersion": "2.22.0",
+  "volatile": []
+}

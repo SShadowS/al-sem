@@ -1,0 +1,10 @@
+prove Codeunit "Pe Target"::Check callers-intercept-errors   [cross-app]
+answer: unknown — blocked by: external callers 1, not judged by alsem yet 1; any of these could hide an intercepting caller
+analysis partial (1 path stopped; stopped: says where) · assumptions: none (apps that depend on this app are not loaded; their calls block a no) · limits: none · scope: callers' context (not about the routine's own effects); dependencies: 0 apps
+more: --format json for every evidence row and its hops
+  plain reading: unknown because of 1 page other apps may open, not judged by alsem yet 1, any of which could hide an intercepting caller; none was found outside them
+  not established: that no caller turns this error into false; and nothing here says which writes roll back
+  re-analysis under an assumption: --no-dependents — only if no other app calls or opens this page; removes external callers 1; stay: not judged by alsem yet 1
+  uncaught at (entries reached with no trap): page triggers 3 (distinct entries; an entry is counted once, in its own kind)
+  stopped: 1 path at a page's own trigger or action (a later user event)
+  blocked by: external callers 1, not judged by alsem yet 1; --detail lists examples of each kind

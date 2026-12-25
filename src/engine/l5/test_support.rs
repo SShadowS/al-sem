@@ -537,6 +537,7 @@ pub fn empty_artifacts(
         cross_extension_subscribers: std::collections::BTreeMap::new(),
         unknown_reach: std::sync::OnceLock::new(),
         handed_records: std::sync::OnceLock::new(),
+        page_openers: Default::default(),
     }
 }
 

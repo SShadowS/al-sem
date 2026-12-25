@@ -20,7 +20,7 @@ use al_sem::engine::ids::{
     normalized_signature_hash, object_key, to_stable_object_id, to_stable_routine_id_from_parts,
 };
 use al_sem::engine::l5::diff_parser::parse_unified_diff;
-use al_sem::engine::l5::prove::run_prove_pipeline;
+use al_sem::engine::l5::prove::{PROVE_SCHEMA_VERSION, run_prove_pipeline};
 use al_sem::engine::l5::snapshot::compose_snapshot;
 use al_sem::program::model::program_calls::assemble_and_resolve_workspace_program;
 
@@ -2080,7 +2080,7 @@ fn entry_anchor_is_the_declaration() {
     )
     .expect("prove runs");
     let p: Value = serde_json::from_str(&prove.json_text).unwrap();
-    assert_eq!(p["schemaVersion"], "2.20.0");
+    assert_eq!(p["schemaVersion"], PROVE_SCHEMA_VERSION);
     let a = &p["payload"]["routine"]["anchor"];
     assert_eq!(
         (
