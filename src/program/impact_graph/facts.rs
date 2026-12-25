@@ -108,6 +108,9 @@ pub struct SourceFacts {
     /// ENG-312: the routines an expression outside a routine may call. Set by the graph's
     /// builders, not by [`extract_source_facts`]: it comes from the whole program.
     pub expression_callers: crate::program::expression_calls::ExpressionCallers,
+    /// ENG-1095: the routines some build declares a `CommitBehavior::Ignore` on, by attribute or
+    /// by their object's `InherentCommitBehavior`.
+    pub ignores_commits: std::collections::HashSet<RoutineNodeId>,
 }
 
 /// Read the facts from every unit in `units` (the workspace and the dependency
@@ -186,7 +189,20 @@ pub fn extract_source_facts(
                 };
                 let subtype = obj_prop("subtype");
                 let page_type = crate::program::body::ir_walk::ir_page_type(obj, object_type);
+                let object_ignores = obj.properties.iter().any(|p| {
+                    p.name == "inherentcommitbehavior"
+                        && p.value.fold_identifier().contains("ignore")
+                });
                 for (routine_ix, routine) in obj.routines.iter().enumerate() {
+                    if object_ignores
+                        || routine.attributes_parsed.iter().any(|a| {
+                            a.name.eq_fold_identifier("commitbehavior")
+                                && a.raw.fold_identifier().contains("ignore")
+                        })
+                    {
+                        out.ignores_commits
+                            .insert(decl_nodes[obj_ix][routine_ix].clone());
+                    }
                     places
                         .entry(decl_nodes[obj_ix][routine_ix].clone())
                         .or_default()

@@ -400,7 +400,9 @@ edge, histogram or golden.
 
 **Opaque bodies (symbol-only code).** Every symbol-only routine node and symbol-only
 object node gets an `Event` edge (`Open`, `via: "opaqueBody"`) to the callbacks hub
-of its app, `h:callbacks:<app guid>`. Publishers are excluded, synthetic platform
+of its app, `h:callbacks:<app guid>`. Since ENG-1120 a routine gets it only when its app
+has no source at all: the control add-ins of an app with source are symbol-only too, but
+an add-in runs only the triggers of its `usercontrol`. Publishers are excluded, synthetic platform
 publishers (`PublisherKind::Platform`, which carry the table's tier) included: a
 publisher's body is only "raise", which its `EventFlow` edge already models, and an
 opaque-body edge from it would close a hub -> publisher -> hub cycle that marks the

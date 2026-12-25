@@ -120,7 +120,7 @@ pub(crate) struct UnknownCode<'a> {
 
 /// ENG-1026: the rows whose summary leaves out a write on a record that may be temporary, where only
 /// the text of a split body ([`ModelRoutine::body_is_split`]) or an interface's parameter list says so.
-/// The callers question sees one run of each trigger (ENG-1095), so a `no` may not rest on that.
+/// The callers question sees one run of a page's trigger (ENG-1111), so a `no` may not rest on that.
 fn hides_a_write(
     model: &crate::program::model::workspace::Model,
     det: &crate::engine::l5::detector_context::DetectorArtifacts,
@@ -684,6 +684,22 @@ pub(crate) struct Pending {
 }
 
 impl Pending {
+    /// ENG-1095: whether anything here may be a write to a record that is not surely temporary.
+    pub(crate) fn may_write(&self) -> bool {
+        [
+            &self.tables,
+            &self.arm_tables,
+            &self.by_arm,
+            &self.undecided,
+        ]
+        .iter()
+        .any(|s| !s.is_empty())
+            || self
+                .other
+                .iter()
+                .any(|o| o != PENDING_LOCK && o != PENDING_INCONSISTENT)
+    }
+
     fn add_write(&mut self, table: &str, record: Handed, by_arm: bool) {
         let to = match record {
             Handed::Temporary => return,
@@ -756,6 +772,9 @@ pub(crate) struct PendingCtx<'a> {
     /// ENG-1026: the buffers the detectors take the author's word for (the spans); `None` for a
     /// reader that proves (`prove`).
     pub buffers: Option<CallerBuffers<'a>>,
+    /// Whether a temporary record rules a callee's write out only where the parameter is declared
+    /// `temporary` ([`declares_temporary`]): the walk up the callers asks so.
+    pub wants_keyword: bool,
 }
 
 /// ENG-1026: `params`: the record parameters that hold a temporary record on the author's word
@@ -1843,7 +1862,7 @@ impl HandedRecords {
 
 /// Whether parameter `i` of `r` is declared `temporary`. Only then does a temporary record rule a write
 /// out for the callers question: without the keyword the write stays undecided, because the search
-/// still misses what an earlier row, or a `Commit` a `[CommitBehavior]` stops, leaves open (ENG-1095).
+/// still misses what an earlier row of a page leaves open (ENG-1111).
 fn declares_temporary(r: &ModelRoutine, i: u32) -> bool {
     let mut of = r.parameters.iter();
     of.any(|p| p.index == i && p.declared_temporary)
@@ -1886,8 +1905,7 @@ pub(crate) fn written_through_arguments<'a>(
         let record = match state.map(TempStateKind::from_p_temp_state) {
             None | Some(TempStateKind::Unknown) => not_followed(table),
             Some(_) => match Handed::of(state, &r.id, cx.passed) {
-                // Only the callers question asks without `clean`.
-                Handed::Temporary if cx.clean.is_none() && !declares_temporary(callee, i) => {
+                Handed::Temporary if cx.wants_keyword && !declares_temporary(callee, i) => {
                     Handed::Undecided
                 }
                 h => h,
@@ -1937,6 +1955,7 @@ fn effects(
         unknown,
         passed,
         buffers,
+        wants_keyword: _,
     } = *cx;
     // ENG-479: whether site `w` is before the target. An operation on a call's
     // result or a FieldRef (`<cs>/callresult`, `<cs>/fieldref`) is never a
@@ -2184,6 +2203,29 @@ fn commit_ids(r: &ModelRoutine) -> BTreeSet<&str> {
     ops.map(|o| o.id.as_str())
         .chain(queries.map(|c| c.id.as_str()))
         .collect()
+}
+
+/// ENG-1095: the `Commit()` operations of `r`, and the `IsInWriteTransaction()` calls that guard
+/// one ([`is_guarded_commit`]); a call that only asks ends nothing.
+pub(crate) fn commit_sites(r: &ModelRoutine) -> BTreeSet<&str> {
+    fn guards<'a>(n: &'a PCFNNode, commits: &BTreeSet<&str>, out: &mut BTreeSet<&'a str>) {
+        if is_guarded_commit(n, commits) {
+            out.extend(
+                kids(&n.condition_leaves)
+                    .iter()
+                    .filter_map(|l| l.callsite_id.as_deref()),
+            );
+        }
+        for c in kids(&n.children).iter().chain(kids(&n.else_children)) {
+            guards(c, commits, out);
+        }
+    }
+    let ops = r.operation_sites.iter().filter(|o| o.kind == "commit");
+    let mut out: BTreeSet<&str> = ops.map(|o| o.id.as_str()).collect();
+    if let Some(tree) = &r.statement_tree {
+        guards(tree, &commit_ids(r), &mut out);
+    }
+    out
 }
 
 /// ENG-942: whether a `Commit()` of `r` surely ends what its sites `writes` wrote, on every
