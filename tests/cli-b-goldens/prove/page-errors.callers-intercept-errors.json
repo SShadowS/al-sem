@@ -13,16 +13,11 @@
       "assumptions": [],
       "blockedBy": [
         {
-          "detail": "Page \"Pe Order Card\".Amount::OnValidate: who gets an error raised here is open: alsem does not judge this trigger yet",
-          "kind": "client-not-judged"
-        },
-        {
           "detail": "Page \"Pe Order Card\": an app that is not loaded may open this page and catch the error",
           "kind": "external-callers"
         }
       ],
       "blockedByCounts": {
-        "client-not-judged": 1,
         "external-callers": 1
       },
       "candidateWitnesses": {
@@ -62,13 +57,13 @@
         ],
         "limits": [],
         "reasons": [
-          "1 path stopped; stopped: says where"
+          "2 paths stopped; stopped: says where"
         ],
         "scope": "callers' context (not about the routine's own effects); dependencies: 0 apps",
         "universe": "cross-app"
       },
       "stopped": {
-        "page-event": 1
+        "page-event": 2
       },
       "testEntries": 0,
       "tryFunctionCallers": [],
@@ -90,6 +85,6 @@
     },
     "workspaceFingerprint": "6df3e04a69ce5f80f377c64413a0bea2400bcf75dc32a89d53907548240aea9a"
   },
-  "schemaVersion": "2.24.0",
+  "schemaVersion": "2.26.0",
   "volatile": []
 }

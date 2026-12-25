@@ -844,12 +844,8 @@ codeunit 50129 "Workflow Response Handling"
     assert!(!text.contains("table event that Insert raises"), "{v:#}");
 }
 
-/// ENG-942, ENG-762: a table event's subscriber writes only through a branch of the workflow
-/// dispatcher. That rules out `no`, on a variable, on a call's result (whose operation id is not
-/// its statement site's) and in the operation's own trigger alike, and it is no witness.
-#[test]
-fn a_table_events_subscriber_that_writes_through_the_workflow_dispatcher() {
-    let handling = r#"table 50127 "Workflow Step Instance"
+/// Base App's workflow dispatcher with one branch, which writes.
+const WORKFLOW: &str = r#"table 50127 "Workflow Step Instance"
 {
     fields { field(1; ID; Guid) { } }
 }
@@ -876,6 +872,12 @@ codeunit 50129 "Workflow Response Handling"
     end;
 }
 "#;
+
+/// ENG-942, ENG-762: a table event's subscriber writes only through a branch of the workflow
+/// dispatcher. That rules out `no`, on a variable, on a call's result (whose operation id is not
+/// its statement site's) and in the operation's own trigger alike, and it is no witness.
+#[test]
+fn a_table_events_subscriber_that_writes_through_the_workflow_dispatcher() {
     let sub = |event: &str, body: &str| {
         cu(
             50125,
@@ -892,9 +894,9 @@ codeunit 50129 "Workflow Response Handling"
     let arm = "Handling.ExecuteResponse(V, StepInstance, V);";
     let after = "OnAfterValidateEvent";
     // ENG-949: so does a write there with no table to name.
-    let stored = handling.replace("Other.Modify();", "IsolatedStorage.Set('k', 'v');");
-    assert_ne!(stored, handling);
-    for handling in [handling, stored.as_str()] {
+    let stored = WORKFLOW.replace("Other.Modify();", "IsolatedStorage.Set('k', 'v');");
+    assert_ne!(stored, WORKFLOW);
+    for handling in [WORKFLOW, stored.as_str()] {
         for (event, op, body, want) in [
             (after, "Two.Validate(A, 'X'); Target.R()", arm, "unknown"),
             (
@@ -2011,22 +2013,18 @@ fn an_error_of_a_page_goes_where_it_goes_in_the_client() {
         (action, modal, "no", "no"),
         (run_object, modal, "no", "no"),
         (part("OnOpenPage()"), modal, "no", "no"),
-        // Not judged yet.
-        (
-            page_with("OnAfterGetCurrRecord()"),
-            modal,
-            "unknown",
-            "unknown",
-        ),
-        (
-            page_with("OnInsertRecord(BelowxRec: Boolean): Boolean"),
-            modal,
-            "unknown",
-            "unknown",
-        ),
-        (field, modal, "unknown", "unknown"),
+        // ENG-1097: steps of the user.
+        (page_with("OnAfterGetCurrRecord()"), modal, "no", "no"),
+        (field, modal, "no", "no"),
         (
             extension(&page_with("OnAfterGetRecord()")),
+            modal,
+            "no",
+            "no",
+        ),
+        // Not judged yet.
+        (
+            page_with("OnInsertRecord(BelowxRec: Boolean): Boolean"),
             modal,
             "unknown",
             "unknown",
@@ -2122,7 +2120,7 @@ fn page_code_neither_takes_a_yes_nor_makes_one() {
 fn an_unjudged_trigger_is_counted_apart_from_an_unresolved_order() {
     let page = page_with("OnOpenPage()").replace(
         "    trigger OnOpenPage()",
-        "    trigger OnAfterGetCurrRecord()\n    var\n        Target: Codeunit \"Pw Target\";\n    begin\n        \
+        "    trigger OnModifyRecord(): Boolean\n    var\n        Target: Codeunit \"Pw Target\";\n    begin\n        \
          Target.R();\n    end;\n\n    trigger OnOpenPage()",
     );
     assert_eq!(
@@ -2146,10 +2144,759 @@ fn an_unjudged_trigger_is_counted_apart_from_an_unresolved_order() {
     }
 }
 
+/// `Pw Page` whose trigger `head` calls R, with `code` beside it.
+fn page_plus(head: &str, code: &str) -> String {
+    let page = page_with(head);
+    format!("{}{code}}}\n", page.strip_suffix("}\n").unwrap())
+}
+
+/// A page's `OnOpenPage` that calls `call`, in a trap or not, and `call` as a TryFunction or not.
+fn trapped_call(call: &str, trap: bool) -> String {
+    let attr = if trap { "    [TryFunction]\n" } else { "" };
+    let run = if trap { "if Again() then;" } else { "Again();" };
+    format!(
+        "    trigger OnOpenPage()\n    begin\n        {run}\n    end;\n\n{attr}    local procedure Again()\n    \
+         begin\n        {call}\n    end;\n"
+    )
+}
+
+/// ENG-1097: the client runs a page's reading and closing triggers only after the code that called
+/// `Update` or `Close` has ended (web client, 2026-12-25), so no trap around the call gets their errors.
+#[test]
+fn a_trap_around_a_refresh_or_a_close_gets_no_error_of_a_page_trigger() {
+    // `T`, which runs `call`, called by `P` in the trap `trap`; a checked run goes by a codeunit.
+    let trapped = |trap: &str, vars: &str, call: &str| {
+        let (attr, run) = match trap {
+            "TryFunction" => ("    [TryFunction]\n", "if T() then;"),
+            "Collect" => ("    [ErrorBehavior(ErrorBehavior::Collect)]\n", "T();"),
+            "asserterror" => ("", "asserterror T();"),
+            _ => ("", "T();"),
+        };
+        format!(
+            "    procedure P()\n    begin\n        {run}\n    end;\n\n{attr}    procedure T()\n    {vars}begin\n        {call}\n    \
+             end;\n"
+        )
+    };
+    let pg = "var\n        Pg: Page \"Pw Page\";\n    ";
+    let checked = cu(
+        50111,
+        "Runner",
+        &format!("    trigger OnRun()\n    {pg}begin\n        Pg.T();\n    end;\n"),
+    ) + &cu(
+        50112,
+        "Starter",
+        "    local procedure S()\n    begin\n        if Codeunit.Run(Codeunit::Runner) then;\n    end;\n",
+    );
+    let mut wrong = Vec::new();
+    for (head, call) in [
+        ("OnAfterGetRecord()", "Update(false);"),
+        ("OnAfterGetCurrRecord()", "Update(true);"),
+        ("OnClosePage()", "Close();"),
+        ("OnQueryClosePage(How: Action) Ok: Boolean", "Close();"),
+    ] {
+        let here = format!("CurrPage.{call}");
+        for trap in ["TryFunction", "Collect", "asserterror", "Codeunit.Run"] {
+            let runner = if trap == "Codeunit.Run" {
+                &*checked
+            } else {
+                ""
+            };
+            let forms = [
+                (
+                    "the page itself",
+                    page_plus(head, &trapped(trap, "", &here)) + runner,
+                ),
+                (
+                    "a part of the page",
+                    format!("page 50122 \"Pw Part\"\n{{\n{}}}\n", trapped(trap, "", &here))
+                        + &page_with(head).replacen(
+                            "    trigger",
+                            "    layout\n    {\n        area(Content)\n        {\n            part(P; \"Pw Part\") { }\n        \
+                             }\n    }\n    trigger",
+                            1,
+                        ),
+                ),
+                (
+                    "a page variable",
+                    page_with(head) + &cu(50110, "C1", &trapped(trap, pg, &format!("Pg.{call}"))),
+                ),
+            ];
+            for (form, files) in forms {
+                let (v, _) = intercept(&[("Page.al", &files)], true);
+                if answer(&v) != "no" || !kinds(&v).is_empty() {
+                    wrong.push(format!("{head} | {form} | {trap}: {}", answer(&v)));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    // Such a `no` assumes nothing: a public procedure that refreshes is no way in either.
+    let target = TARGET.replace("    procedure R()", "    internal procedure R()");
+    let public = "    procedure Refresh()\n    begin\n        CurrPage.Update(false);\n    end;\n";
+    let page = page_plus("OnAfterGetRecord()", public);
+    let w = ws(&[("Target.al", &target), ("Page.al", &page)]);
+    let (v, human) = prove_both(w.path(), "Pw Target::R", "callers-intercept-errors", false);
+    assert_eq!(answer(&v), "no", "{v:#}");
+    assert!(
+        human.contains("answer: no (every candidate decided) — "),
+        "{human}"
+    );
+}
+
+/// ENG-1097: code that opened the page under `ErrorBehavior::Collect` gets a collectible error of a
+/// step of the user, and nobody looks for such code yet: no `no` where one can be raised, or where
+/// not all code below was read. The triggers judged before keep their `no`.
+#[test]
+fn an_error_that_may_be_collected_keeps_a_step_of_the_user_undecided() {
+    let target = |body: &str, more: &str| {
+        cu(
+            50101,
+            "Pw Target",
+            &format!(
+                "    procedure R()\n    var\n        Rec: Record \"Pw Rec\";\n        \
+                 Info: ErrorInfo;\n        Nr: Integer;\n        Txt: Text;\n        Ref: RecordRef;\n        Fld: FieldRef;\n        Tmp: Record \"Pw Rec\" temporary;\n        P: Page \"Pw Page\";\n        Pages: array[2] of Page \"Pw Page\";\n        Rep: Report \"Pw Asks\";\n        Window: Dialog;\n    begin\n        {body}\n    end;\n{more}"
+            ),
+        )
+    };
+    let step = page_with("OnAfterGetCurrRecord()");
+    let ask = |target: &str, page: &str| {
+        let w = ws(&[("Rec.al", TABLE), ("Target.al", target), ("Page.al", page)]);
+        let (v, _) = prove_both(w.path(), "Pw Target::R", "callers-intercept-errors", true);
+        let first = &v["payload"]["result"]["blockedBy"][0];
+        (
+            answer(&v).to_string(),
+            first["detail"].as_str().unwrap_or("").to_string(),
+            first["anchor"]["line"].as_u64(),
+        )
+    };
+    let below = "\n    local procedure Deeper()\n    var\n        Info: ErrorInfo;\n    begin\n        \
+                 if Try(Info) then;\n    end;\n\n    [TryFunction]\n    local procedure Try(Info: ErrorInfo)\n    \
+                 begin\n        Info.Collectible(true);\n        Error(Info);\n    end;\n";
+    let gives = "\n    local procedure Give(): ErrorInfo\n    begin\n    end;\n";
+    let (collected, not_read) = (
+        "may raise an error that can be collected",
+        "not all code below",
+    );
+    for (body, more, why) in [
+        ("Error(Info);", "", collected),
+        ("Deeper();", below, collected),
+        ("Dialog.Error(Info);", "", collected),
+        ("Rec.TestField(\"No.\", Info);", "", collected),
+        ("Rec.TestField(\"No.\", ErrorInfo.Create());", "", collected),
+        ("Rec.TestField(\"No.\", Give());", gives, collected),
+        ("Rec.FieldError(\"No.\", Info);", "", collected),
+        ("Codeunit.Run(Nr);", "", not_read),
+        ("Ref.Insert(true);", "", not_read),
+        ("NoSuchProcedure();", "", not_read),
+        // A plain error goes to the user, whoever opened the page.
+        ("Error('Stop');", "", ""),
+        ("Error('Stop %1', Nr);", "", ""),
+        ("Dialog.Error('Stop');", "", ""),
+        ("Rec.TestField(\"No.\");", "", ""),
+        ("Rec.TestField(\"No.\", 'A');", "", ""),
+        ("Rec.FieldError(\"No.\", 'Stop');", "", ""),
+        // The type of a variable may differ between the arms of an `#if`.
+        ("Dialog.Error(Txt);", "", collected),
+        ("Rec.TestField(\"No.\", Txt);", "", collected),
+    ] {
+        let target = target(body, more);
+        let (got, detail, line) = ask(&target, &step);
+        let want = if why.is_empty() { "no" } else { "unknown" };
+        assert_eq!(got, want, "{body}: {detail}");
+        assert!(detail.contains(why), "{body}: {detail}");
+        let at = if more == below { "Error(Info)" } else { body };
+        let at = target.lines().position(|l| l.contains(at)).unwrap() as u64 + 1;
+        assert_eq!(line, (want == "unknown").then_some(at), "{body}: {detail}");
+        // Judged before ENG-1097.
+        for head in ["OnAfterGetRecord()", "OnClosePage()"] {
+            assert_eq!(ask(&target, &page_with(head)).0, "no", "{head} {body}");
+        }
+    }
+    // What is not proven plain, and what the model does not hold whole. The order: the body, code
+    // beside it, the reason.
+    let split = "\n#if not CLEAN\n        if Nr > 1 then\n#endif\n            Error(Info);";
+    let split_below = format!(
+        "\n    procedure Split()\n    var\n        Info: ErrorInfo;\n        Nr: Integer;\n    begin{split}\n    end;\n"
+    );
+    let other = |object: &str| format!("}}\n\n{object}\n{{\n");
+    let report = other("report 50140 \"Pw Rep\"");
+    let asks =
+        other("report 50143 \"Pw Asks\"") + "    trigger OnPreReport()\n    begin\n    end;\n";
+    let port = other("xmlport 50142 \"Pw Port\"");
+    let shown = other("page 50141 \"Pw Shown\"");
+    let mut wrong = Vec::new();
+    for (body, more, why) in [
+        (split, "", not_read),
+        ("Split();", split_below.as_str(), not_read),
+        ("Fld.TestField(Info);", "", collected),
+        ("Fld.TestField(1, Info);", "", collected),
+        ("Fld.FieldError(Info);", "", collected),
+        (
+            "GetRec().TestField(\"No.\", Info);",
+            "\n    local procedure GetRec() Out: Record \"Pw Rec\"\n    begin\n    end;\n",
+            collected,
+        ),
+        (
+            "Named();",
+            "\n    procedure Named() Out: ErrorInfo\n    var\n        Rec: Record \"Pw Rec\";\n    begin\n        Rec.TestField(\"No.\", Out);\n    end;\n",
+            collected,
+        ),
+        // A name that is no variable of the routine, such as a base page's `protected var`.
+        ("Rec.TestField(\"No.\", Elsewhere);", "", collected),
+        ("Dialog.Error((Info));", "", collected),
+        (
+            "Rec.TestField(\"No.\", GetCollectedErrors().Get(1));",
+            "",
+            collected,
+        ),
+        (
+            "Rec.Insert();",
+            "",
+            "a possible subscriber to the global database triggers",
+        ),
+        ("Ref.Insert();", "", not_read),
+        ("P.Update();", "", not_read),
+        ("P.SaveRecord();", "", not_read),
+        ("Pages[1].SaveRecord();", "", not_read),
+        ("GetPage().Update(true);", "", not_read),
+        ("with P do SaveRecord();", "", not_read),
+        ("with Fld do TestField(Info);", "", collected),
+        ("Rep.RunRequestPage();", asks.as_str(), not_read),
+        ("Xmlport.Run(50142);", port.as_str(), not_read),
+        ("Report.Run(Report::\"Pw Rep\");", report.as_str(), not_read),
+        ("Page.Run(Page::\"Pw Shown\");", shown.as_str(), not_read),
+        ("Fld.TestField(1);", "", ""),
+        ("Fld.FieldError(Txt);", "", collected),
+        ("Fld.FieldError('Stop');", "", ""),
+        ("Tmp.Insert();", "", ""),
+        ("P.Update(false);", "", ""),
+        ("Window.Update(1, Nr);", "", ""),
+        (
+            "Refer();",
+            "\n    procedure Refer() Rec: FieldRef\n    var\n        Info: ErrorInfo;\n    begin\n        Rec.TestField(Info);\n    end;\n",
+            collected,
+        ),
+    ] {
+        let (got, detail, _) = ask(&target(body, more), &step);
+        let want = if why.is_empty() { "no" } else { "unknown" };
+        if got != want || !detail.contains(why) {
+            wrong.push(format!("{body}: {got}, not {want} ({why}): {detail}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    // The code asked about was not read whole itself.
+    let (got, detail, _) = ask(&target("if then else;", ""), &step);
+    assert_eq!(got, "unknown", "{detail}");
+    // Code of an app that is loaded without source.
+    let (_t, w) = isolated_ws();
+    let unseen = cu(
+        50101,
+        "Pw Target",
+        "    procedure R()\n    var\n        Dep: Codeunit \"Iso Dep Publisher\";\n    begin\n        \
+         Dep.OnDepPlain();\n    end;\n",
+    );
+    for (name, text) in [
+        ("Rec.al", TABLE),
+        ("Target.al", &unseen),
+        ("Page.al", &step),
+    ] {
+        std::fs::write(w.join("src").join(name), text).unwrap();
+    }
+    let (v, _) = prove_both(&w, "Pw Target::R", "callers-intercept-errors", true);
+    assert_eq!(answer(&v), "unknown", "{v:#}");
+    let below = v["payload"]["result"]["blockedBy"].to_string();
+    assert!(
+        below.contains(not_read) && below.contains("OnDepPlain"),
+        "{below}"
+    );
+    // The step of the user is in the page that opens this one by a number.
+    let opener = "page 50125 \"Pw Second\"\n{\n    trigger OnAfterGetCurrRecord()\n    var\n        \
+                  Nr: Integer;\n    begin\n        Page.RunModal(Nr);\n    end;\n}\n";
+    for (body, want) in [("Error(Info);", "unknown"), ("Error('Stop');", "no")] {
+        let page = page_with("OnOpenPage()") + opener;
+        let (got, detail, _) = ask(&target(body, ""), &page);
+        assert_eq!(got, want, "by a number, {body}: {detail}");
+    }
+}
+
+/// ENG-1125: a write of `OnQueryClosePage` is open in `OnClosePage` of the same close (measured in
+/// the web client, BC 28.0, with `exit(true)`), whether code or the user closes the page.
+#[test]
+fn a_write_of_on_query_close_page_is_open_in_on_close_page() {
+    let query = |body: &str| {
+        format!(
+            "    trigger OnQueryClosePage(How: Action) Ok: Boolean\n    var\n        W: Record \"Pw Rec\";\n    begin\n        {body}\n    \
+             end;\n"
+        )
+    };
+    let code = "    procedure Go()\n    begin\n        CurrPage.Close();\n    end;\n";
+    let page = |more: &str| page_plus("OnClosePage()", more);
+    let ext = format!(
+        "pageextension 50123 X extends \"Pw Page\"\n{{\n{}}}\n",
+        query("W.Insert(); exit(true);")
+    );
+    let sub = cu(
+        50110,
+        "C1",
+        "    [EventSubscriber(ObjectType::Page, Page::\"Pw Page\", 'OnQueryClosePageEvent', '', false, false)]\n    local procedure S()\n    \
+         var\n        W: Record \"Pw Rec\";\n    begin\n        W.Insert();\n    end;\n",
+    );
+    let mut wrong = Vec::new();
+    for (row, body, want) in [
+        ("exit(true)", "W.Insert(); exit(true);", "yes"),
+        (
+            "exit(true) on one path",
+            "W.Insert(); if How = Action::OK then exit(true); exit(false);",
+            "yes",
+        ),
+        ("only exit(false)", "W.Insert(); exit(false);", "unknown"),
+        (
+            "the write leaves with exit(false)",
+            "if How = Action::OK then begin W.Insert(); exit(false); end; exit(true);",
+            "unknown",
+        ),
+        (
+            "a Commit after it",
+            "W.Insert(); Commit(); exit(true);",
+            "no",
+        ),
+        ("no write", "exit(true);", "no"),
+        (
+            "unknown code",
+            "Codeunit.Run(Random(9)); exit(true);",
+            "unknown",
+        ),
+        (
+            "unknown code after the Commit",
+            "W.Insert(); Commit(); Codeunit.Run(Random(9)); exit(true);",
+            "unknown",
+        ),
+        (
+            "a write, then unknown code, which may commit",
+            "W.Insert(); Codeunit.Run(Random(9)); exit(true);",
+            "unknown",
+        ),
+    ] {
+        for (who, more) in [("code", code), ("the user", "")] {
+            let v = pending(&[("Page.al", &page(&(query(body) + more)))]);
+            if answer(&v) != want {
+                wrong.push(format!("{row} | {who}: {}, not {want}", answer(&v)));
+            }
+        }
+    }
+    for (row, more) in [("an extension's", &ext), ("a subscriber's", &sub)] {
+        for (who, own) in [("code", code), ("the user", "")] {
+            let v = pending(&[("Page.al", &(page(own) + more))]);
+            if answer(&v) != "unknown" {
+                wrong.push(format!("{row} | {who}: {}, not unknown", answer(&v)));
+            }
+        }
+    }
+    // Another trigger of the same close may commit; a part's `OnQueryClosePage` was not measured.
+    let write = query("W.Insert(); exit(true);");
+    let commits = page(&(write.clone() + code)) + &sub.replace("W.Insert();", "Commit();");
+    let of_part = page(code).replacen(
+        "    trigger",
+        "    layout\n    {\n        area(Content)\n        {\n            part(P; \"Pw Part\") { }\n        }\n    }\n    trigger",
+        1,
+    ) + &format!("page 50122 \"Pw Part\"\n{{\n{write}}}\n");
+    for (row, files) in [
+        ("a subscriber commits", commits),
+        ("a part writes", of_part),
+    ] {
+        let v = pending(&[("Page.al", &files)]);
+        if answer(&v) != "unknown" {
+            wrong.push(format!("{row}: {}, not unknown", answer(&v)));
+        }
+    }
+    // Two arms of an `#if`: which one a build has is not known.
+    let arms = format!(
+        "#if CLEAN27\n{write}#else\n{}#endif\n",
+        query("exit(true);")
+    );
+    let v = pending(&[("Page.al", &page(&arms))]);
+    if answer(&v) != "unknown" {
+        wrong.push(format!("in an #if arm: {}, not unknown", answer(&v)));
+    }
+    // A write only through a branch of the workflow dispatcher.
+    let arm = "    trigger OnQueryClosePage(How: Action) Ok: Boolean\n    var\n        Handling: Codeunit \"Workflow Response Handling\";\n        \
+               Step: Record \"Workflow Step Instance\";\n        V: Variant;\n    begin\n        \
+               Handling.ExecuteResponse(V, Step, V);\n        exit(true);\n    end;\n";
+    let w = ws(&[
+        ("Rec.al", TABLE),
+        ("Target.al", TARGET),
+        ("H.al", WORKFLOW),
+        ("Page.al", &page(arm)),
+    ]);
+    as_base_app(w.path());
+    let v = prove_json(
+        w.path(),
+        "Pw Target::R",
+        "callers-have-pending-writes",
+        true,
+    );
+    if answer(&v) != "unknown" || blocked(&v) != ["configured-dispatch"] {
+        wrong.push(format!(
+            "through the dispatcher: {} {:?}",
+            answer(&v),
+            blocked(&v)
+        ));
+    }
+    // The page's write is open in its part's `OnClosePage` too.
+    let host = "page 50122 Host\n{\n    layout\n    {\n        area(Content)\n        {\n            part(P; \"Pw Page\") { }\n        }\n    }\n"
+        .to_string();
+    let v = pending(&[("Page.al", &(page("") + &host + &write + "}\n"))]);
+    if answer(&v) != "yes" {
+        wrong.push(format!("in a part of it: {}, not yes", answer(&v)));
+    }
+    // The part's own `OnQueryClosePage` may commit that write, where its code is not known.
+    let runs = "    trigger OnQueryClosePage(How: Action) Ok: Boolean\n    var\n        Nr: Integer;\n    begin\n        \
+                Codeunit.Run(Nr);\n        exit(true);\n    end;\n";
+    let v = pending(&[("Page.al", &(page(runs) + &host + &write + "}\n"))]);
+    if answer(&v) != "unknown" {
+        wrong.push(format!("beside unknown code: {}, not unknown", answer(&v)));
+    }
+    let w = ws(&[
+        ("Rec.al", TABLE),
+        ("Target.al", TARGET),
+        ("H.al", WORKFLOW),
+        ("Page.al", &(page(arm) + &host + &write + "}\n")),
+    ]);
+    as_base_app(w.path());
+    let question = "callers-have-pending-writes";
+    let v = prove_json(w.path(), "Pw Target::R", question, true);
+    if answer(&v) != "unknown" {
+        wrong.push(format!(
+            "beside the dispatcher: {}, not unknown",
+            answer(&v)
+        ));
+    }
+    // Which `OnQueryClosePage` of the two runs first was not measured.
+    let of_part = page_plus("OnQueryClosePage(How: Action) Ok: Boolean", "");
+    let v = pending(&[("Page.al", &(of_part + &host + &write + "}\n"))]);
+    if answer(&v) != "unknown" {
+        wrong.push(format!("two of one name: {}, not unknown", answer(&v)));
+    }
+    // A write before `Close` is not open in either trigger: the client ends the transaction first.
+    let go = "    procedure Go()\n    var\n        W: Record \"Pw Rec\";\n    begin\n        W.Insert();\n        CurrPage.Close();\n    \
+              end;\n";
+    for head in ["OnClosePage()", "OnQueryClosePage(How: Action) Ok: Boolean"] {
+        let v = pending(&[("Page.al", &page_plus(head, go))]);
+        if answer(&v) != "no" {
+            wrong.push(format!(
+                "a write before Close, {head}: {}, not no",
+                answer(&v)
+            ));
+        }
+    }
+    // The other way round `OnClosePage` runs last: nothing of it is open in `OnQueryClosePage`.
+    let last = "    trigger OnClosePage()\n    var\n        W: Record \"Pw Rec\";\n    begin\n        W.Insert();\n    end;\n";
+    let v = pending(&[(
+        "Page.al",
+        &page_plus(
+            "OnQueryClosePage(How: Action) Ok: Boolean",
+            &format!("{last}{code}"),
+        ),
+    )]);
+    if answer(&v) != "no" {
+        wrong.push(format!("OnClosePage writes: {}, not no", answer(&v)));
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// ENG-1097: in a page that another one shows as a part only what was measured there is judged.
+#[test]
+fn a_step_of_the_user_in_a_part_is_judged_only_where_it_was_measured() {
+    let host = "page 50122 \"Pw Host\"\n{\n    layout\n    {\n        area(Content)\n        {\n            \
+                part(P; \"Pw Page\") { }\n        }\n    }\n}\n";
+    let field = |head: &str| {
+        format!(
+            "page 50121 \"Pw Page\"\n{{\n    layout\n    {{\n        area(Content)\n        {{\n            field(F; 1)\n            \
+             {{\n                trigger {head}\n                var\n                    Target: Codeunit \"Pw Target\";\n                \
+             begin\n                    Target.R();\n                end;\n            }}\n        }}\n    }}\n}}\n"
+        )
+    };
+    // An add-in's event that has a field trigger's name.
+    let addin = field("OnLookup()").replacen("field(F; 1)", "usercontrol(U; \"Pw AddIn\")", 1)
+        + "controladdin \"Pw AddIn\"\n{\n    event OnLookup()\n}\n";
+    for (page, in_part) in [
+        (addin, "unknown"),
+        (page_with("OnAfterGetCurrRecord()"), "no"),
+        (page_with("OnNewRecord(BelowxRec: Boolean)"), "no"),
+        (field("OnValidate()"), "no"),
+        (field("OnDrillDown()"), "no"),
+        (field("OnLookup(var Text: Text): Boolean"), "no"),
+        (field("OnAssistEdit()"), "unknown"),
+        (field("OnAfterLookup(Selected: RecordRef)"), "unknown"),
+        (page_with("OnFindRecord(Which: Text): Boolean"), "unknown"),
+        (
+            page_with("OnNextRecord(Steps: Integer): Integer"),
+            "unknown",
+        ),
+    ] {
+        for (shown, want) in [(false, "no"), (true, in_part)] {
+            let host = if shown { host } else { "" };
+            let (v, _) = intercept(&[("Page.al", &page), ("Host.al", host)], true);
+            assert_eq!(answer(&v), want, "part {shown}: {page} {v:#}");
+        }
+    }
+}
+
+/// ENG-1097: one row per other kind of code measured in the client: a `no`, also when the page calls
+/// `CurrPage.Update` in a trap.
+#[test]
+fn each_measured_kind_is_a_no() {
+    let r = "    var\n        Target: Codeunit \"Pw Target\";\n    begin\n        Target.R();\n    end;\n";
+    // `Pw Page` with a table field and the control `control`, and `code` after it.
+    let page = |control: &str, code: &str, trap: bool| {
+        format!(
+            "page 50121 \"Pw Page\"\n{{\n    SourceTable = \"Pw Row\";\n    layout\n    {{\n        area(Content)\n        {{\n            \
+             field(F; Rec.F)\n            {{\n{control}            }}\n        }}\n    }}\n{}}}\n{code}",
+            trapped_call("CurrPage.Update(false);", trap)
+        )
+    };
+    let table = |trigger: &str| {
+        let code = if trigger.is_empty() {
+            String::new()
+        } else {
+            format!("    trigger {trigger}\n{r}")
+        };
+        format!(
+            "table 50128 \"Pw Row\"\n{{\n    fields\n    {{\n        field(1; F; Code[10])\n        {{\n{code}        }}\n    }}\n}}\n"
+        )
+    };
+    let on_field = |head: &str| format!("    trigger {head}\n{r}");
+    let event = |name: &str, element: &str| {
+        cu(
+            50125,
+            "Pw Sub",
+            &format!(
+                "    [EventSubscriber(ObjectType::Page, Page::\"Pw Page\", '{name}', '{element}', false, false)]\n    \
+                 local procedure S()\n{r}"
+            ),
+        )
+    };
+    let extension = |head: &str| {
+        format!(
+            "pageextension 50123 \"Pw Ext\" extends \"Pw Page\"\n{{\n    layout\n    {{\n        modify(F)\n        {{\n    \
+             trigger {head}\n{r}        }}\n    }}\n}}\n"
+        )
+    };
+    let rows: Vec<(&str, String, String, String)> = vec![
+        (
+            "F OnValidate",
+            on_field("OnValidate()"),
+            String::new(),
+            table(""),
+        ),
+        (
+            "F OnLookup",
+            on_field("OnLookup(var Text: Text): Boolean"),
+            String::new(),
+            table(""),
+        ),
+        (
+            "F OnDrillDown",
+            on_field("OnDrillDown()"),
+            String::new(),
+            table(""),
+        ),
+        (
+            "F OnAssistEdit",
+            on_field("OnAssistEdit()"),
+            String::new(),
+            table(""),
+        ),
+        (
+            "F OnAfterLookup",
+            on_field("OnAfterLookup(Selected: RecordRef)"),
+            String::new(),
+            table(""),
+        ),
+        (
+            "event of the row",
+            String::new(),
+            event("OnAfterGetCurrRecordEvent", ""),
+            table(""),
+        ),
+        (
+            "event of the field",
+            String::new(),
+            event("OnAfterValidateEvent", "F"),
+            table(""),
+        ),
+        (
+            "extension OnDrillDown",
+            String::new(),
+            extension("OnDrillDown()"),
+            table(""),
+        ),
+        (
+            "extension OnAssistEdit",
+            String::new(),
+            extension("OnAssistEdit()"),
+            table(""),
+        ),
+        (
+            "table OnValidate",
+            String::new(),
+            String::new(),
+            table("OnValidate()"),
+        ),
+        (
+            "table OnLookup",
+            String::new(),
+            String::new(),
+            table("OnLookup()"),
+        ),
+    ];
+    for (what, control, code, table) in &rows {
+        for trap in [false, true] {
+            let page = page(control, code, trap);
+            let (v, _) = intercept(&[("Tab.al", table), ("Page.al", &page)], true);
+            assert_eq!(
+                answer(&v),
+                "no",
+                "{what}, trap {trap}: {v:#}\n{table}{page}"
+            );
+        }
+    }
+    // A control add-in's event.
+    for trap in [false, true] {
+        let addin = format!(
+            "controladdin \"Pw AddIn\"\n{{\n    event Ready()\n}}\npage 50121 \"Pw Page\"\n{{\n    layout\n    {{\n        \
+             area(Content)\n        {{\n            usercontrol(U; \"Pw AddIn\")\n            {{\n    trigger Ready()\n{r}            \
+             }}\n        }}\n    }}\n{}}}\n",
+            trapped_call("CurrPage.Update(false);", trap)
+        );
+        let (v, _) = intercept(&[("Page.al", &addin)], true);
+        assert_eq!(answer(&v), "no", "add-in, trap {trap}: {v:#}");
+    }
+}
+
+/// ENG-1097: a control add-in's event, a refresh in a trap beside it: a `no`, also when a trap reaches
+/// the procedure that closes the page. A trap around the asked code itself still counts.
+#[test]
+fn only_a_trap_around_the_code_itself_counts_beside_a_control_add_ins_event() {
+    let part = "page 50122 \"Pw Part\"\n{\n    trigger OnOpenPage()\n    begin\n        if Again() then;\n    end;\n\n    [TryFunction]\n    \
+                local procedure Again()\n    begin\n        CurrPage.Update(false);\n    end;\n}\n";
+    let page = |asked: &str, event: &str, more: &str| {
+        format!(
+            "controladdin \"Pw AddIn\"\n{{\n    event Ready()\n}}\npage 50121 \"Pw Page\"\n{{\n    layout\n    {{\n        \
+             area(Content)\n        {{\n            part(P; \"Pw Part\") {{ }}\n            usercontrol(U; \"Pw AddIn\")\n            \
+             {{\n                trigger Ready()\n                begin\n                    {event}\n                \
+             end;\n            }}\n        }}\n    }}\n{asked}{more}}}\n{part}"
+        )
+    };
+    let closing = "    trigger OnClosePage()\n    var\n        Target: Codeunit \"Pw Target\";\n    begin\n        Target.R();\n    end;\n\n    \
+                   local procedure Done()\n    begin\n        CurrPage.Close();\n    end;\n\n";
+    let own = "    local procedure Done()\n    var\n        Target: Codeunit \"Pw Target\";\n    begin\n        Target.R();\n    end;\n\n";
+    let trapped = trapped_call("Done();", true);
+    let plain = trapped_call("Done();", false);
+    for (row, asked, event, more, want) in [
+        ("the event closes", closing, "CurrPage.Close();", "", "no"),
+        (
+            "the event closes in a procedure",
+            closing,
+            "Done();",
+            "",
+            "no",
+        ),
+        (
+            "a trap reaches that procedure too",
+            closing,
+            "Done();",
+            &*trapped,
+            "no",
+        ),
+        (
+            "a call without a trap reaches it too",
+            closing,
+            "Done();",
+            &*plain,
+            "no",
+        ),
+        ("the event runs the code itself", own, "Done();", "", "no"),
+        (
+            "a trap reaches the code too",
+            own,
+            "Done();",
+            &*trapped,
+            "yes",
+        ),
+    ] {
+        let (v, _) = intercept(&[("Page.al", &page(asked, event, more))], true);
+        assert_eq!(answer(&v), want, "{row}: {v:#}");
+    }
+}
+
+/// ENG-1097: closing triggers, a page's own and an extension's, were not measured in a part.
+#[test]
+fn a_closing_trigger_of_a_part_is_not_judged() {
+    let base = "page 50121 \"Pw Page\"\n{\n}\n";
+    let host = "page 50122 \"Pw Host\"\n{\n    layout\n    {\n        area(Content)\n        {\n            \
+                part(P; \"Pw Page\") { }\n        }\n    }\n}\n";
+    for head in ["OnClosePage()", "OnQueryClosePage(): Boolean"] {
+        let ext = format!(
+            "pageextension 50123 \"Pw Ext\" extends \"Pw Page\"\n{{\n    trigger {head}\n    var\n        \
+             Target: Codeunit \"Pw Target\";\n    begin\n        Target.R();\n    end;\n}}\n"
+        );
+        for (host, want) in [("", "no"), (host, "unknown")] {
+            let files = [
+                ("Page.al", base),
+                ("Ext.al", ext.as_str()),
+                ("Host.al", host),
+            ];
+            let (v, _) = intercept(&files, true);
+            assert_eq!(answer(&v), want, "{head}: {v:#}");
+            let own = page_with(head);
+            let (v, _) = intercept(&[("Page.al", &own), ("Host.al", host)], true);
+            assert_eq!(answer(&v), want, "own {head}: {v:#}");
+        }
+    }
+    // An extension's action too.
+    let ext = "pageextension 50123 \"Pw Ext\" extends \"Pw Page\"\n{\n    actions\n    {\n        addlast(Processing)\n        \
+               {\n            action(A)\n            {\n                trigger OnAction()\n                var\n                    \
+               Target: Codeunit \"Pw Target\";\n                begin\n                    Target.R();\n                end;\n            \
+               }\n        }\n    }\n}\n";
+    for (host, want) in [("", "no"), (host, "unknown")] {
+        let files = [("Page.al", base), ("Ext.al", ext), ("Host.al", host)];
+        let (v, _) = intercept(&files, true);
+        assert_eq!(answer(&v), want, "OnAction: {v:#}");
+    }
+}
+
+/// ENG-1097: a table field's `OnValidate` run by the page's field reaches the user; the same trigger
+/// run by code in a trap is caught there, whatever the page does.
+#[test]
+fn a_table_trigger_that_code_calls_in_a_trap_is_never_a_no() {
+    let table = "table 50128 \"Pw Field\"\n{\n    fields\n    {\n        field(1; Code; Code[10])\n        {\n            \
+                 trigger OnValidate()\n            var\n                Target: Codeunit \"Pw Target\";\n            begin\n                \
+                 Target.R();\n            end;\n        }\n    }\n}\n";
+    let page = "page 50121 \"Pw Page\"\n{\n    SourceTable = \"Pw Field\";\n    layout\n    {\n        area(Content)\n        {\n            \
+                field(Code; Rec.Code) { }\n        }\n    }\n}\n";
+    let code = cu(
+        50110,
+        "C1",
+        "    local procedure P()\n    begin\n        if T() then;\n    end;\n\n    [TryFunction]\n    local procedure \
+         T()\n    var\n        F: Record \"Pw Field\";\n    begin\n        F.Validate(Code, 'A');\n    end;\n",
+    );
+    let (v, _) = intercept(&[("Tab.al", table), ("Page.al", page)], true);
+    assert_eq!(answer(&v), "no", "{v:#}");
+    let (v, _) = intercept(
+        &[("Tab.al", table), ("Page.al", page), ("C.al", &code)],
+        true,
+    );
+    assert_eq!(answer(&v), "yes", "{v:#}");
+}
+
 /// Each reason for page code that is not judged names the code and says so.
 #[test]
 fn an_unjudged_page_trigger_names_itself_as_the_reason() {
-    for head in ["OnAfterGetCurrRecord()", "OnNewRecord(BelowxRec: Boolean)"] {
+    for head in [
+        "OnInsertRecord(BelowxRec: Boolean): Boolean",
+        "OnModifyRecord(): Boolean",
+    ] {
         let (a, _, v) = opened(&page_with(head), "Pg.RunModal();", true);
         assert_eq!(a, "unknown", "{v:#}");
         let why = v["payload"]["result"]["blockedBy"][0]["detail"].to_string();
@@ -2590,10 +3337,18 @@ fn a_loaded_test_that_may_take_the_page_blocks_a_no() {
     let host = "page 50122 \"Pw Host\"\n{\n    layout\n    {\n        area(Content)\n        {\n            \
                 part(P; \"Pw Page\") { }\n        }\n    }\n}\npage 50127 \"Pw Other\"\n{\n}\n";
     for head in ["OnOpenPage()", "OnClosePage()"] {
+        // A part's closing trigger is `unknown` without a test.
+        let shown = head == "OnOpenPage()";
+        let part = if shown {
+            "part(P; \"Pw Page\") { }"
+        } else {
+            ""
+        };
+        let host = host.replace("part(P; \"Pw Page\") { }", part);
         let pages = format!("{}{host}", page_with(head));
         for (named, want) in [
             ("Pw Page", "unknown"),
-            ("Pw Host", "unknown"),
+            ("Pw Host", if shown { "unknown" } else { "no" }),
             ("Pw Other", "no"),
         ] {
             let test = format!(
@@ -2715,6 +3470,332 @@ fn with_dependency(
     t.join("ws")
 }
 
+/// An `.app` package of these files.
+fn package(files: &[(&str, &str)]) -> Vec<u8> {
+    use std::io::Write as _;
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    let mut zip = zip::ZipWriter::new(&mut bytes);
+    let opts =
+        zip::write::SimpleFileOptions::default().last_modified_time(zip::DateTime::default());
+    for (name, text) in files {
+        zip.start_file(*name, opts).unwrap();
+        zip.write_all(text.as_bytes()).unwrap();
+    }
+    zip.finish().unwrap();
+    let mut package = vec![0u8; 40];
+    package.extend_from_slice(bytes.get_ref());
+    package
+}
+
+/// ENG-1099: a loaded app without source may open a page in a trap by the number our code hands on. It
+/// does not know our page, so no symbol shows it: never a `no` then. A number that stays in code alsem
+/// reads keeps the `no`, which names the app: the number may come from data. An app without any code
+/// (Microsoft's `Application` has no object at all) opens nothing and is not named. One that depends on
+/// ours can open the page by name, so it is named with nothing public too.
+#[test]
+fn a_page_number_handed_on_beside_an_app_without_source_blocks() {
+    const CODEUNIT: &str = r#","Codeunits":[{"Id":50250,"Name":"P Open","Methods":[{"Id":1,"Name":"TryOpen","Attributes":[{"Name":"TryFunction"}],"ReturnTypeDefinition":{"Name":"Boolean"},"Parameters":[{"Name":"PageId","TypeDefinition":{"Name":"Integer"}}]},{"Id":2,"Name":"Open","Parameters":[{"Name":"PageId","TypeDefinition":{"Name":"Integer"}}]},{"Id":3,"Name":"Show","Parameters":[{"Name":"T","TypeDefinition":{"Name":"Text"}}]},{"Id":4,"Name":"OnAsk","Attributes":[{"Name":"IntegrationEvent","Arguments":[{"Value":"False"},{"Value":"False"}]}],"Parameters":[{"Name":"PageId","IsVar":true,"TypeDefinition":{"Name":"Integer"}}]}]},{"Id":50121,"Name":"P Same"}],"Reports":[{"Id":50254,"Name":"P Rep"}],"Tables":[{"Id":50253,"Name":"P Setup","Fields":[{"Id":1,"Name":"Number","TypeDefinition":{"Name":"Integer"}}],"Methods":[{"Id":5,"Name":"OpenPage","Parameters":[{"Name":"PageId","TypeDefinition":{"Name":"Integer"}}]},{"Id":6,"Name":"Get","Parameters":[{"Name":"PageId","TypeDefinition":{"Name":"Integer"}},{"Name":"Modal","TypeDefinition":{"Name":"Boolean"}}]}]}]"#;
+    // Symbols list a codeunit without a public method, and an internal one, as well.
+    const QUIET: &str = r#","Codeunits":[{"Id":50252,"Name":"P Quiet"}]"#;
+    const CARD: &str = r#","Pages":[{"Id":50260,"Name":"P Card"}]"#;
+    const ENUM: &str =
+        r#","EnumTypes":[{"Id":50251,"Name":"P Kind","Values":[{"Name":"A","Ordinal":0}]}]"#;
+    let page = page_with("OnOpenPage()");
+    let target = TARGET.replace("\n{\n", "\n{\n    Access = Internal;\n");
+    let code = |stmts: &str| {
+        cu(
+            50110,
+            "C1",
+            &format!(
+                "    local procedure P()\n    var\n        D: Codeunit \"P Open\";\n        Id: Integer;\n        T: Text;\n        \
+                 Pg: Page \"Pw Page\";\n        Pages: array[2] of Page \"Pw Page\";\n        R: Record \"Pw Rec\";\n        \
+                 Own: Codeunit \"Pw Target\";\n        \"D Q\": Codeunit \"P Open\";\n        Ds: array[2] of Codeunit \"P Open\";\n        \
+                 S: Record \"P Setup\";\n        \"Pg Q\": Page \"Pw Page\";\n        Rp: Report \"P Rep\";\n        OBJECTID: Integer;\n    \
+                 begin\n        {stmts}\n    end;\n\n    local procedure GetD() D: Codeunit \"P Open\"\n    begin\n    end;\n\n    \
+                 local procedure Keep(N: Integer)\n    begin\n    end;\n\n    [IntegrationEvent(false, false)]\n    \
+                 local procedure OnOpen(N: Integer)\n    begin\n    end;"
+            ),
+        )
+    };
+    // The app's own procedure, called by its bare name.
+    let inherited = "tableextension 50131 \"Pw Setup\" extends \"P Setup\"\n{\n    procedure Go()\n    begin\n        \
+                     OpenPage(50121);\n    end;\n}\n"
+        .to_string();
+    let table = |property: &str| {
+        format!(
+            "table 50129 \"Pw Look\"\n{{\n    {property} = \"Pw Page\";\n    fields\n    {{\n        field(1; K; Integer) {{ }}\n    \
+             }}\n}}\n"
+        )
+    };
+    let subscriber = cu(
+        50110,
+        "C1",
+        "    [EventSubscriber(ObjectType::Codeunit, Codeunit::\"P Open\", 'OnAsk', '', false, false)]\n    local procedure \
+         Asked(var PageId: Integer)\n    begin\n        PageId := Page::\"Pw Page\";\n    end;",
+    );
+    let returned = cu(
+        50110,
+        "C1",
+        "    procedure Number(): Integer\n    begin\n        exit(Page::\"Pw Page\");\n    end;",
+    );
+    let number_returned = returned.replace("Page::\"Pw Page\"", "50121");
+    let attribute = cu(
+        50110,
+        "C1",
+        "    [EventSubscriber(ObjectType::Page, Page::\"Pw Page\", 'OnClosePageEvent', '', false, false)]\n    local \
+         procedure Closed()\n    begin\n    end;",
+    );
+    let tells = "    procedure Tell()\n    var\n        D: Codeunit \"P Open\";\n    begin\n        \
+                 D.Show(CurrPage.ObjectId(false));\n    end;\n}\n";
+    let from_extension = format!("pageextension 50124 \"Pw Ext\" extends \"Pw Page\"\n{{\n{tells}");
+    let from_other_page = format!("page 50125 \"Pw Other\"\n{{\n{tells}");
+    let from_report =
+        format!("report 50126 \"Pw Rep\"\n{{\n{tells}").replace("CurrPage", "CurrReport");
+    let handed = "Id := Page::\"Pw Page\";";
+    // A page field's source: outside any routine.
+    let field = |source: &str| {
+        format!(
+            "page 50127 \"Pw Field\"\n{{\n    layout\n    {{\n        area(Content)\n        {{\n            field(F; {source}) {{ }}\n        \
+             }}\n    }}\n    var\n        D: Codeunit \"P Open\";\n        Own: Codeunit \"Pw Target\";\n\n    \
+             local procedure Flag(T: Text; N: Integer): Boolean\n    begin\n    end;\n}}\n"
+        )
+    };
+    // The page of the app without source, opened by it; and our page, by the same extension.
+    let extends = |base: &str| {
+        page_with("OnOpenPage()")
+            .replace(
+                "page 50121 \"Pw Page\"",
+                &format!("pageextension 50128 \"Pw More\" extends \"{base}\""),
+            )
+            .replace("    SourceTable = \"Pw Rec\";\n", "")
+    };
+    // Two pages of this name, ours and a dependency's: neither is the page asked about.
+    let twin = format!(
+        "page 50130 \"Twin\"\n{{\n}}\n{}",
+        code("Id := Page::\"Twin\";")
+    );
+    // The table's event, on the table of that app, has a subscriber.
+    let validated = code("S.Validate(Number, 50121); // subscribed")
+        + &cu(
+            50111,
+            "C2",
+            "    [EventSubscriber(ObjectType::Table, Database::\"P Setup\", 'OnAfterValidateEvent', 'Number', false, false)]\n    \
+             local procedure Validated(var Rec: Record \"P Setup\")\n    begin\n    end;",
+        );
+    // The page's event has a subscriber too.
+    let opened = |stmts: &str| {
+        code(stmts)
+            + &cu(
+                50111,
+                "C2",
+                "    [EventSubscriber(ObjectType::Page, Page::\"Pw Page\", 'OnOpenPageEvent', '', false, false)]\n    \
+                 local procedure Opened(var Rec: Record \"Pw Rec\")\n    begin\n    end;",
+            )
+    };
+    const NO: &str = "";
+    const ITS: &str = " may hand on its number, and an app without source (Pack Dep) may open it";
+    const ANY: &str =
+        " may hand on any page's number, and an app without source (Pack Dep) may open it";
+    const OWNER: &str = "it belongs to Pack Dep, an app without source, which may open it";
+    let mut wrong: Vec<String> = Vec::new();
+    // (code beside the page, the objects of the app without source, why that blocks)
+    for (what, objects, why) in [
+        (code("if D.TryOpen(Page::\"Pw Page\") then;"), CODEUNIT, ITS),
+        (
+            code("Id := Page::\"Pw Page\";\n        D.Open(Id);"),
+            CODEUNIT,
+            ITS,
+        ),
+        (code("D.Open(Page::\"Pw Page\" + 0);"), CODEUNIT, ITS),
+        (from_extension, CODEUNIT, ITS),
+        (subscriber, CODEUNIT, ITS),
+        (returned, CODEUNIT, ITS),
+        (table("LookupPageId"), CODEUNIT, ITS),
+        (table("DrillDownPageId"), CODEUNIT, ITS),
+        (
+            table("LookupPageId").replace("= \"", "= Pw.Pages.\""),
+            CODEUNIT,
+            ITS,
+        ),
+        (code("Page.Run(Page::\"Pw Page\");"), CODEUNIT, NO),
+        (code("Page.RunModal((Page::\"Pw Page\"));"), CODEUNIT, NO),
+        (code("if Id = Page::\"Pw Page\" then;"), CODEUNIT, NO),
+        (code("if Id in [Page::\"Pw Page\", 5] then;"), CODEUNIT, NO),
+        (
+            code("case Id of\n            Page::\"Pw Page\":\n                ;\n        end;"),
+            CODEUNIT,
+            NO,
+        ),
+        (attribute, CODEUNIT, NO),
+        (from_other_page, CODEUNIT, NO),
+        (from_report, CODEUNIT, NO),
+        (twin, CODEUNIT, NO),
+        // A plain number is a page's only where the app without source gets it.
+        (code("D.Open((50121));"), CODEUNIT, ITS),
+        (code("\"D Q\".Open(50121);"), CODEUNIT, ITS),
+        (code("Ds[1].Open(50121);"), CODEUNIT, ITS),
+        (code("GetD().Open(50121);"), CODEUNIT, ITS),
+        (code("with D do\n            Open(50121);"), CODEUNIT, ITS),
+        (code("S.OpenPage(50121);"), CODEUNIT, ITS),
+        (inherited, CODEUNIT, ITS),
+        // The table's own `Get` may take it, and such an app may subscribe to the event.
+        (code("S.Get(50121, true);"), CODEUNIT, ITS),
+        (code("OnOpen(50121);"), CODEUNIT, ITS),
+        // Not known where it lands.
+        (code("Own.Missing(50121);"), CODEUNIT, ITS),
+        (code("D.Open(50122);"), CODEUNIT, NO),
+        (code("Id := 50121;"), CODEUNIT, NO),
+        (code("T := CopyStr(T, 1, 50121);"), CODEUNIT, NO),
+        (code("Codeunit.Run(50121);"), CODEUNIT, NO),
+        (code("StartSession(Id, 50121);"), CODEUNIT, NO),
+        (code("Keep(50121);"), CODEUNIT, NO),
+        (code("S.Validate(Number, 50121);"), CODEUNIT, NO),
+        (validated, CODEUNIT, NO),
+        (opened("Page.RunModal(50121);"), CODEUNIT, NO),
+        (
+            opened("Page.RunModal(50121);\n        D.Open(50121);"),
+            CODEUNIT,
+            ITS,
+        ),
+        (number_returned, CODEUNIT, NO),
+        // `ObjectId()` is what its variable is.
+        (code("T := Pg.ObjectId(false);"), CODEUNIT, ITS),
+        (code("T := Pg.\"ObjectId\"(false);"), CODEUNIT, ITS),
+        (code("T := \"Pg Q\".ObjectId(false);"), CODEUNIT, ITS),
+        (code("T := R.ObjectId;"), CODEUNIT, NO),
+        (code("T := Rp.ObjectId(false);"), CODEUNIT, NO),
+        (code("T := Rec.ObjectId;"), CODEUNIT, NO),
+        (code("OBJECTID := 1;"), CODEUNIT, NO),
+        (code("T := Pages[1].ObjectId(false);"), CODEUNIT, ANY),
+        (
+            code("T := Pages[1].ObjectId(false);\n        Id := Page::\"Pw Page\";"),
+            CODEUNIT,
+            ITS,
+        ),
+        (
+            code("with Pg do\n            T := ObjectId(false);"),
+            CODEUNIT,
+            ANY,
+        ),
+        (
+            code("with Pg do\n            T := ObjectId;"),
+            CODEUNIT,
+            ANY,
+        ),
+        // Outside a routine only the text of the arguments is known.
+        (field("Flag(Pg.\"ObjectId\"(false), 1)"), CODEUNIT, ANY),
+        (field("D.TryOpen(Page::\"Pw Page\")"), CODEUNIT, ANY),
+        (field("D.TryOpen(Rec.K)"), CODEUNIT, ANY),
+        (field("Flag(')', Page :: \"Pw Page\")"), CODEUNIT, ANY),
+        (field("Flag('Page::', 1)"), CODEUNIT, NO),
+        (field("D.TryOpen()"), CODEUNIT, NO),
+        (field("Own.Total(1)"), CODEUNIT, NO),
+        (extends("P Card"), CARD, OWNER),
+        (extends("Pw Page"), CARD, NO),
+        (code("Id := 1;"), QUIET, NO),
+        (code(handed), ENUM, NO),
+        (code(handed), "", NO),
+    ] {
+        let blocks = why != NO;
+        let t = tempfile::tempdir().unwrap();
+        let files = [
+            ("Target.al", target.as_str()),
+            ("Page.al", page.as_str()),
+            ("C.al", what.as_str()),
+        ];
+        let w = with_dependency(t.path(), &["page 50290 \"Twin\"\n{\n}\n"], &files);
+        let guid = "0a5e0000-0000-0000-0000-00000000a0e0";
+        let symbols = format!(
+            r#"{{"RuntimeVersion":"13.0","AppId":"{guid}","Name":"Pack Dep","Publisher":"probe","Version":"1.0.0.0"{objects}}}"#
+        );
+        // Our app depends on the package, or the package on ours.
+        let dependent = objects == QUIET;
+        let needs = if dependent {
+            r#"<Dependencies><Dependency Id="0a5e0000-0000-0000-0000-00000000a001" Name="CallersWs" Publisher="probe" MinVersion="1.0.0.0" /></Dependencies>"#
+        } else {
+            ""
+        };
+        let manifest = format!(
+            r#"<?xml version="1.0" encoding="utf-8"?><Package xmlns="http://schemas.microsoft.com/navx/2015/manifest"><App Id="{guid}" Name="Pack Dep" Publisher="probe" Version="1.0.0.0" Runtime="13.0" />{needs}</Package>"#
+        );
+        std::fs::create_dir_all(w.join(".alpackages")).unwrap();
+        std::fs::write(
+            w.join(".alpackages/probe_Pack Dep_1.0.0.0.app"),
+            package(&[
+                ("NavxManifest.xml", &manifest),
+                ("SymbolReference.json", &symbols),
+            ]),
+        )
+        .unwrap();
+        let app = std::fs::read_to_string(w.join("app.json")).unwrap();
+        let both = app.replace(
+            "\"dependencies\":[",
+            &format!(
+                r#""dependencies":[{{"id":"{guid}","name":"Pack Dep","publisher":"probe","version":"1.0.0.0"}},"#
+            ),
+        );
+        assert_ne!(app, both);
+        if !dependent {
+            std::fs::write(w.join("app.json"), both).unwrap();
+        }
+        for switch in [false, true] {
+            let at = format!("{switch} {objects:.12} {what}");
+            let (v, human) = prove_mode(
+                &w,
+                "Pw Target::R",
+                "callers-intercept-errors",
+                switch,
+                false,
+            );
+            let r = &v["payload"]["result"];
+            let opened: Vec<&str> = (r["blockedBy"].as_array().unwrap().iter())
+                .filter(|b| b["kind"] == "order-unknown")
+                .map(|b| b["detail"].as_str().unwrap())
+                .collect();
+            // All such rows at once, each with its own code only.
+            if opened.len() != usize::from(blocks) || !opened.iter().all(|d| d.contains(why)) {
+                let field = what.lines().find(|l| l.contains("field(F;"));
+                let body = what.split_once("begin\n").map(|(_, c)| c);
+                let body = body.and_then(|c| c.split("end;").next());
+                let body = body.filter(|c| !c.trim().is_empty());
+                let code = field.or(body).unwrap_or(&what);
+                let code = code.split_whitespace().collect::<Vec<_>>().join(" ");
+                wrong.push(format!(
+                    "{switch} {objects:.12} {code} => {opened:?}, not {why}"
+                ));
+                continue;
+            }
+            if let [detail] = opened[..] {
+                // The place it names is the line that hands the number on.
+                if why != OWNER {
+                    let (_, line) = detail.split_once("C.al:").unwrap();
+                    let line: usize = line[..line.find(' ').unwrap()].parse().unwrap();
+                    let text = what.lines().nth(line - 1).unwrap();
+                    assert!(
+                        ["Page::", "50121", "ObjectId", "PageId", "field(F"]
+                            .iter()
+                            .any(|n| text.contains(n)),
+                        "{at}: {detail}"
+                    );
+                }
+            }
+            let want = if blocks || !switch { "unknown" } else { "no" };
+            assert_eq!(answer(&v), want, "{at}: {v:#}");
+            // Only a `no` rests on it, and only where the app has code.
+            let named = serde_json::json!({
+                "count": 1, "examples": ["Pack Dep"], "kinds": {"unread-app-opens-page": 1},
+            });
+            let assumed = want == "no" && [CODEUNIT, QUIET, CARD].contains(&objects);
+            assert_eq!(r["assumedUnseenCode"] == named, assumed, "{at}: {v:#}");
+            assert_eq!(r["assumedUnseenCode"].is_null(), !assumed, "{at}: {v:#}");
+            let words = "assuming that no code the analysis cannot see catches it: an app without \
+                         source that may open the page (Pack Dep)";
+            assert_eq!(human.contains(words), assumed, "{at}: {human}");
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// A dependency's codeunit that opens a page chosen at run time, and what calls it.
 const DEP_OPENER: &str = "codeunit 50200 \"Dep Opener\"\n{\n    Access = Internal;\n\n    procedure OpenAny(PageId: Integer)\n    \
          begin\n        Page.RunModal(PageId);\n    end;\n\n    procedure Above()\n    begin\n        \
@@ -2731,7 +3812,7 @@ fn unloaded_code_that_may_open_any_page_is_the_named_assumption() {
     // Without the switch the page itself has unseen callers, so there is no `no` to qualify.
     let (v, _) = prove_mode(&w, "Pw Target::R", "callers-intercept-errors", false, false);
     assert_eq!(answer(&v), "unknown", "{v:#}");
-    let openers = &v["payload"]["result"]["assumedPageOpeners"];
+    let openers = &v["payload"]["result"]["assumedUnseenCode"];
     assert!(openers.is_null(), "{v:#}");
     let (v, human) = prove_mode(&w, "Pw Target::R", "callers-intercept-errors", true, false);
     assert_eq!(answer(&v), "no", "{v:#}");
@@ -2741,8 +3822,12 @@ fn unloaded_code_that_may_open_any_page_is_the_named_assumption() {
         "{v:#}"
     );
     // The opener first, then what calls it.
-    let openers = &v["payload"]["result"]["assumedPageOpeners"];
+    let openers = &v["payload"]["result"]["assumedUnseenCode"];
     assert_eq!(openers["count"], 2, "{v:#}");
+    let kinds = serde_json::json!({"opens-any-page": 2});
+    assert_eq!(openers["kinds"], kinds, "{v:#}");
+    // ENG-1099: the key's old name is gone, not kept beside the new one.
+    assert!(!v.to_string().contains("assumedPageOpeners"), "{v:#}");
     let name = |i: usize| openers["examples"][i].as_str().unwrap().to_string();
     assert!(name(0).contains("::OpenAny"), "{v:#}");
     assert!(name(1).contains("::Above"), "{v:#}");
@@ -2750,7 +3835,11 @@ fn unloaded_code_that_may_open_any_page_is_the_named_assumption() {
     assert!(
         line.contains("answer: no, under an assumption — ")
             && line.contains("for a user in the client")
-            && line.contains(&format!("may open any page: {}, {}", name(0), name(1)))
+            && line.contains(&format!(
+                "assuming that no code the analysis cannot see catches it: code that may open any \
+                 page ({} and 1 more)",
+                name(0)
+            ))
             && human.contains("assumptions: assumeNoDependents ("),
         "{human}"
     );
@@ -2910,7 +3999,7 @@ fn a_hidden_caller_blocks_only_above_code_that_opens_this_page() {
             assert_eq!(why, ["hidden-callers"], "{open}: {v:#}");
         } else {
             // The opener of this page is known, and `Page.Run` does not hand the error on.
-            let assumed = !v["payload"]["result"]["assumedPageOpeners"].is_null();
+            let assumed = !v["payload"]["result"]["assumedUnseenCode"].is_null();
             assert_eq!(assumed, open == "Page.RunModal(Id);", "{open}: {v:#}");
         }
     }
@@ -3227,7 +4316,6 @@ fn the_analyzed_direct_callers_are_one_hop_up() {
 /// The fixture's workspace in a temporary folder, with the dependency packed
 /// as a symbol-only `.app`. The folder must outlive the use.
 fn isolated_ws() -> (tempfile::TempDir, std::path::PathBuf) {
-    use std::io::Write;
     let fixture =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/isolated-events");
     let t = tempfile::tempdir().unwrap();
@@ -3243,19 +4331,10 @@ fn isolated_ws() -> (tempfile::TempDir, std::path::PathBuf) {
     let manifest = format!(
         r#"<?xml version="1.0" encoding="utf-8"?><Package xmlns="http://schemas.microsoft.com/navx/2015/manifest"><App Id="{guid}" Name="Iso Dep" Publisher="probe" Version="1.0.0.0" Runtime="13.0" /></Package>"#
     );
-    let mut bytes = std::io::Cursor::new(Vec::new());
-    {
-        let mut zip = zip::ZipWriter::new(&mut bytes);
-        let opts =
-            zip::write::SimpleFileOptions::default().last_modified_time(zip::DateTime::default());
-        zip.start_file("NavxManifest.xml", opts).unwrap();
-        zip.write_all(manifest.as_bytes()).unwrap();
-        zip.start_file("SymbolReference.json", opts).unwrap();
-        zip.write_all(symbols.as_bytes()).unwrap();
-        zip.finish().unwrap();
-    }
-    let mut out = vec![0u8; 40];
-    out.extend_from_slice(bytes.get_ref());
+    let out = package(&[
+        ("NavxManifest.xml", &manifest),
+        ("SymbolReference.json", &symbols),
+    ]);
     std::fs::create_dir_all(ws.join(".alpackages")).unwrap();
     std::fs::write(ws.join(".alpackages/probe_Iso Dep_1.0.0.0.app"), out).unwrap();
     (t, ws)

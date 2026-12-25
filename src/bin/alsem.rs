@@ -1350,7 +1350,10 @@ struct ProveCli {
     ///   Open/Update); an Error is `throws-error`'s. About its callers'
     ///   context (before adding a COMMIT, an error or UI to it):
     ///   callers-have-pending-writes | callers-intercept-errors |
-    ///   callers-may-run-noninteractive.
+    ///   callers-may-run-noninteractive. For these, a codeunit or report number
+    ///   handed to an app that is loaded without source isn't followed.
+    ///
+    /// A `no` is about the loaded apps only (README, "What a `no` covers").
     question: String,
 
     /// Output format: json | human. Defaults to json.

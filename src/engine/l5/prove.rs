@@ -2886,8 +2886,10 @@ fn resolved_target(
 /// 2.22.0 (ENG-322, additive): `payload.result.clientUserOnly` and `payload.result.assumedPageOpeners`;
 /// 2.21.0 was taken by the filtered document. 2.24.0 (ENG-1095, additive):
 /// `payload.result.assumedCommitsNotIgnored` (`count`, `examples`, `kinds`) and the assumption
-/// `commits-not-ignored`; 2.23.0 was taken by the filtered document.
-pub const PROVE_SCHEMA_VERSION: &str = "2.24.0";
+/// `commits-not-ignored`; 2.23.0 was taken by the filtered document. 2.26.0 (ENG-1099):
+/// `assumedPageOpeners` is now `assumedUnseenCode`, with `kinds` (the count per kind) beside
+/// `count` and `examples`.
+pub const PROVE_SCHEMA_VERSION: &str = "2.26.0";
 
 /// A filtered prove document's `schemaVersion` (agent-tasks E1, additive:
 /// `payload.filter`, `payload.slice`, slice-shaped evidence rows). An
@@ -2899,7 +2901,8 @@ pub const PROVE_SCHEMA_VERSION: &str = "2.24.0";
 /// 2.19.0: ENG-1026's coverage reason and blocker kind, as unfiltered 2.18.0.
 /// 2.21.0: ENG-345's additions, as unfiltered 2.20.0.
 /// 2.23.0: ENG-322's keys, as unfiltered 2.22.0.
-pub const PROVE_SLICE_SCHEMA_VERSION: &str = "2.23.0";
+/// 2.27.0: `assumedUnseenCode`, as unfiltered 2.26.0.
+pub const PROVE_SLICE_SCHEMA_VERSION: &str = "2.27.0";
 
 /// Build the DocumentEnvelope<"prove", ProvePayload> as a serde_json::Value,
 /// then serialize with serialize_document_value (sorted keys, null-drop, trailing \n).
@@ -4849,9 +4852,10 @@ impl Job for ProveJob<'_> {
         // facts (`callers_answer`), so it declares `rel`: in a batch, an earlier demand on the
         // same view would release it otherwise.
         let mut reads = vec![Cell::Det, Cell::L4, Cell::Effects];
-        if self.callers_question()
-            == Some(crate::engine::l5::callers_context::CallersQuestion::PendingWrites)
-        {
+        // As `callers_answers` reads it.
+        if (self.callers_question()).is_some_and(|q| {
+            q != crate::engine::l5::callers_context::CallersQuestion::NonInteractive
+        }) {
             reads.push(Cell::Rel);
         }
         Ok(PlanPart {
@@ -5944,9 +5948,10 @@ pub(crate) fn callers_answer(
     }
     let model = cx.view().model();
     let det = cx.view().det();
-    // ENG-382: unknown code may commit what callers have pending (design §4.1).
+    // ENG-382: unknown code may commit what callers have pending (design §4.1). ENG-1097: it may
+    // raise an error that can be collected.
     let unknown =
-        (q == crate::engine::l5::callers_context::CallersQuestion::PendingWrites).then(|| {
+        (q != crate::engine::l5::callers_context::CallersQuestion::NonInteractive).then(|| {
             crate::engine::l5::pending_writes::UnknownCode::kept(
                 cx.view().rel().unknown_facts(),
                 model,
