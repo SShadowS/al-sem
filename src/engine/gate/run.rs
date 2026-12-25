@@ -1037,6 +1037,13 @@ fn analyze_view(
             message: message.clone(),
         });
     }
+    // ENG-1108: already among `run_diagnostics` (the model's), so only the other formats need it.
+    notes.extend(
+        resolved
+            .roots_config_gaps
+            .iter()
+            .map(|gap| gap.diagnostic().message),
+    );
     // `--update-baseline` (TLS-106): every finding the detectors emitted, each
     // with its scope by the registry's own predicate: the run's findings, and
     // those the primary-scope tail dropped (always `dependency`), all before
@@ -1673,6 +1680,7 @@ pub(crate) fn empty_output_result(
                 root_classifications: vec![],
                 primary_app: primary_app.clone(),
                 infra_diagnostics: vec![],
+                roots_config_gaps: vec![],
                 workspace_diagnostics: vec![],
                 dependency_diagnostics: vec![],
                 dependency_package_not_loaded: false,
@@ -1926,11 +1934,8 @@ fn analyzer_diagnostics_of_run(
     //     shims, from their `DetectorContext` build. Empty whenever every SCC
     //     converges.
     all.extend(run.summarize_diagnostics.iter().cloned());
-    // (4) loadedRootsConfig.diagnostics — TRACKED GAP: the roots.config.json LOADER
-    //     diagnostics (parse/schema errors) are not yet surfaced separately from the
-    //     OVERLAY diagnostics by `compute_root_classifications`. The overlay
-    //     diagnostics (5) below cover the kinds-mismatch case the corpus exercises.
-    // (5) overlayDiagnostics — roots.config.json overlay (kinds-mismatch).
+    // (4) what roots.config.json says that is not used (`Model::roots_config_gaps`), then
+    // (5) overlayDiagnostics (kinds-mismatch); both in `infra_diagnostics`, in this order.
     all.extend(resolved.infra_diagnostics.iter().map(|d| {
         crate::engine::l5::registry::Diagnostic {
             severity: d.severity.clone(),
@@ -1983,6 +1988,7 @@ mod tests {
             },
             root_classifications: vec![],
             primary_app: None,
+            roots_config_gaps: vec![],
             infra_diagnostics: vec![crate::engine::root_classification::InfraDiagnostic {
                 severity: "warning".to_string(),
                 stage: "overlay".to_string(),

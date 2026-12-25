@@ -3730,8 +3730,7 @@ pub fn assemble_and_resolve_workspace_from_program(
         assemble_l3_workspace_from_program(inputs, ctx, parenless, needs, None)?;
     settle_object_rows(&mut ws, &node_of, ctx);
     let row_nodes = RowNodes::build(ctx, &ws, node_of);
-    let scope = super::symbol_table::TableScope::of(ctx.graph());
-    finish_resolved(ws, inputs, skip_roots_config, row_nodes, &scope, needs)
+    finish_resolved(ws, inputs, skip_roots_config, row_nodes, ctx, needs)
 }
 
 /// #160 step 11b T2 (spec §5.2): [`assemble_and_resolve_workspace_from_program`]
@@ -3789,8 +3788,7 @@ pub fn assemble_and_resolve_workspace_from_program_edited(
     settle_object_rows(&mut ws, &node_of, ctx);
     edit(&mut ws, &mut node_of);
     let row_nodes = RowNodes::build(ctx, &ws, node_of);
-    let scope = super::symbol_table::TableScope::of(ctx.graph());
-    finish_resolved(ws, inputs, skip_roots_config, row_nodes, &scope, needs)
+    finish_resolved(ws, inputs, skip_roots_config, row_nodes, ctx, needs)
 }
 
 /// The site-id tags a routine's walk mints (`ir_walk::SiteIdBase`), plus the
@@ -4184,14 +4182,7 @@ pub(crate) fn assemble_and_resolve_cross_app_from_program_cached(
     settle_object_rows(&mut ws, &node_of, ctx);
     let row_nodes = RowNodes::build(ctx, &ws, node_of);
     Some((
-        finish_resolved(
-            ws,
-            inputs,
-            skip_roots_config,
-            row_nodes,
-            &super::symbol_table::TableScope::of(ctx.graph()),
-            needs,
-        )?,
+        finish_resolved(ws, inputs, skip_roots_config, row_nodes, ctx, needs)?,
         abi_rows,
     ))
 }
@@ -4915,7 +4906,7 @@ fn finish_resolved(
     inputs: &crate::program::inputs::WorkspaceInputs,
     skip_roots_config: bool,
     row_nodes: RowNodes,
-    scope: &super::symbol_table::TableScope,
+    ctx: &crate::program::resolve::full::ProgramContext,
     needs: AssemblyNeeds,
 ) -> Option<ModelRows> {
     // Measured as a whole (context-server design r4 §12 stage 1): the record
@@ -4923,7 +4914,7 @@ fn finish_resolved(
     // primary app.
     let _s = pt::span("l3", "l3.finish_resolved");
     let resolved = {
-        resolve(&mut ws, scope);
+        resolve(&mut ws, &super::symbol_table::TableScope::of(ctx.graph()));
         // R4-F: classify AST roots, then overlay `<workspace>/roots.config.json`,
         // from the bytes the command's `WorkspaceInputs` read (mirrors al-sem's
         // index.ts: `loadRootsConfig(workspaceRoot)`).
@@ -4932,8 +4923,16 @@ fn finish_resolved(
         } else {
             inputs.roots_config.as_ref()
         };
-        let (root_classifications, infra_diagnostics) =
+        let (root_classifications, overlay_diagnostics) =
             crate::engine::root_classification::compute_root_classifications(&ws, roots_config);
+        let roots_config_gaps = roots_config.map_or_else(Vec::new, |file| {
+            crate::engine::root_classification::roots_config_gaps(file, &ws, ctx)
+        });
+        let infra_diagnostics = roots_config_gaps
+            .iter()
+            .map(|gap| gap.diagnostic())
+            .chain(overlay_diagnostics)
+            .collect();
         // The primary app's identity from `app.json`. Mirrors al-sem
         // `model.identity.primaryApp`. Never throws — returns None on unreadable /
         // malformed app.json (fail-closed / engine-never-throws).
@@ -4943,6 +4942,7 @@ fn finish_resolved(
             root_classifications,
             primary_app,
             infra_diagnostics,
+            roots_config_gaps,
             row_nodes,
             table_events: needs.table_events,
             declared_refs: needs.declared_refs,
@@ -5058,6 +5058,8 @@ pub struct ModelRows {
     pub root_classifications: Vec<crate::engine::root_classification::RootClassification>,
     pub primary_app: Option<crate::engine::gate::app_attribution::App>,
     pub infra_diagnostics: Vec<crate::engine::root_classification::InfraDiagnostic>,
+    /// What `roots.config.json` says that is not used, each also in `infra_diagnostics`.
+    pub roots_config_gaps: Vec<crate::engine::root_classification::RootsConfigGap>,
     /// #160 step 11a (§4.6): the row/node table recorded at assembly. Build-local:
     /// read by the adapter and the event graph, never retained by the model.
     pub row_nodes: RowNodes,
@@ -5357,6 +5359,8 @@ pub struct Model {
     /// `kinds-mismatch` warnings from `roots.config.json`). Propagated to the JSON
     /// envelope.
     pub infra_diagnostics: Vec<crate::engine::root_classification::InfraDiagnostic>,
+    /// What `roots.config.json` says that is not used, each also in `infra_diagnostics`.
+    pub roots_config_gaps: Vec<crate::engine::root_classification::RootsConfigGap>,
     /// al-sem's `workspace.diagnostics` (provider + index rows,
     /// `gate::workspace_diagnostics::compute_workspace_diagnostics`), from the
     /// command's `WorkspaceInputs` and the program build's objectless-file list (#160

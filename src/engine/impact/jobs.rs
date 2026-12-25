@@ -340,6 +340,11 @@ impl Job for MainJob<'_> {
             .and_then(|v| v.as_ref().ok())
             .cloned()
             .unwrap_or(Value::Null);
+        // ENG-1108: the entries' reach reads roots.config.json, so what of it is not used shows here.
+        let gaps = model
+            .roots_config_gaps
+            .iter()
+            .map(|gap| json!({"kind": "roots-config", "text": gap.diagnostic().message}));
         let doc = json!({
             "schema": MAIN_SCHEMA,
             "version": 1,
@@ -350,7 +355,8 @@ impl Job for MainJob<'_> {
             "workspaceTests": workspace_tests,
             "roots": roots,
             "diagnostics": changed.diagnostics.iter().map(changed_roots_diagnostic_human).collect::<Vec<_>>(),
-            "diagnosticsDetail": changed.diagnostics.iter().map(diagnostic_json).collect::<Vec<_>>(),
+            "diagnosticsDetail": changed.diagnostics.iter().map(diagnostic_json)
+                .chain(gaps).collect::<Vec<_>>(),
             "accounting": accounting.as_ref().map(accounting_json),
             "scope": scope_json(&scope),
             // TLS-54: the roots.config overlay's entries, for the up part

@@ -833,6 +833,7 @@ fn attach_program_calls_with(
         root_classifications: rows.root_classifications,
         primary_app: rows.primary_app,
         infra_diagnostics: rows.infra_diagnostics,
+        roots_config_gaps: rows.roots_config_gaps,
         workspace_diagnostics:
             crate::engine::gate::workspace_diagnostics::compute_workspace_diagnostics(
                 &meta.inputs,
@@ -1015,6 +1016,7 @@ pub(crate) fn census_model_rows(
         .buf::<w::ModelRoutine>(m.workspace.routines.len())
         .buf::<crate::engine::root_classification::RootClassification>(m.root_classifications.len())
         .buf::<crate::engine::root_classification::InfraDiagnostic>(m.infra_diagnostics.len())
+        .buf::<crate::engine::root_classification::RootsConfigGap>(m.roots_config_gaps.len())
         .buf::<crate::engine::l5::registry::Diagnostic>(m.workspace_diagnostics.len())
         .buf::<crate::engine::l5::registry::Diagnostic>(m.dependency_diagnostics.len())
         .arc::<crate::program::model::events::ProgramEvents>();
@@ -4566,6 +4568,7 @@ mod tests {
             root_classifications: vec![],
             primary_app: None,
             infra_diagnostics: vec![],
+            roots_config_gaps: vec![],
             workspace_diagnostics: vec![
                 Diagnostic {
                     severity: "info".to_string(),
