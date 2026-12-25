@@ -2057,6 +2057,27 @@ fn an_error_of_a_page_goes_where_it_goes_in_the_client() {
     }
 }
 
+/// ENG-1092 with ENG-322: R runs in a subscriber that exits first thing for a temporary record, and a
+/// page inserts the record while it opens. The code around `RunModal` gets R's error only where the
+/// record is stored. Break: without `exits_for_its_record` the second answer is `yes`.
+#[test]
+fn an_opening_page_that_inserts_a_temporary_record_runs_no_guarded_subscriber() {
+    let sub = "codeunit 50125 \"Pw Sub\"\n{\n    [EventSubscriber(ObjectType::Table, Database::\"Pw Rec\", \
+               'OnAfterInsertEvent', '', false, false)]\n    local procedure AfterInsert(var Rec: Record \
+               \"Pw Rec\"; RunTrigger: Boolean)\n    var\n        Target: Codeunit \"Pw Target\";\n    begin\n        \
+               if Rec.IsTemporary() then\n            exit;\n        Target.R();\n    end;\n}\n";
+    let answers = ["Row", "TempRow"].map(|record| {
+        let page = format!(
+            "page 50121 \"Pw Page\"\n{{\n    trigger OnOpenPage()\n    var\n        Row: Record \"Pw \
+             Rec\";\n        TempRow: Record \"Pw Rec\" temporary;\n    begin\n        Fill({record});\n    \
+             end;\n\n    local procedure Fill(var Line: Record \"Pw Rec\" temporary)\n    begin\n        \
+             Line.Insert();\n    end;\n}}\n{sub}"
+        );
+        opened(&page, "Pg.RunModal();", true).0
+    });
+    assert_eq!(answers, ["yes", "no"]);
+}
+
 /// ENG-322: page code never takes a `yes` away that a trap outside the page gives, and with no trap
 /// anywhere it never makes one, judged or not. A former `no` may become `yes` only
 /// with a trap around the page: that is the fix (`an_error_of_a_page_goes_where_it_goes_in_the_client`).

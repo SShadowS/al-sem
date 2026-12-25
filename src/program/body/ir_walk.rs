@@ -135,13 +135,19 @@ fn ternary_leaves(file: &AlFile, e: ExprId) -> Vec<ExprId> {
 
 /// ENG-1026: every name in `text`, folded and sorted: each word, and whatever stands between two
 /// quotes on one line. Keywords, comments and strings count too: a name too many is only careful.
-fn names_in(text: &str) -> Vec<String> {
+pub(crate) fn names_in(text: &str) -> Vec<String> {
     let mut names = std::collections::BTreeSet::new();
     for line in text.lines() {
-        // `""` inside a quoted name is one quote.
+        // `""` inside a quoted name is one quote. A routine keeps its name as written: both spellings count.
         let line = line.replace("\"\"", "\0");
-        for name in line.split('"') {
-            names.insert(name.replace('\0', "\"").fold_identifier());
+        let mut before = "";
+        for part in line.split('"') {
+            // A name that begins with one: `"""A"` was split after the first two quotes.
+            for name in [part.to_string(), format!("{before}{part}")] {
+                names.insert(name.replace('\0', "\"").fold_identifier());
+                names.insert(name.replace('\0', "\"\"").fold_identifier());
+            }
+            before = &part[part.trim_end_matches('\0').len()..];
         }
         for word in line.split(|c: char| c != '_' && !c.is_alphanumeric()) {
             names.insert(word.fold_identifier());
@@ -5480,6 +5486,20 @@ pub fn ir_routine_kind(routine: &RoutineDecl) -> &'static str {
         "trigger"
     } else {
         "procedure"
+    }
+}
+
+#[cfg(test)]
+mod names_in_tests {
+    /// Break: without `before`, the name that begins with a quote is missed.
+    #[test]
+    fn a_name_with_quotes_in_it_is_found_as_written() {
+        let text = "Quiet(Row);\n\"On \"\"the\"\" Row\"(1); \"\"\"On\"\" Row\"(Row)";
+        let names = super::names_in(text);
+        let has = |n: &str| names.iter().any(|x| x == n);
+        assert!(has("quiet") && has("on \"\"the\"\" row") && has("\"\"on\"\" row"));
+        assert!(has("\"on\" row"), "with one quote for two: {names:?}");
+        assert!(!has("nowhere"));
     }
 }
 

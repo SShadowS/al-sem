@@ -122,7 +122,10 @@ use crate::program::model::workspace::{Model, ModelRoutine};
 /// 33 (ENG-345): a platform call the network decides raises an error
 /// (`error|error-implicit`), one its value or its receiver decides may (own key
 /// `error|error-implicit|call-may-raise`).
-pub const SUMMARY_SCHEMA: u32 = 33;
+/// 34 (ENG-1091, ENG-1092, ENG-581): an event's subscriber is handed a temporary record only when
+/// no raise is unread, so its physical effects may grow; and an operation whose callers all hand it
+/// a temporary record no longer reaches a subscriber that exits on one, so its effects may shrink.
+pub const SUMMARY_SCHEMA: u32 = 34;
 
 /// One own site of a key.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

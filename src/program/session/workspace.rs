@@ -986,6 +986,7 @@ fn model_parts(x: &CrossAppProgram) -> Vec<Part<'_>> {
         platform_sites,
         configured,
         expression_called,
+        temporary_operations,
         dependencies_left_out,
     } = calls.parts();
     let platform_sites = platform_sites.sorted();
@@ -1036,6 +1037,7 @@ fn model_parts(x: &CrossAppProgram) -> Vec<Part<'_>> {
         Part::Text(Box::new(move |w| {
             writeln!(w, "{expression_called:?}\n{dependencies_left_out}")
         })),
+        Part::Text(Box::new(move |w| writeln!(w, "{temporary_operations:?}"))),
         Part::Seq("events.graph.events", Box::new(&event_symbols[..])),
         Part::Seq("events.graph.edges", Box::new(&event_edges[..])),
         Part::Text(Box::new(move |w| writeln!(w, "{lost_code:?}"))),

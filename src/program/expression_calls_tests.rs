@@ -272,6 +272,101 @@ report 50130 Rep
     );
 }
 
+/// ENG-581: a call in the arm of an `#if` that a routine's body does not hold. Breaks: with the object's
+/// variables for a receiver, "a local variable" fails.
+#[test]
+fn a_call_in_an_arm_that_is_not_read_marks_its_routine() {
+    let go = |call: &str| {
+        format!(
+            "{SHARED}
+codeunit 50150 Cu
+{{
+    var H: Codeunit Twin;
+    procedure Go()
+    var
+        H: Codeunit Helper;
+        I: Integer;
+    begin
+        I := StrLen(
+#if X
+            ''
+#else
+            {call}
+#endif
+        ) +
+#if X
+            1
+#else
+            {call}
+#endif
+        ;
+    end;
+    local procedure Own(): Integer begin end;
+    procedure NotCalled(): Integer begin end;
+}}"
+        )
+    };
+    assert_eq!(marked(&go("Own()")), ["Cu.Own"]);
+    assert_eq!(marked(&go("this.Own()")), ["Cu.Own"]);
+    // A local variable hides the object's: any routine of the name.
+    assert_eq!(marked(&go("H.Help()")), ["Helper.Help", "Twin.Help"]);
+    // Not a `local` one of another object.
+    assert!(marked(&go("H.Hidden()")).is_empty());
+    assert!(marked(&go("2")).is_empty());
+    // A `with`, or the codeunit's `TableNo`, may give a bare name its record.
+    assert!(marked(&go("OfTable()")).contains(&"Src.OfTable".to_string()));
+}
+
+/// ENG-581 beside ENG-1095: a call in an unread arm of a report's code marks its routine, but it is no
+/// expression of the report: a run evaluates nothing for it, and no row may write through it. The same
+/// call as a column's source is one. Break: with `in_code` always false, "in code: Own()" fails.
+#[test]
+fn a_call_in_an_unread_arm_is_no_expression_of_its_report() {
+    let seen = |column: &str, call: &str| {
+        let source = format!(
+            "{SHARED}
+report 50160 Rep
+{{
+    dataset {{ dataitem(D; Src) {{ column(C; {column}) {{ }} }} }}
+    trigger OnPreReport()
+    var
+        I: Integer;
+    begin
+        I := 1 +
+#if X
+            1
+#else
+            {call}
+#endif
+        ;
+    end;
+    local procedure Own(): Text begin end;
+}}"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("app.json"),
+            r#"{"id":"e3120000-0000-4000-8000-000000000001","name":"E","publisher":"p","version":"1.0.0.0"}"#,
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("A.al"), source).unwrap();
+        let snap = LspSnapshot::build_full(dir.path(), OnDuplicate::Label).expect("build");
+        let report = snap.graph.objects.iter().find(|o| &*o.name == "Rep");
+        let callers = &snap.expression_callers;
+        let rows = callers.rows_of(&report.expect("the report").id).count();
+        let marks = snap.graph.routines.iter();
+        let marks = marks.filter(|r| snap.expression_may_call(&r.id)).count();
+        (rows, callers.runs().len(), marks)
+    };
+    // Found in the report; on a receiver al-sem cannot type; and `Run`, which may run other code.
+    for (call, marks) in [("Own()", 1), ("X.Help()", 2), ("this.Run()", 0)] {
+        assert_eq!(seen("1", call), (0, 0, marks), "in code: {call}");
+    }
+    for (call, runs, marks) in [("Own()", 1, 1), ("X.Help()", 1, 2), ("this.Run()", 0, 0)] {
+        assert_eq!(seen(call, "''"), (1, runs, marks), "a column: {call}");
+    }
+}
+
 /// A subscriber whose `#if` arms subscribe differently is one node per declaration
 /// (`split_decls`); name lookup shows one of them, and either may be the one built.
 #[test]

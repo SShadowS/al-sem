@@ -2407,7 +2407,7 @@ fn hidden_line(hidden: &Value) -> Option<String> {
         .iter()
         .map(|(channel, n)| {
             let why = match channel.as_str() {
-                "expressionCaller" => "an expression outside a routine may call it",
+                "expressionCaller" => "an expression al-sem does not follow may call it",
                 "unraisedPublisher" => "an event no code here raises",
                 "unboundSubscriber" => "a subscriber of no event here",
                 other => other,

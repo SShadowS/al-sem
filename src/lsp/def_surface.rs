@@ -298,6 +298,7 @@ fn write_expression_calls(h: &mut Hasher, o: &al_syntax::ir::ObjectDecl) {
         write_opt_i64(h, c.args.map(i64::from));
         let at = c.origin.byte().start;
         write_bool(h, o.request_pages.iter().any(|p| p.byte().contains(&at)));
+        write_bool(h, c.in_code());
     });
     // An extension of this page marks more when its table is in only some builds, so
     // this counts even for a page with no expression of its own.
