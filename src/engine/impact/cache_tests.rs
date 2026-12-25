@@ -200,4 +200,8 @@ fn the_key_holds_every_part() {
     ] {
         assert_ne!(changed.key(), k, "{changed:?}");
     }
+    // The AL made for a runtime package is part of the base: a new scheme never reads an old one.
+    let scheme = crate::snapshot::cache::EXTRACTION_SCHEME;
+    assert_eq!(base.key_with(scheme), k);
+    assert_ne!(base.key_with(scheme - 1), k);
 }

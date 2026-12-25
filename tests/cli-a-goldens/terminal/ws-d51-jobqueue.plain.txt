@@ -1,6 +1,3 @@
 Analysed 1 routines (1 with bodies, 0 parse-incomplete); 1/1 source units parsed; 0 opaque app(s).
 
 No findings. (Absence of a finding is not absence of a problem — see coverage above.)
-
-Diagnostics (1):
-  [warning/discover] [roots-config/kinds-mismatch] roots.config.json entry "post-then-error-jobqueue" disagrees with AST: ast-only=["public-procedure"], config-only=["job-queue-entrypoint"].

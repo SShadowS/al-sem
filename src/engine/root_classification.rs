@@ -20,12 +20,17 @@
 use al_syntax::IdentifierFoldExt;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+use crate::program::impact_graph::reverse;
 use crate::program::model::declaring::DeclaringObjects;
 use crate::program::model::workspace::{ModelEntities, ModelObject, ModelRoutine};
 
 // ---------------------------------------------------------------------------
 // RootKind — the 16-value union, declaration order is ROOT_KIND_VALUES.
 // ---------------------------------------------------------------------------
+
+/// The kinds that live in data (published web services, job queue entries), so that only
+/// `roots.config.json` can give them (`vocab::is_config_only`). The source settles every other kind.
+const DATA_KINDS: [&str; 2] = ["web-service-exposed", "job-queue-entrypoint"];
 
 /// Canonical RootKind values in declaration order (al-sem `ROOT_KIND_VALUES`).
 /// The single source of truth for valid kinds + the canonical sort order.
@@ -628,6 +633,9 @@ pub struct RootsConfigGap {
     pub wrong: bool,
     /// `warning`, or `info` for a correct entry that only has no effect here.
     pub severity: &'static str,
+    /// ENG-1116: the entry fits several triggers of one report or xmlport. `prove`, `explain` and
+    /// `impact` count them all, so for these nothing is left out.
+    pub whole_object: bool,
 }
 
 impl RootsConfigGap {
@@ -636,6 +644,7 @@ impl RootsConfigGap {
             text,
             wrong,
             severity: "warning",
+            whole_object: false,
         }
     }
 
@@ -670,6 +679,19 @@ pub(crate) fn roots_config_gaps(
             .into_iter()
             .map(|r| (r.id.as_str(), r))
             .collect();
+        // `reverse::runs_with` finds the others.
+        let published =
+            |k: &String| root_kind_bit(k).is_some_and(|b| b & reverse::published_kinds() != 0);
+        let whole_object = entry.kinds.iter().any(published)
+            && rows.values().all(|r| {
+                r.kind == "trigger"
+                    && matches!(
+                        r.object_type.as_str(),
+                        "Report" | "ReportExtension" | "XMLport"
+                    )
+                    // Runs or not: `runs_with` says the same whichever of them was meant.
+                    && !reverse::only_a_user(&r.name.fold_identifier())
+            });
         let mut rows = rows.into_iter();
         let Some((_, first)) = rows.next() else {
             let mut gap = missing_target(&entry.target, program);
@@ -690,20 +712,34 @@ pub(crate) fn roots_config_gaps(
             continue;
         }
         let mut text = format!(
-            "entry \"{}\": {} routines are {}, and only {} counts; no command, `policy check` \
-             included, takes the others for entry points",
+            "entry \"{}\": {} routines are {}, and ",
             entry.id,
             others.len() + 1 + unreached,
             target_text(&entry.target),
-            signature(first),
         );
+        let first = signature(first);
+        text += &if whole_object {
+            format!(
+                "`prove`, `explain` and `impact` read it as a run of the whole object, whichever was \
+                 meant; every other command, `policy check` and `fingerprint` included, counts only \
+                 {first}"
+            )
+        } else {
+            format!(
+                "only {first} counts; no command, `policy check` included, takes the others for \
+                 entry points"
+            )
+        };
         if !others.is_empty() {
             text += &format!(". Name another by its \"routineId\": {}", others.join(", "));
         }
         if unreached > 0 {
             text += &format!(". The code analysed here never reaches {unreached} of them");
         }
-        gaps.push(RootsConfigGap::new(text, false));
+        gaps.push(RootsConfigGap {
+            whole_object,
+            ..RootsConfigGap::new(text, false)
+        });
     }
     gaps
 }
@@ -738,13 +774,17 @@ fn missing_target(
     let absent = |unit: &crate::snapshot::AppUnit| {
         // A file that did not parse may have held it.
         let file = format!("{}::", unit.id.name);
-        if program
-            .lost_files()
-            .iter()
-            .any(|f| f.path.starts_with(&file))
-        {
-            let text =
-                format!("no routine {what} was found, but a file of its app has a syntax error");
+        let lost = program.lost_files();
+        let mut lost = lost.iter().filter_map(|f| f.path.strip_prefix(&file));
+        if let Some(first) = lost.next() {
+            let more = match lost.count() {
+                0 => String::new(),
+                1 => " (and 1 more file)".to_string(),
+                n => format!(" (and {n} more files)"),
+            };
+            let text = format!(
+                "no routine {what} was found, but it may be in a file with a syntax error: {first}{more}"
+            );
             return RootsConfigGap::new(text, false);
         }
         RootsConfigGap::new(format!("there is no routine {what}"), true)
@@ -781,7 +821,7 @@ fn missing_target(
         RootsConfigTarget::ObjectRoutine { object_id, .. } => object_id,
     };
     let parts: Vec<&str> = object_id.split('/').collect();
-    let [guid, _, _] = parts[..] else {
+    let [guid, object_type, _] = parts[..] else {
         return RootsConfigGap::new(
             format!(
                 "\"{object_id}\" is no object id (app id/object type/object number, or @name without a number)"
@@ -806,9 +846,20 @@ fn missing_target(
         }
         return RootsConfigGap {
             text: format!("{what} is not in the code analysed here, so the entry has no effect"),
-            wrong: false,
             severity: "info",
+            ..RootsConfigGap::new(String::new(), false)
         };
+    }
+    let objects = &program.graph().objects;
+    if object_type.eq_fold_identifier("ControlAddIn")
+        && objects.iter().any(|o| names_object(target, &o.id, program))
+    {
+        return RootsConfigGap::new(
+            format!(
+                "al-sem does not read the events of a control add-in, so it can't check the name of {what}"
+            ),
+            false,
+        );
     }
     // Symbols list no triggers and no local procedures, and neither does source made from them.
     let whole = unit.source.as_ref().is_some_and(|s| {
@@ -832,42 +883,41 @@ fn program_routines(
     target: &RootsConfigTarget,
     program: &crate::program::resolve::full::ProgramContext,
 ) -> usize {
-    use crate::engine::ids;
-    use crate::program::node::ObjKey;
-    let RootsConfigTarget::ObjectRoutine {
-        object_id,
-        routine_name,
-    } = target
-    else {
-        return 0;
-    };
-    let parts: Vec<&str> = object_id.split('/').collect();
-    let [guid, object_type, object_key] = parts[..] else {
-        return 0;
-    };
-    let graph = program.graph();
-    let units = &program.snapshot().apps;
-    let unit = units.iter().find(|u| u.id.guid.eq_ignore_ascii_case(guid));
-    let Some(app) = unit.and_then(|u| graph.apps.find(&u.id)) else {
+    let RootsConfigTarget::ObjectRoutine { routine_name, .. } = target else {
         return 0;
     };
     let name_lc = routine_name.fold_identifier();
-    graph
-        .routines
-        .iter()
-        .filter(|r| {
-            let object = &r.id.object;
-            let key = || match &object.key {
-                ObjKey::Id(n) => ids::object_key(Some(*n), ""),
-                ObjKey::Name(name) => ids::object_key(None, name),
-            };
-            object.app == app
-                && *r.id.name_lc == *name_lc
-                && crate::program::body::ir_walk::ir_object_type(&object.kind)
-                    .is_some_and(|t| t.eq_fold_identifier(object_type))
-                && key().eq_fold_identifier(object_key)
-        })
+    let routines = program.graph().routines.iter();
+    routines
+        .filter(|r| *r.id.name_lc == *name_lc && names_object(target, &r.id.object, program))
         .count()
+}
+
+/// Whether `target`'s object id is `object`'s.
+fn names_object(
+    target: &RootsConfigTarget,
+    object: &crate::program::node::ObjectNodeId,
+    program: &crate::program::resolve::full::ProgramContext,
+) -> bool {
+    use crate::engine::ids;
+    use crate::program::node::ObjKey;
+    let RootsConfigTarget::ObjectRoutine { object_id, .. } = target else {
+        return false;
+    };
+    let parts: Vec<&str> = object_id.split('/').collect();
+    let [guid, object_type, object_key] = parts[..] else {
+        return false;
+    };
+    let key = || match &object.key {
+        ObjKey::Id(n) => ids::object_key(Some(*n), ""),
+        ObjKey::Name(name) => ids::object_key(None, name),
+    };
+    let units = &program.snapshot().apps;
+    let unit = || units.iter().find(|u| u.id.guid.eq_ignore_ascii_case(guid));
+    crate::program::body::ir_walk::ir_object_type(&object.kind)
+        .is_some_and(|t| t.eq_fold_identifier(object_type))
+        && key().eq_fold_identifier(object_key)
+        && unit().and_then(|u| program.graph().apps.find(&u.id)) == Some(object.app)
 }
 
 /// Load + validate the `roots.config.json` bytes (al-sem `loadRootsConfig`).
@@ -991,6 +1041,36 @@ fn overlay_config_roots(
         let winner = matches[0];
         let existing_ast = ast_by_routine.get(winner.id.as_str()).copied();
         let cfg_kind_set: BTreeSet<String> = entry.kinds.iter().cloned().collect();
+        // ENG-1109: any row of the routine may show a claimed kind (an object split by `#if` has one per arm).
+        let rows = ast_roots.iter().filter(|r| r.routine_id == winner.id);
+        let seen = canonical_kinds(&rows.flat_map(|r| r.kinds.iter().cloned()).collect());
+        let shown = |kind: &str| {
+            seen.iter().any(|k| k == kind)
+                || kind == "public-procedure"
+                    && winner.kind != "trigger"
+                    && winner.access_modifier.is_none()
+        };
+        let not_shown: Vec<String> = canonical_kinds(&cfg_kind_set)
+            .into_iter()
+            .filter(|k| !DATA_KINDS.contains(&k.as_str()) && !shown(k))
+            .collect();
+        if !not_shown.is_empty() {
+            let seen_as = match seen.is_empty() {
+                true => String::new(),
+                false => format!("; al-sem sees it as {}", seen.join(", ")),
+            };
+            diagnostics.push(InfraDiagnostic {
+                severity: "warning".to_string(),
+                stage: "discover".to_string(),
+                message: format!(
+                    "[roots-config/kinds-mismatch] roots.config.json: entry \"{}\": the source of {}, {}, does not show {}{seen_as}",
+                    entry.id,
+                    target_text(&entry.target),
+                    signature(winner),
+                    not_shown.join(", ")
+                ),
+            });
+        }
 
         let resolution_status = if ambiguous {
             "ambiguous".to_string()
@@ -1025,39 +1105,6 @@ fn overlay_config_roots(
                 // AST + config corroboration: union kinds, upgrade to "static".
                 // Union against the ORIGINAL (frozen) AST kind set.
                 let ast_kind_set: BTreeSet<String> = existing.kinds.iter().cloned().collect();
-                let cfg_kind_set_existing: BTreeSet<String> = entry.kinds.iter().cloned().collect();
-
-                // kinds-mismatch diagnostic: emit when AST and config disagree.
-                // Mirrors al-sem `root-classifier-overlay.ts` lines 145-158.
-                let only_ast: Vec<String> = ROOT_KIND_VALUES
-                    .iter()
-                    .filter(|&&k| ast_kind_set.contains(k) && !cfg_kind_set_existing.contains(k))
-                    .map(|&k| k.to_string())
-                    .collect();
-                let only_cfg: Vec<String> = ROOT_KIND_VALUES
-                    .iter()
-                    .filter(|&&k| cfg_kind_set_existing.contains(k) && !ast_kind_set.contains(k))
-                    .map(|&k| k.to_string())
-                    .collect();
-                if !only_ast.is_empty() || !only_cfg.is_empty() {
-                    // JSON-encode the kind arrays (compact, no spaces) to match al-sem's
-                    // `JSON.stringify(onlyAst)` / `JSON.stringify(onlyCfg)`.
-                    let only_ast_json =
-                        serde_json::to_string(&only_ast).unwrap_or_else(|_| "[]".to_string());
-                    let only_cfg_json =
-                        serde_json::to_string(&only_cfg).unwrap_or_else(|_| "[]".to_string());
-                    diagnostics.push(InfraDiagnostic {
-                        severity: "warning".to_string(),
-                        stage: "discover".to_string(),
-                        message: format!(
-                            "[roots-config/kinds-mismatch] roots.config.json entry \"{}\" \
-                             disagrees with AST: ast-only={only_ast_json}, \
-                             config-only={only_cfg_json}.",
-                            entry.id
-                        ),
-                    });
-                }
-
                 let mut unioned: BTreeSet<String> = ast_kind_set;
                 unioned.extend(entry.kinds.iter().cloned());
                 let kinds = canonical_kinds(&unioned);
@@ -1856,9 +1903,6 @@ mod tests {
         (roots[0].kinds.clone(), diags)
     }
 
-    const MISMATCH_PREFIX: &str =
-        "[roots-config/kinds-mismatch] roots.config.json entry \"E1\" disagrees with AST: ";
-
     /// ENG-1094: entries for one routine add up, in either order. `r1` has no kind from the source,
     /// `r2` (an action's trigger) has two.
     #[test]
@@ -1904,57 +1948,73 @@ mod tests {
         }
     }
 
+    /// ENG-1109: the file is asked only for what the source should show and doesn't. What the source
+    /// shows beyond the file is no disagreement, and the kinds add up either way.
     #[test]
-    fn overlay_config_asserting_only_page_action_still_warns_ast_only_trigger_page() {
-        // Row 1 of the design's overlay table. BEFORE this change the pair was
-        // (["trigger-page"], ["page-action"]); after, config-only is empty but the
-        // warning does NOT disappear — the symmetric difference is computed before
-        // the union, so dedup can never suppress a mismatch.
-        let (kinds, diags) = overlay_row(r#"["page-action"]"#);
-        assert_eq!(
-            kinds,
-            vec!["trigger-page".to_string(), "page-action".to_string()]
-        );
-        assert_eq!(diags.len(), 1, "exactly one kinds-mismatch warning");
-        assert_eq!(diags[0].severity, "warning");
-        assert_eq!(diags[0].stage, "discover");
-        assert_eq!(
-            diags[0].message,
-            format!("{MISMATCH_PREFIX}ast-only=[\"trigger-page\"], config-only=[].")
-        );
+    fn only_a_kind_the_source_should_show_warns() {
+        let rows = [
+            (r#"["page-action"]"#, ""),
+            (r#"["trigger-page"]"#, ""),
+            (r#"["trigger-page","page-action"]"#, ""),
+            (r#"["web-service-exposed","job-queue-entrypoint"]"#, ""),
+            (r#"["event-subscriber"]"#, "event-subscriber"),
+            (
+                r#"["job-queue-entrypoint","test-procedure","public-procedure"]"#,
+                "public-procedure, test-procedure",
+            ),
+        ];
+        for (config_kinds, not_shown) in rows {
+            let (kinds, diags) = overlay_row(config_kinds);
+            assert!(
+                kinds.contains(&"trigger-page".to_string()),
+                "{config_kinds}"
+            );
+            assert!(kinds.contains(&"page-action".to_string()), "{config_kinds}");
+            let got: Vec<&str> = diags.iter().map(|d| d.message.as_str()).collect();
+            let want = format!(
+                "[roots-config/kinds-mismatch] roots.config.json: entry \"E1\": the source of r1, R(), does not show {not_shown}; al-sem sees it as trigger-page, page-action"
+            );
+            let want: Vec<&str> = if not_shown.is_empty() {
+                vec![]
+            } else {
+                vec![&want]
+            };
+            assert_eq!(got, want, "{config_kinds}");
+        }
     }
 
+    /// ENG-1109: also for a routine the source gives no kind; and a `[Test]` procedure is public, though
+    /// its only kind is `test-procedure`.
     #[test]
-    fn overlay_config_asserting_both_kinds_no_longer_warns() {
-        // Row 2: before this change the pair was ([], ["page-action"]); now the two
-        // sides agree exactly and the warning is gone.
-        let (kinds, diags) = overlay_row(r#"["trigger-page","page-action"]"#);
-        assert_eq!(
-            kinds,
-            vec!["trigger-page".to_string(), "page-action".to_string()]
+    fn a_kind_is_checked_without_a_kind_from_the_source() {
+        let mut local = routine("r1", "app/Codeunit/50100", "procedure");
+        local.access_modifier = Some("local".to_string());
+        let mut test = routine("r2", "app/Codeunit/50100", "procedure");
+        test.attributes_parsed = vec![AttributeInfo {
+            name: "Test".to_string(),
+            args: Vec::new(),
+            raw: "[Test]".to_string(),
+            conditional: false,
+            another_declaration_lacks: false,
+        }];
+        let publisher = routine("r3", "app/Codeunit/50100", "event-publisher");
+        let ws = workspace(
+            vec![object("app/Codeunit/50100", "Codeunit")],
+            vec![local, test, publisher],
         );
-        assert!(
-            diags.is_empty(),
-            "an exactly-agreeing config must emit no diagnostic, got: {diags:?}"
-        );
-    }
-
-    #[test]
-    fn overlay_config_asserting_only_trigger_page_now_warns() {
-        // Row 3: a config that was previously SILENT now warns. This is a
-        // user-visible new diagnostic and is pinned deliberately, not incidentally.
-        let (kinds, diags) = overlay_row(r#"["trigger-page"]"#);
-        assert_eq!(
-            kinds,
-            vec!["trigger-page".to_string(), "page-action".to_string()]
-        );
-        assert_eq!(diags.len(), 1, "exactly one kinds-mismatch warning");
-        assert_eq!(diags[0].severity, "warning");
-        assert_eq!(diags[0].stage, "discover");
-        assert_eq!(
-            diags[0].message,
-            format!("{MISMATCH_PREFIX}ast-only=[\"page-action\"], config-only=[].")
-        );
+        let warns = |id: &str, kind: &str| {
+            let config = format!(
+                r#"{{"version":1,"roots":[{{"id":"E1","target":{{"routineId":"{id}"}},"kinds":["{kind}"]}}]}}"#
+            );
+            let (_, diags) = compute_root_classifications(&ws, Some(&Ok(config.into_bytes())));
+            !diags.is_empty()
+        };
+        assert!(warns("r1", "event-subscriber"));
+        assert!(warns("r1", "public-procedure"));
+        assert!(!warns("r1", "job-queue-entrypoint"));
+        assert!(!warns("r2", "public-procedure"));
+        assert!(!warns("r3", "public-procedure"));
+        assert!(!warns("r2", "test-procedure"));
     }
 
     /// An anchor in `ws:split.al` covering lines `from..=to`.
@@ -2075,5 +2135,17 @@ mod tests {
         );
         let per_id = classification_per_id(&roots, &ws.routines, &declaring);
         assert_eq!(per_id["shared"].kinds, ["install-codeunit"]);
+        // ENG-1109: a kind either arm shows is no mismatch.
+        for (kind, warns) in [
+            ("upgrade-codeunit", 0),
+            ("install-codeunit", 0),
+            ("api-page", 1),
+        ] {
+            let config = format!(
+                r#"{{"version":1,"roots":[{{"id":"E1","target":{{"routineId":"shared"}},"kinds":["{kind}"]}}]}}"#
+            );
+            let (_, diags) = compute_root_classifications(&ws, Some(&Ok(config.into_bytes())));
+            assert_eq!(diags.len(), warns, "{kind}: {diags:?}");
+        }
     }
 }
