@@ -43,6 +43,15 @@
   "capabilityFacts": [
     {
       "confidence": "static",
+      "op": "error-implicit",
+      "provenance": "direct",
+      "resourceKind": "error",
+      "subject": "11111111-0000-0000-0000-0000000d4703:Codeunit:50000#6c737101e21cd197b3b5e801d215066718f65229b241140d55cedc0d907404ba",
+      "via": "self",
+      "witnessCallsiteId": "08866bf187e4567d/955d1bcf80f156a0a3ed637837414fab84be3371d2bff24be55a639f572c0f29/cs0"
+    },
+    {
+      "confidence": "static",
       "extra": {
         "bodyArgSource": {
           "initializer": {

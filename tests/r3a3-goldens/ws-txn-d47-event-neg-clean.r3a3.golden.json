@@ -18,6 +18,14 @@
 			],
 			"capabilityFactsInherited": [
 				{
+					"op": "error-implicit",
+					"resourceKind": "error",
+					"confidence": "static",
+					"provenance": "inherited",
+					"via": "event-dispatch",
+					"witnessFirstHopEventId": "11111111-0000-0000-0000-0000000d4722:Codeunit:50000::OnAfterNotify::d9f5b633ab1ee7c22b9fb8e25535f7c29e31b8872a723ce4849a527d9ee7f1f6"
+				},
+				{
 					"op": "send",
 					"resourceKind": "http",
 					"confidence": "static",
@@ -65,6 +73,14 @@
 			"routineId": "11111111-0000-0000-0000-0000000d4722:Codeunit:50000#ddb3cc33d543406ad9c70d28832e85d0002fe626b3308593180e5eb70b92b775",
 			"capabilityFactsDirect": [],
 			"capabilityFactsInherited": [
+				{
+					"op": "error-implicit",
+					"resourceKind": "error",
+					"confidence": "static",
+					"provenance": "inherited",
+					"via": "call",
+					"witnessCallsiteId": "11111111-0000-0000-0000-0000000d4722:Codeunit:50000#ddb3cc33d543406ad9c70d28832e85d0002fe626b3308593180e5eb70b92b775/cs0"
+				},
 				{
 					"op": "publish",
 					"resourceKind": "event",
@@ -125,6 +141,14 @@
 		{
 			"routineId": "11111111-0000-0000-0000-0000000d4722:Codeunit:50001#8d7dd2d296ce1acbf5f1df52cdfdb49f32dd6aad54cc639c7031aef6f95d21df",
 			"capabilityFactsDirect": [
+				{
+					"op": "error-implicit",
+					"resourceKind": "error",
+					"confidence": "static",
+					"provenance": "direct",
+					"via": "self",
+					"witnessCallsiteId": "11111111-0000-0000-0000-0000000d4722:Codeunit:50001#8d7dd2d296ce1acbf5f1df52cdfdb49f32dd6aad54cc639c7031aef6f95d21df/cs0"
+				},
 				{
 					"op": "send",
 					"resourceKind": "http",

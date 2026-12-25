@@ -94,6 +94,17 @@ fn is_ui_window_sink(t: &str) -> bool {
     matches!(t, "UI_CONFIRM" | "UI_MESSAGE" | "UI_WINDOW_OPEN")
 }
 
+/// The pairs (start type, end type) whose cross-hop order some root label asks
+/// for. `compute_ordering` compares only these; the work grows with the square
+/// of a root's effects, and most of them (errors above all) are never asked for.
+fn cross_hop_pair_is_read(from: &str, to: &str) -> bool {
+    let commit = |t: &str| t == "COMMIT";
+    let sink = |t: &str| is_external_io(t) || is_ui_window_sink(t);
+    (is_db_write(from) && (commit(to) || sink(to)))
+        || (commit(from) && sink(to))
+        || (is_external_io(from) && commit(to))
+}
+
 // ---------------------------------------------------------------------------
 // isTrustedCommitRoot (UNTRUSTED_ROOT_KINDS)
 // ---------------------------------------------------------------------------
@@ -859,6 +870,12 @@ pub fn compute_ordering(
             let Some(occ_b) = occurrence_chains[j].as_ref() else {
                 continue;
             };
+            let (type_a, type_b) = (&occurrences[i].effect_type, &occurrences[j].effect_type);
+            let ab_is_read = cross_hop_pair_is_read(type_a, type_b);
+            let ba_is_read = cross_hop_pair_is_read(type_b, type_a);
+            if !ab_is_read && !ba_is_read {
+                continue;
+            }
 
             let a_return_check = check_callee_returnability(&occ_a.terminal_routine_id);
             let b_return_check = check_callee_returnability(&occ_b.terminal_routine_id);
@@ -871,7 +888,8 @@ pub fn compute_ordering(
                 "ok"
             };
 
-            if ab_check != "no-edge"
+            if ab_is_read
+                && ab_check != "no-edge"
                 && let Some(edge_ab) = inter_hb(occ_a, occ_b, routine_id, snap)
             {
                 let is_cross_hop = occ_a.terminal_routine_id != occ_b.terminal_routine_id
@@ -902,7 +920,8 @@ pub fn compute_ordering(
                 "ok"
             };
 
-            if ba_check != "no-edge"
+            if ba_is_read
+                && ba_check != "no-edge"
                 && let Some(edge_ba) = inter_hb(occ_b, occ_a, routine_id, snap)
             {
                 let is_cross_hop = occ_b.terminal_routine_id != occ_a.terminal_routine_id
@@ -928,9 +947,16 @@ pub fn compute_ordering(
     }
 
     let empty_edges: Vec<CrossHopEdge> = Vec::new();
-    let edges_from = |from: &str| -> &[CrossHopEdge] {
+    // `from`'s edges, asked for the ends of type `to_type` only: a pair nobody
+    // compared must not read as "not ordered".
+    let edges_from = |from: &EffectOccurrence, to_type: &str| -> &[CrossHopEdge] {
+        debug_assert!(
+            cross_hop_pair_is_read(&from.effect_type, to_type),
+            "cross-hop pair {} -> {to_type} is not compared: add it to cross_hop_pair_is_read",
+            from.effect_type
+        );
         cross_hop_edges_by_from
-            .get(from)
+            .get(&from.occurrence_id)
             .map(|v| v.as_slice())
             .unwrap_or(&empty_edges)
     };
@@ -1039,7 +1065,7 @@ pub fn compute_ordering(
         // Root-scope EXTERNAL_IO_BEFORE_COMMIT: first IO with a cross-hop edge io→commit.
         let first_io_before_commit = io_with_chains.iter().copied().find(|&ii| {
             let io_occ = &occurrences[ii];
-            edges_from(&io_occ.occurrence_id)
+            edges_from(io_occ, &commit_occ.effect_type)
                 .iter()
                 .any(|e| e.to == commit_occ.occurrence_id)
         });
@@ -1064,7 +1090,7 @@ pub fn compute_ordering(
     // --- IO-occurrence root EXTERNAL_IO_BEFORE_COMMIT (IO-carried). ---
     for &io_idx in &io_with_chains {
         let io_occ = &occurrences[io_idx];
-        let first_commit_edge = edges_from(&io_occ.occurrence_id).iter().find(|e| {
+        let first_commit_edge = edges_from(io_occ, "COMMIT").iter().find(|e| {
             occurrences
                 .iter()
                 .position(|o| o.occurrence_id == e.to)
@@ -1183,9 +1209,12 @@ pub fn compute_ordering(
                     let write_op = write_occ.ordered_op.as_ref();
                     let sink_op = sink_occ.ordered_op.as_ref();
 
-                    let has_cross_hop_must = edges_from(&write_occ.occurrence_id).iter().any(|e| {
-                        e.to == sink_occ.occurrence_id && e.quantifier == Quantifier::MustAllPaths
-                    });
+                    let has_cross_hop_must = edges_from(write_occ, &sink_occ.effect_type)
+                        .iter()
+                        .any(|e| {
+                            e.to == sink_occ.occurrence_id
+                                && e.quantifier == Quantifier::MustAllPaths
+                        });
                     let has_intra_must = same_routine_intra
                         && write_op.is_some()
                         && sink_op.is_some()
@@ -1201,7 +1230,7 @@ pub fn compute_ordering(
                         let c_op = c_occ.ordered_op.as_ref();
                         let c_is_root_local = c_chain.terminal_routine_id == routine_id;
                         let intra_usable = same_routine_intra && c_is_root_local;
-                        let w_before_c = edges_from(&write_occ.occurrence_id)
+                        let w_before_c = edges_from(write_occ, &c_occ.effect_type)
                             .iter()
                             .any(|e| e.to == c_occ.occurrence_id)
                             || (intra_usable
@@ -1220,7 +1249,7 @@ pub fn compute_ordering(
                         // of root-locality).  These two paths are intentionally
                         // different; the corpus case is ws-txn-d47-event-pos.
                         // (al-sem ordering-engine.ts lines 2278-2286 vs line 2441.)
-                        let c_before_sink = edges_from(&c_occ.occurrence_id)
+                        let c_before_sink = edges_from(c_occ, &sink_occ.effect_type)
                             .iter()
                             .any(|e| e.to == sink_occ.occurrence_id)
                             || (intra_usable
@@ -1301,10 +1330,12 @@ pub fn compute_ordering(
             }
 
             // Event-crossed MAY edge: write → sink tagged "event-subscriber-may" (HAZARD #4).
-            let has_event_crossed = edges_from(&write_occ.occurrence_id).iter().any(|e| {
-                e.to == sink_occ.occurrence_id
-                    && e.edge_condition_reasons.contains(&"event-subscriber-may")
-            });
+            let has_event_crossed = edges_from(write_occ, &sink_occ.effect_type)
+                .iter()
+                .any(|e| {
+                    e.to == sink_occ.occurrence_id
+                        && e.edge_condition_reasons.contains(&"event-subscriber-may")
+                });
             if !has_event_crossed {
                 continue;
             }
@@ -1322,7 +1353,7 @@ pub fn compute_ordering(
                 let c_is_root_local = c_chain.terminal_routine_id == routine_id;
                 let intra_usable = same_routine_intra && c_is_root_local;
 
-                let w_before_c = edges_from(&write_occ.occurrence_id)
+                let w_before_c = edges_from(write_occ, &c_occ.effect_type)
                     .iter()
                     .any(|e| e.to == c_occ.occurrence_id)
                     || (intra_usable
@@ -1343,7 +1374,7 @@ pub fn compute_ordering(
                 // corpus coverage is ws-txn-d47-event-pos.
                 // (al-sem ordering-engine.ts line 2441 unconditional vs lines
                 // 2278-2286 gated.)
-                let c_before_sink = edges_from(&c_occ.occurrence_id)
+                let c_before_sink = edges_from(c_occ, &sink_occ.effect_type)
                     .iter()
                     .any(|e| e.to == sink_occ.occurrence_id)
                     || hb.has_edge(&c_occ.occurrence_id, &sink_occ.occurrence_id)

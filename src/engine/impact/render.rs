@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 
 use super::compare::Comparison;
 use super::run::TestsOutcome;
-use crate::engine::l5::routine_rollup::{ONLY_CONFIGURED, plural, thousands};
+use crate::engine::l5::routine_rollup::{ONLY_CONFIGURED, count_words, plural, thousands};
 
 /// The schema name and version.
 pub const SCHEMA: &str = "al-sem.impact";
@@ -545,8 +545,13 @@ fn effects_clause(e: &Value) -> String {
         ("backgroundTasks", "background tasks"),
     ] {
         let n = u(kinds, k);
-        if n > 0 {
-            parts.push(format!("{label} {}", thousands(n)));
+        let some = if k == "errors" {
+            u(e, "errorsForSomeValues")
+        } else {
+            0
+        };
+        if n + some > 0 {
+            parts.push(format!("{label} {}", count_words(n, some)));
         }
     }
     let ev = u(&e["events"], "distinct");
@@ -560,15 +565,11 @@ fn effects_clause(e: &Value) -> String {
             plural(only_events, "event", "events")
         ));
     }
-    let only_kinds: Vec<&str> = crate::engine::l5::routine_rollup::FAMILIES
-        .iter()
-        .filter(|(k, _)| {
-            only["kinds"]
-                .as_array()
-                .is_some_and(|a| a.contains(&json!(k)))
-        })
-        .map(|(_, label)| *label)
-        .collect();
+    let only_kinds = crate::engine::l5::routine_rollup::configured_labels(|k| {
+        only["kinds"]
+            .as_array()
+            .is_some_and(|a| a.contains(&json!(k)))
+    });
     if !only_kinds.is_empty() {
         parts.push(format!("{} {ONLY_CONFIGURED}", only_kinds.join(", ")));
     }

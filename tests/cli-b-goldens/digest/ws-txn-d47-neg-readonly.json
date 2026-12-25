@@ -26,6 +26,28 @@
           {
             "conditionality": "unconditional-on-success",
             "confidence": "static",
+            "detail": {},
+            "evidence": {
+              "column": 8,
+              "excerpt": "Client.Get",
+              "file": "ws:src/Sender.Codeunit.al",
+              "line": 12,
+              "sourceKind": "source"
+            },
+            "factId": "d1af5877645d0bca",
+            "guarantees": [],
+            "provenance": "direct",
+            "scopedGuarantees": [],
+            "transactionContext": "unknown",
+            "type": "ERROR_IMPLICIT",
+            "viaPaths": [
+              []
+            ],
+            "viaPathsTruncated": false
+          },
+          {
+            "conditionality": "unconditional-on-success",
+            "confidence": "static",
             "detail": {
               "method": "Get"
             },
@@ -72,11 +94,11 @@
     "summary": {
       "rootsRequested": 1,
       "rootsResolved": 1,
-      "totalEffects": 1,
+      "totalEffects": 2,
       "totalUnresolved": 0
     },
     "workspaceFingerprint": "9a26de0865bbcbff926a04804ba7498aecbc802ada68e2c5c834dbc7c66ddbd9"
   },
-  "schemaVersion": "2.5.0",
+  "schemaVersion": "2.6.0",
   "volatile": []
 }

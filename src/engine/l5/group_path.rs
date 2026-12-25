@@ -55,6 +55,8 @@ pub struct WitnessTerminal {
     pub operation_id: String,
     pub file: Option<String>,
     pub line: Option<u32>,
+    /// ENG-345: of a platform call that may raise, `call_raises::may_raise_text`. Not serialized.
+    pub(crate) may_raise: Option<String>,
 }
 
 /// One group resource's path (G35, W2-0b).
@@ -351,25 +353,27 @@ impl<'a> GroupPaths<'a> {
 
     /// The witness's terminal operation, with its anchor.
     fn terminal(&self, reach: &LiteralReach<'a>, op: &str) -> WitnessTerminal {
-        let anchor = reach
-            .op_owner(op)
-            .and_then(|o| reach.row_at(o, op))
-            .and_then(|r| {
-                r.record_operations
-                    .iter()
-                    .find(|o| o.id == op)
-                    .map(|o| &o.source_anchor)
-                    .or_else(|| {
-                        r.operation_sites
-                            .iter()
-                            .find(|o| o.id == op)
-                            .map(|o| &o.source_anchor)
-                    })
-            });
+        let owner = reach.op_owner(op).and_then(|o| reach.row_at(o, op));
+        let may_raise = owner
+            .and_then(|r| r.call_sites.iter().find(|c| c.id == op))
+            .and_then(|c| crate::program::model::call_raises::may_raise_text(c, true));
+        let anchor = owner.and_then(|r| {
+            r.record_operations
+                .iter()
+                .find(|o| o.id == op)
+                .map(|o| &o.source_anchor)
+                .or_else(|| {
+                    r.operation_sites
+                        .iter()
+                        .find(|o| o.id == op)
+                        .map(|o| &o.source_anchor)
+                })
+        });
         WitnessTerminal {
             operation_id: op.to_string(),
             file: anchor.map(|a| a.source_unit_id.to_string()),
             line: anchor.map(|a| a.start_line),
+            may_raise,
         }
     }
 

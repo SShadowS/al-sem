@@ -4,6 +4,14 @@
 			"routineId": "11111111-0000-0000-0000-00000000d481:Codeunit:50000#87be6e12ef6d9ff4dbfc63ca7c99925ef35263973d450e98dcb316037967511b",
 			"capabilityFactsDirect": [
 				{
+					"op": "error-implicit",
+					"resourceKind": "error",
+					"confidence": "static",
+					"provenance": "direct",
+					"via": "self",
+					"witnessCallsiteId": "11111111-0000-0000-0000-00000000d481:Codeunit:50000#87be6e12ef6d9ff4dbfc63ca7c99925ef35263973d450e98dcb316037967511b/cs0"
+				},
+				{
 					"op": "send",
 					"resourceKind": "http",
 					"confidence": "unresolved",
@@ -14,15 +22,15 @@
 					},
 					"witnessCallsiteId": "11111111-0000-0000-0000-00000000d481:Codeunit:50000#87be6e12ef6d9ff4dbfc63ca7c99925ef35263973d450e98dcb316037967511b/cs0",
 					"extra": {
-						"kind": "http",
-						"method": "Send",
 						"bodyArgSource": {
-							"kind": "constant-var",
-							"varName": "req",
 							"initializer": {
 								"kind": "unknown"
-							}
-						}
+							},
+							"kind": "constant-var",
+							"varName": "req"
+						},
+						"kind": "http",
+						"method": "Send"
 					}
 				}
 			],

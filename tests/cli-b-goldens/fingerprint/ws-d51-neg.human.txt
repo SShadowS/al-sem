@@ -6,6 +6,10 @@ Codeunit "D51 NegSender"::GetThenError  [public-procedure]
   ui:         "<unknown>"
 
   witnesses:
+    error-implicit error — 1 path shown
+      Path 1/1 shown:
+        call Client.Get at ws:src/Sender.Codeunit.al:13:8
+
     error-throw error — 1 path shown
       Path 1/1 shown:
         direct error-call at ws:src/Sender.Codeunit.al:14:8

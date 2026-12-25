@@ -21,6 +21,39 @@ use crate::engine::l5::snapshot::{TreeApps, TreeRaw, compose_tree, source_less_a
 use crate::program::inputs::WorkspaceInputs;
 use crate::program::model::program_calls::configured_sites_tests::fixture;
 
+/// What `read` gives of the whole tree over `base`.
+pub(super) fn of_tree<T>(
+    base: &R3a5CrossAppBase,
+    read: impl FnOnce(&crate::engine::l5::snapshot::CapabilitySnapshot) -> T,
+) -> T {
+    let model = &base.resolved;
+    let rel = base.rel();
+    let (mut caps, raw) = compose_capabilities(
+        model,
+        rel,
+        det_cone_inputs(model, rel),
+        ConeScope {
+            derived: true,
+            raw: WitnessScope::All,
+        },
+        1,
+    );
+    let pd = std::borrow::Cow::Owned(caps.pd.take().unwrap_or_default());
+    let tree = compose_tree(
+        model,
+        rel.cone(),
+        base.dependency_calls_or_empty(),
+        &caps,
+        TreeRaw::Drain(raw),
+        pd,
+        &TreeApps {
+            names: Default::default(),
+            source_less: source_less_apps(&base.dependency_apps),
+        },
+    );
+    read(&tree)
+}
+
 /// The cross-app base over `ws` and the full digest entries of the routines named `roots`.
 pub(super) fn digest(ws: &Path, roots: &[&str]) -> (R3a5CrossAppBase, Vec<DigestEntryFull>) {
     let inputs = Arc::new(WorkspaceInputs::read(ws, &Default::default()));
@@ -28,35 +61,11 @@ pub(super) fn digest(ws: &Path, roots: &[&str]) -> (R3a5CrossAppBase, Vec<Digest
     let entries = {
         let model = &base.resolved;
         let rel = base.rel();
-        let (mut caps, raw) = compose_capabilities(
-            model,
-            rel,
-            det_cone_inputs(model, rel),
-            ConeScope {
-                derived: true,
-                raw: WitnessScope::All,
-            },
-            1,
-        );
-        let pd = std::borrow::Cow::Owned(caps.pd.take().unwrap_or_default());
-        let tree = compose_tree(
-            model,
-            rel.cone(),
-            base.dependency_calls_or_empty(),
-            &caps,
-            TreeRaw::Drain(raw),
-            pd,
-            &TreeApps {
-                names: Default::default(),
-                source_less: source_less_apps(&base.dependency_apps),
-            },
-        );
         let mut roots: Vec<String> = roots.iter().map(|n| stable(&base, n)).collect();
         roots.sort();
-        let mut effects = crate::engine::l5::digest_cli::digest_effects(
-            &tree, model, &roots, false, false, false,
-        );
-        drop(tree);
+        let mut effects = of_tree(&base, |tree| {
+            crate::engine::l5::digest_cli::digest_effects(tree, model, &roots, false, false, false)
+        });
         let (l4, _) = crate::engine::l4::analysis::build_l4(
             model,
             rel,

@@ -1020,25 +1020,25 @@ fn the_documents_list_an_arms_effects_apart() {
     }
 }
 
-/// A 5.x document read back through `to_v4` says 4.2.0 and carries `conditional`, equal to the
+/// A 5.x document read back through `to_v4` says 4.x and carries `conditional`, equal to the
 /// `--schema 4` document's.
 #[test]
 fn a_rebuilt_v4_document_carries_the_conditional_rows() {
     let (_t, ws) = edited(&[]);
     let digest = json(&ws, &["digest"], "ArmRoot", &[]);
-    assert_eq!(digest["schemaVersion"], "5.1.0");
+    assert_eq!(digest["schemaVersion"], "5.2.0");
     let rebuilt = al_sem::engine::l5::digest_v5::document_to_v4(digest);
     let v4 = json(&ws, &["digest"], "ArmRoot", &["--schema", "4"]);
     let query = json(&ws, &["query", "effects"], "ArmRoot", &[]);
     assert_eq!(query["schemaVersion"], "5.1.0");
     let query_rebuilt = al_sem::engine::l4::query_v5::document_to_v4(query);
     let query_v4 = json(&ws, &["query", "effects"], "ArmRoot", &["--schema", "4"]);
-    for (a, b, at) in [
-        (&rebuilt, &v4, "/payload/entries/0/conditional"),
-        (&query_rebuilt, &query_v4, "/payload/conditional"),
+    for (a, b, at, version) in [
+        (&rebuilt, &v4, "/payload/entries/0/conditional", "4.3.0"),
+        (&query_rebuilt, &query_v4, "/payload/conditional", "4.2.0"),
     ] {
-        assert_eq!(a["schemaVersion"], "4.2.0");
-        assert_eq!(b["schemaVersion"], "4.2.0");
+        assert_eq!(a["schemaVersion"], version);
+        assert_eq!(b["schemaVersion"], version);
         let rows = a.pointer(at).unwrap_or_else(|| panic!("{at}: {a}"));
         assert!(!rows.as_array().unwrap().is_empty(), "{at}");
         assert_eq!(Some(rows), b.pointer(at), "{at}");

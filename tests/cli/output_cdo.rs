@@ -727,11 +727,16 @@ fn cdo_every_spilled_answer_carries_a_small_summary() {
 /// is unseen) and into CTS-CDN code (its `Round` and `SetFilter` calls) add
 /// entries; IssueReminder's core measured 817,815 -> 831,513 (+1.67 %), whole
 /// 886,319. Approved by the orchestrator (2026-12-19), ~1 % margin.
+///
+/// Core raised 2026-12-25 (ENG-345, platform calls that can fail) from 840,000: IssueReminder's
+/// core measured 816,111 -> 840,133 (+2.9 %), whole 892,941. New are the places of errors that
+/// depend on a value (`moreSitesForSomeValues`), and the calls into dependencies and the routines
+/// that reach them. Approved by the orchestrator (2026-12-25), 2 % margin.
 #[test]
 fn cdo_digest_json_fits_its_size_budgets() {
     let Some(a) = cdo_answers() else { return };
     const WHOLE: usize = 1_380_000;
-    const CORE: usize = 840_000;
+    const CORE: usize = 857_000;
     fn strip(v: &mut Value) {
         match v {
             Value::Object(m) => {
@@ -745,7 +750,7 @@ fn cdo_digest_json_fits_its_size_budgets() {
     for label in ["IssueReminder", "RunReportID"] {
         let doc = &a.answers[&format!("{label} digest json")].stdout;
         let mut v: Value = serde_json::from_str(doc).expect("digest JSON");
-        assert_eq!(v["schemaVersion"], "5.1.0", "{label}");
+        assert_eq!(v["schemaVersion"], "5.2.0", "{label}");
         strip(&mut v);
         let core = serde_json::to_string_pretty(&v).unwrap().len() + 1;
         eprintln!(

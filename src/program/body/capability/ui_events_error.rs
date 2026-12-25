@@ -166,6 +166,16 @@ pub(crate) fn implicit_error_call(
     if !cs.platform_firm() {
         return None;
     }
+    // ENG-345: a platform call that raises an error on ordinary data. Before the names below, which
+    // read a `FieldRef.FieldError` as no record's. One whose value is not followed has a fact of
+    // its own (`capability_cone::CALL_MAY_RAISE`).
+    if cs
+        .rare
+        .as_ref()
+        .is_some_and(|x| x.raises == Some(crate::program::body::features::CallRaises::OnData))
+    {
+        return Some("platform call");
+    }
     let in_statement_position = cs.in_statement_position;
     match &cs.callee {
         PCallee::Bare { name } if in_statement_position && name.eq_fold_identifier("evaluate") => {

@@ -1181,6 +1181,54 @@ fn a_rename_and_a_checked_run_only_in_an_arm_are_conditional_rows() {
     );
 }
 
+/// ENG-345: an arm's only error is one a platform call raises for some values: the conditional
+/// row says so. With an error known to be raised in the arm too, the row is that one's, though
+/// the facts of a routine list the other first.
+#[test]
+fn an_error_for_some_values_only_in_an_arm_is_marked() {
+    let row = |arm: &str| {
+        let t = code_and_arm("", arm);
+        let (base, entries) = digest(&t.path().join("ws"), &["Approve"]);
+        let rows = cond(entry(&base, &entries, "Approve"), "ERROR_IMPLICIT");
+        assert_eq!(rows.len(), 1, "{arm}: {rows:?}");
+        (
+            rows[0].resource_id.clone(),
+            rows[0].resource_display.clone(),
+        )
+    };
+    let (open, get) = ("ArmRef.Open(ArmLog.\"No.\");", "ArmLog.Get(1);");
+    let some = |s: &str| Some(s.to_string());
+    assert_eq!(row(open), (some("call-may-raise"), some("for some values")));
+    assert_eq!(row(&format!("{open} {get}")), (None, None));
+    assert_eq!(row(&format!("{get} {open}")), (None, None));
+
+    // The code has only the uncertain one: the arm's known error is a row of its own, the arm's
+    // uncertain one is not, and with a known one in the code neither is. `fingerprint` too.
+    let both = |code: &str, arm: &str| {
+        let t = code_and_arm(code, arm);
+        let ws = t.path().join("ws");
+        let (base, entries) = digest(&ws, &["Approve"]);
+        let e = entry(&base, &entries, "Approve");
+        let by_digest = cond(e, "ERROR_IMPLICIT")
+            .iter()
+            .map(|c| c.resource_id.clone())
+            .collect::<Vec<_>>();
+        let rid = e.routine_id.as_str();
+        let by_fingerprint = super::configured_tree_tests::of_tree(&base, |tree| {
+            let rows = crate::engine::l5::digest::conditional_by_root(tree, [rid].into_iter());
+            let rows = rows.get(rid).into_iter().flatten();
+            rows.filter(|c| c.effect_type == "ERROR_IMPLICIT")
+                .map(|c| c.resource_id.clone())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(by_digest, by_fingerprint, "{code} / {arm}");
+        by_digest
+    };
+    assert_eq!(both(open, get), [None]);
+    assert_eq!(both(open, open), [] as [Option<String>; 0]);
+    assert_eq!(both(get, get), [] as [Option<String>; 0]);
+}
+
 /// sol r2 #1: an arm's `Commit()` under `[CommitBehavior(CommitBehavior::Error)]` is an error
 /// there, as a code commit's row splits into a commit and an implicit error. Only in the arm,
 /// `throws-error` is never `no`: `unknown` by the dispatch. The controls: the same routine
