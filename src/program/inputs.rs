@@ -671,14 +671,6 @@ impl WorkspaceInputs {
             if crate::engine::root_classification::roots_config_bytes_load(b))
     }
 
-    /// Why a `roots.config.json` that exists can't be used as a whole (`None`: no file, or it loads).
-    pub fn roots_config_error(&self) -> Option<String> {
-        match self.roots_config.as_ref()? {
-            Ok(b) => crate::engine::root_classification::roots_config_bytes_error(b),
-            Err(e) => Some(format!("can't be read: {e}")),
-        }
-    }
-
     fn compute_model_instance_id(&self) -> Option<String> {
         let app_id = self.app_id()?;
         self.al_walk.as_ref().ok()?;

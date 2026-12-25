@@ -310,6 +310,73 @@ fn an_entry_is_a_line_and_a_table_with_the_writes_first() {
     assert_eq!(operations(&f).len(), 5);
 }
 
+/// ENG-1110: the severity shown is not that of the operations on temporary records, so they are counted
+/// apart. They are listed because `T9`'s trigger writes a stored table.
+#[test]
+fn an_entry_counts_temporary_records_apart() {
+    let entry = |body: &str| {
+        let al = format!(
+            "    procedure Main()\n    var i: Integer;\n    begin\nfor i := 1 to 9 do\nWork();\n    end;\n\
+             \x20   local procedure Work()\n    var C: Record \"T9\"; T: Record \"T9\" temporary;\n    begin\n\
+             {body}\n    end;\n}}\ntable 51029 \"T9\"\n{{\n    fields {{ field(1; \"No.\"; Code[20]) {{ }} }}\n    \
+             keys {{ key(PK; \"No.\") {{ }} }}\n    trigger OnModify()\n    var L: Record \"T8\";\n    begin\n\
+             L.Insert();\n    end;\n"
+        );
+        let f = only(&al);
+        let entries = listed(&f).into_iter();
+        let of_t9: Vec<String> = entries.filter(|e| e.contains(": T9 (")).collect();
+        let all = operations(&f).into_iter();
+        (of_t9, all.filter(|o| o.ends_with(" on T9")).count())
+    };
+    let (stored, temporary) = ("C.Modify(true);\n", "T.Modify(true);\n");
+    for (body, text, operations) in [
+        (stored.to_string(), "(Modify 1) [medium]", 1),
+        (
+            format!("{temporary}{stored}"),
+            "(Modify 1) [medium]; 1 more on a temporary record",
+            2,
+        ),
+        (
+            format!("{temporary}{stored}{temporary}"),
+            "(Modify 1) [medium]; 2 more on temporary records",
+            3,
+        ),
+        (temporary.repeat(2), "(Modify 2) [info]", 2),
+    ] {
+        let want = vec![format!("+1, calls Work: T9 {text}")];
+        assert_eq!(entry(&body), (want, operations), "{body}");
+    }
+}
+
+/// ENG-1110: a `Get` of a setup table counts as `info`, like an operation on a temporary record. The entry
+/// names the call to the stored one, whichever of the two sorts first.
+#[test]
+fn an_entry_names_the_call_to_the_stored_record() {
+    for (a, b, stored) in [
+        ("T.Modify(true);", "if C.Get('') then;", "Bbb"),
+        ("if C.Get('') then;", "T.Modify(true);", "Aaa"),
+    ] {
+        let callee = |name: &str, body: &str| {
+            format!(
+                "    local procedure {name}()\n    var C: Record \"T9 Setup\"; T: Record \"T9 Setup\" \
+                 temporary;\n    begin\n{body}\n    end;\n"
+            )
+        };
+        let al = format!(
+            "    procedure Main()\n    var i: Integer;\n    begin\nfor i := 1 to 9 do begin\nAaa(); Bbb();\n\
+             end;\n    end;\n{}{}}}\ntable 51029 \"T9 Setup\"\n{{\n    fields {{ field(1; \"No.\"; Code[20]) {{ }} \
+             }}\n    keys {{ key(PK; \"No.\") {{ }} }}\n    trigger OnModify()\n    var L: Record \"T8\";\n    \
+             begin\nL.Insert();\n    end;\n",
+            callee("Aaa", a),
+            callee("Bbb", b)
+        );
+        let entries = listed(&only(&al));
+        let want =
+            format!("+1, calls {stored}: T9 Setup (Get 1) [info]; 1 more on a temporary record");
+        assert!(entries.contains(&want), "{a} {entries:?}");
+    }
+}
+
 fn writes(tables: std::ops::RangeInclusive<u32>) -> String {
     let all: Vec<String> = tables.map(|t| format!("R{t}.Insert();")).collect();
     all.join("\n")

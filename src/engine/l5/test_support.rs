@@ -414,6 +414,7 @@ pub fn empty_resolved() -> Model {
         root_classifications: vec![],
         primary_app: None,
         infra_diagnostics: vec![],
+        roots_config_gaps: vec![],
         workspace_diagnostics: vec![],
         dependency_diagnostics: vec![],
         dependency_package_not_loaded: false,

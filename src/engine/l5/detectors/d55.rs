@@ -268,6 +268,7 @@ mod tests {
             root_classifications: vec![],
             primary_app: None,
             infra_diagnostics: Vec::new(),
+            roots_config_gaps: Vec::new(),
             workspace_diagnostics: Vec::new(),
             dependency_diagnostics: Vec::new(),
             calls: std::sync::Arc::new(crate::program::model::calls::ResolvedCalls::new(

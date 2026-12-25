@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (ENG-1108: commands say what of `roots.config.json` they do not use; `policy check` can now fail on it)
+
+- **Change of behaviour: a gate that was green can turn red.** `alsem policy check` now ends with exit 1 when an
+  entry of `roots.config.json` is wrong: a misspelled kind, no usable `id` or `target`, or a routine that does not
+  exist in an app that is loaded. A renamed procedure is the usual case: its rules used to stop matching without a
+  word. The message names the entry and the reason. A file that can't be read at all stopped the check already.
+- Only a message, and no failure, when the file may well be right: the entry's app is not loaded; its app comes
+  without source and the symbols don't list the routine; the code analysed leaves the routine of a
+  dependency out; or the name has several overloads, of which one counts. That last message says which one counts and
+  gives the `routineId` of the others.
+- Parts of an entry that are ignored get a message too: an `externallyReachable` that is neither true nor false, and
+  an `objectId` or `routineName` beside a `routineId`.
+- `analyze`, `events`, `diff`, `fingerprint`, `digest`, `prove` and `impact` show the same messages among their
+  diagnostics and keep their exit code, with `--strict` too. `impact` lists them with the kind `roots-config`.
+- The letter case of an entry's `objectId` no longer matters. An app id in another case than in `app.json` made the
+  entry useless; such an entry now takes effect, so answers and findings can change with an unchanged file.
+
+### Fixed (ENG-1110: d1's text counted operations on temporary records at the line's severity)
+
+- When a line in a loop reaches both stored and temporary records of one table, `d1-db-op-in-loop` now
+  counts the temporary ones apart: `T (Modify 1) [medium]; 8 more on temporary records`. The text said
+  `T (Insert 8, Modify 1) [medium]`, although each of those eight counts as `info`. The JSON
+  `operations`, the severities, the ids and the fingerprints stay as they were.
+
 ### Fixed (ENG-1107: a broken `roots.config.json` gave a firm `no`)
 
 - `alsem prove … callers-may-run-noninteractive` could say a firm `no` when `roots.config.json` was not JSON, had
