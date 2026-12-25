@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (ENG-1099: an app loaded without source may open a page by its number)
+
+- `prove callers-intercept-errors --no-dependents` said `no` for page code although our code hands the page's
+  number (`Mgt.TryOpen(Page::X)`) to an app that is loaded without source. That app may open the page inside a
+  TryFunction and catch the error. The answer is now `unknown` (`order-unknown`), and the reason names the page,
+  the line and the first such app. What counts as handing the number on:
+  - `Page::X` anywhere but in a comparison, an attribute or as the page `Page.Run` or `Page.RunModal` opens;
+  - a plain number given directly to an event, to a call that may land in such an app, or to one `alsem` can't place
+    (`Id := 50121; Mgt.TryOpen(Id)` and `Setup.Validate("Page ID", 50121)` aren't followed);
+  - `ObjectId()` of a page; where `alsem` finds no type for what stands before it, it may be any page's number;
+  - a page a table names as its `LookupPageId` or `DrillDownPageId`;
+  - outside a routine (a field's source, a property), a call with arguments that has the name of a routine of such
+    an app, or that gets `Page::X` or `ObjectId`: it may be any page's number.
+- The same question said `no` for the code of a page extension on a page that itself belongs to an app without
+  source. That app may open its own page inside a TryFunction, so the answer is now `unknown` too.
+- Where the number is not handed on, the `no` stays, but it names the app: `assumedUnseenCode` has the new kind
+  `unread-app-opens-page`, since such an app may still get the number from data, or open the page by name when it
+  depends on ours. Both points hold for every app loaded without source that has an object able to hold code,
+  whether anything in it is public or not. An app without such an object, such as Microsoft's empty `Application`,
+  is not named and blocks nothing.
+- **Known limit:** for all `callers-…` questions, a codeunit or report number handed to an app that is loaded
+  without source isn't followed.
+
 ### Fixed (ENG-1092: a table event's subscriber counted as running for a record that is always temporary)
 
 - A subscriber that starts with `if Rec.IsTemporary() then exit;` no longer counts as running for an operation on a

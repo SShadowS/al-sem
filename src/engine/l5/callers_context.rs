@@ -76,6 +76,11 @@
 //! closing ones inside `Close`, so it can catch more. Other page code blocks a `no`, and so does a loaded
 //! test that may take the page. A `no` says that it is about the client.
 //!
+//! An app that is loaded without source may open a page in a trap by its number, which no symbol shows
+//! (ENG-1099). Where our code hands the number on (`Mgt.TryOpen(Page::X)`), that blocks a `no`;
+//! elsewhere the `no` names the app as an assumption ([`UNREAD_APP_OPENS_PAGE`]). Known limit: a
+//! codeunit or report number handed to such an app isn't followed (ENG-1131).
+//!
 //! # Non-interactive (§6.5)
 //!
 //! Independent of a UI kind. A path is a witness when it reaches an entry no
@@ -1483,6 +1488,13 @@ pub struct UnseenCode {
 /// ENG-322: code that opens a page chosen at run time, and what calls it.
 const OPENS_ANY_PAGE: (&str, &str) = ("opens-any-page", "code that may open any page");
 
+/// ENG-1099: a loaded app without source: it may open a page by a number the source does not show,
+/// such as one a user typed into setup data.
+const UNREAD_APP_OPENS_PAGE: (&str, &str) = (
+    "unread-app-opens-page",
+    "an app without source that may open the page",
+);
+
 impl PageOpeners {
     fn get<'k>(cx: &CallersCx<'k>, ix: &Index<'k>, modal_only: bool) -> std::borrow::Cow<'k, Self> {
         use std::borrow::Cow;
@@ -1585,6 +1597,9 @@ struct Visitor<'a, 'c> {
     newly_judged: bool,
     /// The pages an app that is not loaded may open ([`Self::past_page_code`]).
     open_pages: BTreeSet<String>,
+    /// ENG-1099: the walk went past a page that a loaded app without source could open, though the
+    /// source hands its number to no one.
+    unread_opener: bool,
     /// The state [`Self::eval`] is asked for, as the walk reached it: a witness's path starts there
     /// (an edge of a page changes the bits it is judged by).
     walked: Option<WalkState>,
@@ -1978,6 +1993,7 @@ impl<'a, 'c> Visitor<'a, 'c> {
             met_page: false,
             newly_judged: false,
             open_pages: BTreeSet::new(),
+            unread_opener: false,
             walked: None,
             unsure_test: None,
             blocks: Vec::new(),
@@ -4273,6 +4289,31 @@ impl Visitor<'_, '_> {
                 None,
             );
         }
+        // ENG-1099: an app that is loaded, but whose code nobody can read, may do the same with the
+        // page's number.
+        let apps = g.unread_page_openers();
+        if next.is_some() && !apps.is_empty() {
+            let page = self.ix.display(g, st.from);
+            let owner = apps.iter().find(|(a, _)| g.node_app(st.from) == Some(*a));
+            let (why, at) = if let Some((_, app)) = owner {
+                let why = format!("it belongs to {app}, an app without source, which may open it");
+                (Some(why), None)
+            } else if let Some(((path, line), named)) = g.page_number_out(st.from) {
+                let names: Vec<String> = apps.iter().map(|(_, name)| name.clone()).collect();
+                let app = assumed_kind("an app without source", names.len(), &names);
+                let what = if named { "its" } else { "any page's" };
+                let why = format!("{path}:{line} may hand on {what} number, and {app} may open it");
+                (Some(why), Some((path.clone(), *line)))
+            } else {
+                (None, None)
+            };
+            if let Some(why) = why {
+                let detail = format!("{page}: {why} inside a trap");
+                self.block("order-unknown", format!("{page}|number"), detail, at);
+            } else {
+                self.unread_opener = true;
+            }
+        }
         next
     }
 
@@ -4888,6 +4929,17 @@ fn answer_once<'a>(
     // Only a `no` needs it.
     if v.newly_judged && v.witness_count == 0 && v.blocked_counts.is_empty() {
         v.collectible_below(roots);
+    }
+    if v.unread_opener {
+        let apps = g.unread_page_openers();
+        let app = UnseenCode {
+            kind: UNREAD_APP_OPENS_PAGE,
+            count: apps.len(),
+            examples: (apps.iter().take(OPENERS_NAMED))
+                .map(|(_, name)| name.clone())
+                .collect(),
+        };
+        unseen_code.insert(0, app);
     }
     // With nothing found above it, whether the Commit runs decides nothing.
     if v.uncertain_witness_count > 0 || !v.blocked_counts.is_empty() {

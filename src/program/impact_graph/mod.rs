@@ -566,6 +566,34 @@ pub(crate) fn apps_without_source(graph: &ProgramGraph) -> std::collections::BTr
     of(true).filter(|a| !with_source.contains(a)).collect()
 }
 
+/// ENG-1099: the [`apps_without_source`] whose code may open a page: not one without any object that
+/// holds code, such as Microsoft's empty `Application`, nor the platform's own `System`, which opens
+/// no page of an app.
+pub(crate) fn unread_page_openers(graph: &ProgramGraph) -> std::collections::BTreeSet<AppRef> {
+    use al_syntax::ir::ObjectKind as K;
+    let mut apps = apps_without_source(graph);
+    apps.retain(|&a| {
+        let guid = &graph.apps.resolve(a).guid;
+        !(crate::dependencies::MS_PLATFORM_TIER.iter())
+            .any(|(id, _)| al_syntax::eq_fold_identifier(guid, id))
+            && graph.objects.iter().any(|o| {
+                let code = !matches!(
+                    o.id.kind,
+                    K::Enum
+                        | K::EnumExtension
+                        | K::Interface
+                        | K::ControlAddIn
+                        | K::Entitlement
+                        | K::PermissionSet
+                        | K::PermissionSetExtension
+                        | K::Profile
+                );
+                o.id.app == a && code
+            })
+    });
+    apps
+}
+
 fn hash_id(prefix: &str, parts: &[&str]) -> String {
     let mut buf = String::new();
     for p in parts {
