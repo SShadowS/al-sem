@@ -67,8 +67,8 @@
 //!   — a test -> its codeunit (its `OnRun` runs first);
 //! - `Open` edges: `unresolved`, `dynamic`, `dispatchingBuiltin` (into a hub),
 //!   `parseRecovered`, `codeLost` (every other routine, when a file lost code:
-//!   ENG-593), `coverageMiss` (into `h:any`), `opaqueBody` (symbol-only
-//!   code -> its app's callbacks hub), `hubExpansion` (hub -> what it stands for).
+//!   ENG-593), `coverageMiss` (into `h:any`), `opaqueBody` (code of
+//!   an app without source -> its callbacks hub), `hubExpansion` (hub -> what it stands for).
 //!
 //! `confidence`: `Resolved` (runs whenever the caller runs the site),
 //! `OverApprox` (may run: a candidate set, a condition, a rule above), `Open`.
@@ -552,6 +552,18 @@ fn histogram_json(h: &Histogram) -> Value {
 pub(crate) fn app_identity(graph: &ProgramGraph, app: AppRef) -> (String, String) {
     let id = graph.apps.resolve(app);
     (id.guid.to_ascii_lowercase(), id.name.clone())
+}
+
+/// The apps loaded without source. A control add-in has no AL source, so an app with source has
+/// its add-ins from its symbols too: that alone does not make it one.
+pub(crate) fn apps_without_source(graph: &ProgramGraph) -> std::collections::BTreeSet<AppRef> {
+    let of = |symbol_only: bool| {
+        (graph.objects.iter())
+            .filter(move |o| (o.tier == TrustTier::SymbolOnly) == symbol_only)
+            .map(|o| o.id.app)
+    };
+    let with_source: HashSet<AppRef> = of(false).collect();
+    of(true).filter(|a| !with_source.contains(a)).collect()
 }
 
 fn hash_id(prefix: &str, parts: &[&str]) -> String {
