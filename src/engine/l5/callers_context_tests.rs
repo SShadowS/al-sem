@@ -1481,6 +1481,168 @@ fn no_roots_config_blocks_no() {
     assert_eq!(answer(&v), "no", "{v:#}");
 }
 
+/// ENG-1107: what `roots.config.json` names and the overlay leaves out may be the way in, so it keeps
+/// a `no` out and says what is wrong. `Ask` is reached from `RunJob` only.
+#[test]
+fn a_dropped_root_of_the_config_blocks_no() {
+    let jobs = r#"codeunit 50140 "Pw Core"
+{
+    Access = Internal;
+    procedure Ask()
+    begin
+    end;
+}
+codeunit 50141 "Pw Jobs"
+{
+    Access = Internal;
+    procedure RunJob()
+    var
+        C: Codeunit "Pw Core";
+    begin
+        C.Ask();
+    end;
+    procedure Other()
+    begin
+    end;
+    procedure Two()
+    begin
+    end;
+    procedure Two(I: Integer)
+    var
+        C: Codeunit "Pw Core";
+    begin
+        C.Ask();
+    end;
+}
+"#;
+    let install = r#"codeunit 50142 "Pw Setup"
+{
+    Subtype = Install;
+    Access = Internal;
+    trigger OnInstallAppPerCompany()
+    var
+        C: Codeunit "Pw Core";
+    begin
+        C.Ask();
+    end;
+}
+"#;
+    let on = |name: &str| {
+        format!(
+            r#"{{"objectId":"0a5e0000-0000-0000-0000-00000000a001/Codeunit/50141","routineName":"{name}"}}"#
+        )
+    };
+    let entry = |id: &str, name: &str, kind: &str| {
+        format!(
+            r#"{{"id":"{id}","target":{},"kinds":["{kind}"]}}"#,
+            on(name)
+        )
+    };
+    let file = |entries: &[String]| format!(r#"{{"version":1,"roots":[{}]}}"#, entries.join(","));
+    let job = "job-queue-entrypoint";
+    let ask = |al: &[(&str, &str)], config: Option<&str>| {
+        let w = ws(al);
+        if let Some(text) = config {
+            std::fs::write(w.path().join("roots.config.json"), text).unwrap();
+        }
+        let question = "callers-may-run-noninteractive";
+        prove_both(w.path(), "Pw Core::Ask", question, false)
+    };
+    let plain = [("J.al", jobs)];
+    let good = file(&[entry("a", "RunJob", job)]);
+    let other = file(&[entry("a", "Other", job)]);
+    for (config, want) in [(&good, "yes"), (&other, "no"), (&file(&[]), "no")] {
+        let (v, _) = ask(&plain, Some(config));
+        assert_eq!(answer(&v), want, "{config}: {v:#}");
+        assert!(blocked(&v).is_empty(), "{config}: {v:#}");
+    }
+
+    // Two entries for one routine add up, in either order.
+    let first = entry("a", "RunJob", job);
+    let second = entry("b", "RunJob", "public-procedure");
+    for entries in [[first.clone(), second.clone()], [second, first]] {
+        let (v, _) = ask(&plain, Some(&file(&entries)));
+        assert_eq!(answer(&v), "yes", "{entries:?}: {v:#}");
+    }
+
+    let right = entry("a", "Other", job);
+    for (config, why) in [
+        ("{ not json".to_string(), "not valid JSON"),
+        (String::new(), "not valid JSON"),
+        (good.replace(":1,", ":2,"), "\"version\" is not 1"),
+        (r#"{"version":1}"#.to_string(), "no \"roots\" list"),
+        (
+            file(&[entry("b", "RunJob", "job-queue-entrypont")]),
+            "entry \"b\": unknown kind \"job-queue-entrypont\"",
+        ),
+        (
+            file(&[entry("b", "RunJbo", job)]),
+            "entry \"b\": no routine RunJbo of",
+        ),
+        // One right entry beside a wrong one.
+        (
+            file(&[right.clone(), entry("b", "RunJbo", job)]),
+            "entry \"b\": no routine RunJbo of",
+        ),
+        (
+            file(&[right.clone(), entry("a", "RunJob", job)]),
+            "entry 2: the id \"a\" is used twice",
+        ),
+        (
+            file(&[right.clone(), "7".into()]),
+            "entry 2: not a JSON object",
+        ),
+        (
+            file(&[
+                right.clone(),
+                entry("b", "RunJob", job).replace("\"id\"", "\"Id\""),
+            ]),
+            "entry 2: no \"id\"",
+        ),
+        (
+            file(&[entry("b", "RunJob", job).replace("routineName", "routine")]),
+            "entry \"b\": \"target\" needs",
+        ),
+        (
+            file(&[entry("b", "RunJob", job).replace("kinds", "kind")]),
+            "entry \"b\": no \"kinds\" list",
+        ),
+        (
+            file(&[format!(
+                r#"{{"id":"b","target":{},"kinds":[]}}"#,
+                on("RunJob")
+            )]),
+            "entry \"b\": \"kinds\" is empty",
+        ),
+    ] {
+        let (v, human) = ask(&plain, Some(&config));
+        assert_eq!(answer(&v), "unknown", "{config}: {v:#}");
+        assert_eq!(blocked(&v), ["publication-unknown"], "{config}: {v:#}");
+        let detail = v["payload"]["result"]["blockedBy"][0]["detail"].as_str();
+        let want = format!("roots.config.json: {why}");
+        assert!(
+            detail.unwrap().starts_with(&want),
+            "want {want}: {detail:?}"
+        );
+        let narrow = human.lines().find(|l| l.contains("to narrow it:"));
+        assert!(narrow.unwrap().contains(&want), "want {want}: {human}");
+    }
+
+    // Two overloads: only one of them counts as a root.
+    let (v, _) = ask(&plain, Some(&file(&[entry("b", "Two", job)])));
+    assert_eq!(answer(&v), "unknown", "{v:#}");
+    let detail = v["payload"]["result"]["blockedBy"][0]["detail"].as_str();
+    let want = "roots.config.json: entry \"b\": 2 routines are Two of";
+    assert!(detail.unwrap().starts_with(want), "{detail:?}");
+
+    // A `yes` that needs no file stays.
+    let with_install = [("J.al", jobs), ("I.al", install)];
+    for config in [None, Some("{ not json"), Some(good.as_str())] {
+        let (v, _) = ask(&with_install, config);
+        assert_eq!(answer(&v), "yes", "{config:?}: {v:#}");
+    }
+}
+
 /// ENG-348: an API query's trigger runs in a web service call, a plain query's in the call that
 /// opens it. A sure caller beats an open one (a codeunit run by a variable id).
 #[test]

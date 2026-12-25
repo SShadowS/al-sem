@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (ENG-1107: a broken `roots.config.json` gave a firm `no`)
+
+- `alsem prove … callers-may-run-noninteractive` could say a firm `no` when `roots.config.json` was not JSON, had
+  another `version`, or held an entry with a misspelled kind or routine: any file that could be read counted as "we
+  know what is published". The answer is now `unknown` (`publication-unknown`) as soon as one thing the file names
+  is not used, and it says which entry and why. `alsem explain` shows the same.
+- That includes an entry whose routine is not in the code analysed.
+- An entry that fits several overloads of a name now gives `unknown` too, although the file looks correct: only one
+  of the overloads counts as an entry point. Name the routine by its `routineId` instead.
+- A `yes` found without the file stays, and so does a `no` with a correct file.
+
+### Fixed (ENG-1094: `alsem policy check` ignored `roots.config.json`)
+
+- `alsem policy check` now reads the roots that `roots.config.json` names, as `analyze` and `prove` do. Rules on
+  `web-service-exposed` or `job-queue-entrypoint` could never match before: the built-in
+  `api-no-interactive-ui`, `api-no-user-dynamic-dispatch`, `exposed-root-no-isolated-storage-write` and
+  `exposed-root-no-direct-ledger-write` said nothing about a codeunit published as a web service. A gate that
+  reads the findings can now fail on them.
+- Several entries for the same routine now add up, in every command that reads the file. The last one used to
+  replace the others without a word: a codeunit listed as a web service and then as a job queue entry was only a job
+  queue entry.
+- When `roots.config.json` exists but can't be used as a whole (unreadable, no JSON object, a `version` other than
+  1, no `roots` list), `alsem policy check` now stops with exit code 1 and names the reason. Such a file used to be
+  ignored without a word. Without a file, and with `--no-policy`, nothing changes.
+
 ### Fixed (TLS-498: `build-host` reported a green run whose files had not all arrived)
 
 - `scripts/build-host run --fetch` ends with **74** when the command passed but a fetched file did not
