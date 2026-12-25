@@ -2816,7 +2816,7 @@ impl ConeVisitor for Visitor<'_, '_> {
         let what = match ch {
             HiddenChannel::Universal => "the universal hub (a caller of every node)".to_string(),
             HiddenChannel::Flag("expressionCaller") => {
-                "an expression outside a routine may call it".to_string()
+                "an expression al-sem does not follow may call it".to_string()
             }
             HiddenChannel::Flag(f) => f.to_string(),
         };
@@ -2923,7 +2923,7 @@ impl ConeVisitor for Visitor<'_, '_> {
     }
 
     fn step(&mut self, _g: &SitedGraph, from: WalkState, site: SiteIx) -> Option<u8> {
-        if self.page_event(from, site) {
+        if self.page_event(from, site) || self.exits_for_its_record(from, site) {
             return None;
         }
         if self.q == CallersQuestion::PendingWrites && from.ext & PENDING != 0 {
@@ -2961,6 +2961,26 @@ impl ConeVisitor for Visitor<'_, '_> {
 }
 
 impl Visitor<'_, '_> {
+    /// ENG-1092: whether `site` raises a table event for a record that every caller hands over as a
+    /// temporary one, and the subscriber `from` came from exits for that. The walk itself stops only where
+    /// the operation's own record is temporary (`reverse::site_guard`).
+    fn exits_for_its_record(&self, from: WalkState, site: SiteIx) -> bool {
+        use crate::program::table_event_guard::EntryExits;
+        let temporary = &self.ix.model.calls.temporary_operations;
+        if from.guard & EntryExits::TEMPORARY_REC.bits() == 0 || temporary.is_empty() {
+            return false;
+        }
+        let g = self.cx.g;
+        let st = &g.sites()[site as usize];
+        let Some(a) = st.anchor.filter(|_| st.boundary != Boundary::EventDispatch) else {
+            return false;
+        };
+        let unit = g.unit(a.unit);
+        let rows = self.ix.rows_of(g, st.from).into_iter();
+        let mut bodies = rows.filter_map(|r| body_site(r, unit, &a));
+        bodies.any(|b| matches!(b, BodySite::Record(o) if temporary.contains(&o.id)))
+    }
+
     /// Whether `site` is a page's lifecycle edge, where the walk stops. An
     /// open page runs its triggers and actions on user events, after the code
     /// that opened it has finished: the opener's transaction and its error

@@ -3599,7 +3599,7 @@ impl DirectCallers {
     /// caller may be missing.
     fn tail(&self, reach: String) -> String {
         if self.expression {
-            reach + "; an expression outside a routine may call it"
+            reach + "; an expression al-sem does not follow may call it"
         } else if self.lost {
             reach + "; code al-sem could not parse may call it"
         } else {

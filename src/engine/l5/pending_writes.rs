@@ -1679,6 +1679,89 @@ impl Handed {
     }
 }
 
+/// `e` as the search for what callers hand over reads it.
+fn handing_call<'a>(
+    calls: &crate::program::model::calls::ResolvedCalls,
+    e: &'a crate::program::model::calls::CallEdge,
+) -> Option<crate::engine::l5::closed_world_temp::Call<'a>> {
+    Some(crate::engine::l5::closed_world_temp::Call {
+        from: &e.from,
+        to: e.to.as_deref()?,
+        kind: e.dispatch_kind.as_str(),
+        callsite_id: Some(&e.callsite_id),
+        operation_id: Some(&e.operation_id),
+        // Nor does a call that may run the platform's method instead prove a record temporary.
+        configured: calls.configured.arm(&e.from, &e.callsite_id).is_some()
+            || !crate::engine::l4::combined_graph::typed_cone_carries(e),
+        followed: false,
+    })
+}
+
+/// ENG-1092: those of `asked`, parameters of `local` procedures, that are handed a temporary record in
+/// every call. Read before the cross-app cut: every call of a loaded routine is there, and
+/// `callers_left_out` names the routines with one that is not loaded. Only a `local` procedure's callers
+/// are all known, so a parameter that comes through any other routine is not proven.
+pub(crate) fn always_handed_temporary<'a>(
+    model: &'a crate::program::model::workspace::Model,
+    asked: &HashSet<(&'a str, u32)>,
+    callers_left_out: &HashSet<String>,
+) -> HashSet<(&'a str, u32)> {
+    use crate::engine::l5::closed_world_temp::{UnresolvedCalls, passed, passed_to_params};
+    use crate::program::model::taxonomy::DispatchKind;
+    let rows = &model.workspace.routines;
+    let edges = (model.calls.all_edges()).expect("asked before the cross-app cut");
+    // Their own objects hold every caller that counts, up to the first routine that is not `local`.
+    let ids: HashSet<&str> = asked.iter().map(|&(r, _)| r).collect();
+    let asking = rows.iter().filter(|r| ids.contains(r.id.as_str()));
+    let objects: HashSet<&str> = asking.map(|r| r.object_id.as_str()).collect();
+    let own = || {
+        rows.iter()
+            .filter(|r| objects.contains(r.object_id.as_str()))
+    };
+    let own_edges = || {
+        edges
+            .iter()
+            .filter(|e| objects.contains(rows[e.from_ix.get()].object_id.as_str()))
+    };
+    // A call with a target among several is no caller of a `local` procedure beside them: no interface
+    // reaches one. The edge of an event the platform raises says nothing about the call's own target.
+    let resolved: HashSet<&str> = own_edges()
+        .filter(|e| e.to.is_some() && e.dispatch_kind != DispatchKind::PlatformEvent)
+        .map(|e| e.callsite_id.as_str())
+        .collect();
+    // The arms of a caller split by `#if` may pass different records.
+    let from_split: HashSet<&str> = own_edges()
+        .filter(|e| rows[e.from_ix.get()].body_is_split())
+        .filter_map(|e| e.to.as_deref())
+        .collect();
+    let unresolved = UnresolvedCalls::among(own(), &resolved, &model.calls.platform_sites);
+    let unseen = |r: &ModelRoutine| {
+        let all_seen = r.access_modifier.as_deref() == Some("local")
+            && !callers_left_out.contains(&r.id)
+            && !from_split.contains(r.id.as_str())
+            && !unresolved.may_call(r)
+            && !model.may_have_unseen_caller(r);
+        if all_seen { 0 } else { passed::UNSEEN }
+    };
+    let calls: Vec<_> = own_edges()
+        .filter_map(|e| handing_call(&model.calls, e))
+        .collect();
+    let all = passed_to_params(
+        asked.iter().copied(),
+        &own().map(|r| (r.id.as_str(), r)).collect(),
+        &crate::program::model::projection::ArmRows::build_from(own()),
+        &crate::program::model::workspace::table_by_id_preferring_real(&model.workspace.tables),
+        &calls,
+        &unseen,
+    );
+    // Not `Passed::doubted`: that is a doubt whether the record may be temporary too.
+    asked
+        .iter()
+        .filter(|p| all.real.get(p) == Some(&passed::TEMPORARY))
+        .copied()
+        .collect()
+}
+
 /// ENG-1026: what the callers of each routine hand its record parameters, for the whole model: physical
 /// once one of them does, temporary only when all do, none is unseen and the parameter is declared
 /// `temporary` ([`declares_temporary`]), undecided otherwise.
@@ -1738,20 +1821,7 @@ impl HandedRecords {
         let edges: Vec<Call<'_>> = calls
             .kept_edges()
             .iter()
-            .filter_map(|e| {
-                Some(Call {
-                    from: &e.from,
-                    to: e.to.as_deref()?,
-                    kind: e.dispatch_kind.as_str(),
-                    callsite_id: Some(&e.callsite_id),
-                    operation_id: Some(&e.operation_id),
-                    // Nor does a call that may run the platform's method instead prove a record
-                    // temporary.
-                    configured: calls.configured.arm(&e.from, &e.callsite_id).is_some()
-                        || !crate::engine::l4::combined_graph::typed_cone_carries(e),
-                    followed: false,
-                })
-            })
+            .filter_map(|e| handing_call(calls, e))
             .chain(
                 cone.iter()
                     .filter(|e| by_id.get(e.from.as_str()).is_some_and(|r| !calls.keeps(r)))

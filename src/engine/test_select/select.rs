@@ -386,8 +386,8 @@ pub(crate) fn hidden_class(
         "expressionCaller" => (
             "expression-caller",
             true,
-            "an expression outside a routine (a page field's source, a property value) may \
-             call it, and no call site shows that",
+            "an expression al-sem does not follow (a page field's source, a property value, an \
+             `#if` arm it does not read) may call it, and no call site shows that",
         ),
         // `unmodeledRecordTrigger` is no longer emitted (ENG-15 closed F5).
         _ => ("other", true, "a way to run no site shows"),

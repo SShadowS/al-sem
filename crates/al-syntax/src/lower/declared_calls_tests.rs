@@ -25,6 +25,90 @@ fn calls(src: &str) -> Vec<String> {
         .collect()
 }
 
+/// ENG-581: the calls of every arm, wherever an `#if` stands inside an expression of a routine. Breaks:
+/// each kind left out of `Walk::code` fails its row.
+#[test]
+fn an_if_inside_an_expression_of_a_routine_gives_the_calls_of_every_arm() {
+    let of = |object: &str, body: &str| {
+        let src = format!(
+            "{object}\n{{\n    procedure P()\n    var\n        I: Integer;\n        Ok: Boolean;\n    begin\n{body}\n    end;\n}}\n"
+        );
+        let status = crate::parse(&src).parse_status;
+        assert_eq!(status, crate::ir::ParseStatus::Clean, "{src}");
+        calls(&src)
+    };
+    let mut wrong = Vec::new();
+    for (row, body) in [
+        (
+            "an operand",
+            "I := 1 +\n#if X\nOne()\n#else\nTwo()\n#endif\n;",
+        ),
+        (
+            "a tail",
+            "I := 1\n#if X\n+ One()\n#endif\n#if Y\n+ Two()\n#endif\n;",
+        ),
+        (
+            "a prefix",
+            "I :=\n#if X\nOne() +\n#else\nTwo() +\n#endif\n1;",
+        ),
+        (
+            "a list element",
+            "Ok := I in [\n1\n#if X\n, One()\n#else\n, Two()\n#endif\n];",
+        ),
+        (
+            "a case label",
+            "case I of\n1,\n#if X\nOne(),\n#else\nTwo(),\n#endif\n2: Ok := true;\nend;",
+        ),
+        (
+            "the last argument with the closing parenthesis",
+            "Take(1,\n#if X\nOne());\n#else\nTwo());\n#endif",
+        ),
+    ] {
+        let got = of("codeunit 50100 C", body);
+        if got != [".#if: One/0", ".#if: Two/0"] {
+            wrong.push((row, got));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    // A statement `#if` is read in every arm: its calls are call sites.
+    let whole = "One();\n#if X\nTwo();\n#else\nThree();\n#endif";
+    assert!(of("codeunit 50100 C", whole).is_empty());
+    let operand = "I := 1 +\n#if X\n2\n#else\nOne()\n#endif\n;";
+    assert_eq!(of("page 50100 C", operand), [".#if: One/0"]);
+    // Where an `#if` splits a statement, only the names the body loses. Breaks: each match arm.
+    for (body, want) in [
+        (
+            "#if X\nOne(I,\n#else\nTwo(I,\n#endif\n2);",
+            &[".#if: One/1", ".#if: Two/1"][..],
+        ),
+        (
+            "#if X\nif One then\n#else\nif not Two then\n#endif\nI := 1;",
+            &[".#if: One/-", ".#if: Two/-"],
+        ),
+        (
+            "#if X\nif One() then\n#else\nif Two() then\n#endif\nI := 1;",
+            &[],
+        ),
+        (
+            "I := 1 +\n#if X\n2\n#else\nOne()::A\n#endif\n;",
+            &[".#if: One/0"],
+        ),
+        ("I := 1 +\n#if X\n2\n#else\nOne::A\n#endif\n;", &[]),
+    ] {
+        let got = of("codeunit 50100 C", body);
+        if got != want {
+            wrong.push((body, got));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    // As deep as it is long: no recursion, or the stack runs out.
+    let long = format!(
+        "I := 1 +\n#if X\n2\n#else\nOne(){}\n#endif\n;",
+        " + 1".repeat(20_000)
+    );
+    assert_eq!(of("codeunit 50100 C", &long), [".#if: One/0"]);
+}
+
 #[test]
 fn a_page_reads_sources_and_properties_and_no_code() {
     let got = calls(

@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (ENG-1092: a table event's subscriber counted as running for a record that is always temporary)
+
+- A subscriber that starts with `if Rec.IsTemporary() then exit;` no longer counts as running for an operation on a
+  `local` procedure's `var` parameter when every caller hands that parameter a temporary record. `prove`, `explain`,
+  `digest`, `query effects` and the detectors no longer list what that subscriber would do.
+- The keyword `temporary` on the parameter alone still proves nothing. The subscriber stays when one caller hands
+  over a stored record, when nobody calls the procedure, or when a caller may be missing: a call that does not
+  resolve, one that holds an `#if`, code lost to a syntax error, a dependency routine that was not loaded, or a way
+  through a procedure that is not `local`.
+- `prove … callers-have-pending-writes` and the other questions about a routine's callers no longer reach the
+  subscriber through such an operation, as they already did not where the record itself is declared temporary.
+- `alsem graph`, `alsem impact` and `alsem events table` go on naming the subscriber.
+
+### Fixed (ENG-1091: a firm `no` although an event may be raised with a stored record)
+
+- A `local` event counts as raised only with temporary records when every raise passes one. al-sem did not notice
+  that a raise was missing from what it read: one in a dependency routine the workspace never reaches, in code
+  lost to a syntax error, or in a call that holds an `#if`. The subscriber's write then counted as temporary, and
+  `alsem prove … callers-have-pending-writes` could say a firm `no`. The answer is now `unknown`.
+- `impact`'s `summarySchema` is now 34 (this and ENG-1092).
+
+### Fixed (ENG-581, first step: a call in an `#if` inside an expression counted as no call at all)
+
+- Where an `#if` stands inside an expression (`X := 1 + #if A 1 #else Total() #endif;`, a list element, a `case`
+  label, a call's last arguments), al-sem reads one arm at most. Where one splits a call or an `if`, it lost the other
+  arm's procedure name or a condition that is only a name. A routine called only there looked as if nobody called it.
+  It now counts as one that somebody al-sem does not see may call: for `prove`, `explain`, the code
+  lens, d14 and test selection, and `alsem graph` marks it `expressionCaller`. The call itself still makes no edge,
+  and an object run or a record operation in the arm that is not read still leaves no trace.
+- The reason "an expression outside a routine may call it" now reads "an expression al-sem does not follow may call
+  it".
+
 ### Changed (ENG-1108: commands say what of `roots.config.json` they do not use; `policy check` can now fail on it)
 
 - **Change of behaviour: a gate that was green can turn red.** `alsem policy check` now ends with exit 1 when an

@@ -279,6 +279,8 @@ mod cli_eng09_checked_run_commit;
 mod cli_eng1023_severity;
 mod cli_eng1059_own_object_run;
 mod cli_eng1068_missing_apps_in_header;
+mod cli_eng1091_event_raises_not_seen;
+mod cli_eng1092_temporary_table_event;
 mod cli_eng10_write_in_try;
 mod cli_eng12_record_ops;
 mod cli_eng131_event_fold;

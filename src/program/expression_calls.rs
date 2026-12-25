@@ -19,6 +19,10 @@
 //! - **Any other receiver** (an interface, a call's result, a variable al-sem does not
 //!   see, any variable inside a request page, which may declare its own): every routine
 //!   of that name that is not `local`, and the object's own.
+//!
+//! ENG-581: an `#if` inside an expression of a routine's code is read from one arm at most, so a call
+//! in another arm makes no edge either: its names are marked here too ([`DeclaredCall::in_code`]), each
+//! as in the last case unless its receiver is `this`. They are no expression that a run evaluates.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -157,7 +161,7 @@ pub(crate) fn expression_calls<'a>(
                         && (c.args.is_some() || r.id.params_count == 0)
                         && (r.access != Access::Local || *object == own)
                     {
-                        calls_code = true;
+                        calls_code |= !c.in_code();
                         out.called.insert(r.id.clone());
                         // The lookup shows one declaration of an `#if`-split
                         // routine; any of them may be the one built.
@@ -183,7 +187,8 @@ pub(crate) fn expression_calls<'a>(
                             .map(|r| r.id.name_lc.to_string())
                             .collect::<HashSet<String>>()
                     });
-                    calls_code |= c.args.is_some() || bare_routines.contains(&name);
+                    calls_code |=
+                        !c.in_code() && (c.args.is_some() || bare_routines.contains(&name));
                     *out.anywhere.entry(name).or_default() |= c.args.is_some();
                 }
             }
@@ -233,7 +238,8 @@ pub(crate) fn unplaced(graph: &ProgramGraph, units: &[&[ParsedUnit]]) -> Unplace
             .map(|v| v.name.fold_identifier())
             .chain(o.declared_calls.iter().map(|c| c.holder.fold_identifier()))
             .collect();
-        for c in &o.declared_calls {
+        // In code a name may be a local variable, which is not here.
+        for c in o.declared_calls.iter().filter(|c| !c.in_code()) {
             let name = c.name.fold_identifier();
             if routines.contains(name.as_str())
                 || crate::program::resolve::global_builtins::is_global_builtin(&name)
@@ -325,10 +331,17 @@ impl<'a> Scopes<'a> {
     }
 
     fn of(&mut self, c: &DeclaredCall) -> Option<&HashSet<ObjectNodeId>> {
-        let Some(receiver) = &c.receiver else {
+        let name = c
+            .receiver
+            .as_deref()
+            .map(|r| unquote_identifier(r).fold_identifier());
+        // In code a `with`, a codeunit's `TableNo` or a local variable of that name may decide.
+        if c.in_code() && name.as_deref() != Some("this") {
+            return None;
+        }
+        let Some(name) = name else {
             return self.bare.as_ref();
         };
-        let name = unquote_identifier(receiver).fold_identifier();
         match name.as_str() {
             "rec" | "xrec" => return self.records.as_ref(),
             "this" => return self.this.as_ref(),

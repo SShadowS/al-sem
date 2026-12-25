@@ -362,6 +362,9 @@ pub struct ResolvedCalls {
     /// page field's source, a property value). It makes no edge, so "no edge reaches it"
     /// is no "nobody calls it" for them. Set at attach; empty without a program build.
     pub expression_called: std::sync::Arc<std::collections::HashSet<String>>,
+    /// ENG-1092: the operations on a parameter that every caller hands a temporary record, whose edges to
+    /// subscribers that exit for one are dropped. For a walk over another graph, which still has them.
+    pub(crate) temporary_operations: std::sync::Arc<std::collections::BTreeSet<String>>,
     /// ENG-1026: the app declares dependencies, and this is a workspace-only build or one of them is not
     /// loaded. Set at attach; for "may a dependency call it" ask [`Self::misses_dependency_calls`].
     pub(crate) dependencies_left_out: bool,
@@ -491,6 +494,7 @@ pub(crate) struct CallsParts<'a> {
     pub platform_sites: &'a PlatformSites,
     pub configured: &'a ConfiguredSites,
     pub expression_called: &'a std::collections::HashSet<String>,
+    pub temporary_operations: &'a std::collections::BTreeSet<String>,
     pub dependencies_left_out: bool,
 }
 
@@ -510,6 +514,7 @@ impl ResolvedCalls {
             platform_sites: Default::default(),
             configured: Default::default(),
             expression_called: Default::default(),
+            temporary_operations: Default::default(),
             dependencies_left_out: false,
         }
     }
@@ -562,6 +567,11 @@ impl ResolvedCalls {
         &self.edges
     }
 
+    /// Drops the edges `dead` names.
+    pub(crate) fn drop_edges(&mut self, dead: impl Fn(&CallEdge) -> bool) {
+        self.edges.retain(|e| !dead(e));
+    }
+
     /// Every edge of the resolution, only when the store keeps them all.
     #[must_use]
     pub fn all_edges(&self) -> Option<&[CallEdge]> {
@@ -594,6 +604,7 @@ impl ResolvedCalls {
             platform_sites,
             configured,
             expression_called,
+            temporary_operations,
             dependencies_left_out,
         } = self;
         // Mutable: its fields are filled after the split, which asks it `keeps`.
@@ -615,6 +626,7 @@ impl ResolvedCalls {
         cut.platform_sites = platform_sites;
         cut.configured = configured;
         cut.expression_called = expression_called;
+        cut.temporary_operations = temporary_operations;
         cut.dependencies_left_out = dependencies_left_out;
         (cut, dependency)
     }
@@ -632,6 +644,7 @@ impl ResolvedCalls {
             platform_sites,
             configured,
             expression_called,
+            temporary_operations,
             dependencies_left_out,
         } = self;
         CallsParts {
@@ -645,6 +658,7 @@ impl ResolvedCalls {
             platform_sites,
             configured,
             expression_called,
+            temporary_operations,
             dependencies_left_out: *dependencies_left_out,
         }
     }

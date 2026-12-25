@@ -137,6 +137,8 @@
 //! `REMINT_POLICY_FACTS_ORACLE=1`: only the `sha256` of `r0/ws-d52` (cross and single) moved. All 8
 //! facts were printed before and after: only the `DeleteAll` in `CleanupDeclaredTemp` differs, whose
 //! record goes from known temporary to depending on the caller.
+//!
+//! ENG-1091, ENG-1092, ENG-581 (2026-12-25): only `impactSummarySchema` moved, 33 to 34; no case did.
 
 use super::*;
 use crate::engine::gate::policy::policy_loader::{LoadResult, load_policy_from_string};

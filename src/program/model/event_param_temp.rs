@@ -18,7 +18,8 @@
 //! (the firing direction):
 //!   1. the publisher is an `event-publisher` with `local` access, and no
 //!      routine of its object is `parse_incomplete`;
-//!   2. no call site in its object that could name it is unresolved;
+//!   2. no call site in its object that could name it is unresolved or holds an `#if`, and no raise is
+//!      missing: the object lost no code, and no caller is left out of a cross-app model (ENG-1091);
 //!   3. it is raised at least once, and every raise binds the parameter to a
 //!      `Known(true)` source.
 //!
@@ -27,7 +28,7 @@
 //! a body that `#if` splits proves neither.
 
 use al_syntax::IdentifierFoldExt;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::fxhash::{FxHashMap, FxHashSet};
 
@@ -67,8 +68,9 @@ fn rows_by_object(routines: &[ModelRoutine]) -> FxHashMap<&str, Vec<usize>> {
     by_object
 }
 
-/// Prove and write the temporary subscriber parameters (see the module docs).
-pub fn prove_event_param_temps(resolved: &mut Model) {
+/// Prove and write the temporary subscriber parameters (see the module docs). `callers_left_out`: the
+/// ids of `Demand::callers_left_out`.
+pub fn prove_event_param_temps(resolved: &mut Model, callers_left_out: &HashSet<String>) {
     let (calls, events) = (resolved.calls.clone(), resolved.events.clone());
     // Row, parameter, and whether it is proven (else only declared).
     let rewrites: Vec<(usize, u32, bool)> = {
@@ -121,6 +123,9 @@ pub fn prove_event_param_temps(resolved: &mut Model) {
         // pure, so the visiting order cannot change the answer.
         let by_object = rows_by_object(routines);
         let complete = |p: &ModelRoutine| {
+            if callers_left_out.contains(&p.id) || events.graph.lost_code.may_call(p) {
+                return false;
+            }
             by_object
                 .get(p.object_id.as_str())
                 .map_or(&[][..], Vec::as_slice)
@@ -129,6 +134,10 @@ pub fn prove_event_param_temps(resolved: &mut Model) {
                 .all(|(qi, q)| {
                     !q.parse_incomplete
                         && q.call_sites.iter().all(|cs| {
+                            let mut varying = cs.varying_names().iter();
+                            if varying.any(|n| unq(n).eq_fold_identifier(unq(&p.name))) {
+                                return false;
+                            }
                             resolved_sites.contains(&(qi, cs.id.as_str()))
                                 || match &cs.callee {
                                     PCallee::Bare { name } => {
@@ -329,5 +338,87 @@ codeunit 50892 "EI Sub"
             }),
             "another object's unresolved OnX does not block the proof: {params:?}"
         );
+    }
+
+    /// ENG-1091: a raise that is not read, or is another call in another build, may pass a stored record.
+    /// Breaks: without `lost_code.may_call`, "lost procedure" is proven; without `varying_names`, a row
+    /// whose `#if` picks the callee is.
+    #[test]
+    fn a_raise_in_lost_code_or_under_an_if_proves_nothing() {
+        let proven = |raiser: &str| {
+            let publisher = format!(
+                r#"codeunit 50890 "EI Pub"
+{{
+    [IntegrationEvent(false, false)]
+    local procedure OnX(var Rec: Record "EI T"; A: Integer)
+    begin
+    end;
+
+    procedure Raise()
+    var
+        Rec: Record "EI T" temporary;
+    begin
+        OnX(Rec, 1);
+    end;
+
+    local procedure Quiet(var Rec: Record "EI T"; A: Integer)
+    begin
+    end;
+
+{raiser}
+}}
+"#
+            );
+            let rest = r#"table 50890 "EI T"
+{
+    fields { field(1; "No."; Code[20]) { } }
+    keys { key(PK; "No.") { } }
+}
+codeunit 50892 "EI Sub"
+{
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"EI Pub", 'OnX', '', false, false)]
+    local procedure Handle(var Rec: Record "EI T")
+    begin
+        Rec.Insert();
+    end;
+}
+"#;
+            let m = assemble_and_resolve_inline_program(
+                &[
+                    ("Pub.al".to_string(), publisher),
+                    ("Rest.al".to_string(), rest.to_string()),
+                ],
+                "22222222-0000-0000-0000-0000000e1a02",
+            );
+            let handle = m.workspace.routines.iter().find(|r| r.name == "Handle");
+            let rv = handle.expect("Handle").record_variables.iter();
+            let rv = rv.clone().find(|rv| rv.is_parameter).expect("its Rec");
+            crate::program::body::features::temp_state_suppresses(Some(&rv.temp_state))
+        };
+        let other = |body: &str| {
+            format!(
+                "    procedure Other()\n    var\n        Rec: Record \"EI T\";\n    begin\n{body}\n    end;"
+            )
+        };
+        let picks = |first: &str, second: &str| {
+            other(&format!(
+                "#if CLEAN\n{first}(Rec,\n#else\n{second}(Rec,\n#endif\n1);"
+            ))
+        };
+        let lost = format!(
+            "    [IntegrationEvent(\n#if OLD\n    false, false\n#else\n    true, false\n#endif\n{}",
+            other("OnX(Rec, 1);")
+        );
+        let rows = [
+            ("one raise, a temporary record", String::new(), true),
+            ("the other call is no raise", other("Quiet(Rec, 1);"), true),
+            ("a stored record", other("OnX(Rec, 1);"), false),
+            ("the raise in the first arm", picks("OnX", "Quiet"), false),
+            ("the raise in the last arm", picks("Quiet", "OnX"), false),
+            ("lost procedure", lost, false),
+        ];
+        let wrong = rows.iter().filter(|(_, code, want)| proven(code) != *want);
+        let wrong: Vec<_> = wrong.map(|(name, ..)| name).collect();
+        assert!(wrong.is_empty(), "wrong rows: {wrong:?}");
     }
 }
