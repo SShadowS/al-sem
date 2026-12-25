@@ -42,6 +42,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The reason "an expression outside a routine may call it" now reads "an expression al-sem does not follow may call
   it".
 
+### Fixed (ENG-1125: a write of `OnQueryClosePage` is still open in `OnClosePage`)
+
+- `alsem prove <routine> callers-have-pending-writes` said a firm `no` for code that `OnClosePage` runs, even
+  where the page's own `OnQueryClosePage` writes a row and ends with `exit(true)`. The web client runs both in
+  one transaction, also when the user closes the page (measured, BC 28.0): the answer is now `yes`, for
+  `OnClosePage` of the page and of a part on it. A `Commit` on every path after the write keeps the `no`.
+- It is `unknown` where that is not proven: the write is in a page extension, in a subscriber to
+  `OnQueryClosePageEvent` or in a part's `OnQueryClosePage`, only `exit(false)` follows it, another trigger of
+  the same close may commit, unknown code (such as `Codeunit.Run` with a run-time number) runs in
+  `OnQueryClosePage`, or two triggers of one name write. Also where a closing
+  trigger is loaded without its body, or an app without source has the page (or one shown with it) or may
+  extend it: that `no` was not proven either. An app without source that only subscribes to an event
+  raised further below is not looked at yet (ENG-1140).
+- A write before `CurrPage.Close` is not open in the closing triggers: the client ends the calling code and
+  its transaction first. That `no` was right and stays. A test page runs these triggers inside `Close`, so a
+  test can see such a write; `alsem` answers for the client.
+
 ### Fixed (ENG-322, ENG-1097: `callers-intercept-errors` stopped at every page and said a firm `no`)
 
 - The README says what every `no` covers (the loaded apps only), and `alsem prove --help` and the
@@ -107,7 +124,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `--no-dependents`: without it such an error is `unknown` already.
   - With the last one the answer starts with `no, under an assumption`: such a `no` is not a proof.
     Every `no` under `--no-dependents` starts so, for all three callers' questions.
-- `callers-have-pending-writes` and `callers-may-run-noninteractive` still stop at a page.
+- `callers-have-pending-writes` (but for a page's closing triggers, ENG-1125) and
+  `callers-may-run-noninteractive` still stop at a page.
 - **Cost:** a very broad question (thousands of callers above pages) takes up to about x1.11 the
   instructions, each time. The first question in a process that comes to code opening a page by a
   run-time number pays once more: `alsem` then works out what is above such code, and keeps it.

@@ -755,7 +755,7 @@ impl SitedGraph {
     }
 
     /// ENG-124: `k`'s node, by binary search of the sorted index.
-    fn node_of(&self, k: &Key) -> Option<u32> {
+    pub(crate) fn node_of(&self, k: &Key) -> Option<u32> {
         self.node_ix
             .binary_search_by(|&i| self.nodes[i as usize].cmp(k))
             .ok()

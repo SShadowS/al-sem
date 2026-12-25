@@ -2342,6 +2342,60 @@ pub(crate) fn commits_last(r: &ModelRoutine, writes: &BTreeSet<&str>) -> bool {
     })
 }
 
+/// ENG-1125: whether one of `r`'s sites `writes` may still be open where `r` returns with a literal
+/// `exit(true)`, on some way through its statements. `r` commits nothing (the caller asks that).
+pub(crate) fn open_at_exit_true(r: &ModelRoutine, writes: &BTreeSet<&str>) -> bool {
+    struct Read<'x> {
+        writes: &'x BTreeSet<&'x str>,
+        found: bool,
+    }
+    /// Whether a write may be open after `nodes`, `None` when nothing runs after them.
+    fn list(nodes: &[PCFNNode], open: bool, cx: &mut Read<'_>) -> Option<bool> {
+        nodes.iter().try_fold(open, |open, n| node(n, open, cx))
+    }
+    fn node(n: &PCFNNode, open: bool, cx: &mut Read<'_>) -> Option<bool> {
+        use crate::program::body::features::PathHint;
+        let ids = [&n.operation_id, &n.callsite_id].into_iter().flatten();
+        let mut open = open | ids.into_iter().any(|id| cx.writes.contains(id.as_str()));
+        open = list(kids(&n.condition_leaves), open, cx)?;
+        let body = kids(&n.children);
+        let other = kids(&n.else_children);
+        match n.kind.as_str() {
+            "exit" => {
+                cx.found |= open && n.path_hint() == Some(PathHint::Exit(true));
+                None
+            }
+            "error" => None,
+            "if" => match (list(body, open, cx), list(other, open, cx)) {
+                (None, None) => None,
+                (a, b) => Some(a == Some(true) || b == Some(true)),
+            },
+            // Without an `else` a run may take no branch.
+            "case" => {
+                let any = body.iter().any(PCFNNode::is_case_else);
+                let ends: Vec<_> = body.iter().map(|b| node(b, open, cx)).collect();
+                let ways = ends.into_iter().flatten().chain((!any).then_some(open));
+                ways.reduce(|a, b| a | b)
+            }
+            "for" | "foreach" | "while" | "repeat" => {
+                // The second time with what the first pass left open.
+                let once = list(body, open, cx).unwrap_or(false);
+                let again = list(body, open | once, cx).unwrap_or(false);
+                Some(open | once | again)
+            }
+            _ => list(body, open, cx).and_then(|open| list(other, open, cx)),
+        }
+    }
+    let mut cx = Read {
+        writes,
+        found: false,
+    };
+    if let Some(tree) = &r.statement_tree {
+        node(tree, false, &mut cx);
+    }
+    cx.found
+}
+
 /// ENG-942: whether a `Commit()` surely runs after site `t` in each pass of the innermost loop
 /// that holds it: one that no `break` or `continue` after `t` may skip.
 pub(crate) fn commits_later_in_pass(r: &ModelRoutine, t: &str) -> bool {

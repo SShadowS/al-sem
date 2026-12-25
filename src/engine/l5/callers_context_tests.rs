@@ -2419,6 +2419,191 @@ fn an_error_that_may_be_collected_keeps_a_step_of_the_user_undecided() {
     }
 }
 
+/// ENG-1125: a write of `OnQueryClosePage` is open in `OnClosePage` of the same close (measured in
+/// the web client, BC 28.0, with `exit(true)`), whether code or the user closes the page.
+#[test]
+fn a_write_of_on_query_close_page_is_open_in_on_close_page() {
+    let query = |body: &str| {
+        format!(
+            "    trigger OnQueryClosePage(How: Action) Ok: Boolean\n    var\n        W: Record \"Pw Rec\";\n    begin\n        {body}\n    \
+             end;\n"
+        )
+    };
+    let code = "    procedure Go()\n    begin\n        CurrPage.Close();\n    end;\n";
+    let page = |more: &str| page_plus("OnClosePage()", more);
+    let ext = format!(
+        "pageextension 50123 X extends \"Pw Page\"\n{{\n{}}}\n",
+        query("W.Insert(); exit(true);")
+    );
+    let sub = cu(
+        50110,
+        "C1",
+        "    [EventSubscriber(ObjectType::Page, Page::\"Pw Page\", 'OnQueryClosePageEvent', '', false, false)]\n    local procedure S()\n    \
+         var\n        W: Record \"Pw Rec\";\n    begin\n        W.Insert();\n    end;\n",
+    );
+    let mut wrong = Vec::new();
+    for (row, body, want) in [
+        ("exit(true)", "W.Insert(); exit(true);", "yes"),
+        (
+            "exit(true) on one path",
+            "W.Insert(); if How = Action::OK then exit(true); exit(false);",
+            "yes",
+        ),
+        ("only exit(false)", "W.Insert(); exit(false);", "unknown"),
+        (
+            "the write leaves with exit(false)",
+            "if How = Action::OK then begin W.Insert(); exit(false); end; exit(true);",
+            "unknown",
+        ),
+        (
+            "a Commit after it",
+            "W.Insert(); Commit(); exit(true);",
+            "no",
+        ),
+        ("no write", "exit(true);", "no"),
+        (
+            "unknown code",
+            "Codeunit.Run(Random(9)); exit(true);",
+            "unknown",
+        ),
+        (
+            "unknown code after the Commit",
+            "W.Insert(); Commit(); Codeunit.Run(Random(9)); exit(true);",
+            "unknown",
+        ),
+        (
+            "a write, then unknown code, which may commit",
+            "W.Insert(); Codeunit.Run(Random(9)); exit(true);",
+            "unknown",
+        ),
+    ] {
+        for (who, more) in [("code", code), ("the user", "")] {
+            let v = pending(&[("Page.al", &page(&(query(body) + more)))]);
+            if answer(&v) != want {
+                wrong.push(format!("{row} | {who}: {}, not {want}", answer(&v)));
+            }
+        }
+    }
+    for (row, more) in [("an extension's", &ext), ("a subscriber's", &sub)] {
+        for (who, own) in [("code", code), ("the user", "")] {
+            let v = pending(&[("Page.al", &(page(own) + more))]);
+            if answer(&v) != "unknown" {
+                wrong.push(format!("{row} | {who}: {}, not unknown", answer(&v)));
+            }
+        }
+    }
+    // Another trigger of the same close may commit; a part's `OnQueryClosePage` was not measured.
+    let write = query("W.Insert(); exit(true);");
+    let commits = page(&(write.clone() + code)) + &sub.replace("W.Insert();", "Commit();");
+    let of_part = page(code).replacen(
+        "    trigger",
+        "    layout\n    {\n        area(Content)\n        {\n            part(P; \"Pw Part\") { }\n        }\n    }\n    trigger",
+        1,
+    ) + &format!("page 50122 \"Pw Part\"\n{{\n{write}}}\n");
+    for (row, files) in [
+        ("a subscriber commits", commits),
+        ("a part writes", of_part),
+    ] {
+        let v = pending(&[("Page.al", &files)]);
+        if answer(&v) != "unknown" {
+            wrong.push(format!("{row}: {}, not unknown", answer(&v)));
+        }
+    }
+    // Two arms of an `#if`: which one a build has is not known.
+    let arms = format!(
+        "#if CLEAN27\n{write}#else\n{}#endif\n",
+        query("exit(true);")
+    );
+    let v = pending(&[("Page.al", &page(&arms))]);
+    if answer(&v) != "unknown" {
+        wrong.push(format!("in an #if arm: {}, not unknown", answer(&v)));
+    }
+    // A write only through a branch of the workflow dispatcher.
+    let arm = "    trigger OnQueryClosePage(How: Action) Ok: Boolean\n    var\n        Handling: Codeunit \"Workflow Response Handling\";\n        \
+               Step: Record \"Workflow Step Instance\";\n        V: Variant;\n    begin\n        \
+               Handling.ExecuteResponse(V, Step, V);\n        exit(true);\n    end;\n";
+    let w = ws(&[
+        ("Rec.al", TABLE),
+        ("Target.al", TARGET),
+        ("H.al", WORKFLOW),
+        ("Page.al", &page(arm)),
+    ]);
+    as_base_app(w.path());
+    let v = prove_json(
+        w.path(),
+        "Pw Target::R",
+        "callers-have-pending-writes",
+        true,
+    );
+    if answer(&v) != "unknown" || blocked(&v) != ["configured-dispatch"] {
+        wrong.push(format!(
+            "through the dispatcher: {} {:?}",
+            answer(&v),
+            blocked(&v)
+        ));
+    }
+    // The page's write is open in its part's `OnClosePage` too.
+    let host = "page 50122 Host\n{\n    layout\n    {\n        area(Content)\n        {\n            part(P; \"Pw Page\") { }\n        }\n    }\n"
+        .to_string();
+    let v = pending(&[("Page.al", &(page("") + &host + &write + "}\n"))]);
+    if answer(&v) != "yes" {
+        wrong.push(format!("in a part of it: {}, not yes", answer(&v)));
+    }
+    // The part's own `OnQueryClosePage` may commit that write, where its code is not known.
+    let runs = "    trigger OnQueryClosePage(How: Action) Ok: Boolean\n    var\n        Nr: Integer;\n    begin\n        \
+                Codeunit.Run(Nr);\n        exit(true);\n    end;\n";
+    let v = pending(&[("Page.al", &(page(runs) + &host + &write + "}\n"))]);
+    if answer(&v) != "unknown" {
+        wrong.push(format!("beside unknown code: {}, not unknown", answer(&v)));
+    }
+    let w = ws(&[
+        ("Rec.al", TABLE),
+        ("Target.al", TARGET),
+        ("H.al", WORKFLOW),
+        ("Page.al", &(page(arm) + &host + &write + "}\n")),
+    ]);
+    as_base_app(w.path());
+    let question = "callers-have-pending-writes";
+    let v = prove_json(w.path(), "Pw Target::R", question, true);
+    if answer(&v) != "unknown" {
+        wrong.push(format!(
+            "beside the dispatcher: {}, not unknown",
+            answer(&v)
+        ));
+    }
+    // Which `OnQueryClosePage` of the two runs first was not measured.
+    let of_part = page_plus("OnQueryClosePage(How: Action) Ok: Boolean", "");
+    let v = pending(&[("Page.al", &(of_part + &host + &write + "}\n"))]);
+    if answer(&v) != "unknown" {
+        wrong.push(format!("two of one name: {}, not unknown", answer(&v)));
+    }
+    // A write before `Close` is not open in either trigger: the client ends the transaction first.
+    let go = "    procedure Go()\n    var\n        W: Record \"Pw Rec\";\n    begin\n        W.Insert();\n        CurrPage.Close();\n    \
+              end;\n";
+    for head in ["OnClosePage()", "OnQueryClosePage(How: Action) Ok: Boolean"] {
+        let v = pending(&[("Page.al", &page_plus(head, go))]);
+        if answer(&v) != "no" {
+            wrong.push(format!(
+                "a write before Close, {head}: {}, not no",
+                answer(&v)
+            ));
+        }
+    }
+    // The other way round `OnClosePage` runs last: nothing of it is open in `OnQueryClosePage`.
+    let last = "    trigger OnClosePage()\n    var\n        W: Record \"Pw Rec\";\n    begin\n        W.Insert();\n    end;\n";
+    let v = pending(&[(
+        "Page.al",
+        &page_plus(
+            "OnQueryClosePage(How: Action) Ok: Boolean",
+            &format!("{last}{code}"),
+        ),
+    )]);
+    if answer(&v) != "no" {
+        wrong.push(format!("OnClosePage writes: {}, not no", answer(&v)));
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// ENG-1097: in a page that another one shows as a part only what was measured there is judged.
 #[test]
 fn a_step_of_the_user_in_a_part_is_judged_only_where_it_was_measured() {

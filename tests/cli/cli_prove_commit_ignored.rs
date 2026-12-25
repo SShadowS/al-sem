@@ -938,7 +938,9 @@ fn add_app_without_source(own: &Path, holds: &str, depends: bool) {
     std::fs::write(own.join("app.json"), app).unwrap();
 }
 
-/// ENG-1097: a loaded app without source may subscribe to an event of an app it depends on.
+/// ENG-1097, ENG-1125: a loaded app without source may subscribe to an event of an app it depends on,
+/// and what its pages do at a close nobody can see. Nor what a dependency's page does whose
+/// trigger the model holds no body of.
 #[test]
 fn page_code_nobody_can_see_keeps_the_answer_open() {
     let answer = |own: &Path, question: &str| {
@@ -959,23 +961,34 @@ fn page_code_nobody_can_see_keeps_the_answer_open() {
         )
     };
     let table = r#""Tables":[{"Id":50900,"Name":"Y Row","Fields":[{"Id":1,"Name":"K","TypeDefinition":{"Name":"Integer"}}]}]"#;
+    let page = r#""Pages":[{"Id":50901,"Name":"Y Page"}]"#;
     let target = |body: &str| {
         format!(
             "codeunit 50190 \"CS Target\" {{ procedure R() var Lib: Codeunit \"Dep Lib\"; begin {body} end; }}\n"
         )
     };
     let step = r#"page 50191 "CS Step" { trigger OnAfterGetCurrRecord() var T: Codeunit "CS Target"; begin T.R(); end; }"#;
+    let ext = |base: &str| {
+        format!(
+            r#"pageextension 50192 "CS Ext" extends "{base}" {{ trigger OnClosePage() var T: Codeunit "CS Target"; begin T.R(); end; }}"#
+        )
+    };
     let customer = |body: &str| {
         format!(
             "codeunit 50190 \"CS Target\" {{ procedure R() var Cust: Record Customer; Tmp: Record Customer temporary; begin {body} end; }}\n"
         ) + step
     };
+    let own_page = r#"page 50193 "CS Page" { layout { area(Content) { part(P; "Y Page") { } } }
+        trigger OnQueryClosePage(How: Action): Boolean var Cust: Record Customer; begin Cust.Insert(); exit(true); end;
+        trigger OnClosePage() var T: Codeunit "CS Target"; begin T.R(); end; }"#;
     let face = DOES.to_string()
         + "\ninterface \"Dep Face\" { procedure Act(); }\ncodeunit 12 \"Dep Acts\" implements \"Dep Face\" { procedure Act() begin end; }\n";
     let acts = "codeunit 50190 \"CS Target\" { procedure R() var Face: Interface \"Dep Face\"; begin Face.Act(); end; }\n"
         .to_string()
         + step;
-    let intercept = "callers-intercept-errors";
+    let dep_page = |code: &str| format!("{DOES}\npage 11 \"Dep Page\" {{ {code} }}\n");
+    let closes = r#"trigger OnQueryClosePage(How: Action): Boolean var Cust: Record Customer; begin Cust.Insert(); exit(true); end;"#;
+    let (intercept, pending) = ("callers-intercept-errors", "callers-have-pending-writes");
     let mut wrong = Vec::new();
     for (what, code, lib, unread, question, want, named) in [
         (
@@ -1067,6 +1080,51 @@ fn page_code_nobody_can_see_keeps_the_answer_open() {
             intercept,
             "no",
             "",
+        ),
+        (
+            "a base page it may extend",
+            target("") + &ext("Dep Page"),
+            dep_page(""),
+            Some((table, true)),
+            pending,
+            "unknown",
+            "Dep Page",
+        ),
+        (
+            "its page as a part",
+            target("") + own_page,
+            DOES.to_string(),
+            Some((page, false)),
+            pending,
+            "unknown",
+            "Y Page",
+        ),
+        (
+            "a base page that writes",
+            target("") + &ext("Dep Page"),
+            dep_page(closes),
+            None,
+            pending,
+            "unknown",
+            "OnQueryClosePage",
+        ),
+        (
+            "a base page with no such trigger",
+            target("") + &ext("Dep Page"),
+            dep_page(""),
+            None,
+            pending,
+            "no",
+            "",
+        ),
+        (
+            "a base page without source",
+            target("") + &ext("Y Page"),
+            DOES.to_string(),
+            Some((page, false)),
+            pending,
+            "unknown",
+            "Y Page",
         ),
     ] {
         let root = tempfile::tempdir().unwrap();

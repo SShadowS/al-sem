@@ -1104,6 +1104,56 @@ fn unseen_code(
     record.or(of_call.map(|c| (c.callee_text.clone(), c.source_anchor.start_line)))
 }
 
+/// `page`, every page that shows it as a part, at any depth, and every page that one of these shows:
+/// they close together.
+fn pages_shown_together(g: &SitedGraph, ix: &Index<'_>, page: NodeIx) -> Vec<NodeIx> {
+    let mut pages = vec![page];
+    let part = |s: &u32| Some(&g.sites()[*s as usize]).filter(|st| st.via() == "part");
+    let grow = |pages: &mut Vec<NodeIx>, next: &dyn Fn(NodeIx) -> Vec<NodeIx>| {
+        let mut i = 0;
+        while let Some(&p) = pages.get(i) {
+            i += 1;
+            for q in next(p) {
+                if !pages.contains(&q) {
+                    pages.push(q);
+                }
+            }
+        }
+    };
+    grow(&mut pages, &|p| {
+        (g.sites_into(p).iter().filter_map(part).map(|st| st.from)).collect()
+    });
+    grow(&mut pages, &|p| {
+        (ix.sites_from(p).iter().filter_map(part).map(|st| st.to)).collect()
+    });
+    pages
+}
+
+/// Whether `name` runs as a page closes: the triggers and their events.
+fn closing_trigger(name: &str) -> bool {
+    closes_first(name) || matches!(name, "onclosepage" | "onclosepageevent")
+}
+
+/// Whether the closing trigger `name` runs before every `OnClosePage` of the same close.
+fn closes_first(name: &str) -> bool {
+    matches!(name, "onqueryclosepage" | "onqueryclosepageevent")
+}
+
+/// Whether `n` is the platform's event of a closing trigger: only its subscribers run code.
+fn closing_event(g: &SitedGraph, n: NodeIx) -> bool {
+    closing_routine(g, n).is_some_and(|name| name.ends_with("event"))
+}
+
+/// The name of `n`, a routine that runs as a page closes (ENG-1125).
+fn closing_routine(g: &SitedGraph, n: NodeIx) -> Option<&str> {
+    match &g.nodes[n as usize] {
+        Key::Routine(id) if id.enclosing_member_lc.is_none() => {
+            Some(&*id.name_lc).filter(|name| closing_trigger(name))
+        }
+        _ => None,
+    }
+}
+
 /// Whether some page shows `page` as a part.
 fn shown_as_part(g: &SitedGraph, page: NodeIx) -> bool {
     g.sites_into(page)
@@ -2557,6 +2607,13 @@ impl<'a, 'c> Visitor<'a, 'c> {
         if self.ix.collided.contains(id) || !calls.keeps(sub) || held {
             return false;
         }
+        crate::engine::l5::pending_writes::commits_last(sub, &self.write_sites(sub))
+    }
+
+    /// The sites of `sub` that may write a record that is not surely temporary, or call what does.
+    fn write_sites(&self, sub: &'a ModelRoutine) -> BTreeSet<&'a str> {
+        let id = sub.id.as_str();
+        let calls = &self.ix.model.calls;
         let own = sub
             .record_operations
             .iter()
@@ -2584,12 +2641,10 @@ impl<'a, 'c> Visitor<'a, 'c> {
                 !call.is_some_and(|c| is_checked_run(c, row))
             })
             .map(|e| e.callsite_id.as_str());
-        let writes = own
-            .chain(stored.map(|c| c.id.as_str()))
+        own.chain(stored.map(|c| c.id.as_str()))
             .chain(called)
             .map(statement_site)
-            .collect();
-        crate::engine::l5::pending_writes::commits_last(sub, &writes)
+            .collect()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4390,7 +4445,146 @@ impl Visitor<'_, '_> {
         if self.q != CallersQuestion::InterceptErrors && self.page_stops.insert(site) {
             *self.stopped.entry("page-event").or_default() += 1;
         }
+        if self.q == CallersQuestion::PendingWrites && from.ext & PENDING == 0 {
+            self.closed_before(from, site);
+        }
         true
+    }
+
+    /// ENG-1125: what the page's other closing triggers, and those of the pages shown with it, may leave
+    /// open in the closing trigger that `site` runs. Every `OnQueryClosePage` runs before every
+    /// `OnClosePage`; the order among those of one name was not measured. Proven only for a page's own
+    /// `OnQueryClosePage`, with a write that reaches an `exit(true)`.
+    ///
+    /// Measured in the BC 28.0 web client, 2026-12-25: that write is open in `OnClosePage` of the page and
+    /// of its part, also when the user closes the page. A write before `CurrPage.Close` is not open in
+    /// either trigger, the page opened with `Page.Run` or `RunModal`: the client ends the calling code
+    /// and its transaction first. A test page runs the closing triggers inside `Close`: `alsem` answers
+    /// for the client.
+    fn closed_before(&mut self, from: WalkState, site: SiteIx) {
+        let g = self.cx.g;
+        let st = g.sites()[site as usize];
+        let first = |n: NodeIx| closing_routine(g, n).is_some_and(closes_first);
+        if closing_routine(g, st.to).is_none() {
+            return;
+        }
+        let last = !first(st.to);
+        let cone = self.cx.cone_derived.code_and_arms();
+        // Runs before the target or may: all but an `OnClosePage` for an `OnQueryClosePage`.
+        let pages = pages_shown_together(g, self.ix, st.from);
+        let others: Vec<_> = (pages.iter())
+            .flat_map(|&page| self.ix.sites_from(page))
+            .map(|&s| g.sites()[s as usize].to)
+            .filter(|&n| n != st.to && closing_routine(g, n).is_some() && (last || first(n)))
+            .collect();
+        // An event's subscribers run in its place.
+        let mut rows: Vec<(NodeIx, bool)> = Vec::new();
+        for n in others {
+            let subs = self.ix.sites_from(n).iter().map(|&s| g.sites()[s as usize]);
+            let subs: Vec<_> = (subs.filter(|o| o.boundary == Boundary::EventDispatch))
+                .map(|o| (o.to, false))
+                .collect();
+            // Only a page is a node, never an extension of it; only the query trigger has an `exit(true)`.
+            let own = matches!(&g.nodes[n as usize], Key::Routine(id)
+                if g.node_of(&Key::Object(id.object.clone()))
+                        .is_some_and(|p| !shown_as_part(g, p)));
+            rows.push((n, own));
+            rows.extend(subs);
+        }
+        rows.sort_unstable();
+        rows.dedup();
+        let commits = rows.iter().any(|&(n, ..)| {
+            (self.ix.rows_of(g, n).iter()).any(|r| cone.code.may_commit_any(&r.id))
+        });
+        // Closing code nobody can see: a page of an app without source or one that such an app may
+        // extend or subscribe to, or a trigger that the model holds no body of. A platform event's
+        // publisher has none.
+        let open_page = |p: NodeIx| {
+            let app = g.node_app(p).map(|a| g.app_identity(a).0);
+            g.flags(p) & flag::SYMBOL_ONLY != 0 || g.unread_app_may_use(app.as_deref())
+        };
+        let unseen: BTreeSet<NodeIx> = (rows.iter().map(|&(n, _)| n))
+            .filter(|&n| self.ix.rows_of(g, n).is_empty() && !closing_event(g, n))
+            .chain(pages.into_iter().filter(|&p| open_page(p)))
+            .collect();
+        // Such code may commit too, as may code that is not known: then no write is surely open.
+        let commits = commits
+            || !unseen.is_empty()
+            || rows.iter().any(|&(n, ..)| {
+                (self.ix.rows_of(g, n).iter()).any(|r| {
+                    (self.cx.unknown).is_some_and(|u| u.reach.contains(r.id.as_str()))
+                        || cone.arms.reaches_configured_dispatch(&r.id)
+                })
+            });
+        for n in unseen {
+            let (d, to) = (self.ix.display(g, n), self.ix.display(g, st.to));
+            self.block(
+                "effects-incomplete",
+                format!("{}~{n}~close", st.to),
+                format!(
+                    "{d}: not all code that runs as it closes is loaded, and that code may leave a \
+                     write open for {to}"
+                ),
+                None,
+            );
+        }
+        for (n, own) in rows {
+            let d = self.ix.display(g, n);
+            for r in self.ix.rows_of(g, n) {
+                let unknown = (self.cx.unknown).is_some_and(|u| u.reach.contains(r.id.as_str()));
+                let wrote = self.cone_write(&r.id);
+                let arms = wrote.is_none() && cone.arms.may_write(&r.id);
+                if wrote.is_none() && !unknown && !arms
+                    || !unknown && self.commits_its_writes(&r.id) && !self.commits_may_be_ignored(n)
+                {
+                    continue;
+                }
+                let place = Some((
+                    r.source_anchor.source_unit_id.to_string(),
+                    r.source_anchor.start_line + 1,
+                ));
+                if let Some((t, true)) = &wrote
+                    && last
+                    && own
+                    && !unknown
+                    && !commits
+                    && !self.ix.collided.contains(r.id.as_str())
+                    && crate::engine::l5::pending_writes::open_at_exit_true(r, &self.write_sites(r))
+                {
+                    let detail = format!("a write on {t} in {d}, which the same close runs first");
+                    let uncertain = from.ext & UNCERTAIN != 0;
+                    self.witness(
+                        "pending-write",
+                        st.from,
+                        site,
+                        from,
+                        detail,
+                        place,
+                        false,
+                        uncertain,
+                    );
+                    continue;
+                }
+                let (kind, what) = match &wrote {
+                    _ if arms => (
+                        crate::engine::l5::prove::CONFIGURED_DISPATCH,
+                        "may write through a configured dispatch".to_string(),
+                    ),
+                    Some((t, _)) => ("effects-incomplete", format!("may write {t}")),
+                    None => ("effects-incomplete", "may run unknown code".to_string()),
+                };
+                self.block(
+                    kind,
+                    format!("{}~{n}~close", st.to),
+                    format!(
+                        "{d} {what} and runs in the same close as {}: whether that write is open \
+                         there is not known",
+                        self.ix.display(g, st.to)
+                    ),
+                    place,
+                );
+            }
+        }
     }
 
     fn entry_witness(
