@@ -10271,7 +10271,8 @@ codeunit 50101 "Routes"
         let m = model(SRC);
         let rel = ExecRelation::single_app(&m);
         let i = det_cone_inputs(&m, &rel);
-        let routes = OpenRoutes::over(&m, &rel, &i, rel.cone());
+        let unions = crate::program::model::projection::merged_site_rows(&m.workspace.routines);
+        let routes = OpenRoutes::over(&m, &unions, &rel, &i, rel.cone());
         let cust = table_id(&m, "Cust");
         let names = |op| {
             let (ids, _) = routes.reached(&(op, cust.clone()));
@@ -10508,7 +10509,9 @@ codeunit 50101 "Routes"
             out.chain(named("publish", events)).collect::<BTreeSet<_>>()
         };
         let start = std::time::Instant::now();
-        let routes = OpenRoutes::over(m, rel, i, &whole_edges);
+        let unions = crate::program::model::projection::merged_site_rows(&m.workspace.routines);
+        let routes = OpenRoutes::over(m, &unions, rel, i, &whole_edges);
+        drop(whole_edges);
         // ENG-1026: a table the code touches only through parameters and no conditional row names has
         // no other route with the arms either. On the pinned project alone there is nothing to
         // compare: its dispatcher is in Base App.
@@ -10616,25 +10619,23 @@ codeunit 50101 "Routes"
         /// The edges by callee, each with its caller.
         callers: HashMap<String, Vec<(String, TypedOutEdge)>>,
         frames: HashMap<String, crate::engine::l4::param_guard::FrameGuards>,
-        rows: HashMap<&'a str, ModelRoutine>,
+        rows: HashMap<&'a str, &'a ModelRoutine>,
     }
 
     impl<'a> OpenRoutes<'a> {
+        /// `unions` is the model's `merged_site_rows`. The rows are borrowed (ENG-1103): a copy
+        /// would hold every routine of the model twice.
         fn over(
             m: &'a Model,
+            unions: &'a [ModelRoutine],
             rel: &ExecRelation,
             i: &'a crate::engine::l5::detector_context::DetConeInputs,
             edges: &[TypedEdge],
         ) -> Self {
             let routines = &m.workspace.routines;
             let graph = build_typed_edge_graph(edges, &i.nodes, &DeadSites::of(routines));
-            let unions = crate::program::model::projection::merged_site_rows(routines);
-            let by_id =
-                crate::program::model::projection::by_id_with_site_unions(routines, &unions);
-            let frames = guard_frames(&graph, routines, &by_id, &rel.unknown_facts().platform);
-            let rows = (routines.iter())
-                .map(|r| (r.id.as_str(), by_id[r.id.as_str()].clone()))
-                .collect();
+            let rows = crate::program::model::projection::by_id_with_site_unions(routines, unions);
+            let frames = guard_frames(&graph, routines, &rows, &rel.unknown_facts().platform);
             let mut callers: HashMap<String, Vec<(String, TypedOutEdge)>> = HashMap::new();
             for (from, list) in graph.outgoing {
                 for e in list {
@@ -10693,37 +10694,39 @@ codeunit 50101 "Routes"
                 .filter(|(op, table)| through.contains(&(is_write(op), table.clone())))
                 .collect();
             type Ways<'w> = HashMap<&'w str, BTreeSet<Option<u32>>>;
-            let found: Vec<(&Item, Ways<'_>)> = items
-                .par_iter()
-                .map(|item| {
-                    let mut of: Ways<'_> = HashMap::new();
-                    for (id, t, _) in self.states(item, None) {
-                        of.entry(id).or_default().insert(match t {
-                            TempState::ParameterDependent(i) => Some(i),
-                            _ => None,
-                        });
-                    }
-                    (item, of)
-                })
-                .collect();
+            let walk = |item| {
+                let mut of: Ways<'_> = HashMap::new();
+                for (id, t, _) in self.states(item, None) {
+                    of.entry(id).or_default().insert(match t {
+                        TempState::ParameterDependent(i) => Some(i),
+                        _ => None,
+                    });
+                }
+                (item, of)
+            };
             let mut wrong = Vec::new();
             let mut with_one: HashSet<&str> = HashSet::new();
             let mut rows: HashMap<&str, [ThroughSaid; 2]> = HashMap::new();
-            for ((op, table), of) in &found {
-                for (id, ways) in of {
-                    let row = rows.entry(id).or_insert_with(|| said(id));
-                    let (params, tables) = &row[usize::from(is_write(op))];
-                    let listed = tables.contains(table);
-                    for way in ways {
-                        let missing = match way {
-                            Some(i) => {
-                                with_one.insert(id);
-                                !params.contains(i) && (listed || !only)
+            // 64 items at a time, so what the walks found is never all in memory at once.
+            for some in Vec::from_iter(&items).chunks(64) {
+                let found: Vec<(&Item, Ways<'_>)> = some.par_iter().copied().map(walk).collect();
+                for ((op, table), of) in &found {
+                    for (id, ways) in of {
+                        let row = rows.entry(id).or_insert_with(|| said(id));
+                        let (params, tables) = &row[usize::from(is_write(op))];
+                        let listed = tables.contains(table);
+                        for way in ways {
+                            let missing = match way {
+                                Some(i) => {
+                                    with_one.insert(id);
+                                    !params.contains(i) && (listed || !only)
+                                }
+                                None => listed,
+                            };
+                            if missing {
+                                wrong
+                                    .push(format!("{id}: {op} {table}: {way:?} is not in its row"));
                             }
-                            None => listed,
-                        };
-                        if missing {
-                            wrong.push(format!("{id}: {op} {table}: {way:?} is not in its row"));
                         }
                     }
                 }
@@ -10771,7 +10774,8 @@ codeunit 50101 "Routes"
                     let frame = self.frames.get(from);
                     let own = frame.zip(e.site()).and_then(|(f, s)| f.by_site.get(s));
                     let own = own.map_or(&[][..], Vec::as_slice);
-                    let (caller, callee) = (self.rows.get(from), self.rows.get(to));
+                    let row = |id| self.rows.get(id).copied();
+                    let (caller, callee) = (row(from), row(to));
                     match cross_edge(&t, &reqs, e, caller, callee, frame, own) {
                         next @ (Some((TempState::Known(true), _)) | None) => {
                             let Some(shut) = &mut shut else { continue };
@@ -10830,7 +10834,8 @@ codeunit 50101 "Routes"
                 new.stats.member_walks, new.stats.singleton_scans
             ));
         }
-        let (_raw, oracle) = raw_fold_hook::fold(|| {
+        drop((new.coverage, new.pd_solution));
+        let (raw, oracle) = raw_fold_hook::fold(|| {
             compose_cone_over_graph(
                 typed,
                 &rel.unknown_facts().platform,
@@ -10841,6 +10846,7 @@ codeunit 50101 "Routes"
                 scope_of::raw_only(),
             )
         });
+        drop(raw);
         let reach = oracle_mark_reach(typed, &m.workspace.routines);
         if let Some(d) = rows_diff_reach(&new.derived, &oracle, Some(&reach)) {
             failures.push(format!("{where_}: {d}"));
@@ -10848,7 +10854,9 @@ codeunit 50101 "Routes"
         let start = std::time::Instant::now();
         // The row leaves the configured arms out, so the walk does.
         let edges: Vec<TypedEdge> = typed.iter().filter(|e| !e.configured).cloned().collect();
-        let routes = OpenRoutes::over(m, rel, i, &edges);
+        let unions = crate::program::model::projection::merged_site_rows(&m.workspace.routines);
+        let routes = OpenRoutes::over(m, &unions, rel, i, &edges);
+        drop(edges);
         let code = new.derived.code_only();
         let said = |id: &str| {
             let (writes, reads, read_only) = code.through_of(id);
