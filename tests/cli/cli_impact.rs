@@ -749,6 +749,43 @@ fn impact_applies_the_roots_config_overlay() {
     );
 }
 
+/// ENG-1116: an entry that names a report's `OnPreReport` as a job counts for its data item's trigger
+/// too, which calls `Post`.
+#[test]
+fn impact_counts_the_other_triggers_of_a_configured_report() {
+    let t = tempfile::tempdir().unwrap();
+    let ws = t.path();
+    std::fs::write(
+        ws.join("app.json"),
+        r#"{"id": "54545454-0000-4000-8000-000000000054", "name": "T54", "publisher": "probe",
+            "version": "1.0.0.0", "runtime": "13.0", "idRanges": [{"from": 50540, "to": 50549}]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        ws.join("Job.al"),
+        "table 50543 \"T54 Log\"\n{\n    fields { field(1; K; Integer) { } }\n}\n\
+         codeunit 50540 \"T54 Core\"\n{\n    internal procedure Post() begin end;\n}\n\
+         report 50541 \"T54 Job\"\n{\n    dataset { dataitem(Row; \"T54 Log\") { trigger OnAfterGetRecord() \
+         var C: Codeunit \"T54 Core\"; begin C.Post(); end; } }\n    trigger OnPreReport() begin end;\n}\n",
+    )
+    .unwrap();
+    let context = || {
+        let args = ["--routine", "Codeunit \"T54 Core\"::Post", "--no-tests"];
+        json(ws, &args, None)["roots"][0]["up"]["entriesByContext"]["code"].clone()
+    };
+    let job = "background session or task (job queue)";
+    assert!(context()[job].is_null(), "without a config: {}", context());
+    std::fs::write(
+        ws.join("roots.config.json"),
+        r#"{"version": 1, "roots": [{"id": "job",
+            "target": {"objectId": "54545454-0000-4000-8000-000000000054/Report/50541",
+                       "routineName": "OnPreReport"},
+            "kinds": ["job-queue-entrypoint"]}]}"#,
+    )
+    .unwrap();
+    assert_eq!(context()[job], 1, "{}", context());
+}
+
 /// TLS-55: a configured (job-queue, web-service) entry is named by its
 /// routine's own source kind, else `procedure` (`vocab::entry_word`, the one
 /// home): `RunJob` is a plain procedure, `T54 Runner`'s `OnRun` a real one,

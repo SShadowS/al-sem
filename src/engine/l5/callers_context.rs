@@ -112,11 +112,12 @@ use crate::engine::l5::traps::{
     TrapCallee, TrapKind, call_trap, checked_run, is_checked_run, is_try_function,
 };
 use crate::engine::l5::ui_call::{WindowCall, window_call};
+use crate::engine::root_classification::{RootClassification, root_kind_bit};
 use crate::program::body::features::{PCallSite, PCallee};
 use crate::program::impact_graph::SitedGraph;
 use crate::program::impact_graph::reverse::{
     ConeVisitor, EntryKind, ExternalWhy, HiddenChannel, Limit, NodeIx, SiteIx, Tier, Via,
-    WalkOptions, WalkScratch, WalkState, config_entries, walk_multi,
+    WalkOptions, WalkScratch, WalkState, config_entries, published_kinds, runs_with, walk_multi,
 };
 use crate::program::impact_graph::sited::{Anchor, Boundary, RECORD_OPS, flag};
 use crate::program::model::event_param_temp::event_param_names_match;
@@ -1230,6 +1231,10 @@ impl PageOpeners {
 /// The walk's visitor: one per question.
 struct Visitor<'a, 'c> {
     q: CallersQuestion,
+    /// ENG-1116: what runs, and what may run, beside a trigger that roots.config.json names, and
+    /// the words for that entry.
+    config_runs: HashMap<NodeIx, String>,
+    config_may_run: HashMap<NodeIx, String>,
     cx: &'c CallersCx<'a>,
     ix: &'c Index<'a>,
     /// Each reached state's hops and parent.
@@ -1308,6 +1313,8 @@ impl<'a, 'c> Visitor<'a, 'c> {
     ) -> Self {
         Visitor {
             q,
+            config_runs: HashMap::new(),
+            config_may_run: HashMap::new(),
             cx,
             ix,
             hops: HashMap::new(),
@@ -3160,6 +3167,20 @@ impl ConeVisitor for Visitor<'_, '_> {
         if !pending {
             self.commit_rows(s.node);
         }
+        if self.q == CallersQuestion::NonInteractive
+            && let Some(by) = self.config_may_run.get(&s.node)
+        {
+            let d = self.ix.display(self.cx.g, s.node);
+            use crate::program::impact_graph::project::Key;
+            let why = match &self.cx.g.nodes[s.node as usize] {
+                Key::Routine(r) if r.request_page => {
+                    "whether a request page's trigger runs depends on how the object is started"
+                }
+                _ => "it was not measured whether this trigger runs then",
+            };
+            let detail = format!("{d} may run without a user too: {by}, and {why}");
+            self.block("publication-unknown", d, detail, None);
+        }
     }
 
     fn hidden(&mut self, _root: u32, n: NodeIx, ch: HiddenChannel) {
@@ -3583,7 +3604,10 @@ impl Visitor<'_, '_> {
             (None, "background-start") => {
                 format!("{display} is started in a background session or task{extra}")
             }
-            _ => format!("{display} is a {kind} entry{extra}"),
+            _ => match self.config_runs.get(&s.node) {
+                Some(by) => format!("{display} is a {kind} entry: {by}{extra}"),
+                None => format!("{display} is a {kind} entry{extra}"),
+            },
         };
         // The human line's own words (output validation V2): the entry,
         // where it is started, the guard note; `detail` keeps its JSON text.
@@ -3620,6 +3644,71 @@ impl Visitor<'_, '_> {
 const NO_ROOTS_CONFIG: &str = "no roots.config.json in the workspace: job-queue entries and \
     published web services live in data, not in source";
 
+/// ENG-1116: what [`runs_with`] says for each trigger that roots.config.json names, with the entry
+/// and that trigger in words. A node that counts because the file names it is in neither map. Last: the entries of
+/// which nothing beside the named trigger is known.
+fn beside_named_triggers(
+    cx: &CallersCx<'_>,
+    ix: &Index<'_>,
+) -> (
+    HashMap<NodeIx, String>,
+    HashMap<NodeIx, String>,
+    Vec<String>,
+) {
+    let (mut runs, mut may_run, mut unknown) = (HashMap::new(), HashMap::new(), Vec::new());
+    let mut counted = Vec::new();
+    let published = published_kinds();
+    let named: Vec<_> = (cx.model.root_classifications.iter())
+        .filter(|rc| rc.source != "ast")
+        .filter(|rc| {
+            rc.kinds
+                .iter()
+                .filter_map(|k| root_kind_bit(k))
+                .any(|b| b & published != 0)
+        })
+        .collect();
+    if named.is_empty() {
+        return (runs, may_run, unknown);
+    }
+    let stable = crate::engine::l4::summary::build_routine_stable_map(&cx.model.workspace.routines);
+    let nodes = |rc: &RootClassification| {
+        stable
+            .get(&rc.routine_id)
+            .map_or(Vec::new(), |id| cx.g.nodes_with_stable_id(id))
+    };
+    for rc in &named {
+        for n in nodes(rc) {
+            let by = format!(
+                "entry \"{}\" of roots.config.json names {}",
+                rc.config_entry_id.as_deref().unwrap_or("?"),
+                ix.display(cx.g, n)
+            );
+            let mut beside = runs_with(cx.g, n);
+            if beside.named_may_run {
+                beside.may_run.push(n);
+            } else {
+                counted.push(n);
+            }
+            let trigger = |r: &&ModelRoutine| r.id == rc.routine_id && r.kind == "trigger";
+            if beside.no_object && cx.model.workspace.routines.iter().any(|r| trigger(&r)) {
+                unknown.push(format!(
+                    "{by}, and the object it extends is not loaded, so what else runs with it is not known"
+                ));
+            }
+            for (list, map) in [(beside.runs, &mut runs), (beside.may_run, &mut may_run)] {
+                for other in list {
+                    map.entry(other).or_insert_with(|| by.clone());
+                }
+            }
+        }
+    }
+    for n in counted {
+        runs.remove(&n);
+        may_run.remove(&n);
+    }
+    (runs, may_run, unknown)
+}
+
 /// Answer `q` for the routine nodes `roots` (one routine; several nodes for
 /// `#if` arms).
 pub fn answer(q: CallersQuestion, roots: &[NodeIx], cx: &CallersCx<'_>) -> CallersAnswer {
@@ -3634,7 +3723,14 @@ pub fn answer(q: CallersQuestion, roots: &[NodeIx], cx: &CallersCx<'_>) -> Calle
         ..WalkOptions::default()
     };
     let mut v = Visitor::new(q, cx, &ix, None);
+    let mut config_unknown = Vec::new();
+    if q == CallersQuestion::NonInteractive {
+        (v.config_runs, v.config_may_run, config_unknown) = beside_named_triggers(cx, &ix);
+    }
     // The question's own blockers, before the walk.
+    for detail in config_unknown {
+        v.block("publication-unknown", detail.clone(), detail, None);
+    }
     if q == CallersQuestion::NonInteractive {
         match cx.inputs.map(|i| i.roots_config.as_ref()) {
             Some(None) => v.block(
@@ -3645,7 +3741,7 @@ pub fn answer(q: CallersQuestion, roots: &[NodeIx], cx: &CallersCx<'_>) -> Calle
             ),
             // ENG-1107: what the file names and the overlay leaves out may be the way in.
             Some(Some(_)) => {
-                for gap in &cx.model.roots_config_gaps {
+                for gap in (cx.model.roots_config_gaps.iter()).filter(|g| !g.whole_object) {
                     let why = gap.text.clone();
                     let detail =
                         format!("roots.config.json: {why}; so not every entry point is known");

@@ -45,8 +45,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `clientUserOnly: true`: the `no` is about a user in the client, not about a test that takes the page
   with a handler. `assumedPageOpeners` (`count`, `examples`): the `no` assumes that no caller the
   analysis can't see catches the error above the code named there, which may open any page. Both are in
-  the answer line too, which then starts with `no, under an assumption` instead of `no (every candidate decided)`:
-  such a `no` is not a proof. Every `no` under `--no-dependents` starts so, for all three callers' questions.
+  the answer line too. With `clientUserOnly` alone it reads `no (every candidate decided), for a user in the client`.
+  With `assumedPageOpeners` it starts with `no, under an assumption` instead: such a `no` is not a proof.
+  Every `no` under `--no-dependents` starts so, for all three callers' questions.
   `assumedPageOpeners` comes only with `--no-dependents`: without it, an error the
   opening code would get is `unknown` already, since an unloaded app may open the page.
 - `callers-have-pending-writes` and `callers-may-run-noninteractive` still stop at a page.
@@ -54,6 +55,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instructions, each time. The first question in a process that comes to code opening a page by a
   run-time number pays once more: `alsem` then works out what is above such code, and keeps it.
 - `prove`'s schema is 2.22.0. `scripts/verdict-check` counts these two kinds of `no` apart.
+
+### Fixed (ENG-1116: a report named in `roots.config.json` counted with one trigger only)
+
+- `prove callers-may-run-noninteractive` said a firm `no` for code that a job runs. An entry in `roots.config.json` names one
+  routine, but the job queue runs the whole report. An entry that names a trigger of a report or an xmlport as
+  `job-queue-entrypoint` or `web-service-exposed` now counts for the object's other triggers too, those of its extensions
+  included, and for a report's request page `OnInit`. The answer names the entry and the trigger it was written for.
+- The other triggers of a request page, `OnOpenPage` and `OnClosePage` included, now give `unknown` instead of `no`: whether
+  they run depends on how the report is started (measured on BC 28). So do the triggers of an xmlport's tables.
+- An entry whose name fits several triggers of one report or xmlport, such as `OnAfterGetRecord` with two data items, no
+  longer turns the answer for unrelated code into `unknown`. The message says which commands read
+  the entry as a run of the whole object, and which count only the first trigger. An entry that names a trigger of the
+  request page is read the same way: the report runs, the trigger itself may run.
+- An entry that names a trigger of an extension whose report or page is not loaded gives `unknown`: what else runs is not known.
+- An entry that names a page trigger: the page's other triggers, those of its parts and of its table now give `unknown`
+  instead of `no`, because it was not measured which of them a web service runs. Actions and lookups need a user and stay a `no`.
+- An entry that names a procedure or a codeunit's trigger still counts for that one only.
+- `impact` counts the same entries. **`policy check`, `fingerprint` and the other commands still read only the named trigger**; that is to be decided on its own.
+
+### Fixed (ENG-1109: a correct `roots.config.json` gave a warning on every run)
+
+- The `kinds-mismatch` warning now comes only when an entry claims a kind that the source should show and doesn't, for
+  example `event-subscriber` for a plain procedure. Until now it also came for a job queue entry or a published web
+  service, which live in data and are what the file is for, and for a kind the source shows and the file leaves out.
+- It now also comes for a routine the source gives no kind at all, such as a local procedure. That was silent.
+- The message has a new wording: `entry "x": the source of Post of …, Post(Integer), does not show event-subscriber`. It also
+  says what al-sem takes the routine for, if anything. The kinds still add up as
+  before, so no finding and no exit code changes.
+- `alsem policy check` no longer stops on an entry that names an event of a control add-in. It says that al-sem
+  does not read those events and so can't check the name; a misspelled name there gets the same message. An add-in that does not exist still stops it.
+
+### Fixed (ENG-1109: tests in a runtime package were read as plain procedures)
+
+- A dependency delivered as a runtime package now keeps `[Test]`, the test handlers (`[MessageHandler]` and the like) and
+  `[HandlerFunctions]` when al-sem rebuilds its AL. Its test procedures are tests everywhere, and a test is tied to its
+  handlers, as in a package with source. The text cache of every package and the base results
+  that `impact` keeps are made again once (extraction scheme 11).
 
 ### Changed (ENG-1108: commands say what of `roots.config.json` they do not use; `policy check` can now fail on it)
 
@@ -63,8 +101,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   word. The message names the entry and the reason. A file that can't be read at all stopped the check already.
 - Only a message, and no failure, when the file may well be right: the entry's app is not loaded; its app comes
   without source and the symbols don't list the routine; the code analysed leaves the routine of a
-  dependency out; or the name has several overloads, of which one counts. That last message says which one counts and
-  gives the `routineId` of the others.
+  dependency out; a file of the app has a syntax error, so the routine may be in it (the message names the file); the
+  routine belongs to an interface or a control add-in and has no code; the name is on a control add-in that exists,
+  whose events al-sem does not read; or the name has several overloads, of which one counts. That last message says
+  which one counts and gives the `routineId` of the others.
 - Parts of an entry that are ignored get a message too: an `externallyReachable` that is neither true nor false, and
   an `objectId` or `routineName` beside a `routineId`.
 - `analyze`, `events`, `diff`, `fingerprint`, `digest`, `prove` and `impact` show the same messages among their

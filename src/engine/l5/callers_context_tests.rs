@@ -3294,6 +3294,253 @@ fn a_subscriber_of_a_normal_event_is_not_intercepted() {
     assert!(kinds(&v).is_empty(), "{v:#}");
 }
 
+/// ENG-1116: an entry of roots.config.json names one trigger, but the job queue runs a whole report.
+/// Each row: the named trigger, the trigger that calls R, the answer.
+///
+/// DISCRIMINATION: recorded in the commit.
+#[test]
+fn a_named_trigger_stands_for_what_the_platform_runs_with_it() {
+    let files = [("Core.al", TRIGGERS_CORE), ("Objects.al", TRIGGERS_OBJECTS)];
+    let w = ws(&files);
+    let report = "Report/50121";
+    let (port, page, codeunit) = ("XMLport/50122", "Page/50123", "Codeunit/50124");
+    let (job, web) = ("job-queue-entrypoint", "web-service-exposed");
+    let mut wrong = Vec::new();
+    for (object, named, kind, r, want) in [
+        (report, "OnPreReport", job, "Pre", "yes"),
+        (report, "OnPreReport", job, "Item", "yes"),
+        (report, "OnPreReport", job, "Second", "yes"),
+        (report, "OnPreReport", job, "Extension", "yes"),
+        (report, "OnPreReport", job, "RequestInit", "yes"),
+        (report, "OnPreReport", job, "RequestOpen", "unknown"),
+        (report, "OnPreReport", job, "RequestClose", "unknown"),
+        (report, "OnPreReport", job, "RequestRow", "unknown"),
+        (report, "OnPreReport", job, "RequestField", "unknown"),
+        (report, "OnPreReport", job, "RequestLookup", "no"),
+        (report, "OnPreReport", job, "RequestAfterLookup", "no"),
+        (report, "OnPreReport", job, "ExtensionItem", "yes"),
+        (report, "OnPreReport", job, "ExtensionField", "unknown"),
+        (report, "OnPreReport", job, "ReportHelper", "no"),
+        (report, "OnPreReport", job, "MadeUp", "unknown"),
+        // Two data items' triggers have this name; which one was meant does not matter.
+        (report, "OnPreDataItem", job, "Pre", "yes"),
+        (report, "OnPreDataItem", job, "OtherReport", "no"),
+        // Three have this name, one of them the request page's.
+        (report, "OnAfterGetRecord", job, "Item", "yes"),
+        (report, "OnAfterGetRecord", job, "Second", "yes"),
+        (report, "OnAfterGetRecord", job, "RequestRow", "unknown"),
+        (report, "OnAfterGetRecord", job, "OtherReport", "no"),
+        // The request page's own trigger, named exactly: the report runs, this one may.
+        (report, "OnClosePage", job, "RequestClose", "unknown"),
+        (report, "OnClosePage", job, "Item", "yes"),
+        // Its report is not loaded.
+        (
+            "ReportExtension/50128",
+            "OnPreReport",
+            job,
+            "OtherReport",
+            "unknown",
+        ),
+        ("ReportExtension/50128", "Helper", job, "OtherReport", "no"),
+        // Two fields' lookups: only one of them counts.
+        (report, "OnLookup", job, "OtherReport", "unknown"),
+        (report, "OnPreReport", job, "OtherReport", "no"),
+        // From another trigger, and a claim that is no way to start it.
+        (report, "OnInit", job, "Pre", "yes"),
+        (report, "OnPreReport", "install-codeunit", "Item", "no"),
+        // A procedure stands alone, also a report's.
+        (report, "Helper", job, "ReportHelper", "yes"),
+        (report, "Helper", job, "Pre", "no"),
+        (port, "OnPreXmlPort", web, "Element", "yes"),
+        (port, "OnPreXmlPort", web, "PortRequestInit", "unknown"),
+        (port, "OnPreXmlPort", web, "TableInsert", "unknown"),
+        (page, "OnOpenPage", web, "PageOpen", "yes"),
+        (page, "OnOpenPage", web, "PageRow", "unknown"),
+        (page, "OnOpenPage", web, "PageField", "unknown"),
+        (page, "OnOpenPage", web, "PageExtension", "unknown"),
+        (page, "OnOpenPage", web, "PartRow", "unknown"),
+        (page, "OnOpenPage", web, "TableInsert", "unknown"),
+        (page, "OnOpenPage", web, "PageAction", "no"),
+        (page, "OnOpenPage", web, "PageLookup", "no"),
+        (codeunit, "Named", web, "Named", "yes"),
+        (codeunit, "Named", web, "Other", "no"),
+        (codeunit, "Named", web, "FromRun", "no"),
+        (codeunit, "OnRun", job, "FromRun", "yes"),
+        (codeunit, "OnRun", job, "Named", "no"),
+    ] {
+        let config = format!(
+            r#"{{"version":1,"roots":[{{"id":"my entry","target":{{"objectId":"0a5e0000-0000-0000-0000-00000000a001/{object}","routineName":"{named}"}},"kinds":["{kind}"]}}]}}"#
+        );
+        let empty = r#"{"version":1,"roots":[]}"#;
+        for (config, want) in [(config.as_str(), want), (empty, "no")] {
+            std::fs::write(w.path().join("roots.config.json"), config).unwrap();
+            let question = "callers-may-run-noninteractive";
+            let v = prove_json(w.path(), &format!("Pw Core::{r}"), question, true);
+            let at = format!("{named} {r} {config}: {v:#}");
+            // What the message says of a name that fits several routines.
+            let several = match (config, named) {
+                (c, _) if c == empty => "",
+                (_, "OnPreDataItem" | "OnAfterGetRecord") => "read it as a run of the whole object",
+                (_, "OnLookup") => "takes the others for entry points",
+                _ => "",
+            };
+            let said = v["diagnostics"].to_string();
+            if !said.contains(several) || said.contains("not-used") == several.is_empty() {
+                wrong.push(format!("{named} {r}: the message is {said}"));
+            }
+            if answer(&v) != want {
+                wrong.push(format!("{object} {named} {r}: {}, not {want}", answer(&v)));
+                continue;
+            }
+            let result = &v["payload"]["result"];
+            let (said, by_another) = match want {
+                "yes" => (
+                    &result["evidence"][0]["detail"],
+                    r != "Pre" || named != "OnPreReport",
+                ),
+                "unknown" => {
+                    assert_eq!(blocked(&v), ["publication-unknown"], "{at}");
+                    (&result["blockedBy"][0]["detail"], true)
+                }
+                _ => continue,
+            };
+            // The entry and the trigger it names, where that is not the way in itself.
+            let own = named == "OnLookup"
+                || matches!(r, "PageOpen" | "Named" | "FromRun" | "ReportHelper");
+            let said = said.as_str().unwrap();
+            if named == "OnAfterGetRecord" {
+                // An internal id decides which of the three the text names.
+                continue;
+            }
+            let names = said.contains("entry \"my entry\" of roots.config.json names")
+                && said.contains(&format!("::{named}"));
+            assert_eq!(names, by_another && !own, "{at}");
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+const TRIGGERS_CORE: &str = r#"codeunit 50120 "Pw Core"
+{
+    Access = Internal;
+    procedure Pre() begin end;
+    procedure Item() begin end;
+    procedure Second() begin end;
+    procedure Extension() begin end;
+    procedure RequestInit() begin end;
+    procedure RequestOpen() begin end;
+    procedure RequestClose() begin end;
+    procedure RequestRow() begin end;
+    procedure RequestField() begin end;
+    procedure RequestLookup() begin end;
+    procedure RequestAfterLookup() begin end;
+    procedure ExtensionItem() begin end;
+    procedure ExtensionField() begin end;
+    procedure MadeUp() begin end;
+    procedure ReportHelper() begin end;
+    procedure OtherReport() begin end;
+    procedure Element() begin end;
+    procedure PortRequestInit() begin end;
+    procedure PageOpen() begin end;
+    procedure PageRow() begin end;
+    procedure PageField() begin end;
+    procedure PageExtension() begin end;
+    procedure PartRow() begin end;
+    procedure TableInsert() begin end;
+    procedure PageAction() begin end;
+    procedure PageLookup() begin end;
+    procedure Named() begin end;
+    procedure Other() begin end;
+    procedure FromRun() begin end;
+}
+"#;
+
+const TRIGGERS_OBJECTS: &str = r#"table 50120 "Pw Row"
+{
+    fields { field(1; K; Integer) { } }
+    trigger OnInsert() var C: Codeunit "Pw Core"; begin C.TableInsert(); end;
+}
+report 50121 "Pw Report"
+{
+    dataset
+    {
+        dataitem(First; "Pw Row") { trigger OnPreDataItem() begin end; trigger OnAfterGetRecord() var C: Codeunit "Pw Core"; begin C.Item(); end; }
+        dataitem(Next; "Pw Row") { trigger OnPreDataItem() begin end; trigger OnAfterGetRecord() var C: Codeunit "Pw Core"; begin C.Second(); end; }
+    }
+    requestpage
+    {
+        layout { area(Content) { field(G; F) { trigger OnLookup(var PwFound: Text): Boolean begin end; } field(F; F) {
+            trigger OnValidate() var C: Codeunit "Pw Core"; begin C.RequestField(); end;
+            trigger OnLookup(var PwFound: Text): Boolean var C: Codeunit "Pw Core"; begin C.RequestLookup(); end;
+            trigger OnAfterLookup(PwChosen: RecordRef) var C: Codeunit "Pw Core"; begin C.RequestAfterLookup(); end;
+        } } }
+        trigger OnInit() var C: Codeunit "Pw Core"; begin C.RequestInit(); end;
+        trigger OnOpenPage() var C: Codeunit "Pw Core"; begin C.RequestOpen(); end;
+        trigger OnClosePage() var C: Codeunit "Pw Core"; begin C.RequestClose(); end;
+        trigger OnAfterGetRecord() var C: Codeunit "Pw Core"; begin C.RequestRow(); end;
+    }
+    trigger OnPreReport() var C: Codeunit "Pw Core"; begin C.Pre(); end;
+    trigger OnPwMadeUp() var C: Codeunit "Pw Core"; begin C.MadeUp(); end;
+    internal procedure Helper() var C: Codeunit "Pw Core"; begin C.ReportHelper(); end;
+    var F: Integer;
+}
+reportextension 50121 "Pw Report Ext" extends "Pw Report"
+{
+    dataset { modify(First) { trigger OnAfterAfterGetRecord() var C: Codeunit "Pw Core"; begin C.ExtensionItem(); end; } }
+    requestpage { layout { modify(F) { trigger OnAfterValidate() var C: Codeunit "Pw Core"; begin C.ExtensionField(); end; } } }
+    trigger OnPostReport() var C: Codeunit "Pw Core"; begin C.Extension(); end;
+}
+reportextension 50128 "Pw Lost Ext" extends "Pw Not Loaded"
+{
+    trigger OnPreReport() begin end;
+    internal procedure Helper() begin end;
+}
+report 50125 "Pw Other Report"
+{
+    ProcessingOnly = true;
+    trigger OnPreReport() var C: Codeunit "Pw Core"; begin C.OtherReport(); end;
+}
+xmlport 50122 "Pw Port"
+{
+    schema { textelement(Root) { trigger OnBeforePassVariable() var C: Codeunit "Pw Core"; begin C.Element(); end; }
+        tableelement(Row; "Pw Row") { } }
+    requestpage { trigger OnInit() var C: Codeunit "Pw Core"; begin C.PortRequestInit(); end; }
+    trigger OnPreXmlPort() begin end;
+}
+page 50123 "Pw Page"
+{
+    SourceTable = "Pw Row";
+    layout { area(Content)
+    {
+        field(K; Rec.K)
+        {
+            trigger OnValidate() var C: Codeunit "Pw Core"; begin C.PageField(); end;
+            trigger OnLookup(var PwFound: Text): Boolean var C: Codeunit "Pw Core"; begin C.PageLookup(); end;
+        }
+        part(Lines; "Pw Part") { }
+    } }
+    actions { area(Processing) { action(Go) { trigger OnAction() var C: Codeunit "Pw Core"; begin C.PageAction(); end; } } }
+    trigger OnOpenPage() var C: Codeunit "Pw Core"; begin C.PageOpen(); end;
+    trigger OnAfterGetRecord() var C: Codeunit "Pw Core"; begin C.PageRow(); end;
+}
+pageextension 50123 "Pw Page Ext" extends "Pw Page"
+{
+    trigger OnAfterGetCurrRecord() var C: Codeunit "Pw Core"; begin C.PageExtension(); end;
+}
+page 50126 "Pw Part"
+{
+    PageType = ListPart;
+    trigger OnAfterGetRecord() var C: Codeunit "Pw Core"; begin C.PartRow(); end;
+}
+codeunit 50124 "Pw Service"
+{
+    Access = Internal;
+    trigger OnRun() var C: Codeunit "Pw Core"; begin C.FromRun(); end;
+    procedure Named() var C: Codeunit "Pw Core"; begin C.Named(); end;
+    procedure Other() var C: Codeunit "Pw Core"; begin C.Other(); end;
+}
+"#;
+
 /// B3 on a symbol-only dependency publisher (`[BusinessEvent(False, True)]`
 /// in its `SymbolReference.json`, as System's `OnCompanyOpenCompleted`): the
 /// isolated flag reaches the graph from the symbols, and the publisher's

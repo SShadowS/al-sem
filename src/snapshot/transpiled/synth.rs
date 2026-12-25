@@ -15,6 +15,7 @@
 
 use super::cs::{Class, Method, Tok, classes, lex};
 use super::translate::{ObjectCx, UNTRANSLATED, VarType, class_globals, translate};
+use crate::program::resolve::member_catalog::is_test_handler_attribute;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -223,10 +224,16 @@ fn symbol_attributes(m: &Value) -> Vec<String> {
         .iter()
         .filter_map(|a| {
             let name = s(a, "Name");
-            if !matches!(
-                name,
-                "IntegrationEvent" | "BusinessEvent" | "InternalEvent" | "TryFunction"
-            ) {
+            let lower = name.to_ascii_lowercase();
+            if lower == "handlerfunctions" {
+                let list = arr(a, "Arguments").first().map_or("", |v| s(v, "Value"));
+                return Some(format!("[{name}('{}')]", list.replace('\'', "''")));
+            }
+            let kept = matches!(
+                lower.as_str(),
+                "integrationevent" | "businessevent" | "internalevent" | "tryfunction" | "test"
+            ) || is_test_handler_attribute(&lower);
+            if !kept {
                 return None;
             }
             let args: Vec<String> = arr(a, "Arguments")
@@ -415,7 +422,10 @@ fn routines<'a>(o: &Value, class: Option<&'a Class>, interface: bool) -> Vec<Rou
             seen.insert(i);
         }
         let mut attributes = symbol_attributes(m);
-        let is_event = attributes.iter().any(|a| a.contains("Event("));
+        let is_event = attributes.iter().any(|a| {
+            let name = a.split('(').next().unwrap_or_default();
+            name.to_ascii_lowercase().ends_with("event")
+        });
         // The id the runtime calls it by (`"__alsem_mid_<n>"` calls bind to
         // it): computing it from the signature fails for an enum parameter
         // the C# shows only as `NavOption`.
@@ -914,6 +924,45 @@ mod tests {
         assert_eq!(f.parse_status, al_syntax::ir::ParseStatus::Clean, "{text}");
         let api = |p: &al_syntax::ir::ObjectProperty| p.name == "querytype" && p.value == "API";
         assert!(f.objects[0].properties.iter().any(api), "{text}");
+    }
+
+    /// ENG-1109: a test keeps `[Test]` and its handlers, in the shape alc 18.0.41 writes into the symbols.
+    #[test]
+    fn a_tests_attributes_are_written() {
+        let symbols: Value = serde_json::from_str(
+            r#"{ "Codeunits": [ { "Id": 50100, "Name": "T",
+                "Properties": [ { "Name": "Subtype", "Value": "Test" } ], "Methods": [
+                { "Id": 1, "Name": "Checks", "Attributes": [ { "Name": "Test" },
+                    { "Name": "HandlerFunctions", "Arguments": [ { "Value": "Hm,Hc" } ] } ] },
+                { "Id": 2, "Name": "Hm", "Attributes": [ { "Name": "MessageHandler" } ] },
+                { "Id": 3, "Name": "Hc", "Attributes": [ { "Name": "ConfirmHandler" } ] },
+                { "Id": 4, "Name": "Plain" },
+                { "Id": 5, "Name": "Loud", "Attributes": [ { "Name": "TEST" },
+                    { "Name": "HandlerFunctions", "Arguments": [ { "Value": "\"Check Event(s)\"" } ] } ] },
+                { "Id": 6, "Name": "Check Event(s)", "Attributes": [
+                    { "Name": "SendNotificationHandler", "Arguments": [ { "Value": "true" } ] } ] } ] } ] }"#,
+        )
+        .expect("json");
+        let files = synthesize(&symbols, &[]);
+        let [(_, text)] = files.as_slice() else {
+            panic!("one file: {files:?}")
+        };
+        let f = al_syntax::parse(text);
+        assert_eq!(f.parse_status, al_syntax::ir::ParseStatus::Clean, "{text}");
+        let object = &f.objects[0];
+        let bound = |i: usize| {
+            crate::program::resolve::member_catalog::bound_test_handlers(
+                &f,
+                object,
+                &object.routines[i],
+            )
+            .map(|(_, handlers)| handlers)
+        };
+        assert_eq!(bound(0), Some(vec![1, 2]), "{text}");
+        assert_eq!(bound(3), None, "{text}");
+        assert_eq!(bound(4), Some(vec![5]), "{text}");
+        // No test is taken for an event publisher, whose body is empty: all six bodies are unknown here.
+        assert_eq!(text.matches(UNTRANSLATED).count(), 6, "{text}");
     }
 
     /// ENG-142: an interface's `ExtendedInterfaces` become its `extends` list, so

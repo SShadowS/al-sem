@@ -748,13 +748,139 @@ pub fn config_entry_kinds(model: &crate::program::model::workspace::Model) -> Ve
     out.into_iter().filter(|(_, m)| *m != 0).collect()
 }
 
-/// [`config_entry_kinds`] joined onto `g`'s nodes on the StableRoutineId.
+/// [`config_entry_kinds`] joined onto `g`'s nodes on the StableRoutineId, with what the platform
+/// runs beside a named trigger ([`runs_with`]).
 #[must_use]
 pub fn config_entries_of(g: &SitedGraph, kinds: &[(String, u16)]) -> HashMap<NodeIx, u16> {
+    let published = published_kinds();
     let mut out: HashMap<NodeIx, u16> = HashMap::new();
     for (id, mask) in kinds {
         for n in g.nodes_with_stable_id(id) {
-            *out.entry(n).or_default() |= *mask;
+            let mut own = *mask;
+            let spread = mask & published;
+            if spread != 0 {
+                let beside = runs_with(g, n);
+                if beside.named_may_run {
+                    own &= !published;
+                }
+                for other in beside.runs {
+                    *out.entry(other).or_default() |= spread;
+                }
+            }
+            if own != 0 {
+                *out.entry(n).or_default() |= own;
+            }
+        }
+    }
+    out
+}
+
+/// The kinds that say how the platform starts an object: as a web service or from the job queue.
+#[must_use]
+pub fn published_kinds() -> u16 {
+    ["web-service-exposed", "job-queue-entrypoint"]
+        .into_iter()
+        .filter_map(root_kind_bit)
+        .fold(0, |m, b| m | b)
+}
+
+/// ENG-1116: what runs beside a trigger that roots.config.json names ([`runs_with`]).
+#[derive(Default)]
+pub struct RunsWith {
+    /// Runs too: the platform runs the object as a whole.
+    pub runs: Vec<NodeIx>,
+    /// Not measured whether it runs.
+    pub may_run: Vec<NodeIx>,
+    /// No object is known that runs the named trigger: an extension whose base is not loaded. Also
+    /// for a procedure, which no object runs.
+    pub no_object: bool,
+    /// The named trigger is one of a report or an xmlport of which it is not measured whether it
+    /// runs: the entry says that the object is run, so its other triggers count, this one may.
+    pub named_may_run: bool,
+}
+
+/// Whether the trigger or platform event `name_lc` belongs to a step that only a user takes.
+pub(crate) fn only_a_user(name_lc: &str) -> bool {
+    ["action", "lookup", "drilldown", "assistedit"]
+        .iter()
+        .any(|w| name_lc.contains(w))
+}
+
+/// What a report extension runs around a data item of its report.
+const EXTENSION_ITEM: [&str; 6] = [
+    "onbeforepredataitem",
+    "onafterpredataitem",
+    "onbeforeaftergetrecord",
+    "onafteraftergetrecord",
+    "onbeforepostdataitem",
+    "onafterpostdataitem",
+];
+
+/// ENG-1116: roots.config.json names one routine, but the job queue runs a whole report. For a named
+/// trigger of a report or an xmlport: the object's other triggers and those of its extensions, and a
+/// report's request page `OnInit` (measured on BC 28, also with `UseRequestPage = false`). Whether the
+/// request page's other triggers run depends on how the report is started. For a page's: which of its triggers, its parts' and
+/// its tables' run in a web service was not measured. What only a user starts is in neither list. A
+/// procedure and a codeunit's trigger stand alone.
+#[must_use]
+pub fn runs_with(g: &SitedGraph, named: NodeIx) -> RunsWith {
+    use super::project::Key;
+    use crate::program::node::RoutineNodeId;
+    use al_syntax::ir::ObjectKind::{Page, PageExtension, Report, ReportExtension, XmlPort};
+    let routine = |n: NodeIx| match &g.nodes[n as usize] {
+        Key::Routine(r) => Some(r),
+        _ => None,
+    };
+    let mut out = RunsWith::default();
+    let Some(kind) = routine(named).map(|r| r.object.kind) else {
+        return out;
+    };
+    let page = matches!(kind, Page | PageExtension);
+    if !page && !matches!(kind, Report | ReportExtension | XmlPort) {
+        return out;
+    }
+    // The object's node leads to each of its triggers, an extension's too; to no procedure.
+    let mut objects: Vec<NodeIx> = g
+        .sites_into(named)
+        .iter()
+        .map(|&s| &g.sites()[s as usize])
+        .filter(|s| s.via() == "lifecycle" && g.object_node(s.from).is_some())
+        .map(|s| s.from)
+        .collect();
+    // What a run of a report or an xmlport surely runs.
+    let runs = |n: NodeIx, r: &RoutineNodeId| {
+        let report = matches!(r.object.kind, Report | ReportExtension);
+        let name = r.name_lc.as_str();
+        if r.request_page {
+            return report && name == "oninit";
+        }
+        object_run_reaches(g, n) || report && EXTENSION_ITEM.contains(&name)
+    };
+    out.no_object = objects.is_empty();
+    out.named_may_run = !page && !out.no_object && routine(named).is_some_and(|r| !runs(named, r));
+    let mut next = 0;
+    while page && next < objects.len() {
+        for s in g.sites() {
+            if s.from == objects[next] && s.via() == "part" && !objects.contains(&s.to) {
+                objects.push(s.to);
+            }
+        }
+        next += 1;
+    }
+    for s in g.sites() {
+        if s.to == named || s.via() != "lifecycle" || !objects.contains(&s.from) {
+            continue;
+        }
+        let Some(r) = routine(s.to) else { continue };
+        let name = r.name_lc.as_str();
+        if only_a_user(name) {
+            continue;
+        }
+        if !page && runs(s.to, r) {
+            out.runs.push(s.to);
+        } else {
+            // A request page field's `OnValidate`, `OnPreRendering`, a trigger of an xmlport's table.
+            out.may_run.push(s.to);
         }
     }
     out
