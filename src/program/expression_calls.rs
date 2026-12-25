@@ -30,6 +30,7 @@ use crate::program::graph::ProgramGraph;
 use crate::program::impact_graph::facts::property_object_ref;
 use crate::program::node::{AppRef, ObjKey, ObjectNodeId, RoutineNodeId};
 use crate::program::node_extract::{Access, ObjectNode, ObjectRef, RoutineNode};
+use crate::program::resolve::edge::record_trigger_op;
 use crate::program::resolve::reads::GraphReads;
 use crate::program::resolve::receiver::{
     ParsedType, classify_type_text, strip_namespace, unquote_identifier,
@@ -46,6 +47,9 @@ pub struct ExpressionCalls {
     /// The objects a run of which may evaluate an expression: (folded kind, folded name), an
     /// extension's under the object it extends. By name, as `LostCode` is.
     runs: HashSet<(String, String)>,
+    /// ENG-1095, per report, report extension and XMLport: the routines its expressions may call,
+    /// and whether one may write or run code that no routine here shows.
+    rows: HashMap<ObjectNodeId, (BTreeSet<RoutineNodeId>, bool)>,
 }
 
 impl ExpressionCalls {
@@ -94,6 +98,17 @@ impl ExpressionCallers {
     pub fn runs(&self) -> std::collections::BTreeSet<(String, String)> {
         let deps = self.dependencies.runs.iter();
         self.workspace.runs.iter().chain(deps).cloned().collect()
+    }
+
+    /// ENG-1095: what the expressions of report, report extension or XMLport `object` may call
+    /// ([`ExpressionCalls::rows`]).
+    pub(crate) fn rows_of(
+        &self,
+        object: &ObjectNodeId,
+    ) -> impl Iterator<Item = &(BTreeSet<RoutineNodeId>, bool)> {
+        [&self.workspace, &*self.dependencies]
+            .into_iter()
+            .filter_map(|c| c.rows.get(object))
     }
 }
 
@@ -147,9 +162,13 @@ pub(crate) fn expression_calls<'a>(
         let (kind, name) = base.unwrap_or((o.kind, Some(o.name.as_str())));
         // A run evaluates the object's expressions; it is a gap only when one may call code.
         let mut calls_code = false;
+        let mut called: BTreeSet<RoutineNodeId> = BTreeSet::new();
+        let mut unnamed = false;
+        let mut writes = false;
         let mut scopes = Scopes::new(o, &own, &names, visible);
         for c in &o.declared_calls {
             let name = c.name.fold_identifier();
+            let mut found = false;
             let mut mark = |object: &ObjectNodeId| {
                 for r in graph.routines_named(object, &name) {
                     // Without parentheses only a routine without parameters is meant.
@@ -157,17 +176,22 @@ pub(crate) fn expression_calls<'a>(
                         && (c.args.is_some() || r.id.params_count == 0)
                         && (r.access != Access::Local || *object == own)
                     {
-                        calls_code = true;
-                        out.called.insert(r.id.clone());
+                        found = true;
+                        called.insert(r.id.clone());
                         // The lookup shows one declaration of an `#if`-split
                         // routine; any of them may be the one built.
-                        out.called
-                            .extend(graph.declarations_of(&r.id).iter().cloned());
+                        called.extend(graph.declarations_of(&r.id).iter().cloned());
                     }
                 }
             };
             match scopes.of(c) {
-                Some(scope) => scope.iter().for_each(mark),
+                Some(scope) => {
+                    scope.iter().for_each(mark);
+                    // A built-in of the record or object, which marks nothing (ENG-813).
+                    writes |= !found
+                        && (record_trigger_op(&name).is_some()
+                            || matches!(name.as_str(), "truncate" | "run" | "runmodal" | "import"));
+                }
                 None => {
                     mark(&own);
                     let bare_routines = bare_routines.get_or_insert_with(|| {
@@ -183,10 +207,23 @@ pub(crate) fn expression_calls<'a>(
                             .map(|r| r.id.name_lc.to_string())
                             .collect::<HashSet<String>>()
                     });
-                    calls_code |= c.args.is_some() || bare_routines.contains(&name);
+                    unnamed |= c.args.is_some() || bare_routines.contains(&name);
                     *out.anywhere.entry(name).or_default() |= c.args.is_some();
                 }
             }
+            calls_code |= found;
+        }
+        calls_code |= unnamed;
+        out.called.extend(called.iter().cloned());
+        if (calls_code || writes)
+            && matches!(
+                o.kind,
+                ObjectKind::Report | ObjectKind::ReportExtension | ObjectKind::XmlPort
+            )
+        {
+            let of = out.rows.entry(own.clone()).or_default();
+            of.0.append(&mut called);
+            of.1 |= unnamed || writes;
         }
         if let Some(name) = name.filter(|_| calls_code) {
             // The model unescapes a quoted name's `""`; so must the key.

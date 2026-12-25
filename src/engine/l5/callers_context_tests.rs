@@ -1249,8 +1249,8 @@ fn a_write_in_a_before_events_subscriber_is_pending_in_the_operations_trigger() 
             "may not run",
         ),
         (ignore, commits, validate, "may commit"),
-        ("", commits, &under, "under a CommitBehavior"),
-        ("", checked, &under, "under a CommitBehavior"),
+        ("", commits, &under, "under the CommitBehavior::Ignore of"),
+        ("", checked, &under, "under the CommitBehavior::Ignore of"),
         // Its own write after the run is still open.
         (
             "",

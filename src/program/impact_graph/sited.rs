@@ -320,9 +320,83 @@ pub struct SitedGraph {
     /// ENG-1068: the rows of the program's apps that are not loaded
     /// ([`crate::engine::result_header::not_loaded`]).
     pub(crate) apps_not_loaded: Vec<serde_json::Value>,
+    /// [`Self::rows_may_write_unseen`]'s object nodes, ascending.
+    unseen_row_writes: Vec<u32>,
+    /// [`Self::row_code`], ascending.
+    row_code: Vec<(u32, u32, bool)>,
+    /// [`Self::ignores_commits`], ascending.
+    ignores_commits: Vec<u32>,
+    /// [`Self::opens_page_modally`], ascending.
+    modal_page_sites: Vec<u32>,
+    /// [`Self::outside_entries`], ascending.
+    outside_entries: Vec<u32>,
+    /// [`Self::callable_from`], per app without source.
+    callable_from: std::collections::BTreeMap<AppRef, std::collections::BTreeSet<AppRef>>,
+    /// [`Self::calls_back`].
+    calls_back: Vec<(AppRef, u32)>,
 }
 
 impl SitedGraph {
+    /// ENG-1095: whether the rows of the report or XMLport at node `ix` may write to the
+    /// database where neither its triggers nor [`Self::row_code`] shows it, its extensions'
+    /// included: an import that saves its elements, or an object not known whole.
+    #[must_use]
+    pub fn rows_may_write_unseen(&self, ix: u32) -> bool {
+        self.unseen_row_writes.binary_search(&ix).is_ok()
+    }
+
+    /// ENG-1095: the routines the rows of the report or XMLport at node `ix` may run besides the
+    /// object's triggers: what its expressions call, and what an import into a temporary record
+    /// runs, the table's triggers and (`true`) the publishers of its events.
+    pub fn row_code(&self, ix: u32) -> impl Iterator<Item = (u32, bool)> + '_ {
+        let from = self.row_code.partition_point(|&(o, ..)| o < ix);
+        self.row_code[from..]
+            .iter()
+            .take_while(move |&&(o, ..)| o == ix)
+            .map(|&(_, r, event)| (r, event))
+    }
+
+    /// ENG-1095: the routine nodes that may declare a `CommitBehavior::Ignore`
+    /// ([`super::facts::SourceFacts::ignores_commits`]), in every app with source.
+    #[must_use]
+    pub fn ignores_commits(&self) -> &[u32] {
+        &self.ignores_commits
+    }
+
+    /// ENG-1095: whether site `s` opens a page with `RunModal`, so that the caller waits for it.
+    #[must_use]
+    pub fn opens_page_modally(&self, s: u32) -> bool {
+        self.modal_page_sites.binary_search(&s).is_ok()
+    }
+
+    /// ENG-1095: the routine nodes with source that an app outside the program may enter and
+    /// [`flag::EXT_PUBLIC`] and its kin do not say: a dependency's procedures it may call, and
+    /// the triggers and platform events of tables, which its record operations run.
+    #[must_use]
+    pub fn outside_entries(&self) -> &[u32] {
+        &self.outside_entries
+    }
+
+    /// ENG-1095: what an app without source calls back that has no [`Hub::Callbacks`], by the
+    /// hub's rule: the app and the node.
+    #[must_use]
+    pub fn calls_back(&self) -> &[(AppRef, u32)] {
+        &self.calls_back
+    }
+
+    /// ENG-1095: the apps loaded without source, ascending.
+    pub fn unread_apps(&self) -> impl Iterator<Item = AppRef> + '_ {
+        self.callable_from.keys().copied()
+    }
+
+    /// ENG-1095: whether code of `app`, loaded without source, may use what `of` declares.
+    #[must_use]
+    pub fn callable_from(&self, app: AppRef, of: AppRef) -> bool {
+        self.callable_from
+            .get(&app)
+            .is_some_and(|c| c.contains(&of))
+    }
+
     /// ENG-107: the graph's fields for a byte census (`tools/census-probe resident`), in
     /// declaration order. Every field is named, so a new one does not compile here unplaced.
     #[doc(hidden)]
@@ -357,6 +431,13 @@ impl SitedGraph {
             catalog,
             parse_errors: _,
             apps_not_loaded: _,
+            unseen_row_writes,
+            row_code,
+            ignores_commits,
+            modal_page_sites,
+            outside_entries,
+            callable_from,
+            calls_back,
         } = self;
         vec![
             ("sited.nodes", Box::new(nodes)),
@@ -389,6 +470,14 @@ impl SitedGraph {
                     configured_arms,
                     catalog,
                 )),
+            ),
+            (
+                "sited.rows + ignores_commits",
+                Box::new((unseen_row_writes, row_code, ignores_commits)),
+            ),
+            (
+                "sited.modal_page_sites + outside_entries + callable_from + calls_back",
+                Box::new((modal_page_sites, outside_entries, callable_from, calls_back)),
             ),
         ]
     }
@@ -916,6 +1005,9 @@ impl SitedGraph {
             + self.stable_of.capacity() * size_of::<u32>()
             + self.action_run_sites.capacity() * size_of::<u32>()
             + self.ui_candidate_sites.capacity() * size_of::<u32>()
+            + self.modal_page_sites.capacity() * size_of::<u32>()
+            + self.outside_entries.capacity() * size_of::<u32>()
+            + self.calls_back.capacity() * size_of::<(AppRef, u32)>()
             + self
                 .action_run_actions
                 .iter()
@@ -994,6 +1086,16 @@ pub(crate) struct SitedBuilder {
     pub(crate) action_run_actions: Vec<(u32, Vec<RunAction>)>,
     /// The sites the projection labelled `configuredDispatch`, in site order.
     pub(crate) configured_arms: Vec<(u32, ConfiguredArm)>,
+    /// [`SitedGraph::rows_may_write_unseen`]'s object nodes.
+    pub(crate) unseen_row_writes: Vec<u32>,
+    /// [`SitedGraph::row_code`], with its object node first.
+    pub(crate) row_code: Vec<(u32, u32, bool)>,
+    /// [`SitedGraph::ignores_commits`].
+    pub(crate) ignores_commits: Vec<u32>,
+    /// [`SitedGraph::opens_page_modally`]'s sites, in site order.
+    pub(crate) modal_page_sites: Vec<u32>,
+    /// [`SitedGraph::calls_back`].
+    pub(crate) calls_back: Vec<(AppRef, u32)>,
 }
 
 impl SitedBuilder {
@@ -1009,6 +1111,11 @@ impl SitedBuilder {
             ui_candidate_sites: Vec::new(),
             action_run_actions: Vec::new(),
             configured_arms: Vec::new(),
+            unseen_row_writes: Vec::new(),
+            row_code: Vec::new(),
+            ignores_commits: Vec::new(),
+            modal_page_sites: Vec::new(),
+            calls_back: Vec::new(),
         };
         for r in graph.routines.iter() {
             b.node(&Key::Routine(r.id.clone()));
@@ -1083,6 +1190,7 @@ impl SitedBuilder {
         let mut local_names: HashMap<u32, LocalName> = HashMap::new();
         let mut platform_publishers: Vec<u32> = Vec::new();
         let mut isolated_publishers: Vec<u32> = Vec::new();
+        let mut outside_entries: Vec<u32> = Vec::new();
         let mut routine_names: Vec<Option<crate::program::str_pool::SharedStr>> = vec![None; n];
         let mut member_names: HashMap<u32, crate::program::str_pool::SharedStr> = HashMap::new();
         let mut object_names: HashMap<
@@ -1159,6 +1267,15 @@ impl SitedBuilder {
                         *f |= flag::SYMBOL_ONLY;
                         continue;
                     }
+                    let table = matches!(
+                        r.object.kind,
+                        al_syntax::ir::ObjectKind::Table
+                            | al_syntax::ir::ObjectKind::TableExtension
+                    );
+                    if table && (node.is_trigger || platform_publishers.last() == Some(&(i as u32)))
+                    {
+                        outside_entries.push(i as u32);
+                    }
                     if local {
                         local_names.insert(
                             i as u32,
@@ -1178,13 +1295,10 @@ impl SitedBuilder {
                             },
                         );
                     }
-                    if local
-                        && !node.is_trigger
-                        && r.object.kind != al_syntax::ir::ObjectKind::Interface
-                    {
+                    if !node.is_trigger && r.object.kind != al_syntax::ir::ObjectKind::Interface {
                         use crate::program::node_extract::Access;
                         let internal_obj = obj_of(&r.object).is_some_and(|o| o.internal);
-                        *f |= match (node.access, internal_obj) {
+                        let outside = match (node.access, internal_obj) {
                             (Access::Local, _) => 0,
                             (Access::Public, false) => flag::EXT_PUBLIC,
                             (Access::Protected, false) => flag::EXT_PROTECTED,
@@ -1196,6 +1310,11 @@ impl SitedBuilder {
                                 }
                             }
                         };
+                        if local {
+                            *f |= outside;
+                        } else if outside != 0 {
+                            outside_entries.push(i as u32);
+                        }
                     }
                     if let Some((m, _)) = inp.surface.get_with_path(r) {
                         if let Some(member) = &m.enclosing_member {
@@ -1344,7 +1463,31 @@ impl SitedBuilder {
         action_run_actions.sort();
         action_run_actions.dedup_by_key(|(s, _)| *s);
         action_run_actions.shrink_to_fit();
-        let mut apps = HashMap::new();
+        let mut unseen_row_writes = self.unseen_row_writes;
+        unseen_row_writes.sort_unstable();
+        unseen_row_writes.shrink_to_fit();
+        let mut row_code = self.row_code;
+        row_code.sort_unstable();
+        row_code.dedup();
+        row_code.shrink_to_fit();
+        let mut ignores_commits = self.ignores_commits;
+        ignores_commits.sort_unstable();
+        ignores_commits.shrink_to_fit();
+        let mut modal_page_sites = self.modal_page_sites;
+        modal_page_sites.shrink_to_fit();
+        outside_entries.dedup();
+        outside_entries.shrink_to_fit();
+        let callable_from: std::collections::BTreeMap<_, _> = (super::apps_without_source(graph)
+            .into_iter())
+        .map(|app| {
+            let mut of = graph.topology.closure(app);
+            of.insert(app);
+            (app, of)
+        })
+        .collect();
+        let mut apps: HashMap<AppRef, _> = (callable_from.keys())
+            .map(|&a| (a, super::app_identity(graph, a)))
+            .collect();
         for k in &self.nodes {
             let app = match k {
                 Key::Routine(r) => Some(r.object.app),
@@ -1398,6 +1541,13 @@ impl SitedBuilder {
             catalog: inp.facts.catalog.clone(),
             parse_errors: None,
             apps_not_loaded: Vec::new(),
+            unseen_row_writes,
+            row_code,
+            ignores_commits,
+            modal_page_sites,
+            outside_entries,
+            callable_from,
+            calls_back: self.calls_back,
         }
     }
 }

@@ -3252,7 +3252,13 @@ fn resolve_call_site_obligation(
                 .then(|| zero_page_table(call_args, file, routine, obj, obj_node_opt, graph, index))
                 .flatten()
                 .and_then(|t| graph.lookup_pages(&t).map(|pages| (t, pages)));
+            let method_lc = callee_text
+                .rsplit('.')
+                .next()
+                .unwrap_or_default()
+                .fold_identifier();
             if let Some((table, pages)) = lookup {
+                facts_out.rare_mut().start_method = Some(method_lc);
                 let mut runs: Vec<(Option<ObjectNodeId>, Vec<Route>)> = Vec::new();
                 // The lookup pages the run may show (ENG-828: their parts run too).
                 let mut shown: Vec<ObjectNodeId> = Vec::new();
@@ -3365,11 +3371,6 @@ fn resolve_call_site_obligation(
                 )
             } else if let Some(okind) = okind_opt {
                 // B6: `Report.Run(Report::X)`, `Xmlport.Import(Xmlport::X, …)`.
-                let method_lc = callee_text
-                    .rsplit('.')
-                    .next()
-                    .unwrap_or_default()
-                    .fold_identifier();
                 if let (Some(mode), Some(t)) = (dataset_mode(okind, &method_lc), target_ref) {
                     let mode = xmlport_run_direction(mode, call_args, file);
                     facts_out.rare_mut().dataset_run =

@@ -119,6 +119,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `T (Insert 8, Modify 1) [medium]`, although each of those eight counts as `info`. The JSON
   `operations`, the severities, the ids and the fingerprints stay as they were.
 
+### Fixed (ENG-1095: a firm `no` about pending writes in a report's or XMLport's triggers)
+
+- `alsem prove … callers-have-pending-writes` said a firm `no` in a trigger of a report or XMLport, and in what it
+  calls, when nothing was written before the call in that trigger. The triggers of a data item or table element run
+  once per row, beside the object's other triggers, so an earlier row or another trigger may have written. The answer
+  is now `unknown` when one of them may write a stored record. That includes the triggers of an extension, what a
+  column's expression calls, an import that saves its rows itself (`AutoSave`), and the table triggers and event
+  subscribers such an import may run. It stays `no` when none of them writes, or when a `Commit` surely runs before
+  the call.
+- Which trigger runs first is not read: a report that writes only in `OnPostReport` gives `unknown` too.
+- **Not covered yet:** the row triggers of a page (`OnAfterGetRecord`, `OnAfterGetCurrRecord`). Whether they share a
+  transaction is not measured, so a `no` there can still be wrong (ENG-1111).
+
+### Fixed (ENG-1095: a `Commit` that does nothing counted as the end of the pending writes)
+
+- Under `[CommitBehavior(CommitBehavior::Ignore)]` or `InherentCommitBehavior = Ignore` a `Commit` does nothing, so
+  what was written before it is still pending. `alsem prove … callers-have-pending-writes` read the attribute only in
+  part: with one on the routine, on its object or on a routine above it, in a dependency too, such a `Commit` could
+  still give a firm `no`. It now looks past the `Commit`: a write it finds there gives `unknown` and names the
+  `Commit` and the procedure with the attribute; with no write the answer stays `no`. Under `CommitBehavior::Error`
+  the `Commit` raises an error, so the call after it never runs: a `Commit` in a loop or in an event subscriber no
+  longer gives `unknown` there.
+- An app loaded without source may set the attribute where nobody can see it, so what it calls gives `unknown` too and
+  names the app.
+- When the attribute can only get there through a link that may never run, the answer stays `no`, but says what it
+  assumes: `no, under an assumption — …, assuming that no CommitBehavior::Ignore comes through an opened page (…)`. The
+  links are a page opened without `RunModal`, whatever else an action's `RunObject` starts, a call whose target is not
+  known, a step of a configured workflow, and an app that is not loaded (with `--no-dependents` only the app whose event
+  a subscriber waits for; the text names the event). A page opened with `RunModal` counts as one that runs, its parts
+  and extensions included: measured on BC 28, the attribute holds for what runs as such a page opens and for what a user
+  clicks in it. So does a link the procedure with the attribute makes itself. Only the assumptions the `no` rests on are
+  named. JSON (prove 2.24.0, and explain's `callersContext`): `assumedCommitsNotIgnored` with `count`, `examples` and
+  `kinds`, and `commits-not-ignored` in `assumptions`.
+- **Not covered yet:** `Page.RunModal(0, Rec)` on a lookup page where no trigger runs as it opens, neither its own nor a
+  part's. The call does not lead to that page, so a `no` there can still be wrong (ENG-1117).
+
+### Fixed (ENG-1120: a control add-in made an app with source count as unknown code)
+
+- A control add-in has no AL source, so its procedures come from the package's symbols, for an app with source too. The
+  call graph took them for code nobody can read that may raise any event of the app. So `alsem prove … callers-…` could
+  say `unknown` in a subscriber to such an event where `no` is right, and `alsem impact` named a possible caller that
+  does not exist. An add-in runs only the triggers of its `usercontrol`; those stay entry points of their own. An app
+  without any source keeps the old rule.
+- In `alsem graph` the `opaqueBody` edges of such add-in procedures are gone. An event with subscribers that no loaded
+  code raises now carries `hiddenCallers: ["unraisedPublisher"]`: the platform raises it, or a test may. So new marks,
+  and new nodes and edges below these events, can appear in the export, and `alsem tests` counts the events among the
+  nodes it can't show covered. No test selection got smaller on the projects we measured.
+
 ### Fixed (ENG-1107: a broken `roots.config.json` gave a firm `no`)
 
 - `alsem prove … callers-may-run-noninteractive` could say a firm `no` when `roots.config.json` was not JSON, had
