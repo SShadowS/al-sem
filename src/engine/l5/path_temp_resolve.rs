@@ -44,10 +44,10 @@
 //! ## Edge-kind allowlist guard (Component 3 / RV-6 soundness, Task 10)
 //!
 //! L4's `substitute_pd_temp_state` only substitutes bindings across the
-//! `direct | method | implicit-trigger` edge kinds; ANY other kind
-//! (`dynamic | interface | codeunit-run | report-run | page-run | event-dispatch`,
+//! `direct | method | interface | implicit-trigger` edge kinds; ANY other kind
+//! (`dynamic | codeunit-run | report-run | page-run | event-dispatch`,
 //! or an unknown/missing kind) carries NO usable binding semantics and falls to
-//! `Unknown`. d1's path expansion FOLLOWS `dynamic`/`interface`/run hops, and those
+//! `Unknown`. d1's path expansion FOLLOWS `dynamic`/run hops, and those
 //! hops DO carry a `callsite_id`, so a naive resolver would chase a binding down
 //! such a hop and could resolve `Known(true)` where L4 returns `Unknown` — an
 //! UNSOUND divergence that would SUPPRESS a real finding. The resolver therefore
@@ -174,8 +174,8 @@ pub fn resolve_temp_along_path_closed_world(
         let hop = caller_hops[hop_idx];
 
         // EDGE-KIND ALLOWLIST GUARD (RV-6 soundness). The hop carries a
-        // `callsite_id`; resolve its edge kind. Only `direct | method |
-        // implicit-trigger` carry usable binding semantics. ANY other kind — or a
+        // `callsite_id`; resolve its edge kind. Only the kinds of [`edge_kind_binding_ok`]
+        // carry usable binding semantics. ANY other kind — or a
         // callsite absent from the lookup — has no caller-frame binding semantics,
         // so the chase STOPS here → Unknown (sound = fires). Mirrors L4's positive
         // allowlist in `substitute_pd_temp_state`.
@@ -183,7 +183,7 @@ pub fn resolve_temp_along_path_closed_world(
             .callsite_id
             .as_deref()
             .and_then(|cs| edge_kind_by_callsite.get(cs).copied());
-        if !matches!(edge_kind, Some("direct" | "method" | "implicit-trigger")) {
+        if !edge_kind.is_some_and(crate::engine::l5::d1_graph::edge_kind_binding_ok) {
             return TempStateKind::Unknown;
         }
 

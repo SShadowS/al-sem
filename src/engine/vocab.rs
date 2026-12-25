@@ -177,6 +177,7 @@ pub fn blocker(key: &str) -> String {
         "temp-state-depends-on-caller" => "caller-dependent write",
         "unknown-table-write" => "write on a table not resolved",
         "record-table-lost" => "record's table not known",
+        "record-not-known" => "written record not known",
         "slice-search-capped" => "site search capped",
         "evidence-unavailable" => "evidence unavailable",
         other => return other.replace('-', " "),

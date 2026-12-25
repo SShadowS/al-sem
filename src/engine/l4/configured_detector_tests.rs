@@ -1246,6 +1246,115 @@ codeunit 52944 "WF Nothing"
     assert_eq!(arm.2, code.2, "the fingerprint");
 }
 
+/// ENG-1026: a routine writes the temporary record it is handed, and an arm writes a stored one of
+/// the same table: d50 counts the arm's table, and does not list it. The routine is read from its
+/// row, or walked (it has a checked run of its own); called, with a record known to be temporary
+/// or not, or a sibling subscriber.
+#[test]
+fn d50_counts_an_arms_table_beside_a_temporary_record_of_it() {
+    const CALLS: &str = r#"
+    procedure Checked()
+    var
+        SideLog: Record "WF Side Log";
+        TempDeep: Record "WF Deep Log" temporary;
+    begin
+        SideLog.Insert();
+        Save(TempDeep);
+        if Codeunit.Run(Codeunit::"WF Nothing") then;
+    end;
+"#;
+    // Nobody is seen to call it, so nothing says what `Deep` is.
+    const HANDS_ON: &str = r#"
+    procedure Checked(var Deep: Record "WF Deep Log")
+    var
+        SideLog: Record "WF Side Log";
+    begin
+        SideLog.Insert();
+        Save(Deep);
+        if Codeunit.Run(Codeunit::"WF Nothing") then;
+    end;
+"#;
+    const RAISES: &str = r#"
+    procedure Raise()
+    var
+        TempDeep: Record "WF Deep Log" temporary;
+    begin
+        OnSave(TempDeep);
+    end;
+
+    [IntegrationEvent(false, false)]
+    internal procedure OnSave(var TempDeep: Record "WF Deep Log" temporary)
+    begin
+    end;
+
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"WF Buffered", 'OnSave', '', false, false)]
+    local procedure Checked(var TempDeep: Record "WF Deep Log" temporary)
+    var
+        SideLog: Record "WF Side Log";
+    begin
+        SideLog.Insert();
+        if Codeunit.Run(Codeunit::"WF Nothing") then;
+    end;
+
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"WF Buffered", 'OnSave', '', false, false)]"#;
+    const WALKED: &str = "        if Codeunit.Run(Codeunit::\"WF Nothing\") then;\n";
+    const STARTS: &str = "        Roots.ArmRoot();\n";
+    // The arm's write is in that run's own transaction: "up to" may count it, no list may name it.
+    const STARTS_IN_A_RUN: &str = "        if Codeunit.Run(Codeunit::\"WF Starts\") then;\n";
+    for (case, checked, first, start) in [
+        ("read from its row", CALLS, "", STARTS),
+        ("walked", CALLS, WALKED, STARTS),
+        ("started in a checked run", CALLS, "", STARTS_IN_A_RUN),
+        ("record not known", HANDS_ON, WALKED, STARTS),
+        ("sibling, read from its row", RAISES, "", STARTS),
+        ("sibling, walked", RAISES, WALKED, STARTS),
+    ] {
+        let al = format!(
+            r#"codeunit 52943 "WF Buffered"
+{{{checked}
+    local procedure Save(var TempDeep: Record "WF Deep Log" temporary)
+    var
+        Roots: Codeunit "WF Roots";
+    begin
+{first}        TempDeep.Insert();
+{start}    end;
+}}
+
+codeunit 52944 "WF Nothing"
+{{
+    trigger OnRun()
+    begin
+    end;
+}}
+
+codeunit 52946 "WF Starts"
+{{
+    trigger OnRun()
+    var
+        Roots: Codeunit "WF Roots";
+    begin
+        Roots.ArmRoot();
+    end;
+}}
+"#
+        );
+        let work = (WORKFLOW, WORK_AND_COMMIT, "        Deep.Work();\n");
+        let out = run_files(&[work], false, &[("ws/src/Buffered.al", &al)]);
+        let f = findings(&out, "d50-checked-run-implicit-commit")
+            .into_iter()
+            .find(|f| out.names[&f.primary_location.enclosing_routine_id] == "Checked")
+            .unwrap_or_else(|| panic!("{case}: no pending write at the checked run"))
+            .clone();
+        let counted = f.root_cause.contains("up to 1 more table");
+        assert_eq!(
+            (counted, f.affected_tables.len()),
+            (true, 1),
+            "{case}: {}",
+            f.root_cause
+        );
+    }
+}
+
 const GET: &str = "        if not WorkflowResponse.Get(";
 const ARM: &str = "            PostCode():\n                PostIt(Variant);\n        end;\n";
 const WORK_AND_COMMIT: &str = "        Deep.Work();\n        Deep.CommitIt();\n";

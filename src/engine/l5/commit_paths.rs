@@ -30,14 +30,14 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use crate::engine::l4::capability_cone::capability_via_for_edge_kind;
 use crate::engine::l4::capability_cone::{
-    CapabilityFact, DeadSites, RUN_COMMIT, TypedOutEdge, build_cut_typed_edge_graph,
-    configured_fact_test, guard_frames, site_reqs,
+    CapabilityFact, CutEdges, DeadSites, RUN_COMMIT, TypedEdgeGraph, TypedOutEdge,
+    build_cut_typed_edge_graph, configured_fact_test, guard_frames, site_reqs,
 };
 use crate::engine::l4::param_guard::{FrameGuards, Req};
 use crate::engine::l4::pd_solve::carry_reqs;
 use crate::engine::l4::scc::{SccInputGraph, tarjan_scc};
 use crate::engine::l5::detector_context::DetectorContext;
-use crate::engine::l5::detectors::anchor_of;
+use crate::engine::l5::detectors::{anchor_of, table_event_runs_nothing};
 use crate::engine::l5::finding::EvidenceStep;
 use crate::program::model::workspace::{Model, ModelRoutine};
 
@@ -67,11 +67,71 @@ pub(crate) fn is_may_commit_fact(f: &CapabilityFact) -> bool {
 /// The graph, the guard frames and the routines one search reads. Built once per detector
 /// run, only when a subscriber needs a route.
 pub(crate) struct CommitRoutes<'a> {
-    graph: crate::engine::l4::capability_cone::TypedEdgeGraph,
+    graph: TypedEdgeGraph,
     frames: HashMap<String, FrameGuards>,
     by_id: HashMap<&'a str, &'a ModelRoutine>,
     /// Commit facts per routine, sorted by (routine id, witness op).
     starts: Vec<(&'a str, &'a CapabilityFact)>,
+}
+
+/// ENG-1026: the fold's graph (module doc) without the table-event edges that run nothing
+/// ([`table_event_runs_nothing`]), which the fold keeps, the configured edges it cuts, and whether
+/// there were any such events.
+pub(crate) fn graph_without_idle_events(
+    resolved: &Model,
+    ctx: &DetectorContext,
+) -> (TypedEdgeGraph, CutEdges, bool) {
+    let dead = DeadSites::of(&resolved.workspace.routines);
+    let (mut graph, cut) = build_cut_typed_edge_graph(&ctx.cone, &[], &dead);
+    let mut idle = false;
+    for (from, edges) in &mut graph.outgoing {
+        edges.retain(|e| {
+            let nothing = e.kind == "table-event"
+                && e.operation_id
+                    .as_deref()
+                    .is_some_and(|op| table_event_runs_nothing(ctx, from, op, &e.to));
+            idle |= nothing;
+            !nothing
+        });
+    }
+    (graph, cut, idle)
+}
+
+/// The routines whose code, followed over `graph`, is not all known: the fold's rules for a partial
+/// coverage (`coverage_cone_for_scc`, and `apply_configured_overlay` for what `cut` holds). It
+/// follows a call its literal argument rules out, so it may name a routine the fold does not.
+pub(crate) fn reaching_a_gap(
+    graph: &TypedEdgeGraph,
+    cut: &CutEdges,
+    ctx: &DetectorContext,
+) -> HashSet<String> {
+    let mut callers: HashMap<&str, Vec<&str>> = HashMap::new();
+    for (from, edges) in &graph.outgoing {
+        for e in edges {
+            callers.entry(&e.to).or_default().push(from);
+        }
+    }
+    // An object run without a target (`unresolved_sources`, `CutEdges::holes`) is among these: it
+    // always leaves an uncertainty on its routine too.
+    let gaps = ctx.summaries.iter().filter(|(_, s)| {
+        let own = s.coverage.as_ref().map(|c| c.direct_status.as_str());
+        own != Some("complete")
+    });
+    let mut todo: Vec<&str> = gaps.map(|(id, _)| id.as_str()).collect();
+    // A dispatcher whose configured arms are not all known.
+    let partial = |id: &String| {
+        let s = ctx.summaries.get(id);
+        s.is_some_and(|s| s.inherited_status() != "complete")
+    };
+    let arms = cut.targets.iter().filter(|(_, to)| to.iter().any(partial));
+    todo.extend(arms.map(|(d, _)| d.as_str()));
+    let mut out = HashSet::new();
+    while let Some(id) = todo.pop() {
+        if out.insert(id.to_string()) {
+            todo.extend(callers.get(id).into_iter().flatten());
+        }
+    }
+    out
 }
 
 type State<'g> = (&'g str, Vec<Req>);
@@ -88,10 +148,9 @@ impl<'a> CommitRoutes<'a> {
         resolved: &'a Model,
         ctx: &'a DetectorContext,
         unions: &'a [ModelRoutine],
+        graph: TypedEdgeGraph,
     ) -> Self {
         let routines = &resolved.workspace.routines;
-        let dead = DeadSites::of(routines);
-        let (graph, _) = build_cut_typed_edge_graph(&ctx.cone, &[], &dead);
         // As the cone builds them: a collided id's row holds every arm's sites.
         let by_id = crate::program::model::projection::by_id_with_site_unions(routines, unions);
         let frames = guard_frames(&graph, routines, &by_id, &resolved.calls.platform_sites);

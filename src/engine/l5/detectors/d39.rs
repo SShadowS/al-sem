@@ -64,8 +64,8 @@
 //! bindings via `ctx.upgraded_bindings_by_callsite` joined positionally with
 //! `call_site.argument_bindings`.
 //!
-//! G-13: bindings whose caller-side source record is `Known(true)` TEMPORARY
-//! are skipped — discarding in-memory state has no SQL consequence. Mirrors
+//! G-13: bindings whose caller-side source record is `Known(true)` TEMPORARY,
+//! or a `var` parameter declared so (ENG-1026), are skipped — discarding in-memory state has no SQL consequence. Mirrors
 //! the d40 `source_temp_state` gate. Physical/Unknown keep firing
 //! (suppression-direction safe).
 
@@ -76,7 +76,7 @@ use crate::engine::l5::detector_context::DetectorContext;
 use crate::engine::l5::detectors::d39_persist::Proofs;
 use crate::engine::l5::detectors::{
     LoadPointCache, anchor_of, before_anchor, callee_param_table_subject,
-    implicit_rec_persisted_by_owner, load_point_after,
+    implicit_rec_persisted_by_owner, is_temp_or_declared, load_point_after,
 };
 use crate::engine::l5::finding::{Evidence, EvidenceStep, Finding, FixOption, id_list};
 use crate::engine::l5::registry::{DetectorError, DetectorOutput, DetectorStats};
@@ -185,9 +185,7 @@ pub fn detect_d39(
 
                 // G-13: skip Known(true) TEMPORARY source records — a temp
                 // record left dirty has no SQL consequence (same gate as d40).
-                if crate::program::body::features::temp_state_suppresses(
-                    binding.source_temp_state.as_ref(),
-                ) {
+                if is_temp_or_declared(binding.source_temp_state.as_ref(), caller) {
                     skipped_temp_record += 1;
                     continue;
                 }

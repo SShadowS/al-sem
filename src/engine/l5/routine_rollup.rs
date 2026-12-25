@@ -5357,6 +5357,7 @@ mod tests {
             is_var: false,
             is_record: false,
             table_name: None,
+            declared_temporary: false,
         };
         let mut m = empty_resolved();
         let mut a = routine("Note", "procedure");
@@ -5413,6 +5414,7 @@ mod tests {
             is_var: false,
             is_record: false,
             table_name: None,
+            declared_temporary: false,
         };
         let mut m = empty_resolved();
         let mut a = routine("Note", "procedure");

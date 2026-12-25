@@ -304,6 +304,8 @@ fn alias_capped_by(kind: &str) -> &'static [&'static str] {
         "ambiguous-overload" | "member-not-found" => &["unresolved-call"],
         // ENG-679: a method call that may bind a table procedure the cone does not follow.
         crate::engine::l4::combined_graph::METHOD_MAYBE_NOT_FOLLOWED => &["unresolved-call"],
+        // ENG-1026: a call that holds an `#if`: another build may call something else.
+        crate::engine::l4::combined_graph::CALL_VARIES_BY_BUILD => &["unresolved-call"],
         // ENG-266: a platform call the resolver could not bind.
         "binding-undecided" => &["unresolved-call"],
         "external-target" | "missing-dep-package" => &["opaque-callee"],

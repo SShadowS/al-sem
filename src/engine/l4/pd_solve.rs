@@ -474,7 +474,7 @@ enum BoundSite<'e> {
 ///   trigger. A table trigger's implicit `Rec` is `PD(RECEIVER_PARAM_INDEX)`, and
 ///   the record it runs on is that op's receiver.
 ///
-/// Keep the two in step.
+/// Keep the two in step. That one also has `interface`, which only [`cross_edge`] binds here.
 fn bound_site<'e, 'r>(
     edge: &'e TypedOutEdge,
     caller: Option<&'r ModelRoutine>,
@@ -533,7 +533,7 @@ pub(crate) fn carry_reqs(
 
 /// D1.2 transition over typed edge `caller → callee`. The temp map applies to
 /// PD only: `pd_temp_state_at_callsite` on `direct-call` /
-/// `variable-typed-call`, `trigger_receiver_temp_state` on `implicit-trigger`
+/// `variable-typed-call` / `interface-dispatch`, `trigger_receiver_temp_state` on `implicit-trigger`
 /// (the firing op's own temp state, the rule L4 applies), `event_param_temp_state`
 /// on `event-dispatch`, `Unknown` on any other kind. A known or unknown `t`
 /// transfers unchanged; `reqs` go through [`carry_reqs`]. `None`: the
@@ -568,6 +568,14 @@ pub(crate) fn cross_edge(
                                 caller, op, callee, *i,
                             )
                         }
+                        _ => TempState::Unknown,
+                    }
+                }
+                // ENG-1026: an implementation has the interface's parameters in their places. Its
+                // guards stay dropped ([`carry_reqs`]).
+                (None, None) if edge.kind == "interface-dispatch" => {
+                    match (caller, edge.callsite.as_deref()) {
+                        (Some(caller), Some(cs)) => pd_temp_state_at_callsite(caller, cs, *i),
                         _ => TempState::Unknown,
                     }
                 }
@@ -2056,6 +2064,7 @@ mod tests {
             is_var: true,
             is_record: true,
             table_name: Some("Item".to_string()),
+            declared_temporary: false,
         }
     }
 

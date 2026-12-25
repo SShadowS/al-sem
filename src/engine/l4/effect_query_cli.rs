@@ -909,12 +909,15 @@ fn cone_enters(dependency_routines: usize, entry_points: usize, crossing_sites: 
 /// of that kind), so a row is judged by operation only when the cone names
 /// its operation (origin or evidence), and by kind and table only to say
 /// the cone has no live write of that kind on that table at all. A row the
-/// cone does not carry (a read, a lock, a temporary record, an operation
+/// cone does not carry (a lock, a temporary record, an operation
 /// one routine into dependency code that the cone groups beyond an entry
-/// point) is not judged.
+/// point) is not judged, but a read no route runs is ruled out (ENG-1026: the
+/// literal search says which operations it proves not to run,
+/// [`crate::engine::l5::literal_reach::OpsRun`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LiteralRoute<'c> {
-    /// Every route is ruled out: an effect the operation originates from is
+    /// Every known route is ruled out (not one through a call with an unknown target or an app that
+    /// is not loaded): an effect the operation originates from is
     /// literal-dead (an effect is dead only when every operation it
     /// originates from is, `literal_reach`).
     RuledOut,
@@ -966,6 +969,8 @@ struct ConeRoutes<'c> {
     truncated: bool,
     /// ENG-762: what a configured dispatch runs where no code route does.
     arms: &'c crate::engine::l5::arm_places::ArmPlaces,
+    /// ENG-1026: the operations no known route runs.
+    ops_run: &'c crate::engine::l5::literal_reach::OpsRun,
 }
 
 impl<'c> ConeRoutes<'c> {
@@ -1003,6 +1008,7 @@ impl<'c> ConeRoutes<'c> {
             kinds,
             truncated: entry.unresolved_traversal.truncated,
             arms: &entry.arm_places,
+            ops_run: &entry.ops_run,
         }
     }
 
@@ -5495,7 +5501,15 @@ fn render_query_effects_body(
             .then(|| write_effect_type(t.op))
             .flatten()
             .map(|ty| (ty, t.table_id));
-            routes.judge(t.operation_id, anchor, hop.as_deref(), write)
+            let route = routes.judge(t.operation_id, anchor, hop.as_deref(), write);
+            // ENG-1026: no effect row judges a read; the search itself says which ones do not run.
+            let ruled_out = |o: &OperationRef| {
+                op_family(t.op) == "read"
+                    && !routes.arms.cut_short
+                    && (routes.ops_run).rules_out(&o.owner.stable_id, t.operation_id)
+            };
+            let read = || origin.as_ref().is_some_and(ruled_out);
+            route.or_else(|| read().then_some(LiteralRoute::RuledOut))
         })
         .collect();
     let route_display = |stable: &str| -> String {
@@ -5515,7 +5529,7 @@ fn render_query_effects_body(
             LiteralRoute::OnlyConfigured => json!({"status": "onlyConfiguredDispatch"}),
         }
     };
-    // Both mean no route runs under the root's literal arguments.
+    // Both mean no known route runs it under the root's literal arguments.
     let ruled_out_row = |r: &Option<LiteralRoute<'_>>| {
         matches!(r, Some(LiteralRoute::RuledOut | LiteralRoute::NotInCone))
     };
@@ -5786,6 +5800,7 @@ fn render_query_effects_body(
         let unreadable = has(crate::engine::l4::combined_graph::UNREADABLE_SUBSCRIBER)
             + has(crate::engine::l4::combined_graph::RECORD_TABLE_UNRESOLVED)
             + has(crate::engine::l4::combined_graph::SOURCE_LOST)
+            + has(crate::engine::l4::combined_graph::CALL_VARIES_BY_BUILD)
             + has(crate::engine::l4::combined_graph::EXPRESSION_NOT_FOLLOWED);
         (b.entry.unresolved.len() - open + unreadable, open)
     });
@@ -6284,10 +6299,11 @@ fn render_query_effects_body(
             // Step 1b (astra top 5): the mark sits on the row it qualifies.
             let mark = match literal[rows[0]] {
                 Some(LiteralRoute::RuledOut) => {
-                    " (ruled out by the root's literal arguments: no route runs)".to_string()
+                    " (ruled out by the root's literal arguments: no known route runs it)"
+                        .to_string()
                 }
                 Some(LiteralRoute::NotInCone) => " (ruled out by the root's literal arguments: \
-                     the cone, which follows them, has no route to it)"
+                     the cone, which follows them, has no known route to it)"
                     .to_string(),
                 Some(LiteralRoute::OtherRoute(s)) => format!(
                     " (the index's route; the cone keeps no live route through it with the root's \
@@ -6537,7 +6553,7 @@ fn render_query_effects_body(
         };
         let mark = match lit {
             Some(LiteralRoute::RuledOut | LiteralRoute::NotInCone) => {
-                " [ruled out by literal arguments]".to_string()
+                " [ruled out by literal arguments: no known route runs it]".to_string()
             }
             Some(LiteralRoute::OnlyConfigured) => {
                 " [no code route runs it; a configured workflow may]".to_string()

@@ -69,7 +69,7 @@ use crate::program::body::features::{PCFNNode, TableCase};
 use crate::program::model::events::PageRunStep;
 use crate::program::model::workspace::{Model, ModelRoutine};
 use al_syntax::IdentifierFoldExt;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 #[path = "literal_routes.rs"]
@@ -90,6 +90,9 @@ mod lflow;
 /// `aldump --literal-pruning-stats` (the pruning's whole-workspace counts).
 #[path = "literal_stats.rs"]
 pub mod stats;
+
+#[path = "literal_temp.rs"]
+mod temp;
 
 #[cfg(test)]
 #[path = "literal_flow_tests.rs"]
@@ -772,6 +775,7 @@ type AtomReq = (Atoms, Arc<[String]>);
 /// ([`values`]); a parameter absent here holds an unknown value.
 /// r3 E2: and the entry values of the parameters the routine's flow program
 /// reads that neither list above binds ([`lflow`]).
+/// ENG-1026: and whether a record argument is temporary ([`temp`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub(crate) struct Bindings {
     bools: Vec<(u32, bool)>,
@@ -779,6 +783,7 @@ pub(crate) struct Bindings {
     globals: Vec<(Arc<str>, TSet)>,
     values: Vec<(u32, VSet)>,
     flow: Vec<(u32, VSet)>,
+    temps: temp::Temps,
 }
 
 impl Bindings {
@@ -1747,15 +1752,117 @@ pub(crate) enum CodeReach {
     Assumed,
 }
 
+/// ENG-1026: which record operations no route from a root runs under the root's literal arguments
+/// and the records it hands over, for `query effects`, whose reads no effect row judges. Of any
+/// class, so that no row depends on how its operation is classed. A route the search does not know
+/// (a call with an unknown target, an app that is not loaded) is not covered.
+#[derive(Debug, Clone, Default)]
+pub struct OpsRun {
+    /// `None`: the search stopped at its limit, or no pass ran one.
+    run: Option<Arc<RoutinesRun>>,
+    /// The same if a subscriber that is not loaded changes a value: over every edge, and over
+    /// code's alone. `None`: no answer rests on that, or no configured dispatch is reached.
+    open: Option<Arc<[RoutinesRun; 2]>>,
+}
+
+/// Routines by a hash of their stable id. Ordered sets: equal entries have the same debug text.
+#[derive(Debug, Default)]
+struct RoutinesRun {
+    /// Every routine the search knows.
+    known: Arc<BTreeSet<u64>>,
+    /// Those it reached.
+    reached: BTreeSet<u64>,
+    /// The operations in them that it saw and that no route runs.
+    dead: BTreeSet<String>,
+}
+
+impl RoutinesRun {
+    fn key(routine: &str) -> u64 {
+        use std::hash::BuildHasher;
+        crate::fxhash::FxBuildHasher::default().hash_one(routine)
+    }
+
+    fn rules_out(&self, owner: &str, operation_id: &str) -> bool {
+        let owner = Self::key(owner);
+        if self.reached.contains(&owner) {
+            self.dead.contains(operation_id)
+        } else {
+            self.known.contains(&owner)
+        }
+    }
+}
+
+impl OpsRun {
+    /// Whether no known route runs `operation_id`, in the routine `owner` (its stable id). Not said
+    /// of one the search does not know, nor (as for a write, `ArmPlaces::run_by_arm`) of one that
+    /// only a configured dispatch may run through a subscriber that is not loaded.
+    pub(crate) fn rules_out(&self, owner: &str, operation_id: &str) -> bool {
+        let out = |run: &RoutinesRun| run.rules_out(owner, operation_id);
+        self.run.as_deref().is_some_and(out)
+            && (self.open.as_deref()).is_none_or(|[every, code]| out(every) || !out(code))
+    }
+}
+
 /// A search's result: the routines reached with guards ignored, and the
 /// binding states reached per routine with them.
 type Reached<'a> = (HashSet<&'a str>, HashMap<&'a str, Vec<Bindings>>);
+
+/// The search from one root over one walk's edges that does not assume the loaded subscribers are
+/// all (r3 E2): run when first read, and kept for its other readers without its parents, which none
+/// of them asks for.
+pub(crate) struct OpenTree<'p, 'a> {
+    reach: &'p LiteralReach<'a>,
+    root: String,
+    tree: std::cell::OnceCell<Option<Visited<'a>>>,
+}
+
+impl<'p, 'a> OpenTree<'p, 'a> {
+    pub(crate) fn new(reach: &'p LiteralReach<'a>, root: &str) -> Self {
+        let (root, tree) = (root.to_string(), std::cell::OnceCell::new());
+        OpenTree { reach, root, tree }
+    }
+
+    /// `None`: the search hit the cap.
+    fn get(&self) -> Option<&Visited<'a>> {
+        let search = || self.reach.open_world_tree(&self.root);
+        self.tree.get_or_init(search).as_ref()
+    }
+
+    /// [`LiteralReach::open_world_sites`]; `known`: the root's search on this walk that does
+    /// assume it, to leave out the sites it runs.
+    pub(crate) fn sites(
+        &self,
+        known: Option<&LiveTree<'a>>,
+    ) -> Option<HashSet<(&'a str, &'a str)>> {
+        debug_assert!(
+            known.is_none_or(|k| {
+                let fresh = self.reach.live_tree_of(&self.root);
+                fresh.is_some_and(|fresh| fresh.order == k.order)
+            }),
+            "`known` is not the search of {} on this walk",
+            self.root
+        );
+        Some(self.reach.sites_open(self.get()?, known))
+    }
+}
 
 /// G35: a guarded search's states with their parents, in visit order
 /// ([`LiteralReach::live_tree`]).
 pub(crate) struct LiveTree<'a> {
     /// Each state's parent and the edge from it (`None` at the start).
     parent: HashMap<State<'a>, Option<(State<'a>, Via<'a>)>>,
+    visited: Visited<'a>,
+}
+
+impl<'a> std::ops::Deref for LiveTree<'a> {
+    type Target = Visited<'a>;
+    fn deref(&self) -> &Visited<'a> {
+        &self.visited
+    }
+}
+
+/// The states of a [`LiveTree`], in visit order.
+pub(crate) struct Visited<'a> {
     order: Vec<State<'a>>,
     /// W2-0b: routine → its states' positions in `order`, ascending; built
     /// on first use, so a witness for one resource is a lookup, not a scan
@@ -1764,7 +1871,7 @@ pub(crate) struct LiveTree<'a> {
     by_routine: std::sync::OnceLock<FxHashMap<&'a str, Vec<u32>>>,
 }
 
-impl<'a> LiveTree<'a> {
+impl<'a> Visited<'a> {
     /// The positions in visit order of `routine`'s states.
     fn states_of(&self, routine: &str) -> &[u32] {
         self.by_routine
@@ -1781,11 +1888,20 @@ impl<'a> LiveTree<'a> {
             .map_or(&[], Vec::as_slice)
     }
 
+    /// Every routine with a state, once, in no order.
+    fn routines(&self) -> impl Iterator<Item = &'a str> {
+        self.states_of("");
+        let by_routine = self.by_routine.get().expect("built just now");
+        by_routine.keys().copied()
+    }
+
     /// The states visited, in visit order.
     pub(crate) fn len(&self) -> usize {
         self.order.len()
     }
+}
 
+impl<'a> LiveTree<'a> {
     /// The edges from the tree's start to `state`, in order.
     fn steps_to(&self, state: &State<'a>) -> Vec<Step<'a>> {
         let mut steps = Vec::new();
@@ -1848,6 +1964,9 @@ pub(crate) struct ReachWalk<'a> {
     /// and the walk over code (ENG-762: it is most of a build's cost).
     base: Arc<ReachBase<'a>>,
     out: HashMap<&'a str, Vec<OutEdge<'a>>>,
+    /// ENG-1026: the record parameters whose temporary state the search carries, and the
+    /// table-event edges it decides.
+    temps: temp::Followed<'a>,
     /// ENG-837: (caller, subscriber, call site) -> the ids of the page events a page run there
     /// raises that the subscriber takes.
     page_events: PageEvents<'a>,
@@ -1943,6 +2062,12 @@ pub(crate) struct ReachBase<'a> {
     /// B7 review: the call sites the resolver classified as platform methods
     /// (no AL code runs behind them, so they leave no write pending).
     builtin_sites: HashSet<&'a str>,
+    /// ENG-1026: per routine, the callees that `query effects`' rows follow and no walk does: the
+    /// calls the tree holds no edge for
+    /// ([`typed_cone_carries`](crate::engine::l4::combined_graph::typed_cone_carries)).
+    rows_only: FxHashMap<&'a str, Vec<&'a str>>,
+    /// [`RoutinesRun::known`], when first asked for.
+    known: std::sync::OnceLock<Arc<BTreeSet<u64>>>,
 }
 
 /// B7 review (a checked run inside an open write transaction): the write
@@ -2539,6 +2664,7 @@ impl<'a> ReachWalk<'a> {
             }
         }
         ReachWalk {
+            temps: temp::Followed::over(&out, &*base),
             base,
             out,
             page_events,
@@ -2608,7 +2734,15 @@ impl<'a> ReachBase<'a> {
         // may change an argument (the guard frames, E1, E2) reads `model.calls.platform_sites`
         // instead (ENG-137): that set drops a site that also has a targeted edge.
         let mut builtin_sites: HashSet<&str> = HashSet::new();
+        let mut rows_only: FxHashMap<&str, Vec<&str>> = FxHashMap::default();
         for e in model.calls.kept_edges() {
+            if let Some(to) = e.to.as_deref()
+                && !crate::engine::l4::combined_graph::typed_cone_carries(e)
+                && let (Some(from), Some(to)) = (by_id.get(e.from.as_str()), by_id.get(to))
+            {
+                let callees = rows_only.entry(&from.stable_routine_id).or_default();
+                callees.push(&to.stable_routine_id);
+            }
             // ENG-691: a builtin's platform-event subscriber is no callee of its call site (it
             // takes none of the call's arguments); the snapshot edge carries its reach.
             if let Some(to) = e.to.as_deref()
@@ -2825,7 +2959,26 @@ impl<'a> ReachBase<'a> {
                 .map(|r| r.stable_routine_id.as_str())
                 .collect(),
             builtin_sites,
+            rows_only,
+            known: std::sync::OnceLock::new(),
         }
+    }
+}
+
+impl<'a> temp::Rows<'a> for ReachBase<'a> {
+    fn rows(&self, stable: &str) -> &[&'a ModelRoutine] {
+        match self.arm_rows.get(stable) {
+            Some(arms) => arms,
+            None => self.by_stable.get(stable).map_or(&[], std::slice::from_ref),
+        }
+    }
+
+    fn row_at(&self, stable: &str, site: &str) -> Option<&'a ModelRoutine> {
+        self.site_rows
+            .get(site)
+            .filter(|r| r.stable_routine_id == stable)
+            .or_else(|| self.by_stable.get(stable))
+            .copied()
     }
 }
 
@@ -2834,7 +2987,9 @@ impl<'a> LiteralReach<'a> {
     /// guarded site `site` cannot be taken under `b`: the site cannot run
     /// ([`Self::dead_at_m`]), or (round-4 literal routes) it is an interface
     /// dispatch whose receiver holds known enum values none of which selects
-    /// `to`'s codeunit.
+    /// `to`'s codeunit, or (ENG-1026) a table event whose subscriber leaves at
+    /// once for a temporary record, as this one is. Where nobody knows whether it is,
+    /// [`Self::known_tables`]' search does not take the edge.
     fn edge_dead(
         &self,
         f: &str,
@@ -2846,6 +3001,39 @@ impl<'a> LiteralReach<'a> {
     ) -> bool {
         self.dead_at_m(f, site, b, keep)
             || (kind == "interface-dispatch" && self.dispatch_excluded(f, site, to, b, keep))
+            || match self.raise(f, site, to, kind, b) {
+                temp::Raise::Runs => false,
+                temp::Raise::Exits => true,
+                temp::Raise::Undecided => self.known_only,
+            }
+    }
+
+    /// ENG-1026: what the temporary state of the record at `site` does to `f`'s edge to `to`.
+    fn raise(&self, f: &str, site: &str, to: &str, kind: &str, b: &Bindings) -> temp::Raise {
+        let edge: OutEdge<'_> = (to, Some(EdgeSite::Guarded(site)), false, kind);
+        temp::raise(&*self.base, f, &edge, &b.temps)
+    }
+
+    /// `to`'s bindings across an edge of `kind` that `from`, entered with `b`, leaves at `site`:
+    /// the one place that says what a search carries over an edge.
+    fn entered(
+        &self,
+        from: &str,
+        to: &str,
+        site: Option<&str>,
+        kind: &str,
+        b: &Bindings,
+        keep: &Keeps,
+    ) -> Bindings {
+        let mut out = match (kind, site) {
+            ("direct-call" | "variable-typed-call" | "interface-dispatch", Some(cs)) => {
+                self.bind_m(from, cs, to, b, keep)
+            }
+            _ => self.unbound_by(from, b, to, kind),
+        };
+        let edge: OutEdge<'_> = (to, site.map(EdgeSite::Guarded), false, kind);
+        out.temps = self.temps.bound(&*self.base, from, &edge, &b.temps);
+        out
     }
 
     /// Round-4 literal routes: whether interface call `site` of `f` cannot
@@ -3065,20 +3253,11 @@ impl<'a> LiteralReach<'a> {
         if site.is_some_and(|s| self.edge_dead(step.from, s, step.to, step.kind, b, ALL)) {
             return None;
         }
-        Some(match (step.kind, site) {
-            ("direct-call" | "variable-typed-call" | "interface-dispatch", Some(cs)) => {
-                self.bind(step.from, cs, step.to, b)
-            }
-            _ => self.unbound_by(step.from, b, step.to, step.kind),
-        })
+        Some(self.entered(step.from, step.to, site, step.kind, b, ALL))
     }
 
-    /// The callee's bindings across a call at `site` of `caller` with `b`.
-    fn bind(&self, caller: &str, site: &str, callee: &str, b: &Bindings) -> Bindings {
-        self.bind_m(caller, site, callee, b, ALL)
-    }
-
-    /// [`Self::bind`]; `keep` as in [`Self::dead_at_m`].
+    /// The callee's bindings across a call at `site` of `caller` with `b`, but for its records'
+    /// temporary states ([`Self::entered`]); `keep` as in [`Self::dead_at_m`].
     fn bind_m(
         &self,
         caller: &str,
@@ -3365,18 +3544,14 @@ impl<'a> LiteralReach<'a> {
     ) -> impl Iterator<Item = (&'s OutEdge<'a>, State<'a>)> + 's {
         let edges = self.out.get(f).into_iter().flatten();
         edges.filter_map(move |edge| {
-            let &(to, site, binds, kind) = edge;
+            let &(to, site, _, kind) = edge;
             let site = site.and_then(EdgeSite::guarded);
             if let Some(s) = site
                 && self.edge_dead(f, s, to, kind, b, keep)
             {
                 return None;
             }
-            let nb = match (binds, site) {
-                (true, Some(s)) => self.bind_m(f, s, to, b, keep),
-                _ => self.unbound_by(f, b, to, kind),
-            };
-            Some((edge, (to, nb)))
+            Some((edge, (to, self.entered(f, to, site, kind, b, keep))))
         })
     }
 
@@ -3594,8 +3769,7 @@ impl<'a> LiteralReach<'a> {
                 None => &[][..],
                 Some(_) => self.traps.get(f).map_or(&[][..], Vec::as_slice),
             };
-            for (j, &(to, edge_site, binds, kind)) in
-                self.out.get(f).into_iter().flatten().enumerate()
+            for (j, &(to, edge_site, _, kind)) in self.out.get(f).into_iter().flatten().enumerate()
             {
                 if let Some(scope) = untrap
                     && traps
@@ -3613,11 +3787,7 @@ impl<'a> LiteralReach<'a> {
                     }
                     continue;
                 }
-                let nb = match (binds, site) {
-                    (true, Some(s)) => self.bind_m(f, s, to, &b, keep),
-                    _ => self.unbound_by(f, &b, to, kind),
-                };
-                let key = (to, nb);
+                let key = (to, self.entered(f, to, site, kind, &b, keep));
                 if !parent.contains_key(&key) {
                     if parent.len() > cap {
                         return Err(Stop::Capped);
@@ -3637,8 +3807,10 @@ impl<'a> LiteralReach<'a> {
         }
         Ok(LiveTree {
             parent,
-            order,
-            by_routine: std::sync::OnceLock::new(),
+            visited: Visited {
+                order,
+                by_routine: std::sync::OnceLock::new(),
+            },
         })
     }
 
@@ -5091,7 +5263,7 @@ impl<'a> LiteralReach<'a> {
     /// has a state), under the publisher keeps `keep`.
     fn record_live(
         &self,
-        tree: &LiveTree<'a>,
+        tree: &Visited<'a>,
         r: &crate::engine::l5::terminal_facts::TerminalRecord<'a>,
         keep: &Keeps,
     ) -> bool {
@@ -5101,13 +5273,80 @@ impl<'a> LiteralReach<'a> {
         })
     }
 
+    /// [`OpsRun`] of the root whose search is `tree`. `open`, where a configured dispatch is
+    /// reached: its searches over every edge (this walk) and over code's alone.
+    pub(crate) fn ops_run(
+        &self,
+        tree: &LiveTree<'a>,
+        open: Option<&[OpenTree<'_, 'a>; 2]>,
+    ) -> OpsRun {
+        let assumed = || {
+            let kept = |(r, b): &State<'a>| !self.keeps_at(r, b).is_empty();
+            tree.order.iter().any(kept)
+        };
+        let open = match open.filter(|_| assumed()) {
+            None => None,
+            Some([every, code]) => {
+                let (Some(all), Some(alone)) = (every.get(), code.get()) else {
+                    return OpsRun::default();
+                };
+                let all = every.reach.routines_run(all, NONE);
+                Some(Arc::new([all, code.reach.routines_run(alone, NONE)]))
+            }
+        };
+        OpsRun {
+            run: Some(Arc::new(self.routines_run(tree, ALL))),
+            open,
+        }
+    }
+
+    /// The operations that no state of `tree` runs, under the publisher keeps `keep`. All run
+    /// behind a call this walk does not follow and the rows do.
+    fn routines_run(&self, tree: &Visited<'a>, keep: &Keeps) -> RoutinesRun {
+        use crate::program::model::workspace::field_ref_op_call_site;
+        use temp::Rows;
+        let mut todo: Vec<&str> = Vec::new();
+        for routine in tree.routines() {
+            todo.extend(self.rows_only.get(routine).into_iter().flatten());
+        }
+        let mut open: FxHashSet<&str> = FxHashSet::default();
+        while let Some(routine) = todo.pop() {
+            if open.insert(routine) {
+                todo.extend(self.rows_only.get(routine).into_iter().flatten());
+                todo.extend(self.out.get(routine).into_iter().flatten().map(|e| e.0));
+            }
+        }
+        let mut run = RoutinesRun {
+            known: Arc::clone(self.base.known.get_or_init(|| {
+                let routines = self.base.by_stable.keys();
+                Arc::new(routines.map(|r| RoutinesRun::key(r)).collect())
+            })),
+            reached: open.iter().map(|r| RoutinesRun::key(r)).collect(),
+            dead: BTreeSet::new(),
+        };
+        for routine in tree.routines().filter(|r| !open.contains(r)) {
+            run.reached.insert(RoutinesRun::key(routine));
+            let states = tree.states_of(routine);
+            let rows = self.base.rows(routine).iter();
+            for op in rows.flat_map(|r| r.effect_operations()) {
+                let site = field_ref_op_call_site(&op.id).unwrap_or(&op.id);
+                let state = |i: u32| &tree.order[i as usize].1;
+                let live = |&i: &u32| !self.dead_at_m(routine, site, state(i), keep);
+                if !states.iter().any(live) {
+                    run.dead.insert(op.id.clone());
+                }
+            }
+        }
+        run
+    }
+
     /// The guarded search from `root` that does not assume the loaded subscribers are all (r3
     /// E2). `None`: it hit the cap.
-    fn open_world_tree(&self, root: &str) -> Option<LiveTree<'a>> {
+    fn open_world_tree(&self, root: &str) -> Option<Visited<'a>> {
         let (&root, _) = self.by_stable.get_key_value(root)?;
         let start = (root, Bindings::default());
-        self.tree_recording_m(start, STATE_CAP, &|| false, None, NONE, None)
-            .ok()
+        let tree = self.tree_recording_m(start, STATE_CAP, &|| false, None, NONE, None);
+        tree.ok().map(|t| t.visited)
     }
 
     /// ENG-762: the sites, each `(owner, site)` (`""` when the fact has none), whose fact this
@@ -5118,19 +5357,34 @@ impl<'a> LiteralReach<'a> {
         root: &str,
         only_assumed: bool,
     ) -> Option<HashSet<(&'a str, &'a str)>> {
-        let sites = |tree: &LiveTree<'a>, keep: &Keeps| -> HashSet<(&'a str, &'a str)> {
+        let open = self.open_world_tree(root)?;
+        let known = match only_assumed {
+            true => Some(self.live_tree_of(root)?),
+            false => None,
+        };
+        Some(self.sites_open(&open, known.as_ref()))
+    }
+
+    /// [`Self::open_world_sites`] of the root whose search without the assumption is `open`, less
+    /// those that its search with it, `known`, runs.
+    fn sites_open(
+        &self,
+        open: &Visited<'a>,
+        known: Option<&LiveTree<'a>>,
+    ) -> HashSet<(&'a str, &'a str)> {
+        let sites = |tree: &Visited<'a>, keep: &Keeps| -> HashSet<(&'a str, &'a str)> {
             let records = self.terminals.records().iter();
             records
                 .filter(|r| self.record_live(tree, r, keep))
                 .map(|r| (r.owner, r.terminal.id()))
                 .collect()
         };
-        let mut out = sites(&self.open_world_tree(root)?, NONE);
-        if only_assumed {
-            let known = sites(&self.live_tree_of(root)?, ALL);
+        let mut out = sites(open, NONE);
+        if let Some(known) = known {
+            let known = sites(known, ALL);
             out.retain(|s| !known.contains(s));
         }
-        Some(out)
+        out
     }
 
     /// The tables read on a live state of `tree` (`""`: one not resolved), but on records known
@@ -5152,13 +5406,14 @@ impl<'a> LiteralReach<'a> {
     /// ENG-762: every direct fact live from `root` on this walk (over every edge, with its
     /// search `tree`), in fact order, with whether the walk `code` (code edges only, its search
     /// `code_tree`) runs it too. A fact `code` rules out only under the loaded-subscribers
-    /// assumption is [`CodeReach::Assumed`]. `None` when a search hit the cap.
+    /// assumption (its search without it: `code_open`) is [`CodeReach::Assumed`]. `None` when a
+    /// search hit the cap.
     pub(crate) fn places_beyond(
         &self,
         tree: &LiveTree<'a>,
         code: &Self,
         code_tree: &LiveTree<'a>,
-        root: &str,
+        code_open: &OpenTree<'_, 'a>,
     ) -> Option<
         Vec<(
             crate::engine::l5::terminal_facts::TerminalRecord<'a>,
@@ -5184,14 +5439,39 @@ impl<'a> LiteralReach<'a> {
             })
             .collect();
         if out.iter().any(|(_, c)| *c == CodeReach::No) {
-            let strict = code.open_world_tree(root)?;
+            let strict = code_open.get()?;
             for (r, c) in &mut out {
-                if *c == CodeReach::No && in_code(r.fact) && code.record_live(&strict, r, NONE) {
+                if *c == CodeReach::No && in_code(r.fact) && code.record_live(strict, r, NONE) {
                     *c = CodeReach::Assumed;
                 }
             }
         }
         Some(out)
+    }
+
+    /// ENG-1026: the edges between the routines `tree` reaches, guards ignored, by their target; with
+    /// the calls only the rows follow, which hand over nothing known.
+    pub(crate) fn entering(&self, tree: &LiveTree<'a>) -> temp::Entering<'a> {
+        let mut entering = temp::Entering::default();
+        for from in tree.routines() {
+            let unfollowed = self.rows_only.get(from).into_iter().flatten();
+            let edges = self.out.get(from).into_iter().flatten().copied();
+            for e in edges.chain(unfollowed.map(|&to| (to, None, false, ""))) {
+                entering.entry(e.0).or_default().push((from, e));
+            }
+        }
+        entering
+    }
+
+    /// [`temp::only_temporary`].
+    pub(crate) fn only_temporary(
+        &self,
+        entering: &temp::Entering<'a>,
+        root: &str,
+        owner: &'a str,
+        parameter: u32,
+    ) -> bool {
+        temp::only_temporary(&*self.base, entering, root, owner, parameter)
     }
 
     /// Whether `tree` has a state of `routine` (stable id): the guarded
@@ -5374,7 +5654,7 @@ impl<'a> LiteralReach<'a> {
             .collect();
         at.sort_unstable();
         for (f, b) in at.iter().map(|&i| &root_tree.order[i as usize]) {
-            for &(to, edge_site, binds, kind) in self.out.get(f).into_iter().flatten() {
+            for &(to, edge_site, _, kind) in self.out.get(f).into_iter().flatten() {
                 if !Self::on_crossing(crossing, f, to, edge_site) {
                     continue;
                 }
@@ -5384,10 +5664,7 @@ impl<'a> LiteralReach<'a> {
                 {
                     continue;
                 }
-                let nb = match (binds, site) {
-                    (true, Some(s)) => self.bind(f, s, to, b),
-                    _ => self.unbound(to),
-                };
+                let nb = self.entered(f, to, site, kind, b, ALL);
                 if seen.insert((to, nb.clone())) {
                     let step = Step {
                         from: f,
@@ -5525,26 +5802,14 @@ impl<'a> LiteralReach<'a> {
             let h = &hop.inner;
             let from = h.from_routine_id.as_str();
             let site = h.callsite_id.as_deref().or(h.operation_id.as_deref());
-            if let Some(s) = site
-                && self.dead_at(from, s, &b)
-            {
-                return false;
-            }
             let Some(to) = h.to_routine_id.as_deref() else {
-                break;
+                return !site.is_some_and(|s| self.dead_at(from, s, &b));
             };
-            if let (Some("interface-dispatch"), Some(cs)) =
-                (h.edge_kind.as_deref(), h.callsite_id.as_deref())
-                && self.dispatch_excluded(from, cs, to, &b, ALL)
-            {
+            let kind = h.edge_kind.as_deref().unwrap_or("");
+            if site.is_some_and(|s| self.edge_dead(from, s, to, kind, &b, ALL)) {
                 return false;
             }
-            b = match (h.edge_kind.as_deref(), h.callsite_id.as_deref()) {
-                (Some("direct-call" | "variable-typed-call" | "interface-dispatch"), Some(cs)) => {
-                    self.bind(from, cs, to, &b)
-                }
-                _ => self.unbound(to),
-            };
+            b = self.entered(from, to, site, kind, &b, ALL);
         }
         true
     }
@@ -5566,18 +5831,21 @@ impl<'a> LiteralReach<'a> {
         for hop in path {
             let h = &hop.inner;
             let from = h.from_routine_id.as_str();
-            if let Some(s) = h.callsite_id.as_deref().or(h.operation_id.as_deref()) {
+            let site = h.callsite_id.as_deref().or(h.operation_id.as_deref());
+            if let Some(s) = site {
                 out.extend(self.guards_at(from, s, &b));
             }
             let Some(to) = h.to_routine_id.as_deref() else {
                 return out;
             };
-            b = match (h.edge_kind.as_deref(), h.callsite_id.as_deref()) {
-                (Some("direct-call" | "variable-typed-call" | "interface-dispatch"), Some(cs)) => {
-                    self.bind(from, cs, to, &b)
-                }
-                _ => self.unbound(to),
-            };
+            b = self.entered(
+                from,
+                to,
+                site,
+                h.edge_kind.as_deref().unwrap_or(""),
+                &b,
+                ALL,
+            );
             cur = to.to_string();
         }
         if let Some(op) = terminal_ops
@@ -5605,12 +5873,7 @@ impl<'a> LiteralReach<'a> {
             if let Some(site) = site {
                 out.extend(self.guards_at(s.from, site, &b));
             }
-            b = match (s.kind, site) {
-                ("direct-call" | "variable-typed-call" | "interface-dispatch", Some(cs)) => {
-                    self.bind(s.from, cs, s.to, &b)
-                }
-                _ => self.unbound(s.to),
-            };
+            b = self.entered(s.from, s.to, site, s.kind, &b, ALL);
             cur = s.to;
         }
         out.extend(self.guards_at(cur, op, &b));
@@ -6229,6 +6492,35 @@ mod r7_tests {
 /// at a UI call under `asserterror`, in the test's own body or in any callee, and the
 /// routine-level edge cannot say which): a handler's write claims no persistence (master had no
 /// handler edge, so made no claim).
+#[cfg(test)]
+mod eng1026_ops_run_tests {
+    use super::*;
+
+    /// What the search does not know, it does not rule out: an operation of a routine it reached,
+    /// and a routine.
+    #[test]
+    fn only_what_the_search_knows_is_ruled_out() {
+        let keys = |names: &[&str]| names.iter().map(|n| RoutinesRun::key(n)).collect();
+        let run = OpsRun {
+            run: Some(Arc::new(RoutinesRun {
+                known: Arc::new(keys(&["Reached", "NotReached"])),
+                reached: keys(&["Reached"]),
+                dead: ["Reached/op1".to_string()].into_iter().collect(),
+            })),
+            open: None,
+        };
+        for (owner, operation, ruled_out) in [
+            ("Reached", "Reached/op1", true),
+            ("NotReached", "NotReached/op0", true),
+            ("Reached", "Reached/a new kind of operation", false),
+            ("NotKnown", "NotKnown/op0", false),
+        ] {
+            assert_eq!(run.rules_out(owner, operation), ruled_out, "{operation}");
+        }
+        assert!(!OpsRun::default().rules_out("NotReached", "NotReached/op0"));
+    }
+}
+
 #[cfg(test)]
 mod eng691_handler_trap_tests {
     use super::*;

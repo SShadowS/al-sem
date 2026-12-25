@@ -1112,7 +1112,11 @@ pub struct DetectorArtifacts {
     /// temp gates treat such a param exactly like a `Known(true)` temp record.
     /// Built by `closed_world_temp::prove_closed_world_temp_params`; EVERY
     /// uncertainty fails the proof (the firing direction) — see module docs.
+    /// Plus the `undisputed_keyword_params` (ENG-1026): declared `temporary`, no physical caller seen.
     pub closed_world_temp_params: crate::engine::l5::closed_world_temp::ClosedWorldTempParams,
+    /// ENG-1026: `closed_world_temp::filled_buffers`, read through [`DetectorContext::fills_only`]
+    /// and [`DetectorContext::reads_only`].
+    pub(crate) filled_buffers: HashMap<String, crate::engine::l5::closed_world_temp::Buffers>,
     /// ENG-541: `closed_world_temp::expected_temp_params`, read through
     /// `detectors::lower_if_expected_temporary`. Same substrate bit.
     pub expected_temp_params: HashSet<(String, u32)>,
@@ -1150,8 +1154,13 @@ pub struct DetectorArtifacts {
     pub cross_extension_subscribers: std::collections::BTreeMap<String, Vec<String>>,
     /// ENG-382: the routines that may reach unknown code, filled on the first pending-writes
     /// read (`UnknownCode::kept`) and kept with this run: a refreshed revision builds a new
-    /// `DetectorArtifacts`, so the reach never outlives the model it was built over.
-    pub(crate) unknown_reach: std::sync::OnceLock<HashSet<String>>,
+    /// `DetectorArtifacts`, so the reach never outlives the model it was built over. The second
+    /// set: `UnknownCode::hidden` (ENG-1026).
+    pub(crate) unknown_reach: std::sync::OnceLock<(HashSet<String>, HashSet<String>)>,
+    /// ENG-1026: what callers hand each record parameter, filled and kept the same way
+    /// (`HandedRecords::kept`).
+    pub(crate) handed_records:
+        std::sync::OnceLock<crate::engine::l5::pending_writes::HandedRecords>,
 }
 
 /// SCCs and the very graph (`Arc`) they are of. [`DetectorArtifacts::graph_sccs`] refuses them for
@@ -1354,6 +1363,45 @@ impl<'v> DetectorContext<'v> {
     pub fn routine_for_site(&self, id: &str, site: &str) -> Option<&'v ModelRoutine> {
         let row = *self.routine_by_id.get(id)?;
         Some(self.arm_rows.row_for(id, site, row))
+    }
+
+    /// ENG-1026: the tables routine `id`'s code writes only into buffers of its callers, on the author's word
+    /// (`closed_world_temp::filled_buffers`). A detector that names or counts the stored tables a
+    /// routine writes leaves these out. Needs `substrate::CLOSED_WORLD_TEMP` and the summaries;
+    /// empty without either.
+    #[must_use]
+    pub(crate) fn fills_only(&self, id: &str) -> &'v BTreeSet<String> {
+        static NONE: BTreeSet<String> = BTreeSet::new();
+        self.art.filled_buffers.get(id).map_or(&NONE, |b| &b.writes)
+    }
+
+    /// [`Self::fills_only`] for the tables it reads.
+    #[must_use]
+    pub(crate) fn reads_only(&self, id: &str) -> &'v BTreeSet<String> {
+        static NONE: BTreeSet<String> = BTreeSet::new();
+        self.art.filled_buffers.get(id).map_or(&NONE, |b| &b.reads)
+    }
+
+    /// The stored tables routine `id` may touch by code or through a configured dispatch: its code's
+    /// less those buffers, and every one of an arm's, whose record is no buffer.
+    #[must_use]
+    pub(crate) fn stored_with_arms(&self, id: &str) -> crate::engine::l4::cone_derived::WithArms {
+        let buffers = (self.fills_only(id), self.reads_only(id));
+        self.cone_derived.code_and_arms().union_of(id, buffers)
+    }
+
+    /// [`Self::fills_only`] for one direct fact of routine `id`: it writes through such a buffer.
+    #[must_use]
+    pub(crate) fn fact_fills_buffer(
+        &self,
+        id: &str,
+        f: &crate::engine::l4::capability_cone::CapabilityFact,
+    ) -> bool {
+        crate::engine::l4::capability_cone::fact_pd_index(f).is_some_and(|i| {
+            self.art
+                .closed_world_temp_params
+                .contains(&(id.to_string(), i))
+        })
     }
 
     /// ENG-494: the last row of routine `id` that declares an event ([`ModelRoutine::declares_event`]).
@@ -2068,18 +2116,32 @@ pub(crate) fn harvest_detector_artifacts(
     // G-19 — closed-world proven-temp params for `local` procedures (consumed
     // by the d1/d3/d10 temp gates). Pure lookup-table build over the routines +
     // combined graph + reverse graph; entry points are proof-disqualifying.
-    // SUBSTRATE-GATED on CLOSED_WORLD_TEMP.
-    let closed_world_temp_params = if demanded & substrate::CLOSED_WORLD_TEMP != 0 {
+    // SUBSTRATE-GATED on CLOSED_WORLD_TEMP. The spans read them too, whoever else asks (ENG-1026).
+    let need_temp_params =
+        demanded & (substrate::CLOSED_WORLD_TEMP | substrate::TRANSACTION_SPANS) != 0;
+    let undisputed = if need_temp_params {
+        crate::engine::l5::closed_world_temp::undisputed_keyword_params(&ws.routines, rel.cone())
+    } else {
+        Default::default()
+    };
+    let closed_world_temp_params = if need_temp_params {
         crate::engine::l5::closed_world_temp::prove_closed_world_temp_params(
             &ws.routines,
             &graph,
             &reverse_call_graph,
             &entry_points,
             &|r| resolved.may_have_unseen_caller(r),
+            &undisputed,
         )
     } else {
         Default::default()
     };
+    // Empty without the summaries (an empty store).
+    let filled_buffers = crate::engine::l5::closed_world_temp::filled_buffers(
+        &ws.routines,
+        &closed_world_temp_params,
+        &cone_derived,
+    );
     let expected_temp_params = if demanded & substrate::CLOSED_WORLD_TEMP != 0 {
         let expecting = crate::program::model::workspace::table_by_id_preferring_real(&ws.tables)
             .into_iter()
@@ -2094,6 +2156,7 @@ pub(crate) fn harvest_detector_artifacts(
             &reverse_call_graph,
             &resolved.calls.platform_sites,
             &|r| resolved.may_have_unseen_caller(r),
+            &undisputed,
         )
     } else {
         Default::default()
@@ -2121,6 +2184,10 @@ pub(crate) fn harvest_detector_artifacts(
                 // ENG-850, ENG-854: what `[CommitBehavior]` does to the spans' Commits.
                 &commit_declarers_of(resolved, dep_routine_ids, &graph),
                 &crate::program::model::events::extended_pages(&ws.objects),
+                Some(crate::engine::l5::pending_writes::CallerBuffers {
+                    params: &closed_world_temp_params,
+                    filled: &filled_buffers,
+                }),
             )
         } else {
             Vec::new()
@@ -2358,11 +2425,13 @@ pub(crate) fn harvest_detector_artifacts(
             .unwrap_or_default(),
         root_classifications_by_routine,
         closed_world_temp_params,
+        filled_buffers,
         expected_temp_params,
         summarize_diagnostics,
         reverse_effect_index,
         cross_extension_subscribers,
         unknown_reach: std::sync::OnceLock::new(),
+        handed_records: std::sync::OnceLock::new(),
     };
     if crate::engine::census::enabled() {
         crate::census_hook::mark("census.context");

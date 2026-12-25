@@ -312,7 +312,7 @@ fn prove_answer(ws: &str, routine: &str, question: &str) -> String {
 ///
 /// DISCRIMINATION (2026-11-07, each break made with Edit, run, reverted, run
 /// green): dropping the model's kill arm (`program_calls::table_events`)
-/// fails temp-local, temp-param, deleteall-default; reading the RunTrigger
+/// fails temp-local, deleteall-default; reading the RunTrigger
 /// site fact as never false fails deleteall-default; accepting a non-atom
 /// operand in a guard condition fails or-call; the union instead of the
 /// intersection over a node's `#if` rows fails if-arms and if-arms-else;
@@ -336,18 +336,18 @@ fn guarded_subscribers_do_not_run_where_the_site_proves_their_guard() {
             "TG W Temp",
             "yes",
         ),
+        // The caller decides the temp state, with or without the keyword (ENG-1026, measured on BC).
         (
             "temp-param",
             "TG Callers::InsertTempParam",
             "TG W Temp",
-            "no",
+            "unknown",
         ),
-        // The caller decides the temp state: kept.
         (
             "callers-record",
             "TG Callers::InsertCallersRecord",
             "TG W Temp",
-            "not-no",
+            "unknown",
         ),
         // A guard beside a call still runs: kept, temporary or not.
         ("or-call", "TG Callers::InsertTemp", "TG W Call", "yes"),

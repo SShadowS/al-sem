@@ -83,13 +83,17 @@ pub fn detect_d45(
         };
         let publisher_is_primary = ix.primary_routines.contains(publisher);
         let pub_cone = ctx.cone_derived.code_and_arms();
+        let pub_fills = ctx.fills_only(&pub_summary.routine_id);
         let pub_writes: BTreeSet<String> = pub_cone
             .code
             .writes_physical_tables_of(&pub_summary.routine_id)
             .into_iter()
+            .filter(|t| !pub_fills.contains(t))
             .collect();
         // ENG-762: "the publisher does not write it" counts its arms.
-        let pub_with_arms = pub_cone.union_of(&pub_summary.routine_id).physical_writes;
+        let pub_with_arms = ctx
+            .stored_with_arms(&pub_summary.routine_id)
+            .physical_writes;
         let pub_cov = reachable_coverage(pub_summary, None).to_string();
 
         // Walk the full subscriber chain (N hops via event + call graph).
@@ -170,7 +174,9 @@ pub fn detect_d45(
                 sub_cov_worst = "partial";
             }
             let cone = ctx.cone_derived.code_and_arms();
-            for t in cone.code.writes_physical_tables_of(&summary.routine_id) {
+            let fills = ctx.fills_only(&summary.routine_id);
+            let by_code = cone.code.writes_physical_tables_of(&summary.routine_id);
+            for t in by_code.into_iter().filter(|t| !fills.contains(t)) {
                 writer_subs_by_table
                     .entry(t)
                     .or_default()
@@ -178,11 +184,8 @@ pub fn detect_d45(
             }
             if primary_anchor.is_none() || ix.primary_routines.contains(sub) {
                 let on_master = writes_on_master(sub);
-                for t in cone
-                    .union_of(&summary.routine_id)
-                    .physical_writes
-                    .into_keys()
-                {
+                let stored = ctx.stored_with_arms(&summary.routine_id);
+                for t in stored.physical_writes.into_keys() {
                     *written_with_arms.entry(t).or_default() |= on_master;
                 }
             }

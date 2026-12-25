@@ -486,6 +486,7 @@ fn enumerate_dispatch_sites(
         if let Some(summary) = ctx.summaries.get(&site.caller_routine) {
             for f in summary.capability_facts_direct.iter() {
                 if is_physical_write(f)
+                    && !ctx.fact_fills_buffer(&site.caller_routine, f)
                     && let Some(t) = &f.resource_id
                     && inside(&f.witness_operation_id, &f.witness_callsite_id)
                 {
@@ -507,6 +508,8 @@ fn enumerate_dispatch_sites(
                 && let Some(to) = &e.to
             {
                 let cone = ctx.cone_derived.code_and_arms();
+                let fills = ctx.fills_only(to);
+                let stored = |t: &String| !fills.contains(t);
                 if !only_an_arm(&e.operation_id, &e.callsite_id) {
                     // ENG-746: the callee's own writes are near, but for one in an arm (ENG-762).
                     if let Some(s) = ctx.summaries.get(to) {
@@ -515,12 +518,14 @@ fn enumerate_dispatch_sites(
                             s.capability_facts_direct
                                 .iter()
                                 .filter(|f| is_physical_write(f) && !in_arm(f))
-                                .filter_map(|f| f.resource_id.clone()),
+                                .filter_map(|f| f.resource_id.clone())
+                                .filter(stored),
                         );
                     }
-                    tables.extend(cone.code.writes_physical_tables_of(to));
+                    let by_code = cone.code.writes_physical_tables_of(to);
+                    tables.extend(by_code.into_iter().filter(stored));
                 }
-                arms.extend(cone.union_of(to).physical_writes.into_keys());
+                arms.extend(ctx.stored_with_arms(to).physical_writes.into_keys());
             }
         }
         arms.extend(tables.iter().cloned());
@@ -802,9 +807,7 @@ pub fn detect_d43(
                 continue;
             };
             if ctx
-                .cone_derived
-                .code_and_arms()
-                .union_of(&summary.routine_id)
+                .stored_with_arms(&summary.routine_id)
                 .physical_writes
                 .keys()
                 .any(|t| site.guarded_with_arms.contains(t))
@@ -823,8 +826,10 @@ pub fn detect_d43(
             };
             // ENG-762: "the setter does not write it" counts the setter's arms.
             let cone = ctx.cone_derived.code_and_arms();
-            let setter_code = cone.code.writes_physical_tables_of(&summary.routine_id);
-            let setter_writes = cone.union_of(&summary.routine_id).physical_writes;
+            let fills = ctx.fills_only(&summary.routine_id);
+            let mut setter_code = cone.code.writes_physical_tables_of(&summary.routine_id);
+            setter_code.retain(|t| !fills.contains(t));
+            let setter_writes = ctx.stored_with_arms(&summary.routine_id).physical_writes;
             // ENG-746: the near tables it does not write are named, the deep ones counted.
             let (missing_near, missing_deep): (Vec<&String>, Vec<&String>) = site
                 .guarded_tables_written

@@ -1080,6 +1080,10 @@ pub struct ModelParameter {
     pub is_record: bool,
     /// Record table name (unquoted), when `is_record`.
     pub table_name: Option<String>,
+    /// Declared with the `temporary` keyword. On a `var` parameter that is the author's intent, no
+    /// proof: the record is the caller's (ENG-1026). Also set where a `local` event hands a subscriber
+    /// such a parameter's record (`event_param_temp`).
+    pub declared_temporary: bool,
 }
 
 /// A workspace routine (the L3-relevant subset).
@@ -1171,8 +1175,8 @@ pub struct ModelRoutine {
     /// kept rows and every revision's model share one tree (context-server
     /// stage 3).
     pub statement_tree: Option<std::sync::Arc<crate::program::body::features::PCFNNode>>,
-    /// `features::names_opaque(statement_tree, body_available)`, computed once where the row is
-    /// built (ENG-30): a `with`, or a body whose tree was dropped as untrusted. [`OpTemp::get`]
+    /// Computed once where the row is built (ENG-30): a `with`, or a body whose tree was dropped as
+    /// untrusted and whose text may hold one (`features::may_hold_a_with`). [`OpTemp::get`]
     /// reads it on every temp-state read, so it is a field, not a tree walk.
     pub names_opaque: bool,
     /// The routine's loops (L2 body-walk output). L2 data that the L3
@@ -1400,6 +1404,12 @@ pub struct CardAction {
 }
 
 impl ModelRoutine {
+    /// ENG-1026: whether the `#if` arms of its body split a block: it has no statement tree, and its
+    /// record states are known only because its text holds no `with`.
+    pub(crate) fn body_is_split(&self) -> bool {
+        self.body_available && self.statement_tree.is_none() && !self.names_opaque
+    }
+
     /// ENG-494: the routine declares an event: kind `event-publisher`, or an `event-subscriber` that also carries
     /// `[IntegrationEvent]`/`[BusinessEvent]`/`[InternalEvent]`. Such a routine keeps the subscriber kind (its id
     /// carries it) and is still an event: BC 28 raises its subscribers when it runs as one
@@ -1678,6 +1688,7 @@ pub(crate) fn declaration_start_line(r: &al_syntax::ir::RoutineDecl) -> u32 {
 /// the routine's rows, the object's promoted globals included, name-unique). `record_types`
 /// adds the table's `TableType` and a `SourceTableTemporary` page's implicit `Rec`.
 fn truncate_declared_temporary(
+    ir: &al_syntax::ir::Ir,
     routine: &al_syntax::ir::RoutineDecl,
     globals: &[al_syntax::ir::VarDecl],
     rvars: &[std::sync::Arc<ModelRecordVariable>],
@@ -1697,26 +1708,48 @@ fn truncate_declared_temporary(
         return None;
     }
     if rv.scope == Some(VarScope::Global) {
-        return declared_in_every_arm(globals, &rv.name);
+        return global_declared_temporary(ir, routine, globals, &rv.name);
     }
+    // ENG-800: of a header that varies by `#if`, one arm is read; another may leave the keyword out.
+    let every_build = routine.body.is_none_or(|b| ir.signature_complete(b));
     if rv.is_parameter {
         let p = routine
             .params
             .get(usize::try_from(rv.parameter_index?).ok()?)?;
-        return if p.temporary {
-            Some(true)
-        } else if p.by_ref {
-            None
-        } else {
-            Some(false)
-        };
+        // ENG-1026: a `var` parameter is its caller's record, the keyword or not.
+        return (!p.by_ref).then_some(p.temporary && every_build);
     }
     if let Some((name, _)) = crate::program::body::ir_walk::named_return_var(routine)
         && rv.name.eq_fold_identifier(name)
     {
-        return Some(routine.return_temporary());
+        return Some(routine.return_temporary() && every_build);
     }
-    declared_in_every_arm(&routine.locals, &rv.name)
+    local_declared_temporary(ir, routine, globals, &rv.name)
+}
+
+/// ENG-800: [`declared_in_every_arm`] of a local `name` of `routine`; in a build without it the name
+/// means the global.
+pub(crate) fn local_declared_temporary(
+    ir: &al_syntax::ir::Ir,
+    routine: &al_syntax::ir::RoutineDecl,
+    globals: &[al_syntax::ir::VarDecl],
+    name: &str,
+) -> Option<bool> {
+    let own = declared_in_every_arm(&routine.locals, name)?;
+    let behind = crate::program::body::ir_walk::globals_behind(ir, routine, globals, name);
+    let listed = routine.body.is_none_or(|b| ir.locals_complete(b));
+    Some(own && listed && declared_in_every_arm(behind, name).unwrap_or(true))
+}
+
+/// ENG-800: [`declared_in_every_arm`] of the global `name` as `routine` sees it.
+pub(crate) fn global_declared_temporary(
+    ir: &al_syntax::ir::Ir,
+    routine: &al_syntax::ir::RoutineDecl,
+    globals: &[al_syntax::ir::VarDecl],
+    name: &str,
+) -> Option<bool> {
+    let listed = || crate::program::body::ir_walk::lists_every_variable(ir, routine);
+    declared_in_every_arm(globals, name).map(|temporary| temporary && listed())
 }
 
 /// sol r2 W2: the `temporary` flag of `name`'s declarations (`#if` arms each keep
@@ -1765,6 +1798,7 @@ fn model_parameters(syms: &[crate::program::body::scope::ParameterSymbol]) -> Ve
             is_var: p.is_var,
             is_record: p.is_record,
             table_name: p.table_name.clone(),
+            declared_temporary: p.declared_temporary,
         })
         .collect()
 }
@@ -2655,7 +2689,10 @@ fn project_ir(
                 vars.iter()
                     .map(|(name, ty)| ModelVariable {
                         name: name.to_string(),
-                        declared_type: crate::program::body::scope::canonicalize_type_text(ty),
+                        declared_type: crate::program::body::ir_walk::type_in_every_build(
+                            ty,
+                            vars.iter().filter(|(n, _)| n == name).map(|(_, t)| &**t),
+                        ),
                         is_parameter: false,
                         parameter_index: None,
                         initializer: None,
@@ -2786,7 +2823,17 @@ fn project_ir(
                     }
                     // ENG-99: the declaration's one row, shared (was a per-routine copy
                     // re-keyed `{routine_id}/rv/{name}`).
-                    record_variables.push(std::sync::Arc::clone(row));
+                    let mut row = std::sync::Arc::clone(row);
+                    // ENG-800: a declaration the lowerer did not read may be a stored one.
+                    if crate::program::body::features::known_temp_suppresses(
+                        row.temp_state_known_value(),
+                    ) && !crate::program::body::ir_walk::lists_every_variable(
+                        &ir_file.ir,
+                        ir_routine,
+                    ) {
+                        std::sync::Arc::make_mut(&mut row).temp_state = UNKNOWN_TEMP.clone();
+                    }
+                    record_variables.push(row);
                 }
             }
             // G-2 Part 2: the routine's entry guard
@@ -2839,6 +2886,7 @@ fn project_ir(
                     declared_temporary: (op.op == "Truncate" && !op.receiver_is_record_ref)
                         .then(|| {
                             truncate_declared_temporary(
+                                &ir_file.ir,
                                 ir_routine,
                                 &o.globals,
                                 &record_variables,
@@ -3054,10 +3102,17 @@ fn project_ir(
             // it may be the `with` record's field. This is the LAST step that writes them, so no
             // backfill above refills what the walk left empty (sol r7 on ENG-30); the invariant
             // test `opaque_routines_bind_nothing` checks the final model.
-            if crate::program::body::features::names_opaque(
+            // ENG-1026: a body whose `#if` arms split a block has no tree, but it hides a `with` only
+            // if its text has the word. After a parse error the text proves nothing.
+            let names_opaque = crate::program::body::features::names_opaque(
                 features.statement_tree.as_ref(),
                 ir_routine.body.is_some(),
-            ) {
+            ) && (features.statement_tree.is_some()
+                || ir_routine.parse_incomplete
+                || source
+                    .get(ir_routine.origin.byte())
+                    .is_none_or(crate::program::body::features::may_hold_a_with));
+            if names_opaque {
                 for cs in &mut call_sites {
                     cs.receiver_temp_state = None;
                     for b in &mut cs.argument_bindings {
@@ -3229,10 +3284,6 @@ fn project_ir(
                 ir_routine,
                 &|origin| anchor_from_origin(origin, source_unit_id, cols),
             ));
-            let names_opaque = crate::program::body::features::names_opaque(
-                statement_tree.as_deref(),
-                body_available,
-            );
             workspace.routines.push(ModelRoutine {
                 id: routine_id,
                 stable_routine_id,
@@ -5271,8 +5322,12 @@ impl RowNodes {
     }
 }
 
-pub(crate) fn is_opaque(r: &ModelRoutine) -> bool {
-    crate::program::body::features::names_opaque(r.statement_tree.as_deref(), r.body_available)
+/// Whether the stored [`ModelRoutine::names_opaque`] can be true to the row: the tree's own answer, or,
+/// for a body without a tree, either (ENG-1026: its text decides, which the row does not keep).
+fn opaque_flag_fits(r: &ModelRoutine) -> bool {
+    let from_row =
+        crate::program::body::features::names_opaque(r.statement_tree.as_deref(), r.body_available);
+    r.names_opaque == from_row || (from_row && r.statement_tree.is_none())
 }
 
 /// ENG-30 (sol r8, r9): every record and FieldRef operation's temp state in an opaque routine is
@@ -5284,7 +5339,7 @@ pub(crate) fn is_opaque(r: &ModelRoutine) -> bool {
 /// temporary receiver outside the `with`, and a platform operation whose temp state comes from
 /// table metadata, lose it too; exact with-scope resolution (ENG-143) gives them back.
 pub fn clear_opaque_operation_temps(w: &mut ModelEntities) {
-    for r in w.routines.iter_mut().filter(|r| is_opaque(r)) {
+    for r in w.routines.iter_mut().filter(|r| r.names_opaque) {
         for op in r
             .record_operations
             .iter_mut()
@@ -5305,11 +5360,11 @@ pub fn opaque_binding_violations(m: &Model) -> (usize, Vec<String>) {
     let mut bad = Vec::new();
     for r in &m.workspace.routines {
         // The stored flag `OpTemp::get` reads must be the tree's own.
-        if r.names_opaque != is_opaque(r) {
+        if !opaque_flag_fits(r) {
             bad.push(format!("{}::{} names_opaque is stale", r.object_id, r.name));
         }
     }
-    for r in m.workspace.routines.iter().filter(|r| is_opaque(r)) {
+    for r in m.workspace.routines.iter().filter(|r| r.names_opaque) {
         opaque += 1;
         for cs in &r.call_sites {
             let bound = cs.argument_bindings.iter().any(|b| {

@@ -834,7 +834,7 @@ fn match_text_on(needle: &str, site: &SliceSite) -> One {
 
 /// The site's outcome against `req` (module doc, rule 1). A filter it fails
 /// decides `NoMatch` whatever the others say.
-fn outcome(req: &SliceRequest, site: &SliceSite, caller_dependent: bool) -> Outcome {
+fn outcome(req: &SliceRequest, site: &SliceSite, record: TerminalTemp) -> Outcome {
     let mut verdicts: Vec<One> = Vec::new();
     if let Some(f) = &req.site {
         verdicts.push(match (&site.file, site.line) {
@@ -895,11 +895,15 @@ fn outcome(req: &SliceRequest, site: &SliceSite, caller_dependent: bool) -> Outc
     // temporary; it is decided per caller (G17b), and a write of a table not
     // known may be any table.
     if let SliceQuestion::Writes { .. } = req.question {
-        if caller_dependent {
+        if matches!(record, TerminalTemp::ParameterDependent(_)) {
             return Outcome::Undecided("temp-state-depends-on-caller");
         }
         if site.table.is_none() {
             return Outcome::Undecided("unknown-table-write");
+        }
+        // ENG-1026: a record nothing is known of may be temporary.
+        if record == TerminalTemp::Unknown {
+            return Outcome::Undecided(crate::engine::l5::prove::RECORD_LOST);
         }
     }
     Outcome::Match { by_kind_word }
@@ -1463,7 +1467,6 @@ fn slice_over<'a>(
             });
             continue;
         }
-        let caller_dependent = matches!(rec.temp, TerminalTemp::ParameterDependent(_));
         let facts = r.map(|r| site_facts(r, rec.terminal.id(), &table_names));
         let anchor = facts.as_ref().and_then(|f| f.anchor);
         let op_name = match (&req.question, rec.op_kind) {
@@ -1511,7 +1514,7 @@ fn slice_over<'a>(
             trap,
             route_trap_free: false,
         };
-        site.outcome = outcome(req, &site, caller_dependent);
+        site.outcome = outcome(req, &site, rec.temp);
         sites.push((site, Some(ops)));
     }
     // ENG-10: a refused operation with no error of its own (a `Commit()`, a
@@ -1551,7 +1554,7 @@ fn slice_over<'a>(
                 trap: Some(TrapVerdict::UnlessWritePending(at)),
                 route_trap_free: false,
             };
-            site.outcome = outcome(req, &site, false);
+            site.outcome = outcome(req, &site, TerminalTemp::Absent);
             sites.push((site, Some(vec![op.to_string()])));
         }
     }
@@ -1565,8 +1568,10 @@ fn slice_over<'a>(
         .collect();
     let lost = reach.lost_ops(|| reach.known_tables(tree, model), root, &rows);
     for (s, _) in &mut sites {
-        if matched(s) && lost.contains(&(s.op_id.clone(), s.effect_type.to_string())) {
-            s.outcome = Outcome::Undecided(crate::engine::l5::prove::LOST_TABLE);
+        if matched(s)
+            && let Some(why) = lost.get(&(s.op_id.clone(), s.effect_type.to_string()))
+        {
+            s.outcome = Outcome::Undecided(why);
         }
     }
     // Routes for the first matching sites, shortest first.
@@ -1772,6 +1777,9 @@ pub fn undecided_detail(reason: &str, count: usize) -> String {
             format!("{sites} whose record is temporary or not depending on the caller")
         }
         "unknown-table-write" => format!("{sites} writing a table that is not known"),
+        "record-not-known" => {
+            format!("{sites} whose record is not known, so it may be temporary")
+        }
         "record-table-lost" => format!(
             "{sites} that run only behind a check of a record's table, where which table the record holds is not known"
         ),

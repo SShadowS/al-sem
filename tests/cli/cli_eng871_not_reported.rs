@@ -382,32 +382,43 @@ codeunit 70021 "E754 Dep"
             &[("src/Dep.al", dep)],
             "",
         );
-        let args = ["--format", "json", "--scope", "all"];
-        let json: serde_json::Value =
-            serde_json::from_str(&analyze(&dir, "d1-db-op-in-loop", &args)).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_alsem"))
+            .args(["analyze", "--detector", "d1-db-op-in-loop"])
+            .args(["--format", "json", "--scope", "all"])
+            .arg(dir.path())
+            .env("RUST_LOG", "off")
+            .output()
+            .expect("spawn alsem");
+        let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
         let findings = json["payload"]["findings"].as_array().unwrap();
-        for f in findings {
+        let severity = |f: &serde_json::Value| {
+            let severity = f["severity"].as_str().unwrap().to_string();
             let text = f["rootCause"].as_str().unwrap();
-            assert!(
-                text.contains("may come from a caller that passes a physical one"),
-                "{text}"
-            );
-        }
-        findings.len()
+            let doubts = text.contains("may come from a caller that passes a physical one");
+            assert_eq!(doubts, severity == "info", "{text}");
+            severity
+        };
+        findings.iter().map(severity).collect::<Vec<_>>()
     };
-    assert_eq!(kept("D.Fill(TempR);"), 0, "a temporary record");
-    assert_eq!(kept("D.Fill(R);"), 1, "the workspace passes a physical one");
+    let none: [&str; 0] = [];
+    assert_eq!(kept("D.Fill(TempR);"), none, "a temporary record");
+    // ENG-1026: known to be physical, so as loud as without the keyword.
+    assert_eq!(kept("D.Fill(R);"), ["medium"], "from the workspace");
     assert_eq!(
         kept("D.Fill(TempR); D.FillPhysical();"),
-        1,
+        ["medium"],
         "the dependency passes a physical one"
     );
-    assert_eq!(kept("D.Put(TempR, 1);"), 0, "a temporary record");
+    assert_eq!(kept("D.Put(TempR, 1);"), none, "a temporary record");
     assert_eq!(
         kept("D.Put(TempR, 1); D.PutUnresolved();"),
-        1,
+        ["info"],
         "a dependency's call that does not resolve"
     );
     // The client can run `RaisePhysical`, which the workspace never calls.
-    assert_eq!(kept("D.Raise();"), 1, "an event the dependency raises");
+    assert_eq!(
+        kept("D.Raise();"),
+        ["info"],
+        "an event the dependency raises"
+    );
 }

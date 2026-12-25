@@ -27,7 +27,7 @@
 //! and BEFORE the edge-kind allowlist guard — a proof about `(routine, param)`
 //! is a fact about the CALLEE alone, unconditionally true for every possible
 //! caller, so it must win even over a non-allowlisted
-//! (`dynamic`/`interface`/run-edge) hop or a missing/contradicting binding.
+//! (`dynamic`/run-edge) hop or a missing/contradicting binding.
 //! [`root_state`], [`cross_hop`], and [`resolve_terminal`] each therefore check
 //! `cw.contains(&(frame, i))` FIRST:
 //!   - [`root_state`] — proven params of the path ROOT are `Temp`; a
@@ -120,6 +120,25 @@ fn proven_entries(routine_id: &str, cw: &ClosedWorldTempParams) -> TempVec {
 /// the ONLY possible source of non-`Unknown` truth for a root's own params.
 pub(crate) fn root_state(routine_id: &str, cw: &ClosedWorldTempParams) -> TempVec {
     proven_entries(routine_id, cw)
+}
+
+/// ENG-1073: by routine id, the parameters every caller hands the same kind of record. d1's own reading,
+/// not a proof (another app may call too), so it speaks only for the root of a path.
+pub(crate) type HandedIn<'h> = &'h dyn Fn(&str) -> TempVec;
+
+/// [`root_state`], and what `handed` says of the parameters without a proof.
+pub(crate) fn root_state_handed(
+    routine_id: &str,
+    cw: &ClosedWorldTempParams,
+    handed: HandedIn<'_>,
+) -> TempVec {
+    let mut state = root_state(routine_id, cw);
+    for (i, record) in handed(routine_id) {
+        if lookup(&state, i) == ParamTemp::Unknown {
+            insert_sorted(&mut state, i, record);
+        }
+    }
+    state
 }
 
 /// Cross one hop caller -> callee, producing the callee frame's [`TempVec`].

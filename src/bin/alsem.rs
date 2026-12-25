@@ -885,7 +885,9 @@ struct QueryEffectsCli {
     surface: Surface,
 
     /// Every operation in the human output (one line each), every table and
-    /// every loaded dependency app; the JSON always holds every row.
+    /// every loaded dependency app; the JSON always holds every row. A row
+    /// marked `ruled out` (JSON `ruledOut`) is one no known route runs: a call
+    /// whose target is unknown and an app that is not loaded are not covered.
     #[arg(long = "all", default_value_t = false)]
     all: bool,
 

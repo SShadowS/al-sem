@@ -117,8 +117,8 @@
             "name": "TempBuffer",
             "tableName": "Temp Buffer",
             "tempState": {
-              "kind": "known",
-              "value": true
+              "kind": "parameter-dependent",
+              "parameterIndex": 3
             },
             "isParameter": true,
             "parameterIndex": 3

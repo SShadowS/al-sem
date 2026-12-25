@@ -807,3 +807,106 @@ codeunit 50764 "C764 Subs"
         ])
     );
 }
+
+/// ENG-1026: when d35 asks again without the events that run nothing, unread code in a configured
+/// arm keeps the answer open, as in the fold.
+/// Breaks (2026-12-24) in `reaching_a_gap`: no partial arms -> the first row; no own gaps -> the
+/// second.
+#[test]
+fn unread_code_in_a_configured_arm_stays_open_beside_an_idle_event() {
+    let src = r#"table 50761 "Workflow Step Instance"
+{
+    fields { field(1; ID; Guid) { } }
+}
+table 50762 "Workflow Response"
+{
+    fields { field(1; "Function Name"; Code[128]) { } }
+}
+table 50765 "T765 Row"
+{
+    fields { field(1; "No."; Integer) { } }
+}
+codeunit 50763 "Workflow Response Handling"
+{
+    procedure ExecuteResponse(var Variant: Variant; ResponseWorkflowStepInstance: Record "Workflow Step Instance"; xVariant: Variant)
+    var
+        WorkflowResponse: Record "Workflow Response";
+        Id: Integer;
+    begin
+        case WorkflowResponse."Function Name" of
+            PostCode():
+                ARM
+        end;
+    end;
+
+    procedure PostCode(): Code[128]
+    begin
+        exit('POST');
+    end;
+
+    local procedure RunArm()
+    var
+        Id: Integer;
+    begin
+        Evaluate(Id, 'x');
+        Codeunit.Run(Id);
+    end;
+}
+codeunit 50756 "C756 Pub"
+{
+    [IntegrationEvent(false, false)]
+    procedure OnStep()
+    begin
+    end;
+}
+codeunit 50764 "C764 Subs"
+{
+    SUB
+    local procedure SubArm()
+    var
+        Handling: Codeunit "Workflow Response Handling";
+        StepInstance: Record "Workflow Step Instance";
+        TempRow: Record "T765 Row" temporary;
+        V: Variant;
+    begin
+        Handling.ExecuteResponse(V, StepInstance, V);
+        Fill(TempRow);
+    end;
+
+    local procedure Fill(var TempRow: Record "T765 Row" temporary)
+    begin
+        TempRow.Insert();
+    end;
+
+    [EventSubscriber(ObjectType::Table, Database::"T765 Row", 'OnAfterInsertEvent', '', false, false)]
+    local procedure HandleInsert(var Rec: Record "T765 Row"; RunTrigger: Boolean)
+    begin
+        if Rec.IsTemporary() then
+            exit;
+        Commit();
+    end;
+}
+"#
+    .replace("SUB", SUB);
+    for (arm, open) in [
+        ("RunArm();", true),
+        ("begin Evaluate(Id, 'x'); Codeunit.Run(Id); end;", true),
+        ("Commit();", false),
+    ] {
+        let m = assemble_and_resolve_inline_program_default(
+            &[("src/C764.al".to_string(), src.replace("ARM", arm))],
+            "437dbf0e-84ff-417a-965d-ed2bb9650972",
+        );
+        assert!(
+            m.calls
+                .configured
+                .sites
+                .contains_key(&row(&m, "ExecuteResponse").id),
+            "precondition: the dispatcher has configured sites"
+        );
+        let findings = d35(&m);
+        let title = finding_of(&m, &findings, "SubArm").map(|f| f.title.to_string());
+        let want = "Commit may be reachable from event subscriber (incomplete call coverage)";
+        assert_eq!(title.as_deref(), open.then_some(want), "{arm}");
+    }
+}

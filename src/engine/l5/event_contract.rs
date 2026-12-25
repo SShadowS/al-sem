@@ -1057,6 +1057,7 @@ mod tests {
             is_var: false,
             is_record: false,
             table_name: None,
+            declared_temporary: false,
         }
     }
 

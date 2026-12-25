@@ -1055,14 +1055,14 @@
       "direct": 8,
       "inherited": 0,
       "routines": 6,
-      "sha256": "6b5fd417f9f3174ce4047f3fbfd5f6f7f72b993e0ac5480405388779f49efbea"
+      "sha256": "85e5123a23a0db3babdd368e13468bd6daabfc68f3adcd70864cab5836c98064"
     },
     "r0/ws-d52 single": {
       "any": 8,
       "direct": 8,
       "inherited": 0,
       "routines": 6,
-      "sha256": "6b5fd417f9f3174ce4047f3fbfd5f6f7f72b993e0ac5480405388779f49efbea"
+      "sha256": "85e5123a23a0db3babdd368e13468bd6daabfc68f3adcd70864cab5836c98064"
     },
     "r0/ws-d53 cross": {
       "any": 14,

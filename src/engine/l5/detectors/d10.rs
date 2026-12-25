@@ -2397,6 +2397,7 @@ fn detect(
                     not_reported.push(NotReported {
                         routine_id: routine.id.clone(),
                         opt_in: Some(id),
+                        by_callers: None,
                     });
                 }
                 continue;

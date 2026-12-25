@@ -312,6 +312,7 @@ mod tests {
             pending_by_arm: false,
             pending_arm_unlisted: 0,
             pending_arm_tables: vec![],
+            pending_in_buffer: false,
             pending_events: vec![],
             pending_physical_by_routine: Default::default(),
         }

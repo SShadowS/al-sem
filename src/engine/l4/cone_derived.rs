@@ -29,7 +29,7 @@
 //!   - `table_writes_all` — insert|modify|delete|rename on `resource_kind == "table"`
 //!     with a `resource_id`, INCLUDING known-temp. Backs `writes_tables_of`.
 //!   - `physical_table_writes` — the same, EXCLUDING [`fact_is_known_temp`], each
-//!     id carrying a `u8` op-mask. Backs `writes_physical_tables_of` and d44's
+//!     id carrying a `u16` op-mask. Backs `writes_physical_tables_of` and d44's
 //!     per-table op-union.
 //!   - `physical_table_reads` — `op == "read"` on a non-known-temp table with a
 //!     `resource_id`. Backs d44's read set.
@@ -199,6 +199,9 @@ pub const UNRESOLVED_READS: u32 = 1 << 16;
 /// write and is no effect of its own, so the conditional class leaves it out
 /// ([`ArmsCone::x_kinds`]).
 const UNRESOLVED_PHYSICAL_WRITE: u32 = 1 << 17;
+/// ENG-1026: the `kinds` bit of a [`MAY_PENDING_UNRESOLVED_WRITE`] that is not on a record the
+/// routine's own caller hands over. No effect of its own either.
+const UNRESOLVED_OWN_WRITE: u32 = 1 << 18;
 
 /// The [`UNRESOLVED_WRITE_KINDS`] bits.
 fn unresolved_write_bits() -> u32 {
@@ -217,17 +220,32 @@ fn kind_bit(f: &CapabilityFact) -> u32 {
 }
 
 /// `op == "insert"`.
-pub const OP_INSERT: u8 = 1 << 0;
+pub const OP_INSERT: u16 = 1 << 0;
 /// `op == "modify"`.
-pub const OP_MODIFY: u8 = 1 << 1;
+pub const OP_MODIFY: u16 = 1 << 1;
 /// `op == "delete"`.
-pub const OP_DELETE: u8 = 1 << 2;
+pub const OP_DELETE: u16 = 1 << 2;
 /// ENG-464: an `insert` whose key the platform generates fresh
 /// (`capability_cone::fact_inserts_fresh_platform_key`). Decoded as `insert`; only d44 reads
 /// it apart ([`CodeCone::fresh_key_insert_only_tables_of`]).
-pub const OP_INSERT_FRESH: u8 = 1 << 3;
+pub const OP_INSERT_FRESH: u16 = 1 << 3;
 /// ENG-949: `op == "rename"`.
-pub const OP_RENAME: u8 = 1 << 4;
+pub const OP_RENAME: u16 = 1 << 4;
+/// ENG-1026: the ops above once more, [`OWN_SHIFT`] higher, each for a write of the table that is not
+/// on a record the routine's own caller hands over.
+/// Read by [`CodeCone::written_only_through_parameters`] and [`ArmsCone::x_physical_writes`].
+const NOT_THROUGH_PARAMETER: u16 = 0b11111 << OWN_SHIFT;
+const OWN_SHIFT: u32 = 5;
+
+/// `ops` as [`NOT_THROUGH_PARAMETER`] bits; both kinds of insert are one there.
+fn not_through_parameter(ops: u16) -> u16 {
+    let insert = if ops & OP_INSERT_FRESH != 0 {
+        OP_INSERT
+    } else {
+        0
+    };
+    ((ops & !OP_INSERT_FRESH | insert) << OWN_SHIFT) & NOT_THROUGH_PARAMETER
+}
 
 /// ENG-24: the ONE rule for "this operation may leave a write pending" (an
 /// open write transaction a checked `Codeunit.Run` after it errors on), read
@@ -259,7 +277,7 @@ pub fn store_op_may_leave_write_pending(op: &str) -> bool {
 
 /// The table-write op bit for `op`, or `None` when `op` is not a write. The ONE definition of
 /// "is this a table write": `capability_query` and the fold both route through it.
-pub fn write_op_bit(op: &str) -> Option<u8> {
+pub fn write_op_bit(op: &str) -> Option<u16> {
     match op {
         "insert" => Some(OP_INSERT),
         "modify" => Some(OP_MODIFY),
@@ -284,11 +302,15 @@ pub fn io_kind_bit(kind: &str) -> Option<u16> {
     }
 }
 
+fn only_fresh_inserts(mask: u16) -> bool {
+    mask & !NOT_THROUGH_PARAMETER == OP_INSERT_FRESH
+}
+
 /// Decode an op-mask into op literals in **LEXICAL** order — `delete, insert,
 /// modify, rename`. d44 unions its ops into a `BTreeSet<&str>` and renders
 /// `op_union.join(", ")`, so the decoder must emit the `BTreeSet` iteration
 /// order, NOT the mask's bit order.
-pub fn decode_op_mask(mask: u8) -> Vec<&'static str> {
+pub fn decode_op_mask(mask: u16) -> Vec<&'static str> {
     let mut out: Vec<&'static str> = Vec::new();
     if mask & OP_DELETE != 0 {
         out.push("delete");
@@ -635,13 +657,37 @@ static EMPTY_ROW: ConeDerivedRow = ConeDerivedRow {
 pub struct ConeDerivedStore {
     interner: ResInterner,
     writes_all_pool: Vec<ResId>,
-    phys_writes_pool: Vec<(ResId, u8)>,
+    phys_writes_pool: Vec<(ResId, u16)>,
     phys_reads_pool: Vec<ResId>,
     events_pool: Vec<ResId>,
     rows: HashMap<String, ConeDerivedRow>,
+    /// ENG-1026: only of the routines that use a record of their caller.
+    through: HashMap<String, Box<ThroughParams>>,
     /// ENG-762: each configured dispatcher's conditional set `X` (in this store's ids), by
     /// its reach bit; set whole after every fold ([`Self::set_configured`]).
     configured: Vec<ConfiguredSet>,
+}
+
+/// `Rec.CopyLinks(..)` writes this table, not `Rec`'s, so it counts as no write through a parameter:
+/// the parameter's own table says nothing of it. Every write on it, as facts are merged without
+/// their `op_subtype`: a write through a temporary `Record "Record Link"` is over-reported.
+pub(super) static RECORD_LINK: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    crate::engine::ids::encode_table_id(
+        crate::program::model::platform_natives::SYSTEM_APP,
+        crate::record_ops::RECORD_LINK_TABLE_NUMBER,
+    )
+});
+
+/// ENG-1026: what a routine's cone does to the records its caller hands over. Whether that touches a
+/// stored table is the caller's to say, so the parameters are kept by index.
+#[derive(Debug, Clone, Default)]
+struct ThroughParams {
+    /// The parameters some write goes through, sorted.
+    writes: Box<[u32]>,
+    /// The parameters some read of a named table goes through, sorted.
+    reads: Box<[u32]>,
+    /// The tables no other read is on.
+    read_only: Box<[ResId]>,
 }
 
 /// ENG-762: one configured dispatcher's conditional set `X`, frozen: the union of its
@@ -683,6 +729,19 @@ pub(crate) struct WithArms {
     /// ([`CodeCone::fresh_key_insert_only_tables_of`]'s rule).
     pub physical_writes: BTreeMap<String, bool>,
     pub physical_reads: BTreeSet<String>,
+}
+
+/// ENG-1026: [`CodeCone::only_through_parameters`].
+#[derive(Debug, Clone)]
+pub(crate) struct OnlyThrough<'a> {
+    /// The tables every write, and every read, reaches through a parameter.
+    pub writes: BTreeSet<String>,
+    pub reads: BTreeSet<String>,
+    /// It has writes with no table to name, all through a parameter.
+    pub unnamed_write: bool,
+    /// The parameters written, and read, by index.
+    pub written: &'a [u32],
+    pub read: &'a [u32],
 }
 
 /// ENG-762: which side of a routine's code row a read of its conditional set `X` takes, at
@@ -832,7 +891,7 @@ impl ConeDerivedStore {
             ),
             format!(
                 "      pools (len / cap): writes_all {} / {}, phys_writes {} / {}, phys_reads {} / {}, events {} / {} \
-                 (size_of ResId {} B, (ResId, u8) {} B)",
+                 (size_of ResId {} B, (ResId, u16) {} B)",
                 self.writes_all_pool.len(),
                 self.writes_all_pool.capacity(),
                 self.phys_writes_pool.len(),
@@ -842,7 +901,7 @@ impl ConeDerivedStore {
                 self.events_pool.len(),
                 self.events_pool.capacity(),
                 std::mem::size_of::<ResId>(),
-                std::mem::size_of::<(ResId, u8)>(),
+                std::mem::size_of::<(ResId, u16)>(),
             ),
             format!("      ENG-122 windows: {window_line}"),
         ]
@@ -857,9 +916,11 @@ impl ConeDerivedStore {
             phys_reads_pool,
             events_pool,
             rows,
+            through,
             configured,
         } = self;
         vec![
+            ("det.cone_derived.through", Box::new(through)),
             ("det.cone_derived.rows", Box::new(rows)),
             ("det.cone_derived.configured", Box::new(configured)),
             (
@@ -901,6 +962,9 @@ impl ConeDerivedStore {
         let physical_table_writes = append(&mut self.phys_writes_pool, &row.phys_writes);
         let physical_table_reads = append(&mut self.phys_reads_pool, &row.phys_reads);
         let event_publishes = append(&mut self.events_pool, &row.events);
+        if let Some(t) = &row.through {
+            self.through.insert(routine_id.clone(), t.clone());
+        }
         self.rows.insert(
             routine_id,
             ConeDerivedRow {
@@ -1028,6 +1092,10 @@ impl ConeDerivedStore {
             for f in &input.own {
                 x.add(&mut self.interner, f);
             }
+            // ENG-1026: its parameters are not those of the routines that reach the dispatcher.
+            for (_, mask) in &mut x.phys_writes {
+                *mask |= not_through_parameter(*mask);
+            }
             if let Some(shared) = self.configured.iter_mut().find(|s| s.bit == bit) {
                 x.or_row(&shared.x);
                 shared.x = x.folded();
@@ -1120,7 +1188,10 @@ impl<'a> ArmsCone<'a> {
             .store
             .sets_reached(routine_id)
             .fold(0, |bits, x| bits | x.kinds);
-        part.of_bits(x & !UNRESOLVED_PHYSICAL_WRITE, code)
+        part.of_bits(
+            x & !(UNRESOLVED_PHYSICAL_WRITE | UNRESOLVED_OWN_WRITE),
+            code,
+        )
     }
 
     /// ENG-762: whether `routine_id` may write through a configured dispatch, whatever its code
@@ -1136,7 +1207,8 @@ impl<'a> ArmsCone<'a> {
     /// each with its conditional ops (d44's op order): the subtraction is at effect identity,
     /// op + table + temp class, never by table alone. A table the code writes physically by
     /// one op keeps the other ops conditional; a code write that is known temporary hides no
-    /// physical conditional write; an insert of any kind covers both insert kinds.
+    /// physical conditional write, nor does one made only through a parameter (ENG-1026: its record is
+    /// the caller's, the arm's is stored); an insert of any kind covers both insert kinds.
     pub fn conditional_physical_writes_of(
         self,
         routine_id: &str,
@@ -1158,27 +1230,27 @@ impl<'a> ArmsCone<'a> {
             &store.phys_writes_pool,
             &store.code_row(routine_id).physical_table_writes,
         );
-        const INSERTS: u8 = OP_INSERT | OP_INSERT_FRESH;
+        const INSERTS: u16 = OP_INSERT | OP_INSERT_FRESH;
         x.phys_writes
             .iter()
             .filter_map(|&(id, mask)| {
                 let mut code_mask = code
                     .binary_search_by_key(&id, |&(c, _)| c)
-                    .map_or(0, |i| code[i].1);
+                    .map_or(0, |i| (code[i].1 & NOT_THROUGH_PARAMETER) >> OWN_SHIFT);
                 if code_mask & INSERTS != 0 {
                     code_mask |= INSERTS;
                 }
                 let left = match part {
                     XPart::OnlyX => mask & !code_mask,
                     XPart::AlsoCode => mask & code_mask,
-                };
+                } & !NOT_THROUGH_PARAMETER;
                 (left != 0).then(|| (store.interner.resolve(id).to_string(), decode_op_mask(left)))
             })
             .collect()
     }
 
     /// ENG-762: the PHYSICAL tables `routine_id` may read only through a configured dispatch
-    /// (`X`'s physical reads not in its code row), sorted.
+    /// (`X`'s physical reads not in its code row, or there only through a parameter), sorted.
     pub fn conditional_physical_reads_of(self, routine_id: &str) -> Vec<String> {
         self.x_physical_reads(routine_id, XPart::OnlyX)
     }
@@ -1193,11 +1265,13 @@ impl<'a> ArmsCone<'a> {
             &store.phys_reads_pool,
             &store.code_row(routine_id).physical_table_reads,
         );
+        let through = store.through.get(routine_id);
+        let handed = |id: &ResId| through.is_some_and(|t| t.read_only.contains(id));
         let left: Vec<ResId> = x
             .phys_reads
             .iter()
             .copied()
-            .filter(|id| part.keeps(code.binary_search(id).is_ok()))
+            .filter(|id| part.keeps(code.binary_search(id).is_ok() && !handed(id)))
             .collect();
         store.resolve_sorted(&left)
     }
@@ -1228,42 +1302,67 @@ impl<'a> ArmsCone<'a> {
     }
 }
 
-impl CodeAndArms<'_> {
+impl<'a> CodeAndArms<'a> {
     /// ENG-762: what `routine_id` may do by code OR through a configured dispatch (its code
     /// row and `X`), for a reader that needs a table NOT to be touched ("does not write", "no
-    /// other writer"; the rule: [`ConeDerivedStore::code_only`]).
-    pub(crate) fn union_of(self, routine_id: &str) -> WithArms {
+    /// other writer"; the rule: [`ConeDerivedStore::code_only`]). ENG-1026: `buffers` are the tables
+    /// its code writes, and reads, only in buffers of its callers. Its code's are left out, never an
+    /// arm's.
+    pub(crate) fn union_of(
+        self,
+        routine_id: &str,
+        (written, read): (&BTreeSet<String>, &BTreeSet<String>),
+    ) -> WithArms {
         let store = self.code.store;
         let code = window(
             &store.phys_writes_pool,
             &store.code_row(routine_id).physical_table_writes,
         );
+        let named = |&(id, mask): &(ResId, u16)| (store.interner.resolve(id).to_string(), mask);
         let x = store.conditional_x(routine_id);
-        let mut masks: BTreeMap<String, u8> = BTreeMap::new();
-        for &(id, mask) in code
-            .iter()
-            .chain(x.iter().flat_map(|x| x.phys_writes.iter()))
-        {
-            *masks
-                .entry(store.interner.resolve(id).to_string())
-                .or_default() |= mask;
+        let in_arms = x.iter().flat_map(|x| x.phys_writes.iter()).map(named);
+        let mut masks: BTreeMap<String, u16> = BTreeMap::new();
+        let by_code = code.iter().map(named).filter(|(t, _)| !written.contains(t));
+        for (table, mask) in by_code.chain(in_arms) {
+            *masks.entry(table).or_default() |= mask;
         }
+        let mut physical_reads: BTreeSet<String> =
+            (self.code.physical_table_reads_of(routine_id).into_iter())
+                .filter(|t| !read.contains(t))
+                .collect();
+        physical_reads.extend(self.arms.conditional_physical_reads_of(routine_id));
         WithArms {
             physical_writes: masks
                 .into_iter()
-                .map(|(t, mask)| (t, mask == OP_INSERT_FRESH))
+                .map(|(t, mask)| (t, only_fresh_inserts(mask)))
                 .collect(),
-            physical_reads: self
-                .code
-                .physical_table_reads_of(routine_id)
-                .into_iter()
-                .chain(self.arms.conditional_physical_reads_of(routine_id))
-                .collect(),
+            physical_reads,
         }
     }
 }
 
 impl<'a> CodeCone<'a> {
+    /// ENG-1026: what `routine_id`'s code does only to records its caller hands over; `None`: it uses
+    /// no such record.
+    pub(crate) fn only_through_parameters(self, routine_id: &str) -> Option<OnlyThrough<'a>> {
+        let store = self.store;
+        let through = store.through.get(routine_id)?;
+        let row = store.code_row(routine_id);
+        let writes: Vec<ResId> = self.written_only_through_parameters(routine_id).collect();
+        // Two writes that name no table are one bit, so an arm's keeps the code's.
+        let in_an_arm =
+            (store.sets_reached(routine_id)).any(|x| x.flags & MAY_PENDING_UNRESOLVED_WRITE != 0);
+        Some(OnlyThrough {
+            writes: store.resolve_sorted(&writes).into_iter().collect(),
+            reads: (store.resolve_sorted(&through.read_only).into_iter()).collect(),
+            unnamed_write: !in_an_arm
+                && row.flags & MAY_PENDING_UNRESOLVED_WRITE != 0
+                && row.kinds & UNRESOLVED_OWN_WRITE == 0,
+            written: &through.writes,
+            read: &through.reads,
+        })
+    }
+
     /// This routine's presence flags.
     pub fn flags_of(self, routine_id: &str) -> u16 {
         self.store.code_row(routine_id).flags
@@ -1390,6 +1489,43 @@ impl<'a> CodeCone<'a> {
         .map(|(id, _)| *id)
     }
 
+    /// ENG-1026: those of [`Self::physical_write_ids_of`] that every write reaches through a
+    /// parameter: whether one is physical depends on the record the routine's caller hands over.
+    pub(crate) fn written_only_through_parameters(
+        self,
+        routine_id: &str,
+    ) -> impl Iterator<Item = ResId> + use<'a> {
+        window(
+            &self.store.phys_writes_pool,
+            &self.store.code_row(routine_id).physical_table_writes,
+        )
+        .iter()
+        .filter(|(_, mask)| mask & NOT_THROUGH_PARAMETER == 0)
+        .map(|(id, _)| *id)
+    }
+
+    /// ENG-1026: the parameters some write of the cone goes through, by index.
+    pub(crate) fn written_parameters(self, routine_id: &str) -> &'a [u32] {
+        let through = self.store.through.get(routine_id);
+        through.map_or(&[], |t| &t.writes)
+    }
+
+    /// The row's [`ThroughParams`], for the same oracle.
+    #[cfg(test)]
+    pub(crate) fn through_of(self, routine_id: &str) -> (Vec<u32>, Vec<u32>, Vec<String>) {
+        let t = self.store.through.get(routine_id);
+        let t = t.map(|t| (**t).clone()).unwrap_or_default();
+        let tables = self.store.resolve_sorted(&t.read_only);
+        (t.writes.to_vec(), t.reads.to_vec(), tables)
+    }
+
+    /// [`Self::written_only_through_parameters`], named.
+    #[cfg(test)]
+    pub(crate) fn written_only_through_of(self, routine_id: &str) -> Vec<String> {
+        let ids: Vec<ResId> = self.written_only_through_parameters(routine_id).collect();
+        self.store.resolve_sorted(&ids)
+    }
+
     /// The row's kind bits, for the oracle that compares two folds.
     #[cfg(test)]
     pub(crate) fn kinds_of(self, routine_id: &str) -> u32 {
@@ -1468,7 +1604,7 @@ impl<'a> CodeCone<'a> {
             &self.store.code_row(routine_id).physical_table_writes,
         )
         .iter()
-        .filter(|(_, mask)| *mask == OP_INSERT_FRESH)
+        .filter(|(_, mask)| only_fresh_inserts(*mask))
         .map(|(id, _)| self.store.interner.resolve(*id).to_string())
         .collect()
     }
@@ -1501,7 +1637,7 @@ impl ConeDerivedStore {
 
     /// ⟨C1 census⟩ Pool/row sizes for the `ALSEM_RETAINED_CENSUS` diagnostic (see
     /// `cone_census.rs`'s module doc for the accounting convention). Every
-    /// pool here stores plain `ResId`/`(ResId, u8)` values — no owned strings
+    /// pool here stores plain `ResId`/`(ResId, u16)` values — no owned strings
     /// — so its `_bytes` fields are pure backing-buffer footprint
     /// (`len() * size_of::<T>()`); the interner is the ONLY owner of the
     /// actual id text, reported separately via [`ResInterner::census_heap_bytes`].
@@ -1515,7 +1651,7 @@ impl ConeDerivedStore {
             writes_all_len: self.writes_all_pool.len(),
             writes_all_bytes: (self.writes_all_pool.len() * size_of::<ResId>()) as u64,
             phys_writes_len: self.phys_writes_pool.len(),
-            phys_writes_bytes: (self.phys_writes_pool.len() * size_of::<(ResId, u8)>()) as u64,
+            phys_writes_bytes: (self.phys_writes_pool.len() * size_of::<(ResId, u16)>()) as u64,
             phys_reads_len: self.phys_reads_pool.len(),
             phys_reads_bytes: (self.phys_reads_pool.len() * size_of::<ResId>()) as u64,
             events_len: self.events_pool.len(),
@@ -1607,13 +1743,40 @@ struct Scratch {
     flags: u16,
     kinds: u32,
     writes_all: Vec<ResId>,
-    phys_writes: Vec<(ResId, u8)>,
+    phys_writes: Vec<(ResId, u16)>,
+    /// The reads on no record of a caller; the others are in `param_reads` until the freeze.
     phys_reads: Vec<ResId>,
     events: Vec<ResId>,
+    param_writes: Vec<u32>,
+    param_reads: Vec<(ResId, u32)>,
 }
 
 impl Scratch {
+    /// Ends the fold of the reads: they are all in `phys_reads` after it.
+    fn take_through(&mut self) -> Option<Box<ThroughParams>> {
+        if self.param_writes.is_empty() && self.param_reads.is_empty() {
+            return None;
+        }
+        normalize_ids(&mut self.phys_reads);
+        self.param_writes.sort_unstable();
+        self.param_writes.dedup();
+        let mut reads: Vec<u32> = self.param_reads.iter().map(|&(_, i)| i).collect();
+        reads.sort_unstable();
+        reads.dedup();
+        let mut read_only: Vec<ResId> = self.param_reads.drain(..).map(|(id, _)| id).collect();
+        read_only.retain(|id| self.phys_reads.binary_search(id).is_err());
+        normalize_ids(&mut read_only);
+        self.phys_reads.extend_from_slice(&read_only);
+        Some(Box::new(ThroughParams {
+            writes: self.param_writes.as_slice().into(),
+            reads: reads.into(),
+            read_only: read_only.into(),
+        }))
+    }
+
     fn clear(&mut self) {
+        self.param_writes.clear();
+        self.param_reads.clear();
         self.flags = 0;
         self.kinds = 0;
         self.writes_all.clear();
@@ -1637,6 +1800,12 @@ impl Scratch {
             "table" => {
                 self.flags |= TOUCHES_TABLE;
                 let is_temp = fact_is_known_temp(f);
+                let writes = write_op_bit(f.op).is_some();
+                let param = super::capability_cone::fact_pd_index(f)
+                    .filter(|_| !(writes && f.resource_id.as_deref() == Some(&*RECORD_LINK)));
+                if writes {
+                    self.param_writes.extend(param);
+                }
                 // Before the unresolved-id return, like TOUCHES_TABLE.
                 if physical_table_bit(is_temp, f.op) {
                     self.flags |= TOUCHES_PHYSICAL_TABLE;
@@ -1648,6 +1817,9 @@ impl Scratch {
                         self.flags |= MAY_PENDING_LOCK;
                     } else if f.resource_id.is_none() {
                         self.flags |= MAY_PENDING_UNRESOLVED_WRITE;
+                        if param.is_none() {
+                            self.kinds |= UNRESOLVED_OWN_WRITE;
+                        }
                     }
                 }
                 let Some(rid) = f.resource_id.as_deref() else {
@@ -1673,11 +1845,18 @@ impl Scratch {
                         } else {
                             bit
                         };
-                        self.phys_writes.push((id, bit));
+                        let own = match param {
+                            Some(_) => 0,
+                            None => not_through_parameter(bit),
+                        };
+                        self.phys_writes.push((id, bit | own));
                     }
                 } else if f.op == "read" && !is_temp {
                     let id = interner.res_id(rid);
-                    self.phys_reads.push(id);
+                    match param {
+                        Some(i) => self.param_reads.push((id, i)),
+                        None => self.phys_reads.push(id),
+                    }
                 }
             }
             "transaction" => {
@@ -1725,6 +1904,7 @@ impl Scratch {
     /// This scratch frozen into a [`FoldedRow`] (sorted, deduped, masks
     /// OR-merged).
     fn folded(&mut self) -> FoldedRow {
+        let through = self.take_through();
         let ids = |scratch: &mut Vec<ResId>| {
             normalize_ids(scratch);
             Box::<[ResId]>::from(scratch.as_slice())
@@ -1737,10 +1917,12 @@ impl Scratch {
             phys_writes: Box::from(self.phys_writes.as_slice()),
             phys_reads: ids(&mut self.phys_reads),
             events: ids(&mut self.events),
+            through,
         }
     }
 
-    /// OR `row` into this scratch.
+    /// OR `row` into this scratch, but not its [`ThroughParams`]: the parameters are another
+    /// routine's (a shared set's row has none).
     fn or_row(&mut self, row: &FoldedRow) {
         self.flags |= row.flags;
         self.kinds |= row.kinds;
@@ -1820,9 +2002,10 @@ pub(crate) struct FoldedRow {
     flags: u16,
     kinds: u32,
     writes_all: Box<[ResId]>,
-    phys_writes: Box<[(ResId, u8)]>,
+    phys_writes: Box<[(ResId, u16)]>,
     phys_reads: Box<[ResId]>,
     events: Box<[ResId]>,
+    through: Option<Box<ThroughParams>>,
 }
 
 impl ConeDerivedBuilder {
@@ -1854,6 +2037,9 @@ impl ConeDerivedBuilder {
             return false;
         };
         let s = &mut self.store;
+        if let Some(t) = old.through.get(routine_id) {
+            s.through.insert(routine_id.to_string(), t.clone());
+        }
         let table_writes_all = append(
             &mut s.writes_all_pool,
             window(&old.writes_all_pool, &r.table_writes_all),
@@ -1920,6 +2106,9 @@ impl ConeDerivedBuilder {
     pub fn finish_routine(&mut self, routine_id: &str) {
         let c = &mut self.cur;
         let s = &mut self.store;
+        if let Some(t) = c.take_through() {
+            s.through.insert(routine_id.to_string(), t);
+        }
         normalize_ids(&mut c.writes_all);
         normalize_masked(&mut c.phys_writes);
         normalize_ids(&mut c.phys_reads);
@@ -2001,6 +2190,7 @@ impl ConeDerivedBuilder {
             rows.values_mut().map(|r| &mut r.event_publishes).collect(),
         );
         s.rows.shrink_to_fit();
+        s.through.shrink_to_fit();
         s
     }
 }
@@ -2015,7 +2205,7 @@ fn normalize_ids(scratch: &mut Vec<ResId>) {
 ///
 /// ENG-464: [`OP_INSERT_FRESH`] means "every insert on this table is a fresh-key insert", so
 /// an ordinary [`OP_INSERT`] clears it (an AND, where the other bits OR).
-fn normalize_masked(scratch: &mut Vec<(ResId, u8)>) {
+fn normalize_masked(scratch: &mut Vec<(ResId, u16)>) {
     scratch.sort_unstable();
     // `dedup_by` hands (later, kept): a later entry with the kept one's id folds its mask in.
     scratch.dedup_by(|later, kept| {
@@ -2186,10 +2376,11 @@ mod tests {
             window(&s.phys_writes_pool, &s.code_row(r).physical_table_writes)
                 .iter()
                 .map(|(_, m)| *m)
-                .collect::<Vec<u8>>()
+                .collect::<Vec<u16>>()
         };
-        assert_eq!(mask("mixed"), vec![OP_INSERT]);
-        assert_eq!(mask("fresh"), vec![OP_INSERT_FRESH]);
+        let own = not_through_parameter(OP_INSERT);
+        assert_eq!(mask("mixed"), vec![OP_INSERT | own]);
+        assert_eq!(mask("fresh"), vec![OP_INSERT_FRESH | own]);
         let code = s.code_only();
         assert!(code.fresh_key_insert_only_tables_of("mixed").is_empty());
         assert_eq!(
@@ -3074,11 +3265,15 @@ mod tests {
         let r2 = b.fold_set([&ev("e/B"), &ev("e/A")]);
         let ins = b.fold_set([&fact("X", "insert", "table", Some("t/A"))]);
         let modi = b.fold_set([&fact("X", "modify", "table", Some("t/A"))]);
+        // ENG-1026: what goes through a parameter comes along on both paths.
+        // Break (2026-12-24): `push_row` or `copy_row` leaves it out -> `through` below.
+        let par = b.fold_set([&temp_fact("X", "read", "t/P", "parameter-dependent", None)]);
         let mut store = b.finish();
         store.push_row("r/1".into(), &r1);
         store.push_row("r/2".into(), &r2);
         store.push_row("r/ins".into(), &ins);
         store.push_row("r/mod".into(), &modi);
+        store.push_row("r/par".into(), &par);
         assert_eq!(
             store.events_pool.len(),
             4,
@@ -3105,10 +3300,13 @@ mod tests {
         );
         let old = store;
         let mut c = ConeDerivedBuilder::continuing(&old);
-        for rid in ["r/1", "r/2", "r/ins", "r/mod"] {
+        for rid in ["r/1", "r/2", "r/ins", "r/mod", "r/par"] {
             assert!(c.copy_row(&old, rid), "{rid} carried over");
         }
         let new = c.finish();
+        let through = (vec![], vec![0], vec!["t/P".to_string()]);
+        assert_eq!(old.code_only().through_of("r/par"), through);
+        assert_eq!(new.code_only().through_of("r/par"), through);
         assert_eq!(
             new.events_pool.len(),
             2,

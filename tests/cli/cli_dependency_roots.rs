@@ -179,3 +179,80 @@ fn a_dependency_roots_temporary_write_is_no_table_write() {
     let r = prove(t.path(), &outer);
     assert_eq!(r["answer"], "no", "{r}");
 }
+
+/// ENG-1026: from inside the dependency too, a record the caller hands over, or one nothing is known
+/// of, is no sure table write; one proven stored write is enough for `yes`. The cone keeps one write per
+/// table and operation, the nearest and then the first, so a stored one after it is not seen (`After`).
+/// Breaks: b47 (the caller's record is not told), b48 (the unknown one is not marked).
+#[test]
+fn a_dependency_roots_write_on_its_callers_record_is_not_known() {
+    let lib = r#"codeunit 10 "Dep Lib"
+{
+    procedure Outer()
+    var
+        T: Record Customer temporary;
+    begin
+        Lost();
+        Both(T);
+        After(T);
+    end;
+
+    [IntegrationEvent(false, false)]
+    procedure OnDepEvent()
+    begin
+    end;
+
+    procedure ByCaller(var T: Record Customer temporary)
+    begin
+        T.Insert();
+    end;
+
+    procedure Put(var T: Record Customer)
+    begin
+        T.Insert();
+    end;
+
+    procedure Lost()
+    var
+        T: Record Customer temporary;
+        Other: Record Customer;
+    begin
+        with Other do
+            ByCaller(T);
+    end;
+
+    procedure Both(var T: Record Customer temporary)
+    var
+        Stored: Record Customer;
+    begin
+        Put(Stored);
+        Put(T);
+    end;
+
+    procedure After(var T: Record Customer temporary)
+    var
+        Stored: Record Customer;
+    begin
+        Put(T);
+        Put(Stored);
+    end;
+}
+"#;
+    let t = tempfile::tempdir().unwrap();
+    dd::write_own_lib(t.path(), "", lib);
+    let inputs = al_sem::program::inputs::WorkspaceInputs::read(t.path(), &Default::default());
+    let target = al_sem::engine::gate::run::AnalysisTarget::build(&inputs, false, "t")
+        .expect("cross-app target");
+    let m = target.resolved();
+    for (name, want) in [
+        ("ByCaller", "unknown"),
+        ("Lost", "unknown"),
+        ("Both", "yes"),
+        ("After", "unknown"),
+    ] {
+        let mut routines = m.workspace.routines.iter();
+        let root = routines.find(|r| r.name == name).expect(name);
+        let r = prove(t.path(), &root.stable_routine_id);
+        assert_eq!(r["answer"], want, "{name}: {r}");
+    }
+}

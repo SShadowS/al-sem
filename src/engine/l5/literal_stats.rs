@@ -215,7 +215,7 @@ impl<'a> LiteralReach<'a> {
         // round 6), so the counter credits no pruning the search does not make.
         let none = Bindings::default();
         for (sid, _) in &stables {
-            let edges: std::collections::BTreeSet<(&str, &str, bool)> = self
+            let edges: std::collections::BTreeSet<(&str, &str, bool, &str)> = self
                 .out
                 .get(sid)
                 .into_iter()
@@ -224,13 +224,13 @@ impl<'a> LiteralReach<'a> {
                     let s = site.and_then(EdgeSite::guarded)?;
                     // The search's own edge filter (`successors`): an edge dead under the
                     // empty caller state is never entered, so it brings no pruning (sol round 7).
-                    (!self.edge_dead(sid, s, to, kind, &none, ALL)).then_some((s, to, binds))
+                    (!self.edge_dead(sid, s, to, kind, &none, ALL)).then_some((s, to, binds, kind))
                 })
                 .collect();
-            for (cs_id, callee, binds) in edges {
+            for (cs_id, callee, binds, kind) in edges {
                 s.one_hop.calls += 1;
                 let b = if binds {
-                    self.bind(sid, cs_id, callee, &none)
+                    self.entered(sid, callee, Some(cs_id), kind, &none, ALL)
                 } else {
                     Bindings::default()
                 };
@@ -240,6 +240,7 @@ impl<'a> LiteralReach<'a> {
                     && b.flow.is_empty()
                     && b.tables.is_empty()
                     && b.globals.is_empty()
+                    && b.temps.is_empty()
                 {
                     continue;
                 }

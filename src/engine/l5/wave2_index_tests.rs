@@ -1394,6 +1394,7 @@ fn w2_0c_prove_pass_drops_a_disproved_resource_from_the_refined_list() {
         conditional: Vec::new(),
         arm_places: Default::default(),
         lost: Default::default(),
+        ops_run: Default::default(),
     }];
     crate::engine::l5::digest_cli::literal_reach_pass(
         &tree,
@@ -1538,6 +1539,7 @@ fn an_own_row_whose_listed_paths_cannot_run_gets_a_searched_witness() {
         conditional: Vec::new(),
         arm_places: Default::default(),
         lost: Default::default(),
+        ops_run: Default::default(),
     }];
     crate::engine::l5::digest_cli::literal_reach_pass(
         &tree,
@@ -1698,6 +1700,7 @@ fn cdo_crossing_census() {
             conditional: Vec::new(),
             arm_places: Default::default(),
             lost: Default::default(),
+            ops_run: Default::default(),
         }];
         let started = std::time::Instant::now();
         crate::engine::l5::digest_cli::literal_reach_pass(

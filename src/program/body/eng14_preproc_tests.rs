@@ -1032,12 +1032,71 @@ fn eng14_cdo_untrusted_census() {
         "untrusted routines per app moved: explain the change, then re-pin"
     );
     // ENG-30 (sol r7): the opacity invariant on CDO's final model (the `cdo` profile has no
-    // debug assertions, so `attach_program_calls`' own check does not run there). The untrusted
-    // rows above are opaque, so the check is not empty.
+    // debug assertions, so `attach_program_calls`' own check does not run there). None of the
+    // untrusted bodies above holds a `with` (each was read, ENG-1026), so their names are known;
+    // `eng1026_an_untrusted_body_is_opaque_only_with_a_with` states the opposite case.
     let (opaque, bad) = crate::program::model::workspace::opaque_binding_violations(m);
-    println!("ENG14-CENSUS opaque routines: {opaque}");
-    assert!(opaque > 0, "CDO has opaque routines (its untrusted bodies)");
-    assert!(bad.is_empty(), "opaque routines with bindings: {bad:?}");
+    assert_eq!(
+        opaque, 0,
+        "an opaque routine: read it, does it hold a `with`?"
+    );
+    assert!(bad.is_empty(), "stale opaque flags: {bad:?}");
+}
+
+/// ENG-1026: a body whose control tree is lost keeps its names, unless its text has a `with`. The
+/// pinned CDO baseline has no such `with`, so the census above cannot show the difference.
+#[test]
+fn eng1026_an_untrusted_body_is_opaque_only_with_a_with() {
+    // An `#if` that adds an `if` head: no control tree (ENG-77).
+    let body = |name: &str, statement: &str| {
+        format!(
+            r#"
+    procedure {name}(var Line: Record "Eng1026 Line")
+    begin
+#if not CLEAN
+        if Check() then
+#endif
+            Take(Line);
+        {statement}
+    end;
+"#
+        )
+    };
+    let source = format!(
+        r#"table 50342 "Eng1026 Line"
+{{
+    fields {{ field(1; "No."; Integer) {{ }} }}
+}}
+codeunit 50343 "Eng1026 Split"
+{{
+{}{}
+    local procedure Check(): Boolean begin end;
+    local procedure Take(var Line: Record "Eng1026 Line") begin end;
+}}
+"#,
+        body("Plain", "Take(Line);"),
+        body("Holds", "with Line do Take(Line);"),
+    );
+    let m = assemble_and_resolve_inline_program_default(
+        &[("Split.al".to_string(), source)],
+        "e1400000-0000-4000-8000-000000001026",
+    );
+    for (name, opaque) in [("Plain", false), ("Holds", true)] {
+        assert_untrusted(&m, name);
+        let r = routine(&m, name);
+        assert_eq!(r.names_opaque, opaque, "{name}: opaque");
+        assert!(!r.call_sites.is_empty(), "{name}: calls");
+        let bound = |c: &PCallSite| {
+            (c.argument_bindings.iter()).any(|b| b.source_parameter_index.is_some())
+        };
+        assert_eq!(
+            r.call_sites.iter().any(bound),
+            !opaque,
+            "{name}: a call's argument is bound to the parameter"
+        );
+    }
+    let (opaque, bad) = crate::program::model::workspace::opaque_binding_violations(&m);
+    assert_eq!((opaque, bad), (1, Vec::new()));
 }
 
 /// ENG-30 (sol r7): on every r0 fixture workspace's final model, a routine opaque to names (a

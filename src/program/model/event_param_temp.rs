@@ -21,6 +21,10 @@
 //!   2. no call site in its object that could name it is unresolved;
 //!   3. it is raised at least once, and every raise binds the parameter to a
 //!      `Known(true)` source.
+//!
+//! ENG-1026: a raise may also pass its own `var` parameter declared `temporary`. That proves nothing,
+//! so the state stays; the subscriber's parameter counts as declared `temporary` instead. A raise from
+//! a body that `#if` splits proves neither.
 
 use al_syntax::IdentifierFoldExt;
 use std::collections::HashMap;
@@ -66,7 +70,8 @@ fn rows_by_object(routines: &[ModelRoutine]) -> FxHashMap<&str, Vec<usize>> {
 /// Prove and write the temporary subscriber parameters (see the module docs).
 pub fn prove_event_param_temps(resolved: &mut Model) {
     let (calls, events) = (resolved.calls.clone(), resolved.events.clone());
-    let rewrites: Vec<(usize, u32)> = {
+    // Row, parameter, and whether it is proven (else only declared).
+    let rewrites: Vec<(usize, u32, bool)> = {
         let routines = &resolved.workspace.routines;
         // #17 (#160 step 11b §4.6): the publisher is read through its LAST row
         // (class P); each raise at its own row (`CallEdge.from_ix`); a proof
@@ -158,11 +163,19 @@ pub fn prove_event_param_temps(resolved: &mut Model) {
                 let Some(i) = pv.parameter_index else {
                     continue;
                 };
+                let mut proven = true;
                 let all_temp = sites.iter().all(|&(from_ix, cs_id)| {
-                    routines
-                        .get(from_ix)
-                        .and_then(|r| r.call_sites.iter().find(|c| c.id == cs_id))
-                        .is_some_and(|cs| is_known_temp(cs.source_temp_state_for(i)))
+                    let Some(r) = routines.get(from_ix).filter(|r| !r.body_is_split()) else {
+                        return false;
+                    };
+                    let site = r.call_sites.iter().find(|c| c.id == cs_id);
+                    let ts = site.and_then(|cs| cs.source_temp_state_for(i));
+                    if is_known_temp(ts) {
+                        return true;
+                    }
+                    proven = false;
+                    let mut params = r.parameters.iter();
+                    ts.is_some_and(|t| params.any(|p| p.declared_temporary && is_pd(t, p.index)))
                 });
                 if !all_temp {
                     continue;
@@ -183,7 +196,7 @@ pub fn prove_event_param_temps(resolved: &mut Model) {
                                 && rv.parameter_index == Some(sp.index)
                                 && is_pd(&rv.temp_state, sp.index)
                         }) {
-                            out.push((si, sp.index));
+                            out.push((si, sp.index, proven));
                         }
                     }
                 }
@@ -191,8 +204,14 @@ pub fn prove_event_param_temps(resolved: &mut Model) {
         }
         out
     };
-    for (si, j) in rewrites {
+    for (si, j, proven) in rewrites {
         let s = &mut resolved.workspace.routines[si];
+        if !proven {
+            for p in s.parameters.iter_mut().filter(|p| p.index == j) {
+                p.declared_temporary = true;
+            }
+            continue;
+        }
         for rv in &mut s.record_variables {
             if rv.is_parameter && rv.parameter_index == Some(j) {
                 // A parameter row is the routine's own; `make_mut` copies it only if shared.

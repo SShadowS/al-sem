@@ -132,6 +132,11 @@
 //! changes) with `REMINT_POLICY_FACTS_ORACLE=1`: only the `sha256` of its two cases moved. The
 //! facts were printed before and after: the added `SetCurrentKey` takes `op0` and gives no fact,
 //! so every other operation's number is one higher, and nothing else differs.
+//!
+//! Re-recorded (2026-12-24, ENG-1026: `temporary` on a `var` parameter is no proof) with
+//! `REMINT_POLICY_FACTS_ORACLE=1`: only the `sha256` of `r0/ws-d52` (cross and single) moved. All 8
+//! facts were printed before and after: only the `DeleteAll` in `CleanupDeclaredTemp` differs, whose
+//! record goes from known temporary to depending on the caller.
 
 use super::*;
 use crate::engine::gate::policy::policy_loader::{LoadResult, load_policy_from_string};
