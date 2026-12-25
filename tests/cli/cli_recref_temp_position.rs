@@ -248,13 +248,11 @@ fn a_record_operation_reads_the_last_bind_before_it() {
             .as_str()
             .unwrap()
             .to_string();
-        alsem(
+        let v = alsem(
             t.path(),
             &["prove", "ws", &id, "writes-table:PA Log", "--deterministic"],
-        )["payload"]["result"]["answer"]
-            .as_str()
-            .unwrap()
-            .to_string()
+        );
+        crate::cli_prove_unknown_record::answer_or_not_known(&v["payload"]["result"])
     };
     assert_eq!(answer("RootTempOnly"), "no", "precondition: the pass runs");
     assert_eq!(answer("RootPhysical"), "yes", "control");
@@ -265,18 +263,20 @@ fn a_record_operation_reads_the_last_bind_before_it() {
     for root in ["RootClear", "RootSysClear"] {
         assert_eq!(answer(root), "unknown", "{root}");
     }
-    for root in [
-        "RootClose",
-        "RootUnknownFlag",
-        "RootLoop",
-        "RootWhile",
-        "RootRepeat",
-        "RootForeach",
-        "RootArgBind",
-        "RootAssertError",
-        "RootGetTableUnknown",
-        "RootGetTableFlip",
-    ] {
-        assert_eq!(answer(root), "yes", "{root}: a physical write is reachable");
-    }
+    // A physical write is reachable. Where no one bind decides the record, the write is found and is
+    // no `yes` (ENG-1026).
+    let cases = [
+        ("RootClose", "yes"),
+        ("RootUnknownFlag", "record-not-known"),
+        ("RootLoop", "record-not-known"),
+        ("RootWhile", "record-not-known"),
+        ("RootRepeat", "record-not-known"),
+        ("RootForeach", "record-not-known"),
+        ("RootArgBind", "yes"),
+        ("RootAssertError", "record-not-known"),
+        ("RootGetTableUnknown", "record-not-known"),
+        ("RootGetTableFlip", "yes"),
+    ];
+    let got = cases.map(|(root, _)| (root, answer(root)));
+    assert_eq!(got, cases.map(|(root, want)| (root, want.to_string())));
 }

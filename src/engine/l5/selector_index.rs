@@ -1758,6 +1758,7 @@ mod tests {
             is_var: var,
             is_record: false,
             table_name: None,
+            declared_temporary: false,
         };
         let params = vec![
             p("Record \"CDO File\"", true),
@@ -1791,6 +1792,7 @@ mod tests {
             is_var: false,
             is_record: false,
             table_name: None,
+            declared_temporary: false,
         }];
         let (_, wanted) = split_signature("Codeunit X::F(Option \u{39C},Other)");
         let wanted = wanted.unwrap();
@@ -1911,6 +1913,7 @@ mod tests {
                     is_var: false,
                     is_record: false,
                     table_name: None,
+                    declared_temporary: false,
                 })
                 .collect();
             rows.push(r);

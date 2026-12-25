@@ -16,11 +16,13 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, OnceLock};
 
 use super::counts::{AskedRow, CountingWalk, CountsBy};
+use super::temp::Raise;
 use super::{ALL, Bindings, EdgeSite, LiteralReach, Reached, TSet, violates};
 use crate::engine::l5::digest::{DigestEffectResult, DigestEntryResult};
 use crate::engine::l5::digest_cli::is_error_row_type;
+use crate::engine::l5::prove::{LOST_TABLE, RECORD_LOST, TEMP_BY_CALLER};
 use crate::engine::l5::recref_flow::{Atom, eval};
-use crate::engine::l5::snapshot::CapabilitySnapshot;
+use crate::engine::l5::snapshot::{CapabilitySnapshot, SnapTempState};
 use crate::program::model::workspace::Model;
 
 #[cfg(test)]
@@ -102,11 +104,70 @@ impl LostMark {
 /// Why a row's `yes` is not firm: the check only a lost table passes, and where it was lost.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LostTable {
+    /// The blocker kind it is told as: [`LOST_TABLE`], or [`TEMP_BY_CALLER`] (ENG-1026) where a
+    /// subscriber leaves at once for a temporary record and nothing says whether this one is, or
+    /// [`RECORD_LOST`] (ENG-1026) where nothing says which record is written.
+    pub kind: &'static str,
     /// In words, naming the table checked for and the routines.
     pub detail: String,
     /// The statement that loses the table (the check's routine's own place when it is not known):
     /// file, 1-based line, column.
     pub at: Option<(String, u32, u32)>,
+}
+
+/// ENG-1026: marks the write row `e` whose table `undecided` holds (`DbTempStates::undecided_tables`),
+/// or the tables a group row writes on no record known to be stored: the record may be temporary, so
+/// the row is no `yes`, and it rules out `no`. `by_keyword`: the root's parameter of that index is
+/// declared `temporary`; the callers of any other hand over a stored record, as everywhere.
+pub(crate) fn note_unknown_records(
+    e: &mut crate::engine::l5::digest::DigestEffectResult,
+    undecided: &HashSet<&str>,
+    by_keyword: &dyn Fn(u32) -> bool,
+) {
+    let at = &e.evidence;
+    let place = at.file.clone().zip(at.line);
+    let place = place.map(|(f, l)| (f, l, at.column.unwrap_or(0)));
+    let why = |lost: bool| {
+        let (kind, record) = if lost {
+            (
+                RECORD_LOST,
+                "a record the engine does not follow to its declaration",
+            )
+        } else {
+            (TEMP_BY_CALLER, "a record the caller hands over")
+        };
+        Arc::new(LostTable {
+            kind,
+            detail: format!("{} on {record}, so it may be temporary", e.effect_type),
+            at: place.clone(),
+        })
+    };
+    if e.boundary_group {
+        let mut marks = Vec::new();
+        for (table, states) in &e.group_open_states {
+            let by_caller = |s: &Option<SnapTempState>| match s {
+                Some(SnapTempState::ParameterDependent { parameter_index }) => {
+                    Some(by_keyword(*parameter_index))
+                }
+                _ => None,
+            };
+            if states.iter().all(|s| by_caller(s) != Some(false)) {
+                let lost = states.iter().any(|s| by_caller(s).is_none());
+                marks.push((table.clone(), why(lost)));
+            }
+        }
+        if !marks.is_empty() {
+            let notes = e.flow_notes.get_or_insert_with(Default::default);
+            notes.lost_resources.extend(marks);
+        }
+        return;
+    }
+    let mut of_row = e.detail.iter().filter(|(k, _)| k == "resourceId");
+    if of_row.any(|(_, t)| undecided.contains(t.as_str())) {
+        let why = why(true);
+        let notes = e.flow_notes.get_or_insert_with(Default::default);
+        notes.lost.get_or_insert(why);
+    }
 }
 
 /// The rows of one root that rest on a lost table. A root may have thousands, with few reasons.
@@ -163,10 +224,43 @@ impl<'a> LiteralReach<'a> {
         })
     }
 
-    /// `root`'s search, unless no answer of `root` can rest on a lost table: a completed search
-    /// passed no check on a table it did not know.
+    /// ENG-1026: whether the search raised a table event for a subscriber that leaves at once for a
+    /// temporary record, not knowing whether this one is. The root's own records count: it is
+    /// asked for by itself, so nothing says what its caller hands it.
+    fn raises_undecided(&self, reached: &Reached<'a>) -> bool {
+        let mut raises = self.temps.raises.keys();
+        raises.any(|&f| {
+            let states = reached.1.get(f).into_iter().flatten();
+            states
+                .into_iter()
+                .any(|b| self.undecided_raises(f, b).next().is_some())
+        })
+    }
+
+    /// The (operation, subscriber) pairs of such events that `f`, entered with `b`, raises.
+    fn undecided_raises<'s>(
+        &'s self,
+        f: &'a str,
+        b: &'s Bindings,
+    ) -> impl Iterator<Item = (&'a str, &'a str)> + 's {
+        let edges = self.temps.raises.get(f).into_iter().flatten();
+        edges.filter_map(move |&j| {
+            let (to, site, _, kind) = self.out[f][j as usize];
+            let site = site.and_then(EdgeSite::guarded)?;
+            (self.raise(f, site, to, kind, b) == Raise::Undecided && !self.dead_at(f, site, b))
+                .then_some((site, to))
+        })
+    }
+
+    /// `root`'s search, unless no answer of `root` can rest on a lost table, nor on whether a
+    /// record is temporary: a completed search passed no check on a table it did not know, and
+    /// raised no event whose subscriber's running it could not decide.
     fn doubtful(&self, root: &str) -> Option<Doubt<'a>> {
-        if self.flow.usable() && self.tables.is_empty() && self.guards.is_empty() {
+        if self.flow.usable()
+            && self.tables.is_empty()
+            && self.guards.is_empty()
+            && self.temps.raises.is_empty()
+        {
             return None;
         }
         // An entry's root is a model routine; no search starts from anything else.
@@ -175,7 +269,7 @@ impl<'a> LiteralReach<'a> {
         let clear = self.flow.usable()
             && reached
                 .as_ref()
-                .is_some_and(|r| !self.passes_unknown(root, r));
+                .is_some_and(|r| !self.passes_unknown(root, r) && !self.raises_undecided(r));
         (!clear).then_some(Doubt { root, reached })
     }
 
@@ -185,25 +279,30 @@ impl<'a> LiteralReach<'a> {
     }
 
     /// Which of `rows`, an operation and the effect type it is asked for, count from `root` only
-    /// on a lost table; all of them when the walk over known tables hits its cap.
+    /// on a lost table, each with its reason's [`LostTable::kind`]; all of them when the walk over
+    /// known tables hits its cap.
     pub(crate) fn lost_ops(
         &self,
         known: impl FnOnce() -> LiteralReach<'a>,
         root: &str,
         rows: &[(&str, &str)],
-    ) -> HashSet<(String, String)> {
+    ) -> HashMap<(String, String), &'static str> {
         if rows.is_empty() {
-            return HashSet::new();
+            return HashMap::new();
         }
         let Some(doubt) = self.doubtful(root) else {
-            return HashSet::new();
+            return HashMap::new();
         };
         let known = known();
         let errors = rows.iter().any(|(_, t)| is_error_row_type(t));
+        let mut why = Reasons::new(self, &known, doubt.root);
         let judge = Judge::new(self, &known, doubt, errors);
         rows.iter()
             .filter(|(op, effect)| judge.op_lost(op, effect))
-            .map(|(op, effect)| ((*op).to_string(), (*effect).to_string()))
+            .map(|(op, effect)| {
+                let kind = why.of(&Goal::Site(op)).kind;
+                (((*op).to_string(), (*effect).to_string()), kind)
+            })
             .collect()
     }
 
@@ -383,6 +482,7 @@ impl<'r, 'a> Judge<'r, 'a> {
 /// The reason that names no check.
 pub(crate) fn unexplained() -> Arc<LostTable> {
     Arc::new(LostTable {
+        kind: LOST_TABLE,
         detail: "it runs only behind a check of a record's table, and which table the record \
                  holds there is not known"
             .to_string(),
@@ -432,6 +532,7 @@ impl<'r, 'a> Reasons<'r, 'a> {
             let found = self.find();
             if found.is_none() {
                 self.other = Arc::new(LostTable {
+                    kind: LOST_TABLE,
                     detail: "the search for a route on which every checked record's table is \
                              known stopped at its limit"
                         .to_string(),
@@ -469,8 +570,14 @@ impl<'r, 'a> Reasons<'r, 'a> {
         let tree = self.known.live_tree(self.root)?;
         let mut out = Vec::new();
         let mut done: HashSet<(&str, &str)> = HashSet::new();
+        let mut raised: HashSet<(&str, &str)> = HashSet::new();
         for state in &tree.order {
             let (f, b) = (state.0, &state.1);
+            for (site, to) in self.known.undecided_raises(f, b) {
+                if raised.insert((site, to)) {
+                    out.push(self.undecided_raise(f, site, to));
+                }
+            }
             let mut sites: Vec<(&'a str, String, Option<u32>)> = Vec::new();
             // The checks of `f` that no known table passes.
             if let Some((f_key, _)) = self.known.by_stable.get_key_value(f) {
@@ -514,12 +621,8 @@ impl<'r, 'a> Reasons<'r, 'a> {
             let mut held = vec![Bindings::default()];
             for s in &steps {
                 let b = held.last().expect("the root's own");
-                held.push(match (s.kind, s.site.and_then(EdgeSite::guarded)) {
-                    ("direct-call" | "variable-typed-call" | "interface-dispatch", Some(cs)) => {
-                        self.all.bind(s.from, cs, s.to, b)
-                    }
-                    _ => Bindings::default(),
-                });
+                let site = s.site.and_then(EdgeSite::guarded);
+                held.push(self.all.entered(s.from, s.to, site, s.kind, b, ALL));
             }
             for (site, words, param) in sites {
                 let now = held.last().expect("the root's own");
@@ -548,7 +651,11 @@ impl<'r, 'a> Reasons<'r, 'a> {
                 out.push(Blocked {
                     routine: f,
                     site,
-                    why: Arc::new(LostTable { detail, at }),
+                    why: Arc::new(LostTable {
+                        kind: LOST_TABLE,
+                        detail,
+                        at,
+                    }),
                     beyond: self.beyond(f, site),
                 });
             }
@@ -594,15 +701,42 @@ impl<'r, 'a> Reasons<'r, 'a> {
         None
     }
 
+    /// The table event `f` raises at `site`, whose subscriber `to` leaves at once for a temporary
+    /// record, where nothing says whether this one is (ENG-1026).
+    fn undecided_raise(&self, f: &'a str, site: &'a str, to: &'a str) -> Blocked<'a> {
+        let row = self.all.row_at(f, site);
+        let op = row.and_then(|r| r.record_operations.iter().find(|o| o.id == site));
+        let record = op.map_or("the record", |o| o.record_variable_name.as_str());
+        let detail = format!(
+            "it runs only if {record} in {} is not temporary, which nothing says here: {} leaves \
+             at once for a temporary record",
+            self.name(f),
+            self.name(to)
+        );
+        let at = op.map(|o| (o.source_anchor.start_line, o.source_anchor.start_column));
+        Blocked {
+            routine: f,
+            site,
+            why: Arc::new(LostTable {
+                kind: TEMP_BY_CALLER,
+                detail,
+                at: self.place(f, at),
+            }),
+            beyond: self.reached_from(vec![to]),
+        }
+    }
+
     /// The routines reached past `site` of `f`, guards ignored.
     fn beyond(&self, f: &str, site: &str) -> HashSet<&'a str> {
-        let mut seen: HashSet<&'a str> = HashSet::new();
-        let mut q: VecDeque<&'a str> = VecDeque::new();
-        for &(to, s, _, _) in self.all.out.get(f).into_iter().flatten() {
-            if s.and_then(EdgeSite::guarded) == Some(site) && seen.insert(to) {
-                q.push_back(to);
-            }
-        }
+        let edges = self.all.out.get(f).into_iter().flatten();
+        let past = edges.filter(|(_, s, _, _)| s.and_then(EdgeSite::guarded) == Some(site));
+        self.reached_from(past.map(|e| e.0).collect())
+    }
+
+    /// `starts` and every routine they reach, guards ignored.
+    fn reached_from(&self, starts: Vec<&'a str>) -> HashSet<&'a str> {
+        let mut seen: HashSet<&'a str> = starts.iter().copied().collect();
+        let mut q = VecDeque::from(starts);
         while let Some(g) = q.pop_front() {
             for &(to, _, _, _) in self.all.out.get(g).into_iter().flatten() {
                 if seen.insert(to) {

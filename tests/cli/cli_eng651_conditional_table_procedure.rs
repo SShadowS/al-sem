@@ -190,7 +190,7 @@ fn a_table_procedure_counts_only_in_the_builds_that_declare_it() {
             .as_str()
             .unwrap()
             .to_string();
-        alsem(
+        let v = alsem(
             t.path(),
             &[
                 "prove",
@@ -199,23 +199,27 @@ fn a_table_procedure_counts_only_in_the_builds_that_declare_it() {
                 "writes-table:CP Entry",
                 "--deterministic",
             ],
-        )["payload"]["result"]["answer"]
-            .as_str()
-            .unwrap()
-            .to_string()
+        );
+        crate::cli_prove_unknown_record::answer_or_not_known(&v["payload"]["result"])
     };
-    // No build of the call has the procedure: the platform insert runs.
-    assert_eq!(answer("WithOff"), "yes");
-    assert_eq!(answer("MemberOff"), "yes");
-    // Every build of the call has it: it hides the platform insert and writes nothing.
-    assert_eq!(answer("WithOn"), "no", "precondition");
-    assert_eq!(answer("MemberOn"), "no", "precondition");
-    // Some builds have it, some do not: the platform insert is one reading.
-    assert_eq!(answer("WithAny"), "yes");
-    assert_eq!(answer("MemberAny"), "yes");
-    // The same for a call result (sol r1: the member arm's own hiding rule).
-    assert_eq!(answer("ResultOff"), "yes");
-    assert_eq!(answer("ResultAny"), "yes");
+    // The found insert under a `with` is on a record not known to be stored (ENG-1026).
+    let cases = [
+        // No build of the call has the procedure: the platform insert runs.
+        ("WithOff", "record-not-known"),
+        ("MemberOff", "yes"),
+        // Every build of the call has it: it hides the platform insert and writes nothing.
+        ("WithOn", "no"),
+        ("MemberOn", "no"),
+        // Some builds have it, some do not: the platform insert is one reading.
+        ("WithAny", "record-not-known"),
+        ("MemberAny", "yes"),
+        // The same for a call result (sol r1: the member arm's own hiding rule).
+        // Nothing says whether the returned record is stored (ENG-1026).
+        ("ResultOff", "record-not-known"),
+        ("ResultAny", "record-not-known"),
+    ];
+    let got = cases.map(|(name, _)| (name, answer(name)));
+    assert_eq!(got, cases.map(|(name, want)| (name, want.to_string())));
 }
 
 /// The unconditional call keeps both readings: `alsem graph` still has its edge to the table's

@@ -1135,7 +1135,7 @@ impl Ws {
             ],
         )["payload"]["result"]
             .clone();
-        r["answer"].as_str().unwrap_or_default().to_string()
+        crate::cli_prove_unknown_record::answer_or_not_known(&r)
     }
 
     /// `explain --format json` of `routine`'s payload.
@@ -1369,8 +1369,9 @@ fn a_text_parameter_something_writes_binds_nothing() {
         // sol on ENG-30: a quoted `var` argument writes T; `T` under `with R` is R's field.
         ("TxtQuoted", "EH Txt Q A", "yes"),
         ("TxtQuoted", "EH Txt Q Else", "yes"),
-        ("TxtWith", "EH Txt With A", "yes"),
-        ("TxtWith", "EH Txt With Else", "yes"),
+        // Both arms are found; under a `with` the written record is not known (ENG-1026).
+        ("TxtWith", "EH Txt With A", "record-not-known"),
+        ("TxtWith", "EH Txt With Else", "record-not-known"),
         ("CodeIn", "EH Code In Lower", "yes"),
         ("CodeIn", "EH Code In XY", "no"),
         // ENG-627: R's table ("EH With Rec") surely lacks the bare callee, so the own procedure
@@ -1379,8 +1380,8 @@ fn a_text_parameter_something_writes_binds_nothing() {
         ("TxtWithFwd", "EH Txt WFwd Else", "yes"),
         ("TxtWithFwdThis", "EH Txt WFwd A", "yes"),
         ("TxtWithFwdThis", "EH Txt WFwd Else", "yes"),
-        ("TxtWithWrite", "EH Txt WWr A", "yes"),
-        ("TxtWithWrite", "EH Txt WWr Else", "yes"),
+        ("TxtWithWrite", "EH Txt WWr A", "record-not-known"),
+        ("TxtWithWrite", "EH Txt WWr Else", "record-not-known"),
         ("VarWith", "EH Var With", "yes"),
         ("VarWithThis", "EH Var With", "yes"),
         // Under `with`, `T` is R's text field, so no table is known: the arm for table A decides

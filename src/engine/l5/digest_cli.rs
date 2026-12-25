@@ -14,7 +14,7 @@
 //!   - project_digest_document → JSON envelope (sorted, null-drop, 2-space, trailing \n)
 //!   - formatDigestHuman → human text
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::engine::batch::job::{
@@ -41,7 +41,7 @@ use crate::engine::l5::literal_reach::lost::LostMark;
 use crate::engine::l5::literal_reach::{LiteralReach, ResourceStatus};
 use crate::engine::l5::prove::ProveQuestion;
 use crate::engine::l5::snapshot::{
-    CapabilitySnapshot, SnapshotCoverageRecord, SnapshotIdentityTable,
+    CapabilitySnapshot, SnapTempState, SnapshotCoverageRecord, SnapshotIdentityTable,
 };
 use crate::engine::l5::transaction_spans::{SeedKind, TransactionSpan};
 use crate::engine::l5::unresolved_cone::{
@@ -1303,7 +1303,7 @@ pub fn resolve_changed_roots(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TransactionContext {
     value: &'static str,
-    /// ENG-762: why the value is `unknown`, when a configured dispatch is the reason.
+    /// Why the value is `unknown`: a configured dispatch (ENG-762) or a caller's record (ENG-1026).
     reason: Option<&'static str>,
 }
 
@@ -1337,6 +1337,12 @@ const TX_UNKNOWN_BY_ARM: TransactionContext = TransactionContext {
     value: "unknown",
     reason: Some(crate::engine::l5::prove::CONFIGURED_DISPATCH),
 };
+/// ENG-1026: the only pending write is into a `var` parameter declared `temporary`: it counts only
+/// if a caller hands over a stored record.
+const TX_UNKNOWN_BY_CALLER: TransactionContext = TransactionContext {
+    value: "unknown",
+    reason: Some(crate::engine::l5::prove::TEMP_BY_CALLER),
+};
 
 /// The transaction-context map: `commit_operation_id → TransactionContext`, over
 /// the spans of a `det` cell built with `TRANSACTION_SPANS` (digest and
@@ -1367,6 +1373,8 @@ fn tx_context_map(spans: &[TransactionSpan]) -> HashMap<String, TransactionConte
             TX_SPAN_MAY_WRITES
         } else if span.pending_by_arm {
             TX_UNKNOWN_BY_ARM
+        } else if span.pending_in_buffer {
+            TX_UNKNOWN_BY_CALLER
         } else {
             TX_SPAN_NO_WRITES
         };
@@ -1417,6 +1425,8 @@ pub struct DigestEntryFull {
     /// ENG-1056: a row may rest on a RecordRef's lost table without its notes saying so
     /// ([`LostMark::unsaid`]): prove reads no `yes` off one. Its reason, in words.
     pub(crate) lost_unsaid: Option<Arc<crate::engine::l5::literal_reach::lost::LostTable>>,
+    /// ENG-1026 ([`crate::engine::l5::digest::DigestEntryResult::ops_run`]).
+    pub(crate) ops_run: crate::engine::l5::literal_reach::OpsRun,
 }
 
 /// ENG-09: how a human output names a checked run's own commit, whose anchor
@@ -1708,6 +1718,8 @@ pub fn join_temp_states(
 pub struct DbTempStates<'a> {
     bundle: &'a SummaryBundle,
     ix_by_stable: HashMap<&'a str, SolveIx>,
+    /// ENG-1026: the `var` parameters declared `temporary`, by routine and index.
+    keyword_params: HashSet<(&'a str, u32)>,
 }
 
 impl<'a> DbTempStates<'a> {
@@ -1718,9 +1730,18 @@ impl<'a> DbTempStates<'a> {
             .iter()
             .filter_map(|r| Some((r.stable_routine_id.as_str(), bundle.routine_ix(&r.id)?)))
             .collect();
+        let routines = resolved.workspace.routines.iter();
+        let keyword_params = routines
+            .flat_map(|r| {
+                let of = r.parameters.iter();
+                let of = of.filter(|p| p.is_var && p.declared_temporary);
+                of.map(|p| (r.stable_routine_id.as_str(), p.index))
+            })
+            .collect();
         DbTempStates {
             bundle,
             ix_by_stable,
+            keyword_params,
         }
     }
 
@@ -1741,6 +1762,57 @@ impl<'a> DbTempStates<'a> {
             .collect();
         join_temp_states(effect_is_kt, op_ids, &rows)
     }
+
+    fn has_rows(&self, root_stable: &str) -> bool {
+        let ix = self.ix_by_stable.get(root_stable);
+        ix.is_some_and(|&ix| self.bundle.db_effects(ix).next().is_some())
+    }
+
+    /// ENG-1026: the tables the root writes on a record nothing is known of (the call that hands it
+    /// over lost it), and on none known to be stored: no `yes` rests on such a write.
+    fn undecided_tables(&self, root_stable: &str) -> HashSet<&str> {
+        let writes = || {
+            let ix = self.ix_by_stable.get(root_stable).into_iter();
+            ix.flat_map(|&rix| self.bundle.db_effects(rix))
+                .filter(|e| crate::engine::l5::op_classification::is_db_write(e.op))
+        };
+        let tables_in = |state: TempStateKind| -> HashSet<&str> {
+            let of = writes().filter(|e| *e.temp_state == state);
+            of.map(|e| e.table_id).collect()
+        };
+        let mut undecided = tables_in(TempStateKind::Unknown);
+        if !undecided.is_empty() {
+            let stored = tables_in(TempStateKind::Known(false));
+            undecided.retain(|t| !stored.contains(t));
+        }
+        undecided
+    }
+}
+
+/// [`DbTempStates::undecided_tables`] for a root with no L4 rows, off its cone facts.
+fn undecided_of_facts(
+    effects: &[crate::engine::l5::digest::DigestEffectResult],
+) -> HashSet<String> {
+    let tables_in = |stored: bool| -> HashSet<String> {
+        let of = effects.iter().filter(|e| {
+            !e.boundary_group
+                && matches!(
+                    e.effect_type.as_str(),
+                    "DB_INSERT" | "DB_MODIFY" | "DB_DELETE"
+                )
+                && match e.temp_state {
+                    Some(SnapTempState::Unknown) => !stored,
+                    Some(SnapTempState::Known { value: false }) => stored,
+                    _ => false,
+                }
+        });
+        let ids = of.flat_map(|e| e.detail.iter().filter(|(k, _)| k == "resourceId"));
+        ids.map(|(_, id)| id.clone()).collect()
+    };
+    let stored = tables_in(true);
+    let mut undecided = tables_in(false);
+    undecided.retain(|t| !stored.contains(t));
+    undecided
 }
 
 /// What digest's query reads of its tree (#160 step 6 D7 (5), A1-16): per
@@ -2966,6 +3038,7 @@ fn caught_sites(
         conditional: Vec::new(),
         arm_places: Default::default(),
         lost: Default::default(),
+        ops_run: Default::default(),
     };
     judge_traps(reach, &mut None, &mut entry);
     entry
@@ -3236,7 +3309,11 @@ fn literal_reach_entries(pass: &LiteralPass<'_>, entries: &mut [DigestEntryResul
         // ENG-762: every code row is ruled now, so the conditional list becomes final.
         crate::engine::l5::digest::promote_conditional(entry, &escapes, tree, promote_idx);
         // ENG-762: and the places of every effect that only an arm reaches.
-        if code.is_some() {
+        let open = code.is_some().then(|| {
+            use crate::engine::l5::literal_reach::OpenTree;
+            [uncut, reach].map(|walk| OpenTree::new(walk, &entry.routine_id))
+        });
+        if let Some(open) = &open {
             let root = entry.routine_id.clone();
             let uncut_tree = &*uncut_tree.get_or_insert_with(|| uncut.live_tree_of(&root));
             let code_tree = &*root_tree.get_or_insert_with(|| reach.live_tree_of(&root));
@@ -3249,6 +3326,7 @@ fn literal_reach_entries(pass: &LiteralPass<'_>, entries: &mut [DigestEntryResul
                     uncut_tree: uncut_tree.as_ref(),
                     code: reach,
                     code_tree: code_tree.as_ref(),
+                    open,
                     uncut_commits: uncut.commit_graph(),
                     code_commits: reach.commit_graph(),
                 },
@@ -3272,6 +3350,16 @@ fn literal_reach_entries(pass: &LiteralPass<'_>, entries: &mut [DigestEntryResul
                 let reads = uncut.reads_run(u, &tree.capability_facts);
                 entry.arm_places.run.extend(reads);
             }
+        }
+        // ENG-1026: over every edge, so a read only a configured dispatch runs is not ruled out.
+        let every = if code.is_some() {
+            &mut uncut_tree
+        } else {
+            &mut root_tree
+        };
+        let every = every.get_or_insert_with(|| uncut.live_tree_of(&entry.routine_id));
+        if let Some(tree) = every {
+            entry.ops_run = uncut.ops_run(tree, open.as_ref());
         }
         // A listed witness path that cannot run is not evidence: drop it.
         // When none is left for a still-reachable effect, a live path exists
@@ -3531,6 +3619,7 @@ pub fn run_digest_query_full_from_entries(
                 conditional: Vec::new(),
                 arm_places: Default::default(),
                 lost_unsaid: None,
+                ops_run: Default::default(),
             });
             continue;
         }
@@ -3578,8 +3667,10 @@ pub fn run_digest_query_full_from_entries(
         let mut conditional = Vec::new();
         let mut arm_places = Default::default();
         let mut lost_unsaid = None;
+        let mut ops_run = Default::default();
 
         if let Some(entry) = base_entry {
+            ops_run = std::mem::take(&mut entry.ops_run);
             lost_unsaid = entry
                 .lost
                 .unsaid()
@@ -3600,6 +3691,19 @@ pub fn run_digest_query_full_from_entries(
                     reason: None,
                 });
             }
+            let by_keyword = |i: u32| temp_states.keyword_params.contains(&(rid.as_str(), i));
+            // ENG-1026: a dependency root has no L4 rows: its facts' own states say it.
+            let no_rows = !temp_states.has_rows(rid);
+            let of_facts = if no_rows {
+                undecided_of_facts(&entry.effects)
+            } else {
+                HashSet::new()
+            };
+            let undecided = if no_rows {
+                of_facts.iter().map(String::as_str).collect()
+            } else {
+                temp_states.undecided_tables(rid)
+            };
             for eff in &mut entry.effects {
                 // Conditionality — the per-path value computed in digest_query and
                 // stored on the effect (#8 / #17). No recomputation here.
@@ -3730,6 +3834,16 @@ pub fn run_digest_query_full_from_entries(
                         None if kt && join.states.is_empty() => {
                             detail.push(("tempState".to_string(), "known(true)".to_string()));
                         }
+                        // ENG-1026: so does one to a `var` parameter declared `temporary`.
+                        None if no_rows && !eff.boundary_group => {
+                            if let Some(SnapTempState::ParameterDependent { parameter_index: i }) =
+                                eff.temp_state
+                                && by_keyword(i)
+                            {
+                                let state = temp_state_str(&TempStateKind::ParameterDependent(i));
+                                detail.push(("tempState".to_string(), state));
+                            }
+                        }
                         None => {}
                     }
                     entry_diagnostics.extend(incoherence_diagnostics(
@@ -3738,6 +3852,13 @@ pub fn run_digest_query_full_from_entries(
                         &eff.fact_id,
                         join.problems,
                     ));
+                    if !kt && eff.effect_type != "DB_READ" {
+                        crate::engine::l5::literal_reach::lost::note_unknown_records(
+                            eff,
+                            &undecided,
+                            &by_keyword,
+                        );
+                    }
                 }
                 // F3: a background start names what it starts (CLI layer
                 // only, as the temp state). A boundary group has no site.
@@ -3821,6 +3942,7 @@ pub fn run_digest_query_full_from_entries(
             conditional,
             arm_places,
             lost_unsaid,
+            ops_run,
         });
     }
 
@@ -6894,6 +7016,7 @@ pub(crate) mod tests {
             conditional: Vec::new(),
             arm_places: Default::default(),
             lost_unsaid: None,
+            ops_run: Default::default(),
         }
     }
 
@@ -8060,6 +8183,7 @@ pub(crate) mod tests {
             pending_by_arm: false,
             pending_arm_unlisted: 0,
             pending_arm_tables: vec![],
+            pending_in_buffer: false,
             pending_events: vec![],
             pending_physical_by_routine: Default::default(),
         };

@@ -751,6 +751,7 @@ fn spans_hiding(m: &Model, hidden: &[&str], into: &str) -> Vec<TransactionSpan> 
             &ctx.graph,
         ),
         &Default::default(),
+        None,
     )
 }
 

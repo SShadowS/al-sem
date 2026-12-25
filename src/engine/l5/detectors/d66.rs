@@ -99,7 +99,7 @@ fn sites_of(r: &ModelRoutine) -> Vec<Site<'_>> {
             anchor: &a.source_anchor,
             table_id: rv.and_then(|rv| rv.table_id.as_deref()),
             field: &fa.field_name,
-            temp: rv.is_some_and(|rv| is_known_temp_var(rv)),
+            temp: rv.is_some_and(|rv| is_known_temp_var(rv, r)),
             values: vec![lit.clone()],
             filter_args: Vec::new(),
         });

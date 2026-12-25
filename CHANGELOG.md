@@ -120,6 +120,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   19 GB asked for 15. From 24 GB on it is 20 GB, and `LAND_MEM_MIN_GB` and `CDO_SLOT_MEM_MIN_GB` still win.
 - `.kraken/project.yaml` and CLAUDE.md now say the 19 GB the container has.
 
+### Changed (ENG-1073: d1 asks the callers what record a loop works on)
+
+- `d1-db-op-in-loop` said "(temp state uncertain)" for a record that comes in as a `var` parameter, even
+  when every caller al-sem sees passes the same kind of record. Now it uses what they pass:
+  - **every one a stored record:** the words go, and the operation counts as certain;
+  - **every one a temporary record:** the operation is not reported, because it costs no SQL round trip.
+    It stays when it reaches the database all the same: it calculates a FlowField over stored rows, or
+    runs trigger or subscriber code. In the second case it can drop to `info`.
+- **When it stays uncertain:** no caller seen, callers that differ, or something that may be one more
+  caller: a call that al-sem could not resolve, or code in a file it could not read whole. The same goes
+  for callers further up, where a routine hands its own parameter on. A parameter without `var` is a
+  copy; handed on, it counts as stored only when every caller passes a stored record.
+- **Not seen: a caller in an app that is not loaded.** It could pass a stored record to a public
+  procedure. The run's notes say how many operations were left out only because of the callers, and how
+  many loops have no finding for that reason.
+- **Not seen either: a page opened on a temporary record** (`Page.RunModal(Page::X, TempRec)`). The
+  page's own `Rec` counts as stored, so the words can go where they should stay. No operation is lost.
+- On Microsoft's open Business Central code (98 projects) 87 findings go, 80 of them among Base App's
+  3,116, and 5 are new. The new ones carry operations that another loop reported before. No operation is
+  new and none goes up in severity. 10 findings drop from `medium` to `info`, because the operations that
+  counted most are gone or dropped to `info` themselves.
+- A default `alsem analyze` runs at most x1.004 the instructions (x1.001 on Base App). Peak memory stays
+  within x1.005.
+- README: d1 does not follow a codeunit started through a variable (`Worker.Run(Rec)`), so no finding
+  there does not mean the loop is clean.
+
 ### Added (TLS-492: judged findings can be checked in parts)
 
 - `scripts/verdict-check --part K/N --out <folder>` runs one share: part 1 all findings, the others
@@ -168,6 +194,119 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `scripts/build-host`: on the NUC `--cdo` runs and builds wait in one line, in order of arrival.
   Before, every waiting `--cdo` run went ahead of a build that had come earlier. On server1, with
   two places, nothing changes.
+
+### Fixed (ENG-1026: `temporary` on a `var` parameter is no proof)
+
+- `var R: Record X temporary` does not make the record temporary: when the caller hands over a stored
+  record, the procedure writes to the database (measured on BC 28.4). `alsem prove` took the keyword as
+  proof and said a firm `no` for such writes. It now looks at what the callers hand over. `yes` needs a
+  caller with a stored record, `no` needs every caller to be known and to hand over a temporary one,
+  and everything else is `unknown` with the reason. The same goes for `var` parameters without the
+  keyword, except in `callers-have-pending-writes` (below). For a `var` array of records declared
+  `temporary` the answer is always `unknown`: what BC does there is not measured yet.
+- `writes-table`, asked about a procedure that writes only its own `var` parameter, says `unknown` even
+  when every caller hands over a temporary record; with the keyword it said `no` before (ENG-1104).
+- A call through an interface hands its records over too, by position, to every implementation the
+  engine finds. When the set of implementations is not complete, nothing firm is said about the rest.
+  Before, `prove` could say a firm `yes` for a write to a record that was temporary.
+- A table subscriber that leaves at once for a temporary record (`if Rec.IsTemporary then exit;`) no
+  longer counts for a write to one. When it is not known whether the record is temporary, what the
+  subscriber does is `unknown`.
+
+### Fixed (ENG-1026: a write to a record that is not known is no `yes`)
+
+- Inside a `with`, and in a few bodies whose control flow cannot be read, the engine does not know which
+  record a call hands over. `prove writes-table` said a firm `yes` for a write to such a record, though
+  it may be temporary. It now says `unknown` with the new reason `record-not-known`, unless another
+  write to the same table is known to be stored. A search by site (`--op`, `--site`) says the same.
+- The same holds for a question about a procedure inside a dependency, and `prove
+  callers-have-pending-writes` says `unknown` when a caller hands over an array, an array's element or
+  a record inside a `with`.
+- A body in which one `#if` opens a `begin` and a later one closes it keeps its records, unless its text
+  has the word `with`.
+
+### Fixed (ENG-1026: `prove callers-have-pending-writes` and temporary records)
+
+- A caller's write to a temporary record is no pending write. When the record comes from a caller
+  further up, the answer follows what that caller hands over, dependency code that was read included.
+  "Every caller hands over a temporary record" is only said when nothing else may call the procedure: no
+  call that could not be resolved, no expression on a page or report, no code lost to a syntax error.
+  One kind of right `yes` became `unknown`: a write in a page field's `OnValidate`, where only the
+  pages on the table show that the record is stored.
+- When the procedure called takes the record in a parameter without `temporary`, a temporary record
+  gives `unknown` here, not `no`. It was `yes` before. The search still misses some writes that stay
+  open, such as one from an earlier row of a report (ENG-1095), so a firm `no` would say too much.
+- Some `yes` answers became `unknown` because their only proof was a write to a temporary record. In
+  many of them another write is open that `prove` can't be sure of, so `yes` was often the right word
+  with a wrong reason. The answer still lists such writes as open where it sees them.
+- What callers hand over is worked out once per model and shared by all questions. A batch of questions
+  on every k-th routine takes instructions x1.01 to x1.03 of what it took before, and one question whose
+  answer moved x1.01. A batch of 100 of that kind took x1.24, measured before this change was finished.
+
+### Fixed (ENG-1047: writes to a table declared `TableType = Temporary`)
+
+- Such a write never reaches the database, also through a `RecordRef` whose table is not known, so the
+  answer can be `no`. This needs every loaded declaration of the table to say so in every build. A
+  declaration that is missing or cannot be read changes nothing.
+
+### Fixed (ENG-1026: a call with an `#if` inside it)
+
+- `Foo(a, #if X b #else c #endif)` was read in one of its forms only. The caller now counts as not fully
+  known, with the new coverage reason `call-varies-by-build`, because another build may call other code.
+
+### Fixed (ENG-800: one variable with several `#if` declarations)
+
+- When the `#if` branches of a record variable or parameter disagree about `temporary`, only one of them
+  was read, and `prove` could say `no` for a write that another build does. Such a record now counts as
+  not known, whichever branch comes first. This covers variables, parameters, return values and arrays,
+  and a local variable that only some builds have in front of a global one. **Still wrong, as before:**
+  an array, or a base object's protected variable, declared again inside a nested `#if` (ENG-1019).
+- A call on a parameter whose type differs by `#if` may run another object's procedure in another build.
+  That procedure's callers no longer count as all known.
+
+### Changed (ENG-1026: detectors and `var` parameters declared `temporary`)
+
+- `d1-db-op-in-loop` asks what the callers hand over, no longer the keyword. On Microsoft's BCApps,
+  operations that only ever get a temporary record are gone from its findings (8 findings had nothing
+  else and went with them). Operations that get a stored record from some caller now say so and count
+  as `medium`, not `info`. Findings that stay keep their ids and fingerprints.
+- d1 no longer counts a table subscriber that leaves at once for a temporary record as database work
+  of an operation on one. `d35-commit-in-event-subscriber` does not look for a Commit, or for code it
+  cannot read, behind such a subscriber either. It still takes the author's word for a parameter
+  declared `temporary`, but no longer when a caller is seen to hand over a stored record.
+- `d3-missing-setloadfields` reports a parameter declared `temporary` when a known caller hands over a
+  stored record.
+- The other detectors still take the author's word for it. Those that name or count the tables a
+  procedure writes (d8, d9, d43, d44, d45 and d50) leave such a buffer out, unless a caller is seen to
+  hand over a stored record. What a configured workflow writes to the same table still counts as before.
+- A write that code makes only to a record it is handed no longer hides the workflow's own stored write
+  of that table: `digest`, `explain` and `fingerprint` list the table as written only through the
+  configured workflow. Where the caller hands over a stored record, its own answer does not.
+- An event subscriber that writes only the event's own record is a sure earlier write for
+  `callers-have-pending-writes` when that record is known to be stored; otherwise the answer is
+  `unknown` and says why.
+- Cost: `alsem analyze` with the default detectors takes instructions x1.031 to x1.032 on Microsoft's
+  Base App (IR cache off, two runs).
+- `alsem digest`, `alsem explain` and `alsem query effects` need somewhat more memory than before (about
+  6 % at peak on a large project, ENG-1103). They take instructions at most x1.02 for a batch of
+  questions.
+- Known to be wrong: 3 new d1 findings on BCApps, in `DimPerspectiveBusinessUnit`, `DimPerspectiveCustom`
+  and `DimPerspectiveDimension`. Their routines start with `if not X.IsTemporary() then exit;`, which
+  the engine does not read as a guard yet (ENG-1090). The operations were reported before too, inside
+  the finding of a loop in another object.
+- Known to be wrong: d44 can name a table too many when a procedure empties or fills a temporary record
+  it got from its caller. It then also names what the table's subscribers write, though they leave at
+  once for a temporary record. The findings themselves are not new (ENG-1092).
+
+### Changed (ENG-1026: for readers of the output)
+
+- `query effects` marks a read as `ruledOut`, as it does a write, when a finished search finds no known
+  route that runs it. The text beside the mark now says "no known route runs it": a call whose target
+  is unknown and an app that is not loaded are not covered.
+- `prove`'s document version is 2.18.0, and 2.19.0 for a filtered document (the new reason).
+- `transactionContext` (`digest`, and `prove`'s evidence) is `unknown` with the
+  `transactionContextReason` `temp-state-depends-on-caller` when all that is pending at the `Commit()`
+  is a write to a `var` parameter declared `temporary`. It was `span-has-no-known-writes`.
 
 ### Fixed (ENG-1056: no firm `yes` that rests only on a record whose table is not known)
 

@@ -172,9 +172,8 @@ pub(crate) fn dep_routine_to_l3(r: &ProjectedRoutine, object_type: &str) -> Mode
     // routines. The native source path (`l2::scope::extract_record_variables`)
     // synthesizes a `record_variables` entry for every RECORD-typed parameter, with a
     // base `temp_state` per the native rule:
-    //   - param with the `temporary` marker (here `AbiParameter.is_temporary`) → Known(true)
-    //   - by-var record param WITHOUT marker → ParameterDependent(param_index)
-    //   - by-value record param → Known(false)
+    //   - by-var record param, `temporary` marker or not (ENG-1026) → ParameterDependent(param_index)
+    //   - by-value record param → Known(the marker, `AbiParameter.is_temporary`)
     // The table-level override (a param typed on a `TableType = Temporary` table →
     // Known(true), Task 4 precedence) is NOT applied here: we set `table_name` so the
     // merged-whole `resolve()` (resolve_record_types) backfills `table_id` and runs the
@@ -189,12 +188,10 @@ pub(crate) fn dep_routine_to_l3(r: &ProjectedRoutine, object_type: &str) -> Mode
         .filter(|p| p.is_record)
         .map(|p| {
             let pidx = p.index as u32;
-            let temp_state = if p.is_temporary {
-                ts_known(true)
-            } else if p.is_var {
+            let temp_state = if p.is_var {
                 ts_param_dependent(pidx)
             } else {
-                ts_known(false)
+                ts_known(p.is_temporary)
             };
             crate::program::model::workspace::ModelRecordVariable {
                 id: format!("{}/rv/{}", r.id, al_syntax::fold_identifier(&p.name)).into(),
@@ -234,6 +231,7 @@ pub(crate) fn dep_routine_to_l3(r: &ProjectedRoutine, object_type: &str) -> Mode
             // there — so a dep record param's `table_name` MUST be `None` to byte-match.
             // (Deriving it from `type_text` here over-populated vs al-sem; corrected.)
             table_name: None,
+            declared_temporary: p.is_temporary,
         })
         .collect();
 

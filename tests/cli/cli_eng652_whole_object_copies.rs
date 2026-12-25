@@ -259,10 +259,7 @@ fn writes(cwd: &Path, asks: &[(&str, &str)]) -> Vec<String> {
                     "--deterministic",
                 ],
             );
-            v["payload"]["result"]["answer"]
-                .as_str()
-                .unwrap_or_else(|| panic!("{routine}: no answer: {v:#}"))
-                .to_string()
+            crate::cli_prove_unknown_record::answer_or_not_known(&v["payload"]["result"])
         })
         .collect()
 }
@@ -306,7 +303,7 @@ fn a_whole_object_copys_procedure_exists_only_in_its_builds() {
         ],
     );
     // All at once, so a break shows each row's answer:
-    // - MemberAny, WithAny, MemberOff `yes`: the X copy's Insert is one reading only, or in no
+    // - MemberAny, WithAny, MemberOff write: the X copy's Insert is one reading only, or in no
     //   build of the call. The lowerer's object arms off (`collect_routines` started with
     //   `&[]`) makes them `no`, as before ENG-652. (`with R do Insert()` on a record this file
     //   knows is the record operation `R.Insert()`, not a with-frame name.)
@@ -331,7 +328,18 @@ fn a_whole_object_copys_procedure_exists_only_in_its_builds() {
     assert_eq!(
         got,
         [
-            "yes", "yes", "yes", "no", "no", "no", "no", "yes", "no", "no", "unknown"
+            "yes",
+            // Found, on a `with` record not known to be stored (ENG-1026).
+            "record-not-known",
+            "yes",
+            "no",
+            "no",
+            "no",
+            "no",
+            "yes",
+            "no",
+            "no",
+            "unknown"
         ],
         "MemberAny, WithAny, MemberOff, MemberOn, OldMember, OldWith, OldWithFoo, ExtMember, \
          ThreeMember, WithOnFoo, WithAnyFoo"

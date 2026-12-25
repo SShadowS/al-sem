@@ -133,6 +133,24 @@ fn ternary_leaves(file: &AlFile, e: ExprId) -> Vec<ExprId> {
     }
 }
 
+/// ENG-1026: every name in `text`, folded and sorted: each word, and whatever stands between two
+/// quotes on one line. Keywords, comments and strings count too: a name too many is only careful.
+fn names_in(text: &str) -> Vec<String> {
+    let mut names = std::collections::BTreeSet::new();
+    for line in text.lines() {
+        // `""` inside a quoted name is one quote.
+        let line = line.replace("\"\"", "\0");
+        for name in line.split('"') {
+            names.insert(name.replace('\0', "\"").fold_identifier());
+        }
+        for word in line.split(|c: char| c != '_' && !c.is_alphanumeric()) {
+            names.insert(word.fold_identifier());
+        }
+    }
+    names.remove("");
+    names.into_iter().collect()
+}
+
 /// Whether `e` is the `this` keyword (the object instance).
 fn is_this(file: &AlFile, e: ExprId) -> bool {
     matches!(&file.ir.expr(e).kind, ExprKind::Identifier(t) if t.eq_fold_identifier("this"))
@@ -1939,8 +1957,13 @@ impl<'a> SpineCtx<'a> {
                     .map(|leaf| self.raw(&self.file.ir.expr(leaf).origin).to_string())
                     .collect();
                 let loop_condition = self.loop_condition;
+                let varying_names = match self.file.ir.call_is_tainted(eid) {
+                    true => names_in(self.raw(&e.origin)),
+                    false => Vec::new(),
+                };
                 let rare = (implicit_receiver.is_some()
                     || !ternary_holders.is_empty()
+                    || !varying_names.is_empty()
                     || under_with
                     || loop_condition.is_some())
                 .then(|| {
@@ -1952,6 +1975,7 @@ impl<'a> SpineCtx<'a> {
                         unmodelled_table_write: false,
                         own_run: None,
                         loop_condition,
+                        varying_names,
                     })
                 });
                 self.site_exprs.calls.push(expr_ix);
@@ -4039,12 +4063,23 @@ pub fn routine_features_partial(
     // own record AND no parameter, named return value, local or object global of any type takes the name.
     let obj = &file.objects[object_idx];
     let own_record_rec = has_own_record_rec(obj, source_table_name);
+    let every_header = routine.body.is_none_or(|b| file.ir.signature_complete(b));
     let mut call_sites = spine.call_sites;
     for ((cs, arg_exprs), &under_with) in call_sites
         .iter_mut()
         .zip(spine.cs_arg_exprs.iter())
         .zip(spine.cs_under_with.iter())
     {
+        // ENG-800: a parameter of a header that varies by `#if` may be another object in another
+        // build, whose method of this name the call runs there.
+        if let super::features::PCallee::Member { receiver, method } = &cs.callee
+            && !every_header
+            && cs.varying_names().is_empty()
+            && param_by_lc.contains_key(&receiver.trim().trim_matches('"').fold_identifier())
+        {
+            let names = names_in(method);
+            cs.rare.get_or_insert_default().varying_names = names;
+        }
         // The record the call is made on (a table method's `Rec`): the member
         // receiver, or the implicit `Rec` for a bare call. Object globals are
         // filled at L3 (`workspace.rs`), as for argument bindings.
@@ -4388,6 +4423,12 @@ pub fn ir_record_variables(
     use super::scope::{ts_known, ts_param_dependent};
     let o = &file.objects[object_idx];
     let mut out: Vec<PRecordVariable> = Vec::new();
+    // ENG-800: of a header that varies by `#if`, one arm is read; another may leave the keyword out.
+    let every_header = routine.body.is_none_or(|b| file.ir.signature_complete(b));
+    let own_record = |temporary: bool, every_build: bool| match temporary && !every_build {
+        true => ts_unknown(),
+        false => ts_known(temporary),
+    };
 
     // Record parameters (index = position among ALL params).
     for (i, p) in routine.params.iter().enumerate() {
@@ -4395,12 +4436,12 @@ pub fn ir_record_variables(
         if !is_record_type_str(ty) {
             continue;
         }
-        let temp_state = if p.temporary {
-            ts_known(true)
-        } else if p.by_ref {
+        // ENG-1026: a `var` parameter is its caller's record, the `temporary` keyword or not
+        // (measured on BC 28.4: a physical record passed to one is written). By value it is a copy.
+        let temp_state = if p.by_ref {
             ts_param_dependent(i as u32)
         } else {
-            ts_known(false)
+            own_record(p.temporary, every_header)
         };
         out.push(PRecordVariable {
             id: format!("{}/rv/{}", routine_id, p.name.fold_identifier()).into(),
@@ -4427,7 +4468,7 @@ pub fn ir_record_variables(
             id: format!("{}/rv/{}", routine_id, name.fold_identifier()).into(),
             name: name.to_string(),
             table_name: parse_record_table_name(ty),
-            temp_state: ts_known(routine.return_temporary()),
+            temp_state: own_record(routine.return_temporary(), every_header),
             is_parameter: false,
             parameter_index: None,
             scope: None,
@@ -4437,23 +4478,30 @@ pub fn ir_record_variables(
     }
 
     // Local record declarations.
-    for v in &routine.locals {
-        let Some(ty) = v.ty.as_deref() else { continue };
-        if !is_record_type_str(ty) {
-            continue;
-        }
-        out.push(PRecordVariable {
+    let every_local = routine.body.is_none_or(|b| file.ir.locals_complete(b));
+    let local = |v: &al_syntax::ir::VarDecl| {
+        let ty = v.ty.as_deref().filter(|ty| is_record_type_str(ty))?;
+        Some(PRecordVariable {
             id: format!("{}/rv/{}", routine_id, v.name.fold_identifier()).into(),
             name: v.name.clone(),
             table_name: parse_record_table_name(ty),
-            temp_state: ts_known(v.temporary),
+            temp_state: own_record(v.temporary, every_local),
             is_parameter: false,
             parameter_index: None,
             scope: None,
             is_receiver: false,
             is_implicit: false,
-        });
+        })
+    };
+    out.extend(routine.locals.iter().filter_map(local));
+    let own = out.len();
+    for v in &routine.locals {
+        let globals = globals_behind(&file.ir, routine, &o.globals, &v.name).iter();
+        let globals = globals.filter(|g| g.name.eq_fold_identifier(&v.name));
+        out.extend(globals.filter_map(local));
     }
+    join_declarations(&mut out);
+    out.truncate(own);
 
     // Implicit `Rec` (skip when a declared `Rec` already exists). table/tableext
     // methods + pageext always; page only with a SourceTable; codeunit only with a
@@ -4585,8 +4633,9 @@ pub fn ir_record_variables(
 
 /// Object-global RECORD variables (`PRecordVariable`, scope=global) from the IR's
 /// object globals — mirrors `scope::extract_object_global_record_vars`. The L3 emitter
-/// promotes these into each routine's record_variables (honoring shadowing). First-wins
-/// by lowercased name across `#if`/`#else` branches (the IR carries both).
+/// promotes these into each routine's record_variables (honoring shadowing). One row per
+/// lowercased name, for all its `#if`/`#else` declarations (the IR carries both; ENG-800:
+/// [`join_declarations`]).
 pub fn ir_object_global_record_vars(
     o: &al_syntax::ir::ObjectDecl,
     object_id: &str,
@@ -4594,18 +4643,13 @@ pub fn ir_object_global_record_vars(
     use super::features::PRecordVariable;
     use super::scope::ts_known;
     let mut out = Vec::new();
-    let mut seen: HashSet<String> = HashSet::new();
     for v in &o.globals {
         let Some(ty) = v.ty.as_deref() else { continue };
         if !is_record_type_str(ty) {
             continue;
         }
-        let name_lc = v.name.fold_identifier();
-        if !seen.insert(name_lc.clone()) {
-            continue;
-        }
         out.push(PRecordVariable {
-            id: format!("{}/grv/{}", object_id, name_lc).into(),
+            id: format!("{}/grv/{}", object_id, v.name.fold_identifier()).into(),
             name: v.name.clone(),
             table_name: parse_record_table_name(ty),
             temp_state: ts_known(v.temporary),
@@ -4616,6 +4660,9 @@ pub fn ir_object_global_record_vars(
             is_implicit: false,
         });
     }
+    join_declarations(&mut out);
+    let mut seen: HashSet<String> = HashSet::new();
+    out.retain(|v| seen.insert(v.name.fold_identifier()));
     out
 }
 
@@ -4943,7 +4990,12 @@ pub fn ir_variables(
             continue;
         }
         let declared_type = match v.ty.as_deref() {
-            Some(t) if !t.is_empty() => canonicalize_type_text(t),
+            Some(t) if !t.is_empty() => {
+                let object = &file.objects[object_idx];
+                let behind = globals_behind(&file.ir, routine, &object.globals, &lc);
+                let own = types_named(&routine.locals, &lc);
+                type_in_every_build(t, own.chain(types_named(behind, &lc)))
+            }
             _ => "unknown".to_string(),
         };
         let initializer = routine
@@ -4992,9 +5044,111 @@ pub fn ir_variables(
     out
 }
 
+/// ENG-800: `globals` when some build has no local `name` of `routine` though another has one (the name
+/// means a global of that name there); else none.
+pub(crate) fn globals_behind<'a>(
+    ir: &al_syntax::ir::Ir,
+    routine: &RoutineDecl,
+    globals: &'a [al_syntax::ir::VarDecl],
+    name: &str,
+) -> &'a [al_syntax::ir::VarDecl] {
+    let own = || {
+        let locals = routine.locals.iter();
+        locals.filter(|v| v.name.eq_fold_identifier(name))
+    };
+    let starts: Vec<usize> = own().map(|v| v.origin.byte().start).collect();
+    let in_every_build = own().all(|v| {
+        ir.var_wrappers_from(&v.origin, &routine.origin)
+            .all(|w| w.covered_by(&starts))
+    });
+    if in_every_build { &[] } else { globals }
+}
+
+/// ENG-800: whether every variable `routine` sees is listed. A nested `#if` hides a declaration, which
+/// may shadow a global or be another one of a listed name.
+pub(crate) fn lists_every_variable(ir: &al_syntax::ir::Ir, routine: &RoutineDecl) -> bool {
+    let complete = |b| ir.locals_complete(b) && ir.globals_complete(b);
+    routine.body.is_none_or(complete)
+}
+
+/// The type texts of `decls`' declarations of `name`.
+fn types_named<'a>(
+    decls: &'a [al_syntax::ir::VarDecl],
+    name: &'a str,
+) -> impl Iterator<Item = &'a str> + Clone {
+    decls
+        .iter()
+        .filter(move |d| d.name.eq_fold_identifier(name))
+        .filter_map(|d| d.ty.as_deref())
+}
+
+/// ENG-800: the type of a variable declared as `ty`, given the types of all declarations of its name
+/// (`#if` arms each keep one). A record (or an array of them) is temporary only where every one says so,
+/// and where they name different tables it names none.
+pub(crate) fn type_in_every_build<'a>(
+    ty: &'a str,
+    all: impl Iterator<Item = &'a str> + Clone,
+) -> String {
+    use super::scope::canonicalize_type_text;
+    let element = |t: &'a str| crate::record_ops::receiver_type_of(t.trim());
+    let table = |t: &'a str| parse_record_table_name(element(t));
+    // Nearly always the one declaration.
+    if all.clone().nth(1).is_none() {
+        return canonicalize_type_text(ty);
+    }
+    let Some(own) = table(ty) else {
+        return canonicalize_type_text(ty);
+    };
+    let mut records = all.filter_map(|t| Some((t, table(t)?)));
+    if records.clone().any(|(_, t)| !t.eq_fold_identifier(&own)) {
+        // The text up to the table: `Record`, `array[2] of Record`.
+        let ty = ty.trim();
+        let before = ty.len() - element(ty).len();
+        return canonicalize_type_text(&ty[..before + "Record".len()]);
+    }
+    let stored =
+        records.find(|(t, _)| !crate::program::model::workspace::declares_temporary(element(t)));
+    canonicalize_type_text(stored.map_or(ty, |(t, _)| t))
+}
+
+/// ENG-800: one variable, declared more than once in `rows` (`#if` arms each keep a declaration), is
+/// temporary only where every one says so, and where they name different tables it names none.
+fn join_declarations(rows: &mut [super::features::PRecordVariable]) {
+    for i in 1..rows.len() {
+        let (before, this) = rows.split_at_mut(i);
+        let this = &this[0];
+        if let Some(first) = before
+            .iter_mut()
+            .find(|r| r.name.eq_fold_identifier(&this.name))
+        {
+            if first.temp_state != this.temp_state {
+                first.temp_state = ts_unknown();
+            }
+            let same = match (&first.table_name, &this.table_name) {
+                (Some(a), Some(b)) => a.eq_fold_identifier(b),
+                (a, b) => a.is_none() && b.is_none(),
+            };
+            if !same {
+                first.table_name = None;
+            }
+        }
+    }
+    for i in 1..rows.len() {
+        let (before, this) = rows.split_at_mut(i);
+        let this = &mut this[0];
+        if let Some(first) = before
+            .iter()
+            .find(|r| r.name.eq_fold_identifier(&this.name))
+        {
+            this.temp_state = first.temp_state.clone();
+            this.table_name.clone_from(&first.table_name);
+        }
+    }
+}
+
 /// The owning object's GLOBAL variables (`PVariableSymbol`, scope=global), deduped
 /// **first-wins by lowercased name** (the IR carries both `#if`/`#else` branches, so
-/// one name can appear twice).
+/// one name can appear twice; a record's type is then [`type_in_every_build`]).
 ///
 /// Every routine of the object sees the SAME list: [`ir_variables`] appends the subset
 /// not shadowed by the routine's own params/locals. Split out of `ir_variables` so
@@ -5015,6 +5169,11 @@ pub fn ir_object_globals(
     for g in &file.objects[object_idx].globals {
         let lc = g.name.fold_identifier();
         if !seen.insert(lc.clone()) {
+            if let Some(first) = out.iter_mut().find(|v| v.name == lc) {
+                let globals = &file.objects[object_idx].globals;
+                let ty = std::mem::take(&mut first.declared_type);
+                first.declared_type = type_in_every_build(&ty, types_named(globals, &lc));
+            }
             continue;
         }
         out.push(PVariableSymbol {
@@ -5280,6 +5439,7 @@ pub fn ir_parameter_symbols(routine: &RoutineDecl) -> Vec<super::scope::Paramete
                 is_var: p.by_ref,
                 is_record,
                 table_name,
+                declared_temporary: p.temporary,
             }
         })
         .collect()

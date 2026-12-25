@@ -3669,6 +3669,7 @@ fn resolve_call_site_obligation(
                     let ctx = crate::program::table_event_guard::RaiseContext {
                         record_temporary:
                             crate::program::table_event_guard::receiver_declared_temporary(
+                                &file.ir,
                                 receiver_text,
                                 routine,
                                 receiver_globals,

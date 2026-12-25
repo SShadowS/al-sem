@@ -1105,17 +1105,16 @@ fn a_property_only_some_builds_write_leaves_its_default_possible() {
         // The table event's subscriber exits for a temporary record.
         ("B2 Page Maybe::InsertRec", "B2 Sub Log", "yes"),
         ("B2 Page Temp::InsertRec", "B2 Sub Log", "no"),
-        ("B2 Rep Maybe::InsertItem", "B2 Xml T", "yes"),
+        // Temporary in one build only: no `yes` either (ENG-1026).
+        ("B2 Rep Maybe::InsertItem", "B2 Xml T", "record-not-known"),
         ("B2 Rep Temp::InsertItem", "B2 Xml T", "no"),
     ];
     let got: Vec<(&str, String)> = cases
         .iter()
         .map(|&(routine, table, _)| {
             let r = prove(&ws, routine, &format!("writes-table:{table}"));
-            (
-                routine,
-                r["answer"].as_str().unwrap_or_default().to_string(),
-            )
+            let answer = crate::cli_prove_unknown_record::answer_or_not_known(&r);
+            (routine, answer)
         })
         .collect();
     let want: Vec<(&str, String)> = cases

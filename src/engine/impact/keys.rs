@@ -117,7 +117,9 @@ use crate::program::model::workspace::{Model, ModelRoutine};
 /// (`<TYPE>|<resource>|configured`), no longer the code's.
 /// 31 (ENG-666): a dataitem (or table element) declared in several `#if` arms is temporary only
 /// when every declaration says so, so a write's class may move from temporary to unknown.
-pub const SUMMARY_SCHEMA: u32 = 31;
+/// 32 (ENG-1026): a `var` parameter declared `temporary` is as temporary as the record its caller
+/// hands over, so a routine's physical effects may grow.
+pub const SUMMARY_SCHEMA: u32 = 32;
 
 /// One own site of a key.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

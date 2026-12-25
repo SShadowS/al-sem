@@ -215,6 +215,79 @@ fn pending(files: &[(&str, &str)]) -> serde_json::Value {
     )
 }
 
+/// ENG-1026: `Fill` writes the record the event hands it, and `Go`, a subscriber of the same event,
+/// calls R. That write is sure only when the event is raised with a stored record; one of `Fill`'s
+/// own always is, and is the one named.
+#[test]
+fn a_sibling_that_writes_the_events_record_is_sure_only_of_a_stored_one() {
+    const TWO: &str = "table 50102 \"Pw Two\"\n{\n    fields\n    {\n        field(1; A; Code[20]) { }\n    }\n}\n";
+    let temporary = "    procedure Raise()\n    var\n        Buf: Record \"Pw Rec\" temporary;\n";
+    let stored = "    procedure Raise()\n    var\n        Buf: Record \"Pw Rec\";\n";
+    // Nobody is seen to call it.
+    let not_known = "    procedure Raise(var Buf: Record \"Pw Rec\")\n";
+    let (handed, both) = ("Buf.Insert();", "Buf.Insert(); Own.Insert();");
+    for (raise, body, want, named) in [
+        (temporary, handed, "unknown", ""),
+        (not_known, handed, "unknown", ""),
+        (stored, handed, "yes", "Pw Rec"),
+        (temporary, both, "yes", "Pw Two"),
+    ] {
+        for keyword in [" temporary", ""] {
+            let on = "    [EventSubscriber(ObjectType::Codeunit, Codeunit::\"C1\", 'OnFill', '', \
+                      false, false)]\n    local procedure";
+            let c = cu(
+                50110,
+                "C1",
+                &format!(
+                    "{raise}    begin\n        OnFill(Buf);\n    end;\n\n    \
+                     [IntegrationEvent(false, false)]\n    internal procedure OnFill(var Buf: \
+                     Record \"Pw Rec\"{keyword})\n    begin\n    end;\n\n{on} Fill(var \"BUF\": Record \
+                     \"Pw Rec\"{keyword})\n    var\n        Own: Record \"Pw Two\";\n    begin\n        \
+                     {body}\n    end;\n\n{on} Go()\n    var\n        T: Codeunit \"Pw Target\";\n    \
+                     begin\n        T.R();\n    end;\n"
+                ),
+            );
+            let v = pending(&[("Two.al", TWO), ("C.al", &c)]);
+            let case = format!("{raise}{body}{keyword}: {v:#}");
+            assert_eq!(answer(&v), want, "{case}");
+            if want == "yes" {
+                let evidence = v["payload"]["result"]["evidence"].to_string();
+                assert!(evidence.contains(named), "{case}");
+            } else {
+                assert_eq!(blocked(&v), ["effects-incomplete"], "{case}");
+                let why = v["payload"]["result"].to_string();
+                let says = "may write Table \\\"Pw Rec\\\", unless its record is temporary";
+                assert!(why.contains(says), "{case}");
+            }
+        }
+    }
+}
+
+/// ENG-1026: `Fill` is handed two records of one table and writes only one, `B`: whether the event is
+/// raised with a stored one is asked of that one.
+#[test]
+fn a_stored_record_the_sibling_only_gets_proves_no_write() {
+    let on = "    [EventSubscriber(ObjectType::Codeunit, Codeunit::\"C1\", 'OnFill', '', false, \
+              false)]\n    local procedure";
+    let two = "(var A: Record \"Pw Rec\"; var B: Record \"Pw Rec\")";
+    for (a, b, want) in [("", " temporary", "unknown"), (" temporary", "", "yes")] {
+        let c = cu(
+            50110,
+            "C1",
+            &format!(
+                "    procedure Raise()\n    var\n        A: Record \"Pw Rec\"{a};\n        B: Record \
+                 \"Pw Rec\"{b};\n    begin\n        OnFill(A, B);\n    end;\n\n    \
+                 [IntegrationEvent(false, false)]\n    internal procedure OnFill{two}\n    begin\n    \
+                 end;\n\n{on} Fill{two}\n    begin\n        if A.FindFirst() then;\n        \
+                 B.Insert();\n    end;\n\n{on} Go()\n    var\n        T: Codeunit \"Pw Target\";\n    \
+                 begin\n        T.R();\n    end;\n"
+            ),
+        );
+        let v = pending(&[("C.al", &c)]);
+        assert_eq!(answer(&v), want, "A{a}, B{b}: {v:#}");
+    }
+}
+
 #[test]
 fn a_caller_that_writes_only_after_the_call_answers_no() {
     // A-1 (no side): the whole cone is seen (no_deps), nothing pends.

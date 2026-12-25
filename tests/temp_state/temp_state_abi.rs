@@ -188,14 +188,14 @@ fn temp_kind(
 }
 
 #[test]
-fn abi_temp_marked_param_projects_known_true() {
+fn abi_temp_marked_var_param_is_the_callers_record() {
     let ws = project_and_resolve();
-    let (kind, value, _) = temp_kind(&ws, "TempMarkedParam");
-    assert_eq!(kind, "known");
+    // ENG-1026: `Go` passes it a physical record, and BC writes that one.
+    let (kind, value, index) = temp_kind(&ws, "TempMarkedParam");
     assert_eq!(
-        value,
-        Some(true),
-        "Temporary:true record param → Known(true)"
+        (kind.as_str(), value, index),
+        ("parameter-dependent", None, Some(0)),
+        "the marker on a var param proves nothing"
     );
 
     // "Both markers active" path: Temporary:true AND a resolvable table_name (the

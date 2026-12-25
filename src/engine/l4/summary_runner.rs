@@ -1013,8 +1013,8 @@ fn fold_dispatch_presence(
 /// Resolution (all uncertainty → `Unknown`, which FIRES — the sound direction):
 ///   1. event-dispatch edge (no `callsite_id`) → `Unknown`.
 ///   2. edge kinds with no binding semantics modeled
-///      (`interface | codeunit-run | report-run | page-run | dynamic`) → `Unknown`.
-///      Only `direct | method | implicit-trigger` carry usable bindings. An
+///      (`codeunit-run | report-run | page-run | dynamic`) → `Unknown`.
+///      Only `direct | method | interface | implicit-trigger` carry usable bindings. An
 ///      `implicit-trigger` edge binds only the trigger's receiver `Rec`
 ///      (`RECEIVER_PARAM_INDEX`), to the firing record operation's own temp state
 ///      ([`trigger_receiver_temp_state`], #96); steps 3-4 are for call sites.
@@ -1073,11 +1073,14 @@ pub(crate) fn substitute_pd_temp_state(
         None => return TempState::Unknown,
     };
     // (2) only binding-carrying edge kinds substitute. This is intentionally a
-    // POSITIVE allowlist: only `direct | method | implicit-trigger` carry usable
-    // bindings; ANY other kind — including future edge kinds — falls to Unknown
-    // (sound = fires). event-dispatch is already excluded by the `callsite_id:
-    // None` guard above.
-    if !matches!(edge.kind.as_str(), "direct" | "method" | "implicit-trigger") {
+    // POSITIVE allowlist: only `direct | method | interface | implicit-trigger` carry usable
+    // bindings (an implementation has the interface's parameters in their places); ANY other
+    // kind — including future edge kinds — falls to Unknown (sound = fires). event-dispatch is
+    // already excluded by the `callsite_id: None` guard above.
+    if !matches!(
+        edge.kind.as_str(),
+        "direct" | "method" | "interface" | "implicit-trigger"
+    ) {
         return TempState::Unknown;
     }
     if edge.kind == "implicit-trigger" {
@@ -1187,9 +1190,9 @@ pub(crate) fn event_publisher_param<'p>(
 /// The temp state an event subscriber's parameter `sub_param` has in its
 /// PUBLISHER's frame. The publisher parameter it binds to
 /// ([`event_publisher_param`]) decides: its own record-variable temp state
-/// (`temporary` keyword -> `Known(true)`, keyword-less `var` ->
-/// `ParameterDependent(i)`, resolved further at the raiser's call site). No
-/// same-named record parameter -> `Unknown`.
+/// (`var`, `temporary` or not -> `ParameterDependent(i)`, resolved further at
+/// the raiser's call site; by value, the keyword decides). No same-named record
+/// parameter -> `Unknown`.
 pub(crate) fn event_param_temp_state(
     publisher: &ModelRoutine,
     subscriber: &ModelRoutine,
@@ -1229,12 +1232,11 @@ pub(crate) fn pd_temp_state_at_callsite(
     // `enclosing_record_variables` at L2, so a forwarded-param arg's binding
     // ALREADY carries `source_temp_state` = that caller param's OWN temp_state
     // (verified — see `extract_record_variables` / `extract_argument_bindings`):
-    //   keyword `temporary`  -> Known(true)
-    //   keyword-less by-var  -> ParameterDependent(caller_param_index)
-    //   by-value             -> Known(false)
+    //   by-var, `temporary` or not -> ParameterDependent(caller_param_index)
+    //   by-value                   -> Known(whether it says `temporary`)
     //
     // TASK 8 (RV-7 binding gap): RE-SYMBOLIZE the PD case. When the caller
-    // forwards its OWN keyword-less by-var record param onward, the inherited
+    // forwards its OWN by-var record param onward, the inherited
     // effect's tempness depends on the CALLER's param `j`, not a concrete var —
     // so it becomes `ParameterDependent(j)`, chaining the symbolic dependency
     // UPWARD instead of collapsing to Unknown. The substituted PD index is the
@@ -1242,14 +1244,14 @@ pub(crate) fn pd_temp_state_at_callsite(
     // re-anchored it from the callee frame to the caller frame at L2).
     //
     // SOUNDNESS: re-symbolizing PD->PD only PROPAGATES a symbolic dependency; it
-    // never invents Known(true). A forwarded keyword param yields Known(true)
+    // never invents Known(true). A forwarded by-value `temporary` param yields Known(true)
     // ONLY because its source param IS Known(true). Around a recursive cycle a
     // PD chasing itself stays PD (monotone) and the fixed point converges — the
     // effect_key includes the PD index, so the state space stays finite.
     match source_temp_state {
         Some(ts) => match TempState::from_p(ts) {
             TempState::Known(v) => TempState::Known(v),
-            // Caller's-own-param source (forwarded keyword-less by-var param):
+            // Caller's-own-param source (forwarded by-var param):
             // re-symbolize to the caller's own param index (chains upward).
             TempState::ParameterDependent(j) => TempState::ParameterDependent(j),
             // Genuinely unknown source → Unknown (conservative = fires).
@@ -2713,6 +2715,7 @@ mod issue107_tests {
             is_var: true,
             is_record,
             table_name: is_record.then(|| "Cust".to_string()),
+            declared_temporary: false,
         }
     }
 

@@ -423,10 +423,8 @@ fn answer(ws: &Path, object: u64, routine: &str, table: &str) -> String {
         .unwrap()
         .to_string();
     let target = format!("writes-table:{table}");
-    alsem(&["prove", ws, &id, &target, "--deterministic"])["payload"]["result"]["answer"]
-        .as_str()
-        .unwrap()
-        .to_string()
+    let v = alsem(&["prove", ws, &id, &target, "--deterministic"]);
+    crate::cli_prove_unknown_record::answer_or_not_known(&v["payload"]["result"])
 }
 
 /// For B's source `b_src`: each `(object, routine, table)`'s answer with B required at 2.0.0.0
@@ -603,8 +601,9 @@ fn a_record_operation_an_old_version_table_may_shadow_is_unresolved() {
         got,
         [
             row("50100 D", "unknown", "yes"),
-            row("50100 WD", "unknown", "yes"),
-            row("50105 OnClosePage", "unknown", "yes"),
+            // ENG-1026: under a `with` the deleted record is not known to be stored.
+            row("50100 WD", "unknown", "record-not-known"),
+            row("50105 OnClosePage", "unknown", "record-not-known"),
             row("50105 OD", "unknown", "yes"),
             row("50101 OnClosePage", "unknown", "yes"),
             row("50100 DS", "yes", "yes"),

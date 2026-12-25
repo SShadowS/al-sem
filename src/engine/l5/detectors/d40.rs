@@ -37,8 +37,8 @@ use crate::engine::l4::effect_lattice::EffectPresence;
 use crate::engine::l5::confidence::to_confidence;
 use crate::engine::l5::detector_context::DetectorContext;
 use crate::engine::l5::detectors::{
-    anchor_of, before_anchor, callee_param_table_subject, interface_member_test, owner_is_judged,
-    record_load_points,
+    anchor_of, before_anchor, callee_param_table_subject, interface_member_test,
+    is_temp_or_declared, owner_is_judged, record_load_points,
 };
 use crate::engine::l5::finding::{Evidence, EvidenceStep, Finding, FixOption, id_list};
 use crate::engine::l5::registry::{DetectorError, DetectorOutput, DetectorStats, NotReported};
@@ -122,10 +122,8 @@ pub fn detect_d40(
                     skipped_unresolved += 1;
                     continue;
                 }
-                // sourceTempState known/true → temp record, no DB load concept.
-                if crate::program::body::features::temp_state_suppresses(
-                    binding.source_temp_state.as_ref(),
-                ) {
+                // A temporary record, or a `var` parameter declared so (ENG-1026): no DB load concept.
+                if is_temp_or_declared(binding.source_temp_state.as_ref(), routine) {
                     skipped_temp_record += 1;
                     continue;
                 }
@@ -194,6 +192,7 @@ pub fn detect_d40(
                     not_reported.push(NotReported {
                         routine_id: routine.id.clone(),
                         opt_in: None,
+                        by_callers: None,
                     });
                     continue;
                 }

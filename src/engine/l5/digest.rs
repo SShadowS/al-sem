@@ -4493,6 +4493,9 @@ pub struct DigestEffectResult {
     /// G33: per group resource, its facts' originating operations (`None`
     /// when one fact names none). Not serialized; empty off a group.
     pub group_resource_ops: Vec<(String, Option<Vec<String>>)>,
+    /// ENG-1026: the group resources (tables) it writes on no record known to be stored, with the
+    /// distinct states of those records in the root's frame. Not serialized; empty off a group.
+    pub group_open_states: Vec<(String, Vec<Option<SnapTempState>>)>,
     /// G33: the group resources the root cannot reach once literal and table
     /// arguments are followed ([`crate::engine::l5::literal_reach`]): prove
     /// matches none of them. Set only for `prove`'s read; not serialized.
@@ -4568,6 +4571,7 @@ impl DigestEffectResult {
             scoped_guarantees: Vec::new(),
             group_resources: Vec::new(),
             group_resource_ops: Vec::new(),
+            group_open_states: Vec::new(),
             dead_group_resources: Vec::new(),
             group_resource_paths: Vec::new(),
             group_terminal_path: None,
@@ -5143,6 +5147,9 @@ pub struct DigestEntryResult {
     /// ENG-1056: whether a row may rest on a RecordRef's lost table, and once a question asked,
     /// which do. Set by the literal pass; before it, a row may. Not serialized.
     pub(crate) lost: crate::engine::l5::literal_reach::lost::LostMark,
+    /// ENG-1026: the record operations a route runs, configured dispatches included. Set by the
+    /// literal pass; before it, nothing is ruled out. Not serialized.
+    pub(crate) ops_run: crate::engine::l5::literal_reach::OpsRun,
 }
 
 impl DigestEntryResult {
@@ -5918,9 +5925,11 @@ fn merge_temp_state(
     new: &Option<SnapTempState>,
 ) -> Option<SnapTempState> {
     let is_known_temp = |t: &Option<SnapTempState>| is_known_temp_state(t.as_ref());
+    // ENG-1026: one stored record is enough for a table write, whichever fact came first.
+    let stored = matches!(new, Some(SnapTempState::Known { value: false }));
     if is_known_temp(existing) && is_known_temp(new) {
         existing.clone()
-    } else if is_known_temp(existing) {
+    } else if is_known_temp(existing) || stored {
         new.clone()
     } else {
         existing.clone()
@@ -6238,6 +6247,8 @@ fn digest_one_root<'i>(
             /// G33: a group's facts' originating operations per resource;
             /// `None` once one of its facts names no operation.
             group_ops: BTreeMap<String, Option<BTreeSet<String>>>,
+            /// ENG-1026: the distinct temp states of a group's writes, per resource.
+            group_states: BTreeMap<String, Vec<Option<SnapTempState>>>,
             /// A group's facts that name no resource (an unresolved table
             /// write in the dependency): the group's resource list is then
             /// not the whole of what it writes.
@@ -6692,6 +6703,12 @@ fn digest_one_root<'i>(
                                 (None, _) => *ops = None,
                                 _ => {}
                             }
+                            if matches!(effect_type, "DB_INSERT" | "DB_MODIFY" | "DB_DELETE") {
+                                let states = acc.group_states.entry(r.to_string()).or_default();
+                                if !states.contains(&fact_temp_state) {
+                                    states.push(fact_temp_state.clone());
+                                }
+                            }
                         }
                     };
 
@@ -6732,6 +6749,7 @@ fn digest_one_root<'i>(
                             },
                             group: bnd.clone().map(|b| (b, BTreeMap::new())),
                             group_ops: BTreeMap::new(),
+                            group_states: BTreeMap::new(),
                             group_unresolved: 0,
                         };
                         merge(&mut acc);
@@ -6985,6 +7003,15 @@ fn digest_one_root<'i>(
                     .into_iter()
                     .map(|(r, ops)| (r, ops.map(|s| s.into_iter().collect())))
                     .collect(),
+                group_open_states: acc
+                    .group_states
+                    .into_iter()
+                    .filter(|(_, states)| {
+                        !states.iter().any(|s| {
+                            matches!(s, None | Some(SnapTempState::Known { value: false }))
+                        })
+                    })
+                    .collect(),
                 literal_unreachable: false,
                 flow_notes: None,
                 dead_group_resources: Vec::new(),
@@ -7135,6 +7162,7 @@ fn digest_one_root<'i>(
             conditional,
             arm_places: Default::default(),
             lost: Default::default(),
+            ops_run: Default::default(),
         })
     }
 }
@@ -9189,6 +9217,12 @@ mod tests {
         // Both known-temp=true → stays existing (unchanged, no downgrade).
         let both_true = merge_temp_state(&known_true, &known_true);
         assert!(temp_state_eq(&both_true, &known_true));
+
+        // A stored record wins over a caller's one, whichever came first (ENG-1026; break b49).
+        let by_caller = Some(SnapTempState::ParameterDependent { parameter_index: 0 });
+        for (a, b) in [(&by_caller, &known_false), (&known_false, &by_caller)] {
+            assert!(temp_state_eq(&merge_temp_state(a, b), &known_false));
+        }
     }
 
     /// `merge_normalize_via_paths` keeps the old semantics: stable sort by

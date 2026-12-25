@@ -33,6 +33,14 @@
 //! reach a physical table (`ops_running_physical_code`), or whose record is only
 //! temporary by a `var` parameter's keyword (`resting_on_a_keyword`).
 //!
+//! ENG-1073: a loop's routine whose record comes in through its own parameter takes that record as what
+//! its callers pass, when all of them pass the same kind and no other call may reach the routine
+//! (`HandedRecords::alike`). Only al-sem's callers count: another app may call a public procedure
+//! with a stored record, so the run's line says how many operations are left out on this alone.
+//!
+//! A loop that starts a codeunit through a variable (`Worker.Run(Rec)`) is not followed, so no finding
+//! there does not mean the loop is clean.
+//!
 //! ENG-1024: the operations of one loop then become one finding on that loop
 //! ([`one_per_loop`], id `d1/{loop routine}/{loop key}`).
 //!
@@ -74,15 +82,18 @@ use crate::engine::l5::closed_world_temp::{
 };
 use crate::engine::l5::confidence::{UncertaintyLite, to_confidence};
 use crate::engine::l5::d1_cohort::{
-    GroupBitmap, LoopSetId, LoopSetRegistry, UncertaintyId, only_temporary, reachable_verdicts_of,
+    GroupBitmap, LoopSetId, LoopSetRegistry, UncertaintyId, not_temporary, only_temporary,
+    reachable_verdicts_of,
 };
 use crate::engine::l5::d1_graph::{
-    arms_add_a_terminal, build_d1_graph_by_code, edge_at_arm_site, edge_kind_binding_ok,
+    D1Graph, D1Seed, arms_add_a_terminal, build_d1_graph_by_code, edge_at_arm_site,
+    edge_kind_binding_ok,
 };
 use crate::engine::l5::d1_loop_finding::one_per_loop;
 use crate::engine::l5::d1_reach::{D1CohortRun, DirectOp, LoopRank, search_loops_cohorts};
 #[cfg(test)]
 use crate::engine::l5::d1_reach::{LoopTerminalAgg, search_loops};
+use crate::engine::l5::d1_temp::{ParamTemp, TempVec};
 use crate::engine::l5::d1_witness::StepInterner;
 #[cfg(test)]
 use crate::engine::l5::detector_context::OwnedUncertainties;
@@ -100,6 +111,7 @@ use crate::engine::l5::op_classification::{classify_op, is_db_touching_class, is
 #[cfg(test)]
 use crate::engine::l5::path_merge::annotate_root_cause;
 use crate::engine::l5::path_merge::sev_rank;
+use crate::engine::l5::pending_writes::{Handed, HandedRecords};
 use crate::engine::l5::registry::{
     CONFIGURED_ONLY, DetectorError, DetectorOutput, DetectorStats, NotReported,
 };
@@ -1760,6 +1772,7 @@ fn assemble_cohort_findings(
     role_by_routine: &HashMap<&str, &str>,
     runs_code: &HashSet<&str>,
     keyword: &HashMap<&str, u8>,
+    by_callers: &HashMap<&str, Vec<(String, String)>>,
 ) -> (Vec<Finding>, LoopSetRegistry, Vec<NotReported>) {
     let mut registry = LoopSetRegistry::new();
     let mut temporary: Vec<NotReported> = Vec::new();
@@ -1903,6 +1916,7 @@ fn assemble_cohort_findings(
             temporary.push(NotReported {
                 routine_id: loop_routine_id.to_string(),
                 opt_in: None,
+                by_callers: by_callers.get(terminal_op.id.as_str()).cloned(),
             });
             continue;
         } else {
@@ -2166,7 +2180,10 @@ fn assemble_cohort_findings(
 /// ENG-754: the record operations (by id) whose trigger or table-event subscriber reaches a physical
 /// table, or may: code not seen counts. d1 does not start from an operation's trigger (ENG-350), so
 /// a loop over a temporary record would else say nothing of the writes that code does.
+/// Only for an operation whose record is temporary: a subscriber that exits for one first thing does
+/// nothing there. The graph keeps its edge where the callers decide (ENG-1026).
 fn ops_running_physical_code<'a>(model: &'a Model, ctx: &'a DetectorContext) -> HashSet<&'a str> {
+    let exits_first = |to: &str| super::exits_for_a_temporary_record(ctx, to);
     let reaches_none = |to: &str| {
         ctx.summaries.get(to).is_some_and(|s| {
             touches_physical_table_derived(&ctx.cone_derived, s) == EffectPresence::No
@@ -2177,6 +2194,7 @@ fn ops_running_physical_code<'a>(model: &'a Model, ctx: &'a DetectorContext) -> 
         .iter()
         .filter(|e| matches!(e.kind.as_str(), "implicit-trigger" | "table-event"))
         .filter(|e| !e.to.as_deref().is_some_and(reaches_none))
+        .filter(|e| e.kind != "table-event" || !e.to.as_deref().is_some_and(exits_first))
         .filter_map(|e| e.operation_id.as_deref());
     // Every uncertainty that names the operation: its table's code is not loaded, a subscriber the
     // engine cannot read may be for its event, or the parser lost its table's trigger.
@@ -2388,10 +2406,77 @@ fn computes_physical_flow_field(op: &ModelRecordOperation, routine: &ModelRoutin
 pub(crate) fn not_reported_line(left_out: &[NotReported]) -> String {
     let n = left_out.len();
     let (s, are) = if n == 1 { ("", "is") } else { ("s", "are") };
-    format!(
+    let mut line = format!(
         "{DETECTOR}: {n} operation{s} on temporary records in loops {are} not reported: they cost no \
          SQL round trip."
-    )
+    );
+    let by_callers = || left_out.iter().filter_map(|o| o.by_callers.as_ref());
+    let n = by_callers().count();
+    if n > 0 {
+        let loops = by_callers().flatten().collect::<HashSet<_>>().len();
+        let are = if n == 1 { "is" } else { "are" };
+        line += &format!(
+            " {n} of them {are} left out only because every caller al-sem sees passes a temporary \
+             record"
+        );
+        match loops {
+            0 => {}
+            1 => line += ", and 1 loop has no finding for that reason",
+            _ => line += &format!(", and {loops} loops have no finding for that reason"),
+        }
+        line += "; a public procedure could get a stored one from another app.";
+    }
+    line
+}
+
+/// ENG-1073: by operation id, the loops (routine id, loop id) that reach it on a record nothing but their
+/// routine's callers show to be temporary: the search again without `records`, over the loops it may
+/// have changed.
+fn temporary_by_callers<'a>(
+    graph: &D1Graph<'a>,
+    seeds: &[D1Seed<'a>],
+    direct_ops: &[DirectOp<'a>],
+    ctx: &'a DetectorContext,
+    records: &HandedRecords,
+) -> HashMap<&'a str, Vec<(String, String)>> {
+    let handed_temporary = |r: &ModelRoutine| {
+        let mut of = records.alike(&r.id).iter();
+        of.any(|(_, record)| *record == Handed::Temporary)
+    };
+    let seeds: Vec<D1Seed> = seeds
+        .iter()
+        .filter(|s| handed_temporary(s.loop_routine))
+        .copied()
+        .collect();
+    let direct_ops: Vec<DirectOp> = direct_ops
+        .iter()
+        .filter(|d| handed_temporary(d.routine))
+        .copied()
+        .collect();
+    if seeds.is_empty() && direct_ops.is_empty() {
+        return HashMap::new();
+    }
+    let run = search_loops_cohorts(
+        graph,
+        &seeds,
+        &direct_ops,
+        ctx,
+        &ctx.closed_world_temp_params,
+        &|_| TempVec::new(),
+        &|_| LoopRank::App,
+    );
+    let mut out = HashMap::new();
+    for tc in &run.terminals {
+        let loops: BTreeSet<_> = not_temporary(&tc.verdict_sets).collect();
+        if !loops.is_empty() {
+            let of = |g| {
+                let l = &run.catalog[g as usize];
+                (l.loop_routine_id.clone(), l.loop_id.clone())
+            };
+            out.insert(tc.key.1.id.as_str(), loops.into_iter().map(of).collect());
+        }
+    }
+    out
 }
 
 /// D1 — database operation inside a loop. The production cohort pipeline (see the
@@ -2437,15 +2522,32 @@ pub fn detect_d1(resolved: &Model, ctx: &DetectorContext) -> Result<DetectorOutp
             LoopRank::App
         }
     };
+    let records = HandedRecords::kept(resolved, ctx.art);
+    let handed = |routine: &str| -> TempVec {
+        let of = records.alike(routine).iter();
+        of.map(|&(i, record)| {
+            let state = match record {
+                Handed::Temporary => ParamTemp::Temp,
+                Handed::Physical => ParamTemp::Physical,
+                Handed::Undecided | Handed::Buffer => ParamTemp::Unknown,
+            };
+            (i, state)
+        })
+        .collect()
+    };
     let run = search_loops_cohorts(
         &graph,
         &seeds,
         &direct_ops,
         ctx,
         &ctx.closed_world_temp_params,
+        &handed,
         &rank,
     );
     drop(g_scl);
+    let g_tbc = pt::span("d1", "temporary_by_callers");
+    let by_callers = temporary_by_callers(&graph, &seeds, &direct_ops, ctx, records);
+    drop(g_tbc);
 
     // `d1.cohort` census (Hot-tier, measurement-only — zero cost when disabled).
     if pt::enabled(pt::Detail::Hot) {
@@ -2469,14 +2571,28 @@ pub fn detect_d1(resolved: &Model, ctx: &DetectorContext) -> Result<DetectorOutp
     // (4) Assemble ONE compressed terminal-centric finding per reached terminal;
     // the run-level loop-set registry is built as cohorts are interned.
     let g_asm = pt::span("d1", "assemble_cohort_findings");
-    let (mut findings, registry, temporary) = assemble_cohort_findings(
+    let (mut findings, registry, mut temporary) = assemble_cohort_findings(
         &run,
         ctx,
         &role_by_routine,
         &ops_running_physical_code(resolved, ctx),
         &resting_on_a_keyword(&run, resolved, ctx),
+        &by_callers,
     );
     drop(g_asm);
+    // ENG-1073: a loop that still reaches a reported operation has a finding, or is named in one.
+    let reported: HashSet<(&str, &str)> = findings
+        .iter()
+        .flat_map(|f| f.cohort_contexts.iter().flatten())
+        .flat_map(|c| registry.iter(c.loop_set))
+        .map(|g| {
+            let l = &run.catalog[g as usize];
+            (l.loop_routine_id.as_str(), l.loop_id.as_str())
+        })
+        .collect();
+    for loops in temporary.iter_mut().filter_map(|t| t.by_callers.as_mut()) {
+        loops.retain(|(routine, id)| !reported.contains(&(routine.as_str(), id.as_str())));
+    }
 
     // downgradedSetupSingleton: counted POST-assembly by rootCause text (mirrors
     // the old post-merge count, d1.ts:439) — unchanged.
@@ -4266,6 +4382,7 @@ mod assembly_tests {
             &direct_ops,
             ctx,
             &ctx.closed_world_temp_params,
+            &|_| TempVec::new(),
             &|_| LoopRank::App,
         );
         assemble_cohort_findings(
@@ -4273,6 +4390,7 @@ mod assembly_tests {
             ctx,
             &role_map(routines),
             &HashSet::new(),
+            &HashMap::new(),
             &HashMap::new(),
         )
         .0

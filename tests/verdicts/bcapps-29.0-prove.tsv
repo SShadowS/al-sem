@@ -115,7 +115,7 @@ writes-table:Cancelled Document	Cancel PstdSalesInv (Yes/No)::CancelInvoice	yes	
 writes-table:Cost Type	CA Jnl.-Check Line::RunCheck	unknown	no	SOLVABLE	field-read-as-call	kraken, 2nd agreed	
 writes-table:Currency	General Ledger Setup::IsShortcutDimensionModified	no	no	RIGHT		kraken	
 writes-table:Dimension Value	Cash Flow Dimensions - Detail::Iteration	no	no	RIGHT		kraken, 2nd agreed	
-writes-table:Email Account	Email Feature::AddEmailAccountsToServiceConnections	unknown	no	SOLVABLE	temp-table-type	kraken	
+writes-table:Email Account	Email Feature::AddEmailAccountsToServiceConnections	no	no	RIGHT	temp-table-type	kraken	ENG-1047
 writes-table:Financial Report	Copy Financial Report::LogUsageTelemetry	no	no	RIGHT		kraken	
 writes-table:Gen. Journal Batch	Graph Mgt - Journal Lines::SetJournalLineValues	unknown	open	FAIR	open-world-interface	kraken	
 writes-table:Integration Field Mapping	CRM Coupling Fields::SetSourceRecord	no	no	RIGHT		kraken	

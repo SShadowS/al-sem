@@ -113,6 +113,11 @@ fn alsem(cwd: &Path, args: &[&str]) -> serde_json::Value {
 
 /// `prove <routine> writes-table:G30 T` on a workspace of `source(..)`.
 fn prove(setter_access: &str, caller: &str, routine: &str) -> serde_json::Value {
+    prove_in(&source(setter_access, caller), routine)
+}
+
+/// The same on a workspace of `src`.
+fn prove_in(src: &str, routine: &str) -> serde_json::Value {
     let t = tempfile::tempdir().unwrap();
     let ws = t.path().join("ws");
     std::fs::create_dir_all(ws.join("src")).unwrap();
@@ -121,7 +126,7 @@ fn prove(setter_access: &str, caller: &str, routine: &str) -> serde_json::Value 
         r#"{"id":"30303030-0000-4000-8000-000000000030","name":"G30","publisher":"t","version":"1.0.0.0"}"#,
     )
     .unwrap();
-    std::fs::write(ws.join("src/Shapes.al"), source(setter_access, caller)).unwrap();
+    std::fs::write(ws.join("src/Shapes.al"), src).unwrap();
     let inv = alsem(
         t.path(),
         &["fingerprint", "ws", "--inventory-only", "--format", "json"],
@@ -140,6 +145,105 @@ fn prove(setter_access: &str, caller: &str, routine: &str) -> serde_json::Value 
         &["prove", "ws", &id, "writes-table:G30 T", "--deterministic"],
     )["payload"]["result"]
         .clone()
+}
+
+/// ENG-1026: an interface call hands its record to the implementation's parameter in the same place.
+#[test]
+fn an_interface_call_hands_over_the_records_state() {
+    let answer = |parameters: &str, body: &str| {
+        let src = format!(
+            r#"table 50310 "G30 T"
+{{
+    fields {{ field(1; Code; Code[20]) {{ }} }}
+    keys {{ key(PK; Code) {{ }} }}
+}}
+interface "G30 Sink"
+{{
+    procedure Put(Note: Text; var R: Record "G30 T");
+}}
+codeunit 50311 "G30 One" implements "G30 Sink"
+{{
+    procedure Put(Note: Text; var R: Record "G30 T")
+    begin
+        R.Insert();
+    end;
+}}
+codeunit 50312 "G30 Two" implements "G30 Sink"
+{{
+    procedure Put(Other: Text; var Row: Record "G30 T")
+    begin
+        Row.Modify();
+    end;
+}}
+codeunit 50313 "G30 Holder"
+{{
+    Access = Internal;
+
+    var
+        Sink: Interface "G30 Sink";
+
+    internal procedure Set(NewSink: Interface "G30 Sink")
+    begin
+        Sink := NewSink;
+    end;
+
+    internal procedure Pass(var R: Record "G30 T")
+    begin
+        Sink.Put('', R);
+    end;
+}}
+codeunit 50314 "G30 Caller"
+{{
+    procedure Go({parameters})
+    var
+        TempT: Record "G30 T" temporary;
+        T: Record "G30 T";
+        One: Codeunit "G30 One";
+        Holder: Codeunit "G30 Holder";
+    begin
+        {body}
+    end;
+}}
+"#
+        );
+        let r = prove_in(&src, "Go");
+        let of = |list: &str, what: &str| -> Vec<String> {
+            let rows = r[list].as_array().into_iter().flatten();
+            rows.filter_map(|b| Some(b.pointer(what)?.as_str()?.to_string()))
+                .collect()
+        };
+        let by_caller = "temp-state-depends-on-caller";
+        let mut why = of("evidence", "/detail/tempState");
+        why.extend(
+            of("blockedBy", "/kind")
+                .into_iter()
+                .filter(|k| k == by_caller),
+        );
+        (r["answer"].as_str().expect("answered").to_string(), why)
+    };
+    let is = |answer: &str, why: &[&str]| {
+        let why: Vec<String> = why.iter().map(|w| w.to_string()).collect();
+        (answer.to_string(), why)
+    };
+    let physical = "known(false)";
+    // `One` alone stands behind the holder's interface.
+    let held = "Holder.Set(One); Holder.Pass(";
+    assert_eq!(answer("", &format!("{held}TempT);")), is("no", &[]));
+    assert_eq!(answer("", &format!("{held}T);")), is("yes", &[physical]));
+    // Any implementation may stand behind a parameter, a loaded one or not.
+    let any = "Any: Interface \"G30 Sink\"";
+    assert_eq!(
+        answer(any, "Any.Put('', TempT);"),
+        is("unknown", &[]),
+        "one that is not loaded may write"
+    );
+    let both = [physical, physical];
+    assert_eq!(answer(any, "Any.Put('', T);"), is("yes", &both));
+    assert_eq!(
+        answer("var Own: Record \"G30 T\"", &format!("{held}Own);")),
+        is("unknown", &["temp-state-depends-on-caller"]),
+        "its own caller decides"
+    );
 }
 
 fn blocks_on_dispatch(r: &serde_json::Value) -> bool {

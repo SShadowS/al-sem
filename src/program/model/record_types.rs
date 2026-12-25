@@ -393,20 +393,35 @@ pub fn resolve_routine_record_types(
         if op.table_id.is_some() {
             continue;
         }
-        let Some(decl) = variable_decl_by_name.get(&op_variable_lc(
+        let name = op_variable_lc(
             routine.variables.own(),
             routine.variables.globals(),
             &op.record_variable_name,
-        )) else {
+        );
+        let Some(decl) = variable_decl_by_name.get(&name) else {
             continue;
         };
         // An array of records: its element type (ENG-12, L36). An element of a
-        // `temporary` array is temporary; otherwise its state stays unknown.
-        if let Some(element) = crate::record_ops::array_element_type(decl)
-            && crate::program::model::workspace::declares_temporary(element)
+        // `temporary` array is temporary, one of a local array without the keyword is
+        // stored (ENG-1026); any other state stays unknown.
+        let element = crate::record_ops::array_element_type(decl);
+        let temporary = element.is_some_and(crate::program::model::workspace::declares_temporary);
+        let mut variables = routine.variables.own().iter();
+        if temporary {
+            // ENG-1026: a `var` parameter is its caller's array, whatever the keyword says. No call
+            // tells what it hands over, so that stays undecided.
+            let mut params = routine.parameters.iter();
+            let of_caller = params.find(|p| p.is_var && p.name.eq_fold_identifier(&name));
+            op.temp_state.set(Some(match of_caller {
+                Some(p) => crate::program::body::scope::ts_param_dependent(p.index),
+                None => crate::program::body::scope::ts_known(true),
+            }));
+        } else if element.is_some_and(|e| record_table_name_of(e).is_some())
+            // Declared once: no other build may say `temporary`.
+            && variables.any(|v| v.name == name && v.fixed_local.is_some())
         {
             op.temp_state
-                .set(Some(crate::program::body::scope::ts_known(true)));
+                .set(Some(crate::program::body::scope::ts_known(false)));
         }
         let Some(table_name) = record_table_name_of(crate::record_ops::receiver_type_of(decl))
         else {
@@ -583,12 +598,21 @@ pub fn resolve_routine_record_types(
             .collect();
 
         if !recordref_var_names.is_empty() {
-            // Build the record-var temp map (lc name → known temp value) for GetTable.
-            let record_var_temp: HashMap<String, Option<bool>> = routine
-                .record_variables
-                .iter()
-                .map(|rv| (rv.name.fold_identifier(), rv.temp_state_known_value()))
-                .collect();
+            // Build the record-var temp map (lc name → temp state) for GetTable: a known one, or
+            // the caller's for a `var` parameter declared `temporary` (ENG-1026).
+            let declared = |i: Option<u32>| {
+                let mut params = routine.parameters.iter();
+                params.any(|p| Some(p.index) == i && p.declared_temporary)
+            };
+            let record_var_temp: HashMap<String, crate::program::body::features::PTempState> =
+                routine
+                    .record_variables
+                    .iter()
+                    .filter(|rv| {
+                        rv.temp_state_known_value().is_some() || declared(rv.parameter_index)
+                    })
+                    .map(|rv| (rv.name.fold_identifier(), rv.temp_state.clone()))
+                    .collect();
 
             // ENG-192: every `Open`/`GetTable` of a RecordRef var, each with the temp state it
             // leaves (`None`: unknown). An operation reads the LAST of them before it: one temp
@@ -670,7 +694,7 @@ pub fn resolve_routine_record_types(
                         // other GetTable leaves the state Unknown from here on.
                         // ENG-176: a whole variable by the scope, named as its record variable is
                         // (a global a local hides is the local's name: no match).
-                        let known_val = cs
+                        let state = cs
                             .argument_texts
                             .first()
                             .and_then(|source_name| {
@@ -681,13 +705,8 @@ pub fn resolve_routine_record_types(
                                     .filter(|&k| scope.logical(&scope.variable(k).name) == Some(k))
                                     .map(|k| scope.variable(k).name.clone())
                             })
-                            .and_then(|source_lc| {
-                                record_var_temp.get(&source_lc).copied().flatten()
-                            });
-                        binds
-                            .entry(receiver_key)
-                            .or_default()
-                            .push((at, known_val.map(crate::program::body::scope::ts_known)));
+                            .and_then(|source_lc| record_var_temp.get(&source_lc).cloned());
+                        binds.entry(receiver_key).or_default().push((at, state));
                     }
                     _ => {}
                 }
@@ -753,8 +772,8 @@ pub fn resolve_routine_record_types(
     // `GetTable`/`Copy`, no assignment to it, and never passed as an argument
     // (a callee could open it otherwise). Without this, a buffer opened temporary
     // beside a `case` made its `RecRef.Insert` a write to an unknown, possibly
-    // persistent, table.
-    if routine.has_branching {
+    // persistent, table. Not in a body with no control tree: a statement it lost may bind it (ENG-1026).
+    if routine.has_branching && routine.statement_tree.is_some() {
         let locals: Vec<crate::program::model::recref_alias::HolderKey> = routine
             .variables
             .own()

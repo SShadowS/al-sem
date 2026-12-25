@@ -152,6 +152,8 @@ struct Row {
     physical_writes: BTreeMap<String, Vec<&'static str>>,
     physical_reads: Vec<String>,
     events: Vec<String>,
+    /// Break (2026-12-24): `push_row` drops the written parameters -> both tests of the outcome.
+    through: (Vec<u32>, Vec<u32>, Vec<String>),
 }
 
 fn rows_of(store: &ConeDerivedStore) -> BTreeMap<String, Row> {
@@ -168,6 +170,7 @@ fn rows_of(store: &ConeDerivedStore) -> BTreeMap<String, Row> {
                     physical_writes: code.physical_table_write_ops_of(id),
                     physical_reads: code.physical_table_reads_of(id),
                     events: code.publishes_events_of(id),
+                    through: code.through_of(id),
                 },
             )
         })

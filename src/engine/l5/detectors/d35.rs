@@ -59,7 +59,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::engine::l4::capability_cone::{DeadSites, site_of};
 use crate::engine::l4::cone_derived::MAY_COMMIT;
 use crate::engine::l5::capability_query::{EffectPresence, may_commit_derived};
-use crate::engine::l5::commit_paths::CommitRoutes;
+use crate::engine::l5::commit_paths::{CommitRoutes, graph_without_idle_events, reaching_a_gap};
 use crate::engine::l5::confidence::{UncertaintyLite, to_confidence};
 use crate::engine::l5::detector_context::DetectorContext;
 use crate::engine::l5::detectors::anchor_of;
@@ -111,8 +111,11 @@ pub fn detect_d35(
     } else {
         crate::program::model::projection::merged_site_rows(&ws.routines)
     };
+    let (graph, cut, idle_events) = graph_without_idle_events(resolved, ctx);
+    // ENG-1026: the subscribers whose answer is still open without the events that run nothing.
+    let gaps = idle_events.then(|| reaching_a_gap(&graph, &cut, ctx));
     let commit_routes =
-        (!yes_targets.is_empty()).then(|| CommitRoutes::build(resolved, ctx, &unions));
+        (!yes_targets.is_empty()).then(|| CommitRoutes::build(resolved, ctx, &unions, graph));
     let routes = commit_routes
         .as_ref()
         .map(|c| c.routes(&yes_targets))
@@ -135,6 +138,22 @@ pub fn detect_d35(
                 EffectPresence::Unknown => "unknown",
             },
         };
+        let direct_commit = routine.operation_sites.iter().find(|s| s.kind == "commit");
+        // ENG-1026: the summary follows events that run nothing; ask again without them.
+        let summary_commits = match &gaps {
+            Some(gaps)
+                if summary.is_some() && direct_commit.is_none() && summary_commits != "no" =>
+            {
+                if routes.contains_key(routine.id.as_str()) {
+                    "yes"
+                } else if gaps.contains(&routine.id) {
+                    "unknown"
+                } else {
+                    "no"
+                }
+            }
+            _ => summary_commits,
+        };
 
         if summary_commits == "no" {
             let arms = ctx.cone_derived.code_and_arms().arms;
@@ -147,8 +166,6 @@ pub fn detect_d35(
             continue;
         }
 
-        // Find first direct commit operation in this routine's body.
-        let direct_commit = routine.operation_sites.iter().find(|s| s.kind == "commit");
         let is_direct = direct_commit.is_some();
 
         let anchor = match direct_commit {

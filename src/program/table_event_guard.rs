@@ -300,20 +300,23 @@ pub fn subscriber_entry_exits(file: &AlFile, r: &RoutineDecl) -> EntryExits {
 }
 
 /// Whether the record a record operation's receiver names is declared
-/// `temporary` in the routine's scope: a parameter with the
-/// `temporary` keyword (a `var` parameter declared temporary accepts only a temporary
-/// record, and a by-value one is a temporary copy), else a local, else an
+/// `temporary` in the routine's scope: a by-value parameter with the
+/// `temporary` keyword (a temporary copy; a `var` one is its caller's record, physical or
+/// not, whatever the keyword says: ENG-1026), else a local, else an
 /// object global declared temporary. Lookup order params, locals, globals:
-/// the first declaration of the name decides. The implicit `Rec` of a page
+/// the first of them that declares the name decides, and there every declaration has to say so
+/// (ENG-800: two `#if` arms may differ). The implicit `Rec` of a page
 /// declared `SourceTableTemporary = true` is temporary too
 /// (`page_source_table_temporary`). Anything else is not known temporary.
 #[must_use]
 pub fn receiver_declared_temporary(
+    ir: &al_syntax::ir::Ir,
     receiver: &str,
     routine: &RoutineDecl,
     globals: &[al_syntax::ir::VarDecl],
     page_source_table_temporary: bool,
 ) -> bool {
+    use crate::program::model::workspace::{global_declared_temporary, local_declared_temporary};
     let name = crate::program::body::node_util::strip_quotes(receiver.trim()).replace("\"\"", "\"");
     if name.contains('.') {
         return false;
@@ -325,14 +328,12 @@ pub fn receiver_declared_temporary(
         .iter()
         .find(|p| p.name.eq_fold_identifier(&name))
     {
-        return p.temporary;
+        // ENG-800: of a header that varies by `#if`, one arm is read; another may leave the keyword out.
+        let every_build = routine.body.is_none_or(|b| ir.signature_complete(b));
+        return p.temporary && !p.by_ref && every_build;
     }
-    if let Some(v) = routine
-        .locals
-        .iter()
-        .find(|v| v.name.eq_fold_identifier(&name))
-    {
-        return v.temporary;
+    if let Some(temporary) = local_declared_temporary(ir, routine, globals, &name) {
+        return temporary;
     }
     if routine
         .return_name()
@@ -340,8 +341,8 @@ pub fn receiver_declared_temporary(
     {
         return false;
     }
-    if let Some(v) = globals.iter().find(|v| v.name.eq_fold_identifier(&name)) {
-        return v.temporary;
+    if let Some(temporary) = global_declared_temporary(ir, routine, globals, &name) {
+        return temporary;
     }
     // ENG-246: a bare record operation's receiver where a declared `Rec` shadows the implicit record: the implicit
     // record's reserved name, which no declaration of the routine has (`ir_walk::implicit_rec_suffix`).
@@ -496,29 +497,41 @@ mod tests {
         let f = al_syntax::parse(src);
         let o = &f.objects[0];
         let r = &o.routines[0];
-        let t = |n: &str| receiver_declared_temporary(n, r, &o.globals, false);
-        assert!(t("P"));
+        let t = |n: &str| receiver_declared_temporary(&f.ir, n, r, &o.globals, false);
+        // ENG-1026: a `var` parameter is its caller's record; only a by-value one is a temporary copy.
+        assert!(!t("P"));
+        let by_value = al_syntax::parse(&src.replace("var P:", "P:"));
+        let o4 = &by_value.objects[0];
+        assert!(receiver_declared_temporary(
+            &by_value.ir,
+            "P",
+            &o4.routines[0],
+            &o4.globals,
+            false
+        ));
         assert!(!t("Q"));
         assert!(t("L"));
         // The local `G` shadows the temporary global.
         assert!(!t("G"));
         assert!(!t("H"));
         assert!(!t("Rec"));
-        assert!(receiver_declared_temporary("Rec", r, &o.globals, true));
+        assert!(receiver_declared_temporary(
+            &f.ir, "Rec", r, &o.globals, true
+        ));
         assert!(!t("P.Field"));
         // ENG-970: a table named `Temporary` is not the keyword.
         let named = src.replace("Record Customer", "Record Temporary");
         let f3 = al_syntax::parse(&named);
         let (o3, r3) = (&f3.objects[0], &f3.objects[0].routines[0]);
         for (n, want) in [
-            ("P", true),
+            ("P", false),
             ("Q", false),
             ("L", true),
             ("G", false),
             ("H", false),
         ] {
             assert_eq!(
-                receiver_declared_temporary(n, r3, &o3.globals, false),
+                receiver_declared_temporary(&f3.ir, n, r3, &o3.globals, false),
                 want,
                 "{n}"
             );
@@ -530,19 +543,97 @@ mod tests {
         let f2 = al_syntax::parse(src2);
         let (o2, r2) = (&f2.objects[0], &f2.objects[0].routines[0]);
         assert!(!receiver_declared_temporary(
+            &f2.ir,
             "\"Rec (implicit)\"",
             r2,
             &o2.globals,
             true
         ));
         assert!(receiver_declared_temporary(
+            &f2.ir,
             "\"Item (Temp)\"",
             r2,
             &o2.globals,
             false
         ));
-        assert!(receiver_declared_temporary("xRec", r2, &o2.globals, true));
-        assert!(!receiver_declared_temporary("xRec", r2, &o2.globals, false));
+        assert!(receiver_declared_temporary(
+            &f2.ir,
+            "xRec",
+            r2,
+            &o2.globals,
+            true
+        ));
+        assert!(!receiver_declared_temporary(
+            &f2.ir,
+            "xRec",
+            r2,
+            &o2.globals,
+            false
+        ));
+    }
+
+    /// ENG-800: one name with several `#if` declarations is temporary only where every build says so.
+    #[test]
+    fn declared_temporary_in_every_build() {
+        const T: &str = "C: Record Customer temporary;";
+        const S: &str = "C: Record Customer;";
+        let arms = |a: &str, b: &str| format!("\n#if CLEAN\n{a}\n#else\n{b}\n#endif\n");
+        let nested = |a: &str| arms(&arms(a, ""), "");
+        for (what, local, global, want) in [
+            ("local, temporary first", arms(T, S), "".into(), false),
+            ("local, stored first", arms(S, T), "".into(), false),
+            ("local, both temporary", arms(T, T), S.to_string(), true),
+            ("global, temporary first", "".into(), arms(T, S), false),
+            ("global, stored first", "".into(), arms(S, T), false),
+            ("global, both temporary", "".into(), arms(T, T), true),
+            (
+                "local of one build, stored global",
+                arms(T, ""),
+                S.to_string(),
+                false,
+            ),
+            (
+                "local of one build, temporary global",
+                arms(T, ""),
+                T.to_string(),
+                true,
+            ),
+            (
+                "hidden local, temporary global",
+                nested(S),
+                T.to_string(),
+                false,
+            ),
+        ] {
+            let var = |v: &str| {
+                if v.is_empty() {
+                    String::new()
+                } else {
+                    format!("var {v}")
+                }
+            };
+            let src = format!(
+                "codeunit 50102 Z\n{{\nprocedure Go()\n{}\nbegin\nend;\n{}\n}}\n",
+                var(&local),
+                var(&global)
+            );
+            let f = al_syntax::parse(&src);
+            let o = &f.objects[0];
+            let got = receiver_declared_temporary(&f.ir, "C", &o.routines[0], &o.globals, false);
+            assert_eq!(got, want, "{what}\n{src}");
+        }
+        for (first, second) in [("temporary", ""), ("", "temporary")] {
+            let header = arms(
+                &format!("C: Record Customer {first}"),
+                &format!("C: Record Customer {second}"),
+            );
+            let f = al_syntax::parse(&format!(
+                "codeunit 50103 Z\n{{\nprocedure Go({header})\nbegin\nend;\n}}\n"
+            ));
+            let o = &f.objects[0];
+            let got = receiver_declared_temporary(&f.ir, "C", &o.routines[0], &o.globals, false);
+            assert!(!got, "a parameter, `{first}` first");
+        }
     }
 
     /// The model's table-event edges (`program_calls::table_events`): none

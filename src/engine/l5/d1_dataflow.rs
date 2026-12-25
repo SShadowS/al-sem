@@ -92,8 +92,10 @@ use crate::engine::l5::d1_reach::{
 };
 #[cfg(test)]
 use crate::engine::l5::d1_reach::{LoopTerminalAgg, call_step_ev, loop_step_ev};
+#[cfg(test)]
+use crate::engine::l5::d1_temp::root_state;
 use crate::engine::l5::d1_temp::{
-    ParamTemp, TempVec, cross_hop, lookup, resolve_terminal, root_state,
+    HandedIn, ParamTemp, TempVec, cross_hop, lookup, resolve_terminal, root_state_handed,
 };
 use crate::engine::l5::d1_witness::{direct_witness, representative_witness};
 use crate::engine::l5::detector_context::{DetectorContext, UncertaintySetId};
@@ -2901,6 +2903,7 @@ pub(crate) fn score_batch_to_sink<'a>(
     direct_ops: &[DirectOp<'a>],
     ctx: &'a DetectorContext,
     cw: &ClosedWorldTempParams,
+    handed: HandedIn<'_>,
     plan: &TerminalPlan<'a>,
     batch: &[GroupSpec<'a>],
     batch_base: usize,
@@ -2933,10 +2936,10 @@ pub(crate) fn score_batch_to_sink<'a>(
 
     let mut pending: Vec<Vec<Proposal>> = (0..scc.members.len()).map(|_| Vec::new()).collect();
 
-    // Rule 1: seed every lane's frontier (IDENTICAL to `solve_batch`).
+    // Rule 1: seed every lane's frontier (as `solve_batch`, which knows no `handed`).
     for (lane, group) in batch.iter().enumerate() {
         let bit = 1u64 << lane;
-        let root = root_state(group.loop_routine.id.as_str(), cw);
+        let root = root_state_handed(&group.loop_routine.id, cw, handed);
         for &si in &group.seed_indices {
             let seed = &seeds[si];
             let entry = seed.entry;
@@ -3171,7 +3174,7 @@ pub(crate) fn score_batch_to_sink<'a>(
 
     let mut direct_by_key: HashMap<(&'a str, &'a str), Vec<DirectCand<'a>>> = HashMap::new();
     for (lane, group) in batch.iter().enumerate() {
-        let root = root_state(group.loop_routine.id.as_str(), cw);
+        let root = root_state_handed(&group.loop_routine.id, cw, handed);
         for &di in &group.direct_indices {
             let d = &direct_ops[di];
             let op = d.op;
@@ -5106,6 +5109,7 @@ mod tests {
                 direct_ops,
                 ctx,
                 cw,
+                &|_| TempVec::new(),
                 &plan,
                 chunk,
                 bi * BATCH_WIDTH,

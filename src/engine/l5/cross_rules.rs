@@ -132,9 +132,8 @@ use al_syntax::IdentifierFoldExt;
 use crate::engine::l4::combined_graph::TriggerFires;
 use crate::engine::l4::param_guard::{SiteCallees, frame_guards_over};
 use crate::engine::l5::conditionality::{UNCONDITIONAL, context_to_conditionality};
-use crate::program::body::features::{
-    FieldAccessKind, PAnchor, PCallSite, known_temp_suppresses, temp_state_suppresses,
-};
+use crate::engine::l5::detectors::{is_known_temp, is_known_temp_var};
+use crate::program::body::features::{FieldAccessKind, PAnchor, PCallSite};
 use crate::program::body::rules::{ConditionAtom, PRule, Stops};
 use crate::program::model::calls::CallEdge;
 use crate::program::model::taxonomy::{DispatchKind, Resolution};
@@ -1576,8 +1575,7 @@ fn own_writes(r: &ModelRoutine) -> Vec<&PAnchor> {
         }
         let key = var.trim_matches('"').fold_identifier();
         r.record_variables.iter().any(|rv| {
-            rv.name.trim_matches('"').fold_identifier() == key
-                && known_temp_suppresses(rv.temp_state.known_value())
+            rv.name.trim_matches('"').fold_identifier() == key && is_known_temp_var(rv, r)
         })
     };
     let mut out: Vec<&PAnchor> = r
@@ -1599,7 +1597,7 @@ fn own_writes(r: &ModelRoutine) -> Vec<&PAnchor> {
             // temporary state (`record_ops::link_write_ignores_temp`).
             .filter(|op| {
                 (crate::engine::l5::op_classification::is_db_write(&op.op) || op.op == "Validate")
-                    && !temp_state_suppresses(op.temp_state.get(r))
+                    && !is_known_temp(op, r)
                     && (crate::record_ops::link_write_ignores_temp(&op.op)
                         || !temp_var(&op.record_variable_name))
             })

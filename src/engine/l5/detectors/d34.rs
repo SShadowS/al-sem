@@ -208,6 +208,7 @@ fn detect(
                 not_reported.push(NotReported {
                     routine_id: routine.id.clone(),
                     opt_in: Some(IN_CALLEE),
+                    by_callers: None,
                 });
                 continue;
             }

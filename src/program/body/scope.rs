@@ -17,6 +17,7 @@ pub struct ParameterSymbol {
     pub is_var: bool,
     pub is_record: bool,
     pub table_name: Option<String>,
+    pub declared_temporary: bool,
 }
 
 #[derive(Clone)]

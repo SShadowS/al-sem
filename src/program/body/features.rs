@@ -583,6 +583,9 @@ pub struct PCallSiteRare {
     /// the call (`program_calls`: a base object's protected record, a call's result) reads it,
     /// as the body walk's own operations read `in_until_condition` and `PLoop::condition_ops`.
     pub loop_condition: Option<LoopCondition>,
+    /// ENG-1026: the call holds an `#if`, so another build may call something else here
+    /// (`Ir::call_is_tainted`). Every name in its source text, all arms included, folded and sorted.
+    pub varying_names: Vec<String>,
 }
 
 /// Which loop's condition a call stands in.
@@ -682,6 +685,14 @@ impl PCallSite {
         self.rare
             .as_deref()
             .map_or(&[], |r| r.ternary_holders.as_slice())
+    }
+
+    /// [`PCallSiteRare::varying_names`]: empty for a call that is the same in every build.
+    #[must_use]
+    pub fn varying_names(&self) -> &[String] {
+        self.rare
+            .as_deref()
+            .map_or(&[], |r| r.varying_names.as_slice())
     }
 
     /// [`PCallSiteRare::consistent`].
@@ -1390,6 +1401,14 @@ pub fn names_opaque(tree: Option<&PCFNNode>, body_available: bool) -> bool {
         Some(t) => walk(t),
         None => body_available,
     }
+}
+
+/// ENG-1026: whether a `with` may stand in `text`: the whole word, any case. One in a comment or a
+/// string counts too, which only makes the answer more careful.
+#[must_use]
+pub fn may_hold_a_with(text: &str) -> bool {
+    text.split(|c: char| !c.is_alphanumeric() && c != '_')
+        .any(|word| word.eq_ignore_ascii_case("with"))
 }
 
 /// The longest condition text a [`FlowFact::Cond`] keeps.

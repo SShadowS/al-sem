@@ -142,17 +142,18 @@ pub fn detect_d44(
             let id = summary.routine_id.as_str();
             let n = subscribers.len();
             let cone = ctx.cone_derived.code_and_arms();
-            let with_arms = cone
-                .arms
-                .reaches_configured_dispatch(id)
-                .then(|| cone.union_of(id));
+            let (fills, buffer_reads) = (ctx.fills_only(id), ctx.reads_only(id));
+            let with_arms =
+                (cone.arms.reaches_configured_dispatch(id)).then(|| ctx.stored_with_arms(id));
             // ENG-464: a table the cone writes only by fresh-key inserts (a Media import's Tenant
             // Media row) cannot collide with another such insert: each makes its own new row. It
             // still meets any other write, and it stays a writer for a reader: a scan sees the new
             // row, and the folded reads carry no op kind that would tell a scan from a keyed `Get`.
             let fresh_only = cone.code.fresh_key_insert_only_tables_of(id);
-            let writes = cone.code.physical_table_write_ops_of(id);
+            let mut writes = cone.code.physical_table_write_ops_of(id);
+            writes.retain(|t, _| !fills.contains(t));
             let mut reads = cone.code.physical_table_reads_of(id);
+            reads.retain(|t| !buffer_reads.contains(t));
             // ENG-762: one that may write the table through an arm does not "only read" it.
             if let Some(w) = &with_arms {
                 reads.retain(|t| !w.physical_writes.contains_key(t));
@@ -250,7 +251,8 @@ impl Event<'_> {
             let id = &s.routine.id;
             let fresh_only = cone.fresh_key_insert_only_tables_of(id);
             let writes = s.writes.keys().map(|t| (t.clone(), fresh_only.contains(t)));
-            let reads = cone.physical_table_reads_of(id);
+            let mut reads = cone.physical_table_reads_of(id);
+            reads.retain(|t| !self.ctx.reads_only(id).contains(t));
             add_use(&mut by_code, n, writes.clone(), reads.clone());
             match &s.with_arms {
                 Some(w) => add_use(

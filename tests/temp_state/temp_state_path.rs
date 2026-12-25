@@ -462,10 +462,10 @@ fn uncertainty_sources_resolve_unknown() {
 // --- (c) edge-kind allowlist guard ------------------------------------------
 
 /// SOUNDNESS (RV-6 / Task 10): a PD chased down a NON-allowlisted hop
-/// (`dynamic` / `interface` / a run-edge) must resolve `Unknown` — NOT `Known(true)`
+/// (`dynamic` / a run-edge) must resolve `Unknown` — NOT `Known(true)`
 /// — EVEN when the hop's binding source is concretely `Known(true)`. Such edges
 /// carry no caller-frame binding semantics (L4's `substitute_pd_temp_state` only
-/// substitutes `direct | method | implicit-trigger`); resolving `Known(true)` here
+/// substitutes `direct | method | interface | implicit-trigger`); resolving `Known(true)` here
 /// would let d1 SUPPRESS a real finding down a dynamic-dispatch hop.
 #[test]
 fn edge_kind_guard_dynamic_hop_resolves_unknown() {
@@ -491,10 +491,9 @@ fn edge_kind_guard_dynamic_hop_resolves_unknown() {
 
     // Each non-allowlisted kind STOPS the chase → Unknown despite Known(true) source.
     // Exhaustive registry of the non-allowlisted edge kinds (everything outside
-    // {direct, method, implicit-trigger}).
+    // {direct, method, interface, implicit-trigger}).
     for kind in [
         "dynamic",
-        "interface",
         "codeunit-run",
         "report-run",
         "page-run",

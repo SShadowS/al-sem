@@ -543,7 +543,10 @@ fn alsem(args: &[&str]) -> serde_json::Value {
 fn answers(cases: &[(u64, &str, &str)]) -> Vec<(String, String)> {
     results(cases)
         .into_iter()
-        .map(|(name, r)| (name, r["answer"].as_str().unwrap().to_string()))
+        .map(|(name, r)| {
+            let answer = crate::cli_prove_unknown_record::answer_or_not_known(&r);
+            (name, answer)
+        })
         .collect()
 }
 
@@ -715,14 +718,12 @@ fn a_dataitem_temporary_in_one_arm_only_may_write_its_table() {
             (50123, "OnPreXmlPort", "B Tab"),
         ]),
         [
-            row("50120 OnPreReport B Tab", "yes"),
-            row("50121 OnPreReport B Tab", "yes"),
+            row("50120 OnPreReport B Tab", "record-not-known"),
+            row("50121 OnPreReport B Tab", "record-not-known"),
             row("50122 OnPreReport B Tab", "no"),
-            row("50123 OnPreXmlPort B Tab", "yes"),
+            row("50123 OnPreXmlPort B Tab", "record-not-known"),
         ]
     );
-    // The `yes` is an unknown temp state's, as 50105's below: not a claim that `D` is real in
-    // every build.
     assert_eq!(
         temp_states(&[(50120, "OnPreReport")]),
         [(
@@ -737,8 +738,7 @@ fn a_dataitem_temporary_in_one_arm_only_may_write_its_table() {
 /// never `no` (the bare operation and, on the symbol-only base, `Item.Delete()`: a name found
 /// nowhere). A base dataitem `UseTemporary` in one build only, and an extension dataitem
 /// `Item` (temporary) clashing with the base's `Item` (not): the table is known but not
-/// whether the record is temporary, and an unknown temp state counts as a table write
-/// (`rollup::classify`, `TempStateUnknown`), so `yes`, never `no`.
+/// whether the record is temporary, so the write is found, never `no` and no `yes` (ENG-1026).
 #[test]
 fn a_record_operation_on_an_unknown_base_dataitem_is_undecided() {
     assert_eq!(
@@ -754,8 +754,8 @@ fn a_record_operation_on_an_unknown_base_dataitem_is_undecided() {
             row("50103 OnAfterAfterGetRecord C Tab", "unknown"),
             row("50103 OnBeforeAfterGetRecord C Tab", "unknown"),
             row("50104 OnAfterAfterGetRecord B Tab", "unknown"),
-            row("50105 OnAfterAfterGetRecord B Tab", "yes"),
-            row("50106 OnAfterAfterGetRecord B Tab", "yes"),
+            row("50105 OnAfterAfterGetRecord B Tab", "record-not-known"),
+            row("50106 OnAfterAfterGetRecord B Tab", "record-not-known"),
             // sol r1: `Item.Delete()` on a base dataitem whose table is not known.
             row("50104 OnBeforeAfterGetRecord B Tab", "unknown"),
             // Two whole-object `#if` copies of a base report: ENG-669.
