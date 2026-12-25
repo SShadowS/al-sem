@@ -139,6 +139,10 @@ fn an_edge_goes_only_when_every_caller_hands_over_a_temporary_record() {
                 "A := 1 +\n#if CLEAN\n1\n#else\nFill(Row, 1)\n#endif\n;",
             )),
         ),
+        (
+            "a call in an array's second index",
+            with(&proc("procedure Two()", "A := M[1, Fill(Row, 1)];")),
+        ),
         ("lost code", with(&lost)),
         (
             "a caller split by `#if`",

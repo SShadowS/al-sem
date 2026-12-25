@@ -489,9 +489,9 @@ pub struct DeclaredCall {
 }
 
 impl DeclaredCall {
-    /// [`Self::property`] of a name in a routine's code (ENG-581): it stands in an `#if` inside an
-    /// expression, of which the body holds one arm at most, or in one that splits a statement and loses
-    /// the name. No property has this name.
+    /// [`Self::property`] of a name in a routine's code that its body may not hold (ENG-581): in an `#if`
+    /// inside an expression, of which the body holds one arm at most, in one that splits a statement and
+    /// loses the name, or (without any `#if`) in an array's second or later index. No property has this name.
     pub const IN_CODE: &'static str = "#if";
 
     #[must_use]

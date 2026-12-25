@@ -366,8 +366,8 @@ enum SetupOnly {
 /// The caller walk from `start` over `callers_of`, judging each root (a routine nobody calls) by
 /// `setup_root` (`Some(true)`: setup or test code, `Some(false)`: other code, `None`: not known,
 /// which keeps the site). `unseen` is asked at EVERY routine on the way up (ENG-312): `No` when
-/// an expression outside a routine may call it (a page, report or table is never setup or test
-/// code), `Unknown` when lost code may. Pure, so a test can drive it with a small `cap`.
+/// an expression al-sem does not follow may call it (a page, report or table is never setup or
+/// test code; ENG-581's names in a setup codeunit's own code count too), `Unknown` when lost code may. Pure, so a test can drive it with a small `cap`.
 fn setup_walk<'a>(
     start: &'a str,
     callers_of: impl Fn(&'a str) -> Vec<&'a str>,

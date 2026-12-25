@@ -2884,8 +2884,10 @@ fn resolved_target(
 /// taken by the filtered document. 2.20.0 (ENG-345, additive): the blocker kind
 /// `call-may-raise` and `payload.result.notChecked`; 2.19.0 was taken by the filtered document.
 /// 2.22.0 (ENG-322, additive): `payload.result.clientUserOnly` and `payload.result.assumedPageOpeners`;
-/// 2.21.0 was taken by the filtered document.
-pub const PROVE_SCHEMA_VERSION: &str = "2.22.0";
+/// 2.21.0 was taken by the filtered document. 2.24.0 (ENG-1095, additive):
+/// `payload.result.assumedCommitsNotIgnored` (`count`, `examples`, `kinds`) and the assumption
+/// `commits-not-ignored`; 2.23.0 was taken by the filtered document.
+pub const PROVE_SCHEMA_VERSION: &str = "2.24.0";
 
 /// A filtered prove document's `schemaVersion` (agent-tasks E1, additive:
 /// `payload.filter`, `payload.slice`, slice-shaped evidence rows). An
@@ -6073,7 +6075,15 @@ fn callers_document(
     crate::engine::result_header::tag_location_roles(&mut env);
     let json_text = serialize_document_value(env);
     let routine = header.qualified.clone();
-    let summary = serde_json::json!({
+    let mut row = serde_json::json!({
+        "routine": routine,
+        "selector": selector,
+        "stableId": header.stable_id,
+        "question": job.question_text,
+        "answer": a.answer.as_str(),
+    });
+    crate::engine::l5::callers_context::add_commit_assumptions(&mut row, a);
+    let mut summary = serde_json::json!({
         "kind": "prove",
         "routine": routine,
         "question": job.question_text,
@@ -6090,18 +6100,8 @@ fn callers_document(
         "analysis": h.as_ref().map(|h| h.analysis.human()),
         "followUps": result["followUps"],
     });
-    let summary = crate::engine::result_index::with_index(
-        summary,
-        "",
-        "",
-        vec![serde_json::json!({
-            "routine": routine,
-            "selector": selector,
-            "stableId": header.stable_id,
-            "question": job.question_text,
-            "answer": a.answer.as_str(),
-        })],
-    );
+    crate::engine::l5::callers_context::add_commit_assumptions(&mut summary, a);
+    let summary = crate::engine::result_index::with_index(summary, "", "", vec![row]);
     ProveRunResult {
         json_text,
         human_text,

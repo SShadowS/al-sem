@@ -387,7 +387,7 @@ pub(crate) fn hidden_class(
             "expression-caller",
             true,
             "an expression al-sem does not follow (a page field's source, a property value, an \
-             `#if` arm it does not read) may call it, and no call site shows that",
+             `#if` arm or an array index it does not read) may call it, and no call site shows that",
         ),
         // `unmodeledRecordTrigger` is no longer emitted (ENG-15 closed F5).
         _ => ("other", true, "a way to run no site shows"),

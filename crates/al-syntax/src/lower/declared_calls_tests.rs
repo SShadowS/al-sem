@@ -94,6 +94,37 @@ fn an_if_inside_an_expression_of_a_routine_gives_the_calls_of_every_arm() {
             &[".#if: One/0"],
         ),
         ("I := 1 +\n#if X\n2\n#else\nOne::A\n#endif\n;", &[]),
+        // Break: without `Pragma` or `Comment` among what the callee may stand behind.
+        (
+            "#if X\nOne(I,\n#else\n#pragma warning disable AL0432\n// old\nTwo(I,\n#pragma warning restore AL0432\n#endif\n2);",
+            &[".#if: One/1", ".#if: Two/1"],
+        ),
+        // Break: without `LogicalExpression`.
+        (
+            "#if X\nif One then\n#else\nif Ok and Two then\n#endif\nI := 1;",
+            &[".#if: One/-", ".#if: Ok/-", ".#if: Two/-"],
+        ),
+        // Break: without `IsExpression`.
+        (
+            "#if X\nif One then\n#else\nif Two is ILogger then\n#endif\nI := 1;",
+            &[".#if: One/-", ".#if: Two/-"],
+        ),
+        // The body holds an array's first index only. Break: without the `SubscriptExpression` arm.
+        ("I := M[1, One()];", &[".#if: One/0"]),
+        (
+            "M[2, 1 + One(), Two()] := I;",
+            &[".#if: One/0", ".#if: Two/0"],
+        ),
+        ("I := M[One()];\nI := M[One(), 1];\nTake(1, One());", &[]),
+        // Breaks: each byte left out of `may_index_twice`.
+        ("I := M[M[1], One()];", &[".#if: One/0"]),
+        ("I := M[1 /*]*/, One()];", &[".#if: One/0"]),
+        ("I := M[StrLen(']'), One()];", &[".#if: One/0"]),
+        ("I := M[\"]\", One()];", &[".#if: One/0"]),
+        (
+            "I := M[1\n#region ]\n, One()];\n#endregion",
+            &[".#if: One/0"],
+        ),
     ] {
         let got = of("codeunit 50100 C", body);
         if got != want {

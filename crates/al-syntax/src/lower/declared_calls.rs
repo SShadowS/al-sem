@@ -164,10 +164,19 @@ pub(super) fn collect(
         expressions,
         out: Vec::new(),
     };
-    if expressions || holds_preproc(node) {
+    if expressions || w.may_lose_a_name(node) {
         w.walk(node, None, ctx);
     }
     w.out
+}
+
+/// Whether `text` may hold an array index after a comma (`M[1, F()]`). Never a wrong `false`: anything
+/// that could hide the comma or the `]` counts too.
+fn may_index_twice(text: &str) -> bool {
+    text.match_indices('[').any(|(at, _)| {
+        let rest = &text.as_bytes()[at + 1..];
+        !matches!(rest.iter().find(|b| b",]['\"/#".contains(b)), Some(b']'))
+    })
 }
 
 struct Walk<'s> {
@@ -186,6 +195,11 @@ struct Place<'p> {
 }
 
 impl Walk<'_> {
+    /// Whether [`Self::code`] may find something in `node`.
+    fn may_lose_a_name(&self, node: RawNode) -> bool {
+        holds_preproc(node) || may_index_twice(node.text(self.source))
+    }
+
     fn walk(&mut self, node: RawNode, holder: Option<RawNode>, ctx: &[(String, bool)]) {
         if is_preproc_wrapper(node) {
             for (syms, live, items) in preproc_branches(node, self.source, ctx) {
@@ -250,9 +264,10 @@ impl Walk<'_> {
     /// ENG-581: the names in every `#if` inside an expression of a routine's code of which the lowerer
     /// reads one arm or none: a call in another arm is no call site. And the two names it loses where an
     /// `#if` splits a statement: a call's in another arm (`#if A F(1, #else G(1, #endif 2)`), and a
-    /// condition that is only a name (`#if A if F then #else if G then #endif`).
+    /// condition's without parentheses (`#if A if F then #else if G and H then #endif`). And the names in
+    /// an array's second and later index, which the body does not hold.
     fn code(&mut self, routine: RawNode, ctx: &[(String, bool)]) {
-        if !holds_preproc(routine) {
+        if !self.may_lose_a_name(routine) {
             return;
         }
         let at = Place {
@@ -273,14 +288,32 @@ impl Walk<'_> {
                     self.expression(n, at);
                     continue;
                 }
+                RawKind::SubscriptExpression => {
+                    let read = [FieldName::Object, FieldName::Index]
+                        .map(|f| n.field(f).map(|c| c.byte_range()));
+                    for c in &children {
+                        if !read.contains(&Some(c.byte_range())) {
+                            self.expression(*c, at);
+                        }
+                    }
+                }
                 RawKind::PreprocSplitCallStatement => {
-                    for pair in children.windows(2) {
+                    for (i, c) in children.iter().enumerate() {
                         if matches!(
-                            pair[0].kind(),
+                            c.kind(),
                             RawKind::PreprocIf | RawKind::PreprocElif | RawKind::PreprocElse
-                        ) {
+                        ) && let Some(callee) = children[i + 1..].iter().find(|c| {
+                            !matches!(
+                                c.kind(),
+                                RawKind::Comment
+                                    | RawKind::MultilineComment
+                                    | RawKind::Pragma
+                                    | RawKind::PreprocRegion
+                                    | RawKind::PreprocEndregion
+                            )
+                        }) {
                             // How many arguments does not matter here, only that it has some.
-                            self.callee(pair[1], Some(1), at, &mut Vec::new());
+                            self.callee(*callee, Some(1), at, &mut Vec::new());
                         }
                     }
                 }
@@ -301,6 +334,14 @@ impl Walk<'_> {
                                 | RawKind::KeywordIdentifier
                                 | RawKind::UnaryExpression
                                 | RawKind::ParenthesizedExpression
+                                | RawKind::LogicalExpression
+                                | RawKind::ComparisonExpression
+                                | RawKind::InExpression
+                                | RawKind::AdditiveExpression
+                                | RawKind::MultiplicativeExpression
+                                | RawKind::TernaryExpression
+                                | RawKind::IsExpression
+                                | RawKind::AsExpression
                         ) {
                             self.expression(*c, at);
                         }

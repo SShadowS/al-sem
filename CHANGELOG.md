@@ -32,10 +32,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Where an `#if` stands inside an expression (`X := 1 + #if A 1 #else Total() #endif;`, a list element, a `case`
   label, a call's last arguments), al-sem reads one arm at most. Where one splits a call or an `if`, it lost the other
-  arm's procedure name or a condition that is only a name. A routine called only there looked as if nobody called it.
+  arm's procedure name or a name without parentheses in its condition. And of an array's indexes it reads the first
+  (`Total := Matrix[1, Fill(Row)]`). A routine called only there looked as if nobody called it.
   It now counts as one that somebody al-sem does not see may call: for `prove`, `explain`, the code
   lens, d14 and test selection, and `alsem graph` marks it `expressionCaller`. The call itself still makes no edge,
   and an object run or a record operation in the arm that is not read still leaves no trace.
+- Still missed: a procedure or a receiver that an `#if` picks before shared parentheses
+  (`#if A Foo #else Bar #endif (1)`), and another overload that an `#if` inside the arguments picks.
 - The reason "an expression outside a routine may call it" now reads "an expression al-sem does not follow may call
   it".
 
@@ -77,8 +80,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `clientUserOnly: true`: the `no` is about a user in the client, not about a test that takes the page
   with a handler. `assumedPageOpeners` (`count`, `examples`): the `no` assumes that no caller the
   analysis can't see catches the error above the code named there, which may open any page. Both are in
-  the answer line too, which then starts with `no, under an assumption` instead of `no (every candidate decided)`:
-  such a `no` is not a proof. Every `no` under `--no-dependents` starts so, for all three callers' questions.
+  the answer line too. With `clientUserOnly` alone it reads `no (every candidate decided), for a user in the client`.
+  With `assumedPageOpeners` it starts with `no, under an assumption` instead: such a `no` is not a proof.
+  Every `no` under `--no-dependents` starts so, for all three callers' questions.
   `assumedPageOpeners` comes only with `--no-dependents`: without it, an error the
   opening code would get is `unknown` already, since an unloaded app may open the page.
 - `callers-have-pending-writes` and `callers-may-run-noninteractive` still stop at a page.
@@ -86,6 +90,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instructions, each time. The first question in a process that comes to code opening a page by a
   run-time number pays once more: `alsem` then works out what is above such code, and keeps it.
 - `prove`'s schema is 2.22.0. `scripts/verdict-check` counts these two kinds of `no` apart.
+
+### Fixed (ENG-1116: a report named in `roots.config.json` counted with one trigger only)
+
+- `prove callers-may-run-noninteractive` said a firm `no` for code that a job runs. An entry in `roots.config.json` names one
+  routine, but the job queue runs the whole report. An entry that names a trigger of a report or an xmlport as
+  `job-queue-entrypoint` or `web-service-exposed` now counts for the object's other triggers too, those of its extensions
+  included, and for a report's request page `OnInit`. The answer names the entry and the trigger it was written for.
+- The other triggers of a request page, `OnOpenPage` and `OnClosePage` included, now give `unknown` instead of `no`: whether
+  they run depends on how the report is started (measured on BC 28). So do the triggers of an xmlport's tables.
+- An entry whose name fits several triggers of one report or xmlport, such as `OnAfterGetRecord` with two data items, no
+  longer turns the answer for unrelated code into `unknown`. The message says which commands read
+  the entry as a run of the whole object, and which count only the first trigger. An entry that names a trigger of the
+  request page is read the same way: the report runs, the trigger itself may run.
+- An entry that names a trigger of an extension whose report or page is not loaded gives `unknown`: what else runs is not known.
+- An entry that names a page trigger: the page's other triggers, those of its parts and of its table now give `unknown`
+  instead of `no`, because it was not measured which of them a web service runs. Actions and lookups need a user and stay a `no`.
+- An entry that names a procedure or a codeunit's trigger still counts for that one only.
+- `impact` counts the same entries. **`policy check`, `fingerprint` and the other commands still read only the named trigger**; that is to be decided on its own.
+
+### Fixed (ENG-1109: a correct `roots.config.json` gave a warning on every run)
+
+- The `kinds-mismatch` warning now comes only when an entry claims a kind that the source should show and doesn't, for
+  example `event-subscriber` for a plain procedure. Until now it also came for a job queue entry or a published web
+  service, which live in data and are what the file is for, and for a kind the source shows and the file leaves out.
+- It now also comes for a routine the source gives no kind at all, such as a local procedure. That was silent.
+- The message has a new wording: `entry "x": the source of Post of …, Post(Integer), does not show event-subscriber`. It also
+  says what al-sem takes the routine for, if anything. The kinds still add up as
+  before, so no finding and no exit code changes.
+- `alsem policy check` no longer stops on an entry that names an event of a control add-in. It says that al-sem
+  does not read those events and so can't check the name; a misspelled name there gets the same message. An add-in that does not exist still stops it.
+
+### Fixed (ENG-1109: tests in a runtime package were read as plain procedures)
+
+- A dependency delivered as a runtime package now keeps `[Test]`, the test handlers (`[MessageHandler]` and the like) and
+  `[HandlerFunctions]` when al-sem rebuilds its AL. Its test procedures are tests everywhere, and a test is tied to its
+  handlers, as in a package with source. The text cache of every package and the base results
+  that `impact` keeps are made again once (extraction scheme 11).
 
 ### Changed (ENG-1108: commands say what of `roots.config.json` they do not use; `policy check` can now fail on it)
 
@@ -95,8 +136,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   word. The message names the entry and the reason. A file that can't be read at all stopped the check already.
 - Only a message, and no failure, when the file may well be right: the entry's app is not loaded; its app comes
   without source and the symbols don't list the routine; the code analysed leaves the routine of a
-  dependency out; or the name has several overloads, of which one counts. That last message says which one counts and
-  gives the `routineId` of the others.
+  dependency out; a file of the app has a syntax error, so the routine may be in it (the message names the file); the
+  routine belongs to an interface or a control add-in and has no code; the name is on a control add-in that exists,
+  whose events al-sem does not read; or the name has several overloads, of which one counts. That last message says
+  which one counts and gives the `routineId` of the others.
 - Parts of an entry that are ignored get a message too: an `externallyReachable` that is neither true nor false, and
   an `objectId` or `routineName` beside a `routineId`.
 - `analyze`, `events`, `diff`, `fingerprint`, `digest`, `prove` and `impact` show the same messages among their
@@ -116,6 +159,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   counts the temporary ones apart: `T (Modify 1) [medium]; 8 more on temporary records`. The text said
   `T (Insert 8, Modify 1) [medium]`, although each of those eight counts as `info`. The JSON
   `operations`, the severities, the ids and the fingerprints stay as they were.
+
+### Fixed (ENG-1095: a firm `no` about pending writes in a report's or XMLport's triggers)
+
+- `alsem prove … callers-have-pending-writes` said a firm `no` in a trigger of a report or XMLport, and in what it
+  calls, when nothing was written before the call in that trigger. The triggers of a data item or table element run
+  once per row, beside the object's other triggers, so an earlier row or another trigger may have written. The answer
+  is now `unknown` when one of them may write a stored record. That includes the triggers of an extension, what a
+  column's expression calls, an import that saves its rows itself (`AutoSave`), and the table triggers and event
+  subscribers such an import may run. It stays `no` when none of them writes, or when a `Commit` surely runs before
+  the call.
+- Which trigger runs first is not read: a report that writes only in `OnPostReport` gives `unknown` too.
+- **Not covered yet:** the row triggers of a page (`OnAfterGetRecord`, `OnAfterGetCurrRecord`). Whether they share a
+  transaction is not measured, so a `no` there can still be wrong (ENG-1111).
+
+### Fixed (ENG-1095: a `Commit` that does nothing counted as the end of the pending writes)
+
+- Under `[CommitBehavior(CommitBehavior::Ignore)]` or `InherentCommitBehavior = Ignore` a `Commit` does nothing, so
+  what was written before it is still pending. `alsem prove … callers-have-pending-writes` read the attribute only in
+  part: with one on the routine, on its object or on a routine above it, in a dependency too, such a `Commit` could
+  still give a firm `no`. It now looks past the `Commit`: a write it finds there gives `unknown` and names the
+  `Commit` and the procedure with the attribute; with no write the answer stays `no`. Under `CommitBehavior::Error`
+  the `Commit` raises an error, so the call after it never runs: a `Commit` in a loop or in an event subscriber no
+  longer gives `unknown` there.
+- An app loaded without source may set the attribute where nobody can see it, so what it calls gives `unknown` too and
+  names the app.
+- When the attribute can only get there through a link that may never run, the answer stays `no`, but says what it
+  assumes: `no, under an assumption — …, assuming that no CommitBehavior::Ignore comes through an opened page (…)`. The
+  links are a page opened without `RunModal`, whatever else an action's `RunObject` starts, a call whose target is not
+  known, a step of a configured workflow, and an app that is not loaded (with `--no-dependents` only the app whose event
+  a subscriber waits for; the text names the event). A page opened with `RunModal` counts as one that runs, its parts
+  and extensions included: measured on BC 28, the attribute holds for what runs as such a page opens and for what a user
+  clicks in it. So does a link the procedure with the attribute makes itself. Only the assumptions the `no` rests on are
+  named. JSON (prove 2.24.0, and explain's `callersContext`): `assumedCommitsNotIgnored` with `count`, `examples` and
+  `kinds`, and `commits-not-ignored` in `assumptions`.
+- **Not covered yet:** `Page.RunModal(0, Rec)` on a lookup page where no trigger runs as it opens, neither its own nor a
+  part's. The call does not lead to that page, so a `no` there can still be wrong (ENG-1117).
+
+### Fixed (ENG-1120: a control add-in made an app with source count as unknown code)
+
+- A control add-in has no AL source, so its procedures come from the package's symbols, for an app with source too. The
+  call graph took them for code nobody can read that may raise any event of the app. So `alsem prove … callers-…` could
+  say `unknown` in a subscriber to such an event where `no` is right, and `alsem impact` named a possible caller that
+  does not exist. An add-in runs only the triggers of its `usercontrol`; those stay entry points of their own. An app
+  without any source keeps the old rule.
+- In `alsem graph` the `opaqueBody` edges of such add-in procedures are gone. An event with subscribers that no loaded
+  code raises now carries `hiddenCallers: ["unraisedPublisher"]`: the platform raises it, or a test may. So new marks,
+  and new nodes and edges below these events, can appear in the export, and `alsem tests` counts the events among the
+  nodes it can't show covered. No test selection got smaller on the projects we measured.
 
 ### Fixed (ENG-1107: a broken `roots.config.json` gave a firm `no`)
 

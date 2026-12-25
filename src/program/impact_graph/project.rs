@@ -394,6 +394,12 @@ impl<'a> Builder<'a> {
                 },
             ));
         }
+        if self.site_start == Some("runmodal")
+            && matches!(&to, Key::Object(o) | Key::Start(o, _) if o.kind == ObjectKind::Page)
+        {
+            let at = self.sited.sites.len() as u32;
+            self.sited.modal_page_sites.push(at);
+        }
         self.sited.sites.push(site);
         match self.edges.entry((site.from, site.to, kind)) {
             std::collections::hash_map::Entry::Vacant(v) => {
@@ -1273,16 +1279,78 @@ impl<'a> Builder<'a> {
                 "opaqueBody",
             );
         }
+        if matches!(oid.kind, ObjectKind::Report | ObjectKind::XmlPort) {
+            self.row_code(oid, &members);
+        }
+    }
+
+    /// ENG-1095: what the rows of report or XMLport `oid`, with its extensions (`members`), run
+    /// besides its triggers ([`SitedGraph::row_code`], [`SitedGraph::rows_may_write_unseen`]).
+    fn row_code(&mut self, oid: &ObjectNodeId, members: &[&ObjectNodeId]) {
+        use crate::program::resolve::dataset::{DatasetMode, dataset_effects};
+        // No node: no link leaves the object, so no walk asks about it.
+        let Some(object) = self.sited.ix(&Key::Object(oid.clone())) else {
+            return;
+        };
+        let inp = self.inp;
+        let mut unseen = members.iter().any(|m| {
+            self.obj_by_id
+                .get(*m)
+                .is_none_or(|o| o.parse_incomplete || o.tier == TrustTier::SymbolOnly)
+        });
+        let mut runs: Vec<(RoutineNodeId, bool)> = Vec::new();
+        for (called, unnamed) in members
+            .iter()
+            .flat_map(|m| inp.facts.expression_callers.rows_of(m))
+        {
+            unseen |= unnamed;
+            runs.extend(called.iter().map(|r| (r.clone(), false)));
+        }
+        if oid.kind == ObjectKind::XmlPort {
+            let mode = DatasetMode::XmlPortRun;
+            for e in dataset_effects(oid, mode, inp.graph, inp.index, inp.surface) {
+                if !matches!(e.op, "Insert" | "Modify") {
+                    continue;
+                }
+                unseen |= e.temporary != Some(true) || e.table.is_none() || e.code_not_loaded;
+                for (routes, event) in [(e.triggers, false), (e.table_events, true)] {
+                    for r in routes {
+                        match r.target {
+                            RouteTarget::Routine(id) => runs.push((id, event)),
+                            _ => unseen = true,
+                        }
+                    }
+                }
+            }
+        }
+        if unseen {
+            self.sited.unseen_row_writes.push(object);
+            return;
+        }
+        for (id, event) in runs {
+            match self.sited.ix(&Key::Routine(id)) {
+                Some(r) => self.sited.row_code.push((object, r, event)),
+                None => self.sited.unseen_row_writes.push(object),
+            }
+        }
     }
 
     /// Rules 2-4 and the opaque-body edges, per routine.
     fn routine_rules(&mut self) {
         let inp = self.inp;
+        let without_source = super::apps_without_source(inp.graph);
         for r in inp.graph.routines.iter() {
             let from = Key::Routine(r.id.clone());
+            if inp.facts.ignores_commits.contains(&r.id)
+                && let Some(n) = self.sited.ix(&from)
+            {
+                self.sited.ignores_commits.push(n);
+            }
             if r.tier == TrustTier::SymbolOnly {
-                // Opaque body. A publisher's body only raises; its event flow says so.
-                if r.publisher_kind.is_none() {
+                // Opaque body. A publisher's body only raises; its event flow says so. A
+                // control add-in of an app with source is JavaScript: it runs no AL but the
+                // `usercontrol` triggers (`clientEvent`).
+                if r.publisher_kind.is_none() && without_source.contains(&r.id.object.app) {
                     self.simple(
                         from,
                         Key::Hub(Hub::Callbacks(r.id.object.app)),
@@ -1432,7 +1500,13 @@ impl<'a> Builder<'a> {
             .filter(|o| is_runnable(o.id.kind))
             .map(|o| o.id.clone())
             .collect();
-        for hub in hubs {
+        // ENG-1095: an app of only tables and extensions, loaded without source, has no hub (a
+        // package lists neither triggers nor local procedures): what it calls back is kept apart.
+        let without_hub: BTreeSet<Hub> = (super::apps_without_source(g).into_iter())
+            .map(Hub::Callbacks)
+            .filter(|h| !hubs.contains(h))
+            .collect();
+        for hub in hubs.into_iter().chain(without_hub.iter().cloned()) {
             let from = Key::Hub(hub.clone());
             let x = "hubExpansion";
             match &hub {
@@ -1525,7 +1599,12 @@ impl<'a> Builder<'a> {
                         }
                     }
                     for (to, kind) in targets {
-                        self.simple(from.clone(), to, kind, Conf::Open, x);
+                        if without_hub.contains(&hub) {
+                            let to = self.sited.node(&to);
+                            self.sited.calls_back.push((*app, to));
+                        } else {
+                            self.simple(from.clone(), to, kind, Conf::Open, x);
+                        }
                     }
                 }
             }
@@ -3132,6 +3211,36 @@ pub(crate) mod tests {
         );
         assert_eq!(o.node("SymCu.Api").symbol_only, Some(true));
         assert_eq!(o.node("SymCu.Api").source_path, None);
+    }
+
+    /// ENG-1120: a control add-in's procedures call back only in an app without source.
+    #[test]
+    fn an_add_in_of_an_app_with_source_does_not_call_back() {
+        for with_source in [false, true] {
+            let mut w = World::default();
+            let a = w.app("A");
+            let s = w.app("S");
+            w.deps.push((a, s));
+            let cu = w.obj(a, ObjectKind::Codeunit, 1, "Cu", TrustTier::Workspace);
+            let addin = w.obj(s, ObjectKind::ControlAddIn, 0, "Js", TrustTier::SymbolOnly);
+            let tier = if with_source {
+                TrustTier::EmbeddedSource
+            } else {
+                TrustTier::SymbolOnly
+            };
+            let publishes = w.obj(s, ObjectKind::Codeunit, 7, "Pub", tier);
+            let test = w.rtn(&cu, "TestIt");
+            let sub = w.rtn(&cu, "Sub");
+            let start = w.rtn(&addin, "Start");
+            let publisher = w.rtn_with(&publishes, "OnApi", |r| {
+                r.publisher_kind = Some(PublisherKind::Integration)
+            });
+            w.call(&test, &start, 1);
+            w.event(&publisher, &[&sub]);
+            let o = w.project(a);
+            let calls_back = o.0.edges.iter().any(|e| e.via == "opaqueBody");
+            assert_eq!(calls_back, !with_source);
+        }
     }
 
     /// ENG-142 (review, Fable and sol): a symbol-only app's callbacks hub reaches

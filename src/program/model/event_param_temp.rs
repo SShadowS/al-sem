@@ -7,7 +7,8 @@
 //! the language fixes who can raise it: only routines of the publisher's own
 //! object. If every such raise is resolved and passes a `temporary` record for
 //! that parameter, each subscriber's same-named parameter (AL binds subscriber
-//! parameters by NAME) is temporary on every path. Continia Core's
+//! parameters by NAME) is temporary whenever this event runs it. Not asked: whether
+//! another event or a direct call runs the subscriber too. Continia Core's
 //! `OnRequestAppFeatureInformation` is this shape: one raise, a
 //! `TempAppFeature` buffer.
 //!

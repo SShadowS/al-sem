@@ -1,13 +1,7 @@
 {
   "alsemVersion": "cli-b-v1",
   "deterministic": true,
-  "diagnostics": [
-    {
-      "code": "DIAG-discover",
-      "message": "[roots-config/kinds-mismatch] roots.config.json entry \"post-then-error-jobqueue\" disagrees with AST: ast-only=[\"public-procedure\"], config-only=[\"job-queue-entrypoint\"].",
-      "severity": "warning"
-    }
-  ],
+  "diagnostics": [],
   "generatedAt": "1970-01-01T00:00:00Z",
   "kind": "fingerprint-query",
   "payload": {
