@@ -871,6 +871,8 @@ pub fn program_event_graph(
                                             is_record: crate::program::body::ir_walk::is_record_type_str(&ty),
                                             table_name: crate::program::body::ir_walk::parse_record_table_name(&ty),
                                             type_text: ty,
+                                            // The registry does not keep the keyword; no reader asks an event row.
+                                            declared_temporary: false,
                                         }
                                     })
                                     .collect(),

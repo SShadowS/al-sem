@@ -1338,6 +1338,82 @@ fn sited_graph_follows_a_body_edit_default_mode() {
     sited_graph_follows_a_body_edit(false);
 }
 
+/// ENG-1026: what callers hand a routine is kept per revision (`HandedRecords::kept`). An edit of
+/// only a caller's body, a temporary argument to a stored one, changes the called routine's answer.
+#[test]
+fn what_a_caller_hands_over_follows_an_edit_of_the_caller() {
+    const SOURCE: &str = r#"table 50970 "HO Row"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+}
+codeunit 50971 "HO Ops"
+{
+    procedure Start()
+    var
+        TempRow: Record "HO Row" temporary;
+        Row: Record "HO Row";
+    begin
+        Put(TempRow);
+    end;
+
+    local procedure Put(var R: Record "HO Row" temporary)
+    begin
+        R.Insert();
+        AfterPut();
+    end;
+
+    local procedure AfterPut()
+    begin
+    end;
+}
+"#;
+    for low_mem in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path();
+        std::fs::write(
+            ws.join("app.json"),
+            r#"{"id":"97979797-0000-4000-8000-000000000097","name":"HO","publisher":"t","version":"1.0.0.0"}"#,
+        )
+        .unwrap();
+        std::fs::write(ws.join("Caller.al"), SOURCE).unwrap();
+        let s = Arc::new(
+            ResidentSession::new(ws.to_path_buf(), false, "test".into()).with_low_mem(low_mem),
+        );
+        let answer = || {
+            let p = s.pin_sited(Freshness::Fresh, &never).unwrap();
+            let rev = revision(&p);
+            let job = crate::engine::l5::prove::ProveJob {
+                detectors: crate::engine::l5::detectors::default_detectors(),
+                inputs: &rev.inputs,
+                routine_selector: "HO Ops.AfterPut",
+                question_text: "callers-have-pending-writes",
+                alsem_ver: "test",
+                deterministic: true,
+                single_app: false,
+                closed_world: false,
+                assume_no_dependents: true,
+                human: false,
+                detail: false,
+                out: None,
+                slice: None,
+                surface: Default::default(),
+            };
+            let out = rev.answer(&job, &Control::unreserved()).unwrap();
+            let [WriteAction::Stdout(bytes), ..] = &out.actions[..] else {
+                panic!("prove writes stdout first: {out:?}");
+            };
+            let doc: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+            let answer = &doc["payload"]["result"]["answer"];
+            answer.as_str().expect("an answer").to_string()
+        };
+        assert_eq!(answer(), "no", "low_mem={low_mem}: temporary");
+        edit(ws, "Put(TempRow)", "Put(Row)");
+        assert_eq!(answer(), "yes", "low_mem={low_mem}: stored");
+        assert_eq!(s.stats().last_build_class.as_deref(), Some("B"));
+    }
+}
+
 #[test]
 fn sited_graph_follows_a_body_edit_low_mem() {
     sited_graph_follows_a_body_edit(true);

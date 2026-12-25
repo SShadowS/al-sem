@@ -86,6 +86,7 @@
 1 src/engine/test_select/universe_tests.rs
 7 src/program/abi_ingest.rs
 2 src/program/attributes.rs
+1 src/program/body/features.rs
 10 src/program/body/ir_walk.rs
 9 src/program/build.rs
 2 src/program/graph.rs

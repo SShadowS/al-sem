@@ -95,8 +95,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use crate::engine::l4::cone_derived::ConeDerivedStore;
 use crate::engine::l5::full_summary::FullRoutineSummary;
 use crate::engine::l5::pending_writes::{
-    Before, ForwardSites, PendingCtx, UnknownCode, pending_of, sites_before_may, statement_site,
-    unknown_at,
+    Before, ForwardSites, Handed, PendingCtx, UnknownCode, pending_of, sites_before_may,
+    statement_site, unknown_at, written_through_arguments,
 };
 use crate::engine::l5::prove::{BlockerAnchor, ProveAnswer, ProveBlocker};
 use crate::engine::l5::traps::{
@@ -109,6 +109,7 @@ use crate::program::impact_graph::reverse::{
     WalkOptions, WalkScratch, WalkState, config_entries, walk_multi,
 };
 use crate::program::impact_graph::sited::{Anchor, Boundary, RECORD_OPS, flag};
+use crate::program::model::event_param_temp::event_param_names_match;
 use crate::program::model::workspace::{Model, ModelObject, ModelRoutine};
 use crate::program::resolve::background::{Starter, starter_of_site};
 
@@ -289,8 +290,15 @@ pub const BLOCKER_SAMPLES: usize = 5;
 /// Witnesses through an open site kept per answer.
 pub const OPEN_WITNESSES: usize = 3;
 
+/// ENG-1026: what a write that a summary leaves out is on (`pending_writes::hides_a_write`).
+const HIDDEN_WRITE: &str =
+    "a record that may be temporary (handed to an interface, or in a body that `#if` splits)";
+
 /// What a walk reads.
 pub struct CallersCx<'a> {
+    /// ENG-1026: the record that a routine's callers hand its parameter. A caller outside the
+    /// program is the walk's own blocker.
+    pub(crate) handed: crate::engine::l5::pending_writes::PassedTo<'a>,
     pub model: &'a Model,
     pub g: &'a SitedGraph,
     pub summaries: &'a HashMap<String, FullRoutineSummary>,
@@ -1401,9 +1409,52 @@ impl<'a, 'c> Visitor<'a, 'c> {
         table
             .map(|t| (self.ix.table(t).to_string(), true))
             .or_else(|| {
-                let (what, sure) = cd.code_only().unnamed_write_of(id)?;
+                let (what, sure) = self.unnamed_write_of(id)?;
                 Some((what.to_string(), sure))
             })
+    }
+
+    /// ENG-1026: [`Self::cone_write`] of `sub`, an event's subscriber. A write only on a record the
+    /// event hands it is sure only when that is a stored one: `raised_stored`, by the parameter's name.
+    fn subscriber_write(
+        &self,
+        sub: &ModelRoutine,
+        raised_stored: impl Fn(&str) -> bool,
+    ) -> Option<(String, bool)> {
+        let cd = self.cx.cone_derived;
+        let code = cd.code_only();
+        let written = code.written_parameters(&sub.id);
+        let stored = |t: &str| {
+            sub.record_variables.iter().any(|v| {
+                v.table_id.as_deref() == Some(t)
+                    && v.parameter_index.is_some_and(|i| written.contains(&i))
+                    && raised_stored(&v.name)
+            })
+        };
+        let only_handed: Vec<_> = code.written_only_through_parameters(&sub.id).collect();
+        let (doubted, sure): (Vec<_>, Vec<_>) = code
+            .physical_write_ids_of(&sub.id)
+            .partition(|id| only_handed.contains(id) && !stored(cd.resolve_res(*id)));
+        let first = |ids: Vec<_>| ids.into_iter().map(|id| cd.resolve_res(id)).min();
+        let named = |t: &str| self.ix.table(t).to_string();
+        let unnamed = self.unnamed_write_of(&sub.id);
+        match (first(sure), unnamed, first(doubted)) {
+            (Some(t), ..) => Some((named(t), true)),
+            (_, Some((what, true)), _) => Some((what.to_string(), true)),
+            (.., Some(t)) => Some((named(t), false)),
+            (_, unsure, _) => unsure.map(|_| ("a table that is not known".to_string(), false)),
+        }
+    }
+
+    /// `CodeCone::unnamed_write_of`, and (ENG-1026) a write the summary leaves out
+    /// ([`UnknownCode::hidden`]), never a sure one.
+    fn unnamed_write_of(&self, id: &str) -> Option<(&'static str, bool)> {
+        let hidden = || {
+            let hidden = self.cx.unknown?.hidden?;
+            hidden.contains(id).then_some((HIDDEN_WRITE, false))
+        };
+        let code = self.cx.cone_derived.code_only();
+        code.unnamed_write_of(id).or_else(hidden)
     }
 
     /// ENG-949: a write of `r` at a site `at` takes that has no table to name (IsolatedStorage, a
@@ -1448,7 +1499,7 @@ impl<'a, 'c> Visitor<'a, 'c> {
                 continue;
             };
             let code = self.cx.cone_derived.code_only();
-            let Some((what, sure)) = code.unnamed_write_of(to) else {
+            let Some((what, sure)) = self.unnamed_write_of(to) else {
                 continue;
             };
             let row = self.ix.by_id.get(to.as_str()).copied();
@@ -1530,7 +1581,16 @@ impl<'a, 'c> Visitor<'a, 'c> {
                 .map_or("a subscriber", |s| s.name.as_str());
             let who = format!("{sub}, a subscriber of the table event that {name} raises {when}");
             let key = format!("{call}~{}", e.to);
-            let table = self.cone_write(e.to);
+            // The event's record is the operation's.
+            let table = match ix.by_id.get(e.to) {
+                Some(sub) => self.subscriber_write(sub, |_| {
+                    ro.is_some_and(|o| {
+                        Handed::of(o.temp_state.get(r), &r.id, Some(self.cx.handed))
+                            == Handed::Physical
+                    })
+                }),
+                None => self.cone_write(e.to),
+            };
             let unknown = self.cx.unknown.is_some_and(|u| u.reach.contains(e.to));
             if before && unknown {
                 // It may commit what ran before the operation.
@@ -1674,7 +1734,13 @@ impl<'a, 'c> Visitor<'a, 'c> {
                 let Some(sub) = self.ix.row_for(g, o.to, None) else {
                     continue;
                 };
-                let wrote = self.cone_write(&sub.id);
+                // An event binds its parameters by name.
+                let wrote = self.subscriber_write(sub, |name| {
+                    r.parameters.iter().any(|p| {
+                        event_param_names_match(&p.name, name)
+                            && (self.cx.handed)(&r.id, p.index) == Handed::Physical
+                    })
+                });
                 // ENG-382 (design §4.1 (c)): a sibling whose cone may reach unknown code has
                 // every write open (it may commit them), and may end what is pending above.
                 let unknown = self
@@ -1716,26 +1782,34 @@ impl<'a, 'c> Visitor<'a, 'c> {
                     // The target may run first, so the publisher's frames stay firm on some
                     // path unless unknown code is below (sol r2 P2, Fable r2fix).
                     bits |= if u_in { UNCERTAIN } else { CANDIDATE };
-                } else if self.writes_only_through_arms(&sub.id) {
-                    self.block(
-                        crate::engine::l5::prove::CONFIGURED_DISPATCH,
-                        format!("{display}~{sd}"),
-                        format!(
-                            "sibling subscriber {sd} of the same event writes only through a \
-                             configured dispatch (subscribers run in an unknown order)"
-                        ),
-                        place,
-                    );
-                } else if wrote.is_some() {
-                    self.block(
-                        "effects-incomplete",
-                        format!("{display}~{sd}"),
-                        format!(
-                            "sibling subscriber {sd} of the same event may write a table that is \
-                             not known, unless its record is temporary"
-                        ),
-                        place,
-                    );
+                } else {
+                    if self.cx.cone_derived.code_and_arms().arms.may_write(&sub.id) {
+                        let only = if wrote.is_none() {
+                            "writes only"
+                        } else {
+                            "may write"
+                        };
+                        self.block(
+                            crate::engine::l5::prove::CONFIGURED_DISPATCH,
+                            format!("{display}~{sd}"),
+                            format!(
+                                "sibling subscriber {sd} of the same event {only} through a \
+                                 configured dispatch (subscribers run in an unknown order)"
+                            ),
+                            place.clone(),
+                        );
+                    }
+                    if let Some((t, false)) = wrote {
+                        self.block(
+                            "effects-incomplete",
+                            format!("{display}~{sd}"),
+                            format!(
+                                "sibling subscriber {sd} of the same event may write {t}, unless \
+                                 its record is temporary"
+                            ),
+                            place,
+                        );
+                    }
                 }
             }
             // A firm write is pending whatever else: the path counts its entries as firm.
@@ -1813,6 +1887,7 @@ impl<'a, 'c> Visitor<'a, 'c> {
         };
         let mut inside = Vec::new();
         let ix = self.ix;
+        let handed = self.cx.handed;
         for &ro in &ops {
             let Boundary::TriggerOf { op } = st.boundary else {
                 break;
@@ -1831,7 +1906,7 @@ impl<'a, 'c> Visitor<'a, 'c> {
             }
             if ["insert", "modify", "delete", "rename"].contains(&op_name.as_str()) {
                 let ts = ro.temp_state.get(r);
-                let temp = crate::program::body::features::temp_state_suppresses(ts);
+                let temp = Handed::of(ts, &r.id, Some(&handed)) == Handed::Temporary;
                 inside.push((
                     ro,
                     temp,
@@ -1848,7 +1923,9 @@ impl<'a, 'c> Visitor<'a, 'c> {
         let mixed = own.is_empty() && inside.iter().any(|x| x.1);
         // A call's result does not say whether its record is temporary (ENG-26).
         let doubtful = |ro: &crate::program::model::workspace::ModelRecordOperation| {
-            ro.temp_state.get(r).is_some_and(|t| t.kind == "unknown")
+            let state = ro.temp_state.get(r);
+            state.is_some_and(|t| t.kind == "unknown")
+                || Handed::of(state, &r.id, Some(&handed)) == Handed::Undecided
         };
         let sure = inside.iter().find(|x| !x.1 && !mixed && !doubtful(x.0));
         if let Some((ro, _, caller_dep)) = sure.copied() {
@@ -1910,6 +1987,8 @@ impl<'a, 'c> Visitor<'a, 'c> {
             collided: &self.ix.collided,
             clean: None,
             unknown: self.cx.unknown,
+            passed: Some(&handed),
+            buffers: None,
         };
         let target = body.id().to_string();
         // ENG-382 (design §4.1): the sites that may run unknown code (it may commit) are
@@ -2026,6 +2105,7 @@ impl<'a, 'c> Visitor<'a, 'c> {
                 || self
                     .unnamed_write(r, |s| wrep.sites.contains(s) && !certain(s), fwd_own)
                     .is_some());
+        let undecided = pending.undecided.first().filter(|_| !wrote).cloned();
         let src = wrote.then_some((wrep, pending));
         if let Some((wrep, pending)) = &src {
             let t = pending.tables.iter().next().map_or("", String::as_str);
@@ -2042,9 +2122,7 @@ impl<'a, 'c> Visitor<'a, 'c> {
                 .filter(|o| certain(&o.id))
                 .filter(|o| {
                     crate::engine::l5::op_classification::is_db_write(&o.op)
-                        && !crate::program::body::features::temp_state_suppresses(
-                            o.temp_state.get(r),
-                        )
+                        && Handed::of(o.temp_state.get(r), &r.id, Some(&handed)) == Handed::Physical
                 })
                 .min_by_key(|o| (o.source_anchor.start_line, o.source_anchor.start_column));
             self.next_write = own.map(|o| o.source_anchor.clone());
@@ -2082,8 +2160,15 @@ impl<'a, 'c> Visitor<'a, 'c> {
                         .filter(|cs| wrep.sites.contains(&cs.id) && certain(&cs.id))
                         .find_map(|cs| {
                             fwd_own.iter().find_map(|(s, callee)| {
-                                (s.as_deref() == Some(cs.id.as_str()) && writes_t(callee))
-                                    .then_some((cs, callee))
+                                let stored = |to: &ModelRoutine| {
+                                    written_through_arguments(r, cs, to, &pcx)
+                                        .get(t)
+                                        .is_none_or(|h| *h == Handed::Physical)
+                                };
+                                (s.as_deref() == Some(cs.id.as_str())
+                                    && writes_t(callee)
+                                    && ix.by_id.get(callee.as_str()).is_none_or(|to| stored(to)))
+                                .then_some((cs, callee))
                             })
                         });
                     match via {
@@ -2176,7 +2261,9 @@ impl<'a, 'c> Visitor<'a, 'c> {
                     .call_sites
                     .iter()
                     .any(|cs| cs.id == id && is_checked_run(cs, row));
-                (!run && self.writes_only_through_arms(to)).then_some((id, row))
+                // ENG-1026: whatever its code writes, which was a temporary record here.
+                let arms = self.cx.cone_derived.code_and_arms().arms;
+                (!run && arms.may_write(to)).then_some((id, row))
             })
         {
             self.block(
@@ -2198,6 +2285,18 @@ impl<'a, 'c> Visitor<'a, 'c> {
                 format!("{display}#{target}~unnamed"),
                 format!("{display}: {what}, unless it commits or its record is temporary"),
                 Some((a.source_unit_id.to_string(), a.start_line + 1)),
+            );
+        }
+        if let Some(t) = undecided {
+            self.block(
+                "effects-incomplete",
+                format!("{display}#{target}~handed"),
+                format!(
+                    "{display}: a write on {} before the call, unless the record its callers hand \
+                     over is temporary",
+                    self.ix.table(&t)
+                ),
+                at.clone(),
             );
         }
         // ENG-382: unknown code on the way to the site may have ended what the frames above
@@ -2616,9 +2715,10 @@ impl<'a, 'c> Visitor<'a, 'c> {
         }
         let calls: HashMap<&str, &PCallSite> =
             r.call_sites.iter().map(|c| (c.id.as_str(), c)).collect();
+        let handed = self.cx.handed;
         let own = r.record_operations.iter().filter(|o| {
             crate::engine::l5::op_classification::is_db_write(&o.op)
-                && !crate::program::body::features::temp_state_suppresses(o.temp_state.get(r))
+                && Handed::of(o.temp_state.get(r), &r.id, Some(&handed)) != Handed::Temporary
         });
         let stored = r.call_sites.iter().filter(|c| store_write_site(c));
         let called = out.fwd.iter().filter_map(|(site, to)| {

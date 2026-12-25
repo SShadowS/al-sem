@@ -587,6 +587,17 @@ pub(crate) fn assemble(
 
     // --- unreadable [EventSubscriber]s: a coverage gap wherever one may apply ---
     unreadable_subscriber_gaps(workspace, event_graph, &mut uncertainty_edges);
+    // --- a call that holds an `#if`: only one build's call is followed ---
+    for r in &workspace.routines {
+        let varying = r
+            .call_sites
+            .iter()
+            .filter(|cs| !cs.varying_names().is_empty());
+        uncertainty_edges.extend(varying.map(|cs| UncertaintyEdge {
+            from: r.id.clone(),
+            uncertainty: simple_uncertainty_cs(CALL_VARIES_BY_BUILD, &cs.id),
+        }));
+    }
     // --- code the parser lost: a coverage gap wherever it may run ---
     source_lost_gaps(workspace, &event_graph.lost_code, &mut uncertainty_edges);
     // --- a run of an object whose expressions al-sem does not follow (ENG-312 4b) ---
@@ -699,6 +710,11 @@ pub const BINDING_UNDECIDED: &str = "binding-undecided";
 /// the edge itself, so it keeps the kind off callers
 /// ([`super::db_effect_solver::is_callsite_local_kind`]).
 pub const METHOD_MAYBE_NOT_FOLLOWED: &str = "method-maybe-not-followed";
+
+/// ENG-1026: the uncertainty kind of a call that holds an `#if`
+/// ([`crate::program::body::features::PCallSite::varying_names`]): al-sem reads one call there,
+/// another build may make another, so what it runs is never fully known.
+pub const CALL_VARIES_BY_BUILD: &str = "call-varies-by-build";
 
 /// The uncertainty kind of a routine that may run, or be, code the parser lost
 /// (ENG-593, [`crate::program::model::events::LostCode`]).

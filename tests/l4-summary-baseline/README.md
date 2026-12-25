@@ -197,6 +197,18 @@ CDO_WS=<path> ENFORCE_CDO_WS=1 L4_CANONICAL_DUMP=/tmp/l4-cdo.txt \
 
 ## Re-freeze log
 
+- **2026-12-24, ENG-1026** (`temporary` on a `var` parameter is no proof). Whole-program
+  `35338170…` -> `859ea94c…`; reverse index unchanged. Measured by dumping the canonical
+  serialization with master's program (reproduces the old digest exactly) and with the new one.
+  18.4 % of the routines moved, none added or removed, and only in the temp state of `db_effects`
+  rows. Every moved row has one of three causes, each read at the source:
+  - 48.2 % of the rows, `|u` -> `|f`: two reads in one body that an `#if` splits. Their records are
+    local and stored, and the body has no `with`, so the declarations count again.
+  - 48.1 %, `|u` -> `|t`: two inserts reached only through an interface call, which hands over a
+    local temporary record. The records a call through an interface hands over are now followed.
+  - 3.8 %, `|t` -> `|pN`, or `|pN` beside `|t`, or `|f`: the record is a parameter declared
+    `var ... temporary`, or is handed on to one, so its state is the caller's. The `|f` rows are a
+    stored record that a caller hands to such a parameter, the defect this change is about.
 - **2026-10-07, engine-switch S8 gap 1** (`408926b3`, a table method's `Rec` follows its
   receiver's temp state). `90d246d6…` -> `c771d616…`. Measured by dumping the canonical
   serialization at `f221d190` (matches the old digest) and at the branch head. 6.1 % of the

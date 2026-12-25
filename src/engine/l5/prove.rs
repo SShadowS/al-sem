@@ -782,6 +782,11 @@ fn build_obligation_blockers(
                         "an object run here has expressions outside its routines (a field's \
                          source, a property value) that may call code the engine does not follow",
                     ),
+                    (
+                        crate::engine::l4::combined_graph::CALL_VARIES_BY_BUILD,
+                        "a call here holds an #if, so another build may call other code that the \
+                         engine does not follow",
+                    ),
                 ]
                 .into_iter()
                 .filter(|(k, _)| has(k))
@@ -897,11 +902,33 @@ pub(crate) const UI_TYPES: &[&str] = &[
 /// insensitive) or by number, the two ways [`name_or_id_matches`] matches a
 /// write. An extension stub is not a table.
 fn names_a_known_table(model: &crate::program::model::workspace::Model, query: &str) -> bool {
+    tables_named(model, query).next().is_some()
+}
+
+/// The tables [`names_a_known_table`] finds.
+fn tables_named<'a>(
+    model: &'a crate::program::model::workspace::Model,
+    query: &'a str,
+) -> impl Iterator<Item = &'a crate::program::model::workspace::ModelTable> {
     let q = query.trim();
-    model.workspace.tables.iter().any(|t| {
+    model.workspace.tables.iter().filter(move |t| {
         !t.is_extension_stub
             && (t.name.eq_fold_identifier(q) || t.id.rsplit('/').next().is_some_and(|n| n == q))
     })
+}
+
+/// ENG-1047: whether every table `question` asks about is `TableType = Temporary` wherever it is
+/// declared, in every build: it has no rows in the database, so nothing writes it, whatever else
+/// may run.
+fn asks_only_temporary_tables(
+    model: &crate::program::model::workspace::Model,
+    question: &ProveQuestion,
+) -> bool {
+    let ProveQuestion::WritesTable { table } = question else {
+        return false;
+    };
+    let mut tables = tables_named(model, table).peekable();
+    tables.peek().is_some() && tables.all(|t| t.is_temporary)
 }
 
 /// Case-insensitive match of `query` against the resourceDisplay or the
@@ -1174,6 +1201,13 @@ fn configured_blockers(entry: &DigestEntryFull, question: &ProveQuestion) -> Vec
 /// ENG-1056: the blocker kind of a row that runs only on a lost table.
 pub(crate) const LOST_TABLE: &str = "record-table-lost";
 
+/// The blocker kind of a write on a record the caller chooses (G25), and (ENG-1026) of a row that
+/// runs only if such a record is not temporary.
+pub(crate) const TEMP_BY_CALLER: &str = "temp-state-depends-on-caller";
+
+/// ENG-1026: the blocker kind of a write on a record that is not known, so it may be temporary.
+pub(crate) const RECORD_LOST: &str = "record-not-known";
+
 /// ENG-1056: whether an answer to one of `asks` may read a live row of `effects`: a superset of
 /// the rows [`evaluate_may_question`] and [`evaluate_must_question`] match.
 pub(crate) fn reads_a_row(
@@ -1253,7 +1287,7 @@ fn lost_blockers(
     }
     seen.into_iter()
         .map(|l| ProveBlocker {
-            kind: LOST_TABLE,
+            kind: l.kind,
             detail: l.detail.clone(),
             anchor: l.at.as_ref().map(|(file, line, column)| BlockerAnchor {
                 source_kind: "source".to_string(),
@@ -1333,7 +1367,7 @@ fn evaluate_may_question(
             .iter()
             .filter(|e| is_table_write(e, table) && writes_caller_dependent(e))
             .map(|e| ProveBlocker {
-                kind: "temp-state-depends-on-caller",
+                kind: TEMP_BY_CALLER,
                 detail: caller_dependent_detail(e),
                 anchor: Some(BlockerAnchor {
                     source_kind: e.evidence.source_kind.to_string(),
@@ -1530,7 +1564,7 @@ const CALLER_DEPTH: usize = 6;
 
 /// G25: `writes-table`'s caller-dependent writes (G17b), asked in the frames of
 /// the routine's callers in the loaded world. A write that a caller's frame
-/// resolves to anything but a temporary record (`known(false)`, `unknown`)
+/// resolves to a stored record (`known(false)`; ENG-1026: not `unknown`, which may be temporary)
 /// is a table write the routine MAY make, through that caller; one that is
 /// still `parameter-dependent` there climbs to that caller's callers, up to
 /// [`CALLER_DEPTH`] levels. Returns, per effect index of `entry`, the first
@@ -1592,11 +1626,7 @@ pub(crate) fn resolve_caller_dependent_writes(
                     };
                     let join =
                         temp_states.for_effect(stable, &eff.origin_operation_ids, eff.effect_is_kt);
-                    let persistent = join
-                        .states
-                        .iter()
-                        .any(|s| matches!(s, TempStateKind::Known(false) | TempStateKind::Unknown));
-                    if persistent {
+                    if join.states.contains(&TempStateKind::Known(false)) {
                         out.insert(
                             i,
                             CallerRef {
@@ -1825,7 +1855,16 @@ impl TableQuestions<'_> {
             &field_guarded,
             self.world,
         );
-        note_loaded_subscribers(&mut result, self.entry, self.cone_events);
+        if asks_only_temporary_tables(self.model, &question) {
+            // Nothing is assumed for it either.
+            result.answer = ProveAnswer::No;
+            result.evidence = None;
+            result.blocked_by = None;
+            result.obligations.answer_relies_on_world = false;
+            result.obligations.flow_assumed.clear();
+        } else {
+            note_loaded_subscribers(&mut result, self.entry, self.cone_events);
+        }
         result.obligations.universe = crate::engine::l5::literal_reach::universe_words(self.model);
         Ok(TableAnswer {
             result,
@@ -2775,8 +2814,10 @@ fn resolved_target(
 /// `transactionContextReason`; 2.12.0 was taken by the filtered document. 2.15.0 (ENG-591,
 /// additive): `payload.result.candidateSelectors` and `payload.routine.declarations`; 2.14.0
 /// was taken by the filtered document, which has neither. 2.16.0 (ENG-1056, additive): the
-/// blocker kind `record-table-lost`.
-pub const PROVE_SCHEMA_VERSION: &str = "2.16.0";
+/// blocker kind `record-table-lost`. 2.18.0 (ENG-1026, additive): the
+/// coverage reason `call-varies-by-build` and the blocker kind `record-not-known`; 2.17.0 was
+/// taken by the filtered document.
+pub const PROVE_SCHEMA_VERSION: &str = "2.18.0";
 
 /// A filtered prove document's `schemaVersion` (agent-tasks E1, additive:
 /// `payload.filter`, `payload.slice`, slice-shaped evidence rows). An
@@ -2785,7 +2826,8 @@ pub const PROVE_SCHEMA_VERSION: &str = "2.16.0";
 /// 2.12.0: `volatile` (round-2 G44), as unfiltered.
 /// 2.14.0: ENG-762's additions, as unfiltered 2.13.0.
 /// 2.17.0: ENG-1056's blocker kind, as unfiltered 2.16.0.
-pub const PROVE_SLICE_SCHEMA_VERSION: &str = "2.17.0";
+/// 2.19.0: ENG-1026's coverage reason and blocker kind, as unfiltered 2.18.0.
+pub const PROVE_SLICE_SCHEMA_VERSION: &str = "2.19.0";
 
 /// Build the DocumentEnvelope<"prove", ProvePayload> as a serde_json::Value,
 /// then serialize with serialize_document_value (sorted keys, null-drop, trailing \n).
@@ -5132,7 +5174,9 @@ fn prove_view(cx: &mut ViewCx<'_>, job: &ProveJob<'_>) -> Result<ProveRunResult,
     let pointers = ObligationPointers::of(entry, prove_result.obligations.world);
     // Agent-tasks E1: a filtered question answers over the slice's sites,
     // under the unfiltered answer's obligations.
-    let filtered = slice.as_ref().map(|s| match &s.between {
+    let always_no = asks_only_temporary_tables(cx.view().model(), &parsed_question);
+    let judged = slice.as_ref().filter(|_| !always_no);
+    let filtered = judged.map(|s| match &s.between {
         Some(b) if b.knob_cone_truncated || b.knob_analysis_gaps => {
             // Test knobs (review r3 item 4): set the obligations, the guards'
             // own inputs.
@@ -5814,7 +5858,11 @@ pub(crate) fn callers_answer(
             )
         });
     let names = crate::engine::l5::routine_rollup::RoutineNames::new(model, &[]);
+    let handed = |routine: &str, i: u32| {
+        crate::engine::l5::pending_writes::HandedRecords::kept(model, det).of(routine, i)
+    };
     let ccx = CallersCx {
+        handed: &handed,
         model,
         g,
         summaries: &det.summaries,
@@ -6277,6 +6325,7 @@ mod tests {
             conditional: Vec::new(),
             arm_places: Default::default(),
             lost_unsaid: None,
+            ops_run: Default::default(),
         }
     }
 

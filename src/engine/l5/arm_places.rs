@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 
 use crate::engine::l4::capability_cone::RUN_COMMIT;
 use crate::engine::l5::digest::{HopAnchor, edge_from, edge_to};
-use crate::engine::l5::literal_reach::{CodeReach, LiteralReach, LiveTree, TrapVerdict};
+use crate::engine::l5::literal_reach::{CodeReach, LiteralReach, LiveTree, OpenTree, TrapVerdict};
 use crate::engine::l5::snapshot::CapabilitySnapshot;
 use crate::engine::l5::terminal_facts::{TerminalRecord, TerminalTemp};
 use crate::engine::line_base::shown;
@@ -206,6 +206,9 @@ pub(crate) struct Walks<'p, 't> {
     pub uncut_tree: Option<&'p LiveTree<'t>>,
     pub code: &'p LiteralReach<'t>,
     pub code_tree: Option<&'p LiveTree<'t>>,
+    /// The root's searches that do not assume the loaded subscribers are all: over every edge, and
+    /// over code's.
+    pub open: &'p [OpenTree<'p, 't>; 2],
     /// The behaviors a commit runs under (`commit_scope`), on every edge and on code.
     pub uncut_commits: Option<&'p crate::engine::l5::commit_scope::CbGraph<'t>>,
     pub code_commits: Option<&'p crate::engine::l5::commit_scope::CbGraph<'t>>,
@@ -244,8 +247,9 @@ pub(crate) fn arm_places<'t>(
 ) -> ArmPlaces {
     use crate::engine::l5::commit_scope::{CbGraph, E, N};
     let mut out = ArmPlaces::default();
+    let [open, code_open] = w.open;
     let found = match (w.uncut_tree, w.code_tree) {
-        (Some(u), Some(c)) => w.uncut.places_beyond(u, w.code, c, root),
+        (Some(u), Some(c)) => w.uncut.places_beyond(u, w.code, c, code_open),
         _ => None,
     };
     let Some(found) = found else {
@@ -264,9 +268,9 @@ pub(crate) fn arm_places<'t>(
     };
     // An operation no loaded subscriber lets an arm run, but another could. One code may run so
     // too is code's: its own answer names the assumption.
-    match w.uncut.open_world_sites(root, true) {
+    match open.sites(w.uncut_tree) {
         Some(sites) => {
-            let code = (!sites.is_empty()).then(|| w.code.open_world_sites(root, false));
+            let code = (!sites.is_empty()).then(|| code_open.sites(None));
             let code = code.flatten().unwrap_or_default();
             for (owner, site) in sites.difference(&code) {
                 if !site.is_empty() && in_workspace(owner) {
@@ -288,6 +292,7 @@ pub(crate) fn arm_places<'t>(
         classes.peek().is_some() && classes.all(|s| s.temp_state == TempStateKind::Known(true))
     };
     let mut in_arms: Option<HashSet<&'t str>> = None;
+    let mut entering = None;
     // (type, record, decided); an error waits for its trap verdict.
     let mut places: Vec<(&'static str, TerminalRecord<'t>, bool)> = Vec::new();
     let mut raised: Vec<(&'static str, TerminalRecord<'t>, bool)> = Vec::new();
@@ -336,6 +341,13 @@ pub(crate) fn arm_places<'t>(
                     .contains(r.owner))
         {
             continue;
+        }
+        // ENG-1026: one every route hands a temporary record writes nothing.
+        if let (TerminalTemp::ParameterDependent(i), Some(tree)) = (&r.temp, w.uncut_tree) {
+            let entering = entering.get_or_insert_with(|| w.uncut.entering(tree));
+            if w.uncut.only_temporary(entering, root, r.owner, *i) {
+                continue;
+            }
         }
         let decided = decided && !by_param;
         if crate::engine::l5::digest_cli::is_error_row_type(r.effect_type) {

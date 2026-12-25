@@ -11,19 +11,16 @@
 //! At L2 a record-typed PARAMETER is already present in
 //! `enclosing_record_variables`, so a forwarded-param arg's binding ALREADY
 //! carries `source_temp_state` = that param's own temp_state:
-//!   - `var Rec ... temporary` (keyword)      -> Known(true)
-//!   - `var Rec ...` (keyword-less by-var)     -> ParameterDependent(caller idx)
-//!   - by-value `Rec`                          -> Known(false)
+//!   - `var Rec ...`, `temporary` or not        -> ParameterDependent(caller idx) (ENG-1026)
+//!   - by-value `Rec`                          -> Known(false), `temporary`: Known(true)
 //!
 //! Task 8 RE-SYMBOLIZES the PD case: a callee PD substituted through a
-//! forwarded keyword-less by-var caller param becomes
+//! forwarded by-var caller param becomes
 //! `ParameterDependent(caller_param_index)` — chaining the symbolic dependency
-//! UPWARD instead of dropping it to Unknown. The keyword case already yields
-//! Known(true); the by-value case Known(false).
+//! UPWARD instead of dropping it to Unknown.
 //!
 //! SOUNDNESS: re-symbolizing PD->PD only PROPAGATES the symbolic dependency; it
-//! never invents Known(true). A forwarded keyword param yields Known(true)
-//! ONLY because its source param IS Known(true). A PD chasing itself around a
+//! never invents Known(true). A PD chasing itself around a
 //! recursive cycle never gains Known (monotone) and the fixed point converges.
 //!
 //! Same harness as `tests/temp_state_substitution.rs` (Task 7).
@@ -102,14 +99,72 @@ fn is_pd(ts: &PDbEffectTempState, idx: u32) -> bool {
     matches!(ts, PDbEffectTempState::ParameterDependent { parameter_index } if *parameter_index == idx)
 }
 
-// --- (a) keyword param forwarded -> Known(true) -----------------------------
-
+/// ENG-1026: an implementation's parameter is the argument in the same place of the interface call.
 #[test]
-fn keyword_param_forwarded_resolves_known_true() {
-    // A(var Buf: Record X temporary) forwards Buf to Helper(var Rec) which does
-    // Rec.Modify() (PD(0)). A's binding for the arg is the temporary keyword
-    // param -> source_temp_state Known(true). The inherited effect in A must be
-    // Known(true).
+fn an_interface_call_binds_every_implementation() {
+    let states = |argument: &str| -> Vec<PDbEffectTempState> {
+        let src = format!(
+            r#"
+table 50215 "TS8 Rec"
+{{
+    fields {{ field(1; "No."; Code[20]) {{ }} }}
+    keys {{ key(PK; "No.") {{ }} }}
+}}
+
+interface "TS8 Sink"
+{{
+    procedure Put(N: Integer; var R: Record "TS8 Rec");
+}}
+
+codeunit 50215 "TS8 One" implements "TS8 Sink"
+{{
+    procedure Put(N: Integer; var R: Record "TS8 Rec")
+    begin
+        R.Modify();
+    end;
+}}
+
+codeunit 50216 "TS8 Two" implements "TS8 Sink"
+{{
+    procedure Put(N: Integer; var R: Record "TS8 Rec")
+    begin
+        R.Modify();
+    end;
+}}
+
+codeunit 50217 "TS8 Caller"
+{{
+    procedure A(Sink: Interface "TS8 Sink"; var Own: Record "TS8 Rec")
+    var
+        TempR: Record "TS8 Rec" temporary;
+        R: Record "TS8 Rec";
+    begin
+        Sink.Put(1, {argument});
+    end;
+}}
+"#
+        );
+        let proj = project(&src);
+        let inherited = inherited_effects(&proj, "Modify").into_iter();
+        inherited.map(|e| e.temp_state.clone()).collect()
+    };
+    let all = |argument: &str, want: &dyn Fn(&PDbEffectTempState) -> bool| {
+        let got = states(argument);
+        assert!(
+            !got.is_empty() && got.iter().all(want),
+            "{argument}: {got:?}"
+        );
+    };
+    all("TempR", &|s| is_known(s, true));
+    all("R", &|s| is_known(s, false));
+    all("Own", &|s| is_pd(s, 1));
+}
+
+// --- (a) a by-value keyword param is a copy, a var one its caller's record --
+
+/// ENG-1026: `A` forwards its second parameter to `Helper(var Rec)`, whose `Modify` is PD(0).
+#[test]
+fn only_a_by_value_keyword_param_is_known_temporary() {
     let src = r#"
 table 50210 "TS8 Rec"
 {
@@ -124,30 +179,29 @@ codeunit 50210 "TS8 Kw"
         Rec.Modify();
     end;
 
-    procedure A(var Buf: Record "TS8 Rec" temporary)
+    procedure A(N: Integer; var Buf: Record "TS8 Rec" temporary)
     begin
         Helper(Buf);
     end;
 }
 "#;
-    let proj = project(src);
-    let inh = inherited_effects(&proj, "Modify");
-    assert!(
-        !inh.is_empty(),
-        "expected an inherited Modify effect in A; got: {:?}",
-        op_effects(&proj, "Modify")
-    );
-    assert!(
-        inh.iter().any(|e| is_known(&e.temp_state, true)),
-        "forwarded temporary-keyword param must resolve Known(true); got: {:?}",
-        op_effects(&proj, "Modify")
-    );
-    assert!(
-        !inh.iter()
-            .any(|e| matches!(e.temp_state, PDbEffectTempState::ParameterDependent { .. })),
-        "no inherited effect may keep a callee-frame PD index; got: {:?}",
-        op_effects(&proj, "Modify")
-    );
+    for (src, by_value) in [
+        (src.to_string(), false),
+        (src.replace("var Buf", "Buf"), true),
+    ] {
+        let proj = project(&src);
+        let inh = inherited_effects(&proj, "Modify");
+        assert!(
+            !inh.is_empty()
+                && inh.iter().all(|e| if by_value {
+                    is_known(&e.temp_state, true)
+                } else {
+                    is_pd(&e.temp_state, 1)
+                }),
+            "by value: {by_value}; got: {:?}",
+            op_effects(&proj, "Modify")
+        );
+    }
 }
 
 // --- (b) keyword-less by-var param forwarded -> PD(caller index) ------------

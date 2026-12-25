@@ -40,8 +40,8 @@ use std::collections::HashSet;
 use crate::engine::l5::confidence::to_confidence;
 use crate::engine::l5::detector_context::DetectorContext;
 use crate::engine::l5::detectors::{
-    anchor_of, anchor_within, before_anchor, is_known_temp_var, normalize_load_field_arg,
-    primary_key_field_names_lc,
+    anchor_of, anchor_within, before_anchor, is_known_temp, is_known_temp_var,
+    normalize_load_field_arg, primary_key_field_names_lc,
 };
 use crate::engine::l5::finding::{
     Evidence, EvidenceStep, Finding, FindingConfidence, FixOption, id_list,
@@ -257,10 +257,9 @@ pub fn detect_d56(
             // different row, not the redundant re-write of the cursor's own row
             // the premise describes, and the `Copy := Cursor` assignment itself is
             // an in-memory struct copy with no SQL round-trip. Skip.
-            let src_is_temp = routine
-                .record_variables
-                .iter()
-                .any(|rv| al_syntax::fold_identifier(&rv.name) == rhs_lc && is_known_temp_var(rv));
+            let src_is_temp = routine.record_variables.iter().any(|rv| {
+                al_syntax::fold_identifier(&rv.name) == rhs_lc && is_known_temp_var(rv, routine)
+            });
             if src_is_temp {
                 skipped_source_temp += 1;
                 continue;
@@ -270,8 +269,7 @@ pub fn detect_d56(
             // the write is no SQL round-trip (a `SourceTableTemporary` page's
             // `Rec`, a `temporary` local). The write op carries the temp state
             // (the model forces the page's implicit `Rec` ops to known-temp).
-            if crate::program::body::features::temp_state_suppresses(write.temp_state.get(routine))
-            {
+            if is_known_temp(write, routine) {
                 skipped_target_temp += 1;
                 continue;
             }

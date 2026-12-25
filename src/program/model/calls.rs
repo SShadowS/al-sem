@@ -362,6 +362,9 @@ pub struct ResolvedCalls {
     /// page field's source, a property value). It makes no edge, so "no edge reaches it"
     /// is no "nobody calls it" for them. Set at attach; empty without a program build.
     pub expression_called: std::sync::Arc<std::collections::HashSet<String>>,
+    /// ENG-1026: a workspace-only build of an app that declares dependencies. Set at attach; read
+    /// it through [`Self::misses_dependency_calls`].
+    pub(crate) dependencies_left_out: bool,
 }
 
 /// ENG-762: the sites of the model's rows that lie in an arm of a catalogued configured
@@ -488,6 +491,7 @@ pub(crate) struct CallsParts<'a> {
     pub platform_sites: &'a PlatformSites,
     pub configured: &'a ConfiguredSites,
     pub expression_called: &'a std::collections::HashSet<String>,
+    pub dependencies_left_out: bool,
 }
 
 impl ResolvedCalls {
@@ -506,6 +510,7 @@ impl ResolvedCalls {
             platform_sites: Default::default(),
             configured: Default::default(),
             expression_called: Default::default(),
+            dependencies_left_out: false,
         }
     }
 
@@ -520,6 +525,14 @@ impl ResolvedCalls {
     #[must_use]
     pub fn is_cut(&self) -> bool {
         matches!(self.coverage, Coverage::Cut { .. })
+    }
+
+    /// Whether a declared dependency may make calls this store does not hold: it is cut (every
+    /// cross-app model is, a missing dependency included), or the build read the workspace alone.
+    /// Ask it, with `dependency_may_run_test`, before "these are all its callers".
+    #[must_use]
+    pub fn misses_dependency_calls(&self) -> bool {
+        self.is_cut() || self.dependencies_left_out
     }
 
     /// Whether this store keeps the edges of callers in app `app_guid`: always when
@@ -581,6 +594,7 @@ impl ResolvedCalls {
             platform_sites,
             configured,
             expression_called,
+            dependencies_left_out,
         } = self;
         // Mutable: its fields are filled after the split, which asks it `keeps`.
         let mut cut = ResolvedCalls::new(
@@ -601,6 +615,7 @@ impl ResolvedCalls {
         cut.platform_sites = platform_sites;
         cut.configured = configured;
         cut.expression_called = expression_called;
+        cut.dependencies_left_out = dependencies_left_out;
         (cut, dependency)
     }
 
@@ -617,6 +632,7 @@ impl ResolvedCalls {
             platform_sites,
             configured,
             expression_called,
+            dependencies_left_out,
         } = self;
         CallsParts {
             edges,
@@ -629,6 +645,7 @@ impl ResolvedCalls {
             platform_sites,
             configured,
             expression_called,
+            dependencies_left_out: *dependencies_left_out,
         }
     }
 

@@ -460,7 +460,15 @@ impl Job for ExplainJob<'_> {
                         cx.view().model(),
                         &[],
                     );
+                    let handed = |routine: &str, i: u32| {
+                        crate::engine::l5::pending_writes::HandedRecords::kept(
+                            cx.view().model(),
+                            det,
+                        )
+                        .of(routine, i)
+                    };
                     let ccx = crate::engine::l5::callers_context::CallersCx {
+                        handed: &handed,
                         model: cx.view().model(),
                         g,
                         summaries: &det.summaries,
@@ -3373,6 +3381,7 @@ fn empty_entry(rid: &str) -> DigestEntryFull {
         conditional: Vec::new(),
         arm_places: Default::default(),
         lost_unsaid: None,
+        ops_run: Default::default(),
     }
 }
 

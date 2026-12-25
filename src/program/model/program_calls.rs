@@ -698,6 +698,12 @@ fn attach_program_calls_with(
         });
         std::sync::Arc::new(called.map(|(r, _)| r.id.clone()).collect())
     };
+    let snap = program.body().ctx.snapshot();
+    calls.dependencies_left_out = program.meta().scope() == ProgramScope::Workspace
+        && snap
+            .apps
+            .iter()
+            .any(|u| u.id == snap.workspace_app && !u.declared_deps.is_empty());
     // Engine-switch S4.2: the detector event graph, from the same program build;
     // each row's node is `row_nodes.node_of` (#160 step 11b §4.2).
     let mut events = {

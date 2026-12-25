@@ -383,6 +383,7 @@ fn wide_others<'t>(
                 w.pending.other.extend(p.other);
                 arms.extend(p.arm_tables);
                 w.pending.by_arm.extend(p.by_arm);
+                w.pending.undecided.extend(p.undecided);
             }
             // ... and so is every other callee of its dispatch, the ones after the span member
             // included.
@@ -398,6 +399,7 @@ fn wide_others<'t>(
             );
             w.pending.other.extend(siblings.other);
             w.pending.by_arm.extend(siblings.by_arm);
+            w.pending.undecided.extend(siblings.undecided);
             w.by_routine
                 .insert(rid.clone(), tables.union(&arms).count());
             w.pending.tables.extend(tables);
@@ -529,6 +531,7 @@ pub(super) fn judge(
         wide.other.extend(own.other);
         wide.arm_tables.extend(own.arm_tables);
         wide.by_arm.extend(own.by_arm);
+        wide.undecided.extend(own.undecided);
         return Judged {
             clauses,
             wide_complete,

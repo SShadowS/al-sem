@@ -1437,10 +1437,16 @@ fn query_effects_rules_out_no_operation_an_arm_runs() {
         t.contains("[no code route runs it; a configured workflow may]"),
         "{t}"
     );
-    assert!(!t.contains("[ruled out by literal arguments]"), "{t}");
+    assert!(
+        !t.contains("[ruled out by literal arguments: no known route runs it]"),
+        "{t}"
+    );
     let (routes, t) = judged("");
     assert_eq!(routes.get("onlyConfiguredDispatch"), None, "{routes}");
-    assert!(t.contains("[ruled out by literal arguments]"), "{t}");
+    assert!(
+        t.contains("[ruled out by literal arguments: no known route runs it]"),
+        "{t}"
+    );
 }
 
 /// A filtered `prove` counts a site as one "the literal arguments never run" only when no arm
@@ -1542,15 +1548,18 @@ fn a_place_code_may_reach_is_not_said_to_be_the_workflows_alone() {
         "--all",
     ]);
     assert!(!t.contains("no code route runs it"), "{t}");
-    assert!(!t.contains("[ruled out by literal arguments]"), "{t}");
+    assert!(
+        !t.contains("[ruled out by literal arguments: no known route runs it]"),
+        "{t}"
+    );
 }
 
 /// `ArmMaybe` never runs `Drop`'s delete by code; an arm does only if a subscriber that is not
 /// loaded sets its flag. `prove` says so beside "never run", and `query effects` does not call
-/// the delete ruled out.
+/// the delete ruled out, nor (ENG-1026) the read before it.
 ///
 /// Breaks: `add_arms` without the open-world search over every edge -> no such words;
-/// `arm_places` without it -> "ruled out".
+/// `arm_places` without it -> "ruled out"; so for `OpsRun` -> the read alone.
 #[test]
 fn a_place_an_arm_may_run_through_a_subscriber_is_not_ruled_out() {
     let (_t, ws) = edited(&[
@@ -1564,7 +1573,7 @@ fn a_place_an_arm_may_run_through_a_subscriber_is_not_ruled_out() {
         ),
         (
             "    procedure CommitIt()\n",
-            "    procedure Drop(Do: Boolean)\n    var\n        DeepLog: Record \"WF Deep Log\";\n    begin\n        if Do then\n            DeepLog.Delete();\n    end;\n\n    procedure CommitIt()\n",
+            "    procedure Drop(Do: Boolean)\n    var\n        DeepLog: Record \"WF Deep Log\";\n    begin\n        if Do then begin\n            if DeepLog.FindFirst() then;\n            DeepLog.Delete();\n        end;\n    end;\n\n    procedure CommitIt()\n",
         ),
         (
             "    procedure LoopArm()\n",
@@ -1595,40 +1604,53 @@ fn a_place_an_arm_may_run_through_a_subscriber_is_not_ruled_out() {
         "human",
         "--all",
     ]);
-    assert!(!t.contains("[ruled out by literal arguments]"), "{t}");
+    assert!(t.contains("FindFirst"), "precondition: {t}");
+    assert!(
+        !t.contains("[ruled out by literal arguments: no known route runs it]"),
+        "{t}"
+    );
     assert!(!t.contains("no code route runs it"), "{t}");
 }
 
 /// Code runs `Put`'s insert on a temporary record only; the arm runs it on a real one. The place
-/// is counted as not decided. When no arm calls `Put`, it is no place of the workflow's, and when
-/// code hands `Put` a real record too, it is the code's.
+/// is counted as not decided. When no arm calls `Put`, or the arm hands it a temporary record too
+/// (ENG-1026), it is no place of the workflow's, and when code hands `Put` a real record too, it is
+/// the code's.
 ///
-/// Breaks: `arm_places` skipping every place code runs -> no count; without the walk from the
-/// arms -> a count with no arm calling it; without `code_on_temporary` -> a count for the code's.
+/// Breaks: `arm_places` skipping every place code runs -> no count; without `only_temporary` -> a
+/// count for the arm's temporary record; without `code_on_temporary` -> a count for the code's; a
+/// `var` parameter that says `temporary` taken as temporary -> no count in the last row.
 #[test]
 fn a_place_code_runs_only_on_temporary_records_is_counted() {
     let put = "        Deep.Put(DeepLog);\n";
-    for (arm, code, undecided) in [(put, "TempLog", 1), ("", "TempLog", 0), (put, "DeepLog", 0)] {
+    let put_temporary = "        Deep.Put(TempLog);\n";
+    for (arm, code, keyword, undecided) in [
+        (put, "TempLog", "", 1),
+        ("", "TempLog", "", 0),
+        (put_temporary, "TempLog", "", 0),
+        (put, "DeepLog", "", 0),
+        (put, "TempLog", " temporary", 1),
+    ] {
         let arm = format!("        Deep.Work();\n{arm}        Deep.CommitIt();\n");
         let root = "    procedure TempPlace()\n    var\n        DeepLog: Record \"WF Deep Log\";\n        TempLog: Record \"WF Deep Log\" temporary;\n        Deep: Codeunit \"WF Deep\";\n        Handling: Codeunit \"Workflow Response Handling\";\n        StepInstance: Record \"Workflow Step Instance\";\n        V: Variant;\n    begin\n        DeepLog.Insert();\n        Deep.Put(TempLog);\n        Handling.ExecuteResponse(V, StepInstance, V);\n    end;\n\n    procedure LoopArm()\n";
         let root = root.replace("Put(TempLog)", &format!("Put({code})"));
+        let procedure = format!(
+            "    procedure Put(var L: Record \"WF Deep Log\"{keyword})\n    begin\n        L.Insert();\n    end;\n\n    procedure CommitIt()\n"
+        );
         let (_t, ws) = edited(&[
             (
                 "    local procedure PostIt(var Variant: Variant)\n    var\n",
-                "    local procedure PostIt(var Variant: Variant)\n    var\n        DeepLog: Record \"WF Deep Log\";\n",
+                "    local procedure PostIt(var Variant: Variant)\n    var\n        DeepLog: Record \"WF Deep Log\";\n        TempLog: Record \"WF Deep Log\" temporary;\n",
             ),
             ("        Deep.Work();\n        Deep.CommitIt();\n", &arm),
-            (
-                "    procedure CommitIt()\n",
-                "    procedure Put(var L: Record \"WF Deep Log\")\n    begin\n        L.Insert();\n    end;\n\n    procedure CommitIt()\n",
-            ),
+            ("    procedure CommitIt()\n", &procedure),
             ("    procedure LoopArm()\n", &root),
         ]);
         let doc = json(&ws, &["explain"], "TempPlace", &["--detail"]);
         let places = &doc["cards"][0]["effects"]["conditionalPlaces"];
         assert_eq!(
             places["placesNotDecided"], undecided,
-            "{code}, {arm}: {places}"
+            "{code}{keyword}, {arm}: {places}"
         );
         // The arm's own insert, in `Work`, is named either way.
         assert_eq!(places["effects"][0]["type"], "COMMIT", "{places}");

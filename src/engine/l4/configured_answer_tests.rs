@@ -2295,6 +2295,153 @@ fn callers_pending_writes_keep_rule_a() {
     assert_eq!(got, want);
 }
 
+/// Routines that write a temporary record their caller hands over, then run the workflow, whose
+/// arm writes a stored `CF Log`: the same table (`SaveSame`, `SaveDeep` one call further down,
+/// `SaveBoth` with a stored write by code), another (`SaveOther`), and no workflow (`SaveAlone`).
+pub(super) const BUFFERS: &str = "codeunit 52896 \"CF Buffers\"
+{
+    procedure Same()
+    var
+        TempLog: Record \"CF Log\" temporary;
+    begin
+        SaveSame(TempLog);
+        AskSame();
+    end;
+
+    procedure Other()
+    var
+        TempResponse: Record \"Workflow Response\" temporary;
+    begin
+        SaveOther(TempResponse);
+        AskOther();
+    end;
+
+    procedure Alone()
+    var
+        TempLog: Record \"CF Log\" temporary;
+    begin
+        SaveAlone(TempLog);
+        AskAlone();
+    end;
+
+    procedure Deep()
+    var
+        TempLog: Record \"CF Log\" temporary;
+    begin
+        SaveDeep(TempLog);
+        AskDeep();
+    end;
+
+    procedure Both()
+    var
+        TempLog: Record \"CF Log\" temporary;
+    begin
+        SaveBoth(TempLog);
+        AskBoth();
+    end;
+
+    local procedure SaveDeep(var TempLog: Record \"CF Log\" temporary)
+    begin
+        SaveSame(TempLog);
+    end;
+
+    local procedure SaveBoth(var TempLog: Record \"CF Log\" temporary)
+    var
+        StepInstance: Record \"Workflow Step Instance\";
+    begin
+        StepInstance.Insert();
+        SaveSame(TempLog);
+    end;
+
+    local procedure AskDeep()
+    begin
+    end;
+
+    local procedure AskBoth()
+    begin
+    end;
+
+    local procedure SaveSame(var TempLog: Record \"CF Log\" temporary)
+    var
+        Approver: Codeunit \"CF Approver\";
+    begin
+        TempLog.Insert();
+        Approver.Approve();
+    end;
+
+    local procedure SaveOther(var TempResponse: Record \"Workflow Response\" temporary)
+    var
+        Approver: Codeunit \"CF Approver\";
+    begin
+        TempResponse.Insert();
+        Approver.Approve();
+    end;
+
+    local procedure SaveAlone(var TempLog: Record \"CF Log\" temporary)
+    begin
+        TempLog.Insert();
+    end;
+
+    local procedure AskSame()
+    begin
+    end;
+
+    local procedure AskOther()
+    begin
+    end;
+
+    local procedure AskAlone()
+    begin
+    end;
+}
+
+codeunit 52808 \"CF Outer\"";
+
+/// ENG-1026: a routine that writes only a temporary record it was handed, and runs a workflow,
+/// may leave the arm's stored write pending: no `no`.
+#[test]
+fn an_arms_write_beside_a_temporary_one_is_no_absence() {
+    let t = edited(&[("ws/src/Callers.al", "codeunit 52808 \"CF Outer\"", BUFFERS)]);
+    let ask = |target: &str| {
+        let routine = format!("CF Buffers.{target}");
+        let ws = t.path().join("ws");
+        prove_with(&ws, &routine, "callers-have-pending-writes", None, true)
+    };
+    let targets = ["AskSame", "AskOther", "AskDeep", "AskAlone", "AskBoth"];
+    let got = targets.map(|target| {
+        let v = ask(target);
+        let by_arm = blocker_kinds(&v).iter().any(|k| k == "configured-dispatch");
+        (target, answer(&v).to_string(), by_arm)
+    });
+    let want = [
+        ("AskSame", "unknown", true),
+        ("AskOther", "unknown", true),
+        ("AskDeep", "unknown", true),
+        ("AskAlone", "no", false),
+        ("AskBoth", "yes", false),
+    ]
+    .map(|(t, a, b)| (t, a.to_string(), b));
+    assert_eq!(got, want);
+    let evidence = ask("AskBoth")["payload"]["result"]["evidence"].to_string();
+    assert!(evidence.contains("Workflow Step Instance"), "{evidence}");
+
+    // And for what the routine itself writes: its one caller hands over a temporary record.
+    let writes = ["SaveSame", "SaveDeep", "SaveAlone"].map(|routine| {
+        let ws = t.path().join("ws");
+        let routine = format!("CF Buffers.{routine}");
+        answer(&prove_with(
+            &ws,
+            &routine,
+            "writes-table:CF Log",
+            None,
+            true,
+        ))
+        .to_string()
+    });
+    assert_ne!(writes[0], "no", "{writes:?}");
+    assert_ne!(writes[1], "no", "{writes:?}");
+}
+
 /// Commits after a write that runs only through an arm (in the routine, in its caller, in a
 /// sibling subscriber), by code, by both, and after none.
 const COMMITS: &str = "codeunit 52899 \"CF Commits\"

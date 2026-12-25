@@ -66,9 +66,9 @@ use crate::engine::l4::param_guard::{
 use crate::engine::l5::capability_query::reachable_coverage;
 use crate::engine::l5::full_summary::FullRoutineSummary;
 use crate::engine::l5::pending_writes::{
-    Before, ForwardSites, Pending, PendingCtx, RunCleanCones, UnknownCode, forward_sites,
-    is_checked_run, pending_of, pending_of_written, pending_runs_first, pending_sibling,
-    rows_before, sibling_pending, sites_before, sites_before_where, toward_sites,
+    Before, CallerBuffers, ForwardSites, Handed, Pending, PendingCtx, RunCleanCones, UnknownCode,
+    forward_sites, is_checked_run, pending_of, pending_of_written, pending_runs_first,
+    pending_sibling, rows_before, sibling_pending, sites_before, sites_before_where, toward_sites,
 };
 use crate::engine::l5::reverse_call_graph::ReverseCallGraph;
 use crate::program::body::features::{PCallSite, PCallee};
@@ -149,6 +149,10 @@ pub struct TransactionSpan {
     /// site in a configured dispatch's arm (the dispatcher's own transaction). SORTED.
     /// `transactionContext` leaves them out; d8, d9 and d50 still read them (ENG-778).
     pub pending_arm_tables: Vec<String>,
+    /// ENG-1026: a write into a buffer of its routine's callers is pending too, which counts only
+    /// if the buffer is a stored record after all. The detectors take the author's word that it is
+    /// not, so no list above holds its table; `transactionContext` does not.
+    pub pending_in_buffer: bool,
     /// The events published before the Commit. SORTED.
     /// Shared texts, as `publishes_events` (ENG-114: 221,464 names on CDO).
     pub pending_events: Vec<SharedStr>,
@@ -1026,6 +1030,7 @@ struct PendingAt {
     pending_by_arm: bool,
     pending_arm_unlisted: usize,
     pending_arm_tables: Vec<String>,
+    pending_in_buffer: bool,
     coverage_complete: bool,
     /// ENG-830: each span member's pending table count, the wide read's where it reads wide.
     pending_physical_by_routine: BTreeMap<String, usize>,
@@ -1304,6 +1309,7 @@ fn add_dispatch_siblings<'a>(
             };
             let (p, may) = sibling_pending(e.to.as_str(), inputs.pending);
             member.by_arm.extend(p.by_arm);
+            member.undecided.extend(p.undecided);
             if !may {
                 continue;
             }
@@ -1504,6 +1510,7 @@ fn span_template<'c>(
                 member.other.extend(p.other);
                 member.arm_tables.extend(p.arm_tables);
                 member.by_arm.extend(p.by_arm);
+                member.undecided.extend(p.undecided);
             }
             add_dispatch_siblings(
                 rid,
@@ -1520,6 +1527,7 @@ fn span_template<'c>(
             pending_others.events.extend(member.events);
             pending_others.other.extend(member.other);
             pending_others.by_arm.extend(member.by_arm);
+            pending_others.undecided.extend(member.undecided);
         }
         let once = once::template(seed, &visited, &span_roots, scratch.truncated, inputs);
         cache.insert(
@@ -1578,6 +1586,7 @@ pub(crate) fn compute_transaction_spans(
         None,
         &CommitDeclarers::default(),
         &HashMap::new(),
+        None,
     )
 }
 
@@ -1585,6 +1594,7 @@ pub(crate) fn compute_transaction_spans(
 /// proven to fire each target once, a member's own gap after its target is not the span's.
 /// `commit_declarers` ([`commit_declarers_of`]) lets a checked run's span read past a Commit an
 /// Ignore may suppress (ENG-850), and says what an explicit seed's Commit may do (ENG-854).
+/// `buffers`: the writes left out on the author's word (ENG-1026).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn compute_transaction_spans_with_gaps(
     routines: &[ModelRoutine],
@@ -1597,6 +1607,7 @@ pub(crate) fn compute_transaction_spans_with_gaps(
     site_gaps: Option<&SiteGaps<'_>>,
     commit_declarers: &CommitDeclarers,
     extended_pages: &HashMap<&str, &str>,
+    buffers: Option<CallerBuffers<'_>>,
 ) -> Vec<TransactionSpan> {
     let mut spans: Vec<TransactionSpan> = Vec::new();
 
@@ -1706,6 +1717,10 @@ pub(crate) fn compute_transaction_spans_with_gaps(
             &typed_callees,
         ),
     };
+    let handed = |r: &str, i: u32| match buffers {
+        Some(b) if b.params.contains(&(r.to_string(), i)) => Handed::Buffer,
+        _ => Handed::Physical,
+    };
     let pending = PendingCtx {
         fwd: &fwd,
         routines: &routine_by_id,
@@ -1714,6 +1729,8 @@ pub(crate) fn compute_transaction_spans_with_gaps(
         collided: &collided,
         clean: Some(&clean),
         unknown: unknown.as_ref(),
+        passed: Some(&handed),
+        buffers,
     };
     let inputs = SpanInputs {
         out_edges: &out_edges,
@@ -1867,6 +1884,9 @@ pub(crate) fn compute_transaction_spans_with_gaps(
                 pending_by_arm: by_arm,
                 pending_arm_unlisted: arm_unlisted,
                 pending_arm_tables: arm_tables.into_iter().collect(),
+                pending_in_buffer: !t.pending_others.undecided.is_empty()
+                    || !own.undecided.is_empty()
+                    || !j.wide.undecided.is_empty(),
                 coverage_complete,
                 pending_physical_by_routine: by_routine,
             }
@@ -1935,6 +1955,7 @@ pub(crate) fn compute_transaction_spans_with_gaps(
                 pending_by_arm,
                 pending_arm_unlisted,
                 pending_arm_tables,
+                pending_in_buffer,
                 coverage_complete,
                 pending_physical_by_routine,
             } = pending_at(t, seed, commit_operation_id, &before);
@@ -1965,6 +1986,7 @@ pub(crate) fn compute_transaction_spans_with_gaps(
                 pending_by_arm,
                 pending_arm_unlisted,
                 pending_arm_tables,
+                pending_in_buffer,
                 pending_events: share(&pending_events),
                 pending_physical_by_routine,
             });
@@ -2009,6 +2031,7 @@ pub(crate) fn compute_transaction_spans_with_gaps(
                 pending_by_arm,
                 pending_arm_unlisted,
                 pending_arm_tables,
+                pending_in_buffer,
                 coverage_complete,
                 pending_physical_by_routine,
             } = pending_at(t, r, &cs.id, &before);
@@ -2037,6 +2060,7 @@ pub(crate) fn compute_transaction_spans_with_gaps(
                 pending_by_arm,
                 pending_arm_unlisted,
                 pending_arm_tables,
+                pending_in_buffer,
                 pending_events: share(&pending_events),
                 pending_physical_by_routine,
             });
@@ -2451,6 +2475,7 @@ mod tests {
                 given.then_some(&gaps),
                 &CommitDeclarers::default(),
                 &HashMap::new(),
+                None,
             );
             assert_eq!(spans.len(), 1, "one span");
             spans[0].coverage_complete
@@ -2635,6 +2660,7 @@ mod tests {
             Some(&gaps),
             &CommitDeclarers::default(),
             &HashMap::new(),
+            None,
         );
         assert_eq!(spans.len(), 1, "one span");
         assert!(
@@ -2817,6 +2843,54 @@ mod tests {
             .expect("the checked run's span")
             .pending_other;
         assert!(other.is_empty(), "{other:?}");
+    }
+
+    /// The platform and other apps run a trigger too, so its callers are never all seen. Stated by
+    /// hand: the same `local` routine as a procedure and as a trigger. `UnresolvedCalls` leaves
+    /// triggers to this rule (ENG-1026).
+    #[test]
+    fn a_trigger_is_never_closed() {
+        let source = r#"
+codeunit 50901 "E1026 C"
+{
+    [CommitBehavior(CommitBehavior::Ignore)]
+    procedure Go()
+    begin
+        Walk();
+    end;
+
+    local procedure Walk()
+    begin
+        Commit();
+    end;
+}
+"#;
+        let mut m =
+            crate::program::model::program_calls::assemble_and_resolve_inline_program_default(
+                &[("src/C.al".to_string(), source.to_string())],
+                "11111111-0000-0000-0000-000000001026",
+            );
+        let graph = crate::engine::l5::detector_context::build_detector_context(
+            &m,
+            crate::engine::l5::registry::substrate::ALL,
+        )
+        .ctx()
+        .graph
+        .clone();
+        let mut closed_as = |kind: &str| {
+            let rows = &mut m.workspace.routines;
+            let walk = rows
+                .iter_mut()
+                .find(|r| r.name == "Walk")
+                .expect("declared");
+            walk.kind = kind.to_string();
+            let id = walk.id.clone();
+            commit_declarers_of(&m, &BTreeSet::new(), &graph)
+                .closed
+                .contains(&id)
+        };
+        assert!(closed_as("procedure"), "the precondition");
+        assert!(!closed_as("trigger"));
     }
 
     /// ENG-22 review round 4: a helper whose cone follows an edge its forward

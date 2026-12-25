@@ -295,6 +295,40 @@ codeunit 50206 "G6 Open Cond"
     );
 }
 
+/// ENG-1026: blocks nested past the parser's depth limit lose the `Open` of the stored table, so the
+/// one that is left proves nothing. Break: b52 (a body with a lost statement is trusted).
+#[test]
+fn an_open_in_a_lost_statement_is_no_proof_of_temporary() {
+    let src = r#"
+table 50206 "G6 Item7"
+{
+    fields { field(1; Id; Integer) { } }
+    keys { key(PK; Id) { } }
+}
+
+codeunit 50206 "G6 Open Lost"
+{
+    procedure Lost()
+    var
+        RecRef: RecordRef;
+    begin
+        RecRef.Open(Database::"G6 Item7", true);
+        {begin}
+        RecRef.Open(Database::"G6 Item7");
+        {end}
+        RecRef.DeleteAll();
+    end;
+}
+"#
+    .replace("{begin}", &"begin ".repeat(140))
+    .replace("{end}", &"end; ".repeat(140));
+    let resolved = assemble_and_resolve_inline_program_default(&[al("G6OpenLost", &src)], APP_GUID);
+    let routine = resolved
+        .routine_by_name("Lost")
+        .expect("Lost must be resolved");
+    assert_eq!(routine.first_record_op_temp_known("RecRef"), None);
+}
+
 /// The other branch opens it non-temporary → Unknown.
 #[test]
 fn open_temporary_on_one_branch_only_stays_unknown() {

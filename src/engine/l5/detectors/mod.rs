@@ -2432,8 +2432,62 @@ pub(crate) fn whole_set_advance<'a>(
 /// always sets `{kind:"unknown"}`) is NOT a known-temp. Shared by d1 and d2
 /// (and mirrors d33's inline gate): an op provably on a temporary record does no
 /// physical-db work. `routine` owns `op`.
+///
+/// ENG-1026: the keyword on a `var` parameter proves nothing, as its caller may pass a physical record.
+/// The detectors still take the author's word for it; d1 asks the callers.
 pub(crate) fn is_known_temp(op: &ModelRecordOperation, routine: &ModelRoutine) -> bool {
-    crate::program::body::features::temp_state_suppresses(op.temp_state.get(routine))
+    is_temp_or_declared(op.temp_state.get(routine), routine)
+}
+
+/// ENG-1026: whether the table-event subscriber `to` exits first thing for a temporary record, in every
+/// `#if` arm. It does nothing for an operation on one. The graph keeps the edge where only the callers
+/// say the record is temporary, so a detector that asks what an operation runs has to ask this too.
+pub(crate) fn exits_for_a_temporary_record(ctx: &DetectorContext, to: &str) -> bool {
+    use crate::program::table_event_guard::EntryExits;
+    ctx.routine_by_id.get(to).is_some_and(|r| {
+        let rows = ctx.arm_rows.rows_or(to, r);
+        rows.iter()
+            .all(|r| r.table_event_exits.contains(EntryExits::TEMPORARY_REC))
+    })
+}
+
+/// ENG-1026: whether the `table-event` edge from operation `op` of `from` to `to` runs nothing: the
+/// operation's record is temporary and [`exits_for_a_temporary_record`]. Known as such, proven by its
+/// callers, or a parameter declared so that no caller is seen to hand a stored record: the author's
+/// word, as a caller may not be known. Needs `substrate::CLOSED_WORLD_TEMP`.
+pub(crate) fn table_event_runs_nothing(
+    ctx: &DetectorContext,
+    from: &str,
+    op: &str,
+    to: &str,
+) -> bool {
+    let temporary = || {
+        let routine = ctx.routine_for_site(from, op)?;
+        let op = routine.record_operations.iter().find(|o| o.id == op)?;
+        let state = op.temp_state.get(routine);
+        let params = &ctx.closed_world_temp_params;
+        // Known: `prove_event_param_temps` settles a state after the edges are built.
+        Some(
+            crate::program::body::features::temp_state_suppresses(state)
+                || crate::engine::l5::closed_world_temp::pd_state_proven_temp(state, from, params),
+        )
+    };
+    exits_for_a_temporary_record(ctx, to) && temporary() == Some(true)
+}
+
+/// [`is_known_temp`] of a `state` in `routine`.
+pub(crate) fn is_temp_or_declared(
+    state: Option<&crate::program::body::features::PTempState>,
+    routine: &ModelRoutine,
+) -> bool {
+    let declared = state
+        .filter(|s| s.kind == "parameter-dependent")
+        .and_then(|s| s.parameter_index)
+        .is_some_and(|i| {
+            let mut params = routine.parameters.iter();
+            params.any(|p| p.index == i && p.declared_temporary)
+        });
+    declared || crate::program::body::features::temp_state_suppresses(state)
 }
 
 /// ENG-541: lower `finding` to `info`, and say why, when every one of `ops` works on a record that
@@ -2520,8 +2574,9 @@ pub(crate) fn anchor_within(inner: &PAnchor, outer: &PAnchor) -> bool {
 /// cursor re-write).
 pub(crate) fn is_known_temp_var(
     rv: &crate::program::model::workspace::ModelRecordVariable,
+    routine: &ModelRoutine,
 ) -> bool {
-    crate::program::body::features::temp_state_suppresses(Some(&rv.temp_state))
+    is_temp_or_declared(Some(&rv.temp_state), routine)
 }
 
 /// `unquotedFieldName` from `model/expression.ts`:
@@ -3004,8 +3059,11 @@ fn default_candidates() -> Vec<Detector> {
             short_description: "Commit reachable, or not ruled out, from an event subscriber",
             concern: Concern::Behaviour,
             // CORE_SUMMARIES: the unknown arm's `cappedBy` reads the uncertainty
-            // view (#148); summaries: and the coverage record (ENG-287).
-            requires: substrate::SUMMARIES | substrate::CORE_SUMMARIES,
+            // view (#148); summaries: and the coverage record (ENG-287);
+            // closed-world temp: subscribers that do nothing (ENG-1026).
+            requires: substrate::SUMMARIES
+                | substrate::CORE_SUMMARIES
+                | substrate::CLOSED_WORLD_TEMP,
         },
         Detector {
             name: d36::DETECTOR.to_string(),
@@ -3251,7 +3309,7 @@ pub fn opt_in_detectors() -> Vec<Detector> {
             rule_name: "EventTransitiveTableExposure",
             short_description: "Tables written by an event's transitive subscriber chain",
             concern: Concern::Behaviour,
-            requires: substrate::SUMMARIES,
+            requires: substrate::SUMMARIES | substrate::CLOSED_WORLD_TEMP,
         },
         // d61: OPT-IN (BCQuality wave, ishandled-bypasses-critical-write).
         Detector {
@@ -3377,7 +3435,7 @@ pub fn opt_in_detectors() -> Vec<Detector> {
             rule_name: "EventIsHandledSkip",
             short_description: "IsHandled subscriber skips the publisher's default write",
             concern: Concern::Behaviour,
-            requires: substrate::SUMMARIES,
+            requires: substrate::SUMMARIES | substrate::CLOSED_WORLD_TEMP,
         },
         // d44: OPT-IN (ENG-757, event-multi-subscriber-overlap): over 30 % false positives in its
         // triage, until the engine reads the guards behind them (ENG-972).
@@ -3387,7 +3445,7 @@ pub fn opt_in_detectors() -> Vec<Detector> {
             rule_name: "EventMultiSubscriberOverlap",
             short_description: "Several subscribers of one event touch the same table",
             concern: Concern::Behaviour,
-            requires: substrate::SUMMARIES,
+            requires: substrate::SUMMARIES | substrate::CLOSED_WORLD_TEMP,
         },
         // d10-writes-unknown: OPT-IN (ENG-994), as FEW_USEFUL.
         Detector {

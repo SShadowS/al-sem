@@ -940,7 +940,9 @@ fn ratchet(label: &str, call: &str) -> Budget {
         // ENG-762 (2026-12-22): the configured-workflow block +1,786 B; the
         // callers assumption in the analysis line +271 B; everything else
         // -696 B. 39,407 B.
-        ("IssueReminder", "explain human") => (145, 39_600),
+        // ENG-1026 (2026-12-24): one table's insert is on a record a caller handed over as
+        // temporary, so the card names the table's other write, whose path is longer.
+        ("IssueReminder", "explain human") => (145, 40_000),
         // ENG-762 (2026-12-22): the configured-workflow block +1,485 B; the
         // callers assumption in the analysis line +271 B; everything else
         // +1,068 B: two commit paths are longer without the workflow's

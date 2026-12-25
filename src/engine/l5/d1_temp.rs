@@ -27,7 +27,7 @@
 //! and BEFORE the edge-kind allowlist guard — a proof about `(routine, param)`
 //! is a fact about the CALLEE alone, unconditionally true for every possible
 //! caller, so it must win even over a non-allowlisted
-//! (`dynamic`/`interface`/run-edge) hop or a missing/contradicting binding.
+//! (`dynamic`/run-edge) hop or a missing/contradicting binding.
 //! [`root_state`], [`cross_hop`], and [`resolve_terminal`] each therefore check
 //! `cw.contains(&(frame, i))` FIRST:
 //!   - [`root_state`] — proven params of the path ROOT are `Temp`; a

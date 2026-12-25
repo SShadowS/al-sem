@@ -1002,18 +1002,18 @@ fn a_bare_table_method_under_with_runs_on_the_with_record() {
     let answer = |routine: &str| answer_on(routine, "WT Buf");
     // sol r9: `Tmp.Insert()` inside a `with` keeps its table subscriber's edge (it exits on a
     // temporary record, which an opaque routine cannot prove), so the subscriber's write of
-    // `WT Log` stays reachable. Without the gate in `table_event_edges` the answer was `no`.
+    // `WT Log` stays reachable. Without the gate in `table_event_edges` the answer was `no`. Nor
+    // is it a `yes` (ENG-1026): the record's state is not known there, and it is temporary.
     let v = answer_on("TmpWith", "WT Log");
     assert_eq!(
         v["payload"]["result"]["answer"].as_str(),
-        Some("yes"),
+        Some("unknown"),
         "TmpWith: {v:#}"
     );
-    // The receiver's temp state is unknown under `with`: D1 reports it Uncertain, so the answer
-    // is `yes` (the write may happen), never the `no` a temporary receiver gives, and each write's
-    // evidence says `tempState: unknown` (D1's Uncertain; sol r7). DoIt's write runs on the
-    // physical `Phys`; DoGlobal's on the temporary global `Buf` (resolving the `with` scope as
-    // alc does, ENG-143, would make it `no`). BareWith (sol r8): a record operation in an opaque
+    // The receiver's temp state is unknown under `with`: the write is found, never the `no` a
+    // temporary receiver gives, and is no `yes` (ENG-1026). DoIt's write runs on the physical
+    // `Phys`; DoGlobal's on the temporary global `Buf` (resolving the `with` scope as alc does,
+    // ENG-143, would make them `yes` and `no`). BareWith (sol r8): a record operation in an opaque
     // routine has an unknown temp state. RefWith (sol r8): the RecordRef temp derivation no
     // longer stamps `Ref.Modify()` temporary; the opaque routine's RecordRef table is unknown.
     let v = answer("RefWith");
@@ -1024,28 +1024,11 @@ fn a_bare_table_method_under_with_runs_on_the_with_record() {
     );
     // ENG-639/ENG-627: `Outer`'s `ClearBuffer()` sits inside `with Phys do`; Phys's table
     // procedure takes the bare name before the object's own (alc 18.0.41 probes p2/p2b,
-    // /work/.al-sem/engine-notes/eng639/alc-probe/), so it runs `DeleteAll` on the physical
-    // `Phys`: `yes`.
-    let v = answer("DoIt");
-    assert_eq!(
-        v["payload"]["result"]["answer"].as_str(),
-        Some("yes"),
-        "DoIt: {v:#}"
-    );
-    for routine in ["DoGlobal", "BareWith"] {
+    // /work/.al-sem/engine-notes/eng639/alc-probe/), so it runs `DeleteAll` on `Phys`.
+    for routine in ["DoIt", "DoGlobal", "BareWith"] {
         let v = answer(routine);
-        let r = &v["payload"]["result"];
-        assert_eq!(r["answer"].as_str(), Some("yes"), "{routine}: {v:#}");
-        let states: Vec<_> = r["evidence"]
-            .as_array()
-            .expect("evidence")
-            .iter()
-            .map(|e| e["detail"]["tempState"].as_str())
-            .collect();
-        assert!(
-            !states.is_empty() && states.iter().all(|s| *s == Some("unknown")),
-            "{routine}: {states:?}"
-        );
+        let r = crate::cli_prove_unknown_record::answer_or_not_known(&v["payload"]["result"]);
+        assert_eq!(r, "record-not-known", "{routine}: {v:#}");
     }
 }
 

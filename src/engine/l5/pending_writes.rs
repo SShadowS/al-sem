@@ -42,10 +42,12 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::engine::l4::cone_derived::{ConeDerivedStore, fact_is_known_temp, write_op_bit};
+use crate::engine::l4::effect_lattice::TempStateKind;
+use crate::engine::l5::closed_world_temp::Buffers;
 use crate::engine::l5::full_summary::FullRoutineSummary;
 use crate::engine::l5::reverse_call_graph::ReverseCallGraph;
 use crate::program::body::control_flow::{Via, reaching_in, reaching_stmts};
-use crate::program::body::features::PCFNNode;
+use crate::program::body::features::{PCFNNode, PCallSite, PTempState, RECEIVER_PARAM_INDEX};
 use crate::program::model::workspace::ModelRoutine;
 
 /// Every caller's out-edges as `(site, callee)`: the site is the edge's call site,
@@ -112,6 +114,55 @@ pub(crate) struct UnknownCode<'a> {
     pub open_ops: Option<&'a HashSet<String>>,
     /// ENG-762: [`UnknownFacts::configured`].
     pub configured: &'a crate::program::model::calls::ConfiguredSites,
+    /// ENG-1026: the routines that may reach a [`hides_a_write`]; `None` where `open_ops` is.
+    pub hidden: Option<&'a HashSet<String>>,
+}
+
+/// ENG-1026: the rows whose summary leaves out a write on a record that may be temporary, where only
+/// the text of a split body ([`ModelRoutine::body_is_split`]) or an interface's parameter list says so.
+/// The callers question sees one run of each trigger (ENG-1095), so a `no` may not rest on that.
+fn hides_a_write(
+    model: &crate::program::model::workspace::Model,
+    det: &crate::engine::l5::detector_context::DetectorArtifacts,
+) -> Vec<u32> {
+    let rows = &model.workspace.routines;
+    let by_id: HashMap<&str, &ModelRoutine> = rows.iter().map(|r| (r.id.as_str(), r)).collect();
+    let may_be_temporary = |s: Option<&PTempState>| {
+        use TempStateKind::{Known, ParameterDependent};
+        matches!(
+            s.map(TempStateKind::from_p_temp_state),
+            Some(Known(true) | ParameterDependent(_))
+        )
+    };
+    let mut through_interface: HashMap<&str, Vec<&str>> = HashMap::new();
+    for e in det.cone.iter().filter(|e| e.kind == "interface-dispatch") {
+        if let (Some(cs), Some(to)) = (e.callsite_id.as_deref(), e.to.as_deref()) {
+            through_interface.entry(cs).or_default().push(to);
+        }
+    }
+    let code = det.cone_derived.code_only();
+    let hands_over = |cs: &PCallSite| {
+        let to = through_interface.get(cs.id.as_str());
+        to.into_iter().flatten().any(|to| {
+            code.written_parameters(to).iter().any(|&i| {
+                may_be_temporary(cs.source_temp_state_for(i))
+                    && !by_id.get(to).is_some_and(|t| declares_temporary(t, i))
+            })
+        })
+    };
+    let split = |r: &ModelRoutine| {
+        let mut ops = r.record_operations.iter();
+        let mut handed = r.call_sites.iter().flat_map(|c| &c.argument_bindings);
+        r.body_is_split()
+            && (ops.any(|o| may_be_temporary(o.temp_state.get(r)))
+                || handed.any(|b| may_be_temporary(b.source_temp_state.as_ref()))
+                || (r.call_sites.iter()).any(|c| may_be_temporary(c.receiver_temp_state.as_ref())))
+    };
+    (0u32..)
+        .zip(rows)
+        .filter(|(_, r)| split(r) || r.call_sites.iter().any(hands_over))
+        .map(|(i, _)| i)
+        .collect()
 }
 
 /// The routines that may reach unknown code: built for one walk ([`UnknownCode::build`]), or
@@ -234,6 +285,7 @@ impl<'a> UnknownCode<'a> {
                 reach: Reach::Built(reach),
                 open_ops: open_ops.then_some(&facts.open_ops),
                 configured: &facts.configured,
+                hidden: None,
             },
             work,
         )
@@ -253,28 +305,33 @@ impl<'a> UnknownCode<'a> {
         model: &'a crate::program::model::workspace::Model,
         det: &'a crate::engine::l5::detector_context::DetectorArtifacts,
     ) -> Self {
-        let reach = det.unknown_reach.get_or_init(|| {
-            let routines: HashMap<&str, &ModelRoutine> = model
-                .workspace
-                .routines
-                .iter()
-                .map(|r| (r.id.as_str(), r))
-                .collect();
-            let built = Self::build_counted(
-                facts,
-                &forward_sites(&det.reverse_call_graph),
-                &model.workspace.routines,
-                &routines,
-                true,
-            )
-            .0;
-            built.reach.iter().map(str::to_string).collect()
+        let (reach, hidden) = det.unknown_reach.get_or_init(|| {
+            let rows = &model.workspace.routines;
+            let routines: HashMap<&str, &ModelRoutine> =
+                rows.iter().map(|r| (r.id.as_str(), r)).collect();
+            let mut fwd = forward_sites(&det.reverse_call_graph);
+            let reach = |facts: &UnknownFacts, fwd: &ForwardSites<'_>| -> HashSet<String> {
+                let built = UnknownCode::build_counted(facts, fwd, rows, &routines, true).0;
+                built.reach.iter().map(str::to_string).collect()
+            };
+            let unknown = reach(facts, &fwd);
+            // The same walk back from what hides a write. A callee with no row is unknown code only.
+            let hiding = UnknownFacts {
+                unread: hides_a_write(model, det),
+                dependency_calls: facts.dependency_calls.clone(),
+                ..Default::default()
+            };
+            for outs in fwd.values_mut() {
+                outs.retain(|(_, to)| routines.contains_key(to));
+            }
+            (unknown, reach(&hiding, &fwd))
         });
         UnknownCode {
             sites: &facts.sites,
             reach: Reach::Kept(reach),
             open_ops: Some(&facts.open_ops),
             configured: &facts.configured,
+            hidden: Some(hidden),
         }
     }
 }
@@ -570,6 +627,12 @@ pub(crate) fn sibling_pending<'a>(id: &'a str, cx: &PendingCtx<'a>) -> (Pending,
             }
         }
     };
+    if let Some(Buffers { writes, .. }) = cx.buffers.and_then(|b| b.filled.get(id)) {
+        for of in [&mut p.tables, &mut p.other] {
+            p.undecided.extend(of.intersection(writes).cloned());
+            of.retain(|t| !writes.contains(t));
+        }
+    }
     p.by_arm = writes_through_arm(id, cx).collect();
     p.by_arm.extend(p.arm_tables.iter().cloned());
     p = p.with_arms();
@@ -580,8 +643,8 @@ pub(crate) fn sibling_pending<'a>(id: &'a str, cx: &PendingCtx<'a>) -> (Pending,
 }
 
 /// ENG-762: the physical tables `id` may write through a configured dispatch with an operation
-/// its code does not do. Its checked runs are not left out: that may say "may" too often, never
-/// too seldom.
+/// its code does not do, or only to a record it is handed. Its checked runs are not left out: that
+/// may say "may" too often, never too seldom.
 fn writes_through_arm(id: &str, cx: &PendingCtx<'_>) -> impl Iterator<Item = String> + use<> {
     let arms = cx.cone_derived.code_and_arms().arms;
     arms.conditional_physical_writes_of(id).into_keys()
@@ -615,9 +678,23 @@ pub(crate) struct Pending {
     /// ENG-762: what a called routine may have written too, only through a configured dispatch.
     /// A table of these is in a set above only when another write put it there.
     pub by_arm: BTreeSet<String>,
+    /// ENG-1026: tables whose write is pending only if the routine's own caller hands it a physical
+    /// record. Empty without [`PendingCtx::passed`] and [`PendingCtx::buffers`].
+    pub undecided: BTreeSet<String>,
 }
 
 impl Pending {
+    fn add_write(&mut self, table: &str, record: Handed, by_arm: bool) {
+        let to = match record {
+            Handed::Temporary => return,
+            Handed::Buffer => &mut self.undecided,
+            _ if by_arm => &mut self.arm_tables,
+            Handed::Undecided => &mut self.undecided,
+            Handed::Physical => &mut self.tables,
+        };
+        to.insert(table.to_string());
+    }
+
     /// `arm_tables` joined into `tables`, for the readers that do not tell them apart (d8, d9
     /// and d50: ENG-778).
     pub(crate) fn with_arms(mut self) -> Self {
@@ -673,6 +750,21 @@ pub(crate) struct PendingCtx<'a> {
     pub clean: Option<&'a RunCleanCones<'a>>,
     /// ENG-24: the model's unknown code ([`UnknownCode`]); `None` counts none.
     pub unknown: Option<&'a UnknownCode<'a>>,
+    /// ENG-1026: what the callers of a routine hand its record parameter; `None` counts every one as
+    /// physical.
+    pub passed: Option<PassedTo<'a>>,
+    /// ENG-1026: the buffers the detectors take the author's word for (the spans); `None` for a
+    /// reader that proves (`prove`).
+    pub buffers: Option<CallerBuffers<'a>>,
+}
+
+/// ENG-1026: `params`: the record parameters that hold a temporary record on the author's word
+/// (`DetectorArtifacts::closed_world_temp_params`); `filled`: the tables each routine writes only
+/// into them (`closed_world_temp::filled_buffers`).
+#[derive(Clone, Copy)]
+pub(crate) struct CallerBuffers<'a> {
+    pub params: &'a crate::engine::l5::closed_world_temp::ClosedWorldTempParams,
+    pub filled: &'a HashMap<String, Buffers>,
 }
 
 impl<'a> PendingCtx<'a> {
@@ -723,6 +815,8 @@ struct Effects<'a> {
     events: HashSet<&'a str>,
     /// ENG-24: the [`Pending::other`] labels.
     other: HashSet<&'static str>,
+    /// ENG-1026: [`Pending::undecided`].
+    undecided: HashSet<&'a str>,
 }
 
 /// ENG-24: the [`Pending::other`] labels a cone's presence bits stand for.
@@ -773,8 +867,23 @@ impl<'a> Effects<'a> {
         self.other.extend(cone_other(code.flags_of(id)));
     }
 
+    /// ENG-1026: [`Self::add_cone`], with what `x` writes only into its callers' buffers undecided.
+    fn add_cone_less_buffers(&mut self, x: &'a str, cx: &PendingCtx<'a>) {
+        let mut cone = Effects::default();
+        cone.add_cone(x, cx);
+        if let Some(Buffers { writes, .. }) = cx.buffers.and_then(|b| b.filled.get(x)) {
+            cone.tables.retain(|t| !writes.contains(*t));
+            cone.other.retain(|o| !writes.contains(*o));
+            self.undecided.extend(writes.iter().map(String::as_str));
+        }
+        self.tables.extend(cone.tables);
+        self.events.extend(cone.events);
+        self.other.extend(cone.other);
+    }
+
     /// A routine's own physical writes and publishes; with `arm_tables`, the tables it writes
-    /// in a configured arm (ENG-762) go there.
+    /// in a configured arm (ENG-762) go there, and a write into a buffer of its callers is
+    /// undecided (ENG-1026).
     fn add_direct(
         &mut self,
         x: &'a str,
@@ -792,12 +901,26 @@ impl<'a> Effects<'a> {
         let Some(s) = cx.summaries.get(x) else {
             return;
         };
+        let buffers = cx.buffers.filter(|_| arm_tables.is_some());
         for f in s.capability_facts_direct.iter() {
-            self.other.extend(fact_other(f));
+            let in_buffer = || {
+                crate::engine::l4::capability_cone::fact_pd_index(f)
+                    .zip(buffers)
+                    .is_some_and(|(i, b)| b.params.contains(&(x.to_string(), i)))
+            };
+            match fact_other(f) {
+                Some(PENDING_UNRESOLVED_WRITE) if in_buffer() => {
+                    self.undecided.insert(PENDING_UNRESOLVED_WRITE);
+                }
+                label => self.other.extend(label),
+            }
             let Some(rid) = f.resource_id.as_deref() else {
                 continue;
             };
             match f.resource_kind {
+                "table" if write_op_bit(f.op).is_some() && in_buffer() => {
+                    self.undecided.insert(rid);
+                }
                 "table" if write_op_bit(f.op).is_some() && !fact_is_known_temp(f) => {
                     let at = f
                         .witness_operation_id
@@ -988,7 +1111,7 @@ impl<'a> RunCleanCones<'a> {
                 continue;
             }
             if !self.walk.contains(x) {
-                out.add_cone(x, cx);
+                out.add_cone_less_buffers(x, cx);
                 continue;
             }
             out.add_direct(x, cx, Some(&mut arm_tables));
@@ -1020,6 +1143,12 @@ impl<'a> RunCleanCones<'a> {
         let mut cone = Effects::default();
         cone.add_cone(callee, cx);
         let out = std::sync::Arc::new(Pending {
+            undecided: out
+                .undecided
+                .iter()
+                .filter(|t| cone.tables.contains(*t) || cone.other.contains(*t))
+                .map(|t| t.to_string())
+                .collect(),
             arm_tables: arm_tables
                 .into_iter()
                 .filter(|t| cone.tables.contains(t) && !out.tables.contains(t))
@@ -1518,6 +1647,233 @@ pub(crate) fn pending_unknown_code_behind(callee_text: &str) -> String {
     format!("unknown code behind {callee_text}")
 }
 
+/// ENG-1026: the record a write goes to, by what is known of who hands it over. The surest one of
+/// several is the largest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Handed {
+    Temporary,
+    Undecided,
+    /// A parameter the detectors take for a temporary one ([`CallerBuffers`]).
+    Buffer,
+    Physical,
+}
+
+/// What a routine's callers hand its record parameter, by the routine's id and the parameter's index.
+pub(crate) type PassedTo<'a> = &'a dyn Fn(&str, u32) -> Handed;
+
+impl Handed {
+    /// The record of `state` in `routine`. Only a parameter's is ever undecided: a write on a record
+    /// the model knows nothing of counts, as everywhere.
+    pub(crate) fn of(
+        state: Option<&PTempState>,
+        routine: &str,
+        passed: Option<PassedTo<'_>>,
+    ) -> Self {
+        match state.map(TempStateKind::from_p_temp_state) {
+            Some(TempStateKind::Known(true)) => Handed::Temporary,
+            Some(TempStateKind::ParameterDependent(i)) => {
+                passed.map_or(Handed::Physical, |f| f(routine, i))
+            }
+            _ => Handed::Physical,
+        }
+    }
+}
+
+/// ENG-1026: what the callers of each routine hand its record parameters, for the whole model: physical
+/// once one of them does, temporary only when all do, none is unseen and the parameter is declared
+/// `temporary` ([`declares_temporary`]), undecided otherwise.
+#[derive(Debug, Default)]
+pub(crate) struct HandedRecords {
+    /// By routine id: the parameter's index (a table method's `Rec` is [`RECEIVER_PARAM_INDEX`]) and
+    /// what each caller hands it, together ([`passed`](crate::engine::l5::closed_world_temp::passed):
+    /// `PHYSICAL` alone is every caller seen, none unclear). Undecided ones are left out.
+    decided: HashMap<String, Vec<(u32, u8)>>,
+}
+
+impl HandedRecords {
+    /// `model`'s, built on the first read and kept with `det`, which must be of the same view (as
+    /// [`UnknownCode::kept`]): a refreshed revision has a new `det`.
+    pub(crate) fn kept<'d>(
+        model: &crate::program::model::workspace::Model,
+        det: &'d crate::engine::l5::detector_context::DetectorArtifacts,
+    ) -> &'d Self {
+        det.handed_records
+            .get_or_init(|| Self::build(model, &det.cone))
+    }
+
+    pub(crate) fn of(&self, routine: &str, i: u32) -> Handed {
+        use crate::engine::l5::closed_world_temp::passed;
+        let of = self.decided.get(routine).into_iter().flatten();
+        match of.copied().find(|&(p, _)| p == i) {
+            Some((_, passed::TEMPORARY)) => Handed::Temporary,
+            Some(_) => Handed::Physical,
+            None => Handed::Undecided,
+        }
+    }
+
+    /// `cone`: every caller's typed edges. A cross-app model's own calls are the workspace callers' only,
+    /// so what dependency code hands over is read there. Not all of that code is read, nor is each of
+    /// its calls typed: a dependency's routine always counts as having an unseen caller.
+    pub(crate) fn build(
+        model: &crate::program::model::workspace::Model,
+        cone: &[crate::engine::l4::combined_graph::TypedEdge],
+    ) -> Self {
+        use crate::engine::l5::closed_world_temp::{
+            Call, UnresolvedCalls, passed, passed_to_params,
+        };
+        let calls = &model.calls;
+        let rows = &model.workspace.routines;
+        // Class P: the LAST row of an id.
+        let by_id: HashMap<&str, &ModelRoutine> = rows.iter().map(|r| (r.id.as_str(), r)).collect();
+        let edges: Vec<Call<'_>> = calls
+            .kept_edges()
+            .iter()
+            .filter_map(|e| {
+                Some(Call {
+                    from: &e.from,
+                    to: e.to.as_deref()?,
+                    kind: e.dispatch_kind.as_str(),
+                    callsite_id: Some(&e.callsite_id),
+                    operation_id: Some(&e.operation_id),
+                    // Nor does a call that may run the platform's method instead prove a record
+                    // temporary.
+                    configured: calls.configured.arm(&e.from, &e.callsite_id).is_some()
+                        || !crate::engine::l4::combined_graph::typed_cone_carries(e),
+                    followed: false,
+                })
+            })
+            .chain(
+                cone.iter()
+                    .filter(|e| by_id.get(e.from.as_str()).is_some_and(|r| !calls.keeps(r)))
+                    .filter_map(|e| Call::typed(e, false)),
+            )
+            .collect();
+        let asked = rows.iter().flat_map(|r| {
+            let of = r.record_variables.iter().filter_map(|v| {
+                let own = v.is_receiver.then_some(RECEIVER_PARAM_INDEX);
+                own.or(v.parameter_index)
+            });
+            of.map(|i| (r.id.as_str(), i))
+        });
+        let varying = UnresolvedCalls::varying(rows);
+        // A dependency may also run a workspace routine, through an interface: its call is not read,
+        // or it ships no source at all.
+        let ws = &model.workspace;
+        let declaring = crate::program::model::declaring::DeclaringObjects::new(&ws.objects);
+        let may_run = crate::engine::l5::detectors::dependency_may_run_test(ws);
+        let dependency_calls = |r: &ModelRoutine| {
+            !calls.keeps(r) || (calls.misses_dependency_calls() && may_run(declaring.of(r), r))
+        };
+        // A call that did not resolve may be one more caller. An interface call may have an edge to one
+        // implementation and none to another.
+        let mut resolved: HashSet<&str> = edges.iter().filter_map(|e| e.callsite_id).collect();
+        for e in calls.kept_edges() {
+            if is_unknown_alternative(e) {
+                resolved.remove(e.callsite_id.as_str());
+            }
+        }
+        let kept = rows.iter().filter(|r| calls.keeps(r));
+        let unresolved = UnresolvedCalls::among(kept, &resolved, &calls.platform_sites);
+        // `may_have_unseen_caller` asks whether lost code may run from elsewhere; here it is enough that
+        // it may call: any lost routine may call one that is not `local`.
+        let any_lost = !model.events.graph.lost_code.files.is_empty();
+        let doubted = |r: &ModelRoutine| {
+            dependency_calls(r)
+                || varying.may_call(r)
+                || unresolved.may_call(r)
+                || model.may_have_unseen_caller(r)
+                || (any_lost && r.access_modifier.as_deref() != Some("local"))
+        };
+        let bits = passed_to_params(
+            asked,
+            &by_id,
+            &crate::program::model::projection::ArmRows::build(rows),
+            &crate::program::model::workspace::table_by_id_preferring_real(&model.workspace.tables),
+            &edges,
+            &doubted,
+        )
+        .real;
+        let mut decided: HashMap<String, Vec<(u32, u8)>> = HashMap::new();
+        for ((routine, i), b) in bits {
+            let keyword = || by_id.get(routine).is_some_and(|r| declares_temporary(r, i));
+            if b == passed::TEMPORARY && keyword() || b & passed::PHYSICAL != 0 {
+                decided.entry(routine.to_string()).or_default().push((i, b));
+            }
+        }
+        Self { decided }
+    }
+}
+
+/// Whether parameter `i` of `r` is declared `temporary`. Only then does a temporary record rule a write
+/// out for the callers question: without the keyword the write stays undecided, because the search
+/// still misses what an earlier row, or a `Commit` a `[CommitBehavior]` stops, leaves open (ENG-1095).
+fn declares_temporary(r: &ModelRoutine, i: u32) -> bool {
+    let mut of = r.parameters.iter();
+    of.any(|p| p.index == i && p.declared_temporary)
+}
+
+/// ENG-1026: the tables `callee` writes only through its parameters, with the records of each that
+/// `r`'s call `cs` hands it. Absent: a write may be the callee's own, whoever calls it.
+pub(crate) fn written_through_arguments<'a>(
+    r: &ModelRoutine,
+    cs: &PCallSite,
+    callee: &ModelRoutine,
+    cx: &PendingCtx<'a>,
+) -> HashMap<&'a str, Handed> {
+    let mut handed: HashMap<&str, Handed> = HashMap::new();
+    let store = cx.cone_derived;
+    let written = store.code_only().written_parameters(&callee.id);
+    // An argument the engine does not follow (an array's element, any one under a `with`) may be a
+    // temporary record. The detectors count it, unless the author calls the parameter temporary.
+    let not_followed = |table: &str| match cx.buffers {
+        Some(b) => match b.filled.get(&callee.id) {
+            Some(f) if f.writes.contains(table) => Handed::Buffer,
+            _ => Handed::Physical,
+        },
+        None => Handed::Undecided,
+    };
+    for v in &callee.record_variables {
+        let i = if v.is_receiver {
+            Some(RECEIVER_PARAM_INDEX)
+        } else {
+            v.parameter_index
+        };
+        let (Some(table), Some(i)) = (v.table_id.as_deref(), i) else {
+            continue;
+        };
+        // One it only reads says nothing of what it writes.
+        if !written.contains(&i) {
+            continue;
+        }
+        let state = cs.source_temp_state_for(i);
+        let record = match state.map(TempStateKind::from_p_temp_state) {
+            None | Some(TempStateKind::Unknown) => not_followed(table),
+            Some(_) => match Handed::of(state, &r.id, cx.passed) {
+                // Only the callers question asks without `clean`.
+                Handed::Temporary if cx.clean.is_none() && !declares_temporary(callee, i) => {
+                    Handed::Undecided
+                }
+                h => h,
+            },
+        };
+        let all = handed.entry(table).or_insert(record);
+        *all = record.max(*all);
+    }
+    // An array of records has no record variable, so it may be of any of these tables.
+    let through_array = callee.parameters.iter().any(|p| {
+        written.contains(&p.index) && crate::record_ops::array_element_type(&p.type_text).is_some()
+    });
+    store
+        .code_only()
+        .written_only_through_parameters(&callee.id)
+        .map(|id| store.resolve_res(id))
+        .filter_map(|t| {
+            let array = through_array.then(|| not_followed(t));
+            Some((t, handed.get(t).copied().max(array)?))
+        })
+        .collect()
+}
+
 /// The effects of `sites` in `r`: its own physical writes and published events
 /// there, plus each called routine's whole cone, except behind a checked
 /// `Codeunit.Run` (its own transaction). A `target` (a call toward the Commit)
@@ -1542,6 +1898,8 @@ fn effects(
         collided,
         clean,
         unknown,
+        passed,
+        buffers,
     } = *cx;
     // ENG-479: whether site `w` is before the target. An operation on a call's
     // result or a FieldRef (`<cs>/callresult`, `<cs>/fieldref`) is never a
@@ -1620,18 +1978,27 @@ fn effects(
             // ENG-24: the shared rule's cases with no physical table to name:
             // a `LockTable`, and a write whose table does not resolve.
             if !at_target && let Some(label) = fact_other(f) {
-                out.other.insert(label.to_string());
+                let buffer = label == PENDING_UNRESOLVED_WRITE
+                    && buffers.is_some_and(|b| {
+                        crate::engine::l4::capability_cone::fact_pd_index(f)
+                            .is_some_and(|i| b.params.contains(&(r.id.clone(), i)))
+                    });
+                let of = if buffer {
+                    &mut out.undecided
+                } else {
+                    &mut out.other
+                };
+                of.insert(label.to_string());
             }
             let Some(rid) = f.resource_id.as_deref() else {
                 continue;
             };
             match f.resource_kind {
                 "table" if !at_target && write_op_bit(f.op).is_some() && !fact_is_known_temp(f) => {
-                    if at.is_some_and(by_arm_only) {
-                        out.arm_tables.insert(rid.to_string());
-                    } else {
-                        out.tables.insert(rid.to_string());
-                    }
+                    let record = crate::engine::l4::capability_cone::fact_pd_index(f)
+                        .zip(passed)
+                        .map_or(Handed::Physical, |(i, passed)| passed(&r.id, i));
+                    out.add_write(rid, record, at.is_some_and(by_arm_only));
                 }
                 "event" if f.op == "publish" => {
                     out.events.insert(rid.to_string());
@@ -1645,39 +2012,50 @@ fn effects(
         if !before(site) {
             continue;
         }
-        if r.call_sites
-            .iter()
-            .find(|c| c.id == *site)
-            .is_some_and(|cs| is_checked_run(cs, routines.get(*to).copied()))
-        {
+        let cs = r.call_sites.iter().find(|c| c.id == *site);
+        let row = routines.get(*to).copied();
+        if cs.is_some_and(|cs| is_checked_run(cs, row)) {
             continue;
         }
         let Some(callee) = summaries.get(*to) else {
             continue;
         };
+        let filled = buffers.and_then(|b| b.filled.get(*to));
+        let fills = |t: &String| filled.is_some_and(|f| f.writes.contains(t));
         out.by_arm
             .extend(writes_through_arm(&callee.routine_id, cx));
-        let tables = if by_arm_only(site) {
-            &mut out.arm_tables
-        } else {
-            &mut out.tables
-        };
+        let handed = cs.zip(row).map_or_else(HashMap::new, |(cs, row)| {
+            written_through_arguments(r, cs, row, cx)
+        });
+        let record = |t: &str| handed.get(t).copied().unwrap_or(Handed::Physical);
+        let by_arm = by_arm_only(site);
         if let Some(p) = clean.and_then(|c| c.of(to, cx)) {
-            tables.extend(p.tables.iter().cloned());
+            for t in &p.tables {
+                out.add_write(t, record(t), by_arm);
+            }
             out.arm_tables.extend(p.arm_tables.iter().cloned());
             out.events.extend(p.events.iter().cloned());
-            out.other.extend(p.other.iter().cloned());
+            let undecided = p.undecided.iter();
+            let undecided = undecided.filter(|t| record(t) != Handed::Temporary);
+            out.undecided.extend(undecided.cloned());
+            let (buffer, stored): (Vec<_>, Vec<_>) = p.other.iter().cloned().partition(fills);
+            out.undecided.extend(buffer);
+            out.other.extend(stored);
             continue;
         }
         let code = cone_derived.code_only();
         for id in code.physical_write_ids_of(&callee.routine_id) {
-            tables.insert(cone_derived.resolve_res(id).to_string());
+            let table = cone_derived.resolve_res(id);
+            out.add_write(table, record(table), by_arm);
         }
         for id in code.event_ids_of(&callee.routine_id) {
             out.events.insert(cone_derived.resolve_res(*id).to_string());
         }
-        out.other
-            .extend(cone_other(code.flags_of(&callee.routine_id)).map(str::to_string));
+        let (buffer, stored): (Vec<_>, Vec<_>) = cone_other(code.flags_of(&callee.routine_id))
+            .map(str::to_string)
+            .partition(fills);
+        out.undecided.extend(buffer);
+        out.other.extend(stored);
     }
     out
 }
@@ -3002,6 +3380,212 @@ mod tests {
         let (_, work) = UnknownCode::build_counted(&facts, &fwd, &rows, &by_id, false);
         assert!(work >= N as u64, "precondition: every edge looked up");
         assert!(work <= 3 * N as u64, "work {work} for {N} calls");
+    }
+
+    /// ENG-1026: the workspace hands both procedures of the dependency a temporary record. The dependency
+    /// itself hands both a stored one: from a routine the workspace runs, and from one nobody reads.
+    /// Break: b57 (no `dependency_calls`), here and in the next test.
+    #[test]
+    fn a_dependencys_own_calls_count_as_callers() {
+        const DEP: &str = r#"table 50870 "PD Row" { fields { field(1; K; Integer) { } } }
+codeunit 50871 "PD Lib"
+{
+    procedure Called(var Row: Record "PD Row" temporary) begin Row.Insert(); end;
+    procedure Uncalled(var Row: Record "PD Row" temporary) begin Row.Insert(); end;
+}
+codeunit 50872 "PD Own"
+{
+    procedure Runs() var Row: Record "PD Row"; Lib: Codeunit "PD Lib"; begin Lib.Called(Row); end;
+    procedure Never() var Row: Record "PD Row"; Lib: Codeunit "PD Lib"; begin Lib.Uncalled(Row); end;
+}"#;
+        const WS: &str = r#"codeunit 50880 "PD Ws"
+{
+    procedure Start()
+    var
+        TempRow: Record "PD Row" temporary;
+        Lib: Codeunit "PD Lib";
+        Own: Codeunit "PD Own";
+    begin
+        Lib.Called(TempRow);
+        Lib.Uncalled(TempRow);
+        Own.Runs();
+    end;
+}"#;
+        let dep = r#"{"id":"37373737-0000-4000-8000-000000000078","name":"PD","publisher":"t","version":"1.0.0.0"}"#;
+        let app = format!(
+            r#"{{"id":"37373737-0000-4000-8000-000000000079","name":"PW","publisher":"t","version":"1.0.0.0","dependencies":[{dep}]}}"#
+        );
+        let dir = tempfile::tempdir().unwrap();
+        for (path, text) in [
+            ("dep/app.json", dep),
+            ("dep/a.al", DEP),
+            ("ws/app.json", &app),
+            ("ws/al-sem.dependencies.json", r#"{"sources":["../dep"]}"#),
+            ("ws/a.al", WS),
+        ] {
+            let path = dir.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let inputs = crate::program::inputs::WorkspaceInputs::read(
+            &dir.path().join("ws"),
+            &Default::default(),
+        );
+        let base = crate::engine::l4::capability_cone::build_cross_app_base(&inputs)
+            .unwrap_or_else(|_| panic!("cross-app base"));
+        let model = &base.resolved;
+        let handed = HandedRecords::build(model, base.rel().cone());
+        let of = |name: &str| {
+            let mut named = model.workspace.routines.iter().filter(|r| r.name == name);
+            handed.of(&named.next().expect("a row").id, 0)
+        };
+        assert_eq!(of("Called"), Handed::Physical);
+        assert_eq!(of("Uncalled"), Handed::Undecided);
+    }
+
+    /// ENG-1026: a workspace-only build reads no dependency, so nobody sees whether one calls `Behind`
+    /// through its interface. `Plain` it cannot name.
+    #[test]
+    fn a_workspace_only_build_misses_what_a_dependency_hands_over() {
+        const WS: &str = r#"table 50885 "PO Row" { fields { field(1; K; Integer) { } } }
+codeunit 50886 "PO Impl" implements "PO Sink"
+{
+    procedure Behind(var Row: Record "PO Row" temporary) begin Row.Insert(); end;
+}
+codeunit 50887 "PO Own"
+{
+    procedure Plain(var Row: Record "PO Row" temporary) begin Row.Insert(); end;
+}
+codeunit 50888 "PO Ws"
+{
+    procedure Start()
+    var
+        TempRow: Record "PO Row" temporary;
+        Impl: Codeunit "PO Impl";
+        Own: Codeunit "PO Own";
+    begin
+        Impl.Behind(TempRow);
+        Own.Plain(TempRow);
+    end;
+}"#;
+        let app = r#"{"id":"37373737-0000-4000-8000-000000000081","name":"POW","publisher":"t","version":"1.0.0.0","dependencies":[{"id":"37373737-0000-4000-8000-000000000080","name":"PO","publisher":"t","version":"1.0.0.0"}]}"#;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("app.json"), app).unwrap();
+        std::fs::write(dir.path().join("a.al"), WS).unwrap();
+        let model =
+            crate::program::model::program_calls::assemble_and_resolve_workspace_with_program_calls(
+                dir.path(),
+            )
+            .expect("a model");
+        let handed = HandedRecords::build(&model, &[]);
+        let of = |name: &str| {
+            let mut named = model.workspace.routines.iter().filter(|r| r.name == name);
+            handed.of(&named.next().expect("a row").id, 0)
+        };
+        assert_eq!(of("Behind"), Handed::Undecided);
+        assert_eq!(of("Plain"), Handed::Temporary);
+    }
+
+    /// ENG-1026: `Near`, `Far` and `Behind`, which `Far` hands its record on to, get a temporary record from
+    /// every caller seen. Each kind of doubt is one more caller nobody sees: no proof for the routine it
+    /// may call, nor for one behind it. (`#if` in a call: `cli_if_inside_call`; dependencies: above.)
+    /// Breaks: b40 (calls that did not resolve), b41 (expressions), b42 (lost code), b43 (a call with an
+    /// edge to one implementation only).
+    #[test]
+    fn a_caller_nobody_sees_leaves_no_proof_of_temporary() {
+        let answers = |lost: &str, objects: &str| {
+            let ws = format!(
+                r#"table 50890 "PU Row" {{ fields {{ field(1; K; Integer) {{ }} }} }}
+interface "PU Sink" {{ procedure Near(var Row: Record "PU Row" temporary; N: Decimal): Integer; }}
+codeunit 50891 "PU Own" implements "PU Sink"
+{{
+    procedure Near(var Row: Record "PU Row" temporary; N: Decimal): Integer begin Row.Insert(); end;
+    procedure Behind(var Row: Record "PU Row" temporary) begin Row.Insert(); end;
+    procedure Far(var Row: Record "PU Row" temporary) begin Behind(Row); end;
+}}
+codeunit 50892 "PU Ws"
+{{
+    procedure Start()
+    var
+        TempRow: Record "PU Row" temporary;
+        Stored: Record "PU Row";
+        Own: Codeunit "PU Own";
+        Lost: Codeunit "PU Not There";
+        Sink: Interface "PU Sink";
+        Kind: Enum "PU Kind";
+    begin
+        Own.Near(TempRow, 1.5);
+        Own.Far(TempRow);
+        {lost}
+    end;
+}}"#
+            );
+            let dir = tempfile::tempdir().unwrap();
+            let app = r#"{"id":"37373737-0000-4000-8000-000000000082","name":"PU","publisher":"t","version":"1.0.0.0"}"#;
+            std::fs::write(dir.path().join("app.json"), app).unwrap();
+            std::fs::write(dir.path().join("a.al"), ws).unwrap();
+            std::fs::write(dir.path().join("b.al"), objects).unwrap();
+            let model =
+                crate::program::model::program_calls::assemble_and_resolve_workspace_with_program_calls(
+                    dir.path(),
+                )
+                .expect("a model");
+            let handed = HandedRecords::build(&model, &[]);
+            ["Near", "Far", "Behind"].map(|name| {
+                let mut named = model
+                    .workspace
+                    .routines
+                    .iter()
+                    .filter(|r| r.name == name && r.object_type == "Codeunit");
+                handed.of(&named.next().expect("a row").id, 0)
+            })
+        };
+        const T: Handed = Handed::Temporary;
+        const U: Handed = Handed::Undecided;
+        let page = r#"page 50893 "PU Page"
+{
+    layout { area(Content) { field(X; Own.Near(Row, 2.5)) { } } }
+    var
+        Row: Record "PU Row";
+        Own: Codeunit "PU Own";
+}"#;
+        let broken = r#"codeunit 50894 "PU Broken"
+{
+    procedure Gone()
+    begin
+        if then ( := ;
+    end;
+"#;
+        let kinds = r#"enum 50895 "PU Kind" implements "PU Sink"
+{
+    value(0; Ours) { Implementation = "PU Sink" = "PU Own"; }
+    value(1; Theirs) { Implementation = "PU Sink" = "PU Not There"; }
+}"#;
+        let mut wrong = Vec::new();
+        for (name, lost, objects, expected) in [
+            ("no doubt", "", "", [T, T, T]),
+            (
+                "an unknown receiver",
+                "Lost.Near(Stored, 2.5);",
+                "",
+                [U, T, T],
+            ),
+            ("the same, handed on", "Lost.Far(Stored);", "", [T, U, U]),
+            ("an expression on a page", "", page, [U, T, T]),
+            ("lost code", "", broken, [U, U, U]),
+            (
+                "an implementation that is not there",
+                "Sink := Kind; Sink.Near(TempRow, 2.5);",
+                kinds,
+                [U, T, T],
+            ),
+        ] {
+            let got = answers(lost, objects);
+            if got != expected {
+                wrong.push(format!("{name}: {got:?}, not {expected:?}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     /// ENG-464 (ENG-473 folded in, sol review4 #2): `Helper` has two `#if` alternatives (two rows

@@ -99,10 +99,10 @@ pub(crate) struct D1Seed<'a> {
 
 /// The temp-binding edge-kind allowlist `resolve_temp_along_path_closed_world`
 /// gates a PD-chase hop on (d1.rs's `edge_kind_by_callsite` consult, Component
-/// 3 / RV-6): only `direct | method | implicit-trigger` hops carry usable
-/// binding semantics.
+/// 3 / RV-6): only `direct | method | interface | implicit-trigger` hops carry usable
+/// binding semantics (an implementation has the interface's parameters in their places).
 pub(crate) fn edge_kind_binding_ok(kind: &str) -> bool {
-    matches!(kind, "direct" | "method" | "implicit-trigger")
+    matches!(kind, "direct" | "method" | "interface" | "implicit-trigger")
 }
 
 /// `touches_db_of`, memoized once per routine id in the CALLER-owned memo (so

@@ -9534,7 +9534,10 @@ mod scc_set_tests {
     }
 
     /// [`rows_diff`], with `b`'s [`MAY_PENDING_INCONSISTENT`] bit read from `b_reach` when given
-    /// (the oracle's own reach, [`oracle_mark_reach`]: the fold never sets that bit).
+    /// (the oracle's own reach, [`oracle_mark_reach`]: the fold never sets that bit). Then `b` is
+    /// a raw fold, which may know fewer parameters, never more: it holds one fact per
+    /// [`inherited_fact_key`], and a key names no parameter. What it lacks,
+    /// [`OpenRoutes::too_little_through`] checks.
     fn rows_diff_reach(
         a: &ConeDerivedStore,
         b: &ConeDerivedStore,
@@ -9558,6 +9561,18 @@ mod scc_set_tests {
         };
         // ENG-762: no fact sets a configured reach bit, so a fold of facts has none to compare.
         let reach = crate::engine::l4::cone_derived::CONFIGURED_REACH;
+        let through_differs = |id: &str| {
+            let (a, b) = (a.through_of(id), b.through_of(id));
+            let within = |x: &[u32], y: &[u32]| x.iter().all(|i| y.contains(i));
+            match b_reach {
+                None => a != b,
+                Some(_) => {
+                    !within(&b.0, &a.0)
+                        || !within(&b.1, &a.1)
+                        || !a.2.iter().all(|t| b.2.contains(t))
+                }
+            }
+        };
         for id in ids {
             let field = if a.flags_of(id) & !reach != b_flags(id) & !reach {
                 "flags_of"
@@ -9576,6 +9591,8 @@ mod scc_set_tests {
                 "publishes_events_of"
             } else if a.kinds_of(id) != b.kinds_of(id) {
                 "kinds_of"
+            } else if through_differs(id) {
+                "through_of"
             } else {
                 continue;
             };
@@ -9724,6 +9741,13 @@ mod scc_set_tests {
             resource_id: None,
             ..temp_fact("X", "insert", "t/A", state, temp)
         };
+        let through = |index: u32| {
+            let mut f = temp_fact("X", "insert", "t/A", "parameter-dependent", None);
+            if let Some(CapabilityExtra::Table { temp_state, .. }) = &mut f.extra {
+                temp_state.as_mut().unwrap().parameter_index = Some(index);
+            }
+            f
+        };
         let pairs: Vec<(&str, Rows, Rows)> = vec![
             (
                 "flags_of",
@@ -9765,6 +9789,12 @@ mod scc_set_tests {
                 "kinds_of",
                 vec![("X", vec![unnamed("known", Some(false))])],
                 vec![("X", vec![unnamed("unknown", None)])],
+            ),
+            // ENG-1026: the same write through another parameter.
+            (
+                "through_of",
+                vec![("X", vec![through(0)])],
+                vec![("X", vec![through(1)])],
             ),
             (
                 "row ids",
@@ -10479,6 +10509,29 @@ codeunit 50101 "Routes"
         };
         let start = std::time::Instant::now();
         let routes = OpenRoutes::over(m, rel, i, &whole_edges);
+        // ENG-1026: a table the code touches only through parameters and no conditional row names has
+        // no other route with the arms either. On the pinned project alone there is nothing to
+        // compare: its dispatcher is in Base App.
+        let said = |id: &str| {
+            let Some(mut o) = code.only_through_parameters(id) else {
+                return Default::default();
+            };
+            let in_arms = arms.conditional_physical_writes_of(id);
+            o.writes.retain(|t| !in_arms.contains_key(t));
+            for t in arms.conditional_physical_reads_of(id) {
+                o.reads.remove(&t);
+            }
+            let unnamed = o.unnamed_write.then(String::new);
+            [
+                (o.read.to_vec(), o.reads.into_iter().collect()),
+                (
+                    o.written.to_vec(),
+                    o.writes.into_iter().chain(unnamed).collect(),
+                ),
+            ]
+        };
+        let (wrong, _) = routes.too_little_through(said, true);
+        failures.extend(wrong.into_iter().map(|w| format!("{at}, both: {w}")));
         // What the whole graph has beyond the two lists, and the conditional rows beyond it:
         // how many routines each.
         let mut closed: BTreeMap<Item, BTreeSet<&str>> = BTreeMap::new();
@@ -10542,6 +10595,16 @@ codeunit 50101 "Routes"
     /// `(publish, event)`.
     type Item = (&'static str, String);
 
+    /// A routine, how it reaches the effect's record, and the guard values that takes.
+    type RouteState<'s> = (
+        &'s str,
+        crate::engine::l4::summary::TempState,
+        Vec<crate::engine::l4::param_guard::Req>,
+    );
+
+    /// Parameters, and the tables touched only through them.
+    type ThroughSaid = (Vec<u32>, Vec<String>);
+
     /// ENG-762: which routines run an effect on a route no argument closes, over the graph with
     /// its arms. The fold cannot say: inside a cycle it drops the guards and the temporary
     /// states it cannot anchor, so the whole graph, whose largest cycle only the arms close,
@@ -10590,10 +10653,95 @@ codeunit 50101 "Routes"
         /// The routines with an open route to `item`, and the edges that closed one: the caller,
         /// and where and why.
         fn reached(&self, item: &Item) -> (HashSet<&str>, BTreeSet<(&str, String)>) {
+            let mut shut = BTreeSet::new();
+            let states = self.states(item, Some(&mut shut));
+            (states.iter().map(|(id, _, _)| *id).collect(), shut)
+        }
+
+        /// ENG-1026: where production's row says too little of the records a caller hands over, by a
+        /// walk of its own from every table fact: a parameter it does not name, or a table it calls
+        /// touched only through parameters though a route reaches it another way. A row may say
+        /// more: inside a cycle the fold drops the guards. `said` is the row's reads, then its
+        /// writes: the parameters, and the tables touched only through them (an empty name: the
+        /// writes that name none). With `only`, a parameter counts just for those tables. Returns
+        /// those rows, and how many routines the walk found a parameter for.
+        fn too_little_through(
+            &self,
+            said: impl Fn(&str) -> [ThroughSaid; 2],
+            only: bool,
+        ) -> (Vec<String>, usize) {
+            use crate::engine::l4::cone_derived::RECORD_LINK;
+            use crate::engine::l4::summary::TempState;
+            use rayon::prelude::*;
+            let is_write = |op: &str| write_op_bit(op).is_some();
+            let named = |f: &CapabilityFact| f.resource_id.clone().unwrap_or_default();
+            // Of a class (write or read) and table some fact reaches through a parameter: every op.
+            let facts = || {
+                (self.i.direct_full.values().flatten()).filter(|f| {
+                    let link = f.resource_id.as_deref() == Some(&*RECORD_LINK);
+                    f.resource_kind == "table"
+                        && ((is_write(f.op) && !link)
+                            || (f.op == "read" && f.resource_id.is_some()))
+                })
+            };
+            let through: HashSet<(bool, String)> = facts()
+                .filter(|f| fact_pd_index(f).is_some())
+                .map(|f| (is_write(f.op), named(f)))
+                .collect();
+            let items: BTreeSet<Item> = facts()
+                .map(|f| (f.op, named(f)))
+                .filter(|(op, table)| through.contains(&(is_write(op), table.clone())))
+                .collect();
+            type Ways<'w> = HashMap<&'w str, BTreeSet<Option<u32>>>;
+            let found: Vec<(&Item, Ways<'_>)> = items
+                .par_iter()
+                .map(|item| {
+                    let mut of: Ways<'_> = HashMap::new();
+                    for (id, t, _) in self.states(item, None) {
+                        of.entry(id).or_default().insert(match t {
+                            TempState::ParameterDependent(i) => Some(i),
+                            _ => None,
+                        });
+                    }
+                    (item, of)
+                })
+                .collect();
+            let mut wrong = Vec::new();
+            let mut with_one: HashSet<&str> = HashSet::new();
+            let mut rows: HashMap<&str, [ThroughSaid; 2]> = HashMap::new();
+            for ((op, table), of) in &found {
+                for (id, ways) in of {
+                    let row = rows.entry(id).or_insert_with(|| said(id));
+                    let (params, tables) = &row[usize::from(is_write(op))];
+                    let listed = tables.contains(table);
+                    for way in ways {
+                        let missing = match way {
+                            Some(i) => {
+                                with_one.insert(id);
+                                !params.contains(i) && (listed || !only)
+                            }
+                            None => listed,
+                        };
+                        if missing {
+                            wrong.push(format!("{id}: {op} {table}: {way:?} is not in its row"));
+                        }
+                    }
+                }
+            }
+            wrong.sort();
+            (wrong, with_one.len())
+        }
+
+        /// Every state in which a routine reaches `item`; into `shut`, the edges that closed one.
+        /// An item with an empty name is the facts that name nothing.
+        fn states<'s>(
+            &'s self,
+            item: &Item,
+            mut shut: Option<&mut BTreeSet<(&'s str, String)>>,
+        ) -> HashSet<RouteState<'s>> {
             use crate::engine::l4::pd_solve::cross_edge;
             use crate::engine::l4::summary::TempState;
-            let mut queue: Vec<(&str, TempState, Vec<crate::engine::l4::param_guard::Req>)> =
-                Vec::new();
+            let mut queue: Vec<RouteState<'s>> = Vec::new();
             for (id, facts) in &self.i.direct_full {
                 for f in facts {
                     let kind = if item.0 == "publish" {
@@ -10601,8 +10749,8 @@ codeunit 50101 "Routes"
                     } else {
                         "table"
                     };
-                    if (f.op, f.resource_kind, f.resource_id.as_deref())
-                        != (item.0, kind, Some(item.1.as_str()))
+                    let name = f.resource_id.as_deref().unwrap_or("");
+                    if (f.op, f.resource_kind, name) != (item.0, kind, item.1.as_str())
                         || fact_is_known_temp(f)
                     {
                         continue;
@@ -10614,7 +10762,6 @@ codeunit 50101 "Routes"
                 }
             }
             let mut seen: HashSet<_> = queue.iter().cloned().collect();
-            let mut shut = BTreeSet::new();
             while let Some((to, t, reqs)) = queue.pop() {
                 for (from, e) in self.callers.get(to).map_or(&[][..], Vec::as_slice) {
                     let from = self
@@ -10627,6 +10774,7 @@ codeunit 50101 "Routes"
                     let (caller, callee) = (self.rows.get(from), self.rows.get(to));
                     match cross_edge(&t, &reqs, e, caller, callee, frame, own) {
                         next @ (Some((TempState::Known(true), _)) | None) => {
+                            let Some(shut) = &mut shut else { continue };
                             let name = |r: Option<&ModelRoutine>| {
                                 r.map_or(String::new(), |r| format!("{}::{}", r.object_id, r.name))
                             };
@@ -10653,7 +10801,7 @@ codeunit 50101 "Routes"
                     }
                 }
             }
-            (seen.iter().map(|(id, _, _)| *id).collect(), shut)
+            seen
         }
     }
 
@@ -10697,6 +10845,24 @@ codeunit 50101 "Routes"
         if let Some(d) = rows_diff_reach(&new.derived, &oracle, Some(&reach)) {
             failures.push(format!("{where_}: {d}"));
         }
+        let start = std::time::Instant::now();
+        // The row leaves the configured arms out, so the walk does.
+        let edges: Vec<TypedEdge> = typed.iter().filter(|e| !e.configured).cloned().collect();
+        let routes = OpenRoutes::over(m, rel, i, &edges);
+        let code = new.derived.code_only();
+        let said = |id: &str| {
+            let (writes, reads, read_only) = code.through_of(id);
+            [
+                (reads, read_only),
+                (writes, code.written_only_through_of(id)),
+            ]
+        };
+        let (wrong, with_one) = routes.too_little_through(said, false);
+        println!(
+            "{where_}: {with_one} routines touch a table through a parameter; the walk took {:.1?}",
+            start.elapsed()
+        );
+        failures.extend(wrong.into_iter().map(|w| format!("{where_}: {w}")));
         (new.stats, oracle)
     }
 
@@ -10720,6 +10886,36 @@ codeunit 50101 "Routes"
                 None
             }
         }
+    }
+
+    /// ENG-1026: `SaveSame` and `SaveOther` write a table only through their parameter, and an arm
+    /// writes it another way (for `SaveOther` through a parameter of the arm's own routine): a
+    /// conditional row has to name it, or the comparison finds a route that nothing tells of.
+    /// `SaveSame` and the arm read its table so too.
+    #[test]
+    fn a_table_an_arm_writes_too_is_not_only_through_a_parameter() {
+        let buffers = super::configured_answer_tests::BUFFERS;
+        let write = "        TempLog.Insert();\n";
+        assert!(buffers.contains(write));
+        let read = format!("        if TempLog.FindFirst() then;\n{write}");
+        let buffers = &buffers.replace(write, &read);
+        let workflow = "dep/src/Workflow.al";
+        let post = "                PostIt(Variant);\n";
+        let store = "                begin\n                    PostIt(Variant);\n                    Store(WorkflowResponse);\n                end;\n";
+        let nothing = "    local procedure DoNothing()\n";
+        let stores = "    local procedure Store(var Response: Record \"Workflow Response\")\n    begin\n        Response.Insert();\n    end;\n\n    local procedure DoNothing()\n";
+        let target = "        Log.Insert();\n";
+        let reads = "        if Log.FindFirst() then;\n        Log.Insert();\n";
+        let t = super::configured_fold_tests::edited(&[
+            ("ws/src/Callers.al", target, reads),
+            ("ws/src/Callers.al", "codeunit 52808 \"CF Outer\"", buffers),
+            (workflow, post, store),
+            (workflow, nothing, stores),
+        ]);
+        let (mut classes, mut failures) = (Classes::default(), Vec::new());
+        check_cross_app(&t.path().join("ws"), "buffers", &mut classes, &mut failures);
+        assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+        assert!(classes.conditional_routines > 0, "no arm was compared");
     }
 
     /// ENG-762: what only the graph with its arms has must be closed on every route
@@ -11009,6 +11205,71 @@ codeunit 50192 "Hand Callers"
         assert!(
             single.conditional_routines > 0 && cross.conditional_routines > 0,
             "{label}: no routine with a conditional row"
+        );
+    }
+
+    /// ENG-1026: one table written, and read, through two parameters, and through a parameter
+    /// beside a record of the routine's own. The row says both; a raw fold holds one fact per
+    /// [`inherited_fact_key`], so it says one, and is no oracle for the parameters.
+    #[test]
+    fn a_table_touched_through_two_records_keeps_both_eng1026() {
+        let m = model(
+            r#"
+codeunit 50100 C
+{
+    procedure Both(var A: Record Cust; var B: Record Cust)
+    begin
+        A.Modify();
+        B.Modify();
+        A.FindFirst();
+        B.FindFirst();
+    end;
+
+    procedure HandsOnBoth(var X: Record Cust; var Y: Record Cust)
+    begin
+        Both(X, Y);
+    end;
+
+    procedure HandsOnOne(var X: Record Cust)
+    var
+        Own: Record Cust;
+    begin
+        Both(X, Own);
+    end;
+}
+"#,
+        );
+        let rel = ExecRelation::single_app(&m);
+        let i = det_cone_inputs(&m, &rel);
+        let mut failures = Vec::new();
+        let (_, raw) = check_graph(&m, &rel, &i, rel.cone(), "two records", &mut failures);
+        assert_eq!(failures, Vec::<String>::new());
+        let new = compose_cone_over_graph(
+            rel.cone(),
+            &rel.unknown_facts().platform,
+            &i.nodes,
+            &i.direct_full,
+            &i.coverage_in,
+            &m.workspace.routines,
+            scope_of::derived_only(),
+        );
+        let (both, one) = (routine_id(&m, "HandsOnBoth"), routine_id(&m, "HandsOnOne"));
+        let (code, table) = (new.derived.code_only(), table_id(&m, "Cust"));
+        let only = |id: &str| (code.through_of(id), code.written_only_through_of(id));
+        let t = vec![table];
+        assert_eq!(only(&both), ((vec![0, 1], vec![0, 1], t.clone()), t));
+        assert_eq!(only(&one), ((vec![0], vec![0], vec![]), vec![]));
+        let known = raw.code_only().through_of(&both);
+        assert_eq!(
+            (known.0.len(), known.1.len()),
+            (1, 1),
+            "the raw fold keeps one"
+        );
+        // The sides changed over: a stored row that lacks a parameter the raw fold has.
+        let less = rows_diff_reach(&raw, &new.derived, Some(&HashSet::new()));
+        assert!(
+            less.is_some_and(|d| d.ends_with(": through_of differs")),
+            "a missing parameter is seen"
         );
     }
 
@@ -13109,7 +13370,7 @@ codeunit 50491 "T482 IfGlobal"
     /// the other is no proof of temporary -> nothing on an unsubscribed table.
     #[test]
     fn an_if_arm_declaration_disagreement_is_no_proof_eng482() {
-        // Precondition: the first-wins global row says temporary.
+        // Precondition: the record's state is not known (ENG-800), so its declarations decide.
         let r = routine("Wipe");
         let op = r
             .record_operations
@@ -13121,7 +13382,7 @@ codeunit 50491 "T482 IfGlobal"
             op.temp_state
                 .get(&r)
                 .and_then(crate::program::body::features::PTempState::known_value),
-            Some(true),
+            None,
             "precondition"
         );
         let e = errors();

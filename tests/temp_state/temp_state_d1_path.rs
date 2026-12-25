@@ -294,9 +294,14 @@ codeunit 50116 "TT D1 Trigger"
     assert_eq!(got, [("high", true), ("info", false)], "{findings:#?}");
 }
 
-/// Why each finding on a temporary record is kept: its note. They are all `info`.
+/// Why each finding on a temporary record is kept: its note. They are all `info`, but for a `var`
+/// parameter to which a caller does pass a physical record: `high`, as without the keyword (ENG-1026).
 fn kept_because(findings: &[Finding]) -> Vec<&'static str> {
     let note = |f: &Finding| {
+        if f.root_cause.contains(&format!("({PHYSICAL})")) {
+            assert_eq!(f.severity, "high", "{f:#?}");
+            return PHYSICAL;
+        }
         assert_eq!(f.severity, "info", "{f:#?}");
         [RUNS_CODE, COMPUTES, KEYWORD, UNNAMED]
             .into_iter()
@@ -310,10 +315,15 @@ const RUNS_CODE: &str = "its trigger or a subscriber may use a physical table";
 const COMPUTES: &str = "FlowField calculation queries the flow targets";
 const KEYWORD: &str = "it may come from a caller that passes a physical one";
 const UNNAMED: &str = "al-sem cannot tell what makes it temporary";
+const PHYSICAL: &str = "temp state uncertain";
 
 /// Why d1 keeps its findings for `for i := 1 to 10 do {op}` on a temporary `TC Buffer`, whose
 /// `OnInsert` runs `on_insert`; `more` is further objects. No finding: the empty list.
 fn direct_op(op: &str, on_insert: &str, more: &str) -> Vec<&'static str> {
+    kept_because(&direct_findings(op, on_insert, more))
+}
+
+fn direct_findings(op: &str, on_insert: &str, more: &str) -> Vec<Finding> {
     let src = format!(
         r#"
 table 50117 "TC Log"
@@ -342,15 +352,21 @@ codeunit 50118 "TC D1 Direct"
     var
         TempBuffer: Record "TC Buffer" temporary;
         TempElsewhere: Record "TC Not Loaded" temporary;
+        Stored: Record "TC Buffer";
         i: Integer;
     begin
         for i := 1 to 10 do
             {op}
     end;
+
+    local procedure Put(var TempR: Record "TC Buffer" temporary)
+    begin
+        TempR.Insert();
+    end;
 }}
 {more}"#
     );
-    kept_because(&run_d1(&[al("TCD1Direct", &src)]))
+    run_d1(&[al("TCD1Direct", &src)])
 }
 
 /// d1 does not start from an operation's trigger (ENG-350), so an operation directly in the loop
@@ -405,6 +421,40 @@ codeunit 50119 "TC Subscriber"
         none,
         "a subscriber that writes a temporary record"
     );
+    // ENG-1026: it does nothing for a temporary record, also where the callers make the record one.
+    // `exits` of `table_event_guard` holds the shapes; here one of each side.
+    let guard = "if Rec.IsTemporary() then exit;";
+    let write = "Log.Insert();";
+    for op in ["TempBuffer.Insert();", "Put(TempBuffer);"] {
+        for (body, want) in [
+            (format!("{guard} {write}"), &none[..]),
+            (format!("{write} {guard}"), &kept),
+            (format!("if Log.FindFirst() then; {guard} {write}"), &kept),
+            (
+                format!("if Rec.IsTemporary() and (Rec.\"No.\" = '') then exit; {write}"),
+                &kept,
+            ),
+            (
+                format!("if TempLog.IsTemporary() then exit; {write}"),
+                &kept,
+            ),
+        ] {
+            let got = direct_op(op, "", &subscriber(&body));
+            assert_eq!(got, want, "{op} {body}");
+        }
+    }
+    // Every `#if` arm has to exit (break: `any` for `all` in `exits_for_a_temporary_record`).
+    let (exits, writes) = (subscriber(&format!("{guard} {write}")), subscriber(write));
+    for (first, second) in [(&exits, &writes), (&writes, &exits)] {
+        let arms = format!("#if ARM\n{first}\n#else\n{second}\n#endif\n");
+        let got = direct_op("TempBuffer.Insert();", "", &arms);
+        assert_eq!(got, kept, "{arms}");
+    }
+    // A stored record on one path: the operation stays, whatever the subscriber does.
+    let both = "begin Put(TempBuffer); Put(Stored); end;";
+    let found = direct_findings(both, "", &subscriber(&format!("{guard} {write}")));
+    let severities: Vec<&str> = found.iter().map(|f| f.severity.as_str()).collect();
+    assert_eq!(severities, ["high"], "{found:#?}");
     // The parentheses make the attribute unreadable: it may be for this table's event.
     let unreadable = subscriber("").replace("Database::\"TC Buffer\"", "(Database::\"TC Buffer\")");
     assert_eq!(
@@ -651,15 +701,15 @@ codeunit 50126 "KW D1"
     let parameter = "var TempR: Record \"KW Row\" temporary";
     let insert = "for i := 1 to 10 do TempR.Insert();";
     let of = |callers: &str| fill(parameter, insert, callers);
-    let kept = [KEYWORD];
+    let (physical, kept) = ([PHYSICAL], [KEYWORD]);
     let none: [&str; 0] = [];
     assert_eq!(of("Fill(TempR);"), none, "every caller's is temporary");
-    assert_eq!(of("Fill(R);"), kept, "a physical record");
-    assert_eq!(of("Fill(TempR); Fill(R);"), kept, "one of two");
+    assert_eq!(of("Fill(R);"), physical, "a physical record");
+    assert_eq!(of("Fill(TempR); Fill(R);"), physical, "one of two");
     assert_eq!(of("Plain(TempR);"), none, "through a plain parameter");
-    assert_eq!(of("Plain(R);"), kept, "a physical one through it");
+    assert_eq!(of("Plain(R);"), physical, "a physical one through it");
     assert_eq!(of("Keyword(TempR);"), none, "through a second keyword");
-    assert_eq!(of("Keyword(R);"), kept, "a physical one through it");
+    assert_eq!(of("Keyword(R);"), physical, "a physical one through it");
     assert_eq!(of("with Other do Fill(TempR);"), kept, "not decided");
     assert_eq!(of(""), kept, "no caller seen");
     // The comment keeps `Plain` in the source: a caller, itself uncalled.
@@ -671,7 +721,7 @@ codeunit 50126 "KW D1"
         ("for i := 1 to 10 do TempR.Put();", "a table's method"),
     ] {
         assert_eq!(fill(parameter, body, "Fill(TempR);"), none, "{how}");
-        assert_eq!(fill(parameter, body, "Fill(R);"), kept, "{how}");
+        assert_eq!(fill(parameter, body, "Fill(R);"), physical, "{how}");
     }
     // What does prove it, whoever calls.
     let guard = format!("if not TempR.IsTemporary() then Error('');\n        {insert}");
@@ -681,6 +731,110 @@ codeunit 50126 "KW D1"
     // Its own calls show nothing.
     let recursive = format!("{insert}\n        Fill(TempR);");
     assert_eq!(fill(parameter, &recursive, ""), kept, "only itself");
+}
+
+/// ENG-1026: the caller of an interface method is a caller of each of its implementations.
+#[test]
+fn an_interface_call_is_a_caller_of_every_implementation() {
+    // `fill`: what both implementations of `Fill` do. `go`: what the caller does.
+    let of = |fill: &str, go: &str, more: &str| {
+        let implementation = |id: u32, name: &str| {
+            format!(
+                r#"
+codeunit {id} "{name}" implements "IF Sink"
+{{
+    procedure Fill(var TempR: Record "IF Row" temporary)
+    var
+        i: Integer;
+    begin
+        {fill}
+    end;
+}}
+"#
+            )
+        };
+        let src = format!(
+            r#"
+table 50130 "IF Row"
+{{
+    fields {{ field(1; "No."; Code[20]) {{ }} }}
+    keys {{ key(PK; "No.") {{ }} }}
+}}
+
+interface "IF Sink"
+{{
+    procedure Fill(var TempR: Record "IF Row" temporary);
+}}
+{}{}
+codeunit 50133 "IF Caller"
+{{
+    procedure Go(Sink: Interface "IF Sink")
+    var
+        TempR: Record "IF Row" temporary;
+        R: Record "IF Row";
+        One: Codeunit "IF One";
+        i: Integer;
+    begin
+        {go}
+    end;
+{more}
+}}
+"#,
+            implementation(50131, "IF One"),
+            implementation(50132, "IF Two")
+        );
+        run_d1(&[al("IFD1", &src)])
+    };
+    let none: [&str; 0] = [];
+    // The loop is in the implementations: their callers decide.
+    let inside = "for i := 1 to 10 do TempR.Insert();";
+    let of_inside = |go: &str, more: &str| kept_because(&of(inside, go, more));
+    assert_eq!(of_inside("Sink.Fill(TempR);", ""), none, "temporary");
+    let both = [PHYSICAL, PHYSICAL];
+    assert_eq!(of_inside("Sink.Fill(R);", ""), both, "physical");
+    let mixed = "Sink.Fill(TempR); One.Fill(R);";
+    assert_eq!(of_inside(mixed, ""), [PHYSICAL], "one of them directly");
+    let undecided = r#"
+    procedure Pass(Sink: Interface "IF Sink"; var Own: Record "IF Row")
+    begin
+        Sink.Fill(Own);
+    end;
+"#;
+    let kept = [KEYWORD, KEYWORD];
+    assert_eq!(of_inside("Sink.Fill(TempR);", undecided), kept, "undecided");
+    // An inactive arm still counts as an argument, so nobody knows what this one calls.
+    let unseen = r#"
+    procedure Unseen()
+    var
+        R: Record "IF Row";
+        Missing: Codeunit "IF Not Loaded";
+    begin
+        Missing.Fill(R
+#if NEVER
+            , true
+#endif
+        );
+    end;
+"#;
+    assert_eq!(of_inside("Sink.Fill(TempR);", unseen), kept, "unseen");
+    // The loop is two calls up: d1 follows the path into both.
+    let through = r#"
+    local procedure Through(Sink: Interface "IF Sink"; var Own: Record "IF Row")
+    begin
+        Sink.Fill(Own);
+    end;
+"#;
+    // The second call, outside the loop, leaves it to the path which record it is.
+    let from_loop = |record: &str| {
+        let go = format!("for i := 1 to 10 do Through(Sink, {record}); Through(Sink, R);");
+        let findings = of("TempR.Insert();", &go, through);
+        let severity = |f: &Finding| f.severity.clone();
+        findings.iter().map(severity).collect::<Vec<_>>()
+    };
+    let noted = ["info", "info"];
+    assert_eq!(from_loop("TempR"), noted, "temporary, along the path");
+    let both = ["high", "high"];
+    assert_eq!(from_loop("R"), both, "physical, along the path");
 }
 
 /// d1's findings when `Start` passes a temporary "SC Row" to `Go`, which `code` declares.
@@ -753,8 +907,9 @@ fn a_trigger_fired_through_a_record_ref_keeps_its_write() {
     };
     let none: [&str; 0] = [];
     assert_eq!(fires("TempR", ""), none, "control: by name");
-    assert_eq!(fires("TempR", SC_PHYSICAL), [KEYWORD], "control: found");
-    assert_eq!(fires("RecRef", SC_PHYSICAL), [UNNAMED], "a RecordRef");
+    assert_eq!(fires("TempR", SC_PHYSICAL), [PHYSICAL], "control: found");
+    assert_eq!(fires("RecRef", SC_PHYSICAL), [PHYSICAL], "a RecordRef");
+    assert_eq!(fires("RecRef", ""), none, "no physical caller");
 }
 
 /// The table's `Get` or the platform's: no typed edge, but d1 follows it to `Rec`.
@@ -783,7 +938,7 @@ fn a_table_method_the_platform_also_has_keeps_its_write() {
     };
     let none: [&str; 0] = [];
     assert_eq!(into_rec(""), none, "control: only a temporary caller");
-    assert_eq!(into_rec(SC_PHYSICAL), [KEYWORD], "a physical caller");
+    assert_eq!(into_rec(SC_PHYSICAL), [PHYSICAL], "a physical caller");
 }
 
 /// d1 leaves an operation out only where it can say what makes the record temporary and who calls. Each
@@ -802,6 +957,25 @@ fn a_temporary_parameter_with_a_source_or_caller_al_sem_cannot_name_keeps_its_fi
 "#;
     let none: [&str; 0] = [];
     assert_eq!(why("", go), none, "control: its one caller's is temporary");
+
+    // ENG-1026: the loop is in a `local` routine whose parameter does not say `temporary`.
+    let inner = r#"
+    procedure Go(var TempR: Record "SC Row" temporary)
+    begin
+        Inner(TempR);
+    end;
+
+    local procedure Inner(var R: Record "SC Row")
+    var
+        i: Integer;
+    begin
+        for i := 1 to 10 do
+            R.Insert();
+    end;
+"#;
+    assert_eq!(why("", inner), none, "through a plain parameter");
+    let with_physical = format!("{inner}{SC_PHYSICAL}");
+    assert_eq!(why("", &with_physical), [PHYSICAL], "and a physical caller");
 
     let by_value = r#"
     procedure Go(var TempR: Record "SC Row" temporary)
@@ -836,15 +1010,14 @@ fn a_temporary_parameter_with_a_source_or_caller_al_sem_cannot_name_keeps_its_fi
         for i := 1 to 10 do
             RecRef.Insert();
     end;
-
-    procedure Physical()
-    var
-        R: Record "SC Row";
-    begin
-        Go(R);
-    end;
 "#;
     assert_eq!(why("", record_ref), [UNNAMED], "a RecordRef of it");
+    let with_physical = format!("{record_ref}{SC_PHYSICAL}");
+    assert_eq!(
+        why("", &with_physical),
+        [PHYSICAL],
+        "with a physical caller"
+    );
 
     let array = r#"
     procedure Go(var TempR: Record "SC Row" temporary)
@@ -893,6 +1066,10 @@ fn a_temporary_parameter_with_a_source_or_caller_al_sem_cannot_name_keeps_its_fi
     end;
 "#;
     assert_eq!(why("", event), [KEYWORD], "a local event's subscriber");
+    let no_physical = event.replace("        Go(R);\n", "");
+    assert_ne!(no_physical, event);
+    let what = "its raiser's callers are not followed";
+    assert_eq!(why("", &no_physical), [KEYWORD], "{what}");
 
     // The platform fires `OnInsert` too.
     let trigger = r#"
@@ -979,6 +1156,45 @@ fn a_temporary_parameter_with_a_source_or_caller_al_sem_cannot_name_keeps_its_fi
     );
     assert_eq!(why("", &itself), [KEYWORD], "a caller only it itself calls");
 
+    // ENG-1026: an `OnRun`'s record is as temporary as the one its codeunit is run with (ENG-1074).
+    let run_with = |statement: &str| {
+        let on_run = r#"
+}
+
+codeunit 50129 "SC Run"
+{
+    TableNo = "SC Row";
+
+    trigger OnRun()
+    var
+        D1: Codeunit "SC D1";
+    begin
+        D1.Go(Rec);
+    end;
+"#;
+        let runs = format!(
+            r#"{go}
+    procedure Runs()
+    var
+        TempR: Record "SC Row" temporary;
+        R: Record "SC Row";
+        Run: Codeunit "SC Run";
+    begin
+        {statement}
+    end;
+"#
+        );
+        why(on_run, &runs)
+    };
+    for statement in [
+        "Codeunit.Run(Codeunit::\"SC Run\", TempR);",
+        "Run.Run(TempR);",
+        "Codeunit.Run(Codeunit::\"SC Run\", R);",
+        "Codeunit.Run(Codeunit::\"SC Run\");",
+    ] {
+        assert_eq!(run_with(statement), [KEYWORD], "{statement}");
+    }
+
     // Only the last arm checks its record; both share one id.
     let arms = r#"
 #if FIRST
@@ -1004,5 +1220,5 @@ fn a_temporary_parameter_with_a_source_or_caller_al_sem_cannot_name_keeps_its_fi
         Go(R);
     end;
 "#;
-    assert_eq!(why("", arms), [KEYWORD], "another #if arm's guard");
+    assert_eq!(why("", arms), [PHYSICAL], "another #if arm's guard");
 }

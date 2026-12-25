@@ -2166,7 +2166,10 @@ fn assemble_cohort_findings(
 /// ENG-754: the record operations (by id) whose trigger or table-event subscriber reaches a physical
 /// table, or may: code not seen counts. d1 does not start from an operation's trigger (ENG-350), so
 /// a loop over a temporary record would else say nothing of the writes that code does.
+/// Only for an operation whose record is temporary: a subscriber that exits for one first thing does
+/// nothing there. The graph keeps its edge where the callers decide (ENG-1026).
 fn ops_running_physical_code<'a>(model: &'a Model, ctx: &'a DetectorContext) -> HashSet<&'a str> {
+    let exits_first = |to: &str| super::exits_for_a_temporary_record(ctx, to);
     let reaches_none = |to: &str| {
         ctx.summaries.get(to).is_some_and(|s| {
             touches_physical_table_derived(&ctx.cone_derived, s) == EffectPresence::No
@@ -2177,6 +2180,7 @@ fn ops_running_physical_code<'a>(model: &'a Model, ctx: &'a DetectorContext) -> 
         .iter()
         .filter(|e| matches!(e.kind.as_str(), "implicit-trigger" | "table-event"))
         .filter(|e| !e.to.as_deref().is_some_and(reaches_none))
+        .filter(|e| e.kind != "table-event" || !e.to.as_deref().is_some_and(exits_first))
         .filter_map(|e| e.operation_id.as_deref());
     // Every uncertainty that names the operation: its table's code is not loaded, a subscriber the
     // engine cannot read may be for its event, or the parser lost its table's trigger.

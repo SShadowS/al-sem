@@ -381,10 +381,8 @@ fn answer(ws: &Path, object: u64, routine: &str, table: &str) -> String {
         .unwrap()
         .to_string();
     let target = format!("writes-table:{table}");
-    alsem(&["prove", ws, &id, &target, "--deterministic"])["payload"]["result"]["answer"]
-        .as_str()
-        .unwrap()
-        .to_string()
+    let v = alsem(&["prove", ws, &id, &target, "--deterministic"]);
+    crate::cli_prove_unknown_record::answer_or_not_known(&v["payload"]["result"])
 }
 
 fn workspace(root: &Path) {
@@ -445,7 +443,8 @@ fn a_bare_name_in_a_with_binds_to_the_receivers_member() {
 }
 
 /// ENG-627's rows: in a table, `with Rec do SaveMe();` and `with Other do SaveMe();` (Other a
-/// record of the same table) call the table's `SaveMe`, which modifies (`yes`; `unknown` before).
+/// record of the same table) call the table's `SaveMe`, which modifies. Under a `with` the record it
+/// runs on is not known to be stored, so the write is found and is no `yes` (ENG-1026).
 #[test]
 fn a_bare_call_in_a_with_on_the_own_table_binds_to_its_procedure() {
     assert_eq!(
@@ -454,8 +453,8 @@ fn a_bare_call_in_a_with_on_the_own_table_binds_to_its_procedure() {
             &[("WithRecSave", "B Valid"), ("WithOtherSave", "B Valid")]
         ),
         [
-            row("WithRecSave B Valid", "yes"),
-            row("WithOtherSave B Valid", "yes"),
+            row("WithRecSave B Valid", "record-not-known"),
+            row("WithOtherSave B Valid", "record-not-known"),
         ]
     );
 }
