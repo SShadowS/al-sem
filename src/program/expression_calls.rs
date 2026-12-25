@@ -19,6 +19,10 @@
 //! - **Any other receiver** (an interface, a call's result, a variable al-sem does not
 //!   see, any variable inside a request page, which may declare its own): every routine
 //!   of that name that is not `local`, and the object's own.
+//!
+//! ENG-581: an `#if` inside an expression of a routine's code is read from one arm at most, so a call
+//! in another arm makes no edge either, nor does one in an array's second index: their names are marked
+//! here too ([`DeclaredCall::in_code`]), each as in the last case unless its receiver is `this`. They are no expression that a run evaluates.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -168,7 +172,9 @@ pub(crate) fn expression_calls<'a>(
         let mut scopes = Scopes::new(o, &own, &names, visible);
         for c in &o.declared_calls {
             let name = c.name.fold_identifier();
-            let mut found = false;
+            // ENG-581: a call that a routine's body does not hold is no expression that a run evaluates.
+            let in_code = c.in_code();
+            let mut hits: Vec<RoutineNodeId> = Vec::new();
             let mut mark = |object: &ObjectNodeId| {
                 for r in graph.routines_named(object, &name) {
                     // Without parentheses only a routine without parameters is meant.
@@ -176,11 +182,10 @@ pub(crate) fn expression_calls<'a>(
                         && (c.args.is_some() || r.id.params_count == 0)
                         && (r.access != Access::Local || *object == own)
                     {
-                        found = true;
-                        called.insert(r.id.clone());
+                        hits.push(r.id.clone());
                         // The lookup shows one declaration of an `#if`-split
                         // routine; any of them may be the one built.
-                        called.extend(graph.declarations_of(&r.id).iter().cloned());
+                        hits.extend(graph.declarations_of(&r.id).iter().cloned());
                     }
                 }
             };
@@ -188,7 +193,8 @@ pub(crate) fn expression_calls<'a>(
                 Some(scope) => {
                     scope.iter().for_each(mark);
                     // A built-in of the record or object, which marks nothing (ENG-813).
-                    writes |= !found
+                    writes |= !in_code
+                        && hits.is_empty()
                         && (record_trigger_op(&name).is_some()
                             || matches!(name.as_str(), "truncate" | "run" | "runmodal" | "import"));
                 }
@@ -207,11 +213,16 @@ pub(crate) fn expression_calls<'a>(
                             .map(|r| r.id.name_lc.to_string())
                             .collect::<HashSet<String>>()
                     });
-                    unnamed |= c.args.is_some() || bare_routines.contains(&name);
+                    unnamed |= !in_code && (c.args.is_some() || bare_routines.contains(&name));
                     *out.anywhere.entry(name).or_default() |= c.args.is_some();
                 }
             }
-            calls_code |= found;
+            if in_code {
+                out.called.extend(hits);
+            } else {
+                calls_code |= !hits.is_empty();
+                called.extend(hits);
+            }
         }
         calls_code |= unnamed;
         out.called.extend(called.iter().cloned());
@@ -270,7 +281,8 @@ pub(crate) fn unplaced(graph: &ProgramGraph, units: &[&[ParsedUnit]]) -> Unplace
             .map(|v| v.name.fold_identifier())
             .chain(o.declared_calls.iter().map(|c| c.holder.fold_identifier()))
             .collect();
-        for c in &o.declared_calls {
+        // In code a name may be a local variable, which is not here.
+        for c in o.declared_calls.iter().filter(|c| !c.in_code()) {
             let name = c.name.fold_identifier();
             if routines.contains(name.as_str())
                 || crate::program::resolve::global_builtins::is_global_builtin(&name)
@@ -362,10 +374,17 @@ impl<'a> Scopes<'a> {
     }
 
     fn of(&mut self, c: &DeclaredCall) -> Option<&HashSet<ObjectNodeId>> {
-        let Some(receiver) = &c.receiver else {
+        let name = c
+            .receiver
+            .as_deref()
+            .map(|r| unquote_identifier(r).fold_identifier());
+        // In code a `with`, a codeunit's `TableNo` or a local variable of that name may decide.
+        if c.in_code() && name.as_deref() != Some("this") {
+            return None;
+        }
+        let Some(name) = name else {
             return self.bare.as_ref();
         };
-        let name = unquote_identifier(receiver).fold_identifier();
         match name.as_str() {
             "rec" | "xrec" => return self.records.as_ref(),
             "this" => return self.this.as_ref(),

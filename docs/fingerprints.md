@@ -63,7 +63,8 @@ of the same kind (over the same record) added above it changes the `fingerprint`
 The operations a `--baseline` entry lists do have keys that name them. So an edit that renumbers or
 renames an operation (the last two rows of the table) brings an accepted loop back, although its own
 `fingerprint` stays. When at least as many of its accepted operations are gone from the run as new
-ones came, the text says that they may only have been renumbered or renamed. An operation added above
+ones came, the text says that they may only have been renumbered or renamed, and the JSON has
+`changedSinceAccepted.maybeRenamed: true`. An operation added above
 one of the same kind and variable takes its key, so the text can name the old one as the new one.
 
 **Keys can be reused.** An added operation that becomes the first of its kind on a

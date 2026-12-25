@@ -24,26 +24,32 @@
 //!   ENG-06) reaches its triggers as a call and its table events as one; a page
 //!   run's parts' triggers (ENG-828, `part_triggers`) are reached as triggers too.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::fxhash::FxHashMap;
 
 use crate::program::graph::ProgramGraph;
-use crate::program::node::{AppRef, RoutineNodeId};
+use crate::program::node::{AppRef, ObjectNodeId, RoutineNodeId};
 use crate::program::resolve::edge::{EdgeKind, Route, RouteTarget};
 use crate::program::resolve::full::{FieldRefValidate, ObligationId};
 use crate::program::resolved::EdgeView;
+
+/// What [`cross_app_demand`] gives.
+#[derive(Debug)]
+pub struct Demand {
+    pub routines: HashSet<RoutineNodeId>,
+    /// ENG-1091: the demanded routines with a caller that is not: one an edge shows, or one of the same
+    /// object with a call that names it and did not resolve or holds an `#if`. Ask it before "these are
+    /// all its callers" of a `local` routine; any other may also be called by name from another object.
+    pub callers_left_out: HashSet<RoutineNodeId>,
+}
 
 /// The demanded routines: the primary app's, and the dependency routines the rules
 /// above reach. `edges` must hold every body's edges and site facts (the
 /// workspace's report and `ProgramContext::resolve_dependency_bodies`,
 /// `ProgramBody::edge_view`), event flow included. They are walked once.
 #[must_use]
-pub fn cross_app_demand(
-    primary: AppRef,
-    graph: &ProgramGraph,
-    edges: EdgeView<'_>,
-) -> HashSet<RoutineNodeId> {
+pub fn cross_app_demand(primary: AppRef, graph: &ProgramGraph, edges: EdgeView<'_>) -> Demand {
     // The record operations only the site facts carry: (triggers, table events).
     // FxHash (TLS-66): these maps over every edge were hot in the CDO build.
     let fact_routes: FxHashMap<std::borrow::Cow<'_, ObligationId>, (&[Route], &[Route])> = edges
@@ -154,7 +160,29 @@ pub fn cross_app_demand(
             }
         }
     }
-    demand
+    // What the routines that are not demanded may call by name, per object.
+    let mut may_call: HashMap<ObjectNodeId, HashSet<&str>> = HashMap::new();
+    for (ob, f) in edges.site_facts.iter() {
+        let names = &f.rare().may_call;
+        if !names.is_empty()
+            && let ObligationId::CallSite { caller, .. } = &*ob
+            && !demand.contains(caller)
+        {
+            let of_object = may_call.entry(caller.object.clone()).or_default();
+            of_object.extend(names.iter().map(String::as_str));
+        }
+    }
+    let left_out = |r: &&RoutineNodeId| {
+        let mut callers = callers.get(r).into_iter().flatten();
+        may_call
+            .get(&r.object)
+            .is_some_and(|names| names.contains(&*al_syntax::fold_identifier(&r.name_lc)))
+            || callers.any(|c| !demand.contains(*c))
+    };
+    Demand {
+        callers_left_out: demand.iter().filter(left_out).cloned().collect(),
+        routines: demand,
+    }
 }
 
 #[cfg(test)]
@@ -162,7 +190,7 @@ mod tests {
     use super::*;
     use crate::program::impact_graph::project::tests::World;
     use crate::program::node::ObjectKind;
-    use crate::program::resolve::edge::{DispatchShape, Evidence, Route, Witness};
+    use crate::program::resolve::edge::{DispatchShape, Evidence, Witness};
     use crate::snapshot::TrustTier;
 
     fn src(rid: &RoutineNodeId) -> Route {
@@ -201,7 +229,7 @@ mod tests {
             vec![src(&run_run)],
             2,
         );
-        let demand = w.with_inputs(a, |inp| cross_app_demand(a, inp.graph, inp.edges));
+        let demand = w.with_inputs(a, |inp| cross_app_demand(a, inp.graph, inp.edges).routines);
         assert!(demand.contains(&run_run), "a run codeunit is demanded");
         assert!(
             !demand.contains(&bg_run),
@@ -269,7 +297,7 @@ mod tests {
             vec![src(&vendor_event)],
             2,
         );
-        let demand = w.with_inputs(a, |inp| cross_app_demand(a, inp.graph, inp.edges));
+        let demand = w.with_inputs(a, |inp| cross_app_demand(a, inp.graph, inp.edges).routines);
         assert!(
             demand.contains(&dep_sub),
             "the dependency subscriber is demanded"
@@ -339,7 +367,7 @@ mod tests {
                 ..Default::default()
             }),
         );
-        let demand = w.with_inputs(a, |inp| cross_app_demand(a, inp.graph, inp.edges));
+        let demand = w.with_inputs(a, |inp| cross_app_demand(a, inp.graph, inp.edges).routines);
         assert!(
             demand.contains(&on_modify),
             "the call result's trigger is demanded"
@@ -375,7 +403,7 @@ mod tests {
                 ..Default::default()
             }),
         );
-        let demand = w.with_inputs(a, |inp| cross_app_demand(a, inp.graph, inp.edges));
+        let demand = w.with_inputs(a, |inp| cross_app_demand(a, inp.graph, inp.edges).routines);
         assert!(
             demand.contains(&part_open),
             "the part's trigger is demanded"

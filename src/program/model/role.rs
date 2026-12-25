@@ -30,8 +30,8 @@ impl Role {
 }
 
 impl Model {
-    /// ENG-312: whether a caller the call graph does not show may call `r`: an expression
-    /// outside a routine, or code the parser lost. Ask it before "nobody calls `r`" or
+    /// ENG-312: whether a caller the call graph does not show may call `r`: an expression al-sem
+    /// does not follow, or code the parser lost. Ask it before "nobody calls `r`" or
     /// "these are all its callers".
     #[must_use]
     pub fn may_have_unseen_caller(&self, r: &ModelRoutine) -> bool {

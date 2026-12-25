@@ -143,7 +143,7 @@ pub struct ObjectDecl {
     pub run_objects: Vec<String>,
     /// ENG-312: every name an expression outside the object's routines may call,
     /// document order, every `#if` arm's. Page, report, XmlPort and table kinds
-    /// and their extensions; empty otherwise.
+    /// and their extensions. Of every kind: those [`DeclaredCall::in_code`] (ENG-581).
     pub declared_calls: Vec<DeclaredCall>,
     /// The `value(<n>; <Name>)` declarations of an Enum or EnumExtension
     /// object, document order, values inside `#if` wrappers included (every
@@ -480,12 +480,24 @@ pub struct DeclaredCall {
     /// The field, control, column or element that holds the expression, unquoted;
     /// empty for a property of the object itself.
     pub holder: Box<str>,
-    /// The property, folded; empty for a source expression.
+    /// The property, folded; empty for a source expression; [`Self::IN_CODE`].
     pub property: Box<str>,
     /// The builds that have it, as [`RoutineDecl::preproc_context`].
     pub build: super::PreprocSymbols,
     /// The name itself.
     pub origin: Origin,
+}
+
+impl DeclaredCall {
+    /// [`Self::property`] of a name in a routine's code that its body may not hold (ENG-581): in an `#if`
+    /// inside an expression, of which the body holds one arm at most, in one that splits a statement and
+    /// loses the name, or (without any `#if`) in an array's second or later index. No property has this name.
+    pub const IN_CODE: &'static str = "#if";
+
+    #[must_use]
+    pub fn in_code(&self) -> bool {
+        &*self.property == Self::IN_CODE
+    }
 }
 
 /// One page action declaration (`action(Name) { … }` and its kin, see

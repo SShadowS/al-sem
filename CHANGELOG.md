@@ -7,6 +7,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (ENG-1092: a table event's subscriber counted as running for a record that is always temporary)
+
+- A subscriber that starts with `if Rec.IsTemporary() then exit;` no longer counts as running for an operation on a
+  `local` procedure's `var` parameter when every caller hands that parameter a temporary record. `prove`, `explain`,
+  `digest`, `query effects` and the detectors no longer list what that subscriber would do.
+- The keyword `temporary` on the parameter alone still proves nothing. The subscriber stays when one caller hands
+  over a stored record, when nobody calls the procedure, or when a caller may be missing: a call that does not
+  resolve, one that holds an `#if`, code lost to a syntax error, a dependency routine that was not loaded, or a way
+  through a procedure that is not `local`.
+- `prove … callers-have-pending-writes` and the other questions about a routine's callers no longer reach the
+  subscriber through such an operation, as they already did not where the record itself is declared temporary.
+- `alsem graph`, `alsem impact` and `alsem events table` go on naming the subscriber.
+
+### Fixed (ENG-1091: a firm `no` although an event may be raised with a stored record)
+
+- A `local` event counts as raised only with temporary records when every raise passes one. al-sem did not notice
+  that a raise was missing from what it read: one in a dependency routine the workspace never reaches, in code
+  lost to a syntax error, or in a call that holds an `#if`. The subscriber's write then counted as temporary, and
+  `alsem prove … callers-have-pending-writes` could say a firm `no`. The answer is now `unknown`.
+- `impact`'s `summarySchema` is now 34 (this and ENG-1092).
+
+### Fixed (ENG-581, first step: a call in an `#if` inside an expression counted as no call at all)
+
+- Where an `#if` stands inside an expression (`X := 1 + #if A 1 #else Total() #endif;`, a list element, a `case`
+  label, a call's last arguments), al-sem reads one arm at most. Where one splits a call or an `if`, it lost the other
+  arm's procedure name or a name without parentheses in its condition. And of an array's indexes it reads the first
+  (`Total := Matrix[1, Fill(Row)]`). A routine called only there looked as if nobody called it.
+  It now counts as one that somebody al-sem does not see may call: for `prove`, `explain`, the code
+  lens, d14 and test selection, and `alsem graph` marks it `expressionCaller`. The call itself still makes no edge,
+  and an object run or a record operation in the arm that is not read still leaves no trace.
+- Still missed: a procedure or a receiver that an `#if` picks before shared parentheses
+  (`#if A Foo #else Bar #endif (1)`), and another overload that an `#if` inside the arguments picks.
+- The reason "an expression outside a routine may call it" now reads "an expression al-sem does not follow may call
+  it".
+
 ### Fixed (ENG-322: an error raised as a page opens reaches the code that opened it)
 
 - `alsem prove <routine> callers-intercept-errors`, and the callers part of `alsem explain`, stopped at
@@ -111,6 +146,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   diagnostics and keep their exit code, with `--strict` too. `impact` lists them with the kind `roots-config`.
 - The letter case of an entry's `objectId` no longer matters. An app id in another case than in `app.json` made the
   entry useless; such an entry now takes effect, so answers and findings can change with an unchanged file.
+
+### Fixed (ENG-1112: the JSON called a renumbered operation new without a word)
+
+- `changedSinceAccepted` has a new field, `maybeRenamed`. It is `true` when the operations in
+  `newOperations` may only have been renumbered or renamed: at least as many accepted ones are gone.
+  Only the finding's text said so.
 
 ### Fixed (ENG-1110: d1's text counted operations on temporary records at the line's severity)
 

@@ -7,7 +7,8 @@
 //! [`NAMES_SOMETHING_ELSE`] name: a place nobody thought of is read, not missed.
 
 use super::{
-    consistent, ident_text, is_preproc_wrapper, origin_of, preproc_branches, structural_children,
+    consistent, holds_preproc, ident_text, is_preproc_wrapper, origin_of, preproc_branches,
+    structural_children,
 };
 use crate::casing::IdentifierFoldExt;
 use crate::ir::{DeclaredCall, PreprocSymbols};
@@ -150,18 +151,37 @@ pub(super) const NAMES_SOMETHING_ELSE: &[&str] = &[
     "xmlversionno",
 ];
 
-/// The entries of one object, document order, every `#if` arm's.
-pub(super) fn collect(node: RawNode, source: &str, ctx: &[(String, bool)]) -> Vec<DeclaredCall> {
+/// The entries of one object, document order, every `#if` arm's. `expressions`: also those outside its
+/// routines; without it only what [`Walk::code`] finds.
+pub(super) fn collect(
+    node: RawNode,
+    source: &str,
+    ctx: &[(String, bool)],
+    expressions: bool,
+) -> Vec<DeclaredCall> {
     let mut w = Walk {
         source,
+        expressions,
         out: Vec::new(),
     };
-    w.walk(node, None, ctx);
+    if expressions || w.may_lose_a_name(node) {
+        w.walk(node, None, ctx);
+    }
     w.out
+}
+
+/// Whether `text` may hold an array index after a comma (`M[1, F()]`). Never a wrong `false`: anything
+/// that could hide the comma or the `]` counts too.
+fn may_index_twice(text: &str) -> bool {
+    text.match_indices('[').any(|(at, _)| {
+        let rest = &text.as_bytes()[at + 1..];
+        !matches!(rest.iter().find(|b| b",]['\"/#".contains(b)), Some(b']'))
+    })
 }
 
 struct Walk<'s> {
     source: &'s str,
+    expressions: bool,
     out: Vec<DeclaredCall>,
 }
 
@@ -175,6 +195,11 @@ struct Place<'p> {
 }
 
 impl Walk<'_> {
+    /// Whether [`Self::code`] may find something in `node`.
+    fn may_lose_a_name(&self, node: RawNode) -> bool {
+        holds_preproc(node) || may_index_twice(node.text(self.source))
+    }
+
     fn walk(&mut self, node: RawNode, holder: Option<RawNode>, ctx: &[(String, bool)]) {
         if is_preproc_wrapper(node) {
             for (syms, live, items) in preproc_branches(node, self.source, ctx) {
@@ -202,9 +227,14 @@ impl Walk<'_> {
             | RawKind::InterfaceProcedure
             | RawKind::PreprocSplitProcedure
             | RawKind::PreprocSplitProcedurePreamble
-            | RawKind::PreprocSplitTriggerPreamble => return,
+            | RawKind::PreprocSplitTriggerPreamble => {
+                self.code(n, ctx);
+                return;
+            }
             RawKind::Property => {
-                self.property(n, holder, ctx);
+                if self.expressions {
+                    self.property(n, holder, ctx);
+                }
                 return;
             }
             _ => {}
@@ -213,7 +243,7 @@ impl Walk<'_> {
             .field(FieldName::Name)
             .or_else(|| n.field(FieldName::Target))
             .or(holder);
-        if !source_is_no_expression(n) {
+        if self.expressions && !source_is_no_expression(n) {
             let name = holder
                 .map(|h| ident_text(h, self.source))
                 .unwrap_or_default();
@@ -229,6 +259,98 @@ impl Walk<'_> {
             }
         }
         self.walk(n, holder, ctx);
+    }
+
+    /// ENG-581: the names in every `#if` inside an expression of a routine's code of which the lowerer
+    /// reads one arm or none: a call in another arm is no call site. And the two names it loses where an
+    /// `#if` splits a statement: a call's in another arm (`#if A F(1, #else G(1, #endif 2)`), and a
+    /// condition's without parentheses (`#if A if F then #else if G and H then #endif`). And the names in
+    /// an array's second and later index, which the body does not hold.
+    fn code(&mut self, routine: RawNode, ctx: &[(String, bool)]) {
+        if !self.may_lose_a_name(routine) {
+            return;
+        }
+        let at = Place {
+            holder: "",
+            property: DeclaredCall::IN_CODE,
+            build: ctx,
+        };
+        let mut stack = vec![routine];
+        while let Some(n) = stack.pop() {
+            let children: Vec<_> = n.named_children().collect();
+            match n.kind() {
+                RawKind::PreprocConditionalOperand
+                | RawKind::PreprocConditionalExpressionTail
+                | RawKind::PreprocOperandPrefix
+                | RawKind::PreprocConditionalCasePatterns
+                | RawKind::PreprocConditionalListElements
+                | RawKind::PreprocSplitParenClose => {
+                    self.expression(n, at);
+                    continue;
+                }
+                RawKind::SubscriptExpression => {
+                    let read = [FieldName::Object, FieldName::Index]
+                        .map(|f| n.field(f).map(|c| c.byte_range()));
+                    for c in &children {
+                        if !read.contains(&Some(c.byte_range())) {
+                            self.expression(*c, at);
+                        }
+                    }
+                }
+                RawKind::PreprocSplitCallStatement => {
+                    for (i, c) in children.iter().enumerate() {
+                        if matches!(
+                            c.kind(),
+                            RawKind::PreprocIf | RawKind::PreprocElif | RawKind::PreprocElse
+                        ) && let Some(callee) = children[i + 1..].iter().find(|c| {
+                            !matches!(
+                                c.kind(),
+                                RawKind::Comment
+                                    | RawKind::MultilineComment
+                                    | RawKind::Pragma
+                                    | RawKind::PreprocRegion
+                                    | RawKind::PreprocEndregion
+                            )
+                        }) {
+                            // How many arguments does not matter here, only that it has some.
+                            self.callee(*callee, Some(1), at, &mut Vec::new());
+                        }
+                    }
+                }
+                RawKind::PreprocSplitIfStatement
+                | RawKind::PreprocGuardedStatement
+                | RawKind::PreprocSplitIfElseStatement
+                | RawKind::PreprocSplitIfThenBegin
+                | RawKind::PreprocSplitIfBeginAsymmetric
+                | RawKind::PreprocSplitIfThenBeginElseShared
+                | RawKind::PreprocSplitIfBeginElse
+                | RawKind::PreprocSplitOpenStatement
+                | RawKind::PreprocSplitCaseStatementEnd => {
+                    for c in &children {
+                        if matches!(
+                            c.kind(),
+                            RawKind::Identifier
+                                | RawKind::QuotedIdentifier
+                                | RawKind::KeywordIdentifier
+                                | RawKind::UnaryExpression
+                                | RawKind::ParenthesizedExpression
+                                | RawKind::LogicalExpression
+                                | RawKind::ComparisonExpression
+                                | RawKind::InExpression
+                                | RawKind::AdditiveExpression
+                                | RawKind::MultiplicativeExpression
+                                | RawKind::TernaryExpression
+                                | RawKind::IsExpression
+                                | RawKind::AsExpression
+                        ) {
+                            self.expression(*c, at);
+                        }
+                    }
+                }
+                _ => {}
+            }
+            stack.extend(children.into_iter().rev());
+        }
     }
 
     fn property(&mut self, p: RawNode, holder: Option<RawNode>, ctx: &[(String, bool)]) {
@@ -256,52 +378,68 @@ impl Walk<'_> {
 
     /// Every name in `e` that may be a call, its receivers and arguments too.
     fn expression(&mut self, e: RawNode, at: Place<'_>) {
-        match e.kind() {
-            // Names of a type, an enum value or an object, and an `#if` line's symbols.
-            RawKind::TypeSpecification
-            | RawKind::QualifiedEnumValue
-            | RawKind::DatabaseReference
-            | RawKind::PreprocIf
-            | RawKind::PreprocElif
-            | RawKind::PreprocElse
-            | RawKind::PreprocEndif => {}
-            RawKind::Identifier | RawKind::QuotedIdentifier | RawKind::KeywordIdentifier => {
-                self.push(e, None, None, at);
-            }
-            RawKind::MemberExpression => self.callee(e, None, at),
-            RawKind::CallExpression => {
-                let args = e.field(FieldName::Arguments);
-                let count = args.map_or(0, |a| structural_children(a).len());
-                if let Some(f) = e.field(FieldName::Function) {
-                    self.callee(f, Some(count), at);
+        // No recursion: `1 + 1 + …` is as deep as it is long.
+        let mut todo = vec![e];
+        while let Some(e) = todo.pop() {
+            match e.kind() {
+                // Names of a type or an object, and an `#if` line's symbols.
+                RawKind::TypeSpecification
+                | RawKind::DatabaseReference
+                | RawKind::PreprocIf
+                | RawKind::PreprocElif
+                | RawKind::PreprocElse
+                | RawKind::PreprocEndif => {}
+                // An enum's or a field's name, but `F()::Value` calls.
+                RawKind::QualifiedEnumValue => {
+                    todo.extend(e.field(FieldName::EnumType).filter(|t| {
+                        matches!(
+                            t.kind(),
+                            RawKind::CallExpression
+                                | RawKind::SubscriptExpression
+                                | RawKind::QualifiedEnumValue
+                        )
+                    }));
                 }
-                if let Some(a) = args {
-                    self.expression(a, at);
+                RawKind::Identifier | RawKind::QuotedIdentifier | RawKind::KeywordIdentifier => {
+                    self.push(e, None, None, at);
                 }
-            }
-            _ => {
-                for c in e.named_children() {
-                    self.expression(c, at);
+                RawKind::MemberExpression => self.callee(e, None, at, &mut todo),
+                RawKind::CallExpression => {
+                    let args = e.field(FieldName::Arguments);
+                    let count = args.map_or(0, |a| structural_children(a).len());
+                    todo.extend(args);
+                    if let Some(f) = e.field(FieldName::Function) {
+                        self.callee(f, Some(count), at, &mut todo);
+                    }
+                }
+                _ => {
+                    let children: Vec<_> = e.named_children().collect();
+                    todo.extend(children.into_iter().rev());
                 }
             }
         }
     }
 
-    fn callee(&mut self, f: RawNode, args: Option<usize>, at: Place<'_>) {
+    /// Its receiver, or a callee that is no name, goes to `todo`.
+    fn callee<'t>(
+        &mut self,
+        f: RawNode<'t>,
+        args: Option<usize>,
+        at: Place<'_>,
+        todo: &mut Vec<RawNode<'t>>,
+    ) {
         match f.kind() {
             RawKind::MemberExpression => {
                 let receiver = f.field(FieldName::Object);
                 if let Some(m) = f.field(FieldName::Member) {
                     self.push(m, receiver, args, at);
                 }
-                if let Some(r) = receiver {
-                    self.expression(r, at);
-                }
+                todo.extend(receiver);
             }
             RawKind::Identifier | RawKind::QuotedIdentifier | RawKind::KeywordIdentifier => {
                 self.push(f, None, args, at);
             }
-            _ => self.expression(f, at),
+            _ => todo.push(f),
         }
     }
 
