@@ -186,8 +186,8 @@ pub struct PolicyCheckOptions<'a> {
 }
 
 /// `runPolicyCheck`. Exit: 0 on success ALWAYS (no fail-on gate); non-zero only on
-/// invalid format / strict analyzer error / policy-load error / a `roots.config.json` that can't
-/// be used / write failure.
+/// invalid format / strict analyzer error / policy-load error / a `roots.config.json` with
+/// something wrong in it / write failure.
 pub fn run_policy_check(opts: &PolicyCheckOptions) -> PolicyCheckOutcome {
     match PolicyJob::new(*opts) {
         Err(early) => early,
@@ -362,13 +362,19 @@ impl PolicyJob<'_> {
     fn check(&self, cx: &mut ViewCx<'_>) -> PolicyCheckOutcome {
         let opts = self.opts;
         // ENG-1094: without its roots the rules on exposed roots would silently match nothing.
-        if self.policy.is_some()
-            && let Some(why) = cx.inputs().roots_config_error()
-        {
+        let wrong: Vec<String> = cx
+            .view()
+            .model()
+            .roots_config_gaps
+            .iter()
+            .filter(|gap| gap.wrong)
+            .map(|gap| format!("roots.config.json error: {}", gap.text))
+            .collect();
+        if self.policy.is_some() && !wrong.is_empty() {
             return PolicyCheckOutcome {
                 text: None,
                 exit_code: 1,
-                stderr_lines: vec![format!("roots.config.json load error: {why}")],
+                stderr_lines: wrong,
                 out_path: None,
             };
         }

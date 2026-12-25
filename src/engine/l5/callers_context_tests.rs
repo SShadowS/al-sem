@@ -1650,12 +1650,12 @@ codeunit 50141 "Pw Jobs"
         ),
         (
             file(&[entry("b", "RunJbo", job)]),
-            "entry \"b\": no routine RunJbo of",
+            "entry \"b\": there is no routine RunJbo of",
         ),
         // One right entry beside a wrong one.
         (
             file(&[right.clone(), entry("b", "RunJbo", job)]),
-            "entry \"b\": no routine RunJbo of",
+            "entry \"b\": there is no routine RunJbo of",
         ),
         (
             file(&[right.clone(), entry("a", "RunJob", job)]),

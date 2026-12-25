@@ -3156,10 +3156,9 @@ pub fn answer(q: CallersQuestion, roots: &[NodeIx], cx: &CallersCx<'_>) -> Calle
                 None,
             ),
             // ENG-1107: what the file names and the overlay leaves out may be the way in.
-            Some(Some(file)) => {
-                for why in
-                    crate::engine::root_classification::roots_config_gaps(file, &cx.model.workspace)
-                {
+            Some(Some(_)) => {
+                for gap in &cx.model.roots_config_gaps {
+                    let why = gap.text.clone();
                     let detail =
                         format!("roots.config.json: {why}; so not every entry point is known");
                     v.block("publication-unknown", why, detail, None);

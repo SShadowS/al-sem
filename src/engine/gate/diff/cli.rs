@@ -297,7 +297,7 @@ impl Job for DiffJob<'_> {
             cx.release_all_but(&[]);
             lines
         } else {
-            Vec::new()
+            roots_config_lines(cx.view().model())
         };
         let opts = FullSnapshotOptions {
             inputs: cx.inputs(),
@@ -374,6 +374,14 @@ impl Job for DiffJob<'_> {
     }
 }
 
+fn roots_config_lines(model: &crate::program::model::workspace::Model) -> Vec<String> {
+    model
+        .roots_config_gaps
+        .iter()
+        .map(|gap| format!("{}: {}", gap.severity, gap.diagnostic().message))
+        .collect()
+}
+
 /// The strict gate's stderr (#89): the old side's lines, then the new side's in
 /// full, with no text dedupe across sides, because a path-free message shared by
 /// two revisions must still show the new side has it. When both sides are the
@@ -430,7 +438,7 @@ fn finish_diff(
     // the new side in full: a path-free message the two revisions share must
     // still show the new side has it. Only when both arguments are the SAME
     // workspace is its list printed once. Without an error the run continues
-    // unchanged and the warning/info lines are not printed. Diff reads no
+    // unchanged and only the roots.config.json lines of them are printed. Diff reads no
     // diagnostics from a snapshot file, so `--strict` is a no-op for that side.
     use crate::engine::gate::run::strict_stops;
     if strict_stops(&old_diag_lines) || strict_stops(&new_diag_lines) {
@@ -441,6 +449,13 @@ fn finish_diff(
             exit_code: 1,
             error_message: None,
         };
+    }
+
+    // ENG-1108: of the warnings, only what a side's roots.config.json says that is not used.
+    for line in old_diag_lines.into_iter().chain(new_diag_lines) {
+        if line.contains("[roots-config/not-used]") && !stderr_lines.contains(&line) {
+            stderr_lines.push(line);
+        }
     }
 
     // Optional rename overlay.

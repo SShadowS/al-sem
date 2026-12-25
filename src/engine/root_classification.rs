@@ -489,7 +489,7 @@ struct RootsConfigEntry {
 struct RootsConfig {
     roots: Vec<RootsConfigEntry>,
     /// What the validation left out, one line each (ENG-1107).
-    dropped: Vec<String>,
+    dropped: Vec<RootsConfigGap>,
 }
 
 /// Parse a target object into one of two accepted shapes. `routineId` takes
@@ -529,29 +529,33 @@ fn validate_roots_config(parsed: &serde_json::Value) -> Result<RootsConfig, Stri
     let valid_kinds: BTreeSet<&str> = ROOT_KIND_VALUES.iter().copied().collect();
     let mut entries: Vec<RootsConfigEntry> = Vec::new();
     let mut seen_ids: BTreeSet<String> = BTreeSet::new();
-    let mut dropped: Vec<String> = Vec::new();
+    let mut dropped: Vec<RootsConfigGap> = Vec::new();
+    let wrong = |text: String| RootsConfigGap::new(text, true);
 
     for (at, entry_v) in roots.iter().enumerate() {
         let Some(entry) = entry_v.as_object() else {
-            dropped.push(format!("entry {}: not a JSON object", at + 1));
+            dropped.push(wrong(format!("entry {}: not a JSON object", at + 1)));
             continue;
         };
         let Some(id) = entry.get("id").and_then(|v| v.as_str()) else {
-            dropped.push(format!("entry {}: no \"id\"", at + 1));
+            dropped.push(wrong(format!("entry {}: no \"id\"", at + 1)));
             continue;
         };
         if seen_ids.contains(id) {
-            dropped.push(format!("entry {}: the id \"{id}\" is used twice", at + 1));
+            dropped.push(wrong(format!(
+                "entry {}: the id \"{id}\" is used twice",
+                at + 1
+            )));
             continue;
         }
         let Some(target) = entry.get("target").and_then(parse_target) else {
-            dropped.push(format!(
+            dropped.push(wrong(format!(
                 "entry \"{id}\": \"target\" needs a \"routineId\", or an \"objectId\" and a \"routineName\""
-            ));
+            )));
             continue;
         };
         let Some(kinds_arr) = entry.get("kinds").and_then(|v| v.as_array()) else {
-            dropped.push(format!("entry \"{id}\": no \"kinds\" list"));
+            dropped.push(wrong(format!("entry \"{id}\": no \"kinds\" list")));
             continue;
         };
         // Canonicalize: dedup (silent) + sort in ROOT_KIND_VALUES order.
@@ -562,13 +566,13 @@ fn validate_roots_config(parsed: &serde_json::Value) -> Result<RootsConfig, Stri
             {
                 kind_set.insert(ks.to_string());
             } else {
-                dropped.push(format!("entry \"{id}\": unknown kind {k}"));
+                dropped.push(wrong(format!("entry \"{id}\": unknown kind {k}")));
             }
         }
         let kinds = canonical_kinds(&kind_set);
         if kinds.is_empty() {
             if kinds_arr.is_empty() {
-                dropped.push(format!("entry \"{id}\": \"kinds\" is empty"));
+                dropped.push(wrong(format!("entry \"{id}\": \"kinds\" is empty")));
             }
             continue;
         }
@@ -578,6 +582,19 @@ fn validate_roots_config(parsed: &serde_json::Value) -> Result<RootsConfig, Stri
             Some(v) => v.as_bool(), // wrong-typed → None (dropped), matching al-sem.
             None => None,
         };
+        // Parts of an entry that counts, so no reason to stop `policy check`.
+        let ignored = |text: String| RootsConfigGap::new(text, false);
+        if externally_reachable.is_none() && entry.contains_key("externallyReachable") {
+            dropped.push(ignored(format!(
+                "entry \"{id}\": \"externallyReachable\" is neither true nor false, so it is ignored"
+            )));
+        }
+        let given = |key: &str| entry["target"].get(key).is_some();
+        if given("routineId") && (given("objectId") || given("routineName")) {
+            dropped.push(ignored(format!(
+                "entry \"{id}\": of its \"target\" only the \"routineId\" counts"
+            )));
+        }
 
         entries.push(RootsConfigEntry {
             id: id.to_string(),
@@ -602,49 +619,255 @@ pub(crate) fn roots_config_bytes_load(bytes: &[u8]) -> bool {
     roots_config_from_bytes(bytes).is_ok()
 }
 
-/// Why the bytes load no config at all (`None`: they load one).
-pub(crate) fn roots_config_bytes_error(bytes: &[u8]) -> Option<String> {
-    roots_config_from_bytes(bytes).err()
+/// One thing a `roots.config.json` says that this analysis does not use (ENG-1107, ENG-1108).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RootsConfigGap {
+    /// The entry (none when the whole file is unusable) and the reason.
+    pub text: String,
+    /// The file is wrong: `policy check` stops (kraken, q-20261225T003308-cf57a1c4).
+    pub wrong: bool,
+    /// `warning`, or `info` for a correct entry that only has no effect here.
+    pub severity: &'static str,
 }
 
-/// What a `roots.config.json` says that the overlay leaves out, one line each (ENG-1107): the whole
-/// file, an invalid entry or kind, a target that is no routine of `workspace`, or the overloads
-/// beside the one [`overlay_config_roots`] picks. Empty: every root the file names counts.
+impl RootsConfigGap {
+    fn new(text: String, wrong: bool) -> Self {
+        RootsConfigGap {
+            text,
+            wrong,
+            severity: "warning",
+        }
+    }
+
+    /// The message every command shows that shows the analyzer's diagnostics.
+    #[must_use]
+    pub fn diagnostic(&self) -> InfraDiagnostic {
+        InfraDiagnostic {
+            severity: self.severity.to_string(),
+            stage: "discover".to_string(),
+            message: format!("[roots-config/not-used] roots.config.json: {}", self.text),
+        }
+    }
+}
+
+/// What a `roots.config.json` says that the overlay leaves out: the whole file, an invalid entry or
+/// kind, a target that is no routine of `workspace`, or the overloads beside the one
+/// [`overlay_config_roots`] picks. Empty: every root the file names counts.
 pub(crate) fn roots_config_gaps(
     file: &Result<Vec<u8>, String>,
     workspace: &ModelEntities,
-) -> Vec<String> {
+    program: &crate::program::resolve::full::ProgramContext,
+) -> Vec<RootsConfigGap> {
     let config = match file.as_ref().map(|b| roots_config_from_bytes(b)) {
         Ok(Ok(config)) => config,
-        Ok(Err(why)) => return vec![why],
-        Err(e) => return vec![format!("can't be read: {e}")],
+        Ok(Err(why)) => return vec![RootsConfigGap::new(why, true)],
+        Err(e) => return vec![RootsConfigGap::new(format!("can't be read: {e}"), true)],
     };
     let mut gaps = config.dropped;
     for entry in &config.roots {
-        let ids: BTreeSet<&str> = resolve_target(&entry.target, workspace)
-            .iter()
-            .map(|r| r.id.as_str())
+        // As the overlay picks: the rows of one id are one routine, the lowest id counts.
+        let rows: BTreeMap<&str, &ModelRoutine> = resolve_target(&entry.target, workspace)
+            .into_iter()
+            .map(|r| (r.id.as_str(), r))
             .collect();
-        let target = match &entry.target {
-            RootsConfigTarget::RoutineId(id) => id.clone(),
-            RootsConfigTarget::ObjectRoutine {
-                object_id,
-                routine_name,
-            } => format!("{routine_name} of {object_id}"),
+        let mut rows = rows.into_iter();
+        let Some((_, first)) = rows.next() else {
+            let mut gap = missing_target(&entry.target, program);
+            gap.text = format!("entry \"{}\": {}", entry.id, gap.text);
+            gaps.push(gap);
+            continue;
         };
-        match ids.len() {
-            0 => gaps.push(format!(
-                "entry \"{}\": no routine {target} in the code analysed here",
-                entry.id
-            )),
-            1 => {}
-            n => gaps.push(format!(
-                "entry \"{}\": {n} routines are {target}, and only one of them counts",
-                entry.id
-            )),
+        let others: Vec<String> = rows
+            .map(|(id, r)| format!("{} is \"{id}\"", signature(r)))
+            .collect();
+        // The model holds only the overloads of a dependency that our code reaches.
+        let unreached = if first.app_guid == program.snapshot().workspace_app.guid {
+            0
+        } else {
+            program_routines(&entry.target, program).saturating_sub(others.len() + 1)
+        };
+        if others.is_empty() && unreached == 0 {
+            continue;
         }
+        let mut text = format!(
+            "entry \"{}\": {} routines are {}, and only {} counts; no command, `policy check` \
+             included, takes the others for entry points",
+            entry.id,
+            others.len() + 1 + unreached,
+            target_text(&entry.target),
+            signature(first),
+        );
+        if !others.is_empty() {
+            text += &format!(". Name another by its \"routineId\": {}", others.join(", "));
+        }
+        if unreached > 0 {
+            text += &format!(". The code analysed here never reaches {unreached} of them");
+        }
+        gaps.push(RootsConfigGap::new(text, false));
     }
     gaps
+}
+
+fn target_text(target: &RootsConfigTarget) -> String {
+    match target {
+        RootsConfigTarget::RoutineId(id) => id.clone(),
+        RootsConfigTarget::ObjectRoutine {
+            object_id,
+            routine_name,
+        } => format!("{routine_name} of {object_id}"),
+    }
+}
+
+/// `Name(type; type)`, to tell overloads apart.
+fn signature(r: &ModelRoutine) -> String {
+    let types: Vec<&str> = r.parameters.iter().map(|p| p.type_text.as_str()).collect();
+    let member = r.enclosing_member.as_ref();
+    let member = member.map_or_else(String::new, |m| format!("{m} - "));
+    format!("{member}{}({})", r.name, types.join("; "))
+}
+
+/// Why `target` is no routine of the model, which holds only the dependency routines our code
+/// reaches: the whole program says whether the routine exists at all.
+fn missing_target(
+    target: &RootsConfigTarget,
+    program: &crate::program::resolve::full::ProgramContext,
+) -> RootsConfigGap {
+    use crate::engine::ids;
+    let what = target_text(target);
+    let units = &program.snapshot().apps;
+    let absent = |unit: &crate::snapshot::AppUnit| {
+        // A file that did not parse may have held it.
+        let file = format!("{}::", unit.id.name);
+        if program
+            .lost_files()
+            .iter()
+            .any(|f| f.path.starts_with(&file))
+        {
+            let text =
+                format!("no routine {what} was found, but a file of its app has a syntax error");
+            return RootsConfigGap::new(text, false);
+        }
+        RootsConfigGap::new(format!("there is no routine {what}"), true)
+    };
+    let not_loaded = || {
+        let text = format!("the app of {what} is not loaded, so the entry has no effect here");
+        RootsConfigGap::new(text, false)
+    };
+    let object_id = match target {
+        RootsConfigTarget::RoutineId(id) => {
+            let hex = |s: &str, n: usize| s.len() == n && s.bytes().all(ids::is_lower_hex);
+            let Some((scope, _)) = id
+                .split_once('/')
+                .filter(|(scope, hash)| hex(scope, 16) && hex(hash, 64))
+            else {
+                return RootsConfigGap::new(format!("\"{id}\" is no routine id"), true);
+            };
+            return match units
+                .iter()
+                .position(|u| ids::routine_app_scope(&u.id.guid) == scope)
+            {
+                None => not_loaded(),
+                Some(0) => absent(&units[0]),
+                // The hash can't be looked up without the routine's row.
+                Some(_) => RootsConfigGap::new(
+                    format!(
+                        "{what} is not in the code analysed here; name it by \"objectId\" and \
+                         \"routineName\" to learn whether it exists"
+                    ),
+                    false,
+                ),
+            };
+        }
+        RootsConfigTarget::ObjectRoutine { object_id, .. } => object_id,
+    };
+    let parts: Vec<&str> = object_id.split('/').collect();
+    let [guid, _, _] = parts[..] else {
+        return RootsConfigGap::new(
+            format!(
+                "\"{object_id}\" is no object id (app id/object type/object number, or @name without a number)"
+            ),
+            true,
+        );
+    };
+    let Some(unit_ix) = units
+        .iter()
+        .position(|u| u.id.guid.eq_ignore_ascii_case(guid))
+    else {
+        return not_loaded();
+    };
+    let unit = &units[unit_ix];
+    if program_routines(target, program) > 0 {
+        if unit_ix == 0 {
+            // An interface's or a control add-in's: the model has no row for it.
+            return RootsConfigGap::new(
+                format!("{what} is only declared there and has no code, so it is no entry point"),
+                false,
+            );
+        }
+        return RootsConfigGap {
+            text: format!("{what} is not in the code analysed here, so the entry has no effect"),
+            wrong: false,
+            severity: "info",
+        };
+    }
+    // Symbols list no triggers and no local procedures, and neither does source made from them.
+    let whole = unit.source.as_ref().is_some_and(|s| {
+        !s.files.is_empty()
+            && !s
+                .files
+                .iter()
+                .any(|f| f.virtual_path.starts_with("transpiled/"))
+    });
+    if !whole {
+        return RootsConfigGap::new(
+            format!("{what} is not in the symbols of its app, which has no source here"),
+            false,
+        );
+    }
+    absent(unit)
+}
+
+/// How many routines of the whole program an `objectId` and `routineName` name.
+fn program_routines(
+    target: &RootsConfigTarget,
+    program: &crate::program::resolve::full::ProgramContext,
+) -> usize {
+    use crate::engine::ids;
+    use crate::program::node::ObjKey;
+    let RootsConfigTarget::ObjectRoutine {
+        object_id,
+        routine_name,
+    } = target
+    else {
+        return 0;
+    };
+    let parts: Vec<&str> = object_id.split('/').collect();
+    let [guid, object_type, object_key] = parts[..] else {
+        return 0;
+    };
+    let graph = program.graph();
+    let units = &program.snapshot().apps;
+    let unit = units.iter().find(|u| u.id.guid.eq_ignore_ascii_case(guid));
+    let Some(app) = unit.and_then(|u| graph.apps.find(&u.id)) else {
+        return 0;
+    };
+    let name_lc = routine_name.fold_identifier();
+    graph
+        .routines
+        .iter()
+        .filter(|r| {
+            let object = &r.id.object;
+            let key = || match &object.key {
+                ObjKey::Id(n) => ids::object_key(Some(*n), ""),
+                ObjKey::Name(name) => ids::object_key(None, name),
+            };
+            object.app == app
+                && *r.id.name_lc == *name_lc
+                && crate::program::body::ir_walk::ir_object_type(&object.kind)
+                    .is_some_and(|t| t.eq_fold_identifier(object_type))
+                && key().eq_fold_identifier(object_key)
+        })
+        .count()
 }
 
 /// Load + validate the `roots.config.json` bytes (al-sem `loadRootsConfig`).
@@ -688,7 +911,9 @@ fn resolve_target<'a>(
             workspace
                 .routines
                 .iter()
-                .filter(|r| &r.object_id == object_id && r.name.fold_identifier() == lc)
+                .filter(|r| {
+                    r.object_id.eq_fold_identifier(object_id) && r.name.fold_identifier() == lc
+                })
                 .collect()
         }
     }
