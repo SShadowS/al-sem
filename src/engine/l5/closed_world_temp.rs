@@ -414,6 +414,9 @@ pub(crate) mod passed {
     /// ENG-1073: [`UNSEEN`], but for the calls a dependency would make through an interface only the
     /// workspace declares, which it cannot know.
     pub(crate) const OWN_INTERFACE: u8 = 64;
+    /// ENG-1104: another app or the platform may call it. Only `HandedRecords` sets it, and only
+    /// `HandedRecords::settled_temporary` reads it: the callers question asks that by itself.
+    pub(crate) const OUTSIDE: u8 = 128;
 }
 
 /// A call or a fired trigger, as [`passed_to_keyword_params`] reads it.
@@ -580,7 +583,7 @@ impl<'a> Passed<'a> {
             .iter()
             .filter(|(p, _)| {
                 let real = self.real.get(*p).copied().unwrap_or(0);
-                real & !passed::OWN_INTERFACE != passed::PHYSICAL
+                real & !(passed::OWN_INTERFACE | passed::OUTSIDE) != passed::PHYSICAL
             })
             .flat_map(|(_, to)| to.iter().map(|(to, _)| to));
         let mut doubted: HashMap<Pair<'a>, u8> = of_copies
@@ -766,7 +769,7 @@ pub(crate) fn passed_to_params<'a>(
     spread(&gives, &mut real);
     // Nothing at all: nobody calls it, or only it itself or its own callees do.
     for b in real.values_mut() {
-        if *b & !passed::OWN_INTERFACE == 0 {
+        if *b & !(passed::OWN_INTERFACE | passed::OUTSIDE) == 0 {
             *b |= passed::NO_CALLER;
         }
     }

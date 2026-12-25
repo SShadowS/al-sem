@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (ENG-1104: `writes-table` for a routine's own temporary parameter)
+
+- `prove ... writes-table:<table>`, and `explain` and `digest` with `--writes-table`, now answer `no` for a
+  write on the routine's own `var ... temporary` parameter when every caller hands it a temporary record.
+  They said `unknown` (`temp-state-depends-on-caller`), whoever called.
+- It stays `unknown` where somebody else may call the routine, or one its record comes through: a public or
+  `protected` procedure, an `internal` one when the app names an `internalsVisibleTo` friend or it
+  implements an interface's member, an event subscriber, a trigger, a test or its handler, and any routine
+  that code the analysis cannot follow may call. One caller with a stored record is a `yes`, as before.
+
 ### Fixed (ENG-1090: a routine that exits unless its record is temporary)
 
 - `if not X.IsTemporary() then exit;` as a routine's first statement now counts as a guard, as the same

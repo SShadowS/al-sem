@@ -5908,9 +5908,14 @@ impl Job for DigestJob<'_> {
                 &ProveQuestion::of_tables(&self.writes_tables),
             )
         };
+        let mut reads = vec![Cell::Det, Cell::L4, Cell::Effects];
+        // ENG-1104: ... and the relation's typed edges.
+        if !self.writes_tables.is_empty() {
+            reads.push(Cell::Rel);
+        }
         Ok(PlanPart {
             plan,
-            reads: vec![Cell::Det, Cell::L4, Cell::Effects],
+            reads,
             carry: Some(Box::new(changed_roots)),
         })
     }
@@ -5974,6 +5979,8 @@ fn digest_view(
     let changed_roots: ChangedRootsResult = cx.take_carry();
     let dependencies = cx.view().target().dependencies();
     let key = cx.keys()[0].clone();
+    // ENG-1104: a table answer reads them after the run let the relation go.
+    let edges = (!writes_tables.is_empty()).then(|| Arc::clone(cx.view().rel().cone_shared()));
     let (diagnostics_json, tx_ctx_map) = finish_default_run(cx, &key);
     let mut effects = if cx.has_tree() {
         cx.take_effects()
@@ -6011,6 +6018,7 @@ fn digest_view(
     // W2-2 gap (a): `--writes-table`, prove's own answer per root.
     let table_answers = crate::engine::l5::prove::table_answers(
         resolved,
+        edges.as_deref().map_or(&[], Vec::as_slice),
         &temp_states,
         &entries,
         &cones,

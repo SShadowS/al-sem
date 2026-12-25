@@ -428,6 +428,7 @@ mod cli_prove_publisher_scoped;
 mod cli_prove_quoted_field_trigger;
 mod cli_prove_reaches_ui;
 mod cli_prove_recref_guard;
+mod cli_prove_settled_temporary;
 mod cli_prove_table_branches;
 mod cli_prove_table_names;
 mod cli_prove_table_writes;
