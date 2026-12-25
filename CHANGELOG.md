@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (ENG-1099: an app loaded without source may open a page by its number)
+
+- `prove callers-intercept-errors --no-dependents` said `no` for page code although our code hands the page's
+  number (`Mgt.TryOpen(Page::X)`) to an app that is loaded without source. That app may open the page inside a
+  TryFunction and catch the error. The answer is now `unknown` (`order-unknown`), and the reason names the page,
+  the line and the first such app. What counts as handing the number on:
+  - `Page::X` anywhere but in a comparison, an attribute or as the page `Page.Run` or `Page.RunModal` opens;
+  - a plain number given directly to an event, to a call that may land in such an app, or to one `alsem` can't place
+    (`Id := 50121; Mgt.TryOpen(Id)` and `Setup.Validate("Page ID", 50121)` aren't followed);
+  - `ObjectId()` of a page; where `alsem` finds no type for what stands before it, it may be any page's number;
+  - a page a table names as its `LookupPageId` or `DrillDownPageId`;
+  - outside a routine (a field's source, a property), a call with arguments that has the name of a routine of such
+    an app, or that gets `Page::X` or `ObjectId`: it may be any page's number.
+- The same question said `no` for the code of a page extension on a page that itself belongs to an app without
+  source. That app may open its own page inside a TryFunction, so the answer is now `unknown` too.
+- Where the number is not handed on, the `no` stays, but it names the app: `assumedUnseenCode` has the new kind
+  `unread-app-opens-page`, since such an app may still get the number from data, or open the page by name when it
+  depends on ours. Both points hold for every app loaded without source that has an object able to hold code,
+  whether anything in it is public or not. An app without such an object, such as Microsoft's empty `Application`,
+  is not named and blocks nothing.
+- **Known limit:** for all `callers-…` questions, a codeunit or report number handed to an app that is loaded
+  without source isn't followed.
+
 ### Fixed (ENG-1092: a table event's subscriber counted as running for a record that is always temporary)
 
 - A subscriber that starts with `if Rec.IsTemporary() then exit;` no longer counts as running for an operation on a
@@ -42,54 +65,95 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The reason "an expression outside a routine may call it" now reads "an expression al-sem does not follow may call
   it".
 
-### Fixed (ENG-322: an error raised as a page opens reaches the code that opened it)
+### Fixed (ENG-1125: a write of `OnQueryClosePage` is still open in `OnClosePage`)
 
-- `alsem prove <routine> callers-intercept-errors`, and the callers part of `alsem explain`, stopped at
-  every page and said a firm `no`, even where a TryFunction around `Page.RunModal` catches the error.
-  They now follow what the web client does (measured on BC 28.4): an error in `OnOpenPage`, of the page
-  or of an extension of it, or in a subscriber to its `OnOpenPageEvent`, reaches the code that called
-  `RunModal`; one in `OnInit` also the code that called `Page.Run`.
-- An error in an action, `OnAfterGetRecord`, `OnQueryClosePage` or `OnClosePage` of the page, in the
-  `OnOpenPage` of a part, or in what `RunObject` runs reaches the user and no code: the answer is `no`.
-  The same holds for a page the platform opens as a lookup page or a card page. Measured under a
-  TryFunction around `RunModal`; that a checked `Codeunit.Run` there gets none of these errors either
-  is a conclusion, not measured.
-- **A `no` can now be `unknown`:** below page code `alsem` does not judge yet (field triggers,
-  `OnAfterGetCurrRecord`, the page's triggers for a new, changed or deleted record, its source table's
-  triggers and events, an extension's other triggers, the page's other events, a part's events), and where a loaded
-  test names the page as a `TestPage`. Only a TryFunction around the page is judged, so a checked
-  `Codeunit.Run`, an isolated event or `ErrorBehavior::Collect` around it gives `unknown` too (not where
-  only a subscriber to `OnOpenPageEvent` raises the error, below `RunModal`: that `yes` stays).
-  The old `no` was not proven in these cases: the search stopped at the page without asking who gets
-  the error.
+- `alsem prove <routine> callers-have-pending-writes` said a firm `no` for code that `OnClosePage` runs, even
+  where the page's own `OnQueryClosePage` writes a row and ends with `exit(true)`. The web client runs both in
+  one transaction, also when the user closes the page (measured, BC 28.0): the answer is now `yes`, for
+  `OnClosePage` of the page and of a part on it. A `Commit` on every path after the write keeps the `no`.
+- It is `unknown` where that is not proven: the write is in a page extension, in a subscriber to
+  `OnQueryClosePageEvent` or in a part's `OnQueryClosePage`, only `exit(false)` follows it, another trigger of
+  the same close may commit, unknown code (such as `Codeunit.Run` with a run-time number) runs in
+  `OnQueryClosePage`, or two triggers of one name write. Also where a closing
+  trigger is loaded without its body, or an app without source has the page (or one shown with it) or may
+  extend it: that `no` was not proven either. An app without source that only subscribes to an event
+  raised further below is not looked at yet (ENG-1140).
+- A write before `CurrPage.Close` is not open in the closing triggers: the client ends the calling code and
+  its transaction first. That `no` was right and stays. A test page runs these triggers inside `Close`, so a
+  test can see such a write; `alsem` answers for the client.
+
+### Fixed (ENG-322, ENG-1097: `callers-intercept-errors` stopped at every page and said a firm `no`)
+
+- The README says what every `no` covers (the loaded apps only), and `alsem prove --help` and the
+  MCP tool `alsem_prove` say so too.
+- `alsem prove <routine> callers-intercept-errors`, and the callers part of `alsem explain`, said `no` at
+  every page, even where a TryFunction around `Page.RunModal` catches the error. They now follow what
+  the web client does (measured on BC 28):
+  - An error in `OnOpenPage`, of the page or of an extension of it, or in a subscriber to its
+    `OnOpenPageEvent`, reaches the code that called `RunModal`; one in `OnInit` also the code that
+    called `Page.Run`.
+  - An error in code that runs when a user clicks, types, moves to a row or closes the page reaches the
+    user and no code: an action, `OnValidate`, `OnLookup`, `OnDrillDown`, `OnAfterGetRecord`,
+    `OnAfterGetCurrRecord`, `OnQueryClosePage`, `OnClosePage` and others. The same holds for the
+    `OnOpenPage` of a part, for what `RunObject` runs, and for a page the platform opens as a lookup
+    page or a card page. Measured under a TryFunction around `RunModal`. That a checked `Codeunit.Run`
+    there gets none of these errors either is measured (BC 28.0) for an action, `OnQueryClosePage`,
+    `OnClosePage` and `OnAfterGetRecord`; for the other triggers it is a conclusion. An opener with
+    `ErrorBehavior::Collect` gets a collectible error of all these triggers (measured), and `alsem` does
+    not look for such openers yet (ENG-1122). So the answer is `no` only where every error below is
+    proven to be a plain one, and `unknown` otherwise; the reason names the place. A
+    `TestField` or `FieldError` is plain when what comes after its field is a literal or an enum value,
+    an `Error` when its argument is proven to be Text. Not all code below was read, so also `unknown`,
+    where it writes to the database (not to a temporary record: a subscriber to the platform's global
+    database triggers may raise an error that `alsem` has not read), saves a page, runs a report, an
+    XMLport or a page, makes a call whose target is not known, has a body `alsem` could not read whole,
+    or where an app loaded without source may subscribe to an event below or implement an interface
+    called there. A page's own `OnAction`, `OnAfterGetRecord`, `OnQueryClosePage` and `OnClosePage` keep
+    the `no` they had, without that check.
+  - In a test, `asserterror Page.Run(...)` gets an `OnOpenPage` error: `yes` (measured in a test session).
+- **A refresh or a close in a trap changes nothing.** Where code calls `Update` or `Close` of a page in a
+  TryFunction, the client runs `OnAfterGetRecord`, `OnAfterGetCurrRecord`, `OnQueryClosePage` and
+  `OnClosePage` only after that code has ended, so their errors go to the user (measured in the web
+  client, BC 28.0). `SaveRecord` and `Update(true)` do run the page's saving triggers inside the call:
+  those are not judged (below). They do not run a field's `OnValidate` (measured).
+- **A `no` can now be `unknown`.** The old `no` was not proven in these cases: the search stopped at the
+  page without asking who gets the error.
+  - Below page code `alsem` does not judge yet: the page's triggers for an inserted, changed or deleted
+    record, some triggers of its source table and that table's events, some triggers of a page extension,
+    some of the page's other events, and a part's triggers other than the ones measured there (so also a
+    part's `OnClosePage` and `OnQueryClosePage`). New reason `client-not-judged` in `blockedBy` and
+    `blockedByCounts` ("not judged by alsem yet" in the text). A reader that does not know the value still
+    reads `unknown`.
+  - Where a loaded test names the page as a `TestPage`.
+  - Only a TryFunction around the page is judged, so a checked `Codeunit.Run`, an isolated event or
+    `ErrorBehavior::Collect` around it gives `unknown` too (not where only a subscriber to
+    `OnOpenPageEvent` raises the error, below `RunModal`: that `yes` stays).
+  - **An app that is not loaded may open any page** (AL has no internal pages), so where the code that
+    opens the page would get the error the answer is `unknown` (`external-callers`, naming the page), as
+    for a public procedure. `--no-dependents` (`assumeNoDependents`) removes this one reason and lists
+    the assumption. Where another reason is left, the answer stays `unknown`.
+  - **Code that opens a page by a number known only at run time can open any page.** Where such code, or
+    code above it, may catch the error, the answer stays `unknown`, also with `--no-dependents`.
 - **A `yes` can also change, where a subscriber to a page's event raises the error.** It is now `no` when
   `Page.Run` opened the page. It is `unknown` for the page's other events, and for the `OnOpenPageEvent`
   of a page that some page shows as a part (also when it is a table's lookup page: `alsem` can't tell
   which page opened it).
-- In a test, `asserterror Page.Run(...)` gets an `OnOpenPage` error: `yes` (measured in a test session).
-- **An app that is not loaded may open any page** (AL has no internal pages), so where the code that
-  opens the page would get the error the answer is `unknown` (`external-callers`, naming the page), as
-  for a public procedure. `--no-dependents` (`assumeNoDependents`) removes this one reason and lists the
-  assumption. It does not give every such `no` back: where another reason is left, such as page code
-  `alsem` does not judge yet, the answer stays `unknown`.
-- **Code that opens a page by a number known only at run time can open any page.** Where such code, or
-  code above it, may catch the error, the answer stays `unknown`, also with `--no-dependents`.
-- **New reason `client-not-judged`** in `blockedBy` and `blockedByCounts` ("not judged by alsem yet" in
-  the text), for page code and for a trap around a page that `alsem` does not judge yet. A reader that does not know the value still reads `unknown`.
-- **`answer` in JSON is still `no` in two cases a reader must tell apart by a new key.**
-  `clientUserOnly: true`: the `no` is about a user in the client, not about a test that takes the page
-  with a handler. `assumedPageOpeners` (`count`, `examples`): the `no` assumes that no caller the
-  analysis can't see catches the error above the code named there, which may open any page. Both are in
-  the answer line too. With `clientUserOnly` alone it reads `no (every candidate decided), for a user in the client`.
-  With `assumedPageOpeners` it starts with `no, under an assumption` instead: such a `no` is not a proof.
-  Every `no` under `--no-dependents` starts so, for all three callers' questions.
-  `assumedPageOpeners` comes only with `--no-dependents`: without it, an error the
-  opening code would get is `unknown` already, since an unloaded app may open the page.
-- `callers-have-pending-writes` and `callers-may-run-noninteractive` still stop at a page.
+- **`answer` in JSON is still `no` in two cases a reader must tell apart by a new key.** Each is in the
+  answer line too.
+  - `clientUserOnly: true`: the `no` is about a user in the client, not about a test that takes the page
+    with a handler. Alone it reads `no (every candidate decided), for a user in the client`.
+  - `assumedUnseenCode` (`count`, at most 5 `examples`, and `kinds`, the count per kind): the `no` assumes
+    that no code the analysis can't see catches the error. The kind `opens-any-page` is code that may open
+    any page, and what calls it. The key comes only with `--no-dependents`: without it such an error is
+    `unknown` already.
+  - With the last one the answer starts with `no, under an assumption`: such a `no` is not a proof.
+    Every `no` under `--no-dependents` starts so, for all three callers' questions.
+- `callers-have-pending-writes` (but for a page's closing triggers, ENG-1125) and
+  `callers-may-run-noninteractive` still stop at a page.
 - **Cost:** a very broad question (thousands of callers above pages) takes up to about x1.11 the
   instructions, each time. The first question in a process that comes to code opening a page by a
   run-time number pays once more: `alsem` then works out what is above such code, and keeps it.
-- `prove`'s schema is 2.22.0. `scripts/verdict-check` counts these two kinds of `no` apart.
+- `prove`'s schema is 2.26.0 (2.27.0 for a filtered answer). `scripts/verdict-check` counts these two kinds of `no` apart.
 
 ### Fixed (ENG-1116: a report named in `roots.config.json` counted with one trigger only)
 

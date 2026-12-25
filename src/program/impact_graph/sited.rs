@@ -22,6 +22,7 @@
 //! consumers (R0, A) refine a [`Boundary::Run`] or [`Boundary::TriggerOf`]
 //! site by its [`Anchor`].
 
+use al_syntax::IdentifierFoldExt;
 use std::collections::HashMap;
 
 use super::project::{Conf, Hub, Key, Kind};
@@ -334,9 +335,32 @@ pub struct SitedGraph {
     callable_from: std::collections::BTreeMap<AppRef, std::collections::BTreeSet<AppRef>>,
     /// [`Self::calls_back`].
     calls_back: Vec<(AppRef, u32)>,
+    /// [`Self::unread_page_openers`].
+    unread_openers: Vec<(AppRef, String)>,
+    /// [`Self::page_number_out`], ascending; `u32::MAX` for any page.
+    page_numbers: Vec<(u32, (String, u32))>,
 }
 
 impl SitedGraph {
+    /// ENG-1099: the loaded apps without source whose code may open a page
+    /// ([`super::unread_page_openers`]), each with its name.
+    #[must_use]
+    pub fn unread_page_openers(&self) -> &[(AppRef, String)] {
+        &self.unread_openers
+    }
+
+    /// ENG-1099: where (path, 1-based line) the source hands on the number of the page at node
+    /// `page`, so that an [`Self::unread_page_openers`] may open it, and whether it names that page
+    /// there: else it may be any page's ([`super::facts::SourceFacts::numbers_out`]).
+    #[must_use]
+    pub fn page_number_out(&self, page: u32) -> Option<(&(String, u32), bool)> {
+        let out = |p| {
+            let ix = self.page_numbers.binary_search_by_key(&p, |(n, _)| *n);
+            ix.ok().map(|i| (&self.page_numbers[i].1, p == page))
+        };
+        out(page).or_else(|| out(u32::MAX))
+    }
+
     /// ENG-1095: whether the rows of the report or XMLport at node `ix` may write to the
     /// database where neither its triggers nor [`Self::row_code`] shows it, its extensions'
     /// included: an import that saves its elements, or an object not known whole.
@@ -397,6 +421,16 @@ impl SitedGraph {
             .is_some_and(|c| c.contains(&of))
     }
 
+    /// ENG-1097: whether an app loaded without source may use what another app declares, the one
+    /// with the id `of` (`None`: any).
+    pub fn unread_app_may_use(&self, of: Option<&str>) -> bool {
+        (self.callable_from.iter()).any(|(app, uses)| {
+            uses.iter().any(|used| {
+                used != app && of.is_none_or(|of| self.app_identity(*used).0.eq_fold_identifier(of))
+            })
+        })
+    }
+
     /// ENG-107: the graph's fields for a byte census (`tools/census-probe resident`), in
     /// declaration order. Every field is named, so a new one does not compile here unplaced.
     #[doc(hidden)]
@@ -438,6 +472,8 @@ impl SitedGraph {
             outside_entries,
             callable_from,
             calls_back,
+            unread_openers,
+            page_numbers,
         } = self;
         vec![
             ("sited.nodes", Box::new(nodes)),
@@ -478,6 +514,10 @@ impl SitedGraph {
             (
                 "sited.modal_page_sites + outside_entries + callable_from + calls_back",
                 Box::new((modal_page_sites, outside_entries, callable_from, calls_back)),
+            ),
+            (
+                "sited.unread_openers + page_numbers",
+                Box::new((unread_openers, page_numbers)),
             ),
         ]
     }
@@ -744,7 +784,7 @@ impl SitedGraph {
     }
 
     /// ENG-124: `k`'s node, by binary search of the sorted index.
-    fn node_of(&self, k: &Key) -> Option<u32> {
+    pub(crate) fn node_of(&self, k: &Key) -> Option<u32> {
         self.node_ix
             .binary_search_by(|&i| self.nodes[i as usize].cmp(k))
             .ok()
@@ -1007,6 +1047,10 @@ impl SitedGraph {
             + self.ui_candidate_sites.capacity() * size_of::<u32>()
             + self.modal_page_sites.capacity() * size_of::<u32>()
             + self.outside_entries.capacity() * size_of::<u32>()
+            + self.page_numbers.capacity() * size_of::<(u32, (String, u32))>()
+            + (self.page_numbers.iter())
+                .map(|(_, (path, _))| path.capacity())
+                .sum::<usize>()
             + self.calls_back.capacity() * size_of::<(AppRef, u32)>()
             + self
                 .action_run_actions
@@ -1096,6 +1140,8 @@ pub(crate) struct SitedBuilder {
     pub(crate) modal_page_sites: Vec<u32>,
     /// [`SitedGraph::calls_back`].
     pub(crate) calls_back: Vec<(AppRef, u32)>,
+    /// [`SitedGraph::page_number_out`], in no order.
+    pub(crate) page_numbers: Vec<(u32, (String, u32))>,
 }
 
 impl SitedBuilder {
@@ -1116,6 +1162,7 @@ impl SitedBuilder {
             ignores_commits: Vec::new(),
             modal_page_sites: Vec::new(),
             calls_back: Vec::new(),
+            page_numbers: Vec::new(),
         };
         for r in graph.routines.iter() {
             b.node(&Key::Routine(r.id.clone()));
@@ -1477,6 +1524,12 @@ impl SitedBuilder {
         modal_page_sites.shrink_to_fit();
         outside_entries.dedup();
         outside_entries.shrink_to_fit();
+        let mut page_numbers = self.page_numbers;
+        page_numbers.sort_unstable();
+        page_numbers.shrink_to_fit();
+        let unread_openers = (super::unread_page_openers(graph).into_iter())
+            .map(|a| (a, graph.apps.resolve(a).name.clone()))
+            .collect();
         let callable_from: std::collections::BTreeMap<_, _> = (super::apps_without_source(graph)
             .into_iter())
         .map(|app| {
@@ -1548,6 +1601,8 @@ impl SitedBuilder {
             outside_entries,
             callable_from,
             calls_back: self.calls_back,
+            unread_openers,
+            page_numbers,
         }
     }
 }

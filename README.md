@@ -40,6 +40,13 @@ alsem analyze ./MyApp --min-severity medium
 alsem prove ./MyApp PostDocument may-commit
 ```
 
+### What a `no` covers
+
+Every `no` is about the loaded apps only: an app that is not loaded can add code by a page extension or an
+event subscriber, and the answer does not count that code.
+
+### Which apps are loaded
+
 By default the commands load the dependencies the workspace needs. `--single-app` (on most
 commands) analyses the workspace alone, which is faster but sees less.
 
