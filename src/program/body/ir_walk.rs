@@ -1974,6 +1974,7 @@ impl<'a> SpineCtx<'a> {
                         under_with,
                         unmodelled_table_write: false,
                         own_run: None,
+                        raises: None,
                         loop_condition,
                         varying_names,
                     })

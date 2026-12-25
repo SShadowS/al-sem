@@ -53,8 +53,8 @@ pub struct DigestRender {
     /// `--schema 3`: the 3.x document, kept for one release after 4.0.0
     /// (output validation V5, §7.3).
     pub schema3: bool,
-    /// `--schema 4`: the 4.2.0 document (`digest_v4`), kept for one release after 5.0.0
-    /// (round-2 output validation §4.6). The default is 5.1.0 (`digest_v5`).
+    /// `--schema 4`: the 4.3.0 document (`digest_v4`), kept for one release after 5.0.0
+    /// (round-2 output validation §4.6). The default is 5.2.0 (`digest_v5`).
     pub schema4: bool,
     /// `--detail`: unfolded 3.x.
     pub detail: bool,
@@ -185,7 +185,11 @@ fn row_opts(entry: &DigestEntryFull, opts: RenderOpts) -> Vec<Option<RenderOpts>
     }
     let mut whole: BTreeSet<usize> = BTreeSet::new();
     for ix in by_type.values_mut() {
-        ix.sort_by_key(|&i| len(&entry.effects[i]));
+        // ENG-345: an error known to be raised before one raised for some values only.
+        ix.sort_by_key(|&i| {
+            let e = &entry.effects[i];
+            (crate::engine::l5::prove::is_call_may_raise(e), len(e))
+        });
         whole.extend(ix.iter().take(WHOLE_ROWS));
     }
     entry
@@ -213,7 +217,8 @@ fn prefixed_crossings(entry: &DigestEntryFull, opts: RenderOpts) -> BTreeSet<Str
 /// [<where>]`, a `; `-joined string: `<where>` is its file (the item
 /// `<line>`), `beyond` for a row beyond a crossing (the item `<crossing
 /// key>`), or `no position kept`; then its conditionality unless it is
-/// `unknown`, and ` literal-dead` when the root cannot reach it.
+/// `unknown`, and ` literal-dead` when the root cannot reach it. ENG-345: an error raised for
+/// some values only is in `moreSitesForSomeValues`, of the same shape.
 fn more_site(e: &DigestEffectFull, crossings: &BTreeMap<String, String>) -> (String, String) {
     let (place, at) = if is_group(e) {
         let key = crossing_key(e);
@@ -741,13 +746,19 @@ pub fn entry_v3(
     // MCP output step 2: past the first rows of a site-enumerated type, a
     // row is its place in `moreSites` (`--detail`: every row in `effects`).
     let mut effects: Vec<Value> = Vec::new();
-    let mut more: BTreeMap<&str, BTreeMap<String, Vec<String>>> = BTreeMap::new();
+    type Sites<'e> = BTreeMap<&'e str, BTreeMap<String, Vec<String>>>;
+    let (mut more, mut more_for_some) = (Sites::new(), Sites::new());
     for (e, o) in entry.effects.iter().zip(row_opts(entry, opts)) {
         match o {
             Some(o) => effects.push(effect_v3(e, root, rt, &ckeys, &boundary_names, o)),
             None => {
                 let (place, item) = more_site(e, &ckeys);
-                more.entry(e.effect_type.as_str())
+                let list = if crate::engine::l5::prove::is_call_may_raise(e) {
+                    &mut more_for_some
+                } else {
+                    &mut more
+                };
+                list.entry(e.effect_type.as_str())
                     .or_default()
                     .entry(place)
                     .or_default()
@@ -809,9 +820,15 @@ pub fn entry_v3(
             records.iter().map(|x| x.to_json()).collect(),
         );
     }
-    if !more.is_empty() {
+    for (key, sites) in [
+        ("moreSites", more),
+        ("moreSitesForSomeValues", more_for_some),
+    ] {
+        if sites.is_empty() {
+            continue;
+        }
         // Per type and place, the items as one `; `-joined string.
-        let joined: BTreeMap<&str, BTreeMap<String, String>> = more
+        let joined: BTreeMap<&str, BTreeMap<String, String>> = sites
             .into_iter()
             .map(|(t, places)| {
                 (
@@ -823,7 +840,7 @@ pub fn entry_v3(
                 )
             })
             .collect();
-        m.insert("moreSites".into(), json!(joined));
+        m.insert(key.into(), json!(joined));
     }
     m.insert("scopedGuaranteesFolded".into(), folded.into());
     // Unresolved: workspace and not-placed items (candidates as a count);

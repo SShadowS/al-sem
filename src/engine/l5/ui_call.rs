@@ -44,6 +44,15 @@ pub(crate) fn window_calls_of<'a>(
     sites: impl Iterator<Item = &'a str>,
     model: &crate::program::model::workspace::Model,
 ) -> std::collections::HashMap<String, WindowCall> {
+    calls_of(sites, model, |r, cs| window_call(cs, r))
+}
+
+/// What `read` says of each of `sites` (call-site ids) in `model`.
+pub(crate) fn calls_of<'a, T>(
+    sites: impl Iterator<Item = &'a str>,
+    model: &crate::program::model::workspace::Model,
+    read: impl Fn(&ModelRoutine, &PCallSite) -> Option<T>,
+) -> std::collections::HashMap<String, T> {
     let sites: std::collections::HashSet<&str> = sites.collect();
     // Only the routines that hold one: the model has every routine of every loaded app.
     let holders: std::collections::HashSet<&str> = sites
@@ -60,7 +69,7 @@ pub(crate) fn window_calls_of<'a>(
         .filter(|r| holders.contains(r.id.as_str()))
         .flat_map(|r| r.call_sites.iter().map(move |cs| (r, cs)))
         .filter(|(_, cs)| sites.contains(cs.id.as_str()))
-        .filter_map(|(r, cs)| Some((cs.id.clone(), window_call(cs, r)?)))
+        .filter_map(|(r, cs)| Some((cs.id.clone(), read(r, cs)?)))
         .collect()
 }
 

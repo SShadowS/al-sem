@@ -198,7 +198,10 @@ fn an_entry_without_a_mark_counts_as_one_that_passed_an_unknown_table() {
 #[test]
 fn a_row_no_search_can_place_is_not_judged() {
     let f = Fixture::new();
-    let error = |e: &DigestEffectResult| e.effect_type == "ERROR_IMPLICIT";
+    // The insert's, not that of `M.Open(N)`: a call, no record operation.
+    let error = |e: &DigestEffectResult| {
+        e.effect_type == "ERROR_IMPLICIT" && e.evidence_operation_id.is_some()
+    };
     let error_is_lost = |op: Option<&str>| {
         let mut entry = [f.entry("Lost", &[])];
         let row = entry[0].effects.iter_mut().find(|e| error(e)).unwrap();

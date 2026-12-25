@@ -579,6 +579,9 @@ pub struct PCallSiteRare {
     /// that asks "which object does this run" reads it here first ([`PCallSite::own_run`]). Set
     /// by `program_calls` after resolution, never by the body walk.
     pub own_run: Option<al_syntax::ir::ObjectKind>,
+    /// ENG-345: the platform call raises an error by itself, or may
+    /// (`program::model::call_raises`). Set by `program_calls` after resolution.
+    pub raises: Option<CallRaises>,
     /// ENG-784: the call stands in the condition of its innermost loop. An operation made from
     /// the call (`program_calls`: a base object's protected record, a call's result) reads it,
     /// as the body walk's own operations read `in_until_condition` and `PLoop::condition_ops`.
@@ -586,6 +589,32 @@ pub struct PCallSiteRare {
     /// ENG-1026: the call holds an `#if`, so another build may call something else here
     /// (`Ir::call_is_tainted`). Every name in its source text, all arms included, folded and sorted.
     pub varying_names: Vec<String>,
+}
+
+/// ENG-345: what is known of the error a platform call raises by its argument. An error only a
+/// coding mistake can cause (a fixed argument) is neither.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CallRaises {
+    /// No value in the code decides it: the network does.
+    OnData,
+    /// Whether its value can be a wrong one is not known. Holds where the value comes from (`the
+    /// field "Table No."`), when that is known.
+    NotFollowed(Option<Box<str>>),
+    /// It counts as no error, and a `no` says it was not checked.
+    NotChecked(NotChecked),
+}
+
+/// ENG-345: why a call a `no` counts as no error may raise one all the same.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum NotChecked {
+    /// A filter text that is not written in code.
+    FilterText,
+    /// A value for a field known only at run time.
+    RangeValue,
+    /// A number sequence no code of its app creates by this name.
+    Sequence,
+    /// Whether the method raises was never measured.
+    NotMeasured,
 }
 
 /// Which loop's condition a call stands in.
@@ -1430,6 +1459,8 @@ pub enum ValueLabel {
     /// ENG-30: a text literal's content as written, case and spaces kept,
     /// a doubled `''` read as one quote (`'it''s'` → `it's`).
     Text(String),
+    /// ENG-345: `Database::T`, the number of the table named `T` (unquoted, folded).
+    Table(String),
 }
 
 impl ValueLabel {
@@ -1453,6 +1484,14 @@ impl ValueLabel {
                 let member = fold_label_segment(info.member.as_deref()?)?;
                 Some(ValueLabel::Qualified { path, member })
             }
+            // `Database::18` is the number itself; `Page::X`, `Codeunit::X` … are no table's.
+            "database_reference" if info.qualifier.as_deref()?.eq_fold_identifier("database") => {
+                let name = info.member.as_deref()?.trim();
+                match name.parse::<i64>() {
+                    Ok(n) => Some(ValueLabel::Int(n)),
+                    Err(_) => fold_label_segment(name).map(ValueLabel::Table),
+                }
+            }
             _ => None,
         }
     }
@@ -1474,7 +1513,7 @@ fn fold_label_segment(s: &str) -> Option<String> {
 /// A label qualifier's segments, split at `::` and `.` outside quotes
 /// (`Enum::"A.B"` is two segments, `enum` and `a.b`). `None` when a segment
 /// is empty.
-fn split_label_path(text: &str) -> Option<Vec<String>> {
+pub(crate) fn split_label_path(text: &str) -> Option<Vec<String>> {
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut in_quotes = false;
@@ -1857,6 +1896,16 @@ mod tests {
             ValueLabel::of_info(&info("identifier", Some("X"), None, None)),
             None
         );
+        // ENG-345: a table reference is its table; another object's number is not one.
+        let object = |q: &str, m: &str| {
+            ValueLabel::of_info(&info("database_reference", Some(m), Some(q), Some(m)))
+        };
+        assert_eq!(
+            object("Database", "My Row"),
+            Some(ValueLabel::Table("my row".into()))
+        );
+        assert_eq!(object("DATABASE", "18"), Some(ValueLabel::Int(18)));
+        assert_eq!(object("Page", "My Row"), None);
         // ENG-30: a text literal from its raw text, quotes unescaped, case
         // and spaces kept (`value` would have lost the lone quote of `''''`).
         let text = |raw: &str| {

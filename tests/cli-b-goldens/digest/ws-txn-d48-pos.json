@@ -26,6 +26,28 @@
           {
             "conditionality": "unconditional-on-success",
             "confidence": "static",
+            "detail": {},
+            "evidence": {
+              "column": 8,
+              "excerpt": "Client.Send",
+              "file": "ws:src/D48Pos.Codeunit.al",
+              "line": 15,
+              "sourceKind": "source"
+            },
+            "factId": "1d9260f06d92c2b1",
+            "guarantees": [],
+            "provenance": "direct",
+            "scopedGuarantees": [],
+            "transactionContext": "unknown",
+            "type": "ERROR_IMPLICIT",
+            "viaPaths": [
+              []
+            ],
+            "viaPathsTruncated": false
+          },
+          {
+            "conditionality": "unconditional-on-success",
+            "confidence": "static",
             "detail": {
               "method": "Send"
             },
@@ -73,6 +95,62 @@
           "status": "complete"
         },
         "effects": [
+          {
+            "conditionality": "loop-body",
+            "confidence": "static",
+            "detail": {},
+            "evidence": {
+              "column": 8,
+              "excerpt": "Client.Send",
+              "file": "ws:src/D48Pos.Codeunit.al",
+              "line": 15,
+              "sourceKind": "source"
+            },
+            "factId": "4b6874880e5072aa",
+            "guarantees": [],
+            "provenance": "transitive",
+            "scopedGuarantees": [],
+            "transactionContext": "unknown",
+            "type": "ERROR_IMPLICIT",
+            "viaPaths": [
+              [
+                {
+                  "anchor": {
+                    "column": 12,
+                    "file": "ws:src/D48Pos.Codeunit.al",
+                    "line": 32,
+                    "sourceKind": "source"
+                  },
+                  "calleeDisplay": "SendOne",
+                  "callsiteId": "afc8e541f7a82fb4/f873cf14844a1f76705035492ed87950710976b98936aa66391b519d9b334e3f/cs0",
+                  "edgeKind": "direct-call",
+                  "fromDisplay": "ProcessAll",
+                  "fromRoutineId": "11111111-0000-0000-0000-00000000d480:Codeunit:50001#341ea40393c719987aa24f563f883e09ab6132174f4ef8275f8d997ecbf8650e",
+                  "kind": "call",
+                  "toDisplay": "SendOne",
+                  "toRoutineId": "11111111-0000-0000-0000-00000000d480:Codeunit:50001#575f7874587897f82348220d404de819860d274571630bbafa38721de672ef16"
+                },
+                {
+                  "anchor": {
+                    "column": 8,
+                    "file": "ws:src/D48Pos.Codeunit.al",
+                    "line": 40,
+                    "sourceKind": "source"
+                  },
+                  "calleeDisplay": "Sender.SendOne",
+                  "callsiteId": "afc8e541f7a82fb4/8deffcc89d69cfc1a44fb4d04f8e93cf1a5c97179335c1a07a3470072a8813e4/cs0",
+                  "edgeKind": "variable-typed-call",
+                  "fromDisplay": "SendOne",
+                  "fromRoutineId": "11111111-0000-0000-0000-00000000d480:Codeunit:50001#575f7874587897f82348220d404de819860d274571630bbafa38721de672ef16",
+                  "kind": "variable-typed-call",
+                  "receiverType": "Codeunit \"D48 Sender\"",
+                  "toDisplay": "SendOne",
+                  "toRoutineId": "11111111-0000-0000-0000-00000000d480:Codeunit:50000#575f7874587897f82348220d404de819860d274571630bbafa38721de672ef16"
+                }
+              ]
+            ],
+            "viaPathsTruncated": false
+          },
           {
             "conditionality": "loop-body",
             "confidence": "static",
@@ -160,6 +238,46 @@
           {
             "conditionality": "unconditional-on-success",
             "confidence": "static",
+            "detail": {},
+            "evidence": {
+              "column": 8,
+              "excerpt": "Client.Send",
+              "file": "ws:src/D48Pos.Codeunit.al",
+              "line": 15,
+              "sourceKind": "source"
+            },
+            "factId": "8becc927b652a07d",
+            "guarantees": [],
+            "provenance": "transitive",
+            "scopedGuarantees": [],
+            "transactionContext": "unknown",
+            "type": "ERROR_IMPLICIT",
+            "viaPaths": [
+              [
+                {
+                  "anchor": {
+                    "column": 8,
+                    "file": "ws:src/D48Pos.Codeunit.al",
+                    "line": 40,
+                    "sourceKind": "source"
+                  },
+                  "calleeDisplay": "Sender.SendOne",
+                  "callsiteId": "afc8e541f7a82fb4/8deffcc89d69cfc1a44fb4d04f8e93cf1a5c97179335c1a07a3470072a8813e4/cs0",
+                  "edgeKind": "variable-typed-call",
+                  "fromDisplay": "SendOne",
+                  "fromRoutineId": "11111111-0000-0000-0000-00000000d480:Codeunit:50001#575f7874587897f82348220d404de819860d274571630bbafa38721de672ef16",
+                  "kind": "variable-typed-call",
+                  "receiverType": "Codeunit \"D48 Sender\"",
+                  "toDisplay": "SendOne",
+                  "toRoutineId": "11111111-0000-0000-0000-00000000d480:Codeunit:50000#575f7874587897f82348220d404de819860d274571630bbafa38721de672ef16"
+                }
+              ]
+            ],
+            "viaPathsTruncated": false
+          },
+          {
+            "conditionality": "unconditional-on-success",
+            "confidence": "static",
             "detail": {
               "method": "Send"
             },
@@ -225,6 +343,46 @@
           "status": "complete"
         },
         "effects": [
+          {
+            "conditionality": "unconditional-on-success",
+            "confidence": "static",
+            "detail": {},
+            "evidence": {
+              "column": 8,
+              "excerpt": "Client.Send",
+              "file": "ws:src/D48Pos.Codeunit.al",
+              "line": 15,
+              "sourceKind": "source"
+            },
+            "factId": "85c6877e2346fb94",
+            "guarantees": [],
+            "provenance": "transitive",
+            "scopedGuarantees": [],
+            "transactionContext": "unknown",
+            "type": "ERROR_IMPLICIT",
+            "viaPaths": [
+              [
+                {
+                  "anchor": {
+                    "column": 8,
+                    "file": "ws:src/D48Pos.Codeunit.al",
+                    "line": 54,
+                    "sourceKind": "source"
+                  },
+                  "calleeDisplay": "Sender.SendOne",
+                  "callsiteId": "afc8e541f7a82fb4/cf856b410849ac97b032223989840a829e729ed218bec7539601956a501ebcf6/cs0",
+                  "edgeKind": "variable-typed-call",
+                  "fromDisplay": "DoSendOnce",
+                  "fromRoutineId": "11111111-0000-0000-0000-00000000d480:Codeunit:50002#197d34c68565ddcb1cc7fa6474f1b19b163362119fb2dcd8b8eaff37d3af2ce9",
+                  "kind": "variable-typed-call",
+                  "receiverType": "Codeunit \"D48 Sender\"",
+                  "toDisplay": "SendOne",
+                  "toRoutineId": "11111111-0000-0000-0000-00000000d480:Codeunit:50000#575f7874587897f82348220d404de819860d274571630bbafa38721de672ef16"
+                }
+              ]
+            ],
+            "viaPathsTruncated": false
+          },
           {
             "conditionality": "unconditional-on-success",
             "confidence": "static",
@@ -357,11 +515,11 @@
     "summary": {
       "rootsRequested": 5,
       "rootsResolved": 5,
-      "totalEffects": 5,
+      "totalEffects": 9,
       "totalUnresolved": 1
     },
     "workspaceFingerprint": "598ae8ef367e11fc639c1b762c08ea95a321cc8e1edb679fbf999289aeeb3770"
   },
-  "schemaVersion": "2.5.0",
+  "schemaVersion": "2.6.0",
   "volatile": []
 }

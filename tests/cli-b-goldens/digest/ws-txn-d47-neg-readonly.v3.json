@@ -26,6 +26,19 @@
     "effects": {
       "e:1": {
         "confidence": "static",
+        "detail": {},
+        "evidence": {
+          "column": 8,
+          "excerpt": "Client.Get",
+          "file": "ws:src/Sender.Codeunit.al",
+          "line": 12,
+          "sourceKind": "source"
+        },
+        "transactionContext": "unknown",
+        "type": "ERROR_IMPLICIT"
+      },
+      "e:2": {
+        "confidence": "static",
         "detail": {
           "method": "Get"
         },
@@ -54,6 +67,24 @@
         "effects": [
           {
             "effect": "e:1",
+            "factId": "d1af5877645d0bca",
+            "guarantees": [],
+            "paths": [
+              {
+                "hops": [],
+                "terminal": {
+                  "file": "ws:src/Sender.Codeunit.al",
+                  "line": 12
+                }
+              }
+            ],
+            "pathsKept": 1,
+            "pathsOmitted": 0,
+            "pathsProducerTruncated": false,
+            "status": "live"
+          },
+          {
+            "effect": "e:2",
             "factId": "211b45ff6ef73613",
             "guarantees": [],
             "paths": [
@@ -114,6 +145,7 @@
             "workspace": 0
           },
           "kinds": {
+            "errors": 1,
             "http": 1
           },
           "literalDeadTables": 0,
@@ -169,11 +201,11 @@
     "summary": {
       "rootsRequested": 1,
       "rootsResolved": 1,
-      "totalEffects": 1,
+      "totalEffects": 2,
       "totalUnresolved": 0
     },
     "workspaceFingerprint": "9a26de0865bbcbff926a04804ba7498aecbc802ada68e2c5c834dbc7c66ddbd9"
   },
-  "schemaVersion": "5.1.0",
+  "schemaVersion": "5.2.0",
   "volatile": []
 }

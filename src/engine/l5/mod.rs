@@ -185,6 +185,8 @@ pub(crate) mod ui_call;
 pub mod unresolved_cone;
 
 // cli-b/b2 — PROVE CLI (tristate existing-effects query + json/human formatters).
+/// ENG-345: what a `no` to `throws-error` did not check.
+pub mod not_checked;
 pub mod prove;
 // Agent-tasks milestone E1: prove's filters (`--match`, `--site`, `--op`,
 // `--table`), message text, one route with selected guards.

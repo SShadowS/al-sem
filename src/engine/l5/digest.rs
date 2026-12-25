@@ -4730,7 +4730,7 @@ pub(crate) fn promote_conditional<'t>(
     snap: &'t CapabilitySnapshot,
     idx: &std::sync::OnceLock<FingerprintIndexes<'t>>,
 ) {
-    use crate::engine::l4::capability_cone::RUN_COMMIT;
+    use crate::engine::l4::capability_cone::{CALL_MAY_RAISE, RUN_COMMIT};
     use crate::engine::l4::cone_derived::{
         KIND_TYPES, MAY_COMMIT, RUN_COMMITS, TOUCHES_FILE, TOUCHES_HTTP,
     };
@@ -4740,6 +4740,7 @@ pub(crate) fn promote_conditional<'t>(
         .conditional(&entry.routine_id)
         .and_then(|s| s.also_code.as_deref())
         .unwrap_or(&none);
+    let some_in_code = std::cell::Cell::new(false);
     // The entry's code rows of one effect: (any row, any that still answers).
     let rows = |ty: &str, resource: Option<&str>| -> (bool, bool) {
         let mut found = (false, false);
@@ -4766,7 +4767,12 @@ pub(crate) fn promote_conditional<'t>(
                     Some(crate::engine::l5::literal_reach::TrapVerdict::Caught(_))
                 );
                 found.0 = true;
-                found.1 |= !dead && !e.literal_unreachable && !caught;
+                let live = !dead && !e.literal_unreachable && !caught;
+                // ENG-345: an error raised for some values only answers for no error known to
+                // be raised.
+                let some = detail == Some(CALL_MAY_RAISE);
+                some_in_code.set(some_in_code.get() || live && some);
+                found.1 |= live && !some;
             }
         }
         found
@@ -4818,7 +4824,9 @@ pub(crate) fn promote_conditional<'t>(
         return;
     }
     let idx = idx.get_or_init(|| build_fingerprint_indexes(snap));
-    let more = conditional_effects(snap, &entry.routine_id, &promoted, idx);
+    let mut more = conditional_effects(snap, &entry.routine_id, &promoted, idx);
+    // The arms' one is no news where the code has one too.
+    more.retain(|c| !some_in_code.get() || c.resource_id.as_deref() != Some(CALL_MAY_RAISE));
     entry.conditional.extend(more);
 }
 
@@ -4837,8 +4845,38 @@ pub(crate) fn conditional_by_root<'r>(
     }
     let idx = build_fingerprint_indexes(snap);
     sets.into_iter()
-        .map(|(r, set)| (r, conditional_effects(snap, r, set, &idx)))
+        .map(|(r, set)| {
+            let mut rows = conditional_effects(snap, r, set, &idx);
+            rows.extend(known_error_by_arms_only(snap, r, set, &idx));
+            (r, rows)
+        })
         .collect()
+}
+
+/// ENG-345: the arms' error known to be raised, where every such error of the code is raised for
+/// some values only: the set, kept by type, holds the two as one ([`promote_conditional`] does
+/// this for the entries a literal pass rules).
+fn known_error_by_arms_only(
+    snap: &CapabilitySnapshot,
+    rid: &str,
+    set: &crate::engine::l5::snapshot::ConditionalSet,
+    idx: &FingerprintIndexes,
+) -> Option<ConditionalEffect> {
+    use crate::engine::l4::{capability_cone::CALL_MAY_RAISE, cone_derived::KIND_TYPES};
+    let is_error = |ty: Option<&str>| ty == Some("ERROR_IMPLICIT");
+    let bit = 1 << KIND_TYPES.iter().position(|t| is_error(Some(t)))?;
+    let both = set.also_code.as_deref().is_some_and(|a| a.kinds & bit != 0);
+    let mut code = idx.facts_by_routine.get(rid).into_iter().flatten();
+    if !both || code.any(|f| is_error(effect_type_of(f)) && f.resource_id() != Some(CALL_MAY_RAISE))
+    {
+        return None;
+    }
+    let only = crate::engine::l5::snapshot::ConditionalSet {
+        kinds: bit,
+        ..Default::default()
+    };
+    let row = conditional_effects(snap, rid, &only, idx).pop()?;
+    (row.resource_id.as_deref() != Some(CALL_MAY_RAISE)).then_some(row)
 }
 
 /// ENG-762 stage (d): `rid`'s conditional effects ([`ConditionalEffect`]), one per row of its
@@ -5019,6 +5057,8 @@ fn conditional_effects(
             None => no_resource.push(i),
         }
     }
+    let some_values =
+        |f: &Fact| f.resource_id() == Some(crate::engine::l4::capability_cone::CALL_MAY_RAISE);
     let mut left = rows.len();
     'states: for &(u, crossed) in &order {
         let code = crossed.then(|| idx.direct_facts_by_routine.get(u));
@@ -5026,9 +5066,11 @@ fn conditional_effects(
         for &f in code.flatten().into_iter().chain(own).flatten() {
             let keyed = f.resource_id().and_then(|r| by_resource.get(r));
             for &i in keyed.into_iter().flatten().chain(&no_resource) {
-                if found[i].is_none() && rows[i].2(f) {
+                // ENG-345: an error raised for some values only stands until one known to be
+                // raised is found.
+                if found[i].is_none_or(|(_, g)| some_values(g) && !some_values(f)) && rows[i].2(f) {
                     found[i] = Some(((u, crossed), f));
-                    left -= 1;
+                    left -= usize::from(!some_values(f));
                 }
             }
             if left == 0 {
@@ -5059,6 +5101,10 @@ fn conditional_effects(
             let Some((end, fact)) = found else {
                 return out;
             };
+            if some_values(fact) {
+                out.resource_id = fact.resource_id().map(str::to_string);
+                out.resource_display = Some("for some values".to_string());
+            }
             let mut edges: Vec<&SnapshotGraphEdge> = Vec::new();
             let mut cur = end;
             while let Some(Some((p, e))) = parent.get(&cur) {
@@ -5144,6 +5190,9 @@ pub struct DigestEntryResult {
     /// ENG-762: the places only a configured dispatch reaches, of every effect. Set by the
     /// literal pass; empty before it. Not serialized.
     pub arm_places: crate::engine::l5::arm_places::ArmPlaces,
+    /// ENG-345: what a `no` to `throws-error` did not check. Set by the literal pass when asked.
+    /// Not serialized.
+    pub(crate) not_checked: crate::engine::l5::not_checked::NotCheckedCalls,
     /// ENG-1056: whether a row may rest on a RecordRef's lost table, and once a question asked,
     /// which do. Set by the literal pass; before it, a row may. Not serialized.
     pub(crate) lost: crate::engine::l5::literal_reach::lost::LostMark,
@@ -6347,8 +6396,11 @@ fn digest_one_root<'i>(
             // A SITE_ENUMERATED inherited fact gives one outcome per site and
             // per crossing; every other fact one (as does a site search that
             // found none: the representative's witness says why).
+            // FIX 2: neither search for a type the ordering engine never grades, when only
+            // that engine reads the entry.
+            let graded = !ordering_witness_only || ORDERING_RELEVANT.contains(&effect_type);
             let mut site_outcomes = Vec::new();
-            if fact.provenance() != "direct" && SITE_ENUMERATED.contains(&effect_type) {
+            if graded && fact.provenance() != "direct" && SITE_ENUMERATED.contains(&effect_type) {
                 let sites = reconstruct_site_witnesses(
                     rid,
                     fact,
@@ -6363,11 +6415,9 @@ fn digest_one_root<'i>(
                 }
                 site_outcomes = sites.outcomes;
             }
-            // FIX 2: skip expensive witness reconstruction for effect types the
-            // ordering engine never grades when called from the ordering-only path.
             let outcomes: Vec<(WitnessOutcomeExt, Option<&Fact>)> = if !site_outcomes.is_empty() {
                 site_outcomes
-            } else if ordering_witness_only && !ORDERING_RELEVANT.contains(&effect_type) {
+            } else if !graded {
                 vec![(
                     WitnessOutcomeExt {
                         paths: Vec::new(),
@@ -6481,7 +6531,7 @@ fn digest_one_root<'i>(
                 // its group is its own, keyed and labelled by the marker.
                 let truncate_error = fact.resource_id().filter(|r| {
                     effect_type == "ERROR_IMPLICIT"
-                        && crate::engine::l4::capability_cone::is_truncate_error(r)
+                        && crate::engine::l4::capability_cone::is_error_marker(r)
                 });
                 let mut offers: Vec<PartOffer> = Vec::with_capacity(parts.len());
                 for (bnd, ix) in parts {
@@ -6872,9 +6922,10 @@ fn digest_one_root<'i>(
                                 k == "commitBehavior"
                                     || (k == "resourceId"
                                         && (v == crate::engine::l4::capability_cone::RUN_COMMIT
-                                            || v
-                                                == crate::engine::l4::capability_cone::WRITE_IN_TRY
-                                            || crate::engine::l4::capability_cone::is_truncate_error(v)))
+                                            || v == crate::engine::l4::capability_cone::WRITE_IN_TRY
+                                            || crate::engine::l4::capability_cone::is_error_marker(
+                                                v,
+                                            )))
                             })
                             .cloned(),
                     );
@@ -6931,7 +6982,7 @@ fn digest_one_root<'i>(
             // and a plain error group share the crossing's terminal).
             if acc.effect_type == "ERROR_IMPLICIT"
                 && let Some((_, m)) = detail.iter().find(|(k, v)| {
-                    k == "resourceId" && crate::engine::l4::capability_cone::is_truncate_error(v)
+                    k == "resourceId" && crate::engine::l4::capability_cone::is_error_marker(v)
                 })
             {
                 key_effect_type = format!("{key_effect_type}|{m}");
@@ -7161,6 +7212,7 @@ fn digest_one_root<'i>(
             try_root_refusal: false,
             conditional,
             arm_places: Default::default(),
+            not_checked: Default::default(),
             lost: Default::default(),
             ops_run: Default::default(),
         })
@@ -11496,6 +11548,78 @@ codeunit 50102 "W10 Merge"
             );
         let _ = compute_digest_effects_with_ordering(&model);
         assert!(W10_MERGED.load(Ordering::Relaxed) > merged);
+    }
+
+    /// ENG-345: only the pairs a root label asks for are compared across calls.
+    /// This root asks for every kind of them: its commit is in another routine,
+    /// after the write and the request and before the message. A kind left out
+    /// of `cross_hop_pair_is_read` fails on the question; one that got past
+    /// that would lose the first label or invent the last one.
+    #[test]
+    fn every_pair_a_root_label_asks_for_is_compared() {
+        let model = crate::engine::l5::test_support::inline_model(&[
+            (
+                "src/Tab.al",
+                "table 50100 Cust\n{\n    fields\n    {\n        field(1; \"No.\"; Code[20]) { }\n    }\n    keys { key(PK; \"No.\") { } }\n}\n",
+            ),
+            (
+                "src/Code.al",
+                r#"codeunit 50100 Pairs
+{
+    procedure Main()
+    var
+        C: Record Cust;
+        Client: HttpClient;
+        Resp: HttpResponseMessage;
+    begin
+        C.Insert();
+        Client.Get('https://api.example.test/orders', Resp);
+        Settle();
+        Message('done');
+    end;
+
+    local procedure Settle()
+    begin
+        Commit();
+    end;
+}
+"#,
+            ),
+        ]);
+        let main = &model
+            .workspace
+            .routines
+            .iter()
+            .find(|r| r.name == "Main")
+            .expect("Main")
+            .stable_routine_id;
+        let entries = compute_digest_effects_with_ordering(&model);
+        let entry = entries
+            .iter()
+            .find(|e| &e.routine_id == main)
+            .expect("Main's entry");
+        let root_labels = |effect_type: &str| -> Vec<&'static str> {
+            let of_type: Vec<_> = entry
+                .effects
+                .iter()
+                .filter(|e| e.effect_type == effect_type)
+                .collect();
+            assert_eq!(of_type.len(), 1, "precondition: one {effect_type}");
+            of_type[0]
+                .scoped_guarantees
+                .iter()
+                .filter(|g| g.scope == "root")
+                .map(|g| g.label)
+                .collect()
+        };
+        let io = root_labels("HTTP");
+        assert!(io.contains(&"EXTERNAL_IO_BEFORE_COMMIT"), "{io:?}");
+        assert!(io.contains(&"WRITE_PENDING_AT_EXTERNAL_IO"), "{io:?}");
+        let commit = root_labels("COMMIT");
+        assert!(commit.contains(&"EXTERNAL_IO_BEFORE_COMMIT"), "{commit:?}");
+        // The commit settles the write before the message.
+        let ui = root_labels("UI_MESSAGE");
+        assert!(!ui.contains(&"WRITE_PENDING_AT_UI"), "{ui:?}");
     }
 
     /// O1 (a): for every ordered pair of occurrences of every corpus root's

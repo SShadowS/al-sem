@@ -1184,7 +1184,8 @@ struct DiffCli {
     /// Old side: a snapshot file (.json/.cbor/.cbor.gz) or a workspace directory.
     old: String,
 
-    /// New side: a snapshot file (.json/.cbor/.cbor.gz) or a workspace directory.
+    /// New side: a snapshot file (.json/.cbor/.cbor.gz) or a workspace directory. Not a file an
+    /// older alsem wrote: an effect that version did not know yet would count as lost.
     new: String,
 
     /// Output format: human | json | sarif. Defaults to human.
@@ -1684,8 +1685,8 @@ struct DigestCli {
     /// goes into the CHANGELOG at release preparation). Not with --detail,
     /// --max-paths or --compact. `3`: the 3.x document (every root's effects,
     /// crossings and paths in full), kept for one release after 4.0.0. `4`:
-    /// the 4.2.0 document, kept for one release after 5.0.0. The default is
-    /// 5.1.0 (`5`).
+    /// the 4.3.0 document, kept for one release after 5.0.0. The default is
+    /// 5.2.0 (`5`).
     #[arg(long = "schema")]
     schema: Option<u32>,
 
