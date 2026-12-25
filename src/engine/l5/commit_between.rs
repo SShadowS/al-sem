@@ -1145,10 +1145,15 @@ impl<'a, 'w> Walk<'a, 'w> {
     fn error_row(
         &self,
         rec: &TerminalRecord<'a>,
-        labels: Vec<&'static str>,
+        mut labels: Vec<&'static str>,
         kind: &'static str,
         at: &At,
     ) -> ErrorRow {
+        if self.tree.capability_facts[rec.fact].resource_id()
+            == Some(crate::engine::l4::capability_cone::CALL_MAY_RAISE)
+        {
+            labels.push(FOR_SOME_VALUES);
+        }
         let id = rec.terminal.id();
         let row = self.reach.row_at(rec.owner, id);
         let anchor = row.and_then(|r| anchor_in(r, id));
@@ -3029,8 +3034,12 @@ fn is_dep(file: &Option<String>) -> bool {
     file.as_deref().is_some_and(|f| f.starts_with("dep:"))
 }
 
+/// ENG-345: a platform call raises it for some values only, not known whether it meets one.
+const FOR_SOME_VALUES: &str = "for-some-values";
+
 /// The labels that depend on runtime state (shown once, as a class).
 const CONDITIONAL: &[&str] = &[
+    FOR_SOME_VALUES,
     "loop-carried",
     "trap-may-fail-pending",
     "if-nothing-pending-at-the-raise",

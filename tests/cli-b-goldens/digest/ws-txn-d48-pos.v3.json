@@ -26,6 +26,19 @@
     "effects": {
       "e:1": {
         "confidence": "static",
+        "detail": {},
+        "evidence": {
+          "column": 8,
+          "excerpt": "Client.Send",
+          "file": "ws:src/D48Pos.Codeunit.al",
+          "line": 15,
+          "sourceKind": "source"
+        },
+        "transactionContext": "unknown",
+        "type": "ERROR_IMPLICIT"
+      },
+      "e:2": {
+        "confidence": "static",
         "detail": {
           "method": "Send"
         },
@@ -39,7 +52,7 @@
         "transactionContext": "unknown",
         "type": "HTTP"
       },
-      "e:2": {
+      "e:3": {
         "confidence": "static",
         "detail": {
           "fileOp": "write-blob"
@@ -69,6 +82,25 @@
         "effects": [
           {
             "effect": "e:1",
+            "factId": "1d9260f06d92c2b1",
+            "guarantees": [],
+            "paths": [
+              {
+                "hops": [],
+                "terminal": {
+                  "file": "ws:src/D48Pos.Codeunit.al",
+                  "line": 15
+                }
+              }
+            ],
+            "pathsKept": 1,
+            "pathsOmitted": 0,
+            "pathsProducerTruncated": false,
+            "provenance": "direct",
+            "status": "live"
+          },
+          {
+            "effect": "e:2",
             "factId": "a689dbf263569916",
             "guarantees": [],
             "paths": [
@@ -130,6 +162,7 @@
             "workspace": 0
           },
           "kinds": {
+            "errors": 1,
             "http": 1
           },
           "literalDeadTables": 0,
@@ -172,21 +205,33 @@
           {
             "conditionality": "loop-body",
             "effect": "e:1",
+            "factId": "4b6874880e5072aa",
+            "guarantees": [],
+            "paths": [
+              {
+                "hops": [
+                  "t:1"
+                ],
+                "terminal": {
+                  "file": "ws:src/D48Pos.Codeunit.al",
+                  "line": 15
+                }
+              }
+            ],
+            "pathsKept": 1,
+            "pathsOmitted": 0,
+            "pathsProducerTruncated": false,
+            "status": "live"
+          },
+          {
+            "conditionality": "loop-body",
+            "effect": "e:2",
             "factId": "38c70e42fe9a7037",
             "guarantees": [],
             "paths": [
               {
                 "hops": [
-                  [
-                    "direct-call",
-                    32,
-                    "r:20ab43ac5fd3"
-                  ],
-                  [
-                    "variable-typed-call",
-                    40,
-                    "r:1c088b4fbe9f"
-                  ]
+                  "t:1"
                 ],
                 "terminal": {
                   "file": "ws:src/D48Pos.Codeunit.al",
@@ -243,6 +288,7 @@
             "workspace": 0
           },
           "kinds": {
+            "errors": 1,
             "http": 1
           },
           "literalDeadTables": 0,
@@ -284,6 +330,30 @@
         "effects": [
           {
             "effect": "e:1",
+            "factId": "8becc927b652a07d",
+            "guarantees": [],
+            "paths": [
+              {
+                "hops": [
+                  [
+                    "variable-typed-call",
+                    40,
+                    "r:1c088b4fbe9f"
+                  ]
+                ],
+                "terminal": {
+                  "file": "ws:src/D48Pos.Codeunit.al",
+                  "line": 15
+                }
+              }
+            ],
+            "pathsKept": 1,
+            "pathsOmitted": 0,
+            "pathsProducerTruncated": false,
+            "status": "live"
+          },
+          {
+            "effect": "e:2",
             "factId": "dcde102cebfc3bd8",
             "guarantees": [],
             "paths": [
@@ -350,6 +420,7 @@
             "workspace": 0
           },
           "kinds": {
+            "errors": 1,
             "http": 1
           },
           "literalDeadTables": 0,
@@ -391,6 +462,30 @@
         "effects": [
           {
             "effect": "e:1",
+            "factId": "85c6877e2346fb94",
+            "guarantees": [],
+            "paths": [
+              {
+                "hops": [
+                  [
+                    "variable-typed-call",
+                    54,
+                    "r:1c088b4fbe9f"
+                  ]
+                ],
+                "terminal": {
+                  "file": "ws:src/D48Pos.Codeunit.al",
+                  "line": 15
+                }
+              }
+            ],
+            "pathsKept": 1,
+            "pathsOmitted": 0,
+            "pathsProducerTruncated": false,
+            "status": "live"
+          },
+          {
+            "effect": "e:2",
             "factId": "62015033955c8a7a",
             "guarantees": [],
             "paths": [
@@ -457,6 +552,7 @@
             "workspace": 0
           },
           "kinds": {
+            "errors": 1,
             "http": 1
           },
           "literalDeadTables": 0,
@@ -500,7 +596,7 @@
         "effects": [
           {
             "conditionality": "loop-body",
-            "effect": "e:2",
+            "effect": "e:3",
             "factId": "55a3870ca804c405",
             "guarantees": [],
             "paths": [
@@ -595,6 +691,20 @@
     ],
     "lineBase": 1,
     "pathCap": 1,
+    "pathTails": {
+      "t:1": [
+        [
+          "direct-call",
+          32,
+          "r:20ab43ac5fd3"
+        ],
+        [
+          "variable-typed-call",
+          40,
+          "r:1c088b4fbe9f"
+        ]
+      ]
+    },
     "result": {
       "scope": {
         "analysis": "partial",
@@ -649,7 +759,7 @@
     "summary": {
       "rootsRequested": 5,
       "rootsResolved": 5,
-      "totalEffects": 5,
+      "totalEffects": 9,
       "totalUnresolved": 1
     },
     "unresolvedSites": {
@@ -668,6 +778,6 @@
     },
     "workspaceFingerprint": "598ae8ef367e11fc639c1b762c08ea95a321cc8e1edb679fbf999289aeeb3770"
   },
-  "schemaVersion": "5.1.0",
+  "schemaVersion": "5.2.0",
   "volatile": []
 }

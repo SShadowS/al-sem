@@ -122,6 +122,74 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `policy check` itself still exits 0, but **a gate that reads its findings can now fail** on such a
   query. A normal query stays out.
 
+### Added (ENG-345: a `no` to `throws-error` says what it did not check)
+
+- The `limits:` line of such a `no` names what the answer never counts (arithmetic, a text that is too
+  long, an array index, date and text functions, filter texts, rights and locks) and lists the calls
+  it could not judge, with their place: a filter text that comes from data, `FieldRef.SetRange`, a
+  number sequence the project does not create, a call whose errors nobody has measured. The answer
+  stays `no`. An unmeasured call inside an expression is listed when it makes a value of data
+  (`Enum.FromInteger`, `Version.Create`, `RecordRef` and `FieldRef` calls); others, such as
+  `Dictionary.ContainsKey`, are not.
+- **For readers of the JSON:** new key `payload.result.notChecked`, with at most 20 places per reason and
+  the rest counted. A reader that takes only `result.answer` misses it. If the search for the calls
+  hits its limit, `callsNotListed` says so.
+
+### Fixed (ENG-345, ENG-1083: `throws-error` said `no` past a platform call that can fail)
+
+- `alsem prove … throws-error` knew about a dozen platform calls that raise an error by themselves and
+  took every other one for safe. There is now one table of them, measured on BC 28.4 on Linux (not on
+  Windows).
+- **`yes`** for an `HttpClient` call whose result nobody checks (it raises without a network), and for
+  `FieldRef.TestField` and `FieldRef.FieldError`.
+- **`unknown`** for a call that fails only for some values, when the engine cannot tell the value: a
+  table number from a field or a parameter in `RecordRef.Open`, a missing key or index in Json, Xml, a
+  list or a dictionary, a key added twice, `AsValue` on an object. The new reason `call-may-raise`
+  names the call and its place, also inside a dependency.
+- **Some answers that were right are now `unknown`:** the engine does not follow every check that makes
+  such a call safe, for example `AsValue` behind `IsValue` in the same `if`, or `JsonObject.Add` with
+  different fixed keys on a new object (ENG-1100).
+- A table number or a header written in the code stays `no`, also when `local` procedures pass it on:
+  there a failure is a coding mistake. A name in `XmlElement.Create`, `XmlAttribute.Create` or
+  `XmlProcessingInstruction.Create` must also be a valid XML name (letters A-Z, digits, `_`, `.`, `-`);
+  `XmlElement.Create('a b')` is `unknown`.
+- `digest`, `explain` and `impact` list these errors too, and count the ones that depend on a value
+  apart: "errors at 6 places, at 1 more for some values". The text cards name the errors known to be
+  raised first and fold the rest (`--detail` lists all).
+- **For readers of the JSON:** errors that depend on a value are never among the errors known to be
+  raised; they have keys of their own:
+  - in a routine's `summary` (`digest`, `explain`, `impact`): the counts `errorsForSomeValues` and
+    `caughtErrorsForSomeValues` (those a trap catches, not in `caughtErrors`);
+  - in a filtered `prove … throws-error`: `forSomeValues: true` on a site, a caught one included;
+  - in an `explain` card's `effects`: `errorsForSomeValues`, a list beside `errors`;
+  - in a `digest` entry: `moreSitesForSomeValues`, beside `moreSites` and of the same shape. The one
+    row each type shows in full is an error known to be raised if there is one; else its
+    `detail.resourceId` is `call-may-raise`;
+  - in a `digest` summary's result index: `effectCountsForSomeValues`, beside `effectCounts`;
+  - in `prove … commit-between`: the label `for-some-values`, in `labels` and `conditional`;
+  - an effect only a configured workflow runs: `resourceId` `call-may-raise`, and
+    `errorsForSomeValues` among the `kinds`.
+- **`alsem policy check`:** a rule of your own on `capability.resourceKind: error` now also fires for
+  errors that depend on a value, and cannot tell them apart. No bundled rule looks at errors.
+- **`alsem diff`:** give the older file as the old side. A snapshot an older alsem wrote does not hold
+  these errors, so as the new side it reports them as lost.
+- `prove`'s document version is 2.20.0, and 2.21.0 for a filtered document (the new reason and
+  `notChecked`), `digest`'s is 5.2.0 (`--schema` 4: 4.3.0, 3: 3.6.0, 2: 2.6.0). Kept impact answers are
+  built again once.
+
+### Changed (ENG-345: d47, d49 and d51 take fewer instructions)
+
+- The facts these three detectors share (what runs before what) no longer search the places of effects
+  they never use, such as implicit errors. Instructions x0.58 and x0.65 for `alsem analyze --scope all`
+  with every detector, on two versions of one large extension and its dependencies: this change with
+  the rest of ENG-345 against master `1f77abf8d`, one run each, IR cache off. The findings are the
+  same. A run with the default detectors does not use these facts and costs the same as before.
+- `digest`, `explain` and `prove` worked out the order of every two effects of a routine. They now do
+  so only for the pairs some answer asks for, such as a write and a later commit; errors are never
+  among them. The answers are the same. Instructions x0.98 (`digest`, 40 routines), x0.99 (`explain`,
+  the same 40) and x0.97 to x0.99 (`prove`, 480 questions in parts): all of ENG-345 against the same
+  code without it (master `f7960e80d` with ENG-1026), one run each, IR cache off.
+
 ### Added (TLS-494: nothing of ours starts BC or opens ssh to a closed build machine)
 
 - `scripts/claude-hooks/cdo-slot-guard` refuses `kraken siphon start` and `reset`, and ssh, scp, sftp
@@ -318,7 +386,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Cost: `alsem analyze` with the default detectors takes instructions x1.031 to x1.032 on Microsoft's
   Base App (IR cache off, two runs).
 - `alsem digest`, `alsem explain` and `alsem query effects` need somewhat more memory than before (about
-  6 % at peak on a large project, ENG-1103). They take instructions at most x1.02 for a batch of
+  6 to 7 % at peak on a large project, ENG-1103). They take instructions at most x1.02 for a batch of
   questions.
 - Known to be wrong: 3 new d1 findings on BCApps, in `DimPerspectiveBusinessUnit`, `DimPerspectiveCustom`
   and `DimPerspectiveDimension`. Their routines start with `if not X.IsTemporary() then exit;`, which
@@ -368,7 +436,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `prove`, `digest` and `explain` build the flow of tables through RecordRefs once per revision and
   share it; a refresh drops it. `prove` takes instructions x0.98 on 16 routines, the second search
-  included.
+  included, and x1.04 on the landing's own speed check, which asks other routines.
 
 ### Fixed (ENG-1059: an object that runs itself)
 

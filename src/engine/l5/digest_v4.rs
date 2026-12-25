@@ -38,8 +38,8 @@ use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap};
 
 /// The schema version of the `--schema 4` document. 4.1.0: 3.4.0's `conditional` (ENG-762).
-/// 4.2.0: 3.5.0's `reason` (ENG-1068).
-pub const VERSION: &str = "4.2.0";
+/// 4.2.0: 3.5.0's `reason` (ENG-1068). 4.3.0: 3.6.0's `errorsForSomeValues` (ENG-345).
+pub const VERSION: &str = "4.3.0";
 
 /// An effect row's fields that can differ by root (module doc).
 const ANNOTATIONS: &[&str] = &[

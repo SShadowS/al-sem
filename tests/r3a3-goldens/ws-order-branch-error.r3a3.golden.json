@@ -12,6 +12,14 @@
 					"witnessOperationId": "cccccccc-0000-0000-0000-000000be0001:Codeunit:50101#926901def365c28cc6e57c6d30f59760865c2530257a07b86498e79a7d5b3a14/op1"
 				},
 				{
+					"op": "error-implicit",
+					"resourceKind": "error",
+					"confidence": "static",
+					"provenance": "direct",
+					"via": "self",
+					"witnessCallsiteId": "cccccccc-0000-0000-0000-000000be0001:Codeunit:50101#926901def365c28cc6e57c6d30f59760865c2530257a07b86498e79a7d5b3a14/cs0"
+				},
+				{
 					"op": "error-throw",
 					"resourceKind": "error",
 					"confidence": "static",
@@ -31,15 +39,15 @@
 					},
 					"witnessCallsiteId": "cccccccc-0000-0000-0000-000000be0001:Codeunit:50101#926901def365c28cc6e57c6d30f59760865c2530257a07b86498e79a7d5b3a14/cs0",
 					"extra": {
-						"kind": "http",
-						"method": "Get",
 						"bodyArgSource": {
-							"kind": "constant-var",
-							"varName": "response",
 							"initializer": {
 								"kind": "unknown"
-							}
-						}
+							},
+							"kind": "constant-var",
+							"varName": "response"
+						},
+						"kind": "http",
+						"method": "Get"
 					}
 				},
 				{

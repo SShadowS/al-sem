@@ -209,6 +209,38 @@
             "via": [
               "WriteLog"
             ]
+          },
+          {
+            "anchor": {
+              "column": 8,
+              "excerpt": "Client.Get",
+              "file": "ws:src/OutIssueDocument.Codeunit.al",
+              "line": 72,
+              "role": "operation",
+              "sourceKind": "source"
+            },
+            "conditionality": "unconditional-on-success",
+            "type": "ERROR_IMPLICIT",
+            "via": [
+              "Notify"
+            ]
+          }
+        ],
+        "errorsForSomeValues": [
+          {
+            "anchor": {
+              "column": 8,
+              "excerpt": "RecRef.Open",
+              "file": "ws:src/OutIssueDocument.Codeunit.al",
+              "line": 39,
+              "role": "operation",
+              "sourceKind": "source"
+            },
+            "conditionality": "unconditional-on-success",
+            "type": "ERROR_IMPLICIT",
+            "via": [
+              "ScanFields"
+            ]
           }
         ],
         "events": [
@@ -660,6 +692,7 @@
           "withWritesRoutines": 2,
           "withWritesSites": 2
         },
+        "errorsForSomeValues": 1,
         "events": {
           "distinct": 2,
           "inWorkspaceCode": 1
@@ -671,7 +704,7 @@
         },
         "kinds": {
           "backgroundTasks": 1,
-          "errors": 5,
+          "errors": 6,
           "http": 1
         },
         "literalDeadTables": 0,

@@ -178,6 +178,7 @@ pub fn blocker(key: &str) -> String {
         "unknown-table-write" => "write on a table not resolved",
         "record-table-lost" => "record's table not known",
         "record-not-known" => "written record not known",
+        "call-may-raise" => "call that may raise an error",
         "slice-search-capped" => "site search capped",
         "evidence-unavailable" => "evidence unavailable",
         other => return other.replace('-', " "),

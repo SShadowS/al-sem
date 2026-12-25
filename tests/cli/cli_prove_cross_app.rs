@@ -868,7 +868,8 @@ fn single_app_flag_reaches_prove() {
         // matching effect was found"; the JSON did not move), then ENG-746 (d43 is
         // opt-in: its warning left `diagnostics`), then ENG-762 (schema 2.13.0:
         // this fixture has no configured dispatch, only the version moved), then
-        // ENG-591 (schema 2.15.0: one declaration each, only the version moved).
+        // ENG-591 (schema 2.15.0: one declaration each, only the version moved),
+        // then 2.16.0, ENG-1026 (2.18.0) and ENG-345 (2.20.0): only the version moved.
         let path = t8_golden(file);
         let want = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
         assert_eq!(got, want, "{format}: --single-app != the base's default");

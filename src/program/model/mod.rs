@@ -10,6 +10,7 @@
 //! coverage, deleted L3, and made the model's calls and events mandatory.
 
 pub mod abi_rows;
+pub(crate) mod call_raises;
 pub mod calls;
 pub mod census;
 pub mod coverage;

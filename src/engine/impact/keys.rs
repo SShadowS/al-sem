@@ -41,7 +41,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use serde::{Deserialize, Serialize};
 
 use crate::engine::l4::capability_cone::{
-    CapabilityExtra, direct_facts_for_routine, is_truncate_error,
+    CapabilityExtra, direct_facts_for_routine, is_error_marker,
 };
 use crate::engine::l5::digest_cli::{DigestEntryFull, SITES_PARTIAL};
 use crate::engine::l5::routine_rollup::{ONLY_CONFIGURED, RollupCx, RollupTotals};
@@ -119,7 +119,10 @@ use crate::program::model::workspace::{Model, ModelRoutine};
 /// when every declaration says so, so a write's class may move from temporary to unknown.
 /// 32 (ENG-1026): a `var` parameter declared `temporary` is as temporary as the record its caller
 /// hands over, so a routine's physical effects may grow.
-pub const SUMMARY_SCHEMA: u32 = 32;
+/// 33 (ENG-345): a platform call the network decides raises an error
+/// (`error|error-implicit`), one its value or its receiver decides may (own key
+/// `error|error-implicit|call-may-raise`).
+pub const SUMMARY_SCHEMA: u32 = 33;
 
 /// One own site of a key.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -590,7 +593,7 @@ fn own_keys(
                     // ENG-10: a try call's refusal keys as its cone row does
                     // (`ERROR_IMPLICIT|write-in-try`).
                     crate::engine::l4::capability_cone::WRITE_IN_TRY.to_string()
-                } else if let Some(r) = f.resource_id.as_deref().filter(|r| is_truncate_error(r)) {
+                } else if let Some(r) = f.resource_id.as_deref().filter(|r| is_error_marker(r)) {
                     // ENG-482: a `Truncate`'s error keys as its cone row does
                     // (`ERROR_IMPLICIT|truncate-…`).
                     r.to_string()
@@ -604,7 +607,7 @@ fn own_keys(
                     None if msg == crate::engine::l4::capability_cone::WRITE_IN_TRY => {
                         " (try call; raised if a database write inside it is refused)".to_string()
                     }
-                    None if is_truncate_error(&msg) => format!(" ({msg})"),
+                    None if is_error_marker(&msg) => format!(" ({msg})"),
                     Some(("label", n)) => format!(" (label {n})"),
                     Some(("text", h)) => format!(" (text #{})", &h[..8.min(h.len())]),
                     Some(("expr", h)) => format!(" (expression #{})", &h[..8.min(h.len())]),
@@ -735,7 +738,9 @@ fn cone_keys(
             continue;
         }
         if e.group_resources.is_empty() {
-            add(&e.effect_type, resource(e), resource_display(e));
+            // ENG-345: a row with this marker has no display of its own.
+            let some = crate::engine::l5::prove::is_call_may_raise(e).then_some("for some values");
+            add(&e.effect_type, resource(e), some.or(resource_display(e)));
         } else {
             for (rid, shown) in &e.group_resources {
                 add(&e.effect_type, Some(rid), Some(shown));
