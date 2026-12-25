@@ -510,6 +510,12 @@ fn effects_clause(e: &Value) -> String {
         parts.push(x);
     }
     parts.extend(only_writes);
+    let not_settled = u(e, "notSettled");
+    if not_settled > 0 {
+        parts.push(crate::engine::l5::routine_rollup::not_settled_words(
+            not_settled,
+        ));
+    }
     let cd = u(e, "callerDependentTables");
     if cd > 0 {
         parts.push(format!(
@@ -1211,6 +1217,9 @@ fn delta_clauses(d: &Value, detail: bool) -> Vec<String> {
         .map(|c| {
             let mut s = match s(&c, "change") {
                 "added" => format!("+ {}", s(&c, "label")),
+                "now-observed" => {
+                    format!("+ {}: now observed ({})", s(&c, "label"), s(&c, "reason"))
+                }
                 "removed" => format!("- {}", s(&c, "label")),
                 "no-longer-observed" => format!(
                     "- {}: no longer observed ({})",

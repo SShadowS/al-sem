@@ -831,12 +831,16 @@ impl<'c> Beyond<'c> {
         crate::engine::l5::routine_rollup::beyond_writes(&self.rollup)
     }
 
-    /// Explain's `writes beyond dependency entry points` section, verbatim, then (ENG-762) its
+    /// Explain's `writes beyond dependency entry points` section, verbatim, then what is not
+    /// settled (ENG-1040), then (ENG-762) its
     /// section of what runs only through a configured dispatch.
     fn lines(&self, all: bool, surface: Surface) -> Vec<String> {
-        use crate::engine::l5::routine_rollup::{RenderOpts, beyond_lines, configured_lines};
+        use crate::engine::l5::routine_rollup::{
+            RenderOpts, beyond_lines, configured_lines, not_settled_lines,
+        };
         let o = RenderOpts::new(all, None).with_surface(surface);
         let mut out = beyond_lines(&self.rollup, self.entry, &self.rcx, o);
+        out.extend(not_settled_lines(self.entry, &self.rcx, o));
         out.extend(configured_lines(&self.rollup, self.entry, &self.rcx, o));
         out
     }
@@ -5888,6 +5892,9 @@ fn render_query_effects_body(
                 if arms.tables + arms.code_tables > 0 || arms.unresolved_writes {
                     reasons.push(ARM_REASON);
                 }
+                if b.rollup.totals.not_settled_writes > 0 {
+                    reasons.push("writes not settled are listed apart (`notSettled`)");
+                }
                 let mut blockers = json!({"callNotResolved": call_not_resolved, "interfaceDispatchOpenWorld": open_world});
                 if cut_short {
                     blockers["searchCutShort"] = 1.into();
@@ -5917,6 +5924,12 @@ fn render_query_effects_body(
     let mut payload = payload;
     if effects.is_empty() {
         payload["result"]["scope"]["covers"] = ZERO_OPS_SCOPE.into();
+    }
+    // ENG-1040: as explain's `effects.notSettled`, in no count above.
+    if let Some(b) = &beyond
+        && !b.entry.unsettled.is_empty()
+    {
+        payload["notSettled"] = crate::engine::l5::digest_cli::not_settled_value(b.entry);
     }
     // ENG-593: the count above says that something is missing; this names where.
     let lost = beyond.as_ref().is_some_and(|b| {

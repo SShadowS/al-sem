@@ -28,7 +28,8 @@
 //! - **the cone's keys**, a SET: every effect the routine's digest entry
 //!   reaches, own or beyond calls and dependency entry points
 //!   (`<TYPE>|<resource>`), literal-dead rows left out; what only a configured
-//!   workflow runs is `<TYPE>|<resource>|configured` (ENG-762).
+//!   workflow runs is `<TYPE>|<resource>|configured` (ENG-762), one that is not settled
+//!   `<TYPE>|<resource>|not-settled` (ENG-1040).
 //! - **its coverage**: the digest entry's status and reasons, the gaps on its
 //!   cone, the depth-bounded site searches, the literal-dead rows, and the own
 //!   write keys whose class is uncertain. A key only the base side has is
@@ -122,7 +123,9 @@ use crate::program::model::workspace::{Model, ModelRoutine};
 /// 33 (ENG-345): a platform call the network decides raises an error
 /// (`error|error-implicit`), one its value or its receiver decides may (own key
 /// `error|error-implicit|call-may-raise`).
-pub const SUMMARY_SCHEMA: u32 = 33;
+/// 34 (ENG-1040): an effect not settled has a cone key of its own (`<TYPE>|<resource>|not-settled`),
+/// and one a farther call runs has the code's key again.
+pub const SUMMARY_SCHEMA: u32 = 34;
 
 /// One own site of a key.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -734,7 +737,7 @@ fn cone_keys(
     };
     for e in &entry.effects {
         if e.literal_unreachable {
-            dead += 1;
+            dead += usize::from(entry.ruled_out(e));
             continue;
         }
         if e.group_resources.is_empty() {
@@ -746,6 +749,18 @@ fn cone_keys(
                 add(&e.effect_type, Some(rid), Some(shown));
             }
         }
+    }
+    // ENG-1040: apart from the effects, as what only a configured dispatch runs is.
+    for e in &entry.unsettled {
+        let (rid, shown) = e
+            .group_resources
+            .first()
+            .map_or(("", "on a table that is not known"), |(r, s)| (r, s));
+        let key = format!("{}|{rid}|not-settled", e.effect_type);
+        labels
+            .entry(key.clone())
+            .or_insert_with(|| format!("{} {shown} (not settled)", e.effect_type));
+        cone.insert(key);
     }
     for c in &entry.conditional {
         let key = format!(

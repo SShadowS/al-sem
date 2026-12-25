@@ -1399,6 +1399,9 @@ pub struct DigestEntryFull {
     pub coverage_status: String,
     pub coverage_reasons: Vec<String>,
     pub effects: Vec<DigestEffectFull>,
+    /// ENG-1040: the rows no route is known to run (`DigestEffectFull::unplaced`), kept apart so
+    /// that nothing counts them as effects; [`Self::rows`] gives both.
+    pub unsettled: Vec<DigestEffectFull>,
     pub unresolved: Vec<UnresolvedConeItem>,
     /// Round-4 literal routes: the unresolved sites of the cone left out
     /// because no route from the root to them can run.
@@ -1429,6 +1432,90 @@ pub struct DigestEntryFull {
     pub(crate) lost_unsaid: Option<Arc<crate::engine::l5::literal_reach::lost::LostTable>>,
     /// ENG-1026 ([`crate::engine::l5::digest::DigestEntryResult::ops_run`]).
     pub(crate) ops_run: crate::engine::l5::literal_reach::OpsRun,
+}
+
+impl DigestEntryFull {
+    /// `effects`, then what is not settled: what an answer that rules something out must read.
+    pub(crate) fn rows(&self) -> impl Iterator<Item = &DigestEffectFull> {
+        self.effects.iter().chain(&self.unsettled)
+    }
+
+    /// Whether literal arguments rule row `e` out for the root: not when all it may do is among
+    /// what is not settled, wherever that may happen (then only its own call is ruled out).
+    pub(crate) fn ruled_out(&self, e: &DigestEffectFull) -> bool {
+        let open = |resource: Option<&str>| {
+            self.unsettled.iter().any(|u| {
+                u.effect_type == e.effect_type
+                    && u.effect_is_kt == e.effect_is_kt
+                    && u.group_resources.first().map(|(r, _)| r.as_str()) == resource
+            })
+        };
+        let unknown = e.group_resources.is_empty()
+            || e.detail.iter().any(|(k, _)| k == "unresolvedResources");
+        e.literal_unreachable
+            && (unknown && !open(None) || e.group_resources.iter().any(|(r, _)| !open(Some(r))))
+    }
+}
+
+/// ENG-1040: prove's blocker kind for an effect that is not settled
+/// ([`DigestEffectFull::unplaced`]).
+pub(crate) const NOT_SETTLED: &str = "another-call-not-settled";
+
+/// ENG-1040: the effects of an entry that are not settled for one reason ([`not_settled`]).
+pub(crate) struct NotSettled<'e> {
+    pub detail: &'e str,
+    /// File, 0-based line, column: the other call (or operation) that may do it, or with none
+    /// the call that does not.
+    pub at: Option<(&'e str, u32, Option<u32>)>,
+    pub rows: Vec<&'e DigestEffectFull>,
+}
+
+/// ENG-1040: what is not settled of `entry`, by reason and place, in row order.
+pub(crate) fn not_settled(entry: &DigestEntryFull) -> Vec<NotSettled<'_>> {
+    let mut out: Vec<NotSettled<'_>> = Vec::new();
+    for e in &entry.unsettled {
+        let Some(why) = &e.unplaced else { continue };
+        let at = e.evidence.file.as_deref().zip(e.evidence.line);
+        let at = at.map(|(f, l)| (f, l, e.evidence.column));
+        match out.iter_mut().find(|n| n.detail == why && n.at == at) {
+            Some(n) => n.rows.push(e),
+            None => out.push(NotSettled {
+                detail: why,
+                at,
+                rows: vec![e],
+            }),
+        }
+    }
+    out
+}
+
+/// ENG-1040: [`not_settled`] as explain (`effects.notSettled`) and digest (an entry's
+/// `notSettled`) print it. An effect with no `resource` is on a table that is not known.
+pub(crate) fn not_settled_value(entry: &DigestEntryFull) -> serde_json::Value {
+    let one = |n: NotSettled<'_>| {
+        let effects = n.rows.iter().map(|e| {
+            let mut v = serde_json::json!({"effectType": e.effect_type});
+            if let Some((id, name)) = e.group_resources.first() {
+                v["resourceId"] = id.clone().into();
+                v["resource"] = name.clone().into();
+            }
+            v
+        });
+        let mut v = serde_json::json!({
+            "reason": NOT_SETTLED,
+            "detail": n.detail,
+            "effects": effects.collect::<Vec<_>>(),
+        });
+        if let Some((file, line, column)) = n.at {
+            let line = crate::engine::line_base::shown(line);
+            v["at"] = serde_json::json!({"file": file, "line": line});
+            if let Some(c) = column {
+                v["at"]["column"] = c.into();
+            }
+        }
+        v
+    };
+    not_settled(entry).into_iter().map(one).collect()
 }
 
 /// ENG-09: how a human output names a checked run's own commit, whose anchor
@@ -1536,6 +1623,8 @@ pub struct DigestEffectFull {
     /// followed ([`crate::engine::l5::literal_reach`]); a MAY question does not
     /// count it. Not serialized.
     pub literal_unreachable: bool,
+    /// ENG-1040: `DigestEffectResult`'s field of the same name.
+    pub(crate) unplaced: Option<String>,
     /// r3 E2: `DigestEffectResult`'s field of the same name. Not serialized.
     pub(crate) flow_notes: Option<Box<crate::engine::l5::literal_reach::FlowNotes>>,
     /// W2-2: a boundary group's crossing (design §3.3); `None` off a group.
@@ -3069,6 +3158,125 @@ fn caught_sites(
         .collect()
 }
 
+/// ENG-1040: the entry's table and event effects that a group row's one call into dependency
+/// code does not run, judged over every route of the root. A row lists a table (or event) once,
+/// at the nearest call that reaches it, so ruling it out there said nothing of a farther call,
+/// or of an own write farther away: a false `no`. Each lost effect ([`LiteralReach::place`])
+/// - that no route runs stays ruled out;
+/// - that another route reaches gets a row there that is no `yes` and rules out `no`
+///   (`digest::place_effect`): the search does not read every condition on the route. None when
+///   the route ends at an own write that is listed as live already;
+/// - that only a route past a loaded subscriber's assumption reaches stays ruled out, in a row
+///   that names the assumption;
+/// - that the search does not settle gets such a row at its own call, with the reason.
+///
+/// `reach` and `tree` are the walk the entry's code rows are ruled on: an effect only a
+/// configured dispatch runs gets no row here (`promote_conditional` lists it).
+///
+/// [`LiteralReach::place`]: crate::engine::l5::literal_reach::LiteralReach::place
+fn place_lost_effects<'t>(
+    entry: &mut DigestEntryResult,
+    reach: &crate::engine::l5::literal_reach::LiteralReach<'t>,
+    tree: Option<&crate::engine::l5::literal_reach::LiveTree<'t>>,
+    snap: &'t CapabilitySnapshot,
+    idx: &std::sync::OnceLock<crate::engine::l5::digest::FingerprintIndexes<'t>>,
+) {
+    use crate::engine::l5::digest::{DigestEffectResult, place_effect};
+    let placeable = |e: &DigestEffectResult| {
+        matches!(
+            e.effect_type.as_str(),
+            "DB_INSERT" | "DB_MODIFY" | "DB_DELETE" | "EVENT_PUBLISH"
+        )
+    };
+    // A read has no terminal facts to place it by: it loses what its own call does not reach.
+    for e in entry
+        .effects
+        .iter_mut()
+        .filter(|e| e.boundary_group && !placeable(e))
+    {
+        for (r, s) in &e.group_resource_status {
+            if *s == ResourceStatus::Disproved && !e.dead_group_resources.contains(r) {
+                e.dead_group_resources.push(r.clone());
+            }
+        }
+    }
+    let mut lost: Vec<(usize, Option<String>)> = Vec::new();
+    for (i, e) in entry.effects.iter().enumerate() {
+        if !e.boundary_group || !placeable(e) {
+            continue;
+        }
+        if e.literal_unreachable {
+            lost.extend(e.group_resources.iter().map(|(r, _)| (i, Some(r.clone()))));
+            if e.detail.iter().any(|(k, _)| k == "unresolvedResources") {
+                lost.push((i, None));
+            }
+        } else {
+            // One dead over the whole root (`dead_group_resources`, G33) has no other route.
+            lost.extend(
+                e.group_resource_status
+                    .iter()
+                    .filter(|(r, s)| {
+                        *s == ResourceStatus::Disproved && !e.dead_group_resources.contains(r)
+                    })
+                    .map(|(r, _)| (i, Some(r.clone()))),
+            );
+        }
+    }
+    if lost.is_empty() {
+        return;
+    }
+    let kinds: Vec<_> = lost
+        .iter()
+        .map(|(i, resource)| {
+            let e = &entry.effects[*i];
+            let kt = is_known_temp_state(e.temp_state.as_ref());
+            (e.effect_type.as_str(), resource.as_deref(), kt)
+        })
+        .collect();
+    let places = reach.place(&entry.routine_id, tree, &kinds);
+    for ((i, resource), place) in lost.into_iter().zip(places) {
+        let e = &entry.effects[i];
+        let resource = resource.as_deref();
+        let whole_row = e.literal_unreachable;
+        let row = e.only(resource);
+        let mut open = Vec::new();
+        if !place.routes.is_empty() || !place.assumed.is_empty() {
+            let idx =
+                idx.get_or_init(|| crate::engine::l5::digest::build_fingerprint_indexes(snap));
+            let at = |route| place_effect(&row, &entry.routine_id, route, idx);
+            open.extend(place.routes.iter().map(at));
+            open.extend(place.assumed.iter().map(|route| {
+                let mut row = at(route);
+                row.literal_unreachable = true;
+                row.flow_notes.get_or_insert_with(Default::default).assumed = place.keeps.clone();
+                row
+            }));
+        }
+        if let Some(why) = place.open {
+            let mut row = row;
+            row.literal_unreachable = false;
+            row.unplaced = Some(format!("the call named here does not run it; {why}"));
+            open.push(row);
+        }
+        if !whole_row {
+            let r = resource.expect("a status names its resource").to_string();
+            entry.effects[i].dead_group_resources.push(r);
+        }
+        for row in open {
+            // An own write that is listed as live is settled; several routes into a library may
+            // enter it by one call.
+            let listed = |e: &DigestEffectResult| {
+                e.fact_id == row.fact_id
+                    || !e.literal_unreachable && e.unplaced.is_none() && e.same_own_operation(&row)
+            };
+            if !entry.effects.iter().any(listed) {
+                entry.effects.push(row);
+            }
+        }
+    }
+    crate::engine::l5::digest::sort_effects(&mut entry.effects);
+}
+
 fn literal_reach_entries(pass: &LiteralPass<'_>, entries: &mut [DigestEntryResult]) {
     let LiteralPass {
         reach: uncut,
@@ -3312,13 +3520,9 @@ fn literal_reach_entries(pass: &LiteralPass<'_>, entries: &mut [DigestEntryResul
         // W2-0c step 2 (design §3.3.1): and those this group's own crossing
         // does not reach. Only a completed search disproves; anything not
         // established keeps the resource. The raw list stays whole.
-        for e in entry.effects.iter_mut().filter(|e| e.boundary_group) {
-            for (r, s) in &e.group_resource_status {
-                if *s == ResourceStatus::Disproved && !e.dead_group_resources.contains(r) {
-                    e.dead_group_resources.push(r.clone());
-                }
-            }
-        }
+        // ENG-1040: and another route of the root may still do them.
+        let live = root_tree.as_ref().and_then(Option::as_ref);
+        place_lost_effects(entry, reach, live, tree, promote_idx);
         // ENG-1056: whether a row may run only on a table that was lost on the way, and for a
         // question that reads one, which do.
         entry.lost = LostMark::of(reach, &entry.routine_id);
@@ -3632,6 +3836,7 @@ pub fn run_digest_query_full_from_entries(
                 coverage_status: "unknown".to_string(),
                 coverage_reasons: vec!["declaration-only".to_string()],
                 effects: Vec::new(),
+                unsettled: Vec::new(),
                 unresolved: Vec::new(),
                 unresolved_literal_dead: 0,
                 unresolved_literal_narrowed: 0,
@@ -3941,6 +4146,7 @@ pub fn run_digest_query_full_from_entries(
                         .filter(|_| eff.effect_type == "ERROR_IMPLICIT" && !eff.boundary_group)
                         .and_then(|cs| may_raise_calls.get(cs).cloned()),
                     literal_unreachable: eff.literal_unreachable,
+                    unplaced: eff.unplaced.take(),
                     flow_notes: eff.flow_notes.take(),
                     crossing: eff.crossing.clone(),
                 });
@@ -3959,6 +4165,10 @@ pub fn run_digest_query_full_from_entries(
             .remove(rid.as_str())
             .expect("digest_effects computes every root's cone");
 
+        // One ruled out on an assumption stays among the ruled out.
+        let (unsettled, effects) = full_effects
+            .into_iter()
+            .partition(|e| e.unplaced.is_some() && !e.literal_unreachable);
         out.push(DigestEntryFull {
             routine_id: rid.clone(),
             routine_display: rtn_display.to_string(),
@@ -3967,7 +4177,8 @@ pub fn run_digest_query_full_from_entries(
             routine_anchors,
             coverage_status: cov_status.to_string(),
             coverage_reasons: cov_reasons,
-            effects: full_effects,
+            effects,
+            unsettled,
             unresolved: cone.items,
             unresolved_literal_dead: cone.literal_dead,
             unresolved_literal_narrowed: cone.literal_narrowed,
@@ -4315,6 +4526,9 @@ fn entry_to_value(entry: &DigestEntryFull) -> serde_json::Value {
     }
     if !entry.arm_places.is_empty() {
         m.insert("conditionalPlaces".into(), entry.arm_places.json(true));
+    }
+    if !entry.unsettled.is_empty() {
+        m.insert("notSettled".into(), not_settled_value(entry));
     }
 
     serde_json::Value::Object(m)
@@ -4941,7 +5155,7 @@ pub fn format_digest_human_v3(
                     body.push(format!("limits: {}", facts.limits.join("; ")));
                 }
             }
-            if entry.effects.is_empty() && entry.conditional.is_empty() {
+            if entry.rows().next().is_none() && entry.conditional.is_empty() {
                 body.push("effects: none".to_string());
             }
             // The effect sections; a run of hops several of their paths
@@ -4951,6 +5165,7 @@ pub fn format_digest_human_v3(
             effects.extend(rr::caller_dependent_lines(r, entry, cx));
             effects.extend(rr::beyond_lines(r, entry, cx, opts));
             effects.extend(rr::configured_lines(r, entry, cx, opts));
+            effects.extend(rr::not_settled_lines(entry, cx, opts));
             effects.extend(rr::no_path_lines(r, entry, cx, opts));
             effects.extend(rr::literal_dead_lines(r, opts));
             effects.extend(rr::temporary_lines(r, opts));
@@ -5668,13 +5883,20 @@ fn short_answer(
     if let Some(what) = only.writes_what(!writes.is_empty()) {
         writes.push(format!("{what} {ONLY_CONFIGURED}"));
     }
-    parts.push(if writes.is_empty() && complete {
-        "writes: no".to_string()
-    } else if writes.is_empty() {
-        "writes: none observed".to_string()
-    } else {
-        writes.join(", ")
-    });
+    parts.push(
+        if writes.is_empty() && complete && t.not_settled_writes == 0 {
+            "writes: no".to_string()
+        } else if writes.is_empty() {
+            "writes: none observed".to_string()
+        } else {
+            writes.join(", ")
+        },
+    );
+    if t.not_settled > 0 {
+        parts.push(crate::engine::l5::routine_rollup::not_settled_words(
+            t.not_settled,
+        ));
+    }
     // r3 §5.2: the word table's absence words, never the legacy key
     // (`no observed`).
     parts.push(format!(
@@ -6501,6 +6723,24 @@ pub(crate) mod tests {
         })
     }
 
+    /// ENG-1040: a complete analysis with a write not settled says no "no".
+    ///
+    /// Break: leave `not_settled_writes` out of [`short_answer`].
+    #[test]
+    fn a_short_answer_says_no_only_when_all_is_settled() {
+        let of = |n: usize| {
+            let t = crate::engine::l5::routine_rollup::RollupTotals {
+                not_settled: n,
+                not_settled_writes: n,
+                ..Default::default()
+            };
+            short_answer(&t, &crate::engine::result_header::Analysis::Complete)
+        };
+        assert!(of(0).starts_with("writes: no;"), "{}", of(0));
+        assert!(of(1).starts_with("writes: none observed;"), "{}", of(1));
+        assert!(of(1).contains("not settled"), "{}", of(1));
+    }
+
     /// Round 2 G10: c25's 20 rows fit the 8 KiB summary in their compact
     /// form (every row listed, no `summaryTruncated`), each row naming its
     /// index row; the index keeps every row whole with its conditional
@@ -7051,6 +7291,7 @@ pub(crate) mod tests {
             coverage_status: "complete".to_string(),
             coverage_reasons: Vec::new(),
             effects: Vec::new(),
+            unsettled: Vec::new(),
             unresolved: Vec::new(),
             unresolved_literal_dead: 0,
             unresolved_literal_narrowed: 0,
@@ -7112,6 +7353,7 @@ pub(crate) mod tests {
             window: None,
             may_raise: None,
             literal_unreachable: false,
+            unplaced: None,
             flow_notes: None,
             crossing: None,
         }

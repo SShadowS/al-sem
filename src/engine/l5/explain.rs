@@ -2197,10 +2197,7 @@ pub(crate) fn effect_evidence(
             }));
         }
     }
-    let writes = entry
-        .effects
-        .iter()
-        .any(|f| f.effect_type.starts_with("DB_"));
+    let writes = entry.rows().any(|f| f.effect_type.starts_with("DB_"));
     let company = if writes {
         index.change_company_sites(&entry.routine_id)
     } else {
@@ -2512,8 +2509,7 @@ fn render(
                 // The place prints on the card's UI line; here the route.
                 lead.push(format!("UI route: {} via {route}", e.effect_type));
             }
-            let writes =
-                entry.is_some_and(|e| e.effects.iter().any(|f| f.effect_type.starts_with("DB_")));
+            let writes = entry.is_some_and(|e| e.rows().any(|f| f.effect_type.starts_with("DB_")));
             if writes {
                 let sites = change_company_sites(model, rid);
                 if !sites.is_empty() {
@@ -3268,6 +3264,8 @@ struct Card {
     conditional_witnesses: Vec<Value>,
     /// ENG-762: `effects.conditionalPlaces` (`arm_places::ArmPlaces::json`); `None` without one.
     conditional_places: Option<Value>,
+    /// ENG-1040: `effects.notSettled` (`digest_cli::not_settled_value`); `None` without one.
+    not_settled: Option<Value>,
     reached_from: Vec<(Value, String)>,
     extension_points: Vec<(Value, String)>,
     tests: Vec<(Value, String)>,
@@ -3365,6 +3363,7 @@ fn empty_entry(rid: &str) -> DigestEntryFull {
         coverage_status: "unknown".to_string(),
         coverage_reasons: Vec::new(),
         effects: Vec::new(),
+        unsettled: Vec::new(),
         unresolved: Vec::new(),
         unresolved_literal_dead: 0,
         unresolved_literal_narrowed: 0,
@@ -5397,6 +5396,9 @@ impl Card {
                 lines.extend(crate::engine::l5::routine_rollup::configured_lines(
                     &rollup, full, rcx, opts,
                 ));
+                lines.extend(crate::engine::l5::routine_rollup::not_settled_lines(
+                    full, rcx, opts,
+                ));
                 lines
             },
             no_path: no_path_lines(&rollup, full, rcx, opts),
@@ -5527,6 +5529,8 @@ impl Card {
             },
             conditional_places: (!full.arm_places.is_empty())
                 .then(|| full.arm_places.json(opts.detail)),
+            not_settled: (!full.unsettled.is_empty())
+                .then(|| crate::engine::l5::digest_cli::not_settled_value(full)),
             reached_from,
             extension_points,
             tests,
@@ -5559,6 +5563,9 @@ impl Card {
         }
         if let Some(p) = &self.conditional_places {
             effects["conditionalPlaces"] = p.clone();
+        }
+        if let Some(n) = &self.not_settled {
+            effects["notSettled"] = n.clone();
         }
         for (key, _) in FAMILIES {
             let rows = self.families.get(key).cloned().unwrap_or_default();

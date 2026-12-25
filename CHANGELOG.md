@@ -238,6 +238,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - README: d1 does not follow a codeunit started through a variable (`Worker.Run(Rec)`), so no finding
   there does not mean the loop is clean.
 
+### Fixed (ENG-1040: a write behind a farther call was a false `no`)
+
+- A dependency's table write or event is listed once per routine, at the nearest call that reaches
+  it. When a literal argument ruled that call out, `prove writes-table:` and `publishes-event:`
+  could answer `no`, although a farther call, or a write in the app's own code, could still run it. Each
+  such effect is now looked for on every route of the routine. When no route reaches it, the answer
+  stays `no`. When another route does, `prove` answers `unknown` with the new blocker kind
+  `another-call-not-settled`: it names that route's call, what does the write, and the place, so you
+  can look it up. It is no `yes`, because alsem does not check whether the values on that route let
+  the write run. So some answers go from `no` to `unknown`, also where the `no` was right; none goes
+  to `yes`.
+- The same kind is used when the search for another route stopped at its limit. `schemaVersion` of
+  `prove` is 2.24.0 (2.25.0 filtered).
+- `explain`, `digest`, `query effects` and `impact` list those effects apart, as `notSettled` in the
+  JSON and "not settled" in the text, each with its reason and place. They are in no count of effects
+  or tables, and no command says "writes: no" or calls such a write ruled out or removed.
+
+### Fixed (ENG-1040: `record-table-lost` named the wrong place)
+
+- The blocker `record-table-lost` of `prove` printed the place of its cause one line and one column
+  too far. The reason itself was right.
+
 ### Added (TLS-492: judged findings can be checked in parts)
 
 - `scripts/verdict-check --part K/N --out <folder>` runs one share: part 1 all findings, the others

@@ -68,6 +68,54 @@ fn an_error_for_some_values_is_named_so() {
     assert_eq!(labels, ["ERROR_IMPLICIT", "ERROR_IMPLICIT for some values"]);
 }
 
+/// ENG-1040: an effect that is not settled has a cone key of its own, never the settled one's.
+#[test]
+fn an_unsettled_effect_has_a_cone_key_of_its_own() {
+    use crate::engine::l5::digest_cli::tests::{effect, entry_with};
+    let mut entry = entry_with(Vec::new());
+    let mut open = effect("DB_INSERT", &[], &[]);
+    open.group_resources = vec![("t".to_string(), "Log".to_string())];
+    entry.unsettled = vec![open];
+    let mut labels = BTreeMap::new();
+    let (cone, _) = cone_keys(&entry, &mut labels);
+    assert_eq!(Vec::from_iter(cone), ["DB_INSERT|t|not-settled"]);
+    assert_eq!(
+        labels["DB_INSERT|t|not-settled"],
+        "DB_INSERT Log (not settled)"
+    );
+}
+
+/// ENG-1040: a row whose own call is ruled out is not counted as ruled out when all it may do is
+/// not settled; with one more table, or of another kind, it is.
+///
+/// Break: count every `literal_unreachable` row.
+#[test]
+fn a_row_not_settled_is_not_counted_as_ruled_out() {
+    use crate::engine::l5::digest_cli::tests::{effect, entry_with};
+    let dead = |ty: &str, tables: &[&str], open: Option<&[&str]>| {
+        let row = |ty: &str, tables: &[&str]| {
+            let mut e = effect(ty, &[], &[]);
+            e.group_resources = tables
+                .iter()
+                .map(|t| (t.to_string(), String::new()))
+                .collect();
+            e
+        };
+        let mut entry = entry_with(Vec::new());
+        let mut e = row(ty, tables);
+        e.literal_unreachable = true;
+        entry.effects = vec![e];
+        entry.unsettled = open.iter().map(|t| row("DB_INSERT", t)).collect();
+        cone_keys(&entry, &mut BTreeMap::new()).1
+    };
+    assert_eq!(dead("DB_INSERT", &["t"], None), 1);
+    assert_eq!(dead("DB_INSERT", &["t"], Some(&["t"])), 0);
+    assert_eq!(dead("DB_INSERT", &["t", "u"], Some(&["t"])), 1);
+    assert_eq!(dead("DB_MODIFY", &["t"], Some(&["t"])), 1);
+    // A table that is not known, of a row that names none.
+    assert_eq!(dead("DB_INSERT", &[], Some(&[])), 0);
+}
+
 /// Engine limits B2 (per-arm ids): `Work` is declared in two `#if` arms (arm A
 /// inserts `IK A`, arm B, the second row, inserts `IK B` after a call), and
 /// `Target` is called from both arms of `Caller`. A summary holds every arm's

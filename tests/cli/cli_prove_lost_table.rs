@@ -1202,7 +1202,9 @@ fn a_write_only_a_lost_table_reaches_is_unknown() {
             b["detail"].as_str().unwrap().contains("\"LT Doc\""),
             "{b:#}"
         );
-        assert!(b["anchor"]["line"].is_u64(), "{b:#}");
+        // `Relate(R);`, below the three tables: the line counts from 1, the column from 0.
+        let at = (&b["anchor"]["line"], &b["anchor"]["column"]);
+        assert_eq!(at, (&12.into(), &8.into()), "{b:#}");
     }
 }
 

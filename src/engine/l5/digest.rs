@@ -4436,7 +4436,7 @@ fn build_canonical_key(
 }
 
 /// `buildOccurrenceIdFromKey` (ordering-engine.ts) — ordinal 0 in practice.
-fn occurrence_id_from_key(canonical_key: &str, ordinal: u32) -> String {
+pub(crate) fn occurrence_id_from_key(canonical_key: &str, ordinal: u32) -> String {
     let raw = if ordinal == 0 {
         canonical_key.to_string()
     } else {
@@ -4525,6 +4525,10 @@ pub struct DigestEffectResult {
     /// are followed ([`crate::engine::l5::literal_reach`]). Set only for
     /// `prove`'s read; not serialized.
     pub literal_unreachable: bool,
+    /// ENG-1040: why it is not settled whether another call runs what this row's own call does
+    /// not: the row is no `yes` and rules out `no`. Set only by the literal pass; not
+    /// serialized.
+    pub(crate) unplaced: Option<String>,
     /// MCP output wave 2 (W2-0a, design §3.3): a boundary group's crossing,
     /// its typed edge set, targets and sites. `None` off a group. Read-side
     /// only: not serialized, and no R4-F projection reads it.
@@ -4578,10 +4582,268 @@ impl DigestEffectResult {
             own_path: None,
             group_resource_status: Vec::new(),
             literal_unreachable: false,
+            unplaced: None,
             crossing: None,
             flow_notes: None,
         }
     }
+}
+
+impl DigestEffectResult {
+    /// A group's resource counts and first names in `detail`, from its lists (the shape
+    /// `digest_one_root` gives a group row).
+    fn state_group_resources(&mut self) {
+        let names: Vec<&str> = self
+            .group_resources
+            .iter()
+            .take(10)
+            .map(|(_, d)| d.as_str())
+            .collect();
+        let names = names.join(", ");
+        let count = self.group_resources.len().to_string();
+        for (k, v) in &mut self.detail {
+            match k.as_str() {
+                "resourceCount" => v.clone_from(&count),
+                "resources" => v.clone_from(&names),
+                _ => {}
+            }
+        }
+    }
+
+    /// ENG-1040: this group row with only `resource` of its resources (`None`: its writes on a
+    /// table that is not known).
+    pub(crate) fn only(&self, resource: Option<&str>) -> DigestEffectResult {
+        let mut row = self.clone();
+        let keep = |r: &str| Some(r) == resource;
+        row.group_resources.retain(|(r, _)| keep(r));
+        row.group_resource_ops.retain(|(r, _)| keep(r));
+        row.group_resource_paths.retain(|(r, _)| keep(r));
+        row.group_resource_status.retain(|(r, _)| keep(r));
+        row.dead_group_resources.clear();
+        if resource.is_some() {
+            row.detail.retain(|(k, _)| k != "unresolvedResources");
+        }
+        row.state_group_resources();
+        row.canonical_key = format!("{}|{}", row.canonical_key, resource.unwrap_or(""));
+        row.fact_id = occurrence_id_from_key(&row.canonical_key, 0);
+        row
+    }
+
+    /// ENG-1040: whether `other` is the same own operation doing the same.
+    pub(crate) fn same_own_operation(&self, other: &DigestEffectResult) -> bool {
+        !self.boundary_group
+            && !other.boundary_group
+            && self.effect_type == other.effect_type
+            && is_known_temp_state(self.temp_state.as_ref())
+                == is_known_temp_state(other.temp_state.as_ref())
+            && self.evidence_operation_id == other.evidence_operation_id
+            && self.evidence_callsite_id == other.evidence_callsite_id
+            && self.detail == other.detail
+    }
+}
+
+/// ENG-1040: `lost` (a group row [`DigestEffectResult::only`] one of its resources, whose own
+/// call does not run it) as a row that is not settled (`unplaced`), at the place `route` from
+/// `root` may do it: the route's first call into dependency code or, when it never leaves the
+/// primary code, the operation itself. The reason names the route's ends, so a reader can look
+/// it up. When the tree does not hold that place, the row stays at the call that does not run it.
+pub(crate) fn place_effect(
+    lost: &DigestEffectResult,
+    root: &str,
+    route: &crate::engine::l5::literal_reach::PlacedRoute<'_>,
+    idx: &FingerprintIndexes<'_>,
+) -> DigestEffectResult {
+    let name = |id: &str| boundary_display(id, idx);
+    let owner = route.steps.last().map_or(root, |s| s.to);
+    let mut why = match route.steps.iter().find(|s| idx.is_dependency(s.to)) {
+        Some(s) if s.to == owner => format!(
+            "another route goes from {} to {}, which does it",
+            name(s.from),
+            name(owner)
+        ),
+        Some(s) => format!(
+            "another route goes from {} to {} and on to {}, which does it",
+            name(s.from),
+            name(s.to),
+            name(owner)
+        ),
+        None => format!("{} does it, on another route", name(owner)),
+    };
+    why.push_str("; whether the values on that route let it run is not checked");
+    if !route.of_class {
+        why.push_str(", nor whether the record is temporary");
+    }
+    let placed = place_on_route(lost, root, &route.steps, &route.op, idx);
+    if placed.is_none() {
+        why = format!("the call named here does not run it; {why}");
+    }
+    let mut row = placed.unwrap_or_else(|| lost.clone());
+    row.literal_unreachable = false;
+    row.unplaced = Some(why);
+    row
+}
+
+/// The row of [`place_effect`]; `None` when the tree does not hold the route or the operation.
+fn place_on_route(
+    lost: &DigestEffectResult,
+    root: &str,
+    steps: &[crate::engine::l5::literal_reach::Step<'_>],
+    op: &str,
+    idx: &FingerprintIndexes<'_>,
+) -> Option<DigestEffectResult> {
+    use crate::engine::l5::literal_reach::EdgeSite;
+    let mut edges: Vec<&SnapshotGraphEdge> = Vec::new();
+    let mut beyond = false;
+    for s in steps {
+        let edge = idx.outgoing_edges.get(s.from)?.iter().copied().find(|e| {
+            edge_to(e) == Some(s.to)
+                && edge_has_hop(e)
+                && match (s.site, CrossingSite::of(e)) {
+                    (
+                        Some(EdgeSite::Guarded(a)),
+                        CrossingSite::Callsite(b) | CrossingSite::Operation(b),
+                    ) => a == b,
+                    (Some(EdgeSite::Event(a)), CrossingSite::Event(b)) => a == b,
+                    _ => false,
+                }
+        })?;
+        edges.push(edge);
+        if idx.is_dependency(s.to) {
+            beyond = true;
+            break;
+        }
+    }
+    let mut row = lost.clone();
+    let terminal = if beyond {
+        let (end, terminal) = boundary_terminal(edges.pop()?, idx);
+        row.crossing = Some(Arc::clone(idx.crossings.get(&end.id)?));
+        for (k, v) in &mut row.detail {
+            if k == "boundary" {
+                v.clone_from(&end.display);
+            }
+        }
+        for (r, ops) in &mut row.group_resource_ops {
+            debug_assert!(lost.group_resources.iter().any(|(x, _)| x == r));
+            *ops = (!op.is_empty()).then(|| vec![op.to_string()]);
+        }
+        row.group_resource_paths.clear();
+        row.group_resource_status.clear();
+        terminal
+    } else {
+        let owner = steps.last().map_or(root, |s| s.to);
+        let resource = lost.group_resources.first().map(|(r, _)| r.as_str());
+        let fact = idx
+            .direct_facts_by_routine
+            .get(owner)?
+            .iter()
+            .copied()
+            .find(|f| {
+                effect_type_of(f) == Some(lost.effect_type.as_str())
+                    && f.resource_id() == resource
+                    && match terminal_hop_from_fact(f, idx) {
+                        WitnessHop::Terminal {
+                            operation_id,
+                            callsite_id,
+                            ..
+                        } => operation_id.or(callsite_id).as_deref().unwrap_or_default() == op,
+                        _ => false,
+                    }
+            })?;
+        row = DigestEffectResult {
+            detail: effect_detail_of(fact, &idx.stable_id_to_display),
+            // What is not settled names its resource here, wherever it may happen.
+            group_resources: lost.group_resources.clone(),
+            temp_state: fact_temp_state_of(fact),
+            // An event names no operation.
+            origin_operation_ids: Vec::from_iter((!op.is_empty()).then(|| op.to_string())),
+            fact_subject: fact.subject().to_string(),
+            ..DigestEffectResult::at_site(&lost.effect_type, None, op)
+        };
+        terminal_hop_from_fact(fact, idx)
+    };
+    let at = evidence_from_terminal(Some(&terminal));
+    let WitnessHop::Terminal {
+        operation_id,
+        callsite_id,
+        ..
+    } = terminal
+    else {
+        return None;
+    };
+    row.sort_file = at.file.clone().unwrap_or_default();
+    row.sort_line = at.line.unwrap_or(0);
+    row.evidence = ProjectedEvidence {
+        source_kind: at.source_kind,
+        file: at.file,
+        line: at.line,
+        column: at.column,
+        excerpt: at.excerpt,
+    };
+    row.evidence_operation_id = operation_id;
+    row.evidence_callsite_id = callsite_id;
+    let hops: Vec<Rc<WitnessHop>> = edges
+        .iter()
+        .filter_map(|e| edge_to_hop(e, idx))
+        .map(Rc::new)
+        .collect();
+    let root_display = idx
+        .routine_display_by_id
+        .get(root)
+        .map_or(root, String::as_str);
+    let path = project_path(
+        &WitnessPath {
+            hops,
+            ..WitnessPath::default()
+        },
+        root,
+        root_display,
+        idx,
+    );
+    let end = match (&row.crossing, &row.evidence_operation_id) {
+        (Some(c), _) => ("boundary", c.id.clone()),
+        (None, Some(o)) => ("operation", o.clone()),
+        (None, None) => (
+            "callsite",
+            row.evidence_callsite_id.clone().unwrap_or_default(),
+        ),
+    };
+    let ty = if is_known_temp_state(row.temp_state.as_ref()) {
+        format!("{}|kt", row.effect_type)
+    } else {
+        row.effect_type.clone()
+    };
+    (row.canonical_key, row.link_signature) =
+        build_canonical_key(root, std::slice::from_ref(&path), end.0, &end.1, &ty);
+    let resource = lost.group_resources.first().map_or("", |(r, _)| r);
+    row.canonical_key = format!("{}|{resource}", row.canonical_key);
+    row.fact_id = occurrence_id_from_key(&row.canonical_key, 0);
+    row.via_paths = vec![
+        path.into_iter()
+            .map(|h| ProjectedHop { inner: h })
+            .collect(),
+    ];
+    // One route is listed; others may run it too.
+    row.via_paths_truncated = true;
+    row.provenance = if steps.is_empty() {
+        "direct"
+    } else {
+        "transitive"
+    };
+    row.conditionality = crate::engine::l5::conditionality::UNKNOWN;
+    row.scoped_guarantees = Vec::new();
+    row.flow_notes = None;
+    row.literal_unreachable = false;
+    Some(row)
+}
+
+/// The order of an entry's effects: by type, then evidence file and line.
+pub(crate) fn sort_effects(effects: &mut [DigestEffectResult]) {
+    effects.sort_by(|a, b| {
+        a.effect_type
+            .cmp(&b.effect_type)
+            .then_with(|| a.sort_file.cmp(&b.sort_file))
+            .then_with(|| a.sort_line.cmp(&b.sort_line))
+    });
 }
 
 /// ENG-762: the resource name and the position of the direct fact `fact` (an index of
@@ -7064,6 +7326,7 @@ fn digest_one_root<'i>(
                     })
                     .collect(),
                 literal_unreachable: false,
+                unplaced: None,
                 flow_notes: None,
                 dead_group_resources: Vec::new(),
                 group_resource_paths: Vec::new(),
@@ -7075,15 +7338,7 @@ fn digest_one_root<'i>(
         }
 
         // Sort by (type, evidence.file ?? "", evidence.line ?? 0).
-        effects.sort_by(|a, b| {
-            if a.effect_type != b.effect_type {
-                return a.effect_type.cmp(&b.effect_type);
-            }
-            if a.sort_file != b.sort_file {
-                return a.sort_file.cmp(&b.sort_file);
-            }
-            a.sort_line.cmp(&b.sort_line)
-        });
+        sort_effects(&mut effects);
 
         // Occurrence-build: seenCanonicalKeys (canonicalKey → first occurrenceId).
         let mut seen_canonical_keys: Vec<(String, String)> = Vec::new();

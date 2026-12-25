@@ -103,6 +103,65 @@ fn a_loss_under_incomplete_coverage_is_no_longer_observed() {
     assert_eq!(own[0].wording, "removed");
 }
 
+/// ENG-1040: an effect that only became not settled is not removed; one that is gone beside
+/// another's not settled row is.
+///
+/// Break: leave the `|not-settled` key out of [`may_run`] → "removed" and "added".
+#[test]
+fn what_is_not_settled_on_one_side_is_neither_added_nor_removed() {
+    let words = |base: &[&str], new: &[&str]| -> Vec<(String, &'static str, bool)> {
+        let sides = [base, new].map(|k| summary(&[], k, complete()));
+        root_delta(&sides[0], &sides[1])
+            .1
+            .iter()
+            .map(|c| {
+                let said = c.human().contains("side still runs it is not settled")
+                    || c.human().contains("base side ran it is not settled");
+                (c.key.clone(), c.wording, said)
+            })
+            .collect()
+    };
+    let is = |k: &str, w: &'static str, said: bool| (k.to_string(), w, said);
+    let settled: &[&str] = &["DB_MODIFY|t/1", "DB_MODIFY|t/2"];
+    let open: &[&str] = &["DB_MODIFY|t/1|not-settled"];
+    assert_eq!(
+        words(settled, open),
+        [
+            is("DB_MODIFY|t/1", "no-longer-observed", true),
+            is("DB_MODIFY|t/2", "removed", false),
+        ]
+    );
+    assert_eq!(
+        words(open, settled),
+        [
+            is("DB_MODIFY|t/1", "now-observed", true),
+            is("DB_MODIFY|t/2", "added", false),
+        ]
+    );
+    // On a table that is not known it may be any, of its own kind only.
+    let any: &[&str] = &["DB_MODIFY||not-settled"];
+    let two: &[&str] = &["DB_INSERT|t/1", "DB_MODIFY|t/1"];
+    assert_eq!(
+        words(two, any),
+        [
+            is("DB_INSERT|t/1", "removed", false),
+            is("DB_MODIFY|t/1", "no-longer-observed", true),
+            is("DB_MODIFY||not-settled", "added", false),
+        ]
+    );
+    assert_eq!(
+        words(any, two),
+        [
+            is("DB_INSERT|t/1", "added", false),
+            is("DB_MODIFY|t/1", "now-observed", true),
+            is("DB_MODIFY||not-settled", "removed", false),
+        ]
+    );
+    // Beside nothing settled, the row itself came or went.
+    assert_eq!(words(&[], open), [is(open[0], "added", false)]);
+    assert_eq!(words(open, &[]), [is(open[0], "removed", false)]);
+}
+
 /// A count change names the site, or says the identities cannot.
 #[test]
 fn a_count_change_pairs_sites_by_identity() {

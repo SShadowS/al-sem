@@ -1761,6 +1761,10 @@ pub struct RollupTotals {
     /// r4 final (m02, c15): interface calls whose implementation every
     /// route's literal enum value fixes (not counted as gaps above).
     pub gaps_literal_narrowed: usize,
+    /// ENG-1040: the effects not settled (`DigestEntryFull::unsettled`), in no count above.
+    pub not_settled: usize,
+    /// The table writes among them: no absence of a write is said beside one.
+    pub not_settled_writes: usize,
     pub temporary_only_tables: usize,
     pub literal_dead_tables: usize,
     pub no_path_operations: usize,
@@ -1909,6 +1913,9 @@ impl RollupTotals {
         if !self.configured.is_empty() {
             v["conditional"] = self.configured.json();
         }
+        if self.not_settled > 0 {
+            v["notSettled"] = json!(self.not_settled);
+        }
         if self.commit_sites_partial {
             v["commits"]["atLeast"] = json!(true);
         }
@@ -2007,6 +2014,10 @@ impl RollupTotals {
     /// write when there is no may-persist one).
     pub fn human(&self, writes: &str) -> String {
         let mut block = vec![format!("writes: {writes}")];
+        // Beside the total they are missing from.
+        if self.not_settled > 0 {
+            block.push(not_settled_words(self.not_settled));
+        }
         let mut parts: Vec<String> = Vec::new();
         // §8.2 (F53, c15): the rows literal arguments rule out; r3 E2 and
         // r3 §7 R1: with what ruling them out assumes, in the one sentence.
@@ -2323,7 +2334,13 @@ pub fn writes_summary(r: &RoutineRollup, entry: &DigestEntryFull) -> String {
             )
         })
         .collect();
-    let complete = complete(entry, r);
+    let open = r.totals.not_settled_writes > 0;
+    let complete = complete(entry, r) && !open;
+    let not_searched = if open && entry.coverage_reasons.is_empty() {
+        "whether the writes not settled run".to_string()
+    } else {
+        not_searched(entry)
+    };
     let absence = |what: &str| {
         if complete {
             format!("{what} (every candidate decided)")
@@ -2332,7 +2349,7 @@ pub fn writes_summary(r: &RoutineRollup, entry: &DigestEntryFull) -> String {
                 "{what}: {}",
                 crate::engine::vocab::none_observed(
                     "the cone through every resolved call",
-                    &not_searched(entry)
+                    &not_searched
                 )
             )
         }
@@ -2397,11 +2414,29 @@ pub fn writes_summary(r: &RoutineRollup, entry: &DigestEntryFull) -> String {
             } else {
                 crate::engine::vocab::none_observed(
                     "the cone through every resolved call",
-                    &not_searched(entry),
+                    &not_searched,
                 )
             }
         }
     }
+}
+
+/// ENG-1040: the table writes not settled.
+fn not_settled_writes(
+    entry: &DigestEntryFull,
+) -> impl Iterator<Item = &crate::engine::l5::digest_cli::DigestEffectFull> {
+    entry
+        .unsettled
+        .iter()
+        .filter(|e| e.effect_type.starts_with("DB_"))
+}
+
+/// ENG-1040: how many effects are not settled, as explain, digest and impact say it.
+pub(crate) fn not_settled_words(n: usize) -> String {
+    format!(
+        "not settled: {} (table writes or events) the code may have, in no count here",
+        plural(n, "more effect", "more effects")
+    )
 }
 
 /// What an absence over `entry`'s cone did not search: its coverage
@@ -2700,7 +2735,9 @@ impl RoutineRollup {
                         c.dead_commit = true;
                         r.note_dead_assumes(i, e);
                     }
-                    r.literal_dead_rows.push(i);
+                    if entry.ruled_out(e) {
+                        r.literal_dead_rows.push(i);
+                    }
                     continue;
                 }
                 // B7/L23: errors beyond a crossing every route to which
@@ -2923,6 +2960,18 @@ impl RoutineRollup {
             .into_iter()
             .filter(|(id, _)| !live_tables.contains_key(id))
             .collect();
+        // ENG-1040: neither is said of a table a write not settled may be on.
+        for e in not_settled_writes(entry) {
+            for (id, _) in &e.group_resources {
+                r.literal_dead.remove(id);
+                r.temporary_only.remove(id);
+            }
+            // On a table that is not known: any.
+            if e.group_resources.is_empty() {
+                r.literal_dead.clear();
+                r.temporary_only.clear();
+            }
+        }
 
         r.gaps = gaps_of(entry);
         r.may_write = live_tables;
@@ -2936,6 +2985,8 @@ impl RoutineRollup {
             complete,
             crate::engine::l5::digest_cli::sites_partial(entry, "COMMIT"),
         );
+        r.totals.not_settled = entry.unsettled.len();
+        r.totals.not_settled_writes = not_settled_writes(entry).count();
         r.totals.configured = ConfiguredOnly::of(&r, entry, cx);
         r.configured_crossings =
             crate::engine::l5::conditional_view::configured_crossings(&entry.conditional);
@@ -3081,6 +3132,9 @@ impl RoutineRollup {
             gaps_not_placed: self.gaps.not_placed.len(),
             gaps_literal_dead: self.gaps.literal_dead,
             gaps_literal_narrowed: self.gaps.literal_narrowed,
+            // Filled by the caller, which holds the rows.
+            not_settled: 0,
+            not_settled_writes: 0,
             temporary_only_tables: self.temporary_only.len(),
             literal_dead_tables: self.literal_dead.len(),
             no_path_operations: self.no_path.len(),
@@ -4610,6 +4664,42 @@ pub fn configured_lines(
     out
 }
 
+/// ENG-1040: what is not settled ([`crate::engine::l5::digest_cli::not_settled`]), one line per
+/// reason: the effects, why, and where the reason is.
+#[must_use]
+pub fn not_settled_lines(entry: &DigestEntryFull, cx: &RollupCx<'_>, o: RenderOpts) -> Vec<String> {
+    const SHOWN: usize = 10;
+    let line = |n: crate::engine::l5::digest_cli::NotSettled<'_>| {
+        let shown = if o.detail { n.rows.len() } else { SHOWN };
+        let mut names: Vec<String> = n
+            .rows
+            .iter()
+            .take(shown)
+            .map(|e| match e.group_resources.first() {
+                Some((_, name)) => format!("{} {name}", e.effect_type),
+                None => format!("{} on a table that is not known", e.effect_type),
+            })
+            .collect();
+        if n.rows.len() > shown {
+            let more = thousands(n.rows.len() - shown);
+            names.push(format!("{more} more ({} lists them)", o.detail_input()));
+        }
+        let at = n.at.map_or_else(String::new, |(f, l, _)| {
+            format!(" at {}", cx.location(f, l))
+        });
+        format!(
+            "not settled: {} ({}{at}: {})",
+            names.join(", "),
+            crate::engine::l5::digest_cli::NOT_SETTLED,
+            n.detail
+        )
+    };
+    crate::engine::l5::digest_cli::not_settled(entry)
+        .into_iter()
+        .map(line)
+        .collect()
+}
+
 /// ENG-762: the places no code route runs and a configured one may, also of an effect the code
 /// has elsewhere (`arm_places`): the totals; with `--detail` one line per effect, the workspace
 /// places named. What is not listed is said with its count.
@@ -4702,6 +4792,12 @@ pub fn beyond_lines(
         .collect();
     // The counts of the one union (EntryPointCounts), as the scope line's.
     let counts = EntryPointCounts::of(r);
+    // ENG-1040: a write not settled may be of one of the entry points without a write here.
+    let but = if r.totals.not_settled_writes > 0 {
+        ", apart from what is not settled"
+    } else {
+        ""
+    };
     // Output validation §8.2 (F53): no dependency call writes a record that
     // may persist — an absence verdict, in the §8.1 words, with the calls
     // that write only temporary records (or no table) counted in its unit.
@@ -4711,7 +4807,7 @@ pub fn beyond_lines(
         if c.tables + c.code_tables > 0 || c.unresolved_writes {
             return vec![format!(
                 "writes beyond dependency calls: {ONLY_CONFIGURED} (the code of {} at {} writes \
-                 only temporary records or no table, which does not directly persist them)",
+                 only temporary records or no table, which does not directly persist them{but})",
                 plural(
                     counts.other.routines,
                     "dependency routine entered",
@@ -4720,8 +4816,14 @@ pub fn beyond_lines(
                 plural(counts.other.sites, "dependency call", "dependency calls"),
             )];
         }
-        let verdict = if r.totals.gaps_dependency == 0 && !r.totals.entry_points_partial {
+        let decided = r.totals.gaps_dependency == 0 && !r.totals.entry_points_partial;
+        let verdict = if decided && r.totals.not_settled_writes == 0 {
             "no (every candidate decided".to_string()
+        } else if decided {
+            format!(
+                "none observed ({} not settled",
+                plural(r.totals.not_settled_writes, "write", "writes")
+            )
         } else {
             format!(
                 "none observed (searched: the whole cone beyond dependency calls with literal \
@@ -4735,7 +4837,7 @@ pub fn beyond_lines(
         };
         return vec![format!(
             "writes beyond dependency calls: {verdict}; {} at {} write only temporary records \
-             or no table, which does not directly persist them)",
+             or no table, which does not directly persist them{but})",
             plural(
                 counts.other.routines,
                 "dependency routine entered",
@@ -4928,7 +5030,7 @@ pub fn beyond_lines(
     if !others.is_empty() {
         if o.detail {
             out.push(format!(
-                "  {} at {} write only temporary records or no table:",
+                "  {} at {} write only temporary records or no table{but}:",
                 plural(
                     counts.other.routines,
                     "dependency routine entered",
@@ -4942,7 +5044,7 @@ pub fn beyond_lines(
             }
         } else {
             out.push(format!(
-                "  {} at {} write only temporary records or no table ({} lists them)",
+                "  {} at {} write only temporary records or no table{but} ({} lists them)",
                 plural(
                     counts.other.routines,
                     "dependency routine entered",

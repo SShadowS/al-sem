@@ -111,7 +111,7 @@ pub(crate) struct LostTable {
     /// In words, naming the table checked for and the routines.
     pub detail: String,
     /// The statement that loses the table (the check's routine's own place when it is not known):
-    /// file, 1-based line, column.
+    /// file, 0-based line and column.
     pub at: Option<(String, u32, u32)>,
 }
 
@@ -779,10 +779,10 @@ impl<'r, 'a> Reasons<'r, 'a> {
             .map_or_else(|| stable.to_string(), |r| r.name.clone())
     }
 
-    /// A 0-based position in `stable`'s file (its own start when none is given), as printed.
+    /// A position in `stable`'s file (its own start when none is given).
     fn place(&self, stable: &str, at: Option<(u32, u32)>) -> Option<(String, u32, u32)> {
         let a = &self.all.by_stable.get(stable)?.source_anchor;
         let (l, c) = at.unwrap_or((a.start_line, a.start_column));
-        Some((a.source_unit_id.to_string(), l + 1, c + 1))
+        Some((a.source_unit_id.to_string(), l, c))
     }
 }

@@ -103,9 +103,9 @@ pub struct KeyChange {
     pub label: String,
     pub base: usize,
     pub new: usize,
-    /// `added`, `removed`, `no-longer-observed`, `count`.
+    /// `added`, `now-observed`, `removed`, `no-longer-observed`, `count`.
     pub wording: &'static str,
-    /// Why "no longer observed".
+    /// Why "now observed" or "no longer observed".
     pub reason: Option<String>,
     /// The sites only the working tree has (`ws:file:line`) and only the base
     /// has; `ambiguous` when the operation identities cannot say which.
@@ -146,6 +146,11 @@ impl KeyChange {
     pub fn human(&self) -> String {
         match self.wording {
             "added" => format!("+ {}", self.label),
+            "now-observed" => format!(
+                "+ {}: now observed ({})",
+                self.label,
+                self.reason.as_deref().unwrap_or_default()
+            ),
             "removed" => format!("- {}", self.label),
             "no-longer-observed" => format!(
                 "- {}: no longer observed ({})",
@@ -266,10 +271,22 @@ fn loss(new: &RootSummary, key: &str) -> (&'static str, Option<String>) {
             why.push("the new side writes it under an undecided class".into());
         }
     }
+    if may_run(new, key) {
+        why.push("whether the new side still runs it is not settled".into());
+    }
     match policy::loss_kind(!why.is_empty()) {
         DiffKind::CapabilityLostUnderCoverage => ("no-longer-observed", Some(why.join("; "))),
         _ => ("removed", None),
     }
+}
+
+/// ENG-1040: whether `side` has an effect not settled that may be cone key `key`: on its table, or
+/// on one that is not known.
+fn may_run(side: &RootSummary, key: &str) -> bool {
+    side.cone.contains(&format!("{key}|not-settled"))
+        || key
+            .split_once('|')
+            .is_some_and(|(ty, _)| side.cone.contains(&format!("{ty}||not-settled")))
 }
 
 /// The delta of one paired routine.
@@ -369,7 +386,16 @@ pub fn root_delta_with(
             continue;
         }
         let gained = new.cone.contains(k);
-        let (wording, reason) = if gained {
+        // The other side's settled key, which this one only repeats: its own change says both.
+        let other = if gained { base } else { new };
+        let settled = k.strip_suffix("|not-settled");
+        if settled.is_some_and(|s| other.cone.contains(s)) {
+            continue;
+        }
+        let (wording, reason) = if gained && settled.is_none() && may_run(base, k) {
+            let why = "whether the base side ran it is not settled";
+            ("now-observed", Some(why.to_string()))
+        } else if gained {
             ("added", None)
         } else {
             loss(new, k)

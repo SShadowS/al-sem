@@ -60,6 +60,18 @@ pub(crate) enum TerminalTemp {
     Absent,
 }
 
+impl TerminalTemp {
+    /// Whether a row of class `kt` (known temporary or not) may hold such a record. A producer
+    /// could be either at a caller, so it always may.
+    pub(crate) fn fits(self, kt: bool) -> bool {
+        match self {
+            TerminalTemp::ParameterDependent(_) => true,
+            TerminalTemp::Known(true) => kt,
+            _ => !kt,
+        }
+    }
+}
+
 /// One direct fact, kept whole (module doc).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TerminalRecord<'a> {

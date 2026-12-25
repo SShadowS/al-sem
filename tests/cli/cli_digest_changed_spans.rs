@@ -2080,7 +2080,8 @@ fn entry_anchor_is_the_declaration() {
     )
     .expect("prove runs");
     let p: Value = serde_json::from_str(&prove.json_text).unwrap();
-    assert_eq!(p["schemaVersion"], "2.20.0");
+    let version = al_sem::engine::l5::prove::PROVE_SCHEMA_VERSION;
+    assert_eq!(p["schemaVersion"], version);
     let a = &p["payload"]["routine"]["anchor"];
     assert_eq!(
         (

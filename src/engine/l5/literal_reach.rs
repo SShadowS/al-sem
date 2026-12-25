@@ -62,7 +62,7 @@ use crate::engine::l5::recref_flow::{
     Atom, Atoms, RecRefFlow, RelevantGlobals, RelevantParams, TSet, eval,
 };
 use crate::engine::l5::snapshot::{CapabilitySnapshot, SnapshotGraphEdge};
-use crate::engine::l5::terminal_facts::TerminalFacts;
+use crate::engine::l5::terminal_facts::{TerminalFacts, TerminalRecord};
 use crate::engine::l5::traps::{TrapCallee, TrapKind, call_trap, is_try_function};
 use crate::fxhash::{FxHashMap, FxHashSet};
 use crate::program::body::features::{PCFNNode, TableCase};
@@ -741,6 +741,30 @@ pub enum ResourceStatus {
     Disproved,
     /// Nothing concluded, for the reason given. Never deletes the resource.
     NotEstablished(Undecided),
+}
+
+/// ENG-1040: where an effect that its row's one call does not run can still run from the root
+/// ([`LiteralReach::place`]). All empty: no route runs it.
+#[derive(Default)]
+pub(crate) struct Placed<'a> {
+    /// These routes run it.
+    pub routes: Vec<PlacedRoute<'a>>,
+    /// These run it only when not every loaded subscriber of `keeps` keeps its value.
+    pub assumed: Vec<PlacedRoute<'a>>,
+    pub keeps: Vec<KeepInfo>,
+    /// The search does not settle it, and why.
+    pub open: Option<&'static str>,
+}
+
+/// A route of [`Placed`]. No proof that the effect runs: a condition on the way that the search
+/// does not read (a check of a record's table, a flag) may rule it out.
+pub(crate) struct PlacedRoute<'a> {
+    /// The edges from the root.
+    pub steps: Vec<Step<'a>>,
+    /// The operation; empty: the last routine itself does it.
+    pub op: String,
+    /// The operation's own temp state is the row's class (else a caller's argument decides it).
+    pub of_class: bool,
 }
 
 /// Why a [`ResourceStatus`] is not established.
@@ -3634,8 +3658,7 @@ impl<'a> LiteralReach<'a> {
         shell: &mut Reached<'a>,
         rows: &[usize],
         keep: &Keeps,
-        effects: &[DigestEffectResult],
-        per_site: &[&str],
+        dead: &dyn Fn(&Reached<'a>, usize, &Keeps) -> bool,
     ) -> Option<HashSet<usize>> {
         let same = |i: usize| g.asked[i].iter().all(|&k| keep.follows(k));
         let mut seen = vec![false; g.states.len()];
@@ -3695,7 +3718,7 @@ impl<'a> LiteralReach<'a> {
         let out = rows
             .iter()
             .copied()
-            .filter(|&i| self.judge_row(shell, &effects[i], per_site, keep, None))
+            .filter(|&i| dead(shell, i, keep))
             .collect();
         shell.1.clear();
         Some(out)
@@ -5737,15 +5760,10 @@ impl<'a> LiteralReach<'a> {
         kt: bool,
         representatives: &[String],
     ) -> Option<Vec<String>> {
-        use crate::engine::l5::terminal_facts::{TerminalSite, TerminalTemp};
+        use crate::engine::l5::terminal_facts::TerminalSite;
         let mut out: Vec<String> = representatives.to_vec();
         for r in self.terminals.of_kind((effect_type, Some(resource))) {
-            let class_fits = match r.temp {
-                TerminalTemp::ParameterDependent(_) => true,
-                TerminalTemp::Known(true) => kt,
-                _ => !kt,
-            };
-            if !class_fits {
+            if !r.temp.fits(kt) {
                 continue;
             }
             match r.terminal {
@@ -5756,6 +5774,122 @@ impl<'a> LiteralReach<'a> {
         out.sort();
         out.dedup();
         Some(out)
+    }
+
+    /// ENG-1040: where each of `lost` (an effect type, its resource, and its class: known
+    /// temporary or not), which its one call into a dependency does not run, still runs from
+    /// `root`: judged over every route of `tree` (the root's guarded search; `None`: it hit its
+    /// cap), as [`Self::kind_dead`] judges the kind. One route is enough for a known table (or
+    /// event), one in the row's own class first. A write on a table that is not known may be one
+    /// a field guard excludes: every place of those is given. One call per root: its searches
+    /// are made once for all of `lost`.
+    pub(crate) fn place<'s>(
+        &'s self,
+        root: &str,
+        tree: Option<&LiveTree<'a>>,
+        lost: &[(&str, Option<&str>, bool)],
+    ) -> Vec<Placed<'a>> {
+        use crate::engine::l5::terminal_facts::TerminalTemp;
+        const CAPPED: Option<&str> = Some("the search for another call stopped at its limit");
+        let mut out: Vec<Placed<'a>> = lost.iter().map(|_| Placed::default()).collect();
+        let (Some(tree), Some((&root, _))) = (tree, self.by_stable.get_key_value(root)) else {
+            out.iter_mut().for_each(|p| p.open = CAPPED);
+            return out;
+        };
+        // A fact with no site is its routine's own (an event's, on the publisher): it runs when
+        // the routine is entered.
+        let runs = |r: &TerminalRecord<'_>, b: &Bindings, keep: &Keeps| {
+            let site = r.terminal.id();
+            site.is_empty() || !self.dead_at_m(r.owner, site, b, keep)
+        };
+        let of_kind = |&(effect_type, resource, kt): &(&str, Option<&str>, bool)| {
+            self.terminals
+                .of_kind((effect_type, resource))
+                .filter(move |r| r.temp.fits(kt))
+        };
+        // Each record's nearest state of `t` that runs it, own class first; and the records that
+        // none runs (nobody asks for those once one route is enough).
+        let search = |t: &LiveTree<'a>,
+                      records: Vec<&'s TerminalRecord<'a>>,
+                      known: bool,
+                      keep: &Keeps|
+         -> (Vec<PlacedRoute<'a>>, Vec<&'s TerminalRecord<'a>>) {
+            let (mut live, mut rest) = (Vec::new(), Vec::new());
+            for r in records {
+                let mut at = t.states_of(r.owner).iter().copied();
+                match at.find(|&i| runs(r, &t.order[i as usize].1, keep)) {
+                    Some(i) => {
+                        let by_param = matches!(r.temp, TerminalTemp::ParameterDependent(_));
+                        live.push((by_param, i, r.terminal.id()));
+                    }
+                    None => rest.push(r),
+                }
+            }
+            live.sort_unstable();
+            live.dedup();
+            if known && live.first().is_some_and(|(by_param, ..)| !by_param) {
+                live.truncate(1);
+                rest.clear();
+            }
+            let routes = live
+                .into_iter()
+                .map(|(by_param, i, op)| PlacedRoute {
+                    steps: t.steps_to(&t.order[i as usize]),
+                    op: op.to_string(),
+                    of_class: !by_param,
+                })
+                .collect();
+            (routes, rest)
+        };
+        let plain = self.plain_reach(root);
+        // Per effect, the records no state of `tree` runs.
+        let mut rest: Vec<Vec<&TerminalRecord<'a>>> = Vec::with_capacity(lost.len());
+        for (p, kind) in out.iter_mut().zip(lost) {
+            let records: Vec<_> = of_kind(kind).collect();
+            let reached = records.iter().any(|r| plain.contains(r.owner));
+            let (routes, dead) = search(tree, records, kind.1.is_some(), ALL);
+            if !reached && routes.is_empty() {
+                p.open = Some("no route to a place that does it was found");
+            }
+            p.routes = routes;
+            rest.push(dead);
+        }
+        let mut keeps: Vec<u32> = tree
+            .order
+            .iter()
+            .filter(|(r, _)| self.flow_progs.contains_key(*r))
+            .flat_map(|(r, b)| self.keeps_at(r, b))
+            .collect();
+        keeps.sort_unstable();
+        keeps.dedup();
+        if keeps.is_empty() || rest.iter().all(Vec::is_empty) {
+            return out;
+        }
+        let start = (root, Bindings::default());
+        let unassumed = self.tree_recording_m(start, STATE_CAP, &|| false, None, NONE, None);
+        let Ok(unassumed) = unassumed else {
+            for (p, _) in out.iter_mut().zip(&rest).filter(|(_, r)| !r.is_empty()) {
+                p.open = CAPPED;
+            }
+            return out;
+        };
+        for ((p, rest), &(_, resource, _)) in out.iter_mut().zip(&rest).zip(lost) {
+            p.assumed = search(&unassumed, rest.clone(), resource.is_some(), NONE).0;
+        }
+        let dead = |reached: &Reached<'a>, i: usize, keep: &Keeps| {
+            !rest[i].iter().any(|r| {
+                let at = reached.1.get(r.owner);
+                at.is_some_and(|bs| bs.iter().any(|b| runs(r, b, keep)))
+            })
+        };
+        let only: Vec<usize> = (0..out.len())
+            .filter(|&i| !out[i].assumed.is_empty())
+            .collect();
+        for (i, relied) in self.relied_keeps(root, &plain, &keeps, &only, &dead) {
+            let info = |&k: &u32| self.keep_info.get(k as usize).cloned();
+            out[i].keeps = relied.iter().filter_map(info).collect();
+        }
+        out
     }
 
     /// W2-6 (2f, design §3.4.2): the operations a resource-less group of
@@ -6174,7 +6308,10 @@ impl<'a> LiteralReach<'a> {
                 // Per effect, the verdicts its ruling depends on.
                 let mut only: Vec<usize> = dead.difference(d2).copied().collect();
                 only.sort_unstable();
-                for (i, ks) in self.relied_keeps(root, &reached, effects, per_site, &keeps, &only) {
+                let judge = |r: &Reached<'a>, i: usize, keep: &Keeps| {
+                    self.judge_row(r, &effects[i], per_site, keep, None)
+                };
+                for (i, ks) in self.relied_keeps(root, &reached.0, &keeps, &only, &judge) {
                     assumed.insert(i, infos_of(&ks));
                 }
                 for (i, list) in resources.iter_mut() {
@@ -6212,11 +6349,10 @@ impl<'a> LiteralReach<'a> {
     fn relied_keeps(
         &self,
         root: &'a str,
-        reached: &Reached<'a>,
-        effects: &[DigestEffectResult],
-        per_site: &[&str],
+        plain: &HashSet<&'a str>,
         keeps: &[u32],
         only: &[usize],
+        dead: &dyn Fn(&Reached<'a>, usize, &Keeps) -> bool,
     ) -> Vec<(usize, Vec<u32>)> {
         if only.is_empty() {
             return Vec::new();
@@ -6224,13 +6360,13 @@ impl<'a> LiteralReach<'a> {
         let Some(g) = self.keep_graph(root) else {
             return only.iter().map(|&i| (i, keeps.to_vec())).collect();
         };
-        let mut shell: Reached<'a> = (reached.0.clone(), HashMap::new());
+        let mut shell: Reached<'a> = (plain.clone(), HashMap::new());
         let mut memo: HashMap<Vec<u32>, Option<HashSet<usize>>> = HashMap::new();
         let mut dead_with = |set: &[u32], i: usize| -> bool {
             memo.entry(set.to_vec())
                 .or_insert_with(|| {
                     let ks = Keeps::Only(set.into());
-                    self.dead_under(&g, &mut shell, only, &ks, effects, per_site)
+                    self.dead_under(&g, &mut shell, only, &ks, dead)
                 })
                 .as_ref()
                 .is_some_and(|d| d.contains(&i))

@@ -589,6 +589,58 @@ fn an_event_crossing_is_one_per_event_with_every_publish_site() {
     );
 }
 
+/// ENG-1040: a root whose search hit its cap has no answer on another call, never "no call runs
+/// it"; with the search, the call that runs it is found.
+#[test]
+fn a_capped_search_leaves_the_farther_call_open() {
+    let (_tmp, base, tree) = fixture();
+    let model = &base.resolved;
+    let root = stable(model, "Ws W2", "TwoCallsOnly");
+    let ledger = effects_of(&tree, model, &root)
+        .iter()
+        .find_map(|e| e.group_resources.first().map(|(r, _)| r.clone()))
+        .expect("precondition: a group row on the ledger");
+    let reach = LiteralReach::new(&tree, model);
+    let lost = [("DB_INSERT", Some(ledger.as_str()), false)];
+    let found = reach.live_tree_of(&root);
+    let control = &reach.place(&root, found.as_ref(), &lost)[0];
+    assert!(
+        !control.routes.is_empty() && control.open.is_none(),
+        "control"
+    );
+    let capped = &reach.place(&root, None, &lost)[0];
+    assert!(capped.routes.is_empty() && capped.open.unwrap_or("").contains("limit"));
+}
+
+/// ENG-1040: a route whose place the tree does not hold leaves the row at the call that does not
+/// run it, but not settled: a row that stayed ruled out would be a `no`.
+#[test]
+fn a_route_with_no_place_in_the_tree_is_not_settled() {
+    use crate::engine::l5::literal_reach::PlacedRoute;
+    let (_tmp, base, tree) = fixture();
+    let model = &base.resolved;
+    let root = stable(model, "Ws W2", "TwoCallsOnly");
+    let mut lost = effects_of(&tree, model, &root)
+        .iter()
+        .find(|e| !e.group_resources.is_empty())
+        .expect("precondition: a group row")
+        .clone();
+    lost.literal_unreachable = true;
+    let route = PlacedRoute {
+        steps: Vec::new(),
+        op: "no such operation".to_string(),
+        of_class: true,
+    };
+    let row = place_effect(&lost, &root, &route, &build_fingerprint_indexes(&tree));
+    assert_eq!(row.evidence_callsite_id, lost.evidence_callsite_id);
+    assert!(!row.literal_unreachable, "ruled out");
+    let why = row.unplaced.expect("a reason");
+    assert!(
+        why.starts_with("the call named here does not run it; "),
+        "{why}"
+    );
+}
+
 /// §3.4.1, astra 3: the terminal records keep what a class-correct witness
 /// needs. On one table: the root's temporary `Insert` (the SHORTER route)
 /// and the helper's persistent one are two records with two classes; a

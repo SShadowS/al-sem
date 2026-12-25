@@ -371,8 +371,7 @@ fn events_raised(
     use crate::engine::l5::ui_call::{RequestPage, WindowCall};
     let live = |ty: &'static str| {
         entry
-            .effects
-            .iter()
+            .rows()
             .filter(move |e| !e.literal_unreachable && e.effect_type == ty)
     };
     // ENG-876: a `StrMenu` opens no page: it raises no event.
@@ -1325,6 +1324,51 @@ fn lost_blockers(
         .collect()
 }
 
+/// ENG-1040: whether `e` is an effect the question asks for that is not settled
+/// (`DigestEffectFull::unplaced`), a caller's record included. One on a table that is not known
+/// is an `unknown-table-write`.
+fn not_settled_match(e: &DigestEffectFull, question: &ProveQuestion) -> bool {
+    e.unplaced.is_some()
+        && match question {
+            ProveQuestion::WritesTable { table } => {
+                is_table_write(e, table) && !writes_only_temporary(e)
+            }
+            _ => effect_matches(e, question),
+        }
+}
+
+/// ENG-1040: one blocker per effect the question asks for whose nearest call does not run it,
+/// where it is not settled whether another route does: no `yes`, and no `no`. It names that
+/// route.
+fn unplaced_blockers(
+    entry: &DigestEntryFull,
+    question: &ProveQuestion,
+    world: World,
+) -> Vec<ProveBlocker> {
+    entry
+        .rows()
+        .filter(|e| not_settled_match(e, question) && !ruled_out(e, world))
+        .map(|e| ProveBlocker {
+            kind: crate::engine::l5::digest_cli::NOT_SETTLED,
+            detail: format!(
+                "{}{}: {}",
+                e.effect_type,
+                e.group_resources
+                    .first()
+                    .map_or_else(String::new, |(_, d)| format!(" {d}")),
+                e.unplaced.as_deref().unwrap_or_default()
+            ),
+            anchor: Some(BlockerAnchor {
+                source_kind: e.evidence.source_kind.to_string(),
+                file: e.evidence.file.clone(),
+                line: e.evidence.line,
+                column: e.evidence.column,
+                excerpt: e.evidence.excerpt.clone(),
+            }),
+        })
+        .collect()
+}
+
 // ---------------------------------------------------------------------------
 // MAY-question evaluation
 // ---------------------------------------------------------------------------
@@ -1352,6 +1396,8 @@ fn evaluate_may_question(
             (effect_matches(e, question)
                 || via_callers.contains_key(i)
                 || field_guarded.get(i) == Some(&true))
+                // ENG-1040: not settled whether any route runs it (`unplaced` below).
+                && e.unplaced.is_none()
                 && !ruled_out(e, oblg.world)
                 && caught_at(e).is_none()
         })
@@ -1395,6 +1441,7 @@ fn evaluate_may_question(
             .effects
             .iter()
             .filter(|e| is_table_write(e, table) && writes_caller_dependent(e))
+            .filter(|e| e.unplaced.is_none())
             .map(|e| ProveBlocker {
                 kind: TEMP_BY_CALLER,
                 detail: caller_dependent_detail(e),
@@ -1415,8 +1462,7 @@ fn evaluate_may_question(
     // field guard the asked table cannot pass does not (G36).
     let unknown_table: Vec<ProveBlocker> = match question {
         ProveQuestion::WritesTable { .. } => entry
-            .effects
-            .iter()
+            .rows()
             .enumerate()
             .filter(|(i, e)| {
                 writes_unknown_table_in(e, oblg.world) && field_guarded.get(i) != Some(&false)
@@ -1424,7 +1470,10 @@ fn evaluate_may_question(
             .map(|(_, e)| e)
             .map(|e| ProveBlocker {
                 kind: "unknown-table-write",
-                detail: format!("{} on a table that is not known", e.effect_type),
+                detail: match &e.unplaced {
+                    Some(why) => format!("{} on a table that is not known: {why}", e.effect_type),
+                    None => format!("{} on a table that is not known", e.effect_type),
+                },
                 anchor: Some(BlockerAnchor {
                     source_kind: e.evidence.source_kind.to_string(),
                     file: e.evidence.file.clone(),
@@ -1439,9 +1488,11 @@ fn evaluate_may_question(
 
     // ENG-762 rule A: what the root may do only through a configured dispatch rules out `no`.
     let configured = configured_blockers(entry, question);
+    let unplaced = unplaced_blockers(entry, question, oblg.world);
 
     if caller_dependent.is_empty()
         && unknown_table.is_empty()
+        && unplaced.is_empty()
         && configured.is_empty()
         && lost.is_empty()
         && may_raise.is_empty()
@@ -1458,6 +1509,7 @@ fn evaluate_may_question(
     let mut blockers = build_obligation_blockers(entry, &oblg, witness_truncated);
     blockers.extend(caller_dependent);
     blockers.extend(unknown_table);
+    blockers.extend(unplaced);
     blockers.extend(configured);
     blockers.extend(lost_blockers(entry, &lost, question));
     blockers.extend(may_raise.iter().map(|&i| {
@@ -1755,6 +1807,17 @@ pub fn prove_with_callers(
     // r3 E2: the publisher keeps the strict world's evidence holds and an
     // assumed world's does not: the rows only they rule out.
     // r3 §7 R1: with the sites each rules out.
+    // ENG-1040: and the rows that rule out `no` without being evidence: an effect not settled,
+    // a write on a table that is not known.
+    let blocking = |i: &usize| {
+        let e = &entry.effects[*i];
+        !ruled_out(e, World::Strict)
+            && ruled_out(e, World::LoadedSubscribers)
+            && (not_settled_match(e, question)
+                || matches!(question, ProveQuestion::WritesTable { .. })
+                    && writes_unknown_table_in(e, World::Strict)
+                    && field_guarded.get(i) != Some(&false))
+    };
     let flow_assumed =
         |assumed: &ProveResult| -> Vec<crate::engine::l5::literal_reach::AssumptionRecord> {
             crate::engine::l5::digest_cli::assumption_records(
@@ -1764,7 +1827,12 @@ pub fn prove_with_callers(
                     .iter()
                     .flatten()
                     .copied()
-                    .filter(|i| !assumed.evidence.as_ref().is_some_and(|e| e.contains(i))),
+                    .filter(|i| !assumed.evidence.as_ref().is_some_and(|e| e.contains(i)))
+                    .chain(
+                        (0..entry.effects.len())
+                            .filter(|_| assumed.answer == ProveAnswer::No)
+                            .filter(blocking),
+                    ),
             )
         };
     let mut last = None;
@@ -2883,7 +2951,9 @@ fn resolved_target(
 /// coverage reason `call-varies-by-build` and the blocker kind `record-not-known`; 2.17.0 was
 /// taken by the filtered document. 2.20.0 (ENG-345, additive): the blocker kind
 /// `call-may-raise` and `payload.result.notChecked`; 2.19.0 was taken by the filtered document.
-pub const PROVE_SCHEMA_VERSION: &str = "2.20.0";
+/// 2.24.0 (ENG-1040, additive): the blocker kind `another-call-not-settled`; 2.21.0 was taken by the
+/// filtered document, 2.22.0 and 2.23.0 are ENG-322's.
+pub const PROVE_SCHEMA_VERSION: &str = "2.24.0";
 
 /// A filtered prove document's `schemaVersion` (agent-tasks E1, additive:
 /// `payload.filter`, `payload.slice`, slice-shaped evidence rows). An
@@ -2894,7 +2964,8 @@ pub const PROVE_SCHEMA_VERSION: &str = "2.20.0";
 /// 2.17.0: ENG-1056's blocker kind, as unfiltered 2.16.0.
 /// 2.19.0: ENG-1026's coverage reason and blocker kind, as unfiltered 2.18.0.
 /// 2.21.0: ENG-345's additions, as unfiltered 2.20.0.
-pub const PROVE_SLICE_SCHEMA_VERSION: &str = "2.21.0";
+/// 2.25.0: ENG-1040's blocker kind, as unfiltered 2.24.0.
+pub const PROVE_SLICE_SCHEMA_VERSION: &str = "2.25.0";
 
 /// Build the DocumentEnvelope<"prove", ProvePayload> as a serde_json::Value,
 /// then serialize with serialize_document_value (sorted keys, null-drop, trailing \n).
@@ -6400,6 +6471,7 @@ mod tests {
             coverage_status: coverage_status.to_string(),
             coverage_reasons: Vec::new(),
             effects,
+            unsettled: Vec::new(),
             unresolved,
             unresolved_literal_dead: 0,
             unresolved_literal_narrowed: 0,
@@ -6499,6 +6571,7 @@ mod tests {
             window: None,
             may_raise: None,
             literal_unreachable: false,
+            unplaced: None,
             flow_notes: None,
             crossing: None,
         };
@@ -6533,6 +6606,63 @@ mod tests {
             .expect("ws row");
         let dep = text.find("dep:Core:src/Wizard.al:118").expect("dep row");
         assert!(ws < dep, "workspace site first: {text}");
+    }
+
+    /// ENG-1040: a write whose own call does not run it, where the search for another call hit
+    /// its limit: neither `yes` nor `no`, and the reason. Hand-stated: no fixture is big enough
+    /// to hit the limit.
+    #[test]
+    fn an_unsettled_farther_call_is_unknown_with_its_reason() {
+        let row = |unplaced| DigestEffectFull {
+            effect_type: "DB_INSERT".to_string(),
+            detail: vec![("boundary".to_string(), "Lib::Post".to_string())],
+            provenance: "transitive",
+            evidence: crate::engine::l5::digest_cli::FullAnchor {
+                source_kind: "source",
+                file: Some("ws:src/Shop.al".to_string()),
+                line: Some(4),
+                column: None,
+                excerpt: None,
+            },
+            via_paths: vec![],
+            via_paths_truncated: false,
+            conditionality: "unknown",
+            transaction_context: crate::engine::l5::digest_cli::TX_UNKNOWN,
+            guarantees: vec![],
+            fact_id: "f".to_string(),
+            scoped_guarantees: vec![],
+            group_resources: vec![("dep/table/1".to_string(), "Stock Entry".to_string())],
+            group_resource_paths: vec![],
+            group_terminal_path: None,
+            own_path: None,
+            origin_operation_ids: vec![],
+            effect_is_kt: false,
+            window: None,
+            literal_unreachable: false,
+            unplaced,
+            may_raise: None,
+            flow_notes: None,
+            crossing: None,
+        };
+        let question = ProveQuestion::WritesTable {
+            table: "Stock Entry".to_string(),
+        };
+        let answer = |unplaced| {
+            let entry = minimal_entry("complete", vec![], vec![row(unplaced)], vec![], false);
+            prove(&entry, 0, &question)
+        };
+        assert_eq!(answer(None).answer, ProveAnswer::Yes, "control");
+        let why = "the search for another call stopped at its limit";
+        let got = answer(Some(why.to_string()));
+        assert_eq!(got.answer, ProveAnswer::Unknown);
+        let blockers = got.blocked_by.unwrap();
+        assert!(
+            blockers
+                .iter()
+                .any(|b| b.kind == "another-call-not-settled" && b.detail.contains(why)),
+            "{:?}",
+            blockers.iter().map(|b| &b.detail).collect::<Vec<_>>()
+        );
     }
 
     /// r3 H2(b, d): among workspace witnesses, an unconditional one leads
@@ -6577,6 +6707,7 @@ mod tests {
             window: None,
             may_raise: None,
             literal_unreachable: dead,
+            unplaced: None,
             crossing: None,
             flow_notes: None,
         };
@@ -6767,6 +6898,7 @@ mod tests {
             window: None,
             may_raise: None,
             literal_unreachable: false,
+            unplaced: None,
             flow_notes: None,
             crossing: None,
         };
@@ -6835,6 +6967,7 @@ mod tests {
             window: None,
             may_raise: None,
             literal_unreachable: false,
+            unplaced: None,
             flow_notes: None,
             crossing: None,
         };
@@ -6975,6 +7108,7 @@ mod tests {
             window: None,
             may_raise: None,
             literal_unreachable: false,
+            unplaced: None,
             flow_notes: None,
             crossing: None,
         };
@@ -7032,6 +7166,7 @@ mod tests {
             window: None,
             may_raise: None,
             literal_unreachable: false,
+            unplaced: None,
             flow_notes: None,
             crossing: None,
         };

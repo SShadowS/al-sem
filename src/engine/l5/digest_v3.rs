@@ -958,6 +958,12 @@ pub fn entry_v3(
             entry.arm_places.json(rt.witnesses),
         );
     }
+    if !entry.unsettled.is_empty() {
+        m.insert(
+            "notSettled".into(),
+            crate::engine::l5::digest_cli::not_settled_value(entry),
+        );
+    }
     Value::Object(m)
 }
 

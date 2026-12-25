@@ -217,7 +217,9 @@ fn a_replayed_search_rules_out_what_the_search_does() {
             .copied()
             .collect();
         revived |= want != dead;
-        let got = reach.dead_under(&g, &mut shell, &rows, keep, &effects, &per_site);
+        let got = reach.dead_under(&g, &mut shell, &rows, keep, &|r, i, k| {
+            reach.judge_row(r, &effects[i], &per_site, k, None)
+        });
         assert_eq!(got, Some(want), "under {keep:?}");
     }
     assert!(
