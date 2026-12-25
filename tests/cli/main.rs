@@ -445,6 +445,7 @@ mod cli_recref_pure_globals;
 mod cli_recref_temp_position;
 mod cli_resolve_no_own_app_shadow;
 mod cli_resolve_shared_name_readers;
+mod cli_roots_config_policy;
 mod cli_s6_consumers;
 mod cli_sarif_rule_catalog;
 mod cli_secrettext_arg;
