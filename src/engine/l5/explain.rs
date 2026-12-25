@@ -106,7 +106,8 @@ use al_syntax::IdentifierFoldExt;
 /// action's `via` / `tooltip` only with `--detail`.
 /// `/4` (agent-tasks §6.6, additive): with `--callers-context` a card carries
 /// `callersContext`, one object per callers' context question (`answer`,
-/// `evidenceCount`, `entries`, `blockedByCounts`).
+/// `evidenceCount`, `entries`, `blockedByCounts`; ENG-1095, additive:
+/// `assumedCommitsNotIgnored` where a `no` rests on one).
 /// `/5` (ENG-762): `effects.conditional` lists what runs only through a configured dispatch in
 /// the code side's shape (`conditional_view`): dependency table rows grouped by (type,
 /// witness case) with every table, events counted per publisher, each row's witness case
@@ -3608,7 +3609,7 @@ impl DirectCallers {
     /// caller may be missing.
     fn tail(&self, reach: String) -> String {
         if self.expression {
-            reach + "; an expression outside a routine may call it"
+            reach + "; an expression al-sem does not follow may call it"
         } else if self.lost {
             reach + "; code al-sem could not parse may call it"
         } else {

@@ -1731,6 +1731,7 @@ pub(crate) fn compute_transaction_spans_with_gaps(
         unknown: unknown.as_ref(),
         passed: Some(&handed),
         buffers,
+        wants_keyword: false,
     };
     let inputs = SpanInputs {
         out_edges: &out_edges,

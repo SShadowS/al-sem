@@ -400,7 +400,9 @@ edge, histogram or golden.
 
 **Opaque bodies (symbol-only code).** Every symbol-only routine node and symbol-only
 object node gets an `Event` edge (`Open`, `via: "opaqueBody"`) to the callbacks hub
-of its app, `h:callbacks:<app guid>`. Publishers are excluded, synthetic platform
+of its app, `h:callbacks:<app guid>`. Since ENG-1120 a routine gets it only when its app
+has no source at all: the control add-ins of an app with source are symbol-only too, but
+an add-in runs only the triggers of its `usercontrol`. Publishers are excluded, synthetic platform
 publishers (`PublisherKind::Platform`, which carry the table's tier) included: a
 publisher's body is only "raise", which its `EventFlow` edge already models, and an
 opaque-body edge from it would close a hub -> publisher -> hub cycle that marks the
@@ -430,7 +432,7 @@ reachability.
 |---|---|---|
 | `unraisedPublisher` | (a) a synthetic platform **table** event publisher with no incoming edge from a non-hub node (until F1, 2026-11-06: every one, unconditionally, since record operations did not raise it; now each record operation on its table raises it through a `tableEvent` edge, and a page's lifecycle edge counts as raising it; a hub edge still does not clear the flag); (b) a real publisher with subscribers but no incoming edge after all rules above. Synthetic **page** events are not flagged: a page's events fire exactly when the page runs, which its lifecycle edges show. | F1 narrowed (a) |
 | `unboundSubscriber` | an `[EventSubscriber]` with no incoming `Event` edge | (a resolution fix per case) |
-| `expressionCaller` | a routine an expression outside a routine may call (a page field's or report column's source, a property value such as `Visible = CanSee()`, a table field's `CaptionClass`). Every routine the name may mean is flagged; none is picked (ENG-312, `program::expression_calls`) | ENG-312 step 2: such expressions become call sites |
+| `expressionCaller` | a routine an expression outside a routine may call (a page field's or report column's source, a property value such as `Visible = CanSee()`, a table field's `CaptionClass`), or a call in an arm of an `#if` inside an expression or in an array's second index, which al-sem does not read (ENG-581). Every routine the name may mean is flagged; none is picked (ENG-312, `program::expression_calls`) | ENG-312 step 2: such expressions become call sites |
 | `unmodeledRecordTrigger` | a table-extension `OnBefore<Op>`/`OnAfter<Op>` trigger or field `OnBeforeValidate`/`OnAfterValidate`. **Retired 2026-11-13** (F5 closed by ENG-15: record operations reach them); no longer emitted | F5 |
 
 **Consumer policy** (section 8): walk backwards from the changed node(s). A path that

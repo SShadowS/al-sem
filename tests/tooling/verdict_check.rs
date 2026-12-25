@@ -324,16 +324,44 @@ fn each_answer_is_held_to_the_truth() {
         assert_eq!(code, Some(exit), "{row}");
         assert!(text.contains(says), "{row}");
     }
-    // A `no` that does not hold for every caller is counted apart (ENG-322).
+    // A `no` that does not hold for every caller is counted apart, by the key it carries.
     question(&tsv, COMMIT, "no", "no", "RIGHT", "");
-    let limited = r#"[["may-commit", "X::Y", "no", ["clientUserOnly"]]]"#;
-    std::fs::write(&answers, limited).unwrap();
+    for (key, says) in [
+        ("clientUserOnly", "only for a user in the client"),
+        ("assumedPageOpeners", "with assumed page openers"),
+        (
+            "assumedNoUnloadedPageCalls",
+            "assuming no unloaded app calls Update or its like in a trap",
+        ),
+        (
+            "assumedCommitsNotIgnored",
+            "assuming no Commit on the way is ignored",
+        ),
+        // Break: without the script's entry for it, this row fails.
+        (
+            "assumedUnseenCode",
+            "assuming something about code al-sem does not see",
+        ),
+    ] {
+        let limited = format!(r#"[["may-commit", "X::Y", "no", ["{key}"]]]"#);
+        std::fs::write(&answers, limited).unwrap();
+        let (code, text) = judge(&[&tsv]);
+        assert_eq!(code, Some(0), "{text}");
+        assert!(
+            text.contains(&format!("0 wrong; 1 no {says}\n")),
+            "{key}: {text}"
+        );
+    }
+    // One `no` with two keys is named under both, and is one right answer.
+    let both =
+        r#"[["may-commit", "X::Y", "no", ["assumedPageOpeners", "assumedNoUnloadedPageCalls"]]]"#;
+    std::fs::write(&answers, both).unwrap();
     let (code, text) = judge(&[&tsv]);
     assert_eq!(code, Some(0), "{text}");
-    assert!(
-        text.contains("0 wrong; 1 no only for a user in the client\n"),
-        "{text}"
-    );
+    let says = "prove: 1 right, 0 undecided, 0 wrong; \
+                1 no with assumed page openers; \
+                1 no assuming no unloaded app calls Update or its like in a trap\n";
+    assert!(text.contains(says), "{text}");
     // Findings and answers together, as in a run without --table: both are judged.
     let other = t.path().join("other.tsv");
     table(&other, COMMIT, &[("d1", "aa", 7, "", "TRUE", "")]);

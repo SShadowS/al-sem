@@ -663,7 +663,7 @@ fn attach_program_calls_with(
     mut rows: crate::program::model::workspace::ModelRows,
     program: ResolvedProgram,
     abi_rows: Option<&crate::program::model::workspace::AbiRowIds>,
-    demand: Option<&HashSet<RoutineNodeId>>,
+    demand: Option<&crate::program::resolve::demand::Demand>,
     kept: Option<&mut crate::program::model::row_cache::RowCache>,
 ) -> (
     crate::program::model::workspace::Model,
@@ -674,8 +674,16 @@ fn attach_program_calls_with(
     let (mut calls, census, dataset_ops) = {
         let _s = pt::span("b3", "b3.adapter");
         let body = program.body();
-        adapter(body.edge_view(), &body.ctx, &rows, true, abi_rows, demand)
+        let routines = demand.map(|d| &d.routines);
+        adapter(body.edge_view(), &body.ctx, &rows, true, abi_rows, routines)
     };
+    // ENG-1091: while the rows still know their nodes, as below.
+    let callers_left_out: HashSet<String> = demand.map_or_else(HashSet::new, |d| {
+        let rows = rows.workspace.routines.iter().zip(&rows.row_nodes.node_of);
+        rows.filter(|(_, n)| n.as_ref().is_some_and(|n| d.callers_left_out.contains(n)))
+            .map(|(r, _)| r.id.clone())
+            .collect()
+    });
     // ENG-762: the configured-dispatch regions, and the rows that stand for a matched routine
     // (`row_nodes` ends below).
     let (regions, catalog) = configured_regions(&program.body().ctx, kept);
@@ -885,7 +893,14 @@ fn attach_program_calls_with(
     // same-named `var` parameters temporary (engine-switch S8).
     {
         let _s = pt::span("attach", "attach.event_param_temps");
-        crate::program::model::event_param_temp::prove_event_param_temps(&mut resolved);
+        crate::program::model::event_param_temp::prove_event_param_temps(
+            &mut resolved,
+            &callers_left_out,
+        );
+    }
+    {
+        let _s = pt::span("attach", "attach.temporary_table_events");
+        drop_events_of_temporary_params(&mut resolved, &callers_left_out);
     }
     // The last writer: after every pass that appends or derives an operation's temp state
     // (ENG-30, sol r8).
@@ -904,6 +919,70 @@ fn attach_program_calls_with(
         assert!(bad.is_empty(), "opaque routines with bindings: {bad:?}");
     }
     (resolved, meta, census)
+}
+
+/// ENG-1092: a subscriber that starts with `if Rec.IsTemporary() then exit` runs nothing for an operation
+/// on a `local` procedure's `var` parameter that every caller hands a temporary record: that edge goes, as
+/// [`Adapter::table_event_edges`] makes none for an operation it knows is temporary. The keyword
+/// `temporary` alone proves nothing, so any doubt about a caller keeps the edge.
+fn drop_events_of_temporary_params(
+    resolved: &mut crate::program::model::workspace::Model,
+    callers_left_out: &HashSet<String>,
+) {
+    use crate::program::table_event_guard::EntryExits;
+    let dead: HashSet<(usize, String, String)> = {
+        let routines = &resolved.workspace.routines;
+        let rows = super::projection::RowsOfId::build(routines);
+        // The parameter an edge's operation works on, when that decides whether the subscriber runs.
+        let asked: Vec<_> = resolved
+            .calls
+            .all_edges()
+            .expect("before the cross-app cut")
+            .iter()
+            .filter(|e| e.dispatch_kind == DispatchKind::TableEvent)
+            .filter_map(|e| {
+                let r = &routines[e.from_ix.get()];
+                if r.kind != "procedure" || r.access_modifier.as_deref() != Some("local") {
+                    return None;
+                }
+                let to = e.to.as_deref()?;
+                let mut ops = r.record_operations.iter();
+                let state = ops.find(|o| o.id == e.operation_id)?.temp_state.get(r)?;
+                let i = (state.kind == "parameter-dependent").then_some(state.parameter_index?)?;
+                let subscribers = rows.rows(to);
+                let exits = subscribers.iter().all(|s| {
+                    let exits = routines[s.get()].table_event_exits;
+                    exits.intersects(EntryExits::TEMPORARY_REC)
+                });
+                (exits && !subscribers.is_empty()).then_some((e, (r.id.as_str(), i), to))
+            })
+            .collect();
+        if asked.is_empty() {
+            return;
+        }
+        let temporary = crate::engine::l5::pending_writes::always_handed_temporary(
+            resolved,
+            &asked.iter().map(|&(_, p, _)| p).collect(),
+            callers_left_out,
+        );
+        asked
+            .into_iter()
+            .filter(|(_, p, _)| temporary.contains(p))
+            .map(|(e, _, to)| (e.from_ix.get(), e.operation_id.clone(), to.to_string()))
+            .collect()
+    };
+    if dead.is_empty() {
+        return;
+    }
+    let calls = std::sync::Arc::make_mut(&mut resolved.calls);
+    calls.temporary_operations =
+        std::sync::Arc::new(dead.iter().map(|(_, op, _)| op.clone()).collect());
+    calls.drop_edges(|e| {
+        e.dispatch_kind == DispatchKind::TableEvent
+            && e.to.as_ref().is_some_and(|to| {
+                dead.contains(&(e.from_ix.get(), e.operation_id.clone(), to.clone()))
+            })
+    });
 }
 
 /// ENG-762: the configured-dispatch regions (the impact graph's catalog) of this build. The
@@ -1380,7 +1459,7 @@ pub(crate) fn cross_app_program_from_cached(
 /// the test entries, so they cannot drift).
 pub(crate) struct CrossAppAssembled {
     pub(crate) program: ResolvedProgram,
-    pub(crate) demand: HashSet<RoutineNodeId>,
+    pub(crate) demand: crate::program::resolve::demand::Demand,
     pub(crate) rows: crate::program::model::workspace::ModelRows,
     pub(crate) abi_rows: crate::program::model::workspace::AbiRowIds,
 }
@@ -1431,7 +1510,7 @@ fn cross_app_assemble_from(
             inputs,
             skip_roots_config,
             ctx,
-            Some(&demand),
+            Some(&demand.routines),
             &body.parenless_calls,
             needs,
             cache,
@@ -5531,6 +5610,10 @@ mod adapter_tests;
 #[cfg(test)]
 #[path = "configured_sites_tests.rs"]
 pub(crate) mod configured_sites_tests;
+
+#[cfg(test)]
+#[path = "temporary_table_event_tests.rs"]
+mod temporary_table_event_tests;
 
 #[cfg(test)]
 mod no_fallback_tests {

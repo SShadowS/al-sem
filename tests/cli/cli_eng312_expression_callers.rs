@@ -171,7 +171,7 @@ fn explain_says_an_expression_may_call_it() {
         ],
     );
     assert!(
-        card.contains("an expression outside a routine may call it"),
+        card.contains("an expression al-sem does not follow may call it"),
         "{card}"
     );
     let dir = workspace(&sources("''", INTERNAL_HELPER));
@@ -483,7 +483,7 @@ fn impact_and_tests_name_the_expression() {
     );
     assert!(
         impact.contains("may also run with no call site shown")
-            && impact.contains("an expression outside a routine may call it"),
+            && impact.contains("an expression al-sem does not follow may call it"),
         "{impact}"
     );
     let tests = alsem(dir.path(), &[&["tests", "."][..], &routine].concat());

@@ -28,8 +28,12 @@
 //! holds s, a loop's whole body (an earlier iteration). A physical write
 //! among them (its own, or a callee's cone write) is a `pending-write`
 //! witness. A `Commit()` statement before s ends the walk above C on that path
-//! (what ran before it is committed); a checked `Codeunit.Run` (its own
-//! transaction) and a background start (a new session) end it too. A trigger
+//! (what ran before it is committed), unless a `CommitBehavior::Ignore` may
+//! reach C: then what lies above is a candidate only (ENG-1095). A checked
+//! `Codeunit.Run` (its own transaction) and a background start (a new session)
+//! end it too. A trigger of a report or XMLport runs beside the object's other
+//! triggers and column expressions, once per row: when one of them may write,
+//! there is no `no` (ENG-1095). A trigger
 //! edge from a write on a physical record is an `inside-write` witness; on a
 //! temporary record it proves nothing. Above a publisher, the other
 //! subscribers of the same event run in an unknown order: their cone writes
@@ -65,10 +69,12 @@
 //! (BC 28.4), and [`Visitor::past_page_code`] is that table. An error of `OnInit` reaches the code that
 //! called `RunModal` or `Page.Run`, one of `OnOpenPage` only the code that called `RunModal` (and, in a
 //! test, an `asserterror` on `Page.Run`); one of
-//! an action, `OnAfterGetRecord`, `OnQueryClosePage` or `OnClosePage` reaches the user and no code
-//! (measured under a TryFunction; under a checked `Codeunit.Run` that is a conclusion, not measured).
-//! Of a page extension's code only `OnOpenPage` is judged. Other page code blocks a `no`, and so does a loaded test that may take the
-//! page: in a test session more of these errors are caught. A `no` says that it is about the client.
+//! an action, `OnQueryClosePage`, `OnClosePage` or a step of the user ([`user_step`]) reaches the user
+//! and no code (measured under a TryFunction, and those three and `OnAfterGetRecord` also under a checked
+//! `Codeunit.Run`). That holds also where the page's own code calls `Update` or `Close` in a trap: the
+//! client runs these triggers only after the calling code has ended (ENG-1097). A test session runs the
+//! closing ones inside `Close`, so it can catch more. Other page code blocks a `no`, and so does a loaded
+//! test that may take the page. A `no` says that it is about the client.
 //!
 //! # Non-interactive (§6.5)
 //!
@@ -104,19 +110,21 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use crate::engine::l4::cone_derived::ConeDerivedStore;
 use crate::engine::l5::full_summary::FullRoutineSummary;
 use crate::engine::l5::pending_writes::{
-    Before, ForwardSites, Handed, PendingCtx, UnknownCode, pending_of, sites_before_may,
-    statement_site, unknown_at, written_through_arguments,
+    Before, ForwardSites, Handed, PendingCtx, UnknownCode, commit_sites, pending_of, sites_before,
+    sites_before_may, statement_site, unknown_at, written_through_arguments,
 };
 use crate::engine::l5::prove::{BlockerAnchor, ProveAnswer, ProveBlocker};
 use crate::engine::l5::traps::{
     TrapCallee, TrapKind, call_trap, checked_run, is_checked_run, is_try_function,
 };
 use crate::engine::l5::ui_call::{WindowCall, window_call};
+use crate::engine::root_classification::{RootClassification, root_kind_bit};
 use crate::program::body::features::{PCallSite, PCallee};
 use crate::program::impact_graph::SitedGraph;
+use crate::program::impact_graph::project::{Conf, Hub, Key};
 use crate::program::impact_graph::reverse::{
     ConeVisitor, EntryKind, ExternalWhy, HiddenChannel, Limit, NodeIx, SiteIx, Tier, Via,
-    WalkOptions, WalkScratch, WalkState, config_entries, walk_multi,
+    WalkOptions, WalkScratch, WalkState, config_entries, published_kinds, runs_with, walk_multi,
 };
 use crate::program::impact_graph::sited::{Anchor, Boundary, RECORD_OPS, flag};
 use crate::program::model::event_param_temp::event_param_names_match;
@@ -286,6 +294,8 @@ pub struct CallersAnswer {
     /// Round-2 G24: the distinct direct callers the walk analyzed (the
     /// nodes it reached one hop up from the roots).
     pub direct_callers: usize,
+    /// ENG-1095: what a `no` assumes about `CommitBehavior::Ignore`; empty when it is firm.
+    pub commit_assumptions: Vec<CommitAssumption>,
 }
 
 /// The fold note of a witness list (round-3 c02): `detail` (in `detail`'s
@@ -352,8 +362,8 @@ const PAGE: u8 = 1;
 /// The ext bit (intercepted errors, ENG-322; [`CANDIDATE`]'s bit): on the page itself, the error
 /// is one that only `RunModal` hands to its caller, not `Page.Run` (but to an `asserterror` there).
 const MODAL_ONLY: u8 = 4;
-/// The ext bit (intercepted errors, ENG-322; [`LATER_IF_KEPT`]'s bit): every page on the path was
-/// passed from its `OnOpenPageEvent`, none from a trigger of its own.
+/// The ext bit (intercepted errors, ENG-322): every page on the path was passed from its
+/// `OnOpenPageEvent`, none from a trigger of its own.
 const PAGE_EVENT: u8 = 8;
 /// The ext bit (intercepted errors, ENG-322; [`LATER`]'s bit): the last page was passed so.
 const LAST_BY_EVENT: u8 = 16;
@@ -366,17 +376,15 @@ const CANDIDATE: u8 = 4;
 /// after the call toward R, or in another branch. Nothing for the first run; where a loop above
 /// runs the call again, that write may still be open.
 const LATER: u8 = 16;
-/// As [`LATER`], for a write that a `Commit` after it ends unless a caller's `[CommitBehavior]`
-/// stops that commit ([`Visitor::commit_skips`]).
-const LATER_IF_KEPT: u8 = 8;
-const LATER_BITS: u8 = LATER | LATER_IF_KEPT;
-/// In [`SiteEval::bits`] only: the frame answered for [`LATER_BITS`] itself, so the walk drops
+/// In [`SiteEval::bits`] only: the frame answered for [`LATER`] itself, so the walk drops
 /// what it carried. A site with no body to read (a hub, an object, an event's dispatch) lets it through.
 const LATER_READ: u8 = 32;
 /// Whether a write, firm or candidate, is pending on a path with `ext`.
 fn pending_any(ext: u8) -> bool {
     ext & (PENDING | CANDIDATE) != 0
 }
+/// The blocker of [`Visitor::stopped_commits`].
+const STOPPED_COMMIT: &str = "its Commit before the call may do nothing";
 /// The ext bit: the path passed an unrecognized GuiAllowed guard.
 const UNRECOGNIZED: u8 = 1;
 
@@ -879,6 +887,280 @@ fn page_routine_name(g: &SitedGraph, n: NodeIx) -> Option<&str> {
     }
 }
 
+/// Whether `id`, run by a page (`via`), was measured in the real client as code whose error reaches
+/// the user and no code: the button of the client run of 2026-12-24 is named at each (ENG-1097).
+/// What a page's save runs is not here: `CurrPage.SaveRecord` in a trap catches it (button S1).
+/// Measured in the BC 28.0 web client, 2026-12-25: `Update` and `Close` run the triggers that read a
+/// row and those that close only after the calling code has ended, so a trap around the call gets no
+/// error of them; `SaveRecord` and `Update(true)` run no field's `OnValidate`.
+/// In a page that some page shows as a part (`in_part`) only P1 to P5 and ENG-322's
+/// `OnAfterGetRecord` were measured.
+fn user_step(id: &crate::program::node::RoutineNodeId, via: &str, in_part: bool) -> bool {
+    use al_syntax::ir::ObjectKind::{Page, PageExtension, Table};
+    let member = id.enclosing_member_lc.is_some();
+    if id.request_page {
+        return false;
+    }
+    if in_part {
+        return id.object.kind == Page
+            && via != "clientEvent"
+            && match id.name_lc.as_str() {
+                "onaftergetrecord" | "onaftergetcurrrecord" | "onnewrecord" => !member,
+                "onvalidate" | "ondrilldown" | "onlookup" => member,
+                _ => false,
+            };
+    }
+    match (id.object.kind, id.name_lc.as_str()) {
+        // C1, C2: a control add-in's event.
+        (kind, _) if via == "clientEvent" => kind == Page,
+        // ENG-322's first run; R1, R2, N1, N2.
+        (
+            Page,
+            "onaftergetrecord"
+            | "onaftergetcurrrecord"
+            | "onnewrecord"
+            | "onfindrecord"
+            | "onnextrecord",
+        ) => !member,
+        // V5, V4.
+        (Page, "onaftergetcurrrecordevent" | "onaftervalidateevent") => true,
+        // F2, F3, F4, F5, N3.
+        (Page, "onvalidate" | "onlookup" | "ondrilldown" | "onassistedit" | "onafterlookup") => {
+            member
+        }
+        // E2, E6.
+        (PageExtension, "onaftergetrecord" | "onaftergetcurrrecord") => !member,
+        // E7, E8.
+        (PageExtension, "ondrilldown" | "onassistedit") => member,
+        // D3 and D7, D1 and D5. Code that calls `Validate` comes by its own call, not by the page.
+        (Table, "onvalidate" | "onlookup") => member,
+        _ => false,
+    }
+}
+
+/// Whether master judged `id`, run by a page, before ENG-1097: its `no` needs no
+/// [`Visitor::collectible_below`].
+fn judged_before(id: &crate::program::node::RoutineNodeId) -> bool {
+    id.object.kind == al_syntax::ir::ObjectKind::Page
+        && match id.name_lc.as_str() {
+            "onaction" => true,
+            "onaftergetrecord" | "onqueryclosepage" | "onclosepage" => {
+                id.enclosing_member_lc.is_none() && !id.request_page
+            }
+            _ => false,
+        }
+}
+
+/// The 0-based line of an `Error` in `n` whose argument is not proven Text, so it may be an
+/// `ErrorInfo` that is collectible (the bare `error` leaf the body walk puts after such a call).
+/// `last`: the line of the statement before it.
+fn may_collect_line(n: &crate::program::body::features::PCFNNode, last: u32) -> Option<u32> {
+    if n.kind == "error" && n.callsite_id.is_none() {
+        return Some(last);
+    }
+    let mut last = n.source_range.map_or(last, |r| r.0);
+    let lists = [&n.condition_leaves, &n.children, &n.else_children];
+    for c in lists.into_iter().flatten().flatten() {
+        if let Some(line) = may_collect_line(c, last) {
+            return Some(line);
+        }
+        last = c.source_range.map_or(last, |r| r.0);
+    }
+    None
+}
+
+/// Whether the argument `a` of a check is proven to be no `ErrorInfo`. A variable is not: its type may
+/// differ between the arms of an `#if`.
+fn is_plain(a: &crate::program::body::features::PExpressionInfo) -> bool {
+    matches!(
+        a.kind.as_str(),
+        "string_literal"
+            | "integer"
+            | "decimal"
+            | "boolean"
+            | "qualified_enum_value"
+            | "database_reference"
+            | "unary_expression"
+    )
+}
+
+/// The method that `c` calls, folded, and its receiver: none for a bare name, empty when not known.
+fn called(c: &PCallSite) -> Option<(Option<&str>, String)> {
+    let last = |t: &str| {
+        let t = t.rsplit('.').next().unwrap_or(t);
+        t.trim_matches('"').fold_identifier()
+    };
+    match &c.callee {
+        PCallee::Bare { name } => Some((None, last(name))),
+        PCallee::Member { receiver, method } => Some((Some(receiver.as_str()), last(method))),
+        PCallee::Unknown => Some((Some(""), last(&c.callee_text))),
+        PCallee::ObjectRun { .. } => None,
+    }
+}
+
+/// The 0-based line of a check in `r` that may be given an `ErrorInfo`: a `TestField`,
+/// `FieldError` or `Dialog.Error` with an argument that is not proven plain.
+fn check_may_collect(r: &ModelRoutine) -> Option<u32> {
+    // The first argument of a record's check is the field.
+    let of_record = r.record_operations.iter().find(|o| {
+        o.op.eq_fold_identifier("testfield")
+            && o.field_arguments.as_ref().is_none_or(|texts| {
+                let infos = o.field_argument_infos.as_deref().unwrap_or_default();
+                texts.len() > 1 && (infos.len() != texts.len() || !infos[1..].iter().all(is_plain))
+            })
+    });
+    let of_call = r.call_sites.iter().find(|c| {
+        let Some((receiver, method)) = called(c) else {
+            return false;
+        };
+        // In a `with` the receiver may be a FieldRef.
+        let on_record = !r.names_opaque
+            && receiver.is_none_or(|name| {
+                let name = name.trim_matches('"').fold_identifier();
+                match (r.variables).find(|v| v.name.eq_fold_identifier(&name)) {
+                    Some(v) => v.declared_type.fold_identifier().starts_with("record "),
+                    // `variables` holds no named return value.
+                    None => {
+                        (name == "rec" || name == "xrec")
+                            && !(r.return_type.as_deref())
+                                .is_some_and(|t| t.fold_identifier().contains("fieldref"))
+                    }
+                }
+            });
+        let args = c.argument_infos.as_slice();
+        let checked = match method.as_str() {
+            "testfield" | "fielderror" => args.get(usize::from(on_record)..).unwrap_or_default(),
+            // The other arguments fill in the text of the first.
+            "error" if receiver.is_some() => args.get(..1).unwrap_or_default(),
+            _ => return false,
+        };
+        args.len() != c.argument_texts.len() || !checked.iter().all(is_plain)
+    });
+    of_record
+        .map(|o| o.source_anchor.start_line)
+        .or(of_call.map(|c| c.source_anchor.start_line))
+}
+
+/// Where `r` runs code that no site of the graph shows: a write to the database (the platform's
+/// global triggers), or a page's saving triggers. Or code of an app loaded without source
+/// (`unread_app`: whether one may use what the app of this id declares): a subscriber to an event
+/// or to a table's.
+fn unseen_code(
+    r: &ModelRoutine,
+    app: &str,
+    unread_app: &dyn Fn(Option<&str>) -> bool,
+) -> Option<(String, u32)> {
+    if r.declares_event() && unread_app(Some(app)) {
+        return Some((
+            format!("a subscriber in an app without source to {}", r.name),
+            r.declaration_start_line,
+        ));
+    }
+    let writes = |op: &str| {
+        matches!(
+            op.fold_identifier().as_str(),
+            "insert" | "modify" | "modifyall" | "delete" | "deleteall" | "rename"
+        )
+    };
+    let surely_temporary = |o: &crate::program::model::workspace::ModelRecordOperation| {
+        crate::program::body::features::temp_state_suppresses(o.temp_state.get(r))
+    };
+    let of_record = r.record_operations.iter().find(|o| {
+        let table = (o.table_id.as_deref()).and_then(crate::engine::ids::object_id_app_guid);
+        writes(&o.op) && (!surely_temporary(o) || unread_app(table))
+            || o.op.eq_fold_identifier("validate") && unread_app(table)
+    });
+    // Whatever the receiver: a page may be an array's element or what a call returns.
+    let of_call = r.call_sites.iter().find(|c| {
+        called(c).is_some_and(|(receiver, method)| {
+            let saves = match method.as_str() {
+                "saverecord" => true,
+                // `Update()` saves; the reading triggers run after the calling code has ended.
+                // A dialog's takes two arguments.
+                "update" => {
+                    c.argument_texts.len() < 2
+                        && (c.argument_texts.first()).is_none_or(|a| !a.eq_fold_identifier("false"))
+                }
+                m => writes(m),
+            };
+            // A bare name is a procedure's, but in a `with`.
+            saves && (receiver.is_some() || r.names_opaque)
+        })
+    });
+    let record = of_record.map(|o| {
+        let what = if writes(&o.op) && !surely_temporary(o) {
+            format!(
+                "a possible subscriber to the global database triggers, run by {}",
+                o.op
+            )
+        } else {
+            format!(
+                "a subscriber or a table extension in an app without source, run by {}",
+                o.op
+            )
+        };
+        (what, o.source_anchor.start_line)
+    });
+    record.or(of_call.map(|c| (c.callee_text.clone(), c.source_anchor.start_line)))
+}
+
+/// `page`, every page that shows it as a part, at any depth, and every page that one of these shows:
+/// they close together.
+fn pages_shown_together(g: &SitedGraph, ix: &Index<'_>, page: NodeIx) -> Vec<NodeIx> {
+    let mut pages = vec![page];
+    let part = |s: &u32| Some(&g.sites()[*s as usize]).filter(|st| st.via() == "part");
+    let grow = |pages: &mut Vec<NodeIx>, next: &dyn Fn(NodeIx) -> Vec<NodeIx>| {
+        let mut i = 0;
+        while let Some(&p) = pages.get(i) {
+            i += 1;
+            for q in next(p) {
+                if !pages.contains(&q) {
+                    pages.push(q);
+                }
+            }
+        }
+    };
+    grow(&mut pages, &|p| {
+        (g.sites_into(p).iter().filter_map(part).map(|st| st.from)).collect()
+    });
+    grow(&mut pages, &|p| {
+        (ix.sites_from(p).iter().filter_map(part).map(|st| st.to)).collect()
+    });
+    pages
+}
+
+/// Whether `name` runs as a page closes: the triggers and their events.
+fn closing_trigger(name: &str) -> bool {
+    closes_first(name) || matches!(name, "onclosepage" | "onclosepageevent")
+}
+
+/// Whether the closing trigger `name` runs before every `OnClosePage` of the same close.
+fn closes_first(name: &str) -> bool {
+    matches!(name, "onqueryclosepage" | "onqueryclosepageevent")
+}
+
+/// Whether `n` is the platform's event of a closing trigger: only its subscribers run code.
+fn closing_event(g: &SitedGraph, n: NodeIx) -> bool {
+    closing_routine(g, n).is_some_and(|name| name.ends_with("event"))
+}
+
+/// The name of `n`, a routine that runs as a page closes (ENG-1125).
+fn closing_routine(g: &SitedGraph, n: NodeIx) -> Option<&str> {
+    match &g.nodes[n as usize] {
+        Key::Routine(id) if id.enclosing_member_lc.is_none() => {
+            Some(&*id.name_lc).filter(|name| closing_trigger(name))
+        }
+        _ => None,
+    }
+}
+
+/// Whether some page shows `page` as a part.
+fn shown_as_part(g: &SitedGraph, page: NodeIx) -> bool {
+    g.sites_into(page)
+        .iter()
+        .any(|&s| g.sites()[s as usize].via() == "part")
+}
+
 /// The bits past a page whose `OnOpenPageEvent` a path with bits `ext` came from (ENG-322).
 fn past_open_event(ext: u8) -> u8 {
     let only_events = ext & PAGE == 0 || ext & PAGE_EVENT != 0;
@@ -1182,6 +1464,8 @@ pub(crate) struct PageOpeners {
     unseen_count: usize,
     /// Whether an error of an `OnInit` reaches such code again above ([`Visitor::any_page_open`]).
     any_run: bool,
+    /// [`Visitor::newly_judged`] of that walk.
+    newly_judged: bool,
 }
 
 /// How many openers an answer names.
@@ -1194,7 +1478,10 @@ impl PageOpeners {
         if let Some(kept) = slot.get() {
             return Cow::Borrowed(kept);
         }
-        let mut v = Visitor::new(CallersQuestion::InterceptErrors, cx, ix, Some(modal_only));
+        // Read by the pending writes question only.
+        let under_ignore = std::cell::OnceCell::new();
+        let q = CallersQuestion::InterceptErrors;
+        let mut v = Visitor::new(q, cx, ix, Some(modal_only), &under_ignore, Vec::new());
         let opts = WalkOptions {
             assume_no_dependents: true,
             cancel: cx.cancel,
@@ -1217,6 +1504,7 @@ impl PageOpeners {
                 .collect(),
             unseen_count: v.unseen.len(),
             any_run: v.any_page_open[0],
+            newly_judged: v.newly_judged,
             blocks: v.blocks,
         };
         // A walk that stopped early (cancelled, or at its limit) answers this question only.
@@ -1230,6 +1518,10 @@ impl PageOpeners {
 /// The walk's visitor: one per question.
 struct Visitor<'a, 'c> {
     q: CallersQuestion,
+    /// ENG-1116: what runs, and what may run, beside a trigger that roots.config.json names, and
+    /// the words for that entry.
+    config_runs: HashMap<NodeIx, String>,
+    config_may_run: HashMap<NodeIx, String>,
     cx: &'c CallersCx<'a>,
     ix: &'c Index<'a>,
     /// Each reached state's hops and parent.
@@ -1277,6 +1569,8 @@ struct Visitor<'a, 'c> {
     any_page_open: [bool; 2],
     /// The walk came to a page's code: a `no` is about a user in the client.
     met_page: bool,
+    /// A `no` rests on a trigger that ENG-1097 judges and master did not ([`judged_before`]).
+    newly_judged: bool,
     /// The pages an app that is not loaded may open ([`Self::past_page_code`]).
     open_pages: BTreeSet<String>,
     /// The state [`Self::eval`] is asked for, as the walk reached it: a witness's path starts there
@@ -1290,13 +1584,331 @@ struct Visitor<'a, 'c> {
     /// [`Self::any_page`]: the routines that open a page chosen at run time.
     openers: BTreeSet<String>,
     behavior_done: HashSet<NodeIx>,
-    /// ENG-942: `(key, detail, at)` of each subscriber left out because it commits its writes, and
-    /// (ENG-953) of each repeated call whose earlier pass committed them: a blocker when a routine
-    /// of the walk declares a commit behavior, which may stop that commit.
-    commit_skips: Vec<(String, String, Place)>,
     facts: HashMap<(NodeIx, usize), std::rc::Rc<CallerFacts>>,
     guards: crate::engine::resident::guards::GuardCache,
     page_stops: HashSet<SiteIx>,
+    /// The nodes [`Visitor::other_rows`] has judged.
+    rows_done: HashSet<NodeIx>,
+    /// [`Visitor::row_code_may_write`], per routine.
+    row_writes: HashMap<NodeIx, bool>,
+    /// Shared by an answer's walks ([`Visitor::commits_may_be_ignored`]).
+    under_ignore: &'c std::cell::OnceCell<IgnoreReaches>,
+    /// The kinds of [`AssumedLink`] that count as links that run ([`answer`]).
+    runs: Vec<AssumedLink>,
+    /// The routines whose `Commit` was trusted though an [`AssumedLink`] may switch it off.
+    relied: std::cell::RefCell<BTreeSet<NodeIx>>,
+    /// The routines whose `Commit` before the call was read as one that may do nothing (shown),
+    /// and what may switch it off.
+    stopped_commits: BTreeMap<String, String>,
+}
+
+/// ENG-1095: a link on the way down from a `CommitBehavior::Ignore` that may never run, or that
+/// may not carry the behavior along. An answer that rests on it says so.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum AssumedLink {
+    /// A page opened without `RunModal`: nobody measured whether the behavior holds in it. One
+    /// opened with `RunModal` is a known link: it holds for what runs as the page opens and for
+    /// what a user clicks (measured on BC 28, 2026-12-25).
+    OpenedPage,
+    /// A report, codeunit or other object an action's `RunObject` starts: nobody measured that
+    /// either. A page it opens is an [`Self::OpenedPage`].
+    ActionRun,
+    /// A call whose target is not known.
+    UnknownTarget,
+    /// A step a configured workflow runs ([`crate::program::impact_graph::configured_dispatch`]).
+    ConfiguredDispatch,
+    /// Code of an app that is not loaded calls in.
+    UnseenApp,
+}
+
+impl AssumedLink {
+    const ALL: [Self; 5] = [
+        Self::OpenedPage,
+        Self::ActionRun,
+        Self::UnknownTarget,
+        Self::ConfiguredDispatch,
+        Self::UnseenApp,
+    ];
+
+    /// The JSON `kind` and its words.
+    #[must_use]
+    pub fn names(self) -> (&'static str, &'static str) {
+        match self {
+            Self::OpenedPage => ("opened-page", "an opened page"),
+            Self::ActionRun => ("action-run", "an action's RunObject"),
+            Self::UnknownTarget => ("unknown-target", "a call whose target is not known"),
+            Self::ConfiguredDispatch => ("configured-dispatch", "a configured workflow step"),
+            Self::UnseenApp => ("unseen-app", "an app that is not loaded"),
+        }
+    }
+
+    fn of(g: &SitedGraph, s: SiteIx) -> Option<Self> {
+        let site = g.sites()[s as usize];
+        // The page, or (ENG-837) the event the call that opens it raises. A part is shown with
+        // its page, nobody opens it.
+        let opened = match site.via() {
+            "part" => None,
+            "platformEvent" => g.routine_object(site.to),
+            _ => g.object_node(site.to),
+        };
+        if g.is_configured_dispatch(s) {
+            Some(Self::ConfiguredDispatch)
+        } else if site.conf == Conf::Open {
+            Some(Self::UnknownTarget)
+        } else if opened.is_some_and(|o| o.kind == al_syntax::ir::ObjectKind::Page)
+            && !g.opens_page_modally(s)
+        {
+            Some(Self::OpenedPage)
+        } else if g.is_action_run(s) {
+            Some(Self::ActionRun)
+        } else {
+            None
+        }
+    }
+}
+
+/// One way a `CommitBehavior::Ignore` reaches a routine.
+#[derive(Clone, Copy)]
+struct IgnoreReach {
+    /// The routine that declares it, the hub of an app without source that may declare one, or
+    /// what an app that is not loaded calls.
+    from: NodeIx,
+    /// The app without source that may declare one above `from`.
+    unread: Option<crate::program::node::AppRef>,
+    /// The first [`AssumedLink`] on the way and its site; `None` when known calls alone get there.
+    link: Option<(AssumedLink, Option<SiteIx>)>,
+    /// The first `RunModal` of a page on the way.
+    modal: Option<SiteIx>,
+}
+
+/// Per node: one known way, or else one per kind of first uncertain link.
+type IgnoreReaches = HashMap<NodeIx, Vec<IgnoreReach>>;
+
+/// Every node a declared `CommitBehavior::Ignore` may reach. A link the declaring procedure makes
+/// itself is what its attribute is there for, so it counts as known, a call to an unknown target
+/// included. An app without source may declare one nobody can see, so it counts as known too.
+/// A background start opens a session of its own.
+fn ignore_reaches(g: &SitedGraph, ix: &Index<'_>, no_dependents: bool) -> IgnoreReaches {
+    // From the graph: the model leaves out dependency code the workspace does not call.
+    let mut seeds = g.ignores_commits().to_vec();
+    let mut out: IgnoreReaches = HashMap::new();
+    let mut later: BTreeMap<AssumedLink, Vec<(NodeIx, IgnoreReach)>> = BTreeMap::new();
+    // What code outside the program may enter by itself, but for the `EXT_*` procedures.
+    let mut entries = g.outside_entries().to_vec();
+    // What an app without source may enter in the apps it depends on, or is itself.
+    let mut callable: Vec<NodeIx> = Vec::new();
+    for (n, key) in g.nodes.iter().enumerate() {
+        let n = n as NodeIx;
+        let outside = flag::EXT_PUBLIC | flag::EXT_PROTECTED | flag::EXT_FRIEND;
+        let mut assume = |kind: AssumedLink| {
+            let link = Some((kind, None));
+            later.entry(kind).or_default().push((
+                n,
+                IgnoreReach {
+                    from: n,
+                    unread: None,
+                    link,
+                    modal: None,
+                },
+            ));
+        };
+        if let Key::Hub(Hub::Callbacks(_)) = key {
+            seeds.push(n);
+        } else if key.object().is_some() {
+            entries.push(n);
+        } else if g.flags(n) & outside != 0 {
+            callable.push(n);
+            if !no_dependents {
+                assume(AssumedLink::UnseenApp);
+            }
+        }
+        // The callers the walk itself cannot see, whoever depends on the app: they keep a `no`
+        // out where the walk gets there, and a `Commit` stops it before.
+        for hidden in g.hidden_callers(n) {
+            assume(match *hidden {
+                "expressionCaller" => AssumedLink::UnknownTarget,
+                _ => AssumedLink::UnseenApp,
+            });
+        }
+    }
+    if !no_dependents {
+        let link = Some((AssumedLink::UnseenApp, None));
+        (later.entry(AssumedLink::UnseenApp).or_default()).extend(entries.iter().map(|&from| {
+            let (unread, modal) = (None, None);
+            let reach = IgnoreReach {
+                from,
+                unread,
+                link,
+                modal,
+            };
+            (from, reach)
+        }));
+    }
+    callable.extend(entries);
+    // The declaring procedures, and the hubs that stand for their own unknown targets.
+    let mut own: HashSet<NodeIx> = seeds.iter().copied().collect();
+    let mut todo: std::collections::VecDeque<NodeIx> = seeds.iter().copied().collect();
+    let start = |from: NodeIx, unread: Option<crate::program::node::AppRef>| {
+        let (link, modal) = (None, None);
+        let reach = IgnoreReach {
+            from,
+            unread,
+            link,
+            modal,
+        };
+        (from, vec![reach])
+    };
+    out.extend(seeds.into_iter().map(|n| match g.nodes.get(n as usize) {
+        Some(Key::Hub(Hub::Callbacks(app))) => start(n, Some(*app)),
+        _ => start(n, None),
+    }));
+    // The graph's callbacks are what an app without source calls back; it also calls what the
+    // apps it depends on declare.
+    let calls = g.unread_apps().flat_map(|app| {
+        let of = move |n: &NodeIx| g.node_app(*n).is_some_and(|of| g.callable_from(app, of));
+        callable.iter().copied().filter(of).map(move |n| (app, n))
+    });
+    for (app, n) in g.calls_back().iter().copied().chain(calls) {
+        if !out.contains_key(&n) {
+            out.extend([start(n, Some(app))]);
+            todo.push_back(n);
+        }
+    }
+    let onward = |n: NodeIx| {
+        (ix.sites_from(n).iter().copied())
+            .filter(|&s| g.sites()[s as usize].boundary != Boundary::Background)
+    };
+    while let Some(n) = todo.pop_front() {
+        let reach = out[&n][0];
+        for s in onward(n) {
+            let to = g.sites()[s as usize].to;
+            let link = AssumedLink::of(g, s);
+            if let Some(kind) = link.filter(|_| !own.contains(&n)) {
+                let link = Some((kind, Some(s)));
+                later
+                    .entry(kind)
+                    .or_default()
+                    .push((to, IgnoreReach { link, ..reach }));
+            } else if let std::collections::hash_map::Entry::Vacant(e) = out.entry(to) {
+                let modal = reach.modal.or(g.opens_page_modally(s).then_some(s));
+                e.insert(vec![IgnoreReach { modal, ..reach }]);
+                todo.push_back(to);
+                if link == Some(AssumedLink::UnknownTarget)
+                    && matches!(g.nodes.get(to as usize), Some(Key::Hub(_)))
+                {
+                    own.insert(to);
+                }
+            }
+        }
+    }
+    let known: HashSet<NodeIx> = out.keys().copied().collect();
+    for kind in AssumedLink::ALL {
+        let mut seen: HashSet<NodeIx> = HashSet::new();
+        let mut todo = std::collections::VecDeque::from(later.remove(&kind).unwrap_or_default());
+        while let Some((n, reach)) = todo.pop_front() {
+            if known.contains(&n) || !seen.insert(n) {
+                continue;
+            }
+            out.entry(n).or_default().push(reach);
+            todo.extend(onward(n).map(|s| (g.sites()[s as usize].to, reach)));
+        }
+    }
+    out
+}
+
+/// `under the CommitBehavior::Ignore of X`, or who may call in under one; after it
+/// `, in a page opened with RunModal (a.al:5)` and `, through an opened page (a.al:7)`.
+fn reach_words(g: &SitedGraph, ix: &Index<'_>, r: &IgnoreReach) -> String {
+    let at = |s: SiteIx| {
+        let site = g.sites()[s as usize];
+        match site.anchor.map(|a| anchor_place(g, site.from, &a)) {
+            Some((file, line)) => format!("{file}:{line}"),
+            None => format!("in {}", ix.display(g, site.from)),
+        }
+    };
+    let mut words = match (r.unread, r.link) {
+        (Some(app), _) => format!(
+            "if code of {}, loaded without source, starts the path there under \
+             CommitBehavior::Ignore",
+            g.app_identity(app).1
+        ),
+        (_, Some((AssumedLink::UnseenApp, None)))
+            if g.hidden_callers(r.from).contains(&"unboundSubscriber") =>
+        {
+            let events: BTreeSet<String> = (ix.rows_of(g, r.from).iter())
+                .flat_map(|row| &row.attributes_parsed)
+                .filter(|a| a.name.eq_fold_identifier("eventsubscriber"))
+                .filter_map(|a| Some(format!("{} {}", a.args.get(1)?.text, a.args.get(2)?.text)))
+                .collect();
+            let event = if events.is_empty() {
+                "an event".to_string()
+            } else {
+                Vec::from_iter(events).join(" or ")
+            };
+            format!(
+                "if {event}, which {} subscribes to, is raised by an app that is not loaded, \
+                 under CommitBehavior::Ignore",
+                ix.display(g, r.from)
+            )
+        }
+        (_, Some((kind, None))) => format!(
+            "if {} calls {} under CommitBehavior::Ignore",
+            match kind {
+                AssumedLink::UnseenApp => "an app that is not loaded",
+                _ => "an expression outside a routine",
+            },
+            ix.display(g, r.from)
+        ),
+        _ => format!(
+            "under the CommitBehavior::Ignore of {}",
+            ix.display(g, r.from)
+        ),
+    };
+    if let Some(s) = r.modal {
+        words += &format!(", in a page opened with RunModal ({})", at(s));
+    }
+    if let Some((kind, Some(s))) = r.link {
+        words += &format!(", through {} ({})", kind.names().1, at(s));
+    }
+    words
+}
+
+/// ENG-1095: the `Commit`s a `no` trusts though a `CommitBehavior::Ignore` may switch them off
+/// over one kind of [`AssumedLink`].
+#[derive(Clone, Debug)]
+pub struct CommitAssumption {
+    pub kind: AssumedLink,
+    /// The routines whose `Commit` is trusted.
+    pub count: usize,
+    /// At most [`BLOCKER_SAMPLES`].
+    pub examples: Vec<String>,
+}
+
+/// The assumptions of the routines a walk [`Visitor::relied`] on, by kind.
+fn commit_assumptions(v: &Visitor<'_, '_>) -> Vec<CommitAssumption> {
+    let Some(under) = v.under_ignore.get() else {
+        return Vec::new();
+    };
+    let g = v.cx.g;
+    let relied = v.relied.borrow();
+    (AssumedLink::ALL.into_iter())
+        .filter(|kind| !v.runs.contains(kind))
+        .filter_map(|kind| {
+            let of_kind: Vec<String> = (relied.iter())
+                .flat_map(|n| under[n].iter().map(move |r| (*n, r)))
+                .filter(|(_, r)| r.link.is_some_and(|(k, _)| k == kind))
+                .map(|(n, r)| {
+                    let who = v.ix.display(g, n);
+                    format!("the Commit in {who}, {}", reach_words(g, v.ix, r))
+                })
+                .collect();
+            (!of_kind.is_empty()).then(|| CommitAssumption {
+                kind,
+                count: of_kind.len(),
+                examples: of_kind.into_iter().take(BLOCKER_SAMPLES).collect(),
+            })
+        })
+        .collect()
 }
 
 impl<'a, 'c> Visitor<'a, 'c> {
@@ -1305,9 +1917,13 @@ impl<'a, 'c> Visitor<'a, 'c> {
         cx: &'c CallersCx<'a>,
         ix: &'c Index<'a>,
         any_page: Option<bool>,
+        under_ignore: &'c std::cell::OnceCell<IgnoreReaches>,
+        runs: Vec<AssumedLink>,
     ) -> Self {
         Visitor {
             q,
+            config_runs: HashMap::new(),
+            config_may_run: HashMap::new(),
             cx,
             ix,
             hops: HashMap::new(),
@@ -1336,13 +1952,19 @@ impl<'a, 'c> Visitor<'a, 'c> {
             unrecognized: BTreeSet::new(),
             nodes: HashSet::new(),
             behavior_done: HashSet::new(),
-            commit_skips: Vec::new(),
             facts: HashMap::new(),
             guards: Default::default(),
             page_stops: HashSet::new(),
+            rows_done: HashSet::new(),
+            row_writes: HashMap::new(),
+            under_ignore,
+            runs,
+            relied: Default::default(),
+            stopped_commits: BTreeMap::new(),
             any_page,
             any_page_open: [false; 2],
             met_page: false,
+            newly_judged: false,
             open_pages: BTreeSet::new(),
             walked: None,
             unsure_test: None,
@@ -1909,14 +2531,8 @@ impl<'a, 'c> Visitor<'a, 'c> {
                 bits |= UNCERTAIN;
             }
             if !before && !bulk && pass_commits {
-                // What it wrote for the record before is committed.
-                if table.is_some() || unknown || cone.arms.may_write(e.to) {
-                    self.commit_skips.push((
-                        key,
-                        format!("{who}, may write, and the loop commits, under a CommitBehavior"),
-                        at.clone(),
-                    ));
-                }
+                // What it wrote for the record before is committed. Where a CommitBehavior may stop
+                // that Commit, the loop rule of `eval_pending` says so: it reads subscribers too.
                 continue;
             }
             let doubt = match table {
@@ -1940,11 +2556,18 @@ impl<'a, 'c> Visitor<'a, 'c> {
                     continue;
                 }
                 Some(_) if self.commits_its_writes(e.to) => {
-                    self.commit_skips.push((
-                        key,
-                        format!("{who}, writes and commits, under a CommitBehavior above it"),
-                        at.clone(),
-                    ));
+                    let nodes = (ix.by_id.get(e.to))
+                        .map(|s| self.cx.g.nodes_with_stable_id(&s.stable_routine_id))
+                        .unwrap_or_default();
+                    if let Some(n) = nodes.into_iter().find(|n| self.commits_may_be_ignored(*n)) {
+                        let why = self.ignore_words(n);
+                        self.block(
+                            "effects-incomplete",
+                            key,
+                            format!("{who}, writes and commits: {STOPPED_COMMIT}, {why}"),
+                            at.clone(),
+                        );
+                    }
                     continue;
                 }
                 Some(_) => "writes and may commit",
@@ -1972,7 +2595,7 @@ impl<'a, 'c> Visitor<'a, 'c> {
     }
 
     /// ENG-942: whether subscriber `id`, which writes and may commit, surely commits after its
-    /// last write, unless a caller's `[CommitBehavior]` stops it ([`Self::commit_skips`]).
+    /// last write, unless a caller's `[CommitBehavior]` stops it ([`Self::commits_may_be_ignored`]).
     /// Asked for few routines, so it reads the model's edges once each.
     fn commits_its_writes(&self, id: &str) -> bool {
         let Some(sub) = self.ix.by_id.get(id).copied() else {
@@ -1984,6 +2607,13 @@ impl<'a, 'c> Visitor<'a, 'c> {
         if self.ix.collided.contains(id) || !calls.keeps(sub) || held {
             return false;
         }
+        crate::engine::l5::pending_writes::commits_last(sub, &self.write_sites(sub))
+    }
+
+    /// The sites of `sub` that may write a record that is not surely temporary, or call what does.
+    fn write_sites(&self, sub: &'a ModelRoutine) -> BTreeSet<&'a str> {
+        let id = sub.id.as_str();
+        let calls = &self.ix.model.calls;
         let own = sub
             .record_operations
             .iter()
@@ -2011,12 +2641,10 @@ impl<'a, 'c> Visitor<'a, 'c> {
                 !call.is_some_and(|c| is_checked_run(c, row))
             })
             .map(|e| e.callsite_id.as_str());
-        let writes = own
-            .chain(stored.map(|c| c.id.as_str()))
+        own.chain(stored.map(|c| c.id.as_str()))
             .chain(called)
             .map(statement_site)
-            .collect();
-        crate::engine::l5::pending_writes::commits_last(sub, &writes)
+            .collect()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2301,6 +2929,7 @@ impl<'a, 'c> Visitor<'a, 'c> {
             unknown: self.cx.unknown,
             passed: Some(&handed),
             buffers: None,
+            wants_keyword: true,
         };
         let target = body.id().to_string();
         // ENG-382 (design §4.1): the sites that may run unknown code (it may commit) are
@@ -2315,7 +2944,15 @@ impl<'a, 'c> Visitor<'a, 'c> {
                 .map(|(_, id, _)| statement_site(id).to_string()),
         );
         let may_ids: BTreeSet<&str> = may.iter().map(String::as_str).collect();
-        let rep: Before = sites_before_may(r, &[target.as_str()], false, true, &may_ids);
+        let mut rep: Before = sites_before_may(r, &[target.as_str()], false, true, &may_ids);
+        // ENG-1095: a Commit before the site is only a may-clear where a CommitBehavior may stop it.
+        if rep.committed && self.commits_may_be_ignored(c) {
+            let commits = commit_sites(r);
+            let with: BTreeSet<&str> = may_ids.union(&commits).copied().collect();
+            rep = sites_before_may(r, &[target.as_str()], false, false, &with);
+            let why = self.ignore_words(c);
+            self.stopped_commits.insert(display.clone(), why);
+        }
         if rep.all {
             self.block(
                 "order-unknown",
@@ -2328,7 +2965,7 @@ impl<'a, 'c> Visitor<'a, 'c> {
             );
             // ENG-382 review: with no order read, unknown code in this frame may have ended
             // what the frames above opened.
-            if !may.is_empty() {
+            if !may_ids.is_empty() {
                 bits |= UNCERTAIN;
             }
             return SiteEval { stop: None, bits };
@@ -2652,35 +3289,28 @@ impl<'a, 'c> Visitor<'a, 'c> {
                         || crate::program::model::program_calls::dataset_op_callsite(&o.id)
                             .is_some()
                 });
-            let kept = from.ext & LATER_IF_KEPT != 0;
-            if (left || kept) && (rep.repeats || per_record) {
-                if !left || !per_record && commits_later_in_pass(r, target_site) {
-                    self.commit_skips.push((
-                        format!("{display}#{target}~pass"),
-                        format!(
-                            "{display}: a write from an earlier pass may still be open, if a \
-                             CommitBehavior stops the Commit after it"
-                        ),
-                        at.clone(),
-                    ));
-                } else {
-                    self.block(
-                        "effects-incomplete",
-                        format!("{display}#{target}~again"),
-                        format!(
-                            "{display}: a write from an earlier pass may still be open when this \
-                             call runs again"
-                        ),
-                        at.clone(),
-                    );
-                }
+            if left
+                && (rep.repeats || per_record)
+                && (per_record
+                    || !commits_later_in_pass(r, target_site)
+                    || self.commits_may_be_ignored(c))
+            {
+                self.block(
+                    "effects-incomplete",
+                    format!("{display}#{target}~again"),
+                    format!(
+                        "{display}: a write from an earlier pass may still be open when this \
+                         call runs again"
+                    ),
+                    at.clone(),
+                );
             }
             let mut writes: BTreeSet<&str> = facts.writes.iter().map(String::as_str).collect();
             // An unknown codeunit's checked run ends its own transaction too.
-            writes.extend(may_ids.iter().filter(|id| {
+            writes.extend(may.iter().map(String::as_str).filter(|id| {
                 !r.call_sites
                     .iter()
-                    .any(|c| c.id == **id && is_checked_run(c, None))
+                    .any(|c| c.id == *id && is_checked_run(c, None))
             }));
             if left {
                 writes.insert(target_site);
@@ -2689,10 +3319,8 @@ impl<'a, 'c> Visitor<'a, 'c> {
             }
             // A Commit on the way to the site ends the walk below, whatever is left here; one
             // before the loop ends nothing for its next pass (above).
-            if !writes.is_empty() && !commits_last(r, &writes) {
+            if !writes.is_empty() && (!commits_last(r, &writes) || self.commits_may_be_ignored(c)) {
                 bits |= LATER;
-            } else if kept || !writes.is_empty() {
-                bits |= LATER_IF_KEPT;
             }
         }
         // A Commit before the site: callers above have nothing pending at R
@@ -3090,6 +3718,146 @@ impl<'a, 'c> Visitor<'a, 'c> {
         f
     }
 
+    /// ENG-1095: the walk takes each trigger to run once, and alone. Where it reaches one of a
+    /// report or XMLport with nothing pending, an earlier row or another trigger of the object may
+    /// still have written. Only ever `unknown`: the order of the triggers is not read. A `Commit`
+    /// that surely runs before the call stops the walk below the trigger. Whether a page's rows
+    /// share a transaction is not measured (ENG-1111).
+    fn other_rows(&mut self, n: NodeIx) {
+        if self.q != CallersQuestion::PendingWrites
+            || !self.rows_done.insert(n)
+            || !self.is_row_trigger(n)
+            || !self.object_may_write(n)
+        {
+            return;
+        }
+        let d = self.ix.display(self.cx.g, n);
+        self.block(
+            "effects-incomplete",
+            format!("{d}~row"),
+            format!(
+                "{d}: an earlier row, or another trigger of the same object, may have written \
+                 before this call"
+            ),
+            None,
+        );
+    }
+
+    /// Any trigger of a report or XMLport: its rows run beside the ones that run once.
+    fn is_row_trigger(&self, n: NodeIx) -> bool {
+        use al_syntax::ir::ObjectKind::{Report, ReportExtension, XmlPort};
+        let g = self.cx.g;
+        matches!(g.nodes.get(n as usize), Some(Key::Routine(id))
+            if matches!(id.object.kind, Report | ReportExtension | XmlPort))
+            && (self.ix.rows_of(g, n).iter().any(|r| r.kind == "trigger")
+                || (g.sites_into(n).iter())
+                    .any(|&s| g.sites()[s as usize].boundary == Boundary::Lifecycle))
+    }
+
+    /// Whether the rows of the object of `n` ([`Self::is_row_trigger`]) may write to a record that
+    /// is not surely temporary. What the graph does not list may write.
+    fn object_may_write(&mut self, n: NodeIx) -> bool {
+        use al_syntax::ir::ObjectKind::{Report, XmlPort};
+        let g = self.cx.g;
+        let ix = self.ix;
+        // The report or XMLport itself: an extension's trigger hangs on its base.
+        let objects: BTreeSet<NodeIx> = g
+            .sites_into(n)
+            .iter()
+            .map(|&s| g.sites()[s as usize])
+            .filter(|s| s.boundary == Boundary::Lifecycle)
+            .map(|s| s.from)
+            .filter(|&o| {
+                matches!(&g.nodes[o as usize], Key::Object(id)
+                    if matches!(id.kind, Report | XmlPort))
+            })
+            .collect();
+        if objects.is_empty() || objects.iter().any(|&o| g.rows_may_write_unseen(o)) {
+            return true;
+        }
+        let mut members: BTreeSet<NodeIx> = objects
+            .iter()
+            .flat_map(|&o| ix.sites_from(o))
+            .map(|&s| g.sites()[s as usize])
+            .filter(|s| s.boundary == Boundary::Lifecycle)
+            .map(|s| s.to)
+            .filter(|&t| self.is_row_trigger(t))
+            .collect();
+        for (t, event) in objects.iter().flat_map(|&o| g.row_code(o)) {
+            if event {
+                // The publisher runs nothing itself, its subscribers do.
+                members.extend((ix.sites_from(t).iter()).map(|&s| g.sites()[s as usize].to));
+            } else {
+                members.insert(t);
+            }
+        }
+        members.into_iter().any(|t| self.row_code_may_write(t))
+    }
+
+    fn row_code_may_write(&mut self, t: NodeIx) -> bool {
+        if let Some(&known) = self.row_writes.get(&t) {
+            return known;
+        }
+        let handed = self.cx.handed;
+        let rows = self.ix.rows_of(self.cx.g, t);
+        // No row: the model left its body out.
+        let mut may = rows.is_empty();
+        for r in rows {
+            let facts = self.caller_facts(t, r);
+            let own = facts.fwd.iter();
+            let fwd: ForwardSites<'_> = HashMap::from([(
+                r.id.as_str(),
+                own.map(|(s, t)| (s.as_deref(), t.as_str())).collect(),
+            )]);
+            let pcx = PendingCtx {
+                fwd: &fwd,
+                routines: &self.ix.by_id,
+                summaries: self.cx.summaries,
+                cone_derived: self.cx.cone_derived,
+                collided: &self.ix.collided,
+                clean: None,
+                unknown: self.cx.unknown,
+                passed: Some(&handed),
+                buffers: None,
+                // The keyword is asked for only because of the rows judged here.
+                wants_keyword: false,
+            };
+            let whole = sites_before(r, &[], true);
+            // The search names the unknown calls it meets, but no operation of `r` whose trigger
+            // nobody read.
+            may |= (self.cx.unknown).is_some_and(|u| u.reach.contains(r.id.as_str()))
+                || pending_of(r, &whole, &[], &pcx).may_write();
+        }
+        self.row_writes.insert(t, may);
+        may
+    }
+
+    /// ENG-1095: whether routine `n` may run under a `CommitBehavior::Ignore`, its own or one of a
+    /// routine above it: its `Commit` then ends nothing. The search stops at a `Commit`, so it
+    /// never meets such a caller by itself. One that gets there only over a link nobody can say
+    /// runs ([`AssumedLink`]) counts when it is in [`Self::runs`]; else `n` is noted as relied on.
+    fn commits_may_be_ignored(&self, n: NodeIx) -> bool {
+        let under = self
+            .under_ignore
+            .get_or_init(|| ignore_reaches(self.cx.g, self.ix, self.cx.assume_no_dependents));
+        let Some(reaches) = under.get(&n) else {
+            return false;
+        };
+        let ignored =
+            (reaches.iter()).any(|r| r.link.is_none_or(|(kind, _)| self.runs.contains(&kind)));
+        if !ignored {
+            self.relied.borrow_mut().insert(n);
+        }
+        ignored
+    }
+
+    /// How a `CommitBehavior::Ignore` reaches `n`, in words: the procedure, and the uncertain
+    /// link on the way.
+    fn ignore_words(&self, n: NodeIx) -> String {
+        let reach = self.under_ignore.get().and_then(|u| u.get(&n)?.first());
+        reach.map_or_else(String::new, |r| reach_words(self.cx.g, self.ix, r))
+    }
+
     fn commit_rows(&mut self, n: NodeIx) {
         if self.q != CallersQuestion::PendingWrites || !self.behavior_done.insert(n) {
             return;
@@ -3159,6 +3927,21 @@ impl ConeVisitor for Visitor<'_, '_> {
         }
         if !pending {
             self.commit_rows(s.node);
+            self.other_rows(s.node);
+        }
+        if self.q == CallersQuestion::NonInteractive
+            && let Some(by) = self.config_may_run.get(&s.node)
+        {
+            let d = self.ix.display(self.cx.g, s.node);
+            use crate::program::impact_graph::project::Key;
+            let why = match &self.cx.g.nodes[s.node as usize] {
+                Key::Routine(r) if r.request_page => {
+                    "whether a request page's trigger runs depends on how the object is started"
+                }
+                _ => "it was not measured whether this trigger runs then",
+            };
+            let detail = format!("{d} may run without a user too: {by}, and {why}");
+            self.block("publication-unknown", d, detail, None);
         }
     }
 
@@ -3171,7 +3954,7 @@ impl ConeVisitor for Visitor<'_, '_> {
         let what = match ch {
             HiddenChannel::Universal => "the universal hub (a caller of every node)".to_string(),
             HiddenChannel::Flag("expressionCaller") => {
-                "an expression outside a routine may call it".to_string()
+                "an expression al-sem does not follow may call it".to_string()
             }
             HiddenChannel::Flag(f) => f.to_string(),
         };
@@ -3298,6 +4081,9 @@ impl ConeVisitor for Visitor<'_, '_> {
                 None
             };
         }
+        if self.exits_for_its_record(from, site) {
+            return None;
+        }
         if intercept && (is_page(g, st.to) || page_routine_name(g, st.to).is_some()) {
             if g.is_page_run_hub(st.from) {
                 self.any_page_open[usize::from(from.ext & MODAL_ONLY != 0)] = true;
@@ -3317,7 +4103,7 @@ impl ConeVisitor for Visitor<'_, '_> {
         if self.q == CallersQuestion::PendingWrites && from.ext & PENDING != 0 {
             // A write is pending on this path already: follow it only to
             // count the entries it reaches.
-            return Some(from.ext & !LATER_BITS);
+            return Some(from.ext & !LATER);
         }
         // sol rebase review P2: with only a candidate pending ([`CANDIDATE`]) the sites above
         // are evaluated for a firm write; past a stop none can be, and the candidate stays
@@ -3326,7 +4112,7 @@ impl ConeVisitor for Visitor<'_, '_> {
         let key = if self.past_a_page(from) {
             (site, from.ext, from.tier == Tier::OnlyOpen)
         } else {
-            (site, from.ext & (UNCERTAIN | LATER_BITS), false)
+            (site, from.ext & (UNCERTAIN | LATER), false)
         };
         let e = match self.evals.get(&key) {
             Some(e) => e.clone(),
@@ -3342,19 +4128,35 @@ impl ConeVisitor for Visitor<'_, '_> {
             }
         };
         if e.stop.is_some() {
-            return candidate.then_some(from.ext & !LATER_BITS | PENDING | UNCERTAIN);
+            return candidate.then_some(from.ext & !LATER | PENDING | UNCERTAIN);
         }
         let read = e.bits & LATER_READ != 0;
-        let ext = if read {
-            from.ext & !LATER_BITS
-        } else {
-            from.ext
-        };
+        let ext = if read { from.ext & !LATER } else { from.ext };
         Some(ext | e.bits & !LATER_READ)
     }
 }
 
 impl Visitor<'_, '_> {
+    /// ENG-1092: whether `site` raises a table event for a record that every caller hands over as a
+    /// temporary one, and the subscriber `from` came from exits for that. The walk itself stops only where
+    /// the operation's own record is temporary (`reverse::site_guard`).
+    fn exits_for_its_record(&self, from: WalkState, site: SiteIx) -> bool {
+        use crate::program::table_event_guard::EntryExits;
+        let temporary = &self.ix.model.calls.temporary_operations;
+        if from.guard & EntryExits::TEMPORARY_REC.bits() == 0 || temporary.is_empty() {
+            return false;
+        }
+        let g = self.cx.g;
+        let st = &g.sites()[site as usize];
+        let Some(a) = st.anchor.filter(|_| st.boundary != Boundary::EventDispatch) else {
+            return false;
+        };
+        let unit = g.unit(a.unit);
+        let rows = self.ix.rows_of(g, st.from).into_iter();
+        let mut bodies = rows.filter_map(|r| body_site(r, unit, &a));
+        bodies.any(|b| matches!(b, BodySite::Record(o) if temporary.contains(&o.id)))
+    }
+
     /// Whether the path to `s` passed from a page's code to whoever opens the page (ENG-322).
     fn past_a_page(&self, s: WalkState) -> bool {
         self.any_page.is_some() || self.q == CallersQuestion::InterceptErrors && s.ext & PAGE != 0
@@ -3381,10 +4183,22 @@ impl Visitor<'_, '_> {
                         Some(Some(on | MODAL_ONLY))
                     }
                     "onopenpageevent" if of_page => Some(Some(past_open_event(from.ext))),
-                    "onaftergetrecord" | "onqueryclosepage" | "onclosepage" if of_page && own => {
+                    // Not measured in a part. A page's own `OnAction` there stays as it was.
+                    "onqueryclosepage" | "onclosepage" | "onaction"
+                        if (id.object.kind == ObjectKind::PageExtension
+                            || own && id.name_lc != "onaction")
+                            && shown_as_part(g, st.from) =>
+                    {
+                        None
+                    }
+                    // Buttons E4 and E5 for an extension's, E3 for its action's.
+                    "onqueryclosepage" | "onclosepage"
+                        if of_page && is_page_kind(id.object.kind) =>
+                    {
                         Some(None)
                     }
-                    "onaction" if own => Some(None),
+                    "onaction" if is_page_kind(id.object.kind) => Some(None),
+                    _ if user_step(id, st.via(), shown_as_part(g, st.from)) => Some(None),
                     _ => None,
                 }
             }
@@ -3395,6 +4209,11 @@ impl Visitor<'_, '_> {
             // What an action or a lookup runs: the platform runs it, with no code around it.
             _ => Some(None),
         };
+        if next == Some(None)
+            && matches!(&g.nodes[st.to as usize], Key::Routine(id) if !judged_before(id))
+        {
+            self.newly_judged = true;
+        }
         let d = self.ix.display(g, st.to);
         // A page the action opens has a check of its own, at its trigger.
         if !is_page(g, st.to)
@@ -3443,6 +4262,105 @@ impl Visitor<'_, '_> {
             );
         }
         next
+    }
+
+    /// ENG-1097: code that opened the page under `ErrorBehavior::Collect` gets a collectible error of
+    /// these triggers (web client, 2026-12-25), and nobody looks for such code yet (ENG-1122). So
+    /// blocks the `no` when `roots`, or code below, may raise one, or when not all of it was read.
+    fn collectible_below(&mut self, roots: &[NodeIx]) {
+        use crate::program::impact_graph::project::Key;
+        use al_syntax::ir::ObjectKind::{Page, Report, XmlPort};
+        let g = self.cx.g;
+        let mut seen: HashSet<NodeIx> = roots.iter().copied().collect();
+        let mut todo: std::collections::VecDeque<NodeIx> = roots.iter().copied().collect();
+        // Not whole in the model. A page's, a report's and an XMLport's own expressions run code too.
+        let not_whole = |n: NodeIx| {
+            let rows = self.ix.rows_of(g, n);
+            match &g.nodes[n as usize] {
+                Key::Hub(_) => true,
+                Key::Object(id) | Key::Start(id, _)
+                    if matches!(id.kind, Page | Report | XmlPort) =>
+                {
+                    true
+                }
+                _ if g.flags(n) & flag::SYMBOL_ONLY != 0 => true,
+                Key::Routine(_) if rows.is_empty() => !g.is_platform_publisher(n),
+                _ => (rows.iter()).any(|r| {
+                    (r.parse_incomplete || !r.body_available || r.statement_tree.is_none())
+                        && !r.object_type.eq_fold_identifier("interface")
+                }),
+            }
+        };
+        let row_place = |r: &ModelRoutine, line: u32| -> Place {
+            Some((r.source_anchor.source_unit_id.to_string(), line + 1))
+        };
+        // What was not read first, and where.
+        let mut unread: Option<(String, Place)> =
+            (roots.iter().find(|&&n| not_whole(n))).map(|&n| {
+                let row = self.ix.rows_of(g, n).first().copied();
+                let place = row.and_then(|r| row_place(r, r.declaration_start_line));
+                (self.ix.display(g, n), place)
+            });
+        while let Some(n) = todo.pop_front() {
+            let rows = self.ix.rows_of(g, n);
+            for &s in self.ix.sites_from(n) {
+                let st = &g.sites()[s as usize];
+                if st.boundary == Boundary::Background {
+                    continue;
+                }
+                // An app without source may implement the interface too.
+                let open = st.via() == "interface" && g.unread_apps().next().is_some();
+                let target = not_whole(st.to);
+                if unread.is_none() && (open || target) {
+                    let file = rows
+                        .first()
+                        .map(|r| r.source_anchor.source_unit_id.to_string());
+                    let d = self.ix.display(g, st.to);
+                    let what = if target {
+                        d
+                    } else {
+                        format!("another implementer of the interface, called as {d}")
+                    };
+                    unread = Some((what, file.zip(st.line())));
+                }
+                if !matches!(g.nodes[st.to as usize], Key::Hub(_)) && seen.insert(st.to) {
+                    todo.push_back(st.to);
+                }
+            }
+            let app = g.node_app(n).map(|a| g.app_identity(a).0);
+            for r in rows {
+                let found = (r.statement_tree.as_deref())
+                    .and_then(|t| may_collect_line(t, r.declaration_start_line))
+                    .or_else(|| check_may_collect(r));
+                if let Some(line) = found {
+                    let d = self.ix.display(g, n);
+                    let why = format!(
+                        "{d} may raise an error that can be collected: alsem does not judge yet who \
+                         collects it"
+                    );
+                    self.block("client-not-judged", d, why, row_place(r, line));
+                    return;
+                }
+                if unread.is_none() {
+                    let app = app.as_deref().unwrap_or("");
+                    let unknown = (r.call_sites.iter())
+                        .find(|c| {
+                            (self.cx.unknown).is_some_and(|u| u.sites.contains(c.id.as_str()))
+                        })
+                        .map(|c| (c.callee_text.clone(), c.source_anchor.start_line));
+                    unread = unknown
+                        .or_else(|| unseen_code(r, app, &|of| g.unread_app_may_use(of)))
+                        .map(|(what, line)| (what, row_place(r, line)));
+                }
+            }
+        }
+        if let Some((what, at)) = unread {
+            let why = format!(
+                "not all code below was read (first: {what}): it may raise an error that can be \
+                 collected, and alsem does not judge yet who collects it"
+            );
+            self.block("client-not-judged", what, why, at);
+        }
     }
 
     /// A trap past a page's own trigger ([`past_a_page_trigger`]): neither a witness nor a `no`.
@@ -3527,7 +4445,146 @@ impl Visitor<'_, '_> {
         if self.q != CallersQuestion::InterceptErrors && self.page_stops.insert(site) {
             *self.stopped.entry("page-event").or_default() += 1;
         }
+        if self.q == CallersQuestion::PendingWrites && from.ext & PENDING == 0 {
+            self.closed_before(from, site);
+        }
         true
+    }
+
+    /// ENG-1125: what the page's other closing triggers, and those of the pages shown with it, may leave
+    /// open in the closing trigger that `site` runs. Every `OnQueryClosePage` runs before every
+    /// `OnClosePage`; the order among those of one name was not measured. Proven only for a page's own
+    /// `OnQueryClosePage`, with a write that reaches an `exit(true)`.
+    ///
+    /// Measured in the BC 28.0 web client, 2026-12-25: that write is open in `OnClosePage` of the page and
+    /// of its part, also when the user closes the page. A write before `CurrPage.Close` is not open in
+    /// either trigger, the page opened with `Page.Run` or `RunModal`: the client ends the calling code
+    /// and its transaction first. A test page runs the closing triggers inside `Close`: `alsem` answers
+    /// for the client.
+    fn closed_before(&mut self, from: WalkState, site: SiteIx) {
+        let g = self.cx.g;
+        let st = g.sites()[site as usize];
+        let first = |n: NodeIx| closing_routine(g, n).is_some_and(closes_first);
+        if closing_routine(g, st.to).is_none() {
+            return;
+        }
+        let last = !first(st.to);
+        let cone = self.cx.cone_derived.code_and_arms();
+        // Runs before the target or may: all but an `OnClosePage` for an `OnQueryClosePage`.
+        let pages = pages_shown_together(g, self.ix, st.from);
+        let others: Vec<_> = (pages.iter())
+            .flat_map(|&page| self.ix.sites_from(page))
+            .map(|&s| g.sites()[s as usize].to)
+            .filter(|&n| n != st.to && closing_routine(g, n).is_some() && (last || first(n)))
+            .collect();
+        // An event's subscribers run in its place.
+        let mut rows: Vec<(NodeIx, bool)> = Vec::new();
+        for n in others {
+            let subs = self.ix.sites_from(n).iter().map(|&s| g.sites()[s as usize]);
+            let subs: Vec<_> = (subs.filter(|o| o.boundary == Boundary::EventDispatch))
+                .map(|o| (o.to, false))
+                .collect();
+            // Only a page is a node, never an extension of it; only the query trigger has an `exit(true)`.
+            let own = matches!(&g.nodes[n as usize], Key::Routine(id)
+                if g.node_of(&Key::Object(id.object.clone()))
+                        .is_some_and(|p| !shown_as_part(g, p)));
+            rows.push((n, own));
+            rows.extend(subs);
+        }
+        rows.sort_unstable();
+        rows.dedup();
+        let commits = rows.iter().any(|&(n, ..)| {
+            (self.ix.rows_of(g, n).iter()).any(|r| cone.code.may_commit_any(&r.id))
+        });
+        // Closing code nobody can see: a page of an app without source or one that such an app may
+        // extend or subscribe to, or a trigger that the model holds no body of. A platform event's
+        // publisher has none.
+        let open_page = |p: NodeIx| {
+            let app = g.node_app(p).map(|a| g.app_identity(a).0);
+            g.flags(p) & flag::SYMBOL_ONLY != 0 || g.unread_app_may_use(app.as_deref())
+        };
+        let unseen: BTreeSet<NodeIx> = (rows.iter().map(|&(n, _)| n))
+            .filter(|&n| self.ix.rows_of(g, n).is_empty() && !closing_event(g, n))
+            .chain(pages.into_iter().filter(|&p| open_page(p)))
+            .collect();
+        // Such code may commit too, as may code that is not known: then no write is surely open.
+        let commits = commits
+            || !unseen.is_empty()
+            || rows.iter().any(|&(n, ..)| {
+                (self.ix.rows_of(g, n).iter()).any(|r| {
+                    (self.cx.unknown).is_some_and(|u| u.reach.contains(r.id.as_str()))
+                        || cone.arms.reaches_configured_dispatch(&r.id)
+                })
+            });
+        for n in unseen {
+            let (d, to) = (self.ix.display(g, n), self.ix.display(g, st.to));
+            self.block(
+                "effects-incomplete",
+                format!("{}~{n}~close", st.to),
+                format!(
+                    "{d}: not all code that runs as it closes is loaded, and that code may leave a \
+                     write open for {to}"
+                ),
+                None,
+            );
+        }
+        for (n, own) in rows {
+            let d = self.ix.display(g, n);
+            for r in self.ix.rows_of(g, n) {
+                let unknown = (self.cx.unknown).is_some_and(|u| u.reach.contains(r.id.as_str()));
+                let wrote = self.cone_write(&r.id);
+                let arms = wrote.is_none() && cone.arms.may_write(&r.id);
+                if wrote.is_none() && !unknown && !arms
+                    || !unknown && self.commits_its_writes(&r.id) && !self.commits_may_be_ignored(n)
+                {
+                    continue;
+                }
+                let place = Some((
+                    r.source_anchor.source_unit_id.to_string(),
+                    r.source_anchor.start_line + 1,
+                ));
+                if let Some((t, true)) = &wrote
+                    && last
+                    && own
+                    && !unknown
+                    && !commits
+                    && !self.ix.collided.contains(r.id.as_str())
+                    && crate::engine::l5::pending_writes::open_at_exit_true(r, &self.write_sites(r))
+                {
+                    let detail = format!("a write on {t} in {d}, which the same close runs first");
+                    let uncertain = from.ext & UNCERTAIN != 0;
+                    self.witness(
+                        "pending-write",
+                        st.from,
+                        site,
+                        from,
+                        detail,
+                        place,
+                        false,
+                        uncertain,
+                    );
+                    continue;
+                }
+                let (kind, what) = match &wrote {
+                    _ if arms => (
+                        crate::engine::l5::prove::CONFIGURED_DISPATCH,
+                        "may write through a configured dispatch".to_string(),
+                    ),
+                    Some((t, _)) => ("effects-incomplete", format!("may write {t}")),
+                    None => ("effects-incomplete", "may run unknown code".to_string()),
+                };
+                self.block(
+                    kind,
+                    format!("{}~{n}~close", st.to),
+                    format!(
+                        "{d} {what} and runs in the same close as {}: whether that write is open \
+                         there is not known",
+                        self.ix.display(g, st.to)
+                    ),
+                    place,
+                );
+            }
+        }
     }
 
     fn entry_witness(
@@ -3583,7 +4640,10 @@ impl Visitor<'_, '_> {
             (None, "background-start") => {
                 format!("{display} is started in a background session or task{extra}")
             }
-            _ => format!("{display} is a {kind} entry{extra}"),
+            _ => match self.config_runs.get(&s.node) {
+                Some(by) => format!("{display} is a {kind} entry: {by}{extra}"),
+                None => format!("{display} is a {kind} entry{extra}"),
+            },
         };
         // The human line's own words (output validation V2): the entry,
         // where it is started, the guard note; `detail` keeps its JSON text.
@@ -3620,21 +4680,137 @@ impl Visitor<'_, '_> {
 const NO_ROOTS_CONFIG: &str = "no roots.config.json in the workspace: job-queue entries and \
     published web services live in data, not in source";
 
+/// ENG-1116: what [`runs_with`] says for each trigger that roots.config.json names, with the entry
+/// and that trigger in words. A node that counts because the file names it is in neither map. Last: the entries of
+/// which nothing beside the named trigger is known.
+fn beside_named_triggers(
+    cx: &CallersCx<'_>,
+    ix: &Index<'_>,
+) -> (
+    HashMap<NodeIx, String>,
+    HashMap<NodeIx, String>,
+    Vec<String>,
+) {
+    let (mut runs, mut may_run, mut unknown) = (HashMap::new(), HashMap::new(), Vec::new());
+    let mut counted = Vec::new();
+    let published = published_kinds();
+    let named: Vec<_> = (cx.model.root_classifications.iter())
+        .filter(|rc| rc.source != "ast")
+        .filter(|rc| {
+            rc.kinds
+                .iter()
+                .filter_map(|k| root_kind_bit(k))
+                .any(|b| b & published != 0)
+        })
+        .collect();
+    if named.is_empty() {
+        return (runs, may_run, unknown);
+    }
+    let stable = crate::engine::l4::summary::build_routine_stable_map(&cx.model.workspace.routines);
+    let nodes = |rc: &RootClassification| {
+        stable
+            .get(&rc.routine_id)
+            .map_or(Vec::new(), |id| cx.g.nodes_with_stable_id(id))
+    };
+    for rc in &named {
+        for n in nodes(rc) {
+            let by = format!(
+                "entry \"{}\" of roots.config.json names {}",
+                rc.config_entry_id.as_deref().unwrap_or("?"),
+                ix.display(cx.g, n)
+            );
+            let mut beside = runs_with(cx.g, n);
+            if beside.named_may_run {
+                beside.may_run.push(n);
+            } else {
+                counted.push(n);
+            }
+            let trigger = |r: &&ModelRoutine| r.id == rc.routine_id && r.kind == "trigger";
+            if beside.no_object && cx.model.workspace.routines.iter().any(|r| trigger(&r)) {
+                unknown.push(format!(
+                    "{by}, and the object it extends is not loaded, so what else runs with it is not known"
+                ));
+            }
+            for (list, map) in [(beside.runs, &mut runs), (beside.may_run, &mut may_run)] {
+                for other in list {
+                    map.entry(other).or_insert_with(|| by.clone());
+                }
+            }
+        }
+    }
+    for n in counted {
+        runs.remove(&n);
+        may_run.remove(&n);
+    }
+    (runs, may_run, unknown)
+}
+
 /// Answer `q` for the routine nodes `roots` (one routine; several nodes for
 /// `#if` arms).
 pub fn answer(q: CallersQuestion, roots: &[NodeIx], cx: &CallersCx<'_>) -> CallersAnswer {
+    let ix = Index::new(cx.model, cx.g, cx.names);
+    let under_ignore = std::cell::OnceCell::new();
+    let entries = (
+        unresolved_background_starts(cx.model),
+        config_entries(cx.g, cx.model),
+    );
+    let walk = |runs: &[AssumedLink]| {
+        let runs = runs.to_vec();
+        answer_once(q, roots, cx, &ix, &under_ignore, &entries, runs)
+    };
+    let mut runs = Vec::new();
+    let mut a = walk(&runs);
+    if a.answer != ProveAnswer::No {
+        a.commit_assumptions.clear();
+        return a;
+    }
+    // ENG-1095: an assumption is stated only where a `no` rests on it (kraken, 2026-12-25: a `no`
+    // with the assumption, not an `unknown`): a kind is dropped when the answer stays `no` with
+    // its links taken as links that run. That walk looks past more `Commit`s, so what it relies
+    // on in turn is judged too.
+    let mut kept = Vec::new();
+    while let Some(kind) = (a.commit_assumptions.iter())
+        .map(|c| c.kind)
+        .find(|k| !kept.contains(k))
+    {
+        runs.push(kind);
+        let next = walk(&runs);
+        if next.answer == ProveAnswer::No {
+            a = next;
+        } else {
+            runs.pop();
+            kept.push(kind);
+        }
+    }
+    a
+}
+
+/// One walk of [`answer`]; `runs`: [`Visitor::runs`].
+fn answer_once<'a>(
+    q: CallersQuestion,
+    roots: &[NodeIx],
+    cx: &CallersCx<'a>,
+    ix: &Index<'a>,
+    under_ignore: &std::cell::OnceCell<IgnoreReaches>,
+    (unresolved_bg, config): &(Vec<String>, HashMap<NodeIx, u16>),
+    runs: Vec<AssumedLink>,
+) -> CallersAnswer {
     let g = cx.g;
-    let ix = Index::new(cx.model, g, cx.names);
-    let unresolved_bg = unresolved_background_starts(cx.model);
-    let config = config_entries(g, cx.model);
     let opts = WalkOptions {
         assume_no_dependents: cx.assume_no_dependents,
         cancel: cx.cancel,
-        extra_entries: Some(&config),
+        extra_entries: Some(config),
         ..WalkOptions::default()
     };
-    let mut v = Visitor::new(q, cx, &ix, None);
+    let mut v = Visitor::new(q, cx, ix, None, under_ignore, runs);
+    let mut config_unknown = Vec::new();
+    if q == CallersQuestion::NonInteractive {
+        (v.config_runs, v.config_may_run, config_unknown) = beside_named_triggers(cx, ix);
+    }
     // The question's own blockers, before the walk.
+    for detail in config_unknown {
+        v.block("publication-unknown", detail.clone(), detail, None);
+    }
     if q == CallersQuestion::NonInteractive {
         match cx.inputs.map(|i| i.roots_config.as_ref()) {
             Some(None) => v.block(
@@ -3645,7 +4821,7 @@ pub fn answer(q: CallersQuestion, roots: &[NodeIx], cx: &CallersCx<'_>) -> Calle
             ),
             // ENG-1107: what the file names and the overlay leaves out may be the way in.
             Some(Some(_)) => {
-                for gap in &cx.model.roots_config_gaps {
+                for gap in (cx.model.roots_config_gaps.iter()).filter(|g| !g.whole_object) {
                     let why = gap.text.clone();
                     let detail =
                         format!("roots.config.json: {why}; so not every entry point is known");
@@ -3667,7 +4843,7 @@ pub fn answer(q: CallersQuestion, roots: &[NodeIx], cx: &CallersCx<'_>) -> Calle
                 );
             }
         }
-        for u in &unresolved_bg {
+        for u in unresolved_bg {
             v.block(
                 "unresolved-background-target",
                 u.clone(),
@@ -3681,20 +4857,32 @@ pub fn answer(q: CallersQuestion, roots: &[NodeIx], cx: &CallersCx<'_>) -> Calle
     let mut page_openers = (Vec::new(), 0);
     if v.any_page_open != [false; 2] {
         // What any run hands on is the wider walk of the two.
-        let mut above = PageOpeners::get(cx, &ix, !v.any_page_open[0]);
+        let mut above = PageOpeners::get(cx, ix, !v.any_page_open[0]);
         if above.any_run && !v.any_page_open[0] {
-            above = PageOpeners::get(cx, &ix, false);
+            above = PageOpeners::get(cx, ix, false);
         }
         page_openers = (above.unseen.clone(), above.unseen_count);
         for (kind, key, detail, at) in &above.blocks {
             v.block(kind, key.clone(), detail.clone(), at.clone());
         }
+        v.newly_judged |= above.newly_judged;
     }
-    if !v.commit_behavior.is_empty() {
-        for (key, detail, at) in std::mem::take(&mut v.commit_skips) {
-            v.block("effects-incomplete", key, detail, at);
+    // Only a `no` needs it.
+    if v.newly_judged && v.witness_count == 0 && v.blocked_counts.is_empty() {
+        v.collectible_below(roots);
+    }
+    // With nothing found above it, whether the Commit runs decides nothing.
+    if v.uncertain_witness_count > 0 || !v.blocked_counts.is_empty() {
+        for (r, why) in std::mem::take(&mut v.stopped_commits) {
+            v.block(
+                "effects-incomplete",
+                format!("{r}~commit"),
+                format!("{r}: {STOPPED_COMMIT}, {why}"),
+                None,
+            );
         }
     }
+    let commit_assumptions = commit_assumptions(&v);
     let witness_count = v.witness_count;
     let mut blocked_by: Vec<ProveBlocker> = v.blockers.into_values().flatten().collect();
     blocked_by.sort_by(|a, b| a.kind.cmp(b.kind).then(a.detail.cmp(&b.detail)));
@@ -3734,6 +4922,7 @@ pub fn answer(q: CallersQuestion, roots: &[NodeIx], cx: &CallersCx<'_>) -> Calle
         .collect::<HashSet<_>>()
         .len();
     CallersAnswer {
+        commit_assumptions,
         direct_callers,
         question: q,
         page_openers: page_openers.0,
@@ -3824,6 +5013,9 @@ pub fn result_value(a: &CallersAnswer) -> serde_json::Value {
     if a.assume_no_dependents {
         assumptions.push("assume-no-dependents");
     }
+    if !a.commit_assumptions.is_empty() {
+        assumptions.push("commits-not-ignored");
+    }
     let candidates = a.open_witness_count;
     let mut by_tier = serde_json::Map::new();
     let hub = candidates - a.uncertain_witness_count;
@@ -3868,7 +5060,46 @@ pub fn result_value(a: &CallersAnswer) -> serde_json::Value {
     if a.page_opener_count > 0 {
         v["assumedPageOpeners"] = json!({"count": a.page_opener_count, "examples": a.page_openers});
     }
+    add_commit_assumptions(&mut v, a);
     v
+}
+
+/// ENG-1095: `assumedCommitsNotIgnored` on `v`, only where a `no` rests on it: `count`, at most
+/// [`BLOCKER_SAMPLES`] `examples` (one of each kind first), and `kinds`, the count per kind.
+pub(crate) fn add_commit_assumptions(v: &mut serde_json::Value, a: &CallersAnswer) {
+    let all = &a.commit_assumptions;
+    if all.is_empty() {
+        return;
+    }
+    let first = all.iter().flat_map(|c| c.examples.iter().take(1));
+    let rest = all.iter().flat_map(|c| c.examples.iter().skip(1));
+    let kinds: BTreeMap<&str, usize> = all.iter().map(|c| (c.kind.names().0, c.count)).collect();
+    v["assumedCommitsNotIgnored"] = serde_json::json!({
+        "count": kinds.values().sum::<usize>(),
+        "examples": first.chain(rest).take(BLOCKER_SAMPLES).collect::<Vec<_>>(),
+        "kinds": kinds,
+    });
+}
+
+/// What a `no` assumes, after its answer line: each kind with an example, nothing for a firm one.
+fn assumed_words(a: &CallersAnswer) -> String {
+    let kinds: Vec<String> = (a.commit_assumptions.iter())
+        .map(|c| {
+            let more = match c.count {
+                0 | 1 => String::new(),
+                n => format!(" and {} more", n - 1),
+            };
+            let example = c.examples.first().map_or("", String::as_str);
+            format!("{} ({example}{more})", c.kind.names().1)
+        })
+        .collect();
+    if kinds.is_empty() {
+        return String::new();
+    }
+    format!(
+        ", assuming that no CommitBehavior::Ignore comes through {}",
+        kinds.join(", or ")
+    )
 }
 
 fn plural(n: usize, one: &str, many: &str) -> String {
@@ -4047,10 +5278,9 @@ pub fn summary_line(a: &CallersAnswer) -> String {
 }
 
 /// The words of a callers' context `no`: the whole cone was seen and nothing blocks it (§8.1), or,
-/// with an assumption about code the analysis cannot see, never called decided. `--no-dependents`
-/// is one too.
+/// with an assumption, never called decided. `--no-dependents` is one too.
 fn no_words(a: &CallersAnswer) -> &'static str {
-    if a.assume_no_dependents || a.page_opener_count > 0 {
+    if a.assume_no_dependents || a.page_opener_count > 0 || !a.commit_assumptions.is_empty() {
         "no, under an assumption"
     } else {
         crate::engine::vocab::NO_EVERY_CANDIDATE_DECIDED
@@ -4354,24 +5584,35 @@ fn external_words(a: &CallersAnswer, n: usize) -> String {
     out.join(" and ")
 }
 
+/// What a candidate write comes before, in words: it may have ended the transaction.
+fn may_end(a: &CallersAnswer) -> &'static str {
+    // ENG-1095
+    if (a.blocked_by.iter()).any(|b| b.detail.contains(STOPPED_COMMIT)) {
+        "unknown code or a Commit that may do nothing"
+    } else {
+        "unknown code"
+    }
+}
+
 /// The `plain reading:` line of an `unknown` (§4.4): what the analyzed
 /// callers show, and why the answer is still unknown.
 fn plain_reading(a: &CallersAnswer) -> String {
     // What the analyzed callers show when they found witnesses (each only over a hub).
-    let found = match a.question {
+    let found: String = match a.question {
         CallersQuestion::NonInteractive => {
-            "every non-interactive route found passes a hub, which may lead anywhere"
+            "every non-interactive route found passes a hub, which may lead anywhere".into()
         }
         // ENG-382: or after unknown code, which may have ended the transaction.
-        CallersQuestion::PendingWrites if a.uncertain_witness_count > 0 => {
-            "every pending write found reaches it over a hub or after unknown code, which may \
-             have ended the transaction"
-        }
+        CallersQuestion::PendingWrites if a.uncertain_witness_count > 0 => format!(
+            "every pending write found reaches it over a hub or after {}, which may \
+             have ended the transaction",
+            may_end(a)
+        ),
         CallersQuestion::PendingWrites => {
-            "every pending write found reaches it over a hub, which may lead anywhere"
+            "every pending write found reaches it over a hub, which may lead anywhere".into()
         }
         CallersQuestion::InterceptErrors => {
-            "every interception found reaches it over a hub, which may lead anywhere"
+            "every interception found reaches it over a hub, which may lead anywhere".into()
         }
     };
     let why: Vec<String> = blocker_counts(a)
@@ -4470,17 +5711,16 @@ pub fn section(cx: &CallersCx<'_>, root: &str, hcx: &HumanCx<'_>) -> Option<Call
         if let Some(f) = reanalysis_follow_up(&a, hcx) {
             follow_ups.push(f.json());
         }
-        json.insert(
-            q.id().into(),
-            serde_json::json!({
-                "answer": a.answer.as_str(),
-                "evidenceCount": a.witness_count,
-                "entries": a.entries,
-                "blockedByCounts": a.blocked_counts,
-                "followUps": follow_ups,
-                "directCallersAnalyzed": a.direct_callers,
-            }),
-        );
+        let mut row = serde_json::json!({
+            "answer": a.answer.as_str(),
+            "evidenceCount": a.witness_count,
+            "entries": a.entries,
+            "blockedByCounts": a.blocked_counts,
+            "followUps": follow_ups,
+            "directCallersAnalyzed": a.direct_callers,
+        });
+        add_commit_assumptions(&mut row, &a);
+        json.insert(q.id().into(), row);
     }
     // Round-2 G24 (G48's output limitation): no lock facts are kept for the
     // callers, so their held locks are not analyzed (the first line above;
@@ -4533,7 +5773,7 @@ fn short_answer(a: &CallersAnswer) -> String {
             "{label}: yes ({})",
             plural(a.witness_count, "witness", "witnesses")
         ),
-        ProveAnswer::No if a.page_opener_count > 0 => {
+        ProveAnswer::No if a.page_opener_count > 0 || !a.commit_assumptions.is_empty() => {
             format!("{label}: no, under an assumption (below)")
         }
         ProveAnswer::No if a.client_user_only => {
@@ -4561,8 +5801,9 @@ fn found_among_line(a: &CallersAnswer) -> String {
     let found = if a.uncertain_witness_count > 0 {
         // ENG-382: candidates after unknown code (it may have ended the transaction).
         format!(
-            "none established among {among} ({} over a hub or after unknown code)",
-            plural(a.open_witness_count, "candidate", "candidates")
+            "none established among {among} ({} over a hub or after {})",
+            plural(a.open_witness_count, "candidate", "candidates"),
+            may_end(a)
         )
     } else if a.open_witness_count > 0 {
         format!(
@@ -4601,7 +5842,7 @@ fn no_limits(a: &CallersAnswer) -> String {
         ""
     };
     if a.page_opener_count == 0 {
-        return scope.to_string();
+        return format!("{scope}{}", assumed_words(a));
     }
     let more = match a.page_opener_count - a.page_openers.len() {
         0 => String::new(),
@@ -4712,7 +5953,7 @@ pub fn format_human(header: &str, a: &CallersAnswer, detail: bool, hcx: &HumanCx
     let witness_lines = |w: &Witness, lines: &mut Vec<String>| {
         let mut l = witness_line(w);
         if w.after_unknown_code {
-            l.push_str(" — unknown code may have ended the transaction");
+            l.push_str(&format!(" — {} may have ended the transaction", may_end(a)));
         }
         lines.push(l);
         lines.push(format!("      path: {}", path_text(&w.path)));
@@ -4769,11 +6010,15 @@ pub fn format_human(header: &str, a: &CallersAnswer, detail: bool, hcx: &HumanCx
             let label = match a.uncertain_witness_count {
                 0 => "candidates over a hub".to_string(),
                 u if u == candidates => {
-                    "candidates after unknown code (it may have ended the transaction)".to_string()
+                    format!(
+                        "candidates after {} (it may have ended the transaction)",
+                        may_end(a)
+                    )
                 }
                 u => format!(
-                    "candidates ({} over a hub, {u} after unknown code)",
-                    candidates - u
+                    "candidates ({} over a hub, {u} after {})",
+                    candidates - u,
+                    may_end(a)
                 ),
             };
             lines.push(format!(
@@ -4905,10 +6150,18 @@ pub fn format_human(header: &str, a: &CallersAnswer, detail: bool, hcx: &HumanCx
     }
     // §7.5 (F83): the traversal statistic (states over nodes) is in the
     // JSON (`states`, `nodes`), not in the human text.
+    for c in &a.commit_assumptions {
+        lines.push(format!(
+            "  assumptions: no CommitBehavior::Ignore comes through {}",
+            c.kind.names().1
+        ));
+    }
     lines.push(format!(
         "  assumptions: {}",
         if a.assume_no_dependents {
             "assumeNoDependents (no app outside the program calls it)"
+        } else if !a.commit_assumptions.is_empty() {
+            "apps that depend on this app are not loaded (their other calls block a no)"
         } else {
             "none (apps that depend on this app are not loaded; their calls block a no)"
         }

@@ -1874,8 +1874,9 @@ pub(crate) fn evaluate_writes_table(
     )
 }
 
-/// ENG-1104: the caller-dependent writes on `table` (G17b) whose record is temporary whoever calls:
-/// each state is known temporary or a parameter [`SettledParams::temporary`] settles.
+/// ENG-1104: the caller-dependent writes on `table` (G17b), when every single write of it that code
+/// may run is on a record that is temporary whoever calls ([`SettledParams::temporary`]). A row's own
+/// state does not say so: it joins several writes and may keep only the nearest one's.
 ///
 /// [`SettledParams::temporary`]: crate::engine::l5::pending_writes::SettledParams::temporary
 fn settled_writes(
@@ -1884,15 +1885,16 @@ fn settled_writes(
     entry: &DigestEntryFull,
     table: &str,
 ) -> HashSet<usize> {
-    let settled = |s: &str| {
-        s == "known(true)"
-            || crate::engine::l5::rollup::parameter_of(s)
-                .is_some_and(|i| records.temporary(root, i))
+    let settled = |e: &DigestEffectFull| {
+        let id = e.detail.iter().find(|(k, _)| k == "resourceId");
+        let writes = entry.ops_run.writes.as_ref().zip(id);
+        let of = writes.and_then(|(w, (_, id))| w.get(id));
+        let mut of = of.into_iter().flatten().peekable();
+        of.peek().is_some() && of.all(|(_, i)| i.is_some_and(|i| records.temporary(root, i)))
     };
     let effects = entry.effects.iter().enumerate();
     effects
-        .filter(|(_, e)| is_table_write(e, table) && writes_caller_dependent(e))
-        .filter(|(_, e)| temp_states(e).into_iter().all(settled))
+        .filter(|(_, e)| is_table_write(e, table) && writes_caller_dependent(e) && settled(e))
         .map(|(i, _)| i)
         .collect()
 }
@@ -2939,8 +2941,10 @@ fn resolved_target(
 /// taken by the filtered document. 2.20.0 (ENG-345, additive): the blocker kind
 /// `call-may-raise` and `payload.result.notChecked`; 2.19.0 was taken by the filtered document.
 /// 2.22.0 (ENG-322, additive): `payload.result.clientUserOnly` and `payload.result.assumedPageOpeners`;
-/// 2.21.0 was taken by the filtered document.
-pub const PROVE_SCHEMA_VERSION: &str = "2.22.0";
+/// 2.21.0 was taken by the filtered document. 2.24.0 (ENG-1095, additive):
+/// `payload.result.assumedCommitsNotIgnored` (`count`, `examples`, `kinds`) and the assumption
+/// `commits-not-ignored`; 2.23.0 was taken by the filtered document.
+pub const PROVE_SCHEMA_VERSION: &str = "2.24.0";
 
 /// A filtered prove document's `schemaVersion` (agent-tasks E1, additive:
 /// `payload.filter`, `payload.slice`, slice-shaped evidence rows). An
@@ -4902,9 +4906,10 @@ impl Job for ProveJob<'_> {
         // facts (`callers_answer`), so it declares `rel`: in a batch, an earlier demand on the
         // same view would release it otherwise. ENG-1104: so does a table's question.
         let mut reads = vec![Cell::Det, Cell::L4, Cell::Effects];
-        if self.callers_question()
-            == Some(crate::engine::l5::callers_context::CallersQuestion::PendingWrites)
-            || matches!(asks[..], [ProveQuestion::WritesTable { .. }])
+        // As `callers_answers` reads it.
+        if (self.callers_question()).is_some_and(|q| {
+            q != crate::engine::l5::callers_context::CallersQuestion::NonInteractive
+        }) || matches!(asks[..], [ProveQuestion::WritesTable { .. }])
         {
             reads.push(Cell::Rel);
         }
@@ -5192,7 +5197,7 @@ fn prove_view(cx: &mut ViewCx<'_>, job: &ProveJob<'_>) -> Result<ProveRunResult,
     let mut effects = cx.take_effects();
     // Agent-tasks E1: the slice the plan read off the tree (a filtered
     // question only).
-    let slice = effects.slice.take();
+    let mut slice = effects.slice.take();
     // ENG-165: a site `commit-between` could not resolve is a usage error.
     if let Some(msg) = slice
         .as_ref()
@@ -5333,12 +5338,15 @@ fn prove_view(cx: &mut ViewCx<'_>, job: &ProveJob<'_>) -> Result<ProveRunResult,
     // W2-8 (2h): where the obligations point, in the answer's world.
     let pointers = ObligationPointers::of(entry, prove_result.obligations.world);
     // Agent-tasks E1: a filtered question answers over the slice's sites,
-    // under the unfiltered answer's obligations. ENG-1104: a table no write is made to has none of
-    // one kind either (the slice asks no caller what record it hands over).
-    let always_no = asks_only_temporary_tables(cx.view().model(), &parsed_question)
-        || matches!(parsed_question, ProveQuestion::WritesTable { .. })
-            && prove_result.answer == ProveAnswer::No
-            && slice.as_ref().is_some_and(|s| s.between.is_none());
+    // under the unfiltered answer's obligations.
+    let always_no = asks_only_temporary_tables(cx.view().model(), &parsed_question);
+    // ENG-1104: the slice asks no caller what record it hands over; the unfiltered `no` did.
+    if matches!(parsed_question, ProveQuestion::WritesTable { .. })
+        && prove_result.answer == ProveAnswer::No
+        && let Some(s) = &mut slice
+    {
+        s.settle_temporary();
+    }
     let judged = slice.as_ref().filter(|_| !always_no);
     let filtered = judged.map(|s| match &s.between {
         Some(b) if b.knob_cone_truncated || b.knob_analysis_gaps => {
@@ -6016,9 +6024,10 @@ pub(crate) fn callers_answer(
     }
     let model = cx.view().model();
     let det = cx.view().det();
-    // ENG-382: unknown code may commit what callers have pending (design §4.1).
+    // ENG-382: unknown code may commit what callers have pending (design §4.1). ENG-1097: it may
+    // raise an error that can be collected.
     let unknown =
-        (q == crate::engine::l5::callers_context::CallersQuestion::PendingWrites).then(|| {
+        (q != crate::engine::l5::callers_context::CallersQuestion::NonInteractive).then(|| {
             crate::engine::l5::pending_writes::UnknownCode::kept(
                 cx.view().rel().unknown_facts(),
                 model,
@@ -6147,7 +6156,15 @@ fn callers_document(
     crate::engine::result_header::tag_location_roles(&mut env);
     let json_text = serialize_document_value(env);
     let routine = header.qualified.clone();
-    let summary = serde_json::json!({
+    let mut row = serde_json::json!({
+        "routine": routine,
+        "selector": selector,
+        "stableId": header.stable_id,
+        "question": job.question_text,
+        "answer": a.answer.as_str(),
+    });
+    crate::engine::l5::callers_context::add_commit_assumptions(&mut row, a);
+    let mut summary = serde_json::json!({
         "kind": "prove",
         "routine": routine,
         "question": job.question_text,
@@ -6164,18 +6181,8 @@ fn callers_document(
         "analysis": h.as_ref().map(|h| h.analysis.human()),
         "followUps": result["followUps"],
     });
-    let summary = crate::engine::result_index::with_index(
-        summary,
-        "",
-        "",
-        vec![serde_json::json!({
-            "routine": routine,
-            "selector": selector,
-            "stableId": header.stable_id,
-            "question": job.question_text,
-            "answer": a.answer.as_str(),
-        })],
-    );
+    crate::engine::l5::callers_context::add_commit_assumptions(&mut summary, a);
+    let summary = crate::engine::result_index::with_index(summary, "", "", vec![row]);
     ProveRunResult {
         json_text,
         human_text,

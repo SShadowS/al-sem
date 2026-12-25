@@ -1004,8 +1004,7 @@ fn lower_object(
     // Page actions (pages, page extensions, and a report's request page), and the names
     // expressions outside the routines may call.
     let mut actions = Vec::new();
-    let mut declared_calls = Vec::new();
-    if matches!(
+    let expressions = matches!(
         kind,
         ObjectKind::Page
             | ObjectKind::PageExtension
@@ -1014,9 +1013,8 @@ fn lower_object(
             | ObjectKind::XmlPort
             | ObjectKind::Table
             | ObjectKind::TableExtension
-    ) {
-        declared_calls = declared_calls::collect(node, source, object_ctx);
-    }
+    );
+    let declared_calls = declared_calls::collect(node, source, object_ctx, expressions);
     if matches!(
         kind,
         ObjectKind::Page

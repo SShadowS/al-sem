@@ -1995,7 +1995,7 @@ fn two_apps_same_path_same_expr_pair_within_their_app() {
         r0.site_exprs.calls, r1.site_exprs.calls,
         "precondition: identical text gives identical ExprIds"
     );
-    let pairs = accepted_call_pairs(body.edge_view(), ctx, &a.rows, Some(&a.demand));
+    let pairs = accepted_call_pairs(body.edge_view(), ctx, &a.rows, Some(&a.demand.routines));
     for (app, file, _, ri) in &sides {
         let ce = pairs
             .get(&(*ri, 0))

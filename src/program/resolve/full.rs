@@ -758,6 +758,7 @@ impl std::fmt::Debug for SiteFacts {
             part_triggers,
             part_hosts,
             build_context,
+            may_call,
             run_trigger_excluded,
             open,
             table_event_raise,
@@ -784,6 +785,7 @@ impl std::fmt::Debug for SiteFacts {
             .field("part_triggers", part_triggers)
             .field("part_hosts", part_hosts)
             .field("build_context", build_context)
+            .field("may_call", may_call)
             .field("run_trigger_excluded", run_trigger_excluded)
             .field("unqualified_record_op", unqualified_record_op)
             .field("open", open)
@@ -863,6 +865,9 @@ pub struct RareSiteFacts {
     /// S9.0d: the build context the call site sits in (`Ir::preproc_context`:
     /// its `#if` branches and its routine's arm); empty for unconditional code.
     pub build_context: Vec<(String, bool)>,
+    /// ENG-1091: what the call may call beside its routes, by name (folded): it did not resolve, or it
+    /// holds an `#if` (`Ir::call_is_tainted`), so that another build may call something else here.
+    pub may_call: Vec<String>,
     /// S9.0d: the trigger routines this record operation's `TriggerSiteRule`
     /// removed because its RunTrigger is false (a `false` literal, or left
     /// out). The compiler's call graph keeps such a trigger edge; the oracle
@@ -3252,7 +3257,13 @@ fn resolve_call_site_obligation(
                 .then(|| zero_page_table(call_args, file, routine, obj, obj_node_opt, graph, index))
                 .flatten()
                 .and_then(|t| graph.lookup_pages(&t).map(|pages| (t, pages)));
+            let method_lc = callee_text
+                .rsplit('.')
+                .next()
+                .unwrap_or_default()
+                .fold_identifier();
             if let Some((table, pages)) = lookup {
+                facts_out.rare_mut().start_method = Some(method_lc);
                 let mut runs: Vec<(Option<ObjectNodeId>, Vec<Route>)> = Vec::new();
                 // The lookup pages the run may show (ENG-828: their parts run too).
                 let mut shown: Vec<ObjectNodeId> = Vec::new();
@@ -3365,11 +3376,6 @@ fn resolve_call_site_obligation(
                 )
             } else if let Some(okind) = okind_opt {
                 // B6: `Report.Run(Report::X)`, `Xmlport.Import(Xmlport::X, …)`.
-                let method_lc = callee_text
-                    .rsplit('.')
-                    .next()
-                    .unwrap_or_default()
-                    .fold_identifier();
                 if let (Some(mode), Some(t)) = (dataset_mode(okind, &method_lc), target_ref) {
                     let mode = xmlport_run_direction(mode, call_args, file);
                     facts_out.rare_mut().dataset_run =
@@ -4620,6 +4626,15 @@ pub(crate) fn resolve_file_obligations(
                     if args.iter().any(Option::is_some) {
                         facts.rare_mut().argument_codeunits = args;
                     }
+                }
+                let text = if pf.file.ir.call_is_tainted(site.expr) {
+                    Some(&pf.text[pf.file.ir.expr(site.expr).origin.byte()])
+                } else {
+                    let unknown = |r: &Route| matches!(r.evidence, Evidence::Unknown(_));
+                    routes.iter().any(unknown).then_some(&*site.callee_text)
+                };
+                if let Some(text) = text {
+                    facts.rare_mut().may_call = crate::program::body::ir_walk::names_in(text);
                 }
                 // A writer may have made the box and left every rare fact empty.
                 facts.compact();

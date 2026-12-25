@@ -135,13 +135,19 @@ fn ternary_leaves(file: &AlFile, e: ExprId) -> Vec<ExprId> {
 
 /// ENG-1026: every name in `text`, folded and sorted: each word, and whatever stands between two
 /// quotes on one line. Keywords, comments and strings count too: a name too many is only careful.
-fn names_in(text: &str) -> Vec<String> {
+pub(crate) fn names_in(text: &str) -> Vec<String> {
     let mut names = std::collections::BTreeSet::new();
     for line in text.lines() {
-        // `""` inside a quoted name is one quote.
+        // `""` inside a quoted name is one quote. A routine keeps its name as written: both spellings count.
         let line = line.replace("\"\"", "\0");
-        for name in line.split('"') {
-            names.insert(name.replace('\0', "\"").fold_identifier());
+        let mut before = "";
+        for part in line.split('"') {
+            // A name that begins with one: `"""A"` was split after the first two quotes.
+            for name in [part.to_string(), format!("{before}{part}")] {
+                names.insert(name.replace('\0', "\"").fold_identifier());
+                names.insert(name.replace('\0', "\"\"").fold_identifier());
+            }
+            before = &part[part.trim_end_matches('\0').len()..];
         }
         for word in line.split(|c: char| c != '_' && !c.is_alphanumeric()) {
             names.insert(word.fold_identifier());
@@ -3670,14 +3676,7 @@ pub(crate) fn error_readings(
         return out;
     };
     let ir = &file.ir;
-    let proof = TextProof {
-        file,
-        object_idx,
-        routine,
-        bindings,
-        locals_complete: ir.locals_complete(body),
-        globals_complete: ir.globals_complete(body),
-    };
+    let proof = TextProof::new(file, object_idx, routine, body, bindings);
     let mut stack = vec![body];
     while let Some(bid) = stack.pop() {
         for item in &ir.block(bid).items {
@@ -3708,14 +3707,7 @@ pub(crate) fn error_readings(
             {
                 PlatformVerdict::Declared => continue,
                 PlatformVerdict::Undecided => ErrorReading::MayRaise(Unproven::Binding),
-                PlatformVerdict::Platform if ir.call_is_tainted(*e) => {
-                    ErrorReading::MayRaise(Unproven::BuildVarying)
-                }
-                PlatformVerdict::Platform => match args.as_slice() {
-                    [] => ErrorReading::MayRaise(Unproven::Text),
-                    [a] if !proof.proves_text(*a) => ErrorReading::MayRaise(Unproven::Text),
-                    _ => ErrorReading::Terminates,
-                },
+                PlatformVerdict::Platform => proof.platform_error(*e, args),
             };
             out.insert(*e, reading);
         }
@@ -3764,7 +3756,36 @@ struct TextProof<'a> {
     globals_complete: bool,
 }
 
-impl TextProof<'_> {
+impl<'a> TextProof<'a> {
+    fn new(
+        file: &'a AlFile,
+        object_idx: usize,
+        routine: &'a RoutineDecl,
+        body: BlockId,
+        bindings: &'a crate::program::resolve::full::FileBindings,
+    ) -> Self {
+        TextProof {
+            file,
+            object_idx,
+            routine,
+            bindings,
+            locals_complete: file.ir.locals_complete(body),
+            globals_complete: file.ir.globals_complete(body),
+        }
+    }
+
+    /// What `call`, the platform's `Error` with `args`, does.
+    fn platform_error(&self, call: ExprId, args: &[ExprId]) -> ErrorReading {
+        match args {
+            _ if self.file.ir.call_is_tainted(call) => {
+                ErrorReading::MayRaise(Unproven::BuildVarying)
+            }
+            [] => ErrorReading::MayRaise(Unproven::Text),
+            [a] if !self.proves_text(*a) => ErrorReading::MayRaise(Unproven::Text),
+            _ => ErrorReading::Terminates,
+        }
+    }
+
     fn proves_text(&self, a: ExprId) -> bool {
         use crate::program::resolve::full::PlatformVerdict;
         // The catalog functions rule 2 accepts as a Text argument (a subset of
@@ -4789,20 +4810,51 @@ fn ir_is_temporary_guard(
 /// IR port of `entry_temp_guard_receiver_of` (the receiver only — the caller verifies it
 /// is a record var). The guard must be the FIRST body statement. It speaks of the body after it only:
 /// where it exits, the caller goes on, with a record that may be stored (ENG-1090). A `RecordRef` has no
-/// guard: the body may open a stored table with it.
+/// guard: the body may open a stored table with it. Nor has an `Error` that may take an `ErrorInfo`: under
+/// a collecting procedure a collectible one lets the body go on with the stored record (measured).
 pub fn ir_entry_temp_guard_receiver(
     file: &AlFile,
-    o: &al_syntax::ir::ObjectDecl,
+    object_idx: usize,
     routine: &RoutineDecl,
+    bindings: &crate::program::resolve::full::FileBindings,
 ) -> Option<String> {
     let body = routine.body?;
     // A leading `#if` group is not the guard: some build may skip it (B2).
     let first = match file.ir.block(body).items.first()? {
-        al_syntax::ir::BlockItem::Stmt(s) => *s,
-        al_syntax::ir::BlockItem::Preproc(_) => return None,
+        BlockItem::Stmt(s) => *s,
+        BlockItem::Preproc(_) => return None,
     };
-    ir_is_temporary_guard(file, first, false, true)
-        .filter(|receiver| !record_ref_names(o, routine).contains(receiver))
+    let receiver = ir_is_temporary_guard(file, first, false, true)?;
+    // Asked whatever the name `Error` binds to: a caller's unsettled name blocks no answer about a callee.
+    if let StmtKind::If { then_block, .. } = &file.ir.stmt(first).kind
+        && let [BlockItem::Stmt(only)] = file.ir.block(*then_block).items.as_slice()
+        && let StmtKind::Call(error) = &file.ir.stmt(*only).kind
+        && let ExprKind::Call { args, .. } = &file.ir.expr(*error).kind
+        && TextProof::new(file, object_idx, routine, body, bindings).platform_error(*error, args)
+            != ErrorReading::Terminates
+    {
+        return None;
+    }
+    // A declaration not listed, or a header that varies by `#if`, may make the name a `RecordRef`.
+    if !lists_every_variable(&file.ir, routine) || !file.ir.signature_complete(body) {
+        return None;
+    }
+    // Any `#if` arm's declaration counts; the routine's own ones hide the globals where every build has one.
+    let is_ref = |(name, ty): (&str, Option<&str>)| {
+        (name.fold_identifier() == receiver).then(|| is_record_ref_ty(ty))
+    };
+    let own = (routine.params.iter().map(|p| (&*p.name, p.ty.as_deref())))
+        .chain(routine.locals.iter().map(|v| (&*v.name, v.ty.as_deref())))
+        .chain(named_return_var(routine).map(|(name, ty)| (name, Some(ty))));
+    let mut refs: Vec<bool> = own.filter_map(is_ref).collect();
+    let globals = &file.objects.get(object_idx)?.globals;
+    let seen = if refs.is_empty() {
+        globals
+    } else {
+        globals_behind(&file.ir, routine, globals, &receiver)
+    };
+    refs.extend((seen.iter()).filter_map(|v| is_ref((&v.name, v.ty.as_deref()))));
+    (!refs.contains(&true)).then_some(receiver)
 }
 
 /// ENG-541: does the table's `OnInsert` refuse a real record, in every build? Its FIRST statement is
@@ -5496,6 +5548,20 @@ pub fn ir_routine_kind(routine: &RoutineDecl) -> &'static str {
         "trigger"
     } else {
         "procedure"
+    }
+}
+
+#[cfg(test)]
+mod names_in_tests {
+    /// Break: without `before`, the name that begins with a quote is missed.
+    #[test]
+    fn a_name_with_quotes_in_it_is_found_as_written() {
+        let text = "Quiet(Row);\n\"On \"\"the\"\" Row\"(1); \"\"\"On\"\" Row\"(Row)";
+        let names = super::names_in(text);
+        let has = |n: &str| names.iter().any(|x| x == n);
+        assert!(has("quiet") && has("on \"\"the\"\" row") && has("\"\"on\"\" row"));
+        assert!(has("\"on\" row"), "with one quote for two: {names:?}");
+        assert!(!has("nowhere"));
     }
 }
 
@@ -6883,7 +6949,8 @@ codeunit 50002 T
         };
         let guard = |src: &str| {
             let f = al_syntax::parse(src);
-            super::ir_entry_temp_guard_receiver(&f, &f.objects[0], &f.objects[0].routines[0])
+            let routine = &f.objects[0].routines[0];
+            super::ir_entry_temp_guard_receiver(&f, 0, routine, &Default::default())
         };
         let plain = "        if not Rec.IsTemporary then\n            Error('temp only');\n";
         assert_eq!(guard(&src(plain)).as_deref(), Some("rec"), "precondition");
@@ -6904,9 +6971,9 @@ codeunit 50002 T
                 "table 50003 T\n{{\n    fields {{ field(1; A; Integer) {{ }} }}\n    trigger \
                  OnInsert()\n    begin\n        {first}\n        Rec.Modify();\n    end;\n}}\n"
             ));
+            let routine = &f.objects[0].routines[0];
             (
-                super::ir_entry_temp_guard_receiver(&f, &f.objects[0], &f.objects[0].routines[0])
-                    .is_some(),
+                super::ir_entry_temp_guard_receiver(&f, 0, routine, &Default::default()).is_some(),
                 super::ir_table_expects_temporary(&f, &f.objects[0]),
             )
         };

@@ -602,11 +602,21 @@ pub struct ArmSite {
     pub line: Option<u32>,
     /// It matches the filter; else whether it does is not decided.
     pub matches: bool,
+    /// Not decided because its record is a caller's ([`SliceOut::settle_temporary`]).
+    pub(crate) temp_by_caller: bool,
     /// In workspace code: named; a dependency's is counted.
     pub workspace: bool,
     /// Code does not reach it; `false`: that is not decided (it holds only if no subscriber that
     /// is not loaded changes a value).
     pub only: bool,
+}
+
+impl SliceSite {
+    /// Undecided only because the record, on a known table, is a caller's.
+    fn temp_by_caller(&self) -> bool {
+        let reason = crate::engine::l5::prove::TEMP_BY_CALLER;
+        self.table.is_some() && matches!(self.outcome, Outcome::Undecided(r) if r == reason)
+    }
 }
 
 impl SliceOut {
@@ -631,6 +641,19 @@ impl SliceOut {
         }
         out.sort_by_key(|(k, _)| *k);
         out
+    }
+
+    /// ENG-1104: under an unfiltered `no` to `writes-table`, every caller hands a temporary record
+    /// to each caller-dependent write on the asked table: such a site is no table write. One whose
+    /// table is not known may be ruled out for another reason (G36), so it stays undecided.
+    pub(crate) fn settle_temporary(&mut self) {
+        let before = self.sites.len();
+        self.sites.retain(|s| !s.temp_by_caller());
+        self.temporary += before - self.sites.len();
+        self.arm_sites.retain(|s| !s.temp_by_caller);
+        if let Some(uncut) = &mut self.uncut {
+            uncut.settle_temporary();
+        }
     }
 }
 
@@ -1051,6 +1074,7 @@ fn arm_sites<'o, 'a: 'o>(
         file: file.clone(),
         line,
         matches,
+        temp_by_caller: false,
         only,
     };
     if let (Some(c), Some(u)) = (&code.between, &uncut.between) {
@@ -1086,7 +1110,10 @@ fn arm_sites<'o, 'a: 'o>(
                 _ => return None,
             };
             let only = only(&|at| *at == (s.owner.as_str(), s.op_id.as_str()));
-            Some(place(&s.file, s.line, matches, only))
+            Some(ArmSite {
+                temp_by_caller: s.temp_by_caller(),
+                ..place(&s.file, s.line, matches, only)
+            })
         })
         .collect()
 }

@@ -3334,8 +3334,27 @@ fn literal_reach_entries(pass: &LiteralPass<'_>, entries: &mut [DigestEntryResul
                 live.as_ref().map(|live| (reach, live)),
             );
         }
+        // ENG-1104: on code's edges; what an arm writes is a conditional row's to say. Read for a row
+        // on a caller's record alone.
+        let on_a_callers = |e: &crate::engine::l5::digest::DigestEffectResult| {
+            matches!(e.temp_state, Some(SnapTempState::ParameterDependent { .. }))
+                && matches!(
+                    e.effect_type.as_str(),
+                    "DB_INSERT" | "DB_MODIFY" | "DB_DELETE"
+                )
+        };
+        let asked = (asks.iter()).any(|q| matches!(q, ProveQuestion::WritesTable { .. }));
+        let writes = ((asked || code.is_some()) && entry.effects.iter().any(on_a_callers))
+            .then(|| reach.writes_run(&entry.routine_id, &tree.pd_solution))
+            .flatten();
         // ENG-762: every code row is ruled now, so the conditional list becomes final.
-        crate::engine::l5::digest::promote_conditional(entry, &escapes, tree, promote_idx);
+        crate::engine::l5::digest::promote_conditional(
+            entry,
+            &escapes,
+            writes.as_ref(),
+            tree,
+            promote_idx,
+        );
         // ENG-762: and the places of every effect that only an arm reaches.
         let open = code.is_some().then(|| {
             use crate::engine::l5::literal_reach::OpenTree;
@@ -3389,6 +3408,7 @@ fn literal_reach_entries(pass: &LiteralPass<'_>, entries: &mut [DigestEntryResul
         if let Some(tree) = every {
             entry.ops_run = uncut.ops_run(tree, open.as_ref());
         }
+        entry.ops_run.writes = writes;
         // A listed witness path that cannot run is not evidence: drop it.
         // When none is left for a still-reachable effect, a live path exists
         // that was not listed.

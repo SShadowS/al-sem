@@ -2845,14 +2845,19 @@ fn project_ir(
             // Computed AFTER global promotion so a guarded object-global
             // receiver also qualifies.
             let entry_temp_guard_receiver =
-                crate::program::body::ir_walk::ir_entry_temp_guard_receiver(ir_file, o, ir_routine)
-                    .filter(|receiver| {
-                        receiver == "rec"
-                            || receiver == "xrec"
-                            || record_variables
-                                .iter()
-                                .any(|rv| rv.name.eq_fold_identifier(receiver))
-                    });
+                crate::program::body::ir_walk::ir_entry_temp_guard_receiver(
+                    ir_file,
+                    oi,
+                    ir_routine,
+                    parenless_calls,
+                )
+                .filter(|receiver| {
+                    receiver == "rec"
+                        || receiver == "xrec"
+                        || record_variables
+                            .iter()
+                            .any(|rv| rv.name.eq_fold_identifier(receiver))
+                });
             let record_operations: Vec<ModelRecordOperation> = features
                 .record_operations
                 .iter()
@@ -4952,6 +4957,49 @@ fn assemble_l3_workspace_from_program(
     Some((workspace, node_of))
 }
 
+/// ENG-1090: `X.IsTemporary()` calls the table's own procedure of that name when the table or an
+/// extension declares one, `X.IsTemporary` also reads such a field, and an own `Error` need not stop
+/// (alc 18.0.41). Such a guard proves nothing. An answer speaks of the loaded apps only and names one that
+/// is missing in its `limits`. Coarse on purpose: one such table ends every guard of the program. No table
+/// of BCApps declares the name.
+fn drop_guards_by_own_names(
+    ws: &mut ModelEntities,
+    row_nodes: &RowNodes,
+    graph: &crate::program::graph::ProgramGraph,
+) {
+    use crate::program::table_event_guard::EntryExits;
+    use al_syntax::ir::ObjectKind;
+    let is_table =
+        |kind: ObjectKind| matches!(kind, ObjectKind::Table | ObjectKind::TableExtension);
+    let own_is_temporary = graph
+        .routines
+        .iter()
+        .any(|r| is_table(r.id.object.kind) && r.id.name_lc.eq_fold_identifier("IsTemporary"))
+        || graph.objects.iter().any(|o| {
+            is_table(o.id.kind)
+                && (o.fields.iter()).any(|f| f.name_lc.eq_fold_identifier("IsTemporary"))
+        });
+    // A codeunit's `Error` is seen in that codeunit only; a table's also in its extensions and pages.
+    // It ends the `exit` guards there too: a row does not say which form its guard has.
+    let own_errors: Vec<_> = (graph.routines.iter())
+        .filter(|r| r.id.name_lc.eq_fold_identifier("Error"))
+        .map(|r| &r.id.object)
+        .collect();
+    assert_eq!(ws.routines.len(), row_nodes.node_of.len(), "a node per row");
+    for (row, node) in ws.routines.iter_mut().zip(&row_nodes.node_of) {
+        let object = node.as_ref().map(|n| &n.object);
+        let own_error =
+            (own_errors.iter()).any(|o| o.kind != ObjectKind::Codeunit || Some(*o) == object);
+        // An own procedure may write before the subscriber leaves, whatever it leaves for.
+        if own_is_temporary && row.table_event_exits.contains(EntryExits::TEMPORARY_REC) {
+            row.table_event_exits = EntryExits::NONE;
+        }
+        if own_is_temporary || own_error {
+            row.entry_temp_guard_receiver = None;
+        }
+    }
+}
+
 /// The finishing half shared by the single-app and cross-app entries: resolve,
 /// classify roots, read the primary app, and refuse an empty model.
 fn finish_resolved(
@@ -4967,6 +5015,7 @@ fn finish_resolved(
     // primary app.
     let _s = pt::span("l3", "l3.finish_resolved");
     let resolved = {
+        drop_guards_by_own_names(&mut ws, &row_nodes, ctx.graph());
         resolve(&mut ws, &super::symbol_table::TableScope::of(ctx.graph()));
         // R4-F: classify AST roots, then overlay `<workspace>/roots.config.json`,
         // from the bytes the command's `WorkspaceInputs` read (mirrors al-sem's

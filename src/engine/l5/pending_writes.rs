@@ -120,7 +120,7 @@ pub(crate) struct UnknownCode<'a> {
 
 /// ENG-1026: the rows whose summary leaves out a write on a record that may be temporary, where only
 /// the text of a split body ([`ModelRoutine::body_is_split`]) or an interface's parameter list says so.
-/// The callers question sees one run of each trigger (ENG-1095), so a `no` may not rest on that.
+/// The callers question sees one run of a page's trigger (ENG-1111), so a `no` may not rest on that.
 fn hides_a_write(
     model: &crate::program::model::workspace::Model,
     det: &crate::engine::l5::detector_context::DetectorArtifacts,
@@ -684,6 +684,22 @@ pub(crate) struct Pending {
 }
 
 impl Pending {
+    /// ENG-1095: whether anything here may be a write to a record that is not surely temporary.
+    pub(crate) fn may_write(&self) -> bool {
+        [
+            &self.tables,
+            &self.arm_tables,
+            &self.by_arm,
+            &self.undecided,
+        ]
+        .iter()
+        .any(|s| !s.is_empty())
+            || self
+                .other
+                .iter()
+                .any(|o| o != PENDING_LOCK && o != PENDING_INCONSISTENT)
+    }
+
     fn add_write(&mut self, table: &str, record: Handed, by_arm: bool) {
         let to = match record {
             Handed::Temporary => return,
@@ -756,6 +772,9 @@ pub(crate) struct PendingCtx<'a> {
     /// ENG-1026: the buffers the detectors take the author's word for (the spans); `None` for a
     /// reader that proves (`prove`).
     pub buffers: Option<CallerBuffers<'a>>,
+    /// Whether a temporary record rules a callee's write out only where the parameter is declared
+    /// `temporary` ([`declares_temporary`]): the walk up the callers asks so.
+    pub wants_keyword: bool,
 }
 
 /// ENG-1026: `params`: the record parameters that hold a temporary record on the author's word
@@ -1679,6 +1698,89 @@ impl Handed {
     }
 }
 
+/// `e` as the search for what callers hand over reads it.
+fn handing_call<'a>(
+    calls: &crate::program::model::calls::ResolvedCalls,
+    e: &'a crate::program::model::calls::CallEdge,
+) -> Option<crate::engine::l5::closed_world_temp::Call<'a>> {
+    Some(crate::engine::l5::closed_world_temp::Call {
+        from: &e.from,
+        to: e.to.as_deref()?,
+        kind: e.dispatch_kind.as_str(),
+        callsite_id: Some(&e.callsite_id),
+        operation_id: Some(&e.operation_id),
+        // Nor does a call that may run the platform's method instead prove a record temporary.
+        configured: calls.configured.arm(&e.from, &e.callsite_id).is_some()
+            || !crate::engine::l4::combined_graph::typed_cone_carries(e),
+        followed: false,
+    })
+}
+
+/// ENG-1092: those of `asked`, parameters of `local` procedures, that are handed a temporary record in
+/// every call. Read before the cross-app cut: every call of a loaded routine is there, and
+/// `callers_left_out` names the routines with one that is not loaded. Only a `local` procedure's callers
+/// are all known, so a parameter that comes through any other routine is not proven.
+pub(crate) fn always_handed_temporary<'a>(
+    model: &'a crate::program::model::workspace::Model,
+    asked: &HashSet<(&'a str, u32)>,
+    callers_left_out: &HashSet<String>,
+) -> HashSet<(&'a str, u32)> {
+    use crate::engine::l5::closed_world_temp::{UnresolvedCalls, passed, passed_to_params};
+    use crate::program::model::taxonomy::DispatchKind;
+    let rows = &model.workspace.routines;
+    let edges = (model.calls.all_edges()).expect("asked before the cross-app cut");
+    // Their own objects hold every caller that counts, up to the first routine that is not `local`.
+    let ids: HashSet<&str> = asked.iter().map(|&(r, _)| r).collect();
+    let asking = rows.iter().filter(|r| ids.contains(r.id.as_str()));
+    let objects: HashSet<&str> = asking.map(|r| r.object_id.as_str()).collect();
+    let own = || {
+        rows.iter()
+            .filter(|r| objects.contains(r.object_id.as_str()))
+    };
+    let own_edges = || {
+        edges
+            .iter()
+            .filter(|e| objects.contains(rows[e.from_ix.get()].object_id.as_str()))
+    };
+    // A call with a target among several is no caller of a `local` procedure beside them: no interface
+    // reaches one. The edge of an event the platform raises says nothing about the call's own target.
+    let resolved: HashSet<&str> = own_edges()
+        .filter(|e| e.to.is_some() && e.dispatch_kind != DispatchKind::PlatformEvent)
+        .map(|e| e.callsite_id.as_str())
+        .collect();
+    // The arms of a caller split by `#if` may pass different records.
+    let from_split: HashSet<&str> = own_edges()
+        .filter(|e| rows[e.from_ix.get()].body_is_split())
+        .filter_map(|e| e.to.as_deref())
+        .collect();
+    let unresolved = UnresolvedCalls::among(own(), &resolved, &model.calls.platform_sites);
+    let unseen = |r: &ModelRoutine| {
+        let all_seen = r.access_modifier.as_deref() == Some("local")
+            && !callers_left_out.contains(&r.id)
+            && !from_split.contains(r.id.as_str())
+            && !unresolved.may_call(r)
+            && !model.may_have_unseen_caller(r);
+        if all_seen { 0 } else { passed::UNSEEN }
+    };
+    let calls: Vec<_> = own_edges()
+        .filter_map(|e| handing_call(&model.calls, e))
+        .collect();
+    let all = passed_to_params(
+        asked.iter().copied(),
+        &own().map(|r| (r.id.as_str(), r)).collect(),
+        &crate::program::model::projection::ArmRows::build_from(own()),
+        &crate::program::model::workspace::table_by_id_preferring_real(&model.workspace.tables),
+        &calls,
+        &unseen,
+    );
+    // Not `Passed::doubted`: that is a doubt whether the record may be temporary too.
+    asked
+        .iter()
+        .filter(|p| all.real.get(p) == Some(&passed::TEMPORARY))
+        .copied()
+        .collect()
+}
+
 /// ENG-1026: what the callers of each routine hand its record parameters, for the whole model: physical
 /// once one of them does, temporary only when all do, none is unseen and the parameter is declared
 /// `temporary` ([`declares_temporary`]), undecided otherwise.
@@ -1756,20 +1858,7 @@ impl HandedRecords {
         let edges: Vec<Call<'_>> = calls
             .kept_edges()
             .iter()
-            .filter_map(|e| {
-                Some(Call {
-                    from: &e.from,
-                    to: e.to.as_deref()?,
-                    kind: e.dispatch_kind.as_str(),
-                    callsite_id: Some(&e.callsite_id),
-                    operation_id: Some(&e.operation_id),
-                    // Nor does a call that may run the platform's method instead prove a record
-                    // temporary.
-                    configured: calls.configured.arm(&e.from, &e.callsite_id).is_some()
-                        || !crate::engine::l4::combined_graph::typed_cone_carries(e),
-                    followed: false,
-                })
-            })
+            .filter_map(|e| handing_call(calls, e))
             .chain(
                 cone.iter()
                     .filter(|e| by_id.get(e.from.as_str()).is_some_and(|r| !calls.keeps(r)))
@@ -1939,7 +2028,7 @@ impl<'a> SettledParams<'a> {
 
 /// Whether parameter `i` of `r` is declared `temporary`. Only then does a temporary record rule a write
 /// out for the callers question: without the keyword the write stays undecided, because the search
-/// still misses what an earlier row, or a `Commit` a `[CommitBehavior]` stops, leaves open (ENG-1095).
+/// still misses what an earlier row of a page leaves open (ENG-1111).
 fn declares_temporary(r: &ModelRoutine, i: u32) -> bool {
     let mut of = r.parameters.iter();
     of.any(|p| p.index == i && p.declared_temporary)
@@ -1982,8 +2071,7 @@ pub(crate) fn written_through_arguments<'a>(
         let record = match state.map(TempStateKind::from_p_temp_state) {
             None | Some(TempStateKind::Unknown) => not_followed(table),
             Some(_) => match Handed::of(state, &r.id, cx.passed) {
-                // Only the callers question asks without `clean`.
-                Handed::Temporary if cx.clean.is_none() && !declares_temporary(callee, i) => {
+                Handed::Temporary if cx.wants_keyword && !declares_temporary(callee, i) => {
                     Handed::Undecided
                 }
                 h => h,
@@ -2033,6 +2121,7 @@ fn effects(
         unknown,
         passed,
         buffers,
+        wants_keyword: _,
     } = *cx;
     // ENG-479: whether site `w` is before the target. An operation on a call's
     // result or a FieldRef (`<cs>/callresult`, `<cs>/fieldref`) is never a
@@ -2282,6 +2371,29 @@ fn commit_ids(r: &ModelRoutine) -> BTreeSet<&str> {
         .collect()
 }
 
+/// ENG-1095: the `Commit()` operations of `r`, and the `IsInWriteTransaction()` calls that guard
+/// one ([`is_guarded_commit`]); a call that only asks ends nothing.
+pub(crate) fn commit_sites(r: &ModelRoutine) -> BTreeSet<&str> {
+    fn guards<'a>(n: &'a PCFNNode, commits: &BTreeSet<&str>, out: &mut BTreeSet<&'a str>) {
+        if is_guarded_commit(n, commits) {
+            out.extend(
+                kids(&n.condition_leaves)
+                    .iter()
+                    .filter_map(|l| l.callsite_id.as_deref()),
+            );
+        }
+        for c in kids(&n.children).iter().chain(kids(&n.else_children)) {
+            guards(c, commits, out);
+        }
+    }
+    let ops = r.operation_sites.iter().filter(|o| o.kind == "commit");
+    let mut out: BTreeSet<&str> = ops.map(|o| o.id.as_str()).collect();
+    if let Some(tree) = &r.statement_tree {
+        guards(tree, &commit_ids(r), &mut out);
+    }
+    out
+}
+
 /// ENG-942: whether a `Commit()` of `r` surely ends what its sites `writes` wrote, on every
 /// path out of it. Reads the statements of its outer block only: a commit in a branch, a loop
 /// or a callee proves nothing, nor does one that an `exit` after a write may skip.
@@ -2324,6 +2436,60 @@ pub(crate) fn commits_last(r: &ModelRoutine, writes: &BTreeSet<&str>) -> bool {
                 && pending(t, false, writes, &commits) == Some(false)
                 && writes.iter().all(|w| holds(t, &BTreeSet::from([*w])))
     })
+}
+
+/// ENG-1125: whether one of `r`'s sites `writes` may still be open where `r` returns with a literal
+/// `exit(true)`, on some way through its statements. `r` commits nothing (the caller asks that).
+pub(crate) fn open_at_exit_true(r: &ModelRoutine, writes: &BTreeSet<&str>) -> bool {
+    struct Read<'x> {
+        writes: &'x BTreeSet<&'x str>,
+        found: bool,
+    }
+    /// Whether a write may be open after `nodes`, `None` when nothing runs after them.
+    fn list(nodes: &[PCFNNode], open: bool, cx: &mut Read<'_>) -> Option<bool> {
+        nodes.iter().try_fold(open, |open, n| node(n, open, cx))
+    }
+    fn node(n: &PCFNNode, open: bool, cx: &mut Read<'_>) -> Option<bool> {
+        use crate::program::body::features::PathHint;
+        let ids = [&n.operation_id, &n.callsite_id].into_iter().flatten();
+        let mut open = open | ids.into_iter().any(|id| cx.writes.contains(id.as_str()));
+        open = list(kids(&n.condition_leaves), open, cx)?;
+        let body = kids(&n.children);
+        let other = kids(&n.else_children);
+        match n.kind.as_str() {
+            "exit" => {
+                cx.found |= open && n.path_hint() == Some(PathHint::Exit(true));
+                None
+            }
+            "error" => None,
+            "if" => match (list(body, open, cx), list(other, open, cx)) {
+                (None, None) => None,
+                (a, b) => Some(a == Some(true) || b == Some(true)),
+            },
+            // Without an `else` a run may take no branch.
+            "case" => {
+                let any = body.iter().any(PCFNNode::is_case_else);
+                let ends: Vec<_> = body.iter().map(|b| node(b, open, cx)).collect();
+                let ways = ends.into_iter().flatten().chain((!any).then_some(open));
+                ways.reduce(|a, b| a | b)
+            }
+            "for" | "foreach" | "while" | "repeat" => {
+                // The second time with what the first pass left open.
+                let once = list(body, open, cx).unwrap_or(false);
+                let again = list(body, open | once, cx).unwrap_or(false);
+                Some(open | once | again)
+            }
+            _ => list(body, open, cx).and_then(|open| list(other, open, cx)),
+        }
+    }
+    let mut cx = Read {
+        writes,
+        found: false,
+    };
+    if let Some(tree) = &r.statement_tree {
+        node(tree, false, &mut cx);
+    }
+    cx.found
 }
 
 /// ENG-942: whether a `Commit()` surely runs after site `t` in each pass of the innermost loop

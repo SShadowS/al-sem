@@ -111,6 +111,7 @@ fn an_accepted_loop_comes_back_with_an_operation_nobody_accepted() {
         f["changedSinceAccepted"],
         serde_json::json!({
             "newOperations": [f["operations"][new.unwrap()]["id"]],
+            "maybeRenamed": false,
             "worseOperations": [],
             "ranksHigher": false,
         })
@@ -163,9 +164,15 @@ fn a_baseline_holds_the_severity_before_the_cap() {
 
     let p = since(&code, &code, |b| b.replace(own, "\"severity\": \"low\""));
     let f = &p["findings"][0];
-    let changed =
-        serde_json::json!({ "newOperations": [], "worseOperations": [], "ranksHigher": true });
-    assert_eq!(f["changedSinceAccepted"], changed);
+    assert_eq!(
+        f["changedSinceAccepted"],
+        serde_json::json!({
+            "newOperations": [],
+            "maybeRenamed": false,
+            "worseOperations": [],
+            "ranksHigher": true,
+        })
+    );
     let text = f["rootCause"].as_str().unwrap();
     let why = "\nChanged since the baseline: ranks higher than when it was accepted";
     assert!(text.ends_with(why), "{text}");
@@ -858,6 +865,7 @@ fn an_accepted_loop_comes_back_when_one_operation_gets_worse() {
         f["changedSinceAccepted"],
         serde_json::json!({
             "newOperations": [],
+            "maybeRenamed": false,
             "worseOperations": [f["operations"][modify.unwrap()]["id"]],
             "ranksHigher": false,
         })
@@ -883,21 +891,25 @@ fn a_renumbered_operation_is_not_called_new_without_a_word() {
         let body = format!("{above}\nfor i := 1 to 9 do begin\n{read}\n{more}\nend;");
         procedure("Main", &body)
     };
-    let text = |after: &str| {
+    let said = |after: &str| {
         let v = since(&main("", ""), after, |b| b);
-        v["findings"][0]["rootCause"].as_str().unwrap().to_string()
+        let f = &v["findings"][0];
+        let text = f["rootCause"].as_str().unwrap().to_string();
+        (text, f["changedSinceAccepted"]["maybeRenamed"].clone())
     };
     let may = "may only have been renumbered or renamed";
-    let renumbered = text(&main(read, ""));
+    let (renumbered, flag) = said(&main(read, ""));
     assert!(
         renumbered.contains("1 new operation (") && renumbered.contains(may),
         "{renumbered}"
     );
-    let mixed = text(&main(read, "R2.Insert();"));
+    assert_eq!(flag, true);
+    let (mixed, flag) = said(&main(read, "R2.Insert();"));
     assert!(
         mixed.contains("2 new operations (") && !mixed.contains(may),
         "{mixed}"
     );
+    assert_eq!(flag, false);
 }
 
 /// `--group-by table` takes the first.

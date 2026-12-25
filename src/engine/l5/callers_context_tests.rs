@@ -905,12 +905,8 @@ codeunit 50129 "Workflow Response Handling"
     assert!(!text.contains("table event that Insert raises"), "{v:#}");
 }
 
-/// ENG-942, ENG-762: a table event's subscriber writes only through a branch of the workflow
-/// dispatcher. That rules out `no`, on a variable, on a call's result (whose operation id is not
-/// its statement site's) and in the operation's own trigger alike, and it is no witness.
-#[test]
-fn a_table_events_subscriber_that_writes_through_the_workflow_dispatcher() {
-    let handling = r#"table 50127 "Workflow Step Instance"
+/// Base App's workflow dispatcher with one branch, which writes.
+const WORKFLOW: &str = r#"table 50127 "Workflow Step Instance"
 {
     fields { field(1; ID; Guid) { } }
 }
@@ -937,6 +933,12 @@ codeunit 50129 "Workflow Response Handling"
     end;
 }
 "#;
+
+/// ENG-942, ENG-762: a table event's subscriber writes only through a branch of the workflow
+/// dispatcher. That rules out `no`, on a variable, on a call's result (whose operation id is not
+/// its statement site's) and in the operation's own trigger alike, and it is no witness.
+#[test]
+fn a_table_events_subscriber_that_writes_through_the_workflow_dispatcher() {
     let sub = |event: &str, body: &str| {
         cu(
             50125,
@@ -953,9 +955,9 @@ codeunit 50129 "Workflow Response Handling"
     let arm = "Handling.ExecuteResponse(V, StepInstance, V);";
     let after = "OnAfterValidateEvent";
     // ENG-949: so does a write there with no table to name.
-    let stored = handling.replace("Other.Modify();", "IsolatedStorage.Set('k', 'v');");
-    assert_ne!(stored, handling);
-    for handling in [handling, stored.as_str()] {
+    let stored = WORKFLOW.replace("Other.Modify();", "IsolatedStorage.Set('k', 'v');");
+    assert_ne!(stored, WORKFLOW);
+    for handling in [WORKFLOW, stored.as_str()] {
         for (event, op, body, want) in [
             (after, "Two.Validate(A, 'X'); Target.R()", arm, "unknown"),
             (
@@ -1310,8 +1312,8 @@ fn a_write_in_a_before_events_subscriber_is_pending_in_the_operations_trigger() 
             "may not run",
         ),
         (ignore, commits, validate, "may commit"),
-        ("", commits, &under, "under a CommitBehavior"),
-        ("", checked, &under, "under a CommitBehavior"),
+        ("", commits, &under, "under the CommitBehavior::Ignore of"),
+        ("", checked, &under, "under the CommitBehavior::Ignore of"),
         // Its own write after the run is still open.
         (
             "",
@@ -2072,22 +2074,18 @@ fn an_error_of_a_page_goes_where_it_goes_in_the_client() {
         (action, modal, "no", "no"),
         (run_object, modal, "no", "no"),
         (part("OnOpenPage()"), modal, "no", "no"),
-        // Not judged yet.
-        (
-            page_with("OnAfterGetCurrRecord()"),
-            modal,
-            "unknown",
-            "unknown",
-        ),
-        (
-            page_with("OnInsertRecord(BelowxRec: Boolean): Boolean"),
-            modal,
-            "unknown",
-            "unknown",
-        ),
-        (field, modal, "unknown", "unknown"),
+        // ENG-1097: steps of the user.
+        (page_with("OnAfterGetCurrRecord()"), modal, "no", "no"),
+        (field, modal, "no", "no"),
         (
             extension(&page_with("OnAfterGetRecord()")),
+            modal,
+            "no",
+            "no",
+        ),
+        // Not judged yet.
+        (
+            page_with("OnInsertRecord(BelowxRec: Boolean): Boolean"),
             modal,
             "unknown",
             "unknown",
@@ -2116,6 +2114,27 @@ fn an_error_of_a_page_goes_where_it_goes_in_the_client() {
         let (a, _, v) = opened(&own, open, false);
         assert_eq!(a, want, "{open}: {v:#}");
     }
+}
+
+/// ENG-1092 with ENG-322: R runs in a subscriber that exits first thing for a temporary record, and a
+/// page inserts the record while it opens. The code around `RunModal` gets R's error only where the
+/// record is stored. Break: without `exits_for_its_record` the second answer is `yes`.
+#[test]
+fn an_opening_page_that_inserts_a_temporary_record_runs_no_guarded_subscriber() {
+    let sub = "codeunit 50125 \"Pw Sub\"\n{\n    [EventSubscriber(ObjectType::Table, Database::\"Pw Rec\", \
+               'OnAfterInsertEvent', '', false, false)]\n    local procedure AfterInsert(var Rec: Record \
+               \"Pw Rec\"; RunTrigger: Boolean)\n    var\n        Target: Codeunit \"Pw Target\";\n    begin\n        \
+               if Rec.IsTemporary() then\n            exit;\n        Target.R();\n    end;\n}\n";
+    let answers = ["Row", "TempRow"].map(|record| {
+        let page = format!(
+            "page 50121 \"Pw Page\"\n{{\n    trigger OnOpenPage()\n    var\n        Row: Record \"Pw \
+             Rec\";\n        TempRow: Record \"Pw Rec\" temporary;\n    begin\n        Fill({record});\n    \
+             end;\n\n    local procedure Fill(var Line: Record \"Pw Rec\" temporary)\n    begin\n        \
+             Line.Insert();\n    end;\n}}\n{sub}"
+        );
+        opened(&page, "Pg.RunModal();", true).0
+    });
+    assert_eq!(answers, ["yes", "no"]);
 }
 
 /// ENG-322: page code never takes a `yes` away that a trap outside the page gives, and with no trap
@@ -2162,7 +2181,7 @@ fn page_code_neither_takes_a_yes_nor_makes_one() {
 fn an_unjudged_trigger_is_counted_apart_from_an_unresolved_order() {
     let page = page_with("OnOpenPage()").replace(
         "    trigger OnOpenPage()",
-        "    trigger OnAfterGetCurrRecord()\n    var\n        Target: Codeunit \"Pw Target\";\n    begin\n        \
+        "    trigger OnModifyRecord(): Boolean\n    var\n        Target: Codeunit \"Pw Target\";\n    begin\n        \
          Target.R();\n    end;\n\n    trigger OnOpenPage()",
     );
     assert_eq!(
@@ -2186,10 +2205,759 @@ fn an_unjudged_trigger_is_counted_apart_from_an_unresolved_order() {
     }
 }
 
+/// `Pw Page` whose trigger `head` calls R, with `code` beside it.
+fn page_plus(head: &str, code: &str) -> String {
+    let page = page_with(head);
+    format!("{}{code}}}\n", page.strip_suffix("}\n").unwrap())
+}
+
+/// A page's `OnOpenPage` that calls `call`, in a trap or not, and `call` as a TryFunction or not.
+fn trapped_call(call: &str, trap: bool) -> String {
+    let attr = if trap { "    [TryFunction]\n" } else { "" };
+    let run = if trap { "if Again() then;" } else { "Again();" };
+    format!(
+        "    trigger OnOpenPage()\n    begin\n        {run}\n    end;\n\n{attr}    local procedure Again()\n    \
+         begin\n        {call}\n    end;\n"
+    )
+}
+
+/// ENG-1097: the client runs a page's reading and closing triggers only after the code that called
+/// `Update` or `Close` has ended (web client, 2026-12-25), so no trap around the call gets their errors.
+#[test]
+fn a_trap_around_a_refresh_or_a_close_gets_no_error_of_a_page_trigger() {
+    // `T`, which runs `call`, called by `P` in the trap `trap`; a checked run goes by a codeunit.
+    let trapped = |trap: &str, vars: &str, call: &str| {
+        let (attr, run) = match trap {
+            "TryFunction" => ("    [TryFunction]\n", "if T() then;"),
+            "Collect" => ("    [ErrorBehavior(ErrorBehavior::Collect)]\n", "T();"),
+            "asserterror" => ("", "asserterror T();"),
+            _ => ("", "T();"),
+        };
+        format!(
+            "    procedure P()\n    begin\n        {run}\n    end;\n\n{attr}    procedure T()\n    {vars}begin\n        {call}\n    \
+             end;\n"
+        )
+    };
+    let pg = "var\n        Pg: Page \"Pw Page\";\n    ";
+    let checked = cu(
+        50111,
+        "Runner",
+        &format!("    trigger OnRun()\n    {pg}begin\n        Pg.T();\n    end;\n"),
+    ) + &cu(
+        50112,
+        "Starter",
+        "    local procedure S()\n    begin\n        if Codeunit.Run(Codeunit::Runner) then;\n    end;\n",
+    );
+    let mut wrong = Vec::new();
+    for (head, call) in [
+        ("OnAfterGetRecord()", "Update(false);"),
+        ("OnAfterGetCurrRecord()", "Update(true);"),
+        ("OnClosePage()", "Close();"),
+        ("OnQueryClosePage(How: Action) Ok: Boolean", "Close();"),
+    ] {
+        let here = format!("CurrPage.{call}");
+        for trap in ["TryFunction", "Collect", "asserterror", "Codeunit.Run"] {
+            let runner = if trap == "Codeunit.Run" {
+                &*checked
+            } else {
+                ""
+            };
+            let forms = [
+                (
+                    "the page itself",
+                    page_plus(head, &trapped(trap, "", &here)) + runner,
+                ),
+                (
+                    "a part of the page",
+                    format!("page 50122 \"Pw Part\"\n{{\n{}}}\n", trapped(trap, "", &here))
+                        + &page_with(head).replacen(
+                            "    trigger",
+                            "    layout\n    {\n        area(Content)\n        {\n            part(P; \"Pw Part\") { }\n        \
+                             }\n    }\n    trigger",
+                            1,
+                        ),
+                ),
+                (
+                    "a page variable",
+                    page_with(head) + &cu(50110, "C1", &trapped(trap, pg, &format!("Pg.{call}"))),
+                ),
+            ];
+            for (form, files) in forms {
+                let (v, _) = intercept(&[("Page.al", &files)], true);
+                if answer(&v) != "no" || !kinds(&v).is_empty() {
+                    wrong.push(format!("{head} | {form} | {trap}: {}", answer(&v)));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    // Such a `no` assumes nothing: a public procedure that refreshes is no way in either.
+    let target = TARGET.replace("    procedure R()", "    internal procedure R()");
+    let public = "    procedure Refresh()\n    begin\n        CurrPage.Update(false);\n    end;\n";
+    let page = page_plus("OnAfterGetRecord()", public);
+    let w = ws(&[("Target.al", &target), ("Page.al", &page)]);
+    let (v, human) = prove_both(w.path(), "Pw Target::R", "callers-intercept-errors", false);
+    assert_eq!(answer(&v), "no", "{v:#}");
+    assert!(
+        human.contains("answer: no (every candidate decided) — "),
+        "{human}"
+    );
+}
+
+/// ENG-1097: code that opened the page under `ErrorBehavior::Collect` gets a collectible error of a
+/// step of the user, and nobody looks for such code yet: no `no` where one can be raised, or where
+/// not all code below was read. The triggers judged before keep their `no`.
+#[test]
+fn an_error_that_may_be_collected_keeps_a_step_of_the_user_undecided() {
+    let target = |body: &str, more: &str| {
+        cu(
+            50101,
+            "Pw Target",
+            &format!(
+                "    procedure R()\n    var\n        Rec: Record \"Pw Rec\";\n        \
+                 Info: ErrorInfo;\n        Nr: Integer;\n        Txt: Text;\n        Ref: RecordRef;\n        Fld: FieldRef;\n        Tmp: Record \"Pw Rec\" temporary;\n        P: Page \"Pw Page\";\n        Pages: array[2] of Page \"Pw Page\";\n        Rep: Report \"Pw Asks\";\n        Window: Dialog;\n    begin\n        {body}\n    end;\n{more}"
+            ),
+        )
+    };
+    let step = page_with("OnAfterGetCurrRecord()");
+    let ask = |target: &str, page: &str| {
+        let w = ws(&[("Rec.al", TABLE), ("Target.al", target), ("Page.al", page)]);
+        let (v, _) = prove_both(w.path(), "Pw Target::R", "callers-intercept-errors", true);
+        let first = &v["payload"]["result"]["blockedBy"][0];
+        (
+            answer(&v).to_string(),
+            first["detail"].as_str().unwrap_or("").to_string(),
+            first["anchor"]["line"].as_u64(),
+        )
+    };
+    let below = "\n    local procedure Deeper()\n    var\n        Info: ErrorInfo;\n    begin\n        \
+                 if Try(Info) then;\n    end;\n\n    [TryFunction]\n    local procedure Try(Info: ErrorInfo)\n    \
+                 begin\n        Info.Collectible(true);\n        Error(Info);\n    end;\n";
+    let gives = "\n    local procedure Give(): ErrorInfo\n    begin\n    end;\n";
+    let (collected, not_read) = (
+        "may raise an error that can be collected",
+        "not all code below",
+    );
+    for (body, more, why) in [
+        ("Error(Info);", "", collected),
+        ("Deeper();", below, collected),
+        ("Dialog.Error(Info);", "", collected),
+        ("Rec.TestField(\"No.\", Info);", "", collected),
+        ("Rec.TestField(\"No.\", ErrorInfo.Create());", "", collected),
+        ("Rec.TestField(\"No.\", Give());", gives, collected),
+        ("Rec.FieldError(\"No.\", Info);", "", collected),
+        ("Codeunit.Run(Nr);", "", not_read),
+        ("Ref.Insert(true);", "", not_read),
+        ("NoSuchProcedure();", "", not_read),
+        // A plain error goes to the user, whoever opened the page.
+        ("Error('Stop');", "", ""),
+        ("Error('Stop %1', Nr);", "", ""),
+        ("Dialog.Error('Stop');", "", ""),
+        ("Rec.TestField(\"No.\");", "", ""),
+        ("Rec.TestField(\"No.\", 'A');", "", ""),
+        ("Rec.FieldError(\"No.\", 'Stop');", "", ""),
+        // The type of a variable may differ between the arms of an `#if`.
+        ("Dialog.Error(Txt);", "", collected),
+        ("Rec.TestField(\"No.\", Txt);", "", collected),
+    ] {
+        let target = target(body, more);
+        let (got, detail, line) = ask(&target, &step);
+        let want = if why.is_empty() { "no" } else { "unknown" };
+        assert_eq!(got, want, "{body}: {detail}");
+        assert!(detail.contains(why), "{body}: {detail}");
+        let at = if more == below { "Error(Info)" } else { body };
+        let at = target.lines().position(|l| l.contains(at)).unwrap() as u64 + 1;
+        assert_eq!(line, (want == "unknown").then_some(at), "{body}: {detail}");
+        // Judged before ENG-1097.
+        for head in ["OnAfterGetRecord()", "OnClosePage()"] {
+            assert_eq!(ask(&target, &page_with(head)).0, "no", "{head} {body}");
+        }
+    }
+    // What is not proven plain, and what the model does not hold whole. The order: the body, code
+    // beside it, the reason.
+    let split = "\n#if not CLEAN\n        if Nr > 1 then\n#endif\n            Error(Info);";
+    let split_below = format!(
+        "\n    procedure Split()\n    var\n        Info: ErrorInfo;\n        Nr: Integer;\n    begin{split}\n    end;\n"
+    );
+    let other = |object: &str| format!("}}\n\n{object}\n{{\n");
+    let report = other("report 50140 \"Pw Rep\"");
+    let asks =
+        other("report 50143 \"Pw Asks\"") + "    trigger OnPreReport()\n    begin\n    end;\n";
+    let port = other("xmlport 50142 \"Pw Port\"");
+    let shown = other("page 50141 \"Pw Shown\"");
+    let mut wrong = Vec::new();
+    for (body, more, why) in [
+        (split, "", not_read),
+        ("Split();", split_below.as_str(), not_read),
+        ("Fld.TestField(Info);", "", collected),
+        ("Fld.TestField(1, Info);", "", collected),
+        ("Fld.FieldError(Info);", "", collected),
+        (
+            "GetRec().TestField(\"No.\", Info);",
+            "\n    local procedure GetRec() Out: Record \"Pw Rec\"\n    begin\n    end;\n",
+            collected,
+        ),
+        (
+            "Named();",
+            "\n    procedure Named() Out: ErrorInfo\n    var\n        Rec: Record \"Pw Rec\";\n    begin\n        Rec.TestField(\"No.\", Out);\n    end;\n",
+            collected,
+        ),
+        // A name that is no variable of the routine, such as a base page's `protected var`.
+        ("Rec.TestField(\"No.\", Elsewhere);", "", collected),
+        ("Dialog.Error((Info));", "", collected),
+        (
+            "Rec.TestField(\"No.\", GetCollectedErrors().Get(1));",
+            "",
+            collected,
+        ),
+        (
+            "Rec.Insert();",
+            "",
+            "a possible subscriber to the global database triggers",
+        ),
+        ("Ref.Insert();", "", not_read),
+        ("P.Update();", "", not_read),
+        ("P.SaveRecord();", "", not_read),
+        ("Pages[1].SaveRecord();", "", not_read),
+        ("GetPage().Update(true);", "", not_read),
+        ("with P do SaveRecord();", "", not_read),
+        ("with Fld do TestField(Info);", "", collected),
+        ("Rep.RunRequestPage();", asks.as_str(), not_read),
+        ("Xmlport.Run(50142);", port.as_str(), not_read),
+        ("Report.Run(Report::\"Pw Rep\");", report.as_str(), not_read),
+        ("Page.Run(Page::\"Pw Shown\");", shown.as_str(), not_read),
+        ("Fld.TestField(1);", "", ""),
+        ("Fld.FieldError(Txt);", "", collected),
+        ("Fld.FieldError('Stop');", "", ""),
+        ("Tmp.Insert();", "", ""),
+        ("P.Update(false);", "", ""),
+        ("Window.Update(1, Nr);", "", ""),
+        (
+            "Refer();",
+            "\n    procedure Refer() Rec: FieldRef\n    var\n        Info: ErrorInfo;\n    begin\n        Rec.TestField(Info);\n    end;\n",
+            collected,
+        ),
+    ] {
+        let (got, detail, _) = ask(&target(body, more), &step);
+        let want = if why.is_empty() { "no" } else { "unknown" };
+        if got != want || !detail.contains(why) {
+            wrong.push(format!("{body}: {got}, not {want} ({why}): {detail}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    // The code asked about was not read whole itself.
+    let (got, detail, _) = ask(&target("if then else;", ""), &step);
+    assert_eq!(got, "unknown", "{detail}");
+    // Code of an app that is loaded without source.
+    let (_t, w) = isolated_ws();
+    let unseen = cu(
+        50101,
+        "Pw Target",
+        "    procedure R()\n    var\n        Dep: Codeunit \"Iso Dep Publisher\";\n    begin\n        \
+         Dep.OnDepPlain();\n    end;\n",
+    );
+    for (name, text) in [
+        ("Rec.al", TABLE),
+        ("Target.al", &unseen),
+        ("Page.al", &step),
+    ] {
+        std::fs::write(w.join("src").join(name), text).unwrap();
+    }
+    let (v, _) = prove_both(&w, "Pw Target::R", "callers-intercept-errors", true);
+    assert_eq!(answer(&v), "unknown", "{v:#}");
+    let below = v["payload"]["result"]["blockedBy"].to_string();
+    assert!(
+        below.contains(not_read) && below.contains("OnDepPlain"),
+        "{below}"
+    );
+    // The step of the user is in the page that opens this one by a number.
+    let opener = "page 50125 \"Pw Second\"\n{\n    trigger OnAfterGetCurrRecord()\n    var\n        \
+                  Nr: Integer;\n    begin\n        Page.RunModal(Nr);\n    end;\n}\n";
+    for (body, want) in [("Error(Info);", "unknown"), ("Error('Stop');", "no")] {
+        let page = page_with("OnOpenPage()") + opener;
+        let (got, detail, _) = ask(&target(body, ""), &page);
+        assert_eq!(got, want, "by a number, {body}: {detail}");
+    }
+}
+
+/// ENG-1125: a write of `OnQueryClosePage` is open in `OnClosePage` of the same close (measured in
+/// the web client, BC 28.0, with `exit(true)`), whether code or the user closes the page.
+#[test]
+fn a_write_of_on_query_close_page_is_open_in_on_close_page() {
+    let query = |body: &str| {
+        format!(
+            "    trigger OnQueryClosePage(How: Action) Ok: Boolean\n    var\n        W: Record \"Pw Rec\";\n    begin\n        {body}\n    \
+             end;\n"
+        )
+    };
+    let code = "    procedure Go()\n    begin\n        CurrPage.Close();\n    end;\n";
+    let page = |more: &str| page_plus("OnClosePage()", more);
+    let ext = format!(
+        "pageextension 50123 X extends \"Pw Page\"\n{{\n{}}}\n",
+        query("W.Insert(); exit(true);")
+    );
+    let sub = cu(
+        50110,
+        "C1",
+        "    [EventSubscriber(ObjectType::Page, Page::\"Pw Page\", 'OnQueryClosePageEvent', '', false, false)]\n    local procedure S()\n    \
+         var\n        W: Record \"Pw Rec\";\n    begin\n        W.Insert();\n    end;\n",
+    );
+    let mut wrong = Vec::new();
+    for (row, body, want) in [
+        ("exit(true)", "W.Insert(); exit(true);", "yes"),
+        (
+            "exit(true) on one path",
+            "W.Insert(); if How = Action::OK then exit(true); exit(false);",
+            "yes",
+        ),
+        ("only exit(false)", "W.Insert(); exit(false);", "unknown"),
+        (
+            "the write leaves with exit(false)",
+            "if How = Action::OK then begin W.Insert(); exit(false); end; exit(true);",
+            "unknown",
+        ),
+        (
+            "a Commit after it",
+            "W.Insert(); Commit(); exit(true);",
+            "no",
+        ),
+        ("no write", "exit(true);", "no"),
+        (
+            "unknown code",
+            "Codeunit.Run(Random(9)); exit(true);",
+            "unknown",
+        ),
+        (
+            "unknown code after the Commit",
+            "W.Insert(); Commit(); Codeunit.Run(Random(9)); exit(true);",
+            "unknown",
+        ),
+        (
+            "a write, then unknown code, which may commit",
+            "W.Insert(); Codeunit.Run(Random(9)); exit(true);",
+            "unknown",
+        ),
+    ] {
+        for (who, more) in [("code", code), ("the user", "")] {
+            let v = pending(&[("Page.al", &page(&(query(body) + more)))]);
+            if answer(&v) != want {
+                wrong.push(format!("{row} | {who}: {}, not {want}", answer(&v)));
+            }
+        }
+    }
+    for (row, more) in [("an extension's", &ext), ("a subscriber's", &sub)] {
+        for (who, own) in [("code", code), ("the user", "")] {
+            let v = pending(&[("Page.al", &(page(own) + more))]);
+            if answer(&v) != "unknown" {
+                wrong.push(format!("{row} | {who}: {}, not unknown", answer(&v)));
+            }
+        }
+    }
+    // Another trigger of the same close may commit; a part's `OnQueryClosePage` was not measured.
+    let write = query("W.Insert(); exit(true);");
+    let commits = page(&(write.clone() + code)) + &sub.replace("W.Insert();", "Commit();");
+    let of_part = page(code).replacen(
+        "    trigger",
+        "    layout\n    {\n        area(Content)\n        {\n            part(P; \"Pw Part\") { }\n        }\n    }\n    trigger",
+        1,
+    ) + &format!("page 50122 \"Pw Part\"\n{{\n{write}}}\n");
+    for (row, files) in [
+        ("a subscriber commits", commits),
+        ("a part writes", of_part),
+    ] {
+        let v = pending(&[("Page.al", &files)]);
+        if answer(&v) != "unknown" {
+            wrong.push(format!("{row}: {}, not unknown", answer(&v)));
+        }
+    }
+    // Two arms of an `#if`: which one a build has is not known.
+    let arms = format!(
+        "#if CLEAN27\n{write}#else\n{}#endif\n",
+        query("exit(true);")
+    );
+    let v = pending(&[("Page.al", &page(&arms))]);
+    if answer(&v) != "unknown" {
+        wrong.push(format!("in an #if arm: {}, not unknown", answer(&v)));
+    }
+    // A write only through a branch of the workflow dispatcher.
+    let arm = "    trigger OnQueryClosePage(How: Action) Ok: Boolean\n    var\n        Handling: Codeunit \"Workflow Response Handling\";\n        \
+               Step: Record \"Workflow Step Instance\";\n        V: Variant;\n    begin\n        \
+               Handling.ExecuteResponse(V, Step, V);\n        exit(true);\n    end;\n";
+    let w = ws(&[
+        ("Rec.al", TABLE),
+        ("Target.al", TARGET),
+        ("H.al", WORKFLOW),
+        ("Page.al", &page(arm)),
+    ]);
+    as_base_app(w.path());
+    let v = prove_json(
+        w.path(),
+        "Pw Target::R",
+        "callers-have-pending-writes",
+        true,
+    );
+    if answer(&v) != "unknown" || blocked(&v) != ["configured-dispatch"] {
+        wrong.push(format!(
+            "through the dispatcher: {} {:?}",
+            answer(&v),
+            blocked(&v)
+        ));
+    }
+    // The page's write is open in its part's `OnClosePage` too.
+    let host = "page 50122 Host\n{\n    layout\n    {\n        area(Content)\n        {\n            part(P; \"Pw Page\") { }\n        }\n    }\n"
+        .to_string();
+    let v = pending(&[("Page.al", &(page("") + &host + &write + "}\n"))]);
+    if answer(&v) != "yes" {
+        wrong.push(format!("in a part of it: {}, not yes", answer(&v)));
+    }
+    // The part's own `OnQueryClosePage` may commit that write, where its code is not known.
+    let runs = "    trigger OnQueryClosePage(How: Action) Ok: Boolean\n    var\n        Nr: Integer;\n    begin\n        \
+                Codeunit.Run(Nr);\n        exit(true);\n    end;\n";
+    let v = pending(&[("Page.al", &(page(runs) + &host + &write + "}\n"))]);
+    if answer(&v) != "unknown" {
+        wrong.push(format!("beside unknown code: {}, not unknown", answer(&v)));
+    }
+    let w = ws(&[
+        ("Rec.al", TABLE),
+        ("Target.al", TARGET),
+        ("H.al", WORKFLOW),
+        ("Page.al", &(page(arm) + &host + &write + "}\n")),
+    ]);
+    as_base_app(w.path());
+    let question = "callers-have-pending-writes";
+    let v = prove_json(w.path(), "Pw Target::R", question, true);
+    if answer(&v) != "unknown" {
+        wrong.push(format!(
+            "beside the dispatcher: {}, not unknown",
+            answer(&v)
+        ));
+    }
+    // Which `OnQueryClosePage` of the two runs first was not measured.
+    let of_part = page_plus("OnQueryClosePage(How: Action) Ok: Boolean", "");
+    let v = pending(&[("Page.al", &(of_part + &host + &write + "}\n"))]);
+    if answer(&v) != "unknown" {
+        wrong.push(format!("two of one name: {}, not unknown", answer(&v)));
+    }
+    // A write before `Close` is not open in either trigger: the client ends the transaction first.
+    let go = "    procedure Go()\n    var\n        W: Record \"Pw Rec\";\n    begin\n        W.Insert();\n        CurrPage.Close();\n    \
+              end;\n";
+    for head in ["OnClosePage()", "OnQueryClosePage(How: Action) Ok: Boolean"] {
+        let v = pending(&[("Page.al", &page_plus(head, go))]);
+        if answer(&v) != "no" {
+            wrong.push(format!(
+                "a write before Close, {head}: {}, not no",
+                answer(&v)
+            ));
+        }
+    }
+    // The other way round `OnClosePage` runs last: nothing of it is open in `OnQueryClosePage`.
+    let last = "    trigger OnClosePage()\n    var\n        W: Record \"Pw Rec\";\n    begin\n        W.Insert();\n    end;\n";
+    let v = pending(&[(
+        "Page.al",
+        &page_plus(
+            "OnQueryClosePage(How: Action) Ok: Boolean",
+            &format!("{last}{code}"),
+        ),
+    )]);
+    if answer(&v) != "no" {
+        wrong.push(format!("OnClosePage writes: {}, not no", answer(&v)));
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// ENG-1097: in a page that another one shows as a part only what was measured there is judged.
+#[test]
+fn a_step_of_the_user_in_a_part_is_judged_only_where_it_was_measured() {
+    let host = "page 50122 \"Pw Host\"\n{\n    layout\n    {\n        area(Content)\n        {\n            \
+                part(P; \"Pw Page\") { }\n        }\n    }\n}\n";
+    let field = |head: &str| {
+        format!(
+            "page 50121 \"Pw Page\"\n{{\n    layout\n    {{\n        area(Content)\n        {{\n            field(F; 1)\n            \
+             {{\n                trigger {head}\n                var\n                    Target: Codeunit \"Pw Target\";\n                \
+             begin\n                    Target.R();\n                end;\n            }}\n        }}\n    }}\n}}\n"
+        )
+    };
+    // An add-in's event that has a field trigger's name.
+    let addin = field("OnLookup()").replacen("field(F; 1)", "usercontrol(U; \"Pw AddIn\")", 1)
+        + "controladdin \"Pw AddIn\"\n{\n    event OnLookup()\n}\n";
+    for (page, in_part) in [
+        (addin, "unknown"),
+        (page_with("OnAfterGetCurrRecord()"), "no"),
+        (page_with("OnNewRecord(BelowxRec: Boolean)"), "no"),
+        (field("OnValidate()"), "no"),
+        (field("OnDrillDown()"), "no"),
+        (field("OnLookup(var Text: Text): Boolean"), "no"),
+        (field("OnAssistEdit()"), "unknown"),
+        (field("OnAfterLookup(Selected: RecordRef)"), "unknown"),
+        (page_with("OnFindRecord(Which: Text): Boolean"), "unknown"),
+        (
+            page_with("OnNextRecord(Steps: Integer): Integer"),
+            "unknown",
+        ),
+    ] {
+        for (shown, want) in [(false, "no"), (true, in_part)] {
+            let host = if shown { host } else { "" };
+            let (v, _) = intercept(&[("Page.al", &page), ("Host.al", host)], true);
+            assert_eq!(answer(&v), want, "part {shown}: {page} {v:#}");
+        }
+    }
+}
+
+/// ENG-1097: one row per other kind of code measured in the client: a `no`, also when the page calls
+/// `CurrPage.Update` in a trap.
+#[test]
+fn each_measured_kind_is_a_no() {
+    let r = "    var\n        Target: Codeunit \"Pw Target\";\n    begin\n        Target.R();\n    end;\n";
+    // `Pw Page` with a table field and the control `control`, and `code` after it.
+    let page = |control: &str, code: &str, trap: bool| {
+        format!(
+            "page 50121 \"Pw Page\"\n{{\n    SourceTable = \"Pw Row\";\n    layout\n    {{\n        area(Content)\n        {{\n            \
+             field(F; Rec.F)\n            {{\n{control}            }}\n        }}\n    }}\n{}}}\n{code}",
+            trapped_call("CurrPage.Update(false);", trap)
+        )
+    };
+    let table = |trigger: &str| {
+        let code = if trigger.is_empty() {
+            String::new()
+        } else {
+            format!("    trigger {trigger}\n{r}")
+        };
+        format!(
+            "table 50128 \"Pw Row\"\n{{\n    fields\n    {{\n        field(1; F; Code[10])\n        {{\n{code}        }}\n    }}\n}}\n"
+        )
+    };
+    let on_field = |head: &str| format!("    trigger {head}\n{r}");
+    let event = |name: &str, element: &str| {
+        cu(
+            50125,
+            "Pw Sub",
+            &format!(
+                "    [EventSubscriber(ObjectType::Page, Page::\"Pw Page\", '{name}', '{element}', false, false)]\n    \
+                 local procedure S()\n{r}"
+            ),
+        )
+    };
+    let extension = |head: &str| {
+        format!(
+            "pageextension 50123 \"Pw Ext\" extends \"Pw Page\"\n{{\n    layout\n    {{\n        modify(F)\n        {{\n    \
+             trigger {head}\n{r}        }}\n    }}\n}}\n"
+        )
+    };
+    let rows: Vec<(&str, String, String, String)> = vec![
+        (
+            "F OnValidate",
+            on_field("OnValidate()"),
+            String::new(),
+            table(""),
+        ),
+        (
+            "F OnLookup",
+            on_field("OnLookup(var Text: Text): Boolean"),
+            String::new(),
+            table(""),
+        ),
+        (
+            "F OnDrillDown",
+            on_field("OnDrillDown()"),
+            String::new(),
+            table(""),
+        ),
+        (
+            "F OnAssistEdit",
+            on_field("OnAssistEdit()"),
+            String::new(),
+            table(""),
+        ),
+        (
+            "F OnAfterLookup",
+            on_field("OnAfterLookup(Selected: RecordRef)"),
+            String::new(),
+            table(""),
+        ),
+        (
+            "event of the row",
+            String::new(),
+            event("OnAfterGetCurrRecordEvent", ""),
+            table(""),
+        ),
+        (
+            "event of the field",
+            String::new(),
+            event("OnAfterValidateEvent", "F"),
+            table(""),
+        ),
+        (
+            "extension OnDrillDown",
+            String::new(),
+            extension("OnDrillDown()"),
+            table(""),
+        ),
+        (
+            "extension OnAssistEdit",
+            String::new(),
+            extension("OnAssistEdit()"),
+            table(""),
+        ),
+        (
+            "table OnValidate",
+            String::new(),
+            String::new(),
+            table("OnValidate()"),
+        ),
+        (
+            "table OnLookup",
+            String::new(),
+            String::new(),
+            table("OnLookup()"),
+        ),
+    ];
+    for (what, control, code, table) in &rows {
+        for trap in [false, true] {
+            let page = page(control, code, trap);
+            let (v, _) = intercept(&[("Tab.al", table), ("Page.al", &page)], true);
+            assert_eq!(
+                answer(&v),
+                "no",
+                "{what}, trap {trap}: {v:#}\n{table}{page}"
+            );
+        }
+    }
+    // A control add-in's event.
+    for trap in [false, true] {
+        let addin = format!(
+            "controladdin \"Pw AddIn\"\n{{\n    event Ready()\n}}\npage 50121 \"Pw Page\"\n{{\n    layout\n    {{\n        \
+             area(Content)\n        {{\n            usercontrol(U; \"Pw AddIn\")\n            {{\n    trigger Ready()\n{r}            \
+             }}\n        }}\n    }}\n{}}}\n",
+            trapped_call("CurrPage.Update(false);", trap)
+        );
+        let (v, _) = intercept(&[("Page.al", &addin)], true);
+        assert_eq!(answer(&v), "no", "add-in, trap {trap}: {v:#}");
+    }
+}
+
+/// ENG-1097: a control add-in's event, a refresh in a trap beside it: a `no`, also when a trap reaches
+/// the procedure that closes the page. A trap around the asked code itself still counts.
+#[test]
+fn only_a_trap_around_the_code_itself_counts_beside_a_control_add_ins_event() {
+    let part = "page 50122 \"Pw Part\"\n{\n    trigger OnOpenPage()\n    begin\n        if Again() then;\n    end;\n\n    [TryFunction]\n    \
+                local procedure Again()\n    begin\n        CurrPage.Update(false);\n    end;\n}\n";
+    let page = |asked: &str, event: &str, more: &str| {
+        format!(
+            "controladdin \"Pw AddIn\"\n{{\n    event Ready()\n}}\npage 50121 \"Pw Page\"\n{{\n    layout\n    {{\n        \
+             area(Content)\n        {{\n            part(P; \"Pw Part\") {{ }}\n            usercontrol(U; \"Pw AddIn\")\n            \
+             {{\n                trigger Ready()\n                begin\n                    {event}\n                \
+             end;\n            }}\n        }}\n    }}\n{asked}{more}}}\n{part}"
+        )
+    };
+    let closing = "    trigger OnClosePage()\n    var\n        Target: Codeunit \"Pw Target\";\n    begin\n        Target.R();\n    end;\n\n    \
+                   local procedure Done()\n    begin\n        CurrPage.Close();\n    end;\n\n";
+    let own = "    local procedure Done()\n    var\n        Target: Codeunit \"Pw Target\";\n    begin\n        Target.R();\n    end;\n\n";
+    let trapped = trapped_call("Done();", true);
+    let plain = trapped_call("Done();", false);
+    for (row, asked, event, more, want) in [
+        ("the event closes", closing, "CurrPage.Close();", "", "no"),
+        (
+            "the event closes in a procedure",
+            closing,
+            "Done();",
+            "",
+            "no",
+        ),
+        (
+            "a trap reaches that procedure too",
+            closing,
+            "Done();",
+            &*trapped,
+            "no",
+        ),
+        (
+            "a call without a trap reaches it too",
+            closing,
+            "Done();",
+            &*plain,
+            "no",
+        ),
+        ("the event runs the code itself", own, "Done();", "", "no"),
+        (
+            "a trap reaches the code too",
+            own,
+            "Done();",
+            &*trapped,
+            "yes",
+        ),
+    ] {
+        let (v, _) = intercept(&[("Page.al", &page(asked, event, more))], true);
+        assert_eq!(answer(&v), want, "{row}: {v:#}");
+    }
+}
+
+/// ENG-1097: closing triggers, a page's own and an extension's, were not measured in a part.
+#[test]
+fn a_closing_trigger_of_a_part_is_not_judged() {
+    let base = "page 50121 \"Pw Page\"\n{\n}\n";
+    let host = "page 50122 \"Pw Host\"\n{\n    layout\n    {\n        area(Content)\n        {\n            \
+                part(P; \"Pw Page\") { }\n        }\n    }\n}\n";
+    for head in ["OnClosePage()", "OnQueryClosePage(): Boolean"] {
+        let ext = format!(
+            "pageextension 50123 \"Pw Ext\" extends \"Pw Page\"\n{{\n    trigger {head}\n    var\n        \
+             Target: Codeunit \"Pw Target\";\n    begin\n        Target.R();\n    end;\n}}\n"
+        );
+        for (host, want) in [("", "no"), (host, "unknown")] {
+            let files = [
+                ("Page.al", base),
+                ("Ext.al", ext.as_str()),
+                ("Host.al", host),
+            ];
+            let (v, _) = intercept(&files, true);
+            assert_eq!(answer(&v), want, "{head}: {v:#}");
+            let own = page_with(head);
+            let (v, _) = intercept(&[("Page.al", &own), ("Host.al", host)], true);
+            assert_eq!(answer(&v), want, "own {head}: {v:#}");
+        }
+    }
+    // An extension's action too.
+    let ext = "pageextension 50123 \"Pw Ext\" extends \"Pw Page\"\n{\n    actions\n    {\n        addlast(Processing)\n        \
+               {\n            action(A)\n            {\n                trigger OnAction()\n                var\n                    \
+               Target: Codeunit \"Pw Target\";\n                begin\n                    Target.R();\n                end;\n            \
+               }\n        }\n    }\n}\n";
+    for (host, want) in [("", "no"), (host, "unknown")] {
+        let files = [("Page.al", base), ("Ext.al", ext), ("Host.al", host)];
+        let (v, _) = intercept(&files, true);
+        assert_eq!(answer(&v), want, "OnAction: {v:#}");
+    }
+}
+
+/// ENG-1097: a table field's `OnValidate` run by the page's field reaches the user; the same trigger
+/// run by code in a trap is caught there, whatever the page does.
+#[test]
+fn a_table_trigger_that_code_calls_in_a_trap_is_never_a_no() {
+    let table = "table 50128 \"Pw Field\"\n{\n    fields\n    {\n        field(1; Code; Code[10])\n        {\n            \
+                 trigger OnValidate()\n            var\n                Target: Codeunit \"Pw Target\";\n            begin\n                \
+                 Target.R();\n            end;\n        }\n    }\n}\n";
+    let page = "page 50121 \"Pw Page\"\n{\n    SourceTable = \"Pw Field\";\n    layout\n    {\n        area(Content)\n        {\n            \
+                field(Code; Rec.Code) { }\n        }\n    }\n}\n";
+    let code = cu(
+        50110,
+        "C1",
+        "    local procedure P()\n    begin\n        if T() then;\n    end;\n\n    [TryFunction]\n    local procedure \
+         T()\n    var\n        F: Record \"Pw Field\";\n    begin\n        F.Validate(Code, 'A');\n    end;\n",
+    );
+    let (v, _) = intercept(&[("Tab.al", table), ("Page.al", page)], true);
+    assert_eq!(answer(&v), "no", "{v:#}");
+    let (v, _) = intercept(
+        &[("Tab.al", table), ("Page.al", page), ("C.al", &code)],
+        true,
+    );
+    assert_eq!(answer(&v), "yes", "{v:#}");
+}
+
 /// Each reason for page code that is not judged names the code and says so.
 #[test]
 fn an_unjudged_page_trigger_names_itself_as_the_reason() {
-    for head in ["OnAfterGetCurrRecord()", "OnNewRecord(BelowxRec: Boolean)"] {
+    for head in [
+        "OnInsertRecord(BelowxRec: Boolean): Boolean",
+        "OnModifyRecord(): Boolean",
+    ] {
         let (a, _, v) = opened(&page_with(head), "Pg.RunModal();", true);
         assert_eq!(a, "unknown", "{v:#}");
         let why = v["payload"]["result"]["blockedBy"][0]["detail"].to_string();
@@ -2630,10 +3398,18 @@ fn a_loaded_test_that_may_take_the_page_blocks_a_no() {
     let host = "page 50122 \"Pw Host\"\n{\n    layout\n    {\n        area(Content)\n        {\n            \
                 part(P; \"Pw Page\") { }\n        }\n    }\n}\npage 50127 \"Pw Other\"\n{\n}\n";
     for head in ["OnOpenPage()", "OnClosePage()"] {
+        // A part's closing trigger is `unknown` without a test.
+        let shown = head == "OnOpenPage()";
+        let part = if shown {
+            "part(P; \"Pw Page\") { }"
+        } else {
+            ""
+        };
+        let host = host.replace("part(P; \"Pw Page\") { }", part);
         let pages = format!("{}{host}", page_with(head));
         for (named, want) in [
             ("Pw Page", "unknown"),
-            ("Pw Host", "unknown"),
+            ("Pw Host", if shown { "unknown" } else { "no" }),
             ("Pw Other", "no"),
         ] {
             let test = format!(
@@ -3354,6 +4130,253 @@ fn a_subscriber_of_a_normal_event_is_not_intercepted() {
     assert_eq!(answer(&v), "no", "{v:#}");
     assert!(kinds(&v).is_empty(), "{v:#}");
 }
+
+/// ENG-1116: an entry of roots.config.json names one trigger, but the job queue runs a whole report.
+/// Each row: the named trigger, the trigger that calls R, the answer.
+///
+/// DISCRIMINATION: recorded in the commit.
+#[test]
+fn a_named_trigger_stands_for_what_the_platform_runs_with_it() {
+    let files = [("Core.al", TRIGGERS_CORE), ("Objects.al", TRIGGERS_OBJECTS)];
+    let w = ws(&files);
+    let report = "Report/50121";
+    let (port, page, codeunit) = ("XMLport/50122", "Page/50123", "Codeunit/50124");
+    let (job, web) = ("job-queue-entrypoint", "web-service-exposed");
+    let mut wrong = Vec::new();
+    for (object, named, kind, r, want) in [
+        (report, "OnPreReport", job, "Pre", "yes"),
+        (report, "OnPreReport", job, "Item", "yes"),
+        (report, "OnPreReport", job, "Second", "yes"),
+        (report, "OnPreReport", job, "Extension", "yes"),
+        (report, "OnPreReport", job, "RequestInit", "yes"),
+        (report, "OnPreReport", job, "RequestOpen", "unknown"),
+        (report, "OnPreReport", job, "RequestClose", "unknown"),
+        (report, "OnPreReport", job, "RequestRow", "unknown"),
+        (report, "OnPreReport", job, "RequestField", "unknown"),
+        (report, "OnPreReport", job, "RequestLookup", "no"),
+        (report, "OnPreReport", job, "RequestAfterLookup", "no"),
+        (report, "OnPreReport", job, "ExtensionItem", "yes"),
+        (report, "OnPreReport", job, "ExtensionField", "unknown"),
+        (report, "OnPreReport", job, "ReportHelper", "no"),
+        (report, "OnPreReport", job, "MadeUp", "unknown"),
+        // Two data items' triggers have this name; which one was meant does not matter.
+        (report, "OnPreDataItem", job, "Pre", "yes"),
+        (report, "OnPreDataItem", job, "OtherReport", "no"),
+        // Three have this name, one of them the request page's.
+        (report, "OnAfterGetRecord", job, "Item", "yes"),
+        (report, "OnAfterGetRecord", job, "Second", "yes"),
+        (report, "OnAfterGetRecord", job, "RequestRow", "unknown"),
+        (report, "OnAfterGetRecord", job, "OtherReport", "no"),
+        // The request page's own trigger, named exactly: the report runs, this one may.
+        (report, "OnClosePage", job, "RequestClose", "unknown"),
+        (report, "OnClosePage", job, "Item", "yes"),
+        // Its report is not loaded.
+        (
+            "ReportExtension/50128",
+            "OnPreReport",
+            job,
+            "OtherReport",
+            "unknown",
+        ),
+        ("ReportExtension/50128", "Helper", job, "OtherReport", "no"),
+        // Two fields' lookups: only one of them counts.
+        (report, "OnLookup", job, "OtherReport", "unknown"),
+        (report, "OnPreReport", job, "OtherReport", "no"),
+        // From another trigger, and a claim that is no way to start it.
+        (report, "OnInit", job, "Pre", "yes"),
+        (report, "OnPreReport", "install-codeunit", "Item", "no"),
+        // A procedure stands alone, also a report's.
+        (report, "Helper", job, "ReportHelper", "yes"),
+        (report, "Helper", job, "Pre", "no"),
+        (port, "OnPreXmlPort", web, "Element", "yes"),
+        (port, "OnPreXmlPort", web, "PortRequestInit", "unknown"),
+        (port, "OnPreXmlPort", web, "TableInsert", "unknown"),
+        (page, "OnOpenPage", web, "PageOpen", "yes"),
+        (page, "OnOpenPage", web, "PageRow", "unknown"),
+        (page, "OnOpenPage", web, "PageField", "unknown"),
+        (page, "OnOpenPage", web, "PageExtension", "unknown"),
+        (page, "OnOpenPage", web, "PartRow", "unknown"),
+        (page, "OnOpenPage", web, "TableInsert", "unknown"),
+        (page, "OnOpenPage", web, "PageAction", "no"),
+        (page, "OnOpenPage", web, "PageLookup", "no"),
+        (codeunit, "Named", web, "Named", "yes"),
+        (codeunit, "Named", web, "Other", "no"),
+        (codeunit, "Named", web, "FromRun", "no"),
+        (codeunit, "OnRun", job, "FromRun", "yes"),
+        (codeunit, "OnRun", job, "Named", "no"),
+    ] {
+        let config = format!(
+            r#"{{"version":1,"roots":[{{"id":"my entry","target":{{"objectId":"0a5e0000-0000-0000-0000-00000000a001/{object}","routineName":"{named}"}},"kinds":["{kind}"]}}]}}"#
+        );
+        let empty = r#"{"version":1,"roots":[]}"#;
+        for (config, want) in [(config.as_str(), want), (empty, "no")] {
+            std::fs::write(w.path().join("roots.config.json"), config).unwrap();
+            let question = "callers-may-run-noninteractive";
+            let v = prove_json(w.path(), &format!("Pw Core::{r}"), question, true);
+            let at = format!("{named} {r} {config}: {v:#}");
+            // What the message says of a name that fits several routines.
+            let several = match (config, named) {
+                (c, _) if c == empty => "",
+                (_, "OnPreDataItem" | "OnAfterGetRecord") => "read it as a run of the whole object",
+                (_, "OnLookup") => "takes the others for entry points",
+                _ => "",
+            };
+            let said = v["diagnostics"].to_string();
+            if !said.contains(several) || said.contains("not-used") == several.is_empty() {
+                wrong.push(format!("{named} {r}: the message is {said}"));
+            }
+            if answer(&v) != want {
+                wrong.push(format!("{object} {named} {r}: {}, not {want}", answer(&v)));
+                continue;
+            }
+            let result = &v["payload"]["result"];
+            let (said, by_another) = match want {
+                "yes" => (
+                    &result["evidence"][0]["detail"],
+                    r != "Pre" || named != "OnPreReport",
+                ),
+                "unknown" => {
+                    assert_eq!(blocked(&v), ["publication-unknown"], "{at}");
+                    (&result["blockedBy"][0]["detail"], true)
+                }
+                _ => continue,
+            };
+            // The entry and the trigger it names, where that is not the way in itself.
+            let own = named == "OnLookup"
+                || matches!(r, "PageOpen" | "Named" | "FromRun" | "ReportHelper");
+            let said = said.as_str().unwrap();
+            if named == "OnAfterGetRecord" {
+                // An internal id decides which of the three the text names.
+                continue;
+            }
+            let names = said.contains("entry \"my entry\" of roots.config.json names")
+                && said.contains(&format!("::{named}"));
+            assert_eq!(names, by_another && !own, "{at}");
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+const TRIGGERS_CORE: &str = r#"codeunit 50120 "Pw Core"
+{
+    Access = Internal;
+    procedure Pre() begin end;
+    procedure Item() begin end;
+    procedure Second() begin end;
+    procedure Extension() begin end;
+    procedure RequestInit() begin end;
+    procedure RequestOpen() begin end;
+    procedure RequestClose() begin end;
+    procedure RequestRow() begin end;
+    procedure RequestField() begin end;
+    procedure RequestLookup() begin end;
+    procedure RequestAfterLookup() begin end;
+    procedure ExtensionItem() begin end;
+    procedure ExtensionField() begin end;
+    procedure MadeUp() begin end;
+    procedure ReportHelper() begin end;
+    procedure OtherReport() begin end;
+    procedure Element() begin end;
+    procedure PortRequestInit() begin end;
+    procedure PageOpen() begin end;
+    procedure PageRow() begin end;
+    procedure PageField() begin end;
+    procedure PageExtension() begin end;
+    procedure PartRow() begin end;
+    procedure TableInsert() begin end;
+    procedure PageAction() begin end;
+    procedure PageLookup() begin end;
+    procedure Named() begin end;
+    procedure Other() begin end;
+    procedure FromRun() begin end;
+}
+"#;
+
+const TRIGGERS_OBJECTS: &str = r#"table 50120 "Pw Row"
+{
+    fields { field(1; K; Integer) { } }
+    trigger OnInsert() var C: Codeunit "Pw Core"; begin C.TableInsert(); end;
+}
+report 50121 "Pw Report"
+{
+    dataset
+    {
+        dataitem(First; "Pw Row") { trigger OnPreDataItem() begin end; trigger OnAfterGetRecord() var C: Codeunit "Pw Core"; begin C.Item(); end; }
+        dataitem(Next; "Pw Row") { trigger OnPreDataItem() begin end; trigger OnAfterGetRecord() var C: Codeunit "Pw Core"; begin C.Second(); end; }
+    }
+    requestpage
+    {
+        layout { area(Content) { field(G; F) { trigger OnLookup(var PwFound: Text): Boolean begin end; } field(F; F) {
+            trigger OnValidate() var C: Codeunit "Pw Core"; begin C.RequestField(); end;
+            trigger OnLookup(var PwFound: Text): Boolean var C: Codeunit "Pw Core"; begin C.RequestLookup(); end;
+            trigger OnAfterLookup(PwChosen: RecordRef) var C: Codeunit "Pw Core"; begin C.RequestAfterLookup(); end;
+        } } }
+        trigger OnInit() var C: Codeunit "Pw Core"; begin C.RequestInit(); end;
+        trigger OnOpenPage() var C: Codeunit "Pw Core"; begin C.RequestOpen(); end;
+        trigger OnClosePage() var C: Codeunit "Pw Core"; begin C.RequestClose(); end;
+        trigger OnAfterGetRecord() var C: Codeunit "Pw Core"; begin C.RequestRow(); end;
+    }
+    trigger OnPreReport() var C: Codeunit "Pw Core"; begin C.Pre(); end;
+    trigger OnPwMadeUp() var C: Codeunit "Pw Core"; begin C.MadeUp(); end;
+    internal procedure Helper() var C: Codeunit "Pw Core"; begin C.ReportHelper(); end;
+    var F: Integer;
+}
+reportextension 50121 "Pw Report Ext" extends "Pw Report"
+{
+    dataset { modify(First) { trigger OnAfterAfterGetRecord() var C: Codeunit "Pw Core"; begin C.ExtensionItem(); end; } }
+    requestpage { layout { modify(F) { trigger OnAfterValidate() var C: Codeunit "Pw Core"; begin C.ExtensionField(); end; } } }
+    trigger OnPostReport() var C: Codeunit "Pw Core"; begin C.Extension(); end;
+}
+reportextension 50128 "Pw Lost Ext" extends "Pw Not Loaded"
+{
+    trigger OnPreReport() begin end;
+    internal procedure Helper() begin end;
+}
+report 50125 "Pw Other Report"
+{
+    ProcessingOnly = true;
+    trigger OnPreReport() var C: Codeunit "Pw Core"; begin C.OtherReport(); end;
+}
+xmlport 50122 "Pw Port"
+{
+    schema { textelement(Root) { trigger OnBeforePassVariable() var C: Codeunit "Pw Core"; begin C.Element(); end; }
+        tableelement(Row; "Pw Row") { } }
+    requestpage { trigger OnInit() var C: Codeunit "Pw Core"; begin C.PortRequestInit(); end; }
+    trigger OnPreXmlPort() begin end;
+}
+page 50123 "Pw Page"
+{
+    SourceTable = "Pw Row";
+    layout { area(Content)
+    {
+        field(K; Rec.K)
+        {
+            trigger OnValidate() var C: Codeunit "Pw Core"; begin C.PageField(); end;
+            trigger OnLookup(var PwFound: Text): Boolean var C: Codeunit "Pw Core"; begin C.PageLookup(); end;
+        }
+        part(Lines; "Pw Part") { }
+    } }
+    actions { area(Processing) { action(Go) { trigger OnAction() var C: Codeunit "Pw Core"; begin C.PageAction(); end; } } }
+    trigger OnOpenPage() var C: Codeunit "Pw Core"; begin C.PageOpen(); end;
+    trigger OnAfterGetRecord() var C: Codeunit "Pw Core"; begin C.PageRow(); end;
+}
+pageextension 50123 "Pw Page Ext" extends "Pw Page"
+{
+    trigger OnAfterGetCurrRecord() var C: Codeunit "Pw Core"; begin C.PageExtension(); end;
+}
+page 50126 "Pw Part"
+{
+    PageType = ListPart;
+    trigger OnAfterGetRecord() var C: Codeunit "Pw Core"; begin C.PartRow(); end;
+}
+codeunit 50124 "Pw Service"
+{
+    Access = Internal;
+    trigger OnRun() var C: Codeunit "Pw Core"; begin C.FromRun(); end;
+    procedure Named() var C: Codeunit "Pw Core"; begin C.Named(); end;
+    procedure Other() var C: Codeunit "Pw Core"; begin C.Other(); end;
+}
+"#;
 
 /// B3 on a symbol-only dependency publisher (`[BusinessEvent(False, True)]`
 /// in its `SymbolReference.json`, as System's `OnCompanyOpenCompleted`): the
