@@ -4849,9 +4849,10 @@ impl Job for ProveJob<'_> {
         // facts (`callers_answer`), so it declares `rel`: in a batch, an earlier demand on the
         // same view would release it otherwise.
         let mut reads = vec![Cell::Det, Cell::L4, Cell::Effects];
-        if self.callers_question()
-            == Some(crate::engine::l5::callers_context::CallersQuestion::PendingWrites)
-        {
+        // As `callers_answers` reads it.
+        if (self.callers_question()).is_some_and(|q| {
+            q != crate::engine::l5::callers_context::CallersQuestion::NonInteractive
+        }) {
             reads.push(Cell::Rel);
         }
         Ok(PlanPart {
@@ -5944,9 +5945,10 @@ pub(crate) fn callers_answer(
     }
     let model = cx.view().model();
     let det = cx.view().det();
-    // ENG-382: unknown code may commit what callers have pending (design §4.1).
+    // ENG-382: unknown code may commit what callers have pending (design §4.1). ENG-1097: it may
+    // raise an error that can be collected.
     let unknown =
-        (q == crate::engine::l5::callers_context::CallersQuestion::PendingWrites).then(|| {
+        (q != crate::engine::l5::callers_context::CallersQuestion::NonInteractive).then(|| {
             crate::engine::l5::pending_writes::UnknownCode::kept(
                 cx.view().rel().unknown_facts(),
                 model,

@@ -69,10 +69,12 @@
 //! (BC 28.4), and [`Visitor::past_page_code`] is that table. An error of `OnInit` reaches the code that
 //! called `RunModal` or `Page.Run`, one of `OnOpenPage` only the code that called `RunModal` (and, in a
 //! test, an `asserterror` on `Page.Run`); one of
-//! an action, `OnAfterGetRecord`, `OnQueryClosePage` or `OnClosePage` reaches the user and no code
-//! (measured under a TryFunction; under a checked `Codeunit.Run` that is a conclusion, not measured).
-//! Of a page extension's code only `OnOpenPage` is judged. Other page code blocks a `no`, and so does a loaded test that may take the
-//! page: in a test session more of these errors are caught. A `no` says that it is about the client.
+//! an action, `OnQueryClosePage`, `OnClosePage` or a step of the user ([`user_step`]) reaches the user
+//! and no code (measured under a TryFunction, and those three and `OnAfterGetRecord` also under a checked
+//! `Codeunit.Run`). That holds also where the page's own code calls `Update` or `Close` in a trap: the
+//! client runs these triggers only after the calling code has ended (ENG-1097). A test session runs the
+//! closing ones inside `Close`, so it can catch more. Other page code blocks a `no`, and so does a loaded
+//! test that may take the page. A `no` says that it is about the client.
 //!
 //! # Non-interactive (§6.5)
 //!
@@ -885,6 +887,230 @@ fn page_routine_name(g: &SitedGraph, n: NodeIx) -> Option<&str> {
     }
 }
 
+/// Whether `id`, run by a page (`via`), was measured in the real client as code whose error reaches
+/// the user and no code: the button of the client run of 2026-12-24 is named at each (ENG-1097).
+/// What a page's save runs is not here: `CurrPage.SaveRecord` in a trap catches it (button S1).
+/// Measured in the BC 28.0 web client, 2026-12-25: `Update` and `Close` run the triggers that read a
+/// row and those that close only after the calling code has ended, so a trap around the call gets no
+/// error of them; `SaveRecord` and `Update(true)` run no field's `OnValidate`.
+/// In a page that some page shows as a part (`in_part`) only P1 to P5 and ENG-322's
+/// `OnAfterGetRecord` were measured.
+fn user_step(id: &crate::program::node::RoutineNodeId, via: &str, in_part: bool) -> bool {
+    use al_syntax::ir::ObjectKind::{Page, PageExtension, Table};
+    let member = id.enclosing_member_lc.is_some();
+    if id.request_page {
+        return false;
+    }
+    if in_part {
+        return id.object.kind == Page
+            && via != "clientEvent"
+            && match id.name_lc.as_str() {
+                "onaftergetrecord" | "onaftergetcurrrecord" | "onnewrecord" => !member,
+                "onvalidate" | "ondrilldown" | "onlookup" => member,
+                _ => false,
+            };
+    }
+    match (id.object.kind, id.name_lc.as_str()) {
+        // C1, C2: a control add-in's event.
+        (kind, _) if via == "clientEvent" => kind == Page,
+        // ENG-322's first run; R1, R2, N1, N2.
+        (
+            Page,
+            "onaftergetrecord"
+            | "onaftergetcurrrecord"
+            | "onnewrecord"
+            | "onfindrecord"
+            | "onnextrecord",
+        ) => !member,
+        // V5, V4.
+        (Page, "onaftergetcurrrecordevent" | "onaftervalidateevent") => true,
+        // F2, F3, F4, F5, N3.
+        (Page, "onvalidate" | "onlookup" | "ondrilldown" | "onassistedit" | "onafterlookup") => {
+            member
+        }
+        // E2, E6.
+        (PageExtension, "onaftergetrecord" | "onaftergetcurrrecord") => !member,
+        // E7, E8.
+        (PageExtension, "ondrilldown" | "onassistedit") => member,
+        // D3 and D7, D1 and D5. Code that calls `Validate` comes by its own call, not by the page.
+        (Table, "onvalidate" | "onlookup") => member,
+        _ => false,
+    }
+}
+
+/// Whether master judged `id`, run by a page, before ENG-1097: its `no` needs no
+/// [`Visitor::collectible_below`].
+fn judged_before(id: &crate::program::node::RoutineNodeId) -> bool {
+    id.object.kind == al_syntax::ir::ObjectKind::Page
+        && match id.name_lc.as_str() {
+            "onaction" => true,
+            "onaftergetrecord" | "onqueryclosepage" | "onclosepage" => {
+                id.enclosing_member_lc.is_none() && !id.request_page
+            }
+            _ => false,
+        }
+}
+
+/// The 0-based line of an `Error` in `n` whose argument is not proven Text, so it may be an
+/// `ErrorInfo` that is collectible (the bare `error` leaf the body walk puts after such a call).
+/// `last`: the line of the statement before it.
+fn may_collect_line(n: &crate::program::body::features::PCFNNode, last: u32) -> Option<u32> {
+    if n.kind == "error" && n.callsite_id.is_none() {
+        return Some(last);
+    }
+    let mut last = n.source_range.map_or(last, |r| r.0);
+    let lists = [&n.condition_leaves, &n.children, &n.else_children];
+    for c in lists.into_iter().flatten().flatten() {
+        if let Some(line) = may_collect_line(c, last) {
+            return Some(line);
+        }
+        last = c.source_range.map_or(last, |r| r.0);
+    }
+    None
+}
+
+/// Whether the argument `a` of a check is proven to be no `ErrorInfo`. A variable is not: its type may
+/// differ between the arms of an `#if`.
+fn is_plain(a: &crate::program::body::features::PExpressionInfo) -> bool {
+    matches!(
+        a.kind.as_str(),
+        "string_literal"
+            | "integer"
+            | "decimal"
+            | "boolean"
+            | "qualified_enum_value"
+            | "database_reference"
+            | "unary_expression"
+    )
+}
+
+/// The method that `c` calls, folded, and its receiver: none for a bare name, empty when not known.
+fn called(c: &PCallSite) -> Option<(Option<&str>, String)> {
+    let last = |t: &str| {
+        let t = t.rsplit('.').next().unwrap_or(t);
+        t.trim_matches('"').fold_identifier()
+    };
+    match &c.callee {
+        PCallee::Bare { name } => Some((None, last(name))),
+        PCallee::Member { receiver, method } => Some((Some(receiver.as_str()), last(method))),
+        PCallee::Unknown => Some((Some(""), last(&c.callee_text))),
+        PCallee::ObjectRun { .. } => None,
+    }
+}
+
+/// The 0-based line of a check in `r` that may be given an `ErrorInfo`: a `TestField`,
+/// `FieldError` or `Dialog.Error` with an argument that is not proven plain.
+fn check_may_collect(r: &ModelRoutine) -> Option<u32> {
+    // The first argument of a record's check is the field.
+    let of_record = r.record_operations.iter().find(|o| {
+        o.op.eq_fold_identifier("testfield")
+            && o.field_arguments.as_ref().is_none_or(|texts| {
+                let infos = o.field_argument_infos.as_deref().unwrap_or_default();
+                texts.len() > 1 && (infos.len() != texts.len() || !infos[1..].iter().all(is_plain))
+            })
+    });
+    let of_call = r.call_sites.iter().find(|c| {
+        let Some((receiver, method)) = called(c) else {
+            return false;
+        };
+        // In a `with` the receiver may be a FieldRef.
+        let on_record = !r.names_opaque
+            && receiver.is_none_or(|name| {
+                let name = name.trim_matches('"').fold_identifier();
+                match (r.variables).find(|v| v.name.eq_fold_identifier(&name)) {
+                    Some(v) => v.declared_type.fold_identifier().starts_with("record "),
+                    // `variables` holds no named return value.
+                    None => {
+                        (name == "rec" || name == "xrec")
+                            && !(r.return_type.as_deref())
+                                .is_some_and(|t| t.fold_identifier().contains("fieldref"))
+                    }
+                }
+            });
+        let args = c.argument_infos.as_slice();
+        let checked = match method.as_str() {
+            "testfield" | "fielderror" => args.get(usize::from(on_record)..).unwrap_or_default(),
+            // The other arguments fill in the text of the first.
+            "error" if receiver.is_some() => args.get(..1).unwrap_or_default(),
+            _ => return false,
+        };
+        args.len() != c.argument_texts.len() || !checked.iter().all(is_plain)
+    });
+    of_record
+        .map(|o| o.source_anchor.start_line)
+        .or(of_call.map(|c| c.source_anchor.start_line))
+}
+
+/// Where `r` runs code that no site of the graph shows: a write to the database (the platform's
+/// global triggers), or a page's saving triggers. Or code of an app loaded without source
+/// (`unread_app`: whether one may use what the app of this id declares): a subscriber to an event
+/// or to a table's.
+fn unseen_code(
+    r: &ModelRoutine,
+    app: &str,
+    unread_app: &dyn Fn(Option<&str>) -> bool,
+) -> Option<(String, u32)> {
+    if r.declares_event() && unread_app(Some(app)) {
+        return Some((
+            format!("a subscriber in an app without source to {}", r.name),
+            r.declaration_start_line,
+        ));
+    }
+    let writes = |op: &str| {
+        matches!(
+            op.fold_identifier().as_str(),
+            "insert" | "modify" | "modifyall" | "delete" | "deleteall" | "rename"
+        )
+    };
+    let surely_temporary = |o: &crate::program::model::workspace::ModelRecordOperation| {
+        crate::program::body::features::temp_state_suppresses(o.temp_state.get(r))
+    };
+    let of_record = r.record_operations.iter().find(|o| {
+        let table = (o.table_id.as_deref()).and_then(crate::engine::ids::object_id_app_guid);
+        writes(&o.op) && (!surely_temporary(o) || unread_app(table))
+            || o.op.eq_fold_identifier("validate") && unread_app(table)
+    });
+    // Whatever the receiver: a page may be an array's element or what a call returns.
+    let of_call = r.call_sites.iter().find(|c| {
+        called(c).is_some_and(|(receiver, method)| {
+            let saves = match method.as_str() {
+                "saverecord" => true,
+                // `Update()` saves; the reading triggers run after the calling code has ended.
+                // A dialog's takes two arguments.
+                "update" => {
+                    c.argument_texts.len() < 2
+                        && (c.argument_texts.first()).is_none_or(|a| !a.eq_fold_identifier("false"))
+                }
+                m => writes(m),
+            };
+            // A bare name is a procedure's, but in a `with`.
+            saves && (receiver.is_some() || r.names_opaque)
+        })
+    });
+    let record = of_record.map(|o| {
+        let what = if writes(&o.op) && !surely_temporary(o) {
+            format!(
+                "a possible subscriber to the global database triggers, run by {}",
+                o.op
+            )
+        } else {
+            format!(
+                "a subscriber or a table extension in an app without source, run by {}",
+                o.op
+            )
+        };
+        (what, o.source_anchor.start_line)
+    });
+    record.or(of_call.map(|c| (c.callee_text.clone(), c.source_anchor.start_line)))
+}
+
+/// Whether some page shows `page` as a part.
+fn shown_as_part(g: &SitedGraph, page: NodeIx) -> bool {
+    g.sites_into(page)
+        .iter()
+        .any(|&s| g.sites()[s as usize].via() == "part")
+}
+
 /// The bits past a page whose `OnOpenPageEvent` a path with bits `ext` came from (ENG-322).
 fn past_open_event(ext: u8) -> u8 {
     let only_events = ext & PAGE == 0 || ext & PAGE_EVENT != 0;
@@ -1188,6 +1414,8 @@ pub(crate) struct PageOpeners {
     unseen_count: usize,
     /// Whether an error of an `OnInit` reaches such code again above ([`Visitor::any_page_open`]).
     any_run: bool,
+    /// [`Visitor::newly_judged`] of that walk.
+    newly_judged: bool,
 }
 
 /// How many openers an answer names.
@@ -1226,6 +1454,7 @@ impl PageOpeners {
                 .collect(),
             unseen_count: v.unseen.len(),
             any_run: v.any_page_open[0],
+            newly_judged: v.newly_judged,
             blocks: v.blocks,
         };
         // A walk that stopped early (cancelled, or at its limit) answers this question only.
@@ -1290,6 +1519,8 @@ struct Visitor<'a, 'c> {
     any_page_open: [bool; 2],
     /// The walk came to a page's code: a `no` is about a user in the client.
     met_page: bool,
+    /// A `no` rests on a trigger that ENG-1097 judges and master did not ([`judged_before`]).
+    newly_judged: bool,
     /// The pages an app that is not loaded may open ([`Self::past_page_code`]).
     open_pages: BTreeSet<String>,
     /// The state [`Self::eval`] is asked for, as the walk reached it: a witness's path starts there
@@ -1683,6 +1914,7 @@ impl<'a, 'c> Visitor<'a, 'c> {
             any_page,
             any_page_open: [false; 2],
             met_page: false,
+            newly_judged: false,
             open_pages: BTreeSet::new(),
             walked: None,
             unsure_test: None,
@@ -3896,10 +4128,22 @@ impl Visitor<'_, '_> {
                         Some(Some(on | MODAL_ONLY))
                     }
                     "onopenpageevent" if of_page => Some(Some(past_open_event(from.ext))),
-                    "onaftergetrecord" | "onqueryclosepage" | "onclosepage" if of_page && own => {
+                    // Not measured in a part. A page's own `OnAction` there stays as it was.
+                    "onqueryclosepage" | "onclosepage" | "onaction"
+                        if (id.object.kind == ObjectKind::PageExtension
+                            || own && id.name_lc != "onaction")
+                            && shown_as_part(g, st.from) =>
+                    {
+                        None
+                    }
+                    // Buttons E4 and E5 for an extension's, E3 for its action's.
+                    "onqueryclosepage" | "onclosepage"
+                        if of_page && is_page_kind(id.object.kind) =>
+                    {
                         Some(None)
                     }
-                    "onaction" if own => Some(None),
+                    "onaction" if is_page_kind(id.object.kind) => Some(None),
+                    _ if user_step(id, st.via(), shown_as_part(g, st.from)) => Some(None),
                     _ => None,
                 }
             }
@@ -3910,6 +4154,11 @@ impl Visitor<'_, '_> {
             // What an action or a lookup runs: the platform runs it, with no code around it.
             _ => Some(None),
         };
+        if next == Some(None)
+            && matches!(&g.nodes[st.to as usize], Key::Routine(id) if !judged_before(id))
+        {
+            self.newly_judged = true;
+        }
         let d = self.ix.display(g, st.to);
         // A page the action opens has a check of its own, at its trigger.
         if !is_page(g, st.to)
@@ -3958,6 +4207,105 @@ impl Visitor<'_, '_> {
             );
         }
         next
+    }
+
+    /// ENG-1097: code that opened the page under `ErrorBehavior::Collect` gets a collectible error of
+    /// these triggers (web client, 2026-12-25), and nobody looks for such code yet (ENG-1122). So
+    /// blocks the `no` when `roots`, or code below, may raise one, or when not all of it was read.
+    fn collectible_below(&mut self, roots: &[NodeIx]) {
+        use crate::program::impact_graph::project::Key;
+        use al_syntax::ir::ObjectKind::{Page, Report, XmlPort};
+        let g = self.cx.g;
+        let mut seen: HashSet<NodeIx> = roots.iter().copied().collect();
+        let mut todo: std::collections::VecDeque<NodeIx> = roots.iter().copied().collect();
+        // Not whole in the model. A page's, a report's and an XMLport's own expressions run code too.
+        let not_whole = |n: NodeIx| {
+            let rows = self.ix.rows_of(g, n);
+            match &g.nodes[n as usize] {
+                Key::Hub(_) => true,
+                Key::Object(id) | Key::Start(id, _)
+                    if matches!(id.kind, Page | Report | XmlPort) =>
+                {
+                    true
+                }
+                _ if g.flags(n) & flag::SYMBOL_ONLY != 0 => true,
+                Key::Routine(_) if rows.is_empty() => !g.is_platform_publisher(n),
+                _ => (rows.iter()).any(|r| {
+                    (r.parse_incomplete || !r.body_available || r.statement_tree.is_none())
+                        && !r.object_type.eq_fold_identifier("interface")
+                }),
+            }
+        };
+        let row_place = |r: &ModelRoutine, line: u32| -> Place {
+            Some((r.source_anchor.source_unit_id.to_string(), line + 1))
+        };
+        // What was not read first, and where.
+        let mut unread: Option<(String, Place)> =
+            (roots.iter().find(|&&n| not_whole(n))).map(|&n| {
+                let row = self.ix.rows_of(g, n).first().copied();
+                let place = row.and_then(|r| row_place(r, r.declaration_start_line));
+                (self.ix.display(g, n), place)
+            });
+        while let Some(n) = todo.pop_front() {
+            let rows = self.ix.rows_of(g, n);
+            for &s in self.ix.sites_from(n) {
+                let st = &g.sites()[s as usize];
+                if st.boundary == Boundary::Background {
+                    continue;
+                }
+                // An app without source may implement the interface too.
+                let open = st.via() == "interface" && g.unread_apps().next().is_some();
+                let target = not_whole(st.to);
+                if unread.is_none() && (open || target) {
+                    let file = rows
+                        .first()
+                        .map(|r| r.source_anchor.source_unit_id.to_string());
+                    let d = self.ix.display(g, st.to);
+                    let what = if target {
+                        d
+                    } else {
+                        format!("another implementer of the interface, called as {d}")
+                    };
+                    unread = Some((what, file.zip(st.line())));
+                }
+                if !matches!(g.nodes[st.to as usize], Key::Hub(_)) && seen.insert(st.to) {
+                    todo.push_back(st.to);
+                }
+            }
+            let app = g.node_app(n).map(|a| g.app_identity(a).0);
+            for r in rows {
+                let found = (r.statement_tree.as_deref())
+                    .and_then(|t| may_collect_line(t, r.declaration_start_line))
+                    .or_else(|| check_may_collect(r));
+                if let Some(line) = found {
+                    let d = self.ix.display(g, n);
+                    let why = format!(
+                        "{d} may raise an error that can be collected: alsem does not judge yet who \
+                         collects it"
+                    );
+                    self.block("client-not-judged", d, why, row_place(r, line));
+                    return;
+                }
+                if unread.is_none() {
+                    let app = app.as_deref().unwrap_or("");
+                    let unknown = (r.call_sites.iter())
+                        .find(|c| {
+                            (self.cx.unknown).is_some_and(|u| u.sites.contains(c.id.as_str()))
+                        })
+                        .map(|c| (c.callee_text.clone(), c.source_anchor.start_line));
+                    unread = unknown
+                        .or_else(|| unseen_code(r, app, &|of| g.unread_app_may_use(of)))
+                        .map(|(what, line)| (what, row_place(r, line)));
+                }
+            }
+        }
+        if let Some((what, at)) = unread {
+            let why = format!(
+                "not all code below was read (first: {what}): it may raise an error that can be \
+                 collected, and alsem does not judge yet who collects it"
+            );
+            self.block("client-not-judged", what, why, at);
+        }
     }
 
     /// A trap past a page's own trigger ([`past_a_page_trigger`]): neither a witness nor a `no`.
@@ -4323,6 +4671,11 @@ fn answer_once<'a>(
         for (kind, key, detail, at) in &above.blocks {
             v.block(kind, key.clone(), detail.clone(), at.clone());
         }
+        v.newly_judged |= above.newly_judged;
+    }
+    // Only a `no` needs it.
+    if v.newly_judged && v.witness_count == 0 && v.blocked_counts.is_empty() {
+        v.collectible_below(roots);
     }
     // With nothing found above it, whether the Commit runs decides nothing.
     if v.uncertain_witness_count > 0 || !v.blocked_counts.is_empty() {

@@ -22,6 +22,7 @@
 //! consumers (R0, A) refine a [`Boundary::Run`] or [`Boundary::TriggerOf`]
 //! site by its [`Anchor`].
 
+use al_syntax::IdentifierFoldExt;
 use std::collections::HashMap;
 
 use super::project::{Conf, Hub, Key, Kind};
@@ -395,6 +396,16 @@ impl SitedGraph {
         self.callable_from
             .get(&app)
             .is_some_and(|c| c.contains(&of))
+    }
+
+    /// ENG-1097: whether an app loaded without source may use what another app declares, the one
+    /// with the id `of` (`None`: any).
+    pub fn unread_app_may_use(&self, of: Option<&str>) -> bool {
+        (self.callable_from.iter()).any(|(app, uses)| {
+            uses.iter().any(|used| {
+                used != app && of.is_none_or(|of| self.app_identity(*used).0.eq_fold_identifier(of))
+            })
+        })
     }
 
     /// ENG-107: the graph's fields for a byte census (`tools/census-probe resident`), in

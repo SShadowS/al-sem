@@ -1351,6 +1351,8 @@ struct ProveCli {
     ///   context (before adding a COMMIT, an error or UI to it):
     ///   callers-have-pending-writes | callers-intercept-errors |
     ///   callers-may-run-noninteractive.
+    ///
+    /// A `no` is about the loaded apps only (README, "What a `no` covers").
     question: String,
 
     /// Output format: json | human. Defaults to json.

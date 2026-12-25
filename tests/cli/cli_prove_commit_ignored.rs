@@ -865,7 +865,7 @@ fn beside_an_app_without_source(what: &str, holds: &str, depends: bool, folder: 
 }
 "#;
     dd::write_own_lib(&own, code, DOES);
-    let (sym, dep) = ("cccc7070-0000-0000-0000-000000000070", dd::DEP_GUID);
+    let dep = dd::DEP_GUID;
     if folder {
         std::fs::remove_file(own.join(".alpackages").join(dd::DEP_APP_FILE)).unwrap();
         let at = root.path().join("dep");
@@ -900,6 +900,21 @@ fn beside_an_app_without_source(what: &str, holds: &str, depends: bool, folder: 
     };
     let alone = asked(&own, &id, FIRM);
     assert_eq!(alone["answer"], "no", "{what}: {alone}");
+    add_app_without_source(&own, holds, depends);
+    let result = asked(&own, &id, FIRM);
+    assert_eq!(result["answer"], want, "{what}: {result}");
+    let blocked = result["blockedBy"].to_string();
+    assert_eq!(
+        blocked.contains("YSym, loaded without source"),
+        want == "unknown",
+        "{what}: {result}"
+    );
+}
+
+/// Adds the app `YSym` without source, which holds `holds` and may depend on `XBase`, to the
+/// workspace `own` and its dependencies.
+fn add_app_without_source(own: &Path, holds: &str, depends: bool) {
+    let (sym, dep) = ("cccc7070-0000-0000-0000-000000000070", dd::DEP_GUID);
     let on = format!(
         r#"<Dependencies><Dependency Id="{dep}" Name="XBase" Publisher="probe" MinVersion="1.0.0.0" /></Dependencies>"#
     );
@@ -921,14 +936,151 @@ fn beside_an_app_without_source(what: &str, holds: &str, depends: bool, folder: 
     );
     let app = app.replacen(r#""dependencies":["#, &more, 1);
     std::fs::write(own.join("app.json"), app).unwrap();
-    let result = asked(&own, &id, FIRM);
-    assert_eq!(result["answer"], want, "{what}: {result}");
-    let blocked = result["blockedBy"].to_string();
-    assert_eq!(
-        blocked.contains("YSym, loaded without source"),
-        want == "unknown",
-        "{what}: {result}"
-    );
+}
+
+/// ENG-1097: a loaded app without source may subscribe to an event of an app it depends on.
+#[test]
+fn page_code_nobody_can_see_keeps_the_answer_open() {
+    let answer = |own: &Path, question: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_alsem"))
+            .args(["prove", ".", "CS Target::R", question, "--no-dependents"])
+            .args(["--format", "json"])
+            .current_dir(own)
+            .env("RUST_LOG", "off")
+            .output()
+            .unwrap();
+        let text = String::from_utf8(out.stdout).unwrap();
+        let all: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let result = &all["payload"]["result"];
+        let blocked = result["blockedBy"].to_string();
+        (
+            result["answer"].as_str().unwrap_or(&text).to_string(),
+            blocked,
+        )
+    };
+    let table = r#""Tables":[{"Id":50900,"Name":"Y Row","Fields":[{"Id":1,"Name":"K","TypeDefinition":{"Name":"Integer"}}]}]"#;
+    let target = |body: &str| {
+        format!(
+            "codeunit 50190 \"CS Target\" {{ procedure R() var Lib: Codeunit \"Dep Lib\"; begin {body} end; }}\n"
+        )
+    };
+    let step = r#"page 50191 "CS Step" { trigger OnAfterGetCurrRecord() var T: Codeunit "CS Target"; begin T.R(); end; }"#;
+    let customer = |body: &str| {
+        format!(
+            "codeunit 50190 \"CS Target\" {{ procedure R() var Cust: Record Customer; Tmp: Record Customer temporary; begin {body} end; }}\n"
+        ) + step
+    };
+    let face = DOES.to_string()
+        + "\ninterface \"Dep Face\" { procedure Act(); }\ncodeunit 12 \"Dep Acts\" implements \"Dep Face\" { procedure Act() begin end; }\n";
+    let acts = "codeunit 50190 \"CS Target\" { procedure R() var Face: Interface \"Dep Face\"; begin Face.Act(); end; }\n"
+        .to_string()
+        + step;
+    let intercept = "callers-intercept-errors";
+    let mut wrong = Vec::new();
+    for (what, code, lib, unread, question, want, named) in [
+        (
+            "no app without source",
+            target("Lib.DoIt();") + step,
+            DOES.to_string(),
+            None,
+            intercept,
+            "no",
+            "",
+        ),
+        (
+            "one that cannot subscribe",
+            target("Lib.DoIt();") + step,
+            DOES.to_string(),
+            Some((table, false)),
+            intercept,
+            "no",
+            "",
+        ),
+        (
+            "one that may subscribe",
+            target("Lib.DoIt();") + step,
+            DOES.to_string(),
+            Some((table, true)),
+            intercept,
+            "unknown",
+            "OnDoIt",
+        ),
+        (
+            "a table's event",
+            customer("Tmp.Insert();"),
+            DOES.to_string(),
+            Some((table, true)),
+            intercept,
+            "unknown",
+            "Insert",
+        ),
+        (
+            "a table's event nobody hears",
+            customer("Tmp.Insert();"),
+            DOES.to_string(),
+            None,
+            intercept,
+            "no",
+            "",
+        ),
+        (
+            "a field's event",
+            customer("Cust.Validate(\"No.\");"),
+            DOES.to_string(),
+            Some((table, true)),
+            intercept,
+            "unknown",
+            "Validate",
+        ),
+        (
+            "a field's event nobody hears",
+            customer("Cust.Validate(\"No.\");"),
+            DOES.to_string(),
+            None,
+            intercept,
+            "no",
+            "",
+        ),
+        (
+            "an interface it may implement",
+            acts.clone(),
+            face.clone(),
+            Some((table, true)),
+            intercept,
+            "unknown",
+            "another implementer of the interface",
+        ),
+        (
+            "an interface nobody implements",
+            acts.clone(),
+            DOES.to_string() + "\ninterface \"Dep Face\" { procedure Act(); }\n",
+            None,
+            intercept,
+            "unknown",
+            "Act",
+        ),
+        (
+            "an interface with source",
+            acts.clone(),
+            face.clone(),
+            None,
+            intercept,
+            "no",
+            "",
+        ),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let own = root.path().join("ws");
+        dd::write_own_lib(&own, &code, &lib);
+        if let Some((holds, depends)) = unread {
+            add_app_without_source(&own, holds, depends);
+        }
+        let (got, blocked) = answer(&own, question);
+        if got != want || !blocked.contains(named) {
+            wrong.push(format!("{what}: {got}, not {want}: {blocked}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// Nobody can see whether an app without source declares an `Ignore` above the event it raises.
