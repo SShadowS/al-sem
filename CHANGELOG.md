@@ -708,6 +708,18 @@ All of these are in 3.1.0 too.
   1, no `roots` list), `alsem policy check` now stops with exit code 1 and names the reason. Such a file used to be
   ignored without a word. Without a file, and with `--no-policy`, nothing changes.
 
+### Added (TLS-504: private question runs on the third build host)
+
+- `scripts/build-host run --cdo --workstation`: the third build host takes private question and count runs, with a CDO
+  slot and a workspace of its own, as `--cdo --nuc` does on the other one. It starts with 10 GB of free memory, not 20,
+  as somebody works at that machine, so such a run keeps to one engine process at a time. `cdo-gate` and tests start
+  several and are refused there. Timed runs and the tooling tests stay off it, and a run without `--cdo` is still
+  scanned for private text first.
+- Every run there is now watched while it goes: with less than 3 GB of memory left, `build-host` ends it with all its
+  processes, and nothing else on that machine. Such a run ends with **78**: no result, neither a pass nor a failure.
+  Until now only the start looked at the memory, and one run filled it later, until nothing there answered any more.
+- The third build host has one run place now, not two.
+
 ### Fixed (TLS-499: the CDO slot's queue lost its order in a small container)
 
 - `scripts/cdo-slot`: the slot goes to the waiter that came first, also when all of them were short of memory

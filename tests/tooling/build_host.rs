@@ -102,10 +102,13 @@ impl Host {
             ),
         )
         .unwrap();
+        // ⟨TLS-504⟩ The hosts' MemAvailable: `mem-gb` GB, this machine's without that file.
+        let awk = "#!/bin/bash\nif [[ \"$*\" == *MemAvailable* && -e \"$STUB_DIR/mem-gb\" ]]; then\n\
+                   echo $(($(<\"$STUB_DIR/mem-gb\") * 1048576))\nelse\nexec /usr/bin/awk \"$@\"\nfi\n";
         // ⟨TLS-497⟩ The hosts' disk: `df-gb` GB free, 100 without that file.
         let df = "#!/bin/bash\ngb=$(cat \"$STUB_DIR/df-gb\" 2>/dev/null || echo 100)\n[ \"$gb\" != x ] || exit 1\n\
                   echo Filesystem; echo \"d 1 1 $((gb * 1048576)) 1% /\"\n";
-        for (name, text) in [("bin/ssh", SSH), ("bin/df", df)] {
+        for (name, text) in [("bin/ssh", SSH), ("bin/df", df), ("bin/awk", awk)] {
             std::fs::write(h.path(name), text).unwrap();
             std::fs::set_permissions(h.path(name), std::fs::Permissions::from_mode(0o755)).unwrap();
         }
@@ -1757,9 +1760,9 @@ impl Host {
 
 const PC: &str = "workstation=build@workstation.invalid";
 
-/// ⟨TLS-495⟩ `--workstation`: the third host, with two places and the NUC's rules, there only while the
-/// hosts file names it. Without the line, or when it is down or closed: 75, and use --nuc. Never a
-/// `--cdo` run, and no golden goes there.
+/// ⟨TLS-495⟩ `--workstation`: the third host, with one place and the NUC's rules, there only while the
+/// hosts file names it. Without the line, or when it is down or closed: 75, and use --nuc. No golden
+/// goes there.
 #[test]
 fn a_workstation_run_goes_there_or_nowhere() {
     let h = Host::new();
@@ -1803,11 +1806,6 @@ fn a_workstation_run_goes_there_or_nowhere() {
         (pc, ": PRIVATE", "the privacy scan found"),
         (pc, ": --test tooling", "the tooling tests"),
         (
-            &["--cdo", "--workstation"],
-            "",
-            "too little memory for a --cdo run",
-        ),
-        (
             &["--any", "--workstation"],
             "",
             "--any picks the host itself",
@@ -1842,17 +1840,14 @@ fn a_workstation_run_goes_there_or_nowhere() {
     let (code, text) = h.run(&["status", "--workstation"], &[]);
     assert_eq!(code, Some(0), "{text}");
     assert!(
-        text.starts_with("build-host: workstation: up,") && text.contains(", runs free/free; "),
+        text.starts_with("build-host: workstation: up,") && text.contains(", runs free; "),
         "{text}"
     );
 
     let _one = h.hold("home-workstation", "build0.lock");
     let (code, text) = on(pc, "", &[]);
-    assert_eq!(code, Some(0), "the second place: {text}");
-    let _two = h.hold("home-workstation", "build1.lock");
-    let (code, text) = on(pc, "", &[]);
-    assert_eq!(code, Some(75), "{text}");
-    assert_eq!((h.ran(), h.workstation().0), ((0, 0), 2), "{text}");
+    assert_eq!(code, Some(75), "one run at a time: {text}");
+    assert_eq!((h.ran(), h.workstation().0), ((0, 0), 1), "{text}");
 
     let before = h.workstation().1;
     let (code, text) = h.run(&["stop", &run], &[]);
@@ -1862,6 +1857,131 @@ fn a_workstation_run_goes_there_or_nowhere() {
     let (code, text) = h.run(&["stop", &run], &[]);
     assert_eq!(code, Some(75), "{text}");
     assert!(text.contains("the workstation isn't there"), "{text}");
+}
+
+/// ⟨TLS-504⟩ `--cdo --workstation` is `--cdo --nuc` on the third host: its own CDO slot and workspace,
+/// private text allowed, never on another host. It asks for 10 GB, and what starts several engines
+/// (cdo-gate, tests) is refused beside what the NUC refuses.
+#[test]
+fn a_cdo_run_goes_to_the_workstation() {
+    let h = Host::new();
+    let lane = h.published();
+    h.with_workstation(PC);
+    let wait = [("ALSEM_BUILD_HOST_WAIT_S", "1")];
+    let on = |more: &str, env: &[(&str, &str)]| {
+        let cmd = format!("sh once.sh; echo \"cdo=${{CDO_WS:-none}}\"; {more}");
+        let args = ["run", "--cdo", "--workstation", "--", "sh", "-c", &cmd];
+        h.run(&args, &[&wait, env].concat())
+    };
+    for (more, why) in [
+        (": scripts/cdo-gate --only l4 x", "start several engines"),
+        (
+            ": cargo test --test cli output_cdo",
+            "start several engines",
+        ),
+        (": cargo nextest run --lib cdo", "start several engines"),
+        (": --test tooling", "the tooling tests"),
+        (": scripts/cdo-speed x", "nothing timed runs"),
+        (": git show HEAD~1", "one commit on the merge base"),
+    ] {
+        let (code, text) = on(more, &[]);
+        assert_eq!(code, Some(2), "{more}: {text}");
+        assert!(text.contains(why), "{more}: {text}");
+    }
+    assert_eq!(h.workstation(), (0, 0));
+    let (code, text) = h.run(&["run", "--any", "--cdo", "--", "true"], &[]);
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("or --cdo --workstation"), "{text}");
+
+    let (code, text) = on("", &[]);
+    assert_eq!(code, Some(75), "{text}");
+    assert!(text.contains("no CDO workspace"), "{text}");
+    let ws = h.path("home-workstation/data/ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    let conf = format!("cdo_ws={}\n", ws.display());
+    std::fs::write(h.path("home-workstation/work/build-host.conf"), conf).unwrap();
+
+    std::fs::write(h.repo.join("new.txt"), "PRIVATE\n").unwrap();
+    let (code, text) = on(": PRIVATE; cat new.txt", &[]);
+    assert_eq!(code, Some(0), "{text}");
+    let line = format!("cdo={}\n", ws.display());
+    assert!(
+        text.contains(&line) && text.contains("PRIVATE\n") && text.contains("CDO slot held"),
+        "{text}"
+    );
+    assert_eq!((h.ran(), h.workstation().0), ((0, 0), 1), "{text}");
+    let sem = h.path("home-workstation/work/alsem.git");
+    let mut has = Command::new("git");
+    has.arg("-C").arg(sem).args(["cat-file", "-e", &lane]);
+    assert!(!has.output().unwrap().status.success(), "the lane's commit");
+
+    // The memory each host is asked for (`<cdo> <GB> <wait>` of the call), whether or not it is free here.
+    let floors = [("--workstation", 10), ("--nuc", 20)];
+    for (host, gb) in floors {
+        let own = [("ALSEM_BUILD_HOST_MEM_MIN_GB", ""), wait[0]];
+        h.run(&["run", "--cdo", host, "--", "true"], &own);
+        let calls = std::fs::read_to_string(h.path("ssh-calls")).unwrap();
+        let last = calls.lines().rfind(|l| l.contains("build-host 'run'"));
+        let asked = format!(" '1' '{gb}' '1' ");
+        assert!(last.is_some_and(|l| l.contains(&asked)), "{host}: {last:?}");
+    }
+
+    // Its CDO slot is its own, and one run holds it at a time, with a place left.
+    let _slot = h.hold("home-workstation", "cdo.lock");
+    let (code, text) = on("", &[]);
+    assert_eq!(code, Some(75), "{text}");
+    assert!(
+        text.contains("the CDO slot stayed busy") && text.contains("use --nuc"),
+        "{text}"
+    );
+    assert_eq!((h.ran(), h.workstation().0), ((0, 0), 1), "{text}");
+}
+
+/// ⟨TLS-504⟩ With less than 3 GB left on the workstation, the run that goes there ends with all its processes
+/// and an exit of its own, 78; another process there lives on. With 3 GB it goes on, a run that
+/// still waits is not ended, and the NUC ends none.
+#[test]
+fn a_run_ends_when_the_workstation_runs_out_of_memory() {
+    let h = Host::new();
+    h.published();
+    h.with_workstation(PC);
+    let left = |gb: &str| std::fs::write(h.path("mem-gb"), gb).unwrap();
+    for (host, gb) in [("--workstation", "3"), ("--nuc", "2")] {
+        left(gb);
+        let (code, text) = h.run(&["run", host, "--", "sleep", "5"], &[]);
+        assert_eq!(code, Some(0), "{host} with {gb} GB: {text}");
+    }
+    left("2");
+    let env = [
+        ("ALSEM_BUILD_HOST_MEM_MIN_GB", "6"),
+        ("ALSEM_BUILD_HOST_WAIT_S", "5"),
+    ];
+    let (code, text) = h.run(&["run", "--workstation", "--", "true"], &env);
+    assert_eq!(code, Some(75), "it only waited: {text}");
+    assert!(text.contains("only 2 GB available"), "{text}");
+
+    left("3");
+    let mut other = h.hold("home-workstation", "other.lock");
+    let script = "sleep 300 & echo $! > child.new; mv child.new child; wait";
+    let mut run = h.client("full", &["run", "--workstation", "--", "sh", "-c", script]);
+    let child = h.path("home-workstation/work/wt/repo/child");
+    until("the command runs", &|| child.exists());
+    let pid = std::fs::read_to_string(child).unwrap();
+    left("2");
+    let code = run.0.wait().unwrap().code();
+    let text = std::fs::read_to_string(h.path("full.txt")).unwrap();
+    assert_eq!(code, Some(78), "{text}");
+    assert!(
+        text.contains("ended: only 2 GB left there, less than 3")
+            && text.contains("neither a pass nor a failure"),
+        "{text}"
+    );
+    let gone = || !Path::new("/proc").join(pid.trim()).exists();
+    until("the command's own child ended", &gone);
+    assert!(
+        other.0.try_wait().unwrap().is_none(),
+        "not one of the run's"
+    );
 }
 
 /// ⟨TLS-495⟩ `--any` takes the workstation when server1 and the NUC are full, and again while the lane is warm
@@ -1903,7 +2023,6 @@ fn with_server1_closed_an_any_run_waits_for_the_nuc_and_the_workstation() {
         std::fs::remove_file(h.path("lanes/repo.host")).ok();
         let nuc = h.hold("home-nuc", "build0.lock");
         let one = h.hold("home-workstation", "build0.lock");
-        let _two = h.hold("home-workstation", "build1.lock");
         let name = format!("any{i}");
         let mut run = h.client(&name, &ANY);
         let says = || std::fs::read_to_string(h.path(&format!("{name}.txt"))).unwrap();
@@ -1925,11 +2044,7 @@ fn with_server1_closed_an_any_run_waits_for_the_nuc_and_the_workstation() {
             "{first}: {}",
             says()
         );
-        for lock in [
-            "home-nuc-build0",
-            "home-workstation-build0",
-            "home-workstation-build1",
-        ] {
+        for lock in ["home-nuc-build0", "home-workstation-build0"] {
             std::fs::remove_file(h.path(&format!("{lock}.lock.held"))).unwrap();
         }
     }
