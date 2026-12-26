@@ -526,6 +526,21 @@ All of these are in 3.1.0 too.
   that is not loaded or loaded without source, and a call that does not resolve, in dependency code the workspace never
   reaches, which runs the workspace's own subscriber through an interface.
 
+### Fixed (ENG-1014, in part: d32 called a Boolean parameter dead although the procedure changes it)
+
+- `d32-constant-boolean-parameter` reports a parameter that gets the same `true` or `false` from every caller, and
+  advises to remove it. It also did so when the procedure itself may change the value before it tests it, as in
+  `OnBeforePost(IsHandled); if IsHandled then exit;`. Such a parameter is no longer reported. The value may change
+  when the procedure assigns the parameter, or hands it to a `var` parameter, to a platform method that writes it, or
+  to a call that `alsem` can't follow.
+- A parameter that is only read, or passed on by value to code that `alsem` can follow, is reported as before. With
+  `--single-app`, or when a dependency's package is missing, every call into that dependency is one it can't follow, so
+  there are fewer findings. A procedure with a `with` statement, or one that `alsem` can't read in full, gets no
+  finding, because there it can't tell.
+- **Known limit:** `alsem` never follows a call on a test page's field (`SetValue`, `AssertEquals`), on a control
+  add-in, or through an interface that nothing implements. A parameter handed to one of these is not reported, even
+  when it is only read there.
+
 ### Fixed (ENG-1099: an app loaded without source may open a page by its number)
 
 - `prove callers-intercept-errors --no-dependents` said `no` for page code although our code hands the page's
