@@ -419,6 +419,15 @@ All of these are in 3.1.0 too.
 - Peak memory of `alsem policy check` on a large workspace: x0.82 (working set and commit alike, 7 pairs,
   0.81 to 0.84). `analyze` and `prove` peak in an earlier step, so their peak stays the same.
 
+### Changed (`alsem policy check` takes less CPU and memory)
+
+- It collected what every routine of the workspace does through the code it calls, also for routines that no rule
+  can apply to. A rule's `when` and `except` on the routine, its object or its root kinds now decide that first, with
+  the same test the check itself makes, and only the other routines' effects are collected. The answers are the same.
+  With the default policy on one large extension and its dependencies: CPU x0.66 (median of 7 pairs, x0.59 to
+  x0.73), peak memory x0.81, IR cache off. A rule that names only effects (`capability.…`) applies to every routine,
+  so a policy with such a rule costs what it did, unless the rule has `facts: direct` or is a pin (`requires`).
+
 ### Fixed (ENG-1099: an app loaded without source may open a page by its number)
 
 - `prove callers-intercept-errors --no-dependents` said `no` for page code although our code hands the page's

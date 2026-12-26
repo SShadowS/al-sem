@@ -218,6 +218,8 @@ pub struct WitnessRequest {
     /// ENG-762: also the facts only a configured dispatch reaches, apart and marked
     /// (`InheritedFacts::code_and_arms`). Not in [`Self::is_empty`]: it adds no subject.
     arms: bool,
+    /// The only primary routines (internal ids) `primary` stands for; `None`: every one.
+    only: Option<BTreeSet<String>>,
 }
 
 impl WitnessRequest {
@@ -255,6 +257,15 @@ impl WitnessRequest {
             ids: self.ids.union(&other.ids).cloned().collect(),
             primary: self.primary || other.primary,
             arms: self.arms || other.arms,
+            only: match (self.primary, other.primary) {
+                (true, true) => self
+                    .only
+                    .as_ref()
+                    .zip(other.only.as_ref())
+                    .map(|(a, b)| a | b),
+                (true, false) => self.only.clone(),
+                (false, _) => other.only.clone(),
+            },
         }
     }
 
@@ -274,6 +285,12 @@ impl WitnessRequest {
         other.ids.is_subset(&self.ids)
             && (self.primary || !other.primary)
             && (self.arms || !other.arms)
+            && (!other.primary
+                || match (&self.only, &other.only) {
+                    (None, _) => true,
+                    (Some(mine), Some(theirs)) => theirs.is_subset(mine),
+                    (Some(_), None) => false,
+                })
     }
 
     /// The composition's raw scope over `model`. `pub(crate)` so the
@@ -291,7 +308,9 @@ impl WitnessRequest {
             .iter()
             .filter(|r| {
                 self.ids.contains(&r.stable_routine_id)
-                    || (self.primary && model.routine_role(r) == Role::Primary)
+                    || (self.primary
+                        && model.routine_role(r) == Role::Primary
+                        && self.only.as_ref().is_none_or(|only| only.contains(&r.id)))
             })
             .map(|r| r.id.clone())
             .collect()
@@ -628,7 +647,8 @@ pub fn events_plan(detectors: Vec<Detector>) -> Plan {
 
 /// `alsem policy check`: the run, then the rule engine off `det.summaries`
 /// and the view's raw facts of every primary routine (`View::raw`; #160
-/// step 6 Task 3). With no policy (`--no-policy`) no rule reads raw facts,
+/// step 6 Task 3), which the job narrows to those its rules read
+/// (`raw_only_for`). With no policy (`--no-policy`) no rule reads raw facts,
 /// so the request is empty (#277 E12-C5). `pins` (a policy with a pin,
 /// rules-to-policy spec §2.6): the view also fills the per-field writer
 /// index (`substrate::RULES`, read through [`View::rules`]); without a pin it
@@ -648,6 +668,14 @@ pub fn policy_plan(detectors: Vec<Detector>, rules: bool, pins: bool) -> Plan {
         trees: vec![],
         explain_indexes: false,
     }
+}
+
+/// `plan` with its request for the primary routines' raw facts narrowed to `ids` (internal
+/// ids): the reader must read those of no other routine.
+#[must_use]
+pub(crate) fn raw_only_for(mut plan: Plan, ids: BTreeSet<String>) -> Plan {
+    plan.witness.only = Some(ids);
+    plan
 }
 
 /// `alsem explain` (intent-evidence spec §4.4): one tree over the cards'
@@ -1558,6 +1586,7 @@ impl View {
                     .collect(),
                 primary: plan.witness.primary,
                 arms: plan.witness.arms,
+                only: plan.witness.only.clone(),
             };
             let rest_scope = rest.subjects(model);
             for (i, (group, scope)) in groups.iter().zip(&scopes).enumerate() {
@@ -2672,7 +2701,8 @@ mod tests {
     /// #277 T14 (D5.1): the union of two requests scopes exactly the union of
     /// their scopes. Rows stated by assignment: `p1`, `p2` in the primary app,
     /// `d1` in a dependency. DISCRIMINATION: `primary: a.primary && b.primary`
-    /// in `union` fails the (roots, primary) case.
+    /// in `union` fails the (roots, primary) case; `a & b` for `only` the
+    /// (p1, p2) one.
     #[test]
     fn witness_request_union() {
         let mut m = crate::engine::l5::test_support::empty_resolved();
@@ -2698,6 +2728,12 @@ mod tests {
             ids(&["p1", "p2"]),
             "precondition: primary scopes the primary rows only"
         );
+        // A policy's request: `primary` narrowed to the routines its rules read.
+        let only = |xs: &[&str]| WitnessRequest {
+            only: Some(ids(xs)),
+            ..WitnessRequest::primary()
+        };
+        assert_eq!(subjects(&only(&["p1", "d1"])), ids(&["p1"]));
         for (name, a, b) in [
             (
                 "(roots, roots)",
@@ -2719,11 +2755,24 @@ mod tests {
                 WitnessRequest::empty(),
                 WitnessRequest::empty(),
             ),
+            ("(p1, p2)", only(&["p1"]), only(&["p2"])),
+            ("(p1, none)", only(&["p1"]), only(&[])),
+            ("(p1, primary)", only(&["p1"]), WitnessRequest::primary()),
+            (
+                "(p1, roots)",
+                only(&["p1"]),
+                WitnessRequest::roots(ids(&["s:p2"])),
+            ),
         ] {
             let mut want = subjects(&a);
             want.extend(subjects(&b));
-            assert_eq!(subjects(&a.union(&b)), want, "{name}");
+            for u in [a.union(&b), b.union(&a)] {
+                assert_eq!(subjects(&u), want, "{name}");
+                assert!(u.covers(&a) && u.covers(&b), "{name}");
+            }
         }
+        assert!(!only(&["p1"]).covers(&only(&["p2"])));
+        assert!(!only(&["p1"]).covers(&WitnessRequest::primary()));
         assert!(
             WitnessRequest::empty()
                 .union(&WitnessRequest::empty())

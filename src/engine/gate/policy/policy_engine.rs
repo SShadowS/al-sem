@@ -11,7 +11,7 @@
 //!
 //! The 3 finding variants reuse the engine's existing `fingerprint_of`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use crate::engine::gate::policy::policy_types::{PolicyDoc, Predicate, Rule, RuleRunSummary};
 use crate::engine::gate::policy::predicate_evaluator::{
@@ -27,11 +27,13 @@ use crate::engine::l5::finding::{Evidence, Finding, FindingConfidence, SourceAnc
 use crate::engine::l5::fingerprint::FingerprintIndex;
 use crate::engine::l5::full_summary::FullRoutineSummary;
 use crate::engine::l5::rules_index::{RulesIndex, WriteSite};
+use crate::engine::root_classification::{RootClassification, classification_per_id};
 use crate::program::impact_graph::configured_dispatch::ONLY_CONFIGURED;
 use crate::program::model::calls::ConfiguredSites;
 use crate::program::model::declaring::DeclaringObjects;
 use crate::program::model::events::EventSymbol;
-use crate::program::model::workspace::{ModelEntities, ModelRoutine, ModelTable};
+use crate::program::model::role::Role;
+use crate::program::model::workspace::{Model, ModelEntities, ModelRoutine, ModelTable};
 
 /// The full policy-run result (sans envelope). al-sem
 /// `Omit<PolicyRunResult, "policySource"|"policyVersion">` plus the version/source
@@ -144,8 +146,9 @@ pub struct PolicyModel<'a> {
     pub routines: &'a [ModelRoutine],
     pub field_indexes: FieldIndexes<'a>,
     pub summaries: &'a HashMap<String, FullRoutineSummary>,
-    /// Every evaluated routine's raw inherited facts, by id (the view's
-    /// `Cell::Raw` under `WitnessRequest::primary().with_arms()`).
+    /// The raw inherited facts, by id, of at least the evaluated routines in
+    /// `routines_with_facts_read` (the view's `Cell::Raw` under
+    /// `WitnessRequest::primary().with_arms()`, narrowed to them).
     pub raw: &'a InheritedFacts,
     /// ENG-762: the program's configured-dispatch sites, which say which of a dispatcher's own
     /// facts sit in an arm.
@@ -225,16 +228,7 @@ impl<'a> PolicyModel<'a> {
         summaries: &'a HashMap<String, FullRoutineSummary>,
         raw: &'a InheritedFacts,
     ) -> Self {
-        // One classification per id (class P, #160 step 11b §4.6).
-        let root_kinds_by_routine_id: HashMap<&str, &[String]> =
-            crate::engine::root_classification::classification_per_id(
-                root_classifications,
-                routines,
-                &declaring,
-            )
-            .into_iter()
-            .map(|(id, rc)| (id, rc.kinds.as_slice()))
-            .collect();
+        let root_kinds_by_routine_id = root_kinds_by_id(root_classifications, routines, &declaring);
         // G-5: REAL table wins an id collision with a tableextension stub.
         let tables_by_id: HashMap<&str, &ModelTable> =
             crate::program::model::workspace::table_by_id_preferring_real(&workspace.tables);
@@ -286,6 +280,66 @@ impl<'a> PolicyModel<'a> {
             ..self
         }
     }
+}
+
+/// One classification per id (class P, #160 step 11b §4.6).
+fn root_kinds_by_id<'a>(
+    root_classifications: &'a [RootClassification],
+    routines: &[ModelRoutine],
+    declaring: &DeclaringObjects,
+) -> HashMap<&'a str, &'a [String]> {
+    classification_per_id(root_classifications, routines, declaring)
+        .into_iter()
+        .map(|(id, rc)| (id, rc.kinds.as_slice()))
+        .collect()
+}
+
+/// Whether `rule` (no pin) can apply to `routine` whatever its facts are: its `when` can hold
+/// (the applicability skip) and its `except` does not hold for every fact (the structural skip).
+fn rule_applies(rule: &Rule, routine: &ModelRoutine, indexes: &FieldIndexes<'_>) -> bool {
+    let ctx = FieldEvalContext {
+        routine,
+        fact: None,
+        write: None,
+        rule: None,
+        indexes,
+    };
+    evaluate_applicability(&rule.when, &ctx) != Tristate::False
+        && rule
+            .except
+            .as_ref()
+            .is_none_or(|e| evaluate_applicability(e, &ctx) != Tristate::True)
+}
+
+/// The ids of the primary routines whose inherited facts a rule of `policy` can read, known
+/// before any fact is built: the engine skips every other one ([`rule_applies`], the test it
+/// makes itself) before it reads them. An id with several rows is in when one of them is.
+pub(crate) fn routines_with_facts_read(model: &Model, policy: &PolicyDoc) -> BTreeSet<String> {
+    let ws = &model.workspace;
+    let declaring = DeclaringObjects::new(&ws.objects);
+    let indexes = FieldIndexes {
+        root_kinds_by_routine_id: root_kinds_by_id(
+            &model.root_classifications,
+            &ws.routines,
+            &declaring,
+        ),
+        declaring,
+        // Only a fact names a table or an event.
+        tables_by_id: HashMap::new(),
+        events_by_id: HashMap::new(),
+    };
+    // What `select_facts` takes inherited facts for; a pin reads no fact.
+    let rules: Vec<&Rule> = policy
+        .rules
+        .iter()
+        .filter(|r| r.requires.is_none() && r.facts.as_deref() != Some("direct"))
+        .collect();
+    ws.routines
+        .iter()
+        .filter(|r| model.routine_role(r) == Role::Primary)
+        .filter(|r| rules.iter().any(|rule| rule_applies(rule, r, &indexes)))
+        .map(|r| r.id.clone())
+        .collect()
 }
 
 /// `runPolicyEngine(model, policy, {scope})`. Scope filtering is applied by the
@@ -353,22 +407,7 @@ pub fn run_policy_engine(model: &PolicyModel, policy: &PolicyDoc) -> RunOutput {
 
             let summary_for_routine = model.summaries.get(routine.id.as_str());
 
-            // Applicability skip.
-            let app_ctx = FieldEvalContext {
-                routine,
-                fact: None,
-                write: None,
-                rule: None,
-                indexes: &model.field_indexes,
-            };
-            if evaluate_applicability(&rule.when, &app_ctx) == Tristate::False {
-                continue;
-            }
-
-            // Structural except skip.
-            if let Some(except) = &rule.except
-                && evaluate_applicability(except, &app_ctx) == Tristate::True
-            {
+            if !rule_applies(rule, routine, &model.field_indexes) {
                 continue;
             }
 
