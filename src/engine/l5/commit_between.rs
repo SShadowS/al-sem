@@ -1833,6 +1833,15 @@ pub(crate) fn compute<'a>(
             ),
         ));
     }
+    // ENG-78: nor has the code of the arm the engine did not read.
+    if root_has(crate::engine::l4::combined_graph::STATEMENT_VARIES_BY_BUILD) {
+        w.out.blockers.push((
+            crate::engine::l4::combined_graph::STATEMENT_VARIES_BY_BUILD,
+            "a routine in the root's cone has an #if inside a statement, so another build may run \
+             other code there than the engine read; it may commit between A and B"
+                .to_string(),
+        ));
+    }
     if root_has(crate::engine::l4::combined_graph::EXPRESSION_NOT_FOLLOWED) {
         w.out.blockers.push((
             "expression-not-followed",

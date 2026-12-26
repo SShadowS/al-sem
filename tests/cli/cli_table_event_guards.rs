@@ -271,6 +271,34 @@ codeunit 50741 "TG Run Persistent"
         R.Insert();
     end;
 }
+table 50717 "TG W If" { fields { field(1; Id; Integer) { } } }
+codeunit 50744 "TG If Guard"
+{
+    // ENG-1160: only a build with CLEAN exits on a temporary record.
+    [EventSubscriber(ObjectType::Table, Database::"TG Rec", 'OnAfterInsertEvent', '', false, false)]
+    local procedure AfterInsertIf(var Rec: Record "TG Rec"; RunTrigger: Boolean)
+    var
+        W: Record "TG W If";
+    begin
+        if
+#if CLEAN
+            Rec.IsTemporary()
+#else
+            RunTrigger
+#endif
+        then
+            exit;
+        W.Insert();
+    end;
+
+    procedure HandsTemp()
+    var
+        R: Record "TG Rec" temporary;
+        Callers: Codeunit "TG Callers";
+    begin
+        Callers.InsertCallersRecord(R);
+    end;
+}
 "#;
 
 fn workspace(root: &std::path::Path) -> std::path::PathBuf {
@@ -329,7 +357,13 @@ fn guarded_subscribers_do_not_run_where_the_site_proves_their_guard() {
     // `want` "no" must be "no"; "not-no" accepts anything but "no" (a kept,
     // conditional dispatch, or a hub); "not-yes" anything but "yes".
     let cases: &[(&str, &str, &str, &str)] = &[
-        ("temp-local", "TG Callers::InsertTemp", "TG W Temp", "no"),
+        // Not `no`: "TG If Guard" runs too, and its `#if` inside a statement may hide a call (ENG-78).
+        (
+            "temp-local",
+            "TG Callers::InsertTemp",
+            "TG W Temp",
+            "unknown",
+        ),
         (
             "persistent",
             "TG Callers::InsertPersistent",
@@ -426,6 +460,17 @@ fn guarded_subscribers_do_not_run_where_the_site_proves_their_guard() {
             "TG W Arm2",
             "not-no",
         ),
+        // ENG-1160: an `#if` inside the guard's condition, for the asked routine's own record and
+        // one it hands over.
+        ("if-cond", "TG Callers::InsertTemp", "TG W If", "not-no"),
+        (
+            "if-cond-handed",
+            "TG If Guard::HandsTemp",
+            "TG W If",
+            "not-no",
+        ),
+        // The control: a guard without an `#if` holds for a handed-over record (`unknown` as in temp-local).
+        ("handed", "TG If Guard::HandsTemp", "TG W Temp", "unknown"),
     ];
     let mut wrong = Vec::new();
     for (tag, routine, table, want) in cases {
@@ -482,12 +527,17 @@ fn impact_entries_skip_a_raising_site_the_subscriber_cannot_run_from() {
     assert!(text.contains("TG Open Page"), "{text}");
     assert!(!text.contains("TG Temp Page"), "{text}");
     assert!(!text.contains("TG Open Temp Page"), "{text}");
-    // A subscriber whose guard also calls, and one whose `#if` arms disagree,
-    // are reached from both.
-    for sub in ["BeforeInsertCall", "AfterInsertArm", "AfterInsertArmElse"] {
+    // A subscriber whose guard also calls, one whose `#if` arms disagree, and one with an `#if`
+    // inside its guard's condition are reached from both.
+    for sub in [
+        "TG Subscribers::BeforeInsertCall",
+        "TG Subscribers::AfterInsertArm",
+        "TG Subscribers::AfterInsertArmElse",
+        "TG If Guard::AfterInsertIf",
+    ] {
         let v = alsem_json(&[
             "impact",
-            &format!("--routine=TG Subscribers::{sub}"),
+            &format!("--routine={sub}"),
             "--no-tests",
             "--format=json",
             "--",

@@ -315,6 +315,7 @@ pub(crate) fn dep_routine_to_l3(r: &ProjectedRoutine, object_type: &str) -> Mode
         loop_row_work: Box::default(),
         entry_temp_guard_receiver: None,
         table_event_exits: Default::default(),
+        varying_line: None,
         recordref_bindings: Vec::new(),
         field_ref_operations: Vec::new(),
         // No tree: opaque only if a body were claimed (the stored flag must match it, ENG-30).

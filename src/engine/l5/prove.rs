@@ -773,15 +773,18 @@ fn build_obligation_blockers(
             kind: "coverage-incomplete",
             detail: {
                 use crate::engine::l4::combined_graph::{
-                    RECORD_TABLE_UNRESOLVED, SOURCE_LOST, UNREADABLE_SUBSCRIBER,
+                    RECORD_TABLE_UNRESOLVED, SOURCE_LOST, STATEMENT_VARIES_BY_BUILD,
+                    UNREADABLE_SUBSCRIBER,
                 };
                 let has = |k: &str| entry.coverage_reasons.iter().any(|r| r == k);
-                // ENG-593: this reason names its files, so it is the note itself.
-                let lost = entry
+                // ENG-593, ENG-78: these reasons name their places, so each is the note itself.
+                let placed = entry
                     .coverage_reasons
                     .iter()
                     .map(String::as_str)
-                    .find(|r| r.starts_with(SOURCE_LOST));
+                    .filter(|r| {
+                        r.starts_with(SOURCE_LOST) || r.starts_with(STATEMENT_VARIES_BY_BUILD)
+                    });
                 let row_changed_by = row_changed_by(entry);
                 let notes: Vec<&str> = [
                     (
@@ -816,7 +819,7 @@ fn build_obligation_blockers(
                 .filter(|(k, _)| has(k))
                 .map(|(_, note)| note)
                 .chain(row_changed_by.as_deref())
-                .chain(lost)
+                .chain(placed)
                 .collect();
                 if notes.is_empty() {
                     format!("coverage status: {}", entry.coverage_status)
@@ -3025,8 +3028,9 @@ fn resolved_target(
 /// `error-may-be-collected`, the trap verdict `may-be-collected` and the kinds
 /// `unloaded-app-opens-page` and `collects-errors-further-up` of `assumedUnseenCode`; 2.27.0 was taken by the filtered document.
 /// 2.30.0 (ENG-1126, additive): the blocker kind `page-save-undecided` (`commit-between`); 2.29.0
-/// was taken by the filtered document.
-pub const PROVE_SCHEMA_VERSION: &str = "2.30.0";
+/// was taken by the filtered document. 2.32.0 (ENG-78, additive): the coverage reason and
+/// `commit-between` blocker kind `statement-varies-by-build`; 2.31.0 was taken by the filtered document.
+pub const PROVE_SCHEMA_VERSION: &str = "2.32.0";
 
 /// A filtered prove document's `schemaVersion` (agent-tasks E1, additive:
 /// `payload.filter`, `payload.slice`, slice-shaped evidence rows). An
@@ -3041,7 +3045,8 @@ pub const PROVE_SCHEMA_VERSION: &str = "2.30.0";
 /// 2.27.0: `assumedUnseenCode`, as unfiltered 2.26.0.
 /// 2.29.0: what may be collected, as unfiltered 2.28.0.
 /// 2.31.0: ENG-1126's blocker kind, as unfiltered 2.30.0.
-pub const PROVE_SLICE_SCHEMA_VERSION: &str = "2.31.0";
+/// 2.33.0: ENG-78's coverage reason and blocker kind, as unfiltered 2.32.0.
+pub const PROVE_SLICE_SCHEMA_VERSION: &str = "2.33.0";
 
 /// Build the DocumentEnvelope<"prove", ProvePayload> as a serde_json::Value,
 /// then serialize with serialize_document_value (sorted keys, null-drop, trailing \n).

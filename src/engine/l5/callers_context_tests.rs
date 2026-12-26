@@ -1239,6 +1239,14 @@ fn a_write_in_a_before_events_subscriber_is_pending_in_the_operations_trigger() 
             "no",
         ),
         (bv, "Other.Modify(); Commit();", validate, false, "no"),
+        // ENG-78: in another build it writes again after its Commit.
+        (
+            bv,
+            "Other.Modify(); Commit(); if (Rec.Key = 'Z'\n#if X\nor Other.Modify()\n#endif\n) then exit;",
+            validate,
+            false,
+            "unknown",
+        ),
         (
             bv,
             "if Rec.Key = '' then exit; Other.Modify(); Commit();",
@@ -5746,6 +5754,8 @@ fn an_undecided_gui_allowed_reading_is_no_guard() {
         kind: "if",
         text: "GuiAllowed".to_string(),
         line: 3,
+        end_line: 3,
+        gui: Some(true),
     };
     let mut at3 = dummy_anchor();
     at3.start_line = 3;

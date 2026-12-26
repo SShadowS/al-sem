@@ -200,7 +200,7 @@ pub fn extract_source_facts(
                         .any(|a| a.name.eq_ignore_ascii_case("eventsubscriber"))
                 }) {
                     let e = crate::program::table_event_guard::subscriber_entry_exits(
-                        &pf.file, routine,
+                        &pf.file, &pf.text, routine,
                     );
                     exits
                         .entry(decl_nodes[obj_ix][routine_ix].clone())

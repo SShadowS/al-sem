@@ -143,7 +143,9 @@ use crate::program::resolve::full::LoadedDependencies;
 /// in `summary.literalRoutes`.
 /// 3.15.0 (ENG-1068, additive): a `dependencies.apps[]` row may say why its app is not loaded
 /// (`reason`).
-const QUERY_SCHEMA_VERSION: &str = "3.15.0";
+/// 3.16.0 (ENG-78, additive): `payload.variesByBuild` in an effects answer: where in the cone an
+/// `#if` stands inside a statement, only when one does.
+const QUERY_SCHEMA_VERSION: &str = "3.16.0";
 
 /// Which direction(s) a `query touches` run reports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1998,6 +2000,10 @@ fn query_scope_json(payload: &Value, deps: &LoadedDependencies) -> Value {
                 crate::snapshot::parse::lost_code_reason(files),
             ]));
     }
+    if !failed && let Some(why) = payload.get("variesByBuild").and_then(Value::as_str) {
+        h.analysis = std::mem::replace(&mut h.analysis, Analysis::Complete)
+            .and(Analysis::Partial(vec![why.to_string()]));
+    }
     // TLS-49: one home for the scope text. The body records each `  scope:`
     // line it prints (`push_scope`, `result.scope.lines`); the header joins
     // them with the dependencies clause exactly as the human header does
@@ -2572,6 +2578,14 @@ fn finish_human(
         && let Some(files) = doc.pointer("/payload/parseErrors").and_then(Value::as_str)
     {
         gaps.push(crate::snapshot::parse::lost_code_reason(files));
+    }
+    if r.json_text.contains("\"variesByBuild\"")
+        && let Ok(doc) = serde_json::from_str::<Value>(&r.json_text)
+        && let Some(why) = doc
+            .pointer("/payload/variesByBuild")
+            .and_then(Value::as_str)
+    {
+        gaps.push(why.to_string());
     }
     if hc.effects && !gaps.is_empty() {
         // The families' counts already made it partial.
@@ -5802,6 +5816,7 @@ fn render_query_effects_body(
             + has(crate::engine::l4::combined_graph::PAGE_SAVE_UNDECIDED)
             + has(crate::engine::l4::combined_graph::SOURCE_LOST)
             + has(crate::engine::l4::combined_graph::CALL_VARIES_BY_BUILD)
+            + has(crate::engine::l4::combined_graph::STATEMENT_VARIES_BY_BUILD)
             + has(crate::engine::l4::combined_graph::EXPRESSION_NOT_FOLLOWED);
         (b.entry.unresolved.len() - open + unreadable, open)
     });
@@ -5928,6 +5943,15 @@ fn render_query_effects_body(
     });
     if lost && let Some(files) = substrate.resolved().events.graph.lost_code.named() {
         payload["parseErrors"] = files.into();
+    }
+    // ENG-78: and so does this one, with the statements.
+    let varies = beyond.as_ref().and_then(|b| {
+        (b.entry.coverage_reasons.iter()).find_map(|r| {
+            r.strip_prefix(crate::engine::l4::combined_graph::STATEMENT_VARIES_BY_BUILD)
+        })
+    });
+    if let Some(places) = varies {
+        payload["variesByBuild"] = places.trim_start_matches(": ").into();
     }
     // ENG-762 stage (e): the configured touches, apart from the code rows above (only when
     // there is one, so no other answer moves).

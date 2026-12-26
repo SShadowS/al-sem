@@ -303,6 +303,13 @@ CHANGELOG "B2 per-arm ids").
     reading.
   - Collecting walkers (record-ref tables, closed enums, first-assignment) still read the arms in
     document order as one list.
+  - An `#if` inside a statement (`if (Flag #if X and Other #endif) then exit;`) keeps one arm only.
+    The routine carries the `statement-varies-by-build` uncertainty, with the file and line, so a `no`
+    through it is `unknown` (ENG-78). Not covered: a table field's `OnValidate` that changes the key in
+    the arm not read, before a page save (`field_trigger.rs`); a `case` branch whose labels all stand
+    in one `#if` group; a label part whose last comment ends in `,`, `:` or `;`; an `if` without
+    `else` that ends an arm before the outer `else`; and a call seen from the called procedure
+    (ENG-1137).
   - Site guards list no `#if` arm as a guard.
 - *Imprecise but safe.*
   - A `case` arm or two-arm `if` arm that always raises still makes the code after it
