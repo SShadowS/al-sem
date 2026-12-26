@@ -1,21 +1,14 @@
-//! Parse entry point: AL source → owned [`AlFile`]. The tree-sitter `Tree` lives
-//! only for the duration of lowering; everything the engine needs is copied into
-//! the owned IR before it drops.
+//! Parse entry point: AL source → owned [`AlFile`]. The syntax tree ([`FlatTree`])
+//! lives only for the duration of lowering; everything the engine needs is copied
+//! into the owned IR before it drops.
 
 use crate::ir::AlFile;
 use crate::lower;
-use crate::raw::RawNode;
+use crate::raw::FlatTree;
 
 /// Parse + lower one AL source file.
 pub fn parse(source: &str) -> AlFile {
-    let mut parser = tree_sitter::Parser::new();
-    parser
-        .set_language(&crate::language::language())
-        .expect("load AL grammar");
-    let tree = parser
-        .parse(source, None)
-        .expect("tree-sitter parse returned None");
-    lower::lower_file(RawNode::new(tree.root_node()), source)
+    lower::lower_file(FlatTree::parse(source).root(), source)
 }
 
 /// ENG-163: every object's declared references in `source`, document order
@@ -23,14 +16,7 @@ pub fn parse(source: &str) -> AlFile {
 /// walk per object, no lowering. Only the consumers that declare declared
 /// references call it; the lowerer does not (ENG-163 speed).
 pub fn declared_refs(source: &str) -> Vec<crate::ir::ObjectDeclaredRefs> {
-    let mut parser = tree_sitter::Parser::new();
-    parser
-        .set_language(&crate::language::language())
-        .expect("load AL grammar");
-    let tree = parser
-        .parse(source, None)
-        .expect("tree-sitter parse returned None");
-    lower::declared_refs_of(RawNode::new(tree.root_node()), source)
+    lower::declared_refs_of(FlatTree::parse(source).root(), source)
 }
 
 #[cfg(test)]

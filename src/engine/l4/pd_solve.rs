@@ -181,9 +181,55 @@ pub struct ConeArena {
 }
 
 /// A solve's producers and working states before [`finalize`] stores them (ENG-104).
-struct WorkArena {
+struct WorkArena<'n> {
     producers: Vec<Producer>,
-    states: Vec<ConeState>,
+    states: Vec<WorkState<'n>>,
+    /// Every state's incoming links, state after state ([`Self::links_of`]), each index a
+    /// position in this solve's own tables until [`finalize`] ranks it.
+    links: Vec<ArenaLink>,
+}
+
+/// A state while solving, 48 B and no heap block of its own but a guarded one's `reqs`: a
+/// [`ConeState`] with its routine borrowed from the solve's interned names. The indices have
+/// [`ArenaState`]'s limits and are checked as they are made.
+struct WorkState<'n> {
+    routine: &'n Arc<str>,
+    reqs: Box<[Req]>,
+    t: TempState,
+    producer: u32,
+    dist: u32,
+    /// Where its links end; they start where the state before it ends.
+    links_end: u32,
+    seed: bool,
+}
+
+impl WorkArena<'_> {
+    fn links_of(&self, ix: usize) -> &[ArenaLink] {
+        let start = ix.checked_sub(1).map_or(0, |b| self.states[b].links_end);
+        &self.links[start as usize..self.states[ix].links_end as usize]
+    }
+
+    /// The states and links as [`Walk::Serial`] keeps them.
+    #[cfg(test)]
+    fn loose(&self) -> (Vec<ConeState>, Vec<Vec<ConeLink>>) {
+        let states = self.states.iter().map(|s| ConeState {
+            producer: s.producer as usize,
+            routine: Arc::clone(s.routine),
+            t: s.t.clone(),
+            reqs: s.reqs.to_vec(),
+            seed: s.seed,
+            dist: s.dist as usize,
+            links: 0..0,
+        });
+        let links = (0..self.states.len()).map(|ix| {
+            let link = |l: &ArenaLink| ConeLink {
+                callee_state: l.callee_state(),
+                edge: l.edge(),
+            };
+            self.links_of(ix).iter().map(link).collect()
+        });
+        (states.collect(), links.collect())
+    }
 }
 
 /// What [`ConeArena::push_state`] interns while an arena is built: each routine's and each
@@ -680,31 +726,31 @@ type Reps = HashMap<(usize, TempState), Arc<CapabilityFact>>;
 /// `Arc`s, so a routine's rank is looked up by pointer and the 2.8 M-state sort
 /// on CDO compares integers, not 80-byte ids.
 fn finalize<'g>(
-    producers: Vec<Producer>,
-    states: Vec<ConeState>,
-    raw_links: Vec<Vec<ConeLink>>,
+    mut work: WorkArena<'_>,
     edges: Vec<(&'g str, &'g TypedOutEdge)>,
     names: &HashSet<Arc<str>>,
 ) -> (ConeArena, ResolvedByRoutine<'g>, Reps) {
     use std::cmp::Ordering;
     /// `rank[old] = new` for a permutation `order` (`order[new] = old`).
-    fn ranks(order: &[usize]) -> Vec<usize> {
+    fn ranks(order: &[u32]) -> Vec<u32> {
         let mut rank = vec![0; order.len()];
-        for (new, &old) in order.iter().enumerate() {
-            rank[old] = new;
+        for (new, &old) in (0..).zip(order) {
+            rank[old as usize] = new;
         }
         rank
     }
+    let producers = std::mem::take(&mut work.producers);
 
     // The two halves the plan (2026-11-03 L1) measures apart: the ranking
     // sorts, then the one build pass over the ranked states.
     let sort_span = crate::engine::perf_trace::span("cone", "pd.finalize.sort");
-    let mut p_order: Vec<usize> = (0..producers.len()).collect();
-    p_order.sort_unstable_by(|&a, &b| producer_cmp(&producers[a], &producers[b]));
+    let by_identity = |a: u32, b: u32| producer_cmp(&producers[a as usize], &producers[b as usize]);
+    let mut p_order: Vec<u32> = (0..index_u32(producers.len(), "producer count")).collect();
+    p_order.sort_unstable_by(|&a, &b| by_identity(a, b));
     debug_assert!(
         p_order
             .windows(2)
-            .all(|w| producer_cmp(&producers[w[0]], &producers[w[1]]) != Ordering::Equal),
+            .all(|w| by_identity(w[0], w[1]) != Ordering::Equal),
         "two producers share an identity"
     );
     // The solve hands each graph edge over once (plan 2026-11-03 L2: the
@@ -742,81 +788,86 @@ fn finalize<'g>(
     let mut sorted_names: Vec<&Arc<str>> = names.iter().collect();
     sorted_names.par_sort_unstable();
     // By address (as an integer, so the workers below may share the map).
-    let r_rank: HashMap<usize, usize> = sorted_names
+    let r_rank: crate::fxhash::FxHashMap<usize, u32> = sorted_names
         .iter()
         .enumerate()
-        .map(|(rank, a)| (a.as_ptr() as usize, rank))
+        .map(|(rank, a)| (a.as_ptr() as usize, index_u32(rank, "routine count")))
         .collect();
+    drop(sorted_names);
     // `(producer rank, dist, routine rank)` per state, then `(t, reqs)`.
-    let head: Vec<(usize, usize, usize)> = states
+    let states = &work.states;
+    let head: Vec<(u32, u32, u32)> = states
         .par_iter()
         .map(|s| {
             let r = *r_rank
                 .get(&(s.routine.as_ptr() as usize))
                 .expect("a state's routine is interned");
-            (p_rank[s.producer], s.dist, r)
+            (p_rank[s.producer as usize], s.dist, r)
         })
         .collect();
     drop(r_rank);
-    let mut s_order: Vec<StateIx> = (0..states.len()).collect();
+    let mut s_order: Vec<u32> = (0..index_u32(states.len(), "state count")).collect();
     s_order.par_sort_unstable_by(|&a, &b| {
+        let (a, b) = (a as usize, b as usize);
         let (x, y) = (&states[a], &states[b]);
         head[a]
             .cmp(&head[b])
             .then_with(|| x.t.cmp(&y.t))
             .then_with(|| x.reqs.cmp(&y.reqs))
     });
-    // Each state's routine rank, in state rank order.
-    let r_of: Vec<usize> = s_order.iter().map(|&old| head[old].2).collect();
     drop(head);
     let s_rank = ranks(&s_order);
     drop(sort_span);
     let _build_span = crate::engine::perf_trace::span("cone", "pd.finalize.build");
 
-    // Each state's links remapped to ranks, sorted and deduplicated, in
-    // place and in parallel: a link list is a function of itself and the
-    // ranks alone.
-    let mut raw_links = raw_links;
-    raw_links.par_iter_mut().for_each(|links| {
-        for l in links.iter_mut() {
-            l.callee_state = s_rank[l.callee_state];
-            l.edge = e_rank[l.edge];
-        }
-        links.sort_unstable_by_key(|l| (l.edge, l.callee_state));
-        links.dedup_by_key(|l| (l.edge, l.callee_state));
-    });
     let mut producers: Vec<Option<Producer>> = producers.into_iter().map(Some).collect();
-    let mut states: Vec<Option<ConeState>> = states.into_iter().map(Some).collect();
     let mut arena = ConeArena {
         producers: p_order
             .iter()
-            .map(|&old| producers[old].take().expect("a permutation"))
+            .map(|&old| producers[old as usize].take().expect("a permutation"))
             .collect(),
-        states: Vec::with_capacity(states.len()),
-        links: Vec::with_capacity(raw_links.iter().map(Vec::len).sum()),
-        link_off: Vec::with_capacity(states.len() + 1),
+        states: Vec::with_capacity(work.states.len()),
+        links: Vec::with_capacity(work.links.len()),
+        link_off: Vec::with_capacity(work.states.len() + 1),
         routines: Vec::new(),
         req_lists: Vec::new(),
         edges: canon_edges.iter().map(|&e| e.clone()).collect(),
         by_routine: HashMap::new(),
     };
     let mut interner = ArenaInterner::default();
-    // `by_routine` and the resolved entries per routine rank first (an index,
-    // not a string hash per state), keyed by the interned name at the end.
-    let mut by_rank: Vec<Vec<StateIx>> = vec![Vec::new(); sorted_names.len()];
+    // The state's links remapped to ranks, sorted and deduplicated.
+    let mut links: Vec<ConeLink> = Vec::new();
     for &old in &s_order {
-        let mut st = states[old].take().expect("a permutation");
-        st.producer = p_rank[st.producer];
-        let links = std::mem::take(&mut raw_links[old]);
-        let ix = arena.push_state(st, links, &mut interner);
-        by_rank[r_of[ix]].push(ix);
+        let old = old as usize;
+        links.extend(work.links_of(old).iter().map(|l| ConeLink {
+            callee_state: s_rank[l.callee_state()] as usize,
+            edge: e_rank[l.edge()],
+        }));
+        links.sort_unstable_by_key(|l| (l.edge, l.callee_state));
+        links.dedup();
+        let st = &mut work.states[old];
+        let st = ConeState {
+            producer: p_rank[st.producer as usize] as usize,
+            routine: Arc::clone(st.routine),
+            t: st.t.clone(),
+            reqs: std::mem::take(&mut st.reqs).into_vec(),
+            seed: st.seed,
+            dist: st.dist as usize,
+            links: 0..0,
+        };
+        arena.push_state(st, links.drain(..), &mut interner);
     }
-    drop(raw_links);
-    drop(interner);
+    drop((work, s_order, s_rank, interner));
 
+    // `by_routine` and the resolved entries per routine index first (not a
+    // string hash per state), keyed by the interned name at the end.
+    let mut by_ix: Vec<Vec<StateIx>> = vec![Vec::new(); arena.routines.len()];
+    for (ix, s) in arena.states.iter().enumerate() {
+        by_ix[s.routine as usize].push(ix);
+    }
     // Each non-seed state's first hop: its lowest-ranked link to a state at
     // `dist - 1`, found in parallel (a read of the placed arena).
-    let first_hops: Vec<Option<usize>> = (0..arena.states.len())
+    let first_hops: Vec<Option<u32>> = (0..arena.states.len())
         .into_par_iter()
         .map(|ix| {
             let s = &arena.states[ix];
@@ -826,33 +877,35 @@ fn finalize<'g>(
                     .iter()
                     .find(|l| arena.states[l.callee_state()].dist() + 1 == s.dist())
                     .expect("a non-seed state has a shortest link")
-                    .edge()
+                    .edge
             })
         })
         .collect();
     let mut reps: Reps = HashMap::new();
-    let mut resolved_by_rank: Vec<Vec<ResolvedEntry<'g>>> = vec![Vec::new(); sorted_names.len()];
+    // At most one entry a state.
+    let mut resolved_by_ix: Vec<Vec<ResolvedEntry<'g>>> =
+        by_ix.iter().map(|v| Vec::with_capacity(v.len())).collect();
     for (ix, (s, hop)) in arena.states.iter().zip(first_hops).enumerate() {
         let Some(hop) = hop else { continue };
         let rep = reps
             .entry((s.producer(), s.t.clone()))
             .or_insert_with(|| Arc::new(rep_for(&arena.producers[s.producer()].fact, &s.t)));
-        resolved_by_rank[r_of[ix]].push(ResolvedEntry {
+        resolved_by_ix[s.routine as usize].push(ResolvedEntry {
             state: ix,
             rep: Arc::clone(rep),
             dist: s.dist(),
-            first_hop: canon_edges[hop],
+            first_hop: canon_edges[hop as usize],
         });
     }
-    fn keyed<T>(by: Vec<Vec<T>>, names: &[&Arc<str>]) -> HashMap<Arc<str>, Vec<T>> {
+    fn keyed<T>(by: Vec<Vec<T>>, names: &[Arc<str>]) -> HashMap<Arc<str>, Vec<T>> {
         by.into_iter()
             .zip(names)
             .filter(|(v, _)| !v.is_empty())
-            .map(|(v, name)| (Arc::clone(*name), v))
+            .map(|(v, name)| (Arc::clone(name), v))
             .collect()
     }
-    arena.by_routine = keyed(by_rank, &sorted_names);
-    let resolved: ResolvedByRoutine<'g> = keyed(resolved_by_rank, &sorted_names);
+    arena.by_routine = keyed(by_ix, &arena.routines);
+    let resolved: ResolvedByRoutine<'g> = keyed(resolved_by_ix, &arena.routines);
     (arena, resolved, reps)
 }
 
@@ -1203,12 +1256,12 @@ struct InEdge<'g, 'a> {
 type Incoming<'g, 'a> = crate::fxhash::FxHashMap<&'g str, Vec<InEdge<'g, 'a>>>;
 
 /// One fresh producer's solve in its own indices (plan 2026-11-03 L2): its
-/// states in BFS order, the seed first; each state's incoming links, with
-/// `callee_state` and `edge` local; and the graph edges those cross, each
+/// states in BFS order, the seed first; their incoming links, laid out as
+/// [`WorkArena`]'s, every index local; and the graph edges those cross, each
 /// once by address, with its `from`.
-struct FreshSolve<'g> {
-    states: Vec<ConeState>,
-    raw_links: Vec<Vec<ConeLink>>,
+struct FreshSolve<'g, 'a> {
+    states: Vec<WorkState<'a>>,
+    links: Vec<ArenaLink>,
     edges: Vec<(&'g str, &'g TypedOutEdge)>,
 }
 
@@ -1255,14 +1308,15 @@ type SolveKey = (*const u8, TempState, Vec<Req>);
 const MIN_SOLVE_CHUNK: usize = 4;
 
 /// One chunk's scratch for [`solve_producer`] (ENG-121): its visited set, its edge index and
-/// each state's name, cleared per producer and reused across the chunk, so a producer's walk
+/// its links as found, cleared per producer and reused across the chunk, so a producer's walk
 /// does not grow them again from empty. On CDO their rehashing was 4.2-4.9 % of the sampled CPU
 /// of a one-shot prove or analyze, and fell by 1.3-1.8 points (CHANGELOG ENG-121).
 #[derive(Default)]
-struct SolveScratch<'a> {
+struct SolveScratch {
     ix_of: crate::fxhash::FxHashMap<SolveKey, StateIx>,
     edge_ix: crate::fxhash::FxHashMap<*const TypedOutEdge, usize>,
-    at: Vec<&'a Arc<str>>,
+    /// `(the state a link leads to, the link)`.
+    found: Vec<(StateIx, ArenaLink)>,
 }
 
 /// One fresh producer's BFS (plan 2026-11-03 L2), on any thread. It reads
@@ -1281,59 +1335,55 @@ fn solve_producer<'g, 'a>(
     incoming: &Incoming<'g, 'a>,
     routines_by_id: &HashMap<&str, &ModelRoutine>,
     frames: &HashMap<String, FrameGuards>,
-    scratch: &mut SolveScratch<'a>,
-) -> FreshSolve<'g> {
-    let mut out = FreshSolve {
-        states: Vec::new(),
-        raw_links: Vec::new(),
-        edges: Vec::new(),
-    };
+    scratch: &mut SolveScratch,
+) -> FreshSolve<'g, 'a> {
+    let mut states: Vec<WorkState<'a>> = Vec::new();
+    let mut edges: Vec<(&'g str, &'g TypedOutEdge)> = Vec::new();
     type Key = SolveKey;
     /// Appends the state `key` names at `name` (`key.0` is its address).
-    #[allow(clippy::too_many_arguments)]
-    fn push<'g, 'a>(
-        out: &mut FreshSolve<'g>,
+    fn push<'a>(
+        states: &mut Vec<WorkState<'a>>,
         ix_of: &mut crate::fxhash::FxHashMap<Key, StateIx>,
-        at: &mut Vec<&'a Arc<str>>,
         p: usize,
         name: &'a Arc<str>,
         key: Key,
         seed: bool,
         dist: usize,
     ) -> StateIx {
-        let ix = out.states.len();
-        out.states.push(ConeState {
-            producer: p,
-            routine: Arc::clone(name),
+        let ix = states.len();
+        states.push(WorkState {
+            producer: index_u32(p, "producer index"),
+            routine: name,
             t: key.1.clone(),
-            reqs: key.2.clone(),
+            reqs: key.2.as_slice().into(),
             seed,
-            dist,
-            links: 0..0,
+            dist: index_u32(dist, "distance"),
+            links_end: 0,
         });
-        out.raw_links.push(Vec::new());
-        at.push(name);
         ix_of.insert(key, ix);
         ix
     }
     let addr = |name: &Arc<str>| Arc::as_ptr(name).cast::<u8>();
-    // Fx (ENG-98): both are only looked up, never iterated. Empty at the start of every
+    // Fx (ENG-98): both maps are only looked up, never iterated. All empty at the start of every
     // producer (no state of one walk reaches another's); their capacity is kept.
-    let SolveScratch { ix_of, edge_ix, at } = scratch;
+    let SolveScratch {
+        ix_of,
+        edge_ix,
+        found,
+    } = scratch;
     ix_of.clear();
     edge_ix.clear();
-    // Each state's interned name, beside `out.states`.
-    at.clear();
+    found.clear();
     let (owner, t0, reqs0) = seed_of(prod, names, frames);
     let key = (addr(owner), t0, reqs0);
-    push(&mut out, ix_of, at, p, owner, key, true, 0);
-    // States are appended in BFS order, so `out.states` is its own queue (so
+    push(&mut states, ix_of, p, owner, key, true, 0);
+    // States are appended in BFS order, so `states` is its own queue (so
     // `dist` is the shortest distance).
     let mut s: StateIx = 0;
-    while s < out.states.len() {
-        let c = at[s];
-        let st = &out.states[s];
-        let (t, reqs, dist) = (st.t.clone(), st.reqs.clone(), st.dist);
+    while s < states.len() {
+        let st = &states[s];
+        let c = st.routine;
+        let (t, reqs, dist) = (st.t.clone(), st.reqs.clone(), st.dist as usize);
         let callee = routines_by_id.get(&**c).copied();
         for ie in incoming.get(&**c).map_or(&[][..], Vec::as_slice) {
             let Some((t2, reqs2)) =
@@ -1344,20 +1394,46 @@ fn solve_producer<'g, 'a>(
             let key = (addr(ie.name), t2, reqs2);
             let ix = match ix_of.get(&key) {
                 Some(&ix) => ix,
-                None => push(&mut out, ix_of, at, p, ie.name, key, false, dist + 1),
+                None => push(&mut states, ix_of, p, ie.name, key, false, dist + 1),
             };
             let edge = *edge_ix.entry(std::ptr::from_ref(ie.e)).or_insert_with(|| {
-                out.edges.push((ie.from, ie.e));
-                out.edges.len() - 1
+                edges.push((ie.from, ie.e));
+                edges.len() - 1
             });
-            out.raw_links[ix].push(ConeLink {
-                callee_state: s,
-                edge,
-            });
+            let link = ArenaLink {
+                callee_state: index_u32(s, "state index"),
+                edge: index_u32(edge, "edge index"),
+            };
+            found.push((ix, link));
         }
         s += 1;
     }
-    out
+    // The links, state after state (a counting sort): `links_end` counts a state's links, then
+    // says where they start, then moves to their end as they are placed. No sum passes the
+    // checked total.
+    index_u32(found.len(), "link count");
+    for &(ix, _) in &*found {
+        states[ix].links_end += 1;
+    }
+    let mut start = 0;
+    for st in &mut states {
+        start += std::mem::replace(&mut st.links_end, start);
+    }
+    let unplaced = ArenaLink {
+        callee_state: 0,
+        edge: 0,
+    };
+    let mut links = vec![unplaced; found.len()];
+    for (ix, link) in found.drain(..) {
+        let at = &mut states[ix].links_end;
+        links[*at as usize] = link;
+        *at += 1;
+    }
+    FreshSolve {
+        states,
+        links,
+        edges,
+    }
 }
 
 /// [`Walk::Serial`]: the walk as it was before plan 2026-11-03 L2, kept as
@@ -1532,6 +1608,7 @@ fn solve_core<'g>(
     let mut arena = WorkArena {
         producers,
         states: Vec::new(),
+        links: Vec::new(),
     };
     let delta_span = crate::engine::perf_trace::span("cone", "pd.delta");
     let mut copy_from: Vec<Option<usize>> = vec![None; arena.producers.len()];
@@ -1546,7 +1623,7 @@ fn solve_core<'g>(
     // from here on, so the workers below share it (plan 2026-11-03 L2): a
     // state sits at its producer's owner (a seed) or at the `from` of the
     // graph edge it was reached across. The names no state took are dropped
-    // before `finalize`, so the interner holds exactly the states' routines.
+    // after `finalize`, so the interner then holds exactly the states' routines.
     let mut names: HashSet<Arc<str>> =
         HashSet::with_capacity(g.outgoing.len() + arena.producers.len());
     for from in g.outgoing.keys() {
@@ -1557,7 +1634,6 @@ fn solve_core<'g>(
             names.insert(Arc::from(&*p.owner));
         }
     }
-    let mut raw_links: Vec<Vec<ConeLink>> = Vec::new();
     // `ConeArena::edges` while solving: each distinct graph edge, by address,
     // with its `from` (the edge rank reads it, [`finalize`]).
     let mut edges: Vec<(&'g str, &'g TypedOutEdge)> = Vec::new();
@@ -1636,7 +1712,7 @@ fn solve_core<'g>(
             new_edge[oe]
         };
         // The previous revision's routine names, by address, to this solve's.
-        let mut names_of: HashMap<*const u8, Arc<str>> = HashMap::new();
+        let mut names_of: HashMap<*const u8, &Arc<str>> = HashMap::new();
         for (p, slot) in copy_from.iter_mut().enumerate() {
             let Some(o) = *slot else { continue };
             let (s0, s1) = (start[o], end[o]);
@@ -1659,34 +1735,29 @@ fn solve_core<'g>(
             for ix in s0..s1 {
                 let st = &old.states[ix];
                 let old_routine = old.routine_of(ix);
-                let links = old
-                    .links_of(ix)
-                    .iter()
-                    .map(|l| ConeLink {
-                        callee_state: base + (l.callee_state() - s0),
-                        edge: map_edge(old_routine, l.edge()),
-                    })
-                    .collect();
+                arena
+                    .links
+                    .extend(old.links_of(ix).iter().map(|l| ArenaLink {
+                        callee_state: index_u32(base + (l.callee_state() - s0), "state index"),
+                        edge: index_u32(map_edge(old_routine, l.edge()), "edge index"),
+                    }));
                 // Interned: a seed sits at its producer's owner, and any other
                 // state has a link whose edge was just re-found in the graph
                 // with `from` = this routine.
                 let routine = names_of.entry(old_routine.as_ptr()).or_insert_with(|| {
-                    Arc::clone(
-                        names
-                            .get(&**old_routine)
-                            .expect("a copied state's routine is interned"),
-                    )
+                    names
+                        .get(&**old_routine)
+                        .expect("a copied state's routine is interned")
                 });
-                arena.states.push(ConeState {
-                    producer: p,
-                    routine: Arc::clone(routine),
+                arena.states.push(WorkState {
+                    producer: index_u32(p, "producer index"),
+                    routine,
                     t: st.t.clone(),
-                    reqs: old.reqs_of(ix).to_vec(),
+                    reqs: old.reqs_of(ix).into(),
                     seed: st.seed,
-                    dist: st.dist(),
-                    links: 0..0,
+                    dist: st.dist,
+                    links_end: index_u32(arena.links.len(), "link count"),
                 });
-                raw_links.push(links);
             }
             report.reused += 1;
             report.reused_states += s1 - s0;
@@ -1723,7 +1794,7 @@ fn solve_core<'g>(
             } else {
                 fresh_ps.len().div_ceil(threads * 8).max(MIN_SOLVE_CHUNK)
             };
-            let solved: Vec<FreshSolve<'g>> = fresh_ps
+            let solved: Vec<FreshSolve<'g, '_>> = fresh_ps
                 .par_chunks(per)
                 .flat_map_iter(|chunk| {
                     let mut scratch = SolveScratch::default();
@@ -1751,32 +1822,39 @@ fn solve_core<'g>(
             // edge share its entry).
             let _concat = crate::engine::perf_trace::span("cone", "pd.concat");
             let total: usize = solved.iter().map(|f| f.states.len()).sum();
+            let total_links: usize = solved.iter().map(|f| f.links.len()).sum();
+            // No sum below passes these two checked totals.
+            index_u32(arena.states.len() + total, "state count");
+            index_u32(arena.links.len() + total_links, "link count");
             arena.states.reserve_exact(total);
-            raw_links.reserve_exact(total);
+            arena.links.reserve_exact(total_links);
             for f in solved {
-                let base = arena.states.len();
-                let to_solve: Vec<usize> = f
+                let base = index_u32(arena.states.len(), "state count");
+                let links_base = index_u32(arena.links.len(), "link count");
+                let to_solve: Vec<u32> = f
                     .edges
                     .iter()
                     .map(|&(from, e)| {
-                        *edge_ix.entry(std::ptr::from_ref(e)).or_insert_with(|| {
+                        let edge = *edge_ix.entry(std::ptr::from_ref(e)).or_insert_with(|| {
                             edges.push((from, e));
                             edges.len() - 1
-                        })
+                        });
+                        index_u32(edge, "edge index")
                     })
                     .collect();
-                arena.states.extend(f.states);
-                raw_links.extend(f.raw_links.into_iter().map(|mut links| {
-                    for l in &mut links {
-                        l.callee_state += base;
-                        l.edge = to_solve[l.edge];
-                    }
-                    links
+                arena.states.extend(f.states.into_iter().map(|mut s| {
+                    s.links_end += links_base;
+                    s
+                }));
+                arena.links.extend(f.links.iter().map(|l| ArenaLink {
+                    callee_state: l.callee_state + base,
+                    edge: to_solve[l.edge()],
                 }));
             }
         }
         #[cfg(test)]
         Walk::Serial => {
+            let (mut states, mut raw_links) = arena.loose();
             solve_fresh_serial(
                 &fresh_ps,
                 &arena.producers,
@@ -1784,26 +1862,24 @@ fn solve_core<'g>(
                 &incoming,
                 routines_by_id,
                 frames,
-                &mut arena.states,
+                &mut states,
                 &mut raw_links,
                 &mut edges,
                 &mut edge_ix,
             );
             drop(walk_span);
+            let (arena, resolved, reps) =
+                finalize_serial(arena.producers, states, raw_links, edges, &names);
+            return (arena, resolved, report, fresh, names.clone(), reps);
         }
     }
     drop(incoming);
     drop(edge_ix);
-    // Exactly the states' routines (the incoming edges and the copy's names
-    // are gone, so a name's other holders are states).
-    names.retain(|n| Arc::strong_count(n) > 1);
 
     let finalize_span = crate::engine::perf_trace::span("cone", "pd.finalize");
-    let (mut arena, mut resolved, reps) = match walk {
-        Walk::Parallel => finalize(arena.producers, arena.states, raw_links, edges, &names),
-        #[cfg(test)]
-        Walk::Serial => finalize_serial(arena.producers, arena.states, raw_links, edges, &names),
-    };
+    let (mut arena, mut resolved, reps) = finalize(arena, edges, &names);
+    // Exactly the states' routines.
+    names.retain(|n| arena.by_routine.contains_key(n));
     drop(finalize_span);
     // Growth slack is up to half of each pushed `Vec`; the solve is read-only
     // from here on.

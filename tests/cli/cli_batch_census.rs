@@ -212,7 +212,8 @@ fn batch_arc_census() {
 /// #277 final r1 FR-4 (D11): with the census on, a query on a cross-app view
 /// releases the base before the jobs after it print their output census
 /// (inventory and routine fingerprints, prove); each prints its line and
-/// equals its standalone run.
+/// equals its standalone run. A job that reads the view's routine names
+/// (prove) keeps the base for the whole view, so the first batch has none.
 #[test]
 fn output_census_after_a_released_base() {
     let (_d, ws) = ws_dep();
@@ -231,25 +232,30 @@ fn output_census_after_a_released_base() {
             "json",
         ]),
     ];
-    let run = batch_in(&jobs, None, &[CENSUS]);
-    crate::cli_batch_plan::assert_each_standalone(&run, &jobs, None);
+    let mut released = jobs.clone();
+    released.retain(|job| job[0] != "prove");
+    assert_eq!(released.len(), 3, "precondition: one job reads the names");
     let outputs = |stderr: &[u8]| {
         census(stderr)
             .into_iter()
             .filter(|l| l.starts_with("view.output "))
             .count()
     };
-    let alone: usize = jobs
-        .iter()
-        .map(|job| {
-            let args: Vec<&str> = job.iter().map(String::as_str).collect();
-            let (out, _) = spawn_trace_events(env!("CARGO_BIN_EXE_alsem"), &args, &[CENSUS]);
-            outputs(&out.stderr)
-        })
-        .sum();
-    assert!(
-        alone >= 2,
-        "precondition: the jobs print output census lines"
-    );
-    assert_eq!(outputs(&run.out.stderr), alone, "each job's, as standalone");
+    for jobs in [released, jobs] {
+        let run = batch_in(&jobs, None, &[CENSUS]);
+        crate::cli_batch_plan::assert_each_standalone(&run, &jobs, None);
+        let alone: usize = jobs
+            .iter()
+            .map(|job| {
+                let args: Vec<&str> = job.iter().map(String::as_str).collect();
+                let (out, _) = spawn_trace_events(env!("CARGO_BIN_EXE_alsem"), &args, &[CENSUS]);
+                outputs(&out.stderr)
+            })
+            .sum();
+        assert!(
+            alone >= 2,
+            "precondition: the jobs print output census lines"
+        );
+        assert_eq!(outputs(&run.out.stderr), alone, "each job's, as standalone");
+    }
 }

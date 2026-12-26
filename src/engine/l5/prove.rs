@@ -4920,6 +4920,9 @@ impl Job for ProveJob<'_> {
     fn name(&self) -> &'static str {
         "prove"
     }
+    fn reads_names(&self) -> bool {
+        true
+    }
     fn demands(&self) -> Vec<ViewDemand> {
         // A callers' context question walks the sited graph beside the model.
         // A filtered question reads the message texts (rules) and the guard
@@ -5475,8 +5478,7 @@ fn prove_view(cx: &mut ViewCx<'_>, job: &ProveJob<'_>) -> Result<ProveRunResult,
     // W2-6: the human answer's paths read the model's names (and, W2-7, the
     // loaded apps' names); V3 §2.1: so do the root's identity fields.
     let dependencies = cx.view().target().dependencies();
-    let rollup_cx =
-        crate::engine::l5::routine_rollup::RollupCx::new(cx.view().model(), &dependencies.apps);
+    let rollup_cx = cx.names().rollup();
     let mut routine_identity = rollup_cx.names.identity_json(root_id);
     if let Some(d) = routine_identity.remove("display") {
         routine_identity.insert("qualifiedDisplay".into(), d);
@@ -5488,13 +5490,13 @@ fn prove_view(cx: &mut ViewCx<'_>, job: &ProveJob<'_>) -> Result<ProveRunResult,
     // V3 §2.3: the question's target as resolved.
     let (resolved_target, question_human) = resolved_target(
         cx.view().model(),
-        &rollup_cx,
+        rollup_cx,
         &parsed_question,
         question_text,
     );
 
     let paths = HumanPaths {
-        cx: &rollup_cx,
+        cx: rollup_cx,
         root: root_id,
         pointers: &pointers,
         detail: job.detail,
@@ -6156,7 +6158,7 @@ pub(crate) fn callers_answer(
                 det,
             )
         });
-    let names = crate::engine::l5::routine_rollup::RoutineNames::new(model, &[]);
+    let names = cx.names().bare();
     let handed = |routine: &str, i: u32| {
         crate::engine::l5::pending_writes::HandedRecords::kept(model, det).of(routine, i)
     };
@@ -6170,13 +6172,13 @@ pub(crate) fn callers_answer(
         assume_no_dependents: job.assume_no_dependents,
         cancel: None,
         unknown: unknown.as_ref(),
-        names: &names,
+        names,
         page_openers: &det.page_openers,
     };
     // The first by place: the ids are hashes.
     let mut header = roots
         .iter()
-        .map(|root| root_header(model, &names, root))
+        .map(|root| root_header(model, names, root))
         .min_by_key(|h| h.anchor.clone())
         .ok_or("prove: no routine to answer for")?;
     if roots.len() > 1 {

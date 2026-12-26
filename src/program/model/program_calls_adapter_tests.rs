@@ -1875,6 +1875,63 @@ fn a_workspace_platform_event_subscriber_missing_from_the_model_is_a_loss() {
     assert_eq!(c.adapter_platform_event_dependency_routes, 0, "{c:#?}");
 }
 
+/// A one-shot build frees each dependency tree once the rows are made, while the program
+/// lives on, and gives the model of a build that keeps them (a session's): what is read of
+/// the trees after the rows was read before them.
+///
+/// DISCRIMINATION (2026-12-26): `cross_app_assemble_from` not taking the trees
+/// (`trees = None`) fails the count of live trees; `TreeReads::of` without the inventory
+/// panics in `dep_bodies`; `set_model_ids` not sorting the subscribers fails `is_sorted`.
+#[test]
+fn a_build_that_frees_its_trees_gives_the_model_of_one_that_keeps_them() {
+    use crate::program::model::table_events::Presence;
+    let ws =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/table-events/ws");
+    let inputs = crate::program::inputs::WorkspaceInputs::read(&ws, &Default::default());
+    let needs = AssemblyNeeds {
+        table_events: true,
+        ..AssemblyNeeds::BASE
+    };
+    let build = |keep_trees: bool| {
+        let program = ResolvedProgram::build(&inputs, ProgramScope::CrossApp).expect("program");
+        let units = program.body().ctx.dep_bodies().expect("a FULL build");
+        let trees: Vec<_> = (units.iter().flat_map(|u| &u.files))
+            .map(|f| std::sync::Arc::downgrade(&f.file))
+            .collect();
+        assert!(!trees.is_empty(), "precondition: a dependency with source");
+        let a = cross_app_assemble_from(Ok(program), &inputs, false, needs, None, keep_trees)
+            .expect("rows");
+        let alive = trees.iter().filter(|t| t.strong_count() > 0).count();
+        assert_eq!(alive, if keep_trees { trees.len() } else { 0 });
+        let (abi, demand) = (Some(&a.abi_rows), Some(&a.demand));
+        attach_program_calls_with(a.rows, a.program, abi, demand, None, a.read).0
+    };
+    let (kept, freed) = (build(true), build(false));
+    let subs = &kept.events.tables().subscribers;
+    assert!(
+        subs.iter()
+            .any(|s| !s.subscriber.workspace && s.presence == Presence::Yes),
+        "precondition: a dependency's subscriber, judged from its tree: {subs:?}"
+    );
+    assert_eq!(kept.events.tables(), freed.events.tables());
+    let text = |m: &crate::program::model::workspace::Model| {
+        let (rows, edges) = (&m.workspace, m.calls.kept_edges());
+        format!("{:?}{edges:?}{rows:?}", m.events)
+    };
+    assert_eq!(text(&kept), text(&freed));
+    // Read before the rows, each routine still got its own row's id, and the lists their order.
+    assert!(subs.is_sorted(), "{subs:?}");
+    let with_row: Vec<_> = (subs.iter())
+        .filter_map(|s| Some((&s.subscriber, s.subscriber.model_id.as_ref()?)))
+        .collect();
+    assert!(with_row.len() > 1, "precondition: {subs:?}");
+    for (at, id) in with_row {
+        let row = kept.workspace.routines.iter().find(|r| r.id == *id);
+        let name = &row.unwrap_or_else(|| panic!("no row {id}")).name;
+        assert!(at.routine.ends_with(&format!("::{name}")), "{at:?}: {name}");
+    }
+}
+
 /// T4b (#160 §5.4): two source-bearing dependencies each hold `src/Main.al`
 /// with IDENTICAL text (so identical `ExprId`s), each calling its own
 /// `Helper()`. The two files get two `FileIx`, and each app's site pairs with

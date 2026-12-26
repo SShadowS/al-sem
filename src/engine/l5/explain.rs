@@ -302,6 +302,10 @@ impl Job for ExplainJob<'_> {
         "explain"
     }
 
+    fn reads_names(&self) -> bool {
+        true
+    }
+
     fn demands(&self) -> Vec<ViewDemand> {
         let needs = if self.callers_context {
             // `resolve` adds the default detector run, so its model needs are this job's too.
@@ -459,11 +463,6 @@ impl Job for ExplainJob<'_> {
                         cx.view().model(),
                         det,
                     );
-                    // Once for every card, too (no app label: the answers' own displays).
-                    let bare_names = crate::engine::l5::routine_rollup::RoutineNames::new(
-                        cx.view().model(),
-                        &[],
-                    );
                     let handed = |routine: &str, i: u32| {
                         crate::engine::l5::pending_writes::HandedRecords::kept(
                             cx.view().model(),
@@ -481,15 +480,12 @@ impl Job for ExplainJob<'_> {
                         assume_no_dependents: false,
                         cancel: None,
                         unknown: Some(&unknown),
-                        names: &bare_names,
+                        // No app label: the answers' own displays.
+                        names: cx.names().bare(),
                         page_openers: &det.page_openers,
                     };
                     // §6.1: the section's follow-ups name each card's selector.
-                    let apps = cx.view().target().dependencies().apps;
-                    let names = crate::engine::l5::routine_rollup::RoutineNames::new(
-                        cx.view().model(),
-                        &apps,
-                    );
+                    let names = &cx.names().rollup().names;
                     let fcx =
                         crate::engine::follow_up::Cx::new(self.opts.surface, self.req.single_app);
                     resolved
@@ -526,7 +522,7 @@ impl Job for ExplainJob<'_> {
                         (
                             r.clone(),
                             through_dependency_card(
-                                view.model(),
+                                cx.names(),
                                 sited,
                                 r,
                                 no_dependency_code,
@@ -626,6 +622,7 @@ impl Job for ExplainJob<'_> {
             &effects,
             &full,
             &apps,
+            cx.names().rollup(),
             prepared,
             self.opts,
             sources.as_ref(),
@@ -2227,7 +2224,7 @@ pub(crate) fn effect_evidence(
 /// callers; these are transitive, and only those the walk reaches without a
 /// workspace-only path.
 fn through_dependency_card(
-    model: &Model,
+    names: &dyn crate::engine::batch::job::ViewNames,
     sited: Option<&crate::program::impact_graph::SitedGraph>,
     root: &str,
     no_dependency_code: bool,
@@ -2269,11 +2266,11 @@ fn through_dependency_card(
     );
     // V3 §2.1/§2.2: the one routine display, from the model row, else from
     // the graph node's declared names.
-    let names = crate::engine::l5::routine_rollup::RoutineNames::new(model, &[]);
+    let names = names.bare();
     let name = |n: u32| -> String {
         g.stable_id(n)
             .and_then(|s| names.display_with(&s, false))
-            .or_else(|| crate::engine::l5::routine_rollup::graph_display(g, n, Some(model)))
+            .or_else(|| crate::engine::l5::routine_rollup::graph_display(g, n, Some(names.model)))
             .unwrap_or_else(|| g.display(n))
     };
     let code: Vec<&dep_callers::DepCaller> = answer
@@ -2385,6 +2382,7 @@ fn render(
     effects: &DigestEffects,
     full: &[DigestEntryFull],
     apps: &[Value],
+    rcx: &RollupCx<'_>,
     prepared: Option<&ExplainIndexes>,
     opts: RenderOpts,
     sources: Option<&crate::engine::source_excerpt::SourceTexts>,
@@ -2405,9 +2403,8 @@ fn render(
             &built
         }
     };
-    // W2-2: one rollup context for every card (names, the operation index);
-    // its routine names (V3 §2.1) are the cards' too.
-    let rcx = RollupCx::new(model, apps);
+    // W2-2: `rcx` is the one rollup context for every card (names, the
+    // operation index); its routine names (V3 §2.1) are the cards' too.
     let ix = Indexes::over(model, &indexes.ix, &rcx.names);
     // The walk is this run's own: its memo and expansion budget start empty
     // whatever earlier runs over the same indexes did.
@@ -2438,7 +2435,7 @@ fn render(
                 &cross,
                 rid,
                 entry,
-                &rcx,
+                rcx,
                 CardTests {
                     reaching: tests_reaching.as_ref().map(|(t, n)| (t, *n)),
                     scope: Some(test_scope),

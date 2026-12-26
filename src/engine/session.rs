@@ -82,6 +82,8 @@ pub struct View {
 /// cells").
 enum HeldTarget {
     Owned(AnalysisTarget),
+    /// A one-shot view's own, past its `prepare` ([`View::lend_target`]).
+    Lent(Arc<AnalysisTarget>),
     Shared(Arc<AnalysisTarget>),
 }
 
@@ -89,7 +91,7 @@ impl HeldTarget {
     fn get(&self) -> &AnalysisTarget {
         match self {
             HeldTarget::Owned(t) => t,
-            HeldTarget::Shared(t) => t,
+            HeldTarget::Lent(t) | HeldTarget::Shared(t) => t,
         }
     }
 
@@ -98,6 +100,7 @@ impl HeldTarget {
     fn owned(&mut self) -> &mut AnalysisTarget {
         match self {
             HeldTarget::Owned(t) => t,
+            HeldTarget::Lent(_) => panic!("a view never prepares after it lent its target"),
             HeldTarget::Shared(_) => panic!("a served view never prepares"),
         }
     }
@@ -218,6 +221,8 @@ pub struct WitnessRequest {
     /// ENG-762: also the facts only a configured dispatch reaches, apart and marked
     /// (`InheritedFacts::code_and_arms`). Not in [`Self::is_empty`]: it adds no subject.
     arms: bool,
+    /// The only primary routines (internal ids) `primary` stands for; `None`: every one.
+    only: Option<BTreeSet<String>>,
 }
 
 impl WitnessRequest {
@@ -255,6 +260,15 @@ impl WitnessRequest {
             ids: self.ids.union(&other.ids).cloned().collect(),
             primary: self.primary || other.primary,
             arms: self.arms || other.arms,
+            only: match (self.primary, other.primary) {
+                (true, true) => self
+                    .only
+                    .as_ref()
+                    .zip(other.only.as_ref())
+                    .map(|(a, b)| a | b),
+                (true, false) => self.only.clone(),
+                (false, _) => other.only.clone(),
+            },
         }
     }
 
@@ -274,6 +288,12 @@ impl WitnessRequest {
         other.ids.is_subset(&self.ids)
             && (self.primary || !other.primary)
             && (self.arms || !other.arms)
+            && (!other.primary
+                || match (&self.only, &other.only) {
+                    (None, _) => true,
+                    (Some(mine), Some(theirs)) => theirs.is_subset(mine),
+                    (Some(_), None) => false,
+                })
     }
 
     /// The composition's raw scope over `model`. `pub(crate)` so the
@@ -291,7 +311,9 @@ impl WitnessRequest {
             .iter()
             .filter(|r| {
                 self.ids.contains(&r.stable_routine_id)
-                    || (self.primary && model.routine_role(r) == Role::Primary)
+                    || (self.primary
+                        && model.routine_role(r) == Role::Primary
+                        && self.only.as_ref().is_none_or(|only| only.contains(&r.id)))
             })
             .map(|r| r.id.clone())
             .collect()
@@ -628,7 +650,8 @@ pub fn events_plan(detectors: Vec<Detector>) -> Plan {
 
 /// `alsem policy check`: the run, then the rule engine off `det.summaries`
 /// and the view's raw facts of every primary routine (`View::raw`; #160
-/// step 6 Task 3). With no policy (`--no-policy`) no rule reads raw facts,
+/// step 6 Task 3), which the job narrows to those its rules read
+/// (`raw_only_for`). With no policy (`--no-policy`) no rule reads raw facts,
 /// so the request is empty (#277 E12-C5). `pins` (a policy with a pin,
 /// rules-to-policy spec §2.6): the view also fills the per-field writer
 /// index (`substrate::RULES`, read through [`View::rules`]); without a pin it
@@ -648,6 +671,14 @@ pub fn policy_plan(detectors: Vec<Detector>, rules: bool, pins: bool) -> Plan {
         trees: vec![],
         explain_indexes: false,
     }
+}
+
+/// `plan` with its request for the primary routines' raw facts narrowed to `ids` (internal
+/// ids): the reader must read those of no other routine.
+#[must_use]
+pub(crate) fn raw_only_for(mut plan: Plan, ids: BTreeSet<String>) -> Plan {
+    plan.witness.only = Some(ids);
+    plan
 }
 
 /// `alsem explain` (intent-evidence spec §4.4): one tree over the cards'
@@ -1257,14 +1288,16 @@ pub(crate) fn read_tree_shared(
                     &asked_by(trees, group),
                 ),
             };
+            // The walks every slice of this group reads: they are the tree's, not the root's.
+            let mut slices = None;
             for ((&m, mut out), own) in group.iter().zip(outs).zip(&roots) {
                 note_lost_tables(t, model, &mut out.entries, &trees[m].1.asks);
                 // Agent-tasks E1: a filtered prove's slice, off the tree it
                 // read (its first root: prove asks one).
                 if let (Some(req), Some(root)) = (&trees[m].1.slice, own.first()) {
-                    out.slice = Some(crate::engine::l5::prove_slice::compute_slice(
-                        t, model, root, req, stop,
-                    ));
+                    use crate::engine::l5::prove_slice::{SliceWalks, compute_slice};
+                    let walks = slices.get_or_insert_with(|| SliceWalks::new(t, model));
+                    out.slice = Some(compute_slice(walks, root, req, stop));
                 }
                 effects.insert(trees[m].0, out);
             }
@@ -1558,6 +1591,7 @@ impl View {
                     .collect(),
                 primary: plan.witness.primary,
                 arms: plan.witness.arms,
+                only: plan.witness.only.clone(),
             };
             let rest_scope = rest.subjects(model);
             for (i, (group, scope)) in groups.iter().zip(&scopes).enumerate() {
@@ -1745,8 +1779,8 @@ impl View {
                 self.streams.clear();
             }
             Cell::TreeRead => self.tree_reads.clear(),
-            // A served view's base is the revision's: its release drops
-            // nothing of it.
+            // A served view's base is the revision's, and a lent one is read
+            // beside the view: its release drops nothing of it.
             Cell::Base => {
                 if let HeldTarget::Owned(AnalysisTarget::CrossApp(b)) = &mut self.target {
                     b.release_past_prepare();
@@ -1820,6 +1854,18 @@ impl View {
 
     pub fn target(&self) -> &AnalysisTarget {
         self.target.get()
+    }
+
+    /// A second handle on the target, for what is read off the model beside
+    /// the view (`batch::job::TargetNames`). After the view's one `prepare`,
+    /// which takes parts out of the target.
+    pub(crate) fn lend_target(self) -> (View, Arc<AnalysisTarget>) {
+        let HeldTarget::Owned(target) = self.target else {
+            panic!("a view lends its own target, once")
+        };
+        let lent = Arc::new(target);
+        let target = HeldTarget::Lent(Arc::clone(&lent));
+        (View { target, ..self }, lent)
     }
 
     pub fn model(&self) -> &Model {
@@ -2672,7 +2718,8 @@ mod tests {
     /// #277 T14 (D5.1): the union of two requests scopes exactly the union of
     /// their scopes. Rows stated by assignment: `p1`, `p2` in the primary app,
     /// `d1` in a dependency. DISCRIMINATION: `primary: a.primary && b.primary`
-    /// in `union` fails the (roots, primary) case.
+    /// in `union` fails the (roots, primary) case; `a & b` for `only` the
+    /// (p1, p2) one.
     #[test]
     fn witness_request_union() {
         let mut m = crate::engine::l5::test_support::empty_resolved();
@@ -2698,6 +2745,12 @@ mod tests {
             ids(&["p1", "p2"]),
             "precondition: primary scopes the primary rows only"
         );
+        // A policy's request: `primary` narrowed to the routines its rules read.
+        let only = |xs: &[&str]| WitnessRequest {
+            only: Some(ids(xs)),
+            ..WitnessRequest::primary()
+        };
+        assert_eq!(subjects(&only(&["p1", "d1"])), ids(&["p1"]));
         for (name, a, b) in [
             (
                 "(roots, roots)",
@@ -2719,11 +2772,24 @@ mod tests {
                 WitnessRequest::empty(),
                 WitnessRequest::empty(),
             ),
+            ("(p1, p2)", only(&["p1"]), only(&["p2"])),
+            ("(p1, none)", only(&["p1"]), only(&[])),
+            ("(p1, primary)", only(&["p1"]), WitnessRequest::primary()),
+            (
+                "(p1, roots)",
+                only(&["p1"]),
+                WitnessRequest::roots(ids(&["s:p2"])),
+            ),
         ] {
             let mut want = subjects(&a);
             want.extend(subjects(&b));
-            assert_eq!(subjects(&a.union(&b)), want, "{name}");
+            for u in [a.union(&b), b.union(&a)] {
+                assert_eq!(subjects(&u), want, "{name}");
+                assert!(u.covers(&a) && u.covers(&b), "{name}");
+            }
         }
+        assert!(!only(&["p1"]).covers(&only(&["p2"])));
+        assert!(!only(&["p1"]).covers(&WitnessRequest::primary()));
         assert!(
             WitnessRequest::empty()
                 .union(&WitnessRequest::empty())

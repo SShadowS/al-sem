@@ -448,6 +448,12 @@ impl ResolvedProgram {
         &self.body
     }
 
+    /// The context, for the one consumer that takes its dependency trees
+    /// ([`ProgramContext::take_dep_bodies`]).
+    pub(crate) fn ctx_mut(&mut self) -> &mut ProgramContext {
+        &mut self.body.ctx
+    }
+
     /// The meta and the body, apart: for the one consumer that releases the body
     /// and keeps the meta (`attach_program_calls`), and for a caller that is done
     /// with the build.

@@ -333,20 +333,6 @@ fn map_event_kind_to_class(event_kind: &str) -> &'static str {
     }
 }
 
-/// Map an HttpClient method name to its `HttpExtra.method` literal, or `None`
-/// when the method isn't an HTTP verb (al-sem `http.ts` HTTP_METHOD_SET).
-fn http_method(method: &str) -> Option<&'static str> {
-    match method {
-        "Send" => Some("Send"),
-        "Get" => Some("Get"),
-        "Post" => Some("Post"),
-        "Put" => Some("Put"),
-        "Delete" => Some("Delete"),
-        "Patch" => Some("Patch"),
-        _ => None,
-    }
-}
-
 /// Map a lowercased IsolatedStorage method to its capability op (al-sem
 /// `isolated-storage.ts` ISOLATED_STORAGE_OPS), or `None`.
 fn isolated_storage_op(method_lc: &str) -> Option<&'static str> {
@@ -386,7 +372,7 @@ fn parse_data_scope(text: &str) -> String {
     }
 }
 
-use crate::program::body::capability::io::is_file_write_call;
+use crate::program::body::capability::io::{http_method, is_file_write_call};
 
 /// Confidence derivation from a `ValueSource` (al-sem `confidenceFromSource`).
 fn confidence_from_source(vs: &ValueSource) -> &'static str {
@@ -877,6 +863,40 @@ fn make_direct_facts(
             }),
         });
     }
+    // ENG-313: a `DataTransfer` copy writes the table `SetTables` named. That call is not read
+    // here, so it is a write to a table that is not known, and no sure write: it may copy no row.
+    for cs in &call_sites {
+        if !cs.rare.as_ref().is_some_and(|x| x.unmodelled_table_write) {
+            continue;
+        }
+        let PCallee::Member { method, .. } = &cs.callee else {
+            continue;
+        };
+        let (op, name) = match method.fold_identifier().as_str() {
+            "copyrows" => ("insert", "CopyRows"),
+            "copyfields" => ("modify", "CopyFields"),
+            _ => continue,
+        };
+        facts.push(CapabilityFact {
+            subject: routine.id.clone(),
+            op,
+            resource_kind: "table",
+            resource_id: None,
+            resource_arg_source: None,
+            confidence: "unresolved",
+            provenance: "direct",
+            via: "self",
+            witness_operation_id: None,
+            witness_callsite_id: Some(cs.id.clone()),
+            witness_first_hop_operation_id: None,
+            witness_first_hop_event_id: None,
+            extra: Some(CapabilityExtra::Table {
+                record_variable_id: None,
+                temp_state: None,
+                op_subtype: Some(name.to_string()),
+            }),
+        });
+    }
 
     // ── commit family (al-sem commit.ts) ───────────────────────────────────
     // One fact per operationSite with kind === "commit".
@@ -990,12 +1010,12 @@ fn make_direct_facts(
     }
 
     // ── http family (al-sem http.ts) ───────────────────────────────────────
-    // HttpClient member calls. receiverTypeOf(receiver) === "HttpClient".
+    // HttpClient member calls, by the receiver's declared type in any letter case (ENG-325).
     for cs in &call_sites {
         let PCallee::Member { receiver, method } = &cs.callee else {
             continue;
         };
-        if receiver_type_of(receiver) != "HttpClient" {
+        if !receiver_type_of(receiver).eq_fold_identifier("HttpClient") {
             continue;
         }
         let Some(http_method) = http_method(method) else {

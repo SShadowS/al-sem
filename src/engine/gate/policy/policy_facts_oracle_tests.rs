@@ -141,13 +141,20 @@
 //! ENG-1091, ENG-1092, ENG-581 (2026-12-25): only `impactSummarySchema` moved, 33 to 34; no case did.
 
 use super::*;
+use crate::engine::batch::job::{
+    Doc, Job, JobFailure, PlanPart, ResolveCx, SideDoc, SideIx, ViewCx, ViewDemand, ViewFailure,
+};
+use crate::engine::batch::output::JobOutput;
+use crate::engine::gate::policy::pipeline::{
+    PolicyCheckOptions, PolicyCheckOutcome, PolicyJob, policy_request,
+};
 use crate::engine::gate::policy::policy_loader::{LoadResult, load_policy_from_string};
 use crate::engine::gate::run::AnalysisTarget;
 use crate::engine::l5::detector_context::witness_non_primary_members;
 use crate::engine::l5::detectors::default_detectors;
 use crate::engine::l5::test_support as ts;
 use crate::engine::session::{View, policy_plan};
-use crate::program::inputs::WorkspaceInputs;
+use crate::program::inputs::{RequestInputs, WorkspaceInputs};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -587,6 +594,250 @@ fn matched_steps<'o>(
         .find(|f| f.id == id)
         .unwrap_or_else(|| panic!("a finding {id}"));
     &f.evidence_path[1..]
+}
+
+/// A [`PolicyJob`] that notes how many routines its view holds raw facts of; with `every`, over
+/// the un-narrowed request (every primary routine's).
+struct Watched<'a> {
+    job: PolicyJob<'a>,
+    every: bool,
+    subjects: std::cell::Cell<usize>,
+}
+
+impl Job for Watched<'_> {
+    fn name(&self) -> &'static str {
+        self.job.name()
+    }
+    fn demands(&self) -> Vec<ViewDemand> {
+        self.job.demands()
+    }
+    fn resolve(&self, side: SideIx, cx: &ResolveCx<'_>) -> Result<PlanPart, JobFailure> {
+        let mut part = self.job.resolve(side, cx)?;
+        if self.every {
+            part.plan = policy_plan(default_detectors(), true, self.job.needs().rules);
+        }
+        Ok(part)
+    }
+    fn compute(&self, side: SideIx, cx: &mut ViewCx<'_>) -> Result<SideDoc, JobFailure> {
+        self.subjects.set(cx.view().raw().len());
+        self.job.compute(side, cx)
+    }
+    fn view_failed(&self, side: SideIx, failure: &ViewFailure) -> Result<SideDoc, JobFailure> {
+        self.job.view_failed(side, failure)
+    }
+    fn serialize(&self, doc: Doc) -> JobOutput {
+        self.job.serialize(doc)
+    }
+}
+
+/// `Work` in two `#if` arms, one id, the last row `local`: only that row is evaluated. Both
+/// inherit `Put`'s insert.
+const TWO_ARMS: &str = r#"table 50100 "Two Arms"
+{
+    fields { field(1; "No."; Code[20]) { } }
+    keys { key(PK; "No.") { } }
+}
+codeunit 50100 "Two Arms"
+{
+#if A
+    procedure Work()
+    begin
+        Put();
+    end;
+#else
+    local procedure Work()
+    begin
+        Put();
+    end;
+#endif
+    procedure Put()
+    var
+        T: Record "Two Arms";
+    begin
+        T.Insert();
+    end;
+}
+"#;
+
+/// Policies that leave out different routines, and whether they leave out any: the bundled one,
+/// then rules over routine fields, `except`, `any`, `not`, a `facts: direct` one, pins (alone and
+/// beside a fact rule), a coverage gate; a rule over fact fields alone leaves out none.
+const NARROWING: [(&str, bool); 11] = [
+    (
+        crate::engine::gate::policy::policy_loader::BUNDLED_DEFAULT_POLICY_YAML,
+        true,
+    ),
+    (
+        "version: 1
+rules:
+  - { id: facts, severity: low, facts: any, when: { capability.op: [insert, modify, delete, commit, execute, read] } }
+  - { id: unresolved, severity: low, facts: inherited, onUnknown: fail-closed, when: { capability.resource.table.name: '*' } }
+",
+        false,
+    ),
+    (
+        "version: 1
+rules:
+  - { id: roots, severity: low, facts: any, when: { routine.name: ['*Root', Go], capability.op: [insert, modify, commit, execute] } }
+  - { id: http, severity: low, facts: inherited, when: { routine.name: ArmRoot, capability.resource.http.method: [Get, Post] } }
+",
+        true,
+    ),
+    (
+        "version: 1
+rules:
+  - { id: locals, severity: low, facts: inherited, when: { routine.accessModifier: local, capability.op: insert } }
+",
+        true,
+    ),
+    (
+        "version: 1
+rules:
+  - { id: except, severity: low, facts: any, when: { capability.op: [insert, modify, commit] }, except: { any: [ { routine.name: ['Arm*', '*e*'] }, { object.kind: [table, page] } ] } }
+  - { id: except-fact, severity: low, facts: any, when: { routine.name: '*Root', capability.op: [insert, commit] }, except: { routine.kind: procedure, capability.op: commit } }
+",
+        true,
+    ),
+    (
+        "version: 1
+rules:
+  - { id: any, severity: low, facts: inherited, when: { any: [ { routine.name: Go }, { all: [ { object.kind: codeunit }, { routine.kind: event-subscriber } ] } ], capability.op: [insert, modify, commit] } }
+",
+        true,
+    ),
+    (
+        "version: 1
+rules:
+  - { id: not, severity: low, facts: inherited, when: { routine.name: '*o*', not: { capability.op: read } } }
+  - { id: not-mixed, severity: low, facts: any, when: { routine.kind: trigger, not: { routine.name: OnInsert, capability.op: commit } } }
+",
+        true,
+    ),
+    (
+        "version: 1
+rules:
+  - { id: direct, severity: low, facts: direct, when: { capability.op: [insert, modify, commit] } }
+",
+        true,
+    ),
+    (
+        "version: 2
+rules:
+  - { id: pin, severity: low, when: { write.table: '*' }, requires: { rule.kind: TestField } }
+",
+        true,
+    ),
+    (
+        "version: 2
+rules:
+  - { id: pin, severity: low, when: { write.table: '*' }, requires: { rule.kind: TestField } }
+  - { id: beside, severity: low, facts: any, when: { object.name: '*o*', capability.op: [insert, modify, commit] } }
+",
+        true,
+    ),
+    (
+        "version: 1
+defaults: { onUnknown: fail-closed, requireCoverage: complete }
+rules:
+  - { id: gate, severity: low, facts: any, when: { routine.accessModifier: public, capability.op: [insert, modify, commit, execute] } }
+",
+        true,
+    ),
+];
+
+/// The job asks the raw facts of only the routines its rules read them of, and answers as over
+/// every primary routine's: the whole document, both universes, with dependency code, configured
+/// dispatches, pins and a two-row id among the workspaces; and so does each policy among the
+/// others in one batch, whose view holds the union. DISCRIMINATION: in
+/// `routines_with_facts_read` read only the first row of an id, or take a routine only when
+/// every rule applies; in `WitnessRequest::union` intersect `only` -> the engine finds no raw
+/// entry and panics. Make the job's `resolve` keep the whole request -> "leaves out" fails.
+#[test]
+fn a_narrowed_request_answers_as_the_whole_one() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let dir = tempfile::tempdir().unwrap();
+    let written = |name: &str, write: &dyn Fn(&Path)| {
+        let ws = dir.path().join(name).join("ws");
+        write(&ws);
+        ws
+    };
+    let workspaces = [
+        fixtures.join("configured-detectors/ws"),
+        fixtures.join("policy-pins/bypass"),
+        fixtures.join("cli-c-policy/ws-policy-custom"),
+        fixtures.join("cli-c-policy/ws-policy-api-ui"),
+        fixtures.join("cli-c-policy/ws-policy-commit-inherited-trigger"),
+        written("rule_b", &ts::write_fixture_rule_b),
+        written("dep_ambiguous", &ts::write_fixture_dep_ambiguous),
+        written("two_arms", &|ws| {
+            ts::write_single_app(ws, &[("src/TwoArms.al", TWO_ARMS)]);
+        }),
+    ];
+    // Per policy: whether a rule reported, the subjects it asked, every primary routine.
+    let mut seen = [(false, 0, 0); NARROWING.len()];
+    for (ws, single_app) in workspaces.iter().flat_map(|ws| [(ws, false), (ws, true)]) {
+        let inputs = WorkspaceInputs::read(ws, &Default::default());
+        let requests: Vec<RequestInputs> = NARROWING
+            .iter()
+            .enumerate()
+            .map(|(i, (policy, _))| {
+                let yaml = dir.path().join(format!("policy{i}.yaml"));
+                std::fs::write(&yaml, policy).unwrap();
+                RequestInputs::read(ws, policy_request(yaml.to_str(), false), None)
+            })
+            .collect();
+        let job = |i: usize| {
+            PolicyJob::new(PolicyCheckOptions {
+                inputs: &inputs,
+                request: &requests[i],
+                format: "json",
+                out: None,
+                deterministic: true,
+                strict: false,
+                driver_version: "test",
+                single_app,
+            })
+            .unwrap_or_else(|_| panic!("the policy does not load:\n{}", NARROWING[i].0))
+        };
+        let run = |i: usize, every: bool| {
+            let job = Watched {
+                job: job(i),
+                every,
+                subjects: Default::default(),
+            };
+            let needs = job.job.needs();
+            let target =
+                AnalysisTarget::build_needs(&inputs, single_app, false, needs, "t").unwrap();
+            let side = crate::engine::batch::run_on_target(&job, target).expect("a document");
+            let text = side.take::<PolicyCheckOutcome>().text.expect("a report");
+            (text, job.subjects.get())
+        };
+        let mut alone = Vec::new();
+        for (i, seen) in seen.iter_mut().enumerate() {
+            let ((narrow, asked), (full, every)) = (run(i, false), run(i, true));
+            let policy = NARROWING[i].0;
+            assert_eq!(narrow, full, "{} {single_app}\n{policy}", ws.display());
+            seen.0 |= narrow.contains("\"rootCauseKey\"");
+            seen.1 += asked;
+            seen.2 += every;
+            alone.push(narrow);
+        }
+        let jobs: Vec<PolicyJob> = (0..NARROWING.len()).map(job).collect();
+        let jobs: Vec<&dyn Job> = jobs.iter().map(|j| j as &dyn Job).collect();
+        crate::engine::batch::drive(&jobs, &mut |i, doc, _| {
+            let out = doc.one::<PolicyCheckOutcome>().expect("a document");
+            assert_eq!(out.text.as_ref(), Some(&alone[i]), "in one batch");
+            0
+        });
+    }
+    for ((found, asked, every), (policy, leaves_out)) in seen.into_iter().zip(NARROWING) {
+        assert!(found, "precondition: some rule reports\n{policy}");
+        assert_eq!(
+            asked < every,
+            leaves_out,
+            "leaves out: {asked} of {every}\n{policy}"
+        );
+    }
 }
 
 /// Cone-memory step 1, T4 (policy half): policy reads each inherited fact

@@ -466,6 +466,170 @@ All of these are in 3.1.0 too.
 - In `explain` and `digest`, more than three errors that may leave only through a configured workflow are counted;
   the detail option lists them.
 
+### Fixed (ENG-313, first half: a `DataTransfer` copy counted as no write at all)
+
+- `prove … writes-table:X` said a firm `no` for code that copies rows into X with `DataTransfer.CopyRows` or
+  `CopyFields`. The table stands in an earlier call (`SetTables`), which `alsem` does not read, so the copy is now a
+  write to a table that is not known: the answer is `unknown`, and the reason names the line. It is never `yes`,
+  because the copy may find no row. Setting up a `DataTransfer` without copying is still no write.
+- The same copy now shows as a write in `explain` and `digest`. `callers-have-pending-writes` is `unknown` after a
+  call to a routine that copies (a copy in the caller's own body is still missed there), and the opt-in detector d50
+  says that a write may be pending at a checked `Codeunit.Run` after a copy.
+- A policy rule on writes sees the copy too, as it sees any write to a table that is not known. Two default rules can
+  give new findings: `install-codeunit-no-business-data-writes` (medium) for a copy in an install codeunit, and
+  `exposed-root-no-direct-ledger-write` (**high**) for a copy in an API page. A policy check that passed can now fail.
+- Still open: `callers-have-pending-writes` still says `no` after a copy in the caller's own body. And a method named
+  `CopyRows` or `CopyFields` of a control add-in or a .NET type counts as a copy too (ENG-1165).
+- **Known limit:** `throws-error` doesn't count that a copy raises an error outside install and upgrade code (measured
+  on BC 28), so a `no` for such a procedure is wrong. The answer names the call as not checked (ENG-1165).
+
+### Fixed (ENG-325: an HTTP call or file write in another letter case was no effect at all)
+
+- AL ignores letter case, but `alsem` knew the calls of an `HttpClient` and a `File` in one spelling only. With
+  `C: httpclient`, `C.get(…)`, `C.POST(…)` or `F: file` it found no HTTP call and no file write: `explain` and
+  `digest` left the effect out, `policy check` could not see it, and d48 (HTTP or file work in a loop) stayed
+  silent. Every letter case now counts, and the effect names the verb in the usual one (`Post` for `C.POST(…)`).
+
+### Changed (reading AL source takes less CPU)
+
+- After tree-sitter has parsed a file, one walk now copies its tree into a flat array, and tree-sitter's tree is
+  dropped. The step that turns a tree into our own form (the lowerer) reads that array. Before, it asked tree-sitter
+  for the same children, fields and positions again and again, and each time tree-sitter searched for them. No answer
+  changes.
+- On one large extension and its dependencies, IR cache off: CPU x0.85 for `alsem analyze` (median of 7 pairs, x0.76
+  to x0.89) and for one `alsem prove` question (x0.78 to x1.00). Peak memory stays the same. Only files that are
+  parsed get cheaper: when the IR cache already holds the dependencies, as in every later run of the same installed
+  `alsem`, only the workspace's own files gain.
+- A source file of 4 GiB or more now stops the program with a message. Its size did not fit tree-sitter's 32-bit
+  offsets before either, but nothing said so.
+
+### Changed (less memory: a dependency's syntax trees go as soon as they are read)
+
+- A command that builds the cross-app model once (`analyze`, `prove`, `digest`, ...) kept the syntax trees of every
+  dependency until the model was finished. It now frees each file's tree once the model's rows are made of it, and
+  reads first what a later step needs of the trees: the configured workflow calls, the calls in expressions
+  outside routines, and the subscribers and triggers of each table. The answers do not change.
+- The peak memory of `alsem analyze` falls. A command that needs its most memory later, such as `prove` or
+  `policy check`, gains little or nothing.
+- The context server keeps the trees between edits, as before.
+
+### Changed (ENG-104, second part: following record parameters to their callers takes less memory)
+
+- The step that follows a write to a `var` record parameter up to every caller (the producer solve) kept
+  each unfinished state in 88 bytes, plus a list of links of its own. A state now takes 48 bytes, and all links
+  stand in one list, 8 bytes each. The finished table was already compact, and no answer changes.
+- Peak memory of `alsem policy check` on a large workspace: x0.82 (working set and commit alike, 7 pairs,
+  0.81 to 0.84). `analyze` and `prove` peak in an earlier step, so their peak stays the same.
+
+### Changed (`alsem policy check` takes less CPU and memory)
+
+- It collected what every routine of the workspace does through the code it calls, also for routines that no rule
+  can apply to. A rule's `when` and `except` on the routine, its object or its root kinds now decide that first, with
+  the same test the check itself makes, and only the other routines' effects are collected. The answers are the same.
+  With the default policy on one large extension and its dependencies: CPU x0.66 (median of 7 pairs, x0.59 to
+  x0.73), peak memory x0.81, IR cache off. A rule that names only effects (`capability.…`) applies to every routine,
+  so a policy with such a rule costs what it did, unless the rule has `facts: direct` or is a pin (`requires`).
+
+### Changed (batch: the tables of routine names are built once per model)
+
+- Every `prove`, `digest` and `explain` job of an `alsem batch` built the same tables of routine names and operations
+  again, though they depend on nothing but the model. The jobs on one model now share one copy, which is dropped with
+  that model. A batch of 40 `prove` questions took x0.95 CPU (median of 7 pairs; all 7 were below x1). Its peak
+  memory did not rise. No answer changes.
+- A single `explain --callers-context` built these tables several times; it now builds them once.
+
+### Changed (filtered `prove` questions share their searches)
+
+- Filtered `prove` questions (`--match`, `--site`, `--op`, `--table`) and `commit-between`, asked together on one
+  program (`alsem batch`), now build the call search they all read once. Before, each question built its own. The
+  answers are the same. CPU time x0.86 for a batch of 40 `prove` questions, 10 of them filtered (the middle of
+  7 pairs of runs, x0.79 to x1.08, IR cache off).
+
+### Fixed (ENG-1132: a table loaded without source got the fields of the table extension with its number)
+
+- AL numbers tables and table extensions apart, so one app may give both the same number. When such an app was loaded
+  without source, al-sem looked the fields up by the number alone and gave the table the extension's fields. A call
+  with one of the table's fields could then pick the wrong overload (`Post(Row.Status)`), and a record method such as
+  `Row.Modify` counted as a field when the extension had a field of that name. `alsem prove … writes-table:` could
+  say a firm `no` for a write that does happen. When `alsem` works out what a call runs, each of the two now has its
+  own fields.
+
+### Fixed (ENG-1113: a runtime package lost event subscriptions, `[CommitBehavior]` and `[ErrorBehavior]`)
+
+- When al-sem rebuilds the AL of a dependency delivered as a runtime package, a procedure that is not `local` now
+  keeps its `[EventSubscriber]`, `[CommitBehavior]` and `[ErrorBehavior]`, as in a package with source. Before, such
+  a subscriber was not linked to its event, so `alsem prove … may-commit` said a firm `no` for code that raises an
+  event whose subscriber commits. A procedure under `CommitBehavior::Ignore` counted as one that commits (`yes`, now
+  `no`). For code such a procedure runs, `callers-have-pending-writes` (`CommitBehavior`) and
+  `callers-intercept-errors` (`ErrorBehavior`) could say a firm `no`.
+- A subscriber in a runtime package, `local` or not, whose object type, object number or event name al-sem can't read
+  now counts as one that may handle any event its other parts allow, so the answer is `unknown`. Before, it was left
+  out.
+- The text cache of every package and the base results that `impact` keeps are made again once (extraction scheme 12).
+- **Known limits** in a runtime package: an object's `InherentCommitBehavior` still doesn't count, nor do
+  `[CommitBehavior]` and `[ErrorBehavior]` on a `local` procedure, which the package's symbols don't list.
+
+### Fixed (ENG-977: on a page, an overload was picked by a global where AL takes the source table's field)
+
+- A page global and a field of the page's source table can have the same name. Where that name is an argument of an
+  overloaded call (`Log.Add(Amount)`), AL picks the overload by the field's type. al-sem took the global's, so
+  `prove` could give a firm `no` for what the called procedure does, and a firm `yes` for what the other one does.
+- Where the field is not sure, neither overload is a firm answer: a field that only some builds have, one from an app
+  loaded below the version required, a field that moved to another app (`ObsoleteState = Moved`), a procedure of the
+  table with that name, or an `implicitwith` pragma that stands in an `#if` before the page.
+- The same goes for a field that a table extension adds, when the page's app does not name the extension's app as a
+  dependency itself but reaches it through another app. AL sees such a field only if that other app propagates its
+  dependencies, and al-sem does not read that setting. For such a field, and for a moved one, a name that a
+  procedure has too (`T := Amount;`) was read as the field, so `prove` could give a firm `no` for what the
+  procedure does. It is now `unknown`.
+- The global still takes the name where AL lets it: with `NoImplicitWith` or `#pragma implicitwith disable`, and
+  beside a field the page can't see (`Access = Local`). Parameters, local variables and named return values come
+  before the field, as before.
+- **Known limits:** page extensions still read the global, and so does a page whose source table is not known. The
+  same goes for an element of a global array, and for a global before the dot (`Buffer.Insert()`).
+
+### Fixed (ENG-1138: a subscriber that is also called directly counted as handed only temporary records)
+
+- When every raise of a `local` event passes a temporary record, `alsem` takes the record its subscriber gets for
+  temporary, so the subscriber's writes on it are no writes to the database. It did so too when other code calls the
+  subscriber itself with a stored record. `prove <caller> writes-table:<table>` then said a firm `no`, and
+  `callers-have-pending-writes` said `no` for what the subscriber calls after its write. Both now say `yes`.
+- An `#if` can pick the event of a subscriber. When one of the two events was raised only with temporary records,
+  `prove` also said `no` for a routine that raises the other one with a stored record. It now says `yes`.
+- The record now counts as temporary only while nothing else can run the subscriber: it subscribes to no other event, no
+  call reaches it, and none that does not resolve or holds an `#if` could. The routine that raises the event is judged as
+  before.
+- `alsem` leaves out dependency code that the workspace never reaches, and does not see every call in it. So a
+  dependency's subscriber must be `local` too. For one that is not, the answer goes from `no` to `unknown`, also when
+  nothing calls it.
+- **Known limits:** what such a call passes is not asked, so for a subscriber that is only ever called with temporary
+  records the answer goes from `no` to `unknown` too. Not seen, so the answer can still be a wrong `no`: a call from an app
+  that is not loaded or loaded without source, and a call that does not resolve, in dependency code the workspace never
+  reaches, which runs the workspace's own subscriber through an interface.
+
+### Fixed (ENG-1005: d11 told a caller to load a record that only an XMLport import writes)
+
+- `d11-modify-without-get` reported a procedure that runs an XMLport import with `AutoUpdate` or `AutoReplace`: "calls
+  Modify on ... but never loaded it". The platform does that `Modify`, on a record of the XMLport that no code of the
+  caller can load. Such a write is no longer reported. `prove` and `explain` still count it as a write, and a `Modify`
+  that the procedure itself does without a `Get` is still reported.
+
+### Fixed (ENG-1014, in part: d32 called a Boolean parameter dead although the procedure changes it)
+
+- `d32-constant-boolean-parameter` reports a parameter that gets the same `true` or `false` from every caller, and
+  advises to remove it. It also did so when the procedure itself may change the value before it tests it, as in
+  `OnBeforePost(IsHandled); if IsHandled then exit;`. Such a parameter is no longer reported. The value may change
+  when the procedure assigns the parameter, or hands it to a `var` parameter, to a platform method that writes it, or
+  to a call that `alsem` can't follow.
+- A parameter that is only read, or passed on by value to code that `alsem` can follow, is reported as before. With
+  `--single-app`, or when a dependency's package is missing, every call into that dependency is one it can't follow, so
+  there are fewer findings. A procedure with a `with` statement, or one that `alsem` can't read in full, gets no
+  finding, because there it can't tell.
+- **Known limit:** `alsem` never follows a call on a test page's field (`SetValue`, `AssertEquals`), on a control
+  add-in, or through an interface that nothing implements. A parameter handed to one of these is not reported, even
+  when it is only read there. A Boolean that the procedure only passes on to `Report.Run`, `Report.RunModal` or
+  `Xmlport.Run` is no longer reported either, although it can't change there.
+
 ### Fixed (ENG-1099: an app loaded without source may open a page by its number)
 
 - `prove callers-intercept-errors --no-dependents` said `no` for page code although our code hands the page's

@@ -73,7 +73,8 @@
 //!   answer, not an extra rule).
 //! - **Caller-scope-EXACT var lookup** ([`type_one_arg`]): params → locals →
 //!   globals, the SAME shadowing order `receiver.rs`'s Step 2 uses for
-//!   receiver typing — never a receiver/`with` scope.
+//!   receiver typing — never a receiver/`with` scope. ENG-977: on a page the
+//!   source table comes before the globals ([`source_table_takes_name`]).
 //! - **`with`-scope gate for bare-identifier args** ([`type_one_arg`], Task 2
 //!   review fix): AL's `with X do` rebinds a bare identifier to the
 //!   `with`-receiver's member — this module's caller-scope-EXACT lookup
@@ -109,7 +110,7 @@ use al_syntax::ir::{
 
 use crate::program::node::{ObjectNodeId, RoutineNodeId};
 use crate::program::node_extract::{
-    AbiParamRetained, AbiParams, ObjectNode, ObjectRef, RoutineNode,
+    AbiParamRetained, AbiParams, Access, ObjectNode, ObjectRef, RoutineNode,
 };
 use crate::program::resolve::edge::{BuiltinId, RouteTarget};
 use crate::program::resolve::extract::WithState;
@@ -119,12 +120,13 @@ use crate::program::resolve::framework_returns::{
 use crate::program::resolve::index::ObjectRefResolution;
 use crate::program::resolve::reads::{GraphReads, IndexReads, SurfaceReads};
 use crate::program::resolve::receiver::{
-    CallerScopeSymbol, FrameworkKind, ParsedType, ReceiverType, caller_scope_symbol,
-    classify_type_text, infer_implicit_rec, object_by_id, parsed_type_to_receiver,
-    unquote_identifier,
+    CallerScopeSymbol, FrameworkKind, ImplicitRec, ImplicitWith, ParsedType, RecPlace,
+    ReceiverType, caller_scope_symbol, classify_type_text, decl_of, implicit_rec_of,
+    infer_implicit_rec, object_by_id, parsed_type_to_receiver, unquote_identifier,
 };
 use crate::program::resolve::resolver::{
-    resolve_bare_in_routine, resolve_member, routine_node_for_type_query,
+    extension_app_seen, object_access_visible_from, resolve_bare_in_routine, resolve_member,
+    routine_node_for_type_query,
 };
 use crate::program::sig_fp::normalize_type_text;
 
@@ -821,6 +823,59 @@ pub(crate) fn type_call_args(
         .collect()
 }
 
+/// ENG-977: whether the source table of the page `from` takes a bare name that a global of the
+/// page has too. AL looks in the table first (alc 18.0.41: overload choice reads the field), as
+/// it does for a bare call (ENG-595), unless the implicit `with` is off. `Some(true)`: its field
+/// takes the name. `Some(false)`: maybe, or a procedure does. `None`: the name is the global; so
+/// is one on a page whose table is not known.
+fn source_table_takes_name(
+    name: &str,
+    file: &AlFile,
+    routine: &RoutineDecl,
+    from: &ObjectNodeId,
+    graph: &dyn GraphReads,
+    index: &dyn IndexReads,
+) -> Option<bool> {
+    let page = object_by_id(graph, from)?;
+    let places = decl_of(page, file, routine).map_or_else(
+        || RecPlace::of_page_node(page, graph, index, ImplicitWith::NotKnown),
+        |obj| implicit_rec_of(routine, obj, page, graph, index),
+    );
+    let place = places.first().filter(|p| p.with != ImplicitWith::Off)?;
+    let ImplicitRec::Table { table, .. } = &place.rec else {
+        return None;
+    };
+    let name_lc = name.fold_identifier();
+    if index.table_scope_has_routine(graph, page, table, &name_lc) {
+        return Some(false);
+    }
+    if !index.table_scope_may_have_field(graph, page, table, &name_lc) {
+        return None;
+    }
+    let Some((field, owner)) = index.field_with_owner_in_table(graph, page, table, &name_lc) else {
+        return Some(false);
+    };
+    // ENG-631: AL goes past a field the page cannot see. alc is not asked about another app's
+    // `Internal` field that this app may see (`internalsVisibleTo`).
+    if field.access.is_some()
+        && !object_access_visible_from(&owner, field.access, from, graph, index)
+    {
+        return None;
+    }
+    let access_known = match field.access {
+        Some(Access::Internal) => owner.app == from.app,
+        access => access.is_some(),
+    };
+    Some(
+        place.with == ImplicitWith::On
+            && access_known
+            && extension_app_seen(&owner, table, from.app, graph)
+            // The field arm would read these two as the page's record.
+            && !matches!(name_lc.as_str(), "rec" | "xrec")
+            && index.table_scope_field_in_every_build(graph, page, table, &name_lc),
+    )
+}
+
 #[allow(clippy::too_many_arguments)] // 7 pre-existing params + `surface` (T3, pageext-merge-and-final-residual plan — the new `Call` arm's inner resolve_bare/resolve_member query).
 fn type_one_arg(
     file: &AlFile,
@@ -860,7 +915,23 @@ fn type_one_arg(
             // to it; a SAME-SCOPE named-return/param/local collision
             // (malformed AL) degrades this position to untyped exactly like
             // a not-found symbol — never a guess at which one wins.
-            match caller_scope_symbol(name, routine, object_globals) {
+            let mut symbol = caller_scope_symbol(name, routine, object_globals);
+            // ENG-977: a page's source table comes before the page's globals.
+            if from.kind == ObjectKind::Page
+                && matches!(symbol, CallerScopeSymbol::Found(_))
+                && matches!(
+                    caller_scope_symbol(name, routine, &[]),
+                    CallerScopeSymbol::NotFound
+                )
+            {
+                match source_table_takes_name(name, file, routine, from, graph, index) {
+                    // The field arm below types it.
+                    Some(true) => symbol = CallerScopeSymbol::NotFound,
+                    Some(false) => return ArgDispatchInfo::untyped(),
+                    None => {}
+                }
+            }
+            match symbol {
                 CallerScopeSymbol::Found(Some(ty)) => ArgDispatchInfo {
                     canonical: dispatch_canonical_type_text(ty, from, graph, index),
                     exact_text: Some(normalize_type_text(ty)),
