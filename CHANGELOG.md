@@ -401,6 +401,21 @@ All of these are in 3.1.0 too.
 - In `explain` and `digest`, more than three errors that may leave only through a configured workflow are counted;
   the detail option lists them.
 
+### Fixed (ENG-313, first half: a `DataTransfer` copy counted as no write at all)
+
+- `prove … writes-table:X` said a firm `no` for code that copies rows into X with `DataTransfer.CopyRows` or
+  `CopyFields`. The table stands in an earlier call (`SetTables`), which `alsem` does not read, so the copy is now a
+  write to a table that is not known: the answer is `unknown`, and the reason names the line. It is never `yes`,
+  because the copy may find no row. Setting up a `DataTransfer` without copying is still no write.
+- The same copy now shows as a write in `explain` and `digest`. `callers-have-pending-writes` is `unknown` after a
+  call to a routine that copies (a copy in the caller's own body is still missed there), and `throws-error` names the
+  checked `Codeunit.Run` or the try call that fails when a write is pending or runs inside it.
+- A policy rule on writes sees the copy too, as it sees any write to a table that is not known. Two default rules can
+  give new findings: `install-codeunit-no-business-data-writes` (medium) for a copy in an install codeunit, and
+  `exposed-root-no-direct-ledger-write` (**high**) for a copy in an API page. A policy check that passed can now fail.
+- Still open: `callers-have-pending-writes` still says `no` after a copy in the caller's own body. And a page that
+  saves its record from code (`CurrPage.SaveRecord`, `CurrPage.Update`) counts as no write.
+
 ### Fixed (ENG-325: an HTTP call or file write in another letter case was no effect at all)
 
 - AL ignores letter case, but `alsem` knew the calls of an `HttpClient` and a `File` in one spelling only. With

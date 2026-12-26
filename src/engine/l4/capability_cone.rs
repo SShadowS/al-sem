@@ -863,6 +863,40 @@ fn make_direct_facts(
             }),
         });
     }
+    // ENG-313: a `DataTransfer` copy writes the table `SetTables` named. That call is not read
+    // here, so it is a write to a table that is not known, and no sure write: it may copy no row.
+    for cs in &call_sites {
+        if !cs.rare.as_ref().is_some_and(|x| x.unmodelled_table_write) {
+            continue;
+        }
+        let PCallee::Member { method, .. } = &cs.callee else {
+            continue;
+        };
+        let (op, name) = match method.fold_identifier().as_str() {
+            "copyrows" => ("insert", "CopyRows"),
+            "copyfields" => ("modify", "CopyFields"),
+            _ => continue,
+        };
+        facts.push(CapabilityFact {
+            subject: routine.id.clone(),
+            op,
+            resource_kind: "table",
+            resource_id: None,
+            resource_arg_source: None,
+            confidence: "unresolved",
+            provenance: "direct",
+            via: "self",
+            witness_operation_id: None,
+            witness_callsite_id: Some(cs.id.clone()),
+            witness_first_hop_operation_id: None,
+            witness_first_hop_event_id: None,
+            extra: Some(CapabilityExtra::Table {
+                record_variable_id: None,
+                temp_state: None,
+                op_subtype: Some(name.to_string()),
+            }),
+        });
+    }
 
     // ── commit family (al-sem commit.ts) ───────────────────────────────────
     // One fact per operationSite with kind === "commit".
