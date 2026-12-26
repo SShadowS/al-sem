@@ -869,6 +869,7 @@ pub(crate) fn is_callsite_local_kind(kind: &str) -> bool {
             | "interface-open-world"
             | super::combined_graph::UNREADABLE_SUBSCRIBER
             | super::combined_graph::RECORD_TABLE_UNRESOLVED
+            | super::combined_graph::PAGE_SAVE_UNDECIDED
             | super::combined_graph::SOURCE_LOST
             | super::combined_graph::METHOD_MAYBE_NOT_FOLLOWED
             | super::combined_graph::CALL_VARIES_BY_BUILD
@@ -3174,6 +3175,14 @@ pub(crate) mod tests {
                         routine_id: None,
                         interface_name: None,
                     },
+                    // ENG-1126: whether a page's save writes is a question of its own site.
+                    Uncertainty {
+                        kind: crate::engine::l4::combined_graph::PAGE_SAVE_UNDECIDED.to_string(),
+                        callsite_id: Some("ext_cs3".to_string()),
+                        operation_id: None,
+                        routine_id: None,
+                        interface_name: None,
+                    },
                 ],
                 parameter_roles: Vec::new(),
             },
@@ -3219,6 +3228,12 @@ pub(crate) mod tests {
                 .iter()
                 .any(|u| u.kind == crate::engine::l4::combined_graph::METHOD_MAYBE_NOT_FOLLOWED),
             "ENG-679's Maybe kind is callsite-local too: {a_uncertainties:?}"
+        );
+        assert!(
+            !a_uncertainties
+                .iter()
+                .any(|u| u.kind == crate::engine::l4::combined_graph::PAGE_SAVE_UNDECIDED),
+            "so is an undecided page save: {a_uncertainties:?}"
         );
         assert_eq!(
             facts

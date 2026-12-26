@@ -1557,6 +1557,11 @@ pub const CALL_RESULT_OP_SUFFIX: &str = "/callresult";
 /// `{call site id}/media`.
 pub const MEDIA_IMPORT_OP_SUFFIX: &str = "/media";
 
+/// The suffix of the id of the `Modify` a page's saving call performs on the page's own row
+/// (ENG-1126: `CurrPage.SaveRecord`, `program_calls::Converter::page_save_operation`):
+/// `{call site id}/pagesave`.
+pub const PAGE_SAVE_OP_SUFFIX: &str = "/pagesave";
+
 /// ENG-464: whether record operation `op_id` is an insert whose key the platform generates
 /// fresh (a Media import's Tenant Media row: a new media id each time), so two such inserts
 /// never collide (a scan or a bulk write still meets the row). The one marker, its id (minted
@@ -1568,7 +1573,7 @@ pub fn op_inserts_fresh_platform_key(op_id: &str) -> bool {
     op_id.ends_with(MEDIA_IMPORT_OP_SUFFIX)
 }
 
-/// The call site a `FieldRef`, call-result or Media-import operation id stands
+/// The call site a `FieldRef`, call-result, Media-import or page-save operation id stands
 /// for, `None` for any other operation id. Such an operation has no operation
 /// site of its own, so its control context, order and `asserterror` state are
 /// its call site's.
@@ -1578,6 +1583,7 @@ pub fn field_ref_op_call_site(op_id: &str) -> Option<&str> {
         .strip_suffix(FIELD_REF_OP_SUFFIX)
         .or_else(|| op_id.strip_suffix(CALL_RESULT_OP_SUFFIX))
         .or_else(|| op_id.strip_suffix(MEDIA_IMPORT_OP_SUFFIX))
+        .or_else(|| op_id.strip_suffix(PAGE_SAVE_OP_SUFFIX))
 }
 
 /// What [`ModelRoutine::effect_operation_site`] returns.

@@ -774,6 +774,7 @@ impl std::fmt::Debug for SiteFacts {
             start_method,
             field_ref_validate,
             call_result_record,
+            page_save,
             record_table_unresolved,
             table_procedure,
             platform_cannot,
@@ -805,6 +806,7 @@ impl std::fmt::Debug for SiteFacts {
             .field("start_method", start_method)
             .field("field_ref_validate", field_ref_validate)
             .field("call_result_record", call_result_record)
+            .field("page_save", page_save)
             .field("record_op_field_named", record_op_field_named)
             .field("record_op_field_every_build", record_op_field_every_build)
             .field("inherited_protected", inherited_protected)
@@ -922,6 +924,9 @@ pub struct RareSiteFacts {
     /// `{call site}/callresult`), with these triggers and table events, as a
     /// `FieldRef.Validate(…)`'s. `None` for any other call.
     pub call_result_record: Option<CallResultRecord>,
+    /// ENG-1126: the page's own row this call may write, and what that runs: the model makes it a
+    /// `Modify` of its own (`program_calls`, id `{call site}/pagesave`).
+    pub page_save: Option<crate::program::resolve::page_save::PageSave>,
     /// ENG-06: a record operation that can fire a table trigger (`Insert`,
     /// `Modify`, `Delete`, `Rename`, `Validate`, …) on a record whose table
     /// does not resolve, and how ([`UnresolvedTable`]). `None` for any other
@@ -3815,6 +3820,9 @@ pub(crate) fn resolve_file_obligations(
     let mut unsure_reads: Vec<al_syntax::ir::ExprId> = Vec::new();
     let mut inherited_protected: Vec<(usize, ProtectedVars)> = Vec::new();
     let mut dataitem_rec: Vec<((usize, usize), DataitemRec)> = Vec::new();
+    // ENG-1126, read once every call of the file is resolved.
+    let mut page_saves = Vec::new();
+    let mut page_called = crate::fxhash::FxHashMap::default();
     // Each declaration's own node (a split subscriber's declarations have
     // one each, `program::split_decls`).
     let decl_nodes = crate::program::split_decls::file_declaration_nodes(
@@ -4631,6 +4639,35 @@ pub(crate) fn resolve_file_obligations(
                 if shape == DispatchShape::Multicast {
                     platform_events.append(&mut page_events);
                 }
+                // ENG-1126: a page that saves its row, and what the calls before it may do to it.
+                if let Some(node) = obj_node_opt
+                    && matches!(
+                        obj.kind,
+                        ObjectKind::Page
+                            | ObjectKind::PageExtension
+                            | ObjectKind::Report
+                            | ObjectKind::ReportExtension
+                            | ObjectKind::XmlPort
+                    )
+                {
+                    use crate::program::resolve::page_save::{Called, binds_a_save};
+                    if binds_a_save(&routes) {
+                        page_saves.push((obj, routine, node, site.expr, obl_id.clone()));
+                    }
+                    let of_table = &facts.rare().table_procedure;
+                    let called = if kind == EdgeKind::ImplicitTrigger && of_table.is_empty() {
+                        Called::record_method(&site.callee_text, site.args.len())
+                    } else {
+                        let routes = if of_table.is_empty() {
+                            &routes
+                        } else {
+                            of_table
+                        };
+                        let (run, args) = (kind == EdgeKind::Run, site.args.len());
+                        Called::of(routes, run, &obj_node_id, args, surface)
+                    };
+                    page_called.insert(site.expr, called);
+                }
                 // G30: the codeunit variables passed to a routine's interface
                 // parameters (`interface_holder::close_holder_sites` reads them).
                 if let [route] = routes.as_slice()
@@ -4840,6 +4877,60 @@ pub(crate) fn resolve_file_obligations(
                 });
             }
         }
+    }
+
+    // ENG-1126: what each saving call of a page writes and runs, with the page's own event.
+    for (obj, routine, node, expr, obl_id) in page_saves {
+        let caller = crate::program::resolve::page_save::Caller {
+            file: &pf.file,
+            obj,
+            routine,
+            node,
+            graph,
+            index,
+            called: &page_called,
+        };
+        let Some((save, events)) =
+            crate::program::resolve::page_save::PageSave::of(&caller, expr, surface)
+        else {
+            continue;
+        };
+        if !events.is_empty()
+            && let ObligationId::CallSite {
+                caller,
+                span,
+                callee_fp,
+            } = &obl_id
+        {
+            edges.push(ClassifiedEdge {
+                obligation: ObligationKind::PlatformEvent,
+                edge: Edge {
+                    from: caller.clone(),
+                    site: SiteId {
+                        caller: caller.clone(),
+                        span: span.clone(),
+                        callee_fingerprint: *callee_fp,
+                    },
+                    kind: EdgeKind::PlatformEvent,
+                    shape: DispatchShape::Multicast,
+                    // Another app may subscribe too.
+                    completeness: SetCompleteness::Partial {
+                        reason: OpenWorldReason::ReverseDependentSubscribers,
+                    },
+                    routes: events,
+                },
+                // As the platform events of any other call.
+                site: None,
+            });
+        }
+        let at = match site_facts.iter().rposition(|(id, _)| *id == obl_id) {
+            Some(at) => at,
+            None => {
+                site_facts.push((obl_id, SiteFacts::default()));
+                site_facts.len() - 1
+            }
+        };
+        site_facts[at].1.rare_mut().page_save = Some(save);
     }
 
     FileResolution {
@@ -8190,6 +8281,7 @@ mod tests {
             "start_method:",
             "field_ref_validate:",
             "call_result_record:",
+            "page_save:",
             "record_op_field_named:",
             "record_op_field_every_build:",
             "inherited_protected:",

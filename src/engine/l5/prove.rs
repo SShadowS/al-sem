@@ -671,6 +671,17 @@ fn obligations_clear(oblg: &ProveObligations, witness_truncated: bool) -> bool {
         && !witness_truncated
 }
 
+/// ENG-1126: the called procedures an undecided page save waits for, by name.
+fn row_changed_by(entry: &DigestEntryFull) -> Option<String> {
+    let names = &entry.row_changed_by;
+    (!names.is_empty()).then(|| {
+        format!(
+            "called before the save, {} may change the row",
+            names.join(", ")
+        )
+    })
+}
+
 fn build_obligation_blockers(
     entry: &DigestEntryFull,
     oblg: &ProveObligations,
@@ -771,6 +782,7 @@ fn build_obligation_blockers(
                     .iter()
                     .map(String::as_str)
                     .find(|r| r.starts_with(SOURCE_LOST));
+                let row_changed_by = row_changed_by(entry);
                 let notes: Vec<&str> = [
                     (
                         UNREADABLE_SUBSCRIBER,
@@ -793,10 +805,17 @@ fn build_obligation_blockers(
                         "a call here holds an #if, so another build may call other code that the \
                          engine does not follow",
                     ),
+                    (
+                        crate::engine::l4::combined_graph::PAGE_SAVE_UNDECIDED,
+                        "a page saves its row here, and whether the row has an unsaved change, or \
+                         its key changed, before that is not known; the save may write it and run \
+                         triggers",
+                    ),
                 ]
                 .into_iter()
                 .filter(|(k, _)| has(k))
                 .map(|(_, note)| note)
+                .chain(row_changed_by.as_deref())
                 .chain(lost)
                 .collect();
                 if notes.is_empty() {
@@ -3005,7 +3024,9 @@ fn resolved_target(
 /// `count` and `examples`. 2.28.0 (ENG-1122, ENG-1134, additive): the blocker kind
 /// `error-may-be-collected`, the trap verdict `may-be-collected` and the kinds
 /// `unloaded-app-opens-page` and `collects-errors-further-up` of `assumedUnseenCode`; 2.27.0 was taken by the filtered document.
-pub const PROVE_SCHEMA_VERSION: &str = "2.28.0";
+/// 2.30.0 (ENG-1126, additive): the blocker kind `page-save-undecided` (`commit-between`); 2.29.0
+/// was taken by the filtered document.
+pub const PROVE_SCHEMA_VERSION: &str = "2.30.0";
 
 /// A filtered prove document's `schemaVersion` (agent-tasks E1, additive:
 /// `payload.filter`, `payload.slice`, slice-shaped evidence rows). An
@@ -3019,7 +3040,8 @@ pub const PROVE_SCHEMA_VERSION: &str = "2.28.0";
 /// 2.23.0: ENG-322's keys, as unfiltered 2.22.0.
 /// 2.27.0: `assumedUnseenCode`, as unfiltered 2.26.0.
 /// 2.29.0: what may be collected, as unfiltered 2.28.0.
-pub const PROVE_SLICE_SCHEMA_VERSION: &str = "2.29.0";
+/// 2.31.0: ENG-1126's blocker kind, as unfiltered 2.30.0.
+pub const PROVE_SLICE_SCHEMA_VERSION: &str = "2.31.0";
 
 /// Build the DocumentEnvelope<"prove", ProvePayload> as a serde_json::Value,
 /// then serialize with serialize_document_value (sorted keys, null-drop, trailing \n).
@@ -5886,6 +5908,22 @@ pub(crate) fn between_result(
             anchor: None,
         });
     }
+    let save = crate::engine::l4::combined_graph::PAGE_SAVE_UNDECIDED;
+    if no_region && entry.coverage_reasons.iter().any(|r| r == save) {
+        blockers.push(ProveBlocker {
+            kind: save,
+            detail: std::iter::once(
+                "a page in the root's cone saves its row, and whether the row has an unsaved \
+                 change, or its key changed, before that is not known; the triggers it runs may \
+                 reach A or B"
+                    .to_string(),
+            )
+            .chain(row_changed_by(entry))
+            .collect::<Vec<_>>()
+            .join("; "),
+            anchor: None,
+        });
+    }
     ProveResult {
         answer: if blockers.is_empty() {
             ProveAnswer::No
@@ -6582,6 +6620,7 @@ mod tests {
             not_checked: Default::default(),
             lost_unsaid: None,
             ops_run: Default::default(),
+            row_changed_by: Vec::new(),
         }
     }
 

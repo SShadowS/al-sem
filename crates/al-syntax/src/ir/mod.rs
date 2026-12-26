@@ -172,7 +172,18 @@ impl std::fmt::Debug for Origin {
 
 macro_rules! id_type {
     ($name:ident) => {
-        #[derive(Copy, Clone, PartialEq, Eq, Debug, Hash, serde::Serialize, serde::Deserialize)]
+        #[derive(
+            Copy,
+            Clone,
+            PartialEq,
+            Eq,
+            PartialOrd,
+            Ord,
+            Debug,
+            Hash,
+            serde::Serialize,
+            serde::Deserialize,
+        )]
         pub struct $name(u32);
         impl $name {
             #[inline]

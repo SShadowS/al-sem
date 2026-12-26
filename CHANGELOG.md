@@ -55,7 +55,7 @@ today:
 | Document | alsem 3.1.0 | now |
 |---|---|---|
 | `analyze` / with `--with-evidence` | 1.0.0 / 2.0.0 | **3.0.0 / 3.1.0** |
-| `prove` / with a filter | 2.11.0 / 2.12.0 | 2.28.0 / 2.29.0 |
+| `prove` / with a filter | 2.11.0 / 2.12.0 | 2.30.0 / 2.31.0 |
 | `query` (`--schema 4`, `3`) | 5.0.0 (4.0.0, 3.12.0) | 5.1.0 (4.2.0, 3.15.0) |
 | `digest` (`--schema 4`, `3`, `2`) | 5.0.0 (4.0.0, 3.3.0, 2.3.0) | 5.2.0 (4.3.0, 3.6.0, 2.6.0) |
 | `explain` | `al-sem.explain/4` | `al-sem.explain/5` |
@@ -70,8 +70,13 @@ alsem 3.1.0 gave the same answers where it was asked, which is all of these but 
 
 **`prove` can say `no` where that is not certain:**
 
-- It doesn't see what a page save (`SaveRecord`, `Update()`, `Update(true)`) writes or which triggers it runs.
-  `policy check` passes there too (ENG-1126, ENG-1133).
+- When code changes a field of the page's row before the save, in a trigger that runs as the row is read
+  (`OnAfterGetRecord`, `OnAfterGetCurrRecord`), and another trigger such as `OnDeleteRecord` then saves the page, it
+  doesn't follow the modify triggers. The same when the row was read again after somebody else changed it, and for the
+  insert triggers of a new row with `DelayedInsert` (ENG-1133).
+- A page save in `OnAfterValidate`/`OnBeforeValidate` of a page extension, after `Modify`, or after `Update(false)`
+  answers `unknown`, but `policy check` still passes these under `requireCoverage: partial`, as 3.1.0 does; `complete`
+  reports them (ENG-1126).
 - A procedure of your own that is called without parentheses and whose result is read further, such as `Names.Count`,
   is not followed (ENG-676).
 - A call in the second index of an array, such as `M[1, SaveAll()]`, is not followed (ENG-1136).
@@ -97,6 +102,94 @@ alsem 3.1.0 gave the same answers where it was asked, which is all of these but 
   (ENG-1145).
 - A page opened with a temporary record through `Page.Run` or `Page.RunModal` counts as working on the stored table, so
   `prove` can say `yes` to a write that never reaches the database (ENG-1152; not asked of 3.1.0).
+
+### Fixed (ENG-1126: what a page runs when code saves its row)
+
+All of these are in 3.1.0 too.
+
+- **`alsem policy check` could pass a page that breaks the rule.** With a rule "page actions must not
+  commit", an action that sets a field of the page's row and then calls `CurrPage.SaveRecord()`,
+  `CurrPage.Update()` or `CurrPage.Update(true)` passed, although the call runs a `Commit` in the
+  page's `OnModifyRecord`, the table's `OnModify` or a subscriber to their events.
+- **`alsem prove` said a firm `no`** for such a routine and its callers: that it commits, writes a
+  table, publishes an event or shows a dialog, where only the save does it. The write of the page's
+  own row was missing too. The answer is now `yes`, in the sense of "may": the save runs nothing when
+  the new value equals the old one.
+- `alsem fingerprint` and `alsem diff` left out the same effects, and `alsem graph`, `alsem impact` and
+  the questions about callers the same calls.
+- **When a save counts** (measured on BC 28, in the web client): the trigger of a control or an action
+  changes a stored field of the row outside its primary key (`Rec.X := …`, `Rec.Validate(X, …)`, `Rec.Init`, `Clear(Rec.X)`,
+  `Evaluate(Rec.X, …)` or `Rec.TransferFields(…, false)`) and then saves, and everything it did to the row
+  before is known to be harmless: reading it, filters, a list of system methods, such changes, and calls of
+  the page's own procedures that do no more than that. A save also counts in the `OnValidate` of a page
+  field bound to a table field outside the key, where the typed value isn't stored yet. After
+  `Rec.Validate(X, …)` and a typed value it counts only if the table field's own `OnValidate` is known to
+  be harmless too, and no extension or subscriber adds to it. An `OnAssistEdit`, `OnDrillDown` or `OnAction`
+  that only saves stays `no`: BC has stored a typed value before such a trigger starts.
+  `CurrPage.Update(false)` never saves, and `CurrPage.Update(Flag)` counts as a save.
+- **What a save runs is `unknown`**, and the answer says that a page saves its row there, where that hasn't
+  been measured in the web client yet:
+  - before the save the code changes a field of the primary key, or the row as a whole (`Clear(Rec)`,
+    `Rec.TransferFields(…)`): BC may run the rename triggers, the modify triggers or both;
+  - the changed field is a FlowField or a FlowFilter;
+  - the code changes the row and, before or after that, writes it (`Rec.Modify`, `Rec.Insert`,
+    `Rec.Rename`, `Rec.Delete`, `Rec.ModifyAll`, `Rec.DeleteAll`), reads it again (`Rec.Get`, `Rec.Find`,
+    `Rec.Next`), may move the page to another row (`CurrPage.SetRecord`, `CurrPage.SetTableView`) or calls
+    `CurrPage.Update(false)` or `CurrPage.Update(Flag)`;
+  - a procedure changes the row and saves it: what its caller did to the row isn't looked up;
+  - a trigger of the page itself does (`OnOpenPage`, `OnNewRecord`, `OnDeleteRecord` and the like), where
+    the row may not be loaded, new or on its way out;
+  - the table field's own `OnValidate`, or one that an extension or a subscriber adds, does more than read
+    the row and set fields outside the key, or its source isn't loaded;
+  - the save is in the `OnBeforeValidate` or `OnAfterValidate` that a page extension adds to a page field
+    (`modify("Name")`);
+  - the trigger changes the row and saves it, but other code always runs before it: a trigger that a page
+    extension adds to an action or a field of the base page (`modify(Post)` with `OnAfterAction`), or one
+    that an extension's `OnBeforeAction` or a subscriber to `OnBeforeActionEvent` comes before. An app
+    without source that extends the page may have such a trigger, so it counts as well.
+
+  What the code itself does, or an earlier save, still counts as before.
+- **It is `unknown` too where something before the save may have changed the row.** A save keeps its firm
+  `no` only if everything before it that touches the row is known to leave its fields alone: reading them,
+  setting filters, and a list of system methods. What gives `unknown`:
+  - a procedure of the page's table (`Rec.SetName(…)`), one that gets `Rec` or a field of it as a `var`
+    argument, or one of the page that does more than set fields outside the key;
+  - any run that gets `Rec` (`Page.RunModal(…, Rec)`, `Codeunit.Run(…, Rec)`, `Report.Run(…, Rec)`);
+  - a system method that is not on the list, such as `Rec.Copy`, `Rec.SetPosition`,
+    `Rec.Picture.ImportStream`, `Rec.Data.CreateOutStream`, `RecRef.SetTable(Rec)` or
+    `InStream.ReadText(Rec.X)`;
+  - `Rec.Modify`, `Rec.Insert`, `Rec.Rename` or `Rec.Delete`, whose triggers and subscribers get the row;
+  - an event of the page with `IncludeSender = true`, whose subscribers get the page, if a public procedure
+    of the page changes the row, or the page has an extension;
+  - `Rec := Other`, `Rec` as one side of `Flag ? Rec : Other`, and a field set inside a `with` on another
+    record.
+
+  The answer names the procedure or method where it is one, so you can look. al-sem doesn't yet read what a
+  procedure outside the page does to the row, so a harmless one gives `unknown` as well. For an app without
+  source it doesn't use yet which parameters are `var`: a call that only passes values is `unknown` there
+  too.
+- **For readers of the JSON:** in a `commit-between` answer, `prove` can give the new reason
+  `page-save-undecided` (`blockedBy[].kind`) with an `unknown`. The other questions keep the kind
+  `coverage-incomplete` and say it in `detail`. (`prove` JSON 2.30.0, filtered 2.31.0.) `explain`, `digest`,
+  `query effects` and `fingerprint --routine` can list the same reason in the `reasons` of their coverage.
+  Kept impact answers are built again once.
+- `alsem graph` and `alsem impact` don't follow such an undecided save, nor do the questions about callers,
+  except `callers-have-pending-writes`, which answers `unknown`.
+- `alsem policy check` still passes an undecided save, unless the rule has `requireCoverage: complete`: then
+  it reports the routine (with `onUnknown: fail-open` it doesn't).
+- If the page's source table isn't loaded, the answer is `unknown` instead of `no`.
+- **Not seen yet, so still `no`:**
+  - a row changed by the procedure that calls the saving one, by an earlier trigger of the page (a field set
+    in `OnAfterGetRecord`, an action that only saves), by the code that runs right before the trigger (the
+    base page's `OnAction`, a page extension's `OnAfterAction` that only saves), or through a `var`
+    parameter that is the row under another name;
+  - a save after `Rec.Get`, `Rec.Find` or `Rec.Next` with no change before it, where other code has changed
+    the stored row since or the call loads another row: what the save does then hasn't been measured in the
+    web client;
+  - a save in a page with `PageType = API`.
+
+  For a new row that a page with `DelayedInsert = true` has not inserted yet, only the modify triggers and
+  events are followed.
 
 ### Fixed (ENG-1100: `throws-error` said `unknown` for a dictionary call behind its own check)
 

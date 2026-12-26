@@ -4016,7 +4016,7 @@ fn dispatch_entry_trigger(
 /// loaded app subscribes (as in [`resolve_table_events`]). An event is as certain as the
 /// trigger it follows: `MayRaise` where [`run_trigger_may_not_run`] holds.
 fn page_run_events(page: &ObjectNode, graph: &dyn GraphReads) -> Vec<Route> {
-    use crate::program::resolve::event::{PublisherKind, is_platform_page_event};
+    use crate::program::resolve::event::is_platform_page_event;
     let mut routes = Vec::new();
     for trigger in run_triggers(ObjectKind::Page).map_or(&[][..], |t| t.object) {
         let event = format!("{trigger}event");
@@ -4024,23 +4024,30 @@ fn page_run_events(page: &ObjectNode, graph: &dyn GraphReads) -> Vec<Route> {
             continue;
         }
         let may = run_trigger_may_not_run(ObjectKind::Page, trigger, TriggerLevel::Object);
-        for r in graph.routines_named(&page.id, &event) {
-            if r.publisher_kind == Some(PublisherKind::Platform) {
-                routes.push(Route {
-                    target: RouteTarget::Routine(r.id.clone()),
-                    evidence: tier_evidence(page.tier),
-                    conditions: if may {
-                        vec![Condition::MayRaise]
-                    } else {
-                        vec![]
-                    },
-                    witness: Witness::Platform,
-                    receiver_tier: None,
-                });
-            }
-        }
+        routes.extend(page_event_routes(page, &event, may, graph));
     }
     routes
+}
+
+/// The routes to `page`'s platform event `event`, `MayRaise` where it only `may` be raised.
+pub(crate) fn page_event_routes(
+    page: &ObjectNode,
+    event: &str,
+    may: bool,
+    graph: &dyn GraphReads,
+) -> Vec<Route> {
+    use crate::program::resolve::event::PublisherKind;
+    graph
+        .routines_named(&page.id, event)
+        .filter(|r| r.publisher_kind == Some(PublisherKind::Platform))
+        .map(|r| Route {
+            target: RouteTarget::Routine(r.id.clone()),
+            evidence: tier_evidence(page.tier),
+            conditions: may.then_some(Condition::MayRaise).into_iter().collect(),
+            witness: Witness::Platform,
+            receiver_tier: None,
+        })
+        .collect()
 }
 
 /// ENG-828: the run triggers of every page a run of the pages `targets` shows

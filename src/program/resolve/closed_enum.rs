@@ -578,7 +578,7 @@ fn in_scope(cx: &ClosedEnumCx, name_lc: &str) -> bool {
 }
 
 /// `e` with parentheses removed.
-pub(super) fn unparen(ir: &Ir, mut e: ExprId) -> ExprId {
+pub(crate) fn unparen(ir: &Ir, mut e: ExprId) -> ExprId {
     while let ExprKind::Parenthesized(inner) = &ir.expr(e).kind {
         e = *inner;
     }

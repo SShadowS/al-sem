@@ -382,12 +382,16 @@ impl Classify for FieldNode {
             number,
             conditional,
             access,
+            key_or_flow,
+            plain_validate,
         } = self;
         name_lc.classify(h);
         type_text.classify(h);
         number.classify(h);
         conditional.classify(h);
         access.classify(h);
+        key_or_flow.classify(h);
+        plain_validate.classify(h);
     }
 }
 

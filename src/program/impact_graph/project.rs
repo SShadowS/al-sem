@@ -661,6 +661,10 @@ impl<'a> Builder<'a> {
                 if let Some(cr) = &facts.call_result_record {
                     ops.push((&cr.triggers, &cr.table_events, Conf::Resolved));
                 }
+                // ENG-1126: a page's save, which runs nothing when the value did not change.
+                if let Some(save) = &facts.page_save {
+                    ops.push((&save.triggers, &save.table_events, Conf::OverApprox));
+                }
                 if let Some(FieldRefValidate::Decided {
                     triggers,
                     table_events,

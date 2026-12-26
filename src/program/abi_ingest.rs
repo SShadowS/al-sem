@@ -314,7 +314,12 @@ pub(crate) fn object_kind_from_abi_type(object_type: &str) -> ObjectKind {
 /// like the source-side projection: the raw declared text is carried
 /// verbatim so `ResolveIndex::field_in_table`'s consumer classifies it via
 /// the SAME `classify_type_text` every other declared type goes through.
-fn abi_table_fields(tables: &[AbiTable], object_number: i64, name: &str) -> Vec<FieldNode> {
+fn abi_table_fields(
+    tables: &[AbiTable],
+    object_number: i64,
+    name: &str,
+    is_table: bool,
+) -> Vec<FieldNode> {
     tables
         .iter()
         .find(
@@ -324,16 +329,22 @@ fn abi_table_fields(tables: &[AbiTable], object_number: i64, name: &str) -> Vec<
             },
         )
         .map(|t| {
-            t.fields
-                .iter()
+            let mut fields: Vec<_> = (t.fields.iter())
                 .map(|f| FieldNode {
                     name_lc: f.name.fold_identifier().into(),
                     type_text: f.data_type.as_str().into(),
                     number: Some(f.field_number),
                     conditional: false,
                     access: Access::of_field(f.access.as_deref()),
+                    key_or_flow: f.field_class != "Normal",
+                    plain_validate: false,
                 })
-                .collect()
+                .collect();
+            if is_table {
+                let key = t.keys.first().map(|k| k.field_names.as_slice());
+                crate::program::node_extract::mark_primary_key(&mut fields, key, true);
+            }
+            fields
         })
         .unwrap_or_default()
 }
@@ -690,7 +701,8 @@ fn ingest_abi_objects(
         // used above, since both were built from the identical raw entry and
         // so always carry the same number (or both `0`, matched by name).
         let fields = if matches!(kind, ObjectKind::Table | ObjectKind::TableExtension) {
-            abi_table_fields(&abi.tables, abi_obj.object_number, &abi_obj.name)
+            let is_table = kind == ObjectKind::Table;
+            abi_table_fields(&abi.tables, abi_obj.object_number, &abi_obj.name, is_table)
         } else {
             Vec::new()
         };

@@ -1429,6 +1429,8 @@ pub struct DigestEntryFull {
     pub(crate) lost_unsaid: Option<Arc<crate::engine::l5::literal_reach::lost::LostTable>>,
     /// ENG-1026 ([`crate::engine::l5::digest::DigestEntryResult::ops_run`]).
     pub(crate) ops_run: crate::engine::l5::literal_reach::OpsRun,
+    /// ENG-1126 ([`UnresolvedCone::row_changed_by`]).
+    pub(crate) row_changed_by: Vec<String>,
 }
 
 /// ENG-09: how a human output names a checked run's own commit, whose anchor
@@ -1886,6 +1888,9 @@ pub struct UnresolvedCone {
     /// there (`ResolvedCalls::loaded_only_tables`): a `no` holds only within
     /// the loaded apps. `None` off prove's plan, as `gaps_in_cone`.
     pub any_table_loaded_only: Option<bool>,
+    /// ENG-1126: the procedures that may change a page's row before a save in the cone, which is
+    /// undecided because of them, sorted. Empty off prove's plan.
+    pub row_changed_by: Vec<String>,
 }
 
 /// Count analysis gaps whose subject intersects the visited cone.
@@ -2312,6 +2317,8 @@ pub(crate) struct FinishCx<'t> {
     gap_subjects: Vec<&'t str>,
     natives: std::collections::HashSet<&'t str>,
     fires: std::collections::HashSet<&'t str>,
+    /// ENG-1126: a procedure that leaves a page's save undecided, and the saving routine.
+    row_changed_by: Vec<(&'t str, &'t str)>,
     /// The model the tree was built from: the call sites of the cone items
     /// the tree holds no evidence for ([`FinishCx::site_of`]).
     model: &'t Model,
@@ -2368,6 +2375,22 @@ impl<'t> FinishCx<'t> {
         } else {
             Default::default()
         };
+        let row_changed_by = (model.calls.kept_edges().iter())
+            .filter(|e| {
+                gaps_in_cone
+                    && e.resolution
+                        == crate::program::model::taxonomy::Resolution::Unknown(
+                            crate::program::model::calls::UnknownReason::PageSaveUndecided,
+                        )
+            })
+            .filter_map(|e| {
+                let from = &model.workspace.routines[e.from_ix.get()];
+                Some((
+                    e.unknown_method_name.as_deref()?,
+                    from.stable_routine_id.as_str(),
+                ))
+            })
+            .collect();
         FinishCx {
             tree,
             background_starts: Arc::clone(&model.calls.background_starts),
@@ -2376,6 +2399,7 @@ impl<'t> FinishCx<'t> {
             gap_subjects,
             natives,
             fires,
+            row_changed_by,
             model,
             rows_by_stable: std::sync::OnceLock::new(),
             cone_indexes: std::sync::OnceLock::new(),
@@ -2520,6 +2544,14 @@ impl<'t> FinishCx<'t> {
                                     !only.is_empty()
                                         && c.visited_ids.iter().any(|v| only.contains(v))
                                 }),
+                                row_changed_by: self
+                                    .row_changed_by
+                                    .iter()
+                                    .filter(|(_, r)| c.visited_ids.contains(*r))
+                                    .map(|(name, _)| (*name).to_string())
+                                    .collect::<BTreeSet<_>>()
+                                    .into_iter()
+                                    .collect(),
                                 items: c.items,
                                 traversal: c.traversal,
                             },
@@ -3697,6 +3729,7 @@ pub fn run_digest_query_full_from_entries(
                 not_checked: Default::default(),
                 lost_unsaid: None,
                 ops_run: Default::default(),
+                row_changed_by: Vec::new(),
             });
             continue;
         }
@@ -4028,6 +4061,7 @@ pub fn run_digest_query_full_from_entries(
             not_checked,
             lost_unsaid,
             ops_run,
+            row_changed_by: cone.row_changed_by,
         });
     }
 
@@ -7124,6 +7158,7 @@ pub(crate) mod tests {
             not_checked: Default::default(),
             lost_unsaid: None,
             ops_run: Default::default(),
+            row_changed_by: Vec::new(),
         }
     }
 

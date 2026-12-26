@@ -37,6 +37,7 @@ use crate::program::model::holder_key::canonical;
 use crate::program::model::recref_alias::HolderScope;
 use crate::program::model::workspace::{
     CALL_RESULT_OP_SUFFIX, FIELD_REF_OP_SUFFIX, MEDIA_IMPORT_OP_SUFFIX, ModelRoutine,
+    PAGE_SAVE_OP_SUFFIX,
 };
 
 /// The dataset tail a report or XmlPort run mints on its call site (`program_calls`' `DATASET_OP`).
@@ -356,6 +357,7 @@ pub fn site_keys(id: &str, rows: &[&ModelRoutine]) -> SiteKeys {
             } else if format!("/{tail}") == CALL_RESULT_OP_SUFFIX
                 || format!("/{tail}") == FIELD_REF_OP_SUFFIX
                 || format!("/{tail}") == MEDIA_IMPORT_OP_SUFFIX
+                || format!("/{tail}") == PAGE_SAVE_OP_SUFFIX
             {
                 tails.push((rest.to_string(), format!("{cs_key}/{tail}")));
             }
@@ -529,6 +531,14 @@ mod tests {
                 Vec::new(),
                 false,
             ),
+            record_op(
+                &format!("{R}/cs0{PAGE_SAVE_OP_SUFFIX}"),
+                "Modify",
+                "Rec",
+                None,
+                Vec::new(),
+                false,
+            ),
         ];
         let k = keys(&[&r]);
         let cs = k.get("cs0").unwrap().to_string();
@@ -542,6 +552,7 @@ mod tests {
         assert_eq!(d1, format!("{cs}/ds:insert:xmlport \"x\".item#1"));
         assert_eq!(d2, format!("{cs}/ds:modify:xmlport \"x\".item#0"));
         assert_eq!(k.get("cs0/callresult").unwrap(), format!("{cs}/callresult"));
+        assert_eq!(k.get("cs0/pagesave").unwrap(), format!("{cs}/pagesave"));
     }
 
     /// A keyword run is keyed by kind, method and target, so two runs of different objects are two classes.
