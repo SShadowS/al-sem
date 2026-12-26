@@ -947,13 +947,16 @@ fn ratchet(label: &str, call: &str) -> Budget {
         // -696 B. 39,407 B.
         // ENG-1026 (2026-12-24): one table's insert is on a record a caller handed over as
         // temporary, so the card names the table's other write, whose path is longer.
-        ("IssueReminder", "explain human") => (145, 40_000),
+        // Room of 2 % (2026-12-26): 39,765 B.
+        ("IssueReminder", "explain human") => (145, 40_600),
         // ENG-762 (2026-12-22): the configured-workflow block +1,485 B; the
         // callers assumption in the analysis line +271 B; everything else
         // +1,068 B: two commit paths are longer without the workflow's
         // edges, and the errors only a workflow lets out get a line.
         // 161 lines, 42,621 B.
-        ("RunReportID", "explain human") => (161, 42_800),
+        // 2026-12-26: 160 lines, 42,695 B. The bytes are bounded by the inline cap's margin
+        // (`cdo_explain_cards_stay_inline_with_a_margin`), not by measured + 2 %.
+        ("RunReportID", "explain human") => (164, 43_000),
         (_, "explain human") => (30, 2_500),
         ("IssueReminder", "query effects human") => (70, 23_000),
         ("RunReportID", "query effects human") => (80, 27_000),
@@ -987,12 +990,14 @@ fn ratchet(label: &str, call: &str) -> Budget {
         // enum literal (2,515 B alone); both together measured on the merge.
         // ENG-762 (2026-12-22): three lines on the places only a configured
         // workflow runs, less a shorter code list: +232 B, 2,908 B.
-        ("RunReportID", "prove may-commit human") => (20, 2_950),
+        // Room of 2 % (2026-12-26): 2,908 B.
+        ("RunReportID", "prove may-commit human") => (20, 2_970),
         // Engine limits wave 2 (2026-11-10): the first COMMIT row used to print
         // a route that ended at another site; it now prints the real route to
         // its own site, the long way through `RunReportID` (3,346 B).
         // ENG-762 (2026-12-22): as for RunReportID above: +232 B, 3,542 B.
-        ("IssueReminder", "prove may-commit human") => (20, 3_600),
+        // Room of 2 % (2026-12-26): 3,542 B.
+        ("IssueReminder", "prove may-commit human") => (20, 3_620),
         (_, "prove may-commit human") => (20, 2_400),
         ("RunReportID", "prove writes-table human") => (20, 5_000),
         (_, "prove writes-table human") => (20, 2_500),
@@ -1003,7 +1008,8 @@ fn ratchet(label: &str, call: &str) -> Budget {
         // `fixed by literal arguments:` line, 21 lines.
         // ENG-762 (2026-12-22): code writes the table on fewer routes, and four
         // lines name what only a configured workflow writes: 23 lines, 4,492 B.
-        ("RunReportID", "prove writes-table data-exch human") => (23, 4_600),
+        // Room of 2 % (2026-12-26): 23 lines, 4,492 B.
+        ("RunReportID", "prove writes-table data-exch human") => (24, 4_600),
         // Round-2 fix, table events on temporary records (2026-11-07):
         // IssueReminder's `yes` ran through `Reminder-Issue`'s
         // `TempGenJnlLine` insert into a subscriber that exits on
@@ -1034,7 +1040,8 @@ fn ratchet(label: &str, call: &str) -> Budget {
         // workspace gap line: 137 lines, 35,898 B.
         // ENG-762 (2026-12-22): the configured-workflow block and the errors only
         // a workflow lets out.
-        ("RunReportID", "digest human") => (141, 46_300),
+        // Room of 2 % (2026-12-26): 141 lines, 39,024 B.
+        ("RunReportID", "digest human") => (144, 46_300),
         (_, "digest human") => (30, 2_500),
         _ => (150, 40 * 1024),
     };

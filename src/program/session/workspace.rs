@@ -851,6 +851,9 @@ pub fn write_program(p: &ResolvedProgram, w: &mut dyn std::fmt::Write) -> std::f
                 .map(|(e, only)| (e.index(), *only))
                 .collect();
             table_procedure.sort_unstable();
+            // ENG-1100: so do the reads a table that is not loaded leaves open.
+            let mut unsure_reads: Vec<usize> = v.unsure_reads.iter().map(|e| e.index()).collect();
+            unsure_reads.sort_unstable();
             // ENG-493: so does each extension's list of its base's protected vars.
             let mut inherited: Vec<(usize, Vec<(String, String)>)> = v
                 .inherited_protected
@@ -877,7 +880,7 @@ pub fn write_program(p: &ResolvedProgram, w: &mut dyn std::fmt::Write) -> std::f
                 ids,
                 bare,
                 member,
-                table_procedure,
+                (table_procedure, unsure_reads),
                 inherited,
                 dataitem_rec,
                 v.resolved,
@@ -1169,6 +1172,7 @@ fn tally_resolution(t: &mut crate::engine::census::Tally, r: &FileResolution) {
     t.buf::<ClassifiedEdge>(r.edges.len())
         .buf::<(ObligationId, SiteFacts)>(r.site_facts.len())
         .buf::<al_syntax::ir::ExprId>(r.parenless.len())
+        .buf::<al_syntax::ir::ExprId>(r.unsure_reads.len())
         // ENG-493: the extensions' inherited protected vars (names and types are pooled).
         .buf::<(usize, crate::program::resolve::full::ProtectedVars)>(r.inherited_protected.len())
         .bufs(r.inherited_protected.iter().map(|(_, v)| v))
@@ -1210,6 +1214,7 @@ fn tally_parenless(t: &mut crate::engine::census::Tally, d: &DependencyBodyResol
             crate::program::resolve::full::PlatformVerdict,
         )>(ids.member.len());
         t.buf::<(al_syntax::ir::ExprId, bool)>(ids.table_procedure.len());
+        t.buf::<al_syntax::ir::ExprId>(ids.unsure_reads.len());
         // ENG-493: the extensions' inherited protected vars (names and types are pooled).
         t.buf::<(usize, crate::program::resolve::full::ProtectedVars)>(
             ids.inherited_protected.len(),

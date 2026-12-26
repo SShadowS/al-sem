@@ -582,6 +582,9 @@ pub struct PCallSiteRare {
     /// ENG-345: the platform call raises an error by itself, or may
     /// (`program::model::call_raises`). Set by `program_calls` after resolution.
     pub raises: Option<CallRaises>,
+    /// ENG-1100: a `Dictionary` call whose key an `if` with `ContainsKey` checked
+    /// (`program::body::checked_key`): the key raises no error here.
+    pub key_checked: bool,
     /// ENG-784: the call stands in the condition of its innermost loop. An operation made from
     /// the call (`program_calls`: a base object's protected record, a call's result) reads it,
     /// as the body walk's own operations read `in_until_condition` and `PLoop::condition_ops`.

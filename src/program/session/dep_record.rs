@@ -452,6 +452,7 @@ impl Assembly {
             bare: r.bare_verdicts.into_iter().collect(),
             member: r.member_verdicts.into_iter().collect(),
             table_procedure: r.table_procedure.into_iter().collect(),
+            unsure_reads: r.unsure_reads.into_iter().collect(),
             inherited_protected: r.inherited_protected.into_iter().collect(),
             dataitem_rec: r.dataitem_rec.into_iter().collect(),
             resolved: true,

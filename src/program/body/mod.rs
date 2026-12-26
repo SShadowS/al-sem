@@ -5,6 +5,7 @@
 //! only the shared nesting-depth metric over the projected loops.
 
 pub mod capability;
+mod checked_key;
 pub mod control_context;
 pub mod control_flow;
 #[cfg(test)]
