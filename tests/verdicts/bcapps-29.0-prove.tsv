@@ -10,7 +10,8 @@
 # judge: kraken is an AI judge. 2nd: another one judged the row without seeing the first verdict (30 rows).
 # answer and verdict are those of the last judged answer. fixed_by: the card that made the answer better. Its
 # own change writes the new answer and verdict into the row; a card that is only planned is not named here.
-# last run: al-sem c2c4b3f51, 2026-12-23: no answer had changed.
+# last run: 2026-12-26, al-sem a8c184f2c with ENG-1100, ENG-1090 and ENG-1104: one answer had become worse
+# since al-sem c2c4b3f51, 2026-12-23. CalcBankAccBalance went from no to unknown (ENG-345); ENG-1147 plans the way back.
 question	routine	answer	truth	verdict	cause	judge	fixed_by
 callers-have-pending-writes	Available - Purchase Lines::CreateReservation	unknown	no	SOLVABLE	hub-call	kraken, 2nd agreed	
 callers-have-pending-writes	Cash Flow Setup::GetMLCredentials	yes	yes	WEAK	temp-record	kraken	
@@ -101,7 +102,7 @@ reaches-ui	Sales Order Planning::CalculateDisposalPlan	no	no	RIGHT		kraken, 2nd 
 reaches-ui	Warehouse Activity Line::GetSKU	no	no	RIGHT		kraken, 2nd agreed	
 throws-error	Assisted Company Setup::CreateAccountingPeriod	yes	yes	RIGHT		kraken	
 throws-error	Bank Rec. Line Match Details::PopulateLedgerEntrySubpage	no	no	RIGHT		kraken	
-throws-error	Calc. Running Acc. Balance::CalcBankAccBalance	no	no	RIGHT		kraken, 2nd agreed	
+throws-error	Calc. Running Acc. Balance::CalcBankAccBalance	unknown	no	SOLVABLE	checked-dictionary-add	kraken, 2nd agreed	
 throws-error	Document Line Tracking::FindPurchReturnOrderLinesArchive	yes	no	WEAK	temp-insert-implicit-error	kraken	
 throws-error	GenJnlManagement::OpenJnlBatch	yes	yes	RIGHT		kraken	
 throws-error	Inter. Log Entry Comment Line::SetUpNewLine	no	no	RIGHT		kraken	
