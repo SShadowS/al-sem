@@ -35,12 +35,20 @@ impl Access {
     }
 
     /// ENG-631: a field's access from `workspace::access_of`'s text; `None` when it names
-    /// several (builds differ).
-    pub(crate) fn of_field(text: Option<&str>) -> Option<Access> {
+    /// several (builds differ). ENG-977: `None` too when `moved` ([`Access::is_moved`]).
+    pub(crate) fn of_field(text: Option<&str>, moved: bool) -> Option<Access> {
         match text {
+            _ if moved => None,
             Some(several) if several.contains(',') => None,
             one => Some(Access::from_modifier(one)),
         }
+    }
+
+    /// ENG-977: whether a field's `ObsoleteState` text says that it moved to another app. alc
+    /// (18.1.43, 30.0.47) goes past such a field for a bare name; it takes a `Removed`,
+    /// `Pending` or `PendingMove` one.
+    pub(crate) fn is_moved(obsolete_state: &str) -> bool {
+        obsolete_state.trim().eq_fold_identifier("moved")
     }
 }
 
@@ -334,7 +342,8 @@ pub struct FieldNode {
     /// symbols (one build).
     pub conditional: bool,
     /// ENG-631: the field's `Access` (`Public` when it declares none), `None` when builds
-    /// differ. A bare name goes past a field its caller cannot see.
+    /// differ or the field moved ([`Access::is_moved`]). A bare name goes past a field its
+    /// caller cannot see.
     pub access: Option<Access>,
     /// ENG-1126: the field may belong to its table's primary key ([`mark_primary_key`]), or is a
     /// FlowField or a FlowFilter, which the row doesn't store.
@@ -1364,6 +1373,7 @@ pub fn extract_nodes(
                     conditional: f.conditional,
                     access: Access::of_field(
                         crate::program::model::workspace::access_of(&f.access).as_deref(),
+                        f.obsolete_state.iter().any(|s| Access::is_moved(s)),
                     ),
                     key_or_flow: f.field_class != "Normal",
                     plain_validate: false,

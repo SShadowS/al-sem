@@ -1809,7 +1809,10 @@ fn table_field_takes_name(
     ) {
         return None;
     }
-    Some(index.table_scope_field_in_every_build(graph, from, table, name_lc))
+    Some(
+        crate::program::resolve::resolver::extension_app_seen(&owner, table, from.id.app, graph)
+            && index.table_scope_field_in_every_build(graph, from, table, name_lc),
+    )
 }
 
 /// ENG-682: whether a column of `query` takes the member name `name_lc` read without parentheses

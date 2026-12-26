@@ -488,6 +488,25 @@ All of these are in 3.1.0 too.
 - **Known limits** in a runtime package: an object's `InherentCommitBehavior` still doesn't count, nor do
   `[CommitBehavior]` and `[ErrorBehavior]` on a `local` procedure, which the package's symbols don't list.
 
+### Fixed (ENG-977: on a page, an overload was picked by a global where AL takes the source table's field)
+
+- A page global and a field of the page's source table can have the same name. Where that name is an argument of an
+  overloaded call (`Log.Add(Amount)`), AL picks the overload by the field's type. al-sem took the global's, so
+  `prove` could give a firm `no` for what the called procedure does, and a firm `yes` for what the other one does.
+- Where the field is not sure, neither overload is a firm answer: a field that only some builds have, one from an app
+  loaded below the version required, a field that moved to another app (`ObsoleteState = Moved`), a procedure of the
+  table with that name, or an `implicitwith` pragma that stands in an `#if` before the page.
+- The same goes for a field that a table extension adds, when the page's app does not name the extension's app as a
+  dependency itself but reaches it through another app. AL sees such a field only if that other app propagates its
+  dependencies, and al-sem does not read that setting. For such a field, and for a moved one, a name that a
+  procedure has too (`T := Amount;`) was read as the field, so `prove` could give a firm `no` for what the
+  procedure does. It is now `unknown`.
+- The global still takes the name where AL lets it: with `NoImplicitWith` or `#pragma implicitwith disable`, and
+  beside a field the page can't see (`Access = Local`). Parameters, local variables and named return values come
+  before the field, as before.
+- **Known limits:** page extensions still read the global, and so does a page whose source table is not known. The
+  same goes for an element of a global array, and for a global before the dot (`Buffer.Insert()`).
+
 ### Fixed (ENG-1099: an app loaded without source may open a page by its number)
 
 - `prove callers-intercept-errors --no-dependents` said `no` for page code although our code hands the page's

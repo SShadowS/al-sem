@@ -281,6 +281,8 @@ pub struct AbiField {
     /// ENG-163 (Fable r16): the symbols' `Access` property, lowercased, when
     /// not `Public` (`workspace::access_of`).
     pub access: Option<String>,
+    /// ENG-977: the field moved to another app (`Access::is_moved`).
+    pub moved: bool,
 }
 
 /// An ABI key — references fields by name; index is array position.
@@ -1288,6 +1290,7 @@ fn parse_field(f: &RawField) -> AbiField {
     let mut members_property = None;
     let mut option_captions = Vec::new();
     let mut access = None;
+    let mut moved = false;
     for p in f.properties.clone().unwrap_or_default().iter() {
         let name = p.name.clone().unwrap_or_default().fold_identifier();
         if name == "calcformula" {
@@ -1307,6 +1310,11 @@ fn parse_field(f: &RawField) -> AbiField {
         if name == "access" {
             access =
                 crate::program::model::workspace::access_of(&[p.value.clone().unwrap_or_default()]);
+        }
+        if name == "obsoletestate" {
+            moved = crate::program::node_extract::Access::is_moved(
+                p.value.as_deref().unwrap_or_default(),
+            );
         }
         if name == "fieldclass" {
             let v = p.value.clone().unwrap_or_default().fold_identifier();
@@ -1334,6 +1342,7 @@ fn parse_field(f: &RawField) -> AbiField {
         option_members: option_members_of(f.type_definition.as_ref(), members_property.as_deref()),
         option_captions,
         access,
+        moved,
     }
 }
 

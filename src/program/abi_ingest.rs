@@ -340,7 +340,7 @@ fn abi_table_fields(
                     type_text: f.data_type.as_str().into(),
                     number: Some(f.field_number),
                     conditional: false,
-                    access: Access::of_field(f.access.as_deref()),
+                    access: Access::of_field(f.access.as_deref(), f.moved),
                     key_or_flow: f.field_class != "Normal",
                     plain_validate: false,
                 })
@@ -2257,6 +2257,7 @@ codeunit 50900 "Subscriber CU"
                             option_members: Vec::new(),
                             option_captions: Vec::new(),
                             access: None,
+                            moved: false,
                         },
                         AbiField {
                             field_number: 2,
@@ -2273,6 +2274,7 @@ codeunit 50900 "Subscriber CU"
                             option_members: Vec::new(),
                             option_captions: Vec::new(),
                             access: None,
+                            moved: false,
                         },
                     ],
                     keys: vec![],
