@@ -1184,6 +1184,13 @@ struct EventsChainsCli {
 
 /// `DiffCli` — arguments for `alsem diff <old> <new>`.
 #[derive(Parser)]
+#[command(after_help = "Exit codes:
+  0  no finding at or above --fail-on (or no --fail-on)
+  1  a finding at or above --fail-on; also sides that can't be read or compared, a --renames file
+     that can't be read, an error under --strict, incomplete coverage under --coverage-policy strict,
+     or an unknown --format, --coverage-policy or --fail-on value
+  2  a request diff can't answer, such as --fail-on high with --entry, --entry-kind or --raises,
+     or an unknown flag: no diff was made")]
 struct DiffCli {
     /// Old side: a snapshot file (.json/.cbor/.cbor.gz) or a workspace directory.
     old: String,
@@ -1208,7 +1215,9 @@ struct DiffCli {
     #[arg(long = "renames")]
     renames: Option<String>,
 
-    /// Exit 1 if any finding is at/above this severity: critical|high|medium|low|info.
+    /// Exit 1 if any finding is at/above this severity: critical|high|medium|low|info. The raise
+    /// view (--entry, --entry-kind, --raises) reports `medium` at most and refuses the two above
+    /// it (exit 2).
     #[arg(long = "fail-on")]
     fail_on: Option<String>,
 
@@ -1251,7 +1260,7 @@ struct DiffCli {
   0  no finding at or above --fail-on (or no --fail-on)
   1  a finding at or above --fail-on
   2  the analysis failed, its report could not be written, or a flag is unknown
-  3  a setting that can't work, such as an unknown check: nothing was analyzed
+  3  a setting that can't work, such as an unknown check: no report, and no file was written
   4  --require-dependencies: some code or calls could not be read or resolved")]
 struct AnalyzeCli {
     /// Path to the AL workspace root.

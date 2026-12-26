@@ -190,8 +190,11 @@ pub fn check_fail_on(
     let plain = |c: char| c.is_alphanumeric() || "/._-:".contains(c);
     let quoted = |path: &str| match path.chars().all(plain) {
         true => path.to_string(),
-        // A Windows path holds no `"`, but one that ends in `\` would escape the closing quote.
-        false if cfg!(windows) => format!("\"{}\"", path.trim_end_matches('\\')),
+        // A Windows path holds no `"`, but a `\` at its end would escape the closing quote, unless doubled.
+        false if cfg!(windows) => {
+            let end = &path[path.trim_end_matches('\\').len()..];
+            format!("\"{path}{end}\"")
+        }
         false => format!("'{}'", path.replace('\'', r"'\''")),
     };
     let run = format!(

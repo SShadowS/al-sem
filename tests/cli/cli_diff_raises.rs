@@ -742,7 +742,36 @@ fn fatal_preflight_exits_1() {
     assert!(!text.contains("no change"), "{text}");
 }
 
-/// The refusals (exit 2, before any build): strict coverage, sarif, a member
+/// The plain diff can report `critical` (a public procedure is gone), so it takes the two levels
+/// that the raise view refuses.
+#[test]
+fn the_plain_diff_takes_every_fail_on_level() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let side = |name: &str, gone: &str| {
+        let ws = dir.path().join(name);
+        std::fs::create_dir(&ws).expect("create a side");
+        std::fs::write(
+            ws.join("app.json"),
+            r#"{"id":"11111111-0000-0000-0000-000000001164","name":"P","publisher":"p","version":"1.0.0.0"}"#,
+        )
+        .expect("write app.json");
+        let code = format!("codeunit 50100 A {{ procedure Stays() begin end; {gone} }}");
+        std::fs::write(ws.join("a.al"), code).expect("write a.al");
+        ws.to_string_lossy().to_string()
+    };
+    let old = side("old", "procedure Gone() begin end;");
+    let new = side("new", "");
+    for level in [Severity::High, Severity::Critical] {
+        let plain = RaiseArgs::default();
+        let policy = CoveragePolicy::Loose;
+        let o = run_with(&old, &new, &plain, "json", policy, None, Some(level));
+        assert_eq!((o.error_message, o.exit_code), (None, 1), "{level:?}");
+        let same = run_with(&old, &old, &plain, "json", policy, None, Some(level));
+        assert_eq!((same.error_message, same.exit_code), (None, 0), "{level:?}");
+    }
+}
+
+/// The refusals (exit 2, before any build): a `--fail-on` above `medium`, strict coverage, sarif, a member
 /// form on two files, `--cross-app` with a file side or without the view, an
 /// unknown root kind, an ambiguous selector, and an `old=new` pair that
 /// `--renames` states otherwise.
@@ -780,6 +809,19 @@ fn refusals() {
         ),
         "strict drops it",
     );
+    // ENG-1164: levels the view never reports, for each flag that asks for it.
+    let all = RaiseArgs {
+        raises: true,
+        ..RaiseArgs::default()
+    };
+    for (level, name) in [(Severity::High, "high"), (Severity::Critical, "critical")] {
+        for raise in [&send, &kinds(&["trigger-page"]), &all] {
+            refuse(
+                run_with(&old, &new, raise, "human", loose, None, Some(level)),
+                &format!("--fail-on {name} would always pass; use --fail-on medium"),
+            );
+        }
+    }
     refuse(run(&old, &new, &send, "sarif"), "no sarif form");
     refuse(run(&old_file, &new_file, &member, "human"), "member form");
     refuse(run(&old_file, &new, &cross, "human"), "two workspace sides");
