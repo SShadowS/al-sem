@@ -429,6 +429,7 @@ mod cli_prove_literal_error_guards;
 mod cli_prove_literal_routes;
 mod cli_prove_loaded_subscribers;
 mod cli_prove_lost_table;
+mod cli_prove_page_save;
 mod cli_prove_platform_natives;
 mod cli_prove_publisher_scoped;
 mod cli_prove_quoted_field_trigger;

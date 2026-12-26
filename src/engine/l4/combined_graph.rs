@@ -484,6 +484,16 @@ pub(crate) fn assemble(
                     uncertainty: simple_uncertainty_op(RECORD_TABLE_UNRESOLVED, &ce.operation_id),
                 });
             }
+            if ce.resolution
+                == Resolution::Unknown(
+                    crate::program::model::calls::UnknownReason::PageSaveUndecided,
+                )
+            {
+                uncertainty_edges.push(UncertaintyEdge {
+                    from: ce.from.clone(),
+                    uncertainty: simple_uncertainty_cs(PAGE_SAVE_UNDECIDED, &ce.callsite_id),
+                });
+            }
             continue;
         }
         // ENG-382: an undecided site is unknown code of its own kind, keyed by the site.
@@ -695,6 +705,10 @@ pub(crate) const UNREADABLE_SUBSCRIBER: &str = "unreadable-event-subscriber";
 /// run any table's triggers and table events, so every answer through it is
 /// `unknown`, never a definite `no`.
 pub(crate) const RECORD_TABLE_UNRESOLVED: &str = "record-table-unresolved";
+
+/// ENG-1126: the uncertainty kind of a page that saves its row from code where it is not known
+/// whether the row has an unsaved change (`UnknownReason::PageSaveUndecided`).
+pub(crate) const PAGE_SAVE_UNDECIDED: &str = "page-save-undecided";
 
 /// The uncertainty kind of a call site whose spelling names a platform call the
 /// resolver could not bind (ENG-382, `UnknownReason::BindingUndecided`): the

@@ -8,6 +8,7 @@ pub mod build;
 pub mod dep_cache;
 pub mod dep_summary;
 pub mod expression_calls;
+mod field_trigger;
 pub mod graph;
 pub mod graphify_export;
 pub mod impact_graph;

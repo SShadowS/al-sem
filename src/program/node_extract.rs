@@ -336,6 +336,32 @@ pub struct FieldNode {
     /// ENG-631: the field's `Access` (`Public` when it declares none), `None` when builds
     /// differ. A bare name goes past a field its caller cannot see.
     pub access: Option<Access>,
+    /// ENG-1126: the field may belong to its table's primary key ([`mark_primary_key`]), or is a
+    /// FlowField or a FlowFilter, which the row doesn't store.
+    pub key_or_flow: bool,
+    /// ENG-1126: the field has no `OnValidate` in the table, or one that surely does nothing to the
+    /// row but read it and set fields outside the key ([`crate::program::field_trigger`]). Never of a
+    /// field from symbols, which name no triggers.
+    pub plain_validate: bool,
+}
+
+/// Marks which of a table's `fields` may belong to its primary key: the `first` key it declares. If it
+/// declares none, the compiler accepts that and its symbols name no key either, so the first field and
+/// the one with the lowest number count. Every field does where the key is not `sure`, or names
+/// something else than these fields.
+pub(crate) fn mark_primary_key(fields: &mut [FieldNode], first: Option<&[String]>, sure: bool) {
+    let is = |f: &FieldNode, k: &String| k.eq_fold_identifier(&f.name_lc);
+    let known =
+        |key: &[String]| !key.is_empty() && key.iter().all(|k| fields.iter().any(|f| is(f, k)));
+    let sure = sure && first.is_none_or(known);
+    let lowest = fields.iter().filter_map(|f| f.number).min();
+    for (i, f) in fields.iter_mut().enumerate() {
+        f.key_or_flow |= !sure
+            || match first {
+                Some(key) => key.iter().any(|k| is(f, k)),
+                None => i == 0 || f.number == lowest,
+            };
+    }
 }
 
 /// An interface reference (`implements` entry, `extends` base; ENG-152): the
@@ -1328,7 +1354,7 @@ pub fn extract_nodes(
         // `f.name` is already unquoted (`lower_field`'s `ident_text`, mirrors
         // `RoutineDecl.name`), so only lowercasing is needed here — the same
         // convention `RoutineNode::id.name_lc` uses for routine names.
-        let fields = if matches!(obj.kind, ObjectKind::Table | ObjectKind::TableExtension) {
+        let mut fields = if matches!(obj.kind, ObjectKind::Table | ObjectKind::TableExtension) {
             obj.fields
                 .iter()
                 .map(|f| FieldNode {
@@ -1339,11 +1365,23 @@ pub fn extract_nodes(
                     access: Access::of_field(
                         crate::program::model::workspace::access_of(&f.access).as_deref(),
                     ),
+                    key_or_flow: f.field_class != "Normal",
+                    plain_validate: false,
                 })
                 .collect()
         } else {
             Vec::new()
         };
+        // An extension can't change the key of its table.
+        if obj.kind == ObjectKind::Table {
+            let sure = file.parse_status == ParseStatus::Clean
+                && match obj.keys_conditional.first() {
+                    Some(conditional) => !conditional,
+                    None => obj.fields.iter().all(|f| !f.conditional),
+                };
+            mark_primary_key(&mut fields, obj.keys.first().map(Vec::as_slice), sure);
+            crate::program::field_trigger::mark_plain_validates(file, obj, &mut fields);
+        }
 
         // Report dataitems — Report/ReportExtension only, document order (Task 1,
         // dataitem-receivers plan). `d.0`/`d.1` are already outer-quote-stripped
@@ -1635,6 +1673,8 @@ pub(crate) mod test_fixtures {
                 number: Some(1),
                 conditional: false,
                 access: Some(Access::Public),
+                key_or_flow: true,
+                plain_validate: true,
             }],
             dataitems: vec![DataitemNode {
                 name_lc: "customer".into(),

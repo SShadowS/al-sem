@@ -1536,6 +1536,35 @@ struct CallerFacts {
     writes: BTreeSet<String>,
 }
 
+/// When a page's save runs a routine; the write comes just before [`Self::After`].
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum PageSavePhase {
+    Page,
+    Before,
+    Table,
+    ExtensionAfter,
+    After,
+}
+
+impl PageSavePhase {
+    /// Of a trigger of the table or an extension of it, by its folded name.
+    fn of_table_trigger(name: &str) -> Self {
+        match name {
+            "onaftermodify" => Self::ExtensionAfter,
+            _ => Self::Table,
+        }
+    }
+
+    /// Of a platform event by its folded name; one of the page's own runs with its trigger.
+    fn of_event(name: &str) -> Self {
+        match name {
+            "onbeforemodifyevent" => Self::Before,
+            "onaftermodifyevent" => Self::After,
+            _ => Self::Page,
+        }
+    }
+}
+
 /// A source unit and a 1-based line.
 type Place = Option<(String, u32)>;
 
@@ -2978,7 +3007,77 @@ impl<'a, 'c> Visitor<'a, 'c> {
         };
         let mut inside = Vec::new();
         let ix = self.ix;
+        // ENG-1126: a page's save runs, in this order, the page's own code, the table's "before"
+        // event, the table's trigger, the write, and the "after" event, as measured in a web
+        // client: only the last has the save's own write open. A table extension's `OnAfterModify`
+        // was measured under code's own `Modify` alone, where the row is written before it.
+        let page_save = (ops.iter().copied()).find(|o| {
+            o.id.ends_with(crate::program::model::workspace::PAGE_SAVE_OP_SUFFIX)
+        });
+        let phase = |to: &str| {
+            let event = ix
+                .table_events_of(&r.id)
+                .iter()
+                .find(|e| e.to == to && statement_site(e.site) == target_site)
+                .and_then(|e| e.event?.event_id.split_once("/event/"));
+            if let Some((_, name)) = event {
+                return PageSavePhase::of_event(name);
+            }
+            let Some(t) = ix.by_id.get(to) else {
+                return PageSavePhase::Page;
+            };
+            let of_table = (ix.objects.get(t.object_id.as_str()))
+                .is_some_and(|o| o.object_type.fold_identifier().starts_with("table"));
+            // Else the page's own trigger, or a subscriber to the page's own event.
+            if of_table && !has_attr(t, "EventSubscriber") {
+                PageSavePhase::of_table_trigger(&t.name.fold_identifier())
+            } else {
+                PageSavePhase::Page
+            }
+        };
+        // The site runs a trigger, or an event's publisher, whose subscriber is below it.
+        let own_phase = match &g.nodes[st.to as usize] {
+            crate::program::impact_graph::project::Key::Routine(id) => {
+                if is_page_kind(id.object.kind) {
+                    PageSavePhase::Page
+                } else if st.via() == "tableEvent" {
+                    PageSavePhase::of_event(id.name_lc.as_str())
+                } else {
+                    PageSavePhase::of_table_trigger(id.name_lc.as_str())
+                }
+            }
+            _ => PageSavePhase::Table,
+        };
+        let before_the_write = page_save.is_some() && own_phase != PageSavePhase::After;
         let handed = self.cx.handed;
+        let save_writes = page_save.is_some_and(|o| {
+            Handed::of(o.temp_state.get(r), &r.id, Some(&handed)) != Handed::Temporary
+        });
+        // The caller's forward sites and its unresolved sites, once per caller row.
+        let facts = self.caller_facts(c, r);
+        let cx = self.cx;
+        let may_commit = |to: &str| {
+            use crate::engine::l4::cone_derived::{MAY_COMMIT, RUN_COMMITS, XPart};
+            let cone = cx.cone_derived.code_and_arms();
+            cx.unknown.is_some_and(|u| u.reach.contains(to))
+                || cone.code.may_commit_any(to)
+                || cone.arms.conditional_flags_of(to) & MAY_COMMIT != 0
+                || cone.arms.x_kinds(to, XPart::OnlyX) & RUN_COMMITS != 0
+        };
+        let unseen = page_save.is_some_and(|o| {
+            let open = cx.unknown.and_then(|u| u.open_ops);
+            open.is_some_and(|ops| ops.contains(o.id.as_str()))
+        });
+        // An extension's `OnAfterModify` may have committed the write before the "after" event, one
+        // that isn't loaded too.
+        let committed = page_save.is_some()
+            && own_phase == PageSavePhase::After
+            && (unseen
+                || facts.fwd.iter().any(|(s, to)| {
+                    s.as_deref().map(statement_site) == Some(target_site)
+                        && phase(to) == PageSavePhase::ExtensionAfter
+                        && may_commit(to)
+                }));
         for &ro in &ops {
             let Boundary::TriggerOf { op } = st.boundary else {
                 break;
@@ -2992,7 +3091,7 @@ impl<'a, 'c> Visitor<'a, 'c> {
             } else {
                 own.contains(ro.id.as_str())
             };
-            if !raises {
+            if !raises || before_the_write || committed {
                 continue;
             }
             if ["insert", "modify", "delete", "rename"].contains(&op_name.as_str()) {
@@ -3058,9 +3157,7 @@ impl<'a, 'c> Visitor<'a, 'c> {
                 at.clone(),
             );
         }
-        // The caller's forward sites (for its callees' cone writes) and its
-        // unresolved sites, once per caller row.
-        let facts = self.caller_facts(c, r);
+        // For its callees' cone writes too.
         let fwd_own = &facts.fwd;
         let mut fwd: ForwardSites<'_> = HashMap::new();
         fwd.insert(
@@ -3116,12 +3213,61 @@ impl<'a, 'c> Visitor<'a, 'c> {
             );
             // ENG-382 review: with no order read, unknown code in this frame may have ended
             // what the frames above opened.
-            if !may_ids.is_empty() {
+            if !may_ids.is_empty() || page_save.is_some() {
                 bits |= UNCERTAIN;
             }
             return SiteEval { stop: None, bits };
         }
-        if bits & PENDING == 0
+        if page_save.is_some() && bits & PENDING == 0 {
+            // What else the save runs may have run first, and written or committed.
+            let on_path = match self.parent.get(&from) {
+                Some((child, _)) if triggers.is_empty() => self.ix.rows_of(g, child.node),
+                _ => triggers.clone(),
+            };
+            let earlier: BTreeSet<&str> = fwd_own
+                .iter()
+                .filter(|(s, to)| {
+                    s.as_deref().map(statement_site) == Some(target_site)
+                        && !on_path.iter().any(|t| t.id == *to)
+                        && phase(to) <= own_phase
+                })
+                .map(|(_, to)| to.as_str())
+                .collect();
+            for to in earlier {
+                let unknown = self.cx.unknown.is_some_and(|u| u.reach.contains(to));
+                if may_commit(to) {
+                    bits |= UNCERTAIN;
+                }
+                if unknown || self.may_write(to) {
+                    let who = ix.by_id.get(to).map_or("a trigger", |t| t.name.as_str());
+                    self.block(
+                        "effects-incomplete",
+                        format!("{display}#{target_site}~{to}"),
+                        format!(
+                            "{display}: {who}, which the same page save runs, may write before it"
+                        ),
+                        at.clone(),
+                    );
+                }
+            }
+            if unseen {
+                bits |= UNCERTAIN;
+                self.block(
+                    "effects-incomplete",
+                    format!("{display}#{target_site}~unseen"),
+                    format!("{display}: its page save may run code that is not loaded first"),
+                    at.clone(),
+                );
+            }
+            if own_phase >= PageSavePhase::ExtensionAfter && save_writes {
+                self.block(
+                    "effects-incomplete",
+                    format!("{display}#{target_site}~written"),
+                    format!("{display}: its page save may have written the row already"),
+                    at.clone(),
+                );
+            }
+        } else if bits & PENDING == 0
             && matches!(st.boundary, Boundary::TriggerOf { .. })
             && st.via() != "tableEvent"
         {
@@ -3432,7 +3578,8 @@ impl<'a, 'c> Visitor<'a, 'c> {
                                 .unknown
                                 .is_some_and(|u| u.reach.contains(to.as_str())))
                 });
-            let left = from.ext & LATER != 0 || beside;
+            // The page's save writes after what it runs first: open in the next pass.
+            let left = from.ext & LATER != 0 || beside || before_the_write && save_writes;
             // `DeleteAll`, `ModifyAll` and an import run the trigger once per record.
             let per_record = matches!(st.boundary, Boundary::TriggerOf { .. })
                 && ops.iter().any(|o| {

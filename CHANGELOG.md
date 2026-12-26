@@ -20,7 +20,7 @@ today:
 1. Once, and commit `alsem-baseline.json`:
 
    ```bash
-   CHECKS=d1-db-op-in-loop,d2-event-fanout-in-loop,d7-recursive-event-expansion,d10-self-modifying-loop,d13-cross-app-internal-call,d16-obsolete-routine-call,d33-unfiltered-bulk-write,d34-commit-in-loop,d35-commit-in-event-subscriber,d38-subscriber-to-obsolete-event,d41-transitive-filter-loss,d43-event-ishandled-skip,d52-bulk-write-param-no-temp-guard,d55-event-publish-in-loop
+   CHECKS=d1-db-op-in-loop,d2-event-fanout-in-loop,d7-recursive-event-expansion,d10-self-modifying-loop,d16-obsolete-routine-call,d33-unfiltered-bulk-write,d34-commit-in-loop,d35-commit-in-event-subscriber,d38-subscriber-to-obsolete-event,d41-transitive-filter-loss,d43-event-ishandled-skip,d52-bulk-write-param-no-temp-guard,d55-event-publish-in-loop
    alsem analyze <workspace> --detector $CHECKS --baseline alsem-baseline.json --update-baseline
    ```
 
@@ -31,10 +31,25 @@ today:
    ```
 
 - These are the checks that a plain run of alsem 3.1.0 did and that could report `high` or `critical`.
-  `d53-ignored-tryfunction-result` is missing because it is gone: what it reported was not a fault.
+  Two are missing: `d53-ignored-tryfunction-result` is gone, since what it reported was not a fault, and
+  `d13-cross-app-internal-call` finds nothing in code that compiles (ENG-1085).
 - The gate is stricter than before: it also stops on a new finding of these checks that 3.1.0 called `medium`. alsem no
   longer tells the two apart.
+- **Did your build use `--fail-on medium`?** Then use this longer list in both steps. It adds the checks that gave at most
+  `medium` in alsem 3.1.0: 14 that a plain run no longer does, and d29 and d60, which it still does but which must be
+  named here too, since `--detector` runs only what it names. All of them can still report `medium`.
+
+  ```bash
+  CHECKS=d1-db-op-in-loop,d2-event-fanout-in-loop,d3-missing-setloadfields,d4-repeated-lookup-in-loop,d7-recursive-event-expansion,d10-self-modifying-loop,d11-modify-without-get,d16-obsolete-routine-call,d21-read-without-load,d22-flowfield-without-calcfields,d29-subscriber-modify-on-event-record,d33-unfiltered-bulk-write,d34-commit-in-loop,d34-commit-in-callee,d35-commit-in-event-subscriber,d37-validate-without-persist,d38-subscriber-to-obsolete-event,d39-record-left-dirty-across-chain,d41-transitive-filter-loss,d43-event-ishandled-skip,d44-event-multi-subscriber-overlap,d52-bulk-write-param-no-temp-guard,d54-publish-in-tryfunction-cone,d55-event-publish-in-loop,d56-clone-before-write-in-loop,d57-singleinstance-growing-state,d58-query-filter-after-open,d59-integrationevent-var-boolean-guard,d60-upgrade-loop-should-be-datatransfer
+  ```
+
 - Write a baseline file from alsem 3.1.0 again: every d1 finding has a new fingerprint (ENG-1024).
+
+**A run that passed can now fail.** `alsem policy check` ends with exit code 1 when an entry of `roots.config.json` is
+wrong (ENG-1108). Every command stops when the workspace declares one object twice outside `#if`; `analyze` ends with
+exit code 2 (ENG-268). A build that reads the violations of `policy check` can find new ones: a rule with
+`requireCoverage: complete` and `onUnknown: fail-closed` (the default) can now report a routine it passed before
+(ENG-283). The command itself still ends with exit code 0 when it finds violations.
 
 **What a program reads wrong without an error, if it does not check version numbers or was written for 3.1.0:**
 
@@ -48,30 +63,48 @@ today:
   `assumedUnseenCode` with kinds such as `unloaded-app-opens-page` and `collects-errors-further-up` (a loaded
   procedure collects the error if the user came to the page from there).
 - `prove`: more answers are `unknown`, with new kinds of blocker such as `configured-dispatch` and
-  `error-may-be-collected`. An `unknown` is not a `no`.
+  `error-may-be-collected`. An `unknown` is not a `no`. One case: a routine that saves a page's row, or calls one that
+  does, when al-sem can't decide what the save runs. Every question about what the routine does, such as `may-commit`,
+  `throws-error` or `writes-table` for any table, then says `unknown` where it said `no` (ENG-1126).
 
 **Version numbers**, from alsem 3.1.0 to this one (the entries below name steps in between):
 
 | Document | alsem 3.1.0 | now |
 |---|---|---|
 | `analyze` / with `--with-evidence` | 1.0.0 / 2.0.0 | **3.0.0 / 3.1.0** |
-| `prove` / with a filter | 2.11.0 / 2.12.0 | 2.28.0 / 2.29.0 |
+| `prove` / with a filter | 2.11.0 / 2.12.0 | 2.30.0 / 2.31.0 |
 | `query` (`--schema 4`, `3`) | 5.0.0 (4.0.0, 3.12.0) | 5.1.0 (4.2.0, 3.15.0) |
 | `digest` (`--schema 4`, `3`, `2`) | 5.0.0 (4.0.0, 3.3.0, 2.3.0) | 5.2.0 (4.3.0, 3.6.0, 2.6.0) |
 | `explain` | `al-sem.explain/4` | `al-sem.explain/5` |
 | `fingerprint --routine` | 2.0.0 | 2.1.0 |
-| snapshot file | 5 | 6 (5 is still read) |
+| snapshot file (`payload.snapshotSchemaVersion`) | 5 | 6 (5 is still read) |
 | `diff-report` | 1.0.0 | 1.1.0 |
 | `graph` | 1 | 1 |
 
+The older documents that `--schema` writes stay in 4.0.0. A later version removes them.
+
 ### Known limits
 
-alsem 3.1.0 gave the same answers where it was asked, which is all of these but the two marked "not asked of 3.1.0".
+These are the wrong answers we know of; there may be others. alsem 3.1.0 gave the same answers where it was asked. A
+line says so where it was not asked, or where it answered right.
 
 **`prove` can say `no` where that is not certain:**
 
-- It doesn't see what a page save (`SaveRecord`, `Update()`, `Update(true)`) writes or which triggers it runs.
-  `policy check` passes there too (ENG-1126, ENG-1133).
+- **`callers-have-pending-writes` can give a wrong `no` in the triggers of a table and its extensions when a user saves or
+  deletes a row on a page** (a save by code is ENG-1126). A write is open there: one that the page's `OnInsertRecord`,
+  `OnModifyRecord` or `OnDeleteRecord` or a subscriber of its event made just before, or, in an extension's `OnAfter…`
+  trigger, the saved row itself. This happens with `--no-dependents`, and without it when the table and the code are
+  internal and the page can't be extended. An app that depends on yours can still subscribe to that page's event. So
+  don't rely on such a `no` for a table trigger that can run from a page, nor for what it calls. The `no` is also wrong
+  when code writes something and then saves the page in a way al-sem can't decide (ENG-344).
+- With a `roots.config.json` in the workspace, `callers-may-run-noninteractive` can give a wrong `no` for code that a
+  table's trigger or a field's `OnValidate` runs when a web request writes through an API page. Without that file the
+  answer is `unknown` (ENG-344).
+- When code changes a field of the page's row before the save, in a trigger that runs as the row is read
+  (`OnAfterGetRecord`, `OnAfterGetCurrRecord`), and another trigger such as `OnDeleteRecord` then saves the page, it
+  doesn't follow the modify triggers. The same when the row was read again after somebody else changed it, and for the
+  insert triggers of a new row with `DelayedInsert`. The entry of ENG-1126 lists more such cases under "Not seen yet"
+  (ENG-1133; only the first case was asked of 3.1.0).
 - A procedure of your own that is called without parentheses and whose result is read further, such as `Names.Count`,
   is not followed (ENG-676).
 - A call in the second index of an array, such as `M[1, SaveAll()]`, is not followed (ENG-1136).
@@ -86,17 +119,162 @@ alsem 3.1.0 gave the same answers where it was asked, which is all of these but 
 - `callers-intercept-errors` doesn't find every procedure that collects errors and opens the page: not one in a
   dependency's code that the model didn't need, not one that leads to a lookup or drill-down page the client opens by
   itself, and not one over a call whose caller alsem can't name (ENG-1144; not asked of 3.1.0).
+- `callers-have-pending-writes` doesn't count `TaskScheduler.CreateTask`, though Business Central opens a write
+  transaction for it (ENG-956).
+- `callers-have-pending-writes` doesn't see that a procedure called in a loop may have written itself in an earlier pass
+  (ENG-1036).
+- `callers-have-pending-writes` doesn't count a write that a table event's subscriber makes when a dependency's code
+  inserts a temporary record or validates a field before it calls yours (ENG-927).
+- `callers-have-pending-writes` doesn't look at what a page's row triggers wrote before. In a list, what
+  `OnAfterGetRecord` wrote for one row is still pending when it runs for the next (measured in the web client), so a
+  `no` there can be wrong. Whether `OnAfterGetRecord` and `OnAfterGetCurrRecord` share a transaction is not measured, so
+  a `no` between those two may be wrong as well (ENG-1111).
+- `writes-table` can miss a write when an `#if` inside another `#if` declares the same record array, or the same
+  protected variable of a base page, once as temporary and once as stored (ENG-1019).
+- `throws-error` doesn't know that Business Central refuses a `Commit` while a table is marked by `Consistent(false)`
+  (ENG-524), nor that a checked `Codeunit.Run` fails when the codeunit ends with such a mark (ENG-562).
 
 **`prove` can say `yes` where that is not certain:**
 
+- **New since 3.1.0:** when a routine hands its own temporary record to a procedure that is not `local`, or to a `local`
+  one that another caller hands a stored record, d44, `diff` and `policy check` still count what the table's subscribers
+  do, even those that leave at once for a temporary record. This is too cautious: `policy check` can report a violation
+  that is none, and a build can fail on it: `diff --fail-on high` and `analyze --fail-on medium` with d44 named can end
+  with exit code 1 where 3.1.0 ended with 0. `writes-table`, `may-commit`, `query effects` and `digest` do the same only
+  when neither the project nor its loaded dependencies has a condition that al-sem follows from caller to caller, such as
+  `if Flag then` on a Boolean parameter that nothing changes. There `prove` says `yes` for a write that never reaches the
+  database. 3.1.0 answered `no` where the parameter is declared `temporary`; without that keyword it had the same fault
+  (ENG-1155). Until this is fixed: for d44, put `// al-sem-ignore d44-event-multi-subscriber-overlap: <reason>` on the
+  line directly above `procedure` (below the `[EventSubscriber]` line) of every subscriber it reports, or accept the
+  findings with `--baseline <file> --update-baseline`. `diff` has no way to accept one finding; it reports this one only
+  in the comparison where the call is new, not when both sides have it. For `policy check`, add an `except` with
+  `object.name` and `routine.name` to the rule in your policy file. Making the procedure `local` avoids the d44 and `diff`
+  findings only if no other caller hands it a stored record, and `diff` reports a public procedure that becomes `local`
+  as `critical`.
 - It doesn't take every check on a record's table into account (`R.Number`), so it can say `yes` over a route that such a
   check rules out (ENG-1148).
+- It doesn't read such a check when it stands in a called routine that answers `true` only for certain tables
+  (`if IsSalesDocument(R) then`), so it can name a line that never runs for that record. In every case found, the `yes`
+  itself was right (ENG-1105).
+- For a temporary record, `prove`, `query effects`, `digest` and d44 count what a table subscriber does after
+  `if Rec.IsTemporary or <a call> then exit`, though it never gets that far. 3.1.0 does the same (ENG-1156).
 - For a write that may be refused inside a try call, `throws-error` doesn't take checks around that write into account, so
   it can say `yes` although the write never runs (ENG-1153).
 - `callers-have-pending-writes` can say `yes` when the open write and the stored record come from two different callers
   (ENG-1145).
+- When code writes a single row (`Insert`, `Modify`, `Delete`, `Rename`), `callers-have-pending-writes` can say `yes` in
+  code that runs before Business Central opens that write: a subscriber of the `OnBefore…` event, the table's own
+  trigger, a table extension's `OnBefore…` or `On…` trigger (such as `OnBeforeModify` and `OnModify`), and what these
+  call. This is too cautious where no other write is open. For `ModifyAll` and `DeleteAll` the `yes` is right, since the
+  write is open from the first row on. For a page's row that code saves, see ENG-1126 (ENG-1157).
 - A page opened with a temporary record through `Page.Run` or `Page.RunModal` counts as working on the stored table, so
   `prove` can say `yes` to a write that never reaches the database (ENG-1152; not asked of 3.1.0).
+
+**`policy check` can pass where `prove` says `unknown`:**
+
+- Where `prove` answers `unknown` because of a page save, `policy check` reports that save only under
+  `requireCoverage: complete`, and not if the rule has `onUnknown: fail-open` (ENG-1126). 3.1.0 passes such a save
+  under `partial` and `complete`; it was asked for one in `OnAfterValidate`/`OnBeforeValidate` of a page extension,
+  after `Modify` and after `Update(false)`.
+
+### Fixed (ENG-1126: what a page runs when code saves its row)
+
+All of these are in 3.1.0 too.
+
+- **`alsem policy check` could pass a page that breaks the rule.** With a rule "page actions must not
+  commit", an action that sets a field of the page's row and then calls `CurrPage.SaveRecord()`,
+  `CurrPage.Update()` or `CurrPage.Update(true)` passed, although the call runs a `Commit` in the
+  page's `OnModifyRecord`, the table's `OnModify` or a subscriber to their events.
+- **`alsem prove` said a firm `no`** for such a routine and its callers: that it commits, writes a
+  table, publishes an event or shows a dialog, where only the save does it. The write of the page's
+  own row was missing too. The answer is now `yes`, in the sense of "may": the save runs nothing when
+  the new value equals the old one.
+- `alsem fingerprint` and `alsem diff` left out the same effects, and `alsem graph`, `alsem impact` and
+  the questions about callers the same calls.
+- `callers-have-pending-writes` counts such a save as an open write only for a subscriber to
+  `OnAfterModifyEvent`. The page's `OnModifyRecord`, `OnBeforeModifyEvent` and the table's `OnModify` run
+  before the row is written (measured in the web client). In a table extension's `OnAfterModify` the answer is
+  `unknown`, and so it is in that subscriber if such a trigger may commit first.
+- **When a save counts** (measured on BC 28, in the web client): the trigger of a control or an action
+  changes a stored field of the row outside its primary key (`Rec.X := …`, `Rec.Validate(X, …)`, `Rec.Init`, `Clear(Rec.X)`,
+  `Evaluate(Rec.X, …)` or `Rec.TransferFields(…, false)`) and then saves, and everything it did to the row
+  before is known to be harmless: reading it, filters, a list of system methods, such changes, and calls of
+  the page's own procedures that do no more than that. A save also counts in the `OnValidate` of a page
+  field bound to a table field outside the key, where the typed value isn't stored yet. After
+  `Rec.Validate(X, …)` and a typed value it counts only if the table field's own `OnValidate` is known to
+  be harmless too, and no extension or subscriber adds to it. An `OnAssistEdit`, `OnDrillDown` or `OnAction`
+  that only saves stays `no`: BC has stored a typed value before such a trigger starts.
+  `CurrPage.Update(false)` never saves, and `CurrPage.Update(Flag)` counts as a save.
+- **What a save runs is `unknown`**, and the answer says that a page saves its row there, where that hasn't
+  been measured in the web client yet:
+  - before the save the code changes a field of the primary key, or the row as a whole (`Clear(Rec)`,
+    `Rec.TransferFields(…)`): BC may run the rename triggers, the modify triggers or both;
+  - the changed field is a FlowField or a FlowFilter;
+  - the code changes the row and, before or after that, writes it (`Rec.Modify`, `Rec.Insert`,
+    `Rec.Rename`, `Rec.Delete`, `Rec.ModifyAll`, `Rec.DeleteAll`), reads it again (`Rec.Get`, `Rec.Find`,
+    `Rec.Next`), may move the page to another row (`CurrPage.SetRecord`, `CurrPage.SetTableView`) or calls
+    `CurrPage.Update(false)` or `CurrPage.Update(Flag)`;
+  - a procedure changes the row and saves it: what its caller did to the row isn't looked up;
+  - a trigger of the page itself does (`OnOpenPage`, `OnNewRecord`, `OnDeleteRecord` and the like), where
+    the row may not be loaded, new or on its way out;
+  - the table field's own `OnValidate`, or one that an extension or a subscriber adds, does more than read
+    the row and set fields outside the key, or its source isn't loaded;
+  - the save is in the `OnBeforeValidate` or `OnAfterValidate` that a page extension adds to a page field
+    (`modify("Name")`);
+  - the trigger changes the row and saves it, but other code always runs before it: a trigger that a page
+    extension adds to an action or a field of the base page (`modify(Post)` with `OnAfterAction`), or one
+    that an extension's `OnBeforeAction` or a subscriber to `OnBeforeActionEvent` comes before. An app
+    without source that extends the page may have such a trigger, so it counts as well.
+
+  What the code itself does, or an earlier save, still counts as before.
+- **It is `unknown` too where something before the save may have changed the row.** A save keeps its firm
+  `no` only if everything before it that touches the row is known to leave its fields alone: reading them,
+  setting filters, and a list of system methods. What gives `unknown`:
+  - a procedure of the page's table (`Rec.SetName(…)`), one that gets `Rec` or a field of it as a `var`
+    argument, or one of the page that does more than set fields outside the key;
+  - any run that gets `Rec` (`Page.RunModal(…, Rec)`, `Codeunit.Run(…, Rec)`, `Report.Run(…, Rec)`);
+  - a system method that is not on the list, such as `Rec.Copy`, `Rec.SetPosition`,
+    `Rec.Picture.ImportStream`, `Rec.Data.CreateOutStream`, `RecRef.SetTable(Rec)` or
+    `InStream.ReadText(Rec.X)`;
+  - `Rec.Modify`, `Rec.Insert`, `Rec.Rename` or `Rec.Delete`, whose triggers and subscribers get the row;
+  - an event of the page with `IncludeSender = true`, whose subscribers get the page, if a public procedure
+    of the page changes the row, or the page has an extension;
+  - `Rec := Other`, `Rec` as one side of `Flag ? Rec : Other`, and a field set inside a `with` on another
+    record.
+
+  The answer names the procedure or method where it is one, so you can look. al-sem doesn't yet read what a
+  procedure outside the page does to the row, so a harmless one gives `unknown` as well. For an app without
+  source it doesn't use yet which parameters are `var`: a call that only passes values is `unknown` there
+  too.
+- **Answers that change from `no` to `unknown`:** for a routine that saves a page's row, or calls one that does,
+  every question about what the routine does now says `unknown` when al-sem can't decide what the save runs:
+  `may-commit`, `commits-on-success-path`, `writes-table`, `publishes-event`, `reaches-ui`, `throws-error`, and
+  `commit-between` if the save can run between the two places. For `writes-table` that goes for every table, not only
+  the page's own, because the save may run triggers and event subscribers that write any table. Only a table with
+  `TableType = Temporary` keeps its `no`; `SourceTableTemporary` on the page doesn't help.
+- **For readers of the JSON:** in a `commit-between` answer, `prove` can give the new reason
+  `page-save-undecided` (`blockedBy[].kind`) with an `unknown`. The other questions keep the kind
+  `coverage-incomplete` and say it in `detail`. (`prove` JSON 2.30.0, filtered 2.31.0.) `explain`, `digest`
+  and `fingerprint --routine` can list the same reason in the `reasons` of their coverage; `query effects`
+  counts all such saves together as one call that is not resolved. Kept impact answers are built again once.
+- `alsem graph` and `alsem impact` don't follow such an undecided save, nor do the questions about callers. Only
+  `callers-have-pending-writes` takes it into account, for code that runs after the save: there it answers `unknown`.
+  For the triggers that the save runs, see ENG-344 under the known limits.
+- `alsem policy check` still passes an undecided save, unless the rule has `requireCoverage: complete`: then
+  it reports the routine (with `onUnknown: fail-open` it doesn't).
+- If the page's source table isn't loaded, the answer is `unknown` instead of `no`.
+- **Not seen yet, so still `no`:**
+  - a row changed by the procedure that calls the saving one, by an earlier trigger of the page (a field set
+    in `OnAfterGetRecord`, an action that only saves), by the code that runs right before the trigger (the
+    base page's `OnAction`, a page extension's `OnAfterAction` that only saves), or through a `var`
+    parameter that is the row under another name;
+  - a save after `Rec.Get`, `Rec.Find` or `Rec.Next` with no change before it, where other code has changed
+    the stored row since or the call loads another row: what the save does then hasn't been measured in the
+    web client;
+  - a save in a page with `PageType = API`.
+
+  For a new row that a page with `DelayedInsert = true` has not inserted yet, only the modify triggers and
+  events are followed.
 
 ### Fixed (ENG-1100: `throws-error` said `unknown` for a dictionary call behind its own check)
 
@@ -201,7 +379,8 @@ alsem 3.1.0 gave the same answers where it was asked, which is all of these but 
   page can open while the procedure still runs, behind a dialog say, was not measured.
 - A plain error keeps its `no`, whoever opened the page.
 - With no procedure that opens the page itself the `no` stays for a page's own `OnAction`, `OnAfterGetRecord`,
-  `OnQueryClosePage` and `OnClosePage`, and it is still `unknown` (`client-not-judged`) for the other triggers. That
+  `OnQueryClosePage` and `OnClosePage`. For the other triggers `alsem` judges (ENG-322 below) it needs every error to be
+  proven a plain one, and for those it does not judge yet the answer is still `unknown` (`client-not-judged`). The
   `no` names what it assumes too: `assumedUnseenCode` has the new kind `unloaded-app-opens-page`, with the pages that
   an app that is not loaded may open while it collects errors. Not for an error that is surely plain, nor for our own
   pages with `--no-dependents`.
@@ -380,7 +559,7 @@ alsem 3.1.0 gave the same answers where it was asked, which is all of these but 
   - With the last one the answer starts with `no, under an assumption`: such a `no` is not a proof.
     Every `no` under `--no-dependents` starts so, for all three callers' questions.
 - `callers-have-pending-writes` (but for a page's closing triggers, ENG-1125) and
-  `callers-may-run-noninteractive` still stop at a page.
+  `callers-may-run-noninteractive` still stop at a page, so they can give a wrong `no` (ENG-344, under the known limits).
 - **Cost:** a very broad question (thousands of callers above pages) takes up to about x1.11 the
   instructions, each time. The first question in a process that comes to code opening a page by a
   run-time number pays once more: `alsem` then works out what is above such code, and keeps it.
@@ -465,8 +644,9 @@ alsem 3.1.0 gave the same answers where it was asked, which is all of these but 
   subscribers such an import may run. It stays `no` when none of them writes, or when a `Commit` surely runs before
   the call.
 - Which trigger runs first is not read: a report that writes only in `OnPostReport` gives `unknown` too.
-- **Not covered yet:** the row triggers of a page (`OnAfterGetRecord`, `OnAfterGetCurrRecord`). Whether they share a
-  transaction is not measured, so a `no` there can still be wrong (ENG-1111).
+- **Not covered yet:** what a page's row triggers wrote before. In a list, a write of `OnAfterGetRecord` is still
+  pending when the trigger runs for the next row, so a `no` there can be wrong. Between `OnAfterGetRecord` and
+  `OnAfterGetCurrRecord` it is not measured (ENG-1111, "Known limits").
 
 ### Fixed (ENG-1095: a `Commit` that does nothing counted as the end of the pending writes)
 
@@ -488,8 +668,8 @@ alsem 3.1.0 gave the same answers where it was asked, which is all of these but 
   clicks in it. So does a link the procedure with the attribute makes itself. Only the assumptions the `no` rests on are
   named. JSON (prove 2.24.0, and explain's `callersContext`): `assumedCommitsNotIgnored` with `count`, `examples` and
   `kinds`, and `commits-not-ignored` in `assumptions`.
-- **Not covered yet:** `Page.RunModal(0, Rec)` on a lookup page where no trigger runs as it opens, neither its own nor a
-  part's. The call does not lead to that page, so a `no` there can still be wrong (ENG-1117).
+- `Page.RunModal(0, Rec)` on a lookup page where no trigger runs as it opens, neither its own nor a part's, was not
+  covered by this change: the call did not lead to that page. It does since ENG-1122 (above).
 
 ### Fixed (ENG-1120: a control add-in made an app with source count as unknown code)
 
@@ -570,24 +750,24 @@ alsem 3.1.0 gave the same answers where it was asked, which is all of these but 
 
 ### Added (TLS-497: `build-host` looks at the free disk)
 
-- `scripts/build-host run` ends with 75 when the host has less than 25 GB of disk free, and `status`
+- `scripts/build-host run` ends with 75 when the host has too little free disk, and `status`
   and a run's first line name what is free. Until now a run looked at the free memory only, and a full
   drive showed as a read error in the middle of a run. In a container the figure may be that of the
   container's disk file, so it can still miss a full machine under it.
 
 ### Fixed (TLS-496: `build-host` let a public run name the home folder)
 
-- `scripts/build-host run` with `--nuc`, `--workstation` or `--any` now also stops a command that says
-  `Path.home()` or `expanduser`, as it does for `~` and `$HOME`: `--any` keeps it on server1, the other
-  two refuse it. This guards against an accident: what a script file reads stays the caller's promise.
+- `scripts/build-host run` on a public build host now also stops a command that says `Path.home()` or
+  `expanduser`, as it does for `~` and `$HOME`: `--any` keeps it on the private host, `--nuc` and
+  `--workstation` refuse it. This guards against an accident: what a script file reads stays the caller's promise.
 
 ### Added (TLS-495: a third, temporary build host)
 
 - `scripts/build-host run --workstation` (and `status --workstation`): a third build host with two run
-  places, there only while the private hosts file names it. The NUC's rules and privacy scan hold; no
-  `--cdo` run goes there and `goldens` leaves it out. When it is not there, a run ends with 75: use
-  `--nuc`. `--any` asks it beside the NUC, and with server1 closed a run waits for the first of the two
-  that gets free. Lanes start at most one release build at a time there.
+  places, there only while the private hosts file names it. The other public host's rules and privacy
+  scan hold; no `--cdo` run goes there and `goldens` leaves it out. When it is not there, a run ends
+  with 75: use `--nuc`. `--any` asks it beside that host, and with the main build host closed a run
+  waits for the first of the two that gets free. Lanes start at most one release build at a time there.
 
 ### Changed (ENG-1077: the default policy's API rules cover API queries)
 
@@ -604,8 +784,7 @@ alsem 3.1.0 gave the same answers where it was asked, which is all of these but 
   it could not judge, with their place: a filter text that comes from data, `FieldRef.SetRange`, a
   number sequence the project does not create, a call whose errors nobody has measured. The answer
   stays `no`. An unmeasured call inside an expression is listed when it makes a value of data
-  (`Enum.FromInteger`, `Version.Create`, `RecordRef` and `FieldRef` calls); others, such as
-  `Dictionary.ContainsKey`, are not.
+  (`Enum.FromInteger`, `Version.Create`, `RecordRef` and `FieldRef` calls); others are not.
 - **For readers of the JSON:** new key `payload.result.notChecked`, with at most 20 places per reason and
   the rest counted. A reader that takes only `result.answer` misses it. If the search for the calls
   hits its limit, `callsNotListed` says so. The reasons in `calls` are `filter-text`, `range-value`,
@@ -620,11 +799,12 @@ alsem 3.1.0 gave the same answers where it was asked, which is all of these but 
   `FieldRef.TestField` and `FieldRef.FieldError`.
 - **`unknown`** for a call that fails only for some values, when the engine cannot tell the value: a
   table number from a field or a parameter in `RecordRef.Open`, a missing key or index in Json, Xml, a
-  list or a dictionary, a key added twice, `AsValue` on an object. The new reason `call-may-raise`
-  names the call and its place, also inside a dependency.
+  list or a dictionary, a key added twice, `AsValue` on an object (for a dictionary call behind its
+  own `ContainsKey` see ENG-1100 above). The new reason `call-may-raise` names the call and its
+  place, also inside a dependency.
 - **Some answers that were right are now `unknown`:** the engine does not follow every check that makes
   such a call safe, for example `AsValue` behind `IsValue` in the same `if`, or `JsonObject.Add` with
-  different fixed keys on a new object (ENG-1100).
+  different fixed keys on a new object. For a dictionary see ENG-1100 above.
 - A table number or a header written in the code stays `no`, also when `local` procedures pass it on:
   there a failure is a coding mistake. A name in `XmlElement.Create`, `XmlAttribute.Create` or
   `XmlProcessingInstruction.Create` must also be a valid XML name (letters A-Z, digits, `_`, `.`, `-`);
@@ -662,16 +842,16 @@ alsem 3.1.0 gave the same answers where it was asked, which is all of these but 
   same. A run with the default detectors does not use these facts and costs the same as before.
 - `digest`, `explain` and `prove` worked out the order of every two effects of a routine. They now do
   so only for the pairs some answer asks for, such as a write and a later commit; errors are never
-  among them. The answers are the same. Instructions x0.98 (`digest`, 40 routines), x0.99 (`explain`,
-  the same 40) and x0.97 to x0.99 (`prove`, 480 questions in parts): all of ENG-345 against the same
-  code without it (master `f7960e80d` with ENG-1026), one run each, IR cache off.
+  among them. The answers are the same. Instructions x0.98 (`digest`), x0.99 (`explain`) and x0.97 to
+  x0.99 (`prove`, asked in parts): all of ENG-345 against the same code without it (master `f7960e80d`
+  with ENG-1026), one run each, IR cache off.
 
 ### Added (TLS-494: nothing of ours starts BC or opens ssh to a closed build machine)
 
-- `scripts/claude-hooks/cdo-slot-guard` refuses `kraken siphon start` and `reset`, and ssh, scp, sftp
-  and rsync to server1, while server1 is closed for us; in a script a command runs too. Only
-  `scripts/build-host` looked at the closing until now, and BC runs on the same machine. It goes by
-  destination: work on the NUC is never refused.
+- `scripts/claude-hooks/cdo-slot-guard` refuses to start BC, and ssh, scp, sftp and rsync to the main
+  build host, while that host is closed for us; in a script a command runs too. Only
+  `scripts/build-host` looked at the closing until now. It goes by destination: work on another host
+  is never refused.
 - `scripts/closed-host` is the one reader of that closing, for the hook and `scripts/build-host`. A
   marker that cannot be read now counts as closed.
 
@@ -690,9 +870,9 @@ alsem 3.1.0 gave the same answers where it was asked, which is all of these but 
 ### Fixed (TLS-493: more memory for a small container did not shorten a landing's wait)
 
 - `scripts/mem-floor`: in a container below 24 GB, `land` and `cdo-slot` ask for at most 13 GB free
-  before they start. The rule was the container's limit less 4 GB, so a container raised from 17 to
-  19 GB asked for 15. From 24 GB on it is 20 GB, and `LAND_MEM_MIN_GB` and `CDO_SLOT_MEM_MIN_GB` still win.
-- `.kraken/project.yaml` and CLAUDE.md now say the 19 GB the container has.
+  before they start. The rule was the container's limit less 4 GB, so a container that got more
+  memory asked for more. From 24 GB on it is 20 GB, and `LAND_MEM_MIN_GB` and `CDO_SLOT_MEM_MIN_GB` still win.
+- `.kraken/project.yaml` and CLAUDE.md now say what the container has.
 
 ### Changed (ENG-1073: d1 asks the callers what record a loop works on)
 
@@ -761,13 +941,13 @@ alsem 3.1.0 gave the same answers where it was asked, which is all of these but 
   first line, closes that host. `run`, `status` and `goldens` then don't connect to it and say why,
   `--any` takes the other host, and a run that still waits there gives up its place. A run that has
   started goes on to its end, and `stop` still reaches it.
-- `scripts/build-host status --nuc` asks the NUC only.
+- `scripts/build-host status --nuc` asks the second host only.
 
 ### Fixed (TLS-490: a build could wait behind every later run on the build machine with one run place)
 
-- `scripts/build-host`: on the NUC `--cdo` runs and builds wait in one line, in order of arrival.
-  Before, every waiting `--cdo` run went ahead of a build that had come earlier. On server1, with
-  two places, nothing changes.
+- `scripts/build-host`: on the second host `--cdo` runs and builds wait in one line, in order of
+  arrival. Before, every waiting `--cdo` run went ahead of a build that had come earlier. On the main
+  host nothing changes.
 
 ### Fixed (ENG-1026: `temporary` on a `var` parameter is no proof)
 
@@ -778,14 +958,17 @@ alsem 3.1.0 gave the same answers where it was asked, which is all of these but 
   and everything else is `unknown` with the reason. The same goes for `var` parameters without the
   keyword, except in `callers-have-pending-writes` (below). For a `var` array of records declared
   `temporary` the answer is always `unknown`: what BC does there is not measured yet.
-- `writes-table`, asked about a procedure that writes only its own `var` parameter, says `unknown` even
-  when every caller hands over a temporary record; with the keyword it said `no` before (ENG-1104).
+- `writes-table`, asked about a procedure that writes only its own `var` parameter, said `unknown` with
+  this change even when every caller hands over a temporary record. For a parameter declared `temporary`
+  it can answer `no` again since ENG-1104 (above).
 - A call through an interface hands its records over too, by position, to every implementation the
   engine finds. When the set of implementations is not complete, nothing firm is said about the rest.
   Before, `prove` could say a firm `yes` for a write to a record that was temporary.
 - A table subscriber that leaves at once for a temporary record (`if Rec.IsTemporary then exit;`) no
   longer counts for a write to one. When it is not known whether the record is temporary, what the
-  subscriber does is `unknown`.
+  subscriber does is `unknown`. One exception: in a project without any condition that al-sem follows from caller to
+  caller, `writes-table` and `may-commit` still count it when the record reaches the write through a procedure that is
+  not `local`, or through a `local` one that is also handed a stored record (ENG-1155, under the known limits).
 
 ### Fixed (ENG-1026: a write to a record that is not known is no `yes`)
 
@@ -809,13 +992,13 @@ alsem 3.1.0 gave the same answers where it was asked, which is all of these but 
   pages on the table show that the record is stored.
 - When the procedure called takes the record in a parameter without `temporary`, a temporary record
   gives `unknown` here, not `no`. It was `yes` before. The search still misses some writes that stay
-  open, such as one from an earlier row of a report (ENG-1095), so a firm `no` would say too much.
+  open, so a firm `no` would say too much.
 - Some `yes` answers became `unknown` because their only proof was a write to a temporary record. In
   many of them another write is open that `prove` can't be sure of, so `yes` was often the right word
   with a wrong reason. The answer still lists such writes as open where it sees them.
 - What callers hand over is worked out once per model and shared by all questions. A batch of questions
   on every k-th routine takes instructions x1.01 to x1.03 of what it took before, and one question whose
-  answer moved x1.01. A batch of 100 of that kind took x1.24, measured before this change was finished.
+  answer moved x1.01. A larger batch of that kind took x1.24, measured before this change was finished.
 
 ### Fixed (ENG-1047: writes to a table declared `TableType = Temporary`)
 
@@ -864,13 +1047,10 @@ alsem 3.1.0 gave the same answers where it was asked, which is all of these but 
 - `alsem digest`, `alsem explain` and `alsem query effects` need somewhat more memory than before (about
   6 to 7 % at peak on a large project, ENG-1103). They take instructions at most x1.02 for a batch of
   questions.
-- Known to be wrong: 3 new d1 findings on BCApps, in `DimPerspectiveBusinessUnit`, `DimPerspectiveCustom`
-  and `DimPerspectiveDimension`. Their routines start with `if not X.IsTemporary() then exit;`, which
-  the engine does not read as a guard yet (ENG-1090). The operations were reported before too, inside
-  the finding of a loop in another object.
-- Known to be wrong: d44 can name a table too many when a procedure empties or fills a temporary record
-  it got from its caller. It then also names what the table's subscribers write, though they leave at
-  once for a temporary record. The findings themselves are not new (ENG-1092).
+- Known to be wrong: d44 can report an overlap that cannot happen when a procedure empties or fills a temporary record it
+  got from its caller and is not `local`, or is also handed a stored record (ENG-1155), or when a subscriber starts with
+  `if Rec.IsTemporary or <a call> then exit` (ENG-1156). See the known limits at the top. For a `local` procedure see
+  ENG-1092 above.
 
 ### Changed (ENG-1026: for readers of the output)
 
@@ -911,7 +1091,7 @@ alsem 3.1.0 gave the same answers where it was asked, which is all of these but 
 ### Changed (ENG-1056: the table flow is kept per model revision)
 
 - `prove`, `digest` and `explain` build the flow of tables through RecordRefs once per revision and
-  share it; a refresh drops it. `prove` takes instructions x0.98 on 16 routines, the second search
+  share it; a refresh drops it. `prove` takes instructions x0.98 on a few routines, the second search
   included, and x1.04 on the landing's own speed check, which asks other routines.
 
 ### Fixed (ENG-1059: an object that runs itself)
@@ -977,9 +1157,8 @@ alsem 3.1.0 gave the same answers where it was asked, which is all of these but 
 
 ### Changed (TLS-488: the build machines are named in a private file)
 
-- `scripts/build-host` and `scripts/remote-gate` read their machines from
-  `/work/.al-sem/build-host/hosts`. Without that file both stop with exit 2; `remote-gate` then
-  starts no local run.
+- `scripts/build-host` and `scripts/remote-gate` read their machines from a private file outside the
+  repo. Without that file both stop with exit 2; `remote-gate` then starts no local run.
 
 ### Fixed (TLS-489: a slow machine could fail a cdo-slot test)
 
@@ -1002,7 +1181,6 @@ alsem 3.1.0 gave the same answers where it was asked, which is all of these but 
   `medium`: `XmlPort.Run` and a query's `Open` may run inside a caller's transaction. For the query this
   is measured (BC 28 for Linux, in a test session): a `Commit` in `OnBeforeOpen` also commits the
   caller's writes. `alsem digest` shows the same doubt in `commitEffectiveness`.
-- The default policy's rules on API and web service roots do not cover API queries yet.
 - **For readers of the output:** there are three new root kinds, `api-query`, `query-trigger` and
   `xmlport-trigger`, last in the list. A report extension's trigger is a `report-trigger`, and a trigger
   of an API query has both query kinds. `roots.config.json` and `alsem diff --entry-kind` take the new
@@ -1074,9 +1252,9 @@ alsem 3.1.0 gave the same answers where it was asked, which is all of these but 
   golden store (`tests/common/cdo_goldens.rs`, `check_counts`); the repo keeps one hash. A failure
   names the count that differs and prints no number.
 
-### Fixed (TLS-486: a `--cdo` run waiting for a run place no longer keeps server1's CDO slot)
+### Fixed (TLS-486: a `--cdo` run waiting for a run place no longer keeps the build host's CDO slot)
 
-- `scripts/build-host run --cdo` took server1's CDO slot first and kept it while it waited for a run
+- `scripts/build-host run --cdo` took the build host's CDO slot first and kept it while it waited for a run
   place. It now takes both in one step, or neither. It still gets the next free place before runs
   without `--cdo`, but only when the slot is free too. `status` names such a run as "the first cdo
   run". A run that waits for memory still keeps both. Rebase each lane's
@@ -1184,14 +1362,14 @@ alsem 3.1.0 gave the same answers where it was asked, which is all of these but 
 
 ### Added (TLS-480: a second build host for the lanes)
 
-- `scripts/build-host run --any` may send a run to a second host, the NUC, when server1 has no free
-  place. `--any` is the caller's promise that the command needs only the working tree. The NUC gets
-  one commit on the lane's last public commit, after origin/master's `scripts/privacy-scan` has read
-  the tree and the command. `--cdo`, the tooling tests and a command that hides what it runs stay on
-  server1. A run lost on the NUC is never started again. `status` shows both hosts.
+- `scripts/build-host run --any` may send a run to a second host when the main host has no free
+  place. `--any` is the caller's promise that the command needs only the working tree. The second host
+  gets one commit on the lane's last public commit, after origin/master's `scripts/privacy-scan` has
+  read the tree and the command. `--cdo`, the tooling tests and a command that hides what it runs stay
+  on the main host. A run lost on the second host is never started again. `status` shows both hosts.
 - A lane can have one run on each of the two hosts at once (TLS-481). An `--any` run that goes to
-  server1 says why and what it waits for there, and moves to the NUC if that is free first. A run
-  without `--any` that must wait says when the NUC is free. A run that `build-host stop` ended says
+  the main host says why and what it waits for there, and moves to the second host if that is free
+  first. A run without `--any` that must wait says when the second host is free. A run that `build-host stop` ended says
   so and exits 77, not 75, which means that nothing ran.
 
 ### Added (TLS-479: judged findings that later changes are held to)
@@ -1348,9 +1526,9 @@ alsem 3.1.0 gave the same answers where it was asked, which is all of these but 
 - The same when another routine run by the same statement writes (two implementations of an
   interface), and for a table trigger that `DeleteAll`, `ModifyAll` or an import into a table
   runs per record.
-- Two such shapes still answer `no`: a routine in a loop that writes itself (ENG-1036), and a
-  report's or XmlPort's own trigger that runs once per record (ENG-1037).
-- So far this shows only in tests: in samples of the called routines of two real workspaces no
+- One such shape still answers `no`: a routine that a loop calls and that writes itself. For a
+  report's or XmlPort's own trigger that runs once per record see ENG-1095 above.
+- So far this shows only in tests: in samples of the called routines of real workspaces no
   answer changed.
 
 ### Changed (ENG-746: d43 runs only when asked for)
@@ -1423,13 +1601,12 @@ alsem 3.1.0 gave the same answers where it was asked, which is all of these but 
   when the record is temporary. And a call from a compiled package now finds a routine whose
   parameter's table is named `Temporary` or has the word on its own inside a quoted name, for
   example `"My temporary table"`. No id changes.
-- Impact bases and dependency IR caches from before this version are built again (summary schema
-  29, IR cache format 13).
+- Impact bases and dependency IR caches from before this version are built again.
 
 ### Fixed (TLS-461: a stopped landing says whether master moved)
 
 - **A stop signal sent to `scripts/land` while it pushes to master no longer hides the push.** On
-  the local path land used to end at once and give up its CDO slot while the push went on and could
+  the local path land used to end at once and give up its slot while the push went on and could
   still move master; with `--gh-ci` the push finished but its `push` line was missing. Now land
   waits for the push to end, always writes that line, and then exits with the signal's code (129,
   130 or 143) and says whether the landing is on master. A push that fails or is killed also says
@@ -1532,8 +1709,8 @@ alsem 3.1.0 gave the same answers where it was asked, which is all of these but 
   it said that the engine cannot see which fields change, also where it had read them and ruled them
   out.
 - Not covered: a trigger or subscriber that sets the record's key (ENG-947).
-- On the two private workspaces measured nothing moves at the default scope. At `--scope all`, a
-  few findings in Microsoft's Base Application go from the default id to `d10-writes-unseen`: the
+- On the private workspaces measured nothing moves at the default scope. At `--scope all`, a
+  few findings in Microsoft's Base Application go from `d10-self-modifying-loop` to `d10-writes-unseen`: the
   field they named is not in the key walked, and the table's subscribers are not visible.
 
 ### Fixed (ENG-361: d1's note on a keyed read of a setup table)
@@ -1603,7 +1780,7 @@ alsem 3.1.0 gave the same answers where it was asked, which is all of these but 
     record there without a warning, so the keyword alone proves nothing. A trigger's and an event
     subscriber's callers are never all known. Callers in apps that depend on the workspace, and in
     dependency code the workspace never reaches, are not loaded and do not count. A caller can also
-    be missed when an `#if` inside a call changes its procedure or its arguments (ENG-1026);
+    be missed when an `#if` picks a call's procedure, receiver or overload (ENG-1137, "Known limits");
   - an operation on a record that is no variable of its routine: a RecordRef, an array's element.
 - `alsem analyze` says in one line how many operations it left out. In the detector's stats
   `temporaryRecord` counts them; `downgradedToInfo` is gone.
@@ -1612,6 +1789,9 @@ alsem 3.1.0 gave the same answers where it was asked, which is all of these but 
 
 ### Changed (ENG-398: d1 reports a workspace loop's call into a dependency on the call)
 
+- **Replaced since by ENG-1024 (above):** d1 makes one finding per loop, placed on the loop, and no
+  finding is `critical` any more (ENG-1023, above). What remains of this change is the field
+  `operations`.
 - **`d1-db-op-in-loop` puts a loop in the workspace that reaches database operations in a dependency
   on the call inside the loop**, as one finding per call. Before, it was one finding per operation,
   placed in the dependency, so the default scope did not show it. More loops are reported there now.
@@ -1623,8 +1803,7 @@ alsem 3.1.0 gave the same answers where it was asked, which is all of these but 
 - An operation in the workspace, or a loop in a dependency, is reported as before.
 - The new findings have new ids and fingerprints, and a baseline that lists the old ones shows those
   as gone. The new ones name the call, not what is behind it: they stay when the dependency changes,
-  as long as d1 still picks the same loop and call for one of the operations. So an accepted finding
-  can come to stand for a worse operation (ENG-963).
+  as long as d1 still picks the same loop and call for one of the operations.
 - d1 picks one loop and one call for each operation: when two loops, or two calls in a loop, reach the
   same operation, only one of them lists it. A call whose operations are all listed elsewhere has no
   finding until that one is fixed.
@@ -1649,13 +1828,13 @@ alsem 3.1.0 gave the same answers where it was asked, which is all of these but 
   no page, so an answer no longer rests on it (the labels `loaded-subscribers` and
   `page-user-actions-not-followed` go where nothing else gives them); a report run has its own words, and
   one that provably shows no request page has no user-action label.
-- On the pinned baseline workspace no finding and no `alsem graph` edge changes: it has no page run
-  of the ENG-869 kind. The fixtures show the changes. Its `prove` answers were not compared.
+- On a large app we measured, no finding and no `alsem graph` edge changes. The fixtures show the
+  changes. Its `prove` answers were not compared.
 
 ### Fixed (TLS-474: build-host serves its waiters in arrival order)
 
-- `scripts/build-host run`: the CDO slot and the run places on server1 went to whichever waiter asked
-  first after a release, so a run could reach its wait limit while later ones went in. Waiters now
+- `scripts/build-host run`: the CDO slot and the run places on the build host went to whichever waiter
+  asked first after a release, so a run could reach its wait limit while later ones went in. Waiters now
   have tickets and are served in order of arrival. A dead waiter holds up nobody, and one that gives
   up and asks again within a minute keeps its place.
 - `scripts/build-host status` names who holds the slot and the places, and the waiters in order.
@@ -1669,9 +1848,9 @@ alsem 3.1.0 gave the same answers where it was asked, which is all of these but 
   `--detector d10-writes-unseen`. Their fingerprints change, since a fingerprint holds the detector
   id; a baseline entry or suppression for one of them has to be renewed.
 - A field the engine read a write to is judged first. When the key is known, a loop that changes a
-  field of it, a primary key field or a field that `ModifyAll` filters on stays in the default id on
-  such a table too. Its text now names that field, and says that more fields may change. Its
-  fingerprint is the same.
+  field of it, a primary key field or a field that `ModifyAll` filters on stays in
+  `d10-self-modifying-loop` on such a table too. Its text now names that field, and says that more
+  fields may change. Its fingerprint is the same.
 - A `Validate` of a field in a trigger or subscriber now counts as a write to that field. So a
   `Delete` whose `OnDelete` validates a field of the walked key is reported, as one that assigns it
   already was.
@@ -1686,9 +1865,9 @@ alsem 3.1.0 gave the same answers where it was asked, which is all of these but 
 
 ### Added (ENG-871: `alsem analyze` says what d10 left to its opt-in ids)
 
-- When `d10-self-modifying-loop` leaves writes to `d10-key-unknown` or `d10-writes-unseen`, which
-  are not in the default set, the run now says how many in one line, so that output without them
-  does not look complete. The count follows `--scope`. Nothing is said when none was left out or
+- When `d10-self-modifying-loop` leaves writes to `d10-key-unknown` or `d10-writes-unseen`, the run
+  now says how many in one line, so that output without them does not look complete. (No d10 id is in
+  the default set since ENG-994, above.) The count follows `--scope`. Nothing is said when none was left out or
   the opt-in ids run too.
 - The line is in every format: a diagnostic in JSON and in the plain terminal, a
   `toolExecutionNotifications` note in SARIF, a line in HTML, the PR summary and `--group-by`. Exit
@@ -1707,8 +1886,8 @@ alsem 3.1.0 gave the same answers where it was asked, which is all of these but 
   in between, as it may without the `if B`, which never got that advisory.
 - A scope frame of a second or later arm names the first arm of its statement (for `#if` groups in a
   row: of the first group): `armOf` in a
-  snapshot's `routineOrderFrames` (optional, so `schemaVersion` stays 5 and older snapshots still
-  load). The dependency order index goes to schema 2.
+  snapshot's `routineOrderFrames` (optional, so `schemaVersion` does not change and older snapshots
+  still load). The dependency order index goes to schema 2.
 
 ### Fixed (ENG-909: what runs before an arm that always leaves is paired with what is in it)
 
@@ -1724,9 +1903,8 @@ alsem 3.1.0 gave the same answers where it was asked, which is all of these but 
 
 - `scripts/privacy-scan` judged a private path only as the path of an added file. It now refuses in
   every scanned text line, commit message and CBOR string: the name of an `.al` file of the private
-  source or the released app, a private checkout folder (`checkout=` lines in the private
-  `paths.txt`), and anything below the pinned baseline's folder. That folder's own name, alone or
-  with `Cloud` or `Test`, may stay.
+  source or the released app, a private checkout folder, and anything below the pinned baseline's
+  folder. That folder's own name may stay.
 - A ratio such as `x2.8` or `28 %` no longer reads as a count; a count beside one is still refused.
 - A line holding a form feed or a Unicode line separator was scanned only up to it. It is now
   scanned whole.
@@ -1769,7 +1947,7 @@ alsem 3.1.0 gave the same answers where it was asked, which is all of these but 
   with a raise after the arm.
 - An error guard inside unreachable code read as error-only. It is now unreachable too.
 - In an arm that raises, a write in a `with` body after a possible `exit` counts as error-only.
-- `alsem impact`'s cached summaries are rebuilt once (schema 27).
+- `alsem impact`'s cached summaries are rebuilt once.
 
 ### Fixed (ENG-882: small fixes in the context server and `alsem impact`)
 
@@ -1820,8 +1998,7 @@ the coverage half of d2's, d46's and d48's confidence (ENG-570).
   followed by an error is reported as before.
 - No finding and no fingerprint moved on the live private workspace or the pinned baseline
   workspace, at either scope.
-- `alsem impact` summaries: schema 25. Code that no run reaches in such an arm no longer
-  counts.
+- `alsem impact` summaries: code that no run reaches in such an arm no longer counts.
 
 ### Fixed (TLS-400: eight tooling tests no longer leave a lock holder's child running)
 
@@ -1854,7 +2031,6 @@ the coverage half of d2's, d46's and d48's confidence (ENG-570).
 - A run with `d10-self-modifying-loop` says how many it handed over: `skipped.keyUnknownOptIn` in d10's `detectorStats`
   (the opt-in id counts the others as `keyKnown`).
 - The line `--focus` prints names the new id in full; there, `d10` alone is the default id's label.
-- Opt-in is not where they stay: ENG-834 teaches the engine to read more of these keys.
 
 ### Changed (ENG-804: d10 knows the key a routine sets itself before its loop)
 
@@ -1887,13 +2063,13 @@ the coverage half of d2's, d46's and d48's confidence (ENG-570).
   `SetCurrentKey` keeps an earlier `Ascending(false)`; a procedure given the record by `var`, a
   procedure of the same codeunit with no argument, and a single-instance codeunit's subscriber to
   another table's `Modify` each change the order the loop then walks.
-- On its own this mostly gives more exact reasons. Measured on a private workspace (two workspaces),
+- On its own this mostly gives more exact reasons. Measured on private workspaces,
   both scopes: no finding is added or removed, and every other detector is identical. The loops
   there that set their own order also run code the engine does not see (calls made by dependency
   code, or subscribers to another app's tables), so their key stays unknown; the finding now gives
   that reason instead of "the caller sets it".
-- Follow-up cards: findings whose key stays unknown move to an opt-in id (ENG-833), and that id's
-  root causes, the callers of a local procedure among them, are ENG-834.
+- Findings whose key stays unknown have an opt-in id since ENG-833 (above). That id's root causes, the
+  callers of a local procedure among them, are still open.
 
 ### Changed (ENG-757: d44 runs only when asked for)
 
@@ -1967,13 +2143,12 @@ the coverage half of d2's, d46's and d48's confidence (ENG-570).
     `cross-call-rules-dependency-calls-not-read`, under a new heading, "gaps from code not read".
   - **impact**: a deleted routine that dependency code may run says its dependency callers were
     not read (`Callers.dependencyNotRead`; the human line adds "; callers in dependency code not
-    read"). The impact summary schema goes from 23 to 24, so a cached base without the field is
-    not reused.
+    read"). The impact summary schema changes, so a cached base without the field is not reused.
   - **events contract**: the summary gains `dependencyMayRaisesRead`.
 - The cut splits edges by the caller row's role, the same rule every later "kept?" answer uses,
   so a kept caller never loses its edges. The cloned per-call-site edge map and `edge_unknown`
   are removed.
-- Measured on a private workspace (two workspaces) and on the pinned baseline workspace, both
+- Measured on private workspaces and on the pinned baseline workspace, both
   scopes, against the master commit this branch is built on: every finding is byte-identical,
   the fingerprint files are equal, no d65 finding or policy pin is added or removed (the policy
   gains only the header line above), the dependency-body statistics are equal, and peak memory
@@ -2004,9 +2179,10 @@ the coverage half of d2's, d46's and d48's confidence (ENG-570).
 - A write in a page's trigger can be pending in a subscriber of its events, and the other way
   round: the transaction spans (d9, d50) and the checked-run search of `prove` count them as
   running at one site, in the page's own order (on one page the open trigger, a page
-  extension's too, comes before the open event, and both before the close). That a write of the
-  open is still pending at the close was measured on the BC 28.4 sidecar with a test handler that
-  closes the page; not yet in a real client. An event raised again (`OnAfterGetRecordEvent`)
+  extension's too, comes before the open event, and both before the close). A write of the open is
+  still pending at the close where a test handler closes the page (measured on the BC 28.4
+  sidecar). In the web client it is not: a write of `OnOpenPage` is saved before the first
+  `OnAfterGetRecord` (measured, BC 28.0). An event raised again (`OnAfterGetRecordEvent`)
   enters its subscriber with what the subscriber itself wrote the last time. `commit-between`
   answers `unknown` where a subscriber may run more than once in one run of the page
   (`OnQueryClosePageEvent`, or one subscriber of two of its events); one page shown by two parts
@@ -2019,10 +2195,10 @@ the coverage half of d2's, d46's and d48's confidence (ENG-570).
   JSON's `assumptions` carries `page-user-actions-not-followed` beside `loaded-subscribers`.
 - `alsem graph` writes the new edges as `via: "platformEvent"`, from the opener; the schema does
   not change. The impact disk cache's entry version is 6.
-- Four of the pinned baseline workspace's rendering goldens (new blobs in the private store,
-  their lines in `tests/cli-output-goldens/cdo.manifest`) and the two frozen L4 digests are
+- Some of the pinned baseline workspace's rendering goldens (new blobs in the private store,
+  their lines in `tests/cli-output-goldens/cdo.manifest`) and the frozen L4 digests are
   re-minted. The texts move only in their event counts; in the digests, routines that open a
-  subscribed page gain the subscriber's read, and none loses an effect.
+  subscribed page gain the subscriber's read.
 
 ### Fixed (ENG-828: a page run reaches the triggers of the pages it shows as parts)
 
@@ -2070,19 +2246,14 @@ the coverage half of d2's, d46's and d48's confidence (ENG-570).
   disappear; the call-graph histogram and the dependency body statistics are unchanged; peak
   memory is flat. Each new finding was read against Microsoft's source: every part link behind
   them is real. The false ones are existing detector weaknesses that the newly reached code
-  shows, not wrong links: d43's saturated guarded-write set (ENG-746), d22 not seeing
+  shows, not wrong links: d43's saturated guarded-write set (handled since, see ENG-746 above), d22 not seeing
   `SetAutoCalcFields` (ENG-346) or a FlowField bound to a page control (ENG-847),
   temporary records d1 and d33 take as physical (ENG-848), and d3 counting only the fields
   a routine reads of a `var` record it hands back to its callers (ENG-849).
-- Six of the pinned baseline workspace's rendering goldens (two routines' digest summary, explain
-  and query effects; new blobs in the private store, their six lines in
-  `tests/cli-output-goldens/cdo.manifest`) and the two frozen L4 digests are re-minted: a page
-  a routine runs now brings its parts' triggers, so one more dependency
-  table is written (an Insert in a chart part's `OnOpenPage`, behind a page run shown as the
-  host page's part), three more dependency events are raised, and one table is reached sooner
-  through a FactBox part. Two of the events were read to their part in Microsoft's source;
-  the third is bounded, not traced: the two models differ only by part edges, so whatever the
-  head newly reaches comes through one.
+- Some of the pinned baseline workspace's rendering goldens (digest summary, explain and query
+  effects; new blobs in the private store, their lines in
+  `tests/cli-output-goldens/cdo.manifest`) and the frozen L4 digests are re-minted: a page
+  a routine runs now brings its parts' triggers, so more dependency tables and events are named.
 - The resolver's read facade has a new query, `object_ref_candidates` (the candidates
   `resolve_object_ref` chose among); `FACADE_VERSION` is 7.
 
@@ -2103,7 +2274,7 @@ the coverage half of d2's, d46's and d48's confidence (ENG-570).
 
 - Under `CommitBehavior::Ignore` a `Commit()` does nothing, and under `CommitBehavior::Error` it
   raises an error. The declaration may stand on the routine itself or on one that calls it. d8
-  ("Commit inside a posting transaction span", high severity) and d9 (transaction span summary)
+  ("Commit inside a posting transaction span") and d9 (transaction span summary)
   did not read it.
 - **A Commit that never commits is no longer reported.** That is one whose routine surely
   declares Ignore or Error, or one where every route into its routine passes such a declaration.
@@ -2140,9 +2311,8 @@ the coverage half of d2's, d46's and d48's confidence (ENG-570).
   keeps only `tests/cli-output-goldens/cdo.manifest`, one hash per golden, so each branch
   still names its own goldens and a re-mint is a reviewable manifest diff. Earlier history is
   left as it is (the owner's decision).
-- The store is `ALSEM_CDO_GOLDENS`, else beside the CDO workspace's checkout
-  (`<checkout>.private-goldens/cli-output/cdo`; an absolute path whose blobs folder, links
-  followed, is outside any git tree). `output_cdo`'s rendering goldens read every manifest line
+- The store is `ALSEM_CDO_GOLDENS`, else a private folder beside the CDO workspace's checkout
+  (an absolute path whose blobs folder, links followed, is outside any git tree). `output_cdo`'s rendering goldens read every manifest line
   through it and fail under `ENFORCE_CDO_WS=1` when the store or a blob is missing or altered,
   or when the manifest names a golden no longer rendered; a re-mint writes new blobs, drops
   those lines (never a blob) and serializes its manifest rewrites across test processes. When
@@ -2191,12 +2361,9 @@ the coverage half of d2's, d46's and d48's confidence (ENG-570).
   only when its receiver is a local variable that the routine never gives `Modify`, `Rename` or
   `Insert`, never passes to a call, and never copies into another variable. Otherwise the key
   stays unknown, as before.
-- Measured on a private workspace (two workspaces) and on the pinned baseline workspace, both
-  scopes, against the master commit this branch is built on: every finding is byte-identical and
-  the fingerprint files are equal. The `GetTable` loops seen there pass their
-  RecordRef on to a procedure that raises an event with it, so they correctly stay "key unknown".
-  ENG-861 (a per-procedure fact "may write through this RecordRef parameter") would not clear
-  them: any app may subscribe to that event.
+- A `GetTable` loop that passes its RecordRef on to a procedure that raises an event with it
+  correctly stays "key unknown". ENG-861 (a per-procedure fact "may write through this RecordRef
+  parameter") would not clear it: any app may subscribe to that event.
 
 ### Fixed (ENG-831: a loop arm that may `break` or `continue` before it raises no longer reads as always raising)
 
@@ -2278,8 +2445,8 @@ the coverage half of d2's, d46's and d48's confidence (ENG-570).
   (the strictest behavior holds), and an `Error` in only some builds is no `Ignore`. A local
   declarer that can only be reached through an `Error` counts for nothing.
 - An explicit Commit's span (d8, d9) is unchanged: when that Commit commits, every Commit on
-  its stack runs normally. A seed Commit that may itself be suppressed is ENG-854. A mark a
-  callee leaves open past its own suppressed Commit is ENG-855.
+  its stack runs normally. For a seed Commit that may itself be suppressed see ENG-854 above. A
+  mark a callee leaves open past its own suppressed Commit is not covered.
 
 ### Changed (ENG-842: a d1 finding's confidence is capped only by gaps that may run inside its loop)
 
@@ -2295,8 +2462,8 @@ the coverage half of d2's, d46's and d48's confidence (ENG-570).
   cannot be done: the routine has a body hole of its own (no body, an unfinished parse), it has
   two or more rows under its id, its loop node is not found, an edge has no site, or a reason
   of the routine's record comes from no site.
-- On the live workspace about 7 % of d1's `possible` findings move to `likely` at
-  `--scope primary` and about 17 % at `--scope all`, and the pinned baseline moves about the
+- On the live workspace some of d1's `possible` findings move to `likely`, relatively more at
+  `--scope all` than at `--scope primary`, and the pinned baseline moves about the
   same. None moves the other way, and nothing else in any finding changed on either workspace.
   A sample of the moved findings was checked against the source. d3 keeps the whole-routine
   read: its access window runs past the retrieval, and a callee there may read the record.
@@ -2336,14 +2503,14 @@ the coverage half of d2's, d46's and d48's confidence (ENG-570).
   a transaction) sees them too.
 - A rule that stopped the whole-body read at a commit that surely runs was built and then
   removed before landing: on the live workspace and on the pinned baseline it removed no
-  finding. ENG-852 carries the idea.
+  finding.
 - The other way round (ENG-827, folded in): in a span proven to fire once, a routine's own
   coverage gap on a statement that runs only after its call toward the Commit (an ENG-312 page
   run, for one) no longer makes the span "effect scope unknown". It counts only on positive
   evidence from the statement tree that the gap's site follows the call, and only for a routine
   with one body of its own and its gaps known per site.
-- On the live workspace, d9 reports 1.07 times as many findings as before (all info-level). No
-  finding disappeared, and no other detector moved. About two-thirds of the existing d9 findings
+- On the live workspace, d9 reports slightly more findings than before (all info-level). No
+  finding disappeared, and no other detector moved. Most of the existing d9 findings
   list more pending tables, and some of them now say the effect scope is unknown.
 - `ALSEM_TXSPAN_ONCE=<file>` writes one JSON line per span: the clauses that failed, its roots'
   kinds, and coverage and pending tables as read narrowly and as reported.
@@ -2475,7 +2642,7 @@ any other app is ordinary code, and nothing about it changes.
   else is left. When the only subscriber of yours that writes a table does so through such a route,
   what is left is a finding at the publisher (`--scope all`). An arm's own Commit still covers a
   code call that commits in the same loop for d34 (counted under `configuredCover`). A d35 finding whose only Commit is behind a configured
-  workflow falls from high ("Commit reachable") to medium ("Commit may be reachable"), with
+  workflow now says "Commit may be reachable" instead of "Commit reachable", with
   `configuredDispatch` among its reasons. d9 lists only the tables and events of code (ENG-952).
   d2 and d50 end their root cause with one more sentence when
   a configured workflow may write tables that `affectedTables` (the tables code writes) leaves out.
@@ -2484,7 +2651,7 @@ any other app is ordinary code, and nothing about it changes.
   as before. An app without the codeunit gets no limit.
 - **`alsem impact`** names a change to an effect that only a configured workflow runs on its own
   ("… only through a configured workflow", key `<TYPE>|<resource>|configured`), so an effect that
-  moves from code to a workflow shows as a change. Summary schema 30: a cached base is built again.
+  moves from code to a workflow shows as a change. A cached base is built again.
 - **Versions, all additive, and why.** `query` 5.0.0 to 5.1.0 (`--schema 4`: 4.1.0, `--schema 3`:
   3.14.0) and `digest` 5.0.0 to 5.1.0 (`--schema 4`: 4.1.0, `--schema 3`: 3.4.0, `--schema 2`:
   2.4.0): the `conditional` lists and totals, the absence reason and field scope, the inventory
@@ -2515,20 +2682,18 @@ any other app is ordinary code, and nothing about it changes.
   same facts: "assumes callers have no write pending: an error left out as caught may rest on a
   checked Codeunit.Run, which fails inside a write transaction" (with a `Commit()` before the run,
   it also names the two `CommitBehavior` attributes and that Commit).
-- **The MCP default inline cap is 43 KiB (44,032 bytes), was 40 KiB** (owner question
-  q-20261221T072653-44376bc2). The configured-workflow block and the callers assumption grew the
-  largest explain card of the pinned baseline workspace past 40 KiB, so it went to a file. The cap
+- **The MCP default inline cap is 43 KiB (44,032 bytes), was 40 KiB.** The configured-workflow block
+  and the callers assumption grew the largest explain card we render past the old cap, so it went to a file. The cap
   is the smallest multiple of 1 KiB at least 1 KiB above that card. The measure is the
   structuredContent Claude Code checks, which stays under the client's 50,000 characters; the
   result also carries the card as a text block. The tool schema's `maxInlineBytes` description prints the constant, and the server instructions no longer
   name a number. A fixture test pins the boundary: a card of exactly the cap, with characters that
   escape, is inline, one byte more is a file, and structuredContent is the envelope's head plus
   the card escaped.
-- **Size limits of the human texts on the pinned baseline workspace.** Raised a little: the two
-  hub routines' explain and `prove may-commit`, and one digest's line count. Reason: the
-  configured-workflow block, the lines on places only a workflow runs, the callers assumption, and
-  on one card two longer commit paths. Lowered: both routines' `prove writes-table` on a table
-  code now writes on fewer routes (one gets a line more, and far fewer bytes).
+- **Size limits of the human texts on the pinned baseline workspace.** Raised a little: explain and
+  `prove may-commit` of large routines, and a digest's line count. Reason: the configured-workflow
+  block, the lines on places only a workflow runs, the callers assumption, and longer commit paths.
+  Lowered: `prove writes-table` on a table code now writes on fewer routes.
 
 ### Fixed (ENG-798: `alsem diff` compares every right a routine needs on a table)
 
@@ -2553,15 +2718,13 @@ any other app is ordinary code, and nothing about it changes.
   code (they mark a routine, or call on a receiver al-sem can't type) is now a coverage gap,
   `expression-not-followed`, so `prove`, `query` and `digest` answer `unknown` there, and `prove`
   says why. The run counts when its target is named, extended (by name or number), or holds the
-  page's source table, and in dependency code too. On the live workspace it turns at least 0.3 %
-  of routines' definite answers into `unknown` (a lower bound: the count matched runs by name only,
+  page's source table, and in dependency code too. On the live workspace it turns at least a few
+  of the routines' definite answers into `unknown` (a lower bound: the count matched runs by name only,
   not by number or source table). Not reached yet: a dependency page's run in a single-app build,
   `Page.Run(0, Rec)` lookup-page runs and page parts (ENG-805).
-- Tracked by ENG-830: d9 (transaction span summary) can now report a span as
-  "effect scope unknown" when a routine in it runs such a page only after its call toward the
-  Commit. A transaction span reads a routine's gaps for its whole body, not only the part before
-  the Commit. The extra finding is info-level and errs the safe way; ENG-830 builds the analysis
-  that can tell when the code after a call cannot run again before the Commit.
+- With this change d9 (transaction span summary) could report a span as "effect scope unknown" when a
+  routine in it runs such a page only after its call toward the Commit. Since ENG-830 (above) it no
+  longer does where the span is proven to run once.
 - What reads the mark: the call graph's `hiddenCallers` gets `expressionCaller` (so `tests` and
   bc-dev-mcp see that static selection is incomplete there); `impact` prints its hidden reasons
   (`may also run with no call site shown: ...`), which it never printed: both channels, the new
@@ -2576,9 +2739,8 @@ any other app is ordinary code, and nothing about it changes.
   (or `N+ references`). Code the parser lost counts the same way in `explain` and d40.
 - Finding confidence: `expression-not-followed` caps like an opaque callee, so a d1 or d3 finding
   whose routine runs such an object drops from `likely` to `possible` (`cappedBy: ["opaque-callee"]`);
-  fingerprints, severity and titles are unchanged. The cap reads every uncertainty of the loop's
-  routine, also a run outside the loop; capping only by the loop's path is ENG-842.
-- Step 2 makes these expressions call sites.
+  fingerprints, severity and titles are unchanged. The cap reads every uncertainty of the routine,
+  also a run outside the loop; for d1 it reads only what is inside the loop since ENG-842 (above).
 
 ### Fixed (ENG-312: the call graph export dropped the path from a flagged routine to the workspace)
 
@@ -2618,13 +2780,13 @@ any other app is ordinary code, and nothing about it changes.
 
 ### Fixed (TLS-439: a build-host run removes cargo records that make it keep an old binary)
 
-- A lane's run on server1 built a base copy of the crate (a `git archive`) under `target/` into
+- A lane's run on the build host built a base copy of the crate (a `git archive`) under `target/` into
   `target/`. Same package names and versions, so cargo filed it under the head's own records (of
   al-sem and al-syntax); and since the copy sat inside the target folder, cargo stored its paths
   relative to that folder. Every later head build then checked the copy's files (tar keeps the
   commit's old times), said "Fresh" and kept an old binary: a run could test old code and look green.
 - A copy built into the head's target folder from anywhere shares those records too (checked on
-  server1 with a copy outside `target/`: it said "Fresh" and got the head's output). The rule, in
+  the build host with a copy outside `target/`: it said "Fresh" and got the head's output). The rule, in
   `scripts/build-host`'s notes: build a copy only into a `CARGO_TARGET_DIR` of its own that starts
   empty, wherever it sits. A folder seeded from the other side's target (a reflink copy) falls into
   the same trap: `git archive` gives the files the commit's old times, cargo trusts the copied
@@ -2634,7 +2796,7 @@ any other app is ordinary code, and nothing about it changes.
 - Before the command, a `build-host` run now removes the cargo record folder
   (`.fingerprint/<crate>-<16 hex>`, in any profile or target triple) of any workspace crate whose
   dep-info names a copy's sources, with one line each; cargo then rebuilds those crates. It warns
-  about an al-sem `Cargo.toml` under `target/`. Ordinary edits were checked on server1: cargo
+  about an al-sem `Cargo.toml` under `target/`. Ordinary edits were checked on the build host: cargo
   rebuilds after them, and re-places the right binary after a base build in its own folder.
 
 ### Fixed (TLS-441: the privacy scan reads CBOR goldens instead of refusing them)
@@ -2665,17 +2827,16 @@ any other app is ordinary code, and nothing about it changes.
   an assignment of the record), and the two literals have the same text (`true`/`false` in any
   case). Any other overlap stays "filter-overlap". The text match only refuses: it misses equal
   values written differently (`5` and `5.0`, `'a'` and `'A'` on a Code field).
-- On the pinned baseline workspace and the live workspace: one d5 finding added at each scope, the
-  real opportunity the ENG-758 triage named; no finding removed, no other detector moved.
+- On real code this adds the opportunity that the ENG-758 triage named.
 - Not covered: a guard on an enum value (`SetRange(Status, Status::Open)` and
-  `if R.Status = R.Status::Open`): ENG-824.
+  `if R.Status = R.Status::Open`).
 
 ### Changed (ENG-825: the dependency-callers test objects are named "CF ...")
 
 - The synthetic objects of `tests/fixtures/dependency-callers` and the tests that name them
   (`cli_dependency_callers`, `dep_callers_tests`, two doc comments in `up_tests`), plus one test
   codeunit in `cli_overload_last_ambiguities`, use the prefix `CF` instead of `DC`. The privacy
-  scan refuses an object number beside `DC`, which is on its owner list. A rename only, of the
+  scan refuses an object number beside the old prefix. A rename only, of the
   same length: no column, fingerprint input of real code or golden moves.
 
 ### Added (TLS-427: `mc` in the kraken image)
@@ -2698,25 +2859,25 @@ any other app is ordinary code, and nothing about it changes.
 
 ### Fixed (TLS-436, TLS-437: shorter waits for a build-host run)
 
-- **A `--cdo` run waiting for the CDO slot no longer holds a run place** (TLS-436). server1 has
-  two places; such a run used to take one first and then wait, so a plain run of another lane
+- **A `--cdo` run waiting for the CDO slot no longer holds a run place** (TLS-436). The build
+  host has few places; such a run used to take one first and then wait, so a plain run of another lane
   waited behind it for nothing. The order is now: lane, CDO slot, run place, memory. A `--cdo`
   run that has the CDO slot gets the next free place before plain runs that came after it.
-- **A push sends only what server1 lacks** (TLS-437). Each run deleted its own ref after the
+- **A push sends only what the build host lacks** (TLS-437). Each run deleted its own ref after the
   checkout, so a later run's push had nothing to compare with and sent the whole grammar repo
   again: 835 MiB, measured at about 4 minutes in many runs on 2026-12-20. Each bare repo now
   keeps `refs/keep/<lane>` at what that lane ran last; no run deletes it and the daily sweep
-  leaves it. Measured in a copy on server1: with no ref, 24660 objects (835 MiB) sent again;
+  leaves it. Measured in a copy there: with no ref, 835 MiB sent again;
   with one ref kept, none.
 - A run's first line there now says how long it waited for its lane, slots and memory, and the run folder's
   `push` file how long the pushes took, so waits and push times can be told apart.
 
 ### Fixed (TLS-426: a build-host run ends with its client)
 
-- A `scripts/build-host` run whose client was stopped went on running on server1 and kept its lane,
-  its run place and the CDO slot. Now the client sends a sign of life every 5 seconds. When those
-  end, or stay away for 120 seconds, the run ends its own processes on server1, waiting or running,
-  and its locks are free. It counts as its own only what carries the run's id, what holds the lane
+- A `scripts/build-host` run whose client was stopped went on running on the build host and kept its
+  lane, its run place and the slot. Now the client sends a sign of life every 5 seconds. When those
+  end, or stay away for 120 seconds, the run ends its own processes on the build host, waiting or
+  running, and its locks are free. It counts as its own only what carries the run's id, what holds the lane
   lock together with such a process and names no other run, and what those started.
 - New: `scripts/build-host stop <run>` does the same by hand, only for a run started from the same
   checkout. A run stopped while its client still pushes never starts. When a process that names no
@@ -2768,13 +2929,6 @@ any other app is ordinary code, and nothing about it changes.
   answered "cannot tell". The record is now complete, and the test makes one ancestor unreadable
   on every host, so it also covers the rule that skips such a process. `cdo-slot` is unchanged.
 
-### Changed (TLS-422: CLAUDE.md describes the GitHub lane gate and the server1 build host)
-
-- CLAUDE.md has two new bullets: lane gates run on GitHub first (TLS-412), and builds and tests run
-  on server1 with `scripts/build-host run` (TLS-414). Eight passages that still named the
-  Snapdragon's gate container as the only trusted gate, or as where lanes send their tests, now
-  name both. Docs only.
-
 ### Changed (TLS-411: a red test run shows up to 20 failing tests, not the first only)
 
 - nextest's default profile (`.config/nextest.toml`) stops a run after 20 failures; it stopped at
@@ -2786,11 +2940,11 @@ any other app is ordinary code, and nothing about it changes.
 - A gate container run that reaches `remote-gate`'s time cap after a test or step has failed is red
   (exit 1). It counted as "laptop unavailable", so the whole suite ran again locally.
 
-### Changed (TLS-422: CLAUDE.md describes the GitHub lane gate and the server1 build host)
+### Changed (TLS-422: CLAUDE.md describes the GitHub lane gate and the build host)
 
 - CLAUDE.md has two new bullets: lane gates run on GitHub first (TLS-412), and builds and tests run
-  on server1 with `scripts/build-host run` (TLS-414). Eight passages that still named the
-  Snapdragon's gate container as the only trusted gate, or as where lanes send their tests, now
+  on the build host with `scripts/build-host run` (TLS-414). Eight passages that still named the
+  gate container as the only trusted gate, or as where lanes send their tests, now
   name both. Docs only.
 
 ### Changed (TLS-421: a red GitHub gate names its failed tests, and a third gate goes to the gate container)
@@ -2880,7 +3034,7 @@ What it reports no more:
   builds may declare differently, so nothing is concluded from it.
 - The parsed-dependency cache format moves on (`IR_FORMAT` 10).
 
-### Fixed (TLS-420: concurrent `scripts/build-host` runs no longer collide on server1)
+### Fixed (TLS-420: concurrent `scripts/build-host` runs no longer collide on the build host)
 
 - Every lane builds against one grammar commit, and often one alsem commit, so runs started
   together pushed to the same `refs/build/<sha>` on the build host and failed before running
@@ -2902,7 +3056,7 @@ What it reports no more:
 ### Fixed (ENG-753, ENG-728: d14 no longer calls dead what a friend app, an interface or a property expression may call)
 
 - `d14-dead-routine` reported routines another app can call. On a real workspace a sample of
-  its findings was 60 % false; after the fix every finding left there was checked, and none is
+  its findings was mostly false; after the fix every finding left there was checked, and none is
   false. Four causes are fixed:
   - **Friend apps.** An `internal` procedure is callable by the apps the app's `internalsVisibleTo`
     names. d14 assumed no app ever names one, so it reported internal procedures called only by
@@ -2992,10 +3146,10 @@ What it reports no more:
   per row with RunTrigger false); a database trigger turned on for the table (the test libraries
   turn them on for every table) makes every ModifyAll row by row. The finding text now states
   that fact with its conditions instead of "may avoid a round trip".
-- Re-triage: the earlier sample's verdict ("6 real of 15") was wrong twice. One "real" loop drove
-  a RecordRef, and the four header-table loops (sales, service, service contract, purchase) were
-  not set-based wins: the Base Application subscribes to those tables' modify, so ModifyAll runs
-  row by row there too. One of the fifteen was a real opportunity.
+- Re-triage: the earlier sample's verdict was wrong twice. One "real" loop drove a RecordRef, and
+  the header-table loops (sales, service, service contract, purchase) were not set-based wins: the
+  Base Application subscribes to those tables' modify, so ModifyAll runs row by row there too. Few
+  of the sampled findings were real opportunities.
 
 ### Changed (ENG-758)
 
@@ -3006,7 +3160,7 @@ What it reports no more:
   `registry::default_assembly_needs` for the builders that build "what a default analyze
   builds" (aldump's detector modes, `--session-refresh`, `--snapshot-memory`, the cross-app
   base, the test builders). The resident engine's first revision (`REVISION_NEEDS`) holds it,
-  so a session builds once. Measured cost on the pinned baseline workspace (server1): ~0.13 s
+  so a session builds once. Measured cost on the pinned baseline workspace: ~0.13 s
   per resident refresh in the default mode (the traced inventory span, 104-184 ms; within the
   run-to-run spread of untimed pairs, peak RSS unchanged), and ~2.5-3 s per non-package refresh
   under `--low-mem`, which re-parses the dependency trees it does not keep (body refresh ~2.5 s
@@ -3052,10 +3206,9 @@ What it reports no more:
   it (`G.Modify` / `G.Insert`; `downgradedPersistedElsewhere`) with no load or reset of the
   global before that point. The two routines run in an order only the caller decides, so the
   finding's root cause names that routine and says the caller may save the record, and a
-  second evidence step points at it. Its id and fingerprint do not change. The downgrade
-  applies to the workspace's own code only: a dependency routine's findings keep `medium`,
-  because the facts that rule a witness out there (a `var` helper that may reload the global
-  first) are not all built for dependency code (ENG-769). `R.Copy(G)`, a
+  second evidence step points at it. Its id and fingerprint do not change. With this change the
+  downgrade applied to the workspace's own code only; ENG-906 (above) lowers a dependency's
+  finding too. `R.Copy(G)`, a
   `var` pass of the global to another object, a `local` helper, the validating routine's own
   hand-out, another variable of the same table, and a global used nowhere else keep the
   finding at `medium`.
@@ -3091,29 +3244,30 @@ What it reports no more:
   event, EVERY table the caller writes (its whole transitive write set, before and after the
   call, guarded or not) as skipped by a subscriber that sets `IsHandled := true`: one finding
   per table. On a workspace whose dependencies are loaded this flooded the report: in a
-  measured private test app, nearly every table named per site (about 99 %) was not guarded at
+  measured private test app, nearly every table named per site was not guarded at
   all. Now the guarded writes are those of the code a true `IsHandled` skips: the then-branch of `if not IsHandled then ...` (also inside a top-level `and`), the
   rest of the routine after `if IsHandled then exit` (also inside a top-level `or`, and also
   when the then-branch is a `begin ... end` whose last statement is that `exit`), and the
   else-branches mirrored. A guard of any other shape gives no finding (counted as
   `skipped.unknownGuardShape`), and a site's guards stop where the `IsHandled` variable is
   re-bound (another event raised with it, an assignment, a `var` pass to any call).
-  Findings stay one per table, so fingerprints do not change (one finding per site is ENG-745).
+  Findings stay one per table, so fingerprints do not change (ENG-746, above, makes it one per
+  call site and subscriber).
   - Measured against 939324f8a: on the pinned baseline workspace (and a second private
     workspace) `--scope primary` is unchanged in every detector; at `--scope all` only d43
-    moves: about 8 % of its findings removed, none added, every removal read against the Base
+    moves: some of its findings removed, none added, every removal read against the Base
     App source and confirmed (most at one `RecreateSalesLines` guard that only confirms). A
-    private test app with its production app as a source dependency: about 25 % of its primary
-    d43 findings removed, no other detector moves. The remaining d43 output is still mostly
-    false for a second reason, a
-    saturated may-write set (unrelated routines claiming the same large table set): ENG-746.
+    private test app with its production app as a source dependency: some of its primary
+    d43 findings removed, no other detector moves. A second cause of false findings, a
+    saturated may-write set (unrelated routines claiming the same large table set), is
+    handled by ENG-746 (above): tables that only deeper calls may write are counted, not named.
     Speed (`cdo-speed` on the pinned baseline): PASS; instructions x0.9993 (model build) and
     x1.0004 (round total); peak memory x1.004.
 
 ### Added (ENG-741 step B: d66, a hard-coded value for a related field, opt-in)
 
-- New OPT-IN detector `d66-hard-coded-related-value` (low), until its CDO/DO triage. It fires
-  on a primary-app routine that gives a related field a string literal:
+- New OPT-IN detector `d66-hard-coded-related-value` (low). It fires on a primary-app routine that
+  gives a related field a string literal:
   - `R.F := 'X'` (or a bare `F := 'X'` through the implicit record), `R.SetRange(F, 'X')`,
     `R.Validate(F, 'X')` or `R.TestField(F, 'X')` on a field with a `TableRelation`: "a code
     written into the program" (likely);
@@ -3133,13 +3287,11 @@ What it reports no more:
   `filterSyntax`, `setupOnly`: a routine reached only from Install/Upgrade codeunit triggers or
   from `Subtype = Test` codeunits, read from the reverse call graph, and `setupWalkCut` (that
   walk stopped at its cap: not known, so skipped).
-- Measured against `939324f8a` (`cdo-before-after`, default analyze, d66 being opt-in): on the
-  pinned baseline workspace and two private workspaces nothing moved (no finding added or
-  removed, primary and all; the call graph and dependency-bodies statistics identical), so the
-  dependency enum-extension change below moves no other detector there. d66 opt-in found one
-  intended-seeding site there, true as stated: a setup wizard seeding a default row. Its
-  largest skip is `filterSyntax` (about half the candidates): filters such as `'<>%1'` and
-  `'<>X'`; ENG-747 reads `<>X` / `=X` with one literal so they are judged too.
+- Measured against `939324f8a` (`cdo-before-after`, default analyze, d66 being opt-in) on real
+  workspaces: the default output did not move, so the dependency enum-extension change below moves
+  no other detector there. What d66 opt-in reports there is intended seeding, true as stated: a
+  setup wizard seeding a default row. Its largest skip is `filterSyntax`: filters such as `'<>%1'` and
+  `'<>X'`, which are not judged.
 - An assignment row (`PVarAssignment`) keeps its string literal as written
   (`rhs_string_literal`, internal, never serialized).
 - A dependency enum extension's `TargetObject` is now read into `extends_target_name`, as a
@@ -3187,35 +3339,34 @@ What it reports no more:
 - The IR cache format moves from 8 to 9 (`IR_FORMAT`): the new `FieldDecl` and
   `EnumValueDecl` facts, and `FieldDecl::option_caption`'s new shape.
 
-### Added (TLS-414: `scripts/build-host`, server1 as a second, untimed build host for the lanes)
+### Added (TLS-414: `scripts/build-host`, a second, untimed build host for the lanes)
 
 - `scripts/build-host run [--cdo] [--lane <name>] [--fetch <path>]... -- <command>` runs a
-  command on server1, for a lane's inner loop, break proofs, goldens, before/after
+  command on the build host, for a lane's inner loop, break proofs, goldens, before/after
   comparisons and presubmits. It sends the lane's working tree as it is, uncommitted and new
   files included, ignored ones never. The tree goes as one commit over ssh to a bare repo
-  on server1 (`refs/build/<sha>`, deleted once checked out; never GitHub), with the grammar
+  on the build host (`refs/build/<sha>`, deleted once checked out; never GitHub), with the grammar
   commit the tree's stamp names. Each lane keeps one worktree there, so its builds stay
-  warm. The command runs with cargo and the tests capped to the host's cores 0-7 and
-  `BUILD_HOST_DATA` at the read-only data there. Its output streams back and is kept in
-  `/work/.al-sem/build-host/runs/<run>/` with every `--fetch` path (copied there while the
+  warm. The command runs with cargo and the tests capped to a part of the host's cores
+  and `BUILD_HOST_DATA` at the read-only data there. Its output streams back and is kept in
+  a run folder with every `--fetch` path (copied there while the
   run still holds its lane; a path that leaves the worktree, through a symlink too, is
   refused). The exit is the command's own, read from the run's last line when ssh itself
   ended cleanly (so a 255 of the command is not ssh's); 75 means nothing ran or the
   connection was lost. The pushes read no global or system git config and use ssh only,
-  so no URL rewrite can send them anywhere but server1. A tree with an assume-unchanged or
+  so no URL rewrite can send them anywhere but the build host. A tree with an assume-unchanged or
   skip-worktree entry is refused (git cannot see its edits).
-- server1's own slot, apart from the Snapdragon's CDO slot: at most 2 runs at a time, one
+- The build host's own slot, apart from the landing host's: at most 2 runs at a time, one
   run per lane, and `--cdo` runs one at a time with `CDO_WS` at the workspace named in
-  server1's own `~/work/build-host.conf` and a slot folder of server1's own. Each run
-  waits up to 30 minutes for its slot and memory (6 GB free, 20 GB for `--cdo`, counted as
-  the smaller of MemAvailable and the room the user's cgroup has left, page cache not
+  the host's own config file and a slot folder of its own. Each run waits up to 30 minutes
+  for its slot and for enough free memory (counted as the smaller of MemAvailable and the room the user's cgroup has left, page cache not
   counted as used). A process the command leaves behind holds no run or CDO slot, but
   keeps its lane's (the lane's worktree is still in use).
 - Its results are advisory, like a local run: no gate-passed record, no tree stamp, no
-  presubmit record here. land still runs or re-proves every CDO phase on the Snapdragon.
+  presubmit record here. land still runs or re-proves every CDO phase on the landing host.
   Never a timed run, never `land`.
 - `scripts/build-host status`: one line (cores, GB free, the slots, the lanes there).
-- Tests: `build_host::*`, with a stub `ssh` whose "server1" is a scratch home folder.
+- Tests: `build_host::*`, with a stub `ssh` whose "build host" is a scratch home folder.
 
 ### Fixed (ENG-750: d42 read every quoted load field as missing; dependency tables get their keys)
 
@@ -3252,7 +3403,7 @@ What it reports no more:
 ### Added (TLS-412: a lane's gate on GitHub, and a privacy scan before anything is published)
 
 - `ALSEM_REMOTE_GATE=gh`: `ci-steps task` and `test` run on GitHub first, through the new
-  `scripts/gh-gate`, which remote-gate calls before the laptop. It runs the new
+  `scripts/gh-gate`, which remote-gate calls before the gate container. It runs the new
   `.github/workflows/gate.yml`. That workflow is dispatched on master only, so its code is
   always master's. It tests the lane's commit from `refs/gate/<sha>/<nonce>`, a ref pushed
   for the run and deleted after it. gh-gate trusts a run only when GitHub's API confirms it:
@@ -3260,14 +3411,14 @@ What it reports no more:
   green. It also needs exactly one receipt artifact whose fields match what was sent and
   whose last line is `TESTED <sha> <tree>`. Before any run exists (gh missing or logged out,
   the scan unable to run, a failed dispatch, no run within 5 minutes), gh-gate exits 75 and
-  the laptop runs the gate as before. Once a run exists, its red is final. At most 2 gate
+  the gate container runs the gate as before. Once a run exists, its red is final. At most 2 gate
   runs go at once. A stopped gate cancels its run, and a ref left by a dead gh-gate is
-  deleted by the next one. `untimed` and merge-and-push's own gate stay on the laptop.
+  deleted by the next one. `untimed` and merge-and-push's own gate stay in the gate container.
   - A GitHub `task` is the new `ci-steps task-lint` request (`task` without its test step,
     `ci-steps: PASS (task-lint, 6 steps)`) beside the suite. ci-steps' verdict is
     `ci-steps: PASS (on GitHub, 7 steps)`.
   - It writes a `github` gate stamp, which the pre-commit hook trusts as it does the
-    laptop's, and the record `gh-gate <date> run=<id> attempt=<n> sha= tree= grammar=
+    gate container's, and the record `gh-gate <date> run=<id> attempt=<n> sha= tree= grammar=
     request=task`, which merge-and-push trusts.
   - `.github/workflows/suite.yml` is the test suite as one reusable workflow, called by both
     `ci.yml` and `gate.yml`. Its join now checks that the 4 parts ran exactly the listed
@@ -3328,11 +3479,9 @@ What it reports no more:
   `exit(R)`), or `Copy`/`TransferFields` from it; `with` skips the routine. Whatever it cannot
   judge counts as a read, so it misses findings rather than making false ones. `Find()` and
   `Find('=')` are never candidates: they search the record's key values, and on BC 28.4 Linux
-  they returned false where `IsEmpty` said rows exist (probe:
-  `/work/.al-sem/engine-notes/eng718-719-probe2/RESULTS.md`). Severity low and no cost figure:
-  `Count() = 0`, `IsEmpty`, `FindFirst` and `FindSet` each ran one SQL statement reading at most
-  one row at 0, 1 and 5,000 matching rows (`.../eng718-719-probe/RESULTS.md`); the SQL-side
-  difference is not observable with those counters, which is why CentralGauge's "medium" for this
+  they returned false where `IsEmpty` said rows exist (our own probe). Severity low and no cost
+  figure: `Count() = 0`, `IsEmpty`, `FindFirst` and `FindSet` each ran one SQL statement reading at
+  most one row at 0, 1 and 5,000 matching rows (our own probe); the SQL-side difference is not observable with those counters, which is why CentralGauge's "medium" for this
   shape is low here. `Count() = 0` waits for ENG-737 (a comparison is not tied to its operation
   today). `overlapsRule`: LinterCop `LC0081`.
 - New OPT-IN detector `d69-findfirst-before-next-loop` (low): a `repeat ... until R.Next() = 0`
@@ -3343,16 +3492,13 @@ What it reports no more:
   `Next`, or a non-read-only member call such as `SetRecFilter`) does not fire (skip
   `loopRepositions`): FindFirst and FindSet are then not shown equivalent. `overlapsRule`:
   CodeCop `AA0233`.
-- Triage (CDO and DO give identical findings; every finding read in source): d68
-  all true; d69 half true, the other half a loop calling `SetRecFilter` on its own record
-  (fixed by the guard above); d70 no findings (its candidates all id zero). Too few to judge the
-  30 % bar, so all three stay opt-in; CentralGauge enables them with `--detector`. With the
-  guard, d69 keeps only the true one. Measured against `72123d8cd` (ENG-718 + ENG-719
-  together): `cdo-before-after` on CDO and DO, default analyze, moved nothing (0 added, 0
-  removed, primary and all), the call graph and dependency-bodies statistics identical;
-  cdo-speed PASS, model build instructions x1.0002, round total x0.9997, peak memory x0.983.
-- Both stay opt-in until their CDO/DO triage. Goldens: the registry-derived lists gain d68 and
-  d69 and nothing else (20 cli-a stats and 20 json "all" arrays, 44 SARIF rule lists); the
+- Triage on real workspaces, every finding read in source: d68 all true; d69 partly true, the
+  rest a loop calling `SetRecFilter` on its own record (fixed by the guard above); d70 had too
+  little to judge. Too few to judge the 30 % bar, so all three stay opt-in; CentralGauge enables
+  them with `--detector`. Measured against `72123d8cd` (ENG-718 + ENG-719 together): the default
+  analyze output and the call graph did not move; cdo-speed PASS, model build instructions x1.0002, round total x0.9997, peak memory x0.983.
+- Goldens: the registry-derived lists gain d68 and d69 and nothing else (20 cli-a stats and 20 json
+  "all" arrays, 44 SARIF rule lists); the
   `ids_parent_baseline` record re-minted at `4516139d5+ENG-719` for d68's two true positives in
   the corpus. Tests: `cli_eng719_d68_d69` (16 D68 and 9 D69 rows), one break per guard.
 
@@ -3367,8 +3513,8 @@ What it reports no more:
   counts. Id 0 never fires (`Page.Run(0, Rec)` runs the default page; skip `idZero`). An id
   found among the loaded objects of that kind names the object (`Codeunit::"Name"`,
   confidence confirmed). An id not found reads "not in the workspace or its dependencies",
-  confidence possible: an installed app outside the closure may hold it. It is opt-in until
-  its CDO/DO triage; it becomes default only under 30 % false positives. Goldens: the
+  confidence possible: an installed app outside the closure may hold it. It is opt-in: its
+  triage had too little to judge (see ENG-719 above). Goldens: the
   registry-derived lists gain d70 and nothing else (20 cli-a stats and 20 json "all" arrays,
   44 SARIF rule lists).
 - Findings that another analyzer also reports carry the rule: JSON `overlapsRule`, SARIF
@@ -3445,10 +3591,9 @@ What it reports no more:
   - `digest --tests`' coverage reads the engine's `test-handler` edges instead of its own name
     binding, so a routine named in `HandlerFunctions` that carries no handler attribute no
     longer counts as run by the test.
-  - Measured against 2717e25fc: on DO's test apps every `HandlerFunctions` name already names
-    a handler of the test's own build, so `alsem graph` is byte-identical (Test: 233
-    `testHandler` edges, TestDemoApp: 14; TestFR has none). `cdo-before-after` on CDO, DO Cloud,
-    DO Test and DO TestDemoApp: no finding, fingerprint or call-graph number moved. The moved
+  - Measured against 2717e25fc: on real test apps every `HandlerFunctions` name already names
+    a handler of the test's own build, so `alsem graph` is byte-identical, and no finding,
+    fingerprint or call-graph number moved. The moved
     case is pinned on a fixture (a name naming a non-handler routine, and one naming no
     routine). Speed (`cdo-speed`, CDO, against 2717e25fc): PASS; instructions x1.0004 (model
     build) and x0.9985 (round total); peak memory x1.015.
@@ -3458,8 +3603,7 @@ What it reports no more:
 - d10 (`d10-self-modifying-loop`) fired on every `Modify`, `ModifyAll`, `Validate`, `Delete`,
   `DeleteAll` or `Rename` of the record whose `Next()` drives the loop, so the documented safe pattern
   (`FindSet(true)`, change a field, `Modify`) read as a high finding (CentralGauge Q-6). Measured on
-  BC 28.4 Linux (`/work/.al-sem/engine-notes/eng720/probe/RESULTS.md`: 29 scenarios, 300 rows, and
-  1000 committed rows; to be confirmed on a Windows Cronus): `Next()` continues from the record's
+  BC 28.4 Linux (our own probe: 29 scenarios, 300 rows, and 1000 committed rows; to be confirmed on a Windows Cronus): `Next()` continues from the record's
   position in the CURRENT key's order. A field that only leaves the loop's filter is safe in every
   direction and step probed (300 of 300 and 1000 of 1000 rows visited once); a field of the current
   key skips the rest of the set (999 of 1000 rows missed), the key's second member too (269 of 300);
@@ -3469,7 +3613,8 @@ What it reports no more:
   the key its `SetCurrentKey` selects, its arguments, and the primary key), for a primary-key write
   before `Modify` (its own text: a runtime error), `Rename`, `DeleteAll`, and `ModifyAll` of a filter
   or key field. It no longer fires on a filtered-only field, a plain field, `Delete`, or `ModifyAll`
-  of a plain field. Each finding text names the safe shape and why this one is not.
+  of a plain field (ENG-736, above, reports some delete loops again). Each finding text names the safe
+  shape and why this one is not.
 - Whatever the engine cannot see keeps the old firing: the key of a parameter, global or implicit
   `Rec` (the caller's), a record copied (`Copy` carries the key; `R := Other` does not, measured) or
   passed to a call, writes inside `with`, a whole-record assignment, `Clear`/`Init`/`TransferFields`,
@@ -3483,8 +3628,8 @@ What it reports no more:
   subscriber writes come from the model's trigger and table-event call edges, which exist only for
   workspace code: a dependency's routes are no edge, and an app loaded from symbols only carries no
   trigger. So a loop over another app's table (Customer, Sales Header, Item...) keeps the old firing,
-  its finding saying "the engine cannot see this table's triggers and subscribers"; ENG-731 reads
-  dependency triggers to narrow those too. A workspace table's effects count as all seen only when
+  its finding saying "the engine cannot see this table's triggers and subscribers". A workspace
+  table's effects count as all seen only when
   no loaded app depends on the workspace (every `.app` in the package folders is loaded, and one
   that sees the workspace app may subscribe to its tables, unread from symbols), the workspace app
   and the program's table scope are known, and no code was lost to a parse error anywhere (a lost
@@ -3498,9 +3643,8 @@ What it reports no more:
   method may write (the AL compiler's own table of `var` parameters, `platform_writes`, e.g.
   `UploadIntoStream`'s file name); a field read by `Message`/`Format`, a by-value parameter and a
   read-only record method such as `FieldCaption` do not. d10 declares no new need.
-- **On CDO and DO the narrowing is on**: neither has an app that depends on it, lost code or an
-  unknown scope (no kept finding gives those reasons), so it helps those workspaces, not only
-  small ones like CentralGauge's.
+- **On real apps the narrowing is on** when no loaded app depends on them, no code is lost and the
+  scope is known, so it helps large workspaces, not only small ones like CentralGauge's.
 - Golden moves: `ws-d10-self-mod`'s finding text (its table declares no keys, so the key is not
   known); `ws-rollup-multi-detector`'s terminal rollup, 3 to 2 detectors agree (its loop sets a plain
   field); the `ids_parent_baseline` record re-minted for 15 removed d10 findings (`ws-d56` 1, `ws-d60`
@@ -3510,19 +3654,17 @@ What it reports no more:
   routines hash to their committed values. TLS-403's fingerprint-edit fixture needs d10 to fire, and
   its loop changed a field in no key; it now walks a key on that field (`SetCurrentKey(Qty)`).
 - d10 never fired on an `Insert` into the iterating table and still does not; rows inserted ahead of
-  the cursor are visited (measured), which ENG-725 takes up. ENG-726 (a `Get`/`Find` on the driver
-  inside its loop) and ENG-727 (a second variable moving the row) are carded, as are ENG-731
-  (dependency tables) and ENG-732 (`Delete(true)` trigger writes, quoted spellings, `#if`-split
-  triggers).
+  the cursor are visited (measured). d10 sees a second variable moving the row since ENG-727 (above),
+  and the writes of a delete's trigger and quoted spellings since ENG-736 (above). Not in this change:
+  a `Get`/`Find` on the driver inside its loop, dependency tables, and `#if`-split triggers.
 - Tests: `cli_eng720_d10_key_moves` (36 firing rows with their kind of finding, 10 safe loops that
   must not fire, a dependency-table test and a lost-subscriber / app-above test); one discrimination
   proof per guard (32 breaks, each failing exactly its rows). Measured against `27e950baa`
-  (`cdo-before-after`): only d10 moved, by removals only; CDO primary lost under half of them and all about a sixth,
-  DO primary and all the same shares; none added; call graph and dependency-bodies statistics
-  identical. Kept on CDO primary: three quarters key not known (the record passed to a call, the caller's
-  key, a `RecordRef`), then dependency tables, repositions and writes not known. A sampled triage
-  against CDO source: every removed finding correct; the kept loops all safe in fact, half with a
-  reason that is weaker than it reads (ENG-735: `RecRef.GetTable` read as changing the record;
+  (`cdo-before-after`) on real workspaces: only d10 moved, by removals only, relatively more of them at
+  `--scope primary`; call graph and dependency-bodies statistics identical. Kept in primary: mostly key
+  not known (the record passed to a call, the caller's key, a `RecordRef`), then dependency tables,
+  repositions and writes not known. A sampled triage against source found the removals correct; the
+  kept loops are safe in fact, some with a reason that is weaker than it reads (ENG-735: `RecRef.GetTable` read as changing the record;
   ENG-736: a single-key table's parameter, a loop that changes no field). cdo-speed: PASS, model
   build instructions x1.0005, round total x1.0007, peak memory x1.004.
 
@@ -3553,11 +3695,9 @@ What it reports no more:
 - Tests: `cli_eng662_unsure_alone` (17 bare sites, the workspace's unknowns by reason, 11
   recorded breaks), `cli_eng22`'s two-reading guard row, and the adapter test of the
   write-transaction fact. Plan and code reviewed in two rounds each (sol + Opus).
-- Measured against af08cdfa5, on CDO and DO: no site of this shape exists there (no `buildUnsure`
-  unknown before), so nothing moved: findings (both scopes), 0
-  fingerprints, unknown 0, dependency bodies, `alsem events table`, and `alsem graph` byte-identical
-  on CDO, DO and DO's test apps. cdo-speed PASS: instructions x0.9996 for the build and x0.9988
-  for the round total; peak memory 6543 to 6579 MiB.
+- Measured against af08cdfa5 on real apps: the shape does not occur there, and findings, call graph
+  and `alsem graph` did not move. cdo-speed PASS: instructions x0.9996 for the build and x0.9988
+  for the round total; peak memory x1.006.
 
 ### Fixed (TLS-402: `cdo-gate --skip-proven` reads back its context file and its grammar symlink list, and keeps its temp files out of the walked folders)
 
@@ -3631,8 +3771,8 @@ What it reports no more:
 
 - The model adapter converts an `Exact` call edge with several routes as an ambiguous candidate set
   (S3.6) and counted it in `adapter_multi_route_sites`, and a platform route it has no candidate for
-  in `adapter_routes_dropped`: both in `SiteCensus::losses()`, which the CDO ratchet
-  `adapter_cross_app_losses_on_cdo` holds at zero. ENG-707/659's two-reading edges (a procedure
+  in `adapter_routes_dropped`: both in `SiteCensus::losses()`, which the ratchet
+  `adapter_cross_app_losses_on_cdo` guards. ENG-707/659's two-reading edges (a procedure
   beside the platform method, or an extension's procedure beside its base's) convert that way by
   design, so the first such call on CDO would have failed the ratchet with nothing lost. They now
   count in `adapter_two_reading_sites` and their platform route in
@@ -3643,11 +3783,9 @@ What it reports no more:
   no platform route), routes that are `ManualBinding`, or more than one platform route.
 - Tests: the adapter test `only_a_two_reading_call_is_no_adapter_loss` (six edge shapes, each guard
   with a break). `docs/2026-10-04-b3-site-census.md` names the two counters.
-- Measured against 3925bf618, on CDO and DO: no two-reading edge exists there, so nothing moved:
-  findings (both scopes), 0 fingerprints, unknown, dependency
-  bodies, `alsem events table`, and `alsem graph` byte-identical on CDO, DO and DO's test apps.
-  cdo-speed PASS: instructions x0.9961 for the build and x0.9994 for the round total; peak memory
-  6549 to 6641 MiB.
+- Measured against 3925bf618 on real apps: the shape does not occur there, and findings, call graph
+  and `alsem graph` did not move. cdo-speed PASS: instructions x0.9961 for the build and x0.9994 for the round total; peak memory
+  x1.014.
 
 ### Fixed (TLS-398: `cdo-gate --skip-proven` checks the steps that feed its key and its clean checks)
 
@@ -3714,14 +3852,12 @@ because `scripts/cdo-gate` is itself keyed by content.
     (a handler only the other `#if` arm declares is not bound): `member_catalog::bound_test_handlers`.
     A test declared in two `#if` arms runs, in each arm, only the handlers that arm's own
     `HandlerFunctions` names. BC 28.4 fails a test whose named handler never ran, so a passing test
-    runs each one. `alsem graph` and `digest --tests` keep their own name-only binding (the kind
-    check would change their output).
+    runs each one. `alsem graph` and `digest --tests` have the same binding since ENG-714 (above).
   - **Platform events.** A builtin call that raises a platform codeunit's event now has a second
     edge to that event's publisher (`EdgeKind::PlatformEvent`), and the model one edge per
     subscriber (`platform-event`), only when a loaded app subscribes (whatever the raising app's
     closure sees: the platform raises the event for every subscriber). The builtins and when they
-    raise (source: BC 28.4 probes P1-P4, /work/.al-sem/engine-notes/eng691/plan.md;
-    `member_catalog::PLATFORM_EVENT_EDGES`): `Round(x)` with no precision
+    raise (source: our own BC 28.4 probes; `member_catalog::PLATFORM_EVENT_EDGES`): `Round(x)` with no precision
     (`UI Helper Triggers.GetDefaultRoundingPrecision`; `Round(x, 0.01)` raises nothing),
     `CaptionClassTranslate`, `Record.SetFilter` / `FieldRef.SetFilter` / `Query.SetFilter` when the
     filter text holds a `%` token (a `%` that starts a value and is followed by a letter; `'50%'`,
@@ -3742,13 +3878,8 @@ because `scripts/cdo-gate` is itself keyed by content.
     subscriber. A raise the call only MAY make (`MayRaise`) keeps its subscriber's effects off
     `unconditional-on-success` in the digest.
   - `query touches --direction up`: the solve-graph callers now include a test that reaches the
-    routine through its handler. The through-dependency list (`up.throughDependency`) does not
-    follow a handler hop yet, so a test whose ONLY path is handler -> dependency code -> routine
-    is listed nowhere (as before ENG-691). The `callers:` line of the human output still says
-    the two relations agree on local code: until ENG-714 that over-states them by this one hop.
-    ENG-714 routes the hop through the same kind- and build-checked handler binding and makes
-    the line true again, so the line (and every golden printing it) changes once. A
-    `caller_agreement_tests` fixture pins the one difference meanwhile.
+    routine through its handler. The through-dependency list (`up.throughDependency`) follows
+    that hop since ENG-714 (above).
   - `alsem graph` adds the via `platformEvent` and the condition `mayRaise` (both additive; its
     condition mask is 16 bits now; bc-dev-mcp 0.5.0 reads `conditions` as plain strings). The
     reads facade version is 6 (`subscribed_platform_publishers`).
@@ -3761,48 +3892,39 @@ because `scripts/cdo-gate` is itself keyed by content.
     resolved of 51 to 39 of 52.
   - Measured (`cdo-before-after` against af08cdfa5 and again against 71ddd81ea, the same moves
     and the same fingerprints both times; `aldump --dependency-bodies-stats`):
-    - CDO and DO Cloud: the System Application's `Filter Tokens` codeunit subscribes to Filter
+    - On large apps: the System Application's `Filter Tokens` codeunit subscribes to Filter
       Helper Triggers' `Make*Filter` events, so a workspace `SetFilter` whose filter text the
-      call does not show gets may-raise edges: `conditionalResolved` 0 -> 106 (CDO) and 3 -> 110
-      (DO) in the workspace, `unknown` 0 -> 0. Conditional edges, so no definite answer rests on
-      them. Dependency code: +2,939 `conditionalResolved` and +408 `resolvedSource` (definite
-      edges such as `Round(x)`), `unknown` 0 -> 0 on both.
+      call does not show gets may-raise edges: `conditionalResolved` rises in the workspace, and
+      no call is unknown. Conditional edges, so no definite answer rests on them. In dependency
+      code `conditionalResolved` rises, and `resolvedSource` too (definite edges such as
+      `Round(x)`); no call is unknown there either.
     - Findings at `--scope primary`: unchanged (CDO, DO, DO Test).
-    - Findings at `--scope all` (all in dependency code), under +0.1 % on CDO and
-      DO: a few more `d14-dead-routine` on each, routines nothing loaded calls in System
-      Application codeunits the new edges now demand (Filter Tokens, Auto Format and its
-      implementation, Amount Auto Format, My Records Filter Sub). Master already reports nearly all
-      of its CDO `d14` findings in dependency code for the same reason; ENG-728 tracks
-      it. `d44-event-multi-subscriber-overlap` +1 net: two new subscriber pairs on table 313,
-      one on `OnAfterLogin` and one on `OnCompanyOpenCompleted`, from the subscribers' wider
-      reach through the new edges. One `OnAfterLogin` finding (Core, table 6225382) drops out
-      under d44's per-event cap of 32: master had exactly 32 on that event, and the new one
-      sorts ahead of it.
-    - `GlobalLanguage` (called on CDO, DO and DO Test) and `WindowsLanguage` (on DO
-      Test): no pending-writes finding moved.
-    - DO Test (loaded without its dependencies): `total` and `resolvedSource` +156, one
-      `TestHandler` edge per bound handler; `unknown` 8,393 unchanged, real-unknown rate 0.3614
-      -> 0.3590 by arithmetic. Its tests with `HandlerFunctions` name handlers, none of
-      which writes a record; in a sample of three, `digest` now visits the handler (1-2 more
-      routines) and lists the handler's own unresolved calls, with the effects unchanged.
+    - Findings at `--scope all` (all in dependency code) rise slightly on large apps: a few more
+      `d14-dead-routine`, routines nothing loaded calls in System Application codeunits the new
+      edges now demand (Filter Tokens, Auto Format and its implementation, Amount Auto Format, My
+      Records Filter Sub). d14 judged dependency code then; ENG-728 (above) ended that.
+      `d44-event-multi-subscriber-overlap` gains new subscriber pairs,
+      from the subscribers' wider reach through the new edges, and can lose a finding to its
+      per-event cap.
+    - `GlobalLanguage` and `WindowsLanguage`: no pending-writes finding moved on real apps.
+    - On a real test app (loaded without its dependencies): `total` and `resolvedSource` rise by
+      one `TestHandler` edge per bound handler; `unknown` is unchanged, so the real-unknown rate
+      falls by arithmetic. In a sample, `digest` now visits the handler and lists the handler's
+      own unresolved calls, with the effects unchanged.
     - Speed (`cdo-speed`, CDO, against 71ddd81ea): PASS; instructions x1.0019 (model build) and
       x0.9980 (round total); peak memory x1.000.
   - Two faults the CDO pre-submit caught, fixed before landing: the model adapter counted a
-    platform-event subscriber outside a single-app model (a dependency's) as a lost route (318
-    on CDO); it is now counted apart, and a workspace subscriber missing from the model stays a
+    platform-event subscriber outside a single-app model (a dependency's) as a lost route; it is now counted apart, and a workspace subscriber missing from the model stays a
     loss. And a crossing from a `Rec.SetFilter` raise (keyed by its record operation) printed
     `entered at` with no place in explain and digest, while the counts counted it; the digest
     now places it at the operation.
-  - CDO's `explain`, `query effects` and `digest` answers for IssueReminder and RunReportID
-    (`output_cdo` goldens) move by counts only, plus one effect type, from the new conditional
-    crossings into the System App's `Filter Tokens Impl.` (`DoMake*Filter`, reached from
-    workspace `SetFilter` calls whose filter text is unseen) and into CTS-CDN code: dependency
-    routines entered 47 -> 52 at 55 -> 68 calls (IssueReminder), UI places 19 -> 35 and error
-    places 292 -> 304, all beyond those dependency routines; `SendNetworkDocument` gains
-    `UI_MESSAGE`. The "not raised" count of try calls' write-refusal errors drops 11 -> 9:
-    two try calls now may reach code that writes, so their write-refusal error may be raised.
-    The digest core budget rises 820,000 -> 840,000 bytes (IssueReminder 817,815 -> 831,513)
-    and round-2 c25's 391,000 -> 398,000 (394,082).
+  - The `explain`, `query effects` and `digest` answers in the `output_cdo` goldens move by counts
+    only, plus one more effect type, from the new conditional crossings into the System App's
+    `Filter Tokens Impl.` (`DoMake*Filter`, reached from workspace `SetFilter` calls whose filter
+    text is unseen) and into other dependency code: more dependency routines entered, and more UI
+    and error places, all beyond those dependency routines. The "not raised" count of try calls'
+    write-refusal errors drops: some try calls now may reach code that writes, so their
+    write-refusal error may be raised. The digest size budgets rise slightly.
 
 ### Changed (ENG-659: a maybe-absent procedure and its other reading are both on the edge)
 
@@ -3818,7 +3940,7 @@ because `scripts/cdo-gate` is itself keyed by content.
     method as a third reading;
   - the own table extension against one other candidate (a member call or, through the implicit
     `Rec`, a bare call).
-  A run method keeps `buildUnsure` (its start is weighed apart). Bare calls stay unknown: ENG-706.
+  A run method keeps `buildUnsure` (its start is weighed apart). Bare calls follow in ENG-706 (above).
 - `prove`, `explain`, `digest` and `query` answers do not move: the model reads a multi-route edge as
   ambiguous (unknown), as for ENG-173's record pairs. The call graph, `alsem graph` (the procedure
   `OverApprox` with `someBuilds`) and graphify (every reading) gain the procedures.
@@ -3840,23 +3962,20 @@ because `scripts/cdo-gate` is itself keyed by content.
   (graphify's targets for ten call shapes, each guard with a break) and
   `cli_eng707_two_readings`'s `a_parenless_two_reading_call_stays_a_call`; ENG-662's rows keep their
   answers.
-- Measured against 3988ca752, on CDO and DO: no `buildUnsure` site exists there (unknown 0 before and
-  after), so nothing moved: findings (both scopes), 0 fingerprints,
-  dependency bodies and `alsem events table` unchanged, and `alsem graph` byte-identical on CDO, DO
-  and DO's test apps (re-run on the final head, with the parenless fix). The fixtures are the only
-  evidence the lift works. cdo-speed PASS on the final head: instructions x0.9983 for the build and
-  x0.9988 for the round total; peak memory 6852 to 6768 MiB. (A first run read x1.0288 for the
+- Measured against 3988ca752 on real apps: the shape does not occur there, and findings, call graph
+  and `alsem graph` did not move (re-run on the final head, with the parenless fix). The fixtures are
+  the only evidence the lift works. cdo-speed PASS on the final head: instructions x0.9983 for the build and
+  x0.9988 for the round total; peak memory x0.988. (A first run read x1.0288 for the
   build: the member-call site built the platform method's id for every page/report member call; it
   now tests the cheap guards first.)
-- Carded: ENG-706 (bare calls; also the model-side start guard's pin and sibling extensions for
-  `this.X()`), ENG-710 (the platform method paired by name, not arity or types), ENG-711 (`this.X()`
-  in a table skips ENG-173's platform fit).
+- Still open: the platform method is paired by name, not by arity or types, and `this.X()` in a table
+  skips ENG-173's platform fit.
 
 ### Changed (ENG-709: G34 answers a finished evaluation again from its value)
 
 - The RecordRef flow (G34) evaluates a routine under concrete inputs, memoized per key, within
-  a budget of 200,000 nested evaluations per top-level evaluation. On CDO five evaluations
-  spent the whole budget re-evaluating about 100 finished keys, at every call site and on every
+  a budget of 200,000 nested evaluations per top-level evaluation. On a large app some evaluations
+  spent the whole budget re-evaluating finished keys, at every call site and on every
   pass of their callers, and the budget cut the rest to "anything". Now a nested call returns a
   key's value without evaluating it again when the key finished in this round with no read of
   a value still being computed below it ("clean"): every value it read was finished, so a new
@@ -3873,19 +3992,16 @@ because `scripts/cdo-gate` is itself keyed by content.
   depth chain whose reuse run differs from the earlier answer and must fall back to it, and a
   recursion whose second round must evaluate a reused key again, each with discrimination
   proofs. The budget seam and counters are test-only.
-- Measured on CDO and DO (an uncommitted probe that dumped every G34 evaluation key and answer,
-  counted the reach searches past `STATE_CAP` and the fallbacks; the same probe code on both
-  sides): the 35 ENG-695 commands once per side and prove five times on the five
-  budget-exhausted chain routines. Every key's answer is equal base against head (CDO 106 keys,
-  DO 107, about 5,000 samples a side, none varying), the commands' outputs are byte-identical
-  (60 of 60 on each workspace), no search reached `STATE_CAP` on either side, and no evaluation
-  fell back: the five chain evaluations now finish within the budget, and their answers are the
-  ones the cut gave. The chain routines' proves (median of five, `instructions:u`):
-  instructions x0.600 to x0.603 for RunReport, RunReportID and RunReportSelection, x0.650 for
-  DocHandle and x0.740 for the Auto-Send Runner's OnRun on CDO (DO: x0.599 to x0.742). Wall time
+- Measured on large apps (an uncommitted probe that dumped every G34 evaluation key and answer,
+  and counted the reach searches past `STATE_CAP` and the fallbacks; the same probe code on both
+  sides): every key's answer is equal base against head (none varying over the samples), the
+  commands' outputs are byte-identical, no search reached `STATE_CAP` on either side, and no
+  evaluation fell back: the chain evaluations now finish within the budget, and their answers are
+  the ones the cut gave. The chain routines' proves (median of repeated runs, `instructions:u`):
+  instructions x0.60 to x0.74. Wall time
   from an untimed run, indicative only: x0.64 to x0.77. `cdo-before-after` (CDO and DO, against
   73692f3ea): no finding, fingerprint or call-graph number moved, and
-  `--dependency-bodies-stats` is byte-identical. `cdo-speed` (CDO, the Snapdragon, one run):
+  `--dependency-bodies-stats` is byte-identical. `cdo-speed` (CDO, one run):
   PASS; instructions x0.224 for the round's prove calls and x0.267 for the round total, x1.0026
   for the model build; peak memory x0.998. It labels the prove rows CPI (cycles per
   instruction x1.66): the work removed was repeated evaluation of finished keys, which ran at a
@@ -3925,7 +4041,7 @@ because `scripts/cdo-gate` is itself keyed by content.
     closed two-reading set: an `Exact` edge, `conditionalResolved` (was `unknown`), never
     `ambiguousResolved`, which now refuses any platform route (only one object's overloads).
   - `AmbiguousDispatch`'s doc now allows it on an `Exact` edge's routes, with that meaning.
-- **Output change, graphify (`aldump --graphify-export`, read by BC-Brain):** a route that may fire
+- **Output change, graphify (`aldump --graphify-export`, read by another program):** a route that may fire
   (`may_fire: true`) is exported `INFERRED` 0.5, was `EXTRACTED` 1.0. This also moves ENG-618's
   existing `SomeBuilds` subscriber routes, which gain `may_fire` too. The value is not new
   (ambiguous-overload candidates already used it). It is on the outside-consumers list.
@@ -3934,14 +4050,12 @@ because `scripts/cdo-gate` is itself keyed by content.
 - Tests: `cli_eng707_two_readings` (the export's conditions and confidence, `Consistent`, an
   overload set beside the platform method), and unit tests in `edge.rs` and `graphify_export.rs`;
   each guard has a break that fails.
-- Measured on CDO and DO: `alsem graph` was byte-identical base vs head (d81d56aa7 vs 584d1cf62,
-  before the review fixes, which touch only such calls) on CDO, DO and DO's test apps: no such
-  call exists there, so the fixtures are the only evidence the fix works. Findings did not move
-  (both scopes), 0 fingerprints, 0 unknown, dependency bodies and
-  `alsem events table` unchanged. cdo-speed against 821358ff7 PASS: instructions x1.0003 for the
-  build and x0.9996 for the round total; peak memory 6479 to 6556 MiB.
-- Carded: ENG-706 (bare calls get two readings too), ENG-708 (the CDO adapter-loss ratchet counts
-  a two-reading site as a loss).
+- Measured on real apps: `alsem graph` was byte-identical base vs head (d81d56aa7 vs 584d1cf62,
+  before the review fixes, which touch only such calls): no such call exists there, so the
+  fixtures are the only evidence the fix works. Findings and the call graph did not move. cdo-speed against 821358ff7 PASS: instructions x1.0003 for the
+  build and x0.9996 for the round total; peak memory x1.012.
+- Follow-ups, both above: bare calls get two readings too (ENG-706), and the CDO adapter-loss ratchet
+  no longer counts a two-reading site as a loss (ENG-708).
 
 ### Fixed (ENG-701: a table extension's whole-object `#if` needs a compiled fact)
 
@@ -3964,13 +4078,10 @@ because `scripts/cdo-gate` is itself keyed by content.
   its own symbols are not merged, since that file's `#define` is its own switch.
 - Tests: `cli_eng701_extension_arm` (12 rows, one break each), and the ENG-652 fixture's symbol
   list now names the table extension its package compiled.
-- Measured against 763cf7709, on CDO and DO: the source scan found no table extension with a
-  record trigger under a whole-object `#if` (CDO has some with such a trigger and some
-  guarded, none both; DO has none guarded). Findings did not move (CDO and DO,
-  both scopes), no fingerprints were added or removed, unknown and dependency-body edges did not
-  move, and `alsem events table` over every table (CDO and DO) moved no answer.
+- Measured against 763cf7709 on real apps: the shape does not occur there; findings, fingerprints,
+  the call graph and the `alsem events table` answers did not move.
   cdo-speed PASS: instructions x1.0001 for the build and x1.0003 for the round total; peak
-  memory 6595 to 6506 MiB.
+  memory x0.987.
 - Carded: ENG-702 (a conditional trigger row gives no reason; a subscriber row does).
 
 ### Changed (TLS-377 step 1: land reuses a lane's head binary across a CHANGELOG commit)
@@ -4012,16 +4123,13 @@ because `scripts/cdo-gate` is itself keyed by content.
   hash seed, so two runs on one model could give different answers; now the answer follows the
   model alone. ENG-683's reuse of a finished evaluation needs the answer to depend on the model
   alone. A lib test builds one routine's facts in 16 fresh flows and requires one order.
-- The nondeterminism was latent; none visible in 10k samples. A per-key differential (an
-  uncommitted probe that dumped every G34 evaluation key and answer, the same probe code on
-  both sides; every process, with its own hash seeds, a sample) ran the 35 ENG-695 commands once
-  per side and prove five times on the five budget-exhausted chain routines, on CDO and DO:
-  5,014 samples per side over 106 keys on CDO, 5,023 over 107 keys on DO. No key's answer
-  differed between two samples on either side, and every key's answer was equal base against
-  head; the commands' outputs are byte-identical (85 of 85 on each workspace).
-  `cdo-before-after` (CDO and DO, against 84db26abd): no finding, fingerprint or call-graph
-  number moved, and `--dependency-bodies-stats` is byte-identical. `cdo-speed` (CDO, the
-  Snapdragon, one run): PASS; instructions x1.0020 for the model build and x1.0024 for the round
+- The nondeterminism was latent; none visible in the samples. A per-key differential
+  on large apps (an uncommitted probe that dumped every G34 evaluation key and answer, the same
+  probe code on both sides; every process, with its own hash seeds, a sample) found no key whose
+  answer differed between two samples on either side, and every key's answer was equal base against
+  head; the commands' outputs are byte-identical.
+  `cdo-before-after` (against 84db26abd): no finding, fingerprint or call-graph
+  number moved, and `--dependency-bodies-stats` is byte-identical. `cdo-speed` (CDO, one run): PASS; instructions x1.0020 for the model build and x1.0024 for the round
   total (the sorting); peak memory x1.020.
 
 ### Fixed (TLS-384: two holes in `cdo-gate --skip-proven`'s key)
@@ -4079,8 +4187,8 @@ verdict, exit code, skip or pass record depends on it.
   records without the lock and takes it once per record, to read it again and remove it. A lock not
   taken skips that publish or prune with a warning.
 - **The report never fills the disk:** no line or inputs record is written with less than
-  1 GiB free in `cdo-pass/`, nor to a report over 64 MiB (about 5,000 full runs; moving
-  the full report aside is TLS-393). Lines and records not written are
+  1 GiB free in `cdo-pass/`, nor to a report over 64 MiB (about 5,000 full runs). Lines and
+  records not written are
   counted: each later line, and the end line, carries `dropped`, and the run prints the count
   after its summary.
 - **A memory kill is laid on the phases it happened in:** each phase reads the container's
@@ -4109,7 +4217,7 @@ verdict, exit code, skip or pass record depends on it.
   them, so without this a local procedure that shadows a platform function (`GetLastErrorText`)
   read as undecided. A procedure only the object's other copy declares is still not bound.
 - An object's own arm now decides the `#if` chains inside it: a statement arm that needs the
-  opposite of the object's condition is in no build and is not lowered. On CDO this removes one
+  opposite of the object's condition is in no build and is not lowered. On a large app this removes a
   dependency call that no build compiles.
 - `alsem events table` decides a copy's whole-object `#if` from compiled facts only. A dependency
   package's symbol list says which codeunits it compiled. The symbols in its manifest's
@@ -4120,7 +4228,8 @@ verdict, exit code, skip or pass record depends on it.
   - A dependency's subscriber codeunit under a whole-object `#if` that its package does not list
     gives no row.
   - A subscriber's whole-object arm with no compiled fact behind it is `conditional`, never
-    `runs`: the table it subscribes to exists whether the codeunit compiled or not.
+    `runs`: the table it subscribes to exists whether the codeunit compiled or not. (ENG-701,
+    above: copies that together cover every build read `runs`.)
   - Each label names what decided its arm: "compiled (listed in its package's symbols)" or
     "compiled under the app's preprocessorSymbols".
 - The LSP def-surface fingerprint hashes an object's presence (item 28). Re-guarding a whole
@@ -4133,27 +4242,26 @@ verdict, exit code, skip or pass record depends on it.
   fails.
 - Measured against a205255c8, on CDO and DO:
   - Findings did not move (CDO and DO, both scopes).
-  - 0 fingerprints were added or removed, and no detector moved.
-  - 0 unknown and 0 ambiguous edges, before and after, in the workspace call graph and in the
-    dependency bodies. The dependency bodies lost 1 platform-function edge on CDO (438823 to
-    438822): the dead arm above. DO's dependency bodies did not move.
+  - No fingerprint was added or removed, and no detector moved.
+  - No unknown and no ambiguous edge, before or after, in the workspace call graph and in the
+    dependency bodies. The dependency bodies lost a platform-function edge on CDO: the dead arm
+    above. DO's dependency bodies did not move.
   - `alsem events table` over every table (CDO and DO): no answer moved. The labels of
-    five Base Application subscribers, all in one codeunit under `#if not CLEAN28`, gained that
+    a few Base Application subscribers, all in one codeunit under `#if not CLEAN28`, gained that
     condition.
   - cdo-speed PASS: instructions x0.9996 for the build and x1.0006 for the round total; peak
-    memory 6641 to 6622 MiB.
-- Carded: ENG-696 (a table extension's conditions in the resolver), ENG-697 (the dispatch-entry
-  trigger and build context), ENG-698 (an unsure with-frame), ENG-699 (`events table` reads
-  `app.json` symbols; `prove` does not), ENG-701 (a gated table extension's trigger answers
-  `runs`; pre-existing).
+    memory x0.997.
+- Still open: a table extension's conditions in the resolver, the dispatch-entry trigger and build
+  context, an unsure with-frame, and that `events table` reads `app.json` symbols where `prove` does
+  not. For a gated table extension's trigger that answered `runs` see ENG-701 above.
 
-### Fixed (TLS-391: a gate run stopped mid-checkout no longer jams the laptop's gate)
+### Fixed (TLS-391: a gate run stopped mid-checkout no longer jams the gate container)
 
-- **`remote-gate` keeps the laptop session's stdin open for the whole run** (no more
+- **`remote-gate` keeps the gate container session's stdin open for the whole run** (no more
   `ssh -n`). Its one writer sends the line `watch` (asking gate-cmd to watch this client) and
   then sleeps, writing nothing more. It runs in remote-gate's own process group and is killed
   when ssh ends and on every exit, so a group kill leaves nothing behind. The new gate-cmd
-  (handed to kraken in `/coord/handoff/TLS-391/`) reads that stdin's EOF, never silence, as
+  reads that stdin's EOF, never silence, as
   "the client is gone" and stops its own containers with TERM, so git ends its own work
   instead of being SIGKILLed mid-write by the next run. A client that sends no `watch` (an
   older branch's remote-gate) is not watched. Before this, a stopped lane's checkout
@@ -4185,17 +4293,16 @@ verdict, exit code, skip or pass record depends on it.
   run is covered by the evaluation's rounds. In the shapes tested it widens answers and loses no
   table the code can hold: a recursion feeding the nested call, or a condition, was reached by
   today's rule too (tests with a control show it).
-- Measured on CDO and DO, with prove, explain, digest and query effects on the five cdo-speed
-  round roots and the three other routines of the budget-exhausted chain, and query touches on
-  three of them (an uncommitted probe that dumped every G34 evaluation key and answer, the same
-  probe code on both sides): every key the base reached, the head reached too (106 on CDO, 107 on
-  DO), and every answer is equal; no answer widened. The commands' outputs are byte-identical
-  (35 of 35 on each workspace). The per-key starts cost 6.2 KiB per evaluation on average, at
-  most 22.4 KiB, freed when it ends. `cdo-before-after` (CDO and DO, against 82f0682a3): no
+- Measured on large apps, with prove, explain, digest, query effects and query touches on the
+  cdo-speed round roots and the budget-exhausted chain (an uncommitted probe that dumped every G34
+  evaluation key and answer, the same probe code on both sides): every key the base reached, the
+  head reached too, and every answer is equal; no answer widened. The commands' outputs are
+  byte-identical. The per-key starts cost a few KiB per evaluation, freed when
+  it ends. `cdo-before-after` (CDO and DO, against 82f0682a3): no
   finding, fingerprint or call-graph number moved, and `--dependency-bodies-stats` is
-  byte-identical. `cdo-speed` (CDO, the Snapdragon, one run): PASS; instructions x1.0004 for the
+  byte-identical. `cdo-speed` (CDO, one run): PASS; instructions x1.0004 for the
   model build and x1.0137 for the round total; prove x1.015 instructions (the stale check's extra
-  passes), to be recovered by ENG-683 C (reusing a finished key's evaluation); peak memory x1.009.
+  passes; ENG-709, above, reuses a finished key's evaluation); peak memory x1.009.
 
 ### Added (ENG-687: a test pins `firstHop`'s order)
 
@@ -4227,7 +4334,7 @@ verdict, exit code, skip or pass record depends on it.
   test thread, where the old search overflowed the stack in a debug build. (Detectors run on
   32 MiB stacks, so this was a limit on chain depth, not a crash seen on real code.)
 - Measured against 527fed6f9: no finding moved on CDO or DO (both
-  scopes), with no fingerprint added or removed and 0 unknown edges on either. cdo-speed PASS:
+  scopes), with no fingerprint added or removed and no unknown edge on either. cdo-speed PASS:
   instructions x1.0003 (model build) and x1.0015 (round total), peak memory x0.986.
 
 ### Changed (TLS-387, TLS-379 part 2: cdo-before-after reuses a base build and a measured base)
@@ -4258,33 +4365,33 @@ verdict, exit code, skip or pass record depends on it.
   sides as before; a reused base was measured with that cache as it was then.
   report.md's first lines say `base: cached from <entry> (measured by run <dir>, <time>; ...)`;
   report.json has `base_cached_from`. `--fresh-base` measures it anyway and keeps the new outputs.
-- On CDO (arm64 laptop, 2026-12-17, base ENG-685's landing, head ENG-679's, both already built): two fresh
+- Measured 2026-12-17 (base ENG-685's landing, head ENG-679's, both already built): two fresh
   base runs gave byte-identical outputs (fingerprint, both analyze scopes, the call-graph stats, and their
   stderr), and a reused base equals them byte for byte; the three reports' comparisons are identical. A run
-  that measured the base took 88 s, one that reused it 47 s; again with the final key (the whole tree,
-  the write stamps, the end-of-run read), 87 s and 47 s, neither VOID, the outputs byte-identical to the
-  first runs'. A key read (CDO's 138 MB tree, both binaries, every `.app`) took 0.2 s, twice a run. The
-  40 s saved are the base's four engine commands. What a reused run still spends (derived from the two
+  that reused the base took x0.53 of the time of one that measured it; again with the final key (the
+  whole tree, the write stamps, the end-of-run read) x0.54, neither VOID, the outputs byte-identical to
+  the first runs'. A key read (the workspace's tree, both binaries, every `.app`) takes well under a
+  second, twice a run. The time saved is the base's four engine commands. What a reused run still spends (derived from the two
   wall times; untimed runs record no per-command seconds): the head's same four commands, about as long,
   and a few seconds of fixed work (the binary cache lookups, the two key reads, the workspace readings,
-  the report). A run whose base binary is not cached yet also saves its build (2-3 min on this laptop)
+  the report). A run whose base binary is not cached yet also saves its build
   when a commit of the same build inputs was built.
 
 ### Added (TLS-376: cdo-gate reports what an inputs key would skip; a clearer "why it ran")
 
-- Why no product landing skipped a CDO phase (0 of 18 in 48 h, though the lane's presubmit had just passed
-  the same tree): the cdo-profile executables are never byte-identical across two checkouts of one tree.
+- Why no product landing skipped a test phase, though the lane's presubmit had just passed
+  the same tree: the cdo-profile executables are never byte-identical across two checkouts of one tree.
   Measured on a6196370a in two fresh worktrees: 10 of 11 executables differ. The causes are LLVM's local
   symbol suffixes (`.llvm.<N>`, from codegen-units=16 and incremental), a C dependency's `__TIME__`, and
   `env!("CARGO_MANIFEST_DIR")` paths in the test executables. So `--skip-proven`'s key (TLS-232, identical
-  bytes) only ever matches within one checkout. Notes: /work/.al-sem/tools-notes/tls376/measure.md.
+  bytes) only ever matches within one checkout.
 - Every cdo-gate run (full or `--only`) now also computes an **inputs key** per test phase: the tree as TLS-232
   keys it (Cargo.lock, Cargo.toml's profiles, the toolchain file, every source), the grammar commit, rustc and
   cc, the cargo configs that exist (the checkout's own by its name, one above the checkout by its full path,
   so two checkouts under one folder share it), CARGO_HOME's and the user's al-sem config, the CDO workspace
   HEAD and `.app` files, the keyed env values and the phase's command. It holds no checkout path. A refused
   build env name (RUSTFLAGS, CC, ...), an unset HOME or a tracked symlink pointing outside the checkout means
-  no key, said why. It is **report only** (the owner's answer q-20261217T014744-afbb772b): no phase is ever
+  no key, said why. It is **report only** (the owner's answer): no phase is ever
   skipped on it, and a failure to compute or write it never costs a TLS-232 skip or record.
   - A passing run records it in `<git common dir>/cdo-pass/inputs/<phase>/<key>`, with each executable's
     fresh sha256 and the phase's outcome (passed, failed and ignored counts, the count of per-test lines,
@@ -4305,9 +4412,7 @@ verdict, exit code, skip or pass record depends on it.
   - Not seen by the key, accepted for the report only: the executables' bytes (kept beside it), the host
     (kernel, image, linker and libraries, other tools on PATH), a C dependency's build time, LLVM's symbol
     suffixes, build env names cdo-gate does not classify, an inert file read at compile time, and files a
-    cargo config above the checkout points at (TLS-385). TLS-383
-    counts the log after at least 10 product landings or 3 days: would-be skips, the CDO-slot minutes they
-    would save, and every mismatch. One unexplained mismatch means no skipping on it.
+    cargo config above the checkout points at (TLS-385). The log was counted since: the skip stays off.
 - `--skip-proven`'s "why it ran" now names every part of the key that differs, not just the first:
   `differs: binaries (lib, cli); inputs (tree a -> b: n of m changed path(s) keyed by content); context
   (<the first differing line>)`. Before, a miss between checkouts always said "binaries differ", which hid
@@ -4315,7 +4420,7 @@ verdict, exit code, skip or pass record depends on it.
 
 ### Changed (TLS-379 part 1: cdo-speed reuses a base build of the same build inputs)
 
-- Why: every cdo-before-after run built its base. Measured on 3 runs on the arm64 laptop (2026-12-14): base
+- Why: every cdo-before-after run built its base. Measured on 3 runs on one host (2026-12-14): base
   build 2 min 18 s to 3 min 04 s, head build 3 min 28 s to 3 min 51 s, measuring about 50 s a side, 7 min 28 s
   to 8 min 40 s a run before any wait. A tooling landing's master was built again although its binaries are
   its parent's bytes (no
@@ -4368,7 +4473,7 @@ verdict, exit code, skip or pass record depends on it.
 ### Added (TLS-374: `scripts/flow-mark`, lane flow timings that log again)
 
 - `scripts/flow-mark <card> <phase> start|end|mark [--rc N] [--detail TEXT] [--run ID] [--at ISO-UTC]`
-  appends one JSON line to `/work/.al-sem/flow-timings.jsonl` (`FLOW_LOG` overrides), the log `scripts/land`
+  appends one JSON line to the flow log (`FLOW_LOG` names it), the log `scripts/land`
   already writes its `step: land` rows to. `flow-mark report [<card>]` prints each card's span and, per step
   and phase, the minutes summed over its start/end pairs, the pair count, and `open` for a start with no end.
   It skips lines that are not JSON and rows whose time it cannot read, and counts a batched landing's rows
@@ -4377,7 +4482,7 @@ verdict, exit code, skip or pass record depends on it.
   The log must be a plain file with one name (no hard link), outside any git work tree: a FIFO would block the
   writer, and a file in a checkout would make a gate's tree unclean, so the gate would record no pass. A row's
   text is cut to 500 characters, so each row is one short write.
-- Why: the old, unversioned `/work/.al-sem/flow-mark` passed the card to jq as a number, so every card id
+- Why: the old, unversioned `flow-mark` passed the card to jq as a number, so every card id
   (`TLS-374`) failed and lanes had stopped logging their phases.
 - With `FLOW_CARD=<card>` set, `scripts/remote-gate` marks its own attempt as `laptop-gate` (ended from its
   exit trap with its own exit code as `rc`) and its wait in the gate container's queue as `wait-gate` (from
@@ -4404,9 +4509,9 @@ verdict, exit code, skip or pass record depends on it.
   (duplicate nodes, self-loops, duplicate edges, edges to and from names outside the node
   list) and one 40,000-name graph; reversing the root or the child order turns it red.
 - Measured against master ecd84e861: no finding, fingerprint or call-graph number moved on CDO
-  or DO (both scopes; unknown 0). `cdo-speed` PASS:
+  or DO (both scopes; no unknown call). `cdo-speed` PASS:
   instructions x0.9986 for the model build and x1.0007 for the round total, peak memory x1.023.
-  The gain is small: the SCC search is about 0.14 % of the CDO model build's work.
+  The gain is small: the SCC search is a tiny part of the model build's work.
 
 ### Fixed (TLS-366: `cdo-slot` could signal a reused PID)
 
@@ -4439,7 +4544,7 @@ verdict, exit code, skip or pass record depends on it.
   sends nothing), `cdo_slot_a_keeper_without_a_pidfd_ends_with_no_hang`,
   `cdo_slot_a_keeper_with_no_start_read_is_checked_by_its_token` (test hook `CDO_SLOT_TEST_NO_CSTART`),
   `cdo_slot_a_keeper_that_does_not_end_is_waited_for_at_most_10_s` and `cdo_slot_job_control_stays_off`.
-  The kernel race itself cannot be forced in a test. TLS-373 carries the older early path's wait.
+  The kernel race itself cannot be forced in a test.
 
 ### Fixed (ENG-674: a report or query procedure outside the call's build hid the platform run)
 
@@ -4467,7 +4572,7 @@ verdict, exit code, skip or pass record depends on it.
   N1/N2, TC1/TC2, Q1/Q3), each guard with a red/green proof. Its T1 control (a same-type `Text` procedure in
   every build) still reads `unknown` where alc binds the platform method, as before: ENG-680.
 - Measured against master 7ee245abf: no finding, fingerprint or call-graph number moved on CDO
-  or DO (both scopes; unknown 0). `cdo-speed` PASS:
+  or DO (both scopes; no unknown call). `cdo-speed` PASS:
   instructions x0.9983 for the model build and x1.0006 for the round total (work unchanged),
   peak memory x1.009.
 
@@ -4494,13 +4599,13 @@ verdict, exit code, skip or pass record depends on it.
   code, was `no`: the index never sees that write. Both sides now read one fact (a live such call anywhere in
   the cone) and say `unknown` with the reason `unmodelled-write`. Locks on a known table (`FindSet(true)`,
   `ReadIsolation`) write nothing and are not such a call. Nor are `Message`, `Confirm` or `Round`: they hand
-  over AL code (a test handler, a platform event's subscribers) that no edge reaches yet, which ENG-691
-  carries; they stay `no` as before.
+  over AL code (a test handler, a platform event's subscribers), which ENG-691 (above) reaches with edges of
+  its own.
 - How: one fold per touches question over the cone's own call graph (the graph `down`'s capability cone
   uses, dead sites left out) gives each routine its coverage completeness and whether it reaches dependency
   code with a database operation. It applies the capability cone's coverage rules (the shared
   `direct_coverage_gap` and the same uncertainty-to-hole rule), so `up` needs no cone per caller. Measured first: a cone per caller (option A)
-  cost about 2.4x the `up` query's instructions for one caller, and many callers exceeded 15 GB.
+  cost about 2.4x the `up` query's instructions for one caller, and many callers needed too much memory.
 - **Fixed false "no" in `down`:** a read deeper than one routine into dependency code whose result is used
   (a workspace routine calls dependency routine A, which calls B, which does `if T.FindFirst() then`) was
   answered `no`. The `dependency-depth` reason counted dependency calls with an effect beyond them, and the
@@ -4528,10 +4633,10 @@ verdict, exit code, skip or pass record depends on it.
 - CDO and DO (before/after, 62de5dde6 → ENG-679): no finding, fingerprint or call-graph number moved, at `--scope primary` or
   `--scope all`. On both, the `analyze`, `fingerprint` and call-graph outputs are
   byte-identical. The change moves only `query touches` answers.
-- `up` on CDO: the 20 workspace methods with the most callers, against two tables (40 answers). 14 answers list a
-  `notTouching` caller. Of the callers not shown to touch, 6 % are decided "no", the rest are `unknown`.
-- The up/down contract on 30 of those callers (seeded sample): each of the 15 `notTouching` callers' own `down` says
-  `no`; the 15 `unknown` callers' `down` says `unknown` (14) or `beyond` (1). None says it touches.
+- `up` on a large app, asked for its most-called methods: of the callers not shown to touch, a few are decided
+  "no", the rest are `unknown`.
+- The up/down contract holds on a seeded sample of those callers: a `notTouching` caller's own `down` says `no`,
+  an `unknown` caller's `down` says `unknown` or `beyond`. None says it touches.
 - Speed (cdo-speed, CDO, PASS): instructions x1.0017 for the model build and x1.0009 for the round total, as work;
   peak memory x1.014.
 
@@ -4562,7 +4667,7 @@ verdict, exit code, skip or pass record depends on it.
   for 5 s (try again), or the copy check refused (rebase the worktree, or fix main's designation or files; then
   release again). A refusal strands nothing in the usual case: the hold still ends when its
   keeper does (its bind, or its Claude session's process). scripts/land's EXIT trap release, refused under a
-  leftover timing, still frees the slot when land exits; a STOPPED keeper then stays (TLS-371).
+  leftover timing, still frees the slot when land exits; a STOPPED keeper then stays.
 - The gate-timeout refusal names the processes holding the gate, no longer the releasing process itself.
 - A timed start's hold now ends within about 0.2 s of its bound process, not 2 s: its keeper polls the bind as
   often as the timing's keeper does. Its holder's own release is now refused while its timing runs (cdo-before-after
@@ -4580,13 +4685,14 @@ verdict, exit code, skip or pass record depends on it.
 
 - ENG-653 calls a procedure "build-unsure" when its `#if` contradicts the call's but the
   engine cannot judge it: the declaring file sets its own symbols (the engine does not read a
-  file's own `#define`, ENG-660), or the procedure is another app's (its guards follow the
+  file's own `#define`), or the procedure is another app's (its guards follow the
   symbols that app was built with, for example Base App's `#if not CLEANxx`). It may or may not
   exist in the call's build. alc 18.0.41 (probes I, I2, J, J2) binds the procedure when its
   file defines the symbol, and otherwise the base's procedure, the platform method, the own
   object's or a later place's. The engine bound the procedure in both cases.
 - A build-unsure procedure now answers a call only where something else would not take it if
-  it were absent. Otherwise the call reads unknown, with the new reason `buildUnsure`:
+  it were absent. Otherwise the call reads unknown, with the new reason `buildUnsure` (since ENG-659
+  and ENG-706, above, the call graph keeps both readings where the other one is known):
   - a table extension of the caller's own app hides the base's procedure only with one sure
     to be in the build and visible to the caller;
   - a page or report member call whose only procedure is build-unsure, where the platform has
@@ -4611,17 +4717,16 @@ verdict, exit code, skip or pass record depends on it.
 - A build-unsure procedure that nothing else could replace still binds: the call compiles only
   in the build where it exists.
 - `tests/cli/cli_eng662_unsure_alone.rs` pins each row; every guard has a discrimination
-  proof (off, its row reads the old answer). ENG-659 (a two-reading route), ENG-660 (reading
-  a file's own `#define`), ENG-672 (AL0440) and ENG-673 (AL0196) are the cards that lift
-  these unknowns.
+  proof (off, its row reads the old answer). ENG-659 and ENG-706 (above) lift some of these
+  unknowns in the call graph; the rest stays `unknown`.
 - Output change: `buildUnsure` is a new unknown reason value. It appears where the resolver's
   reason strings are printed: `aldump --program-call-graph-stats` (`unknownByReason`, the
   per-edge `reason`) and `aldump --graphify-export` (`unknown_reason`). The model reads it as
   an ambiguous call (as `overloadAmbiguous`), so `explain`, `prove`, `digest`, `query`,
   `alsem graph` and the detectors print no new value.
 - Measured (cdo-before-after and cdo-speed against master 0daca2edd, 2026-12-16): on CDO and
-  DO no finding, fingerprint or call-graph number moved (`unknown` 0 on both sides); the
-  dependency-body census of CDO (438,823 edges) has no `buildUnsure` edge and is byte-identical
+  DO no finding, fingerprint or call-graph number moved (no unknown call on either side); the
+  dependency-body census of CDO has no `buildUnsure` edge and is byte-identical
   to master's. Speed PASS: instructions x1.0010 for the model build, x0.9995 for the rounds;
   peak memory x1.007.
 
@@ -4635,7 +4740,7 @@ verdict, exit code, skip or pass record depends on it.
   `Item.Delete()` already was. A base whose dataset is known keeps the old reading for a name
   that is no dataitem of it.
 - Measured (base ff6e8dd89): CDO and DO findings unchanged (no fingerprint added or removed,
-  unknown edges 0), and `cdo-speed` PASS with instructions x0.9993 on the model build and
+  no unknown edge), and `cdo-speed` PASS with instructions x0.9993 on the model build and
   x1.0004 on the round total.
 
 ### Fixed (TLS-368: a timed hold could be shared before its commit, and "already timed" did not prove its hold)
@@ -4678,7 +4783,7 @@ verdict, exit code, skip or pass record depends on it.
   from it. A base known only by its symbols (no dataset) leaves the table unknown: `unknown`,
   never `no`. A `UseTemporary` set in one `#if` arm, or a dataitem name two declarations take
   with different `UseTemporary`, leaves the temp state unknown, which counts as a table write
-  (`yes`, as for any record; ENG-665 asks whether it should read `unknown`). With no resolver
+  (`yes`, as for any record). With no resolver
   bindings a `modify` trigger's record is of unknown temp state, never "not temporary". The incremental
   session re-resolves an extension whose base report's dataitems change (a declaration change),
   and equals a cold build in both memory modes.
@@ -4689,7 +4794,7 @@ verdict, exit code, skip or pass record depends on it.
   selector missed the routine); a page's control events of those names stay `control`. A bare `Delete` there is the record's method even with a base or
   sibling `procedure Delete` (alc 18.0.41: AL0122 Boolean->Integer on `I := Delete`).
 - Measured (base 1f31f7a08): CDO and DO findings unchanged (no fingerprint added or removed,
-  unknown edges 0), and `cdo-speed` PASS with instructions x1.0003 on the model build and
+  no unknown edge), and `cdo-speed` PASS with instructions x1.0003 on the model build and
   x1.0010 on the round total.
 
 ### Fixed (TLS-369: a failed scan for build processes read as "no builds running")
@@ -4722,16 +4827,16 @@ verdict, exit code, skip or pass record depends on it.
   file of either side with its own `#define`/`#undef`), or for a call inside one dependency app,
   as before: its guards and call sites read the symbols that app was built with, as Base App's
   `#if not CLEANxx` overload pairs do (`overload_outside_call_build`). A dependency's files are
-  not scanned for `#define` (ENG-660), so this stays narrowing only.
+  not scanned for `#define`, so this stays narrowing only.
   Elsewhere the build filter keeps the overloads. For the own-`#define` pair above, `prove` now
-  reads `unknown` where it read two definite false answers. alc's exact answer needs the file's
-  own `#define`s read, which ENG-660 adds.
+  reads `unknown` where it read two definite false answers. alc's exact answer would need the
+  file's own `#define`s.
 - A candidate the filter keeps only because its build is not judged (its guards contradict
   the call's, but the two read different symbols) is never picked over another: not by the
   argument types, and not by an extension's own-object tie. Either could make a routine the
   call's build lacks its exact route (sol r1: an unconditional `Calc(Variant)` beside
   `Calc(Integer)` under `#if FEATURE`, in a file with an unrelated `#define`). Such a set stays
-  ambiguous (`unknown`). A lone such candidate still binds, as on master (ENG-662).
+  ambiguous (`unknown`). For a lone such candidate see ENG-662 above.
 - A page's or report's procedure in no build of the call (`procedure SetTableView` under `#if
   FEATURE`, called under `#if not FEATURE`) was bound again by the `PreserveArityMismatch`
   fallback after the scan had dropped it. The platform `SetTableView` (alc: the one that binds
@@ -4745,16 +4850,15 @@ verdict, exit code, skip or pass record depends on it.
   narrowed), each guard with a discrimination proof.
 - Measured (cdo-before-after, base 843199dca): on CDO and DO no finding, fingerprint or
   call-graph number moved (both scopes; every call-graph bucket
-  equal, unknown and ambiguousResolved 0). cdo-speed passed: the model build's instructions
+  equal, no unknown and no ambiguousResolved call). cdo-speed passed: the model build's instructions
   x1.0012, the round total's x1.0004.
-- Not fixed here: a page's or report's procedure under `#if` that hides a builtin binds a call
-  with no `#if` in every build, where the other build runs the platform method (ENG-659). A lone
-  candidate whose build is not judged binds exactly, even where the call's build lacks it
-  (ENG-662).
+- Not in this change, done since: a page's or report's procedure under `#if` beside the platform
+  method it hides (ENG-659, above), and a lone candidate whose build is not judged (ENG-662,
+  above).
 
 ### Fixed (TLS-352: a hold taken by hand in a small container did not wait for running builds)
 
-- In a small container (`mem_small`, such as the Snapdragon's 17 GB), a bound `cdo-slot acquire`
+- In a small container (`mem_small`), a bound `cdo-slot acquire`
   and a `run` wait, holding the slot, for the cargo builds already running (TLS-325). A hold taken
   by hand did not, though its session then starts CDO work under it beside a running build, which
   can freeze the container. Now it waits too. The line kept out of the wait is the acquire's own,
@@ -4800,18 +4904,13 @@ verdict, exit code, skip or pass record depends on it.
   DO) is unchanged. The caller's own tables, statements (`R.Delete;`, never a field read), calls
   with parentheses and a name a procedure takes (a table extension's `IsEmpty()` that hides the
   method) are unchanged; a table procedure the required version may add (the other direction) is
-  ENG-656. Measured (cdo-before-after, e0e6b72cb against the change): nothing moved on CDO or
-  DO. CDO: no finding moved, no fingerprint added or removed,
-  call-graph unknown 0 in both scopes; DO: no finding or fingerprint moved, unknown
-  0. cdo-speed: PASS, instructions build x1.0019, round total x1.0008. The CDO test app's closure
-  is incomplete (Continia Core Internal Activation App, Tests-TestLibraries, Test Runner, Library
-  Assert, Permissions Mock, Any and System Application Test Library are not loaded), so its test
-  code's such reads became unresolved: 18 more test calls resolve nowhere (7,818 -> 7,836), one
-  reaches the universal hub, and `alsem tests` for "CDO Issue Document"::IssueReminder names its
-  nearest test `via-hub` (was `via-dependency`) with the `universal-hub` fallback; the selection is
+  ENG-656. Measured (cdo-before-after, e0e6b72cb against the change) on real apps: nothing moved,
+  and no call is unknown. cdo-speed: PASS, instructions build x1.0019, round total x1.0008. A real
+  test app whose closure is incomplete (its test libraries are not loaded) shows the cost: a few
+  more of its test calls resolve nowhere, and `alsem tests` for one routine names its nearest test
+  `via-hub` (was `via-dependency`) with the `universal-hub` fallback; the selection is
   unchanged (incomplete: the whole suite). The ratchet
-  (`output_cdo::cdo_test_selection_ratchets`) is re-pinned. Narrowing the closure-wide condition
-  to the apps that can extend the table: ENG-661.
+  (`output_cdo::cdo_test_selection_ratchets`) is re-pinned.
 
 ### Fixed (TLS-365: a cdo-slot keeper's child commands could keep its locks after it)
 
@@ -4878,14 +4977,13 @@ verdict, exit code, skip or pass record depends on it.
   `lsp::def_surface`'s `a_routine_guard_or_a_file_define_changes_fingerprint`. Each new guard
   has a discrimination proof.
 - Measured (cdo-before-after, base f184c04e2): on CDO and DO no finding, fingerprint or
-  call-graph number moved (both scopes; unknown 0). cdo-speed
+  call-graph number moved (both scopes; no unknown call). cdo-speed
   passed: the model build's instructions x1.0014 (the `#define` scan), the round total's
   x1.0011.
-- Not fixed here: routines of a whole object copied into `#if`/`#else` arms carry no build
-  condition, so they read as in every build. That was false before too; ENG-652 fixes it.
-  Overload selection still compares guards across files and apps that read different
-  symbols, and a page's or report's fallback can bind a routine no build of the call has:
-  both predate this; ENG-653 fixes them.
+- Not in this change, fixed since: routines of a whole object copied into `#if`/`#else` arms
+  carried no build condition (ENG-652, above). Overload selection compared guards across files
+  and apps that read different symbols, and a page's or report's fallback could bind a routine
+  no build of the call has (ENG-653, above).
 
 ### Fixed (TLS-350: a cdo-slot keeper started by hand took the slot past every check)
 
@@ -4925,8 +5023,8 @@ verdict, exit code, skip or pass record depends on it.
   call (`WithScopeGuard`, `unknown`). Listed platform names (`Message`, `Error`, `GuiAllowed`, ...)
   already read undecided there and keep their own rule; a call the frame decides is unchanged.
   Measured (cdo-before-after, d1d5035b3 against the change): nothing moved on CDO or DO. CDO:
-  no finding moved, no fingerprint added or removed, call-graph
-  unknown 0 in both scopes; DO: no finding or fingerprint moved, unknown 0.
+  no finding moved, no fingerprint added or removed, no unknown call
+  in either scope; DO: no finding or fingerprint moved, no unknown call.
 
 ### Fixed (TLS-333: land let through build overrides that cdo-gate and cdo-speed name)
 
@@ -5014,7 +5112,7 @@ verdict, exit code, skip or pass record depends on it.
   the object's own procedure) as alc does, where they read `unknown` before.
 - Measured (2026-12-16, base 90d3e3f4c): CDO and DO move nothing. Findings stay the same
   (CDO and DO, primary and all scopes), with no fingerprint added or removed and
-  no detector moved. The call graph keeps 46688 (CDO) and 47294 (DO) edges, 0 of them unknown.
+  no detector moved. The call graph keeps its edges, none of them unknown.
   Speed on CDO: instructions x1.0003 for the build, x0.9999 for the rounds; peak memory x1.020.
 
 ### Fixed (ENG-641: a `GuiAllowed` guard inside a `with` on a table without it is recognized)
@@ -5073,19 +5171,19 @@ verdict, exit code, skip or pass record depends on it.
   as a field the table may have, as such an extension's procedures already did. A parens-less record
   operation of that name (`if R.Delete then`) is one unresolved call, not a certain delete. This
   holds for complete closures too.
-- Not changed here: a bare name inside `with R do` never searches R's table (ENG-639, older than
-  this change).
+- Not changed here: a bare name inside `with R do` (see ENG-639 above).
 - Only names without parentheses: with parentheses, every version that compiles holds a procedure.
   The cost: with a dependency missing or too old, EVERY parens-less read of another app's table
   field (`if R.Blocked then`) is now `unknown`, because the version that runs may hold a procedure
-  of that name. Only the GUID-extension rule reaches a workspace whose dependencies are all loaded as declared (CDO, DO). Split out: a
-  field ADDED in the required version (ENG-636), and the old version's procedure bodies (ENG-637).
+  of that name. Only the GUID-extension rule reaches a workspace whose dependencies are all loaded
+  as declared (CDO, DO). Not in this change: a field ADDED in the required version (ENG-647,
+  above), and the old version's procedure bodies.
 
 ### Changed (TLS-335: a local test run in our container uses 4 test threads)
 
 - `.kraken/project.yaml` sets `NEXTEST_TEST_THREADS=4` and `RUST_TEST_THREADS=4` for the
   whole container, next to `CARGO_BUILD_JOBS=4`. A plain `cargo test` or `cargo nextest run` used
-  one thread per core (12 on the Snapdragon); one lane's whole suite ran that way for half an hour
+  one thread per core; one lane's whole suite ran that way for half an hour
   at a load over 100 beside the other lanes' work. A value given by hand or `--test-threads` still
   wins. The gate container and GitHub's runners do not read this file and keep all their threads.
   It takes effect at the container's next start.
@@ -5096,7 +5194,7 @@ verdict, exit code, skip or pass record depends on it.
   records made before the change miss once and the first landing after it runs those phases in
   full. land, `cdo-gate` and `cdo-speed` accept both names (TLS-332's
   `land_accepts_the_containers_own_environment` reads the file and checks).
-- The same file serves server1: a local `ci-steps all` there (a land without `--gh-ci`) also
+- The same file serves the other host: a local `ci-steps all` there (a land without `--gh-ci`) also
   tests at 4 threads.
 
 ### Fixed (TLS-360: cdo-speed's grammar-stamp reader could read a stamp inside a comment)
@@ -5166,7 +5264,7 @@ verdict, exit code, skip or pass record depends on it.
   - a dependency read from its embedded source is one compiled build, but its `#if` fields are
     marked.
   In both cases an answer that could be `no` reads `unknown`.
-- The dependency pack format is 31: the first run builds the packs again.
+- The dependency pack format changes: the first run builds the packs again.
 
 ### Fixed (TLS-357 step 2: cdo-speed's callers use each side's own grammar)
 
@@ -5230,7 +5328,7 @@ verdict, exit code, skip or pass record depends on it.
 - **The bug:** an `[EventSubscriber]` inside an `#if` arm (`#if SYM [EventSubscriber(…)] #endif
   local procedure P()`) was a subscription of every build, so `explain`, `prove`, the call graph
   and `alsem events table` could say an event always runs a subscriber that a build does not
-  have. On CDO and DO the dependency code has four such attributes, all in arms their app was not
+  have. The dependency code of real apps has such attributes, in arms their app was not
   compiled with, so each made a phantom edge.
 - **Lowerer:** each attribute now records the builds it is in (`AttributeIr::guards`): one guard
   per `#if` path that brings it to its procedure, every arm literal kept (not projected to the
@@ -5276,10 +5374,8 @@ verdict, exit code, skip or pass record depends on it.
   an `#if` group among the arguments is read: the name and arguments of the first arm the build
   does not rule out, the shared pieces around it in order, marked conditional, with a
   `SyntaxIssue` that the other arms are not modelled (`split_attribute_arm`). The conditional
-  mark stops at the IR: an `[EventSubscriber]` only some builds have (this shape and the older
-  ones) still reads as every build's subscription. That is older than GRM-06 and is carded as
-  ENG-618; `event::tests::a_conditional_subscriber_attribute_reads_as_every_build` pins where it
-  stops. ENG-592's `@'…'` arguments read the same there: checked with `tree-sitter parse`, an
+  mark stops at the IR in this change; ENG-618 (above) carries it on to the subscription.
+  ENG-592's `@'…'` arguments read the same there: checked with `tree-sitter parse`, an
   arm's last `@'…'` is an ERROR piece of the split node beside the arm's list, so the split path
   keeps ERROR pieces, and each one joins the list just before it (in the head form that keeps it
   ahead of the shared arguments after `#endif`)
@@ -5298,18 +5394,18 @@ verdict, exit code, skip or pass record depends on it.
   never close it (not valid AL in either build), and every use checks first that the parser
   recovered and the routine after it is gone.
 
-### Changed (TLS-348: the Snapdragon may judge speed)
+### Changed (TLS-348: a second host may judge speed)
 
-- `scripts/timed-hosts`: the Snapdragon's entry (`host:snapdragon`) goes from `trial` to `open`, and its
-  free-memory floor before a timing from 15 to 13 GB, with the owner's yes for exactly this tree
-  (TLS-330). Its own speed check now counts for a landing, as server1's does.
+- `scripts/timed-hosts`: a second machine's entry goes from `trial` to `open`, with a lower free-memory
+  floor before a timing, with the owner's yes for exactly this tree
+  (TLS-330). Its own speed check now counts for a landing, as the other host's does.
 - The evidence (TLS-323's trials, 2026-12-13/14, on master 9b25c02b0). Equal code passed in the 3 judged
   runs; a fourth gave no verdict because of a sleep-log reader bug, fixed in TLS-337. With the top clock
-  of every core switched between 2.19 and 3.42 GHz every 40 s, equal code still passed: the one row
+  of every core switched between a low and a high value every 40 s, equal code still passed: the one row
   whose sides ran at different clocks was judged on instructions (x1.0002). A planted x1.5 slowdown
   failed on the round total (CPU x1.48, wall x1.49), and 1.2 GB of planted memory failed on peak memory
-  (x1.34). Container peaks were 13.7-13.9 GiB on normal code and 15.8 with the planted memory, in a
-  17 GB container, with no memory kill.
+  (x1.34). Container peaks rose with the planted memory but stayed inside the container's limit,
+  with no memory kill.
 - Not caught by its own row: the planted slowdown left the model build (CPU x1.27, wall x1.53) and the
   test universe (CPU x1.25, wall x1.56) inside their limits (x1.30, x1.60). TLS-347 measures that and
   proposes limits.
@@ -5319,7 +5415,7 @@ verdict, exit code, skip or pass record depends on it.
 - Every lane runs `scripts/cdo-slot` from its own worktree (ci-steps, cdo-gate, cdo-speed, land and the
   rest start the copy beside them), so a lane behind on a slot fix, or one with a slot file edited by
   hand, used the shared slot with other rules. Now, on the real slot folder (the same folder, by device
-  and inode, as `/work/.al-sem/cdo-slot`; by resolved path while it is not made yet, so the first
+  and inode, as the shared one; by resolved path while it is not made yet, so the first
   acquire that makes it is checked too), cdo-slot first compares itself and every file it sources or
   runs (its new `SLOT_FILES` list: cdo-slot, awake-clock, host-suspended, suspend_log.py, mem-floor,
   cdo-speed, target_heal.py, ir-cache-report-check) with origin/master's, byte for byte. All equal: it
@@ -5358,8 +5454,8 @@ verdict, exit code, skip or pass record depends on it.
 ### Fixed (TLS-344: sessions ran weeks-old copies of the slot guard)
 
 - Each session runs the CDO slot guard from its own worktree, and those don't follow master. On
-  2026-12-14 a November copy without TLS-325's rule let a build start beside a CDO hold, and the kernel
-  killed a 13.8 GB aldump. The guard now first compares the three files that decide (itself, and the
+  2026-12-14 a November copy without TLS-325's rule let a build start beside another run's hold, and the
+  kernel killed a large aldump. The guard now first compares the three files that decide (itself, and the
   `cdo-slot` and `mem-floor` beside it) with those at `refs/remotes/origin/master`. Git runs without any
   outside `GIT_*` variable and without replace objects, 1 s per call, inside the guard's 10 s deadline; a
   git warning or a broken ref fails the check. A copy whose own file is an older master version, or is
@@ -5386,9 +5482,9 @@ verdict, exit code, skip or pass record depends on it.
   engine does not keep that code's calls, so such a write anywhere in a routine there gives
   `unknown`. When no code runs between the two places (the second is never reached, or dead under the
   literals), any such write the routine reaches gives `unknown`, as an unresolved call already
-  does. Counted before the change on a sample (every second place pair in routines that reach such
-  a write, answered ones only): of its `no` answers, at most 4 of 128 (CDO) and 6 of 73 (DO) have
-  the write between the two places.
+  does. Counted before the change on a sample from real apps (every second place pair in routines
+  that reach such a write, answered ones only): at most a few of its `no` answers have the write
+  between the two places.
 
 ### Fixed (ENG-592: `commit-between` and a subscriber the engine can't read)
 
@@ -5454,14 +5550,14 @@ verdict, exit code, skip or pass record depends on it.
   is about.
 - A test that kraken's file for one question doesn't count for another.
 
-### Fixed (TLS-337: what the Snapdragon's first whole trial run found)
+### Fixed (TLS-337: what the second host's first whole trial run found)
 
 - The host's suspend log has two new kinds of line, `boot` and `shutdown`. `scripts/suspend_log.py`
-  refused the whole log for one line it didn't know, so every timed run on the Snapdragon ended with
+  refused the whole log for one line it didn't know, so every timed run on the second host ended with
   "whether the host slept during the timing can't be read". It now reads them: a run that overlaps the
   time the host was down is VOID. A line of any other kind, or a damaged one, only spoils the runs near
   it, between the heartbeats around it.
-- `cdo-speed` judges a warm-up call from 15 s of CPU on (before: 20 s). On the Snapdragon the test
+- `cdo-speed` judges a warm-up call from 15 s of CPU on (before: 20 s). On one host the test
   universe takes 20 to 28 s, and a run without that judgment can't pass, so a slightly faster run would
   have been refused.
 - Four tests that need a run to wait for a certain lock now check that it waits for that one. On a busy
@@ -5494,7 +5590,7 @@ verdict, exit code, skip or pass record depends on it.
   lost it to a parse error (ENG-598).
 - A workspace and dependencies that parse clean give the same output as before. The dependency pack
   format is 27 and the `impact` base cache's is 22: the first run builds them again.
-- **Outside readers to update** (bc-dev-mcp, ConTinAI, CI scripts), only for a program with parse errors:
+- **Outside readers to update** (bc-dev-mcp, another program that reads the output, CI scripts), only for a program with parse errors:
   - a coverage reason can be `source-lost: parse errors at <app>::<file>:<line>, …` (text after the
     colon in `prove`, `explain`, `digest`, `impact` and `query effects`; the bare `source-lost` in
     `fingerprint` and snapshots). Match it by its start;
@@ -5575,12 +5671,7 @@ verdict, exit code, skip or pass record depends on it.
     cannot be searched.
 - The IR keeps the request page tables (`ObjectDecl::request_page_tables`, IR cache format 7) and the
   graph whether a page's table is known in every build (pack schema 28).
-- This moves no answer on the pinned CDO workspace or on DO today: no bare call changes its target or
-  its verdict's scope (every bare call in the workspace and in the
-  dependencies). The new places either do not occur there (no two-arm or some-builds `SourceTable`, no
-  request page table in an XMLport, no sibling extension declaring a called name) or their tables
-  declare none of the names called (the `TableNo` tables of the `OnRun` triggers); the request page
-  tables that do occur sit in apps with implicit `with` off.
+- This changes no answer on the large apps it was measured on.
 
 ### Fixed (ENG-595: a bare call asks the page's or dataitem's table before the calling object)
 
@@ -5599,8 +5690,8 @@ verdict, exit code, skip or pass record depends on it.
   recovered from an error. It also no longer counts a preprocessor symbol named `with` (`#if with`).
 - The type of a bare call's result (`GetCu().Go()`, an argument, a `case` over an enum) is looked up
   with the same places and order as the call itself.
-- On the pinned CDO workspace and on DO no call and no type lookup changes: 46,688 and 47,294 calls,
-  none unknown, in the workspace and in the dependencies alike.
+- On the pinned CDO workspace and on DO no call and no type lookup changes, and no call is
+  unknown, in the workspace and in the dependencies alike.
 
 ### Fixed (ENG-584: a dependency that is not loaded may hold the procedure a bare call means)
 
@@ -5617,25 +5708,18 @@ verdict, exit code, skip or pass record depends on it.
   says that loading them can give definite answers. A loaded app that is new enough for the first app
   that declares it, but too old for a later one, gets the "present only at version" warning too.
 - `alsem impact` does not reuse a saved base answer from before this change.
-- With every package loaded nothing changes. With one package left out, 0.4 % of the workspace's calls
-  become undecided; calls inside packages do not change in any of the three:
-
-  | Workspace | Calls in the workspace | Undecided before | Undecided after |
-  |---|---|---|---|
-  | CDO (pinned) | all | 0 | 0 |
-  | DO | all | 0 | 0 |
-  | CDO copy without one package it needs | all | 0.02 % | 0.4 % |
-
-- `analyze --scope all` on that copy: one finding fewer. Only
+- On large apps with every package loaded nothing changes. With one package left out, a few more of the
+  workspace's calls are undecided; calls inside packages do not change.
+- `analyze --scope all` with that package left out: hardly any finding moves. Only
   `d9-transaction-span-summary` changes: an undecided `Commit` no longer ends a
   transaction. Some findings now say that they go through an undecided call (d1, d3, d5, d10, d16, d34),
-  and 18 % of them drop from "likely" to "possible".
+  and some of them drop from "likely" to "possible".
 - alc 18.0.41 binds the call to the extension's procedure, and rejects it (AL0135) without that app.
 
 ### Fixed (TLS-332: land accepts CARGO_BUILD_JOBS)
 
 - `.kraken/project.yaml` sets `CARGO_BUILD_JOBS` for the whole container, and `scripts/land` refused
-  every `CARGO_BUILD_*`, so no landing could start on the Snapdragon. It now accepts this one when it
+  every `CARGO_BUILD_*`, so no landing could start on the arm64 machine. It now accepts this one when it
   is a whole number from 1 to 9999, says the number and passes it on to its local builds (GitHub's, with
   `--gh-ci`, choose their own). The other build overrides it refused, it still refuses. A new test
   checks that `land`, `cdo-gate` and `cdo-speed` accept the variables that file sets.
@@ -5643,10 +5727,9 @@ verdict, exit code, skip or pass record depends on it.
   and two more) now wait until it is gone. On a busy machine it lived on for some milliseconds, the
   step still saw it, and a gate failed.
 
-### Added (TLS-336: the Snapdragon may do trial timings)
+### Added (TLS-336: the arm64 machine may do trial timings)
 
-- `scripts/timed-hosts` has its first entry: `host:snapdragon`, state `trial` (15 GB free, 4 build
-  jobs, CPUs 0-11). `cdo-speed --trial` may measure there by hand. Its result is no verdict and no
+- `scripts/timed-hosts` has its first entry: the arm64 machine, state `trial`. `cdo-speed --trial` may measure there by hand. Its result is no verdict and no
   proof, so product code still can't be published from there.
 
 ### Changed (TLS-330: product code reaches master only with a proven speed PASS or the owner's yes)
@@ -5673,7 +5756,7 @@ verdict, exit code, skip or pass record depends on it.
   landing with a `speed` yes runs the CDO phases with `--no-speed` by itself. Where the speed is measured
   after all and fails, `land` says that the yes does not cover that.
 - **Who wrote the yes.** Any process in our container can write into coord, so the answer alone does not
-  count. After a plain yes kraken's host side also writes `/run/kraken-secrets/owner-yes/<question id>`,
+  count. After a plain yes the host side also writes a file named after the question id,
   in a folder that is read-only for us, and its one line must be exactly the question's target. No
   option or variable names another folder. The file proves that kraken's host side wrote it, not more.
 - **Build profiles.** Every profile counts but `dev`, `test`, `cdo` and `profiling`, so a new one does by
@@ -5701,7 +5784,7 @@ verdict, exit code, skip or pass record depends on it.
   any field missing, unknown or given twice refuses. `cdo-speed --timed-host` says what it gives: exit
   0 open (every x86-64 host, without reading anything), 3 only a trial by hand, anything else no, and
   why.
-- **The laptop is kept still.** Off x86-64 cdo-speed asks the laptop's gate (`gate-cmd`'s `hold`,
+- **The arm64 machine is kept still.** Off x86-64 cdo-speed asks that machine's gate (`gate-cmd`'s `hold`,
   through the new `remote-gate --hold`) to keep test runs and pushes out, from before the first timed
   call until its servers are closed. Nothing is timed without the exact line `gate-cmd: held`.
 - **No verdict without its proofs.** There the run also needs mains power, a memory limit, a count of
@@ -5728,7 +5811,7 @@ verdict, exit code, skip or pass record depends on it.
   when a judged row lacks whole instruction counts, when it has no judged model build, test universe or
   round total, or when a row's sides differ both in clock and in cycles per instruction. It also needs
   the entry's free memory before it times, and builds with the entry's number of jobs. In a small
-  container `cdo-gate`'s test build waits for those builds, and no build starts beside another run's CDO
+  container `cdo-gate`'s test build waits for those builds, and no build starts beside another run's
   hold (exit 69). An older result in its `--out` folder is removed first, but not when the arguments
   are refused: then the folder is left as it was. The final `speed.json` is put in place whole.
 - **Product code needs a proven speed check there.** `cdo-gate` runs its speed phase on a machine whose
@@ -5751,7 +5834,7 @@ verdict, exit code, skip or pass record depends on it.
   (TLS-320). With `KRAKEN_TARGET` set, a missing slot folder refuses the gate scripts instead of letting
   them go on.
 
-On x86-64 (server1) every run that was possible before judges as before, but for TLS-330 (above): each
+On x86-64 every run that was possible before judges as before, but for TLS-330 (above): each
 other new rule stops at the machine's `uname -m`. Four things differ there. The gate scripts are part of `cdo-gate`'s pass records,
 so the first `--skip-proven` gate after this landing runs every phase. The new options exist. `land`
 refuses three more test variables (`CDO_SPEED_GATE_START_S`, `CDO_SPEED_GATE_END_S`,
@@ -5776,7 +5859,7 @@ started (one for the IR cache rows too), and writes the final `speed.json` whole
   profile folder that could not be trusted, good files in it included. Binaries that are cached need
   no build and are not refused.
 - **Off x86-64** (`uname -m`) it ran nothing. It now takes an ordinary, untimed hold and compares
-  findings, fingerprints and call-graph counts as on server1. `meta.json` and `report.json` have
+  findings, fingerprints and call-graph counts as on the x86-64 machine. `meta.json` and `report.json` have
   `seconds: null` for every step, `timed: false` and `timing: "not timed on this host"`; a host
   suspend does not affect these results. cdo-speed, `--warm` included, is still refused there
   (TLS-323).
@@ -5787,13 +5870,13 @@ started (one for the IR cache rows too), and writes the final `speed.json` whole
   (`<target>/before-after-head`) made the run wait for its own lock for ever, and two runs could wait
   for each other that way. The output folder's lock now has its own name, `.before-after-out.lock`.
 
-On server1 the report, the outputs and the other exit codes are unchanged.
+On the x86-64 machine the report, the outputs and the other exit codes are unchanged.
 
 ### Changed (TLS-325: no local build beside a CDO hold in a small container)
 
 A landing or a CDO run and a local build do not fit together in a small container. "Small" means a
 memory limit below 24 GB, or one that cannot be read; a host with no limit is not small. There, no
-new local build starts while someone holds the CDO slot untimed, the session that holds it
+new local build starts while someone holds the slot untimed, the session that holds it
 included. Only a process with the hold's token (what the hold's own run started) builds. Timed
 holds (but see TLS-327 above), and containers of 24 GB or more, work as before.
 
@@ -5826,18 +5909,18 @@ holds (but see TLS-327 above), and containers of 24 GB or more, work as before.
   release build before they ask to go on beside a timing. Before, a failed test could wait behind
   one.
 - **The tests** never read the machine's own memory limit. `land`'s did, so six of them failed or
-  hung in a 10 GB gate container; they now run `land` from a folder whose `mem-floor` states a
+  hung in a small gate container; they now run `land` from a folder whose `mem-floor` states a
   container with no limit, and a check names a test that lets the real limit back in.
 
 Some overlap is accepted: a step that already runs may start its later cargo calls. A build whose
 next cargo starts more than 3 seconds later is not seen by the wait, nor is `sleep 60; cargo build`
-by the guard: the builder lock of TLS-98 is for these. A build behind the system's `flock` is TLS-326.
+by the guard: the builder lock of TLS-98 is for these. A build behind the system's `flock` is still open.
 
-### Changed (TLS-322: the scripts are ready for the arm64 laptop)
+### Changed (TLS-322: the scripts are ready for the arm64 machine)
 
-The development container moves from server1 (x86-64) to an arm64 laptop. The scripts now
-work on both. "Off x86-64" below means `uname -m` does not say `x86_64`. On server1 this changes:
-the memory floor, `lib_cdo`'s 2 threads, the tests built before the release build, `cdo-gate`'s
+The development container moves from an x86-64 machine to an arm64 machine. The scripts now
+work on both. "Off x86-64" below means `uname -m` does not say `x86_64`. On the x86-64 machine
+this changes: the memory floor, `lib_cdo`'s 2 threads, the tests built before the release build, `cdo-gate`'s
 failure on a memory kill, `remote-gate`'s second push address and stricter answers, and
 `land --gh-ci`'s `ci.yml` check.
 
@@ -5845,7 +5928,7 @@ failure on a memory kill, `remote-gate`'s second push address and stricter answe
 actionlint and shellcheck pick their download by machine type, and the arm64 actionlint and
 shellcheck archives have their own sha256 pins.
 
-**`scripts/remote-gate`** reaches the laptop's gate container from the laptop itself:
+**`scripts/remote-gate`** reaches the arm64 machine's gate container from that machine itself:
 - When the push cannot connect to the usual address (ssh exit 255), it is tried once at
   the address of the machine a container runs on. The run is requested
   once, at the address whose push worked. Both addresses must show the same pinned host key;
@@ -5868,7 +5951,7 @@ shellcheck archives have their own sha256 pins.
 - A `cdo-gate` whose speed phase would run (exit 1), `cdo-speed` (exit 2, `--warm` too),
   `cdo-before-after` (exit 1, `--dry-run` too) and `cdo-slot --timed` (exit 6). A script of your
   own that builds first and then asks for a timed slot has still built. TLS-323 brings timed runs,
-  and with them product landings, to the laptop.
+  and with them product landings, to the arm64 machine.
 
 **`land --gh-ci` compares `ci.yml` with `origin/master`**, read fresh, on every host and in the dry
 run. GitHub runs the landing's own `ci.yml`, so a landing that changes it would judge itself. Before,
@@ -5878,14 +5961,13 @@ it was compared with the local master, which can hold a change a failed push lef
 **One memory rule** (`scripts/mem-floor`) for `land`, `cdo-slot` and `cdo-gate`'s parallel
 layout. Free memory is what the host AND the container have left; before, `land` and `cdo-slot`
 read only the host. The default floor is the smaller of 20 GB and the container's limit less 4
-(it was 35 GB); 20 when the limit cannot be read. On the laptop the gate container gets 10 GB
-and the development container 17 GB, so the floor there is 13 GB. The floor decides only who may
-start: a lane can still build there while another session holds the slot, until a later card,
+(it was 35 GB); 20 when the limit cannot be read. The floor decides only who may
+start: a lane can still build while another session holds the slot, until a later card,
 TLS-325, stops that. `LAND_MEM_MIN_GB` and `CDO_SLOT_MEM_MIN_GB` still override the floor, and 0
 asks for nothing.
 
 **`cdo-gate` runs `lib_cdo` at 2 threads** in every layout and in `--only lib` (4 before, 4 down
-to 1 beside the impact phase). One run each, five long tests, server1, cores 8-11:
+to 1 beside the impact phase). One run each, five long tests, the x86-64 machine:
 
 | Threads | Peak memory of the test program | Time |
 |---|---|---|
@@ -5896,18 +5978,18 @@ The parallel layout now needs 29,296 MiB free. A skip record no longer names the
 
 **`ci-steps all` and `untimed` build the tests before the release build starts**; that build then
 runs beside the tests as before. Each build peaks in single compiler processes, which no job
-limit can split, so the two must not overlap. Cold, each alone, 4 jobs, server1, one run each,
+limit can split, so the two must not overlap. Cold, each alone, 4 jobs, the x86-64 machine, one run each,
 sampled once a second: the tests' debug build 7.5 GiB, the release-fast build 6.2 GiB. A cold
-`untimed` in the laptop's gate container, one run each ("peak" is memory that cannot be freed):
+`untimed` in the arm64 machine's gate container, one run each ("peak" is memory that cannot be freed):
 
 | Build order | Jobs | Peak | Time |
 |---|---|---|---|
 | both at once (an earlier commit, `056bdde43`) | 12 | 15.55 GiB | 15 min 4 s |
 | both at once (`056bdde43`) | 4 | 11.37 GiB | 16 min 14 s |
 | the tests' build first (`f533b0d35`) | 4 | 7.87 GiB | 16 min 25 s |
-| the tests' build first (`f533b0d35`), container limited to 10 GB | 4 | 7.85 GiB | 17 min 8 s |
+| the tests' build first (`f533b0d35`), container limited in memory | 4 | 7.85 GiB | 17 min 8 s |
 
-In the last run the container's total reached its 10 GB limit, because file cache filled the rest;
+In the last run the container's total reached its limit, because file cache filled the rest;
 no process was killed.
 
 When the tests' build fails, the run ends FAILED at `test` (VOID when a host suspend overlapped it),
@@ -5921,7 +6003,7 @@ stops the gate before it builds. `--summary` of a run that stopped before its en
 judged. A kill beats a host suspend's VOID. Run it again: it is not a test failure.
 
 Tests give their scripts a stand-in `uname` and a stand-in memory count, so the suite runs the
-same on both machines. One proof per rule: /work/.al-sem/tools-notes/tls322/proofs.md.
+same on both machines. One proof per rule.
 
 ### Changed (TLS-318: what the CDO pre-submit record means, and when cdo-gate writes it)
 
@@ -5959,14 +6041,14 @@ The walk has its own state. TLS-232's pass records (`--skip-proven`) keep their 
 check: a refusal here only skips the pre-submit record, never fails a run or touches a
 pass record. Tests: `gate_scripts::presubmit_record_*` (T1-T6b, the unreadable walk) and
 `skip_proven::presubmit_change_check_leaves_pass_records_alone` (T7), one discrimination
-proof per rule (design /work/.al-sem/tools-notes/tls318/design.md).
+proof per rule.
 
 ### Fixed (TLS-316: gaps TLS-307 and TLS-308 left in the build-folder checks)
 
 - **A GitHub runner is exempt from the local checks only when GitHub hosts it.**
   `GITHUB_ACTIONS=true` alone turned off the CDO slot checks (ci-steps with its
   perf-bounds, check-goldens) and the rule that resets build folders after a new boot. Set by
-  accident on server1, it let a build run beside a timing and trusted folders a crash may
+  accident on the x86-64 machine, it let a build run beside a timing and trusted folders a crash may
   have damaged. Both exemptions now also need `RUNNER_ENVIRONMENT=github-hosted`, which
   GitHub sets on its own machines (`self-hosted` on others). With `GITHUB_ACTIONS` alone
   a run is checked like any local run. This guards against an accident; it is not
@@ -6007,7 +6089,7 @@ proof per rule (design /work/.al-sem/tools-notes/tls318/design.md).
 
 TLS-316's other items moved: the gap before the first `stat` to TLS-317, and the counted
 heal waits, a `cargo nextest` run by hand and the scripts that build without the folder
-check to TLS-320. Discrimination proofs: /work/.al-sem/tools-notes/tls316/proofs.md.
+check to TLS-320.
 
 ### Fixed (TLS-307: build-lock gaps cdo-speed and the gate builds left)
 
@@ -6061,7 +6143,6 @@ counts as a build. That wait is bounded, so a timing whose drain deadline is sho
 can refuse (exit 6) before cargo starts: a bounded refusal, not a deadlock (card
 TLS-316, with the GitHub skip and the first-stat race). The build-inputs stamp a
 ci-steps build should leave in gate-release (item 2 of the card) moved to TLS-317.
-Discrimination proofs: /work/.al-sem/tools-notes/tls307/proofs.md.
 
 ### Changed (TLS-299: gate records count only from an isolated runner)
 
@@ -6069,7 +6150,7 @@ Discrimination proofs: /work/.al-sem/tools-notes/tls307/proofs.md.
 fallback or split run, an old hook in a lane worktree or a stale copy of
 merge-and-push could all make "passed" evidence that the hook and merge-and-push then
 skipped their checks on, including after an accidental A-B-A edit no local run can
-see. The design (option B, `/work/.al-sem/tools-notes/tls299/design.md`, with the
+see. The design (option B, with the
 orchestrator's rulings) trusts only evidence an isolated runner made. This is not
 protection against forgery: any process with the same user can still write a record
 or a stamp by hand (out of scope, design §0).
@@ -6077,16 +6158,16 @@ or a stamp by hand (out of scope, design §0).
 **What counts now.**
 - `scripts/remote-gate` writes a **receipt** of what it checked and sent: the origin
   URL, the commit sent, its tree, the grammar commit and the request (`run-test`,
-  `untimed`, `task`). ci-steps reads it after a green laptop run and builds the stamp
+  `untimed`, `task`). ci-steps reads it after a green remote run and builds the stamp
   (`<tree> laptop repo= sha= grammar= request= run=`) and, for a whole `task` on a
   clean tree, the record (`task <date> laptop repo= sha= tree= grammar= request=task
   run=`) from it. The receipt's fields are not read again after the call (ci-steps
   still reads the tree and its run claim again, as before).
 - A **local** pass (no ALSEM_REMOTE_GATE, or a fallback after 75/255) writes only
   `<git common dir>/gate-local/<tree>`, a diagnostic no consumer reads. A split `all`
-  writes no record, but it does write a laptop stamp (`request=untimed`, from its
-  laptop half) that the hook trusts for that exact staged tree.
-- **The hook** skips its goldens only on a laptop stamp whose tree is the staged tree,
+  writes no record, but it does write a `laptop` stamp (`request=untimed`, from its
+  remote half) that the hook trusts for that exact staged tree.
+- **The hook** skips its goldens only on a `laptop` stamp whose tree is the staged tree,
   whose commit is of that tree, whose repository is origin and whose grammar is the
   HEAD of the clone the goldens' build would compile (`TREE_SITTER_AL_PATH`, else the
   committing checkout's `tree-sitter-al`). That path must be the clone's root, with no
@@ -6095,15 +6176,15 @@ or a stamp by hand (out of scope, design §0).
   delete it). Otherwise it runs check-goldens with `CHECK_GOLDENS_FORCE=1`, so a lane's
   older check-goldens runs them too.
 - **check-goldens** no longer skips on a tree stamp at all (it trusted a local run's
-  bare-tree stamp): only the hook's laptop-stamp check may skip the goldens.
-- **merge-and-push** trusts a laptop `task` record, land's new `all <date> land sha=
+  bare-tree stamp): only the hook's check of a `laptop` stamp may skip the goldens.
+- **merge-and-push** trusts a remote gate's `task` record, land's new `all <date> land sha=
   tree= grammar=` record, or land's `gh-ci` record, each for exactly the merged tree
   with the grammar of `<main>/tree-sitter-al` (`gh-ci` now too); only the `task`
   record carries an origin to check (`all` and `gh-ci` do not). It computes the merge
   with `git merge-tree` before any ref moves. With no trusted record it runs the
-  laptop's `task` on the merge commit itself (`remote-gate --commit`) and takes only
-  that run's receipt. If the laptop is unavailable it refuses and points to
-  `scripts/land`; master is unchanged. It never runs a gate on server1. It requires
+  remote gate's `task` on the merge commit itself (`remote-gate --commit`) and takes only
+  that run's receipt. If the arm64 machine is unavailable it refuses and points to
+  `scripts/land`; master is unchanged. It never runs a gate on the x86-64 machine. It requires
   the checkout to be on master already (it switches nothing), and moves
   `refs/heads/master` by compare-and-swap from the master it read at the start, with
   the checkout still on master; then the checkout's files follow (`git read-tree -m
@@ -6148,23 +6229,23 @@ or a stamp by hand (out of scope, design §0).
   new hook and merge-and-push. Until the operator sets the absolute `core.hooksPath`,
   a lane whose branch predates TLS-299 runs its own old hook, which still trusts its
   old bare-tree stamps. After that step the first commits rerun the goldens.
-- Open branches need fresh laptop evidence (or a land).
+- Open branches need fresh evidence from the remote gate (or a land).
 - land refuses paths the designation file does not name, and refuses to start while
   processes sit in its folders.
-- With the laptop down, every lane commit that touches a golden path reruns the
+- With the arm64 machine down, every lane commit that touches a golden path reruns the
   goldens, and merge-and-push refuses (land instead).
 - cdo-presubmit records have the same weakness; that is card TLS-318.
 
 ### Fixed (TLS-308: a crash leaves zero-size build outputs that later builds trust)
 
-**The incident.** On 2026-12-11 server1 crashed. It left zero-size `.o` files in a
+**The incident.** On 2026-12-11 the x86-64 machine crashed. It left zero-size `.o` files in a
 gate's `target/cdo`. Cargo's fingerprints still called those units fresh, so the next
 landing failed at the link. A crash can also leave a file that is cut short but not
 empty. Nothing can tell that file from a good one.
 
 **The new script.** `scripts/target_heal.py` checks a build folder before every gate
 entry builds in it. The entries are:
-- ci-steps' building steps: `test` after its laptop turn, `build` and `perf-bounds`
+- ci-steps' building steps: `test` after its remote turn, `build` and `perf-bounds`
   inside their build lock, the clippy steps, `gen-syntax`, `task-affected-tests`;
 - check-goldens;
 - cdo-gate (the `cdo` profile, inside its slot hold);
@@ -6259,11 +6340,8 @@ set, because cargo locks both in one run.
 
 **Design r3a: what the real targets showed.** These empty files turned out to be
 legitimate. The scan was read-only; it changed nothing.
-- Empty `.fingerprint/*` files: 27 in eng-143's `debug`, from 2026-12-11 20:43. Cargo
-  empties a unit's fingerprint before it compiles the unit.
+- Empty `.fingerprint/*` files: Cargo empties a unit's fingerprint before it compiles the unit.
 - Empty `deps/*.rcgu.o`: rustc's link temporaries.
-  - lane-engine: 11-23 ×3, 11-27 ×19, 11-28 ×2, 12-06 ×3;
-  - eng-143: 12-11 ×6.
 
   These are legitimate; 25 empty `.dwo` files are reported once per check and left.
   With these rules the scan of 26 real profiles found 0 damage.
@@ -6275,7 +6353,7 @@ tripwire test pins this.
 
 **Windows and macOS** are report-only, on a GitHub runner too (review r2: the macOS
 lint job's `hold` needed /proc and refused before `clippy-shipped`). This is an
-approved exclusion, carded as TLS-315. The tooling tests that build ELF stubs
+approved exclusion. The tooling tests that build ELF stubs
 (`before_after`, as `elf_stub`) compile on Linux only; Windows compiled neither
 before.
 
@@ -6378,8 +6456,7 @@ gate entry that is killed (stop-now) makes the next check of its folders reset t
 (a cold build); a killed rustc's unfinished incremental session alone does not.
 
 Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::*`,
-`seed_target_*` and `before_after::*` tests. Proofs:
-/work/.al-sem/tools-notes/tls308/proofs.md.
+`seed_target_*` and `before_after::*` tests.
 
 ### Fixed (TLS-313: land stages and checks its gh-ci gate record before replacing it)
 
@@ -6461,15 +6538,15 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
 - The heat wait before each round, and the round watch's start and stop, are outside the
   rounds' stall share (now pinned by a test). A dead MCP pipe after a hot block says
   `CANNOT RUN HOT` (pinned).
-- A/A: pending (timed runs stopped).
-- Not in this change (TLS-314): a heat watch for `ci-steps perf-bounds`, a whole-sweep deadline,
+- The A/A run was not made in this change.
+- Not in this change: a heat watch for `ci-steps perf-bounds`, a whole-sweep deadline,
   waits for a lost sensor, ci-steps' VOID wording.
 
 ### Fixed (TLS-311: cdo-speed waits for a cool machine before each timed pass)
 
-- In a land, cdo-speed's timing started straight after ~7 min of builds, with server1's ACPI
-  thermal zone near 100 C, and the owner's heat rule voids a timed run once acpitz reaches 100 C
-  (ENG-495's landing was voided so at 20:16:54Z on 2026-12-11, and again later that evening).
+- In a land, cdo-speed's timing started straight after ~7 min of builds, with the machine's
+  ACPI thermal zone near 100 C, and a timed run is void once acpitz reaches 100 C (this voided
+  ENG-495's landing twice).
   Now, before each timed block (each warm-up pass, an extra pair's too, and each round, an extra
   round's too), cdo-speed waits until the ACPI zone is below `CDO_SPEED_COOL_C` (80 C). A warm-up
   pass then waits for a calm host as before (TLS-76), so the pressure average is read last, and
@@ -6484,7 +6561,7 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   those write a short speed.json with the heat record (a failed call wrote none before).
 - The caps are nominal budgets per block, separate, plus a poll (10 s) and any suspend time:
   with an extra pair and extra rounds, up to 4 x (600 + 600) s of waits before the passes and
-  600 s before each round, all inside the CDO slot hold (40 min of pressure waits before).
+  600 s before each round, all inside the slot hold (40 min of pressure waits before).
   The wait between rounds is left out of the rounds' stall share.
 - Settings are checked on every run (`--build-only` and `--warm` too): `CDO_SPEED_COOL_C` must be
   40-100, `CDO_SPEED_COOL_WAIT_S` 0-3600; a non-number, nan or inf refuses with exit 2. The
@@ -6525,8 +6602,8 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
 ### Fixed (TLS-306: Python scripts under bash or sh never run their docstrings)
 
 - `bash scripts/cdo-speed` read the Python file as shell, so every `` `...` `` in its
-  docstring ran as a command (twice on 2026-12-11; a bare `perf stat` hung ~25 min holding
-  the CDO slot). Every Python file under `scripts/` (16: the 14 with a python shebang, and
+  docstring ran as a command (twice on 2026-12-11; a bare `perf stat` hung for many minutes
+  holding the slot). Every Python file under `scripts/` (16: the 14 with a python shebang, and
   `suspend_log.py` and `peak_rss.py`, which have none) now has the line
   `''''exec python3 "$0" "$@" || exit 127 #'''` right after its shebang (line 1 with no
   shebang). bash and sh run it as `exec python3 <script> <args>` before any docstring line,
@@ -6552,7 +6629,7 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   be read. It is a line check, not a Python parser: text after the guard on line 2, or a
   `(` alone on its line, are not checked (review r2, sol). A fixture run checks that bash and sh find no
   sentinel file, and that `bash -O execfail` with no python3 on PATH exits 127 before its
-  docstring's builtin `: >sentinel`. Proofs: `/work/.al-sem/tools-notes/tls306/proofs.md`.
+  docstring's builtin `: >sentinel`.
 
 ### Changed (TLS-302: cdo-speed keeps the head binary after the clean rebuild a missing compilers stamp forces)
 
@@ -6568,8 +6645,7 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   next run tries the cleanup again (before, it was stamped, and the next run kept its
   binary; review r1, sol and Fable). Test: `speed_build_keeps_a_binary_only_for_a_clean_tree_and_grammar`
   (its stamp rows asserted "not kept"; they now assert "kept", and a landing-shaped run on
-  the same tree takes the head from the cache). Proofs:
-  `/work/.al-sem/tools-notes/tls302/proofs.md`.
+  the same tree takes the head from the cache).
 
 ### Fixed (TLS-298: gate-release writers share cdo-speed's build lock, bounded both sides)
 
@@ -6632,7 +6708,6 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   perf_bounds_releases_the_build_lock_before_its_timing, all_x86_build_takes_the_build_lock}`
   and `gate_scripts::{speed_refuses_without_its_build_lock,
   cdo_gate_summary_says_refused_for_a_refused_speed_run}`.
-  Proofs: /work/.al-sem/tools-notes/tls298/proofs.md.
 
 ### Fixed (ENG-347: d33/d52 see CopyFilters, SetView, SetRecFilter, Copy and MarkedOnly as filters)
 
@@ -6674,9 +6749,9 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   ENG-578 item 7.
 - CopyFilter is left to ENG-577: the lowering does not say which record a field-access argument
   belongs to (`Src.CopyFilter(Src.F, Dst.F)` narrows `Dst`, not the receiver).
-- Measured 2026-12-11 against `760da4823`, pinned taskset -c 0-7: CDO and DO moved nothing
-  (no finding at `--scope primary` or `all`, 0
-  fingerprints added or removed, unknown 0); no write site there follows one of the newly read
+- Measured 2026-12-11 against `760da4823`: CDO and DO moved nothing
+  (no finding at `--scope primary` or `all`, no
+  fingerprint added or removed, no unknown call); no write site there follows one of the newly read
   calls. cdo-speed PASS: instructions x0.9997 for the build and x1.0012 for the round total.
 - Tests: `tests/gap/gap_eng347_narrowing_calls.rs` (each method, each plus a later `Reset`,
   `MarkedOnly(false)`, source-side direction rows for `CopyFilters` and `Copy`,
@@ -6690,7 +6765,6 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   `MarkedOnly(false)` kept as a non-filter, `SetSelectionFilter`'s argument, the unfiltered
   local source, `MarkedOnly(false)` as a no-op, `SetView('')` as a filter, the builtin check,
   and new names on the bare arm.
-- CDO counts: to be measured.
 
 ### Fixed (TLS-300: `cdo_slot_frees_itself` raced its own kill)
 
@@ -6704,19 +6778,19 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   this case on 2026-11-27 but landed only its case-3 fixes; its other recorded cases are
   not part of this change.
 
-### Changed (TLS-297: a lane's whole `task` on the laptop; `all` = laptop `untimed` + server1's x86 steps)
+### Changed (TLS-297: a lane's whole `task` on the arm64 machine; `all` = its `untimed` + the x86-64 machine's x86 steps)
 
-- With `ALSEM_REMOTE_GATE=1`, `scripts/ci-steps task` runs whole on the owner's arm64
-  laptop in one request, `run-task task <sha> <grammar sha>` (it sent only the `test` step
+- With `ALSEM_REMOTE_GATE=1`, `scripts/ci-steps task` runs whole on the arm64
+  machine in one request, `run-task task <sha> <grammar sha>` (it sent only the `test` step
   before). The same TESTED line, time cap, 75/255 fallback and stamp rules as `test`, and the
-  line before TESTED must be exactly `ci-steps: PASS (<m> steps)` with server1's own count
-  (7). The laptop output's step headers must be exactly `task`'s list too: `task-affected`
+  line before TESTED must be exactly `ci-steps: PASS (<m> steps)` with the x86-64 machine's own count
+  (7). The remote output's step headers must be exactly `task`'s list too: `task-affected`
   also prints `PASS (7 steps)` (remote-gate passes them to ci-steps after the count). The
   verdict says where it ran: `ci-steps: PASS (on the laptop, 7 steps)`.
-- With `ALSEM_REMOTE_GATE=1`, `scripts/ci-steps all` runs `untimed` on the laptop, then on
-  server1, on the same claimed tree, only what `untimed` leaves out: `clippy-windows`,
+- With `ALSEM_REMOTE_GATE=1`, `scripts/ci-steps all` runs `untimed` on the arm64 machine, then on
+  the x86-64 machine, on the same claimed tree, only what `untimed` leaves out: `clippy-windows`,
   `build` (perf-bounds' x86 binary) and `perf-bounds`, each followed by a reading of the
-  claimed tree. Verdict: `ci-steps: PASS (laptop untimed: 8 steps, here: 3 steps)`. A laptop
+  claimed tree. Verdict: `ci-steps: PASS (laptop untimed: 8 steps, here: 3 steps)`. A remote
   failure ends the run with no x86 step; a 75 or 255 runs all of `all` here, as before.
 - Both now write the `gate-passed` record a local run writes, with where it ran as a third
   word: `task <date> laptop`; `all <date> laptop+x86`, only when both parts passed on that
@@ -6739,10 +6813,10 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   its end (A-B-A) passed both clean-tree readings and recorded A, which merge-and-push trusts;
   it now records nothing. The record is written under a temporary name and moved into place
   only after the claim is read again, so no reader sees a record whose claim went meanwhile.
-- `ci-steps` runs the laptop's part locally, saying why, when the checkout (scanned from its
+- `ci-steps` runs the arm64 machine's part locally, saying why, when the checkout (scanned from its
   top, not the current folder) or the grammar clone has an assume-unchanged or skip-worktree
   entry (`git ls-files -v`: a lowercase tag or `S`): git cannot see such a file's edits, so the
-  laptop could pass a tree that is not on disk. A pass with such an entry, local or remote,
+  remote gate could pass a tree that is not on disk. A pass with such an entry, local or remote,
   writes no `gate-passed` record and no tree stamp: the files tested on disk may not be the
   tree git status and tree-stamp name. The fallback for such an entry drops the run's claim at
   once, and every claim reading (the test step's two, each x86 step's) drops it when it sees
@@ -6756,9 +6830,9 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   bound). Proof: with the stub writing its pid, sleeping 1 s, then printing the line, the new
   order passed and the old kill-on-pid-file order failed at the "waiting" assert.
 
-### Added (TLS-294: `ci-steps untimed`, the gate's untimed steps for the arm64 laptop)
+### Added (TLS-294: `ci-steps untimed`, the gate's untimed steps for the arm64 machine)
 
-- `scripts/ci-steps untimed`, the arm64 laptop's untimed subset of `all`: `all`'s step list
+- `scripts/ci-steps untimed`, the arm64 machine's untimed subset of `all`: `all`'s step list
   less `perf-bounds` (wall-time bounds that depend on the host) and `clippy-windows` (an
   `x86_64-pc-windows-gnu` cross-lint), so `fmt clippy gen-syntax locale gate-env gate-inert`,
   then `test` with `build` beside it, as in `all`. The list is derived from `all`'s, so a step
@@ -6769,26 +6843,26 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   `gate-passed` record, and `merge-and-push` now trusts only a `task`, `all` or `gh-ci`
   record (any other step name runs its task gate, said in one line), and it counts toward a
   branch gate only together with passes of
-  `perf-bounds` and `clippy-windows` on the same tree, on server1 or in GitHub's x86 CI. On
+  `perf-bounds` and `clippy-windows` on the same tree, on the x86-64 machine or in GitHub's x86 CI. On
   arm64 its `clippy` and `build` see only the aarch64 cfg paths; x86- and Windows-only code
   is checked only by those x86 parts.
 - `scripts/remote-gate untimed` (or `ALSEM_REMOTE_GATE=1 ci-steps untimed`) runs the whole
-  `untimed` run on the laptop: it sends `run-task untimed <sha> <grammar sha>` in place of
+  `untimed` run on the arm64 machine: it sends `run-task untimed <sha> <grammar sha>` in place of
   `run-test`, with the same push, `TESTED <sha> <tree>` line, time cap and fallback rules; on
   75 or 255 every step runs here. A green also needs the line before TESTED to be the
-  laptop's own `ci-steps: PASS (untimed, <m> steps)` (a green of another command is not
+  arm64 machine's own `ci-steps: PASS (untimed, <m> steps)` (a green of another command is not
   one), with `<m>` equal to this run's own step count (else `FAILED`). A failure there ends `ci-steps: FAILED
   (untimed, on the laptop: exit N)`. kraken's `gate-cmd` accepts exactly this request
   since 2026-12-10 (any other list it refuses with 64, which never falls back). Proven with
-  tooling tests against a stub `gate-cmd`, and by the live laptop run before landing.
-- (TLS-291 item 5) A laptop busy with another run no longer answers 75 at once: `gate-cmd`
+  tooling tests against a stub `gate-cmd`, and by the live remote run before landing.
+- (TLS-291 item 5) An arm64 machine busy with another run no longer answers 75 at once: `gate-cmd`
   queues the request (`gate-cmd: waiting for the run ahead`) for up to 20 min, inside
-  remote-gate's 3600 s cap. 20 min plus `untimed`'s ~13 min on the laptop fits; a run that
+  remote-gate's 3600 s cap. 20 min plus `untimed`'s ~13 min there fits; a run that
   does not end within the cap is ended and falls back to a local run (75), as before. A
   gate queued there stops with its ci-steps process group: a tooling test kills the group
-  while the stub laptop waits and finds no ssh or remote-gate left and no local run started.
+  while the stub remote gate waits and finds no ssh or remote-gate left and no local run started.
 - `scripts/check-parse-path-locale` (the `locale` step) allows libgcc's outlined atomics in
-  AArch64 objects: on the laptop it failed with `NOT ALLOWED __aarch64_ldadd4_acq_rel: from
+  AArch64 objects: on the arm64 machine it failed with `NOT ALLOWED __aarch64_ldadd4_acq_rel: from
   atomic_dec, atomic_inc` (gcc's default `-moutline-atomics` on tree-sitter's refcounts).
   Exact names only (`__aarch64_(cas|swp|ldadd|ldclr|ldeor|ldset)(1|2|4|8|16)_(relax|acq|rel|
   acq_rel|sync)`, matched whole), and only when every checked object's own ELF header says
@@ -6834,15 +6908,15 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   both, the ~600 s went to the head ("built in 606 s", "built in 574 s").
   Test: `speed_head_reuses_the_binary_kept_for_its_key`.
 
-### Added (TLS-290: `scripts/remote-gate`, the test step on the owner's arm64 laptop)
+### Added (TLS-290: `scripts/remote-gate`, the test step on the arm64 machine)
 
-- `scripts/remote-gate` runs `ci-steps test` on the owner's laptop over its locked-down ssh
+- `scripts/remote-gate` runs `ci-steps test` on the arm64 machine over its locked-down ssh
   forced command (`gate-cmd`), with the card's ssh options after `-F /dev/null` (no
   `~/.ssh/config` can move the destination) and no host, port or ssh override; a git URL
-  rewrite (`insteadOf`, `pushInsteadOf`) of the laptop's URL runs the suite locally. It tests the tree ci-steps claims (the one a pass stamps; tracked files with
+  rewrite (`insteadOf`, `pushInsteadOf`) of that machine's URL runs the suite locally. It tests the tree ci-steps claims (the one a pass stamps; tracked files with
   every change staged, untracked files left out, as the stamp always did): HEAD when that is
   HEAD's tree, else a commit of the tree on HEAD (`git commit-tree`), so a staged change is
-  tested there too. It pushes that commit to `refs/gate/<its sha>` in the laptop's bare repo
+  tested there too. It pushes that commit to `refs/gate/<its sha>` in that machine's bare repo
   (that one ref, never a tag, no git hook run; the repo's tree only, no CDO or DO data), runs
   `run-test <sha> <grammar sha>` and streams the output, the push and the run together
   within one 3600 s deadline. A run is green only when ssh
@@ -6854,20 +6928,20 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   tree moved off the claim, the grammar clone has changes or is not its own repo, or there
   is no temp folder. A test failure or a 64 never falls back (one `remote-gate:` line says
   so), and a failed push never counts as green (its ssh can exit 0 while git fails).
-  Accepted as designed: a run that fails on the laptop and then loses its session ends with
+  Accepted as designed: a run that fails on the arm64 machine and then loses its session ends with
   255 and runs again locally, and the local verdict stands (a local green is a true green).
   A session dropped mid-run is proven live (2026-12-10: kraken killed the run's sshd session
-  on the laptop 69 s in; ssh ended with 255 at once, remote-gate printed the one line and the
+  there 69 s in; ssh ended with 255 at once, remote-gate printed the one line and the
   local run started). That drop closed the connection; a frozen link with no close, which
   only the 30 s x 4 ServerAlive timeout ends, is proven against a stub ssh only (TLS-291).
 - `ci-steps task`, `all` and `test` take their test step there when `ALSEM_REMOTE_GATE=1`
   (added to `scripts/gate-env`'s gate settings). A remote green writes the tested-tree stamp
   through ci-steps' own path (the same claim and checks as a local run), so the pre-commit
   hook and land see it unchanged; a run with the switch on writes no `gate-passed` record,
-  so merge-and-push never trusts a laptop green and runs its own local task gate. To stop
+  so merge-and-push never trusts a remote green and runs its own local task gate. To stop
   such a run, kill the ci-steps process group, never only its ssh (that reads as 255 and
   starts a full local run). `land` and `merge-and-push` unset `ALSEM_REMOTE_GATE`, so a
-  landing's tests stay on server1; so do `cdo-gate` and every timing. `cdo-gate` treats the
+  landing's tests stay on the x86-64 machine; so do `cdo-gate` and every timing. `cdo-gate` treats the
   switch as harmless: a run with it set still records passes and `--skip-proven` still
   skips. New tests `remote_gate::*`, `land_script::land_never_passes_the_remote_switch_on`,
   `skip_proven::remote_gate_switch_keeps_records_and_skips`.
@@ -6879,13 +6953,13 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   the last index write was missed, and the stamp (and a run's claim) named the old tree. It
   copies with `cp --preserve=timestamps` now (timestamps only: the copy keeps its private
   mode). Locally that stamped a tree that differed from the disk; with
-  `ALSEM_REMOTE_GATE=1` the laptop would have tested a tree that was not on disk. New test
+  `ALSEM_REMOTE_GATE=1` the arm64 machine would have tested a tree that was not on disk. New test
   `remote_gate::tree_stamp_sees_a_same_second_same_size_edit`.
 
 ### Fixed (TLS-287: the stub perf test no longer takes a stub mid-exec for an ended one)
 
 - `gate_scripts::stub_perf_ends_with_its_parent`'s "dead at start" case failed a task gate
-  (cores 8-11, no suspend) with "the stub ended without saying so in perf-orphaned". The stub
+  (no suspend) with "the stub ended without saying so in perf-orphaned". The stub
   had not ended: the test's liveness check read it while its `env` was still starting python3,
   and a live process in the middle of an exec shows an empty `/proc/<pid>/cmdline`, which the
   check (the perf path must be in the cmdline) took as "ended". Measured: one pid exec'd 800
@@ -6908,10 +6982,10 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   Authenticode Valid and stamp verified). A scheduled run publishes, on master only, the
   same way a `publish: true` dispatch does; nightly-pick's logic is unchanged.
 
-### Fixed (TLS-289: tooling tests never meet the host's CDO timing, and a timing refuses a build that waits for it)
+### Fixed (TLS-289: tooling tests never meet the host's timing, and a timing refuses a build that waits for it)
 
 - On 2026-12-10 `gate_scripts::speed_warm_seeds_a_commit_from_its_trees_gate_binary`, run by a
-  `ci-steps test`, waited 16+ min in `cdo-slot enter --wait` on the host's real CDO timing (a
+  `ci-steps test`, waited many minutes in `cdo-slot enter --wait` on the host's real timing (a
   cdo-before-after), while that timing waited on the same `ci-steps test` as a running build. The
   timing gave up after its 1800 s (exit 6); the test would have waited up to 3600 s.
 - Test isolation: the test's helper (`Throwaway::run`) cleared the environment and set only the
@@ -7037,13 +7111,9 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   logical name. The lib test `an_opaque_routine_knows_no_declaration_eng482` pinned a physical
   record in a `with` routine as "may", the rule sol's review called wrong; it is now
   `an_opaque_routine_knows_no_temporary_declaration_eng482` (a temporary one stays "may").
-- CDO and DO (71d2dcd3c -> b4c3a25ca): neither workspace, nor the source embedded in its
-  dependencies, calls `Truncate` on a record (the two `Truncate` calls there, System
-  Application's `Math.Truncate` on a DotNet value and `Headlines.Truncate` on a text, are no
-  record operation and are not in the demanded model), so every marker is 0 -> 0 and no new
-  `truncate-temporary` exists to triage. Before/after: no finding, fingerprint or detector
-  moved (CDO and DO, both scopes), unknown 0 -> 0. cdo-speed PASS:
-  instructions x0.9974 for the model build, x0.9969 for the round total.
+- The large app it was measured on (71d2dcd3c -> b4c3a25ca), and the source embedded in its
+  dependencies, does not call `Truncate` on a record, so no finding or fingerprint moved there.
+  cdo-speed PASS: instructions x0.9974 for the model build, x0.9969 for the round total.
 
 ### Fixed (ENG-480: a table marked inconsistent by `Consistent(false)` makes a checked `Codeunit.Run` fail)
 
@@ -7087,14 +7157,13 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   bytes. The flag is set after the fold over the cone's own edges, as no capability fact stands for a mark
   (no new fact kind: L4 summaries, explain and digest do not move).
 - **Not reported yet: a checked run whose target may END with a table marked** (the probe's row I; BC raises
-  at the run). It reads as on master. A rule for it gave a few false findings on real code (CDO and DO). An
+  at the run). It reads as on master. A rule for it gave a few false findings on real code. An
   engine trace put every one at Base App Sequence No. Mgt.'s `StartPreviewMode` (`Consistent(false)`), reached
   through Purch.-Post's `SequenceNoMgt.SetPreviewMode(PreviewMode)`, which marks only when `PreviewMode` is
   true; normal posting passes false and clears, and a preview always ends in an error. The mark's reach does
   not follow an argument's value into the callee's branch (ENG-564), nor see that a preview always raises
   (ENG-560); ENG-562 brings row I back on top of them. The same over-reach reaches the caller-side mark above;
-  there it adds no finding master lacks (CDO and DO: d50's findings equal master's), as such a route also
-  writes.
+  there it added no finding on the large app it was measured on, as such a route also writes.
 - A d50 finding with only a mark pending quotes the consistency error and suggests clearing the mark
   (`Consistent(true)` on the same variable), not a `Commit()`, which raises too (row E). Its id and
   fingerprint are unchanged.
@@ -7103,12 +7172,10 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   D.NotConsistent", and a dependency routine that clears its own mark leaves nothing pending.
 - **Not reported yet: a `Commit()` while a table is marked.** BC raises the same consistency error at the
   commit itself (probe row E); the engine still reads that commit as ending what is pending. ENG-524.
-- Measured on CDO and DO with `cdo-before-after` (97cb0c0f7 -> 5a14aea7f): nothing moved. Fingerprints 0 added
-  and 0 removed on both (primary and all), no detector moved,
-  unknown calls 0 -> 0. d50, measured opt-in on its own: 0 moves on CDO and DO, both scopes (output
-  byte-identical to master). The caller-side mark's reader: `explain --callers-context`
-  over 21 CDO routines (19 on that route, from the trace) byte-identical, and `prove` (callers-have-pending-writes,
-  may-commit) on 5 equal but for its timestamp. Speed (`cdo-speed`, the `u16` flag field): PASS; instructions
+- Measured on a large app with `cdo-before-after` (97cb0c0f7 -> 5a14aea7f): nothing moved, d50 (measured
+  opt-in on its own) included. The caller-side mark's reader: `explain --callers-context`
+  over a sample of routines, most of them on that route, is byte-identical, and `prove`
+  (callers-have-pending-writes, may-commit) on a few is equal but for its timestamp. Speed (`cdo-speed`, the `u16` flag field): PASS; instructions
   x1.0015 build, x1.0024 rounds. Follow-ups: ENG-558, ENG-562 (row I), ENG-563 (a manual or conditional
   subscriber's writes read as definite; found here, not on row I's traced chains), ENG-564.
 - The callers' context report (`pending_before`, shown by digest and explain) can name the new condition for
@@ -7189,7 +7256,7 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   0 over every test row (352, from the fixtures' folder and the repository folder); 0 over the
   TLS-274 kits (1,539 lines); 0 over Fable's TLS-276 kits (p1-p4, q1, q2: 670 lines) and r1fix (21);
   0 over Fable's TLS-277 kits s1, s2, s4-s10 and r2 (740 lines, with `EV=` empty, `WS` blank,
-  `OPT=-R`, s6 with a CDO tool on PATH, s9 and s10 with `TO=-v`; s2 and s4 from three folders); 0 over this
+  `OPT=-R`, s6 with a guarded tool on PATH, s9 and s10 with `TO=-v`; s2 and s4 from three folders); 0 over this
   task's probes (a0-a3, m1, m10, mp3, r1fix2, r2-1: 404 lines) but the accepted s3 line above, which
   is also the one line of Fable's s3 (86 lines, three folders). Against ee6263943 (measured in
   round 1, before the r1 fixes) the only line was TLS-276's accepted `function f { cat > run.sh
@@ -7206,10 +7273,10 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
 
 ### Added (TLS-279: a rolling `nightly` pre-release)
 
-- `.github/workflows/nightly.yml` runs on `workflow_dispatch` for now. Its 02:00 UTC `schedule:`
-  stays commented out until the user confirms the first real publish, and a small follow-up commit
-  then turns it on. The first dry runs come after landing: `gh workflow run nightly.yml --ref
-  master` (publish false) and `gh workflow run release.yml --ref master`. It builds master's
+- `.github/workflows/nightly.yml` ran only on `workflow_dispatch` at first. Its 02:00 UTC `schedule:`
+  was turned on once the first real publish was confirmed (TLS-279 follow-up, above). Dry runs:
+  `gh workflow run nightly.yml --ref master` (publish false) and
+  `gh workflow run release.yml --ref master`. It builds master's
   newest commit whose `ci.yml` run for the push to master is green on that exact sha, and
   publishes it as the one pre-release `nightly`. That pre-release is never marked "latest". Its six
   assets have fixed names, so `https://github.com/SShadowS/al-sem/releases/download/nightly/alsem-linux-x64`
@@ -7271,14 +7338,13 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
 
 ### Fixed (ENG-487: d49 says which UI calls BC refuses in a write transaction)
 
-- Measured on BC 28.4 (the kraken sidecar, through the test runner, with NO test handler; an
-  interactive client is not measured yet, ENG-515). Rows are in
-  `engine-notes/eng487/bc-probe/MEASURED.md`, "Round 2: no handler". After a write that is not
-  committed, BC refuses two calls at once, on the call's own line, with "An error occurred and the
-  transaction is stopped.": `Page.RunModal` (H4, as ENG-165 T18) and a report run that shows its
-  request page (H6, as ENG-188 P17). The runner does not refuse `Message`, `Confirm`, `StrMenu` or
-  `Page.Run` there (H1-H3, H5); it answers unhandled UI silently, so this says nothing about a real
-  client. `Report.RunModal(Id, false)` and `R.UseRequestPage(false); R.Run()` run (H7, H8). But
+- Measured on BC 28.4 (through the test runner, with NO test handler; for a web client see below).
+  After a write that is not committed, BC refuses two calls at once, on the call's own line, with
+  "An error occurred and the transaction is stopped.": `Page.RunModal` (H4, as ENG-165 T18) and a
+  report run that shows its request page (H6, as ENG-188 P17). The runner does not refuse
+  `Message`, `Confirm`, `StrMenu` or `Page.Run` there (H1-H3, H5); it answers unhandled UI silently, so
+  this says nothing about a real client. `Report.RunModal(Id, false)` and `R.UseRequestPage(false); R.Run()`
+  run (H7, H8). But
   `UseRequestPage(false)` holds for ONE run: a second `Run` of the variable, or a loop's second pass,
   shows the request page again and is refused (R1, R4). `ClearAll` did not reset it (R3). With
   `Commit()` first, or no write, every call runs. Round 1's rows M1-M5 were masked by test handlers.
@@ -7299,7 +7365,7 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   itself, from the sink's own call site (`l5::ui_call::window_call`, one function a later op split
   can reuse). The capability facts and effects are unchanged: `StrMenu`, page runs and report runs
   keep the one op `ui-window-open` and the type `UI_WINDOW_OPEN`.
-- Refused class (severity high, the measured error text, its own title):
+- Refused class (the measured error text, its own title):
   - `Page.RunModal`, on the keyword or on a `Page` variable.
   - A report run that shows its request page (the keyword's request-page argument left out or the
     literal `true`: the text says "shows"), or that may show it (a variable, `Report.Run(Id,
@@ -7325,10 +7391,14 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
     ENG-516); the run is in no loop; the variable is never passed to a call (such as
     `Clear`) and never assigned. `ClearAll` is not read as a reset.
 - `Message`, `Confirm`, `StrMenu` and `Page.Run` stay d49 findings with the same severity. The text
-  now says only what was measured: "X is called while a write is pending. BC's test runner does not
-  refuse X here; an interactive client is not measured yet (ENG-515). If X waits for the user, the
-  write's locks stay held meanwhile." The fix advice is "Call Commit() before X, or make the call
-  before the first write."
+  now says only what was measured for this change: "X is called while a write is pending. BC's test
+  runner does not refuse X here; an interactive client is not measured yet (ENG-515). If X waits for
+  the user, the write's locks stay held meanwhile." The fix advice is "Call Commit() before X, or make
+  the call before the first write."
+- The web client has been measured since (BC 28), and the finding's text does not say so yet: `Confirm`
+  and `StrMenu` are allowed and keep the transaction open until the user answers; `Message` and
+  `Page.Run` open their window only when the code has ended and the row is saved, so they hold no
+  transaction; `Page.RunModal` is refused.
 - A sink held by a called routine is named with its holder: "<root> reaches X (in <callee>)".
 - R1 (`UseRequestPage(false); R.Run(); R.Run()`): the first, off run keeps master's finding; the
   ordering engine grades the second run's sink suppressed (the first run is a boundary it cannot
@@ -7342,13 +7412,9 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   `d49/<routine>`, never the text. `alsem fingerprint`, snapshot, digest, prove, explain, query and
   impact output is as before; only d49 findings' title, root cause and fix text change, and not
   for a provably-off report run. No d49 finding is added or removed.
-- CDO/DO check (2026-12-10, master ca89a8c1b -> d1e8022cc, the final rule, `analyze --detector
-  d49-uncommitted-write-before-ui`): CDO has the same findings at `--scope primary` and at `--scope all`;
-  so does DO. Ids, fingerprints, severity and titles are unchanged; all of them are
-  runner-class sinks (mostly Message), so only their rootCause and fix text change. No d49
-  finding is added or removed. `cdo-before-after` on CDO and DO: fingerprints byte-identical,
-  default analyze equal at primary and all on both,
-  call graph unchanged. cdo-speed PASS: instructions x0.9987 for the model build, x0.9999 for the
+- Checked on a large app (2026-12-10, master ca89a8c1b -> d1e8022cc, the final rule, `analyze --detector
+  d49-uncommitted-write-before-ui`): no d49 finding is added or removed; only rootCause and fix
+  text change. `cdo-before-after`: fingerprints byte-identical, call graph unchanged. cdo-speed PASS: instructions x0.9987 for the model build, x0.9999 for the
   round total, peak memory x1.000.
 
 ### Fixed (ENG-492: a bare record call in table or page code binds to the implicit `Rec`)
@@ -7376,21 +7442,19 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   `record_ops::record_op_type`.
 - A record operation (`Modify`, `Insert`, `FindSet`, `LockTable`, ...) written bare keeps its old
   path. Where the body walk knows the implicit `Rec` it is a record operation already and never
-  reaches this step. In a report extension's `modify(<DataItem>)` trigger the body walk does not know
-  it (ENG-520), and binding `Modify()` there to `Record::modify` would have read its write as one the
-  record operation stands for; it keeps the global catalog's id (a unit test).
+  reaches this step. In a report extension's `modify(<DataItem>)` trigger the body walk did not know
+  it at this change (it does since ENG-655, above), and binding `Modify()` there to `Record::modify`
+  would have read its write as one the record operation stands for; it keeps the global catalog's id
+  (a unit test).
 - No Record method shares a name with a bare-callable platform type, a page's own methods or a name
   the resolver holds to have no bare form (a unit test checks this), so no other binding moves.
 - In dependency code the write-transaction rule (ENG-464) reads only `Record::` ids, so each of these
   bare calls was unknown code whatever its arguments, and is now judged as its `Rec.` form. Tested:
   the getter `ReadIsolation()` and `Consistent(true)` no longer give a d50 "unknown code behind ..."
   (the `Rec.` forms never did); `ReadIsolation(<level>)` stays unknown code in both forms (ENG-464).
-  No CDO/DO output changes (measured 2026-12-10, master a6078cf1e -> 3a93c2243, the final rules):
-  `cdo-before-after` no fingerprint added or removed, no detector moved (default analyze, CDO
-  and DO, both scopes), call graph unknown 0 -> 0 and
-  `realUnknownRate` 0.0 -> 0.0 (whole program and primary, both workspaces), no coverage note; d50
-  (`--detector d50-checked-run-implicit-commit`) equal on CDO and DO at both scopes, findings
-  byte-identical. The fix shows in the fixture rows only. `cdo-speed`: instructions x1.0037 for the
+  No output changes on the large app it was measured on (2026-12-10, master a6078cf1e -> 3a93c2243,
+  the final rules): no finding (d50's included) and no fingerprint moved, and the call graph has no
+  unknown call before or after. The fix shows in the fixture rows only. `cdo-speed`: instructions x1.0037 for the
   model build, x0.9994 for the round total.
 - `aldump` graphify builtin node ids of these bare calls change, e.g. `al:builtin:getfilter` to
   `al:builtin:Record::getfilter`.
@@ -7430,11 +7494,8 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
 - Also a fix to master's behaviour: a type text with a comment in it (`Option A, /* x, y */ B`) no
   longer gives member ordinals, nor an enum or interface name; a comma inside the comment shifted
   every ordinal after it. This holds for a routine's own variables too (sol r1).
-- **Measured on the pinned CDO baseline and on DO** (master fafa17d0e -> ef6163049). `analyze` moves
-  no finding at `--scope primary` or at `--scope all`,
-  0 fingerprints added or removed on both. The call graph does not
-  move: unknown 0 -> 0 and honestDynamic 26 -> 26, whole program and primary scope, on both. The
-  ENG14 untrusted census moves no line. `cdo-speed` (714e41ffc -> a6bec96e7): PASS, instructions
+- **Measured on a large app** (master fafa17d0e -> ef6163049). `analyze` moves no finding and no
+  fingerprint there, and the call graph does not move. `cdo-speed` (714e41ffc -> a6bec96e7): PASS, instructions
   x1.0050 for the build and x1.0066 for the rounds, memory x1.009.
 
 ### Fixed (TLS-266: the tooling tests' stub `perf` ends when its parent dies)
@@ -7646,19 +7707,15 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   name, not the member, so finding the member would mean matching by name and argument count
   (overloads make that inexact). Those sites stay unknown until ENG-514 carries the member
   on the edge; ENG-514 also gives dependency-internal call sites their real targets.
-- **Measured before the fix** (CDO, `aldump --literal-pruning-stats` with a temporary probe,
-  since removed): the fix makes 11 guard parameters in 10 routines unusable in literal
-  pruning's view (10 call sites), and 1 in the cone's view. Usable guard parameters before:
-  3215.
-- **Measured on the pinned CDO baseline** (master b517a9295 -> b2640b557). `analyze` moves no
-  finding at `--scope primary` or at `--scope all`, no fingerprint
-  added or removed. DO likewise: no finding moved, no fingerprint added or
-  removed. The call graph's unknown counts do not move (0 -> 0 on both). `cdo-speed`: PASS,
+- **Measured before the fix** (on a large app, `aldump --literal-pruning-stats` with a temporary
+  probe, since removed): the fix makes a few of the usable guard parameters unusable in literal
+  pruning's view, and fewer in the cone's view.
+- **Measured on a large app** (master b517a9295 -> b2640b557): no finding and no fingerprint moves,
+  and the call graph still has no unknown call. `cdo-speed`: PASS,
   instructions x1.0000 for the build and x1.0006 for the rounds, memory x1.000.
-  `aldump --literal-pruning-stats`:
-  usable guard parameters 3215 -> 3204 (routines with a guard frame 2481 -> 2471), call sites
-  binding a value 7450 -> 7405. The sites the guard frames prove dead stay at 982: the parameters
-  lost were not proving any site dead on CDO.
+  `aldump --literal-pruning-stats`: usable guard parameters, routines with a guard frame and call
+  sites binding a value each drop slightly. The sites the guard frames prove dead stay the same:
+  the parameters lost were not proving any site dead there.
 
 ### Fixed (TLS-270: the CDO slot guard no longer misses a folder a nested `cd` reaches)
 
@@ -7721,8 +7778,7 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   "end with no verdict" line, item 8; review r1: a failing run ending between a pass's claim
   check and its write, a failing run held between its two drops while a pass runs whole, and
   three runs where a third run's claim names the same tree). No test row for the hook's `-s`
-  (it needs a `write-tree` that fails). Discrimination proofs P1-P11:
-  `/work/.al-sem/tools-notes/tls269/proofs.md`.
+  (it needs a `write-tree` that fails).
 - Still open (from TLS-261's last review): an immutable stamp still stops the run and stays
   (the hook would have to check it); an all-green run whose verdict cannot be written exits 0
   with no verdict line (item 4); a TERM during `finish`, after PASS was printed, leaves PASS last
@@ -7794,13 +7850,11 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   its own, so a write before the event call stays pending (`A.Insert(); OnSib();`). A `while` condition
   still runs before the first pass, and unknown code below the target still makes every write above a
   candidate.
-- Measured on the pinned CDO baseline and on DO (master b94c7711d -> 8daf14141, the final rule). `analyze`:
-  no finding moved at `--scope primary` or at `--scope all` on CDO or
-  DO, no fingerprint added or removed, no detector moved (d45 included); call-graph unknown
-  0 -> 0. A CDO prove census of 832 questions (380 routines, 190 sampled uniformly and 190 near a commit):
-  callers-have-pending-writes moved 83 of 380 (yes -> unknown 81, no -> unknown 2) and 85 of 380 with
-  `--no-dependents` (yes -> unknown 81, no -> unknown 4), commit-between 1 of 12 (no -> unknown), the six
-  other questions 0. Every move goes to `unknown` (no yes <-> no), and every one names its cause
+- Measured on a large app (master b94c7711d -> 8daf14141, the final rule). `analyze`: no finding,
+  fingerprint or detector moved (d45 included); no unknown call before or after. In a census of prove
+  questions there (routines sampled uniformly and near a commit), some of the
+  callers-have-pending-writes answers moved, nearly all from `yes` to `unknown`; commit-between hardly
+  moved and the other questions did not. Every move goes to `unknown` (no yes <-> no), and every one names its cause
   (`after-unknown-code` witnesses, `effects-incomplete`). cdo-speed PASS: instructions x1.0019 for the
   model build, x1.0001 for the round total, peak memory x0.992. A batch of 60 callers-have-pending-writes
   jobs ran in instructions x0.70 of master's (measured on the earlier head 54b8368f8 against 449ebcbd0,
@@ -7839,9 +7893,8 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   an intended removal of a false d11.
 - Tests: `tests/cli/cli_eng243_byvalue_recordref.rs` (d11 rows only: d21 judges `TestField` and `CalcFields`,
   which the rows do not use on a RecordRef). Its doc comment lists the discrimination proofs.
-- Measured (`scripts/cdo-before-after 52ff923da 2d42f4406`, 2026-12-08): nothing moves on CDO (primary
-  and `--scope all`, no fingerprint added or removed) or on the DO workspace (the same:
-  none added or removed); the call graph is unchanged on both.
+- Measured (`scripts/cdo-before-after 52ff923da 2d42f4406`, 2026-12-08): nothing moves
+  on the large app it was measured on, and its call graph is unchanged.
 
 ### Fixed (ENG-508: d11 and d21 read a bare table-procedure call as a call on the routine's own `Rec`)
 
@@ -7872,7 +7925,7 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
 - ENG-499's `validate_writes` drops its own copy of this rule and uses `call_site_loads` for loads.
 - A bare call inside `with X do` is never read as a LOAD of `Rec` (ENG-509, folded in; sol r1): AL looks the
   name up among `X`'s members first, so the call may run on `X`. The call site now records that it stands
-  under a `with` (`PCallSite::under_with`, kept in its rare part: CDO and DO have no `with`). d11 then keeps
+  under a `with` (`PCallSite::under_with`, kept in its rare part, as `with` is rare in current code). d11 then keeps
   `with Other do LoadMe(); Rec.Modify();`. As a WRITE it stays a maybe, as on master: ENG-499 follows a bare
   call under `with` as a possible write of the validated record, so `with Rec do SaveMe();` in an OnValidate
   stays reported (and `with Other do SaveMe();` too, until ENG-576 binds the name through the `with` target).
@@ -7881,9 +7934,8 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   unresolved (orchestrator ruling); it also keeps `with E do SaveMe();` where `E`'s table has no `SaveMe`.
 - Not covered, carded:
   - pages (ENG-510): a page's bare call to a page procedure that loads the page's `Rec` is not read as a load.
-- Measured with `cdo-before-after` from eebc3002b to 012a7d76b (the reviewed head): 0 findings added or removed
-  on CDO and on DO (both scopes). No detector moved and the call graph did
-  not change. Neither workspace has the shape today, so the tests are the proof that the rule fires.
+- Measured with `cdo-before-after` from eebc3002b to 012a7d76b (the reviewed head) on a large app:
+  nothing moved. The shape does not occur there, so the tests are the proof that the rule fires.
 - Tests: `tests/cli/cli_eng508_bare_calls.rs` (d11 and d21 rows) and a unit test in
   `detectors::edge_unknown_tests`. Their doc comments list the discrimination proofs (each break red, then
   restored and green).
@@ -7906,7 +7958,8 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
 - These cases count as no write, so they give no finding:
   - a write after the routine may have put that record in another state, by source order: a load (`if
     Rec.Find() then Rec.Modify()`), `TransferFields` or `Copy`, a call that may load it (a bare table
-    procedure on `Rec` included), or a whole-record assignment;
+    procedure on `Rec` included; ENG-508, above, counts it only when it loads its own `Rec`), or a
+    whole-record assignment;
   - a write that never runs (after `Error` or `exit`), and a call that never runs (sol r1);
   - a by-value argument;
   - a call that is not `Resolved`;
@@ -7939,11 +7992,9 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   variable) is scanned once for its first reset (sol r1: a scan per candidate write was quadratic in a routine's
   operations).
 - Measured with `cdo-before-after` from master 714e41ffc to 60dfd319a (the final head, after every review fix):
-  no finding added or removed on CDO or on DO (both scopes). No detector
-  moved (d11 the same on both sides of both workspaces), unknown call edges stay 0, and no d11
-  finding master reports is lost (the fingerprint lists match), so the `#if` skip silences nothing real here.
-  `cdo-speed` on the same pair passed: instructions x0.9998 for the model build and x1.0025 for the round total.
-- Neither workspace has this pattern, and ENG-185's triage of its unloaded `Validate`s on CDO agrees. So the
+  no finding is added or removed on the large app it was measured on, and there is still no unknown call
+  edge. The `#if` skip silences nothing real there. `cdo-speed` on the same pair passed: instructions x0.9998 for the model build and x1.0025 for the round total.
+- The pattern does not occur there. So the
   tests in `tests/cli/cli_eng499_validate_writes.rs` are the only proof that the rule fires. They cover the
   single-app shapes and a dependency table shipped with source (cross-app). The test's doc comments list each
   discrimination proof.
@@ -7959,7 +8010,7 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   id only, and one id can have two publishers: two `#if` arms that declare the same event with different
   parameters (alc 18.0.41 compiles each build; the model lists both publishers under one id, as `events fanout`
   shows). Overloaded events in one build are not the cause: alc refuses them (AL0155), while plain overloads
-  compile (probes under `/work/.al-sem/engine-notes/eng495/`, kept in the container). Outside tests only the
+  compile. Outside tests only the
   memory tally read the maps, and the getters had no caller, so no analysis answer changes (findings,
   `explain`/`prove`/`digest`, `events fanout`/`chains`); the next reader cannot pick them up by mistake. The
   retained-census row `context.event_flow_indexes` (`ALSEM_RETAINED_CENSUS=1`, on stderr) no longer counts the
@@ -7974,12 +8025,11 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   the shape the unit tests state by hand (sol r1): an event declared in two `#if` arms reaches `alsem events
   fanout` as two publishers with one event id (break: the model keeping one symbol per id fails it; reverted,
   green).
-- Measured with `cdo-before-after` from master 6dd9f236d to fe554f97c: 0 findings added or removed on CDO
-  and on DO (both scopes), no detector moved, and unknown call edges stay
-  0, as the removal promises. `cdo-speed` over the same pair (pinned `taskset -c 0-5`): instructions x1.0003 for the model build and
+- Measured with `cdo-before-after` from master 6dd9f236d to fe554f97c: nothing moved on the
+  large app it was measured on, as the removal promises. `cdo-speed` over the same pair: instructions x1.0003 for the model build and
   x0.9996 for the rounds' total (PASS).
 
-### Fixed (TLS-262: the CDO slot guard reads a write through `${N:-w}`; its four carded false refusals stay, carded TLS-271)
+### Fixed (TLS-262: the CDO slot guard reads a write through `${N:-w}`; its four false refusals stay)
 
 - `scripts/claude-hooks/cdo-slot-guard` now matches a write through `${N:-w}` or `${N-w}` (w plain text) by
   "N's values, or w". Before, such a write was missed: `echo cargo build > ${OUT:-run.sh}; bash run.sh` and
@@ -7992,8 +8042,7 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
 - TLS-262 first tried to remove four false refusals: the stock python venv `activate` (its `cygpath`),
   `mkdir -p x && cd x && <script>`, a `for` head read as writes, and a sourced file's
   `cd "$(dirname "${BASH_SOURCE[0]}")"`. Review found new ways past the guard in all four (each line
-  allowed under a timing builds; the guard before allowed none of them), so all four are reverted and
-  carded as TLS-271:
+  allowed under a timing builds; the guard before allowed none of them), so all four are reverted:
   - venv: a newline or a `command_not_found_handle` lets the substitution print a folder, and any command
     the guard cannot read (`python3 -c`, `tar x`) may put the name in a PATH folder first;
   - new folder: a folder two levels deep (`cd a; cd b`) was not listed, `git worktree add` and `sed -n 'w f'`
@@ -8008,18 +8057,18 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
 - Tests: `cdo_slot_guard_reads_scripts` adds 9 rows (the two writes through `${OUT:-...}`; the `let` and
   empty-`D` lines that must stay refused; the skipped forms
   `${N:-~/bin}`, `S='$PATH'` and `S='$HOME'`, with a folder literally named `$HOME` that builds; the `for`
-  head with sed's `w`; a `for` over two scripts) and marks the venv and new-folder rows as carded
-  TLS-271. Discrimination proofs: `/work/.al-sem/tools-notes/tls262/proofs.md`.
+  head with sed's `w`; a `for` over two scripts) and marks the venv and new-folder rows as known
+  false refusals.
 
 ### Removed (TLS-259: the tracked agentflow leftovers under `.agent/issue-*`)
 
-- The 134 files the retired issue flow (agentflow, retired in TLS-230) kept per issue are gone: each `.agent/issue-<n>/` held a `findings.json` and a `ledger.md`. Nothing reads them; `.agent/` holds only lane notes now. Their untracked state was archived on 2026-12-07 (`/work/.al-sem/archive/agentflow-leftovers-2026-12-07.tar.gz`).
+- The 134 files the retired issue flow (agentflow, retired in TLS-230) kept per issue are gone: each `.agent/issue-<n>/` held a `findings.json` and a `ledger.md`. Nothing reads them; `.agent/` holds only lane notes now.
 - About a dozen source and test comments still cite a ledger as the design of their tests (for example `.agent/issue-254/ledger.md`). Those ledgers remain in git history: read one with `git show 93520318d:.agent/issue-254/ledger.md` (93520318d is the last master commit that holds them).
 
 ### Changed (TLS-267: `scripts/land --gh-ci` lets the CDO slot go once cdo-gate passed)
 
-- **`scripts/land --gh-ci` no longer holds the CDO slot while it waits for GitHub.** GitHub's run takes
-  1,300-3,300 s and the CDO part 750-2,200 s, so the slot often sat idle for many minutes while lanes' CDO
+- **`scripts/land --gh-ci` no longer holds the slot while it waits for GitHub.** GitHub's run takes
+  longer than cdo-gate, so the slot often sat idle for many minutes while the lanes'
   runs and the next landing's pre-submit waited. Now land lets the slot go as soon as cdo-gate passed (after
   any process cdo-gate left behind has ended), says so with the time on its output, and writes
   `slot released <time>` to the verdict. Another owner can then take the slot.
@@ -8106,22 +8155,13 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
 - The now-unused `uncertainty_lites` helpers in d2, d46 and d48 and d2's `sub_summary_uncertainties` are
   removed (their callers map with `UncertaintyLite::of` and read the uncertainty view directly).
 - Measured on the final rules (master a6078cf1e -> 1b4027e6a, `analyze --detector` naming the six, both
-  scopes) on the pinned CDO baseline and on DO. Share of findings whose level moves (`likely` to `possible`) /
-  whose `cappedBy` changed:
+  scopes) on a large app: d46's findings and some of d1's, d3's and d48's move from `likely` to
+  `possible`, with a changed `cappedBy`. d35's level is fixed at `possible`; many of its findings change
+  only their `cappedBy`.
 
-  | Detector | CDO primary | CDO all | DO primary | DO all |
-  |---|---|---|---|---|
-  | d1 | 15 % / 15 % | 13 % / 23 % | 13 % / 14 % | 13 % / 22 % |
-  | d3 | 33 % / 33 % | 21 % / 21 % | 33 % / 33 % | 21 % / 21 % |
-  | d35 (level fixed at `possible`) | 0 / 71 % | 0 / 52 % | 0 / 71 % | 0 / 52 % |
-  | d46 | 100 % / 100 % | 100 % / 100 % | 100 % / 100 % | 100 % / 100 % |
-  | d48 | 11 % / 17 % | 11 % / 17 % | 11 % / 17 % | 11 % / 17 % |
-
-  No finding lost a `cappedBy` label, and no level went up, on either workspace at either scope. Finding
-  ids, counts, fingerprints and everything outside `confidence` are unchanged (`cdo-before-after`: 0
-  fingerprints added or removed, no detector moved, call graph unknown 0 -> 0). d2 fires on neither
-  workspace; its cover is the `ws-d2-uncertain` fixture, whose level and `cappedBy` stay, and the unit
-  tests. `cdo-speed`: instructions x1.0001 for the model build, x0.9980 for the round total.
+  No finding lost a `cappedBy` label, and no level went up. Finding ids, counts, fingerprints and
+  everything outside `confidence` are unchanged. d2's cover is the `ws-d2-uncertain` fixture, whose level
+  and `cappedBy` stay, and the unit tests. `cdo-speed`: instructions x1.0001 for the model build, x0.9980 for the round total.
 - Tests: `confidence::tests::eng287_*`:
   - the label map, one case per reason;
   - d1 caps from a hole in a callee off the reported path (the path read through `evidence_path_of`, the
@@ -8145,19 +8185,17 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
 - **d11 (`Modify` without a load) reported a `Validate` on a record that was never loaded**, such as the
   build-then-insert pattern `R."No." := X; R.Validate(Name, Y); R.Insert();` or a record filled by
   `TransferFields` before its `Insert`. A `Validate` runs the field's OnValidate on the record in memory and
-  does not itself write the row, so it needs no existing row. d11 now judges `Modify` only; a `Modify` after
-  the `Validate` is still judged, and d37 (`Validate` never persisted) is unchanged.
+  does not itself write the row, so it needs no existing row. d11 now judges `Modify` only (ENG-499, above, adds
+  back the `Validate` whose validation writes the record); a `Modify` after the `Validate` is still judged, and
+  d37 (`Validate` never persisted) is unchanged.
 - Release note: d11 findings on a `Validate` line disappear. Measured with `cdo-before-after` (3f2116f17 ->
-  ENG-185), where no other finding moved and none was added:
-  - pinned CDO: `--scope primary` unchanged; `--scope all` loses all d11 but one;
-  - DO: `--scope primary` loses its one d11; `--scope all` loses all d11 but one.
-  Every removal was read: each is a d11 `Validate` on a record built and then inserted, an in-memory buffer, or a
-  record whose later `Modify` is still reported. The one d11 left in each is a `Modify`. A baseline that held one
+  ENG-185) on a large app: nearly every d11 finding at `--scope all` was of that kind, and no other finding
+  moved. Every removal was read: each is a `Validate` on a record built and then inserted, an in-memory buffer,
+  or a record whose later `Modify` is still reported. A baseline that held such a finding
   keeps an unused fingerprint. d11's skip counters (`other`, `triggerRec`, `callerOwnedRec`, ...) no longer count
   skipped Validates.
-- Not caught by anyone now: a `Validate` on an unloaded record whose field's OnValidate itself writes the record
-  (no direct write in such an OnValidate was found at the removed sites; writes through a helper or subscriber
-  were not followed): ENG-499.
+- Not caught by this change, and reported since ENG-499 (above): a `Validate` on an unloaded record whose field's
+  OnValidate itself writes the record.
 - Not changed: L4 still says a `Validate` on an unloaded record parameter needs a loaded row (the design keeps
   L4's caller contract as it is), so opt-in d40 still reports build-then-insert when the `Validate` sits in a
   helper: ENG-497.
@@ -8244,8 +8282,8 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   code's own calls for this flag (`dependency_unresolved`), callee to caller
   with no kind filter. It follows only the Cone's typed edges out of dependency
   code (those with a target), not the solver's whole edge rules, so it can set
-  the flag less often than one app does; those differences are carded in
-  ENG-502. A dependency routine is flagged when it has its own dependency-half
+  the flag less often than one app does.
+  A dependency routine is flagged when it has its own dependency-half
   uncertainty edge, calls a target with no body or outside the model, or calls
   a flagged dependency routine. A flagged leaf passes the flag to its workspace
   callers through the solve. The cross-app model keeps every dependency
@@ -8273,21 +8311,13 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   and fingerprint do not move (`dependency_subscriber_names_its_own_sites`).
   At `--scope primary`, a workspace routine that calls a dependency leaf with a
   `dynamic-dispatch` or `unresolved-call` site may now gain a confidence cap,
-  as it does in one app (none did on CDO).
-- **Measured on CDO** (pinned `bc3ccb18`, `cdo-before-after` 45f8ab048 ->
-  1c7afddb6, `release-fast`, 2026-12-08). Findings: the same at
-  `--scope primary` and at `--scope all`. No fingerprint was
-  added or removed, no detector's count moved, and the unknown call-graph edges
-  stay 0. No finding's content changed at `--scope primary`. At `--scope all`
-  three did, all d35 on dependency price subscribers
-  (`OnAfterApplyPricePurchHandler`, `OnAfterApplyPriceSalesHandler`,
-  `OnAfterApplyDiscountSalesHandler`): the confidence stays `possible` and gains
-  `cappedBy: ["dynamic-dispatch"]`, with the same fingerprints. No d1 witness or
-  cohort moved.
-- Two related gaps have their own cards: ENG-501 (a dependency event publisher
-  is solved, not a leaf, so its own dependency-half edges still miss the solve)
-  and ENG-502 (uncertainty kinds that pass to callers do not yet travel along
-  calls inside the dependency; only the flag does).
+  as it can in single-app mode.
+- **Measured on a large app** (`cdo-before-after` 45f8ab048 ->
+  1c7afddb6, `release-fast`, 2026-12-08). No finding or fingerprint was
+  added or removed, and there is still no unknown call-graph edge. At
+  `--scope all` a few d35 findings on dependency subscribers changed: the
+  confidence stays `possible` and gains `cappedBy: ["dynamic-dispatch"]`,
+  with the same fingerprints. No d1 witness or cohort moved.
 
 ### Fixed (ENG-494: a procedure that is both an event subscriber and an event keeps its event)
 
@@ -8318,10 +8348,9 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   direct subscriber of that kind still counts, and lowering such findings in general is ENG-503; nor does it count
   a skippable subscription of a relay's own event (Fable on the r4 fixes). d45's 16-per-publisher cap ranks a table
   only a relay reaches after the rest (sol r4 #4): such a relay has no body (AL0286), so on master, where it was not
-  an event, nothing it reached was reported, and its tables must not push out one master did. Not covered yet
-  (ENG-526): a table reached through the cone of a routine that CALLS such an event (a different 16 of 17+ true
-  writes can be shown than on master), and a relay filling the walk's 256-node cap first. CDO and DO have no such
-  event.
+  an event, nothing it reached was reported, and its tables must not push out one master did. Not covered:
+  a table reached through the cone of a routine that CALLS such an event (a different 16 of 17+ true
+  writes can be shown than on master), and a relay filling the walk's 256-node cap first.
 - Kept on `kind`, on purpose: d19 (such a routine is skipped either way: its signature is fixed by the event it
   subscribes to, and an event has no body); d59 (that signature is not its own to make non-var, and the event it
   subscribes to carries the finding when it is a workspace event; a relayed DEPENDENCY event's guard is reported by
@@ -8340,10 +8369,8 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   are corrected.
 - **Release note:** on code with such a procedure, d2, d7, d12, d54 and d55 can now report on its event (as on the
   fixture), d45 counts the writers behind it, `events fanout`/`chains` list it as an event with its subscribers, and `events chains` can report a
-  cycle. No finding moves on the pinned CDO workspace or on DO (`cdo-before-after` 246e9b0fb -> 6534bb26f, the
-  final code, at `--scope primary` and `--scope all`;
-  no fingerprint added or removed, no detector moved, call graph unchanged on both): neither CDO nor DO
-  holds a procedure that is both an event and a subscriber, in source or in its packages' symbols.
+  cycle. A before/after run on the large apps we measured (`cdo-before-after` 246e9b0fb -> 6534bb26f, the
+  final code, at `--scope primary` and `--scope all`) showed no change.
 - Speed (`cdo-speed` 246e9b0fb -> 6534bb26f): PASS; instructions x1.0027 on the model build (a CLOCK row, judged
   on instructions) and x1.0006 on the round total; peak memory x0.970.
 - Tests, each with a discrimination proof (break, watch it fail, revert, watch it pass):
@@ -8391,10 +8418,8 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   cautious because of it. d17 (declared minimum version drift) keeps master's input: every application-tier row
   `application` implied before ENG-491, in master's order (`program_calls`, its only reader), so a workspace on
   `application` 23 or lower with BC 24+ packages that calls Business Foundation keeps its `d17/f3552374-...`
-  finding and fingerprint, as on master. A compatibility check for calls reached only through another package is
-  ENG-527. The pinned CDO workspace is on `application` 28: nothing moves there. Measured with `cdo-before-after`
-  (419fecdb1 -> 25242c6f0): no finding moves on CDO or on DO (both scopes), no
-  fingerprint added or removed (d17's included), the call graph unchanged. `cdo-speed`: PASS, instructions x1.0001
+  finding and fingerprint, as on master. Nothing moves on the large apps we measured (`cdo-before-after`
+  419fecdb1 -> 25242c6f0, both scopes). `cdo-speed`: PASS, instructions x1.0001
   (build) and x1.0030 (round total), peak memory x0.999.
 - **A dependency named by GUID in another case than the package's own did not bind** (`program::build`'s
   dependency topology compared GUIDs with case; sol r1 on ENG-491). With Business Foundation now reached through
@@ -8490,8 +8515,8 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   A dependency `.app`'s rows come from its manifest's `Application`/`Platform` attributes and use the same
   names.
 - The guard that keeps a Microsoft app from depending on itself compares GUIDs in any case.
-- Not fixed here: the tiers do not depend on the BC version, so a release without an implied app (Business
-  Foundation before BC 24) still reads it as missing: ENG-491.
+- Not in this change: the tiers did not depend on the BC version, so a release without an implied app (Business
+  Foundation before BC 24) read it as missing. ENG-491 (above) fixed that.
 - Output: every report of a fixture with only `platform` and no packages lists one missing dependency
   (System) instead of two; the `cli-c-events`/`cli-c-policy` goldens and the batch `merged-streams` record
   (re-minted, noted in its `RECORD`) moved by exactly that. Test: `cli_eng241_platform_tier`.
@@ -8559,8 +8584,8 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   text is no call, `args=` names the program, aliases are read without rewriting
   the code (`r = subprocess.run`, multi-line `from ... import (`), and `python3 -m
   mod` and `from pkg import mod` read the module beside the file or in the line's
-  folders. Measured cost (the r2 guard against this one): of 848 scratch scripts
-  under `/work/.al-sem`, 5 more are refused under another session's hold or a
+  folders. Measured cost (the r2 guard against this one): of 848 scratch scripts,
+  5 more are refused under another session's hold or a
   timing (0.6 %: 2 call a master worktree's header-less script, gone once this
   lands; 2 import a module with a call it cannot read; 1 runs a binary it writes);
   of 53 ordinary command lines, 2 more (both `cd <worktree> && scripts/x` from a
@@ -8754,7 +8779,7 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   (`scripts/claude-hooks/cdo-slot-guard`) never saw, because it did not model the shell step
   that makes them: `bash <<'EOF'` with `cargo test` in the heredoc (the likeliest agent shape),
   `printf 'cargo test' | bash`, `cargo {te,tes}st`, a cargo alias (`cargo --config
-  'alias.x="test"' x`), `echo build | xargs cargo`, `W=/work/src; aldump $W/cdo-baseline/Cloud`,
+  'alias.x="test"' x`), `echo build | xargs cargo`, `W=<folder>; aldump $W/<workspace>`,
   `trap 'cargo test' EXIT`, zsh `repeat 1 cargo test`, `BASH_ENV=scripts/cdo-gate bash -c :`,
   `python3 -c 'subprocess.run(["cargo","test"])'` and `coproc NAME { cargo test; }`.
 - **Now read:**
@@ -8776,10 +8801,10 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
     is not stdin; `<&3` is unknown, like a pipe); `trap '<command>' SIG`, `repeat N`, `coproc NAME { ... }`, and a `BASH_ENV`/`ENV`
     script when the line starts a shell or a script (its program word, through wrappers,
     `command -p`, `env -S` and variables), are read;
-  - the CDO check also reads the line with the variables' values in place: each value, and
+  - the workspace check also reads the line with the variables' values in place: each value, and
     their combinations (`$SRC/$NAME/Cloud`; an assignment that may not run), up to 64, and
     reads the workspace as named when there are more; it takes a relative path or glob that
-    reaches the workspace (`cd /work/src && aldump cdo-baseline/Cloud`, `cdo-*/Cloud`);
+    reaches the workspace (a `cd` to its parent folder and then a relative path, or a `*` in its name);
   - xargs's long options (`--max-procs 1`) take their value; `cargo --explain E0308` takes its
     value and builds nothing.
 - **Now refused under a timing because the guard cannot read them (fail closed):** a shell or
@@ -8820,21 +8845,21 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   (`cli_impact::from_json_renders_every_kept_answer`). Each golden was checked equal to the
   old renderer's text before it was committed. The matrix test fails when a kept answer is
   not what the writer now writes, or when an answer is kept that no case writes.
-- **The CDO impact ratchets ask 3 times, not 5** (owner, q-20261206T134122-97358fc8): the
+- **The impact ratchets ask 3 times, not 5**: the
   diff, the routine and the base are each computed once, as JSON. The human checks (exit 0,
   the 40 KiB cap, the `+N routines` fold, the base fold and the base line) now run on
   `--from-json` of those same answers. Same coverage, with two changes: the base JSON
-  checks now read the tests-on answer (no `--base --no-tests` run on CDO any more; none of
+  checks now read the tests-on answer (no `--base --no-tests` run any more; none of
   its checks reads tests), and the base call now also asserts exit 0. `ALSEM_IMPACT_CDO_KEEP=<folder>` keeps the
   answers, and the `#[ignore]`d `cli_impact::cdo_impact_human_from_kept_answers` checks the
-  human assertions on them without a CDO run (`ALSEM_IMPACT_CDO_SAVED=<folder>`). The three names start with `ALSEM_`, so
+  human assertions on them without a new run (`ALSEM_IMPACT_CDO_SAVED=<folder>`). The three names start with `ALSEM_`, so
   `cdo-gate --skip-proven` refuses to record or skip a run that sets one.
-  Measured 2026-12-07 on server1 (`output_cdo::cdo_impact`, both ratchets, `cdo` profile,
-  `--test-threads=1`, IR cache off on both sides, pinned to 4 E-cores to stay under the
-  heat stop; master 36f9dfe7e against 67ca8890c, two runs each, alternating, no suspend):
+  Measured 2026-12-07 on one machine (`output_cdo::cdo_impact`, both ratchets, `cdo` profile,
+  `--test-threads=1`, IR cache off on both sides; master 36f9dfe7e against 67ca8890c, two runs
+  each, alternating):
   **instructions x0.53** (user-mode, the test and every `alsem` child; x0.527 and x0.528
-  per pair). Wall time, pinned and indicative only: 819-823 s against 548-578 s. The
-  largest process peaked at 3.5 GB on both sides.
+  per pair). Wall time, pinned and indicative only: about x0.7. The
+  largest process peaked at the same memory on both sides.
 - **Fixed: the base ratchet's base-line check never pinned the base line.** Its
   `contains("analyzed under the current dependency environment")` also matched the
   before/after assumptions line, so it stayed green with the base line broken (true on
@@ -8865,9 +8890,8 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   test pins the count and a checksum of every pair). An alc on an older ICU may differ on Unicode 16 and 17 additions. It is
   not the compare rule: `ſx` and `sx` are two identifiers yet hash to one method id. Tests: the
   146 alc ids, and the uppercase pairs.
-- **What moves: nothing on CDO or DO.** No such char occurs in an identifier in CDO's source,
-  its packages (source and symbols), those of the BC28 package set, or DO's files: the
-  only one found, `ß`, sits in four string literals. No id, fingerprint or golden moves.
+- **What moves: nothing in the code we measured.** No such char occurs in an identifier of a large
+  app, its packages or the BC28 package set; `ß` occurs only in string literals. No id, fingerprint or golden moves.
 
 ### Fixed (ENG-464: calls into dependency code counted as unknown code)
 
@@ -8918,7 +8942,7 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
     typed edge that is neither a platform method nor a checked run), so it never calls a site
     known that it called unknown before. Its reach follows only typed edges, and a `Maybe`
     method edge (a table's own `Get(RecordRef)` beside the platform's) has none: such a site
-    stays unknown code there, as before (ENG-468 stays open for that).
+    stays unknown code there, as before.
   - Every reader seeds a routine from an unknown site in ANY of its rows (each `#if`
     alternative owns its sites), and tells a checked run from the site's own row (ENG-473,
     folded in).
@@ -8939,7 +8963,6 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
     - A write right before the run is still named, from the combined graph: the test's
       workspace twin names `E464 Log2` with no unknown-code label, on master and on this change
       alike (an earlier note here said master was silent at workspace sites, which was wrong).
-    The root fix, carrying those writes in the cone, is ENG-468, which deletes this guard.
   - One test decides "code nobody read" (`pending_writes::unread_row`): a body parsed
     incompletely, or a dependency routine whose code is not loaded
     (`platform_natives::unfetched_dependency`: no body, not a cataloged platform native such as
@@ -8948,12 +8971,9 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
     dependency callers alike.
   - The dependency pass and the reach's workspace pass index each caller's call sites once
     (both scanned them per edge to tell a checked run).
-  - Left for cards: a `Maybe` method edge has no typed edge, so the trap search and d50 (the
-    guard) read such a site as unknown code rather than naming the callee's writes (ENG-468,
-    open);
-    the try-refusal readers still judge knownness from typed edges (ENG-471); a routine that is
-    itself unread is not judged in its own frame, only as a callee (ENG-472); `RecRefFlow`'s new
-    input has no test (ENG-470).
+  - Left open: a `Maybe` method edge has no typed edge, so the trap search and d50 (the
+    guard) read such a site as unknown code rather than naming the callee's writes; a routine
+    that is itself unread is not judged in its own frame, only as a callee.
 - **What moves.** Cross-app `alsem analyze`, both ways: d50 findings (opt-in) that rested only on
   a false label go, and a call into a symbol-only routine before a checked run now gives a d50
   finding ("unknown code behind ..."), from workspace and dependency code. Cross-app
@@ -8983,15 +9003,16 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
     unknown code (the false flag).
   - A site under `asserterror` puts no routine in `nested`: the `asserterror` catches the refusal
     of anything it runs, as the seeds already skip such a site.
-- **Unclassified Record builtins in dependency code are unknown code.** A Record or RecordRef
-  platform method that ENG-479's classification (`record_ops::record_builtin_access`) does not
-  class counts as unknown code in dependency code, in the shared classification, so d50 and the
-  trap search both read it so. Why: a try call over dependency code that runs `R.AddLink(..)`
-  answered `throws-error: no` before ENG-479 (sol review9). ENG-479 classes every such builtin
-  (its contract test holds the classification total), so the rule now fires only on a builtin
+- **Unclassified Record builtins in dependency code are unknown code** (first as a rule of its own,
+  now part of the class table below). A Record or RecordRef platform method that ENG-479's
+  classification (`record_ops::record_builtin_access`) does not class counts as unknown code
+  in dependency code, in the shared classification, so d50 and the trap search both read it so.
+  Why: a try call over dependency code that runs `R.AddLink(..)` answered `throws-error: no`
+  before ENG-479 (sol review9). ENG-479 classes every such builtin (its contract test
+  holds the classification total), so the rule now fires only on a builtin
   added to the member catalog unclassed: `AddLink` keeps the try call's refusal through its own
-  write fact, and `RecRef.Open` / `RecRef.ReadPermission` (read by the license cone into
-  Continia Core's `CSC Permission Mgt.ReadAccessToTable`) are reads. Workspace code keeps
+  write fact, and `RecRef.Open` / `RecRef.ReadPermission` (read by the license check of a
+  dependency app) are reads. Workspace code keeps
   reading such a call as a platform call.
 - **An IsolatedStorage write leaves a write pending** (sol review10), in workspace and dependency
   code, for d50 (label "an IsolatedStorage write") and the trap search alike: one rule,
@@ -9016,9 +9037,8 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   a clean run (master warned only by accident); master missed the workspace form outright.
   The minted `Insert` has no "ok" result of its own (the import returns a Guid or nothing and
   writes a fresh media id), so a bare import statement is no G20 implicit error. Before that
-  fix, CDO's IssueReminder and RunReportID explains gained a false `ERROR_IMPLICIT` beyond
-  four Email Account / Email Scenario entries (System Application's `ImportLogo`), and the
-  IssueReminder digest core passed its budget.
+  fix, `explain` on a large app gained a false `ERROR_IMPLICIT` beyond some Email Account /
+  Email Scenario entries (System Application's `ImportLogo`), and one digest core passed its budget.
 - **In dependency code, a builtin stays unknown code unless its write-transaction class is
   known** (master's reading; sol review11 found `DataTransfer.CopyFields`, the third family
   after IsolatedStorage and Media, so the exception list gave way to a default).
@@ -9073,25 +9093,22 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   call's result, ENG-479's `GetRow().AddLink(..)`, and a Media import): before, such a write
   never sat before the run in the routine's own walk, so `prove throws-error` gave
   `CallResultAddLinkThenRun` no `escapes-if-write-pending` verdict where d50 had a finding.
-- **`explain` and `digest` on CDO**, for `CDO Issue Document::IssueReminder` and
-  `CDO E-Mail Handler::RunReportID` (head against master, rendered on CDO): one try call moves.
-  - a template variant codeunit (`TryEvaluateChain`): its write refusal is now raised.
-    Stricter than before: its only call goes through the public, settable interface
-    `CDO IField Chain Evaluator` (open world), which the reader now counts as may-write. One
-    more error (IssueReminder and RunReportID alike); one "not raised" try call fewer;
+- **`explain` and `digest` on a large app** (head against master): little moves.
+  - a try call whose only call goes through a public, settable interface (open world), which the
+    reader now counts as may-write: its write refusal is now raised. Stricter than before;
     the digest's per-file error map no longer marks that line "caught".
-  - a payment link codeunit (`Image Handler Management.GetImageSizeBlob`) reads as
+  - a try call over `Image Handler Management.GetImageSizeBlob` reads as
     on master: its refusal is raised, because the DotNet `ImageHandler` calls in `GetImageSize`
     are `Unmodelled` (a DotNet call may run code no fact stands for), so unknown code in
     dependency code again.
-  - "CDO Universign eSeal Service" (`TrySendRequest` over `RestClient.Post`):
+  - a try call over `RestClient.Post`:
     unchanged. Its own refusal is still raised, and the errors beyond `Rest Client.Post` still
     escape it (now through the open-world calls).
-  The `output_cdo` rendering goldens move for that one try call only (`IssueReminder` and
-  `RunReportID` explain and digest-summary: the errors count and "not raised"). The digest also
+  The rendering goldens of the large app move for the first of these try calls only (the errors
+  count and "not raised"). The digest also
   shows the Tenant Media write of System Application's `Email Account Impl.ImportLogo`
   (`Logo.ImportStream`): the physical insert at the Email Connector Logo site
-  (`IsAnyAccountRegistered`) gains its second resource (`resourcesOriginalCount` 1 -> 2).
+  (`IsAnyAccountRegistered`) gains it as a further resource.
 - **Tests** (each with a discrimination proof):
   - `cli_eng24_pending_writes` (a source dependency):
     `dependency_calls_are_unknown_code_only_when_their_cone_reaches_some` (platform calls only:
@@ -9152,30 +9169,28 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   One witness choice: where a cone reaches both a Media import and an ordinary Tenant Media
   insert, the ordinary insert is the witness (policy evidence, explain `via`, query
   `literalRoute`), the one master showed, since master had no Media import operation.
-- **Measured on CDO** (pinned `bc3ccb18`, `cdo-before-after 575bde136 -> 8d883ae36`, release-fast,
+- **Measured on a large app** (`cdo-before-after 575bde136 -> 8d883ae36`, release-fast,
   2026-12-08):
-  - `--scope primary`: 0 added, 0 removed, no detector moved.
-  - `--scope all`: a few d43 and one d44 added (+0.04 %), 0 removed.
-  - Unknown call-graph edges: 0 -> 0 (whole program and primary-scoped).
+  - `--scope primary`: nothing moved.
+  - `--scope all`: a few findings added (d43 and d44), none removed.
+  - No unknown call-graph edge before or after (whole program and primary-scoped).
   - d50 (opt-in, measured on `575bde136 -> d013f0d68`; later commits touch only d44 and the
-    cone fold, not d50's inputs): 0 moved. Its findings rest on "unknown code behind
-    LicenseManagement.GetHasAccessToDOInCompany": the Continia license path into CTS-SYS Http,
-    an interface dispatch and `HttpClient.Send`, which are now unmodelled builtins in dependency
-    code (master's reading).
+    cone fold, not d50's inputs): nothing moved. Its findings there rest on unknown code behind a
+    dependency's license check, which ends in an interface dispatch and `HttpClient.Send`, now
+    unmodelled builtins in dependency code (master's reading).
   - Fingerprints, release note: the new d43 at `--scope all`, all on Tenant Media (2000000184) from
     the Media import write: callers that guard a Media import on `IsHandled` with a subscriber
     that sets it and does not import. Real by d43's contract; new fingerprints, none removed.
-  - d44, release note: +1 at `--scope all` only (writer and pairing are dependency-side for
+  - d44, release note: a new pair can appear at `--scope all` only (writer and pairing are dependency-side for
     `--scope primary`), on `OnBeforePostSalesDoc`. Base App's
     `Sales Alloc. Acc. Mgt.`.`HandlePostDocument` reaches a Media import (deep in
-    `SalesLine.Insert(true)`'s cone), and CDO's `CDO Subscribers`.`OnBeforeSalesPost` reaches a
-    Tenant Media read: a keyed `Get` plus `CalcFields` in `CDO Table Field Array
-    Mgt.`.`GetBlobOrMedia`. It is not provable either way: the `Get` may read exactly the row the
+    `SalesLine.Insert(true)`'s cone), and an app's subscriber reaches a
+    Tenant Media read (a keyed `Get` plus `CalcFields`). It is not provable either way: the `Get` may read exactly the row the
     import wrote if the id reaches the reader, and the engine does not track where an imported
-    Media id goes (ENG-496 measured this and closed; the tracking is ENG-500). The two
+    Media id goes. The
     write/write findings the Media import
-    first added, on the subscribers of `OnRegisterManualSetup` (6) and
-    `OnRegisterAssistedSetup` (4) that all import media, are gone by the fresh-key skip.
+    first added, on the subscribers of `OnRegisterManualSetup` and
+    `OnRegisterAssistedSetup` that all import media, are gone by the fresh-key skip.
 
 ### Fixed (ENG-479: the Record and RecordRef builtins that write were not seen as writes)
 
@@ -9186,8 +9201,7 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   `DeleteLinks` and `Truncate` had the same gap, on a variable, on a call's result
   (`GetRow().AddLink()`), on a base page's `protected var`, and in dependency code (from AL
   source, and from a runtime package's transpiled C#, whose translator kept its own list).
-- **Measured first** (BC 28.4 Linux sidecar; probe app and results in
-  `/work/.al-sem/engine-notes/eng479/probe/`, `RESULTS.md` and `RESULTS-r1.md`, unpublished after
+- **Measured first** (BC 28.4 Linux sidecar; a probe app, unpublished after
   each run). Each test committed a clean state, ran one builtin, counted the rows, then ran a
   checked `Codeunit.Run`, which fails exactly when a write is pending. On `Record` and
   `RecordRef` alike:
@@ -9198,15 +9212,15 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   - `Truncate` deletes the record's own table's rows. It fires no trigger and no table event:
     with a delete-event subscriber on the table it raises "Truncate is not supported when the
     OnBeforeDelete and/or OnAfterDelete event is subscribed", and on a temporary record
-    "Temporary tables does not support truncation". The engine does not model those two errors
-    yet: ENG-482.
+    "Temporary tables does not support truncation". This change does not model those two errors;
+    ENG-482 (above) does.
   - `ChangeCompany`, `LoadFields`, `SetPermissionFilter`, `ReadPermission`, `WritePermission`,
     `RecordRef.Open`, `HasLinks`, `Mark`, `ClearMarks` and `CountApprox` write nothing.
     `LockTable` then `LoadFields` or `HasLinks` is pending; the engine already counts every
     `LockTable` as pending (ENG-22).
   - `Consistent(false)` writes nothing, but a checked run after it fails with "The transaction
-    cannot be completed because it will cause inconsistencies". Classified no access; the run
-    failure is ENG-480.
+    cannot be completed because it will cause inconsistencies". Classified no access; ENG-480
+    (above) reports the run failure.
   - The rights these calls need could not be measured: the sidecar's test runner enforces no
     permission (`TestPermissions = Restrictive`, an Insert into the probe's own table passed, as
     #9 found). ENG-483 measures them on a Windows Cronus.
@@ -9214,7 +9228,7 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   `Truncate` a delete of its own table; `AddLink` and `CopyLinks` an insert, `DeleteLink` and
   `DeleteLinks` a delete, of the Record Link table (`record_types::record_link_operation` sets
   the table, and the temporary state where the write ignores it). Its id is the `System` app's
-  (`8874ed3a-…/table/2000000068`, the lower-case spelling CDO's `Microsoft_System_28.0` package
+  (`8874ed3a-…/table/2000000068`, the lower-case spelling Microsoft's System 28.0 package
   carries): with `System` loaded, `R.AddLink()` and an `Insert` on a `Record "Record Link"` are
   one table.
 - **One home for "does it write".** `record_ops::record_builtin_access` gives every `Record` and
@@ -9272,23 +9286,19 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   `Truncate` (the natural rights, not measured: ENG-483); d1 finds the five in loops; the call
   edge of such a site turns from a resolved builtin call (`resolvedCatalog`) into a record
   operation edge with no route, as `LockTable`'s; d61's critical writes stay master's set.
-  ENG-464's guard is not in this tree: ENG-464 rebases on this change.
-- **Measured on CDO** (pinned `bc3ccb18`, `cdo-before-after b01c319f3 -> c1ff9f7f1`, release-fast,
-  on a host that throttles under heat, so its seconds are not comparable): `--scope primary`
-  nothing moved. `--scope all`: d1 (database operation in a loop)
-  +0.1 %, **a few fingerprints added, 0 removed** (release note): all real link writes in a
+- **Measured on a large app** (`cdo-before-after b01c319f3 -> c1ff9f7f1`, release-fast):
+  `--scope primary` nothing moved. `--scope all`: d1 (database operation in a loop) rises slightly,
+  **a few fingerprints added, none removed** (release note): all real link writes in a
   loop in Base Application code (`TempLine.DeleteLinks()` in PurchPost :3138 and SalesPost :3201,
   which deletes the real Record Link rows for that key; a header `DeleteLinks` inside the lines
-  loop in AssemblyPost :260; `CopyLinks` once per G/L entry in GenJnlPostLine :2000). Two kept
-  fingerprints changed their finding id (op4 -> op5, op17 -> op18, see below). The call-graph
-  numbers did not move. The opt-in d50 and d61, run separately on both binaries at both scopes:
-  d50 and d61 equal, no fingerprint moved.
+  loop in AssemblyPost :260; `CopyLinks` once per G/L entry in GenJnlPostLine :2000). A few kept
+  fingerprints changed their finding id (see below). The call graph did not move. The opt-in d50 and
+  d61, run separately on both binaries at both scopes, did not change.
 - **`explain` and `query effects` text moves** (release note): a dependency-call row's per-operation
-  table count rises when the code it enters reaches one of the five. On CDO, one row moves in the
-  `IssueReminder` and `RunReportID` answers: `"Import Attachment - Inc. Doc."::CreateNewAttachment`
-  goes from `Delete on 74` to `75` (and `67` to `68`), the new table being Record Link, whose
-  `DeleteLinks` that code reaches. Its table total, Insert and Modify counts and events stay the
-  same. The output_cdo rendering goldens for those 4 answers are re-minted.
+  table count rises when the code it enters reaches one of the five. On a large app, the row
+  for `"Import Attachment - Inc. Doc."::CreateNewAttachment` counts one more deleted table: Record
+  Link, whose `DeleteLinks` that code reaches. Its other counts and events stay the same. The
+  rendering goldens for those answers are re-minted.
 - **Finding ids that move, and why fingerprints do not.** The body walk numbers a routine's
   call sites (`<routine>/csN`) and its record operations (`<routine>/opN`) in source order, each
   with its own counter. A call to one of the five was a call site and is now a record operation:
@@ -9310,7 +9320,7 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
     first.
   - d61: `if IsHandled then R.AddLink('x') else R.Modify();` lost master's `Modify` finding,
     because the `AddLink` became the first write. Round 2 made d61 take the first BYPASSED
-    write; on CDO that made a few false positives (a report layout codeunit; the shape is
+    write; on a large app that made a few false positives (the shape is
     `OnPick(.., IsPicked); if IsPicked then .. Modify()
     else if Confirm(..) then .. Modify()`, a "go ahead" flag, where the else arm's write is no
     bypass). Root fix (round 4): d61's pick is master's again (the first critical write
@@ -9320,7 +9330,7 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
     `if IsHandled then TempBuffer.Truncate() else Invoice.Modify()` would have lost master's
     `Modify` finding; taking `Truncate` in needs a temporary-state check, carded). The row has
     three shapes: `Post` (AddLink, else Modify) and `PostTemp` (temporary Truncate, else Modify)
-    are found, as on master; `SelectLayout` (the CDO shape) is not. Red on b22d03200
+    are found, as on master; `SelectLayout` (that shape) is not. Red on b22d03200
     (`SelectLayout` found); breaks: count the link family as critical -> `Post` has no finding;
     count `Truncate` -> `PostTemp` has none.
   - `cross_rules` (explain's inherited rules: a check called after an `AddLink` is not
@@ -9427,14 +9437,14 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   `cat $LOG`, `python3 "$SCRATCH/probe.py"`, `cdo-slot status`) and a timed run's own driver
   (`cdo-slot run ... --timed -- python3 ...`). `cdo-speed` is a guarded gate, as before.
 - **Tests.** Rows in `cdo_slot_guard_refuses_other_sessions_while_held`:
-  - guarded: the 12-06 line, the expansion shapes and the reviewers' bypasses, four of them gates
-    or CDO runs that are refused untimed too;
+  - guarded: the 12-06 line, the expansion shapes and the reviewers' bypasses, some of them refused
+    under an untimed hold too;
   - free: the read-only commands and drivers;
   - plus an assertion on the reason text.
 
   The parser was checked on 127 shapes in both modes, all as intended. Discrimination proofs, one
   per guard, each failing the test when broken: every assignment value, the dropped-expansion
-  reading, literal text keeping a word, the unreadable-name refusal timed and its CDO case
+  reading, literal text keeping a word, the unreadable-name refusal timed and its workspace case
   untimed, arithmetic as one word and its adjacency test, the `command`/`exec` options, the wrapper
   cluster walk, `env -S` attached, setsid/sudo/nohup as wrappers, rustup's global options,
   `source` and its `--`, `eval --`, `builtin --`, `bash --rcfile`, python's
@@ -9459,7 +9469,7 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
     job, which installs both.
   - On a Windows host it does nothing and says why: `clippy` there already lints that code
     natively.
-  - The kraken image already has both. Locally it took 230 s warm at -j6 (no CI timing yet).
+  - The kraken image already has both. Locally it took 230 s warm at -j6.
 - **macOS: CI job `lint-macos`** on `macos-latest` runs the new `ci-steps clippy-shipped`: the
   shipped passes alone, at the release bar. Not `clippy`, whose `--all-targets` pass lints the
   tests, and they gate many helpers to Linux, which macOS would call dead code. Apple targets
@@ -9522,10 +9532,8 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   EXTERNAL_IO_BEFORE_COMMIT fact for an HTTP call in the body and a commit in the
   `until`, and the order fact (body < `until` < code after the loop). Each was red with
   the old numbering.
-- **Follow-ups.** ENG-476: a body `break` reaches the code after the loop without running
-  the `until`, but the `until` still counts as always running before that code. ENG-477:
-  an `until` that can never run (the body always exits) still counts as on the success
-  path.
+- **Still open:** a body `break` reaches the code after the loop without running
+  the `until`, but the `until` still counts as always running before that code.
 
 ### Fixed (TLS-246: GitHub CI red since TLS-229: the land reclaim test read the runner's processes)
 
@@ -9541,7 +9549,7 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   unreadable `/proc/<pid>/cwd`. prune-worktrees lists it ("cannot read /proc of pids 1
   <pid>; with --apply this run refuses"), and the land test fails while it runs.
 - **The fix.** land runs the main checkout's `scripts/prune-worktrees`, as it already runs
-  `merge-and-push`. In production land is run from the main checkout (`/work/alsem/scripts/land`), and
+  `merge-and-push`. In production land is run from the main checkout (its own `scripts/land`), and
   `$main` is that checkout (the first entry of `git worktree list`), so `$main/scripts/prune-worktrees`
   and `$(dirname "$0")/prune-worktrees` are the same file. The behaviour on real hosts is
   unchanged: an unreadable process still makes the reclaim refuse. The test fixture's main
@@ -9574,7 +9582,7 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   lint found only by the landing's CI costs a whole landing cycle). The inner loop
   (`ci-steps task-affected`) keeps only the all-features pass, the new step `clippy-dev-all`.
 - **Limit.** Linux only: code gated to Windows or macOS is not linted (TLS-240).
-- **Time** (server1, 2 build jobs, 2026-12-05, fresh worktree with no release output). The
+- **Time** (2 build jobs, 2026-12-05, fresh worktree with no release output). The
   all-features pass alone took 131 s. The default-features pass after it took 34 s more: it
   shares the checked dependencies and rechecks only al-sem. With both cached, `ci-steps clippy`
   took 0.4 s. Adding `-p al-syntax` then rechecked nothing (0.2 s): cargo clippy already lints
@@ -9606,7 +9614,7 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
 - **What.** `scripts/cdo-gate --skip-proven` skips a test phase when a pass record shows
   that the same phase passed before with the same hashed executables, the same repo
   inputs and the same context. Only `scripts/land` passes the flag; `land --full-cdo`
-  leaves it out. Design: `/work/.al-sem/tools-notes/tls232/design.md` (r7).
+  leaves it out.
 - **Records.** A passing gate on a clean, committed checkout writes one record per
   phase under `<git common dir>/cdo-pass/bins/<phase>/<sha256>` (`CDO_PASS_DIR`
   overrides it). The key covers: every executable the phase runs (`cargo test --profile
@@ -9614,7 +9622,7 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   tracked tree, with inert paths kept by name only (docs, top-level Markdown, `.claude`,
   `.kraken`, `.github`, `.agent`, `.config`, `tests/tooling`, and the scripts the phase
   does not run); the grammar clone, rustc, cc, cargo configs, the per-user config, the
-  CDO workspace (HEAD, clean, every `.app` hashed), a set of environment values, and the
+  workspace (HEAD, clean, every `.app` hashed), a set of environment values, and the
   phase's command. A record lasts 30 days. A record written from a skip keeps the time
   of the real run it rests on (`chain=N`).
 - **No record and no skip** when the environment sets an engine switch, an engine test
@@ -9724,19 +9732,19 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
 
 ### Added (TLS-229: land reclaims a landed worktree's target/; scripts/prune-worktrees)
 
-- **Why.** On 2026-12-03 the 89 worktrees under /work/alsem-wt held 441 GB of `target/`, and server1 was
+- **Why.** On 2026-12-03 the worktrees held 441 GB of `target/`, and the build machine was
   short of disk. `scripts/sweep-builds` only deletes artifacts unused for 7 days.
 - **`scripts/prune-worktrees`** (new, python3). A dry run unless given `--apply`; it prints each worktree's
   verdict, the space each removal frees, and the total. Every check fails closed: what it cannot read or
   understand, it skips.
   - Default mode removes a worktree with `git worktree remove` (no `--force`; git's own refusal stands, so a
     submodule-era tree is left to the CLAUDE.md steps by hand) only when every check passes, in this order:
-    not protected (the main checkout, the land gate worktree `LAND_WORKTREE`, `/work/bench`, any
+    not protected (the main checkout, the land gate worktree `LAND_WORKTREE`, the bench folder, any
     `--protect`; checked both ways: a worktree inside a protected folder, or holding one, is kept); its listed path has no symlink in it; a plain worktree (not locked, prunable or gone); on a
     branch other than master or `landing/*`; the branch names its coord task(s) and nothing else task-like
     (`tools/tls-229-...` -> TLS-229, `alsem/eng-154-...` -> ENG-154, `tools/tls-178-186-...` -> both; a
     name such as `tools/tls-1-eng-2-fix` is unclear and skipped), each with a folder under `--coord`
-    (default `/coord/tasks`); each task accepted or dropped; HEAD merged into `origin/master` (`master` with
+    (the task board's folder); each task accepted or dropped; HEAD merged into `origin/master` (`master` with
     no remote ref; the header says which); no uncommitted change; no ignored path but known build output
     (`target/`, `target2/`, `target-verify/`, `tests/goldens/semantic-edges/cdo-deanon-map.json`, any
     `__pycache__/` or `.pytest_cache/`), and no git repository (a `.git` file or folder, or a bare
@@ -9766,17 +9774,17 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
     these pids; the fixture runs pass their own, so no host process can make them flake) and
     `PRUNE_WORKTREES_TEST_AFTER_LIST`:
     a run with one set prints a `TEST HOOK:` header, `--apply` with one set refuses on the real repository
-    (`/work/alsem`, or any repository whose common git folder is `/work/alsem/.git`), and scripts/land
+    (the main checkout, or any repository that shares its git folder), and scripts/land
     refuses to start with one set (gate-env classifies the `PRUNE_WORKTREES_` prefix).
   - **Limits.** "Live" means a process this container can see: one on the host or in another container
-    that mounts `/work` is invisible. Sizes come from `du`, so a copy-on-write seeded `target/` may count
+    that mounts the same folder is invisible. Sizes come from `du`, so a copy-on-write seeded `target/` may count
     blocks it shares.
 - **`scripts/land`**: after a successful `--push` it runs `prune-worktrees --apply --reclaim-targets` on the
   landed branches (log `reclaim.log`, a summary line on the terminal). A failure there is a warning; the
   landing still passes.
 - **Tests**: `tests/tooling/prune_worktrees.rs` (new) on throwaway repos
-  and a fake coord folder, never the real /work/alsem-wt; `land_script::land_push_reclaims_the_landed_worktrees_target`.
-  One discrimination proof per guard, listed in `/work/.al-sem/tools-notes/tls229/proofs.md`.
+  and a fake coord folder, never the real worktrees; `land_script::land_push_reclaims_the_landed_worktrees_target`.
+  One discrimination proof per guard.
 
 ### Fixed (TLS-236: the inner loop no longer skips Markdown goldens)
 
@@ -10051,7 +10059,7 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
 ### Fixed (TLS-237: no test reads the host's real suspend log)
 
 - **What happened.** `gate_scripts::speed_gate_refuses_more_rounds_than_routines` ran cdo-speed with no
-  `CDO_SLEEP_LOG` of its own, so it read `/coord/host/sleep.jsonl`. On 2026-12-04 06:49Z, during a run of
+  `CDO_SLEEP_LOG` of its own, so it read the host's real suspend log. On 2026-12-04 06:49Z, during a run of
   real (failed) suspend tries, it read VOID (exit 66, expected 1) and failed TLS-200's task gate.
 - **Fix.** `tests/common/clean_env.rs`, the tests' one way to start a script, now gives every script
   `CDO_SLEEP_LOG=/dev/null/no-host-sleep-log.jsonl` (`NO_HOST_SLEEP_LOG`), a path no file can have: the
@@ -10125,8 +10133,8 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   second); `all` no longer runs a pytest suite. ci.yml's `test` job runs both steps too, so
   GitHub's run now equals `ci-steps all`. Landing time saved: the agentflow step ran alone
   before `test` (the release build starts with `test`), so its whole time left each landing's
-  path: pytest's own time in the 155 landing logs that ran it (`/work/.al-sem/land/*/ci.log`,
-  11-14 to 12-04) was median 65.6 s (10th-90th percentile 52.5-121 s, longest 724 s), and
+  path: pytest's own time in the 155 landing logs that ran it
+  (11-14 to 12-04) was median 65.6 s (10th-90th percentile 52.5-121 s, longest 724 s), and
   median 82.9 s in the 72 since 11-25. gate-env and gate-inert take 0.17 s and 0.67 s.
 - **`land --gh-ci` (TLS-228) runs nothing of `ci-steps all` locally any more.** Its local
   `ci-steps agentflow` step is gone (GitHub's `test` job now runs gate-env and gate-inert), and
@@ -10148,13 +10156,13 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   x1.0000. The CPU followed the clock round by round (round total: clock x0.83, x0.89, x1.38, x1.12, x0.63,
   CPU x1.29, x1.22, x0.71, x0.86, x1.72), while the median clock (x0.89) stayed inside the 1.15 band, so no
   CLOCK label and the CPU was judged.
-- **Owner decision q-20261203T144905-caa90f45:** a round's CPU is judged as CPU x the pair's clock ratio (the
+- **Owner decision:** a round's CPU is judged as CPU x the pair's clock ratio (the
   user-cycles ratio), then the median (`clock_cpu` in speed.json's rows), as TLS-217 does for the warm-up wall.
   Memory stalls still show: more cycles at the same clock. That run's round total reads x1.07: PASS. Only for a
   row whose counts can be trusted (one rule with the CLOCK judgment, `counts_untrusted`: every pair counted
   whole and covered, cycles per instruction within the band on every pair); any other row keeps its raw CPU and
   its failure says why ("(not CPU x clock: ...)"). A CLOCK row judged on instructions is unchanged.
-- **The rounds' wall too (owner decision q-20261203T153653-d19d5502):** the rounds' calls run on about one
+- **The rounds' wall too (owner decision):** the rounds' calls run on about one
   thread, so their wall followed the clock as their CPU did (the sanity run's round total: wall x1.29, x1.26,
   x0.71, x0.86, x1.75, median x1.256 against the 1.3 limit; prove x1.267). The same rows have their wall judged
   as wall x clock (`clock_wall`; x1.09 there), named the same way.
@@ -10178,7 +10186,7 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
 
 ### Changed (TLS-228: scripts/land can run CI's checks on GitHub, beside cdo-gate)
 
-- **Why.** server1 is short of cores, and a landing's local `ci-steps all` repeats what GitHub's ci.yml runs
+- **Why.** A landing's local `ci-steps all` repeats what GitHub's ci.yml runs
   anyway (owner decision 2026-12-03). In 200 GitHub runs perf-bounds never failed; 29 of 31 failures were
   grammar drift, which a pinned grammar commit removes.
 - **`scripts/land --gh-ci`** (opt-in until the comparison of local and GitHub test lists is done; the default
@@ -10201,7 +10209,7 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   someone moved is kept), also after a failed push (origin may have taken it). After a push to master it is
   deleted too; a pass without `--push` keeps it.
 - **On every path:** one land at a time (a lock in the git common dir, taken before the slot), and land
-  builds with its own grammar checkout (`LAND_GRAMMAR`, default `/work/.al-sem/land-grammar`, beside the logs
+  builds with its own grammar checkout (`LAND_GRAMMAR`, by default beside the logs
   so no sweep of them removes it), a detached worktree of the shared clone set to its HEAD each run (a fixed
   path, so build.rs's `rerun-if-env-changed` does not rebuild); a shared clone moving during the gates no
   longer changes what they build, and the recheck also checks that checkout. A dry run reads the shared clone
@@ -10209,7 +10217,7 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   clone (`MERGE_WARM_GRAMMAR`), never from land's checkout.
 - **The local path changed too:** GNU time now wraps `ci-steps all` and `cdo-gate` (it passes their exit code
   on), and the verdict has a 4th column: each timed step's CPU seconds (user + sys). Each step's log ends
-  with the host's `/proc/pressure/cpu` some avg60. Both measure what the GitHub path saves server1.
+  with the host's `/proc/pressure/cpu` some avg60. Both measure what the GitHub path saves locally.
 - **ci.yml** gets a `workflow_dispatch` trigger with `grammar_ref` and `land_id` inputs and a `run-name`
   (`land <land_id>` for a land dispatch; push and PR runs keep GitHub's names and still build against
   `main`).
@@ -10221,7 +10229,7 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   had the build at clock x0.413 and x0.728 in passes 1 and 2, wall x1.850 and x1.473 (x1.65, over 1.6,
   contradicted), so it added the extra pair and ended HOST UNSTABLE on wall passes 2 and 4 (x1.473/x0.718)
   with instructions x0.999.
-- **Owner decision q-20261203T082138-314489c4:** such a row's warm-up wall is judged (limit, extra pair,
+- **Owner decision:** such a row's warm-up wall is judged (limit, extra pair,
   same-order check) as wall x the sides' clock ratio, per pass, then the geometric mean (`clock_wall` in
   speed.json's warm rows), as TLS-188 does for perf-bounds. The clock is cycles per second per thread, not a
   thread count, so lost parallelism still shows: the same work on fewer threads is more wall at any clock.
@@ -10257,7 +10265,7 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   warm-up pair, and the same-order check after it could end the run HOST UNSTABLE (exit 2). ENG-251's landing
   gate (2026-11-30 22:47) ended so with build instructions x1.0006 and warm-tests x1.0011, on build CPU x1.395,
   x1.437 then x0.998, x0.976 by pass and warm-tests x1.807 then x1.009, and needed a second run.
-- **Owner decision q-20261203T074937-466ac1d2:** a CLOCK row judged on its instructions skips the CPU
+- **Owner decision:** a CLOCK row judged on its instructions skips the CPU
   stability checks and keeps its wall there; a CLOCK row not judged on instructions (a partial or uncovered
   count, cycles per instruction beyond the band) keeps its CPU checks. One helper, `cpu_decided(row)`, asked of
   a finished row at each use (never stored: `judge_warm` sets `warm`, which picks the cycles-per-instruction
@@ -10360,8 +10368,8 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   its `memory` block) counts waits that ended at the cap (`waitCapExpiries`: some ask still counted as in
   flight, running or blocked where no count sees it) and shows the asks inside a reclaim's wait now
   (`reclaimWaiters`).
-- Not fixed here: `session/status` reads under the builder lock on the child's dispatcher (ENG-383), and
-  admission is not fair to a waiting refresh (ENG-384).
+- Not in this change, fixed since (ENG-882, above): `session/status` read under the builder lock on the child's
+  dispatcher, and admission was not fair to a waiting refresh.
 
 ### Added (ENG-255: `alsem tests --events`, which tests reach an event's raise through product code)
 
@@ -10369,8 +10377,7 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   raising the event. `alsem tests --events <ws> [--event <name|id>]…` (and the MCP tool `alsem_tests` with
   `events: true`, `event: [...]`, byte-equal) lists, per workspace event publisher (one per event id), the tests
   that reach one of its raise sites THROUGH PRODUCT CODE, apart from the tests that only raise it from test code or
-  dependency code, and flags a publisher no test reaches so. JSON: `al-sem.tests-events/1`. Design:
-  `/work/.al-sem/engine-notes/eng255/design.md` (Fable r1-r3).
+  dependency code, and flags a publisher no test reaches so. JSON: `al-sem.tests-events/1`.
 - **Raisers** come from ENG-254's `raise_sites` and `inexact_raise_sites` (the one owner of the fact), in classes:
   `product-exact`, `product-inexact` (an ambiguous overload, an interface dispatch), `product-open` (a product call
   that reaches the publisher only through a named hub), `test-code` and `dependency`. Product code is the
@@ -10407,20 +10414,20 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   about a raiser or about the publishers (in order) the final roots part names is "not analyzed". The sink
   records only the states of tests, hidden channels, hubs and publishers (one mask), so every other state costs
   one look-up, not one per root.
-- **CDO (pinned `bc3ccb18`, measured before landing, design §9):** four fifths reached through product
-  code (some publishers only through dependency code), a few reached-conditional (a named open site), a sixth never raised in product,
-  the rest with no known path; 0 analysis-incomplete, 0 agreement failures, no universal hub in the test universe.
-  30 of 30 rows checked against the source were right. The kept CDO oracle
+- **A large app (measured before landing):** most publishers are reached through product code (some only
+  through dependency code), a few reached-conditional (a named open site), some never raised in product,
+  the rest with no known path; none was left unanalyzed.
+  Every row in a sample checked against the source was right. The kept oracle
   `the_shared_event_walk_equals_selects_own_walk_on_cdo` (`lib_cdo`: the shared walk against select's own on
-  CDO's test universes, the hub bit folded away) passes (45 s, 1.69 GiB). Cost: `tests --events` against
+  real test universes, the hub bit folded away) passes. Cost: `tests --events` against
   `tests --file` is instructions x1.036 (pinned P-core counts, two blocks equal); CPU and wall were not resolvable
-  on a loaded host; the event-select phase alone walks 104,182 states in about 3 s, peak RSS +2 %. No other
+  on a loaded host; the event-select phase alone takes about 3 s, peak RSS +2 %. No other
   output moves (cdo-before-after, `events contract`, `tests --file`: byte-equal).
 - **Tests:** `tests/cli/cli_tests_events.rs` over the new fixture `tests/fixtures/test-universe-events` (and the
   goldens `tests/cli-output-goldens/tests/events.copy-a.*`), the lib tests in `test_select::events` (the shared walk
   against select's own per-root walk; the agreement check on hand-built graphs) and `test_select::events_render`
   (the label table; the stamp retry, a new raiser after a retry, a raiser not in a universe), and one MCP byte
-  contract case. Each correctness guard has a red proof (`/work/.al-sem/engine-notes/eng255/red-proofs.md`).
+  contract case. Each correctness guard has a red proof.
 
 ### Added (ENG-253: `alsem diff --entry`, which events an entry point can raise, old against new)
 
@@ -10479,21 +10486,19 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
 - **Not yet:** a dead unresolved call (after `exit`) is still named as a hole, as `prove`
   lists it as a blocker: the snapshot's `callsiteIndex` has no row for an unresolved call, so
   its control context is not in the snapshot (ENG-302).
-- **Step 0 on CDO** (the design's measure, threshold written before the run; a copy of the
-  pinned baseline with two raises deleted and one raising helper moved, and a copy with edits
-  that must not change any raise). Deleted raises: both read `became-unknown`, not `dropped`,
-  in single-app and in cross-app: the routine whose raise was deleted does a record operation
+- **Step 0 on a large app** (the design's measure, threshold written before the run; a copy
+  with a few raises deleted and one raising helper moved, and a copy with edits
+  that must not change any raise). The deleted raises read `became-unknown`, not `dropped`,
+  in single-app and in cross-app: the cone holds a record operation
   on a RecordRef (`record-table-unresolved`), so the new side is honestly unknown. That fails
-  the first threshold; v1 ships. So on DO a raise that really was dropped reads
-  `became-unknown` today, because every path there has a hole; ENG-303 (a reach-aware unknown:
-  a hole counts only if it could reach the event) fixes that, with these thresholds re-run on
-  DO as its acceptance. The moved helper reads no change. Under `--raises` on the no-op copy (every entry point): no `dropped` or `gained`
-  row in either mode (second threshold passed). Peak memory: 1,970,752 KiB single-app,
-  3,380,804 KiB cross-app. The view gets its own admission kind, `diff raises`: 2 GiB
+  the first threshold; v1 ships. So on such an app a raise that really was dropped reads
+  `became-unknown` today; ENG-303 (a reach-aware unknown:
+  a hole counts only if it could reach the event) fixes that, with these thresholds re-run
+  as its acceptance. The moved helper reads no change. Under `--raises` on the no-op copy (every entry point): no `dropped` or `gained`
+  row in either mode (second threshold passed). The view gets its own admission kind, `diff raises`: 2 GiB
   single-app (above plain `diff`'s 1.5 GiB, which stays) and 3.25 GiB cross-app.
-- **CDO before/after** (`cdo-before-after bccf960f8 .`): nothing moved: the same primary and
-  `--scope all` findings with the same fingerprints, no detector moved, the call graph's
-  unknown count 0 before and after.
+- **Before/after on a large app** (`cdo-before-after bccf960f8 .`): nothing moved, and the call graph
+  has no unknown call before or after.
 
 ### Fixed (ENG-283: an unresolved call or a dynamic call leaves a routine's coverage incomplete)
 
@@ -10532,26 +10537,23 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   counts: partial inherited coverage 36 → 44, partial direct coverage 20 → 37 of 598 routines; d35's
   V7 root cause, evidence note and fix hint). No fingerprint key formula
   changed: this is not a fingerprint release.
-- **CDO** (pinned baseline `bc3ccb18`, `cdo-before-after 79c5af1c6 → 208d4b126`, release-fast, the
-  final engine head with the d35 site-loop change; the same numbers as the earlier runs on
+- **A large app** (`cdo-before-after 79c5af1c6 → 208d4b126`, release-fast, the
+  final engine head with the d35 site-loop change; the same result as the earlier runs on
   `82318e95c → 0cb472782` and `→ 1041400ad`):
   - `alsem analyze` (cross-app, the default): the same findings at `--scope primary` and at
-    `--scope all` on both sides; no fingerprint added or removed, no detector moved, and no field of
-    any finding changed under its fingerprint (compared finding by finding). The call graph did not
-    move (unknown 0).
-  - The single-app snapshot's coverage records: `directStatus` partial 7.6 % → 8.8 %,
-    `inheritedStatus` partial 51 % before and after, and 22 % of the records gained `unresolved-call` or
+    `--scope all` on both sides, unchanged field by field. The call graph did not move.
+  - The single-app snapshot's coverage records: `directStatus` is `partial` slightly more often,
+    `inheritedStatus` as often as before, and some records gained `unresolved-call` or
     `dynamic-dispatch` (almost all were partial already). The call-site ledger is identical.
-  - Plain `diff` and `impact` on a copy of the baseline with three raise calls removed, single-app,
+  - Plain `diff` and `impact` on a copy with a few raise calls removed, single-app,
     both binaries: all publish findings are `capability-lost-under-coverage` before and after
     (the same findings, coverage `partial` on both sides); impact's `analysis.status` is `partial`
-    for all its routines before and after, and 98 % of them gained the new reasons. On this path
+    for all its routines before and after, and nearly all of them gained the new reasons. On this path
     set every routine was already partial (single-app: every call into dependency code is a hole),
     so it shows no flip and could not show one; the flips are pinned by the fixture tests, not by
-    this measurement. Peak memory 1.9 GiB (`diff`) and 2.0 GiB (`impact`).
-  - `explain` and `digest` now show the new reasons on CDO: the output gate's rendering goldens
-    (`tests/cli-output-goldens/cdo/`, two routines, the explain card and the digest summary each)
-    move one line apiece, the `analysis partial (…)` text gaining `dynamic-dispatch` (a dynamic
+    this measurement.
+  - `explain` and `digest` now show the new reasons there: the output gate's rendering goldens
+    move only in the `analysis partial (…)` text, which gains `dynamic-dispatch` (a dynamic
     object run in a cone that was already partial). No status, verdict, count or witness moved.
     The before-after's finding JSON cannot see this (it compares findings, fingerprints and the
     call graph, not rendered analysis lines), which is why the output gate caught it.
@@ -10571,17 +10573,17 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   live-beside-dead test fails on its assertion (the live run is dropped and the routine reads
   `complete`). Both reverted, green.
 
-### Changed (ENG-283: `policy check --coverage-policy fail-closed` can fail where it passed)
+### Changed (ENG-283: `policy check` can report what it passed before, under `requireCoverage: complete`)
 
 - `policy check` gates on the same coverage status. A rule with `requireCoverage: complete` now
-  skips a routine whose cone holds an unresolved call or a dynamic call, and under
-  `fail-closed` reports it, so a CI run that passed can now fail. It passed before because the
-  status was wrong: the engine could not rule the effect in or out.
+  skips a routine whose cone holds an unresolved call or a dynamic call, and with `onUnknown: fail-closed`
+  (the default) reports it, so a build that reads the violations can now fail (the exit code stays 0).
+  It passed before because the status was wrong: the engine could not rule the effect in or out.
 
 ### Added (TLS-190: a timed run that overlaps a host suspend is VOID, exit 66)
 
-- **A timed run that overlaps a host suspend is VOID, exit 66 (TLS-190).** server1 is a laptop
-  that sleeps 2-3 times a week; the host now logs every suspend in `/coord/host/sleep.jsonl`
+- **A timed run that overlaps a host suspend is VOID, exit 66 (TLS-190).** The machine that
+  times runs can be suspended; it now logs every suspend in a file
   (with a heartbeat every 5 min). One reader, `scripts/suspend_log.py`, answers "did a suspend
   overlap this window?" from that log OR the clocks (TLS-104's CLOCK_BOOTTIME minus
   CLOCK_MONOTONIC, now compared in nanoseconds): clear (0), VOID (66), or unknown (1) when
@@ -10682,11 +10684,6 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
     failure in `summarize` -> red, but at the earlier live phase-VOID run (1, not 66): the same
     guard decides both, so the only-VOID-speed replay is not reached; the speed build's `.void`
     copy removed (2026-12-03) -> the speed row reads `FAILED (1)`, red.
-
-### Changed (TLS-190: cdo-speed's suspend reading, `ci-steps all`'s exit 66)
-
-- `cdo-speed`'s `Suspends` reads the clocks through `scripts/suspend_log.py`; `ci-steps all`
-  can exit 66 (TLS-190).
 
 ### Fixed (TLS-178: no cdo-slot keeper or poller of a test outlives the test)
 
@@ -10824,7 +10821,7 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
 ### Added (TLS-187: one exact way for a lane script to count instructions)
 
 - **`scripts/instr-count -- <cmd>`** prints a command's user-mode instructions as one
-  integer, or refuses (exit 3, naming why). On server1, a hybrid CPU, a plain `perf stat -e
+  integer, or refuses (exit 3, naming why). On a hybrid CPU, a plain `perf stat -e
   instructions:u` prints a `cpu_core` and a `cpu_atom` row, each scaled by perf to the whole
   run; their sum counts the work about twice, and ENG-163's figures were quoted that way (see
   Fixed below). The helper pins the command to the P-cores (the list
@@ -10835,34 +10832,32 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   counter (enabled 0, `<not counted>` at 100.00 %, or no `-v` line: E-core work cannot be
   ruled out), a `<not counted>` `cpu_core` or `<not supported>` event, a missing event, a `-v` line that disagrees with its row, and an event printed
   twice; a P-core list that is not a CPU list is a usage error (exit 2), and a failed command
-  gives no number (exit 4; a signal death reads as perf's byte, SIGKILL as 119). It says on stderr how it counted ("pinned to 0-11,
-  cpu_core+cpu_atom, unscaled"), so a quoted figure carries its method. A CPU that is not
+  gives no number (exit 4; a signal death reads as perf's byte, SIGKILL as 119). It says on stderr how it counted (the pinned CPUs,
+  "cpu_core+cpu_atom, unscaled"), so a quoted figure carries its method. A CPU that is not
   hybrid gets one unpinned event with the same checks. `scripts/perf-probe` now points to it
   on a hybrid CPU.
 - **Which method a figure came from.** Two counts are exact: `scripts/instr-count` (pinned
   to the P-cores) and cdo-speed's own attach (unpinned, pinned groups, `--no-scale`, the raw
   counts summed; it has counted that way since TLS-83, so ENG-159's x2.45 and x1.76 stand).
   A figure from any other `perf stat` says how it was counted.
-- **Measured with the real perf (TLS-196, server1, perf 7.0.14, 2026-12-03, one timed
-  CDO-slot hold, no host suspend; logs in `/work/.al-sem/tools-notes/tls187/real-run/`).**
+- **Measured with the real perf (TLS-196, a hybrid CPU, perf 7.0.14, 2026-12-03).**
   A fixed loop of 6.0001e9 instructions, 3 times: `instr-count` read +51, +121 and +1003
   instructions against a plain pinned `perf stat --no-scale -e cpu_core/instructions/u`
-  (under 0.2 ppm). The same loop moved to an E-core inside the count (`taskset -c 12`) was
+  (under 0.2 ppm). The same loop moved to an E-core inside the count was
   refused as E-core work (exit 3). An `alsem analyze` of a small fixture, 3 times: counted,
   `cpu_core` running equal to enabled (gap 0 ns) each time. In all 6 counts `cpu_atom`
   printed `<not counted>` at 0.00 % with a `-v` line `0 <enabled> 0`, enabled > 0: the
   healthy reading the rule below takes. The 100 us allowance is kept: the measured gap is
   0 ns; 100 us is cdo-speed's TLS-143 margin for the PMUs' clocks.
-- `cpu_atom` is read as cdo-speed reads a PMU (`perf_parse`, measured on server1):
+- `cpu_atom` is read as cdo-speed reads a PMU (`perf_parse`, measured):
   `<not counted>` enabled for the run with 0 ns running (0.00 %) is a PMU the command never
   ran on, the healthy reading.
-- The pinned groups (`:D`) and the `cpu_atom` event are under suspicion for server1's 12-02
-  crashes; switching to "P-cores only, no pinned groups, no cpu_atom" is two lines in the
+- Switching to "P-cores only, no pinned groups, no cpu_atom" is two lines in the
   script, and its comment lists what else must change with them (this entry, the help text,
   the tests).
 - Tests: `tests/cli/instr_count.rs`, eight tests on a stub perf (`INSTR_COUNT_PERF`), pinned
   to the first CPU the test may use; none runs the real perf. Discrimination proofs, one per
-  guard, are in each test's doc, with logs in `/work/.al-sem/tools-notes/tls187/proofs/`.
+  guard, are in each test's doc.
 
 ### Fixed (TLS-187: ENG-163's instruction figures in 3.1.0 were about twice the work)
 
@@ -10872,8 +10867,7 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   twice the work. Below they are **restated from the saved .perf files, not re-measured**:
   each row's count times its running share. perf prints that share cut to a whole percent, so
   each figure is a range of about ±1 % (the middle is shown) and each ratio one of about ±2 %.
-  A pinned re-run (`scripts/instr-count`) replaces them once perf counting is cleared again on
-  server1. Seconds are not affected.
+  They were not measured again. Seconds are not affected.
 
   | 3.1.0 row | as released | restated |
   |---|---|---|
@@ -10929,10 +10923,9 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
   never built beside a duplicate now). `--strict` is now tested over a hand-written
   diagnostic list (`strict_stops`): no workspace can carry an error-severity workspace
   diagnostic beside a model any more.
-- No golden moves: no test workspace and no CDO file declares one object twice. On CDO,
-  `cdo-before-after` against master moved nothing (the first head and the reviewed head alike):
-  the same findings at `--scope primary` and at `--scope all` on both sides, every
-  fingerprint kept, unknown 0.
+- No golden moves: no test workspace declares one object twice. On a large app,
+  `cdo-before-after` against master moved nothing (the first head and the reviewed head alike), and
+  there is no unknown call.
 
 ### Fixed (ENG-266: a platform call is what the resolver bound, never a spelling)
 
@@ -10970,7 +10963,7 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
 - **On code that uses `with`**, many prove answers move from "yes" to "unknown". A listed bare call inside `with` (the
   list holds common names such as `Format`, `StrSubstNo`, `CopyStr`, `Error`, `Message` and `Clear`) cannot be bound
   with certainty, because the `with` record's members are not searched, so its routine is marked. Detector findings
-  are all kept, with the note. CDO has no `with`.
+  are all kept, with the note.
 - **The callers questions stop at a marked routine.** The reverse walk does not go past a caller that is marked, nor
   past a call (before the site) into a cone that holds a marked routine: that code may commit a write made before it,
   or be the writer itself. So no write above or inside it is read as pending, and no commit there as a stop; the
@@ -11003,13 +10996,14 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
     the impact walks keep the edge and the entry: they list what may run. A routine declared in two `#if` arms
     counts as marked when any arm is (it was read from the first arm only), and `prove writes-table` takes no
     caller marked binding-undecided as the frame that passes a persistent record (it was "yes"; now "unknown",
-    blocked `temp-state-depends-on-caller`). **Some readers still read past a mark** and can answer "yes" where
-    the route, witness or caller frame passes a marked routine: a `commit-between` endpoint inside a marked
-    routine, an unmarked caller whose own cone holds the marked path, a dependency witness beyond the boundary,
-    the callers questions' pending-write evidence, and the routine rollup's `commits`. Each answers as before this
-    change. Where a reader does see the mark, the price is caution: some answers that were right become
+    blocked `temp-state-depends-on-caller`). **Some readers read past a mark at this change** and could
+    answer "yes" where the route, witness or caller frame passes a marked routine: a `commit-between` endpoint
+    inside a marked routine, an unmarked caller whose own cone holds the marked path, a dependency
+    witness beyond the boundary, the callers questions' pending-write evidence, and the routine rollup's
+    `commits`. Each answered as before this change. Where a reader did see the mark, the price was caution:
+    some answers that were right became
     "unknown", among them a caller's write or commit before it enters a queried routine whose body is marked
-    after that point. ENG-382 gives the mark one owner that every reader goes through, and removes both;
+    after that point. ENG-382 (above) removed the mark: every reader now sees such a call as unknown code;
   - a `Run`/`RunModal` on a page or report variable that the resolver bound to the object's own procedure
     (`P.RunModal(1, 2)` with the page's `procedure RunModal(a, b)`) opens no window: no `ui-window-open` fact and
     no window label in `commit-between`;
@@ -11049,9 +11043,8 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
     resolution). The review r3 fixes move it once more, on 520 lines (hash only, same ids): the call site's new
     internal `runs_own_procedure` field, always `false` there.
   - No fact that a policy can name disappeared without the call being a call to a declared procedure.
-- **Expected on CDO (to be measured; the CDO run has not been made yet):** 23 dependency sites become declared
-  (20 `LogMessage`, 1 `FieldError`, 2 `Upload`), with their telemetry, file-dialog and `FieldError` facts gone where
-  demanded; 0 undecided sites; no move in callers' answers, the edge histogram or default findings.
+- A dependency site that calls a declared procedure of a platform name (`LogMessage`, `FieldError`, `Upload`) counts
+  as a call to that procedure, so its telemetry, file-dialog or `FieldError` fact is gone.
 
 ### Removed (ENG-266)
 

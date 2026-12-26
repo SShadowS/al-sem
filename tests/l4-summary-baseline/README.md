@@ -197,6 +197,13 @@ CDO_WS=<path> ENFORCE_CDO_WS=1 L4_CANONICAL_DUMP=/tmp/l4-cdo.txt \
 
 ## Re-freeze log
 
+- **2026-12-26, ENG-1126** (a page saved from code writes its row and runs its modify triggers).
+  Whole-program `57493716…` -> `f823a8ba…`; reverse index `d37af63c…` -> `b6f1d4cb…`. Measured by
+  dumping the canonical serialization with the program before the change (reproduces the old digest
+  exactly) and with the new one. Routines above a page save got the save's effect; no effect was
+  lost, and no routine was added or removed. Where it isn't known whether the save writes, the
+  routine got the reason `page-save-undecided` instead. The reverse index follows from the new
+  effects, and its check against the slow oracle passed.
 - **2026-12-25, ENG-1090** (a guard at the start of a routine also covers the record it hands on).
   Whole-program `859ea94c…` -> `57493716…`; reverse index unchanged. Measured by dumping the
   canonical serialization with the program before the change (reproduces the old digest exactly) and

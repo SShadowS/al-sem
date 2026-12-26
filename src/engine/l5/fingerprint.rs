@@ -363,7 +363,7 @@ fn unkeyed_ordinal(rest: &str) -> Option<crate::engine::l5::stable_site::Unmappe
 }
 
 /// ENG-28: the byte length of a leading site id after a routine id: `/{tag}<digits>` (a [`ROUTINE_SITE_TAGS`] tag),
-/// and after a `cs` segment a row minted on the call site (`/dataset<digits>`, `/callresult`, `/fieldref`, `/media`). The
+/// and after a `cs` segment a row minted on the call site (`/dataset<digits>`, `/callresult`, `/fieldref`, `/media`, `/pagesave`). The
 /// segment must end the key or be followed by `/` or `|` (as [`site_segment_len`]).
 fn site_id_len(rest: &str) -> Option<usize> {
     let base = site_segment_len(rest)?;
@@ -376,6 +376,7 @@ fn site_id_len(rest: &str) -> Option<usize> {
         crate::program::model::workspace::CALL_RESULT_OP_SUFFIX,
         crate::program::model::workspace::FIELD_REF_OP_SUFFIX,
         crate::program::model::workspace::MEDIA_IMPORT_OP_SUFFIX,
+        crate::program::model::workspace::PAGE_SAVE_OP_SUFFIX,
     ] {
         if after.starts_with(tail) && ends(tail.len()) {
             return Some(base + tail.len());
@@ -1309,6 +1310,14 @@ mod tests {
                 Vec::new(),
                 false,
             ),
+            record_op(
+                &format!("{id}/cs0/pagesave"),
+                "Modify",
+                "Rec",
+                None,
+                Vec::new(),
+                false,
+            ),
         ];
         let mut commit = crate::engine::l5::test_support::op_commit_routine(
             &id,
@@ -1331,6 +1340,7 @@ mod tests {
             format!("{base}/cs:foo#0/ds:insert:xmlport \"x\".item#0")
         );
         assert_eq!(s("cs0/callresult"), format!("{base}/cs:foo#0/callresult"));
+        assert_eq!(s("cs0/pagesave"), format!("{base}/cs:foo#0/pagesave"));
         assert_eq!(idx.unmapped().total(), 0);
     }
 

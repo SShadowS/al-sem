@@ -98,6 +98,27 @@ fn enum_extensibility_and_impls_change_the_projection() {
     assert_ne!(proj_at("E.al", closed), proj_at("E.al", &remapped));
 }
 
+/// Which fields a table's primary key has decides what code in other files means
+/// (`FieldNode::key_or_flow`, ENG-1126): a change is S.
+#[test]
+fn the_primary_key_changes_the_projection() {
+    let table = "table 50100 T\n{\n    fields { field(1; K; Integer) { } field(2; V; Integer) { } }\n    keys { key(PK; K) { } }\n}\n";
+    let moved = table.replace("key(PK; K)", "key(PK; V)");
+    assert_ne!(proj_at("T.al", table), proj_at("T.al", &moved));
+    let flow = table.replace(
+        "(2; V; Integer) { }",
+        "(2; V; Integer) { FieldClass = FlowFilter; }",
+    );
+    assert_ne!(proj_at("T.al", table), proj_at("T.al", &flow));
+    // So does what a field's `OnValidate` does to the row (`FieldNode::plain_validate`).
+    let trigger = |body: &str| {
+        let v = format!("field(2; V; Integer) {{ trigger OnValidate() begin {body} end; }}");
+        proj_at("T.al", &table.replace("field(2; V; Integer) { }", &v))
+    };
+    assert_eq!(trigger("TestField(K);"), trigger("FieldError(V);"));
+    assert_ne!(trigger("TestField(K);"), trigger("Modify();"));
+}
+
 /// An event subscriber's attribute is part of `RoutineNode` (S when it moves to
 /// another event).
 #[test]

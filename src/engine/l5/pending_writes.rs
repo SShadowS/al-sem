@@ -118,6 +118,14 @@ pub(crate) struct UnknownCode<'a> {
     pub hidden: Option<&'a HashSet<String>>,
 }
 
+impl UnknownCode<'_> {
+    /// The call site `id` may run code nobody read, or (ENG-1126, for a reader of `open_ops`) saves
+    /// a page's row that may have no change.
+    fn is_unknown_site(&self, id: &str) -> bool {
+        self.sites.contains(id) || self.open_ops.is_some_and(|ops| ops.contains(id))
+    }
+}
+
 /// ENG-1026: the rows whose summary leaves out a write on a record that may be temporary, where only
 /// the text of a split body ([`ModelRoutine::body_is_split`]) or an interface's parameter list says so.
 /// The callers question sees one run of a page's trigger (ENG-1111), so a `no` may not rest on that.
@@ -271,9 +279,9 @@ impl<'a> UnknownCode<'a> {
                 .iter()
                 .any(|c| facts.sites.contains(c.id.as_str()))
                 || (open_ops
-                    && r.record_operations
-                        .iter()
-                        .any(|o| facts.open_ops.contains(o.id.as_str())))
+                    && (r.record_operations.iter().map(|o| o.id.as_str()))
+                        .chain(r.call_sites.iter().map(|c| c.id.as_str()))
+                        .any(|id| facts.open_ops.contains(id)))
             {
                 seeds.insert(r.id.as_str());
             }
@@ -346,7 +354,7 @@ pub(crate) fn unknown_at(r: &ModelRoutine, cx: &PendingCtx<'_>) -> BTreeSet<Stri
     let mut out: BTreeSet<String> = r
         .call_sites
         .iter()
-        .filter(|c| u.sites.contains(c.id.as_str()))
+        .filter(|c| u.is_unknown_site(&c.id))
         .map(|c| c.id.clone())
         .collect();
     // Its own record operations whose trigger code nobody read (sol rebase review P1b), at the
@@ -407,7 +415,8 @@ pub(crate) struct UnknownFacts {
     /// ENG-382 (sol rebase review P1b): the sites of the open trigger edges (an implicit
     /// trigger that is an unknown alternative: a trigger-firing operation on a table whose
     /// code is not loaded or not known, the adapter's `open_record_edge`), both halves. Keyed
-    /// by the operation, so [`unknown_code_sites`] (call sites only) never lists them. Read
+    /// by the operation, so [`unknown_code_sites`] (call sites only) never lists them; an
+    /// undecided page save (ENG-1126) is here by its call site and not in `sites`. Read
     /// only by [`UnknownCode::kept`] (the callers' pending writes).
     pub open_ops: HashSet<String>,
     /// ENG-137: every caller's platform-method sites (both halves), the resolution's own set
@@ -440,10 +449,22 @@ impl UnknownFacts {
         primary: &[crate::program::model::calls::CallEdge],
         dependency: &[crate::program::model::calls::CallEdge],
     ) -> (Self, u64) {
-        let sites = unknown_code_sites(routines, primary, dependency)
+        let mut sites: HashSet<String> = unknown_code_sites(routines, primary, dependency)
             .into_iter()
             .map(str::to_string)
             .collect();
+        // ENG-1126: all code a page's save runs is known, only not whether it runs. `open_ops` has
+        // it, for the callers' question; d50 would report a write that may not be there. The trap
+        // search keeps it as unknown code: a write may be pending.
+        for e in primary.iter().chain(dependency) {
+            if e.resolution
+                == crate::program::model::taxonomy::Resolution::Unknown(
+                    crate::program::model::calls::UnknownReason::PageSaveUndecided,
+                )
+            {
+                sites.remove(&e.callsite_id);
+            }
+        }
         let unread = (0u32..)
             .zip(routines)
             .filter(|(_, r)| {
@@ -2138,7 +2159,7 @@ fn effects(
     // checked run) is labeled by its own text.
     if let Some(unknown) = unknown {
         for cs in &r.call_sites {
-            if sites.contains(&cs.id) && unknown.sites.contains(cs.id.as_str()) {
+            if sites.contains(&cs.id) && unknown.is_unknown_site(&cs.id) {
                 out.other.insert(pending_unknown_code(&cs.callee_text));
             }
         }

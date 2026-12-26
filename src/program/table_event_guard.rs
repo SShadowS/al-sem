@@ -839,4 +839,51 @@ page 50741 "TG Page"
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
+
+    /// ENG-1126: a page's save writes only if its row changed, so its trigger and its event only
+    /// may run; the same operation as a plain `Modify(true)` always runs both.
+    #[test]
+    fn a_page_save_only_may_run_its_trigger_and_event() {
+        use crate::engine::l4::combined_graph::TriggerFires;
+        use crate::program::model::taxonomy::{DispatchKind, Resolution};
+        let src = r#"
+table 50760 "TG Saved"
+{
+    fields { field(1; K; Integer) { } field(2; V; Integer) { } }
+    trigger OnModify() begin end;
+}
+codeunit 50761 "TG Saved Sub"
+{
+    [EventSubscriber(ObjectType::Table, Database::"TG Saved", 'OnAfterModifyEvent', '', false, false)]
+    local procedure AfterModify(var Rec: Record "TG Saved") begin end;
+}
+page 50762 "TG Saving"
+{
+    SourceTable = "TG Saved";
+    actions { area(Processing) { action(Save) { trigger OnAction() begin Rec.V := 1; CurrPage.SaveRecord(); end; } } }
+    procedure Write() begin Rec.Modify(true); end;
+}
+"#;
+        let m = crate::program::model::program_calls::assemble_and_resolve_inline_program_default(
+            &[("src/a.al".to_string(), src.to_string())],
+            "38383838-0000-4000-8000-000000000038",
+        );
+        for (name, fires, event) in [
+            ("OnAction", TriggerFires::Maybe, Resolution::Maybe),
+            ("Write", TriggerFires::Always, Resolution::Resolved),
+        ] {
+            let from = &(m.workspace.routines.iter())
+                .find(|r| r.name == name)
+                .expect("the routine")
+                .id;
+            let edge = |kind| {
+                (m.calls.kept_edges().iter())
+                    .find(|e| e.dispatch_kind == kind && e.from == *from && e.to.is_some())
+                    .expect("one edge of the kind")
+            };
+            assert_eq!(edge(DispatchKind::ImplicitTrigger).fires, Some(fires));
+            let e = edge(DispatchKind::TableEvent);
+            assert_eq!((e.fires, &e.resolution), (Some(fires), &event), "{name}");
+        }
+    }
 }

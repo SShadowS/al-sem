@@ -233,6 +233,8 @@ pub(crate) fn no_load_needed(
     if is_platform_loaded_trigger_rec(routine, name)
         || is_dataitem_row_rec(routine, name)
         || is_new_record_rec(routine, name)
+        // ENG-1126: a page saves the row it shows.
+        || (op.id).ends_with(crate::program::model::workspace::PAGE_SAVE_OP_SUFFIX)
     {
         return Some(NoLoadNeeded::PlatformLoaded);
     }

@@ -4265,6 +4265,8 @@ mod tests {
                 number: None,
                 conditional: false,
                 access: Some(crate::program::node_extract::Access::Public),
+                key_or_flow: false,
+                plain_validate: false,
             }],
             dataitems: vec![],
             query_columns: Vec::new(),

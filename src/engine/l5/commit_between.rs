@@ -1663,13 +1663,18 @@ fn maybe_fire_edges(tree: &CapabilitySnapshot) -> HashSet<(&str, &str, &str)> {
 /// the triggers and subscribers the cone walk follows). A route routine the model keeps
 /// no calls of (dependency code) blocks on its coverage alone. Elsewhere in the root's
 /// cone it does not block; with no region at all, prove's `between_result` blocks on the
-/// root's coverage, as it does for an unresolved call.
-fn record_table_unresolved_in_region(w: &mut Walk<'_, '_>, model: &Model) {
-    use crate::engine::l4::combined_graph::RECORD_TABLE_UNRESOLVED;
-    use crate::program::model::calls::UnknownReason;
+/// root's coverage, as it does for an unresolved call. ENG-1126: a page's save of which it is not
+/// known whether it does anything (`page-save-undecided`) the same way.
+fn unknown_triggers_in_region(
+    w: &mut Walk<'_, '_>,
+    model: &Model,
+    unknown: crate::program::model::calls::UnknownReason,
+    kind: &'static str,
+    what: &str,
+) {
     use crate::program::model::taxonomy::Resolution;
     let at_site = model.calls.kept_edges().iter().find(|e| {
-        e.resolution == Resolution::Unknown(UnknownReason::RecordTableUnresolved)
+        e.resolution == Resolution::Unknown(unknown)
             && (w.out.region_sites.contains(&e.callsite_id)
                 || w.out.region_sites.contains(&e.operation_id))
     });
@@ -1687,7 +1692,7 @@ fn record_table_unresolved_in_region(w: &mut Walk<'_, '_>, model: &Model) {
         let s = c.subject.as_str();
         (w.region_cone.contains(s)
             || (w.out.region_routines.contains(s) && !stable_kept.contains(s)))
-            && c.reasons.iter().any(|r| r == RECORD_TABLE_UNRESOLVED)
+            && c.reasons.iter().any(|r| r == kind)
     });
     let display = match (at_site, in_cone) {
         (Some(e), _) => {
@@ -1703,10 +1708,10 @@ fn record_table_unresolved_in_region(w: &mut Walk<'_, '_>, model: &Model) {
         (None, None) => return,
     };
     w.out.blockers.push((
-        "record-table-unresolved",
+        kind,
         format!(
-            "a record operation or FieldRef.Validate on a table not known, in or under {display}, \
-             may run between A and B; the triggers and table events it runs are not known"
+            "{what}, in or under {display}, may run between A and B; the triggers and table \
+             events it runs are not known"
         ),
     ));
 }
@@ -1940,7 +1945,22 @@ pub(crate) fn compute<'a>(
             }
         }
     }
-    record_table_unresolved_in_region(&mut w, model);
+    use crate::engine::l4::combined_graph::{PAGE_SAVE_UNDECIDED, RECORD_TABLE_UNRESOLVED};
+    use crate::program::model::calls::UnknownReason;
+    unknown_triggers_in_region(
+        &mut w,
+        model,
+        UnknownReason::RecordTableUnresolved,
+        RECORD_TABLE_UNRESOLVED,
+        "a record operation or FieldRef.Validate on a table not known",
+    );
+    unknown_triggers_in_region(
+        &mut w,
+        model,
+        UnknownReason::PageSaveUndecided,
+        PAGE_SAVE_UNDECIDED,
+        "a page's save of a row that may have no unsaved change",
+    );
     let pairs = w.out.pairs_examined;
     if w.out.between.is_empty() && w.out.blockers.is_empty() {
         if other_build == pairs {
