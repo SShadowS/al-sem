@@ -23,3 +23,5 @@ Edited by hand (ENG-994): 24 detectors are opt-in (`FEW_USEFUL` in `src/engine/l
 their statistics rows left the same file. So did d10's, opt-in with all its ids.
 
 Edited by hand (ENG-1085): d4, d13 and d57 are opt-in, so their statistics rows left the same file.
+
+Edited by hand (ENG-1151): `analyze`'s `schemaVersion` went from 1.0.0 to 3.0.0 in the same file.
