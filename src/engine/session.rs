@@ -82,6 +82,8 @@ pub struct View {
 /// cells").
 enum HeldTarget {
     Owned(AnalysisTarget),
+    /// A one-shot view's own, past its `prepare` ([`View::lend_target`]).
+    Lent(Arc<AnalysisTarget>),
     Shared(Arc<AnalysisTarget>),
 }
 
@@ -89,7 +91,7 @@ impl HeldTarget {
     fn get(&self) -> &AnalysisTarget {
         match self {
             HeldTarget::Owned(t) => t,
-            HeldTarget::Shared(t) => t,
+            HeldTarget::Lent(t) | HeldTarget::Shared(t) => t,
         }
     }
 
@@ -98,6 +100,7 @@ impl HeldTarget {
     fn owned(&mut self) -> &mut AnalysisTarget {
         match self {
             HeldTarget::Owned(t) => t,
+            HeldTarget::Lent(_) => panic!("a view never prepares after it lent its target"),
             HeldTarget::Shared(_) => panic!("a served view never prepares"),
         }
     }
@@ -1774,8 +1777,8 @@ impl View {
                 self.streams.clear();
             }
             Cell::TreeRead => self.tree_reads.clear(),
-            // A served view's base is the revision's: its release drops
-            // nothing of it.
+            // A served view's base is the revision's, and a lent one is read
+            // beside the view: its release drops nothing of it.
             Cell::Base => {
                 if let HeldTarget::Owned(AnalysisTarget::CrossApp(b)) = &mut self.target {
                     b.release_past_prepare();
@@ -1849,6 +1852,18 @@ impl View {
 
     pub fn target(&self) -> &AnalysisTarget {
         self.target.get()
+    }
+
+    /// A second handle on the target, for what is read off the model beside
+    /// the view (`batch::job::TargetNames`). After the view's one `prepare`,
+    /// which takes parts out of the target.
+    pub(crate) fn lend_target(self) -> (View, Arc<AnalysisTarget>) {
+        let HeldTarget::Owned(target) = self.target else {
+            panic!("a view lends its own target, once")
+        };
+        let lent = Arc::new(target);
+        let target = HeldTarget::Lent(Arc::clone(&lent));
+        (View { target, ..self }, lent)
     }
 
     pub fn model(&self) -> &Model {

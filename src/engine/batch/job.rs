@@ -11,9 +11,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 
 use crate::engine::batch::output::JobOutput;
-use crate::engine::gate::run::{ModelFailure, TargetFailure};
+use crate::engine::gate::run::{AnalysisTarget, ModelFailure, TargetFailure};
 use crate::engine::l5::digest_cli::DigestEffects;
 use crate::engine::l5::registry::RunOutput;
+use crate::engine::l5::routine_rollup::{RollupCx, RoutineNames};
 use crate::engine::l5::snapshot::{SnapshotIdentityTable, derive_identity_table};
 use crate::engine::session::{Cell, JobId, Plan, RunKey, TreeReadOut, View};
 use crate::program::inputs::{WorkspaceInputs, WorkspaceNeeds};
@@ -655,6 +656,62 @@ pub struct ViewCx<'a> {
     /// touches --field --from`'s callers, §7): `Some(None)` when its build
     /// did not finish. `None` for every other demand (not declared).
     pub(crate) sited: Option<Option<&'a crate::program::impact_graph::SitedGraph>>,
+    /// The routine names of the view's model, for a job that declares
+    /// [`Job::reads_names`]; `None` when no job on the view does.
+    pub(crate) names: Option<&'a dyn ViewNames>,
+}
+
+/// The tables of the view's routine names. They depend on nothing but the
+/// model, so every job on the view reads the same ones. A trait: a `OnceCell`
+/// of borrowed tables would make [`ViewCx`] invariant in `'a`.
+pub(crate) trait ViewNames {
+    /// `RollupCx::new` over the model and the loaded apps.
+    fn rollup(&self) -> &RollupCx<'_>;
+    /// `RoutineNames::new(model, &[])`: no app label.
+    fn bare(&self) -> &RoutineNames<'_>;
+}
+
+/// [`ViewNames`] over a view's target, each table built on first use. It
+/// borrows the target, so it can't outlive the model it describes.
+pub(crate) struct TargetNames<'t> {
+    target: &'t AnalysisTarget,
+    rollup: OnceCell<RollupCx<'t>>,
+    bare: OnceCell<RoutineNames<'t>>,
+}
+
+impl<'t> TargetNames<'t> {
+    pub(crate) fn new(target: &'t AnalysisTarget) -> TargetNames<'t> {
+        TargetNames {
+            target,
+            rollup: OnceCell::new(),
+            bare: OnceCell::new(),
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many rollup and bare tables [`TargetNames`] built on this thread.
+    pub(super) static NAME_BUILDS: std::cell::Cell<(usize, usize)> =
+        const { std::cell::Cell::new((0, 0)) };
+}
+
+impl ViewNames for TargetNames<'_> {
+    fn rollup(&self) -> &RollupCx<'_> {
+        self.rollup.get_or_init(|| {
+            #[cfg(test)]
+            NAME_BUILDS.with(|n| n.set((n.get().0 + 1, n.get().1)));
+            RollupCx::new(self.target.resolved(), &self.target.dependencies().apps)
+        })
+    }
+
+    fn bare(&self) -> &RoutineNames<'_> {
+        self.bare.get_or_init(|| {
+            #[cfg(test)]
+            NAME_BUILDS.with(|n| n.set((n.get().0, n.get().1 + 1)));
+            RoutineNames::new(self.target.resolved(), &[])
+        })
+    }
 }
 
 /// One run handed to a job (D11): the job, the allocation, its bytes.
@@ -679,6 +736,13 @@ impl<'a> ViewCx<'a> {
         self.sited.expect(
             "the sited graph was read without its declaration: set ViewNeeds::sited on the demand",
         )
+    }
+
+    /// The view's routine names. As [`ViewCx::sited`], the reference outlives
+    /// this borrow of the context.
+    pub(crate) fn names(&self) -> &'a dyn ViewNames {
+        self.names
+            .expect("the routine names were read without their declaration: Job::reads_names")
     }
 
     /// The program coverage of an analyze view.
@@ -766,6 +830,10 @@ pub trait Job {
     }
     /// One per view the job reads; empty for a job with no view.
     fn demands(&self) -> Vec<ViewDemand>;
+    /// Whether `compute` reads [`ViewCx::names`].
+    fn reads_names(&self) -> bool {
+        false
+    }
     /// Per view, after its build (D4.2): this demand's part of the plan.
     fn resolve(&self, side: SideIx, cx: &ResolveCx<'_>) -> Result<PlanPart, JobFailure>;
     /// Off the prepared view.

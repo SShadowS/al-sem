@@ -81,6 +81,8 @@ pub(crate) fn run_on_target(
     let (keys, has_tree) = (part.plan.keys(), part.plan.has_tree(JobId(0)));
     view.prepare(&Plan::merge([(JobId(0), part.plan)]));
     let mut handed = Vec::new();
+    let (mut view, lent) = view.lend_target();
+    let names = job::TargetNames::new(&lent);
     let mut cx = ViewCx {
         view: &mut view,
         inputs: &d.inputs,
@@ -92,6 +94,7 @@ pub(crate) fn run_on_target(
         carry: part.carry,
         handed: &mut handed,
         sited: None,
+        names: Some(&names),
     };
     job.compute(d.side, &mut cx)
 }
@@ -530,6 +533,14 @@ fn run_view(jobs: &[&dyn Job], on_view: &[(usize, &ViewDemand)]) -> Vec<Side> {
             last_reads.record(k, cells, runs);
         }
     }
+    // Lent only to a job that reads the names: a lent target keeps its
+    // `Cell::Base` parts, which `alsem query` releases.
+    let mut lent = None;
+    if on_view.iter().any(|(_, (j, _))| jobs[*j].reads_names()) {
+        let (v, target) = view.lend_target();
+        (view, lent) = (v, Some(target));
+    }
+    let names = lent.as_deref().map(job::TargetNames::new);
     let mut seen_jobs = HashSet::new();
     // (9) Each demand's compute, in job order.
     for (k, (i, (j, d))) in on_view.iter().enumerate() {
@@ -549,6 +560,7 @@ fn run_view(jobs: &[&dyn Job], on_view: &[(usize, &ViewDemand)]) -> Vec<Side> {
             carry: carries[k].take(),
             handed: &mut handed,
             sited: d.needs.sited.then_some(kept_sited.as_ref()),
+            names: names.as_ref().map(|n| n as &dyn job::ViewNames),
         };
         let _s = job_span(*j, jobs[*j], "compute");
         let (side, own) = capture(|| jobs[*j].compute(d.side, &mut cx));
@@ -567,6 +579,8 @@ fn run_view(jobs: &[&dyn Job], on_view: &[(usize, &ViewDemand)]) -> Vec<Side> {
     // enclosing span's self time (E12-C3, as analyze's `gate.teardown`).
     {
         let _s = pt::span("batch", "view.teardown");
+        drop(names);
+        drop(lent);
         drop(view);
         drop(fresh);
     }
@@ -685,6 +699,7 @@ mod tests {
     /// every side's result.
     struct Probe {
         demands: std::cell::RefCell<Vec<ViewDemand>>,
+        reads_names: bool,
         fail: Option<u8>,
         plan: fn() -> Plan,
         reads: Vec<crate::engine::session::Cell>,
@@ -706,6 +721,7 @@ mod tests {
                 .collect();
             Probe {
                 demands: std::cell::RefCell::new(demands),
+                reads_names: false,
                 fail: None,
                 plan: || Plan::merge(std::iter::empty()),
                 reads: vec![],
@@ -717,6 +733,9 @@ mod tests {
     impl Job for Probe {
         fn name(&self) -> &'static str {
             "probe"
+        }
+        fn reads_names(&self) -> bool {
+            self.reads_names
         }
         fn demands(&self) -> Vec<ViewDemand> {
             std::mem::take(&mut self.demands.borrow_mut())
@@ -893,6 +912,36 @@ mod tests {
             "precondition: the policy fails"
         );
         assert!(a_read.upgrade().is_none(), "the failed job kept A's read");
+    }
+
+    /// Two jobs on two views: each view's names are built once, for its own
+    /// model, and lending the target does not make the view a served one
+    /// (explain refuses a served view without its revision's indexes).
+    #[test]
+    fn the_jobs_of_a_view_share_its_names() {
+        let (a, b) = (r0("ws-d1-multi-caller"), r0("ws-d14-dead-routine"));
+        let key = |ws: &WorkspaceInputs| ViewKey::new(&ws.workspace, true, false);
+        // The side of each compute, in order.
+        let seen =std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let job = || {
+            let mut p = Probe::new(vec![(key(&a), &a), (key(&b), &b)]);
+            p.reads_names = true;
+            let seen = std::rc::Rc::clone(&seen);
+            p.compute = Box::new(move |side, cx| {
+                let (rollup, bare) = (cx.names().rollup(), cx.names().bare());
+                assert!(std::ptr::eq(rollup.model, cx.view().model()));
+                assert!(std::ptr::eq(bare.model, cx.view().model()));
+                assert!(!cx.view().is_served());
+                seen.borrow_mut().push(side.0);
+                side.0
+            });
+            p
+        };
+        let (first, second) = (job(), job());
+        job::NAME_BUILDS.set((0, 0));
+        drive_probes(&[&first, &second]);
+        assert_eq!(*seen.borrow(), [0, 0, 1, 1]);
+        assert_eq!(job::NAME_BUILDS.get(), (2, 2), "one of each per view");
     }
 
     /// #277 D6.1, D6.2: on one view, a cell or run an earlier job releases or

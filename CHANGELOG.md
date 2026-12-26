@@ -428,6 +428,14 @@ All of these are in 3.1.0 too.
   x0.73), peak memory x0.81, IR cache off. A rule that names only effects (`capability.…`) applies to every routine,
   so a policy with such a rule costs what it did, unless the rule has `facts: direct` or is a pin (`requires`).
 
+### Changed (batch: the tables of routine names are built once per model)
+
+- Every `prove`, `digest` and `explain` job of an `alsem batch` built the same tables of routine names and operations
+  again, though they depend on nothing but the model. The jobs on one model now share one copy, which is dropped with
+  that model. A batch of 40 `prove` questions took x0.95 CPU (median of 7 pairs; all 7 were below x1). Its peak
+  memory did not rise. No answer changes.
+- A single `explain --callers-context` built these tables several times; it now builds them once.
+
 ### Fixed (ENG-1099: an app loaded without source may open a page by its number)
 
 - `prove callers-intercept-errors --no-dependents` said `no` for page code although our code hands the page's
