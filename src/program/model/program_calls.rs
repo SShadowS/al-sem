@@ -2175,6 +2175,7 @@ fn convert<'a>(
             || f.call_result_record
                 .as_ref()
                 .is_some_and(|cr| !cr.table_events.is_empty())
+            || (f.page_save.as_ref()).is_some_and(|s| !s.table_events.is_empty())
     });
     let event_flow: HashMap<&RoutineNodeId, &ClassifiedEdge> =
         if table_event_edges.is_empty() && platform_event_edges.is_empty() && !dataset_events {
@@ -2448,6 +2449,28 @@ fn convert<'a>(
                 {
                     loaded_only_tables.insert(r.stable_routine_id.clone());
                 }
+                dataset_edges.extend(op_edges);
+                dataset_ops.ops.push((ri, vec![op]));
+            }
+            // ENG-1126: a page that saves its own row.
+            if let Some(save) = program_edge
+                .and_then(|ce| conv.site_facts.get(&ce.obligation_id()))
+                .and_then(|f| f.rare().page_save.as_ref())
+                && save.undecided
+            {
+                // Not even a write is sure to be possible here, so there is no operation.
+                let mut e = CallEdge::base(ix, &r.id, &cs.id, &cs.id);
+                e.dispatch_kind = DispatchKind::ImplicitTrigger;
+                e.resolution = Resolution::Unknown(
+                    crate::program::model::calls::UnknownReason::PageSaveUndecided,
+                );
+                e.unknown_method_name.clone_from(&save.changed_by);
+                dataset_edges.push(e);
+            } else if let Some(save) = program_edge
+                .and_then(|ce| conv.site_facts.get(&ce.obligation_id()))
+                .and_then(|f| f.rare().page_save.as_ref())
+            {
+                let (op, op_edges) = conv.page_save_operation(ix, r, cs, save, &event_flow, &mut c);
                 dataset_edges.extend(op_edges);
                 dataset_ops.ops.push((ri, vec![op]));
             }
@@ -4000,13 +4023,7 @@ impl<'a> Converter<'a> {
             PCallee::Member { receiver, .. } => receiver.clone(),
             _ => String::new(),
         };
-        let table_id = cr.table.as_ref().and_then(|t| match &t.key {
-            crate::program::node::ObjKey::Id(number) => Some(crate::engine::ids::encode_table_id(
-                &self.graph.apps.resolve(t.app).guid,
-                *number,
-            )),
-            crate::program::node::ObjKey::Name(_) => None,
-        });
+        let table_id = cr.table.as_ref().and_then(|t| self.table_id(t));
         let op = ModelRecordOperation {
             id: format!(
                 "{}{}",
@@ -4070,6 +4087,61 @@ impl<'a> Converter<'a> {
             edges.push(open_record_edge(ix, r, &op, &op.id));
         }
         (op, edges)
+    }
+
+    /// ENG-1126: the `Modify` of the page's own row that a saving call `cs` performs (id
+    /// `{call site}/pagesave`), with the triggers and events it may run.
+    fn page_save_operation(
+        &self,
+        ix: RoutineIx,
+        r: &ModelRoutine,
+        cs: &PCallSite,
+        save: &crate::program::resolve::page_save::PageSave,
+        event_flow: &HashMap<&RoutineNodeId, &ClassifiedEdge>,
+        c: &mut SiteCensus,
+    ) -> (ModelRecordOperation, Vec<CallEdge>) {
+        let rec = r.record_variables.iter().find(|v| v.is_implicit_rec);
+        let op = ModelRecordOperation {
+            id: format!(
+                "{}{}",
+                cs.id,
+                crate::program::model::workspace::PAGE_SAVE_OP_SUFFIX
+            ),
+            op: "Modify".to_string(),
+            record_variable_name: rec.map_or_else(|| "Rec".to_string(), |v| v.name.clone()),
+            table_id: save.table.as_ref().and_then(|t| self.table_id(t)),
+            // A page with `SourceTableTemporary` holds temporary rows.
+            temp_state: crate::program::model::workspace::OpTemp::new(
+                rec.map(|v| v.temp_state.clone()),
+            ),
+            dataset_reason: Some(format!("{} saves the page's row", cs.callee_text)),
+            ..media_import_operation(cs)
+        };
+        let mut edges = self.trigger_edges(ix, r, &op, &save.triggers, c);
+        edges.extend(self.table_event_edges(
+            ix,
+            r,
+            &op,
+            &save.table_events,
+            crate::program::table_event_guard::RaiseContext::default(),
+            event_flow,
+            c,
+        ));
+        if save.code_not_loaded {
+            edges.push(open_record_edge(ix, r, &op, &op.id));
+        }
+        (op, edges)
+    }
+
+    /// The model's id of `table`; `None` for one known by name only.
+    fn table_id(&self, table: &crate::program::node::ObjectNodeId) -> Option<String> {
+        match &table.key {
+            crate::program::node::ObjKey::Id(number) => Some(crate::engine::ids::encode_table_id(
+                &self.graph.apps.resolve(table.app).guid,
+                *number,
+            )),
+            crate::program::node::ObjKey::Name(_) => None,
+        }
     }
 
     /// ENG-21 (merged into ENG-19): whether the run at `ce` may stop before
@@ -4278,8 +4350,13 @@ impl Converter<'_> {
             .and_then(crate::program::body::features::PTempState::known_value);
         raise.record_temporary |= crate::program::body::features::known_temp_suppresses(known_temp);
         let record_not_temporary = known_temp == Some(false);
-        // ModifyAll/DeleteAll raise once per row, and the row set may be empty.
-        let fires = if matches!(op_lc.as_str(), "modifyall" | "deleteall") {
+        // ModifyAll/DeleteAll raise once per row, and the row set may be empty. A page's save
+        // raises only if the row changed (ENG-1126).
+        let fires = if matches!(op_lc.as_str(), "modifyall" | "deleteall")
+            || op
+                .id
+                .ends_with(crate::program::model::workspace::PAGE_SAVE_OP_SUFFIX)
+        {
             crate::engine::l4::combined_graph::TriggerFires::Maybe
         } else {
             crate::engine::l4::combined_graph::TriggerFires::Always

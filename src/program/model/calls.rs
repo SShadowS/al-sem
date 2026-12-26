@@ -103,6 +103,10 @@ pub enum UnknownReason {
     /// `ImplicitTrigger` edge keyed by the operation; the combined graph makes
     /// it the `record-table-unresolved` uncertainty.
     RecordTableUnresolved,
+    /// ENG-1126: a page saves its row from code, and whether the row has an unsaved change there, or
+    /// its key changed before, is not known: the save may write it and run its triggers, or do
+    /// nothing. A to-less `ImplicitTrigger` edge at the call site.
+    PageSaveUndecided,
     /// ENG-382: the call's spelling names a platform call, but the resolver could not
     /// search a scope that may declare the name: the platform call or an unknown user
     /// procedure. A to-less edge, unknown code at the site.
@@ -126,6 +130,7 @@ impl UnknownReason {
             UnknownReason::DynamicReceiver => "dynamic-receiver",
             UnknownReason::NoProgramSite => "no-program-site",
             UnknownReason::RecordTableUnresolved => "record-table-unresolved",
+            UnknownReason::PageSaveUndecided => "page-save-undecided",
             UnknownReason::BindingUndecided => "binding-undecided",
         }
     }
@@ -190,7 +195,8 @@ pub struct CallEdge {
     pub receiver_type: Option<String>,
     pub dispatch_meta: Option<DispatchMeta>,
     /// For `FrameworkMethodNotInCatalog` unknown edges: the `"Kind::method_lc"`
-    /// detail string that identifies the catalog gap. `None` on all other edges.
+    /// detail string that identifies the catalog gap. For a `PageSaveUndecided` one the called
+    /// procedure that may have changed the row, where that is why. `None` on all other edges.
     pub unknown_method_name: Option<String>,
     /// DIAGNOSTIC-only receiver shape tag for `UntrackedReceiver` /
     /// `CompoundReceiver` / `RecordTableProcedure` edges — sub-characterizes the

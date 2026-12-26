@@ -3393,6 +3393,7 @@ fn empty_entry(rid: &str) -> DigestEntryFull {
         not_checked: Default::default(),
         lost_unsaid: None,
         ops_run: Default::default(),
+        row_changed_by: Vec::new(),
     }
 }
 

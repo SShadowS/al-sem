@@ -5907,6 +5907,8 @@ mod tests {
             number: None,
             conditional: false,
             access: Some(Access::Public),
+            key_or_flow: false,
+            plain_validate: false,
         });
         let index = ResolveIndex::build(&graph);
         let routine = routine_with_locals(vec![]);
@@ -9052,6 +9054,8 @@ codeunit 50100 "C"
             number: None,
             conditional: false,
             access: Some(Access::Public),
+            key_or_flow: false,
+            plain_validate: false,
         });
         let index = ResolveIndex::build(&graph);
         let routine = routine_with_locals(vec![var_decl("Rec", "Record Customer")]);
@@ -9110,6 +9114,8 @@ codeunit 50100 "C"
             number: None,
             conditional: false,
             access: Some(Access::Public),
+            key_or_flow: false,
+            plain_validate: false,
         });
         let index = ResolveIndex::build(&graph);
         let routine = routine_with_locals(vec![
@@ -9189,6 +9195,8 @@ codeunit 50100 "C"
             number: None,
             conditional: false,
             access: Some(Access::Public),
+            key_or_flow: false,
+            plain_validate: false,
         });
         let index = ResolveIndex::build(&graph);
         let routine = routine_with_locals(vec![
@@ -9261,6 +9269,8 @@ codeunit 50100 "C"
             number: None,
             conditional: false,
             access: Some(Access::Public),
+            key_or_flow: false,
+            plain_validate: false,
         });
         let index = ResolveIndex::build(&graph);
         let routine = routine_with_locals(vec![
@@ -9820,6 +9830,8 @@ codeunit 50100 "C"
             number: None,
             conditional: false,
             access: Some(Access::Public),
+            key_or_flow: false,
+            plain_validate: false,
         });
         let customer_id = graph.objects[customer_idx].id.clone();
         let index = ResolveIndex::build(&graph);
@@ -9869,6 +9881,8 @@ codeunit 50100 "C"
             number: None,
             conditional: false,
             access: Some(Access::Public),
+            key_or_flow: false,
+            plain_validate: false,
         });
         let index = ResolveIndex::build(&graph);
         let routine = routine_with_locals(vec![]);
@@ -9918,6 +9932,8 @@ codeunit 50100 "C"
             number: None,
             conditional: false,
             access: Some(Access::Public),
+            key_or_flow: false,
+            plain_validate: false,
         });
         let index = ResolveIndex::build(&graph);
         let routine = routine_with_locals(vec![]);
@@ -9961,6 +9977,8 @@ codeunit 50100 "C"
             number: None,
             conditional: false,
             access: Some(Access::Public),
+            key_or_flow: false,
+            plain_validate: false,
         });
         let mut ext_obj = make_object_node(
             app,
@@ -9975,6 +9993,8 @@ codeunit 50100 "C"
             number: None,
             conditional: false,
             access: Some(Access::Public),
+            key_or_flow: false,
+            plain_validate: false,
         });
         graph.objects.push(ext_obj);
         graph.objects.sort_by(|a, b| a.id.cmp(&b.id));
@@ -10042,6 +10062,8 @@ codeunit 50100 "C"
             number: None,
             conditional: false,
             access: Some(Access::Public),
+            key_or_flow: false,
+            plain_validate: false,
         });
         let index = ResolveIndex::build(&graph);
         let routine = routine_with_locals(vec![]);
@@ -10090,6 +10112,8 @@ codeunit 50100 "C"
             number: None,
             conditional: false,
             access: Some(Access::Public),
+            key_or_flow: false,
+            plain_validate: false,
         });
         let index = ResolveIndex::build(&graph);
         let routine = routine_with_locals(vec![]);
@@ -10162,6 +10186,8 @@ codeunit 50100 "C"
             number: None,
             conditional: false,
             access: Some(Access::Public),
+            key_or_flow: false,
+            plain_validate: false,
         });
         let index = ResolveIndex::build(&graph);
         let routine = routine_with_locals(vec![]);
@@ -10216,6 +10242,8 @@ codeunit 50100 "C"
             number: None,
             conditional: false,
             access: Some(Access::Public),
+            key_or_flow: false,
+            plain_validate: false,
         });
         let customer_id = graph.objects[customer_idx].id.clone();
         graph
@@ -10276,6 +10304,8 @@ codeunit 50100 "C"
             number: None,
             conditional: false,
             access: Some(Access::Public),
+            key_or_flow: false,
+            plain_validate: false,
         });
         let mut page = make_object_node(
             w,
@@ -10386,6 +10416,8 @@ codeunit 50100 "C"
             number: None,
             conditional: false,
             access: Some(Access::Public),
+            key_or_flow: false,
+            plain_validate: false,
         });
         let index = ResolveIndex::build(&graph);
         let routine = routine_with_locals(vec![]);
@@ -10428,6 +10460,8 @@ codeunit 50100 "C"
             number: None,
             conditional: false,
             access: Some(Access::Public),
+            key_or_flow: false,
+            plain_validate: false,
         });
         let index = ResolveIndex::build(&graph);
         let routine = routine_with_locals(vec![]);
@@ -10471,6 +10505,8 @@ codeunit 50100 "C"
             number: None,
             conditional: false,
             access: Some(Access::Public),
+            key_or_flow: false,
+            plain_validate: false,
         });
         let customer_id = graph.objects[customer_idx].id.clone();
         // `make_routine_node`'s name arg mirrors `RoutineDecl.name` (already
@@ -10539,6 +10575,8 @@ codeunit 50100 "C"
             number: None,
             conditional: false,
             access: Some(Access::Public),
+            key_or_flow: false,
+            plain_validate: false,
         });
         let customer_id = graph.objects[customer_idx].id.clone();
         graph
@@ -10954,6 +10992,8 @@ codeunit 50100 "C"
             number: None,
             conditional: false,
             access: Some(Access::Public),
+            key_or_flow: false,
+            plain_validate: false,
         });
         let index = ResolveIndex::build(&graph);
         let routine = routine_with_locals(vec![]);
@@ -10989,6 +11029,8 @@ codeunit 50100 "C"
             number: None,
             conditional: false,
             access: Some(Access::Public),
+            key_or_flow: false,
+            plain_validate: false,
         });
         let mut ext_obj = make_object_node(
             app,
@@ -11003,6 +11045,8 @@ codeunit 50100 "C"
             number: None,
             conditional: false,
             access: Some(Access::Public),
+            key_or_flow: false,
+            plain_validate: false,
         });
         graph.objects.push(ext_obj);
         graph.objects.sort_by(|a, b| a.id.cmp(&b.id));
@@ -11059,6 +11103,8 @@ codeunit 50100 "C"
             number: None,
             conditional: false,
             access: Some(Access::Public),
+            key_or_flow: false,
+            plain_validate: false,
         });
         let customer_id = graph.objects[customer_idx].id.clone();
         graph
@@ -11127,6 +11173,8 @@ codeunit 50100 "C"
             number: None,
             conditional: false,
             access: Some(Access::Public),
+            key_or_flow: false,
+            plain_validate: false,
         });
         let index = ResolveIndex::build(&graph);
         let routine = routine_with_locals(vec![]);
@@ -11170,6 +11218,8 @@ codeunit 50100 "C"
             number: None,
             conditional: false,
             access: Some(Access::Public),
+            key_or_flow: false,
+            plain_validate: false,
         });
         let customer_id = graph.objects[customer_idx].id.clone();
         let index = ResolveIndex::build(&graph);
@@ -11213,6 +11263,8 @@ codeunit 50100 "C"
             number: None,
             conditional: false,
             access: Some(Access::Public),
+            key_or_flow: false,
+            plain_validate: false,
         });
         let index = ResolveIndex::build(&graph);
         let routine = routine_with_locals(vec![]);

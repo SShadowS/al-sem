@@ -3051,6 +3051,8 @@ mod tests {
                 number: None,
                 conditional: false,
                 access: Some(Access::Public),
+                key_or_flow: false,
+                plain_validate: false,
             });
         let idx = ResolveIndex::build(&graph);
         let from_obj = graph
@@ -3069,6 +3071,8 @@ mod tests {
                 number: None,
                 conditional: false,
                 access: Some(Access::Public),
+                key_or_flow: false,
+                plain_validate: false,
             })
         );
     }
@@ -3085,6 +3089,8 @@ mod tests {
                 number: None,
                 conditional: false,
                 access: Some(Access::Public),
+                key_or_flow: false,
+                plain_validate: false,
             });
         let idx = ResolveIndex::build(&graph);
         let from_obj = graph
@@ -3114,6 +3120,8 @@ mod tests {
             number: None,
             conditional: false,
             access: Some(Access::Public),
+            key_or_flow: false,
+            plain_validate: false,
         });
         let idx = ResolveIndex::build(&graph);
         // Referencing object lives in App A — sees both Customer (its dep,
@@ -3135,6 +3143,8 @@ mod tests {
                 number: None,
                 conditional: false,
                 access: Some(Access::Public),
+                key_or_flow: false,
+                plain_validate: false,
             }),
             "an extension field visible in from_object's closure must fold into the base scope"
         );
@@ -3154,6 +3164,8 @@ mod tests {
             number: None,
             conditional: false,
             access: Some(Access::Public),
+            key_or_flow: false,
+            plain_validate: false,
         });
         let idx = ResolveIndex::build(&graph);
         // Referencing object lives in App B — App B does NOT depend on App A
@@ -3192,6 +3204,8 @@ mod tests {
                 number: None,
                 conditional: false,
                 access: Some(Access::Public),
+                key_or_flow: false,
+                plain_validate: false,
             });
         find_obj_mut(&mut graph, &ext_id).fields.push(FieldNode {
             name_lc: "dup field".into(),
@@ -3199,6 +3213,8 @@ mod tests {
             number: None,
             conditional: false,
             access: Some(Access::Public),
+            key_or_flow: false,
+            plain_validate: false,
         });
         let idx = ResolveIndex::build(&graph);
         let from_obj = graph
@@ -3232,6 +3248,8 @@ mod tests {
             number: None,
             conditional: false,
             access: Some(Access::Public),
+            key_or_flow: false,
+            plain_validate: false,
         });
         obj.fields.push(FieldNode {
             name_lc: "no.".into(),
@@ -3239,6 +3257,8 @@ mod tests {
             number: None,
             conditional: false,
             access: Some(Access::Public),
+            key_or_flow: false,
+            plain_validate: false,
         });
         let idx = ResolveIndex::build(&graph);
         let from_obj = graph
@@ -3257,6 +3277,8 @@ mod tests {
                 number: None,
                 conditional: false,
                 access: Some(Access::Public),
+                key_or_flow: false,
+                plain_validate: false,
             }),
             "an identical (object, name, type) duplicate must dedupe to one candidate, not decline"
         );
@@ -3277,6 +3299,8 @@ mod tests {
                 number: None,
                 conditional,
                 access: Some(access),
+                key_or_flow: false,
+                plain_validate: false,
             });
         }
         let idx = ResolveIndex::build(&graph);

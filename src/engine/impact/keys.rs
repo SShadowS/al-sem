@@ -127,7 +127,10 @@ use crate::program::model::workspace::{Model, ModelRoutine};
 /// a temporary record no longer reaches a subscriber that exits on one, so its effects may shrink.
 /// 35 (ENG-1100): a `Dictionary` call behind its own `ContainsKey` raises nothing, so such an
 /// error key goes.
-pub const SUMMARY_SCHEMA: u32 = 35;
+/// 36 (ENG-1126): a page that saves its changed row from code runs its modify triggers and writes
+/// the row, so a routine's effects may grow, or its coverage gets `page-save-undecided`. It also covers
+/// ENG-1134: some caught errors may be collected now, so an `ERROR_THROW||configured` key may appear or go.
+pub const SUMMARY_SCHEMA: u32 = 36;
 
 /// One own site of a key.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

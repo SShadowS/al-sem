@@ -316,6 +316,8 @@ fn alias_capped_by(kind: &str) -> &'static [&'static str] {
         "unreadable-event-subscriber" => &["dynamic-dispatch"],
         // ENG-06: a record op on a table not known may run any table's triggers.
         "record-table-unresolved" => &["dynamic-dispatch"],
+        // ENG-1126: a page's save that may run its triggers or nothing.
+        crate::engine::l4::combined_graph::PAGE_SAVE_UNDECIDED => &["dynamic-dispatch"],
         // ENG-593: code the parser lost may run here.
         "source-lost" => &["parse-incomplete"],
         // ENG-312 4b: an object run whose expressions the engine does not follow.
@@ -511,6 +513,7 @@ mod tests {
             ("member-not-found", vec!["unresolved-call"]),
             ("unresolved-call", vec!["unresolved-call"]),
             ("record-table-unresolved", vec!["dynamic-dispatch"]),
+            ("page-save-undecided", vec!["dynamic-dispatch"]),
             ("unreadable-event-subscriber", vec!["dynamic-dispatch"]),
             ("parse-incomplete", vec!["parse-incomplete"]),
             ("source-lost", vec!["parse-incomplete"]),

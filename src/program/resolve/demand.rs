@@ -60,6 +60,9 @@ pub fn cross_app_demand(primary: AppRef, graph: &ProgramGraph, edges: EdgeView<'
             if let Some(cr) = &f.call_result_record {
                 return Some((ob, (&cr.triggers[..], &cr.table_events[..])));
             }
+            if let Some(save) = &f.page_save {
+                return Some((ob, (&save.triggers[..], &save.table_events[..])));
+            }
             // ENG-828: a page run's parts' triggers (never on a record operation).
             if !f.part_triggers.is_empty() {
                 return Some((ob, (&f.part_triggers[..], &[][..])));

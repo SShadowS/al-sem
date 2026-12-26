@@ -189,7 +189,7 @@ fn kinds(r: &Value) -> Vec<String> {
         .collect()
 }
 
-/// Proofs (each red, in `record_table_unresolved_in_region`): the check not called, the
+/// Proofs (each red, in `unknown_triggers_in_region`): the check not called, the
 /// first row says `no`; the region-site match off, the site row says `no`; the cone match
 /// off, the callee and trigger rows say `no`; the root's whole cone read as the region,
 /// both `no` rows say `unknown`. `check_complete`'s `operation_sites` loop off, the case-label
@@ -283,7 +283,7 @@ fn with_no_region_a_write_in_the_cone_blocks() {
 
 /// sol r1, finding 1: the route runs through dependency code (`U Dep.Seg` raises A's event,
 /// writes on a table not known, raises B's event). The model keeps no calls of it, so its
-/// coverage decides. Proof: the route-routine clause in `record_table_unresolved_in_region`
+/// coverage decides. Proof: the route-routine clause in `unknown_triggers_in_region`
 /// removed, this says `no`. Fable r2, N2: `SegCase` has the write in a `case` label; the
 /// route's region between the two raises still names `SegCase` (a separate set of route
 /// routines with an unplaced site, not read, left this green, so it was not added).

@@ -697,6 +697,10 @@ fn fallback_hole(reasons: &[String]) -> String {
             crate::engine::l4::combined_graph::CALL_VARIES_BY_BUILD,
             "call that varies by build",
         ),
+        (
+            crate::engine::l4::combined_graph::PAGE_SAVE_UNDECIDED,
+            "page save of a row that may have no change",
+        ),
     ] {
         if reasons.iter().any(|r| r == reason) {
             return text.to_string();
