@@ -3334,8 +3334,27 @@ fn literal_reach_entries(pass: &LiteralPass<'_>, entries: &mut [DigestEntryResul
                 live.as_ref().map(|live| (reach, live)),
             );
         }
+        // ENG-1104: on code's edges; what an arm writes is a conditional row's to say. Read for a row
+        // on a caller's record alone.
+        let on_a_callers = |e: &crate::engine::l5::digest::DigestEffectResult| {
+            matches!(e.temp_state, Some(SnapTempState::ParameterDependent { .. }))
+                && matches!(
+                    e.effect_type.as_str(),
+                    "DB_INSERT" | "DB_MODIFY" | "DB_DELETE"
+                )
+        };
+        let asked = (asks.iter()).any(|q| matches!(q, ProveQuestion::WritesTable { .. }));
+        let writes = ((asked || code.is_some()) && entry.effects.iter().any(on_a_callers))
+            .then(|| reach.writes_run(&entry.routine_id, &tree.pd_solution))
+            .flatten();
         // ENG-762: every code row is ruled now, so the conditional list becomes final.
-        crate::engine::l5::digest::promote_conditional(entry, &escapes, tree, promote_idx);
+        crate::engine::l5::digest::promote_conditional(
+            entry,
+            &escapes,
+            writes.as_ref(),
+            tree,
+            promote_idx,
+        );
         // ENG-762: and the places of every effect that only an arm reaches.
         let open = code.is_some().then(|| {
             use crate::engine::l5::literal_reach::OpenTree;
@@ -3389,6 +3408,7 @@ fn literal_reach_entries(pass: &LiteralPass<'_>, entries: &mut [DigestEntryResul
         if let Some(tree) = every {
             entry.ops_run = uncut.ops_run(tree, open.as_ref());
         }
+        entry.ops_run.writes = writes;
         // A listed witness path that cannot run is not evidence: drop it.
         // When none is left for a still-reachable effect, a live path exists
         // that was not listed.
@@ -5959,9 +5979,14 @@ impl Job for DigestJob<'_> {
                 &ProveQuestion::of_tables(&self.writes_tables),
             )
         };
+        let mut reads = vec![Cell::Det, Cell::L4, Cell::Effects];
+        // ENG-1104: ... and the relation's typed edges.
+        if !self.writes_tables.is_empty() {
+            reads.push(Cell::Rel);
+        }
         Ok(PlanPart {
             plan,
-            reads: vec![Cell::Det, Cell::L4, Cell::Effects],
+            reads,
             carry: Some(Box::new(changed_roots)),
         })
     }
@@ -6025,6 +6050,8 @@ fn digest_view(
     let changed_roots: ChangedRootsResult = cx.take_carry();
     let dependencies = cx.view().target().dependencies();
     let key = cx.keys()[0].clone();
+    // ENG-1104: a table answer reads them after the run let the relation go.
+    let edges = (!writes_tables.is_empty()).then(|| Arc::clone(cx.view().rel().cone_shared()));
     let (diagnostics_json, tx_ctx_map) = finish_default_run(cx, &key);
     let mut effects = if cx.has_tree() {
         cx.take_effects()
@@ -6062,6 +6089,7 @@ fn digest_view(
     // W2-2 gap (a): `--writes-table`, prove's own answer per root.
     let table_answers = crate::engine::l5::prove::table_answers(
         resolved,
+        edges.as_deref().map_or(&[], Vec::as_slice),
         &temp_states,
         &entries,
         &cones,

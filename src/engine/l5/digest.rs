@@ -4724,9 +4724,11 @@ impl ConditionalEffect {
 /// An effect with no code row in the entry (a commit that `[CommitBehavior]` suppresses on
 /// every code route) is promoted too: no code row answers for it. Reads are the exception:
 /// their rows exist only under `--include-reads`, so a read needs a ruled-out row.
+/// `writes`: code's single writes (ENG-1104); `None`: not known.
 pub(crate) fn promote_conditional<'t>(
     entry: &mut DigestEntryResult,
     escapes: &[String],
+    writes: Option<&crate::engine::l5::literal_reach::WritesRun>,
     snap: &'t CapabilitySnapshot,
     idx: &std::sync::OnceLock<FingerprintIndexes<'t>>,
 ) {
@@ -4741,6 +4743,10 @@ pub(crate) fn promote_conditional<'t>(
         .and_then(|s| s.also_code.as_deref())
         .unwrap_or(&none);
     let some_in_code = std::cell::Cell::new(false);
+    let stored_in_code = |ty: &str, table: &str| {
+        let of = writes.and_then(|w| w.get(table));
+        of.is_some_and(|of| of.iter().any(|(t, i)| *t == ty && i.is_none()))
+    };
     // The entry's code rows of one effect: (any row, any that still answers).
     let rows = |ty: &str, resource: Option<&str>| -> (bool, bool) {
         let mut found = (false, false);
@@ -4755,6 +4761,19 @@ pub(crate) fn promote_conditional<'t>(
                 None => (ty != "COMMIT" || detail != Some(RUN_COMMIT), false),
                 // The class holds physical table effects only.
                 Some(_) if is_known_temp_state(e.temp_state.as_ref()) => (false, false),
+                // ENG-1104: nor a write made only on a caller's record, which may be temporary; the
+                // fold leaves it out too (`x_physical_writes`). The row's state may hide a stored
+                // record's write, so the single writes say it.
+                Some(r)
+                    if ty != "DB_READ"
+                        && matches!(
+                            e.temp_state,
+                            Some(SnapTempState::ParameterDependent { .. })
+                        )
+                        && !stored_in_code(ty, r) =>
+                {
+                    (false, false)
+                }
                 Some(r) if e.boundary_group => (
                     e.group_resources.iter().any(|(id, _)| id == r),
                     e.dead_group_resources.iter().any(|id| id == r),

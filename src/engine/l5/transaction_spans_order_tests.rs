@@ -1205,6 +1205,70 @@ codeunit 50191 "TO Sub"
     );
 }
 
+/// ENG-1074: a subscriber that may exit at its own guard runs the target once or not at all, so
+/// the span is read as narrowly as without the guard; one that may be bound manually may run it
+/// once per instance.
+#[test]
+fn only_a_manual_binding_makes_a_subscriber_fire_more_than_once() {
+    let subscriber = |instance: &str| {
+        format!(
+            r#"{TABLE_F}
+codeunit 50191 "TO Sub"
+{{
+    {instance}
+    [EventSubscriber(ObjectType::Table, Database::"TO F", 'OnAfterModifyEvent', '', false, false)]
+    local procedure AfterModify(var Rec: Record "TO F"; RunTrigger: Boolean)
+    var
+        W: Codeunit "TO Work";
+    begin
+        if not RunTrigger then
+            exit;
+        W.Root();
+    end;
+}}
+"#
+        )
+    };
+    let (automatic, manual) = (
+        subscriber(""),
+        subscriber("EventSubscriberInstance = Manual;"),
+    );
+    // Whether RunTrigger is true is not known at the raise.
+    let caller = "F.Modify(F.IsEmpty()); {GAP}";
+    assert!(root_span_coverage("", caller, &automatic), "a guard");
+    assert!(!root_span_coverage("", caller, &manual), "a binding");
+    let in_loop = "repeat F.Modify(F.IsEmpty()); {GAP} until F.IsEmpty();";
+    assert!(!root_span_coverage("", in_loop, &automatic), "a loop");
+}
+
+/// ENG-1074: an XmlPort import inserts one record per row, so its table's subscriber runs the
+/// target once per row; one written-out `Insert` runs it once.
+#[test]
+fn an_import_makes_a_subscriber_fire_once_per_row() {
+    let extra = format!(
+        r#"{TABLE_F}
+codeunit 50191 "TO Sub"
+{{
+    [EventSubscriber(ObjectType::Table, Database::"TO F", 'OnAfterInsertEvent', '', false, false)]
+    local procedure AfterInsert(var Rec: Record "TO F")
+    var
+        W: Codeunit "TO Work";
+    begin
+        W.Root();
+    end;
+}}
+xmlport 50190 "TO Imp"
+{{
+    Direction = Import;
+    schema {{ textelement(Root) {{ tableelement(FEl; "TO F") {{ fieldelement(No; FEl."No.") {{ }} }} }} }}
+}}
+"#
+    );
+    assert!(root_span_coverage("", "F.Insert(); {GAP}", &extra), "once");
+    let import = "Xmlport.Import(Xmlport::\"TO Imp\", InS); {GAP}";
+    assert!(!root_span_coverage("", import, &extra), "once per row");
+}
+
 /// Card row 5: a reverse walk cut at `MAX_DEPTH` may have missed a caller that runs the
 /// target again, so a span whose walk was cut is not trusted to fire once.
 ///

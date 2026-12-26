@@ -1,8 +1,8 @@
 //! ENG-345: whether a platform call raises an error by itself, one class per builtin, the ONE
 //! home of it. `program::model::call_raises` reads a call's arguments by it.
 //!
-//! Measured on BC 28.4 (Linux), each call with input that fits and input that does not. Not
-//! measured on Windows.
+//! Measured on BC 28 on Linux and on Windows, with the same results, each call with input that
+//! fits and input that does not. Calls to a refused address: on Linux only.
 
 use super::edge::BuiltinId;
 
@@ -216,7 +216,9 @@ pub fn builtin_raise_class(b: &BuiltinId) -> Option<RaiseClass> {
         }
         ("Dictionary", "add" | "get") => C::Value,
         ("Dictionary", "remove" | "set") => C::Never,
-        ("Dictionary", "containskey" | "count" | "keys" | "values") => C::NotMeasured,
+        // Raises for a text key that is too long (measured on Windows).
+        ("Dictionary", "containskey") => C::Language,
+        ("Dictionary", "count" | "keys" | "values") => C::NotMeasured,
 
         ("IsolatedStorage", "get") => C::Value,
         ("IsolatedStorage", "contains" | "delete" | "set" | "setencrypted") => C::NotMeasured,

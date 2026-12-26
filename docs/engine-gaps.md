@@ -69,8 +69,9 @@ then report an undecided record at `info`, unless a known caller passes a real o
 the receiver is a record var/param (incl. promoted globals) or implicit `Rec`/`xRec`,
 `L3Routine.entry_temp_guard_receiver` is set at L3 assembly and a new override pass in
 `record_types.rs` upgrades that receiver's ops + record var to `Known(true)`. Any
-deviation (guard not first, nested table guard, non-negated condition, exit-not-Error)
-→ untouched → fires. Tests: `tests/gap_g2_runtime_temp.rs`. No in-repo golden moved by
+deviation (guard not first, nested table guard, non-negated condition, another branch)
+→ untouched → fires. Since ENG-1090 `exit;` and `exit(<literal>)` count as `Error(...)` does here,
+not in (1); calls that hand the receiver on are temporary too; a `RecordRef` has no guard. Tests: `tests/gap/gap_g2_runtime_temp.rs`. No in-repo golden moved by
 this change (no fixture contains an IsTemporary guard); the CDO-run rebaseline remains
 with the consolidated rebaseline task.
 

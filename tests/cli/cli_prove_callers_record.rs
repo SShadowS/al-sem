@@ -453,6 +453,233 @@ codeunit 50752 "CR Asks"
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// ENG-1090: a routine that leaves at once unless its record is temporary writes no stored table, whoever
+/// hands it what. The caller goes on after the `exit`, so its own write of the same record stays.
+#[test]
+fn a_stored_record_handed_to_a_routine_that_exits_for_it_is_not_written() {
+    let source = |guard: &str| {
+        format!(
+            r#"
+table 50750 "CR Rec"
+{{
+    fields {{ field(1; K; Integer) {{ }} }}
+    keys {{ key(PK; K) {{ }} }}
+}}
+codeunit 50751 "CR Callers"
+{{
+    procedure Fill(var X: Record "CR Rec")
+    begin
+        {guard}
+        X.Insert();
+    end;
+
+    procedure Stored()
+    var
+        S: Record "CR Rec";
+    begin
+        Fill(S);
+    end;
+
+    procedure StoredAndItsOwn()
+    var
+        S: Record "CR Rec";
+    begin
+        Fill(S);
+        S.Insert();
+    end;
+}}
+"#
+        )
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let ws = workspace(dir.path());
+    let mut wrong = Vec::new();
+    for (guard, fill, stored) in [
+        ("if not X.IsTemporary() then exit;", "no", "no"),
+        // Every caller hands `Fill` a stored record.
+        ("", "yes", "yes"),
+    ] {
+        std::fs::write(dir.path().join("ws/src/a.al"), source(guard)).unwrap();
+        for (routine, want) in [
+            ("Fill", fill),
+            ("Stored", stored),
+            ("StoredAndItsOwn", "yes"),
+        ] {
+            let of = format!("CR Callers::{routine}");
+            let v = alsem_json(&["prove", &ws, &of, "writes-table:CR Rec"]);
+            let got = v["payload"]["result"]["answer"].as_str();
+            if got != Some(want) {
+                wrong.push(format!("{guard:?} {routine}: {got:?}, want {want}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// ENG-1090: what the guarded routine hands on is temporary, as an argument or as a call's own record.
+/// `Put` itself also gets a stored record from another caller, and still writes that one.
+#[test]
+fn a_guarded_routine_hands_on_a_temporary_record() {
+    let source = |guard: &str| {
+        format!(
+            r#"
+table 50750 "CR Rec"
+{{
+    fields {{ field(1; K; Integer) {{ }} }}
+    keys {{ key(PK; K) {{ }} }}
+
+    procedure PutItself()
+    begin
+        Rec.Insert();
+    end;
+
+    procedure PutsItself()
+    begin
+        {}
+        PutItself();
+    end;
+
+    procedure GuardsAnother(var X: Record "CR Rec")
+    begin
+        {guard}
+        PutItself();
+    end;
+}}
+codeunit 50751 "CR Callers"
+{{
+    procedure Put(var R: Record "CR Rec")
+    begin
+        R.Insert();
+    end;
+
+    procedure Argument(var X: Record "CR Rec")
+    begin
+        {guard}
+        Put(X);
+    end;
+
+    procedure Receiver(var X: Record "CR Rec")
+    begin
+        {guard}
+        X.PutItself();
+    end;
+
+    procedure Another(var X: Record "CR Rec")
+    var
+        Own: Record "CR Rec";
+    begin
+        {guard}
+        Put(Own);
+    end;
+
+    procedure Quoted(var "My Rec": Record "CR Rec")
+    begin
+        {quoted}
+        Put("my Rec");
+        "My REC".PutItself();
+    end;
+
+    procedure StoredQuoted()
+    var
+        S: Record "CR Rec";
+    begin
+        Quoted(S);
+    end;
+
+    procedure Refuses(var X: Record "CR Rec")
+    begin
+        if not X.IsTemporary() then
+            Error(Refused(X));
+    end;
+
+    procedure Refused(var Y: Record "CR Rec"): Text
+    begin
+        Y.Insert();
+        Commit();
+        exit('refused');
+    end;
+
+    procedure StoredRefused()
+    var
+        S: Record "CR Rec";
+    begin
+        Refuses(S);
+    end;
+
+    procedure StoredBesideAnother()
+    var
+        S: Record "CR Rec";
+        TempB: Record "CR Rec" temporary;
+    begin
+        S.GuardsAnother(TempB);
+    end;
+
+    procedure StoredArgument()
+    var
+        S: Record "CR Rec";
+    begin
+        Argument(S);
+    end;
+
+    procedure StoredReceiver()
+    var
+        S: Record "CR Rec";
+    begin
+        Receiver(S);
+    end;
+
+    procedure StoredBareCall()
+    var
+        S: Record "CR Rec";
+    begin
+        S.PutsItself();
+    end;
+
+    procedure StoredPut()
+    var
+        S: Record "CR Rec";
+    begin
+        Put(S);
+    end;
+}}
+"#,
+            guard.replace("X.", "Rec."),
+            quoted = guard.replace("X.", "\"MY Rec\".")
+        )
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let ws = workspace(dir.path());
+    let mut wrong = Vec::new();
+    for (guard, handed_on) in [
+        ("if not X.IsTemporary() then exit;", "no"),
+        ("if not X.IsTemporary() then Error('stored');", "no"),
+        ("", "yes"),
+    ] {
+        std::fs::write(dir.path().join("ws/src/a.al"), source(guard)).unwrap();
+        for (routine, want) in [
+            ("StoredArgument", handed_on),
+            ("StoredReceiver", handed_on),
+            ("StoredBareCall", handed_on),
+            ("StoredQuoted", handed_on),
+            ("Another", "yes"),
+            // The guard is on `X`; the bare call runs on the table's own record.
+            ("StoredBesideAnother", "yes"),
+            // The call stands in the guard's own `Error`: it runs for a stored record only.
+            ("StoredRefused", "yes"),
+            ("StoredPut", "yes"),
+            ("Put", "yes"),
+        ] {
+            let of = format!("CR Callers::{routine}");
+            let v = alsem_json(&["prove", &ws, &of, "writes-table:CR Rec"]);
+            let got = v["payload"]["result"]["answer"].as_str();
+            if got != Some(want) {
+                wrong.push(format!("{guard:?} {routine}: {got:?}, want {want}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// Each routine is asked for the subscriber's write of another table and for its commit.
 #[test]
 fn a_subscriber_that_leaves_for_a_temporary_record_follows_the_callers_record() {

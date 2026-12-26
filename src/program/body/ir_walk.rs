@@ -743,6 +743,10 @@ struct SpineCtx<'a> {
     /// (`program::resolve::full::FileBindings`): the parens-less value reads it kept
     /// as calls (walked as zero-argument calls), and (ENG-80) the bare-call verdicts.
     parenless_calls: &'a crate::program::resolve::full::FileBindings,
+    object_idx: usize,
+    routine: &'a RoutineDecl,
+    /// ENG-1100: the calls [`super::checked_key`] found safe so far.
+    key_checked: HashSet<ExprId>,
     scope: &'a Scope,
     routine_id: &'a str,
     source: &'a str,
@@ -1359,9 +1363,30 @@ impl<'a> SpineCtx<'a> {
             }
         }
 
-        for item in &self.file.ir.block(bid).items {
+        for (at, item) in items.iter().enumerate() {
             match item {
-                BlockItem::Stmt(s) => self.walk_stmt(*s),
+                BlockItem::Stmt(s) => {
+                    // In a `with`, a bare name may be one of its record's.
+                    if self.implicit.len() == 1 {
+                        // Elsewhere a field of the object's record hides a global (alc).
+                        let o = &self.file.objects[self.object_idx];
+                        let globals = match o.kind {
+                            ObjectKind::Table => &o.globals[..],
+                            ObjectKind::Codeunit if !self.implicit[0].is_record => &o.globals[..],
+                            _ => &[],
+                        };
+                        super::checked_key::note_checked(
+                            self.file,
+                            self.source,
+                            self.routine,
+                            globals,
+                            self.parenless_calls,
+                            (bid, at),
+                            &mut self.key_checked,
+                        );
+                    }
+                    self.walk_stmt(*s);
+                }
                 BlockItem::Preproc(g) => {
                     for b in &g.branches {
                         self.walk_block(*b);
@@ -1967,7 +1992,9 @@ impl<'a> SpineCtx<'a> {
                     true => names_in(self.raw(&e.origin)),
                     false => Vec::new(),
                 };
+                let key_checked = self.key_checked.contains(&eid);
                 let rare = (implicit_receiver.is_some()
+                    || key_checked
                     || !ternary_holders.is_empty()
                     || !varying_names.is_empty()
                     || under_with
@@ -1981,6 +2008,7 @@ impl<'a> SpineCtx<'a> {
                         unmodelled_table_write: false,
                         own_run: None,
                         raises: None,
+                        key_checked,
                         loop_condition,
                         varying_names,
                     })
@@ -2200,6 +2228,9 @@ pub fn walk_spine(
     let mut ctx = SpineCtx {
         file,
         parenless_calls,
+        object_idx,
+        routine,
+        key_checked: HashSet::new(),
         scope: &scope,
         routine_id,
         source,
@@ -3676,14 +3707,7 @@ pub(crate) fn error_readings(
         return out;
     };
     let ir = &file.ir;
-    let proof = TextProof {
-        file,
-        object_idx,
-        routine,
-        bindings,
-        locals_complete: ir.locals_complete(body),
-        globals_complete: ir.globals_complete(body),
-    };
+    let proof = TextProof::new(file, object_idx, routine, body, bindings);
     let mut stack = vec![body];
     while let Some(bid) = stack.pop() {
         for item in &ir.block(bid).items {
@@ -3714,14 +3738,7 @@ pub(crate) fn error_readings(
             {
                 PlatformVerdict::Declared => continue,
                 PlatformVerdict::Undecided => ErrorReading::MayRaise(Unproven::Binding),
-                PlatformVerdict::Platform if ir.call_is_tainted(*e) => {
-                    ErrorReading::MayRaise(Unproven::BuildVarying)
-                }
-                PlatformVerdict::Platform => match args.as_slice() {
-                    [] => ErrorReading::MayRaise(Unproven::Text),
-                    [a] if !proof.proves_text(*a) => ErrorReading::MayRaise(Unproven::Text),
-                    _ => ErrorReading::Terminates,
-                },
+                PlatformVerdict::Platform => proof.platform_error(*e, args),
             };
             out.insert(*e, reading);
         }
@@ -3770,7 +3787,36 @@ struct TextProof<'a> {
     globals_complete: bool,
 }
 
-impl TextProof<'_> {
+impl<'a> TextProof<'a> {
+    fn new(
+        file: &'a AlFile,
+        object_idx: usize,
+        routine: &'a RoutineDecl,
+        body: BlockId,
+        bindings: &'a crate::program::resolve::full::FileBindings,
+    ) -> Self {
+        TextProof {
+            file,
+            object_idx,
+            routine,
+            bindings,
+            locals_complete: file.ir.locals_complete(body),
+            globals_complete: file.ir.globals_complete(body),
+        }
+    }
+
+    /// What `call`, the platform's `Error` with `args`, does.
+    fn platform_error(&self, call: ExprId, args: &[ExprId]) -> ErrorReading {
+        match args {
+            _ if self.file.ir.call_is_tainted(call) => {
+                ErrorReading::MayRaise(Unproven::BuildVarying)
+            }
+            [] => ErrorReading::MayRaise(Unproven::Text),
+            [a] if !self.proves_text(*a) => ErrorReading::MayRaise(Unproven::Text),
+            _ => ErrorReading::Terminates,
+        }
+    }
+
     fn proves_text(&self, a: ExprId) -> bool {
         use crate::program::resolve::full::PlatformVerdict;
         // The catalog functions rule 2 accepts as a Text argument (a subset of
@@ -4717,11 +4763,13 @@ fn ir_istemporary_receiver(file: &AlFile, eid: ExprId, bare_is_rec: bool) -> Opt
 /// The receiver of an `if not <X>.IsTemporary[()] then Error(...)` (or
 /// `<X>.IsTemporary = false`) guard STATEMENT — `<X>` a bare identifier, the
 /// then-branch a single PARENFUL `Error(...)` call. Mirrors `is_temporary_error_guard`.
-/// `bare_is_rec`: see [`ir_istemporary_receiver`].
-fn ir_is_temporary_error_guard(
+/// `bare_is_rec`: see [`ir_istemporary_receiver`]. `or_exit` (ENG-1090): `exit;` and `exit(<literal>)`
+/// count too. Any other value may work on the stored record: `exit(X.Delete())`.
+fn ir_is_temporary_guard(
     file: &AlFile,
     sid: al_syntax::ir::StmtId,
     bare_is_rec: bool,
+    or_exit: bool,
 ) -> Option<String> {
     use al_syntax::ir::{BinaryOp, BlockItem, Literal, UnaryOp};
     let StmtKind::If {
@@ -4763,13 +4811,19 @@ fn ir_is_temporary_error_guard(
         _ => return None,
     };
     // then-branch: a single PARENFUL `Error(...)` call (call_expression, not a parenless
-    // call statement — matching legacy `is_error_call`'s `kind == "call_expression"`).
-    // An `#if` group in the branch is no guard: some build may not raise the error.
+    // call statement — matching legacy `is_error_call`'s `kind == "call_expression"`), or the `exit`.
+    // An `#if` group in the branch is no guard: some build may go on.
     let [BlockItem::Stmt(only)] = file.ir.block(*then_block).items.as_slice() else {
         return None;
     };
-    let StmtKind::Call(call_eid) = &file.ir.stmt(*only).kind else {
-        return None;
+    let call_eid = match &file.ir.stmt(*only).kind {
+        StmtKind::Call(call_eid) => call_eid,
+        StmtKind::Exit(value) => {
+            let harmless =
+                value.is_none_or(|v| matches!(file.ir.expr(v).kind, ExprKind::Literal(_)));
+            return (or_exit && harmless).then_some(receiver);
+        }
+        _ => return None,
     };
     let call = file.ir.expr(*call_eid);
     if call.origin.kind_text() != "call_expression" {
@@ -4785,21 +4839,60 @@ fn ir_is_temporary_error_guard(
 }
 
 /// IR port of `entry_temp_guard_receiver_of` (the receiver only — the caller verifies it
-/// is a record var). The guard must be the FIRST body statement.
-pub fn ir_entry_temp_guard_receiver(file: &AlFile, routine: &RoutineDecl) -> Option<String> {
+/// is a record var). The guard must be the FIRST body statement. It speaks of the body after it only:
+/// where it exits, the caller goes on, with a record that may be stored (ENG-1090). A `RecordRef` has no
+/// guard: the body may open a stored table with it. Nor has an `Error` that may take an `ErrorInfo`: under
+/// a collecting procedure a collectible one lets the body go on with the stored record (measured).
+pub fn ir_entry_temp_guard_receiver(
+    file: &AlFile,
+    object_idx: usize,
+    routine: &RoutineDecl,
+    bindings: &crate::program::resolve::full::FileBindings,
+) -> Option<String> {
     let body = routine.body?;
     // A leading `#if` group is not the guard: some build may skip it (B2).
     let first = match file.ir.block(body).items.first()? {
-        al_syntax::ir::BlockItem::Stmt(s) => *s,
-        al_syntax::ir::BlockItem::Preproc(_) => return None,
+        BlockItem::Stmt(s) => *s,
+        BlockItem::Preproc(_) => return None,
     };
-    ir_is_temporary_error_guard(file, first, false)
+    let receiver = ir_is_temporary_guard(file, first, false, true)?;
+    // Asked whatever the name `Error` binds to: a caller's unsettled name blocks no answer about a callee.
+    if let StmtKind::If { then_block, .. } = &file.ir.stmt(first).kind
+        && let [BlockItem::Stmt(only)] = file.ir.block(*then_block).items.as_slice()
+        && let StmtKind::Call(error) = &file.ir.stmt(*only).kind
+        && let ExprKind::Call { args, .. } = &file.ir.expr(*error).kind
+        && TextProof::new(file, object_idx, routine, body, bindings).platform_error(*error, args)
+            != ErrorReading::Terminates
+    {
+        return None;
+    }
+    // A declaration not listed, or a header that varies by `#if`, may make the name a `RecordRef`.
+    if !lists_every_variable(&file.ir, routine) || !file.ir.signature_complete(body) {
+        return None;
+    }
+    // Any `#if` arm's declaration counts; the routine's own ones hide the globals where every build has one.
+    let is_ref = |(name, ty): (&str, Option<&str>)| {
+        (name.fold_identifier() == receiver).then(|| is_record_ref_ty(ty))
+    };
+    let own = (routine.params.iter().map(|p| (&*p.name, p.ty.as_deref())))
+        .chain(routine.locals.iter().map(|v| (&*v.name, v.ty.as_deref())))
+        .chain(named_return_var(routine).map(|(name, ty)| (name, Some(ty))));
+    let mut refs: Vec<bool> = own.filter_map(is_ref).collect();
+    let globals = &file.objects.get(object_idx)?.globals;
+    let seen = if refs.is_empty() {
+        globals
+    } else {
+        globals_behind(&file.ir, routine, globals, &receiver)
+    };
+    refs.extend((seen.iter()).filter_map(|v| is_ref((&v.name, v.ty.as_deref()))));
+    (!refs.contains(&true)).then_some(receiver)
 }
 
 /// ENG-541: does the table's `OnInsert` refuse a real record, in every build? Its FIRST statement is
 /// `if not [Rec.]IsTemporary[()] then Error(...)`. That says what the table EXPECTS, never that a record is
 /// temporary: an insert without the trigger skips it. Strict: a later guard may be skipped by an `exit`, and a
-/// declaration named `IsTemporary`, `Error` or `Rec` may take the platform's name.
+/// declaration named `IsTemporary`, `Error` or `Rec` may take the platform's name. An `exit` instead of the
+/// `Error` refuses nothing: BC inserts the record all the same.
 pub fn ir_table_expects_temporary(file: &AlFile, o: &al_syntax::ir::ObjectDecl) -> bool {
     use al_syntax::ir::{BlockItem, RoutineKind};
     const NAMES: [&str; 3] = ["IsTemporary", "Error", "Rec"];
@@ -4833,7 +4926,7 @@ pub fn ir_table_expects_temporary(file: &AlFile, o: &al_syntax::ir::ObjectDecl) 
     }
     let first = r.body.and_then(|b| file.ir.block(b).items.first());
     matches!(first, Some(BlockItem::Stmt(s))
-        if ir_is_temporary_error_guard(file, *s, true).as_deref() == Some("rec"))
+        if ir_is_temporary_guard(file, *s, true, false).as_deref() == Some("rec"))
 }
 
 // ---- variables (PVariableSymbol: params + locals + object globals) ----
@@ -6887,7 +6980,8 @@ codeunit 50002 T
         };
         let guard = |src: &str| {
             let f = al_syntax::parse(src);
-            super::ir_entry_temp_guard_receiver(&f, &f.objects[0].routines[0])
+            let routine = &f.objects[0].routines[0];
+            super::ir_entry_temp_guard_receiver(&f, 0, routine, &Default::default())
         };
         let plain = "        if not Rec.IsTemporary then\n            Error('temp only');\n";
         assert_eq!(guard(&src(plain)).as_deref(), Some("rec"), "precondition");
@@ -6897,6 +6991,50 @@ codeunit 50002 T
         // not the first statement either.
         let after = format!("#if not CLEAN99\n        Message('x');\n#endif\n{plain}");
         assert_eq!(guard(&src(&after)), None);
+    }
+
+    /// ENG-1090: `exit` guards the rest of the body as `Error` does, when it does nothing else with the
+    /// stored record. A table whose `OnInsert` exits still takes stored records.
+    #[test]
+    fn an_exit_guards_the_body_and_refuses_no_insert() {
+        let read = |first: &str| {
+            let f = al_syntax::parse(&format!(
+                "table 50003 T\n{{\n    fields {{ field(1; A; Integer) {{ }} }}\n    trigger \
+                 OnInsert()\n    begin\n        {first}\n        Rec.Modify();\n    end;\n}}\n"
+            ));
+            let routine = &f.objects[0].routines[0];
+            (
+                super::ir_entry_temp_guard_receiver(&f, 0, routine, &Default::default()).is_some(),
+                super::ir_table_expects_temporary(&f, &f.objects[0]),
+            )
+        };
+        let not_temporary = "if not Rec.IsTemporary() then";
+        for branch in ["exit;", "exit(false);", "exit(0);", "begin exit; end;"] {
+            let first = format!("{not_temporary} {branch}");
+            assert_eq!(read(&first), (true, false), "{first}");
+        }
+        assert_eq!(
+            read("if Rec.IsTemporary() = false then exit;"),
+            (true, false)
+        );
+        let error = format!("{not_temporary} Error('refused');");
+        assert_eq!(read(&error), (true, true), "the control");
+        for branch in [
+            "exit(Rec.Delete());",
+            "exit(Foo);",
+            "exit(Foo());",
+            "exit else Message('x');",
+            "begin Message('x'); exit; end;",
+        ] {
+            let first = format!("{not_temporary} {branch}");
+            assert_eq!(read(&first), (false, false), "{first}");
+        }
+        for first in [
+            "if Rec.IsTemporary() then exit;".to_string(),
+            format!("Message('x'); {not_temporary} exit;"),
+        ] {
+            assert_eq!(read(&first), (false, false), "{first}");
+        }
     }
 
     #[test]

@@ -135,6 +135,10 @@ enum Commands {
     /// Analyze an AL workspace and emit findings (Stage 1: --format sarif).
     Analyze(AnalyzeCli),
     /// Digest an AL workspace: changed-root effect summary (cli-b/b1).
+    ///
+    /// Known limit: a write or an event marked as ruled out by literal arguments is judged on
+    /// the one route listed for it. A second route into the same place, whose values nobody
+    /// checked, can still run it.
     Digest(DigestCli),
     /// Prove an absence-safety question about a single routine (cli-b/b2).
     Prove(ProveCli),
@@ -1311,8 +1315,8 @@ struct AnalyzeCli {
 
     /// Opt-in: augment each finding in `--format json` with `evidencePath` (the call
     /// chain) and a POSITION-derived `enclosingMember`/`originatingObject` discriminator
-    /// on its `primaryLocation`, state `lineBase: 1` (every line 1-based), and bump the
-    /// envelope `schemaVersion` to `2.0.0`. OFF by default — the default analyze output is byte-identical to today.
+    /// on its `primaryLocation`, and state `lineBase: 1` (every line 1-based). The
+    /// document's `schemaVersion` is then `3.1.0`; without the flag it is `3.0.0`.
     #[arg(long = "with-evidence", default_value_t = false)]
     with_evidence: bool,
 

@@ -316,6 +316,28 @@ impl<'a> LiteralReach<'a> {
         self.doubtful(root).map(|_| self.known_tables(tree, model))
     }
 
+    /// Why a commit runs between A and B only on what `known`, this search over known tables, does
+    /// not vouch for: the check before the commit itself, else before one of `ends`, the routines
+    /// that hold A and B.
+    pub(crate) fn why_between<'r>(
+        &'r self,
+        known: &'r LiteralReach<'a>,
+        root: &'a str,
+        ends: Vec<String>,
+    ) -> impl FnMut(&str) -> Arc<LostTable> + 'r {
+        let mut why = Reasons::new(self, known, root);
+        move |commit| {
+            let mut found = why.of(&Goal::Site(commit));
+            for end in &ends {
+                if !Arc::ptr_eq(&found, &why.other) {
+                    break;
+                }
+                found = why.of(&Goal::Routine(end));
+            }
+            found
+        }
+    }
+
     /// The rows of `entry` that run, but only on a lost table. `known`: the search over known
     /// tables, built on first need. When it hits its cap every row that runs is given, with the
     /// limit as the reason: nothing says it rests on more.
@@ -494,6 +516,7 @@ pub(crate) fn unexplained() -> Arc<LostTable> {
 enum Goal<'g> {
     Site(&'g str),
     Kind(&'g str, Option<&'g str>),
+    Routine(&'g str),
 }
 
 /// A check only a lost table passes: the site it guards, where, and in words.
@@ -557,6 +580,7 @@ impl<'r, 'a> Reasons<'r, 'a> {
                 b.beyond.contains(t.owner)
                     || (t.owner == b.routine && [b.site, ""].contains(&t.terminal.id()))
             }),
+            Goal::Routine(r) => b.beyond.contains(r),
         };
         let found = blocked.iter().find(ends_at).map(|b| &b.why);
         Arc::clone(found.unwrap_or(&self.other))

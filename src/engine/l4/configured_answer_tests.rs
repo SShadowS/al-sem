@@ -2490,6 +2490,222 @@ fn an_arms_write_beside_a_temporary_one_is_no_absence() {
     assert_ne!(writes[1], "no", "{writes:?}");
 }
 
+/// Routines that write the temporary record their one caller hands over, beside a dependency's
+/// insert of the same table that a literal argument rules out ([`DEP_LITERAL`]: a row of its own),
+/// a workflow, or both.
+const DEAD_BESIDE_TEMPORARY: &str = "codeunit 52897 \"CF Hidden\"
+{
+    procedure Start()
+    var
+        TempLog: Record \"WF Arm Log\" temporary;
+    begin
+        SaveBoth(TempLog);
+        SaveArm(TempLog);
+        SaveDead(TempLog);
+        SaveLive(TempLog);
+    end;
+
+    local procedure SaveLive(var TempLog: Record \"WF Arm Log\" temporary)
+    var
+        Lit: Codeunit \"WF Literal\";
+    begin
+        PutHere(TempLog);
+        Lit.Enter(true);
+    end;
+
+    local procedure PutHere(var R: Record \"WF Arm Log\")
+    begin
+        R.Insert();
+    end;
+
+    local procedure SaveBoth(var TempLog: Record \"WF Arm Log\" temporary)
+    var
+        Approver: Codeunit \"CF Approver\";
+        Lit: Codeunit \"WF Literal\";
+    begin
+        TempLog.Insert();
+        Lit.Enter(false);
+        Approver.Approve();
+    end;
+
+    local procedure SaveArm(var TempLog: Record \"WF Arm Log\" temporary)
+    var
+        Approver: Codeunit \"CF Approver\";
+    begin
+        TempLog.Insert();
+        Approver.Approve();
+    end;
+
+    local procedure SaveDead(var TempLog: Record \"WF Arm Log\" temporary)
+    var
+        Lit: Codeunit \"WF Literal\";
+    begin
+        TempLog.Insert();
+        Lit.Enter(false);
+    end;
+}
+
+codeunit 52808 \"CF Outer\"";
+
+/// ENG-1104: neither a temporary record nor a dead write hides what a workflow's arm writes, with
+/// or without `--op`; and an arm that writes only a temporary record is no doubt in a `no`. In a
+/// recursive pair the cone keeps the dead write (G23), so its row must not hide the arm's.
+#[test]
+fn an_arms_write_beside_a_settled_one_blocks_no() {
+    const TARGET: &str =
+        "        Log: Record \"CF Log\";\n    begin\n        Log.Insert();\n    end;\n";
+    const DEAD: &str = "        if DoLog then\n            WriteArm();\n";
+    const RECURSIVE: &str = "        Again();\n        if DoLog then\n            WriteArm();\n    end;\n\n    local procedure Again()\n    var\n        Other: Record \"WF Other Log\";\n    begin\n        if Other.IsEmpty() then\n            Enter(false);\n";
+    let put = |temporary: &str| {
+        format!(
+            "        Log: Record \"WF Arm Log\"{temporary};\n    begin\n        Put(Log);\n    end;\n\n    local procedure Put(var R: Record \"WF Arm Log\")\n    begin\n        R.Insert();\n    end;\n"
+        )
+    };
+    let arms = [
+        ("direct", TARGET.replace("CF Log", "WF Arm Log"), "unknown"),
+        ("through a parameter", put(""), "unknown"),
+        ("temporary", put(" temporary"), "no"),
+    ];
+    let mut wrong = Vec::new();
+    for ((arm, target, by_arm), dead) in arms.iter().flat_map(|a| [(a, DEAD), (a, RECURSIVE)]) {
+        let t = edited(&[
+            (
+                "ws/src/Callers.al",
+                "codeunit 52808 \"CF Outer\"",
+                DEAD_BESIDE_TEMPORARY,
+            ),
+            (
+                "dep/src/Workflow.al",
+                "codeunit 52904 \"Workflow Response Handling\"",
+                ARM_TABLE,
+            ),
+            (
+                "dep/src/Workflow.al",
+                "table 52905 \"WF Arm Log\"",
+                DEP_LITERAL,
+            ),
+            ("dep/src/Workflow.al", DEAD, dead),
+            ("ws/src/Callers.al", TARGET, target),
+        ]);
+        for (routine, want) in [
+            ("SaveBoth", *by_arm),
+            ("SaveArm", *by_arm),
+            ("SaveDead", "no"),
+            // The dependency's stored insert runs; the row it shares names the caller's record.
+            ("SaveLive", "yes"),
+        ] {
+            for op in [None, Some("Insert")] {
+                let live = routine == "SaveLive";
+                let want = if live && op.is_none() {
+                    "unknown"
+                } else {
+                    want
+                };
+                let q = WRITES;
+                let slice = SliceRequest::of(q, None, None, op, None, None).unwrap();
+                let v = prove(
+                    &t.path().join("ws"),
+                    &format!("CF Hidden.{routine}"),
+                    q,
+                    slice,
+                );
+                let doubt = &v["payload"]["slice"]["armSites"]["mayMatch"];
+                let kinds = blocker_kinds(&v);
+                let named = kinds.iter().any(|k| k == "configured-dispatch");
+                if answer(&v) != want
+                    || op.is_none() && named != (want == "unknown" && !live)
+                    || want == "no" && doubt.as_u64().unwrap_or(0) != 0
+                {
+                    let recursive = dead == RECURSIVE;
+                    wrong.push(format!(
+                        "{arm}, recursive {recursive}, {routine}, {op:?}: {}, not {want}; {kinds:?}; mayMatch {doubt}",
+                        answer(&v)
+                    ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Routines that write their caller's record and run an arm that writes the table: `WriteBoth` also
+/// writes a stored record further down, in the same effect row.
+const STORED_BEHIND: &str = "codeunit 52897 \"CF Behind\"
+{
+    procedure Start()
+    var
+        TempLog: Record \"WF Arm Log\" temporary;
+    begin
+        WriteBoth(TempLog);
+        WriteArm(TempLog);
+    end;
+
+    local procedure WriteBoth(var TempLog: Record \"WF Arm Log\" temporary)
+    var
+        Approver: Codeunit \"CF Approver\";
+    begin
+        PutHere(TempLog);
+        Further();
+        Approver.Approve();
+    end;
+
+    local procedure PutHere(var R: Record \"WF Arm Log\")
+    begin
+        R.Insert();
+    end;
+
+    local procedure Further()
+    begin
+        PutStored();
+    end;
+
+    local procedure PutStored()
+    var
+        Stored: Record \"WF Arm Log\";
+    begin
+        Stored.Insert();
+    end;
+
+    local procedure WriteArm(var TempLog: Record \"WF Arm Log\" temporary)
+    var
+        Approver: Codeunit \"CF Approver\";
+    begin
+        PutHere(TempLog);
+        Approver.Approve();
+    end;
+}
+
+codeunit 52808 \"CF Outer\"";
+
+/// ENG-1104: a write that code makes on a stored record is not said to be only an arm's because its
+/// row names the caller's record; without that write it is.
+#[test]
+fn a_stored_write_behind_a_callers_record_is_not_only_the_arms() {
+    let t = edited(&[
+        (
+            "ws/src/Callers.al",
+            "codeunit 52808 \"CF Outer\"",
+            STORED_BEHIND,
+        ),
+        (
+            "dep/src/Workflow.al",
+            "codeunit 52904 \"Workflow Response Handling\"",
+            ARM_TABLE,
+        ),
+        (
+            "ws/src/Callers.al",
+            "        Log: Record \"CF Log\";\n    begin\n        Log.Insert();\n",
+            "        Log: Record \"WF Arm Log\";\n    begin\n        Log.Insert();\n",
+        ),
+    ]);
+    let w = t.path().join("ws");
+    let (base, entries) = digest(&w, &["WriteBoth", "WriteArm"]);
+    let rows = |routine: &str| cond(entry(&base, &entries, routine), "DB_INSERT").len();
+    assert_eq!([rows("WriteBoth"), rows("WriteArm")], [0, 1]);
+    let v = prove(&w, "CF Behind.WriteBoth", WRITES, None);
+    assert_eq!(answer(&v), "unknown", "{:?}", blocker_kinds(&v));
+}
+
 /// Commits after a write that runs only through an arm (in the routine, in its caller, in a
 /// sibling subscriber), by code, by both, and after none.
 const COMMITS: &str = "codeunit 52899 \"CF Commits\"

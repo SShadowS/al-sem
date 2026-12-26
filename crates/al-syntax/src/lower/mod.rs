@@ -5696,7 +5696,7 @@ fn preproc_ranges(root: RawNode, source: &str) -> Vec<(usize, usize)> {
 /// directive. So a source without one has no build-varying node (ENG-119: on CDO's
 /// dependencies 23.8 % of the files hold a `#`, 7.9 % such a directive). A file
 /// with parse errors never reads the ranges (`PREPROC_WALK`).
-fn has_conditional_directive(source: &str) -> bool {
+pub fn has_conditional_directive(source: &str) -> bool {
     let bytes = source.as_bytes();
     // `match_indices` with a char pattern is a memchr search.
     source.match_indices('#').any(|(p, _)| {

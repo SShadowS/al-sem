@@ -263,6 +263,7 @@ fn workspace_bare_verdicts(
                     member: b.member.clone(),
                     // ENG-173: a table procedure's call is a call site, as in the Model.
                     table_procedure: b.table_procedure.clone(),
+                    unsure_reads: b.unsure_reads.clone(),
                     // ENG-493: an extension's inherited protected vars, as in the Model.
                     inherited_protected: b.inherited_protected.clone(),
                     // ENG-655: a dataitem trigger's implicit record, as in the Model.

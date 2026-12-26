@@ -162,7 +162,7 @@ fn hidden_counts_are_taken_before_the_baseline() {
     a.baseline = Some(base.to_string_lossy().to_string());
     a.with_evidence = true;
     let v = json(&a);
-    assert_eq!(v["schemaVersion"], "2.0.0");
+    assert_eq!(v["schemaVersion"], "3.1.0");
     let shown = v["payload"]["findings"].as_array().unwrap();
     assert_eq!(shown.len(), 3, "{shown:#?}");
     for f in shown {

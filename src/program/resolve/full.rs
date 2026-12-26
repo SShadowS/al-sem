@@ -350,6 +350,8 @@ pub(crate) struct FileResolution {
     /// ([`RareSiteFacts::platform_cannot`]). ENG-625: also, with `true`, a parens-less read
     /// that is a field some build declares or the operation (an unresolved call, no operation).
     pub table_procedure: Vec<(al_syntax::ir::ExprId, bool)>,
+    /// [`FileBindings::unsure_reads`].
+    pub unsure_reads: Vec<al_syntax::ir::ExprId>,
     /// ENG-493: per extension object of the file (its index in the file), the `protected var`s
     /// of the base object it extends, as this resolution read them.
     pub inherited_protected: Vec<(usize, ProtectedVars)>,
@@ -395,6 +397,10 @@ pub struct FileBindings {
     /// sites reads it: bindings, the statement tree, the operation order. ENG-625: `true` also
     /// marks a parens-less read that is a field some build declares or the operation.
     pub table_procedure: HashMap<al_syntax::ir::ExprId, bool>,
+    /// ENG-1100: a record's member read without parentheses that is no field the resolver knows and
+    /// may be a procedure of a table that is not loaded, or loaded too old. It is no call here;
+    /// `program::body::checked_key` takes it for one.
+    pub unsure_reads: HashSet<al_syntax::ir::ExprId>,
     /// ENG-493: by object index in the file, the base object's `protected var`s an extension
     /// sees (`(name folded, type text)`): the list the resolver's own scope read. The model's
     /// label scope takes them from here, so both read one source.
@@ -418,6 +424,7 @@ impl FileBindings {
             && self.bare.is_empty()
             && self.member.is_empty()
             && self.table_procedure.is_empty()
+            && self.unsure_reads.is_empty()
             && self.inherited_protected.is_empty()
             && self.dataitem_rec.is_empty()
     }
@@ -3806,6 +3813,7 @@ pub(crate) fn resolve_file_obligations(
     let mut bare_verdicts: Vec<(al_syntax::ir::ExprId, PlatformVerdict)> = Vec::new();
     let mut member_verdicts: Vec<(al_syntax::ir::ExprId, PlatformVerdict)> = Vec::new();
     let mut table_procedure: Vec<(al_syntax::ir::ExprId, bool)> = Vec::new();
+    let mut unsure_reads: Vec<al_syntax::ir::ExprId> = Vec::new();
     let mut inherited_protected: Vec<(usize, ProtectedVars)> = Vec::new();
     let mut dataitem_rec: Vec<((usize, usize), DataitemRec)> = Vec::new();
     // Each declaration's own node (a split subscriber's declarations have
@@ -4427,6 +4435,22 @@ pub(crate) fn resolve_file_obligations(
                             .any(|r| matches!(r.evidence, Evidence::Unknown(_)))
                     };
                     if !parenless_undecided && !user_reading && !starts && !unseen_call {
+                        if let CalleeShape::Member { method, .. } = &site.shape
+                            && let Some(ReceiverFactType::Record { table }) =
+                                facts.receiver.as_ref().map(|r| &r.ty)
+                            // Such a procedure hides a platform method of its name (alc AL0524).
+                            && (table.as_ref().zip(obj_node_opt).is_none_or(|(t, from)| {
+                                version_unsure(t.app, from.id.app, graph)
+                            }) || routes
+                                .iter()
+                                .any(|r| matches!(r.evidence, Evidence::Unknown(_))))
+                            && !table.as_ref().zip(obj_node_opt).is_some_and(|(t, from)| {
+                                let name_lc = method.fold_identifier();
+                                index.table_scope_may_have_field(graph, from, t, &name_lc)
+                            })
+                        {
+                            unsure_reads.push(site.expr);
+                        }
                         continue;
                     }
                 }
@@ -4828,6 +4852,7 @@ pub(crate) fn resolve_file_obligations(
         bare_verdicts,
         member_verdicts,
         table_procedure,
+        unsure_reads,
         inherited_protected,
         dataitem_rec,
     }
@@ -5472,6 +5497,7 @@ fn resolve_full_program_from_parts(
             bare: file_res.bare_verdicts.into_iter().collect(),
             member: file_res.member_verdicts.into_iter().collect(),
             table_procedure: file_res.table_procedure.into_iter().collect(),
+            unsure_reads: file_res.unsure_reads.into_iter().collect(),
             inherited_protected: file_res.inherited_protected.into_iter().collect(),
             dataitem_rec: file_res.dataitem_rec.into_iter().collect(),
             resolved: true,
@@ -6179,6 +6205,7 @@ impl ProgramContext {
                 bare: r.bare_verdicts.into_iter().collect(),
                 member: r.member_verdicts.into_iter().collect(),
                 table_procedure: r.table_procedure.into_iter().collect(),
+                unsure_reads: r.unsure_reads.into_iter().collect(),
                 inherited_protected: r.inherited_protected.into_iter().collect(),
                 dataitem_rec: r.dataitem_rec.into_iter().collect(),
                 resolved: true,

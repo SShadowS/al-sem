@@ -12,14 +12,14 @@
 //!       POSITION-derived `enclosingMember` (the member-WRAPPER range containing its
 //!       primaryLocation, smallest-range), proving the discriminator is PER-FINDING and
 //!       wrapper-range-derived — NOT looked up from the routine map (where two field
-//!       triggers' internal ids collapse — RE-1). `evidencePath` present; schema `2.0.0`
-//!       (1.1.0 until #368 made the evidence lines 1-based), `payload.lineBase: 1`.
+//!       triggers' internal ids collapse — RE-1). `evidencePath` present; schema `3.1.0`,
+//!       `payload.lineBase: 1`.
 //!       (Two SAME-named field triggers collapse to one model routine and so cannot yield
 //!       two findings via the native detector; distinct trigger kinds keep both routines,
 //!       giving two findings in two disjoint field wrappers — the observable per-finding
 //!       position-derivation surface.)
 //!   (2) RE-8 — the SAME fixture under PLAIN `analyze --format json` is BYTE-IDENTICAL to
-//!       the with-evidence run with every new key stripped, and `schemaVersion "1.0.0"`
+//!       the with-evidence run with every new key stripped, and `schemaVersion "3.0.0"`
 //!       (no `evidencePath` / `enclosingMember` / `originatingObject` keys anywhere).
 //!   (3) A finding OUTSIDE any member trigger (an object-level/procedure finding) gets NO
 //!       `enclosingMember`.
@@ -150,12 +150,8 @@ fn two_field_with_evidence_distinct_member_per_finding() {
     let (_tmp, ws) = write_workspace("twofield-we", "twofield.al", TWO_FIELD_TABLE);
     let doc = parse(&run_json(&ws, true));
 
-    // schemaVersion bumps under the flag (RE-8): 2.0.0 since #368 (1-based evidence).
-    assert_eq!(
-        doc["schemaVersion"].as_str(),
-        Some("2.0.0"),
-        "with-evidence envelope schemaVersion must be 2.0.0"
-    );
+    // The document with evidence has a schemaVersion of its own (RE-8).
+    assert_eq!(doc["schemaVersion"].as_str(), Some("3.1.0"));
     assert_eq!(
         doc["payload"]["lineBase"].as_u64(),
         Some(1),
@@ -225,13 +221,9 @@ fn default_output_byte_identical_minus_evidence_keys() {
     let plain = run_json(&ws, false);
     let evid = run_json(&ws, true);
 
-    // (RE-8) default schemaVersion stays 1.0.0; no opt-in keys anywhere.
+    // (RE-8) the default document's own schemaVersion; no opt-in keys anywhere.
     let plain_doc = parse(&plain);
-    assert_eq!(
-        plain_doc["schemaVersion"].as_str(),
-        Some("1.0.0"),
-        "default (no flag) schemaVersion must stay 1.0.0"
-    );
+    assert_eq!(plain_doc["schemaVersion"].as_str(), Some("3.0.0"));
     assert!(
         !plain.contains("evidencePath"),
         "default output must not contain evidencePath"
@@ -246,15 +238,15 @@ fn default_output_byte_identical_minus_evidence_keys() {
     );
     assert!(
         !plain.contains("lineBase"),
-        "default output must not contain lineBase (its 1.0.0 shape is unchanged)"
+        "default output must not contain lineBase"
     );
 
     // Stronger: the with-evidence doc, with every additive key recursively stripped and
-    // schemaVersion reset to 1.0.0, must be BYTE-identical to the default doc. This proves
+    // schemaVersion reset to the default's, must be BYTE-identical to the default doc. This proves
     // the augmentation is purely additive (RE-8 — default byte-identical).
     let mut evid_doc = parse(&evid);
     strip_evidence_keys(&mut evid_doc);
-    evid_doc["schemaVersion"] = serde_json::Value::String("1.0.0".to_string());
+    evid_doc["schemaVersion"] = plain_doc["schemaVersion"].clone();
 
     assert_eq!(
         evid_doc, plain_doc,

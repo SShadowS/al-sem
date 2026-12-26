@@ -28,6 +28,7 @@ use super::symbol_table::SymbolTable;
 use super::workspace::{ModelObject, ModelRecordOperation, ModelRecordVariable, ModelRoutine};
 use al_syntax::IdentifierFoldExt;
 
+use crate::program::body::features::PCallee;
 use crate::program::body::node_util::strip_quotes;
 
 /// A source range: (start line, start column), (end line, end column).
@@ -887,10 +888,10 @@ pub fn resolve_routine_record_types(
 
     // --- routine ENTRY-guard override (G-2 Part 2) -----------------------------
     //
-    // `if not <X>.IsTemporary[()] then Error(...)` as the routine's FIRST
-    // executable statement (detected structurally at L3 assembly —
-    // `entry_temp_guard_receiver_of` in l3_workspace.rs) PROVES `<X>` is
-    // temporary for the entire body: the routine errors at runtime otherwise,
+    // `if not <X>.IsTemporary[()] then Error(...)` or `then exit` as the
+    // routine's FIRST executable statement (`ir_entry_temp_guard_receiver` in
+    // ir_walk.rs) PROVES `<X>` is temporary for the rest of the body, which
+    // does not run otherwise,
     // so every op it performs on `<X>` only ever runs on a temp record. Force
     // `Known(true)` on `<X>`'s ops + matching record var (the runtime-guard
     // analog of the structural `TableType = Temporary` override above).
@@ -906,10 +907,40 @@ pub fn resolve_routine_record_types(
                     .set(Some(crate::program::body::scope::ts_known(true)));
             }
         }
+        let mut on_bare_calls = false;
         for variable in routine.record_variables.iter_mut() {
             if variable.name.eq_fold_identifier(guard_receiver) {
+                on_bare_calls |= variable.is_implicit_rec;
                 // A guarded global is copied for this routine only (ENG-99).
                 mark_known_temp(variable);
+            }
+        }
+        // ENG-1090: a call after the guard hands on a temporary record; one inside it, in `Error`'s
+        // arguments, runs for a stored one. Under a `with` no argument has a name and no receiver a
+        // state (`names_opaque`).
+        let known = crate::program::body::scope::ts_known(true);
+        let guard_end = (routine.statement_tree.as_deref())
+            .and_then(|tree| tree.children.as_ref()?.first()?.source_range)
+            .map(|(_, _, line, column)| (line, column));
+        for cs in routine.call_sites.iter_mut() {
+            let at = (cs.source_anchor.start_line, cs.source_anchor.start_column);
+            if guard_end.is_none_or(|end| at < end) {
+                continue;
+            }
+            for b in &mut cs.argument_bindings {
+                if b.source_variable_name.as_deref() == Some(guard_receiver) {
+                    b.source_temp_state = Some(known.clone());
+                }
+            }
+            let on_it = match &cs.callee {
+                PCallee::Member { receiver, .. } => {
+                    strip_quotes(receiver.trim()).eq_fold_identifier(guard_receiver)
+                }
+                PCallee::Bare { .. } => on_bare_calls,
+                _ => false,
+            };
+            if on_it && cs.receiver_temp_state.is_some() {
+                cs.receiver_temp_state = Some(known.clone());
             }
         }
     }

@@ -1609,6 +1609,7 @@ struct EventFacts {
     publisher_kind: Option<PublisherKind>,
     include_sender: Option<bool>,
     publisher_isolated: bool,
+    subscriber_instance_manual: bool,
 }
 
 impl EventFacts {
@@ -1645,6 +1646,7 @@ impl EventFacts {
                 && o.publisher_kind == survivor.publisher_kind
                 && o.include_sender == survivor.include_sender
                 && o.publisher_isolated == survivor.publisher_isolated
+                && o.subscriber_instance_manual == survivor.subscriber_instance_manual
         }) {
             return None;
         }
@@ -1665,6 +1667,8 @@ impl EventFacts {
     ///   `None`.
     /// - `publisher_isolated`: `true` when ANY arm is isolated (the rule of
     ///   `model::events::parse_isolated`: isolated in any build).
+    /// - `subscriber_instance_manual`: `true` when ANY arm's object binds by hand (in that build
+    ///   the subscriber may be unbound, or run once per bound instance).
     ///
     /// The merged facts carry no per-arm build condition: like
     /// `preproc_context`, the possible-build over-approximation.
@@ -1687,6 +1691,7 @@ impl EventFacts {
             publisher_kind: arms.iter().find_map(|c| c.publisher_kind),
             include_sender,
             publisher_isolated: arms.iter().any(|c| c.publisher_isolated),
+            subscriber_instance_manual: arms.iter().any(|c| c.subscriber_instance_manual),
         }
     }
 
@@ -1695,6 +1700,7 @@ impl EventFacts {
         survivor.publisher_kind = self.publisher_kind;
         survivor.include_sender = self.include_sender;
         survivor.publisher_isolated = self.publisher_isolated;
+        survivor.subscriber_instance_manual = self.subscriber_instance_manual;
     }
 }
 

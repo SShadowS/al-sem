@@ -7,6 +7,88 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (ENG-1100: `throws-error` said `unknown` for a dictionary call behind its own check)
+
+- `alsem prove … throws-error` now sees that `ContainsKey` makes a call on the same `Dictionary` with the same
+  key safe: `if not D.ContainsKey(K) then D.Add(K, V)`, `if D.ContainsKey(K) then V := D.Get(K)`, the `else`
+  branch, and what follows `if D.ContainsKey(K) then exit;`. Such a call no longer counts among the errors
+  `digest`, `explain` and `impact` list "for some values".
+- Between the check and the call only this is allowed: reading declared variables, a field of a record, an element
+  of a text, list or array, and a `Dictionary` or `List` (`Get`, `ContainsKey`, `Contains`, `IndexOf`, `Count`,
+  `Keys`, `Values`), and writing other variables. After anything else, such as a call of a procedure (with or
+  without parentheses) or a `with`, the answer stays `unknown`, also inside the `Add` itself. It also stays
+  `unknown` when the check and the call stand in one condition: AL runs both sides of `and` and `or`. In a routine
+  with an `#if` no check counts.
+- A name that `alsem` can't place also ends the check, since it may be a call without parentheses: a name that isn't
+  declared or is a variable only in some builds, an enum that isn't declared, and `Rec.Name` on a record whose
+  table isn't loaded or may be another version.
+- An `Add` whose value reads a `Variant` stays `unknown`: it may hold a value the dictionary doesn't take.
+- `ContainsKey` itself raises an error for a key that is too long (measured on Windows). So the key must fit the
+  dictionary's key type for certain:
+  - A variable must have the key type, or be a text of the same or a shorter declared length. A `var` text counts
+    only where the key type has no length.
+  - A text written in the code must fit.
+  - A dictionary whose key type is `Code` without a length never counts.
+  - A table field counts only where the key type is a text without a length.
+  - A global variable counts only in a table, and in a codeunit routine without a record of its own: elsewhere a
+    field may hide it.
+- Kept impact answers are built again once.
+
+### Changed (ENG-1040: `digest --help` states what "ruled out" does not cover)
+
+- A write or an event that `digest` marks as ruled out by literal arguments is judged on the one route listed for
+  it. A second route into the same place, whose values nobody checked, can still run it. `alsem digest --help` and
+  `docs/engine-limits.md` (L41) now say so. The answers are the same as before; the fix waits for ENG-161.
+
+### Fixed (ENG-1104: `writes-table` for a routine's own temporary parameter)
+
+- `prove ... writes-table:<table>`, and `explain` and `digest` with `--writes-table`, now answer `no` for a
+  write on the routine's own `var ... temporary` parameter when every caller hands it a temporary record.
+  They said `unknown` (`temp-state-depends-on-caller`), whoever called.
+- It stays `unknown` where somebody else may call the routine, or one its record comes through: a public or
+  `protected` procedure, an `internal` one when the app names an `internalsVisibleTo` friend or it
+  implements an interface's member, an event subscriber, a trigger, a test or its handler, and any routine
+  that code the analysis cannot follow may call. One caller with a stored record is a `yes`, as before.
+
+### Fixed (ENG-1090: a routine that exits unless its record is temporary)
+
+- `if not X.IsTemporary() then exit;` as a routine's first statement now counts as a guard, as the same
+  line with `Error(...)` did: what the routine does with `X` after it works on a temporary record. `d1`
+  reported loops behind it, `d52` bulk writes, and `prove` and `query` counted the writes as possibly
+  stored. `exit(<literal>)` counts too; any other value does not, as it may work on the stored record
+  (`exit(X.Delete())`). The caller goes on after the `exit`, so its own record and writes keep the state
+  they have, and a table whose `OnInsert` exits still takes stored records.
+- With either form, a call that hands `X` on after the guard, or runs on it (`Put(X)`, `X.Put()`), now
+  hands on a temporary record. Only the routine's own operations on `X` counted as such.
+- Neither form counts for a `RecordRef` any more: the routine may open a stored table with it after the
+  guard, and one named `Rec` hid that write.
+- A guard no longer counts when its `IsTemporary` or `Error` may be the program's own. A table or table
+  extension may declare a procedure or field `IsTemporary`, and AL then uses that one (alc 18.0.41), so
+
+      if not X.IsTemporary() then Error('');
+      X.Insert();
+
+  can insert a stored record, but `prove ... writes-table` said `no`. An event subscriber that starts with
+  `if Rec.IsTemporary() then exit;` had the same fault. One such declaration in the workspace or a
+  loaded dependency ends all these guards.
+- `if not X.IsTemporary() then Error(...)` no longer counts when the call may take an `ErrorInfo`: where
+  errors are collected, a collectible one lets the routine go on with the stored record (measured on
+  BC 28), and `prove ... writes-table` said `no`. A text literal, a label or text variable, or a message
+  with arguments still counts.
+- No guard counts when `X` may be a `RecordRef` in some build, or when an `#if` hides a declaration or
+  changes the routine's header.
+
+### Changed (ENG-1151: the `analyze` JSON has a new major version)
+
+- **For programs that read `alsem analyze --format json`:** `schemaVersion` is now **3.0.0** (was 1.0.0), and
+  **3.1.0** with `--with-evidence` (was 2.0.0). No key is gone, but a finding means something else than in alsem 3.1.0:
+  - a `d1-db-op-in-loop` finding stands on the loop (`primaryLocation`); the operations it reaches, each with
+    its place, are in `operations` (ENG-1024);
+  - only `d2-event-fanout-in-loop` reports `high`, and nothing `critical` (ENG-1023);
+  - a run without `--detector` or `--preset` runs 9 checks; it ran 40 (ENG-994 and others).
+- A program that accepts only the old majors stops at the new number instead of misreading the report.
+- The plain document skips 2.0.0, which already means the one with evidence.
+
 ### Fixed (ENG-1099: an app loaded without source may open a page by its number)
 
 - `prove callers-intercept-errors --no-dependents` said `no` for page code although our code hands the page's
@@ -29,6 +111,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is not named and blocks nothing.
 - **Known limit:** for all `callers-…` questions, a codeunit or report number handed to an app that is loaded
   without source isn't followed.
+
+### Fixed (ENG-1074, first part: a subscriber with a guard was taken for one bound by hand)
+
+- `prove … commit-between` said that a table event's subscriber "may be bound manually, as several instances" when it
+  only starts with a check al-sem could not decide (`if Rec.IsTemporary() then exit;` on a record the caller hands
+  over, `if not RunTrigger then exit;`). Such a check can skip the subscriber but never run it twice, so it no longer
+  blocks a `no`. A subscriber that really is `Manual` still does.
+- Where the commit between A and B runs only if such a subscriber passes its temporary check, the answer stays
+  `unknown`, and the reason now names the record and the subscriber (`temp-state-depends-on-caller`). It named a lost
+  table before.
+- A transaction span through such a subscriber is read as running it at most once, so writes and gaps after the
+  operation are no longer counted into it.
+- Three cases the old rule covered only by accident, or not at all, now have their own:
+  - `commit-between` answers `unknown` when one record operation raises two events the same subscriber takes (its
+    `OnBefore` and its `OnAfter` event): the subscriber runs once for each.
+  - A subscriber whose object is `Manual` in one `#if` arm only counts as possibly bound by hand. Only the first arm
+    was read.
+  - A transaction span through an XmlPort import into a table with a subscriber counts the subscriber once per row.
 
 ### Fixed (ENG-1092: a table event's subscriber counted as running for a record that is always temporary)
 

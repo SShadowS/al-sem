@@ -407,6 +407,9 @@ impl Job for ExplainJob<'_> {
         // demand on the same view in a batch keeps them.
         if self.callers_context && !resolved.roots.is_empty() {
             reads.extend([Cell::Det, Cell::Rel]);
+        } else if !self.writes_tables.is_empty() && !resolved.roots.is_empty() {
+            // ENG-1104: ... and a table answer reads the relation's typed edges.
+            reads.push(Cell::Rel);
         }
         // `--writes-table` reads the cones' gap counts (declared needs:
         // only then are they counted).
@@ -578,8 +581,13 @@ impl Job for ExplainJob<'_> {
             )
             .entries;
             // W2-2 gap (a): `--writes-table`, prove's own answer.
+            let edges = match self.writes_tables.is_empty() {
+                true => &[],
+                false => view.rel().cone(),
+            };
             let answers = crate::engine::l5::prove::table_answers(
                 model,
+                edges,
                 &temp_states,
                 &full,
                 &cones,

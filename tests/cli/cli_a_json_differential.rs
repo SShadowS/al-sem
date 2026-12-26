@@ -434,7 +434,7 @@ fn envelope_fields_are_correct() {
     let v: serde_json::Value = serde_json::from_str(&out).expect("output must be valid JSON");
 
     assert_eq!(v["kind"], "analyze-report");
-    assert_eq!(v["schemaVersion"], "1.0.0");
+    assert_eq!(v["schemaVersion"], "3.0.0");
     assert_eq!(v["alsemVersion"], JSON_VERSION_OVERRIDE);
     assert_eq!(v["deterministic"], true);
     assert_eq!(v["generatedAt"], "1970-01-01T00:00:00Z");

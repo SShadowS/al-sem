@@ -197,6 +197,13 @@ CDO_WS=<path> ENFORCE_CDO_WS=1 L4_CANONICAL_DUMP=/tmp/l4-cdo.txt \
 
 ## Re-freeze log
 
+- **2026-12-25, ENG-1090** (a guard at the start of a routine also covers the record it hands on).
+  Whole-program `859ea94c…` -> `57493716…`; reverse index unchanged. Measured by dumping the
+  canonical serialization with the program before the change (reproduces the old digest exactly) and
+  with the new one. Under 0.1 % of the routines moved, none added or removed, and only in the temp
+  state of `db_effects` rows: every moved row goes `|pN` -> `|t`. Each was read at the source. Half
+  of the routines start with `if not X.IsTemporary then Error(<text>)` and then pass `X` on, so what
+  is done to it below is done to a temporary record; the other half only call one of these.
 - **2026-12-24, ENG-1026** (`temporary` on a `var` parameter is no proof). Whole-program
   `35338170…` -> `859ea94c…`; reverse index unchanged. Measured by dumping the canonical
   serialization with master's program (reproduces the old digest exactly) and with the new one.
