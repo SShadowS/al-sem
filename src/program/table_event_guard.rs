@@ -73,7 +73,7 @@ use al_syntax::ir::{
 };
 
 /// What a subscriber exits on before doing anything: a bit set.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct EntryExits(u8);
 
 impl EntryExits {
@@ -153,20 +153,21 @@ impl RaiseContext {
         self.as_exits().intersects(exits)
     }
 
-    /// Whether a subscriber exiting on `exits`, not killed here
-    /// ([`Self::kills`]), may still exit at its guard: the site does not
-    /// decide the situation. `record_not_temporary`: the caller knows the
-    /// record is persistent. Such a dispatch is kept, marked conditional
-    /// (the subscription may be skipped), so a path through it says what it
-    /// assumes.
+    /// Those of `exits` a subscriber not killed here ([`Self::kills`]) may
+    /// still exit on: the site does not decide the situation.
+    /// `record_not_temporary`: the caller knows the record is persistent.
+    /// Such a dispatch is kept, marked with them (`TableEventMeta::may_exit`),
+    /// so a path through it says what it assumes.
     #[must_use]
-    pub fn may_skip(self, exits: EntryExits, record_not_temporary: bool) -> bool {
-        (exits.intersects(EntryExits::TEMPORARY_REC)
-            && !self.record_temporary
-            && !record_not_temporary)
-            || (exits.intersects(EntryExits::NO_RUN_TRIGGER)
-                && !self.run_trigger_false
-                && !self.run_trigger_true)
+    pub fn undecided(self, exits: EntryExits, record_not_temporary: bool) -> EntryExits {
+        let mut decided = EntryExits::NONE;
+        if self.record_temporary || record_not_temporary {
+            decided = decided.union(EntryExits::TEMPORARY_REC);
+        }
+        if self.run_trigger_false || self.run_trigger_true {
+            decided = decided.union(EntryExits::NO_RUN_TRIGGER);
+        }
+        EntryExits(exits.0 & !decided.0)
     }
 
     #[must_use]
@@ -478,16 +479,18 @@ mod tests {
         assert!(!temp.kills(EntryExits::NO_RUN_TRIGGER));
         assert!(!temp.kills(EntryExits::NONE));
         assert!(!RaiseContext::default().kills(EntryExits::TEMPORARY_REC));
-        // Undecided sites keep the dispatch, conditional.
+        // Undecided sites keep the dispatch, and say on what.
+        let (rec, run) = (EntryExits::TEMPORARY_REC, EntryExits::NO_RUN_TRIGGER);
         let open = RaiseContext::default();
-        assert!(open.may_skip(EntryExits::TEMPORARY_REC, false));
-        assert!(!open.may_skip(EntryExits::TEMPORARY_REC, true));
-        assert!(open.may_skip(EntryExits::NO_RUN_TRIGGER, true));
+        assert_eq!(open.undecided(rec, false), rec);
+        assert_eq!(open.undecided(rec, true), EntryExits::NONE);
+        assert_eq!(open.undecided(run, true), run);
+        assert_eq!(open.undecided(rec.union(run), true), run);
         let rt = RaiseContext {
             run_trigger_true: true,
             ..RaiseContext::default()
         };
-        assert!(!rt.may_skip(EntryExits::NO_RUN_TRIGGER, false));
+        assert_eq!(rt.undecided(run, false), EntryExits::NONE);
         assert!(!rt.kills(EntryExits::NO_RUN_TRIGGER));
     }
 
@@ -783,10 +786,10 @@ page 50741 "TG Page"
             assert_eq!(hits.len(), 1, "precondition: one routine {name}");
             hits[0].id.clone()
         };
-        // Per (caller, subscriber): `None` no edge, `Some(conditional)`.
-        let edge = |from: &str, to: &str| -> Option<bool> {
+        // Per (caller, subscriber): `None` no edge, `Some(what the site leaves undecided)`.
+        let edge = |from: &str, to: &str| -> Option<EntryExits> {
             let (f, t) = (id(from), id(to));
-            let es: Vec<bool> = m
+            let es: Vec<EntryExits> = m
                 .calls
                 .kept_edges()
                 .iter()
@@ -796,33 +799,37 @@ page 50741 "TG Page"
                         && e.to.as_deref() == Some(t.as_str())
                 })
                 .map(|e| {
-                    e.table_event
-                        .as_ref()
-                        .expect("table-event meta")
-                        .conditional
+                    let meta = e.table_event.as_ref().expect("table-event meta");
+                    assert!(!meta.conditional, "no subscriber here is Manual");
+                    meta.may_exit
                 })
                 .collect();
             assert!(es.len() <= 1, "{from} -> {to}: {es:?}");
             es.first().copied()
         };
         let mut wrong = Vec::new();
+        let runs = Some(EntryExits::NONE);
         for (from, to, want) in [
             ("InsertTemp", "AfterInsertTemp", None),
-            ("InsertPersistent", "AfterInsertTemp", Some(false)),
-            ("InsertCallersRecord", "AfterInsertTemp", Some(true)),
+            ("InsertPersistent", "AfterInsertTemp", runs),
+            (
+                "InsertCallersRecord",
+                "AfterInsertTemp",
+                Some(EntryExits::TEMPORARY_REC),
+            ),
             // Temporary by its table (the model's temp state, not a keyword).
             ("InsertBuffer", "AfterInsertBuffer", None),
             ("DeleteDefault", "AfterDeleteRT", None),
-            ("DeleteTrue", "AfterDeleteRT", Some(false)),
-            ("DeleteComputed", "AfterDeleteRT", Some(true)),
-            ("InsertPageRec", "AfterInsertTemp", None),
-            ("InsertLocalRec", "AfterInsertTemp", Some(false)),
-            ("InsertBareWithLocalRec", "AfterInsertTemp", None),
+            ("DeleteTrue", "AfterDeleteRT", runs),
             (
-                "InsertBareWithOtherLocalRec",
-                "AfterInsertTemp",
-                Some(false),
+                "DeleteComputed",
+                "AfterDeleteRT",
+                Some(EntryExits::NO_RUN_TRIGGER),
             ),
+            ("InsertPageRec", "AfterInsertTemp", None),
+            ("InsertLocalRec", "AfterInsertTemp", runs),
+            ("InsertBareWithLocalRec", "AfterInsertTemp", None),
+            ("InsertBareWithOtherLocalRec", "AfterInsertTemp", runs),
             ("InsertBareWithOtherLocalRec", "AfterInsertBuffer", None),
         ] {
             let got = edge(from, to);

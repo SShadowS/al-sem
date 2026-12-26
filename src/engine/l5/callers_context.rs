@@ -2564,7 +2564,7 @@ impl<'a, 'c> Visitor<'a, 'c> {
                 continue;
             }
             let doubt = match table {
-                Some(_) if e.event.is_some_and(|m| m.conditional) => "may not run",
+                Some(_) if e.event.is_some_and(|m| m.may_not_run()) => "may not run",
                 Some(_) if unknown => "writes and may run unknown code, which may commit",
                 Some(_) if !(before || bulk || repeats) => "writes and may have run already",
                 Some((_, false)) => "may write, unless its record is temporary",

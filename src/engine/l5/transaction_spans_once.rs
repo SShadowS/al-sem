@@ -177,6 +177,10 @@ fn edge_clause(e: &CombinedEdge, r: &ModelRoutine, inputs: &SpanInputs<'_>) -> O
             let Some(op) = e.operation_id.as_deref().or(e.callsite_id.as_deref()) else {
                 return Some("edge-op-unknown".to_string());
             };
+            if crate::program::model::program_calls::dataset_op_callsite(op).is_some() {
+                // An XmlPort import or a request page's save writes one record per row.
+                return Some("edge-bulk-op".to_string());
+            }
             match r.record_operations.iter().find(|o| o.id == op) {
                 None => Some("edge-op-unknown".to_string()),
                 Some(o)

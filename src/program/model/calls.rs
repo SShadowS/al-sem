@@ -230,12 +230,23 @@ pub struct TableEventMeta {
     /// The event graph's id of the event (`…/event/onaftermodifyevent`, or
     /// `…/event/onaftervalidateevent/<field>`).
     pub event_id: String,
-    /// The subscription may be skipped: its program route carries a dispatch
-    /// condition, or the subscriber exits first thing on a situation the
-    /// raising site does not decide (`if Rec.IsTemporary() then exit;` on a
-    /// record whose temp state the caller decides, `if not RunTrigger then
-    /// exit;` with a computed RunTrigger; `program::table_event_guard`).
+    /// The program route carries a dispatch condition: the subscriber may be
+    /// unbound, or bound as several instances that each run (`Manual`).
     pub conditional: bool,
+    /// The situations the subscriber exits on first thing that the raising
+    /// site does not decide (`if Rec.IsTemporary() then exit;` on a record
+    /// whose temp state the caller decides, `if not RunTrigger then exit;`
+    /// with a computed RunTrigger; `program::table_event_guard`). They may
+    /// skip it, but never make it run more than once.
+    pub may_exit: crate::program::table_event_guard::EntryExits,
+}
+
+impl TableEventMeta {
+    /// Whether the subscriber may do nothing for one raise, for either reason.
+    #[must_use]
+    pub fn may_not_run(&self) -> bool {
+        self.conditional || !self.may_exit.is_empty()
+    }
 }
 
 impl CallEdge {
