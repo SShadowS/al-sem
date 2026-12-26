@@ -1538,7 +1538,8 @@ impl SitedBuilder {
             (app, of)
         })
         .collect();
-        let mut apps: HashMap<AppRef, _> = (callable_from.keys())
+        // Also an app that no node is of: `unread_app_may_use` asks for it by its id.
+        let mut apps: HashMap<AppRef, _> = (callable_from.values().flatten())
             .map(|&a| (a, super::app_identity(graph, a)))
             .collect();
         for k in &self.nodes {

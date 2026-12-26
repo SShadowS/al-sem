@@ -1977,8 +1977,11 @@ fn a_save_is_an_open_write_only_for_the_after_event() {
             "",
             [y, y, y, y, u],
         ),
-        // What the table's trigger writes comes after the page's trigger.
-        (&format!("{save} // table writes"), "", "", [n, u, n, u, y]),
+        // The save by code alone would be `no` up to the table's trigger, which writes after its call. But a
+        // user may save this page too: then the table's `OnModify` is the code that writes, and ENG-344
+        // doesn't use the order inside a user's save. For that trigger itself its own write is not open yet.
+        // No `OnValidate` writes in any row of this table.
+        (&format!("{save} // table writes"), "", "", [u, u, n, u, y]),
         // Code's own `Modify` is no page save.
         ("Rec.Modify(true);", "", "", [n, y, y, y, y]),
     ] {
@@ -2063,11 +2066,24 @@ page 50100 "PS Page"
 }}
 "#
         ));
-        // A page's save is a modify: it runs nothing of an insert.
+        // While a package is missing, a `Commit()` in a table extension may be a procedure nobody read.
+        if go.contains("extension commits") {
+            let app = APP.replace(r#""platform":"27.0.0.0","#, "");
+            assert_ne!(app, APP);
+            std::fs::write(dir.path().join("app.json"), app).unwrap();
+        }
+        // A save by code is a modify: it runs nothing of an insert. A user's save may be an insert, and
+        // ENG-344 counts what a modify runs with it: the code that writes is the page's `OnModifyRecord`
+        // (`page`), the subscriber to its event (`sub`) or the table's `OnModify` (`table`).
+        let insert = if [page, sub, table].contains(&log) {
+            u
+        } else {
+            n
+        };
         let rows = ["InPage", "InBefore", "InTable", "InExtension", "InAfter"].into_iter();
         for (routine, want) in rows
             .zip(want)
-            .chain([("TableInsert", n), ("InsertEvent", u)])
+            .chain([("TableInsert", insert), ("InsertEvent", u)])
         {
             let out = alsem(
                 dir.path(),

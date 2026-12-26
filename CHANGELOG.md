@@ -189,6 +189,29 @@ line says so where it was not asked, or where it answered right.
   under `partial` and `complete`; it was asked for one in `OnAfterValidate`/`OnBeforeValidate` of a page extension,
   after `Modify` and after `Update(false)`.
 
+### Fixed (ENG-344: a wrong `no` in what a user's save on a page runs)
+
+- `alsem prove <routine> callers-have-pending-writes`, and the callers part of `alsem explain`, could say `no` for code
+  that a user's insert, change, rename or delete on a page runs, though a write may still be open there. That code is
+  the page's own `OnInsertRecord`, `OnModifyRecord` and `OnDeleteRecord`, the triggers of the page's table and its
+  extensions, the events of these, and whatever they call. The answer is now `unknown`, and names the reason:
+  - something else that the same save runs may write and leave it open;
+  - an extension's `OnAfter…` trigger runs after the row itself is written;
+  - a user may delete several rows at once, and the delete of one is still open for the next;
+  - a changed key: code of any field or control of the page, or a subscriber to a validate event there, may write
+    before the rename triggers run;
+  - something that runs as the page reads a row (`OnAfterGetRecord`, `OnFindRecord`, `OnNextRecord`; before a delete
+    also `OnAfterGetCurrRecord`) may write.
+- With `--no-dependents`, `no` stays where none of that applies: several rows that a user pastes are closed one by one.
+  So a trigger's own write is not counted against its own start when a user inserts or changes a row, except on an API
+  page, where one request may insert several rows.
+- `no` also stays for an operation that the page forbids: `DeleteAllowed = false`, `InsertAllowed = false`, or
+  `Editable = false` for a change. `ModifyAllowed = false` alone is not enough, because a new row may still run the
+  modify triggers.
+- Without `--no-dependents` it is always `unknown` where the page allows the operation: an app that is not loaded may
+  subscribe to the page's save events.
+- No answer becomes a new `yes` or `no` by this.
+
 ### Fixed (ENG-1160, ENG-78: an `#if` inside a statement no longer gives a wrong `no`)
 
 al-sem reads one branch of an `#if` that stands inside a statement, though another build runs the other one:
