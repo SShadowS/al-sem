@@ -4214,6 +4214,7 @@ pub fn assemble_and_resolve_cross_app_from_program(
         parenless,
         needs,
         None,
+        None,
     )
 }
 
@@ -4223,8 +4224,12 @@ pub fn assemble_and_resolve_cross_app_from_program(
 /// instead of being projected again, and so does the ABI block; what was
 /// projected is kept for the next revision. The rows, their order and every
 /// step after them are the cold assembly's. `None` is the cold assembly.
+/// `trees`: `ctx`'s dependency trees, taken out of it
+/// ([`crate::program::resolve::full::ProgramContext::take_dep_bodies`]); each is freed once
+/// its file's rows are made.
 ///
 /// [`RowCache`]: super::row_cache::RowCache
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn assemble_and_resolve_cross_app_from_program_cached(
     inputs: &crate::program::inputs::WorkspaceInputs,
     skip_roots_config: bool,
@@ -4233,6 +4238,7 @@ pub(crate) fn assemble_and_resolve_cross_app_from_program_cached(
     parenless: &crate::program::resolve::full::ParenlessCalls,
     needs: AssemblyNeeds,
     mut cache: Option<&mut super::row_cache::RowCache>,
+    trees: Option<Vec<crate::snapshot::ParsedUnit>>,
 ) -> Option<(ModelRows, AbiRowIds)> {
     if let Some(c) = cache.as_deref_mut() {
         c.last = super::row_cache::RowCacheStats::default();
@@ -4241,7 +4247,16 @@ pub(crate) fn assemble_and_resolve_cross_app_from_program_cached(
         assemble_l3_workspace_from_program(inputs, ctx, parenless, needs, cache.as_deref_mut())?;
     let abi_rows = {
         let _s = pt::span("l3", "l3.dependency_rows");
-        append_dependency_rows(&mut ws, &mut node_of, ctx, demand, parenless, needs, cache)
+        append_dependency_rows(
+            &mut ws,
+            &mut node_of,
+            ctx,
+            demand,
+            parenless,
+            needs,
+            cache,
+            trees,
+        )
     };
     settle_object_rows(&mut ws, &node_of, ctx);
     let row_nodes = RowNodes::build(ctx, &ws, node_of);
@@ -4282,6 +4297,7 @@ pub type AbiRowIds = HashMap<crate::program::node::RoutineNodeId, String>;
 /// Appends the dependency rows to `ws` and each row's program node to `node_of`
 /// (#160 §4.6: a symbol-only row's J3 node, a source row's
 /// `source_routine_node_id`).
+#[allow(clippy::too_many_arguments)]
 fn append_dependency_rows(
     ws: &mut ModelEntities,
     node_of: &mut Vec<Option<crate::program::node::RoutineNodeId>>,
@@ -4290,13 +4306,14 @@ fn append_dependency_rows(
     parenless: &crate::program::resolve::full::ParenlessCalls,
     needs: AssemblyNeeds,
     mut cache: Option<&mut super::row_cache::RowCache>,
+    trees: Option<Vec<crate::snapshot::ParsedUnit>>,
 ) -> AbiRowIds {
     // The build's dependency trees, when it holds them. An `OnDemand` build
     // that holds none (a session's body-only revision under `--low-mem`)
     // parses only the files whose kept rows or ids miss (below) when it has
     // a row cache, and every file when it has none (nothing is kept to
     // reuse).
-    if ctx.dep_bodies().is_none() {
+    if trees.is_none() && ctx.dep_bodies().is_none() {
         assert!(
             ctx.profile().dependency_bodies == crate::program::profile::DependencyBodies::OnDemand,
             "the cross-app model needs DependencyBodies::Keep"
@@ -4305,7 +4322,29 @@ fn append_dependency_rows(
             ctx.ensure_dep_bodies();
         }
     }
-    let bodies = ctx.dep_bodies();
+    // Each app's trees by path, in the snapshot's file order: the ones handed over, else a
+    // handle to each the build holds.
+    type Tree = (String, Arc<al_syntax::ir::AlFile>);
+    let mut held: Option<Vec<(crate::snapshot::AppId, Vec<Tree>)>> = match trees {
+        Some(own) => Some(
+            own.into_iter()
+                .map(|u| {
+                    let files = u.files.into_iter().map(|f| (f.virtual_path, f.file));
+                    (u.app, files.collect())
+                })
+                .collect(),
+        ),
+        None => ctx.dep_bodies().map(|units| {
+            units
+                .iter()
+                .map(|u| {
+                    let files = u.files.iter();
+                    let files = files.map(|f| (f.virtual_path.clone(), Arc::clone(&f.file)));
+                    (u.app.clone(), files.collect())
+                })
+                .collect()
+        }),
+    };
     let snap = &ctx.snap;
     let mut deps: Vec<&crate::snapshot::AppUnit> = snap
         .apps
@@ -4378,33 +4417,27 @@ fn append_dependency_rows(
     }
     let mut units: Vec<(&crate::snapshot::AppUnit, Vec<DepFile<'_>>)> = Vec::new();
     for unit in deps.iter().filter(|u| u.source.is_some()) {
-        let mut files: Vec<DepFile<'_>> = match bodies {
-            Some(bodies) => {
-                let Some(parsed) = bodies.iter().find(|b| b.app == unit.id) else {
-                    continue;
-                };
-                parsed
-                    .files
-                    .iter()
-                    .map(|pf| DepFile {
-                        virtual_path: &pf.virtual_path,
-                        text: &pf.text,
-                        tree: Some(Arc::clone(&pf.file)),
-                    })
-                    .collect()
+        // The units and files `parse_dep_bodies` would parse.
+        let mut files: Vec<DepFile<'_>> = unit
+            .source
+            .iter()
+            .flat_map(|s| s.files.iter())
+            .map(|f| DepFile {
+                virtual_path: &f.virtual_path,
+                text: &f.text,
+                tree: None,
+            })
+            .collect();
+        if let Some(held) = &mut held {
+            let Some((_, trees)) = held.iter_mut().find(|(app, _)| *app == unit.id) else {
+                continue;
+            };
+            assert_eq!(trees.len(), files.len(), "one tree per file");
+            for (f, (path, tree)) in files.iter_mut().zip(std::mem::take(trees)) {
+                assert_eq!(*f.virtual_path, path, "the snapshot's file order");
+                f.tree = Some(tree);
             }
-            // The units and files `parse_dep_bodies` would parse.
-            None => unit
-                .source
-                .iter()
-                .flat_map(|s| s.files.iter())
-                .map(|f| DepFile {
-                    virtual_path: &f.virtual_path,
-                    text: &f.text,
-                    tree: None,
-                })
-                .collect(),
-        };
+        }
         files.sort_by(|a, b| a.virtual_path.cmp(b.virtual_path));
         units.push((unit, files));
     }
@@ -4413,7 +4446,7 @@ fn append_dependency_rows(
     // only for those), in parallel, from the snapshot's text. The text is the
     // one the snapshot read from the acquired package image, at the stamp the
     // tier and the cache are keyed by; a tree is `al_syntax::parse` of it.
-    if bodies.is_none() {
+    if held.is_none() {
         let c = cache.as_deref().expect("asserted above");
         let mut need: Vec<(usize, usize)> = Vec::new();
         // Two files under one key (never seen in a package) would update one
@@ -4482,12 +4515,15 @@ fn append_dependency_rows(
             units[ui].1[fi].tree = Some(tree);
         }
     }
+    // The apps no row comes from.
+    drop(held);
 
     let mut seen: std::collections::HashSet<(crate::program::node::AppRef, String)> =
         std::collections::HashSet::new();
-    for (unit, files) in &units {
+    for (unit, files) in units {
         let guid = &unit.id.guid;
         let app = ctx.graph().apps.find(&unit.id);
+        // By value: a file's tree goes with its handle, once its rows are made.
         for pf in files {
             // Read only on a miss; an `OnDemand` build parsed exactly those.
             let tree = || {

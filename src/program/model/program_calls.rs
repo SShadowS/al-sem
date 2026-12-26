@@ -649,7 +649,7 @@ pub fn attach_program_calls(
     rows: crate::program::model::workspace::ModelRows,
     program: ResolvedProgram,
 ) -> (crate::program::model::workspace::Model, ProgramMeta) {
-    let (model, meta, _census) = attach_program_calls_with(rows, program, None, None, None);
+    let (model, meta, _census) = attach_program_calls_with(rows, program, None, None, None, None);
     (model, meta)
 }
 
@@ -658,19 +658,25 @@ pub fn attach_program_calls(
 /// adapter's census (#160 §5.2: the cross-app loss gate reads it through this,
 /// the production path). `demand` (#160 §4.5, 10A-2): the demand the model was
 /// built from; the join reads only the program sites of the callers it holds.
-/// `kept` is a session's row cache ([`configured_regions`]).
+/// `kept` is a session's row cache ([`configured_regions`]). `read`: what a build that
+/// freed its dependency trees read of them first; `None` reads it here.
 fn attach_program_calls_with(
     mut rows: crate::program::model::workspace::ModelRows,
     program: ResolvedProgram,
     abi_rows: Option<&crate::program::model::workspace::AbiRowIds>,
     demand: Option<&crate::program::resolve::demand::Demand>,
     kept: Option<&mut crate::program::model::row_cache::RowCache>,
+    read: Option<TreeReads>,
 ) -> (
     crate::program::model::workspace::Model,
     ProgramMeta,
     SiteCensus,
 ) {
     use crate::engine::perf_trace as pt;
+    let (configured, callers, table_events) = match read {
+        Some(r) => (Some(r.configured), Some(r.callers), r.table_events),
+        None => (None, None, None),
+    };
     let (mut calls, census, dataset_ops) = {
         let _s = pt::span("b3", "b3.adapter");
         let body = program.body();
@@ -686,7 +692,8 @@ fn attach_program_calls_with(
     });
     // ENG-762: the configured-dispatch regions, and the rows that stand for a matched routine
     // (`row_nodes` ends below).
-    let (regions, catalog) = configured_regions(&program.body().ctx, kept);
+    let (regions, catalog) =
+        configured.unwrap_or_else(|| configured_regions(&program.body().ctx, kept));
     let configured_rows: Vec<(usize, RoutineNodeId)> = rows
         .row_nodes
         .node_of
@@ -695,7 +702,7 @@ fn attach_program_calls_with(
         .filter_map(|(ri, n)| Some((ri, n.as_ref().filter(|n| regions.contains_key(*n))?.clone())))
         .collect();
     // ENG-312: while the rows still know their nodes.
-    let callers = program.body().ctx.expression_callers();
+    let callers = callers.unwrap_or_else(|| program.body().ctx.expression_callers());
     calls.expression_called = {
         let ctx = &program.body().ctx;
         let nodes = &rows.row_nodes.node_of;
@@ -727,6 +734,7 @@ fn attach_program_calls_with(
             &rows.workspace,
             &rows.row_nodes,
             rows.table_events,
+            table_events,
         )
     };
     events.graph.expression_runs = callers.runs();
@@ -1018,6 +1026,29 @@ fn configured_regions(
         }
     }
     (regions, catalog)
+}
+
+/// What the attach reads of the dependency trees, read before the model's rows are made: a
+/// one-shot build frees each tree once it has the file's rows
+/// ([`ProgramContext::take_dep_bodies`]). A reader of the trees that runs after the rows
+/// belongs here.
+struct TreeReads {
+    configured: crate::program::impact_graph::configured_dispatch::Extracted,
+    callers: crate::program::expression_calls::ExpressionCallers,
+    table_events: Option<crate::program::model::table_events::TableEventInventory>,
+}
+
+impl TreeReads {
+    fn of(ctx: &ProgramContext, table_events: bool) -> Self {
+        TreeReads {
+            configured: configured_regions(ctx, None),
+            callers: ctx.expression_callers(),
+            table_events: table_events.then(|| {
+                let index = crate::program::resolve::index::SubscriberIndex::build(ctx.graph());
+                crate::program::model::table_events::build(ctx, &index)
+            }),
+        }
+    }
 }
 
 /// ENG-762: the configured sites of `rows` (row index, its node, which `regions` holds), by
@@ -1462,11 +1493,13 @@ pub(crate) struct CrossAppAssembled {
     pub(crate) demand: crate::program::resolve::demand::Demand,
     pub(crate) rows: crate::program::model::workspace::ModelRows,
     pub(crate) abi_rows: crate::program::model::workspace::AbiRowIds,
+    /// What was read of the dependency trees before they were freed.
+    read: Option<TreeReads>,
 }
 
 /// The cross-app rows before the attach, for the test entries that inspect
-/// them. They build the base rows only ([`AssemblyNeeds::BASE`]); the
-/// production entry goes through [`cross_app_assemble_from`] with its view's
+/// them and the trees. They build the base rows only ([`AssemblyNeeds::BASE`]);
+/// the production entry goes through [`cross_app_assemble_from`] with its view's
 /// needs.
 pub(crate) fn cross_app_assemble(
     inputs: &std::sync::Arc<crate::program::inputs::WorkspaceInputs>,
@@ -1478,20 +1511,28 @@ pub(crate) fn cross_app_assemble(
         skip_roots_config,
         AssemblyNeeds::BASE,
         None,
+        true,
     )
 }
 
 /// [`cross_app_assemble`] over `program`, the build's own result; a session
-/// passes its row cache.
+/// passes its row cache. Without `keep_trees`, what the attach reads of the dependency
+/// trees is read first, and they are freed as the rows are made.
 fn cross_app_assemble_from(
     program: Result<ResolvedProgram, crate::program::resolve::full::ProgramBuildError>,
     inputs: &std::sync::Arc<crate::program::inputs::WorkspaceInputs>,
     skip_roots_config: bool,
     needs: AssemblyNeeds,
     cache: Option<&mut crate::program::model::row_cache::RowCache>,
+    keep_trees: bool,
 ) -> Result<CrossAppAssembled, CrossAppFailure> {
     use crate::engine::perf_trace as pt;
-    let program = program.map_err(CrossAppFailure::Build)?;
+    let mut program = program.map_err(CrossAppFailure::Build)?;
+    let read = (!keep_trees).then(|| TreeReads::of(&program.body().ctx, needs.table_events));
+    let trees = match read {
+        Some(_) => program.ctx_mut().take_dep_bodies(),
+        None => None,
+    };
     let body = program.body();
     let ctx = &body.ctx;
     // S8.2: only what the workspace can reach, and the code around the dependency
@@ -1514,6 +1555,7 @@ fn cross_app_assemble_from(
             &body.parenless_calls,
             needs,
             cache,
+            trees,
         )
     };
     let Some((rows, abi_rows)) = assembled else {
@@ -1527,6 +1569,7 @@ fn cross_app_assemble_from(
         demand,
         rows,
         abi_rows,
+        read,
     })
 }
 
@@ -1560,6 +1603,7 @@ pub fn cross_app_event_graph_after(
             &a.rows.workspace,
             &a.rows.row_nodes,
             false,
+            None,
         )
         .graph,
     )
@@ -1575,17 +1619,21 @@ fn cross_app_program_census(
     mut cache: Option<&mut crate::program::model::row_cache::RowCache>,
 ) -> Result<(CrossAppProgram, SiteCensus), CrossAppFailure> {
     use crate::engine::perf_trace as pt;
+    // A session (it has a row cache) keeps its trees for the next revision.
+    let keep_trees = cache.is_some();
     let CrossAppAssembled {
         program,
         demand,
         rows,
         abi_rows,
+        read,
     } = cross_app_assemble_from(
         program,
         inputs,
         skip_roots_config,
         needs,
         cache.as_deref_mut(),
+        keep_trees,
     )?;
     let body = program.body();
     let ctx = &body.ctx;
@@ -1663,7 +1711,7 @@ fn cross_app_program_census(
     let loaded_apps = program.loaded_apps();
     let (resolved, meta, census) = {
         let _s = pt::span("crossapp", "crossapp.attach_program_calls");
-        attach_program_calls_with(rows, program, Some(&abi_rows), Some(&demand), cache)
+        attach_program_calls_with(rows, program, Some(&abi_rows), Some(&demand), cache, read)
     };
     Ok((
         CrossAppProgram {

@@ -401,6 +401,16 @@ All of these are in 3.1.0 too.
 - In `explain` and `digest`, more than three errors that may leave only through a configured workflow are counted;
   the detail option lists them.
 
+### Changed (less memory: a dependency's syntax trees go as soon as they are read)
+
+- A command that builds the cross-app model once (`analyze`, `prove`, `digest`, ...) kept the syntax trees of every
+  dependency until the model was finished. It now frees each file's tree once the model's rows are made of it, and
+  reads first what a later step needs of the trees: the configured workflow calls, the calls in expressions
+  outside routines, and the subscribers and triggers of each table. The answers do not change.
+- The peak memory of `alsem analyze` falls. A command that needs its most memory later, such as `prove` or
+  `policy check`, gains little or nothing.
+- The context server keeps the trees between edits, as before.
+
 ### Fixed (ENG-1099: an app loaded without source may open a page by its number)
 
 - `prove callers-intercept-errors --no-dependents` said `no` for page code although our code hands the page's
