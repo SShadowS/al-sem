@@ -2853,6 +2853,45 @@ pub(crate) fn cap_severity(
     lowered
 }
 
+/// The detectors a plain run of alsem 3.1.0 did that could report `high` or `critical` then: what a build
+/// with `--fail-on high` stood on. Without d53, which is gone, and d13, which finds nothing in code that
+/// compiles. [`crate::engine::gate::run::check_fail_on`] names them.
+pub(crate) const ABOVE_MEDIUM_IN_3_1_0: &[&str] = &[
+    d1::DETECTOR,
+    d2::DETECTOR,
+    d7::DETECTOR,
+    d10::DETECTOR,
+    d16::DETECTOR,
+    d33::DETECTOR,
+    d34::DETECTOR,
+    d35::DETECTOR,
+    d38::DETECTOR,
+    d41::DETECTOR,
+    d43::DETECTOR,
+    d52::DETECTOR,
+    d55::DETECTOR,
+];
+
+/// `level` is above `medium`, where most detectors stop.
+fn above_medium(level: &str) -> bool {
+    matches!(level, "high" | "critical")
+}
+
+/// Those `running` that can report `level`, one above `medium`.
+fn reaching(level: &str, running: &[Detector]) -> Vec<&'static str> {
+    (HALF_USEFUL.iter())
+        .filter(|(name, max)| {
+            (*max == level || *max == "critical") && running.iter().any(|d| d.name == *name)
+        })
+        .map(|(name, _)| *name)
+        .collect()
+}
+
+/// A finding of the detectors `running` can have the severity `level`.
+pub(crate) fn can_reach(level: &str, running: &[Detector]) -> bool {
+    !above_medium(level) || !reaching(level, running).is_empty()
+}
+
 /// What a run with `flag` (`--fail-on` or `--min-severity`) at a `level` above `medium` says: which of
 /// its detectors can reach that level at all. `None` at `medium` and below.
 pub(crate) fn severity_threshold_note(
@@ -2860,14 +2899,8 @@ pub(crate) fn severity_threshold_note(
     level: Option<&str>,
     running: &[Detector],
 ) -> Option<String> {
-    let level = level.filter(|l| matches!(*l, "high" | "critical"))?;
-    let reach: Vec<&str> = HALF_USEFUL
-        .iter()
-        .filter(|(name, max)| {
-            (*max == level || *max == "critical") && running.iter().any(|d| d.name == *name)
-        })
-        .map(|(name, _)| *name)
-        .collect();
+    let level = level.filter(|l| above_medium(l))?;
+    let reach = reaching(level, running);
     Some(if reach.is_empty() {
         format!(
             "{flag} {level}: no detector in this run reports {level}, so no finding can reach this \

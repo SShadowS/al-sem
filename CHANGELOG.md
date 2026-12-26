@@ -230,6 +230,18 @@ Log.Insert();
 Document versions: `query` 5.2.0 (`--schema 4`: 4.3.0, `--schema 3`: 3.16.0), `prove` 2.32.0, filtered 2.33.0. `digest`
 keeps its number: no new field, only a new reason in a coverage's `reasons`.
 
+### Changed (ENG-1154: `analyze --fail-on high` stops unless the run names a check that can report `high`)
+
+- **Breaking:** `alsem analyze --fail-on high` and `--fail-on critical` end with exit code 3, a wrong setting, unless
+  `--detector` or `--preset` names a check that can report that level. Since ENG-1023 only d2 reports `high` and nothing
+  reports `critical`, so such a build could pass when it should not, with only a note on stderr. Nothing is analyzed or
+  written, and stdout stays empty.
+- The message on stderr has two commands ready to copy, with the workspace and baseline path of the run: one accepts what
+  the checks find today, the other is for the build. A run that named no checks gets the 13 that a plain run of alsem
+  3.1.0 did and that could report `high` or `critical` then, without d53, which is gone, and d13, which finds nothing in
+  code that compiles.
+- `--fail-on medium` and lower, and `--min-severity`, work as before. `analyze --help` lists the exit codes.
+
 ### Fixed (ENG-1126: what a page runs when code saves its row)
 
 All of these are in 3.1.0 too.
@@ -1375,11 +1387,10 @@ All of these are in 3.1.0 too.
 ### Changed (ENG-1023: no check reports above `medium` until half of its findings are useful)
 
 - **If your build runs `alsem analyze --fail-on high` or `--fail-on critical`, read this first.** Only
-  `d2-event-fanout-in-loop` still reports `high`, and nothing reports `critical`. Such a build now
-  passes on every other finding: use `--fail-on medium` and name the checks, as the top of this version's
-  changes shows. The run says so itself, on stderr and in
-  every report but the terminal's, and names the checks in it that can reach the level.
-  `--min-severity` says the same.
+  `d2-event-fanout-in-loop` still reports `high`, and nothing reports `critical`. Such a build stops
+  with exit code 3 (ENG-1154); only `--fail-on high` with d2 named still runs. Use `--fail-on medium`
+  and name the checks, as the top of this version's changes shows. With `--min-severity high` or `critical`, the run says on stderr
+  and in every report but the terminal's which of its checks can reach the level.
 - Every other check of `alsem analyze` reports at most `medium`, by the owner's decision after an
   independent judging of findings on Microsoft's open code: a `high` finding was hardly more often
   useful than any other. In SARIF these findings go from `error` to `warning`, so a code-scanning rule
@@ -1512,7 +1523,7 @@ All of these are in 3.1.0 too.
   check was removed. The `bcquality` preset runs the other twelve checks. d53 entries in a baseline
   do no harm: they match nothing, and `--update-baseline` keeps them and says so ("detector no longer
   registered"). An `// al-sem-ignore` comment that names d53 does nothing; delete it.
-- A run with `--fail-on` that failed only because of d53 (`high`) now passes.
+- A run with `--fail-on medium` or lower that failed only because of d53 (`high`) now passes.
 - **For readers of the output:** d53's row leaves `detectorStats`, and its rule leaves the SARIF rule
   list.
 

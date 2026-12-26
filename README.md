@@ -17,7 +17,7 @@ your `app.json`. Run `alsem <command> --help` for every flag.
 
 | Command | What it answers |
 |---------|-----------------|
-| `alsem analyze <ws>` | Code-quality findings (a database call inside a loop, a `Commit` in the wrong place, and more). Formats: terminal, JSON, SARIF, HTML, PR summary. `--baseline` and `--fail-on` make it a check that fails a CI build. |
+| `alsem analyze <ws>` | Code-quality findings (a database call inside a loop, a `Commit` in the wrong place, and more). Formats: terminal, JSON, SARIF, HTML, PR summary. `--baseline` and `--fail-on medium` make it a check that fails a CI build. |
 | `alsem explain <ws> --routine <name>` | One procedure's "evidence card": the checks it makes, what it writes, commits and raises, what reaches it, which tests reach it, and what the engine could not see. |
 | `alsem prove <ws> <routine> <question>` | Yes, no or unknown, with the reason, for one question such as `may-commit` or `writes-table:<table>`. |
 | `alsem query touches <ws> --table <table>` | Which procedures touch a table, directly or through calls. |
