@@ -16,14 +16,16 @@
 //!   - ws-txn-d47-pos-http-nocommit (txn) → a "**CRITICAL**" section + the app-attribution
 //!     line.
 //!   - a clean fixture (ws-txn-d46-neg, txn) → the "no findings" summary.
-//!   - the exit-code 0→1 transition across `--fail-on` for a high-only fixture
-//!     (ws-d8-commit-in-tx: fail-on high → 1, critical → 0).
+//!   - the exit codes across `--fail-on` for a fixture whose worst finding is `medium`
+//!     (ws-d8-commit-in-tx: fail-on medium → 1, high → 3).
 //!   - the preflight exit-4 (ws-txn-d47-pos-http-nocommit --require-dependencies → 4).
 
 use std::path::{Path, PathBuf};
 
+use al_sem::engine::gate::exit_code::exit;
 use al_sem::engine::gate::filter::Scope;
-use al_sem::engine::gate::run::{AnalyzeArgs, OutputFormat, run_analyze_with_exit};
+use al_sem::engine::gate::presets::resolve_analyze_detectors;
+use al_sem::engine::gate::run::{AnalyzeArgs, OutputFormat, check_fail_on, run_analyze_with_exit};
 use serde_json::Value;
 
 use crate::regen;
@@ -219,17 +221,15 @@ fn run_prsummary(fixture: &str, preset: Option<&str>, detector: Option<&str>) ->
 }
 
 /// `run_analyze_with_exit` over `args`: `(output, exit_code, stderr_warning)`.
-/// Without `--focus` the only warning is the degraded preflight's, beside the note on a
-/// `--fail-on` above `medium` (ENG-1023).
+/// Without `--focus` the only warning is the degraded preflight's.
 fn analyze(args: &AnalyzeArgs) -> (String, u8, Option<String>) {
-    let (out, exit, mut warnings, _) = run_analyze_with_exit(
+    let (out, exit, warnings, _) = run_analyze_with_exit(
         &args.read_inputs(),
         &args.read_request(),
         args,
         "engine-default",
     )
     .expect("run_analyze_with_exit");
-    warnings.retain(|w| !w.starts_with("--fail-on "));
     assert!(warnings.len() <= 1, "one warning at most: {warnings:?}");
     (out, exit, warnings.into_iter().next())
 }
@@ -274,7 +274,15 @@ fn run_exit_fail_on(
         fail_on,
         false,
     );
-    analyze(&args).1
+    match check_fail_on(&args, &selected(&args)) {
+        // No check of the run can report the level: the CLI exits so (ENG-1154).
+        Err(_) => exit::CONFIG_ERROR,
+        Ok(()) => analyze(&args).1,
+    }
+}
+
+fn selected(args: &AnalyzeArgs) -> Vec<al_sem::engine::l5::registry::Detector> {
+    resolve_analyze_detectors(args.preset.as_deref(), args.detector.as_deref()).unwrap()
 }
 
 /// Run the exit-code path for one slot with `--require-dependencies` (no `--fail-on`).
@@ -565,11 +573,10 @@ fn anti_degenerate_clean_fixture_no_findings() {
     );
 }
 
-/// The exit-code 0→1 transition across `--fail-on` for a fixture whose worst finding is
-/// `medium`, the most its detectors report (ENG-1023; ws-d8-commit-in-tx: fail-on medium → 1,
-/// high → 0).
+/// The exit codes across `--fail-on` for a fixture whose worst finding is `medium`, the most its
+/// detectors report (ENG-1023; ws-d8-commit-in-tx: fail-on medium → 1, high → 3, ENG-1154).
 #[test]
-fn anti_degenerate_exit_zero_to_one_transition() {
+fn anti_degenerate_exit_codes_across_fail_on() {
     let medium = run_exit_fail_on(
         "ws-d8-commit-in-tx",
         Some("transaction-integrity"),
@@ -583,7 +590,7 @@ fn anti_degenerate_exit_zero_to_one_transition() {
         "high",
     );
     assert_eq!(medium, 1, "ws-d8-commit-in-tx fail-on=medium should exit 1");
-    assert_eq!(high, 0, "ws-d8-commit-in-tx fail-on=high should exit 0");
+    assert_eq!(high, 3, "ws-d8-commit-in-tx fail-on=high should exit 3");
 }
 
 /// The preflight exit-4 (ws-txn-d47-pos-file --require-dependencies → 4).

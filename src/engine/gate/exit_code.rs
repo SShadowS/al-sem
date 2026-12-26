@@ -6,7 +6,9 @@
 //!   2  — analysis failure (parser/graph crash or error-severity diagnostic), or a
 //!        failed write of analyze's report (analyze only; every other command exits
 //!        1 on a write failure)
-//!   3  — invalid config/usage (bad flags, unknown preset, mutual-exclusion)
+//!   3  — invalid config/usage (a bad flag value, unknown preset, mutual-exclusion, a
+//!        --fail-on level that no check the run names can report); a flag clap doesn't
+//!        know exits 2
 //!   4  — coverage/dependency preflight failed (--require-dependencies)
 //! ```
 //!

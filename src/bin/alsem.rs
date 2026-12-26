@@ -94,7 +94,7 @@ use al_sem::engine::gate::exit_code::{exit, parse_fail_on};
 use al_sem::engine::gate::filter::Scope;
 use al_sem::engine::gate::focus::{check_focus_conflicts, parse_focus};
 use al_sem::engine::gate::presets::{preset_names, resolve_analyze_detectors};
-use al_sem::engine::gate::run::{AnalyzeArgs, AnalyzeJob, OutputFormat};
+use al_sem::engine::gate::run::{AnalyzeArgs, AnalyzeJob, OutputFormat, check_fail_on};
 use al_sem::engine::gate::version::driver_version;
 use al_sem::engine::l4::effect_query_cli::{Direction, QueryJob};
 use al_sem::engine::l5::digest_cli::{
@@ -1247,6 +1247,12 @@ struct DiffCli {
 }
 
 #[derive(Parser)]
+#[command(after_help = "Exit codes:
+  0  no finding at or above --fail-on (or no --fail-on)
+  1  a finding at or above --fail-on
+  2  the analysis failed, its report could not be written, or a flag is unknown
+  3  a setting that can't work, such as an unknown check: nothing was analyzed
+  4  --require-dependencies: some code or calls could not be read or resolved")]
 struct AnalyzeCli {
     /// Path to the AL workspace root.
     workspace: String,
@@ -1290,7 +1296,8 @@ struct AnalyzeCli {
     sarif_version_override: Option<String>,
 
     /// Exit 1 if any kept finding is at/above this severity: critical|high|medium|low|info.
-    /// Most detectors report at most `medium`; a run says which of its detectors can report more.
+    /// Most detectors report at most `medium`, so `high` and `critical` are refused (exit 3) unless
+    /// --detector or --preset names one that can report that level.
     #[arg(long = "fail-on")]
     fail_on: Option<String>,
 
@@ -4805,9 +4812,12 @@ fn plan_analyze(a: AnalyzeCli, in_batch: bool) -> Planned {
     // `default_version` is the engine's default (unpinned) SARIF `driver.version`.
     // The differential always pins via `--sarif-version-override gate-sarif-v1`;
     // this is only the fallback for a real, unpinned invocation.
-    // A bad `--preset` / `--detector` is a usage error found before the
-    // workspace is read (`run_analyze_with_exit` resolves the set again).
-    if let Err(msg) = resolve_analyze_detectors(args.preset.as_deref(), args.detector.as_deref()) {
+    // A bad `--preset` / `--detector`, or a `--fail-on` none of them can reach, is a
+    // usage error found before the workspace is read (`run_analyze_with_exit`
+    // resolves the set again).
+    if let Err(msg) = resolve_analyze_detectors(args.preset.as_deref(), args.detector.as_deref())
+        .and_then(|detectors| check_fail_on(&args, &detectors))
+    {
         return failed(
             format!("al-sem: {msg}"),
             exit::CONFIG_ERROR,

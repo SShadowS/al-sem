@@ -236,11 +236,7 @@ fn a_baseline_from_before_the_loops_says_why_d1_is_new() {
     assert_eq!(entries.len(), 1);
     without["fingerprints"] = serde_json::json!([entries[0]["fingerprint"]]);
     let d1 = || vec!["d1-db-op-in-loop".to_string()];
-    for (args, code) in [
-        (&[][..], 0),
-        (&["--fail-on", "high"], 0),
-        (&["--fail-on", "medium"], 1),
-    ] {
+    for (args, code) in [(&[][..], 0), (&["--fail-on", "medium"], 1)] {
         std::fs::write(&file, &old).unwrap();
         assert_eq!(run(args), (d1(), true, Some(code)), "{args:?}");
         std::fs::write(&file, without.to_string()).unwrap();

@@ -154,6 +154,61 @@ impl AnalyzeArgs {
     }
 }
 
+/// ENG-1154: `--fail-on` with a level above `medium` is refused unless the run names its checks and one of
+/// them, all in `detectors`, can report that level: such a build would pass when it should not. A preset
+/// names its checks too. Called from the CLI's `plan_analyze` (a wrong setting, exit 3) and from
+/// `AnalyzeJob::new`, as `check_focus_conflicts` is, so nothing is analyzed or written.
+pub fn check_fail_on(
+    args: &AnalyzeArgs,
+    detectors: &[crate::engine::l5::registry::Detector],
+) -> Result<(), String> {
+    use crate::engine::l5::detectors::{ABOVE_MEDIUM_IN_3_1_0, can_reach};
+    let Some(level) = args.fail_on.as_deref() else {
+        return Ok(());
+    };
+    let named = match (&args.detector, &args.preset) {
+        (Some(_), _) => {
+            let ids: Vec<&str> = detectors.iter().map(|d| d.name.as_str()).collect();
+            Some(format!("--detector {}", ids.join(",")))
+        }
+        (_, Some(preset)) => Some(format!("--preset {preset}")),
+        _ => None,
+    };
+    if can_reach(level, if named.is_some() { detectors } else { &[] }) {
+        return Ok(());
+    }
+    let why = match named {
+        Some(_) => format!(
+            "none of the checks this run names can report {level}, so the build would always pass"
+        ),
+        None => format!(
+            "this run names no checks, and hardly any or none can still report {level}, so the build could \
+             pass when it should not"
+        ),
+    };
+    let checks = named.unwrap_or_else(|| format!("--detector {}", ABOVE_MEDIUM_IN_3_1_0.join(",")));
+    let plain = |c: char| c.is_alphanumeric() || "/._-:".contains(c);
+    let quoted = |path: &str| match path.chars().all(plain) {
+        true => path.to_string(),
+        // A Windows path holds no `"`, but one that ends in `\` would escape the closing quote.
+        false if cfg!(windows) => format!("\"{}\"", path.trim_end_matches('\\')),
+        false => format!("'{}'", path.replace('\'', r"'\''")),
+    };
+    let run = format!(
+        "alsem analyze {} {checks} --baseline {}",
+        quoted(&args.workspace),
+        quoted(args.baseline.as_deref().unwrap_or("alsem-baseline.json"))
+    );
+    Err(format!(
+        "--fail-on {level}: {why}. Nothing was analyzed.\n\
+         Name the checks, accept what they find today, once:\n  \
+         {run} --update-baseline\n\
+         and let the build fail on what is new:\n  \
+         {run} --fail-on medium\n\
+         Give both the other flags of your build too, except --min-severity."
+    ))
+}
+
 /// Read the workspace root `app.json` identity (`id` / `publisher` / `name` / `version`)
 /// into the gate `App` registry. Mirrors al-sem `WorkspaceProvider.collect`:
 ///   - defaults: `publisher = "unknown"`, `name = "unknown"`, `version = "0.0.0.0"`.
@@ -792,8 +847,8 @@ pub struct AnalyzeJob<'a> {
 
 impl<'a> AnalyzeJob<'a> {
     /// `Err`: a refused `--focus` combination, a detector/preset resolution
-    /// failure, or (`analysis failure — `) a baseline an update cannot read,
-    /// found before any build.
+    /// failure, a `--fail-on` nothing can reach ([`check_fail_on`]), or
+    /// (`analysis failure — `) a baseline an update cannot read, found before any build.
     pub fn new(
         inputs: &'a dyn WorkspaceRead,
         request: &'a RequestInputs,
@@ -807,6 +862,7 @@ impl<'a> AnalyzeJob<'a> {
         )?;
         let detectors =
             resolve_analyze_detectors(args.preset.as_deref(), args.detector.as_deref())?;
+        check_fail_on(args, &detectors)?;
         // TLS-106: the file an update merges into is checked before any build,
         // so a malformed one is refused (exit 2, nothing written) even when the
         // workspace yields no model. ENG-154: a plain read is checked here too
