@@ -408,13 +408,15 @@ All of these are in 3.1.0 too.
   write to a table that is not known: the answer is `unknown`, and the reason names the line. It is never `yes`,
   because the copy may find no row. Setting up a `DataTransfer` without copying is still no write.
 - The same copy now shows as a write in `explain` and `digest`. `callers-have-pending-writes` is `unknown` after a
-  call to a routine that copies (a copy in the caller's own body is still missed there), and `throws-error` names the
-  checked `Codeunit.Run` or the try call that fails when a write is pending or runs inside it.
+  call to a routine that copies (a copy in the caller's own body is still missed there), and the opt-in detector d50
+  says that a write may be pending at a checked `Codeunit.Run` after a copy.
 - A policy rule on writes sees the copy too, as it sees any write to a table that is not known. Two default rules can
   give new findings: `install-codeunit-no-business-data-writes` (medium) for a copy in an install codeunit, and
   `exposed-root-no-direct-ledger-write` (**high**) for a copy in an API page. A policy check that passed can now fail.
-- Still open: `callers-have-pending-writes` still says `no` after a copy in the caller's own body. And a page that
-  saves its record from code (`CurrPage.SaveRecord`, `CurrPage.Update`) counts as no write.
+- Still open: `callers-have-pending-writes` still says `no` after a copy in the caller's own body. And a method named
+  `CopyRows` or `CopyFields` of a control add-in or a .NET type counts as a copy too (ENG-1165).
+- **Known limit:** `throws-error` doesn't count that a copy raises an error outside install and upgrade code (measured
+  on BC 28), so a `no` for such a procedure is wrong. The answer names the call as not checked (ENG-1165).
 
 ### Fixed (ENG-325: an HTTP call or file write in another letter case was no effect at all)
 
@@ -484,7 +486,8 @@ All of these are in 3.1.0 too.
   without source, al-sem looked the fields up by the number alone and gave the table the extension's fields. A call
   with one of the table's fields could then pick the wrong overload (`Post(Row.Status)`), and a record method such as
   `Row.Modify` counted as a field when the extension had a field of that name. `alsem prove … writes-table:` could
-  say a firm `no` for a write that does happen. Each of the two now keeps its own fields.
+  say a firm `no` for a write that does happen. When `alsem` works out what a call runs, each of the two now has its
+  own fields.
 
 ### Fixed (ENG-1113: a runtime package lost event subscriptions, `[CommitBehavior]` and `[ErrorBehavior]`)
 
@@ -559,7 +562,8 @@ All of these are in 3.1.0 too.
   finding, because there it can't tell.
 - **Known limit:** `alsem` never follows a call on a test page's field (`SetValue`, `AssertEquals`), on a control
   add-in, or through an interface that nothing implements. A parameter handed to one of these is not reported, even
-  when it is only read there.
+  when it is only read there. A Boolean that the procedure only passes on to `Report.Run`, `Report.RunModal` or
+  `Xmlport.Run` is no longer reported either, although it can't change there.
 
 ### Fixed (ENG-1099: an app loaded without source may open a page by its number)
 

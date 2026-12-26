@@ -130,7 +130,11 @@ use crate::program::model::workspace::{Model, ModelRoutine};
 /// 36 (ENG-1126): a page that saves its changed row from code runs its modify triggers and writes
 /// the row, so a routine's effects may grow, or its coverage gets `page-save-undecided`. It also covers
 /// ENG-1134: some caught errors may be collected now, so an `ERROR_THROW||configured` key may appear or go.
-pub const SUMMARY_SCHEMA: u32 = 36;
+/// 37 (ENG-325, ENG-313, ENG-1132, ENG-1113, ENG-977, ENG-1138): an HTTP call or file write counts
+/// in any letter case, and a `DataTransfer` copy is a write to a table that is not known, so effects
+/// may grow; a page's source table or a table's own fields may pick another overload, and a
+/// subscriber may be bound or handed a stored record, so a routine's effects may grow or shrink.
+pub const SUMMARY_SCHEMA: u32 = 37;
 
 /// One own site of a key.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

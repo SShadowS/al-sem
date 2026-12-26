@@ -922,7 +922,7 @@ mod tests {
         let (a, b) = (r0("ws-d1-multi-caller"), r0("ws-d14-dead-routine"));
         let key = |ws: &WorkspaceInputs| ViewKey::new(&ws.workspace, true, false);
         // The side of each compute, in order.
-        let seen =std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let job = || {
             let mut p = Probe::new(vec![(key(&a), &a), (key(&b), &b)]);
             p.reads_names = true;

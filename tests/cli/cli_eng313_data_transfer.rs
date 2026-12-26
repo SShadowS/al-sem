@@ -63,6 +63,16 @@ codeunit 50103 "DT Copy"
         Own.CopyRows();
     end;
 
+    procedure OwnCopyFields()
+    begin
+        CopyFields(1);
+        this.CopyFields(1);
+    end;
+
+    local procedure CopyFields(K: Integer)
+    begin
+    end;
+
     procedure CopyThenLeaf()
     begin
         Rows();
@@ -72,7 +82,16 @@ codeunit 50103 "DT Copy"
     local procedure Leaf()
     begin
     end;
+
+    procedure CopyInTry() begin if TryCopy() then; end;
+    [TryFunction] local procedure TryCopy() begin Rows(); end;
+    procedure InsertInTry() begin if TryInsert() then; end;
+    [TryFunction] local procedure TryInsert() begin Insert(); end;
+    procedure CopyThenRun() begin Fields(); if Codeunit.Run(Codeunit::"DT Run") then; end;
+    procedure InsertThenRun() begin Insert(); if Codeunit.Run(Codeunit::"DT Run") then; end;
+    local procedure Insert() var T: Record "DT Target"; begin T.Insert(); end;
 }
+codeunit 50106 "DT Run" { trigger OnRun() begin end; }
 codeunit 50104 "DT Install"
 {
     Subtype = Install;
@@ -150,6 +169,7 @@ fn a_data_transfer_copy_may_write_any_table() {
         "SetUpOnly",
         "AfterError",
         "OwnCopyRows",
+        "OwnCopyFields",
     ]
     .into_iter()
     .map(|routine| prove(routine, &["writes-table:DT Target"]))
@@ -164,6 +184,7 @@ fn a_data_transfer_copy_may_write_any_table() {
             "SetUpOnly: no ",
             "AfterError: no ",
             "OwnCopyRows: no ",
+            "OwnCopyFields: no ",
         ]
     );
 }
@@ -177,6 +198,36 @@ fn a_copy_behind_a_call_may_leave_a_write_pending() {
     assert_eq!(
         prove("Leaf", &["callers-have-pending-writes", "--no-dependents"]),
         "Leaf: unknown effects-incomplete"
+    );
+}
+
+/// In workspace code no error rests on a copy: neither "a write in a try call is refused" nor "a checked
+/// run fails while a write is pending". The copy's own error is missed (ENG-1165), so the `no` names it
+/// as not checked. The inserts are the control.
+///
+/// Break (2026-12-26): `is_data_transfer_copy` always false: both copy rows are `yes`.
+#[test]
+fn no_error_rests_on_a_copy() {
+    let rows = ["CopyInTry", "InsertInTry", "CopyThenRun", "InsertThenRun"].map(|routine| {
+        let name = format!("DT Copy::{routine}");
+        let doc = alsem(&["prove", ".", &name, "throws-error"]);
+        let result = &doc["payload"]["result"];
+        let copy = result["notChecked"]["calls"]
+            .to_string()
+            .contains("DT.Copy");
+        format!(
+            "{routine}: {} {copy}",
+            result["answer"].as_str().unwrap_or("-")
+        )
+    });
+    assert_eq!(
+        rows,
+        [
+            "CopyInTry: no true",
+            "InsertInTry: yes false",
+            "CopyThenRun: no true",
+            "InsertThenRun: yes false",
+        ]
     );
 }
 
