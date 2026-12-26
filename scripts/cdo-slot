@@ -21,7 +21,8 @@
 #       when the bound process ends. Waiters are served in
 #       arrival order (TLS-88): a free slot goes to the oldest waiter still alive,
 #       and an acquire without --wait refuses while anyone waits. A waiter short
-#       of memory steps aside until it has it, keeping its place.
+#       of memory steps aside until it has it, keeping its place (TLS-499: also when
+#       a later one looks first once the memory is back).
 #       The hold is kept by a detached keeper process. It ends when the --bind
 #       PID ends (even killed outright), else when the acquiring Claude process
 #       (CLAUDE_PID) ends, else at `release`. Outside a Claude session an acquire
@@ -2527,20 +2528,23 @@ wait_builds() {
 # ⟨TLS-88⟩ The waiters' queue: a waiting acquire holds a ticket, and a free slot
 # goes to the oldest live ticket, so a holder that releases and acquires again
 # goes behind an earlier waiter (before: whoever polled first won). A ticket is
-# `$queue/<ns since epoch>.<pid>`, holding "<pid> <start time>"; one of a dead
+# `$queue/<ns since epoch>.<pid>`, holding "<pid> <start time> <mark>"; one of a dead
 # process (or a reused PID) is dropped by whoever reads the queue. A waiter that
 # cannot run now (free memory below its floor) marks its ticket `mem` and steps
 # aside, so it does not hold up a waiter that can run (land acquires with no
-# floor); it clears the mark when memory is back and keeps its place. The queue
+# floor); it clears the mark when memory is back and keeps its place. ⟨TLS-499⟩
+# The mark is as old as that waiter's last poll, so the ticket's second line has
+# its floor, and `ahead` judges that against the memory free now. The queue
 # decides only the order, never whether the slot is held: a wrong order costs
 # fairness, never a second holder.
 queue="$dir/queue"
 ticket="" ticket_mark=""
 # write_ticket <mark>: (re)write our ticket whole (write, then rename: a reader
-# never sees it half written).
+# never sees it half written). The floor has a line of its own: a copy from before
+# TLS-499 reads only the first, and would not know `mem <floor>` as a mark.
 write_ticket() {
     local tmp="$dir/ticket.$$"
-    printf '%s %s %s\n' "$$" "$(proc_start $$)" "$1" >"$tmp" && mv -f "$tmp" "$ticket"
+    printf '%s %s %s\n%s\n' "$$" "$(proc_start $$)" "$1" "$mem_min" >"$tmp" && mv -f "$tmp" "$ticket"
     ticket_mark=$1
 }
 enqueue() {
@@ -2558,19 +2562,20 @@ dequeue() {
     [[ -n "$ticket" ]] && rm -f "$ticket"
     ticket=""
 }
-# ahead: the live, unmarked tickets older than ours (every one when we hold
-# none), as "<count> <oldest pid>"; drops dead tickets on the way.
+# ahead: the live tickets older than ours (every one when we hold none), as
+# "<count> <oldest pid>"; drops dead tickets on the way. A `mem` ticket counts only
+# when its floor fits by now; with no floor line it is passed.
 ahead() {
-    local t n=0 first="" pid start flag
+    local t n=0 first="" pid start flag floor
     for t in "$queue"/*; do
         [[ -e "$t" ]] || continue
         [[ "$t" == "$ticket" ]] && break
-        read -r pid start flag <"$t" 2>/dev/null || continue
+        { read -r pid start flag && { read -r floor || floor=""; }; } 2>/dev/null <"$t" || continue
         if [[ -z "$pid" ]]; then
             continue
         elif ! alive "$pid" "$start"; then
             rm -f "$t"
-        elif [[ "$flag" != mem ]]; then
+        elif [[ "$flag" != mem ]] || { [[ "$floor" =~ ^[1-9][0-9]{0,5}$ ]] && mem_fits $((floor * 1024)); }; then
             ((n += 1))
             [[ -z "$first" ]] && first=$pid
         fi
