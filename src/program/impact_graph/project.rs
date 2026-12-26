@@ -627,7 +627,7 @@ impl<'a> Builder<'a> {
                     BTreeSet::new(),
                 );
             }
-            // ENG-828: the lookup pages with no run trigger of their own whose parts run.
+            // ENG-828, ENG-1122: the lookup pages with no run trigger of their own.
             if ce.obligation_kind() == ObligationKind::CallSite
                 && let Some(f) = inp.edges.site_facts.get(&ce.obligation_id())
             {

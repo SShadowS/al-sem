@@ -89,6 +89,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A program that accepts only the old majors stops at the new number instead of misreading the report.
 - The plain document skips 2.0.0, which already means the one with evidence.
 
+### Fixed (ENG-1122: a page opened by code that collects errors)
+
+- `prove callers-intercept-errors` said `no` for a page's code because the client shows the error of a trigger to the
+  user. That holds for a plain error only. Measured in the web client and in the test runner (BC 28): a procedure
+  with `[ErrorBehavior(ErrorBehavior::Collect)]` that opened the page with `RunModal` gets an error raised as a
+  collectible `ErrorInfo` from every trigger of the page, its parts and the pages its actions run, also through a
+  TryFunction in between. The answer is now `unknown` (`error-may-be-collected`) and names that procedure, where
+  - the code asked about, or code it calls, may raise such an error, or was not all read, and
+  - a loaded procedure that collects errors may open the page itself: every step from it to the page is known, and
+    in no page in between must the user do anything.
+- Where such a procedure leads to the page only past a step of the user in another page (an action, `RunObject`), or
+  over a page number or a call that is not known, the answer is what it is without the procedure. A `no` then names
+  the condition: "assuming that no procedure that collects errors opened the page: `X` could have, if the user came
+  here from a page it opens" (`collects-errors-further-up` in `assumedUnseenCode`; that code is seen, only the user's
+  way to the page is not known). The procedure does get the error if the user came that way.
+- That holds for a lookup page opened with `Page.RunModal(0, Rec)` too. Where such a page has no trigger that runs as
+  it opens, the call graph (`alsem graph`, `impact`) had no edge from the call to the page; it has one now.
+- A page opened with `Page.Run` counts too. The call returns before most of the page's triggers run, but whether the
+  page can open while the procedure still runs, behind a dialog say, was not measured.
+- A plain error keeps its `no`, whoever opened the page.
+- With no procedure that opens the page itself the `no` stays for a page's own `OnAction`, `OnAfterGetRecord`,
+  `OnQueryClosePage` and `OnClosePage`, and it is still `unknown` (`client-not-judged`) for the other triggers. That
+  `no` names what it assumes too: `assumedUnseenCode` has the new kind `unloaded-app-opens-page`, with the pages that
+  an app that is not loaded may open while it collects errors. Not for an error that is surely plain, nor for our own
+  pages with `--no-dependents`.
+
+### Fixed (ENG-1134: a trap below a procedure that collects errors)
+
+- `prove throws-error` said `no`, and `explain` and `digest` said "caught on every route by a trap", for a collectible
+  error raised in a TryFunction or a checked `Codeunit.Run` below a procedure with
+  `[ErrorBehavior(ErrorBehavior::Collect)]`. The trap does not end such an error: it is in that procedure's list, and is
+  raised as the procedure ends unless the code clears the list (measured, BC 28). The answer is now `unknown` for that
+  procedure and its callers, up to the next trap above it, which catches what the procedure raises. A plain error stays
+  caught. (`prove` JSON 2.28.0, filtered 2.29.0.)
+- A routine between such a trap and the collecting procedure keeps its `no`, since it raises nothing itself. For a
+  collectible error the answer no longer says "caught on every route by a trap": it names the loaded procedure above that collects the
+  error (`collectedAbove`), or says that it assumes there is none it does not see (`assumesNoCollectorAbove`): one in
+  an app that is not loaded, one that opened the page the routine runs in, or one over a call that is not resolved
+  or is configured. So do `explain` and `digest`, in the text and in the JSON summary.
+- In `explain` and `digest`, more than three errors that may leave only through a configured workflow are counted;
+  the detail option lists them.
+
 ### Fixed (ENG-1099: an app loaded without source may open a page by its number)
 
 - `prove callers-intercept-errors --no-dependents` said `no` for page code although our code hands the page's
@@ -199,9 +241,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     page or a card page. Measured under a TryFunction around `RunModal`. That a checked `Codeunit.Run`
     there gets none of these errors either is measured (BC 28.0) for an action, `OnQueryClosePage`,
     `OnClosePage` and `OnAfterGetRecord`; for the other triggers it is a conclusion. An opener with
-    `ErrorBehavior::Collect` gets a collectible error of all these triggers (measured), and `alsem` does
-    not look for such openers yet (ENG-1122). So the answer is `no` only where every error below is
-    proven to be a plain one, and `unknown` otherwise; the reason names the place. A
+    `ErrorBehavior::Collect` gets a collectible error of all these triggers (measured; ENG-1122
+    looks for such openers). So for a trigger judged since this change the answer is `no` only where
+    every error below is proven to be a plain one, and `unknown` otherwise; the reason names the place. A
     `TestField` or `FieldError` is plain when what comes after its field is a literal or an enum value,
     an `Error` when its argument is proven to be Text. Not all code below was read, so also `unknown`,
     where it writes to the database (not to a temporary record: a subscriber to the platform's global

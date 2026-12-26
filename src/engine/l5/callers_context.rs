@@ -73,7 +73,10 @@
 //! and no code (measured under a TryFunction, and those three and `OnAfterGetRecord` also under a checked
 //! `Codeunit.Run`). That holds also where the page's own code calls `Update` or `Close` in a trap: the
 //! client runs these triggers only after the calling code has ended (ENG-1097). A test session runs the
-//! closing ones inside `Close`, so it can catch more. Other page code blocks a `no`, and so does a loaded
+//! closing ones inside `Close`, so it can catch more. All that is a plain error; one raised as a
+//! collectible `ErrorInfo` may reach a collecting procedure that opened the page: undecided where one opens
+//! it itself, named as the condition of a `no` where the user went on from a page in between
+//! ([`Visitor::collecting_openers`], ENG-1122). Other page code blocks a `no`, and so does a loaded
 //! test that may take the page. A `no` says that it is about the client.
 //!
 //! An app that is loaded without source may open a page in a trap by its number, which no symbol shows
@@ -287,7 +290,8 @@ pub struct CallersAnswer {
     /// `assumeNoDependents` was given.
     pub assume_no_dependents: bool,
     /// ENG-322: a `no` assumes that this code, which the analysis cannot see, does not catch the
-    /// error; empty when it assumes nothing of the kind.
+    /// error; empty when it assumes nothing of the kind. [`COLLECTS_ABOVE`] is code that it does see:
+    /// only the user's way to the page is not known.
     pub unseen_code: Vec<UnseenCode>,
     /// ENG-322: a `no` that rests on what a page's code does in the client ([`CLIENT_USER_ONLY`]).
     pub client_user_only: bool,
@@ -882,6 +886,75 @@ fn is_page(g: &SitedGraph, n: NodeIx) -> bool {
     g.object_node(n).is_some_and(|o| is_page_kind(o.kind))
 }
 
+/// Whether `id`, run by a page, was judged before ENG-1097. A newer one gets no `no` for an error that
+/// may be collectible: [`Visitor::collecting_openers`] does not see every way a page is opened.
+fn judged_before(id: &crate::program::node::RoutineNodeId) -> bool {
+    id.object.kind == al_syntax::ir::ObjectKind::Page
+        && match id.name_lc.as_str() {
+            "onaction" => true,
+            "onaftergetrecord" | "onqueryclosepage" | "onclosepage" => {
+                id.enclosing_member_lc.is_none() && !id.request_page
+            }
+            _ => false,
+        }
+}
+
+/// How a way down to a page starts from an opener of it ([`Visitor::collecting_openers`]): bits.
+/// `STEP`: past a step of the user in a page in between. `UNKNOWN`: over a page number or a call that
+/// is not known.
+const STEP: u8 = 1;
+const UNKNOWN: u8 = 2;
+
+/// Whether `st` is run by a page, or a request page, only when the user does something there. Its parts
+/// and the triggers in this list run without that, and so may an add-in's event.
+fn needs_the_user(g: &SitedGraph, st: &crate::program::impact_graph::sited::Site) -> bool {
+    use crate::program::impact_graph::project::Key;
+    use al_syntax::ir::ObjectKind::{Report, Table, TableExtension, XmlPort};
+    let asks = (g.object_node(st.from)).is_some_and(|o| matches!(o.kind, Report | XmlPort));
+    if !asks && !is_page(g, st.from) || matches!(st.via(), "part" | "clientEvent") {
+        return false;
+    }
+    // `RunObject`, a card or a lookup page.
+    let Key::Routine(id) = &g.nodes[st.to as usize] else {
+        return true;
+    };
+    let name = id.name_lc.as_str();
+    // A report's own triggers and its data items' run by themselves, and so does what an import sets off in a
+    // table; what stands in the request page not.
+    if asks && !id.request_page {
+        return !matches!(id.object.kind, Table | TableExtension)
+            && matches!(
+                name,
+                "onaction"
+                    | "onbeforeaction"
+                    | "onafteraction"
+                    | "onbeforevalidate"
+                    | "onaftervalidate"
+                    | "onvalidate"
+                    | "onlookup"
+                    | "onafterlookup"
+                    | "ondrilldown"
+                    | "onassistedit"
+            );
+    }
+    // A page's event counts like its trigger. Whoever opens the page in code has an edge of its own to the
+    // event in each of the five ways looked at, so no test can make this fail: it is for a way not seen yet.
+    !matches!(
+        name.strip_suffix("event").unwrap_or(name),
+        "oninit"
+            | "onopenpage"
+            | "onfindrecord"
+            | "onnextrecord"
+            | "onaftergetrecord"
+            | "onaftergetcurrrecord"
+            | "onnewrecord"
+            | "onqueryclosepage"
+            | "onclosepage"
+            | "onpagebackgroundtaskcompleted"
+            | "onpagebackgroundtaskerror"
+    )
+}
+
 /// The folded name of node `n`, a routine of a page or page extension.
 fn page_routine_name(g: &SitedGraph, n: NodeIx) -> Option<&str> {
     use crate::program::impact_graph::project::Key;
@@ -942,19 +1015,6 @@ fn user_step(id: &crate::program::node::RoutineNodeId, via: &str, in_part: bool)
     }
 }
 
-/// Whether master judged `id`, run by a page, before ENG-1097: its `no` needs no
-/// [`Visitor::collectible_below`].
-fn judged_before(id: &crate::program::node::RoutineNodeId) -> bool {
-    id.object.kind == al_syntax::ir::ObjectKind::Page
-        && match id.name_lc.as_str() {
-            "onaction" => true,
-            "onaftergetrecord" | "onqueryclosepage" | "onclosepage" => {
-                id.enclosing_member_lc.is_none() && !id.request_page
-            }
-            _ => false,
-        }
-}
-
 /// The 0-based line of an `Error` in `n` whose argument is not proven Text, so it may be an
 /// `ErrorInfo` that is collectible (the bare `error` leaf the body walk puts after such a call).
 /// `last`: the line of the statement before it.
@@ -1005,44 +1065,87 @@ fn called(c: &PCallSite) -> Option<(Option<&str>, String)> {
 /// The 0-based line of a check in `r` that may be given an `ErrorInfo`: a `TestField`,
 /// `FieldError` or `Dialog.Error` with an argument that is not proven plain.
 fn check_may_collect(r: &ModelRoutine) -> Option<u32> {
+    (r.record_operations
+        .iter()
+        .find(|o| record_check_may_collect(o)))
+    .map(|o| o.source_anchor.start_line)
+    .or_else(|| {
+        (r.call_sites.iter().find(|c| call_may_collect(r, c))).map(|c| c.source_anchor.start_line)
+    })
+}
+
+/// [`check_may_collect`] for a record operation.
+fn record_check_may_collect(o: &crate::program::model::workspace::ModelRecordOperation) -> bool {
     // The first argument of a record's check is the field.
-    let of_record = r.record_operations.iter().find(|o| {
-        o.op.eq_fold_identifier("testfield")
-            && o.field_arguments.as_ref().is_none_or(|texts| {
-                let infos = o.field_argument_infos.as_deref().unwrap_or_default();
-                texts.len() > 1 && (infos.len() != texts.len() || !infos[1..].iter().all(is_plain))
-            })
-    });
-    let of_call = r.call_sites.iter().find(|c| {
-        let Some((receiver, method)) = called(c) else {
-            return false;
-        };
-        // In a `with` the receiver may be a FieldRef.
-        let on_record = !r.names_opaque
-            && receiver.is_none_or(|name| {
-                let name = name.trim_matches('"').fold_identifier();
-                match (r.variables).find(|v| v.name.eq_fold_identifier(&name)) {
-                    Some(v) => v.declared_type.fold_identifier().starts_with("record "),
-                    // `variables` holds no named return value.
-                    None => {
-                        (name == "rec" || name == "xrec")
-                            && !(r.return_type.as_deref())
-                                .is_some_and(|t| t.fold_identifier().contains("fieldref"))
-                    }
+    o.op.eq_fold_identifier("testfield")
+        && o.field_arguments.as_ref().is_none_or(|texts| {
+            let infos = o.field_argument_infos.as_deref().unwrap_or_default();
+            texts.len() > 1 && (infos.len() != texts.len() || !infos[1..].iter().all(is_plain))
+        })
+}
+
+/// [`check_may_collect`] for the call `c` in `r`.
+fn call_may_collect(r: &ModelRoutine, c: &PCallSite) -> bool {
+    let Some((receiver, method)) = called(c) else {
+        return false;
+    };
+    // In a `with` the receiver may be a FieldRef.
+    let on_record = !r.names_opaque
+        && receiver.is_none_or(|name| {
+            let name = name.trim_matches('"').fold_identifier();
+            match (r.variables).find(|v| v.name.eq_fold_identifier(&name)) {
+                Some(v) => v.declared_type.fold_identifier().starts_with("record "),
+                // `variables` holds no named return value.
+                None => {
+                    (name == "rec" || name == "xrec")
+                        && !(r.return_type.as_deref())
+                            .is_some_and(|t| t.fold_identifier().contains("fieldref"))
                 }
-            });
-        let args = c.argument_infos.as_slice();
-        let checked = match method.as_str() {
-            "testfield" | "fielderror" => args.get(usize::from(on_record)..).unwrap_or_default(),
-            // The other arguments fill in the text of the first.
-            "error" if receiver.is_some() => args.get(..1).unwrap_or_default(),
-            _ => return false,
-        };
-        args.len() != c.argument_texts.len() || !checked.iter().all(is_plain)
-    });
-    of_record
-        .map(|o| o.source_anchor.start_line)
-        .or(of_call.map(|c| c.source_anchor.start_line))
+            }
+        });
+    let args = c.argument_infos.as_slice();
+    let checked = match method.as_str() {
+        "testfield" | "fielderror" => args.get(usize::from(on_record)..).unwrap_or_default(),
+        // The other arguments fill in the text of the first.
+        "error" if receiver.is_some() => args.get(..1).unwrap_or_default(),
+        _ => return false,
+    };
+    args.len() != c.argument_texts.len() || !checked.iter().all(is_plain)
+}
+
+/// ENG-1134: whether the error raised at `site` (an operation or call site) of `r` may be collectible.
+/// The platform's own errors are plain.
+pub(crate) fn site_may_collect(r: &ModelRoutine, site: &str) -> bool {
+    if let Some(o) = r.record_operations.iter().find(|o| o.id == site) {
+        return record_check_may_collect(o);
+    }
+    // An `Error` is an operation too, with an id of its own at the call's place.
+    let error = (r.operation_sites.iter()).find(|o| o.id == site && o.kind == "error-call");
+    let place = |p: &crate::program::body::features::PAnchor| {
+        (p.start_line, p.start_column, p.end_line, p.end_column)
+    };
+    (r.call_sites.iter())
+        .find(|c| {
+            c.id == site
+                || c.operation_id == site
+                || error.is_some_and(|o| place(&o.source_anchor) == place(&c.source_anchor))
+        })
+        .is_some_and(|c| {
+            matches!(called(c), Some((None, m)) if m == "error")
+                && !(r.statement_tree.as_deref()).is_some_and(|t| raises_at(t, &c.id))
+                || call_may_collect(r, c)
+        })
+}
+
+/// Whether the call site `id` is an `Error` with a proven Text: only such a one is an `error` leaf
+/// of its own.
+fn raises_at(n: &crate::program::body::features::PCFNNode, id: &str) -> bool {
+    n.kind == "error" && n.callsite_id.as_deref() == Some(id)
+        || [&n.condition_leaves, &n.children, &n.else_children]
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|c| raises_at(c, id))
 }
 
 /// Where `r` runs code that no site of the graph shows: a write to the database (the platform's
@@ -1175,22 +1278,6 @@ fn past_open_event(ext: u8) -> u8 {
 /// that in the client. A subscriber's error had its `yes` before pages were followed, and keeps it.
 fn past_a_page_trigger(s: WalkState) -> bool {
     s.ext & (PAGE | PAGE_EVENT) == PAGE
-}
-
-/// Whether `site` raises a page's `OnOpenPageEvent` and is the call's only way to that page: a
-/// lookup page (`Page.RunModal(0, Rec)`) that declares no trigger has no run edge. A part's event
-/// comes from its host's call; the walk meets the part on its other way up (and blocks there, also
-/// for a lookup page that some page shows as a part: the graph does not say which one opened it).
-fn only_raises_the_event(g: &SitedGraph, site: SiteIx) -> bool {
-    let st = g.sites()[site as usize];
-    if st.via() != "platformEvent" || page_routine_name(g, st.to) != Some("onopenpageevent") {
-        return false;
-    }
-    let sites = |n: NodeIx| g.sites_into(n).iter().map(|&s| g.sites()[s as usize]);
-    let mut pages = sites(st.to)
-        .filter(|p| p.boundary == Boundary::Lifecycle && is_page(g, p.from))
-        .map(|p| p.from);
-    pages.all(|p| sites(p).all(|o| o.via() != "part" && (o.from, o.anchor) != (st.from, st.anchor)))
 }
 
 fn boundary_str(b: Boundary) -> &'static str {
@@ -1468,6 +1555,8 @@ pub(crate) struct PageOpeners {
     unseen_count: usize,
     /// Whether an error of an `OnInit` reaches such code again above ([`Visitor::any_page_open`]).
     any_run: bool,
+    /// [`Visitor::user_pages`] of that walk.
+    user_pages: BTreeSet<(NodeIx, u8)>,
     /// [`Visitor::newly_judged`] of that walk.
     newly_judged: bool,
 }
@@ -1494,6 +1583,33 @@ const UNREAD_APP_OPENS_PAGE: (&str, &str) = (
     "unread-app-opens-page",
     "an app without source that may open the page",
 );
+
+/// ENG-1122: an app that is not loaded may open the page from code that collects errors.
+const UNLOADED_APP_OPENS_PAGE: (&str, &str) = (
+    "unloaded-app-opens-page",
+    "a page that an app that is not loaded may open while it collects errors",
+);
+
+/// ENG-1122: a loaded procedure that collects errors and leads to the page only past a step of the user in
+/// a page in between. The code is seen; which way the user came is not known.
+const COLLECTS_ABOVE: (&str, &str) = (
+    "collects-errors-further-up",
+    "if the user came here from a page it opens",
+);
+
+/// [`COLLECTS_ABOVE`] where every way to it is over a page number or a call that is not known.
+const COLLECTS_OVER_UNKNOWN: (&str, &str) = (
+    COLLECTS_ABOVE.0,
+    "if a page number or a call that is not known leads here",
+);
+
+/// What [`Visitor::collecting_openers`] finds.
+enum Collectors {
+    /// A procedure opens the page itself: every step is known, and none is the user's in another page.
+    Itself(String),
+    /// Only such ones, if any: the condition of a `no`.
+    Further(Option<UnseenCode>),
+}
 
 impl PageOpeners {
     fn get<'k>(cx: &CallersCx<'k>, ix: &Index<'k>, modal_only: bool) -> std::borrow::Cow<'k, Self> {
@@ -1528,6 +1644,7 @@ impl PageOpeners {
                 .collect(),
             unseen_count: v.unseen.len(),
             any_run: v.any_page_open[0],
+            user_pages: v.user_pages,
             newly_judged: v.newly_judged,
             blocks: v.blocks,
         };
@@ -1593,7 +1710,10 @@ struct Visitor<'a, 'c> {
     any_page_open: [bool; 2],
     /// The walk came to a page's code: a `no` is about a user in the client.
     met_page: bool,
-    /// A `no` rests on a trigger that ENG-1097 judges and master did not ([`judged_before`]).
+    /// ENG-1122: the pages where a `no` rests on what the client does with an error: it takes a plain
+    /// one, and code that opened the page and collects errors gets a collectible one.
+    user_pages: BTreeSet<(NodeIx, u8)>,
+    /// One of them for a trigger that was not [`judged_before`].
     newly_judged: bool,
     /// The pages an app that is not loaded may open ([`Self::past_page_code`]).
     open_pages: BTreeSet<String>,
@@ -1991,6 +2111,7 @@ impl<'a, 'c> Visitor<'a, 'c> {
             any_page,
             any_page_open: [false; 2],
             met_page: false,
+            user_pages: BTreeSet::new(),
             newly_judged: false,
             open_pages: BTreeSet::new(),
             unread_opener: false,
@@ -2332,6 +2453,8 @@ impl<'a, 'c> Visitor<'a, 'c> {
                             if matches!(&body, Some(BodySite::Call(cs))
                                 if cs.under_asserterror == Some(true)) => {}
                         Some(WindowCall::PageRun) => {
+                            // What opened the page that this code runs in may still collect.
+                            self.user_pages.insert((st.to, 0));
                             return SiteEval {
                                 stop: Some("page-event"),
                                 bits: 0,
@@ -4098,7 +4221,7 @@ impl ConeVisitor for Visitor<'_, '_> {
         self.block("limit", what.clone(), what, None);
     }
 
-    fn step(&mut self, g: &SitedGraph, mut from: WalkState, site: SiteIx) -> Option<u8> {
+    fn step(&mut self, g: &SitedGraph, from: WalkState, site: SiteIx) -> Option<u8> {
         let st = g.sites()[site as usize];
         let intercept = self.q == CallersQuestion::InterceptErrors;
         let walked = from;
@@ -4117,12 +4240,9 @@ impl ConeVisitor for Visitor<'_, '_> {
                 self.any_page_open[usize::from(from.ext & MODAL_ONLY != 0)] = true;
                 return None;
             }
-            // The page's own edge to its event leads to the same calls that open it, but for
-            // [`only_raises_the_event`]; the platform opens a lookup page of a request page; a test
-            // blocked in [`Self::past_page_code`].
-            if only_raises_the_event(g, site) {
-                from.ext = past_open_event(from.ext);
-            } else if st.boundary == Boundary::Lifecycle
+            // The page's own edge to its event leads to the same calls that open it; the platform
+            // opens a lookup page of a request page; a test blocked in [`Self::past_page_code`].
+            if st.boundary == Boundary::Lifecycle
                 || matches!(st.via(), "platformEvent" | "declaredRunnable")
             {
                 return None;
@@ -4237,10 +4357,14 @@ impl Visitor<'_, '_> {
             // What an action or a lookup runs: the platform runs it, with no code around it.
             _ => Some(None),
         };
-        if next == Some(None)
-            && matches!(&g.nodes[st.to as usize], Key::Routine(id) if !judged_before(id))
-        {
-            self.newly_judged = true;
+        if next == Some(None) {
+            // The error came up through a page opened from here, so this one lies in between. Else it is the page
+            // the code runs in, and a step of the user in it is none in between.
+            let between = (is_page(g, st.to) || from.ext & PAGE != 0) && needs_the_user(g, &st);
+            self.user_pages
+                .insert((st.from, if between { STEP } else { 0 }));
+            self.newly_judged |=
+                matches!(&g.nodes[st.to as usize], Key::Routine(id) if !judged_before(id));
         }
         let d = self.ix.display(g, st.to);
         // A page the action opens has a check of its own, at its trigger.
@@ -4317,10 +4441,9 @@ impl Visitor<'_, '_> {
         next
     }
 
-    /// ENG-1097: code that opened the page under `ErrorBehavior::Collect` gets a collectible error of
-    /// these triggers (web client, 2026-12-25), and nobody looks for such code yet (ENG-1122). So
-    /// blocks the `no` when `roots`, or code below, may raise one, or when not all of it was read.
-    fn collectible_below(&mut self, roots: &[NodeIx]) {
+    /// Why `roots`, or code below, may raise an error that can be collected (ENG-1097), and where: such
+    /// a raise, or the first code that was not read. `None`: every error below is a plain one.
+    fn collectible_below(&self, roots: &[NodeIx]) -> Option<(String, Place)> {
         use crate::program::impact_graph::project::Key;
         use al_syntax::ir::ObjectKind::{Page, Report, XmlPort};
         let g = self.cx.g;
@@ -4387,12 +4510,7 @@ impl Visitor<'_, '_> {
                     .or_else(|| check_may_collect(r));
                 if let Some(line) = found {
                     let d = self.ix.display(g, n);
-                    let why = format!(
-                        "{d} may raise an error that can be collected: alsem does not judge yet who \
-                         collects it"
-                    );
-                    self.block("client-not-judged", d, why, row_place(r, line));
-                    return;
+                    return Some((format!("{d} may raise one"), row_place(r, line)));
                 }
                 if unread.is_none() {
                     let app = app.as_deref().unwrap_or("");
@@ -4407,13 +4525,80 @@ impl Visitor<'_, '_> {
                 }
             }
         }
-        if let Some((what, at)) = unread {
-            let why = format!(
-                "not all code below was read (first: {what}): it may raise an error that can be \
-                 collected, and alsem does not judge yet who collects it"
-            );
-            self.block("client-not-judged", what, why, at);
+        unread.map(|(what, at)| {
+            let why = format!("not all code below was read (first: {what}), so it may raise one");
+            (why, at)
+        })
+    }
+
+    /// ENG-1122: the loaded procedures that collect errors and may have opened one of [`Self::user_pages`].
+    /// One gets a collectible error of any trigger of the page, also past a trap in between (web client and
+    /// test runner, 2026-12-25). `Page.Run` counts too: whether the page opens while the procedure still
+    /// runs, behind a dialog say, was not measured.
+    fn collecting_openers(&mut self) -> Collectors {
+        use crate::program::impact_graph::project::Key;
+        let g = self.cx.g;
+        // The node, and the way there: [`STEP`], [`UNKNOWN`].
+        type At = (NodeIx, u8);
+        let mut todo: std::collections::VecDeque<At> = self.user_pages.iter().copied().collect();
+        let mut seen: HashSet<At> = todo.iter().copied().collect();
+        // In the order found; `true`: a way without anything unknown.
+        let mut further: Vec<(NodeIx, bool)> = Vec::new();
+        while let Some((n, way)) = todo.pop_front() {
+            if self.cx.cancel.is_some_and(|c| c()) {
+                self.limit(Limit::Cancelled);
+                return Collectors::Further(None);
+            }
+            let hub = matches!(&g.nodes[n as usize], Key::Hub(_));
+            let way = if hub { way | UNKNOWN } else { way };
+            for &s in g.sites_into(n) {
+                let st = &g.sites()[s as usize];
+                // A `TestPage` that is only declared opens nothing.
+                if st.boundary == Boundary::Background || st.via() == "declaredRunnable" {
+                    continue;
+                }
+                let call = self.ix.rows_of(g, st.from).into_iter().find_map(|r| {
+                    let a = st.anchor?;
+                    match body_site(r, g.unit(a.unit), &a)? {
+                        BodySite::Call(c) => Some(c),
+                        BodySite::Record(_) => None,
+                    }
+                });
+                if call.is_some_and(|c| background_start(c).is_some()) {
+                    continue;
+                }
+                let way = if needs_the_user(g, st) {
+                    way | STEP
+                } else {
+                    way
+                };
+                let collects = (self.ix.rows_of(g, st.from).into_iter())
+                    .any(crate::engine::l5::traps::collects_errors);
+                if collects {
+                    if way == 0 {
+                        return Collectors::Itself(self.ix.display(g, st.from));
+                    }
+                    let known = way & UNKNOWN == 0;
+                    match further.iter_mut().find(|f| f.0 == st.from) {
+                        Some(f) => f.1 |= known,
+                        None => further.push((st.from, known)),
+                    }
+                }
+                if seen.insert((st.from, way)) {
+                    todo.push_back((st.from, way));
+                }
+            }
         }
+        let known = further.iter().find(|f| f.1);
+        Collectors::Further(known.or(further.first()).map(|&(n, known)| UnseenCode {
+            kind: if known {
+                COLLECTS_ABOVE
+            } else {
+                COLLECTS_OVER_UNKNOWN
+            },
+            count: further.len(),
+            examples: vec![self.ix.display(g, n)],
+        }))
     }
 
     /// A trap past a page's own trigger ([`past_a_page_trigger`]): neither a witness nor a `no`.
@@ -4924,11 +5109,65 @@ fn answer_once<'a>(
         for (kind, key, detail, at) in &above.blocks {
             v.block(kind, key.clone(), detail.clone(), at.clone());
         }
+        v.user_pages
+            .extend(above.user_pages.iter().map(|&(n, way)| (n, way | UNKNOWN)));
         v.newly_judged |= above.newly_judged;
+        v.user_pages
+            .extend(g.page_run_hubs().into_iter().map(|n| (n, UNKNOWN)));
     }
     // Only a `no` needs it.
-    if v.newly_judged && v.witness_count == 0 && v.blocked_counts.is_empty() {
-        v.collectible_below(roots);
+    if !v.user_pages.is_empty()
+        && v.witness_count == 0
+        && v.blocked_counts.is_empty()
+        && let Some((why, at)) = v.collectible_below(roots)
+    {
+        let pages: BTreeSet<NodeIx> = (v.user_pages.iter())
+            .map(|&(n, _)| n)
+            .filter(|&n| is_page(g, n))
+            .collect();
+        let openers = v.collecting_openers();
+        if let Collectors::Itself(opener) = &openers {
+            let mut one = pages.iter();
+            let page = match (one.next(), one.next()) {
+                (Some(&p), None) => ix.display(g, p),
+                _ => "the page this runs in".to_string(),
+            };
+            let detail = format!(
+                "{opener} has [ErrorBehavior(ErrorBehavior::Collect)] and may open {page}: it may then get an error that can be collected, and {why}"
+            );
+            v.block(
+                crate::engine::l5::prove::COLLECTED_ERROR,
+                opener.clone(),
+                detail,
+                at,
+            );
+        } else if v.newly_judged {
+            let detail = format!(
+                "an error raised here may be one that can be collected, and alsem does not judge yet who \
+                 collects it: {why}"
+            );
+            v.block("client-not-judged", why, detail, at);
+        } else {
+            v.unread_opener |= !g.unread_page_openers().is_empty();
+            // Without dependents nothing that is not loaded can open our own pages (AL has no
+            // `Access` on a page).
+            let others =
+                |n: &&NodeIx| !cx.assume_no_dependents || g.node_app(**n) != Some(g.primary_app());
+            let pages: Vec<String> = (pages.iter())
+                .filter(others)
+                .map(|&n| ix.display(g, n))
+                .collect();
+            if !pages.is_empty() {
+                unseen_code.push(UnseenCode {
+                    kind: UNLOADED_APP_OPENS_PAGE,
+                    count: pages.len(),
+                    examples: pages.into_iter().take(OPENERS_NAMED).collect(),
+                });
+            }
+            if let Collectors::Further(Some(above)) = openers {
+                unseen_code.push(above);
+            }
+        }
     }
     if v.unread_opener {
         let apps = g.unread_page_openers();
@@ -5922,7 +6161,23 @@ fn no_limits(a: &CallersAnswer) -> String {
     } else {
         ""
     };
-    let unseen: Vec<String> = (a.unseen_code.iter())
+    let (above, unseen): (Vec<_>, Vec<_>) =
+        (a.unseen_code.iter()).partition(|c| c.kind.0 == COLLECTS_ABOVE.0);
+    let above: String = (above.iter())
+        .map(|c| {
+            let more = match c.count {
+                0 | 1 => String::new(),
+                // Their way here may be another one.
+                n => format!(", +{} more to check", n - 1),
+            };
+            let name = c.examples.first().map_or("", String::as_str);
+            let when = c.kind.1;
+            format!(
+                ", assuming that no procedure that collects errors opened the page: {name} could have, {when}{more}"
+            )
+        })
+        .collect();
+    let unseen: Vec<String> = (unseen.iter())
         .map(|c| assumed_kind(c.kind.1, c.count, &c.examples))
         .collect();
     let unseen = if unseen.is_empty() {
@@ -5933,7 +6188,7 @@ fn no_limits(a: &CallersAnswer) -> String {
             unseen.join(", ")
         )
     };
-    format!("{scope}{unseen}{}", assumed_words(a))
+    format!("{scope}{unseen}{above}{}", assumed_words(a))
 }
 
 /// prove's human answer for a callers' context question.
