@@ -7,6 +7,97 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking, read first: builds and programs that use alsem's output
+
+**A build that runs `alsem analyze --fail-on high` (or `critical`) now passes when it should not.** Only
+`d2-event-fanout-in-loop` still reports `high`, and nothing reports `critical` (ENG-1023). `--fail-on medium` alone is not
+enough: a plain run now does 9 checks, not 40, and most checks that could report `high` in alsem 3.1.0 are not among
+them. alsem doesn't tell you which: with `--fail-on high`, stderr (and `diagnostics` in the JSON) only says that no check
+but d2 can report `high`; with `critical` it says that no check can reach that level and advises `--fail-on medium`; and
+with `--fail-on medium` it says nothing about it. To get a working gate back, name those checks and accept what is there
+today:
+
+1. Once, and commit `alsem-baseline.json`:
+
+   ```bash
+   CHECKS=d1-db-op-in-loop,d2-event-fanout-in-loop,d7-recursive-event-expansion,d10-self-modifying-loop,d13-cross-app-internal-call,d16-obsolete-routine-call,d33-unfiltered-bulk-write,d34-commit-in-loop,d35-commit-in-event-subscriber,d38-subscriber-to-obsolete-event,d41-transitive-filter-loss,d43-event-ishandled-skip,d52-bulk-write-param-no-temp-guard,d55-event-publish-in-loop
+   alsem analyze <workspace> --detector $CHECKS --baseline alsem-baseline.json --update-baseline
+   ```
+
+2. In the build, with the same `CHECKS`. It ends with exit code 1 for a finding that is not in the file:
+
+   ```bash
+   alsem analyze <workspace> --detector $CHECKS --baseline alsem-baseline.json --fail-on medium
+   ```
+
+- These are the checks that a plain run of alsem 3.1.0 did and that could report `high` or `critical`.
+  `d53-ignored-tryfunction-result` is missing because it is gone: what it reported was not a fault.
+- The gate is stricter than before: it also stops on a new finding of these checks that 3.1.0 called `medium`. alsem no
+  longer tells the two apart.
+- Write a baseline file from alsem 3.1.0 again: every d1 finding has a new fingerprint (ENG-1024).
+
+**What a program reads wrong without an error, if it does not check version numbers or was written for 3.1.0:**
+
+- `analyze`: a d1 finding stands on the loop, not on the operation; the operations are in `operations` (ENG-1024).
+- `analyze`: counts and scores per severity fall, since almost nothing is above `medium` (ENG-1023).
+- `analyze`: fewer findings do not mean better code, since a plain run does fewer checks (ENG-994, ENG-1085).
+- `digest`, `query effects`: what only a configured workflow does has left `effects` and is in the new list
+  `conditional`. Read both (ENG-762).
+- `prove`: a `no` can carry a condition in a key of its own, so `result.answer` alone is not enough: `notChecked` and
+  `assumesNoCollectorAbove` or `collectedAbove` (`throws-error`), `clientUserOnly`, `assumedCommitsNotIgnored`, and
+  `assumedUnseenCode` with kinds such as `unloaded-app-opens-page` and `collects-errors-further-up` (a loaded
+  procedure collects the error if the user came to the page from there).
+- `prove`: more answers are `unknown`, with new kinds of blocker such as `configured-dispatch` and
+  `error-may-be-collected`. An `unknown` is not a `no`.
+
+**Version numbers**, from alsem 3.1.0 to this one (the entries below name steps in between):
+
+| Document | alsem 3.1.0 | now |
+|---|---|---|
+| `analyze` / with `--with-evidence` | 1.0.0 / 2.0.0 | **3.0.0 / 3.1.0** |
+| `prove` / with a filter | 2.11.0 / 2.12.0 | 2.28.0 / 2.29.0 |
+| `query` (`--schema 4`, `3`) | 5.0.0 (4.0.0, 3.12.0) | 5.1.0 (4.2.0, 3.15.0) |
+| `digest` (`--schema 4`, `3`, `2`) | 5.0.0 (4.0.0, 3.3.0, 2.3.0) | 5.2.0 (4.3.0, 3.6.0, 2.6.0) |
+| `explain` | `al-sem.explain/4` | `al-sem.explain/5` |
+| `fingerprint --routine` | 2.0.0 | 2.1.0 |
+| snapshot file | 5 | 6 (5 is still read) |
+| `diff-report` | 1.0.0 | 1.1.0 |
+| `graph` | 1 | 1 |
+
+### Known limits
+
+alsem 3.1.0 gave the same answers where it was asked, which is all of these but the two marked "not asked of 3.1.0".
+
+**`prove` can say `no` where that is not certain:**
+
+- It doesn't see what a page save (`SaveRecord`, `Update()`, `Update(true)`) writes or which triggers it runs.
+  `policy check` passes there too (ENG-1126, ENG-1133).
+- A procedure of your own that is called without parentheses and whose result is read further, such as `Names.Count`,
+  is not followed (ENG-676).
+- A call in the second index of an array, such as `M[1, SaveAll()]`, is not followed (ENG-1136).
+- A procedure, receiver or overload that an `#if` picks counts as called in one build only (ENG-1137).
+- An event subscriber that its own code also calls directly with a stored record can still count as handed only
+  temporary records (ENG-1138).
+- For an app that is loaded without source, the `callers-…` questions don't follow a codeunit or report number handed to
+  it (ENG-1131), and `callers-have-pending-writes` doesn't take into account that it may subscribe to an event raised
+  before the call (ENG-1140). The second can also give a `yes` that is not certain.
+- `throws-error` for a procedure that collects errors (`ErrorBehavior::Collect`) doesn't count the errors of what a user
+  does in a page it opens, such as an action or a field's `OnValidate` (ENG-1142).
+- `callers-intercept-errors` doesn't find every procedure that collects errors and opens the page: not one in a
+  dependency's code that the model didn't need, not one that leads to a lookup or drill-down page the client opens by
+  itself, and not one over a call whose caller alsem can't name (ENG-1144; not asked of 3.1.0).
+
+**`prove` can say `yes` where that is not certain:**
+
+- It doesn't take every check on a record's table into account (`R.Number`), so it can say `yes` over a route that such a
+  check rules out (ENG-1148).
+- For a write that may be refused inside a try call, `throws-error` doesn't take checks around that write into account, so
+  it can say `yes` although the write never runs (ENG-1153).
+- `callers-have-pending-writes` can say `yes` when the open write and the stored record come from two different callers
+  (ENG-1145).
+- A page opened with a temporary record through `Page.Run` or `Page.RunModal` counts as working on the stored table, so
+  `prove` can say `yes` to a write that never reaches the database (ENG-1152; not asked of 3.1.0).
+
 ### Fixed (ENG-1100: `throws-error` said `unknown` for a dictionary call behind its own check)
 
 - `alsem prove … throws-error` now sees that `ContainsKey` makes a call on the same `Dictionary` with the same
@@ -151,8 +242,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   depends on ours. Both points hold for every app loaded without source that has an object able to hold code,
   whether anything in it is public or not. An app without such an object, such as Microsoft's empty `Application`,
   is not named and blocks nothing.
-- **Known limit:** for all `callers-…` questions, a codeunit or report number handed to an app that is loaded
-  without source isn't followed.
 
 ### Fixed (ENG-1074, first part: a subscriber with a guard was taken for one bound by hand)
 
@@ -519,7 +608,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Dictionary.ContainsKey`, are not.
 - **For readers of the JSON:** new key `payload.result.notChecked`, with at most 20 places per reason and
   the rest counted. A reader that takes only `result.answer` misses it. If the search for the calls
-  hits its limit, `callsNotListed` says so.
+  hits its limit, `callsNotListed` says so. The reasons in `calls` are `filter-text`, `range-value`,
+  `number-sequence` and `not-measured`; `placesNotListed` counts the places left out.
 
 ### Fixed (ENG-345, ENG-1083: `throws-error` said `no` past a platform call that can fail)
 
@@ -945,6 +1035,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   many are left out. JSON has every operation in `operations`, with the step in the loop that leads to
   it (`inLoop`), and the loops without a finding of their own in `otherLoops`. The finding's severity
   is that of its worst operation, as before.
+- **For readers of the JSON:** `primaryLocation` of a d1 finding is now the loop. It used to be the operation,
+  often in another routine. The operations and their places are in `operations` (`schemaVersion` 3.0.0, ENG-1151).
 - **Every d1 `id` and `fingerprint` changes once.** At the first run against a `--baseline` file from
   before, every d1 finding counts as new, and a note of the run says so. Write the file again with
   `--update-baseline`. Accepted findings of the other checks stay accepted. The new keys name the
@@ -971,6 +1063,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   accepted loop had, when one of its operations ranks higher than it did, or when it does itself. An
   operation that another accepted loop had is only counted, in a note of the run. A renumbered or
   renamed operation counts as new; the text says so when as many accepted ones are gone.
+  `changedSinceAccepted` holds `newOperations`, `worseOperations` and `ranksHigher`.
 - `severity` is the check's own, before ENG-1023's limit of `medium`. So a check that may report above
   `medium` again later does not bring its accepted findings back.
 - The file stays schema 3. An entry without the fields is matched by its fingerprint alone, as before.
@@ -1052,7 +1145,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **If your build runs `alsem analyze --fail-on high` or `--fail-on critical`, read this first.** Only
   `d2-event-fanout-in-loop` still reports `high`, and nothing reports `critical`. Such a build now
-  passes on every other finding: use `--fail-on medium`. The run says so itself, on stderr and in
+  passes on every other finding: use `--fail-on medium` and name the checks, as the top of this version's
+  changes shows. The run says so itself, on stderr and in
   every report but the terminal's, and names the checks in it that can reach the level.
   `--min-severity` says the same.
 - Every other check of `alsem analyze` reports at most `medium`, by the owner's decision after an
@@ -1487,7 +1581,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `unknown`, naming the subscriber, when it may have committed, may not run (bound by hand) or may run
   unknown code, or when a caller's `CommitBehavior` may stop the commit.
 - **`yes` became `unknown` where such a subscriber may run unknown code** after the caller's own
-  write: that code may have committed it, as it may in a called routine (ENG-382).
+  write: that code may have committed it, as it may in a called routine (ENG-382). In the JSON such a
+  witness has `afterUnknownCode: true`.
 - The order (event, trigger, "after" event; record by record in the two bulk operations) was
   measured on BC 28.4 on Linux.
 
@@ -2401,15 +2496,18 @@ any other app is ordinary code, and nothing about it changes.
   (not additive: `effects.conditional` changes shape, `effects.crossings` may hold a configured
   call with `through`, `--detail` adds `effects.conditionalWitnesses`), so a reader that checks
   the number fails loudly instead of misreading.
-- **Outside readers: bc-dev-mcp.** Its four readers of `query`, `digest` and `prove`
-  (`src/core/alsem-writes.ts`, `break-effects.ts`, `risk.ts`, `test-order-static.ts`) accept schema
-  major 1 only and pass no `--schema`; it pins al-sem v1.7.1, so today they already refuse any
-  5.x output, before this change. Once they read 5.x: `risk.ts` must also read `conditional`, or a
-  routine whose only writes or commits go through a configured workflow reads "no db writes,
-  commit, error or UI found"; `alsem-writes.ts`, `break-effects.ts` and `test-order-static.ts`
-  should read it too (they miss writers that only a configured workflow has), and
-  `break-effects.ts` should say that an `unknown` with blocker `configured-dispatch` is not a
-  "no". `hotspot-explain.ts` (`analyze`) is not affected.
+- **More new keys in the JSON:** `escapesThroughConfiguredDispatch` (`prove`), `prefixHops` (`explain
+  --detail`), and in the conditional totals `writeTables`, `writeTablesAlsoByCode`, `readTables` and
+  `dispatchers`. In `conditionalPlaces`: `placesInOtherAppsNotListed` and `placesNotDecided`, or
+  `known: false` with the reason `search-limit`.
+- **Outside readers: bc-dev-mcp.** Its main branch (0.6.0, which pins alsem 3.1.0) accepts the new `query`,
+  `digest` and `prove` documents, since only their minor numbers moved, so it misses what is new without a
+  word. `risk.ts`, `test-order-static.ts`, `alsem-writes.ts` and `break-effects.ts` must also read
+  `conditional`: without it, a routine whose only writes or commits go through a configured workflow reads
+  "no db writes, commit, error or UI found". `break-effects.ts` should show `notChecked` beside a `no` to
+  `throws-error` (ENG-345). It refuses the new `analyze` document (ENG-1151) and shows its hotspots without
+  findings, with a warning. When it reads the new one, `hotspot-explain.ts` must look in `operations` too for
+  the routine it asks about, since a d1 finding now stands on the loop (ENG-1024).
 - **The callers assumption is said once.** In the human text of explain and digest, the line
   `errors caught on every route by a trap (…)` no longer repeats the assumption about the
   routine's callers that the header's assumptions state; it says "they do not leave the routine
@@ -5391,6 +5489,7 @@ verdict, exit code, skip or pass record depends on it.
   stderr for SARIF), because no rule reads a lost routine. `events table` lists the file as one that
   may subscribe. `events contract` and `tests --events` no longer say "never raised" beside lost
   code. `alsem graph` gives every routine outside the broken files an edge of the new `via` `codeLost`.
+  `explain`'s callers say `lostCodeCaller: true` when lost code may hold one more caller.
 - *Not fixed yet.* `diff` and `impact` can still report a routine as removed when the new side only
   lost it to a parse error (ENG-598).
 - A workspace and dependencies that parse clean give the same output as before. The dependency pack
