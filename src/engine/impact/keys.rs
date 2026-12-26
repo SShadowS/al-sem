@@ -125,7 +125,9 @@ use crate::program::model::workspace::{Model, ModelRoutine};
 /// 34 (ENG-1091, ENG-1092, ENG-581): an event's subscriber is handed a temporary record only when
 /// no raise is unread, so its physical effects may grow; and an operation whose callers all hand it
 /// a temporary record no longer reaches a subscriber that exits on one, so its effects may shrink.
-pub const SUMMARY_SCHEMA: u32 = 34;
+/// 35 (ENG-1100): a `Dictionary` call behind its own `ContainsKey` raises nothing, so such an
+/// error key goes.
+pub const SUMMARY_SCHEMA: u32 = 35;
 
 /// One own site of a key.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

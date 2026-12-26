@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed (ENG-1100: `throws-error` said `unknown` for a dictionary call behind its own check)
+
+- `alsem prove … throws-error` now sees that `ContainsKey` makes a call on the same `Dictionary` with the same
+  key safe: `if not D.ContainsKey(K) then D.Add(K, V)`, `if D.ContainsKey(K) then V := D.Get(K)`, the `else`
+  branch, and what follows `if D.ContainsKey(K) then exit;`. Such a call no longer counts among the errors
+  `digest`, `explain` and `impact` list "for some values".
+- Between the check and the call only this is allowed: reading declared variables, a field of a record, an element
+  of a text, list or array, and a `Dictionary` or `List` (`Get`, `ContainsKey`, `Contains`, `IndexOf`, `Count`,
+  `Keys`, `Values`), and writing other variables. After anything else, such as a call of a procedure (with or
+  without parentheses) or a `with`, the answer stays `unknown`, also inside the `Add` itself. It also stays
+  `unknown` when the check and the call stand in one condition: AL runs both sides of `and` and `or`. In a routine
+  with an `#if` no check counts.
+- A name that `alsem` can't place also ends the check, since it may be a call without parentheses: a name that isn't
+  declared or is a variable only in some builds, an enum that isn't declared, and `Rec.Name` on a record whose
+  table isn't loaded or may be another version.
+- An `Add` whose value reads a `Variant` stays `unknown`: it may hold a value the dictionary doesn't take.
+- `ContainsKey` itself raises an error for a key that is too long (measured on Windows). So the key must fit the
+  dictionary's key type for certain:
+  - A variable must have the key type, or be a text of the same or a shorter declared length. A `var` text counts
+    only where the key type has no length.
+  - A text written in the code must fit.
+  - A dictionary whose key type is `Code` without a length never counts.
+  - A table field counts only where the key type is a text without a length.
+  - A global variable counts only in a table, and in a codeunit routine without a record of its own: elsewhere a
+    field may hide it.
+- Kept impact answers are built again once.
+
+### Changed (ENG-1040: `digest --help` states what "ruled out" does not cover)
+
+- A write or an event that `digest` marks as ruled out by literal arguments is judged on the one route listed for
+  it. A second route into the same place, whose values nobody checked, can still run it. `alsem digest --help` and
+  `docs/engine-limits.md` (L41) now say so. The answers are the same as before; the fix waits for ENG-161.
+
 ### Fixed (ENG-1099: an app loaded without source may open a page by its number)
 
 - `prove callers-intercept-errors --no-dependents` said `no` for page code although our code hands the page's

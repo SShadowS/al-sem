@@ -42,7 +42,9 @@ pub(crate) fn class_to_mark(b: &BuiltinId, cs: &PCallSite) -> Option<RaiseClass>
             .argument_texts
             .get(1)
             .is_some_and(|a| a.trim().eq_fold_identifier("true"));
-    (marked && raises && !defaulted).then_some(class)
+    let checked =
+        b.0.starts_with("Dictionary::") && cs.rare.as_ref().is_some_and(|r| r.key_checked);
+    (marked && raises && !defaulted && !checked).then_some(class)
 }
 
 /// The type a static XML call names: `XmlElement` of `XmlElement.Create(...)`, folded.

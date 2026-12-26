@@ -743,6 +743,10 @@ struct SpineCtx<'a> {
     /// (`program::resolve::full::FileBindings`): the parens-less value reads it kept
     /// as calls (walked as zero-argument calls), and (ENG-80) the bare-call verdicts.
     parenless_calls: &'a crate::program::resolve::full::FileBindings,
+    object_idx: usize,
+    routine: &'a RoutineDecl,
+    /// ENG-1100: the calls [`super::checked_key`] found safe so far.
+    key_checked: HashSet<ExprId>,
     scope: &'a Scope,
     routine_id: &'a str,
     source: &'a str,
@@ -1359,9 +1363,30 @@ impl<'a> SpineCtx<'a> {
             }
         }
 
-        for item in &self.file.ir.block(bid).items {
+        for (at, item) in items.iter().enumerate() {
             match item {
-                BlockItem::Stmt(s) => self.walk_stmt(*s),
+                BlockItem::Stmt(s) => {
+                    // In a `with`, a bare name may be one of its record's.
+                    if self.implicit.len() == 1 {
+                        // Elsewhere a field of the object's record hides a global (alc).
+                        let o = &self.file.objects[self.object_idx];
+                        let globals = match o.kind {
+                            ObjectKind::Table => &o.globals[..],
+                            ObjectKind::Codeunit if !self.implicit[0].is_record => &o.globals[..],
+                            _ => &[],
+                        };
+                        super::checked_key::note_checked(
+                            self.file,
+                            self.source,
+                            self.routine,
+                            globals,
+                            self.parenless_calls,
+                            (bid, at),
+                            &mut self.key_checked,
+                        );
+                    }
+                    self.walk_stmt(*s);
+                }
                 BlockItem::Preproc(g) => {
                     for b in &g.branches {
                         self.walk_block(*b);
@@ -1967,7 +1992,9 @@ impl<'a> SpineCtx<'a> {
                     true => names_in(self.raw(&e.origin)),
                     false => Vec::new(),
                 };
+                let key_checked = self.key_checked.contains(&eid);
                 let rare = (implicit_receiver.is_some()
+                    || key_checked
                     || !ternary_holders.is_empty()
                     || !varying_names.is_empty()
                     || under_with
@@ -1981,6 +2008,7 @@ impl<'a> SpineCtx<'a> {
                         unmodelled_table_write: false,
                         own_run: None,
                         raises: None,
+                        key_checked,
                         loop_condition,
                         varying_names,
                     })
@@ -2200,6 +2228,9 @@ pub fn walk_spine(
     let mut ctx = SpineCtx {
         file,
         parenless_calls,
+        object_idx,
+        routine,
+        key_checked: HashSet::new(),
         scope: &scope,
         routine_id,
         source,

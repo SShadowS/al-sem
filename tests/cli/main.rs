@@ -282,6 +282,7 @@ mod cli_eng1068_missing_apps_in_header;
 mod cli_eng1091_event_raises_not_seen;
 mod cli_eng1092_temporary_table_event;
 mod cli_eng10_write_in_try;
+mod cli_eng1100_checked_calls;
 mod cli_eng12_record_ops;
 mod cli_eng131_event_fold;
 mod cli_eng131_grouping_fold;

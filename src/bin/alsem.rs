@@ -135,6 +135,10 @@ enum Commands {
     /// Analyze an AL workspace and emit findings (Stage 1: --format sarif).
     Analyze(AnalyzeCli),
     /// Digest an AL workspace: changed-root effect summary (cli-b/b1).
+    ///
+    /// Known limit: a write or an event marked as ruled out by literal arguments is judged on
+    /// the one route listed for it. A second route into the same place, whose values nobody
+    /// checked, can still run it.
     Digest(DigestCli),
     /// Prove an absence-safety question about a single routine (cli-b/b2).
     Prove(ProveCli),
