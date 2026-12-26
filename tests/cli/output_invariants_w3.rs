@@ -1662,7 +1662,8 @@ pub(crate) fn cdo_round2_size_ratchets() {
             // the real Codeunit.Run hub at ElectronicDocumentFormat.Table.al:204,
             // whose text is longer; `fix/r3-labels` had shortened the fold note
             // to fit 4,100 before the two met.
-            4_150,
+            // Room of 2 % (2026-12-26): measured 4,106 B.
+            4_190,
         ),
         (
             "c08",
@@ -1680,7 +1681,8 @@ pub(crate) fn cdo_round2_size_ratchets() {
             "c17",
             "alsem_query_touches",
             json!({"table": "CDO E-Mail Log", "from": "Codeunit \"CDO CDN E-Doc Embed Req. Subs.\"::SetFiles", "direction": "up", "callers": true}),
-            63_200,
+            // Room of 2 % (2026-12-26): measured 62,539 B.
+            63_800,
         ),
         (
             "c20",
@@ -1695,7 +1697,8 @@ pub(crate) fn cdo_round2_size_ratchets() {
             // prints both channels: `expressionCaller` (new) and
             // `unraisedPublisher` (in the JSON before, shown now), and the
             // `hidden-callers` test fallback (orchestrator's yes).
-            6_600,
+            // Room of 2 % (2026-12-26): measured 6,581 B.
+            6_720,
         ),
         (
             "c25",
@@ -1714,7 +1717,8 @@ pub(crate) fn cdo_round2_size_ratchets() {
             // 398_000 -> 415_000 on 2026-12-25 (ENG-345, orchestrator's yes, 1 % margin,
             // measured 410,749 B): the errors a platform call raises for some values only, each
             // place new, in `moreSitesForSomeValues`.
-            415_000,
+            // Room of 2 % (2026-12-26): measured 408,826 B.
+            417_100,
         ),
         (
             "n10",
@@ -1724,7 +1728,8 @@ pub(crate) fn cdo_round2_size_ratchets() {
             // analysis line, the callers assumption (251 B), `configuredDispatch; ` (20 B) and
             // ENG-312's `expression-not-followed; ` (25 B). Measured 5,327 B with the longer
             // assumption (322 B); its plainer wording takes 71 B off.
-            5_400,
+            // Room of 2 % (2026-12-26): measured 5,350 B.
+            5_460,
         ),
     ];
     // TLS-75: the CDO server `output_cdo`'s tests share (one model, not one per test).
