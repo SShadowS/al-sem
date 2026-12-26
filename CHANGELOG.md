@@ -117,6 +117,10 @@ All of these are in 3.1.0 too.
   the new value equals the old one.
 - `alsem fingerprint` and `alsem diff` left out the same effects, and `alsem graph`, `alsem impact` and
   the questions about callers the same calls.
+- `callers-have-pending-writes` counts such a save as an open write only for a subscriber to
+  `OnAfterModifyEvent`. The page's `OnModifyRecord`, `OnBeforeModifyEvent` and the table's `OnModify` run
+  before the row is written (measured in the web client). Where a table extension's `OnAfterModify` may
+  come in between, the answer is `unknown`.
 - **When a save counts** (measured on BC 28, in the web client): the trigger of a control or an action
   changes a stored field of the row outside its primary key (`Rec.X := …`, `Rec.Validate(X, …)`, `Rec.Init`, `Clear(Rec.X)`,
   `Evaluate(Rec.X, …)` or `Rec.TransferFields(…, false)`) and then saves, and everything it did to the row

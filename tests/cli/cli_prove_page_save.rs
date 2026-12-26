@@ -1918,6 +1918,178 @@ page 50100 "PS Page"
     assert_eq!(found, ["OnClosePage"]);
 }
 
+/// What a page's save runs before it writes has no write open from it: the page's own code, the
+/// "before" event and the table's trigger. Measured in a web client. Only the "after" event has.
+#[test]
+fn a_save_is_an_open_write_only_for_the_after_event() {
+    let save = "Rec.V := 1; CurrPage.SaveRecord();";
+    let log = "Log.Insert();";
+    let mut wrong = Vec::new();
+    let after_log = &format!("{log} {save}");
+    let (y, n, u) = ("yes", "no", "unknown");
+    // The action's code, what the page's trigger does first, what a subscriber to the page's event
+    // does, and the answers for the page's trigger, the "before" event, the table's trigger, the
+    // table extension's `OnAfterModify` and the "after" event. An event's is `no` for none: code
+    // that isn't read raises it.
+    for (go, page, sub, want) in [
+        (save, "", "", [n, u, n, u, y]),
+        // A write before the save is open in all of them.
+        (after_log, "", "", [y; 5]),
+        (&format!("{log} Commit(); {save}"), "", "", [n, u, n, u, y]),
+        // The page's trigger wrote before the others ran, and is open in what it calls next.
+        (save, log, "", [y, u, u, u, y]),
+        // Or it may have committed what was open.
+        (after_log, "Commit();", "", [n, u, u, u, y]),
+        // The subscriber may have run before the page's trigger too.
+        (save, "", log, [u, u, u, u, y]),
+        (after_log, "", "Commit();", [u, u, u, u, y]),
+        // The save of an earlier pass may still be open.
+        (
+            &format!("repeat {save} until Flag;"),
+            "",
+            "",
+            [u, u, u, u, y],
+        ),
+        (
+            &format!("repeat {save} Commit(); until Flag;"),
+            "",
+            "",
+            [n, u, n, u, y],
+        ),
+        // A temporary row is no write in the database.
+        (&format!("{save} // temporary"), "", "", [n, u, n, n, u]),
+        (
+            &format!("{after_log} // temporary"),
+            "Commit();",
+            "",
+            [n, u, u, u, u],
+        ),
+        // The extension's `Commit` ends the save's write before the "after" event.
+        (
+            &format!("{save} // extension commits"),
+            "",
+            "",
+            [n, u, n, u, u],
+        ),
+        (
+            &format!("{after_log} // extension commits"),
+            "",
+            "",
+            [y, y, y, y, u],
+        ),
+        // Code's own `Modify` is no page save.
+        ("Rec.Modify(true);", "", "", [n, y, y, y, y]),
+    ] {
+        let temporary = go.contains("temporary");
+        let extension = if go.contains("extension commits") {
+            "Commit();"
+        } else {
+            ""
+        };
+        let dir = project(&format!(
+            r#"
+table 50100 "PS Row"
+{{
+    fields {{ field(1; K; Integer) {{ }} field(2; V; Integer) {{ }} }}
+    trigger OnInsert() var M: Codeunit "PS Mark"; begin M.TableInsert(); end;
+    trigger OnModify() var M: Codeunit "PS Mark"; begin M.InTable(); end;
+}}
+tableextension 50100 "PS More" extends "PS Row"
+{{
+    trigger OnAfterModify() var M: Codeunit "PS Mark"; begin M.InExtension(); {extension} end;
+}}
+table 50101 "PS Log" {{ fields {{ field(1; K; Integer) {{ }} }} }}
+codeunit 50100 "PS Mark"
+{{
+    procedure InPage() begin end;
+    procedure InBefore() begin end;
+    procedure InTable() begin end;
+    procedure InExtension() begin end;
+    procedure InAfter() begin end;
+    procedure TableInsert() begin end;
+    procedure InsertEvent() begin end;
+
+    [EventSubscriber(ObjectType::Table, Database::"PS Row", 'OnAfterInsertEvent', '', false, false)]
+    local procedure Inserted(var Rec: Record "PS Row"; RunTrigger: Boolean)
+    begin
+        InsertEvent();
+    end;
+
+    [EventSubscriber(ObjectType::Table, Database::"PS Row", 'OnBeforeModifyEvent', '', false, false)]
+    local procedure Before(var Rec: Record "PS Row"; var xRec: Record "PS Row"; RunTrigger: Boolean)
+    begin
+        InBefore();
+    end;
+
+    [EventSubscriber(ObjectType::Table, Database::"PS Row", 'OnAfterModifyEvent', '', false, false)]
+    local procedure After(var Rec: Record "PS Row"; var xRec: Record "PS Row"; RunTrigger: Boolean)
+    begin
+        InAfter();
+    end;
+
+    [EventSubscriber(ObjectType::Page, Page::"PS Page", 'OnModifyRecordEvent', '', false, false)]
+    local procedure PageSub(var Rec: Record "PS Row"; var xRec: Record "PS Row"; var AllowModify: Boolean)
+    var
+        Log: Record "PS Log";
+    begin
+        {sub}
+    end;
+}}
+page 50100 "PS Page"
+{{
+    SourceTable = "PS Row";
+    SourceTableTemporary = {temporary};
+    actions
+    {{
+        area(Processing)
+        {{
+            action(Go)
+            {{
+                trigger OnAction()
+                begin
+                    {go}
+                end;
+            }}
+        }}
+    }}
+    var
+        M: Codeunit "PS Mark";
+        Log: Record "PS Log";
+        Flag: Boolean;
+    trigger OnModifyRecord(): Boolean begin {page} M.InPage(); end;
+}}
+"#
+        ));
+        // A page's save is a modify: it runs nothing of an insert.
+        let rows = ["InPage", "InBefore", "InTable", "InExtension", "InAfter"].into_iter();
+        for (routine, want) in rows
+            .zip(want)
+            .chain([("TableInsert", n), ("InsertEvent", u)])
+        {
+            let out = alsem(
+                dir.path(),
+                &[
+                    "prove",
+                    ".",
+                    &format!("PS Mark.{routine}"),
+                    "callers-have-pending-writes",
+                    "--no-dependents",
+                    "--format",
+                    "json",
+                ],
+            );
+            let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+            let got = &v["payload"]["result"]["answer"];
+            if got != want {
+                wrong.push(format!(
+                    "{go} / {page} / {sub} / {routine}: {got}, not {want}"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// Code that runs in its own transaction fails with a write open. A save that may do nothing is no
 /// finding, in the routine itself or behind a call.
 #[test]
@@ -1958,7 +2130,11 @@ page 50100 "PS Page"
 #[test]
 fn a_save_follows_a_dependencys_triggers() {
     let own = r#"
-table 50100 "PS Row" { fields { field(1; K; Integer) { } field(2; V; Integer) { } } }
+table 50100 "PS Row"
+{
+    fields { field(1; K; Integer) { } field(2; V; Integer) { } }
+    trigger OnModify() begin end;
+}
 page 50100 "PS Of Dependency"
 {
     SourceTable = "Dep Row";
@@ -1975,6 +2151,13 @@ page 50100 "PS Of Dependency"
     }
 }
 table 50101 "PS Row Above" { fields { field(1; K; Integer) { } field(2; V; Integer) { } } }
+codeunit 50101 "PS After"
+{
+    [EventSubscriber(ObjectType::Table, Database::"PS Row Above", 'OnAfterModifyEvent', '', false, false)]
+    local procedure RowSaved(var Rec: Record "PS Row Above"; var xRec: Record "PS Row Above"; RunTrigger: Boolean)
+    begin
+    end;
+}
 page 50105 "PS Row Extended"
 {
     SourceTable = "PS Row Above";
@@ -2125,4 +2308,19 @@ codeunit 12 "Dep Mark" { procedure Mark() var L: Record "Dep Log"; begin L.Inser
         "writes-table:PS Row",
     );
     assert_eq!(bare, "yes");
+    // The unseen trigger comes before the table's, and may write; an unseen extension's may commit
+    // before the "after" event.
+    for (dir, routine, want) in [
+        (&opaque, "PS Row.OnModify", "unknown"),
+        (&opaque, "PS After.RowSaved", "unknown"),
+        (&loaded, "PS After.RowSaved", "yes"),
+    ] {
+        let args = ["prove", ".", routine, "callers-have-pending-writes"];
+        let rest = ["--no-dependents", "--format", "json"];
+        let out = alsem(dir.path(), &[&args[..], &rest].concat());
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["payload"]["result"]["answer"], want, "{out}");
+        let unseen = out.contains("may run code that is not loaded first");
+        assert_eq!(unseen, want == "unknown", "{out}");
+    }
 }
