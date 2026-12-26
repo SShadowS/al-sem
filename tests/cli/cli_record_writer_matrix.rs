@@ -117,10 +117,8 @@ fn said(ask: &str, c: Cell) -> &'static str {
             _ => c.same,
         };
     match ask {
-        // Asked of the routine, whoever calls it.
-        "writes log" | "writes side" if asked && truth == "no" => "?",
         // A firm "no" needs the word `temporary` too, and an event's record is never settled as one.
-        "caller" if asked && truth == "no" && c.record == 'V' => "?",
+        "caller" | "writes log" | "writes side" if asked && truth == "no" && c.record == 'V' => "?",
         "sibling" | "table event" if truth == "no" => "?",
         // The detectors count a record not known as a stored one ...
         "d8" | "d9" | "d44" | "d45" | "d50" if asked && c.record == 'U' => "yes",
@@ -405,7 +403,7 @@ codeunit {id} "MX Change {n}"
 }
 
 /// Each job's stdout as JSON, all of one `alsem batch` whose files stay in `dir`.
-fn answers(jobs: &[Vec<String>], dir: &Path) -> Vec<Value> {
+pub(crate) fn answers(jobs: &[Vec<String>], dir: &Path) -> Vec<Value> {
     std::fs::create_dir_all(dir).unwrap();
     let argv: Vec<Value> = jobs.iter().map(|a| json!({ "argv": a })).collect();
     let manifest = dir.join("m.json");

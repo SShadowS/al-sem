@@ -301,6 +301,67 @@ fn a_caller_that_writes_only_after_the_call_answers_no() {
     assert_eq!(answer(&v), "no", "{v:#}");
 }
 
+/// ENG-1090: `Fill` exits for the stored record it is handed, so its own write is not pending in R. The
+/// caller goes on after that `exit`, so what the caller wrote before the call still is.
+#[test]
+fn a_callee_that_exits_for_a_stored_record_leaves_the_callers_write_pending() {
+    let exits = "        if not X.IsTemporary() then\n            exit;\n";
+    for (own, guard, want) in [
+        ("        Rec.Modify();\n", exits, "yes"),
+        ("", exits, "no"),
+        ("", "", "yes"),
+    ] {
+        let c = cu(
+            50110,
+            "C1",
+            &format!(
+                "    local procedure P()\n    var\n        Rec: Record \"Pw Rec\";\n        Target: \
+                 Codeunit \"Pw Target\";\n    begin\n{own}        Fill(Rec);\n        \
+                 Target.R();\n    end;\n\n    local procedure Fill(var X: Record \"Pw Rec\")\n    \
+                 begin\n{guard}        X.Insert();\n    end;\n"
+            ),
+        );
+        let v = pending(&[("C.al", &c)]);
+        assert_eq!(answer(&v), want, "{own:?} {guard:?}: {v:#}");
+    }
+}
+
+/// ENG-1090: behind such a guard the write is on a temporary record, so it leaves no doubt either, in the
+/// routine itself (`Merge` is called from inside it) or in a caller that goes on after it (`After`).
+#[test]
+fn a_guarded_write_leaves_no_doubt_about_the_record_handed_over() {
+    for (guard, doubts) in [
+        ("exit", 0),
+        ("Error('stored')", 0),
+        ("Message('stored')", 1),
+    ] {
+        let line = cu(
+            50110,
+            "Pw Line",
+            &format!(
+                "    internal procedure Take(var X: Record \"Pw Rec\")\n    begin\n        Drop(X);\n    \
+                 end;\n\n    internal procedure Drop(var X: Record \"Pw Rec\")\n    begin\n        \
+                 if not X.IsTemporary() then\n            {guard};\n        X.Delete();\n        \
+                 Merge();\n    end;\n\n    procedure Merge()\n    begin\n    end;\n\n    \
+                 procedure After()\n    begin\n    end;\n"
+            ),
+        );
+        let mail = cu(
+            50111,
+            "Pw Mail",
+            "    procedure Body()\n    var\n        Buffer: Record \"Pw Rec\" temporary;\n        \
+             Line: Codeunit \"Pw Line\";\n    begin\n        Line.Take(Buffer);\n        \
+             Line.After();\n    end;\n",
+        );
+        let w = ws(&[("Rec.al", TABLE), ("Line.al", &line), ("Mail.al", &mail)]);
+        for routine in ["Pw Line::Merge", "Pw Line::After"] {
+            let v = prove_json(w.path(), routine, "callers-have-pending-writes", false);
+            let n = v["payload"]["result"]["blockedByCounts"]["effects-incomplete"].as_u64();
+            assert_eq!(n.unwrap_or(0), doubts, "{guard} {routine}: {v:#}");
+        }
+    }
+}
+
 #[test]
 fn a_loop_counts_a_write_after_the_call_in_an_earlier_iteration() {
     // A-1b.

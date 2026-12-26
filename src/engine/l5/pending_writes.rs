@@ -1794,9 +1794,18 @@ pub(crate) struct HandedRecords {
     /// that did not resolve, no expression and no lost code may be one more caller, of the routine or of
     /// one that hands its own parameter on to it, and no copy on the way may be of a temporary record.
     alike: HashMap<String, Vec<(u32, Handed)>>,
+    /// ENG-1104: see [`Self::settled_temporary`].
+    settled: HashSet<(String, u32)>,
 }
 
 impl HandedRecords {
+    /// ENG-1104: parameter `i` of `routine` (its id) gets a temporary record whoever calls: every
+    /// caller hands it one, and neither the routine nor any its record comes through may be called by
+    /// another app, the platform or code that is not seen.
+    fn settled_temporary(&self, routine: &str, i: u32) -> bool {
+        self.settled.contains(&(routine.to_string(), i))
+    }
+
     /// ENG-1073: the parameters of `routine` that every caller hands a temporary record, or every caller a
     /// physical one, by index. A public procedure may still have callers in another app.
     pub(crate) fn alike(&self, routine: &str) -> &[(u32, Handed)] {
@@ -1830,6 +1839,15 @@ impl HandedRecords {
         model: &crate::program::model::workspace::Model,
         cone: &[crate::engine::l4::combined_graph::TypedEdge],
     ) -> Self {
+        Self::build_for(model, cone, |_| true)
+    }
+
+    /// [`Self::build`] for the routines `asks` names (and those their records come through).
+    fn build_for(
+        model: &crate::program::model::workspace::Model,
+        cone: &[crate::engine::l4::combined_graph::TypedEdge],
+        asks: impl Fn(&ModelRoutine) -> bool,
+    ) -> Self {
         use crate::engine::l5::closed_world_temp::{
             Call, UnresolvedCalls, passed, passed_to_params,
         };
@@ -1847,7 +1865,7 @@ impl HandedRecords {
                     .filter_map(|e| Call::typed(e, false)),
             )
             .collect();
-        let asked = rows.iter().flat_map(|r| {
+        let asked = rows.iter().filter(|r| asks(r)).flat_map(|r| {
             let of = r.record_variables.iter().filter_map(|v| {
                 let own = v.is_receiver.then_some(RECEIVER_PARAM_INDEX);
                 own.or(v.parameter_index)
@@ -1898,19 +1916,46 @@ impl HandedRecords {
                 passed::OWN_INTERFACE
             }
         };
+        // ENG-1104: the platform runs a trigger, a subscriber, a test and a test's handler.
+        let by_platform = |r: &ModelRoutine| {
+            let mut of = r.attributes_parsed.iter();
+            r.kind != "procedure"
+                || of.any(|a| crate::analysis::is_framework_invocation_attribute(&a.name))
+        };
+        // ... and another app what is not closed to it (as `detectors::owner_is_judged`).
+        let implements_member = crate::engine::l5::detectors::interface_member_test(ws);
+        let by_another_app = |r: &ModelRoutine| match r.access_modifier.as_deref() {
+            Some("local") => false,
+            Some("internal") => {
+                let app = r.app_guid.to_ascii_lowercase();
+                model.friended_apps.contains(&app)
+                    || implements_member(declaring.of(r), r)
+                        != crate::engine::l5::detectors::IfaceMember::No
+            }
+            _ => true,
+        };
+        let outside = |r: &ModelRoutine| match by_platform(r) || by_another_app(r) {
+            true => passed::OUTSIDE,
+            false => 0,
+        };
         let all = passed_to_params(
             asked,
             &by_id,
             &crate::program::model::projection::ArmRows::build(rows),
             &crate::program::model::workspace::table_by_id_preferring_real(&model.workspace.tables),
             &edges,
-            &unseen,
+            &|r| unseen(r) | outside(r),
         );
         let doubted = all.doubted();
         let mut decided: HashMap<String, Vec<(u32, u8)>> = HashMap::new();
         let mut alike: HashMap<String, Vec<(u32, Handed)>> = HashMap::new();
+        let mut settled = HashSet::new();
         for ((routine, i), b) in all.real {
             let keyword = || by_id.get(routine).is_some_and(|r| declares_temporary(r, i));
+            if b == passed::TEMPORARY {
+                settled.insert((routine.to_string(), i));
+            }
+            let b = b & !passed::OUTSIDE;
             if b == passed::TEMPORARY && keyword() || b & passed::PHYSICAL != 0 {
                 decided.entry(routine.to_string()).or_default().push((i, b));
             }
@@ -1926,7 +1971,58 @@ impl HandedRecords {
                     .push((i, same));
             }
         }
-        Self { decided, alike }
+        Self {
+            decided,
+            alike,
+            settled,
+        }
+    }
+}
+
+/// ENG-1104: [`HandedRecords::settled_temporary`] for a table answer about `roots` (stable ids), built
+/// when the first of their writes needs it.
+pub(crate) struct SettledParams<'a> {
+    model: &'a crate::program::model::workspace::Model,
+    /// The relation's typed edges ([`HandedRecords::build`]).
+    cone: &'a [crate::engine::l4::combined_graph::TypedEdge],
+    roots: HashSet<&'a str>,
+    built: std::cell::OnceCell<HandedRecords>,
+}
+
+impl<'a> SettledParams<'a> {
+    pub(crate) fn new(
+        model: &'a crate::program::model::workspace::Model,
+        cone: &'a [crate::engine::l4::combined_graph::TypedEdge],
+        roots: impl Iterator<Item = &'a str>,
+    ) -> Self {
+        Self {
+            model,
+            cone,
+            roots: roots.collect(),
+            built: std::cell::OnceCell::new(),
+        }
+    }
+
+    /// Whether `root`'s parameter `i` is declared `temporary` and settled, in every row of its stable
+    /// id (`#if` arms).
+    pub(crate) fn temporary(&self, root: &str, i: u32) -> bool {
+        let rows = &self.model.workspace.routines;
+        let mut of = rows
+            .iter()
+            .filter(|r| r.stable_routine_id == root)
+            .peekable();
+        of.peek().is_some()
+            && of.all(|r| {
+                declares_temporary(r, i)
+                    && self
+                        .built
+                        .get_or_init(|| {
+                            HandedRecords::build_for(self.model, self.cone, |r| {
+                                self.roots.contains(r.stable_routine_id.as_str())
+                            })
+                        })
+                        .settled_temporary(&r.id, i)
+            })
     }
 }
 
@@ -3801,6 +3897,8 @@ codeunit 50886 "PO Impl" implements "PO Sink"
 codeunit 50887 "PO Own"
 {
     procedure Plain(var Row: Record "PO Row" temporary) begin Row.Insert(); end;
+    procedure Uncalled(var Row: Record "PO Row" temporary) begin Both(Row); end;
+    procedure Both(var Row: Record "PO Row" temporary) begin Row.Insert(); end;
 }
 codeunit 50888 "PO Ws"
 {
@@ -3812,6 +3910,7 @@ codeunit 50888 "PO Ws"
     begin
         Impl.Behind(TempRow);
         Own.Plain(TempRow);
+        Own.Both(TempRow);
     end;
 }"#;
         let app = r#"{"id":"37373737-0000-4000-8000-000000000081","name":"POW","publisher":"t","version":"1.0.0.0","dependencies":[{"id":"37373737-0000-4000-8000-000000000080","name":"PO","publisher":"t","version":"1.0.0.0"}]}"#;
@@ -3830,6 +3929,8 @@ codeunit 50888 "PO Ws"
         };
         assert_eq!(of("Behind"), Handed::Undecided);
         assert_eq!(of("Plain"), Handed::Temporary);
+        // ENG-1104: nobody is seen to call the public `Uncalled`, which hands its record on to it.
+        assert_eq!(of("Both"), Handed::Undecided);
     }
 
     /// ENG-1026: `Near`, `Far` and `Behind`, which `Far` hands its record on to, get a temporary record from

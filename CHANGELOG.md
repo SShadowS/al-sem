@@ -40,6 +40,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it. A second route into the same place, whose values nobody checked, can still run it. `alsem digest --help` and
   `docs/engine-limits.md` (L41) now say so. The answers are the same as before; the fix waits for ENG-161.
 
+### Fixed (ENG-1104: `writes-table` for a routine's own temporary parameter)
+
+- `prove ... writes-table:<table>`, and `explain` and `digest` with `--writes-table`, now answer `no` for a
+  write on the routine's own `var ... temporary` parameter when every caller hands it a temporary record.
+  They said `unknown` (`temp-state-depends-on-caller`), whoever called.
+- It stays `unknown` where somebody else may call the routine, or one its record comes through: a public or
+  `protected` procedure, an `internal` one when the app names an `internalsVisibleTo` friend or it
+  implements an interface's member, an event subscriber, a trigger, a test or its handler, and any routine
+  that code the analysis cannot follow may call. One caller with a stored record is a `yes`, as before.
+
+### Fixed (ENG-1090: a routine that exits unless its record is temporary)
+
+- `if not X.IsTemporary() then exit;` as a routine's first statement now counts as a guard, as the same
+  line with `Error(...)` did: what the routine does with `X` after it works on a temporary record. `d1`
+  reported loops behind it, `d52` bulk writes, and `prove` and `query` counted the writes as possibly
+  stored. `exit(<literal>)` counts too; any other value does not, as it may work on the stored record
+  (`exit(X.Delete())`). The caller goes on after the `exit`, so its own record and writes keep the state
+  they have, and a table whose `OnInsert` exits still takes stored records.
+- With either form, a call that hands `X` on after the guard, or runs on it (`Put(X)`, `X.Put()`), now
+  hands on a temporary record. Only the routine's own operations on `X` counted as such.
+- Neither form counts for a `RecordRef` any more: the routine may open a stored table with it after the
+  guard, and one named `Rec` hid that write.
+- A guard no longer counts when its `IsTemporary` or `Error` may be the program's own. A table or table
+  extension may declare a procedure or field `IsTemporary`, and AL then uses that one (alc 18.0.41), so
+
+      if not X.IsTemporary() then Error('');
+      X.Insert();
+
+  can insert a stored record, but `prove ... writes-table` said `no`. An event subscriber that starts with
+  `if Rec.IsTemporary() then exit;` had the same fault. One such declaration in the workspace or a
+  loaded dependency ends all these guards.
+- `if not X.IsTemporary() then Error(...)` no longer counts when the call may take an `ErrorInfo`: where
+  errors are collected, a collectible one lets the routine go on with the stored record (measured on
+  BC 28), and `prove ... writes-table` said `no`. A text literal, a label or text variable, or a message
+  with arguments still counts.
+- No guard counts when `X` may be a `RecordRef` in some build, or when an `#if` hides a declaration or
+  changes the routine's header.
+
 ### Fixed (ENG-1099: an app loaded without source may open a page by its number)
 
 - `prove callers-intercept-errors --no-dependents` said `no` for page code although our code hands the page's

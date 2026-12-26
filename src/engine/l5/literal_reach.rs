@@ -1763,7 +1763,15 @@ pub struct OpsRun {
     /// The same if a subscriber that is not loaded changes a value: over every edge, and over
     /// code's alone. `None`: no answer rests on that, or no configured dispatch is reached.
     open: Option<Arc<[RoutinesRun; 2]>>,
+    /// ENG-1104: [`LiteralReach::writes_run`], where a question asks what a table's writes are.
+    pub(crate) writes: Option<WritesRun>,
 }
+
+/// ENG-1104: by table id, the effect type and the record of each write code may run, one write at a
+/// time: `Some(i)`, the root's parameter `i`; `None`, a stored one or one nothing is known of. A
+/// write on a temporary record alone is not listed.
+pub(crate) type WritesRun =
+    std::collections::BTreeMap<String, BTreeSet<(&'static str, Option<u32>)>>;
 
 /// Routines by a hash of their stable id. Ordered sets: equal entries have the same debug text.
 #[derive(Debug, Default)]
@@ -5326,7 +5334,55 @@ impl<'a> LiteralReach<'a> {
         OpsRun {
             run: Some(Arc::new(self.routines_run(tree, ALL))),
             open,
+            writes: None,
         }
+    }
+
+    /// ENG-1104: [`WritesRun`] of `root` on this walk, from the lossless records: an effect row joins
+    /// several writes and keeps one's state. Assumes nothing of subscribers that are not loaded. A
+    /// write `pd` gives no state at `root` lost its record on the way. `None`: the search hit the cap.
+    pub(crate) fn writes_run(
+        &self,
+        root: &str,
+        pd: &crate::engine::l5::snapshot::PdArena,
+    ) -> Option<WritesRun> {
+        use crate::engine::l4::effect_lattice::TempStateKind;
+        use crate::engine::l5::terminal_facts::TerminalTemp;
+        let run = self.routines_run(&self.open_world_tree(root)?, NONE);
+        let mut at_root: HashMap<usize, Vec<&TempStateKind>> = HashMap::new();
+        for &i in pd.by_routine.get(root).into_iter().flatten() {
+            let s = &pd.states[i];
+            at_root
+                .entry(s.producer_fact)
+                .or_default()
+                .push(&s.temp_state);
+        }
+        let mut out = WritesRun::new();
+        for r in self.terminals.records() {
+            let write = matches!(r.effect_type, "DB_INSERT" | "DB_MODIFY" | "DB_DELETE");
+            let Some(table) = r.resource.filter(|_| write) else {
+                continue;
+            };
+            if r.temp == TerminalTemp::Known(true) || run.rules_out(r.owner, r.terminal.id()) {
+                continue;
+            }
+            let states = match r.temp {
+                TerminalTemp::ParameterDependent(_) => at_root.get(&r.fact),
+                _ => None,
+            };
+            let records = out.entry(table.to_string()).or_default();
+            match states {
+                None => {
+                    records.insert((r.effect_type, None));
+                }
+                Some(states) => records.extend(states.iter().filter_map(|s| match s {
+                    TempStateKind::Known(true) => None,
+                    TempStateKind::ParameterDependent(i) => Some((r.effect_type, Some(*i))),
+                    _ => Some((r.effect_type, None)),
+                })),
+            }
+        }
+        Some(out)
     }
 
     /// The operations that no state of `tree` runs, under the publisher keeps `keep`. All run
@@ -6537,6 +6593,7 @@ mod eng1026_ops_run_tests {
                 dead: ["Reached/op1".to_string()].into_iter().collect(),
             })),
             open: None,
+            writes: None,
         };
         for (owner, operation, ruled_out) in [
             ("Reached", "Reached/op1", true),

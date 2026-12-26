@@ -9,13 +9,14 @@
 //!    `gap_eng541_expected_temporary`.
 //!
 //! 2. **Entry-guard temp routine** (Part 2): a routine whose FIRST executable
-//!    statement is `if not <X>.IsTemporary[()] then Error(...)` where `<X>` is a
+//!    statement is `if not <X>.IsTemporary[()] then Error(...)` or `then exit`
+//!    (ENG-1090) where `<X>` is a
 //!    record var/param — within that routine `<X>` is provably temporary →
 //!    `Known(true)` on `<X>`'s ops.
 //!
-//! SOUNDNESS / suppression direction: only the EXACT negated-IsTemporary-guards-
-//! Error shape upgrades to `Known(true)`. Any deviation — guard not the first
-//! statement (Part 2), no Error then-branch, non-negated condition — leaves the
+//! SOUNDNESS / suppression direction: only the EXACT negated-IsTemporary guard
+//! shape upgrades to `Known(true)`. Any deviation — guard not the first
+//! statement (Part 2), another then-branch, non-negated condition — leaves the
 //! state untouched → detectors keep firing (controls below).
 //!
 //! Asserts both the L3 resolution (like tests/temp_state_tabletype.rs) and the
@@ -224,7 +225,7 @@ fn control_non_negated_istemporary_trigger_is_not_a_guard() {
 
 /// Routines over a plain physical table: one with the entry guard (provably
 /// temp), one without (control), one with the guard NOT first (control), one
-/// with a non-Error then-branch (control).
+/// that exits instead (provably temp too).
 const ROUTINES_SRC: &str = r#"
 table 50991 "G2 Plain Buffer"
 {
@@ -322,20 +323,98 @@ fn control_guard_not_first_statement_is_not_proven() {
 }
 
 #[test]
-fn control_non_error_then_branch_is_not_proven() {
+fn an_exit_then_branch_proves_the_rest_of_the_body() {
     let files = [al("G2Routines", ROUTINES_SRC)];
     let resolved = assemble_and_resolve_inline_program_default(&files, APP_GUID);
 
     let exit_guard = resolved
         .routine_by_name("ExitGuardDelete")
         .expect("ExitGuardDelete must be resolved");
-    assert_ne!(
+    assert_eq!(
         exit_guard.first_record_op_temp_known("Buf"),
         Some(true),
-        "`if not Buf.IsTemporary() then exit;` does NOT prove tempness (the body \
-         still runs for temp records only — but exit is not the Error contract \
-         shape; conservative: leave unproven)",
+        "`if not Buf.IsTemporary() then exit;` (ENG-1090): the body after it runs \
+         for temp records only",
     );
+}
+
+/// A branch that goes on, or works on the stored record itself, proves nothing.
+#[test]
+fn control_non_error_then_branch_is_not_proven() {
+    for branch in ["Message('stored')", "exit(Buf.Delete())"] {
+        let source = format!(
+            "{PLAIN_TABLE_SRC}\ncodeunit 50993 \"G2 Other Branch\"\n{{\n    procedure P(var Buf: \
+             Record \"G2 Plain Buffer\"): Boolean\n    begin\n        if not Buf.IsTemporary() then\n\
+             {branch};\n        Buf.DeleteAll();\n    end;\n}}\n"
+        );
+        let m = assemble_and_resolve_inline_program_default(&[al("G2Other", &source)], APP_GUID);
+        let p = m.routine_by_name("P").expect("declared");
+        assert_ne!(p.first_record_op_temp_known("Buf"), Some(true), "{branch}");
+        assert_ne!(p.record_var_temp_known("Buf"), Some(true), "{branch}");
+    }
+}
+
+/// ENG-1090: a `RecordRef` may be opened on a stored table after its guard, so the guard proves
+/// nothing of it. Named `Rec`, the name that was taken for the codeunit's own record.
+#[test]
+fn a_guard_on_a_record_ref_proves_nothing() {
+    for branch in ["exit", "Error('temp only')"] {
+        let source = format!(
+            "{PLAIN_TABLE_SRC}\ncodeunit 50993 \"G2 Ref\"\n{{\n    procedure P(var Rec: RecordRef)\n    \
+             begin\n        if not Rec.IsTemporary() then\n            {branch};\n        \
+             Rec.Close();\n        Rec.Open(Database::\"G2 Plain Buffer\");\n        \
+             Rec.Insert();\n    end;\n}}\n"
+        );
+        let m = assemble_and_resolve_inline_program_default(&[al("G2Ref", &source)], APP_GUID);
+        let p = m.workspace.routines.iter().find(|r| r.name == "P");
+        let p = p.expect("declared");
+        let insert = p.record_operations.iter().find(|o| o.op == "Insert");
+        let state = insert.expect("read").temp_state.get(p);
+        assert_ne!(state.and_then(|t| t.known_value()), Some(true), "{branch}");
+    }
+}
+
+/// ENG-1090: what a guarded subscriber hands on is temporary, so two of them write no stored table
+/// together. `Own`, another record of the same table, is no guarded one.
+#[test]
+fn a_guarded_record_handed_on_is_no_stored_write_of_the_subscriber() {
+    const WANTED: [&str; 2] = [
+        "d44-event-multi-subscriber-overlap",
+        "d45-event-transitive-table-exposure",
+    ];
+    let found = |guard: &str, handed: &str| {
+        let subscriber = |id: u32| {
+            format!(
+                "codeunit {id} \"G2 Sub {id}\"\n{{\n    [EventSubscriber(ObjectType::Codeunit, \
+                 Codeunit::\"G2 Pub\", 'OnFill', '', false, false)]\n    local procedure \
+                 OnFill(var Buf: Record \"G2 Plain Buffer\")\n    var\n        Own: Record \"G2 Plain \
+                 Buffer\";\n        W: Codeunit \"G2 Writer\";\n    begin\n        {guard}\n        \
+                 W.Put({handed});\n    end;\n}}\n"
+            )
+        };
+        let source = format!(
+            "{PLAIN_TABLE_SRC}\ncodeunit 50993 \"G2 Writer\"\n{{\n    procedure Put(var R: Record \"G2 \
+             Plain Buffer\")\n    begin\n        R.Insert();\n    end;\n}}\ncodeunit 50994 \"G2 \
+             Pub\"\n{{\n    procedure Raise()\n    var\n        TempBuf: Record \"G2 Plain Buffer\" \
+             temporary;\n    begin\n        OnFill(TempBuf);\n    end;\n\n    \
+             [IntegrationEvent(false, false)]\n    local procedure OnFill(var Buf: Record \"G2 Plain \
+             Buffer\")\n    begin\n    end;\n}}\n{}{}",
+            subscriber(50995),
+            subscriber(50996)
+        );
+        run_gap_detectors(&[al("G2Subs", &source)], &WANTED)
+            .iter()
+            .map(|f| f.detector.clone())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    for guard in [
+        "",
+        "if not Buf.IsTemporary() then exit;",
+        "if not Buf.IsTemporary() then Error('temp only');",
+    ] {
+        assert!(found(guard, "Buf").is_empty(), "{guard:?}");
+        assert_eq!(found(guard, "Own").len(), 2, "{guard:?}: the control");
+    }
 }
 
 /// Detector-level Part 2: d33 on a GLOBAL record var (d33 skips by-var params

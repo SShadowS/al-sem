@@ -1336,6 +1336,7 @@ fn evaluate_may_question(
     witness_truncated: bool,
     via_callers: &HashMap<usize, CallerRef>,
     field_guarded: &HashMap<usize, bool>,
+    settled: &HashSet<usize>,
 ) -> ProveResult {
     // A caller-dependent write a caller resolves to a real table counts (G25),
     // as does a field-guarded write the asked table has the field of (G36).
@@ -1389,13 +1390,17 @@ fn evaluate_may_question(
     oblg.trap_assumes_normal_commit = caught_notes().any(|n| n.trap_assumes_normal_commit);
 
     // G17b: writes whose table is real only if the caller passes a persistent
-    // record. They rule out `no`, but they are no `yes` either.
+    // record. They rule out `no`, but they are no `yes` either. ENG-1104: unless every caller there
+    // can be hands over a temporary one (`settled`).
     let caller_dependent: Vec<ProveBlocker> = match question {
         ProveQuestion::WritesTable { table } => entry
             .effects
             .iter()
-            .filter(|e| is_table_write(e, table) && writes_caller_dependent(e))
-            .map(|e| ProveBlocker {
+            .enumerate()
+            .filter(|(i, e)| {
+                is_table_write(e, table) && writes_caller_dependent(e) && !settled.contains(i)
+            })
+            .map(|(_, e)| ProveBlocker {
                 kind: TEMP_BY_CALLER,
                 detail: caller_dependent_detail(e),
                 anchor: Some(BlockerAnchor {
@@ -1619,8 +1624,8 @@ const CALLER_DEPTH: usize = 6;
 /// still `parameter-dependent` there climbs to that caller's callers, up to
 /// [`CALLER_DEPTH`] levels. Returns, per effect index of `entry`, the first
 /// such caller (callers in model order, breadth first). A write every caller
-/// passes a temporary record to, or no caller at all, is not resolved: the
-/// routine can still be called from outside the world.
+/// passes a temporary record to, or no caller at all, is not resolved here: the
+/// routine may still be called from outside the world ([`settled_writes`] asks).
 pub(crate) fn resolve_caller_dependent_writes(
     model: &crate::program::model::workspace::Model,
     temp_states: &crate::engine::l5::digest_cli::DbTempStates,
@@ -1715,6 +1720,7 @@ pub fn prove(
         question,
         &HashMap::new(),
         &HashMap::new(),
+        &HashSet::new(),
         World::Strict,
     )
 }
@@ -1739,6 +1745,7 @@ pub fn prove_with_callers(
     question: &ProveQuestion,
     via_callers: &HashMap<usize, CallerRef>,
     field_guarded: &HashMap<usize, bool>,
+    settled: &HashSet<usize>,
     world: World,
 ) -> ProveResult {
     let run = |w| {
@@ -1748,6 +1755,7 @@ pub fn prove_with_callers(
             question,
             via_callers,
             field_guarded,
+            settled,
             w,
         )
     };
@@ -1803,6 +1811,7 @@ fn prove_in_world(
     question: &ProveQuestion,
     via_callers: &HashMap<usize, CallerRef>,
     field_guarded: &HashMap<usize, bool>,
+    settled: &HashSet<usize>,
     world: World,
 ) -> ProveResult {
     let oblg = compute_obligations(entry, gaps_in_cone_count, world);
@@ -1823,9 +1832,17 @@ fn prove_in_world(
             evaluate_must_question(entry, oblg, commit_paths_truncated)
         }
         ProveQuestion::WritesTable { table } => {
-            evaluate_writes_table(entry, oblg, table, via_callers, field_guarded)
+            evaluate_writes_table(entry, oblg, table, via_callers, field_guarded, settled)
         }
-        _ => evaluate_may_question(entry, oblg, question, false, via_callers, field_guarded),
+        _ => evaluate_may_question(
+            entry,
+            oblg,
+            question,
+            false,
+            via_callers,
+            field_guarded,
+            settled,
+        ),
     }
 }
 
@@ -1841,11 +1858,45 @@ pub(crate) fn evaluate_writes_table(
     table: &str,
     via_callers: &HashMap<usize, CallerRef>,
     field_guarded: &HashMap<usize, bool>,
+    settled: &HashSet<usize>,
 ) -> ProveResult {
     let question = ProveQuestion::WritesTable {
         table: table.to_string(),
     };
-    evaluate_may_question(entry, oblg, &question, false, via_callers, field_guarded)
+    evaluate_may_question(
+        entry,
+        oblg,
+        &question,
+        false,
+        via_callers,
+        field_guarded,
+        settled,
+    )
+}
+
+/// ENG-1104: the caller-dependent writes on `table` (G17b), when every single write of it that code
+/// may run is on a record that is temporary whoever calls ([`SettledParams::temporary`]). A row's own
+/// state does not say so: it joins several writes and may keep only the nearest one's.
+///
+/// [`SettledParams::temporary`]: crate::engine::l5::pending_writes::SettledParams::temporary
+fn settled_writes(
+    records: &crate::engine::l5::pending_writes::SettledParams<'_>,
+    root: &str,
+    entry: &DigestEntryFull,
+    table: &str,
+) -> HashSet<usize> {
+    let settled = |e: &DigestEffectFull| {
+        let id = e.detail.iter().find(|(k, _)| k == "resourceId");
+        let writes = entry.ops_run.writes.as_ref().zip(id);
+        let of = writes.and_then(|(w, (_, id))| w.get(id));
+        let mut of = of.into_iter().flatten().peekable();
+        of.peek().is_some() && of.all(|(_, i)| i.is_some_and(|i| records.temporary(root, i)))
+    };
+    let effects = entry.effects.iter().enumerate();
+    effects
+        .filter(|(_, e)| is_table_write(e, table) && writes_caller_dependent(e) && settled(e))
+        .map(|(i, _)| i)
+        .collect()
 }
 
 /// Everything "does the root write table T" reads (design §3.2.1, R3a; the
@@ -1862,6 +1913,7 @@ pub(crate) struct TableQuestions<'a> {
     pub gaps_in_cone_count: usize,
     pub cone_events: ConeEvents,
     pub world: World,
+    pub records: &'a crate::engine::l5::pending_writes::SettledParams<'a>,
 }
 
 /// One table's answer and the caller-resolved writes its evidence cites.
@@ -1903,6 +1955,7 @@ impl TableQuestions<'_> {
             &question,
             &via_callers,
             &field_guarded,
+            &settled_writes(self.records, self.root, self.entry, table),
             self.world,
         );
         if asks_only_temporary_tables(self.model, &question) {
@@ -1968,9 +2021,10 @@ pub(crate) fn cone_facts(
 }
 
 /// [`table_answers`] needs [`cone_facts`] of a plan through
-/// `session::counting_cone_gaps`.
+/// `session::counting_cone_gaps`. `edges`: the relation's typed ones (`Cell::Rel`, ENG-1104).
 pub(crate) fn table_answers(
     model: &crate::program::model::workspace::Model,
+    edges: &[crate::engine::l4::combined_graph::TypedEdge],
     temp_states: &crate::engine::l5::digest_cli::DbTempStates<'_>,
     entries: &[DigestEntryFull],
     cones: &HashMap<String, (usize, ConeEvents)>,
@@ -1980,6 +2034,8 @@ pub(crate) fn table_answers(
     if tables.is_empty() {
         return out;
     }
+    let roots = entries.iter().map(|e| e.routine_id.as_str());
+    let records = crate::engine::l5::pending_writes::SettledParams::new(model, edges, roots);
     for entry in entries {
         let &(gaps_in_cone_count, cone_events) = cones
             .get(&entry.routine_id)
@@ -1992,6 +2048,7 @@ pub(crate) fn table_answers(
             gaps_in_cone_count,
             cone_events,
             world: World::of_flags(false),
+            records: &records,
         };
         let (mut values, mut lines) = (Vec::new(), Vec::new());
         for t in tables {
@@ -4850,12 +4907,13 @@ impl Job for ProveJob<'_> {
         };
         // ENG-382: the pending-writes callers' question reads the relation's unknown-code
         // facts (`callers_answer`), so it declares `rel`: in a batch, an earlier demand on the
-        // same view would release it otherwise.
+        // same view would release it otherwise. ENG-1104: so does a table's question.
         let mut reads = vec![Cell::Det, Cell::L4, Cell::Effects];
         // As `callers_answers` reads it.
         if (self.callers_question()).is_some_and(|q| {
             q != crate::engine::l5::callers_context::CallersQuestion::NonInteractive
-        }) {
+        }) || matches!(asks[..], [ProveQuestion::WritesTable { .. }])
+        {
             reads.push(Cell::Rel);
         }
         Ok(PlanPart {
@@ -4916,6 +4974,12 @@ fn prove_view(cx: &mut ViewCx<'_>, job: &ProveJob<'_>) -> Result<ProveRunResult,
         }
         _ => None,
     };
+    // ENG-1104: a table answer reads the typed edges after the run let the relation go.
+    let edges = matches!(
+        parse_question(question_text),
+        Some(ProveQuestion::WritesTable { .. })
+    )
+    .then(|| std::sync::Arc::clone(cx.view().rel().cone_shared()));
     let (diagnostics_json, tx_ctx_map) = finish_default_run(cx, &key);
     if let Some((answer, header)) = callers {
         cx.release(Cell::L4);
@@ -5136,7 +5200,7 @@ fn prove_view(cx: &mut ViewCx<'_>, job: &ProveJob<'_>) -> Result<ProveRunResult,
     let mut effects = cx.take_effects();
     // Agent-tasks E1: the slice the plan read off the tree (a filtered
     // question only).
-    let slice = effects.slice.take();
+    let mut slice = effects.slice.take();
     // ENG-165: a site `commit-between` could not resolve is a usage error.
     if let Some(msg) = slice
         .as_ref()
@@ -5215,6 +5279,13 @@ fn prove_view(cx: &mut ViewCx<'_>, job: &ProveJob<'_>) -> Result<ProveRunResult,
                 gaps_in_cone_count,
                 cone_events,
                 world: World::of_flags(closed_world),
+                records: &crate::engine::l5::pending_writes::SettledParams::new(
+                    resolved,
+                    edges
+                        .as_deref()
+                        .expect("a writes-table question keeps the edges"),
+                    std::iter::once(root_id.as_str()),
+                ),
             }
             .answer(table)
             .map_err(|e| format!("prove: internal error — {e}"))?,
@@ -5258,6 +5329,7 @@ fn prove_view(cx: &mut ViewCx<'_>, job: &ProveJob<'_>) -> Result<ProveRunResult,
                 &parsed_question,
                 &other_via_callers,
                 &HashMap::new(),
+                &HashSet::new(),
                 World::of_flags(closed_world),
             );
             note_loaded_subscribers(&mut r, entry, cone_events);
@@ -5271,6 +5343,13 @@ fn prove_view(cx: &mut ViewCx<'_>, job: &ProveJob<'_>) -> Result<ProveRunResult,
     // Agent-tasks E1: a filtered question answers over the slice's sites,
     // under the unfiltered answer's obligations.
     let always_no = asks_only_temporary_tables(cx.view().model(), &parsed_question);
+    // ENG-1104: the slice asks no caller what record it hands over; the unfiltered `no` did.
+    if matches!(parsed_question, ProveQuestion::WritesTable { .. })
+        && prove_result.answer == ProveAnswer::No
+        && let Some(s) = &mut slice
+    {
+        s.settle_temporary();
+    }
     let judged = slice.as_ref().filter(|_| !always_no);
     let filtered = judged.map(|s| match &s.between {
         Some(b) if b.knob_cone_truncated || b.knob_analysis_gaps => {

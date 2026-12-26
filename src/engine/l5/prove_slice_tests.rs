@@ -1279,6 +1279,76 @@ fn route_guard_counts_are_the_full_enclosing_count() {
     assert_eq!(lines, [err - 1, err], "the Evaluate and the Error: {ev:?}");
 }
 
+fn empty_slice(request: &SliceRequest, complete: bool) -> super::SliceOut {
+    super::SliceOut {
+        request: request.clone(),
+        complete,
+        sites: Vec::new(),
+        literal_dead: std::collections::BTreeSet::new(),
+        temporary: 0,
+        caught: Vec::new(),
+        caught_assumes_clean_entry: false,
+        caught_assumes_normal_commit: false,
+        not_raised: 0,
+        between: None,
+        uncut: None,
+        arm_sites: Vec::new(),
+        arms_cut_short: false,
+        dead_unless_subscribed: 0,
+    }
+}
+
+/// ENG-1104: under an unfiltered `no`, only the writes on the asked table that wait for a caller's
+/// record become temporary ones, in both searches. One on a table that is not known, one undecided
+/// for another reason and one outside the filter stay.
+///
+/// Breaks: without `table.is_none()` -> the unknown table goes; any `Undecided` -> the lost record
+/// goes; any outcome -> the other operation goes; without `uncut` -> its list keeps the write.
+#[test]
+fn only_a_callers_record_on_the_asked_table_is_settled_as_temporary() {
+    use super::{Outcome, SliceSite};
+    use crate::engine::l5::prove::{RECORD_LOST, TEMP_BY_CALLER};
+    let request = SliceRequest::of("writes-table:T", None, None, Some("Modify"), None, None)
+        .unwrap()
+        .unwrap();
+    let site = |op_id: &str, table: Option<&str>, outcome| SliceSite {
+        effect_type: "DB_MODIFY",
+        op_id: op_id.to_string(),
+        owner: "R".to_string(),
+        file: None,
+        line: None,
+        column: None,
+        op_name: None,
+        table: table.map(str::to_string),
+        message: None,
+        outcome,
+        route: None,
+        routes: None,
+        trap: None,
+        route_trap_free: false,
+        for_some_values: false,
+    };
+    let slice = || {
+        let mut out = empty_slice(&request, true);
+        out.temporary = 1;
+        out.sites = vec![
+            site("settled", Some("T"), Outcome::Undecided(TEMP_BY_CALLER)),
+            site("unknown table", None, Outcome::Undecided(TEMP_BY_CALLER)),
+            site("lost record", Some("T"), Outcome::Undecided(RECORD_LOST)),
+            site("other operation", Some("T"), Outcome::NoMatch),
+        ];
+        out
+    };
+    let mut code = slice();
+    code.uncut = Some(Box::new(slice()));
+    code.settle_temporary();
+    for s in [&code, code.uncut.as_deref().unwrap()] {
+        let left: Vec<&str> = s.sites.iter().map(|s| s.op_id.as_str()).collect();
+        assert_eq!(left, ["unknown table", "lost record", "other operation"]);
+        assert_eq!(s.temporary, 2);
+    }
+}
+
 /// ENG-762: the search over every edge hit its cap (hand stated) beside a completed code search:
 /// the answer says that the sites only an arm reaches are not known, and counts no site as one
 /// that never runs and no caught error as one that escapes. A completed one says nothing and
@@ -1297,20 +1367,8 @@ fn a_capped_search_over_every_edge_is_said() {
         .unwrap();
     let dead = ("COMMIT", "op".to_string(), "R".to_string());
     let slice = |complete| SliceOut {
-        request: request.clone(),
-        complete,
-        sites: Vec::new(),
         literal_dead: std::iter::once(dead.clone()).collect(),
-        temporary: 0,
-        caught: Vec::new(),
-        caught_assumes_clean_entry: false,
-        caught_assumes_normal_commit: false,
-        not_raised: 0,
-        between: None,
-        uncut: None,
-        arm_sites: Vec::new(),
-        arms_cut_short: false,
-        dead_unless_subscribed: 0,
+        ..empty_slice(&request, complete)
     };
     let none = || Some(std::collections::HashSet::new());
     for stop in ["route-graph-stopped", "cone-walk-capped", "route-cap", ""] {
@@ -1330,6 +1388,7 @@ fn a_capped_search_over_every_edge_is_said() {
             file: Some("ws:src/A.al".to_string()),
             line: Some(4),
             matches: true,
+            temp_by_caller: false,
             workspace: true,
             only: true,
         });

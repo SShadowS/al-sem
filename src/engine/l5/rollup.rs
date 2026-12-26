@@ -69,16 +69,18 @@ pub fn classify(states: &[&str]) -> WriteClass {
         let index = params
             .iter()
             .find(|s| ***s != RECEIVER_TEMP_STATE)
-            .and_then(|s| {
-                s.trim_start_matches("parameter-dependent(")
-                    .trim_end_matches(')')
-                    .parse()
-                    .ok()
-            })
+            .and_then(|s| parameter_of(s))
             .unwrap_or(0);
         return WriteClass::CallerDependent(CallerReason::Parameter(index));
     }
     WriteClass::Physical(PhysicalReason::TempStateUnknown)
+}
+
+/// The index in a `parameter-dependent(<index>)` state; `None` for the implicit `Rec`'s.
+#[must_use]
+pub fn parameter_of(state: &str) -> Option<u32> {
+    let inner = state.strip_prefix("parameter-dependent(")?;
+    inner.strip_suffix(')')?.parse().ok()
 }
 
 /// The states a row's `detail` lists under `tempState`, split.
