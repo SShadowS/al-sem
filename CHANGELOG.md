@@ -473,6 +473,21 @@ All of these are in 3.1.0 too.
   `Row.Modify` counted as a field when the extension had a field of that name. `alsem prove … writes-table:` could
   say a firm `no` for a write that does happen. Each of the two now keeps its own fields.
 
+### Fixed (ENG-1113: a runtime package lost event subscriptions, `[CommitBehavior]` and `[ErrorBehavior]`)
+
+- When al-sem rebuilds the AL of a dependency delivered as a runtime package, a procedure that is not `local` now
+  keeps its `[EventSubscriber]`, `[CommitBehavior]` and `[ErrorBehavior]`, as in a package with source. Before, such
+  a subscriber was not linked to its event, so `alsem prove … may-commit` said a firm `no` for code that raises an
+  event whose subscriber commits. A procedure under `CommitBehavior::Ignore` counted as one that commits (`yes`, now
+  `no`). For code such a procedure runs, `callers-have-pending-writes` (`CommitBehavior`) and
+  `callers-intercept-errors` (`ErrorBehavior`) could say a firm `no`.
+- A subscriber in a runtime package, `local` or not, whose object type, object number or event name al-sem can't read
+  now counts as one that may handle any event its other parts allow, so the answer is `unknown`. Before, it was left
+  out.
+- The text cache of every package and the base results that `impact` keeps are made again once (extraction scheme 12).
+- **Known limits** in a runtime package: an object's `InherentCommitBehavior` still doesn't count, nor do
+  `[CommitBehavior]` and `[ErrorBehavior]` on a `local` procedure, which the package's symbols don't list.
+
 ### Fixed (ENG-1099: an app loaded without source may open a page by its number)
 
 - `prove callers-intercept-errors --no-dependents` said `no` for page code although our code hands the page's

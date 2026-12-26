@@ -229,6 +229,20 @@ fn symbol_attributes(m: &Value) -> Vec<String> {
                 let list = arr(a, "Arguments").first().map_or("", |v| s(v, "Value"));
                 return Some(format!("[{name}('{}')]", list.replace('\'', "''")));
             }
+            // The symbols hold the bare member (`Ignore`). Any other argument
+            // leaves the attribute out: one that does not parse would make the
+            // whole file parse-incomplete.
+            let member = |ty: &str, members: &[&str]| {
+                let arg = arr(a, "Arguments").first().map_or("", |v| s(v, "Value"));
+                let m = members.iter().find(|m| m.eq_ignore_ascii_case(arg))?;
+                Some(format!("[{ty}({ty}::{m})]"))
+            };
+            if lower == "commitbehavior" {
+                return member("CommitBehavior", &["Ignore", "Error"]);
+            }
+            if lower == "errorbehavior" {
+                return member("ErrorBehavior", &["Collect"]);
+            }
             let kept = matches!(
                 lower.as_str(),
                 "integrationevent" | "businessevent" | "internalevent" | "tryfunction" | "test"
@@ -257,10 +271,17 @@ fn method_id_attribute(id: i32) -> String {
     format!("[MethodId('{id}')]")
 }
 
-/// `[NavEventSubscriber(ObjectType.CodeUnit, 80, "OnX", id, "Elem", opts)]` as AL.
-fn subscriber_attribute(m: &Method) -> Option<String> {
-    let a = m.attribute("NavEventSubscriber")?;
-    let ty = a.args.first()?.last()?.ident()?.to_string();
+/// An `[EventSubscriber(…)]` of its six parts. An object type, id or event
+/// that can't be read is written as one the engine can't read either
+/// (`ParsedSubscriberArgs::is_unreadable`): the routine may then handle every
+/// event the other parts allow. Left out, it would handle none, a wrong `no`.
+fn event_subscriber(
+    ty: &str,
+    id: Option<u32>,
+    event: &str,
+    element: &str,
+    skip: [bool; 2],
+) -> String {
     let ty = match ty.to_ascii_lowercase().as_str() {
         "codeunit" => "Codeunit",
         "table" => "Table",
@@ -268,22 +289,57 @@ fn subscriber_attribute(m: &Method) -> Option<String> {
         "report" => "Report",
         "xmlport" => "XmlPort",
         "query" => "Query",
-        _ => return None,
+        _ => "Unreadable",
     };
+    let id = id.map_or_else(|| "''".to_string(), |i| i.to_string());
+    let [event, element] = [event, element].map(|t| t.replace('\'', "''"));
+    let [license, permission] = skip;
+    format!(
+        "[EventSubscriber(ObjectType::{ty}, {id}, '{event}', '{element}', {license}, {permission})]"
+    )
+}
+
+/// `[NavEventSubscriber(ObjectType.CodeUnit, 80, "OnX", id, "Elem", opts)]` as AL.
+fn subscriber_attribute(m: &Method) -> Option<String> {
+    let a = m.attribute("NavEventSubscriber")?;
+    let ty = a.args.first().and_then(|r| r.last()?.ident());
     let id = a.args.get(1).and_then(|r| match r.as_slice() {
         [t] => match &t.tok {
-            Tok::Num(n) => n.parse::<i64>().ok(),
+            Tok::Num(n) => n.parse().ok(),
             _ => None,
         },
         _ => None,
-    })?;
+    });
     let strs: Vec<&str> = a.str_args();
-    let event = strs.first()?;
-    let element = strs.get(1).copied().unwrap_or("");
-    let skip_license = a.mentions("SkipOnMissingLicense");
-    let skip_permission = a.mentions("SkipOnMissingPermission");
-    Some(format!(
-        "[EventSubscriber(ObjectType::{ty}, {id}, '{event}', '{element}', {skip_license}, {skip_permission})]"
+    let text = |i: usize| strs.get(i).copied().unwrap_or("");
+    let skip = ["SkipOnMissingLicense", "SkipOnMissingPermission"].map(|o| a.mentions(o));
+    Some(event_subscriber(
+        ty.unwrap_or(""),
+        id,
+        text(0),
+        text(1),
+        skip,
+    ))
+}
+
+/// The `EventSubscriber` of a routine's symbols as AL (ENG-1113). alc 18.0.41
+/// writes six bare texts: `Table`, `18`, `OnAfterValidateEvent`, `No.`,
+/// `False`, `False`. How it writes a name given as a quoted identifier was
+/// never seen, so an event or element with a `"` in it is not read.
+fn symbol_subscriber(m: &Value) -> Option<String> {
+    let a = arr(m, "Attributes")
+        .iter()
+        .find(|a| s(a, "Name").eq_ignore_ascii_case("EventSubscriber"))?;
+    let text = |i: usize| arr(a, "Arguments").get(i).map_or("", |v| s(v, "Value"));
+    let quoted = [text(2), text(3)].iter().any(|t| t.contains('"'));
+    let event = if quoted { "" } else { text(2) };
+    let skip = [text(4), text(5)].map(|b| b.eq_ignore_ascii_case("true"));
+    Some(event_subscriber(
+        text(0),
+        text(1).parse().ok(),
+        event,
+        text(3),
+        skip,
     ))
 }
 
@@ -426,6 +482,12 @@ fn routines<'a>(o: &Value, class: Option<&'a Class>, interface: bool) -> Vec<Rou
             let name = a.split('(').next().unwrap_or_default();
             name.to_ascii_lowercase().ends_with("event")
         });
+        // ENG-1113: alc lists every subscriber that is not `local`. The C#
+        // holds its attribute too, so only one of the two is written.
+        attributes.extend(
+            cs.and_then(subscriber_attribute)
+                .or_else(|| symbol_subscriber(m)),
+        );
         // The id the runtime calls it by (`"__alsem_mid_<n>"` calls bind to
         // it): computing it from the signature fails for an enum parameter
         // the C# shows only as `NavOption`.
@@ -963,6 +1025,93 @@ mod tests {
         assert_eq!(bound(4), Some(vec![5]), "{text}");
         // No test is taken for an event publisher, whose body is empty: all six bodies are unknown here.
         assert_eq!(text.matches(UNTRANSLATED).count(), 6, "{text}");
+    }
+
+    /// ENG-1113: a listed routine keeps its subscription, `CommitBehavior` and `ErrorBehavior`, in the shape
+    /// alc 18.0.41 writes them. A subscription the C# holds too is written once, from the C#, and one with a
+    /// part that can't be read stays an unreadable subscription. No argument leaves the file unparsed.
+    #[test]
+    fn a_listed_routines_attributes_are_written() {
+        let symbols: Value = serde_json::from_str(
+            r#"{ "Codeunits": [ { "Id": 50100, "Name": "C", "Methods": [
+                { "Id": 1, "Name": "Both", "Attributes": [ { "Name": "EventSubscriber", "Arguments": [
+                    { "Value": "Table" }, { "Value": "18" }, { "Value": "\"On X\"" },
+                    { "Value": "" }, { "Value": "False" }, { "Value": "True" } ] } ] },
+                { "Id": 2, "Name": "Listed", "Attributes": [ { "Name": "EventSubscriber", "Arguments": [
+                    { "Value": "Table" }, { "Value": "18" }, { "Value": "OnAfterValidateEvent" },
+                    { "Value": "Cust's No." }, { "Value": "False" }, { "Value": "True" } ] } ] },
+                { "Id": 3, "Name": "Ignores", "Attributes": [
+                    { "Name": "CommitBehavior", "Arguments": [ { "Value": "Ignore" } ] } ] },
+                { "Id": 4, "Name": "Errors", "Attributes": [
+                    { "Name": "CommitBehavior", "Arguments": [ { "Value": "Error" } ] },
+                    { "Name": "ErrorBehavior", "Arguments": [ { "Value": "Collect" } ] } ] },
+                { "Id": 5, "Name": "Odd", "Attributes": [
+                    { "Name": "CommitBehavior", "Arguments": [ { "Value": "It's \"odd\")]" } ] },
+                    { "Name": "ErrorBehavior" },
+                    { "Name": "Obsolete", "Arguments": [ { "Value": "Use it's \"New\", now" }, { "Value": "20.0" } ] },
+                    { "Name": "Not Known", "Arguments": [ { "Value": "]}'" } ] } ] },
+                { "Id": 6, "Name": "NoType", "Attributes": [ { "Name": "EventSubscriber", "Arguments": [
+                    { "Value": "It's" }, { "Value": "18" }, { "Value": "OnX" } ] } ] },
+                { "Id": 7, "Name": "NoId", "Attributes": [ { "Name": "EventSubscriber", "Arguments": [
+                    { "Value": "Table" }, { "Value": "-18" }, { "Value": "OnX" } ] } ] },
+                { "Id": 8, "Name": "Quoted", "Attributes": [ { "Name": "EventSubscriber", "Arguments": [
+                    { "Value": "Table" }, { "Value": "18" }, { "Value": "\"On X\"" } ] } ] },
+                { "Id": 9, "Name": "NoParts", "Attributes": [ { "Name": "EventSubscriber" } ] } ] } ] }"#,
+        )
+        .expect("json");
+        let cs = r#"public sealed class Codeunit50100 : NavCodeunit
+{
+    [NavName("Both")]
+    [MethodId(1)]
+    [NavEventSubscriber(ObjectType.Table, 18, "On X", 1, "", EventSubscriberCallOptions.SkipOnMissingPermission)]
+    public async ValueTask Both() { }
+
+    [NavName("LocalOdd")]
+    [MethodId(10)]
+    [NavEventSubscriber(ObjectType.Strange, 18, "OnX", 1, "", EventSubscriberCallOptions.Default)]
+    public async ValueTask LocalOdd() { }
+}
+"#;
+        let files = synthesize(&symbols, &[("COD50100.cs".into(), cs.into())]);
+        let [(_, text)] = files.as_slice() else {
+            panic!("one file: {files:?}")
+        };
+        let f = al_syntax::parse(text);
+        assert_eq!(f.parse_status, al_syntax::ir::ParseStatus::Clean, "{text}");
+        // Each routine, its attributes but `MethodId`, and whether the engine
+        // finds a subscription there that it can't read.
+        let mut written = String::new();
+        for r in &f.objects[0].routines {
+            let _ = write!(written, "{}:", r.name.trim_matches('"'));
+            for a in &r.attributes_parsed {
+                if a.name == "MethodId" {
+                    continue;
+                }
+                let unreadable = a.name == "EventSubscriber"
+                    && crate::program::resolve::event::read_event_subscriber_ir(a, &f.ir)
+                        .is_unreadable();
+                let _ = write!(
+                    written,
+                    " {}{}",
+                    a.raw,
+                    if unreadable { " unreadable" } else { "" }
+                );
+            }
+            written.push('\n');
+        }
+        let expected = "\
+Both: [EventSubscriber(ObjectType::Table, 18, 'On X', '', false, true)]
+Listed: [EventSubscriber(ObjectType::Table, 18, 'OnAfterValidateEvent', 'Cust''s No.', false, true)]
+Ignores: [CommitBehavior(CommitBehavior::Ignore)]
+Errors: [CommitBehavior(CommitBehavior::Error)] [ErrorBehavior(ErrorBehavior::Collect)]
+Odd:
+NoType: [EventSubscriber(ObjectType::Unreadable, 18, 'OnX', '', false, false)] unreadable
+NoId: [EventSubscriber(ObjectType::Table, '', 'OnX', '', false, false)] unreadable
+Quoted: [EventSubscriber(ObjectType::Table, 18, '', '', false, false)] unreadable
+NoParts: [EventSubscriber(ObjectType::Unreadable, '', '', '', false, false)] unreadable
+LocalOdd: [EventSubscriber(ObjectType::Unreadable, 18, 'OnX', '', false, false)] unreadable
+";
+        assert_eq!(written, expected, "{text}");
     }
 
     /// ENG-142: an interface's `ExtendedInterfaces` become its `extends` list, so
