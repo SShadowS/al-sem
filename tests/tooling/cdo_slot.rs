@@ -4988,7 +4988,7 @@ fn cdo_slot_queue_refuses_jumps_and_steps_aside_for_memory() {
     };
     // W's dead ticket goes at M's first read of the queue; wait for both.
     until("only M waits, marked mem", &|| {
-        names().len() == 1 && ticket_text().is_some_and(|t| t.trim_end().ends_with(" mem"))
+        names().len() == 1 && ticket_text().is_some_and(|t| marked_mem(&t))
     });
     let before = names();
     assert_eq!(before.len(), 1, "precondition: only M waits");
@@ -5004,6 +5004,173 @@ fn cdo_slot_queue_refuses_jumps_and_steps_aside_for_memory() {
     assert_eq!(names(), before, "M lost its place in the queue");
     m.kill().unwrap();
     m.wait().unwrap();
+}
+
+/// Whether a ticket's text says its waiter was short of memory (the mark ends line 1).
+fn marked_mem(ticket: &str) -> bool {
+    ticket.lines().next().is_some_and(|l| l.ends_with(" mem"))
+}
+
+/// ⟨TLS-499⟩ A slot whose free memory the test states, and can change while
+/// waiters run.
+struct MemSlot {
+    s: Slot,
+    files: tempfile::TempDir,
+}
+
+impl MemSlot {
+    /// `gib` GB are free, and session A holds the slot.
+    fn held(gib: u64) -> Self {
+        let files = container_of(48);
+        let stat = "anon 0\nshmem 0\nkernel 0\n";
+        std::fs::write(files.path().join("memory.stat"), stat).unwrap();
+        let m = Self {
+            s: Slot::new(),
+            files,
+        };
+        m.set_free(gib);
+        assert_eq!(m.s.run("A", &["acquire", "a", "hold"], &[]).0, Some(0));
+        m
+    }
+    /// Renamed into place: a waiter never reads half a file.
+    fn set_free(&self, gib: u64) {
+        let tmp = self.files.path().join("meminfo.w");
+        std::fs::write(&tmp, format!("MemAvailable: {} kB\n", gib << 20)).unwrap();
+        std::fs::rename(&tmp, self.files.path().join("meminfo")).unwrap();
+    }
+    fn env(&self, floor: &str) -> [(&'static str, String); 3] {
+        let dir = self.files.path();
+        [
+            ("CDO_SLOT_MEM_MIN_GB", floor.to_string()),
+            (
+                "CDO_GATE_MEMINFO",
+                dir.join("meminfo").display().to_string(),
+            ),
+            ("CDO_GATE_CGROUP", dir.display().to_string()),
+        ]
+    }
+    /// The tickets, oldest first.
+    fn tickets(&self) -> Vec<std::path::PathBuf> {
+        let mut t: Vec<_> = std::fs::read_dir(self.s.dir().join("queue"))
+            .into_iter()
+            .flatten()
+            .map(|e| e.unwrap().path())
+            .collect();
+        t.sort();
+        t
+    }
+    /// Session `owner` waits for the slot with memory floor `floor` GB; returns once
+    /// its ticket is the `nth` and says it is short of memory.
+    fn short_waiter(&self, owner: &str, floor: &str, nth: usize) -> Reap {
+        let env = self.env(floor);
+        let env: Vec<_> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let w = self
+            .s
+            .bg(owner, &["acquire", owner, "queue", "--wait"], &env);
+        until(&format!("{owner} waits, short of memory"), &|| {
+            let t = self.tickets();
+            t.len() == nth
+                && std::fs::read_to_string(&t[nth - 1]).is_ok_and(|text| marked_mem(&text))
+        });
+        w
+    }
+    /// An acquire without --wait, from session D.
+    fn try_take(&self, floor: &str) -> (Option<i32>, String) {
+        let env = self.env(floor);
+        let env: Vec<_> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        self.s.run("D", &["acquire", "d", "now"], &env)
+    }
+    fn release(&self, session: &str) {
+        assert_eq!(self.s.run(session, &["release"], &[]).0, Some(0));
+    }
+    fn owner(&self) -> Option<String> {
+        let text = std::fs::read_to_string(self.s.dir().join("status")).ok()?;
+        let line = text.lines().find_map(|l| l.strip_prefix("owner="))?;
+        Some(line.to_string())
+    }
+}
+
+/// Stops (`SIGSTOP`) or continues (`SIGCONT`) a waiter its test spawned.
+fn signal(w: &Reap, sig: i32) {
+    // SAFETY: a signal to the caller's own child, not reaped yet.
+    assert_eq!(unsafe { libc::kill(w.id() as i32, sig) }, 0);
+}
+
+/// ⟨TLS-499⟩ Two waiters, both marked short of memory while A holds the slot: the
+/// older one gets it once memory is back, also when the younger looks first. W1 is
+/// stopped, so only W2 looks after A's release: its mark is old, but it could run
+/// now. Nor does an acquire with no floor (land's) go past it.
+///
+/// Mutations: `ahead` passes every ticket marked `mem`, as before -> W2 takes the
+/// slot ahead of W1 (red); only a caller with floor 0 passes them -> W2 is named
+/// the oldest (red).
+#[test]
+fn cdo_slot_an_old_memory_mark_does_not_lose_the_place() {
+    let m = MemSlot::held(5);
+    let mut w1 = m.short_waiter("w1", "13", 1);
+    let mut w2 = m.short_waiter("w2", "13", 2);
+    signal(&w1, libc::SIGSTOP);
+    m.set_free(40);
+    m.release("A");
+    // Several of W2's polls (1 s each).
+    std::thread::sleep(std::time::Duration::from_millis(3500));
+    assert!(
+        w2.try_wait().unwrap().is_none(),
+        "W2 took the slot ahead of W1"
+    );
+    let (code, text) = m.try_take("0");
+    assert_eq!(code, Some(1), "an acquire jumped W1: {text}");
+    // W1 by its PID: W2's own ticket would refuse it too.
+    let first = format!("came first (the oldest is PID {})", w1.id());
+    assert!(text.contains(&first), "{text}");
+
+    signal(&w1, libc::SIGCONT);
+    assert_eq!(w1.wait().unwrap().code(), Some(0));
+    assert_eq!(m.owner().as_deref(), Some("w1"));
+    assert!(w2.try_wait().unwrap().is_none(), "W2 still waits");
+    m.release("w1");
+    assert_eq!(w2.wait().unwrap().code(), Some(0));
+    assert_eq!(m.owner().as_deref(), Some("w2"));
+    m.release("w2");
+}
+
+/// ⟨TLS-499⟩ A waiter that still cannot run is passed: 20 GB come free, W1 needs 30,
+/// W2 needs 13. W1 keeps its ticket.
+///
+/// Mutation: `ahead` counts every ticket marked `mem` -> W2 waits on (red).
+#[test]
+fn cdo_slot_a_waiter_still_short_of_memory_is_passed() {
+    let m = MemSlot::held(5);
+    let _w1 = m.short_waiter("w1", "30", 1);
+    let before = m.tickets();
+    let mut w2 = m.short_waiter("w2", "13", 2);
+    m.set_free(20);
+    m.release("A");
+    until("W2 took the slot past W1", &|| {
+        m.owner().as_deref() == Some("w2")
+    });
+    assert_eq!(w2.wait().unwrap().code(), Some(0));
+    assert_eq!(m.tickets(), before, "W1 lost its place");
+    m.release("w2");
+}
+
+/// ⟨TLS-499⟩ A ticket of a cdo-slot from before the floor's line: marked `mem`, it is
+/// passed as that copy passes it, however much memory is free.
+///
+/// Mutation: `ahead` reads a missing floor as one that fits -> refused (red).
+#[test]
+fn cdo_slot_an_older_copys_memory_ticket_is_passed() {
+    let m = MemSlot::held(5);
+    let w1 = m.short_waiter("w1", "13", 1);
+    signal(&w1, libc::SIGSTOP);
+    let ticket = &m.tickets()[0];
+    let text = std::fs::read_to_string(ticket).unwrap();
+    std::fs::write(ticket, format!("{}\n", text.lines().next().unwrap())).unwrap();
+    m.set_free(40);
+    m.release("A");
+    let (code, text) = m.try_take("13");
+    assert_eq!(code, Some(0), "{text}");
+    m.release("D");
 }
 
 /// ⟨TLS-88⟩ Waiters are served in arrival order. While A holds the slot, W1 then
