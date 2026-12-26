@@ -5,11 +5,10 @@
 //! pending write); B is the log `Insert`. The AL compiles clean with alc
 //! 18.0.41 (the same shapes, `/work/.al-sem/engine-notes/eng165/fx2`).
 //!
-//! The two `Do*` shapes are public twins of the two places the engine finds
-//! in the DO workspace that match the owner's description (not confirmed by
-//! the owner): commit, deliver, commit on success, then an error back in the
-//! caller before the log (DO-1); `Commit` + a checked run inside the send,
-//! then a `Modify` before the log (DO-2).
+//! The two `Do*` shapes are the design's worked examples (§2.5). E1: commit,
+//! deliver, commit on success, then an error back in the caller before the
+//! log. E2: `Commit` + a checked run inside the send, then a `Modify` before
+//! the log.
 
 use std::path::Path;
 use std::process::Command;

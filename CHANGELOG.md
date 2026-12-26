@@ -13764,9 +13764,8 @@ ran beside the timing).
 ### Added (ENG-165: `prove … commit-between --after A --before B`)
 
 A new prove question: can a COMMIT that ends the caller's transaction run after site A
-returns and before the next run of site B? It came from an investigation of mail and
-eDocument bookkeeping, where a send (A), then a commit, then an error before the log `Insert`
-(B) loses the log entry while the send stays. Design:
+returns and before the next run of site B? An example: a send (A), then a commit, then an
+error before the log `Insert` (B) loses the log entry while the send stays. Design:
 `docs/superpowers/specs/2026-11-25-eng165-commit-between-design.md` (revision 3.1, reviewed
 by Fable).
 - **The question.** `alsem prove <ws> <routine> commit-between --after FILE:LINE[:COL]
@@ -13854,9 +13853,8 @@ by Fable).
   `Report.RunModal` of a processing-only report neither commits nor errors; a `Commit()` in an
   isolated subscriber commits the caller's pending write; an isolated event with nothing
   pending commits its subscribers' own writes.
-- **DO.** On the DO workspace the engine finds places that match the owner's description
-  (engine findings, not confirmed by the owner); public fixture twins pin the answers
-  (`tests/cli/cli_eng165_commit_between.rs`, `do1_*`, `do2_*`). On CDO no `analyze` finding or
+- Fixtures for the design's two worked examples pin the answers
+  (`tests/cli/cli_eng165_commit_between.rs`, `do1_*`, `do2_*`). No `analyze` finding or
   fingerprint moves (`cdo-before-after`): the question adds output only.
 - Open items are filed: an error after B before B's commit (ENG-206), and the ENG-165
   leftovers card (`--routes`, per-route literal check, an isolated event's own commit, Windows
