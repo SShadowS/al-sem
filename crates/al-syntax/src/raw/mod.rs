@@ -7,6 +7,7 @@ pub mod generated;
 pub mod node;
 
 pub use generated::{FieldName, GRAMMAR_NODE_TYPES_HASH, NAMED_KIND_COUNT, RawKind};
+pub(crate) use node::FlatTree;
 pub use node::RawNode;
 
 #[cfg(test)]

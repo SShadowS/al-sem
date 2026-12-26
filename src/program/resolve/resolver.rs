@@ -1379,6 +1379,19 @@ pub(crate) fn object_access_visible_from(
     }
 }
 
+/// ENG-977: whether code of app `from` surely sees what `owner`, a table or an extension of
+/// it, adds to `table`'s scope. alc (18.1.43, 30.0.47) does not see an extension of an app that
+/// `from` reaches only through another app, unless that app propagates its dependencies, which the
+/// engine does not read: `false` is "not known".
+pub(crate) fn extension_app_seen(
+    owner: &ObjectNodeId,
+    table: &ObjectNodeId,
+    from: AppRef,
+    graph: &dyn GraphReads,
+) -> bool {
+    owner.app == table.app || owner.app == from || graph.depends_directly(from, owner.app)
+}
+
 /// Like [`object_has_member_candidate`], but additionally excludes a
 /// candidate whose declared [`Access`] is not visible from `from_object` —
 /// the caller-identity-aware visibility check (beyond-1B.3b Task 1,

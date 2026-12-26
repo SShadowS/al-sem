@@ -4061,6 +4061,7 @@ impl<'a> LiteralReach<'a> {
         for rec in self.terminals.records() {
             if !matches!(rec.effect_type, "DB_INSERT" | "DB_MODIFY" | "DB_DELETE")
                 || matches!(rec.temp, TerminalTemp::Known(true))
+                || rec.is_data_transfer_copy()
             {
                 continue;
             }
@@ -4518,7 +4519,9 @@ impl<'a> LiteralReach<'a> {
                     "DB_DELETE" => "delete",
                     _ => continue,
                 };
-                if !op_may_leave_write_pending(op, matches!(rec.temp, TerminalTemp::Known(true))) {
+                if !op_may_leave_write_pending(op, matches!(rec.temp, TerminalTemp::Known(true)))
+                    || rec.is_data_transfer_copy()
+                {
                     continue;
                 }
                 seeds.insert(rec.owner);

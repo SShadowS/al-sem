@@ -76,6 +76,14 @@ pub(crate) struct TerminalRecord<'a> {
 }
 
 impl TerminalRecord<'_> {
+    /// ENG-313: whether this write is a `DataTransfer` copy. Outside install and upgrade code BC
+    /// refuses the copy itself (measured); whether a copy inside them opens a write is not known.
+    /// So no error of `throws-error` rests on it. d50 and `callers-have-pending-writes` say "may"
+    /// and still count it.
+    pub(crate) fn is_data_transfer_copy(&self) -> bool {
+        matches!(self.op_kind, Some("CopyRows" | "CopyFields"))
+    }
+
     /// A raw producer (module doc). Read by W2-0b; until then by the tests.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn producer(&self) -> bool {

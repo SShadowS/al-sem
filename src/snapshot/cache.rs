@@ -66,8 +66,9 @@ pub fn cache_dir_path() -> PathBuf {
 /// codeunit's `implements` (ENG-148) are written, every interface name quoted;
 /// 9: an interface reference keeps its app as a `"#<guid>#".` qualifier, ENG-152;
 /// 10: a query's `QueryType`, ENG-348; 11: `[Test]`, the test handlers and
-/// `HandlerFunctions`, ENG-1109).
-pub const EXTRACTION_SCHEME: u32 = 11;
+/// `HandlerFunctions`, ENG-1109; 12: `[EventSubscriber]`, `[CommitBehavior]` and
+/// `[ErrorBehavior]` of a routine the symbols list, ENG-1113).
+pub const EXTRACTION_SCHEME: u32 = 12;
 
 /// The cache file's layout, in its name and header. 1 (ENG-113): header, JSON index, text.
 /// 2 (sol review): the blake3 also binds the package's content hash (an entry copied under

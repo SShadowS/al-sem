@@ -393,6 +393,29 @@ fn member_call_on_codeunit_receiver_yields_no_table_fact() {
     );
 }
 
+/// ENG-325: the HTTP and file facts do not depend on letter case, and a fact names the verb in its
+/// one spelling. Break: a compare as written in `io.rs`: the second routine loses its facts.
+#[test]
+fn http_and_file_facts_do_not_depend_on_letter_case() {
+    let io_facts = |client: &str, send: &str, post: &str, file: &str, create: &str| {
+        let src = format!(
+            "codeunit 50100 A\n{{\n    procedure P(Client: {client}; F: {file}; Req: HttpRequestMessage; Resp: HttpResponseMessage)\n    begin\n        Client.{send}(Req, Resp);\n        Client.{post}('https://x', Resp.Content, Resp);\n        F.{create}('x');\n    end;\n}}"
+        );
+        facts(&src, "P")
+            .iter()
+            .filter(|f| f.op == "send" || f.op == "write-blob")
+            .map(to_json)
+            .collect::<Vec<_>>()
+    };
+    let usual = io_facts("HttpClient", "Send", "Post", "File", "Create");
+    assert_eq!(usual.len(), 3, "fixture sanity: {usual:?}");
+    assert_eq!(usual[1]["extra"]["method"], "Post");
+    assert_eq!(
+        io_facts("httpclient", "SEND", "post", "FILE", "create"),
+        usual
+    );
+}
+
 // ===========================================================================
 // SOFTENED confidence: confidence=="static" ⇒ resourceId present
 // ===========================================================================

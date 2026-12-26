@@ -8,7 +8,7 @@ const GUID: &str = "10910000-0000-4000-8000-000000000001";
 
 /// `Raiser.OnRow` is raised by `Temporary` and by `other`; its subscriber commits, writes the record it
 /// got and raises `OnDone`, which the workspace's `Watch.Done` subscribes to.
-fn lib(other: &str) -> String {
+pub(crate) fn lib(other: &str) -> String {
     format!(
         r#"table 70100 "Row"
 {{
@@ -51,7 +51,7 @@ codeunit 70102 "Writer"
 }
 
 /// `prove Watch::Done callers-have-pending-writes`, where the workspace runs `calls`.
-fn answer(lib: &str, calls: &str) -> String {
+pub(crate) fn answer(lib: &str, calls: &str) -> String {
     let t = tempfile::tempdir().unwrap();
     let symbols = format!(
         r#"{{"RuntimeVersion":"13.0","Tables":[{{"Id":70100,"Name":"Row","Fields":[{{"Id":1,"Name":"No.","TypeDefinition":{{"Name":"Code"}}}}]}}],"Codeunits":[{{"Id":70101,"Name":"Raiser","Methods":[{{"Name":"Temporary","Parameters":[]}},{{"Name":"Other","Parameters":[]}}]}},{{"Id":70102,"Name":"Writer","Methods":[]}}],"AppId":"{GUID}","Name":"Lib","Publisher":"probe","Version":"1.0.0.0"}}"#

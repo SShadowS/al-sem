@@ -1809,7 +1809,10 @@ fn table_field_takes_name(
     ) {
         return None;
     }
-    Some(index.table_scope_field_in_every_build(graph, from, table, name_lc))
+    Some(
+        crate::program::resolve::resolver::extension_app_seen(&owner, table, from.id.app, graph)
+            && index.table_scope_field_in_every_build(graph, from, table, name_lc),
+    )
 }
 
 /// ENG-682: whether a column of `query` takes the member name `name_lc` read without parentheses
@@ -6045,14 +6048,36 @@ impl ProgramContext {
     /// profile is `DependencyBodies::Keep` (a `Keep` build never shares a
     /// tier built without them — see `DepKey`), and under `OnDemand` once
     /// this build parsed them (a tier miss, or [`Self::ensure_dep_bodies`]).
+    ///
+    /// # Panics
+    /// Under `Keep` after [`Self::take_dep_bodies`]: a reader that comes too late must
+    /// not take "no trees" for an answer.
     #[must_use]
     pub fn dep_bodies(&self) -> Option<&[ParsedUnit]> {
-        self.dep_layer
+        let held = self
+            .dep_layer
             .dep_nodes
             .bodies
             .as_deref()
             .or(self.dep_trees.get().map(|t| &**t))
-            .map(Vec::as_slice)
+            .map(Vec::as_slice);
+        assert!(
+            held.is_some()
+                || self.profile.dependency_bodies
+                    != crate::program::profile::DependencyBodies::Keep,
+            "the dependency trees are read after `take_dep_bodies` handed them out"
+        );
+        held
+    }
+
+    /// The dependency trees of a `Keep` build that shares its tier with nobody (a one-shot
+    /// command), for a last reader that frees them as it goes. `None`, and the trees stay,
+    /// when another build may read them: a workspace session's tier, or a cached one.
+    pub(crate) fn take_dep_bodies(&mut self) -> Option<Vec<ParsedUnit>> {
+        let tier = Arc::get_mut(&mut self.dep_layer.dep_nodes)?;
+        Arc::try_unwrap(tier.bodies.take()?)
+            .map_err(|shared| tier.bodies = Some(shared))
+            .ok()
     }
 
     /// How many dependency files this build parsed: its own parse's (a tier

@@ -6013,6 +6013,9 @@ impl Job for DigestJob<'_> {
     fn name(&self) -> &'static str {
         "digest"
     }
+    fn reads_names(&self) -> bool {
+        true
+    }
     fn demands(&self) -> Vec<ViewDemand> {
         ViewDemand::one(
             self.req.inputs,
@@ -6194,10 +6197,10 @@ fn digest_view(
     );
     let query_diagnostics = query_full.query_diagnostics;
     // W2-2: one rollup per root, read by the summary and the renderers.
-    let rollup_cx = crate::engine::l5::routine_rollup::RollupCx::new(resolved, &dependencies.apps);
+    let rollup_cx = cx.names().rollup();
     let rollups: Vec<crate::engine::l5::routine_rollup::RoutineRollup> = entries
         .iter()
-        .map(|e| crate::engine::l5::routine_rollup::RoutineRollup::build(e, &rollup_cx))
+        .map(|e| crate::engine::l5::routine_rollup::RoutineRollup::build(e, rollup_cx))
         .collect();
     // rootsRequested as `payload.summary` counts it (roots, query diagnostics
     // and unresolved routine selectors).
@@ -6263,7 +6266,7 @@ fn digest_view(
     let summary = digest_summary_tested(
         &entries,
         &rollups,
-        &rollup_cx,
+        rollup_cx,
         roots_requested,
         changed_roots.diagnostics.len(),
         (!writes_tables.is_empty()).then_some(&table_answers),
@@ -6290,7 +6293,7 @@ fn digest_view(
     let header = digest_header(
         &entries,
         &rollups,
-        &rollup_cx,
+        rollup_cx,
         changed_files.as_deref(),
         changed_routines.as_deref(),
         diff_text.is_some(),
@@ -6328,7 +6331,7 @@ fn digest_view(
         lookup.call.as_ref().map(|c| c.json()),
         (!render.schema2).then_some(V3Inputs {
             rollups: &rollups,
-            cx: &rollup_cx,
+            cx: rollup_cx,
             opts: render.opts(),
             compact: render.compact,
             table_answers: &table_answers,
@@ -6344,7 +6347,7 @@ fn digest_view(
     let mut human_text = format_digest_human_v3(
         &entries,
         &rollups,
-        &rollup_cx,
+        rollup_cx,
         render.opts(),
         &changed_roots.diagnostics,
     );
@@ -6384,7 +6387,7 @@ fn digest_view(
         if let Some((_, lines)) = table_answers.get(&e.routine_id) {
             human_text.push_str(&format!(
                 "table answers for {}:\n",
-                entry_display(&rollup_cx, e)
+                entry_display(rollup_cx, e)
             ));
             for l in lines {
                 human_text.push_str(&format!("  {l}\n"));
@@ -6394,7 +6397,6 @@ fn digest_view(
     human_text.insert_str(0, &header.human());
     // W2-7 (2g): readable dependency locations (the JSON keeps the guid).
     let mut human_text = dependencies.readable_locations(human_text);
-    drop(rollup_cx);
     cx.release(Cell::L4);
     cx.release(Cell::Effects);
 

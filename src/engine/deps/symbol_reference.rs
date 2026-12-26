@@ -281,6 +281,8 @@ pub struct AbiField {
     /// ENG-163 (Fable r16): the symbols' `Access` property, lowercased, when
     /// not `Public` (`workspace::access_of`).
     pub access: Option<String>,
+    /// ENG-977: the field moved to another app (`Access::is_moved`).
+    pub moved: bool,
 }
 
 /// An ABI key — references fields by name; index is array position.
@@ -426,6 +428,9 @@ impl AbiRoutine {
 /// An ABI table — physical table layout.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AbiTable {
+    /// "Table" or "TableExtension", as [`AbiObject::object_type`]. The two kinds are numbered
+    /// apart, so one app may hold both under one number (ENG-1132).
+    pub object_type: &'static str,
     pub object_number: i64,
     pub name: String,
     pub fields: Vec<AbiField>,
@@ -1285,6 +1290,7 @@ fn parse_field(f: &RawField) -> AbiField {
     let mut members_property = None;
     let mut option_captions = Vec::new();
     let mut access = None;
+    let mut moved = false;
     for p in f.properties.clone().unwrap_or_default().iter() {
         let name = p.name.clone().unwrap_or_default().fold_identifier();
         if name == "calcformula" {
@@ -1304,6 +1310,11 @@ fn parse_field(f: &RawField) -> AbiField {
         if name == "access" {
             access =
                 crate::program::model::workspace::access_of(&[p.value.clone().unwrap_or_default()]);
+        }
+        if name == "obsoletestate" {
+            moved = crate::program::node_extract::Access::is_moved(
+                p.value.as_deref().unwrap_or_default(),
+            );
         }
         if name == "fieldclass" {
             let v = p.value.clone().unwrap_or_default().fold_identifier();
@@ -1331,6 +1342,7 @@ fn parse_field(f: &RawField) -> AbiField {
         option_members: option_members_of(f.type_definition.as_ref(), members_property.as_deref()),
         option_captions,
         access,
+        moved,
     }
 }
 
@@ -1689,6 +1701,7 @@ fn abi_from_sections(root: &Sections<'_>) -> SymbolReferenceAbi {
             objects.push(abi_object);
             if object_type == "TableExtension" {
                 tables.push(AbiTable {
+                    object_type,
                     object_number: o.id.unwrap_or(0),
                     name: o.name.clone().unwrap_or_default(),
                     fields: o
@@ -1717,6 +1730,7 @@ fn abi_from_sections(root: &Sections<'_>) -> SymbolReferenceAbi {
     for (t, ns) in raw_objects(root, "Tables") {
         let object_number = t.id.unwrap_or(0);
         tables.push(AbiTable {
+            object_type: "Table",
             object_number,
             name: t.name.clone().unwrap_or_default(),
             fields: t

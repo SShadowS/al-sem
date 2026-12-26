@@ -313,6 +313,30 @@ pub struct TableEventInventory {
 }
 
 impl TableEventInventory {
+    /// Give each routine the id of its row in `model_ids` (none: the model does not hold it)
+    /// for the graph number [`build`] left there, and sort the lists the id is a key of.
+    pub(crate) fn set_model_ids(
+        &mut self,
+        graph: &ProgramGraph,
+        model_ids: &std::collections::HashMap<&RoutineNodeId, &str>,
+    ) {
+        let subscribers = self.subscribers.iter_mut().map(|s| &mut s.subscriber);
+        for at in subscribers
+            .chain(self.triggers.iter_mut().map(|t| &mut t.trigger))
+            .chain(self.global.iter_mut().map(|s| &mut s.subscriber))
+            .chain(self.unreadable.iter_mut().map(|s| &mut s.subscriber))
+        {
+            at.model_id = at.model_id.take().and_then(|i| {
+                let i: usize = i.parse().expect("a routine's number in the graph");
+                model_ids.get(&graph.routines[i].id).map(|s| s.to_string())
+            });
+        }
+        self.subscribers.sort();
+        self.triggers.sort();
+        self.global.sort();
+        self.unreadable.sort();
+    }
+
     pub fn subscribers_of(&self, t: &TableRef) -> impl Iterator<Item = &TableEventSub> + use<'_> {
         let t = t.clone();
         self.subscribers.iter().filter(move |s| s.table.is(&t))
@@ -1054,12 +1078,13 @@ fn table_ref(graph: &ProgramGraph, id: &ObjectNodeId) -> Option<TableRef> {
     })
 }
 
-/// Build the inventory from the program (`index` is `program_event_graph`'s).
+/// Build the inventory from the program (`index`: its subscriptions). It needs no model rows,
+/// so it can be read before they are made and the dependency trees freed: each routine's
+/// `model_id` is its number in the graph until [`TableEventInventory::set_model_ids`].
 #[must_use]
 pub fn build(
     ctx: &crate::program::resolve::full::ProgramContext,
     index: &SubscriberIndex,
-    model_ids: &std::collections::HashMap<&RoutineNodeId, &str>,
 ) -> TableEventInventory {
     // Every node's declarations are judged from the dependency trees too:
     // hold them (an `OnDemand` build parses them now, as other readers of
@@ -1099,7 +1124,7 @@ pub fn build(
         RoutineLoc {
             routine: format!("{:?} \"{object}\"::{name}", id.object.kind),
             routine_key: super::model_routine_key(graph, id),
-            model_id: model_ids.get(id).map(|s| s.to_string()),
+            model_id: graph.routines.find(id).map(|i| i.to_string()),
             app_guid: app.guid.clone(),
             path: meta.map_or_else(String::new, |(_, p)| p.to_string()),
             line: meta.map_or(0, |(m, _)| m.name_origin.start.row + 1),
@@ -1719,10 +1744,6 @@ pub fn build(
     push_lost_code(&mut inv, ctx);
     counters.emit();
     inv.tables.sort();
-    inv.subscribers.sort();
-    inv.triggers.sort();
-    inv.global.sort();
-    inv.unreadable.sort();
     inv.apps.sort();
     inv.unseen_triggers.sort();
     inv.unseen_triggers.dedup();

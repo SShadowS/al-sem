@@ -4369,6 +4369,11 @@ fn dedupe_type_hits<'a>(hits: &[Option<&'a str>]) -> Result<Option<Option<&'a st
 /// (1)-(3), combined with Step 3a's existing position + its own routine-
 /// shadow check for (4), together realize the full proven order without
 /// requiring any single function to encode all five tiers itself.
+///
+/// ENG-977: that order, (3) before (4) and (5), is proven for TABLE code only. On a page whose
+/// implicit `with` is on, the source table's members come BEFORE the page's globals (alc 18.0.41:
+/// overload choice and `V::Member` read the field). Only `arg_dispatch`'s bare-name argument
+/// asks for that so far (`source_table_takes_name`); the other callers still take the global.
 pub(crate) fn caller_scope_symbol<'a>(
     name: &str,
     routine: &'a RoutineDecl,

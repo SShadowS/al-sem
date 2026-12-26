@@ -23,7 +23,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use crate::engine::batch::job::{Job, JobFailure, LaterReads, ResolveCx, ViewCx};
+use crate::engine::batch::job::{Job, JobFailure, LaterReads, ResolveCx, TargetNames, ViewCx};
 use crate::engine::batch::output::{JobOutput, capture};
 use crate::engine::gate::run::AnalysisTarget;
 use crate::engine::l4::analysis::{CoreSummaries, L4Analysis, L4Request, build_l4_controlled};
@@ -1876,6 +1876,8 @@ impl Revision {
             return Err(stop.into());
         }
         let mut handed = Vec::new();
+        // The request's own: nothing is kept past the revision's target.
+        let names = TargetNames::new(&self.target);
         let mut cx = ViewCx {
             view: &mut view,
             inputs: &d.inputs,
@@ -1887,6 +1889,7 @@ impl Revision {
             carry: part.carry,
             handed: &mut handed,
             sited: sited.as_deref().map(Some),
+            names: Some(&names),
         };
         let (side, own) = capture(|| job.compute(d.side, &mut cx));
         drop(view);

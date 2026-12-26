@@ -20,8 +20,12 @@ use al_syntax::IdentifierFoldExt;
 
 // ─── HTTP ────────────────────────────────────────────────────────────────────
 
-fn is_http_method(v: &str) -> bool {
-    matches!(v, "Send" | "Get" | "Post" | "Put" | "Delete" | "Patch")
+/// The HTTP verb `method` names, in its one spelling (what a fact carries), or `None`. AL ignores
+/// letter case (ENG-325). Shared with the capability cone.
+pub(crate) fn http_method(method: &str) -> Option<&'static str> {
+    ["Send", "Get", "Post", "Put", "Delete", "Patch"]
+        .into_iter()
+        .find(|verb| verb.eq_fold_identifier(method))
 }
 
 pub fn extract_http(
@@ -34,12 +38,15 @@ pub fn extract_http(
         let PCallee::Member { receiver, method } = &cs.callee else {
             continue;
         };
-        if ctx.receiver_type_of(receiver) != "HttpClient" {
+        if !ctx
+            .receiver_type_of(receiver)
+            .eq_fold_identifier("HttpClient")
+        {
             continue;
         }
-        if !is_http_method(method) {
+        let Some(method) = http_method(method) else {
             continue;
-        }
+        };
 
         // .Send(Request, Response): no URL; arg0 is the body.
         // .Post/.Put/.Patch(Url, Request, Response): arg0 URL, arg1 body.
@@ -68,7 +75,7 @@ pub fn extract_http(
             witness_callsite_id: Some(cs.id.clone()),
             extra: Some(CapabilityExtra::Http(HttpExtra {
                 kind: "http",
-                method: method.clone(),
+                method: method.to_string(),
                 body_arg_source,
             })),
         });
@@ -95,7 +102,8 @@ pub fn extract_http(
 /// - a `File Management` call: a call into Base Application, whose body (when
 ///   loaded) reaches the `File` methods above, and the cone follows it.
 pub(crate) fn is_file_write_call(receiver_type: &str, method_lc: &str) -> bool {
-    receiver_type == "File" && matches!(method_lc, "create" | "writealltext" | "copy")
+    receiver_type.eq_fold_identifier("File")
+        && matches!(method_lc, "create" | "writealltext" | "copy")
 }
 
 pub fn extract_file_blob(

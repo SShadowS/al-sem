@@ -27,7 +27,7 @@ use crate::engine::gate::policy::format_policy::{
     format_policy_human, format_policy_json, format_policy_sarif,
 };
 use crate::engine::gate::policy::policy_engine::{
-    PolicyDiagnostic, PolicyModel, PolicyRunResult, run_policy_engine,
+    PolicyDiagnostic, PolicyModel, PolicyRunResult, routines_with_facts_read, run_policy_engine,
 };
 use crate::engine::gate::policy::policy_loader::{
     BUNDLED_DEFAULT_POLICY_YAML, LoadResult, load_policy_from_file, load_policy_from_input,
@@ -36,7 +36,7 @@ use crate::engine::gate::policy::policy_loader::{
 use crate::engine::gate::policy::policy_types::{PolicyDoc, predicate_to_json};
 use crate::engine::gate::run::{analyzer_diagnostics_of_view, diagnostic_lines};
 use crate::engine::l5::detectors::default_detectors;
-use crate::engine::session::{Cell, policy_plan};
+use crate::engine::session::{Cell, policy_plan, raw_only_for};
 use crate::program::inputs::{PolicyOrigin, PolicyRequest, RequestInputs};
 use crate::program::model::declaring::DeclaringObjects;
 use crate::program::model::workspace::ModelRoutine;
@@ -297,9 +297,13 @@ impl Job for PolicyJob<'_> {
         ViewDemand::one(self.opts.inputs, self.opts.single_app, false, self.needs())
     }
 
-    fn resolve(&self, _: SideIx, _: &ResolveCx<'_>) -> Result<PlanPart, JobFailure> {
+    fn resolve(&self, _: SideIx, cx: &ResolveCx<'_>) -> Result<PlanPart, JobFailure> {
+        let plan = policy_plan(default_detectors(), self.policy.is_some(), self.pins());
         Ok(PlanPart {
-            plan: policy_plan(default_detectors(), self.policy.is_some(), self.pins()),
+            plan: match &self.policy {
+                Some(p) => raw_only_for(plan, routines_with_facts_read(cx.model(), p)),
+                None => plan,
+            },
             reads: self.reads().to_vec(),
             carry: None,
         })
@@ -347,9 +351,9 @@ impl PolicyJob<'_> {
     }
 
     /// The cells the check reads after the run: `det.summaries`, and the
-    /// view's witness pass (`Cell::Raw`: every primary routine's raw inherited
-    /// facts) only when a policy's rules run (D6.1; #277 final r1 FR-9), and
-    /// the writer index (`Cell::Rules`) only for a pin.
+    /// view's witness pass (`Cell::Raw`: the raw inherited facts of the
+    /// routines the rules read them of) only when a policy's rules run (D6.1;
+    /// #277 final r1 FR-9), and the writer index (`Cell::Rules`) only for a pin.
     fn reads(&self) -> &'static [Cell] {
         match (&self.policy, self.pins()) {
             (Some(_), true) => &[Cell::Det, Cell::Raw, Cell::Rules],

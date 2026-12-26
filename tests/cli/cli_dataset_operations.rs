@@ -585,6 +585,55 @@ fn an_xmlport_import_writes_its_table_elements() {
     assert!(a.starts_with("answer: yes"), "{a}");
 }
 
+/// ENG-1005: an import with `AutoUpdate` modifies records of its own, so d11 does not tell the
+/// importing routine to load one; the routine's own `Modify` without a `Get` is still reported, and
+/// the import's write stays a write. Discrimination (2026-12-26): without d11's `dataset_reason`
+/// check both routines that import "DS Update" are reported for its `PriceEl`.
+#[test]
+fn an_imports_own_modify_is_no_modify_without_get() {
+    let t = workspace();
+    let ws = t.path();
+    std::fs::write(
+        ws.join("src/Blind.al"),
+        r#"codeunit 50651 "DS Blind"
+{
+    procedure ImportAndModify()
+    var
+        Kept: Record "DS Kept";
+    begin
+        Xmlport.Import(Xmlport::"DS Update");
+        Kept.Modify();
+    end;
+}
+"#,
+    )
+    .unwrap();
+    let json = alsem(
+        ws,
+        &[
+            "analyze",
+            "--detector",
+            "d11-modify-without-get",
+            "--format",
+            "json",
+        ],
+    );
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let causes: Vec<&str> = v["payload"]["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|f| f["rootCause"].as_str())
+        .collect();
+    assert_eq!(causes.len(), 1, "{causes:?}");
+    assert!(
+        causes[0].starts_with("ImportAndModify calls Modify on Kept "),
+        "{causes:?}"
+    );
+    let a = prove(ws, "ImportUpdate", "writes-table:DS Price");
+    assert!(a.starts_with("answer: yes"), "{a}");
+}
+
 #[test]
 fn a_report_and_a_query_read_their_dataitems() {
     let t = workspace();

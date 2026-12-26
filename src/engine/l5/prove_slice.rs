@@ -993,15 +993,14 @@ pub(crate) fn route_sites<'a>(
 ///
 /// ENG-762 (F3): its sites and routes are code. Where that leaves room for a `no` and `root`
 /// may cross a configured dispatch, [`SliceOut::uncut`] is the same slice over every edge.
-pub(crate) fn compute_slice(
-    tree: &CapabilitySnapshot,
-    model: &Model,
+pub(crate) fn compute_slice<'a>(
+    walks: &SliceWalks<'a>,
     root: &str,
     req: &SliceRequest,
     cancel: &dyn Fn() -> bool,
 ) -> SliceOut {
-    let code = LiteralReach::code_only(tree, model);
-    let mut out = slice_over(&code, tree, model, root, req, cancel, true);
+    let SliceWalks { tree, ref code, .. } = *walks;
+    let mut out = slice_over(code, walks, root, req, cancel, true);
     let found = match &out.between {
         Some(b) => b.refused.is_some() || !b.between.is_empty(),
         None => out.matching().next().is_some(),
@@ -1009,8 +1008,8 @@ pub(crate) fn compute_slice(
     // Judged on every edge too, also beside a code match: what is caught by code, and the
     // sites code does not reach.
     if crate::engine::l5::digest_cli::crosses_configured(tree, root) {
-        let every = code.beside(tree, false);
-        let uncut = slice_over(&every, tree, model, root, req, cancel, false);
+        let every = walks.every.get_or_init(|| code.beside(tree, false));
+        let uncut = slice_over(every, walks, root, req, cancel, false);
         // A commit code runs, but not between A and B, may still be there in the open world.
         let open = || code.open_world_sites(root, req.between.is_none());
         add_arms(&mut out, &uncut, open, || {
@@ -1021,6 +1020,29 @@ pub(crate) fn compute_slice(
         }
     }
     out
+}
+
+/// What every slice off one tree reads, whatever its root and its filters: the walk over code
+/// only, the walk over every edge (built for the first root that may cross a configured
+/// dispatch) and the group paths (built for the first slice that names a route).
+pub(crate) struct SliceWalks<'a> {
+    tree: &'a CapabilitySnapshot,
+    model: &'a Model,
+    code: LiteralReach<'a>,
+    every: std::cell::OnceCell<LiteralReach<'a>>,
+    paths: std::cell::OnceCell<GroupPaths<'a>>,
+}
+
+impl<'a> SliceWalks<'a> {
+    pub(crate) fn new(tree: &'a CapabilitySnapshot, model: &'a Model) -> Self {
+        SliceWalks {
+            tree,
+            model,
+            code: LiteralReach::code_only(tree, model),
+            every: std::cell::OnceCell::new(),
+            paths: std::cell::OnceCell::new(),
+        }
+    }
 }
 
 /// Sites `(owner, site)` ([`LiteralReach::open_world_sites`]); `None`: a search hit its cap.
@@ -1206,13 +1228,13 @@ fn arm_sites_value(slice: &SliceOut) -> Option<serde_json::Value> {
 /// [`compute_slice`] over one walk, `reach`: code only (`code_only`), or every edge.
 fn slice_over<'a>(
     reach: &LiteralReach<'a>,
-    tree: &'a CapabilitySnapshot,
-    model: &'a Model,
+    walks: &SliceWalks<'a>,
     root: &str,
     req: &SliceRequest,
     cancel: &dyn Fn() -> bool,
     code_only: bool,
 ) -> SliceOut {
+    let SliceWalks { tree, model, .. } = *walks;
     let _s = crate::engine::perf_trace::span("prove", "prove.slice");
     // The guard arms' cost (agent-tasks E1's measurement): every row's arms,
     // their text and the box, counted under `ALSEM_TRACE`.
@@ -1318,10 +1340,9 @@ fn slice_over<'a>(
     // B4/L16: a commit no route from the root runs normally is no commit
     // site, and one some route runs under `CommitBehavior::Error` is an
     // error site (the digest's rule, `commit_scope`).
-    let commit_scopes = crate::engine::l5::commit_scope::CbGraph::of_walk(tree, code_only);
+    let commit_scopes = reach.commit_graph();
     let commit_states = |owner: &str| -> u8 {
         commit_scopes
-            .as_ref()
             .filter(|cb| !cb.root_unaffected(root))
             .and_then(|cb| cb.states_at(root, owner))
             .unwrap_or(crate::engine::l5::commit_scope::N)
@@ -1633,7 +1654,6 @@ fn slice_over<'a>(
         }
     }
     // Routes for the first matching sites, shortest first.
-    let group_paths = GroupPaths::new(&tree.typed_edges, model);
     let mut matching: Vec<usize> = (0..sites.len())
         .filter(|&i| matches!(sites[i].0.outcome, Outcome::Match { .. }))
         .collect();
@@ -1657,6 +1677,7 @@ fn slice_over<'a>(
         let Some(ops) = sites[i].1.clone() else {
             continue;
         };
+        let group_paths = (walks.paths).get_or_init(|| GroupPaths::new(&tree.typed_edges, model));
         let owner = sites[i].0.owner.clone();
         let owner_row = reach.row_at(&owner, &ops[0]);
         let anchor = owner_row.and_then(|r| anchor_in(r, &ops[0]));

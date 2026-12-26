@@ -674,12 +674,16 @@ fn model_guids(ws: &super::workspace::ModelEntities) -> std::collections::HashSe
 ///
 /// Each subscriber row's program node is its true node (`row_nodes.node_of`,
 /// #160 step 11b §4.2); a row with no node has no edges.
+///
+/// `read`: the per-table inventory, when it was built already (from `ctx`, before its
+/// dependency trees were freed).
 #[must_use]
 pub fn program_event_graph(
     ctx: &crate::program::resolve::full::ProgramContext,
     ws: &super::workspace::ModelEntities,
     row_nodes: &super::workspace::RowNodes,
     table_events: bool,
+    read: Option<super::table_events::TableEventInventory>,
 ) -> ProgramEvents {
     use crate::engine::ids::sha256_hex;
     use crate::program::node::RoutineNodeId;
@@ -1060,7 +1064,9 @@ pub fn program_event_graph(
                 Some((node, r.id.as_str()))
             })
             .collect();
-        super::table_events::build(ctx, &index, &model_ids)
+        let mut inv = read.unwrap_or_else(|| super::table_events::build(ctx, &index));
+        inv.set_model_ids(graph, &model_ids);
+        inv
     });
     ProgramEvents {
         graph: EventGraph {
