@@ -294,9 +294,13 @@ pub(crate) fn object_kind_from_abi_type(object_type: &str) -> ObjectKind {
     }
 }
 
-/// Find the `AbiTable` entry matching `(object_number, name_lc)` and project
-/// its fields to [`FieldNode`]s (Task 3) — the ABI counterpart of
+/// Find the `AbiTable` entry matching `(object_type, object_number, name_lc)`
+/// and project its fields to [`FieldNode`]s (Task 3) — the ABI counterpart of
 /// `node_extract::extract_nodes`'s source-side field projection.
+///
+/// The kind is part of the key, as it is in `obj_id`: one app may give a table
+/// and a table extension the same number (ENG-1132: the table then got the
+/// extension's fields, which stand first in the list).
 ///
 /// Mirrors the SAME dual `ObjKey::Id`/`ObjKey::Name` matching discipline the
 /// caller just applied to build `obj_id`: a non-zero `object_number` matches
@@ -316,12 +320,13 @@ pub(crate) fn object_kind_from_abi_type(object_type: &str) -> ObjectKind {
 /// the SAME `classify_type_text` every other declared type goes through.
 fn abi_table_fields(
     tables: &[AbiTable],
+    object_type: &str,
     object_number: i64,
     name: &str,
-    is_table: bool,
 ) -> Vec<FieldNode> {
     tables
         .iter()
+        .filter(|t| t.object_type == object_type)
         .find(
             |t| match crate::engine::ids::abi_object_number(object_number) {
                 Some(n) => t.object_number == n,
@@ -340,7 +345,7 @@ fn abi_table_fields(
                     plain_validate: false,
                 })
                 .collect();
-            if is_table {
+            if t.object_type == "Table" {
                 let key = t.keys.first().map(|k| k.field_names.as_slice());
                 crate::program::node_extract::mark_primary_key(&mut fields, key, true);
             }
@@ -697,12 +702,16 @@ fn ingest_abi_objects(
         // `parse_symbol_reference`'s `Tables`/`TableExtensions` branches,
         // which push BOTH an `AbiObject` — routines only — AND a matching
         // `AbiTable` for the SAME raw JSON entry). Matched here by the SAME
-        // dual `object_number`/name-lowercase key `abi_obj`'s own `ObjKey`
-        // used above, since both were built from the identical raw entry and
-        // so always carry the same number (or both `0`, matched by name).
+        // kind and dual `object_number`/name-lowercase key as `obj_id` above,
+        // since both were built from the identical raw entry and so always
+        // carry the same kind and number (or both `0`, matched by name).
         let fields = if matches!(kind, ObjectKind::Table | ObjectKind::TableExtension) {
-            let is_table = kind == ObjectKind::Table;
-            abi_table_fields(&abi.tables, abi_obj.object_number, &abi_obj.name, is_table)
+            abi_table_fields(
+                &abi.tables,
+                &abi_obj.object_type,
+                abi_obj.object_number,
+                &abi_obj.name,
+            )
         } else {
             Vec::new()
         };
@@ -2233,6 +2242,7 @@ codeunit 50900 "Subscriber CU"
                     ..Default::default()
                 }],
                 tables: vec![AbiTable {
+                    object_type: "Table",
                     object_number: 50200,
                     name: "Dep Table".into(),
                     fields: vec![
@@ -2292,6 +2302,60 @@ codeunit 50900 "Subscriber CU"
             dep_table.fields[1].type_text, "Enum \"Dep Status\"",
             "ABI Enum field must carry the Task-2 Subtype-qualified text, not bare \"Enum\""
         );
+    }
+
+    /// ENG-1132: a table and a table extension of one app may share a number
+    /// (or, without numbers, a name). Each keeps its own fields, whichever of
+    /// the two stands first in the list.
+    /// Break (2026-12-26): drop the `object_type` filter in `abi_table_fields`
+    /// -> the object that stands second gets the other's fields, in all four
+    /// cases. Fails; restored, it passes.
+    #[test]
+    fn a_table_and_an_extension_of_one_number_keep_their_own_fields() {
+        let mut wrong = Vec::new();
+        for (number, reversed) in [(50200, false), (50200, true), (0, false), (0, true)] {
+            let mut abi = parse_symbol_reference(&format!(
+                r#"{{"Tables":[{{"Id":{number},"Name":"Row","Fields":[{{"Id":1,"Name":"Status","TypeDefinition":{{"Name":"Text[50]"}}}}]}}],
+"TableExtensions":[{{"Id":{number},"Name":"Row","TargetObject":"Customer","Fields":[{{"Id":2,"Name":"Status","TypeDefinition":{{"Name":"Boolean"}}}}]}}]}}"#
+            ));
+            assert_eq!(abi.tables.len(), 2, "{abi:?}");
+            if reversed {
+                abi.tables.reverse();
+            }
+            let ws = ws_id();
+            let dep = dep_id("DepOneNumber");
+            let cache = AbiCache::new();
+            cache.seed(
+                &dep.guid,
+                &dep.name,
+                &dep.publisher,
+                &dep.version,
+                Arc::new(abi),
+            );
+            let snap = AppSetSnapshot {
+                apps: vec![make_ws_unit(&ws), make_symbolonly_dep_unit(&dep)],
+                workspace_app: ws,
+                world: World::Closed,
+            };
+            let g = build_program_graph(&snap, &cache);
+            for (kind, want) in [
+                (ObjectKind::Table, "Text[50]"),
+                (ObjectKind::TableExtension, "Boolean"),
+            ] {
+                let o = g
+                    .objects
+                    .iter()
+                    .find(|o| o.id.kind == kind && o.name == "Row")
+                    .expect("the object's node");
+                let got: Vec<&str> = o.fields.iter().map(|f| f.type_text.as_ref()).collect();
+                if got != [want] {
+                    wrong.push(format!(
+                        "{kind:?}, number {number}, reversed {reversed}: {got:?}"
+                    ));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     /// Control: a non-Table/TableExtension ABI object (e.g. Codeunit) never

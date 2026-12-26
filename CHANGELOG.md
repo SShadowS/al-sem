@@ -465,6 +465,14 @@ All of these are in 3.1.0 too.
   answers are the same. CPU time x0.86 for a batch of 40 `prove` questions, 10 of them filtered (the middle of
   7 pairs of runs, x0.79 to x1.08, IR cache off).
 
+### Fixed (ENG-1132: a table loaded without source got the fields of the table extension with its number)
+
+- AL numbers tables and table extensions apart, so one app may give both the same number. When such an app was loaded
+  without source, al-sem looked the fields up by the number alone and gave the table the extension's fields. A call
+  with one of the table's fields could then pick the wrong overload (`Post(Row.Status)`), and a record method such as
+  `Row.Modify` counted as a field when the extension had a field of that name. `alsem prove … writes-table:` could
+  say a firm `no` for a write that does happen. Each of the two now keeps its own fields.
+
 ### Fixed (ENG-1099: an app loaded without source may open a page by its number)
 
 - `prove callers-intercept-errors --no-dependents` said `no` for page code although our code hands the page's
