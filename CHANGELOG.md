@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (ENG-1151: the `analyze` JSON has a new major version)
+
+- **For programs that read `alsem analyze --format json`:** `schemaVersion` is now **3.0.0** (was 1.0.0), and
+  **3.1.0** with `--with-evidence` (was 2.0.0). No key is gone, but a finding means something else than in alsem 3.1.0:
+  - a `d1-db-op-in-loop` finding stands on the loop (`primaryLocation`); the operations it reaches, each with
+    its place, are in `operations` (ENG-1024);
+  - only `d2-event-fanout-in-loop` reports `high`, and nothing `critical` (ENG-1023);
+  - a run without `--detector` or `--preset` runs 9 checks; it ran 40 (ENG-994 and others).
+- A program that accepts only the old majors stops at the new number instead of misreading the report.
+- The plain document skips 2.0.0, which already means the one with evidence.
+
 ### Fixed (ENG-1099: an app loaded without source may open a page by its number)
 
 - `prove callers-intercept-errors --no-dependents` said `no` for page code although our code hands the page's

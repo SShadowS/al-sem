@@ -305,8 +305,16 @@ pub fn project_diagnostics(diags: &[Diagnostic]) -> serde_json::Value {
 /// 1.1.0 (E3): additive `evidencePath` and `primaryLocation.enclosingMember` /
 /// `originatingObject`. 2.0.0 (#368, MCP output plan §4.1): every `evidencePath`
 /// line is 1-based and `payload.lineBase: 1` says so (a value's meaning changed:
-/// major).
-pub const ANALYZE_EVIDENCE_SCHEMA_VERSION: &str = "2.0.0";
+/// major). 3.1.0 (ENG-1151): [`ANALYZE_SCHEMA_VERSION`] 3.0.0 plus the keys above.
+pub const ANALYZE_EVIDENCE_SCHEMA_VERSION: &str = "3.1.0";
+
+/// `schemaVersion` of the `analyze` document without `--with-evidence`.
+///
+/// 3.0.0 (ENG-1151; it never was 2.0.0, which meant the document with evidence): no key is
+/// gone, but what a finding means changed since 1.0.0: a d1 finding stands on the loop, not on
+/// the operation (ENG-1024); a detector reports at most `medium` unless its findings proved
+/// useful (ENG-1023); far fewer detectors run by default (ENG-994). `the_analyze_versions_state_what_a_finding_means` pins the three.
+pub const ANALYZE_SCHEMA_VERSION: &str = "3.0.0";
 
 /// The inputs the JSON formatter needs from the resolved pipeline.
 pub struct JsonFormatInputs<'a> {
@@ -328,8 +336,8 @@ pub struct JsonFormatInputs<'a> {
     /// Effective driver version (from `driver_version()`).
     pub driver_version: String,
     /// Opt-in `--with-evidence` augmentation. `None` ⇒ default path: NO `evidencePath`,
-    /// NO `enclosingMember`/`originatingObject`, `schemaVersion "1.0.0"` (byte-identical
-    /// to today). `Some(slice)` ⇒ per-finding evidence aligned BY INDEX with `findings`,
+    /// NO `enclosingMember`/`originatingObject`, `schemaVersion`
+    /// [`ANALYZE_SCHEMA_VERSION`]. `Some(slice)` ⇒ per-finding evidence aligned BY INDEX with `findings`,
     /// emitted on each finding (+ its `primaryLocation`), `payload.lineBase: 1`, and
     /// `schemaVersion` [`ANALYZE_EVIDENCE_SCHEMA_VERSION`].
     pub evidence: Option<&'a [FindingEvidence]>,
@@ -491,7 +499,7 @@ pub fn build_analyze_json(inputs: &JsonFormatInputs<'_>) -> String {
     payload.insert("summary".to_string(), serde_json::Value::Object(summary));
     // #368: the evidence document states its line base (every line in it is 1-based:
     // `primaryLocation`/`terminalLocation` always were, `evidencePath` is since 2.0.0).
-    // The default document keeps its 1.0.0 shape byte for byte.
+    // The default document has no `lineBase`.
     if inputs.evidence.is_some() {
         payload.insert(
             "lineBase".to_string(),
@@ -523,13 +531,11 @@ pub fn build_analyze_json(inputs: &JsonFormatInputs<'_>) -> String {
     envelope.insert("generatedAt".to_string(), generated_at.into());
     envelope.insert("kind".to_string(), "analyze-report".into());
     envelope.insert("payload".to_string(), serde_json::Value::Object(payload));
-    // RE-8: default (no --with-evidence) keeps "1.0.0" (the differential asserts it);
-    // under the flag emit ANALYZE_EVIDENCE_SCHEMA_VERSION. The no-flag output stays
-    // byte-identical.
+    // RE-8: the document with evidence has a version of its own.
     let schema_version = if inputs.evidence.is_some() {
         ANALYZE_EVIDENCE_SCHEMA_VERSION
     } else {
-        "1.0.0"
+        ANALYZE_SCHEMA_VERSION
     };
     envelope.insert("schemaVersion".to_string(), schema_version.into());
 
@@ -615,6 +621,75 @@ pub fn iso8601_of_unix_ms(unix_ms: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ENG-1151: what a reader of these versions takes for granted. If one of these moves on
+    /// purpose, decide whether an old reader would now misread the document; if so, raise both
+    /// majors.
+    #[test]
+    fn the_analyze_versions_state_what_a_finding_means() {
+        use crate::engine::gate::filter::Scope;
+        use crate::engine::gate::run::{AnalyzeArgs, OutputFormat, run_analyze_with_exit};
+        use crate::engine::l5::detectors;
+
+        // Which detectors run when nobody names one.
+        let default: Vec<String> = detectors::default_detectors()
+            .iter()
+            .map(|d| d.name.split('-').next().unwrap_or_default().to_string())
+            .collect();
+        assert_eq!(
+            default,
+            ["d1", "d2", "d5", "d29", "d32", "d34", "d36", "d42", "d60"]
+        );
+        // Which of all detectors can report above `medium`.
+        let above: Vec<String> = detectors::registered_detectors()
+            .iter()
+            .filter(|d| detectors::shown_severity(&d.name, "high") != "medium")
+            .map(|d| d.name.to_string())
+            .collect();
+        assert_eq!(above, ["d2-event-fanout-in-loop"]);
+
+        // Where a d1 finding stands: on the loop in `CallerA`, not on the `Modify` it reaches.
+        for (with_evidence, version) in [(false, "3.0.0"), (true, "3.1.0")] {
+            let args = AnalyzeArgs {
+                workspace: concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/r0-corpus/ws-d1-multi-caller"
+                )
+                .to_string(),
+                min_severity: None,
+                detector: None,
+                preset: None,
+                scope: Scope::Primary,
+                limit: None,
+                format: OutputFormat::Json,
+                sarif_version_override: None,
+                fail_on: None,
+                require_dependencies: false,
+                baseline: None,
+                update_baseline: false,
+                disable_inline_suppression: false,
+                group_by: None,
+                deterministic: true,
+                with_evidence,
+                single_app: false,
+                focus: None,
+            };
+            let (out, ..) =
+                run_analyze_with_exit(&args.read_inputs(), &args.read_request(), &args, "0.0.0")
+                    .unwrap_or_else(|e| panic!("analyze: {e}"));
+            let doc: serde_json::Value = serde_json::from_str(&out).expect("json");
+            let d1 = &doc["payload"]["findings"][0];
+            assert_eq!(d1["detector"], "d1-db-op-in-loop");
+            assert_eq!(d1["severity"], "medium");
+            assert_eq!(d1["primaryLocation"]["routineName"], "CallerA");
+            assert_eq!(d1["primaryLocation"]["line"], 26);
+            assert_eq!(
+                d1["operations"][0]["location"]["routineName"],
+                "ModifyHelper"
+            );
+            assert_eq!(doc["schemaVersion"], version);
+        }
+    }
 
     /// #254 R8: the digest's coverage block keeps `null` and is key-sorted
     /// whatever order its map was built in.

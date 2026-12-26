@@ -123,9 +123,9 @@ pub struct AnalyzeArgs {
     /// finding gains an `evidencePath` (the stable-projected call chain) plus a
     /// POSITION-derived `enclosingMember`/`originatingObject` discriminator on its
     /// `primaryLocation`, the payload states `lineBase: 1` (every line 1-based, the
-    /// evidence too since #368), and the envelope `schemaVersion` becomes `"2.0.0"`. When
-    /// `false` (the default, and ALWAYS in the parity harness) the JSON output is
-    /// byte-identical to today (all new keys absent, `schemaVersion "1.0.0"`). (RE-8)
+    /// evidence too since #368), and the envelope `schemaVersion` is
+    /// `ANALYZE_EVIDENCE_SCHEMA_VERSION`. When `false` (the default) all these keys are
+    /// absent and it is `ANALYZE_SCHEMA_VERSION`. (RE-8)
     pub with_evidence: bool,
     /// `--single-app` — analyse the workspace alone, as before engine-switch S8.3.
     /// The default analyses the workspace with the dependencies it requires (the
@@ -1407,8 +1407,7 @@ fn analyze_view(
             OutputFormat::Json => {
                 let summaries: Vec<_> = paired.iter().map(|(s, _)| s.clone()).collect();
                 // Opt-in evidence augmentation (aligned BY INDEX with `summaries`, which is
-                // built from `paired` in the same order). None on the default path ⇒ output
-                // byte-identical to today + schemaVersion "1.0.0".
+                // built from `paired` in the same order). None on the default path.
                 let evidence: Option<Vec<FindingEvidence>> = if args.with_evidence {
                     Some(build_finding_evidence(
                         &paired,
@@ -1616,9 +1615,9 @@ pub(crate) fn empty_output_result(
                 unresolved_callsites: vec![],
                 dynamic_dispatch_sites: vec![],
             };
-            // Fail-closed path has zero findings; --with-evidence still bumps the
-            // schemaVersion to "2.0.0" (an empty evidence slice carries no per-finding
-            // keys), keeping the flag's schema signal consistent.
+            // Fail-closed path has zero findings; --with-evidence still gives its own
+            // schemaVersion (an empty evidence slice carries no per-finding keys),
+            // keeping the flag's schema signal consistent.
             let empty_evidence: Vec<FindingEvidence> = Vec::new();
             build_analyze_json(&JsonFormatInputs {
                 findings: &[],
