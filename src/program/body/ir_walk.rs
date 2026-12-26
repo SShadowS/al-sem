@@ -4760,6 +4760,205 @@ fn ir_istemporary_receiver(file: &AlFile, eid: ExprId, bare_is_rec: bool) -> Opt
     }
 }
 
+/// ENG-1160: whether statement `sid` holds an `#if` (`source`: `file`'s text). The lowered condition has
+/// one arm only, so another build may ask less of the record than the guard seems to.
+pub(crate) fn varies_by_build(file: &AlFile, source: &str, sid: al_syntax::ir::StmtId) -> bool {
+    directives(source, file.ir.stmt(sid).origin.byte())
+        .next()
+        .is_some()
+}
+
+/// Where the `#if`, `#elif`, `#else` and `#endif` in `range` of `source` start, and whether each is an
+/// `#if`. A directive is the first thing on its line (alc: AL0620), so a `#` in a string or after `//` is
+/// none.
+pub(crate) fn directives(
+    source: &str,
+    range: std::ops::Range<usize>,
+) -> impl Iterator<Item = (usize, bool)> + '_ {
+    let text = source.get(range.clone()).unwrap_or_default();
+    text.match_indices('#').filter_map(move |(i, _)| {
+        let line = source[..range.start + i].rsplit('\n').next()?;
+        if !line.chars().all(char::is_whitespace) {
+            return None;
+        }
+        let word = text[i + 1..].trim_start_matches([' ', '\t']);
+        let word = word.split(|c: char| !c.is_alphanumeric()).next()?;
+        ["if", "elif", "else", "endif"]
+            .iter()
+            .position(|w| word.eq_ignore_ascii_case(w))
+            .map(|w| (range.start + i, w == 0))
+    })
+}
+
+/// ENG-78: the byte offset of a statement of `routine` with an `#if` inside it, or `None`. The lowered
+/// expression has one arm only, so another build may take another branch, set another value or call
+/// something else. Not counted, since every arm of them is read: an `#if` around whole statements, one in
+/// a block inside the statement, one around the branches of a `case` or its first labels, and one that
+/// splits an `if` from its branch (`#if X if A then #endif Stmt;`, which makes the routine untrusted:
+/// ENG-14).
+pub(crate) fn varying_statement(
+    file: &AlFile,
+    source: &str,
+    routine: &RoutineDecl,
+) -> Option<usize> {
+    use al_syntax::ir::BlockItem;
+    let varies = |r: std::ops::Range<usize>| directives(source, r).next().is_some();
+    let body = routine.body?;
+    if !varies(routine.origin.byte()) {
+        return None;
+    }
+    let ir = &file.ir;
+    let mut first: Option<usize> = None;
+    let mut blocks = vec![body];
+    while let Some(b) = blocks.pop() {
+        for item in &ir.block(b).items {
+            let sid = match item {
+                BlockItem::Stmt(s) => *s,
+                BlockItem::Preproc(g) => {
+                    blocks.extend(&g.branches);
+                    continue;
+                }
+            };
+            let st = ir.stmt(sid);
+            let at = st.origin.byte();
+            let mut inner = Vec::new();
+            let mut end = at.end;
+            let mut own = false;
+            match &st.kind {
+                StmtKind::Block(b) => {
+                    blocks.push(*b);
+                    continue;
+                }
+                // Also the lowerer's marker for code it doesn't trust, which spans all of that code.
+                StmtKind::Unknown => continue,
+                StmtKind::If {
+                    cond,
+                    then_block,
+                    else_block,
+                } => {
+                    inner.push(*then_block);
+                    inner.extend(else_block);
+                    // A split `if`: only its condition may hide an arm.
+                    if source[at.start..].starts_with('#')
+                        || ir.block(*then_block).origin.byte().start == at.start
+                    {
+                        let cond = ir.expr(*cond).origin.byte();
+                        // What the lowered condition leaves out stands right before or after it.
+                        let (before, after) = (&source[..cond.start], &source[cond.end..]);
+                        let whole = (before.trim_end().as_bytes().last_chunk::<2>())
+                            .is_some_and(|w| w.eq_ignore_ascii_case(b"if"))
+                            && (after.trim_start().as_bytes().first_chunk::<4>())
+                                .is_some_and(|w| w.eq_ignore_ascii_case(b"then"));
+                        if !whole || varies(cond) {
+                            first = Some(first.map_or(at.start, |f| f.min(at.start)));
+                        }
+                        blocks.extend(inner);
+                        continue;
+                    }
+                }
+                StmtKind::Case {
+                    branches,
+                    else_block,
+                    ..
+                } => {
+                    blocks.extend(branches.iter().map(|b| b.body));
+                    blocks.extend(else_block);
+                    end = case_head_end(source, at.clone());
+                    // Of an `#if` after a branch's first label not every arm is read.
+                    own = branches.iter().any(|b| {
+                        let Some(label) = b.patterns.first() else {
+                            return false;
+                        };
+                        let from = ir.expr(*label).origin.byte().start;
+                        let body = ir.block(b.body).origin.byte().start;
+                        let to = if body > from {
+                            body
+                        } else {
+                            b.origin.byte().end
+                        };
+                        // An arm before it is read when it holds whole labels, not `B() or`.
+                        let part = |(at, is_if): (usize, bool)| {
+                            !is_if && !source[..at].trim_end().ends_with([',', ':', ';'])
+                        };
+                        directives(source, b.origin.byte().start..from).any(part)
+                            || directives(source, from..to).any(|(_, is_if)| is_if)
+                    });
+                }
+                StmtKind::While { body, .. }
+                | StmtKind::Repeat { body, .. }
+                | StmtKind::For { body, .. }
+                | StmtKind::Foreach { body, .. }
+                | StmtKind::With { body, .. }
+                | StmtKind::AssertError(body) => inner.push(*body),
+                StmtKind::Try { body, catch_block } => {
+                    inner.push(*body);
+                    inner.extend(catch_block);
+                }
+                StmtKind::Assignment { .. }
+                | StmtKind::Call(_)
+                | StmtKind::Exit(_)
+                | StmtKind::Break
+                | StmtKind::Continue => {}
+            }
+            // The statement's own text: what is outside its inner blocks. An empty body may have the whole
+            // statement's range; then all of it counts.
+            let mut from = at.start;
+            for b in &inner {
+                let r = ir.block(*b).origin.byte();
+                if r.start > from {
+                    own |= varies(from..r.start);
+                    from = r.end;
+                }
+            }
+            own |= from < end && varies(from..end);
+            if own {
+                first = Some(first.map_or(at.start, |f| f.min(at.start)));
+            }
+            blocks.extend(inner);
+        }
+    }
+    first
+}
+
+/// Where the head of the `case` at `at` ends: after its `of`, or the end of the statement.
+fn case_head_end(source: &str, at: std::ops::Range<usize>) -> usize {
+    let text = source.get(at.clone()).unwrap_or_default().as_bytes();
+    let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b >= 0x80;
+    let mut quote = None;
+    let mut i = 0;
+    while i < text.len() {
+        let c = text[i];
+        match quote {
+            Some(q) => {
+                if c == q {
+                    quote = None;
+                }
+            }
+            None if c == b'\'' || c == b'"' => quote = Some(c),
+            None if text[i..].starts_with(b"//") => {
+                i += text[i..].iter().take_while(|b| **b != b'\n').count();
+                continue;
+            }
+            None if text[i..].starts_with(b"/*") => {
+                let n = text[i..].windows(2).skip(2).position(|w| w == b"*/");
+                i = n.map_or(text.len(), |n| i + n + 4);
+                continue;
+            }
+            None if word(c) => {
+                let n = text[i..].iter().take_while(|b| word(**b)).count();
+                if text[i..i + n].eq_ignore_ascii_case(b"of") {
+                    return at.start + i + n;
+                }
+                i += n;
+                continue;
+            }
+            None => {}
+        }
+        i += 1;
+    }
+    at.end
+}
+
 /// The receiver of an `if not <X>.IsTemporary[()] then Error(...)` (or
 /// `<X>.IsTemporary = false`) guard STATEMENT — `<X>` a bare identifier, the
 /// then-branch a single PARENFUL `Error(...)` call. Mirrors `is_temporary_error_guard`.
@@ -4767,11 +4966,15 @@ fn ir_istemporary_receiver(file: &AlFile, eid: ExprId, bare_is_rec: bool) -> Opt
 /// count too. Any other value may work on the stored record: `exit(X.Delete())`.
 fn ir_is_temporary_guard(
     file: &AlFile,
+    source: &str,
     sid: al_syntax::ir::StmtId,
     bare_is_rec: bool,
     or_exit: bool,
 ) -> Option<String> {
     use al_syntax::ir::{BinaryOp, BlockItem, Literal, UnaryOp};
+    if varies_by_build(file, source, sid) {
+        return None;
+    }
     let StmtKind::If {
         cond,
         then_block,
@@ -4845,6 +5048,7 @@ fn ir_is_temporary_guard(
 /// a collecting procedure a collectible one lets the body go on with the stored record (measured).
 pub fn ir_entry_temp_guard_receiver(
     file: &AlFile,
+    source: &str,
     object_idx: usize,
     routine: &RoutineDecl,
     bindings: &crate::program::resolve::full::FileBindings,
@@ -4855,7 +5059,7 @@ pub fn ir_entry_temp_guard_receiver(
         BlockItem::Stmt(s) => *s,
         BlockItem::Preproc(_) => return None,
     };
-    let receiver = ir_is_temporary_guard(file, first, false, true)?;
+    let receiver = ir_is_temporary_guard(file, source, first, false, true)?;
     // Asked whatever the name `Error` binds to: a caller's unsettled name blocks no answer about a callee.
     if let StmtKind::If { then_block, .. } = &file.ir.stmt(first).kind
         && let [BlockItem::Stmt(only)] = file.ir.block(*then_block).items.as_slice()
@@ -4893,7 +5097,11 @@ pub fn ir_entry_temp_guard_receiver(
 /// temporary: an insert without the trigger skips it. Strict: a later guard may be skipped by an `exit`, and a
 /// declaration named `IsTemporary`, `Error` or `Rec` may take the platform's name. An `exit` instead of the
 /// `Error` refuses nothing: BC inserts the record all the same.
-pub fn ir_table_expects_temporary(file: &AlFile, o: &al_syntax::ir::ObjectDecl) -> bool {
+pub fn ir_table_expects_temporary(
+    file: &AlFile,
+    source: &str,
+    o: &al_syntax::ir::ObjectDecl,
+) -> bool {
     use al_syntax::ir::{BlockItem, RoutineKind};
     const NAMES: [&str; 3] = ["IsTemporary", "Error", "Rec"];
     if o.kind != ObjectKind::Table {
@@ -4926,7 +5134,7 @@ pub fn ir_table_expects_temporary(file: &AlFile, o: &al_syntax::ir::ObjectDecl) 
     }
     let first = r.body.and_then(|b| file.ir.block(b).items.first());
     matches!(first, Some(BlockItem::Stmt(s))
-        if ir_is_temporary_guard(file, *s, true, false).as_deref() == Some("rec"))
+        if ir_is_temporary_guard(file, source, *s, true, false).as_deref() == Some("rec"))
 }
 
 // ---- variables (PVariableSymbol: params + locals + object globals) ----
@@ -6981,7 +7189,7 @@ codeunit 50002 T
         let guard = |src: &str| {
             let f = al_syntax::parse(src);
             let routine = &f.objects[0].routines[0];
-            super::ir_entry_temp_guard_receiver(&f, 0, routine, &Default::default())
+            super::ir_entry_temp_guard_receiver(&f, src, 0, routine, &Default::default())
         };
         let plain = "        if not Rec.IsTemporary then\n            Error('temp only');\n";
         assert_eq!(guard(&src(plain)).as_deref(), Some("rec"), "precondition");
@@ -6998,14 +7206,16 @@ codeunit 50002 T
     #[test]
     fn an_exit_guards_the_body_and_refuses_no_insert() {
         let read = |first: &str| {
-            let f = al_syntax::parse(&format!(
+            let src = format!(
                 "table 50003 T\n{{\n    fields {{ field(1; A; Integer) {{ }} }}\n    trigger \
                  OnInsert()\n    begin\n        {first}\n        Rec.Modify();\n    end;\n}}\n"
-            ));
+            );
+            let f = al_syntax::parse(&src);
             let routine = &f.objects[0].routines[0];
             (
-                super::ir_entry_temp_guard_receiver(&f, 0, routine, &Default::default()).is_some(),
-                super::ir_table_expects_temporary(&f, &f.objects[0]),
+                super::ir_entry_temp_guard_receiver(&f, &src, 0, routine, &Default::default())
+                    .is_some(),
+                super::ir_table_expects_temporary(&f, &src, &f.objects[0]),
             )
         };
         let not_temporary = "if not Rec.IsTemporary() then";
@@ -7032,8 +7242,104 @@ codeunit 50002 T
         for first in [
             "if Rec.IsTemporary() then exit;".to_string(),
             format!("Message('x'); {not_temporary} exit;"),
+            // ENG-1160: an `#if` inside the condition; some build goes on with a stored record.
+            "if (not Rec.IsTemporary()\n#if X\nand Foo\n#endif\n) then exit;".to_string(),
+            "if\n#if X\nnot Rec.IsTemporary()\n#else\nFoo\n#endif\nthen Error('x');".to_string(),
         ] {
             assert_eq!(read(&first), (false, false), "{first}");
+        }
+    }
+
+    /// ENG-78: which statement is marked, by the text its line starts with (`cli_temporary_guards` has
+    /// what follows from it).
+    #[test]
+    fn an_if_inside_a_statement_is_marked_and_one_around_it_is_not() {
+        const OR: &str = "\n#if X\nor B()\n#endif\n";
+        let whole = |body: &str| format!("procedure P()\nbegin\n{body}\nend;\n");
+        for (routine, want) in [
+            (whole(&format!("A();\nif A(){OR}then A();")), Some("if A()")),
+            (whole(&format!("A();\nif A(){OR}then;")), Some("if A()")),
+            (whole(&format!("while A(){OR}do;")), Some("while A()")),
+            (
+                whole(&format!("A();\nV := A(){OR};\nif A(){OR}then;")),
+                Some("V :="),
+            ),
+            (
+                whole(&format!("case /* kind of */ A(){OR}of true: A(); end;")),
+                Some("case"),
+            ),
+            (
+                whole("case A() // don't\nof true: begin\n#if X\nB();\n#endif\nend; end;"),
+                None,
+            ),
+            (
+                whole(&format!("case true of (A(){OR}): A(); end;")),
+                Some("case"),
+            ),
+            (
+                whole("case N of 1,\n#if X\n2,\n#endif\n3: A(); end;"),
+                Some("case"),
+            ),
+            (whole("case N of\n#if X\n2,\n#endif\n3: A(); end;"), None),
+            (
+                whole("case N of\n#if X\n2: A();\n#endif\n3: A(); end;"),
+                None,
+            ),
+            (
+                whole("case N of\n#if X\n2:\n#else\n3:\n#endif\nA(); end;"),
+                None,
+            ),
+            (
+                whole("case true of\n#if X\nB() or\n#endif\nA(): A(); end;"),
+                Some("case"),
+            ),
+            (
+                format!(
+                    "procedure P()\n#if A\nbegin\nif (A(){OR}) then\n#else\nbegin\n#endif\nA();\nend;\n"
+                ),
+                Some("if (A()"),
+            ),
+            // Split from its branch, and with an arm of its own inside.
+            (whole("#if X\nif A() then\n#endif\nB();"), None),
+            (
+                whole("#if X\nif A() then begin\n#else\nif B() then begin\n#endif\nA();\nend;"),
+                None,
+            ),
+            // Only a line that starts with one is a directive.
+            (
+                whole(
+                    "A('#element');\nA(1, // #if X\n2);\nif A() // #endif\nthen;\n#if X\nB();\n#endif",
+                ),
+                None,
+            ),
+            (
+                whole(
+                    "A(\n#pragma warning disable AA0001\nB()\n#region R\n);\n#if X\nB();\n#endif",
+                ),
+                None,
+            ),
+            // The bodies are split, and so is the condition before the `then`.
+            (
+                format!(
+                    "procedure P()\n#if A\nbegin\nif A(){OR}then\n#else\nbegin\n#endif\nA();\nend;\n"
+                ),
+                Some("if A()"),
+            ),
+        ] {
+            let src = format!("codeunit 50003 T\n{{\n{routine}}}\n");
+            let f = al_syntax::parse(&src);
+            let at = super::varying_statement(&f, &src, &f.objects[0].routines[0]);
+            let line = at.map(|at| {
+                let start = src[..at].rfind('\n').map_or(0, |i| i + 1);
+                src[start..].lines().next().unwrap()
+            });
+            assert!(
+                match (line, want) {
+                    (Some(line), Some(want)) => line.starts_with(want),
+                    (line, want) => line == want,
+                },
+                "{line:?}, want {want:?}:\n{src}"
+            );
         }
     }
 

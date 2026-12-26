@@ -15,8 +15,11 @@
 //! `--low-mem`.
 
 use al_syntax::IdentifierFoldExt;
-use al_syntax::ir::{AlFile, BlockId, BlockItem, StmtKind};
+use al_syntax::ir::{
+    AlFile, BinaryOp, BlockId, BlockItem, ExprId, ExprKind, Ir, StmtKind, UnaryOp,
+};
 
+use crate::program::body::ir_walk::directives;
 use crate::program::impact_graph::SitedGraph;
 use crate::program::inputs::WorkspaceInputs;
 use crate::program::node::{ObjKey, ObjectNodeId};
@@ -34,6 +37,44 @@ pub struct Guard {
     pub text: String,
     /// The controlling statement's line (0-based, as anchors are).
     pub line: u32,
+    /// The last line of an `if`'s condition; else `line`.
+    #[serde(skip)]
+    pub end_line: u32,
+    /// [`gui_allowed`] of an `if`'s condition.
+    #[serde(skip)]
+    pub gui: Option<bool>,
+}
+
+/// `Some(true)`: `GuiAllowed`, or a chain of only `and` that holds it. `Some(false)`: its negation.
+/// `None`: every other condition, whatever it says about `GuiAllowed`.
+fn gui_allowed(ir: &Ir, cond: ExprId) -> Option<bool> {
+    let is_gui = |e: ExprId| matches!(&ir.expr(e).kind, ExprKind::Identifier(n) if n.eq_fold_identifier("guiallowed"));
+    match &ir.expr(cond).kind {
+        ExprKind::Identifier(_) => is_gui(cond).then_some(true),
+        ExprKind::Call { function, args } => (args.is_empty() && is_gui(*function)).then_some(true),
+        ExprKind::Parenthesized(e) => gui_allowed(ir, *e),
+        ExprKind::Unary {
+            op: UnaryOp::Not,
+            operand,
+        } => {
+            let mut e = *operand;
+            while let ExprKind::Parenthesized(x) = &ir.expr(e).kind {
+                e = *x;
+            }
+            // Of `not (GuiAllowed and X)` nothing is known.
+            let chain = matches!(&ir.expr(e).kind, ExprKind::Binary { .. });
+            gui_allowed(ir, e).filter(|_| !chain).map(|g| !g)
+        }
+        ExprKind::Binary {
+            op: BinaryOp::And,
+            lhs,
+            rhs,
+        } => [*lhs, *rhs]
+            .into_iter()
+            .any(|e| gui_allowed(ir, e) == Some(true))
+            .then_some(true),
+        _ => None,
+    }
 }
 
 /// The guards of site `site` of `g`, read from `inputs` (the revision's
@@ -224,11 +265,24 @@ fn walk(file: &AlFile, text: &str, block: BlockId, start: usize, end: usize, out
                         then_block,
                         else_block,
                     } => {
+                        // ENG-78: a condition in parts has one arm only, so the whole head is shown.
+                        // That is only the text; what a check may rest on is `gui`.
+                        let head =
+                            st.origin.byte().start..file.ir.block(*then_block).origin.byte().start;
+                        let in_parts = directives(text, head.clone()).next().is_some();
+                        let src = |e| match in_parts {
+                            true => text[head.clone()].trim_end().to_string(),
+                            false => src(e),
+                        };
+                        let gui = gui_allowed(&file.ir, *cond).filter(|_| !in_parts);
+                        let end_line = file.ir.expr(*cond).origin.end.row;
                         if inside(*then_block) {
                             out.push(Guard {
                                 kind: "if",
                                 text: src(*cond),
                                 line,
+                                end_line,
+                                gui,
                             });
                             walk(file, text, *then_block, start, end, out);
                         } else if let Some(e) = else_block.filter(|e| inside(*e)) {
@@ -236,6 +290,8 @@ fn walk(file: &AlFile, text: &str, block: BlockId, start: usize, end: usize, out
                                 kind: "else",
                                 text: src(*cond),
                                 line,
+                                end_line,
+                                gui,
                             });
                             walk(file, text, e, start, end, out);
                         }
@@ -251,6 +307,8 @@ fn walk(file: &AlFile, text: &str, block: BlockId, start: usize, end: usize, out
                                 kind: "case",
                                 text: format!("{} = {}", src(*scrutinee), pats.join(", ")),
                                 line,
+                                end_line: line,
+                                gui: None,
                             });
                             walk(file, text, b.body, start, end, out);
                         } else if let Some(e) = else_block.filter(|e| inside(*e)) {
@@ -258,6 +316,8 @@ fn walk(file: &AlFile, text: &str, block: BlockId, start: usize, end: usize, out
                                 kind: "case-else",
                                 text: src(*scrutinee),
                                 line,
+                                end_line: line,
+                                gui: None,
                             });
                             walk(file, text, e, start, end, out);
                         }
@@ -267,6 +327,8 @@ fn walk(file: &AlFile, text: &str, block: BlockId, start: usize, end: usize, out
                             kind: "while",
                             text: src(*cond),
                             line,
+                            end_line: line,
+                            gui: None,
                         });
                         walk(file, text, *body, start, end, out);
                     }
@@ -275,6 +337,8 @@ fn walk(file: &AlFile, text: &str, block: BlockId, start: usize, end: usize, out
                             kind: "repeat",
                             text: src(*until),
                             line,
+                            end_line: line,
+                            gui: None,
                         });
                         walk(file, text, *body, start, end, out);
                     }
@@ -289,6 +353,8 @@ fn walk(file: &AlFile, text: &str, block: BlockId, start: usize, end: usize, out
                             kind: "for",
                             text: format!("{} := {} .. {}", src(*var), src(*from), src(*to)),
                             line,
+                            end_line: line,
+                            gui: None,
                         });
                         walk(file, text, *body, start, end, out);
                     }
@@ -301,6 +367,8 @@ fn walk(file: &AlFile, text: &str, block: BlockId, start: usize, end: usize, out
                             kind: "foreach",
                             text: format!("{} in {}", src(*var), src(*iterable)),
                             line,
+                            end_line: line,
+                            gui: None,
                         });
                         walk(file, text, *body, start, end, out);
                     }

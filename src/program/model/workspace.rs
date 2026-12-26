@@ -1269,6 +1269,9 @@ pub struct ModelRoutine {
     /// (`program_calls`). Empty for any other routine. A few bits per row,
     /// kept by every profile.
     pub table_event_exits: crate::program::table_event_guard::EntryExits,
+    /// ENG-78: the line of the first statement with an `#if` inside it, 1-based
+    /// ([`crate::program::body::ir_walk::varying_statement`]). `None` for nearly every routine.
+    pub varying_line: Option<u32>,
     /// The local RecordRefs whose every binding is provable
     /// ([`crate::program::recordref_table::local_recordref_bindings_all`]):
     /// `record_types` gives their operations the one table the bindings
@@ -1610,6 +1613,7 @@ pub struct ModelEntities {
 fn index_table_ir(
     o: &al_syntax::ir::ObjectDecl,
     ir_file: &al_syntax::ir::AlFile,
+    source: &str,
     object_id: &str,
     app_guid: &str,
     table_number: i64,
@@ -1675,7 +1679,9 @@ fn index_table_ir(
         fields,
         keys,
         is_temporary,
-        expects_temporary: crate::program::body::ir_walk::ir_table_expects_temporary(ir_file, o),
+        expects_temporary: crate::program::body::ir_walk::ir_table_expects_temporary(
+            ir_file, source, o,
+        ),
         is_extension_stub,
         extends_table_id: None,
     }
@@ -2622,6 +2628,7 @@ fn project_ir(
             workspace.tables.push(index_table_ir(
                 o,
                 ir_file,
+                source,
                 &object_id,
                 app_guid,
                 object_number,
@@ -2853,6 +2860,7 @@ fn project_ir(
             let entry_temp_guard_receiver =
                 crate::program::body::ir_walk::ir_entry_temp_guard_receiver(
                     ir_file,
+                    source,
                     oi,
                     ir_routine,
                     parenless_calls,
@@ -3338,8 +3346,12 @@ fn project_ir(
                 enclosing_member_range,
                 entry_temp_guard_receiver,
                 table_event_exits: crate::program::table_event_guard::subscriber_entry_exits(
-                    ir_file, ir_routine,
+                    ir_file, source, ir_routine,
                 ),
+                varying_line: crate::program::body::ir_walk::varying_statement(
+                    ir_file, source, ir_routine,
+                )
+                .map(|at| source[..at].matches('\n').count() as u32 + 1),
                 recordref_bindings: crate::program::recordref_table::local_recordref_bindings_all(
                     ir_file, ir_routine,
                 ),
@@ -3979,6 +3991,7 @@ fn rewrite_routine_site_ids(r: &mut ModelRoutine, f: &dyn Fn(&str) -> String) {
         enclosing_member_range: _,
         entry_temp_guard_receiver: _,
         table_event_exits: _,
+        varying_line: _,
         recordref_bindings: _,
         field_ref_operations,
         rules,

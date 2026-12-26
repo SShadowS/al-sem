@@ -87,7 +87,7 @@
 7 src/program/abi_ingest.rs
 2 src/program/attributes.rs
 1 src/program/body/features.rs
-10 src/program/body/ir_walk.rs
+14 src/program/body/ir_walk.rs
 9 src/program/build.rs
 2 src/program/graph.rs
 2 src/program/graphify_export.rs

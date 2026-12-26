@@ -72,8 +72,8 @@ exit code 2 (ENG-268). A build that reads the violations of `policy check` can f
 | Document | alsem 3.1.0 | now |
 |---|---|---|
 | `analyze` / with `--with-evidence` | 1.0.0 / 2.0.0 | **3.0.0 / 3.1.0** |
-| `prove` / with a filter | 2.11.0 / 2.12.0 | 2.30.0 / 2.31.0 |
-| `query` (`--schema 4`, `3`) | 5.0.0 (4.0.0, 3.12.0) | 5.1.0 (4.2.0, 3.15.0) |
+| `prove` / with a filter | 2.11.0 / 2.12.0 | 2.32.0 / 2.33.0 |
+| `query` (`--schema 4`, `3`) | 5.0.0 (4.0.0, 3.12.0) | 5.2.0 (4.3.0, 3.16.0) |
 | `digest` (`--schema 4`, `3`, `2`) | 5.0.0 (4.0.0, 3.3.0, 2.3.0) | 5.2.0 (4.3.0, 3.6.0, 2.6.0) |
 | `explain` | `al-sem.explain/4` | `al-sem.explain/5` |
 | `fingerprint --routine` | 2.0.0 | 2.1.0 |
@@ -108,7 +108,19 @@ line says so where it was not asked, or where it answered right.
 - A procedure of your own that is called without parentheses and whose result is read further, such as `Names.Count`,
   is not followed (ENG-676).
 - A call in the second index of an array, such as `M[1, SaveAll()]`, is not followed (ENG-1136).
-- A procedure, receiver or overload that an `#if` picks counts as called in one build only (ENG-1137).
+- A procedure, receiver or overload that an `#if` picks counts as called in one build only (ENG-1137). So
+  `callers-intercept-errors` can say `no` for what a codeunit runs when a caller starts it with a checked `Codeunit.Run`
+  that stands in the branch not read, such as `if A() #if FEATURE or Codeunit.Run(Codeunit::B) #endif then`.
+- For an `#if` inside a statement al-sem reads one branch and says `unknown` instead of `no`; it does not yet read the
+  other one. Four rare cases can still give a wrong `no` (ENG-78):
+  - All labels of a `case` branch stand in one `#if` (`#if FEATURE A() #else B() #endif : exit;`): what `A` does is
+    missing.
+  - The same when a comment that ends in `,`, `:` or `;` stands right before the `#endif` of a part of a label.
+  - An `if` without `else` is the last statement of an `#if` branch, right before the `else` of an outer `if`
+    (`if not GuiAllowed() then #if FEATURE exit #else if A then exit #endif else B();`): in the build without `FEATURE`
+    the `else` belongs to the inner `if` (`callers-may-run-noninteractive`, with a `roots.config.json`).
+  - A table field's `OnValidate` changes a primary key field only in the branch not read, and a page then saves the row:
+    what the rename triggers do is missing (not asked of 3.1.0).
 - An event subscriber that its own code also calls directly with a stored record can still count as handed only
   temporary records (ENG-1138).
 - For an app that is loaded without source, the `callers-…` questions don't follow a codeunit or report number handed to
@@ -176,6 +188,47 @@ line says so where it was not asked, or where it answered right.
   `requireCoverage: complete`, and not if the rule has `onUnknown: fail-open` (ENG-1126). 3.1.0 passes such a save
   under `partial` and `complete`; it was asked for one in `OnAfterValidate`/`OnBeforeValidate` of a page extension,
   after `Modify` and after `Update(false)`.
+
+### Fixed (ENG-1160, ENG-78: an `#if` inside a statement no longer gives a wrong `no`)
+
+al-sem reads one branch of an `#if` that stands inside a statement, though another build runs the other one:
+
+```al
+if (SkipLog
+#if FEATURE
+    and Setup.SkipAllowed
+#endif
+) then
+    exit;
+Log.Insert();
+```
+
+- **`prove` answers `unknown` where it said `no`**, for every question about what a routine does (`may-commit`,
+  `commits-on-success-path`, `writes-table`, `publishes-event`, `reaches-ui`, `throws-error`, `commit-between`), when
+  such a statement stands in the routine or in code it reaches. The reason `statement-varies-by-build` names the file and
+  line. A `yes` stays.
+- **`callers-have-pending-writes`** answers `unknown` where the `#if` stands in a caller before the call, or in what that
+  caller ran first, or anywhere in a caller that runs again in a loop or once per row of a report or XMLport.
+  **`callers-may-run-noninteractive`** no longer trusts a `GuiAllowed` check with an `#if` in its condition, or one that
+  an `#if` splits from the code it guards.
+- **`callers-may-run-noninteractive` reads the `GuiAllowed` condition exactly**, also without any `#if`: only
+  `GuiAllowed` alone, its negation, or a chain of only `and` counts as a sure check. `GuiAllowed() and A or B` with a
+  line break at the `or`, `GuiAllowed() and A xor B` and `GuiAllowed() and A = B` gave a wrong `no`.
+- A right `no` of `callers-have-pending-writes` becomes `unknown` when a `Commit()` stands between such a statement and
+  the call: al-sem does not tell yet that the `Commit()` ends what the statement may have written.
+- **`query effects` and `digest` name the statement too.** `query effects` has a new field `variesByBuild`, only when
+  there is one.
+- **A check for a temporary record** (`if Rec.IsTemporary() … then exit;`) with an `#if` in its condition no longer
+  hides the write, in a procedure or in a table event's subscriber.
+- **A global-trigger setup** (`GetDatabaseTableTriggerSetup`) with an `#if` inside a statement counts as unread:
+  `events table` says `unknown`, not `off`.
+- An `#if` around whole statements, in an inner block or around the branches of a `case` is read in all its branches, as
+  before, and changes nothing.
+- A routine whose other branch does nothing of interest loses its right `no` as well: al-sem says which statement it is.
+- Findings of `analyze` that rest on such a routine get the lower confidence of an unresolved call.
+
+Document versions: `query` 5.2.0 (`--schema 4`: 4.3.0, `--schema 3`: 3.16.0), `prove` 2.32.0, filtered 2.33.0. `digest`
+keeps its number: no new field, only a new reason in a coverage's `reasons`.
 
 ### Fixed (ENG-1126: what a page runs when code saves its row)
 

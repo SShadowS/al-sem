@@ -742,6 +742,45 @@ codeunit 50601 \"P Setup\"\n{{\n{arms}\n    [EventSubscriber(ObjectType::Codeuni
     }
 }
 
+/// ENG-78: a setup whose guard holds an `#if` may let the table past in another build, so insert's global
+/// trigger is not `off`.
+///
+/// DISCRIMINATION: see the ENG-78 card; `read_setup` without the `varying_statement` check.
+#[test]
+fn a_setup_with_an_if_inside_a_statement_is_not_read() {
+    let attr = |event: &str| {
+        format!(
+            "[EventSubscriber(ObjectType::Codeunit, Codeunit::\"Global Triggers\", '{event}', '', false, false)]"
+        )
+    };
+    let (setup, insert) = (
+        attr("GetDatabaseTableTriggerSetup"),
+        attr("OnDatabaseInsert"),
+    );
+    for (guard, want) in [
+        ("if TableId <> 18 then exit;", "off"),
+        (
+            "if (TableId <> 18\n#if X\nand Other\n#endif\n) then exit;",
+            "unknown",
+        ),
+        (
+            "if TableId <>\n#if X\n18\n#else\n50600\n#endif\nthen exit;",
+            "unknown",
+        ),
+    ] {
+        let al = format!(
+            "table 50600 \"P T\"\n{{\n    fields {{ field(1; \"No.\"; Code[20]) {{ }} }}\n    keys {{ key(PK; \"No.\") {{ }} }}\n}}\n\n\
+codeunit 50601 \"P Setup\"\n{{\n    var Other: Boolean;\n    {setup}\n    local procedure Setup({SETUP_SIG})\n    begin\n{guard}\n        OnDatabaseInsert := true;\n    end;\n    {insert}\n    local procedure Run(RecRef: RecordRef)\n    begin\n    end;\n}}\n"
+        );
+        let t = temp_answer("", &al, "P T");
+        let insert = op(&t, "insert");
+        assert_eq!(
+            insert["globalTriggers"]["verdict"], want,
+            "{guard}: {insert:#}"
+        );
+    }
+}
+
 /// sol r4: copies of one setup codeunit in two files under complementary
 /// whole-object `#if` guards (one program node; a workspace's app.json does
 /// not decide its copies, ENG-618, ENG-652). One copy sets insert, the other does

@@ -113,7 +113,22 @@ const MEMBERS: &str = r#"
 
 /// Object, its row trigger's body, what else the data item declares, what to ask, and the answer.
 /// The row is a temporary record.
-const REPORTS: [(&str, &str, &str, &str, &str); 19] = [
+const REPORTS: [(&str, &str, &str, &str, &str); 21] = [
+    // ENG-78: another build writes in the statement.
+    (
+        "PR Varies",
+        "Walk(); if (G.IsEmpty()\n#if X\nor G.Insert()\n#endif\n) then;",
+        "",
+        "Walk",
+        "unknown",
+    ),
+    (
+        "PR Varies Beside",
+        "Walk();",
+        "trigger OnPostDataItem() begin if (G.IsEmpty()\n#if X\nor G.Insert()\n#endif\n) then; end;",
+        "Walk",
+        "unknown",
+    ),
     // Built-in methods, which no routine stands for.
     (
         "PR Column Inserts",

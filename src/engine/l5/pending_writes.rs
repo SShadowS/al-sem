@@ -129,6 +129,7 @@ impl UnknownCode<'_> {
 /// ENG-1026: the rows whose summary leaves out a write on a record that may be temporary, where only
 /// the text of a split body ([`ModelRoutine::body_is_split`]) or an interface's parameter list says so.
 /// The callers question sees one run of a page's trigger (ENG-1111), so a `no` may not rest on that.
+/// ENG-78: so does a row with an `#if` inside a statement, whose other arm may write.
 fn hides_a_write(
     model: &crate::program::model::workspace::Model,
     det: &crate::engine::l5::detector_context::DetectorArtifacts,
@@ -168,7 +169,9 @@ fn hides_a_write(
     };
     (0u32..)
         .zip(rows)
-        .filter(|(_, r)| split(r) || r.call_sites.iter().any(hands_over))
+        .filter(|(_, r)| {
+            r.varying_line.is_some() || split(r) || r.call_sites.iter().any(hands_over)
+        })
         .map(|(i, _)| i)
         .collect()
 }
@@ -2449,7 +2452,12 @@ pub(crate) fn commits_last(r: &ModelRoutine, writes: &BTreeSet<&str>) -> bool {
         (!now || !crate::program::body::control_flow::may_exit(n)).then_some(now)
     }
     let commits = commit_ids(r);
-    r.statement_tree.as_ref().is_some_and(|t| {
+    // ENG-78: nobody knows where an arm that is not read writes.
+    let tree = r
+        .statement_tree
+        .as_ref()
+        .filter(|_| r.varying_line.is_none());
+    tree.is_some_and(|t| {
         // A write the tree does not hold has no known place. That test reads the tree once per
         // write, so it goes last. No write needs no commit.
         writes.is_empty()

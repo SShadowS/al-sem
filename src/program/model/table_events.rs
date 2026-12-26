@@ -1825,7 +1825,7 @@ fn setup_scope(
                 }
                 (
                     on,
-                    gt::read_setup(file, d, mask),
+                    gt::read_setup(file, &decls.decls[i].0.text, d, mask),
                     gt::raises_before_any_exit(file, d, raises_event),
                 )
             })
@@ -1875,7 +1875,7 @@ fn setup_scope(
         for (d, _) in o.routines.iter().zip(ns).filter(|(_, n)| *n == id) {
             arms.push((
                 active(d.preproc_context(), at),
-                gt::read_setup(&file, d, mask),
+                gt::read_setup(&file, &text, d, mask),
                 gt::raises_before_any_exit(&file, d, raises_event),
             ));
         }

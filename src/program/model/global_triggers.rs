@@ -690,14 +690,17 @@ fn all_events(channel: Channel) -> Vec<String> {
 /// What a setup subscriber's body decides: its leading literal guards on its
 /// table parameter (`if TableId <> Database::X then exit;`, `if not (TableId
 /// in [..]) then exit;`), then per operation how its flag parameter is set.
-/// `mask`: a `GetGlobalTableTriggerMask` setup (one mask for every op).
+/// `mask`: a `GetGlobalTableTriggerMask` setup (one mask for every op). `source`: `file`'s text.
 #[must_use]
-pub fn read_setup(file: &AlFile, decl: &RoutineDecl, mask: bool) -> SetupScope {
+pub fn read_setup(file: &AlFile, source: &str, decl: &RoutineDecl, mask: bool) -> SetupScope {
     let Some(body) = decl.body else {
         return SetupScope::Unreadable("it has no body".into());
     };
     if decl.parse_incomplete {
         return SetupScope::Unreadable("its body did not parse cleanly".into());
+    }
+    if crate::program::body::ir_walk::varying_statement(file, source, decl).is_some() {
+        return SetupScope::Unreadable("it has an #if inside a statement".into());
     }
     // AL binds a subscriber's parameters to the publisher's BY NAME, and a
     // subscriber may leave any of them out (alc 18.0.41 accepts
