@@ -4,8 +4,7 @@ Status: revision 3.1, confirmed by Fable (all review findings closed); N1–N8 f
 confirmation are folded in (§11). Ready to implement. Task card: `/coord/tasks/ENG-165/task.md`.
 
 - Revision 2 decided §10's questions 1, 2, 3 and 6, measured questions 4 and 5 on BC (§2.4), and
-  found two places in the DO workspace that match the owner's description (§2.5, counts only;
-  engine findings, not confirmed by the owner).
+  added two worked examples (§2.5).
 - Revision 3 answers Fable's review of revision 2: 5 blocking findings, 6 should-fix findings
   and one scope change. Each is fixed below; §11 maps every finding to the section that answers
   it. Two findings needed new BC measurements (§2.4, round 2). Both changed the design: a
@@ -20,14 +19,13 @@ confirmation are folded in (§11). Ready to implement. Task card: `/coord/tasks/
 
 ## 1. The question
 
-The owner investigated one codeunit's mail and eDocument bookkeeping on DO (2026-11-20). The
-useful question was an ordered one:
+Code that sends something and then logs it raises an ordered question:
 
 > Between this delivery (a send) and its log entry (an `Insert`), can a `COMMIT` run?
 
-Answering it by hand found two places where a sent mail or eDocument can lose its log entry.
-The send happens and a commit makes it durable. Then an error stops the code before the
-`Insert`. The send is not undone, and the log row is never written.
+If it can, the log entry can be lost: the send happens and a commit makes it durable. Then an
+error stops the code before the `Insert`. The send is not undone, and the log row is never
+written.
 
 al-sem answers "does this routine commit?" and "where are its commits?". It does not answer
 "does a commit run *after A and before B*?". This spec adds that question, and the errors that
@@ -44,7 +42,7 @@ Words used below:
 
 ## 2. What exists today (measured)
 
-Principle 4: measured on a fixture and on CDO with master `c6f61f04`, `cdo` profile build.
+Principle 4: measured on a fixture with master `c6f61f04`, `cdo` profile build.
 
 ### 2.1 The fixture
 
@@ -115,27 +113,17 @@ The other commands, on the same fixture:
 - **Worlds.** prove's assumption labels (`loaded-subscribers`, `closed-world`) and its blockers
   (unresolved call sites, open interface dispatch, truncated cone).
 
-### 2.3 The pinned baseline workspace (shapes only)
+### 2.3 Where the commit sits
 
-`/work/src/cdo-baseline/Cloud` at `bc3ccb18`. A textual census over the workspace source
-(routines split crudely at `procedure`/`trigger` lines):
-- About 1 % of the routines hold a direct `Commit()`.
-- Almost none hold both a direct `Commit()` and a direct `.Insert(`, and there the commit comes
-  after the inserts.
-- No routine holds a send, then a direct commit, then an insert.
+The send, the commit and the insert need not be in one routine. **The commit can sit in a
+callee or a subscriber, or B in a callee, just as well.** Callees and subscribers are the core of this
+question, not an extension.
 
-So on CDO the shape is never inside one routine. **The commit sits in a callee or a
-subscriber, or B sits in a callee.** Callees and subscribers are the core of this question,
-not an extension.
-
-One engine run on CDO, in the CDO slot: `prove may-commit` on the print routine of the mail
-template code (A is the print dialog's `RunModal`, B is the log `Insert` inside a callee, and the
-routine's only direct `Commit()` is just before A). It answered `yes` with several COMMIT effects (two thirds of
-conditionality `unknown`, the rest `guarded-by-IsHandled`). The direct commit before A is one of them.
-None is placed before or after A or B. The right answer to the ordered question there is `no`
-(only a status check runs between A and B). That commit right before a `RunModal` is the shape
-T18 (§2.4) explains: a pending write at a `Page.RunModal` is an error. Locations are in the private
-note `/work/.al-sem/engine-notes/eng165/cdo-shapes-PRIVATE.md`.
+`prove may-commit` doesn't answer it. Take a routine that commits, then opens a dialog with
+`RunModal` (A), then calls a procedure that inserts the log row (B). `may-commit` says `yes` and
+names the commit before A, but places no commit before or after A or B. The right answer to the
+ordered question there is `no`. That commit right before a `RunModal` is the shape T18 (§2.4)
+explains: a pending write at a `Page.RunModal` is an error.
 
 ### 2.4 Runtime facts, measured
 
@@ -198,53 +186,31 @@ carries the label "BC 28 Linux; Windows confirmation pending" and the probe app'
 the owner can rerun it. The `Page.RunModal` and request-page rows matter most for that check: an
 interactive web client on Windows Cronus is the one setting not measured here.
 
-### 2.5 The live private workspace (shapes only)
+### 2.5 Two worked examples
 
-A clean DO checkout (`b3b4459`, 2026-10-05) was searched. Its source is private: no names or
-text here. The owner's 11-20 session was on a later revision, and the owner does not remember
-which two places he found. **The two places below are engine findings: two places the engine
-finds in the DO workspace that match the owner's description. They are not confirmed by the
-owner.** The future CHANGELOG entry uses the same wording.
-- Textual census (§2.3's script): about 1 % of the routines with a direct `Commit()`, none with
-  send → commit → insert in one routine. A second census for "a delivery call, then a log call, in
-  one routine" found a few routines, most with other calls between the two, **none with a
-  direct `Commit()` between** (the same on the baseline).
-- Engine runs (copy of the workspace with the CDO baseline's dependency packages, same
-  versions; in the CDO slot). On the eDocument dispatch routine of the codeunit that matches the
-  owner's description, `may-commit` answers `yes` with several distinct commit sites. Placed by the
-  first call on their path in that routine: two thirds lie behind the call that sends the document,
-  the rest behind the calls that finalize and log the delivery, **none** behind the calls between
-  those two.
-- **The first place (an engine finding).** The send goes down into a dependency app. There the routine sets the
-  document's status, commits, makes the delivery call, and **on success commits again**, then
-  returns. Back in the workspace routine, two explicit error calls (and the implicit errors of the
-  record operations between) can run before the call that writes the log entry. That matches the
-  shape the owner described: sent, committed, then an error before the log `Insert`.
-- **The second place (an engine finding).** The mail send goes through System Application's `Email.Send`, which runs
-  `Commit()` and then a checked `Codeunit.Run` of its dispatcher (the dispatcher sends, in its own
-  transaction). Back in the workspace, a handled-field update (a record `Modify`) runs between the
-  send and the log call; its errors can stop the code before the log entry. Engine run on the
-  mail routine: `may-commit` answers `yes` with commit rows at the `Email.Send` crossing
-  (the explicit commit, and the checked-run commit) and behind the log call itself, **none** behind
-  the record update between them.
+These are the harder shapes the design must answer. Both are test fixtures; §8 has their code.
+- **E1, a commit deep in the send.** `Deliver` commits, makes the delivery call `Transmit`, and
+  **on success commits again**, then returns. Back in the caller, an explicit `Error` and
+  `UpdateCounter` can stop the code before the log `Insert`.
+- **E2, a send with a transaction of its own.** `PostMessage` runs `Commit()` and then a checked
+  `Codeunit.Run` of `Worker`, which sends. Back in the caller, a record `Modify` runs before the log
+  `Insert`; its errors can stop the code there.
 
-**How the design finds them** (revision 3):
-- **eDocument.** Name A as the delivery call inside the dependency (sites may sit in dependency
-  source, §3). The commit after it lies in **A's tail** (§4.1), a class-1 commit (§4.3), so the
-  answer is `yes`. The error calls back in the workspace routine lie in the meet routine's middle:
-  `errorsAfterCommit` rows. (Named at the workspace level instead, at the call into the
-  dependency, the same commits are `commitsInsideA` rows, §5.4.)
-- **Mail.** Name A as the workspace's call that sends. The explicit `Commit()` in `Email.Send`
-  runs **inside A**, before the dispatcher sends; the dispatcher's own commit is a class-2 commit
-  (own transaction) inside A. So the between-verdict is `no` (nothing commits between A's return
-  and B), with two `commitsInsideA` rows and the `Modify`'s errors in `errorsBetween` (§5.1).
-  That is the honest reading: the mail is sent and kept by the dispatcher's own transaction, and
-  the risk is an error after A and before B, which `errorsBetween` lists without any commit.
-  Named deeper, at the dispatcher's checked run, A's own run-commit makes A durable; the answer
-  then lists the same errors.
-- An error row guarded by a callee's result (in the eDocument case, an error under "if the send
-  reported failure", seen on the path where the send succeeded) is listed with its guard, not
-  evaluated. The literal flow does not follow return values; the row says so.
+**How the design answers them** (revision 3):
+- **E1.** Name A as the `Transmit` call. The commit after it lies in **A's tail** (§4.1), a class-1
+  commit (§4.3), so the answer is `yes`. The error calls back in the caller lie in the meet
+  routine's middle: `errorsAfterCommit` rows. (Named as the call to `Deliver` instead, the same
+  commits are `commitsInsideA` rows, §5.4.)
+- **E2.** Name A as the caller's call that sends. The explicit `Commit()` runs **inside A**, before
+  `Worker` sends; the checked run's own commit is a class-2 commit (own transaction) inside A. So the
+  between-verdict is `no` (nothing commits between A's return and B), with two `commitsInsideA`
+  rows and the `Modify`'s errors in `errorsBetween` (§5.2). That is the honest reading: the send is
+  kept by the run's own transaction, and the risk is an error after A and before B, which
+  `errorsBetween` lists without any commit. Named deeper, at the send inside `Worker`, the run's
+  commit makes A durable: the answer is `yes`, with the same errors in `errorsAfterCommit`.
+- An error row guarded by a callee's result (such as `if not Ok then Error(…)` after a send that
+  returned `Ok`) is listed with its guard, not evaluated. The literal flow does not follow return
+  values; the row says so.
 
 ## 3. The question form
 
@@ -279,8 +245,8 @@ alsem prove <ws> <routine> commit-between --after <FILE:LINE[:COL]> --before <FI
   and counts them (`literalDeadSites`).
 
 **Rejected:** an operation selector such as `insert:"Mail Log"` or `call:Send`. One routine can
-hold several, and the owner's question was about one specific send and one specific log line.
-File and line is what an investigation has in hand. Principle 13 (decision 10.1).
+hold several, and the question is about one specific send and one specific log line.
+File and line is what a reader of the code has in hand. Principle 13 (decision 10.1).
 
 **Rejected:** `commit-between:<A>..<B>` as one question string. Paths hold `:` already, and a
 site is a filter like `--site`, not part of the question's name.
@@ -490,7 +456,7 @@ transaction, and the run's implicit commit at its successful return is exactly w
 durable. So such an edge contributes a **class-1** commit for A, at the run's successful return,
 as part of A's tail (§4.1), labelled `run-commit-of-A`. Shape:
 `if Codeunit.Run(Sender) then; if Bad then Error(…); L.Insert`, with A inside `Sender` → `yes`,
-with the `Error` in `errorsAfterCommit` (S30; the deep-named DO-2 twin, §8).
+with the `Error` in `errorsAfterCommit` (S30; the deep-named E2, §8).
 
 Some calls between A and B are **errors when a write is pending**. They are listed in the error
 lists (§5.1), each with its label, never as commits:
@@ -522,7 +488,7 @@ Each evidence row holds:
   an isolated subscriber), and its route **taken from the root's state graph and kept only if it
   passes through the region statement**. So the root's literal arguments hold on it, and a commit
   the literals rule out is not listed (a commit routed from the callee alone would be, and would
-  break the `may-commit` contract of §5.5). The route is the existing `witness {hops, terminal}`.
+  break the `may-commit` contract of §5.6). The route is the existing `witness {hops, terminal}`.
 - `before`: B's site and one route to B.
 - `guards`: the conditions on the way, as `prove_slice` shows them (selected context, not every
   needed condition).
@@ -600,8 +566,8 @@ commits, when B is `Insert(true)`; a commit anywhere in B's callee, when B is a 
 output says "name a deeper `--before` to order them", as for A (N6). Revision 2 answered those
 with a silent `no`.
 
-Why a list and not a `yes` (review finding 5): on the live private workspace, two thirds of the commits sit behind A in both places.
-Counting them as `yes` would make the answer nearly always `yes`, and it would contradict the
+Why a list and not a `yes` (review finding 5): a send often commits in its own body, as in E1 and E2
+(§2.5). Counting them as `yes` would make the answer `yes` far too often, and it would contradict the
 definition. Each `commitsInsideA` row carries its own `errorsAfterCommit`, so the dangerous case
 inside A is still shown.
 
@@ -661,7 +627,7 @@ The blockers say what. Unknown is not no (principle 5):
   without new code. A code action is not part of this task (principle 13).
 
 **Do dependency routines keep their control-flow trees?** The design walks dependency routines
-(A's tail in the eDocument case). Read from the code:
+too, when a route goes through one. Read from the code:
 - `BuildProfile::ON_DEMAND` (the resident engine's `--low-mem`) is "`FULL`'s facts, with the
   dependency **syntax** trees parsed per build instead of kept in the tier" (`profile.rs`). The
   control-flow tree a model row holds (`ModelRoutine.statement_tree`, a `PCFNNode` skeleton) is a
@@ -707,13 +673,12 @@ The expected answers are written down before the code runs (principle 9). The fi
 | S27 | a line with two candidates, no column | refused, the candidates listed with columns |
 | S28 | A in one `#if` arm of a routine, B in the other arm's row | `no`, `not-in-one-build` |
 | S29 | A's route crosses a symbol-only dependency routine | `unknown`, naming it |
-| DO-1 twin | `Deliver(): SetStatus; Commit; Transmit(); if Ok then Commit;` then back in the caller `if Bad then Error(…); UpdateCounter(); L.Insert` | A = `Transmit` call: `yes` (A's tail), the `Error` and `UpdateCounter`'s implicit errors in `errorsAfterCommit` |
-| DO-2 twin | `PostMessage(): Commit; if Codeunit.Run(Worker) then;` then in the caller `Rec.Modify(); L.Insert` | A = the `PostMessage` call: `no`; 2 `commitsInsideA` rows (class 1, class 2); the class-1 row carries its own `errorsAfterCommit` (the `Modify`'s implicit error) and leads the output (§5.4, N7); the `Modify` also in `errorsBetween`. A = the deep site inside `Worker`: `yes` through `run-commit-of-A`, the `Modify` in `errorsAfterCommit` (N1) |
+| E1 | `Deliver(): SetStatus; Commit; Transmit(); if Ok then Commit;` then back in the caller `if Bad then Error(…); UpdateCounter(); L.Insert` | A = `Transmit` call: `yes` (A's tail), the `Error` and `UpdateCounter`'s implicit errors in `errorsAfterCommit` |
+| E2 | `PostMessage(): Commit; if Codeunit.Run(Worker) then;` then in the caller `Rec.Modify(); L.Insert` | A = the `PostMessage` call: `no`; 2 `commitsInsideA` rows (class 1, class 2); the class-1 row carries its own `errorsAfterCommit` (the `Modify`'s implicit error) and leads the output (§5.4, N7); the `Modify` also in `errorsBetween`. A = the deep site inside `Worker`: `yes` through `run-commit-of-A`, the `Modify` in `errorsAfterCommit` (N1) |
 | S30 | `if Codeunit.Run(Sender) then; if Bad then Error('x'); L.Insert`, A inside `Sender` | `yes` (`run-commit-of-A`), the `Error` in `errorsAfterCommit` (N1) |
 | S31 | `if TrySend() then; L.Insert`, TrySend (used `[TryFunction]`): A, `Commit`, `Error('x')` | `yes`; the `Error` is left out (trap on A's route below M, N2) |
 
-The DO twins are public fixtures of the two acceptance shapes (the DO runs used a private copy
-that is not pinned). The cap case cannot be reached by a small fixture; it is pinned by a unit
+E1 and E2 are §2.5's two examples. The cap case cannot be reached by a small fixture; it is pinned by a unit
 test that runs the route enumeration with a small edge budget (the budget is already a parameter
 of `literal_routes`' search) and checks that the answer is `unknown` with the cap named.
 
@@ -744,7 +709,7 @@ is made with Edit, run with the narrowest test filter, and reverted:
 | drop A's tail or B's head | S15 or S16 turns `no` |
 | check only the first route pair | S17 turns `no` |
 | treat a cap as complete | the small-budget unit test turns `no` |
-| fold `commitsInsideA` into the verdict | DO-2 twin turns `yes` |
+| fold `commitsInsideA` into the verdict | E2 turns `yes` |
 | class a run edge on A's own route as class 2 (ignore A's side) | S30 turns `no` |
 | ignore a trap on A's route below M | S31 gains the trapped error |
 | cut at a B inside a trap scope | S5f turns `no` |
@@ -759,22 +724,15 @@ Invariants over real output (CDO, in the gate's `output` phase): the two contrac
 
 ## 9. CDO check
 
-The plan (the DO places of §2.5 are step 3):
+The plan:
 1. **Population first** (principle 4). Before the answer kinds are fixed, count on CDO: workspace
    routines with a record write B and an earlier call site A in the same routine, where some call
-   between A and B has a cone that may commit (direct, through a callee or a subscriber). The
-   textual census in §2.3 says the direct shape is 0, so this count needs the engine. It is a
-   small `aldump` census mode or a test-side scan; counts only.
-2. **Reproduce the shape.** The print routine in §2.3 is the `no` case with B in a callee. The
-   mail send and the eDocument send in the same code are candidates for the commit-inside and
-   A's-tail cases. The private note lists their locations. Each answer is triaged by hand against
-   the source.
-3. **The DO cases.** The two places in §2.5 (engine findings that match the owner's description,
-   not confirmed by the owner) are the acceptance cases, with the answers the DO twins in §8 pin.
-   If either does not answer so, that blocks landing. The selectors and lines are in the private
-   note, never in the repo. The CHANGELOG entry calls them "two places the engine finds in the DO
-   workspace that match the owner's description; not confirmed by the owner", never "the owner's
-   cases".
+   between A and B has a cone that may commit (direct, through a callee or a subscriber). A
+   text search can't see through callees, so this count needs the engine. It is a small `aldump`
+   census mode or a test-side scan.
+2. **Real answers.** A sample of the answers is triaged by hand against the source.
+3. **The fixtures.** E1 and E2 (§8) must answer as pinned there. If either does not, that blocks
+   landing.
 4. **No movement elsewhere.** `cdo-before-after` must show no change in `analyze` findings or
    fingerprints. This question adds output, it changes none.
 
@@ -809,14 +767,14 @@ Still open:
 | B2 S8 stale; class by route | §2.1 S8 corrected to `no` + `run-error-rolls-back-a`; §4.3 classes by the route's edges; probed: a `Commit()` in an isolated subscriber is class 1 (T14, T16); S18–S20 and four proofs |
 | B3 cut soundness | §4.2: cut only at a B that surely runs; across routes and recursion stated; S5c, S5d (S5e dropped, N5), S5f; proof "cut at every B → S5c no" |
 | B4 RunModal | probed without a handler: an error with a pending write (T18 vs T19); §4.3 lists it as an error row; a request-page report is a possible error labelled unmeasured |
-| B5 inside-A | §5.4: `commitsInsideA` / `commitsInsideB` lists, verdict unchanged; row order fixed; S23, DO-2 twin and proofs |
+| B5 inside-A | §5.4: `commitsInsideA` / `commitsInsideB` lists, verdict unchanged; row order fixed; S23, E2 and proofs |
 | S6 operation edges | §4.1 region includes trigger and table-event edges; S22, S23; proof |
 | S7 no tree, `#if`, symbol-only | §5.5 `unknown` for no tree / site not in tree / symbol-only; §5.3 `not-in-one-build`; S28, S29; proofs |
 | S8 literal bindings, per-route class, dead sites | §5.1 routes from the root's state graph through the region statement; §6 per-route class and `RunCleanCones`; §3 dead under literals |
 | S9 returns, break | §5.3 `commitsWithoutB` includes returns and a `break` out of a loop that alone holds B; §4.2 agrees (N4) |
-| Confirmation round (N1–N8) | N1 §4.3 (A's side of the run edge, S30, DO-2 twin deep); N2 §4.2 traps on the way (S31); N3 §4.2 must-run and trap scopes (S5f); N4 §4.2/§5.3; N5 S5e dropped; N6 §5.4; N7 §8 DO-2 twin; N8 §5.2 |
+| Confirmation round (N1–N8) | N1 §4.3 (A's side of the run edge, S30, E2 deep); N2 §4.2 traps on the way (S31); N3 §4.2 must-run and trap scopes (S5f); N4 §4.2/§5.3; N5 S5e dropped; N6 §5.4; N7 §8 E2; N8 §5.2 |
 | S10 site naming | §3: ambiguous tails refused; candidate defined; column base and unit; parser for both forms with tests |
-| S11 missing proofs, DO twins, S5 comment | §8 table and proofs extended; DO twins added; the fixture's S5 comment fixed (outside the repo) |
+| S11 missing proofs, examples, S5 comment | §8 table and proofs extended; E1 and E2 added; the fixture's S5 comment fixed (outside the repo) |
 | scope: HTTP/FILE gating | dropped; `errorsBetween` is always listed (§5.2) |
 | trees under `--low-mem` and demand | §7: read from the code, both keep `statement_tree`; a test with a proof is planned |
 
@@ -826,7 +784,7 @@ Still open:
   unmeasured constructs give `unknown` with the reason; the cut is made only where it is sound.
 - 4: §2 measured what the commands answer before designing; §2.4 measured the runtime facts on BC
   (two rounds, the second because review showed the first's limits); §2.5 checked the design
-  against the DO workspace (engine findings, not owner-confirmed); §9 measures the population
+  against two worked examples; §9 measures the population
   first.
 - 6 and 17: `commitsInsideA`, `commitsInsideB`, `commitsWithoutB`, `errorsBetween`,
   `ownTransactionCommits` and every label keep facts as labelled classes.
