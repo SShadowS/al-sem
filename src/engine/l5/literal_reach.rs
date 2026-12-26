@@ -383,6 +383,8 @@ pub(crate) struct FlowNotes {
     /// ruling also assumes the root's callers do not call it under
     /// `[CommitBehavior(Ignore)]` or `(Error)` ([`TrapScope::clean_by_commit`]).
     pub trap_assumes_normal_commit: bool,
+    /// ENG-1134: the row is [`TrapVerdict::Caught`] and may be a collectible error.
+    pub collected_above: Option<crate::engine::l5::traps::CollectedAbove>,
     /// ENG-762: the row is [`TrapVerdict::Caught`] on every CODE route, but not on the walk over
     /// every edge: the error may leave the root through a configured dispatch (its own route, or
     /// a write the dispatch leaves pending at a checked run).
@@ -1987,6 +1989,9 @@ pub(crate) struct ReachWalk<'a> {
     /// [`crate::engine::l5::traps`] states. An error search
     /// ([`Self::untrapped_tree`]) does not cross them.
     traps: HashMap<&'a str, Vec<(u32, TrapKind)>>,
+    /// ENG-1134: per routine below a collecting procedure, that procedure, `Name (file:line)`
+    /// ([`Self::collected_above`]). Owned, so that the cell leaves `'a` as it is.
+    below_collectors: std::sync::OnceLock<HashMap<Box<str>, Arc<str>>>,
     /// B7 review: the write facts a checked run's "is a write pending"
     /// question reads ([`PendingWrites`]); `None` when the snapshot has no
     /// checked run. (Built with the reach, not on first need: a cell would
@@ -2237,6 +2242,9 @@ pub(crate) struct TrapScope<'a> {
     /// The root's reach that crosses no trap; `None` when every trap in
     /// reach is definite.
     all: Option<OpenReach<'a>>,
+    /// ENG-1134: what the collecting procedures in `definite` reach, traps crossed; `None` when
+    /// there is none. A collectible error raised there is in their list although a trap lies between.
+    collected: Option<OpenReach<'a>>,
 }
 
 impl TrapScope<'_> {
@@ -2293,6 +2301,15 @@ impl TrapAt {
             ),
             _ => self.words(),
         }
+    }
+
+    /// ENG-1134: a [`TrapVerdict::Collected`] ruling at this trap, in words.
+    pub(crate) fn collected_words(&self, by: &str) -> String {
+        format!(
+            "if it is raised as a collectible ErrorInfo, {by} collects it although the {} catches it: \
+             it is raised again when that procedure ends, unless the code clears it",
+            self.words()
+        )
     }
 
     /// The condition of a [`TrapVerdict::UnlessWritePending`] ruling at this
@@ -2352,6 +2369,11 @@ pub(crate) enum TrapVerdict {
     /// Some route crosses no trap (the error escapes), and the root's first
     /// witness route crosses one: the listed route is not the escaping one.
     SomeRoutes(TrapAt),
+    /// ENG-1134: every route crosses a definite trap, but the error may be collectible, and `by`
+    /// (`Name (file:line)`) above the trap collects errors: the error is then in its list, trap or
+    /// not, and raised when it ends unless the code clears it (measured on BC 28). Neither caught
+    /// nor known to escape.
+    Collected { at: TrapAt, by: String },
 }
 
 /// Round-4 literal routes: which codeunit an enum value's implementation of
@@ -2680,6 +2702,7 @@ impl<'a> ReachWalk<'a> {
             page_events,
             terminals,
             traps,
+            below_collectors: std::sync::OnceLock::new(),
             pending: None,
             commit_graph: CbGraph::of_walk(tree, code_only),
             refusal: None,
@@ -3972,8 +3995,14 @@ impl<'a> LiteralReach<'a> {
                 parent: HashMap::new(),
             },
             all: None,
+            collected: None,
         };
         let definite = self.open_reach(root, &|f, j, k| scope.stops(Untrap::Definite, f, j, k))?;
+        let mut collectors: Vec<&'a str> = (self.collectors.iter().copied())
+            .filter(|c| definite.parent.contains_key(c))
+            .collect();
+        collectors.sort_unstable();
+        scope.collected = (!collectors.is_empty()).then(|| self.collected_reach(collectors));
         scope.definite = definite;
         if isolated || !scope.soft.is_empty() {
             scope.all = Some(self.open_reach(root, &|_, _, _| true)?);
@@ -5217,8 +5246,18 @@ impl<'a> LiteralReach<'a> {
         stop: &dyn Fn(&str, u32, TrapKind) -> bool,
     ) -> Option<OpenReach<'a>> {
         let (&root, _) = self.by_stable.get_key_value(root)?;
-        let mut parent: HashMap<&'a str, Option<(&'a str, u32)>> = HashMap::from([(root, None)]);
-        let mut q = VecDeque::from([root]);
+        Some(self.open_reach_from(vec![root], stop))
+    }
+
+    /// [`Self::open_reach`] from several roots at once.
+    fn open_reach_from(
+        &self,
+        roots: Vec<&'a str>,
+        stop: &dyn Fn(&str, u32, TrapKind) -> bool,
+    ) -> OpenReach<'a> {
+        let mut parent: HashMap<&'a str, Option<(&'a str, u32)>> =
+            roots.iter().map(|&r| (r, None)).collect();
+        let mut q = VecDeque::from(roots);
         while let Some(f) = q.pop_front() {
             let traps = self.traps.get(f).map_or(&[][..], Vec::as_slice);
             for (j, &(to, _, _, _)) in self.out.get(f).into_iter().flatten().enumerate() {
@@ -5234,7 +5273,7 @@ impl<'a> LiteralReach<'a> {
                 }
             }
         }
-        Some(OpenReach { parent })
+        OpenReach { parent }
     }
 
     /// The edges [`Self::open_reach`] first reached `to` by, from its root.
@@ -5264,12 +5303,13 @@ impl<'a> LiteralReach<'a> {
     /// route in `full` (nothing to rule), an owner is unknown, or no route
     /// crosses a trap the ruling can name. A site whose only trap-free route
     /// the literal arguments rule out stays escaping (the walks ignore
-    /// guards).
+    /// guards). `group`: the site stands for every error beyond it.
     pub(crate) fn trap_verdict(
         &self,
         full: &LiveTree<'a>,
         scope: &TrapScope<'a>,
         ops: &[String],
+        group: bool,
     ) -> Option<TrapVerdict> {
         let (steps, _) = self.tree_witness(full, ops)?;
         let owners: Vec<&'a str> = ops
@@ -5281,9 +5321,11 @@ impl<'a> LiteralReach<'a> {
         }
         let definite = &scope.definite;
         let Some(&open) = owners.iter().find(|o| definite.parent.contains_key(*o)) else {
-            return self
-                .first_trap(&steps, Untrap::Definite, scope)
-                .map(TrapVerdict::Caught);
+            let at = self.first_trap(&steps, Untrap::Definite, scope)?;
+            return Some(match self.collector_of(scope, ops, &owners, group) {
+                Some(by) => TrapVerdict::Collected { at, by },
+                None => TrapVerdict::Caught(at),
+            });
         };
         if let Some(all) = &scope.all
             && owners.iter().all(|o| !all.parent.contains_key(o))
@@ -5294,6 +5336,108 @@ impl<'a> LiteralReach<'a> {
         }
         self.first_trap(&steps, Untrap::Definite, scope)
             .map(TrapVerdict::SomeRoutes)
+    }
+
+    /// ENG-1134: who may collect the error of `ops` above `root`, whose trap `at` catches it on every
+    /// route. `None` where the error is surely plain.
+    pub(crate) fn collected_above(
+        &self,
+        root: &str,
+        at: &TrapAt,
+        ops: &[String],
+        group: bool,
+    ) -> Option<crate::engine::l5::traps::CollectedAbove> {
+        use crate::engine::l5::traps::CollectedAbove;
+        // The platform's own errors: not raised.
+        if matches!(at.kind, TrapKind::RunCheck | TrapKind::TryRefusal) {
+            return None;
+        }
+        let may = group
+            || ops.iter().any(|op| {
+                (self.op_owner(op).and_then(|o| self.row_at(o, op)))
+                    .is_none_or(|r| crate::engine::l5::callers_context::site_may_collect(r, op))
+            });
+        may.then(|| match self.below_collectors().get(root) {
+            Some(by) => CollectedAbove::Loaded(by.to_string()),
+            None => CollectedAbove::NotFound,
+        })
+    }
+
+    fn below_collectors(&self) -> &HashMap<Box<str>, Arc<str>> {
+        self.below_collectors.get_or_init(|| {
+            let mut collectors: Vec<&'a str> = self.collectors.iter().copied().collect();
+            collectors.sort_unstable();
+            let names: HashMap<&str, Arc<str>> = (collectors.iter())
+                .map(|&c| (c, self.collectors_on(c, &[]).concat().into()))
+                .collect();
+            let below = self.collected_reach(collectors);
+            (below.parent.keys())
+                .filter_map(|&to| {
+                    let steps = self.open_steps(&below, to);
+                    let by = &names[steps.first()?.from];
+                    let by = match self.page_run_on(&steps) {
+                        Some(run) => format!("{by}{run}").into(),
+                        None => by.clone(),
+                    };
+                    Some((to.into(), by))
+                })
+                .collect()
+        })
+    }
+
+    /// The routines whose collectible errors `collectors` may get. A page opened with `Page.Run` counts
+    /// too: whether it opens while the procedure still runs, behind a dialog say, was not measured.
+    fn collected_reach(&self, collectors: Vec<&'a str>) -> OpenReach<'a> {
+        self.open_reach_from(collectors, &|_, _, _| false)
+    }
+
+    /// What a collector's name needs beside it where `steps`, from it, pass a `Page.Run`.
+    fn page_run_on(&self, steps: &[Step<'a>]) -> Option<String> {
+        use crate::engine::l5::ui_call::{WindowCall, window_call};
+        steps.iter().rev().find_map(|s| {
+            if !matches!(
+                s.kind,
+                "object-run-resolved" | "variable-typed-call" | "platform-event"
+            ) {
+                return None;
+            }
+            let site = s.site.and_then(EdgeSite::guarded)?;
+            let r = self.row_at(s.from, site)?;
+            let c = r.call_sites.iter().find(|c| c.id == site)?;
+            (window_call(c, r)? == WindowCall::PageRun).then(|| {
+                format!(
+                    " (if the page that {}({}) at {}:{} opens runs before it ends, which was not measured)",
+                    c.callee_text,
+                    c.argument_texts.join(", "),
+                    r.source_anchor.source_unit_id,
+                    crate::engine::line_base::shown(c.source_anchor.start_line)
+                )
+            })
+        })
+    }
+
+    /// ENG-1134: the collecting procedure that may have the error of `ops` in its list although a
+    /// trap catches it ([`TrapVerdict::Collected`]), as [`Self::collectors_on`] names it.
+    fn collector_of(
+        &self,
+        scope: &TrapScope<'a>,
+        ops: &[String],
+        owners: &[&'a str],
+        group: bool,
+    ) -> Option<String> {
+        let below = scope.collected.as_ref()?;
+        let (_, &owner) = ops.iter().zip(owners).find(|(op, owner)| {
+            below.parent.contains_key(*owner)
+                && (group
+                    || (self.row_at(owner, op)).is_none_or(|r| {
+                        crate::engine::l5::callers_context::site_may_collect(r, op)
+                    }))
+        })?;
+        let steps = self.open_steps(below, owner);
+        let by = self
+            .collectors_on(steps.first().map_or(owner, |s| s.from), &[])
+            .pop()?;
+        Some(by + &self.page_run_on(&steps).unwrap_or_default())
     }
 
     /// Whether the fact `r` can run in a state of `tree` (one with no site: whether its routine

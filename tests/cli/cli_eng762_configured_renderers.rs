@@ -1279,6 +1279,42 @@ fn an_error_only_an_arm_lets_out_is_not_caught_on_every_route() {
     }
 }
 
+/// ENG-1134: a procedure that collects errors and leads to the trap over the dispatcher's arm alone is
+/// named, also where the routine asked about runs the dispatcher itself.
+#[test]
+fn a_collector_only_the_arm_leads_down_from_is_named() {
+    let (_t, ws) = edited(&[
+        (
+            "        Deep.Work();\n        Deep.CommitIt();\n",
+            "        Deep.Work();\n        Deep.CommitIt();\n        Deep.Held(ErrorInfo.Create('x', true));\n",
+        ),
+        (
+            "    procedure CommitIt()\n",
+            "    procedure Held(Info: ErrorInfo)\n    var\n        Handling: Codeunit \"Workflow Response Handling\";\n        StepInstance: Record \"Workflow Step Instance\";\n        V: Variant;\n    begin\n        if TryRaise(Info) then\n            Handling.ExecuteResponse(V, StepInstance, V);\n    end;\n\n    [TryFunction]\n    local procedure TryRaise(Info: ErrorInfo)\n    begin\n        Error(Info);\n    end;\n\n    procedure CommitIt()\n",
+        ),
+        (
+            "    procedure LoopArm()\n",
+            "    [ErrorBehavior(ErrorBehavior::Collect)]\n    procedure Collects()\n    var\n        Handling: Codeunit \"Workflow Response Handling\";\n        StepInstance: Record \"Workflow Step Instance\";\n        V: Variant;\n    begin\n        Handling.ExecuteResponse(V, StepInstance, V);\n    end;\n\n    procedure LoopArm()\n",
+        ),
+    ]);
+    let prove = |more: &[&str]| {
+        let mut args = vec!["prove", &ws, "Held", "throws-error", "--format", "human"];
+        args.extend(more);
+        alsem(&args)
+    };
+    for t in [
+        human(&ws, &["explain"], "Held"),
+        human(&ws, &["digest"], "Held"),
+        prove(&[]),
+        prove(&["--op", "Error"]),
+    ] {
+        assert!(t.contains("Collects ("), "{t}");
+        assert!(t.contains("above it collects errors"), "{t}");
+        assert!(t.contains("held on every route by a trap"), "{t}");
+        assert!(!t.contains("does not follow"), "{t}");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The places of an effect the code has elsewhere
 // ---------------------------------------------------------------------------

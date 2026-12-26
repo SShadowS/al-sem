@@ -2948,7 +2948,7 @@ fn judge_traps<'t>(
         };
         let mut trap = scope
             .as_ref()
-            .and_then(|s| reach.trap_verdict(full, s, &ops)); // B7 review: a caught ruling that may rest on a checked run assumes
+            .and_then(|s| reach.trap_verdict(full, s, &ops, e.boundary_group)); // B7 review: a caught ruling that may rest on a checked run assumes
         // the root's callers have no write pending.
         let caught = matches!(
             trap,
@@ -3000,7 +3000,10 @@ fn judge_traps<'t>(
             && e.effect_type == "ERROR_IMPLICIT"
             && matches!(
                 &trap,
-                Some(crate::engine::l5::literal_reach::TrapVerdict::Caught(_))
+                Some(
+                    crate::engine::l5::literal_reach::TrapVerdict::Caught(_)
+                        | crate::engine::l5::literal_reach::TrapVerdict::Collected { .. }
+                )
             )
             && let (Some(c), Some(it)) = (e.crossing.as_ref(), in_try.as_ref())
             && let Some((o, s)) = c
@@ -3026,6 +3029,12 @@ fn judge_traps<'t>(
         };
         if trap.is_some() || !collected_by.is_empty() {
             let notes = e.flow_notes.get_or_insert_with(Default::default);
+            notes.collected_above = match &trap {
+                Some(crate::engine::l5::literal_reach::TrapVerdict::Caught(at)) => {
+                    reach.collected_above(&entry.routine_id, at, &ops, e.boundary_group)
+                }
+                _ => None,
+            };
             notes.trap = trap;
             notes.trap_assumes_clean_entry = assumes_clean_entry;
             notes.trap_assumes_normal_commit = assumes_normal_commit;
@@ -3278,6 +3287,14 @@ fn literal_reach_entries(pass: &LiteralPass<'_>, entries: &mut [DigestEntryResul
             };
             judge_traps(uncut, &mut uncut_tree, entry);
             let held: Vec<bool> = entry.effects.iter().map(caught).collect();
+            // A collecting procedure above may lead here over a configured dispatch only.
+            let above: Vec<_> = (entry.effects.iter())
+                .map(|e| {
+                    e.flow_notes
+                        .as_ref()
+                        .and_then(|n| n.collected_above.clone())
+                })
+                .collect();
             for n in entry
                 .effects
                 .iter_mut()
@@ -3286,9 +3303,19 @@ fn literal_reach_entries(pass: &LiteralPass<'_>, entries: &mut [DigestEntryResul
                 n.trap = None;
                 n.trap_assumes_clean_entry = false;
                 n.trap_assumes_normal_commit = false;
+                n.collected_above = None;
                 n.collected_by.clear();
             }
             judge_traps(reach, &mut root_tree, entry);
+            for (e, above) in entry.effects.iter_mut().zip(above) {
+                if let Some(n) = e.flow_notes.as_mut()
+                    && n.collected_above.is_some()
+                {
+                    let code = n.collected_above.take();
+                    n.collected_above =
+                        crate::engine::l5::traps::CollectedAbove::first(code, above);
+                }
+            }
             for (e, held) in entry.effects.iter_mut().zip(held) {
                 if held || !caught(e) {
                     continue;

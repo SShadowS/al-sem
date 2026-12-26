@@ -91,6 +91,9 @@
 //! the user receives an error dialog" unless the code clears them with
 //! `ClearCollectedErrors`. So a collected error still escapes, later; a
 //! forward answer states it ([`collects_errors`]) and keeps the error.
+//! A trap BELOW the collecting procedure does not end such an error either
+//! (ENG-1134, measured on BC 28): it is in the list, trap or not. A trap
+//! above the procedure catches what it raises as it ends.
 
 use crate::program::body::features::{PCallSite, PCallee};
 use crate::program::model::workspace::ModelRoutine;
@@ -242,6 +245,61 @@ pub(crate) fn entry_assumption(clean_entry: bool, normal_commit: bool) -> Option
          checked Codeunit.Run, which fails inside a write transaction"
             .to_string()
     })
+}
+
+/// ENG-1134: who may collect an error that a trap in the asked routine holds, when it may be a
+/// collectible `ErrorInfo`: a trap below a collecting procedure does not keep it from that
+/// procedure's list.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum CollectedAbove {
+    /// A loaded procedure, `Name (file:line)`.
+    Loaded(String),
+    /// None that the walk over the calls found.
+    NotFound,
+}
+
+impl CollectedAbove {
+    /// `a` or `b`, a loaded one first.
+    pub(crate) fn first(a: Option<Self>, b: Option<Self>) -> Option<Self> {
+        a.into_iter().chain(b).min()
+    }
+
+    /// What every forward error answer says of it, beside its assumptions.
+    pub(crate) fn words(&self) -> String {
+        match self {
+            Self::Loaded(by) => format!(
+                "an error a trap holds here does not leave this routine, but {by} above it collects \
+                 errors: one raised as a collectible ErrorInfo lands in that procedure's list, and is \
+                 raised again when it ends unless the code clears the list"
+            ),
+            Self::NotFound => "assumes no procedure collects errors above this routine that this \
+                 answer does not follow: one in an app that is not loaded, one that opens the page \
+                 this runs in, or one over a call that is not resolved or is configured; an error \
+                 held by a trap may be a collectible ErrorInfo, which would land in that \
+                 procedure's list"
+                .to_string(),
+        }
+    }
+}
+
+impl CollectedAbove {
+    /// [`Self::words`] for a card, whose size is bounded: `prove` says the assumption in full.
+    pub(crate) fn brief(&self) -> String {
+        match self {
+            Self::Loaded(_) => self.words(),
+            Self::NotFound => {
+                "assumes no procedure above that it does not follow collects errors".to_string()
+            }
+        }
+    }
+}
+
+/// How an answer calls the errors a trap keeps in the routine.
+pub(crate) fn caught_words(above: Option<&CollectedAbove>) -> &'static str {
+    match above {
+        Some(_) => "held on every route by a trap",
+        None => "caught on every route by a trap",
+    }
 }
 
 /// ENG-10: the assumption every forward error answer of a root that is

@@ -573,6 +573,8 @@ pub struct SliceOut {
     /// `Commit()` before it ends the write: it holds only if the callers do
     /// not call the root under `[CommitBehavior(Ignore)]` or `(Error)`.
     pub caught_assumes_normal_commit: bool,
+    /// ENG-1134: who may collect an error in [`Self::caught`].
+    pub collected_above: Option<crate::engine::l5::traps::CollectedAbove>,
     /// ENG-10: try calls' write-refusal errors not raised (nothing inside
     /// the call may be refused): no error at all, so not among `caught`.
     pub not_raised: usize,
@@ -1236,6 +1238,7 @@ fn slice_over<'a>(
         caught: Vec::new(),
         caught_assumes_clean_entry: false,
         caught_assumes_normal_commit: false,
+        collected_above: None,
         not_raised: 0,
         between: None,
         uncut: None,
@@ -1431,7 +1434,7 @@ fn slice_over<'a>(
         let mut trap = scope
             .as_ref()
             .filter(|_| crate::engine::l5::digest_cli::is_error_row_type(effect_type))
-            .and_then(|s| reach.trap_verdict(live, s, &ops));
+            .and_then(|s| reach.trap_verdict(live, s, &ops, false));
         // ENG-22: a checked run's own error, ruled as the digest rules it
         // (`digest_cli::judge_traps`).
         let mut run_clean: Option<bool> = None;
@@ -1496,6 +1499,10 @@ fn slice_over<'a>(
                         scope.as_ref().is_some_and(|s| s.clean_by_commit);
                 }
             }
+            out.collected_above = crate::engine::l5::traps::CollectedAbove::first(
+                out.collected_above.take(),
+                reach.collected_above(root, at, &ops, false),
+            );
             out.caught.push(CaughtSite {
                 file: anchor.map(|a| a.source_unit_id.to_string()),
                 line: anchor.map(|a| a.start_line),
@@ -1558,6 +1565,12 @@ fn slice_over<'a>(
         // ENG-345: a match that needs a value nobody follows is not decided.
         if for_some_values && matches!(site.outcome, Outcome::Match { .. }) {
             site.outcome = Outcome::Undecided(crate::engine::l5::prove::CALL_MAY_RAISE);
+        }
+        // ENG-1134: nor is one that a collecting procedure may raise again above its trap.
+        if matches!(site.trap, Some(TrapVerdict::Collected { .. }))
+            && matches!(site.outcome, Outcome::Match { .. })
+        {
+            site.outcome = Outcome::Undecided(crate::engine::l5::prove::COLLECTED_ERROR);
         }
         sites.push((site, Some(ops)));
     }
@@ -1961,6 +1974,7 @@ fn route_set_lines(set: &RouteSet) -> Vec<String> {
 #[must_use]
 pub fn human_lines(
     slice: &SliceOut,
+    above: Option<crate::engine::l5::traps::CollectedAbove>,
     cx: &crate::engine::l5::routine_rollup::RollupCx<'_>,
     root: &str,
     detail: bool,
@@ -2011,6 +2025,9 @@ pub fn human_lines(
         match &s.trap {
             Some(TrapVerdict::UnlessWritePending(at)) => {
                 lines.push(format!("    {}", at.unless_pending_words()));
+            }
+            Some(TrapVerdict::Collected { at, by }) => {
+                lines.push(format!("    {}", at.collected_words(by)));
             }
             Some(TrapVerdict::SomeRoutes(at)) if s.route_trap_free => lines.push(format!(
                 "    escapes on the route below (no trap on it); other routes are caught by the {}",
@@ -2150,8 +2167,8 @@ pub fn human_lines(
     }
     if let Some(first) = caught.first() {
         lines.push(format!(
-            "  caught on every route by a trap: {} (first: {}, by the {}); not reachable as an \
-             error of this routine",
+            "  {}: {} (first: {}, by the {}); not reachable as an error of this routine",
+            crate::engine::l5::traps::caught_words(above.as_ref()),
             caught_words(&caught),
             location(first.file.as_deref(), first.line),
             first.at.words()
@@ -2424,6 +2441,7 @@ fn trap_verdict_value(t: &TrapVerdict) -> serde_json::Value {
         }
         TrapVerdict::UnlessWritePending(at) => ("escapes-if-write-pending", at),
         TrapVerdict::SomeRoutes(at) => ("trapped-on-some-routes", at),
+        TrapVerdict::Collected { at, .. } => ("may-be-collected", at),
     };
     let mut v = trap_at_value(at);
     v["verdict"] = verdict.into();
