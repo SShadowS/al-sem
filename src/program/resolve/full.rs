@@ -866,8 +866,9 @@ pub struct RareSiteFacts {
     /// carries `AmbiguousDispatch`; a part naming no page is an Unknown route.
     pub part_triggers: Vec<Route>,
     /// ENG-828: a lookup run's pages that declare no run trigger (no route of the edge names
-    /// them), when parts run: the call graph export runs them, so the parts are reached from the
-    /// run. `true`: the run may show another page instead (ENG-869).
+    /// them): the call graph runs them, so what they show is reached from the run: their parts, and
+    /// (ENG-1122) the code a user starts there. `true`: the run may show another page instead
+    /// (ENG-869).
     pub part_hosts: Vec<(ObjectNodeId, bool)>,
     /// S9.0d: the build context the call site sits in (`Ir::preproc_context`:
     /// its `#if` branches and its routine's arm); empty for unconditional code.
@@ -3362,14 +3363,12 @@ fn resolve_call_site_obligation(
                 if runs.iter().all(|(_, r)| r.is_empty()) {
                     rare.run_target = Some(table);
                 }
-                if !rare.part_triggers.is_empty() {
-                    rare.part_hosts = runs
-                        .iter()
-                        .filter(|(_, r)| r.is_empty())
-                        .filter_map(|(p, _)| p.clone())
-                        .map(|p| (p.clone(), may(&p)))
-                        .collect();
-                }
+                rare.part_hosts = runs
+                    .iter()
+                    .filter(|(_, r)| r.is_empty())
+                    .filter_map(|(p, _)| p.clone())
+                    .map(|p| (p.clone(), may(&p)))
+                    .collect();
                 let routes: Vec<Route> = runs.into_iter().flat_map(|(_, r)| r).collect();
                 // A table extension outside the program may set another page.
                 (

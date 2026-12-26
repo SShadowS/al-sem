@@ -240,6 +240,8 @@ pub struct ProveObligations {
     /// also holds only if the callers do not call the root under
     /// `[CommitBehavior(Ignore)]` or `(Error)`.
     pub(crate) trap_assumes_normal_commit: bool,
+    /// ENG-1134: who may collect an error left out as caught.
+    pub(crate) collected_above: Option<crate::engine::l5::traps::CollectedAbove>,
     /// ENG-10: the root is a `[TryFunction]` that may run a refused write
     /// (`traps::try_root_assumption`). From the entry.
     pub(crate) try_root_refusal: bool,
@@ -583,6 +585,7 @@ fn compute_obligations(
         not_checked: entry.not_checked.clone(),
         trap_assumes_clean_entry: false,
         trap_assumes_normal_commit: false,
+        collected_above: None,
         try_root_refusal: entry.try_root_refusal,
     }
 }
@@ -1211,6 +1214,10 @@ pub(crate) const TEMP_BY_CALLER: &str = "temp-state-depends-on-caller";
 /// ENG-1026: the blocker kind of a write on a record that is not known, so it may be temporary.
 pub(crate) const RECORD_LOST: &str = "record-not-known";
 
+/// ENG-1134: the blocker kind of an error that a trap catches, but a collecting procedure above it
+/// may raise again.
+pub(crate) const COLLECTED_ERROR: &str = "error-may-be-collected";
+
 /// ENG-345: the blocker kind of an error a call raises only for a value that is not followed (the
 /// row's resource has the same name).
 pub(crate) const CALL_MAY_RAISE: &str = crate::engine::l4::capability_cone::CALL_MAY_RAISE;
@@ -1366,6 +1373,10 @@ fn evaluate_may_question(
     let (matching, may_raise): (Vec<usize>, Vec<usize>) = matching
         .into_iter()
         .partition(|&i| !is_call_may_raise(&entry.effects[i]));
+    // ENG-1134: nor is one that a collecting procedure may raise again above its trap.
+    let (matching, collected): (Vec<usize>, Vec<usize>) = matching
+        .into_iter()
+        .partition(|&i| collected_words(&entry.effects[i]).is_none());
 
     if !matching.is_empty() {
         return ProveResult {
@@ -1388,6 +1399,9 @@ fn evaluate_may_question(
     // Round 2: ... and, when a `Commit()` before the run ends the write,
     // that the callers set no `[CommitBehavior]` that stops it.
     oblg.trap_assumes_normal_commit = caught_notes().any(|n| n.trap_assumes_normal_commit);
+    oblg.collected_above = caught_notes()
+        .filter_map(|n| n.collected_above.clone())
+        .min();
 
     // G17b: writes whose table is real only if the caller passes a persistent
     // record. They rule out `no`, but they are no `yes` either. ENG-1104: unless every caller there
@@ -1450,6 +1464,7 @@ fn evaluate_may_question(
         && configured.is_empty()
         && lost.is_empty()
         && may_raise.is_empty()
+        && collected.is_empty()
         && obligations_clear(&oblg, witness_truncated)
     {
         return ProveResult {
@@ -1465,6 +1480,20 @@ fn evaluate_may_question(
     blockers.extend(unknown_table);
     blockers.extend(configured);
     blockers.extend(lost_blockers(entry, &lost, question));
+    blockers.extend(collected.iter().map(|&i| {
+        let at = &entry.effects[i].evidence;
+        ProveBlocker {
+            kind: COLLECTED_ERROR,
+            detail: collected_words(&entry.effects[i]).unwrap_or_default(),
+            anchor: Some(BlockerAnchor {
+                source_kind: at.source_kind.to_string(),
+                file: at.file.clone(),
+                line: at.line,
+                column: at.column,
+                excerpt: at.excerpt.clone(),
+            }),
+        }
+    }));
     blockers.extend(may_raise.iter().map(|&i| {
         let at = &entry.effects[i].evidence;
         // Behind a dependency's entry the anchor is the entry: name the call itself.
@@ -2292,6 +2321,7 @@ pub(crate) fn trap_words(
             "escapes on a route with no trap; caught on others (the {})",
             at.words()
         )),
+        Some(TrapVerdict::Collected { at, by }) => parts.push(at.collected_words(by)),
         Some(TrapVerdict::Caught(_)) | None => {}
     }
     if !n.collected_by.is_empty() {
@@ -2320,6 +2350,7 @@ pub(crate) fn trap_value(eff: &DigestEffectFull) -> Option<serde_json::Value> {
         }
         TrapVerdict::UnlessWritePending(at) => ("escapes-if-write-pending", at),
         TrapVerdict::SomeRoutes(at) => ("trapped-on-some-routes", at),
+        TrapVerdict::Collected { at, .. } => ("may-be-collected", at),
     };
     let mut m = serde_json::Map::new();
     m.insert("verdict".into(), verdict.into());
@@ -2415,7 +2446,12 @@ pub(crate) fn caught_line(effects: &[DigestEffectFull], types: &[&str]) -> Optio
     if let Some(first) = caught.first() {
         let at = caught_at(first)?;
         lines.push(format!(
-            "  caught on every route by a trap: {} (first: {} at {}, by the {}); not counted",
+            "  {}: {} (first: {} at {}, by the {}); not counted",
+            crate::engine::l5::traps::caught_words(
+                (caught.iter())
+                    .filter_map(|e| e.flow_notes.as_deref()?.collected_above.as_ref())
+                    .min()
+            ),
             sites_words(&caught),
             type_words(first),
             site(first),
@@ -2458,6 +2494,17 @@ pub(crate) fn caught_at(
 ) -> Option<&crate::engine::l5::literal_reach::TrapAt> {
     match eff.flow_notes.as_deref()?.trap.as_ref()? {
         crate::engine::l5::literal_reach::TrapVerdict::Caught(at) => Some(at),
+        _ => None,
+    }
+}
+
+/// ENG-1134: why an error row is neither caught nor known to escape
+/// ([`crate::engine::l5::literal_reach::TrapVerdict::Collected`]); `None` for any other row.
+fn collected_words(eff: &DigestEffectFull) -> Option<String> {
+    match eff.flow_notes.as_deref()?.trap.as_ref()? {
+        crate::engine::l5::literal_reach::TrapVerdict::Collected { at, by } => {
+            Some(at.collected_words(by))
+        }
         _ => None,
     }
 }
@@ -2675,6 +2722,16 @@ fn obligations_to_value(o: &ProveObligations) -> serde_json::Value {
     // also rest on a `Commit()` before the run ending the write.
     if o.trap_assumes_normal_commit {
         m.insert("assumesNoCommitBehaviorAtEntry".into(), true.into());
+    }
+    // ENG-1134 (additive): present only when an error left out as caught may be collectible.
+    match &o.collected_above {
+        Some(crate::engine::l5::traps::CollectedAbove::Loaded(by)) => {
+            m.insert("collectedAbove".into(), by.clone().into());
+        }
+        Some(crate::engine::l5::traps::CollectedAbove::NotFound) => {
+            m.insert("assumesNoCollectorAbove".into(), true.into());
+        }
+        None => {}
     }
     // ENG-10 (additive): present only when the root is a try function that
     // may run a refused write.
@@ -2945,8 +3002,10 @@ fn resolved_target(
 /// `payload.result.assumedCommitsNotIgnored` (`count`, `examples`, `kinds`) and the assumption
 /// `commits-not-ignored`; 2.23.0 was taken by the filtered document. 2.26.0 (ENG-1099):
 /// `assumedPageOpeners` is now `assumedUnseenCode`, with `kinds` (the count per kind) beside
-/// `count` and `examples`.
-pub const PROVE_SCHEMA_VERSION: &str = "2.26.0";
+/// `count` and `examples`. 2.28.0 (ENG-1122, ENG-1134, additive): the blocker kind
+/// `error-may-be-collected`, the trap verdict `may-be-collected` and the kinds
+/// `unloaded-app-opens-page` and `collects-errors-further-up` of `assumedUnseenCode`; 2.27.0 was taken by the filtered document.
+pub const PROVE_SCHEMA_VERSION: &str = "2.28.0";
 
 /// A filtered prove document's `schemaVersion` (agent-tasks E1, additive:
 /// `payload.filter`, `payload.slice`, slice-shaped evidence rows). An
@@ -2959,7 +3018,8 @@ pub const PROVE_SCHEMA_VERSION: &str = "2.26.0";
 /// 2.21.0: ENG-345's additions, as unfiltered 2.20.0.
 /// 2.23.0: ENG-322's keys, as unfiltered 2.22.0.
 /// 2.27.0: `assumedUnseenCode`, as unfiltered 2.26.0.
-pub const PROVE_SLICE_SCHEMA_VERSION: &str = "2.27.0";
+/// 2.29.0: what may be collected, as unfiltered 2.28.0.
+pub const PROVE_SLICE_SCHEMA_VERSION: &str = "2.29.0";
 
 /// Build the DocumentEnvelope<"prove", ProvePayload> as a serde_json::Value,
 /// then serialize with serialize_document_value (sorted keys, null-drop, trailing \n).
@@ -3624,12 +3684,17 @@ pub fn format_prove_human(
                     .filter(|e| is_call_may_raise(e))
                     .count();
                 left_out.push(format!(
-                    "{} caught on every route by a trap",
+                    "{} {}",
                     crate::engine::l5::routine_rollup::plural_some(
                         caught,
                         some,
                         "error site",
                         "error sites"
+                    ),
+                    crate::engine::l5::traps::caught_words(
+                        caught_rows(effects, caught_types(question))
+                            .filter_map(|e| e.flow_notes.as_deref()?.collected_above.as_ref())
+                            .min()
                     )
                 ));
             }
@@ -4498,6 +4563,7 @@ fn assumption_sentences(o: &ProveObligations) -> Vec<String> {
         o.trap_assumes_clean_entry,
         o.trap_assumes_normal_commit,
     ));
+    out.extend(o.collected_above.as_ref().map(|a| a.words()));
     out.extend(crate::engine::l5::traps::try_root_assumption(
         o.try_root_refusal,
     ));
@@ -5022,6 +5088,7 @@ fn prove_view(cx: &mut ViewCx<'_>, job: &ProveJob<'_>) -> Result<ProveRunResult,
             not_checked: Default::default(),
             trap_assumes_clean_entry: false,
             trap_assumes_normal_commit: false,
+            collected_above: None,
             try_root_refusal: false,
         };
         // G42: say WHY there is no answer (an `unknown` with no blocker read
@@ -5643,6 +5710,10 @@ pub(crate) fn filtered_result(
     // run, holds only if the root's callers have no write pending.
     oblg.trap_assumes_clean_entry |= slice.caught_assumes_clean_entry;
     oblg.trap_assumes_normal_commit |= slice.caught_assumes_normal_commit;
+    oblg.collected_above = crate::engine::l5::traps::CollectedAbove::first(
+        oblg.collected_above.take(),
+        slice.collected_above.clone(),
+    );
     let mut blockers: Vec<ProveBlocker> = Vec::new();
     if !slice.complete {
         blockers.push(ProveBlocker {
@@ -5926,6 +5997,11 @@ fn format_prove_slice_human(
     }
     lines.extend(human_lines(
         slice,
+        // A `yes` keeps no word of a held error in its obligations.
+        crate::engine::l5::traps::CollectedAbove::first(
+            result.obligations.collected_above.clone(),
+            slice.collected_above.clone(),
+        ),
         paths.cx,
         paths.root,
         paths.detail,

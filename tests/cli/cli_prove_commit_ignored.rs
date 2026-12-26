@@ -900,7 +900,8 @@ fn beside_an_app_without_source(what: &str, holds: &str, depends: bool, folder: 
     };
     let alone = asked(&own, &id, FIRM);
     assert_eq!(alone["answer"], "no", "{what}: {alone}");
-    add_app_without_source(&own, holds, depends);
+    let uses = depends.then_some((dd::DEP_GUID, "XBase"));
+    add_app_without_source(&own, holds, uses);
     let result = asked(&own, &id, FIRM);
     assert_eq!(result["answer"], want, "{what}: {result}");
     let blocked = result["blockedBy"].to_string();
@@ -911,13 +912,15 @@ fn beside_an_app_without_source(what: &str, holds: &str, depends: bool, folder: 
     );
 }
 
-/// Adds the app `YSym` without source, which holds `holds` and may depend on `XBase`, to the
+/// Adds the app `YSym` without source, which holds `holds` and may depend on the app `uses`, to the
 /// workspace `own` and its dependencies.
-fn add_app_without_source(own: &Path, holds: &str, depends: bool) {
-    let (sym, dep) = ("cccc7070-0000-0000-0000-000000000070", dd::DEP_GUID);
-    let on = format!(
-        r#"<Dependencies><Dependency Id="{dep}" Name="XBase" Publisher="probe" MinVersion="1.0.0.0" /></Dependencies>"#
-    );
+fn add_app_without_source(own: &Path, holds: &str, uses: Option<(&str, &str)>) {
+    let sym = "cccc7070-0000-0000-0000-000000000070";
+    let on = uses.map_or(String::new(), |(id, name)| {
+        format!(
+            r#"<Dependencies><Dependency Id="{id}" Name="{name}" Publisher="probe" MinVersion="1.0.0.0" /></Dependencies>"#
+        )
+    });
     crate::symbol_app::write_source_app(
         &own.join(".alpackages/probe_YSym_1.0.0.0.app"),
         sym,
@@ -928,7 +931,7 @@ fn add_app_without_source(own: &Path, holds: &str, depends: bool) {
  {holds}}}"#
         ),
         &[],
-        if depends { &on } else { "" },
+        &on,
     );
     let app = std::fs::read_to_string(own.join("app.json")).unwrap();
     let more = format!(
@@ -967,7 +970,9 @@ fn page_code_nobody_can_see_keeps_the_answer_open() {
             "codeunit 50190 \"CS Target\" {{ procedure R() var Lib: Codeunit \"Dep Lib\"; begin {body} end; }}\n"
         )
     };
-    let step = r#"page 50191 "CS Step" { trigger OnAfterGetCurrRecord() var T: Codeunit "CS Target"; begin T.R(); end; }"#;
+    // Opened by code that collects errors, so what an unread error may be decides.
+    let step = r#"page 50191 "CS Step" { trigger OnAfterGetCurrRecord() var T: Codeunit "CS Target"; begin T.R(); end; }
+        codeunit 50194 "CS Opener" { [ErrorBehavior(ErrorBehavior::Collect)] procedure Open() begin Page.RunModal(Page::"CS Step"); end; }"#;
     let ext = |base: &str| {
         format!(
             r#"pageextension 50192 "CS Ext" extends "{base}" {{ trigger OnClosePage() var T: Codeunit "CS Target"; begin T.R(); end; }}"#
@@ -989,6 +994,8 @@ fn page_code_nobody_can_see_keeps_the_answer_open() {
     let dep_page = |code: &str| format!("{DOES}\npage 11 \"Dep Page\" {{ {code} }}\n");
     let closes = r#"trigger OnQueryClosePage(How: Action): Boolean var Cust: Record Customer; begin Cust.Insert(); exit(true); end;"#;
     let (intercept, pending) = ("callers-intercept-errors", "callers-have-pending-writes");
+    let lib_app = (dd::DEP_GUID, "XBase");
+    let other_app = ("dddd7070-0000-0000-0000-000000000070", "ZOther");
     let mut wrong = Vec::new();
     for (what, code, lib, unread, question, want, named) in [
         (
@@ -1004,7 +1011,16 @@ fn page_code_nobody_can_see_keeps_the_answer_open() {
             "one that cannot subscribe",
             target("Lib.DoIt();") + step,
             DOES.to_string(),
-            Some((table, false)),
+            Some((table, None)),
+            intercept,
+            "no",
+            "",
+        ),
+        (
+            "one that uses another app only",
+            target("Lib.DoIt();") + step,
+            DOES.to_string(),
+            Some((table, Some(other_app))),
             intercept,
             "no",
             "",
@@ -1013,7 +1029,7 @@ fn page_code_nobody_can_see_keeps_the_answer_open() {
             "one that may subscribe",
             target("Lib.DoIt();") + step,
             DOES.to_string(),
-            Some((table, true)),
+            Some((table, Some(lib_app))),
             intercept,
             "unknown",
             "OnDoIt",
@@ -1022,7 +1038,7 @@ fn page_code_nobody_can_see_keeps_the_answer_open() {
             "a table's event",
             customer("Tmp.Insert();"),
             DOES.to_string(),
-            Some((table, true)),
+            Some((table, Some(lib_app))),
             intercept,
             "unknown",
             "Insert",
@@ -1040,7 +1056,7 @@ fn page_code_nobody_can_see_keeps_the_answer_open() {
             "a field's event",
             customer("Cust.Validate(\"No.\");"),
             DOES.to_string(),
-            Some((table, true)),
+            Some((table, Some(lib_app))),
             intercept,
             "unknown",
             "Validate",
@@ -1058,7 +1074,7 @@ fn page_code_nobody_can_see_keeps_the_answer_open() {
             "an interface it may implement",
             acts.clone(),
             face.clone(),
-            Some((table, true)),
+            Some((table, Some(lib_app))),
             intercept,
             "unknown",
             "another implementer of the interface",
@@ -1085,7 +1101,7 @@ fn page_code_nobody_can_see_keeps_the_answer_open() {
             "a base page it may extend",
             target("") + &ext("Dep Page"),
             dep_page(""),
-            Some((table, true)),
+            Some((table, Some(lib_app))),
             pending,
             "unknown",
             "Dep Page",
@@ -1094,7 +1110,7 @@ fn page_code_nobody_can_see_keeps_the_answer_open() {
             "its page as a part",
             target("") + own_page,
             DOES.to_string(),
-            Some((page, false)),
+            Some((page, None)),
             pending,
             "unknown",
             "Y Page",
@@ -1121,7 +1137,7 @@ fn page_code_nobody_can_see_keeps_the_answer_open() {
             "a base page without source",
             target("") + &ext("Y Page"),
             DOES.to_string(),
-            Some((page, false)),
+            Some((page, None)),
             pending,
             "unknown",
             "Y Page",
@@ -1130,8 +1146,24 @@ fn page_code_nobody_can_see_keeps_the_answer_open() {
         let root = tempfile::tempdir().unwrap();
         let own = root.path().join("ws");
         dd::write_own_lib(&own, &code, &lib);
-        if let Some((holds, depends)) = unread {
-            add_app_without_source(&own, holds, depends);
+        if let Some((holds, uses)) = unread {
+            if let Some((id, name)) = uses.filter(|&uses| uses == other_app) {
+                crate::symbol_app::write_source_app(
+                    &own.join(format!(".alpackages/probe_{name}_1.0.0.0.app")),
+                    id,
+                    name,
+                    "1.0.0.0",
+                    &format!(
+                        r#"{{"RuntimeVersion":"13.0","AppId":"{id}","Name":"{name}","Publisher":"probe","Version":"1.0.0.0"}}"#
+                    ),
+                    &[(
+                        "src/Z.al",
+                        "codeunit 60 \"Z Other\" { procedure Z() begin end; }\n",
+                    )],
+                    "",
+                );
+            }
+            add_app_without_source(&own, holds, uses);
         }
         let (got, blocked) = answer(&own, question);
         if got != want || !blocked.contains(named) {

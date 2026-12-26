@@ -11,6 +11,8 @@
 //! and not others escapes, and says which trap the other route crosses.
 //! `[ErrorBehavior(ErrorBehavior::Collect)]` collects a collectible error and
 //! raises it when the collecting procedure ends: it stays a `yes` and says so.
+//! Behind a trap below that procedure it is neither caught nor known to escape:
+//! `unknown` (ENG-1134).
 //!
 //! Every routine of one temp workspace is asked through the real binary; the
 //! unchecked twins are the controls (each trap's precondition is stated by
@@ -377,6 +379,10 @@ struct Ws {
 
 impl Ws {
     fn new() -> Ws {
+        Ws::of(SOURCE)
+    }
+
+    fn of(source: &str) -> Ws {
         let t = tempfile::tempdir().unwrap();
         let ws = t.path().join("ws");
         std::fs::create_dir_all(ws.join("src")).unwrap();
@@ -385,7 +391,7 @@ impl Ws {
             r#"{"id":"b7b7b7b7-0000-4000-8000-000000000023","name":"B7","publisher":"t","version":"1.0.0.0"}"#,
         )
         .unwrap();
-        std::fs::write(ws.join("src/Traps.al"), SOURCE).unwrap();
+        std::fs::write(ws.join("src/Traps.al"), source).unwrap();
         let inv = json(
             t.path(),
             &["fingerprint", "ws", "--inventory-only", "--format", "json"],
@@ -1041,5 +1047,555 @@ fn explain_and_digest_state_what_a_caught_error_assumes() {
         d["payload"]["entries"][0]["summary"]["assumesNoPendingWriteAtEntry"].is_null(),
         "{}",
         d["payload"]["entries"][0]["summary"]
+    );
+}
+
+/// ENG-1134: a collecting procedure above a trap. Measured on BC 28 (2026-12-25, a TryFunction and a
+/// checked `Codeunit.Run`): the collectible error is in its list although the trap caught it, and
+/// is raised when the procedure ends without clearing the list; a plain error stops at the trap.
+const COLLECT_AL: &str = r#"codeunit 50320 "Tc Raise"
+{
+    trigger OnRun()
+    begin
+        Raise();
+    end;
+
+    procedure Raise()
+    var
+        Info: ErrorInfo;
+    begin
+        Info.Message := 'x';
+        Info.Collectible(true);
+        Error(Info);
+    end;
+
+    [TryFunction]
+    procedure TryRaise()
+    begin
+        Raise();
+    end;
+
+    [TryFunction]
+    procedure TryPlain()
+    begin
+        Error('x');
+    end;
+
+    [TryFunction]
+    procedure TryCheck(Row: Record "Tc Row"; Info: ErrorInfo)
+    begin
+        Row.TestField(Name, Info);
+    end;
+
+    [TryFunction]
+    procedure TryCheckPlain(Row: Record "Tc Row")
+    begin
+        Row.TestField(Name);
+    end;
+
+    [ErrorBehavior(ErrorBehavior::Collect)]
+    procedure ByTry()
+    begin
+        if TryRaise() then;
+    end;
+
+    [ErrorBehavior(ErrorBehavior::Collect)]
+    procedure ByRun()
+    begin
+        if Codeunit.Run(Codeunit::"Tc Raise") then;
+    end;
+
+    [ErrorBehavior(ErrorBehavior::Collect)]
+    procedure ByCheck(Row: Record "Tc Row"; Info: ErrorInfo)
+    begin
+        if TryCheck(Row, Info) then;
+    end;
+
+    [ErrorBehavior(ErrorBehavior::Collect)]
+    procedure PlainByTry()
+    begin
+        if TryPlain() then;
+    end;
+
+    [ErrorBehavior(ErrorBehavior::Collect)]
+    procedure PlainByCheck(Row: Record "Tc Row")
+    begin
+        if TryCheckPlain(Row) then;
+    end;
+
+    [ErrorBehavior(ErrorBehavior::Collect)]
+    procedure NoTrap()
+    begin
+        Raise();
+    end;
+
+    procedure NobodyCollects()
+    begin
+        if TryRaise() then;
+    end;
+
+    procedure Middle()
+    begin
+        if TryRaise() then;
+    end;
+
+    [ErrorBehavior(ErrorBehavior::Collect)]
+    procedure RunsPage()
+    begin
+        Page.Run(Page::"Tc Run");
+    end;
+
+    procedure OfPage()
+    begin
+        if TryRaise() then;
+    end;
+
+    [ErrorBehavior(ErrorBehavior::Collect)]
+    procedure RunsInit()
+    begin
+        Page.Run(Page::"Tc Init");
+    end;
+
+    procedure OfInit()
+    begin
+        if TryRaise() then;
+    end;
+
+    [ErrorBehavior(ErrorBehavior::Collect)]
+    procedure OpensQuiet()
+    begin
+        Page.RunModal(Page::"Tc Quiet");
+    end;
+
+    procedure FarBelow()
+    begin
+        if TryRaise() then;
+    end;
+
+    [ErrorBehavior(ErrorBehavior::Collect)]
+    procedure RunsReport()
+    begin
+        Report.Run(Report::"Tc Report", false);
+    end;
+
+    [ErrorBehavior(ErrorBehavior::Collect)]
+    procedure RunsPlain()
+    begin
+        Page.Run(Page::"Tc Plain");
+    end;
+
+    procedure Shown()
+    begin
+        if TryRaise() then;
+    end;
+
+    procedure HeldAndPlain()
+    begin
+        if TryRaise() then;
+        Error('Stop');
+    end;
+
+    [ErrorBehavior(ErrorBehavior::Collect)]
+    procedure OpensModal()
+    begin
+        Page.RunModal(Page::"Tc Modal");
+    end;
+
+    procedure UnderModal()
+    begin
+        if TryRaise() then;
+    end;
+
+    procedure Between()
+    begin
+        LowMiddle();
+    end;
+
+    procedure LowMiddle()
+    begin
+        if TryRaise() then;
+    end;
+
+    procedure PlainMiddle()
+    begin
+        if TryPlain() then;
+    end;
+
+    [ErrorBehavior(ErrorBehavior::Collect)]
+    procedure AboveMiddle()
+    begin
+        Middle();
+        Between();
+        PlainMiddle();
+    end;
+
+    procedure CallsCollecting()
+    begin
+        ByTry();
+    end;
+
+    [TryFunction]
+    procedure TryCollecting()
+    begin
+        ByTry();
+    end;
+
+    procedure TrapAbove()
+    begin
+        if TryCollecting() then;
+    end;
+
+    [ErrorBehavior(ErrorBehavior::Collect)]
+    procedure CollectsAboveThatTrap()
+    begin
+        if TryCollecting() then;
+    end;
+}
+
+page 50324 "Tc Run"
+{
+    trigger OnOpenPage()
+    var
+        Raise: Codeunit "Tc Raise";
+    begin
+        Raise.OfPage();
+    end;
+}
+
+page 50327 "Tc Init"
+{
+    trigger OnInit()
+    var
+        Raise: Codeunit "Tc Raise";
+    begin
+        Raise.OfInit();
+    end;
+}
+
+page 50328 "Tc Quiet"
+{
+}
+
+codeunit 50329 "Tc Quiet Sub"
+{
+    [EventSubscriber(ObjectType::Page, Page::"Tc Quiet", 'OnOpenPageEvent', '', false, false)]
+    local procedure Opened()
+    begin
+        Page.Run(Page::"Tc Far");
+    end;
+}
+
+page 50330 "Tc Far"
+{
+    trigger OnOpenPage()
+    var
+        Raise: Codeunit "Tc Raise";
+    begin
+        Raise.FarBelow();
+    end;
+}
+
+page 50331 "Tc Shows"
+{
+    [ErrorBehavior(ErrorBehavior::Collect)]
+    procedure ShowsPage()
+    begin
+        Page.Run(Page::"Tc Shown");
+    end;
+}
+
+page 50332 "Tc Shown"
+{
+    trigger OnOpenPage()
+    var
+        Raise: Codeunit "Tc Raise";
+    begin
+        Raise.Shown();
+    end;
+}
+
+page 50333 "Tc Plain"
+{
+    trigger OnOpenPage()
+    var
+        Raise: Codeunit "Tc Raise";
+    begin
+        Raise.PlainByTry();
+    end;
+}
+
+report 50334 "Tc Report"
+{
+    trigger OnPostReport()
+    begin
+        Page.Run(Page::"Tc Shown");
+    end;
+}
+
+page 50325 "Tc Modal"
+{
+    trigger OnOpenPage()
+    begin
+        Page.Run(Page::"Tc Under");
+    end;
+}
+
+page 50326 "Tc Under"
+{
+    trigger OnOpenPage()
+    var
+        Raise: Codeunit "Tc Raise";
+    begin
+        Raise.UnderModal();
+    end;
+}
+
+table 50321 "Tc Row"
+{
+    fields { field(1; Code; Code[20]) { } field(2; Name; Text[50]) { } }
+}
+"#;
+
+#[test]
+fn a_trap_below_a_collecting_procedure_does_not_end_a_collectible_error() {
+    let ws = Ws::of(COLLECT_AL);
+    let kind = "error-may-be-collected";
+    let mut wrong = Vec::new();
+    for (routine, want) in [
+        ("ByTry", "unknown"),
+        ("ByRun", "unknown"),
+        ("ByCheck", "unknown"),
+        ("CallsCollecting", "unknown"),
+        // Not measured: a second collecting procedure, above the trap over the first.
+        ("CollectsAboveThatTrap", "unknown"),
+        ("PlainByTry", "no"),
+        ("PlainByCheck", "no"),
+        ("NobodyCollects", "no"),
+        ("Middle", "no"),
+        ("PlainMiddle", "no"),
+        ("AboveMiddle", "unknown"),
+        // `Page.Run` counts as `Page.RunModal` does: what may open while the procedure waits was not
+        // measured.
+        ("RunsInit", "unknown"),
+        ("OfInit", "no"),
+        ("OpensQuiet", "unknown"),
+        ("FarBelow", "no"),
+        ("ShowsPage", "unknown"),
+        ("RunsReport", "unknown"),
+        ("RunsPlain", "no"),
+        ("RunsPage", "unknown"),
+        ("OfPage", "no"),
+        ("OpensModal", "unknown"),
+        ("UnderModal", "no"),
+        // The trap above the collecting procedure catches what it raises as it ends.
+        ("TrapAbove", "no"),
+        ("NoTrap", "yes"),
+    ] {
+        for extra in [&[][..], &["--op", "Error"][..], &["--op", "TestField"][..]] {
+            // The filter asks for the routine's own error only.
+            let check = routine.ends_with("Check");
+            if extra.last().is_some_and(|op| (*op == "TestField") != check) {
+                continue;
+            }
+            let r = &ws.prove(routine, extra)["result"];
+            let named = r["blockedBy"].as_array().is_some_and(|b| {
+                b.iter().any(|b| {
+                    // With a filter the reasons are only counted.
+                    b["kind"] == kind
+                        && (!extra.is_empty()
+                            || b["detail"]
+                                .as_str()
+                                .is_some_and(|d| d.contains("collects it")))
+                })
+            });
+            if routine == "RunsPage"
+                && extra.is_empty()
+                && !r.to_string().contains("(if the page that Page.Run(Page::")
+            {
+                wrong.push(format!("{routine} names no page: {r}"));
+            }
+            if r["answer"] != want || named != (want == "unknown") {
+                wrong.push(format!(
+                    "{routine} {extra:?}: {} named {named}, not {want}: {}",
+                    r["answer"], r["blockedBy"]
+                ));
+            }
+        }
+        // The error leaves the routine, or may: no other answer may say that a trap holds it.
+        let id = ws.id(routine);
+        let explain = human(
+            &ws.root,
+            &["explain", "ws", "--routine", id, "--format", "human"],
+        );
+        let digest = json(
+            &ws.root,
+            &["digest", "ws", "--routine", id, "--format", "json"],
+        );
+        let caught = explain.contains("on every route by a trap");
+        let errors = digest["payload"]["entries"][0]["summary"]["caughtErrors"]
+            .as_u64()
+            .unwrap_or(0);
+        // `ByRun`: the checked run's own error stays caught (ENG-22); `AboveMiddle`: the plain one.
+        let held = want == "no" || ["ByRun", "AboveMiddle"].contains(&routine);
+        if caught != held || (errors > 0) != held {
+            wrong.push(format!(
+                "{routine}: caught in explain {caught}, in digest {errors}, not {held}\n{explain}"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    // Also beside an error that does leave.
+    for extra in [&[][..], &["--op", "Error"][..]] {
+        let text = prove_human(&ws, "HeldAndPlain", extra);
+        assert!(text.contains("held on every route by a trap"), "{text}");
+        assert!(!text.contains("caught on every route"), "{text}");
+    }
+    // A routine between the trap and a collecting procedure raises nothing itself. The answer says who
+    // collects the error, and assumes nobody does only where no loaded procedure is known to.
+    let assumes =
+        "assumes no procedure collects errors above this routine that this answer does not follow";
+    let brief = "assumes no procedure above that it does not follow collects errors";
+    for (routine, by, assumed) in [
+        ("Middle", Some("AboveMiddle"), false),
+        ("LowMiddle", Some("AboveMiddle"), false),
+        ("NobodyCollects", None, true),
+        ("UnderModal", Some("OpensModal"), false),
+        ("OfInit", Some("RunsInit"), false),
+        ("OfPage", Some("RunsPage"), false),
+        ("FarBelow", Some("OpensQuiet"), false),
+        ("PlainMiddle", None, false),
+    ] {
+        let id = ws.id(routine);
+        for extra in [&[][..], &["--op", "Error"][..]] {
+            let o = &ws.prove(routine, extra)["result"]["obligations"];
+            let named = o["collectedAbove"].as_str().unwrap_or("");
+            let start = by.map_or(String::new(), |n| format!("{n} ("));
+            assert_eq!(named.is_empty(), by.is_none(), "{routine}: {o}");
+            assert!(named.starts_with(&start), "{routine}: {o}");
+            // Over a `Page.Run` the name says what nobody measured.
+            let open = ["OfPage", "OfInit", "UnderModal", "FarBelow"].contains(&routine);
+            assert_eq!(named.contains("was not measured"), open, "{routine}: {o}");
+            assert_eq!(
+                o["assumesNoCollectorAbove"] == true,
+                assumed,
+                "{routine}: {o}"
+            );
+        }
+        let mut texts = vec![prove_human(&ws, routine, &[])];
+        for what in ["explain", "digest"] {
+            texts.push(human(
+                &ws.root,
+                &[what, "ws", "--routine", id, "--format", "human"],
+            ));
+        }
+        for what in ["explain", "digest"] {
+            let v = json(&ws.root, &[what, "ws", "--routine", id, "--format", "json"]).to_string();
+            assert_eq!(
+                v.contains("\"collectedAbove\""),
+                by.is_some(),
+                "{routine} {what}"
+            );
+            assert_eq!(
+                v.contains("\"assumesNoCollectorAbove\""),
+                assumed,
+                "{routine} {what}"
+            );
+        }
+        for (i, text) in texts.into_iter().enumerate() {
+            let assumes = if i == 0 { assumes } else { brief };
+            let line = (text.lines()).find(|l| l.contains("above it collects errors"));
+            assert_eq!(line.is_some(), by.is_some(), "{routine}: {text}");
+            if let (Some(l), Some(n)) = (line, by) {
+                assert!(l.contains(&format!("but {n} (")), "{routine}: {text}");
+            }
+            assert_eq!(text.contains(assumes), assumed, "{routine}: {text}");
+            assert_eq!(
+                text.contains("caught on every route by a trap"),
+                by.is_none() && !assumed,
+                "{routine}: {text}"
+            );
+        }
+    }
+}
+
+/// ENG-1122: a lookup page with no run trigger is opened by `Page.RunModal(0, Rec)`; what its button
+/// and field do is a later step of the user, no effect of the call.
+#[test]
+fn a_lookup_pages_button_does_not_run_inside_the_call_that_opens_it() {
+    let ws = Ws::of(
+        r#"table 50321 "Tc Row"
+{
+    LookupPageId = "Tc Rows";
+    fields { field(1; Code; Code[20]) { } }
+}
+page 50322 "Tc Rows"
+{
+    SourceTable = "Tc Row";
+    layout { area(Content) { field(Code; Rec.Code) { trigger OnValidate() begin Commit(); Error('Stop'); end; } } }
+    actions { area(Processing) { action(Go) { trigger OnAction() begin Commit(); Error('Stop'); end; } } }
+}
+codeunit 50323 "Tc Look"
+{
+    procedure Look()
+    var
+        Row: Record "Tc Row";
+    begin
+        Page.RunModal(0, Row);
+    end;
+}
+"#,
+    );
+    let id = ws.id("Look");
+    for question in ["may-commit", "throws-error"] {
+        let v = json(&ws.root, &["prove", "ws", id, question, "--format", "json"]);
+        let r = &v["payload"]["result"];
+        assert_eq!(
+            r["evidence"].as_array().map_or(0, Vec::len),
+            0,
+            "{question}: {r}"
+        );
+        assert_ne!(r["answer"], "yes", "{question}: {r}");
+    }
+    let explain = human(
+        &ws.root,
+        &[
+            "explain",
+            "ws",
+            "--routine",
+            id,
+            "--detail",
+            "--format",
+            "human",
+        ],
+    );
+    for own in ["OnAction", "OnValidate", "Stop"] {
+        assert!(!explain.contains(own), "{own}: {explain}");
+    }
+}
+
+/// An error beyond a call into another app has no kind of its own there, so it may be collectible.
+#[test]
+fn an_error_beyond_a_dependency_call_may_be_collected() {
+    let t = tempfile::tempdir().unwrap();
+    let al = DEP_TRAP_AL.replace(
+        "    procedure Guarded()",
+        "    [ErrorBehavior(ErrorBehavior::Collect)]\n    procedure Guarded()",
+    );
+    assert_ne!(al, DEP_TRAP_AL);
+    crate::dep_dispatch_fixture::write_own(t.path(), &al);
+    let args = [
+        "prove",
+        ".",
+        "Codeunit \"Ws Trap\"::Guarded",
+        "throws-error",
+        "--deterministic",
+    ];
+    let r = json(t.path(), &args)["payload"]["result"].clone();
+    assert_eq!(r["answer"], "unknown", "{r}");
+    assert!(
+        r["blockedBy"]
+            .to_string()
+            .contains("error-may-be-collected"),
+        "{r}"
     );
 }

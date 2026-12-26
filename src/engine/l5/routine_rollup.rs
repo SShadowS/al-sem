@@ -1752,6 +1752,8 @@ pub struct RollupTotals {
     /// B7 review round 2: what leaving the caught rows out assumes
     /// ([`RoutineRollup::caught_assumes`]).
     pub caught_assumes: (bool, bool),
+    /// ENG-1134: who may collect an error left out as caught.
+    pub collected_above: Option<crate::engine::l5::traps::CollectedAbove>,
     pub gaps_workspace: usize,
     pub gaps_dependency: usize,
     pub gaps_not_placed: usize,
@@ -1974,6 +1976,16 @@ impl RollupTotals {
         if self.caught_assumes.1 {
             v["assumesNoCommitBehaviorAtEntry"] = json!(true);
         }
+        // ENG-1134 (additive, as prove's `obligations`).
+        match &self.collected_above {
+            Some(crate::engine::l5::traps::CollectedAbove::Loaded(by)) => {
+                v["collectedAbove"] = json!(by);
+            }
+            Some(crate::engine::l5::traps::CollectedAbove::NotFound) => {
+                v["assumesNoCollectorAbove"] = json!(true);
+            }
+            None => {}
+        }
         if self.entry_points_partial {
             v["entryPoints"]["atLeast"] = json!(true);
         }
@@ -2119,13 +2131,14 @@ impl RollupTotals {
         let some = self.caught_for_some_values;
         let caught = if self.caught_errors + some > 0 {
             format!(
-                "; {} caught on every route by a trap",
+                "; {} {}",
                 plural_some(
                     self.caught_errors + some,
                     some,
                     "error place",
                     "error places"
-                )
+                ),
+                crate::engine::l5::traps::caught_words(self.collected_above.as_ref())
             )
         } else {
             String::new()
@@ -2516,6 +2529,8 @@ pub struct RoutineRollup {
     /// they set no `[CommitBehavior]` that stops a `Commit()` the ruling
     /// relies on): [`crate::engine::l5::traps::entry_assumption`].
     pub caught_assumes: (bool, bool),
+    /// ENG-1134: who may collect an error left out as caught.
+    pub collected_above: Option<crate::engine::l5::traps::CollectedAbove>,
     /// Per kind family: crossing indices.
     pub kind_crossings: BTreeMap<&'static str, Vec<usize>>,
     pub gaps: GapCounts,
@@ -2552,6 +2567,10 @@ impl RoutineRollup {
         if let Some(n) = e.flow_notes.as_deref() {
             self.caught_assumes.0 |= n.trap_assumes_clean_entry;
             self.caught_assumes.1 |= n.trap_assumes_normal_commit;
+            self.collected_above = crate::engine::l5::traps::CollectedAbove::first(
+                self.collected_above.take(),
+                n.collected_above.clone(),
+            );
         }
     }
 
@@ -3071,6 +3090,7 @@ impl RoutineRollup {
             caught_for_some_values: caught_some,
             not_raised: self.not_raised.len(),
             caught_assumes: self.caught_assumes,
+            collected_above: self.collected_above.clone(),
             entry_points_partial: false,
             events: self.events_ws.len() + self.events_beyond.len(),
             events_in_workspace: self.events_ws.len(),
@@ -3692,7 +3712,11 @@ pub fn header_facts(
 #[must_use]
 pub fn caught_assumptions(r: &RoutineRollup) -> Option<String> {
     let (clean, commit) = r.caught_assumes;
-    crate::engine::l5::traps::entry_assumption(clean, commit)
+    let entry = crate::engine::l5::traps::entry_assumption(clean, commit);
+    let all: Vec<String> = (entry.into_iter())
+        .chain(r.collected_above.as_ref().map(|a| a.brief()))
+        .collect();
+    (!all.is_empty()).then(|| all.join("; "))
 }
 
 /// The JSON `coverage.assumptions` labels of one root: `loaded-program`,
@@ -3705,6 +3729,9 @@ pub fn coverage_assumption_labels(r: &RoutineRollup) -> Vec<&'static str> {
         if r.caught_assumes.1 {
             out.push("no-commit-behavior-at-entry");
         }
+    }
+    if r.collected_above == Some(crate::engine::l5::traps::CollectedAbove::NotFound) {
+        out.push("no-collector-above");
     }
     out
 }
@@ -5254,9 +5281,14 @@ pub fn kind_lines(r: &RoutineRollup, entry: &DigestEntryFull, o: RenderOpts) -> 
         let what = if by_arm {
             format!("errors that may leave {ONLY_CONFIGURED} (code holds them)")
         } else {
-            format!("errors caught on every route by a trap ({leave})")
+            let held = crate::engine::l5::traps::caught_words(r.collected_above.as_ref());
+            format!("errors {held} ({leave})")
         };
-        out.push(format!("{what}: {n}: {}", folded_places(places, o)));
+        out.push(if by_arm && places.len() > caps::PATHED_ROWS && !o.detail {
+            format!("{what}: {n} ({} lists them)", o.detail_input())
+        } else {
+            format!("{what}: {n}: {}", folded_places(places, o))
+        });
     }
     out
 }
