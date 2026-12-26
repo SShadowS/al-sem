@@ -507,6 +507,25 @@ All of these are in 3.1.0 too.
 - **Known limits:** page extensions still read the global, and so does a page whose source table is not known. The
   same goes for an element of a global array, and for a global before the dot (`Buffer.Insert()`).
 
+### Fixed (ENG-1138: a subscriber that is also called directly counted as handed only temporary records)
+
+- When every raise of a `local` event passes a temporary record, `alsem` takes the record its subscriber gets for
+  temporary, so the subscriber's writes on it are no writes to the database. It did so too when other code calls the
+  subscriber itself with a stored record. `prove <caller> writes-table:<table>` then said a firm `no`, and
+  `callers-have-pending-writes` said `no` for what the subscriber calls after its write. Both now say `yes`.
+- An `#if` can pick the event of a subscriber. When one of the two events was raised only with temporary records,
+  `prove` also said `no` for a routine that raises the other one with a stored record. It now says `yes`.
+- The record now counts as temporary only while nothing else can run the subscriber: it subscribes to no other event, no
+  call reaches it, and none that does not resolve or holds an `#if` could. The routine that raises the event is judged as
+  before.
+- `alsem` leaves out dependency code that the workspace never reaches, and does not see every call in it. So a
+  dependency's subscriber must be `local` too. For one that is not, the answer goes from `no` to `unknown`, also when
+  nothing calls it.
+- **Known limits:** what such a call passes is not asked, so for a subscriber that is only ever called with temporary
+  records the answer goes from `no` to `unknown` too. Not seen, so the answer can still be a wrong `no`: a call from an app
+  that is not loaded or loaded without source, and a call that does not resolve, in dependency code the workspace never
+  reaches, which runs the workspace's own subscriber through an interface.
+
 ### Fixed (ENG-1099: an app loaded without source may open a page by its number)
 
 - `prove callers-intercept-errors --no-dependents` said `no` for page code although our code hands the page's

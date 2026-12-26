@@ -282,6 +282,7 @@ mod cli_eng1068_missing_apps_in_header;
 mod cli_eng1074_guard_or_manual;
 mod cli_eng1091_event_raises_not_seen;
 mod cli_eng1092_temporary_table_event;
+mod cli_eng1138_subscriber_called_directly;
 mod cli_eng10_write_in_try;
 mod cli_eng1100_checked_calls;
 mod cli_eng1113_runtime_package_attributes;
