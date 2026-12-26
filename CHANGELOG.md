@@ -423,6 +423,19 @@ All of these are in 3.1.0 too.
   `digest` left the effect out, `policy check` could not see it, and d48 (HTTP or file work in a loop) stayed
   silent. Every letter case now counts, and the effect names the verb in the usual one (`Post` for `C.POST(…)`).
 
+### Changed (reading AL source takes less CPU)
+
+- After tree-sitter has parsed a file, one walk now copies its tree into a flat array, and tree-sitter's tree is
+  dropped. The step that turns a tree into our own form (the lowerer) reads that array. Before, it asked tree-sitter
+  for the same children, fields and positions again and again, and each time tree-sitter searched for them. No answer
+  changes.
+- On one large extension and its dependencies, IR cache off: CPU x0.85 for `alsem analyze` (median of 7 pairs, x0.76
+  to x0.89) and for one `alsem prove` question (x0.78 to x1.00). Peak memory stays the same. Only files that are
+  parsed get cheaper: when the IR cache already holds the dependencies, as in every later run of the same installed
+  `alsem`, only the workspace's own files gain.
+- A source file of 4 GiB or more now stops the program with a message. Its size did not fit tree-sitter's 32-bit
+  offsets before either, but nothing said so.
+
 ### Changed (less memory: a dependency's syntax trees go as soon as they are read)
 
 - A command that builds the cross-app model once (`analyze`, `prove`, `digest`, ...) kept the syntax trees of every

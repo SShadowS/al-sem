@@ -13,7 +13,7 @@
 //! tree-sitter. No `tree_sitter::*` type (or raw grammar kind) ever crosses this
 //! boundary — callers see only [`SymbolProperties`].
 
-use crate::raw::{FieldName, RawKind, RawNode};
+use crate::raw::{FieldName, FlatTree, RawKind, RawNode};
 
 /// Which declaration kind to look up.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -48,11 +48,6 @@ pub fn lookup_symbol_properties(
     kind: SymbolDeclKind,
     target_name: &str,
 ) -> Option<SymbolProperties> {
-    let mut parser = tree_sitter::Parser::new();
-    parser
-        .set_language(&crate::language::language())
-        .expect("load AL grammar");
-    let tree = parser.parse(source, None)?;
     // An action is what the lowerer's `ObjectDecl::actions` holds (one shared
     // test), so this lookup and the IR agree on which declarations are actions.
     let want: fn(RawKind) -> bool = match kind {
@@ -60,8 +55,8 @@ pub fn lookup_symbol_properties(
         SymbolDeclKind::Action => crate::lower::is_action_declaration,
     };
     let target = clean_name(target_name);
-    let root = RawNode::new(tree.root_node());
-    let decl = find_named_decl(root, want, &target, source)?;
+    let tree = FlatTree::parse(source);
+    let decl = find_named_decl(tree.root(), want, &target, source)?;
     Some(extract_properties(
         decl,
         source,

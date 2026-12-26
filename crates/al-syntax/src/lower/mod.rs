@@ -13,7 +13,7 @@ use crate::ir::{
     RoutineDecl, RoutineKind, SourceComment, Stmt, StmtId, StmtKind, SyntaxIssue, TypeOp, UnaryOp,
     VarDecl,
 };
-use crate::raw::{FieldName, RawKind, RawNode};
+use crate::raw::{FieldName, FlatTree, RawKind, RawNode};
 
 /// Maximum AL syntactic nesting depth (statement or expression) the statement/
 /// expression lowerer will descend into via ordinary recursion.
@@ -281,12 +281,8 @@ fn comment_nodes<'t>(root: RawNode<'t>, source: &str) -> Vec<RawNode<'t>> {
 /// files run it (`al_syntax` tests, `lib_cdo`).
 #[doc(hidden)]
 pub fn scan_oracle_disagreements(source: &str) -> Vec<String> {
-    let mut parser = tree_sitter::Parser::new();
-    parser
-        .set_language(&crate::language::language())
-        .expect("load AL grammar");
-    let tree = parser.parse(source, None).expect("a parse");
-    let root = RawNode::new(tree.root_node());
+    let tree = FlatTree::parse(source);
+    let root = tree.root();
     let mut bad = Vec::new();
     // The `SourceComment`s themselves (text, block, own line, origin with its kind id).
     let (new, old) = (
@@ -6518,12 +6514,8 @@ mod tests {
     /// many nodes hold a build-varying preproc node. `walk_on_errors` sets the fallback as
     /// `lower_file` does (a file with parse errors walks); `false` forces the range lookup.
     fn oracle_check_with(src: &str, walk_on_errors: bool) -> (Vec<String>, usize) {
-        let mut parser = tree_sitter::Parser::new();
-        parser
-            .set_language(&crate::language::language())
-            .expect("load AL grammar");
-        let tree = parser.parse(src, None).expect("a parse");
-        let root = super::RawNode::new(tree.root_node());
+        let tree = super::FlatTree::parse(src);
+        let root = tree.root();
         super::PREPROC_WALK.with(|f| f.set(walk_on_errors && root.has_error()));
         super::PREPROC_RANGES.with(|s| *s.borrow_mut() = super::preproc_ranges(root, src));
         let (mut bad, mut holding) = (Vec::new(), 0);
@@ -6860,7 +6852,8 @@ page 50100 \"Run Shapes\"
             "precondition: the root's trailing gap ({last_child_end}, {:?})",
             top.byte_range()
         );
-        let mut leaves = super::RawNode::new(top).leaf_locator();
+        let flat = super::FlatTree::parse(&src);
+        let mut leaves = flat.root().leaf_locator();
         for p in decls_end + 1..decls_end + 1001 {
             assert!(leaves.leaf_at(p).is_none(), "{p} lies in the gap");
         }
@@ -6882,12 +6875,8 @@ page 50100 \"Run Shapes\"
         src.push_str(
             "codeunit 50105 \"Wide\"\n{\n    procedure P() // x\n    begin\n    end;\n}\n",
         );
-        let tree = {
-            let mut p = tree_sitter::Parser::new();
-            p.set_language(&crate::language::language()).unwrap();
-            p.parse(&src, None).unwrap()
-        };
-        let root = super::RawNode::new(tree.root_node());
+        let tree = super::FlatTree::parse(&src);
+        let root = tree.root();
         let best = |f: &dyn Fn() -> usize| {
             (0..5)
                 .map(|_| {
