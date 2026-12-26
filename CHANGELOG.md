@@ -9,18 +9,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Breaking, read first: builds and programs that use alsem's output
 
-**A build that runs `alsem analyze --fail-on high` (or `critical`) now passes when it should not.** Only
-`d2-event-fanout-in-loop` still reports `high`, and nothing reports `critical` (ENG-1023). `--fail-on medium` alone is not
-enough: a plain run now does 9 checks, not 40, and most checks that could report `high` in alsem 3.1.0 are not among
-them. alsem doesn't tell you which: with `--fail-on high`, stderr (and `diagnostics` in the JSON) only says that no check
-but d2 can report `high`; with `critical` it says that no check can reach that level and advises `--fail-on medium`; and
-with `--fail-on medium` it says nothing about it. To get a working gate back, name those checks and accept what is there
-today:
+**A build that runs `alsem analyze --fail-on high` (or `critical`) now stops with exit code 3** (ENG-1154), unless
+`--detector` or `--preset` names a check that can report that level. Only `d2-event-fanout-in-loop` still reports `high`,
+and nothing reports `critical` (ENG-1023), so such a build could pass when it should not. Nothing is analyzed, and
+stderr has the two commands that give a working gate: one to accept what the checks find today, one for the build.
+
+- If the build names checks, the commands keep them. If not, they name the 13 checks that a plain run of alsem 3.1.0 did
+  and that could report `high` or `critical`. Two are missing: `d53-ignored-tryfunction-result` is gone, since what it
+  reported was not a fault, and `d13-cross-app-internal-call` finds nothing in code that compiles (ENG-1085).
+- The new gate is stricter: it also stops on a new finding of these checks that 3.1.0 called `medium`. alsem no longer
+  tells the two apart.
+
+**A build that runs `alsem analyze --fail-on medium` can pass where it failed before, and alsem doesn't say so:** a plain
+run now does 9 checks, not 40. To keep every check that a plain run of 3.1.0 did and that can report `medium`, name them:
 
 1. Once, and commit `alsem-baseline.json`:
 
    ```bash
-   CHECKS=d1-db-op-in-loop,d2-event-fanout-in-loop,d7-recursive-event-expansion,d10-self-modifying-loop,d16-obsolete-routine-call,d33-unfiltered-bulk-write,d34-commit-in-loop,d35-commit-in-event-subscriber,d38-subscriber-to-obsolete-event,d41-transitive-filter-loss,d43-event-ishandled-skip,d52-bulk-write-param-no-temp-guard,d55-event-publish-in-loop
+   CHECKS=d1-db-op-in-loop,d2-event-fanout-in-loop,d3-missing-setloadfields,d4-repeated-lookup-in-loop,d7-recursive-event-expansion,d10-self-modifying-loop,d11-modify-without-get,d16-obsolete-routine-call,d21-read-without-load,d22-flowfield-without-calcfields,d29-subscriber-modify-on-event-record,d33-unfiltered-bulk-write,d34-commit-in-loop,d34-commit-in-callee,d35-commit-in-event-subscriber,d37-validate-without-persist,d38-subscriber-to-obsolete-event,d39-record-left-dirty-across-chain,d41-transitive-filter-loss,d43-event-ishandled-skip,d44-event-multi-subscriber-overlap,d52-bulk-write-param-no-temp-guard,d54-publish-in-tryfunction-cone,d55-event-publish-in-loop,d56-clone-before-write-in-loop,d57-singleinstance-growing-state,d58-query-filter-after-open,d59-integrationevent-var-boolean-guard,d60-upgrade-loop-should-be-datatransfer
    alsem analyze <workspace> --detector $CHECKS --baseline alsem-baseline.json --update-baseline
    ```
 
@@ -30,20 +36,15 @@ today:
    alsem analyze <workspace> --detector $CHECKS --baseline alsem-baseline.json --fail-on medium
    ```
 
-- These are the checks that a plain run of alsem 3.1.0 did and that could report `high` or `critical`.
-  Two are missing: `d53-ignored-tryfunction-result` is gone, since what it reported was not a fault, and
-  `d13-cross-app-internal-call` finds nothing in code that compiles (ENG-1085).
-- The gate is stricter than before: it also stops on a new finding of these checks that 3.1.0 called `medium`. alsem no
-  longer tells the two apart.
-- **Did your build use `--fail-on medium`?** Then use this longer list in both steps. It adds the checks that gave at most
-  `medium` in alsem 3.1.0: 14 that a plain run no longer does, and d29 and d60, which it still does but which must be
-  named here too, since `--detector` runs only what it names. All of them can still report `medium`.
+For both kinds of build:
 
-  ```bash
-  CHECKS=d1-db-op-in-loop,d2-event-fanout-in-loop,d3-missing-setloadfields,d4-repeated-lookup-in-loop,d7-recursive-event-expansion,d10-self-modifying-loop,d11-modify-without-get,d16-obsolete-routine-call,d21-read-without-load,d22-flowfield-without-calcfields,d29-subscriber-modify-on-event-record,d33-unfiltered-bulk-write,d34-commit-in-loop,d34-commit-in-callee,d35-commit-in-event-subscriber,d37-validate-without-persist,d38-subscriber-to-obsolete-event,d39-record-left-dirty-across-chain,d41-transitive-filter-loss,d43-event-ishandled-skip,d44-event-multi-subscriber-overlap,d52-bulk-write-param-no-temp-guard,d54-publish-in-tryfunction-cone,d55-event-publish-in-loop,d56-clone-before-write-in-loop,d57-singleinstance-growing-state,d58-query-filter-after-open,d59-integrationevent-var-boolean-guard,d60-upgrade-loop-should-be-datatransfer
-  ```
-
+- `d10-self-modifying-loop` reports less than in 3.1.0. What it only suspects, because al-sem can't see the loop's order,
+  the code that runs or the fields that change, is now in `d10-key-unknown`, `d10-writes-unseen` and
+  `d10-writes-unknown`. The lists leave these three out; add them to `--detector` if your build should stop on them too.
 - Write a baseline file from alsem 3.1.0 again: every d1 finding has a new fingerprint (ENG-1024).
+
+`alsem diff` still takes every `--fail-on` level. Only its new view of raised events (`--entry`, `--entry-kind`, `--raises`)
+refuses `high` and `critical`, with exit code 2, since it reports `medium` at most (ENG-1164).
 
 **A run that passed can now fail.** `alsem policy check` ends with exit code 1 when an entry of `roots.config.json` is
 wrong (ENG-1108). Every command stops when the workspace declares one object twice outside `#if`; `analyze` ends with
@@ -241,6 +242,13 @@ keeps its number: no new field, only a new reason in a coverage's `reasons`.
   3.1.0 did and that could report `high` or `critical` then, without d53, which is gone, and d13, which finds nothing in
   code that compiles.
 - `--fail-on medium` and lower, and `--min-severity`, work as before. `analyze --help` lists the exit codes.
+
+### Changed (ENG-1164: `diff --entry --fail-on high` is refused)
+
+- With `--entry`, `--entry-kind` or `--raises`, `alsem diff` reports `medium` at most, so `--fail-on high` or `critical`
+  passed whatever had changed. It now ends with exit code 2 before anything is built, and says to use
+  `--fail-on medium`. A finding at or above the level still ends with 1; `diff --help` says what else does.
+- The plain `alsem diff` can report `high` and `critical`, and takes both levels as before.
 
 ### Fixed (ENG-1126: what a page runs when code saves its row)
 
