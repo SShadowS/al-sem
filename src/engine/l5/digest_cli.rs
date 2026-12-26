@@ -26,7 +26,7 @@ use crate::engine::gate::format_json::{
     serialize_normalized_value, sort_and_drop_nulls, sort_keys_keep_nulls,
 };
 use crate::engine::gate::run::analyzer_diagnostics_of_view;
-use crate::engine::l4::combined_graph::SOURCE_LOST;
+use crate::engine::l4::combined_graph::{SOURCE_LOST, STATEMENT_VARIES_BY_BUILD};
 use crate::engine::l4::effect_lattice::TempStateKind;
 use crate::engine::l4::effect_query_cli::{OwnerIndex, temp_state_str};
 use crate::engine::l4::effect_store::SummaryBundle;
@@ -1891,6 +1891,23 @@ pub struct UnresolvedCone {
     /// ENG-1126: the procedures that may change a page's row before a save in the cone, which is
     /// undecided because of them, sorted. Empty off prove's plan.
     pub row_changed_by: Vec<String>,
+    /// ENG-78: the statements in the cone with an `#if` inside (`ws:src/a.al:12`), sorted, the first of
+    /// each routine.
+    pub varying: Vec<String>,
+}
+
+/// ENG-78: the coverage reason [`STATEMENT_VARIES_BY_BUILD`] with its places (at most three, then how
+/// many more).
+fn varying_reason(places: &[String]) -> String {
+    const SHOWN: usize = 3;
+    let mut at = places[..places.len().min(SHOWN)].join(", ");
+    if places.len() > SHOWN {
+        at.push_str(&format!(" and {} more", places.len() - SHOWN));
+    }
+    format!(
+        "{STATEMENT_VARIES_BY_BUILD}: an #if stands inside a statement at {at}, so another build may \
+         run other code there than the engine read"
+    )
 }
 
 /// Count analysis gaps whose subject intersects the visited cone.
@@ -2319,6 +2336,8 @@ pub(crate) struct FinishCx<'t> {
     fires: std::collections::HashSet<&'t str>,
     /// ENG-1126: a procedure that leaves a page's save undecided, and the saving routine.
     row_changed_by: Vec<(&'t str, &'t str)>,
+    /// ENG-78: the routines with an `#if` inside a statement.
+    varying: Vec<&'t ModelRoutine>,
     /// The model the tree was built from: the call sites of the cone items
     /// the tree holds no evidence for ([`FinishCx::site_of`]).
     model: &'t Model,
@@ -2400,6 +2419,9 @@ impl<'t> FinishCx<'t> {
             natives,
             fires,
             row_changed_by,
+            varying: (model.workspace.routines.iter())
+                .filter(|r| r.varying_line.is_some())
+                .collect(),
             model,
             rows_by_stable: std::sync::OnceLock::new(),
             cone_indexes: std::sync::OnceLock::new(),
@@ -2549,6 +2571,15 @@ impl<'t> FinishCx<'t> {
                                     .iter()
                                     .filter(|(_, r)| c.visited_ids.contains(*r))
                                     .map(|(name, _)| (*name).to_string())
+                                    .collect::<BTreeSet<_>>()
+                                    .into_iter()
+                                    .collect(),
+                                varying: (self.varying.iter())
+                                    .filter(|r| c.visited_ids.contains(&r.stable_routine_id))
+                                    .filter_map(|r| {
+                                        let unit = &r.source_anchor.source_unit_id;
+                                        Some(format!("{unit}:{}", r.varying_line?))
+                                    })
                                     .collect::<BTreeSet<_>>()
                                     .into_iter()
                                     .collect(),
@@ -3745,7 +3776,7 @@ pub fn run_digest_query_full_from_entries(
 
         // Coverage. Missing record → emit `no-coverage-record` but STILL build the
         // entry with status "unknown" (TS: covRec === undefined still produces an entry).
-        let (cov_status, cov_reasons) = match coverage_by_id.get(rid.as_str()) {
+        let (cov_status, mut cov_reasons) = match coverage_by_id.get(rid.as_str()) {
             // ENG-593: code the parser lost is named by its file and line, here
             // once for every command that prints an entry's reasons.
             Some((s, r)) => {
@@ -4038,6 +4069,11 @@ pub fn run_digest_query_full_from_entries(
             .unresolved
             .remove(rid.as_str())
             .expect("digest_effects computes every root's cone");
+        if !cone.varying.is_empty() {
+            for r in (cov_reasons.iter_mut()).filter(|r| *r == STATEMENT_VARIES_BY_BUILD) {
+                *r = varying_reason(&cone.varying);
+            }
+        }
 
         out.push(DigestEntryFull {
             routine_id: rid.clone(),

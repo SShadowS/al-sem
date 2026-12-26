@@ -154,6 +154,7 @@ pub fn routine(id: &str, kind: &str) -> ModelRoutine {
         enclosing_member_range: None,
         entry_temp_guard_receiver: None,
         table_event_exits: Default::default(),
+        varying_line: None,
         recordref_bindings: Vec::new(),
         field_ref_operations: Vec::new(),
         rules: None,

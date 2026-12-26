@@ -432,7 +432,7 @@ fn update_baseline_writes_the_committed_fingerprints() {
 }
 
 /// The exit-code matrix matches suppress-baseline-exit.json:
-///   fail-on=high   → 0 for noBaseline / full / partial (ws-d8 findings are 'medium').
+///   fail-on=high   → 3 for noBaseline / full / partial (no check of the preset reports it, ENG-1154).
 ///   fail-on=medium → noBaseline=1, full=0, partial=1 (the 1→0 transition).
 #[test]
 fn exit_code_matrix_matches_golden() {
@@ -448,14 +448,19 @@ fn exit_code_matrix_matches_golden() {
     // (label, baseline, expected from golden key)
     let run_exit = |baseline: Option<&str>, fail_on: &str| -> u8 {
         let args = d8_args(baseline, false, Some(fail_on));
-        let (_out, code, ..) = run_analyze_with_exit(
+        let run = run_analyze_with_exit(
             &args.read_inputs(),
             &args.read_request(),
             &args,
             "engine-default",
-        )
-        .expect("run_analyze_with_exit");
-        code
+        );
+        match run {
+            Ok((_, code, ..)) => code,
+            Err(e) => {
+                assert!(e.starts_with("--fail-on high: none of the checks"), "{e}");
+                al_sem::engine::gate::exit_code::exit::CONFIG_ERROR
+            }
+        }
     };
 
     for fail_on in ["high", "medium"] {

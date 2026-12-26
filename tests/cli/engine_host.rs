@@ -1665,3 +1665,151 @@ mod faults {
         }
     }
 }
+
+/// ENG-1160, ENG-78: an `#if` inside a statement of a DEPENDENCY's source takes a `no` away, from the CLI
+/// (which frees the dependency's syntax trees once its rows are made) as from the engine, by default and
+/// with `--low-mem`, before and after an edit. Without the `#if` each answer is `no`.
+#[test]
+fn an_if_inside_a_dependencys_statement_takes_the_no_away_in_every_mode() {
+    const FIELDS: &str =
+        "fields { field(1; K; Integer) { } field(2; V; Integer) { } } keys { key(PK; K) { } }";
+    const ASK: &str = r#"
+codeunit 50150 "WS Ask"
+{
+    var Work: Codeunit "DI Work";
+    procedure Param() begin Work.DoParam(true); end;
+    procedure Entry() var S: Record "DI Log"; begin Work.Entry(S); end;
+    procedure Sub() var T: Record "DI Rec" temporary; begin T.Delete(); end;
+    procedure Show(Flag: Boolean) begin if Flag then Message('x'); end;
+}
+codeunit 50151 "WS Sub"
+{
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"DI Install", 'OnAsk', '', false, false)]
+    local procedure Gui() begin end;
+}
+"#;
+    const SETUP: &str = "TableId: Integer; var OnDatabaseInsert: Boolean; var OnDatabaseModify: Boolean; \
+                         var OnDatabaseDelete: Boolean; var OnDatabaseRename: Boolean";
+    let mut wrong = Vec::new();
+    for with_if in [false, true] {
+        let part = |op: &str| match with_if {
+            true => format!("\n#if X\n{op} Other\n#endif\n"),
+            false => String::new(),
+        };
+        let (and, or) = (part("and"), part("or"));
+        let lib = format!(
+            r#"codeunit 10 "Dep Lib"
+{{
+    procedure Outer() begin end;
+    procedure Inner() begin end;
+    [IntegrationEvent(false, false)]
+    procedure OnDepEvent() begin end;
+}}
+table 60100 "DI Log" {{ {FIELDS} }}
+table 60101 "DI Rec" {{ {FIELDS} }}
+codeunit 60100 "DI Work"
+{{
+    var Other: Boolean;
+    procedure Change() var L: Record "DI Log"; begin L.ModifyAll(V, 1); end;
+    procedure Show(Flag: Boolean) begin if Flag then Message('x'); end;
+    procedure DoParam(Flag: Boolean) begin if (Flag{and}) then exit; Change(); end;
+    procedure Entry(var R: Record "DI Log") begin if (not R.IsTemporary(){and}) then exit; R.Modify(); end;
+    [EventSubscriber(ObjectType::Table, Database::"DI Rec", 'OnAfterDeleteEvent', '', false, false)]
+    local procedure Deleted(var Rec: Record "DI Rec") begin if (Rec.IsTemporary(){and}) then exit; Change(); end;
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"Global Triggers", 'GetDatabaseTableTriggerSetup', '', false, false)]
+    local procedure Setup({SETUP}) begin if (TableId <> 18{and}) then exit; OnDatabaseInsert := true; end;
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"Global Triggers", 'OnDatabaseInsert', '', false, false)]
+    local procedure Insert(RecRef: RecordRef) begin end;
+}}
+codeunit 60101 "DI Install"
+{{
+    Subtype = Install;
+    Access = Internal;
+    var Other: Boolean;
+    trigger OnInstallAppPerCompany() begin if (GuiAllowed(){or}) then OnAsk(); end;
+    [IntegrationEvent(false, false)]
+    local procedure OnAsk() begin end;
+}}
+"#
+        );
+        let tmp = tempfile::tempdir().unwrap();
+        crate::dep_dispatch_fixture::write_own_lib(tmp.path(), ASK, &lib);
+        std::fs::write(
+            tmp.path().join("roots.config.json"),
+            r#"{"version":1,"roots":[]}"#,
+        )
+        .unwrap();
+        let w = tmp.path().to_str().unwrap();
+        let json = ["--format", "json", "--deterministic"];
+        let prove = |routine, question| {
+            let mut argv = vec!["prove", w, routine, question];
+            argv.extend(json);
+            if question.starts_with("callers-") {
+                argv.push("--no-dependents");
+            }
+            argv
+        };
+        let rows = [
+            ("parameter", prove("WS Ask::Param", "writes-table:DI Log")),
+            ("entry", prove("WS Ask::Entry", "writes-table:DI Log")),
+            ("subscriber", prove("WS Ask::Sub", "writes-table:DI Log")),
+            (
+                "gui",
+                prove("WS Sub::Gui", "callers-may-run-noninteractive"),
+            ),
+            (
+                "setup",
+                vec!["events", "table", w, "--table", "Ws Flag", "--format=json"],
+            ),
+        ];
+        let answer = |out: &[u8]| {
+            let v: serde_json::Value = serde_json::from_slice(out)
+                .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(out)));
+            let v = v.get("payload").unwrap_or(&v);
+            if let Some(a) = v["result"]["answer"].as_str() {
+                return a.to_string();
+            }
+            let insert = &v["tables"][0]["operations"]["insert"];
+            let verdict = insert["globalTriggers"]["verdict"].as_str();
+            verdict
+                .unwrap_or_else(|| panic!("no answer: {v:#}"))
+                .to_string()
+        };
+        let work = tmp.path().join("src/Extra.al");
+        let cold: Vec<_> = rows.iter().map(|(_, argv)| cli(argv)).collect();
+        for ((name, argv), out) in rows.iter().zip(&cold) {
+            let got = answer(&out.0);
+            let no = got == if *name == "setup" { "off" } else { "no" };
+            if no == with_if {
+                wrong.push(format!("{name}, #if {with_if}: {got} ({argv:?})"));
+            }
+        }
+        for low_mem in [false, true] {
+            std::fs::write(&work, ASK).unwrap();
+            let mut cfg = FrontConfig::new(ALSEM, tmp.path());
+            if low_mem {
+                cfg.args.push("--low-mem".into());
+            }
+            let mut front = EngineFront::new(cfg).expect("front end");
+            for edited in [false, true] {
+                if edited {
+                    let text = ASK.replace("Message('x')", "Message('y')");
+                    assert_ne!(text, ASK, "precondition: the edit applies");
+                    std::fs::write(&work, text).unwrap();
+                }
+                for ((name, argv), want) in rows.iter().zip(&cold) {
+                    let got = cli_answer(front.ask(ask(argv)).outcome);
+                    if answer(&got.0) != answer(&want.0) {
+                        wrong.push(format!(
+                            "{name}, #if {with_if}, low_mem {low_mem}, edited {edited}: {} but the CLI {}",
+                            answer(&got.0),
+                            answer(&want.0)
+                        ));
+                    }
+                }
+            }
+            front.shutdown();
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

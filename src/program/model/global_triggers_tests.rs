@@ -29,7 +29,7 @@ fn setup_sig(sig: &str, body: &str) -> SetupScope {
         "codeunit 50100 X\n{{\n    local procedure Setup({sig})\n    var\n        S: Record \"S\";\n        M: Codeunit \"M\";\n    begin\n{body}\n    end;\n}}\n"
     );
     let file = al_syntax::parse(&text);
-    read_setup(&file, &file.objects[0].routines[0], false)
+    read_setup(&file, &text, &file.objects[0].routines[0], false)
 }
 
 /// A subscriber binds the publisher's parameters BY NAME and may leave any

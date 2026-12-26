@@ -252,8 +252,11 @@ fn condition(file: &AlFile, e: ExprId) -> Option<EntryExits> {
     atom(file, e)
 }
 
-/// The exits of one `if <cond> then exit` statement, or `None`.
-fn guard_statement(file: &AlFile, s: al_syntax::ir::StmtId) -> Option<EntryExits> {
+/// The exits of one `if <cond> then exit` statement without an `#if` inside (ENG-1160), or `None`.
+fn guard_statement(file: &AlFile, source: &str, s: al_syntax::ir::StmtId) -> Option<EntryExits> {
+    if crate::program::body::ir_walk::varies_by_build(file, source, s) {
+        return None;
+    }
     let StmtKind::If {
         cond,
         then_block,
@@ -274,9 +277,9 @@ fn guard_statement(file: &AlFile, s: al_syntax::ir::StmtId) -> Option<EntryExits
 
 /// What routine `r` exits on before anything else runs (see the module doc):
 /// [`EntryExits::NONE`] for any other shape, and for a routine without the
-/// `Rec` / `RunTrigger` parameter a recognized atom names.
+/// `Rec` / `RunTrigger` parameter a recognized atom names. `source`: `file`'s text.
 #[must_use]
-pub fn subscriber_entry_exits(file: &AlFile, r: &RoutineDecl) -> EntryExits {
+pub fn subscriber_entry_exits(file: &AlFile, source: &str, r: &RoutineDecl) -> EntryExits {
     let Some(body) = r.body else {
         return EntryExits::NONE;
     };
@@ -286,7 +289,7 @@ pub fn subscriber_entry_exits(file: &AlFile, r: &RoutineDecl) -> EntryExits {
         let BlockItem::Stmt(s) = item else {
             break;
         };
-        let Some(exits) = guard_statement(file, *s) else {
+        let Some(exits) = guard_statement(file, source, *s) else {
             break;
         };
         if exits.intersects(EntryExits::TEMPORARY_REC) && !has_param("rec") {
@@ -385,7 +388,7 @@ mod tests {
         let f = al_syntax::parse(src);
         let o = &f.objects[0];
         let r = o.routines.iter().find(|r| r.name == "Sub").expect("Sub");
-        subscriber_entry_exits(&f, r)
+        subscriber_entry_exits(&f, src, r)
     }
 
     fn sub(params: &str, body: &str) -> String {
@@ -445,6 +448,11 @@ mod tests {
             "if Rec.IsTemporary and not RunTrigger then exit;",
             // Another record.
             "if Other.IsTemporary() then exit;",
+            // ENG-1160: an `#if` inside the condition; some build lets the record past.
+            "if\n#if X\nnot\n#endif\nRec.IsTemporary() then exit;",
+            "if (Rec.IsTemporary()\n#if X\nand Flag\n#endif\n) then exit;",
+            "if\n#if X\nRec.IsTemporary()\n#else\nFlag\n#endif\nthen exit;",
+            "if (not RunTrigger\n#if X\nand Flag\n#endif\n) then exit;",
         ] {
             assert_eq!(exits_of(&sub(P, body)), EntryExits::NONE, "{body}");
         }

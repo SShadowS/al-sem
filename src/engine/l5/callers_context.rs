@@ -326,9 +326,9 @@ pub const BLOCKER_SAMPLES: usize = 5;
 /// Witnesses through an open site kept per answer.
 pub const OPEN_WITNESSES: usize = 3;
 
-/// ENG-1026: what a write that a summary leaves out is on (`pending_writes::hides_a_write`).
-const HIDDEN_WRITE: &str =
-    "a record that may be temporary (handed to an interface, or in a body that `#if` splits)";
+/// ENG-1026, ENG-78: what a write that a summary leaves out is on (`pending_writes::hides_a_write`).
+const HIDDEN_WRITE: &str = "a record that may be temporary or in another build only (handed to an \
+                            interface, in a body that `#if` splits, or with an `#if` inside a statement)";
 
 /// What a walk reads.
 pub struct CallersCx<'a> {
@@ -1387,46 +1387,6 @@ pub(crate) enum GuiGuard {
     None,
 }
 
-/// A condition text's shape: `GuiAllowed`, `GuiAllowed()`, a conjunction
-/// with it, or its negation.
-fn gui_shape(text: &str) -> Option<bool> {
-    let norm: String = text
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .collect::<String>()
-        .fold_identifier();
-    let strip = |s: &str| -> String {
-        let mut s = s.to_string();
-        while s.starts_with('(') && s.ends_with(')') && s.len() >= 2 {
-            s = s[1..s.len() - 1].to_string();
-        }
-        s
-    };
-    let is_gui = |s: &str| {
-        let s = strip(s);
-        s == "guiallowed" || s == "guiallowed()"
-    };
-    let n = strip(&norm);
-    if is_gui(&n) {
-        return Some(true);
-    }
-    if let Some(rest) = n.strip_prefix("not")
-        && is_gui(rest)
-    {
-        return Some(false);
-    }
-    // A conjunction holding GuiAllowed: every conjunct runs. Split on the
-    // spaced keyword of the original text.
-    let lower = text.fold_identifier();
-    if !lower.contains(" or ") && lower.contains(" and ") {
-        let parts: Vec<&str> = lower.split(" and ").collect();
-        if parts.iter().any(|p| is_gui(&p.replace(' ', ""))) {
-            return Some(true);
-        }
-    }
-    None
-}
-
 /// The GuiAllowed guard of a site from its enclosing conditions, outermost
 /// first.
 pub(crate) fn classify_gui(guards: &[crate::engine::resident::guards::Guard]) -> GuiGuard {
@@ -1435,8 +1395,7 @@ pub(crate) fn classify_gui(guards: &[crate::engine::resident::guards::Guard]) ->
         if !gd.text.fold_identifier().contains("guiallowed") {
             continue;
         }
-        let shape = gui_shape(&gd.text);
-        let here = match (gd.kind, shape) {
+        let here = match (gd.kind, gd.gui) {
             ("if", Some(true)) | ("else", Some(false)) => GuiGuard::Inside,
             ("if", Some(false)) | ("else", Some(true)) => GuiGuard::Outside,
             _ => GuiGuard::Unrecognized,
@@ -1457,9 +1416,9 @@ pub(crate) fn classify_gui(guards: &[crate::engine::resident::guards::Guard]) ->
 /// reads the resolver's verdict, not the condition text. The readings are the
 /// `GuiAllowed` call sites (at their line) and the parens-less reads in
 /// conditions (at their statement's line, `PConditionReference::platform`). A
-/// guard is dropped when a Declared reading sits on its line and no other
+/// guard is dropped when a Declared reading sits on the lines of its condition and no other
 /// does; when every reading of the routine is Declared, every GuiAllowed guard
-/// is (a condition spread over several lines). For parens-less reads the per-line
+/// is. For parens-less reads the per-line
 /// rule is likely unreachable: a variable or a source-table field takes the name
 /// for the whole routine, so its reads are all Declared or none is, and the
 /// all-Declared rule decides (r2 P3-6). The per-line rule is for call sites.
@@ -1497,7 +1456,7 @@ fn platform_gui_guards(
             }
             let on_line: Vec<PlatformBinding> = readings
                 .iter()
-                .filter(|(l, _)| *l == gd.line)
+                .filter(|(l, _)| (gd.line..=gd.end_line).contains(l))
                 .map(|(_, p)| *p)
                 .collect();
             let dropped =
@@ -3286,6 +3245,21 @@ impl<'a, 'c> Visitor<'a, 'c> {
                 );
             }
         }
+        // ENG-78: nor are those of an arm that is not read. `varying_line` is the first such statement.
+        let site_line = at.as_ref().map(|(_, line)| *line);
+        if let Some(line) = (r.varying_line)
+            .filter(|line| rep.repeats || site_line.is_none_or(|site| *line <= site))
+        {
+            self.block(
+                "effects-incomplete",
+                format!("{display}#varies"),
+                format!(
+                    "{display}: an #if stands inside a statement before the site, so another build \
+                     may run other code there"
+                ),
+                Some((r.source_anchor.source_unit_id.to_string(), line)),
+            );
+        }
         // ENG-382: a call before the site that may reach unknown code: it may write (no
         // `no`), with no witness of its own.
         for id in may.intersection(&rep.sites) {
@@ -3617,7 +3591,11 @@ impl<'a, 'c> Visitor<'a, 'c> {
             }
             // A Commit on the way to the site ends the walk below, whatever is left here; one
             // before the loop ends nothing for its next pass (above).
-            if !writes.is_empty() && (!commits_last(r, &writes) || self.commits_may_be_ignored(c)) {
+            // ENG-78: an arm that is not read may write here too.
+            if r.varying_line.is_some()
+                || !writes.is_empty()
+                    && (!commits_last(r, &writes) || self.commits_may_be_ignored(c))
+            {
                 bits |= LATER;
             }
         }
@@ -3870,6 +3848,10 @@ impl<'a, 'c> Visitor<'a, 'c> {
                     Ok(gs) => {
                         let (gs, undecided) = platform_gui_guards(r, gs);
                         match (classify_gui(&gs), undecided) {
+                            // ENG-78: without a tree an `#if` may split the guard from its branch.
+                            (GuiGuard::Inside, _) if r.statement_tree.is_none() => {
+                                (GuiGuard::Unrecognized, None)
+                            }
                             (GuiGuard::Inside, _) => (GuiGuard::Inside, None),
                             (_, Some(l)) => (GuiGuard::Unrecognized, Some(l)),
                             (g, None) => (g, unrecognized_gui_line(&gs)),
@@ -4123,8 +4105,9 @@ impl<'a, 'c> Visitor<'a, 'c> {
             let whole = sites_before(r, &[], true);
             // The search names the unknown calls it meets, but no operation of `r` whose trigger
             // nobody read.
-            may |= (self.cx.unknown).is_some_and(|u| u.reach.contains(r.id.as_str()))
-                || pending_of(r, &whole, &[], &pcx).may_write();
+            may |= (self.cx.unknown).is_some_and(|u| {
+                u.reach.contains(r.id.as_str()) || u.hidden.is_some_and(|h| h.contains(&r.id))
+            }) || pending_of(r, &whole, &[], &pcx).may_write();
         }
         self.row_writes.insert(t, may);
         may

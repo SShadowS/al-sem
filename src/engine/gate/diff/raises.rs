@@ -698,6 +698,10 @@ fn fallback_hole(reasons: &[String]) -> String {
             "call that varies by build",
         ),
         (
+            crate::engine::l4::combined_graph::STATEMENT_VARIES_BY_BUILD,
+            "statement that varies by build",
+        ),
+        (
             crate::engine::l4::combined_graph::PAGE_SAVE_UNDECIDED,
             "page save of a row that may have no change",
         ),

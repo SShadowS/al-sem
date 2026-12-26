@@ -873,6 +873,7 @@ pub(crate) fn is_callsite_local_kind(kind: &str) -> bool {
             | super::combined_graph::SOURCE_LOST
             | super::combined_graph::METHOD_MAYBE_NOT_FOLLOWED
             | super::combined_graph::CALL_VARIES_BY_BUILD
+            | super::combined_graph::STATEMENT_VARIES_BY_BUILD
             | super::combined_graph::EXPRESSION_NOT_FOLLOWED
     )
 }
@@ -1905,6 +1906,7 @@ pub(crate) mod tests {
             enclosing_member_range: None,
             entry_temp_guard_receiver: None,
             table_event_exits: Default::default(),
+            varying_line: None,
             recordref_bindings: Vec::new(),
             field_ref_operations: Vec::new(),
             rules: None,
