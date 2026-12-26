@@ -411,6 +411,14 @@ All of these are in 3.1.0 too.
   `policy check`, gains little or nothing.
 - The context server keeps the trees between edits, as before.
 
+### Changed (ENG-104, second part: following record parameters to their callers takes less memory)
+
+- The step that follows a write to a `var` record parameter up to every caller (the producer solve) kept
+  each unfinished state in 88 bytes, plus a list of links of its own. A state now takes 48 bytes, and all links
+  stand in one list, 8 bytes each. The finished table was already compact, and no answer changes.
+- Peak memory of `alsem policy check` on a large workspace: x0.82 (working set and commit alike, 7 pairs,
+  0.81 to 0.84). `analyze` and `prove` peak in an earlier step, so their peak stays the same.
+
 ### Fixed (ENG-1099: an app loaded without source may open a page by its number)
 
 - `prove callers-intercept-errors --no-dependents` said `no` for page code although our code hands the page's
