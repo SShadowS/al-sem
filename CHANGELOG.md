@@ -526,6 +526,13 @@ All of these are in 3.1.0 too.
   that is not loaded or loaded without source, and a call that does not resolve, in dependency code the workspace never
   reaches, which runs the workspace's own subscriber through an interface.
 
+### Fixed (ENG-1005: d11 told a caller to load a record that only an XMLport import writes)
+
+- `d11-modify-without-get` reported a procedure that runs an XMLport import with `AutoUpdate` or `AutoReplace`: "calls
+  Modify on ... but never loaded it". The platform does that `Modify`, on a record of the XMLport that no code of the
+  caller can load. Such a write is no longer reported. `prove` and `explain` still count it as a write, and a `Modify`
+  that the procedure itself does without a `Get` is still reported.
+
 ### Fixed (ENG-1014, in part: d32 called a Boolean parameter dead although the procedure changes it)
 
 - `d32-constant-boolean-parameter` reports a parameter that gets the same `true` or `false` from every caller, and

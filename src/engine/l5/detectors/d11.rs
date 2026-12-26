@@ -87,6 +87,11 @@ pub fn detect_d11(
             if !MUTATING_OPS.contains(&op.op.as_str()) {
                 continue;
             }
+            // ENG-1005: the platform's own write (an XmlPort import's `AutoUpdate`), on a record no
+            // code here holds: nothing the caller loads could reach it.
+            if op.dataset_reason.is_some() {
+                continue;
+            }
             // ENG-179: the one answer d11 and d21 share (a parameter, a
             // platform-loaded `Rec`, a load that reaches the op, a caller-owned
             // `Rec`; `record_loaded`).
