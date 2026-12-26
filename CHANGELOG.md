@@ -297,6 +297,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   1, no `roots` list), `alsem policy check` now stops with exit code 1 and names the reason. Such a file used to be
   ignored without a word. Without a file, and with `--no-policy`, nothing changes.
 
+### Fixed (TLS-499: the CDO slot's queue lost its order in a small container)
+
+- `scripts/cdo-slot`: the slot goes to the waiter that came first, also when all of them were short of memory
+  while it was held. Each marks its ticket then and clears the mark only at its own next look, so whoever looked
+  first once the memory was back took the slot. A ticket now names the free memory its waiter needs, and a later
+  waiter judges that afresh. One that still lacks the memory is passed, as before.
+- `scripts/land` and `ci-steps perf-bounds` ask for no free memory, so they could go past such waiters. They now
+  wait behind an earlier one that can run.
+
 ### Fixed (TLS-498: `build-host` reported a green run whose files had not all arrived)
 
 - `scripts/build-host run --fetch` ends with **74** when the command passed but a fetched file did not
