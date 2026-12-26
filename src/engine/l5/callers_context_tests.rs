@@ -1298,6 +1298,11 @@ fn a_write_in_a_before_events_subscriber_is_pending_in_the_operations_trigger() 
         "{validate};\n    end;\n\n    {ignore}\n    local procedure P0()\n    begin\n        P()"
     );
     let own = format!("Own.Modify(); {validate}");
+    // One caller hands over a temporary record, the other a stored one.
+    let mixed = "Take(Two);\n    end;\n\n    local procedure P3()\n    var\n        \
+                 Kept: Record \"Pw Two\";\n    begin\n        Take(Kept);\n    end;\n\n    \
+                 local procedure Take(var Row: Record \"Pw Two\")\n    begin\n        \
+                 Row.Validate(\"Long/event/Field\", 'X')";
     let dynamic = "Codeunit.Run(Rec.Count());";
     // A checked run commits what it wrote, or rolls it back.
     let checked = "if Codeunit.Run(Codeunit::\"Pw Run\") then;";
@@ -1309,6 +1314,13 @@ fn a_write_in_a_before_events_subscriber_is_pending_in_the_operations_trigger() 
             "EventSubscriberInstance = Manual;",
             w,
             validate,
+            "may not run",
+        ),
+        // ENG-1074: leaves at once if the record is temporary, which the operation does not say.
+        (
+            "",
+            "if Rec.IsTemporary() then exit; Other.Modify();",
+            mixed,
             "may not run",
         ),
         (ignore, commits, validate, "may commit"),

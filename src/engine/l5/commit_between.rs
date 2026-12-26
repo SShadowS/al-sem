@@ -783,6 +783,9 @@ struct Walk<'a, 'w> {
     /// dispatch condition (a `Manual` subscriber, a skip on a missing
     /// license or permission): reviews r6, may run once per bound instance.
     conditional_subscribers: HashSet<&'a str>,
+    /// Edges (from, to, operation) on which one operation raises several table events the same
+    /// subscriber takes (`OnBeforeModifyEvent` and `OnAfterModifyEvent`): it runs once for each.
+    several_events: HashSet<(&'a str, &'a str, &'a str)>,
     /// ENG-835: routines (stable ids) whose calls the model does not keep (dependency code in a
     /// cut model): their table-event edges, and so their subscriptions' conditions, are not read.
     not_kept: HashSet<&'a str>,
@@ -1463,6 +1466,11 @@ fn may_repeat<'a>(w: &Walk<'a, '_>, s: &Step<'a>) -> Option<(&'static str, &'sta
              conditions are not read in this model (it may be bound manually, as several \
              instances)",
         )),
+        "table-event" if w.several_events.contains(&(s.from, s.to, x)) => Some((
+            "repeated-subscriber-on-route",
+            "into a subscriber of several events that one record operation raises (such as its \
+             OnBefore and its OnAfter event), run once for each",
+        )),
         "implicit-trigger" | "table-event" => match op_of(w, s.from, x) {
             Some(o) if is_bulk(o) => Some((
                 "bulk-operation-on-route",
@@ -1587,6 +1595,31 @@ fn page_events_may_rerun<'a>(w: &Walk<'a, '_>, s: &Step<'a>) -> bool {
             crate::program::model::events::page_event_name(id)
                 .is_some_and(|n| !matches!(n, "onopenpageevent" | "onclosepageevent"))
         })
+}
+
+/// The (from, to, operation) over which one operation raises two or more table events into the same
+/// subscriber.
+fn several_event_edges(tree: &CapabilitySnapshot) -> HashSet<(&str, &str, &str)> {
+    use crate::engine::l5::snapshot::SnapshotGraphEdge as E;
+    let mut first: HashMap<(&str, &str, &str), &str> = HashMap::new();
+    let mut several = HashSet::new();
+    for e in tree.typed_edges.iter() {
+        if let E::TableEvent {
+            from,
+            to,
+            operation_id,
+            event_id,
+            ..
+        } = e
+        {
+            let edge = (from.as_str(), to.as_str(), operation_id.as_str());
+            let event = event_id.as_str();
+            if *first.entry(edge).or_insert(event) != event {
+                several.insert(edge);
+            }
+        }
+    }
+    several
 }
 
 /// The (from, to, site) of every edge marked `TriggerFires::Maybe`.
@@ -1738,6 +1771,7 @@ pub(crate) fn compute<'a>(
         self_reach: HashMap::new(),
         maybe_fire: maybe_fire_edges(tree),
         conditional_subscribers: conditional_subscribers(model),
+        several_events: several_event_edges(tree),
         not_kept: model
             .workspace
             .routines
@@ -2963,8 +2997,14 @@ fn push_commit(out: &mut BetweenOut, list: u8, c: CommitRow) {
 
 /// ENG-1056: leave between A and B only the commits `sure`, the same question over known tables,
 /// finds there too (`None`: its tables did not settle, so it vouches for none). Each other one
-/// runs only behind a check of a record whose table was lost: a blocker, no `yes`.
-pub(crate) fn rest_on_lost(out: &mut BetweenOut, sure: Option<&BetweenOut>) {
+/// runs only behind a check of a record whose table was lost, or (ENG-1026) of whether a record
+/// is temporary, which `why` tells from the commit's operation: a blocker, no `yes`.
+pub(crate) fn rest_on_lost(
+    out: &mut BetweenOut,
+    sure: Option<&BetweenOut>,
+    mut why: impl FnMut(&str) -> std::sync::Arc<crate::engine::l5::literal_reach::lost::LostTable>,
+) {
+    use crate::engine::l5::prove::LOST_TABLE;
     let key = |c: &CommitRow| (c.op_id.clone(), c.kind, c.class);
     let sure: HashSet<_> = sure.iter().flat_map(|s| &s.between).map(key).collect();
     let (kept, lost) = std::mem::take(&mut out.between)
@@ -2974,11 +3014,19 @@ pub(crate) fn rest_on_lost(out: &mut BetweenOut, sure: Option<&BetweenOut>) {
     let lost: Vec<CommitRow> = lost;
     out.blockers.extend(lost.iter().map(|c| {
         let at = place(&c.file, c.line);
-        let detail = format!(
-            "the commit at {at} runs between A and B only behind a check of a record's table, and \
-             which table the record holds there is not known"
-        );
-        (crate::engine::l5::prove::LOST_TABLE, detail)
+        let why = why(&c.op_id);
+        let detail = if why.kind == LOST_TABLE {
+            format!(
+                "the commit at {at} runs between A and B only behind a check of a record's table, \
+                 and which table the record holds there is not known"
+            )
+        } else {
+            format!(
+                "the commit at {at} may not run between A and B: {}",
+                why.detail
+            )
+        };
+        (why.kind, detail)
     }));
     out.blockers.sort();
     out.blockers.dedup();

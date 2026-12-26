@@ -1254,7 +1254,10 @@ fn slice_over<'a>(
             let sure = known
                 .settled()
                 .then(|| compute(&known, code_only, tree, model, root, b, cancel));
-            rest_on_lost(&mut found, sure.as_ref());
+            let ends = [&found.after, &found.before];
+            let ends = ends.into_iter().flatten().map(|s| s.routine.clone());
+            let why = reach.why_between(&known, root, ends.collect());
+            rest_on_lost(&mut found, sure.as_ref(), why);
         }
         out.between = Some(Box::new(found));
         return out;

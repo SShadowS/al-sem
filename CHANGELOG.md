@@ -101,6 +101,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Known limit:** for all `callers-…` questions, a codeunit or report number handed to an app that is loaded
   without source isn't followed.
 
+### Fixed (ENG-1074, first part: a subscriber with a guard was taken for one bound by hand)
+
+- `prove … commit-between` said that a table event's subscriber "may be bound manually, as several instances" when it
+  only starts with a check al-sem could not decide (`if Rec.IsTemporary() then exit;` on a record the caller hands
+  over, `if not RunTrigger then exit;`). Such a check can skip the subscriber but never run it twice, so it no longer
+  blocks a `no`. A subscriber that really is `Manual` still does.
+- Where the commit between A and B runs only if such a subscriber passes its temporary check, the answer stays
+  `unknown`, and the reason now names the record and the subscriber (`temp-state-depends-on-caller`). It named a lost
+  table before.
+- A transaction span through such a subscriber is read as running it at most once, so writes and gaps after the
+  operation are no longer counted into it.
+- Three cases the old rule covered only by accident, or not at all, now have their own:
+  - `commit-between` answers `unknown` when one record operation raises two events the same subscriber takes (its
+    `OnBefore` and its `OnAfter` event): the subscriber runs once for each.
+  - A subscriber whose object is `Manual` in one `#if` arm only counts as possibly bound by hand. Only the first arm
+    was read.
+  - A transaction span through an XmlPort import into a table with a subscriber counts the subscriber once per row.
+
 ### Fixed (ENG-1092: a table event's subscriber counted as running for a record that is always temporary)
 
 - A subscriber that starts with `if Rec.IsTemporary() then exit;` no longer counts as running for an operation on a

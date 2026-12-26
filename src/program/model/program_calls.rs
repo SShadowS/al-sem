@@ -4284,7 +4284,7 @@ impl Converter<'_> {
         } else {
             crate::engine::l4::combined_graph::TriggerFires::Always
         };
-        let mut out: Vec<(String, String, bool)> = Vec::new();
+        let mut out = Vec::new();
         for publisher in publishers {
             let RouteTarget::Routine(pid) = &publisher.target else {
                 continue;
@@ -4325,7 +4325,8 @@ impl Converter<'_> {
                     Target::Model(t) => out.push((
                         event_id.clone(),
                         t.id.clone(),
-                        !route.conditions.is_empty() || raise.may_skip(exits, record_not_temporary),
+                        !route.conditions.is_empty(),
+                        raise.undecided(exits, record_not_temporary),
                     )),
                     Target::MissingFromModel => c.adapter_routes_dropped += 1,
                     Target::Outside => {
@@ -4341,22 +4342,24 @@ impl Converter<'_> {
         out.sort();
         out.dedup();
         out.into_iter()
-            .map(|(event_id, to, conditional)| {
+            .map(|(event_id, to, conditional, may_exit)| {
+                let meta = crate::program::model::calls::TableEventMeta {
+                    event_id,
+                    conditional,
+                    may_exit,
+                };
                 let mut e = CallEdge::base(ix, &r.id, &op.id, &op.id);
                 e.to = Some(to);
                 e.dispatch_kind = DispatchKind::TableEvent;
                 e.fires = Some(fires);
-                e.resolution = if conditional
+                e.resolution = if meta.may_not_run()
                     || fires != crate::engine::l4::combined_graph::TriggerFires::Always
                 {
                     Resolution::Maybe
                 } else {
                     Resolution::Resolved
                 };
-                e.table_event = Some(crate::program::model::calls::TableEventMeta {
-                    event_id,
-                    conditional,
-                });
+                e.table_event = Some(meta);
                 e
             })
             .collect()
@@ -4432,6 +4435,7 @@ impl Converter<'_> {
                 e.table_event = Some(crate::program::model::calls::TableEventMeta {
                     event_id,
                     conditional,
+                    may_exit: crate::program::table_event_guard::EntryExits::NONE,
                 });
                 e
             })
