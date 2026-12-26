@@ -1977,10 +1977,13 @@ fn a_save_is_an_open_write_only_for_the_after_event() {
             "",
             [y, y, y, y, u],
         ),
+        // What the table's trigger writes comes after the page's trigger.
+        (&format!("{save} // table writes"), "", "", [n, u, n, u, y]),
         // Code's own `Modify` is no page save.
         ("Rec.Modify(true);", "", "", [n, y, y, y, y]),
     ] {
         let temporary = go.contains("temporary");
+        let table = if go.contains("table writes") { log } else { "" };
         let extension = if go.contains("extension commits") {
             "Commit();"
         } else {
@@ -1992,7 +1995,7 @@ table 50100 "PS Row"
 {{
     fields {{ field(1; K; Integer) {{ }} field(2; V; Integer) {{ }} }}
     trigger OnInsert() var M: Codeunit "PS Mark"; begin M.TableInsert(); end;
-    trigger OnModify() var M: Codeunit "PS Mark"; begin M.InTable(); end;
+    trigger OnModify() var M: Codeunit "PS Mark"; Log: Record "PS Log"; begin M.InTable(); {table} end;
 }}
 tableextension 50100 "PS More" extends "PS Row"
 {{
@@ -2323,4 +2326,37 @@ codeunit 12 "Dep Mark" { procedure Mark() var L: Record "Dep Log"; begin L.Inser
         let unseen = out.contains("may run code that is not loaded first");
         assert_eq!(unseen, want == "unknown", "{out}");
     }
+}
+
+/// A commit that the page's trigger makes only through a configured workflow may have ended the
+/// write that was open before the save.
+#[test]
+fn a_save_after_a_commit_by_a_configured_workflow_is_unknown() {
+    let roots = "codeunit 52910 \"WF Roots\"\n{";
+    let page = r#"
+table 52950 "PS Row"
+{
+    fields { field(1; K; Integer) { } field(2; V; Integer) { } }
+    trigger OnModify() var M: Codeunit "PS Mark"; begin M.InTable(); end;
+}
+codeunit 52950 "PS Mark" { procedure InTable() begin end; }
+page 52950 "PS Page"
+{
+    SourceTable = "PS Row";
+    actions { area(Processing) { action(Go) { trigger OnAction() var L: Record "WF Side Log"; begin L.Insert(); Rec.V := 1; CurrPage.SaveRecord(); end; } } }
+    trigger OnModifyRecord(): Boolean var Roots: Codeunit "WF Roots"; begin Roots.ArmRoot(); end;
+}
+"#;
+    let (_dir, ws) =
+        crate::cli_eng762_configured_readers::edited(&[(roots, &format!("{page}{roots}"))]);
+    let args = ["prove", &ws, "PS Mark.InTable"];
+    let rest = [
+        "callers-have-pending-writes",
+        "--no-dependents",
+        "--format",
+        "json",
+    ];
+    let out = crate::cli_eng762_configured_readers::alsem(&[&args[..], &rest].concat());
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["payload"]["result"]["answer"], "unknown", "{out}");
 }
