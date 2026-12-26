@@ -401,6 +401,13 @@ All of these are in 3.1.0 too.
 - In `explain` and `digest`, more than three errors that may leave only through a configured workflow are counted;
   the detail option lists them.
 
+### Fixed (ENG-325: an HTTP call or file write in another letter case was no effect at all)
+
+- AL ignores letter case, but `alsem` knew the calls of an `HttpClient` and a `File` in one spelling only. With
+  `C: httpclient`, `C.get(…)`, `C.POST(…)` or `F: file` it found no HTTP call and no file write: `explain` and
+  `digest` left the effect out, `policy check` could not see it, and d48 (HTTP or file work in a loop) stayed
+  silent. Every letter case now counts, and the effect names the verb in the usual one (`Post` for `C.POST(…)`).
+
 ### Changed (less memory: a dependency's syntax trees go as soon as they are read)
 
 - A command that builds the cross-app model once (`analyze`, `prove`, `digest`, ...) kept the syntax trees of every

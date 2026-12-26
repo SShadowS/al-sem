@@ -333,20 +333,6 @@ fn map_event_kind_to_class(event_kind: &str) -> &'static str {
     }
 }
 
-/// Map an HttpClient method name to its `HttpExtra.method` literal, or `None`
-/// when the method isn't an HTTP verb (al-sem `http.ts` HTTP_METHOD_SET).
-fn http_method(method: &str) -> Option<&'static str> {
-    match method {
-        "Send" => Some("Send"),
-        "Get" => Some("Get"),
-        "Post" => Some("Post"),
-        "Put" => Some("Put"),
-        "Delete" => Some("Delete"),
-        "Patch" => Some("Patch"),
-        _ => None,
-    }
-}
-
 /// Map a lowercased IsolatedStorage method to its capability op (al-sem
 /// `isolated-storage.ts` ISOLATED_STORAGE_OPS), or `None`.
 fn isolated_storage_op(method_lc: &str) -> Option<&'static str> {
@@ -386,7 +372,7 @@ fn parse_data_scope(text: &str) -> String {
     }
 }
 
-use crate::program::body::capability::io::is_file_write_call;
+use crate::program::body::capability::io::{http_method, is_file_write_call};
 
 /// Confidence derivation from a `ValueSource` (al-sem `confidenceFromSource`).
 fn confidence_from_source(vs: &ValueSource) -> &'static str {
@@ -990,12 +976,12 @@ fn make_direct_facts(
     }
 
     // ── http family (al-sem http.ts) ───────────────────────────────────────
-    // HttpClient member calls. receiverTypeOf(receiver) === "HttpClient".
+    // HttpClient member calls, by the receiver's declared type in any letter case (ENG-325).
     for cs in &call_sites {
         let PCallee::Member { receiver, method } = &cs.callee else {
             continue;
         };
-        if receiver_type_of(receiver) != "HttpClient" {
+        if !receiver_type_of(receiver).eq_fold_identifier("HttpClient") {
             continue;
         }
         let Some(http_method) = http_method(method) else {
