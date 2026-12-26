@@ -1288,14 +1288,16 @@ pub(crate) fn read_tree_shared(
                     &asked_by(trees, group),
                 ),
             };
+            // The walks every slice of this group reads: they are the tree's, not the root's.
+            let mut slices = None;
             for ((&m, mut out), own) in group.iter().zip(outs).zip(&roots) {
                 note_lost_tables(t, model, &mut out.entries, &trees[m].1.asks);
                 // Agent-tasks E1: a filtered prove's slice, off the tree it
                 // read (its first root: prove asks one).
                 if let (Some(req), Some(root)) = (&trees[m].1.slice, own.first()) {
-                    out.slice = Some(crate::engine::l5::prove_slice::compute_slice(
-                        t, model, root, req, stop,
-                    ));
+                    use crate::engine::l5::prove_slice::{SliceWalks, compute_slice};
+                    let walks = slices.get_or_insert_with(|| SliceWalks::new(t, model));
+                    out.slice = Some(compute_slice(walks, root, req, stop));
                 }
                 effects.insert(trees[m].0, out);
             }

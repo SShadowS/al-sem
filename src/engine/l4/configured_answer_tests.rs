@@ -710,6 +710,126 @@ fn commit_between_keeps_rule_a() {
     assert_conditional(&v, "commit-between");
 }
 
+/// Filtered questions asked together read one tree through one set of walks
+/// (`prove_slice::SliceWalks`), and each answers as it does alone, byte for byte: whatever root,
+/// kind and filters came before it, with and without `--closed-world` and
+/// `--assume-no-dependents`, first forward and then backward.
+///
+/// Break: the walk over every edge given out as the code walk once it is built fails it.
+#[test]
+fn filtered_questions_asked_together_answer_as_alone() {
+    const WRITES: &str = "writes-table:CF Log";
+    let t = ws();
+    let after = format!("Callers.al:{}", line_of(t.path(), "// SITE-A"));
+    let before = format!("Callers.al:{}", line_of(t.path(), "// SITE-B"));
+    let between = SliceRequest::commit_between(Some(&after), Some(&before), false, None).unwrap();
+    let of = |question: &str, text: Option<&str>, op: Option<&str>, routes: Option<usize>| {
+        let s = SliceRequest::of(question, text, None, op, None, routes);
+        s.unwrap().expect("a filter")
+    };
+    // (root, question, filters, closed world, no dependents). `CF Both.Direct` crosses no
+    // configured dispatch, the others do.
+    let asked = [
+        (
+            "CF Both.Direct",
+            WRITES,
+            of(WRITES, None, Some("Insert"), None),
+            false,
+            false,
+        ),
+        (
+            "CF Approver.Approve",
+            WRITES,
+            of(WRITES, None, Some("Insert"), None),
+            false,
+            false,
+        ),
+        (
+            "CF Between.BetweenRoot",
+            "commit-between",
+            between,
+            false,
+            false,
+        ),
+        (
+            "CF Approver.Approve",
+            "throws-error",
+            of("throws-error", Some("arm"), None, None),
+            true,
+            false,
+        ),
+        (
+            "CF Between.BetweenRoot",
+            WRITES,
+            of(WRITES, None, Some("Modify"), Some(3)),
+            false,
+            true,
+        ),
+        (
+            "CF Mixed2.Mixed2Root",
+            WRITES,
+            of(WRITES, None, Some("Modify"), None),
+            true,
+            true,
+        ),
+        (
+            "CF Both.Direct",
+            WRITES,
+            of(WRITES, None, Some("Delete"), None),
+            false,
+            false,
+        ),
+    ];
+    let inputs = inputs(&t.path().join("ws"));
+    let jobs: Vec<_> = asked
+        .iter()
+        .map(|(root, question, slice, closed_world, no_dependents)| {
+            crate::engine::l5::prove::ProveJob {
+                detectors: crate::engine::l5::detectors::default_detectors(),
+                inputs: &inputs,
+                routine_selector: root,
+                question_text: question,
+                alsem_ver: "test",
+                deterministic: true,
+                single_app: false,
+                closed_world: *closed_world,
+                assume_no_dependents: *no_dependents,
+                human: false,
+                detail: true,
+                out: None,
+                slice: Some(slice.clone()),
+                surface: Default::default(),
+            }
+        })
+        .collect();
+    type Ran = Result<crate::engine::l5::prove::ProveRunResult, String>;
+    let text = |doc: crate::engine::batch::job::Doc| {
+        let r = doc.one::<Ran>().unwrap().expect("an answer");
+        assert_eq!(r.exit_code, 0, "{}", r.json_text);
+        (r.json_text, r.human_text)
+    };
+    let alone: Vec<_> = jobs
+        .iter()
+        .map(|j| text(crate::engine::batch::run_doc(j)))
+        .collect();
+    let mut order: Vec<usize> = (0..jobs.len()).collect();
+    for _ in 0..2 {
+        let batch: Vec<&dyn crate::engine::batch::job::Job> = order
+            .iter()
+            .map(|&i| &jobs[i] as &dyn crate::engine::batch::job::Job)
+            .collect();
+        let mut answered = 0;
+        crate::engine::batch::drive(&batch, &mut |j, doc, _| {
+            let i = order[j];
+            assert_eq!(text(doc), alone[i], "{} {}", asked[i].0, asked[i].1);
+            answered += 1;
+            0
+        });
+        assert_eq!(answered, jobs.len());
+        order.reverse();
+    }
+}
+
 /// Part 1: an error and a message reached only through the arm (in `PostIt`) are conditional
 /// rows of `Approve`'s digest entry, never code rows, and they block `throws-error`'s and
 /// `reaches-ui`'s `no`.

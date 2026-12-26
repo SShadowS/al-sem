@@ -436,6 +436,13 @@ All of these are in 3.1.0 too.
   memory did not rise. No answer changes.
 - A single `explain --callers-context` built these tables several times; it now builds them once.
 
+### Changed (filtered `prove` questions share their searches)
+
+- Filtered `prove` questions (`--match`, `--site`, `--op`, `--table`) and `commit-between`, asked together on one
+  program (`alsem batch`), now build the call search they all read once. Before, each question built its own. The
+  answers are the same. CPU time x0.86 for a batch of 40 `prove` questions, 10 of them filtered (the middle of
+  7 pairs of runs, x0.79 to x1.08, IR cache off).
+
 ### Fixed (ENG-1099: an app loaded without source may open a page by its number)
 
 - `prove callers-intercept-errors --no-dependents` said `no` for page code although our code hands the page's
