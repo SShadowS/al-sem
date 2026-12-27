@@ -255,19 +255,15 @@ pub fn object_fact_census(
             o.object_number.to_string(),
             n.declared_id.unwrap_or(0).to_string(),
         );
-        differ(
-            "extends",
-            format!(
-                "{:?}",
-                o.extends_target_name.as_ref().map(|s| s.fold_identifier())
-            ),
-            format!(
-                "{:?}",
-                n.extends_target
-                    .as_ref()
-                    .map(|s| unescape_al_identifier(s).fold_identifier())
-            ),
-        );
+        // Copies with different bases are one node with all of them (ENG-1186).
+        let base = o.extends_target_name.as_ref().map(|s| s.fold_identifier());
+        let bases: Vec<_> = (n.bases())
+            .map(|s| Some(unescape_al_identifier(s).fold_identifier()))
+            .collect();
+        if n.extends_some_builds.is_empty() || !bases.contains(&base) {
+            let node = bases.into_iter().next().flatten();
+            differ("extends", format!("{base:?}"), format!("{node:?}"));
+        }
         if matches!(o.object_type.as_str(), "Page" | "PageExtension") {
             differ(
                 "source_table",

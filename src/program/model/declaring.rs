@@ -6,7 +6,7 @@
 //! is its number. Owner display reads the declaring row through here, never an
 //! id -> name map (which keeps one arm's name for both).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::workspace::{ModelObject, ModelRoutine};
 use crate::program::body::features::PAnchor;
@@ -41,7 +41,8 @@ impl<'a> DeclaringObjects<'a> {
     /// The object row that declares `r`: `None` when no row has its id; the one
     /// row; of several, the row whose declaration anchor contains the routine's
     /// start in the same file (the innermost, when error-recovered anchors
-    /// overlap: the latest start, then the earliest end, then model order); when
+    /// overlap: the latest start, then the earliest end, then
+    /// [`ModelRoutine::object_copy`] of those at one place); when
     /// none does (rows without an anchor), the LAST row,
     /// the owner an id -> name map gave before #241.
     pub fn of(&self, r: &ModelRoutine) -> Option<&'a ModelObject> {
@@ -75,6 +76,23 @@ impl DeclaringRows {
     }
 }
 
+/// ENG-1186: the ids of the objects that share one body in the source: the copies of an object whose
+/// header `#if` splits over several bases, one object or, with a number per arm, several. Empty for
+/// nearly every model.
+pub fn sharing_a_body(objects: &[ModelObject]) -> HashSet<&str> {
+    let mut at: HashMap<_, Vec<&str>> = HashMap::new();
+    for o in objects {
+        if let Some(a) = &o.source_anchor {
+            let place = (a.source_unit_id.as_str(), a.start_line, a.start_column);
+            at.entry((o.app_guid.as_str(), place))
+                .or_default()
+                .push(&o.id);
+        }
+    }
+    let shared = at.into_values().filter(|ids| ids.len() > 1);
+    shared.flatten().collect()
+}
+
 /// The declaring row among one id's `rows`, in model order (see
 /// [`DeclaringObjects::of`]).
 fn pick<'a, I>(rows: I, r: &ModelRoutine) -> Option<&'a ModelObject>
@@ -87,16 +105,22 @@ where
         return Some(first);
     }
     let ra = &r.source_anchor;
-    rows.clone()
+    let start = |x: &PAnchor| (x.start_line, x.start_column);
+    let end = |x: &PAnchor| (x.end_line, x.end_column);
+    let around = rows
+        .clone()
         .filter_map(|o| Some((o, o.source_anchor.as_ref()?)))
         .filter(|(_, a)| {
             a.source_unit_id == ra.source_unit_id && a.contains(ra.start_line, ra.start_column)
-        })
-        .min_by(|(_, a), (_, b)| {
-            let start = |x: &PAnchor| (x.start_line, x.start_column);
-            let end = |x: &PAnchor| (x.end_line, x.end_column);
-            start(b).cmp(&start(a)).then(end(a).cmp(&end(b)))
-        })
-        .map(|(o, _)| o)
-        .or(rows.last())
+        });
+    let innermost = around
+        .clone()
+        .min_by(|(_, a), (_, b)| start(b).cmp(&start(a)).then(end(a).cmp(&end(b))));
+    // ENG-1186: the copies of a split header are at one place, in model order.
+    let copy = innermost.and_then(|(_, at)| {
+        around
+            .filter(|(_, a)| (start(a), end(a)) == (start(at), end(at)))
+            .nth(r.object_copy as usize)
+    });
+    copy.or(innermost).map(|(o, _)| o).or(rows.last())
 }

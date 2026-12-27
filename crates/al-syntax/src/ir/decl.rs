@@ -494,9 +494,19 @@ impl DeclaredCall {
     /// loses the name, or (without any `#if`) in an array's second or later index. No property has this name.
     pub const IN_CODE: &'static str = "#if";
 
+    /// ENG-1186: [`Self::property`] of every name in the code of an extension that only some builds
+    /// have. It counts only where another build's copy extends another object: which base a name
+    /// means is then not known. No property has this name.
+    pub const IN_BODY: &'static str = "#base";
+
     #[must_use]
     pub fn in_code(&self) -> bool {
-        &*self.property == Self::IN_CODE
+        &*self.property == Self::IN_CODE || self.in_body()
+    }
+
+    #[must_use]
+    pub fn in_body(&self) -> bool {
+        &*self.property == Self::IN_BODY
     }
 }
 

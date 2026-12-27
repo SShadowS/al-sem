@@ -1124,6 +1124,8 @@ mod tests {
             name: name.into(),
             declared_id: Some(id),
             extends_target: None,
+            extends_some_builds: vec![],
+            extends_namespace: None,
             implements: vec![],
             interface_bases: vec![],
             tier: TrustTier::Workspace,

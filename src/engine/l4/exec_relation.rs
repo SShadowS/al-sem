@@ -279,6 +279,10 @@ mod tests {
             expression_runs: events.expression_runs.clone(),
             ..EventGraph::default()
         };
+        if dep_calls.kept_edges().is_empty() {
+            // No second half: a routine's own marks (ENG-78, ENG-1186) are in the first.
+            return (graph, scc, Vec::new());
+        }
         let half = build_combined_graph(ws, &dep_calls, &only_runs);
         graph.typed_edges.extend(half.typed_edges);
         (graph, scc, half.primary.uncertainty_edges)

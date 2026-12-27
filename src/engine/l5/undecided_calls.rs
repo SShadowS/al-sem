@@ -70,7 +70,11 @@ impl<'a> UndecidedCalls<'a> {
         let mut by_name: HashMap<String, Vec<_>> = HashMap::new();
         for r in &model.workspace.routines {
             for cs in &r.call_sites {
-                if !undecided.contains_key(cs.id.as_str()) && cs.varying_names().is_empty() {
+                // ENG-1186: nor is any call known where the names mean something else in another build.
+                if !undecided.contains_key(cs.id.as_str())
+                    && cs.varying_names().is_empty()
+                    && r.names_vary.is_none()
+                {
                     continue;
                 }
                 // A call that holds an `#if` may name something else in another build.
@@ -132,6 +136,9 @@ impl<'a> UndecidedCalls<'a> {
             && !receiver.eq_fold_identifier("this")
         {
             return false;
+        }
+        if from.names_vary.is_some() {
+            return true;
         }
         let edges = self.undecided.get(cs.id.as_str());
         (edges.into_iter().flatten()).any(|e| self.object_fits(e, from, cs, to))

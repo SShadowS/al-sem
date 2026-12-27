@@ -1298,6 +1298,15 @@ pub struct ModelRoutine {
     /// ENG-78: the line of the first statement with an `#if` inside it, 1-based
     /// ([`crate::program::body::ir_walk::varying_statement`]). `None` for nearly every routine.
     pub varying_line: Option<u32>,
+    /// ENG-1186: which of its object's rows at one place in the source declares this routine: `0`,
+    /// but for a later copy of an object whose header `#if` splits over several bases. The copies
+    /// share one body, so no place in the source tells their routines apart
+    /// ([`DeclaringObjects::of`](super::declaring::DeclaringObjects::of) reads it).
+    pub object_copy: u32,
+    /// ENG-1186: why what the names in this routine mean depends on the build, whatever its calls
+    /// resolve to: no answer about it is a `no`. Set by `program_calls::attach_program_calls`;
+    /// `None` before.
+    pub names_vary: Option<NamesVary>,
     /// The local RecordRefs whose every binding is provable
     /// ([`crate::program::recordref_table::local_recordref_bindings_all`]):
     /// `record_types` gives their operations the one table the bindings
@@ -1432,6 +1441,65 @@ pub struct CardAction {
     /// `Codeunit "Post"`, `Page 50100`. Empty for an action with none.
     pub run_object: Vec<String>,
     pub anchor: crate::program::body::features::PAnchor,
+}
+
+/// Why the names in a whole routine mean something else in another build (ENG-1186). Each reason is an
+/// uncertainty kind of its own ([`Self::kind`]) with one text for the user; every reader goes through
+/// [`Self::of_reason`] or [`ModelRoutine::names_vary`], so a new reason is a variant here and the place
+/// that sets it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NamesVary {
+    /// Its object extends another object in another build: a name may be the platform's method in one
+    /// build and a procedure or variable of the base in another.
+    Base,
+}
+
+impl NamesVary {
+    pub const ALL: [Self; 1] = [Self::Base];
+
+    /// The uncertainty kind, which is also the coverage reason.
+    #[must_use]
+    pub const fn kind(self) -> &'static str {
+        match self {
+            Self::Base => "base-varies-by-build",
+        }
+    }
+
+    /// What depends on the build, as a user reads it. No capital and no full stop: readers build
+    /// their sentence around it.
+    #[must_use]
+    pub const fn text(self) -> &'static str {
+        match self {
+            Self::Base => "which object this extension extends depends on the build",
+        }
+    }
+
+    /// The one that `reason` names: an uncertainty kind, or a coverage reason with a text behind it.
+    #[must_use]
+    pub fn of_reason(reason: &str) -> Option<Self> {
+        (Self::ALL.into_iter()).find(|v| reason.starts_with(v.kind()))
+    }
+
+    /// Why a list of what `routines` use is not whole, with at most three files; `None` when no name
+    /// in them depends on the build.
+    #[must_use]
+    pub fn list_reason<'a>(routines: impl IntoIterator<Item = &'a ModelRoutine>) -> Option<String> {
+        let mut files = std::collections::BTreeSet::new();
+        let mut why = None;
+        for r in routines {
+            if let Some(v) = r.names_vary {
+                why = why.or(Some(v));
+                files.insert(r.source_anchor.source_unit_id.to_string());
+            }
+        }
+        let more = if files.len() > 3 { " and more" } else { "" };
+        let files: Vec<String> = files.into_iter().take(3).collect();
+        Some(format!(
+            "{}{more}: {}, so what the code there uses may not all be listed",
+            files.join(", "),
+            why?.text()
+        ))
+    }
 }
 
 impl ModelRoutine {
@@ -2431,6 +2499,13 @@ fn project_ir(
         // The logical name (#240); `ModelTable.name` takes it too (`index_table_ir`).
         let name = crate::program::body::ir_walk::ir_object_name(o);
         let object_id = encode_object_id(app_guid, object_type, &object_key);
+        let object_copy = (ir_file.objects[..oi].iter())
+            .filter(|p| {
+                p.origin == o.origin
+                    && p.kind == o.kind
+                    && crate::program::body::ir_walk::ir_object_key(p) == object_key
+            })
+            .count() as u32;
 
         // Read an object-level property value from the IR (lowercased name match).
         let ir_prop = |name_lc: &str| -> Option<String> {
@@ -3392,6 +3467,8 @@ fn project_ir(
                     ir_file, source, ir_routine,
                 )
                 .map(|at| source[..at].matches('\n').count() as u32 + 1),
+                object_copy,
+                names_vary: None,
                 recordref_bindings: crate::program::recordref_table::local_recordref_bindings_all(
                     ir_file, ir_routine,
                 ),
@@ -4032,6 +4109,8 @@ fn rewrite_routine_site_ids(r: &mut ModelRoutine, f: &dyn Fn(&str) -> String) {
         entry_temp_guard_receiver: _,
         table_event_exits: _,
         varying_line: _,
+        object_copy: _,
+        names_vary: _,
         recordref_bindings: _,
         field_ref_operations,
         rules,

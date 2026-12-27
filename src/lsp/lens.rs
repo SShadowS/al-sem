@@ -23,7 +23,7 @@ use lsp_types::{CodeLens, Command};
 use crate::config::DiagnosticConfig;
 use crate::lsp::encoding::PositionEncoding;
 use crate::lsp::handlers::{object_name_for, origin_to_range, resolve_virtual_path};
-use crate::lsp::snapshot::LspSnapshot;
+use crate::lsp::snapshot::{DeclEntry, LspSnapshot};
 use crate::program::RoutineNodeId;
 
 /// `textDocument/codeLens`. Returns an empty `Vec` for an unparsable/
@@ -49,6 +49,10 @@ pub fn code_lenses(
 
     let mut out = Vec::with_capacity(decls.len());
     for decl in decls.iter() {
+        let one_body = of_one_body(decls, decl);
+        if one_body.clone().next().is_some_and(|d| d.id != decl.id) {
+            continue;
+        }
         let Some(routine) = find_routine_by_origin(&entry.file, decl.origin.byte().start) else {
             // Structurally shouldn't happen — every `DeclEntry` is built FROM
             // one of `entry.file`'s routines (see `recompute_file`) — but
@@ -58,11 +62,13 @@ pub fn code_lenses(
         let complexity = crate::analysis::routine_complexity_ir(&entry.file.ir, routine);
         let parameter_count = parameter_count_of(routine);
         let line_count = decl.origin.end.row.saturating_sub(decl.origin.start.row) + 1;
-        let ref_count = effective_incoming_count(snap, &decl.id);
+        let ref_count: usize = (one_body.clone())
+            .map(|d| effective_incoming_count(snap, &d.id))
+            .sum();
 
         let mut title = format_lens_title(ref_count, complexity, line_count, parameter_count, cfg);
         // ENG-312: an expression outside a routine makes no reference al-sem can count.
-        if snap.expression_may_call(&decl.id) {
+        if (one_body.clone()).any(|d| snap.expression_may_call(&d.id)) {
             let (shown, said) = match ref_count {
                 0 => (
                     "0 references".to_string(),
@@ -198,6 +204,26 @@ pub(crate) fn effective_incoming_count(snap: &LspSnapshot, id: &RoutineNodeId) -
     let direct = snap.incoming_count(id);
     let as_publisher_fan_out = snap.publisher_fanout(id);
     direct + as_publisher_fan_out
+}
+
+/// ENG-1186: `d` and the declarations of the same routine under another object number: a header that
+/// `#if` splits can give one body an object per build. `decls` is the file's, sorted by place. Listed
+/// once, at the first, with the callers of all.
+pub(crate) fn of_one_body<'a>(
+    decls: &'a [DeclEntry],
+    d: &'a DeclEntry,
+) -> impl Iterator<Item = &'a DeclEntry> + Clone {
+    let start = d.origin.byte().start;
+    let first = decls.partition_point(|x| x.origin.byte().start < start);
+    decls[first..]
+        .iter()
+        .take_while(move |x| x.origin.byte().start == start)
+        .filter(move |x| {
+            x.id == d.id
+                || x.id.object != d.id.object
+                    && x.id.name_lc == d.id.name_lc
+                    && x.id.params_count == d.id.params_count
+        })
 }
 
 // ---------------------------------------------------------------------------
@@ -479,6 +505,87 @@ mod tests {
             title.contains('\u{26a0}'),
             "complexity past critical threshold must show the warning marker; got {title:?}"
         );
+    }
+
+    // ── a header `#if` splits over two bases: one body, listed once ────────
+
+    /// ENG-1186: such an object is one per base over one body. Each list shows a routine and a call
+    /// of the body once, and what only one arm of the body has is still there.
+    ///
+    /// DISCRIMINATION, one at a time: without `recompute_file`'s `decls.dedup_by` there are seven
+    /// lenses, and two unused hints at one place; without its `edges.retain` `Called` has two
+    /// references; without `listed` in `event_publishers_in_file` there are two events.
+    #[test]
+    fn a_split_headers_shared_body_is_listed_once() {
+        const SRC: &str = r#"table 50101 "T1" { fields { field(1; K; Integer) { } } }
+table 50102 "T2" { fields { field(1; K; Integer) { } } }
+#if A
+tableextension 50110 "E" extends "T1"
+#else
+tableextension 50110 "E" extends "T2"
+#endif
+{
+    local procedure Called()
+    begin
+    end;
+
+    local procedure Unused()
+    begin
+        Called();
+    end;
+
+    [IntegrationEvent(false, false)]
+    local procedure Raise()
+    begin
+    end;
+
+#if not A
+    local procedure Second()
+    begin
+    end;
+#endif
+}
+"#;
+        let dir = fixture_dir();
+        std::fs::write(dir.path().join("Ext.al"), SRC).unwrap();
+        let snap = LspSnapshot::build_full(dir.path(), OnDuplicate::Label).expect("build_full");
+        let (uri, enc) = (uri_string(dir.path(), "Ext.al"), PositionEncoding::Utf16);
+        let cfg = DiagnosticConfig::default();
+
+        let lenses = code_lenses(&snap, enc, &uri, &cfg);
+        assert_eq!(lenses.len(), 4, "{lenses:#?}");
+        let title = &lens_for(&lenses, "Called").command.as_ref().unwrap().title;
+        // `+`: what else a name in this body means depends on the build.
+        assert!(title.starts_with("1+ references |"), "{title}");
+        lens_for(&lenses, "Second");
+
+        let decl = |name: &str| {
+            let decls = &snap.decls_by_file["Ext.al"];
+            decls.iter().find(|d| d.name == name).unwrap().id.clone()
+        };
+        let node = decl("Called");
+        let calls =
+            crate::lsp::handlers::incoming(&snap, enc, &crate::lsp::handlers::ItemData { node });
+        assert_eq!(calls.len(), 1, "{calls:#?}");
+        assert_eq!(calls[0].from_ranges.len(), 1, "{calls:#?}");
+        let node = decl("Unused");
+        let calls =
+            crate::lsp::handlers::outgoing(&snap, enc, &crate::lsp::handlers::ItemData { node });
+        assert_eq!(calls.len(), 1, "{calls:#?}");
+        assert_eq!(calls[0].from_ranges.len(), 1, "{calls:#?}");
+
+        let events = crate::lsp::custom::event_publishers_in_file(&snap, enc, &uri);
+        assert_eq!(events.len(), 1, "{events:#?}");
+
+        let hints = crate::lsp::diagnostics::compute_all(&snap, enc, &cfg);
+        let (_, hints) = (hints.iter())
+            .find(|(uri, _)| uri.ends_with("Ext.al"))
+            .unwrap();
+        let hints: Vec<_> = hints
+            .iter()
+            .map(|d| (d.range.start.line, &d.message))
+            .collect();
+        assert_eq!(hints.len(), 2, "`Unused` and `Second`: {hints:#?}");
     }
 
     // ── unknown uri / no declarations → empty, never a panic ───────────────

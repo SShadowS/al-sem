@@ -1328,6 +1328,11 @@ pub fn render(
                 "signature" => r["status"] = json!("signatureChanged"),
                 _ => {}
             }
+            if hidden_line(&r["up"]["hidden"]).is_none()
+                && let Some(r) = r.as_object_mut()
+            {
+                r.remove("variesByBuild");
+            }
             r
         })
         .collect();
@@ -2173,6 +2178,11 @@ fn impact_header(
                 )]),
             );
         }
+    }
+    // ENG-1186: nor are the callers complete where one may be missing.
+    if let Some(why) = roots.iter().find_map(|r| r["variesByBuild"].as_str()) {
+        h.analysis = std::mem::replace(&mut h.analysis, Analysis::Complete)
+            .and(Analysis::Partial(vec![format!("callers: {why}")]));
     }
     h.assumptions = assumptions.to_vec();
     // The document's `limits` name the apps not loaded (`render`).

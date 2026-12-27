@@ -936,11 +936,19 @@ impl LspSnapshot {
         (snapshot, workspace_unit)
     }
 
-    /// Whether an expression outside a routine may call `id` (ENG-312).
+    /// Whether something without an edge may call `id`: an expression outside a routine (ENG-312), or
+    /// other code, when `id` is in an extension whose base depends on the build (ENG-1186: a call to
+    /// it through one of the bases is not decided).
     #[must_use]
     pub fn expression_may_call(&self, id: &RoutineNodeId) -> bool {
-        crate::program::resolve::reads::GraphReads::routine(&*self.graph, id)
-            .is_some_and(|r| self.expression_callers.may_call(r))
+        use crate::program::node_extract::Access;
+        use crate::program::resolve::reads::GraphReads;
+        GraphReads::routine(&*self.graph, id).is_some_and(|r| {
+            self.expression_callers.may_call(r)
+                || r.access != Access::Local
+                    && GraphReads::object_first(&*self.graph, &id.object)
+                        .is_some_and(|o| o.base_varies())
+        })
     }
 
     /// Position lookup: file + 0-based line + UTF-8 byte col → routine whose
@@ -1259,11 +1267,25 @@ pub(crate) fn recompute_file(
 
     // The LSP's stored form (S10.5); every site of this file names it.
     let unit = SharedStr::from(pf.virtual_path.as_str());
-    let edges = file_res
+    let mut edges: Vec<LspEdge> = file_res
         .edges
         .iter()
         .map(|ce| LspEdge::project_classified(ce, &unit))
         .collect();
+    // ENG-1186: the copies of a split header share one body, so each declaration and call in it
+    // is at one place, and listed once. A call the copies' bases answer differently stays twice.
+    if pf
+        .file
+        .objects
+        .windows(2)
+        .any(|w| w[0].origin == w[1].origin)
+    {
+        // The arms of a split routine header stand at one place too, each its own declaration.
+        let mut seen = std::collections::HashSet::new();
+        decls.retain(|d| seen.insert((d.id.clone(), d.origin.byte().start)));
+        let mut seen = std::collections::HashSet::new();
+        edges.retain(|e| seen.insert(e.clone()));
+    }
     (edges, def_surface, decls)
 }
 

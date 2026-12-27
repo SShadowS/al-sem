@@ -435,6 +435,8 @@ impl Classify for ObjectNode {
             name,
             declared_id,
             extends_target,
+            extends_some_builds,
+            extends_namespace,
             implements,
             interface_bases,
             tier,
@@ -463,6 +465,8 @@ impl Classify for ObjectNode {
         name.classify(h);
         declared_id.classify(h);
         extends_target.classify(h);
+        extends_some_builds.classify(h);
+        extends_namespace.classify(h);
         implements.classify(h);
         interface_bases.classify(h);
         tier.classify(h);

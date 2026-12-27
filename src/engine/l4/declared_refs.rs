@@ -615,30 +615,31 @@ impl<'m> Tables<'m> {
         }
         // Each extension's base, by (app, extension number): a stub whose base
         // is not loaded names something the engine cannot see. The base is
-        // typed like any `extends` target (digits a number, Fable r10).
-        let bases: HashMap<(String, i64), ObjRef> = model
-            .workspace
-            .objects
-            .iter()
-            .filter(|o| o.object_type == "TableExtension")
-            .filter_map(|o| {
-                let base = o.extends_target_name.as_deref()?;
-                Some((
-                    (o.app_guid.to_ascii_lowercase(), o.object_number),
-                    ObjRef::unquoted(base, None),
-                ))
-            })
-            .collect();
+        // typed like any `extends` target (digits a number, Fable r10). The
+        // copies of one extension may each name another base (ENG-1186).
+        let mut bases: HashMap<(String, i64), Vec<ObjRef>> = HashMap::new();
+        for o in &model.workspace.objects {
+            if o.object_type == "TableExtension"
+                && let Some(base) = o.extends_target_name.as_deref()
+            {
+                bases
+                    .entry((o.app_guid.to_ascii_lowercase(), o.object_number))
+                    .or_default()
+                    .push(ObjRef::unquoted(base, None));
+            }
+        }
         let open_stubs = stubs_by_name
             .values()
             .flatten()
             .filter(|s| {
                 bases
                     .get(&(s.app_guid.to_ascii_lowercase(), s.table_number))
-                    .is_none_or(|b| match b {
-                        ObjRef::Name(n, _) => !by_name.contains_key(&n.fold_identifier()),
-                        ObjRef::Id(n) => !by_number.contains_key(n),
-                        ObjRef::Unread(_) => true,
+                    .is_none_or(|bases| {
+                        bases.iter().any(|b| match b {
+                            ObjRef::Name(n, _) => !by_name.contains_key(&n.fold_identifier()),
+                            ObjRef::Id(n) => !by_number.contains_key(n),
+                            ObjRef::Unread(_) => true,
+                        })
                     })
             })
             .map(|s| s.id.as_str())

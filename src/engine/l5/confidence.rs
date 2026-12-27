@@ -308,6 +308,10 @@ fn alias_capped_by(kind: &str) -> &'static [&'static str] {
         crate::engine::l4::combined_graph::CALL_VARIES_BY_BUILD => &["unresolved-call"],
         // ENG-78: a statement with an `#if` inside: another build may run something else.
         crate::engine::l4::combined_graph::STATEMENT_VARIES_BY_BUILD => &["unresolved-call"],
+        // ENG-1186: a routine whose names mean something else in another build.
+        k if crate::program::model::workspace::NamesVary::of_reason(k).is_some() => {
+            &["unresolved-call"]
+        }
         // ENG-266: a platform call the resolver could not bind.
         "binding-undecided" => &["unresolved-call"],
         "external-target" | "missing-dep-package" => &["opaque-callee"],
@@ -447,6 +451,16 @@ mod tests {
         let c = to_confidence(&[UncertaintyLite::new("opaque-body", "r")], "likely");
         assert_eq!(c.level, "possible");
         assert_eq!(c.capped_by, Some(vec!["opaque-callee".to_string()]));
+    }
+
+    /// ENG-1186: what depends on the build may call something al-sem did not follow.
+    #[test]
+    fn names_that_vary_by_build_cap_as_an_unresolved_call() {
+        for why in crate::program::model::workspace::NamesVary::ALL {
+            let c = to_confidence(&[UncertaintyLite::new(why.kind(), "r")], "likely");
+            assert_eq!(c.level, "possible");
+            assert_eq!(c.capped_by, Some(vec!["unresolved-call".to_string()]));
+        }
     }
 
     /// `UncertaintyLite::of` must take the id under the SAME

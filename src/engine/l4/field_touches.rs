@@ -172,6 +172,9 @@ pub struct Coverage {
     pub by_number_not_literal: usize,
     /// `FieldIndex(n)` sites (the n-th field; never matched).
     pub field_index_sites: usize,
+    /// ENG-1186: why a use of the field in some routine may not be listed
+    /// (`NamesVary::list_reason`).
+    pub names_vary: Option<String>,
 }
 
 /// The answer for one field.
@@ -276,6 +279,7 @@ pub fn search_words(cov: &Coverage, cross_app: bool) -> (String, String) {
             n(cov.by_number_not_literal, "site", "sites")
         ));
     }
+    not.extend(cov.names_vary.clone());
     (searched, not.join("; "))
 }
 
@@ -473,7 +477,12 @@ pub fn field_touches<'m>(
                 .any(|f| f.field_number == field.field_number)
         })
     };
-    let mut coverage = Coverage::default();
+    let read = model.workspace.routines.iter().enumerate();
+    let read = read.filter(|(ix, _)| in_scope(*ix)).map(|(_, r)| r);
+    let mut coverage = Coverage {
+        names_vary: crate::program::model::workspace::NamesVary::list_reason(read),
+        ..Coverage::default()
+    };
     let mut sites: Vec<FieldSite<'m>> = Vec::new();
 
     for (ix, r) in model.workspace.routines.iter().enumerate() {

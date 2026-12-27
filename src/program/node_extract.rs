@@ -492,7 +492,16 @@ pub struct ObjectNode {
     pub id: ObjectNodeId,
     pub name: SharedStr,
     pub declared_id: Option<i64>,
+    /// The base every build extends. `None` also when the builds extend different ones, so a
+    /// reader that takes "none" for "extends nothing" must ask `extends_some_builds` too.
     pub extends_target: Option<SharedStr>,
+    /// ENG-1186: the bases of an object whose `#if` copies extend different ones, each in some
+    /// builds only (`build::dedup_objects`); empty for every other object. No certain answer
+    /// may rest on one of them.
+    pub extends_some_builds: Vec<SharedStr>,
+    /// The namespace the base is written with, only to tell the copies' bases apart: nothing is
+    /// looked up by namespace.
+    pub extends_namespace: Option<SharedStr>,
     /// The interfaces an object's `implements` names ([`InterfaceRef`]).
     pub implements: Vec<InterfaceRef>,
     /// An interface's `extends` list (ENG-142): the base interfaces,
@@ -882,11 +891,29 @@ pub struct RoutineNode {
     pub abi_method_id: Option<i32>,
 }
 
+impl ObjectNode {
+    /// Every base some build of this extension extends, as written: the one of every build, or
+    /// each of those that only some builds have.
+    pub fn bases(&self) -> impl Iterator<Item = &SharedStr> {
+        self.extends_target.iter().chain(&self.extends_some_builds)
+    }
+
+    /// Whether another build's copy of this extension extends another object.
+    #[must_use]
+    pub fn base_varies(&self) -> bool {
+        !self.extends_some_builds.is_empty()
+    }
+}
+
 impl ShareStrings for ObjectNode {
     fn share_strings(&mut self, pool: &mut StrPool) {
         self.id.share_strings(pool);
         pool.share(&mut self.name);
         pool.share_opt(&mut self.extends_target);
+        pool.share_opt(&mut self.extends_namespace);
+        for base in &mut self.extends_some_builds {
+            pool.share(base);
+        }
         for r in self.implements.iter_mut().chain(&mut self.interface_bases) {
             pool.share(&mut r.name);
             pool.share_opt(&mut r.app);
@@ -1475,6 +1502,8 @@ pub fn extract_nodes(
             name: obj.name.as_str().into(),
             declared_id: obj.id,
             extends_target: obj.extends_target.as_deref().map(SharedStr::from),
+            extends_some_builds: vec![],
+            extends_namespace: obj.extends_namespace.as_deref().map(SharedStr::from),
             implements: qualified_refs(&obj.implements, &obj.implements_qualifiers),
             // An interface whose own node holds a parse error lowers with no
             // bases (`al_syntax`'s `interface_extends_names`), so its list is never
@@ -1709,6 +1738,8 @@ pub(crate) mod test_fixtures {
             name: "Sales Card".into(),
             declared_id: Some(50100),
             extends_target: Some("Base Card".into()),
+            extends_some_builds: vec!["Old Card".into()],
+            extends_namespace: Some("Contoso.Sales".into()),
             implements: vec!["ICustomInterface".into()],
             interface_bases: vec![],
             tier: TrustTier::EmbeddedSource,

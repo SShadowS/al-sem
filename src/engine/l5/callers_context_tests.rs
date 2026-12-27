@@ -4551,6 +4551,12 @@ fn a_page_number_handed_on_beside_an_app_without_source_blocks() {
         "page 50130 \"Twin\"\n{{\n}}\n{}",
         code("Id := Page::\"Twin\";")
     );
+    // ENG-1186: the names in the body of an extension that some builds have are no arguments
+    // outside a routine: its call has an edge, and hands on `Twin`.
+    let in_an_arm = format!(
+        "page 50130 \"Twin\"\n{{\n}}\n#if X\n{}#endif\n",
+        from_extension.replace("CurrPage.ObjectId(false)", "Page::\"Twin\"")
+    );
     // The table's event, on the table of that app, has a subscriber.
     let validated = code("S.Validate(Number, 50121); // subscribed")
         + &cu(
@@ -4607,6 +4613,7 @@ fn a_page_number_handed_on_beside_an_app_without_source_blocks() {
         (from_other_page, CODEUNIT, NO),
         (from_report, CODEUNIT, NO),
         (twin, CODEUNIT, NO),
+        (in_an_arm, CODEUNIT, NO),
         // A plain number is a page's only where the app without source gets it.
         (code("D.Open((50121));"), CODEUNIT, ITS),
         (code("\"D Q\".Open(50121);"), CODEUNIT, ITS),

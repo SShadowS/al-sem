@@ -267,12 +267,16 @@ impl<'a> Builder<'a> {
         let mut base_of = HashMap::new();
         let mut exts_of: HashMap<ObjectNodeId, Vec<&ObjectNodeId>> = HashMap::new();
         for o in g.objects.iter() {
-            if let (Some(bk), Some(t)) = (o.id.kind.extension_base_kind(), &o.extends_target) {
+            if let Some(bk) = o.id.kind.extension_base_kind() {
                 // A base name several visible objects carry (an own and a
                 // dependency object, ENG-193): the extension's triggers run with
                 // each, so it extends them all; a run of it stands for its base
-                // only when that base is one object.
-                let bases = g.visible_objects(o.id.app, bk, t);
+                // only when that base is one object. The same for the bases that only some
+                // builds have (ENG-1186).
+                let bases: Vec<&ObjectNode> = o
+                    .bases()
+                    .flat_map(|t| g.visible_objects(o.id.app, bk, t))
+                    .collect();
                 if let [base] = bases.as_slice() {
                     base_of.insert(&o.id, base.id.clone());
                 }
@@ -707,6 +711,12 @@ impl<'a> Builder<'a> {
                         // an edge's route (`engine_route`): a conditioned
                         // route is OverApprox.
                         let conditions: BTreeSet<&'static str> = match conf {
+                            // ENG-1186: a save that may not happen.
+                            Conf::OverApprox
+                                if facts.page_save.as_ref().is_some_and(|s| s.undecided) =>
+                            {
+                                BTreeSet::from(["ambiguousDispatch"])
+                            }
                             Conf::OverApprox => BTreeSet::new(),
                             _ => r.conditions.iter().map(|c| condition_str(*c)).collect(),
                         };
@@ -2064,6 +2074,8 @@ pub(crate) mod tests {
                     ObjKey::Name(_) => None,
                 },
                 extends_target: None,
+                extends_some_builds: vec![],
+                extends_namespace: None,
                 implements: vec![],
                 interface_bases: vec![],
                 tier,

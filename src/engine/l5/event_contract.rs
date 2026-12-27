@@ -401,6 +401,10 @@ pub fn contract(
         block
             .sites
             .sort_by(|a, b| (&a.file, a.line, a.column).cmp(&(&b.file, b.line, b.column)));
+        // ENG-1186: code that two copies of an object share has a row in each, but is one call.
+        block.sites.dedup_by(|b, a| {
+            !a.file.is_empty() && (&a.file, a.line, a.column) == (&b.file, b.line, b.column)
+        });
         out.publishers.push(block);
     }
     out.publishers.sort_by(|a, b| {
