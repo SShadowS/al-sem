@@ -137,7 +137,7 @@ fn build_proutine(
     let parse_incomplete = ir_routine.parse_incomplete;
     let kind = ir_walk::ir_routine_kind(ir_routine);
     let (attributes, attributes_parsed) = ir_walk::ir_attributes(ir_routine, ir_file, source);
-    let access_modifier = ir_routine.access_modifier.clone();
+    let access_modifier = ir_routine.widest_access();
 
     let parameters = ir_walk::ir_parameter_symbols(ir_routine);
     let return_type_text = ir_routine.return_type.clone();

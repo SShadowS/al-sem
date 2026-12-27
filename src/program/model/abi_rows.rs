@@ -9,7 +9,8 @@ use crate::engine::deps::projection::{ProjectedObject, ProjectedRoutine, Project
 use crate::program::body::scope::{ts_known, ts_param_dependent};
 use crate::program::model::workspace::{
     DeclaredKey, ModelEntities, ModelField, ModelKey, ModelObject, ModelPageControl,
-    ModelParameter, ModelRoutine, ModelTable, PageControlKind, RoutineVariables, model_keys,
+    ModelParameter, ModelRoutine, ModelTable, PageControlKind, RoutineAccess, RoutineVariables,
+    model_keys,
 };
 use al_syntax::IdentifierFoldExt;
 
@@ -261,10 +262,8 @@ pub(crate) fn dep_routine_to_l3(r: &ProjectedRoutine, object_type: &str) -> Mode
         // The ABI symbol reference DOES expose access modifiers (`IsInternal`/`IsLocal`),
         // and `project_abi_to_index` already computes `ProjectedRoutine.access_modifier`
         // from them — faithful to al-sem `dependency-projection.ts`, which populates a dep
-        // routine's `accessModifier`. Forward it (byte-invariant today: ModelRoutine.access_modifier
-        // is not serialized into any gate, and d32 skips bodyless dep routines — but d13
-        // cross-app-internal-call WILL read it, so dropping it would mis-scope d13 later).
-        access_modifier: r.access_modifier.clone(),
+        // routine's `accessModifier`. Forward it: d13 (a call into another app's `internal`) reads it.
+        access: RoutineAccess::new(r.access_modifier.as_deref()),
         return_type: r.return_type.clone(),
         call_sites: Vec::new(),
         operation_sites: Vec::new(),

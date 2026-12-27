@@ -124,7 +124,9 @@ fn collided_work(al: &str) -> Vec<Option<String>> {
     let rows: Vec<_> = ws.routines.iter().filter(|r| r.name == "Work").collect();
     assert_eq!(rows.len(), 2, "precondition: Work is two rows");
     assert_eq!(rows[0].id, rows[1].id, "precondition: one id");
-    rows.iter().map(|r| r.access_modifier.clone()).collect()
+    rows.iter()
+        .map(|r| r.written_access().map(str::to_string))
+        .collect()
 }
 
 /// `alsem policy check --format json` on a workspace holding `al`.

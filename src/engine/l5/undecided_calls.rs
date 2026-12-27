@@ -112,7 +112,7 @@ impl<'a> UndecidedCalls<'a> {
     /// and the number of arguments. When nothing here rules it out, it can.
     fn fits(&self, from: &ModelRoutine, cs: &PCallSite, to: &ModelRoutine) -> bool {
         let own = from.object_id == to.object_id;
-        let local = to.access_modifier.as_deref() == Some("local");
+        let local = to.widest_access() == Some("local");
         if from.app_guid != to.app_guid || (!own && local) {
             return false;
         }

@@ -338,7 +338,7 @@ impl<'m> GlobalExits<'m> {
             if !s.body_available
                 || s.names_opaque
                 || s.parse_incomplete
-                || (s.kind != "trigger" && s.access_modifier.as_deref() == Some("local"))
+                || (s.kind != "trigger" && s.widest_access() == Some("local"))
             {
                 continue;
             }

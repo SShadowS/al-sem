@@ -363,7 +363,7 @@ mod tests {
             implicit_field_accesses: vec![],
             variables: RoutineVariables::default(),
             parameters: vec![],
-            access_modifier: None,
+            access: Default::default(),
             return_type: None,
             call_sites: vec![],
             operation_sites: vec![],

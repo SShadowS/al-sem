@@ -113,7 +113,8 @@ use crate::program::resolve::decl_surface::RoutineMeta;
 /// error (ENG-1034, ENG-1176; an older pack holds them as in every build).
 /// 38: a routine in an `#if` arm that goes on with a `var` section, or that cuts a brace, has the arm's
 /// build context (ENG-1177; an older pack holds none).
-pub const PACK_SCHEMA: u32 = 38;
+/// 39: `Access::Varies` (ENG-1178, a routine whose builds give it a different access).
+pub const PACK_SCHEMA: u32 = 39;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PackedFile {
@@ -597,13 +598,13 @@ mod tests {
         let bytes = encode(&pack).expect("encode");
         assert_eq!(
             blake3::hash(&bytes).to_hex().as_str(),
-            // Schema 38 (ENG-1177): the number only (37, ENG-1034: `05618eff…`; 36, ENG-1126: `cf9878e8…`; 35,
-            // ENG-631: `6515e6ab…`; 34, ENG-828: `7ee4a7d0…`; 33, ENG-652: `4a775d68…`; 32, ENG-618:
+            // Schema 39 (ENG-1178): the number only, the sample holds no `Access::Varies` (38, ENG-1177: `ba5d3dde…`;
+            // 37, ENG-1034: `05618eff…`; 36, ENG-1126: `cf9878e8…`; 35, ENG-631: `6515e6ab…`; 34, ENG-828: `7ee4a7d0…`; 33, ENG-652: `4a775d68…`; 32, ENG-618:
             // `d293b00d…`; 31, ENG-625: `96d31180…`; 30, GRM-06: `fb7263c4…`; 29, ENG-592: `0dd09023…`; 28, ENG-595:
             // `d1972cde…`; 27, ENG-593: `2147d6ee…`; 26, ENG-163: `58fdbe1a…`; 25, ENG-167:
             // `5b5f4a8f…`; 24, ENG-152: `207dea50…`; 23, ENG-142: `d2491f2d…`; 22, GRM-05:
             // `0c347209…`).
-            "ba5d3dde477c393ca56e8b01ab51014c8d63907f97bac10c0479afbb4c1b8e93",
+            "23bd9af5b26626fe9b694f63016bd21ab61a7b95455f4596a19333e74e6b43de",
             "the pack's serialized form changed: bump PACK_SCHEMA and re-pin"
         );
     }
@@ -618,7 +619,7 @@ mod tests {
     /// Stated precondition: set by assignment, whatever the fixture holds.
     #[test]
     fn pack_round_trips_method_ids() {
-        assert_eq!(PACK_SCHEMA, 38);
+        assert_eq!(PACK_SCHEMA, 39);
         let mut pack = sample_pack();
         pack.files[0].routines[0].abi_method_id = Some(-42);
         pack.files[0].routines[0].publisher_isolated = true;

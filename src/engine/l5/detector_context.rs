@@ -1075,7 +1075,7 @@ pub struct DetectorArtifacts {
     /// event-subscriber) PLUS the procedures al-sem cannot prove app-scoped
     /// (non-`local`; `internal` only when `internal_reachable_externally`). Built
     /// by `entry_points::find_reachable_roots` over the `access_modifiers` map
-    /// harvested from `ModelRoutine.access_modifier`. Sorted; d14 BFS-seeds from it.
+    /// harvested from `ModelRoutine::widest_access`. Sorted; d14 BFS-seeds from it.
     pub reachable_roots: BTreeSet<String>,
     /// ENG-753: the apps (lower-case guids) that grant another app access to
     /// their `internal` members (`Model::friended_apps`): read through
@@ -2085,7 +2085,7 @@ pub(crate) fn harvest_detector_artifacts(
             .collect();
 
     // D14 reachable-roots wiring. Build the RoutineId → AccessModifier map from
-    // `ModelRoutine.access_modifier` ("local"/"internal"/"protected"/None). al-sem maps
+    // `ModelRoutine::widest_access` ("local"/"internal"/"protected"/None). al-sem maps
     // "local" → Local, "internal" → Internal, "protected"/None/anything-else →
     // Public (default-access). A routine with NO entry is treated as Public by
     // `find_reachable_roots`, so we only need to insert the non-Public cases — but we
@@ -2096,7 +2096,7 @@ pub(crate) fn harvest_detector_artifacts(
         .routines
         .iter()
         .map(|r| {
-            Some(match r.access_modifier.as_deref() {
+            Some(match r.widest_access() {
                 Some("local") => AccessModifier::Local,
                 Some("internal") => AccessModifier::Internal,
                 // "protected" / None / any other value → public (al-sem default-access).

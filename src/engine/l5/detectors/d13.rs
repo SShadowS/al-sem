@@ -5,7 +5,7 @@
 //! Walk every resolved combined-graph edge; flag edges where (a) the caller's role is
 //! `"primary"` (dep_routine_ids miss), (b) caller and callee live in DIFFERENT apps
 //! (different appGuid — the CROSS-APP gate), and (c) the callee carries `[InternalProc]`
-//! or its `access_modifier == "internal"`.
+//! or is written `internal`.
 //!
 //! **It has nothing to report on code that compiles** (ENG-1085; opt-in for that reason): a call to
 //! another app's internal procedure does not compile unless that app names the caller as a friend
@@ -79,7 +79,7 @@ pub fn detect_d13(
             }
 
             let attrs = parse_routine_attributes(&callee.attributes_parsed);
-            if !attrs.internal_proc && callee.access_modifier.as_deref() != Some("internal") {
+            if !attrs.internal_proc && callee.written_access() != Some("internal") {
                 skipped_other += 1;
                 continue;
             }

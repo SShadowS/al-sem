@@ -848,6 +848,81 @@ table 71187 "BCS Log"
     );
 }
 
+/// The whole table stands once per `#if` arm, and its `Upd` in some copies only: the page's own
+/// `Upd` runs in the other builds. Where every copy has it, the table's always runs (alc 18.0.41
+/// compiles all four in each build).
+#[test]
+fn a_method_in_one_copy_of_a_table_leaves_the_call_its_other_target() {
+    let body = "    fields { field(1; K; Integer) { } }\n    keys { key(PK; K) { } }\n";
+    let copy = |id: u32, name: &str, has: bool| {
+        let upd = if has {
+            "    procedure Upd() begin end;\n"
+        } else {
+            ""
+        };
+        format!("table {id} \"{name}\"\n{{\n{body}{upd}}}\n")
+    };
+    let page = |id: u32, name: &str| {
+        format!(
+            "page {id} \"P {name}\"\n{{\n    SourceTable = \"{name}\";\n\
+             \x20   procedure Call{name}() begin Upd(); end;\n\
+             \x20   procedure Bare{name}() begin Upd; end;\n\
+             \x20   procedure Upd() var L: Record \"CpLog\"; begin L.Insert(); end;\n}}\n"
+        )
+    };
+    let t = tempfile::tempdir().unwrap();
+    let ws = t.path().join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    std::fs::write(
+        ws.join("app.json"),
+        r#"{"id":"e1175000-0000-4000-8000-0000000012d3","name":"ENG1175H","publisher":"t","version":"1.0.0.0","runtime":"15.0"}"#,
+    )
+    .unwrap();
+    let source = [
+        format!("table 51400 \"CpLog\"\n{{\n{body}}}\n#if A\n"),
+        copy(51401, "CpIf", true),
+        "#else\n".into(),
+        copy(51401, "CpIf", false),
+        "#endif\n#if A\n".into(),
+        copy(51402, "CpElse", false),
+        "#else\n".into(),
+        copy(51402, "CpElse", true),
+        "#endif\n#if A\n".into(),
+        copy(51403, "CpMiddle", false),
+        "#elif B\n".into(),
+        copy(51403, "CpMiddle", true),
+        "#else\n".into(),
+        copy(51403, "CpMiddle", false),
+        "#endif\n#if A\n".into(),
+        copy(51404, "CpBoth", true),
+        "#else\n".into(),
+        copy(51404, "CpBoth", true),
+        "#endif\n".into(),
+        page(51411, "CpIf"),
+        page(51412, "CpElse"),
+        page(51413, "CpMiddle"),
+        page(51414, "CpBoth"),
+    ]
+    .concat();
+    std::fs::write(ws.join("a.al"), source).unwrap();
+    let asked = [
+        ("CallCpIf", "CpLog"),
+        ("BareCpIf", "CpLog"),
+        ("CallCpElse", "CpLog"),
+        ("BareCpElse", "CpLog"),
+        ("CallCpMiddle", "CpLog"),
+        ("BareCpMiddle", "CpLog"),
+        ("CallCpBoth", "CpLog"),
+        ("BareCpBoth", "CpLog"),
+    ];
+    assert_eq!(
+        answers(t.path(), &asked),
+        [
+            "unknown", "unknown", "unknown", "unknown", "unknown", "unknown", "no", "no"
+        ]
+    );
+}
+
 /// What a user sees: no firm `no` for either object's write, and a method in every build keeps
 /// its firm answers.
 #[test]

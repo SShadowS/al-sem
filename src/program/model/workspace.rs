@@ -1086,6 +1086,37 @@ pub struct ModelParameter {
     pub declared_temporary: bool,
 }
 
+/// A routine row's access, each `local`, `internal`, `protected` or `None` (public). ENG-1178: the
+/// `#if` copies of a routine are a row each and their access can differ, so a reader says which
+/// question it asks: [`ModelRoutine::written_access`] or [`ModelRoutine::widest_access`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RoutineAccess {
+    written: Option<&'static str>,
+    widest: Option<&'static str>,
+}
+
+impl RoutineAccess {
+    /// `word` in every build; any other word is public.
+    #[must_use]
+    pub fn new(word: Option<&str>) -> Self {
+        let known = ["local", "internal", "protected"];
+        let written = known.into_iter().find(|k| Some(*k) == word);
+        Self {
+            written,
+            widest: written,
+        }
+    }
+
+    /// The wider of two copies' access. `internal` and `protected` do not order: public.
+    fn wider(a: Option<&'static str>, b: Option<&'static str>) -> Option<&'static str> {
+        match (a, b) {
+            _ if a == b => a,
+            (Some("local"), wide) | (wide, Some("local")) => wide,
+            _ => None,
+        }
+    }
+}
+
 /// A workspace routine (the L3-relevant subset).
 #[derive(Debug, Clone)]
 pub struct ModelRoutine {
@@ -1149,13 +1180,8 @@ pub struct ModelRoutine {
     /// Declared parameters (in order) — drives arity + var-ness + arg-type
     /// disambiguation. Empty for trigger routines with no parameter list.
     pub parameters: Vec<ModelParameter>,
-    /// Access modifier from the L2 projection (`local`/`internal`/`protected`; None
-    /// = default/public). Additive field — ModelRoutine is NOT Serialize-derived into
-    /// any gate surface (R0–R3 goldens are field-allowlisted projections), so adding
-    /// this never touches a golden. Populated by the native assembly path from
-    /// `classify_access_modifier`; dep routines use `None` (ABI does not expose it).
-    /// Consumed by d32 (scope gate: `local` only).
-    pub access_modifier: Option<String>,
+    /// Read it through [`ModelRoutine::written_access`] or [`ModelRoutine::widest_access`].
+    pub access: RoutineAccess,
     /// Declared return type text (`type_specification` text), if any — used by
     /// `inferCallExprReturnType` for overload arg-type disambiguation.
     pub return_type: Option<String>,
@@ -1409,6 +1435,20 @@ pub struct CardAction {
 }
 
 impl ModelRoutine {
+    /// The access this row's own text gives it: what a rule or a message about the declaration
+    /// speaks of. Never proof of who calls the routine.
+    #[must_use]
+    pub fn written_access(&self) -> Option<&'static str> {
+        self.access.written
+    }
+
+    /// The widest access any build gives the routine: who can call it. `local` only when every
+    /// `#if` copy is.
+    #[must_use]
+    pub fn widest_access(&self) -> Option<&'static str> {
+        self.access.widest
+    }
+
     /// ENG-1026: whether the `#if` arms of its body split a block: it has no statement tree, and its
     /// record states are known only because its text holds no `with`.
     pub(crate) fn body_is_split(&self) -> bool {
@@ -3196,8 +3236,8 @@ fn project_ir(
                     .into_iter()
                     .filter_map(|v| serde_json::from_value(v).ok())
                     .collect();
-            // d32 scope gate: access modifier (`local`/`internal`/`protected`; None = public).
-            let access_modifier = ir_routine.access_modifier.clone();
+            // An `#if` around the word alone reads as public in both ([`RoutineAccess`]).
+            let access = RoutineAccess::new(ir_routine.widest_access().as_deref());
 
             // E1: enclosing-member capture (additive — never serialized into a golden).
             // A member-trigger (parent is a member-bearing wrapper) gets the WRAPPER
@@ -3324,7 +3364,7 @@ fn project_ir(
                 implicit_field_accesses,
                 variables,
                 parameters,
-                access_modifier,
+                access,
                 return_type,
                 call_sites,
                 operation_sites,
@@ -3970,7 +4010,7 @@ fn rewrite_routine_site_ids(r: &mut ModelRoutine, f: &dyn Fn(&str) -> String) {
         implicit_field_accesses: _,
         variables: _,
         parameters: _,
-        access_modifier: _,
+        access: _,
         return_type: _,
         call_sites,
         operation_sites,
@@ -5055,6 +5095,36 @@ fn drop_guards_by_own_names(
     }
 }
 
+/// ENG-1178: each `#if` copy of a routine has its own row. Where the copies' access differs, the
+/// graph's node says so, and every row gets the widest of them ([`ModelRoutine::widest_access`]):
+/// a `local` row alone would promise that all callers are known.
+fn widen_access_that_varies(
+    ws: &mut ModelEntities,
+    row_nodes: &RowNodes,
+    graph: &crate::program::graph::ProgramGraph,
+) {
+    use crate::program::node_extract::Access;
+    let mut widest: std::collections::HashMap<_, Option<Option<&'static str>>> =
+        (graph.routines.iter())
+            .filter(|r| matches!(r.access, Access::Varies(_)))
+            .map(|r| (&r.id, None))
+            .collect();
+    if widest.is_empty() {
+        return;
+    }
+    for (row, node) in ws.routines.iter().zip(&row_nodes.node_of) {
+        if let Some(w) = node.as_ref().and_then(|n| widest.get_mut(n)) {
+            let own = row.access.written;
+            *w = Some(w.map_or(own, |w| RoutineAccess::wider(w, own)));
+        }
+    }
+    for (row, node) in ws.routines.iter_mut().zip(&row_nodes.node_of) {
+        if let Some(Some(w)) = node.as_ref().and_then(|n| widest.get(n)) {
+            row.access.widest = *w;
+        }
+    }
+}
+
 /// The finishing half shared by the single-app and cross-app entries: resolve,
 /// classify roots, read the primary app, and refuse an empty model.
 fn finish_resolved(
@@ -5071,6 +5141,7 @@ fn finish_resolved(
     let _s = pt::span("l3", "l3.finish_resolved");
     let resolved = {
         drop_guards_by_own_names(&mut ws, &row_nodes, ctx.graph());
+        widen_access_that_varies(&mut ws, &row_nodes, ctx.graph());
         resolve(&mut ws, &super::symbol_table::TableScope::of(ctx.graph()));
         // R4-F: classify AST roots, then overlay `<workspace>/roots.config.json`,
         // from the bytes the command's `WorkspaceInputs` read (mirrors al-sem's
@@ -7088,6 +7159,81 @@ mod population_tests {
         );
         assert!(full.workspace.routines.iter().any(|r| at(r) == gone));
         assert!(!fewer.workspace.routines.iter().any(|r| at(r) == gone));
+    }
+
+    /// ENG-1178: every row keeps the access its own copy is written with, and beside it the widest
+    /// of all copies: public with a public one (`P`) or one whose word stands in an `#if` of its
+    /// own (`W`); `internal` for `local` and `internal` (`I`, three copies); public again for
+    /// `internal` and `protected`, which don't order (`M`). `L` is `local` in every copy.
+    #[test]
+    fn each_copy_keeps_its_own_access_beside_the_widest() {
+        let t = tempfile::tempdir().unwrap();
+        std::fs::write(
+            t.path().join("app.json"),
+            r#"{"id":"e1178000-0000-4000-8000-000000001179","name":"A","publisher":"t","version":"1.0.0.0"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            t.path().join("a.al"),
+            r#"codeunit 50100 C
+{
+#if A
+    procedure P() begin end;
+    local procedure L() begin end;
+    local procedure I() begin end;
+    internal procedure M() begin end;
+#elif B
+    local procedure P() begin end;
+    local procedure L() begin end;
+    internal procedure I() begin end;
+    protected procedure M() begin end;
+#else
+    local procedure P() begin end;
+    local procedure L() begin Commit(); end;
+    local procedure I() begin end;
+    local procedure M() begin end;
+#endif
+#if A
+    local procedure W() begin end;
+#else
+#if B
+    local
+#endif
+    procedure W() begin end;
+#endif
+}
+"#,
+        )
+        .unwrap();
+        let inputs = crate::program::inputs::WorkspaceInputs::read(t.path(), &Default::default());
+        let (ctx, _report, _) =
+            crate::program::resolve::full::build_program_with_coverage(&inputs).unwrap();
+        let model = assemble_and_resolve_workspace_from_program(
+            &inputs,
+            true,
+            &ctx,
+            &Default::default(),
+            AssemblyNeeds::BASE,
+        )
+        .unwrap();
+        let access = |name: &str| -> (Vec<Option<&str>>, Vec<Option<&str>>) {
+            (model.workspace.routines.iter())
+                .filter(|r| r.name == name)
+                .map(|r| (r.written_access(), r.widest_access()))
+                .unzip()
+        };
+        let (local, internal, protected) = (Some("local"), Some("internal"), Some("protected"));
+        assert_eq!(access("P"), (vec![None, local, local], vec![None; 3]));
+        assert_eq!(access("L"), (vec![local; 3], vec![local; 3]));
+        assert_eq!(
+            access("I"),
+            (vec![local, internal, local], vec![internal; 3])
+        );
+        assert_eq!(
+            access("M"),
+            (vec![internal, protected, local], vec![None; 3])
+        );
+        assert_eq!(access("W"), (vec![local, None], vec![None; 2]));
     }
 
     /// #71 final panel (code-review): declaration-only routines follow the

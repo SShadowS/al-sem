@@ -833,7 +833,7 @@ fn derive_contracts(resolved: &Model) -> CborValue {
         m.insert("stableId".into(), CborValue::Text(stable_id.clone()));
         m.insert(
             "visibility".into(),
-            CborValue::Text(map_visibility(r.access_modifier.as_deref())),
+            CborValue::Text(map_visibility(r.written_access())),
         );
         let params: Vec<ParamSpec> = r
             .parameters

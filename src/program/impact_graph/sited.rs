@@ -1347,7 +1347,7 @@ impl SitedBuilder {
                         let internal_obj = obj_of(&r.object).is_some_and(|o| o.internal);
                         let outside = match (node.access, internal_obj) {
                             (Access::Local, _) => 0,
-                            (Access::Public, false) => flag::EXT_PUBLIC,
+                            (Access::Public | Access::Varies(_), false) => flag::EXT_PUBLIC,
                             (Access::Protected, false) => flag::EXT_PROTECTED,
                             (Access::Internal, _) | (_, true) => {
                                 if friended.contains(&r.object.app) {

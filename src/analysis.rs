@@ -515,10 +515,7 @@ fn file_metrics(
                 quality_score,
                 path: rel_posix.to_string(),
                 object_id: obj.id,
-                access: r
-                    .access_modifier
-                    .clone()
-                    .unwrap_or_else(|| "public".to_string()),
+                access: r.widest_access().unwrap_or_else(|| "public".to_string()),
                 is_event_subscriber: ir_routine_kind(r) == "event-subscriber",
                 is_trigger: r.kind == RoutineKind::Trigger,
                 routine_id,

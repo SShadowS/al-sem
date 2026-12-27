@@ -509,6 +509,7 @@ fn access_tag(a: Access) -> u8 {
         Access::Local => 1,
         Access::Internal => 2,
         Access::Protected => 3,
+        Access::Varies(narrowest) => 4 + access_tag(narrowest.into()),
     }
 }
 
@@ -649,6 +650,21 @@ mod tests {
         let y = x.replace("#if X", "#if Y");
         assert_eq!(x.len(), y.len(), "precondition: same byte offsets");
         assert_ne!(fp(x), fp(&y));
+    }
+
+    /// ENG-1178: the access word of one `#if` arm alone, which calls in OTHER files read, takes
+    /// rung 2. The words are padded, so no byte offset moves.
+    #[test]
+    fn the_access_word_of_one_arm_changes_fingerprint() {
+        let src = |w: &str| {
+            format!(
+                "codeunit 50100 C\n{{\n#if OLD\n    {w:<9}\n#endif\n    procedure P() begin end;\n}}\n"
+            )
+        };
+        let all = ["", "local", "internal", "protected"].map(|w| fp(&src(w)));
+        for (i, a) in all.iter().enumerate() {
+            assert!(!all[i + 1..].contains(a), "{i}");
+        }
     }
 
     // ── determinism (Step 3) ─────────────────────────────────────────────

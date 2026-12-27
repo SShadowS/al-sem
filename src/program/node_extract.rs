@@ -22,6 +22,28 @@ pub enum Access {
     Local,
     Internal,
     Protected,
+    /// ENG-1178: the builds differ (`#if` arms); the narrowest any of them gives. Who may call
+    /// the routine reads it as public; a build may hide it from where the narrowest is not
+    /// visible.
+    Varies(Narrowest),
+}
+
+/// The narrowest access a build gives a routine whose builds differ ([`Access::Varies`]).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Narrowest {
+    Local,
+    Internal,
+    Protected,
+}
+
+impl From<Narrowest> for Access {
+    fn from(n: Narrowest) -> Access {
+        match n {
+            Narrowest::Local => Access::Local,
+            Narrowest::Internal => Access::Internal,
+            Narrowest::Protected => Access::Protected,
+        }
+    }
 }
 
 impl Access {
@@ -30,8 +52,33 @@ impl Access {
             Some("local") => Access::Local,
             Some("internal") => Access::Internal,
             Some("protected") => Access::Protected,
+            // `RoutineDecl::access_modifier` of an `#if` around the word.
+            Some("varies local") => Access::Varies(Narrowest::Local),
+            Some("varies internal") => Access::Varies(Narrowest::Internal),
+            Some("varies protected") => Access::Varies(Narrowest::Protected),
             _ => Access::Public,
         }
+    }
+
+    /// ENG-1178: the access of one routine declared once per `#if` arm, each with its own.
+    /// Neither `internal` nor `protected` is the narrower: beside each other they count as
+    /// `local`.
+    pub(crate) fn of_arms(arms: &[Access]) -> Access {
+        if arms.iter().all(|a| *a == arms[0]) {
+            return arms.first().copied().unwrap_or(Access::Public);
+        }
+        let has = |n: Narrowest| {
+            arms.iter()
+                .any(|a| *a == Access::from(n) || *a == Access::Varies(n))
+        };
+        let (internal, protected) = (has(Narrowest::Internal), has(Narrowest::Protected));
+        Access::Varies(if has(Narrowest::Local) || (internal && protected) {
+            Narrowest::Local
+        } else if internal {
+            Narrowest::Internal
+        } else {
+            Narrowest::Protected
+        })
     }
 
     /// ENG-631: a field's access from `workspace::access_of`'s text; `None` when it names
@@ -1718,6 +1765,29 @@ mod tests {
     use super::*;
     use crate::program::node::{AppRef, ObjKey};
     use crate::snapshot::TrustTier;
+
+    /// ENG-1178: copies of one routine whose access differs, whatever their order, and with an
+    /// `#if` around the word in one of them.
+    #[test]
+    fn copies_with_another_access_keep_the_narrowest() {
+        use Access::{Internal, Local, Protected, Public, Varies};
+        let rows = [
+            (vec![Local, Local], Local),
+            (vec![Public, Local], Varies(Narrowest::Local)),
+            (vec![Public, Internal], Varies(Narrowest::Internal)),
+            (vec![Public, Protected], Varies(Narrowest::Protected)),
+            (vec![Internal, Protected], Varies(Narrowest::Local)),
+            (
+                vec![Protected, Varies(Narrowest::Internal)],
+                Varies(Narrowest::Local),
+            ),
+        ];
+        for (mut arms, want) in rows {
+            assert_eq!(Access::of_arms(&arms), want, "{arms:?}");
+            arms.reverse();
+            assert_eq!(Access::of_arms(&arms), want, "{arms:?}");
+        }
+    }
 
     /// ENG-493: one type as AL reads it, spelled two ways, is one type; two types are never one.
     /// Proofs (2026-12-10, `cargo test -p al-sem --lib same_type_text`), each red, then reverted
