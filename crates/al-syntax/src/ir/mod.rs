@@ -455,9 +455,10 @@ impl Ir {
 /// Whether the parse was clean or hit tree-sitter error recovery.
 #[derive(Copy, Clone, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum ParseStatus {
-    /// No `ERROR`/`MISSING` nodes anywhere.
+    /// No `ERROR`/`MISSING` nodes anywhere, and no shape the lowerer doesn't read whole.
     Clean,
-    /// Recovery nodes present — the IR is partial. The dependency IR cache (ENG-110) stores
+    /// Recovery nodes, or a shape the lowerer doesn't read whole (ENG-1211): the IR is
+    /// partial. The dependency IR cache (ENG-110) stores
     /// it like any other IR and replays it exactly: the status is part of the cached `AlFile`.
     Recovered,
 }
@@ -466,7 +467,7 @@ pub enum ParseStatus {
 /// more code than it marks as an error, whole procedures included.
 #[derive(Copy, Clone, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Recovery {
-    /// 1-based line of the first error.
+    /// 1-based line of the first error, or of the first shape not read whole.
     pub line: u32,
     /// Code may be lost. `false` only when every error lies inside the arguments
     /// of an `[EventSubscriber]` whose procedure parsed whole: that subscriber is

@@ -772,6 +772,19 @@ All of these are in 3.1.0 too.
   `digest` left the effect out, `policy check` could not see it, and d48 (HTTP or file work in a loop) stayed
   silent. Every letter case now counts, and the effect names the verb in the usual one (`Post` for `C.POST(…)`).
 
+### Changed (ENG-1211: grammar tree-sitter-al `main` at `6b5504fc`, package still v5.4.0)
+
+- The grammar now parses more code that `#if` cuts: an extension whose base name alone differs per build, several
+  `#if` groups that each hold an object's header, interface headers with `extends` per build, a report's data item
+  that each build opens or closes itself, and `#if` around an extension's changes to a dataset (tree-sitter-al PR 57).
+- **al-sem doesn't read these shapes whole yet.** A file that has one still counts as partly unknown, as it did when
+  the grammar couldn't parse it, and `prove` gives no firm `no` that rests on it. The rest of such a file is now read
+  as it stands, so an answer about it can change. No file of Base Application 29.0 has such a shape.
+- The base of an extension whose name differs per build now counts as not known. Before, one of the names was taken.
+- The triggers of a data item that each build opens itself, and of the data items inside it, are not read at all:
+  al-sem doesn't list them. They may call any procedure, so in such a program `prove` gives no firm `no`.
+- `CACHE_VERSION_GRAMMAR` names the new commit, and `PACK_SCHEMA` goes from 41 to 42.
+
 ### Changed (reading AL source takes less CPU)
 
 - After tree-sitter has parsed a file, one walk now copies its tree into a flat array, and tree-sitter's tree is

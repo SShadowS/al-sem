@@ -62,6 +62,30 @@ impl<'t> BooleanOrIntegerOrStringLiteral<'t> {
     }
 }
 
+/// One of: declaration_body, interface_body.
+#[derive(Copy, Clone)]
+pub enum DeclarationBodyOrInterfaceBody<'t> {
+    DeclarationBody(RawDeclarationBody<'t>),
+    InterfaceBody(RawInterfaceBody<'t>),
+}
+impl<'t> DeclarationBodyOrInterfaceBody<'t> {
+    #[inline]
+    pub fn cast(n: RawNode<'t>) -> Option<Self> {
+        match n.kind() {
+            RawKind::DeclarationBody => Some(Self::DeclarationBody(RawDeclarationBody(n))),
+            RawKind::InterfaceBody => Some(Self::InterfaceBody(RawInterfaceBody(n))),
+            _ => None,
+        }
+    }
+    #[inline]
+    pub fn node(self) -> RawNode<'t> {
+        match self {
+            Self::DeclarationBody(x) => x.node(),
+            Self::InterfaceBody(x) => x.node(),
+        }
+    }
+}
+
 /// One of: dotnet_assembly_name, quoted_identifier, string_literal.
 #[derive(Copy, Clone)]
 pub enum DotnetAssemblyNameOrQuotedIdentifierOrStringLiteral<'t> {
@@ -168,6 +192,41 @@ impl<'t> FieldelementKeywordOrTableelementKeywordOrTextelementKeyword<'t> {
             Self::FieldelementKeyword(x) => x.node(),
             Self::TableelementKeyword(x) => x.node(),
             Self::TextelementKeyword(x) => x.node(),
+        }
+    }
+}
+
+/// One of: identifier, integer, preproc_conditional_base_object, qualified_name, quoted_identifier.
+#[derive(Copy, Clone)]
+pub enum IdentifierOrIntegerOrPreprocConditionalBaseObjectOrQualifiedNameOrQuotedIdentifier<'t> {
+    Identifier(RawIdentifier<'t>),
+    Integer(RawInteger<'t>),
+    PreprocConditionalBaseObject(RawPreprocConditionalBaseObject<'t>),
+    QualifiedName(RawQualifiedName<'t>),
+    QuotedIdentifier(RawQuotedIdentifier<'t>),
+}
+impl<'t> IdentifierOrIntegerOrPreprocConditionalBaseObjectOrQualifiedNameOrQuotedIdentifier<'t> {
+    #[inline]
+    pub fn cast(n: RawNode<'t>) -> Option<Self> {
+        match n.kind() {
+            RawKind::Identifier => Some(Self::Identifier(RawIdentifier(n))),
+            RawKind::Integer => Some(Self::Integer(RawInteger(n))),
+            RawKind::PreprocConditionalBaseObject => Some(Self::PreprocConditionalBaseObject(
+                RawPreprocConditionalBaseObject(n),
+            )),
+            RawKind::QualifiedName => Some(Self::QualifiedName(RawQualifiedName(n))),
+            RawKind::QuotedIdentifier => Some(Self::QuotedIdentifier(RawQuotedIdentifier(n))),
+            _ => None,
+        }
+    }
+    #[inline]
+    pub fn node(self) -> RawNode<'t> {
+        match self {
+            Self::Identifier(x) => x.node(),
+            Self::Integer(x) => x.node(),
+            Self::PreprocConditionalBaseObject(x) => x.node(),
+            Self::QualifiedName(x) => x.node(),
+            Self::QuotedIdentifier(x) => x.node(),
         }
     }
 }
@@ -344,6 +403,38 @@ impl<'t> IdentifierOrPreprocAndExpressionOrPreprocNotExpressionOrPreprocOrExpres
             Self::PreprocNotExpression(x) => x.node(),
             Self::PreprocOrExpression(x) => x.node(),
             Self::PreprocParenthesizedExpression(x) => x.node(),
+        }
+    }
+}
+
+/// One of: identifier, preproc_conditional_base_object, qualified_name, quoted_identifier.
+#[derive(Copy, Clone)]
+pub enum IdentifierOrPreprocConditionalBaseObjectOrQualifiedNameOrQuotedIdentifier<'t> {
+    Identifier(RawIdentifier<'t>),
+    PreprocConditionalBaseObject(RawPreprocConditionalBaseObject<'t>),
+    QualifiedName(RawQualifiedName<'t>),
+    QuotedIdentifier(RawQuotedIdentifier<'t>),
+}
+impl<'t> IdentifierOrPreprocConditionalBaseObjectOrQualifiedNameOrQuotedIdentifier<'t> {
+    #[inline]
+    pub fn cast(n: RawNode<'t>) -> Option<Self> {
+        match n.kind() {
+            RawKind::Identifier => Some(Self::Identifier(RawIdentifier(n))),
+            RawKind::PreprocConditionalBaseObject => Some(Self::PreprocConditionalBaseObject(
+                RawPreprocConditionalBaseObject(n),
+            )),
+            RawKind::QualifiedName => Some(Self::QualifiedName(RawQualifiedName(n))),
+            RawKind::QuotedIdentifier => Some(Self::QuotedIdentifier(RawQuotedIdentifier(n))),
+            _ => None,
+        }
+    }
+    #[inline]
+    pub fn node(self) -> RawNode<'t> {
+        match self {
+            Self::Identifier(x) => x.node(),
+            Self::PreprocConditionalBaseObject(x) => x.node(),
+            Self::QualifiedName(x) => x.node(),
+            Self::QuotedIdentifier(x) => x.node(),
         }
     }
 }
@@ -3400,10 +3491,12 @@ impl<'t> RawEnumextensionDeclaration<'t> {
     pub fn node(self) -> RawNode<'t> {
         self.0
     }
-    pub fn base_object(self) -> Option<IdentifierOrIntegerOrQualifiedNameOrQuotedIdentifier<'t>> {
-        self.0
-            .field(FieldName::BaseObject)
-            .and_then(IdentifierOrIntegerOrQualifiedNameOrQuotedIdentifier::cast)
+    pub fn base_object(
+        self,
+    ) -> Option<
+        IdentifierOrIntegerOrPreprocConditionalBaseObjectOrQualifiedNameOrQuotedIdentifier<'t>,
+    > {
+        self.0.field(FieldName::BaseObject).and_then(IdentifierOrIntegerOrPreprocConditionalBaseObjectOrQualifiedNameOrQuotedIdentifier::cast)
     }
     pub fn body(self) -> Option<RawDeclarationBody<'t>> {
         self.0
@@ -6014,10 +6107,12 @@ impl<'t> RawPageextensionDeclaration<'t> {
     pub fn node(self) -> RawNode<'t> {
         self.0
     }
-    pub fn base_object(self) -> Option<IdentifierOrIntegerOrQualifiedNameOrQuotedIdentifier<'t>> {
-        self.0
-            .field(FieldName::BaseObject)
-            .and_then(IdentifierOrIntegerOrQualifiedNameOrQuotedIdentifier::cast)
+    pub fn base_object(
+        self,
+    ) -> Option<
+        IdentifierOrIntegerOrPreprocConditionalBaseObjectOrQualifiedNameOrQuotedIdentifier<'t>,
+    > {
+        self.0.field(FieldName::BaseObject).and_then(IdentifierOrIntegerOrPreprocConditionalBaseObjectOrQualifiedNameOrQuotedIdentifier::cast)
     }
     pub fn body(self) -> Option<RawDeclarationBody<'t>> {
         self.0
@@ -6245,10 +6340,12 @@ impl<'t> RawPermissionsetextensionDeclaration<'t> {
     pub fn node(self) -> RawNode<'t> {
         self.0
     }
-    pub fn base_object(self) -> Option<IdentifierOrQualifiedNameOrQuotedIdentifier<'t>> {
-        self.0
-            .field(FieldName::BaseObject)
-            .and_then(IdentifierOrQualifiedNameOrQuotedIdentifier::cast)
+    pub fn base_object(
+        self,
+    ) -> Option<IdentifierOrPreprocConditionalBaseObjectOrQualifiedNameOrQuotedIdentifier<'t>> {
+        self.0.field(FieldName::BaseObject).and_then(
+            IdentifierOrPreprocConditionalBaseObjectOrQualifiedNameOrQuotedIdentifier::cast,
+        )
     }
     pub fn body(self) -> Option<RawDeclarationBody<'t>> {
         self.0
@@ -6422,6 +6519,30 @@ impl<'t> RawPreprocConditionalAttributeArgs<'t> {
     #[inline]
     pub fn node(self) -> RawNode<'t> {
         self.0
+    }
+}
+
+#[derive(Copy, Clone)]
+pub struct RawPreprocConditionalBaseObject<'t>(pub(super) RawNode<'t>);
+impl<'t> RawPreprocConditionalBaseObject<'t> {
+    #[inline]
+    pub fn cast(n: RawNode<'t>) -> Option<Self> {
+        if n.kind() == RawKind::PreprocConditionalBaseObject {
+            Some(Self(n))
+        } else {
+            None
+        }
+    }
+    #[inline]
+    pub fn node(self) -> RawNode<'t> {
+        self.0
+    }
+    pub fn base_object(self) -> Vec<IdentifierOrIntegerOrQualifiedNameOrQuotedIdentifier<'t>> {
+        self.0
+            .children_by_field(FieldName::BaseObject)
+            .into_iter()
+            .filter_map(IdentifierOrIntegerOrQualifiedNameOrQuotedIdentifier::cast)
+            .collect()
     }
 }
 
@@ -8129,10 +8250,17 @@ impl<'t> RawPreprocSplitDeclaration<'t> {
             .filter_map(IdentifierOrIntegerOrQualifiedNameOrQuotedIdentifier::cast)
             .collect()
     }
-    pub fn body(self) -> Option<RawDeclarationBody<'t>> {
+    pub fn body(self) -> Option<DeclarationBodyOrInterfaceBody<'t>> {
         self.0
             .field(FieldName::Body)
-            .and_then(RawDeclarationBody::cast)
+            .and_then(DeclarationBodyOrInterfaceBody::cast)
+    }
+    pub fn extends_interface(self) -> Vec<IdentifierOrQualifiedNameOrQuotedIdentifier<'t>> {
+        self.0
+            .children_by_field(FieldName::ExtendsInterface)
+            .into_iter()
+            .filter_map(IdentifierOrQualifiedNameOrQuotedIdentifier::cast)
+            .collect()
     }
     pub fn object_id(self) -> Vec<RawInteger<'t>> {
         self.0
@@ -8729,15 +8857,19 @@ impl<'t> RawPreprocSplitReportDataitemOpenOverEndif<'t> {
     pub fn node(self) -> RawNode<'t> {
         self.0
     }
-    pub fn conditional_body(self) -> Option<RawReportBody<'t>> {
+    pub fn conditional_body(self) -> Vec<RawReportBody<'t>> {
         self.0
-            .field(FieldName::ConditionalBody)
-            .and_then(RawReportBody::cast)
+            .children_by_field(FieldName::ConditionalBody)
+            .into_iter()
+            .filter_map(RawReportBody::cast)
+            .collect()
     }
-    pub fn name(self) -> Option<IdentifierOrQuotedIdentifier<'t>> {
+    pub fn name(self) -> Vec<IdentifierOrQuotedIdentifier<'t>> {
         self.0
-            .field(FieldName::Name)
-            .and_then(IdentifierOrQuotedIdentifier::cast)
+            .children_by_field(FieldName::Name)
+            .into_iter()
+            .filter_map(IdentifierOrQuotedIdentifier::cast)
+            .collect()
     }
     pub fn shared_body(self) -> Option<RawReportBody<'t>> {
         self.0
@@ -9085,10 +9217,12 @@ impl<'t> RawProfileextensionDeclaration<'t> {
     pub fn node(self) -> RawNode<'t> {
         self.0
     }
-    pub fn base_object(self) -> Option<IdentifierOrQualifiedNameOrQuotedIdentifier<'t>> {
-        self.0
-            .field(FieldName::BaseObject)
-            .and_then(IdentifierOrQualifiedNameOrQuotedIdentifier::cast)
+    pub fn base_object(
+        self,
+    ) -> Option<IdentifierOrPreprocConditionalBaseObjectOrQualifiedNameOrQuotedIdentifier<'t>> {
+        self.0.field(FieldName::BaseObject).and_then(
+            IdentifierOrPreprocConditionalBaseObjectOrQualifiedNameOrQuotedIdentifier::cast,
+        )
     }
     pub fn body(self) -> Option<RawDeclarationBody<'t>> {
         self.0
@@ -9890,10 +10024,12 @@ impl<'t> RawReportextensionDeclaration<'t> {
     pub fn node(self) -> RawNode<'t> {
         self.0
     }
-    pub fn base_object(self) -> Option<IdentifierOrIntegerOrQualifiedNameOrQuotedIdentifier<'t>> {
-        self.0
-            .field(FieldName::BaseObject)
-            .and_then(IdentifierOrIntegerOrQualifiedNameOrQuotedIdentifier::cast)
+    pub fn base_object(
+        self,
+    ) -> Option<
+        IdentifierOrIntegerOrPreprocConditionalBaseObjectOrQualifiedNameOrQuotedIdentifier<'t>,
+    > {
+        self.0.field(FieldName::BaseObject).and_then(IdentifierOrIntegerOrPreprocConditionalBaseObjectOrQualifiedNameOrQuotedIdentifier::cast)
     }
     pub fn body(self) -> Option<RawDeclarationBody<'t>> {
         self.0
@@ -10578,10 +10714,12 @@ impl<'t> RawTableextensionDeclaration<'t> {
     pub fn node(self) -> RawNode<'t> {
         self.0
     }
-    pub fn base_object(self) -> Option<IdentifierOrIntegerOrQualifiedNameOrQuotedIdentifier<'t>> {
-        self.0
-            .field(FieldName::BaseObject)
-            .and_then(IdentifierOrIntegerOrQualifiedNameOrQuotedIdentifier::cast)
+    pub fn base_object(
+        self,
+    ) -> Option<
+        IdentifierOrIntegerOrPreprocConditionalBaseObjectOrQualifiedNameOrQuotedIdentifier<'t>,
+    > {
+        self.0.field(FieldName::BaseObject).and_then(IdentifierOrIntegerOrPreprocConditionalBaseObjectOrQualifiedNameOrQuotedIdentifier::cast)
     }
     pub fn body(self) -> Option<RawDeclarationBody<'t>> {
         self.0

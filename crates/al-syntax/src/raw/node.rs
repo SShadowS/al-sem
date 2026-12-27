@@ -247,7 +247,7 @@ impl Inside {
 }
 
 /// The children of a node, anonymous tokens included, in document order.
-struct Children<'t> {
+pub(crate) struct Children<'t> {
     nodes: &'t [FlatNode],
     at: u32,
     end: u32,
@@ -358,7 +358,8 @@ impl<'t> RawNode<'t> {
         Self { ix, ..self }
     }
 
-    fn children(self) -> Children<'t> {
+    /// Every child, anonymous tokens included.
+    pub(crate) fn children(self) -> Children<'t> {
         Children {
             nodes: self.nodes,
             at: self.ix + 1,
