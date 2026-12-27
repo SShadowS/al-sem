@@ -136,11 +136,22 @@ jobs:
       - name: Cache cargo builds
         uses: Swatinem/rust-cache@v2
 
+      # The Ubuntu package server sometimes sends ~0.1 MB/s, and this step then took 10 to 30 minutes
+      # instead of one: keep the MinGW packages, and take one of its two thread models, not both.
+      - name: Cache the MinGW packages
+        uses: actions/cache@v4
+        with:
+          path: ~/mingw-debs
+          key: mingw-debs-posix-v1
+
       - name: Lint for Windows
         env:
           TREE_SITTER_AL_PATH: ${{ github.workspace }}/tree-sitter-al
         run: |
-          sudo apt-get update -q && sudo apt-get install -y -q gcc-mingw-w64-x86-64
+          mkdir -p ~/mingw-debs/partial
+          sudo apt-get update -q
+          sudo apt-get install -y -q -o Dir::Cache::archives="$HOME/mingw-debs" gcc-mingw-w64-x86-64-posix
+          sudo chown -R "$USER" ~/mingw-debs
           rustup target add x86_64-pc-windows-gnu
           scripts/ci-steps clippy-windows
 
