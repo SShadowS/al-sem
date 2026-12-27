@@ -228,8 +228,21 @@ line says so where it was not asked, or where it answered right.
   `requireCoverage: complete`, and not if the rule has `onUnknown: fail-open` (ENG-1126). 3.1.0 passes such a save
   under `partial` and `complete`; it was asked for one in `OnAfterValidate`/`OnBeforeValidate` of a page extension,
   after `Modify` and after `Update(false)`.
-- A rule on `routine.accessModifier: local` doesn't see a procedure that only one build makes `local` with an `#if`
-  around the word alone: it reads as public there (ENG-1178).
+- With an `#if` around the word alone (`#if OLD local #endif procedure`), a rule on `routine.accessModifier` sees a
+  public procedure, though one build makes it `local`; also with `local` in one build and `internal` in the other
+  (ENG-1178).
+
+**A procedure that only one build makes public (its copies stand in the arms of an `#if`):**
+
+- WRONG: the copies spell a parameter's type differently (`Record Customer` and `Record "Customer"`, the table's number,
+  or a namespace in front), one copy is `local`, and another overload takes the call in that build. `prove` says `no` to
+  what that overload does (ENG-1202). Where every copy can be called, it says `unknown` in the cases tried, and `yes`
+  with the same spelling.
+- `alsem diff` can miss that the procedure was removed: it looks at the last copy only (ENG-1202).
+- d13 can report a call that is allowed, if a dependency makes the procedure `internal` in the other build (ENG-1202).
+- d14 can call the procedure dead if the copies spell a parameter's type differently (ENG-1202).
+- One that is `local` in one build and `internal` in the other can count as callable from other apps. The answer is then
+  `unknown` where one that is always `internal` can get `no` (ENG-1178).
 
 ### Fixed (ENG-344: a wrong `no` in what a user's save on a page runs)
 
@@ -320,7 +333,8 @@ table 50100 T
   every build keeps the one firm target, such as code in the same table.
 - Where al-sem asks who may call a procedure, the widest access of its `#if` copies counts: `local` and public together
   are public, `local` and `internal` are `internal`. A copy that said `local` was taken as if every caller were known.
-  `policy check` and the snapshot still show the word a copy is written with.
+  `policy check` and the snapshot still show the word a copy is written with, and `public` where the `#if` stands around
+  the word alone.
 - alc 18.0.41 compiled the tests' project with and without the symbol, the app and its dependency each.
 
 ### Fixed (ENG-1177: two wrong `no`s where an `#if` was read as if every build had what is in it)
