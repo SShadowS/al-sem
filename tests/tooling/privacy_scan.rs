@@ -490,6 +490,185 @@ fn escaped_and_wrapped_text_is_seen() {
     }
 }
 
+/// ⟨TLS-510⟩ An option list of the private source is a hit whatever its length, as a parameter,
+/// a variable, a field's members or its caption, in any spelling a copy may take. What
+/// Microsoft's source (`microsoft=`) has is none; without that entry it is one.
+#[test]
+fn an_option_list_of_the_private_source_is_a_hit() {
+    let list = "n.md:1: options (an option list of";
+    let wrapped = "n.md:2: options (an option list, wrapped";
+    let run = "n.md:3: options (an option list over several lines";
+    let cases = [
+        // The parameter as it stands, and the list under another name and as members.
+        ("p(Shade: Option Teal,\"Deep Rust\"; N: Integer)", list),
+        ("Other: Option Teal,\"Deep Rust\";", list),
+        ("X: array[3] of Option Teal,\"Deep Rust\";", list),
+        ("OptionMembers = Teal,\"Deep Rust\";", list),
+        // Other spacing, case and an empty first name.
+        ("SHADE :option  \" \", TEAL , \"deep  rust\"", list),
+        // In a string literal, one and two levels deep, and after a written line break.
+        ("let x = \"Shade: Option Teal,\\\"Deep Rust\\\";\";", list),
+        (
+            "{\"x\": \"Shade: Option Teal,\\\\\\\"Deep Rust\\\\\\\"\"}",
+            list,
+        ),
+        (
+            "let x = \"var\\nShade: Option\\nTeal,\\\"Deep Rust\\\";\";",
+            list,
+        ),
+        // Members that take two lines there, and a caption.
+        ("OptionMembers = Oak,Birch,Elm;", list),
+        ("OptionCaption = ' ,Oaken,Birchen', Comment = 'x';", list),
+        // Without the word Option: three names, or a name of two words.
+        ("let x = [\"Oak\", \"Birch\", \"Elm\"];", list),
+        ("the kinds `Teal`, `Deep Rust`", list),
+        // Two plain words are prose there, and a list with the word.
+        ("the kinds salt, pepper", ""),
+        ("Kind: Option Salt,Pepper;", list),
+        ("let x = \"Kind: Option \\\"Salt\\\",Pepper;\";", list),
+        // Two lines in a row.
+        ("// Shade: Option Teal,\n// \"Deep Rust\"", wrapped),
+        // Another list, a longer one, and one too short to say anything.
+        ("Shade: Option Teal,\"Deep Blue\";", ""),
+        // A comma or more names around it.
+        ("[Ash, Oak, Birch, Elm]", list),
+        ("Shade: Option Teal,\"Deep Rust\", which is", list),
+        ("[\"Oak\", \"Birch\", \"Elm\",]", list),
+        ("(\"Oak\", \"Birch\", \"Elm\", 3)", list),
+        ("Kind: Option Salt,Pepper, which is", list),
+        ("Odd: Option Draft,\"Signed Off\", which is", list),
+        ("[Oak, Birch, Elmwood]", ""),
+        // Two plain words in the other ways to write a list.
+        ("\"Kind: Option \"\"Salt\"\",Pepper;\"", list),
+        ("the kind `Option` `Salt,Pepper`", list),
+        ("Option: Salt,Pepper", list),
+        ("OptionMembers: Salt,Pepper", list),
+        ("{\"OptionMembers\":\"Salt,Pepper\"}", list),
+        (
+            "{\"Name\":\"OptionMembers\",\"Value\":\"Salt,Pepper\"}",
+            list,
+        ),
+        ("Kind: Option \\u0022Salt\\u0022,Pepper;", list),
+        ("Kind: Option &quot;Salt&quot;,Pepper;", list),
+        ("OptionCaptionML = ENU='Salt,Pepper';", list),
+        // One name a line, reported where it starts; a line between the names is no list.
+        (
+            "let x = [\n    \"Ash\",\n    \"Oak\",\n    \"Birch\",\n    \"Elm\",\n];",
+            run,
+        ),
+        (
+            "// Kind: Option\n\n//\n// Salt,\n// Pepper",
+            "n.md:1: options (an option list over",
+        ),
+        ("\"Oak\",\n\"Birch\",\nx\n\"Elm\",", ""),
+        ("Agreed: Option Yes,No;", ""),
+        // Microsoft has the list; under this name only the private source does.
+        ("State: Option Draft,\"Signed Off\";", ""),
+        ("Other: Option Draft,\"Signed Off\";", ""),
+        ("Odd: Option Draft,\"Signed Off\";", list),
+    ];
+    let with_lists = || {
+        let f = Fixture::new();
+        write(
+            &f.root.join("do2/Paint.Codeunit.al"),
+            "codeunit 50300 Paint\n{\n    procedure P(Shade: Option Teal,\"Deep Rust\"; Agreed: \
+             Option Yes,No)\n    var\n        State: Option Draft,\"Signed Off\";\n        \
+             Odd: Option Draft,\"Signed Off\";\n        Kind: Option Salt,Pepper;\n}\n",
+        );
+        write(
+            &f.root.join("do2/Wood.Table.al"),
+            "table 50301 Wood\n{\n    OptionMembers = \" \",Oak,\n        Birch,Elm;\n    \
+             OptionCaption = ' ,Oaken,Birchen';\n}\n",
+        );
+        // The released snapshot is private source too: its lists are no exception.
+        write(
+            &f.root.join("cdo/Paint.Codeunit.al"),
+            "codeunit 50300 Paint\n{\n    procedure P(Shade: Option Teal,\"Deep Rust\")\n}\n",
+        );
+        // Declares the objects as released, so no hit is a `name` hit.
+        write(
+            &f.root.join("cdo/Wood.Table.al"),
+            "table 50301 Wood\n{\n}\n",
+        );
+        write(
+            &f.root.join("ms/src/Doc.Table.al"),
+            "table 1 Doc\n{\n    var State: Option Draft,\"Signed Off\";\n}\n",
+        );
+        f
+    };
+    let mut wrong = Vec::new();
+    for (line, hit) in cases {
+        let f = with_lists();
+        let list = f.root.join("privacy/paths.txt");
+        let paths = std::fs::read_to_string(&list).unwrap();
+        let ms = f.root.join("ms");
+        write(&list, &format!("{paths}microsoft={}\n", ms.display()));
+        f.commit(&[("n.md", format!("{line}\n").as_bytes())], "c");
+        let (code, text) = f.scan(&[]);
+        if code != Some(i32::from(!hit.is_empty())) || !text.contains(hit) {
+            wrong.push(format!("WRONG {line}: {text}"));
+        }
+        assert!(!text.to_lowercase().contains("teal"), "{text}");
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    // No microsoft= entry: nothing is taken off. An entry that names no folder: refused.
+    let f = with_lists();
+    f.commit(&[("n.md", b"State: Option Draft,\"Signed Off\";\n")], "c");
+    let (code, text) = f.scan(&[]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains(list), "{text}");
+    write(
+        &f.root.join("privacy/paths.txt"),
+        "checkout=a/\nmicrosoft=/no/such/folder\n",
+    );
+    let (code, text) = f.scan(&[]);
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("no Microsoft source folder"), "{text}");
+}
+
+/// ⟨TLS-510⟩ A long run of backslashes does not make the scan hang (it takes under a second).
+#[test]
+fn a_long_run_of_backslashes_is_scanned_in_time() {
+    let f = Fixture::new();
+    let line = format!("a, {} b\n", "\\".repeat(200_000));
+    f.commit(&[("n.md", line.as_bytes())], "c");
+    let start = std::time::Instant::now();
+    let (code, text) = f.scan(&[]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+}
+
+/// ⟨TLS-510⟩ A comment ruler that the private source has too is no copied line, whole or over
+/// two lines; a line of as many signs with 12 letters is one.
+#[test]
+fn a_comment_ruler_is_no_copied_line() {
+    let signs = "=".repeat(40);
+    let ruler = format!("// {signs} {signs}");
+    let eleven = format!("// {signs} Mixed paints");
+    let twelve = format!("// {signs} Mixed colours");
+    let cases = [
+        (ruler.clone(), ""),
+        (format!("// {signs}\n// {signs}"), ""),
+        (eleven.clone(), ""),
+        (twelve.clone(), "n.md:1: source (a copied line of"),
+        (
+            twelve.replace(" Mixed", "\n// Mixed"),
+            "n.md:2: source (a copied line, wrapped",
+        ),
+    ];
+    for (added, hit) in &cases {
+        let f = Fixture::new();
+        write(
+            &f.root.join("do2/Ruler.Codeunit.al"),
+            &format!("{ruler}\n{eleven}\n{twelve}\n"),
+        );
+        f.commit(&[("n.md", format!("{added}\n").as_bytes())], "c");
+        let (code, text) = f.scan(&[]);
+        assert_eq!(code, Some(i32::from(!hit.is_empty())), "{added}: {text}");
+        assert!(text.contains(hit), "{added}: {text}");
+    }
+}
+
 /// ⟨TLS-454⟩ A path list with no `checkout=` line, or an empty one, is refused, and so is a
 /// released snapshot with no .al file; with no path list at all the verdict line says what
 /// was not checked.
