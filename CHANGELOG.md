@@ -1950,6 +1950,15 @@ All of these are in 3.1.0 too.
   `digest`, count loaded apps only; they counted missing ones too. The missing apps are named in
   `limits`. `dependencyFingerprint` does not change, and the schema stays 5.1.0: no key is new there.
 
+### Security (TLS-510: the privacy scan sees short option lists)
+
+- `scripts/privacy-scan` now finds an option list of the private source whatever its length: of a
+  parameter, a variable, `OptionMembers` or `OptionCaption`. Case, spacing, quotes and their escapes
+  make no difference, and the list may stand inside a longer one or be spread over several lines.
+  Very short lists such as `Yes,No` do not count, nor do lists that Microsoft's source has too, when
+  the private path list names that source (`microsoft=`). A line with fewer than 12 letters and
+  digits, such as a comment ruler, is no longer a copied line.
+
 ### Security (TLS-425: the privacy scan sees escaped quotes and wrapped text)
 
 - `scripts/privacy-scan` now finds a copied private line whose quotes are escaped, as in a string
