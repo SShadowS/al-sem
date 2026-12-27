@@ -757,15 +757,14 @@ codeunit 54862 "E479S Ops"
 /// d61's critical write is a write of the record's own table, the FIRST one
 /// after the publisher, and it decides: (sol r2) a link write on the flag's
 /// true arm (`if IsHandled then R.AddLink(..) else R.Modify()`) is no critical
-/// write, so the bypassed `Modify` is found, as on master; (CDO triage,
-/// `CDOReportLayoutManagement`) a "go ahead" flag whose true arm writes
-/// (`if Selected then R.Modify() else if Confirm(..) then R.Modify()`) bypasses
-/// nothing, so the else arm's `Modify` is no finding.
+/// write, so the bypassed `Modify` is found, as on master; a flag that asks for
+/// one of two writes (`if Append then Line.Insert() else Line.Delete()`) bypasses
+/// nothing, so the else arm's `Delete` is no finding.
 /// (sol r5) A temporary buffer's `Truncate` on the true arm is no critical write
 /// either, so `PostTemp`'s `Modify` is found, as on master.
 /// Breaks (2026-12-07): count the link family as critical -> `Post` has no
 /// finding; pick the first bypassed write instead of the first write (sol r2's
-/// pick) -> `SelectLayout` has one; count `Truncate` as critical -> `PostTemp`
+/// pick) -> `AppendOrDrop` has one; count `Truncate` as critical -> `PostTemp`
 /// has none. Each fails; restored, it passes.
 #[test]
 fn d61_finds_the_bypassed_write_after_a_true_arm_write() {
@@ -784,7 +783,7 @@ codeunit 54821 "E479H Events"
     end;
 
     [IntegrationEvent(false, false)]
-    procedure OnSelectLayout(var IsHandled: Boolean)
+    procedure OnAskAppend(var IsHandled: Boolean)
     begin
     end;
 }
@@ -819,21 +818,18 @@ codeunit 54822 "E479H Poster"
             Invoice.Modify();
     end;
 
-    procedure SelectLayout()
+    procedure AppendOrDrop(Number: Integer)
     var
+        Line: Record "E479H Row";
         Ev: Codeunit "E479H Events";
-        R: Record "E479H Row";
-        Selected: Boolean;
+        Append: Boolean;
     begin
-        Ev.OnSelectLayout(Selected);
-        if Selected then begin
-            R.K := 1;
-            R.Modify();
-        end else
-            if Confirm('Use the default?') then begin
-                R.K := 0;
-                R.Modify();
-            end;
+        Line.K := Number;
+        Ev.OnAskAppend(Append);
+        if Append then
+            Line.Insert()
+        else
+            Line.Delete();
     end;
 }
 codeunit 54823 "E479H Subs"
@@ -844,8 +840,8 @@ codeunit 54823 "E479H Subs"
         IsHandled := true;
     end;
 
-    [EventSubscriber(ObjectType::Codeunit, Codeunit::"E479H Events", 'OnSelectLayout', '', false, false)]
-    local procedure PickLayout(var IsHandled: Boolean)
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"E479H Events", 'OnAskAppend', '', false, false)]
+    local procedure SayAppend(var IsHandled: Boolean)
     begin
         IsHandled := true;
     end;

@@ -9,8 +9,8 @@ table 50102 "LT Doc" { fields { field(1; K; Integer) { } } }
 table 50103 "LT Log" { fields { field(1; K; Integer) { } } }
 "#;
 
-/// `Relate` reads a field of `F` into a filter on `M`: code the flow does not follow, after which
-/// `F` may hold anything.
+/// `Browse` hands `F` on to another procedure. It changes nothing there, but the flow does not follow
+/// that far: for it `F` may hold anything afterwards.
 const LOST: &str = r#"codeunit 50110 "LT Lost"
 {
     procedure FromEntry()
@@ -19,7 +19,7 @@ const LOST: &str = r#"codeunit 50110 "LT Lost"
         R: RecordRef;
     begin
         R.GetTable(Entry);
-        Relate(R);
+        Browse(R);
         LogDoc(R);
     end;
 
@@ -40,7 +40,7 @@ const LOST: &str = r#"codeunit 50110 "LT Lost"
         D: RecordRef;
     begin
         R.GetTable(Entry);
-        Relate(R);
+        Browse(R);
         LogDoc(R);
         D.GetTable(Doc);
         LogDoc(D);
@@ -55,7 +55,7 @@ const LOST: &str = r#"codeunit 50110 "LT Lost"
     begin
         Temp.Insert();
         R.GetTable(Entry);
-        Relate(R);
+        Browse(R);
         LogDoc(R);
     end;
 
@@ -73,8 +73,8 @@ const LOST: &str = r#"codeunit 50110 "LT Lost"
         L: RecordRef;
     begin
         R.GetTable(Entry);
-        Relate(L);
-        Relate(R);
+        Browse(L);
+        Browse(R);
         L.GetTable(Doc);
         LogDoc(R);
     end;
@@ -87,7 +87,7 @@ const LOST: &str = r#"codeunit 50110 "LT Lost"
         L: RecordRef;
     begin
         R.GetTable(Entry);
-        Relate(R);
+        Browse(R);
         FillSecond(R, L);
     end;
 
@@ -108,28 +108,19 @@ const LOST: &str = r#"codeunit 50110 "LT Lost"
     begin
         R.GetTable(Entry);
         L := (R);
-        Relate(R);
+        Browse(R);
         L.GetTable(Doc);
         LogDoc(R);
     end;
 
-    local procedure Relate(var F: RecordRef)
-    var
-        M: RecordRef;
-        N: Integer;
+    local procedure Browse(var F: RecordRef)
     begin
-        M.Open(N);
-        SetLink(M, 1, F, 1);
+        AnyRows(F);
     end;
 
-    local procedure SetLink(var M: RecordRef; I: Integer; var F: RecordRef; J: Integer)
-    var
-        P: FieldRef;
-        Q: FieldRef;
+    local procedure AnyRows(var F: RecordRef)
     begin
-        P := M.Field(I);
-        Q := F.Field(J);
-        P.SetRange(Q.Value());
+        if F.IsEmpty() then;
     end;
 
     local procedure LogDoc(var F: RecordRef)
@@ -154,7 +145,7 @@ const LOOPS: &str = r#"codeunit 50112 "LT Loops"
         R: RecordRef;
     begin
         R.GetTable(Entry);
-        Relate(R);
+        Browse(R);
         LogAndPutBack(R);
     end;
 
@@ -166,7 +157,7 @@ const LOOPS: &str = r#"codeunit 50112 "LT Loops"
     begin
         R.GetTable(Entry);
         for I := 1 to 3 do begin
-            Relate(R);
+            Browse(R);
             LogDoc(R);
         end;
     end;
@@ -179,7 +170,7 @@ const LOOPS: &str = r#"codeunit 50112 "LT Loops"
     begin
         R.GetTable(Entry);
         for I := 1 to 3 do begin
-            Relate(R);
+            Browse(R);
             LogAndPutBack(R);
         end;
     end;
@@ -205,7 +196,7 @@ const LOOPS: &str = r#"codeunit 50112 "LT Loops"
     begin
         R.GetTable(Entry);
         for I := 1 to 3 do begin
-            Relate(R);
+            Browse(R);
             DocToLog(R);
             LogToDoc(R);
             LogDoc(R);
@@ -253,7 +244,7 @@ const LOOPS: &str = r#"codeunit 50112 "LT Loops"
         R: RecordRef;
     begin
         R.GetTable(Entry);
-        Relate(R);
+        Browse(R);
         Again(R, 3);
     end;
 
@@ -266,7 +257,7 @@ const LOOPS: &str = r#"codeunit 50112 "LT Loops"
     begin
         R.GetTable(Entry);
         for I := 1 to 3 do begin
-            Relate(R);
+            Browse(R);
             DocToLog(R);
             LogToDoc(R);
             Holder.Keep(R);
@@ -283,7 +274,7 @@ const LOOPS: &str = r#"codeunit 50112 "LT Loops"
     begin
         R.GetTable(Entry);
         for I := 1 to 3 do begin
-            Relate(R);
+            Browse(R);
             R.GetTable(Doc);
             LogAndPutBack(R);
         end;
@@ -350,23 +341,14 @@ const LOOPS: &str = r#"codeunit 50112 "LT Loops"
         Log.Insert();
     end;
 
-    local procedure Relate(var F: RecordRef)
-    var
-        M: RecordRef;
-        N: Integer;
+    local procedure Browse(var F: RecordRef)
     begin
-        M.Open(N);
-        SetLink(M, 1, F, 1);
+        AnyRows(F);
     end;
 
-    local procedure SetLink(var M: RecordRef; I: Integer; var F: RecordRef; J: Integer)
-    var
-        P: FieldRef;
-        Q: FieldRef;
+    local procedure AnyRows(var F: RecordRef)
     begin
-        P := M.Field(I);
-        Q := F.Field(J);
-        P.SetRange(Q.Value());
+        if F.IsEmpty() then;
     end;
 }
 
@@ -690,8 +672,8 @@ const VOUCH: &str = r#"codeunit 50130 "LT Vouch"
     begin
         R.GetTable(Entry);
         G.GetTable(Entry);
-        Relate(R);
-        Relate(G);
+        Browse(R);
+        Browse(G);
         Step(R, G);
     end;
 
@@ -715,7 +697,7 @@ const VOUCH: &str = r#"codeunit 50130 "LT Vouch"
     begin
         Put(TempLog);
         R.GetTable(Entry);
-        Relate(R);
+        Browse(R);
         LogDoc(R);
     end;
 
@@ -727,7 +709,7 @@ const VOUCH: &str = r#"codeunit 50130 "LT Vouch"
     begin
         Put(Log);
         R.GetTable(Entry);
-        Relate(R);
+        Browse(R);
         LogDoc(R);
     end;
 
@@ -739,7 +721,7 @@ const VOUCH: &str = r#"codeunit 50130 "LT Vouch"
     begin
         Buf.Insert();
         R.GetTable(Entry);
-        Relate(R);
+        Browse(R);
         LogDoc(R);
     end;
 
@@ -756,7 +738,7 @@ const VOUCH: &str = r#"codeunit 50130 "LT Vouch"
     begin
         Quiet();
         R.GetTable(Entry);
-        Relate(R);
+        Browse(R);
         CommitDoc(R);
     end;
 
@@ -786,7 +768,7 @@ const VOUCH: &str = r#"codeunit 50130 "LT Vouch"
     begin
         DoCommit();
         R.GetTable(Entry);
-        Relate(R);
+        Browse(R);
         StrictDoc(R);
     end;
 
@@ -813,7 +795,7 @@ const VOUCH: &str = r#"codeunit 50130 "LT Vouch"
     begin
         OnPut(Entry, TempLog);
         R.GetTable(Entry);
-        Relate(R);
+        Browse(R);
         PutForDoc(R);
     end;
 
@@ -840,7 +822,7 @@ const VOUCH: &str = r#"codeunit 50130 "LT Vouch"
         N: Integer;
     begin
         R.GetTable(Entry);
-        Relate(R);
+        Browse(R);
         ReadDoc(R);
         Evaluate(N, 'y');
     end;
@@ -855,7 +837,7 @@ const VOUCH: &str = r#"codeunit 50130 "LT Vouch"
     begin
         R.GetTable(Doc);
         G.GetTable(Entry);
-        Relate(G);
+        Browse(G);
         CommitHere(G);
         SaveTwice(R);
     end;
@@ -875,7 +857,7 @@ const VOUCH: &str = r#"codeunit 50130 "LT Vouch"
         if TryFail() then
             exit;
         R.GetTable(Entry);
-        Relate(R);
+        Browse(R);
         FailDoc(R);
     end;
 
@@ -904,7 +886,7 @@ const VOUCH: &str = r#"codeunit 50130 "LT Vouch"
         R: RecordRef;
     begin
         R.GetTable(Entry);
-        Relate(R);
+        Browse(R);
         if TryOuter(R) then;
     end;
 
@@ -932,7 +914,7 @@ const VOUCH: &str = r#"codeunit 50130 "LT Vouch"
     begin
         if TryAnyway() then;
         R.GetTable(Entry);
-        Relate(R);
+        Browse(R);
         LogDoc(R);
     end;
 
@@ -949,7 +931,7 @@ const VOUCH: &str = r#"codeunit 50130 "LT Vouch"
         R: RecordRef;
     begin
         R.GetTable(Entry);
-        Relate(R);
+        Browse(R);
         ReadDoc(R);
     end;
 
@@ -995,7 +977,7 @@ const VOUCH: &str = r#"codeunit 50130 "LT Vouch"
         R: RecordRef;
     begin
         R.GetTable(Entry);
-        Relate(R);
+        Browse(R);
         A.Insert(); // after
         CommitDoc(R);
         B.Insert(); // before
@@ -1008,7 +990,7 @@ const VOUCH: &str = r#"codeunit 50130 "LT Vouch"
         R: RecordRef;
     begin
         R.GetTable(Entry);
-        Relate(R);
+        Browse(R);
         SaveTwice(R);
     end;
 
@@ -1034,7 +1016,7 @@ const VOUCH: &str = r#"codeunit 50130 "LT Vouch"
         D.GetTable(B);
         CommitHere(D);
         R.GetTable(Entry);
-        Relate(R);
+        Browse(R);
         A.Insert(); // after a commit
         CommitHere(R);
         B.Insert(); // before the end
@@ -1051,7 +1033,7 @@ const VOUCH: &str = r#"codeunit 50130 "LT Vouch"
         D.GetTable(Doc);
         CommitHere(D);
         R.GetTable(Entry);
-        Relate(R);
+        Browse(R);
         SaveTwice(R);
     end;
 
@@ -1074,23 +1056,14 @@ const VOUCH: &str = r#"codeunit 50130 "LT Vouch"
         B.Insert(); // before all is saved
     end;
 
-    local procedure Relate(var F: RecordRef)
-    var
-        M: RecordRef;
-        N: Integer;
+    local procedure Browse(var F: RecordRef)
     begin
-        M.Open(N);
-        SetLink(M, 1, F, 1);
+        AnyRows(F);
     end;
 
-    local procedure SetLink(var M: RecordRef; I: Integer; var F: RecordRef; J: Integer)
-    var
-        P: FieldRef;
-        Q: FieldRef;
+    local procedure AnyRows(var F: RecordRef)
     begin
-        P := M.Field(I);
-        Q := F.Field(J);
-        P.SetRange(Q.Value());
+        if F.IsEmpty() then;
     end;
 
     local procedure LogDoc(var F: RecordRef)
@@ -1458,13 +1431,15 @@ codeunit 10 "Dep Lib"
     procedure WriteBoth(var F: RecordRef)
     var
         Batch: Record "Dep Batch";
-        M: RecordRef;
-        N: Integer;
     begin
         Batch.Insert();
-        M.Open(N);
-        SetLink(M, 1, F, 1);
+        Browse(F);
         LogBatch(F);
+    end;
+
+    local procedure Browse(var F: RecordRef)
+    begin
+        AnyRows(F);
     end;
 
     procedure WriteBatch()
@@ -1484,14 +1459,9 @@ codeunit 10 "Dep Lib"
         Commit();
     end;
 
-    local procedure SetLink(var M: RecordRef; I: Integer; var F: RecordRef; J: Integer)
-    var
-        P: FieldRef;
-        Q: FieldRef;
+    local procedure AnyRows(var F: RecordRef)
     begin
-        P := M.Field(I);
-        Q := F.Field(J);
-        P.SetRange(Q.Value());
+        if F.IsEmpty() then;
     end;
 
     local procedure LogBatch(var F: RecordRef)
@@ -1525,17 +1495,13 @@ codeunit 50501 "LG Root"
         R: RecordRef;
     begin
         R.GetTable(Entry);
-        Relate(R);
+        Browse(R);
         AllIfBatch(R);
     end;
 
-    local procedure Relate(var F: RecordRef)
-    var
-        M: RecordRef;
-        N: Integer;
+    local procedure Browse(var F: RecordRef)
     begin
-        M.Open(N);
-        SetLink(M, 1, F, 1);
+        AnyRows(F);
     end;
 
     // Both dependency routines write `Batch`; only the second surely runs.
@@ -1546,7 +1512,7 @@ codeunit 50501 "LG Root"
         R: RecordRef;
     begin
         R.GetTable(Entry);
-        Relate(R);
+        Browse(R);
         AllIfBatch(R);
         Lib.WriteBatch();
     end;
@@ -1559,7 +1525,7 @@ codeunit 50501 "LG Root"
     begin
         SureBelow();
         R.GetTable(Entry);
-        Relate(R);
+        Browse(R);
         AllIfBatch(R);
     end;
 
@@ -1584,14 +1550,9 @@ codeunit 50501 "LG Root"
         Lib.WriteAll();
     end;
 
-    local procedure SetLink(var M: RecordRef; I: Integer; var F: RecordRef; J: Integer)
-    var
-        P: FieldRef;
-        Q: FieldRef;
+    local procedure AnyRows(var F: RecordRef)
     begin
-        P := M.Field(I);
-        Q := F.Field(J);
-        P.SetRange(Q.Value());
+        if F.IsEmpty() then;
     end;
 }
 "#;

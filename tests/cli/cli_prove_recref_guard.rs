@@ -3,202 +3,163 @@
 //! a codeunit global of an instance the caller owns
 //! (`literal_reach` + `recref_flow`).
 //!
-//! Continia DO's `VendorLedgerPrint` puts a Vendor Ledger Entry in a RecordRef,
-//! hands it to the e-mail handler (a setter keeps it in a global) and
-//! prints; the print path copies the global and reaches `CDO File.CalcSalesDisc`,
-//! which exits unless the RecordRef holds a Sales Header. Its `Sales-Calc.
-//! Discount` run cannot happen from there, but `prove … writes-table:Vendor`
-//! answered `yes` through it (HAND-PSV-004.c5).
+//! `NoteCrate` writes the log only for a crate. A pallet reaches it along each of
+//! those ways, and the answer must not be a `yes` that rests on the check alone.
 
 use std::path::Path;
 use std::process::Command;
 
-const SOURCE: &str = r#"table 50400 "RG Doc"
-{
-    fields { field(1; Code; Code[20]) { } }
-    keys { key(PK; Code) { } }
-}
-table 50401 "RG Entry"
-{
-    fields { field(1; Code; Code[20]) { } }
-    keys { key(PK; Code) { } }
-}
-table 50402 "RG Log"
-{
-    fields { field(1; Code; Code[20]) { } }
-    keys { key(PK; Code) { } }
-}
-codeunit 50403 "RG Handler"
+const SOURCE: &str = r#"table 50400 "RG Crate" { fields { field(1; K; Integer) { } } }
+table 50401 "RG Pallet" { fields { field(1; K; Integer) { } } }
+table 50402 "RG Log" { fields { field(1; K; Integer) { } } }
+codeunit 50403 "RG Scale"
 {
     var
-        HeldRecRef: RecordRef;
+        OnScale: RecordRef;
+        Turns: Integer;
 
-    procedure HoldRecRef(var RecRef: RecordRef)
+    procedure PutOn(var CargoRef: RecordRef)
     begin
-        HeldRecRef := RecRef;
+        Turns += 1;
+        OnScale := CargoRef;
     end;
 
-    procedure Print(VariantRec: Variant)
-    begin
-        RunIt(VariantRec);
-    end;
-
-    procedure PrintViaEvent(VariantRec: Variant)
+    procedure Weigh(Goods: Variant)
     var
-        RecRef: RecordRef;
-        Output: Codeunit "RG Output";
+        CargoRef: RecordRef;
+        Desk: Codeunit "RG Desk";
     begin
-        RecRef.GetTable(VariantRec);
-        Output.CreateWithEvent(RecRef);
-    end;
-
-    procedure PrintFromSet(VariantRec: Variant)
-    var
-        RecRef: RecordRef;
-        Output: Codeunit "RG Output";
-    begin
-        RecRef.GetTable(VariantRec);
-        Output.CreateFromSet(RecRef);
-    end;
-
-    local procedure RunIt(VariantRec: Variant)
-    var
-        RecRef: RecordRef;
-        Output: Codeunit "RG Output";
-    begin
-        if HeldRecRef.Number > 0 then
-            RecRef := HeldRecRef.Duplicate()
-        else
-            RecRef.GetTable(VariantRec);
-        Output.Create(RecRef);
+        CargoRef.GetTable(Goods);
+        if Turns > 0 then
+            CargoRef := OnScale.Duplicate();
+        Desk.NoteCrate(CargoRef);
     end;
 }
-codeunit 50404 "RG Output"
+codeunit 50404 "RG Desk"
 {
-    procedure Create(var RecordFilter: RecordRef)
-    begin
-        CalcDisc(RecordFilter);
-    end;
-
-    procedure CreateWithEvent(var RecordFilter: RecordRef)
-    begin
-        OnBeforeCreate(RecordFilter);
-        CalcDisc(RecordFilter);
-    end;
-
-    procedure CreateFromSet(var RecordFilter: RecordRef)
+    // Closing the record after the check changes nothing for the check.
+    procedure NoteCrate(var Parcel: RecordRef)
     var
         Log: Record "RG Log";
     begin
-        // G43: the set form of the exit guard.
-        if not (RecordFilter.Number in [Database::"RG Doc", Database::"RG Log"]) then
+        if Parcel.Number <> Database::"RG Crate" then
             exit;
-        Log.Code := 'S';
         Log.Insert();
+        Parcel.Close();
     end;
 
-    local procedure CalcDisc(var RecRef: RecordRef)
+    procedure AnnounceAndNote(Goods: Variant)
     var
-        Doc: Record "RG Doc";
+        CargoRef: RecordRef;
+    begin
+        CargoRef.GetTable(Goods);
+        OnArrival(CargoRef);
+        NoteCrate(CargoRef);
+    end;
+
+    // G43: the set form of the check.
+    procedure NoteListed(Parcel: RecordRef)
+    var
         Log: Record "RG Log";
     begin
-        if RecRef.Number <> Database::"RG Doc" then
+        if not (Parcel.Number in [Database::"RG Log", Database::"RG Crate"]) then
             exit;
-        RecRef.SetTable(Doc);
-        Log.Code := Doc.Code;
         Log.Insert();
-        RecRef.GetTable(Doc);
     end;
 
     [IntegrationEvent(false, false)]
-    local procedure OnBeforeCreate(var RecordFilter: RecordRef)
+    local procedure OnArrival(var Parcel: RecordRef)
     begin
     end;
 }
-codeunit 50405 "RG Reopener"
+codeunit 50405 "RG Swapper"
 {
-    [EventSubscriber(ObjectType::Codeunit, Codeunit::"RG Output", 'OnBeforeCreate', '', false, false)]
-    local procedure Reopen(var RecordFilter: RecordRef)
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"RG Desk", 'OnArrival', '', false, false)]
+    local procedure SwapOnArrival(var Parcel: RecordRef)
     begin
-        RecordFilter.Open(Database::"RG Doc");
+        Parcel.Open(Database::"RG Crate");
     end;
 }
-codeunit 50406 "RG Pages"
+codeunit 50406 "RG Yard"
 {
-    procedure PrintEntry(var Entry: Record "RG Entry")
+    procedure CrateWeighed(var Crate: Record "RG Crate")
     var
-        Handler: Codeunit "RG Handler";
-        RecRef: RecordRef;
+        Scale: Codeunit "RG Scale";
+        CargoRef: RecordRef;
     begin
-        RecRef.GetTable(Entry);
-        Handler.HoldRecRef(RecRef);
-        Handler.Print(Entry);
+        CargoRef.GetTable(Crate);
+        Scale.PutOn(CargoRef);
+        Scale.Weigh(Crate);
     end;
 
-    procedure PrintDoc(var Doc: Record "RG Doc")
+    procedure PalletWeighed(var Pallet: Record "RG Pallet")
     var
-        Handler: Codeunit "RG Handler";
-        RecRef: RecordRef;
+        Scale: Codeunit "RG Scale";
+        CargoRef: RecordRef;
     begin
-        RecRef.GetTable(Doc);
-        Handler.HoldRecRef(RecRef);
-        Handler.Print(Doc);
+        CargoRef.GetTable(Pallet);
+        Scale.PutOn(CargoRef);
+        Scale.Weigh(Pallet);
     end;
 
-    procedure PrintEntryReopened(var Entry: Record "RG Entry")
+    procedure PalletSwappedOnScale(var Pallet: Record "RG Pallet")
     var
-        Handler: Codeunit "RG Handler";
-        RecRef: RecordRef;
+        Scale: Codeunit "RG Scale";
+        CargoRef: RecordRef;
     begin
-        RecRef.GetTable(Entry);
-        Handler.HoldRecRef(RecRef);
-        Reopen(RecRef);
-        Handler.Print(Entry);
+        CargoRef.GetTable(Pallet);
+        Scale.PutOn(CargoRef);
+        Swap(CargoRef);
+        Scale.Weigh(Pallet);
     end;
 
-    procedure PrintEntryViaEvent(var Entry: Record "RG Entry")
+    procedure PalletSwappedByTwin(var Pallet: Record "RG Pallet")
     var
-        Handler: Codeunit "RG Handler";
+        Scale: Codeunit "RG Scale";
+        CargoRef: RecordRef;
     begin
-        Handler.PrintViaEvent(Entry);
+        CargoRef.GetTable(Pallet);
+        SwapTwin(CargoRef);
+        Scale.PutOn(CargoRef);
+        Scale.Weigh(Pallet);
     end;
 
-    procedure PrintEntryFromSet(var Entry: Record "RG Entry")
+    procedure PalletAnnounced(var Pallet: Record "RG Pallet")
     var
-        Handler: Codeunit "RG Handler";
+        Desk: Codeunit "RG Desk";
     begin
-        Handler.PrintFromSet(Entry);
+        Desk.AnnounceAndNote(Pallet);
     end;
 
-    procedure PrintDocFromSet(var Doc: Record "RG Doc")
+    procedure PalletListed(var Pallet: Record "RG Pallet")
     var
-        Handler: Codeunit "RG Handler";
+        CargoRef: RecordRef;
+        Desk: Codeunit "RG Desk";
     begin
-        Handler.PrintFromSet(Doc);
+        CargoRef.GetTable(Pallet);
+        Desk.NoteListed(CargoRef);
     end;
 
-    procedure PrintEntryAliased(var Entry: Record "RG Entry")
+    procedure CrateListed(var Crate: Record "RG Crate")
     var
-        Handler: Codeunit "RG Handler";
-        RecRef: RecordRef;
+        CargoRef: RecordRef;
+        Desk: Codeunit "RG Desk";
     begin
-        RecRef.GetTable(Entry);
-        AliasReopen(RecRef);
-        Handler.HoldRecRef(RecRef);
-        Handler.Print(Entry);
+        CargoRef.GetTable(Crate);
+        Desk.NoteListed(CargoRef);
     end;
 
-    local procedure Reopen(var RecRef: RecordRef)
+    local procedure Swap(var CargoRef: RecordRef)
     begin
-        RecRef.Open(Database::"RG Doc");
+        CargoRef.Open(Database::"RG Crate");
     end;
 
-    local procedure AliasReopen(RecRef: RecordRef)
+    local procedure SwapTwin(CargoRef: RecordRef)
     var
-        Alias: RecordRef;
+        Twin: RecordRef;
     begin
-        Alias := RecRef;
-        Alias.Open(Database::"RG Doc");
+        Twin := CargoRef;
+        Twin.Open(Database::"RG Crate");
     end;
 }
 "#;
@@ -326,8 +287,8 @@ fn a_recordref_number_guard_reads_the_table_the_root_put_in() {
 }
 
 /// TLS-43: the same answers when the RecordRefs, the Variants and the alias
-/// carry non-ASCII capitals (`ÆRecRef`, `ØVariantRec`, `Ålias`,
-/// `ÉRecordFilter`). `recref_flow` and `literal_reach` look these names up in
+/// carry non-ASCII capitals (`ÆCargoRef`, `ØGoods`, `ÅTwin`,
+/// `ÉParcel`). `recref_flow` and `literal_reach` look these names up in
 /// the L2 rows, which fold with `fold_identifier`; an ASCII-only fold on either
 /// side never matches them.
 ///
@@ -336,10 +297,10 @@ fn a_recordref_number_guard_reads_the_table_the_root_put_in() {
 #[test]
 fn a_recordref_number_guard_reads_nordic_names_alike() {
     let nordic = SOURCE
-        .replace("RecRef", "ÆRecRef")
-        .replace("VariantRec", "ØVariantRec")
-        .replace(" Alias", " Ålias")
-        .replace("RecordFilter", "ÉRecordFilter");
+        .replace("CargoRef", "ÆCargoRef")
+        .replace("Goods", "ØGoods")
+        .replace(" Twin", " ÅTwin")
+        .replace("Parcel", "ÉParcel");
     assert_ne!(nordic, SOURCE, "precondition: the names were renamed");
     recordref_guard_answers(&nordic);
 }
@@ -375,46 +336,46 @@ fn recordref_guard_answers(source: &str) {
         )["payload"]["result"]
             .clone()
     };
-    // Precondition: with the guard's own table the log is written. The handler
-    // global holds it (set on the handler instance before printing).
-    let doc = prove("PrintDoc");
-    assert_eq!(doc["answer"], "yes", "precondition: {doc}");
+    // Precondition: with the guard's own table the log is written. The scale's
+    // global holds it (put there before weighing).
+    let own = prove("CrateWeighed");
+    assert_eq!(own["answer"], "yes", "precondition: {own}");
 
-    // An entry reaches the guard through the global's Duplicate() and the
+    // A pallet reaches the guard through the global's Duplicate() and the
     // Variant's GetTable alike, so the write cannot run in fact. ENG-145's
-    // sound rule loses that: the handler's global and the Variant parameter may
+    // sound rule loses that: the scale's global and the Variant parameter may
     // be kept by code the routine cannot see, so a call that may run user code
-    // before the guard may rebind them. No code names a Doc for them, so it is
+    // before the guard may rebind them. No code names a crate for them, so it is
     // `unknown`, not `yes` (ENG-1056). Winning the `no` back soundly
     // (interprocedural escape analysis) is ENG-161.
-    let entry = prove("PrintEntry");
-    assert_eq!(entry["answer"], "unknown", "{entry}");
+    let pallet = prove("PalletWeighed");
+    assert_eq!(pallet["answer"], "unknown", "{pallet}");
 
     // Rebinding the RecordRef after it went into the global rebinds the
-    // global too (`HeldRecRef := RecRef` shares it): it holds a Doc, and BC
+    // global too (`OnScale := CargoRef` shares it): it holds a crate, and BC
     // writes. A called procedure put it into the global, which the engine takes
     // as possible, not as known: no firm `yes` rests on it (ENG-1056; ENG-1063).
-    let reopened = prove("PrintEntryReopened");
-    assert_eq!(reopened["answer"], "unknown", "{reopened}");
+    let swapped = prove("PalletSwappedOnScale");
+    assert_eq!(swapped["answer"], "unknown", "{swapped}");
 
-    // `Alias := RecRef` shares the RecordRef, so reopening the alias reopens
+    // `Twin := CargoRef` shares the RecordRef, so opening the twin opens
     // the caller's (passed by value, still the same RecordRef).
-    let aliased = prove("PrintEntryAliased");
-    assert_eq!(aliased["answer"], "yes", "{aliased}");
+    let twin = prove("PalletSwappedByTwin");
+    assert_eq!(twin["answer"], "yes", "{twin}");
 
     // A loaded subscriber of an event the RecordRef is passed to may rebind
     // it before the guard.
-    let event = prove("PrintEntryViaEvent");
+    let event = prove("PalletAnnounced");
     assert_eq!(event["answer"], "yes", "{event}");
 
-    // G43: `if not (R.Number in [Database::"RG Doc", Database::"RG Log"]) then
-    // exit;` lets a Doc through and stops an Entry. The RecordRef is taken from the
-    // Variant before any call that may run user code, and the RecordRef flow reads
-    // it at its position (ENG-159 Part A), so the sound rule no longer loses this.
-    let set_doc = prove("PrintDocFromSet");
-    assert_eq!(set_doc["answer"], "yes", "precondition: {set_doc}");
-    let set_entry = prove("PrintEntryFromSet");
-    assert_eq!(set_entry["answer"], "no", "{set_entry}");
+    // G43: `if not (R.Number in [Database::"RG Log", Database::"RG Crate"]) then
+    // exit;` lets a crate through and stops a pallet. No call that may run user code comes
+    // between filling the RecordRef and the check, and the RecordRef flow reads it at
+    // its position (ENG-159 Part A), so the sound rule no longer loses this.
+    let listed = prove("CrateListed");
+    assert_eq!(listed["answer"], "yes", "precondition: {listed}");
+    let stopped = prove("PalletListed");
+    assert_eq!(stopped["answer"], "no", "{stopped}");
 }
 
 #[test]

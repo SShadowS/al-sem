@@ -250,11 +250,9 @@ pub fn detect_d61(
             };
             // The write must sit in the branch that runs when the flag is FALSE:
             // `if not IsHandled then <write>` or `if IsHandled then .. else <write>`.
-            // A write that runs when the subscriber set the flag is not bypassed
-            // (engine-switch S7.6 triage: `if IsReportLayoutSelected then ..
-            // Modify()` after OnSelectReportLayout, 5 false positives on CDO/DO;
-            // the first write decides: a later write in the else arm of such a
-            // "go ahead" flag is no bypass, ENG-479 CDO triage).
+            // A write that runs when the subscriber set the flag is not bypassed.
+            // The first write decides: with a flag that asks for one of two
+            // writes, the one in the else arm is no bypass (ENG-479).
             if !write_skipped_when_flag_set(caller, guard, &write.source_anchor) {
                 skipped_write_runs_when_handled += 1;
                 continue;

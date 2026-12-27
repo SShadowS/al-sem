@@ -22,9 +22,9 @@ const SOURCE: &str = r#"table 50860 "O Row"
         key(ByStatus; Status, Amount) { }
     }
 
-    procedure SetNoFilter(No: Code[20])
+    procedure OnlyClosed()
     begin
-        SetRange("No.", No);
+        SetFilter(Status, '%1', Status::Closed);
     end;
 }
 table 50862 "O Other"
@@ -433,41 +433,43 @@ codeunit 50861 "O Loops"
     // Quiet.
     // A loop over a parameter: the caller's filters are not in view, and the renamed row may
     // leave them (ENG-822).
-    procedure RenamedParam(var R: Record "O Row")
+    procedure RenamedGivenRows(var Given: Record "O Row"; Suffix: Text[3])
     var
-        R2: Record "O Row";
+        Again: Record "O Row";
     begin
-        if R.FindSet() then
-            repeat
-                R2 := R;
-                R2.Rename(R."No." + 'X');
-            until R.Next() = 0;
+        Given.FindSet();
+        repeat
+            Again.Get(Given."No.");
+            Again.Rename(Again."No." + Suffix);
+        until Given.Next() = 0;
     end;
 
-    // A table procedure filters the loop: its filter is not in view (seen in a private workspace).
-    procedure RenamedProcFilter(No: Code[20])
+    // A table procedure sets a filter on the loop: which one is not in view.
+    procedure RenamedClosedRows()
     var
-        R, R2 : Record "O Row";
+        Again, Walk : Record "O Row";
+        Count: Integer;
     begin
-        R.SetNoFilter(No);
-        if R.FindSet() then
-            repeat
-                R2 := R;
-                R2.Rename(No + 'X');
-            until R.Next() = 0;
+        Walk.OnlyClosed();
+        Walk.FindSet();
+        repeat
+            Count += 1;
+            Again.Get(Walk."No.");
+            Again.Rename('C' + Format(Count));
+        until Walk.Next() = 0;
     end;
 
-    // The loop filters a primary-key field to one value: the renamed row may leave it (seen in a private workspace).
-    procedure RenamedOutOfFilter(No: Code[20])
+    // The loop filters a primary-key field to one value: the renamed row may leave it.
+    procedure RenamedSingleRow()
     var
-        R, R2 : Record "O Row";
+        Again, Walk : Record "O Row";
     begin
-        R.SetRange("No.", No);
-        if R.FindSet() then
-            repeat
-                R2 := R;
-                R2.Rename(No + 'X');
-            until R.Next() = 0;
+        Walk.SetRange("No.", 'A1');
+        Walk.FindSet();
+        repeat
+            Again.Get(Walk."No.");
+            Again.Rename('B1');
+        until Walk.Next() = 0;
     end;
 
     // The second change takes the first back behind the loop (review r1, sol).

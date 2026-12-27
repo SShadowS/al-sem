@@ -1,24 +1,21 @@
 //! Gap G-8 (docs/engine-gaps.md): residual global / by-var-param temp
-//! resolution gaps reported by the CDO triage — INVESTIGATION + regression guard.
+//! resolution gaps — INVESTIGATION + regression guard.
 //!
 //! Two shapes were reported still resolving "uncertain" after the temp-state
 //! epoch:
 //!
-//! 1. **Case A — codeunit-global temporary record** (seen in private code, on
-//!    a temporary `Record "Error Message"`): ops on the global
-//!    (Insert / FindSet / Next in loops) flagged temp-uncertain. The epoch's
+//! 1. **Case A — codeunit-global temporary record**: ops on the global in loops
+//!    flagged temp-uncertain. The epoch's
 //!    Task-3 object-global promotion (`l3_workspace.rs`) + pass-2a rebind
 //!    (`record_types.rs`) should already resolve these `Known(true)` — note the
-//!    referenced table ("Error Message") is a BASE-APP table that is NOT in the
+//!    referenced table ("Reason Code") is a BASE-APP table that is NOT in the
 //!    workspace, so the resolution must come from the `temporary` keyword on the
 //!    var declaration alone, never from table lookup.
 //!
-//! 2. **Case B — keyword-temp by-var param** (CDO Aut. Statement Upgrade Mgt
-//!    `GetUpgradeData(var Temp...: Record ... temporary)` from a Page caller):
-//!    a by-var param is PD(i), with the `temporary` keyword or without it
-//!    (ENG-1026: BC writes a physical record passed to it). A PD op whose path
-//!    roots in its own routine (no caller hop) is what all its callers pass, and
-//!    "uncertain" when they differ or not all are seen (ENG-1073);
+//! 2. **Case B — by-var param**: it is PD(i), with the `temporary` keyword or
+//!    without it (ENG-1026: BC writes a physical record passed to it). A PD op
+//!    whose path roots in its own routine (no caller hop) is what all its callers
+//!    pass, and "uncertain" when they differ or not all are seen (ENG-1073);
 //!    with the keyword d1 takes the author's word until a caller is known to
 //!    pass a physical record.
 //!
@@ -32,17 +29,14 @@ use al_sem::program::model::program_calls::assemble_and_resolve_inline_program_d
 
 const APP_GUID: &str = "11111111-0000-0000-0000-0000000g8abc";
 
-fn run_gap_detectors(files: &[(String, String)], wanted: &[&str]) -> Vec<Finding> {
+/// The findings of d1.
+fn run_d1(files: &[(String, String)]) -> Vec<Finding> {
     let resolved = assemble_and_resolve_inline_program_default(files, APP_GUID);
     let detectors: Vec<_> = registered_detectors()
         .into_iter()
-        .filter(|d| wanted.contains(&d.name.as_str()))
+        .filter(|d| d.name == "d1-db-op-in-loop")
         .collect();
-    assert_eq!(
-        detectors.len(),
-        wanted.len(),
-        "each wanted detector must be registered exactly once"
-    );
+    assert_eq!(detectors.len(), 1, "d1 must be registered exactly once");
     run_detectors(&resolved, &detectors).findings
 }
 
@@ -51,101 +45,96 @@ fn al(name: &str, body: &str) -> (String, String) {
 }
 
 // =============================================================================
-// Case A — codeunit-global `temporary` record (the eDocuments Dispatcher shape)
+// Case A — codeunit-global `temporary` record
 // =============================================================================
 
-/// The reported shape: a codeunit-level GLOBAL `temporary` record over a table
-/// that is NOT in the workspace (like base-app "Error Message" in CDO), with
-/// in-loop Insert and a FindSet/Next drain loop.
-const DISPATCHER_SRC: &str = r#"
-codeunit 50980 "G8 Dispatcher"
+/// A codeunit-level GLOBAL `temporary` record over a table that is NOT in the
+/// workspace: one routine inserts in a loop, another deletes in one.
+const GLOBAL_SRC: &str = r#"
+codeunit 50980 "G8 Basket"
 {
+    procedure Fill(Wanted: Integer)
     var
-        TempNotes: Record "Error Message" temporary;
-
-    procedure CollectErrors()
-    var
-        I: Integer;
+        Nr: Integer;
     begin
-        I := 0;
-        repeat
-            TempNotes.Insert();
-            I := I + 1;
-        until I > 10;
+        for Nr := 1 to Wanted do begin
+            Kept.Code := Format(Nr);
+            Kept.Insert();
+        end;
     end;
 
-    procedure DrainErrors()
+    procedure TakeOut()
     begin
-        if TempNotes.FindSet() then
-            repeat
-            until TempNotes.Next() = 0;
+        while Kept.FindFirst() do
+            Kept.Delete();
     end;
+
+    var
+        Kept: Record "Reason Code" temporary;
 }
 "#;
 
-/// CONTROL: the same shape WITHOUT the `temporary` keyword — must stay
+/// CONTROL: the global WITHOUT the `temporary` keyword — must stay
 /// Known(false) (physical) and d1 must keep firing above info.
-const DISPATCHER_CONTROL_SRC: &str = r#"
-codeunit 50981 "G8 Dispatcher Plain"
+const GLOBAL_CONTROL_SRC: &str = r#"
+codeunit 50981 "G8 Basket Plain"
 {
+    procedure Fill(Wanted: Integer)
     var
-        Errors: Record "Error Message";
-
-    procedure CollectErrors()
-    var
-        I: Integer;
+        Nr: Integer;
     begin
-        I := 0;
-        repeat
-            Errors.Insert();
-            I := I + 1;
-        until I > 10;
+        for Nr := 1 to Wanted do begin
+            Stored.Code := Format(Nr);
+            Stored.Insert();
+        end;
     end;
+
+    var
+        Stored: Record "Reason Code";
 }
 "#;
 
 #[test]
 fn case_a_global_temporary_record_ops_resolve_known_true() {
-    let files = [al("G8Dispatcher", DISPATCHER_SRC)];
+    let files = [al("G8Basket", GLOBAL_SRC)];
     let resolved = assemble_and_resolve_inline_program_default(&files, APP_GUID);
 
-    let collect = resolved
-        .routine_by_name("CollectErrors")
-        .expect("CollectErrors must be resolved");
+    let fill = resolved
+        .routine_by_name("Fill")
+        .expect("Fill must be resolved");
     assert_eq!(
-        collect.record_var_scope("TempNotes").as_deref(),
+        fill.record_var_scope("Kept").as_deref(),
         Some("global"),
-        "TempNotes must be the PROMOTED object-global record var",
+        "Kept must be the PROMOTED object-global record var",
     );
     assert_eq!(
-        collect.record_var_temp_known("TempNotes"),
+        fill.record_var_temp_known("Kept"),
         Some(true),
-        "a codeunit-global `Record \"Error Message\" temporary` var must resolve \
+        "a codeunit-global `Record \"Reason Code\" temporary` var must resolve \
          Known(true) — from the `temporary` keyword alone (the table is NOT in \
          the workspace)",
     );
     assert_eq!(
-        collect.first_record_op_temp_known("TempNotes"),
+        fill.first_record_op_temp_known("Kept"),
         Some(true),
-        "`TempNotes.Insert()` in a loop must resolve Known(true) via the \
+        "`Kept.Insert()` in a loop must resolve Known(true) via the \
          Task-3 promotion + pass-2a rebind",
     );
 
-    let drain = resolved
-        .routine_by_name("DrainErrors")
-        .expect("DrainErrors must be resolved");
+    let take_out = resolved
+        .routine_by_name("TakeOut")
+        .expect("TakeOut must be resolved");
     assert_eq!(
-        drain.first_record_op_temp_known("TempNotes"),
+        take_out.first_record_op_temp_known("Kept"),
         Some(true),
-        "`TempNotes.FindSet()` / `.Next()` must also resolve Known(true) — \
+        "`Kept.FindFirst()` must also resolve Known(true) — \
          the promotion reaches EVERY routine of the object",
     );
 }
 
 #[test]
 fn case_a_d1_leaves_out_global_temp_in_loop_insert() {
-    let files = [al("G8Dispatcher", DISPATCHER_SRC)];
-    let findings = run_gap_detectors(&files, &["d1-db-op-in-loop"]);
+    let findings = run_d1(&[al("G8Basket", GLOBAL_SRC)]);
     assert!(
         findings.is_empty(),
         "d1 must leave out in-loop ops on the codeunit-global temporary record \
@@ -155,85 +144,84 @@ fn case_a_d1_leaves_out_global_temp_in_loop_insert() {
 
 #[test]
 fn case_a_control_non_temp_global_stays_physical_and_d1_fires() {
-    let files = [al("G8DispatcherPlain", DISPATCHER_CONTROL_SRC)];
+    let files = [al("G8BasketPlain", GLOBAL_CONTROL_SRC)];
     let resolved = assemble_and_resolve_inline_program_default(&files, APP_GUID);
 
-    let collect = resolved
-        .routine_by_name("CollectErrors")
-        .expect("CollectErrors must be resolved");
+    let fill = resolved
+        .routine_by_name("Fill")
+        .expect("Fill must be resolved");
     assert_eq!(
-        collect.first_record_op_temp_known("Errors"),
+        fill.first_record_op_temp_known("Stored"),
         Some(false),
         "a codeunit-global record WITHOUT `temporary` must resolve Known(false)",
     );
 
-    let findings = run_gap_detectors(&files, &["d1-db-op-in-loop"]);
+    let findings = run_d1(&files);
     assert!(
         findings.iter().any(|f| f.severity != "info"),
         "d1 must keep firing (above info) on the non-temp global's in-loop Insert",
     );
 }
 
-/// The FORWARDED-global shape (the suspected real CDO finding): the temp global
-/// is passed BY-VAR into a local helper whose keyword-less by-var param does the
-/// op, with the CALL inside the caller's loop. The d1 transitive path is
-/// `DispatchAll(loop) → LogError → Errors.Insert()`; the terminal op is PD(0)
-/// and per-path resolution must chase the hop binding back to the PROMOTED
-/// global's Known(true).
+/// The FORWARDED global: the temp global is passed BY-VAR into a local helper
+/// whose keyword-less by-var param does the op, with the CALL inside the
+/// caller's loop. The d1 transitive path is
+/// `FillByHelper(loop) → PutIn → Target.Insert()`; the terminal op is
+/// parameter-dependent and per-path resolution must chase the hop binding back
+/// to the PROMOTED global's Known(true).
 const FORWARDING_SRC: &str = r#"
-codeunit 50985 "G8 Fwd Dispatcher"
+codeunit 50985 "G8 Fwd Basket"
 {
+    procedure FillByHelper(Wanted: Integer)
     var
-        TempNotes: Record "Error Message" temporary;
-
-    procedure DispatchAll()
-    var
-        I: Integer;
+        Nr: Integer;
     begin
-        I := 0;
-        repeat
-            LogError(TempNotes);
-            I := I + 1;
-        until I > 10;
+        while Nr < Wanted do begin
+            Nr += 1;
+            PutIn(Format(Nr), Kept);
+        end;
     end;
 
-    local procedure LogError(var Errors: Record "Error Message")
+    local procedure PutIn(NewCode: Code[10]; var Target: Record "Reason Code")
     begin
-        Errors.Insert();
+        Target.Code := NewCode;
+        Target.Insert();
     end;
+
+    var
+        Kept: Record "Reason Code" temporary;
 }
 "#;
 
-/// CONTROL: identical forwarding shape but the global is NOT temporary — the
+/// CONTROL: the same helper, but the global is NOT temporary — the
 /// transitive finding must keep firing above info.
 const FORWARDING_CONTROL_SRC: &str = r#"
-codeunit 50986 "G8 Fwd Dispatcher Plain"
+codeunit 50986 "G8 Fwd Basket Plain"
 {
+    procedure FillByHelper(Wanted: Integer)
     var
-        Errors: Record "Error Message";
-
-    procedure DispatchAll()
-    var
-        I: Integer;
+        Nr: Integer;
     begin
-        I := 0;
-        repeat
-            LogError(Errors);
-            I := I + 1;
-        until I > 10;
+        while Nr < Wanted do begin
+            Nr += 1;
+            PutIn(Format(Nr), Stored);
+        end;
     end;
 
-    local procedure LogError(var Errors2: Record "Error Message")
+    local procedure PutIn(NewCode: Code[10]; var Target: Record "Reason Code")
     begin
-        Errors2.Insert();
+        Target.Code := NewCode;
+        Target.Insert();
     end;
+
+    var
+        Stored: Record "Reason Code";
 }
 "#;
 
 #[test]
 fn case_a_forwarded_global_temp_is_left_out_along_path() {
-    let files = [al("G8FwdDispatcher", FORWARDING_SRC)];
-    let findings = run_gap_detectors(&files, &["d1-db-op-in-loop"]);
+    let findings = run_d1(&[al("G8FwdBasket", FORWARDING_SRC)]);
     assert!(
         findings.is_empty(),
         "the by-var-forwarded GLOBAL temp record must resolve Known(true) along \
@@ -244,8 +232,7 @@ fn case_a_forwarded_global_temp_is_left_out_along_path() {
 
 #[test]
 fn case_a_control_forwarded_non_temp_global_keeps_firing() {
-    let files = [al("G8FwdDispatcherPlain", FORWARDING_CONTROL_SRC)];
-    let findings = run_gap_detectors(&files, &["d1-db-op-in-loop"]);
+    let findings = run_d1(&[al("G8FwdBasketPlain", FORWARDING_CONTROL_SRC)]);
     assert!(
         findings.iter().any(|f| f.severity != "info"),
         "forwarding a NON-temp global into the helper must keep the transitive \
@@ -258,127 +245,95 @@ fn case_a_control_forwarded_non_temp_global_keeps_firing() {
 }
 
 // =============================================================================
-// Case B — by-var params (the GetUpgradeData shape)
+// Case B — by-var params
 // =============================================================================
 
-/// A by-var param is its caller's record, with the keyword (`var TempBuf: Record X
-/// temporary`) or without it: PD, unproven in isolation (ENG-1026). The table is
-/// in-workspace and NOT TableType=Temporary, so no table-level override can
-/// mask the param-level resolution.
-const UPGRADE_SRC: &str = r#"
-table 50982 "G8 Upgrade Buffer"
+/// The table is in-workspace and NOT TableType=Temporary, so no table-level
+/// override can mask the param-level resolution.
+const SHELF_SRC: &str = r#"
+table 50982 "G8 Shelf"
 {
-    fields { field(1; Id; Integer) { } }
+    fields { field(1; Level; Integer) { } }
 }
+"#;
 
-codeunit 50983 "G8 Upgrade Mgt"
+/// A by-var param is its caller's record, with the keyword or without it: PD,
+/// unproven in isolation (ENG-1026).
+const MARKED_SRC: &str = r#"
+codeunit 50983 "G8 Marked Builder"
 {
-    procedure GetUpgradeData(var TempBuf: Record "G8 Upgrade Buffer" temporary)
-    var
-        I: Integer;
+    procedure BuildMarked(Levels: Integer; var Shelf: Record "G8 Shelf" temporary)
     begin
-        I := 0;
-        repeat
-            TempBuf.Id := I;
-            TempBuf.Insert();
-            I := I + 1;
-        until I > 10;
-    end;
-
-    procedure GetUpgradeDataPlain(var Buf: Record "G8 Upgrade Buffer")
-    var
-        I: Integer;
-    begin
-        I := 0;
-        repeat
-            Buf.Id := I;
-            Buf.Insert();
-            I := I + 1;
-        until I > 10;
+        for Shelf.Level := 1 to Levels do
+            Shelf.Insert();
     end;
 }
 "#;
 
-/// A Page caller passing a temp LOCAL into the keyword-less by-var param —
-/// the batch-7 caller shape. The op inside `GetUpgradeDataPlain` is PD(0).
-const PAGE_CALLER_SRC: &str = r#"
-page 50984 "G8 Upgrade Page"
+const PLAIN_SRC: &str = r#"
+codeunit 50984 "G8 Plain Builder"
 {
-    actions
-    {
-        area(Processing)
-        {
-            action(RunUpgrade)
-            {
-                trigger OnAction()
-                var
-                    TempLocal: Record "G8 Upgrade Buffer" temporary;
-                    UpgradeMgt: Codeunit "G8 Upgrade Mgt";
-                begin
-                    UpgradeMgt.GetUpgradeDataPlain(TempLocal);
-                end;
-            }
-        }
-    }
+    procedure BuildPlain(Levels: Integer; var Shelf: Record "G8 Shelf")
+    begin
+        for Shelf.Level := 1 to Levels do
+            Shelf.Insert();
+    end;
+}
+"#;
+
+/// Callers that pass a temporary LOCAL.
+const MARKED_CALLER_SRC: &str = r#"
+codeunit 50987 "G8 Marked Caller"
+{
+    trigger OnRun()
+    var
+        Builder: Codeunit "G8 Marked Builder";
+        Draft: Record "G8 Shelf" temporary;
+    begin
+        Builder.BuildMarked(4, Draft);
+    end;
+}
+"#;
+
+const PLAIN_CALLER_SRC: &str = r#"
+codeunit 50988 "G8 Plain Caller"
+{
+    trigger OnRun()
+    var
+        Builder: Codeunit "G8 Plain Builder";
+        Draft: Record "G8 Shelf" temporary;
+    begin
+        Builder.BuildPlain(4, Draft);
+    end;
 }
 "#;
 
 #[test]
 fn case_b_keyword_temp_by_var_param_is_its_callers_record() {
-    let files = [al("G8UpgradeMgt", UPGRADE_SRC)];
+    let files = [al("G8Shelf", SHELF_SRC), al("G8Marked", MARKED_SRC)];
     let resolved = assemble_and_resolve_inline_program_default(&files, APP_GUID);
 
     let routine = resolved
-        .routine_by_name("GetUpgradeData")
-        .expect("GetUpgradeData must be resolved");
+        .routine_by_name("BuildMarked")
+        .expect("BuildMarked must be resolved");
     // ENG-1026: BC writes a physical record passed to it, whatever the keyword says.
-    assert_eq!(routine.record_var_temp_known("TempBuf"), None);
-    assert_eq!(routine.first_record_op_temp_known("TempBuf"), None);
+    assert_eq!(routine.record_var_temp_known("Shelf"), None);
+    assert_eq!(routine.first_record_op_temp_known("Shelf"), None);
 }
 
 #[test]
 fn case_b_d1_leaves_out_a_keyword_temp_param_only_for_a_temporary_caller() {
     // ENG-754: BC takes a physical record for a `var ... temporary` parameter and
     // writes it, so the keyword alone proves nothing: the callers decide.
-    let single = r#"
-table 50982 "G8 Upgrade Buffer"
-{
-    fields { field(1; Id; Integer) { } }
-}
-
-codeunit 50983 "G8 Upgrade Mgt"
-{
-    procedure GetUpgradeData(var TempBuf: Record "G8 Upgrade Buffer" temporary)
-    var
-        I: Integer;
-    begin
-        I := 0;
-        repeat
-            TempBuf.Id := I;
-            TempBuf.Insert();
-            I := I + 1;
-        until I > 10;
-    end;
-}
-"#;
-    let caller = r#"
-codeunit 50984 "G8 Upgrade Caller"
-{
-    procedure Load()
-    var
-        TempLocal: Record "G8 Upgrade Buffer" temporary;
-        UpgradeMgt: Codeunit "G8 Upgrade Mgt";
-    begin
-        UpgradeMgt.GetUpgradeData(TempLocal);
-    end;
-}
-"#;
-    let alone = [al("G8UpgradeMgt", single)];
-    let kept = run_gap_detectors(&alone, &["d1-db-op-in-loop"]);
+    let files = [
+        al("G8Shelf", SHELF_SRC),
+        al("G8Marked", MARKED_SRC),
+        al("G8MarkedCaller", MARKED_CALLER_SRC),
+    ];
+    let kept = run_d1(&files[..2]);
     assert_eq!(kept.len(), 1, "no caller seen keeps it; got: {kept:#?}");
 
-    let called = [al("G8UpgradeMgt", single), al("G8UpgradeCaller", caller)];
-    let findings = run_gap_detectors(&called, &["d1-db-op-in-loop"]);
+    let findings = run_d1(&files);
     assert!(
         findings.is_empty(),
         "a temporary caller drops it; got: {findings:#?}"
@@ -387,40 +342,39 @@ codeunit 50984 "G8 Upgrade Caller"
 
 #[test]
 fn case_b_keywordless_by_var_param_is_pd_and_its_callers_decide_in_d1() {
-    // The keyword-LESS by-var param is PD(0) in the model. d1's path starts in
-    // GetUpgradeDataPlain itself, so d1 asks its callers (ENG-1073): without one
-    // the record is uncertain, and with only the page's temp local it is temporary.
+    // The keyword-LESS by-var param is parameter-dependent in the model. d1's path
+    // starts in BuildPlain itself, so d1 asks its callers (ENG-1073): without one
+    // the record is uncertain, and with only the temporary local it is temporary.
     let files = [
-        al("G8UpgradeMgt", UPGRADE_SRC),
-        al("G8UpgradePage", PAGE_CALLER_SRC),
+        al("G8Shelf", SHELF_SRC),
+        al("G8Plain", PLAIN_SRC),
+        al("G8PlainCaller", PLAIN_CALLER_SRC),
     ];
     let resolved = assemble_and_resolve_inline_program_default(&files, APP_GUID);
 
     let plain = resolved
-        .routine_by_name("GetUpgradeDataPlain")
-        .expect("GetUpgradeDataPlain must be resolved");
+        .routine_by_name("BuildPlain")
+        .expect("BuildPlain must be resolved");
     assert_ne!(
-        plain.record_var_temp_known("Buf"),
+        plain.record_var_temp_known("Shelf"),
         Some(true),
         "a by-var param WITHOUT the temporary keyword must NOT be Known(true) \
          in isolation (it is parameter-dependent)",
     );
     assert_ne!(
-        plain.first_record_op_temp_known("Buf"),
+        plain.first_record_op_temp_known("Shelf"),
         Some(true),
-        "`Buf.Insert()` must stay parameter-dependent/unknown — only a caller \
+        "`Shelf.Insert()` must stay parameter-dependent/unknown — only a caller \
          path can bind it",
     );
 
-    let in_plain = |files: &[(String, String)]| {
-        let findings = run_gap_detectors(files, &["d1-db-op-in-loop"]);
-        let plain = |f: &&Finding| f.root_cause.contains("GetUpgradeDataPlain");
-        findings
+    let severities = |files: &[(String, String)]| {
+        run_d1(files)
             .iter()
-            .filter(plain)
+            .filter(|f| f.root_cause.contains("BuildPlain"))
             .map(|f| f.severity.clone())
             .collect::<Vec<_>>()
     };
-    assert_eq!(in_plain(&files[..1]), ["medium"], "no caller seen");
-    assert!(in_plain(&files).is_empty(), "the page's is temporary");
+    assert_eq!(severities(&files[..2]), ["medium"], "no caller seen");
+    assert!(severities(&files).is_empty(), "the caller's is temporary");
 }

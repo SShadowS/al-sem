@@ -9978,9 +9978,8 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
     first.
   - d61: `if IsHandled then R.AddLink('x') else R.Modify();` lost master's `Modify` finding,
     because the `AddLink` became the first write. Round 2 made d61 take the first BYPASSED
-    write; on a large app that made a few false positives (the shape is
-    `OnPick(.., IsPicked); if IsPicked then .. Modify()
-    else if Confirm(..) then .. Modify()`, a "go ahead" flag, where the else arm's write is no
+    write; on a large app that made a few false positives (a flag that asks for one of two
+    writes, `if Append then Line.Insert() else Line.Delete()`, where the else arm's write is no
     bypass). Root fix (round 4): d61's pick is master's again (the first critical write
     decides), and a critical write is a write of the record's own table (the class table's
     own-table writes), exactly master's set: not the link family, which writes the record's
@@ -9988,8 +9987,8 @@ Tests: `tooling::target_heal::*`, plus the updated `speed_*`, `prune_worktrees::
     `if IsHandled then TempBuffer.Truncate() else Invoice.Modify()` would have lost master's
     `Modify` finding; taking `Truncate` in needs a temporary-state check, carded). The row has
     three shapes: `Post` (AddLink, else Modify) and `PostTemp` (temporary Truncate, else Modify)
-    are found, as on master; `SelectLayout` (that shape) is not. Red on b22d03200
-    (`SelectLayout` found); breaks: count the link family as critical -> `Post` has no finding;
+    are found, as on master; `AppendOrDrop` (that shape) is not. Red on b22d03200
+    (that shape found); breaks: count the link family as critical -> `Post` has no finding;
     count `Truncate` -> `PostTemp` has none.
   - `cross_rules` (explain's inherited rules: a check called after an `AddLink` is not
     inherited; a link write counts on a temporary record too), `field_guard` (a field-guarded
@@ -26545,11 +26544,9 @@ n09) found answers whose count or label did not match their own facts.
 
 `TempBlob.CreateOutStream` was a FILE effect (`fileOp: "write-blob"`, ported from al-sem's
 `file-blob.ts`). A `Temp Blob` stream is in memory, so `explain`, `digest`, `query
-effects`, `prove` and the ordering engine reported memory streams as file I/O. Round-2
-fact check n10: `explain --callers-context` on `CDO E-Mail Handler::DocSave` printed "FILE
-at …" (in `Codeunit "CDO eDocuments Dispatcher"`) for a `CreateOutStream` call on a Temp Blob;
-c25: digest counted a `TempBlob.CreateOutStream` in `Codeunit "CDO Universign eSeal Service"`
-under `kinds.file`.
+effects`, `prove` and the ordering engine reported memory streams as file I/O:
+`explain --callers-context` printed "FILE at …" for a `CreateOutStream` call on a Temp Blob,
+and digest counted one under `kinds.file`.
 
 - One rule, `capability::io::is_file_write_call`, shared by the body's capability
   extractor and the capability cone's (two hand copies before). A FILE write is a method
@@ -32620,8 +32617,7 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
   `known(true)`. Test `cli_recordref_open_temporary`.
 - **An implicit `Rec`/`xRec` argument is typed, so the overload it picks resolves.**
   An undeclared `Rec`/`xRec` passed to a call was untyped, so an overload set over
-  record types stayed ambiguous: a Continia DO call of the shape `Line.SetMyFilter(xRec)`
-  in a table's `OnDelete`. It is now the object's implicit record, as the `Rec.Field`
+  record types stayed ambiguous (`Printer.Show(xRec)` in a table trigger). It is now the object's implicit record, as the `Rec.Field`
   argument arm already typed it (`receiver::infer_implicit_rec`). Test
   `cli_implicit_rec_argument`.
 - **A `this.Global` argument is typed, so the overload it picks resolves.** Argument
@@ -52814,8 +52810,8 @@ so this is the first published v3-compliant build.)
   docs/engine-gaps.md G-18 as residual follow-up.
 - G-17 (docs/engine-gaps.md): `d33-unfiltered-bulk-write` no longer fires when the
   filter was provably applied by (a) an in-source helper defined ON the receiver's
-  own TABLE — the real-world G-3 miss: `LineReport.SetEMailTemplateLineFilter(Rec);
-  LineReport.DeleteAll();` passes the filter-VALUE source by value while the helper
+  own TABLE — the real-world G-3 miss: `Seat.Free(); Seat.DeleteAll();`
+  passes at most the filter-VALUE source by value while the helper
   filters its implicit self record (bare `SetRange(...)` in a table method), a shape
   G-3's by-`var`-argument summary could never match because the call resolver's
   `parse_object_type_ref` has no `Record` keyword, so record-receiver member calls

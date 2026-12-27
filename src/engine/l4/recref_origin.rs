@@ -413,7 +413,7 @@ mod tests {
 
     const APP: &str = "11111111-0000-0000-0000-0000000c0018";
 
-    /// The reason of each `RecRef.<op>` in `routine`, by 1-based line.
+    /// The reason of each operation on a RecordRef in `routine`, by 1-based line.
     fn reasons(src: &str, routine: &str) -> Vec<(u32, String)> {
         let model = assemble_and_resolve_inline_program_default(
             &[("src/Code.al".to_string(), src.to_string())],
@@ -435,62 +435,76 @@ mod tests {
         out
     }
 
-    /// The c18 shape, hand-stated: a global set by a setter, copied by
-    /// `Duplicate()` in one branch, `GetTable` in the other, and copied again
-    /// inside the loop just before the `Get`.
-    const HANDLER: &str = "codeunit 50100 Handler
+    /// `Swap` replaces the table `Box` got from `GetTable` on every turn of its loop; `Fill` gives it
+    /// one in each branch of a `case`.
+    const YARD: &str = "codeunit 50100 Yard
 {
     var
-        HeldRef: RecordRef;
+        Spare: RecordRef;
 
-    procedure HoldRef(var NewRef: RecordRef)
+    procedure Restock(Crate: Variant)
     begin
-        HeldRef := NewRef;
+        Spare.GetTable(Crate);
     end;
 
-    procedure WalkRows(AnyRow: Variant; RowId: RecordId)
+    procedure Swap(Cargo: Variant; Turns: Integer; Place: RecordId)
     var
-        RecRef: RecordRef;
+        Box: RecordRef;
     begin
-        if HeldRef.Number > 0 then
-            RecRef := HeldRef.Duplicate()
-        else
-            RecRef.GetTable(AnyRow);
-        if RecRef.FindSet() then
-            repeat
-                RecRef.Reset();
-                if HeldRef.Number > 0 then begin
-                    RecRef := HeldRef.Duplicate();
-                    RecRef.Get(RowId);
-                end;
-            until RecRef.Next() = 0;
+        Box.GetTable(Cargo);
+        while Turns > 0 do begin
+            Box.Reset();
+            Turns -= 1;
+            Box := Spare.Duplicate();
+            Box.Get(Place);
+        end;
+    end;
+
+    procedure Fill(Cargo: Variant; Size: Integer)
+    var
+        Box: RecordRef;
+    begin
+        case Size of
+            0:
+                Box.GetTable(Cargo);
+            1:
+                Box.Open(Size);
+            else
+                Box.Open(Size + 1);
+        end;
+        Box.Reset();
     end;
 }
 ";
 
     #[test]
     fn the_get_after_a_duplicate_names_the_duplicate_not_gettable() {
-        let got = reasons(HANDLER, "WalkRows");
-        let at = |line: u32| {
+        let at = |routine: &str, line: u32| {
+            let got = reasons(YARD, routine);
             got.iter()
                 .find(|(l, _)| *l == line)
-                .unwrap_or_else(|| panic!("no RecRef op at line {line}: {got:?}"))
+                .unwrap_or_else(|| panic!("no Box op at line {line}: {got:?}"))
                 .1
                 .clone()
         };
-        let dup = "copied by Duplicate() from the global HeldRef, which HoldRef sets";
-        let get_table = "set by GetTable from a record whose table is not resolved";
-        // :24 `RecRef.Get` — only the Duplicate at :23 reaches it.
-        assert_eq!(at(24), format!("RecordRef RecRef: {dup}"));
-        // :19 `FindSet` — either branch of the `if`, never the loop's copy.
-        assert_eq!(at(19), format!("RecordRef RecRef: {dup}; or {get_table}"));
-        // :21 `Reset` inside the loop — both branches and the loop's copy
-        // over the back edge (one phrase for both Duplicates), and the :24
-        // `Get` over it too (ENG-160: `Get(RecordId)` moves the RecordRef).
+        let dup = "copied by Duplicate() from the global Spare, which Restock sets";
+        let (get_table, open) = (
+            "set by GetTable from a record whose table is not resolved",
+            "opened from a variable",
+        );
+        // :20 `Box.Get`: only the Duplicate at :19 reaches it, not the `GetTable` at :15.
+        assert_eq!(at("Swap", 20), format!("RecordRef Box: {dup}"));
+        // :17 `Reset`, first in the loop: the `GetTable`, and the `Get` of the turn before over the
+        // back edge (ENG-160: `Get(RecordId)` moves the RecordRef), which ends what the Duplicate left.
         let get = "moved by Get to a record ID's table";
         assert_eq!(
-            at(21),
-            format!("RecordRef RecRef: {dup}; or {get_table}; or {get}")
+            at("Swap", 17),
+            format!("RecordRef Box: {get_table}; or {get}")
+        );
+        // :36 `Reset`: every branch of the `case`, one phrase for both `Open`s.
+        assert_eq!(
+            at("Fill", 36),
+            format!("RecordRef Box: {get_table}; or {open}")
         );
     }
 

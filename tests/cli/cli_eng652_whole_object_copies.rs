@@ -769,19 +769,19 @@ table 50671 "G Old"
     );
 }
 
-/// The presubmit's CDO find (a dependency's codeunit id held by two objects in opposite builds):
-/// "WB Azure" under `#if USEX` and "WB Other", unguarded, in another file, share codeunit
-/// 70710, so the object's presence (what every copy shares) is empty. A bare call in "WB Azure"
-/// to its own local `GetLastErrorText` is in the same object copy, in the same file: wherever the
-/// call compiles, so does the procedure, and it binds there, never the platform's
-/// `GetLastErrorText`. A dependency reads no `same_symbols`, so only the copy rule decides it.
+/// Two objects of a dependency hold one codeunit id: "WB Signs" under `#if USEX` and "WB Spare",
+/// unguarded, in another file, share codeunit 50692, so the object's presence (what every copy
+/// shares) is empty. A bare call in "WB Signs" to its own local `UpperCase` is in the same object
+/// copy, in the same file: wherever the call compiles, so does the procedure, and it binds there,
+/// never the platform's `UpperCase`. A dependency reads no `same_symbols`, so only the copy rule
+/// decides it.
 ///
-/// "WB Azure2" (same id as "WB Other2", opposite files) calls a procedure only "WB Other2"
-/// declares: not its own copy, so the rule does not bind it: one undecided site.
+/// "WB Tags" (same id as "WB Loan", another file) calls a procedure only "WB Loan" declares: not
+/// its own copy, so the rule does not bind it: one undecided site.
 ///
 /// Discrimination (2026-12-17): the bare-call check without the same-copy rule fails it (the
-/// two "WB Azure" calls `bindingUndecided` too); the rule reading every declaration of the
-/// target, not only the caller's copy, fails it ("WB Azure2"'s call bound).
+/// two "WB Signs" calls `bindingUndecided` too); the rule reading every declaration of the
+/// target, not only the caller's copy, fails it ("WB Tags"'s call bound).
 #[test]
 fn a_bare_call_to_a_procedure_of_its_own_object_copy_binds_it() {
     let t = tempfile::tempdir().unwrap();
@@ -797,14 +797,42 @@ fn a_bare_call_to_a_procedure_of_its_own_object_copy_binds_it() {
         )],
     );
     let symbols = format!(
-        r#"{{"RuntimeVersion":"13.0","Codeunits":[{{"Id":70710,"Name":"WB Other","Methods":[]}}],"AppId":"{DEP_GUID}","Name":"Dep652","Publisher":"probe","Version":"1.0.0.0"}}"#
+        r#"{{"RuntimeVersion":"13.0","Codeunits":[{{"Id":50692,"Name":"WB Spare","Methods":[]}}],"AppId":"{DEP_GUID}","Name":"Dep652","Publisher":"probe","Version":"1.0.0.0"}}"#
     );
-    let azure = "#if USEX\ncodeunit 70710 \"WB Azure\"\n{\n    procedure Save(): Text\n    begin\n        exit(GetLastErrorText());\n    end;\n\n    procedure Log(): Text\n    begin\n        exit(GetLastErrorText());\n    end;\n\n    local procedure GetLastErrorText(): Text\n    begin\n        exit('');\n    end;\n}\n#endif\n";
-    let other = "codeunit 70710 \"WB Other\"\n{\n    procedure Q()\n    begin\n    end;\n}\n";
-    // Not its own copy: "WB Azure2"'s call names a procedure only "WB Other2" declares (under
+    let signs = r#"#if USEX
+codeunit 50692 "WB Signs"
+{
+    local procedure UpperCase(Word: Text): Text begin exit(Word + '!'); end;
+
+    procedure Door(Open: Boolean) Sign: Text
+    begin
+        Sign := UpperCase('closed');
+        if Open then
+            Sign := UpperCase('open');
+    end;
+}
+#endif
+"#;
+    let spare = "codeunit 50692 \"WB Spare\"\n{\n}\n";
+    // Not its own copy: "WB Tags"'s call names a procedure only "WB Loan" declares (under
     // the same `#if USEX`, so no other rule binds it in a dependency): undecided, never bound.
-    let azure2 = "#if USEX\ncodeunit 70711 \"WB Azure2\"\n{\n    procedure Save(): Text\n    begin\n        exit(GetLastErrorText());\n    end;\n}\n#endif\n";
-    let other2 = "codeunit 70711 \"WB Other2\"\n{\n#if USEX\n    procedure GetLastErrorText(): Text\n    begin\n        exit('');\n    end;\n#endif\n}\n";
+    let tags = r#"#if USEX
+codeunit 50693 "WB Tags"
+{
+    procedure Price() Tag: Text
+    begin
+        Tag := UpperCase('sale');
+    end;
+}
+#endif
+"#;
+    let loan = r#"codeunit 50693 "WB Loan"
+{
+#if USEX
+    procedure UpperCase(Word: Text): Text begin exit(Word); end;
+#endif
+}
+"#;
     crate::symbol_app::write_source_app(
         &ws.join(".alpackages/probe_Dep652_1.0.0.0.app"),
         DEP_GUID,
@@ -812,10 +840,10 @@ fn a_bare_call_to_a_procedure_of_its_own_object_copy_binds_it() {
         "1.0.0.0",
         &symbols,
         &[
-            ("src/Azure.Codeunit.al", azure),
-            ("src/Other.Codeunit.al", other),
-            ("src/Azure2.Codeunit.al", azure2),
-            ("src/Other2.Codeunit.al", other2),
+            ("src/Signs.Codeunit.al", signs),
+            ("src/Spare.Codeunit.al", spare),
+            ("src/Tags.Codeunit.al", tags),
+            ("src/Loan.Codeunit.al", loan),
         ],
         r#"<PreprocessorSymbols><PreprocessorSymbol Name="BC25" /></PreprocessorSymbols>"#,
     );
@@ -846,7 +874,7 @@ fn a_bare_call_to_a_procedure_of_its_own_object_copy_binds_it() {
     assert_eq!(
         sites,
         [(
-            "src/Azure2.Codeunit.al".to_string(),
+            "src/Tags.Codeunit.al".to_string(),
             "bindingUndecided".to_string()
         )],
         "{v:#}"

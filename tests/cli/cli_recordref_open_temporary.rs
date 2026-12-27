@@ -1,7 +1,6 @@
 //! A LOCAL RecordRef whose every `Open` is `Open(_, true)` holds a temporary
 //! table on every path, also in a routine that branches: its record ops are
-//! `known(true)`. Real code opens a buffer temporary beside a `case`, and its
-//! `RecRef.Insert` read `unknown`.
+//! `known(true)`.
 //! The rule needs that nothing else binds it: an `Open` without `true`, a
 //! `GetTable`, an assignment, or passing it on leaves it `unknown`.
 
@@ -9,33 +8,30 @@ use std::process::Command;
 
 fn source(extra: &str) -> String {
     format!(
-        r#"table 50360 "RR Buffer"
+        r#"table 50360 "RR Crate"
 {{
-    fields {{ field(1; Code; Code[20]) {{ }} }}
-    keys {{ key(PK; Code) {{ }} }}
+    fields {{ field(1; K; Integer) {{ }} }}
 }}
-codeunit 50361 "RR Cases"
+codeunit 50361 "RR Yard"
 {{
-    procedure Stage(Kind: Integer)
+    procedure Pack(Again: Boolean)
     var
-        RecRef: RecordRef;
+        Box: RecordRef;
     begin
-        RecRef.Open(Database::"RR Buffer", true);
-        case Kind of
-            1:
-                RecRef.Field(1).Value := 'A';
-            2:
-                RecRef.Field(1).Value := 'B';
+        Box.Open(Database::"RR Crate", true);
+        if Again then begin
+            Box.Close();
+            Box.Open(Database::"RR Crate", true);
         end;
 {extra}
-        RecRef.Insert(false);
+        Box.Insert();
     end;
 }}
 "#
     )
 }
 
-/// The `tempState` of `Stage`'s `RecRef.Insert` effect.
+/// The `tempState` of `Pack`'s `Box.Insert` effect.
 fn insert_temp_state(extra: &str) -> String {
     let t = tempfile::tempdir().unwrap();
     let ws = t.path().join("ws");
@@ -47,7 +43,7 @@ fn insert_temp_state(extra: &str) -> String {
     .unwrap();
     std::fs::write(ws.join("src/a.al"), source(extra)).unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_alsem"))
-        .args(["digest", "ws", "--routine", "Stage", "--format", "json"])
+        .args(["digest", "ws", "--routine", "Pack", "--format", "json"])
         .current_dir(t.path())
         .env("RUST_LOG", "off")
         .output()
@@ -80,9 +76,9 @@ fn anything_else_binding_it_leaves_it_unknown() {
     for (case, extra) in [
         (
             "an Open without true",
-            "        RecRef.Open(Database::\"RR Buffer\");",
+            "        Box.Open(Database::\"RR Crate\");",
         ),
-        ("a GetTable", "        RecRef.GetTable(RecRef);"),
+        ("a GetTable", "        Box.GetTable(Box);"),
     ] {
         assert_eq!(insert_temp_state(extra), "unknown", "{case}");
     }
