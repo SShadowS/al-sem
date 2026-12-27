@@ -957,6 +957,12 @@ All of these are in 3.1.0 too.
   Until now only the start looked at the memory, and one run filled it later, until nothing there answered any more.
 - The third build host has one run place now, not two.
 
+### Added (TLS-505: `verdict-check` knows a `no` that leaves out the global triggers)
+
+- `scripts/verdict-check`: such an answer (ENG-201) is counted apart and can stand in a row as `no-except`. It is judged
+  as any other `no`, so a missed effect stays a wrong answer. It is right for a truth `yes` only where the row's cause
+  is `global-trigger`: the effect comes only through such a trigger.
+
 ### Fixed (TLS-499: the CDO slot's queue lost its order in a small container)
 
 - `scripts/cdo-slot`: the slot goes to the waiter that came first, also when all of them were short of memory
