@@ -15,6 +15,154 @@ pub enum Class {
     Structural,
 }
 
+/// What a `preproc_*` node says about the builds of what it holds (ENG-1177: two readers took
+/// members in a node they didn't know for members of every build).
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum PreprocRole {
+    /// `#if` arms round whole things (members, statements, list items) or round a part no `#endif`
+    /// shares (a preamble): each is in its arm's builds only. `lower::is_preproc_wrapper` is this role.
+    Arms,
+    /// The same, but an arm also cuts the braces of the member round it, or that member's header,
+    /// and members may follow the `#endif` inside the node: those are in every build.
+    CutArms,
+    /// The arms hold parts of ONE construct (a header, a statement, a `begin`): each reader takes it
+    /// by name, and code no reader knows is untrusted (`lower_stmt`).
+    Split,
+    /// A directive, its condition, or a mark: nothing of a build stands in it.
+    Mark,
+}
+
+/// The decision for each `preproc_*` kind. `None` for every other kind, and for a new `preproc_*`
+/// kind until it is decided here: `every_preproc_kind_is_decided` fails then.
+pub fn preproc_role(k: RawKind) -> Option<PreprocRole> {
+    use PreprocRole as R;
+    Some(match k {
+        RawKind::PreprocConditional
+        | RawKind::PreprocConditionalActions
+        | RawKind::PreprocConditionalArguments
+        | RawKind::PreprocConditionalArrayDimensions
+        | RawKind::PreprocConditionalAttributeArgs
+        | RawKind::PreprocConditionalCaptionSubfields
+        | RawKind::PreprocConditionalCase
+        | RawKind::PreprocConditionalCasePatterns
+        | RawKind::PreprocConditionalControladdin
+        | RawKind::PreprocConditionalDataset
+        | RawKind::PreprocConditionalExpressionTail
+        | RawKind::PreprocConditionalExtends
+        | RawKind::PreprocConditionalFieldListItems
+        | RawKind::PreprocConditionalFieldgroups
+        | RawKind::PreprocConditionalFields
+        | RawKind::PreprocConditionalImplValues
+        | RawKind::PreprocConditionalImplements
+        | RawKind::PreprocConditionalKeys
+        | RawKind::PreprocConditionalLabelAttributes
+        | RawKind::PreprocConditionalLabels
+        | RawKind::PreprocConditionalLayout
+        | RawKind::PreprocConditionalLayoutMixed
+        | RawKind::PreprocConditionalLinkValues
+        | RawKind::PreprocConditionalListElements
+        | RawKind::PreprocConditionalMlPairs
+        | RawKind::PreprocConditionalModifier
+        | RawKind::PreprocConditionalMoveArgs
+        | RawKind::PreprocConditionalMoveElements
+        | RawKind::PreprocConditionalNamespacePairs
+        | RawKind::PreprocConditionalObject
+        | RawKind::PreprocConditionalOperand
+        | RawKind::PreprocConditionalOptionMembers
+        | RawKind::PreprocConditionalOrderByFields
+        | RawKind::PreprocConditionalParameters
+        | RawKind::PreprocConditionalPermissions
+        | RawKind::PreprocConditionalProcedureHeader
+        | RawKind::PreprocConditionalProcedurePreamble
+        | RawKind::PreprocConditionalPropertyValue
+        | RawKind::PreprocConditionalPropertyValueSequence
+        | RawKind::PreprocConditionalQuery
+        | RawKind::PreprocConditionalRendering
+        | RawKind::PreprocConditionalReport
+        | RawKind::PreprocConditionalReportLabelAttributes
+        | RawKind::PreprocConditionalReturn
+        | RawKind::PreprocConditionalReturnType
+        | RawKind::PreprocConditionalSortingFields
+        | RawKind::PreprocConditionalStatement
+        | RawKind::PreprocConditionalTableFieldOpen
+        | RawKind::PreprocConditionalTableRelation
+        | RawKind::PreprocConditionalTriggerPreamble
+        | RawKind::PreprocConditionalVar
+        | RawKind::PreprocConditionalVarBlock
+        | RawKind::PreprocConditionalVarNames
+        | RawKind::PreprocConditionalWhere
+        | RawKind::PreprocConditionalXmlport
+        // An arm that goes on with the `var` section before the `#if`, then whole members.
+        | RawKind::PreprocSplitVarSectionTail => R::Arms,
+
+        RawKind::PreprocSplitBraceClose
+        | RawKind::PreprocSplitBraceCloseIfOnly
+        | RawKind::PreprocSplitContainerReopen
+        | RawKind::PreprocSplitReportBraceClose
+        | RawKind::PreprocSplitReportDataitemHeader
+        | RawKind::PreprocSplitReportDataitemOpenOverEndif
+        // An arm holds whole fields, a header and the first members of its body.
+        | RawKind::PreprocSplitTableFieldOpen => R::CutArms,
+
+        // Headers of one object, routine, field, key, part or `modify`, one attribute, one property.
+        RawKind::PreprocSplitAttribute
+        | RawKind::PreprocSplitDeclaration
+        | RawKind::PreprocSplitField
+        | RawKind::PreprocSplitKey
+        | RawKind::PreprocSplitModify
+        | RawKind::PreprocSplitPart
+        | RawKind::PreprocSplitPermissionsProperty
+        | RawKind::PreprocSplitProcedure
+        | RawKind::PreprocSplitProcedurePreamble
+        | RawKind::PreprocSplitTableField
+        | RawKind::PreprocSplitTriggerPreamble
+        // Code.
+        | RawKind::PreprocFragmentedElseTail
+        | RawKind::PreprocGuardedStatement
+        | RawKind::PreprocOperandPrefix
+        | RawKind::PreprocSplitBlockCloseAfterEndif
+        | RawKind::PreprocSplitBlockEndInElse
+        | RawKind::PreprocSplitCallStatement
+        | RawKind::PreprocSplitCaseBranch
+        | RawKind::PreprocSplitCaseEndBranch
+        | RawKind::PreprocSplitCaseExtended
+        | RawKind::PreprocSplitCaseStatementEnd
+        | RawKind::PreprocSplitCodeBlockEnd
+        | RawKind::PreprocSplitCodeBlockOverEndif
+        | RawKind::PreprocSplitCompleteBody
+        | RawKind::PreprocSplitElseBeginOverEndif
+        | RawKind::PreprocSplitIfBeginAsymmetric
+        | RawKind::PreprocSplitIfBeginElse
+        | RawKind::PreprocSplitIfElseStatement
+        | RawKind::PreprocSplitIfStatement
+        | RawKind::PreprocSplitIfThenBegin
+        | RawKind::PreprocSplitIfThenBeginElseShared
+        | RawKind::PreprocSplitOpenStatement
+        | RawKind::PreprocSplitParenClose
+        | RawKind::PreprocSplitProcedureBody => R::Split,
+
+        RawKind::PreprocAndExpression
+        | RawKind::PreprocClose
+        | RawKind::PreprocDefine
+        | RawKind::PreprocElif
+        | RawKind::PreprocElse
+        | RawKind::PreprocEndif
+        | RawKind::PreprocEndregion
+        | RawKind::PreprocIf
+        | RawKind::PreprocNotExpression
+        | RawKind::PreprocOpen
+        | RawKind::PreprocOrExpression
+        | RawKind::PreprocParenthesizedExpression
+        // An `#if` with pragmas only in it.
+        | RawKind::PreprocPragmaOnly
+        | RawKind::PreprocRegion
+        | RawKind::PreprocSplitBegin
+        | RawKind::PreprocSplitEnd
+        | RawKind::PreprocUndef => R::Mark,
+        _ => return None,
+    })
+}
+
 pub fn class_of(k: RawKind) -> Class {
     match k {
         // ---- Trivia: keyword tokens + comments ----

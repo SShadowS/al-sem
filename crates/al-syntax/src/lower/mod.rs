@@ -14,6 +14,7 @@ use crate::ir::{
     VarDecl,
 };
 use crate::raw::{FieldName, FlatTree, RawKind, RawNode};
+use crate::schema::{PreprocRole, preproc_role};
 
 /// Maximum AL syntactic nesting depth (statement or expression) the statement/
 /// expression lowerer will descend into via ordinary recursion.
@@ -73,12 +74,15 @@ pub fn lower_file(root: RawNode, source: &str) -> AlFile {
         o.using_namespaces_in_arms.clone_from(&usings.1);
     }
     // ... and the `#pragma implicitwith` state over each object (Fable r15).
-    let mut pragmas = Vec::new();
-    if mentions_implicit_with(source) {
-        implicit_with_pragmas(root, source, false, &mut pragmas);
-    }
+    let (pragmas, groups) = if mentions_implicit_with(source) {
+        implicit_with_pragmas(root, source)
+    } else {
+        Default::default()
+    };
     for o in &mut objects {
-        o.implicit_with_off = implicit_with_at(&pragmas, o.origin.byte().start); // ENG-595: each request page reads the state at its own `requestpage` keyword.
+        let header = object_header_at(&groups, o.origin.byte().start);
+        o.implicit_with_off = implicit_with_at(&pragmas, header);
+        // ENG-595: each request page reads the state at its own `requestpage` keyword.
         let mut states = o
             .request_pages
             .iter()
@@ -459,17 +463,27 @@ struct ImplicitWithPragma {
 /// The walk is a loop over an explicit stack, not recursion: it visits every
 /// node, so a recursive walk overflows the native stack on deep nesting the
 /// lowerer's depth budget handles (a 50k-deep expression; T2.1's tests).
+///
+/// ENG-1177: a pragma is in an arm when an `#if` before it is still open. The kind of the node
+/// around it does not decide: above the `namespace` line that is a `preproc_pragma_only`, and a
+/// split object header is a `preproc_split_declaration`. The second list: each `#if` group's start
+/// and its `#endif`, for [`object_header_at`].
 fn implicit_with_pragmas(
     root: RawNode,
     source: &str,
-    in_arm: bool,
-    out: &mut Vec<ImplicitWithPragma>,
-) {
-    let mut stack = vec![(root, in_arm)];
-    while let Some((node, in_arm)) = stack.pop() {
+) -> (Vec<ImplicitWithPragma>, Vec<(usize, usize)>) {
+    let mut out = Vec::new();
+    // Each `#if` (`true`) and `#endif`, by where it starts.
+    let mut directives = Vec::new();
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
         for c in node.named_children() {
             if c.kind() != RawKind::Pragma {
-                stack.push((c, in_arm || is_preproc_wrapper(c)));
+                if matches!(c.kind(), RawKind::PreprocIf | RawKind::PreprocEndif) {
+                    let opens = c.kind() == RawKind::PreprocIf;
+                    directives.push((c.byte_range().start, opens));
+                }
+                stack.push(c);
                 continue;
             }
             // `#pragma`, `# pragma` and `#PRAGMA` alike (alc 18.0.41,
@@ -492,13 +506,35 @@ fn implicit_with_pragmas(
                 out.push(ImplicitWithPragma {
                     at: c.byte_range().start,
                     off,
-                    in_arm,
+                    in_arm: false,
                 });
             }
         }
     }
     // The stack visits out of document order; `implicit_with_at` reads it in order.
     out.sort_by_key(|p| p.at);
+    directives.sort_unstable();
+    let (mut groups, mut open) = (Vec::new(), Vec::new());
+    for (at, opens) in directives {
+        if opens {
+            open.push(at);
+        } else if let Some(from) = open.pop() {
+            groups.push((from, at));
+        }
+    }
+    // Never closed (a parse error): it holds the rest of the file.
+    groups.extend(open.into_iter().map(|from| (from, usize::MAX)));
+    for p in &mut out {
+        p.in_arm = groups.iter().any(|&(from, to)| from < p.at && p.at < to);
+    }
+    (out, groups)
+}
+
+/// Where the `implicitwith` state over the object at byte `at` is read: its header. A header split
+/// across `#if` arms starts with its `#if` and is over at the `#endif`: a pragma in an arm counts.
+fn object_header_at(groups: &[(usize, usize)], at: usize) -> usize {
+    let split = groups.iter().find(|&&(from, _)| from == at);
+    split.map_or(at, |&(_, to)| to)
 }
 
 /// The file may hold an `implicitwith` pragma: the word in any case (alc reads
@@ -637,7 +673,7 @@ pub fn declared_refs_of(root: RawNode, source: &str) -> Vec<crate::ir::ObjectDec
         .collect()
 }
 
-/// A `preproc_conditional*` wrapper node (`#if`/`#else` region). The lowerer
+/// An `#if`/`#else` region whose arms hold whole members ([`PreprocRole::Arms`]). The lowerer
 /// descends BOTH branches (legacy indexes both for BC version-compat).
 ///
 /// **Union-read semantics, stated honestly (Task 3, preproc foundations
@@ -664,7 +700,16 @@ pub fn declared_refs_of(root: RawNode, source: &str) -> Vec<crate::ir::ObjectDec
 ///   list-valued union (`implements`) needs no such degrade (see
 ///   `extract_implements`'s doc).
 fn is_preproc_wrapper(n: RawNode) -> bool {
-    n.kind_str().starts_with("preproc_conditional")
+    preproc_role(n.kind()) == Some(PreprocRole::Arms)
+}
+
+/// ENG-1177: [`is_preproc_wrapper`], or an `#if` whose arms also cut the braces round them: what
+/// stands in an arm is in that arm's builds only, what follows the `#endif` in every build.
+fn has_member_arms(n: RawNode) -> bool {
+    matches!(
+        preproc_role(n.kind()),
+        Some(PreprocRole::Arms | PreprocRole::CutArms)
+    )
 }
 
 /// Non-trivia named children, in document order — the ONE shared filter for every
@@ -971,8 +1016,7 @@ fn lower_object(
         while let Some(c) = stack.pop() {
             if c.kind() == RawKind::RequestpageSection {
                 pages.push(c);
-            } else if is_preproc_wrapper(c) || c.kind() == RawKind::PreprocSplitVarSectionTail {
-                // Fable r8: a split var-section tail can hold a request page too.
+            } else if is_preproc_wrapper(c) {
                 stack.extend(c.named_children());
             }
         }
@@ -2356,8 +2400,7 @@ fn collect_request_page_tables(
         declared_refs::values_of(&members, source, "sourcetable", None, out);
         *in_some_builds |= (in_arm && out.len() > before)
             || declared_refs::some_builds_only(&members, source, "sourcetable");
-    } else if is_preproc_wrapper(node) || node.kind() == RawKind::PreprocSplitVarSectionTail {
-        // A request page in an `#if`, or in a split var-section tail (as ENG-80 found).
+    } else if is_preproc_wrapper(node) {
         for c in node.named_children() {
             collect_request_page_tables(c, source, true, out, in_some_builds);
         }
@@ -2389,6 +2432,8 @@ fn collect_properties(
 ) {
     match node.kind() {
         RawKind::Property => lower_property(node, source, in_arm, out),
+        // alc takes no property after a `var` section (AL0104).
+        RawKind::PreprocSplitVarSectionTail => {}
         _ if is_preproc_wrapper(node) => {
             // Inside an `#if` arm: a build may take no arm (B2; B6 round 2
             // set the same flag here for an XmlPort's `Direction`).
@@ -2649,7 +2694,15 @@ fn collect_routines<'t>(
             // Foo(..) .. #endif`): each live branch's routines exist under that
             // branch's symbols. Pending attributes cross a single-chain wrapper by
             // guard (see the doc above); any other wrapper ends the run.
-            _ if is_preproc_wrapper(child) => {
+            _ if has_member_arms(child) => {
+                // ENG-1177: a dataitem or group whose header an arm holds is the member round what
+                // it holds, as in the last arm of this match.
+                let member = if !is_preproc_wrapper(child) && child.field(FieldName::Name).is_some()
+                {
+                    Some(child)
+                } else {
+                    member
+                };
                 // One walk of the wrapper's children: its directives (read once per
                 // pending entry below) and its branch contents.
                 let (directives, contents) = chain_parts(child);
@@ -2685,7 +2738,8 @@ fn collect_routines<'t>(
                         continue;
                     }
                     // Entry 0 (before `#if`) and the last group (after `#endif`) are
-                    // no arm; for a single chain both are empty (ledger P16).
+                    // no arm; for a single chain both are empty (ledger P16), but for the
+                    // members after an `#endif` that cut a brace: no attribute reaches those.
                     let arm = single && k != 0 && k != last;
                     let admitted: Vec<PendingAttr> = if arm {
                         incoming
@@ -3119,6 +3173,9 @@ fn dataitem_table_spelled(node: RawNode, source: &str) -> Option<String> {
 /// The names of the globals declared in a `protected var` section, descending
 /// preproc wrappers like [`collect_globals`]. An extension of the object can read
 /// them (AL "protected variables").
+///
+/// Not the ones in an `#if` arm that goes on with a `var` section and then starts procedures: an
+/// extension would take such a name for a variable in every build, and drop a call another build makes.
 fn collect_protected_names(node: RawNode, source: &str, out: &mut Vec<String>) {
     match node.kind() {
         RawKind::VarSection
@@ -3130,6 +3187,7 @@ fn collect_protected_names(node: RawNode, source: &str, out: &mut Vec<String>) {
             extract_var_section(node, source, &mut decls);
             out.extend(decls.into_iter().map(|d| d.name));
         }
+        RawKind::PreprocSplitVarSectionTail => {}
         _ if is_preproc_wrapper(node) => {
             for c in node.named_children() {
                 collect_protected_names(c, source, out);
@@ -3178,7 +3236,9 @@ fn collect_globals(node: RawNode, source: &str, out: &mut Vec<VarDecl>) {
         // procedures (grammar 2026-10; AOAIDeploymentsImpl.Codeunit.al). The var
         // section ends inside the arm, so the node is the section's SIBLING; each
         // arm's continued declarations are a `variables` field (a `var_body`). Its
-        // procedures are ordinary children, found by `collect_routines`.
+        // procedures are ordinary children, found by `collect_routines`. A further
+        // `var` section in the arm is not read: its names would hide a procedure of
+        // the other arm's build.
         RawKind::PreprocSplitVarSectionTail => {
             record_var_wrapper(node);
             for body in node.children_by_field(FieldName::Variables) {
@@ -9843,6 +9903,148 @@ codeunit 50115 T
         assert_eq!(globals, ["A", "B"]);
         let routines: Vec<&str> = obj.routines.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(routines, ["P", "Q"]);
+    }
+
+    /// Each routine of the first object with the builds it is in.
+    fn routine_builds(src: &str) -> Vec<(String, Vec<(String, bool)>)> {
+        let af = parse(src);
+        assert_eq!(af.parse_status, crate::ir::ParseStatus::Clean, "{src}");
+        (af.objects.last().unwrap().routines.iter())
+            .map(|r| (r.name.clone(), r.preproc_context().to_vec()))
+            .collect()
+    }
+
+    /// ENG-1177: what an `#if` arm that goes on with the `var` section holds is in that arm's
+    /// builds only. An extension is told of no protected variable there: not in which builds it is.
+    #[test]
+    fn split_var_section_tail_members_are_in_their_arms_builds() {
+        let src = r#"
+codeunit 50115 T
+{
+    protected var
+        A: Integer;
+#if X
+        B: Integer;
+
+    protected var
+        D: Integer;
+
+    procedure P()
+    begin
+    end;
+#else
+        C: Integer;
+
+    procedure Q()
+    begin
+    end;
+#endif
+
+    procedure R()
+    begin
+    end;
+}
+"#;
+        let x = |on| vec![("X".to_string(), on)];
+        assert_eq!(
+            routine_builds(src),
+            [
+                ("P".to_string(), x(true)),
+                ("Q".to_string(), x(false)),
+                ("R".to_string(), vec![]),
+            ]
+        );
+        let af = parse(src);
+        assert_eq!(af.objects[0].protected_globals, ["A"]);
+    }
+
+    /// ENG-1177: an `#if` that cuts a brace. What stands in its arm is in that arm's builds, what
+    /// follows its `#endif` in every build.
+    #[test]
+    fn members_beside_a_cut_brace_are_in_their_arms_builds() {
+        let x = |name: &str, on: &[bool]| {
+            let ctx = on.iter().map(|&b| ("X".to_string(), b)).collect::<Vec<_>>();
+            (name.to_string(), ctx)
+        };
+        let page = |body: &str| {
+            format!(
+                "page 50100 P\n{{\n layout\n {{\n  area(Content)\n  {{\n{body}\n  }}\n }}\n}}\n"
+            )
+        };
+        let field = |n: &str, t: &str| format!("field({n}; 1) {{ trigger {t}() begin end; }}\n");
+        let (a, b, c) = (
+            field("A", "OnValidate"),
+            field("B", "OnLookup"),
+            field("C", "OnDrillDown"),
+        );
+        let reopen = page(&format!(
+            "group(G)\n{{\n{a}#if X\n}}\ngroup(R)\n{{\n{b}#endif\n{c}}}"
+        ));
+        assert_eq!(
+            routine_builds(&reopen),
+            [
+                x("OnValidate", &[]),
+                x("OnLookup", &[true]),
+                x("OnDrillDown", &[])
+            ]
+        );
+        let extension = format!(
+            "pageextension 50101 E extends P\n{{\n layout\n {{\n  addlast(General)\n  {{\n#if X\n{a}  }}\n#else\n{b}  }}\n#endif\n }}\n}}\n"
+        );
+        assert_eq!(
+            routine_builds(&extension),
+            [x("OnValidate", &[true]), x("OnLookup", &[false])]
+        );
+        let extension = extension.replace(&format!("#else\n{b}  }}\n"), "");
+        assert_eq!(routine_builds(&extension), [x("OnValidate", &[true])]);
+
+        let report = |body: &str| format!("report 50102 R\n{{\n dataset\n {{\n{body}\n }}\n}}\n");
+        let pre = "trigger OnPreDataItem() begin end;\n";
+        let after = "trigger OnAfterGetRecord() begin end;\n";
+        let header = report(&format!(
+            "#if X\ndataitem(D; Customer)\n#else\ndataitem(D; Vendor)\n#endif\n{{\n{pre}}}"
+        ));
+        assert_eq!(routine_builds(&header), [x("OnPreDataItem", &[])]);
+        let open = report(&format!(
+            "#if X\ndataitem(D; Customer)\n{{\n{pre}#endif\n{after}}}"
+        ));
+        assert_eq!(
+            routine_builds(&open),
+            [x("OnPreDataItem", &[true]), x("OnAfterGetRecord", &[])]
+        );
+        let close = report(&format!(
+            "dataitem(D; Customer)\n{{\n{pre}#if X\n{after}}}\n#endif"
+        ));
+        assert_eq!(
+            routine_builds(&close),
+            [x("OnPreDataItem", &[]), x("OnAfterGetRecord", &[true])]
+        );
+
+        // The item an arm opens is the member of its triggers.
+        let nested = open
+            .replace("#if X\n", "dataitem(O; Item)\n{\n#if X\n")
+            .replace(&format!("{after}}}"), &format!("{after}}}\n}}"));
+        let af = parse(&nested);
+        assert_eq!(af.parse_status, crate::ir::ParseStatus::Clean, "{nested}");
+        let r = &af.objects[0];
+        let members: Vec<_> = (r.routines.iter())
+            .map(|r| r.enclosing_member.as_ref().map(|(m, _)| m.as_str()))
+            .collect();
+        assert_eq!(members, [Some("D"), Some("D")]);
+
+        let on_validate = "trigger OnValidate() begin end;\n";
+        let on_lookup = "trigger OnLookup() begin end;\n";
+        let table = format!(
+            "table 50103 T\n{{\n fields\n {{\n#if X\n  field(2; B; Integer) {{ {on_lookup} }}\n  field(1; A; Option)\n  {{\n{on_validate}#else\n  field(1; A; Integer)\n  {{\n#endif\n{on_lookup}  }}\n }}\n}}\n"
+        );
+        assert_eq!(
+            routine_builds(&table),
+            [
+                x("OnLookup", &[true]),
+                x("OnValidate", &[true]),
+                x("OnLookup", &[])
+            ]
+        );
     }
 
     /// Split table fields and keys: a header that differs per arm with one shared body
