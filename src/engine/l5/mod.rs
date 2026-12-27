@@ -182,6 +182,8 @@ pub mod selector_index;
 pub mod test_coverage;
 // ENG-487: what a window-opening UI sink's call is (d49's wording).
 pub(crate) mod ui_call;
+// ENG-1014: the calls without a target, by the procedures they may run.
+pub(crate) mod undecided_calls;
 pub mod unresolved_cone;
 
 // cli-b/b2 — PROVE CLI (tristate existing-effects query + json/human formatters).

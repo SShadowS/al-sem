@@ -16,7 +16,8 @@
 //!     XmlPort / Query — whose call graph the resolver does not fully model),
 //!   - NOT itself a reachable root,
 //!   - NOT maybe called by an expression outside a routine or by lost code
-//!     (`Model::may_have_unseen_caller`, ENG-312).
+//!     (`Model::may_have_unseen_caller`, ENG-312), nor by a call al-sem could not
+//!     decide (`UndecidedCalls`, ENG-1014).
 //!
 //! NOTE: al-sem does NOT gate d14 on `parse_incomplete` (unlike d46) — only
 //! `roleOf == primary` and `body_available`. Faithfully reproduced here.
@@ -31,6 +32,7 @@ use crate::engine::l5::detector_context::DetectorContext;
 use crate::engine::l5::detectors::{IfaceMember, interface_member_test, internal_interface_member};
 use crate::engine::l5::finding::{Evidence, EvidenceStep, Finding, FixOption, SourceAnchor};
 use crate::engine::l5::registry::{DetectorError, DetectorOutput, DetectorStats};
+use crate::engine::l5::undecided_calls::UndecidedCalls;
 use crate::program::model::role::Role;
 use crate::program::model::workspace::{Model, ModelObject, ModelRoutine};
 
@@ -124,8 +126,8 @@ enum D14Class {
     /// Itself a reachable root → skip "other".
     Root,
     /// ENG-312: an expression outside a routine (a page field's source, a
-    /// property value), or code the parser lost, may call it → skip
-    /// "unseenCaller".
+    /// property value), code the parser lost, or (ENG-1014) a call that could
+    /// not be decided may call it → skip "unseenCaller".
     UnseenCaller,
     /// Provably dead per every d14 criterion — d14 emits a finding.
     Dead,
@@ -137,6 +139,7 @@ fn classify_routine(
     reachable: &HashSet<String>,
     ctx: &DetectorContext,
     implements_member: &impl Fn(Option<&ModelObject>, &ModelRoutine) -> IfaceMember,
+    undecided: &UndecidedCalls<'_>,
 ) -> D14Class {
     // roleOf(r) === "primary" (ENG-728): `find_reachable_roots` seeds only
     // primary routines, so a dependency's routine is reached only from the
@@ -174,7 +177,7 @@ fn classify_routine(
     if ctx.reachable_roots.contains(&r.id) {
         return D14Class::Root;
     }
-    if resolved.may_have_unseen_caller(r) {
+    if resolved.may_have_unseen_caller(r) || undecided.may_call(r) {
         return D14Class::UnseenCaller;
     }
     D14Class::Dead
@@ -195,10 +198,11 @@ fn classify_routine(
 fn classify_all(resolved: &Model, ctx: &DetectorContext) -> Vec<D14Class> {
     let routines = &resolved.workspace.routines;
     let implements_member = interface_member_test(&resolved.workspace);
+    let undecided = UndecidedCalls::of(resolved);
     let mut reached = compute_reachable_set(ctx);
     let mut classes: Vec<D14Class> = routines
         .iter()
-        .map(|r| classify_routine(r, resolved, &reached, ctx, &implements_member))
+        .map(|r| classify_routine(r, resolved, &reached, ctx, &implements_member, &undecided))
         .collect();
     let starts = routines
         .iter()

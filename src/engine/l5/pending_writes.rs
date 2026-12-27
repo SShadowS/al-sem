@@ -1516,9 +1516,11 @@ pub(crate) fn sites_before_may(
     // when a loop runs it earlier: what it reaches is the span member's to
     // count (its writes before ITS call toward the Commit), and its whole cone
     // also holds the Commit and everything after it.
-    let mut repeats = false;
+    // ENG-852: whether a loop ran it earlier is asked of its place, as the walk above does: an
+    // operation on a call's result is in no tree under its own id.
+    let repeats = targets.iter().any(|t| sites.contains(statement_site(t)));
     for t in targets {
-        repeats |= sites.remove(*t);
+        sites.remove(*t);
     }
     open.retain(|s| sites.contains(s));
     Before {
@@ -2936,6 +2938,45 @@ mod tests {
         out.into_iter().collect()
     }
 
+    /// ENG-852: an operation that stands at a call site (on a call's result, a `FieldRef`, a media
+    /// import, a page's save, an import's row) repeats where a loop holds that site. A neighbour
+    /// whose id only starts the same (`r/cs1`, `r/cs12`) is another place.
+    #[test]
+    fn an_operation_at_a_call_site_repeats_with_that_site_only() {
+        let call = |id: &str| {
+            let mut n = node("call");
+            n.callsite_id = Some(id.to_string());
+            n
+        };
+        let mut r = crate::engine::l5::test_support::routine("r", "procedure");
+        r.statement_tree = Some(std::sync::Arc::new(with(
+            "block",
+            vec![
+                with("while", vec![call("r/cs12")], None),
+                call("r/cs1"),
+                with("while", vec![call("r/cs2")], None),
+            ],
+            None,
+        )));
+        let mut wrong = Vec::new();
+        for op in [
+            "",
+            "/callresult",
+            "/fieldref",
+            "/media",
+            "/pagesave",
+            "/dataset0",
+        ] {
+            for (site, want) in [("r/cs1", false), ("r/cs12", true), ("r/cs2", true)] {
+                let b = sites_before(&r, &[&format!("{site}{op}")], false);
+                if b.all || b.repeats != want {
+                    wrong.push(format!("{site}{op}: {}", b.repeats));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "wrong: {wrong:?}");
+    }
+
     /// `a; if c then (b; T) else e; z` -> before T: a, b (not e, not z, not T).
     /// `while: (w; T)` -> before T: w and T itself (an earlier iteration).
     #[test]
@@ -3046,7 +3087,7 @@ mod tests {
 
     /// ENG-831 (for ENG-830's d9 coverage): `<loop>: if b then (T; if c then continue|break;
     /// Error)`: with `continue`, an earlier pass ran `T` and went on, so `T` is in the walk's
-    /// output, which [`Before::repeats`] reads (`sites.remove(T)`), in every loop kind, with or
+    /// output, which [`Before::repeats`] reads, in every loop kind, with or
     /// without a may-clear; with `break`, the pass that ran `T` ended the loop, so it is not
     /// (sol r2 P2: master's answer). Breaks: `reaching_stmts` ignores `leaves_loop` -> `T`
     /// missing on `continue`; the earlier passes walked at `Via::Any` -> `T` there on `break`.

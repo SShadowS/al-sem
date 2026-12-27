@@ -475,6 +475,23 @@ All of these are in 3.1.0 too.
   it. A second route into the same place, whose values nobody checked, can still run it. `alsem digest --help` and
   `docs/engine-limits.md` (L41) now say so. The answers are the same as before; the fix waits for ENG-161.
 
+### Fixed (ENG-852, in part: a `Commit()` right before the call, in a loop)
+
+- `d8`, `d9`, `d50` and `digest` called writes pending at a `Commit()` or a checked `Codeunit.Run` that runs more
+  than once (in a loop, or called from two places), also when a `Commit()` always runs right before it. They now
+  count only what is written after that `Commit()`. 3.1.0 did not report these.
+- `prove … throws-error` and `digest` could miss that a checked run fails when a loop runs it through a `Validate` on a
+  call's result, such as `GetRow().Validate(V, 1)`: what the field's `OnValidate` wrote in the pass before may still be
+  open. They now count it. So does `callers-have-pending-writes`, where a `no` can become `unknown`.
+- Not changed: a `Commit()` in a branch, before the loop only, or where `CommitBehavior::Ignore` may hold, and a
+  routine that code nobody can read may run, still leave the writes pending.
+- **Known limits:** the warning is still too cautious in these places:
+  - in a routine that asks `IsInWriteTransaction()`. `if IsInWriteTransaction() then Commit()` ends an open write, also
+    one that only a `LockTable` opened (measured), but `d50` still warns behind it in a loop;
+  - behind a `Commit()` that stands in a called procedure or in a `begin ... end` of its own;
+  - in a page action, or a trigger that runs once per row such as a report's `OnAfterGetRecord`, that runs a checked
+    codeunit right after its `Commit()`.
+
 ### Fixed (ENG-1104: `writes-table` for a routine's own temporary parameter)
 
 - `prove ... writes-table:<table>`, and `explain` and `digest` with `--writes-table`, now answer `no` for a
@@ -714,6 +731,33 @@ All of these are in 3.1.0 too.
   Modify on ... but never loaded it". The platform does that `Modify`, on a record of the XMLport that no code of the
   caller can load. Such a write is no longer reported. `prove` and `explain` still count it as a write, and a `Modify`
   that the procedure itself does without a `Get` is still reported.
+
+### Fixed (ENG-1014: a call that could not be decided counted as no call at all)
+
+- A page, a report dataitem or a codeunit's `OnRun` can work on a table of an app that isn't loaded. A call there such
+  as `DoIt()` may then go to a procedure of that table instead of the object's own, so `alsem` leaves it undecided. The
+  same goes for a call under `with` when an app isn't loaded. And a call through a variable of a page or report of such
+  an app may go to a procedure of your own extension of it. Some answers left such a call out and said, or let you
+  think, that nobody calls the procedure:
+  - `alsem events contract` said "never raised in the loaded code" of an event such a call may raise. The call is now a
+    row, as an ambiguous call already was: "1 call that may raise it", `resolution` `binding-undecided`, its parameters
+    unknown, and it counts in `mayRaiseSites`, not in `neverRaised`. A call whose name an `#if` chooses now gets such a
+    row for each name.
+  - `d32-constant-boolean-parameter` called a parameter dead that such a call may pass another value.
+  - `d14-dead-routine` called a procedure dead that such a call may run, and what that procedure calls.
+  - `alsem explain` said "callers: none", and "every caller applies" of a check that such a call may not make. It now
+    says that a call `alsem` could not decide may call it (in the JSON `undecidedCaller: true`), and gives no caller
+    rule.
+- Only a call that fits counts: the same name and number of arguments, on an object the call can name. With the app
+  loaded, a call it decides is a call as before.
+- **Known limits:**
+  - `alsem query touches --direction up`, the tests that `explain` lists, `d40`, `d66` and the editor's "never called"
+    hint and reference counts (`--analyze` too) still leave such a call out.
+  - `d14`, `d32` and `explain` still leave out a call that may go to one of several overloads.
+  - Beside a platform call such as `Page.RunModal(Id)` or `'|A|B|'.Contains(x)`, `d14` doesn't report an unused
+    `internal` procedure of your own with the same name and number of arguments, nor what only that procedure calls;
+    3.1.0 did. `d32` doesn't report a dead Boolean parameter of a procedure with such a name. `explain` says of it, also
+    of a public one, that a call `alsem` could not decide may call it.
 
 ### Fixed (ENG-1014, in part: d32 called a Boolean parameter dead although the procedure changes it)
 
