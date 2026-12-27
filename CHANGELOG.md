@@ -119,11 +119,14 @@ line says so where it was not asked, or where it answered right.
   only in the next round (a loop around both, or a routine that calls itself), or when the two stand in two subscribers
   of one event. It does so even when a write between them certainly runs a global trigger, if the routine commits nowhere
   (ENG-201).
-- `commit-between`: if the routine calls code that al-sem can't read or follow before A or after B, the exception about
-  global trigger subscribers can be missing from the `no` (ENG-1198).
-- `commit-between` can say a WRONG `no` when a call that al-sem can't follow stands anywhere but between A and B: before
-  A, after B, or on a path that ends before B, such as `if X then begin Missing.DoIt(); exit; end;`. That code may run A,
-  commit and run B itself (ENG-1198).
+- `commit-between` can give a wrong `no` for a test with handlers (`HandlerFunctions`): what a handler does while the
+  test waits, such as a `Commit()` in a `ConfirmHandler`, is not placed between the test's own calls (ENG-1210).
+- `prove` can give a wrong `no` past two calls that it doesn't follow: the tests that `Codeunit.Run` starts in a test
+  codeunit, and the event subscribers of `FilterPageBuilder.RunModal`. Not measured in Business Central.
+- `prove` can say `no` past `Report.RunRequestPage` or `Xmlport.Run` without naming `page-user-actions-not-followed` in
+  `assumptions`, although code on the request page, such as a field's `OnValidate`, runs when the user acts there. For a
+  `Report.Run` that can show its request page it names it. Not measured in Business Central
+  (ENG-1212).
 - A call in the second index of an array, such as `M[1, SaveAll()]`, is not followed (ENG-1136).
 - A procedure, receiver or overload that an `#if` picks counts as called in one build only (ENG-1137). So
   `callers-intercept-errors` can say `no` for what a codeunit runs when a caller starts it with a checked `Codeunit.Run`
@@ -431,6 +434,25 @@ table 50100 T
   `page 50101 X` / `#endif`).
 - For such a file some firm `yes` and `no` become `unknown`.
 - `alsem impact` builds its stored data again once (`SUMMARY_SCHEMA`).
+
+### Fixed (ENG-1198: `commit-between` could say a wrong `no` past a call it can't follow)
+
+- `alsem prove <routine> commit-between` only counted a call that al-sem can't follow when it stands between A and B.
+  Such code may itself run A, commit and run B, so the `no` was wrong where the call stands before A, after B, or on a
+  path that ends before B: `if X then begin Missing.DoIt(); exit; end;`. The answer is now `unknown`, with the call as
+  its reason. The same for a record operation on a table that isn't known, and for a page save that al-sem can't decide.
+- This is so for every such call, also where only `local` procedures lead to A and B. Some right `no` become `unknown`.
+- Anything else that al-sem knows it didn't see whole blocks the `no` too, as it does for `may-commit`: a page part
+  whose app isn't loaded, or a call that is another one in another build (`coverage-incomplete`).
+- An interface call outside that stretch gets the reason `open-world-dispatch`: an app that isn't loaded may implement
+  the interface. `--closed-world` says that there is no such app, and gives the `no` back where nothing else stands in
+  the way; the loaded implementations are followed with and without it. An interface that no loaded code implements
+  stays `unknown` with the option too.
+- `commit-between` ignored `--closed-world` when the routine commits anywhere, and gave `unknown`. Its `no` with the
+  option now names in `assumptions` the weakest of these that is enough: neither, `loaded-subscribers` (no event
+  subscribers but the loaded ones) or `closed-world`. `loaded-subscribers` was also missing for an interface whose
+  implementations only subscribers register, such as `Telemetry Logger`, where al-sem can't tell whether the routine
+  commits.
 
 ### Fixed (ENG-201: `prove`'s `no` left out what a global trigger runs)
 
