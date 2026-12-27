@@ -244,7 +244,7 @@ impl RoutineRow {
 }
 
 /// The routine contract facts of one snapshot by stable id, with their display
-/// names. A repeated id keeps its last row, as `build_diff_indexes` does.
+/// names.
 fn routine_rows(snap: &CborValue) -> IndexMap<String, RoutineRow> {
     let ids = super::indexes::identities_field(snap, "stableIds");
     let names = super::indexes::identities_field(snap, "displayNames");
@@ -256,18 +256,17 @@ fn routine_rows(snap: &CborValue) -> IndexMap<String, RoutineRow> {
             _ => None,
         })
         .collect();
-    super::snapshot_array(snap, "contractFacts")
-        .iter()
-        .filter(|f| super::get_str(f, "kind") == Some("routine"))
-        .filter_map(|f| {
-            let id = super::get_str(f, "stableId")?;
-            let sig = super::get_str(f, "signatureFingerprint").unwrap_or("");
+    super::indexes::contracts_by_id(snap)
+        .into_iter()
+        .filter(|(_, c)| super::get_str(c.fact, "kind") == Some("routine"))
+        .filter_map(|(id, c)| {
+            let sig = super::get_str(c.fact, "signatureFingerprint").unwrap_or("");
             let name = name_of.get(id).copied().unwrap_or("");
             let (object, suffix) = id.rsplit_once('#')?;
             let row = RoutineRow {
                 object: object.to_string(),
                 name: name.to_string(),
-                abi: super::passes::is_abi_surface(f),
+                abi: c.abi,
                 pairable: !name.is_empty() && !sig.is_empty() && suffix == sig,
             };
             Some((id.to_string(), row))
