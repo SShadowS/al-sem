@@ -2194,6 +2194,98 @@ mod tests {
         assert_eq!(new_snap.generation, base.generation + 1);
     }
 
+    /// ENG-1176: while the file of a table has a syntax error, its fields count as fields some
+    /// build may lack. That may add a call in another file, never take one away.
+    ///
+    /// DISCRIMINATION, in `node_extract`'s `fields`: `access: None` when `parse_incomplete`: the
+    /// call of `Hidden` is gone.
+    #[test]
+    fn a_syntax_error_in_a_tables_file_takes_no_call_from_another_file() {
+        const TABLE: &str = r#"table 50300 "T"
+{
+    fields
+    {
+        field(1; Code; Code[20]) { }
+        field(2; Qty; Integer) { }
+        field(3; Shown; Boolean) { }
+        field(4; Hidden; Boolean) { Access = Local; }
+    }
+    procedure Helper()
+    begin
+    end;
+}
+"#;
+        const PAGE: &str = r#"page 50301 "P"
+{
+    SourceTable = "T";
+    procedure Go()
+    begin
+        DoIt();
+        Rec.Helper();
+        Many(Qty);
+        if Shown then
+            exit;
+        if Hidden then
+            exit;
+    end;
+    procedure DoIt()
+    begin
+    end;
+    procedure Many(X: Integer)
+    begin
+    end;
+    procedure Many(X: Text)
+    begin
+    end;
+    procedure Shown(): Boolean
+    begin
+    end;
+    procedure Hidden(): Boolean
+    begin
+    end;
+}
+"#;
+        // A second table whose `#if` the grammar has no form for, and a field being typed.
+        let other = format!(
+            "{TABLE}table 50302 \"Other\"\n{{\n#if CLEAN\n    fields\n    {{\n        field(2; X; Boolean) {{ }}\n\
+             #else\n    fields\n    {{\n#endif\n        field(1; Code; Code[20]) {{ }}\n    }}\n}}\n"
+        );
+        let typing = TABLE.replace(
+            "Access = Local; }\n",
+            "Access = Local; }\n        field(5; \n",
+        );
+        assert_ne!(typing, TABLE);
+        let calls = |s: &LspSnapshot| -> std::collections::BTreeSet<RoutineNodeId> {
+            s.edges_by_file["P.al"]
+                .iter()
+                .flat_map(|e| e.routine_targets().cloned())
+                .collect()
+        };
+        for (what, broken) in [("another table", &other), ("a field being typed", &typing)] {
+            let dir = fixture_dir();
+            std::fs::write(dir.path().join("T.al"), TABLE).expect("write T.al");
+            std::fs::write(dir.path().join("P.al"), PAGE).expect("write P.al");
+            let (base, parsed) = build(dir.path());
+            let before = calls(&base);
+            let names: Vec<&str> = before.iter().map(|t| t.name_lc.as_ref()).collect();
+            assert_eq!(
+                names,
+                ["helper", "doit", "hidden", "many"],
+                "{what}: baseline"
+            );
+
+            std::fs::write(dir.path().join("T.al"), broken).expect("break T.al");
+            let mut updater = Updater::new(dir.path().to_path_buf(), parsed);
+            let (after, rung) = updater
+                .apply_batch(&base, &[ChangeEvent::FileSaved(dir.path().join("T.al"))])
+                .expect("apply_batch");
+            assert_eq!(rung, Rung::Two, "{what}: T.al has a syntax error");
+            let after = calls(&after);
+            let gone: Vec<_> = before.difference(&after).collect();
+            assert!(gone.is_empty(), "{what}: calls gone: {gone:?}");
+        }
+    }
+
     /// The parenthetical half of scenario (d): "prev snapshot survives if
     /// build fails entirely." Simulated via a rung-3 event against a
     /// workspace whose `app.json` has since been deleted — `apply_batch`

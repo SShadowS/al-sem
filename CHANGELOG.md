@@ -111,6 +111,10 @@ line says so where it was not asked, or where it answered right.
 - A procedure, receiver or overload that an `#if` picks counts as called in one build only (ENG-1137). So
   `callers-intercept-errors` can say `no` for what a codeunit runs when a caller starts it with a checked `Codeunit.Run`
   that stands in the branch not read, such as `if A() #if FEATURE or Codeunit.Run(Codeunit::B) #endif then`.
+- When only one build declares a local variable that hides a global one of another type, or when a global variable has
+  another type per build and is called through `this`, only one of the two types is followed (ENG-1180).
+- A method called on a query column that only one build has, such as `Q.Open.ToText()`, counts as reading the column. What
+  the query's `OnBeforeOpen` does in the build without that column is missing (ENG-1189).
 - For an `#if` inside a statement al-sem reads one branch and says `unknown` instead of `no`; it does not yet read the
   other one. Four rare cases can still give a wrong `no` (ENG-78):
   - All labels of a `case` branch stand in one `#if` (`#if FEATURE A() #else B() #endif : exit;`): what `A` does is
@@ -181,6 +185,8 @@ line says so where it was not asked, or where it answered right.
   write is open from the first row on. For a page's row that code saves, see ENG-1126 (ENG-1157).
 - A page opened with a temporary record through `Page.Run` or `Page.RunModal` counts as working on the stored table, so
   `prove` can say `yes` to a write that never reaches the database (ENG-1152; not asked of 3.1.0).
+- When an `#if` stands inside the declaration of a table field, al-sem can lose the field's name. A condition such as
+  `if Post then` on a page with its own procedure `Post` then counts as a call of the procedure in every build (ENG-1188).
 
 **`policy check` can pass where `prove` says `unknown`:**
 
@@ -675,6 +681,22 @@ All of these are in 3.1.0 too.
   add-in, or through an interface that nothing implements. A parameter handed to one of these is not reported, even
   when it is only read there. A Boolean that the procedure only passes on to `Report.Run`, `Report.RunModal` or
   `Xmlport.Run` is no longer reported either, although it can't change there.
+
+### Fixed (ENG-1034, ENG-1176: a query column or table field that only one build has took a name in every build)
+
+- An `#if` can stand directly under a query's `elements`, around whole dataitems. `alsem` can't parse that place yet and
+  read the columns of every arm as columns of every build. When one of them is named `Open`, `if Q.Open then` counted as
+  a read of the column. In a build without that column it opens the query, which runs `OnBeforeOpen`, so
+  `alsem prove … writes-table:` could say a firm `no` for what that trigger writes. The answer is now `unknown`.
+  alsem 3.1.0 did not read the column here and said `yes`.
+- The same goes for an `#if` that is cut across several objects of a file.
+- ENG-1176: the same goes for table fields. An `#if` can open a table's `fields` section with one more field, or close
+  one field and open the next. That field counted as one of every build, so on a page over the table a bare `Post` was
+  read as the field, although in the other build it is the page's own procedure `Post`. `writes-table:` could then say a
+  firm `no` for what that procedure writes. The answer is now `unknown`; 3.1.0 said `yes`.
+- `alsem` can't tell such an `#if` from another syntax error. So in a file with a syntax error, every query column and
+  every table field counts as one that a build may lack. A condition such as `if Q.Open then` or `if Post then`, whose
+  name one of them would take, is then undecided, also when every build has it.
 
 ### Fixed (ENG-1099: an app loaded without source may open a page by its number)
 
