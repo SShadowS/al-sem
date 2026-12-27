@@ -524,6 +524,116 @@ fn an_own_extension_hides_the_base_only_where_its_method_takes_the_call() {
     assert_eq!(answers(t.path(), &asked), want, "{asked:?}");
 }
 
+/// Two extensions of another app's table: A has `Foo(Integer)` in every build, B `Foo(Boolean)` in
+/// an `#if`. `Foo(true)` compiles only with `OLD` and runs B's, `Foo(1)` runs A's (alc 18.0.41,
+/// from each of the four places). So no firm `no` for what the running one writes.
+#[test]
+fn a_sure_extension_does_not_take_the_call_from_one_in_an_if() {
+    const DEP: &str = "e1175000-0000-4000-8000-0000000011b1";
+    let t = tempfile::tempdir().unwrap();
+    let ws = t.path().join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    std::fs::write(
+        ws.join("app.json"),
+        format!(
+            r#"{{"id":"e1175000-0000-4000-8000-0000000011b2","name":"ENG1175E","publisher":"t","version":"1.0.0.0","runtime":"15.0","dependencies":[{{"id":"{DEP}","name":"DepTE","publisher":"probe","version":"1.0.0.0"}}]}}"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        ws.join("a.al"),
+        r#"tableextension 51360 "TE A" extends "TE Tab"
+{
+    procedure Foo(I: Integer) var L: Record "TE LogA"; begin L.Insert(); end;
+    procedure InA() begin Foo(true); end;
+    procedure InA1() begin Foo(1); end;
+}
+tableextension 51361 "TE B" extends "TE Tab"
+{
+#if OLD
+    procedure Foo(I: Boolean) var L: Record "TE LogB"; begin L.Insert(); end;
+#endif
+    procedure InB() begin Foo(true); end;
+    procedure InB1() begin Foo(1); end;
+}
+page 51362 "TE Page"
+{
+    SourceTable = "TE Tab";
+    procedure InPage() begin Foo(true); end;
+    procedure InPage1() begin Foo(1); end;
+}
+codeunit 51363 "TE Cu"
+{
+    procedure InCu() var T: Record "TE Tab"; begin T.Foo(true); end;
+    procedure InCu1() var T: Record "TE Tab"; begin T.Foo(1); end;
+}
+table 51364 "TE LogA"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+}
+table 51365 "TE LogB"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+}
+"#,
+    )
+    .unwrap();
+    let symbols = format!(
+        r#"{{"RuntimeVersion":"13.0","Tables":[{{"Id":71360,"Name":"TE Tab","Fields":[{{"Id":1,"Name":"K","TypeDefinition":{{"Name":"Integer"}}}}],"Methods":[{{"Name":"Foo"}}]}}],"AppId":"{DEP}","Name":"DepTE","Publisher":"probe","Version":"1.0.0.0"}}"#
+    );
+    crate::symbol_app::write_source_app(
+        &ws.join(".alpackages/probe_DepTE_1.0.0.0.app"),
+        DEP,
+        "DepTE",
+        "1.0.0.0",
+        &symbols,
+        &[(
+            "src/Tab.Table.al",
+            r#"table 71360 "TE Tab"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+    procedure Foo() begin end;
+}
+"#,
+        )],
+        "",
+    );
+    let asked = [
+        ("InA", "TE LogB"),
+        ("InB", "TE LogB"),
+        ("InPage", "TE LogB"),
+        ("InCu", "TE LogB"),
+        ("InA1", "TE LogA"),
+        ("InB1", "TE LogA"),
+        ("InPage1", "TE LogA"),
+        ("InCu1", "TE LogA"),
+    ];
+    let got = answers(t.path(), &asked);
+    assert!(!got.iter().any(|a| a == "no"), "{asked:?}: {got:?}");
+    // A third extension, in an `#if` of its own.
+    std::fs::write(
+        ws.join("c.al"),
+        r#"tableextension 51366 "TE C" extends "TE Tab"
+{
+#if NEW
+    procedure Foo(D: Date) var L: Record "TE LogB"; begin L.Insert(); end;
+#endif
+}
+codeunit 51367 "TE CuC"
+{
+    procedure InCuC() var T: Record "TE Tab"; begin T.Foo(Today()); end;
+}
+"#,
+    )
+    .unwrap();
+    let got = answers(t.path(), &asked);
+    assert!(!got.iter().any(|a| a == "no"), "three: {asked:?}: {got:?}");
+    assert_ne!(answers(t.path(), &[("InCuC", "TE LogB")]), ["no"]);
+}
+
 /// Two overloads that both take the argument, one in each arm: every build's table has one, so
 /// the page's own `Two` is never a target. `One` stands in one arm only: in the other build the
 /// page's own runs (alc 18.0.41), so neither object's write is a firm `no`.

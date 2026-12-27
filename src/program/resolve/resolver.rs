@@ -1889,8 +1889,12 @@ fn resolve_in_extendable_scope(
             vec![unresolved_route(UnknownReason::BuildUnsure)],
         );
     }
+    // ENG-1175: the one sure own extension wins only if no other one of the app may take the call:
+    // alc 18.0.41 runs an `#if`-guarded `Foo(Boolean)` of extension B for `Foo(true)`, beside
+    // extension A's `Foo(Integer)`.
     let candidates: Vec<&(ObjectNodeId, TrustTier)> = if let [own] = own_extension.as_slice()
         && base_id.app != from_object.id.app
+        && own_extensions(false).len() == 1
     {
         vec![**own]
     } else {
