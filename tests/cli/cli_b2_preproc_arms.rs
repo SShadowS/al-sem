@@ -751,10 +751,11 @@ fn prove(ws: &str, routine: &str, question: &str) -> Value {
         .env("RUST_LOG", "off")
         .output()
         .expect("spawn alsem");
-    assert_eq!(
+    // 2: the answer is `unknown`.
+    assert!(
+        matches!(out.status.code(), Some(0 | 2)),
+        "{:?} {}",
         out.status.code(),
-        Some(0),
-        "{}",
         String::from_utf8_lossy(&out.stderr)
     );
     let v: Value = serde_json::from_slice(&out.stdout).expect("json");
@@ -1339,4 +1340,139 @@ fn a_two_arm_routine_cites_each_arms_own_line_in_explain_and_digest() {
             .collect();
         assert_eq!(lines, vec![&Value::from(line)], "digest {table}: {dg:#}");
     }
+}
+
+/// ENG-1177: `#pragma implicitwith disable` inside an object header split across `#if` arms. With
+/// it a bare `DoIt()` is the page's own, which writes; without it the source table's, which does not.
+#[test]
+fn a_pragma_inside_a_split_object_header_leaves_a_bare_call_open() {
+    let off = "#pragma implicitwith disable\n";
+    for (name, first, second, want) in [
+        ("one arm", off, "", "unknown"),
+        ("the other arm", "", off, "unknown"),
+        ("both arms", off, off, "unknown"),
+        ("no arm", "", "", "no"),
+    ] {
+        let t = workspace();
+        let src = format!(
+            "{}#if A\n{first}page 50197 \"B2 Head\"\n#else\n{second}page 50198 \"B2 Head\"\n#endif\n{{\n    SourceTable = \"B2 Row\";\n    trigger OnOpenPage()\n    begin\n        DoIt();\n    end;\n\n    procedure DoIt()\n    var\n        L: Record \"B2 Log A\";\n    begin\n        L.Insert();\n    end;\n}}\n",
+            "table 50196 \"B2 Row\"\n{\n    fields { field(1; K; Integer) { } }\n    procedure DoIt()\n    begin\n    end;\n}\n"
+        );
+        std::fs::write(t.path().join("src/head.al"), src).unwrap();
+        let r = prove(
+            &t.path().to_string_lossy(),
+            "B2 Head::OnOpenPage",
+            "writes-table:B2 Log A",
+        );
+        assert_eq!(r["answer"], want, "{name}: {r:#}");
+    }
+}
+
+/// ENG-1177: an object's own `Commit()` in an `#if` arm that goes on with the `var` section before
+/// it. The other builds run the platform's, so a firm `no` is wrong.
+#[test]
+fn an_own_procedure_after_a_var_section_in_an_arm_is_in_that_arm_only() {
+    let own = "    procedure Commit()\n    begin\n    end;\n";
+    let cases = [
+        (
+            "arm",
+            format!("#if A\n        J: Integer;\n{own}#endif\n"),
+            "unknown",
+        ),
+        (
+            "else",
+            format!(
+                "#if A\n        J: Integer;\n{}#else\n        K: Integer;\n{own}#endif\n",
+                own.replace("Commit", "Other")
+            ),
+            "unknown",
+        ),
+        // No routine in the first arm: the grammar has no rule for it, and a parse error proves nothing.
+        (
+            "else only",
+            format!("#if A\n        J: Integer;\n#else\n        K: Integer;\n{own}#endif\n"),
+            "unknown",
+        ),
+        // Controls: an `#if` of its own, and no `#if`.
+        ("own if", format!("#if A\n{own}#endif\n"), "unknown"),
+        ("every build", own.to_string(), "no"),
+    ];
+    for (name, member, want) in cases {
+        let t = workspace();
+        let src = format!(
+            "codeunit 50190 \"B2 Tail\"\n{{\n    var\n        I: Integer;\n{member}    procedure P()\n    begin\n        Commit();\n    end;\n}}\n"
+        );
+        std::fs::write(t.path().join("src/tail.al"), src).unwrap();
+        let r = prove(&t.path().to_string_lossy(), "B2 Tail::P", "may-commit");
+        assert_eq!(r["answer"], want, "{name}: {r:#}");
+    }
+}
+
+/// ENG-1177: two kinds of variable in such an arm hide no procedure of the other build, so the call
+/// without parentheses stays: one that goes on with the base's `protected var`, for an extension, and
+/// one of a further `var` section. A variable that every build has hides the name.
+#[test]
+fn a_variable_of_one_arm_drops_no_call_of_the_other_build() {
+    let t = workspace();
+    let src = r#"page 50191 "B2 Tail Base"
+{
+    protected var
+        A: Integer;
+#if X
+        Dirty: Boolean;
+
+    var
+        Late: Boolean;
+
+    procedure Other()
+    begin
+    end;
+#else
+
+    procedure Dirty(): Boolean
+    begin
+        Commit();
+    end;
+
+    procedure Late(): Boolean
+    begin
+        Commit();
+    end;
+#endif
+
+    procedure FromLate()
+    begin
+        if Late then;
+    end;
+}
+pageextension 50191 "B2 Tail Ext" extends "B2 Tail Base"
+{
+    procedure FromTail()
+    begin
+        if Dirty then;
+    end;
+}
+table 50192 "B2 Hides"
+{
+    fields { field(1; K; Integer) { } }
+
+    protected var
+        Modify: Boolean;
+}
+tableextension 50192 "B2 Hides Ext" extends "B2 Hides"
+{
+    procedure PlainHides()
+    begin
+        if Modify then;
+    end;
+}
+"#;
+    std::fs::write(t.path().join("src/tail.al"), src).unwrap();
+    let ws = t.path().to_string_lossy();
+    for routine in ["B2 Tail Ext::FromTail", "B2 Tail Base::FromLate"] {
+        let r = prove(&ws, routine, "may-commit");
+        assert_eq!(r["answer"], "yes", "{routine}: {r:#}");
+    }
+    let r = prove(&ws, "B2 Hides Ext::PlainHides", "writes-table:B2 Hides");
+    assert_eq!(r["answer"], "no", "{r:#}");
 }

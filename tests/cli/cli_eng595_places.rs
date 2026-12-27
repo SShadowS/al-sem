@@ -470,6 +470,36 @@ fn implicit_with_off_leaves_the_name_to_the_object() {
     );
     check(&pragma, &off);
 
+    // ENG-1177: in an `#if` that stands above the `namespace` line only some builds have it, with
+    // and without a pragma in the other builds. It was read as in every build: a firm wrong `no`.
+    let undecided = off.map(|(object, routine, _)| (object, routine, UNDECIDED));
+    for (name, pragmas) in [
+        (
+            "one-arm",
+            "#if A\n#pragma implicitwith disable\n#endif\nnamespace UT;\n",
+        ),
+        (
+            "both-arms",
+            "#if not A\n#pragma implicitwith disable\n#else\n#pragma implicitwith restore\n#endif\nnamespace UT;\n",
+        ),
+        (
+            "restored",
+            "#pragma implicitwith disable\n#if A\n#pragma implicitwith restore\n#endif\nnamespace UT;\n",
+        ),
+    ] {
+        let ws = root.join(name);
+        write(&ws.join("app.json"), &app_json("13", "UT Arm", "", &[]));
+        write(
+            &ws.join("src/Tables.al"),
+            &format!("namespace UT;\n{TABLES}"),
+        );
+        write(
+            &ws.join("src/Objects.al"),
+            &format!("{pragmas}{}", expand(OBJECTS)),
+        );
+        check(&ws, &undecided);
+    }
+
     let feature = root.join("feature");
     write(
         &feature.join("app.json"),

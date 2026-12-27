@@ -115,7 +115,7 @@ fn page_columns_by_expression_shape() {
 /// (`ObjectDecl::request_page_tables`, for the resolver). Both copies agree on every report of
 /// the corpus fixtures and on each `#if` shape (an arm around the property, around the request
 /// page, in the value, in a split declaration, in a var-section tail). Break: in
-/// `lower/mod.rs`, drop the `PreprocSplitVarSectionTail` descent -> the var-tail shape fails.
+/// `schema/kind_policy.rs`, take `PreprocSplitVarSectionTail` out of `Arms` -> the var-tail shape fails.
 #[test]
 fn the_lowerer_reads_the_same_request_page_tables() {
     let shapes = [
@@ -1087,6 +1087,102 @@ report 50132 R3
             ("R3", Some(false), None, 2),
         ]
     );
+}
+
+/// ENG-1177: a pragma in an `#if` is in some builds only, whatever node the grammar makes of the
+/// `#if`: one that holds nothing else and stands above `namespace` (`preproc_pragma_only`) and one
+/// that splits an object's header were read as in every build. Closed again, the next one counts.
+#[test]
+fn an_implicit_with_pragma_in_any_if_is_not_known() {
+    let object = "namespace X.Y;\npage 50100 P { }\n";
+    for (text, want) in [
+        ("#if A\n#pragma implicitwith disable\n#endif\n", None),
+        (
+            "#if not A\n#pragma implicitwith disable\n#else\n#pragma implicitwith restore\n#endif\n",
+            None,
+        ),
+        (
+            "#pragma implicitwith disable\n#if A\n#pragma implicitwith restore\n#endif\n",
+            None,
+        ),
+        (
+            "#if A\n#if B\n#endif\n#pragma implicitwith disable\n#endif\n",
+            None,
+        ),
+        (
+            "#if A\n#pragma implicitwith disable\n#endif\n#pragma implicitwith restore\n",
+            Some(false),
+        ),
+        (
+            "#if A\n#pragma warning disable AL0432\n#endif\n#pragma implicitwith disable\n",
+            Some(true),
+        ),
+        (
+            "#pragma implicitwith disable\n#if A\n#pragma warning disable AL0432\n#endif\n",
+            Some(true),
+        ),
+        // Nested: in the inner one, and behind both.
+        (
+            "#if A\n#if B\n#pragma implicitwith disable\n#endif\n#endif\n",
+            None,
+        ),
+        (
+            "#if A\n#if B\n#pragma implicitwith disable\n#endif\n#endif\n#pragma implicitwith disable\n",
+            Some(true),
+        ),
+        // A directive in a comment is none.
+        (
+            "// #if A\n/*\n#if A\n*/\n#pragma implicitwith disable\n",
+            Some(true),
+        ),
+        (
+            "#if A\n// #endif\n/*\n#endif\n*/\n#pragma implicitwith disable\n#endif\n",
+            None,
+        ),
+    ] {
+        let af = parse(&format!("{text}{object}"));
+        assert_eq!(af.objects[0].implicit_with_off, want, "{text}");
+    }
+    // Nor one in a string.
+    let string = "codeunit 50101 C\n{\n    var\n        T: Label '#if A';\n        V: Label @'\n#if A\n';\n}\n";
+    let af = parse(&format!(
+        "{string}#pragma implicitwith disable\npage 50100 P {{ }}\n"
+    ));
+    assert_eq!(af.objects[1].implicit_with_off, Some(true), "a string");
+    for (first, second, want) in [
+        ("#pragma implicitwith disable\n", "", None),
+        ("", "#pragma implicitwith disable\n", None),
+        (
+            "#pragma implicitwith disable\n",
+            "#pragma implicitwith disable\n",
+            None,
+        ),
+        ("", "", Some(false)),
+    ] {
+        let split =
+            format!("#if A\n{first}page 50100 P\n#else\n{second}page 50101 P\n#endif\n{{\n}}\n");
+        let af = parse(&split);
+        assert_eq!(af.objects.len(), 1, "{split}");
+        assert!(af.objects[0].conditional, "one split header: {split}");
+        assert_eq!(af.objects[0].implicit_with_off, want, "{split}");
+    }
+    // A header split again in its `#else`: it is over at the outer `#endif`.
+    let af = parse(
+        "#if A\npage 50100 P\n#else\n#if B\npage 50101 P\n#else\npage 50102 P\n#endif\n\
+         #pragma implicitwith disable\n#endif\n{\n}\n",
+    );
+    assert_eq!(af.objects.len(), 1);
+    assert_eq!(af.objects[0].implicit_with_off, None, "nested header");
+    // Inside an object, between a trigger's header and its body, before the request page.
+    let af = parse(
+        "report 50100 R\n{\n    dataset\n    {\n        dataitem(D; T)\n        {\n            \
+         trigger OnPreDataItem()\n#if A\n#pragma implicitwith disable\n#endif\n            begin\n            \
+         end;\n        }\n    }\n    requestpage\n    {\n    }\n}\n",
+    );
+    let r = &af.objects[0];
+    assert_eq!(r.request_pages.len(), 1);
+    assert_eq!(r.implicit_with_off, Some(false), "the header is before it");
+    assert_eq!(r.request_page_implicit_with_off, None, "the request page");
 }
 
 /// ENG-595: a codeunit's `TableNo` set in some builds only is marked as a page's

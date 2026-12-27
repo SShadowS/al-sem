@@ -125,6 +125,18 @@ line says so where it was not asked, or where it answered right.
     the `else` belongs to the inner `if` (`callers-may-run-noninteractive`, with a `roots.config.json`).
   - A table field's `OnValidate` changes a primary key field only in the branch not read, and a page then saves the row:
     what the rename triggers do is missing (not asked of 3.1.0).
+- Some declarations that differ per `#if` branch are still read from one branch only, so an answer can be wrong there: a
+  procedure's return type or access (ENG-409), the object that an extension extends (ENG-815), a property of a page or
+  table that is written twice, once per branch (ENG-1183), and an object's own `Access` (ENG-1184). A few rarer such
+  shapes are in ENG-1185.
+- A variable that only one `#if` branch has, global or local, mostly counts as there in every build. Where a build without
+  that variable has a procedure of its name, a call of it without parentheses is left out, and `prove` can say a WRONG
+  `no` (ENG-1191).
+- In an extension, `Helper.Run()` is read as a call on the base object's `protected` variable `Helper`, also when the
+  extension has a procedure `Helper` of its own, which AL takes. `prove` can say a WRONG `no`. With parentheses,
+  `Helper().Run()`, it is right (ENG-1195). A bare `Helper` is taken for the variable too (ENG-1191).
+- A `protected` variable in an `#if` branch that goes on with the `var` section above it and then starts procedures isn't
+  recognised in an extension of the object yet: a call on it answers `unknown` (ENG-1191).
 - An event subscriber that its own code also calls directly with a stored record can still count as handed only
   temporary records (ENG-1138).
 - For an app that is loaded without source, the `callers-…` questions don't follow a codeunit or report number handed to
@@ -233,6 +245,22 @@ line says so where it was not asked, or where it answered right.
 - `alsem impact` and `alsem tests` follow such a call too, so they can name more callers and tests. In `alsem graph`,
   it has an `Open` edge to the object, or to `h:run:report`, `h:run:xmlport` or `h:run:query`; no field changes. Until
   now an `Open` edge from a call always went to such an `h:` node.
+
+### Fixed (ENG-1177: two wrong `no`s where an `#if` was read as if every build had what is in it)
+
+- An `#if` branch that goes on with the `var` section above it and then starts procedures: those procedures were read as
+  being in every build. With an own procedure `Commit()` there, `prove … may-commit` said a firm `no`, though a build
+  without the branch runs the platform's `Commit`. It answers `unknown` now. The triggers
+  in an `#if` that opens or closes the braces of a table field, a page group or a report's data item are read with their
+  build too.
+- `#pragma implicitwith disable` or `restore` in an `#if` belongs to some builds only, so which procedure a bare call runs
+  is not known there, and `prove` answers `unknown`. When the `#if` held nothing but pragmas and stood above the file's
+  `namespace` line, the pragma was read as if every build had it, and `prove` could answer a firm `no` for something a
+  build does. With the `#if` below the `namespace` line the answer was right already.
+- The same holds for a pragma in an `#if` that splits an object's header (`#if A` / `page 50100 X` / `#else` /
+  `page 50101 X` / `#endif`).
+- For such a file some firm `yes` and `no` become `unknown`.
+- `alsem impact` builds its stored data again once (`SUMMARY_SCHEMA`).
 
 ### Fixed (ENG-1160, ENG-78: an `#if` inside a statement no longer gives a wrong `no`)
 
