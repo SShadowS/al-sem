@@ -903,15 +903,50 @@ fn a_run_waiting_for_the_cdo_slot_holds_no_place() {
     assert!(!h.path("t/y").exists(), "y never had the CDO slot");
 }
 
-/// Runs `a` and `c`, one on each run place, for 300 s.
+/// Runs `a` and `c`, one on each run place, for 300 s. A client that ends before both run, or
+/// 60 s without them, fails with the state and the output of each.
 fn both_places_held(h: &Host) -> [crate::cdo_slot::Reap; 2] {
     std::fs::create_dir_all(h.path("t")).unwrap();
     let up = "touch \"$1/$2\"; sleep 300";
-    let held = [job(h, "a", &[], up), job(h, "c", &[], up)];
-    until("both places held", &|| {
-        h.path("t/a").exists() && h.path("t/c").exists()
-    });
+    let mut held = [job(h, "a", &[], up), job(h, "c", &[], up)];
+    let began = std::time::Instant::now();
+    while !(h.path("t/a").exists() && h.path("t/c").exists()) {
+        let ended = held.each_mut().map(|r| r.0.try_wait().unwrap());
+        if ended.iter().any(Option::is_some) || began.elapsed().as_secs() >= 60 {
+            let said = ["a", "c"]
+                .map(|n| std::fs::read_to_string(h.path(&format!("{n}.txt"))).unwrap_or_default());
+            panic!(
+                "never: both places held, after {:?}\na (ended: {:?}):\n{}\nc (ended: {:?}):\n{}",
+                began.elapsed(),
+                ended[0],
+                said[0],
+                ended[1],
+                said[1]
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
     held
+}
+
+/// ⟨TLS-511⟩ Two lanes that are new on the host start at once: each gets its worktree. git dies on
+/// an entry that another `worktree add` has half made, so here the first one to add leaves such an
+/// entry for 3 s, once both lanes are past their pushes, before it goes on.
+#[test]
+fn two_new_lanes_get_their_worktrees_at_once() {
+    let h = Host::new();
+    let git = "#!/bin/bash\ncase \"$*\" in \"-C alsem.git worktree add \"*)\n\
+        if mkdir \"$STUB_DIR/first\" 2>/dev/null; then\n\
+        until [ -e locks/lane-a.lock ] && [ -e locks/lane-c.lock ]; do sleep 0.1; done\n\
+        d=alsem.git/worktrees/half; mkdir -p $d; echo initializing > $d/locked\n\
+        echo \"$PWD/wt/half/.git\" > $d/gitdir; echo \"${@: -1}\" > $d/HEAD; : > $d/commondir\n\
+        touch \"$STUB_DIR/half-made\"; sleep 3; rm -r $d\n\
+        else until [ -e \"$STUB_DIR/half-made\" ]; do sleep 0.1; done; fi ;;\nesac\n\
+        exec /usr/bin/git \"$@\"\n";
+    std::fs::write(h.path("bin/git"), git).unwrap();
+    std::fs::set_permissions(h.path("bin/git"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let _held = both_places_held(&h);
+    assert!(h.path("half-made").exists(), "precondition: a half entry");
 }
 
 /// Waits until `lane` has a ticket in the line for `what` (`cdo` or `run`); the PID it names.

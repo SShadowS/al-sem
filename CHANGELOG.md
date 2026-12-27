@@ -1329,6 +1329,13 @@ All of these are in 3.1.0 too.
   1, no `roots` list), `alsem policy check` now stops with exit code 1 and names the reason. Such a file used to be
   ignored without a word. Without a file, and with `--no-policy`, nothing changes.
 
+### Fixed (TLS-511: `build-host` could refuse a lane that was new on the host)
+
+When two lanes without a worktree there started at the same moment, one could end with "cannot make ..." and exit 75:
+git stops at the entry that another `git worktree add` has half made. The worktrees are now made one at a time, and the
+log has git's own message when one fails. The test set-up that waits for "both places held" now fails as soon as a client
+ends, and shows what both clients printed.
+
 ### Fixed (TLS-509: no gate linted al-syntax's tests, nor `xtask`)
 
 - `ci-steps`' lint and format steps cover al-syntax with its tests and `xtask` too. Two lint errors in
