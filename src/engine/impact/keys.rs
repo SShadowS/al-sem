@@ -134,7 +134,9 @@ use crate::program::model::workspace::{Model, ModelRoutine};
 /// in any letter case, and a `DataTransfer` copy is a write to a table that is not known, so effects
 /// may grow; a page's source table or a table's own fields may pick another overload, and a
 /// subscriber may be bound or handed a stored record, so a routine's effects may grow or shrink.
-pub const SUMMARY_SCHEMA: u32 = 37;
+/// 38 (ENG-1034, ENG-1176): a name that a field or query column of a file with a parse error would
+/// take is undecided, so a routine's effects may grow and its coverage may become partial.
+pub const SUMMARY_SCHEMA: u32 = 38;
 
 /// One own site of a key.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -109,7 +109,9 @@ use crate::program::resolve::decl_surface::RoutineMeta;
 /// `QueryColumnNode::conditional`, and the columns with a `Method` too (ENG-682).
 /// 36: `FieldNode::key_or_flow` and `plain_validate` (ENG-1126, a field of the table's primary key or
 /// one that isn't stored, and one whose `OnValidate` does no more to its row than set other fields).
-pub const PACK_SCHEMA: u32 = 36;
+/// 37: `FieldNode::conditional` and `QueryColumnNode::conditional` also hold for a file with a parse
+/// error (ENG-1034, ENG-1176; an older pack holds them as in every build).
+pub const PACK_SCHEMA: u32 = 37;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PackedFile {
@@ -593,13 +595,13 @@ mod tests {
         let bytes = encode(&pack).expect("encode");
         assert_eq!(
             blake3::hash(&bytes).to_hex().as_str(),
-            // Schema 36 (ENG-1126): `FieldNode::key_or_flow` and `plain_validate` (schema 35,
+            // Schema 37 (ENG-1034): the number only (schema 36, ENG-1126: `cf9878e8…`; 35,
             // ENG-631: `6515e6ab…`; 34, ENG-828: `7ee4a7d0…`; 33, ENG-652: `4a775d68…`; 32, ENG-618:
             // `d293b00d…`; 31, ENG-625: `96d31180…`; 30, GRM-06: `fb7263c4…`; 29, ENG-592: `0dd09023…`; 28, ENG-595:
             // `d1972cde…`; 27, ENG-593: `2147d6ee…`; 26, ENG-163: `58fdbe1a…`; 25, ENG-167:
             // `5b5f4a8f…`; 24, ENG-152: `207dea50…`; 23, ENG-142: `d2491f2d…`; 22, GRM-05:
             // `0c347209…`).
-            "cf9878e8af1fe0b8c02073d96e3ce294d1e8df45a1dfd95af415bbe012e0a76d",
+            "05618efff8bcd4e90bec6fc2a3de3a4acae7c59fa9ea5b6e20087a3a7de4b63d",
             "the pack's serialized form changed: bump PACK_SCHEMA and re-pin"
         );
     }
@@ -614,7 +616,7 @@ mod tests {
     /// Stated precondition: set by assignment, whatever the fixture holds.
     #[test]
     fn pack_round_trips_method_ids() {
-        assert_eq!(PACK_SCHEMA, 36);
+        assert_eq!(PACK_SCHEMA, 37);
         let mut pack = sample_pack();
         pack.files[0].routines[0].abi_method_id = Some(-42);
         pack.files[0].routines[0].publisher_isolated = true;
