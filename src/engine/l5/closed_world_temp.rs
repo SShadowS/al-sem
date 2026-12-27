@@ -922,6 +922,7 @@ fn prove_inner(
     if r.kind != "procedure" {
         return false;
     }
+    // The widest access, as wherever callers count; (5) already refused a routine with several copies.
     if r.widest_access() != Some("local") {
         return false;
     }

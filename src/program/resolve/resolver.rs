@@ -2524,12 +2524,21 @@ pub(crate) fn unplaced_extension_declares(
 }
 
 /// ENG-492: whether the platform Record method `name_lc` can take a bare call of `arity`
-/// arguments typed `args` (`platform_record_fit::Fit::May`). A literal is never a field; any
-/// other argument may be one (no expression here).
-fn platform_takes_bare_call(name_lc: &str, arity: usize, args: &[ArgDispatchInfo]) -> bool {
+/// arguments typed `args` (`platform_record_fit::Fit::May`), by `record_args` where the caller has
+/// them. Else a literal is never a field; any other argument may be one (no expression here).
+fn platform_takes_bare_call(
+    name_lc: &str,
+    arity: usize,
+    args: &[ArgDispatchInfo],
+    record_args: &[crate::program::resolve::platform_record_fit::ArgFacts],
+    sure_args: &[SureArg],
+) -> bool {
     use crate::program::resolve::platform_record_fit::{
         ArgClass, ArgFacts, Fit, platform_can_take,
     };
+    if !record_args.is_empty() {
+        return platform_can_take(name_lc, record_args) == Some(Fit::May);
+    }
     let facts: Vec<ArgFacts> = (0..arity)
         .map(|k| {
             let info = args.get(k);
@@ -2537,7 +2546,11 @@ fn platform_takes_bare_call(name_lc: &str, arity: usize, args: &[ArgDispatchInfo
                 field: info
                     .is_some_and(|i| i.literal_kind.is_some())
                     .then_some(false),
-                class: ArgClass::of(info),
+                class: if sure_args.get(k) == Some(&SureArg::No) {
+                    ArgClass::Unknown
+                } else {
+                    ArgClass::of(info)
+                },
             }
         })
         .collect();
@@ -2590,6 +2603,8 @@ pub fn resolve_bare(
             crate::program::resolve::receiver::ImplicitWith::On,
         ),
         &mut true,
+        &[],
+        &[],
     )
 }
 
@@ -2632,6 +2647,8 @@ pub(crate) fn resolve_bare_in_routine(
         file.ir.preproc_context(function),
         &places,
         &mut scope_complete,
+        &[],
+        &[],
     );
     if !scope_complete
         && routes
@@ -3081,6 +3098,10 @@ pub(crate) fn resolve_bare_with_args(
     build: &[(String, bool)],
     places: &[crate::program::resolve::receiver::RecPlace],
     scope_complete: &mut bool,
+    // The arguments as a record method reads them; empty: not known.
+    record_args: &[crate::program::resolve::platform_record_fit::ArgFacts],
+    // Which arguments' types are certain; empty: none.
+    sure_args: &[SureArg],
 ) -> (DispatchShape, Vec<Route>) {
     // ENG-706: a fresh accumulator per call (the body never re-enters this search).
     let mut d = Deferral::default();
@@ -3096,6 +3117,8 @@ pub(crate) fn resolve_bare_with_args(
         build,
         places,
         scope_complete,
+        record_args,
+        sure_args,
         &mut d,
     );
     if d.routes.is_empty() {
@@ -3149,6 +3172,76 @@ struct Deferral {
     open: bool,
 }
 
+/// ENG-1187: whether an argument's type (`arg_dispatch`'s) is certain: no other declaration of the
+/// name may be the one meant, and no `#if` gives it another type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SureArg {
+    No,
+    /// A literal or an operation's result. As text it is the compiler's `String`, which a platform
+    /// method takes before an own procedure's `Text` (alc 18.0.41).
+    Value,
+    /// A variable or parameter, or an element of one.
+    Declared,
+    /// A field of the implicit record.
+    Field,
+}
+
+/// ENG-1187: whether one of the procedures `routes` surely takes the call: it has no parameters, or
+/// every argument has exactly its parameter's type, for certain ([`SureArg`]). Any conversion, a
+/// `Variant` parameter and a procedure whose parameters can't be read (a symbol-only one) are not.
+fn takes_exactly(
+    routes: &[Route],
+    arity: usize,
+    args: &[ArgDispatchInfo],
+    sure_args: &[SureArg],
+    graph: &dyn GraphReads,
+    index: &dyn IndexReads,
+    surface: &dyn SurfaceReads,
+) -> bool {
+    arity == 0
+        || routes.iter().any(|r| {
+            let RouteTarget::Routine(rid) = &r.target else {
+                return false;
+            };
+            args.len() == arity
+                && candidate_param_infos_either(rid, graph, index, surface).is_some_and(|ps| {
+                    args.iter().zip(&ps).enumerate().all(|(k, (a, p))| {
+                        let sure = match sure_args.get(k) {
+                            None | Some(SureArg::No) => false,
+                            Some(SureArg::Value) => {
+                                matches!(p.exact_text.as_str(), "integer" | "decimal" | "boolean")
+                            }
+                            Some(SureArg::Declared | SureArg::Field) => true,
+                        };
+                        sure && crate::program::resolve::arg_dispatch::exactly_the_type(a, p)
+                    })
+                })
+        })
+}
+
+/// ENG-1187: whether one of the procedures `routes` has an `#if` in its parameter list, of which
+/// one arm alone is known.
+fn some_params_vary(routes: &[Route], surface: &dyn SurfaceReads) -> bool {
+    routes.iter().any(|r| {
+        matches!(&r.target, RouteTarget::Routine(rid)
+            if surface.get(rid).is_some_and(|m| m.params_vary))
+    })
+}
+
+/// ENG-1187: whether one of the procedures `routes` has a `var` parameter, or may have one.
+fn some_by_ref(
+    routes: &[Route],
+    graph: &dyn GraphReads,
+    index: &dyn IndexReads,
+    surface: &dyn SurfaceReads,
+) -> bool {
+    routes.iter().any(|r| {
+        matches!(&r.target, RouteTarget::Routine(rid) if rid.params_count > 0
+            && candidate_param_infos_either(rid, graph, index, surface)
+                .is_none_or(|ps| ps.iter().any(|p| p.by_ref)))
+    })
+}
+
 /// [`resolve_bare_with_args`]'s search. ENG-706: where ENG-662 returned `BuildUnsure` (a
 /// procedure that may be absent from the call's build, beside another reading), it sets the
 /// procedure aside in `d` and searches on as if it were absent; the wrapper combines.
@@ -3165,6 +3258,8 @@ fn resolve_bare_body(
     build: &[(String, bool)],
     places: &[crate::program::resolve::receiver::RecPlace],
     scope_complete: &mut bool,
+    record_args: &[crate::program::resolve::platform_record_fit::ArgFacts],
+    sure_args: &[SureArg],
     d: &mut Deferral,
 ) -> (DispatchShape, Vec<Route>) {
     use crate::program::resolve::receiver::{ImplicitRec, ImplicitWith};
@@ -3305,16 +3400,6 @@ fn resolve_bare_body(
         };
         own_hit = Some((DispatchShape::Exact, vec![unresolved_route(reason)]));
     }
-    // ENG-595: own object, base and siblings miss, and a package is missing or below the
-    // version an app needs: the base or a sibling it would load may declare the name.
-    if wants_scope
-        && own_hit.is_none()
-        && extension_base_kind(from_object.id.kind).is_some()
-        && !graph.closure_complete(from_object.id.app)
-    {
-        *scope_complete = false;
-    }
-
     // ENG-595: an implicit record takes a name BEFORE the calling object and its base do (alc
     // 18.0.41, /work/.al-sem/engine-notes/eng595/SCOPES.md): a page's source table, a `TableNo`
     // `OnRun`'s record and a report's request page table unless implicit `with` is off, and a
@@ -3326,34 +3411,110 @@ fn resolve_bare_body(
     // global catalog, the union of every type's methods; AL has no bare `Add`, AL0118), a
     // page's own instance method, or the implicit record's method that can take the arguments
     // (a table's own, or a routine's record place).
-    let builtin_answers = !by_id
-        && ((!is_proven_never_bare_call(name_lc)
-            && [
-                &FrameworkKind::System,
-                &FrameworkKind::Dialog,
-                &FrameworkKind::Database,
-                &FrameworkKind::Text,
-                &FrameworkKind::Session,
-            ]
-            .into_iter()
-            .any(|k| member_builtin(MemberCatalogKind::Framework(k), name_lc)))
-            || (matches!(
-                from_object.id.kind,
-                ObjectKind::Page | ObjectKind::PageExtension
-            ) && member_builtin(
-                MemberCatalogKind::Framework(&FrameworkKind::PageInstance),
+    let table_kind = matches!(
+        from_object.id.kind,
+        ObjectKind::Table | ObjectKind::TableExtension
+    );
+    let global_answers = !by_id
+        && !is_proven_never_bare_call(name_lc)
+        && [
+            &FrameworkKind::System,
+            &FrameworkKind::Dialog,
+            &FrameworkKind::Database,
+            &FrameworkKind::Text,
+            &FrameworkKind::Session,
+        ]
+        .into_iter()
+        .any(|k| member_builtin(MemberCatalogKind::Framework(k), name_lc));
+    let record_answers = !by_id
+        && (record_first || table_kind)
+        && member_builtin(MemberCatalogKind::Record, name_lc)
+        && platform_takes_bare_call(name_lc, arity, args, record_args, sure_args);
+    // The object's own platform methods, bare in every kind that has them (alc 18.0.41). A request
+    // page's are the caller's to weigh: whether the call stands in one is not known here.
+    let own_kind = match from_object.id.kind {
+        ObjectKind::Page | ObjectKind::PageExtension => Some(FrameworkKind::PageInstance),
+        ObjectKind::Report | ObjectKind::ReportExtension => Some(FrameworkKind::ReportInstance),
+        ObjectKind::Query => Some(FrameworkKind::QueryInstance),
+        ObjectKind::XmlPort => Some(FrameworkKind::XmlPortInstance),
+        _ => None,
+    };
+    let self_answers = !by_id
+        && own_kind.is_some_and(|k| member_builtin(MemberCatalogKind::Framework(&k), name_lc));
+    let builtin_answers = global_answers || record_answers || self_answers;
+    // ENG-1187: whether a procedure found surely takes the arguments, asked only where the record's
+    // or the object's own platform method may take them instead. A global function never does:
+    // beside an own `Error(Dictionary)` the call `Error('x')` doesn't compile (alc 18.0.41, AL0133).
+    let exact = |routes: &[Route]| {
+        !some_params_vary(routes, surface)
+            && takes_exactly(routes, arity, args, sure_args, graph, index, surface)
+    };
+    let platform_exact = || {
+        arity == 0
+            || crate::program::resolve::platform_record_fit::platform_takes_exactly(
                 name_lc,
-            ))
-            || ((record_first
-                || matches!(
-                    from_object.id.kind,
-                    ObjectKind::Table | ObjectKind::TableExtension
-                ))
-                && member_builtin(MemberCatalogKind::Record, name_lc)
-                && platform_takes_bare_call(name_lc, arity, args)));
+                &(0..arity)
+                    .map(|k| match (args.get(k), sure_args.get(k)) {
+                        (None, _) | (_, None | Some(SureArg::No)) => (None, false),
+                        (Some(a), Some(s)) => (a.exact_text.as_deref(), *s == SureArg::Field),
+                    })
+                    .collect::<Vec<_>>(),
+            )
+    };
+    // A record operation that may be the record's is undecided: what it does to the table hangs on
+    // its receiver, and the extractor made a call of it, since the object declares the name.
+    let record_op = record_answers && crate::record_ops::record_op_type(name_lc).is_some();
+    let undecided = || {
+        (
+            DispatchShape::Exact,
+            vec![unresolved_route(UnknownReason::BindingUndecided)],
+        )
+    };
+    // `routes` beside the platform's method: a procedure that hides it answers alone. Else alc
+    // ranks the two by conversions this engine doesn't model, so arguments that aren't exactly the
+    // procedure's leave the call undecided. Exact ones are the procedure's; the implicit record's
+    // method stays the other reading, as for `Rec.<name>` (ENG-173).
+    let beside_platform = |record: bool,
+                           (shape, mut routes): (DispatchShape, Vec<Route>)|
+     -> (DispatchShape, Vec<Route>) {
+        // Nothing found, or found and undecided for another reason: as it is.
+        if routes
+            .iter()
+            .any(|r| matches!(r.evidence, Evidence::Unknown(_)))
+        {
+            return (shape, routes);
+        }
+        // Procedures the call's build may lack were set aside before (`d`).
+        if record
+            && crate::program::resolve::full::hides_where_it_exists(&routes, name_lc, graph)
+            && !some_params_vary(&routes, surface)
+            && !some_by_ref(&routes, graph, index, surface)
+        {
+            return (shape, routes);
+        }
+        if (record || self_answers) && !exact(&routes) || record && record_op {
+            return undecided();
+        }
+        if record && let Some(bid) = member_builtin_id(MemberCatalogKind::Record, name_lc) {
+            routes.extend(member_catalog_route(bid).1);
+            mark_two_readings(&mut routes, Condition::AmbiguousDispatch);
+            return (DispatchShape::Exact, routes);
+        }
+        (shape, routes)
+    };
+    // ENG-595: own object, base and siblings miss, and a package is missing or below the
+    // version an app needs: the base or a sibling it would load may declare the name.
+    if wants_scope
+        && own_hit.is_none()
+        && extension_base_kind(from_object.id.kind).is_some()
+        && !graph.closure_complete(from_object.id.app)
+    {
+        *scope_complete = false;
+    }
     // ENG-662: so a procedure of the own object (or its set) that may be absent from the build
     // answers only where none does (probe J's `Update`). ENG-706: where the search would return
-    // it, it is set aside (`d`) and the search goes on, as if it were absent.
+    // it, it is set aside (`d`) and the search goes on, as if it were absent: the answer then holds
+    // the platform's method too, so whether the arguments fit (ENG-1187) isn't asked.
     let own_unsure = builtin_answers
         && own_hit.as_ref().is_some_and(|(_, routes)| {
             routes_all_build_unsure(routes, build, &from_object.id, graph, index)
@@ -3364,7 +3525,7 @@ fn resolve_bare_body(
                 d.routes.extend(routes);
             }
         } else if let Some(hit) = own_hit {
-            return hit;
+            return beside_platform(record_answers, hit);
         }
     } else if own_hit.is_some() && with_state != WithState::NoWithProven {
         // `with X do Name();` is X's `Name` when X has one, and X is not known here.
@@ -3383,10 +3544,6 @@ fn resolve_bare_body(
     // this step with no record too, so a call inside a `with` keeps `WithScopeGuard`. A
     // codeunit or report routine with no record skips it, tagged WHY (Task 3) so the eventual
     // Step 5 Unknown carries that context rather than the generic `MemberNotFound` default.
-    let table_kind = matches!(
-        from_object.id.kind,
-        ObjectKind::Table | ObjectKind::TableExtension
-    );
     if table_kind
         || record_first
         || matches!(
@@ -3518,7 +3675,12 @@ fn resolve_bare_body(
                                         )],
                                     );
                                 }
-                                return (shape, routes);
+                                // ENG-1187: not beside the page's own instance method (alc
+                                // 18.0.41: a table's `Update` keeps the page's from the call).
+                                if !record_answers {
+                                    return (shape, routes);
+                                }
+                                return beside_platform(true, (shape, routes));
                             }
                         }
                         TableScopeOutcome::Ambiguous => {
@@ -3599,13 +3761,16 @@ fn resolve_bare_body(
                 // - not a record operation (`Modify`, `FindSet`, ...): one that reaches here was
                 //   not put on a receiver by the extractor (a reportextension `modify(<DataItem>)`
                 //   trigger, ENG-520), and `Record::modify` would read its write as one the
-                //   record op stands for.
+                //   record op stands for;
+                // - ENG-1187: beside a procedure of the own object, the arguments are exactly the
+                //   platform method's: else which of the two alc takes is not known.
                 let with_decides = own_hit.is_some() && with_unknown;
                 if table_scope_searched
                     && !with_decides
+                    && (!own_answers || platform_exact())
                     && crate::record_ops::record_op_type(name_lc).is_none()
                     && let Some(bid) = member_builtin_id(MemberCatalogKind::Record, name_lc)
-                    && platform_takes_bare_call(name_lc, arity, args)
+                    && platform_takes_bare_call(name_lc, arity, args, record_args, sure_args)
                     && graph.closure_complete(from_object.id.app)
                     && !unplaced_extension_declares(from_object, name_lc, graph, index)
                 {
@@ -3651,7 +3816,8 @@ fn resolve_bare_body(
             d.routes.extend(routes);
         }
     } else if let Some(hit) = own_hit {
-        return hit;
+        // The record's method was asked above, before the own object.
+        return beside_platform(false, hit);
     }
 
     // 4a. The page's own instance methods (S9.0e). Inside a Page or
@@ -17970,6 +18136,8 @@ tableextension 50103 "UX" extends "T2"
                     crate::program::resolve::receiver::ImplicitWith::On,
                 ),
                 &mut scope_complete,
+                &[],
+                &[],
             );
             scope_complete
         };
@@ -18030,6 +18198,8 @@ page 50102 "P"
                     crate::program::resolve::receiver::ImplicitWith::On,
                 ),
                 &mut scope_complete,
+                &[],
+                &[],
             );
             scope_complete
         };

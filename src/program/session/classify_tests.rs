@@ -110,6 +110,21 @@ fn method_id_and_try_function_change_the_projection() {
     assert_ne!(proj(BASE), proj(&try_fn));
 }
 
+/// ENG-1187: an `#if` put around a parameter leaves the parameters read as they were, and is S:
+/// what other files' calls of the procedure bind to hangs on it.
+#[test]
+fn an_if_inside_a_parameter_list_changes_the_projection() {
+    let plain = BASE.replace(
+        "    procedure Q()",
+        "    procedure Q(\n    A: Integer\n    )",
+    );
+    let varies = BASE.replace(
+        "    procedure Q()",
+        "    procedure Q(\n#if X\n    A: Integer\n#else\n    A: Text\n#endif\n    )",
+    );
+    assert_ne!(proj(&plain), proj(&varies));
+}
+
 /// An enum's extensibility and its implementation map decide `closed_enum` and
 /// `enum_impls` (#264); each change is S.
 #[test]
