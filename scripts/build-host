@@ -124,6 +124,9 @@
 # run too, gives up its place (75). A push under way, and a run that has started, go on to their end,
 # --fetch files included. Only `stop` still connects, as it takes one of our own runs off the host.
 #
+# ⟨TLS-507⟩ `run` tells kraken's board when it waits on a host, when the host started it and when it
+# ended (scripts/board). A run that ends before it waited anywhere says nothing.
+#
 # Exactly these hosts, this key and these pinned host keys (no ~/.ssh/config can move
 # the destination); tests put a stub `ssh` first on PATH.
 set -uo pipefail
@@ -713,7 +716,42 @@ done
 
 # The working tree as one commit: HEAD itself when nothing differs.
 tmp=$(mktemp -d) || exit 2
-trap 'rm -rf "$tmp"' EXIT
+# ⟨TLS-507⟩ kraken's board. `watcher`: who says `running`, from the moment the run waits on a host.
+# shellcheck source=board
+source "$here/board" 2>/dev/null || board() { :; }
+watcher="" run_done=""
+# board_waits: the run waits on a host now (said once; the host by name only when it is fixed).
+# The host's own line says when it runs, and that line goes by in a pipe that nothing may slow
+# down: a watcher looks in the log once a second. It holds neither the lane's lock nor our output.
+board_waits() {
+    [[ -n "${board_on:-}" && -z "$watcher" ]] || return 0
+    local where=()
+    ((any)) || where=(--where "$name")
+    board testing waiting "$run" "${where[@]}"
+    (
+        # The state too, as in `beats`: a killed process nobody has waited for still takes a `kill -0`.
+        while read -r _ _ st _ <"/proc/$$/stat" && [[ "$st" != [ZX] ]]; do
+            if started; then board_runs; exit; fi
+            sleep 1
+        done
+    ) </dev/null >/dev/null 2>&1 9>&- &
+    watcher=$!
+}
+# Whoever makes the folder says `running`: the watcher, or this process at its end.
+board_runs() {
+    mkdir "$tmp/running" 2>/dev/null || return 1
+    ! started || board testing running "$run" --where "$(<"$out/host")"
+}
+board_ended() { # <exit>
+    local code=$1
+    [[ -n "$watcher" ]] || return 0
+    # Wait only for a watcher that has the folder: one that has not may never end before we do.
+    board_runs || [[ ! -d "$tmp/running" ]] || wait "$watcher" 2>/dev/null
+    # A signal can end this shell with the last command's 0 in `$?`: that is no pass.
+    ((code)) || [[ -n "$run_done" ]] || code=143
+    board testing ended "$run" --exit "$code"
+}
+trap 'code=$?; board_ended "$code"; rm -rf "$tmp"' EXIT
 # git cannot see the edits of an assume-unchanged or skip-worktree file: refuse rather than
 # send a tree that is not the one on disk.
 # ⟨TLS-447⟩ Read whole, match in bash: a pipe into `grep -q` reads 141 under pipefail when git
@@ -807,6 +845,7 @@ attempt() {
     # `stop` leaves this file, then reads `host`: a run stopped on one host starts on no other.
     unless_stopped
     send "$commit" || return 1
+    board_waits
     remote_call run "$lane" "$commit" "$gsha" "$cdo" "$mem" "$wait" "$run" "$silence_s" "$places" "$floor" \
         "${#fetch[@]}" "${fetch[@]}" "$@" 2>&1 < <(exec 2>/dev/null 9>&-; beats) | tee -a "$out/log" | shown
     st=("${PIPESTATUS[@]}")
@@ -1059,4 +1098,5 @@ if ((${#fetch[@]})); then
         fi
     fi
 fi
+run_done=1
 exit "$rc"

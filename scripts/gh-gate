@@ -38,6 +38,9 @@
 #
 # ⟨TLS-421⟩ A red run prints the failing tests' names, or else its failed jobs'.
 #
+# ⟨TLS-507⟩ It tells kraken's board when it waits for a turn, when the run is dispatched and
+# when it ends (scripts/board); a refusal before that says nothing.
+#
 # Exits: 0 green; 75 GitHub unavailable and no run found (remote-gate falls back to
 # the laptop); 3 two gates are running (without --wait); 1 red or a refusal; 2 usage. Tests put stub `gh` and `git` first on PATH.
 # test-hooks: ALSEM_GH_GATE_TIMEOUT_S ALSEM_GH_GATE_FIND_S ALSEM_GH_GATE_POLL_S
@@ -103,7 +106,17 @@ say_failures() {
 
 here="$(cd "$(dirname "$0")" && pwd)"
 tmp="$(mktemp -d)" || unavailable "no temp folder"
-trap 'rm -rf "$tmp"' EXIT # until `cleanup` (below) takes over
+# shellcheck source=board
+source "$here/board" 2>/dev/null || board() { :; }
+board_key="gh-gate-$(date -u +%Y%m%dT%H%M%SZ)-$$" gate_done=""
+board_ended() { # <exit>: the last act of either EXIT trap; nothing when nothing was said
+    local code=$1
+    # A signal can end this shell with the last command's 0 in `$?`: that is no pass.
+    ((code)) || [[ -n "$gate_done" ]] || code=143
+    board github ended "$board_key" --where GitHub --exit "$code"
+}
+# Until `cleanup` (below) takes over.
+trap 'code=$?; rm -rf "$tmp"; board_ended "$code"' EXIT
 ghr_call_s=60
 ghr_log="$tmp/gh.log"
 # shellcheck source=gh-run
@@ -166,6 +179,7 @@ case "$rc" in
 esac
 
 # 2. At most $max_runs gate runs at once.
+waited=""
 while :; do
     if out="$(ghr_call run list --repo "$repo_slug" --workflow "$workflow" --json status --limit 50)" \
         && busy="$(jq -e '[.[] | select(.status != "completed")] | length' <<<"$out")"; then
@@ -181,6 +195,8 @@ while :; do
     fi
     ((SECONDS + poll_s < deadline)) || unavailable "$busy gate runs busy until the cap"
     say "$busy gate runs are running; waiting"
+    [[ -n "$waited" ]] || board github waiting "$board_key" --where GitHub
+    waited=1
     sleep "$poll_s"
 done
 deadline=$((SECONDS + cap)) # the run's own time: a late turn is not cut short by the wait
@@ -193,7 +209,7 @@ title="gate $sha $kind $nonce"
 journal="$jdir/$nonce"
 run_id="" dispatched=""
 cleanup() {
-    local rc=0 id
+    local code=$? rc=0 id
     trap '' INT TERM HUP # every call below is bounded; a signal must not cut this short
     ghr_delete_ref "$PWD" "$push_url" "$ref" "$sha" || rc=$?
     if ((rc == 1)); then
@@ -211,6 +227,7 @@ cleanup() {
         done
     fi
     rm -rf "$tmp"
+    board_ended "$code"
 }
 on_signal() {
     trap - INT TERM HUP
@@ -232,6 +249,7 @@ ghr_call workflow run "$workflow" --repo "$repo_slug" --ref master \
         dispatch_failed="the dispatch failed: $(tail -n 1 "$ghr_log")"
         ((find_s <= 30)) || find_s=30
     }
+[[ -n "$dispatch_failed" ]] || board github running "$board_key" --where GitHub
 
 # 4. Find the run, by its name alone. ⟨TLS-444⟩ It used to need master's commit from before
 # or after the dispatch too: two pushes to master around it hid a live run, whose ref was
@@ -256,6 +274,7 @@ while :; do
     sleep $((poll_s < 5 ? poll_s : 5))
 done
 say "run $run_id: $title"
+[[ -z "$dispatch_failed" ]] || board github running "$board_key" --where GitHub
 
 # 5. From here, no fallback.
 required=(check "suite / suite-join" receipt)
@@ -374,4 +393,5 @@ printf 'repo=%s sha=%s tree=%s grammar=%s request=%s source=github run=%s attemp
     "$fetch_url" "$sha" "$claim" "$gsha" "$request" "$run_id" "$ghr_attempt" >"$receipt" \
     || red "cannot write the receipt to $receipt"
 say "PASS on GitHub: run $run_id ($ghr_url), TESTED $sha $claim"
+gate_done=1
 exit 0

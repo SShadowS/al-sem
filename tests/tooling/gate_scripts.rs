@@ -438,6 +438,8 @@ pub(crate) fn copy_gate_scripts(repo: &std::path::Path) {
         "awake-clock",
         // TLS-322: cdo-gate sources it.
         "mem-floor",
+        // TLS-507: and this one, as build-host does.
+        "board",
         "require-rttime",
         "cdo-speed",
         "host-suspended",
@@ -656,6 +658,79 @@ impl Psub {
     fn status(&self) -> String {
         String::from_utf8(crate::git::run(&self.repo(), &["status", "--porcelain"]).stdout).unwrap()
     }
+}
+
+/// ⟨TLS-507⟩ What a cdo-gate on its own tells kraken's board: the wait for the slot, the run
+/// and its end, with its exit code; nothing for an info mode or a gate a landing started; and
+/// no kraken changes its output or exit. A TERM while it waits for the slot is no exit 0.
+#[cfg(target_os = "linux")]
+#[test]
+fn cdo_gate_tells_the_board_where_it_is() {
+    use crate::board::{Kraken, said, same_with_any_kraken};
+    let run = |k: Kraken, env: &[(&str, &str)]| {
+        let fx = Psub::new(&[]);
+        let wrap = fx.root.join("wrap");
+        let mut cmd = fx.gate_command(env, false);
+        // The stand-in's PATH has no `stub` (the fixture's cargo): give it a place there too.
+        std::fs::copy(fx.root.join("stub/cargo"), wrap.join("cargo")).unwrap();
+        let out = cmd.envs(k.install(&wrap)).output().unwrap();
+        let text = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
+        let text = text.replace(fx.root.to_str().unwrap(), "");
+        (out.status.code(), text, said(&wrap), fx)
+    };
+    let (code, text, (key, lines), _fx) = run(Kraken::Works, &[]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(key.starts_with("cdo-gate-"), "{key}");
+    let at = |end: &str| {
+        ["waiting", "running", end].map(|s| match s.split_once(' ') {
+            Some((s, exit)) => format!("testing {s} --where laptop --exit {exit}"),
+            None => format!("testing {s} --where laptop"),
+        })
+    };
+    assert_eq!(lines, at("ended 0"));
+    // A red phase.
+    let (code, text, (_, lines), _fx) = run(Kraken::Works, &[("STUB_DO", "exit 1")]);
+    assert_eq!(code, Some(1), "{text}");
+    assert_eq!(lines, at("ended 1"));
+
+    // It waits for the slot (another owner's), and a TERM ends it there.
+    let fx = Psub::new(&[]);
+    let wrap = fx.root.join("wrap");
+    let slot = fx.repo().join("scripts/cdo-slot");
+    std::fs::write(&slot, "#!/bin/bash\n[ \"$1\" != acquire ] || sleep 5\n").unwrap();
+    let mut cmd = fx.gate_command(&[], false);
+    let mut child = cmd.envs(Kraken::Works.install(&wrap)).spawn().unwrap();
+    let t0 = std::time::Instant::now();
+    while said(&wrap).1.is_empty() {
+        assert!(t0.elapsed().as_secs() < 60, "it never waited");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    // SAFETY: TERM to the gate this test started, and to it alone.
+    unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+    assert!(!child.wait().unwrap().success());
+    let (_, lines) = said(&wrap);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(
+        lines[1].starts_with("testing ended ") && !lines[1].ends_with(" 0"),
+        "{lines:?}"
+    );
+
+    // An info mode says nothing.
+    let fx = Psub::new(&[]);
+    let wrap = fx.root.join("wrap");
+    let mut cmd = fx.gate_command(&[], false);
+    cmd.arg("--dry-run").envs(Kraken::Works.install(&wrap));
+    assert!(cmd.output().unwrap().status.success());
+    assert_eq!(said(&wrap).1, [""; 0]);
+
+    same_with_any_kraken(|k| {
+        let (code, text, (_, lines), _fx) = run(k, &[]);
+        // What the memory sampler caught of so short a run is chance.
+        let chance = |l: &&str| l.contains("MiB") || l.contains("memory");
+        let text: Vec<&str> = text.lines().filter(|l| !chance(l)).collect();
+        (code, text.join("\n"), lines)
+    });
 }
 
 /// ⟨TLS-318⟩ T1 (E1): a tracked file edited and restored with `cp -p` (its
@@ -9018,6 +9093,7 @@ fn cdo_gate_keeps_speed_when_its_diff_is_incomplete() {
             "suspend_log.py",
             "awake-clock",
             "mem-floor",
+            "board",
             // TLS-199: the full gate sources it for clear_rewrite_switches.
             "build-entry",
             // TLS-308: the full gate's heal_target runs it.

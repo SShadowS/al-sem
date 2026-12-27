@@ -67,6 +67,9 @@
 # (exit 1, `FAIL: OUT OF MEMORY`), also when every test passed, and beats a VOID. Re-run
 # it: it is not a test failure.
 #
+# ⟨TLS-507⟩ A run on its own (not a landing's) tells kraken's board when it waits for the slot,
+# runs and ends (scripts/board); the info modes say nothing.
+#
 # ⟨TLS-323⟩ Off x86-64 the speed phase runs only on a machine whose entry in local master's
 # scripts/timed-hosts is open (`cdo-speed --timed-host`); elsewhere a gate that would run it
 # stops before it takes the slot. There every build uses the entry's number of jobs, and in a
@@ -659,7 +662,7 @@ pass_fail=""
 # keyed). `skip_proven::script_map_is_complete` checks that every script these
 # run or source is listed; scripts/gate-inert reads the three lists. ⟨TLS-349⟩ cdo-slot
 # also hashes every SLOT_FILES entry (its copy check), each listed here; that is on purpose.
-pass_scripts_all=(scripts/cdo-gate scripts/cdo-slot scripts/awake-clock scripts/mem-floor scripts/build-entry scripts/require-rttime scripts/host-suspended scripts/suspend_log.py scripts/target_heal.py)
+pass_scripts_all=(scripts/cdo-gate scripts/cdo-slot scripts/awake-clock scripts/mem-floor scripts/build-entry scripts/require-rttime scripts/host-suspended scripts/suspend_log.py scripts/target_heal.py scripts/board)
 pass_scripts_output=(scripts/ir-cache-report-check)
 # Ends before the first test phase starts: keyed for no phase.
 pass_scripts_none=(scripts/cdo-speed)
@@ -2395,12 +2398,22 @@ export CDO_SLOT_TOKEN=${CDO_SLOT_TOKEN:-$(od -An -N8 -tx8 /dev/urandom | tr -d '
 slot="$(dirname "$0")/cdo-slot"
 slot_rc=0
 slot_taken=0
+# ⟨TLS-507⟩ This run on kraken's board, from the wait for the slot to its end (a landing's own
+# cdo-gate has KRAKEN_BOARD=off). A name of its own: its log folder is made after that wait.
+# shellcheck source=board
+source "$(dirname "$0")/board" 2>/dev/null || board() { :; }
+board_key="cdo-gate-$(date -u +%Y%m%dT%H%M%SZ)-$$" gate_done=""
 # ⟨TLS-232⟩ The run's own IR cache folder goes at its end, a TERM included.
 gate_exit() {
+    local code=$?
     [[ -z "${logs:-}" ]] || rm -rf "$logs/ir"
     ((slot_taken == 0)) || bash "$slot" release >/dev/null 2>&1 || true
+    # A signal can end this shell with the last command's 0 in `$?`: that is no pass.
+    ((code)) || [[ -n "$gate_done" ]] || code=143
+    board testing ended "$board_key" --where laptop --exit "$code"
 }
 trap gate_exit EXIT
+board testing waiting "$board_key" --where laptop
 bash "$slot" acquire "${CDO_SLOT_OWNER:-cdo-gate}" "cdo-gate${only:+ --only $only}" --wait --bind "$$" || slot_rc=$?
 case "$slot_rc" in
     0) slot_taken=1 ;;
@@ -2410,6 +2423,7 @@ case "$slot_rc" in
         exit 1
         ;;
 esac
+board testing running "$board_key" --where laptop
 
 # ⟨TLS-87⟩ The pre-submit record: a passing `--only` run records its phases
 # under the tree it ran on, so `scripts/land` can see that a branch had its
@@ -3340,4 +3354,5 @@ fi
 # ⟨TLS-322⟩ Last: a run stopped before this line never replays as a pass.
 [[ -n "$oom_said" || -n "$keep_marker" ]] || rm -f "$logs/memory-kill" \
     || echo "cdo-gate: warning: cannot remove $logs/memory-kill: --summary will say this run was not judged"
+gate_done=1
 exit "$rc"

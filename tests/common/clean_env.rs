@@ -91,6 +91,8 @@ pub fn clean_env(cmd: &mut Command) -> &mut Command {
         // would fail a test's cdo-gate, and a GitHub runner has no count at all.
         .env("CDO_GATE_CGROUP", NO_HOST_CGROUP)
         .env("CDO_GATE_TEST_GOLDENS", STAND_IN_CDO_GOLDENS)
+        // ⟨TLS-507⟩ Never kraken's real board; a test with a stand-in `kraken` switches it on.
+        .env("KRAKEN_BOARD", "off")
         .env("LANG", "C.UTF-8")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
