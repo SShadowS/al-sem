@@ -185,7 +185,7 @@ impl<'a> DiffJob<'a> {
         if let Some(raise) = opts.raise {
             let files = [old_kind, new_kind].map(|k| k != InputKind::Workspace);
             let strict = opts.coverage_policy == CoveragePolicy::Strict;
-            if let Some(why) = raise.refusal(opts.format, strict, files) {
+            if let Some(why) = raise.refusal(opts.format, strict, opts.fail_on, files) {
                 return Err(early_error(why, 2));
             }
         }

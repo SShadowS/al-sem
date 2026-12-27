@@ -71,7 +71,13 @@ impl RaiseArgs {
 
     /// The refusals that need no model (exit 2), decided before either side
     /// is read. `files`: which sides (old, new) are snapshot files.
-    pub fn refusal(&self, format: &str, strict_coverage: bool, files: [bool; 2]) -> Option<String> {
+    pub fn refusal(
+        &self,
+        format: &str,
+        strict_coverage: bool,
+        fail_on: Option<Severity>,
+        files: [bool; 2],
+    ) -> Option<String> {
         if !self.is_view() {
             if self.cross_app {
                 return Some(
@@ -84,6 +90,14 @@ impl RaiseArgs {
                 return Some("diff: --all-events goes with --cross-app and the raise view".into());
             }
             return None;
+        }
+        // The most `RowState::severity` and `EntryStatus::severity` give is `medium`.
+        if let Some(level) = fail_on.filter(|l| l.rank() < Severity::Medium.rank()) {
+            return Some(format!(
+                "diff: the raise view reports 'medium' at most, so --fail-on {} would always pass; \
+                 use --fail-on medium",
+                level.as_str()
+            ));
         }
         if strict_coverage {
             return Some(
