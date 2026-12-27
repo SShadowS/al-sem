@@ -139,7 +139,7 @@ impl LostCode {
     #[must_use]
     pub fn may_call(&self, r: &super::workspace::ModelRoutine) -> bool {
         self.objects.contains(&r.object_id)
-            || (r.access_modifier.as_deref() != Some("local") && self.anywhere())
+            || (r.widest_access() != Some("local") && self.anywhere())
     }
 
     /// The files to name beside an `unknown`; `None` when nothing was lost.

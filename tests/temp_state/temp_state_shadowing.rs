@@ -130,7 +130,7 @@ fn make_routine_for_pass2b(variables: Vec<ModelVariable>) -> ModelRoutine {
         // pass 2b's map-building rather than on how the list was produced.
         variables: RoutineVariables::from_own(variables),
         parameters: Vec::new(),
-        access_modifier: None,
+        access: Default::default(),
         return_type: None,
         call_sites: Vec::new(),
         operation_sites: Vec::new(),

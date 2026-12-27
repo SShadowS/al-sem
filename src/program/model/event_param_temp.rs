@@ -169,7 +169,7 @@ pub fn prove_event_param_temps(resolved: &mut Model, callers_left_out: &HashSet<
             raises.contains_key(s.id.as_str())
                 || calls.expression_called.contains(&s.id)
                 || !complete(s)
-                || (s.access_modifier.as_deref() != Some("local")
+                || (s.widest_access() != Some("local")
                     && (resolved.routine_role(s) == Role::Dependency
                         || unresolved
                             .get_or_init(|| {
@@ -196,10 +196,7 @@ pub fn prove_event_param_temps(resolved: &mut Model, callers_left_out: &HashSet<
             };
             // `kind`, not `declares_event()` (ENG-494): an event that is also a subscriber is raised by the
             // platform each time the event it subscribes to is, from outside its object, so rule 1 fails for it.
-            if p.kind != "event-publisher"
-                || p.access_modifier.as_deref() != Some("local")
-                || !complete(p)
-            {
+            if p.kind != "event-publisher" || p.widest_access() != Some("local") || !complete(p) {
                 continue;
             }
             let Some(sites) = raises.get(p.id.as_str()) else {

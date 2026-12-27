@@ -1755,6 +1755,60 @@ fn duplicate_ids_across_if_arms(mode: MemoryMode) {
     assert_eq!(r.class, ChangeClass::BodyOnly);
 }
 
+/// ENG-1178: the widest access of a routine's `#if` copies follows an edit that adds or removes a
+/// copy, stays on rows the cache gives back, and is on a dependency's rows too.
+fn the_widest_access_follows_edits(mode: MemoryMode) {
+    type Access = Option<&'static str>;
+    let of = |m: &CrossAppProgram, name: &str| -> Vec<(Access, Access)> {
+        (m.resolved.workspace.routines.iter())
+            .filter(|r| r.name == name)
+            .map(|r| (r.written_access(), r.widest_access()))
+            .collect()
+    };
+    let (local, internal) = (Some("local"), Some("internal"));
+    let one = "    local procedure Half()\n    begin\n    end;\n";
+    let two = "#if X\n    local procedure Half()\n    begin\n    end;\n#else\n    procedure Half()\n    begin\n    end;\n#endif\n";
+    let ws = base_ws();
+    ws.write(
+        "Acc.Codeunit.al",
+        &format!("codeunit 50106 \"Acc\"\n{{\n{one}}}\n"),
+    );
+    let a = "    procedure A()\n    begin\n    end;\n";
+    let lib = DEP_LIB.replacen(
+        a,
+        &format!("#if X\n{a}#else\n    internal procedure A()\n    begin\n    end;\n#endif\n"),
+        1,
+    );
+    assert_ne!(lib, DEP_LIB);
+    ws.write_dep(&[("src/DepLib.Codeunit.al", &lib)]);
+    let dep = [(None, None), (internal, None)];
+
+    let mut s = WorkspaceSession::with_mode(mode);
+    let (_, m) = refresh_compared(&mut s, &ws, "cold, one copy");
+    assert_eq!(of(&m, "Half"), [(local, local)]);
+    assert_eq!(of(&m, "A"), dep);
+
+    ws.edit("Acc.Codeunit.al", one, two);
+    let (r, m) = refresh_compared(&mut s, &ws, "a public copy added");
+    assert_eq!(r.class, ChangeClass::Declaration);
+    assert_eq!(of(&m, "Half"), [(local, None), (None, None)]);
+    assert_eq!(of(&m, "A"), dep);
+
+    ws.edit(
+        "Caller.Codeunit.al",
+        "        C.Q();",
+        "        C.Q();\n        C.Q();",
+    );
+    let (r, m) = refresh_compared(&mut s, &ws, "another file's body");
+    assert_eq!(r.class, ChangeClass::BodyOnly);
+    assert_eq!(of(&m, "Half"), [(local, None), (None, None)]);
+    assert_eq!(of(&m, "A"), dep);
+
+    ws.edit("Acc.Codeunit.al", two, one);
+    let (_, m) = refresh_compared(&mut s, &ws, "the public copy removed");
+    assert_eq!(of(&m, "Half"), [(local, local)]);
+}
+
 /// Engine limits B2 (`split_decls`): a change of one file's subscription
 /// starts a split (the other file's routine moves to its own node) and ends
 /// it again. An unchanged file's resolution and rows depend on the split only
@@ -3733,6 +3787,7 @@ in_both_modes!(
     dependency_raiser_and_subscriber_edits,
     event_flow_edge_of_an_unchanged_publisher_moves_under_b,
     duplicate_ids_across_if_arms,
+    the_widest_access_follows_edits,
     a_subscription_change_starts_and_ends_a_split,
     setter_argument_holder_refinement,
     temp_proof_revocation_in_an_unchanged_subscriber,

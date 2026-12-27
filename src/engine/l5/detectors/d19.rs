@@ -95,7 +95,7 @@ pub fn detect_d19(
                 skipped_interface_member += 1;
                 continue;
             }
-            IfaceMember::Unknown if routine.access_modifier.as_deref() != Some("local") => {
+            IfaceMember::Unknown if routine.widest_access() != Some("local") => {
                 skipped_interface_unknown += 1;
                 continue;
             }

@@ -212,7 +212,7 @@ fn hit_stands_over_unknown_base(
     let Some((_, routes)) = hit else {
         return false;
     };
-    if routes_all_build_unsure(routes, build, &from_object.id, graph) {
+    if routes_all_build_unsure(routes, build, &from_object.id, graph, index) {
         return false;
     }
     let binds = |r: &Route| {
@@ -974,6 +974,11 @@ fn select_overload(
                         pick_candidate_with(args, &candidate_params, &|a, p| {
                             interface_binds(graph, index, a, p)
                         })
+                    // ENG-1178: nor one that a build hides from the caller: another overload
+                    // takes the call there (alc 18.0.41).
+                    && !graph
+                        .routines_with_id(visible[picked_idx])
+                        .any(|n| hidden_in_some_build(n, from, graph, index))
                 {
                     let rid0 = visible[picked_idx];
                     return (
@@ -1205,7 +1210,8 @@ fn routine_outside_build(
 /// `build` allows: some node carrying the id has only build conditions ([`build_conditions`],
 /// ENG-652: those its object's presence meets are none) `build` fixes the same way. Only
 /// where the call site in `from` reads the same symbols ([`same_symbols`]); elsewhere only a
-/// copy with no condition left counts.
+/// copy with no condition left counts. ENG-1178: nor does one that a build hides from `from`
+/// ([`hidden_in_some_build`]).
 /// shortcut: `#if`/`#else` copies that together cover every build read as not every build
 /// (both readings, never a false definite answer); fold them if a site needs it.
 pub(crate) fn routine_in_every_build(
@@ -1213,13 +1219,33 @@ pub(crate) fn routine_in_every_build(
     build: &[(String, bool)],
     from: &ObjectNodeId,
     graph: &dyn GraphReads,
+    index: &dyn IndexReads,
 ) -> bool {
     let same = same_symbols(rid, from, graph);
     graph.routines_with_id(rid).any(|n| {
-        build_conditions(n, graph)
-            .iter()
-            .all(|c| same && build.contains(c))
+        !hidden_in_some_build(n, from, graph, index)
+            && build_conditions(n, graph)
+                .iter()
+                .all(|c| same && build.contains(c))
     })
+}
+
+/// ENG-1178: whether some build makes routine `n` `local` (or `internal`, `protected`) and so
+/// hides it from a caller in `from`, which then calls what it would without `n`. Which build is
+/// not kept.
+fn hidden_in_some_build(
+    n: &RoutineNode,
+    from: &ObjectNodeId,
+    graph: &dyn GraphReads,
+    index: &dyn IndexReads,
+) -> bool {
+    matches!(n.access, Access::Varies(narrowest) if !object_access_visible_from(
+        &n.id.object,
+        Some(narrowest.into()),
+        from,
+        graph,
+        index,
+    ))
 }
 
 /// ENG-651: whether routine `rid` exists in no build the call site in `from` allows, judged
@@ -1280,17 +1306,21 @@ fn routine_build_unsure(
 /// shares count as met only where both read the same symbols (one object is one file; else
 /// [`overloads_judged_by_build`]: a dependency app was built once, so its own guards agree).
 /// Overloads that together cover every build (`#if`/`#else`) leave none without one.
+/// ENG-1178: one that a build hides from the caller ([`hidden_in_some_build`]) is absent there;
+/// which build is not kept, so it never counts as covering any.
 fn may_be_absent(
     rids: &[&RoutineNodeId],
     build: &[(String, bool)],
     from: &ObjectNodeId,
     graph: &dyn GraphReads,
+    index: &dyn IndexReads,
 ) -> bool {
+    let hidden = |n: &RoutineNode| hidden_in_some_build(n, from, graph, index);
     // Nearly every routine stands outside every `#if`: answered before any other lookup.
     let unguarded = |rid: &&RoutineNodeId| {
         graph
             .routines_with_id(rid)
-            .any(|n| n.preproc_context.is_empty())
+            .any(|n| n.preproc_context.is_empty() && !hidden(n))
     };
     if rids.is_empty() || rids.iter().any(unguarded) {
         return false;
@@ -1300,7 +1330,7 @@ fn may_be_absent(
     for rid in rids {
         let same = rid.object == *from || overloads_judged_by_build(rid, from, graph);
         all_same &= same;
-        for n in graph.routines_with_id(rid) {
+        for n in graph.routines_with_id(rid).filter(|n| !hidden(n)) {
             let conditions = build_conditions(n, graph);
             if conditions.iter().all(|c| same && build.contains(c)) {
                 return false;
@@ -1331,6 +1361,7 @@ fn routes_all_build_unsure(
     build: &[(String, bool)],
     from: &ObjectNodeId,
     graph: &dyn GraphReads,
+    index: &dyn IndexReads,
 ) -> bool {
     let rids: Option<Vec<&RoutineNodeId>> = routes
         .iter()
@@ -1339,7 +1370,7 @@ fn routes_all_build_unsure(
             _ => None,
         })
         .collect();
-    rids.is_some_and(|rids| may_be_absent(&rids, build, from, graph))
+    rids.is_some_and(|rids| may_be_absent(&rids, build, from, graph, index))
 }
 
 /// ENG-651: whether routine `rid`'s build conditions and a call site's in `from` read the same
@@ -1418,7 +1449,8 @@ pub(crate) fn object_access_visible_from(
     index: &dyn IndexReads,
 ) -> bool {
     match access {
-        Some(Access::Public) => true,
+        // ENG-1178: visible in some build; `may_be_absent` weighs the other.
+        Some(Access::Public | Access::Varies(_)) => true,
         Some(Access::Local) => obj_id == from_object,
         Some(Access::Internal) => internal_visible_across(obj_id.app, from_object.app, graph),
         Some(Access::Protected) => {
@@ -1827,7 +1859,7 @@ fn resolve_in_extendable_scope(
                         .any(|rid| {
                             !routine_outside_call_build(rid, build, &from_object.id, graph)
                                 && (!sure_only
-                                    || !may_be_absent(&[rid], build, &from_object.id, graph))
+                                    || !may_be_absent(&[rid], build, &from_object.id, graph, index))
                                 && object_access_visible_from(
                                     oid,
                                     lookup_routine_access(graph, rid),
@@ -1844,13 +1876,38 @@ fn resolve_in_extendable_scope(
     } else {
         Vec::new()
     };
+    let routes_of = |(oid, tier): &(ObjectNodeId, TrustTier)| {
+        resolve_in_object(
+            oid,
+            *tier,
+            name_lc,
+            arity,
+            &from_object.id,
+            graph,
+            index,
+            surface,
+            args,
+            build,
+        )
+        .map(|(_, r)| r)
+    };
+    // ENG-1178: the same where the overload this call selects may be absent, though the extension
+    // has another one in every build (alc 18.0.41: `Foo(1)` then runs the base's `Foo(Integer)`).
+    // Each candidate for itself: an undecided set holds the one that may be absent, too.
+    let selected_may_be_absent = || {
+        own_extension
+            .iter()
+            .filter_map(|own| routes_of(own))
+            .flatten()
+            .any(|r| routes_all_build_unsure(&[r], build, &from_object.id, graph, index))
+    };
     // ENG-662: an own extension whose only candidates may be absent would have won with them,
     // and loses without them: both readings stand.
     if own_extension_wins
         && base_id.app != from_object.id.app
-        && own_extension.is_empty()
         && candidates.len() > 1
-        && !own_extensions(false).is_empty()
+        && ((own_extension.is_empty() && !own_extensions(false).is_empty())
+            || selected_may_be_absent())
     {
         // ENG-659: with one own extension and one other candidate, both readings are the edge's
         // routes (as `full.rs`'s `table_procedure_hides`); else, or with an unknown route, one
@@ -1861,23 +1918,11 @@ fn resolve_in_extendable_scope(
             .filter(|c| !unsure.iter().any(|o| **o == **c))
             .collect();
         if let ([own], [other]) = (unsure.as_slice(), rest.as_slice()) {
-            let routes_of = |(oid, tier): &(ObjectNodeId, TrustTier)| {
-                resolve_in_object(
-                    oid,
-                    *tier,
-                    name_lc,
-                    arity,
-                    &from_object.id,
-                    graph,
-                    index,
-                    surface,
-                    args,
-                    build,
-                )
-                .map(|(_, r)| r)
-                .filter(|r| !r.iter().any(|x| matches!(x.evidence, Evidence::Unknown(_))))
+            let known = |c: &(ObjectNodeId, TrustTier)| {
+                routes_of(c)
+                    .filter(|r| !r.iter().any(|x| matches!(x.evidence, Evidence::Unknown(_))))
             };
-            if let (Some(mut a), Some(b)) = (routes_of(own), routes_of(other)) {
+            if let (Some(mut a), Some(b)) = (known(own), known(other)) {
                 a.extend(b);
                 // ENG-707: one of the two binds, by the build.
                 mark_two_readings(&mut a, Condition::SomeBuilds);
@@ -2067,7 +2112,9 @@ pub(crate) fn table_scope_takes_bare_name(
         build,
     ) {
         TableScopeOutcome::Resolved(_, routes) => Some(routes.iter().all(|r| match &r.target {
-            RouteTarget::Routine(rid) => routine_in_every_build(rid, build, &from_object.id, graph),
+            RouteTarget::Routine(rid) => {
+                routine_in_every_build(rid, build, &from_object.id, graph, index)
+            }
             _ => true,
         })),
         TableScopeOutcome::Ambiguous => Some(true),
@@ -2434,8 +2481,8 @@ fn is_bare_builtin_or_page_intrinsic(name_lc: &str) -> bool {
 
 /// Whether a table extension in `from_object`'s closure whose target table is not known (none,
 /// or GUID-targeted: `#<guid>#T`, indexed under that string, not `T`) declares `name_lc`: it may
-/// extend any table (ENG-492 sol r2). Its access is not read: the copies of two `#if` arms are
-/// one row with the first arm's access, so a `local` row may stand for a public procedure.
+/// extend any table (ENG-492 sol r2). Its access is not read: whether it may take the call is
+/// not known either way.
 pub(crate) fn unplaced_extension_declares(
     from_object: &ObjectNode,
     name_lc: &str,
@@ -2864,7 +2911,7 @@ fn resolve_in_extension_set(
     let siblings = sibling_extensions(from_object, name_lc, arity, graph, index);
     // A sibling's procedure the caller sees: `local` never, `internal` from its app or a friend.
     let sibling_sees = |rid: &RoutineNodeId| match lookup_routine_access(graph, rid) {
-        Some(Access::Public | Access::Protected) => true,
+        Some(Access::Public | Access::Protected | Access::Varies(_)) => true,
         Some(Access::Internal) => internal_visible_across(rid.object.app, app, graph),
         Some(Access::Local) | None => false,
     };
@@ -2937,7 +2984,7 @@ fn resolve_in_extension_set(
         let params = |rid: &RoutineNodeId| candidate_param_infos_either(rid, graph, index, surface);
         let own_params: Vec<_> = visible
             .iter()
-            .filter(|v| v.2 && !may_be_absent(&[v.0], build, caller, graph))
+            .filter(|v| v.2 && !may_be_absent(&[v.0], build, caller, graph, index))
             .filter_map(|v| params(v.0))
             .collect();
         visible.retain(|v| v.2 || params(v.0).is_none_or(|p| !own_params.contains(&p)));
@@ -3226,7 +3273,7 @@ fn resolve_bare_body(
         // ENG-662 (sol r2 P1): a procedure was found, so a call without parentheses stays a
         // call (`full.rs` keeps a `buildUnsure` site), never a value read to drop.
         let reason = if own_hit.as_ref().is_some_and(|(_, routes)| {
-            routes_all_build_unsure(routes, build, &from_object.id, graph)
+            routes_all_build_unsure(routes, build, &from_object.id, graph, index)
         }) {
             UnknownReason::BuildUnsure
         } else {
@@ -3285,7 +3332,7 @@ fn resolve_bare_body(
     // it, it is set aside (`d`) and the search goes on, as if it were absent.
     let own_unsure = builtin_answers
         && own_hit.as_ref().is_some_and(|(_, routes)| {
-            routes_all_build_unsure(routes, build, &from_object.id, graph)
+            routes_all_build_unsure(routes, build, &from_object.id, graph, index)
         });
     if by_id || (!record_first && with_state == WithState::NoWithProven) {
         if own_unsure {
@@ -3428,8 +3475,13 @@ fn resolve_bare_body(
                             // the same reading the search finds without it, so the pair still
                             // holds every target; it is not opened (that would undo the
                             // Record-method pairs: the global catalog lists nearly every name).
-                            if routes_all_build_unsure(&routes, build, &from_object.id, graph)
-                                && (own_answers || builtin_answers || later_place_answers(step))
+                            if routes_all_build_unsure(
+                                &routes,
+                                build,
+                                &from_object.id,
+                                graph,
+                                index,
+                            ) && (own_answers || builtin_answers || later_place_answers(step))
                             {
                                 d.routes.extend(routes);
                                 true
@@ -4644,7 +4696,7 @@ pub(crate) fn run_by_other_name_binding(
     let sure: Vec<&RoutineNodeId> = fitting
         .iter()
         .copied()
-        .filter(|rid| routine_in_every_build(rid, build, &from_object.id, graph))
+        .filter(|rid| routine_in_every_build(rid, build, &from_object.id, graph, index))
         .collect();
     if sure.len() == fitting.len() {
         return with.unwrap_or(RunBinding::Builtin);
@@ -5592,32 +5644,7 @@ pub(crate) fn resolve_member_with_args(
                     )
                 };
                 match outcome {
-                    // ENG-662: a procedure that may be absent from the call's build leaves the
-                    // instance method below as the other reading (probe J: `SetTableView`).
-                    // ENG-659: both readings are the edge's routes, the procedure's and the
-                    // instance method's, as a Record receiver's are (`full.rs`'s
-                    // `table_procedure_hides`, ENG-173/651). ENG-674: a run method (`SaveAsPdf`,
-                    // `Open`, ..) was weighed against its built-in already, build included
-                    // (`run_by_other_name_binding`): its procedure binding stands.
-                    TableScopeOutcome::Resolved(mut shape, mut routes) => {
-                        // The cheap tests first: the builtin id (a formatted string) only for the
-                        // rare unsure call (cdo-speed: x1.029 build instructions with it first).
-                        if !is_metadata_sensitive_instance_method(*kind, method_lc)
-                            && !run_binding_decides(*kind, method_lc)
-                            && routes_all_build_unsure(&routes, build, &from_object.id, graph)
-                            && let Some(bid) =
-                                object_instance_framework_kind(*kind).and_then(|fk| {
-                                    member_builtin_id(MemberCatalogKind::Framework(&fk), method_lc)
-                                })
-                        {
-                            routes.extend(member_catalog_route(bid).1);
-                            // ENG-707: exactly one of the two binds, by the build; one closed
-                            // set, never the object's own overload set.
-                            mark_two_readings(&mut routes, Condition::SomeBuilds);
-                            shape = DispatchShape::Exact;
-                        }
-                        Some((shape, routes))
-                    }
+                    TableScopeOutcome::Resolved(shape, routes) => Some((shape, routes)),
                     TableScopeOutcome::Ambiguous => {
                         // Genuine >1-visible-candidate ambiguity across
                         // base∪extensions — never fall through to the
@@ -5651,7 +5678,30 @@ pub(crate) fn resolve_member_with_args(
                 )
             };
 
-            if let Some((shape, routes)) = object_dispatch {
+            if let Some((mut shape, mut routes)) = object_dispatch {
+                // ENG-662: a procedure that may be absent from the call's build leaves the
+                // instance method below as the other reading (probe J: `SetTableView`; ENG-1178:
+                // of a query and an XmlPort, too: `Close`, alc 18.0.41).
+                // ENG-659: both readings are the edge's routes, the procedure's and the
+                // instance method's, as a Record receiver's are (`full.rs`'s
+                // `table_procedure_hides`, ENG-173/651). ENG-674: a run method (`SaveAsPdf`,
+                // `Open`, ..) was weighed against its built-in already, build included
+                // (`run_by_other_name_binding`): its procedure binding stands.
+                // The cheap tests first: the builtin id (a formatted string) only for the
+                // rare unsure call (cdo-speed: x1.029 build instructions with it first).
+                if let Some(fk) = object_instance_framework_kind(*kind)
+                    && !is_metadata_sensitive_instance_method(*kind, method_lc)
+                    && !run_binding_decides(*kind, method_lc)
+                    && routes_all_build_unsure(&routes, build, &from_object.id, graph, index)
+                    && let Some(bid) =
+                        member_builtin_id(MemberCatalogKind::Framework(&fk), method_lc)
+                {
+                    routes.extend(member_catalog_route(bid).1);
+                    // ENG-707: exactly one of the two binds, by the build; one closed
+                    // set, never the object's own overload set.
+                    mark_two_readings(&mut routes, Condition::SomeBuilds);
+                    shape = DispatchShape::Exact;
+                }
                 (shape, routes)
             } else {
                 // Method name absent from target object's declared procedures
@@ -5715,7 +5765,7 @@ pub(crate) fn resolve_member_with_args(
                 // ENG-662 (sol r2 P1): as the bare call's.
                 return member_unknown_route(
                     if own.as_ref().is_some_and(|(_, routes)| {
-                        routes_all_build_unsure(routes, build, &from_object.id, graph)
+                        routes_all_build_unsure(routes, build, &from_object.id, graph, index)
                     }) {
                         UnknownReason::BuildUnsure
                     } else {
@@ -5729,7 +5779,7 @@ pub(crate) fn resolve_member_with_args(
                 // that name, as the other reading. ENG-659: both readings are the edge's routes
                 // (as `full.rs`'s `table_procedure_hides`); one with an unknown route stays one
                 // unknown.
-                if routes_all_build_unsure(&routes, build, &from_object.id, graph) {
+                if routes_all_build_unsure(&routes, build, &from_object.id, graph, index) {
                     let base = match resolve_in_extension_base(
                         from_object,
                         method_lc,
@@ -5766,7 +5816,13 @@ pub(crate) fn resolve_member_with_args(
                     // third reading (review r1, sol P1 / Opus P2-3).
                     let other = match base {
                         Some(mut b)
-                            if routes_all_build_unsure(&b, build, &from_object.id, graph) =>
+                            if routes_all_build_unsure(
+                                &b,
+                                build,
+                                &from_object.id,
+                                graph,
+                                index,
+                            ) =>
                         {
                             b.extend(builtin.into_iter().flatten());
                             Some(b)

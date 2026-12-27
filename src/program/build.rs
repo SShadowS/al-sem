@@ -1399,7 +1399,15 @@ fn dedup_routines_preserving_genuine_overloads(routines: &mut Vec<RoutineNode>) 
                 && copies.iter().any(|o| o.return_type != r.return_type);
             let copy_contexts: Vec<&[(String, bool)]> =
                 copies.iter().map(|o| &*o.preproc_context).collect();
-            contexts.push(Some((survivor_context(&copy_contexts), return_disagrees)));
+            // ENG-1178: copies `local` in one arm only: the first arm's access would hide the
+            // routine from, or show it to, every build. An ABI run's are different overloads.
+            let access = if copies.len() == 1 || r.tier == TrustTier::SymbolOnly {
+                r.access
+            } else {
+                Access::of_arms(&copies.iter().map(|o| o.access).collect::<Vec<_>>())
+            };
+            let context = survivor_context(&copy_contexts);
+            contexts.push(Some((context, return_disagrees, access)));
             // Issue #103: the same declaration in two `#if` arms can subscribe
             // to, or publish, different events; the survivor stands for every
             // arm, so it carries the event facts of all of them. Only for the
@@ -1442,8 +1450,9 @@ fn dedup_routines_preserving_genuine_overloads(routines: &mut Vec<RoutineNode>) 
         let ((verdict, context), facts) = decisions
             .next()
             .expect("retain_mut visits each routine exactly once");
-        if let Some((context, return_disagrees)) = context {
+        if let Some((context, return_disagrees, access)) = context {
             survivor.preproc_context = context;
+            survivor.access = access;
             if return_disagrees {
                 survivor.return_type = None;
                 survivor.return_type_id = None;

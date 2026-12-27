@@ -79,7 +79,7 @@ fn routine(id: &str) -> ModelRoutine {
         implicit_field_accesses: Vec::new(),
         variables: RoutineVariables::default(),
         parameters: Vec::new(),
-        access_modifier: None,
+        access: Default::default(),
         return_type: None,
         call_sites: Vec::new(),
         operation_sites: Vec::new(),

@@ -204,12 +204,6 @@ line says so where it was not asked, or where it answered right.
 
 **A wrong `no` that 3.1.0 answers right:**
 
-- A table's method that is `local` in one arm of an `#if` and public in the other (`#if OLD` / `#else`, or an `#if`
-  around the word `local` alone) takes a page's bare call for every build, or for none. `prove` then says `no` to what
-  the page's own method of that name does, or to what the table's does (ENG-1178).
-- A table extension's `Foo(Integer)` in an `#if`, beside another `Foo` of it in every build, still hides the
-  `Foo(Integer)` of a table in another app, so `prove` can say `no` to what the table's does (ENG-1178; not asked of
-  3.1.0).
 - A report extension adds a stored data item whose header is split by an `#if` (`#if X dataitem(J; ..) #else
   dataitem(JJ; ..)`), and the base report has a temporary data item `J` in the other build only. The extension's item
   is then taken for the temporary one, and `prove` says `no` to a write that does reach the table (ENG-667).
@@ -225,6 +219,8 @@ line says so where it was not asked, or where it answered right.
 - Where a call picks an overload by its argument's type, and that overload stands in an `#if` (`#if OLD` around
   `Baz(Code[20])`, beside a `Baz(Text)`), `prove` can say `no` to what the other overload does, though it runs in the
   build without `OLD` (ENG-1179).
+- `C.Run(Rec)` on a codeunit that has its own `Run(X: Variant)` runs the platform's `Run`, and with it the codeunit's
+  `OnRun` (alc 18.0.41). `prove` takes it for a call of the own `Run` and says `no` to what `OnRun` does (ENG-1199).
 
 **`policy check` can pass where `prove` says `unknown`:**
 
@@ -232,6 +228,21 @@ line says so where it was not asked, or where it answered right.
   `requireCoverage: complete`, and not if the rule has `onUnknown: fail-open` (ENG-1126). 3.1.0 passes such a save
   under `partial` and `complete`; it was asked for one in `OnAfterValidate`/`OnBeforeValidate` of a page extension,
   after `Modify` and after `Update(false)`.
+- With an `#if` around the word alone (`#if OLD local #endif procedure`), a rule on `routine.accessModifier` sees a
+  public procedure, though one build makes it `local`; also with `local` in one build and `internal` in the other
+  (ENG-1178).
+
+**A procedure that only one build makes public (its copies stand in the arms of an `#if`):**
+
+- WRONG: the copies spell a parameter's type differently (`Record Customer` and `Record "Customer"`, the table's number,
+  or a namespace in front), one copy is `local`, and another overload takes the call in that build. `prove` says `no` to
+  what that overload does (ENG-1202). Where every copy can be called, it says `unknown` in the cases tried, and `yes`
+  with the same spelling.
+- `alsem diff` can miss that the procedure was removed: it looks at the last copy only (ENG-1202).
+- d13 can report a call that is allowed, if a dependency makes the procedure `internal` in the other build (ENG-1202).
+- d14 can call the procedure dead if the copies spell a parameter's type differently (ENG-1202).
+- One that is `local` in one build and `internal` in the other can count as callable from other apps. The answer is then
+  `unknown` where one that is always `internal` can get `no` (ENG-1178).
 
 ### Fixed (ENG-344: a wrong `no` in what a user's save on a page runs)
 
@@ -294,6 +305,37 @@ table 50100 T
 - A method that exists in every build stays the one firm target. So does one in both arms of an `#if`/`#else`,
   and one under the same `#if` as the call in the same app (files with a `#define` or `#undef` of their own aside).
 - alc 18.0.41 compiled the shapes with and without the symbol; the tests expect what the two bind.
+
+### Fixed (ENG-1178: a method that only one build makes `local` no longer takes or loses a call for every build)
+
+- A table's method can be `local` in one arm of an `#if` and public in the other, or have the `#if` around the word
+  alone:
+
+  ```al
+  #if OLD
+      local
+  #endif
+      procedure Refresh() begin end;
+  ```
+
+  A page's bare `Refresh()` runs the table's method in one build and the page's own in the other. al-sem took the
+  first arm's word for every build, so `prove` gave a firm `no` for what one of the two does. The call now has both
+  targets, each marked `someBuilds`, and `prove` answers `unknown`.
+- The same for a call on a variable or in a `with`: `R.Insert()` and a report's `SaveAsPdf` run the platform's method in
+  the build that hides the own one, and `with R do Refresh()` runs the object's own `Refresh`. `R.Insert()` gives `yes`
+  for the record's table, as for an own `Insert` that one build lacks.
+- The same for a query's or an XmlPort's own procedure named like a platform method, such as `Close` or `SetTableView`,
+  also when the whole procedure stands in an `#if`. The answer is `unknown` as well where only the own procedure can take
+  the arguments.
+- Of two overloads in one table, the better match is no longer the sure target when a build hides it: the other one
+  takes the call there. In a table extension, the same method of a table in another app is a target too.
+- The same for `internal` seen from another app and for `protected` seen from a page. A caller that sees the method in
+  every build keeps the one firm target, such as code in the same table.
+- Where al-sem asks who may call a procedure, the widest access of its `#if` copies counts: `local` and public together
+  are public, `local` and `internal` are `internal`. A copy that said `local` was taken as if every caller were known.
+  `policy check` and the snapshot still show the word a copy is written with, and `public` where the `#if` stands around
+  the word alone.
+- alc 18.0.41 compiled the tests' project with and without the symbol, the app and its dependency each.
 
 ### Fixed (ENG-1177: two wrong `no`s where an `#if` was read as if every build had what is in it)
 

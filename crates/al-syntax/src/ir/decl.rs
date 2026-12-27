@@ -800,7 +800,9 @@ pub struct RoutineDecl {
     /// renders each arg via its expression-info projection.
     pub attributes_parsed: Vec<AttributeIr>,
     /// Access modifier keyword (lowercased: "local"/"internal"/"protected"), or None
-    /// for a public procedure / a trigger. Mirrors the `modifier` field.
+    /// for a public procedure / a trigger. Mirrors the `modifier` field. ENG-1178: where an
+    /// `#if` around the word gives the builds different ones, [`Self::VARIES`] and the
+    /// narrowest; [`Self::widest_access`] reads that as public.
     pub access_modifier: Option<String>,
     /// `true` when this routine's subtree contains a parse error (tree-sitter
     /// `has_error`). Mirrors the legacy `parseIncomplete` / drives the IR-vs-legacy
@@ -896,6 +898,17 @@ impl RoutineRare {
 }
 
 impl RoutineDecl {
+    /// What [`Self::access_modifier`] starts with where the builds differ.
+    pub const VARIES: &'static str = "varies ";
+
+    /// [`Self::access_modifier`], and `None` (public, the widest) where the builds differ.
+    #[must_use]
+    pub fn widest_access(&self) -> Option<String> {
+        self.access_modifier
+            .clone()
+            .filter(|a| !a.starts_with(Self::VARIES))
+    }
+
     #[must_use]
     pub fn return_name(&self) -> Option<&str> {
         self.rare.as_deref()?.return_name.as_deref()
