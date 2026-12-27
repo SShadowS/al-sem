@@ -38,8 +38,8 @@ use crate::engine::l4::query_v5::{RENAMES, inverse, rename_keys};
 use serde_json::{Value, json};
 
 /// The schema version of the default document. 5.1.0: 3.4.0's `conditional` (ENG-762).
-/// 5.2.0: 3.6.0's `errorsForSomeValues` (ENG-345).
-pub const VERSION: &str = "5.2.0";
+/// 5.2.0: 3.6.0's `errorsForSomeValues` (ENG-345). 5.3.0: 3.7.0's `globalTriggers` (ENG-201).
+pub const VERSION: &str = "5.3.0";
 
 /// The 4.x key of a structured candidate list (additive in 4.x).
 const ROWS: &str = "candidateRows";

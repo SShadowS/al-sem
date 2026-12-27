@@ -443,6 +443,38 @@ impl<'m> GlobalTriggers<'m> {
         })
     }
 
+    /// The tables a write to a table not known may be on, where setups tell tables apart: every one
+    /// declared, and a stand-in for each a setup names that no loaded app declares (by number, by
+    /// name, and by both, as one setup's guards may name one table in two ways).
+    pub(crate) fn tables_named_or_declared(&self) -> Vec<TableRef> {
+        let mut out = self.inv.tables.clone();
+        for g in &self.inv.global {
+            let Some(SetupScope::Read { filter, flags }) = &g.setup else {
+                continue;
+            };
+            let named = flags.iter().filter_map(|f| match f {
+                FlagSet::ForTables(tables) => Some(tables),
+                _ => None,
+            });
+            let (mut numbers, mut names) = (vec![None], vec![nameless().name]);
+            for l in filter.iter().chain(named).flatten() {
+                match l {
+                    _ if self.inv.tables.iter().any(|t| l.names(t)) => {}
+                    TableLiteral::Number(n) => numbers.push(Some(*n)),
+                    TableLiteral::Name(n) => names.push(n.clone()),
+                }
+            }
+            for number in numbers {
+                out.extend(names.iter().map(|name| TableRef {
+                    app_guid: String::new(),
+                    number,
+                    name: name.clone(),
+                }));
+            }
+        }
+        out
+    }
+
     /// The `[EventSubscriber]`s the engine could not read that may be on an
     /// event of either channel `want` accepts.
     fn unreadable(

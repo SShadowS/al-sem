@@ -61,6 +61,7 @@
 3 src/engine/l5/explain.rs
 1 src/engine/l5/field_guard.rs
 2 src/engine/l5/field_writers.rs
+3 src/engine/l5/global_writes.rs
 1 src/engine/l5/literal_flow_tests.rs
 2 src/engine/l5/pending_writes.rs
 3 src/engine/l5/prove.rs

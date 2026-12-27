@@ -334,6 +334,8 @@ fn a_symbol_only_app_without_such_a_subscriber_adds_nothing() {
     i.apps
         .push(crate::program::model::table_events::InventoryApp {
             guid: "s".into(),
+            name: "S".into(),
+            version: "1.0.0.0".into(),
             source: false,
             codeunits: 12,
             table_objects: 0,

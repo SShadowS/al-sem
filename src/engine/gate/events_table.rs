@@ -1050,6 +1050,8 @@ mod tests {
         let (s1, s2) = (table("s1", 50300, "S One"), table("s2", 50301, "S Two"));
         let app = |guid: &str| InventoryApp {
             guid: guid.into(),
+            name: guid.into(),
+            version: "1.0.0.0".into(),
             source: false,
             codeunits: 0,
             table_objects: 1,

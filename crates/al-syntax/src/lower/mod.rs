@@ -6628,7 +6628,8 @@ mod tests {
     /// side): fails at "split header" (`(50100, false)`); reverted, passes.
     #[test]
     fn an_object_in_an_if_arm_is_conditional() {
-        let cases: [(&str, &str, &[(i64, bool)]); 5] = [
+        type Case<'a> = (&'a str, &'a str, &'a [(i64, bool)]);
+        let cases: [Case; 5] = [
             (
                 "if/else, namespace",
                 "namespace N;\n#if X\ncodeunit 50100 \"A\" { }\n#else\ncodeunit 50100 \"A\" { }\n#endif\ncodeunit 50101 \"B\" { }\n",
@@ -12418,7 +12419,7 @@ enum 50104 "P Kind"
 "#;
         let af = parse(src);
         assert_eq!(af.parse_status, crate::ir::ParseStatus::Clean);
-        let got: Vec<(&str, Option<i64>, Vec<Option<String>>)> = af.objects[0]
+        let got: Vec<_> = af.objects[0]
             .enum_values
             .iter()
             .map(|v| (v.name.as_str(), v.ordinal, v.caption.clone()))
