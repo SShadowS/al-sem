@@ -86,7 +86,7 @@ pub(crate) fn repo(base: &str) -> Repo {
 }
 
 /// `alsem impact <ws> --base HEAD --no-tests --format json <extra>`.
-fn impact(r: &Repo, extra: &[&str]) -> Value {
+pub(crate) fn impact(r: &Repo, extra: &[&str]) -> Value {
     let out = Command::new(env!("CARGO_BIN_EXE_alsem"))
         .arg("impact")
         .arg(r.ws())

@@ -831,6 +831,8 @@ fn derive_contracts(resolved: &Model) -> CborValue {
         let mut m: IndexMap<String, CborValue> = IndexMap::new();
         m.insert("kind".into(), CborValue::Text("routine".into()));
         m.insert("stableId".into(), CborValue::Text(stable_id.clone()));
+        // ENG-1202: this copy's own word. The `#if` copies of a routine are a fact each under one id, and
+        // `alsem diff` reads them all.
         m.insert(
             "visibility".into(),
             CborValue::Text(map_visibility(r.written_access())),

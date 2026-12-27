@@ -79,7 +79,8 @@ pub fn detect_d13(
             }
 
             let attrs = parse_routine_attributes(&callee.attributes_parsed);
-            if !attrs.internal_proc && callee.written_access() != Some("internal") {
+            // ENG-1202: `internal` in every build; one that a build makes public is called there.
+            if !attrs.internal_proc && callee.widest_access() != Some("internal") {
                 skipped_other += 1;
                 continue;
             }

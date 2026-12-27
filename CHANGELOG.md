@@ -253,11 +253,17 @@ line says so where it was not asked, or where it answered right.
 
 - WRONG: the copies spell a parameter's type differently (`Record Customer` and `Record "Customer"`, the table's number,
   or a namespace in front), one copy is `local`, and another overload takes the call in that build. `prove` says `no` to
-  what that overload does (ENG-1202). Where every copy can be called, it says `unknown` in the cases tried, and `yes`
+  what that overload does (ENG-1179). Where every copy can be called, it says `unknown` in the cases tried, and `yes`
   with the same spelling.
-- `alsem diff` can miss that the procedure was removed: it looks at the last copy only (ENG-1202).
-- d13 can report a call that is allowed, if a dependency makes the procedure `internal` in the other build (ENG-1202).
-- d14 can call the procedure dead if the copies spell a parameter's type differently (ENG-1202).
+- d14 can call the procedure dead if the copies spell a parameter's type differently (ENG-1218).
+- `alsem diff` and `alsem impact` do not know which build a copy belongs to (ENG-1220):
+  - They say nothing when a procedure moves into an `#if` and is then missing in one build, when only the condition of
+    the `#if` changes, or when an `#if` is put around the word `local` alone.
+  - WRONG: a procedure that stood in one arm only gets a `local` copy in another arm, or the condition is turned round
+    and the arms with it, or the copies only move in the file. No build loses anything, but they report
+    `object-accessibility-narrowed`.
+  - Where only one copy is an event, or only one copy of an event loses its attribute or renames a parameter, they can
+    miss it, or report a renamed parameter where there is none.
 - One that is `local` in one build and `internal` in the other can count as callable from other apps. The answer is then
   `unknown` where one that is always `internal` can get `no` (ENG-1178).
 
@@ -299,6 +305,24 @@ line says so where it was not asked, or where it answered right.
 - `alsem impact` and `alsem tests` follow such a call too, so they can name more callers and tests. In `alsem graph`,
   it has an `Open` edge to the object, or to `h:run:report`, `h:run:xmlport` or `h:run:query`; no field changes. Until
   now an `Open` edge from a call always went to such an `h:` node.
+
+### Fixed (ENG-1202: `alsem diff`, `alsem impact` and d13 read the access of every `#if` copy)
+
+A procedure can stand in both arms of an `#if`, public in one and `local` in the other. All three read the last copy's
+access only.
+
+- `alsem diff` and the contract part of `alsem impact` missed that such a procedure was removed when the public copy
+  stood first. They also missed that one build narrowed a procedure, when the narrower copy stood first. Now they
+  compare every copy. Snapshots that an older alsem wrote hold every copy too, so they need not be written again.
+- As many copies as before are compared one by one, in the order of the source. If one build gains the procedure and none
+  loses it, that is `procedure-added`; until now only when it was the last copy that became callable. Where the same
+  words only changed places, `object-accessibility-narrowed` adds: "if the #if condition was turned round too, or the
+  copies only moved, nothing changed". The text output of `alsem impact` only counts these findings, so the remark is
+  in its JSON output.
+- With more or fewer copies than before, a snapshot cannot always settle whether a build lost the procedure, because it
+  does not say which build a copy belongs to. Both commands now name these procedures in one note,
+  `if-copies-undecided`, in their text and JSON output. It is no finding and does not change the exit code.
+- d13 no longer reports a call to another app's procedure that one build makes public.
 
 ### Fixed (ENG-1187: an own procedure no longer takes every call of a platform method's name)
 
