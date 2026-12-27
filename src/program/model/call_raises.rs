@@ -343,10 +343,7 @@ impl<'a> Values<'a> {
     /// Whether ALL calls of the `local` procedure `r` pass a value written in code for parameter
     /// `index`: only its own object can call it. Not so for a procedure no call of which is seen.
     fn parameter(&self, r: &'a ModelRoutine, index: u32, seen: &mut Vec<(&'a str, u32)>) -> Fixed {
-        let local = r
-            .access_modifier
-            .as_deref()
-            .is_some_and(|m| m.eq_fold_identifier("local"));
+        let local = r.widest_access() == Some("local");
         // An event gives its subscriber values no call shows, and a page field's source
         // expression is a call without an edge.
         if !local

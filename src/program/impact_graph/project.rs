@@ -1657,7 +1657,9 @@ impl<'a> Builder<'a> {
                         for o in g.objects.iter() {
                             if impls.contains(&o.id) {
                                 for r in self.routines_of.get(&o.id).into_iter().flatten() {
-                                    if !r.is_trigger && r.access == Access::Public {
+                                    if !r.is_trigger
+                                        && matches!(r.access, Access::Public | Access::Varies(_))
+                                    {
                                         targets.push((Key::Routine(r.id.clone()), Kind::Interface));
                                     }
                                 }

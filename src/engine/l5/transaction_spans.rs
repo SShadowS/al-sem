@@ -311,7 +311,7 @@ pub(crate) fn commit_declarers_of(
     let mut open: HashSet<&str> = HashSet::new();
     for r in routines {
         if r.kind == "procedure"
-            && r.access_modifier.as_deref() == Some("local")
+            && r.widest_access() == Some("local")
             && !model.may_have_unseen_caller(r)
             && !unresolved.may_call(r)
         {

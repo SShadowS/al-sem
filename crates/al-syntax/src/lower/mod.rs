@@ -1835,12 +1835,12 @@ fn access_of(m: RawNode, source: &str) -> Option<String> {
     }
 }
 
-/// The access a `preproc_conditional_modifier` group gives in EVERY build: each
-/// arm's modifier (a nested group's, read the same way), with a missing `#else`
-/// counted as an arm with none (public). When all arms agree, that access; when they
-/// differ, `None`, i.e. public, the widest, since `local`, `protected` and `internal`
-/// do not order into one widest restricted access (GRM-04).
-fn widest_access(group: RawNode, source: &str) -> Option<String> {
+/// The access a `preproc_conditional_modifier` group gives: each arm's modifier (a
+/// nested group's, read the same way), with a missing `#else` counted as an arm with
+/// none (public). When all arms agree, that access; when they differ, `varies` and the
+/// narrowest of them (ENG-1178). `internal` and `protected` do not order, so beside
+/// each other they count as `local`.
+fn access_of_arms(group: RawNode, source: &str) -> Option<String> {
     let mut arms: Vec<Option<String>> = Vec::new();
     let mut cur: Option<Option<String>> = None;
     let mut has_else = false;
@@ -1854,15 +1854,24 @@ fn widest_access(group: RawNode, source: &str) -> Option<String> {
             }
             RawKind::PreprocEndif => arms.extend(cur.take()),
             RawKind::ProcedureModifier => cur = Some(access_of(c, source)),
-            RawKind::PreprocConditionalModifier => cur = Some(widest_access(c, source)),
+            RawKind::PreprocConditionalModifier => cur = Some(access_of_arms(c, source)),
             _ => {}
         }
     }
     if !has_else {
         arms.push(None);
     }
-    let first = arms.first().cloned().flatten();
-    arms.iter().all(|a| *a == first).then_some(first).flatten()
+    if arms.iter().all(|a| *a == arms[0]) {
+        return arms.swap_remove(0);
+    }
+    let has = |word: &str| arms.iter().flatten().any(|a| a.ends_with(word));
+    let narrowest = match (has("internal"), has("protected")) {
+        _ if has("local") => "local",
+        (true, true) => "local",
+        (true, false) => "internal",
+        (false, _) => "protected",
+    };
+    Some(format!("{}{narrowest}", RoutineDecl::VARIES))
 }
 
 /// How many arms open a split table field: its own headers (`id`s) plus those of its
@@ -4371,9 +4380,9 @@ fn lower_routine<'t>(
     // Access modifier (`local`/`internal`/`protected`); None = public / trigger.
     // GRM-04 (grammar v5.3.0): an `#if` group around the modifier
     // (`preproc_conditional_modifier`, an unfielded child like the return clause's
-    // group) leaves `procedure.modifier` absent. Its consumers read `local` as "every
-    // caller is in this object" (closed-world temp, d32), so the read is the WIDEST
-    // access a build can give ([`widest_access`]), never one arm's: one arm's
+    // group) leaves `procedure.modifier` absent. Consumers that read `local` as "every
+    // caller is in this object" (closed-world temp, d32) take the WIDEST access a build
+    // can give ([`RoutineDecl::widest_access`]), never one arm's: one arm's
     // `local` under another build's `public` would prove a closed world that build
     // does not have (review GRM-04, Fable). Not part of `signature_varies` (ENG-80):
     // that marks a call SIGNATURE one build may not have; the `SyntaxIssue` records it.
@@ -4384,13 +4393,13 @@ fn lower_routine<'t>(
             .find(|c| c.kind() == RawKind::PreprocConditionalModifier && in_arm(*c))
             .and_then(|group| {
                 issues.push(SyntaxIssue {
-                    message: "`#if` around a procedure's access modifier — the widest \
-                              access a build gives is read (public when the arms differ \
-                              or one is empty)"
+                    message: "`#if` around a procedure's access modifier — where the arms \
+                              differ (an empty one is public), the procedure's access \
+                              depends on the build"
                         .to_string(),
                     origin: origin_of(group),
                 });
-                widest_access(group, source)
+                access_of_arms(group, source)
             }),
     };
 

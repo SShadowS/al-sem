@@ -374,13 +374,8 @@ pub fn evaluate_field(def: &PredicateFieldDef, ctx: &FieldEvalContext) -> FieldV
         "routine.name" => FieldValue::KnownStr(ctx.routine.name.clone()),
         "routine.kind" => FieldValue::KnownStr(ctx.routine.kind.clone()),
         "routine.accessModifier" => {
-            // Absent/None means AL default ("public").
-            let am = ctx
-                .routine
-                .access_modifier
-                .clone()
-                .unwrap_or_else(|| "public".to_string());
-            FieldValue::KnownStr(am)
+            // None means AL default ("public"). The rule speaks of the declaration's word.
+            FieldValue::KnownStr(ctx.routine.written_access().unwrap_or("public").to_string())
         }
         "object.name" => match object_of(ctx) {
             Some(o) => FieldValue::KnownStr(o.name.clone()),

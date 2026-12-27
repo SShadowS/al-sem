@@ -8786,7 +8786,7 @@ mod step4_tests {
         let t = base.ws_routines().iter().find(|r| r.id == touch).unwrap();
         assert_eq!(t.kind, "procedure", "precondition: Touch's kind");
         assert_eq!(
-            t.access_modifier.as_deref(),
+            t.widest_access(),
             Some("local"),
             "precondition: Touch is local"
         );

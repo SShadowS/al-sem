@@ -2048,7 +2048,7 @@ fn with_frame(
         let build = file.ir.preproc_context(site.expr);
         let in_every_build = routes.iter().all(|x| match &x.target {
             RouteTarget::Routine(rid) => crate::program::resolve::resolver::routine_in_every_build(
-                rid, build, &from.id, graph,
+                rid, build, &from.id, graph, index,
             ),
             _ => true,
         });
@@ -2297,13 +2297,14 @@ fn table_procedure_hides(
     build: &[(String, bool)],
     from: &ObjectNodeId,
     graph: &dyn GraphReads,
+    index: &dyn IndexReads,
 ) -> bool {
     !routes.is_empty()
         && routes.iter().all(|r| {
             let types: Vec<String> = match &r.target {
                 RouteTarget::Routine(id)
                     if !crate::program::resolve::resolver::routine_in_every_build(
-                        id, build, from, graph,
+                        id, build, from, graph, index,
                     ) =>
                 {
                     return false;
@@ -2893,7 +2894,7 @@ fn resolve_call_site_obligation(
                     if crate::program::resolve::platform_record_fit::platform_can_take(
                         &method_lc, &facts,
                     ) == Some(crate::program::resolve::platform_record_fit::Fit::May)
-                        && !table_procedure_hides(&r, &method_lc, build, &obj_node.id, graph)
+                        && !table_procedure_hides(&r, &method_lc, build, &obj_node.id, graph, index)
                     {
                         // ENG-707: exactly one of the two binds, never both: by the build when
                         // the procedure is not in every build of the call (ENG-651), else by the
@@ -2905,6 +2906,7 @@ fn resolve_call_site_obligation(
                                     build,
                                     &obj_node.id,
                                     graph,
+                                    index,
                                 )
                             }
                             _ => true,
@@ -3660,7 +3662,7 @@ fn resolve_call_site_obligation(
                 let cannot =
                     crate::program::resolve::platform_record_fit::platform_can_take(&op_lc, &facts)
                         == Some(crate::program::resolve::platform_record_fit::Fit::Cannot)
-                        || table_procedure_hides(&user, &op_lc, build, &obj_node.id, graph);
+                        || table_procedure_hides(&user, &op_lc, build, &obj_node.id, graph, index);
                 facts_out.rare_mut().table_procedure = user;
                 if cannot {
                     // Only the procedure runs: the site is an ordinary call to it (its edge holds
@@ -4593,7 +4595,7 @@ pub(crate) fn resolve_file_obligations(
                     let in_every_build = |r: &Route| match &r.target {
                         RouteTarget::Routine(rid) => obj_node_opt.is_some_and(|o| {
                             crate::program::resolve::resolver::routine_in_every_build(
-                                rid, build, &o.id, graph,
+                                rid, build, &o.id, graph, index,
                             ) || in_own_copy(rid)
                         }),
                         _ => true,

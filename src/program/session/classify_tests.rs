@@ -64,6 +64,29 @@ fn signature_and_return_type_changes_change_the_projection() {
     }
 }
 
+/// ENG-1178: the access word of one `#if` arm alone changes it, and so does taking it away.
+#[test]
+fn the_access_word_of_one_arm_changes_the_projection() {
+    let word = |w: &str| {
+        BASE.replace(
+            "    procedure Q()",
+            &format!("#if OLD\n    {w}\n#endif\n    procedure Q()"),
+        )
+    };
+    let all = [
+        BASE.to_string(),
+        BASE.replace("    procedure Q()", "    local procedure Q()"),
+        word("local"),
+        word("internal"),
+        word("protected"),
+    ];
+    for (i, a) in all.iter().enumerate() {
+        for b in &all[i + 1..] {
+            assert_ne!(proj(a), proj(b), "{a}\n{b}");
+        }
+    }
+}
+
 /// A routine repeated (multiplicity) changes it.
 #[test]
 fn a_duplicate_declaration_changes_the_projection() {

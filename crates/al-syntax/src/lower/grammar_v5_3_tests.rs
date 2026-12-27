@@ -88,29 +88,31 @@ fn a_paren_split_reads_the_first_arm_as_the_last_arguments() {
 }
 
 /// `#if` around a procedure's access modifier (`preproc_conditional_modifier`): the
-/// WIDEST access a build gives, since `local` is read as "every caller is in this
-/// object": the arms' common access when all agree (a nested group's arms too), else
-/// public, which is also the answer when there is no `#else` (an empty arm).
+/// arms' common access when all agree (a nested group's arms too), else that it varies and the
+/// narrowest (ENG-1178; no `#else`: an empty, public arm). `widest_access` reads that as
+/// public, since `local` means "every caller is in this object".
 ///
 /// DISCRIMINATIONS: the group not read (`arm_field(Modifier)` only) -> C and D are
-/// `None`; the widest rule reduced to the first arm (`arms.first()` returned
+/// `None`; the rule reduced to the first arm (`arms.first()` returned
 /// directly) -> A reads `internal` and B `local`.
 #[test]
-fn a_modifier_group_gives_the_widest_access() {
+fn a_modifier_group_gives_its_arms_access() {
     let af = parse(
-        "codeunit 50101 G\n{\n#if V16\n    internal\n#endif\n    procedure A()\n    begin\n    end;\n\n#if V17\n    local\n#else\n    internal\n#endif\n    procedure B()\n    begin\n    end;\n\n#if V18\n    local\n#else\n    local\n#endif\n    procedure C()\n    begin\n    end;\n\n#if V19\n    local\n#else\n#if V20\n    local\n#else\n    local\n#endif\n#endif\n    procedure D()\n    begin\n    end;\n}\n",
+        "codeunit 50101 G\n{\n#if V16\n    internal\n#endif\n    procedure A()\n    begin\n    end;\n\n#if V17\n    local\n#else\n    internal\n#endif\n    procedure B()\n    begin\n    end;\n\n#if V18\n    local\n#else\n    local\n#endif\n    procedure C()\n    begin\n    end;\n\n#if V19\n    local\n#else\n#if V20\n    local\n#else\n    local\n#endif\n#endif\n    procedure D()\n    begin\n    end;\n\n#if V21\n    protected\n#else\n    internal\n#endif\n    procedure E()\n    begin\n    end;\n\n#if V22\n    protected\n#else\n#if V23\n    protected\n#endif\n#endif\n    procedure F()\n    begin\n    end;\n}\n",
     );
-    let modifier = |name: &str| {
-        af.objects[0]
-            .routines
-            .iter()
-            .find(|r| r.name == name)
-            .and_then(|r| r.access_modifier.clone())
+    let routine = |name: &str| {
+        let r = af.objects[0].routines.iter().find(|r| r.name == name);
+        let r = r.unwrap();
+        (r.access_modifier.clone(), r.widest_access())
     };
-    assert_eq!(modifier("A"), None, "no #else: public in one build");
-    assert_eq!(modifier("B"), None, "local vs internal: public, the widest");
-    assert_eq!(modifier("C").as_deref(), Some("local"), "every arm local");
-    assert_eq!(modifier("D").as_deref(), Some("local"), "nested arms agree");
+    let varies = |narrowest: &str| (Some(format!("varies {narrowest}")), None);
+    let local = || (Some("local".to_string()), Some("local".to_string()));
+    assert_eq!(routine("A"), varies("internal"), "no #else: public");
+    assert_eq!(routine("B"), varies("local"), "local vs internal");
+    assert_eq!(routine("C"), local(), "every arm local");
+    assert_eq!(routine("D"), local(), "nested arms agree");
+    assert_eq!(routine("E"), varies("local"), "neither is the narrower");
+    assert_eq!(routine("F"), varies("protected"), "a nested arm varies");
 }
 
 /// A part/usercontrol header chosen per `#if` arm (`preproc_split_part`): every

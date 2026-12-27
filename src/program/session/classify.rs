@@ -323,12 +323,17 @@ impl Classify for TrustTier {
 
 impl Classify for Access {
     fn classify(&self, h: &mut ProjectionHasher) {
-        h.tag(match self {
+        let tag = match self {
             Access::Public => 0,
             Access::Local => 1,
             Access::Internal => 2,
             Access::Protected => 3,
-        });
+            Access::Varies(narrowest) => {
+                h.tag(4);
+                return Access::from(*narrowest).classify(h);
+            }
+        };
+        h.tag(tag);
     }
 }
 

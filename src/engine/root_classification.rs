@@ -362,7 +362,7 @@ fn kinds_for(routine: &ModelRoutine, object: &ModelObject) -> Vec<String> {
             .attributes_parsed
             .iter()
             .any(|a| a.name.fold_identifier() == "test"),
-        default_access: routine.access_modifier.is_none(),
+        default_access: routine.widest_access().is_none(),
     });
     root_kinds_of_mask(mask).map(str::to_string).collect()
 }
@@ -1048,7 +1048,7 @@ fn overlay_config_roots(
             seen.iter().any(|k| k == kind)
                 || kind == "public-procedure"
                     && winner.kind != "trigger"
-                    && winner.access_modifier.is_none()
+                    && winner.widest_access().is_none()
         };
         let not_shown: Vec<String> = canonical_kinds(&cfg_kind_set)
             .into_iter()
@@ -1266,7 +1266,7 @@ mod tests {
     use super::*;
     use crate::program::attributes::AttributeInfo;
     use crate::program::body::features::PAnchor;
-    use crate::program::model::workspace::RoutineVariables;
+    use crate::program::model::workspace::{RoutineAccess, RoutineVariables};
 
     /// The kinds the AST pass derives. A8 asserts the union of `classify_roots`
     /// over the witness workspace EQUALS this; A9 asserts `ROOT_KIND_VALUES` minus
@@ -1362,7 +1362,7 @@ mod tests {
             implicit_field_accesses: Vec::new(),
             variables: RoutineVariables::default(),
             parameters: Vec::new(),
-            access_modifier: None,
+            access: Default::default(),
             return_type: None,
             call_sites: Vec::new(),
             operation_sites: Vec::new(),
@@ -1540,7 +1540,7 @@ mod tests {
     fn non_trigger_routine_with_action_anchor_is_not_page_action() {
         // The `routine.kind == "trigger"` gate still holds: a procedure that
         // happens to carry an action-shaped anchor gets neither trigger-page nor
-        // page-action. It is left `access_modifier: None` so it IS still
+        // page-action. Its access is left public so it IS still
         // classified (as public-procedure) — otherwise the absence assertion
         // below would be vacuous.
         let obj = object("app/Page/50100", "Page");
@@ -1809,7 +1809,7 @@ mod tests {
         let named = |id: &str, obj: &str, kind: &str, name: &str, access: Option<&str>| {
             let mut r = routine(id, obj, kind);
             r.name = name.to_string();
-            r.access_modifier = access.map(str::to_string);
+            r.access = RoutineAccess::new(access);
             r
         };
         let ws = workspace(
@@ -1911,7 +1911,7 @@ mod tests {
         let mut obj = object("app/Page/50100", "Page");
         obj.page_type = Some("Card".to_string());
         let mut plain = routine("r1", "app/Page/50100", "procedure");
-        plain.access_modifier = Some("local".to_string());
+        plain.access = RoutineAccess::new(Some("local"));
         let mut action = routine("r2", "app/Page/50100", "trigger");
         action.enclosing_member_range = Some(anchor("action_declaration"));
         let ws = workspace(vec![obj], vec![plain, action]);
@@ -1989,7 +1989,7 @@ mod tests {
     #[test]
     fn a_kind_is_checked_without_a_kind_from_the_source() {
         let mut local = routine("r1", "app/Codeunit/50100", "procedure");
-        local.access_modifier = Some("local".to_string());
+        local.access = RoutineAccess::new(Some("local"));
         let mut test = routine("r2", "app/Codeunit/50100", "procedure");
         test.attributes_parsed = vec![AttributeInfo {
             name: "Test".to_string(),

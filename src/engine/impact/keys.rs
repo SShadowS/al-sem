@@ -138,7 +138,9 @@ use crate::program::model::workspace::{Model, ModelRoutine};
 /// take is undecided, so a routine's effects may grow and its coverage may become partial.
 /// 39 (ENG-1177): a procedure, trigger or `#pragma implicitwith` in an `#if` that was read as in
 /// every build is only in its own, so a bare call may be open and a routine's effects may grow or shrink.
-pub const SUMMARY_SCHEMA: u32 = 39;
+/// 40 (ENG-1178): a call to a procedure that one build makes `local`, `internal` or `protected` keeps
+/// its other target, so a routine's effects may grow and its coverage may become partial.
+pub const SUMMARY_SCHEMA: u32 = 40;
 
 /// One own site of a key.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

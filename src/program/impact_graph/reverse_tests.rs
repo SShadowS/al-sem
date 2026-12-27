@@ -693,6 +693,15 @@ fn root_kinds_equal_the_models_classification() {
          trigger OnPreReport()\n    begin\n    end;\n}\n",
     );
     assert_eq!(check_root_kinds(ws.path()), 3);
+    // ENG-1178: public in one build is an entry, in both readings: the word alone in an `#if`, and
+    // two copies, the first `local`.
+    write(
+        "W.al",
+        "codeunit 50105 \"K Word\"\n{\n#if OLD\n    local\n#endif\n    procedure P()\n    begin\n    end;\n\n\
+         #if OLD\n    local procedure Q()\n#else\n    procedure Q()\n#endif\n    begin\n    end;\n\n\
+         #if OLD\n    local procedure R()\n    begin\n    end;\n#else\n    procedure R()\n    begin\n    end;\n#endif\n}\n",
+    );
+    assert_eq!(check_root_kinds(ws.path()), 6);
 }
 
 /// Compares the graph's kinds with the model's; the number of routines compared.

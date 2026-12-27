@@ -235,7 +235,7 @@ impl<'a> UnresolvedCalls<'a> {
     /// Whether one of them may call `r`: only code of its own object calls a `local` routine. By name
     /// alone: an `#if` can change a call's arguments or a routine's parameters.
     pub(crate) fn may_call(&self, r: &ModelRoutine) -> bool {
-        let local = r.access_modifier.as_deref() == Some("local");
+        let local = r.widest_access() == Some("local");
         let may_name = |object: &str| !local || object == r.object_id;
         self.unknown_from.iter().any(|&o| may_name(o))
             || self
@@ -320,7 +320,7 @@ pub fn expected_temp_params(
         else {
             return true;
         };
-        let local = r.access_modifier.as_deref() == Some("local");
+        let local = r.widest_access() == Some("local");
         let has_expressions = matches!(
             o.object_type.as_str(),
             "Page" | "PageExtension" | "Report" | "ReportExtension" | "XmlPort"
@@ -843,7 +843,7 @@ pub fn prove_closed_world_temp_params(
     // Candidate queries: every PD param record variable on a `local` procedure.
     let mut queries: Vec<(String, u32)> = Vec::new();
     for r in routines {
-        if r.kind != "procedure" || r.access_modifier.as_deref() != Some("local") {
+        if r.kind != "procedure" || r.widest_access() != Some("local") {
             continue;
         }
         for rv in &r.record_variables {
@@ -922,7 +922,7 @@ fn prove_inner(
     if r.kind != "procedure" {
         return false;
     }
-    if r.access_modifier.as_deref() != Some("local") {
+    if r.widest_access() != Some("local") {
         return false;
     }
     if env.entry_points.contains(rid) {

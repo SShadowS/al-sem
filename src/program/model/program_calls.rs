@@ -950,7 +950,7 @@ fn drop_events_of_temporary_params(
             .filter(|e| e.dispatch_kind == DispatchKind::TableEvent)
             .filter_map(|e| {
                 let r = &routines[e.from_ix.get()];
-                if r.kind != "procedure" || r.access_modifier.as_deref() != Some("local") {
+                if r.kind != "procedure" || r.widest_access() != Some("local") {
                     return None;
                 }
                 let to = e.to.as_deref()?;

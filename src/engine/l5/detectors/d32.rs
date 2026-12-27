@@ -6,7 +6,7 @@
 //! Port of al-sem `src/detectors/d32-constant-boolean-parameter.ts`.
 //!
 //! Tight scope (mirrors al-sem):
-//!  - `access_modifier == Some("local")` only — public/internal/protected
+//!  - `local` in every build only — public/internal/protected
 //!    procedures may have callers outside the workspace; non-local stay out.
 //!  - `kind == "procedure"` only — triggers and event subscribers have
 //!    publisher-dictated signatures; flattening is not an option.
@@ -160,8 +160,8 @@ pub fn detect_d32(
         if callee.kind != "procedure" {
             continue;
         }
-        // access_modifier == Some("local") only.
-        if callee.access_modifier.as_deref() != Some("local") {
+        // `local` in every build only: all its callers are in its object.
+        if callee.widest_access() != Some("local") {
             skipped_non_local += 1;
             continue;
         }

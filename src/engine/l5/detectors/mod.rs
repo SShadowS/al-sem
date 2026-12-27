@@ -585,7 +585,7 @@ pub(crate) fn owner_is_judged(
     if resolved.may_have_unseen_caller(routine) {
         return false;
     }
-    let access = routine.access_modifier.as_deref();
+    let access = routine.widest_access();
     let closed = access == Some("local")
         || (access == Some("internal")
             && !ctx.internal_reachable_externally(routine)
@@ -603,7 +603,7 @@ pub(crate) fn internal_interface_member(
     ctx: &DetectorContext,
     implements_member: &impl Fn(Option<&ModelObject>, &ModelRoutine) -> IfaceMember,
 ) -> IfaceMember {
-    if r.access_modifier.as_deref() == Some("internal") {
+    if r.widest_access() == Some("internal") {
         implements_member(ctx.declaring.of(r), r)
     } else {
         IfaceMember::No
@@ -755,8 +755,7 @@ fn dependency_may_run_by(
             || crate::program::attributes::find_attribute(&r.attributes_parsed, "EventSubscriber")
                 .is_some()
             || object.is_none()
-            || (r.access_modifier.as_deref() != Some("local")
-                && member(object, r) != IfaceMember::No)
+            || (r.widest_access() != Some("local") && member(object, r) != IfaceMember::No)
     }
 }
 

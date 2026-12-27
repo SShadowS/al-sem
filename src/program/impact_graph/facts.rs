@@ -293,7 +293,7 @@ pub fn extract_source_facts(
                                     .attributes_parsed
                                     .iter()
                                     .any(|a| a.name.fold_identifier() == "test"),
-                                default_access: routine.access_modifier.is_none(),
+                                default_access: routine.widest_access().is_none(),
                             },
                         )
                     };

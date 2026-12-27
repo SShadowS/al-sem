@@ -1781,7 +1781,7 @@ pub(crate) fn always_handed_temporary<'a>(
         .collect();
     let unresolved = UnresolvedCalls::among(own(), &resolved, &model.calls.platform_sites);
     let unseen = |r: &ModelRoutine| {
-        let all_seen = r.access_modifier.as_deref() == Some("local")
+        let all_seen = r.widest_access() == Some("local")
             && !callers_left_out.contains(&r.id)
             && !from_split.contains(r.id.as_str())
             && !unresolved.may_call(r)
@@ -1922,7 +1922,7 @@ impl HandedRecords {
                 || varying.may_call(r)
                 || unresolved.may_call(r)
                 || model.may_have_unseen_caller(r)
-                || (any_lost && r.access_modifier.as_deref() != Some("local"))
+                || (any_lost && r.widest_access() != Some("local"))
         };
         // A dependency may also run a workspace routine, through an interface: its call is not read,
         // or it ships no source at all.
@@ -1950,7 +1950,7 @@ impl HandedRecords {
         };
         // ... and another app what is not closed to it (as `detectors::owner_is_judged`).
         let implements_member = crate::engine::l5::detectors::interface_member_test(ws);
-        let by_another_app = |r: &ModelRoutine| match r.access_modifier.as_deref() {
+        let by_another_app = |r: &ModelRoutine| match r.widest_access() {
             Some("local") => false,
             Some("internal") => {
                 let app = r.app_guid.to_ascii_lowercase();
