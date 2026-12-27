@@ -41,9 +41,10 @@ pub const ENTRY_SCHEMA: &str = "al-sem.impact-base";
 /// or a call by other rules, so an entry with the old calls is not served. 8 since ENG-1174:
 /// an undecided call that may run a report, XMLport or query reaches those objects' triggers.
 /// 9 since ENG-1034 and ENG-1176: a name that a field or query column of a file with a parse
-/// error would take is undecided. The
-/// folder stays `v2`: the version is in the key, and the bounds prune the old entries.
-pub const ENTRY_VERSION: u32 = 9;
+/// error would take is undecided. 10 since ENG-1175: a bare call that a method inside an `#if`
+/// takes in some builds only keeps its other target. The folder stays `v2`: the version is in
+/// the key, and the bounds prune the old entries.
+pub const ENTRY_VERSION: u32 = 10;
 /// The namespace under `~/.al-sem/`.
 pub const NAMESPACE: &str = "cache/impact-base/v2";
 /// Overrides the folder (tests, probes).

@@ -288,6 +288,7 @@ mod cli_eng1113_runtime_package_attributes;
 mod cli_eng1132_table_and_extension_number;
 mod cli_eng1138_subscriber_called_directly;
 mod cli_eng1174_undecided_run_callers;
+mod cli_eng1175_one_build_method;
 mod cli_eng12_record_ops;
 mod cli_eng131_event_fold;
 mod cli_eng131_grouping_fold;

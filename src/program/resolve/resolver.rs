@@ -1274,23 +1274,72 @@ fn routine_build_unsure(
     !overloads_judged_by_build(rid, from, graph) && routine_outside_build(rid, build, graph)
 }
 
-/// ENG-662: whether a hit's every route is to a routine that may be absent from the call's
-/// build ([`routine_build_unsure`]). Such a hit answers the call only where nothing else would
+/// ENG-1175: whether some build the call site's context `build` allows has none of `rids`
+/// (candidates the caller sees): a table's `Refresh` under a plain `#if OLD` leaves a page's
+/// bare `Refresh()` to the page's own without `OLD` (alc 18.0.41). The conditions the call
+/// shares count as met only where both read the same symbols (one object is one file; else
+/// [`overloads_judged_by_build`]: a dependency app was built once, so its own guards agree).
+/// Overloads that together cover every build (`#if`/`#else`) leave none without one.
+fn may_be_absent(
+    rids: &[&RoutineNodeId],
+    build: &[(String, bool)],
+    from: &ObjectNodeId,
+    graph: &dyn GraphReads,
+) -> bool {
+    // Nearly every routine stands outside every `#if`: answered before any other lookup.
+    let unguarded = |rid: &&RoutineNodeId| {
+        graph
+            .routines_with_id(rid)
+            .any(|n| n.preproc_context.is_empty())
+    };
+    if rids.is_empty() || rids.iter().any(unguarded) {
+        return false;
+    }
+    let mut contexts = Vec::new();
+    let mut all_same = true;
+    for rid in rids {
+        let same = rid.object == *from || overloads_judged_by_build(rid, from, graph);
+        all_same &= same;
+        for n in graph.routines_with_id(rid) {
+            let conditions = build_conditions(n, graph);
+            if conditions.iter().all(|c| same && build.contains(c)) {
+                return false;
+            }
+            if !(same && al_syntax::ir::preproc_contradicts(&conditions, build)) {
+                contexts.push((same, conditions));
+            }
+        }
+    }
+    let open: Vec<Vec<&(String, bool)>> = contexts
+        .iter()
+        .map(|(same, c)| c.iter().filter(|c| !(*same && build.contains(c))).collect())
+        .collect();
+    // Two objects' files may set a symbol apart, so their conditions are weighed together only
+    // where the symbols are the same.
+    let together = all_same || rids.iter().all(|r| r.object == rids[0].object);
+    !(together && crate::program::build::covers_every_build(&open))
+}
+
+/// ENG-662: whether a hit's every route is to a routine, and the call's build may have none of
+/// them ([`may_be_absent`]). Such a hit answers the call only where nothing else would
 /// if it were absent: alc 18.0.41 (probes I/I2, engine-notes/eng662) binds the dependency's
 /// `P` or the platform's `Count` when the declaring file's own `#define` leaves the routine
 /// out, and the routine when it keeps it, and the engine does not read that `#define`
-/// (ENG-660). Where something else would answer, the call reads unknown.
+/// (ENG-660). Where something else would answer, both readings count.
 fn routes_all_build_unsure(
     routes: &[Route],
     build: &[(String, bool)],
     from: &ObjectNodeId,
     graph: &dyn GraphReads,
 ) -> bool {
-    !routes.is_empty()
-        && routes.iter().all(|r| {
-            matches!(&r.target, RouteTarget::Routine(rid)
-                if routine_build_unsure(rid, build, from, graph))
+    let rids: Option<Vec<&RoutineNodeId>> = routes
+        .iter()
+        .map(|r| match &r.target {
+            RouteTarget::Routine(rid) => Some(rid),
+            _ => None,
         })
+        .collect();
+    rids.is_some_and(|rids| may_be_absent(&rids, build, from, graph))
 }
 
 /// ENG-651: whether routine `rid`'s build conditions and a call site's in `from` read the same
@@ -1778,7 +1827,7 @@ fn resolve_in_extendable_scope(
                         .any(|rid| {
                             !routine_outside_call_build(rid, build, &from_object.id, graph)
                                 && (!sure_only
-                                    || !routine_build_unsure(rid, build, &from_object.id, graph))
+                                    || !may_be_absent(&[rid], build, &from_object.id, graph))
                                 && object_access_visible_from(
                                     oid,
                                     lookup_routine_access(graph, rid),
@@ -1840,8 +1889,12 @@ fn resolve_in_extendable_scope(
             vec![unresolved_route(UnknownReason::BuildUnsure)],
         );
     }
+    // ENG-1175: the one sure own extension wins only if no other one of the app may take the call:
+    // alc 18.0.41 runs an `#if`-guarded `Foo(Boolean)` of extension B for `Foo(true)`, beside
+    // extension A's `Foo(Integer)`.
     let candidates: Vec<&(ObjectNodeId, TrustTier)> = if let [own] = own_extension.as_slice()
         && base_id.app != from_object.id.app
+        && own_extensions(false).len() == 1
     {
         vec![**own]
     } else {
@@ -2470,10 +2523,12 @@ pub fn resolve_bare(
 /// returns: the same places in the same order as the call search, the dataitem's table and the
 /// object's implicit `with` included (ENG-595). A platform function is no answer when a scope
 /// before it could not be searched (`scope_complete`, review sol finding 6c): the readers type
-/// a value by the answer, and the platform's type would be a guess there.
+/// a value by the answer, and the platform's type would be a guess there. `function` is the
+/// call's name in `file`: its `#if`s are the call's (ENG-1175).
 #[allow(clippy::too_many_arguments)] // `resolve_bare`'s inputs plus the routine and its file.
 pub(crate) fn resolve_bare_in_routine(
     file: &al_syntax::ir::AlFile,
+    function: al_syntax::ir::ExprId,
     routine: &al_syntax::ir::RoutineDecl,
     from_object: &ObjectNode,
     name_lc: &str,
@@ -2500,7 +2555,7 @@ pub(crate) fn resolve_bare_in_routine(
         surface,
         with_state,
         &[],
-        &[],
+        file.ir.preproc_context(function),
         &places,
         &mut scope_complete,
     );
@@ -2877,12 +2932,12 @@ fn resolve_in_extension_set(
         visible.retain(|v| !overload_outside_call_build(v.0, build, caller, graph));
     }
     // The own object's procedure hides another place's with the same parameters. ENG-653 (sol
-    // r1): only one sure to be in the call's build (`routine_build_unsure`) hides.
+    // r1): only one sure to be in the call's build (`may_be_absent`, ENG-1175) hides.
     if visible.iter().any(|v| v.2) && visible.iter().any(|v| !v.2) {
         let params = |rid: &RoutineNodeId| candidate_param_infos_either(rid, graph, index, surface);
         let own_params: Vec<_> = visible
             .iter()
-            .filter(|v| v.2 && !routine_build_unsure(v.0, build, caller, graph))
+            .filter(|v| v.2 && !may_be_absent(&[v.0], build, caller, graph))
             .filter_map(|v| params(v.0))
             .collect();
         visible.retain(|v| v.2 || params(v.0).is_none_or(|p| !own_params.contains(&p)));
