@@ -3630,6 +3630,161 @@ fn land_gh_ci_green_pushes_dispatches_and_lands() {
     }
 }
 
+/// `landing <state> --where laptop --card <each> <exit>`, as [`crate::board::said`] gives it.
+fn on_board(state: &str, cards: &[&str], exit: &str) -> String {
+    let cards: String = cards.iter().map(|c| format!(" --card {c}")).collect();
+    format!("landing {state} --where laptop{cards}{exit}")
+}
+
+/// ⟨TLS-507⟩ What a local landing tells kraken's board, under one key and with a card per
+/// branch: the wait for the slot, the landing and its exit code, once, whether it passes, fails
+/// at a gate, is not given the slot or is killed. The gates it starts say nothing of their own,
+/// and a dry run nothing at all.
+#[test]
+fn land_tells_the_board_where_it_is() {
+    use crate::board::{Kraken, said};
+    let on = ("KRAKEN_BOARD", "");
+    let start = |r: &Repo| {
+        Kraken::Works.install(&r.root.join("bin"));
+        r.bin_path()
+    };
+    let both = ["TLS-58", "TLS-59"];
+    let args = ["tools/tls-58-x", "tools/tls-59-x"];
+    let own = "echo \"board=$KRAKEN_BOARD\" >> \"$STUB_LOG\"";
+    let r = repo();
+    let path = start(&r);
+    let env = [
+        on,
+        ("PATH", path.as_str()),
+        ("STUB_CI_STEPS_HOOK", own),
+        ("STUB_CDO_GATE_HOOK", own),
+        ("STUB_MERGE_AND_PUSH_HOOK", own),
+    ];
+    let (code, text) = r.land(&["--dry-run", args[0], args[1]], &env);
+    assert_eq!(code, Some(0), "{text}");
+    assert_eq!(said(&r.root.join("bin")).1, [""; 0], "a dry run");
+    let (code, text) = r.land(&["--push", args[0], args[1]], &env);
+    assert_eq!(code, Some(0), "{text}");
+    let (key, lines) = said(&r.root.join("bin"));
+    assert!(key.contains("-tls58+tls59-"), "{key}");
+    assert_eq!(
+        lines,
+        [
+            on_board("waiting", &both, ""),
+            on_board("running", &both, ""),
+            on_board("ended", &both, " --exit 0"),
+        ]
+    );
+    let told = r.calls().iter().filter(|c| *c == "board=off").count();
+    assert_eq!(told, 3, "{:?}", r.calls());
+
+    // A red gate; a branch with no dash in its card.
+    let r = repo();
+    let path = start(&r);
+    r.branch("tools/tls61-x", &[("f61.txt", b"61")]);
+    let env = [on, ("PATH", path.as_str()), ("STUB_CI_STEPS_RC", "1")];
+    let (code, text) = r.land(&["--name", "x", "tools/tls61-x"], &env);
+    assert_eq!(code, Some(1), "{text}");
+    let lines = said(&r.root.join("bin")).1;
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    assert_eq!(lines[2], on_board("ended", &["TLS-61"], " --exit 1"));
+
+    // The slot is another's: it waited, and ended there.
+    let r = repo();
+    let path = start(&r);
+    let (code, text) = r.slot("other", &["acquire", "lane", "busy"]);
+    assert_eq!(code, Some(0), "{text}");
+    let env = [on, ("PATH", path.as_str()), ("LAND_SLOT_TIMEOUT_S", "1")];
+    let (code, text) = r.land(&[args[0]], &env);
+    assert_eq!(code, Some(1), "{text}");
+    assert_eq!(
+        said(&r.root.join("bin")).1,
+        [
+            on_board("waiting", &["TLS-58"], ""),
+            on_board("ended", &["TLS-58"], " --exit 1"),
+        ]
+    );
+
+    // A TERM while ci runs: land has no trap for it there.
+    let r = repo();
+    let path = start(&r);
+    let env = [
+        on,
+        ("PATH", path.as_str()),
+        ("STUB_CI_STEPS_HOOK", "sleep 5"),
+    ];
+    let mut child = r
+        .land_cmd(&r.scripts().join("land"), &[args[0]], &env)
+        .spawn()
+        .unwrap();
+    wait_for_call(&r, "ci-steps all");
+    // SAFETY: TERM to the land process this test started, and to it alone.
+    unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+    assert!(!wait_at_most(&mut child, 60).success());
+    let lines = said(&r.root.join("bin")).1;
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    assert!(
+        lines[2].starts_with("landing ended ") && !lines[2].ends_with(" 0"),
+        "{lines:?}"
+    );
+}
+
+/// ⟨TLS-507⟩ The GitHub path: the landing runs, waits for the slot and memory, and runs again
+/// with cdo-gate; its GitHub run is a second one, `<key>-gh`, from the dispatch until it is green
+/// or land ends. Each ends once, on a green landing and on a red cdo-gate.
+#[test]
+fn land_gh_ci_tells_the_board_of_both_runs() {
+    use crate::board::{Kraken, said};
+    let card = ["TLS-58"];
+    let gh = |state: &str| format!("gh: landing {state} --where GitHub --card TLS-58");
+    for (rc, code) in [("0", 0), ("1", 1)] {
+        let r = repo();
+        Kraken::Works.install(&r.root.join("bin"));
+        // The run turns green only once the board heard that cdo-gate runs (at most 20 s).
+        let green = format!(
+            "i=0; while [ $(grep -c ' landing running .*laptop' '{}') -lt 2 ] && [ $i -lt 200 ]; do \
+             sleep 0.1; i=$((i+1)); done; [ {rc} = 1 ] || echo '{GH_GREEN}' >> '{}'",
+            r.root.join("bin/kraken.calls").display(),
+            r.gh_dir().join("views").display()
+        );
+        let env = [
+            ("KRAKEN_BOARD", ""),
+            ("STUB_CDO_GATE_HOOK", green.as_str()),
+            ("STUB_CDO_GATE_RC", rc),
+        ];
+        let (got, text) = r.gh_land(&["--push", "tools/tls-58-x"], GH_LIST, &[GH_PENDING], &env);
+        assert_eq!(got, Some(code), "{text}");
+        assert_eq!(
+            said(&r.root.join("bin")).1,
+            [
+                on_board("running", &card, ""),
+                gh("running"),
+                on_board("waiting", &card, ""),
+                on_board("running", &card, ""),
+                format!("{} --exit {code}", gh("ended")),
+                on_board("ended", &card, &format!(" --exit {code}")),
+            ],
+            "{text}"
+        );
+    }
+}
+
+/// ⟨TLS-507⟩ No kraken changes a landing's output or exit.
+#[test]
+fn land_is_the_same_with_any_kraken() {
+    crate::board::same_with_any_kraken(|k| {
+        let r = repo();
+        let bin = r.root.join("bin");
+        let mut env = vec![("PATH", r.bin_path())];
+        env.extend(k.install(&bin));
+        let env: Vec<_> = env.iter().map(|(n, v)| (*n, v.as_str())).collect();
+        let (code, text) = r.land(&["tools/tls-58-x"], &env);
+        assert_eq!(code, Some(0), "{k:?}: {text}");
+        let text = text.replace(r.root.to_str().unwrap(), "");
+        (code, text, crate::board::said(&bin).1)
+    });
+}
+
 /// ⟨TLS-313⟩ land's staging temps (`.gh-ci.*`) in the shared gate-passed folder.
 fn gate_passed_temps(r: &Repo) -> Vec<String> {
     std::fs::read_dir(r.main.join(".git/gate-passed"))

@@ -1423,6 +1423,117 @@ impl Host {
 
 const ANY: [&str; 5] = ["run", "--any", "--", "sh", "once.sh"];
 
+/// ⟨TLS-507⟩ What a run tells kraken's board, under its run folder's name: that it waits (the
+/// host by name only when it is fixed), that it runs while it runs, and its exit code. A run
+/// that ends before it waited, and every other command, says nothing.
+#[test]
+fn run_tells_the_board_where_it_is() {
+    use crate::board::{Kraken, said};
+    let on = |h: &Host| {
+        let env = Kraken::Works.install(&h.path("bin"));
+        env.into_iter().next().unwrap().1
+    };
+    let h = Host::new();
+    let board = on(&h);
+    let env = [("KRAKEN_BOARD", board.as_str())];
+    // It ends well only when the board heard `running` meanwhile (at most 20 s).
+    let calls = h.path("bin/kraken.calls");
+    let heard = format!(
+        "for i in $(seq 200); do grep -q ' running ' '{}' && exit 5; sleep 0.1; done",
+        calls.display()
+    );
+    let (code, text) = h.run(&["run", "--", "sh", "-c", &heard], &env);
+    assert_eq!(code, Some(5), "{text}");
+    let (key, lines) = said(&h.path("bin"));
+    assert_eq!(h.runs()[0].file_name().unwrap(), key.as_str());
+    let server1 = |exit: &str| {
+        [
+            "testing waiting --where server1".to_string(),
+            "testing running --where server1".to_string(),
+            format!("testing ended --exit {exit}"),
+        ]
+    };
+    assert_eq!(lines, server1("5"));
+    // One that is over before anyone looked.
+    std::fs::remove_file(&calls).unwrap();
+    let (code, text) = h.run(&["run", "--", "true"], &env);
+    assert_eq!(code, Some(0), "{text}");
+    assert_eq!(said(&h.path("bin")).1, server1("0"));
+
+    // Never started: the host had no place for it.
+    std::fs::remove_file(&calls).unwrap();
+    let full = [h.hold("home", "build0.lock"), h.hold("home", "build1.lock")];
+    let wait = [env[0], ("ALSEM_BUILD_HOST_WAIT_S", "1")];
+    let (code, text) = h.run(&["run", "--", "true"], &wait);
+    assert_eq!(code, Some(75), "{text}");
+    let [waiting, _, ended] = server1("75");
+    assert_eq!(said(&h.path("bin")).1, [waiting, ended]);
+    drop(full);
+
+    // Refused, or no host answered: nothing, as for the commands that run nothing.
+    std::fs::remove_file(&calls).unwrap();
+    let down = [env[0], ("SSH_DOWN", "1")];
+    let (code, text) = h.run(&["run", "--", "true"], &down);
+    assert_eq!(code, Some(75), "{text}");
+    let (code, text) = h.run(&["run", "--any", "--cdo", "--", "true"], &env);
+    assert_eq!(code, Some(2), "{text}");
+    let (code, text) = h.run(&["status"], &env);
+    assert_eq!(code, Some(0), "{text}");
+    assert_eq!(said(&h.path("bin")).1, [""; 0]);
+
+    // --any waits for whichever is free first.
+    let h = Host::new();
+    h.published();
+    on(&h);
+    let _full = [h.hold("home", "build0.lock"), h.hold("home", "build1.lock")];
+    let (code, text) = h.run(&ANY, &env);
+    assert_eq!(code, Some(0), "{text}");
+    assert_eq!(
+        said(&h.path("bin")).1,
+        [
+            "testing waiting ",
+            "testing running --where nuc",
+            "testing ended --exit 0"
+        ]
+    );
+}
+
+/// ⟨TLS-507⟩ A run that a TERM ended is no exit 0 on the board.
+#[test]
+fn a_killed_run_is_no_pass_on_the_board() {
+    use crate::board::{Kraken, said};
+    let h = Host::new();
+    let mut cmd = h.cmd(&["run", "--", "sleep", "15"], &[]);
+    cmd.envs(Kraken::Works.install(&h.path("bin")));
+    cmd.stdout(std::process::Stdio::null());
+    let mut child = cmd.spawn().unwrap();
+    let heard = |n: usize| said(&h.path("bin")).1.len() >= n;
+    until("the board heard that it runs", &|| heard(2));
+    // SAFETY: TERM to the build-host this test started, and to it alone.
+    unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+    assert!(!child.wait().unwrap().success());
+    let lines = said(&h.path("bin")).1;
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    assert!(
+        lines[2].starts_with("testing ended ") && !lines[2].ends_with(" 0"),
+        "{lines:?}"
+    );
+}
+
+/// ⟨TLS-507⟩ No kraken changes a run's output or exit.
+#[test]
+fn a_run_is_the_same_with_any_kraken() {
+    crate::board::same_with_any_kraken(|k| {
+        let h = Host::new();
+        let env = k.install(&h.path("bin"));
+        let env: Vec<_> = env.iter().map(|(n, v)| (*n, v.as_str())).collect();
+        let (code, text) = h.run(&["run", "--", "sh", "-c", "echo said; exit 5"], &env);
+        assert_eq!(code, Some(5), "{k:?}: {text}");
+        let text = text.replace(h.dir.path().to_str().unwrap(), "");
+        (code, text, crate::board::said(&h.path("bin")).1)
+    });
+}
+
 /// ⟨TLS-480⟩ `--any`: server1 while it has a free place, the NUC when it has none, and the NUC
 /// again while the lane's last run was there. The NUC gets one commit on the public base: the
 /// lane's own commit, with a private line in its past, never arrives. Without `--any` nothing

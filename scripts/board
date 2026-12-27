@@ -1,0 +1,41 @@
+# shellcheck shell=bash
+# cdo-slot-guard: none
+# scripts/board — ⟨TLS-507⟩ sourced by build-host, cdo-gate, gh-gate and land, not run:
+# tells kraken's board where a run is (`kraken coord stage`), for people to look at.
+#
+#   board <testing|github|landing> <waiting|running|ended> <key> [--where <machine>] [--card <id>]... [--exit <code>]
+#
+# <key> is the same in every line of one run. `ended` is said once, and only for a key this
+# process said something about before. No gate reads any of it, so it always returns 0 and says
+# nothing here, whether kraken is missing, fails or hangs (2 s at most, then it is killed).
+# A caller in an EXIT trap reads its own `$?` first.
+#
+# KRAKEN_BOARD=off: say nothing. Read once, here: land exports it afterwards, for the steps it
+# starts, and still reports itself.
+board_on=1 board_open=" "
+[[ "${KRAKEN_BOARD:-}" != off ]] && command -v kraken >/dev/null || board_on=""
+
+board() {
+    [[ -n "$board_on" ]] || return 0
+    if [[ "$2" != ended ]]; then
+        [[ "$board_open" == *" $3 "* ]] || board_open+="$3 "
+    elif [[ "$board_open" == *" $3 "* ]]; then
+        board_open=${board_open/" $3 "/ }
+    else
+        return 0
+    fi
+    # `$$` is the script's own PID in a subshell too.
+    local fd args=("$1" "$2" --run "$3" --pid "$$" "${@:4}")
+    [[ "${KRAKEN_AGENT:-}" != lane-?* ]] || args+=(--lane "${KRAKEN_AGENT#lane-}")
+    [[ -z "${FLOW_CARD:-}" || " $* " == *" --card "* ]] || args+=(--card "$FLOW_CARD")
+    (
+        exec </dev/null >/dev/null 2>&1
+        # The caller's locks are on its descriptors: a kraken that hangs must not hold them.
+        for fd in /proc/self/fd/*; do
+            fd=${fd##*/}
+            [[ ! "$fd" =~ ^[0-9]+$ ]] || ((fd <= 2)) || exec {fd}>&-
+        done
+        timeout -k 0.5 1.5 kraken coord stage "${args[@]}" || :
+    ) || :
+    return 0
+}

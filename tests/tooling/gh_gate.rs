@@ -164,7 +164,7 @@ impl Fixture {
         ] {
             std::fs::create_dir_all(d).unwrap();
         }
-        for s in ["gh-gate", "gh-run"] {
+        for s in ["gh-gate", "gh-run", "board"] {
             std::fs::copy(
                 format!("{}/scripts/{s}", env!("CARGO_MANIFEST_DIR")),
                 repo.join("scripts").join(s),
@@ -560,6 +560,92 @@ fn a_run_that_shows_up_too_late_is_cancelled() {
         );
         assert_eq!(f.gate_refs(), "", "{switch}");
     }
+}
+
+/// ⟨TLS-507⟩ What gh-gate tells kraken's board: `waiting` only when it really waits for a turn,
+/// `running` from the dispatch on (from the find, when the dispatch call failed), and its exit.
+/// A refusal before that says nothing. The waiting ends in every way: a turn, the cap, a TERM.
+#[test]
+fn gh_gate_tells_the_board_where_it_is() {
+    use crate::board::{Kraken, said};
+    let on = ("KRAKEN_BOARD", "");
+    let all = ["waiting", "running", "ended"].map(|s| format!("github {s} --where GitHub"));
+    let [waiting, running, ended] = &all;
+    let ended = |code: i32| format!("{ended} --exit {code}");
+    for (env, code, want) in [
+        (&[on][..], 0, vec![running.clone(), ended(0)]),
+        (
+            &[on, ("GH_CONCL", "failure")],
+            1,
+            vec![running.clone(), ended(1)],
+        ),
+        (
+            &[on, ("GH_DISPATCH_LOST", "1")],
+            0,
+            vec![running.clone(), ended(0)],
+        ),
+        (
+            &[on, WAIT, ("GH_LIST_FAILS", "2")],
+            0,
+            vec![waiting.clone(), running.clone(), ended(0)],
+        ),
+        (
+            &[on, WAIT, ("GH_BUSY", "2"), ("ALSEM_GH_GATE_TIMEOUT_S", "3")],
+            75,
+            vec![waiting.clone(), ended(75)],
+        ),
+        (&[on, ("GH_BUSY", "2")], 3, vec![]),
+        (&[on, ("PRIV_RC", "1")], 1, vec![]),
+    ] {
+        let f = Fixture::new();
+        let bin = f.root.join("bin");
+        Kraken::Works.install(&bin);
+        let r = f.run("run-test", env);
+        assert_eq!(r.code, Some(code), "{env:?}: {}", r.out);
+        let (key, lines) = said(&bin);
+        assert_eq!(lines, want, "{env:?}: {}", r.out);
+        assert!(want.is_empty() || key.starts_with("gh-gate-"), "{key}");
+    }
+
+    // A TERM while it waits: no trap of its own yet, and no exit 0 on the board.
+    let f = Fixture::new();
+    let bin = f.root.join("bin");
+    Kraken::Works.install(&bin);
+    let (sha, tree) = f.head();
+    let (receipt, count) = (f.root.join("receipt"), f.root.join("count"));
+    let env = [on, WAIT, ("GH_BUSY", "2")];
+    let mut cmd = f.command("run-test", &sha, &tree, &receipt, &count, &env);
+    let mut child = cmd.spawn().unwrap();
+    let start = std::time::Instant::now();
+    while said(&bin).1.is_empty() {
+        assert!(start.elapsed().as_secs() < 30, "it never waited");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    // SAFETY: TERM to the gh-gate this test started, and to it alone.
+    unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+    assert!(!child.wait().unwrap().success());
+    let lines = said(&bin).1;
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(
+        lines[1].starts_with("github ended ") && !lines[1].ends_with(" 0"),
+        "{lines:?}"
+    );
+}
+
+/// ⟨TLS-507⟩ No kraken changes a gate's output or exit.
+#[test]
+fn gh_gate_is_the_same_with_any_kraken() {
+    crate::board::same_with_any_kraken(|k| {
+        let f = Fixture::new();
+        let bin = f.root.join("bin");
+        let env = k.install(&bin);
+        let env: Vec<_> = env.iter().map(|(n, v)| (*n, v.as_str())).collect();
+        let r = f.run("run-test", &env);
+        assert_eq!(r.code, Some(0), "{k:?}: {}", r.out);
+        let text = r.out.replace(f.root.to_str().unwrap(), "");
+        (r.code, text, crate::board::said(&bin).1)
+    });
 }
 
 /// A privacy hit pushes nothing and never falls back.
