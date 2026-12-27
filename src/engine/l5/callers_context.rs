@@ -1509,7 +1509,9 @@ impl PageSavePhase {
     /// Of a trigger of the table or an extension of it, by its folded name.
     fn of_table_trigger(name: &str) -> Self {
         match name {
-            "onaftermodify" => Self::ExtensionAfter,
+            "onafterinsert" | "onaftermodify" | "onafterdelete" | "onafterrename" => {
+                Self::ExtensionAfter
+            }
             _ => Self::Table,
         }
     }
@@ -1517,10 +1519,51 @@ impl PageSavePhase {
     /// Of a platform event by its folded name; one of the page's own runs with its trigger.
     fn of_event(name: &str) -> Self {
         match name {
-            "onbeforemodifyevent" => Self::Before,
-            "onaftermodifyevent" => Self::After,
+            "onbeforeinsertevent"
+            | "onbeforemodifyevent"
+            | "onbeforedeleteevent"
+            | "onbeforerenameevent" => Self::Before,
+            "onafterinsertevent" | "onaftermodifyevent" | "onafterdeleteevent"
+            | "onafterrenameevent" => Self::After,
             _ => Self::Page,
         }
+    }
+}
+
+/// Whether an extension of `target` may extend object `name` with `number`. The model keeps the name or
+/// number it writes; without one it may be any. By name alone: objects of one name in two namespaces
+/// extend different objects. `#<guid>#<name>`: how symbols may write it.
+fn may_extend(target: Option<&str>, name: &str, number: i64) -> bool {
+    target
+        .is_none_or(|t| t.eq_fold_identifier(name) || t.starts_with('#') || t.parse() == Ok(number))
+}
+
+/// Which of a user's saves on a page (insert, modify, delete) runs `id`, and whether the row is written
+/// before it. `None`: no save runs it.
+fn user_save_step(id: &crate::program::node::RoutineNodeId) -> Option<(&'static str, bool)> {
+    use al_syntax::ir::ObjectKind;
+    if id.enclosing_member_lc.is_some() || id.request_page {
+        return None;
+    }
+    let name = id.name_lc.as_str();
+    match id.object.kind {
+        ObjectKind::Page | ObjectKind::PageExtension => {
+            let op = match name.strip_suffix("event").unwrap_or(name) {
+                "oninsertrecord" => "insert",
+                "onmodifyrecord" => "modify",
+                "ondeleterecord" => "delete",
+                _ => return None,
+            };
+            Some((op, false))
+        }
+        ObjectKind::Table | ObjectKind::TableExtension => {
+            let op = crate::program::impact_graph::project::trigger_op(name)?;
+            match RECORD_OPS[op as usize] {
+                "validate" => None,
+                op => Some((op, name.starts_with("onafter"))),
+            }
+        }
+        _ => None,
     }
 }
 
@@ -1722,6 +1765,8 @@ struct Visitor<'a, 'c> {
     facts: HashMap<(NodeIx, usize), std::rc::Rc<CallerFacts>>,
     guards: crate::engine::resident::guards::GuardCache,
     page_stops: HashSet<SiteIx>,
+    /// ENG-344: the page sites [`Self::saved_by_user`] has judged; its answer hangs on the site alone.
+    user_saves: HashSet<SiteIx>,
     /// The nodes [`Visitor::other_rows`] has judged.
     rows_done: HashSet<NodeIx>,
     /// [`Visitor::row_code_may_write`], per routine.
@@ -2090,6 +2135,7 @@ impl<'a, 'c> Visitor<'a, 'c> {
             facts: HashMap::new(),
             guards: Default::default(),
             page_stops: HashSet::new(),
+            user_saves: HashSet::new(),
             rows_done: HashSet::new(),
             row_writes: HashMap::new(),
             under_ignore,
@@ -4815,8 +4861,312 @@ impl Visitor<'_, '_> {
         }
         if self.q == CallersQuestion::PendingWrites && from.ext & PENDING == 0 {
             self.closed_before(from, site);
+            if self.user_saves.insert(site) {
+                self.saved_by_user(site);
+            }
         }
         true
+    }
+
+    /// ENG-344: what a user's insert, modify or delete on the page may have left open for the trigger or
+    /// event that `site` runs: a write by anything the same save runs, and after the row is written the row
+    /// itself. The order inside one save isn't used, and an insert, a modify and a rename count together: a
+    /// typed or pasted key ran the rename alone, but a key that code changed was not measured.
+    /// Several rows, measured on a list page in the web client (BC 28.4): deleted at once, the delete of
+    /// one is open from the page's delete trigger of the next on. Pasted, new, over others or over their
+    /// keys, each row closes before the next. No page type rules several rows out: a card may have a
+    /// repeater.
+    /// What the page's `OnAfterGetRecord` wrote counts too: it was open in a delete, which reads the row
+    /// again first. It was closed when a user typed a value; a page that reads the row again before the
+    /// save was not measured. `OnFindRecord` and `OnNextRecord` run in the same reading; neither was
+    /// measured. What `OnAfterGetCurrRecord` wrote was closed when the next trigger or action ran, so it
+    /// counts for a delete only: whether the reading before that runs it was not measured. What an
+    /// `OnValidate` wrote, a control's, a field's or in a validate event, was closed before an insert or a
+    /// modify, typed and pasted. A rename follows the key field's at once, with its write open. Code of
+    /// another field may set the key too, which was not measured, so for a rename the code of every field
+    /// and control counts.
+    /// A page that keeps the user from the save ([`Self::user_cannot`]) is saved by code alone.
+    /// Only ever `unknown`. That a write is open in the save was measured too: in the table's trigger, and
+    /// from an extension's `OnAfter...` on.
+    fn saved_by_user(&mut self, site: SiteIx) {
+        let g = self.cx.g;
+        let st = g.sites()[site as usize];
+        let step = |n: NodeIx| match &g.nodes[n as usize] {
+            Key::Routine(id) => user_save_step(id),
+            _ => None,
+        };
+        let Some((op, saved)) = step(st.to) else {
+            return;
+        };
+        let to = self.ix.display(g, st.to);
+        let reads = |n: NodeIx| {
+            matches!(&g.nodes[n as usize], Key::Routine(id) if id.enclosing_member_lc.is_none()
+            && !id.request_page
+            && match id.name_lc.as_str() {
+                "onaftergetrecord" | "onaftergetrecordevent" | "onfindrecord" | "onnextrecord" => true,
+                "onaftergetcurrrecord" | "onaftergetcurrrecordevent" => op == "delete",
+                _ => false,
+            })
+        };
+        // Code of a field or a control, or an event of one, but not of an action.
+        let actions = [
+            "onaction",
+            "onbeforeaction",
+            "onafteraction",
+            "onbeforeactionevent",
+            "onafteractionevent",
+        ];
+        let enters = |n: NodeIx| {
+            matches!(&g.nodes[n as usize], Key::Routine(id) if !id.request_page
+                && !actions.contains(&id.name_lc.as_str())
+                && (id.enclosing_member_lc.is_some() || id.name_lc.contains("validate")))
+        };
+        // What else runs may belong to the insert as well as to the modify.
+        let deed = if op == "delete" { op } else { "save" };
+        // An insert or a modify runs each trigger once and starts closed, also when the one before it wrote:
+        // measured in the BC 28.4 web client, 2026-12-26. An event may have several subscribers. One request to
+        // an API page may save several rows, and the second starts open: measured on BC 28.4, 2026-12-26.
+        let api = |c: &&ModelObject| {
+            (c.page_type.as_deref()).is_some_and(|t| t.eq_fold_identifier("api"))
+        };
+        let once = matches!(op, "insert" | "modify")
+            && !self.page_copies(st.from).iter().any(api)
+            && matches!(&g.nodes[st.to as usize], Key::Routine(id) if !id.name_lc.as_str().ends_with("event"));
+        let steps: Vec<NodeIx> = (self.ix.sites_from(st.from).iter())
+            .map(|&s| g.sites()[s as usize].to)
+            .filter(|&n| !(once && n == st.to))
+            .filter(|&n| {
+                reads(n)
+                    || step(n).is_some_and(|(o, _)| (o == "delete") == (op == "delete"))
+                    || op == "rename" && enters(n)
+            })
+            .collect();
+        let blocked = self.user_cannot(op, st.from);
+        // The save of a temporary row writes nothing itself.
+        if !blocked && !self.temporary_page(st.from) {
+            let page = self.ix.display(g, st.from);
+            if saved {
+                self.block(
+                    "effects-incomplete",
+                    format!("{}~{}~saved", st.to, st.from),
+                    format!(
+                        "{page}: a user's {op} writes the row before {to} runs, and leaves it open"
+                    ),
+                    None,
+                );
+            }
+            if op == "delete" {
+                self.block(
+                    "effects-incomplete",
+                    format!("{}~{}~rows", st.to, st.from),
+                    format!(
+                        "{page}: a user may delete several rows at once, and the delete of one may still be \
+                         open when {to} runs for the next"
+                    ),
+                    None,
+                );
+            }
+        }
+        // Another app may subscribe to the page's own save event, also when the page is not extensible
+        // and its table is internal: the AL compiler accepts that.
+        if !self.cx.assume_no_dependents {
+            let page = self.ix.display(g, st.from);
+            self.block(
+                "external-callers",
+                format!("{}~{}~save", st.to, st.from),
+                format!(
+                    "an app that is not loaded may subscribe to the {deed} events of {page}, and leave a \
+                     write open for {to} (`--no-dependents` says there is no such app)"
+                ),
+                None,
+            );
+        }
+        if blocked {
+            return;
+        }
+        // An app without source may extend the page or its table, or subscribe to them.
+        let unread = |app: &str| self.unread_app_may_use(app);
+        let mut apps: BTreeSet<String> = (steps.iter().chain([&st.from, &st.to]))
+            .filter_map(|&n| g.node_app(n))
+            .map(|a| g.app_identity(a).0)
+            .collect();
+        let tables = self.source_table_apps(st.from);
+        // A table the model doesn't hold may be any app's.
+        let of_unknown = tables.is_empty() && g.unread_apps().next().is_some();
+        apps.extend(tables);
+        if of_unknown || apps.iter().any(|app| unread(app)) {
+            let page = self.ix.display(g, st.from);
+            self.block(
+                "effects-incomplete",
+                format!("{}~{}~unread", st.to, st.from),
+                format!(
+                    "an app loaded without source may run code in a user's {deed} on {page}, and leave a \
+                     write open for {to}"
+                ),
+                None,
+            );
+        }
+        // An event's subscribers run in its place.
+        let mut rows: Vec<(NodeIx, bool)> = steps.iter().map(|&n| (n, reads(n))).collect();
+        for &n in &steps {
+            let subs = (self.ix.sites_from(n).iter()).map(|&s| &g.sites()[s as usize]);
+            rows.extend(
+                subs.filter(|o| o.boundary == Boundary::EventDispatch)
+                    .map(|o| (o.to, reads(n))),
+            );
+        }
+        rows.sort_unstable();
+        rows.dedup();
+        let page = self.ix.display(g, st.from);
+        let (same, read) = (
+            format!("runs in the same {deed} by a user as {to}"),
+            format!("runs when {page} reads a row, before a user's {deed} runs {to}"),
+        );
+        let when = |reads: bool| {
+            if reads {
+                (&read, "read")
+            } else {
+                (&same, "save")
+            }
+        };
+        // A routine the model holds no body of; a platform event never has one.
+        for &(n, reads) in (rows.iter()).filter(|&&(n, _)| self.ix.rows_of(g, n).is_empty()) {
+            if steps.contains(&n)
+                && matches!(&g.nodes[n as usize], Key::Routine(id) if id.name_lc.as_str().ends_with("event"))
+            {
+                continue;
+            }
+            let d = self.ix.display(g, n);
+            let app = (g.node_app(n)).map_or_else(String::new, |a| g.app_identity(a).1);
+            let (runs, key) = when(reads);
+            self.block(
+                "effects-incomplete",
+                format!("{}~{n}~{key}", st.to),
+                format!(
+                    "{d} (app {app:?}) {runs}, and may leave a write open there: its code was not read"
+                ),
+                None,
+            );
+        }
+        for (n, reads) in rows {
+            let (runs, key) = when(reads);
+            for r in self.ix.rows_of(g, n) {
+                let Some((kind, what, _)) = self.may_leave_open(n, r) else {
+                    continue;
+                };
+                let d = self.ix.display(g, n);
+                self.block(
+                    kind,
+                    format!("{}~{n}~{key}", st.to),
+                    format!("{d} {what} and {runs}: whether that write is open there is not known"),
+                    Some((
+                        r.source_anchor.source_unit_id.to_string(),
+                        r.source_anchor.start_line + 1,
+                    )),
+                );
+            }
+        }
+    }
+
+    /// Whether page `p` surely keeps a user from the save `op`: `InsertAllowed = false` and its kin, with
+    /// no page extension that may be its own. An extension may set them again (alc 18 takes that).
+    fn user_cannot(&self, op: &str, p: NodeIx) -> bool {
+        use crate::program::page_ui::op as bit;
+        // A new row is inserted when its key is left; what the user then types is a modify. Whether a page
+        // that forbids only the modify lets them was not measured.
+        let bits: &[u8] = match op {
+            "insert" => &[bit::INSERT],
+            "delete" => &[bit::DELETE],
+            _ => &[bit::MODIFY, bit::INSERT],
+        };
+        let model = self.ix.model;
+        let copies = self.page_copies(p);
+        !copies.is_empty()
+            && copies.iter().all(|c| {
+                bits.iter().all(|&b| model.page_blocks(&c.id, b))
+                    && !self.unread_app_may_use(&c.app_guid)
+                    && !(model.workspace.objects.iter()).any(|x| {
+                        x.object_type == "PageExtension"
+                            && may_extend(
+                                x.extends_target_name.as_deref(),
+                                &c.name,
+                                c.object_number,
+                            )
+                    })
+            })
+    }
+
+    /// Whether `app` is loaded without source, or an app that is may use it.
+    fn unread_app_may_use(&self, app: &str) -> bool {
+        let g = self.cx.g;
+        (g.unread_apps().map(|a| g.app_identity(a))).any(|(id, _)| id.eq_fold_identifier(app))
+            || g.unread_app_may_use(Some(app))
+    }
+
+    /// The model's copies of page `p`. App ids compare without case: the model keeps `app.json`'s.
+    fn page_copies(&self, p: NodeIx) -> Vec<&ModelObject> {
+        let g = self.cx.g;
+        let Some(o) = g.object_node(p) else {
+            return Vec::new();
+        };
+        let (guid, key) = (g.app_identity(o.app).0, o.key.model_key());
+        (self.ix.model.workspace.objects.iter())
+            .filter(|c| {
+                c.object_type == "Page"
+                    && c.object_key == key
+                    && c.app_guid.eq_fold_identifier(&guid)
+            })
+            .collect()
+    }
+
+    /// The apps of every table that may be page `p`'s: each of its name or number, since the model keeps
+    /// no namespace of a `SourceTable`.
+    fn source_table_apps(&self, p: NodeIx) -> Vec<String> {
+        let names: Vec<&str> = (self.page_copies(p).iter())
+            .filter_map(|c| c.source_table_name.as_deref())
+            .collect();
+        (self.ix.model.workspace.objects.iter())
+            .filter(|o| {
+                o.object_type == "Table"
+                    && names
+                        .iter()
+                        .any(|n| o.name.eq_fold_identifier(n) || n.parse() == Ok(o.object_number))
+            })
+            .map(|o| o.app_guid.clone())
+            .collect()
+    }
+
+    /// Whether page `p` works on temporary records (`SourceTableTemporary`), in every copy of it.
+    fn temporary_page(&self, p: NodeIx) -> bool {
+        let copies = self.page_copies(p);
+        !copies.is_empty() && (copies.iter()).all(|o| o.source_table_temporary == Some(true))
+    }
+
+    /// The blocker for a write that row `r` of node `n` may make and leave open, and the table it
+    /// surely writes; `None` when it writes nothing, or surely commits what it writes.
+    fn may_leave_open(
+        &self,
+        n: NodeIx,
+        r: &ModelRoutine,
+    ) -> Option<(&'static str, String, Option<String>)> {
+        let unknown = (self.cx.unknown).is_some_and(|u| u.reach.contains(r.id.as_str()));
+        let wrote = self.cone_write(&r.id);
+        let arms = wrote.is_none() && (self.cx.cone_derived.code_and_arms().arms).may_write(&r.id);
+        if wrote.is_none() && !unknown && !arms
+            || !unknown && self.commits_its_writes(&r.id) && !self.commits_may_be_ignored(n)
+        {
+            return None;
+        }
+        let sure = (wrote.clone()).and_then(|(t, sure)| (sure && !unknown).then_some(t));
+        let (kind, what) = match &wrote {
+            _ if arms => (
+                crate::engine::l5::prove::CONFIGURED_DISPATCH,
+                "may write through a configured dispatch".to_string(),
+            ),
+            Some((t, _)) => ("effects-incomplete", format!("may write {t}")),
+            None => ("effects-incomplete", "may run unknown code".to_string()),
+        };
+        Some((kind, what, sure))
     }
 
     /// ENG-1125: what the page's other closing triggers, and those of the pages shown with it, may leave
@@ -4899,22 +5249,16 @@ impl Visitor<'_, '_> {
         for (n, own) in rows {
             let d = self.ix.display(g, n);
             for r in self.ix.rows_of(g, n) {
-                let unknown = (self.cx.unknown).is_some_and(|u| u.reach.contains(r.id.as_str()));
-                let wrote = self.cone_write(&r.id);
-                let arms = wrote.is_none() && cone.arms.may_write(&r.id);
-                if wrote.is_none() && !unknown && !arms
-                    || !unknown && self.commits_its_writes(&r.id) && !self.commits_may_be_ignored(n)
-                {
+                let Some((kind, what, sure)) = self.may_leave_open(n, r) else {
                     continue;
-                }
+                };
                 let place = Some((
                     r.source_anchor.source_unit_id.to_string(),
                     r.source_anchor.start_line + 1,
                 ));
-                if let Some((t, true)) = &wrote
+                if let Some(t) = &sure
                     && last
                     && own
-                    && !unknown
                     && !commits
                     && !self.ix.collided.contains(r.id.as_str())
                     && crate::engine::l5::pending_writes::open_at_exit_true(r, &self.write_sites(r))
@@ -4933,14 +5277,6 @@ impl Visitor<'_, '_> {
                     );
                     continue;
                 }
-                let (kind, what) = match &wrote {
-                    _ if arms => (
-                        crate::engine::l5::prove::CONFIGURED_DISPATCH,
-                        "may write through a configured dispatch".to_string(),
-                    ),
-                    Some((t, _)) => ("effects-incomplete", format!("may write {t}")),
-                    None => ("effects-incomplete", "may run unknown code".to_string()),
-                };
                 self.block(
                     kind,
                     format!("{}~{n}~close", st.to),
