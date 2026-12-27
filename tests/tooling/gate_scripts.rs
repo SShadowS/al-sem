@@ -7402,7 +7402,8 @@ fn ci_yml_runs_every_step_of_ci_steps_all() {
     let at = |b: &[String], what: &str| b.iter().position(|l| l == what);
     let lint = at(&win, "scripts/ci-steps clippy-windows").unwrap();
     for need in [
-        "sudo apt-get update -q && sudo apt-get install -y -q gcc-mingw-w64-x86-64",
+        "sudo apt-get update -q",
+        "sudo apt-get install -y -q -o Dir::Cache::archives=\"$HOME/mingw-debs\" gcc-mingw-w64-x86-64-posix",
         "rustup target add x86_64-pc-windows-gnu",
     ] {
         assert!(at(&win, need).is_some_and(|i| i < lint), "{need}: {win:?}");
