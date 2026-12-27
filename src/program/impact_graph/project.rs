@@ -3344,6 +3344,10 @@ pub(crate) mod tests {
         let test = w.rtn(&cu, "TestIt");
         let api = w.rtn(&sym, "Api");
         w.rtn(&imp, "Bar");
+        // ENG-1178: public in one build only.
+        w.rtn_with(&imp, "Half", |r| {
+            r.access = Access::Varies(crate::program::node_extract::Narrowest::Local);
+        });
         w.call(&test, &api, 1);
         let o = w.project(a);
         let hub = "h:callbacks:s-guid";
@@ -3351,6 +3355,7 @@ pub(crate) mod tests {
             !o.edges(hub, "Impl.Bar").is_empty(),
             "the hub reaches IBaz's implementer"
         );
+        assert!(!o.edges(hub, "Impl.Half").is_empty());
     }
 
     /// ENG-152: the callbacks hub reaches implementers of the hub app's
