@@ -6264,3 +6264,904 @@ fn a_filter_on_a_held_error_of_another_app_names_the_collector_assumption() {
         "{human}"
     );
 }
+
+/// ENG-344: whatever a user's save on a page runs may have a write open that anything the same save runs
+/// made: the page's own trigger, a subscriber of its event or of the before event, a trigger of a table
+/// extension. The order doesn't matter. On normal rows a user may delete several at once, and the delete
+/// of one is open for the next; pasted rows close one by one. What a key field's `OnValidate` wrote is open
+/// in the rename.
+/// In an extension's `OnAfter...` the row itself is open. `unknown` there, never a firm `no`.
+/// Internal objects are asked without `--no-dependents` too: another app may subscribe to the page's own
+/// event all the same, so only a forbidden operation keeps its `no`.
+#[test]
+fn a_page_save_runs_the_tables_triggers_with_the_pages_write_open() {
+    /// What each place does besides the call that is asked about, and whether the save may leave a write
+    /// of that code open.
+    #[derive(Default, Clone, Copy, Debug)]
+    struct Row {
+        page: &'static str,
+        page_event: &'static str,
+        before_event: &'static str,
+        ext_before: &'static str,
+        ext_after: &'static str,
+        page_ext: &'static str,
+        /// In the page's delete trigger, or, where the user deletes, in its modify trigger.
+        other: &'static str,
+        /// In the page's modify trigger where the user inserts, else in its insert trigger.
+        other_save: &'static str,
+        /// In `OnAfterGetRecord` of the page, of a subscriber to its event, of a page extension; in the
+        /// page's `OnFindRecord` and `OnNextRecord`.
+        read: [&'static str; 5],
+        /// In the page's `OnAfterGetCurrRecord`.
+        current: &'static str,
+        /// In the key field's `OnValidate`, a subscriber to its validate event, another field's `OnValidate`,
+        /// a control's `OnAssistEdit`, a subscriber to its validate event, an action.
+        entry: [&'static str; 6],
+        forbidden: bool,
+        writes: bool,
+    }
+    const WRITE: &str = "M.Insert();";
+    const COMMITTED: &str = "M.Insert(); Commit();";
+    const MAYBE_COMMITTED: &str = "M.Insert(); if M.IsEmpty() then Commit();";
+    let row = Row::default();
+    let writes = Row {
+        writes: true,
+        ..row
+    };
+    let rows = [
+        // Nothing written, or committed.
+        row,
+        Row {
+            page: COMMITTED,
+            ..row
+        },
+        Row {
+            page_event: COMMITTED,
+            ..row
+        },
+        Row {
+            page: WRITE,
+            ..writes
+        },
+        Row {
+            page_event: WRITE,
+            ..writes
+        },
+        // The subscriber may have run before the page's trigger.
+        Row {
+            page: WRITE,
+            page_event: COMMITTED,
+            ..writes
+        },
+        Row {
+            before_event: WRITE,
+            ..writes
+        },
+        Row {
+            ext_before: WRITE,
+            ..writes
+        },
+        Row {
+            ext_after: WRITE,
+            ..writes
+        },
+        Row {
+            page_ext: WRITE,
+            ..writes
+        },
+        // An insert and a modify count together.
+        Row {
+            other_save: WRITE,
+            ..writes
+        },
+        // This save doesn't run it.
+        Row {
+            other: WRITE,
+            ..row
+        },
+        // Read before the save.
+        Row {
+            read: [WRITE, "", "", "", ""],
+            ..row
+        },
+        Row {
+            read: ["", WRITE, "", "", ""],
+            ..row
+        },
+        Row {
+            read: ["", "", WRITE, "", ""],
+            ..row
+        },
+        Row {
+            read: ["", "", "", WRITE, ""],
+            ..row
+        },
+        Row {
+            read: ["", "", "", "", WRITE],
+            ..row
+        },
+        Row {
+            read: [COMMITTED; 5],
+            ..row
+        },
+        Row {
+            read: [MAYBE_COMMITTED, "", "", "", ""],
+            ..row
+        },
+        // Closed when the trigger ends; whether it runs again right before a delete isn't known.
+        Row {
+            current: WRITE,
+            ..row
+        },
+        // Closed before the save, but not before the rename that a changed key runs: measured with the write
+        // in the key field's `OnValidate` and in the event before it. An action's is closed.
+        Row {
+            entry: [WRITE, "", "", "", "", ""],
+            ..row
+        },
+        Row {
+            entry: ["", WRITE, "", "", "", ""],
+            ..row
+        },
+        Row {
+            entry: ["", "", WRITE, "", "", ""],
+            ..row
+        },
+        Row {
+            entry: ["", "", "", WRITE, "", ""],
+            ..row
+        },
+        Row {
+            entry: ["", "", "", "", WRITE, ""],
+            ..row
+        },
+        Row {
+            entry: ["", "", "", "", "", WRITE],
+            ..row
+        },
+        // The page forbids the operation: no user's save runs any of it.
+        Row {
+            page: WRITE,
+            forbidden: true,
+            ..row
+        },
+    ];
+    let mut wrong = Vec::new();
+    for internal in [false, true] {
+        let access = if internal { "Access = Internal;" } else { "" };
+        let closed = if internal { "Extensible = false;" } else { "" };
+        for op in ["Insert", "Modify", "Delete", "Rename"] {
+            // A key that code changed may be renamed in a save that runs the page's modify trigger too.
+            let save = if op == "Rename" { "Modify" } else { op };
+            for (r, temporary) in rows.iter().flat_map(|r| [(r, false), (r, true)]) {
+                let trigger = |when: &str, place: &str, first: &str| {
+                    format!(
+                        "    trigger On{when}{op}()\n    var\n        T: Codeunit \"Pw Places\";\n        M: Record \"Pw Mark\";\n    \
+                         begin\n        T.{place}();\n        {first}\n    end;\n"
+                    )
+                };
+                let validate = |code: &str| {
+                    format!("trigger OnValidate() var M: Record \"Pw Mark\"; begin {code} end;")
+                };
+                let table = format!(
+                    "table 50100 \"Pw Rec\"\n{{\n    {access}\n    fields\n    {{\n        field(1; \"No.\"; Code[20]) {{ {} }}\n        \
+                     field(2; V; Integer) {{ {} }}\n    }}\n    keys {{ key(PK; \"No.\") {{ }} key(Second; V) {{ }} }}\n{}}}\n",
+                    validate(r.entry[0]),
+                    validate(r.entry[2]),
+                    trigger("", "InTable", "")
+                );
+                let extension = format!(
+                    "tableextension 50174 \"Pw RecX\" extends \"Pw Rec\"\n{{\n{}{}{}}}\n",
+                    trigger("Before", "ExtBefore", r.ext_before),
+                    trigger("", "ExtOn", ""),
+                    trigger("After", "ExtAfter", r.ext_after)
+                );
+                // An extension needs a page that can be extended.
+                let extended = !(r.page_ext.is_empty() && r.read[2].is_empty());
+                let closed = if extended { "" } else { closed };
+                let forbidden = if r.forbidden {
+                    format!("{save}Allowed = false;")
+                } else {
+                    String::new()
+                };
+                let page_trigger = |of: &str, code: &str| {
+                    let new_row = if of == "Insert" {
+                        "IsBelow: Boolean"
+                    } else {
+                        ""
+                    };
+                    format!(
+                        "    trigger On{of}Record({new_row}): Boolean\n    var\n        M: Record \"Pw Mark\";\n    begin\n        {code}\n    end;\n"
+                    )
+                };
+                let read = |trigger: &str, code: &str| {
+                    format!(
+                        "    trigger {trigger}\n    var\n        M: Record \"Pw Mark\";\n    begin\n        {code}\n    end;\n"
+                    )
+                };
+                let other = if op == "Delete" { "Modify" } else { "Delete" };
+                let other_save = if op == "Insert" { "Modify" } else { "Insert" };
+                let page = format!(
+                    "page 50121 \"Pw Page\"\n{{\n    {closed}\n    {forbidden}\n    SourceTable = \"Pw Rec\";\n    SourceTableTemporary = {};\n    layout {{ area(Content) {{ field(E; Rec.V) {{ {} }} }} }}\n    \
+                     actions {{ area(Processing) {{ action(A) {{ {} }} }} }}\n{}{}{}{}{}{}{}}}\n",
+                    temporary,
+                    read("OnAssistEdit()", r.entry[3]),
+                    read("OnAction()", r.entry[5]),
+                    page_trigger(save, r.page),
+                    page_trigger(other, r.other),
+                    page_trigger(other_save, r.other_save),
+                    read("OnAfterGetRecord()", r.read[0]),
+                    read("OnFindRecord(Which: Text): Boolean", r.read[3]),
+                    read("OnNextRecord(Steps: Integer): Integer", r.read[4]),
+                    read("OnAfterGetCurrRecord()", r.current)
+                );
+                let page_extension = if !extended {
+                    String::new()
+                } else {
+                    format!(
+                        "pageextension 50175 \"Pw PageX\" extends \"Pw Page\"\n{{\n{}{}}}\n",
+                        page_trigger(save, r.page_ext),
+                        read("OnAfterGetRecord()", r.read[2])
+                    )
+                };
+                let places = format!(
+                    "codeunit 50171 \"Pw Places\"\n{{\n    {access}\n    procedure ExtBefore()\n    begin\n    end;\n\n    \
+                     procedure InTable()\n    begin\n    end;\n\n    procedure ExtOn()\n    begin\n    end;\n\n    \
+                     procedure ExtAfter()\n    begin\n    end;\n}}\n"
+                );
+                let subscriber = |name: &str, publisher: &str, event: &str, code: &str| {
+                    format!(
+                        "    [EventSubscriber({publisher}, '{event}', '', false, false)]\n    local procedure {name}()\n    var\n        \
+                         M: Record \"Pw Mark\";\n    begin\n        {code}\n    end;\n"
+                    )
+                };
+                let subscribers = cu(
+                    50172,
+                    "Pw Subs",
+                    &format!(
+                        "{}\n{}\n{}\n{}\n{}",
+                        subscriber(
+                            "OfKey",
+                            "ObjectType::Table, Database::\"Pw Rec\"",
+                            "OnBeforeValidateEvent', 'No.",
+                            r.entry[1]
+                        )
+                        .replace("'No.', ''", "'No.'"),
+                        subscriber(
+                            "OfControl",
+                            "ObjectType::Page, Page::\"Pw Page\"",
+                            "OnBeforeValidateEvent', 'E",
+                            r.entry[4]
+                        )
+                        .replace("'E', ''", "'E'"),
+                        subscriber(
+                            "OfRead",
+                            "ObjectType::Page, Page::\"Pw Page\"",
+                            "OnAfterGetRecordEvent",
+                            r.read[1]
+                        ),
+                        subscriber(
+                            "OfPage",
+                            "ObjectType::Page, Page::\"Pw Page\"",
+                            &format!("On{save}RecordEvent"),
+                            r.page_event
+                        ),
+                        subscriber(
+                            "OfTable",
+                            "ObjectType::Table, Database::\"Pw Rec\"",
+                            &format!("OnBefore{op}Event"),
+                            r.before_event
+                        )
+                    ),
+                );
+                let mark = format!(
+                    "table 50170 \"Pw Mark\"\n{{\n    {access}\n    fields {{ field(1; E; Integer) {{ AutoIncrement = true; }} }}\n}}\n"
+                );
+                let w = ws(&[
+                    ("Rec.al", table.as_str()),
+                    ("RecX.al", extension.as_str()),
+                    ("Mark.al", mark.as_str()),
+                    ("Places.al", places.as_str()),
+                    ("Page.al", page.as_str()),
+                    ("PageX.al", page_extension.as_str()),
+                    ("Subs.al", subscribers.as_str()),
+                ]);
+                let places = ["ExtBefore", "InTable", "ExtOn", "ExtAfter"];
+                for place in places {
+                    for no_dependents in [true, false] {
+                        if !no_dependents && !internal {
+                            continue;
+                        }
+                        let v = prove_json(
+                            w.path(),
+                            &format!("Pw Places::{place}"),
+                            "callers-have-pending-writes",
+                            no_dependents,
+                        );
+                        let why = v["payload"]["result"]["blockedBy"].to_string();
+                        // A delete runs neither of the other two.
+                        let key = op == "Rename" && r.entry[..5].contains(&WRITE);
+                        // A trigger's own write comes after its call here, and an insert or a modify runs it once.
+                        let own = ["Insert", "Modify"].contains(&op)
+                            && (place == "ExtBefore" && r.ext_before == WRITE
+                                || place == "ExtAfter" && r.ext_after == WRITE);
+                        let writes =
+                            r.writes && !own && (op != "Delete" || r.other_save.is_empty()) || key;
+                        let read = (r.read.iter()).any(|c| [WRITE, MAYBE_COMMITTED].contains(c))
+                            || op == "Delete" && r.current == WRITE;
+                        let left = !temporary && (op == "Delete" || place == "ExtAfter");
+                        let no = r.forbidden || !left && !writes && !read && no_dependents;
+                        // (a reason, whether it must be there)
+                        let reasons = [
+                            (
+                                if op == "Delete" {
+                                    "runs in the same delete by a user"
+                                } else {
+                                    "runs in the same save by a user"
+                                },
+                                writes,
+                            ),
+                            (
+                                "delete several rows",
+                                op == "Delete" && !temporary && !r.forbidden,
+                            ),
+                            ("reads a row", read),
+                            (
+                                "leaves it open",
+                                place == "ExtAfter" && !temporary && !r.forbidden,
+                            ),
+                        ];
+                        if answer(&v) != if no { "no" } else { "unknown" }
+                            || reasons
+                                .iter()
+                                .any(|(text, want)| why.contains(text) != *want)
+                        {
+                            wrong.push(format!(
+                                "{op} {place} internal={internal} temporary={temporary} no_dependents={no_dependents}: {} {:?} for {r:?}",
+                                answer(&v),
+                                blocked(&v)
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+/// ENG-344: what a trigger writes itself is not open when a user's next insert or modify runs it. It may be
+/// when the next row of a delete does, or a rename; and one subscriber's write when the next one runs.
+#[test]
+fn a_page_save_starts_closed_for_the_trigger_that_writes() {
+    let mut wrong = Vec::new();
+    for (op, want) in [
+        ("Insert", "no"),
+        ("Modify", "no"),
+        ("Delete", "unknown"),
+        ("Rename", "unknown"),
+    ] {
+        let write = |place: &str| {
+            format!(
+                "()\n    var\n        P: Codeunit \"Pw Places\";\n        M: Record \"Pw Mark\";\n    begin\n        \
+                 P.{place}();\n        M.Insert();\n    end;\n"
+            )
+        };
+        let table = format!(
+            "table 50100 \"Pw Rec\"\n{{\n    fields {{ field(1; E; Integer) {{ }} }}\n    trigger On{op}{}}}\n",
+            write("InTable")
+        );
+        let page = "page 50121 \"Pw Page\"\n{\n    SourceTable = \"Pw Rec\";\n}\ntable 50170 \"Pw Mark\"\n{\n    \
+                    fields { field(1; E; Integer) { } }\n}\n";
+        let places = "codeunit 50171 \"Pw Places\"\n{\n    procedure InTable()\n    begin\n    end;\n\n    procedure \
+                      InPage()\n    begin\n    end;\n\n    procedure InEvent()\n    begin\n    end;\n}\n";
+        let ask = |page: &str, subscribers: &str, place: &str, want: &str| {
+            let w = ws(&[
+                (
+                    "Rec.al",
+                    if place == "InTable" {
+                        table.as_str()
+                    } else {
+                        PLAIN
+                    },
+                ),
+                ("Page.al", page),
+                ("Places.al", places),
+                ("Subs.al", subscribers),
+            ]);
+            let v = prove_json(
+                w.path(),
+                &format!("Pw Places::{place}"),
+                "callers-have-pending-writes",
+                true,
+            );
+            // The older rule on an event's subscribers says `unknown` too, in other words.
+            let why = v["payload"]["result"]["blockedBy"].to_string();
+            let named = place != "InEvent" || why.contains(" by a user as ");
+            (answer(&v) != want || !named)
+                .then(|| format!("{op} {place}: {} {:?}", answer(&v), blocked(&v)))
+        };
+        const PLAIN: &str =
+            "table 50100 \"Pw Rec\"\n{\n    fields { field(1; E; Integer) { } }\n}\n";
+        wrong.extend(ask(page, "", "InTable", want));
+        // A page has no rename trigger.
+        if op == "Rename" {
+            continue;
+        }
+        let writing = page.replacen(
+            ";\n}",
+            &format!(
+                ";\n    trigger On{op}Record{}}}",
+                write("InPage").replacen("()", "(): Boolean", 1)
+            ),
+            1,
+        );
+        wrong.extend(ask(&writing, "", "InPage", want));
+        // One request to an API page may save several rows.
+        let api = writing.replacen("SourceTable =", "PageType = API;\n    SourceTable =", 1);
+        assert_ne!(api, writing);
+        wrong.extend(ask(&api, "", "InPage", "unknown"));
+        let subscriber = |name: &str| {
+            format!(
+                "    [EventSubscriber(ObjectType::Page, Page::\"Pw Page\", 'On{op}RecordEvent', '', false, false)]\n    \
+                 local procedure {name}{}",
+                write("InEvent")
+            )
+        };
+        let two = cu(
+            50172,
+            "Pw Subs",
+            &format!("{}\n{}", subscriber("One"), subscriber("Two")),
+        );
+        wrong.extend(ask(page, &two, "InEvent", "unknown"));
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+/// ENG-344: a page that keeps the user from a save has no such save, so its own trigger is `no`. An extension
+/// may allow it again. A page that forbids only the modify still inserts, and then runs the modify trigger.
+#[test]
+fn a_page_that_forbids_the_save_has_no_save_by_a_user() {
+    let mut wrong = Vec::new();
+    for (op, property, extension, want) in [
+        ("Delete", "", "", "unknown"),
+        ("Delete", "DeleteAllowed = false;", "", "no"),
+        ("Delete", "DeleteAllowed = true;", "", "unknown"),
+        // A page that can't be edited still deletes.
+        ("Delete", "Editable = false;", "", "unknown"),
+        (
+            "Delete",
+            "DeleteAllowed = false;",
+            "DeleteAllowed = true;",
+            "unknown",
+        ),
+        ("Modify", "", "", "unknown"),
+        ("Modify", "ModifyAllowed = false;", "", "unknown"),
+        (
+            "Modify",
+            "InsertAllowed = false; ModifyAllowed = false;",
+            "",
+            "no",
+        ),
+        ("Modify", "Editable = false;", "", "no"),
+    ] {
+        let page = format!(
+            "page 50121 \"Pw Page\"\n{{\n    {property}\n    SourceTable = \"Pw Rec\";\n    trigger On{op}Record(): \
+             Boolean\n    var\n        P: Codeunit \"Pw Places\";\n    begin\n        P.InPage();\n    end;\n}}\n"
+        );
+        // The save's write, in other code than the trigger asked about.
+        let writer = cu(
+            50172,
+            "Pw Subs",
+            &format!(
+                "    [EventSubscriber(ObjectType::Page, Page::\"Pw Page\", 'On{op}RecordEvent', '', false, false)]\n    \
+                 local procedure Writes()\n    var\n        M: Record \"Pw Rec\";\n    begin\n        M.Insert();\n    end;\n"
+            ),
+        );
+        let more = if extension.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "pageextension 50175 \"Pw PageX\" extends \"Pw Page\"\n{{\n    {extension}\n}}\n"
+            )
+        };
+        let w = ws(&[
+            (
+                "Rec.al",
+                "table 50100 \"Pw Rec\"\n{\n    fields { field(1; E; Integer) { } }\n}\n",
+            ),
+            (
+                "Places.al",
+                "codeunit 50171 \"Pw Places\"\n{\n    procedure InPage()\n    begin\n    end;\n}\n",
+            ),
+            ("Page.al", page.as_str()),
+            ("PageX.al", more.as_str()),
+            ("Subs.al", writer.as_str()),
+        ]);
+        let v = prove_json(
+            w.path(),
+            "Pw Places::InPage",
+            "callers-have-pending-writes",
+            true,
+        );
+        if answer(&v) != want {
+            wrong.push(format!(
+                "{op} {property} {extension}: {} {:?}",
+                answer(&v),
+                blocked(&v)
+            ));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+/// An app loaded without source, "Pack Dep", that depends on [`with_dependency`]'s app `depends_on` alone.
+fn app_without_source(w: &std::path::Path, depends_on: &str) {
+    let guid = "0a5e0000-0000-0000-0000-00000000a0e0";
+    let symbols = format!(
+        r#"{{"RuntimeVersion":"13.0","AppId":"{guid}","Name":"Pack Dep","Publisher":"probe","Version":"1.0.0.0","Codeunits":[{{"Id":50252,"Name":"P Quiet"}}]}}"#
+    );
+    let name = if depends_on.ends_with('0') {
+        "Opener Dep 0"
+    } else {
+        "Opener Dep 1"
+    };
+    let manifest = format!(
+        r#"<?xml version="1.0" encoding="utf-8"?><Package xmlns="http://schemas.microsoft.com/navx/2015/manifest"><App Id="{guid}" Name="Pack Dep" Publisher="probe" Version="1.0.0.0" Runtime="13.0" /><Dependencies><Dependency Id="{depends_on}" Name="{name}" Publisher="probe" MinVersion="1.0.0.0" /></Dependencies></Package>"#
+    );
+    std::fs::create_dir_all(w.join(".alpackages")).unwrap();
+    std::fs::write(
+        w.join(".alpackages/probe_Pack Dep_1.0.0.0.app"),
+        package(&[
+            ("NavxManifest.xml", &manifest),
+            ("SymbolReference.json", &symbols),
+        ]),
+    )
+    .unwrap();
+}
+
+/// ENG-344: whether an app loaded without source may react to a user's save hangs on the app of the page's
+/// table: also where our own table has the same name, where `app.json` spells our id in capitals, where the
+/// table is not loaded, and in the page's own trigger. On temporary rows, as the test above.
+#[test]
+fn a_page_save_asks_for_the_app_of_the_pages_table() {
+    const CALLS: &str = "\n    var\n        Target: Codeunit \"Pw Target\";\n    begin\n        Target.R();\n    end;\n}\n";
+    let on_table = |table: &str| {
+        format!(
+            "tableextension 50162 \"Pw DepX\" extends {table}\n{{\n    trigger OnModify(){CALLS}"
+        )
+    };
+    let page = |table: &str, more: &str| {
+        format!(
+            "page 50121 \"Pw Page\"\n{{\n    SourceTable = {table};\n    SourceTableTemporary = true;\n{more}"
+        )
+    };
+    let deletes = format!("    trigger OnDeleteRecord(): Boolean{CALLS}");
+    let plain = "table 50280 \"Dep Rec\"\n{\n    fields { field(1; A; Integer) { } }\n}\n";
+    let (named, qualified) = (
+        format!("namespace Dep.Sales;\n{plain}"),
+        "Dep.Sales.\"Dep Rec\"",
+    );
+    let ours =
+        "namespace Our;\ntable 50164 \"Dep Rec\"\n{\n    fields { field(1; A; Integer) { } }\n}\n";
+    let (its, other) = (
+        "0a5e0000-0000-0000-0000-00000000a0d0",
+        "0a5e0000-0000-0000-0000-00000000a0d1",
+    );
+    let mut wrong = Vec::new();
+    // (row, that app's code, our table extension, our page, our id in capitals, the app without source
+    // depends on, the answer)
+    for (row, dep, ext, page, capitals, depends_on, want) in [
+        (
+            "plain",
+            plain,
+            on_table("\"Dep Rec\""),
+            page("\"Dep Rec\"", "}\n"),
+            false,
+            its,
+            "unknown",
+        ),
+        (
+            "plain",
+            plain,
+            on_table("\"Dep Rec\""),
+            page("\"Dep Rec\"", "}\n"),
+            false,
+            other,
+            "no",
+        ),
+        (
+            "two of a name",
+            &named,
+            on_table(qualified),
+            page(qualified, "}\n"),
+            false,
+            its,
+            "unknown",
+        ),
+        (
+            "two of a name",
+            &named,
+            on_table(qualified),
+            page(qualified, "}\n"),
+            false,
+            other,
+            "no",
+        ),
+        (
+            "a number",
+            plain,
+            on_table("\"Dep Rec\""),
+            page("50280", "}\n"),
+            false,
+            its,
+            "unknown",
+        ),
+        (
+            "a number",
+            plain,
+            on_table("\"Dep Rec\""),
+            page("50280", "}\n"),
+            false,
+            other,
+            "no",
+        ),
+        (
+            "capitals",
+            plain,
+            on_table("\"Dep Rec\""),
+            page("\"Dep Rec\"", "}\n"),
+            true,
+            its,
+            "unknown",
+        ),
+        (
+            "capitals",
+            plain,
+            on_table("\"Dep Rec\""),
+            page("\"Dep Rec\"", "}\n"),
+            true,
+            other,
+            "no",
+        ),
+        (
+            "own trigger",
+            plain,
+            String::new(),
+            page("\"Dep Rec\"", &deletes),
+            false,
+            its,
+            "unknown",
+        ),
+        (
+            "own trigger",
+            plain,
+            String::new(),
+            page("\"Dep Rec\"", &deletes),
+            false,
+            other,
+            "no",
+        ),
+        (
+            "not loaded",
+            plain,
+            String::new(),
+            page("\"Gone Rec\"", &deletes),
+            false,
+            other,
+            "unknown",
+        ),
+    ] {
+        let t = tempfile::tempdir().unwrap();
+        let mut files = vec![("Target.al", TARGET), ("DepX.al", &ext), ("Page.al", &page)];
+        if row == "two of a name" {
+            files.push(("Ours.al", ours));
+        }
+        let w = with_dependency(
+            t.path(),
+            &[dep, "codeunit 50284 \"Dep Other\"\n{\n}\n"],
+            &files,
+        );
+        if capitals {
+            let own = "0a5e0000-0000-0000-0000-00000000a001";
+            let text = std::fs::read_to_string(w.join("app.json")).unwrap();
+            assert!(text.contains(own));
+            std::fs::write(w.join("app.json"), text.replace(own, &own.to_uppercase())).unwrap();
+        }
+        app_without_source(&w, depends_on);
+        let v = prove_json(&w, "Pw Target::R", "callers-have-pending-writes", true);
+        let why = v["payload"]["result"]["blockedBy"].to_string();
+        if answer(&v) != want || (want == "unknown") != why.contains("loaded without source") {
+            wrong.push(format!(
+                "{row}, {depends_on}: {} {why}, not {want}",
+                answer(&v)
+            ));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+/// ENG-1097: an app without source may extend the table a `Validate` is on, or subscribe to it, and
+/// raise an error that can be collected; also when nothing else of the table's app is in the graph.
+#[test]
+fn a_validate_an_app_without_source_may_react_to_keeps_the_collected_error_undecided() {
+    let target = cu(
+        50101,
+        "Pw Target",
+        "    procedure R()\n    var\n        Dep: Record \"Dep Rec\";\n    begin\n        Dep.Validate(A);\n    end;\n",
+    );
+    for (depends_on, want) in [
+        ("", "no"),
+        ("0a5e0000-0000-0000-0000-00000000a0d0", "unknown"),
+        ("0a5e0000-0000-0000-0000-00000000a0d1", "no"),
+    ] {
+        let t = tempfile::tempdir().unwrap();
+        let dep = "table 50280 \"Dep Rec\"\n{\n    fields { field(1; A; Integer) { } }\n}\n";
+        let w = with_dependency(
+            t.path(),
+            &[dep, "codeunit 50284 \"Dep Other\"\n{\n}\n"],
+            &[
+                ("Target.al", &target),
+                ("Page.al", &page_with("OnAfterGetCurrRecord()")),
+                ("Opener.al", COLLECTING_OPENER),
+            ],
+        );
+        if !depends_on.is_empty() {
+            app_without_source(&w, depends_on);
+        }
+        let (v, _) = prove_both(&w, "Pw Target::R", "callers-intercept-errors", true);
+        assert_eq!(answer(&v), want, "{depends_on}: {v}");
+    }
+}
+
+/// ENG-344: code of another app that a page's save runs, or may run, and that the model holds no body
+/// of, may leave a write open for the table's triggers: a trigger or subscriber that nothing followed, and
+/// an app loaded without source that depends on the table's app only. On temporary rows, where the row
+/// itself opens nothing.
+#[test]
+fn a_page_save_with_code_that_is_not_read_is_unknown() {
+    let extension = "tableextension 50162 \"Pw DepX\" extends \"Dep Rec\"\n{\n    trigger OnModify()\n    var\n        \
+                     Target: Codeunit \"Pw Target\";\n    begin\n        Target.R();\n    end;\n}\n";
+    let trigger = |op: &str| {
+        format!(
+            "    trigger On{op}Record(): Boolean\n    var\n        M: Record \"Dep Mark\";\n    begin\n        M.Insert();\n    end;\n"
+        )
+    };
+    let subscriber = |publisher: &str, event: &str| {
+        format!(
+            "codeunit 50282 \"Dep Subs\"\n{{\n    [EventSubscriber({publisher}, '{event}', '', false, false)]\n    \
+             local procedure S()\n    var\n        M: Record \"Dep Mark\";\n    begin\n        M.Insert();\n    end;\n}}\n"
+        )
+    };
+    let (page, table) = (
+        "ObjectType::Page, Page::\"Dep Page\"",
+        "ObjectType::Table, Database::\"Dep Rec\"",
+    );
+    let mut wrong = Vec::new();
+    for (code, more, package_on, want) in [
+        (trigger("Modify"), String::new(), "", "Dep Page"),
+        // The save of another operation, and no code at all.
+        (trigger("Delete"), String::new(), "", ""),
+        (String::new(), String::new(), "", ""),
+        (
+            String::new(),
+            subscriber(page, "OnModifyRecordEvent"),
+            "",
+            "Dep Subs",
+        ),
+        (
+            String::new(),
+            subscriber(table, "OnBeforeModifyEvent"),
+            "",
+            "Dep Subs",
+        ),
+        (
+            String::new(),
+            subscriber(page, "OnDeleteRecordEvent"),
+            "",
+            "",
+        ),
+        // What runs as the page reads a row.
+        (
+            trigger("AfterGet").replace(": Boolean", ""),
+            String::new(),
+            "",
+            "reads a row",
+        ),
+        (
+            String::new(),
+            subscriber(page, "OnAfterGetRecordEvent"),
+            "",
+            "reads a row",
+        ),
+        // The table's app, and an app that has nothing to do with the page or its table.
+        (
+            String::new(),
+            String::new(),
+            "0a5e0000-0000-0000-0000-00000000a0d0",
+            "loaded without source",
+        ),
+        (
+            String::new(),
+            String::new(),
+            "0a5e0000-0000-0000-0000-00000000a0d1",
+            "",
+        ),
+    ] {
+        let dep = format!(
+            "table 50280 \"Dep Rec\"\n{{\n    fields {{ field(1; A; Integer) {{ }} }}\n}}\n\
+             table 50283 \"Dep Mark\"\n{{\n    fields {{ field(1; A; Integer) {{ }} }}\n}}\n\
+             page 50281 \"Dep Page\"\n{{\n    SourceTable = \"Dep Rec\";\n    SourceTableTemporary = true;\n{code}}}\n{more}"
+        );
+        // The page may be ours, on that app's table.
+        for own_page in [false, true] {
+            if own_page && package_on.is_empty() {
+                continue;
+            }
+            let (dep, ours) = if own_page {
+                (
+                    dep.replace(
+                        "page 50281 \"Dep Page\"\n{\n    SourceTable = \"Dep Rec\";\n    SourceTableTemporary = true;\n}\n",
+                        "",
+                    ),
+                    "page 50121 \"Pw Page\"\n{\n    SourceTable = \"Dep Rec\";\n    SourceTableTemporary = true;\n}\n",
+                )
+            } else {
+                (dep.clone(), "")
+            };
+            let t = tempfile::tempdir().unwrap();
+            let files = [
+                ("Target.al", TARGET),
+                ("DepX.al", extension),
+                ("Page.al", ours),
+            ];
+            let w = with_dependency(
+                t.path(),
+                &[&dep, "codeunit 50284 \"Dep Other\"\n{\n}\n"],
+                &files,
+            );
+            if !package_on.is_empty() {
+                app_without_source(&w, package_on);
+            }
+            let v = prove_json(&w, "Pw Target::R", "callers-have-pending-writes", true);
+            let why = v["payload"]["result"]["blockedBy"].to_string();
+            let right = if want.is_empty() {
+                answer(&v) == "no"
+            } else {
+                answer(&v) == "unknown" && why.contains(want)
+            };
+            if !right {
+                wrong.push(format!(
+                    "own_page={own_page} {package_on} {code}{more}: {} {why}, not {want:?}",
+                    answer(&v)
+                ));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}

@@ -91,13 +91,12 @@ line says so where it was not asked, or where it answered right.
 
 **`prove` can say `no` where that is not certain:**
 
-- **`callers-have-pending-writes` can give a wrong `no` in the triggers of a table and its extensions when a user saves or
-  deletes a row on a page** (a save by code is ENG-1126). A write is open there: one that the page's `OnInsertRecord`,
-  `OnModifyRecord` or `OnDeleteRecord` or a subscriber of its event made just before, or, in an extension's `OnAfter…`
-  trigger, the saved row itself. This happens with `--no-dependents`, and without it when the table and the code are
-  internal and the page can't be extended. An app that depends on yours can still subscribe to that page's event. So
-  don't rely on such a `no` for a table trigger that can run from a page, nor for what it calls. The `no` is also wrong
-  when code writes something and then saves the page in a way al-sem can't decide (ENG-344).
+- With `--no-dependents`, `callers-have-pending-writes` can give a wrong `no` for the lines page of an API page, where
+  none of your code writes in the save: for its `OnInsertRecord`, its table's `OnInsert` and what they call. One request
+  can insert a header and its lines, and the header's insert is still open when the first line's begins (measured).
+  The same goes for a `$batch` request with `Isolation: snapshot`, on any page published as a web service (ENG-1173).
+- `callers-have-pending-writes` can give a wrong `no` for the triggers that a page's save runs, when code writes something
+  and then saves the page in a way al-sem can't decide (ENG-867).
 - With a `roots.config.json` in the workspace, `callers-may-run-noninteractive` can give a wrong `no` for code that a
   table's trigger or a field's `OnValidate` runs when a web request writes through an API page. Without that file the
   answer is `unknown` (ENG-344).
@@ -189,6 +188,29 @@ line says so where it was not asked, or where it answered right.
   `requireCoverage: complete`, and not if the rule has `onUnknown: fail-open` (ENG-1126). 3.1.0 passes such a save
   under `partial` and `complete`; it was asked for one in `OnAfterValidate`/`OnBeforeValidate` of a page extension,
   after `Modify` and after `Update(false)`.
+
+### Fixed (ENG-344: a wrong `no` in what a user's save on a page runs)
+
+- `alsem prove <routine> callers-have-pending-writes`, and the callers part of `alsem explain`, could say `no` for code
+  that a user's insert, change, rename or delete on a page runs, though a write may still be open there. That code is
+  the page's own `OnInsertRecord`, `OnModifyRecord` and `OnDeleteRecord`, the triggers of the page's table and its
+  extensions, the events of these, and whatever they call. The answer is now `unknown`, and names the reason:
+  - something else that the same save runs may write and leave it open;
+  - an extension's `OnAfter…` trigger runs after the row itself is written;
+  - a user may delete several rows at once, and the delete of one is still open for the next;
+  - a changed key: code of any field or control of the page, or a subscriber to a validate event there, may write
+    before the rename triggers run;
+  - something that runs as the page reads a row (`OnAfterGetRecord`, `OnFindRecord`, `OnNextRecord`; before a delete
+    also `OnAfterGetCurrRecord`) may write.
+- With `--no-dependents`, `no` stays where none of that applies: several rows that a user pastes are closed one by one.
+  So a trigger's own write is not counted against its own start when a user inserts or changes a row, except on an API
+  page, where one request may insert several rows.
+- `no` also stays for an operation that the page forbids: `DeleteAllowed = false`, `InsertAllowed = false`, or
+  `Editable = false` for a change. `ModifyAllowed = false` alone is not enough, because a new row may still run the
+  modify triggers.
+- Without `--no-dependents` it is always `unknown` where the page allows the operation: an app that is not loaded may
+  subscribe to the page's save events.
+- No answer becomes a new `yes` or `no` by this.
 
 ### Fixed (ENG-1160, ENG-78: an `#if` inside a statement no longer gives a wrong `no`)
 
@@ -332,7 +354,7 @@ All of these are in 3.1.0 too.
   counts all such saves together as one call that is not resolved. Kept impact answers are built again once.
 - `alsem graph` and `alsem impact` don't follow such an undecided save, nor do the questions about callers. Only
   `callers-have-pending-writes` takes it into account, for code that runs after the save: there it answers `unknown`.
-  For the triggers that the save runs, see ENG-344 under the known limits.
+  For the triggers that a user's save runs, see ENG-344.
 - `alsem policy check` still passes an undecided save, unless the rule has `requireCoverage: complete`: then
   it reports the routine (with `onUnknown: fail-open` it doesn't).
 - If the page's source table isn't loaded, the answer is `unknown` instead of `no`.
