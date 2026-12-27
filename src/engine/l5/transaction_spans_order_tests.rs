@@ -1397,3 +1397,433 @@ codeunit 52904 "Workflow Response Handling"
         .len();
     assert_eq!(d8, 1, "d8 reads the member's count of 3");
 }
+
+/// ENG-852: a target may fire again, but when a `Commit()` surely runs between any earlier write
+/// and each firing, nothing of it is pending there. `Fin` commits and then writes E; `Root`'s body
+/// (and the `Other` routine) decide what is pending at `Fin`'s Commit.
+#[test]
+fn a_commit_before_every_firing_ends_what_an_earlier_pass_wrote() {
+    let pending = |root: &str, other: &str| {
+        let m = build(&format!(
+            r#"codeunit 50101 "TO Work"
+{{
+    procedure Root(N: Integer)
+    var
+        A: Record "TO A";
+        I: Integer;
+    begin
+{root}
+    end;
+
+{other}
+
+    local procedure Fin()
+    var
+        E: Record "TO E";
+    begin
+        Commit();
+        E.Modify();
+    end;
+}}
+"#
+        ));
+        let fin = id_in(&m.workspace.routines, "Fin");
+        let owned = build_detector_context(&m, substrate::ALL);
+        let ctx = owned.ctx();
+        let spans = spans_of(&ctx.transaction_spans, &m, &fin);
+        assert_eq!(spans.len(), 1, "precondition: one Commit in Fin");
+        table_names(&spans[0].pending_physical_tables)
+    };
+    let nothing: Vec<String> = Vec::new();
+    let in_loop = "for I := 1 to N do begin A.Modify(); Commit(); Fin(); end;";
+    assert_eq!(pending(in_loop, ""), nothing, "each pass commits");
+    let two_calls = "A.Modify(); Commit(); Fin(); A.Modify(); Commit(); Fin();";
+    assert_eq!(pending(two_calls, ""), nothing, "each call");
+
+    let both = vec!["TO A".to_string(), "TO E".to_string()];
+    let dirty = "for I := 1 to N do begin A.Modify(); Fin(); end;";
+    assert_eq!(pending(dirty, ""), both, "no Commit");
+    let maybe = "for I := 1 to N do begin A.Modify(); if N > 3 then Commit(); Fin(); end;";
+    assert_eq!(pending(maybe, ""), both, "a Commit in a branch");
+    let one_of_two = "A.Modify(); Commit(); Fin(); A.Modify(); Fin();";
+    assert_eq!(pending(one_of_two, ""), both, "one call without");
+    // Code nobody read may run `Fin` itself, whatever is committed on the way here.
+    let unread = "for I := 1 to N do begin Codeunit.Run(N); Commit(); Fin(); end;";
+    assert!(
+        pending(unread, "").contains(&"TO E".to_string()),
+        "unread code in the loop"
+    );
+    // `Fin`'s own write after its Commit is pending at the next pass.
+    let before_loop = "A.Modify(); Commit(); for I := 1 to N do Fin();";
+    assert!(
+        pending(before_loop, "").contains(&"TO E".to_string()),
+        "a Commit before the loop only"
+    );
+    // `Other` commits before its own call, but writes after it, and `Root` then calls `Fin`
+    // without a Commit.
+    let other = r#"    local procedure Other()
+    var
+        B: Record "TO B";
+    begin
+        Commit();
+        Fin();
+        B.Modify();
+    end;"#;
+    assert!(
+        pending("Other(); Fin();", other).contains(&"TO B".to_string()),
+        "a second way in without a Commit"
+    );
+}
+
+/// ENG-852 in one routine: the second Commit of a loop's pass has only what was written since the
+/// first one pending.
+#[test]
+fn a_commit_before_the_seeds_own_ends_the_pass_before() {
+    let m = build(
+        r#"codeunit 50101 "TO Work"
+{
+    procedure Root(N: Integer)
+    var
+        A: Record "TO A";
+        B: Record "TO B";
+        C: Record "TO C";
+        I: Integer;
+    begin
+        for I := 1 to N do begin
+            A.Modify();
+            Commit();
+            B.Modify();
+            Commit();
+            C.Modify();
+        end;
+    end;
+}
+"#,
+    );
+    let root = id_in(&m.workspace.routines, "Root");
+    let owned = build_detector_context(&m, substrate::ALL);
+    let ctx = owned.ctx();
+    let spans = spans_of(&ctx.transaction_spans, &m, &root);
+    let got: Vec<Vec<String>> = spans
+        .iter()
+        .map(|s| table_names(&s.pending_physical_tables))
+        .collect();
+    // The first Commit is reached with C from the pass before and no Commit on the way from the
+    // routine's start, so it stays wide (and lists B too, which the second Commit ended).
+    assert!(got[0].contains(&"TO A".to_string()) && got[0].contains(&"TO C".to_string()));
+    assert_eq!(got[1], ["TO B".to_string()]);
+}
+
+/// ENG-852 at a checked run (d50's seed): the recommended "write, Commit, checked run" has nothing
+/// pending in a loop either, in one routine or through a helper. Under an Ignore the Commit does
+/// nothing, so the write is still open.
+#[test]
+fn a_commit_before_a_checked_run_in_a_loop_ends_the_write() {
+    let pending = |attribute: &str, run: &str| {
+        let m = build(&format!(
+            r#"codeunit 50102 "TO Nothing"
+{{
+    trigger OnRun()
+    begin
+    end;
+}}
+codeunit 50101 "TO Work"
+{{
+    {attribute}
+    procedure Root(N: Integer)
+    var
+        A: Record "TO A";
+        I: Integer;
+    begin
+        for I := 1 to N do begin
+            A.Modify();
+            Commit();
+            {run}
+        end;
+    end;
+
+    local procedure Checked()
+    begin
+        if Codeunit.Run(Codeunit::"TO Nothing") then;
+    end;
+}}
+"#
+        ));
+        let seed = id_in(
+            &m.workspace.routines,
+            if run == "Checked();" {
+                "Checked"
+            } else {
+                "Root"
+            },
+        );
+        let owned = build_detector_context(&m, substrate::ALL);
+        let ctx = owned.ctx();
+        let spans: Vec<_> = ctx
+            .transaction_spans
+            .iter()
+            .filter(|s| s.seed_kind == SeedKind::CheckedRunImplicit && s.commit_routine_id == seed)
+            .collect();
+        assert_eq!(spans.len(), 1, "precondition: one checked run in {run}");
+        table_names(&spans[0].pending_physical_tables)
+    };
+    let direct = r#"if Codeunit.Run(Codeunit::"TO Nothing") then;"#;
+    for run in [direct, "Checked();"] {
+        assert_eq!(pending("", run), Vec::<String>::new(), "{run}");
+        assert_eq!(
+            pending("[CommitBehavior(CommitBehavior::Ignore)]", run),
+            ["TO A"],
+            "{run}, the Commit ignored"
+        );
+    }
+}
+
+/// ENG-852: an ignored `Commit()` ends nothing, but a codeunit run after it commits for real, with
+/// everything the loop wrote.
+#[test]
+fn an_ignored_commit_before_a_run_that_commits_keeps_the_write_open() {
+    let pending = |attribute: &str| {
+        let m = build(&format!(
+            r#"codeunit 50102 "TO Commits"
+{{
+    trigger OnRun()
+    begin
+        Commit();
+    end;
+}}
+codeunit 50101 "TO Work"
+{{
+    {attribute}
+    procedure Root(N: Integer)
+    var
+        A: Record "TO A";
+        I: Integer;
+    begin
+        for I := 1 to N do begin
+            A.Modify();
+            Commit();
+            Codeunit.Run(Codeunit::"TO Commits");
+        end;
+    end;
+}}
+"#
+        ));
+        let run = id_in(&m.workspace.routines, "OnRun");
+        let owned = build_detector_context(&m, substrate::ALL);
+        let ctx = owned.ctx();
+        let spans = spans_of(&ctx.transaction_spans, &m, &run);
+        assert_eq!(spans.len(), 1, "precondition: one Commit in OnRun");
+        table_names(&spans[0].pending_physical_tables)
+    };
+    assert_eq!(pending(""), Vec::<String>::new());
+    assert_eq!(
+        pending("[CommitBehavior(CommitBehavior::Ignore)]"),
+        ["TO A"]
+    );
+}
+
+/// ENG-852: a caller's `Commit()` before the call ends nothing that the target's own loop writes:
+/// the second pass of `Fin` finds its first pass's E open.
+#[test]
+fn a_callers_commit_does_not_end_the_targets_own_loop() {
+    let m = build(
+        r#"codeunit 50101 "TO Work"
+{
+    procedure Root()
+    var
+        A: Record "TO A";
+    begin
+        A.Modify();
+        Commit();
+        Fin(3);
+    end;
+
+    local procedure Fin(N: Integer)
+    var
+        E: Record "TO E";
+        I: Integer;
+    begin
+        for I := 1 to N do begin
+            Commit();
+            E.Modify();
+        end;
+    end;
+}
+"#,
+    );
+    let fin = id_in(&m.workspace.routines, "Fin");
+    let owned = build_detector_context(&m, substrate::ALL);
+    let ctx = owned.ctx();
+    let spans = spans_of(&ctx.transaction_spans, &m, &fin);
+    assert_eq!(spans.len(), 1, "precondition: one Commit in Fin");
+    let got = table_names(&spans[0].pending_physical_tables);
+    assert!(got.contains(&"TO E".to_string()), "{got:?}");
+}
+
+/// The pending effects of the only checked run of the routine `seed`.
+fn pending_at_checked_run(source: &str, seed: &str) -> (Vec<String>, Vec<String>) {
+    let m = build(source);
+    let seed = id_in(&m.workspace.routines, seed);
+    let owned = build_detector_context(&m, substrate::ALL);
+    let ctx = owned.ctx();
+    let spans: Vec<_> = ctx
+        .transaction_spans
+        .iter()
+        .filter(|s| s.seed_kind == SeedKind::CheckedRunImplicit && s.commit_routine_id == seed)
+        .collect();
+    assert_eq!(spans.len(), 1, "precondition: one checked run in {seed}");
+    (
+        table_names(&spans[0].pending_physical_tables),
+        spans[0].pending_other.clone(),
+    )
+}
+
+/// ENG-852: a routine that a CHECKED run under an Ignore starts may have its commits ignored too,
+/// so its own `Commit()` surely ends nothing.
+#[test]
+fn a_commit_that_a_callers_ignore_may_reach_ends_no_earlier_pass() {
+    let source = |attribute: &str| {
+        format!(
+            r#"codeunit 50102 "TO Nothing"
+{{
+    trigger OnRun()
+    begin
+    end;
+}}
+codeunit 50103 "TO Worker"
+{{
+    trigger OnRun()
+    begin
+        Pass();
+    end;
+
+    local procedure Pass()
+    var
+        A: Record "TO A";
+        I: Integer;
+    begin
+        for I := 1 to 3 do begin
+            A.Modify();
+            Commit();
+            if Codeunit.Run(Codeunit::"TO Nothing") then;
+        end;
+    end;
+}}
+codeunit 50101 "TO Work"
+{{
+    {attribute}
+    procedure Root()
+    begin
+        if Codeunit.Run(Codeunit::"TO Worker") then;
+    end;
+}}
+"#
+        )
+    };
+    assert_eq!(
+        pending_at_checked_run(&source(""), "Pass").0,
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        pending_at_checked_run(&source("[CommitBehavior(CommitBehavior::Ignore)]"), "Pass").0,
+        ["TO A"]
+    );
+}
+
+/// ENG-852, ENG-480: `if IsInWriteTransaction() then Commit()` does not run with only a mark set, so
+/// the mark of one pass is still there in the next one.
+#[test]
+fn a_guarded_commit_does_not_end_the_mark_of_an_earlier_pass() {
+    let source = |commit: &str| {
+        format!(
+            r#"codeunit 50102 "TO Nothing"
+{{
+    trigger OnRun()
+    begin
+    end;
+}}
+codeunit 50101 "TO Work"
+{{
+    procedure Root(N: Integer)
+    var
+        I: Integer;
+    begin
+        for I := 1 to N do begin
+            {commit}
+            Checked();
+        end;
+    end;
+
+    local procedure Checked()
+    var
+        A: Record "TO A";
+    begin
+        if Codeunit.Run(Codeunit::"TO Nothing") then;
+        A.Consistent(false);
+    end;
+}}
+"#
+        )
+    };
+    let mark = |commit: &str| {
+        !pending_at_checked_run(&source(commit), "Checked")
+            .1
+            .is_empty()
+    };
+    assert!(!mark("Commit();"));
+    assert!(mark("if IsInWriteTransaction() then Commit();"));
+}
+
+/// ENG-852: `GetF().Modify(true)` is no statement under its own id, but the loop runs it again all
+/// the same. `OnModify` writes E after its checked run, so from the second pass on E is open there,
+/// unless each pass commits first.
+#[test]
+fn a_loops_operation_on_a_calls_result_comes_round_again() {
+    let e_is_open = |root: &str| {
+        let source = format!(
+            r#"codeunit 50102 "TO Nothing"
+{{
+    trigger OnRun()
+    begin
+    end;
+}}
+table 50105 "TO F"
+{{
+    fields {{ field(1; "No."; Code[20]) {{ }} }}
+    keys {{ key(PK; "No.") {{ Clustered = true; }} }}
+
+    trigger OnModify()
+    var
+        E: Record "TO E";
+    begin
+        if Codeunit.Run(Codeunit::"TO Nothing") then;
+        E.Modify();
+    end;
+}}
+codeunit 50101 "TO Work"
+{{
+    procedure Root(N: Integer)
+    var
+        I: Integer;
+    begin
+        {root}
+    end;
+
+    local procedure GetF() F: Record "TO F"
+    begin
+        F.FindFirst();
+    end;
+}}
+"#
+        );
+        pending_at_checked_run(&source, "OnModify")
+            .0
+            .contains(&"TO E".to_string())
+    };
+    let in_loop = "Commit(); for I := 1 to N do GetF().Modify(true);";
+    assert!(e_is_open(in_loop), "a Commit before the loop only");
+    let two_calls = "Commit(); GetF().Modify(true); GetF().Modify(true);";
+    assert!(e_is_open(two_calls), "a Commit before the first only");
+    let each_pass = "for I := 1 to N do begin Commit(); GetF().Modify(true); end;";
+    assert!(!e_is_open(each_pass), "each pass commits");
+}

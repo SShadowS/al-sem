@@ -1471,11 +1471,13 @@ fn span_template<'c>(
         let mut pending_by_routine: BTreeMap<String, usize> = BTreeMap::new();
         let mut others_coverage_complete = true;
         let mut others_coverage_after = true;
+        let mut callers_commit = true;
         for rid in visited.iter().filter(|r| r.as_str() != seed) {
             let Some(r) = inputs.routine_by_id.get(rid.as_str()) else {
                 let c = member_coverage_complete(rid, None, None, None, inputs);
                 others_coverage_complete &= c;
                 others_coverage_after &= c;
+                callers_commit = false;
                 continue;
             };
             let (targets, unsited) = toward_sites(rid, |to| visited.contains(to), inputs.fwd);
@@ -1499,6 +1501,7 @@ fn span_template<'c>(
             let mut member = Pending::default();
             let commits_end = !in_force.contains(rid);
             for (row, own, before) in rows_before(&rows, &targets, unsited, commits_end) {
+                callers_commit &= once::commit_before_each(row, &before, inputs);
                 others_coverage_complete &=
                     member_coverage_complete(rid, Some(row), Some(&before), None, inputs);
                 others_coverage_after &=
@@ -1529,7 +1532,8 @@ fn span_template<'c>(
             pending_others.by_arm.extend(member.by_arm);
             pending_others.undecided.extend(member.undecided);
         }
-        let once = once::template(seed, &visited, &span_roots, scratch.truncated, inputs);
+        let mut once = once::template(seed, &visited, &span_roots, scratch.truncated, inputs);
+        once.callers_commit = callers_commit;
         cache.insert(
             key.clone(),
             SpanTemplate {

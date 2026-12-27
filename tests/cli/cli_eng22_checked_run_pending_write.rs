@@ -585,6 +585,60 @@ fn a_repeated_call_and_a_table_event_leave_a_write_pending() {
     }
 }
 
+/// ENG-852: so does an operation on a call's result. `OnValidate` writes after its checked run, so
+/// that write is open at the run of the second pass. (Not a `Modify(true)`: its own write is counted
+/// at the call site already.)
+#[test]
+fn a_repeated_operation_on_a_calls_result_leaves_a_write_pending() {
+    let t = workspace();
+    std::fs::write(
+        t.path().join("src/result.al"),
+        r#"table 52201 "PW Runs"
+{
+    fields
+    {
+        field(1; K; Integer) { }
+        field(2; V; Integer)
+        {
+            trigger OnValidate()
+            var
+                R: Record "PW Row";
+            begin
+                if Codeunit.Run(Codeunit::"PW Clean") then;
+                R.ModifyAll(V, 1);
+            end;
+        }
+    }
+    keys { key(PK; K) { } }
+}
+codeunit 52241 "PW Result"
+{
+    procedure Once()
+    begin
+        GetRow().Validate(V, 1);
+    end;
+
+    procedure InLoop()
+    var
+        I: Integer;
+    begin
+        for I := 1 to 2 do
+            GetRow().Validate(V, 1);
+    end;
+
+    local procedure GetRow() Row: Record "PW Runs"
+    begin
+        if Row.FindFirst() then;
+    end;
+}
+"#,
+    )
+    .unwrap();
+    let ws = t.path().to_str().unwrap();
+    assert_eq!(escaping_run_errors(ws, "PW Result::Once"), 0);
+    assert_eq!(escaping_run_errors(ws, "PW Result::InLoop"), 1);
+}
+
 /// d50 reads the same facts: the variable form `Ok := C.Run()` is a seed
 /// (ENG-22 review), and a run after `if IsInWriteTransaction() then
 /// Commit();` has nothing pending.

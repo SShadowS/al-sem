@@ -3600,6 +3600,8 @@ struct DirectCallers {
     expression: bool,
     /// Code the parser lost may call it (`LostCode::may_call`).
     lost: bool,
+    /// ENG-1014: a call that could not be decided may be one to it.
+    undecided: bool,
 }
 
 impl DirectCallers {
@@ -3610,6 +3612,8 @@ impl DirectCallers {
             reach + "; an expression al-sem does not follow may call it"
         } else if self.lost {
             reach + "; code al-sem could not parse may call it"
+        } else if self.undecided {
+            reach + "; a call al-sem could not decide may call it"
         } else {
             reach
         }
@@ -3740,6 +3744,9 @@ impl DirectCallers {
         }
         if self.lost {
             v["lostCodeCaller"] = Value::from(true);
+        }
+        if self.undecided {
+            v["undecidedCaller"] = Value::from(true);
         }
         v
     }
@@ -5332,6 +5339,7 @@ impl Card {
             lost: rows
                 .iter()
                 .any(|&i| model.events.graph.lost_code.may_call(ix.row(i))),
+            undecided: cross.undecided_call_to(&rows),
         };
         let run_by = RunBy::of(ix, &rows, rid, &direct, opts);
         totals.callers = Some(routine_callers.len());
