@@ -300,6 +300,53 @@ fn prove_gives_no_firm_answer_where_a_build_hides_the_method() {
     assert_eq!(answers(t.path(), &asked), want, "{asked:?}");
 }
 
+/// An overload in another extension of the table counts where one build shows it: beside the
+/// table's own `Half(Integer)`, `Half('x')` runs the extension's (alc 18.0.41). Which overload a
+/// call takes isn't settled there, so `unknown`, never `no`.
+#[test]
+fn another_extensions_overload_public_in_one_build_is_a_candidate() {
+    let t = tempfile::tempdir().unwrap();
+    let ws = t.path().join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    std::fs::write(
+        ws.join("app.json"),
+        r#"{"id":"e1178000-0000-4000-8000-0000000011c9","name":"SB","publisher":"t","version":"1.0.0.0","runtime":"15.0"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        ws.join("a.al"),
+        r#"table 51390 "SB Tab"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(P; K) { } }
+    procedure Half(I: Integer) begin end;
+}
+table 51391 "SB Log" { fields { field(1; K; Integer) { } } keys { key(P; K) { } } }
+tableextension 51392 "SB One" extends "SB Tab"
+{
+#if OLD
+    local procedure Half(T: Text) begin end;
+#else
+    procedure Half(T: Text) var L: Record "SB Log"; begin L.Insert(); end;
+#endif
+}
+tableextension 51393 "SB Two" extends "SB Tab"
+{
+    procedure GoText()
+    begin
+#if not OLD
+        Half('x');
+#endif
+    end;
+    procedure GoInt() begin Half(1); end;
+}
+"#,
+    )
+    .unwrap();
+    let asked = [("GoText", "SB Log"), ("GoInt", "SB Log")];
+    assert_eq!(answers(t.path(), &asked), ["unknown", "no"]);
+}
+
 /// Nobody calls `P`. Is a write of a caller open there? `no` only where both copies are `local`:
 /// public in one, another app may call it, as one that is always public. d14 likewise calls only a
 /// `P` dead that no build makes public.

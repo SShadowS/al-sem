@@ -668,6 +668,13 @@ mod tests {
         for (i, a) in all.iter().enumerate() {
             assert!(!all[i + 1..].contains(a), "{i}");
         }
+        // The same word in every build: the `#if` lines are comments of the same length.
+        for (w, one_arm) in ["local", "internal", "protected"].iter().zip(&all[1..]) {
+            let every = src(w)
+                .replace("#if OLD", "// .OLD")
+                .replace("#endif", "// end");
+            assert_ne!(&fp(&every), one_arm, "{w}");
+        }
     }
 
     // ── determinism (Step 3) ─────────────────────────────────────────────
