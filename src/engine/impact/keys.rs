@@ -136,7 +136,9 @@ use crate::program::model::workspace::{Model, ModelRoutine};
 /// subscriber may be bound or handed a stored record, so a routine's effects may grow or shrink.
 /// 38 (ENG-1034, ENG-1176): a name that a field or query column of a file with a parse error would
 /// take is undecided, so a routine's effects may grow and its coverage may become partial.
-pub const SUMMARY_SCHEMA: u32 = 38;
+/// 39 (ENG-1177): a procedure, trigger or `#pragma implicitwith` in an `#if` that was read as in
+/// every build is only in its own, so a bare call may be open and a routine's effects may grow or shrink.
+pub const SUMMARY_SCHEMA: u32 = 39;
 
 /// One own site of a key.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

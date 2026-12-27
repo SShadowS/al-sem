@@ -7,7 +7,7 @@
 //! [`NAMES_SOMETHING_ELSE`] name: a place nobody thought of is read, not missed.
 
 use super::{
-    consistent, holds_preproc, ident_text, is_preproc_wrapper, origin_of, preproc_branches,
+    consistent, has_member_arms, holds_preproc, ident_text, origin_of, preproc_branches,
     structural_children,
 };
 use crate::casing::IdentifierFoldExt;
@@ -201,7 +201,7 @@ impl Walk<'_> {
     }
 
     fn walk(&mut self, node: RawNode, holder: Option<RawNode>, ctx: &[(String, bool)]) {
-        if is_preproc_wrapper(node) {
+        if has_member_arms(node) {
             for (syms, live, items) in preproc_branches(node, self.source, ctx) {
                 // An arm the object's own `#if` rules out is in no build.
                 if let Some(ctx) = consistent(ctx, &syms).filter(|_| live) {
