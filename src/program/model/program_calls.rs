@@ -125,7 +125,9 @@ use super::calls::{
 };
 use super::ix::RoutineIx;
 use super::taxonomy::{DispatchKind, Resolution};
-use super::workspace::{AssemblyNeeds, ModelEntities, ModelRecordOperation, ModelRoutine};
+use super::workspace::{
+    AssemblyNeeds, ModelEntities, ModelRecordOperation, ModelRoutine, NamesVary,
+};
 use crate::program::body::features::{LoopCondition, PCallSite, PCallee};
 use crate::program::graph::{InterfaceBinding, ProgramGraph};
 use crate::program::node::{AppRef, ObjKey, ObjectNodeId, RoutineNodeId};
@@ -683,6 +685,17 @@ fn attach_program_calls_with(
         let routines = demand.map(|d| &d.routines);
         adapter(body.edge_view(), &body.ctx, &rows, true, abi_rows, routines)
     };
+    // ENG-1186: also while they do.
+    let varying: HashSet<&ObjectNodeId> = (program.body().ctx.graph().objects.iter())
+        .filter(|o| o.base_varies())
+        .map(|o| &o.id)
+        .collect();
+    let nodes = &rows.row_nodes.node_of;
+    for (r, n) in rows.workspace.routines.iter_mut().zip(nodes) {
+        if !varying.is_empty() && n.as_ref().is_some_and(|n| varying.contains(&n.object)) {
+            r.names_vary = Some(NamesVary::Base);
+        }
+    }
     // ENG-1091: while the rows still know their nodes, as below.
     let callers_left_out: HashSet<String> = demand.map_or_else(HashSet::new, |d| {
         let rows = rows.workspace.routines.iter().zip(&rows.row_nodes.node_of);

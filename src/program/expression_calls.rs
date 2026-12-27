@@ -23,6 +23,8 @@
 //! ENG-581: an `#if` inside an expression of a routine's code is read from one arm at most, so a call
 //! in another arm makes no edge either, nor does one in an array's second index: their names are marked
 //! here too ([`DeclaredCall::in_code`]), each as in the last case unless its receiver is `this`. They are no expression that a run evaluates.
+//! ENG-1186: so are all names in the code of an extension that extends another object in another build
+//! ([`DeclaredCall::in_body`]).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -170,7 +172,13 @@ pub(crate) fn expression_calls<'a>(
         let mut unnamed = false;
         let mut writes = false;
         let mut scopes = Scopes::new(o, &own, &names, visible);
+        let base_varies = graph.object_first(&own).is_some_and(|n| n.base_varies());
         for c in &o.declared_calls {
+            // ENG-1186: which base the code of such an object sees is not known, so a name in it may
+            // mean any routine; in any other object its calls have their edges.
+            if c.in_body() && !base_varies {
+                continue;
+            }
             let name = c.name.fold_identifier();
             // ENG-581: a call that a routine's body does not hold is no expression that a run evaluates.
             let in_code = c.in_code();
@@ -319,9 +327,11 @@ impl<'g> Names<'g> {
         };
         for o in graph.objects.iter() {
             let kind = o.id.kind;
-            if let Some(base) = &o.extends_target {
+            for base in o.bases() {
                 let base = base.fold_identifier();
                 n.extensions.entry((kind, base)).or_default().push(o);
+            }
+            if o.bases().next().is_some() {
                 continue;
             }
             let name = o.name.fold_identifier();

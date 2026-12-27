@@ -1702,7 +1702,12 @@ fn an_extension_whose_base_is_not_one_object_leaves_its_calls_undecided() {
     );
     check(
         &ws,
-        &[(50812, "CallsF1", UNDECIDED), (50812, "CallsK0", OWN)],
+        &[
+            (50812, "CallsF1", UNDECIDED),
+            // The own `K()` runs. ENG-1186: but nothing is ruled out in code whose names are
+            // read against another table in another build.
+            (50812, "CallsK0", "unknown yes"),
+        ],
     );
 }
 

@@ -715,7 +715,7 @@ fn pages_out(
     }
     // Outside a routine (a field's source, a property) the IR keeps how many arguments a call has,
     // not which, and makes no edge: a name one of those apps has is enough.
-    for c in (obj.declared_calls.iter()).filter(|c| c.args.unwrap_or(0) > 0) {
+    for c in (obj.declared_calls.iter()).filter(|c| c.args.unwrap_or(0) > 0 && !c.in_body()) {
         if unread_names.contains(&c.name.fold_identifier()) || names_a_page(text, c) {
             out.push((None, c.origin.start.row + 1));
         }

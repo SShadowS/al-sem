@@ -170,6 +170,39 @@ pub(super) fn collect(
     w.out
 }
 
+/// Every name in the code of the object `node` ([`DeclaredCall::IN_BODY`]).
+pub(super) fn body_names(node: RawNode, source: &str, ctx: &[(String, bool)]) -> Vec<DeclaredCall> {
+    let mut w = Walk {
+        source,
+        expressions: false,
+        out: Vec::new(),
+    };
+    let at = Place {
+        holder: "",
+        property: DeclaredCall::IN_BODY,
+        build: ctx,
+    };
+    let mut stack = vec![node];
+    while let Some(n) = stack.pop() {
+        match n.kind() {
+            RawKind::CodeBlock
+            | RawKind::PreprocSplitProcedure
+            | RawKind::PreprocSplitProcedurePreamble
+            | RawKind::PreprocSplitProcedureBody
+            | RawKind::PreprocSplitCompleteBody
+            | RawKind::PreprocSplitTriggerPreamble => w.expression(n, at),
+            _ => stack.extend(n.named_children()),
+        }
+    }
+    // Once per name: the place says nothing, and an edit that repeats a name changes nothing here.
+    let folded = |s: &str| s.fold_identifier();
+    w.out
+        .sort_by_cached_key(|c| (folded(&c.name), c.receiver.as_deref().map(folded), c.args));
+    w.out
+        .dedup_by_key(|c| (folded(&c.name), c.receiver.as_deref().map(folded), c.args));
+    w.out
+}
+
 /// Whether `text` may hold an array index after a comma (`M[1, F()]`). Never a wrong `false`: anything
 /// that could hide the comma or the `]` counts too.
 fn may_index_twice(text: &str) -> bool {
@@ -389,15 +422,17 @@ impl Walk<'_> {
                 | RawKind::PreprocElif
                 | RawKind::PreprocElse
                 | RawKind::PreprocEndif => {}
-                // An enum's or a field's name, but `F()::Value` calls.
+                // An enum's or a field's name, but `F()::Value` calls. ENG-1186: and in a body of which the
+                // base is not known any name there may (`GetLine().Type::Item`).
                 RawKind::QualifiedEnumValue => {
                     todo.extend(e.field(FieldName::EnumType).filter(|t| {
-                        matches!(
-                            t.kind(),
-                            RawKind::CallExpression
-                                | RawKind::SubscriptExpression
-                                | RawKind::QualifiedEnumValue
-                        )
+                        at.property == DeclaredCall::IN_BODY
+                            || matches!(
+                                t.kind(),
+                                RawKind::CallExpression
+                                    | RawKind::SubscriptExpression
+                                    | RawKind::QualifiedEnumValue
+                            )
                     }));
                 }
                 RawKind::Identifier | RawKind::QuotedIdentifier | RawKind::KeywordIdentifier => {

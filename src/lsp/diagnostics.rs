@@ -395,6 +395,10 @@ fn compute_file(
     let table = entry.line_table();
 
     for decl in decls.iter() {
+        let one_body = crate::lsp::lens::of_one_body(decls, decl);
+        if one_body.clone().next().is_some_and(|d| d.id != decl.id) {
+            continue;
+        }
         let Some(routine) = find_routine_by_origin(&entry.file, decl.origin.byte().start) else {
             continue;
         };
@@ -409,11 +413,13 @@ fn compute_file(
         // `effective_incoming_count` used to do internally (see that
         // function's own doc for the real fix), but halving it here is
         // still a real, free win now that the call itself is O(1).
-        let incoming_count = effective_incoming_count(snap, &decl.id);
+        let incoming_count: usize = (one_body.clone())
+            .map(|d| effective_incoming_count(snap, &d.id))
+            .sum();
 
         if cfg.unused_procedures
             && is_unused_procedure(decl, routine, incoming_count)
-            && !snap.expression_may_call(&decl.id)
+            && !(one_body.clone()).any(|d| snap.expression_may_call(&d.id))
         {
             out.entry(uri.clone())
                 .or_default()

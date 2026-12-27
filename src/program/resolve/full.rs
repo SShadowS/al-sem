@@ -1241,9 +1241,9 @@ pub(crate) fn table_code_not_loaded(
     let symbol_only = |tier| tier == crate::snapshot::TrustTier::SymbolOnly;
     symbol_only(table.tier)
         || index
-            .table_extensions_of(&table.name.fold_identifier())
-            .iter()
-            .any(|e| graph.object_first(e).is_some_and(|o| symbol_only(o.tier)))
+            .extensions_of(ObjectKind::TableExtension, &table.name.fold_identifier())
+            .each()
+            .any(|(e, _)| graph.object_first(e).is_some_and(|o| symbol_only(o.tier)))
 }
 
 /// What a `FieldRef.Validate(…)` call validates (engine limits B9). The
@@ -1680,8 +1680,9 @@ fn table_surely_lacks_procedure(
     !version_unsure(table.app, from.id.app, graph)
         && !node.parse_incomplete
         && index
-            .table_extensions_of(&node.name.fold_identifier())
-            .iter()
+            .extensions_of(ObjectKind::TableExtension, &node.name.fold_identifier())
+            .each()
+            .map(|(e, _)| e)
             .chain(index.untargeted_table_extensions_in(graph, from))
             .chain(index.guid_targeted_table_extensions_in(graph, from))
             .all(|e| graph.object_first(e).is_none_or(|e| !e.parse_incomplete))
@@ -4499,6 +4500,11 @@ pub(crate) fn resolve_file_obligations(
                             .iter()
                             .any(|r| matches!(r.evidence, Evidence::Unknown(_)))
                     };
+                    // ENG-1186: `if H.Run then` in an extension whose base depends on the build: `H` may
+                    // be a variable of one of the bases, so what is not found may be a call.
+                    let unseen_call = unseen_call
+                        || obj_node_opt.is_some_and(ObjectNode::base_varies)
+                            && routes.iter().all(|r| r.target == RouteTarget::Unresolved);
                     if !parenless_undecided && !user_reading && !starts && !unseen_call {
                         if let CalleeShape::Member { method, .. } = &site.shape
                             && let Some(ReceiverFactType::Record { table }) =

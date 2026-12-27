@@ -3306,6 +3306,18 @@ impl<'a, 'c> Visitor<'a, 'c> {
                 Some((r.source_anchor.source_unit_id.to_string(), line)),
             );
         }
+        // ENG-1186: nor what its names mean in another build.
+        if let Some(why) = r.names_vary {
+            self.block(
+                "effects-incomplete",
+                format!("{display}#{}", why.kind()),
+                format!(
+                    "{display}: {}, so another build may run other procedures before the site",
+                    why.text()
+                ),
+                at.clone(),
+            );
+        }
         // ENG-382: a call before the site that may reach unknown code: it may write (no
         // `no`), with no witness of its own.
         for id in may.intersection(&rep.sites) {

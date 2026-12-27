@@ -26,9 +26,10 @@ use crate::fxhash::FxHashMap;
 use crate::program::body::node_util::strip_quotes;
 use crate::program::model::workspace::SYSTEM_FIELDS;
 use crate::program::node::ObjectNodeId;
-use crate::program::node_extract::ObjectNode;
+use crate::program::node_extract::{ObjectNode, ObjectRef};
 use crate::program::resolve::closed_enum::unparen;
-use crate::program::resolve::edge::{Route, RouteTarget};
+use crate::program::resolve::edge::{Condition, Route, RouteTarget};
+use crate::program::resolve::index::ObjectRefResolution;
 use crate::program::resolve::reads::{GraphReads, IndexReads, SurfaceReads};
 use crate::program::resolve::receiver::{
     ImplicitRec, RecSource, extension_base_object, implicit_rec_of,
@@ -36,7 +37,7 @@ use crate::program::resolve::receiver::{
 use crate::snapshot::TrustTier;
 
 /// What a saving call may write and run, "may" because the new value can equal the old one.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PageSave {
     /// The page's source table, whose row is written; `None` where it is not loaded or `#if` arms
     /// name different ones.
@@ -49,7 +50,7 @@ pub struct PageSave {
     pub code_not_loaded: bool,
     /// Whether the row has an unsaved change ([`Change::Unsure`]), or its key changed
     /// ([`Change::Key`]), is not known: it may write the row and run triggers, or nothing. The fields
-    /// above are empty.
+    /// above are empty, but for a page extension whose base depends on the build (ENG-1186).
     pub undecided: bool,
     /// Undecided because of this procedure or method: it is called before, on a path to the save, and
     /// may change the row.
@@ -346,17 +347,23 @@ impl PageSave {
         match flow.hit {
             Change::No | Change::Touched => None,
             Change::Yes => Some(Self::runs(cx, table, surface)),
-            Change::Unsure(by) | Change::Key(by) => Some((
-                Self {
-                    table: None,
-                    triggers: Vec::new(),
-                    table_events: Vec::new(),
-                    code_not_loaded: false,
+            Change::Unsure(by) | Change::Key(by) => {
+                // ENG-1186: which page it is depends on the build. What may run here has this caller.
+                let (runs, mut events) = if cx.node.base_varies() {
+                    Self::runs(cx, None, surface)
+                } else {
+                    Default::default()
+                };
+                for route in &mut events {
+                    route.conditions.push(Condition::AmbiguousDispatch);
+                }
+                let save = Self {
                     undecided: true,
                     changed_by: by.map(|e| called_name(cx.file, e).to_string()),
-                },
-                Vec::new(),
-            )),
+                    ..runs
+                };
+                Some((save, events))
+            }
         }
     }
 
@@ -369,45 +376,80 @@ impl PageSave {
             make_routine_route, page_event_routes, resolve_implicit_trigger, resolve_table_events,
         };
         let mut out = Self {
-            table,
-            triggers: Vec::new(),
-            table_events: Vec::new(),
-            code_not_loaded: false,
-            undecided: false,
-            changed_by: None,
+            table: table.clone(),
+            ..Self::default()
         };
         let mut page_events = Vec::new();
-        let page = match extension_base_object(cx.node, cx.graph, cx.index) {
-            None => Some(cx.node),
-            Some(base) => base,
+        let varies = cx.node.base_varies();
+        let (pages, tables): (Vec<&ObjectNode>, Vec<ObjectNodeId>) = if varies {
+            let find = |kind, from: &ObjectNode, name: &ObjectRef| match (cx.index)
+                .resolve_object_ref(cx.graph, from.id.clone(), kind, name)
+            {
+                ObjectRefResolution::Unique(id) => Some(id),
+                _ => None,
+            };
+            let pages: Vec<&ObjectNode> = (cx.node.bases())
+                .filter_map(|base| {
+                    let name = ObjectRef::Name {
+                        raw: base.to_string(),
+                        normalized_lc: base.fold_identifier(),
+                    };
+                    cx.graph
+                        .object_first(&find(ObjectKind::Page, cx.node, &name)?)
+                })
+                .collect();
+            let tables = (pages.iter())
+                .filter_map(|p| find(ObjectKind::Table, p, p.source_table.as_ref()?))
+                .collect();
+            out.code_not_loaded = true;
+            (pages, tables)
+        } else {
+            let page = match extension_base_object(cx.node, cx.graph, cx.index) {
+                None => Some(cx.node),
+                Some(base) => base,
+            };
+            (page.into_iter().collect(), table.into_iter().collect())
         };
-        if let Some(page) = page {
-            let extensions = cx.index.page_extensions_of(&page.name.fold_identifier());
-            for id in std::iter::once(&page.id).chain(extensions) {
+        for page in pages {
+            let name_lc = page.name.fold_identifier();
+            // ENG-1186: one that extends the page in some builds only may run its trigger.
+            let extensions = cx.index.extensions_of(ObjectKind::PageExtension, &name_lc);
+            for (id, some_builds) in std::iter::once((&page.id, false)).chain(extensions.each()) {
                 let Some(o) = cx.graph.object_first(id) else {
                     continue;
                 };
                 out.code_not_loaded |= o.tier == TrustTier::SymbolOnly || o.parse_incomplete;
                 for r in cx.index.routines_in_object(cx.graph, id, "onmodifyrecord") {
                     if cx.graph.routine(r).is_none_or(|r| r.is_trigger) {
-                        out.triggers
-                            .push(make_routine_route(r, o.tier, surface, cx.graph));
+                        let mut route = make_routine_route(r, o.tier, surface, cx.graph);
+                        if some_builds || varies {
+                            route.conditions.push(Condition::SomeBuilds);
+                        }
+                        // The extension itself is one of each of its pages.
+                        if !out.triggers.contains(&route) {
+                            out.triggers.push(route);
+                        }
                     }
                 }
             }
-            page_events = page_event_routes(page, "onmodifyrecordevent", true, cx.graph);
+            let events = page_event_routes(page, "onmodifyrecordevent", true, cx.graph);
+            page_events.extend(events);
         }
         // An extension whose base page is not loaded has no known table either.
-        match out.table.as_ref().and_then(|t| cx.graph.object_first(t)) {
-            Some(t) => {
-                let (_, _, run) =
-                    resolve_implicit_trigger("modify", t, cx.graph, cx.index, surface);
-                out.triggers.extend(run);
-                out.table_events = resolve_table_events("modify", t, cx.graph);
-                out.code_not_loaded |=
-                    crate::program::resolve::full::table_code_not_loaded(t, cx.graph, cx.index);
+        out.code_not_loaded |= tables.is_empty();
+        for (at, id) in tables.iter().enumerate() {
+            let Some(t) = cx.graph.object_first(id) else {
+                out.code_not_loaded = true;
+                continue;
+            };
+            if tables[..at].contains(id) {
+                continue;
             }
-            None => out.code_not_loaded = true,
+            let (_, _, run) = resolve_implicit_trigger("modify", t, cx.graph, cx.index, surface);
+            out.triggers.extend(run);
+            (out.table_events).extend(resolve_table_events("modify", t, cx.graph));
+            out.code_not_loaded |=
+                crate::program::resolve::full::table_code_not_loaded(t, cx.graph, cx.index);
         }
         (out, page_events)
     }
@@ -503,8 +545,11 @@ impl<'a> Row<'a> {
         let Some(table) = self.table.and_then(|t| graph.object(t)) else {
             return Change::Key(None);
         };
-        let extensions = index.table_extensions_of(&table.name.fold_identifier());
-        let mut named = (extensions.iter().filter_map(|x| graph.object_first(x)))
+        // Not one of some builds (ENG-1186): the change would be sure in those only.
+        let extensions =
+            index.extensions_of(ObjectKind::TableExtension, &table.name.fold_identifier());
+        let mut named = (extensions.each().filter(|(_, some_builds)| !some_builds))
+            .filter_map(|(x, _)| graph.object_first(x))
             .chain([table])
             .flat_map(|o| &o.fields)
             .filter(|f| *f.name_lc == *name)
@@ -551,12 +596,13 @@ impl<'a> Row<'a> {
             graph.object_first(x).is_none_or(|o| o.parse_incomplete)
                 || (triggers.iter()).any(|t| index.routines_in_object(graph, x, t).next().is_some())
         };
+        let name_lc = table.name.fold_identifier();
         own.all(|f| f.plain_validate)
             && !table_code_not_loaded(table, graph, index)
             && !(index
-                .table_extensions_of(&table.name.fold_identifier())
-                .iter())
-            .any(extended)
+                .extensions_of(ObjectKind::TableExtension, &name_lc)
+                .each())
+            .any(|(x, _)| extended(x))
             && resolve_table_events("validate", table, graph).is_empty()
     }
 
@@ -585,9 +631,12 @@ impl<'a> Row<'a> {
                 .is_none_or(|o| o.tier == TrustTier::SymbolOnly || o.parse_incomplete)
                 && graph.closure(x.app).contains(&self.cx.node.id.app)
         };
-        let extensions = index.page_extensions_of(&page.name.fold_identifier());
+        let name_lc = page.name.fold_identifier();
         trigger.starts_with("onafter")
-            || (extensions.iter()).any(|x| {
+            || (index
+                .extensions_of(ObjectKind::PageExtension, &name_lc)
+                .each())
+            .any(|(x, _)| {
                 unread(x) || (index.routines_in_object(graph, x, &before).next()).is_some()
             })
             || !page_event_routes(page, &format!("{before}event"), true, graph).is_empty()
@@ -1068,8 +1117,9 @@ impl<'a> Flow<'a> {
                 && !r.name.eq_fold_identifier(&routine.name)
         };
         let extended = || {
-            let extensions = (self.row.cx.index).page_extensions_of(&obj.name.fold_identifier());
-            !extensions.is_empty()
+            let (index, name_lc) = (self.row.cx.index, obj.name.fold_identifier());
+            let extensions = index.extensions_of(ObjectKind::PageExtension, &name_lc);
+            extensions.each().next().is_some()
         };
         sends
             && (obj.kind == ObjectKind::PageExtension

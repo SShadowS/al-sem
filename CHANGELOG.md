@@ -861,6 +861,36 @@ All of these are in 3.1.0 too.
   every table field counts as one that a build may lack. A condition such as `if Q.Open then` or `if Post then`, whose
   name one of them would take, is then undecided, also when every build has it.
 
+### Fixed (ENG-1186, ENG-224: an extension that extends another object in each `#if` arm)
+
+- The header of an extension can be split by `#if`, so that it extends one object in one build and another in the next.
+  `alsem` read the first arm's object only, and as the one of every build: its fields took their names there in every
+  build, and the other object had no extension at all. `prove` could say a firm `no` for what the extension's triggers
+  and the page's own procedures write. alsem 3.1.0 said `yes`.
+- When the whole extension stood once per arm, neither object had it, which gave the same wrong `no`.
+- Now each of the objects has the extension in some builds, in both spellings. What its triggers, parts, data items and
+  lookup pages do is `yes`: some build does it, as for an extension that stands once inside an `#if`. Where the build
+  decides what a name means (a field that hides a procedure, a call to the extension's own procedure through one of the
+  objects), the answer is `unknown`. Code in the extension works on the record of its own arm.
+- The code in such an extension can call a procedure, or use a variable, that only one of the objects has. So for its
+  procedures, and for what they may call, no command rules anything out any more: `prove` says `unknown` with the
+  reason `base-varies-by-build` ("which object this extension extends depends on the build"), and `digest` gives the
+  same reason. `query effects`, `query touches` and `explain --field` say that their list may not be whole (JSON:
+  `variesByBuild`), and so does the header of `explain` and `impact` for a procedure that this code may call. No check or list calls a
+  procedure or event unused that this code may use. An extension of the same object in every arm is answered as an
+  ordinary one.
+- This holds for whole copies too, one per arm, also where they stand in two files, or where each names its
+  object with a namespace and only the namespaces differ. For a procedure of two whole copies that extend different tables, a `no` from
+  `prove writes-table` becomes `unknown`.
+- A call such as `Rec.SetRecFilter(7)` reaches an extension's own procedure of that name, also when only some builds
+  have the extension. It was taken for the platform's method, which gave a firm `no`.
+- The code of a split extension stands once in the source, so findings, `explain`, `events contract`, the routine
+  inventory and the editor's lists show it once.
+- In the editor, an edit in the code of an extension inside an `#if` that adds or drops a name takes the slower
+  refresh.
+- Known limit, as before for an extension inside an `#if`: `alsem` does not compare the arm with the caller's own
+  `#if`. A call that is only compiled where the extension extends the other object is `yes`, although no build runs it.
+
 ### Fixed (ENG-1099: an app loaded without source may open a page by its number)
 
 - `prove callers-intercept-errors --no-dependents` said `no` for page code although our code hands the page's

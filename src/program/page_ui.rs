@@ -206,14 +206,13 @@ pub fn editable_setters(file: &AlFile) -> Vec<Vec<EditableSetter>> {
             _ => continue,
         };
         let at = e.origin.byte().start;
-        let owners: Vec<usize> = match file
-            .objects
-            .iter()
-            .position(|o| o.origin.byte().contains(&at))
-        {
-            Some(i) => vec![i],
-            None => (0..file.objects.len()).collect(),
-        };
+        // Several: the copies of a split header share one body (ENG-1186).
+        let mut owners: Vec<usize> = (0..file.objects.len())
+            .filter(|&i| file.objects[i].origin.byte().contains(&at))
+            .collect();
+        if owners.is_empty() {
+            owners = (0..file.objects.len()).collect();
+        }
         for i in owners {
             let obj = &file.objects[i];
             // The routine the call is in: its parameters and locals may declare the receiver's name.
@@ -578,6 +577,25 @@ mod tests {
         );
         let d = PageUiDecl::from_properties(&f.objects[0]);
         assert!(d.editable_false && d.insert_false && !d.modify_false && !d.delete_false);
+    }
+
+    /// ENG-1186: a setter in the body that a split header's objects share is each one's.
+    #[test]
+    fn a_shared_bodys_setter_is_every_copys() {
+        let src = r#"#if A
+pageextension 50101 "S Ext" extends "S One"
+#else
+pageextension 50101 "S Ext" extends "S Two"
+#endif
+{
+    trigger OnOpenPage()
+    begin
+        CurrPage.Editable(true);
+    end;
+}
+"#;
+        let got = editable_setters(&al_syntax::parse(src));
+        assert_eq!(got, vec![vec![EditableSetter::CurrPage]; 2]);
     }
 
     /// One-app graph of `src` (the extraction the program build runs).

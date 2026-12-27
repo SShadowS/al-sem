@@ -1087,6 +1087,19 @@ fn routine_candidate_is_visible(
     )
 }
 
+/// ENG-1186: [`routine_candidate_is_visible`], and every `protected` procedure: another extension of
+/// the same object calls an extension's, also from another app and through `Rec.` (alc 18.0.41),
+/// which that rule does not say.
+fn visible_or_protected(
+    rid: &RoutineNodeId,
+    from_object: &ObjectNodeId,
+    graph: &dyn GraphReads,
+    index: &dyn IndexReads,
+) -> bool {
+    routine_candidate_is_visible(rid, from_object, graph, index)
+        || lookup_routine_access(graph, rid) == Some(Access::Protected)
+}
+
 /// Whether `caller_app` may see `exposing_app`'s `internal` members —
 /// same-app (AL's default `internal` scoping), OR `exposing_app`'s own
 /// manifest declares `caller_app` a friend via
@@ -1680,9 +1693,7 @@ enum ZeroMatchStrategy {
 /// cardinality is counted — either one dropping a candidate can turn a false
 /// `Source` into a correct decline:
 ///
-/// 1. **Closure filter.** `extensions_of` (whichever of
-///    [`ResolveIndex::table_extensions_of`]/[`ResolveIndex::page_extensions_of`]/
-///    [`ResolveIndex::report_extensions_of`] the caller passes) is
+/// 1. **Closure filter.** [`ResolveIndex::extensions_of`] is
 ///    whole-snapshot (`WorldMode::AnalyzedSnapshot` — no app-scoping). An
 ///    extension declared in an app OUTSIDE `from_object`'s transitive
 ///    dependency closure is a symbol `from_object`'s own app never imported —
@@ -1733,7 +1744,7 @@ enum ZeroMatchStrategy {
 ///
 /// Deterministic: `scope` is explicitly sorted by `ObjectNodeId` before
 /// cardinality is counted.
-#[allow(clippy::too_many_arguments)] // 8 pre-existing params + the extension-index fn-pointer + the zero-match policy (Task 1, roadmap-closure plan): each is a distinct identity/lookup/policy input, grouping would obscure call sites.
+#[allow(clippy::too_many_arguments)] // 8 pre-existing params + the extension kind + the zero-match policy (Task 1, roadmap-closure plan): each is a distinct identity/lookup/policy input, grouping would obscure call sites.
 fn resolve_in_extendable_scope(
     from_object: &ObjectNode,
     base_id: ObjectNodeId,
@@ -1744,7 +1755,7 @@ fn resolve_in_extendable_scope(
     surface: &dyn SurfaceReads,
     args: &[ArgDispatchInfo],
     build: &[(String, bool)],
-    extensions_of: for<'a> fn(&'a dyn IndexReads, &str) -> &'a [ObjectNodeId],
+    extension: ObjectKind,
     zero_match: ZeroMatchStrategy,
     own_extension_wins: bool,
 ) -> TableScopeOutcome {
@@ -1767,10 +1778,26 @@ fn resolve_in_extendable_scope(
     // Visible scope: the base object plus every extension of it that is
     // reachable in `from_object`'s app dependency closure.
     let mut scope: Vec<(ObjectNodeId, TrustTier)> = vec![(base_id.clone(), base_tier)];
-    for ext_id in extensions_of(index, &base_name_lc) {
+    for (ext_id, some_builds) in index.extensions_of(extension, &base_name_lc).each() {
         if !closure.contains(&ext_id.app) {
             // Outside from_object's dependency closure: invisible, not a
             // candidate (the Task 2 soundness fix).
+            continue;
+        }
+        if some_builds {
+            // ENG-1186: in those builds the call may run its procedure, whatever else would take
+            // it (another overload, the platform's method).
+            if graph.routines_named(ext_id, name_lc).any(|r| {
+                !r.is_trigger
+                    && r.id.params_count == arity
+                    && visible_or_protected(&r.id, &from_object.id, graph, index)
+                    && !routine_outside_call_build(&r.id, build, &from_object.id, graph)
+            }) {
+                return TableScopeOutcome::Resolved(
+                    DispatchShape::Exact,
+                    vec![unresolved_route(UnknownReason::BuildUnsure)],
+                );
+            }
             continue;
         }
         let Some(ext_tier) = graph.object_first(ext_id).map(|o| o.tier) else {
@@ -2081,7 +2108,7 @@ fn resolve_in_table_scope(
         surface,
         args,
         build,
-        |i, n| i.table_extensions_of(n),
+        ObjectKind::TableExtension,
         ZeroMatchStrategy::AccessExcludedReason,
         true,
     )
@@ -2115,7 +2142,7 @@ pub(crate) fn table_scope_takes_bare_name(
             RouteTarget::Routine(rid) => {
                 routine_in_every_build(rid, build, &from_object.id, graph, index)
             }
-            _ => true,
+            _ => !matches!(r.evidence, Evidence::Unknown(UnknownReason::BuildUnsure)),
         })),
         TableScopeOutcome::Ambiguous => Some(true),
         TableScopeOutcome::NotVisible { access_excluded } => access_excluded
@@ -2180,7 +2207,7 @@ fn resolve_in_page_scope(
         surface,
         args,
         build,
-        |i, n| i.page_extensions_of(n),
+        ObjectKind::PageExtension,
         ZeroMatchStrategy::PreserveArityMismatch,
         false,
     )
@@ -2241,7 +2268,7 @@ fn resolve_in_report_scope(
         surface,
         args,
         build,
-        |i, n| i.report_extensions_of(n),
+        ObjectKind::ReportExtension,
         ZeroMatchStrategy::PreserveArityMismatch,
         false,
     )
@@ -2748,7 +2775,7 @@ fn sibling_extensions<'a>(
     if let Some(base) = caller_base.as_ref().and_then(|id| graph.object_first(id)) {
         keys.push(base.name.fold_identifier());
     }
-    if let Some(t) = from_object.extends_target.as_deref() {
+    for t in from_object.bases() {
         let t = t.fold_identifier();
         if !keys.contains(&t) {
             keys.push(t);
@@ -2756,12 +2783,9 @@ fn sibling_extensions<'a>(
     }
     let mut seen: Vec<&ObjectNodeId> = Vec::new();
     for key in &keys {
-        let bucket = match kind {
-            ObjectKind::PageExtension => index.page_extensions_of(key),
-            ObjectKind::ReportExtension => index.report_extensions_of(key),
-            _ => index.table_extensions_of(key),
-        };
-        for e in bucket.iter().filter(|e| reachable(e)) {
+        // One of some builds (ENG-1186) has no one base: undecided below.
+        let bucket = index.extensions_of(kind, key);
+        for e in bucket.each().map(|(e, _)| e).filter(|e| reachable(e)) {
             if seen.contains(&e) {
                 continue;
             }
@@ -4079,17 +4103,17 @@ fn dispatch_entry_trigger(
     }
     routes.extend(entries.into_iter().map(|rid| route_to(rid, target_tier)));
 
-    let extensions: &[ObjectNodeId] = match object_kind {
+    let extensions = match object_kind {
         ObjectKind::Page | ObjectKind::Report => {
             let Some(base) = graph.object_first(target_id) else {
                 return (DispatchShape::Exact, SetCompleteness::Complete, routes);
             };
-            let name_lc = base.name.fold_identifier();
-            if object_kind == ObjectKind::Page {
-                index.page_extensions_of(&name_lc)
+            let extension = if object_kind == ObjectKind::Page {
+                ObjectKind::PageExtension
             } else {
-                index.report_extensions_of(&name_lc)
-            }
+                ObjectKind::ReportExtension
+            };
+            index.extensions_of(extension, &base.name.fold_identifier())
         }
         _ => {
             // No extension mechanism: the one declared trigger, or a closed
@@ -4105,15 +4129,18 @@ fn dispatch_entry_trigger(
             return (shape, SetCompleteness::Complete, routes);
         }
     };
-    for ext_id in extensions {
+    for (ext_id, some_builds) in extensions.each() {
         let ext_tier = graph
             .object_first(ext_id)
             .map_or(TrustTier::Workspace, |o| o.tier);
-        routes.extend(
-            entries_of(ext_id)
-                .into_iter()
-                .map(|rid| route_to(rid, ext_tier)),
-        );
+        routes.extend(entries_of(ext_id).into_iter().map(|rid| {
+            let mut route = route_to(rid, ext_tier);
+            // ENG-1186: its triggers run in the builds that have it on this object.
+            route
+                .conditions
+                .extend(some_builds.then_some(Condition::SomeBuilds));
+            route
+        }));
     }
     (
         DispatchShape::Multicast,
@@ -4306,7 +4333,8 @@ pub(crate) fn part_triggers_from(
 
 /// The pages `page` (`node`) and its extensions show as a `part`, `None` for one naming no page
 /// the declaring app sees, each with whether it only may be shown: one of several pages of the
-/// name, or (ENG-869) one whose `Visible` an extension's `modify()` writes.
+/// name, (ENG-869) one whose `Visible` an extension's `modify()` writes, or (ENG-1186) one of an
+/// extension that extends the page in some builds only.
 fn parts_shown(
     page: &ObjectNodeId,
     node: &ObjectNode,
@@ -4316,17 +4344,19 @@ fn parts_shown(
     use crate::program::node_extract::PageControlKind;
     use crate::program::resolve::index::ObjectRefResolution;
 
-    let mut declarers: Vec<&ObjectNodeId> = vec![page];
-    declarers.extend(index.page_extensions_of(&node.name.fold_identifier()));
+    let mut declarers: Vec<(&ObjectNodeId, bool)> = vec![(page, false)];
+    let name_lc = node.name.fold_identifier();
+    let extensions = index.extensions_of(ObjectKind::PageExtension, &name_lc);
+    declarers.extend(extensions.each());
     let overridden: Vec<&str> = declarers
         .iter()
-        .filter_map(|d| graph.object_first(d))
+        .filter_map(|(d, _)| graph.object_first(d))
         .flat_map(|d| d.page_controls.iter())
         .filter(|c| c.kind == PageControlKind::VisibleOverride)
         .map(|c| c.name_lc.as_str())
         .collect();
     let mut out = Vec::new();
-    for declarer in declarers {
+    for (declarer, some_builds) in declarers {
         let Some(d) = graph.object_first(declarer) else {
             continue;
         };
@@ -4335,11 +4365,12 @@ fn parts_shown(
             .iter()
             .filter(|c| c.kind == PageControlKind::Part)
         {
-            let unsure = overridden.contains(&c.name_lc.as_str());
+            let may_show = overridden.contains(&c.name_lc.as_str());
             // A `Visible = false` part runs nothing, unless an extension's `modify()` may show it.
-            if c.hidden && !unsure {
+            if c.hidden && !may_show {
                 continue;
             }
+            let unsure = may_show || some_builds;
             let from = declarer.clone();
             match index.resolve_object_ref(graph, from.clone(), ObjectKind::Page, &c.target) {
                 ObjectRefResolution::Unique(part) => out.push((Some(part), unsure)),
@@ -4423,33 +4454,35 @@ pub(crate) fn object_receiver_target<'g>(
 
 /// Every procedure (never a trigger) named `method_lc` that `target` declares,
 /// and, for a Page or Report, that a `PageExtension`/`ReportExtension` of it
-/// in `from_object`'s dependency closure declares.
+/// in `from_object`'s dependency closure declares, each with whether that extension extends
+/// `target` in some builds only (ENG-1186).
 fn declared_procedures<'g>(
     target: &ObjectNode,
     method_lc: &str,
     from_object: &ObjectNode,
     graph: &'g dyn GraphReads,
     index: &dyn IndexReads,
-) -> Vec<&'g RoutineNode> {
-    let mut out: Vec<&'g RoutineNode> = graph
-        .routines_named(&target.id, method_lc)
-        .filter(|r| !r.is_trigger)
-        .collect();
-    let extensions: &[ObjectNodeId] = match target.id.kind {
-        ObjectKind::Page => index.page_extensions_of(&target.name.fold_identifier()),
-        ObjectKind::Report => index.report_extensions_of(&target.name.fold_identifier()),
-        _ => &[],
+) -> Vec<(&'g RoutineNode, bool)> {
+    let of = |object: &ObjectNodeId, some_builds: bool| {
+        graph
+            .routines_named(object, method_lc)
+            .filter(|r| !r.is_trigger)
+            .map(move |r| (r, some_builds))
+            .collect::<Vec<_>>()
     };
-    if extensions.is_empty() {
+    let mut out = of(&target.id, false);
+    let extension = match target.id.kind {
+        ObjectKind::Page => ObjectKind::PageExtension,
+        ObjectKind::Report => ObjectKind::ReportExtension,
+        _ => return out,
+    };
+    let extensions = index.extensions_of(extension, &target.name.fold_identifier());
+    if extensions.each().next().is_none() {
         return out;
     }
     let closure = graph.closure(from_object.id.app);
-    for ext in extensions.iter().filter(|e| closure.contains(&e.app)) {
-        out.extend(
-            graph
-                .routines_named(ext, method_lc)
-                .filter(|r| !r.is_trigger),
-        );
+    for (ext, some_builds) in extensions.each().filter(|(e, _)| closure.contains(&e.app)) {
+        out.extend(of(ext, some_builds));
     }
     out
 }
@@ -4491,10 +4524,10 @@ fn entry_method_overloads<'g>(
     build: &[(String, bool)],
     graph: &'g dyn GraphReads,
     index: &dyn IndexReads,
-) -> Vec<&'g RoutineNode> {
+) -> Vec<(&'g RoutineNode, bool)> {
     declared_procedures(target, method_lc, from_object, graph, index)
         .into_iter()
-        .filter(|r| !routine_outside_call_build(&r.id, build, &from_object.id, graph))
+        .filter(|(r, _)| !routine_outside_call_build(&r.id, build, &from_object.id, graph))
         .collect()
 }
 
@@ -4606,22 +4639,23 @@ pub(crate) fn run_by_other_name_binding(
         .collect();
     // ENG-674: a procedure in no build of the call is no candidate (alc 18.0.41, probe C3: the
     // built-in binds), as `entry_method_overloads` leaves it out for `Run`.
-    let procedures: Vec<&RoutineNodeId> =
+    let mut procedures: Vec<(&RoutineNodeId, bool)> =
         declared_procedures(target, method_lc, from_object, graph, index)
             .into_iter()
-            .map(|r| &r.id)
-            .filter(|rid| routine_candidate_is_visible(rid, &from_object.id, graph, index))
-            .filter(|rid| !routine_outside_call_build(rid, build, &from_object.id, graph))
+            .map(|(r, some_builds)| (&r.id, some_builds))
+            .filter(|(rid, some_builds)| {
+                routine_candidate_is_visible(rid, &from_object.id, graph, index)
+                    || *some_builds && visible_or_protected(rid, &from_object.id, graph, index)
+            })
+            .filter(|(rid, _)| !routine_outside_call_build(rid, build, &from_object.id, graph))
             .collect();
     // A symbol-only procedure whose parameter count the ABI did not give may
     // fit any call.
     let unknown_arity = procedures
         .iter()
-        .any(|rid| rid.params_count == crate::program::abi_ingest::UNKNOWN_ARITY);
-    let fitting: Vec<&RoutineNodeId> = procedures
-        .into_iter()
-        .filter(|rid| rid.params_count == arity)
-        .collect();
+        .any(|(rid, _)| rid.params_count == crate::program::abi_ingest::UNKNOWN_ARITY);
+    procedures.retain(|(rid, _)| rid.params_count == arity);
+    let fitting: Vec<&RoutineNodeId> = procedures.iter().map(|(rid, _)| *rid).collect();
     if unknown_arity && !builtins.is_empty() {
         return RunBinding::Undecided;
     }
@@ -4693,10 +4727,12 @@ pub(crate) fn run_by_other_name_binding(
     // unconditional call, or one that may be absent: `routine_build_unsure`) binds only where
     // the call reads the same without it (alc probes C1/C2); where nothing else takes the call
     // (N1/N2) it is the only reading of compiling code, and binds.
-    let sure: Vec<&RoutineNodeId> = fitting
+    let sure: Vec<&RoutineNodeId> = procedures
         .iter()
-        .copied()
-        .filter(|rid| routine_in_every_build(rid, build, &from_object.id, graph, index))
+        .filter(|(rid, some_builds)| {
+            !some_builds && routine_in_every_build(rid, build, &from_object.id, graph, index)
+        })
+        .map(|(rid, _)| *rid)
         .collect();
     if sure.len() == fitting.len() {
         return with.unwrap_or(RunBinding::Builtin);
@@ -4775,10 +4811,9 @@ pub(crate) fn member_starts_object(
         let declared = entry_method_overloads(target, method_lc, from_object, build, graph, index);
         if !declared.is_empty() {
             return if arity <= 1
-                && declared
-                    .iter()
-                    .all(|r| routine_build_unsure(&r.id, build, &from_object.id, graph))
-            {
+                && declared.iter().all(|(r, some_builds)| {
+                    *some_builds || routine_build_unsure(&r.id, build, &from_object.id, graph)
+                }) {
                 ObjectStart::Undecided
             } else {
                 ObjectStart::No
@@ -4972,18 +5007,23 @@ pub fn resolve_implicit_trigger(
 
     // Triggers on every TableExtension of this table (reverse-dep; whole-snapshot).
     let table_name_lc = table_object.name.fold_identifier();
-    for ext_id in index.table_extensions_of(&table_name_lc) {
+    // ENG-1186: those that extend it in some builds only may run theirs.
+    let extensions = index.extensions_of(ObjectKind::TableExtension, &table_name_lc);
+    for (ext_id, some_builds) in extensions.each() {
+        let condition = some_builds.then_some(Condition::SomeBuilds);
         let ext_tier = graph
             .object_first(ext_id)
             .map(|o| o.tier)
             .unwrap_or(TrustTier::Workspace);
         for name in &ext_names {
             for rid in index.routines_in_object(graph, ext_id, name) {
-                if routine_is_collapse_marked(rid, graph) {
-                    routes.push(unresolved_route(UnknownReason::OverloadAmbiguous));
-                    continue;
-                }
-                routes.push(make_routine_route(rid, ext_tier, surface, graph));
+                let mut route = if routine_is_collapse_marked(rid, graph) {
+                    unresolved_route(UnknownReason::OverloadAmbiguous)
+                } else {
+                    make_routine_route(rid, ext_tier, surface, graph)
+                };
+                route.conditions.extend(condition);
+                routes.push(route);
             }
         }
     }
@@ -5610,7 +5650,7 @@ pub(crate) fn resolve_member_with_args(
             // (`node_extract::extract_nodes`), structurally unreachable from a
             // base-typed receiver via a plain `resolve_in_object` call on the
             // base alone (the Table analog: `resolve_in_table_scope` +
-            // `table_extensions_of`). See [`resolve_in_page_scope`]'s and
+            // `extensions_of`). See [`resolve_in_page_scope`]'s and
             // [`resolve_in_report_scope`]'s docs for the full closure/access/
             // ambiguity design (shared engine: [`resolve_in_extendable_scope`]).
             // Every other kind (Codeunit/XmlPort/Query/…) is UNCHANGED — no
@@ -7643,6 +7683,8 @@ pageextension 52911 "ExtA" extends BasePage
                 name: "MyRptExt".into(),
                 declared_id: Some(50100),
                 extends_target: Some("BaseRpt".into()),
+                extends_some_builds: vec![],
+                extends_namespace: None,
                 implements: vec![],
                 interface_bases: vec![],
                 tier: TrustTier::Workspace,
@@ -7671,6 +7713,8 @@ pageextension 52911 "ExtA" extends BasePage
                 name: "BaseRpt".into(),
                 declared_id: Some(60000),
                 extends_target: None,
+                extends_some_builds: vec![],
+                extends_namespace: None,
                 implements: vec![],
                 interface_bases: vec![],
                 tier: TrustTier::SymbolOnly,
@@ -7836,6 +7880,8 @@ pageextension 52911 "ExtA" extends BasePage
                 name: "Caller".into(),
                 declared_id: Some(50600),
                 extends_target: None,
+                extends_some_builds: vec![],
+                extends_namespace: None,
                 implements: vec![],
                 interface_bases: vec![],
                 tier: TrustTier::Workspace,
@@ -7864,6 +7910,8 @@ pageextension 52911 "ExtA" extends BasePage
                 name: "Dep Collapse".into(),
                 declared_id: Some(60104),
                 extends_target: None,
+                extends_some_builds: vec![],
+                extends_namespace: None,
                 implements: vec![],
                 interface_bases: vec![],
                 tier: TrustTier::SymbolOnly,
@@ -8056,6 +8104,8 @@ pageextension 52911 "ExtA" extends BasePage
                 name: "Caller".into(),
                 declared_id: Some(50610),
                 extends_target: None,
+                extends_some_builds: vec![],
+                extends_namespace: None,
                 implements: vec![],
                 interface_bases: vec![],
                 tier: TrustTier::Workspace,
@@ -8084,6 +8134,8 @@ pageextension 52911 "ExtA" extends BasePage
                 name: "Dep Overload".into(),
                 declared_id: Some(60110),
                 extends_target: None,
+                extends_some_builds: vec![],
+                extends_namespace: None,
                 implements: vec![],
                 interface_bases: vec![],
                 tier: TrustTier::SymbolOnly,
@@ -8477,6 +8529,8 @@ codeunit 50612 "MixedCU2"
                 name: "Caller".into(),
                 declared_id: Some(50610),
                 extends_target: None,
+                extends_some_builds: vec![],
+                extends_namespace: None,
                 implements: vec![],
                 interface_bases: vec![],
                 tier: TrustTier::Workspace,
@@ -8505,6 +8559,8 @@ codeunit 50612 "MixedCU2"
                 name: "Dep Trigger Collapse".into(),
                 declared_id: Some(60150),
                 extends_target: None,
+                extends_some_builds: vec![],
+                extends_namespace: None,
                 implements: vec![],
                 interface_bases: vec![],
                 tier: TrustTier::SymbolOnly,
@@ -8735,6 +8791,8 @@ codeunit 50612 "MixedCU2"
             name: "Dep Trigger Table".into(),
             declared_id: Some(60160),
             extends_target: None,
+            extends_some_builds: vec![],
+            extends_namespace: None,
             implements: vec![],
             interface_bases: vec![],
             tier: TrustTier::SymbolOnly,
@@ -8897,6 +8955,8 @@ codeunit 50612 "MixedCU2"
                 name: "Dep Evt Pub".into(),
                 declared_id: Some(60170),
                 extends_target: None,
+                extends_some_builds: vec![],
+                extends_namespace: None,
                 implements: vec![],
                 interface_bases: vec![],
                 tier: TrustTier::SymbolOnly,
@@ -8925,6 +8985,8 @@ codeunit 50612 "MixedCU2"
                 name: "Dep Evt Sub".into(),
                 declared_id: Some(60171),
                 extends_target: None,
+                extends_some_builds: vec![],
+                extends_namespace: None,
                 implements: vec![],
                 interface_bases: vec![],
                 tier: TrustTier::SymbolOnly,
@@ -9520,6 +9582,8 @@ codeunit 50203 "NoTriggerCU"
             name: "DepCu".into(),
             declared_id: Some(60000),
             extends_target: None,
+            extends_some_builds: vec![],
+            extends_namespace: None,
             implements: vec![],
             interface_bases: vec![],
             tier: TrustTier::SymbolOnly,
@@ -9828,6 +9892,8 @@ codeunit 50300 "OverloadCU"
             name: "T".into(),
             declared_id: Some(1),
             extends_target: None,
+            extends_some_builds: vec![],
+            extends_namespace: None,
             implements: vec![],
             interface_bases: vec![],
             tier: TrustTier::Workspace,
@@ -14196,6 +14262,8 @@ codeunit 50000 "Caller"
             name: "DepCU".into(),
             declared_id: Some(50100),
             extends_target: None,
+            extends_some_builds: vec![],
+            extends_namespace: None,
             implements: vec![],
             interface_bases: vec![],
             tier: TrustTier::SymbolOnly,
@@ -16477,6 +16545,8 @@ codeunit 53971 "OverloadNCaller"
                 name: "AccFilteredCaller".into(),
                 declared_id: Some(53990),
                 extends_target: None,
+                extends_some_builds: vec![],
+                extends_namespace: None,
                 implements: vec![],
                 interface_bases: vec![],
                 tier: TrustTier::Workspace,
@@ -16505,6 +16575,8 @@ codeunit 53971 "OverloadNCaller"
                 name: "AccFilteredTarget".into(),
                 declared_id: Some(63990),
                 extends_target: None,
+                extends_some_builds: vec![],
+                extends_namespace: None,
                 implements: vec![],
                 interface_bases: vec![],
                 tier: TrustTier::Workspace,
@@ -16892,6 +16964,8 @@ codeunit 53975 "Overload3Caller"
                 name: "MixedCaller".into(),
                 declared_id: Some(50611),
                 extends_target: None,
+                extends_some_builds: vec![],
+                extends_namespace: None,
                 implements: vec![],
                 interface_bases: vec![],
                 tier: TrustTier::Workspace,
@@ -16920,6 +16994,8 @@ codeunit 53975 "Overload3Caller"
                 name: "MixedTarget".into(),
                 declared_id: Some(60151),
                 extends_target: None,
+                extends_some_builds: vec![],
+                extends_namespace: None,
                 implements: vec![],
                 interface_bases: vec![],
                 tier: TrustTier::SymbolOnly,
@@ -17113,6 +17189,8 @@ codeunit 53975 "Overload3Caller"
                 name: "AliasCaller".into(),
                 declared_id: Some(50700),
                 extends_target: None,
+                extends_some_builds: vec![],
+                extends_namespace: None,
                 implements: vec![],
                 interface_bases: vec![],
                 tier: TrustTier::Workspace,
@@ -17141,6 +17219,8 @@ codeunit 53975 "Overload3Caller"
                 name: "AliasTarget".into(),
                 declared_id: Some(60152),
                 extends_target: None,
+                extends_some_builds: vec![],
+                extends_namespace: None,
                 implements: vec![],
                 interface_bases: vec![],
                 tier: TrustTier::Workspace,

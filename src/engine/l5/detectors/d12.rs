@@ -55,12 +55,11 @@ pub fn detect_d12(
             maybe_subscribed.insert(edge.event_id.as_str());
         }
     }
-    let objects: HashMap<&str, &crate::program::model::workspace::ModelObject> = resolved
-        .workspace
-        .objects
-        .iter()
-        .map(|o| (o.id.as_str(), o))
-        .collect();
+    let mut objects: HashMap<&str, Vec<&crate::program::model::workspace::ModelObject>> =
+        HashMap::new();
+    for o in &resolved.workspace.objects {
+        objects.entry(o.id.as_str()).or_default().push(o);
+    }
 
     let mut candidates_considered = 0usize;
     let mut skipped_other = 0u64;
@@ -109,13 +108,13 @@ pub fn detect_d12(
             continue;
         }
         let kind = pub_routine.object_type.fold_identifier();
-        let object = objects.get(pub_routine.object_id.as_str());
         // How a subscription may name the publisher: its object by name or number,
         // or, for an event an extension publishes, the base object by name
-        // (`ObjectType::Table, Database::T` for a tableextension's event).
+        // (`ObjectType::Table, Database::T` for a tableextension's event), of every copy
+        // (ENG-1186: each can extend another base).
         let mut refs: Vec<(String, String)> =
             vec![(kind.clone(), pub_routine.object_number.to_string())];
-        if let Some(o) = object {
+        for o in (objects.get(pub_routine.object_id.as_str()).into_iter()).flatten() {
             refs.push((kind.clone(), o.name.fold_identifier()));
             if let (Some(base_kind), Some(base)) =
                 (kind.strip_suffix("extension"), &o.extends_target_name)

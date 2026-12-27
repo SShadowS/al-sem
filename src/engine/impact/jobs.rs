@@ -271,6 +271,8 @@ impl Job for MainJob<'_> {
             .collect();
         // V3 §2.1: each root by the one routine display, with its parts.
         let routine_names = crate::engine::l5::routine_rollup::RoutineNames::new(model, &[]);
+        // ENG-1186: the render keeps it for a routine that may run with no call site shown.
+        let varies = crate::program::model::workspace::NamesVary::list_reason(&ws.routines);
         let roots: Vec<Value> = changed
             .roots
             .iter()
@@ -319,6 +321,9 @@ impl Job for MainJob<'_> {
                 // Round-3 m10: the objects it runs, apart from the calls.
                 if let Some(c) = crate::engine::l5::explain::runs_line(model, &routine_names, id) {
                     v["runsLine"] = json!(c);
+                }
+                if let Some(why) = &varies {
+                    v["variesByBuild"] = json!(why);
                 }
                 v
             })

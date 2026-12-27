@@ -310,6 +310,10 @@ CHANGELOG "B2 per-arm ids").
     in one `#if` group; a label part whose last comment ends in `,`, `:` or `;`; an `if` without
     `else` that ends an arm before the outer `else`; and a call seen from the called procedure
     (ENG-1137).
+  - An extension that extends another object in each `#if` arm (a split header, or whole copies): the
+    names in its code are not read per base. Each of its routines carries `base-varies-by-build`
+    (`NamesVary`), so nothing is ruled out through it, and a name in it counts as a possible call of
+    every procedure of that name that is not `local`. A `yes` stays (ENG-1186).
   - Site guards list no `#if` arm as a guard.
 - *Imprecise but safe.*
   - A `case` arm or two-arm `if` arm that always raises still makes the code after it

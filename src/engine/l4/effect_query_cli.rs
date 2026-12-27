@@ -3361,6 +3361,11 @@ fn render_query_touches_body(
     if let Some(files) = substrate.resolved().events.graph.lost_code.named() {
         payload.insert("parseErrors".into(), files.into());
     }
+    // ENG-1186: nor is what a name means in another build.
+    let routines = &substrate.resolved().workspace.routines;
+    if let Some(why) = crate::program::model::workspace::NamesVary::list_reason(routines) {
+        payload.insert("variesByBuild".into(), why.into());
+    }
     let summary = touches_summary(&payload);
     QueryRunResult {
         json_text: envelope(
@@ -5817,7 +5822,10 @@ fn render_query_effects_body(
             + has(crate::engine::l4::combined_graph::SOURCE_LOST)
             + has(crate::engine::l4::combined_graph::CALL_VARIES_BY_BUILD)
             + has(crate::engine::l4::combined_graph::STATEMENT_VARIES_BY_BUILD)
-            + has(crate::engine::l4::combined_graph::EXPRESSION_NOT_FOLLOWED);
+            + has(crate::engine::l4::combined_graph::EXPRESSION_NOT_FOLLOWED)
+            + (b.entry.coverage_reasons.iter())
+                .filter(|r| crate::program::model::workspace::NamesVary::of_reason(r).is_some())
+                .count();
         (b.entry.unresolved.len() - open + unreadable, open)
     });
     // Engine limits B8: the operations are inventoried one dependency
@@ -5952,6 +5960,16 @@ fn render_query_effects_body(
     });
     if let Some(places) = varies {
         payload["variesByBuild"] = places.trim_start_matches(": ").into();
+    } else if let Some(why) = beyond.as_ref().and_then(|b| {
+        use crate::program::model::workspace::NamesVary;
+        (b.entry.coverage_reasons.iter()).find_map(|r| NamesVary::of_reason(r))
+    }) {
+        // ENG-1186
+        payload["variesByBuild"] = format!(
+            "for a routine here, {}, so another build may run other procedures than the engine read",
+            why.text()
+        )
+        .into();
     }
     // ENG-762 stage (e): the configured touches, apart from the code rows above (only when
     // there is one, so no other answer moves).
@@ -7403,6 +7421,15 @@ fn render_field_touches(
         ));
     }
 
+    // ENG-1186: nor one through a name that means something else in another build.
+    let varies = cov.names_vary.clone();
+    if let Some(why) = &varies {
+        reasons.push((
+            json!({"kind": "names-vary-by-build", "why": why}),
+            why.clone(),
+        ));
+    }
+
     // JSON.
     let site_json: Vec<Value> = sites
         .iter()
@@ -7584,6 +7611,9 @@ fn render_field_touches(
     );
     if let Some(files) = lost {
         payload.insert("parseErrors".into(), files.into());
+    }
+    if let Some(why) = varies {
+        payload.insert("variesByBuild".into(), why.into());
     }
     payload.insert("fieldTouches".into(), Value::Array(site_json));
     payload.insert("declaredKeys".into(), Value::Array(keys_json));

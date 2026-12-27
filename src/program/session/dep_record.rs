@@ -191,9 +191,10 @@ pub(crate) fn eval(q: &Query, s: &EvalState) -> Digest {
             .classify(&mut h),
         Query::NameIsUnique(kind, name) => ix.name_is_unique(*kind, name).classify(&mut h),
         Query::UniqueObject(kind, name) => ix.unique_object(*kind, name).cloned().classify(&mut h),
-        Query::TableExtensionsOf(name) => ix.table_extensions_of(name).classify(&mut h),
-        Query::PageExtensionsOf(name) => ix.page_extensions_of(name).classify(&mut h),
-        Query::ReportExtensionsOf(name) => ix.report_extensions_of(name).classify(&mut h),
+        Query::ExtensionsOf(kind, name) => (ix.extensions_of(*kind, name).each())
+            .map(|(e, some_builds)| (e.clone(), some_builds))
+            .collect::<Vec<_>>()
+            .classify(&mut h),
         // ENG-152: the binding outcome itself is recorded (a third same-named
         // interface changes it while every old bucket stays the same).
         Query::BindInterface(app, r) => g.bind_interface(*app, r).classify(&mut h),
@@ -348,9 +349,7 @@ fn query_heap(q: &Query) -> usize {
         | Query::ResolveObject(_, _, s)
         | Query::NameIsUnique(_, s)
         | Query::UniqueObject(_, s)
-        | Query::TableExtensionsOf(s)
-        | Query::PageExtensionsOf(s)
-        | Query::ReportExtensionsOf(s)
+        | Query::ExtensionsOf(_, s)
         | Query::FieldWithOwnerInTable(_, _, s)
         | Query::TableScopeHasRoutine(_, _, s)
         | Query::TableScopeMayHaveField(_, _, s)

@@ -50,6 +50,7 @@ use crate::engine::l5::unresolved_cone::{
 };
 use crate::engine::line_base::shown_opt;
 use crate::engine::session::{Cell, RunKey};
+use crate::program::model::workspace::NamesVary;
 use crate::program::model::workspace::{Model, ModelRoutine};
 
 // ---------------------------------------------------------------------------
@@ -4069,6 +4070,16 @@ pub fn run_digest_query_full_from_entries(
             .unresolved
             .remove(rid.as_str())
             .expect("digest_effects computes every root's cone");
+        for r in &mut cov_reasons {
+            if let Some(why) = NamesVary::of_reason(r) {
+                *r = format!(
+                    "{}: for a routine here, {}, so another build may run other procedures than \
+                     the engine read",
+                    why.kind(),
+                    why.text()
+                );
+            }
+        }
         if !cone.varying.is_empty() {
             for r in (cov_reasons.iter_mut()).filter(|r| *r == STATEMENT_VARIES_BY_BUILD) {
                 *r = varying_reason(&cone.varying);

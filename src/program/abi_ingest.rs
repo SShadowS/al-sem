@@ -742,6 +742,9 @@ fn ingest_abi_objects(
             name: abi_obj.name.as_str().into(),
             declared_id: crate::engine::ids::abi_object_number(abi_obj.object_number),
             extends_target: abi_obj.extends_target_name.as_deref().map(SharedStr::from),
+            // A package is one build.
+            extends_some_builds: vec![],
+            extends_namespace: None,
             // ENG-152: a bare symbol reference is the package's own interface
             // (alc writes another app's `#<guid>#`), so every reference read here
             // knows its app.
