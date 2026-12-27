@@ -133,6 +133,7 @@ use crate::engine::l4::combined_graph::TriggerFires;
 use crate::engine::l4::param_guard::{SiteCallees, frame_guards_over};
 use crate::engine::l5::conditionality::{UNCONDITIONAL, context_to_conditionality};
 use crate::engine::l5::detectors::{is_known_temp, is_known_temp_var};
+use crate::engine::l5::undecided_calls::UndecidedCalls;
 use crate::program::body::features::{FieldAccessKind, PAnchor, PCallSite};
 use crate::program::body::rules::{ConditionAtom, PRule, Stops};
 use crate::program::model::calls::CallEdge;
@@ -299,6 +300,8 @@ pub struct CrossRules<'m> {
     /// the declaring row of a routine.
     extension_bases: std::cell::OnceCell<Vec<Option<&'m str>>>,
     declaring: std::cell::OnceCell<crate::program::model::declaring::DeclaringObjects<'m>>,
+    /// Built on first use, once per walk ([`Self::undecided_call_to`]).
+    undecided: std::cell::OnceCell<UndecidedCalls<'m>>,
 }
 
 fn pos_start(a: &PAnchor) -> (u32, u32) {
@@ -645,6 +648,7 @@ impl<'m> CrossRules<'m> {
             reached_unread: Cell::new(false),
             extension_bases: std::cell::OnceCell::new(),
             declaring: std::cell::OnceCell::new(),
+            undecided: std::cell::OnceCell::new(),
         }
     }
 
@@ -1272,14 +1276,24 @@ impl<'m> CrossRules<'m> {
         out.into_iter().collect()
     }
 
+    /// Whether a call al-sem could not decide may be one to a routine of `rows` (ENG-1014).
+    pub(crate) fn undecided_call_to(&self, rows: &[usize]) -> bool {
+        let undecided = self
+            .undecided
+            .get_or_init(|| UndecidedCalls::of(self.model));
+        rows.iter().any(|&r| undecided.may_call(self.row(r)))
+    }
+
     /// The caller rules of `rows` (spec §4.3).
     #[must_use]
     pub fn caller_rules(&self, rows: &[usize]) -> Vec<CallerRule> {
         // A caller al-sem cannot see (an expression outside a routine, lost
         // code) may apply none of them: the known callers are not all (ENG-312).
+        // Nor may a call that could not be decided (ENG-1014).
         if rows
             .iter()
             .any(|&r| self.model.may_have_unseen_caller(self.row(r)))
+            || self.undecided_call_to(rows)
         {
             return Vec::new();
         }

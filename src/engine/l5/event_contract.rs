@@ -23,7 +23,7 @@
 //! [`raise_sites`]: crate::engine::l5::raise_sites::raise_sites
 //! [`guards_of`]: crate::engine::l5::literal_reach::guards_of
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use al_syntax::IdentifierFoldExt;
 use serde_json::{Value, json};
@@ -31,6 +31,7 @@ use serde_json::{Value, json};
 use crate::engine::l5::literal_reach::{GuardKind as FlowGuardKind, guards_of};
 use crate::engine::l5::raise_sites::{InexactRaise, RaiseSite, inexact_raise_sites, raise_sites};
 use crate::engine::l5::routine_rollup::RoutineNames;
+use crate::engine::l5::undecided_calls::UndecidedCalls;
 use crate::program::body::features::{FlowExpr, FlowFact, PCFNNode, PCallSite};
 use crate::program::body::site_guards::GuardKind as ArmKind;
 use crate::program::model::events::EventSymbol;
@@ -116,9 +117,10 @@ pub struct SiteRow {
     pub conditions: Conditions,
     pub params: Params,
     /// `exact` (a resolved call, [`raise_sites`]'s rule), `ambiguous-overload` (a call the
-    /// resolver could not bind to one declaration, with this publisher among its candidates) or
-    /// `interface-dispatch` (this publisher among the implementations). r1 P2-3: a publisher with
-    /// only such rows is not "never raised".
+    /// resolver could not bind to one declaration, with this publisher among its candidates),
+    /// `interface-dispatch` (this publisher among the implementations) or `binding-undecided` (a call
+    /// that could not be decided and may be one to this publisher: [`UndecidedCalls`], ENG-1014).
+    /// r1 P2-3: a publisher with only such rows is not "never raised".
     ///
     /// [`raise_sites`]: crate::engine::l5::raise_sites::raise_sites
     pub resolution: &'static str,
@@ -266,6 +268,7 @@ pub fn contract(
     for x in &inexact {
         inexact_by_event.entry(x.event_id).or_default().push(x);
     }
+    let undecided = UndecidedCalls::of(model);
     let no_ids = std::collections::BTreeSet::new();
     let mut out = Contract {
         inexact_unplaced,
@@ -337,6 +340,9 @@ pub fn contract(
             global_var_access: event_flag(&arms, 1),
             sites: Vec::new(),
         };
+        let mut listed: HashSet<&str> = (event_sites.iter())
+            .map(|s| s.call_site.id.as_str())
+            .collect();
         for s in event_sites {
             let a = &s.call_site.source_anchor;
             block.sites.push(SiteRow {
@@ -357,9 +363,16 @@ pub fn contract(
         // The raises the resolver could not bind to this publisher alone (r1 P2-3), each a row
         // whose parameters are not guessed: an ambiguous call with one of its declarations among
         // the candidates (two `#if` arms of one arity, overloads), and an interface dispatch with
-        // it among the implementations.
-        for x in inexact_by_event.get(e.id.as_str()).into_iter().flatten() {
-            let (caller, cs, resolution) = (x.caller, x.call_site, x.resolution);
+        // it among the implementations. ENG-1014: and a call that could not be decided, which has no
+        // candidates, when it may be one to a declaration of this publisher.
+        let inexact = (inexact_by_event.get(e.id.as_str()).into_iter().flatten())
+            .map(|x| (x.caller, x.call_site, x.resolution));
+        let not_decided = (arms.iter().flat_map(|arm| undecided.to(arm)))
+            .map(|(caller, cs)| (caller, cs, "binding-undecided"));
+        for (caller, cs, resolution) in inexact.chain(not_decided) {
+            if !listed.insert(cs.id.as_str()) {
+                continue;
+            }
             let a = &cs.source_anchor;
             block.sites.push(SiteRow {
                 caller_stable_id: caller.stable_routine_id.clone(),
@@ -372,10 +385,14 @@ pub fn contract(
                 line: a.start_line + 1,
                 column: a.start_column + 1,
                 conditions: conditions(caller, cs),
-                params: Params::Unknown(if resolution == "interface-dispatch" {
-                    "an interface dispatch: this publisher is one of its implementations"
-                } else {
-                    "an ambiguous call: the resolver could not bind it to one declaration"
+                params: Params::Unknown(match resolution {
+                    "interface-dispatch" => {
+                        "an interface dispatch: this publisher is one of its implementations"
+                    }
+                    "binding-undecided" => {
+                        "a call that could not be decided: it may not be one to this publisher"
+                    }
+                    _ => "an ambiguous call: the resolver could not bind it to one declaration",
                 }),
                 resolution,
             });
@@ -822,6 +839,8 @@ pub fn to_json(c: &Contract) -> Value {
             }));
         }
     }
+    let undecided =
+        (c.publishers.iter().flat_map(|p| &p.sites)).any(|s| s.resolution == "binding-undecided");
     json!({
         "summary": {
             "publishers": c.publishers.len(),
@@ -837,7 +856,11 @@ pub fn to_json(c: &Contract) -> Value {
             })).collect::<Vec<_>>(),
         },
         "assumptions": [
-            "raise sites are resolved calls, plus calls that may bind the publisher (resolution ambiguous-overload or interface-dispatch); a call the resolver could not resolve at all names no publisher and is not a row",
+            if undecided {
+                "raise sites are resolved calls, plus calls that may bind the publisher (resolution ambiguous-overload or interface-dispatch), plus calls that could not be decided and may be one to the publisher by name, number of arguments and object (resolution binding-undecided)"
+            } else {
+                "raise sites are resolved calls, plus calls that may bind the publisher (resolution ambiguous-overload or interface-dispatch); a call the resolver could not resolve at all names no publisher and is not a row"
+            },
             "conditions are as written, not evaluated",
             "otherExitsBefore counts by position",
             "a publisher is keyed by eventId: one with several declarations (#if arms, overloads) is one block, its stableId the first declaration's",
@@ -901,10 +924,10 @@ pub fn to_human(c: &Contract) -> String {
                 s.caller_display,
                 s.file,
                 s.line,
-                if s.resolution == "exact" {
-                    ""
-                } else {
-                    "  (may raise it: an ambiguous call or an interface dispatch)"
+                match s.resolution {
+                    "exact" => "",
+                    "binding-undecided" => "  (may raise it: a call that could not be decided)",
+                    _ => "  (may raise it: an ambiguous call or an interface dispatch)",
                 }
             ));
             match &s.conditions {

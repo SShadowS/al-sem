@@ -896,3 +896,414 @@ fn human_form() {
     );
     assert_eq!(out.matches("OnSplit (").count(), 1, "{out}");
 }
+
+const UNDECIDED: &str = r#"
+tableextension 50100 "Row Ext" extends "Dep Row"
+{
+    [IntegrationEvent(false, false)]
+    procedure OnExtBare()
+    begin
+    end;
+
+    [IntegrationEvent(false, false)]
+    procedure OnExtMember()
+    begin
+    end;
+
+    [IntegrationEvent(false, false)]
+    procedure OnOfRecord()
+    begin
+    end;
+}
+page 50101 "Card"
+{
+    SourceTable = "Dep Row";
+
+    trigger OnOpenPage()
+    var
+        R: Record "Dep Row";
+        C: Codeunit "Dep Cu";
+    begin
+        OnCard(1);
+        OnExtBare();
+        Rec.OnExtMember();
+        R.OnOfRecord();
+        C.OnSameName();
+    end;
+
+    [IntegrationEvent(false, false)]
+    local procedure OnCard(A: Integer)
+    begin
+    end;
+
+    [IntegrationEvent(false, false)]
+    local procedure OnNobody()
+    begin
+    end;
+
+    [IntegrationEvent(false, false)]
+    procedure OnInBase()
+    begin
+    end;
+}
+pageextension 50106 "Card A" extends "Card"
+{
+    [IntegrationEvent(false, false)]
+    procedure OnInA()
+    begin
+    end;
+}
+pageextension 50107 "Card B" extends "Card"
+{
+    trigger OnClosePage()
+    begin
+        OnInA();
+        OnInBase();
+    end;
+}
+report 50102 "Rep"
+{
+    ProcessingOnly = true;
+    dataset
+    {
+        dataitem(D; "Dep Row")
+        {
+            trigger OnAfterGetRecord()
+            begin
+                OnRow();
+            end;
+        }
+    }
+
+    [IntegrationEvent(false, false)]
+    local procedure OnRow()
+    begin
+    end;
+}
+codeunit 50103 "Same Names"
+{
+    [IntegrationEvent(false, false)]
+    procedure OnSameName()
+    begin
+    end;
+
+    [IntegrationEvent(false, false)]
+    procedure OnRow()
+    begin
+    end;
+
+    [IntegrationEvent(false, false)]
+    procedure OnInWith()
+    begin
+    end;
+
+    [IntegrationEvent(false, false)]
+    procedure OnExtMember()
+    begin
+    end;
+
+    [IntegrationEvent(false, false)]
+    procedure OnOfPage(A: Integer)
+    begin
+    end;
+
+    [IntegrationEvent(false, false)]
+    procedure OnStep()
+    begin
+    end;
+
+    [IntegrationEvent(false, false)]
+    procedure Update(A: Boolean)
+    begin
+    end;
+}
+pageextension 50108 "Dep Page Ext" extends "Dep Page"
+{
+    [IntegrationEvent(false, false)]
+    procedure OnOfPage(A: Integer)
+    begin
+    end;
+
+    // "Dep Page" has an OnTwice(Text).
+    [IntegrationEvent(false, false)]
+    procedure OnTwice(A: Integer)
+    begin
+    end;
+
+    // "Dep Page" has an OnFound(Integer).
+    [IntegrationEvent(false, false)]
+    procedure OnFound(A: Integer; B: Integer)
+    begin
+    end;
+}
+// The report has the page's name.
+reportextension 50109 "Dep Rep Ext" extends "Dep Page"
+{
+    [IntegrationEvent(false, false)]
+    procedure OnOfReport()
+    begin
+    end;
+
+    [IntegrationEvent(false, false)]
+    procedure OnOfPage(A: Integer)
+    begin
+    end;
+}
+page 50110 "Other"
+{
+    SourceTable = "Own Row";
+
+    trigger OnOpenPage()
+    begin
+        Rec.K := 1;
+        CurrPage.Update(true);
+    end;
+
+    [IntegrationEvent(false, false)]
+    procedure OnInBase()
+    begin
+    end;
+}
+pageextension 50111 "Other Ext" extends "Other"
+{
+    [IntegrationEvent(false, false)]
+    procedure OnInA()
+    begin
+    end;
+
+    [IntegrationEvent(false, false)]
+    procedure OnOfPage(A: Integer)
+    begin
+    end;
+}
+interface "My Step" extends "Dep Step"
+{
+    procedure Mine();
+}
+codeunit 50112 "Stepper" implements "My Step"
+{
+    [IntegrationEvent(false, false)]
+    procedure OnStep()
+    begin
+    end;
+
+    procedure Mine()
+    begin
+    end;
+}
+table 50104 "Own Row"
+{
+    fields { field(1; K; Integer) { } }
+
+    [IntegrationEvent(false, false)]
+    procedure OnCard()
+    begin
+    end;
+
+    [IntegrationEvent(false, false)]
+    local procedure OnExtBare()
+    begin
+    end;
+
+    [IntegrationEvent(false, false)]
+    procedure OnOfRecord()
+    begin
+    end;
+}
+codeunit 50105 "Withs"
+{
+    procedure Go()
+    var
+        S: Codeunit "Same Names";
+        P: Page "Dep Page";
+        R: Report "Dep Page";
+        I: Interface "Dep Step";
+    begin
+        with S do
+            OnInWith();
+        P.OnOfPage(1);
+        P.OnTwice(1);
+        R.OnOfReport();
+        I.OnStep();
+        P.OnFound(
+#if CLEAN
+            1);
+#else
+            2);
+#endif
+#if CLEAN
+        OnArmA(1,
+#else
+        OnArmB(1,
+#endif
+            2);
+        OnRow(
+#if CLEAN
+            1);
+#else
+            2);
+#endif
+    end;
+
+    [IntegrationEvent(false, false)]
+    local procedure OnRow(A: Integer)
+    begin
+    end;
+
+    [IntegrationEvent(false, false)]
+    local procedure OnArmA(A: Integer; B: Integer)
+    begin
+    end;
+
+    [IntegrationEvent(false, false)]
+    local procedure OnArmB(A: Integer; B: Integer)
+    begin
+    end;
+}
+"#;
+
+/// ENG-1014: a call al-sem can't decide, for the app of the record it may belong to isn't loaded, may
+/// raise the event it names: a row like an ambiguous call's, never "never raised". Only an event the
+/// call can reach gets it. With the app loaded each call is a raise. (`with` stays undecided while the
+/// System package isn't loaded, and a call whose name an `#if` chooses always is.) The same goes for a
+/// call on a page or report of that app, to an event of the project's own extension of it.
+///
+/// Red proofs (2026-12-26), each with its rule of `UndecidedCalls` broken. A row is lost: `Card.OnCard` and
+/// `Rep.OnRow` (own object), `OnExtBare` (the record's table), `OnInA` and `OnInBase` (extensions), `OnInWith`
+/// (`with`), `OnArmA` and `OnArmB` (`#if`). A row is invented: `Own Row.OnCard` (number of arguments),
+/// `Same Names.OnRow` (what a bare call can name; which routines the arms name), `.OnExtMember` (`Rec`),
+/// `.OnSameName` (an undecided call only), `Own Row.OnOfRecord` (the record's table), `.OnExtBare` (`local`).
+///
+/// Red proofs (2026-12-27). A row is lost: `OnOfPage`, `OnTwice`, `OnFound` and `OnOfReport` (calls on the app's
+/// page or report), `Stepper.OnStep` (an interface nobody implements). A row is invented: `Same Names.Update`
+/// (the triggers of `CurrPage.Update(true)`), `Same Names.OnStep` (implements nothing), `Other.OnInBase` and
+/// `Other Ext.OnInA` (extends another page), `Other Ext.OnOfPage` (the page's name), `Dep Rep Ext.OnOfPage` (its
+/// kind), and with the app loaded `OnFound` (a call to the page's own procedure).
+#[test]
+fn a_call_that_could_not_be_decided_may_raise_the_event() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = tmp.path();
+    std::fs::create_dir_all(ws.join("src")).unwrap();
+    std::fs::write(
+        ws.join("app.json"),
+        APP_JSON.replace(
+            "\"dependencies\": []",
+            &format!(
+                "\"dependencies\": [{{ \"id\": \"{DEP_GUID}\", \"name\": \"EC Dep\", \"publisher\": \"probe\", \"version\": \"1.0.0.0\" }}]"
+            ),
+        ),
+    )
+    .unwrap();
+    std::fs::write(ws.join("src/U.al"), UNDECIDED).unwrap();
+    // `<object>.<event> <resolution>` of each publisher's rows, sorted; `never` without a raise.
+    let answers = |args: &[&str]| -> (Vec<String>, Value) {
+        let d = json_of(ws, args);
+        let mut rows: Vec<String> = d["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| {
+                let publisher = r["publisher"]["routine"].as_str().unwrap();
+                let object = publisher.split("::").next().unwrap().replace('"', "");
+                let how = r["raiseSite"]["resolution"].as_str().unwrap_or("never");
+                format!(
+                    "{object}.{} {how}",
+                    r["publisher"]["event"].as_str().unwrap()
+                )
+            })
+            .collect();
+        rows.sort();
+        (rows, d)
+    };
+
+    let never = [
+        "Codeunit Same Names.OnExtMember never",
+        "Codeunit Same Names.OnOfPage never",
+        "Codeunit Same Names.OnRow never",
+        "Codeunit Same Names.OnSameName never",
+        "Codeunit Same Names.OnStep never",
+        "Codeunit Same Names.Update never",
+        "Page Card.OnNobody never",
+        "Page Other.OnInBase never",
+        "PageExtension Other Ext.OnInA never",
+        "PageExtension Other Ext.OnOfPage never",
+        "ReportExtension Dep Rep Ext.OnOfPage never",
+        "Table Own Row.OnCard never",
+        "Table Own Row.OnExtBare never",
+        "Table Own Row.OnOfRecord never",
+    ];
+    let always = [
+        "Codeunit Same Names.OnInWith binding-undecided",
+        "Codeunit Withs.OnArmA binding-undecided",
+        "Codeunit Withs.OnArmB binding-undecided",
+        "Codeunit Withs.OnRow exact",
+        // Two overloads in two apps: the types of the arguments do not decide yet.
+        "PageExtension Dep Page Ext.OnTwice binding-undecided",
+    ];
+    let called = [
+        "Page Card.OnCard",
+        "Page Card.OnInBase",
+        "PageExtension Card A.OnInA",
+        "PageExtension Dep Page Ext.OnOfPage",
+        "Report Rep.OnRow",
+        "ReportExtension Dep Rep Ext.OnOfReport",
+        "TableExtension Row Ext.OnExtBare",
+        "TableExtension Row Ext.OnExtMember",
+        "TableExtension Row Ext.OnOfRecord",
+    ];
+    let want = |resolution: &str, step: &str, found: &str| {
+        let mut want: Vec<String> = (never.iter().chain(&always))
+            .map(ToString::to_string)
+            .collect();
+        want.extend(called.iter().map(|c| format!("{c} {resolution}")));
+        want.push(format!("Codeunit Stepper.OnStep {step}"));
+        want.push(format!("PageExtension Dep Page Ext.OnFound {found}"));
+        want.sort();
+        want
+    };
+    let modes = [
+        &["--format", "json"][..],
+        &["--format", "json", "--single-app"],
+    ];
+    for args in modes {
+        let (rows, d) = answers(args);
+        let may = "binding-undecided";
+        assert_eq!(rows, want(may, may, may), "{args:?}");
+        assert_eq!(d["summary"]["neverRaised"], 14, "{args:?}");
+        assert_eq!(d["summary"]["mayRaiseSites"], 15, "{args:?}");
+        assert!(!d.to_string().contains("names no publisher"), "{d:#}");
+    }
+    let (human, _) = run(ws, &["--format", "human"]);
+    assert!(
+        human.contains("Rep::OnRow (integration, 0 subscribers): 1 call that may raise it"),
+        "{human}"
+    );
+
+    let symbols = format!(
+        r#"{{"RuntimeVersion":"13.0","AppId":"{DEP_GUID}","Name":"EC Dep","Publisher":"probe","Version":"1.0.0.0","Codeunits":[{{"Id":50201,"Name":"Dep Cu","Methods":[{{"Name":"OnSameName","Parameters":[]}}]}}],"Tables":[{{"Id":50200,"Name":"Dep Row","Fields":[{{"Id":1,"Name":"K","TypeDefinition":{{"Name":"Integer"}}}}]}}]}}"#
+    );
+    crate::symbol_app::write_source_app(
+        &ws.join(".alpackages/probe_EC Dep_1.0.0.0.app"),
+        DEP_GUID,
+        "EC Dep",
+        "1.0.0.0",
+        &symbols,
+        &[(
+            "src/D.al",
+            "table 50200 \"Dep Row\" { fields { field(1; K; Integer) { } } }
+             codeunit 50201 \"Dep Cu\" { procedure OnSameName() begin end; }
+             page 50202 \"Dep Page\" {
+                 procedure OnTwice(A: Text) begin end;
+                 procedure OnFound(A: Integer) begin end;
+             }
+             report 50203 \"Dep Page\" { ProcessingOnly = true; }
+             interface \"Dep Step\" { procedure OnStep(); }",
+        )],
+        "",
+    );
+    for args in modes {
+        let (rows, _) = answers(args);
+        let want = want("exact", "interface-dispatch", "never");
+        assert_eq!(rows, want, "the app is loaded, {args:?}");
+    }
+}

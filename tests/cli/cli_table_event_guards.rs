@@ -550,3 +550,55 @@ fn impact_entries_skip_a_raising_site_the_subscriber_cannot_run_from() {
         );
     }
 }
+
+/// ENG-534 (measured on BC 28.4): a table's own `[IntegrationEvent] OnAfterDeleteEvent` hides the
+/// platform's event, so its subscriber doesn't run on `Delete`. The same subscriber on a table
+/// without such an event does. Only `OnAfterDeleteEvent` was measured.
+///
+/// Two places hide it, each on its own: `inject_platform_event_publishers` adds no platform event
+/// beside a declared one, and the subscriber binds to the event with as many parameters as its own.
+/// So a break has to undo both.
+#[test]
+fn a_tables_own_on_after_delete_event_hides_the_platforms() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = workspace(dir.path());
+    let own = r#"
+    [IntegrationEvent(false, false)]
+    procedure OnAfterDeleteEvent(var Rec: Record "OE Own"; RunTrigger: Boolean)
+    begin
+    end;
+"#;
+    let mut source = r#"table 50760 "OE Log" { fields { field(1; Id; Integer) { } } }"#.to_string();
+    for (id, name, event) in [(50761, "OE Own", own), (50762, "OE Plain", "")] {
+        source += &format!(
+            r#"
+table {id} "{name}"
+{{
+    fields {{ field(1; Id; Integer) {{ }} }}
+{event}}}
+codeunit {id} "{name} Sub"
+{{
+    [EventSubscriber(ObjectType::Table, Database::"{name}", 'OnAfterDeleteEvent', '', false, false)]
+    local procedure AfterDelete(var Rec: Record "{name}"; RunTrigger: Boolean)
+    var
+        W: Record "OE Log";
+    begin
+        W.Insert();
+    end;
+
+    procedure Go()
+    var
+        R: Record "{name}";
+    begin
+        R.Delete();
+    end;
+}}
+"#
+        );
+    }
+    std::fs::write(ws.join("src/own.al"), source).unwrap();
+    let w = ws.to_str().unwrap();
+    let ask = |routine: &str| prove_answer(w, routine, "writes-table:OE Log");
+    assert_eq!(ask("OE Own Sub::Go"), "no");
+    assert_eq!(ask("OE Plain Sub::Go"), "yes");
+}

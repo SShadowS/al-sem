@@ -20,7 +20,8 @@
 //!    be a boolean literal (`true`/`false`, trimmed + lowercased, exact match).
 //!  - all resolved callers must agree on the SAME literal; any divergence skips
 //!    that parameter.
-//!  - ENG-1014: the body leaves the parameter as the caller passed it (`unchanged_parameters`).
+//!  - ENG-1014: the body leaves the parameter as the caller passed it (`unchanged_parameters`), and no
+//!    call al-sem could not decide may be one to the procedure (`UndecidedCalls`).
 //!
 //! Within-detector sort: `a.id.cmp(&b.id)`.
 
@@ -34,6 +35,7 @@ use crate::engine::l5::detectors::anchor_of;
 use crate::engine::l5::finding::{Evidence, EvidenceStep, Finding, FindingConfidence, FixOption};
 use crate::engine::l5::fingerprint::FingerprintIndex;
 use crate::engine::l5::registry::{DetectorError, DetectorOutput, DetectorStats};
+use crate::engine::l5::undecided_calls::UndecidedCalls;
 use crate::program::model::workspace::{Model, ModelParameter, ModelRoutine};
 
 pub(crate) const DETECTOR: &str = "d32-constant-boolean-parameter";
@@ -139,6 +141,7 @@ pub fn detect_d32(
 ) -> Result<DetectorOutput, DetectorError> {
     let ws = &resolved.workspace;
     let fp_index = &ctx.fingerprint_index;
+    let undecided = UndecidedCalls::of(resolved);
     let mut findings: Vec<Finding> = Vec::new();
     let mut candidates_considered = 0usize;
     let mut skipped_non_local = 0u64;
@@ -194,8 +197,9 @@ pub fn detect_d32(
             continue;
         }
 
-        // ENG-312: a page field's expression may pass another value.
-        if resolved.may_have_unseen_caller(callee) {
+        // ENG-312: a page field's expression may pass another value. ENG-1014: so may a call that
+        // could not be decided.
+        if resolved.may_have_unseen_caller(callee) || undecided.may_call(callee) {
             skipped_unresolved_or_mixed_edges += 1;
             continue;
         }

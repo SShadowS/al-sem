@@ -187,6 +187,32 @@ line says so where it was not asked, or where it answered right.
   `prove` can say `yes` to a write that never reaches the database (ENG-1152; not asked of 3.1.0).
 - When an `#if` stands inside the declaration of a table field, al-sem can lose the field's name. A condition such as
   `if Post then` on a page with its own procedure `Post` then counts as a call of the procedure in every build (ENG-1188).
+- On a page with `SourceTableTemporary = true`, `Rec.Fill()` or `Fill()` calls a method of the source table that writes
+  its own record. `prove` says `yes`, though only the temporary copy is written. 3.1.0 does the same (ENG-848).
+
+**A wrong `no` that 3.1.0 answers right:**
+
+- A table's method that is `local` in one arm of an `#if` and public in the other (`#if OLD` / `#else`, or an `#if`
+  around the word `local` alone) takes a page's bare call for every build, or for none. `prove` then says `no` to what
+  the page's own method of that name does, or to what the table's does (ENG-1178).
+- A table extension's `Foo(Integer)` in an `#if`, beside another `Foo` of it in every build, still hides the
+  `Foo(Integer)` of a table in another app, so `prove` can say `no` to what the table's does (ENG-1178; not asked of
+  3.1.0).
+- A report extension adds a stored data item whose header is split by an `#if` (`#if X dataitem(J; ..) #else
+  dataitem(JJ; ..)`), and the base report has a temporary data item `J` in the other build only. The extension's item
+  is then taken for the temporary one, and `prove` says `no` to a write that does reach the table (ENG-667).
+- A report's data item holds another one whose header is split by an `#if`, and that inner item has
+  `UseTemporary = true`. The outer item is then taken for temporary too, and `prove` says `no` to its own writes
+  (ENG-667).
+
+**A wrong `no` that 3.1.0 gives too:**
+
+- On a page with `SourceTableTemporary = true`, a procedure has its `var` section and its `begin` in the arms of an
+  `#if`, and declares its own stored `Rec` there. `prove` takes `Rec.Insert()` in it for a write to the page's temporary
+  record and says `no` (ENG-848).
+- Where a call picks an overload by its argument's type, and that overload stands in an `#if` (`#if OLD` around
+  `Baz(Code[20])`, beside a `Baz(Text)`), `prove` can say `no` to what the other overload does, though it runs in the
+  build without `OLD` (ENG-1179).
 
 **`policy check` can pass where `prove` says `unknown`:**
 
@@ -233,6 +259,29 @@ line says so where it was not asked, or where it answered right.
 - `alsem impact` and `alsem tests` follow such a call too, so they can name more callers and tests. In `alsem graph`,
   it has an `Open` edge to the object, or to `h:run:report`, `h:run:xmlport` or `h:run:query`; no field changes. Until
   now an `Open` edge from a call always went to such an `h:` node.
+
+### Fixed (ENG-1175: a method inside an `#if` no longer takes a call for every build)
+
+A page's bare `Refresh();` runs its source table's `Refresh` where the table has one, else the page's own:
+
+```al
+table 50100 T
+{
+#if OLD
+    procedure Refresh() begin end;
+#endif
+}
+```
+
+- **The call now has both targets**, each marked `someBuilds`. It had the table's method only, so `prove`
+  gave a firm `no` for what the page's own `Refresh` does; it now answers `unknown`.
+- The same for page extensions, report data items, request pages with a `SourceTable`, a codeunit's `TableNo` record,
+  a table extension's method, a whole table extension in an `#if`, and a method in the `#else` arm.
+- A call to an object's own procedure in an `#if` that is named like a platform method, such as `Commit`, is
+  undecided too: without the symbol it is the platform's.
+- A method that exists in every build stays the one firm target. So does one in both arms of an `#if`/`#else`,
+  and one under the same `#if` as the call in the same app (files with a `#define` or `#undef` of their own aside).
+- alc 18.0.41 compiled the shapes with and without the symbol; the tests expect what the two bind.
 
 ### Fixed (ENG-1160, ENG-78: an `#if` inside a statement no longer gives a wrong `no`)
 
@@ -425,6 +474,23 @@ All of these are in 3.1.0 too.
 - A write or an event that `digest` marks as ruled out by literal arguments is judged on the one route listed for
   it. A second route into the same place, whose values nobody checked, can still run it. `alsem digest --help` and
   `docs/engine-limits.md` (L41) now say so. The answers are the same as before; the fix waits for ENG-161.
+
+### Fixed (ENG-852, in part: a `Commit()` right before the call, in a loop)
+
+- `d8`, `d9`, `d50` and `digest` called writes pending at a `Commit()` or a checked `Codeunit.Run` that runs more
+  than once (in a loop, or called from two places), also when a `Commit()` always runs right before it. They now
+  count only what is written after that `Commit()`. 3.1.0 did not report these.
+- `prove … throws-error` and `digest` could miss that a checked run fails when a loop runs it through a `Validate` on a
+  call's result, such as `GetRow().Validate(V, 1)`: what the field's `OnValidate` wrote in the pass before may still be
+  open. They now count it. So does `callers-have-pending-writes`, where a `no` can become `unknown`.
+- Not changed: a `Commit()` in a branch, before the loop only, or where `CommitBehavior::Ignore` may hold, and a
+  routine that code nobody can read may run, still leave the writes pending.
+- **Known limits:** the warning is still too cautious in these places:
+  - in a routine that asks `IsInWriteTransaction()`. `if IsInWriteTransaction() then Commit()` ends an open write, also
+    one that only a `LockTable` opened (measured), but `d50` still warns behind it in a loop;
+  - behind a `Commit()` that stands in a called procedure or in a `begin ... end` of its own;
+  - in a page action, or a trigger that runs once per row such as a report's `OnAfterGetRecord`, that runs a checked
+    codeunit right after its `Commit()`.
 
 ### Fixed (ENG-1104: `writes-table` for a routine's own temporary parameter)
 
@@ -665,6 +731,33 @@ All of these are in 3.1.0 too.
   Modify on ... but never loaded it". The platform does that `Modify`, on a record of the XMLport that no code of the
   caller can load. Such a write is no longer reported. `prove` and `explain` still count it as a write, and a `Modify`
   that the procedure itself does without a `Get` is still reported.
+
+### Fixed (ENG-1014: a call that could not be decided counted as no call at all)
+
+- A page, a report dataitem or a codeunit's `OnRun` can work on a table of an app that isn't loaded. A call there such
+  as `DoIt()` may then go to a procedure of that table instead of the object's own, so `alsem` leaves it undecided. The
+  same goes for a call under `with` when an app isn't loaded. And a call through a variable of a page or report of such
+  an app may go to a procedure of your own extension of it. Some answers left such a call out and said, or let you
+  think, that nobody calls the procedure:
+  - `alsem events contract` said "never raised in the loaded code" of an event such a call may raise. The call is now a
+    row, as an ambiguous call already was: "1 call that may raise it", `resolution` `binding-undecided`, its parameters
+    unknown, and it counts in `mayRaiseSites`, not in `neverRaised`. A call whose name an `#if` chooses now gets such a
+    row for each name.
+  - `d32-constant-boolean-parameter` called a parameter dead that such a call may pass another value.
+  - `d14-dead-routine` called a procedure dead that such a call may run, and what that procedure calls.
+  - `alsem explain` said "callers: none", and "every caller applies" of a check that such a call may not make. It now
+    says that a call `alsem` could not decide may call it (in the JSON `undecidedCaller: true`), and gives no caller
+    rule.
+- Only a call that fits counts: the same name and number of arguments, on an object the call can name. With the app
+  loaded, a call it decides is a call as before.
+- **Known limits:**
+  - `alsem query touches --direction up`, the tests that `explain` lists, `d40`, `d66` and the editor's "never called"
+    hint and reference counts (`--analyze` too) still leave such a call out.
+  - `d14`, `d32` and `explain` still leave out a call that may go to one of several overloads.
+  - Beside a platform call such as `Page.RunModal(Id)` or `'|A|B|'.Contains(x)`, `d14` doesn't report an unused
+    `internal` procedure of your own with the same name and number of arguments, nor what only that procedure calls;
+    3.1.0 did. `d32` doesn't report a dead Boolean parameter of a procedure with such a name. `explain` says of it, also
+    of a public one, that a call `alsem` could not decide may call it.
 
 ### Fixed (ENG-1014, in part: d32 called a Boolean parameter dead although the procedure changes it)
 

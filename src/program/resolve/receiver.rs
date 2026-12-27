@@ -3293,6 +3293,7 @@ fn infer_call_result_receiver(
     //    no explicit shape check needed.
     let (_shape, routes) = resolve_bare_in_routine(
         file,
+        *function,
         routine,
         from_object,
         &function_lc,

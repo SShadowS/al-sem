@@ -1350,6 +1350,7 @@ fn type_one_arg(
             ExprKind::Identifier(fname) | ExprKind::QuotedIdentifier(fname) => {
                 type_call_result_arg_bare(
                     file,
+                    *function,
                     fname,
                     inner_args.len(),
                     routine,
@@ -1581,6 +1582,7 @@ fn type_one_arg(
 #[allow(clippy::too_many_arguments)]
 fn type_call_result_arg_bare(
     file: &AlFile,
+    function: ExprId,
     fname: &str,
     inner_arity: usize,
     routine: &RoutineDecl,
@@ -1611,6 +1613,7 @@ fn type_call_result_arg_bare(
     };
     let (_shape, routes) = resolve_bare_in_routine(
         file,
+        function,
         routine,
         from_object,
         &fname_lc,

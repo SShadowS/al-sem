@@ -383,7 +383,7 @@ fn value_enum(cx: &ClosedEnumCx, e: ExprId) -> Option<ObjectNodeId> {
                 enum_type_static(cx, *object)
             }
             ExprKind::Identifier(f) | ExprKind::QuotedIdentifier(f) => {
-                call_enum(cx, &f.fold_identifier(), args.len())
+                call_enum(cx, *function, &f.fold_identifier(), args.len())
             }
             _ => None,
         },
@@ -493,12 +493,18 @@ fn parsed_clean(cx: &ClosedEnumCx, object: &ObjectNodeId) -> bool {
 }
 
 /// The bare-call arm.
-fn call_enum(cx: &ClosedEnumCx, f_lc: &str, arity: usize) -> Option<ObjectNodeId> {
+fn call_enum(
+    cx: &ClosedEnumCx,
+    function: ExprId,
+    f_lc: &str,
+    arity: usize,
+) -> Option<ObjectNodeId> {
     if in_scope(cx, f_lc) {
         return None;
     }
     let (_shape, routes) = resolve_bare_in_routine(
         cx.file,
+        function,
         cx.routine,
         cx.from_object,
         f_lc,

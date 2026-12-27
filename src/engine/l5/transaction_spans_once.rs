@@ -10,6 +10,10 @@
 //! way a target may fire again; an unknown answer fails its clause. The one assumption the proof
 //! rests on is named in one place, [`TRUST_ENTRY_POINTS_RUN_ONCE`].
 //!
+//! ENG-852: a target that fires again only through a loop or a second call may be read as if it
+//! fired once when a `Commit()` surely runs before each firing ([`commit_before_each`]). Its
+//! clauses are then dropped, so the census counts such a span as `once`.
+//!
 //! `ALSEM_TXSPAN_ONCE=<file>` writes one JSON line per span (the census): its clauses, its roots'
 //! kinds, and coverage and pending tables as read narrow and wide.
 //!
@@ -61,6 +65,8 @@ pub(super) fn target() -> Option<std::path::PathBuf> {
 pub(super) struct OnceTemplate {
     pub clauses: BTreeSet<String>,
     pub root_kinds: BTreeMap<String, usize>,
+    /// ENG-852: every member commits before each call toward the seed ([`commit_before_each`]).
+    pub callers_commit: bool,
     wide: std::cell::OnceCell<WideOthers>,
 }
 
@@ -121,6 +127,24 @@ fn caller_outside_graph(id: &str, inputs: &SpanInputs<'_>) -> bool {
         .typed_callers
         .get(id)
         .is_some_and(|c| c.iter().any(|f| !walked.contains(f)))
+}
+
+/// ENG-852: a `Commit()` runs on the way to EVERY target, and no target runs between it and a
+/// target: whatever ran before it, an earlier pass of a loop included, is committed there.
+/// Not so when an Ignore may switch `r`'s commits off, or when `r` asks `IsInWriteTransaction()`:
+/// a `Commit()` behind that does not run with only a `Consistent(false)` mark set (ENG-480).
+pub(super) fn commit_before_each(
+    r: &ModelRoutine,
+    before: &Before,
+    inputs: &SpanInputs<'_>,
+) -> bool {
+    !before.all
+        && before.committed
+        && !before.repeats
+        && !inputs
+            .ignore
+            .is_some_and(|z| z.zone.contains(r.id.as_str()))
+        && !r.call_sites.iter().any(|c| c.write_txn_query)
 }
 
 fn holds(n: &PCFNNode, id: &str) -> bool {
@@ -517,6 +541,17 @@ pub(super) fn judge(
         }
     }
     unknown_clauses(seed, inputs, &mut clauses);
+    // ENG-852: a target may fire again, but a Commit surely ran since its last firing: one of the
+    // seed's own, or one of its callers' where they are the only way in. Any other clause keeps
+    // the wide read.
+    let seed_commits = commit_before_each(seed, before, inputs);
+    if clauses.iter().all(|c| match c.as_str() {
+        "member-loop" | "member-multi-site" => seed_commits || t.callers_commit,
+        "seed-commit-loop" => seed_commits,
+        _ => false,
+    }) {
+        clauses.clear();
+    }
     if !clauses.is_empty() {
         let o = wide_others(t, &seed.id, visited, inputs);
         let wide_complete = o.complete
