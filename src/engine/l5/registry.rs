@@ -857,6 +857,7 @@ pub(crate) fn finish_run(
         summarize.iter().map(from_summarize_diagnostic).collect();
     let (mut findings, mut diagnostics, mut detector_stats, mut d1_cohort_index) =
         run_each(resolved, ctx, detectors);
+    one_finding_per_shared_body(resolved, &mut findings, &mut detector_stats);
     // After the detectors: d1 picks the route it shows by its own severity.
     let uncapped = super::detectors::cap_severity(&mut findings);
     // A single-app model holds only the workspace's routines.
@@ -918,6 +919,61 @@ pub(crate) fn finish_run(
         summarize_diagnostics,
         d1_cohort_index,
     }
+}
+
+/// ENG-1186: the copies of an object whose header `#if` splits share one body, so each finding in it
+/// comes once per copy, at one place. Keeps the first of those that say the same, with the tables of
+/// all of them (`Rec` is another base in each copy) and the worst severity; one whose text names
+/// another table stays.
+fn one_finding_per_shared_body(
+    model: &Model,
+    findings: &mut Vec<Finding>,
+    stats: &mut [DetectorStats],
+) {
+    let ws = &model.workspace;
+    let objects = crate::program::model::declaring::sharing_a_body(&ws.objects);
+    if objects.is_empty() {
+        return;
+    }
+    let shared: std::collections::HashSet<&str> = (ws.routines.iter())
+        .filter(|r| objects.contains(r.object_id.as_str()))
+        .map(|r| r.id.as_str())
+        .collect();
+    let mut said = std::collections::HashMap::new();
+    let mut kept: Vec<Finding> = Vec::with_capacity(findings.len());
+    for f in findings.drain(..) {
+        let at = &f.primary_location;
+        if shared.contains(at.enclosing_routine_id.as_str()) {
+            let key = (
+                f.detector.clone(),
+                (at.source_unit_id.clone(), at.start_line, at.start_column),
+                (f.title.clone(), f.root_cause.clone()),
+            );
+            let first = *said.entry(key).or_insert(kept.len());
+            if let Some(first) = kept.get_mut(first) {
+                for t in f.affected_tables {
+                    if !first.affected_tables.contains(&t) {
+                        first.affected_tables.push(t);
+                    }
+                }
+                for o in f.affected_objects {
+                    if !first.affected_objects.contains(&o) {
+                        first.affected_objects.push(o);
+                    }
+                }
+                let rank = super::path_merge::sev_rank;
+                if rank(&f.severity) > rank(&first.severity) {
+                    first.severity = f.severity;
+                }
+                if let Some(s) = stats.iter_mut().find(|s| s.detector == f.detector) {
+                    s.findings_emitted -= 1;
+                }
+                continue;
+            }
+        }
+        kept.push(f);
+    }
+    *findings = kept;
 }
 
 /// ENG-871: takes every detector's [`NotReported`] records and makes one line per detector of those

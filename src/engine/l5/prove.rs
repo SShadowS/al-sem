@@ -777,13 +777,15 @@ fn build_obligation_blockers(
                     UNREADABLE_SUBSCRIBER,
                 };
                 let has = |k: &str| entry.coverage_reasons.iter().any(|r| r == k);
-                // ENG-593, ENG-78: these reasons name their places, so each is the note itself.
+                // ENG-593, ENG-78, ENG-1186: these reasons carry their text, so each is the note itself.
                 let placed = entry
                     .coverage_reasons
                     .iter()
                     .map(String::as_str)
                     .filter(|r| {
-                        r.starts_with(SOURCE_LOST) || r.starts_with(STATEMENT_VARIES_BY_BUILD)
+                        r.starts_with(SOURCE_LOST)
+                            || r.starts_with(STATEMENT_VARIES_BY_BUILD)
+                            || crate::program::model::workspace::NamesVary::of_reason(r).is_some()
                     });
                 let row_changed_by = row_changed_by(entry);
                 let notes: Vec<&str> = [
@@ -3030,6 +3032,7 @@ fn resolved_target(
 /// 2.30.0 (ENG-1126, additive): the blocker kind `page-save-undecided` (`commit-between`); 2.29.0
 /// was taken by the filtered document. 2.32.0 (ENG-78, additive): the coverage reason and
 /// `commit-between` blocker kind `statement-varies-by-build`; 2.31.0 was taken by the filtered document.
+/// Before 2.32.0 was released, ENG-1186 added `base-varies-by-build`, also as both.
 pub const PROVE_SCHEMA_VERSION: &str = "2.32.0";
 
 /// A filtered prove document's `schemaVersion` (agent-tasks E1, additive:

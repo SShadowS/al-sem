@@ -853,14 +853,14 @@ fn source_lookup_pages(graph: &ProgramGraph) -> HashMap<ObjectNodeId, Vec<String
         .iter()
         .filter(|o| o.id.kind == ObjectKind::TableExtension && o.tier != TrustTier::SymbolOnly)
     {
-        let Some(target) = ext.extends_target.as_deref() else {
-            continue;
-        };
         // ENG-193 (sol r1): a base name several visible apps declare does not
         // resolve to one table; the extension's lookup page may then serve any
         // of them, so it is attached to each (as the impact graph attaches the
-        // extension itself).
-        for base in graph.visible_objects(ext.id.app, ObjectKind::Table, target) {
+        // extension itself). So it is to each base only some builds have (ENG-1186).
+        let bases = ext
+            .bases()
+            .flat_map(|t| graph.visible_objects(ext.id.app, ObjectKind::Table, t));
+        for base in bases {
             if let Some(found) = out.get_mut(&base.id) {
                 found.extend(pages(ext));
             }
@@ -1063,7 +1063,8 @@ pub(crate) fn inject_platform_event_publishers(graph: &mut ProgramGraph) {
 /// first arm's type (identical copies add nothing). The object-context facts
 /// `source_table` (with its temporary marker), `table_no` and `extends_target`
 /// are cleared when the copies disagree (#264 N2-1): keeping the first arm's
-/// would type the implicit `Rec` of every arm by one build. A page whose copies
+/// would type the implicit `Rec` of every arm by one build. The bases of copies that extend
+/// different ones go to `extends_some_builds` (ENG-1186). A page whose copies
 /// disagree on `source_table` has it not known (`source_table_unknown`, ENG-595),
 /// as has one whose copy has it not known. ENG-652: the survivor's `presence` is judged
 /// over the whole run at once ([`survivor_context`]): pairwise merging cannot tell three
@@ -1115,9 +1116,28 @@ fn dedup_objects(objects: &mut Vec<ObjectNode>) {
             kept.table_no = None;
         }
         let extends_lc = |o: &ObjectNode| o.extends_target.as_ref().map(|t| t.fold_identifier());
-        if extends_lc(kept) != extends_lc(dup) {
-            kept.extends_target = None;
+        // ENG-1186: the bases themselves are kept, each as one that only some builds have. A name in
+        // two namespaces is two objects. With a namespace in one copy only, it is read as one object.
+        let namespaces = kept
+            .extends_namespace
+            .as_ref()
+            .zip(dup.extends_namespace.as_ref());
+        if !kept.extends_some_builds.is_empty()
+            || extends_lc(kept) != extends_lc(dup)
+            || namespaces.is_some_and(|(a, b)| !a.eq_fold_identifier(b))
+        {
+            let bases = kept.extends_target.take().into_iter();
+            for base in bases.chain(dup.extends_target.take()) {
+                let known = &mut kept.extends_some_builds;
+                if !known.iter().any(|b| b.eq_fold_identifier(&base)) {
+                    known.push(base);
+                }
+            }
         }
+        kept.extends_namespace = kept
+            .extends_namespace
+            .take()
+            .or(dup.extends_namespace.take());
         // ENG-625: whole-object copies sit in `#if` arms, so the lowerer marks every field of
         // each one `conditional` (ENG-163); a field one copy lacks is marked already.
         for field in std::mem::take(&mut dup.fields) {

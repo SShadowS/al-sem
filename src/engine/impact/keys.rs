@@ -140,7 +140,9 @@ use crate::program::model::workspace::{Model, ModelRoutine};
 /// every build is only in its own, so a bare call may be open and a routine's effects may grow or shrink.
 /// 40 (ENG-1178): a call to a procedure that one build makes `local`, `internal` or `protected` keeps
 /// its other target, so a routine's effects may grow and its coverage may become partial.
-pub const SUMMARY_SCHEMA: u32 = 40;
+/// 41 (ENG-1186): an extension that extends another object in each build is there for each of them,
+/// and its own code's coverage is partial, so a routine's effects may grow or shrink.
+pub const SUMMARY_SCHEMA: u32 = 41;
 
 /// One own site of a key.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

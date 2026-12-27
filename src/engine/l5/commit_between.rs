@@ -64,7 +64,7 @@ use crate::engine::l5::snapshot::CapabilitySnapshot;
 use crate::engine::l5::terminal_facts::TerminalRecord;
 use crate::engine::l5::traps::TrapKind;
 use crate::program::body::features::{PAnchor, PCFNNode, PathHint};
-use crate::program::model::workspace::{Model, ModelRoutine};
+use crate::program::model::workspace::{Model, ModelRoutine, NamesVary};
 use al_syntax::IdentifierFoldExt;
 
 /// The most routine states one region statement's cone walk visits; past it
@@ -657,10 +657,13 @@ fn resolve<'a>(model: &'a Model, p: &SitePoint, flag: &str) -> Result<Resolved<'
             if p.column.is_some_and(|c| a.start_column + 1 != c) {
                 continue;
             }
-            if found
-                .iter()
-                .any(|(fr, fa, _)| std::ptr::eq(*fr, r) && same_place(fa, a))
-            {
+            // ENG-1186: the copies of a body that the arms of a split header share are one site. The
+            // rest of the answer says that the names there depend on the build.
+            if found.iter().any(|(fr, fa, _)| {
+                (std::ptr::eq(*fr, r) || fr.names_vary.is_some() && r.names_vary.is_some())
+                    && fa.source_unit_id == a.source_unit_id
+                    && same_place(fa, a)
+            }) {
                 continue;
             }
             let id = ids_at(r, a).first().copied().unwrap_or("");
@@ -1840,6 +1843,17 @@ pub(crate) fn compute<'a>(
             "a routine in the root's cone has an #if inside a statement, so another build may run \
              other code there than the engine read; it may commit between A and B"
                 .to_string(),
+        ));
+    }
+    // ENG-1186: nor what the names of a routine mean in another build.
+    for why in NamesVary::ALL.into_iter().filter(|v| root_has(v.kind())) {
+        w.out.blockers.push((
+            why.kind(),
+            format!(
+                "for a routine in the root's cone, {}, so another build may run other procedures \
+                 there than the engine read; they may commit between A and B",
+                why.text()
+            ),
         ));
     }
     if root_has(crate::engine::l4::combined_graph::EXPRESSION_NOT_FOLLOWED) {

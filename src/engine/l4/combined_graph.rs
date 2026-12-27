@@ -623,6 +623,18 @@ pub(crate) fn assemble(
             interface_name: None,
         },
     }));
+    // --- a routine whose names mean something else in another build (ENG-1186) ---
+    let varying = (workspace.routines.iter()).filter_map(|r| Some((r, r.names_vary?)));
+    uncertainty_edges.extend(varying.map(|(r, why)| UncertaintyEdge {
+        from: r.id.clone(),
+        uncertainty: Uncertainty {
+            kind: why.kind().to_string(),
+            callsite_id: None,
+            operation_id: None,
+            routine_id: None,
+            interface_name: None,
+        },
+    }));
     // --- code the parser lost: a coverage gap wherever it may run ---
     source_lost_gaps(workspace, &event_graph.lost_code, &mut uncertainty_edges);
     // --- a run of an object whose expressions al-sem does not follow (ENG-312 4b) ---
@@ -749,7 +761,6 @@ pub const CALL_VARIES_BY_BUILD: &str = "call-varies-by-build";
 /// ([`crate::program::model::workspace::ModelRoutine::varying_line`]): al-sem reads one arm, another
 /// build may take another branch there, set another value or call something else.
 pub const STATEMENT_VARIES_BY_BUILD: &str = "statement-varies-by-build";
-
 /// The uncertainty kind of a routine that may run, or be, code the parser lost
 /// (ENG-593, [`crate::program::model::events::LostCode`]).
 pub const SOURCE_LOST: &str = "source-lost";
@@ -777,11 +788,11 @@ fn expression_run_gaps(
     // run lands on a trigger of the object or of an extension of it.
     use crate::program::model::workspace::ModelObject;
     use crate::program::resolve::dataset::ObjectStart;
-    let by_id: HashMap<&str, &ModelObject> = workspace
-        .objects
-        .iter()
-        .map(|o| (o.id.as_str(), o))
-        .collect();
+    // Every row of an id: copies of an extension can have different bases (ENG-1186).
+    let mut by_id: HashMap<&str, Vec<&ModelObject>> = HashMap::new();
+    for o in &workspace.objects {
+        by_id.entry(o.id.as_str()).or_default().push(o);
+    }
     // A quoted name's `""` is unescaped on some paths and not on others; the key unescapes.
     let key = |kind: &str, name: &str| {
         (
@@ -834,8 +845,9 @@ fn expression_run_gaps(
                 .as_ref()
                 .map_or_else(Vec::new, |t| keys_of(found(key(&t.kind, &t.name)))),
             (Resolution::Resolved, Some(to)) => {
-                match object_of.get(to.as_str()).and_then(|o| by_id.get(o)) {
-                    Some(o) => match o.object_type.fold_identifier().as_str() {
+                let rows = object_of.get(to.as_str()).and_then(|o| by_id.get(o));
+                (rows.into_iter().flatten().copied())
+                    .flat_map(|o| match o.object_type.fold_identifier().as_str() {
                         "pageextension" | "reportextension" => {
                             let mut keys = keys_of(found(key(
                                 o.object_type.trim_end_matches("Extension"),
@@ -845,9 +857,8 @@ fn expression_run_gaps(
                             keys
                         }
                         _ => keys_of(Ok(o)),
-                    },
-                    None => Vec::new(),
-                }
+                    })
+                    .collect()
             }
             _ => Vec::new(),
         };

@@ -1631,11 +1631,19 @@ fn build_inventory_doc(
     // keys remain as fail-closed cover for the residual duplicate-stableRoutineId
     // shapes — see `inventory_row_cmp` (the sort below) and `case_insensitive_compare_opt`.
     // #220: `routineInventory` is Inventory by `stableRoutineId` (primary only).
+    // ENG-1186: a routine of the body that the copies of a split header share is one declaration,
+    // at one place.
+    let mut listed = std::collections::HashSet::new();
     let mut routine_rows: Vec<(String, Option<String>, Option<String>, CborValue)> = resolved
         .workspace
         .routines
         .iter()
         .filter(|r| resolved.routine_role(r) == Role::Primary)
+        .filter(|r| {
+            let a = &r.source_anchor;
+            let place = (&a.source_unit_id, a.start_line, a.start_column);
+            listed.insert((&r.stable_routine_id, place)) || r.object_copy == 0
+        })
         .map(|r| {
             let mut m: IndexMap<String, CborValue> = IndexMap::new();
             m.insert("objectType".into(), CborValue::Text(r.object_type.clone()));

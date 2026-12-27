@@ -248,14 +248,16 @@ pub fn dataset_effects(
         return Vec::new();
     };
     // The objects whose items run: a report's extensions add dataitems that
-    // run with it (as their triggers do, `resolver::dispatch_entry_trigger`).
+    // run with it (as their triggers do, `resolver::dispatch_entry_trigger`),
+    // also one that extends the report in some builds only (ENG-1186).
     let mut owners: Vec<&ObjectNode> = vec![obj];
     if obj.id.kind == ObjectKind::Report {
+        let name_lc = obj.name.fold_identifier();
         owners.extend(
-            index
-                .report_extensions_of(&obj.name.fold_identifier())
-                .iter()
-                .filter_map(|e| graph.object_first(e)),
+            (index
+                .extensions_of(ObjectKind::ReportExtension, &name_lc)
+                .each())
+            .filter_map(|(e, _)| graph.object_first(e)),
         );
     }
     let (import, export) = import_export(mode, obj);

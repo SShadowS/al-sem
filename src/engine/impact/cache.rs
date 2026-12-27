@@ -43,9 +43,10 @@ pub const ENTRY_SCHEMA: &str = "al-sem.impact-base";
 /// 9 since ENG-1034 and ENG-1176: a name that a field or query column of a file with a parse
 /// error would take is undecided. 10 since ENG-1175: a bare call that a method inside an `#if`
 /// takes in some builds only keeps its other target. 11 since ENG-1178: so does one to a method
-/// that one build makes `local`. The folder stays `v2`: the version is in the key, and the
-/// bounds prune the old entries.
-pub const ENTRY_VERSION: u32 = 11;
+/// that one build makes `local`. 12 since ENG-1186: the effects of an extension that extends
+/// another object in each build may not all be known. The folder stays `v2`: the version is in
+/// the key, and the bounds prune the old entries.
+pub const ENTRY_VERSION: u32 = 12;
 /// The namespace under `~/.al-sem/`.
 pub const NAMESPACE: &str = "cache/impact-base/v2";
 /// Overrides the folder (tests, probes).

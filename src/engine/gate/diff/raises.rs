@@ -724,6 +724,10 @@ fn fallback_hole(reasons: &[String]) -> String {
             return text.to_string();
         }
     }
+    let varies = |r: &String| crate::program::model::workspace::NamesVary::of_reason(r);
+    if let Some(why) = reasons.iter().find_map(varies) {
+        return why.text().to_string();
+    }
     reasons.join(", ")
 }
 

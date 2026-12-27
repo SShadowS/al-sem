@@ -579,8 +579,70 @@ fn begin_file(root: RawNode, source: &str) {
 }
 
 /// One object of [`object_nodes`]: its node, its kind, whether it sits in an
-/// `#if` arm (only some builds declare it), and the symbols those arms decide.
-type ObjectNodeEntry<'t> = (RawNode<'t>, ObjectKind, bool, Syms);
+/// `#if` arm (only some builds declare it), the symbols those arms decide, and the bytes
+/// its header is read from: the node's, or one arm's of a split header ([`header_copies`]).
+type ObjectNodeEntry<'t> = (RawNode<'t>, ObjectKind, bool, Syms, std::ops::Range<usize>);
+
+/// The first `name` child of `node` within `header` ([`ObjectNodeEntry`]).
+fn header_field<'t>(
+    node: RawNode<'t>,
+    name: FieldName,
+    header: &std::ops::Range<usize>,
+) -> Option<RawNode<'t>> {
+    node.children_by_field(name)
+        .into_iter()
+        .find(|n| header.contains(&n.byte_range().start))
+}
+
+/// ENG-1186: the arms of a split header (`preproc_split_declaration`) that do not all name the
+/// same base object: the kind, symbols and bytes of each arm that some build of `ctx` has. Each
+/// is an object of its own over the shared body, as whole `#if` copies are, so a base of one
+/// build is never read as the base of every build. `None` when every arm names one base (with or
+/// without its namespace), or none does: the header stays one object, read from its first arm.
+fn header_copies(
+    node: RawNode,
+    source: &str,
+    ctx: &[(String, bool)],
+) -> Option<Vec<(ObjectKind, Syms, std::ops::Range<usize>)>> {
+    let arms: Vec<_> = preproc_branches(node, source, ctx)
+        .into_iter()
+        .filter_map(|(syms, live, items)| {
+            let bytes = items.first()?.byte_range().start..items.last()?.byte_range().end;
+            header_field(node, FieldName::ObjectName, &bytes)?;
+            Some((syms, live, items, bytes))
+        })
+        .collect();
+    // Each arm's base: its qualifier's segments, empty for a bare name, and its name.
+    let bases: Vec<Option<(Vec<String>, String)>> = (arms.iter())
+        .map(|a| {
+            let n = header_field(node, FieldName::BaseObject, &a.3)?;
+            let segments = if n.kind() == RawKind::QualifiedName {
+                structural_children(n)
+            } else {
+                vec![n]
+            };
+            let fold = |s: RawNode| ident_text(s, source).fold_identifier();
+            let mut segments: Vec<String> = segments.into_iter().map(fold).collect();
+            let name = segments.pop()?;
+            Some((segments, name))
+        })
+        .collect();
+    // One object, with its namespace in one arm and without in another (BC 24 gave Microsoft's
+    // objects theirs). Two namespaces are two objects.
+    let same = |a: &Option<(Vec<String>, String)>, b: &Option<(Vec<String>, String)>| match (a, b) {
+        (Some((q, a)), Some((r, b))) => a == b && (q == r || q.is_empty() || r.is_empty()),
+        (None, None) => true,
+        _ => false,
+    };
+    if bases.iter().all(|a| bases.iter().all(|b| same(a, b))) {
+        return None;
+    }
+    let copies = arms.into_iter().filter_map(|(syms, live, items, bytes)| {
+        let syms = consistent(ctx, &syms).filter(|_| live)?;
+        Some((header_kind(items), syms, bytes))
+    });
+    Some(copies.collect())
+}
 
 /// The top-level object declarations, document order: each node, its kind,
 /// whether it sits in an `#if` arm (only some builds declare it) and the
@@ -602,8 +664,18 @@ fn object_nodes<'t>(
         } else {
             object_kind_of(child.kind())
         };
+        if child.kind() == RawKind::PreprocSplitDeclaration
+            && let Some(copies) = header_copies(child, source, ctx)
+        {
+            out.extend(
+                copies
+                    .into_iter()
+                    .map(|(kind, syms, header)| (child, kind, true, syms, header)),
+            );
+            continue;
+        }
         match kind {
-            Some(kind) => out.push((child, kind, in_arm, ctx.to_vec())),
+            Some(kind) => out.push((child, kind, in_arm, ctx.to_vec(), child.byte_range())),
             None => {
                 // Descend containers that may hold objects (namespace, preproc).
                 if child.kind() == RawKind::NamespaceDeclaration {
@@ -631,8 +703,19 @@ fn collect_objects(
 ) {
     let mut nodes = Vec::new();
     object_nodes(node.named_children(), source, in_arm, &[], &mut nodes);
-    for (child, kind, in_arm, ctx) in nodes {
-        let mut o = lower_object(child, kind, source, &ctx, ir, issues);
+    for (child, kind, in_arm, ctx, header) in nodes {
+        let mut found = Vec::new();
+        let mut o = lower_object(child, kind, source, &ctx, &header, ir, &mut found);
+        // The copies of a split header share one body: each issue in it counts once.
+        if header != child.byte_range() {
+            found.retain(|i| !issues.contains(i));
+        }
+        issues.append(&mut found);
+        // ENG-1186: another build may have a copy of it that extends another object.
+        if in_arm && o.extends_target.is_some() {
+            let names = declared_calls::body_names(child, source, &ctx);
+            o.declared_calls.extend(names);
+        }
         // ENG-163 (Fable r12 adversarial pass, `e1.al`, `t1.al`): an
         // object only some builds declare (a table extension behind a
         // feature symbol, a table declared once per arm) has its fields
@@ -659,7 +742,7 @@ pub fn declared_refs_of(root: RawNode, source: &str) -> Vec<crate::ir::ObjectDec
     object_nodes(root.named_children(), source, false, &[], &mut nodes);
     nodes
         .into_iter()
-        .map(|(node, kind, _, _)| {
+        .map(|(node, kind, ..)| {
             let (refs, request_page_tables, host_table_absent) =
                 declared_refs::collect(node, source, kind);
             crate::ir::ObjectDeclaredRefs {
@@ -732,8 +815,14 @@ fn structural_children(node: RawNode) -> Vec<RawNode> {
 /// already follow. It can split any object kind; it used to be lowered as a
 /// Codeunit whatever it was (S9.0e: an `enum` in System Application).
 fn split_declaration_kind(node: RawNode) -> ObjectKind {
+    header_kind(node.named_children())
+}
+
+/// The kind of a header's nodes: its object keyword's.
+fn header_kind<'t>(nodes: impl IntoIterator<Item = RawNode<'t>>) -> ObjectKind {
     use ObjectKind as O;
-    node.named_children()
+    nodes
+        .into_iter()
         .find_map(|c| {
             Some(match c.kind() {
                 RawKind::CodeunitKeyword => O::Codeunit,
@@ -788,14 +877,13 @@ fn lower_object(
     kind: ObjectKind,
     source: &str,
     object_ctx: &[(String, bool)],
+    header: &std::ops::Range<usize>,
     ir: &mut Ir,
     issues: &mut Vec<crate::ir::SyntaxIssue>,
 ) -> ObjectDecl {
-    let id = node
-        .field(FieldName::ObjectId)
+    let id = header_field(node, FieldName::ObjectId, header)
         .and_then(|n| n.text(source).trim().parse::<i64>().ok());
-    let name = node
-        .field(FieldName::ObjectName)
+    let name = header_field(node, FieldName::ObjectName, header)
         .map(|n| ident_text(n, source))
         .unwrap_or_default();
 
@@ -889,8 +977,7 @@ fn lower_object(
     // as its last segment: objects carry no namespace) and `extends 50101` (`integer`).
     // The number is kept as the target's text, but every consumer looks the target up
     // by name, so it finds nothing; the `SyntaxIssue` says so.
-    let extends_target = node
-        .field(FieldName::BaseObject)
+    let extends_target = header_field(node, FieldName::BaseObject, header)
         .map(|n| {
             if n.kind() == RawKind::Integer {
                 issues.push(SyntaxIssue {
@@ -904,9 +991,9 @@ fn lower_object(
         })
         .filter(|s| !s.is_empty());
     // ENG-163: the qualifier of a qualified target (every segment but the last).
-    let extends_namespace = node
-        .field(FieldName::BaseObject)
-        .filter(|n| n.kind() == RawKind::QualifiedName)
+    // Any arm's: the arms of one header name one object ([`header_copies`]).
+    let extends_namespace = (node.children_by_field(FieldName::BaseObject).into_iter())
+        .find(|n| n.kind() == RawKind::QualifiedName && header.contains(&n.byte_range().start))
         .and_then(|n| {
             let segs = structural_children(n);
             let (_, ns) = segs.split_last()?;
@@ -6980,6 +7067,40 @@ page 50100 \"Run Shapes\"
             }
         }
         panic!("no Case statement lowered");
+    }
+
+    /// ENG-1186: a split header is one object per arm when the arms name different bases, and one
+    /// object when they name the same one, with or without its namespace.
+    #[test]
+    fn a_split_header_is_an_object_per_base() {
+        let bases = |arms: &[&str]| {
+            let mut src = String::new();
+            for (i, base) in arms.iter().enumerate() {
+                let directive = ["#if A", "#elif B", "#elif C"][i];
+                src += &format!("{directive}\ntableextension 50110 E extends {base}\n");
+            }
+            src += "#endif\n{\n    procedure P()\n    begin\n    end;\n}\n";
+            let of = |o: &crate::ir::ObjectDecl| {
+                assert_eq!(o.routines.len(), 1, "{src}");
+                (
+                    o.extends_target.clone().unwrap(),
+                    o.extends_namespace.clone(),
+                )
+            };
+            parse(&src).objects.iter().map(of).collect::<Vec<_>>()
+        };
+        let row = |t: &str, ns: Option<&str>| (t.to_string(), ns.map(str::to_string));
+        let sales = Some("Microsoft.Sales");
+        assert_eq!(bases(&["T1", "T2"]), [row("T1", None), row("T2", None)]);
+        assert_eq!(bases(&["T1", "\"t1\""]), [row("T1", None)]);
+        assert_eq!(bases(&["Microsoft.Sales.T1", "T1"]), [row("T1", sales)]);
+        assert_eq!(bases(&["T1", "Microsoft.Sales.T1"]), [row("T1", sales)]);
+        assert_eq!(
+            bases(&["Microsoft.Sales.T1", "Other.T1"]),
+            [row("T1", sales), row("T1", Some("Other"))]
+        );
+        // The bare name may be either of the two others.
+        assert_eq!(bases(&["T1", "Microsoft.Sales.T1", "Other.T1"]).len(), 3);
     }
 
     /// S9.0e: a header split across `#if` arms takes its first header's kind

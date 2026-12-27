@@ -413,7 +413,14 @@ fn file_metrics(
     let mut unused = Vec::new();
     let mut tests = Vec::new();
     let mut own_at = Vec::new();
-    for obj in &file.objects {
+    for (i, obj) in file.objects.iter().enumerate() {
+        // ENG-1186: the copies of a split header share one body, each routine of it listed once.
+        // A routine in an `#if` of the body may be in a later copy only.
+        let earlier = file.objects[..i].iter().rev();
+        let listed: Vec<_> = earlier
+            .take_while(|o| o.origin == obj.origin)
+            .flat_map(|o| &o.routines)
+            .collect();
         let object_type = object_kind_label(obj.kind);
         let object_name = obj.name.trim_matches('"').to_string();
         // Interface and ControlAddIn members are signatures: never a call
@@ -432,6 +439,11 @@ fn file_metrics(
         });
         let stable_object_id = internal_object_id.as_deref().map(to_stable_object_id);
         for r in &obj.routines {
+            if listed.iter().any(|l| {
+                (&l.origin, &l.name, l.params.len()) == (&r.origin, &r.name, r.params.len())
+            }) {
+                continue;
+            }
             let procedure_name = if r.name.is_empty() {
                 match r.kind {
                     RoutineKind::Procedure => "procedure",
@@ -451,14 +463,23 @@ fn file_metrics(
                 .as_ref()
                 .and_then(|(g, _, decl_at)| Some((*g, *decl_at.get(&r.origin.byte().start)?)));
             let counted = decl.filter(|_| !signature_only);
+            // ENG-1186: the callers of a body with an object number per build are those of all.
+            let one_body = || {
+                decl.into_iter().flat_map(|(g, d)| {
+                    let decls = &g.snap.decls_by_file[rel_posix];
+                    crate::lsp::lens::of_one_body(decls, d)
+                })
+            };
             if report_unused
                 && let Some((g, d)) = decl
                 && crate::lsp::diagnostics::is_unused_procedure(
                     d,
                     r,
-                    crate::lsp::lens::effective_incoming_count(g.snap, &d.id),
+                    one_body()
+                        .map(|d| crate::lsp::lens::effective_incoming_count(g.snap, &d.id))
+                        .sum(),
                 )
-                && !g.snap.expression_may_call(&d.id)
+                && !one_body().any(|d| g.snap.expression_may_call(&d.id))
             {
                 unused.push(Finding {
                     category: "unused_procedure".to_string(),
@@ -519,8 +540,11 @@ fn file_metrics(
                 is_event_subscriber: ir_routine_kind(r) == "event-subscriber",
                 is_trigger: r.kind == RoutineKind::Trigger,
                 routine_id,
-                fan_in: counted
-                    .map(|(g, d)| crate::lsp::handlers::incoming_callers(g.snap, &d.id).len()),
+                fan_in: counted.map(|(g, _)| {
+                    one_body()
+                        .map(|d| crate::lsp::handlers::incoming_callers(g.snap, &d.id).len())
+                        .sum()
+                }),
                 fan_out: counted.map(|(g, d)| g.fan_out.get(&d.id).map_or(0, HashSet::len)),
             });
         }

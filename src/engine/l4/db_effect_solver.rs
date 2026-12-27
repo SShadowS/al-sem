@@ -875,7 +875,7 @@ pub(crate) fn is_callsite_local_kind(kind: &str) -> bool {
             | super::combined_graph::CALL_VARIES_BY_BUILD
             | super::combined_graph::STATEMENT_VARIES_BY_BUILD
             | super::combined_graph::EXPRESSION_NOT_FOLLOWED
-    )
+    ) || crate::program::model::workspace::NamesVary::of_reason(kind).is_some()
 }
 
 /// Per-member side-facts for one effective SCC: `uncertainties` (deduped +
@@ -1751,6 +1751,16 @@ pub(crate) mod tests {
     use super::*;
     use crate::engine::l4::combined_graph::CombinedEdge;
 
+    /// ENG-1186: that a routine's names depend on the build is its own gap, as an `#if` inside a
+    /// statement is; no caller inherits it.
+    #[test]
+    fn names_that_vary_by_build_stay_on_their_routine() {
+        for why in crate::program::model::workspace::NamesVary::ALL {
+            assert!(is_callsite_local_kind(why.kind()));
+        }
+        assert!(!is_callsite_local_kind("unresolved-call"));
+    }
+
     /// Build a minimal `PrimaryGraph` for SCC-decomposition tests: every edge is a
     /// plain "direct" call with a synthetic callsite id, no other L4 machinery
     /// (uncertainty/typed edges, event dispatch) attached.
@@ -1907,6 +1917,8 @@ pub(crate) mod tests {
             entry_temp_guard_receiver: None,
             table_event_exits: Default::default(),
             varying_line: None,
+            object_copy: 0,
+            names_vary: None,
             recordref_bindings: Vec::new(),
             field_ref_operations: Vec::new(),
             rules: None,

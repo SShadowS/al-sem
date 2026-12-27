@@ -244,7 +244,7 @@ pub(crate) fn is_member_named(member_lc: Option<&str>, field_lc: &str) -> bool {
 ///     `ctx.field` (the SPECIFIC field being validated — a route to a different
 ///     field's `OnValidate` is NOT applicable).
 /// - The target's object must be `ctx.table` (the base table) OR a
-///   `TableExtension` of it (resolved via `index.table_extensions_of`).
+///   `TableExtension` of it (resolved via `index.extensions_of`).
 pub fn implicit_trigger_route_applicable(
     ctx: &RecordOpCtx,
     target: &RoutineNodeId,
@@ -312,8 +312,9 @@ pub(crate) fn target_is_on_table_or_extension(
     let table_name_lc = table.name.fold_identifier();
     !table_name_lc.is_empty()
         && index
-            .table_extensions_of(&table_name_lc)
-            .contains(target_object)
+            .extensions_of(ObjectKind::TableExtension, &table_name_lc)
+            .each()
+            .any(|(e, _)| e == target_object)
 }
 
 // ---------------------------------------------------------------------------
@@ -413,6 +414,8 @@ mod tests {
             name: name.into(),
             declared_id: None,
             extends_target: extends_target.map(Into::into),
+            extends_some_builds: vec![],
+            extends_namespace: None,
             implements: implements.into_iter().map(Into::into).collect(),
             interface_bases: vec![],
             tier: TrustTier::Workspace,

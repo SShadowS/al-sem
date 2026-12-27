@@ -49,7 +49,7 @@ use crate::program::node::{AppRef, ObjectNodeId, RoutineNodeId};
 use crate::program::node_extract::{FieldNode, InterfaceRef, ObjectNode, ObjectRef, RoutineNode};
 use crate::program::node_set::NodeSetIter;
 use crate::program::resolve::decl_surface::{DeclSurface, RoutineMeta};
-use crate::program::resolve::index::{ObjectRefResolution, ResolveIndex};
+use crate::program::resolve::index::{Extensions, ObjectRefResolution, ResolveIndex};
 
 /// Bumped whenever a trait method, a [`Query`] variant or `session::dep_record::eval`'s answer
 /// changes meaning: a kept log of another version is never trusted.
@@ -59,7 +59,8 @@ use crate::program::resolve::index::{ObjectRefResolution, ResolveIndex};
 /// 5 (ENG-651): `sets_own_symbols` ([`Query::OwnSymbols`]).
 /// 6 (ENG-691): `subscribed_platform_publishers` ([`Query::SubscribedPlatformPublishers`]).
 /// 7 (ENG-828): `object_ref_candidates` ([`Query::ObjectRefCandidates`]).
-pub const FACADE_VERSION: u32 = 7;
+/// 8 (ENG-1186): one [`Query::ExtensionsOf`], which says of each extension whether every build has it.
+pub const FACADE_VERSION: u32 = 8;
 
 /// A run of routines as resolution reads it: one candidate per routine. The
 /// declarations of a split subscriber (`program::split_decls`) are one routine
@@ -219,9 +220,7 @@ pub trait IndexReads {
     ) -> ObjectRefResolution;
     fn name_is_unique(&self, kind: ObjectKind, name_lc: &str) -> bool;
     fn unique_object(&self, kind: ObjectKind, name_lc: &str) -> Option<&ObjectNodeId>;
-    fn table_extensions_of(&self, base_table_name_lc: &str) -> &[ObjectNodeId];
-    fn page_extensions_of(&self, base_page_name_lc: &str) -> &[ObjectNodeId];
-    fn report_extensions_of(&self, base_report_name_lc: &str) -> &[ObjectNodeId];
+    fn extensions_of(&self, extension: ObjectKind, base_name_lc: &str) -> Extensions<'_>;
     fn implementers_of(&self, iface: &ObjectNodeId) -> &[ObjectNodeId];
     fn implementers_for(&self, binding: &InterfaceBinding, r: &InterfaceRef) -> Vec<ObjectNodeId>;
     fn interface_is_or_derives(&self, derived: &ObjectNodeId, base: &ObjectNodeId) -> bool;
@@ -457,14 +456,8 @@ impl IndexReads for ResolveIndex {
     fn unique_object(&self, kind: ObjectKind, name_lc: &str) -> Option<&ObjectNodeId> {
         ResolveIndex::unique_object(self, kind, name_lc)
     }
-    fn table_extensions_of(&self, base_table_name_lc: &str) -> &[ObjectNodeId] {
-        ResolveIndex::table_extensions_of(self, base_table_name_lc)
-    }
-    fn page_extensions_of(&self, base_page_name_lc: &str) -> &[ObjectNodeId] {
-        ResolveIndex::page_extensions_of(self, base_page_name_lc)
-    }
-    fn report_extensions_of(&self, base_report_name_lc: &str) -> &[ObjectNodeId] {
-        ResolveIndex::report_extensions_of(self, base_report_name_lc)
+    fn extensions_of(&self, extension: ObjectKind, base_name_lc: &str) -> Extensions<'_> {
+        ResolveIndex::extensions_of(self, extension, base_name_lc)
     }
     fn implementers_of(&self, iface: &ObjectNodeId) -> &[ObjectNodeId] {
         ResolveIndex::implementers_of(self, iface)
@@ -676,9 +669,7 @@ pub enum Query {
     ObjectRefCandidates(ObjectNodeId, ObjectKind, RefKey),
     NameIsUnique(ObjectKind, String),
     UniqueObject(ObjectKind, String),
-    TableExtensionsOf(String),
-    PageExtensionsOf(String),
-    ReportExtensionsOf(String),
+    ExtensionsOf(ObjectKind, String),
     // ENG-152: interfaces by identity.
     BindInterface(AppRef, InterfaceRef),
     ImplementersOf(ObjectNodeId),
@@ -901,17 +892,9 @@ impl IndexReads for Recorder<'_> {
         let _g = self.note(Query::UniqueObject(kind, name_lc.to_string()));
         IndexReads::unique_object(self.index, kind, name_lc)
     }
-    fn table_extensions_of(&self, base_table_name_lc: &str) -> &[ObjectNodeId] {
-        let _g = self.note(Query::TableExtensionsOf(base_table_name_lc.to_string()));
-        IndexReads::table_extensions_of(self.index, base_table_name_lc)
-    }
-    fn page_extensions_of(&self, base_page_name_lc: &str) -> &[ObjectNodeId] {
-        let _g = self.note(Query::PageExtensionsOf(base_page_name_lc.to_string()));
-        IndexReads::page_extensions_of(self.index, base_page_name_lc)
-    }
-    fn report_extensions_of(&self, base_report_name_lc: &str) -> &[ObjectNodeId] {
-        let _g = self.note(Query::ReportExtensionsOf(base_report_name_lc.to_string()));
-        IndexReads::report_extensions_of(self.index, base_report_name_lc)
+    fn extensions_of(&self, extension: ObjectKind, base_name_lc: &str) -> Extensions<'_> {
+        let _g = self.note(Query::ExtensionsOf(extension, base_name_lc.to_string()));
+        IndexReads::extensions_of(self.index, extension, base_name_lc)
     }
     fn implementers_of(&self, iface: &ObjectNodeId) -> &[ObjectNodeId] {
         let _g = self.note(Query::ImplementersOf(iface.clone()));

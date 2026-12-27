@@ -82,7 +82,7 @@ use crate::program::body::features::PAnchor;
 use crate::program::body::rules::{
     CmpOp, ConditionAtom, MessageSource, PRule, RuleKind, RuleMessage, Stops,
 };
-use crate::program::model::declaring::DeclaringRows;
+use crate::program::model::declaring::{DeclaringRows, sharing_a_body};
 use crate::program::model::role::Role;
 use crate::program::model::workspace::{
     CardAction, Model, ModelField, ModelObject, ModelRoutine, ModelTable,
@@ -1331,6 +1331,8 @@ struct IndexData {
     /// (the page's object index, the action's index in its run actions, the
     /// raw `RunObject` value's index in the action's).
     run_by: HashMap<String, Vec<(usize, usize, usize)>>,
+    /// Whether objects of the model share a body ([`sharing_a_body`]).
+    shared_bodies: bool,
 }
 
 /// The fields a table write states (W2-4, [`Indexes::write_fields`]).
@@ -1570,6 +1572,7 @@ impl IndexData {
             row_fields,
             op_field,
             run_by,
+            shared_bodies: !sharing_a_body(&ws.objects).is_empty(),
         }
     }
 }
@@ -4993,6 +4996,18 @@ impl Card {
                 families.entry(f).or_default().push(v);
             }
         }
+        // ENG-1186: the copies of an object whose header `#if` splits share one body, so what it
+        // does is one row, at one place.
+        if ix.data.shared_bodies {
+            let mut lists = vec![&mut writes, &mut commit_sites, &mut events];
+            lists.extend(families.values_mut());
+            for list in lists {
+                let mut seen = HashSet::new();
+                list.retain(|v| v["anchor"]["file"].is_null() || seen.insert(v.to_string()));
+            }
+            let mut seen = HashSet::new();
+            extension_points.retain(|(v, _)| seen.insert(v.to_string()));
+        }
         for (table, fields) in uncaptioned {
             gaps.push(Gap::new(
                 "field-caption-unknown",
@@ -5341,6 +5356,7 @@ impl Card {
                 .any(|&i| model.events.graph.lost_code.may_call(ix.row(i))),
             undecided: cross.undecided_call_to(&rows),
         };
+        let caller_missing = direct.expression || direct.undecided;
         let run_by = RunBy::of(ix, &rows, rid, &direct, opts);
         totals.callers = Some(routine_callers.len());
         totals.callers_clause = Some(match &run_by {
@@ -5383,6 +5399,16 @@ impl Card {
             }
         }
         let mut header = header_facts(&rollup, full, &counted);
+        // ENG-1186: nor is the card complete where a caller may be missing.
+        if caller_missing
+            && let Some(why) =
+                crate::program::model::workspace::NamesVary::list_reason(&model.workspace.routines)
+        {
+            use crate::engine::result_header::Analysis;
+            header.analysis = header
+                .analysis
+                .and(Analysis::Partial(vec![format!("callers: {why}")]));
+        }
         header.summary = totals.human(&crate::engine::l5::routine_rollup::writes_summary(
             &rollup, full,
         ));

@@ -197,6 +197,23 @@ type EventKey<'a> = (PublisherKey<'a>, String, Option<&'a str>);
 // ResolveIndex
 // ---------------------------------------------------------------------------
 
+/// The extensions of one base object ([`ResolveIndex::extensions_of`]). ENG-1186: some extend it in
+/// some builds only (their `#if` copies name different bases), and a reader that overlooks those
+/// takes "nothing extends it so" for certain. So there is no list without them, only [`Self::each`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Extensions<'a> {
+    certain: &'a [ObjectNodeId],
+    some_builds: &'a [ObjectNodeId],
+}
+
+impl<'a> Extensions<'a> {
+    /// Every extension, the ones of every build first, each with whether it extends the base in
+    /// some builds only: no certain answer may rest on one of those.
+    pub fn each(self) -> impl Iterator<Item = (&'a ObjectNodeId, bool)> + Clone {
+        (self.certain.iter().map(|e| (e, false))).chain(self.some_builds.iter().map(|e| (e, true)))
+    }
+}
+
 /// Pre-built lookup indexes over a [`ProgramGraph`].
 ///
 /// All internal `Vec`s are populated by iterating `graph.objects` in its
@@ -245,7 +262,7 @@ pub struct ResolveIndex {
     /// `table_extensions`, needed to close the engine gap: a `PageExtension`'s
     /// routines are indexed under the EXTENSION's own `ObjectNodeId`, so a
     /// base-Page-typed receiver could never reach them without this reverse
-    /// lookup; see [`Self::page_extensions_of`]).
+    /// lookup; see [`Self::extensions_of`]).
     page_extensions: HashMap<String, Vec<ObjectNodeId>>,
     /// Lowercased `extends_target` of a `ReportExtension` → all extension ids
     /// (roadmap-closure plan, Task 1 — the `Report` analog of
@@ -253,8 +270,11 @@ pub struct ResolveIndex {
     /// for `ReportExtension` identically to `PageExtension` —
     /// `node_extract::extract_nodes` does not kind-gate that field — so this
     /// index is the mechanical third copy of the same reverse lookup; see
-    /// [`Self::report_extensions_of`]).
+    /// [`Self::extensions_of`]).
     report_extensions: HashMap<String, Vec<ObjectNodeId>>,
+    /// ENG-1186: (extension kind, folded base name) → the extensions that extend that base in
+    /// some builds only; see [`Extensions`].
+    some_builds_extensions: HashMap<(ObjectKind, String), Vec<ObjectNodeId>>,
     /// Interface implementers by identity (ENG-152): the one home of the fact,
     /// shared with the model's dispatch meta and the impact hub.
     interfaces: InterfaceImplementers,
@@ -646,8 +666,16 @@ impl ResolveIndex {
         let mut unplaced_page_report_extensions: Vec<ObjectNodeId> = Vec::new();
         let mut page_extensions: HashMap<String, Vec<ObjectNodeId>> = HashMap::new();
         let mut report_extensions: HashMap<String, Vec<ObjectNodeId>> = HashMap::new();
+        let mut some_builds_extensions: HashMap<(ObjectKind, String), Vec<ObjectNodeId>> =
+            HashMap::new();
 
         for obj in &graph.objects {
+            for base in &obj.extends_some_builds {
+                some_builds_extensions
+                    .entry((obj.id.kind, base.fold_identifier()))
+                    .or_default()
+                    .push(obj.id.clone());
+            }
             // By-number: first sorted entry wins for a given (app, kind, id).
             if let Some(n) = obj.declared_id {
                 objs_by_number
@@ -754,6 +782,7 @@ impl ResolveIndex {
             unplaced_page_report_extensions,
             page_extensions,
             report_extensions,
+            some_builds_extensions,
             interfaces,
         }
     }
@@ -774,6 +803,7 @@ impl ResolveIndex {
             unplaced_page_report_extensions,
             page_extensions,
             report_extensions,
+            some_builds_extensions,
             interfaces,
         } = self;
         vec![
@@ -795,6 +825,7 @@ impl ResolveIndex {
             ),
             ("page_extensions", Box::new(page_extensions)),
             ("report_extensions", Box::new(report_extensions)),
+            ("some_builds_extensions", Box::new(some_builds_extensions)),
             ("interfaces", Box::new(interfaces)),
         ]
     }
@@ -1050,47 +1081,27 @@ impl ResolveIndex {
         }
     }
 
-    /// All `TableExtension` objects whose `extends_target` (lowercased) equals
-    /// `base_table_name_lc` — [`WorldMode::AnalyzedSnapshot`], whole-program
-    /// view (extensions live in reverse-dependent apps, outside the base
-    /// table's own closure).
-    pub fn table_extensions_of(&self, base_table_name_lc: &str) -> &[ObjectNodeId] {
+    /// The extensions of kind `extension` (`TableExtension`, `PageExtension` or `ReportExtension`)
+    /// that name `base_name_lc` (lowercased) as their base: [`WorldMode::AnalyzedSnapshot`],
+    /// whole-program view (extensions live in reverse-dependent apps, outside the base's own
+    /// closure). See `resolver::resolve_in_extendable_scope` for the closure- and access-filtered
+    /// reader.
+    pub fn extensions_of(&self, extension: ObjectKind, base_name_lc: &str) -> Extensions<'_> {
         crate::program::resolve::reads::probe();
-        self.table_extensions
-            .get(base_table_name_lc)
-            .map(Vec::as_slice)
-            .unwrap_or(&[])
-    }
-
-    /// All `PageExtension` objects whose `extends_target` (lowercased) equals
-    /// `base_page_name_lc` — [`WorldMode::AnalyzedSnapshot`], whole-program
-    /// view (extensions live in reverse-dependent apps, outside the base
-    /// page's own closure). The `Page` analog of [`Self::table_extensions_of`]
-    /// (pageext-merge-and-final-residual plan, Task 1) — see
-    /// `resolver::resolve_in_page_scope` for the closure- and access-filtered
-    /// consumer.
-    pub fn page_extensions_of(&self, base_page_name_lc: &str) -> &[ObjectNodeId] {
-        crate::program::resolve::reads::probe();
-        self.page_extensions
-            .get(base_page_name_lc)
-            .map(Vec::as_slice)
-            .unwrap_or(&[])
-    }
-
-    /// All `ReportExtension` objects whose `extends_target` (lowercased)
-    /// equals `base_report_name_lc` — [`WorldMode::AnalyzedSnapshot`],
-    /// whole-program view (extensions live in reverse-dependent apps,
-    /// outside the base report's own closure). The `Report` analog of
-    /// [`Self::table_extensions_of`]/[`Self::page_extensions_of`]
-    /// (roadmap-closure plan, Task 1) — see
-    /// `resolver::resolve_in_report_scope` for the closure- and
-    /// access-filtered consumer.
-    pub fn report_extensions_of(&self, base_report_name_lc: &str) -> &[ObjectNodeId] {
-        crate::program::resolve::reads::probe();
-        self.report_extensions
-            .get(base_report_name_lc)
-            .map(Vec::as_slice)
-            .unwrap_or(&[])
+        let by_name = match extension {
+            ObjectKind::TableExtension => &self.table_extensions,
+            ObjectKind::PageExtension => &self.page_extensions,
+            ObjectKind::ReportExtension => &self.report_extensions,
+            _ => return Extensions::default(),
+        };
+        // Nearly always empty: no key is built then.
+        let some_builds = (!self.some_builds_extensions.is_empty())
+            .then(|| (extension, base_name_lc.to_string()))
+            .and_then(|key| self.some_builds_extensions.get(&key));
+        Extensions {
+            certain: by_name.get(base_name_lc).map_or(&[], Vec::as_slice),
+            some_builds: some_builds.map_or(&[], Vec::as_slice),
+        }
     }
 
     /// The codeunits implementing interface `iface` or an interface derived
@@ -1187,7 +1198,7 @@ impl ResolveIndex {
     ///
     /// # Visibility scoping (fail-closed, same discipline as routines)
     ///
-    /// [`Self::table_extensions_of`] is whole-snapshot
+    /// [`Self::extensions_of`] is whole-snapshot
     /// (`WorldMode::AnalyzedSnapshot` — no app-scoping). A `TableExtension`
     /// declared in an app OUTSIDE `from_object`'s transitive dependency
     /// closure is a symbol `from_object`'s own app never imported — the real
@@ -1293,8 +1304,12 @@ impl ResolveIndex {
             .collect();
 
         let base_name_lc = base_obj.name.fold_identifier();
-        for ext_id in self.table_extensions_of(&base_name_lc) {
-            if !closure.contains(&ext_id.app) {
+        for (ext_id, some_builds) in self
+            .extensions_of(ObjectKind::TableExtension, &base_name_lc)
+            .each()
+        {
+            // A field of some builds is no match (ENG-1186): `table_scope_may_have_field` has it.
+            if some_builds || !closure.contains(&ext_id.app) {
                 // Outside from_object's dependency closure: invisible, not a
                 // candidate (fail-closed — mirrors `resolve_in_table_scope`).
                 continue;
@@ -1433,7 +1448,11 @@ impl ResolveIndex {
             return false;
         };
         let base_name_lc = base_obj.name.fold_identifier();
-        for ext_id in self.table_extensions_of(&base_name_lc) {
+        // One of some builds blocks too (ENG-1186): `true` only ever widens the decline.
+        for (ext_id, _) in self
+            .extensions_of(ObjectKind::TableExtension, &base_name_lc)
+            .each()
+        {
             if !closure.contains(&ext_id.app) {
                 // Outside from_object's dependency closure: invisible, not a
                 // candidate — mirrors `field_in_table`'s identical filter.
@@ -1513,10 +1532,10 @@ impl ResolveIndex {
         };
         declares(base_obj)
             || self
-                .table_extensions_of(&base_obj.name.fold_identifier())
-                .iter()
-                .filter(|ext_id| closure.contains(&ext_id.app))
-                .filter_map(|ext_id| Self::find_object(graph, ext_id))
+                .extensions_of(ObjectKind::TableExtension, &base_obj.name.fold_identifier())
+                .each()
+                .filter(|(ext_id, some_builds)| !some_builds && closure.contains(&ext_id.app))
+                .filter_map(|(ext_id, _)| Self::find_object(graph, ext_id))
                 .any(declares)
     }
 
@@ -1543,8 +1562,9 @@ impl ResolveIndex {
         let base_name_lc = base_obj.name.fold_identifier();
         // ENG-628 (sol r2): a GUID-targeted extension is not found by the table's name, so it
         // may extend this table, as the procedure checks read it (`resolver.rs`).
-        self.table_extensions_of(&base_name_lc)
-            .iter()
+        self.extensions_of(ObjectKind::TableExtension, &base_name_lc)
+            .each()
+            .map(|(ext_id, _)| ext_id)
             .filter(|ext_id| closure.contains(&ext_id.app))
             .chain(self.untargeted_table_extensions_from(graph, from_app))
             .chain(self.guid_targeted_table_extensions_from(graph, from_app))
@@ -1838,9 +1858,9 @@ pub(crate) fn resolve_subscription_publisher<'g>(
 /// objects share the name (ENG-193), it is a SHARED extension of each: which
 /// one it extends is not known, so a binding consults it only when the named
 /// object and its certain extensions offer no candidate
-/// ([`Self::visible`]). Untargeted `#if` alternatives (#264 N2-1) are not
-/// listed: which table they extend is not known. Enum extensions are left
-/// out: enums publish no events.
+/// ([`Self::visible`]). An extension whose `#if` copies extend different
+/// objects is a shared extension of each too (ENG-1186). Enum extensions are
+/// left out: enums publish no events.
 pub(crate) struct PublisherExtensions {
     /// Base object → its certain extensions, in `graph.objects` order.
     by_base: HashMap<ObjectNodeId, Vec<ObjectNodeId>>,
@@ -1864,15 +1884,15 @@ impl PublisherExtensions {
             ) {
                 continue;
             }
-            let (Some(base_kind), Some(target)) = (
-                obj.id.kind.extension_base_kind(),
-                obj.extends_target.as_deref(),
-            ) else {
+            let Some(base_kind) = obj.id.kind.extension_base_kind() else {
                 continue;
             };
             // Every base the extension's app sees by that name (ENG-193).
-            let bases = graph.visible_objects(obj.id.app, base_kind, target);
-            let index = if bases.len() == 1 {
+            let bases: Vec<&ObjectNode> = obj
+                .bases()
+                .flat_map(|target| graph.visible_objects(obj.id.app, base_kind, target))
+                .collect();
+            let index = if bases.len() == 1 && obj.extends_target.is_some() {
                 &mut by_base
             } else {
                 &mut shared_by_base
@@ -2092,6 +2112,8 @@ mod tests {
             name: name.into(),
             declared_id,
             extends_target: extends_target.map(SharedStr::from),
+            extends_some_builds: vec![],
+            extends_namespace: None,
             implements: implements.into_iter().map(InterfaceRef::from).collect(),
             interface_bases: vec![],
             tier: TrustTier::Workspace,
@@ -2853,14 +2875,25 @@ mod tests {
         assert_eq!(unique1, unique2);
     }
 
-    // -- table_extensions_of tests --------------------------------------------
+    // -- extensions_of tests --------------------------------------------------
+
+    fn extensions<'a>(
+        idx: &'a ResolveIndex,
+        kind: ObjectKind,
+        base_name_lc: &str,
+    ) -> Vec<&'a ObjectNodeId> {
+        idx.extensions_of(kind, base_name_lc)
+            .each()
+            .map(|(e, _)| e)
+            .collect()
+    }
 
     #[test]
     fn table_extensions_of_returns_extension() {
         let (graph, a, _b) = build_fixture();
         let idx = ResolveIndex::build(&graph);
 
-        let exts = idx.table_extensions_of("customer");
+        let exts = extensions(&idx, ObjectKind::TableExtension, "customer");
         assert_eq!(exts.len(), 1, "expected exactly one extension of Customer");
         assert_eq!(exts[0].app, a);
         assert_eq!(exts[0].kind, ObjectKind::TableExtension);
@@ -2871,7 +2904,7 @@ mod tests {
         let (graph, _, _) = build_fixture();
         let idx = ResolveIndex::build(&graph);
 
-        let exts = idx.table_extensions_of("nosuchtable");
+        let exts = extensions(&idx, ObjectKind::TableExtension, "nosuchtable");
         assert!(exts.is_empty());
     }
 
@@ -2916,7 +2949,7 @@ mod tests {
         let (graph, a) = build_page_ext_fixture();
         let idx = ResolveIndex::build(&graph);
 
-        let exts = idx.page_extensions_of("pxbase");
+        let exts = extensions(&idx, ObjectKind::PageExtension, "pxbase");
         assert_eq!(exts.len(), 1, "expected exactly one extension of PxBase");
         assert_eq!(exts[0].app, a);
         assert_eq!(exts[0].kind, ObjectKind::PageExtension);
@@ -2927,7 +2960,7 @@ mod tests {
         let (graph, _a) = build_page_ext_fixture();
         let idx = ResolveIndex::build(&graph);
 
-        let exts = idx.page_extensions_of("nosuchpage");
+        let exts = extensions(&idx, ObjectKind::PageExtension, "nosuchpage");
         assert!(exts.is_empty());
     }
 
@@ -2940,7 +2973,7 @@ mod tests {
         let (graph, _a, _b) = build_fixture(); // has a TableExtension "CustomerExt" extending "Customer"
         let idx = ResolveIndex::build(&graph);
 
-        assert!(idx.page_extensions_of("customer").is_empty());
+        assert!(extensions(&idx, ObjectKind::PageExtension, "customer").is_empty());
     }
 
     // -- report_extensions_of tests (roadmap-closure plan, Task 1) -------------
@@ -2984,7 +3017,7 @@ mod tests {
         let (graph, a) = build_report_ext_fixture();
         let idx = ResolveIndex::build(&graph);
 
-        let exts = idx.report_extensions_of("rxbase");
+        let exts = extensions(&idx, ObjectKind::ReportExtension, "rxbase");
         assert_eq!(exts.len(), 1, "expected exactly one extension of RxBase");
         assert_eq!(exts[0].app, a);
         assert_eq!(exts[0].kind, ObjectKind::ReportExtension);
@@ -2995,7 +3028,7 @@ mod tests {
         let (graph, _a) = build_report_ext_fixture();
         let idx = ResolveIndex::build(&graph);
 
-        let exts = idx.report_extensions_of("nosuchreport");
+        let exts = extensions(&idx, ObjectKind::ReportExtension, "nosuchreport");
         assert!(exts.is_empty());
     }
 
@@ -3007,11 +3040,11 @@ mod tests {
         // is independent), never merged into one name-keyed map.
         let (graph_t, _a, _b) = build_fixture(); // TableExtension "CustomerExt" extending "Customer"
         let idx_t = ResolveIndex::build(&graph_t);
-        assert!(idx_t.report_extensions_of("customer").is_empty());
+        assert!(extensions(&idx_t, ObjectKind::ReportExtension, "customer").is_empty());
 
         let (graph_p, _a2) = build_page_ext_fixture(); // PageExtension "PxBaseExt" extending "PxBase"
         let idx_p = ResolveIndex::build(&graph_p);
-        assert!(idx_p.report_extensions_of("pxbase").is_empty());
+        assert!(extensions(&idx_p, ObjectKind::ReportExtension, "pxbase").is_empty());
     }
 
     // -- field_in_table tests (Task 3) -----------------------------------------

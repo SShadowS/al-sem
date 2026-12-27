@@ -163,12 +163,15 @@ impl LostCode {
         };
         for o in graph.objects.iter().filter(|o| o.parse_incomplete) {
             out.objects.insert(super::model_object_id(graph, &o.id));
-            let table = match o.id.kind {
-                al_syntax::ir::ObjectKind::Table => Some(o.name.as_str()),
-                al_syntax::ir::ObjectKind::TableExtension => o.extends_target.as_deref(),
-                _ => None,
-            };
-            out.tables_lc.extend(table.map(al_syntax::fold_identifier));
+            let fold =
+                |name: &crate::program::str_pool::SharedStr| al_syntax::fold_identifier(name);
+            match o.id.kind {
+                al_syntax::ir::ObjectKind::Table => out.tables_lc.extend([fold(&o.name)]),
+                al_syntax::ir::ObjectKind::TableExtension => {
+                    out.tables_lc.extend(o.bases().map(fold));
+                }
+                _ => {}
+            }
             // A run of a page or report that lost its triggers still goes into its
             // extensions' triggers, so it looks resolved: those are in doubt too. By name
             // only: another app's page of that name makes the answer more careful.
@@ -183,11 +186,7 @@ impl LostCode {
                     .objects
                     .iter()
                     .filter(|x| x.id.kind == by)
-                    .filter(|x| {
-                        x.extends_target
-                            .as_deref()
-                            .is_some_and(|t| al_syntax::fold_identifier(t) == name)
-                    })
+                    .filter(|x| x.bases().any(|t| fold(t) == name))
                     .map(|x| super::model_object_id(graph, &x.id)),
             );
         }
@@ -253,7 +252,8 @@ pub fn page_event_name(event_id: &str) -> Option<&str> {
 
 /// ENG-837: each page extension's object id -> the id of the page it extends, for
 /// [`PageRunStep::of_trigger`]. The model keeps the page's name only, so an extension is left out
-/// when no page, or more than one, has that name.
+/// when no page, or more than one, has that name, or when its rows (a header `#if` splits)
+/// extend different pages.
 #[must_use]
 pub fn extended_pages(
     objects: &[crate::program::model::workspace::ModelObject],
@@ -270,13 +270,21 @@ pub fn extended_pages(
             })
             .or_insert(Some(&o.id));
     }
-    objects
-        .iter()
-        .filter(|o| o.object_type == "PageExtension")
-        .filter_map(|o| {
-            let page = pages.get(&o.extends_target_name.as_deref()?.fold_identifier())?;
-            Some((o.id.as_str(), (*page)?))
-        })
+    let mut extended: std::collections::HashMap<&str, Option<&str>> = Default::default();
+    for o in objects.iter().filter(|o| o.object_type == "PageExtension") {
+        let base = o.extends_target_name.as_deref();
+        let page = base.and_then(|b| pages.get(&b.fold_identifier()).copied().flatten());
+        extended
+            .entry(o.id.as_str())
+            .and_modify(|p| {
+                if *p != page {
+                    *p = None;
+                }
+            })
+            .or_insert(page);
+    }
+    (extended.into_iter())
+        .filter_map(|(extension, page)| Some((extension, page?)))
         .collect()
 }
 
@@ -1336,6 +1344,12 @@ mod tests {
             obj("a/PageExtension/5", "PageExtension", "X5", Some("one")),
             obj("a/PageExtension/6", "PageExtension", "X6", Some("Two")),
             obj("a/PageExtension/7", "PageExtension", "X7", Some("Gone")),
+            // ENG-1186: headers `#if` splits, over two pages, and over one and a page not here.
+            obj("a/Page/8", "Page", "Eight", None),
+            obj("a/PageExtension/9", "PageExtension", "X9", Some("One")),
+            obj("a/PageExtension/9", "PageExtension", "X9", Some("Eight")),
+            obj("a/PageExtension/10", "PageExtension", "X10", Some("Gone")),
+            obj("a/PageExtension/10", "PageExtension", "X10", Some("Eight")),
         ];
         assert_eq!(
             extended_pages(&objects),

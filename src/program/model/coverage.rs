@@ -219,6 +219,26 @@ pub fn build_coverage(
     }
 }
 
+/// ENG-1186: for each row, whether an earlier row is the same routine in another copy of a body that
+/// the arms of a split header share, under one object number or two. A routine in an `#if` of the body
+/// may be in a later copy only.
+/// Only the workspace's rows: a symbol-only one has no place.
+fn listed_before(routines: &[ModelRoutine], ours: impl Fn(&ModelRoutine) -> bool) -> Vec<bool> {
+    let mut first: HashMap<_, (&str, u32)> = HashMap::new();
+    (routines.iter())
+        .map(|r| {
+            let a = &r.source_anchor;
+            if !ours(r) || a.source_unit_id.is_empty() {
+                return false;
+            }
+            let place = (&a.source_unit_id, a.start_line, a.start_column);
+            let key = (place, &r.name, &r.enclosing_member, r.parameters.len());
+            let own = (r.object_id.as_str(), r.object_copy);
+            *first.entry(key).or_insert(own) != own
+        })
+        .collect()
+}
+
 // ---------------------------------------------------------------------------
 // Model entry point — the post-resolve / pre-summary capture the dump reads.
 // ---------------------------------------------------------------------------
@@ -240,15 +260,15 @@ impl Model {
         // Coverage is the primary app's: a cross-app model (engine-switch S8.3) also
         // holds the dependency code the workspace demands, which is not the
         // workspace's to cover. A single-app model holds nothing else.
-        let routines: Vec<ModelRoutine> = ws
-            .routines
-            .iter()
-            .filter(|r| self.routine_role(r) == Role::Primary)
-            .cloned()
+        // ENG-1186: a body that the copies of a split header share is covered once.
+        let again = listed_before(&ws.routines, |r| self.routine_role(r) == Role::Primary);
+        let routines: Vec<ModelRoutine> = (ws.routines.iter().zip(&again))
+            .filter(|(r, again)| self.routine_role(r) == Role::Primary && !**again)
+            .map(|(r, _)| r.clone())
             .collect();
 
-        let by_internal: HashMap<String, String> = routines
-            .iter()
+        let by_internal: HashMap<String, String> = (ws.routines.iter())
+            .filter(|r| self.routine_role(r) == Role::Primary)
             .map(|r| (r.id.clone(), r.stable_routine_id.clone()))
             .collect();
 

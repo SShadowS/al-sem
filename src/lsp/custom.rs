@@ -441,11 +441,16 @@ pub fn event_publishers_in_file(
     let table = entry.line_table();
 
     let mut out = Vec::new();
+    // ENG-1186: the copies of an object whose header `#if` splits share one body.
+    let mut listed = std::collections::HashSet::new();
     for obj in &entry.file.objects {
         for routine in &obj.routines {
             let Some(kind) = is_event_publisher(routine) else {
                 continue;
             };
+            if !listed.insert(routine.name_origin.byte().start) {
+                continue;
+            }
             // `is_event_publisher` only ever classifies a REAL source
             // attribute (`integrationevent`/`businessevent`/`internalevent`)
             // — `PublisherKind::Platform` is exclusively synthesized later,

@@ -39,7 +39,7 @@
 //!    implementing this module; the audit doc's §4 item 2.1 now records it
 //!    too, see below**
 //! 3. `declared_id`
-//! 4. `extends_target`
+//! 4. `extends_target` + `extends_some_builds` + `extends_namespace`
 //! 5. `implements` (document order, as extracted)
 //! 6. `source_table` + `source_table_temporary`
 //! 7. `table_no`
@@ -242,6 +242,8 @@ pub fn def_surface_fingerprint(pf: &ParsedFile) -> DefSurface {
         write_str(h, &obj.name.fold_identifier()); // 2 (see module doc's "object name" section)
         write_opt_i64(h, obj.declared_id); // 3
         write_opt_str(h, &obj.extends_target); // 4
+        write_list(h, &obj.extends_some_builds, |h, b| write_str(h, b)); // 4 (cont'd)
+        write_opt_str(h, &obj.extends_namespace); // 4 (cont'd)
         write_list(h, &obj.implements, write_iface_ref); // 5
         write_opt_object_ref(h, &obj.source_table); // 6
         write_bool(h, obj.source_table_temporary); // 6 (cont'd)
@@ -299,6 +301,7 @@ fn write_expression_calls(h: &mut Hasher, o: &al_syntax::ir::ObjectDecl) {
         let at = c.origin.byte().start;
         write_bool(h, o.request_pages.iter().any(|p| p.byte().contains(&at)));
         write_bool(h, c.in_code());
+        write_bool(h, c.in_body());
     });
     // An extension of this page marks more when its table is in only some builds, so
     // this counts even for a page with no expression of its own.
