@@ -945,6 +945,13 @@ All of these are in 3.1.0 too.
   1, no `roots` list), `alsem policy check` now stops with exit code 1 and names the reason. Such a file used to be
   ignored without a word. Without a file, and with `--no-policy`, nothing changes.
 
+### Added (TLS-507: the build and landing scripts tell kraken's board where they are)
+
+- `scripts/build-host`, `cdo-gate`, `gh-gate` and `land` tell kraken's board when a run waits, when it runs and with
+  which exit code it ended (`kraken coord stage`, through the new `scripts/board`). A landing's GitHub run is a run of
+  its own there. A kraken that is missing, fails or hangs changes no output and no exit code, and costs at most 2 s per
+  message. `KRAKEN_BOARD=off` turns the messages off; `land` sets it for the gates it starts.
+
 ### Added (TLS-504: private question runs on the third build host)
 
 - `scripts/build-host run --cdo --workstation`: the third build host takes private question and count runs, with a CDO

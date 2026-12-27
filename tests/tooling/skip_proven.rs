@@ -29,7 +29,8 @@ const NOT_OUTPUT: [&str; 4] = [
     "lib_cdo",
 ];
 /// cdo-gate and what it runs (copied into each throwaway repository).
-const SCRIPTS: [&str; 11] = [
+const SCRIPTS: [&str; 12] = [
+    "board",
     "cdo-gate",
     "cdo-slot",
     "awake-clock",
@@ -554,6 +555,7 @@ fn what_can_change_runs() {
         "scripts/awake-clock",
         "scripts/mem-floor",
         "scripts/build-entry",
+        "scripts/board",
     ] {
         fx.edit(s, "# x\n");
         let r = fx.skip(&[]);
@@ -3175,6 +3177,14 @@ fn env_names_are_classified() {
     ] {
         assert!(classes.contains(&format!("{line}\n")), "{line}: {classes}");
     }
+    // ⟨TLS-507⟩ land sets it for every landing: refused or keyed, no landing would skip a phase.
+    // Breaks: `KRAKEN_BOARD` in `pass_keyed_env`; `KRAKEN_|` in `pass_refused_re`.
+    let out = crate::clean_env::command("bash")
+        .arg(root.join("scripts/cdo-gate"))
+        .args(["--env-class", "KRAKEN_BOARD"])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "KRAKEN_BOARD other\n");
     let other: Vec<&str> = classes
         .lines()
         .filter_map(|l| l.strip_suffix(" other"))

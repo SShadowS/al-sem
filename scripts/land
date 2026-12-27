@@ -193,6 +193,10 @@
 # master read now, as the pushing run will (nothing is pushed): so a question to the
 # owner that it prints names the right master.
 #
+# ⟨TLS-507⟩ A real run tells kraken's board where the landing is (scripts/board), from the wait
+# for the CDO slot (--gh-ci: from the merge) to its end, and its GitHub run as one of its own.
+# The gates it starts get KRAKEN_BOARD=off. The wait for another land's lock is not told.
+#
 # Environment: LAND_WORKTREE (default /work/alsem-wt/orchestrator-gate), CDO_WS
 # (default /work/src/cdo-baseline/Cloud), LAND_LOGS, FLOW_LOG, LAND_MEM_MIN_GB
 # (default: the smaller of 20 and the container's limit - 4, scripts/mem-floor; 0
@@ -422,6 +426,23 @@ if ((!dry_run)); then
     fi
 fi
 command -v jq >/dev/null || die "jq is needed for the timing log"
+# ⟨TLS-507⟩ kraken's board: this landing, and (`-gh`) its GitHub run. The export is for the
+# gates land starts: they are this landing, not runs of their own.
+# shellcheck source=board
+source "$(dirname "$0")/board" 2>/dev/null || board() { :; }
+export KRAKEN_BOARD=off
+board_key="" board_cards=() land_done=""
+on_board() { board landing "$1" "$board_key" --where laptop "${board_cards[@]}" "${@:2}"; }
+gh_on_board() { board landing "$1" "$board_key-gh" --where GitHub "${board_cards[@]}" "${@:2}"; }
+# board_ended <exit>: the last act of every EXIT trap land sets from its first line on the board
+# on. scripts/board says an `ended` once, and only for a run it said something about.
+board_ended() {
+    local code=$1
+    # A signal can end this shell with the last command's 0 in `$?`: that is no landing.
+    ((code)) || [[ -n "$land_done" ]] || code=143
+    gh_on_board ended --exit "$code"
+    on_board ended --exit "$code"
+}
 
 # Children never get fds 7/8 (the saved stdout/stderr, see merge_failed): a
 # background job a child leaves behind, like merge-and-push's speed-check
@@ -615,6 +636,8 @@ for ((i = 0; i < ${#branches[@]}; i++)); do
         [[ -n "$name" ]] || die "'$b' names no task id (like tls-58): give --name"
         ids+=("$b")
     fi
+    # The board's cards: `tools/tls507-board` names one too, without the dash; `batch-1223` is none.
+    [[ ! "$b" =~ (^|/)([Tt][Ll][Ss]|[Ee][Nn][Gg]|[Gg][Rr][Mm])-?([0-9]+) ]] || board_cards+=(--card "${BASH_REMATCH[2]^^}-${BASH_REMATCH[3]}")
 done
 # ⟨TLS-357⟩ Every gate builds the landing against land's grammar checkout, put on $grammar
 # (the shared clone's HEAD) below, so each branch must name exactly that grammar (cdo-speed
@@ -1025,9 +1048,13 @@ land: nothing was merged, and the CDO slot was not taken"
     rc=0
     # No memory wait here (ci-steps all needs none; the mem-wait step before
     # cdo-gate does it, under the slot, so nothing can take the memory meanwhile).
+    # (The board's key is made here: the run folder comes after the wait.)
+    board_key="$(date -u +%Y%m%dT%H%M%SZ)-${landing#landing/}-$$"
+    trap 'board_ended "$?"' EXIT
+    on_board waiting
     CDO_SLOT_MEM_MIN_GB=0 bash "$slot" "${slot_args[@]}" 7>&- 8>&- 9>&- || rc=$?
     case "$rc" in
-        0) trap 'bash "$slot" release >/dev/null 2>&1 || true' EXIT ;;
+        0) trap 'code=$?; bash "$slot" release >/dev/null 2>&1 || true; board_ended "$code"' EXIT ;;
         # A shared hold (its session holding by hand; an inherited token is refused above)
         # would let two lands run on one worktree at once: land needs the slot
         # to itself (review r1, sol).
@@ -1087,6 +1114,11 @@ mkdir -p "$run" "$(dirname "$flow_log")"
 run_id=$(basename "$run")
 issue=$(IFS=,; echo "${ids[*]}")
 echo "land: logs in $run"
+if [[ -z "$board_key" ]]; then # --gh-ci: nothing was waited for yet, and no EXIT trap is set
+    board_key=$run_id
+    trap 'board_ended "$?"' EXIT
+fi
+on_board running
 # ⟨TLS-87⟩ The pre-submit check's findings, kept with the run (to measure what
 # the advisory gate would have caught before making it a refusal).
 ((${#presubmit_notes[@]} == 0)) || printf '%s\n' "${presubmit_notes[@]}" >"$run/presubmit"
@@ -1579,6 +1611,7 @@ if ((gh_ci)); then
             echo "slot cleanup-release-failed $(date -u +%FT%TZ): it may still be held: ${held:-status unread}" >>"$run/verdict"
             echo "land: could not release the CDO slot at the end (see $run/slot-release.log); it may still be held: ${held:-status unread}"
         fi
+        board_ended "$rc"
         exit "$rc"
     }
     # fail <step> <why>: the stop line (in the verdict too); gh_cleanup undoes.
@@ -1620,6 +1653,7 @@ if ((gh_ci)); then
     ((rc == 0)) || fail dispatch "gh workflow run failed: $(tail -n 1 "$run/dispatch.log")"
     gh_start=$SECONDS
     mark gh-ci start
+    gh_on_board running
 
     # The slot, in the background: a red GitHub run while land waits for it
     # stops the landing at once.
@@ -1634,6 +1668,7 @@ if ((gh_ci)); then
         echo "$src" >"$run/slot.rc"
     ) 7>&- 8>&- 9>&- &
     acq_pid=$(pid_from "$run/slot.pid") || fail slot "the slot acquire did not start"
+    on_board waiting # until cdo-gate starts: for the slot, then for memory
 
     local_state=slot mem_said=0 gh_next=0 gh_late_said=0 gh_err_since="" gh_deadline=$((gh_start + gh_timeout))
     awake_start
@@ -1675,6 +1710,7 @@ if ((gh_ci)); then
                         echo "$src" >"$run/cdo.rc"
                     ) 7>&- 8>&- 9>&- &
                     cdo_sid=$(pid_from "$run/cdo.pid") || fail cdo "cdo-gate did not start"
+                    on_board running
                     local_state=cdo
                 elif ((awake_us - mem_from >= mem_timeout * 1000000)); then
                     echo "gave up after $((awake_us - mem_from)) us of awake time: $(mem_free_said) (need $mem_min_gb)" >>"$run/mem-wait.log"
@@ -1752,6 +1788,7 @@ if ((gh_ci)); then
                         gh_green=1
                         echo "ci-path github run=$gh_run attempt=$gh_attempt url=$gh_url" >>"$run/verdict"
                         verdict gh-ci 0 "$gh_start"
+                        gh_on_board ended --exit 0
                         echo "land: GitHub run $gh_run (attempt $gh_attempt) passed: $gh_url"
                         ;;
                     red)
@@ -1813,6 +1850,7 @@ if ((gh_ci)); then
             if ((awake_us - said >= 60000000)); then
                 echo "land: the CDO slot is timed by another owner; merge-and-push waits for the timing to end ($((awake_us / 1000000)) s so far):"
                 grep '^timed by' <<<"$probe" | sed 's/^/land:   /' || true
+                ((said >= 0)) || on_board waiting
                 said=$awake_us
             fi
             if [[ -n "${LAND_SLOT_TIMEOUT_S:-}" ]] && ((awake_us >= LAND_SLOT_TIMEOUT_S * 1000000)); then
@@ -1822,7 +1860,10 @@ if ((gh_ci)); then
             fi
             awake_nap 2000000
         done
-        ((said < 0)) || echo "land: the timing ended after $((awake_us / 1000000)) s of awake time"
+        if ((said >= 0)); then
+            echo "land: the timing ended after $((awake_us / 1000000)) s of awake time"
+            on_board running
+        fi
         verdict timing-wait 0 "$tw_start"
         tw_start=""
     fi
@@ -1909,9 +1950,11 @@ else
             if ((!said)); then
                 echo "land: mem-wait: $(mem_free_said), waiting for $mem_min_gb GB (at most $mem_timeout s of awake time)"
                 said=1
+                on_board waiting
             fi
             awake_nap $((left_us < 15000000 ? left_us : 15000000))
         done
+        ((rc || !said)) || on_board running
     fi
     verdict mem-wait "$rc" "$start"
     ((rc == 0)) || die "FAIL at mem-wait: cdo-gate not run, nothing pushed ($landing kept)"
@@ -1941,7 +1984,7 @@ $said}"
     }
 
 if ((!push)); then
-    keep_remote=1
+    keep_remote=1 land_done=1
     echo "land: PASS$no_speed_note$yes_note$proven_note: $landing is gated; to land it: cd $main && scripts/merge-and-push ${owner_yes:+$owner_yes }$landing$ci_note"
     exit 0
 fi
@@ -2030,5 +2073,6 @@ if python3 "$main/scripts/prune-worktrees" --repo "$main" --protect "$worktree" 
 else
     echo "land: warning: reclaiming the landed worktrees' target/ failed (the landing stands): see $run/reclaim.log"
 fi
+land_done=1
 echo "land: PASS$no_speed_note$yes_note$proven_note: $landing landed on master$ci_note"
 exit 0 # landed, whether or not anyone could still read that line
