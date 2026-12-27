@@ -14,7 +14,17 @@ run (a missing folder or list, git failed): nothing may be pushed then either.
 The rules (owner, 2026-12-20, q-20261220T011339-15646bb6, q-20261220T011410-b4bda51e):
   source  an added line holding a line of the private source, 40 characters or
           more after whitespace is collapsed (copied code; object and app names are
-          allowed, so short lines never count), also with its quotes escaped (`\\"`)
+          allowed, so short lines never count), also with its quotes escaped (`\\"`);
+          a line with fewer than 12 letters and digits (a comment ruler) never counts
+  options an option list of the private source, whatever its length (TLS-510): `Option A,"B C"`
+          of a parameter or variable, `OptionMembers`, `OptionCaption`; and `name: Option ...`
+          when only the list is somebody else's too. Case, spacing, quotes, their escapes and
+          empty names do not count. A list needs two names and 8 letters or digits in all
+          (`Yes,No` stands everywhere); written without the word Option (an array, a menu
+          text) three names, or one of several words. A list Microsoft's source has is no hit
+          (`microsoft=` in paths.txt; without it such a list is one). One in the released
+          snapshot is a hit, as a copied line of it is. A longer list that holds a private one
+          is a hit too, and so is one over any number of added lines in a row
   path    a private source path (relative to its root) or a private `.al` file name; and in
           any scanned text (TLS-454) the name of an `.al` file of the private source or the
           released snapshot, a private checkout folder (paths.txt), and anything below the
@@ -35,7 +45,7 @@ The rules (owner, 2026-12-20, q-20261220T011339-15646bb6, q-20261220T011410-b4bd
           rendering goldens live in the private store, named by the committed
           tests/cli-output-goldens/cdo.manifest (tests/common/cdo_goldens.rs)
 
-`source`, `name` and `partner` also look at each two lines in a row of which at least one is
+`source`, `options`, `name` and `partner` also look at each two lines in a row of which at least one is
 added, joined without the second's comment marker (TLS-425: a name wrapped over a line break).
 
 Every private name and path lives in the privacy folder, never in this public script:
@@ -46,7 +56,8 @@ Every private name and path lives in the privacy folder, never in this public sc
                 source roots and the released snapshot, when the settings below are unset;
                 `checkout=<text>`: a folder name or path no text may hold (any case, written
                 with `/`, which matches a backslash too). At least one, or the scan refuses;
-                with no paths.txt at all the verdict line says they were not checked
+                with no paths.txt at all the verdict line says they were not checked;
+                `microsoft=<folder>` (optional): Microsoft's source, for `options`
 Lists hold one entry a line; `#` starts a comment line.
 
 Settings: ALSEM_PRIVACY_DIR (/work/.al-sem/privacy); ALSEM_PRIVACY_DO (the private
@@ -55,6 +66,8 @@ ALSEM_PRIVACY_CDO (the released snapshot; unset: paths.txt's). The privacy folde
 not be inside the repository scanned: a list of private names in a public repo would
 publish them.
 """
+import bisect
+import itertools
 import os
 import re
 import subprocess
@@ -62,8 +75,26 @@ import sys
 import zlib
 
 MIN_LINE = 40
+# ⟨TLS-510⟩ ...and this many letters and digits: a comment ruler (`// -----`), bare or around a
+# short word, is nobody's text, while a statement of 40 characters holds more than two words.
+MIN_CONTENT = 12
 ESCAPE_RE = re.compile(r"""\\(["'\\])""")
 WRAP_START_RE = re.compile(r'^(?:(?://[/!]?|#+|\*+|>+|--)\s*)+')  # a comment or quote marker
+# ⟨TLS-510⟩ An option list needs two names and this many letters and digits in all: `Yes,No`,
+# `On,Off` and `Low,High` stand in anybody's code.
+MIN_OPTIONS = 8
+OPTION_ITEM = r'(?:"(?:[^"\n]|"")*"|\w+)'
+OPTION_LIST = rf'({OPTION_ITEM}?(?:\s*,\s*{OPTION_ITEM}?)*)'
+# Option A,B / OptionMembers = A,B / OptionCaption = 'A,B', in lower-cased text: a pattern that
+# starts with a plain word is fast, so the `name:` before it has its own.
+OPTION_RE = re.compile(
+    rf"option(?:\s+{OPTION_LIST}|members\s*=\s*{OPTION_LIST}|caption(?:ml\s*=\s*\w+)?\s*=\s*'((?:[^'\n]|'')*)')")
+# The same words before a list in a scanned text (after option_canon), in AL, JSON or prose:
+# `option: `, `optionmembers:[`, `optionmembers,value:`, `optioncaptionml = enu=`.
+OPTION_WORD = r"option(?:s|members|caption(?:ml)?)?\W*(?:(?:value|[a-z]{3} ?=)\W*)?"
+# A quote as JSON, Rust or HTML may write it.
+QUOTE_CODE_RE = re.compile(r"(?<!\\)\\+(?:u00|x|u\{0*)2[27]\}?|&(?:quot|apos|#3[49]|#x2[27]);", re.IGNORECASE)
+OPTION_NAME_RE = re.compile(r'("(?:[^"\n]|"")+"|\w+)\s*:\s*(?:array\s*\[[^\]\n]*\]\s*of\s+)?$')
 OBJECT_RE = re.compile(
     r'^\s*(table|tableextension|page|pageextension|codeunit|report|reportextension|query|xmlport|'
     r'enum|enumextension|interface|controladdin|permissionset|permissionsetextension|profile|entitlement)'
@@ -230,6 +261,54 @@ def al_files(root):
     return out
 
 
+def option_canon(text):
+    """The names of a list, comma-separated: no quotes, case, spacing or empty names."""
+    text = " ".join(re.sub(r"[\"'`]", "", text).split()).lower()
+    return re.sub(r"\s*,[\s,]*", ",", text).strip(", ")
+
+
+def option_text(text):
+    # Every level of escaping goes: `\"` is a quote, `\n` a space. A match starts only at the
+    # first backslash of a run, or a long run would take time by its square.
+    return re.sub(r"(?<!\\)\\+[nrt]", " ", QUOTE_CODE_RE.sub('"', text)).replace("\\", "")
+
+
+def option_keys(text):
+    """⟨TLS-510⟩ The option lists declared in `text`: each as its canonical list, and as
+    (name, list) when it is declared as `name: Option ...`."""
+    keys = set()
+    if "option" not in text.lower():
+        return keys
+    text = text.lower()
+    for m in OPTION_RE.finditer(text):
+        lst = option_canon(option_text(m.group(1) or m.group(2) or m.group(3) or ""))
+        if "," in lst and sum(c.isalnum() for c in lst) >= MIN_OPTIONS:
+            keys.add(lst)
+            name = OPTION_NAME_RE.search(text[max(0, m.start() - 200):m.start()])
+            if name:
+                keys.add((option_canon(name.group(1)), lst))
+    return keys
+
+
+def microsoft_options(roots):
+    """The option lists of Microsoft's source. git grep finds the files: it reads the whole
+    folder on all cores, and --no-index takes a folder that is no repository too."""
+    keys = set()
+    for root in roots:
+        r = subprocess.run(["git", "-C", root, "grep", "--no-index", "-lziE",
+                            r"option([[:space:]]+[^[:space:]]|[[:space:]]*$|members|caption)", "--", "*.al"],
+                           capture_output=True)
+        if r.returncode not in (0, 1):  # 1: no such file
+            die(f"cannot search {root} ({r.stderr.decode(errors='replace').strip()[:200]})")
+        for name in filter(None, os.fsdecode(r.stdout).split("\0")):
+            try:
+                with open(os.path.join(root, name), encoding="utf-8-sig", errors="replace") as fh:
+                    keys |= option_keys(fh.read())
+            except OSError as e:
+                die(f"cannot read {name} under {root} ({e.strerror})")
+    return keys
+
+
 def object_names(root):
     names = set()
     for p in al_files(root):
@@ -287,8 +366,9 @@ def main(argv):
     checkouts = [l[len("checkout="):].strip() for l in paths if l.startswith("checkout=")]
     if paths and (not checkouts or "" in checkouts):
         die("no checkout= entry in paths.txt, or an empty one")
-    if not all(l.startswith(("private=", "public=", "checkout=")) for l in paths):
-        die("a line in paths.txt that is no private=, public= or checkout= entry")
+    if not all(l.startswith(("private=", "public=", "checkout=", "microsoft=")) for l in paths):
+        die("a line in paths.txt that is no private=, public=, checkout= or microsoft= entry")
+    microsoft = [l[len("microsoft="):].strip() for l in paths if l.startswith("microsoft=")]
     if os.environ.get("ALSEM_PRIVACY_DO"):
         dos = list(filter(None, os.environ["ALSEM_PRIVACY_DO"].split(":")))
     else:
@@ -302,14 +382,15 @@ def main(argv):
     if not cdo:
         die("no released snapshot (ALSEM_PRIVACY_CDO, or exactly one public= in paths.txt)")
     cdo = os.path.realpath(cdo)
-    for name, d in [("private source", d) for d in dos] + [("released snapshot", cdo)]:
+    for name, d in ([("private source", d) for d in dos] + [("released snapshot", cdo)]
+                    + [("Microsoft source", d) for d in microsoft]):
         if not os.path.isdir(d):
             die(f"no {name} folder {d}")
     owner_res = [re.compile(r'(?<![A-Za-z0-9_])' + re.escape(n) + r'(?![A-Za-z0-9_])',
                             0 if n.isupper() else re.IGNORECASE) for n in owners]
 
     # The private source, by normalized line; its paths and file names.
-    do_lines, do_paths, do_names, do_objects = set(), set(), set(), set()
+    do_lines, do_paths, do_names, do_objects, do_options = set(), set(), set(), set(), set()
     for do in dos:
         files = al_files(do)
         if not files:
@@ -320,10 +401,12 @@ def main(argv):
             do_names.add(os.path.basename(p).lower())
             try:
                 with open(p, encoding="utf-8-sig", errors="replace") as fh:
-                    for line in fh:
-                        n = norm(line)
-                        if len(n) >= MIN_LINE:
-                            do_lines.add(n)
+                    text = fh.read()
+                for line in text.split("\n"):
+                    n = norm(line)
+                    if len(n) >= MIN_LINE and sum(c.isalnum() for c in n) >= MIN_CONTENT:
+                        do_lines.add(n)
+                do_options |= option_keys(text)
             except OSError as e:
                 die(f"cannot read {p} ({e.strerror})")
         do_objects |= object_names(do)
@@ -365,11 +448,57 @@ def main(argv):
                 return False
             n = plain
 
+    # ⟨TLS-510⟩ The private option lists (and `name: list` declarations) in a text. Without the
+    # word Option before it (a Rust array, a menu text) a list counts only when it has three
+    # names or a name of more than one word: `table, codeunit` is plain prose.
+    # What stands before or after the list does not matter: a longer list holds it too.
+    option_names = {k: [] for k in do_options if isinstance(k, str)}
+    for k in do_options:
+        if not isinstance(k, str):
+            option_names[k[1]].append(k)
+    ms_options = None
+
+    def options(text):
+        nonlocal ms_options
+        if "," not in text:
+            return set()
+        t = option_canon(option_text(text))
+        found = set()
+        for lst, named in option_names.items():
+            if lst not in t:
+                continue
+            here = re.escape(lst) + r"(?!\w)"
+            bare = lst.count(",") > 1 or re.search(r"[^\w,]", lst)
+            if re.search((r"(?<!\w)" if bare else OPTION_WORD) + here, t):
+                found.add(lst)
+            found |= {k for k in named
+                      if re.search(rf"(?<!\w){re.escape(k[0])} ?: ?(?:array ?\[[^\]]*\] ?of )?option\W*{here}", t)}
+        if found and ms_options is None:  # read only when something was found
+            ms_options = microsoft_options(microsoft)
+        return found - ms_options if found else found
+
+    # A list over any number of added lines in a row (one name a line, say), which no line and no
+    # two lines hold. `run`: (where, text). The hit names the line the list starts on.
+    def run_hits(run):
+        texts = [run[0][1]] + [WRAP_START_RE.sub("", norm(t)) for _, t in run[1:]]
+        found = options("\n".join(texts)) if len(run) > 2 else set()
+        if found:
+            found -= set().union(*(options("\n".join(texts[i:i + 2])) for i in range(len(texts))))
+        for key in found:
+            end = bisect.bisect_left(range(1, len(texts) + 1), True,
+                                     key=lambda n: key in options("\n".join(texts[:n])))
+            start = end
+            while start > 0 and key not in options("\n".join(texts[start:end + 1])):
+                start -= 1
+            hits.append(f"{run[start][0]}: options (an option list over several lines, from this one on)")
+
     def text_rules(text):
         found = []
         n = norm(text)
         if len(n) >= MIN_LINE and copied(n):
             found.append("source (a copied line of the private source)")
+        if options(text):
+            found.append("options (an option list of the private source)")
         for i, r in enumerate(name_res):
             if r.search(text):
                 found.append(f"name (unreleased private object name #{i + 1} of {len(name_res)})")
@@ -412,6 +541,9 @@ def main(argv):
     # ⟨TLS-425⟩ A name or a copied line that two lines in a row, at least one of them added, hold
     # only together. `lines`: (where, text, added). The line may break where it had no space.
     def wrap_hits(lines):
+        for added, run in itertools.groupby(lines, key=lambda x: x[2]):
+            if added:
+                run_hits([x[:2] for x in run])
         for (_, a, a_added), (where, b, b_added) in zip(lines, lines[1:]):
             if not (a_added or b_added):
                 continue
@@ -422,6 +554,8 @@ def main(argv):
                     hits.append(f"{where}: {what} (wrapped: it starts on the line before)")
             if (copied(both) or copied(a + b)) and not copied(a) and not copied(b):
                 hits.append(f"{where}: source (a copied line, wrapped: it starts on the line before)")
+            if options(both) - options(a) - options(b):
+                hits.append(f"{where}: options (an option list, wrapped: it starts on the line before)")
 
     def path_hits(where, path):
         lp = path.lower()
