@@ -783,7 +783,7 @@ const CALLER: &str = r#"codeunit 50680 "OG Mgt"
 }
 "#;
 
-fn alsem(cwd: &Path, args: &[&str]) -> serde_json::Value {
+pub(crate) fn alsem(cwd: &Path, args: &[&str]) -> serde_json::Value {
     let out = Command::new(env!("CARGO_BIN_EXE_alsem"))
         .args(args)
         .current_dir(cwd)
@@ -799,7 +799,7 @@ fn alsem(cwd: &Path, args: &[&str]) -> serde_json::Value {
 }
 
 /// `prove <routine> writes-table:<table>` for each case, in workspace `ws` under `root`.
-fn answers(root: &Path, cases: &[(&str, &str)]) -> Vec<String> {
+pub(crate) fn answers(root: &Path, cases: &[(&str, &str)]) -> Vec<String> {
     let inv = alsem(
         root,
         &["fingerprint", "ws", "--inventory-only", "--format", "json"],
@@ -1147,7 +1147,7 @@ fn this_call_to_a_maybe_absent_procedure_leaves_the_platform_method() {
 /// The graphify export's call targets of routine `from` (its folded name): each target as
 /// `kind/id#name` (a routine) or the platform method's catalog id, with the route's condition,
 /// sorted. graphify lists every route of an edge, a platform method's too.
-fn call_targets(root: &Path, from: &str) -> Vec<(String, String)> {
+pub(crate) fn call_targets(root: &Path, from: &str) -> Vec<(String, String)> {
     let out = Command::new(env!("CARGO_BIN_EXE_aldump"))
         .arg("--graphify-export")
         .arg(root.join("ws"))

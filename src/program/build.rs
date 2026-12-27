@@ -1235,7 +1235,7 @@ pub(crate) fn survivor_context(copies: &[&[(String, bool)]]) -> Box<[(String, bo
 
 /// Whether every assignment of the names in `rests` satisfies some rest (a rest with no
 /// entry is satisfied by all). More than 16 names: `false` (not proven).
-fn covers_every_build(rests: &[Vec<&(String, bool)>]) -> bool {
+pub(crate) fn covers_every_build(rests: &[Vec<&(String, bool)>]) -> bool {
     if rests.iter().any(Vec::is_empty) {
         return true;
     }

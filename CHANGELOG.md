@@ -187,6 +187,32 @@ line says so where it was not asked, or where it answered right.
   `prove` can say `yes` to a write that never reaches the database (ENG-1152; not asked of 3.1.0).
 - When an `#if` stands inside the declaration of a table field, al-sem can lose the field's name. A condition such as
   `if Post then` on a page with its own procedure `Post` then counts as a call of the procedure in every build (ENG-1188).
+- On a page with `SourceTableTemporary = true`, `Rec.Fill()` or `Fill()` calls a method of the source table that writes
+  its own record. `prove` says `yes`, though only the temporary copy is written. 3.1.0 does the same (ENG-848).
+
+**A wrong `no` that 3.1.0 answers right:**
+
+- A table's method that is `local` in one arm of an `#if` and public in the other (`#if OLD` / `#else`, or an `#if`
+  around the word `local` alone) takes a page's bare call for every build, or for none. `prove` then says `no` to what
+  the page's own method of that name does, or to what the table's does (ENG-1178).
+- A table extension's `Foo(Integer)` in an `#if`, beside another `Foo` of it in every build, still hides the
+  `Foo(Integer)` of a table in another app, so `prove` can say `no` to what the table's does (ENG-1178; not asked of
+  3.1.0).
+- A report extension adds a stored data item whose header is split by an `#if` (`#if X dataitem(J; ..) #else
+  dataitem(JJ; ..)`), and the base report has a temporary data item `J` in the other build only. The extension's item
+  is then taken for the temporary one, and `prove` says `no` to a write that does reach the table (ENG-667).
+- A report's data item holds another one whose header is split by an `#if`, and that inner item has
+  `UseTemporary = true`. The outer item is then taken for temporary too, and `prove` says `no` to its own writes
+  (ENG-667).
+
+**A wrong `no` that 3.1.0 gives too:**
+
+- On a page with `SourceTableTemporary = true`, a procedure has its `var` section and its `begin` in the arms of an
+  `#if`, and declares its own stored `Rec` there. `prove` takes `Rec.Insert()` in it for a write to the page's temporary
+  record and says `no` (ENG-848).
+- Where a call picks an overload by its argument's type, and that overload stands in an `#if` (`#if OLD` around
+  `Baz(Code[20])`, beside a `Baz(Text)`), `prove` can say `no` to what the other overload does, though it runs in the
+  build without `OLD` (ENG-1179).
 
 **`policy check` can pass where `prove` says `unknown`:**
 
@@ -233,6 +259,29 @@ line says so where it was not asked, or where it answered right.
 - `alsem impact` and `alsem tests` follow such a call too, so they can name more callers and tests. In `alsem graph`,
   it has an `Open` edge to the object, or to `h:run:report`, `h:run:xmlport` or `h:run:query`; no field changes. Until
   now an `Open` edge from a call always went to such an `h:` node.
+
+### Fixed (ENG-1175: a method inside an `#if` no longer takes a call for every build)
+
+A page's bare `Refresh();` runs its source table's `Refresh` where the table has one, else the page's own:
+
+```al
+table 50100 T
+{
+#if OLD
+    procedure Refresh() begin end;
+#endif
+}
+```
+
+- **The call now has both targets**, each marked `someBuilds`. It had the table's method only, so `prove`
+  gave a firm `no` for what the page's own `Refresh` does; it now answers `unknown`.
+- The same for page extensions, report data items, request pages with a `SourceTable`, a codeunit's `TableNo` record,
+  a table extension's method, a whole table extension in an `#if`, and a method in the `#else` arm.
+- A call to an object's own procedure in an `#if` that is named like a platform method, such as `Commit`, is
+  undecided too: without the symbol it is the platform's.
+- A method that exists in every build stays the one firm target. So does one in both arms of an `#if`/`#else`,
+  and one under the same `#if` as the call in the same app (files with a `#define` or `#undef` of their own aside).
+- alc 18.0.41 compiled the shapes with and without the symbol; the tests expect what the two bind.
 
 ### Fixed (ENG-1160, ENG-78: an `#if` inside a statement no longer gives a wrong `no`)
 
