@@ -40,10 +40,13 @@ by name, so one that is off by default is judged like any other; a report that d
 all of them as run is refused. One alsem does not have any more counts as removed.
 
 An answer is right when it is the row's `truth` (`unknown` for `open`), wrong when it is
-another yes or no, and else undecided. It fails when it is worse than the row's `answer`, and
-tells about the ones that are better: the change that made them so writes the new answer into
-the row, with its card in `fixed_by`. The path an answer shows is not looked at. The count
-line says how many `no` hold only for a user in the client, or assume something of page openers.
+another yes or no, and else undecided. ⟨TLS-505⟩ A `no` that says it did not follow the global
+triggers is `no-except` in a row. It is judged as a `no`, but right for a truth `yes` with the
+cause `global-trigger`: the effect comes only through such a trigger. An answer fails when it
+is worse than the row's `answer`, and is only told about when it is better: the change that
+made it so writes the new answer into the row, with its card in `fixed_by`. The path an answer
+shows is not looked at. The count line says how many `no` hold only for a user in the client,
+assume something of page openers, or leave out what a global trigger may run.
 
 Exit 2: refused (another commit, a changed checkout or one with ignored files in it, an
 app that failed, a question without an answer, a bad table).
@@ -64,13 +67,16 @@ TABLES = Path(__file__).resolve().parents[1] / "tests/verdicts"
 COLUMNS = ["detector", "fingerprint", "app", "file", "line", "others", "verdict", "cause",
            "judge", "earlier", "removed_by"]
 QUESTION_COLUMNS = ["question", "routine", "answer", "truth", "verdict", "cause", "judge", "fixed_by"]
+# `no-except` (TLS-505): a `no` that says it did not follow the global triggers a write may run.
+ANSWERS = ("yes", "no", "no-except", "unknown")
 CARD = re.compile(r"([A-Z]+-\d+)?")
 SOURCE = re.compile(r"# source: microsoft/BCApps ([0-9a-f]{40})")
 # The keys of a `no` that does not hold for every caller, and what each says (ENG-322, ENG-1097, ENG-1095, ENG-1122).
 LIMITS = {"clientUserOnly": "only for a user in the client", "assumedPageOpeners": "with assumed page openers",
           "assumedNoUnloadedPageCalls": "assuming no unloaded app calls Update or its like in a trap",
           "assumedCommitsNotIgnored": "assuming no Commit on the way is ignored",
-          "assumedUnseenCode": "assuming something about code al-sem does not see"}
+          "assumedUnseenCode": "assuming something about code al-sem does not see",
+          "globalTriggers": "except what a global trigger may run"}
 BASE = {"BaseApp": "Layers/W1/BaseApp", "SystemApp": "System Application/App",
         "BusinessFoundation": "Business Foundation/App"}
 
@@ -85,18 +91,24 @@ def good_finding(r):
             and re.fullmatch(r"([0-9a-z/]+(,[0-9a-z/]+)*)?", r["others"]) and CARD.fullmatch(r["removed_by"]))
 
 
-def rank(answer, truth):
-    """2: right, 1: undecided, 0: wrong."""
+def rank(answer, r):
+    """2: right, 1: undecided, 0: wrong, for the row `r`."""
+    truth = r["truth"]
+    if answer == "no-except":
+        # Any other effect it misses is as wrong as under a firm `no`.
+        if (truth, r["cause"]) == ("yes", "global-trigger"):
+            return 2
+        answer = "no"
     if answer == {"open": "unknown"}.get(truth, truth):
         return 2
     return 1 if answer == "unknown" else 0
 
 
 def good_question(r):
-    if r["answer"] not in ("yes", "no", "unknown") or r["truth"] not in ("yes", "no", "open"):
+    if r["answer"] not in ANSWERS or r["truth"] not in ("yes", "no", "open"):
         return False
     ranks = {"RIGHT": (2,), "FAIR": (2,), "SOLVABLE": (1,), "WRONG": (0,), "WEAK": (0, 2)}
-    return rank(r["answer"], r["truth"]) in ranks.get(r["verdict"], ()) and CARD.fullmatch(r["fixed_by"])
+    return rank(r["answer"], r) in ranks.get(r["verdict"], ()) and CARD.fullmatch(r["fixed_by"])
 
 
 def read_table(path, seen):
@@ -337,9 +349,10 @@ def judge_answers(questions, folders):
     """(what fails, what is better than its row says), as text."""
     try:
         answers = [x for f in folders for x in json.loads((f / "prove.json").read_text())]
-        now = {(q, routine): answer for q, routine, answer, *_ in answers}
+        now = {(q, routine): "no-except" if answer == "no" and "globalTriggers" in sum(limits, []) else answer
+               for q, routine, answer, *limits in answers}
         limited = Counter(k for _, _, answer, *limits in answers if answer == "no" for x in limits for k in x)
-        missing = [r["routine"] for r in questions if now.get((r["question"], r["routine"])) not in ("yes", "no", "unknown")]
+        missing = [r["routine"] for r in questions if now.get((r["question"], r["routine"])) not in ANSWERS]
     except (OSError, ValueError, TypeError) as e:
         die(f"prove.json cannot be read ({e!r})")
     if missing:
@@ -350,7 +363,7 @@ def judge_answers(questions, folders):
     failed, better, count = [], [], Counter()
     for r in questions:
         a = now[r["question"], r["routine"]]
-        was, is_now = rank(r["answer"], r["truth"]), rank(a, r["truth"])
+        was, is_now = rank(r["answer"], r), rank(a, r)
         count[is_now] += 1
         name = f"{r['question']} {r['routine']}: {a}, was {r['answer']}, truth {r['truth']} ({r['verdict']} {r['cause']})"
         if is_now < was:
