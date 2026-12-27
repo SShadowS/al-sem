@@ -1254,6 +1254,11 @@ All of these are in 3.1.0 too.
   1, no `roots` list), `alsem policy check` now stops with exit code 1 and names the reason. Such a file used to be
   ignored without a word. Without a file, and with `--no-policy`, nothing changes.
 
+### Fixed (TLS-509: no gate linted al-syntax's tests, nor `xtask`)
+
+- `ci-steps`' lint and format steps cover al-syntax with its tests and `xtask` too. Two lint errors in
+  al-syntax's tests had reached master unnoticed.
+
 ### Changed (TLS-508: 2 build jobs on the third build host, and names on kraken's board)
 
 - `scripts/build-host run --workstation` builds with 2 jobs instead of 8, unless the command sets `CARGO_BUILD_JOBS`

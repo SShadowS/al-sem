@@ -399,7 +399,9 @@ require_rttime() { "$(dirname "$0")/require-rttime"; }
 # `-p al-sem -p al-sem-benches`: the root package and the benches, which moved to
 # their own package on 2026-10-20 (`benches/Cargo.toml`). Without the second `-p`
 # a root-package run would no longer format or lint the bench sources.
-LINT_PKGS=(-p al-sem -p al-sem-benches)
+# ⟨TLS-509⟩ `-p al-syntax`: `clippy_shipped` lints its library only, so nothing linted its tests.
+# `-p xtask`: nothing linted it at all.
+LINT_PKGS=(-p al-sem -p al-sem-benches -p al-syntax -p xtask)
 
 run_fmt() { cargo fmt --check "${LINT_PKGS[@]}"; }
 
