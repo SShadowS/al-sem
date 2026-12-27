@@ -3,7 +3,7 @@
 //! written; which table and field it names is the engine's question
 //! (`engine::l4::declared_refs`).
 //!
-//! Shapes read (grammar v5.4.0, `3752d75d`): `page_field` (`name`, `source`),
+//! Shapes read (grammar v5.4.0, `6b5504fc`): `page_field` (`name`, `source`),
 //! `aggregate_formula` (`function`, `target`) / `lookup_formula` (`target`) with a
 //! `calc_field_reference` and a `where_clause`; `table_relation_value` holding
 //! `table_relation_expression`s, `else_table_relation_fragment`s and

@@ -291,6 +291,7 @@ pub enum RawKind {
     PreprocConditionalArguments,
     PreprocConditionalArrayDimensions,
     PreprocConditionalAttributeArgs,
+    PreprocConditionalBaseObject,
     PreprocConditionalCaptionSubfields,
     PreprocConditionalCase,
     PreprocConditionalCasePatterns,
@@ -830,6 +831,7 @@ impl RawKind {
                 Some(RawKind::PreprocConditionalArrayDimensions)
             }
             "preproc_conditional_attribute_args" => Some(RawKind::PreprocConditionalAttributeArgs),
+            "preproc_conditional_base_object" => Some(RawKind::PreprocConditionalBaseObject),
             "preproc_conditional_caption_subfields" => {
                 Some(RawKind::PreprocConditionalCaptionSubfields)
             }
@@ -1402,6 +1404,7 @@ impl RawKind {
             RawKind::PreprocConditionalArguments => "preproc_conditional_arguments",
             RawKind::PreprocConditionalArrayDimensions => "preproc_conditional_array_dimensions",
             RawKind::PreprocConditionalAttributeArgs => "preproc_conditional_attribute_args",
+            RawKind::PreprocConditionalBaseObject => "preproc_conditional_base_object",
             RawKind::PreprocConditionalCaptionSubfields => "preproc_conditional_caption_subfields",
             RawKind::PreprocConditionalCase => "preproc_conditional_case",
             RawKind::PreprocConditionalCasePatterns => "preproc_conditional_case_patterns",
@@ -1944,6 +1947,7 @@ impl RawKind {
         RawKind::PreprocConditionalArguments,
         RawKind::PreprocConditionalArrayDimensions,
         RawKind::PreprocConditionalAttributeArgs,
+        RawKind::PreprocConditionalBaseObject,
         RawKind::PreprocConditionalCaptionSubfields,
         RawKind::PreprocConditionalCase,
         RawKind::PreprocConditionalCasePatterns,
@@ -2189,7 +2193,7 @@ impl RawKind {
 /// `build.rs` asserts the checked-in grammar matches, so a silent grammar swap
 /// fails the build.
 pub const GRAMMAR_NODE_TYPES_HASH: &str =
-    "8183c47bf80f9398ec1f5c04c5f1e85b62bfe7a4fab7197bbc8ca96dca881c59";
+    "7033a416bcd2b32079f06b04158b3caa6065054fe53a17fbc03fdbd71b1f0dd6";
 
 /// Count of NAMED kinds (excludes `Error`). Sanity anchor for the coverage test.
-pub const NAMED_KIND_COUNT: usize = 519;
+pub const NAMED_KIND_COUNT: usize = 520;

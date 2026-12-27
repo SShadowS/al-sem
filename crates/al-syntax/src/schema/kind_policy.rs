@@ -42,6 +42,7 @@ pub fn preproc_role(k: RawKind) -> Option<PreprocRole> {
         | RawKind::PreprocConditionalArguments
         | RawKind::PreprocConditionalArrayDimensions
         | RawKind::PreprocConditionalAttributeArgs
+        | RawKind::PreprocConditionalBaseObject
         | RawKind::PreprocConditionalCaptionSubfields
         | RawKind::PreprocConditionalCase
         | RawKind::PreprocConditionalCasePatterns
@@ -379,6 +380,9 @@ pub fn class_of(k: RawKind) -> Class {
         // main 3752d75d (still package v5.4.0, tree-sitter-al #52): an attribute whose
         // brackets are cut by `#if`; the lowerer owns descent (GRM-06).
         | RawKind::PreprocSplitAttribute
+        // main 6b5504fc (still package v5.4.0, tree-sitter-al PR 57): an extension's base
+        // name alone chosen by `#if`; not read yet (ENG-1211, `lower/unread_shapes.rs`).
+        | RawKind::PreprocConditionalBaseObject
         // Later 2026-10 `main` additions (8682cb5f, still package v4.4.1). Structure,
         // not keywords. `chartpart_section` is a page-layout part beside `part`/
         // `systempart` (deferred-work 32); `filter_group` is a parenthesised filter
