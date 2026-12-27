@@ -678,9 +678,10 @@ fn cdo_gate_tells_the_board_where_it_is() {
         let text = text.replace(fx.root.to_str().unwrap(), "");
         (out.status.code(), text, said(&wrap), fx)
     };
-    let (code, text, (key, lines), _fx) = run(Kraken::Works, &[]);
+    let (code, text, (key, lines), fx) = run(Kraken::Slow, &[]);
     assert_eq!(code, Some(0), "{text}");
-    assert!(key.starts_with("cdo-gate-"), "{key}");
+    let logs = fx.root.join("target/cdo-gate-logs");
+    assert!(!key.is_empty() && logs.join(&key).is_dir(), "{key}: {text}");
     let at = |end: &str| {
         ["waiting", "running", end].map(|s| match s.split_once(' ') {
             Some((s, exit)) => format!("testing {s} --where laptop --exit {exit}"),

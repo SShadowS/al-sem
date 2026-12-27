@@ -2581,7 +2581,7 @@ def run_file(word, args, how, line, bare=False, optional=False):
     return unk + [Hazard("file", "file", None, False, False, None, thunk)]
 
 
-GITHUB_VARS = {"ALSEM_REMOTE_GATE", "FLOW_CARD", "TREE_SITTER_AL_PATH"}
+GITHUB_VARS = {"ALSEM_REMOTE_GATE", "FLOW_CARD", "KRAKEN_CARD", "TREE_SITTER_AL_PATH"}
 
 
 def to_github(word, args):

@@ -1109,7 +1109,7 @@ for d in "$worktree" "$land_grammar"; do
 done
 
 # ---- run ---------------------------------------------------------------
-run="$logs_root/$(date -u +%Y%m%dT%H%M%SZ)-${landing#landing/}-$$"
+run="$logs_root/${board_key:-$(date -u +%Y%m%dT%H%M%SZ)-${landing#landing/}-$$}"
 mkdir -p "$run" "$(dirname "$flow_log")"
 run_id=$(basename "$run")
 issue=$(IFS=,; echo "${ids[*]}")

@@ -3663,10 +3663,12 @@ fn land_tells_the_board_where_it_is() {
     let (code, text) = r.land(&["--dry-run", args[0], args[1]], &env);
     assert_eq!(code, Some(0), "{text}");
     assert_eq!(said(&r.root.join("bin")).1, [""; 0], "a dry run");
+    Kraken::Slow.install(&r.root.join("bin"));
     let (code, text) = r.land(&["--push", args[0], args[1]], &env);
     assert_eq!(code, Some(0), "{text}");
     let (key, lines) = said(&r.root.join("bin"));
     assert!(key.contains("-tls58+tls59-"), "{key}");
+    assert!(r.root.join("logs").join(&key).is_dir(), "{key}: {text}");
     assert_eq!(
         lines,
         [
