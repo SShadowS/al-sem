@@ -50,7 +50,9 @@ const MAX_LOWER_DEPTH: u32 = 128;
 
 /// Lower a parsed file root into the owned IR.
 pub fn lower_file(root: RawNode, source: &str) -> AlFile {
-    let parse_status = if root.has_error() {
+    // ENG-1211: code in a shape this lowerer doesn't read whole is as lost as code in an error.
+    let unread = unread_shapes::first(root, source);
+    let parse_status = if root.has_error() || unread.is_some() {
         ParseStatus::Recovered
     } else {
         ParseStatus::Clean
@@ -109,7 +111,16 @@ pub fn lower_file(root: RawNode, source: &str) -> AlFile {
     objects
         .iter_mut()
         .for_each(crate::ir::ObjectDecl::exact_size);
-    let recovery = root.has_error().then(|| recovery_of(root, source));
+    let errors = root.has_error().then(|| recovery_of(root, source));
+    let recovery = match unread {
+        Some((line, anywhere)) => Some(crate::ir::Recovery {
+            // The first line where code may be lost, of an error or of a shape.
+            line: errors.map_or(line, |e| if e.lost { line.min(e.line) } else { line }),
+            lost: true,
+            anywhere: anywhere || errors.is_some_and(|e| e.anywhere) || runs_without_a_name(source),
+        }),
+        None => errors,
+    };
     AlFile {
         objects,
         ir,
@@ -139,26 +150,30 @@ fn recovery_of(root: RawNode, source: &str) -> crate::ir::Recovery {
             anywhere: false,
         };
     }
-    let text = source.to_ascii_lowercase();
-    // An extension or implementer that is still there may have lost a trigger or a
-    // procedure, which code in other files runs without naming it.
     let anywhere = spots.is_empty()
         || spots.iter().any(|(_, in_body)| !in_body)
-        || [
-            "eventsubscriber",
-            "tableextension",
-            "pageextension",
-            "reportextension",
-            "enumextension",
-            "implements",
-        ]
-        .iter()
-        .any(|word| text.contains(word));
+        || runs_without_a_name(source);
     crate::ir::Recovery {
         line,
         lost: true,
         anywhere,
     }
+}
+
+/// An extension or implementer that is still there may have lost a trigger or a
+/// procedure, which code in other files runs without naming it.
+fn runs_without_a_name(source: &str) -> bool {
+    let text = source.to_ascii_lowercase();
+    [
+        "eventsubscriber",
+        "tableextension",
+        "pageextension",
+        "reportextension",
+        "enumextension",
+        "implements",
+    ]
+    .iter()
+    .any(|word| text.contains(word))
 }
 
 /// Whether `n` is an `[EventSubscriber(…)]` whose own errors lost no code: it is on
@@ -977,7 +992,10 @@ fn lower_object(
     // as its last segment: objects carry no namespace) and `extends 50101` (`integer`).
     // The number is kept as the target's text, but every consumer looks the target up
     // by name, so it finds nothing; the `SyntaxIssue` says so.
+    //
+    // A base chosen by `#if` is not read (`unread_shapes`).
     let extends_target = header_field(node, FieldName::BaseObject, header)
+        .filter(|n| n.kind() != RawKind::PreprocConditionalBaseObject)
         .map(|n| {
             if n.kind() == RawKind::Integer {
                 issues.push(SyntaxIssue {
@@ -2358,6 +2376,9 @@ fn own_item_properties(item: RawNode, source: &str) -> Vec<(String, String, bool
                 | RawKind::XmlportElement
                 | RawKind::Procedure
                 | RawKind::TriggerDeclaration => {}
+                // ENG-1211: a data item of its own in every build.
+                RawKind::PreprocSplitReportDataitemOpenOverEndif if unread_shapes::is_unread(c) => {
+                }
                 RawKind::Property => {
                     let mut props = Vec::new();
                     lower_property(c, source, conditional, &mut props);
@@ -2785,6 +2806,15 @@ fn collect_routines<'t>(
                     issues,
                     out,
                 );
+            }
+            // ENG-1211: a data item that each arm opens itself. Its triggers run on another record in
+            // each build, so none is read: the file is marked (`unread_shapes`), and they count as
+            // code lost to an error. Read halfway, they gave wrong firm answers (their table, a bare
+            // call's receiver, `UseTemporary` by name).
+            RawKind::PreprocSplitReportDataitemOpenOverEndif
+                if unread_shapes::is_unread(child) =>
+            {
+                pending.clear();
             }
             // An object-level `#if` (`#if X procedure Foo(..) .. #else procedure
             // Foo(..) .. #endif`): each live branch's routines exist under that
@@ -6609,6 +6639,9 @@ mod grammar_3752d75d_tests;
 mod grammar_v4_tests;
 #[cfg(test)]
 mod grammar_v5_3_tests;
+mod unread_shapes;
+#[cfg(test)]
+mod unread_shapes_tests;
 
 #[cfg(test)]
 mod tests {
