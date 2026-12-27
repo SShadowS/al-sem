@@ -770,6 +770,7 @@ impl std::fmt::Debug for SiteFacts {
             open,
             table_event_raise,
             dataset_run,
+            may_run: _,
             validate_field,
             start_method,
             field_ref_validate,
@@ -816,6 +817,16 @@ impl std::fmt::Debug for SiteFacts {
             .field("candidates", candidates)
             .finish()
     }
+}
+
+/// ENG-1174: what a call on a receiver of known type may run ([`RareSiteFacts::may_run`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MayRun {
+    /// This object.
+    Object(ObjectNodeId),
+    /// An object of this kind, which one is not known: none at all where the kind has no such
+    /// method (a codeunit's own `Import`).
+    Kind(ObjectKind),
 }
 
 /// The facts of a [`SiteFacts`] that few sites carry (ENG-91), boxed.
@@ -901,6 +912,10 @@ pub struct RareSiteFacts {
     /// ([`crate::program::resolve::dataset`]). `None` for any other call, and
     /// for a run whose target is not static.
     pub dataset_run: Option<DatasetRun>,
+    /// ENG-1174: what a call named like a run may run, by its receiver's type; `None` when the type
+    /// is not known. Kept past [`SiteFacts::drop_platform_reading`] for [`site_open_bounds`], which
+    /// takes it: `None` in the facts of a finished site.
+    pub may_run: Option<MayRun>,
     /// ENG-15 (sol round 3): the field a `Validate(Field, …)` site names,
     /// folded and unquoted as `TriggerSiteRule::validate_field` reads it from
     /// the call's own argument (a record operation's, a call result's). The
@@ -2114,6 +2129,9 @@ fn unclassified_callee_reason(callee_text: &str) -> UnknownReason {
     }
 }
 
+/// The kinds whose objects a method other than `Run` and `RunModal` runs (ENG-1174).
+const DATASET_KINDS: [ObjectKind; 3] = [ObjectKind::Report, ObjectKind::XmlPort, ObjectKind::Query];
+
 /// What an open call site may reach (#63, spec
 /// `2026-10-13-callgraph-export-design.md` §4.5): empty when the site's routes
 /// name every target. A site is open when a route is `Unknown`/`Unresolved` or
@@ -2127,6 +2145,10 @@ fn unclassified_callee_reason(callee_text: &str) -> UnknownReason {
 /// known record variable (`extract::classify_call`), so `X.Insert(true)` on a
 /// call result, a Dictionary value or a Variant arrives here as a member call,
 /// and an untracked `X` may as well be a codeunit with a procedure `Insert`.
+/// ENG-1174: a run is every method that starts an object (`dataset::starts_object`): `Q.Open` that
+/// may be a column's value, or `R.SaveAsPdf(X)` that may be the report's own procedure, still may
+/// run the object's triggers. `may_run` is what the receiver's type allows; without it, any object
+/// of a kind with such a method. (`Run` and `RunModal` keep the bound "any object".)
 ///
 /// Round-3 c02: a record bound is read with the site's arguments
 /// (`trigger_rule(method)`): a RunTrigger left out or a literal `false` runs
@@ -2137,6 +2159,7 @@ pub(crate) fn site_open_bounds(
     arity: usize,
     shape: DispatchShape,
     routes: &[Route],
+    may_run: Option<&MayRun>,
     trigger_rule: &dyn Fn(&str) -> crate::program::resolve::applicability::TriggerSiteRule,
 ) -> Vec<OpenBound> {
     let mut out: Vec<OpenBound> = Vec::new();
@@ -2167,6 +2190,18 @@ pub(crate) fn site_open_bounds(
             }
             if matches!(name_lc.as_str(), "run" | "runmodal") {
                 out.push(OpenBound::Run { kind: None });
+            } else if let Some(MayRun::Object(object)) = may_run {
+                out.push(OpenBound::Object(object.clone()));
+            } else {
+                // ENG-1174: the other methods that run an object, each of one or two kinds.
+                for kind in DATASET_KINDS {
+                    if matches!(may_run, Some(MayRun::Kind(known)) if *known != kind) {
+                        continue;
+                    }
+                    if crate::program::resolve::dataset::starts_object(kind, &name_lc) {
+                        out.push(OpenBound::Run { kind: Some(kind) });
+                    }
+                }
             }
             out.push(OpenBound::Name { name_lc, arity });
         };
@@ -3101,6 +3136,23 @@ fn resolve_call_site_obligation(
                         surface,
                     ));
                 }
+                // ENG-1174: a receiver of another known type runs no report, XMLport or query.
+                // (A report extension runs its base report.)
+                let known_kind = match &recv {
+                    ReceiverType::Object { kind, .. } if *kind != ObjectKind::ReportExtension => {
+                        Some(*kind)
+                    }
+                    ReceiverType::Interface { .. } => Some(ObjectKind::Interface),
+                    ReceiverType::Record { .. } => Some(ObjectKind::Table),
+                    _ => None,
+                };
+                if let Some(kind) = known_kind
+                    && DATASET_KINDS
+                        .iter()
+                        .any(|k| crate::program::resolve::dataset::starts_object(*k, &method_lc))
+                {
+                    facts_out.rare_mut().may_run = Some(MayRun::Kind(kind));
+                }
                 // B4 + B6: whether the call starts its object, by the member
                 // arm's own rule (`resolver::member_starts_object`), and the
                 // dataset that start runs.
@@ -3121,6 +3173,7 @@ fn resolve_call_site_obligation(
                         );
                     facts_out.rare_mut().dataset_run =
                         member_dataset_run(*kind, &method_lc, target, facts_out.starts_object);
+                    facts_out.rare_mut().may_run = Some(MayRun::Object(target.id.clone()));
                     if *kind == ObjectKind::Page && s == DispatchShape::Multicast {
                         facts_out.rare_mut().part_triggers =
                             crate::program::resolve::resolver::page_part_triggers(
@@ -4583,13 +4636,24 @@ pub(crate) fn resolve_file_obligations(
                 } else {
                     (kind, shape, completeness, routes, finding)
                 };
+                let may_run = facts.rare.as_deref_mut().and_then(|r| r.may_run.take());
+                if may_run.is_some() {
+                    facts.compact();
+                }
                 if facts.rare().open.is_empty() {
                     let rule = |method_lc: &str| {
                         crate::program::resolve::applicability::TriggerSiteRule::of(
                             method_lc, &site.args, &pf.file, &pf.text,
                         )
                     };
-                    let open = site_open_bounds(site_shape, site.arity, shape, &routes, &rule);
+                    let open = site_open_bounds(
+                        site_shape,
+                        site.arity,
+                        shape,
+                        &routes,
+                        may_run.as_ref(),
+                        &rule,
+                    );
                     if !open.is_empty() {
                         facts.rare_mut().open = open;
                     }

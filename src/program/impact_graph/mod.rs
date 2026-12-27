@@ -33,8 +33,9 @@
 //! - **`hiddenCallers`** on a node: a way it can run that no edge shows. If a
 //!   changed routine's reverse cone contains such a node, static reachability is
 //!   incomplete for that change;
-//! - **`Open` edges** (hub edges): the path is a possibility, not a resolved
-//!   call. A test found only through `Open` edges is a weaker selection.
+//! - **`Open` edges** (to and from hubs, and to the one object a call may run,
+//!   ENG-1174): the path is a possibility, not a resolved call. A test found
+//!   only through `Open` edges is a weaker selection.
 //!
 //! Nodes (`kind`): `Method` and `Trigger` (routines), `Object` (a runnable object:
 //! a run reaches all of its triggers), `ObjectStart` (TLS-52: a start that runs
@@ -65,7 +66,8 @@
 //!   source shape);
 //! - `Event` `testHandler` — a test -> the handlers it lists; `Run` `testRunner`
 //!   — a test -> its codeunit (its `OnRun` runs first);
-//! - `Open` edges: `unresolved`, `dynamic`, `dispatchingBuiltin` (into a hub),
+//! - `Open` edges: `unresolved`, `dynamic`, `dispatchingBuiltin` (into a hub, or
+//!   for `unresolved` straight to the one object the call may run: ENG-1174),
 //!   `parseRecovered`, `codeLost` (every other routine, when a file lost code:
 //!   ENG-593), `coverageMiss` (into `h:any`), `opaqueBody` (code of
 //!   an app without source -> its callbacks hub), `hubExpansion` (hub -> what it stands for).
