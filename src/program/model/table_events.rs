@@ -283,6 +283,8 @@ impl UnreadableSub {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct InventoryApp {
     pub guid: String,
+    pub name: String,
+    pub version: String,
     /// Its source was read; `false`: symbols only (its subscribers are not seen).
     pub source: bool,
     /// Codeunits it declares (a symbol-only app with none can subscribe to nothing).
@@ -1560,6 +1562,8 @@ pub fn build(
         let source = app.source.as_ref().is_some_and(|s| !s.files.is_empty());
         inv.apps.push(InventoryApp {
             guid: app.id.guid.clone(),
+            name: app.id.name.clone(),
+            version: app.id.version.clone(),
             source,
             codeunits,
             table_objects: table_objects.len(),

@@ -38,6 +38,7 @@ use crate::engine::l5::digest_cli::{
     ChangedInput, DbTempStates, DigestEffectFull, DigestEntryFull, FullAnchor, finish_default_run,
     primary_guid_of, resolve_changed_roots, run_digest_query_full_from_entries,
 };
+use crate::engine::l5::global_writes::{self, NotFollowed, StoredWrite};
 use crate::engine::l5::unresolved_cone::UnresolvedConeItem;
 use crate::engine::line_base::{shown, shown_opt};
 use crate::engine::session::{Cell, prove_plan};
@@ -245,6 +246,8 @@ pub struct ProveObligations {
     /// ENG-10: the root is a `[TryFunction]` that may run a refused write
     /// (`traps::try_root_assumption`). From the entry.
     pub(crate) try_root_refusal: bool,
+    /// ENG-201: the global triggers a `no` did not follow ([`note_global_triggers`]).
+    pub(crate) global_triggers: Option<NotFollowed>,
 }
 
 /// r3 §7 R1: the events a cone raises that an unloaded subscriber could
@@ -334,10 +337,17 @@ impl ProveObligations {
             && self
                 .events_raised
                 .is_some_and(|e| e.pages + e.request_pages > 0);
+        let global = self.except_global_triggers();
         self.assumption()
             .into_iter()
             .chain(page.then_some(PAGE_USER_ACTIONS))
+            .chain(global.map(|_| NotFollowed::LABEL))
             .collect()
+    }
+
+    /// The global triggers a `no` leaves out; `None` for the `unknown` one of them certainly makes.
+    fn except_global_triggers(&self) -> Option<&NotFollowed> {
+        self.global_triggers.as_ref().filter(|g| !g.certain)
     }
 }
 
@@ -432,6 +442,58 @@ fn note_loaded_subscribers(r: &mut ProveResult, entry: &DigestEntryFull, cone: C
     r.obligations.events_raised = raised;
 }
 
+/// ENG-201: says of a final `no` which global triggers of `writes` it did not follow. A `yes` stands
+/// on its witness, and an `unknown` claims nothing. Where one of them certainly runs, the `no` of `root`
+/// is an `unknown`. `between`: for `commit-between`, those of `writes` between its two places
+/// ([`writes_between`]), of which alone "certainly runs" is said. The others leave the exception too: a
+/// subscriber may commit and run A or B itself, whatever path the write is on.
+fn note_global_triggers(
+    r: &mut ProveResult,
+    model: &crate::program::model::workspace::Model,
+    root: &str,
+    writes: &[StoredWrite],
+    between: Option<&[StoredWrite]>,
+    records: &crate::engine::l5::pending_writes::SettledParams<'_>,
+) {
+    if r.answer != ProveAnswer::No {
+        r.obligations.global_triggers = None;
+        return;
+    }
+    // ENG-1104: a record that is temporary whoever calls `root` runs no trigger.
+    let is_stored = |w: &&StoredWrite| w.param.is_none_or(|i| !records.temporary(root, i));
+    let stored =
+        |w: &[StoredWrite]| -> Vec<StoredWrite> { w.iter().filter(is_stored).copied().collect() };
+    let mut global = NotFollowed::of(model, &stored(writes));
+    if let Some(g) = &mut global {
+        g.anywhere = between.is_some();
+        let blockers = global_writes::blockers(model, root, &stored(between.unwrap_or(writes)), g);
+        if !blockers.is_empty() {
+            g.certain = true;
+            r.replace(ProveAnswer::Unknown, Some(sort_blockers(blockers)));
+        }
+    }
+    r.obligations.global_triggers = global;
+}
+
+/// Those of `writes` whose global trigger runs after A returns and before B in the code we read, in one
+/// of `walks` at least.
+pub(super) fn writes_between(
+    model: &crate::program::model::workspace::Model,
+    writes: &[StoredWrite],
+    walks: &[&crate::engine::l5::commit_between::BetweenOut],
+) -> Vec<StoredWrite> {
+    let between = |w: &&StoredWrite| {
+        let (routine, op) = w.at(model);
+        walks.iter().filter(|b| b.b_follows).any(|b| {
+            b.region_sites.contains(&op.id)
+                || b.region_whole.contains(&routine.stable_routine_id)
+                || b.a_route.contains(&op.id)
+                || b.b_ids.contains(&op.id)
+        })
+    };
+    writes.iter().filter(between).copied().collect()
+}
+
 /// What a prove run assumes about code outside the loaded program, weakest
 /// first: strict < loaded-subscribers < closed-world. Each world waives the
 /// open-world rows of the one before it and more.
@@ -500,6 +562,21 @@ pub struct ProveResult {
     pub evidence: Option<Vec<usize>>,
     pub blocked_by: Option<Vec<ProveBlocker>>,
     pub obligations: ProveObligations,
+}
+
+impl ProveResult {
+    /// Another answer in place of this one, with nothing of what this one was shown by or assumed. What
+    /// a checked call assumes (`trap_...`) stays: it is said of an `unknown` too.
+    fn replace(&mut self, answer: ProveAnswer, blocked_by: Option<Vec<ProveBlocker>>) {
+        self.answer = answer;
+        self.evidence = None;
+        self.blocked_by = blocked_by;
+        let o = &mut self.obligations;
+        o.answer_relies_on_world = false;
+        o.flow_assumed.clear();
+        o.relies_on_loaded_subscribers = false;
+        o.events_raised = None;
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -587,6 +664,7 @@ fn compute_obligations(
         trap_assumes_normal_commit: false,
         collected_above: None,
         try_root_refusal: entry.try_root_refusal,
+        global_triggers: None,
     }
 }
 
@@ -2013,11 +2091,7 @@ impl TableQuestions<'_> {
         );
         if asks_only_temporary_tables(self.model, &question) {
             // Nothing is assumed for it either.
-            result.answer = ProveAnswer::No;
-            result.evidence = None;
-            result.blocked_by = None;
-            result.obligations.answer_relies_on_world = false;
-            result.obligations.flow_assumed.clear();
+            result.replace(ProveAnswer::No, None);
         } else {
             note_loaded_subscribers(&mut result, self.entry, self.cone_events);
         }
@@ -2043,6 +2117,9 @@ pub(crate) fn table_answer_value(table: &str, a: &TableAnswer) -> serde_json::Va
     let labels = r.obligations.assumption_labels();
     if !labels.is_empty() {
         v["assumptions"] = serde_json::json!(labels);
+    }
+    if let Some(g) = &r.obligations.global_triggers {
+        v["globalTriggers"] = g.json();
     }
     v
 }
@@ -2106,7 +2183,13 @@ pub(crate) fn table_answers(
         let (mut values, mut lines) = (Vec::new(), Vec::new());
         for t in tables {
             match q.answer(t) {
-                Ok(a) => {
+                Ok(mut a) => {
+                    let asked = ProveQuestion::WritesTable { table: t.clone() };
+                    if !asks_only_temporary_tables(model, &asked) {
+                        let root = &entry.routine_id;
+                        let r = &mut a.result;
+                        note_global_triggers(r, model, root, &entry.stored, None, &records);
+                    }
                     values.push(table_answer_value(t, &a));
                     lines.push(table_answer_human(t, &a));
                 }
@@ -2125,6 +2208,9 @@ pub(crate) fn table_answers(
 pub(crate) fn table_answer_human(table: &str, a: &TableAnswer) -> String {
     let r = &a.result;
     let mut s = format!("writes-table:{table}: {}", r.answer.as_str());
+    if let Some(g) = r.obligations.except_global_triggers() {
+        s.push_str(&format!(", except may via {}", g.words()));
+    }
     let n = r.evidence.as_ref().map_or(0, Vec::len);
     if n > 0 {
         s.push_str(&format!(" ({n} evidence)"));
@@ -3033,7 +3119,9 @@ fn resolved_target(
 /// was taken by the filtered document. 2.32.0 (ENG-78, additive): the coverage reason and
 /// `commit-between` blocker kind `statement-varies-by-build`; 2.31.0 was taken by the filtered document.
 /// Before 2.32.0 was released, ENG-1186 added `base-varies-by-build`, also as both.
-pub const PROVE_SCHEMA_VERSION: &str = "2.32.0";
+/// 2.34.0 (ENG-201, additive): `result.globalTriggers`, the assumption `global-triggers-not-followed` and the
+/// blocker kind `global-trigger-not-followed`; 2.33.0 was taken by the filtered document.
+pub const PROVE_SCHEMA_VERSION: &str = "2.34.0";
 
 /// A filtered prove document's `schemaVersion` (agent-tasks E1, additive:
 /// `payload.filter`, `payload.slice`, slice-shaped evidence rows). An
@@ -3049,7 +3137,8 @@ pub const PROVE_SCHEMA_VERSION: &str = "2.32.0";
 /// 2.29.0: what may be collected, as unfiltered 2.28.0.
 /// 2.31.0: ENG-1126's blocker kind, as unfiltered 2.30.0.
 /// 2.33.0: ENG-78's coverage reason and blocker kind, as unfiltered 2.32.0.
-pub const PROVE_SLICE_SCHEMA_VERSION: &str = "2.33.0";
+/// 2.35.0: ENG-201's additions, as unfiltered 2.34.0.
+pub const PROVE_SLICE_SCHEMA_VERSION: &str = "2.35.0";
 
 /// Build the DocumentEnvelope<"prove", ProvePayload> as a serde_json::Value,
 /// then serialize with serialize_document_value (sorted keys, null-drop, trailing \n).
@@ -3226,6 +3315,9 @@ pub fn project_prove_document(args: ProveDocumentArgs<'_>) -> String {
     let labels = o.assumption_labels();
     if !labels.is_empty() {
         result_obj.insert("assumptions".into(), serde_json::json!(labels));
+    }
+    if let Some(g) = &o.global_triggers {
+        result_obj.insert("globalTriggers".into(), g.json());
     }
     // r3 E2 (additive): the publishers whose loaded subscribers keep a value
     // the evidence (or the answer) rests on, with the subscribers considered.
@@ -4254,6 +4346,7 @@ pub fn format_prove_human(
         paths.map(|p| p.pointers),
         not_checked(question, prove_result),
     ));
+    say_except(&mut lines, &prove_result.obligations);
 
     lines.push(String::new());
     lines.join("\n")
@@ -4603,7 +4696,32 @@ fn assumption_sentences(o: &ProveObligations) -> Vec<String> {
              the loaded ones"
         ));
     }
+    out.extend(o.except_global_triggers().map(|g| {
+        if g.anywhere {
+            "a stored write in this routine, or in what it calls, may run a global trigger \
+             subscriber, which the analysis does not follow; that is not to say that the write is \
+             between A and B"
+        } else {
+            "assumes that no global database trigger its writes may run changes the answer; the \
+             analysis does not follow their subscribers"
+        }
+        .to_string()
+    }));
     out
+}
+
+/// ENG-201: the answer line of a `no` names the global triggers it did not follow, so that nobody
+/// reads it as a firm one.
+fn say_except(lines: &mut [String], o: &ProveObligations) {
+    const NO: &str = "  answer:   no";
+    let Some(g) = o.except_global_triggers() else {
+        return;
+    };
+    for l in lines {
+        if let Some(rest) = l.strip_prefix(NO) {
+            *l = format!("{NO}, except may via {}{rest}", g.words());
+        }
+    }
 }
 
 /// `not_checked`: what the answer leaves out ([`not_checked`]).
@@ -4632,8 +4750,11 @@ fn coverage_lines(
             ws(pointers.map_or(0, |p| p.workspace_open_world))
         ));
     }
+    if let Some(g) = &o.global_triggers {
+        parts.push(g.words());
+    }
     // §8.1 completeness: always with its subject.
-    let mut coverage = if o.coverage_complete {
+    let mut coverage = if o.coverage_complete && o.global_triggers.is_none() {
         "analysis complete".to_string()
     } else {
         "analysis partial".to_string()
@@ -5006,13 +5127,12 @@ impl Job for ProveJob<'_> {
         };
         // ENG-382: the pending-writes callers' question reads the relation's unknown-code
         // facts (`callers_answer`), so it declares `rel`: in a batch, an earlier demand on the
-        // same view would release it otherwise. ENG-1104: so does a table's question.
+        // same view would release it otherwise. ENG-1104, ENG-201: so does every effect question.
         let mut reads = vec![Cell::Det, Cell::L4, Cell::Effects];
         // As `callers_answers` reads it.
-        if (self.callers_question()).is_some_and(|q| {
+        if (self.callers_question()).is_none_or(|q| {
             q != crate::engine::l5::callers_context::CallersQuestion::NonInteractive
-        }) || matches!(asks[..], [ProveQuestion::WritesTable { .. }])
-        {
+        }) {
             reads.push(Cell::Rel);
         }
         Ok(PlanPart {
@@ -5073,12 +5193,11 @@ fn prove_view(cx: &mut ViewCx<'_>, job: &ProveJob<'_>) -> Result<ProveRunResult,
         }
         _ => None,
     };
-    // ENG-1104: a table answer reads the typed edges after the run let the relation go.
-    let edges = matches!(
-        parse_question(question_text),
-        Some(ProveQuestion::WritesTable { .. })
-    )
-    .then(|| std::sync::Arc::clone(cx.view().rel().cone_shared()));
+    // ENG-1104: an effect answer reads the typed edges after the run let the relation go.
+    let edges = job
+        .callers_question()
+        .is_none()
+        .then(|| std::sync::Arc::clone(cx.view().rel().cone_shared()));
     let (diagnostics_json, tx_ctx_map) = finish_default_run(cx, &key);
     if let Some((answer, header)) = callers {
         cx.release(Cell::L4);
@@ -5123,6 +5242,7 @@ fn prove_view(cx: &mut ViewCx<'_>, job: &ProveJob<'_>) -> Result<ProveRunResult,
             trap_assumes_normal_commit: false,
             collected_above: None,
             try_root_refusal: false,
+            global_triggers: None,
         };
         // G42: say WHY there is no answer (an `unknown` with no blocker read
         // like an answer and hid a mistyped id or a missing app-guid prefix):
@@ -5383,7 +5503,7 @@ fn prove_view(cx: &mut ViewCx<'_>, job: &ProveJob<'_>) -> Result<ProveRunResult,
                     resolved,
                     edges
                         .as_deref()
-                        .expect("a writes-table question keeps the edges"),
+                        .expect("an effect question keeps the edges"),
                     std::iter::once(root_id.as_str()),
                 ),
             }
@@ -5464,7 +5584,15 @@ fn prove_view(cx: &mut ViewCx<'_>, job: &ProveJob<'_>) -> Result<ProveRunResult,
         }
         _ => slice_result(entry, &prove_result, s),
     });
-    let prove_result = filtered.unwrap_or(prove_result);
+    let mut prove_result = match filtered {
+        // ENG-201: the unfiltered answer may be a `yes`, which rests on no subscriber.
+        Some(mut r) if r.answer == ProveAnswer::No => {
+            note_loaded_subscribers(&mut r, entry, cone_events);
+            r
+        }
+        Some(r) => r,
+        None => prove_result,
+    };
     // ENG-382 (design §4.2): an endpoint the root does not reach is a usage error only when
     // nothing in the root's cone may reach it (the answer would be `no`).
     if let Some(msg) = slice
@@ -5476,6 +5604,26 @@ fn prove_view(cx: &mut ViewCx<'_>, job: &ProveJob<'_>) -> Result<ProveRunResult,
         && prove_result.answer == ProveAnswer::No
     {
         return Err(msg);
+    }
+    if !always_no && prove_result.answer == ProveAnswer::No {
+        let model = cx.view().model();
+        let root = entry.routine_id.as_str();
+        let edges = edges
+            .as_deref()
+            .expect("an effect question keeps the edges");
+        let records = crate::engine::l5::pending_writes::SettledParams::new(
+            model,
+            edges,
+            std::iter::once(root),
+        );
+        // ENG-762: what runs between only through an arm is in the walk over every edge.
+        let walks = slice.iter().flat_map(|s| [Some(s), s.uncut.as_deref()]);
+        let between: Vec<_> = (walks.flatten())
+            .filter_map(|s| s.between.as_deref())
+            .collect();
+        let between = (!between.is_empty()).then(|| writes_between(model, &entry.stored, &between));
+        let r = &mut prove_result;
+        note_global_triggers(r, model, root, &entry.stored, between.as_deref(), &records);
     }
 
     // W2-6: the human answer's paths read the model's names (and, W2-7, the
@@ -5615,7 +5763,7 @@ fn prove_view(cx: &mut ViewCx<'_>, job: &ProveJob<'_>) -> Result<ProveRunResult,
         &prove_result,
         Some(&pointers),
     ));
-    let row = serde_json::json!({
+    let mut row = serde_json::json!({
         "routine": summary["routine"],
         "selector": hc.selector,
         "stableId": root_id,
@@ -5623,6 +5771,11 @@ fn prove_view(cx: &mut ViewCx<'_>, job: &ProveJob<'_>) -> Result<ProveRunResult,
         "answer": prove_result.answer.as_str(),
         "filter": summary.get("filter").cloned(),
     });
+    // ENG-201: `answer` alone reads as a firm `no`.
+    if let Some(g) = &prove_result.obligations.global_triggers {
+        summary["globalTriggers"] = g.json();
+        row["globalTriggers"] = g.json();
+    }
     let summary = crate::engine::result_index::with_index(summary, "", "", vec![row]);
     Ok(ProveRunResult {
         json_text,
@@ -6065,6 +6218,7 @@ fn format_prove_slice_human(
         Some(paths.pointers),
         not_checked(question, result),
     ));
+    say_except(&mut lines, &result.obligations);
     lines.push(String::new());
     lines.join("\n")
 }
@@ -6631,6 +6785,7 @@ mod tests {
             lost_unsaid: None,
             ops_run: Default::default(),
             row_changed_by: Vec::new(),
+            stored: Default::default(),
         }
     }
 

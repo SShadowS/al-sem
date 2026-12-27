@@ -204,6 +204,10 @@ const NOT_SWITCHES: &[(&[&str], &str)] = &[
         "TLS-449: where the private CDO goldens store is, not a rewrite switch",
     ),
     (
+        &["BCAPPS"],
+        "ENG-201: a checkout of Microsoft's source, read by an ignored test",
+    ),
+    (
         &[
             "PATH",
             "HOME",

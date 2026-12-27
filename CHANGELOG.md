@@ -60,7 +60,8 @@ exit code 2 (ENG-268). A build that reads the violations of `policy check` can f
 - `digest`, `query effects`: what only a configured workflow does has left `effects` and is in the new list
   `conditional`. Read both (ENG-762).
 - `prove`: a `no` can carry a condition in a key of its own, so `result.answer` alone is not enough: `notChecked` and
-  `assumesNoCollectorAbove` or `collectedAbove` (`throws-error`), `clientUserOnly`, `assumedCommitsNotIgnored`, and
+  `assumesNoCollectorAbove` or `collectedAbove` (`throws-error`), `clientUserOnly`, `assumedCommitsNotIgnored`,
+  `globalTriggers` (ENG-201: what a global trigger runs is left out), and
   `assumedUnseenCode` with kinds such as `unloaded-app-opens-page` and `collects-errors-further-up` (a loaded
   procedure collects the error if the user came to the page from there).
 - `prove`: more answers are `unknown`, with new kinds of blocker such as `configured-dispatch` and
@@ -73,9 +74,9 @@ exit code 2 (ENG-268). A build that reads the violations of `policy check` can f
 | Document | alsem 3.1.0 | now |
 |---|---|---|
 | `analyze` / with `--with-evidence` | 1.0.0 / 2.0.0 | **3.0.0 / 3.1.0** |
-| `prove` / with a filter | 2.11.0 / 2.12.0 | 2.32.0 / 2.33.0 |
+| `prove` / with a filter | 2.11.0 / 2.12.0 | 2.34.0 / 2.35.0 |
 | `query` (`--schema 4`, `3`) | 5.0.0 (4.0.0, 3.12.0) | 5.2.0 (4.3.0, 3.16.0) |
-| `digest` (`--schema 4`, `3`, `2`) | 5.0.0 (4.0.0, 3.3.0, 2.3.0) | 5.2.0 (4.3.0, 3.6.0, 2.6.0) |
+| `digest` (`--schema 4`, `3`, `2`) | 5.0.0 (4.0.0, 3.3.0, 2.3.0) | 5.3.0 (4.4.0, 3.7.0, 2.6.0) |
 | `explain` | `al-sem.explain/4` | `al-sem.explain/5` |
 | `fingerprint --routine` | 2.0.0 | 2.1.0 |
 | snapshot file (`payload.snapshotSchemaVersion`) | 5 | 6 (5 is still read) |
@@ -107,6 +108,22 @@ line says so where it was not asked, or where it answered right.
   (ENG-1133; only the first case was asked of 3.1.0).
 - A procedure of your own that is called without parentheses and whose result is read further, such as `Names.Count`,
   is not followed (ENG-676).
+- `no, except may via global trigger` is such a `no` too: in the JSON `answer` is `no`, and `globalTriggers`,
+  `assumptions` and `scope.analysis` say that it is not firm.
+  An app can make the change log always log further tables (event `OnAfterIsAlwaysLoggedTable`). `prove` doesn't read
+  that, so a write to such a table gets this `no`, not `unknown` (ENG-201).
+- An app that isn't loaded at all, for instance because its package is missing, may turn global triggers on too. The
+  `no` then doesn't say so: it names only `loaded-subscribers` in `assumptions`, that is, no subscribers but the loaded
+  ones (ENG-201).
+- `commit-between` says `no, except may via global trigger`, and not `unknown`, when the second place follows the first
+  only in the next round (a loop around both, or a routine that calls itself), or when the two stand in two subscribers
+  of one event. It does so even when a write between them certainly runs a global trigger, if the routine commits nowhere
+  (ENG-201).
+- `commit-between`: if the routine calls code that al-sem can't read or follow before A or after B, the exception about
+  global trigger subscribers can be missing from the `no` (ENG-1198).
+- `commit-between` can say a WRONG `no` when a call that al-sem can't follow stands anywhere but between A and B: before
+  A, after B, or on a path that ends before B, such as `if X then begin Missing.DoIt(); exit; end;`. That code may run A,
+  commit and run B itself (ENG-1198).
 - A call in the second index of an array, such as `M[1, SaveAll()]`, is not followed (ENG-1136).
 - A procedure, receiver or overload that an `#if` picks counts as called in one build only (ENG-1137). So
   `callers-intercept-errors` can say `no` for what a codeunit runs when a caller starts it with a checked `Codeunit.Run`
@@ -352,6 +369,45 @@ table 50100 T
   `page 50101 X` / `#endif`).
 - For such a file some firm `yes` and `no` become `unknown`.
 - `alsem impact` builds its stored data again once (`SUMMARY_SCHEMA`).
+
+### Fixed (ENG-201: `prove`'s `no` left out what a global trigger runs)
+
+Business Central raises global triggers (`OnDatabaseInsert`, `OnDatabaseModify`, `OnDatabaseDelete`,
+`OnDatabaseRename`) for a stored write on every table that a subscriber turned them on for. Microsoft's change log works
+this way. `prove` didn't follow those subscribers and didn't say so.
+
+- **Such a `no` now reads `no, except may via global trigger: 1 subscriber not followed`.** This applies to the
+  questions about what a routine does (`may-commit`, `commits-on-success-path`, `writes-table`, `publishes-event`,
+  `reaches-ui`, `throws-error`, `commit-between`), and to `--writes-table` of `explain` and `digest`. `yes` and
+  `unknown` stay as they were.
+- **What to do with it:** look in Change Log Setup whether the table is logged there. If it is, or if another app turns
+  the trigger on for it, the subscribers named by `alsem events table <workspace> --table <table>` run too.
+- **A loaded app without source counts as one that may turn a table on:** its symbols don't show local subscribers. The
+  text then says `those of Base Application not readable`. An app that isn't loaded at all isn't counted (see the known
+  limits).
+- **In the JSON** `answer` stays `no`; `result.globalTriggers` holds `followed: false`, the number of `subscribers`
+  found, and `notSearchedAppIds` when an app could not be read. `assumptions` holds `global-triggers-not-followed`, and
+  `scope.analysis` is `partial`.
+- A `no` stays as firm as before when the routine makes no stored write: none at all, only on temporary records, only
+  with `Truncate` (it runs no global trigger), or only behind a condition that never holds.
+- **For `commit-between` every stored write of the routine and of what it calls leaves the exception**, also one before
+  the first place, after the second or on a path that ends early: its subscriber may commit and run one of the two places
+  itself. The text says only that such a write may run a global trigger subscriber, not that it is between the two.
+- **The answer is `unknown`, not `no`, when the global trigger certainly runs** (for `commit-between`: where al-sem
+  can place the write between the two; the known limits say where it can't). That is so when the loaded code turns it on
+  for the written table without a condition, and for the tables that Microsoft's change log always logs, whatever
+  Change Log Setup says: `User`, `User Property`, `Access Control`, the permission set tables, `Plan`, `User Plan`, the
+  change log's own setup tables and `Field Monitoring Setup`; from Base Application 29.0 on also the financial report
+  tables. The reason `global-trigger-not-followed` names the table, the operation and the first place, and
+  `result.globalTriggers` stands beside it. The list was read from Base Application 28.1 and 29.0 (codeunits
+  `Change Log Management` and `Financial Report Auditing`); with an older one these tables keep `no, except`.
+- Code that runs only while its app is installed or upgraded keeps `no, except` for Microsoft's always-logged tables:
+  the change log logs nothing then.
+- A `no` of `commit-between`, or of a question with a filter such as `--site`, now lists `loaded-subscribers` in
+  `assumptions` whenever it rests on it. Before, it was missing when the answer without the filter was `yes` or
+  `unknown`.
+
+Document versions: `prove` 2.34.0, filtered 2.35.0, `digest` 5.3.0 (`--schema 4`: 4.4.0, `--schema 3`: 3.7.0).
 
 ### Fixed (ENG-1160, ENG-78: an `#if` inside a statement no longer gives a wrong `no`)
 

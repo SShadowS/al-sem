@@ -1432,6 +1432,8 @@ pub struct DigestEntryFull {
     pub(crate) ops_run: crate::engine::l5::literal_reach::OpsRun,
     /// ENG-1126 ([`UnresolvedCone::row_changed_by`]).
     pub(crate) row_changed_by: Vec<String>,
+    /// ENG-201 ([`UnresolvedCone::stored`]).
+    pub(crate) stored: Vec<crate::engine::l5::global_writes::StoredWrite>,
 }
 
 /// ENG-09: how a human output names a checked run's own commit, whose anchor
@@ -1895,6 +1897,8 @@ pub struct UnresolvedCone {
     /// ENG-78: the statements in the cone with an `#if` inside (`ws:src/a.al:12`), sorted, the first of
     /// each routine.
     pub varying: Vec<String>,
+    /// ENG-201: the cone's writes that a global trigger may run on. Empty off prove's plan.
+    pub(crate) stored: Vec<crate::engine::l5::global_writes::StoredWrite>,
 }
 
 /// ENG-78: the coverage reason [`STATEMENT_VARIES_BY_BUILD`] with its places (at most three, then how
@@ -2339,6 +2343,8 @@ pub(crate) struct FinishCx<'t> {
     row_changed_by: Vec<(&'t str, &'t str)>,
     /// ENG-78: the routines with an `#if` inside a statement.
     varying: Vec<&'t ModelRoutine>,
+    /// ENG-201 ([`crate::engine::l5::global_writes::writers`]).
+    writers: HashMap<&'t str, Vec<u32>>,
     /// The model the tree was built from: the call sites of the cone items
     /// the tree holds no evidence for ([`FinishCx::site_of`]).
     model: &'t Model,
@@ -2423,6 +2429,10 @@ impl<'t> FinishCx<'t> {
             varying: (model.workspace.routines.iter())
                 .filter(|r| r.varying_line.is_some())
                 .collect(),
+            writers: match gaps_in_cone {
+                true => crate::engine::l5::global_writes::writers(model),
+                false => HashMap::new(),
+            },
             model,
             rows_by_stable: std::sync::OnceLock::new(),
             cone_indexes: std::sync::OnceLock::new(),
@@ -2584,6 +2594,14 @@ impl<'t> FinishCx<'t> {
                                     .collect::<BTreeSet<_>>()
                                     .into_iter()
                                     .collect(),
+                                stored: crate::engine::l5::global_writes::stored_writes(
+                                    self.model,
+                                    tree,
+                                    &self.writers,
+                                    r,
+                                    c.visited_ids.iter().map(String::as_str),
+                                    own.map_or(&Default::default(), |e| &e.ops_run),
+                                ),
                                 items: c.items,
                                 traversal: c.traversal,
                             },
@@ -3762,6 +3780,7 @@ pub fn run_digest_query_full_from_entries(
                 lost_unsaid: None,
                 ops_run: Default::default(),
                 row_changed_by: Vec::new(),
+                stored: Default::default(),
             });
             continue;
         }
@@ -4109,6 +4128,7 @@ pub fn run_digest_query_full_from_entries(
             lost_unsaid,
             ops_run,
             row_changed_by: cone.row_changed_by,
+            stored: cone.stored,
         });
     }
 
@@ -4929,6 +4949,7 @@ pub fn project_digest_document(
     // `refutableGuarantees` (the labels valid for refutation, written only
     // when one is; a label not listed is descriptive only), and the summary
     // row's `guaranteeLabels`.
+    // 3.7.0 (ENG-201, additive): a table answer's `globalTriggers` (`--writes-table`).
     // 3.6.0 / 2.6.0 (ENG-345): an entry's `summary.errorsForSomeValues`, not in `kinds.errors`;
     // `moreSitesForSomeValues` (3.6.0) and a summary row's `effectCountsForSomeValues`.
     // 3.5.0 / 2.5.0 (ENG-1068, additive): a `dependencies.apps[]` row's `reason`.
@@ -4938,7 +4959,7 @@ pub fn project_digest_document(
     let table_answers = v3.as_ref().map(|v| v.table_answers);
     env.insert(
         "schemaVersion".into(),
-        if v3.is_some() { "3.6.0" } else { "2.6.0" }.into(),
+        if v3.is_some() { "3.7.0" } else { "2.6.0" }.into(),
     );
 
     // The block goes in after the null drop, so its `ratio: null` survives; the
@@ -7208,6 +7229,7 @@ pub(crate) mod tests {
             lost_unsaid: None,
             ops_run: Default::default(),
             row_changed_by: Vec::new(),
+            stored: Default::default(),
         }
     }
 

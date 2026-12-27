@@ -345,6 +345,12 @@ pub(crate) fn root_kind_mask(shape: &RootShape<'_>) -> u16 {
     set
 }
 
+/// Whether `routine` of `object` is a trigger the platform runs when the app is installed or upgraded.
+pub(crate) fn is_setup_trigger(routine: &ModelRoutine, object: &ModelObject) -> bool {
+    let setup = |k: &String| k == "install-codeunit" || k == "upgrade-codeunit";
+    kinds_for(routine, object).iter().any(setup)
+}
+
 /// Compute the set of RootKinds a routine qualifies for, purely from its
 /// structural shape + the host object's declared metadata. Mirrors `kindsFor`.
 fn kinds_for(routine: &ModelRoutine, object: &ModelObject) -> Vec<String> {

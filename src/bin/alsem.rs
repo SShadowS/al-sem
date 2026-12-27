@@ -1410,7 +1410,13 @@ struct ProveCli {
     /// `Telemetry Logger`, registered by subscribers). An answer that holds
     /// only under that carries `assumptions: ["loaded-subscribers"]`, and
     /// `"page-user-actions-not-followed"` too when the code opens a page: what
-    /// a user then does on the page is not followed.
+    /// a user then does on the page is not followed. A `no` with
+    /// `"global-triggers-not-followed"` leaves out what a stored write runs
+    /// through a global trigger (`OnDatabaseInsert`, ...), such as the change
+    /// log: look in Change Log Setup whether the table is logged there. For
+    /// `commit-between` that write may stand anywhere in the routine or in what
+    /// it calls. Where such a trigger certainly runs, the answer is `unknown`
+    /// (for `commit-between`: where it runs between A and B).
     #[arg(long = "closed-world", default_value_t = false)]
     closed_world: bool,
 
@@ -1461,6 +1467,11 @@ struct ProveCli {
     /// tail, a 1-based line, an optional 1-based column; a call or record
     /// operation). The question: can a COMMIT that ends the caller's
     /// transaction run after A returns and before the next run of B?
+    /// Known limits: where the routine calls code al-sem can't read or follow
+    /// before A, after B, or on a path that ends before B, a `no` can be WRONG:
+    /// it holds for the code between A and B, but doesn't count that this code
+    /// may itself run A, a COMMIT and B. The note about global triggers can be
+    /// missing there too.
     #[arg(long, value_name = "FILE:LINE[:COL]")]
     after: Option<String>,
 

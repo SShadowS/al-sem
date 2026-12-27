@@ -4954,11 +4954,17 @@ mod tests {
             .expect("disk");
             let inline = assemble_and_resolve_inline_program(&files, guid);
             // The same ledger in the table-event inventory: the workspace app misses a
-            // dependency exactly when it must warn (ENG-758). Compared as the inline model has it.
+            // dependency exactly when it must warn (ENG-758), and has its manifest's name and version
+            // (ENG-201). Compared as the inline model has it.
             let events = std::sync::Arc::make_mut(&mut disk.events);
+            let inline_app = &inline.events.table_events.as_ref().expect("inventory").apps[0];
             for a in &mut events.table_events.as_mut().expect("inventory").apps {
                 if a.guid.eq_ignore_ascii_case(guid) {
                     assert_eq!(a.dependency_missing, must_warn, "{}", ws.display());
+                    assert_eq!(manifest["name"], a.name.as_str(), "{}", ws.display());
+                    assert_eq!(manifest["version"], a.version.as_str(), "{}", ws.display());
+                    a.name.clone_from(&inline_app.name);
+                    a.version.clone_from(&inline_app.version);
                 }
                 a.dependency_missing = false;
             }
