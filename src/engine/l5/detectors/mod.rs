@@ -2071,9 +2071,9 @@ fn copy_source_may_filter(
 ///   call that RESOLVED to a procedure defined on the receiver's own table,
 ///   and that table method's NET effect on its implicit self record is
 ///   "filtered" (bare `SetRange(...)` in a table method filters the implicit
-///   self, which aliases the caller's receiver — e.g. CDO's
-///   `LineReport.SetEMailTemplateLineFilter(Rec); LineReport.DeleteAll();`,
-///   where the by-VALUE argument only supplies the filter VALUES).
+///   self, which aliases the caller's receiver — e.g.
+///   `Seat.Free(); Seat.DeleteAll();`; a by-VALUE argument only supplies
+///   the filter VALUES).
 /// - Page selection (G-17b): `CurrPage.SetSelectionFilter(<var>)` — the
 ///   platform builtin that copies the page's row selection onto the argument
 ///   record as filters.

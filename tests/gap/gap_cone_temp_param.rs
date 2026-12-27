@@ -7,10 +7,8 @@
 //! substitutes that at each call edge (`substitute_pd_temp_state`). The
 //! capability cone did not: it copied the callee's fact up unchanged, so
 //! `writes_physical_tables_of(caller)` — what d8/d43/d44/d45/d50 read — counted
-//! a write into the caller's `temporary` record as a physical table write. On
-//! CDO that produced three false d45 findings once `Page.Run` correctly reached
-//! `OnOpenPage`, whose page-global `temporary` records go by `var` into
-//! `GetUpgradeData`.
+//! a write into the caller's `temporary` record as a physical table write. That
+//! gave false d45 findings for a page's global `temporary` record.
 //!
 //! Every case reads the cone of the CALLER (the callee's own physical set is
 //! unchanged: its param could be physical from another caller).
@@ -167,19 +165,16 @@ codeunit 50111 "CT Callers"
 "#;
 
 const PAGES: &str = r#"
-page 50120 "CT Upgrade Page"
+page 50120 "CT Scratch Page"
 {
-    PageType = Card;
-
-    trigger OnOpenPage()
     var
-        Writer: Codeunit "CT Writer";
+        Scratch: Record "CT One" temporary;
+        Unit: Codeunit "CT Writer";
+
+    trigger OnClosePage()
     begin
-        Writer.WriteOne(TempOne);
+        Unit.Forward(Scratch);
     end;
-
-    var
-        TempOne: Record "CT One" temporary;
 }
 
 page 50121 "CT Temp Source Page"
@@ -316,11 +311,10 @@ fn object_global_temp_record_by_var_is_not_physical() {
 }
 
 #[test]
-fn page_global_temp_record_from_onopenpage_is_not_physical() {
-    // The CDO shape (page "CDO Assist. Aut. Statement Upg", OnOpenPage).
+fn page_global_temp_record_from_a_page_trigger_is_not_physical() {
     let r = resolve();
     assert_eq!(
-        physical_writes(&r, "CT Upgrade Page", "OnOpenPage"),
+        physical_writes(&r, "CT Scratch Page", "OnClosePage"),
         Vec::<String>::new()
     );
 }

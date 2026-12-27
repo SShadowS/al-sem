@@ -14,7 +14,7 @@ use crate::engine::l5::digest_cli::{
 use crate::engine::l5::prove::ProveQuestion;
 use crate::engine::l5::snapshot::CapabilitySnapshot;
 
-/// `Lost` writes the log only if `R` holds a Doc, after `Relate` lost its table. `Kept` never
+/// `Lost` writes the log only if `R` holds a Doc, after `Browse` lost its table. `Kept` never
 /// loses it. Nothing calls `NeverCalled`, which has a check of its own.
 const SOURCE: &str = r#"table 50101 "LU Entry" { fields { field(1; K; Integer) { } } }
 table 50102 "LU Doc" { fields { field(1; K; Integer) { } } }
@@ -27,7 +27,7 @@ codeunit 50110 "LU Lost"
         R: RecordRef;
     begin
         R.GetTable(Entry);
-        Relate(R);
+        Browse(R);
         LogDoc(R);
     end;
 
@@ -49,23 +49,14 @@ codeunit 50110 "LU Lost"
         Log.Delete();
     end;
 
-    local procedure Relate(var F: RecordRef)
-    var
-        M: RecordRef;
-        N: Integer;
+    local procedure Browse(var F: RecordRef)
     begin
-        M.Open(N);
-        SetLink(M, 1, F, 1);
+        AnyRows(F);
     end;
 
-    local procedure SetLink(var M: RecordRef; I: Integer; var F: RecordRef; J: Integer)
-    var
-        P: FieldRef;
-        Q: FieldRef;
+    local procedure AnyRows(var F: RecordRef)
     begin
-        P := M.Field(I);
-        Q := F.Field(J);
-        P.SetRange(Q.Value());
+        if F.IsEmpty() then;
     end;
 
     local procedure LogDoc(var F: RecordRef)

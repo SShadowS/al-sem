@@ -730,8 +730,7 @@ fn a_validate_whose_validation_writes_an_unloaded_record_is_reported() {
 /// The validated table is a dependency's, shipped with source: in the default (cross-app) mode its OnValidate is
 /// a model routine with its edge, so the write is seen; `--single-app` has no dependency body and stays silent.
 /// Discrimination (2026-12-08): `validate_write_path` skipping routes to dependency routines drops `DepDirect`
-/// (red); restored, green. CDO and DO have 0 such sites (before-after 371418897 -> 65657306e), so this test is
-/// the only proof the rule reaches dependency tables.
+/// (red); restored, green. This test is the only proof the rule reaches dependency tables.
 #[test]
 fn a_dependency_fields_validation_that_writes_is_seen_cross_app() {
     let t = tempfile::tempdir().unwrap();

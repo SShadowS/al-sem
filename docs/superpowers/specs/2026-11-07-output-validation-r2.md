@@ -534,14 +534,14 @@ block), `src/engine/impact/cache.rs`.
 **Current:**
 ```
 answer: run first (app "<test app>"): codeunits <id>|<id>|… — a superset: whole codeunits, for the <n> selected test procedures on a local path; then the whole suite (…)
-  Codeunit <id> CDO Variant Setup UI Tests: <n> tests; first [local] <h> hops (…; via Page "CDO E-Mail Template Card" → Page "CDO E-MailTemplateMergeFields" → Table "CDO E-Mail Template MergeField"."Get Field From"::OnValidate); this witness requires UI navigation; invocation of the action is not established
+  Codeunit <id> <test codeunit>: <n> tests; first [local] <h> hops (…; via Page "CDO E-Mail Template Card" → Page "CDO E-MailTemplateMergeFields" → Table "CDO E-Mail Template MergeField"."Get Field From"::OnValidate); this witness requires UI navigation; invocation of the action is not established
 ```
 
 **New:**
 ```
 answer: no modeled code-call witness in the selected scope; <n> tests reach this trigger by UI navigation only (each opens a page on the field's table; whether the page shows or edits the field is not established) — candidates: codeunits <id>|<id>|… (a superset: whole codeunits); then the whole suite (selection incomplete: unresolved-test-calls)
 tests on a local path: <n> tests in <n> codeunits — by relation: code none, UI navigation <n>
-  Codeunit <id> CDO Variant Setup UI Tests: <n> tests; first [local, UI navigation] <h> hops (…)
+  Codeunit <id> <test codeunit>: <n> tests; first [local, UI navigation] <h> hops (…)
 ```
 Rules:
 - The headline states the split by relation whenever any selected test is navigation-only. When

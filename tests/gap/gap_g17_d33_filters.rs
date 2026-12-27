@@ -1,12 +1,10 @@
 //! Gap G-17 (docs/engine-gaps.md): d33 still misses some one-hop filters +
 //! the page row-selection filter.
 //!
-//! (a) The real-world G-3 miss: the filter helper is a procedure defined ON
-//! THE RECEIVER'S TABLE, called as `LineReport.SetLineFilter(Rec)` — the
-//! by-value argument is only the FILTER-VALUE SOURCE; the helper filters its
-//! own implicit self record (bare `SetRange(...)` in the table method body),
-//! which aliases the caller's receiver. G-3's by-`var`-argument summary can
-//! never match this shape, so `LineReport.DeleteAll()` after it falsely fired.
+//! (a) A procedure of the RECEIVER'S TABLE may set the filter: `Seat.Free()`
+//! filters the table's implicit self record (a bare `SetFilter(...)` in the
+//! method body), which is the caller's receiver. G-3's by-`var`-argument summary
+//! can never match this shape, so `Seat.DeleteAll()` after it falsely fired.
 //!
 //! (b) `CurrPage.SetSelectionFilter(Rec)` — the platform builtin that copies
 //! the page's row selection onto the argument record as filters — was not
@@ -28,9 +26,14 @@ use al_sem::program::model::program_calls::assemble_and_resolve_inline_program_d
 
 const APP_GUID: &str = "11111111-0000-0000-0000-000000g17abc";
 
-/// Run d33 over an inline workspace and return all emitted findings.
-fn run_g17_detector(files: &[(String, String)]) -> Vec<Finding> {
-    let resolved = assemble_and_resolve_inline_program_default(files, APP_GUID);
+/// Run d33 over the two tables and one more object, and return all emitted findings.
+fn run_g17_detector(object: &str) -> Vec<Finding> {
+    let files = [
+        ("src/G17Room.al".to_string(), ROOM_SRC.to_string()),
+        ("src/G17Seat.al".to_string(), SEAT_SRC.to_string()),
+        ("src/G17Object.al".to_string(), object.to_string()),
+    ];
+    let resolved = assemble_and_resolve_inline_program_default(&files, APP_GUID);
     let detectors: Vec<_> = registered_detectors()
         .into_iter()
         .filter(|d| d.name == "d33-unfiltered-bulk-write")
@@ -39,137 +42,117 @@ fn run_g17_detector(files: &[(String, String)]) -> Vec<Finding> {
     run_detectors(&resolved, &detectors).findings
 }
 
-fn al(name: &str, body: &str) -> (String, String) {
-    (format!("src/{name}.al"), body.to_string())
+/// Whether d33 names `what` (a routine or a record variable).
+fn fires_on(findings: &[Finding], what: &str) -> bool {
+    findings
+        .iter()
+        .any(|f| f.detector == "d33-unfiltered-bulk-write" && f.root_cause.contains(what))
 }
 
-/// The "template line" table — the filter-VALUE source record.
-const TEMPLATE_LINE_SRC: &str = r#"
-table 50170 "G17 Template Line"
+const ROOM_SRC: &str = r#"
+table 50170 "G17 Room"
 {
     fields
     {
-        field(1; "Template Code"; Code[20]) { }
-        field(2; "Language Code"; Code[10]) { }
-        field(3; "Line No."; Integer) { }
+        field(1; Number; Integer) { }
+        field(2; Closed; Boolean) { }
     }
-    keys { key(PK; "Template Code", "Language Code", "Line No.") { } }
+    keys { key(PK; Number) { } }
 }
 "#;
 
-/// The "line report" table with the in-source filter helper defined ON the
-/// table itself: a by-VALUE argument supplies the filter values; the bare
-/// `SetRange(...)` calls filter the implicit self record (the mirror of CDO's
-/// `SetEMailTemplateLineFilter` / `SetTemplateFilter` / `SetMergeFieldFilter`).
-const LINE_REPORT_SRC: &str = r#"
-table 50171 "G17 Line Report"
+/// The table whose own methods set, skip or lift a filter on their implicit self record.
+const SEAT_SRC: &str = r#"
+table 50171 "G17 Seat"
 {
     fields
     {
-        field(1; "Template Code"; Code[20]) { }
-        field(2; "Language Code"; Code[10]) { }
-        field(3; Sequence; Integer) { }
+        field(1; Id; Guid) { }
+        field(2; Guest; Text[80]) { }
     }
-    keys { key(PK; "Template Code", "Language Code", Sequence) { } }
+    keys { key(PK; Id) { } }
 
-    procedure SetLineFilter(TemplateLine: Record "G17 Template Line")
+    procedure Free()
     begin
-        SetRange("Template Code", TemplateLine."Template Code");
-        SetRange("Language Code", TemplateLine."Language Code");
+        SetFilter(Guest, '=%1', '');
     end;
 
-    procedure InspectLines(TemplateLine: Record "G17 Template Line")
+    procedure HowMany(): Integer
     begin
-        if FindFirst() then;
+        exit(Count());
     end;
 
-    procedure FilterThenReset(TemplateLine: Record "G17 Template Line")
+    procedure FreeForAMoment()
     begin
-        SetRange("Template Code", TemplateLine."Template Code");
+        SetFilter(Guest, '=%1', '');
         Reset();
     end;
 }
 "#;
 
-// --- Suppression (a): receiver-method filter helper before the bulk write -------
+// --- Suppression (a): a method of the receiver's table filters it ---------------
 
-/// The real-world G-3 miss (`LineReport.SetLineFilter(Rec);
-/// LineReport.DeleteAll();`): the helper is defined ON the receiver's
-/// table and filters its implicit self record. The receiver IS filtered — NO d33.
+/// `Free` filters its implicit self record, so the receiver IS filtered at the
+/// `DeleteAll` — NO d33.
 #[test]
 fn receiver_table_method_filter_suppresses_d33() {
-    let caller_src = r#"
-table 50172 "G17 Caller Line"
+    let findings = run_g17_detector(
+        r#"
+codeunit 50172 "G17 Cleaner"
 {
-    fields
-    {
-        field(1; "Template Code"; Code[20]) { }
-        field(2; "Language Code"; Code[10]) { }
-        field(3; "Line No."; Integer) { }
-    }
-    keys { key(PK; "Template Code", "Language Code", "Line No.") { } }
-
-    trigger OnDelete()
+    procedure RemoveFreeSeats()
     var
-        TemplateLine: Record "G17 Template Line";
-        LineReport: Record "G17 Line Report";
+        Seat: Record "G17 Seat";
     begin
-        LineReport.SetLineFilter(TemplateLine);
-        LineReport.DeleteAll();
+        Seat.Free();
+        Seat.DeleteAll();
     end;
 }
-"#;
-    let findings = run_g17_detector(&[
-        al("G17TemplateLine", TEMPLATE_LINE_SRC),
-        al("G17LineReport", LINE_REPORT_SRC),
-        al("G17CallerLine", caller_src),
-    ]);
+"#,
+    );
     assert!(
-        !findings.iter().any(|f| f.root_cause.contains("LineReport")),
-        "a receiver-table filter method (`LineReport.SetLineFilter(..)`) filters the \
-         receiver's implicit self record before the DeleteAll — d33 must not fire on \
-         LineReport. findings: {findings:#?}"
+        !fires_on(&findings, "Seat"),
+        "`Seat.Free()` filters the receiver's implicit self record before the DeleteAll — \
+         d33 must not fire on Seat. findings: {findings:#?}"
     );
 }
 
 // --- Suppression (b): CurrPage.SetSelectionFilter before the bulk write ---------
 
-/// `CurrPage.SetSelectionFilter(Hdr)` copies the page's row selection onto
-/// `Hdr` as filters — the subsequent `Hdr.ModifyAll(..)` is scoped to the
+/// `CurrPage.SetSelectionFilter(Room)` copies the page's row selection onto
+/// `Room` as filters — the subsequent `Room.ModifyAll(..)` is scoped to the
 /// selected rows. NO d33.
 #[test]
 fn currpage_setselectionfilter_suppresses_d33() {
-    let page_src = r#"
-page 50173 "G17 Template Lines"
+    let findings = run_g17_detector(
+        r#"
+page 50173 "G17 Rooms"
 {
     PageType = List;
-    SourceTable = "G17 Template Line";
+    SourceTable = "G17 Room";
 
     actions
     {
         area(Processing)
         {
-            action(ClearSelected)
+            action(CloseThem)
             {
                 trigger OnAction()
                 var
-                    TemplateLine: Record "G17 Template Line";
+                    Room: Record "G17 Room";
                 begin
-                    CurrPage.SetSelectionFilter(TemplateLine);
-                    TemplateLine.ModifyAll("Line No.", 0);
+                    CurrPage.SetSelectionFilter(Room);
+                    Room.ModifyAll(Closed, true);
                 end;
             }
         }
     }
 }
-"#;
-    let findings = run_g17_detector(&[
-        al("G17TemplateLine", TEMPLATE_LINE_SRC),
-        al("G17TemplateLines", page_src),
-    ]);
+"#,
+    );
     assert!(
         findings.is_empty(),
-        "CurrPage.SetSelectionFilter(TemplateLine) scopes the ModifyAll to the user's \
+        "CurrPage.SetSelectionFilter(Room) scopes the ModifyAll to the user's \
          selected rows — d33 must not fire. findings: {findings:#?}"
     );
 }
@@ -180,60 +163,47 @@ page 50173 "G17 Template Lines"
 /// (suppression-direction guard).
 #[test]
 fn control_no_filter_still_fires() {
-    let cu_src = r#"
+    let findings = run_g17_detector(
+        r#"
 codeunit 50174 "G17 NoFilter"
 {
     procedure DeleteBlind()
     var
-        LineReport: Record "G17 Line Report";
+        Seat: Record "G17 Seat";
     begin
-        LineReport.DeleteAll();
+        Seat.DeleteAll();
     end;
 }
-"#;
-    let findings = run_g17_detector(&[
-        al("G17TemplateLine", TEMPLATE_LINE_SRC),
-        al("G17LineReport", LINE_REPORT_SRC),
-        al("G17NoFilter", cu_src),
-    ]);
+"#,
+    );
     assert!(
-        findings
-            .iter()
-            .any(|f| f.detector == "d33-unfiltered-bulk-write"
-                && f.root_cause.contains("DeleteBlind")),
+        fires_on(&findings, "DeleteBlind"),
         "d33 must still fire on DeleteAll with no prior filter. findings: {findings:#?}"
     );
 }
 
 // --- CONTROL: receiver method that does NOT filter its self record still fires ---
 
-/// The receiver method only READS the record (`FindFirst`) — it leaves no
+/// The receiver method only READS the record (`Count`) — it leaves no
 /// filter on the receiver. d33 must STILL fire.
 #[test]
 fn control_non_filtering_receiver_method_still_fires() {
-    let cu_src = r#"
+    let findings = run_g17_detector(
+        r#"
 codeunit 50175 "G17 NonFiltering"
 {
-    procedure DeleteAfterInspect()
+    procedure DeleteAfterCount()
     var
-        TemplateLine: Record "G17 Template Line";
-        LineReport: Record "G17 Line Report";
+        Seat: Record "G17 Seat";
     begin
-        LineReport.InspectLines(TemplateLine);
-        LineReport.DeleteAll();
+        if Seat.HowMany() > 0 then
+            Seat.DeleteAll();
     end;
 }
-"#;
-    let findings = run_g17_detector(&[
-        al("G17TemplateLine", TEMPLATE_LINE_SRC),
-        al("G17LineReport", LINE_REPORT_SRC),
-        al("G17NonFiltering", cu_src),
-    ]);
+"#,
+    );
     assert!(
-        findings
-            .iter()
-            .any(|f| f.detector == "d33-unfiltered-bulk-write"
-                && f.root_cause.contains("DeleteAfterInspect")),
+        fires_on(&findings, "DeleteAfterCount"),
         "d33 must still fire when the receiver method never filters its self record. \
          findings: {findings:#?}"
     );
@@ -245,29 +215,22 @@ codeunit 50175 "G17 NonFiltering"
 /// effect leaves the receiver unfiltered. d33 must STILL fire.
 #[test]
 fn control_receiver_method_filter_then_reset_still_fires() {
-    let cu_src = r#"
+    let findings = run_g17_detector(
+        r#"
 codeunit 50176 "G17 SelfClearing"
 {
     procedure DeleteAfterSelfClearing()
     var
-        TemplateLine: Record "G17 Template Line";
-        LineReport: Record "G17 Line Report";
+        Seat: Record "G17 Seat";
     begin
-        LineReport.FilterThenReset(TemplateLine);
-        LineReport.DeleteAll();
+        Seat.FreeForAMoment();
+        Seat.DeleteAll();
     end;
 }
-"#;
-    let findings = run_g17_detector(&[
-        al("G17TemplateLine", TEMPLATE_LINE_SRC),
-        al("G17LineReport", LINE_REPORT_SRC),
-        al("G17SelfClearing", cu_src),
-    ]);
+"#,
+    );
     assert!(
-        findings
-            .iter()
-            .any(|f| f.detector == "d33-unfiltered-bulk-write"
-                && f.root_cause.contains("DeleteAfterSelfClearing")),
+        fires_on(&findings, "DeleteAfterSelfClearing"),
         "d33 must still fire when the receiver method's net effect is unfiltered \
          (filter then Reset). findings: {findings:#?}"
     );
@@ -279,11 +242,12 @@ codeunit 50176 "G17 SelfClearing"
 /// stays unfiltered. d33 must STILL fire.
 #[test]
 fn control_setselectionfilter_other_record_still_fires() {
-    let page_src = r#"
+    let findings = run_g17_detector(
+        r#"
 page 50177 "G17 Other Selection"
 {
     PageType = List;
-    SourceTable = "G17 Template Line";
+    SourceTable = "G17 Room";
 
     actions
     {
@@ -293,27 +257,20 @@ page 50177 "G17 Other Selection"
             {
                 trigger OnAction()
                 var
-                    TemplateLine: Record "G17 Template Line";
-                    LineReport: Record "G17 Line Report";
+                    Room: Record "G17 Room";
+                    Seat: Record "G17 Seat";
                 begin
-                    CurrPage.SetSelectionFilter(TemplateLine);
-                    LineReport.DeleteAll();
+                    CurrPage.SetSelectionFilter(Room);
+                    Seat.DeleteAll();
                 end;
             }
         }
     }
 }
-"#;
-    let findings = run_g17_detector(&[
-        al("G17TemplateLine", TEMPLATE_LINE_SRC),
-        al("G17LineReport", LINE_REPORT_SRC),
-        al("G17OtherSelection", page_src),
-    ]);
+"#,
+    );
     assert!(
-        findings
-            .iter()
-            .any(|f| f.detector == "d33-unfiltered-bulk-write"
-                && f.root_cause.contains("LineReport")),
+        fires_on(&findings, "Seat"),
         "d33 must still fire when SetSelectionFilter targets a different record than \
          the bulk op. findings: {findings:#?}"
     );

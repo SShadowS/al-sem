@@ -1,48 +1,31 @@
 //! An undeclared `Rec`/`xRec` as a call argument is typed as the object's
-//! implicit record, so an overload set picked on that argument resolves.
-//! Continia DO: `LineAttachment.SetTemplateFilter(xRec)` in a table's
-//! `OnDelete`, overloaded on two record types, stayed an ambiguous pair and
+//! implicit record, so an overload set picked on that argument resolves. A
+//! call with one, overloaded on two record types, stayed an ambiguous pair and
 //! blocked `prove`.
 
 use std::process::Command;
 
-const SOURCE: &str = r#"table 50350 "RC Line"
+const SOURCE: &str = r#"codeunit 50352 "RC Printer"
 {
-    fields { field(1; Code; Code[20]) { } }
-    keys { key(PK; Code) { } }
+    procedure Show(C: Record "RC Coin") begin end;
+    procedure Show(S: Record "RC Stamp") begin end;
+}
+table 50351 "RC Stamp" { fields { field(1; Year; Integer) { } } keys { key(PK; Year) { } } }
+table 50350 "RC Coin"
+{
+    fields { field(1; Mint; Text[30]) { } }
+    keys { key(PK; Mint) { } }
+    var
+        Printer: Codeunit "RC Printer";
+
+    trigger OnRename()
+    begin
+        Printer.Show(xRec);
+    end;
 
     trigger OnDelete()
-    var
-        Att: Record "RC Attachment";
     begin
-        Att.SetLineFilter(Rec);
-    end;
-
-    trigger OnModify()
-    var
-        Att: Record "RC Attachment";
-    begin
-        Att.SetLineFilter(xRec);
-    end;
-}
-table 50351 "RC Other Line"
-{
-    fields { field(1; Code; Code[20]) { } }
-    keys { key(PK; Code) { } }
-}
-table 50352 "RC Attachment"
-{
-    fields { field(1; Code; Code[20]) { } }
-    keys { key(PK; Code) { } }
-
-    procedure SetLineFilter(L: Record "RC Line")
-    begin
-        SetRange(Code, L.Code);
-    end;
-
-    procedure SetLineFilter(L: Record "RC Other Line")
-    begin
-        SetRange(Code, L.Code);
+        Printer.Show(Rec);
     end;
 }
 "#;
@@ -68,22 +51,20 @@ fn an_implicit_rec_argument_picks_its_overload() {
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
-    // The `Record "RC Line"` overload (declared at line 30).
-    let line_overload = rows
+    // The `Record "RC Coin"` overload (declared at line 3).
+    let coin_overload = rows
         .iter()
-        .find(|r| {
-            r["t"] == "node" && r["v"]["memberName"] == "SetLineFilter" && r["v"]["line"] == 30
-        })
-        .expect("precondition: the RC Line overload is a node")["v"]["id"]
+        .find(|r| r["t"] == "node" && r["v"]["memberName"] == "Show" && r["v"]["line"] == 3)
+        .expect("precondition: the RC Coin overload is a node")["v"]["id"]
         .clone();
-    for (arg, line) in [("Rec", 10), ("xRec", 17)] {
+    for (arg, line) in [("xRec", 16), ("Rec", 21)] {
         let edges: Vec<&serde_json::Value> = rows
             .iter()
             .filter(|r| r["t"] == "edge" && r["v"]["line"] == line)
             .map(|r| &r["v"])
             .collect();
         assert_eq!(edges.len(), 1, "{arg}: one target, not the pair: {edges:?}");
-        assert_eq!(edges[0]["callee"], line_overload, "{arg}: {edges:?}");
+        assert_eq!(edges[0]["callee"], coin_overload, "{arg}: {edges:?}");
         assert_eq!(edges[0]["confidence"], "Resolved", "{arg}: {edges:?}");
     }
 }

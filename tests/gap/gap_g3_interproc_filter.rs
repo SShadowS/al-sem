@@ -39,14 +39,14 @@ fn al(name: &str, body: &str) -> (String, String) {
 }
 
 const TABLE_SRC: &str = r#"
-table 50160 "G3 Template Line"
+table 50160 "G3 Parcel Leg"
 {
     fields
     {
-        field(1; "Template Code"; Code[20]) { }
-        field(2; "Line No."; Integer) { }
+        field(1; "Parcel"; Code[20]) { }
+        field(2; "Leg"; Integer) { }
     }
-    keys { key(PK; "Template Code", "Line No.") { } }
+    keys { key(PK; "Parcel", "Leg") { } }
 }
 "#;
 
@@ -60,35 +60,32 @@ fn helper_filter_before_bulk_write_suppresses_d33() {
     let cu_src = r#"
 codeunit 50160 "G3 HelperFilter"
 {
-    procedure DeleteTemplateLines()
-    var Line: Record "G3 Template Line";
+    procedure DropParcel()
+    var Line: Record "G3 Parcel Leg";
     begin
-        SetTemplateFilter(Line);
+        OnlyOneParcel(Line);
         Line.DeleteAll();
     end;
 
-    procedure ClearTemplateLines()
-    var Line: Record "G3 Template Line";
+    procedure ZeroLegs()
+    var Line: Record "G3 Parcel Leg";
     begin
-        SetMergeFieldFilter(Line);
-        Line.ModifyAll("Line No.", 0);
+        OnlyNumberedLegs(Line);
+        Line.ModifyAll("Leg", 0);
     end;
 
-    local procedure SetTemplateFilter(var R: Record "G3 Template Line")
+    local procedure OnlyOneParcel(var R: Record "G3 Parcel Leg")
     begin
-        R.SetRange("Template Code", 'T-001');
+        R.SetRange("Parcel", 'T-001');
     end;
 
-    local procedure SetMergeFieldFilter(var R: Record "G3 Template Line")
+    local procedure OnlyNumberedLegs(var R: Record "G3 Parcel Leg")
     begin
-        R.SetFilter("Line No.", '>%1', 0);
+        R.SetFilter("Leg", '>%1', 0);
     end;
 }
 "#;
-    let findings = run_g3_detector(&[
-        al("G3TemplateLine", TABLE_SRC),
-        al("G3HelperFilter", cu_src),
-    ]);
+    let findings = run_g3_detector(&[al("G3ParcelLeg", TABLE_SRC), al("G3HelperFilter", cu_src)]);
     assert!(
         findings.is_empty(),
         "a by-var helper that filters the receiver before the bulk write means the \
@@ -106,13 +103,13 @@ fn control_no_filter_still_fires() {
 codeunit 50161 "G3 NoFilter"
 {
     procedure DeleteBlind()
-    var Line: Record "G3 Template Line";
+    var Line: Record "G3 Parcel Leg";
     begin
         Line.DeleteAll();
     end;
 }
 "#;
-    let findings = run_g3_detector(&[al("G3TemplateLine", TABLE_SRC), al("G3NoFilter", cu_src)]);
+    let findings = run_g3_detector(&[al("G3ParcelLeg", TABLE_SRC), al("G3NoFilter", cu_src)]);
     assert!(
         findings
             .iter()
@@ -132,22 +129,19 @@ fn control_non_filtering_callee_still_fires() {
 codeunit 50162 "G3 NonFiltering"
 {
     procedure DeleteAfterReadOnlyHelper()
-    var Line: Record "G3 Template Line";
+    var Line: Record "G3 Parcel Leg";
     begin
         InspectLines(Line);
         Line.DeleteAll();
     end;
 
-    local procedure InspectLines(var R: Record "G3 Template Line")
+    local procedure InspectLines(var R: Record "G3 Parcel Leg")
     begin
         if R.FindFirst() then;
     end;
 }
 "#;
-    let findings = run_g3_detector(&[
-        al("G3TemplateLine", TABLE_SRC),
-        al("G3NonFiltering", cu_src),
-    ]);
+    let findings = run_g3_detector(&[al("G3ParcelLeg", TABLE_SRC), al("G3NonFiltering", cu_src)]);
     assert!(
         findings
             .iter()
@@ -168,19 +162,19 @@ fn control_filter_call_after_bulk_write_still_fires() {
 codeunit 50163 "G3 LateFilter"
 {
     procedure DeleteThenFilter()
-    var Line: Record "G3 Template Line";
+    var Line: Record "G3 Parcel Leg";
     begin
         Line.DeleteAll();
-        SetTemplateFilter(Line);
+        OnlyOneParcel(Line);
     end;
 
-    local procedure SetTemplateFilter(var R: Record "G3 Template Line")
+    local procedure OnlyOneParcel(var R: Record "G3 Parcel Leg")
     begin
-        R.SetRange("Template Code", 'T-001');
+        R.SetRange("Parcel", 'T-001');
     end;
 }
 "#;
-    let findings = run_g3_detector(&[al("G3TemplateLine", TABLE_SRC), al("G3LateFilter", cu_src)]);
+    let findings = run_g3_detector(&[al("G3ParcelLeg", TABLE_SRC), al("G3LateFilter", cu_src)]);
     assert!(
         findings
             .iter()
@@ -201,19 +195,19 @@ fn control_by_value_callee_filter_still_fires() {
 codeunit 50164 "G3 ByValue"
 {
     procedure DeleteAfterCopyFilter()
-    var Line: Record "G3 Template Line";
+    var Line: Record "G3 Parcel Leg";
     begin
         FilterCopy(Line);
         Line.DeleteAll();
     end;
 
-    local procedure FilterCopy(R: Record "G3 Template Line")
+    local procedure FilterCopy(R: Record "G3 Parcel Leg")
     begin
-        R.SetRange("Template Code", 'T-001');
+        R.SetRange("Parcel", 'T-001');
     end;
 }
 "#;
-    let findings = run_g3_detector(&[al("G3TemplateLine", TABLE_SRC), al("G3ByValue", cu_src)]);
+    let findings = run_g3_detector(&[al("G3ParcelLeg", TABLE_SRC), al("G3ByValue", cu_src)]);
     assert!(
         findings
             .iter()
@@ -234,20 +228,20 @@ fn control_reset_after_helper_filter_still_fires() {
 codeunit 50165 "G3 ResetAfter"
 {
     procedure DeleteAfterReset()
-    var Line: Record "G3 Template Line";
+    var Line: Record "G3 Parcel Leg";
     begin
-        SetTemplateFilter(Line);
+        OnlyOneParcel(Line);
         Line.Reset();
         Line.DeleteAll();
     end;
 
-    local procedure SetTemplateFilter(var R: Record "G3 Template Line")
+    local procedure OnlyOneParcel(var R: Record "G3 Parcel Leg")
     begin
-        R.SetRange("Template Code", 'T-001');
+        R.SetRange("Parcel", 'T-001');
     end;
 }
 "#;
-    let findings = run_g3_detector(&[al("G3TemplateLine", TABLE_SRC), al("G3ResetAfter", cu_src)]);
+    let findings = run_g3_detector(&[al("G3ParcelLeg", TABLE_SRC), al("G3ResetAfter", cu_src)]);
     assert!(
         findings
             .iter()
@@ -268,20 +262,20 @@ fn control_callee_filter_then_reset_still_fires() {
 codeunit 50166 "G3 CalleeReset"
 {
     procedure DeleteAfterSelfClearingHelper()
-    var Line: Record "G3 Template Line";
+    var Line: Record "G3 Parcel Leg";
     begin
         FilterThenReset(Line);
         Line.DeleteAll();
     end;
 
-    local procedure FilterThenReset(var R: Record "G3 Template Line")
+    local procedure FilterThenReset(var R: Record "G3 Parcel Leg")
     begin
-        R.SetRange("Template Code", 'T-001');
+        R.SetRange("Parcel", 'T-001');
         R.Reset();
     end;
 }
 "#;
-    let findings = run_g3_detector(&[al("G3TemplateLine", TABLE_SRC), al("G3CalleeReset", cu_src)]);
+    let findings = run_g3_detector(&[al("G3ParcelLeg", TABLE_SRC), al("G3CalleeReset", cu_src)]);
     assert!(
         findings
             .iter()

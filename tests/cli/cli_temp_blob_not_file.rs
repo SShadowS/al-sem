@@ -1,10 +1,8 @@
 //! A `Temp Blob` stream is in memory, not file access. `TempBlob.CreateOutStream`
 //! was a FILE effect (`fileOp: "write-blob"`, ported from al-sem's
 //! `file-blob.ts`), so `explain` printed "FILE at …" for it and `digest` counted
-//! it under `kinds.file` (round-2 fact check n10:
-//! codeunit "CDO eDocuments Dispatcher", c25:
-//! "CDO Universign eSeal Service"). A write through the AL `File`
-//! type is still a FILE effect.
+//! it under `kinds.file`. A write through the AL `File` type is still a FILE
+//! effect.
 //!
 //! Through the shipped binary, so the body's capability extraction, the cone and
 //! the digest and explain projections are all on the path.

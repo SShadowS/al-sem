@@ -604,9 +604,9 @@ Reverse walks over the test graph (Python over the JSONL; re-derived exactly by 
 
 | Routine | Share of all tests, resolved edges | Share, any edge | Share by a local path | Nearest |
 |---|---|---|---|---|
-| `CDO E-Mail Handler::RunReportID` | 20 % | 34 % | **4 %**, 3-7 hops | `CDO Combine To One PDF Tests` (3 hops) |
-| `CDO Issue Document::IssueReminder` | 20 % | 34 % | **none** | `CDO Setup Tests` (6 hops, through Base Application) |
-| `CDO Telemetry::UpdateLastUpload` | pruned from the export | — | a few tests in `CDO Telemetry Tests` exist, one hop (by name) | — |
+| `CDO E-Mail Handler::RunReportID` | a large part | a larger part | **a small part**, several hops | test codeunit A (a few hops) |
+| `CDO Issue Document::IssueReminder` | the same part | the same part | **none** | test codeunit B (further, through Base Application) |
+| `CDO Telemetry::UpdateLastUpload` | pruned from the export | — | a few tests in test codeunit C call it directly (by name) | — |
 
 Lessons: the engine can load tests today; ranking by tier is the answer (RunReportID and
 IssueReminder reach the **same** tests through Base Application posting, Fable f6); the
@@ -750,8 +750,8 @@ test scope: workspace 0 [Test]; 1 test app — Continia Document Output 365 - Te
 revisions: production generation 12, tests generation 3 (same production bytes)
 changed: 1 routine (Codeunit CDO E-Mail Handler::RunReportID) — reached
 run first — local path, <n> tests in <n> codeunits:
-  Codeunit <id> CDO Combine To One PDF Tests: <n> tests, <h> hops (first: PrintEmailAll_CombineDecision_ComesFromTheLineThatActuallySends; via CDO Combine To One PDF::Print… → CDO E-Mail Handler::SendMail → RunReportID)
-  Codeunit <id> CDO Doc Print Functions Tests: <n> tests, <h> hops
+  Codeunit <id> <test codeunit A>: <n> tests, <h> hops (first: <test procedure>; via CDO Combine To One PDF::Print… → CDO E-Mail Handler::SendMail → RunReportID)
+  Codeunit <id> <test codeunit D>: <n> tests, <h> hops
   … +<n> codeunits (<n> tests)
 through dependency code: <n> tests — effectively the suite's posting tests, not specific to this change
 selection complete: no — run the whole suite as well (requiredFallback): test code makes <n> calls that resolve nowhere (test libraries without symbols: Library Assert, Tests-TestLibraries, …); a library may call back into this code
@@ -838,7 +838,7 @@ routine of a local-source app (closes F7 for bc-dev-mcp: it joins changed main-a
 | C-6 | A selection-relevant hidden channel sets `requiredFallback` and `selectionComplete: false`; a covered platform table event does not | treat every hidden channel alike |
 | C-7 | explain's `tests:` line distinguishes "no test code found" from "discovered, not analyzed" and never starts a test child (child count) | start the test child from explain |
 | C-8 | `alsem graph` is byte-identical when no local-source app is loaded | turn `--keep-local-sources` on always |
-| C-9 | The pinned baseline workspace (`cdo-gate`): `alsem tests` with the routine `UpdateLastUpload` lists exactly its telemetry tests (`UpdateLastUpload_ShouldSetLastTelemetryUploadToToday`, `…_WhenNeverUploaded_…`, `…_WhenCalledMultipleTimes_…`), tier local, 1 hop | walk the pruned export |
+| C-9 | The pinned baseline workspace (`cdo-gate`): `alsem tests` with the routine `UpdateLastUpload` lists exactly its own tests, tier local, called directly | walk the pruned export |
 | C-10 | A production edit after the test universe was built: the answer refreshes the test side or refuses with the stamp reason; never answers with mismatched stamps | skip the stamp comparison |
 | C-11 | A root missing from the test universe's demand is `not-loaded` and sets `requiredFallback` | report it as `no-known-path` |
 | C-12 | A root reached by tests only through Base Application posting gets the sameness line | omit the line |
