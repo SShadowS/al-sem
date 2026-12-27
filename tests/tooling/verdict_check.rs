@@ -342,6 +342,7 @@ fn each_answer_is_held_to_the_truth() {
             "assumedUnseenCode",
             "assuming something about code al-sem does not see",
         ),
+        ("globalTriggers", "except what a global trigger may run"),
     ] {
         let limited = format!(r#"[["may-commit", "X::Y", "no", ["{key}"]]]"#);
         std::fs::write(&answers, limited).unwrap();
@@ -362,6 +363,38 @@ fn each_answer_is_held_to_the_truth() {
                 1 no with assumed page openers; \
                 1 no assuming no unloaded app calls Update or its like in a trap\n";
     assert!(text.contains(says), "{text}");
+    // A `no` that leaves out the global triggers is judged as any other `no`, but where the row says
+    // that the effect comes only through such a trigger.
+    let except = r#"[["may-commit", "X::Y", "no", ["globalTriggers"]]]"#;
+    for (was, truth, verdict, cause, exit, says) in [
+        ("no", "no", "RIGHT", "why", 0, "1 right, 0 undecided"),
+        ("no-except", "no", "RIGHT", "why", 0, "1 right, 0 undecided"),
+        ("no", "yes", "WRONG", "why", 0, "0 undecided, 1 wrong"),
+        (
+            "no-except",
+            "yes",
+            "WRONG",
+            "why",
+            0,
+            "0 undecided, 1 wrong",
+        ),
+        ("unknown", "yes", "SOLVABLE", "why", 1, "a worse answer"),
+        ("yes", "yes", "RIGHT", "why", 1, "a worse answer"),
+        ("unknown", "open", "FAIR", "why", 1, "a worse answer"),
+        ("no-except", "yes", "RIGHT", "global-trigger", 0, "1 right"),
+        ("no", "yes", "WRONG", "global-trigger", 0, "better than the"),
+        // With another cause beside it, the effect does not come only through the trigger.
+        ("no", "yes", "WRONG", "global-trigger+why", 0, "1 wrong"),
+    ] {
+        question(&tsv, COMMIT, was, truth, verdict, "");
+        let of_cause = std::fs::read_to_string(&tsv).unwrap();
+        std::fs::write(&tsv, of_cause.replace("\twhy\t", &format!("\t{cause}\t"))).unwrap();
+        std::fs::write(&answers, except).unwrap();
+        let (code, text) = judge(&[&tsv]);
+        let row = format!("{was} {truth} {verdict} {cause}: {text}");
+        assert_eq!(code, Some(exit), "{row}");
+        assert!(text.contains(says), "{row}");
+    }
     // Findings and answers together, as in a run without --table: both are judged.
     let other = t.path().join("other.tsv");
     table(&other, COMMIT, &[("d1", "aa", 7, "", "TRUE", "")]);
