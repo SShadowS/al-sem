@@ -748,22 +748,25 @@ impl<'a> Builder<'a> {
                 "unresolved"
             };
             for b in bounds {
-                let (hub, kind) = match b {
+                let (to, kind) = match b {
                     OpenBound::Name { name_lc, arity } => (
-                        Hub::Name {
+                        Key::Hub(Hub::Name {
                             name_lc: name_lc.clone(),
                             arity: *arity,
-                        },
+                        }),
                         Kind::Direct,
                     ),
-                    OpenBound::Run { kind } => (Hub::Run(*kind), Kind::Run),
-                    OpenBound::Record { op } => (Hub::Record(op), Kind::Trigger),
-                    OpenBound::RecordEvents { op } => (Hub::RecordEvents(op), Kind::Trigger),
-                    OpenBound::Any => (Hub::Any, Kind::Direct),
+                    OpenBound::Run { kind } => (Key::Hub(Hub::Run(*kind)), Kind::Run),
+                    OpenBound::Object(o) => (Key::Object(self.run_object(o)), Kind::Run),
+                    OpenBound::Record { op } => (Key::Hub(Hub::Record(op)), Kind::Trigger),
+                    OpenBound::RecordEvents { op } => {
+                        (Key::Hub(Hub::RecordEvents(op)), Kind::Trigger)
+                    }
+                    OpenBound::Any => (Key::Hub(Hub::Any), Kind::Direct),
                 };
                 self.add(
                     from.clone(),
-                    Key::Hub(hub),
+                    to,
                     kind,
                     Conf::Open,
                     via,
