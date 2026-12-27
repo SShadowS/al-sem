@@ -81,6 +81,11 @@ fn answer(ws: &Path, routine: &str, property: &str) -> String {
 /// Asserts prove's answer to `property` for each `(routine, answer)` of a workspace of `source`
 /// alone, all rows at once.
 fn check(source: &str, property: &str, want: &[(&str, &str)]) {
+    check_files(&[source], property, want);
+}
+
+/// [`check`] for a workspace of several files.
+fn check_files(sources: &[&str], property: &str, want: &[(&str, &str)]) {
     let t = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(t.path().join("src")).unwrap();
     std::fs::write(
@@ -88,7 +93,9 @@ fn check(source: &str, property: &str, want: &[(&str, &str)]) {
         r#"{"id":"63163163-0000-4000-8000-000000000631","name":"N631","publisher":"t","version":"1.0.0.0","runtime":"15.0","dependencies":[]}"#,
     )
     .unwrap();
-    std::fs::write(t.path().join("src/a.al"), source).unwrap();
+    for (i, source) in sources.iter().enumerate() {
+        std::fs::write(t.path().join(format!("src/a{i}.al")), source).unwrap();
+    }
     let got: Vec<(&str, String)> = want
         .iter()
         .map(|(r, _)| (*r, answer(t.path(), r, property)))
@@ -575,6 +582,154 @@ codeunit 50084 "N Reads Damaged"
         &[
             ("N Reads Damaged::Value", "unknown"),
             ("N Reads Damaged::Run", "yes"),
+        ],
+    );
+}
+
+/// ENG-1034: the grammar has no `#if` directly under a query's `elements`, so its directives are
+/// parse errors and both arms' dataitems look like plain ones. In the build without the column
+/// `Open` the value is the run, which writes. The callers stand in a file of their own: an error
+/// in the caller's file makes every answer there `unknown`.
+/// `Across`: the arms are cut across the objects of the file, so one copy of the query is lost and
+/// the other one is whole.
+/// DISCRIMINATION, in `node_extract`'s `query_columns`: drop `|| parse_incomplete`: all but `Always`
+/// read `no`.
+#[test]
+fn a_column_of_one_arm_under_elements_is_not_in_every_build() {
+    let query = |id: u32, name: &str, elements: &str| {
+        format!(
+            "query {id} \"{name}\"\n{{\n    elements\n    {{\n{elements}    }}\n    trigger OnBeforeOpen()\n    var\n        L: Record \"N Log\";\n    begin\n        L.Insert();\n    end;\n}}\n"
+        )
+    };
+    let item = |column: &str| {
+        format!("        dataitem(D; \"N Field\") {{ column({column}; MyFlag) {{ }} }}\n")
+    };
+    let arms = |condition: &str, first: &str, second: &str| {
+        format!(
+            "#if {condition}\n{}#else\n{}#endif\n",
+            item(first),
+            item(second)
+        )
+    };
+    let queries = [
+        query(50085, "N Open First", &arms("CLEAN", "Open", "Other")),
+        query(50086, "N Open Second", &arms("not CLEAN", "Other", "Open")),
+    ]
+    .concat();
+    let next = |column: &str| {
+        format!(
+            "}}\n{}codeunit 50089 \"N After\"\n{{\n    procedure P()\n    begin\n",
+            query(50088, "N Open Across", &item(column))
+        )
+    };
+    let across = format!(
+        "codeunit 50088 \"N Before\"\n{{\n    procedure P()\n    begin\n    end;\n#if CLEAN\n{}#endif\n#if not CLEAN\n{}#endif\n    end;\n}}\n",
+        next("Open"),
+        next("Other")
+    );
+    let callers = [
+        tables(),
+        query(50087, "N Open Always", &item("Open")),
+        "codeunit 50087 \"N Reads Arms\"\n{\n".into(),
+        ["First", "Second", "Across", "Always"]
+            .map(|name| {
+                format!(
+                    "    procedure {name}()\n    var\n        Q: Query \"N Open {name}\";\n    begin\n        if Q.Open then\n            exit;\n    end;\n"
+                )
+            })
+            .concat(),
+        "}\n".into(),
+    ]
+    .concat();
+    check_files(
+        &[&queries, &across, &callers],
+        "writes-table:N Log",
+        &[
+            ("N Reads Arms::First", "unknown"),
+            ("N Reads Arms::Second", "unknown"),
+            ("N Reads Arms::Across", "unknown"),
+            // The column of every build takes the value: nothing runs.
+            ("N Reads Arms::Always", "no"),
+        ],
+    );
+}
+
+/// ENG-1176: the grammar has no form for an `#if` that opens a table's `fields` section, or that
+/// closes one field and opens the next, so its directives are parse errors and the field `MyFlag`
+/// of one arm looks like a plain one. In the build without it the bare name on a page is the page's
+/// own procedure, which writes. The pages stand in a file of their own.
+/// DISCRIMINATION, in `node_extract`'s `fields`: drop `|| parse_incomplete`: all but `Always` read
+/// `no`.
+#[test]
+fn a_field_of_one_arm_that_opens_the_section_is_not_in_every_build() {
+    const HEAD: &str = "    fields\n    {\n";
+    const FLAG: &str = "        field(2; MyFlag; Boolean) { }\n";
+    const NEXT: &str = "        }\n        field(1; Code; Code[20])\n        {\n";
+    let access = |first: &str, second: &str| {
+        format!(
+            "{HEAD}        field(2; MyFlag; Boolean)\n        {{\n#if CLEAN\n{first}{NEXT}#else\n{second}{NEXT}#endif\n        }}\n    }}\n"
+        )
+    };
+    let shapes = [
+        (
+            "First",
+            format!(
+                "#if CLEAN\n{HEAD}{FLAG}#else\n{HEAD}#endif\n        field(1; Code; Code[20]) {{ }}\n    }}\n"
+            ),
+        ),
+        (
+            "Second",
+            format!(
+                "#if not CLEAN\n{HEAD}#else\n{HEAD}{FLAG}#endif\n        field(1; Code; Code[20]) {{ }}\n    }}\n"
+            ),
+        ),
+        (
+            "Next",
+            format!(
+                "{HEAD}        field(1; Code; Code[20])\n        {{\n#if CLEAN\n            Caption = 'A';\n        }}\n        field(2; MyFlag; Boolean)\n        {{\n#endif\n        }}\n    }}\n"
+            ),
+        ),
+        (
+            "Property",
+            format!(
+                "#if CLEAN\n    Caption = 'A';\n{HEAD}{FLAG}#else\n{HEAD}#endif\n        field(1; Code; Code[20]) {{ }}\n    }}\n"
+            ),
+        ),
+        // The field's own `Access` in the arm that closes it: where it is `Local`, the page can't
+        // see the field.
+        ("Access If", access("            Access = Local;\n", "")),
+        ("Access Else", access("", "            Access = Local;\n")),
+        (
+            "Always",
+            format!("{HEAD}        field(1; Code; Code[20]) {{ }}\n{FLAG}    }}\n"),
+        ),
+    ];
+    let mut sources = Vec::new();
+    let mut pages = tables();
+    for (i, (name, body)) in shapes.iter().enumerate() {
+        let id = 50090 + i as u32;
+        sources.push(format!("table {id} \"N Flag {name}\"\n{{\n{body}}}\n"));
+        pages += &page(
+            id,
+            &format!("N Shows {name}"),
+            &format!("N Flag {name}"),
+            &(reads("MyFlag") + &writes("MyFlag")),
+        );
+    }
+    sources.push(pages);
+    let sources: Vec<&str> = sources.iter().map(String::as_str).collect();
+    check_files(
+        &sources,
+        "writes-table:N Log",
+        &[
+            ("N Shows First::P", "unknown"),
+            ("N Shows Second::P", "unknown"),
+            ("N Shows Next::P", "unknown"),
+            ("N Shows Property::P", "unknown"),
+            ("N Shows Access If::P", "unknown"),
+            ("N Shows Access Else::P", "unknown"),
+            // The field of every build takes the name: nothing runs.
+            ("N Shows Always::P", "no"),
         ],
     );
 }

@@ -304,7 +304,8 @@ fn dataset_of(obj: &al_syntax::ir::ObjectDecl) -> DatasetNode {
 /// One query column (Query only, S9.0e): `column(Name; "Field")`, which has its source
 /// field's type. `source_table` is its enclosing dataitem's table; `field_lc` the
 /// lowercased, unquoted source field name, empty for a column with a `Method`, whose type
-/// is not modelled. `conditional` (ENG-682): only some builds have the column.
+/// is not modelled. `conditional` (ENG-682): only some builds have the column, or (ENG-1034) its
+/// file has a parse error, so some build may lack it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct QueryColumnNode {
     pub name_lc: SharedStr,
@@ -337,9 +338,9 @@ pub struct FieldNode {
     /// (`RecRef.Field(<no>)`, ENG-06).
     pub number: Option<i64>,
     /// ENG-625: some build may lack the field ([`al_syntax::ir::FieldDecl::conditional`]: it is
-    /// declared in an `#if` arm, or its object is, which covers whole-object copies). A bare
-    /// name it would take may then be something else in that build. Always `false` from
-    /// symbols (one build).
+    /// declared in an `#if` arm, or its object is, which covers whole-object copies), or its file
+    /// has a parse error (ENG-1176: an arm may be lost in it). A bare name it would take may then
+    /// be something else in that build. Always `false` from symbols (one build).
     pub conditional: bool,
     /// ENG-631: the field's `Access` (`Public` when it declares none), `None` when builds
     /// differ or the field moved ([`Access::is_moved`]). A bare name goes past a field its
@@ -1359,6 +1360,11 @@ pub fn extract_nodes(
             Vec::new()
         };
 
+        // ENG-1034, ENG-1176: an `#if` in a place the grammar has no form for is a parse error, and
+        // the fields and columns of its arms look like plain ones. So in a file with an error, none
+        // is known to be in every build.
+        let parse_incomplete = file.parse_status != ParseStatus::Clean;
+
         // Table fields — Table/TableExtension only, document order (Task 3).
         // `f.name` is already unquoted (`lower_field`'s `ident_text`, mirrors
         // `RoutineDecl.name`), so only lowercasing is needed here — the same
@@ -1370,7 +1376,7 @@ pub fn extract_nodes(
                     name_lc: f.name.fold_identifier().into(),
                     type_text: f.data_type.as_str().into(),
                     number: Some(f.number),
-                    conditional: f.conditional,
+                    conditional: f.conditional || parse_incomplete,
                     access: Access::of_field(
                         crate::program::model::workspace::access_of(&f.access).as_deref(),
                         f.obsolete_state.iter().any(|s| Access::is_moved(s)),
@@ -1384,7 +1390,7 @@ pub fn extract_nodes(
         };
         // An extension can't change the key of its table.
         if obj.kind == ObjectKind::Table {
-            let sure = file.parse_status == ParseStatus::Clean
+            let sure = !parse_incomplete
                 && match obj.keys_conditional.first() {
                     Some(conditional) => !conditional,
                     None => obj.fields.iter().all(|f| !f.conditional),
@@ -1415,7 +1421,6 @@ pub fn extract_nodes(
             Vec::new()
         };
 
-        let parse_incomplete = file.parse_status != ParseStatus::Clean;
         let (closed_enum, enum_impls) = enum_closure(obj, parse_incomplete);
         let mut seen_protected = std::collections::HashSet::new();
         objects.push(ObjectNode {
@@ -1447,7 +1452,7 @@ pub fn extract_nodes(
                     name_lc: name.fold_identifier().into(),
                     source_table: parse_object_ref_value(table).0,
                     field_lc: field.fold_identifier().into(),
-                    conditional: *conditional,
+                    conditional: *conditional || parse_incomplete,
                 })
                 .collect(),
             dataset: dataset_of(obj),
