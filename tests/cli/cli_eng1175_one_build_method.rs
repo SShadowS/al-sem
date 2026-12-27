@@ -442,6 +442,7 @@ fn a_retired_table_method_leaves_every_record_place_undecided() {
 /// - `ExPlain`: in one arm. `ExArms`: a method in both arms, but only `OLD`'s takes an integer;
 ///   without it the base's runs.
 /// - `ExBoth`: the same method in both arms hides the base's in every build.
+/// - `InPlain`, `InBoth`: the same two, called bare in the extension itself.
 #[test]
 fn an_own_extension_hides_the_base_only_where_its_method_takes_the_call() {
     const DEP: &str = "e1175000-0000-4000-8000-000000001177";
@@ -473,9 +474,15 @@ fn an_own_extension_hides_the_base_only_where_its_method_takes_the_call() {
             format!("    procedure Ex{n}()\n    var\n        E: Record \"BCD Tab\";\n        I: Integer;\n    begin\n        E.{n}(I);\n    end;\n")
         })
         .collect();
+    let bare: String = ["Plain", "Both"]
+        .iter()
+        .map(|n| {
+            format!("    procedure In{n}()\n    var\n        I: Integer;\n    begin\n        {n}(I);\n    end;\n")
+        })
+        .collect();
     let ext = format!(
         "{}tableextension 51190 \"BC DepExt\" extends \"BCD Tab\"\n{{\n\
-         #if OLD\n{}{}{}#else\n    procedure Arms(R: Record \"BC ExtLog\")\n    begin\n    end;\n{}#endif\n}}\n\
+         #if OLD\n{}{}{}#else\n    procedure Arms(R: Record \"BC ExtLog\")\n    begin\n    end;\n{}#endif\n{bare}}}\n\
          codeunit 51191 \"BC ExCu\"\n{{\n{calls}}}\n",
         table(51192, "BC ExtLog", ""),
         of_ext("Plain"),
@@ -509,11 +516,226 @@ fn an_own_extension_hides_the_base_only_where_its_method_takes_the_call() {
         "",
     );
     let mut asked = Vec::new();
-    for from in ["ExPlain", "ExArms", "ExBoth"] {
+    for from in ["ExPlain", "ExArms", "InPlain", "ExBoth", "InBoth"] {
         asked.extend([(from, "BC ExtLog"), (from, "BCD Log")]);
     }
-    let want = ["unknown", "unknown", "unknown", "unknown", "yes", "no"];
+    let mut want = vec!["unknown"; 6];
+    want.extend(["yes", "no", "yes", "no"]);
     assert_eq!(answers(t.path(), &asked), want, "{asked:?}");
+}
+
+/// Two overloads that both take the argument, one in each arm: every build's table has one, so
+/// the page's own `Two` is never a target. `One` stands in one arm only: in the other build the
+/// page's own runs (alc 18.0.41), so neither object's write is a firm `no`.
+#[test]
+fn overloads_that_cover_every_build_keep_the_call() {
+    let t = tempfile::tempdir().unwrap();
+    let ws = t.path().join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    std::fs::write(
+        ws.join("app.json"),
+        r#"{"id":"e1175000-0000-4000-8000-000000001179","name":"ENG1175C","publisher":"t","version":"1.0.0.0","runtime":"15.0"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        ws.join("c.al"),
+        r#"table 51200 "BC CvLog"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+}
+table 51201 "BC CvOwn"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+}
+table 51202 "BC CvTab"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+#if OLD
+    procedure Two(I: Integer) begin end;
+    procedure One(I: Integer) var L: Record "BC CvLog"; begin L.Insert(); end;
+#else
+    procedure Two(T: Text) begin end;
+#endif
+}
+page 51203 "BC CvPage"
+{
+    SourceTable = "BC CvTab";
+    procedure Two(V: Variant) begin end;
+    procedure One(V: Variant) var L: Record "BC CvOwn"; begin L.Insert(); end;
+    procedure CvTwo() var V: Variant; begin Two(V); end;
+    procedure CvOne() var V: Variant; begin One(V); end;
+}
+"#,
+    )
+    .unwrap();
+    let table = (
+        "table/51202#two/1".to_string(),
+        "ambiguous_dispatch".to_string(),
+    );
+    assert_eq!(call_targets(t.path(), "cvtwo"), [table.clone(), table]);
+    let some = |a: &str| (format!("{a}#one/1"), "some_builds".to_string());
+    let both = [some("page/51203"), some("table/51202")];
+    assert_eq!(call_targets(t.path(), "cvone"), both);
+    let asked = [("CvOne", "BC CvLog"), ("CvOne", "BC CvOwn")];
+    assert_eq!(answers(t.path(), &asked), ["unknown"; 2]);
+}
+
+/// Whose `#if` symbols a call shares. alc 18.0.41 built the dependency with `OLD`.
+/// - `ShGuarded`: the workspace's own `#if OLD` says nothing about the dependency's build, so the
+///   page's own `Foo` may run. `ShTwo`: nor do the two apps' `NEW` arms cover every build together.
+/// - `DepGuarded`: a call in the dependency's own `#if OLD` reads the symbols of its table, whose
+///   `Foo` writes nothing; `DepOpen` has no `#if`.
+/// - `OwnGuarded`: one file reads one set of symbols, also where it has a `#define` itself.
+#[test]
+fn a_call_shares_the_symbols_of_its_own_file_and_app_only() {
+    const DEP: &str = "e1175000-0000-4000-8000-000000001180";
+    let t = tempfile::tempdir().unwrap();
+    let ws = t.path().join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    std::fs::write(
+        ws.join("app.json"),
+        format!(
+            r#"{{"id":"e1175000-0000-4000-8000-000000001181","name":"ENG1175S","publisher":"t","version":"1.0.0.0","runtime":"15.0","dependencies":[{{"id":"{DEP}","name":"DepSh","publisher":"probe","version":"1.0.0.0"}}]}}"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        ws.join("a.al"),
+        r#"page 51210 "BC ShPage"
+{
+    SourceTable = "BCS Tab";
+    procedure Foo() var L: Record "BC ShLog"; begin L.Insert(); end;
+    procedure Two(V: Variant) var L: Record "BC ShLog"; begin L.Insert(); end;
+    procedure ShGuarded()
+    begin
+#if OLD
+        Foo();
+#endif
+    end;
+    procedure ShTwo() var V: Variant; begin Two(V); end;
+}
+tableextension 51211 "BC ShExt" extends "BCS Tab"
+{
+#if NEW
+    procedure Two(I: Integer) begin end;
+#endif
+}
+codeunit 51212 "BC ShCu"
+{
+    procedure ViaGuarded() var P: Page "BCS Page"; begin P.DepGuarded(); end;
+    procedure ViaOpen() var P: Page "BCS Page"; begin P.DepOpen(); end;
+}
+table 51214 "BC ShLog"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        ws.join("d.al"),
+        r#"#define ZZ
+table 51213 "BC ShOwn"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+#if OLD
+    procedure Count(): Integer begin end;
+#endif
+    procedure OwnGuarded()
+    begin
+#if OLD
+        if Count() = 0 then;
+#endif
+    end;
+    procedure OwnOpen()
+    begin
+        if Count() = 0 then;
+    end;
+}
+"#,
+    )
+    .unwrap();
+    let source = r#"table 71185 "BCS Tab"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+#if OLD
+    procedure Foo() begin end;
+#endif
+#if not NEW
+    procedure Two(T: Text) begin end;
+#endif
+}
+page 71186 "BCS Page"
+{
+    SourceTable = "BCS Tab";
+    procedure Foo() var L: Record "BCS Log"; begin L.Insert(); end;
+    procedure DepGuarded()
+    begin
+#if OLD
+        Foo();
+#endif
+    end;
+    procedure DepOpen()
+    begin
+        Foo();
+    end;
+}
+table 71187 "BCS Log"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+}
+"#;
+    let field = r#""Fields":[{"Id":1,"Name":"K","TypeDefinition":{"Name":"Integer"}}]"#;
+    let symbols = format!(
+        r#"{{"RuntimeVersion":"13.0","Tables":[{{"Id":71185,"Name":"BCS Tab",{field},"Methods":[{{"Name":"Foo"}},{{"Name":"Two","Parameters":[{{"Name":"T","TypeDefinition":{{"Name":"Text"}}}}]}}]}},{{"Id":71187,"Name":"BCS Log",{field}}}],"Pages":[{{"Id":71186,"Name":"BCS Page","Properties":[{{"Name":"SourceTable","Value":"BCS Tab"}}],"Methods":[{{"Name":"Foo"}},{{"Name":"DepGuarded"}},{{"Name":"DepOpen"}}]}}],"AppId":"{DEP}","Name":"DepSh","Publisher":"probe","Version":"1.0.0.0"}}"#
+    );
+    crate::symbol_app::write_source_app(
+        &ws.join(".alpackages/probe_DepSh_1.0.0.0.app"),
+        DEP,
+        "DepSh",
+        "1.0.0.0",
+        &symbols,
+        &[("src/a.al", source)],
+        "",
+    );
+    let some = |a: &str| (a.to_string(), "some_builds".to_string());
+    let firm = |a: &str| (a.to_string(), "none".to_string());
+    let rows = [
+        (
+            "shguarded",
+            vec![some("page/51210#foo/0"), some("table/71185#foo/0")],
+        ),
+        (
+            "shtwo",
+            vec![
+                some("page/51210#two/1"),
+                some("table/71185#two/1"),
+                some("tableextension/51211#two/1"),
+            ],
+        ),
+        ("ownguarded", vec![firm("table/51213#count/0")]),
+        ("ownopen", vec![firm("unresolved")]),
+    ];
+    for (from, want) in rows {
+        assert_eq!(call_targets(t.path(), from), want, "{from}");
+    }
+    let asked = [
+        ("ShGuarded", "BC ShLog"),
+        ("ShTwo", "BC ShLog"),
+        ("ViaOpen", "BCS Log"),
+        ("ViaGuarded", "BCS Log"),
+    ];
+    assert_eq!(
+        answers(t.path(), &asked),
+        ["unknown", "unknown", "unknown", "no"]
+    );
 }
 
 /// What a user sees: no firm `no` for either object's write, and a method in every build keeps
