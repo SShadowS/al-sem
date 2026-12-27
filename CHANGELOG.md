@@ -189,6 +189,22 @@ line says so where it was not asked, or where it answered right.
   under `partial` and `complete`; it was asked for one in `OnAfterValidate`/`OnBeforeValidate` of a page extension,
   after `Modify` and after `Update(false)`.
 
+### Fixed (ENG-1174: a call that may run a report, XMLport or query counts as a caller of its triggers)
+
+- Sometimes al-sem cannot decide whether a call runs an object. `if Q.Open then` opens the query, but reads a column
+  where one build has a column named `Open`. `R.SaveAsPdf(X)` runs the report, or calls the report's own procedure of
+  that name. For what such a call does, `prove` answered `unknown`. For who calls the object's triggers, it did not
+  count the call at all. **`callers-have-pending-writes` and `callers-intercept-errors` could then give a firm `no`**
+  for a trigger and for what it calls. They now answer `unknown`.
+- This covers `Open`, `Execute`, `Print`, `SaveAs…`, `RunRequestPage`, `Import` and `Export`. `Run` and `RunModal`
+  already counted.
+- Where the variable's object is known, only that object's triggers get the new caller. Where the type is not known (a
+  variable with another type in each `#if` branch), every object that has such a method may be run. A call such as
+  `Import` on a codeunit, an interface or a record runs none. `RunRequestPage` counts for all of the report's triggers.
+- `alsem impact` and `alsem tests` follow such a call too, so they can name more callers and tests. In `alsem graph`,
+  it has an `Open` edge to the object, or to `h:run:report`, `h:run:xmlport` or `h:run:query`; no field changes. Until
+  now an `Open` edge from a call always went to such an `h:` node.
+
 ### Fixed (ENG-1160, ENG-78: an `#if` inside a statement no longer gives a wrong `no`)
 
 al-sem reads one branch of an `#if` that stands inside a statement, though another build runs the other one:

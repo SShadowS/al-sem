@@ -500,6 +500,9 @@ pub enum OpenBound {
     Run {
         kind: Option<al_syntax::ir::ObjectKind>,
     },
+    /// ENG-1174: this object: the call runs it, or is something else (its own procedure, a
+    /// query's column).
+    Object(crate::program::node::ObjectNodeId),
     /// Any trigger the record operation `op` can fire: `insert`, `modify`,
     /// `delete`, `rename` or `validate`.
     Record { op: &'static str },
