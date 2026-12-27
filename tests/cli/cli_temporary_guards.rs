@@ -981,6 +981,403 @@ fn an_if_inside_a_callers_statement_keeps_its_answers_open() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// ENG-432: an install trigger's body, which calls the procedure of the row's name, and the answer to
+/// whether that procedure may run without a user. `Flag` is a variable nobody sets.
+const PAST_A_GUI_CHECK: &[(&str, &str, &str)] = &[
+    // Without a user the call is never reached.
+    ("Bare", "if not GuiAllowed then exit; Bare();", "unknown"),
+    (
+        "Called",
+        "if not GuiAllowed() then exit; Called();",
+        "unknown",
+    ),
+    (
+        "InBlock",
+        "if not GuiAllowed() then begin Idle(); exit; end; InBlock();",
+        "unknown",
+    ),
+    (
+        "OrFlag",
+        "if Flag or not GuiAllowed() then exit; OrFlag();",
+        "unknown",
+    ),
+    (
+        "ElseExit",
+        "if GuiAllowed() then Idle() else exit; ElseExit();",
+        "unknown",
+    ),
+    (
+        "Raises",
+        "if not GuiAllowed() then Error('x'); Raises();",
+        "unknown",
+    ),
+    (
+        "BothLeave",
+        "if not GuiAllowed() then if Flag then exit else Error('x'); BothLeave();",
+        "unknown",
+    ),
+    (
+        "Breaks",
+        "repeat if not GuiAllowed() then break; Breaks(); until Flag;",
+        "unknown",
+    ),
+    (
+        "Continues",
+        "repeat if not GuiAllowed() then continue; Continues(); until Flag;",
+        "unknown",
+    ),
+    (
+        "Deeper",
+        "if not GuiAllowed() then exit; if Flag then repeat Deeper(); until Flag;",
+        "unknown",
+    ),
+    (
+        "Equals",
+        "if GuiAllowed() = false then exit; Equals();",
+        "unknown",
+    ),
+    (
+        "Differs",
+        "if GuiAllowed() <> true then exit; Differs();",
+        "unknown",
+    ),
+    (
+        "OrElse",
+        "if Flag or not GuiAllowed() then Idle() else OrElse();",
+        "unknown",
+    ),
+    (
+        "EachAnd",
+        "if (Flag and GuiAllowed()) or (GuiAllowed() and not Flag) then EachAnd();",
+        "unknown",
+    ),
+    ("InWhile", "while GuiAllowed() do InWhile();", "unknown"),
+    (
+        "ArmsLeave",
+        "if not GuiAllowed() then\n#if X\nexit;\n#else\nError('x');\n#endif\nArmsLeave();",
+        "unknown",
+    ),
+    (
+        "InArm",
+        "#if X\nif not GuiAllowed() then exit;\nInArm();\n#endif",
+        "unknown",
+    ),
+    // Without a user the call may run, in some build at least.
+    ("First", "First(); if not GuiAllowed() then exit;", "yes"),
+    (
+        "FirstPass",
+        "repeat FirstPass(); if not GuiAllowed() then exit; until Flag;",
+        "yes",
+    ),
+    (
+        "TwoWays",
+        "TwoWays(); if not GuiAllowed() then exit; TwoWays();",
+        "yes",
+    ),
+    (
+        "AndFlag",
+        "if not GuiAllowed() and Flag then exit; AndFlag();",
+        "yes",
+    ),
+    ("Stays", "if not GuiAllowed() then Idle(); Stays();", "yes"),
+    (
+        "NoElse",
+        "if not GuiAllowed() then if Flag then exit; NoElse();",
+        "yes",
+    ),
+    (
+        "UserLeaves",
+        "if GuiAllowed() then exit; UserLeaves();",
+        "yes",
+    ),
+    (
+        "InnerLoop",
+        "repeat if not GuiAllowed() then break; until Flag; InnerLoop();",
+        "yes",
+    ),
+    (
+        "LoopInArm",
+        "if not GuiAllowed() then repeat break; until Flag; LoopInArm();",
+        "yes",
+    ),
+    (
+        "InIf",
+        "if Flag then begin if not GuiAllowed() then exit; end; InIf();",
+        "yes",
+    ),
+    (
+        "InCase",
+        "case Flag of true: if not GuiAllowed() then exit; end; InCase();",
+        "yes",
+    ),
+    (
+        "OneBuild",
+        "#if X\nif not GuiAllowed() then exit;\n#endif\nOneBuild();",
+        "yes",
+    ),
+    (
+        "OneBuildLeaves",
+        "if not GuiAllowed() then begin\n#if X\nexit;\n#endif\nend;\nOneBuildLeaves();",
+        "yes",
+    ),
+    (
+        "OneBuildAsks",
+        "if not GuiAllowed()\n#if X\nand Flag\n#endif\nthen exit;\nOneBuildAsks();",
+        "yes",
+    ),
+    (
+        "InCondition",
+        "if not GuiAllowed() or Ask() then exit; end; local procedure Ask(): Boolean begin InCondition();",
+        "yes",
+    ),
+    ("OrGui", "if Flag or GuiAllowed() then OrGui();", "yes"),
+    (
+        "OnlyWithout",
+        "if not GuiAllowed() then OnlyWithout();",
+        "yes",
+    ),
+    ("Tried", "if TryUser() then; Tried();", "yes"),
+    (
+        "OwnName",
+        "Own(true); end; local procedure Own(GuiAllowed: Boolean) begin if not GuiAllowed then exit; OwnName();",
+        "yes",
+    ),
+    ("NoCheck", "if Flag then exit; NoCheck();", "yes"),
+    // Further up, and where the check stands below an unguarded call of the same procedure.
+    (
+        "Above",
+        "if not GuiAllowed() then exit; Mid(); end; local procedure Mid() begin Above();",
+        "unknown",
+    ),
+    (
+        "Again",
+        "Mid(); end; local procedure Mid() begin Again(); if not GuiAllowed() then exit; Mid();",
+        "yes",
+    ),
+    (
+        "Raised",
+        "if not GuiAllowed() then exit; OnRaised(); end; [IntegrationEvent(false, false)] local \
+         procedure OnRaised() begin",
+        "unknown",
+    ),
+];
+
+/// ENG-432: an entry that no user answers and that lies above such a check makes no `yes`, and is no
+/// `no` either; the answer names the check. A page's action is no such entry, so there a `no` stays.
+///
+/// DISCRIMINATION: in `callers_context::eval_gui`, take 0 for `past`: every `unknown` row says `yes`.
+#[test]
+fn a_call_past_a_gui_check_is_no_witness() {
+    let mut s = String::from(
+        "page 50100 \"GT Page\" { actions { area(Processing) { action(Go) { trigger OnAction() var \
+         W: Codeunit \"GT Shown\"; begin if not GuiAllowed() then exit; W.Shown(); end; } } } }\n\
+         codeunit 50100 \"GT Shown\" { Access = Internal; procedure Shown() begin end; }\n",
+    );
+    let mut rows = vec![("GT Shown::Shown".to_string(), "no", 0)];
+    for (n, (name, body, want)) in PAST_A_GUI_CHECK.iter().enumerate() {
+        let subscriber = match *name {
+            "Raised" => {
+                "[EventSubscriber(ObjectType::Codeunit, Codeunit::\"GT Raised\", 'OnRaised', '', false, false)]"
+            }
+            _ => "",
+        };
+        // The line the body starts on.
+        let line = s.matches('\n').count() + 6;
+        write!(
+            s,
+            "codeunit {} \"GT {name}\"
+{{
+    Subtype = Install;
+    Access = Internal;
+    trigger OnInstallAppPerCompany() var Flag: Boolean; begin
+{body}
+    end;
+    {subscriber}
+    local procedure {name}() begin end;
+    local procedure Idle() begin end;
+    [TryFunction]
+    local procedure TryUser() begin if not GuiAllowed() then Error('x'); end;
+}}
+",
+            50101 + n
+        )
+        .unwrap();
+        rows.push((format!("GT {name}::{name}"), *want, line));
+    }
+    let question = "callers-may-run-noninteractive";
+    let asked: Vec<Vec<&str>> = (rows.iter())
+        .map(|(routine, ..)| vec!["prove", "WS", routine, question, "--no-dependents"])
+        .collect();
+    let mut wrong = Vec::new();
+    for ((routine, want, line), got) in rows.iter().zip(answers(&s, &asked)) {
+        let got = &got["result"];
+        let answer = got["answer"].as_str().unwrap_or("no answer");
+        if answer != *want {
+            wrong.push(format!("{routine}: {answer}, want {want}"));
+        }
+        // An `unknown` says where the check is: on the body's first line, or the next in `#if X`.
+        if *want == "unknown" {
+            let named = got["unrecognizedGuards"][0].as_str().unwrap_or("none");
+            let at = [line, &(line + 1)].map(|l| format!("a.al:{l}"));
+            if !at.iter().any(|at| named.ends_with(at))
+                || got["blockedByCounts"]["unrecognized-guard"] != 1
+            {
+                wrong.push(format!("{routine}: names {named}, want {at:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// ENG-432: checks that a run without a user gets past, because `Error` is a procedure of the program or
+/// may be collected, or `GuiAllowed` is the program's own (in some build at least).
+const PAST_NO_CHECK: &str = r#"
+table 50100 "GO Field" { fields { field(1; K; Integer) { } field(2; GuiAllowed; Boolean) { } } }
+table 50101 "GO Plain" { fields { field(1; K; Integer) { } } }
+table 50102 "GO Own"
+{
+    fields { field(1; K; Integer) { } }
+    procedure GuiAllowed(): Boolean begin exit(true); end;
+}
+table 50103 "GO Logs"
+{
+    fields { field(1; K; Integer) { } }
+    var T: Codeunit "GO Target";
+    procedure Error(Msg: Text) begin K += 1; end;
+    procedure Go() begin if not GuiAllowed() then Error('x'); T.TableError(); end;
+}
+codeunit 50100 "GO Install"
+{
+    Subtype = Install;
+    trigger OnInstallAppPerCompany()
+    var
+        Logs: Record "GO Logs"; E: Codeunit "GO Error"; B: Codeunit "GO One Build"; W: Codeunit "GO Way";
+    begin
+        Logs.Go(); E.Go(); E.InElse(); B.Go(); B.Asks();
+        W.Collects(); W.CollectsBelow(); W.InWith(); W.WithField(); W.Nested(); W.Label(); W.Text(''); W.Plain();
+    end;
+}
+codeunit 50101 "GO Error"
+{
+    var T: Codeunit "GO Target";
+    procedure Go() begin if not GuiAllowed() then Error('x'); T.OwnError(); end;
+    procedure InElse() begin if GuiAllowed() then T.Idle() else Error('x'); T.OwnErrorInElse(); end;
+    local procedure Error(Msg: Text): Boolean begin exit(Msg <> ''); end;
+}
+codeunit 50102 "GO One Build"
+{
+    var T: Codeunit "GO Target";
+#if X
+    local procedure GuiAllowed(): Boolean begin exit(true); end;
+    local procedure Error(Msg: Text) begin T.Idle(); end;
+#endif
+    procedure Go() begin if not GuiAllowed() then exit; T.OneBuildGui(); end;
+    procedure Asks() begin if not GuiAllowed() then Error('x'); T.OneBuildError(); end;
+}
+codeunit 50103 "GO Way"
+{
+    var
+        T: Codeunit "GO Target";
+        NoUserErr: Label 'No user for %1';
+
+    [ErrorBehavior(ErrorBehavior::Collect)]
+    procedure Collects() begin if not GuiAllowed() then Error(ErrorInfo.Create('x', true)); T.Collected(); end;
+
+    [ErrorBehavior(ErrorBehavior::Collect)]
+    procedure CollectsBelow() begin Raise(); end;
+
+    local procedure Raise() var E: ErrorInfo;
+    begin
+        E.Collectible := true;
+        if not GuiAllowed() then begin T.Idle(); Error(E); end;
+        T.CollectedAbove();
+    end;
+
+    procedure InWith() var R: Record "GO Own"; L: Record "GO Logs";
+    begin
+        with R do begin if not GuiAllowed() then exit; T.WithProcedure(); end;
+        with L do begin if not GuiAllowed() then Error('x'); T.WithError(); end;
+    end;
+
+    procedure WithField() var R: Record "GO Field";
+    begin
+        R.GuiAllowed := true;
+        with R do begin if not GuiAllowed then exit; T.WithField(); end;
+        with R do if GuiAllowed then T.WithFieldAround();
+    end;
+
+    procedure Nested() var R: Record "GO Field"; P: Record "GO Plain";
+    begin
+        R.GuiAllowed := true;
+        with R do with P do begin if not GuiAllowed then exit; T.NestedWith(); end;
+    end;
+
+    procedure Label() begin if not GuiAllowed() then Error(NoUserErr, 1); T.LabelError(); end;
+    procedure Text(Msg: Text) begin if not GuiAllowed() then Error(Msg); T.TextError(); end;
+    procedure Plain() var P: Record "GO Plain"; begin with P do begin if not GuiAllowed() then exit; T.WithPlain(); end; end;
+}
+codeunit 50104 "GO Target"
+{
+    Access = Internal;
+    procedure Idle() begin end;
+    procedure TableError() begin end;
+    procedure OwnError() begin end;
+    procedure OwnErrorInElse() begin end;
+    procedure OneBuildGui() begin end;
+    procedure OneBuildError() begin end;
+    procedure Collected() begin end;
+    procedure CollectedAbove() begin end;
+    procedure WithProcedure() begin end;
+    procedure WithError() begin end;
+    procedure WithField() begin end;
+    procedure WithFieldAround() begin end;
+    procedure NestedWith() begin end;
+    procedure LabelError() begin end;
+    procedure TextError() begin end;
+    procedure WithPlain() begin end;
+}
+"#;
+
+/// ENG-432: past such a check the entry above stays a witness. The last three are the session's own check
+/// and the platform's `Error` with a text, in the same program.
+///
+/// DISCRIMINATION, in `callers_gui_checks`: let `raises` take each call named `Error`: the `…Error…` and
+/// `Collected…` rows say `unknown`. Let `own` be false: `OneBuildGui`, the `With…` rows but `WithError`,
+/// and `NestedWith` do.
+#[test]
+fn a_check_that_a_run_without_a_user_gets_past_leaves_the_witness() {
+    let yes = [
+        "TableError",
+        "OwnError",
+        "OwnErrorInElse",
+        "OneBuildGui",
+        "OneBuildError",
+        "Collected",
+        "CollectedAbove",
+        "WithProcedure",
+        "WithError",
+        "WithField",
+        "WithFieldAround",
+        "NestedWith",
+    ];
+    let unknown = ["LabelError", "TextError", "WithPlain"];
+    let rows: Vec<(String, &str)> = (yes.iter().map(|n| (n, "yes")))
+        .chain(unknown.iter().map(|n| (n, "unknown")))
+        .map(|(n, want)| (format!("GO Target::{n}"), want))
+        .collect();
+    let question = "callers-may-run-noninteractive";
+    let asked: Vec<Vec<&str>> = (rows.iter())
+        .map(|(routine, _)| vec!["prove", "WS", routine, question, "--no-dependents"])
+        .collect();
+    let wrong: Vec<String> = (rows.iter().zip(answers(PAST_NO_CHECK, &asked)))
+        .filter(|((_, want), got)| got["result"]["answer"] != *want)
+        .map(|((routine, want), got)| {
+            format!("{routine}: {}, want {want}", got["result"]["answer"])
+        })
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// `prove … writes-table` gives each row's answer, and `query effects` lists the table as written unless
 /// that answer is `no`.
 ///

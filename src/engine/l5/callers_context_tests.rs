@@ -3,6 +3,9 @@
 //! prove`'s own job (the driver builds the cross-app program, its sited graph
 //! and the model), so a test pins the USE, not a helper.
 
+#[path = "committing_calls_tests.rs"]
+mod committing_calls;
+
 /// A one-app workspace (no dependency) with `files` under `src/`.
 fn ws(files: &[(&str, &str)]) -> tempfile::TempDir {
     let tmp = tempfile::tempdir().unwrap();
