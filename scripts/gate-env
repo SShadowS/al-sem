@@ -191,9 +191,11 @@ GATE_ENV_NAMES = ("ALDUMP", "ALSEM_BATCH_CLAIMS", "ALSEM_CDO_GOLDENS", "ALSEM_DO
 # ALSEM_: cdo-gate's pass records refuse every ALSEM_ name, and it keys no record or stamp.
 # KRAKEN_BOARD (TLS-507): `off` keeps scripts/board from telling kraken's board about a run; no
 # result reads it. Not ALSEM_ for FLOW_CARD's reason: land sets it for every landing's steps.
-GATE_ENV_KEPT = ("CARGO_HOME", "CDPATH", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CONFIG_DIR", "CLAUDE_PID",
-                 "CLAUDE_PROJECT_DIR", "FLOW_CARD", "HOME", "KRAKEN_AGENT", "KRAKEN_BOARD", "KRAKEN_TARGET", "PATH",
-                 "TMPDIR", "USERPROFILE")
+# KRAKEN_CARD (TLS-508): the card kraken's board shows for a run, set by hand; no result reads it.
+# BUILD_HOST_JOBS (TLS-508): build-host's own word to its script on the host, never read here.
+GATE_ENV_KEPT = ("BUILD_HOST_JOBS", "CARGO_HOME", "CDPATH", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CONFIG_DIR", "CLAUDE_PID",
+                 "CLAUDE_PROJECT_DIR", "FLOW_CARD", "HOME", "KRAKEN_AGENT", "KRAKEN_BOARD", "KRAKEN_CARD",
+                 "KRAKEN_TARGET", "PATH", "TMPDIR", "USERPROFILE")
 
 # Every file that reads the environment by computed key, and what it reads.
 COMPUTED_READS = {

@@ -13334,6 +13334,7 @@ fn cdo_slot_guard_small_container_refuses_builds_beside_a_hold() {
     for cmd in [
         "ALSEM_REMOTE_GATE=gh scripts/ci-steps task",
         "log=x; FLOW_CARD=T-1 ALSEM_REMOTE_GATE=gh TREE_SITTER_AL_PATH=/g bash scripts/ci-steps test >$log 2>&1",
+        "KRAKEN_CARD=T-1 ALSEM_REMOTE_GATE=gh scripts/ci-steps task",
     ] {
         let (code, text) = ask("B", cmd, &c17, "");
         assert_eq!(code, Some(0), "{cmd}: {text}");

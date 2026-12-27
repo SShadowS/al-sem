@@ -27,7 +27,8 @@ board() {
     # `$$` is the script's own PID in a subshell too.
     local fd args=("$1" "$2" --run "$3" --pid "$$" "${@:4}")
     [[ "${KRAKEN_AGENT:-}" != lane-?* ]] || args+=(--lane "${KRAKEN_AGENT#lane-}")
-    [[ -z "${FLOW_CARD:-}" || " $* " == *" --card "* ]] || args+=(--card "$FLOW_CARD")
+    # ⟨TLS-508⟩ KRAKEN_CARD (set by hand) is read by kraken itself, and only without a --card.
+    [[ -z "${FLOW_CARD:-}" || -n "${KRAKEN_CARD:-}" || " $* " == *" --card "* ]] || args+=(--card "$FLOW_CARD")
     (
         exec </dev/null >/dev/null 2>&1
         # The caller's locks are on its descriptors: a kraken that hangs must not hold them.

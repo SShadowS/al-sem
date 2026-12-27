@@ -1911,6 +1911,22 @@ fn a_workstation_run_goes_there_or_nowhere() {
     assert_eq!(parent, base, "one commit on the public base");
     let run = h.runs().pop().unwrap();
     let run = run.file_name().unwrap().to_str().unwrap().to_string();
+    // ⟨TLS-508⟩ 2 build jobs there, unless the command sets its own; the NUC keeps its cores.
+    let jobs = "sh -c 'echo jobs=$CARGO_BUILD_JOBS.'";
+    for (host, own, want, is) in [
+        ("--workstation", "", "jobs=2.", true),
+        ("--workstation", "CARGO_BUILD_JOBS=5 ", "jobs=5.", true),
+        ("--nuc", "", "jobs=2.", false),
+    ] {
+        let cmd = format!("{own}{jobs}");
+        let (code, text) = h.run(&["run", host, "--", "sh", "-c", &cmd], &[]);
+        assert_eq!(code, Some(0), "{host} {own}: {text}");
+        assert_eq!(
+            text.contains(&format!("\n{want}")),
+            is,
+            "{host} {own}: {text}"
+        );
+    }
 
     let before = h.workstation();
     for (flags, more, why) in [
