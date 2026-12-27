@@ -11,6 +11,7 @@ use indexmap::IndexMap;
 
 use crate::engine::gate::cbor::CborValue;
 
+use super::passes::is_abi_surface;
 use super::renames::{RenameTable, validate_overlay_against_snapshots};
 use super::{DiffDiagnostic, get_array, get_str, snapshot_array};
 
@@ -21,13 +22,55 @@ pub struct SubjectOrigin {
     pub new_stable_id: Option<String>,
 }
 
+/// One id's contract. ENG-1202: the `#if` copies of a routine are a fact each under one id, and
+/// their access can differ.
+pub struct Contract<'a> {
+    /// The fact of the last copy that is part of the ABI, or of the last copy.
+    pub fact: &'a CborValue,
+    /// Each copy's fact, in source order.
+    pub copies: Vec<&'a CborValue>,
+    /// Whether some copy is part of the ABI.
+    pub abi: bool,
+}
+
+impl<'a> Contract<'a> {
+    /// Each copy's access, in source order.
+    pub(super) fn words(&self) -> Vec<&'a str> {
+        (self.copies.iter())
+            .map(|f| get_str(f, "visibility").unwrap_or(""))
+            .collect()
+    }
+}
+
+/// The contract facts of one snapshot by stable id.
+pub(super) fn contracts_by_id(snap: &CborValue) -> IndexMap<&str, Contract<'_>> {
+    let mut out: IndexMap<&str, Contract<'_>> = IndexMap::new();
+    for fact in snapshot_array(snap, "contractFacts") {
+        let Some(id) = get_str(fact, "stableId") else {
+            continue;
+        };
+        let c = out.entry(id).or_insert_with(|| Contract {
+            fact,
+            copies: Vec::new(),
+            abi: false,
+        });
+        let abi = is_abi_surface(fact);
+        if abi || !c.abi {
+            c.fact = fact;
+        }
+        c.copies.push(fact);
+        c.abi |= abi;
+    }
+    out
+}
+
 pub struct DiffIndexes<'a> {
     pub old_display_by_stable_id: IndexMap<String, String>,
     pub new_display_by_stable_id: IndexMap<String, String>,
     pub origin_by_normalized: IndexMap<String, SubjectOrigin>,
 
-    pub old_contracts_by_subject: IndexMap<String, &'a CborValue>,
-    pub new_contracts_by_subject: IndexMap<String, &'a CborValue>,
+    pub old_contracts_by_subject: IndexMap<String, Contract<'a>>,
+    pub new_contracts_by_subject: IndexMap<String, Contract<'a>>,
     pub old_schema_by_subject: IndexMap<String, Vec<&'a CborValue>>,
     pub new_schema_by_subject: IndexMap<String, Vec<&'a CborValue>>,
     pub old_permissions_by_subject: IndexMap<String, Vec<&'a CborValue>>,
@@ -185,18 +228,14 @@ pub fn build_diff_indexes<'a>(
     }
 
     // ContractFacts — keyed by stableId.
-    let mut old_contracts_by_subject: IndexMap<String, &CborValue> = IndexMap::new();
-    for fact in snapshot_array(old_snap, "contractFacts") {
-        if let Some(sid) = get_str(fact, "stableId") {
-            old_contracts_by_subject.insert(normalize(sid, rename_table), fact);
-        }
-    }
-    let mut new_contracts_by_subject: IndexMap<String, &CborValue> = IndexMap::new();
-    for fact in snapshot_array(new_snap, "contractFacts") {
-        if let Some(sid) = get_str(fact, "stableId") {
-            new_contracts_by_subject.insert(sid.to_string(), fact);
-        }
-    }
+    let old_contracts_by_subject = contracts_by_id(old_snap)
+        .into_iter()
+        .map(|(id, c)| (normalize(id, rename_table), c))
+        .collect();
+    let new_contracts_by_subject = contracts_by_id(new_snap)
+        .into_iter()
+        .map(|(id, c)| (id.to_string(), c))
+        .collect();
 
     // SchemaFacts — keyed by stableId.
     // A field fact's `name` (#156) is its display name; identities still win.

@@ -13,7 +13,7 @@ use super::{DiffDiagnostic, DiffEngineResult, DiffFinding, DiffSummary, Severity
 
 /// The diff-report contract version (al-sem `DIFF_CONTRACT_VERSION`). 1.1.0 (ENG-762, additive):
 /// the kinds `capability-moved-to-configured-dispatch` and `capability-moved-to-code`, and the
-/// detail `condition`.
+/// detail `condition`; ENG-1202: the diagnostic `if-copies-undecided` and the detail `note`.
 const DIFF_CONTRACT_VERSION: &str = "1.1.0";
 
 /// Render the diff result in the requested format. `driver_version` /
@@ -128,10 +128,12 @@ fn format_finding(f: &DiffFinding) -> String {
 }
 
 /// ENG-762: the words for an effect or permission that is there only through a configured
-/// dispatch (the details' `condition`); empty for any other finding.
+/// dispatch (the details' `condition`), or the details' `note`; empty for any other finding.
 fn configured_note(f: &DiffFinding) -> String {
     if f.details.iter().any(|(k, _)| k == "condition") {
         format!(" [{ONLY_CONFIGURED}]")
+    } else if let Some((_, CborValue::Text(note))) = f.details.iter().find(|(k, _)| k == "note") {
+        format!(" [{note}]")
     } else {
         String::new()
     }

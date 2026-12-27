@@ -2545,6 +2545,27 @@ fn before_after_tail(out: &mut Vec<String>, d: &super::run::DeltaOutcome, opts: 
             s(&f["subject"], "displayName")
         ));
     }
+    // ENG-1202: the counts above do not say that some procedures could not be decided.
+    for d in (sc["diagnostics"].as_array().into_iter().flatten())
+        .filter(|d| d["kind"] == crate::engine::gate::diff::passes::IF_COPIES_UNDECIDED)
+    {
+        let names: Vec<&str> = (d["procedures"].as_array().into_iter().flatten())
+            .filter_map(Value::as_str)
+            .collect();
+        let shown = if opts.detail { names.len() } else { 5 };
+        let more = names.len().saturating_sub(shown);
+        out.push(format!(
+            "  {} ({}): {}{}",
+            s(d, "message"),
+            names.len(),
+            names[..names.len() - more].join(", "),
+            if more > 0 {
+                format!(" and {more} more")
+            } else {
+                String::new()
+            }
+        ));
+    }
     // §6.1: a command with no MCP tool is named so (`alsem diff`).
     let not_computed = s(sc, "notComputed");
     // Round-2 G30: over MCP no pointer (the command has no tool there).

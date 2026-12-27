@@ -16,8 +16,8 @@ use crate::engine::l4::cone_derived::write_op_bit;
 use crate::program::impact_graph::configured_dispatch::CONDITION;
 
 use super::fingerprint::{DiffCategory, DiffKind, compute_diff_fingerprint};
-use super::indexes::DiffIndexes;
-use super::{DiffFinding, DiffSubject, Severity, get_array, get_str};
+use super::indexes::{Contract, DiffIndexes};
+use super::{DiffDiagnostic, DiffFinding, DiffSubject, Severity, get_array, get_str};
 
 // ── shared finding construction ─────────────────────────────────────────────
 
@@ -218,13 +218,118 @@ pub(super) fn is_non_breaking_event_append(old: &CborValue, new: &CborValue) -> 
         && texts_eq(old_params, &new_params[..old_params.len()])
 }
 
+/// [`signature_change`] of two contracts: an appended event parameter also breaks the callers of a
+/// copy that other apps can call.
+fn contract_signature_change(old: &Contract<'_>, new: &Contract<'_>) -> SignatureChange {
+    let callable = |c: &Contract<'_>| c.words().iter().any(|w| callable_elsewhere(w));
+    match signature_change(old.fact, new.fact) {
+        SignatureChange::NonBreakingAppend if callable(old) || callable(new) => {
+            SignatureChange::Breaking
+        }
+        change => change,
+    }
+}
+
+/// Whether another app can call a routine with this access.
+fn callable_elsewhere(word: &str) -> bool {
+    matches!(word, "protected" | "public")
+}
+
+/// ENG-1202: the old and the new access when a build lost some. A snapshot does not say which build
+/// a copy belongs to. As many copies as before are taken to be the same ones, in source order, and
+/// only those of the ABI count. Otherwise the widest words are compared and then the narrowest; the
+/// narrowest counts only where every old copy is part of the ABI.
+fn narrowing<'a>(old: &Contract<'a>, new: &Contract<'a>) -> Option<(&'a str, &'a str)> {
+    let widest = |c: &Contract<'a>| c.words().into_iter().max_by_key(|w| visibility_index(w));
+    let narrowest = |c: &Contract<'a>| c.words().into_iter().min_by_key(|w| visibility_index(w));
+    let lost = |(o, n): &(&str, &str)| is_narrowed(o, n);
+    let same_count = old.copies.len() == new.copies.len();
+    (old.copies.iter())
+        .zip(old.words().into_iter().zip(new.words()))
+        .filter(|(o, _)| same_count && is_abi_surface(o))
+        .map(|(_, words)| words)
+        .find(lost)
+        .or_else(|| widest(old).zip(widest(new)).filter(lost))
+        .or_else(|| {
+            narrowest(old)
+                .zip(narrowest(new))
+                .filter(|_| old.copies.iter().all(|f| is_abi_surface(f)))
+                .filter(lost)
+        })
+}
+
+/// Whether, with as many copies as before, one of them came into the ABI.
+fn a_copy_became_abi(old: &Contract<'_>, new: &Contract<'_>) -> bool {
+    let same_count = old.copies.len() == new.copies.len();
+    (old.copies.iter().zip(&new.copies))
+        .any(|(o, n)| same_count && !is_abi_surface(o) && is_abi_surface(n))
+}
+
+/// Whether the copies hold the same words in another order.
+fn words_changed_places<'a>(old: &Contract<'a>, new: &Contract<'a>) -> bool {
+    let sorted = |c: &Contract<'a>| {
+        let mut words = c.words();
+        words.sort_unstable();
+        words
+    };
+    old.words() != new.words() && sorted(old) == sorted(new)
+}
+
+/// The kind of [`undecided_copies`]' note.
+pub(crate) const IF_COPIES_UNDECIDED: &str = "if-copies-undecided";
+
+/// ENG-1202: the routines of the ABI that got more or fewer `#if` copies, where the snapshots do not
+/// settle whether a build lost the routine or some of its access. One note for the whole diff.
+pub(super) fn undecided_copies(indexes: &DiffIndexes) -> Option<DiffDiagnostic> {
+    let mut names: Vec<String> = (indexes.old_contracts_by_subject.iter())
+        .filter_map(|(id, old)| {
+            let new = indexes.new_contracts_by_subject.get(id)?;
+            let same_count = old.copies.len() == new.copies.len();
+            let routine = get_str(old.fact, "kind") == Some("routine");
+            if !routine || !old.abi || same_count || narrowing(old, new).is_some() {
+                return None;
+            }
+            let object = id.rsplit_once('#').map_or(id.as_str(), |(o, _)| o);
+            Some(format!(
+                "{}.{}",
+                indexes.display_for(object),
+                indexes.display_for(id)
+            ))
+        })
+        .collect();
+    if names.is_empty() {
+        return None;
+    }
+    names.sort_unstable();
+    let kind = IF_COPIES_UNDECIDED;
+    Some(DiffDiagnostic {
+        kind: kind.into(),
+        fields: vec![
+            ("kind".into(), CborValue::Text(kind.into())),
+            ("count".into(), CborValue::Int(names.len() as i64)),
+            (
+                "message".into(),
+                CborValue::Text(
+                    "The number of #if copies of these procedures changed. The snapshots do not say whether \
+                     a build lost one of them or can no longer call it from another app."
+                        .into(),
+                ),
+            ),
+            (
+                "procedures".into(),
+                CborValue::Array(names.into_iter().map(CborValue::Text).collect()),
+            ),
+        ],
+    })
+}
+
 pub fn diff_abi(indexes: &DiffIndexes) -> Vec<DiffFinding> {
     let mut out: Vec<DiffFinding> = Vec::new();
 
-    for (subject, old_fact) in &indexes.old_contracts_by_subject {
-        let new_fact = indexes.new_contracts_by_subject.get(subject);
-        let Some(new_fact) = new_fact else {
-            if !is_abi_surface(old_fact) {
+    for (subject, old) in &indexes.old_contracts_by_subject {
+        let old_fact = old.fact;
+        let Some(new) = indexes.new_contracts_by_subject.get(subject) else {
+            if !old.abi {
                 continue;
             }
             // Removal — object vs procedure-like.
@@ -246,29 +351,17 @@ pub fn diff_abi(indexes: &DiffIndexes) -> Vec<DiffFinding> {
             continue;
         };
 
-        if !is_abi_surface(old_fact) {
-            // Not ABI before: becoming ABI is new surface; otherwise nothing.
-            if is_abi_surface(new_fact) {
-                let kind = DiffKind::ProcedureAdded;
-                out.push(make_finding(
-                    DiffCategory::Abi,
-                    kind,
-                    abi_severity(kind),
-                    subject,
-                    None,
-                    vec![subject.clone()],
-                    details_kind(kind),
-                    indexes,
-                ));
-            }
-            continue;
-        }
+        let new_fact = new.fact;
 
-        // Visibility narrowing.
-        let old_vis = get_str(old_fact, "visibility").unwrap_or("");
-        let new_vis = get_str(new_fact, "visibility").unwrap_or("");
-        if is_narrowed(old_vis, new_vis) {
-            let kind = DiffKind::ObjectAccessibilityNarrowed;
+        let narrowed = old.abi.then(|| narrowing(old, new)).flatten();
+        // Becoming ABI is new surface, also in one build only.
+        let added = if old.abi {
+            narrowed.is_none() && a_copy_became_abi(old, new) && !a_copy_became_abi(new, old)
+        } else {
+            new.abi
+        };
+        if added {
+            let kind = DiffKind::ProcedureAdded;
             out.push(make_finding(
                 DiffCategory::Abi,
                 kind,
@@ -276,11 +369,34 @@ pub fn diff_abi(indexes: &DiffIndexes) -> Vec<DiffFinding> {
                 subject,
                 None,
                 vec![subject.clone()],
-                vec![
-                    ("kind".into(), CborValue::Text(kind.as_str().into())),
-                    ("oldAccessibility".into(), CborValue::Text(old_vis.into())),
-                    ("newAccessibility".into(), CborValue::Text(new_vis.into())),
-                ],
+                details_kind(kind),
+                indexes,
+            ));
+        }
+        if !old.abi {
+            continue;
+        }
+
+        // Visibility narrowing.
+        if let Some((old_vis, new_vis)) = narrowed {
+            let kind = DiffKind::ObjectAccessibilityNarrowed;
+            let mut details = vec![
+                ("kind".into(), CborValue::Text(kind.as_str().into())),
+                ("oldAccessibility".into(), CborValue::Text(old_vis.into())),
+                ("newAccessibility".into(), CborValue::Text(new_vis.into())),
+            ];
+            if words_changed_places(old, new) {
+                let note = "if the #if condition was turned round too, or the copies only moved, nothing changed";
+                details.push(("note".into(), CborValue::Text(note.into())));
+            }
+            out.push(make_finding(
+                DiffCategory::Abi,
+                kind,
+                abi_severity(kind),
+                subject,
+                None,
+                vec![subject.clone()],
+                details,
                 indexes,
             ));
         }
@@ -326,7 +442,7 @@ pub fn diff_abi(indexes: &DiffIndexes) -> Vec<DiffFinding> {
         // Signature change (fingerprint, or a publisher's parameter list).
         let old_sig = get_str(old_fact, "signatureFingerprint").unwrap_or("");
         let new_sig = get_str(new_fact, "signatureFingerprint").unwrap_or("");
-        if signature_change(old_fact, new_fact) == SignatureChange::Breaking {
+        if contract_signature_change(old, new) == SignatureChange::Breaking {
             let kind = DiffKind::ProcedureSignatureChanged;
             out.push(make_finding(
                 DiffCategory::Abi,
@@ -349,11 +465,11 @@ pub fn diff_abi(indexes: &DiffIndexes) -> Vec<DiffFinding> {
     }
 
     // Additions.
-    for (subject, new_fact) in &indexes.new_contracts_by_subject {
-        if indexes.old_contracts_by_subject.contains_key(subject) || !is_abi_surface(new_fact) {
+    for (subject, new) in &indexes.new_contracts_by_subject {
+        if indexes.old_contracts_by_subject.contains_key(subject) || !new.abi {
             continue;
         }
-        let add_kind = if is_procedure_like(new_fact) {
+        let add_kind = if is_procedure_like(new.fact) {
             DiffKind::ProcedureAdded
         } else {
             DiffKind::ObjectAdded
@@ -642,7 +758,10 @@ fn publisher_signature_severity(
         indexes.old_contracts_by_subject.get(routine),
         indexes.new_contracts_by_subject.get(routine),
     ) {
-        (Some(old), Some(new)) => (signature_change(old, new), parameter_details(old, new)),
+        (Some(old), Some(new)) => (
+            contract_signature_change(old, new),
+            parameter_details(old.fact, new.fact),
+        ),
         _ => (SignatureChange::Unchanged, Vec::new()),
     };
     let severity = match change {
