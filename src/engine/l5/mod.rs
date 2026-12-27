@@ -161,6 +161,8 @@ pub mod digest_v4;
 pub mod digest_v5;
 // G23: effects unreachable once literal Boolean arguments are followed.
 pub mod field_guard;
+// ENG-201: the global triggers a cone's writes may run, which no answer follows.
+pub(crate) mod global_writes;
 pub mod group_path;
 pub mod literal_reach;
 // ENG-254: the raise sites of event publishers (d43, `events contract`).

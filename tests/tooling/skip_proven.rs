@@ -3119,6 +3119,10 @@ fn env_names_are_classified() {
         ("TREE_SITTER_AL_PATH", "the grammar clone is keyed"),
         ("PACK_BENCH_WS", "a bench, in no phase"),
         (
+            "BCAPPS",
+            "a checkout of Microsoft's source, for an ignored test, in no phase",
+        ),
+        (
             "UPDATE_EXPECTED",
             "a snippet in a string literal (tests/cli/regen_atomic_writes.rs), never read",
         ),

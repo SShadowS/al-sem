@@ -870,8 +870,8 @@ fn single_app_flag_reaches_prove() {
         // this fixture has no configured dispatch, only the version moved), then
         // ENG-591 (schema 2.15.0: one declaration each, only the version moved),
         // then 2.16.0, ENG-1026 (2.18.0), ENG-345 (2.20.0), ENG-322 (2.22.0), ENG-1095
-        // (2.24.0), ENG-1099 (2.26.0), ENG-1122 (2.28.0), ENG-1126 (2.30.0) and ENG-78
-        // (2.32.0): only the version moved.
+        // (2.24.0), ENG-1099 (2.26.0), ENG-1122 (2.28.0), ENG-1126 (2.30.0), ENG-78
+        // (2.32.0) and ENG-201 (2.34.0): only the version moved.
         let path = t8_golden(file);
         let want = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
         assert_eq!(got, want, "{format}: --single-app != the base's default");

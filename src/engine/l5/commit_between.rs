@@ -279,6 +279,9 @@ pub struct BetweenOut {
     /// `b-dead-under-literals` (for a `no`); `route-search-capped` when no
     /// route was found but the search stopped at its budget (an `unknown`).
     pub relation: Option<&'static str>,
+    /// B may run after A on one pair of routes at least. Without it there is no "between", though the
+    /// sets below hold what stands on the routes.
+    pub b_follows: bool,
     /// What could not be followed: (kind, detail).
     pub blockers: Vec<(&'static str, String)>,
     pub pairs_examined: usize,
@@ -286,6 +289,15 @@ pub struct BetweenOut {
     /// prove against the root's unresolved cone (design §5.5).
     pub region_sites: BTreeSet<String>,
     pub region_routines: BTreeSet<String>,
+    /// Those of them that a region statement's cone reaches: each runs whole between A and B
+    /// (ENG-602). The routines on the route itself run only in part, so they are not here.
+    pub region_whole: BTreeSet<String>,
+    /// B's own ids. A global trigger of a write runs before the row is written (measured on BC 28.4,
+    /// for an insert), so B's runs before B, and A's before A (ENG-201).
+    pub b_ids: Vec<String>,
+    /// The sites A's routes leave by below the meeting point. A write whose table trigger or event A runs
+    /// in: its global trigger runs after A (measured), but for an `OnAfter` event, which counts too.
+    pub a_route: BTreeSet<String>,
     /// Test knobs that set prove's obligations (the inputs of the
     /// `cone-truncated` / `analysis-gaps` guards) before the verdict reads
     /// them; always false in production.
@@ -771,9 +783,6 @@ struct Walk<'a, 'w> {
     cones: HashMap<ConeKey<'a>, Rc<Cone<'a>>>,
     /// Region cones whose side effects (reached routines, blockers) are in.
     region_folded: HashSet<ConeKey<'a>>,
-    /// The routines a region statement's cone reaches: each runs whole between A and B
-    /// (ENG-602). The routines on the route itself run only in part, so they are not here.
-    region_cone: HashSet<&'a str>,
     /// Whether a routine can reach itself over the edge graph (review r3
     /// item 1), memoized.
     self_reach: HashMap<&'a str, bool>,
@@ -964,7 +973,7 @@ impl<'a, 'w> Walk<'a, 'w> {
                 ));
             }
             for &r in &cone.visited {
-                self.region_cone.insert(r);
+                self.out.region_whole.insert(r.to_string());
                 if self.out.region_routines.insert(r.to_string()) {
                     let opaque = self.reach.routine(r).is_none_or(|row| !row.body_available);
                     if opaque {
@@ -1693,7 +1702,7 @@ fn unknown_triggers_in_region(
         .collect();
     let in_cone = w.tree.coverage.iter().find(|c| {
         let s = c.subject.as_str();
-        (w.region_cone.contains(s)
+        (w.out.region_whole.contains(s)
             || (w.out.region_routines.contains(s) && !stable_kept.contains(s)))
             && c.reasons.iter().any(|r| r == kind)
     });
@@ -1743,6 +1752,7 @@ pub(crate) fn compute<'a>(
             return out;
         }
     };
+    out.b_ids = b.ids.iter().map(ToString::to_string).collect();
     let names: HashMap<&str, &str> = model
         .workspace
         .objects
@@ -1775,7 +1785,6 @@ pub(crate) fn compute<'a>(
         cfgs: HashMap::new(),
         cones: HashMap::new(),
         region_folded: HashSet::new(),
-        region_cone: HashSet::new(),
         self_reach: HashMap::new(),
         maybe_fire: maybe_fire_edges(tree),
         conditional_subscribers: conditional_subscribers(model),
@@ -1985,6 +1994,7 @@ pub(crate) fn compute<'a>(
         "a page's save of a row that may have no unsaved change",
     );
     let pairs = w.out.pairs_examined;
+    w.out.b_follows |= never + other_build < pairs;
     if w.out.between.is_empty() && w.out.blockers.is_empty() {
         if other_build == pairs {
             w.out.relation = Some("not-in-one-build");
@@ -2048,6 +2058,11 @@ fn pair<'a>(
     // (index k) down.
     for s in ra[k..].iter().chain(&rb[k..]) {
         site_co_edges(w, s);
+    }
+    for s in &ra[k..] {
+        if let Some(EdgeSite::Guarded(x)) = s.site {
+            w.out.a_route.insert(x.to_string());
+        }
     }
     // Review r4 item 2, reviews r5: a step that may run its target more than
     // once (a bulk operation, a per-row object trigger) anywhere on A's
@@ -2138,6 +2153,10 @@ fn pair<'a>(
                 p.reaches_b = false;
             }
             judge(w, a, b, &parts, swallowed, ra, rb, k);
+            // One statement can hold both, as a write does with A in its table trigger and B the write
+            // itself or its `OnAfter` subscriber; and a loop above M runs B again after A.
+            w.out.b_follows |= a_leave.iter().any(|x| b_leave.contains(x))
+                || w.out.blockers.iter().any(|(k, _)| *k == "loop-above-meet");
             return PairEnd::Never;
         }
         let bk = cfg.backward(&bn, &stop);

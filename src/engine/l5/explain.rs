@@ -321,6 +321,8 @@ impl Job for ExplainJob<'_> {
         // ENG-163: `--field` lists the field's declared references.
         let needs = ViewNeeds {
             declared_refs: matches!(self.req.mode, ExplainMode::Field { .. }),
+            // ENG-201: a table's `no` names the global triggers it does not follow.
+            table_events: needs.table_events || !self.writes_tables.is_empty(),
             ..needs
         };
         ViewDemand::one(self.req.inputs, self.req.single_app, false, needs)
@@ -3394,6 +3396,7 @@ fn empty_entry(rid: &str) -> DigestEntryFull {
         lost_unsaid: None,
         ops_run: Default::default(),
         row_changed_by: Vec::new(),
+        stored: Default::default(),
     }
 }
 
