@@ -1837,14 +1837,15 @@ page 50106 "PS With"
 }
 
 /// A save that may do nothing blocks `commit-between` where it can run between the two places, and
-/// anywhere below the routine when no such region is found.
+/// anywhere else below the routine: what it runs may run A, commit and run B (ENG-1198).
 #[test]
 fn an_undecided_save_blocks_commit_between() {
     let mut wrong = Vec::new();
     let save = "Rec.V := 1; Rec.Find(); CurrPage.SaveRecord();";
     for (before, between, last, want) in [
         ("", save, "Log.Modify();", "unknown"),
-        (save, "", "Log.Modify();", "no"),
+        (save, "", "Log.Modify();", "unknown"),
+        ("CurrPage.SaveRecord();", "", "Log.Modify();", "no"),
         ("", "CurrPage.SaveRecord();", "Log.Modify();", "no"),
         ("", save, "MaybeB(false);", "unknown"),
         ("", "", "MaybeB(false);", "no"),

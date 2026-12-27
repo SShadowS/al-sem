@@ -5558,8 +5558,6 @@ fn prove_view(cx: &mut ViewCx<'_>, job: &ProveJob<'_>) -> Result<ProveRunResult,
         }
     };
 
-    // W2-8 (2h): where the obligations point, in the answer's world.
-    let pointers = ObligationPointers::of(entry, prove_result.obligations.world);
     // Agent-tasks E1: a filtered question answers over the slice's sites,
     // under the unfiltered answer's obligations.
     let always_no = asks_only_temporary_tables(cx.view().model(), &parsed_question);
@@ -5580,9 +5578,10 @@ fn prove_view(cx: &mut ViewCx<'_>, job: &ProveJob<'_>) -> Result<ProveRunResult,
             if b.knob_analysis_gaps {
                 r.obligations.analysis_gaps = r.obligations.analysis_gaps.max(1);
             }
-            slice_result(entry, &r, s)
+            between_in_worlds(entry, &r, s, World::of_flags(closed_world))
         }
-        _ => slice_result(entry, &prove_result, s),
+        Some(_) => between_in_worlds(entry, &prove_result, s, World::of_flags(closed_world)),
+        None => slice_result(entry, &prove_result, s),
     });
     let mut prove_result = match filtered {
         // ENG-201: the unfiltered answer may be a `yes`, which rests on no subscriber.
@@ -5593,6 +5592,8 @@ fn prove_view(cx: &mut ViewCx<'_>, job: &ProveJob<'_>) -> Result<ProveRunResult,
         Some(r) => r,
         None => prove_result,
     };
+    // W2-8 (2h): where the obligations point, in the answer's world.
+    let pointers = ObligationPointers::of(entry, prove_result.obligations.world);
     // ENG-382 (design §4.2): an endpoint the root does not reach is a usage error only when
     // nothing in the root's cone may reach it (the answer would be `no`).
     if let Some(msg) = slice
@@ -5823,6 +5824,44 @@ fn over_arms(
     uncut
 }
 
+/// `commit-between` with `--closed-world`: in the weakest world that gives a `no`, which then names that world.
+/// The unfiltered answer's own world says nothing about it: a `yes` there holds in the strict one.
+/// Without the option the unfiltered answer's world stays, and a `no` for which it waived a call says so.
+fn between_in_worlds(
+    entry: &DigestEntryFull,
+    unfiltered: &ProveResult,
+    slice: &crate::engine::l5::prove_slice::SliceOut,
+    world: World,
+) -> ProveResult {
+    let mut first = slice_result(entry, unfiltered, slice);
+    if first.answer == ProveAnswer::Yes || unfiltered.answer == ProveAnswer::No {
+        return first;
+    }
+    if world != World::Closed {
+        let o = &mut first.obligations;
+        o.answer_relies_on_world |= first.answer == ProveAnswer::No && o.waived_rows > 0;
+        return first;
+    }
+    let of = |w: World| {
+        let mut u = unfiltered.clone();
+        let at = compute_obligations(entry, u.obligations.analysis_gaps, w);
+        let o = &mut u.obligations;
+        o.world = w;
+        o.waived_rows = at.waived_rows;
+        o.open_world_rows = at.open_world_rows;
+        o.coverage_complete = at.coverage_complete;
+        o.coverage_closed_by_assumption = at.coverage_closed_by_assumption;
+        let mut r = slice_result(entry, &u, slice);
+        r.obligations.answer_relies_on_world = r.answer == ProveAnswer::No && w != World::Strict;
+        r
+    };
+    ([World::Strict, World::LoadedSubscribers]
+        .into_iter()
+        .map(of))
+    .find(|r| r.answer == ProveAnswer::No)
+    .unwrap_or_else(|| of(World::Closed))
+}
+
 /// A slice's answer ([`filtered_result`] or [`between_result`]) under [`over_arms`].
 pub(crate) fn slice_result(
     entry: &DigestEntryFull,
@@ -5955,8 +5994,8 @@ pub(crate) fn filtered_result(
 /// - `no` when may-commit is `no` (no commit at all), with its obligations;
 /// - `yes` when a class-1 commit may run between A and B;
 /// - `no` when none may, every route pair was judged, and nothing in the
-///   region is unresolved (a region call site no edge leaves, an open-world
-///   interface call in the region's cones, in the answer's world);
+///   root's cone is unresolved that may run A or B (a call site no edge
+///   leaves, an open-world interface call, in the answer's world);
 /// - `unknown` otherwise, blocked by what could not be followed.
 ///
 /// ENG-762 (F3): the walk's commits are code ([`crate::engine::l5::literal_reach::LiteralReach::code_only`]);
@@ -6025,31 +6064,33 @@ pub(crate) fn between_result(
                     | "not-in-one-build"
             )
         );
-    // §5.5: the root's unresolved cone, kept to the region.
+    // §5.5: the root's unresolved cone. ENG-1198: outside the region too, unknown code may run A,
+    // commit and run B. Also where only `local` code leads to A and B: a call that an extension of
+    // ours answers, a notification's action and a dependency's own calls get there without an edge.
     for item in &entry.unresolved {
-        let in_region = no_region
-            || b.region_sites.contains(&item.callsite_id)
-            || b.region_routines.contains(&item.owning_routine);
-        if !in_region || world_waives(item, oblg.world) {
+        if world_waives(item, oblg.world) {
             continue;
         }
+        let in_region = !no_region
+            && (b.region_sites.contains(&item.callsite_id)
+                || b.region_routines.contains(&item.owning_routine));
+        let open_world = item.open_world == Some(true);
+        let (kind, what) = match (in_region, open_world) {
+            (true, true) => ("region-open-world", "may run between A and B"),
+            (true, false) => ("region-unresolved-call", "may run between A and B"),
+            // The kind that names `--closed-world` as the way to answer without it.
+            (false, true) => (
+                "open-world-dispatch",
+                "may run an implementation in an app that isn't loaded, which may reach A or B,",
+            ),
+            (false, false) => ("cone-unresolved-call", "may reach A or B"),
+        };
         blockers.push(ProveBlocker {
-            kind: match (no_region, item.open_world == Some(true)) {
-                (true, _) => "cone-unresolved-call",
-                (false, true) => "region-open-world",
-                (false, false) => "region-unresolved-call",
-            },
-            detail: if no_region {
-                format!(
-                    "{} in {} may reach A or B and is not followed",
-                    item.callee_display, item.owning_routine_display
-                )
-            } else {
-                format!(
-                    "{} in {} may run between A and B and is not followed",
-                    item.callee_display, item.owning_routine_display
-                )
-            },
+            kind,
+            detail: format!(
+                "{} in {} {what} and is not followed",
+                item.callee_display, item.owning_routine_display
+            ),
             anchor: item.callsite_file.as_ref().map(|f| BlockerAnchor {
                 source_kind: "source".to_string(),
                 file: Some(f.clone()),
@@ -6059,10 +6100,12 @@ pub(crate) fn between_result(
             }),
         });
     }
-    // ENG-602: with no region, a record write on a table not known anywhere in the root's
-    // cone blocks too, as an unresolved call does above (it may fire code that reaches B).
+    // ENG-602, ENG-1198: a record write on a table not known anywhere in the root's cone blocks
+    // too, as an unresolved call does above (it may fire code that reaches B). One in the region
+    // has its own row already.
+    let named = |kind: &str| b.blockers.iter().any(|(k, _)| *k == kind);
     let rtu = crate::engine::l4::combined_graph::RECORD_TABLE_UNRESOLVED;
-    if no_region && entry.coverage_reasons.iter().any(|r| r == rtu) {
+    if !named(rtu) && entry.coverage_reasons.iter().any(|r| r == rtu) {
         blockers.push(ProveBlocker {
             kind: rtu,
             detail: "a record operation or FieldRef.Validate on a table not known in the root's \
@@ -6072,7 +6115,7 @@ pub(crate) fn between_result(
         });
     }
     let save = crate::engine::l4::combined_graph::PAGE_SAVE_UNDECIDED;
-    if no_region && entry.coverage_reasons.iter().any(|r| r == save) {
+    if !named(save) && entry.coverage_reasons.iter().any(|r| r == save) {
         blockers.push(ProveBlocker {
             kind: save,
             detail: std::iter::once(
@@ -6086,6 +6129,15 @@ pub(crate) fn between_result(
             .join("; "),
             anchor: None,
         });
+    }
+    // ENG-1198: any other reason why the root's cone was not seen whole (a page part whose app isn't
+    // loaded, a call that varies by build), as it blocks may-commit.
+    if blockers.is_empty() {
+        blockers.extend(
+            build_obligation_blockers(entry, &oblg, false)
+                .into_iter()
+                .filter(|b| b.kind == "coverage-incomplete"),
+        );
     }
     ProveResult {
         answer: if blockers.is_empty() {
@@ -7040,6 +7092,46 @@ mod tests {
             ["coverage-incomplete", "open-world-dispatch"],
             "an unlisted reason stays a blocker: {kinds:?}"
         );
+    }
+
+    /// ENG-1198: `commit-between` gives no `no` over a cone that was not seen whole, whatever the
+    /// reason: the known ones, one nobody has listed, and none at all. Hand-stated reasons.
+    #[test]
+    fn every_coverage_reason_blocks_a_no_of_commit_between() {
+        use crate::engine::l4::combined_graph as cg;
+        use crate::engine::l5::commit_between::BetweenOut;
+        let between = |status: &str, reasons: &[&str], unfiltered: &ProveAnswer| {
+            let mut entry = minimal_entry(status, vec![], vec![], vec![], false);
+            entry.coverage_reasons = reasons.iter().map(|r| r.to_string()).collect();
+            let mut u = prove(&entry, 0, &ProveQuestion::MayCommit);
+            u.answer = unfiltered.clone();
+            between_result(&entry, &u, &BetweenOut::default()).answer
+        };
+        for unfiltered in &[ProveAnswer::Yes, ProveAnswer::Unknown] {
+            let seen = between("complete", &[], unfiltered);
+            assert_eq!(seen, ProveAnswer::No, "the control");
+            for reason in [
+                "a reason nobody has listed",
+                "opaque-body",
+                "external-target",
+                "unresolved-call",
+                INTERFACE_OPEN_WORLD,
+                cg::UNREADABLE_SUBSCRIBER,
+                cg::RECORD_TABLE_UNRESOLVED,
+                cg::PAGE_SAVE_UNDECIDED,
+                cg::BINDING_UNDECIDED,
+                cg::METHOD_MAYBE_NOT_FOLLOWED,
+                cg::CALL_VARIES_BY_BUILD,
+                cg::STATEMENT_VARIES_BY_BUILD,
+                cg::SOURCE_LOST,
+                cg::EXPRESSION_NOT_FOLLOWED,
+            ] {
+                let is = between("partial", &[reason], unfiltered);
+                assert_eq!(is, ProveAnswer::Unknown, "{reason}");
+            }
+            let unknown = between("unknown", &[], unfiltered);
+            assert_eq!(unknown, ProveAnswer::Unknown, "no reason given");
+        }
     }
 
     /// Verify that open-world rows do NOT contribute to unresolvedCallsites.

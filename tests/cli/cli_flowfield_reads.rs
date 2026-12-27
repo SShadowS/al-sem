@@ -298,11 +298,13 @@ fn dependency_flowfield_reads_its_symbol_formula() {
         r#"
 codeunit 50101 "B5 Setup"
 {
-    procedure HasChange(Cust: Record Customer; UpTo: Date): Boolean
+    procedure WithFormula(): Decimal
+    var
+        First: Record Customer;
     begin
-        Cust.SetFilter("Date Filter", '..%1', UpTo);
-        Cust.CalcFields("Net Change (LCY)");
-        exit(Cust."Net Change (LCY)" <> 0);
+        if First.FindFirst() then
+            First.CalcFields("Net Change (LCY)");
+        exit(First."Net Change (LCY)");
     end;
 
     procedure Opaque(Cust: Record Customer): Decimal
@@ -315,7 +317,7 @@ codeunit 50101 "B5 Setup"
     );
     let ws = ws.to_str().unwrap();
 
-    let out = touches_down(ws, "Detailed Cust. Ledg. Entry", "HasChange");
+    let out = touches_down(ws, "Detailed Cust. Ledg. Entry", "WithFormula");
     assert!(
         answer_line(&out).starts_with("answer: down: yes"),
         "the symbols' CalcFormula names the table: {out}"

@@ -941,8 +941,8 @@ fn type_one_arg(
                 // An undeclared `Rec`/`xRec` is the object's implicit record,
                 // typed as the `Rec.Field` arm below types its base (the
                 // receiver typer's Step 3b). Without it an overload picked on
-                // the record (`SetTemplateFilter(Rec)` on Continia DO, over
-                // two record types) stayed ambiguous.
+                // the record (`Printer.Show(Rec)`, over two record types)
+                // stayed ambiguous.
                 CallerScopeSymbol::NotFound
                     if matches!(name.fold_identifier().as_str(), "rec" | "xrec") =>
                 {

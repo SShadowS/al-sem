@@ -1674,9 +1674,9 @@ fn maybe_fire_edges(tree: &CapabilitySnapshot) -> HashSet<(&str, &str, &str)> {
 /// (its coverage says so; that covers dependency code, which keeps no edges here, and
 /// the triggers and subscribers the cone walk follows). A route routine the model keeps
 /// no calls of (dependency code) blocks on its coverage alone. Elsewhere in the root's
-/// cone it does not block; with no region at all, prove's `between_result` blocks on the
-/// root's coverage, as it does for an unresolved call. ENG-1126: a page's save of which it is not
-/// known whether it does anything (`page-save-undecided`) the same way.
+/// cone prove's `between_result` blocks on the root's coverage, as it does for an unresolved
+/// call. ENG-1126: a page's save of which it is not known whether it does anything
+/// (`page-save-undecided`) the same way.
 fn unknown_triggers_in_region(
     w: &mut Walk<'_, '_>,
     model: &Model,

@@ -261,10 +261,10 @@ suppressed or down-confidenced. Low volume; lowest priority.
 bindings — forwarded codeunit-global temp records resolved "uncertain"`).**
 Investigation ground truth (all regression-guarded in `tests/gap_g8_residual_temp.rs`):
 
-- **Direct ops on a codeunit-global `temporary` record** (`TempNotes.Insert()` /
-  `FindSet()` / `Next()` in the global's own object, table NOT in the workspace): already
+- **Direct ops on a codeunit-global `temporary` record** (`Kept.Insert()` /
+  `FindFirst()` in the global's own object, table NOT in the workspace): already
   `Known(true)` via Task-3 promotion + pass-2a rebind — NOT a bug.
-- **Keyword-temp by-var param** (`GetUpgradeData(var Temp: Record X temporary)`):
+- **Keyword-temp by-var param** (`BuildMarked(.., var Shelf: Record X temporary)`):
   already `Known(true)` by contract-trust (Task 8 / RV-3), caller irrelevant — NOT a bug
   (the batch-7 case is covered IF the params carry the keyword; without it, see next).
 - **Keyword-LESS by-var param, d1 DIRECT finding** (loop + op in the same routine): PD at
@@ -272,7 +272,7 @@ Investigation ground truth (all regression-guarded in `tests/gap_g8_residual_tem
   temp local only binds the TRANSITIVE finding rooted at that caller) — out-of-model by
   design, documented in the regression guard.
 - **THE REAL RESIDUAL BUG — temp global FORWARDED by-var into a helper** (the
-  shape `LogError(TempNotes)` in a loop, op inside the helper's
+  shape `PutIn(.., Kept)` in a loop, op inside the helper's
   keyword-less by-var param): the L2 binding builder only matches the routine's OWN
   params/locals, so the global arg's binding was `sourceKind:"unknown"` with NO
   `sourceTempState`; L4 `substitute_pd_temp_state` and L5 `resolve_temp_along_path` both
@@ -289,11 +289,11 @@ Investigation ground truth (all regression-guarded in `tests/gap_g8_residual_tem
 so these should mostly be covered — worth confirming whether the remaining cases are a real
 residual gap or an out-of-model shape.
 
-**Evidence:** batch 7 (an upgrade codeunit's `GetUpgradeData` Temp* by-var params, called from a
-page), batch 9 (a dispatcher codeunit's `temporary` record global).
+**Evidence:** batch 7 (by-var params with a temporary caller), batch 9 (a codeunit's `temporary`
+record global).
 
 **Approach:** verify against the temp-state model: do these go through the object-global
-promotion path (G2/Task-3) and PD substitution (Task-7/8)? If `TempNotes` is a codeunit global
+promotion path (G2/Task-3) and PD substitution (Task-7/8)? If `Kept` is a codeunit global
 declared `temporary` and still uncertain, that's a promotion miss to investigate; if it's a
 by-var param resolved per-path where one path is genuinely unbound, the Unknown is correct.
 Confirm before treating as a bug.
@@ -559,9 +559,9 @@ CurrPage.SetSelectionFilter (G-17)`).** (Sub-class (b), dependency-table helpers
 deferred — needs the ABI side.)
 ROOT CAUSE of the (a) "G-3 bug": the missed helpers are not by-`var`-argument helpers at all —
 they are procedures defined ON THE RECEIVER'S OWN TABLE
-(`LineReport.SetLineFilter(Rec); LineReport.DeleteAll();`).
-The argument (`Rec`) is passed BY VALUE and only supplies the filter VALUES; the helper filters
-its implicit SELF record (bare `SetRange(...)` in the table-method body), which aliases the
+(`Seat.Free(); Seat.DeleteAll();`).
+An argument, if there is one, is passed BY VALUE and only supplies filter VALUES; the helper filters
+its implicit SELF record (bare `SetFilter(...)` in the table-method body), which aliases the
 caller's receiver. G-3's resolved-by-`var`-binding join can never match that shape, and the
 call resolver can't help either: `parse_object_type_ref` has no `Record` keyword (al-sem
 parity), so a record-receiver member call is never resolved to a table procedure
@@ -587,11 +587,11 @@ firing. Tests: `tests/gap_g17_d33_filters.rs` (2 suppressions + 4 controls);
 remains with the consolidated rebaseline task.
 
 **Symptom:** `d33-unfiltered-bulk-write` still fires when the filter is set by (a) an IN-SOURCE
-one-hop helper that G-3 should have caught (`SetEMailTemplateLineFilter`, `SetMergeFieldFilter`),
-(b) a helper defined on a DEPENDENCY table (`SetTemplateFilter` in a .app), or (c)
+one-hop helper that G-3 should have caught,
+(b) a helper defined on a DEPENDENCY table (in a .app), or (c)
 `CurrPage.SetSelectionFilter(Rec)` (page row selection).
 **Evidence:** batches 9 (in-source helper not recognized — a G-3 BUG; dep-table helper), 16
-(SetMergeFieldFilter), 17 (CurrPage.SetSelectionFilter).
+(the same), 17 (CurrPage.SetSelectionFilter).
 **Approach:** debug why G-3's one-hop filter summary misses these in-source helpers (binding
 resolution? the helper sets SetRange on the by-var arg — should match); add `SetSelectionFilter`
 as a filter-applying builtin; dep-table helpers need the ABI side (lower priority).

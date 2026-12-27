@@ -1714,6 +1714,7 @@ fn s13b_an_open_interface_call_is_unknown_unless_closed_world() {
         &["--closed-world"],
     );
     assert_eq!(c.answer, "no", "{}", c.raw);
+    assert!(c.raw.contains(r#""closed-world""#), "{}", c.raw);
 }
 
 #[test]
@@ -1966,10 +1967,11 @@ fn r5_a_b_in_a_ternary_arm_may_be_skipped() {
 }
 
 #[test]
-fn r7_an_unresolved_call_inside_a_does_not_block() {
-    // Review S3: only region cones feed the blockers.
+fn r7_an_unresolved_call_inside_a_blocks() {
+    // ENG-1198: what `Codeunit.Run(Id)` runs may commit and run `R7` again, wherever it stands.
     let a = ask(ws(), &rv("R7"), &at("R7A"), &at("R7B"));
-    assert_eq!(a.answer, "no", "{}", a.raw);
+    assert_eq!(a.answer, "unknown", "{}", a.raw);
+    assert!(a.raw.contains("cone-unresolved-call"), "{}", a.raw);
 }
 
 #[test]

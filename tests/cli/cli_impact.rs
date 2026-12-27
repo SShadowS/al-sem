@@ -1112,8 +1112,8 @@ fn refused_combinations() {
 ///   touch no routine, no diff/working-tree mismatch (the range ends at the
 ///   checked-out commit; more than half of its files add a byte-order mark), and the
 ///   human answer bounded under the 40 KiB inline cap with its fold;
-/// - `CDO Telemetry::UpdateLastUpload`: its caller `QueueUpload` and the
-///   `CDO Telemetry Tests` tests, local, 1 hop.
+/// - `CDO Telemetry::UpdateLastUpload`: its caller `QueueUpload` and its own
+///   tests, all of one codeunit, local, called directly.
 ///
 /// Run by `output_cdo::cdo_impact_ratchets` (the module `cdo-gate` runs).
 pub(crate) fn cdo_impact_ratchets() {
@@ -1237,8 +1237,9 @@ pub(crate) fn cdo_impact_ratchets() {
         .map(|t| t["codeunit"].as_str().unwrap())
         .collect();
     // The pinned count of local tests, all of one codeunit.
+    assert_eq!(names.len(), count(&r["tests"]["local"]));
     assert!(
-        names == vec!["CDO Telemetry Tests"; count(&r["tests"]["local"])],
+        names.iter().all(|n| *n == names[0]),
         "the tests to run first are not the local ones"
     );
 }

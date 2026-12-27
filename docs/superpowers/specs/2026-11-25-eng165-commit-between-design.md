@@ -362,7 +362,7 @@ in the same statement: a blocker).
 | table event of a single-row operation, subscriber whose subscription may carry a condition (`Manual`, a skip) | once per bound instance, possibly zero | yes (`repeated-subscriber-on-route`, S55; checked first, for every step kind) | no | counted |
 | event dispatch to a plain subscriber | once per raise | no | no (not a guarded site) | `sibling-subscribers` for the event's other subscribers |
 | event dispatch to a subscriber whose subscription may carry a condition (`Manual`, a skip on a missing license or permission) | once per bound instance, possibly zero | yes (`repeated-subscriber-on-route`, S49; checked first, for every step kind) | no | `sibling-subscribers` |
-| unresolved object run (`Codeunit.Run(Id)`) | not known | no route goes through it | n/a | n/a: a region call no edge leaves blocks (`region-unresolved-call`) |
+| unresolved object run (`Codeunit.Run(Id)`) | not known | no route goes through it | n/a | n/a: a call no edge leaves blocks, in the region (`region-unresolved-call`) and since ENG-1198 anywhere in the root's reach (`cone-unresolved-call`) |
 
 A loop or recursion around a step is control flow, read by `loop_above_meet` and
 `recursion_on_route`, not by these three.
@@ -579,9 +579,12 @@ then `commitsInsideA` and `commitsInsideB`; then `commitsWithoutB`; then `errors
 ### 5.5 `unknown`: something could not be followed
 
 The blockers say what. Unknown is not no (principle 5):
-- a call site in the region that no edge leaves, or a dynamic `Codeunit.Run(Id)`;
-- an interface call in the region with an implementation that may not be loaded (waived only
-  under `--closed-world`, as prove does today);
+- a call site that no edge leaves, or a dynamic `Codeunit.Run(Id)`, anywhere in the routine's
+  reach (ENG-1198; before, only in the region);
+- an interface call anywhere in that reach with an implementation that may not be loaded (waived
+  only under `--closed-world`, as prove does today; one whose implementations only subscribers
+  register is waived without the option too, with the `loaded-subscribers` label, but only where
+  `may-commit` itself is not `yes`);
 - event subscribers beyond the loaded ones (the existing `loaded-subscribers` assumption: the
   answer carries the label, as `may-commit` does);
 - **a routine on a route or in the region without a control-flow tree**: a dependency loaded from

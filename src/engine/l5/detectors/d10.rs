@@ -2064,10 +2064,9 @@ fn moved_by_other(
     // A `Rename` moves the row in the primary key, which every key ends with (G6: as bad as a
     // `Modify`; behind, T8, is safe, but its new key is an expression the engine does not order).
     // Also the guard that the loop's filters are all in view (a local, not passed to a call: a
-    // table procedure may filter it, as in an `OnRename` seen in a private workspace). A loop that
-    // filters a primary-key field to one value is quiet: the renamed record may leave the filter
-    // (G11; that `OnRename` moves owned rows to the new key). A rename that keeps the filtered fields
-    // and moves the others ahead is missed (ENG-822).
+    // table procedure may filter it). A loop that filters a primary-key field to one value is
+    // quiet: the renamed record may leave the filter (G11). A rename that keeps the filtered
+    // fields and moves the others ahead is missed (ENG-822).
     let watched = watched_set(cx, r, &driver, table, &lp.source_anchor).ok()?;
     if renames {
         if pk

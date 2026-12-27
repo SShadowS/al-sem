@@ -1,28 +1,26 @@
 //! `Page.Run(0, Rec)` on a dependency's table runs that table's lookup page.
 //!
-//! Continia DO has such a run on a temporary record of Base Application's
-//! `Service Document Log` (`LookupPageID = "Service Document Log"`). Only a
-//! workspace table's `LookupPageId` was known, so the run on a dependency table
-//! was an unresolved dynamic `Page.Run`, and `prove` reported it as an
+//! Only a workspace table's `LookupPageId` was known, so the run on a dependency
+//! table was an unresolved dynamic `Page.Run`, and `prove` reported it as an
 //! `unresolved-callsite`.
 
 use std::process::Command;
 
 const DEP_GUID: &str = "32323232-0000-4000-8000-000000000032";
 
-const DEP_SYMBOLS: &str = r#"{"AppId":"32323232-0000-4000-8000-000000000032","Name":"DepLog","Publisher":"probe","Version":"1.0.0.0",
-"Tables":[{"Id":50340,"Name":"Dep Log"}],"Pages":[{"Id":50341,"Name":"Dep Log List"}]}"#;
+const DEP_SYMBOLS: &str = r#"{"AppId":"32323232-0000-4000-8000-000000000032","Name":"DepColour","Publisher":"probe","Version":"1.0.0.0",
+"Tables":[{"Id":50340,"Name":"Dep Colour"}],"Pages":[{"Id":50341,"Name":"Dep Colour Picker"}]}"#;
 
-const DEP_SOURCE: &str = r#"table 50340 "Dep Log"
+const DEP_SOURCE: &str = r#"table 50340 "Dep Colour"
 {
-    LookupPageID = "Dep Log List";
+    LookupPageID = "Dep Colour Picker";
     fields { field(1; K; Integer) { } }
     keys { key(PK; K) { } }
 }
-page 50341 "Dep Log List"
+page 50341 "Dep Colour Picker"
 {
     PageType = List;
-    SourceTable = "Dep Log";
+    SourceTable = "Dep Colour";
 
     trigger OnOpenPage()
     begin
@@ -31,13 +29,12 @@ page 50341 "Dep Log List"
 }
 "#;
 
-const WS: &str = r#"codeunit 50350 "Ws Log Viewer"
+const WS: &str = r#"codeunit 50350 "Ws Palette"
 {
-    procedure Show()
-    var
-        TempLog: Record "Dep Log" temporary;
+    procedure Browse(var Shades: Record "Dep Colour"; Wanted: Boolean)
     begin
-        Page.Run(0, TempLog);
+        if Wanted then
+            Page.Run(0, Shades);
     end;
 }
 "#;
@@ -51,18 +48,18 @@ fn a_zero_page_run_on_a_dependency_table_runs_its_lookup_page() {
         ws.join("app.json"),
         format!(
             r#"{{"id":"33333333-0000-4000-8000-000000000033","name":"W","publisher":"t","version":"1.0.0.0",
-            "dependencies":[{{"id":"{DEP_GUID}","name":"DepLog","publisher":"probe","version":"1.0.0.0"}}]}}"#
+            "dependencies":[{{"id":"{DEP_GUID}","name":"DepColour","publisher":"probe","version":"1.0.0.0"}}]}}"#
         ),
     )
     .unwrap();
-    std::fs::write(ws.join("src/Viewer.al"), WS).unwrap();
+    std::fs::write(ws.join("src/Palette.al"), WS).unwrap();
     crate::symbol_app::write_source_app(
-        &ws.join(".alpackages/probe_DepLog_1.0.0.0.app"),
+        &ws.join(".alpackages/probe_DepColour_1.0.0.0.app"),
         DEP_GUID,
-        "DepLog",
+        "DepColour",
         "1.0.0.0",
         DEP_SYMBOLS,
-        &[("src/DepLog.al", DEP_SOURCE)],
+        &[("src/DepColour.al", DEP_SOURCE)],
         "",
     );
     let out = Command::new(env!("CARGO_BIN_EXE_aldump"))

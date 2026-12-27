@@ -192,12 +192,12 @@ fn kinds(r: &Value) -> Vec<String> {
 /// Proofs (each red, in `unknown_triggers_in_region`): the check not called, the
 /// first row says `no`; the region-site match off, the site row says `no`; the cone match
 /// off, the callee and trigger rows say `no`; the root's whole cone read as the region,
-/// both `no` rows say `unknown`. `check_complete`'s `operation_sites` loop off, the case-label
+/// the `elsewhere` rows name the region. `check_complete`'s `operation_sites` loop off, the case-label
 /// row says `no`; the `record_operations` loop's `unplaced` push off, the call-result
 /// case-label row says `no` (an appended operation has no operation site); the same-place
-/// filter on unplaced operations off, the call-result row before A says `unknown`.
+/// filter on unplaced operations off, the call-result row before A names the region.
 #[test]
-fn a_write_on_an_unknown_table_blocks_only_between_a_and_b() {
+fn a_write_on_an_unknown_table_blocks_wherever_it_stands() {
     let rows = [
         (
             "in a callee of a site between A and B",
@@ -237,25 +237,28 @@ fn a_write_on_an_unknown_table_blocks_only_between_a_and_b() {
         (
             "a call result's write before A only",
             "        H.GetSym().Modify(true);\n        W.Insert(); // A\n        H.Nothing();\n        W.Modify(); // B\n",
-            "no",
+            "elsewhere",
         ),
         (
             "before A and after B only",
             "        H.Write(RR);\n        W.Insert(); // A\n        H.Nothing();\n        W.Modify(); // B\n        RR.Modify(true);\n",
-            "no",
+            "elsewhere",
         ),
         (
             "in the other branch than B's",
             "        W.Insert(); // A\n        if F then\n            H.Write(RR)\n        else\n            W.Modify(); // B\n",
-            "no",
+            "elsewhere",
         ),
     ];
     // Every row is checked before the test fails, so a proof shows each row that moved.
     let mut wrong = Vec::new();
     for (what, body, want) in rows {
         let r = between(body);
-        let blocked = kinds(&r).iter().any(|k| k == "record-table-unresolved");
-        if r["answer"] != want || blocked != (want == "unknown") {
+        // ENG-1198: elsewhere it blocks too, and says so.
+        let elsewhere = r["blockedBy"]
+            .to_string()
+            .contains("not known in the root's cone");
+        if r["answer"] != "unknown" || !blocked(&r) || elsewhere != (want == "elsewhere") {
             wrong.push(format!("{what}: want {want}, got {r:#}"));
         }
     }

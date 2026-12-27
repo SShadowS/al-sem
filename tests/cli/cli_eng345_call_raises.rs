@@ -14,10 +14,9 @@ const SOURCE: &str = r#"table 50900 "CR Row"
     keys { key(PK; K) { } }
     procedure OwnField()
     var
-        R: RecordRef;
+        Any: RecordRef;
     begin
-        if "Table No." <> 0 then
-            R.Open("Table No.");
+        Any.Open("Table No.");
     end;
     procedure OwnFieldTested()
     var
@@ -1138,8 +1137,13 @@ fn the_reason_names_where_the_value_comes_from() {
         ("CR Row::HiddenByReturn", PLAIN),
     ] {
         let result = result_of(routine);
+        let var = if routine == "CR Row::OwnField" {
+            "Any"
+        } else {
+            "R"
+        };
         let want = format!(
-            "R.Open can raise an error if {from} does not fit, and whether it fits here is not known"
+            "{var}.Open can raise an error if {from} does not fit, and whether it fits here is not known"
         );
         if result["answer"] != "unknown" || result["blockedBy"][0]["detail"] != want.as_str() {
             wrong.push(format!("{routine}: {}", result["blockedBy"]));
