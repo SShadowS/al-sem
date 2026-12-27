@@ -967,6 +967,14 @@ All of these are in 3.1.0 too.
   1, no `roots` list), `alsem policy check` now stops with exit code 1 and names the reason. Such a file used to be
   ignored without a word. Without a file, and with `--no-policy`, nothing changes.
 
+### Changed (TLS-508: 2 build jobs on the third build host, and names on kraken's board)
+
+- `scripts/build-host run --workstation` builds with 2 jobs instead of 8, unless the command sets `CARGO_BUILD_JOBS`
+  itself. Whole test builds with 8 jobs, and one of two large test programs with 3, ran out of the memory that our runs
+  share there. Such programs are better built in separate `cargo` calls.
+- `KRAKEN_CARD=<card>` in front of a call names the card that kraken's board shows for it, also when `FLOW_CARD` is set.
+- The log folder of a `scripts/land` or `scripts/cdo-gate` run has the name that the board shows for that run.
+
 ### Added (TLS-507: the build and landing scripts tell kraken's board where they are)
 
 - `scripts/build-host`, `cdo-gate`, `gh-gate` and `land` tell kraken's board when a run waits, when it runs and with

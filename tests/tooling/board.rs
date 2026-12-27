@@ -12,6 +12,8 @@ pub(crate) enum Kraken {
     /// It works, but the script is told to say nothing.
     Off,
     Works,
+    /// It takes over a second for `waiting`: a time read again after that is another one.
+    Slow,
     Fails,
     /// It ignores TERM and answers after 10 s.
     Hangs,
@@ -40,6 +42,7 @@ impl Kraken {
                 ];
             }
             Kraken::Off | Kraken::Works => "exit 0",
+            Kraken::Slow => "[ \"$4\" != waiting ] || sleep 1.1",
             Kraken::Fails => "echo no such command; echo no such command >&2; exit 3",
             Kraken::Hangs => "trap '' TERM; for i in 1 2 3 4 5 6 7 8 9 10; do sleep 1; done",
         };
@@ -174,6 +177,12 @@ fn board_says_each_end_once_with_the_lane_and_the_card() {
         body,
         &[("KRAKEN_AGENT", "orchestrator")],
     );
+    assert_eq!((code, text.as_str()), (Some(0), ""));
+    assert_eq!(said(dir.path()).1, ["github running "]);
+    // ⟨TLS-508⟩ KRAKEN_CARD wins over FLOW_CARD: kraken reads it itself, unless it gets a --card.
+    let dir = tempfile::tempdir().unwrap();
+    let env = [("KRAKEN_CARD", "A-9"), ("FLOW_CARD", "A-1")];
+    let (code, text) = helper(Kraken::Works, dir.path(), body, &env);
     assert_eq!((code, text.as_str()), (Some(0), ""));
     assert_eq!(said(dir.path()).1, ["github running "]);
 }

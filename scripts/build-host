@@ -147,11 +147,12 @@ closed() {
 # left there under which a run is ended (0: none is).
 use_host() {
     local connect=10
-    name=$1 label=$1 host=$server1_at places=2 floor=0
+    name=$1 label=$1 host=$server1_at places=2 floor=0 build_jobs=""
     # 3 s: after a power cut the NUC's encrypted disk waits for its owner, and no run waits for that.
     case "$name" in
     nuc) label="the NUC" host=$nuc_at places=1 connect=3 ;;
-    workstation) label="the workstation" host=$workstation_at places=1 floor=3 connect=3 ;;
+    # ⟨TLS-508⟩ 2 build jobs: whole test builds with 8, and two large test programs with 3, ran out of the 13 GB there.
+    workstation) label="the workstation" host=$workstation_at places=1 floor=3 connect=3 build_jobs=2 ;;
     esac
     ssh_cmd=(ssh -F /dev/null -i "$keys/id_server1" -o IdentitiesOnly=yes
         -o UserKnownHostsFile="$keys/known_hosts" -o StrictHostKeyChecking=yes
@@ -170,6 +171,7 @@ usage() {
     echo "usage: scripts/build-host status [--nuc | --workstation]" >&2
     echo "       scripts/build-host run [--any | --nuc | --workstation | --cdo [--nuc | --workstation]] [--lane <name>] [--fetch <path>]... -- <command> [args...]" >&2
     echo "       (--cdo --workstation: one engine process at a time, no cdo-gate, no tests)" >&2
+    echo "       (--workstation: 2 build jobs unless the command sets CARGO_BUILD_JOBS; build large test programs in separate cargo calls)" >&2
     echo "       scripts/build-host stop <run>" >&2
     echo "       scripts/build-host goldens <store>" >&2
     echo "exit of run: the command's own; 75 nothing ran; 77 stopped; 74 the command passed, but a --fetch file did" >&2
@@ -552,7 +554,7 @@ fi
 git -C alsem.git update-ref "refs/keep/$lane" "$sha" || echo "build-host: could not keep a ref of $sha"
 git -C alsem.git update-ref -d "refs/build/$run/$sha"
 n=$(nproc); hi=$((n < 8 ? n - 1 : 7)); jobs=$((hi + 1))
-export TREE_SITTER_AL_PATH=$g CARGO_BUILD_JOBS=$jobs NEXTEST_TEST_THREADS=$jobs RUST_TEST_THREADS=$jobs BUILD_HOST_DATA=$HOME/data
+export TREE_SITTER_AL_PATH=$g CARGO_BUILD_JOBS=${BUILD_HOST_JOBS:-$jobs} NEXTEST_TEST_THREADS=$jobs RUST_TEST_THREADS=$jobs BUILD_HOST_DATA=$HOME/data
 unset CDO_WS ENFORCE_CDO_WS
 # cdo-slot and cdo-gate there use a slot folder of server1 own (the default is the Snapdragon one).
 export CDO_SLOT_DIR=$w/cdo-slot
@@ -602,7 +604,7 @@ remote_call() {
     [[ "$1" = stop ]] || ! closed || return 75
     # ⟨TLS-426⟩ What marks a run's processes there (end_run); a status or a stop has no mark.
     # Not an ALSEM_ name: cdo-speed's child_env drops those from the engines it starts.
-    [[ "$1" != run ]] || line="BUILD_HOST_RUN=$(q "$run") $line"
+    [[ "$1" != run ]] || line="BUILD_HOST_RUN=$(q "$run") BUILD_HOST_JOBS=$build_jobs $line"
     for a in "$@"; do line+=" $(q "$a")"; done
     "${ssh_cmd[@]}" "$host" "$line"
 }

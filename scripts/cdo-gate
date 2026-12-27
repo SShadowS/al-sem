@@ -2399,10 +2399,10 @@ slot="$(dirname "$0")/cdo-slot"
 slot_rc=0
 slot_taken=0
 # ⟨TLS-507⟩ This run on kraken's board, from the wait for the slot to its end (a landing's own
-# cdo-gate has KRAKEN_BOARD=off). A name of its own: its log folder is made after that wait.
+# cdo-gate has KRAKEN_BOARD=off). Its log folder, made after that wait, gets the same name.
 # shellcheck source=board
 source "$(dirname "$0")/board" 2>/dev/null || board() { :; }
-board_key="cdo-gate-$(date -u +%Y%m%dT%H%M%SZ)-$$" gate_done=""
+board_key="$(date +%Y%m%d-%H%M%S)-$$" gate_done=""
 # ⟨TLS-232⟩ The run's own IR cache folder goes at its end, a TERM included.
 gate_exit() {
     local code=$?
@@ -2667,7 +2667,7 @@ mkdir -p "$logs_root" || exit 1
 # Runs older than a week go; each run has its own folder (two gates at once
 # in one checkout do not mix their logs).
 find "$logs_root" -mindepth 1 -maxdepth 1 -type d -mtime +7 -exec rm -rf {} + 2>/dev/null
-logs="$logs_root/$(date +%Y%m%d-%H%M%S)-$$"
+logs="$logs_root/$board_key"
 mkdir -p "$logs" || exit 1
 
 gate_pid=$$
