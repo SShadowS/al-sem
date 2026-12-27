@@ -65,6 +65,10 @@ pub struct RoutineMeta {
     /// the compiler's method id hashes that return.
     #[serde(default)]
     pub try_function: bool,
+    /// ENG-1187: an `#if` inside the parameter list; `params` holds one arm's. Set by
+    /// `file_routine_meta`: the declaration alone doesn't show it.
+    #[serde(default)]
+    pub params_vary: bool,
 }
 
 /// The id a `[MethodId(n)]` attribute of `decl` declares.
@@ -109,6 +113,7 @@ impl RoutineMeta {
                 .attributes_parsed
                 .iter()
                 .any(|a| a.name.eq_ignore_ascii_case("tryfunction")),
+            params_vary: false,
         }
     }
 }
@@ -123,6 +128,15 @@ impl ShareStrings for RoutineMeta {
         }
         pool.share(&mut self.virtual_path);
     }
+}
+
+/// Whether the parameter list of `decl`, declared in `file`, has an `#if` in it: the lowerer reads
+/// one arm and says so in an issue.
+pub(crate) fn params_vary(file: &al_syntax::ir::AlFile, decl: &RoutineDecl) -> bool {
+    file.issues.iter().any(|i| {
+        i.message.contains("inside a parameter list")
+            && decl.origin.byte().contains(&i.origin.byte().start)
+    })
 }
 
 /// Every routine declared in `file`, keyed as `DeclSurface` keys it. The ONE
@@ -144,10 +158,9 @@ pub(crate) fn file_routine_meta(
             key,
         };
         for routine in &obj.routines {
-            out.push((
-                source_routine_node_id(obj_id.clone(), routine),
-                RoutineMeta::from_decl(routine, virtual_path.clone()),
-            ));
+            let mut meta = RoutineMeta::from_decl(routine, virtual_path.clone());
+            meta.params_vary = params_vary(file, routine);
+            out.push((source_routine_node_id(obj_id.clone(), routine), meta));
         }
     }
     out

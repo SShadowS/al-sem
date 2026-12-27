@@ -38,8 +38,9 @@ use crate::snapshot::TrustTier;
 /// `element_text`. 4 (ENG-625): a field encodes `conditional`. 5 (ENG-651): a file encodes
 /// whether it sets symbols itself (`#define`/`#undef`). 6 (ENG-652): an object encodes
 /// its `presence`. 7 (ENG-828): a page control encodes `hidden`. 8 (ENG-631): a field encodes
-/// its `access`; (ENG-682) a query column encodes `conditional`.
-pub const DECL_PROJECTION_VERSION: u32 = 8;
+/// its `access`; (ENG-682) a query column encodes `conditional`. 9 (ENG-1187): a routine
+/// encodes whether an `#if` stands in its parameter list.
+pub const DECL_PROJECTION_VERSION: u32 = 9;
 
 /// The fields the projection leaves out, and only these: the positions of a
 /// declaration (they move with every edit above it; the location domains of
@@ -760,6 +761,7 @@ impl Classify for RoutineMeta {
             virtual_path,
             method_id,
             try_function,
+            params_vary,
         } = self;
         h.tag(b'M');
         name.classify(h);
@@ -769,6 +771,7 @@ impl Classify for RoutineMeta {
         virtual_path.classify(h);
         method_id.classify(h);
         try_function.classify(h);
+        params_vary.classify(h);
     }
 }
 

@@ -165,6 +165,30 @@ pub(crate) fn platform_can_take(method_lc: &str, args: &[ArgFacts]) -> Option<Fi
     Some(if any { Fit::May } else { Fit::Cannot })
 }
 
+/// ENG-1187: whether an overload of the platform Record method `method_lc` has exactly the types of
+/// the arguments `args`: each one's type text, where it is certain, and whether it is a field.
+pub(crate) fn platform_takes_exactly(method_lc: &str, args: &[(Option<&str>, bool)]) -> bool {
+    let sigs = sigs::PLATFORM_RECORD_SIGS;
+    let Ok(i) = sigs.binary_search_by(|(n, _)| (*n).cmp(method_lc)) else {
+        return false;
+    };
+    sigs[i].1.iter().any(|params| {
+        args.len() <= params.len()
+            && params[args.len()..]
+                .iter()
+                .all(|p| p.optional || p.variadic)
+            && params
+                .iter()
+                .zip(args)
+                .all(|(p, (ty, field))| match p.kind {
+                    ParamKind::Field => *field,
+                    // The compiler's `String` is what AL writes as `Text`.
+                    ParamKind::Text if p.al.is_none() => *ty == Some("text"),
+                    _ => ty.is_some() && p.al == *ty,
+                })
+    })
+}
+
 /// ENG-1046: whether argument `k` of the platform Record method `method_lc` names a field in every
 /// overload that has it. The compiler's table calls `CopyFilter`'s first one a value, but alc
 /// 18.0.41 takes only a field there (AL0166).
