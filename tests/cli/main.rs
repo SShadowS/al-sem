@@ -291,6 +291,7 @@ mod cli_eng1174_undecided_run_callers;
 mod cli_eng1175_one_build_method;
 mod cli_eng1178_access_by_build;
 mod cli_eng1186_split_header_bases;
+mod cli_eng1187_bare_platform_name;
 mod cli_eng12_record_ops;
 mod cli_eng131_event_fold;
 mod cli_eng131_grouping_fold;

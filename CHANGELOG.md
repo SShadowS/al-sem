@@ -300,6 +300,44 @@ line says so where it was not asked, or where it answered right.
   it has an `Open` edge to the object, or to `h:run:report`, `h:run:xmlport` or `h:run:query`; no field changes. Until
   now an `Open` edge from a call always went to such an `h:` node.
 
+### Fixed (ENG-1187: an own procedure no longer takes every call of a platform method's name)
+
+```al
+table 50100 T
+{
+    fields { field(1; Nm; Text[20]) { } }
+    procedure FieldError(A: Integer) begin end;
+    procedure Check() begin FieldError(Nm); end;   // the platform's: a Text is no Integer
+}
+```
+
+- al-sem took the own `FieldError` by its name and number of arguments, so `prove` said `yes` for what the own one does
+  and `no` for the platform's error. It now says `unknown`: the call is not resolved.
+- **A bare call with arguments, beside an own procedure with a platform method's name, is now `unknown` unless the types
+  match exactly.** Length counts: `Text[30]` is not `Text[50]`. For every other pair the compiler ranks conversions that
+  al-sem doesn't model, and it may choose either one. Such a call had a firm answer before, right or wrong. A call
+  without arguments stays the own procedure's, but for the places below.
+- An argument whose type isn't certain is no exact match: a name that is both a page's variable and a field of its
+  table, a variable named like a system field or like a platform method, a variable that only one `#if` arm declares, a
+  field named `Rec` or like a report's data item, another record's field, a text literal, a call's result. Nor is
+  anything given to a `Variant` or `Option` parameter, or to a parameter list with an `#if` in it.
+- **Where the platform's method comes first whatever the arguments, the call is `unknown`** (until now the own procedure
+  was taken): in a request page, a page's own method beside the report's or XmlPort's procedure; a report's call of a
+  platform method's name that a request page declares as a procedure; `ToText()` in a table; `IsDirty()` where there is a
+  record; and `Run(<record>)` in a codeunit with a `TableNo`, which runs its `OnRun`.
+- This holds for the methods a record has (in a table, a table extension, a page with a `SourceTable`, a codeunit's
+  `OnRun` with a `TableNo`) and for the object's own platform methods: `Update` in a page, `SetTableView` in a report or
+  XmlPort, `TopNumberOfRows` in a query. On a page with a `SourceTable` the record's method comes first; beside an own
+  procedure of the name it is taken only when the arguments are exactly its own.
+- Where the arguments are exactly the own procedure's and a record's method may take them too (`FieldError(K)` with an
+  Integer field `K`), both count, as for `Rec.FieldError(K)`. For a record operation (`TestField`, `Insert`) the call is
+  undecided there.
+- `Execute('x')` in a report with an own `Execute` of other parameters runs the report. `prove` said `no` for what its
+  `OnPreReport` writes; it now says `unknown`.
+- A procedure named like a global function (`Error`, `LogMessage`) always takes its call: beside it the platform's can't
+  be called without a prefix.
+- alc 18.0.41 compiled the shapes; the tests name what it binds.
+
 ### Fixed (ENG-1175: a method inside an `#if` no longer takes a call for every build)
 
 A page's bare `Refresh();` runs its source table's `Refresh` where the table has one, else the page's own:

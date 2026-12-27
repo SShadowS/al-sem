@@ -2693,6 +2693,49 @@ pub(crate) fn candidate_provably_cannot_take(
             .any(|(a, p)| position_provably_incompatible(a, p, is_a))
 }
 
+/// ENG-1187: the types of which alc 18.0.41 gives an exact pair to the own procedure, whatever the
+/// platform's method takes, each asked beside every such method. Not on it: `Variant` and `Option`,
+/// which go to the platform's, and what nobody asked.
+const EXACT_TYPES: [&str; 17] = [
+    "integer",
+    "biginteger",
+    "decimal",
+    "boolean",
+    "guid",
+    "date",
+    "time",
+    "datetime",
+    "duration",
+    "char",
+    "byte",
+    "text",
+    "code",
+    "recordref",
+    "recordid",
+    "dateformula",
+    "jsonobject",
+];
+
+/// ENG-1187: whether `arg` has exactly `param`'s type, one of [`EXACT_TYPES`], a record, codeunit,
+/// enum, interface, `List` or `Dictionary`: no conversion, a `Text`'s or `Code`'s length included.
+/// A value given to a `var` parameter isn't told apart: that doesn't compile (AL0130).
+pub(crate) fn exactly_the_type(arg: &ArgDispatchInfo, param: &ParamDispatchInfo) -> bool {
+    let listed = match &param.canonical {
+        CanonicalArgType::Base(base) => EXACT_TYPES.contains(&base.as_str()),
+        CanonicalArgType::Object(id) => matches!(
+            id.kind,
+            ObjectKind::Table | ObjectKind::Codeunit | ObjectKind::Enum | ObjectKind::Interface
+        ),
+        CanonicalArgType::Generic { base, .. } => matches!(base.as_str(), "list" | "dictionary"),
+        CanonicalArgType::Array { .. } => false,
+    };
+    listed
+        && arg.canonical.as_ref() == Some(&param.canonical)
+        // An object is itself however it is written (`Record 18`, `Record Customer`).
+        && (matches!(param.canonical, CanonicalArgType::Object(_))
+            || arg.exact_text.as_ref() == Some(&param.exact_text))
+}
+
 /// Whether an object of the first id (an interface or a codeunit) binds an
 /// interface parameter of the second: the interface itself or one derived from
 /// it, or a codeunit implementing one (ENG-142, [`interface_binds`]).

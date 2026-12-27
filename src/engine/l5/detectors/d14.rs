@@ -153,7 +153,8 @@ fn classify_routine(
     // `local` is always flaggable; `internal` only when its app gives no other
     // app internal access (ENG-753: `internalsVisibleTo`, loaded or not).
     // "protected" / default (public) ⇒ never flaggable. ENG-1178: by the widest
-    // access of its `#if` copies; the message below speaks of the copy's own.
+    // access of its `#if` copies (the roots, checked below, keep such a routine
+    // out as well); the message below speaks of the copy's own.
     let access = r.widest_access();
     let access_flaggable = access == Some("local")
         || (access == Some("internal") && !ctx.internal_reachable_externally(r));

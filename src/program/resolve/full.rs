@@ -70,8 +70,8 @@ use crate::program::resolve::receiver::{
     FrameworkKind, ReceiverType, infer_receiver_type, is_atomic_receiver_token,
 };
 use crate::program::resolve::resolver::{
-    emit_event_flow_edges, record_catalog_route, resolve_bare_with_args, resolve_implicit_trigger,
-    resolve_member_with_args, resolve_object_run, table_procedure_routes,
+    SureArg, emit_event_flow_edges, record_catalog_route, resolve_bare_with_args,
+    resolve_implicit_trigger, resolve_member_with_args, resolve_object_run, table_procedure_routes,
 };
 use crate::snapshot::{
     AppId, AppSetSnapshot, AppUnit, DependencySource, ParsedFile, ParsedUnit, SnapshotBuilder,
@@ -2284,6 +2284,263 @@ fn record_arg_facts(
         .collect()
 }
 
+/// ENG-1187: [`record_arg_facts`] for a bare call named like a record method, on its implicit
+/// record. Empty (not known) for another name, a record whose table is not known, or several
+/// records (a dataitem's and the request page's). An argument whose type is not certain
+/// (`sure_args`) rules nothing out.
+#[allow(clippy::too_many_arguments)] // `record_arg_facts`' inputs, the name, the routine and its records.
+fn bare_record_arg_facts(
+    name_lc: &str,
+    call_args: &[al_syntax::ir::ExprId],
+    args_info: &[ArgDispatchInfo],
+    sure_args: &[SureArg],
+    file: &al_syntax::ir::AlFile,
+    routine: &al_syntax::ir::RoutineDecl,
+    from: &ObjectNode,
+    places: &[crate::program::resolve::receiver::RecPlace],
+    graph: &dyn GraphReads,
+    index: &dyn IndexReads,
+) -> Vec<crate::program::resolve::platform_record_fit::ArgFacts> {
+    use crate::program::resolve::receiver::{ImplicitRec, infer_implicit_rec};
+    if call_args.is_empty() || record_catalog_route(name_lc).is_none() {
+        return Vec::new();
+    }
+    let table = match places {
+        [] => match infer_implicit_rec(routine, from, graph, index) {
+            ReceiverType::Record { table } => table,
+            _ => None,
+        },
+        [one] => match &one.rec {
+            ImplicitRec::Table { table, .. } => Some(table.clone()),
+            ImplicitRec::Unsearchable { .. } => None,
+        },
+        _ => None,
+    };
+    let mut facts = table.map_or_else(Vec::new, |t| {
+        record_arg_facts(call_args, args_info, file, from, &t, graph, index)
+    });
+    for (f, sure) in facts.iter_mut().zip(sure_args) {
+        if *sure == SureArg::No {
+            f.field = None;
+            f.class = crate::program::resolve::platform_record_fit::ArgClass::Unknown;
+        }
+    }
+    facts
+}
+
+/// Whether a page, report, query or XmlPort has a platform method `name_lc`.
+fn of_the_object(name_lc: &str) -> bool {
+    use crate::program::resolve::member_catalog::{MemberCatalogKind, member_builtin};
+    [
+        FrameworkKind::PageInstance,
+        FrameworkKind::ReportInstance,
+        FrameworkKind::QueryInstance,
+        FrameworkKind::XmlPortInstance,
+    ]
+    .iter()
+    .any(|k| member_builtin(MemberCatalogKind::Framework(k), name_lc))
+}
+
+/// Whether a record has a platform method `name_lc`.
+fn of_a_record(name_lc: &str) -> bool {
+    use crate::program::resolve::member_catalog::{MemberCatalogKind, member_builtin};
+    member_builtin(MemberCatalogKind::Record, name_lc)
+}
+
+/// ENG-1187: whether the procedure `target` is no sure answer to the bare call `name_lc` from
+/// `routine` of `obj`, whatever the arguments: a platform method comes first (alc 18.0.41, asked
+/// for every name in the compiler's own file, in each kind of object).
+fn platform_comes_first(
+    name_lc: &str,
+    arity: usize,
+    obj: &al_syntax::ir::ObjectDecl,
+    routine: &al_syntax::ir::RoutineDecl,
+    from: &ObjectNodeId,
+    has_record: bool,
+    target: &RoutineNodeId,
+) -> bool {
+    use crate::program::resolve::member_catalog::{MemberCatalogKind, member_builtin};
+    let in_request_page = |o: &al_syntax::ir::Origin| {
+        obj.request_pages
+            .iter()
+            .any(|rp| rp.byte().contains(&o.byte().start))
+    };
+    match target.object.kind {
+        // `CurrFieldNo.ToText()`.
+        ObjectKind::Table | ObjectKind::TableExtension => {
+            name_lc == "totext"
+                && matches!(from.kind, ObjectKind::Table | ObjectKind::TableExtension)
+        }
+        // The record's, from runtime 18.
+        _ if name_lc == "isdirty" && has_record => true,
+        // `Run(<record>)` runs `OnRun`; only a codeunit with a `TableNo` has it.
+        ObjectKind::Codeunit => {
+            name_lc == "run" && arity == 1 && obj.properties.iter().any(|p| p.name == "tableno")
+        }
+        ObjectKind::Report | ObjectKind::ReportExtension | ObjectKind::XmlPort => {
+            // A request page's own methods, in it.
+            in_request_page(&routine.origin)
+                && member_builtin(
+                    MemberCatalogKind::Framework(&FrameworkKind::PageInstance),
+                    name_lc,
+                )
+                // A procedure of a request page is seen in it alone: one of this object, or of
+                // another report, whose declaration isn't at hand.
+                || (of_a_record(name_lc) || of_the_object(name_lc))
+                    && (target.object != *from
+                        || obj.routines.iter().any(|r| {
+                            r.name.eq_fold_identifier(name_lc) && in_request_page(&r.origin)
+                        }))
+        }
+        _ => false,
+    }
+}
+
+/// ENG-1187: for each argument of the bare call `name_lc`, whether the type `arg_dispatch` gives it
+/// is certain. Empty for a name no platform method of a record or of the own object has: nobody asks.
+///
+/// A name is certain when one declaration alone can be meant: a local or parameter, a global that
+/// is no field, system field, procedure or method of an implicit record nor a method of the object,
+/// or a field of the one record. This is a closed list, each entry asked of alc 18.0.41 (a name, an
+/// array's element, `Rec.<field>`, a literal or operation): everything else is not certain.
+#[allow(clippy::too_many_arguments)] // the call, the names in scope and its records.
+fn sure_arg_types(
+    name_lc: &str,
+    call_args: &[al_syntax::ir::ExprId],
+    file: &al_syntax::ir::AlFile,
+    routine: &al_syntax::ir::RoutineDecl,
+    globals: &[al_syntax::ir::VarDecl],
+    from: &ObjectNode,
+    places: &[crate::program::resolve::receiver::RecPlace],
+    graph: &dyn GraphReads,
+    index: &dyn IndexReads,
+) -> Vec<SureArg> {
+    use crate::program::resolve::receiver::{
+        ImplicitRec, ImplicitWith, infer_implicit_rec, unquote_identifier,
+    };
+    use al_syntax::ir::ExprKind;
+    if call_args.is_empty() || !(of_a_record(name_lc) || of_the_object(name_lc)) {
+        return Vec::new();
+    }
+    // The tables whose members a bare name may be; `None`: one that is not known.
+    let mut tables: Vec<Option<ObjectNodeId>> = places
+        .iter()
+        .filter(|p| p.with != ImplicitWith::Off)
+        .map(|p| match &p.rec {
+            ImplicitRec::Table { table, .. } => Some(table.clone()),
+            ImplicitRec::Unsearchable { .. } => None,
+        })
+        .collect();
+    if places.is_empty()
+        && let ReceiverType::Record { table } = infer_implicit_rec(routine, from, graph, index)
+    {
+        tables.push(table);
+    }
+    let one_signature = routine.body.is_none_or(|b| file.ir.signature_complete(b));
+    let sure_name = |n: &str| -> SureArg {
+        let is = |x: &str| x.eq_fold_identifier(n);
+        // A variable of one `#if` arm: without it the name is another's.
+        let in_one_arm = |v: &al_syntax::ir::VarDecl| {
+            let mut wrappers = file.ir.var_wrappers_from(&v.origin, &routine.origin);
+            is(&v.name) && wrappers.next().is_some()
+        };
+        if routine.locals.iter().chain(globals).any(in_one_arm) {
+            return SureArg::No;
+        }
+        if routine.locals.iter().any(|v| is(&v.name)) {
+            return SureArg::Declared;
+        }
+        if routine.params.iter().any(|p| is(&p.name)) || routine.return_name().is_some_and(is) {
+            return if one_signature {
+                SureArg::Declared
+            } else {
+                SureArg::No
+            };
+        }
+        // A request page's own variables, for one, are not among the globals.
+        if routine.body.is_some_and(|b| !file.ir.globals_complete(b)) {
+            return SureArg::No;
+        }
+        let global = globals.iter().any(|v| is(&v.name));
+        let lc = unquote_identifier(n).fold_identifier();
+        let record = !global && matches!(lc.as_str(), "rec" | "xrec");
+        // A dataitem is typed as its record, also where a field has its name and comes first.
+        if from.dataitems.iter().any(|d| d.name_lc == lc.as_str()) {
+            return SureArg::No;
+        }
+        // In no table's declarations, but a field or a method of each.
+        let of_each_table = lc == "systemrowversion"
+            || of_a_record(&lc)
+            || crate::program::model::workspace::SYSTEM_FIELDS
+                .iter()
+                .any(|f| f.0 == lc.as_str());
+        if of_the_object(&lc) || of_each_table && !(global && tables.is_empty()) {
+            return SureArg::No;
+        }
+        let mut fields = 0;
+        for t in &tables {
+            let Some(t) = t else { return SureArg::No };
+            if index.table_scope_has_routine(graph, from, t, &lc) {
+                return SureArg::No;
+            }
+            if index.table_scope_may_have_field(graph, from, t, &lc) {
+                if global || record || !index.table_scope_field_in_every_build(graph, from, t, &lc)
+                {
+                    return SureArg::No;
+                }
+                fields += 1;
+            }
+        }
+        match (global || record, fields) {
+            (true, _) => SureArg::Declared,
+            (false, 1) => SureArg::Field,
+            _ => SureArg::No,
+        }
+    };
+    call_args
+        .iter()
+        .map(|&e| {
+            let mut x = e;
+            while let ExprKind::Parenthesized(inner) = &file.ir.expr(x).kind {
+                x = *inner;
+            }
+            let name_of = |e: al_syntax::ir::ExprId| match &file.ir.expr(e).kind {
+                ExprKind::Identifier(n) | ExprKind::QuotedIdentifier(n) => Some(n.as_str()),
+                _ => None,
+            };
+            match &file.ir.expr(x).kind {
+                ExprKind::Identifier(n) | ExprKind::QuotedIdentifier(n) => sure_name(n),
+                ExprKind::Literal(_)
+                | ExprKind::Unary { .. }
+                | ExprKind::Binary { .. }
+                | ExprKind::DatabaseReference(_) => SureArg::Value,
+                // An element of an array.
+                ExprKind::Index { base, .. } => match name_of(*base).map(&sure_name) {
+                    Some(SureArg::Declared) => SureArg::Declared,
+                    _ => SureArg::No,
+                },
+                ExprKind::Member { object, member, .. } => {
+                    let member_lc = unquote_identifier(member).fold_identifier();
+                    match (name_of(*object), tables.as_slice()) {
+                        (Some(base), [Some(t)])
+                            if base.eq_fold_identifier("rec")
+                                && sure_name(base) == SureArg::Declared
+                                && !index.table_scope_has_routine(graph, from, t, &member_lc)
+                                && index.table_scope_field_in_every_build(
+                                    graph, from, t, &member_lc,
+                                ) =>
+                        {
+                            SureArg::Field
+                        }
+                        _ => SureArg::No,
+                    }
+                }
+                _ => SureArg::No,
+            }
+        })
+        .collect()
+}
+
 /// ENG-173: whether the table procedure(s) `routes` resolved for a call of the record method
 /// `method_lc` HIDE the platform method ([`platform_record_fit::platform_hidden_by`]: exactly an
 /// overload's parameter types, alc AL0524). A symbol-only routine carries no parameter types, so
@@ -2300,16 +2557,25 @@ fn table_procedure_hides(
     graph: &dyn GraphReads,
     index: &dyn IndexReads,
 ) -> bool {
+    hides_where_it_exists(routes, method_lc, graph)
+        && routes.iter().all(|r| match &r.target {
+            RouteTarget::Routine(id) => crate::program::resolve::resolver::routine_in_every_build(
+                id, build, from, graph, index,
+            ),
+            _ => true,
+        })
+}
+
+/// [`table_procedure_hides`] by the parameter types alone, for a caller that knows the call's
+/// build has the procedures.
+pub(crate) fn hides_where_it_exists(
+    routes: &[Route],
+    method_lc: &str,
+    graph: &dyn GraphReads,
+) -> bool {
     !routes.is_empty()
         && routes.iter().all(|r| {
             let types: Vec<String> = match &r.target {
-                RouteTarget::Routine(id)
-                    if !crate::program::resolve::resolver::routine_in_every_build(
-                        id, build, from, graph, index,
-                    ) =>
-                {
-                    return false;
-                }
                 RouteTarget::Routine(id) => match graph.routine(id) {
                     Some(node) if !node.param_sig_key.is_empty() => {
                         node.param_sig_key.split('|').map(str::to_string).collect()
@@ -2694,6 +2960,8 @@ fn resolve_call_site_obligation(
                 build,
                 &places,
                 &mut facts_out.bare_scope_complete,
+                &[],
+                &[],
             );
             let records_searched = places
                 .iter()
@@ -2758,7 +3026,14 @@ fn resolve_call_site_obligation(
                 let places = crate::program::resolve::receiver::implicit_rec_of(
                     routine, obj, obj_node, graph, index,
                 );
-                resolve_bare_with_args(
+                let sure_args = sure_arg_types(
+                    &name_lc, call_args, file, routine, &globals, obj_node, &places, graph, index,
+                );
+                let record_args = bare_record_arg_facts(
+                    &name_lc, call_args, &args_info, &sure_args, file, routine, obj_node, &places,
+                    graph, index,
+                );
+                let found = resolve_bare_with_args(
                     obj_node,
                     &name_lc,
                     arity,
@@ -2774,7 +3049,22 @@ fn resolve_call_site_obligation(
                     build,
                     &places,
                     &mut facts_out.bare_scope_complete,
-                )
+                    &record_args,
+                    &sure_args,
+                );
+                let not_sure = |r: &Route| {
+                    matches!(&r.target, RouteTarget::Routine(id) if platform_comes_first(
+                        &name_lc, arity, obj, routine, &obj_node.id, !places.is_empty(), id,
+                    ))
+                };
+                if found.1.iter().any(not_sure) {
+                    (
+                        DispatchShape::Exact,
+                        vec![unknown_route(UnknownReason::BindingUndecided)],
+                    )
+                } else {
+                    found
+                }
             } else {
                 (
                     DispatchShape::Exact,
@@ -3815,6 +4105,8 @@ fn resolve_call_site_obligation(
                     build,
                     &places,
                     &mut facts_out.bare_scope_complete,
+                    &[],
+                    &[],
                 )
             } else {
                 (
