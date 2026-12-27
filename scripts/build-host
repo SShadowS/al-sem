@@ -549,7 +549,10 @@ t=$w/wt/$lane
 if [ -d "$t" ]; then
     git -C "$t" checkout -q --detach -f "$sha" && git -C "$t" clean -qfd || fail "cannot move $t to $sha"
 else
-    git -C alsem.git worktree add -q --detach "$t" "$sha" >/dev/null 2>&1 || fail "cannot make $t at $sha"
+    # ⟨TLS-511⟩ One at a time: git dies on the entry that another `worktree add` in this repo has half made.
+    exec 8>locks/worktrees.lock && flock 8 || fail "cannot lock the worktrees"
+    git -C alsem.git worktree add -q --detach "$t" "$sha" || fail "cannot make $t at $sha"
+    exec 8>&-
 fi
 git -C alsem.git update-ref "refs/keep/$lane" "$sha" || echo "build-host: could not keep a ref of $sha"
 git -C alsem.git update-ref -d "refs/build/$run/$sha"
