@@ -1351,6 +1351,12 @@ All of these are in 3.1.0 too.
   1, no `roots` list), `alsem policy check` now stops with exit code 1 and names the reason. Such a file used to be
   ignored without a word. Without a file, and with `--no-policy`, nothing changes.
 
+### Changed (TLS-512: the GitHub workflows build with one named grammar commit)
+
+The file `tree-sitter-al.commit` names the tree-sitter-al commit, and every workflow that builds takes it from there, no
+longer from the grammar's `main`. A new commit on `main` therefore breaks no build here. A run that asks for another
+commit than the file's fails. Local builds still use the clone in `tree-sitter-al/`.
+
 ### Fixed (TLS-511: `build-host` could refuse a lane that was new on the host)
 
 When two lanes without a worktree there started at the same moment, one could end with "cannot make ..." and exit 75:

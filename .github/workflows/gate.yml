@@ -98,18 +98,38 @@ jobs:
           SHA: ${{ inputs.sha }}
         run: test "$(git rev-parse HEAD)" = "$SHA"
 
+      # TLS-512: the commit in the tree's own file; a caller that names one must name the same.
+      # The same rule as .github/actions/grammar, written out because a tree from before the file has no such
+      # action: there the caller's commit counts. Use the action here once no branch without the file is left.
+      - name: The grammar commit
+        id: grammar
+        env:
+          ASKED: ${{ inputs.grammar }}
+        run: |
+          commit=$ASKED
+          if [[ -f tree-sitter-al.commit ]]; then commit=$(tr -d '\r' < tree-sitter-al.commit); fi
+          [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::no grammar commit of 40 hex digits"; exit 1; }
+          [[ -z "$ASKED" || "$ASKED" == "$commit" ]] \
+            || { echo "::error::asked for grammar $ASKED, but tree-sitter-al.commit names $commit"; exit 1; }
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+
       - name: Checkout tree-sitter-al
         uses: actions/checkout@v4
         with:
           repository: SShadowS/tree-sitter-al
           path: tree-sitter-al
-          ref: ${{ inputs.grammar }}
+          ref: ${{ steps.grammar.outputs.commit }}
           persist-credentials: false
 
-      - name: The grammar is the commit asked for
+      # Read again, not from the step above: with an empty `ref:` the checkout takes `main` without a word.
+      - name: The grammar is that commit
         env:
-          GRAMMAR: ${{ inputs.grammar }}
-        run: test "$(git -C tree-sitter-al rev-parse HEAD)" = "$GRAMMAR"
+          ASKED: ${{ inputs.grammar }}
+        run: |
+          want=$ASKED
+          if [[ -f tree-sitter-al.commit ]]; then want=$(tr -d '\r' < tree-sitter-al.commit); fi
+          got=$(git -C tree-sitter-al rev-parse HEAD)
+          [[ -n "$want" && "$got" == "$want" ]] || { echo "::error::tree-sitter-al is at $got, not at '$want'"; exit 1; }
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
