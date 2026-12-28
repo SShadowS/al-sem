@@ -227,13 +227,38 @@ impl<'a> LiteralReach<'a> {
     /// ENG-1026: whether the search raised a table event for a subscriber that leaves at once for a
     /// temporary record, not knowing whether this one is. The root's own records count: it is
     /// asked for by itself, so nothing says what its caller hands it.
-    fn raises_undecided(&self, reached: &Reached<'a>) -> bool {
+    /// ENG-1227: or it entered a routine past `root` that leaves for a temporary record, not knowing.
+    fn raises_undecided(&self, root: &str, reached: &Reached<'a>) -> bool {
+        let states = |f: &str| reached.1.get(f).into_iter().flatten();
         let mut raises = self.temps.raises.keys();
+        let mut guarded = self.temps.past_guard.keys();
         raises.any(|&f| {
-            let states = reached.1.get(f).into_iter().flatten();
-            states
+            states(f)
                 .into_iter()
                 .any(|b| self.undecided_raises(f, b).next().is_some())
+        }) || guarded.any(|&f| {
+            states(f).into_iter().any(|b| {
+                !(f == root && *b == Bindings::default())
+                    && self.temps.undecided(f, &b.temps).is_some()
+            })
+        })
+    }
+
+    /// The edges `f`, entered with `b`, takes into a routine that leaves for a temporary record where
+    /// nothing says whether the one it hands over is: the site (`""` for an event) and the routine.
+    fn undecided_guards<'s>(
+        &'s self,
+        f: &'a str,
+        b: &'s Bindings,
+    ) -> impl Iterator<Item = (&'a str, &'a str)> + 's {
+        let edges = self.out.get(f).into_iter().flatten();
+        edges.filter_map(move |edge| {
+            let &(to, site, _, kind) = edge;
+            let site = site.and_then(EdgeSite::guarded).unwrap_or_default();
+            let known = self.temps.bound(&*self.base, f, edge, &b.temps);
+            (self.temps.undecided(to, &known).is_some()
+                && (site.is_empty() || !self.edge_dead(f, site, to, kind, b, ALL)))
+            .then_some((site, to))
         })
     }
 
@@ -260,6 +285,7 @@ impl<'a> LiteralReach<'a> {
             && self.tables.is_empty()
             && self.guards.is_empty()
             && self.temps.raises.is_empty()
+            && self.temps.past_guard.is_empty()
         {
             return None;
         }
@@ -269,7 +295,7 @@ impl<'a> LiteralReach<'a> {
         let clear = self.flow.usable()
             && reached
                 .as_ref()
-                .is_some_and(|r| !self.passes_unknown(root, r) && !self.raises_undecided(r));
+                .is_some_and(|r| !self.passes_unknown(root, r) && !self.raises_undecided(root, r));
         (!clear).then_some(Doubt { root, reached })
     }
 
@@ -602,6 +628,11 @@ impl<'r, 'a> Reasons<'r, 'a> {
                     out.push(self.undecided_raise(f, site, to));
                 }
             }
+            for (site, to) in self.known.undecided_guards(f, b) {
+                if raised.insert((site, to)) {
+                    out.push(self.undecided_guard(f, site, to));
+                }
+            }
             let mut sites: Vec<(&'a str, String, Option<u32>)> = Vec::new();
             // The checks of `f` that no known table passes.
             if let Some((f_key, _)) = self.known.by_stable.get_key_value(f) {
@@ -738,6 +769,35 @@ impl<'r, 'a> Reasons<'r, 'a> {
             self.name(to)
         );
         let at = op.map(|o| (o.source_anchor.start_line, o.source_anchor.start_column));
+        Blocked {
+            routine: f,
+            site,
+            why: Arc::new(LostTable {
+                kind: TEMP_BY_CALLER,
+                detail,
+                at: self.place(f, at),
+            }),
+            beyond: self.reached_from(vec![to]),
+        }
+    }
+
+    /// The call or event at `site` of `f` into `to`, which leaves for a temporary record, where
+    /// nothing says whether the one it is given is (ENG-1227).
+    fn undecided_guard(&self, f: &'a str, site: &'a str, to: &'a str) -> Blocked<'a> {
+        let row = self.all.row_at(f, site);
+        let at = row.and_then(|r| {
+            let calls = r.call_sites.iter().map(|c| (&c.id, &c.source_anchor));
+            let ops = r.record_operations.iter();
+            let mut sites = calls.chain(ops.map(|o| (&o.id, &o.source_anchor)));
+            let (_, a) = sites.find(|(id, _)| *id == site)?;
+            Some((a.start_line, a.start_column))
+        });
+        let to_name = self.name(to);
+        let detail = format!(
+            "it runs only if the record that {} hands to {to_name} is not temporary, which nothing \
+             says here: {to_name} leaves first for a temporary record",
+            self.name(f),
+        );
         Blocked {
             routine: f,
             site,

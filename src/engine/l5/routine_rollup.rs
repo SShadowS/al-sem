@@ -730,8 +730,8 @@ pub struct RollupCx<'m> {
 }
 
 /// Round 2 G14: record operation id → (the triggers it runs, its
-/// table-event subscribers).
-type TableEventIndex = HashMap<String, (BTreeSet<String>, BTreeSet<String>)>;
+/// table-event subscribers, those of them that some build hands a copy of the record: ENG-1227).
+type TableEventIndex = HashMap<String, (BTreeSet<String>, BTreeSet<String>, BTreeSet<String>)>;
 
 /// Who owns an operation (design §3.5): the qualified owner routine, its
 /// anchor, its app and whether that app is a dependency.
@@ -1112,8 +1112,15 @@ impl<'m> RollupCx<'m> {
             for e in self.model.calls.kept_edges() {
                 let to = match &e.target {
                     CallTarget::One(to) => to.as_str(),
-                    // A trigger's or subscriber's edge, the only ones read here, names the one it runs.
-                    CallTarget::OneOf { .. } | CallTarget::NotKnown => continue,
+                    // ENG-1227: only a subscriber's edge is read here.
+                    CallTarget::OneOf { ids, .. } => {
+                        if e.dispatch_kind == DispatchKind::TableEvent {
+                            let of_op = m.entry(e.operation_id.clone()).or_default();
+                            of_op.2.extend(ids.iter().cloned());
+                        }
+                        continue;
+                    }
+                    CallTarget::NotKnown => continue,
                 };
                 match e.dispatch_kind {
                     DispatchKind::ImplicitTrigger => {
@@ -1136,6 +1143,7 @@ impl<'m> RollupCx<'m> {
         });
         let mut triggers: BTreeSet<&str> = BTreeSet::new();
         let mut subscribers: BTreeSet<&str> = BTreeSet::new();
+        let mut open: BTreeSet<&str> = BTreeSet::new();
         // ENG-835: an operation of a routine whose calls the model does not keep (dependency
         // code in a cut model) has no route edge to read: its runs are unknown, never "none".
         // No input reaches this today: the sections that print a runs line hold workspace
@@ -1148,9 +1156,10 @@ impl<'m> RollupCx<'m> {
                 continue;
             }
             kept += 1;
-            if let Some((t, s)) = index.get(op) {
+            if let Some((t, s, o)) = index.get(op) {
                 triggers.extend(t.iter().map(String::as_str));
                 subscribers.extend(s.iter().map(String::as_str));
+                open.extend(o.iter().map(String::as_str));
             }
         }
         debug_assert_eq!(
@@ -1187,8 +1196,19 @@ impl<'m> RollupCx<'m> {
         };
         // Engine limits wave 2 (compact card): the common empty case in
         // fewer words, the same fact.
-        let subs = if subscribers.is_empty() {
+        let not_followed = format!(
+            "{} not followed (some build hands it a copy of the record)",
+            thousands(open.len())
+        );
+        let subs = if subscribers.is_empty() && !open.is_empty() {
+            format!("table-event subscribers: {not_followed}")
+        } else if subscribers.is_empty() {
             "no table-event subscriber loaded".to_string()
+        } else if !open.is_empty() {
+            format!(
+                "table-event subscribers: {} (followed: their effects are in this cone), {not_followed}",
+                thousands(subscribers.len())
+            )
         } else {
             format!(
                 "table-event subscribers: {} (followed: their effects are in this cone)",
@@ -5566,6 +5586,7 @@ mod tests {
             is_record: false,
             table_name: None,
             declared_temporary: false,
+            copied: Default::default(),
         };
         let mut m = empty_resolved();
         let mut a = routine("Note", "procedure");
@@ -5623,6 +5644,7 @@ mod tests {
             is_record: false,
             table_name: None,
             declared_temporary: false,
+            copied: Default::default(),
         };
         let mut m = empty_resolved();
         let mut a = routine("Note", "procedure");

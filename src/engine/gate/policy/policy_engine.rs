@@ -292,8 +292,8 @@ impl<'a> PolicyModel<'a> {
             })
             .collect();
         let mut steps_by_build: HashMap<&str, Vec<(&str, &'static str)>> = HashMap::new();
-        for (from, ids) in &chosen {
-            let via = "call";
+        for ((from, ids), &event) in chosen.iter().zip(sites.chosen_events()) {
+            let via = if event { "event-dispatch" } else { "call" };
             let steps = steps_by_build.entry(*from).or_default();
             steps.extend(ids.iter().map(|&id| (id, via)));
         }

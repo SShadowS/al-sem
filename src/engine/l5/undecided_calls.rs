@@ -95,6 +95,8 @@ impl<'a> UndecidedCalls<'a> {
             }
         }
         let one_of_several = (model.calls.kept_edges().iter())
+            // ENG-1227: an open table event is no call, as a certain one is none.
+            .filter(|e| e.dispatch_kind != DispatchKind::TableEvent)
             .flat_map(|e| match &e.target {
                 CallTarget::OneOf { ids, .. } => ids.as_slice(),
                 CallTarget::One(_) | CallTarget::NotKnown => &[],

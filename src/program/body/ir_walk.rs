@@ -39,7 +39,7 @@ fn strip_quotes(s: &str) -> String {
 }
 
 /// Pre-backfill record-op temp state (`{ kind: "unknown" }`).
-fn ts_unknown() -> PTempState {
+pub(crate) fn ts_unknown() -> PTempState {
     PTempState {
         kind: "unknown".into(),
         value: None,
@@ -3033,6 +3033,32 @@ impl<'a> IrCfn<'a> {
         Some((r, vec![t]))
     }
 
+    /// ENG-1156: `R` (folded) when `cond` is `R.IsTemporary` or an `or` chain with it (through
+    /// parentheses) and `then_block` is a lone `exit`.
+    fn temporary_exit_guard(&self, cond: ExprId, then_block: BlockId) -> Option<String> {
+        let [BlockItem::Stmt(s)] = self.ir().block(then_block).items.as_slice() else {
+            return None;
+        };
+        if !matches!(self.ir().stmt(*s).kind, al_syntax::ir::StmtKind::Exit(_)) {
+            return None;
+        }
+        let mut operands = vec![cond];
+        while let Some(e) = operands.pop() {
+            let e = ir_unwrap_parens(self.file, e);
+            if let ExprKind::Binary {
+                op: BinaryOp::Or,
+                lhs,
+                rhs,
+            } = &self.ir().expr(e).kind
+            {
+                operands.extend([*rhs, *lhs]);
+            } else if let Some(r) = ir_istemporary_receiver(self.file, e, false) {
+                return Some(r);
+            }
+        }
+        None
+    }
+
     /// G33: `R` (folded) when `e` is `R.Number` (`R.Number()` too), parentheses
     /// removed.
     fn number_receiver(&self, mut e: ExprId) -> Option<String> {
@@ -3456,6 +3482,14 @@ impl<'a> IrCfn<'a> {
                     }
                     if let Some(g) = self.table_exit_guard(*cond, *then_block) {
                         n.rare_mut().table_exit_guard = Some(g);
+                    }
+                    // The lowered condition holds one `#if` arm only, so another build may ask less.
+                    let to_then = self.ir().block(*then_block).origin.byte().start;
+                    let text = self.source.get(st.origin.byte().start..to_then);
+                    if text.is_some_and(|t| !al_syntax::lower::has_conditional_directive(t))
+                        && let Some(g) = self.temporary_exit_guard(*cond, *then_block)
+                    {
+                        n.rare_mut().temporary_exit_guard = Some(g);
                     }
                 }
                 if let Some(v) = self.value_test(*cond) {
@@ -4491,6 +4525,7 @@ pub fn ir_record_variables(
         }
         // ENG-1026: a `var` parameter is its caller's record, the `temporary` keyword or not
         // (measured on BC 28.4: a physical record passed to one is written). By value it is a copy.
+        // Another arm of a varying header may take one: `ModelParameter::copied` (ENG-1227).
         let temp_state = if p.by_ref {
             ts_param_dependent(i as u32)
         } else {

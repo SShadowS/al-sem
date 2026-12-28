@@ -3076,6 +3076,13 @@ impl<'a> LiteralReach<'a> {
         };
         let edge: OutEdge<'_> = (to, site.map(EdgeSite::Guarded), false, kind);
         out.temps = self.temps.bound(&*self.base, from, &edge, &b.temps);
+        // ENG-1227: a record nobody knows of may be temporary, so what follows `to`'s guard is not sure.
+        if self.known_only
+            && let Some(i) = self.temps.undecided(to, &out.temps)
+        {
+            out.temps.push((i, true));
+            out.temps.sort_unstable();
+        }
         out
     }
 
@@ -3164,6 +3171,7 @@ impl<'a> LiteralReach<'a> {
                 self.flow_eval(routine, b, keep)
                     .is_some_and(|ev| p.dead(&ev, site))
             })
+            || self.temps.stopped(routine, site, &b.temps)
     }
 
     /// r3 E2: the evaluation of `routine`'s flow program under `b`'s entry
@@ -6344,6 +6352,8 @@ impl<'a> LiteralReach<'a> {
             && self.value_frames.is_empty()
             && self.guards.is_empty()
             && self.flow_progs.is_empty()
+            && self.temps.raises.is_empty()
+            && self.temps.past_guard.is_empty()
         {
             return Default::default();
         }

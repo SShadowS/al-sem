@@ -2716,6 +2716,7 @@ mod issue107_tests {
             is_record,
             table_name: is_record.then(|| "Cust".to_string()),
             declared_temporary: false,
+            copied: Default::default(),
         }
     }
 

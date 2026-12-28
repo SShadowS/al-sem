@@ -62,7 +62,7 @@ use std::collections::BTreeMap;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use crate::engine::l4::combined_graph::{CombinedEdge, SOURCE_LOST};
+use crate::engine::l4::combined_graph::{CombinedEdge, RECORD_TABLE_UNRESOLVED, SOURCE_LOST};
 use crate::program::attributes::parse_routine_attributes;
 use crate::program::body::features::RECEIVER_PARAM_INDEX;
 use crate::program::model::calls::ConfiguredSites;
@@ -2208,6 +2208,14 @@ fn ops_running_physical_code<'a>(model: &'a Model, ctx: &'a DetectorContext) -> 
     };
     let open = uncertain()
         .flat_map(|(_, us)| us)
+        .filter(|u| {
+            // Opened as some build copies the record (ENG-1227): what may run there is known.
+            let op = u.operation_id.as_deref().unwrap_or_default();
+            let may_run = model.calls.platform_sites.opened_subscribers(op);
+            u.kind != RECORD_TABLE_UNRESOLVED
+                || may_run.is_empty()
+                || !may_run.iter().all(|to| exits_first(to))
+        })
         .filter_map(|u| u.operation_id.as_deref());
     // Lost code that may be anywhere, a trigger of any table included, is marked on the routine.
     let lost = uncertain()

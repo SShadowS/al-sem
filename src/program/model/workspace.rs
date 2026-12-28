@@ -1084,6 +1084,22 @@ pub struct ModelParameter {
     /// proof: the record is the caller's (ENG-1026). Also set where a `local` event hands a subscriber
     /// such a parameter's record (`event_param_temp`).
     pub declared_temporary: bool,
+    pub copied: CopiedInSomeBuilds,
+}
+
+/// ENG-1227: whether another `#if` build may take a `var` record parameter as a copy, which is never
+/// temporary (measured on BC 28.4). Not the other way round: where the version that is read takes the copy,
+/// that build surely writes it, and a `yes` needs one build only. A handover of any but a stored record is
+/// then not decided: `program_calls::open_handovers_to_copies` takes the certain target from it, before
+/// anything reads the calls, and is the only reader.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct CopiedInSomeBuilds(bool);
+
+impl CopiedInSomeBuilds {
+    #[must_use]
+    pub(super) fn is_set(self) -> bool {
+        self.0
+    }
 }
 
 /// A routine row's access, each `local`, `internal`, `protected` or `None` (public). ENG-1178: the
@@ -1910,8 +1926,12 @@ pub(crate) fn settle_rules(m: &mut Model) {
     }
 }
 
-/// `ModelParameter` rows from the routine-id path's `ParameterSymbol`s.
-fn model_parameters(syms: &[crate::program::body::scope::ParameterSymbol]) -> Vec<ModelParameter> {
+/// `ModelParameter` rows from the routine-id path's `ParameterSymbol`s. `every_header`: they are read
+/// from a header that is the same in every `#if` build.
+fn model_parameters(
+    syms: &[crate::program::body::scope::ParameterSymbol],
+    every_header: bool,
+) -> Vec<ModelParameter> {
     syms.iter()
         .map(|p| ModelParameter {
             index: p.index,
@@ -1921,6 +1941,7 @@ fn model_parameters(syms: &[crate::program::body::scope::ParameterSymbol]) -> Ve
             is_record: p.is_record,
             table_name: p.table_name.clone(),
             declared_temporary: p.declared_temporary,
+            copied: CopiedInSomeBuilds(p.is_var && p.is_record && !every_header),
         })
         .collect()
 }
@@ -3117,7 +3138,7 @@ fn project_ir(
             // ParameterSymbol shape the routine-id/signature-hash path uses so
             // arity/var-ness/type-text cannot drift.
             let param_syms = crate::program::body::ir_walk::ir_parameter_symbols(ir_routine);
-            let parameters = model_parameters(&param_syms);
+            let parameters = model_parameters(&param_syms, signature_complete);
             let return_type = ir_routine.return_type.as_deref().map(str::to_string);
             let mut call_sites = std::mem::take(&mut features.call_sites);
             // RV-8 (Task 8): scope-honest `sourceKind`. The L2 binding builder
@@ -5131,28 +5152,24 @@ fn assemble_l3_workspace_from_program(
     Some((workspace, node_of))
 }
 
-/// ENG-1090: `X.IsTemporary()` calls the table's own procedure of that name when the table or an
-/// extension declares one, `X.IsTemporary` also reads such a field, and an own `Error` need not stop
-/// (alc 18.0.41). Such a guard proves nothing. An answer speaks of the loaded apps only and names one that
-/// is missing in its `limits`. Coarse on purpose: one such table ends every guard of the program. No table
-/// of BCApps declares the name.
+/// ENG-1090: a guard that asks a table's own `IsTemporary` ([`OwnIsTemporary`]) proves nothing, and an
+/// own `Error` need not stop (alc 18.0.41). An answer speaks of the loaded apps only and names one that
+/// is missing in its `limits`.
+///
+/// [`OwnIsTemporary`]: crate::program::table_event_guard::OwnIsTemporary
 fn drop_guards_by_own_names(
     ws: &mut ModelEntities,
     row_nodes: &RowNodes,
     graph: &crate::program::graph::ProgramGraph,
 ) {
-    use crate::program::table_event_guard::EntryExits;
+    use crate::program::table_event_guard::OwnIsTemporary;
     use al_syntax::ir::ObjectKind;
-    let is_table =
-        |kind: ObjectKind| matches!(kind, ObjectKind::Table | ObjectKind::TableExtension);
-    let own_is_temporary = graph
-        .routines
-        .iter()
-        .any(|r| is_table(r.id.object.kind) && r.id.name_lc.eq_fold_identifier("IsTemporary"))
-        || graph.objects.iter().any(|o| {
-            is_table(o.id.kind)
-                && (o.fields.iter()).any(|f| f.name_lc.eq_fold_identifier("IsTemporary"))
-        });
+    let own_is_temporary = OwnIsTemporary::of(graph);
+    // By name and by number, as a record may be declared with either.
+    let temporary_tables: std::collections::HashSet<String> = (ws.tables.iter())
+        .filter(|t| t.is_temporary)
+        .flat_map(|t| [t.name.fold_identifier(), t.table_number.to_string()])
+        .collect();
     // A codeunit's `Error` is seen in that codeunit only; a table's also in its extensions and pages.
     // It ends the `exit` guards there too: a row does not say which form its guard has.
     let own_errors: Vec<_> = (graph.routines.iter())
@@ -5164,11 +5181,26 @@ fn drop_guards_by_own_names(
         let object = node.as_ref().map(|n| &n.object);
         let own_error =
             (own_errors.iter()).any(|o| o.kind != ObjectKind::Codeunit || Some(*o) == object);
-        // An own procedure may write before the subscriber leaves, whatever it leaves for.
-        if own_is_temporary && row.table_event_exits.contains(EntryExits::TEMPORARY_REC) {
-            row.table_event_exits = EntryExits::NONE;
+        // Whether the record `name` of this routine may have a table with an own `IsTemporary`.
+        let vars = &row.record_variables;
+        let is_own = |name: &str| {
+            let mut named = (vars.iter())
+                .filter(|v| v.name.eq_fold_identifier(name))
+                .peekable();
+            named.peek().is_none() && own_is_temporary.may_be_of(None)
+                || named.any(|v| own_is_temporary.may_be_of(v.table_name.as_deref()))
+        };
+        let only_temporary = (vars.iter())
+            .filter(|v| v.name.eq_fold_identifier("rec"))
+            .filter_map(|v| v.table_name.as_deref())
+            .any(|t| temporary_tables.contains(&t.fold_identifier()));
+        row.table_event_exits = (row.table_event_exits).settled(is_own("rec"), only_temporary);
+        if !own_is_temporary.is_empty()
+            && let Some(tree) = &mut row.statement_tree
+        {
+            std::sync::Arc::make_mut(tree).drop_temporary_exit_guards(&is_own);
         }
-        if own_is_temporary || own_error {
+        if own_error || row.entry_temp_guard_receiver.as_deref().is_some_and(is_own) {
             row.entry_temp_guard_receiver = None;
         }
     }

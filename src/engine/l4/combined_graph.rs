@@ -403,6 +403,10 @@ pub(crate) fn assemble(
         {
             *slot = one.cloned();
         }
+        // ENG-1227: an opened table event. The open edge of its operation makes the uncertainty.
+        if one.is_none() && ce.dispatch_kind == DispatchKind::TableEvent {
+            continue;
+        }
         // event-dispatch dispatchKind never appears in the model's calls; al-sem
         // skips it here regardless (event hops come from the event graph), so no
         // check is needed.

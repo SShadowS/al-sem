@@ -699,7 +699,8 @@ codeunit 50862 "OW Use"
     }
     let docs = answers(&jobs, &dir.path().join("answers"));
     let answer = |i: usize| docs[i]["payload"]["result"]["answer"].clone();
-    assert_eq!((answer(0), answer(1)), ("yes".into(), "no".into()));
+    // What the own procedure answers is not read, so whether the subscriber leaves is open (ENG-1227).
+    assert_eq!((answer(0), answer(1)), ("unknown".into(), "no".into()));
 }
 
 /// A collectible `ErrorInfo` lets the routine go on with the stored record (ENG-80), and in one build

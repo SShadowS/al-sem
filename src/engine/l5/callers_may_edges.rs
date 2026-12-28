@@ -14,7 +14,7 @@ use crate::program::impact_graph::sited::{Site, condition_mask};
 use crate::program::model::workspace::{
     CALL_RESULT_OP_SUFFIX, FIELD_REF_OP_SUFFIX, ModelRecordOperation, PAGE_SAVE_OP_SUFFIX,
 };
-use crate::program::table_event_guard::EntryExits;
+use crate::program::table_event_guard::{EntryExits, Leaves};
 
 /// The ext bit (all questions): the path passed an edge that only may run.
 pub(super) const MAY_RUN: u8 = 64;
@@ -69,12 +69,26 @@ impl Visitor<'_, '_> {
     /// Whether the step from `from` up over `site` is over an edge that only may run.
     pub(super) fn only_may_run(&self, from: WalkState, site: SiteIx) -> bool {
         let st = &self.cx.g.sites()[site as usize];
-        may_raise(self.cx.g, st) || self.may_exit_at(st, from.guard)
+        may_raise(self.cx.g, st)
+            || self.may_exit_at(st, from.guard)
+            || st.via() == "eventFlow" && self.may_always_exit(st)
+    }
+
+    /// Whether the subscriber that the event step `st` runs may leave first thing whatever raised it.
+    /// Asked of the model's rows, as the graph's own copy of the fact doesn't know a table that is
+    /// `TableType = Temporary`. Without a row nobody knows that table, so one that asks a copy may.
+    fn may_always_exit(&self, st: &Site) -> bool {
+        let rows = self.ix.rows_of(self.cx.g, st.to);
+        if rows.is_empty() {
+            return EntryExits::from_bits(st.guard).may_always_leave_unread();
+        }
+        rows.iter().any(|r| r.table_event_exits.may_leave().2)
     }
 
     /// [`Self::may_exit`] for the raising site `st`. An operation that is not found settles nothing.
     fn may_exit_at(&self, st: &Site, guard: u8) -> bool {
         let exits = EntryExits::from_bits(guard);
+        // Above a page nothing is sure anyway: its user may do nothing.
         if st.via() != "tableEvent" || exits.is_empty() {
             return false;
         }
@@ -110,13 +124,13 @@ impl Visitor<'_, '_> {
         raises: impl Fn(&ModelRecordOperation) -> bool,
         exits: EntryExits,
     ) -> bool {
+        let (temporary, no_run_trigger, always) = exits.may_leave();
         let mut ops = r.record_operations.iter().filter(|o| raises(o)).peekable();
         let settled = ops.peek().is_some()
             && ops.all(|o| {
-                (!exits.contains(EntryExits::TEMPORARY_REC) || self.on_stored(r, o))
-                    && (!exits.contains(EntryExits::NO_RUN_TRIGGER) || runs_trigger(r, o))
+                (!temporary || self.on_stored(r, o)) && (!no_run_trigger || runs_trigger(r, o))
             });
-        !exits.is_empty() && !settled
+        always || (temporary || no_run_trigger) && !settled
     }
 
     /// Whether `o` of `r` surely works on a stored record.
@@ -140,7 +154,12 @@ impl Visitor<'_, '_> {
             return false;
         }
         // A subscriber that has left for a temporary `Rec` goes on with a stored one.
-        let checked = r.table_event_exits.contains(EntryExits::TEMPORARY_REC)
+        let has_left = match (r.table_event_exits).leaves_for(EntryExits::TEMPORARY_REC) {
+            Leaves::Surely => true,
+            // One that only may leave can go on with a temporary record.
+            Leaves::Maybe | Leaves::No => false,
+        };
+        let checked = has_left
             && state
                 .and_then(|t| t.parameter_index)
                 .and_then(|i| r.parameters.iter().find(|p| p.index == i))
@@ -387,15 +406,24 @@ impl Visitor<'_, '_> {
                     (ix.sites_from(st.to).iter())
                         .map(|&x| &g.sites()[x as usize])
                         .filter(|x| x.guard & st.guard == 0)
-                        .map(|x| (x.to, self.may_exit_at(st, x.guard)))
+                        .map(|x| {
+                            let may = self.may_exit_at(st, x.guard) || self.may_always_exit(x);
+                            (x.to, may)
+                        })
                         .collect()
                 } else {
+                    let may = st.via() == "eventFlow" && self.may_always_exit(st);
                     // ENG-1243: some build runs another overload.
-                    vec![(st.to, may_raise(g, st) || g.is_by_build_call(s))]
+                    vec![(st.to, may || may_raise(g, st) || g.is_by_build_call(s))]
                 };
+                let opened = &ix.model.calls.platform_sites;
                 for (to, may) in next {
-                    let rows = ix.rows_of(g, to);
-                    if rows.is_empty() || rows.iter().any(|r| self.code_writes(&r.id, table)) {
+                    let into = ix.rows_of(g, to);
+                    // What it writes on the record it is handed depends on the build (ENG-1227).
+                    let may = may
+                        || (rows.iter())
+                            .any(|r| into.iter().any(|t| opened.only_opened(&r.id, &t.id)));
+                    if into.is_empty() || into.iter().any(|r| self.code_writes(&r.id, table)) {
                         // In the second pass every way is behind such an edge.
                         let list = if may && sure { &mut later } else { &mut todo };
                         list.push(to);

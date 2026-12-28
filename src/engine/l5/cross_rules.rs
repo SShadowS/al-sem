@@ -1370,6 +1370,10 @@ impl<'m> CrossRules<'m> {
             // The callers over a certain call only, before the undecided ones join.
             let called: HashSet<usize> = callers.keys().copied().collect();
             for e in self.model.calls.kept_edges() {
+                // ENG-1227: a table event may be open too; the index takes none for a call (above).
+                if e.dispatch_kind == DispatchKind::TableEvent {
+                    continue;
+                }
                 let ids = match &e.target {
                     CallTarget::OneOf { ids, .. } => ids,
                     // Followed above, and a call with no candidate names no routine to look into.

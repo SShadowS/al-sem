@@ -992,7 +992,7 @@ fn model_parts(x: &CrossAppProgram) -> Vec<Part<'_>> {
         temporary_operations,
         dependencies_left_out,
     } = calls.parts();
-    let platform_sites = platform_sites.sorted();
+    let platform_sites = (platform_sites.sorted(), platform_sites.all_opened());
     let mut expression_called: Vec<_> = expression_called.iter().collect();
     expression_called.sort();
     let ProgramEvents {
