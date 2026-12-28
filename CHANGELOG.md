@@ -216,11 +216,25 @@ line says so where it was not asked, or where it answered right.
   call. This is too cautious where no other write is open. For `ModifyAll` and `DeleteAll` the `yes` is right, since the
   write is open from the first row on. For a page's row that code saves, see ENG-1126 (ENG-1157).
 - A page opened with a temporary record through `Page.Run` or `Page.RunModal` counts as working on the stored table, so
-  `prove` can say `yes` to a write that never reaches the database (ENG-1152; not asked of 3.1.0).
+  `prove` can say `yes` to a write that never reaches the database (ENG-1152; 3.1.0 was only asked
+  `callers-have-pending-writes`, and does the same).
+- WRONG: `callers-have-pending-writes` can say `yes` where only a temporary record is written before the call. 3.1.0 does
+  the same (ENG-1244). Found so far:
+  - `TempRow.Validate(Amount, 1)`, when the field's `OnValidate` calls `Modify()`;
+  - `Codeunit.Run(Codeunit::X, TempRow)` or `X.Run(TempRow)`, when the `OnRun` of `X` writes its `Rec`;
+  - `Fill(TempRow).Check(Row)`, when `Fill` writes the record it is handed.
+- WRONG: `callers-intercept-errors` can say `yes` for what a subscriber calls after `if Rec.IsTemporary() then exit;`,
+  when a `[TryFunction]` hands a temporary record to a procedure that changes it, and another caller hands that
+  procedure a stored one. 3.1.0 does the same (ENG-1244).
 - When an `#if` stands inside the declaration of a table field, al-sem can lose the field's name. A condition such as
   `if Post then` on a page with its own procedure `Post` then counts as a call of the procedure in every build (ENG-1188).
 - On a page with `SourceTableTemporary = true`, `Rec.Fill()` or `Fill()` calls a method of the source table that writes
   its own record. `prove` says `yes`, though only the temporary copy is written. 3.1.0 does the same (ENG-848).
+- `callers-may-run-noninteractive` can say `yes` for code that no session without a user reaches, when the check goes
+  through a Boolean variable (`Gui := GuiAllowed();`) or a procedure of your own, is written as `case GuiAllowed() of`,
+  `System.GuiAllowed()` or `"GuiAllowed"`, or stands in every branch of an `#if` before the call. So it can when the
+  check ends with `CurrReport.Quit()`, or with an `Error` whose argument is not surely a text, such as an `ErrorInfo`.
+  3.1.0 does the same (ENG-432).
 
 **A wrong `no` that 3.1.0 answers right:**
 
@@ -269,6 +283,122 @@ line says so where it was not asked, or where it answered right.
     miss it, or report a renamed parameter where there is none.
 - One that is `local` in one build and `internal` in the other can count as callable from other apps. The answer is then
   `unknown` where one that is always `internal` can get `no` (ENG-1178).
+
+### Fixed (ENG-452: a wrong `yes` for a subscriber of an isolated event)
+
+- `alsem prove <routine> callers-have-pending-writes`, and the callers part of `alsem explain`, said `yes` for a
+  subscriber of an isolated event because another subscriber of the same event writes. An isolated event is one
+  declared with `[IntegrationEvent(…, …, true)]`, `[BusinessEvent(…, true)]` or `[InternalEvent(…, true)]`. The platform
+  runs each of its subscribers in a transaction of its own and commits it, or rolls it back, when the subscriber ends.
+  So the other subscriber's write is not still open. `System Initialization`'s `OnAfterLogin` in Microsoft's System
+  Application is one such event.
+- The other subscriber's write now makes the answer `unknown`, never `no`: an isolated event runs as a normal one while
+  a write is pending, and while an app is installed or upgraded. So a `yes` that was right only during an install or
+  upgrade is now `unknown` too. So is one where the raising code has a write open that `alsem` does not see for sure:
+  before a call to itself, before a `Commit` that `CommitBehavior::Ignore` turns off, in an earlier turn of a loop, or
+  in a try function.
+- `yes` stays where the code that raises the event wrote before it, and where the event is isolated in only some `#if`
+  builds, also when its parameters differ between them. A subscriber of a normal event gets the same answer as before.
+- Not fixed: what a subscriber wrote still counts as open after an isolated event has ended. So a routine that is
+  called after the raise, or a subscriber where the event is raised twice, can still get a wrong `yes`.
+
+### Fixed (ENG-432: a wrong `yes` for code behind `if not GuiAllowed() then exit;`)
+
+```al
+trigger OnInstallAppPerCompany()
+begin
+    if not GuiAllowed() then
+        exit;
+    ShowWelcome();
+end;
+```
+
+- **`callers-may-run-noninteractive` said `yes`** for `ShowWelcome`, though a session without a user leaves before the
+  call. 3.1.0 does the same. The answer is now `unknown`: al-sem doesn't claim that no such session gets there. The
+  blocker `unrecognized-guard` and `unrecognizedGuards` name the check and its line.
+- It reads any condition that has one outcome where `GuiAllowed` is false: `if Hide or not GuiAllowed() then`,
+  `if GuiAllowed() = false then`, `if GuiAllowed() then … else exit`, `while GuiAllowed() do`. A check before the call
+  counts when it ends with `exit`, `Error`, `break` or `continue`. A call in the `else` of `if Hide or not GuiAllowed()
+  then` is `unknown` too.
+- `yes` stays where a session without a user can get past: the call stands before the check, or the check only sometimes
+  leaves, stands inside another `if` or loop, or is missing in some build of an `#if`. It also stays when another way
+  to the code has no check, when `Error` is a procedure of your own or gets an `ErrorInfo` that may be collected, and
+  when al-sem can't tell whether `GuiAllowed` is the platform's and the program has a field or procedure of that name.
+- A right `yes` can become `unknown` when it rested on such a check and the way that does get there is one al-sem
+  doesn't follow: a table's `OnInsert` that an API page runs too (ENG-344).
+- No answer becomes a new `yes` or `no` by this.
+
+### Fixed (ENG-427: a write that a called procedure has already committed is no sure pending write)
+
+- **`alsem prove <routine> callers-have-pending-writes`, and the callers part of `alsem explain`, said `yes` for a write
+  that was already committed, when the `Commit()` stands in a procedure called before the routine.** In the Base App,
+  `Dimension Correction Undo` calls `SetUndoStatusInProgress`, which ends in `Modify(); Commit();`, and then
+  `UndoDimensionCorrection`: that write is not pending there. Only a `Commit()` in the caller itself counted. The answer
+  is `unknown` now, unless another write makes it `yes`, and the reason names the procedure that commits.
+- The answer is `unknown` and not `no`, because a `no` needs more than is read: another `#if` build may call another
+  procedure, a platform call further down may write after the commit, and a caller may call itself.
+- This holds where the procedure commits on every path before it returns and writes nothing after that. The commit may
+  be a call deeper (`LogActivityFailed` in `Doc. Exch. Service Mgt.`).
+- Where the procedure may leave before its commit (`if X then exit; Modify(); Commit();`), or the call itself may not
+  run, only the procedure's own write is taken as committed. What the caller wrote before the call is still pending.
+  The same goes for a procedure that writes only inside a checked `Codeunit.Run` of code that commits.
+- Nothing changes where the commit is not certain: in one arm of an `if` or `case`, in a loop, in an `#if`, before an
+  event, a trigger, another call that writes or a platform call that may write (`CurrPage.SaveRecord`, `DataTransfer`,
+  `TaskScheduler.CreateTask`). Nor in a procedure that has a `[TryFunction]` or `CommitBehavior` in some build, that has
+  an overload with as many parameters, or that stands in a report or XMLport, nor where the caller itself has a
+  `CommitBehavior`.
+- **Not covered, may still be a wrong `yes`:** a commit in every arm of an `if` or `case`, one in a `repeat` loop, one
+  in the `OnRun` of a codeunit that is run, in an event's subscriber or behind an interface, and one in a procedure of
+  an app the workspace depends on. The detectors and the answers about errors read the calls as before.
+
+### Fixed (ENG-1225: the callers questions took an event that may not run its subscriber for one that does)
+
+- `prove` with `callers-have-pending-writes`, `callers-intercept-errors` or `callers-may-run-noninteractive`, and the
+  callers part of `explain`, could say `yes` only because of an event that may not run the code. Most of these answers are
+  `unknown` now, unless something else makes the `yes` sure; the shapes that are left are named below. Most of these
+  `yes` answers were new since 3.1.0. There are two such events:
+  - A table event whose subscriber starts with `if Rec.IsTemporary() then exit`, when the record that is written comes
+    in as a parameter and no caller is known to hand over a stored one. `Rows.DeleteAll()` with
+    `var Rows: Record X temporary` is one example. The same goes for a subscriber that starts with
+    `if not RunTrigger then exit`, when the operation gets `RunTrigger` from a variable.
+  - An event such as `MakeDateFilter` of `Filter Helper Triggers`, which comes only when a filter text holds a word that
+    needs it. al-sem can't read a text that comes from a variable, a field or a parameter, so that text only may raise
+    the event.
+- It counts in both directions: for what a subscriber writes before the call, also deep inside another call, and for the
+  callers above the operation that raises the event.
+- The same goes for what a page's `OnQueryClosePage` leaves open for its `OnClosePage`. There a call that only writes a
+  temporary record it is handed no longer counts as such a write either.
+- The `yes` stays where the record surely is a stored one: a variable, the result of a function that returns such a
+  variable, a `RecordRef` or `FieldRef` on a table that is opened in the same procedure, or the `Rec` of a subscriber
+  that has itself just left for a temporary one. It also stays where one of the loaded callers hands over a stored one
+  in a plain call, for `Modify(true)` and `Rename`, for a filter text written out in the call that needs the event, and
+  where another write, try call or background start is found that needs no such event.
+- No answer becomes a `no` by this. A right `yes` can become `unknown`, because al-sem does not follow the record or
+  the text there:
+  - The record comes from a caller that is not loaded, through an event's own parameter (`OnBeforePost(Rec)` and a
+    subscriber that calls `Rec.Modify()`), from the `Rec` of a codeunit's `OnRun` that is handed on, from the `Rec` of a
+    table event's subscriber that is handed on, from an element of an array that is handed on, or from a function that
+    returns such an element or another function's result.
+  - The code checks `IsTemporary()` itself before it writes, or gives `Modify` its `RunTrigger` in a variable that
+    is always `true`.
+  - The filter text does hold such a word, but comes from a variable, a parameter, a label or joined texts, or is set
+    with `FieldRef.SetFilter`.
+  - The record is declared `temporary` in only one branch of an `#if`, also when that branch isn't in the build, and is
+    handed to another procedure.
+- **Still a wrong `yes`, new since 3.1.0:** `callers-have-pending-writes` for a routine that is called after code in which
+  three things come together. The code clears a temporary record it is handed, with `TempRow.DeleteAll()`. A subscriber
+  of that table's delete event, which leaves for a temporary record, would write a stored record. And the code fills a
+  temporary record of the table that the subscriber writes, the same record or another one, through a procedure whose
+  parameter isn't marked `temporary`: `AddLine(TempRow)` with `AddLine(var R: Record Row)`. al-sem then takes the
+  `Insert` in `AddLine` for the subscriber's write. `Modify` and `Rename` with a subscriber of their events do the same.
+  So does `Insert`, where 3.1.0 already says `yes`. None of the `yes` answers that were checked for this in Microsoft's
+  Base App and System Application rests on it.
+- Still too sure as well: a check that isn't the first statement of the subscriber, such as
+  `if not Rec.IsTemporary() then Log.Insert()`, is not read, so the `yes` stays there.
+- Three older wrong `yes` answers stay:
+  - One caller hands over a stored record, and only another one, which hands over a temporary one, has an open write.
+  - The subscriber of a validate event belongs to another field than the one the code validates.
+  - The write stands in a `Codeunit.Run` whose result is checked, one call further down.
 
 ### Fixed (ENG-344: a wrong `no` in what a user's save on a page runs)
 

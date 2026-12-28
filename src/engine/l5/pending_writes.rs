@@ -34,7 +34,8 @@
 //! earlier statement's branch that always exits, a Commit inside a branch or a
 //! loop that does not hold the target (it may not run, so it ends nothing),
 //! and a callee that commits (its
-//! whole cone counts, also what its own Commit already ended). Known
+//! whole cone counts, also what its own Commit already ended; ENG-427: not for the question
+//! `callers-have-pending-writes`, `committing_calls.rs`). Known
 //! under-approximation: the other subscribers of an event a span member raises
 //! (they run in an unknown order around the one that reaches the Commit) are
 //! not counted.
@@ -2421,9 +2422,38 @@ pub(crate) fn commit_sites(r: &ModelRoutine) -> BTreeSet<&str> {
 }
 
 /// ENG-942: whether a `Commit()` of `r` surely ends what its sites `writes` wrote, on every
-/// path out of it. Reads the statements of its outer block only: a commit in a branch, a loop
-/// or a callee proves nothing, nor does one that an `exit` after a write may skip.
+/// path out of it ([`committed_on_return`]).
 pub(crate) fn commits_last(r: &ModelRoutine, writes: &BTreeSet<&str>) -> bool {
+    committed_on_return(r, false, writes, &BTreeSet::new())
+}
+
+/// ENG-427: the calls that are statements of `r`'s outer block, the ones that may be `ending` in
+/// [`committed_on_return`].
+pub(crate) fn outer_calls(r: &ModelRoutine) -> BTreeSet<&str> {
+    fn add<'a>(n: &'a PCFNNode, out: &mut BTreeSet<&'a str>) {
+        match n.kind.as_str() {
+            "block" => kids(&n.children).iter().for_each(|c| add(c, out)),
+            "call" => out.extend(n.callsite_id.as_deref()),
+            _ => {}
+        }
+    }
+    let mut out = BTreeSet::new();
+    if let Some(tree) = &r.statement_tree {
+        add(tree, &mut out);
+    }
+    out
+}
+
+/// ENG-942, ENG-427: whether a `Commit()` surely ends, on every path out of `r`, what its sites
+/// `writes` wrote and, with `was`, what was pending when `r` was entered. Reads the statements of
+/// its outer block only: a commit in a branch or a loop proves nothing, nor does one that an
+/// `exit` after a write may skip. The calls `ending` end the transaction too.
+pub(crate) fn committed_on_return(
+    r: &ModelRoutine,
+    was: bool,
+    writes: &BTreeSet<&str>,
+    ending: &BTreeSet<&str>,
+) -> bool {
     fn holds(n: &PCFNNode, ids: &BTreeSet<&str>) -> bool {
         [&n.operation_id, &n.callsite_id]
             .into_iter()
@@ -2441,13 +2471,14 @@ pub(crate) fn commits_last(r: &ModelRoutine, writes: &BTreeSet<&str>) -> bool {
         was: bool,
         writes: &BTreeSet<&str>,
         commits: &BTreeSet<&str>,
+        ending: &BTreeSet<&str>,
     ) -> Option<bool> {
         if n.kind == "block" {
             return kids(&n.children)
                 .iter()
-                .try_fold(was, |p, c| pending(c, p, writes, commits));
+                .try_fold(was, |p, c| pending(c, p, writes, commits, ending));
         }
-        if is_commit(n, commits) {
+        if is_commit(n, commits) || is_one_of(n, ending) {
             return Some(false);
         }
         let now = was || holds(n, writes);
@@ -2462,9 +2493,9 @@ pub(crate) fn commits_last(r: &ModelRoutine, writes: &BTreeSet<&str>) -> bool {
     tree.is_some_and(|t| {
         // A write the tree does not hold has no known place. That test reads the tree once per
         // write, so it goes last. No write needs no commit.
-        writes.is_empty()
-            || !commits.is_empty()
-                && pending(t, false, writes, &commits) == Some(false)
+        !was && writes.is_empty()
+            || !(commits.is_empty() && ending.is_empty())
+                && pending(t, was, writes, &commits, ending) == Some(false)
                 && writes.iter().all(|w| holds(t, &BTreeSet::from([*w])))
     })
 }
@@ -2563,6 +2594,11 @@ pub(crate) fn commits_later_in_pass(r: &ModelRoutine, t: &str) -> bool {
     r.statement_tree
         .as_ref()
         .is_some_and(|tree| find(std::slice::from_ref(tree), t, false, &commit_ids(r)))
+}
+
+/// Whether statement `n` is one of the calls `ids`. (Its arguments ran before the call.)
+fn is_one_of(n: &PCFNNode, ids: &BTreeSet<&str>) -> bool {
+    n.kind == "call" && n.callsite_id.as_deref().is_some_and(|id| ids.contains(id))
 }
 
 /// Whether `n` is a statement that always commits: a `Commit()` leaf.
