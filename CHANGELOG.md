@@ -473,7 +473,7 @@ end;
   what can't fit. `alsem digest` did the same with thousands of changed procedures. The answers stay the same.
 - `alsem tests` and `alsem impact` also no longer look for calls that are only possible on a way that took none.
 - On a made-up program, `alsem tests` with 4,000 selected tests went from about 7 seconds of processor time to half a
-  second. With 40,000 it gave no answer within a minute and now takes about 6 seconds.
+  second. With 40,000 it gave no answer within a minute and now takes about 5 seconds.
 
 ### Fixed (ENG-344: a wrong `no` in what a user's save on a page runs)
 
