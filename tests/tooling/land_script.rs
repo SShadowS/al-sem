@@ -2740,6 +2740,43 @@ fn land_gates_build_its_own_grammar_checkout() {
     );
 }
 
+/// ⟨TLS-516⟩ Without `TREE_SITTER_AL_PATH` the shared clone is the main checkout's
+/// `tree-sitter-al` (here a link, as in the container), never one in the gate worktree; without
+/// that either, land refuses before it merges anything.
+#[test]
+fn land_without_the_variable_takes_the_main_checkouts_grammar() {
+    let r = repo();
+    let v2 = r.git(&r.grammar(), &["rev-parse", "v2"]);
+    let env = [
+        ("TREE_SITTER_AL_PATH", ""),
+        ("STUB_CDO_GATE_HOOK", LOG_GRAMMAR),
+    ];
+    let link = r.main.join("tree-sitter-al");
+    std::fs::remove_file(&link).unwrap();
+    let (code, text) = r.land(&["tools/tls-58-x"], &env);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("land: no grammar clone at "), "{text}");
+    assert!(r.calls().is_empty(), "{:?}", r.calls());
+    // A missing worktree is still named (git's failure on it ended land without a word).
+    let gone = format!("--worktree={}", r.root.join("gone").display());
+    let (code, text) = r.land(&[&gone, "tools/tls-58-x"], &env);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("land: no gate worktree at "), "{text}");
+
+    std::os::unix::fs::symlink(r.grammar(), &link).unwrap();
+    let (code, text) = r.land(&["tools/tls-58-x"], &env);
+    assert_eq!(code, Some(0), "{text}");
+    let seen = format!("grammar /land-grammar {v2}");
+    assert_eq!(
+        r.calls(),
+        [
+            "ci-steps all",
+            "cdo-gate --skip-proven /cdo-ws",
+            seen.as_str()
+        ]
+    );
+}
+
 /// ⟨TLS-228, Fable r3⟩ A replaced shared clone (TREE_SITTER_AL_PATH names a
 /// new clone; the old one is still a repository) leaves land's checkout a
 /// worktree of the OLD one: land remakes it from the new clone. A folder there that was never a git

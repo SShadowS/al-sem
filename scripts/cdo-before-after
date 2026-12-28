@@ -953,7 +953,10 @@ def main():
     timed = speed.no_timed_host() is None and not os.environ.get("ALSEM_BUILD_HOST_RUN")
     repo = os.path.dirname(HERE)
     if not timed and (host := speed.timed_host(repo)[0]):
-        os.environ["CARGO_BUILD_JOBS"] = str(host["jobs"])
+        # ⟨TLS-516⟩ A smaller plain number of the caller's stays.
+        mine = os.environ.get("CARGO_BUILD_JOBS", "")
+        if not re.fullmatch(r"[1-9][0-9]{0,3}", mine) or int(mine) > host["jobs"]:
+            os.environ["CARGO_BUILD_JOBS"] = str(host["jobs"])
     for p in a.pattern:
         try:
             re.compile(p)

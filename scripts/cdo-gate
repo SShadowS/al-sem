@@ -1850,8 +1850,9 @@ pass_prune() {
 # before TLS-74 has no count: "?"). The container figure includes other agents
 # (compare the gate's MiB), and a sample's time is taken after it, so one at a
 # phase's edge may belong to its neighbour. Phases that overlap (the parallel
-# layout) each count the shared samples. Phases that ended before the sampler
-# started (build, speed) are left out. One line per phase, or only `$2`'s.
+# layout) each count the shared samples. Phases that ended before the first sample
+# (build and speed in a run from before TLS-516) are left out. The speed timing's samples
+# have no gate share ("?"). One line per phase, or only `$2`'s.
 phase_memory() { # <logs> [phase]
     [[ -f "$1/phases.times" && -f "$1/memory.timeline" ]] || return 0
     awk -v only="${2:-}" '
@@ -1879,7 +1880,7 @@ phase_memory() { # <logs> [phase]
                 p = order[i]
                 open = (p in end_) ? "" : " (not ended)"
                 if (p in peak)
-                    printf "cdo-gate:   memory %-24s peak %6d MiB (container, unreclaimable), the gate %6d MiB, alsem processes %s%s\n", p, peak[p], gate[p], eng[p], open
+                    printf "cdo-gate:   memory %-24s peak %6d MiB (container, unreclaimable), the gate %6s MiB, alsem processes %s%s\n", p, peak[p], gate[p], eng[p], open
                 else if (!(p in end_) || first == "" || end_[p] > first)
                     printf "cdo-gate:   memory %-24s no sample%s\n", p, open
             }
@@ -1982,7 +1983,8 @@ summarize() {
     for name in output_cdo output_cdo_impact; do
         [[ -f "$logs/$name.ir" ]] && echo "cdo-gate:   IR cache $name: $(cat "$logs/$name.ir")"
     done
-    # ⟨TLS-19⟩ The container's peak unreclaimable memory during the test lanes,
+    [[ -f "$logs/build.jobs" ]] && echo "cdo-gate:   build jobs: $(cat "$logs/build.jobs")"
+    # ⟨TLS-19⟩ The container's peak unreclaimable memory from the first build on,
     # and the counters the run added (a report; oom_judge gives the verdict).
     if [[ -f "$logs/memory.unreclaimable" ]]; then
         local peak limit gate
@@ -1992,7 +1994,8 @@ summarize() {
         else
             echo "cdo-gate:   peak memory (container, unreclaimable) $((peak >> 20)) MiB (no limit)"
         fi
-        [[ -n "$gate" ]] && echo "cdo-gate:   the gate's own processes then: $gate MiB (RSS sum; the rest is other agents)"
+        [[ "$gate" != '?' ]] || echo "cdo-gate:   that was during the speed timing, where the gate's own processes are not counted"
+        [[ "$gate" =~ ^[0-9]+$ ]] && echo "cdo-gate:   the gate's own processes then: $gate MiB (RSS sum; the rest is other agents)"
     fi
     phase_memory "$logs"
     if [[ -f "$logs/memory.events.start" && -f "$logs/memory.events.end" ]]; then
@@ -2414,8 +2417,10 @@ profile=(--profile cdo)
 
 # ⟨TLS-323⟩ Off x86-64 the speed phase needs this machine's open entry: without one, stop
 # before the slot and any build. An entry (a trial's too) also says how many jobs every
-# build here may use.
+# build here may use. ⟨TLS-516⟩ A smaller plain number of the caller's stays: two big rustc
+# side by side can be more than a small container holds.
 arch=$(uname -m)
+host_jobs=""
 if [[ "$arch" != x86_64 ]]; then
     host_rc=0
     host_said=$("$(dirname "$0")/cdo-speed" --timed-host 2>&1) || host_rc=$?
@@ -2425,7 +2430,10 @@ if [[ "$arch" != x86_64 ]]; then
         exit 1
     fi
     host_jobs=$(sed -n 's/.*"jobs": \([0-9]\{1,\}\).*/\1/p' <<<"$host_said")
-    [[ -z "$host_jobs" ]] || export CARGO_BUILD_JOBS="$host_jobs"
+    if [[ -n "$host_jobs" ]] &&
+        ! { [[ "${CARGO_BUILD_JOBS:-}" =~ ^[1-9][0-9]{0,3}$ ]] && ((CARGO_BUILD_JOBS < host_jobs)); }; then
+        export CARGO_BUILD_JOBS="$host_jobs"
+    fi
 fi
 
 # ⟨TLS-60⟩ The CDO slot (scripts/cdo-slot) for the whole run: it waits for any
@@ -2445,6 +2453,7 @@ board_key="$(date +%Y%m%d-%H%M%S)-$$" gate_done=""
 # ⟨TLS-232⟩ The run's own IR cache folder goes at its end, a TERM included.
 gate_exit() {
     local code=$?
+    [[ -z "${sampler:-}" ]] || kill "$sampler" 2>/dev/null
     [[ -z "${logs:-}" ]] || rm -rf "$logs/ir"
     ((slot_taken == 0)) || bash "$slot" release >/dev/null 2>&1 || true
     # A signal can end this shell with the last command's 0 in `$?`: that is no pass.
@@ -2967,6 +2976,66 @@ if [[ -z "${TREE_SITTER_AL_PATH:-}" ]] && g=$(pass_grammar_dir) && [[ "$g" != "$
     export TREE_SITTER_AL_PATH=$g
 fi
 heal_target cdo-gate cdo || exit 1
+# ⟨TLS-516⟩ The jobs a build may use, for the summary: cdo-speed's own takes the entry's.
+jobs_said="the test build ${CARGO_BUILD_JOBS:-as cargo chooses}"
+! mem_small || jobs_said+=" and 1 for its last, large parts"
+((speed == 0)) || jobs_said+=", the speed build ${host_jobs:-${CARGO_BUILD_JOBS:-as cargo chooses}}"
+echo "$jobs_said" > "$logs/build.jobs"
+# ⟨TLS-19⟩ The container's memory while this run builds, times and tests (⟨TLS-516⟩ from
+# the first build on, before only the test lanes), against its
+# `memory.max`, in the summary. Not `memory.current`: it counts page cache,
+# which the kernel reclaims before any OOM, so it sat at the limit (49151 of
+# 49152 MiB) on a gate that never came near one. What cannot be reclaimed is
+# `memory.stat`'s anon + shmem + kernel minus slab_reclaimable; its highest
+# value, sampled every 2 s, is the headroom the 4 GiB rule is about. The
+# cgroup's own `memory.events` counters (oom, oom_kill, and max: times the
+# limit was hit and the kernel had to reclaim) are kept at the start and the
+# end (oom_start, oom_judge), so the summary shows what this run added.
+unreclaimable_bytes() {
+    awk '$1 == "anon" || $1 == "shmem" || $1 == "kernel" { n += $2 }
+         $1 == "slab_reclaimable" { n -= $2 }
+         END { print n + 0 }' /sys/fs/cgroup/memory.stat
+}
+# ⟨TLS-23⟩ The container counts every agent's processes, not only the gate's.
+# Each sample also sums the RSS of the gate's own process tree (descendants of
+# this script; shared pages count once per process, so it over-counts a little)
+# and names its three largest processes, in `memory.timeline` (epoch seconds,
+# unreclaimable MiB, gate MiB, `engines=N` (its `alsem` processes; TLS-74), top
+# three), beside `phases.times` (phase starts
+# and ends). The summary gives the gate's share at the container's peak.
+gate_tree_rss() {
+    ps -e -o pid=,ppid=,rss=,comm= | awk -v root="$1" '
+        { parent[$1] = $2; rss[$1] = $3; name[$1] = $4 }
+        END {
+            for (p in parent) {
+                q = p
+                while (q != root && (q in parent) && q != parent[q]) q = parent[q]
+                if (q == root) print rss[p], name[p] "/" p
+            }
+        }' | sort -rn | awk '{ kib += $1 } NR <= 3 { top = top " " $2 ":" int($1 / 1024) }
+                             $2 ~ /^alsem\// { engines++ }
+                             END { print int(kib / 1024) " engines=" engines + 0 top }'
+}
+memory_sampler() {
+    local cg=/sys/fs/cgroup peak=0 cur gate
+    # Not after a gate that was killed without a trap.
+    while kill -0 "$gate_pid" 2>/dev/null; do
+        cur=$(unreclaimable_bytes) || break
+        # ⟨TLS-516⟩ While cdo-speed times (`speed.timing` exists) only the container's figure:
+        # as little as possible of ours beside a timing. The gate's share is `?` then.
+        gate='?'
+        [[ -e "$logs/speed.timing" ]] || gate=$(gate_tree_rss "$gate_pid")
+        echo "$(date +%s) $((cur >> 20)) $gate" >> "$logs/memory.timeline"
+        ((cur > peak)) && peak=$cur && echo "$peak $(cat "$cg/memory.max" 2>/dev/null) ${gate%% *}" > "$logs/memory.unreclaimable"
+        sleep 2
+    done
+}
+sampler=""
+if [[ -r /sys/fs/cgroup/memory.stat ]]; then
+    # Its last `sleep` must not hold the caller's pipe open.
+    memory_sampler > /dev/null 2>&1 &
+    sampler=$!
+fi
 speed_token=$(od -An -N8 -tx8 /dev/urandom | tr -d ' ')
 if [[ -n "$only" ]]; then
     echo "cdo-gate: SUBSET --only $only: ${only_phases[*]} only (no speed): a pre-submit check, not a landing gate"
@@ -3003,7 +3072,19 @@ fi
 build_targets=(--test program_resolve_harness --test lsp --test l4_summary_differential
     --test cli -p al-sem --lib)
 [[ -n "$only" ]] && build_targets=("${only_build[@]}")
-if ! run_phase build cargo test "${profile[@]}" --no-run "${build_targets[@]}"; then
+# ⟨TLS-516⟩ The compilers of al-sem's lib test and of a large test target take 6 to 8 GB each,
+# and two at once ended a landing. So in a small container a small test comes first, which
+# builds the dependencies and the lib, then the whole command one compiler at a time. The
+# first step builds what the second needs anyway (but for a subset without l4: that one small
+# test extra); what gets tested is the second's.
+build_tests() {
+    if mem_small; then
+        cargo test "${profile[@]}" --no-run -p al-sem --test l4_summary_differential || return
+        local -x CARGO_BUILD_JOBS=1
+    fi
+    cargo test "${profile[@]}" --no-run "${build_targets[@]}"
+}
+if ! run_phase build build_tests; then
     tail -n 60 "$logs/build.log"
     if [[ "$speed" -eq 1 && -z "$speed_build_rc" ]]; then
         stop_speed_build
@@ -3039,8 +3120,10 @@ fi
 # ---------------------------------------------------------------------------
 if [[ "$speed" -eq 1 ]]; then
     if speed_built; then
+        : > "$logs/speed.timing"
         run_phase speed "$(dirname "$0")/cdo-speed" "$ws" --no-build --out "$logs/speed" \
             --run-token "$speed_token"
+        rm -f "$logs/speed.timing"
     else
         # No timing without both binaries: the phase fails with the build.
         # ⟨TLS-190⟩ A build that failed in a suspend window is the speed
@@ -3257,53 +3340,6 @@ lane2_nice=(nice -n 10)
 # lane 2's tests at 2.3-3.3x their time alone and the impact phase at 472 s
 # against ~350: both fought for every core. Empty: no pin.
 lane2_pin=()
-# ⟨TLS-19⟩ The container's memory while the test lanes run, against its
-# `memory.max`, in the summary. Not `memory.current`: it counts page cache,
-# which the kernel reclaims before any OOM, so it sat at the limit (49151 of
-# 49152 MiB) on a gate that never came near one. What cannot be reclaimed is
-# `memory.stat`'s anon + shmem + kernel minus slab_reclaimable; its highest
-# value, sampled every 2 s, is the headroom the 4 GiB rule is about. The
-# cgroup's own `memory.events` counters (oom, oom_kill, and max: times the
-# limit was hit and the kernel had to reclaim) are kept at the start and the
-# end (oom_start, oom_judge), so the summary shows what this run added.
-unreclaimable_bytes() {
-    awk '$1 == "anon" || $1 == "shmem" || $1 == "kernel" { n += $2 }
-         $1 == "slab_reclaimable" { n -= $2 }
-         END { print n + 0 }' /sys/fs/cgroup/memory.stat
-}
-# ⟨TLS-23⟩ The container counts every agent's processes, not only the gate's.
-# Each sample also sums the RSS of the gate's own process tree (descendants of
-# this script; shared pages count once per process, so it over-counts a little)
-# and names its three largest processes, in `memory.timeline` (epoch seconds,
-# unreclaimable MiB, gate MiB, `engines=N` (its `alsem` processes; TLS-74), top
-# three), beside `phases.times` (phase starts
-# and ends). The summary gives the gate's share at the container's peak.
-gate_tree_rss() {
-    ps -e -o pid=,ppid=,rss=,comm= | awk -v root="$1" '
-        { parent[$1] = $2; rss[$1] = $3; name[$1] = $4 }
-        END {
-            for (p in parent) {
-                q = p
-                while (q != root && (q in parent) && q != parent[q]) q = parent[q]
-                if (q == root) print rss[p], name[p] "/" p
-            }
-        }' | sort -rn | awk '{ kib += $1 } NR <= 3 { top = top " " $2 ":" int($1 / 1024) }
-                             $2 ~ /^alsem\// { engines++ }
-                             END { print int(kib / 1024) " engines=" engines + 0 top }'
-}
-memory_sampler() {
-    local cg=/sys/fs/cgroup peak=0 cur gate
-    [[ -r "$cg/memory.stat" ]] || return 0
-    while :; do
-        cur=$(unreclaimable_bytes) || break
-        gate=$(gate_tree_rss "$gate_pid")
-        echo "$(date +%s) $((cur >> 20)) $gate" >> "$logs/memory.timeline"
-        ((cur > peak)) && peak=$cur && echo "$peak $(cat "$cg/memory.max" 2>/dev/null) ${gate%% *}" > "$logs/memory.unreclaimable"
-        sleep 2
-    done
-}
-memory_sampler &
-sampler=$!
 # ⟨TLS-32⟩ The layout (`plan_layout`), decided when the parallel section would
 # start: after `output_cdo`, whose memory is then freed.
 if [[ -n "$only" ]]; then
@@ -3345,6 +3381,7 @@ fi
 echo "cdo-gate: layout: $(cat "$logs/layout")"
 kill "$sampler" 2>/dev/null
 wait "$sampler" 2>/dev/null
+sampler=""
 
 # ⟨TLS-232⟩ Did any input move during the run? Asked once, after the last
 # phase: no record when one did, and a FAIL when a phase was skipped.
