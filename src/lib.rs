@@ -96,3 +96,16 @@ pub mod types;
 /// The exact-output wire codec of the context server (NDJSON frames, a CLI
 /// answer's stdout as `stdoutText` or `stdoutFile`) — see the module doc.
 pub mod wire;
+
+/// What `--version` prints after the program's name: the version, and on a line of its own
+/// (readers take the first) the grammar commit it was built with.
+pub fn long_version() -> &'static str {
+    static TEXT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "{}\ntree-sitter-al {}",
+            env!("CARGO_PKG_VERSION"),
+            al_syntax::language::GRAMMAR_COMMIT
+        )
+    });
+    &TEXT
+}

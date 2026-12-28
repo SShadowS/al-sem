@@ -195,6 +195,7 @@ const NOT_SWITCHES: &[(&[&str], &str)] = &[
             "CARGO_TARGET_TMPDIR",
             "CARGO_BIN_EXE_*",
             "AL_SYNTAX_GRAMMAR_COMMIT",
+            "AL_SYNTAX_GRAMMAR_DIR",
             "AL_CH_TELEMETRY_CONNECTION_STRING",
         ],
         "build-time facts from cargo or a build script (env!, option_env!)",

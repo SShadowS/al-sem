@@ -12,10 +12,8 @@ fn read(path: &str) -> String {
         .replace("\r\n", "\n")
 }
 
-/// The named commit, and the stamp in the engine names it too (until TLS-512's third step
-/// makes the stamp from the file).
 #[test]
-fn the_file_holds_one_commit_and_the_stamp_names_it() {
+fn the_file_holds_one_commit() {
     let text = read("tree-sitter-al.commit");
     let commit = text.strip_suffix('\n').expect("one line");
     assert_eq!(commit.len(), 40, "{commit:?}");
@@ -24,14 +22,6 @@ fn the_file_holds_one_commit_and_the_stamp_names_it() {
             .bytes()
             .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
         "{commit:?}"
-    );
-    let stamp = read("src/engine/gate/cache_prune.rs");
-    let named = format!("-{}-native\";", &commit[..8]);
-    assert!(
-        stamp
-            .lines()
-            .any(|l| l.starts_with("pub const CACHE_VERSION_GRAMMAR") && l.ends_with(&named)),
-        "CACHE_VERSION_GRAMMAR does not name {commit}"
     );
 }
 

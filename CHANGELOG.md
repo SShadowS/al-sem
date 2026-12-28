@@ -1570,6 +1570,18 @@ snapshots carry the file, so a build in one knows its commit.
   that the worktrees share per commit.
 - `kraken-setup.sh` checks a new grammar clone out at the commit in the file, no longer at `main`.
 
+### Changed (TLS-512, step 3: a build takes only the grammar commit in `tree-sitter-al.commit`)
+
+- `cargo run -p xtask -- grammar` puts the AL grammar in place at the named commit: `tree-sitter-al/` in a clone of
+  al-sem, one shared folder per commit for its git worktrees. It names shared folders that no worktree uses any more and
+  deletes none. `grammar move <commit>` changes the commit and regenerates the raw vocabulary.
+- A build stops when the grammar it finds is at another commit, also when the node types are the same, and says in one
+  line what to run. It looks at `TREE_SITTER_AL_PATH`, then `tree-sitter-al/`, then the shared folder.
+- `--version` of `alsem`, `aldump` and `al-call-hierarchy` prints a second line, `tree-sitter-al <commit>`. The first
+  line and `-V` are as before.
+- The grammar's name in the dependency cache's key is made from that commit, no longer written by hand. Cache files
+  from an earlier version are not used again.
+
 ### Security (TLS-514: the privacy scan sees more kinds of names, and pull request texts)
 
 - `scripts/privacy-scan` now also stops on a private procedure name of three words or more, an object name that ends in a

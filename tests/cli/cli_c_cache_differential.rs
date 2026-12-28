@@ -24,7 +24,8 @@
 use std::path::PathBuf;
 
 use al_sem::engine::gate::cache_prune::{
-    PruneCacheEntry, PruneStatus, classify_artifact_for_prune, format_prune_report, prune_cache,
+    CACHE_VERSION_GRAMMAR, PruneCacheEntry, PruneStatus, classify_artifact_for_prune,
+    format_prune_report, prune_cache,
 };
 
 use crate::regen;
@@ -47,23 +48,30 @@ fn cache_goldens_dir() -> PathBuf {
         .join("cache")
 }
 
-fn fixture_cache_dir() -> PathBuf {
-    cache_goldens_dir().join("fixture-cache")
-}
-
-/// Hard-require the vendored fixture-cache directory. Without this, a missing
+/// A copy of the vendored `fixture-cache/`, with `<GRAMMAR>` filled in as this build's grammar
+/// and `<HASH>` as the content hash that follows (⟨TLS-512⟩: a grammar move edits no fixture).
+///
+/// All five files are hard-required. Without this, a missing
 /// `fixture-cache/` would make `classify_artifact_for_prune` degrade a
 /// nonexistent path to `RemovedUnreadable`/`RemovedBadName` — coincidentally
 /// the SAME status `classification_oracle_unreadable`/`classification_oracle_
 /// bad_name` expect, so those two tests would spuriously PASS against an
 /// absent corpus instead of failing loudly (Task 3.3 review fix).
-fn require_fixture_cache() {
-    let dir = fixture_cache_dir();
-    assert!(
-        dir.is_dir(),
-        "vendored fixture-cache missing at {} (Task 3.3)",
-        dir.display()
-    );
+fn fixture_cache() -> tempfile::TempDir {
+    let copy = tempfile::Builder::new()
+        .prefix("al-sem-cache-fixture-")
+        .tempdir()
+        .expect("create temp dir");
+    for (file, _) in FIXTURE_CLASSIFICATIONS {
+        let src = cache_goldens_dir().join("fixture-cache").join(file);
+        let text = std::fs::read_to_string(&src)
+            .unwrap_or_else(|e| panic!("vendored fixture {}: {e}", src.display()))
+            .replace("<GRAMMAR>", CACHE_VERSION_GRAMMAR);
+        let hash = sha256_hex_test(&text.replace("<HASH>", ""));
+        regen::write_golden(copy.path().join(file), text.replace("<HASH>", &hash))
+            .expect("write fixture copy");
+    }
+    copy
 }
 
 fn load_golden(name: &str) -> String {
@@ -122,9 +130,9 @@ const FIXTURE_CLASSIFICATIONS: &[(&str, PruneStatus)] = &[
 
 #[test]
 fn classification_oracle_content_hash_mismatch() {
-    require_fixture_cache();
+    let cache = fixture_cache();
     let file = "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef.json";
-    let path = fixture_cache_dir().join(file);
+    let path = cache.path().join(file);
     assert_eq!(
         classify_artifact_for_prune(&path),
         PruneStatus::RemovedContentHashMismatch,
@@ -134,9 +142,9 @@ fn classification_oracle_content_hash_mismatch() {
 
 #[test]
 fn classification_oracle_version_mismatch() {
-    require_fixture_cache();
+    let cache = fixture_cache();
     let file = "babebabebabebabebabebabebabebabebabebabebabebabebabebabebabebabe.json";
-    let path = fixture_cache_dir().join(file);
+    let path = cache.path().join(file);
     assert_eq!(
         classify_artifact_for_prune(&path),
         PruneStatus::RemovedVersionMismatch,
@@ -146,9 +154,9 @@ fn classification_oracle_version_mismatch() {
 
 #[test]
 fn classification_oracle_kept() {
-    require_fixture_cache();
+    let cache = fixture_cache();
     let file = "cafecafecafecafecafecafecafecafecafecafecafecafecafecafecafecafe.json";
-    let path = fixture_cache_dir().join(file);
+    let path = cache.path().join(file);
     assert_eq!(
         classify_artifact_for_prune(&path),
         PruneStatus::Kept,
@@ -158,9 +166,9 @@ fn classification_oracle_kept() {
 
 #[test]
 fn classification_oracle_unreadable() {
-    require_fixture_cache();
+    let cache = fixture_cache();
     let file = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef.json";
-    let path = fixture_cache_dir().join(file);
+    let path = cache.path().join(file);
     assert_eq!(
         classify_artifact_for_prune(&path),
         PruneStatus::RemovedUnreadable,
@@ -170,9 +178,9 @@ fn classification_oracle_unreadable() {
 
 #[test]
 fn classification_oracle_bad_name() {
-    require_fixture_cache();
+    let cache = fixture_cache();
     let file = "nothex.json";
-    let path = fixture_cache_dir().join(file);
+    let path = cache.path().join(file);
     assert_eq!(
         classify_artifact_for_prune(&path),
         PruneStatus::RemovedBadName,
@@ -183,7 +191,7 @@ fn classification_oracle_bad_name() {
 /// Aggregate oracle: verify ALL 5 statuses against classification.json.
 #[test]
 fn classification_oracle_all_vs_golden_json() {
-    require_fixture_cache();
+    let cache = fixture_cache();
 
     // REGEN path (Task T0.6 — this family previously had none; the retired-
     // al-sem-oracle note below is about refreshing from al-sem, which is a
@@ -192,8 +200,7 @@ fn classification_oracle_all_vs_golden_json() {
     // `REGEN_TEMP_GOLDENS=1`, reclassify every file `prune_cache` sees (dry-run,
     // so nothing is deleted) and write `classification.json` from that.
     if regen::regen_mode() {
-        let cache_dir = fixture_cache_dir();
-        let result = prune_cache(Some(&cache_dir.to_string_lossy()), true);
+        let result = prune_cache(Some(&cache.path().to_string_lossy()), true);
         let golden_path = cache_goldens_dir().join("classification.json");
         regen::write_golden(&golden_path, classification_json_text(&result.entries))
             .unwrap_or_else(|e| panic!("regen write {}: {e}", golden_path.display()));
@@ -224,7 +231,7 @@ fn classification_oracle_all_vs_golden_json() {
 
     // Classify each fixture and compare.
     for (file, _) in FIXTURE_CLASSIFICATIONS {
-        let path = fixture_cache_dir().join(file);
+        let path = cache.path().join(file);
         let actual = classify_artifact_for_prune(&path);
         let actual_str = actual.as_str();
         let expected_str = expected
@@ -240,9 +247,8 @@ fn classification_oracle_all_vs_golden_json() {
     // The WHOLE golden, `bytes` included. The loop above reads only `status`, so
     // the `bytes` the regen writes went unchecked: a grammar-stamp change
     // (a65dc010) grew two fixtures by 9 bytes and the golden kept the old sizes.
-    let cache_dir = fixture_cache_dir();
     let rendered =
-        classification_json_text(&prune_cache(Some(&cache_dir.to_string_lossy()), true).entries);
+        classification_json_text(&prune_cache(Some(&cache.path().to_string_lossy()), true).entries);
     assert_eq!(
         golden_text.replace("\r\n", "\n"),
         rendered.replace("\r\n", "\n"),
@@ -256,9 +262,8 @@ fn classification_oracle_all_vs_golden_json() {
 
 #[test]
 fn dry_run_differential_vs_golden() {
-    require_fixture_cache();
-    let cache_dir = fixture_cache_dir();
-    let cache_dir_str = cache_dir.to_string_lossy();
+    let cache = fixture_cache();
+    let cache_dir_str = cache.path().to_string_lossy();
 
     // Run the dry-run prune.
     let result = prune_cache(Some(&cache_dir_str), true);
@@ -299,27 +304,9 @@ fn dry_run_differential_vs_golden() {
 
 #[test]
 fn integration_real_prune_deletes_removed_files() {
-    require_fixture_cache();
-    // Copy the fixture cache to a temp dir so we can mutate it.
-    // The `TempDir` guard removes the copy on drop, panics included.
-    let tmp = tempfile::Builder::new()
-        .prefix("al-sem-cache-prune-test-")
-        .tempdir()
-        .expect("create temp dir");
+    // The copy, so the real prune may delete in it.
+    let tmp = fixture_cache();
     let tmp_dir = tmp.path().to_path_buf();
-
-    // Copy all fixture files into the temp dir.
-    let src_dir = fixture_cache_dir();
-    for entry in std::fs::read_dir(&src_dir).expect("read fixture-cache") {
-        let entry = entry.expect("read entry");
-        let src = entry.path();
-        if !src.is_file() {
-            continue;
-        }
-        let dst = tmp_dir.join(entry.file_name());
-        std::fs::copy(&src, &dst).expect("copy fixture file");
-    }
-
     let tmp_str = tmp_dir.to_string_lossy();
 
     // Run a REAL prune (not dry-run).
@@ -396,10 +383,7 @@ fn current_versions_json(extra_key: Option<(&str, &str)>) -> String {
     map.insert("analyzer".into(), "0.0.12".into());
     map.insert("depCache".into(), "8".into());
     map.insert("devFingerprint".into(), "dev".into());
-    map.insert(
-        "grammar".into(),
-        "tree-sitter-al-v5.4.0-6b5504fc-native".into(),
-    );
+    map.insert("grammar".into(), CACHE_VERSION_GRAMMAR.into());
     map.insert("resourcePolicy".into(), "1".into());
     map.insert("summarySchema".into(), "33".into());
     map.insert("symbolReader".into(), "18".into());

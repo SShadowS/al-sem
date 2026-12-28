@@ -1,7 +1,7 @@
 [
   {
     "file": "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef.json",
-    "bytes": 876,
+    "bytes": 901,
     "status": "removed-content-hash-mismatch"
   },
   {
@@ -11,7 +11,7 @@
   },
   {
     "file": "cafecafecafecafecafecafecafecafecafecafecafecafecafecafecafecafe.json",
-    "bytes": 868,
+    "bytes": 893,
     "status": "kept"
   },
   {
