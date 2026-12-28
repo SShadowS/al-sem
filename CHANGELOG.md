@@ -465,6 +465,29 @@ end;
   too, so there an answer that something never happens can become undecided. Otherwise the call stays undecided for
   them, as before.
 
+### Fixed (ENG-1258: `alsem tests` and `alsem impact` took far too long when they selected very many tests)
+
+- With twice as many selected tests, `alsem tests` and `alsem impact` took about four times as long, over `alsem mcp`
+  too. With tens of thousands of tests there was no answer within a minute. To fit the answer's short summary into its
+  limit, alsem left out one test at a time and wrote all the others out again to measure them. It now leaves out at once
+  what can't fit. `alsem digest` did the same with thousands of changed procedures. The answers stay the same.
+- `alsem tests` and `alsem impact` also no longer look for calls that are only possible on a way that took none.
+- On a made-up program, `alsem tests` with 4,000 selected tests went from about 7 seconds of processor time to half a
+  second. With 40,000 it gave no answer within a minute and now takes about 5 seconds.
+
+### Fixed (ENG-1271: with `--max-tests`, `alsem tests` could name other tests each time)
+
+- When two apps that a test app needs each have a test codeunit of the same number with a test of the same name,
+  `alsem tests` and the JSON of `alsem impact` could list the two in another order each time. With `--max-tests`,
+  `alsem tests` could name other tests each time for the same question. The order is now fixed.
+
+### Added (ENG-1167: a reference check for `alsem prove`)
+
+A new test, `--test reference`, runs small generated AL programs by rules that were measured on Business Central, and asks
+`alsem prove` about each effect that a run shows. A firm `no` there is wrong. The wrong answers that are still open stand
+in a table with their card and their number: a new one fails the test, and so does a mended one that stays in the table.
+How it works and what it doesn't cover: `docs/superpowers/notes/2026-12-28-eng1167-reference-check.md`.
+
 ### Fixed (ENG-344: a wrong `no` in what a user's save on a page runs)
 
 - `alsem prove <routine> callers-have-pending-writes`, and the callers part of `alsem explain`, could say `no` for code

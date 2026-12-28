@@ -474,11 +474,16 @@ fn path_candidate(g: &SitedGraph, path: &[NodeIx]) -> bool {
     })
 }
 
-/// ENG-1222: the entries of a path that only a possible call leads to.
-fn possible_entries(g: &SitedGraph, path: &[NodeIx]) -> Vec<usize> {
-    (1..path.len())
-        .filter(|&i| g.only_possible_calls(path[i - 1], path[i]))
-        .collect()
+/// ENG-1222: the entries of a path that only a possible call leads to. `took`: whether the walk took such
+/// a call on it. If not there is none, and ENG-1258: no look at every caller of each step for that.
+fn possible_entries(g: &SitedGraph, path: &[NodeIx], took: bool) -> Vec<usize> {
+    let entries = || (1..path.len()).filter(|&i| g.only_possible_calls(path[i - 1], path[i]));
+    debug_assert!(took || entries().next().is_none(), "a possible step unseen");
+    if took {
+        entries().collect()
+    } else {
+        Vec::new()
+    }
 }
 
 fn class_of(s: &WalkState) -> &'static str {
@@ -924,7 +929,8 @@ fn select_mapped_with(
     let mut scratch = WalkScratch::default();
     let mut sel = Sel::new(g, false);
     let stats = walk_multi(g, &walk_roots, &opts, &mut scratch, &mut sel);
-    // Ranked tests (tier, hops, codeunit number, name).
+    // Ranked tests (tier, hops, codeunit number, name, and the node: two apps can each have a test
+    // of the same number and name, ENG-1271).
     let mut tests: Vec<(NodeIx, Tier, u32, WalkState, usize)> = sel
         .tests
         .iter()
@@ -933,7 +939,7 @@ fn select_mapped_with(
             (n, s.tier, h, s, label_root[l as usize])
         })
         .collect();
-    let key = |n: NodeIx| (object_number(g, n).unwrap_or(i64::MAX), display(g, n));
+    let key = |n: NodeIx| (object_number(g, n).unwrap_or(i64::MAX), display(g, n), n);
     tests.sort_by_cached_key(|a| (a.1, a.2, key(a.0)));
     // The cone's hidden nodes, also those behind an undecided call: no tier lists what runs them
     // (ENG-1205).
@@ -1152,7 +1158,7 @@ fn select_mapped_with(
                 if path_class(g, path, &mut nav) == Class::Candidate {
                     v["pathCandidate"] = json!(RUNTIME_EDITABLE);
                 }
-                let possible = possible_entries(g, path);
+                let possible = possible_entries(g, path, s.ext & ext::POSSIBLE != 0);
                 if !possible.is_empty() {
                     v["pathPossible"] = json!(possible);
                 } else if is_possible(&s) {
@@ -1186,7 +1192,9 @@ fn select_mapped_with(
                 let mut v = json!({
                     "codePath": cp.iter().map(|&p| path_name(g, p)).collect::<Vec<_>>()});
                 way.put(&mut v, &CODE_PATH);
-                let possible = possible_entries(g, cp);
+                // A way over a hub doesn't say whether it took one.
+                let took = way.is_possible() || way.tier() == Tier::OnlyOpen;
+                let possible = possible_entries(g, cp, took);
                 if !possible.is_empty() {
                     v["codePathPossible"] = json!(possible);
                 }
