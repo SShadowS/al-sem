@@ -43,10 +43,10 @@ fn universe_repo() -> tempfile::TempDir {
     std::fs::create_dir(t.path().join(".git")).unwrap();
     // A sibling that depends on the production app and holds no source (the
     // fixture cannot carry it: the fixture oracles build every app folder).
-    std::fs::create_dir(t.path().join("TestFR")).unwrap();
+    std::fs::create_dir(t.path().join("TestExtra")).unwrap();
     std::fs::write(
-        t.path().join("TestFR/app.json"),
-        r#"{"id": "7d3c1a20-5b8e-4f61-9a2d-0c4e6b1f8a03", "name": "TU Production Tests FR",
+        t.path().join("TestExtra/app.json"),
+        r#"{"id": "7d3c1a20-5b8e-4f61-9a2d-0c4e6b1f8a03", "name": "TU Production Tests Extra",
             "publisher": "al-sem tests", "version": "1.0.0.0",
             "dependencies": [{"id": "7d3c1a20-5b8e-4f61-9a2d-0c4e6b1f8a01", "name": "TU Production",
                               "publisher": "al-sem tests", "version": "1.0.0.0"}]}"#,
@@ -204,7 +204,7 @@ fn ranks_by_tier_then_hops() {
 }
 
 /// C-2 and C-3 through the binary: the sibling test app is discovered (its
-/// `TestFR` sibling skipped `no-source`), the production app is loaded into
+/// `TestExtra` sibling skipped `no-source`), the production app is loaded into
 /// the test universe as local source, and the changed root's StableRoutineId
 /// (resolved in the production universe) is found there: `Post` is reached
 /// by `PostUpdatesQty` at 1 hop, and the test's `reaches` names that
@@ -515,8 +515,8 @@ fn named_test_apps_and_unresolved_routines() {
 }
 
 /// C-9 (CDO ratchet, `scripts/cdo-gate`): `alsem tests Cloud --routine
-/// "CDO Telemetry::UpdateLastUpload"` lists exactly its `CDO Telemetry
-/// Tests` tests, tier local, 1 hop (the pruned export has no such routine;
+/// "CDO Telemetry::UpdateLastUpload"` lists exactly the
+/// local tests, one hop away (the pruned export has no such routine;
 /// the sited graph does). The sibling test app is auto-discovered beside the
 /// pinned baseline (`DO-cdo-baseline/Test`). Also RunReportID's local
 /// tests and their codeunits, and IssueReminder's lack of any, with a nearest test

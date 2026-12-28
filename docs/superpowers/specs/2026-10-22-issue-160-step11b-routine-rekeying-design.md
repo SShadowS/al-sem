@@ -32,7 +32,7 @@ Words (the same as 10+11a, plus these):
   (`program_calls.rs:999, :1638, :2155, :2259`; `workspace.rs:1349-1355`).
 - **Twin rows** = two rows of ONE node (an `#if`-split routine). They can share a string id
   (`GetPurchaseHeaderPageID`, `GetSalesHeaderPageID`: a collision group) or have different ids
-  (`GetAccessToken`, `GetFreshAccessToken`: not a group).
+  (`GetAccessToken` and `P2`, two split procedures of a dependency codeunit: not a group).
 - **Alias** = J2 answering node B with a row of a different node A, because the two nodes'
   declarations share an anchor. CDO has one: `AcquireTokenFromCache`.
 - **Merge point** = a place where two rows of one string id meet in a store keyed by a string
@@ -281,7 +281,7 @@ direct facts. The CDO rows are `complete`; the corpus rows are `unknown` / `opaq
 
 | Correction | Identity | Output move |
 |---|---|---|
-| J2 alias | the 2 routes from dependency row `GetAccessToken` (`…6b4aafd9`, `CoreSessionManager.Codeunit.al` cs4 line 76, cs6 line 85) into node `acquiretokenfromcache`/5 `sig_fp` 8102086367325882817: `to` changes from row `…4f4ac631` to that node's own row `…b353d8a0` | **none in SARIF**: no primary routine reaches row `…6b4aafd9` (P5). J2 sends every call into `getaccesstoken`/0 to its first row `…0eac6119` |
+| J2 alias | the 2 routes from dependency row `GetAccessToken` (`…6b4aafd9`, one dependency file: cs4 line 76, cs6 line 85) into node `acquiretokenfromcache`/5 `sig_fp` 8102086367325882817: `to` changes from row `…4f4ac631` to that node's own row `…b353d8a0` | **none in SARIF**: no primary routine reaches row `…6b4aafd9` (P5). J2 sends every call into `getaccesstoken`/0 to its first row `…0eac6119` |
 | Caller check | `GetPurchaseHeaderPageID` first arm, 5 sites (source lines 330, 331, 332 ×2, 351): 5 `Unknown(NoProgramSite)` edges become the program's edges (`RecRef.SetTable`, `IsNullGuid`, `Evaluate`, `GetFilter`, `OnAfterGetPurchaseHeaderPageID`) | **`d9-transaction-span-summary` results only, the same set in each cross-app scope, each "publishes N event(s)" +1**: the spans whose cone reaches `PageManagement` (P5) now count the `OnAfterGetPurchaseHeaderPageID` event that the not-`CLEAN26` arm publishes. Nothing else changes |
 | J5 | no CDO row (`j5_compat_rows=0`); `lsp-diff-deps` cross-app: 1 row | none (P4c: every fixture's SARIF identical) |
 
@@ -1077,7 +1077,7 @@ Recorded in the ledger's `## Discoveries`:
    path, and LAST can prune another arm's commit. The fix keeps requirements per row through the
    per-row cone (with discovery 1).
 3. **Twin-node fan-out** (Q1): an edge into a node whose rows have several string ids
-   (`GetAccessToken` / `GetFreshAccessToken`, 10 routes on CDO, P10) goes to one row. Per-row
+   (`GetAccessToken` / `P2`, a few routes, P10) goes to one row. Per-row
    fan-out is step 6's call-site ledger.
 4. **Class R reader choices** (the trace, §3.2): detector-level first-row picks over a collided
    id's rows (d1 groups / direct ops / terminal sink, d2, d3, d13, d18, d47, d49, d51,

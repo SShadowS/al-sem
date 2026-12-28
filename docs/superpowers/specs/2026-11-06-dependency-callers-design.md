@@ -116,7 +116,7 @@ d9 changes a few, nothing removed. 628 shortcuts, 1.3 callers per target. Same a
 | `Default Dimension::UpdateGlobalDimCode` | 20 | parameter `TableID` | no |
 | `Inventory Posting To G/L::SetAccNo` | 17 | `InvtPostBuf."Account Type"` (a buffer parameter) | no |
 | `Reservation Management::SetReservSource` | 15 | the source record's table | no |
-| `CSC Activation Wizard (Cloud)::EnableControls` | 15 | page step | no |
+| a dependency's wizard page, `EnableControls` | 15 | page step | no |
 | `FA Insert G/L Account::GetGLAccNoFromFAPostingGroup` | 12 | parameter `FAPostingType` | no |
 | `Page Management::GetConditionalCardPageID` | 12 | `RecRef.Number` | no |
 

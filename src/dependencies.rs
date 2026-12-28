@@ -1575,20 +1575,20 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let alpackages = dir.path().join(".alpackages");
         std::fs::create_dir_all(&alpackages).unwrap();
-        let guid = "0745e76d-0b72-4641-87c2-ee45db5d2c32"; // CDN's real id
+        let guid = "51515151-0000-4000-8000-000000000051";
         write_app_with_symbols(
             &alpackages,
-            "Continia_CDN_29.0.0.213759.app",
+            "Pub_DupApp_7.3.0.41.app",
             guid,
-            "29.0.0.213759",
-            r#"{"Codeunits":[{"Id":6086220,"Name":"CTS-CDN API Url Mgt.","Methods":[{"Name":"DoIt","Id":1}]}]}"#,
+            "7.3.0.41",
+            r#"{"Codeunits":[{"Id":50100,"Name":"Dep Lamp Post","Methods":[{"Name":"DoIt","Id":1}]}]}"#,
         );
         // Wrap the plain package's zip in the runtime form (the same
         // `wrap_runtime` the app_package_zip tests use).
-        let plain = std::fs::read(alpackages.join("Continia_CDN_29.0.0.213759.app")).unwrap();
+        let plain = std::fs::read(alpackages.join("Pub_DupApp_7.3.0.41.app")).unwrap();
         let inner_zip = crate::engine::deps::app_package_zip::strip_app_header(&plain).to_vec();
         let runtime = crate::engine::deps::app_package_zip::test_apps::wrap_runtime(&inner_zip);
-        std::fs::write(alpackages.join("Continia_CDN_29.0.0.213759.app"), &runtime).unwrap();
+        std::fs::write(alpackages.join("Pub_DupApp_7.3.0.41.app"), &runtime).unwrap();
 
         let (kept, report) = load_all_apps(dir.path()).expect("load_all_apps");
         assert_eq!(
@@ -1597,7 +1597,7 @@ mod tests {
             "the runtime package must load as a dependency; report: {report:?}"
         );
         assert_eq!(kept[0].dependency.app_id, guid);
-        assert_eq!(kept[0].dependency.version, "29.0.0.213759");
+        assert_eq!(kept[0].dependency.version, "7.3.0.41");
         assert!(
             report.unreadable.is_empty(),
             "a readable runtime package must not be reported unreadable"

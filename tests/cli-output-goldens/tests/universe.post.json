@@ -112,9 +112,9 @@
     "skipped": [
       {
         "detail": "no source",
-        "name": "TU Production Tests FR",
+        "name": "TU Production Tests Extra",
         "reason": "no-source",
-        "root": "<root>/TestFR"
+        "root": "<root>/TestExtra"
       }
     ],
     "workspaceTests": 0

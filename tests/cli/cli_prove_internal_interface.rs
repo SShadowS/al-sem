@@ -123,45 +123,45 @@ fn internal_interface_with_every_friend_loaded_is_closed() {
 }
 
 /// A DEPENDENCY's internal interface closes the same way, on its own
-/// manifest's friends: Continia CDN's `IEndpointCreator` (internal, every CDN
-/// friend loaded), held in a local filled from a factory getter, was
-/// dispatched open-world from CDN's own code.
+/// manifest's friends: a dependency's internal interface (every
+/// friend loaded), held in a local filled from a getter's result, was
+/// dispatched open-world from the dependency's own code.
 fn prove_dep_run(dep_friends_xml: &str) -> serde_json::Value {
-    let lib = r#"interface "G28 Dep Creator"
+    let lib = r#"interface "G28 Dep Bell"
 {
     Access = Internal;
-    procedure Create();
+    procedure Chime();
 }
-codeunit 12 "G28 Dep Real Creator" implements "G28 Dep Creator"
+codeunit 12 "G28 Dep Brass Bell" implements "G28 Dep Bell"
 {
-    procedure Create()
+    procedure Chime()
     begin
     end;
 }
-codeunit 13 "G28 Dep Factory"
+codeunit 13 "G28 Dep Steeple"
 {
     var
-        Creator: Interface "G28 Dep Creator";
+        Hoisted: Interface "G28 Dep Bell";
 
-    internal procedure SetCreator(NewCreator: Interface "G28 Dep Creator")
+    internal procedure Mount(Bell: Interface "G28 Dep Bell")
     begin
-        Creator := NewCreator;
+        Hoisted := Bell;
     end;
 
-    internal procedure GetCreator(): Interface "G28 Dep Creator"
+    internal procedure TopBell(): Interface "G28 Dep Bell"
     begin
-        exit(Creator);
+        exit(Hoisted);
     end;
 }
 codeunit 10 "Dep Lib"
 {
     procedure Outer()
     var
-        Factory: Codeunit "G28 Dep Factory";
-        Creator: Interface "G28 Dep Creator";
+        Steeple: Codeunit "G28 Dep Steeple";
+        Bell: Interface "G28 Dep Bell";
     begin
-        Creator := Factory.GetCreator();
-        Creator.Create();
+        Bell := Steeple.TopBell();
+        Bell.Chime();
     end;
 
     [IntegrationEvent(false, false)]

@@ -3198,8 +3198,8 @@ impl<'a> IrCfn<'a> {
 
     /// Round-3 m04: a condition that is an `and` or an `or` chain (through
     /// parentheses), with the simple guards ([`Self::simple_guard`]) among its
-    /// operands: `if ShowError and not IsValid then Error(..)` runs its Error
-    /// only when `ShowError` holds. A nested operand of the same operator is
+    /// operands: `if Shout and (Plums > 4) then Error(..)` runs its Error
+    /// only when `Shout` holds. A nested operand of the same operator is
     /// flattened (`(A and B) and C`); one of the other operator, or any other
     /// expression, is an unknown operand and adds nothing. `None` when no
     /// operand is a simple guard.
