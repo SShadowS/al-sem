@@ -2,8 +2,8 @@ name: Grammar drift
 
 # Every build uses the one tree-sitter-al commit in `tree-sitter-al.commit` (TLS-512), so a new commit
 # on the grammar's `main` changes nothing here until that file moves. This looks once a day whether
-# `main` has moved past it and opens one issue, so the move is not forgotten. It is part of no gate and
-# no landing.
+# `main` has moved past it and opens one issue, or brings the open one up to date, so the move is not
+# forgotten. It is part of no gate and no landing.
 on:
   schedule:
     - cron: "17 5 * * *"
@@ -42,11 +42,6 @@ jobs:
           if [ "$actual" = "$expected" ]; then kinds="the same as"; else kinds="not the same as"; fi
           echo "main is at $main, tree-sitter-al.commit names $ours; its list of node kinds is $kinds ours"
           gh label create grammar-drift --color D93F0B --description "tree-sitter-al main moved past the commit al-sem builds with" --force
-          open=$(gh issue list --label grammar-drift --state open --json number --jq 'length')
-          if [ "$open" != "0" ]; then
-            echo "a grammar-drift issue is already open"
-            exit 0
-          fi
           {
             echo "al-sem builds with one fixed commit of its AL grammar, SShadowS/tree-sitter-al: the one named in"
             echo "\`tree-sitter-al.commit\`, now \`$ours\`. The grammar's \`main\` is at \`$main\`."
@@ -55,7 +50,13 @@ jobs:
             echo "(\`node-types.json\`) on \`main\` is $kinds the one al-sem has."
             echo
             echo "This is a reminder to move al-sem to a newer grammar, as a change of its own, tested with the old"
-            echo "and the new one. While it is open, \`.github/workflows/grammar-drift.yml\` opens no other."
+            echo "and the new one. While it is open, \`.github/workflows/grammar-drift.yml\` opens no other and keeps"
+            echo "the commits here up to date."
           } > drift-body.md
-          gh issue create --label grammar-drift \
-            --title "Grammar: tree-sitter-al main is at ${main:0:8}" --body-file drift-body.md
+          title="Grammar: tree-sitter-al main is at ${main:0:8}"
+          open=$(gh issue list --label grammar-drift --state open --json number --jq '.[0].number // empty')
+          if [ -n "$open" ]; then
+            gh issue edit "$open" --title "$title" --body-file drift-body.md
+          else
+            gh issue create --label grammar-drift --title "$title" --body-file drift-body.md
+          fi
