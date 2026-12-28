@@ -8,8 +8,8 @@
 # one-line verdict; the first failure stops the run:
 #   check     ⟨TLS-228⟩ takes the land lock (a flock on `<git common dir>/land.lock`,
 #             waiting; held to the end: one land at a time, whatever its path);
-#             reads the grammar commit from the shared clone (TREE_SITTER_AL_PATH,
-#             clean) and, as its last step, puts it into land's own checkout
+#             reads the grammar commit the landing names (⟨TLS-512⟩ tree-sitter-al.commit)
+#             and, as its last step, puts it into land's own checkout
 #             (LAND_GRAMMAR, a detached worktree of the shared clone, remade when it
 #             no longer is one), which every gate then builds (TREE_SITTER_AL_PATH
 #             points there). Just before that, ⟨TLS-330⟩ after every check here, the
@@ -19,11 +19,11 @@
 #             merge in progress; local master is not behind origin/master (as of
 #             the last fetch: no fetch here, merge-and-push fetches and checks
 #             again); every branch exists, is not master, is not yet in master
-#             and is given once; ⟨TLS-357⟩ every branch names exactly that grammar
-#             commit (its CACHE_VERSION_GRAMMAR stamp, verified against its
-#             node-types.sha256 in the shared clone's objects: `cdo-speed
-#             --revision-grammar`), and origin's master names one that verifies
-#             there too; ⟨TLS-358⟩ so does the landing tree (the predicted merge,
+#             and is given once; ⟨TLS-357⟩ every branch names master's grammar
+#             commit (verified against its node-types.sha256 in the shared clone's
+#             objects: `cdo-speed --revision-grammar`); ⟨TLS-512⟩ only a branch that
+#             lands alone may move it, to a commit on the grammar's public main (GitHub
+#             is asked; without an answer: refused); ⟨TLS-358⟩ so does the landing tree (the predicted merge,
 #             and again the real one after the merge); with --push, the main checkout is clean. Prints
 #             master's sha and the merge order. ⟨TLS-87⟩ Each branch that
 #             changes product code (or the CDO subset's own tests) has a
@@ -230,7 +230,8 @@ usage() {
     echo "  --name     landing name (default: the task ids in the branch names, e.g. tls58+eng30)"
     echo "  --worktree gate worktree (default \$LAND_WORKTREE or /work/alsem-wt/orchestrator-gate)"
     echo "  --dry-run  check and predict the merges; change nothing (with --push too: that reads"
-    echo "             origin's master itself, and nothing is pushed)"
+    echo "             origin's master itself, and nothing is pushed). A branch that moves the grammar:"
+    echo "             the shared grammar clone's origin/main is fetched, dry run or not"
     echo "  --push     land it on master with scripts/merge-and-push after a PASS"
     echo "  --full-cdo run every cdo-gate phase (without it, cdo-gate --skip-proven skips a"
     echo "             phase a recorded passing run proves: identical binaries and inputs)"
@@ -363,8 +364,7 @@ fi
 ((full_cdo)) || cdo_flags+=(--skip-proven)
 
 cdo_ws="${CDO_WS:-/work/src/cdo-baseline/Cloud}"
-# ⟨TLS-228⟩ The shared grammar clone (the one lanes and pre-submit runs build
-# with) gives the commit; the gates build land's own checkout of it.
+# ⟨TLS-228⟩ The shared grammar clone holds the commits; the gates build land's own checkout.
 grammar_shared="${TREE_SITTER_AL_PATH:-$worktree/tree-sitter-al}"
 # Beside the logs, not in them: a sweep of old run folders never removes it.
 land_grammar="${LAND_GRAMMAR:-/work/.al-sem/land-grammar}"
@@ -487,11 +487,6 @@ if ((!dry_run)); then
     # The operator's hook step, checked rather than remembered (design §7a).
     [[ "$(G config --get core.hooksPath)" == "$d_main/scripts/git-hooks" ]] \
         || die "core.hooksPath is not $d_main/scripts/git-hooks (the TLS-299 operator step, design §7a): refused"
-    # The grammar merge-and-push will require (<main>/tree-sitter-al's HEAD) must be
-    # the one the gates build, or a passed landing ends at a refusal (or the laptop).
-    g_main=$(git -C "$d_main/tree-sitter-al" rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null 7>&- 8>&- 9>&-) || g_main=""
-    [[ -n "$g_main" && "$(git -C "$grammar_shared" rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null 7>&- 8>&- 9>&-)" == "$g_main" ]] \
-        || die "the grammar clone $grammar_shared is not at $d_main/tree-sitter-al's HEAD (${g_main:0:8}), which merge-and-push requires: refused"
     # The drain uses the main checkout's (land's own tree's) prune-worktrees; one
     # without --busy (from before TLS-299) is refused here, not read as "busy".
     # (`--busy` with no folder prints its own usage line; an older one has no such mode.)
@@ -597,25 +592,14 @@ if ((push)); then
         || die "the main checkout $main is not on master; merge-and-push would refuse after the gates: switch it to master first"
 fi
 
-# ⟨TLS-228⟩ The grammar: its commit from the shared clone, read once; the gates
-# then build LAND'S OWN checkout of it (LAND_GRAMMAR, a detached worktree of the
-# shared clone), so a pull or bump of the shared clone during the gates cannot
-# reach them. A fixed path, on purpose: al-syntax's build.rs reruns when
+# ⟨TLS-228⟩ The gates build LAND'S OWN checkout of the grammar (LAND_GRAMMAR, a detached
+# worktree of the shared clone). A fixed path, on purpose: al-syntax's build.rs reruns when
 # TREE_SITTER_AL_PATH changes, so a new path per landing would rebuild every
-# profile; re-pointed to the commit it is on, git touches no file. A dry run
-# reads the shared clone only (it holds no lock).
+# profile; re-pointed to the commit it is on, git touches no file. ⟨TLS-512⟩ The shared
+# clone is only a store of commits: which one it has checked out decides nothing.
 GS() { git -C "$grammar_shared" "$@" 7>&- 8>&- 9>&-; }
-grammar=$(GS rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null) \
+GS rev-parse -q --verify 'HEAD^{commit}' >/dev/null 2>&1 \
     || die "no grammar clone at $grammar_shared (TREE_SITTER_AL_PATH)"
-# ⟨TLS-330⟩ Untracked files too, and in the main checkout's clone when that is another one:
-# merge-and-push asks for the proof of speed there, and takes none beside such a file.
-for clone in "$grammar_shared" "$main/tree-sitter-al"; do
-    [[ "$clone" == "$grammar_shared" ]] || { [[ -e "$clone" && ! "$clone" -ef "$grammar_shared" ]]; } || continue
-    gstatus=$(git -C "$clone" status --porcelain --untracked-files=normal 7>&- 8>&- 9>&-) || die "git status failed in $clone"
-    [[ -z "$gstatus" ]] || die "the grammar clone $clone has uncommitted changes or untracked files:
-$gstatus"
-done
-echo "land: grammar ${grammar:0:8} (from $grammar_shared)"
 
 ids=() parts=() tips=()
 for ((i = 0; i < ${#branches[@]}; i++)); do
@@ -639,33 +623,60 @@ for ((i = 0; i < ${#branches[@]}; i++)); do
     # The board's cards: `tools/tls507-board` names one too, without the dash; `batch-1223` is none.
     [[ ! "$b" =~ (^|/)([Tt][Ll][Ss]|[Ee][Nn][Gg]|[Gg][Rr][Mm])-?([0-9]+) ]] || board_cards+=(--card "${BASH_REMATCH[2]^^}-${BASH_REMATCH[3]}")
 done
-# ⟨TLS-357⟩ Every gate builds the landing against land's grammar checkout, put on $grammar
-# (the shared clone's HEAD) below, so each branch must name exactly that grammar (cdo-speed
-# --revision-grammar: its stamp's commit, verified against its sidecar in the shared clone's
-# objects, which land's checkout shares); a stale stamp or an unmoved clone would test it
-# against another one. The base (origin's master) must resolve and verify there too, or the
-# speed phase's base build stops late.
+# ⟨TLS-512⟩ The landing's grammar is the one master names in tree-sitter-al.commit, or the one
+# a branch moves it to: then that branch lands alone, and its commit is on the grammar's public
+# main. ⟨TLS-357⟩ Every gate builds the landing against land's grammar checkout, put on $grammar
+# below, so each branch must name exactly that grammar (cdo-speed --revision-grammar: verified
+# against its sidecar in the shared clone's objects, which land's checkout shares). The base
+# (origin's master) must resolve and verify there too, or the speed phase's base build stops late.
 grammar_of() { # <commit>: its grammar commit, or why not
     TREE_SITTER_AL_PATH="$grammar_shared" "$land_scripts/cdo-speed" --revision-grammar "$worktree" "$1" 2>&1 7>&- 8>&- 9>&-
 }
 # ⟨TLS-358⟩ landing_grammar_why <commit>: why the landing tree <commit> (the tips merged onto
-# master: the tree that is gated and pushed) does not name $grammar, or nothing. Its stamp is
-# whichever side's changed it last, so each tip naming $grammar does not settle it (a branch
-# forked before master's grammar bump, with the shared clone moved back).
+# master: the tree that is gated and pushed) does not name $grammar, or nothing. It takes
+# whichever side's change, so each tip naming $grammar does not settle it. ⟨TLS-512⟩ Nor may it
+# lack the file master has (a branch deleted it): the stamp would then answer in its place.
 landing_grammar_why() {
-    local g
+    local g had has
+    if ! had=$(G ls-tree --full-tree --name-only "$master" -- tree-sitter-al.commit) \
+        || ! has=$(G ls-tree --full-tree --name-only "$1" -- tree-sitter-al.commit); then
+        echo "the landing tree (${1:0:8}): cannot tell whether it has a tree-sitter-al.commit"
+        return 0
+    fi
+    [[ -z "$had" || -n "$has" ]] || { echo "the landing tree (${1:0:8}) has no tree-sitter-al.commit, which master has: a branch deletes it"; return 0; }
     g=$(grammar_of "$1") || { echo "the landing tree (${1:0:8}): $g"; return 0; }
-    [[ "$g" == "$grammar" ]] || echo "the landing tree (${1:0:8}, the branches merged onto master) names grammar ${g:0:8}, but land's grammar checkout goes to ${grammar:0:8} (the shared clone's HEAD): move the shared clone to the grammar master names, or fix the stamp"
+    [[ "$g" == "$grammar" ]] || echo "the landing tree (${1:0:8}, the branches merged onto master) names grammar ${g:0:8}, but land's grammar checkout goes to ${grammar:0:8}: rebase the branch onto master"
 }
+g=$(grammar_of "${origin:-$master}") || die "the base ${origin:+origin/}master (${origin:-$master}): $g (its speed build would stop)
+land: the way out: fix master's tree-sitter-al.commit or sidecar, or fetch the commit it names into the shared clone ($grammar_shared); when master itself must change, that goes through a pull request the owner merges
+land: nothing was merged, and the CDO slot was not taken"
+[[ "${origin:-$master}" == "$master" ]] || g=$(grammar_of "$master") || die "local master (${master:0:8}): $g
+land: nothing was merged, and the CDO slot was not taken"
+grammar=$g
 for ((i = 0; i < ${#branches[@]}; i++)); do
     g=$(grammar_of "${tips[i]}") || die "${branches[i]} (${tips[i]:0:8}): $g
 land: nothing was merged, and the CDO slot was not taken"
-    [[ "$g" == "$grammar" ]] || die "${branches[i]} (${tips[i]:0:8}) names grammar ${g:0:8}, but land's grammar checkout goes to ${grammar:0:8} (the shared clone's HEAD): rebase onto the grammar landing first (or, for a grammar landing, move the shared clone first; or fix the stamp)
+    [[ "$g" != "$grammar" ]] || continue
+    # The branch moves the grammar, or it forked before master did.
+    fork=$(G merge-base "$master" "${tips[i]}") || die "${branches[i]} (${tips[i]:0:8}) shares no commit with master"
+    was=$(grammar_of "$fork") || die "${branches[i]} names grammar ${g:0:8}, not master's ${grammar:0:8}, and the commit where it forked (${fork:0:8}): $was
+land: rebase onto master first; nothing was merged, and the CDO slot was not taken"
+    [[ "$was" != "$g" ]] \
+        || die "${branches[i]} (${tips[i]:0:8}) names grammar ${g:0:8}, as master did where it forked, but master names ${grammar:0:8} now: rebase onto master first
 land: nothing was merged, and the CDO slot was not taken"
+    ((${#branches[@]} == 1)) || die "${branches[i]} (${tips[i]:0:8}) moves the grammar from ${grammar:0:8} to ${g:0:8}: such a branch lands alone
+land: nothing was merged, and the CDO slot was not taken"
+    timeout -k 5 "$call_s" git -C "$grammar_shared" fetch --quiet --no-tags --no-write-fetch-head --no-auto-maintenance \
+        origin +refs/heads/main:refs/remotes/origin/main 7>&- 8>&- 9>&- \
+        || die "${branches[i]} moves the grammar to ${g:0:8}, and whether that is on the grammar's public main can't be told: git fetch in $grammar_shared failed. Try again when GitHub answers
+land: nothing was merged, and the CDO slot was not taken"
+    GS merge-base --is-ancestor "$g" refs/remotes/origin/main \
+        || die "${branches[i]} moves the grammar to ${g:0:8}, which is not on the grammar's public main: merge it there first
+land: nothing was merged, and the CDO slot was not taken"
+    echo "land: ${branches[i]} moves the grammar from ${grammar:0:8} to ${g:0:8} (on the grammar's public main)"
+    grammar=$g
 done
-g=$(grammar_of "${origin:-$master}") || die "the base ${origin:+origin/}master (${origin:-$master}): $g (its speed build would stop)
-land: the way out: fix master's stamp or sidecar, or fetch the commit it names into the shared clone ($grammar_shared); when master itself must change, that goes through a pull request the owner merges
-land: nothing was merged, and the CDO slot was not taken"
+echo "land: grammar ${grammar:0:8}"
 if [[ -z "$name" ]]; then
     name=$(IFS=+; echo "${parts[*]}")
 fi
@@ -1068,9 +1079,6 @@ land: nothing was merged, and the CDO slot was not taken"
         || die "the gate worktree $worktree changed while land waited for the CDO slot (nothing was touched)"
 fi
 # ⟨TLS-228⟩ land's own grammar checkout, on the commit read above.
-# ⟨TLS-299 r1⟩ Read again after the slot wait: still merge-and-push's grammar.
-[[ "$(git -C "$d_main/tree-sitter-al" rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null 7>&- 8>&- 9>&-)" == "$grammar" ]] \
-    || die "the grammar ${grammar:0:8} is not $d_main/tree-sitter-al's HEAD, which merge-and-push requires: refused (nothing was touched)"
 drain
 LG() { git -C "$land_grammar" "$@" 7>&- 8>&- 9>&-; }
 gcommon=$(GS rev-parse --path-format=absolute --git-common-dir) || die "cannot read $grammar_shared's git directory"
@@ -1990,11 +1998,6 @@ if ((!push)); then
 fi
 
 # push
-# ⟨TLS-299 r2⟩ merge-and-push requires <main>/tree-sitter-al's HEAD as the record's
-# grammar: a bump there during the gates would turn this green landing into a laptop
-# gate or a refusal. Checked right before the push; refused here instead, said plainly.
-[[ "$(git -C "$d_main/tree-sitter-al" rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null 7>&- 8>&- 9>&-)" == "$grammar" ]] \
-    || die "FAIL before push: $d_main/tree-sitter-al moved off ${grammar:0:8} (the grammar the gates built) during the gates; nothing pushed ($landing kept): land again on the new grammar"
 # ⟨TLS-461⟩ has_landing <commit or ref>: whether it holds this landing. "NOT KNOWN" when
 # that can't be read, never a guess.
 has_landing() {
@@ -2024,8 +2027,8 @@ trap : PIPE
 # MERGE_EXPECT_MASTER: merge-and-push refuses if master moved after the last
 # recheck (it would merge into a tree no gate saw). ⟨TLS-228, sol code r1⟩
 # MERGE_WARM_GRAMMAR: the detached speed-check warm-up outlives the land lock,
-# so it builds from the shared clone (at the same commit, as far as anyone
-# knows), never from LAND_GRAMMAR, which the next land may re-point under it.
+# so it reads the shared clone (its commits, whatever is checked out), never
+# LAND_GRAMMAR, which the next land may re-point under it.
 # ($sig is asked in the subshell: a signal noted before it started stops the push.)
 (
     [[ -z "$sig" ]] || { echo "merge-and-push: not started: $stop_why first"; exit 1; }
