@@ -1542,8 +1542,12 @@ fn run_main() -> ExitCode {
     let raw: Vec<String> = std::env::args().skip(1).collect();
     match raw.first().map(String::as_str) {
         // TLS-279: the package version, which a nightly build extends with its commit.
-        Some("--version" | "-V") => {
+        Some("-V") => {
             println!("aldump {}", env!("CARGO_PKG_VERSION"));
+            return ExitCode::SUCCESS;
+        }
+        Some("--version") => {
+            println!("aldump {}", al_sem::long_version());
             return ExitCode::SUCCESS;
         }
         Some("--switch-dump") => return switch_dump_cmd(&raw[1..]),

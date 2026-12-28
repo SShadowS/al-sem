@@ -123,7 +123,8 @@ fn parse_surface(s: &str) -> Result<Surface, String> {
 #[command(
     name = "al-sem",
     about = "Static semantic analysis engine for Microsoft Business Central AL code (Rust port)",
-    version
+    version,
+    long_version = al_sem::long_version()
 )]
 struct Cli {
     #[command(subcommand)]

@@ -5153,27 +5153,37 @@ fn speed_refuses_a_grammar_it_cannot_derive() {
         text.contains(&format!("REFUSED: warm {missing}")) && !text.contains("building"),
         "{text}"
     );
-    // The working tree names no commit: `--build-only` refuses, nothing built.
+    // The working tree, its files read from disk, names no commit: `--build-only` refuses,
+    // nothing built. ⟨TLS-512⟩ Without the file the stamp is asked, with one it is not.
     let (ws, base, out) = (t.path("ws"), t.path("base-alsem"), t.path("out"));
-    let (code, text) = t.speed(
-        &[
-            ws.to_str().unwrap(),
-            "--build-only",
-            "--base-exe",
-            base.to_str().unwrap(),
-            "--out",
-            out.to_str().unwrap(),
-        ],
-        &cache,
-        true,
-        &[],
-    );
-    assert_eq!(code, Some(2), "{text}");
-    assert!(
-        text.contains("REFUSED: the head (the working tree)")
-            && !text.contains("building the working tree"),
-        "{text}"
-    );
+    for (file, why) in [
+        (None, "has no tree-sitter-al.commit"),
+        (Some("main\n"), "does not hold one commit of 40 hex digits"),
+    ] {
+        if let Some(text) = file {
+            std::fs::write(repo.join("tree-sitter-al.commit"), text).unwrap();
+        }
+        let (code, text) = t.speed(
+            &[
+                ws.to_str().unwrap(),
+                "--build-only",
+                "--base-exe",
+                base.to_str().unwrap(),
+                "--out",
+                out.to_str().unwrap(),
+            ],
+            &cache,
+            true,
+            &[],
+        );
+        assert_eq!(code, Some(2), "{text}");
+        assert!(
+            text.contains("REFUSED: the head (the working tree)")
+                && text.contains(why)
+                && !text.contains("building the working tree"),
+            "{why}: {text}"
+        );
+    }
 }
 
 /// ⟨TLS-298⟩ cdo-speed's wait for its build lock is bounded
@@ -19472,8 +19482,8 @@ fn locale_check_allows_outlined_atomics_on_aarch64_only() {
 #[test]
 fn locale_check_takes_its_target_from_the_objects_it_compiled() {
     let root = env!("CARGO_MANIFEST_DIR");
-    let grammar =
-        std::env::var("TREE_SITTER_AL_PATH").unwrap_or_else(|_| format!("{root}/tree-sitter-al"));
+    let env = std::env::var("TREE_SITTER_AL_PATH").ok().map(Into::into);
+    let (grammar, _) = crate::grammar_cmd::find(std::path::Path::new(root), env).unwrap();
     let out = crate::clean_env::command("python3")
         .arg(format!("{root}/scripts/check-parse-path-locale"))
         .current_dir(root)

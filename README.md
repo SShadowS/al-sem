@@ -79,8 +79,8 @@ https://github.com/SShadowS/al-sem/releases/download/nightly/<asset>
 
 `<asset>` is one of `alsem-linux-x64`, `alsem-windows-x64.exe`, `al-call-hierarchy-linux-x64`,
 `al-call-hierarchy-windows-x64.exe`, `aldump-linux-x64` or `aldump-windows-x64.exe`.
-`--version` names the commit, for example `al-sem 3.1.0+nightly.20261209.c6015bdad9e9` (the
-same on `al-call-hierarchy` and `aldump`).
+`--version` names the commit, for example `al-sem 3.1.0+nightly.20261209.c6015bdad9e9`, and on
+a second line the commit of the AL grammar (the same on `al-call-hierarchy` and `aldump`).
 The release notes link the commit and its CI run. A rebuild replaces the assets one at a time,
 so for a few seconds per asset a download can fail or still get the previous build, and a
 rebuild that fails part way can leave mixed or missing assets until the next run redoes it.
@@ -108,29 +108,32 @@ You need:
 
 - **Rust 1.96.0.** It is pinned in [rust-toolchain.toml](rust-toolchain.toml); rustup
   installs it on the first build.
-- **The AL grammar**, a plain clone of `tree-sitter-al` at the repository root. It is not
-  a submodule and not pinned to a commit: builds use its `main` branch. Update it with
-  `git -C tree-sitter-al pull`.
+- **The AL grammar**, `tree-sitter-al`, at the one commit named in
+  [tree-sitter-al.commit](tree-sitter-al.commit). `cargo run -p xtask -- grammar` puts it in
+  place, and brings it to the right commit after a `git pull` that changed that file.
 - **On Windows**, the MSVC toolchain with its C compiler. If a path is too long, run
   `git config --global core.longpaths true` before cloning, and use a short
   `CARGO_TARGET_DIR` such as `C:\t`.
+- **One target folder per checkout.** Two checkouts that share a `CARGO_TARGET_DIR` can get
+  each other's build, with the other one's grammar, and cargo says nothing.
 
 ```bash
 git clone https://github.com/SShadowS/al-sem
 cd al-sem
-git clone https://github.com/SShadowS/tree-sitter-al
+cargo run -p xtask -- grammar
 cargo build --profile release-ship --bin alsem --bin al-call-hierarchy
 ```
 
 `release-ship` is the profile the released binaries use. It is slow to build;
 `cargo build --profile release-fast` is quicker and fine for local use.
 
-If the grammar's `main` has moved since the repository was last updated, the build stops
-on purpose with a hash mismatch. The steps to follow are in
+With a grammar at another commit the build stops on purpose and names that command. Moving to
+a newer grammar is a change of its own:
 [.claude/skills/grammar-upgrade/SKILL.md](.claude/skills/grammar-upgrade/SKILL.md).
 
-A git worktree has no grammar clone of its own. Set `TREE_SITTER_AL_PATH` to the main
-checkout's `tree-sitter-al/` folder.
+In a git worktree the same command makes one grammar folder per commit, which all worktrees
+share. To build with a clone somewhere else, set `TREE_SITTER_AL_PATH` to it; it must be at
+the named commit too.
 
 ### Windows install script
 

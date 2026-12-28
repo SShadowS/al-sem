@@ -3111,6 +3111,10 @@ fn script_map_is_complete() {
 fn env_names_are_classified() {
     const ALLOWED: &[(&str, &str)] = &[
         ("PATH", "the host's tools (host risk)"),
+        (
+            "CARGO_MANIFEST_DIR",
+            "read by a build script only: cargo sets it there to the package's folder, so a caller's value never gets in",
+        ),
         ("HOME", "the per-user config is keyed by content"),
         ("BASH_ENV", "a test that clears it for its children"),
         ("CDO_WS", "cdo-gate sets it (the workspace is keyed)"),
