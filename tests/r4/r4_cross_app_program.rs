@@ -1401,13 +1401,13 @@ fn a_dependency_write_to_a_temporary_argument_is_not_physical() {
 }
 
 /// S8 engine gap 2 (triage D, d44 Group C): a dependency writes only under
-/// `if UpdateCache then`, and the dependency caller the workspace reaches passes
+/// `if Overnight then`, and the dependency caller the workspace reaches passes
 /// a literal `false`. The write cannot run on that path, so the two workspace
 /// subscribers do not overlap. Each case is a `Dep A.Run2` body over the same
 /// `Dep B`:
-/// - `literal-false`: `B.GetState(false)` -> `if UpdateCache then Refresh()`;
-/// - `forwarded`: `B.Outer(false)` forwards its parameter to `GetState`;
-/// - `early-exit`: `if not UpdateCache then exit;` before the write;
+/// - `literal-false`: `B.SoakBeans(false)` -> `if Overnight then NoteSoak()`;
+/// - `forwarded`: `B.Outer(false)` forwards its parameter to `SoakBeans`;
+/// - `early-exit`: `if not Overnight then exit;` before the write;
 /// - `literal-true`, `assigned` and `cleared` (the callee overwrites the
 ///   parameter) and `variable` (a local, not a literal): the controls, so d44
 ///   reports.
@@ -1425,16 +1425,16 @@ fn a_dependency_write_behind_a_false_literal_is_not_reached() {
             "codeunit 50181 \"Dep A\"\n{{\n    procedure Run2()\n    var\n        B: Codeunit \"Dep B\";\n        Flag: Boolean;\n    begin\n        Flag := false;\n        {call};\n    end;\n}}\n"
         )
     };
-    let b = "codeunit 50182 \"Dep B\"\n{\n    procedure GetState(UpdateCache: Boolean)\n    begin\n        if UpdateCache then\n            Refresh();\n    end;\n\n    procedure Outer(Update: Boolean)\n    begin\n        GetState(Update);\n    end;\n\n    procedure Guarded(UpdateCache: Boolean)\n    var\n        Log: Record \"Dep Log\";\n    begin\n        if not UpdateCache then\n            exit;\n        Log.Insert();\n    end;\n\n    procedure Assigned(UpdateCache: Boolean)\n    begin\n        UpdateCache := true;\n        if UpdateCache then\n            Refresh();\n    end;\n\n    procedure IsAny(): Boolean\n    var\n        Buf: Record \"Dep Log\" temporary;\n    begin\n        GetAll(false, Buf);\n        exit(not Buf.IsEmpty());\n    end;\n\n    procedure GetAll(LoadLogos: Boolean; var Buf: Record \"Dep Log\" temporary)\n    var\n        Src: Record \"Dep Log\";\n        I: Integer;\n        L: List of [Integer];\n    begin\n        foreach I in L do begin\n            if Src.FindSet() then\n                repeat\n                    Buf := Src;\n                    if LoadLogos then begin\n                        Refresh();\n                    end;\n                    if not Buf.Insert() then;\n                until Src.Next() = 0;\n        end;\n    end;\n\n    procedure Cleared(UpdateCache: Boolean)\n    begin\n        Clear(UpdateCache);\n        if not UpdateCache then\n            Refresh();\n    end;\n\n    local procedure Refresh()\n    var\n        Log: Record \"Dep Log\";\n    begin\n        Log.Insert();\n    end;\n}\n";
+    let b = "codeunit 50182 \"Dep B\"\n{\n    procedure SoakBeans(Overnight: Boolean)\n    begin\n        if Overnight then\n            NoteSoak();\n    end;\n\n    procedure Outer(Long: Boolean)\n    begin\n        SoakBeans(Long);\n    end;\n\n    procedure Guarded(Overnight: Boolean)\n    var\n        Log: Record \"Dep Log\";\n    begin\n        if not Overnight then\n            exit;\n        Log.Insert();\n    end;\n\n    procedure Assigned(Overnight: Boolean)\n    begin\n        Overnight := true;\n        if Overnight then\n            NoteSoak();\n    end;\n\n    procedure IsAny(): Boolean\n    var\n        Buf: Record \"Dep Log\" temporary;\n    begin\n        GetAll(false, Buf);\n        exit(not Buf.IsEmpty());\n    end;\n\n    procedure GetAll(LoadLogos: Boolean; var Buf: Record \"Dep Log\" temporary)\n    var\n        Src: Record \"Dep Log\";\n        I: Integer;\n        L: List of [Integer];\n    begin\n        foreach I in L do begin\n            if Src.FindSet() then\n                repeat\n                    Buf := Src;\n                    if LoadLogos then begin\n                        NoteSoak();\n                    end;\n                    if not Buf.Insert() then;\n                until Src.Next() = 0;\n        end;\n    end;\n\n    procedure Cleared(Overnight: Boolean)\n    begin\n        Clear(Overnight);\n        if not Overnight then\n            NoteSoak();\n    end;\n\n    local procedure NoteSoak()\n    var\n        Log: Record \"Dep Log\";\n    begin\n        Log.Insert();\n    end;\n}\n";
     let cases = [
-        ("literal-false", "B.GetState(false)", 0),
+        ("literal-false", "B.SoakBeans(false)", 0),
         ("forwarded", "B.Outer(false)", 0),
         ("early-exit", "B.Guarded(false)", 0),
-        ("literal-true", "B.GetState(true)", 1),
+        ("literal-true", "B.SoakBeans(true)", 1),
         ("assigned", "B.Assigned(false)", 1),
         ("cleared", "B.Cleared(true)", 1),
         ("nested-loop-guard", "B.IsAny()", 0),
-        ("variable", "B.GetState(Flag)", 1),
+        ("variable", "B.SoakBeans(Flag)", 1),
     ];
     for (name, call, expected) in cases {
         let dir = tempfile::tempdir().unwrap();

@@ -545,8 +545,8 @@ fn the_review_shapes() {
     assert!(a.starts_with("answer: yes"), "Shadow: {a}");
     let a = mc("WithModifyTrue");
     assert!(a.starts_with("answer: yes"), "WithModifyTrue: {a}");
-    // ENG-12 gate: an object global through `this` is a record operation (CDO's
-    // dependencies: `this.TempOnboardingCompany.FindSet(false)`).
+    // ENG-12 gate: an object global through `this` is a record operation (a
+    // dependency's shape: `this.TempRow.FindSet(false)`).
     let a = mc("ThisModifyTrue");
     assert!(a.starts_with("answer: yes"), "ThisModifyTrue: {a}");
     let a = tc("ThisRead", "E12 Row");

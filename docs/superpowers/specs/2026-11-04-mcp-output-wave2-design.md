@@ -872,14 +872,14 @@ Codeunit CDO Issue Document::IssueReminder  ws:<file>:<line>
     Codeunit Reminder-Issue::OnRun at ws:<file>:<line> — <n> tables (Insert on <n>, Modify on <n>, Delete on <n>): Reminder Header, Reminder Line, Reminder Comment Line, Issued Reminder Header, Issued Reminder Line, Reminder/Fin. Charge Entry, Reminder Action Log, Cust. Ledger Entry, Detailed Cust. Ledg. Entry, Gen. Journal Line, VAT Entry, No. Series Line, … +<n> tables; also COMMIT, errors; <n> events
       e.g. path: IssueReminder → [run] Reminder-Issue::OnRun → ‹nearest writer› (Reminder Header)
     Codeunit CTS-CDN Network Doc. Mgt.::CreateEDocument at ws:<file>:<line> — <n> tables (Insert on <n>, Delete on <n>, Modify on <n>): …; <n> events
-    Codeunit CSC Core::IsAppActiveOrAskToActivate at 2 sites (ws:<file>:<line>: <n> tables; ws:<file>:<line>: <n> of them) — <n> tables (Delete on <n>, Insert on <n>, Modify on <n>): CSC Subscription, …; also HTTP, telemetry, UI_CONFIRM, UI_MESSAGE, UI_WINDOW_OPEN; <n> events
+    Codeunit <a dependency codeunit>::IsAppActiveOrAskToActivate at 2 sites (ws:<file>:<line>: <n> tables; ws:<file>:<line>: <n> of them) — <n> tables (Delete on <n>, Insert on <n>, Modify on <n>): <a dependency table>, …; also HTTP, telemetry, UI_CONFIRM, UI_MESSAGE, UI_WINDOW_OPEN; <n> events
     Table Incoming Document Attachment::OnInsert (trigger) at ws:<file>:<line> — <n> tables (Delete on <n>, Modify on <n>): …; <n> events
     … <n> more entry points with <n> tables each, one line each (as above)
     <n> entry points at <n> sites write only temporary records or raise only events, among them the three-target crossing Page.Run at ws:<file>:<line> → Page Email Account Wizard::OnInit, ::OnOpenPage, ::OnQueryClosePage (--detail lists them)
   writes with no path kept (<n> tables, <n> operations; the witness walk found no path from IssueReminder — tracked in the no-path issue):
     in Base Application code (<n> tables): Activity Log, Attachment, Data Exch., Deferral Posting Buffer, IC Outbox Transaction, IC Partner, Interaction Log Entry, Job Planning Line Archive, Job Queue Entry, Job Task Archive, My Notifications, Notification Entry, … +<n> tables
     in System Application code (<n> tables): Email Outbox, Email Rate Limit, Feature Data Update Status, Guided Experience Item, Sent Email
-    in Continia Delivery Network code (<n> tables): CTS-CDN Allowance/Charge, CTS-CDN eBilling Line, …
+    in <a dependency>'s code (<n> tables): <its tables by name>, …
   temporary records (not writes): <n> tables only temporary in workspace code (CDO E-Mail Signature, CDO Temp Blob, CDO Template Line Attachment, CDO Template Variant Entry, Error Message, …) and <n> only beyond entry points
   events: <n> raised in workspace code, by publisher: CDO E-Mail Template Management <n>, CDO File <n>, CDO Contnia Online PDF Mgt. <n>, CDO Payment Link Handler <n>, CDO E-Mail Handler <n>, CDO Universign eSeal Service <n>, … +<n> publishers; <n> more only beyond entry points
   extension points: none (the routine publishes no event itself)

@@ -23,19 +23,19 @@ with and without `--closed-world`: 78 % proven, 22 % unknown, under 1 % contradi
 |---|---|
 | `coverage-incomplete` (reasons include `opaque-dependency`) | 86 % |
 | `analysis-gap` — the gap is Core's `symbol-only-boundary` | 49 % |
-| unresolved calls into Core (`CSC XML Node`, `CSC RegEx Management`, `Core.*`, `ContiniaCore.*`) | about 40 % |
+| unresolved calls into Core | about 40 % |
 
 The C# is not obfuscated and is regular. The effects are in it.
 
 ## 2. Facts (probes, all on Core 29.0.0.221304)
 
 - **P1 Routine identity is exact.** Each C# method has `[MethodId(n)]`; it equals the
-  `Id` of that method in `SymbolReference.json`. `CSC XML Node`: all methods match
+  `Id` of that method in `SymbolReference.json`. In one codeunit checked, all methods match
   by id and name.
 - **P2 Calls name their target exactly.** A codeunit variable is
   `x = new NavCodeunitHandle(scope, <codeunit id>)`; a call is
   `x.Target.InvokeAsync(<method id>, new object[] { args })`. Target app is open
-  (6225934 is in Continia System Application, which has AL source).
+  (the id can be one of another app, which has AL source).
 - **P3 Record variables name table and temporariness.**
   `new NavRecordHandle(scope, <table id>, <temporary: bool>, SecurityFiltering.…)`.
 - **P4 Record operations are runtime calls with AL names.** `ALInsertAsync`,

@@ -1868,9 +1868,9 @@ fn resolve_in_extendable_scope(
     // extension's method binds, with only warning AL0523 "already defines a
     // method … with the same parameter types"); from any other app the same
     // pair is error AL0196 "The call is ambiguous", so it stays ambiguous.
-    // Continia Approvals' page extensions call `Rec.GetSalesPurchName()` on
-    // Continia Business Foundation's `CTS-CBF Continia User Setup`, which both
-    // the table and Approvals' own table extension declare.
+    // Seen in a dependency: its page extensions call a method on another
+    // app's table, which both the table and the dependency's own table
+    // extension declare.
     // ENG-662: only with a procedure sure to be in the call's build (alc 18.0.41, probe I: an
     // `#if FEATURE` procedure its file's own `#define` leaves out lets the base's bind), and one
     // the caller sees (sol r1 P1-c: a `local` overload must not justify the preference).

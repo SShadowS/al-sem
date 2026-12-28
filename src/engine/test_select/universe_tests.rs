@@ -108,7 +108,13 @@ fn universe_keys() {
     let b = TestUniverse::new(&root.join("Test"), TEST, &root.join("App"), PROD, "call");
     assert_eq!(a.key(), b.key());
     assert!(a.key().starts_with("tests:"));
-    let c = TestUniverse::new(&root.join("TestFR"), TEST, &root.join("App"), PROD, "auto");
+    let c = TestUniverse::new(
+        &root.join("TestExtra"),
+        TEST,
+        &root.join("App"),
+        PROD,
+        "auto",
+    );
     assert_ne!(a.key(), c.key());
     assert_eq!(
         TestUniverse::workspace(&root.join("App"), PROD).key(),

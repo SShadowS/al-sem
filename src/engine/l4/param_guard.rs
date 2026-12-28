@@ -1,10 +1,10 @@
 //! Constant-argument guards (engine-switch S8, triage D gap 2).
 //!
-//! A write or `Commit` inside `if UpdateCache then ...` runs only when the
-//! caller passes `UpdateCache = true`. Continia Core's activation code reaches
-//! its cache writes only through `GetActivationState(..., UpdateCache, ...)`,
+//! A write or `Commit` inside `if Flag then ...` runs only when the
+//! caller passes `Flag = true`. A dependency's activation code reaches
+//! its cache writes only through a procedure with such a parameter,
 //! and every route from a workspace subscriber passes a literal `false`; one
-//! other Core caller passes `true`, so no per-routine fact can prune the write.
+//! other caller there passes `true`, so no per-routine fact can prune the write.
 //! The answer depends on the call path, exactly like a `var` record parameter's
 //! temp state, and is carried the same way: a capability-cone entry records the
 //! parameter values it REQUIRES ([`Req`]), in the frame of the routine whose
@@ -266,7 +266,7 @@ fn guard_req(g: &PConditionGuard, usable: &[(String, u32)]) -> Option<Req> {
 /// The requirements an `if` node's guard states for its THEN branch
 /// (`then`) and for its ELSE branch, which is also what follows an `if …
 /// then exit;` (`otherwise`). A simple guard `P` states one each; `A and B`
-/// (round-3 m04: `if ShowError and not IsValid then Error(..)`) states every
+/// (round-3 m04: `if Shout and (Plums > 4) then Error(..)`) states every
 /// usable conjunct for THEN and nothing for ELSE; `A or B` states the
 /// negation of every usable disjunct for ELSE and nothing for THEN. An empty
 /// list states nothing.

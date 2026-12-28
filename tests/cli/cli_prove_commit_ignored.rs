@@ -1190,9 +1190,8 @@ fn an_app_without_source_may_ignore_the_commit() {
     local procedure OnA() begin end;
 }
 "#;
-    let addin = format!(
-        r#"{event},"ControlAddIns":[{{"Name":"Dep Timer","Methods":[{{"Name":"Start"}}]}}]"#
-    );
+    let addin =
+        format!(r#"{event},"ControlAddIns":[{{"Name":"Dep Dial","Methods":[{{"Name":"Halt"}}]}}]"#);
     may_ignore(&addin, &[], "CS Hears.HearAsked", "unknown");
     may_ignore(
         &addin,

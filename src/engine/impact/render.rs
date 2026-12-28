@@ -2636,7 +2636,7 @@ fn tests_line(d: &Value) -> String {
         // Round-3 recheck (astra): these tests are outside the PICK, not
         // outside the filter. The filter runs whole codeunits, so a left-out
         // test that shares a codeunit with a picked one runs too (c20: both
-        // nearest tests are in "CDO ABS Setup Tests"). The block counts the
+        // nearest tests are in one codeunit). The block counts the
         // left-out tests by tier but does not list their codeunits, so the
         // overlap is stated, not counted.
         format!(
