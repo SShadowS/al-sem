@@ -93,9 +93,9 @@ scripts/land [--push] [--dry-run] [--gh-ci] [--full-cdo] <branch>...  # The land
                                # /work/.al-sem/land/; timings in flow-timings.jsonl. One land at a
                                # time (a lock in the git common dir); it builds with its OWN grammar
                                # checkout, /work/.al-sem/land-grammar (LAND_GRAMMAR), set each run to
-                               # the shared clone's HEAD; a branch whose grammar stamp names another
-                               # commit is refused before any merge (TLS-357: after a grammar landing
-                               # moves the shared clone, rebase onto it). Nothing but land writes the gate worktree or
+                               # the commit the landing tree's `tree-sitter-al.commit` names; a commit
+                               # that is not on tree-sitter-al's public `main` is refused
+                               # (TLS-512). Nothing but land writes the gate worktree or
                                # $LAND_GRAMMAR. `--gh-ci` (TLS-228, opt-in for now) runs CI's checks on
                                # GitHub instead of `ci-steps all`: it pushes landing/<name> (approved for
                                # landing/* only), dispatches ci.yml on it with the grammar commit and
@@ -403,12 +403,12 @@ Every test still runs before a merge; the tiers decide HOW OFTEN each one runs.
   Phase `speed` (`scripts/cdo-speed`, read its doc) builds the working tree's `alsem`
   with `release-fast` and compares it with the merge base's (built once per commit,
   cached in `~/.cache/al-sem/cdo-speed/`). **Each side builds against its own grammar
-  (TLS-357):** the commit its tree's `CACHE_VERSION_GRAMMAR` stamp names, checked against its
+  (TLS-357):** the commit its tree's `tree-sitter-al.commit` names (a tree older than that file: its
+  `CACHE_VERSION_GRAMMAR` stamp), checked against its
   `node-types.sha256` in the grammar clone's objects and read from a snapshot of that commit (the
   clone's checkout state does not reach cdo-speed's builds); a side it can't derive is refused
   before any build. `scripts/cdo-speed --revision-grammar <repo> <rev>` prints it. cdo-gate's
-  speed proof says `grammar=<base's>/<head's>`, as derived; `--may-publish` and land still check
-  the clone itself (the head's grammar must be the clone's HEAD). **A head already built is not built again
+  speed proof says `grammar=<base's>/<head's>`, as derived. **A head already built is not built again
   (TLS-293):** a clean working tree whose build key (tree, grammar, compilers, build
   overrides) has a binary kept in the cache's `trees/` (a lane's own speed run on the
   same tree) is timed with that binary; the log, the line before the verdict and
@@ -599,21 +599,21 @@ later run of the same binary is warm (~x0.53). Spec:
   too long, a short target folder fixes it: `CARGO_TARGET_DIR=C:\t`. git's own checkout of
   the repo fails on a long path ("Filename too long": 169 characters did, 82 did not) unless
   `git config --global core.longpaths true` is set (or the checkout path is kept short).
-- tree-sitter-al grammar (currently **v5.4.0, `main` at `6b5504fc`**, see the Grammar
-  section — the package version did not move for 463 commits before v4.5.0, many of them shape changes): a plain, gitignored clone of
-  `SShadowS/tree-sitter-al` at `tree-sitter-al/`, on its `main` branch. **It is NOT pinned
-  and NOT a submodule** (it was one until 2026-10-03). Local builds and CI both build
-  against `main`, so they always use the same grammar.
-  - Set it up once: `git clone https://github.com/SShadowS/tree-sitter-al` at the repo root.
-    Update it with `git -C tree-sitter-al pull`.
-  - **When `main` moves, the build stops on purpose, locally and in CI alike**:
-    `crates/al-syntax/build.rs` compares `node-types.json` with the committed
-    `node-types.sha256` and panics on a mismatch. Do the steps in the `grammar-upgrade`
-    skill (it sat 3 releases behind for 4 days once and left CI red the whole time).
-  - **Git worktrees have no grammar clone** (it is gitignored). Set `TREE_SITTER_AL_PATH`
-    to the main checkout's `tree-sitter-al/` — the `al-syntax` build script falls back to
-    `../../tree-sitter-al` (relative to `crates/al-syntax`) when the env var is unset,
-    which resolves only in the main checkout.
+- tree-sitter-al grammar: a plain, gitignored clone of `SShadowS/tree-sitter-al` at
+  `tree-sitter-al/`, at the ONE commit that `tree-sitter-al.commit` names (40 hex digits, at the
+  repo root). Every workflow, build host, script and local build reads that file, so they always
+  use the same grammar. It is not a submodule.
+  - Set it up, and bring it to the right commit, with `cargo run -p xtask -- grammar`.
+  - **A grammar at another commit stops the build on purpose**: `crates/al-syntax/build.rs`
+    compares the checkout with `tree-sitter-al.commit`, and `node-types.json` with the committed
+    `node-types.sha256`, and names the command that mends it.
+  - **When tree-sitter-al's `main` moves, nothing here changes** until someone moves the file:
+    `cargo run -p xtask -- grammar move <commit>`, in a commit of its own (the
+    `grammar-upgrade` skill). `grammar-drift.yml` checks once a day and opens an issue.
+  - **Git worktrees share one grammar folder per commit**, `<git common dir>/grammar/<commit>/`.
+    The same command makes it, and it is never moved afterwards. A build finds it without a
+    variable: it takes `TREE_SITTER_AL_PATH` when set (which must be at the commit), else
+    `tree-sitter-al/` when that is at the commit, else the shared folder.
   - **A new worktree builds everything cold.** `scripts/seed-target <worktree>` first
     makes its `target/` a copy-on-write copy of the main checkout's (seconds on btrfs;
     cold, as before, where reflinks fail). The first test build then took 94 s against
@@ -642,7 +642,7 @@ later run of the same binary is warm (~x0.53). Spec:
 ### Windows build and install
 
 Settings for a native Windows build:
-`TREE_SITTER_AL_PATH` at the commit named above (the build stops on a grammar hash mismatch),
+the grammar from `cargo run -p xtask -- grammar` (the build stops when it is at another commit),
 and a short `CARGO_TARGET_DIR` such as `C:/atw` if a build step fails on a long path.
 **Install with `scripts/install-windows.ps1`** (Windows PowerShell 5.1 or pwsh 7;
 `-LspDir <dir>` for each LSP package folder): it builds `alsem`, `aldump` and `al-call-hierarchy`
@@ -965,21 +965,19 @@ scans: genuinely O(distinct callers), a different complexity class than
 `prepare`/`outgoing` (whose cost doesn't scale with fan-in). 20ms is still
 editor-imperceptible for a "who calls this" panel.
 
-## Grammar (tree-sitter-al v5.4.0, main `6b5504fc`)
+## Grammar (tree-sitter-al)
 
-**Current reality:** the grammar is **v5.4.0** by `tree-sitter-al/package.json`, and the
-committed `node-types.sha256` matches `main` at **`6b5504fc`** (2026-12-27, PR #57, after
-the v5.4.0 tag). `main` changes shapes without moving the package version. **The package
-version is NOT a grammar identity any more** — name the commit. What each bump moved is in
-CHANGELOG.md.
+**Which grammar:** the commit in `tree-sitter-al.commit`; `alsem --version` prints it. tree-sitter-al
+changes shapes without moving its package version, so **the package version is NOT a grammar
+identity**: name the commit. `CACHE_VERSION_GRAMMAR` is made from the file, never written by hand.
+What each bump moved is in CHANGELOG.md.
 
 **Measure a grammar bump on BOTH sides — neither outcome is a rule.** A bump can move zero
 test outcomes or several goldens. Run the full suite on the old grammar and the new one and
 diff the per-test outcomes; that is the only way to attribute a moved golden to the grammar
 rather than to whatever else is in your diff.
-Nothing pins the grammar commit: local builds and CI (`.github/workflows/ci.yml`) both use
-`SShadowS/tree-sitter-al` `main`, so a grammar change surfaces on the next build rather than
-silently drifting. `crates/al-syntax` is the **only** crate
+A move of `tree-sitter-al.commit` is a commit of its own, with that comparison, every `prove`
+question asked on both sides, and the costs. `crates/al-syntax` is the **only** crate
 that links tree-sitter or walks its raw CST — every other consumer (`src/lsp/snapshot.rs`,
 `src/program/body` and everything layered on it, `src/program/resolve`) reads the owned
 AL syntax IR that `al-syntax`'s lowerer (`crates/al-syntax/src/lower/mod.rs`) produces.
