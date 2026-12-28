@@ -47,7 +47,7 @@ use crate::engine::l5::transaction_spans::{
 };
 use crate::engine::perf_trace as pt;
 use crate::program::body::features::PCallSite;
-use crate::program::model::calls::{CallEdge, UpgradedBinding};
+use crate::program::model::calls::{CallEdge, CallTarget, UpgradedBinding};
 use crate::program::model::declaring::DeclaringObjects;
 use crate::program::model::events::{EventGraph, EventSymbol};
 use crate::program::model::projection;
@@ -2675,23 +2675,27 @@ pub enum SiteEdge<'e> {
     /// The model does not keep the caller's edges (dependency code in a cut cross-app
     /// model): the site's callee is unknown, never "none".
     NotKept,
+    /// ENG-1243: the build chooses which of several overloads the site calls. Its callee is unknown
+    /// too: no overload is certain. In a build that has none of them the platform's method may run.
+    ByBuild,
 }
 
 impl<'e> SiteEdge<'e> {
-    /// The edge, if there is one (`None` for both other answers: a reader that takes this
-    /// must treat a missing edge as unknown wherever [`SiteEdge::NotKept`] could arise).
+    /// The edge, if there is one (`None` for every other answer: a reader that takes this
+    /// must treat a missing edge as unknown wherever [`Self::callee_unknown`] could hold).
     #[must_use]
     pub fn edge(self) -> Option<&'e CallEdge> {
         match self {
             SiteEdge::Edge(e) => Some(e),
-            SiteEdge::None | SiteEdge::NotKept => None,
+            SiteEdge::None | SiteEdge::NotKept | SiteEdge::ByBuild => None,
         }
     }
 
-    /// Whether the caller's edges are not kept.
+    /// Whether the site runs a routine that is not known: its caller's edges are not kept, or the
+    /// build chooses the overload.
     #[must_use]
-    pub fn not_kept(self) -> bool {
-        matches!(self, SiteEdge::NotKept)
+    pub fn callee_unknown(self) -> bool {
+        matches!(self, SiteEdge::NotKept | SiteEdge::ByBuild)
     }
 }
 
@@ -2727,10 +2731,15 @@ impl SiteEdges {
         let owners = projection::site_owners(&projection::RowsOfId::build(routines), routines);
         let mut first: HashMap<Box<str>, u32> = HashMap::new();
         for (i, ce) in calls.kept_edges().iter().enumerate() {
-            if ce.to.is_some()
-                // ENG-691: a platform event's subscriber shares the builtin's call-site id but is
-                // no callee of the call (and binds none of its arguments).
-                && ce.dispatch_kind != crate::program::model::taxonomy::DispatchKind::PlatformEvent
+            match &ce.target {
+                CallTarget::One(_) => {}
+                // No edge of the index: the site reads as [`SiteEdge::ByBuild`] or [`SiteEdge::None`], or as
+                // the edge of an interface's other implementer.
+                CallTarget::OneOf { .. } | CallTarget::NotKnown => continue,
+            }
+            // ENG-691: a platform event's subscriber shares the builtin's call-site id but is
+            // no callee of the call (and binds none of its arguments).
+            if ce.dispatch_kind != crate::program::model::taxonomy::DispatchKind::PlatformEvent
                 && owners
                     .get(ce.callsite_id.as_str())
                     .is_none_or(|&o| o == ce.from_ix)
@@ -2756,12 +2765,15 @@ impl SiteEdges {
     }
 
     /// Call site `cs` of `routine` (the row that holds it): its first targeted edge,
-    /// [`SiteEdge::None`], or [`SiteEdge::NotKept`] when the store does not keep
-    /// `routine`'s edges.
+    /// [`SiteEdge::None`], [`SiteEdge::ByBuild`], or [`SiteEdge::NotKept`] when the store does
+    /// not keep `routine`'s edges.
     #[must_use]
     pub fn get(&self, routine: &ModelRoutine, cs: &PCallSite) -> SiteEdge<'_> {
         if !self.calls.keeps(routine) {
             return SiteEdge::NotKept;
+        }
+        if self.calls.platform_sites.build_chooses(&cs.id) {
+            return SiteEdge::ByBuild;
         }
         self.first.get(cs.id.as_str()).map_or(SiteEdge::None, |&i| {
             SiteEdge::Edge(&self.calls.kept_edges()[i as usize])
@@ -2820,8 +2832,11 @@ mod tests {
         };
         for e in std::sync::Arc::make_mut(&mut resolved.calls).edges_mut() {
             rekey(&mut e.from);
-            e.to.as_mut().map(rekey);
-            e.candidates.iter_mut().flatten().for_each(rekey);
+            match &mut e.target {
+                CallTarget::One(to) => rekey(to),
+                CallTarget::OneOf { ids, .. } => ids.iter_mut().for_each(rekey),
+                CallTarget::NotKnown => {}
+            }
         }
         let graph = &mut std::sync::Arc::make_mut(&mut resolved.events).graph;
         for e in &mut graph.edges {
@@ -2840,7 +2855,7 @@ mod tests {
     fn the_first_targeted_edge_represents_a_call_site() {
         let mk = |to: Option<&str>| {
             let mut e = CallEdge::base(RoutineIx(0), "caller", "cs1", "op1");
-            e.to = to.map(str::to_string);
+            to.into_iter().for_each(|to| e.set_one(to));
             e
         };
         let calls = crate::program::model::calls::ResolvedCalls::new(
@@ -2853,7 +2868,7 @@ mod tests {
         caller.app_guid = "app".to_string();
         let cs = crate::engine::l5::test_support::call_site("cs1", "X", vec![]);
         assert_eq!(
-            map.get(&caller, &cs).edge().and_then(|e| e.to.as_deref()),
+            map.get(&caller, &cs).edge().and_then(CallEdge::one),
             Some("a")
         );
     }
@@ -2868,7 +2883,7 @@ mod tests {
         use crate::program::model::calls::{CallEdge, ResolvedCalls};
         use crate::program::model::taxonomy::{DispatchKind, Resolution};
         let mut edge = CallEdge::base(RoutineIx(0), "from-r", "distinct-callsite", "distinct-op");
-        edge.to = Some("to-r".to_string());
+        edge.set_one("to-r");
         // Dynamic so the coverage path (`dynamic_dispatch_sites`) shows it too.
         edge.dispatch_kind = DispatchKind::Dynamic;
         edge.resolution = Resolution::Resolved;
@@ -3907,7 +3922,7 @@ mod not_kept_lifecycle_tests {
         let site_edges = SiteEdges::of(Arc::clone(&m.calls), rows);
         for cs in &rows[dep].call_sites {
             assert!(
-                site_edges.get(&rows[dep], cs).not_kept(),
+                site_edges.get(&rows[dep], cs).callee_unknown(),
                 "{at}: ctx {} NotKept",
                 cs.id
             );

@@ -33,7 +33,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use crate::engine::l5::cross_rules::{CrossRules, CrossRulesIndex, Inh};
+use crate::engine::l5::cross_rules::{CallerRule, CrossRules, CrossRulesIndex, Inh};
 use crate::engine::l5::field_writers::{WriteKind, field_writes};
 use crate::program::body::features::PAnchor;
 use crate::program::body::rules::Stops;
@@ -76,6 +76,18 @@ pub struct Writer {
     /// Each known caller (its first row) with the rules it applies before
     /// every call it makes into the routine. Empty: no known caller.
     pub callers: Vec<(usize, Vec<Inh>)>,
+    /// ENG-1243: set where a call that may mean one of several overloads leaves open which rules
+    /// apply here.
+    pub doubt: Option<WriterDoubt>,
+}
+
+/// What is known of a writer whose rules are not all known (ENG-1243).
+#[derive(Debug, Clone)]
+pub struct WriterDoubt {
+    /// Such a call may run the writer.
+    pub called: bool,
+    /// Per known caller: the rules it applies, and whether another may apply there.
+    pub callers: Vec<(Vec<Inh>, bool)>,
 }
 
 /// One write of the field.
@@ -86,6 +98,9 @@ pub struct WriteSite {
     pub anchor: PAnchor,
     /// The rules in force at the write, before the caller rules.
     pub rules: Vec<Inh>,
+    /// ENG-1243: a check may run before it that is not in `rules`
+    /// ([`CrossRules::undecided_check_before`]).
+    pub doubt: bool,
 }
 
 impl Writer {
@@ -174,28 +189,40 @@ impl RulesIndex {
                 .collect()
         };
         // Per routine (stable id): each known caller with what it applies.
-        let mut callers_of: HashMap<&str, Vec<(usize, Vec<Inh>)>> = HashMap::new();
+        type Callers = Vec<(usize, Vec<Inh>)>;
+        let mut callers_of: HashMap<&str, (Callers, WriterDoubt)> = HashMap::new();
         let mut fields = Vec::with_capacity(by_field.len());
         for ((table_id, field), writes) in by_field {
             let mut writers: Vec<Writer> = Vec::with_capacity(writes.len());
             for (sid, mut sites) in writes {
                 let rows = rows_of.get(sid).cloned().unwrap_or_default();
-                let callers = callers_of
+                let (callers, open) = callers_of
                     .entry(sid)
                     .or_insert_with(|| {
-                        let rules = cross.caller_rules(&rows);
-                        cross
-                            .known_callers(&rows)
+                        let applied = |rules: &[CallerRule]| -> Callers {
+                            let known = cross.known_callers(&rows).into_iter();
+                            known
+                                .map(|c| {
+                                    let by = rules.iter().filter(|r| r.applied_by.contains(&c));
+                                    (c, always(by.map(|r| r.inh.clone()).collect()))
+                                })
+                                .collect()
+                        };
+                        let callers = applied(&cross.caller_rules(&rows));
+                        let called = cross.undecided_call_to(&rows);
+                        let known = if called {
+                            applied(&cross.known_caller_rules(&rows))
+                        } else {
+                            callers.clone()
+                        };
+                        let known = known
                             .into_iter()
-                            .map(|c| {
-                                let applied: Vec<Inh> = rules
-                                    .iter()
-                                    .filter(|r| r.applied_by.contains(&c))
-                                    .map(|r| r.inh.clone())
-                                    .collect();
-                                (c, always(applied))
-                            })
-                            .collect()
+                            .map(|(c, rules)| (rules, cross.caller_in_doubt(c, &rows)));
+                        let open = WriterDoubt {
+                            called,
+                            callers: known.collect(),
+                        };
+                        (callers, open)
                     })
                     .clone();
                 sites.sort_by(|a, b| anchor_key(a.2).cmp(&anchor_key(b.2)).then(a.1.cmp(&b.1)));
@@ -207,13 +234,18 @@ impl RulesIndex {
                         kind,
                         anchor: anchor.clone(),
                         rules: always(cross.effective_at(row, anchor)),
+                        doubt: cross.undecided_check_before(row, anchor, true),
                     })
                     .collect();
+                let in_doubt = open.called
+                    || open.callers.iter().any(|(_, doubt)| *doubt)
+                    || sites.iter().any(|s| s.doubt);
                 writers.push(Writer {
                     stable_id: sid.to_string(),
                     row: rows.first().copied().unwrap_or(sites[0].row),
                     sites,
                     callers,
+                    doubt: in_doubt.then_some(open),
                 });
             }
             writers.sort_by(|a, b| {

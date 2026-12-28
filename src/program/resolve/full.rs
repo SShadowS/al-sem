@@ -544,7 +544,8 @@ pub enum PlatformVerdict {
     /// Anything else: no route, several, an `Unresolved` one, a `Catalog` route after a
     /// scope that could not be searched (a `with`, an unresolved base, a table not
     /// found), or a receiver name whose scope could not be searched. ENG-382: the site's
-    /// edge is one `Unresolved(BindingUndecided)` route (unknown code); the platform reading
+    /// edge is one `Unresolved(BindingUndecided)` route (unknown code), or the own procedures
+    /// of which the build picks one (ENG-1243); the platform reading
     /// is only a candidate ([`RareSiteFacts::candidates`]).
     Undecided,
 }
@@ -830,6 +831,16 @@ pub enum MayRun {
     Kind(ObjectKind),
 }
 
+/// The call to a table's own procedure that a record operation's site may be
+/// ([`RareSiteFacts::table_procedure`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TableProcedure {
+    /// `Exact`, or [`DispatchShape::OverloadByBuild`] (ENG-1243).
+    pub shape: DispatchShape,
+    /// Never empty.
+    pub routes: Vec<Route>,
+}
+
 /// The facts of a [`SiteFacts`] that few sites carry (ENG-91), boxed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RareSiteFacts {
@@ -953,8 +964,8 @@ pub struct RareSiteFacts {
     /// operation's name that may take the call (`E.Next(RR, true)` with the table's
     /// `Next(var R: RecordRef; B: Boolean)`): its routes. A table procedure OVERLOADS the platform
     /// method and alc binds by the arguments (BC 28.4, `platform_record_fit`), so the call may run
-    /// it; the model makes call edges from the operation. Empty for any other site.
-    pub table_procedure: Vec<Route>,
+    /// it; the model makes call edges from the operation. `None` for any other site.
+    pub table_procedure: Option<TableProcedure>,
     /// ENG-173: the platform method certainly cannot take the call
     /// ([`crate::program::resolve::platform_record_fit::Fit::Cannot`]), so only
     /// [`Self::table_procedure`] runs: no trigger, no table event, no database operation.
@@ -2610,7 +2621,9 @@ fn completeness_for_shape(shape: DispatchShape) -> SetCompleteness {
         // set — unlike Polymorphic's open-world reverse-dependent
         // implementers, no future dependent app can add another overload
         // candidate to an already-compiled object. `Complete`, not `Partial`.
-        DispatchShape::AmbiguousOverload => SetCompleteness::Complete,
+        DispatchShape::AmbiguousOverload | DispatchShape::OverloadByBuild => {
+            SetCompleteness::Complete
+        }
     }
 }
 
@@ -3076,7 +3089,10 @@ fn resolve_call_site_obligation(
                 // The body walk classed the site a record operation; ENG-173's facts make it a
                 // call to these routes. When they name procedures only, the record is not the
                 // receiver: no record operation runs. Otherwise (undecided) both may.
-                facts_out.rare_mut().table_procedure = routes.clone();
+                facts_out.rare_mut().table_procedure = Some(TableProcedure {
+                    shape: shape.beside(DispatchShape::Exact),
+                    routes: routes.clone(),
+                });
                 facts_out.rare_mut().platform_cannot = routes
                     .iter()
                     .all(|r| matches!(r.target, RouteTarget::Routine(_)));
@@ -3213,7 +3229,7 @@ fn resolve_call_site_obligation(
                         // table's procedures and the platform method, exactly one binding: an
                         // Exact edge, never the table's own overload set (`AmbiguousOverload`),
                         // which counts `ambiguousResolved` and holds no platform method.
-                        s = DispatchShape::Exact;
+                        s = s.beside(DispatchShape::Exact);
                     }
                 }
                 finding = builtin_dispatch_finding(&recv, &method_lc, &r, file, call_args);
@@ -3954,19 +3970,25 @@ fn resolve_call_site_obligation(
                 let cannot =
                     crate::program::resolve::platform_record_fit::platform_can_take(&op_lc, &facts)
                         == Some(crate::program::resolve::platform_record_fit::Fit::Cannot)
-                        || table_procedure_hides(&user, &op_lc, build, &obj_node.id, graph, index);
-                facts_out.rare_mut().table_procedure = user;
+                        || table_procedure_hides(
+                            &user.routes,
+                            &op_lc,
+                            build,
+                            &obj_node.id,
+                            graph,
+                            index,
+                        );
+                facts_out.rare_mut().table_procedure = Some(user.clone());
                 if cannot {
                     // Only the procedure runs: the site is an ordinary call to it (its edge holds
                     // the routes, so the call graph, `alsem graph` and the histogram see a
                     // resolved call; Fable on ENG-173: an empty trigger edge counted `unknown`).
                     facts_out.rare_mut().platform_cannot = true;
-                    let routes = facts_out.rare().table_procedure.clone();
                     return (
                         EdgeKind::Call,
-                        DispatchShape::Exact,
+                        user.shape,
                         SetCompleteness::Complete,
-                        routes,
+                        user.routes,
                         None,
                     );
                 }
@@ -4856,7 +4878,7 @@ pub(crate) fn resolve_file_obligations(
                 // body walk would take its write as certain): ENG-173's "only the call runs".
                 if field_maybe {
                     table_procedure.push((site.expr, true));
-                } else if !facts.rare().table_procedure.is_empty() {
+                } else if facts.rare().table_procedure.is_some() {
                     table_procedure.push((site.expr, facts.rare().platform_cannot));
                 }
                 // ENG-80, ENG-266: what a bare call to a listed name (or a `Commit`) binds to.
@@ -4909,7 +4931,8 @@ pub(crate) fn resolve_file_obligations(
                 }
                 // ENG-382 (design §3.1): an undecided site is the platform call or an unknown
                 // user procedure, so its edge is one unresolved call, the platform reading
-                // only a candidate: no `Builtin` or run route, no start, no platform facts.
+                // only a candidate: no `Builtin` or run route, no start, no platform facts (one
+                // exception below).
                 let undecided = bare_verdict == Some(PlatformVerdict::Undecided)
                     || member_verdict == Some(PlatformVerdict::Undecided);
                 let (kind, shape, completeness, routes, finding) = if undecided {
@@ -4927,13 +4950,20 @@ pub(crate) fn resolve_file_obligations(
                         surface,
                     );
                     table_events.clear();
-                    (
-                        EdgeKind::Call,
-                        DispatchShape::Exact,
-                        completeness_for_shape(DispatchShape::Exact),
-                        vec![unknown_route(UnknownReason::BindingUndecided)],
-                        None,
-                    )
+                    if shape == DispatchShape::OverloadByBuild {
+                        // ENG-1243: own procedures of which the build picks one stay on the edge: whoever
+                        // follows calls must see what they do. Where a build has none of them, the
+                        // platform's route stays beside them; each route is one of some builds.
+                        (kind, shape, completeness, routes, finding)
+                    } else {
+                        (
+                            EdgeKind::Call,
+                            DispatchShape::Exact,
+                            completeness_for_shape(DispatchShape::Exact),
+                            vec![unknown_route(UnknownReason::BindingUndecided)],
+                            None,
+                        )
+                    }
                 } else {
                     (kind, shape, completeness, routes, finding)
                 };
@@ -5036,7 +5066,7 @@ pub(crate) fn resolve_file_obligations(
                     setfilter
                         .as_ref()
                         .filter(|_| kind == EdgeKind::ImplicitTrigger),
-                    !facts.rare().table_procedure.is_empty(),
+                    facts.rare().table_procedure.is_some(),
                     site.arity,
                     &site.args,
                     &pf.file,
@@ -5067,14 +5097,10 @@ pub(crate) fn resolve_file_obligations(
                         page_saves.push((obj, routine, node, site.expr, obl_id.clone()));
                     }
                     let of_table = &facts.rare().table_procedure;
-                    let called = if kind == EdgeKind::ImplicitTrigger && of_table.is_empty() {
+                    let called = if kind == EdgeKind::ImplicitTrigger && of_table.is_none() {
                         Called::record_method(&site.callee_text, site.args.len())
                     } else {
-                        let routes = if of_table.is_empty() {
-                            &routes
-                        } else {
-                            of_table
-                        };
+                        let routes = of_table.as_ref().map_or(&routes, |t| &t.routes);
                         let (run, args) = (kind == EdgeKind::Run, site.args.len());
                         Called::of(routes, run, &obj_node_id, args, surface)
                     };
@@ -5514,7 +5540,8 @@ fn member_site_verdict(
 }
 
 /// ENG-382 (design §3.1): the site facts of an undecided site, whose edge is one
-/// `Unresolved(BindingUndecided)` route. `routes` are the ones the site resolved to before.
+/// `Unresolved(BindingUndecided)` route (ENG-1243: or keeps its own, when the build picks one of several
+/// own procedures). `routes` are the ones the site resolved to before.
 /// The platform reading leaves the facts ([`SiteFacts::drop_platform_reading`]) and becomes
 /// candidates, with each known user route. Open bounds: the procedure NAME (a user procedure
 /// of that name may run) and, when the platform reading runs or starts an object, a run of
@@ -9652,7 +9679,7 @@ report 50805 RX
                 .collect();
             assert_eq!(undecided.len(), 1, "{caller}: one undecided edge");
             let e = undecided[0];
-            assert_eq!(e.to, None, "{caller}: to-less");
+            assert_eq!(e.one(), None, "{caller}: to-less");
             assert_ne!(
                 e.dispatch_kind,
                 DispatchKind::Dynamic,
@@ -13312,7 +13339,7 @@ codeunit 50130 "H Test"
                     .kept_edges()
                     .iter()
                     .filter(|e| e.dispatch_kind == kind && e.from_ix.get() == ri)
-                    .filter_map(|e| e.to.as_deref())
+                    .filter_map(|e| e.one())
                     .filter_map(|t| routines.iter().find(|x| x.id == t))
                     .map(|x| x.name.clone())
                     .collect();
@@ -13454,7 +13481,7 @@ codeunit 50130 "H Test"
                 let mut params: Vec<usize> = handler_edges
                     .iter()
                     .filter(|e| e.from_ix.get() == ri)
-                    .filter_map(|e| e.to.as_deref())
+                    .filter_map(|e| e.one())
                     .filter_map(|t| routines.iter().find(|x| x.id == t))
                     .map(|x| x.parameters.len())
                     .collect();
@@ -13729,14 +13756,14 @@ codeunit 50155 "PT Calls"
             let edges = of(caller);
             let to_part: Vec<_> = edges
                 .iter()
-                .filter(|e| e.to.as_deref() == Some(part_open.as_str()))
+                .filter(|e| e.one() == Some(part_open.as_str()))
                 .collect();
             assert_eq!(to_part.len(), 1, "{caller}: {edges:#?}");
             assert_eq!(to_part[0].fires, None, "{caller}: a plain part runs");
             for a in &amb {
                 let e = edges
                     .iter()
-                    .find(|e| e.to.as_deref() == Some(a.as_str()))
+                    .find(|e| e.one() == Some(a.as_str()))
                     .unwrap_or_else(|| panic!("{caller} -> {a}: {edges:#?}"));
                 assert_eq!(
                     e.fires,
@@ -13748,7 +13775,7 @@ codeunit 50155 "PT Calls"
             assert!(
                 edges
                     .iter()
-                    .any(|e| e.to.is_none() && e.external_type_ref.is_some()),
+                    .any(|e| e.one().is_none() && e.external_type_ref.is_some()),
                 "{caller}: the host run kept: {edges:#?}"
             );
         }
@@ -13756,7 +13783,7 @@ codeunit 50155 "PT Calls"
         assert_eq!(
             lookup
                 .iter()
-                .filter(|e| e.to.as_deref() == Some(part_open.as_str()))
+                .filter(|e| e.one() == Some(part_open.as_str()))
                 .count(),
             1,
             "the lookup page's part: {lookup:#?}"

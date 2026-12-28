@@ -2509,11 +2509,20 @@ fn before_after_tail(out: &mut Vec<String>, d: &super::run::DeltaOutcome, opts: 
             .iter()
             .filter(|x| u(&x["baseCallers"], "count") > 0)
             .collect();
+        let maybe = (deleted.iter())
+            .filter(|x| u(&x["baseCallers"], "count") == 0)
+            .filter(|x| u(&x["baseCallers"], "possible") > 0)
+            .count();
         out.push(format!(
-            "deleted: {} (in the base, no routine of the working tree has or pairs with them; {}); {} still called in the base",
+            "deleted: {} (in the base, no routine of the working tree has or pairs with them; {}); {} still called in the base{}",
             plural(deleted.len(), "routine", "routines"),
             inventories(d),
-            called.len()
+            called.len(),
+            if maybe > 0 {
+                format!(", {maybe} more in some build only")
+            } else {
+                String::new()
+            }
         ));
         let show = if opts.detail { usize::MAX } else { 5 };
         for x in deleted.iter().take(show) {
@@ -2531,7 +2540,7 @@ fn before_after_tail(out: &mut Vec<String>, d: &super::run::DeltaOutcome, opts: 
                 })
                 .unwrap_or_default();
             out.push(format!(
-                "  {} (in the base at {}:{}): called in the base by {}{}{}{}{}",
+                "  {} (in the base at {}:{}): called in the base by {}{}{}{}{}{}",
                 named(x),
                 s(&x["anchor"], "file"),
                 x["anchor"]["line"],
@@ -2541,6 +2550,14 @@ fn before_after_tail(out: &mut Vec<String>, d: &super::run::DeltaOutcome, opts: 
                     format!(
                         ", {}",
                         plural(u(c, "pageActions"), "page action", "page actions")
+                    )
+                } else {
+                    String::new()
+                },
+                if u(c, "possible") > 0 {
+                    format!(
+                        "; {} more may run it (the build decides which overload)",
+                        plural(u(c, "possible"), "call", "calls")
                     )
                 } else {
                     String::new()

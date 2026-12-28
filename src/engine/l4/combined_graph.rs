@@ -23,7 +23,7 @@ use std::collections::{HashMap, HashSet};
 use super::scc::{Scc, SccResult};
 use crate::engine::ids::to_stable_object_id;
 use crate::program::body::features::PCallee;
-use crate::program::model::calls::{CallEdge, ResolvedCalls};
+use crate::program::model::calls::{CallEdge, CallTarget, ResolvedCalls};
 use crate::program::model::events::{EventGraph, EventSymbol};
 use crate::program::model::taxonomy::{DispatchKind, Resolution};
 use crate::program::model::workspace::{Model, ModelEntities, ModelRoutine};
@@ -390,17 +390,23 @@ pub(crate) fn assemble(
     for ce in call_edges {
         // ENG-691: a platform-event edge shares its builtin's call-site id, but its subscriber
         // is no callee of the site.
-        if ce.to.is_some()
+        let one = match &ce.target {
+            CallTarget::One(to) => Some(to),
+            // No edge of this graph: a candidate's effects are not certain ones of the caller. The
+            // uncertainty below stands for the call.
+            CallTarget::OneOf { .. } | CallTarget::NotKnown => None,
+        };
+        if one.is_some()
             && ce.dispatch_kind != DispatchKind::PlatformEvent
             && owners.get(ce.callsite_id.as_str()) == Some(&ce.from_ix)
             && let Some(slot @ None) = collided_site_callee.get_mut(&ce.callsite_id)
         {
-            slot.clone_from(&ce.to);
+            *slot = one.cloned();
         }
         // event-dispatch dispatchKind never appears in the model's calls; al-sem
         // skips it here regardless (event hops come from the event graph), so no
         // check is needed.
-        if let Some(to) = &ce.to {
+        if let Some(to) = one {
             // ENG-464: the unknown-code rule counts a site with a targeted edge as resolved, and
             // the reach follows these combined edges: a targeted edge must become one.
             debug_assert!(
@@ -839,7 +845,12 @@ fn expression_run_gaps(
         if !is_object_run_kind(ce.dispatch_kind.as_str()) && ce.starts_object == ObjectStart::No {
             continue;
         }
-        let keys = match (ce.resolution, &ce.to) {
+        let one = match &ce.target {
+            CallTarget::One(to) => Some(to),
+            // An object that is not known may be any; an unresolved run is a gap of its own.
+            CallTarget::OneOf { .. } | CallTarget::NotKnown => None,
+        };
+        let keys = match (ce.resolution, one) {
             (Resolution::Builtin, _) => ce
                 .external_type_ref
                 .as_ref()
@@ -1157,22 +1168,25 @@ fn build_typed_edges(
     let mut interface_order: Vec<String> = Vec::new();
     let mut interface_edges_by_callsite: HashMap<String, Vec<&CallEdge>> = HashMap::new();
     for ce in call_edges {
-        if ce.dispatch_kind == DispatchKind::Interface
-            && ce.resolution == Resolution::Maybe
-            && ce.to.is_some()
-        {
-            if !interface_edges_by_callsite.contains_key(&ce.callsite_id) {
-                interface_order.push(ce.callsite_id.clone());
-            }
-            let group = interface_edges_by_callsite
-                .entry(ce.callsite_id.clone())
-                .or_default();
-            // R1c (#160 step 11b §4.6): a collided id's site keeps one candidate
-            // per distinct implementer, so its rows do not count one implementer
-            // twice. A single-row id's site is untouched.
-            if !rows.is_collided(&ce.from) || !group.iter().any(|c| c.to == ce.to) {
-                group.push(ce);
-            }
+        if ce.dispatch_kind != DispatchKind::Interface || ce.resolution != Resolution::Maybe {
+            continue;
+        }
+        match &ce.target {
+            CallTarget::One(_) => {}
+            // An implementer of which the build chooses the overload has a `Method` edge.
+            CallTarget::OneOf { .. } | CallTarget::NotKnown => continue,
+        }
+        if !interface_edges_by_callsite.contains_key(&ce.callsite_id) {
+            interface_order.push(ce.callsite_id.clone());
+        }
+        let group = interface_edges_by_callsite
+            .entry(ce.callsite_id.clone())
+            .or_default();
+        // R1c (#160 step 11b §4.6): a collided id's site keeps one candidate
+        // per distinct implementer, so its rows do not count one implementer
+        // twice. A single-row id's site is untouched.
+        if !rows.is_collided(&ce.from) || !group.iter().any(|c| c.target == ce.target) {
+            group.push(ce);
         }
     }
 
@@ -1180,13 +1194,18 @@ fn build_typed_edges(
     let mut typed_edges: Vec<TypedEdge> = Vec::new();
 
     for ce in call_edges {
+        let one = match &ce.target {
+            CallTarget::One(to) => Some(to),
+            // No typed edge: each one is a call that runs its target.
+            CallTarget::OneOf { .. } | CallTarget::NotKnown => None,
+        };
         // An implicit-trigger edge (#96) is keyed by its RECORD OPERATION
         // (`callsite_id` = `operation_id` = `"{routine}/opN"`), never a
         // `PCallSite` id, so it is built before the callsite lookup below, which
         // would drop it. `callsite_id` stays `None`: the op id is not a call site
         // (the snapshot's callsite-resolution pass reads `callsite_id`).
         if ce.dispatch_kind == DispatchKind::ImplicitTrigger {
-            let Some(to) = &ce.to else { continue };
+            let Some(to) = one else { continue };
             typed_edges.push(TypedEdge {
                 kind: "implicit-trigger".to_string(),
                 from: ce.from.clone(),
@@ -1213,7 +1232,7 @@ fn build_typed_edges(
         // F1: a table-event edge, keyed by its record operation like an
         // implicit trigger, carries the platform event it raises.
         if ce.dispatch_kind == DispatchKind::TableEvent {
-            let Some(to) = &ce.to else { continue };
+            let Some(to) = one else { continue };
             typed_edges.push(TypedEdge {
                 kind: "table-event".to_string(),
                 from: ce.from.clone(),
@@ -1245,7 +1264,7 @@ fn build_typed_edges(
             ce.dispatch_kind,
             DispatchKind::PlatformEvent | DispatchKind::TestHandler
         ) {
-            let Some(to) = &ce.to else { continue };
+            let Some(to) = one else { continue };
             let platform = ce.dispatch_kind == DispatchKind::PlatformEvent;
             typed_edges.push(TypedEdge {
                 kind: ce.dispatch_kind.as_str().to_string(),
@@ -1277,7 +1296,7 @@ fn build_typed_edges(
             continue; // opaque (dependency-only) callsite — skip
         };
 
-        if let Some(to) = &ce.to {
+        if let Some(to) = one {
             // Resolved edges. ENG-464: [`typed_cone_carries`] is the one gate; the unknown-code
             // rule reads it to tell which targeted edges no typed edge (and no cone) carries.
             if !typed_cone_carries(ce) {
@@ -1342,8 +1361,10 @@ fn build_typed_edges(
                     .map(|dm| dm.interface_name.clone())
                     .unwrap_or_default();
                 for candidate in candidates {
-                    let Some(cand_to) = &candidate.to else {
-                        continue;
+                    let cand_to = match &candidate.target {
+                        CallTarget::One(to) => to,
+                        // Not in the group (above).
+                        CallTarget::OneOf { .. } | CallTarget::NotKnown => continue,
                     };
                     if !call_site_by_id.contains_key(candidate.callsite_id.as_str()) {
                         continue;

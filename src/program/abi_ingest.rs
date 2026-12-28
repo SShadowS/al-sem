@@ -926,6 +926,7 @@ fn ingest_abi_objects(
                 // `RoutineNode::source_overload_aliased`'s doc (mutually
                 // exclusive with `abi_overload_collapsed` by construction).
                 source_overload_aliased: false,
+                returns_vary: false,
                 preproc_context: Box::default(),
                 // An ABI row comes from no parsed file.
                 source_unit: None,

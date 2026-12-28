@@ -88,6 +88,7 @@ use crate::program::body::features::{
     FlowFact, PAnchor, PCFNNode, PCallArgumentBinding, PCallSite, PCallee, PExpressionInfo,
     PathHint,
 };
+use crate::program::model::calls::CallTarget;
 use crate::program::model::symbol_table::SymbolTable;
 use crate::program::model::workspace::{
     Model, ModelEntities, ModelObject, ModelRecordOperation, ModelRecordVariable, ModelRoutine,
@@ -253,7 +254,11 @@ pub(crate) fn record_load_points<'a>(
             continue;
         }
         let to = ctx.site_edges.get(routine, cs).edge();
-        let to = to.and_then(|e| e.to.as_deref());
+        let to = to.and_then(|e| match &e.target {
+            CallTarget::One(to) => Some(to.as_str()),
+            // `SiteEdges` holds edges with one target only.
+            CallTarget::OneOf { .. } | CallTarget::NotKnown => None,
+        });
         let roles = to.and_then(|to| ctx.parameter_roles_by_routine.get(to));
         let callee = to.and_then(|to| ctx.routine_by_id.get(to));
         let upgraded = ctx.upgraded_bindings_by_callsite().get(&cs.id);
@@ -1145,8 +1150,11 @@ pub(crate) fn call_site_loads_with(
     // looks the same as a table procedure. ENG-184 (b) gives dependency calls their edges; the
     // resolved arm below then reads them.
     let edge = ctx.site_edges.get(routine, cs);
-    if edge.not_kept() {
-        return call_names(cs).any(|n| n == var_lc);
+    if edge.callee_unknown() {
+        // ENG-1243: a bare call of which the build chooses the overload is one to a procedure.
+        let on_own = bare_own && matches!(edge, SiteEdge::ByBuild);
+        return call_names(cs).any(|n| n == var_lc)
+            || on_own && bare_call_record(routine, cs).as_deref() == Some(var_lc);
     }
     // ENG-508: a bare call to a table procedure that loads its `Rec`, and still holds it loaded at its end (sol
     // r2), loads the caller's.
@@ -1205,8 +1213,11 @@ fn receiver_procedure<'a>(
     ctx.site_edges
         .get(routine, cs)
         .edge()
-        .and_then(|e| e.to.as_deref())
-        .and_then(|to| ctx.routine_by_id.get(to).copied())
+        .and_then(|e| match &e.target {
+            CallTarget::One(to) => ctx.routine_by_id.get(to.as_str()).copied(),
+            // `SiteEdges` holds edges with one target only.
+            CallTarget::OneOf { .. } | CallTarget::NotKnown => None,
+        })
         .filter(|c| receiver_name_lc(c).is_some())
 }
 
@@ -1235,8 +1246,11 @@ fn callee_loads_shared_arg(
         .site_edges
         .get(routine, cs)
         .edge()
-        .and_then(|e| e.to.as_deref())
-        .and_then(|to| ctx.routine_by_id.get(to))
+        .and_then(|e| match &e.target {
+            CallTarget::One(to) => ctx.routine_by_id.get(to.as_str()),
+            // `SiteEdges` holds edges with one target only.
+            CallTarget::OneOf { .. } | CallTarget::NotKnown => None,
+        })
     else {
         return false;
     };
@@ -1381,10 +1395,15 @@ fn rebinds_record_ref(ctx: &DetectorContext, routine: &ModelRoutine, v: &str) ->
         match ctx.site_edges.get(routine, c) {
             // ENG-835: the callee is unknown, so it may rebind: no sharing proof.
             SiteEdge::NotKept => true,
+            // ENG-1243: "it may rebind" keeps a finding, and one of several overloads makes none certain.
+            SiteEdge::ByBuild => false,
             edge => edge
                 .edge()
-                .and_then(|e| e.to.as_deref())
-                .and_then(|to| ctx.routine_by_id.get(to))
+                .and_then(|e| match &e.target {
+                    CallTarget::One(to) => ctx.routine_by_id.get(to.as_str()),
+                    // `SiteEdges` holds edges with one target only.
+                    CallTarget::OneOf { .. } | CallTarget::NotKnown => None,
+                })
                 .and_then(|callee| callee.parameters.get(b.parameter_index as usize))
                 .is_some_and(|p| p.is_var),
         }
@@ -1464,9 +1483,11 @@ fn load_summary(
                 // (dependency code) may load what it touches (not a bare call's own `Rec`: see
                 // `call_site_loads`).
                 let edge = ctx.site_edges.get(r, cs);
-                if edge.not_kept() {
+                if edge.callee_unknown() {
+                    let own = matches!(edge, SiteEdge::ByBuild).then(|| bare_call_record(r, cs));
                     queue.extend(
                         call_names(cs)
+                            .chain(own.flatten())
                             .filter(|n| holds(r, &cs.source_anchor, n))
                             .map(|n| (r.id.clone(), n)),
                     );
@@ -1475,8 +1496,11 @@ fn load_summary(
                 let held = |v: &str| holds(r, &cs.source_anchor, v);
                 let callee = edge
                     .edge()
-                    .and_then(|e| e.to.as_deref())
-                    .and_then(|to| ctx.routine_by_id.get(to))
+                    .and_then(|e| match &e.target {
+                        CallTarget::One(to) => ctx.routine_by_id.get(to.as_str()),
+                        // `SiteEdges` holds edges with one target only.
+                        CallTarget::OneOf { .. } | CallTarget::NotKnown => None,
+                    })
                     .filter(|c| usable(c));
                 // Platform methods only when no user routine took the call (as
                 // `call_site_loads`).
@@ -1567,7 +1591,8 @@ fn load_summary(
 /// callees. Every uncertainty (unresolved callee, missing body, by-value
 /// binding, unresolved binding, unknown parameter) returns `false` — the
 /// detectors keep firing; so does a call whose caller's calls the model does not keep
-/// (ENG-835: `NotKept` is an unknown callee).
+/// (ENG-835: `NotKept` is an unknown callee). Only a call of which the build chooses the overload
+/// returns `true` for the record it names (ENG-1243).
 fn callee_applies_op_to_by_var_arg(
     ctx: &DetectorContext,
     routine: &ModelRoutine,
@@ -1575,11 +1600,18 @@ fn callee_applies_op_to_by_var_arg(
     var_lc: &str,
     param_check: impl Fn(&ModelRoutine, &str) -> bool,
 ) -> bool {
-    let Some(edge) = ctx.site_edges.get(routine, cs).edge() else {
+    let edge = ctx.site_edges.get(routine, cs);
+    if matches!(edge, SiteEdge::ByBuild) {
+        // ENG-1243: one of the overloads may do it, so the finding is not certain.
+        return call_names(cs).any(|n| n == var_lc);
+    }
+    let Some(edge) = edge.edge() else {
         return false;
     };
-    let Some(to) = edge.to.as_deref() else {
-        return false;
+    let to = match &edge.target {
+        CallTarget::One(to) => to.as_str(),
+        // `SiteEdges` holds edges with one target only.
+        CallTarget::OneOf { .. } | CallTarget::NotKnown => return false,
     };
     let Some(callee) = ctx.routine_by_id.get(to) else {
         return false;
@@ -1794,9 +1826,11 @@ fn call_filter_event<'a>(
 /// shares a builtin's name, as a table's `SetRecFilter(Enable: Boolean)`), so it
 /// is not the builtin.
 fn calls_a_model_routine(edge: SiteEdge<'_>, ctx: &DetectorContext) -> bool {
-    edge.edge()
-        .and_then(|e| e.to.as_deref())
-        .is_some_and(|to| ctx.routine_by_id.contains_key(to))
+    edge.edge().is_some_and(|e| match &e.target {
+        CallTarget::One(to) => ctx.routine_by_id.contains_key(to.as_str()),
+        // `SiteEdges` holds edges with one target only.
+        CallTarget::OneOf { .. } | CallTarget::NotKnown => false,
+    })
 }
 
 /// ENG-835: a filter event of a call whose callee is unknown (the model does not keep the
@@ -1979,11 +2013,13 @@ fn filter_state(
             // ENG-835: with an unknown callee every name counts (an event there only ever
             // moves toward "may clear", so ENG-347's `with X do` caveat does not apply).
             PCallee::Bare { name } if implicit_self => {
-                call_filter_event(name, cs, true, edge.not_kept())
+                call_filter_event(name, cs, true, edge.callee_unknown())
             }
             _ => return None,
         };
         let ev = match edge {
+            // ENG-1243: a procedure in every build, as `calls_a_model_routine` below.
+            SiteEdge::ByBuild => return None,
             SiteEdge::NotKept => unknown_callee_filter_event(ev, routine, cs, ctx, depth)?,
             edge if calls_a_model_routine(edge, ctx) => return None,
             _ => ev?,
@@ -2084,7 +2120,7 @@ fn copy_source_may_filter(
 ///
 /// Anything uncertain (unresolved callee, by-value binding, different
 /// variable, non-filtering callee, call after the op) returns `false` —
-/// d33 keeps firing.
+/// d33 keeps firing. The exception is `callee_applies_op_to_by_var_arg`'s.
 pub(crate) fn record_filtered_by_call_before(
     routine: &ModelRoutine,
     ctx: &DetectorContext,

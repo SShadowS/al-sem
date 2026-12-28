@@ -101,7 +101,11 @@ struct World {
 
 fn world(form: Form) -> World {
     let (ws, tmp) = workspace(form);
-    let inputs = Arc::new(WorkspaceInputs::read(&ws, &Default::default()));
+    world_of(&ws, tmp)
+}
+
+fn world_of(ws: &Path, tmp: Option<tempfile::TempDir>) -> World {
+    let inputs = Arc::new(WorkspaceInputs::read(ws, &Default::default()));
     let view = query_view(&inputs, false).expect("view");
     let substrate = QuerySubstrate::of(&view);
     let model = substrate.resolved();
@@ -130,7 +134,7 @@ fn world(form: Form) -> World {
     .expect("program");
     let g = sited_from_program(&program, &|| false).expect("not cancelled");
     let roots = g.nodes_with_stable_id(&target.stable_routine_id);
-    assert!(!roots.is_empty(), "{form:?}: the root has a node");
+    assert!(!roots.is_empty(), "{ws:?}: the root has a node");
     let answer = callers_through_dependency(&g, &roots, &WalkOptions::known_calls());
     World {
         g,
@@ -316,6 +320,53 @@ fn source_folder_dependency() {
 #[test]
 fn package_dependency() {
     check_form(Form::Package);
+}
+
+/// ENG-1243: a caller that reaches the root over an overload the build chooses is listed, and that
+/// hop alone says `possible`.
+///
+/// DISCRIMINATION: with `by_build` always false in `Hop`, no hop says so.
+#[test]
+fn a_hop_over_an_overload_that_the_build_chooses_says_possible() {
+    let t = tempfile::tempdir().unwrap();
+    for dir in ["ws/src", "dep/src"] {
+        std::fs::create_dir_all(t.path().join(dir)).unwrap();
+    }
+    for f in [
+        "ws/app.json",
+        "ws/al-sem.dependencies.json",
+        "ws/src/Callers.al",
+        "dep/app.json",
+        "dep/src/Engine.al",
+        "dep/src/Workflow.al",
+    ] {
+        std::fs::copy(fixture().join(f), t.path().join(f)).unwrap();
+    }
+    std::fs::write(
+        t.path().join("dep/src/Chooser.al"),
+        "table 52990 \"CF Crate\" { fields { field(1; K; Integer) { } }\n#if OLD\nprocedure Count(): Text \
+         begin end;\n#endif\n}\ncodeunit 52991 \"CF Chooser\" {\nprocedure Choose() var C: Record \"CF \
+         Crate\"; begin Weigh(C.Count()); end;\nlocal procedure Weigh(T: Text) var E: Codeunit \"CF \
+         Engine\"; begin E.Process(); end;\nlocal procedure Weigh(N: Integer) begin end; }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        t.path().join("ws/src/Chosen.al"),
+        "codeunit 52890 \"CF Asker\" { procedure Ask() var C: Codeunit \"CF Chooser\"; begin C.Choose(); \
+         end; }\n",
+    )
+    .unwrap();
+    let ws = t.path().join("ws");
+    let w = world_of(&ws, Some(t));
+    let marks = |name: &str| -> Vec<bool> {
+        let hops = &caller(&w, name).hops;
+        hops.iter().map(|h| h.by_build).collect()
+    };
+    let asked = marks("Codeunit 52890::ask");
+    assert_eq!(asked[..3], [false, true, false], "{asked:?}");
+    assert!(asked[3..].iter().all(|m| !m), "{asked:?}");
+    // The control: the same engine without such a call.
+    assert!(marks("Codeunit 52804::start").iter().all(|m| !m));
 }
 
 /// Round-2 r2 §2.1 step 2: impact reads its tier from R0's `Tier` and

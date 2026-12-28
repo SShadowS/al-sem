@@ -317,7 +317,8 @@ pub struct WalkOptions<'a> {
     pub follow_open: bool,
     /// ENG-1222: follow a call that isn't decided into the own procedure it may run
     /// ([`SitedGraph::is_possible_call`]). Only for a reader that marks such a step: to any other the
-    /// step looks certain.
+    /// step looks certain. A call of which the build chooses the target
+    /// ([`SitedGraph::is_by_build_call`]) is followed either way: `false` makes its tier `OnlyOpen`.
     pub follow_possible: bool,
     /// No app outside the program depends on these apps: report no external
     /// callers.
@@ -486,13 +487,21 @@ pub(super) fn tier_at(g: &SitedGraph, node: NodeIx, tier: Tier, open: bool) -> T
     tier.max(here)
 }
 
-/// The tier of the state a walk reaches backwards over `site` from a state
+/// The tier of the state a walk that marks possible calls
+/// ([`WalkOptions::with_possible_calls`]) reaches backwards over `site` from a state
 /// of tier `tier`: the walk's own rule, for a visitor that needs the tier of
 /// a state in [`ConeVisitor::step`] (before the walk builds it).
 #[must_use]
 pub fn tier_over(g: &SitedGraph, site: SiteIx, tier: Tier) -> Tier {
-    let st = &g.sites()[site as usize];
-    tier_at(g, st.from, tier, st.conf == super::project::Conf::Open)
+    let from = g.sites()[site as usize].from;
+    tier_at(g, from, tier, is_open(g, site, true))
+}
+
+/// Whether a step over `site` makes a way `OnlyOpen`. Not a call of which the build chooses the
+/// target (ENG-1243) where the walk's reader marks it as possible.
+fn is_open(g: &SitedGraph, site: SiteIx, marks_possible: bool) -> bool {
+    g.sites()[site as usize].conf == super::project::Conf::Open
+        && !(marks_possible && g.is_by_build_call(site))
 }
 
 /// One root's streaming walk: the visitor keeps what it needs; `scratch` is
@@ -562,7 +571,7 @@ pub fn walk_multi(
                 let Some(ext) = v.step(g, s, site) else {
                     continue;
                 };
-                let n = state_over(g, s, site, ext, guard);
+                let n = state_over(g, s, site, ext, guard, opts);
                 if g.is_action_run(site) && scratch.action_entries.insert(n) {
                     v.entry(root, n.node, &[EntryKind::PageAction], n, hops + 1);
                 }
@@ -627,7 +636,7 @@ pub(super) fn site_guard(
     if st.conf == super::project::Conf::Open && !opts.follow_open {
         return None;
     }
-    if !opts.follow_possible && g.is_possible_call(site) {
+    if !opts.follow_possible && g.has_hub_beside(site) {
         return None;
     }
     match st.via() {
@@ -645,11 +654,12 @@ pub(super) fn state_over(
     site: SiteIx,
     ext: u8,
     guard: u8,
+    opts: &WalkOptions<'_>,
 ) -> WalkState {
     let st = &g.sites()[site as usize];
     WalkState {
         node: st.from,
-        tier: tier_at(g, st.from, s.tier, st.conf == super::project::Conf::Open),
+        tier: tier_at(g, st.from, s.tier, is_open(g, site, opts.follow_possible)),
         crossed_event: s.crossed_event || st.boundary == Boundary::EventDispatch,
         ext,
         guard,
@@ -982,7 +992,11 @@ pub fn run_reaches_trigger(
 #[must_use]
 pub fn is_code_call_site(g: &SitedGraph, s: SiteIx) -> bool {
     let site = &g.sites()[s as usize];
-    if site.conf == super::project::Conf::Open || g.flags(site.from) & flag::HUB != 0 {
+    // ENG-1243: a call of which the build chooses the target is one, as one into an ambiguous
+    // overload is.
+    if (site.conf == super::project::Conf::Open && !g.is_by_build_call(s))
+        || g.flags(site.from) & flag::HUB != 0
+    {
         return false;
     }
     match site.boundary {

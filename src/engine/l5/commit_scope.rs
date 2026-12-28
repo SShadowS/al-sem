@@ -70,6 +70,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use crate::engine::l5::snapshot::SnapshotGraphEdge;
+use crate::program::model::calls::CallTarget;
 use crate::program::model::workspace::{Model, ModelObject, ModelRoutine};
 
 /// The commit runs normally.
@@ -656,7 +657,11 @@ pub(crate) fn object_runs(
         let Some(cs) = sites.get(e.callsite_id.as_str()) else {
             continue;
         };
-        let callee = e.to.as_deref().and_then(|t| by_id.get(t)).copied();
+        let callee = match &e.target {
+            CallTarget::One(t) => by_id.get(t.as_str()).copied(),
+            // No callee to read a `Run` of its own from: the start itself decides below.
+            CallTarget::OneOf { .. } | CallTarget::NotKnown => None,
+        };
         // A call the resolver could not bind (the start or the object's own
         // procedure, B6) is a plain call or a start: `Step::Run` covers both
         // (the scope follows, or MAY not), so no definite answer rests on

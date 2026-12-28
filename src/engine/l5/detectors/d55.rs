@@ -19,6 +19,7 @@ use crate::engine::l5::finding::{
 };
 use crate::engine::l5::registry::{DetectorError, DetectorOutput, DetectorStats};
 use crate::program::body::features::PLoop;
+use crate::program::model::calls::CallTarget;
 use crate::program::model::workspace::Model;
 
 pub(crate) const DETECTOR: &str = "d55-event-publish-in-loop";
@@ -63,8 +64,10 @@ pub fn detect_d55(
             let Some(edge) = ctx.site_edges.get(routine, cs).edge() else {
                 continue;
             };
-            let Some(to) = edge.to.as_deref() else {
-                continue;
+            let to = match &edge.target {
+                CallTarget::One(to) => to.as_str(),
+                // `SiteEdges` holds edges with one target only.
+                CallTarget::OneOf { .. } | CallTarget::NotKnown => continue,
             };
             let Some(callee) = ctx.routine_by_id.get(to) else {
                 continue;
@@ -237,7 +240,7 @@ mod tests {
         let routines = vec![caller, routine("pub", "event-publisher")];
         let edge = |cs: &str| {
             let mut e = CallEdge::base(RoutineIx(0), "caller", cs, &format!("{cs}/op"));
-            e.to = Some("pub".to_string());
+            e.set_one("pub");
             e
         };
         let art = DetectorArtifacts {

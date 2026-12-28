@@ -109,7 +109,8 @@
 //! never resolution-outcome-relevant), `tier` (structurally invariant per
 //! file), every ABI-only `RoutineNode` field (always absent for a source
 //! file), `abi_overload_collapsed`/`source_overload_aliased` (derived,
-//! redundant with `params`), and "enum values" (verified NOT a real resolver
+//! redundant with `params`), `returns_vary` (derived from the copies' return
+//! types), and "enum values" (verified NOT a real resolver
 //! read — audit §2.3). `RoutineNode::source_unit` (issue #103) is excluded
 //! too: it is a per-build file index, always `None` out of `extract_nodes`.
 //! `RoutineNode::publisher_isolated` is excluded as well: no resolution and

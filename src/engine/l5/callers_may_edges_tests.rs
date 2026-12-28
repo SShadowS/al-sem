@@ -245,6 +245,54 @@ fn a_write_in_a_subscriber_that_may_leave_at_once_is_no_sure_pending_write() {
     check(&cases, cu);
 }
 
+/// ENG-1243: `Mixed` writes the log over an event that a temporary record leaves, and over a call of which
+/// the build chooses the overload. Neither way is sure, so the write is not.
+///
+/// Discrimination: without `is_by_build_call` in `finds_sure_write` the last case is `yes`.
+#[test]
+fn a_write_behind_a_call_that_the_build_decides_is_no_sure_pending_write() {
+    // Before the call, and in another subscriber of the event that runs the target.
+    let before =
+        "procedure Fill(var Rows: Record \"M Row\" temporary) begin Mixed(Rows); Target(); end;";
+    let on = "[EventSubscriber(ObjectType::Codeunit, Codeunit::\"M C\", 'Sent', '', false, false)] local procedure";
+    let beside = format!(
+        "procedure Fill(var Rows: Record \"M Row\" temporary) begin Sent(Rows); end; \
+         [InternalEvent(false)] local procedure Sent(var Rows: Record \"M Row\" temporary) begin end; \
+         {on} One(var Rows: Record \"M Row\" temporary) begin Target(); end; \
+         {on} Two(var Rows: Record \"M Row\" temporary) begin Mixed(Rows); end;"
+    );
+    let code = |count: &str, fill: &str| {
+        format!(
+            "table 50120 \"M Crate\" {{ fields {{ field(1; K; Integer) {{ }} }} {count} }}\n{}",
+            cu(&format!(
+                "procedure Go() var Rows: Record \"M Row\" temporary; begin Fill(Rows); end; \
+                 {fill} \
+                 procedure Mixed(var Rows: Record \"M Row\" temporary) var C: Record \"M Crate\"; begin Rows.DeleteAll(); Show(C.Count()); end; \
+                 local procedure Show(T: Text) var L: Record \"M Log\"; begin L.Insert(); end; \
+                 local procedure Show(N: Integer) begin end; \
+                 local procedure Target() begin end;"
+            ))
+        )
+    };
+    let every = "procedure Count(): Text begin end;";
+    let one = format!("\n#if OLD\n    {every}\n#endif\n");
+    for fill in [before, &beside] {
+        // In the second the overload that writes runs in every build.
+        for (expected, count) in [("unknown", one.as_str()), ("yes", every)] {
+            let (answer, text) = ask(&code(count, fill), "M C::Target", PENDING);
+            assert_eq!(answer, expected, "{count}\n{fill}:\n{text}");
+        }
+    }
+    // Unknown code is not looked for behind a checked run, so here only the search itself decides. Exact
+    // would be `no`: such a run commits or rolls back its own writes (ENG-475). It must not be `yes`.
+    let run = "procedure Fill(var Rows: Record \"M Row\" temporary) begin Helper(); Target(); end; \
+               local procedure Helper() begin if Codeunit.Run(Codeunit::\"M Runner\") then; end;";
+    let runner = "codeunit 50121 \"M Runner\" { trigger OnRun() var Rows: Record \"M Row\" temporary; C: Codeunit \"M C\"; begin C.Mixed(Rows); end; }";
+    let source = format!("{}{runner}\n", code(&one, run));
+    let (answer, text) = ask(&source, "M C::Target", PENDING);
+    assert_eq!(answer, "unknown", "behind a checked run:\n{text}");
+}
+
 /// The caller above the event: its write, trap or background start counts only where the event surely
 /// runs the code, on some way.
 ///

@@ -378,6 +378,29 @@ pub fn record_builtin_return_kind(
     }
 }
 
+/// The type keyword of what a record's platform method returns, where it is known.
+///
+/// `Count`/`CountApprox` and `FieldNo` return an Integer (MS Learn,
+/// methods-auto/record), which [`record_builtin_return_kind`]'s generic `Scalar` does not
+/// say: Base Application's `AddAllowedTable(Database::"…",
+/// Log.FieldNo(SystemCreatedAt))` over `(Integer, Integer)` /
+/// `(Integer, JsonArray)` stayed ambiguous.
+pub(crate) fn record_builtin_return_keyword(member_lc: &str, arity: usize) -> Option<&'static str> {
+    if matches!(
+        (member_lc, arity),
+        ("count" | "countapprox", 0) | ("fieldno", 1)
+    ) {
+        return Some("integer");
+    }
+    match record_builtin_return_kind(member_lc, true, arity)? {
+        FrameworkKind::RecordId => Some("recordid"),
+        FrameworkKind::Guid => Some("guid"),
+        FrameworkKind::DateTime => Some("datetime"),
+        FrameworkKind::Text => Some("text"),
+        _ => None,
+    }
+}
+
 // ---------------------------------------------------------------------------
 // enum_chain_return_kind — Task 3 (record-field chains)
 // ---------------------------------------------------------------------------

@@ -52,7 +52,7 @@ use crate::engine::l4::inherited_facts::{
 use crate::fxhash::{FxHashMap, FxHashSet};
 use crate::program::body::features::{PAnchor, PCallSite, PCallee, POperationSite, shared_vocab};
 use crate::program::body::operation_order::{OperationOrder, ScopeFrame, apply_operation_order};
-use crate::program::model::calls::CallEdge;
+use crate::program::model::calls::{CallEdge, CallTarget};
 use crate::program::model::events::{EventGraph, EventSymbol};
 use crate::program::model::taxonomy::DispatchKind;
 use crate::program::model::workspace::{Model, ModelRoutine};
@@ -1259,6 +1259,10 @@ pub struct SnapshotCallsiteResolution {
     /// select (`DispatchMeta::publisher_scoped`). Not serialized.
     #[serde(skip)]
     pub publisher_scoped: bool,
+    /// ENG-1243: the build chooses which of `candidates` runs ([`CallTarget::build_chooses`]). `alsem
+    /// diff` reads it. Absent when false.
+    #[serde(rename = "buildChooses", skip_serializing_if = "std::ops::Not::not")]
+    pub build_chooses: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -4173,8 +4177,20 @@ fn derive_callsite_resolutions(
             let mut resolved_edges: Vec<String> =
                 iface.iter().map(|(eid, _)| eid.clone()).collect();
             resolved_edges.sort();
-            let mut candidates: Vec<String> =
-                iface.iter().filter_map(|(_, to)| to.clone()).collect();
+            // ENG-1243: with an implementer's procedures of which the build chooses.
+            let by_build: Vec<String> = (group_edges.iter())
+                .flat_map(|e| match &e.target {
+                    CallTarget::OneOf { ids, .. } => ids.as_slice(),
+                    // Those with one target are in `iface`; no candidate is named otherwise.
+                    CallTarget::One(_) | CallTarget::NotKnown => &[],
+                })
+                .map(|id| stable_routine_id(id, map))
+                .collect();
+            let undecided = !by_build.is_empty();
+            let mut candidates: Vec<String> = (iface.iter())
+                .filter_map(|(_, to)| to.clone())
+                .chain(by_build)
+                .collect();
             candidates.sort();
             let unresolved = representative
                 .dispatch_meta
@@ -4182,7 +4198,7 @@ fn derive_callsite_resolutions(
                 .map(|dm| dm.unresolved_impls.clone())
                 .unwrap_or_default();
             // #264: closed in every row (the combined graph's rule too).
-            let closed = closed_sites.contains(callsite_key.as_str());
+            let closed = !undecided && closed_sites.contains(callsite_key.as_str());
             out.push(SnapshotCallsiteResolution {
                 callsite_id: callsite_key.clone(),
                 from,
@@ -4215,15 +4231,18 @@ fn derive_callsite_resolutions(
                     .dispatch_meta
                     .as_ref()
                     .is_some_and(|dm| dm.publisher_scoped),
+                build_chooses: group_edges.iter().any(|e| e.target.build_chooses()),
             });
             continue;
         }
 
         // D6: every target a body-less dependency row.
         let into_unfetched = base.bodyless_dependency.is_some_and(|b| {
-            group_edges
-                .iter()
-                .all(|e| e.to.as_deref().is_some_and(|t| b.contains(t)))
+            group_edges.iter().all(|e| match &e.target {
+                CallTarget::One(t) => b.contains(t.as_str()),
+                // Such a row has a status of its own (`classify_resolution`).
+                CallTarget::OneOf { .. } | CallTarget::NotKnown => false,
+            })
         });
         out.push(classify_resolution(
             representative,
@@ -4278,6 +4297,7 @@ fn derive_callsite_resolutions(
             result_consumed: None,
             under_asserterror: None,
             publisher_scoped: false,
+            build_chooses: false,
         });
     }
 
@@ -4319,6 +4339,7 @@ fn classify_resolution(
             result_consumed,
             under_asserterror: ua,
             publisher_scoped: false,
+            build_chooses: ce.target.build_chooses(),
         }
     };
 
@@ -4338,13 +4359,11 @@ fn classify_resolution(
             base_row(status, edges, None)
         }
         "ambiguous" => {
-            let mut cands: Vec<String> = ce
-                .candidates
-                .clone()
-                .unwrap_or_default()
-                .iter()
-                .map(|id| stable_routine_id(id, map))
-                .collect();
+            let ids: &[String] = match &ce.target {
+                CallTarget::OneOf { ids, .. } => ids,
+                CallTarget::One(_) | CallTarget::NotKnown => &[],
+            };
+            let mut cands: Vec<String> = ids.iter().map(|id| stable_routine_id(id, map)).collect();
             cands.sort();
             base_row(
                 "ambiguous",
@@ -4352,21 +4371,7 @@ fn classify_resolution(
                 if cands.is_empty() { None } else { Some(cands) },
             )
         }
-        "member-not-found" => {
-            let mut cands: Vec<String> = ce
-                .candidates
-                .clone()
-                .unwrap_or_default()
-                .iter()
-                .map(|id| stable_routine_id(id, map))
-                .collect();
-            cands.sort();
-            base_row(
-                "unresolved-member",
-                Vec::new(),
-                if cands.is_empty() { None } else { Some(cands) },
-            )
-        }
+        "member-not-found" => base_row("unresolved-member", Vec::new(), None),
         "external-target" => base_row("external", Vec::new(), None),
         "opaque" => base_row("unfetched-dependency", Vec::new(), None),
         "builtin" => base_row("builtin", Vec::new(), None),
@@ -4814,7 +4819,7 @@ mod builtin_site_tests {
         let rows = vec![r];
         let edge = |cs: &str, to: Option<&str>, res: Resolution, kind: DispatchKind| {
             let mut e = CallEdge::base(RoutineIx(0), "dep", cs, "");
-            e.to = to.map(str::to_string);
+            to.into_iter().for_each(|to| e.set_one(to));
             e.resolution = res;
             e.dispatch_kind = kind;
             e

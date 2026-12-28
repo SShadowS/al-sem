@@ -53,7 +53,7 @@ use crate::engine::l5::finding::{
 use crate::program::body::features::{
     JunctionGuards, PAnchor, PCFNNode, PConditionGuard, PConditionReference,
 };
-use crate::program::model::calls::ConfiguredSites;
+use crate::program::model::calls::{CallTarget, ConfiguredSites};
 use crate::program::model::workspace::{Model, ModelRoutine};
 use crate::program::resolve::edge::SourcePos;
 
@@ -355,8 +355,11 @@ fn enumerate_dispatch_sites(
                         .site_edges
                         .get(site.caller, cs)
                         .edge()
-                        .and_then(|e| e.to.as_deref())
-                        .and_then(|to| routine_by_id.get(to));
+                        .and_then(|e| match &e.target {
+                            CallTarget::One(to) => routine_by_id.get(to.as_str()),
+                            // No callee: the variable may be changed.
+                            CallTarget::OneOf { .. } | CallTarget::NotKnown => None,
+                        });
                     let passes_maybe_var =
                         (0..cs.argument_texts.len().max(cs.argument_bindings.len()))
                             .filter(|&i| {

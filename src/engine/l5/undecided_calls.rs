@@ -17,7 +17,7 @@ use al_syntax::{IdentifierFoldExt, fold_identifier};
 use crate::program::body::features::{PCallSite, PCallee};
 use crate::program::body::node_util::strip_quotes;
 use crate::program::body::scope::unescape_al_identifier;
-use crate::program::model::calls::{CallEdge, ExternalTypeRef, UnknownReason};
+use crate::program::model::calls::{CallEdge, CallTarget, ExternalTypeRef, UnknownReason};
 use crate::program::model::taxonomy::{DispatchKind, Resolution};
 use crate::program::model::workspace::{Model, ModelObject, ModelRoutine};
 use crate::program::node_extract::ObjectRef;
@@ -29,6 +29,8 @@ pub(crate) struct UndecidedCalls<'a> {
     undecided: HashMap<&'a str, Vec<&'a CallEdge>>,
     /// A folded name -> each such call that names it, and each call whose `#if` does, with the caller's row.
     by_name: HashMap<String, Vec<(&'a ModelRoutine, &'a PCallSite)>>,
+    /// ENG-1243: the overloads of each call that may mean one of several.
+    one_of_several: HashSet<&'a str>,
 }
 
 /// The page or report of another app that the call of `e` is made on.
@@ -62,7 +64,10 @@ impl<'a> UndecidedCalls<'a> {
             // call's own.
             Resolution::Unknown(_) => e.dispatch_kind != DispatchKind::ImplicitTrigger,
             // ENG-1222: every procedure it may run may be absent from the build.
-            Resolution::Ambiguous => e.candidates.as_ref().is_none_or(Vec::is_empty),
+            Resolution::Ambiguous => match &e.target {
+                CallTarget::OneOf { ids, .. } => ids.is_empty(),
+                CallTarget::One(_) | CallTarget::NotKnown => true,
+            },
             _ => page_or_report(e).is_some() && !found.contains(e.callsite_id.as_str()),
         });
         let mut undecided: HashMap<&str, Vec<&CallEdge>> = HashMap::new();
@@ -89,10 +94,18 @@ impl<'a> UndecidedCalls<'a> {
                 }
             }
         }
+        let one_of_several = (model.calls.kept_edges().iter())
+            .flat_map(|e| match &e.target {
+                CallTarget::OneOf { ids, .. } => ids.as_slice(),
+                CallTarget::One(_) | CallTarget::NotKnown => &[],
+            })
+            .map(String::as_str)
+            .collect();
         Self {
             model,
             undecided,
             by_name,
+            one_of_several,
         }
     }
 
@@ -109,9 +122,9 @@ impl<'a> UndecidedCalls<'a> {
             .filter(move |(from, cs)| self.fits(from, cs, to))
     }
 
-    /// Whether an undecided call may run `to`.
+    /// Whether an undecided call may run `to`, or one that means one of several overloads.
     pub(crate) fn may_call(&self, to: &ModelRoutine) -> bool {
-        self.to(to).next().is_some()
+        self.one_of_several.contains(to.id.as_str()) || self.to(to).next().is_some()
     }
 
     /// Whether the call `cs` in `from`, which names `to`, can be one to it: by the object it can name

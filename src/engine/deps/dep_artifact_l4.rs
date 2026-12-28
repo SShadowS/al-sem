@@ -50,6 +50,7 @@ use crate::engine::deps::app_package_zip::app_zip_bytes;
 use crate::engine::l4::capability_cone::direct_facts_for_routine;
 use crate::program::attributes::{AttributeInfo, has_attribute};
 use crate::program::body::operation_order::apply_operation_order;
+use crate::program::model::calls::CallTarget;
 use crate::program::model::events::EventSymbol;
 use crate::program::model::taxonomy::{DispatchKind, Resolution};
 use crate::program::model::workspace::ModelRoutine;
@@ -349,8 +350,10 @@ fn artifact_from_model(
     let mut seen_pairs: HashSet<(String, String)> = HashSet::new();
     let mut intra_app_call_edges: Vec<DepCallEdge> = Vec::new();
     for ce in calls {
-        let Some(to) = &ce.to else {
-            continue;
+        let to = match &ce.target {
+            CallTarget::One(to) => to,
+            // The artifact lists only edges that name one routine.
+            CallTarget::OneOf { .. } | CallTarget::NotKnown => continue,
         };
         if !own_routine_ids.contains(&ce.from) || !own_routine_ids.contains(to) {
             continue;

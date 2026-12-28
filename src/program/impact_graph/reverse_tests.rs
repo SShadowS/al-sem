@@ -438,6 +438,57 @@ fn internal_routines_are_external_only_with_a_friend() {
     );
 }
 
+/// ENG-1243: a call of which the build chooses the target is neither lost nor certain, in each reader
+/// of the graph: a walk that marks no possible call reaches the caller as `OnlyOpen`, one that does by
+/// its own tier; it is a code call; and as a raiser of its target it is not exact.
+///
+/// DISCRIMINATION: `is_by_build_call` always `false` loses the code call; without `is_open`'s test of
+/// it the marking walk says `OnlyOpen`; with `Conf::OverApprox` for it in `project.rs`, the other says
+/// `Local`.
+#[test]
+fn a_call_of_which_the_build_chooses_the_target_is_neither_lost_nor_certain() {
+    use crate::program::resolve::edge::{Condition, Evidence, Route, RouteTarget, Witness};
+    let mut w = World::default();
+    let a = w.app("W");
+    let cu = w.obj(a, ObjectKind::Codeunit, 1, "Cu", TrustTier::Workspace);
+    let [say, caller, above] = ["Say", "Caller", "Above"].map(|n| w.rtn(&cu, n));
+    let route = Route {
+        target: RouteTarget::Routine(say.clone()),
+        evidence: Evidence::Source,
+        conditions: vec![Condition::SomeBuilds],
+        witness: Witness::None,
+        receiver_tier: None,
+    };
+    w.edge(
+        &caller,
+        EdgeKind::Call,
+        DispatchShape::OverloadByBuild,
+        vec![route],
+        1,
+    );
+    w.call(&above, &caller, 2);
+    let g = sited_of(&w, a, &[]);
+    let say = node(&g, &say);
+    for (opts, tier) in [
+        (WalkOptions::known_calls(), Tier::OnlyOpen),
+        (WalkOptions::with_possible_calls(), Tier::Local),
+    ] {
+        let rec = walk(&g, &[say], &opts);
+        for r in [&caller, &above] {
+            let states = rec.of(node(&g, r));
+            assert_eq!(states.len(), 1, "{states:?}");
+            assert_eq!(states[0].0.tier, tier, "{states:?}");
+        }
+    }
+    let [site] = g.sites_into(say) else {
+        panic!("one site into `Say`");
+    };
+    assert!(is_code_call_site(&g, *site));
+    assert_eq!(tier_over(&g, *site, Tier::Local), Tier::Local);
+    let raisers = crate::engine::test_select::events::raise_callers(&g, &[say]);
+    assert_eq!(raisers, [(node(&g, &caller), false)].into());
+}
+
 /// Counts the states each root label gets.
 #[derive(Default)]
 struct PerRoot(std::collections::HashMap<u32, usize>, usize);

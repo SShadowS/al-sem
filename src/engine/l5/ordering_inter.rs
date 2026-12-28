@@ -569,7 +569,7 @@ pub struct InterHBEdge {
     pub edge_condition_reasons: Vec<&'static str>,
 }
 
-fn chain_common_prefix_length(a_links: &[CallLink], b_links: &[CallLink]) -> usize {
+pub(crate) fn chain_common_prefix_length(a_links: &[CallLink], b_links: &[CallLink]) -> usize {
     let len = a_links.len().min(b_links.len());
     for i in 0..len {
         let a = &a_links[i];
@@ -2100,6 +2100,7 @@ mod tests {
             result_consumed: None,
             under_asserterror: None,
             publisher_scoped: false,
+            build_chooses: false,
         });
         snap.operation_index.push(SnapshotOperationEvidence {
             operation_id: "opValidate".to_string(),

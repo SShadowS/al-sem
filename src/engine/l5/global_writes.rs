@@ -16,6 +16,7 @@ use crate::engine::l5::snapshot::CapabilitySnapshot;
 use crate::engine::l5::undecided_calls::UndecidedCalls;
 use crate::engine::root_classification::is_setup_trigger;
 use crate::program::body::features::{PAnchor, TempKind, temp_state_suppresses};
+use crate::program::model::calls::CallTarget;
 use crate::program::model::declaring::DeclaringObjects;
 use crate::program::model::global_triggers::{DbOp, GlobalTriggers, OpVerdict, Verdict};
 use crate::program::model::platform_natives::SYSTEM_APP;
@@ -242,10 +243,12 @@ fn runs_only_in_setup(model: &Model, root: &str) -> bool {
             return false;
         }
         let decided = (model.calls.kept_edges().iter())
-            // One of several overloads the call may mean is called too.
-            .filter(|e| {
-                let mut to = (e.to.iter()).chain(e.candidates.iter().flatten());
-                to.any(|to| *to == r.id)
+            .filter(|e| match &e.target {
+                CallTarget::One(to) => *to == r.id,
+                // One of several overloads the call may mean is called too.
+                CallTarget::OneOf { ids, .. } => ids.contains(&r.id),
+                // Asked below, by name.
+                CallTarget::NotKnown => false,
             })
             .map(|e| &routines[e.from_ix.get()]);
         for caller in decided.chain(undecided.to(r).map(|(caller, _)| caller)) {

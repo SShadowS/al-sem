@@ -8,6 +8,7 @@ use std::path::Path;
 
 use crate::symbol_app::write_source_app;
 
+use al_sem::program::model::calls::CallTarget;
 use al_sem::program::node::ObjKey;
 use al_sem::program::resolve::edge::{Evidence, RouteTarget};
 use al_sem::program::resolve::full::build_context;
@@ -357,7 +358,9 @@ fn the_cross_app_model_resolves_dependency_bodies_and_events() {
         .kept_edges()
         .iter()
         .filter_map(|e| {
-            let to = e.to.as_ref()?;
+            let CallTarget::One(to) = &e.target else {
+                return None;
+            };
             Some(format!(
                 "{} -> {} {:?}",
                 routine_label(&m, &e.from),
@@ -424,7 +427,7 @@ fn a_call_into_a_symbol_only_dependency_lands_on_its_model_row() {
     let landed = calls
         .kept_edges()
         .iter()
-        .filter(|e| e.to.as_deref().is_some_and(|t| bodyless.contains(&t)))
+        .filter(|e| matches!(&e.target, CallTarget::One(t) if bodyless.contains(&t.as_str())))
         .count();
     assert!(landed > 0, "no call landed on a symbol-only model row");
 }
@@ -1801,7 +1804,7 @@ fn a_run_of_a_dependency_page_without_entry_trigger_names_the_page() {
                 "{:?} {:?} to={} ext={:?}",
                 e.dispatch_kind,
                 e.resolution,
-                e.to.is_some(),
+                matches!(e.target, CallTarget::One(_)),
                 e.external_type_ref
                     .as_ref()
                     .map(|t| (t.kind.as_str(), t.name.as_str()))

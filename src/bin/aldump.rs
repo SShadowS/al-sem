@@ -1302,7 +1302,13 @@ fn caller_diff_cmd(args: &[String]) -> ExitCode {
         let mut dep_called: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
         // ENG-835: a cut model keeps no dependency caller's edges; the JSON says so.
         for e in model.calls.kept_edges() {
-            let (Some(to), Some(from)) = (e.to.as_deref(), by_id.get(e.from.as_str())) else {
+            let to = match &e.target {
+                al_sem::program::model::calls::CallTarget::One(to) => to.as_str(),
+                // The report counts routines with a certain caller.
+                al_sem::program::model::calls::CallTarget::OneOf { .. }
+                | al_sem::program::model::calls::CallTarget::NotKnown => continue,
+            };
+            let Some(from) = by_id.get(e.from.as_str()) else {
                 continue;
             };
             let Some(t) = by_id.get(to) else { continue };

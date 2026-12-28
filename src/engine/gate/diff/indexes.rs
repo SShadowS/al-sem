@@ -5,7 +5,7 @@
 //! snapshot trees (the passes read fields by key). The OLD side is rename-
 //! normalized; the NEW side is keyed verbatim.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use indexmap::IndexMap;
 
@@ -13,7 +13,7 @@ use crate::engine::gate::cbor::CborValue;
 
 use super::passes::is_abi_surface;
 use super::renames::{RenameTable, validate_overlay_against_snapshots};
-use super::{DiffDiagnostic, get_array, get_str, snapshot_array};
+use super::{DiffDiagnostic, Side, get_array, get_str, snapshot_array};
 
 /// Origin tracking for one normalized subject id.
 #[derive(Debug, Clone, Default)]
@@ -81,6 +81,10 @@ pub struct DiffIndexes<'a> {
     pub new_capability_facts_by_subject: IndexMap<String, Vec<&'a CborValue>>,
     pub old_coverage_by_subject: IndexMap<String, &'a CborValue>,
     pub new_coverage_by_subject: IndexMap<String, &'a CborValue>,
+
+    /// ENG-1243: per side, a routine -> the routines it runs in some build only (at any depth).
+    old_by_build: HashMap<String, HashSet<String>>,
+    new_by_build: HashMap<String, HashSet<String>>,
 
     pub rename_diagnostics: Vec<DiffDiagnostic>,
 
@@ -356,9 +360,48 @@ pub fn build_diff_indexes<'a>(
         new_capability_facts_by_subject,
         old_coverage_by_subject,
         new_coverage_by_subject,
+        old_by_build: runs_by_build(old_snap, |id| normalize(id, rename_table)),
+        new_by_build: runs_by_build(new_snap, str::to_string),
         rename_diagnostics,
         rename_table: rename_table.clone(),
     }
+}
+
+/// [`DiffIndexes::old_by_build`] of one snapshot: up from the call sites marked `buildChooses`.
+fn runs_by_build(
+    snap: &CborValue,
+    key_of: impl Fn(&str) -> String,
+) -> HashMap<String, HashSet<String>> {
+    let chosen: Vec<(&str, Vec<&str>)> = (snapshot_array(snap, "callsiteResolutions").iter())
+        .filter(|r| {
+            matches!(r, CborValue::Map(m) if matches!(m.get("buildChooses"), Some(CborValue::Bool(true))))
+        })
+        .filter_map(|r| {
+            let ids = get_array(r, "candidates")?.iter();
+            let ids = ids.filter_map(|c| match c {
+                CborValue::Text(s) => Some(s.as_str()),
+                _ => None,
+            });
+            Some((get_str(r, "from")?, ids.collect()))
+        })
+        .collect();
+    if chosen.is_empty() {
+        return HashMap::new();
+    }
+    let mut callers: HashMap<&str, Vec<&str>> = HashMap::new();
+    for e in snapshot_array(snap, "typedEdges") {
+        if let (Some(from), Some(to)) = (get_str(e, "from"), get_str(e, "to")) {
+            callers.entry(to).or_default().push(from);
+        }
+    }
+    let callers_of = |id: &str| callers.get(id).cloned().unwrap_or_default();
+    let mut out: HashMap<String, HashSet<String>> = HashMap::new();
+    for (routine, runs) in crate::program::model::calls::runs_by_build(&chosen, callers_of) {
+        // Two old ids may have one new name.
+        let runs = runs.into_iter().map(&key_of);
+        out.entry(key_of(routine)).or_default().extend(runs);
+    }
+    out
 }
 
 /// Read `identities.<field>` as an array slice (empty when absent).
@@ -373,6 +416,25 @@ pub(super) fn identities_field<'a>(snap: &'a CborValue, field: &str) -> &'a [Cbo
 }
 
 impl<'a> DiffIndexes<'a> {
+    /// ENG-1243: whether some routine that `routine` runs in some build only, on `side`, has a fact in
+    /// `facts` (that side's) that `is` takes.
+    pub(super) fn some_build_has(
+        &self,
+        side: Side,
+        routine: &str,
+        facts: &IndexMap<String, Vec<&CborValue>>,
+        is: impl Fn(&CborValue) -> bool,
+    ) -> bool {
+        let runs = match side {
+            Side::Old => &self.old_by_build,
+            Side::New => &self.new_by_build,
+        };
+        (runs.get(routine).into_iter().flatten())
+            .filter_map(|id| facts.get(id))
+            .flatten()
+            .any(|f| is(f))
+    }
+
     /// ENG-762: whether `fact` (a capability or permission row of either side) is there only
     /// through a configured dispatch. False when a side does not tell.
     pub(super) fn only_configured(&self, fact: &CborValue) -> bool {

@@ -56,6 +56,7 @@
 use al_sem::engine::l5::detectors::registered_detectors;
 use al_sem::engine::l5::finding::Finding;
 use al_sem::engine::l5::registry::run_detectors;
+use al_sem::program::model::calls::CallTarget;
 use al_sem::program::model::program_calls::assemble_and_resolve_inline_program_default;
 use al_sem::program::model::workspace::Model;
 
@@ -171,8 +172,11 @@ fn force_id_collision(resolved: &mut Model, routine_name: &str, shared_id: &str)
     };
     for e in std::sync::Arc::make_mut(&mut resolved.calls).edges_mut() {
         rekey(&mut e.from);
-        e.to.as_mut().map(rekey);
-        e.candidates.iter_mut().flatten().for_each(rekey);
+        match &mut e.target {
+            CallTarget::One(to) => rekey(to),
+            CallTarget::OneOf { ids, .. } => ids.iter_mut().for_each(rekey),
+            CallTarget::NotKnown => {}
+        }
         rebase_any(&mut e.callsite_id);
         rebase_any(&mut e.operation_id);
     }

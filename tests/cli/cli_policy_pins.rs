@@ -375,6 +375,227 @@ fn only_a_pin_policy_builds_rules() {
     );
 }
 
+/// ENG-1243: writers of `Amount` around calls that may mean one of several overloads. `Count()` has a type
+/// that depends on the build where `COUNT` says so; `Qty * 2` has none for al-sem in any build.
+const UNDECIDED_WRITERS: &str = r#"table 51390 "MT Order" { fields { field(1; K; Integer) { }
+field(2; Status; Option) { OptionMembers = Open,Released; } field(3; Amount; Decimal) { }
+field(4; Price; Decimal) { trigger OnValidate() var P: Codeunit "MT Pins"; begin P.Before(Rec); end; } }
+trigger OnInsert() var P: Codeunit "MT Pins"; begin P.Before(Rec); end;
+procedure Copy(T: Text) begin TestField(Status, Status::Open); end;
+procedure Copy(N: Integer) begin TestField(Status, Status::Open); end;
+COUNT }
+codeunit 51392 "MT Runner" { TableNo = "MT Order"; trigger OnRun() var P: Codeunit "MT Pins"; begin P.Before(Rec); end; }
+report 51393 "MT Report" { dataset { dataitem(D; "MT Order") { trigger OnAfterGetRecord() var P: Codeunit "MT Pins"; begin P.Before(D); end; } } }
+codeunit 51391 "MT Pins" {
+procedure Started(var O: Record "MT Order") begin Codeunit.Run(Codeunit::"MT Runner", O); O.Amount := 1; end;
+procedure Own(var O: Record "MT Order") begin O.Validate(Price, 1); end;
+procedure Fired(var O: Record "MT Order") begin O.Insert(true); O.Amount := 1; end;
+procedure FiredLate(var O: Record "MT Order") begin O.Amount := 1; O.Insert(true); end;
+procedure FiredAbove(var O: Record "MT Order") begin O.Insert(true); FiredBelow(O); end;
+procedure FiredBelow(var O: Record "MT Order") begin O.Amount := 1; end;
+procedure Guarded(var O: Record "MT Order") begin Guard(O, O.Count()); O.Amount := 1; end;
+procedure Beneath(var O: Record "MT Order") begin Before(O); O.Amount := 1; end;
+procedure Behind(var O: Record "MT Order") begin O.Amount := 1; Guard(O, O.Count()); end;
+procedure ToBehind(var O: Record "MT Order") begin Behind(O); end;
+procedure Named(var O: Record "MT Order") begin O.Copy(O.Count()); O.Amount := 1; end;
+procedure Listed(var O: Record "MT Order") begin Upload(O, O.Count()); O.Amount := 1; end;
+procedure Upload(var O: Record "MT Order"; X: Text) begin O.TestField(Status, O.Status::Open); end;
+procedure Upload(var O: Record "MT Order"; X: Integer) begin O.TestField(Status, O.Status::Open); end;
+procedure Halved(var O: Record "MT Order") begin Download(O, O.Count()); O.Amount := 1; end;
+procedure Download(var O: Record "MT Order"; X: Text) begin O.TestField(Status, O.Status::Open); end;
+#if not OLD
+procedure Download(var O: Record "MT Order"; X: Integer) begin O.TestField(Status, O.Status::Open); end;
+#endif
+procedure Reported(var O: Record "MT Order") begin if O.K = 1 then Report.Run(Report::"MT Report", false, false, O); O.Amount := 1; end;
+procedure OtherArm(var O: Record "MT Order") begin case O.K of 1: Guard(O, O.Count()); 2: O.Amount := 1; end; end;
+procedure OwnArm(var O: Record "MT Order") begin if O.K = 1 then begin Guard(O, O.Count()); O.Amount := 1; end; end;
+procedure Skipped(var O: Record "MT Order") begin if O.K = 1 then Guard(O, O.Count()); O.Amount := 1; end;
+procedure SkippedBelow(var O: Record "MT Order") begin if O.K = 1 then Before(O); O.Amount := 1; end;
+procedure SkippedFire(var O: Record "MT Order") begin if O.K = 1 then O.Insert(true); O.Amount := 1; end;
+procedure Looped(var O: Record "MT Order") begin while O.K = 1 do Guard(O, O.Count()); O.Amount := 1; end;
+procedure PastExit(var O: Record "MT Order") begin if O.K = 1 then exit; Guard(O, O.Count()); O.Amount := 1; end;
+procedure Idle(var O: Record "MT Order"; Qty: Integer) begin Nothing(Qty * 2); O.Amount := 1; end;
+procedure Over(var O: Record "MT Order") begin Guard(O, O.Count()); Under(O); end;
+procedure Under(var O: Record "MT Order") begin O.Amount := 1; end;
+procedure Before(var O: Record "MT Order") begin Guard(O, O.Count()); end;
+procedure Guard(var O: Record "MT Order"; X: Text) begin O.TestField(Status, O.Status::Open); end;
+procedure Guard(var O: Record "MT Order"; X: Integer) begin O.TestField(Status, O.Status::Open); end;
+procedure Nothing(X: Text) begin end;
+procedure Nothing(X: Integer) begin end;
+procedure ShowAll(var O: Record "MT Order") begin O.TestField(Status, O.Status::Open); Shown(O, O.Count()); end;
+procedure Shown(var O: Record "MT Order"; X: Text) begin O.Amount := 1; end;
+procedure Shown(var O: Record "MT Order"; X: Integer) begin O.Amount := 1; end;
+procedure One(var O: Record "MT Order"; Qty: Integer) begin O.TestField(Status, O.Status::Open);
+  Both(O, 1); Some(O, 1); Checked(O, 1); end;
+procedure Two(var O: Record "MT Order"; Qty: Integer) begin O.TestField(Status, O.Status::Open); Both(O, Qty * 2); end;
+procedure Three(var O: Record "MT Order"; Qty: Integer) begin Some(O, Qty * 2); Bare(O, Qty * 2); Middle(O, Qty * 2); end;
+procedure Four(var O: Record "MT Order") begin Bare(O, 1); end;
+procedure Middle(var O: Record "MT Order"; X: Integer) begin Deep(O); end;
+procedure Middle(var O: Record "MT Order"; X: Text) begin end;
+procedure Both(var O: Record "MT Order"; X: Integer) begin O.Amount := X; end;
+procedure Both(var O: Record "MT Order"; X: Text) begin end;
+procedure Some(var O: Record "MT Order"; X: Integer) begin O.Amount := X; end;
+procedure Some(var O: Record "MT Order"; X: Text) begin end;
+procedure Bare(var O: Record "MT Order"; X: Integer) begin O.Amount := X; end;
+procedure Bare(var O: Record "MT Order"; X: Text) begin end;
+procedure Checked(var O: Record "MT Order"; X: Integer) begin O.Amount := X; end;
+procedure Deep(var O: Record "MT Order") begin O.Amount := 1; end; }
+"#;
+
+/// ENG-1243: a pin decides no writer whose check, or whose own caller, an undecided call leaves open; it looks
+/// one caller up. `Guarded`, `Beneath`, `Under`: the check stands behind an undecided call,
+/// straight, one call down and in the caller. `Own`, `Fired`, `FiredBelow`: it stands in the table's trigger,
+/// which the write itself runs, an `Insert` before it, or one in the caller. `Named`: behind the table's own
+/// procedure of a platform method's name; `Listed`, `Halved`: behind the object's own ones of a platform
+/// function's name, one of them in some builds only (`Halved`). `Started`: in a codeunit's run.
+/// `Shown`: the caller that checks may run either. `Both`, `Some`: one certain caller
+/// checks, and an undecided one does (`Both`) or doesn't. `Deep`: its one caller is itself called
+/// undecidedly. Firm all the same: `Behind` and `FiredLate` (the call or trigger comes after the write, also
+/// seen from `Behind`'s caller),
+/// `OtherArm`, `Skipped`, `SkippedBelow`, `SkippedFire`, `Looped`, `Reported` (a way to the write leaves the
+/// call out, as for a certain check; `OwnArm` and `PastExit` have no such way),
+/// `Idle` (no overload checks),
+/// `Bare` (`Four` calls it for certain, unchecked), `Checked` (its one caller checks).
+///
+/// DISCRIMINATION: with `surely_without` always `true`, each `unknown` is a violation; without `s.doubt`
+/// `Guarded` is; without `reaches_check` `Beneath`; without `undecided_check_before` in `caller_in_doubt`
+/// `Under`; without `doubt.called` `Both` and `Some`; without
+/// `only_by_undecided` `Deep`; with `entered` never set by a certain caller, `Bare` is unknown; with every
+/// undecided call counted as a check, `Idle` is, and without `ends_before`, `Behind`. With calls only in
+/// `undecided_check_before`, `Own` and `Fired` are violations, without `same_site` `Own`; with it for the
+/// caller's call too, `Behind` is unknown. Without `leaf_on_every_path` `OtherArm`, `Skipped`, `SkippedBelow`,
+/// `SkippedFire`, `Looped` and `Reported` are unknown; without `or_platform` `Named` is a violation, and with it
+/// over every record operation `Reported` is unknown. When the undecided site drops its own procedures,
+/// `Listed` and `Halved` are violations.
+#[test]
+fn a_pin_is_firm_only_where_no_undecided_call_decides_it() {
+    let writers = [
+        ("Guarded", "unknown", "passed"),
+        ("Beneath", "unknown", "passed"),
+        ("Under", "unknown", "passed"),
+        ("Own", "unknown", "passed"),
+        ("Fired", "unknown", "passed"),
+        ("FiredBelow", "unknown", "passed"),
+        ("FiredLate", "violated", "violated"),
+        // A certain check in an object's run is no rule of the writer (older).
+        ("Started", "unknown", ""),
+        ("Shown", "unknown", ""),
+        ("Both", "unknown", "unknown"),
+        ("Some", "unknown", "unknown"),
+        ("Deep", "unknown", "unknown"),
+        ("Behind", "violated", "violated"),
+        ("Named", "unknown", "passed"),
+        ("Listed", "unknown", "passed"),
+        ("Halved", "unknown", "passed"),
+        ("Reported", "violated", "violated"),
+        ("OtherArm", "violated", "violated"),
+        ("OwnArm", "unknown", "passed"),
+        ("Skipped", "violated", "violated"),
+        ("SkippedBelow", "violated", "violated"),
+        ("SkippedFire", "violated", "violated"),
+        ("Looped", "violated", "violated"),
+        ("PastExit", "unknown", "passed"),
+        ("Idle", "violated", "violated"),
+        ("Bare", "violated", "violated"),
+        ("Checked", "passed", "passed"),
+    ];
+    let id = |name: &str| format!("pin-{}", name.to_ascii_lowercase());
+    let mut policy = "version: 2\nrules:\n".to_string();
+    for (name, ..) in writers {
+        policy.push_str(&format!(
+            "  - id: {}\n    severity: medium\n    onUnknown: fail-open\n    when:\n      routine.name: {name}\n      \
+             write.table: \"MT Order\"\n      write.field: {}\n    requires:\n{REQUIRES}",
+            id(name),
+            if name == "Own" { "Price" } else { "Amount" }
+        ));
+    }
+    let mut wrong = Vec::new();
+    for (form, count) in [
+        ("every", "procedure Count(): Text begin end;"),
+        (
+            "hidden",
+            "\n#if OLD\n    local procedure Count(): Text begin end;\n#else\n    procedure Count(): Text begin end;\n#endif\n",
+        ),
+        (
+            "missing",
+            "\n#if OLD\n    procedure Count(): Text begin end;\n#endif\n",
+        ),
+    ] {
+        let t = tempfile::tempdir().unwrap();
+        let ws = t.path().join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        let app = r#"{"id":"e1243000-0000-4000-8000-000000000001","name":"MT","publisher":"t","version":"1.0.0.0","runtime":"15.0"}"#;
+        std::fs::write(ws.join("app.json"), app).unwrap();
+        std::fs::write(ws.join("a.al"), UNDECIDED_WRITERS.replace("COUNT", count)).unwrap();
+        std::fs::write(t.path().join("p.yaml"), &policy).unwrap();
+        let (w, p) = (path(&ws), path(&t.path().join("p.yaml")));
+        let (out, err, _) = alsem(&["policy", "check", &w, "--policy", &p, "--format", "json"]);
+        let v: serde_json::Value =
+            serde_json::from_str(&out).unwrap_or_else(|e| panic!("{form}: {e}: {err}"));
+        for (name, by_build, every) in writers {
+            let rules = v["ruleSummaries"].as_array().unwrap();
+            let s = rules.iter().find(|s| s["ruleId"] == id(name)).unwrap();
+            let got = if s["routinesMatched"] != 0 {
+                "violated"
+            } else if s["routinesSkippedUnknown"] != 0 {
+                "unknown"
+            } else {
+                "passed"
+            };
+            let right = if form == "every" { every } else { by_build };
+            // `Shown(Integer)` has no caller in the `every` form.
+            if !right.is_empty() && got != right {
+                wrong.push(format!("{form}, {name}: {got}, right: {right}: {s}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// ENG-1243: d65 reports the writer that surely lacks the rule, not the one that may check over an undecided
+/// call, itself or in the table's trigger (`Fired`); these still count among the writers. `--emit-policy`
+/// names them apart.
+///
+/// DISCRIMINATION: without `surely_without` in d65, `Maybe` and `Fired` are reported too.
+#[test]
+fn d65_leaves_out_a_writer_whose_check_is_undecided() {
+    let mut code = String::from(
+        r#"table 51390 "MT Order" { fields { field(1; K; Integer) { }
+field(2; Status; Option) { OptionMembers = Open,Released; } field(3; Amount; Decimal) { } }
+trigger OnInsert() var S: Codeunit "MT Setters"; begin S.Check(Rec, 1); end; }
+codeunit 51391 "MT Setters" {
+procedure Fired(var O: Record "MT Order") begin O.Insert(true); O.Amount := 1; end;
+procedure Check(var O: Record "MT Order"; Qty: Integer) begin Guard(O, Qty * 2); end;
+procedure Maybe(var O: Record "MT Order"; Qty: Integer) begin Guard(O, Qty * 2); O.Amount := 1; end;
+procedure Never(var O: Record "MT Order") begin O.Amount := 1; end;
+procedure Guard(var O: Record "MT Order"; X: Text) begin O.TestField(Status, O.Status::Open); end;
+procedure Guard(var O: Record "MT Order"; X: Integer) begin O.TestField(Status, O.Status::Open); end;
+"#,
+    );
+    for n in 1..=9 {
+        code.push_str(&format!(
+            "procedure Set{n}(var O: Record \"MT Order\") begin O.TestField(Status, O.Status::Open); O.Amount := {n}; end;\n"
+        ));
+    }
+    code.push('}');
+    let t = tempfile::tempdir().unwrap();
+    let app = r#"{"id":"e1243000-0000-4000-8000-000000000002","name":"MT","publisher":"t","version":"1.0.0.0","runtime":"15.0"}"#;
+    std::fs::write(t.path().join("app.json"), app).unwrap();
+    std::fs::write(t.path().join("a.al"), code).unwrap();
+    let ws = path(t.path());
+    let which = "d65-guard-bypass";
+    let (out, err, _) = alsem(&["analyze", &ws, "--detector", which, "--format", "json"]);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {err}"));
+    let found: Vec<&str> = (v["payload"]["findings"].as_array().unwrap().iter())
+        .map(|f| f["primaryLocation"]["routineName"].as_str().unwrap())
+        .collect();
+    assert_eq!(found, ["Never"], "{v:#}");
+    let policy = emit(t.path(), &[]);
+    let firm = "  # Without it: MT Setters::Never.\n";
+    let open = "  # Not known: MT Setters::Fired, MT Setters::Maybe.\n";
+    assert!(policy.contains(&[firm, open].concat()), "{policy}");
+}
+
 // ---- loader: version 2 and a pin's shape ----
 
 fn load_err(yaml: &str) -> String {

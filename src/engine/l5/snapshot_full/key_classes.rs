@@ -358,6 +358,7 @@ pub const NON_REFERENCE_FIELDS: &[(&str, &[&str])] = &[
             "unresolvedCandidates.reason",
             "resultConsumed",
             "underAsserterror",
+            "buildChooses",
         ],
     ),
     ("analysisGaps", &["kind", "detail", "role"]),
