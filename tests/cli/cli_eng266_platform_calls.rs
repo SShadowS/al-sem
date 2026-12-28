@@ -3301,12 +3301,15 @@ codeunit 50782 "FI Helper"
 "#;
 
 /// ENG-382 review F with a call no `with` can take (ENG-595): the install entry reaches
-/// `Target` only behind an undecided `GuiAllowed` guard, so the unrecognized guard's rule holds:
-/// `yes` with the `unrecognized-guard` blocker and the witness note. Control (no `with`): the
+/// `Target` only behind an undecided `GuiAllowed` guard. ENG-432: if it is the platform's, the install
+/// never gets there, so the answer is `unknown` with the `unrecognized-guard` blocker. Behind the
+/// negated guard it does, so the unrecognized guard's rule holds: `yes` with the blocker and the
+/// witness note. Control (no `with`): the
 /// platform's guard stops the path. ENG-639: the guard sits in a nested `with` (a depth-2
 /// `with` stays Unsure; a card that decides nested withs must move it).
 /// DISCRIMINATION: in `callers_context::eval_gui`, ignore `platform_gui_guards`'s undecided
-/// line (`(_, Some(l))` arm) → no blocker, no note; this fails.
+/// line (`(_, Some(l))` arm) → no blocker, no note at the negated guard; take 0 for `past` there → `yes`
+/// at the other. This fails.
 #[test]
 fn f_an_undecided_gui_allowed_guard_before_a_qualified_call_is_unrecognized() {
     let guid = "e2660000-0000-4000-8000-0000000002f2";
@@ -3329,6 +3332,12 @@ fn f_an_undecided_gui_allowed_guard_before_a_qualified_call_is_unrecognized() {
     let q = "callers-may-run-noninteractive";
     let c = prove(&control, "FI Helper::Target", q);
     assert!(c.stopped().contains("gui-allowed"), "control: {}", c.raw);
+    let m = prove(&ws, "FI Helper::Target", q);
+    assert_eq!(m.answer(), "unknown", "{}", m.raw);
+    assert!(m.blockers().contains("unrecognized-guard"), "{}", m.raw);
+    let c = tempfile::tempdir().unwrap();
+    let negated = F_INSTALL_QUALIFIED.replace("if GuiAllowed", "if not GuiAllowed");
+    let ws = write_ws(c.path(), guid, "FI382Q", &[("f.al", negated.as_str())], "");
     let m = prove(&ws, "FI Helper::Target", q);
     // ENG-382 F: an unrecognized guard's rule (yes + blocker), not a clean yes.
     assert_eq!(m.answer(), "yes", "{}", m.raw);

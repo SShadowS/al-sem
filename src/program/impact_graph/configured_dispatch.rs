@@ -330,7 +330,7 @@ fn each_stmt(file: &AlFile, block: BlockId, out: &mut Vec<StmtId>) {
 }
 
 /// The blocks a statement holds directly.
-fn child_blocks(file: &AlFile, s: StmtId) -> Vec<BlockId> {
+pub(crate) fn child_blocks(file: &AlFile, s: StmtId) -> Vec<BlockId> {
     match &file.ir.stmt(s).kind {
         StmtKind::If {
             then_block,
