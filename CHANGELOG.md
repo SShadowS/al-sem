@@ -1725,6 +1725,12 @@ snapshots carry the file, so a build in one knows its commit.
 - `land` without `TREE_SITTER_AL_PATH` takes the main checkout's `tree-sitter-al`. Before, it looked for one in the gate
   worktree, where there is none, and refused.
 
+### Fixed (TLS-517: a gate script and a build by hand share their output)
+
+- `ci-steps` and `cdo-gate` no longer set `TREE_SITTER_AL_PATH` when the grammar is in the folder that the worktrees
+  share. The build finds that folder itself, and cargo took the new variable for a change: every switch between a script
+  and a build by hand built al-syntax and al-sem again.
+
 ### Security (TLS-514: the privacy scan sees more kinds of names, and pull request texts)
 
 - `scripts/privacy-scan` now also stops on a private procedure name of three words or more, an object name that ends in a
