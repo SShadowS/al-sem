@@ -400,6 +400,71 @@ end;
   - The subscriber of a validate event belongs to another field than the one the code validates.
   - The write stands in a `Codeunit.Run` whose result is checked, one call further down.
 
+### Fixed (ENG-1205: `alsem tests` said "selection complete" though it left out a test)
+
+- A test can reach the changed code over a call that al-sem can't decide: a codeunit that is run by a computed number,
+  for example, or a call on an object of an app that isn't loaded. Or its only way goes through the code of a
+  dependency. By default such tests aren't in the list, and the answer could still say "selection complete". It now
+  gives their number, the kind of way and the first one by name. `--tier all` adds them to the list.
+- So `alsem tests` now says "selection may be incomplete" more often, also where alsem 3.1.0 said "selection complete":
+  it left out these tests without a word.
+- In the JSON, `selectionComplete` is then `false`, and `requiredFallback` has the new reason `tests-left-out`. If it is
+  the only reason, the answer says "selection may be incomplete" and doesn't ask for the whole suite. If there are other
+  reasons, it asks for the whole suite as before and names them all. The exit code stays as it was.
+- Behind such a call there can also be code that a test may start in a way al-sem doesn't see, such as a subscriber to
+  an event that nothing in the loaded code raises. That was left out as well, with `--tier all` too. The answer now asks
+  for the whole suite, with the reason `hidden-callers`. For the same reason `alsem tests --events` can now say "analysis
+  incomplete" for an event that it flagged before.
+- The tests line of `alsem impact` says "selection may be incomplete" too, and names the command that lists the tests. It
+  calls the undecided ways "over a call that is not decided" instead of "via a hub".
+
+### Fixed (ENG-1222: `alsem tests` left out a test behind an object's own procedure and said "selection complete")
+
+- Sometimes al-sem can't decide which procedure a call runs, though the calling object has one of that name itself. That
+  is so for a call such as `Weigh(0)` or `this.Weigh(0)` in an extension when the app that holds its base
+  object is older than an app asks for: the newer version may have a procedure that fits better. It is also so in a page
+  whose record's table is in an app that isn't loaded, and for an own procedure with the name of a record method or
+  of a platform function such as `Upload`. The way over such a call was then followed only with `--tier all`, so a test
+  behind it was missing by default.
+- `alsem tests` and `alsem impact` now also follow the call to the object's own procedures of that name and number of
+  parameters, and in an extension to those of its base and of the other extensions. In a page, a report or a codeunit
+  that works on a record, they follow it to the procedures of that record's table and its extensions too. alsem 3.1.0
+  found most of these tests; the versions after it lost them.
+- Such a step is shown as possible, not as certain. `[possible]` stands before the procedure in a test's path, before a
+  direct caller, and before the nearest test or tested caller. The counts of tests and direct callers say how many are
+  "only possible". Where a test also has a way of known calls in the tiers you ask for, that way is shown, even if it is
+  longer. If its known way goes over a page that the test opens, it counts as "UI navigation", not as "code".
+- Tests that are only possible come last in the list, and `--max-tests` and the nearest test prefer the others.
+- The same order now holds for a way over a hub: if a test has one and also a known way over a page, it counts and
+  shows by the known one. So a test's `relation` can now be "UI navigation" instead of "code", and with it the number of
+  tests "by UI navigation only", the nearest test, and which tests `--max-tests` keeps can change, also without
+  `--tier all`. This adds no test to the full selection and takes none out of it.
+- With `--tier local`, a test that reaches the change over a page of its own app or of a source folder, and by calls only
+  through a dependency, counts as "UI navigation". This now also holds when that page may be read-only and the test
+  reaches the change over a second page too, be it through a dependency or over a call al-sem can't decide. Such a test
+  counted as "code" before.
+- In `alsem impact`, the nearest tested caller is now the best one over all test apps; it was the one of the first test
+  app that had any. The nearest test of a routine is now one through dependency code before one over a hub, and in a very
+  large program the search for a tested caller no longer ends at a test over a hub.
+- `alsem impact` counts what reaches the change only over such a call under "candidates (relation not established)",
+  whose text now says "over a rule edge or an undecided call".
+- New in the JSON, each only where there is such a step:
+  - A test has `pathPossible` (and `codePathPossible`) with the step's index in the path, and `class: "possible"`.
+  - `possible: true` stands in a test's `reaches`, in `nearest`, in a direct caller, in `nearestAncestors` and in
+    `nearestTestedCaller`, which has `nearestTestPossible` too; and in the test rows of the MCP summary. In schemas 1
+    and 2, and so in `alsem impact`, `reaches` is a list of ids: there `reachesOnlyPossible` lists the possible ones.
+  - The number of such tests or callers is `possible` in `result.selection`, in the MCP summary, in a routine's `tests`,
+    in `callers`, and in the reason `tests-left-out`.
+- `alsem tests --events` doesn't follow such a call: the event stays "reached only conditionally (openSite)".
+- The editor no longer calls such an own procedure unused. Its code lens says "references not known", or "1+ references"
+  when there are certain ones too, and `al-call-hierarchy --analyze` doesn't list it as `unused_procedure`.
+- `alsem graph` has such a step again. It looks like an unclear overload: `Direct`, `OverApprox`, condition
+  `ambiguousDispatch`. The `Open` edge to the hub stays.
+- `d14` no longer calls a procedure dead if such a call may run it and every procedure the call may run stands under an
+  `#if`; alsem 3.1.0 didn't either. `d32`, `alsem events contract`, `alsem prove` and `alsem explain` read that rule
+  too, so there an answer that something never happens can become undecided. Otherwise the call stays undecided for
+  them, as before.
+
 ### Fixed (ENG-344: a wrong `no` in what a user's save on a page runs)
 
 - `alsem prove <routine> callers-have-pending-writes`, and the callers part of `alsem explain`, could say `no` for code

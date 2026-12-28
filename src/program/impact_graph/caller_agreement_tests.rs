@@ -108,7 +108,7 @@ fn solve_callers_equal_the_reverse_walk_over_code_call_sites() {
     walk_one(
         &g,
         root,
-        &WalkOptions::default(),
+        &WalkOptions::known_calls(),
         &mut WalkScratch::default(),
         &mut CodeCalls(&mut code),
     );
@@ -116,7 +116,7 @@ fn solve_callers_equal_the_reverse_walk_over_code_call_sites() {
     walk_one(
         &g,
         root,
-        &WalkOptions::default(),
+        &WalkOptions::known_calls(),
         &mut WalkScratch::default(),
         &mut all,
     );
@@ -275,7 +275,7 @@ codeunit 50193 "X Test"
     walk_one(
         &g,
         root,
-        &WalkOptions::default(),
+        &WalkOptions::known_calls(),
         &mut WalkScratch::default(),
         &mut CodeCalls(&mut code),
     );

@@ -78,8 +78,13 @@ fn summary_of_walk(w: &RootWalk) -> Summary {
     let tests = w
         .mine
         .iter()
-        .zip(&w.rel)
-        .map(|(m, r)| (m.0, (m.1, m.2, r.0, r.1, r.2)))
+        .zip(&w.ways)
+        .map(|(m, ways)| {
+            let r = (ways.iter().flatten().flatten())
+                .min_by_key(|w| (w.class(), w.tier(), w.hops()))
+                .expect("a way");
+            (m.0, (m.1, m.2, r.class(), r.tier(), r.hops() as u32))
+        })
         .collect();
     (tests, w.incomplete, w.limited)
 }
@@ -91,13 +96,10 @@ fn summary_of_walk(w: &RootWalk) -> Summary {
 /// of copy A's two test universes and of `tests/fixtures/test-universe`, at the default budget and
 /// at a small one (the limit path). No universe here has `h:any`, so the hub bit never fires and
 /// both walks count the same states (asserted). `TUE2 Hidden` (ProdTest2) is the hidden-channel
-/// shape: an unbound subscriber first reached `onlyOpen` over a dynamic run (3 hops) and later
-/// `local` (5 hops), so a sink that kept the FIRST reach's tier would call `TUE QRunner`'s cone
-/// complete where select's walk does not.
+/// shape: an unbound subscriber reached over a dynamic run and over a decided way.
 ///
-/// Red proof (red-proofs.md, guard 13): the sink keeping a hidden channel's first-reach tier
-/// fails the comparison at the first root whose cone reaches `TUE2 Hidden` both ways (the log:
-/// `TUE Events::OnQ`, whose cone holds `TUE QRunner`'s `OnRun`).
+/// Red proof (ENG-1205): with a sink that leaves out a hidden node reached over an undecided call,
+/// or a select walk that counts none, the comparison fails.
 #[test]
 fn the_shared_event_walk_equals_selects_own_walk() {
     let universes = [
@@ -268,6 +270,18 @@ fn agreement_world() -> (SitedGraph, HashMap<&'static str, Vec<NodeIx>>) {
     let c = w.rtn(&mgt, "C");
     w.call(&r1a, &p1, 1);
     w.call(&c, &p3, 2);
+    // `Maybe` only may call P1 (ENG-1222): no caller that the roots part has to name.
+    use crate::program::resolve::edge::{DispatchShape, EdgeKind, OpenBound};
+    use crate::program::resolve::full::{RareSiteFacts, SiteFacts};
+    let maybe = w.rtn(&mgt, "Maybe");
+    let site = w.edge(&maybe, EdgeKind::Call, DispatchShape::Exact, vec![], 3);
+    w.site_facts.insert(
+        site,
+        SiteFacts::from(RareSiteFacts {
+            open: vec![OpenBound::Own(p1.clone())],
+            ..Default::default()
+        }),
+    );
     let g = sited_of(&w, a, &[]);
     let ix = |r: &crate::program::node::RoutineNodeId| g.routine_node(r).expect("a node");
     let map: HashMap<&'static str, Vec<NodeIx>> = [
@@ -354,6 +368,12 @@ fn agreement_b_wants_one_node_with_a_site() {
     let (g, map) = agreement_world();
     let roots = agreement_roots();
     let parts = [agreement_part(&g, &map, &roots)];
+    let part = parts[0].result.as_ref().unwrap();
+    assert!(
+        g.has_possible_calls(),
+        "precondition: `Maybe` may call `P1`"
+    );
+    assert_eq!(part["publishers"][0]["agreement"], json!([]), "{part:#}");
     assert_eq!(status(&roots, 0, &parts), "no-known-path", "P1");
     assert_eq!(status(&roots, 1, &parts), "analysis-incomplete", "P2");
 }

@@ -277,11 +277,11 @@ fn multi_walk_traces_equal_per_root_walks() {
             roots.len() > 64,
             "{dir}: precondition, more than one word of roots"
         );
-        let seen = assert_traces_equal(&g, &roots, &WalkOptions::default());
+        let seen = assert_traces_equal(&g, &roots, &WalkOptions::known_calls());
         (rejoins, page_actions) = (rejoins + seen.rejoins, page_actions + seen.page_actions);
         let closed = WalkOptions {
             follow_open: false,
-            ..WalkOptions::default()
+            ..WalkOptions::known_calls()
         };
         assert_traces_equal(&g, &roots, &closed);
     }
@@ -328,7 +328,7 @@ fn multi_walk_traces_equal_with_a_table_event_guard() {
         "precondition: the guard is on both sites"
     );
     let roots = vec![vec![sub], vec![plain], vec![sub, plain], vec![plain, sub]];
-    let seen = assert_traces_equal(&g, &roots, &WalkOptions::default());
+    let seen = assert_traces_equal(&g, &roots, &WalkOptions::known_calls());
     assert!(seen.guarded > 0, "precondition: a guarded state is reached");
 }
 
@@ -346,7 +346,7 @@ fn multi_walk_budget_boundaries() {
                 ev: vec![Vec::new(); roots.len()],
                 bits,
             };
-            multi_walk(&g, &roots, &WalkOptions::default(), &mut free)
+            multi_walk(&g, &roots, &WalkOptions::known_calls(), &mut free)
                 .roots
                 .into_iter()
                 .map(|s| s.states)
@@ -363,7 +363,7 @@ fn multi_walk_budget_boundaries() {
     for budget in budgets {
         let opts = WalkOptions {
             state_budget: budget,
-            ..WalkOptions::default()
+            ..WalkOptions::known_calls()
         };
         let seen = assert_traces_equal(&g, &roots, &opts);
         let want = sizes.iter().filter(|&&n| n > budget).count();
@@ -439,13 +439,13 @@ fn multi_walk_traces_equal_on_the_review_focus_worlds() {
         vec![x, x],
         vec![],
     ];
-    let seen = assert_traces_equal(&g, &roots, &WalkOptions::default());
+    let seen = assert_traces_equal(&g, &roots, &WalkOptions::known_calls());
     assert!(seen.rejoins > 0, "precondition: a rejoin");
     assert!(seen.universal > 0, "precondition: the universal hub");
     for budget in 0..12 {
         let opts = WalkOptions {
             state_budget: budget,
-            ..WalkOptions::default()
+            ..WalkOptions::known_calls()
         };
         assert_traces_equal(&g, &roots, &opts);
     }

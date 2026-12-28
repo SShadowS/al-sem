@@ -2267,7 +2267,7 @@ fn through_dependency_card(
     let answer = dep_callers::callers_through_dependency(
         g,
         &roots,
-        &crate::program::impact_graph::reverse::WalkOptions::default(),
+        &crate::program::impact_graph::reverse::WalkOptions::known_calls(),
     );
     // V3 §2.1/§2.2: the one routine display, from the model row, else from
     // the graph node's declared names.

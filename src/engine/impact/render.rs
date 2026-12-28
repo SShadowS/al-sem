@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 use super::compare::Comparison;
 use super::run::TestsOutcome;
 use crate::engine::l5::routine_rollup::{ONLY_CONFIGURED, count_words, plural, thousands};
+use crate::engine::test_select::way::{CALLER, REACH, Way};
 
 /// The schema name and version.
 pub const SCHEMA: &str = "al-sem.impact";
@@ -937,7 +938,8 @@ fn reach_lines(
     );
     if rule + hub > 0 {
         out.push(format!(
-            "{indent}candidates (relation not established): over a rule edge {}, over a hub {}",
+            "{indent}candidates (relation not established): over a rule edge or an undecided call {}, \
+             over a hub {}",
             thousands(rule),
             plural(hub, "ancestor", "ancestors"),
         ));
@@ -1047,36 +1049,37 @@ fn root_tests(t: &TestsOutcome, id: &str) -> Value {
         .map(|r| s(r, "status").to_string())
         .unwrap_or_else(|| "not-analyzed".into());
     let sum = |k: &str| -> usize { per.iter().map(|r| u(&r["tests"], k)).sum() };
-    let nearest = per
-        .iter()
-        .filter(|r| r.get("nearest").is_some())
-        // Round-3 c21: a code test before a UI-navigation one, then tier,
-        // hops; the relation is said.
-        .min_by_key(|r| {
-            (
-                r.get("nearestRelation")
-                    .and_then(Value::as_str)
-                    .is_some_and(|x| x != crate::engine::vocab::RELATION_CODE),
-                s(r, "nearestTier") != "local",
-                u(r, "nearestHops"),
-            )
-        })
-        .map(|r| {
-            let mut n =
-                json!({"test": r["nearest"], "tier": r["nearestTier"], "hops": r["nearestHops"]});
-            if let Some(rel) = r.get("nearestRelation") {
-                n["relation"] = rel.clone();
-            }
-            n
-        });
-    json!({
+    let nearest = crate::engine::test_select::render::nearest_json(&per).map(|(n, _)| n);
+    let mut out = json!({
         "status": status,
         "local": sum("local"),
         "throughDependency": sum("throughDependency"),
         "onlyOpen": sum("onlyOpen"),
         "nearest": nearest,
         "nearestTestedCaller": t.nearest.get(id).cloned(),
-    })
+    });
+    // ENG-1222: how many of them only a possible call gives.
+    if sum("possible") > 0 {
+        out["possible"] = json!(sum("possible"));
+    }
+    out
+}
+
+/// The mark of something that only a possible call leads to (ENG-1222).
+fn possible_mark(possible: &Value) -> &'static str {
+    if possible == true {
+        crate::engine::test_select::render::POSSIBLE
+    } else {
+        ""
+    }
+}
+
+/// `, 2 only possible` for the `possible` count of `v`; empty at 0.
+fn only_possible_clause(v: &Value) -> String {
+    match u(v, "possible") {
+        0 => String::new(),
+        n => format!(", {} only possible", thousands(n)),
+    }
 }
 
 fn tests_clause(rt: &Value) -> String {
@@ -1090,21 +1093,22 @@ fn tests_clause(rt: &Value) -> String {
             "tests: tests with a modeled path (each test is counted under its nearest changed routine; this one's are counted under others)".into()
         }
         "reached" => {
-            let n = &rt["nearest"];
+            let mut n = rt["nearest"].clone();
+            let nearest = Way::take(&mut n, &REACH).map_or_else(String::new, |way| {
+                format!(
+                    "; nearest {}{} ({}, {}, {})",
+                    way.mark(),
+                    s(&n, "test"),
+                    way.tier_word(),
+                    way.class().relation(),
+                    plural(way.hops(), "hop", "hops")
+                )
+            });
             format!(
-                "tests: tests with a modeled path: {} ({} by a local path); nearest {} ({}{}, {})",
+                "tests: tests with a modeled path: {} ({} by a local path{}){nearest}",
                 thousands(total),
                 thousands(u(rt, "local")),
-                s(n, "test"),
-                match s(n, "tier") {
-                    "" => "local",
-                    t => crate::engine::vocab::tier_key(t),
-                },
-                match s(n, "relation") {
-                    "" => String::new(),
-                    r => format!(", {r}"),
-                },
-                plural(u(n, "hops"), "hop", "hops")
+                only_possible_clause(rt),
             )
         }
         "not-in-projection" | "not-loaded" => {
@@ -1116,13 +1120,20 @@ fn tests_clause(rt: &Value) -> String {
             };
             match rt["nearestTestedCaller"].as_object() {
                 Some(_) => {
-                    let n = &rt["nearestTestedCaller"];
+                    let mut n = rt["nearestTestedCaller"].clone();
+                    let by = Way::take(&mut n, &CALLER).map_or_else(String::new, |way| {
+                        format!(
+                            ", reached by {}{} ({})",
+                            way.mark(),
+                            s(&n, "nearestTest"),
+                            plural(way.hops(), "hop", "hops")
+                        )
+                    });
                     format!(
-                        "tests: {st} ({how}, so no test path to it is known); nearest tested caller: {} ({} up), reached by {} ({})",
-                        s(n, "display"),
-                        plural(u(n, "hopsUp"), "hop", "hops"),
-                        s(n, "nearestTest"),
-                        plural(u(n, "nearestTestHops"), "hop", "hops")
+                        "tests: {st} ({how}, so no test path to it is known); nearest tested caller: {}{} ({} up){by}",
+                        possible_mark(&n["possible"]),
+                        s(&n, "display"),
+                        plural(u(&n, "hopsUp"), "hop", "hops"),
                     )
                 }
                 None => format!(
@@ -1695,6 +1706,7 @@ impl View {
                     self.files,
                     &self.tests,
                     &self.delta,
+                    self.opts.surface,
                 ),
                 &self.roots,
             ),
@@ -2038,7 +2050,7 @@ impl View {
                 }
             ),
             Err(e) => format!("tests: not computed — {e}"),
-            Ok(t) => tests_line(t),
+            Ok(t) => tests_line(t, opts.surface),
         });
         // 5. What was not seen: the header's limits and assumptions (§5.2).
         let fold = |shown: usize, cut: bool| -> Option<String> {
@@ -2323,9 +2335,12 @@ fn root_block(r: &Value, opts: RenderOpts, hubs: bool) -> Vec<String> {
                 .into_iter()
                 .flatten()
                 .take(if opts.detail { DETAIL_ITEMS } else { 1 })
-                .map(|f| match f["line"].as_u64() {
-                    Some(l) => format!("{} at {}:{l}", s(f, "display"), s(f, "file")),
-                    None => s(f, "display").to_string(),
+                .map(|f| {
+                    let mark = possible_mark(&f["possible"]);
+                    match f["line"].as_u64() {
+                        Some(l) => format!("{mark}{} at {}:{l}", s(f, "display"), s(f, "file")),
+                        None => format!("{mark}{}", s(f, "display")),
+                    }
                 })
                 .collect();
             // §R2.4 landing change 6: a changed routine that is an entry
@@ -2342,8 +2357,9 @@ fn root_block(r: &Value, opts: RenderOpts, hubs: bool) -> Vec<String> {
             } else {
                 let rest = u(c, "count").saturating_sub(first.len());
                 format!(
-                    "      direct code callers: {} ({}{})",
+                    "      direct code callers: {}{} ({}{})",
                     thousands(u(c, "count")),
+                    only_possible_clause(c),
                     first.join("; "),
                     if rest > 0 {
                         format!("; … +{rest}")
@@ -2578,8 +2594,8 @@ fn before_after_tail(out: &mut Vec<String>, d: &super::run::DeltaOutcome, opts: 
     out.push(format!("  not computed here: {not_computed}"));
 }
 
-/// The tests summary line from the al-sem.tests/1 block.
-fn tests_line(d: &Value) -> String {
+/// The tests summary line from the al-sem.tests/1 block, a next step in `surface`'s words.
+pub(crate) fn tests_line(d: &Value, surface: crate::engine::follow_up::Surface) -> String {
     let apps: Vec<String> = d["scope"]["apps"]
         .as_array()
         .into_iter()
@@ -2616,20 +2632,26 @@ fn tests_line(d: &Value) -> String {
         "all" => ("on any path", Vec::new()),
         "dependency" => (
             "on a local or via-dependency path",
-            vec![("via a hub", u(by, "onlyOpen"))],
+            vec![("over a call that is not decided", u(by, "onlyOpen"), 0)],
         ),
         _ => (
             "on a local path",
             vec![
-                ("via dependency code", u(by, "throughDependency")),
-                ("via a hub", u(by, "onlyOpen")),
+                (
+                    "via dependency code",
+                    u(by, "throughDependency"),
+                    (d["requiredFallback"].as_array().into_iter().flatten())
+                        .map(|f| u(f, "possible"))
+                        .sum(),
+                ),
+                ("over a call that is not decided", u(by, "onlyOpen"), 0),
             ],
         ),
     };
     let picked = d["runFirstTotal"]
         .as_u64()
         .map_or(d["runFirst"].as_array().map_or(0, Vec::len), |n| n as usize);
-    let rest: usize = left_out.iter().map(|(_, n)| n).sum();
+    let rest: usize = left_out.iter().map(|(_, n, _)| n).sum();
     let rest_clause = if rest == 0 {
         String::new()
     } else {
@@ -2645,8 +2667,11 @@ fn tests_line(d: &Value) -> String {
             if rest == 1 { "test has" } else { "tests have" },
             left_out
                 .iter()
-                .filter(|(_, n)| *n > 0)
-                .map(|(w, n)| format!("{w} ({})", thousands(*n)))
+                .filter(|(_, n, _)| *n > 0)
+                .map(|(w, n, possible)| match possible {
+                    0 => format!("{w} ({})", thousands(*n)),
+                    p => format!("{w} ({}, {} only possible)", thousands(*n), thousands(*p)),
+                })
                 .collect::<Vec<_>>()
                 .join(" or "),
         )
@@ -2660,7 +2685,7 @@ fn tests_line(d: &Value) -> String {
     } else {
         format!(
             "run first ({}): codeunits {} — whole codeunits, so every test in them runs: a \
-             superset of the {} picked {picked_on}{}",
+             superset of the {} picked {picked_on}{}{}",
             if apps.is_empty() {
                 "the workspace".to_string()
             } else {
@@ -2668,6 +2693,7 @@ fn tests_line(d: &Value) -> String {
             },
             codeunits.join("|"),
             plural(picked, "test", "tests"),
+            only_possible_clause(&d["result"]["selection"]),
             if rest_clause.is_empty() {
                 String::new()
             } else {
@@ -2682,6 +2708,14 @@ fn tests_line(d: &Value) -> String {
         "tests: {run}; {}; workspace {} [Test]; {} ({})",
         if complete {
             "selection complete".to_string()
+        } else if reasons == [crate::engine::test_select::render::TESTS_LEFT_OUT] {
+            // ENG-1205: `rest_clause` counts these tests.
+            use crate::engine::follow_up::{Input, Tool};
+            format!(
+                "selection may be incomplete ({} with {} lists them)",
+                Tool::Tests.on(surface),
+                Input::TierAll.on(surface)
+            )
         } else {
             format!(
                 "then the whole suite (selection incomplete: {})",
@@ -2707,6 +2741,7 @@ fn summary_text(
     files: usize,
     tests: &Result<Value, String>,
     delta: &Result<super::run::DeltaOutcome, String>,
+    surface: crate::engine::follow_up::Surface,
 ) -> String {
     let mut out = vec![comparison_line(cmp, files)];
     if let Ok(d) = delta {
@@ -2770,7 +2805,7 @@ fn summary_text(
     }
     out.push(match tests {
         Err(e) => format!("tests: not computed — {e}"),
-        Ok(t) => tests_line(t),
+        Ok(t) => tests_line(t, surface),
     });
     out.join("\n") + "\n"
 }

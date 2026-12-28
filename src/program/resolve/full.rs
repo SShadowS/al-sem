@@ -70,8 +70,9 @@ use crate::program::resolve::receiver::{
     FrameworkKind, ReceiverType, infer_receiver_type, is_atomic_receiver_token,
 };
 use crate::program::resolve::resolver::{
-    SureArg, emit_event_flow_edges, record_catalog_route, resolve_bare_with_args,
-    resolve_implicit_trigger, resolve_member_with_args, resolve_object_run, table_procedure_routes,
+    SureArg, emit_event_flow_edges, possible_own_procedures, record_catalog_route,
+    resolve_bare_with_args, resolve_implicit_trigger, resolve_member_with_args, resolve_object_run,
+    table_procedure_routes,
 };
 use crate::snapshot::{
     AppId, AppSetSnapshot, AppUnit, DependencySource, ParsedFile, ParsedUnit, SnapshotBuilder,
@@ -4940,20 +4941,64 @@ pub(crate) fn resolve_file_obligations(
                 if may_run.is_some() {
                     facts.compact();
                 }
-                if facts.rare().open.is_empty() {
+                {
                     let rule = |method_lc: &str| {
                         crate::program::resolve::applicability::TriggerSiteRule::of(
                             method_lc, &site.args, &pf.file, &pf.text,
                         )
                     };
-                    let open = site_open_bounds(
-                        site_shape,
-                        site.arity,
-                        shape,
-                        &routes,
-                        may_run.as_ref(),
-                        &rule,
-                    );
+                    // An undecided platform name has its bounds already ([`undecided_site`]).
+                    let mut open = match &facts.rare().open {
+                        set if !set.is_empty() => set.clone(),
+                        _ => site_open_bounds(
+                            site_shape,
+                            site.arity,
+                            shape,
+                            &routes,
+                            may_run.as_ref(),
+                            &rule,
+                        ),
+                    };
+                    // ENG-1222: an undecided `X(...)` or `this.X(...)` may still be the object's own `X`,
+                    // the bare one its implicit record's too.
+                    let own_name = match site_shape {
+                        CalleeShape::Bare { name } => Some(name.as_str()),
+                        CalleeShape::Commit => Some("commit"),
+                        CalleeShape::Member {
+                            receiver_text,
+                            method,
+                            ..
+                        } if receiver_text.eq_fold_identifier("this") => Some(method.as_str()),
+                        _ => None,
+                    };
+                    if let (Some(name), Some(node)) = (own_name, obj_node_opt)
+                        && open.iter().any(|b| matches!(b, OpenBound::Name { .. }))
+                    {
+                        use crate::program::resolve::receiver::{
+                            ImplicitRec, ImplicitWith, implicit_rec_of,
+                        };
+                        let name_lc = name.fold_identifier();
+                        let places = match site_shape {
+                            CalleeShape::Member { .. } => Vec::new(),
+                            _ => implicit_rec_of(routine, obj, node, graph, index),
+                        };
+                        let records: Vec<_> = (places.into_iter())
+                            .filter(|p| p.with != ImplicitWith::Off)
+                            .filter_map(|p| match p.rec {
+                                ImplicitRec::Table { table, .. } => Some(table),
+                                ImplicitRec::Unsearchable { .. } => None,
+                            })
+                            .collect();
+                        open.extend(
+                            possible_own_procedures(
+                                node, &records, &name_lc, site.arity, graph, index,
+                            )
+                            .into_iter()
+                            .map(OpenBound::Own),
+                        );
+                        open.sort();
+                        open.dedup();
+                    }
                     if !open.is_empty() {
                         facts.rare_mut().open = open;
                     }
@@ -9405,7 +9450,12 @@ report 50805 RX
                 "{caller}: field-ref validate"
             );
             assert_eq!(rare.start_method, None, "{caller}: start");
-            assert_eq!(&facts.rare().open, open, "{caller}: open bounds");
+            // ENG-1222: an own procedure of that name stands beside them.
+            let (own, rest): (Vec<_>, Vec<_>) =
+                (facts.rare().open.iter().cloned()).partition(|b| matches!(b, OpenBound::Own(_)));
+            assert_eq!(&rest, open, "{caller}: open bounds");
+            let want_own = if *caller == "callamb" { 2 } else { 0 };
+            assert_eq!(own.len(), want_own, "{caller}: own procedures {own:?}");
             for (label, pred) in want {
                 assert!(
                     facts

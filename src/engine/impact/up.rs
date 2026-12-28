@@ -95,7 +95,8 @@ pub mod bit {
     /// `TestPage`/`TestRequestPage` variable (`declaredRunnable`, which has
     /// no call site), or a page's lifecycle into a record trigger the page declares
     /// non-editable while code may make it editable at runtime
-    /// ([`SitedGraph::is_ui_candidate`]). Its relation is not established.
+    /// ([`SitedGraph::is_ui_candidate`]), or a call that isn't decided
+    /// ([`SitedGraph::is_possible_call`]). Its relation is not established.
     pub const RULE: u8 = 2;
     /// The path takes a site labelled `configuredDispatch`: it runs only
     /// when configuration data selects it.
@@ -115,7 +116,8 @@ pub mod bit {
 /// - [`bit::NAV`]: every other lifecycle site, and an action-run site;
 /// - [`bit::RULE`]: `declaredRunnable` (a `TestPage` declaration, never a
 ///   call site), and (with [`bit::NAV`]) a candidate page-lifecycle site
-///   ([`SitedGraph::is_ui_candidate`], [`crate::program::page_ui`]);
+///   ([`SitedGraph::is_ui_candidate`], [`crate::program::page_ui`]), and a call that isn't decided,
+///   into an own procedure it may run ([`SitedGraph::is_possible_call`]);
 /// - an `Open` site sets nothing: the walk's tier says "over a hub";
 /// - [`bit::CONFIGURED`], beside the row's own: a `configuredDispatch` site.
 #[must_use]
@@ -138,6 +140,7 @@ pub fn site_bits(g: &SitedGraph, s: SiteIx) -> u8 {
             debug_assert!(st.anchor.is_none(), "a declaredRunnable call site");
             bit::RULE
         }
+        Boundary::Sync if g.is_possible_call(s) => bit::RULE,
         Boundary::Sync
         | Boundary::Run
         | Boundary::Background
@@ -1368,20 +1371,32 @@ fn callers_json(g: &SitedGraph, nodes: &[NodeIx], keep: usize) -> Value {
                 v["file"] = json!(g.unit(a.unit));
                 v["line"] = json!(a.start_line + 1);
             }
+            let mut called = (nodes.iter())
+                .filter(|&&n| (g.sites_into(n).iter()).any(|&s| g.sites()[s as usize].from == c))
+                .peekable();
+            if called.peek().is_some() && called.all(|&n| g.only_possible_calls(c, n)) {
+                v["possible"] = json!(true);
+            }
             (display(g, c), v)
         })
         .collect();
     rows.sort_by(|a, b| a.0.cmp(&b.0));
     let total = rows.len();
+    let possible = rows.iter().filter(|r| r.1["possible"] == true).count();
     let local = callers
         .iter()
         .filter(|&&c| g.flags(c) & flag::LOCAL != 0)
         .count();
-    json!({
+    let mut out = json!({
         "count": total,
         "local": local,
         "first": rows.into_iter().take(keep).map(|r| r.1).collect::<Vec<_>>(),
-    })
+    });
+    // How many of `count` are only possible callers (ENG-1222).
+    if possible > 0 {
+        out["possible"] = json!(possible);
+    }
+    out
 }
 
 /// What the up part is asked.
@@ -1443,7 +1458,7 @@ fn walk_options<'a>(args: &UpArgs<'a>, extra: &'a HashMap<NodeIx, u16>) -> WalkO
         assume_no_dependents: args.assume_no_dependents,
         cancel: args.cancel.map(|c| c as &dyn Fn() -> bool),
         extra_entries: (!extra.is_empty()).then_some(extra),
-        ..Default::default()
+        ..WalkOptions::with_possible_calls()
     }
 }
 
@@ -1593,15 +1608,75 @@ fn root_row(
     s["nodes"] = json!(nodes.len());
     s["callers"] = callers_json(g, nodes, args.keep.per_list);
     s["nearestAncestors"] = json!(
-        ancestors
-            .iter()
-            .filter_map(|&(n, _, hops)| {
-                g.stable_id(n)
-                    .map(|id| json!({"stableId": id, "display": display(g, n), "hops": Some(hops)}))
+        by_known_ways(g, args, nodes, ancestors)
+            .into_iter()
+            .filter_map(|(n, possible, hops)| {
+                let mut a = json!({"stableId": g.stable_id(n)?, "display": display(g, n),
+                                   "hops": Some(hops)});
+                if possible {
+                    a["possible"] = json!(true);
+                }
+                Some(a)
             })
             .collect::<Vec<_>>()
     );
     s
+}
+
+/// ENG-1222: `ancestors` as (node, whether only a possible call gives its tier, hops), a known way
+/// before a possible one in a tier. A walk of known calls, without hubs, finds the known ways' hops (it
+/// stops once it has met all ancestors in their tier). An ancestor over a hub is `OnlyOpen` already.
+fn by_known_ways(
+    g: &SitedGraph,
+    args: &UpArgs<'_>,
+    nodes: &[NodeIx],
+    ancestors: &[(NodeIx, Tier, u32)],
+) -> Vec<(NodeIx, bool, u32)> {
+    struct Known<'a> {
+        left: HashMap<NodeIx, Tier>,
+        hops: HashMap<NodeIx, u32>,
+        done: &'a std::cell::Cell<bool>,
+    }
+    impl ConeVisitor for Known<'_> {
+        fn reach(&mut self, _: u32, s: WalkState, hops: u32, _: Via, _: Option<WalkState>) {
+            if self.left.get(&s.node).is_some_and(|&t| s.tier <= t) {
+                self.left.remove(&s.node);
+                self.hops.insert(s.node, hops);
+                self.done.set(self.left.is_empty());
+            }
+        }
+    }
+    let left: HashMap<NodeIx, Tier> = (ancestors.iter().filter(|a| a.1 != Tier::OnlyOpen))
+        .map(|a| (a.0, a.1))
+        .collect();
+    if left.is_empty() || !g.has_possible_calls() {
+        return ancestors.iter().map(|a| (a.0, false, a.2)).collect();
+    }
+    let done = std::cell::Cell::new(false);
+    let stop = || done.get() || args.cancel.is_some_and(|c| c());
+    let mut known = Known {
+        left,
+        hops: HashMap::new(),
+        done: &done,
+    };
+    let opts = WalkOptions {
+        follow_open: false,
+        assume_no_dependents: true,
+        cancel: Some(&stop),
+        ..WalkOptions::known_calls()
+    };
+    walk_multi(g, nodes, &opts, &mut WalkScratch::default(), &mut known);
+    let mut out: Vec<(Tier, bool, u32, NodeIx)> = (ancestors.iter())
+        .map(|&(n, t, h)| {
+            let hops = known.hops.get(&n).copied().unwrap_or(h);
+            (t, known.left.contains_key(&n), hops, n)
+        })
+        .collect();
+    // The walk's own order stays where no possible call is on the way.
+    if (out.iter().zip(ancestors)).any(|(o, a)| o.1 || o.2 != a.2) {
+        out.sort_by_key(|o| (o.0, o.1, o.2));
+    }
+    out.into_iter().map(|o| (o.3, o.1, o.2)).collect()
 }
 
 /// `/proc/self/status`'s `key` line in KiB (Linux).
@@ -1952,7 +2027,7 @@ mod tests {
         walk_one(
             g,
             r,
-            &WalkOptions::default(),
+            &WalkOptions::with_possible_calls(),
             &mut WalkScratch::default(),
             &mut v,
         );

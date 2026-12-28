@@ -759,6 +759,25 @@ impl<'a> Builder<'a> {
             };
             for b in bounds {
                 let (to, kind) = match b {
+                    // ENG-1222: a possible target the engine can name, so an ambiguous call's edge and
+                    // no hub's `Open` one.
+                    OpenBound::Own(rid) => {
+                        let before = self.sited.sites.len();
+                        self.add(
+                            from.clone(),
+                            Key::Routine(rid.clone()),
+                            Kind::Direct,
+                            Conf::OverApprox,
+                            "call",
+                            line,
+                            BTreeSet::from(["ambiguousDispatch"]),
+                        );
+                        // A procedure that calls itself gets no site.
+                        if self.sited.sites.len() > before {
+                            self.sited.possible_call_sites.push(before as u32);
+                        }
+                        continue;
+                    }
                     OpenBound::Name { name_lc, arity } => (
                         Key::Hub(Hub::Name {
                             name_lc: name_lc.clone(),

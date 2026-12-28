@@ -63,8 +63,7 @@ use crate::program::model::workspace::{Model, ModelRoutine};
 use super::jobs::{declared_dependencies, part_output, production_header};
 use super::scope::ScopeRequest;
 use super::select::{
-    Class, class_step, display, ext, hidden_class, hidden_relevant_at, nav_mask, object_number,
-    tier_name,
+    Class, class_step, display, ext, hidden_class, nav_mask, object_number, tier_name,
 };
 use super::universe::{TestUniverse, production_source_stamp};
 
@@ -117,6 +116,8 @@ pub fn raise_callers(g: &SitedGraph, p: &[NodeIx]) -> BTreeMap<NodeIx, bool> {
                 && matches!(st.via(), "call" | "interface" | "run")
                 && g.routine_object(st.from).is_some()
                 && g.flags(st.from) & flag::HUB == 0
+                // As `walk_options`: the hub beside it gives the open raiser.
+                && !g.is_possible_call(s)
             {
                 let exact = st.via() != "interface"
                     && st.conf == crate::program::impact_graph::project::Conf::Resolved;
@@ -548,8 +549,10 @@ pub struct RootFacts {
     /// Per (test node, relation class, reach kind): the best (tier, hops) and the lane of that
     /// state. One table keyed by the pair (r3 review P3-1).
     pub(crate) tests: BTreeMap<(NodeIx, Class, Kind), (Tier, u32, u32)>,
-    /// Per node with a hidden channel: its best tier over every reach (P3-3).
-    pub hidden_best: BTreeMap<NodeIx, Tier>,
+    /// The nodes with a hidden channel that a state without the hub bit reached, over an undecided
+    /// call too (ENG-1205). What only `h:any` leads to is left out: that hub leads to every routine,
+    /// so nearly every event would be incomplete.
+    pub hidden: BTreeSet<NodeIx>,
     /// The walk stopped at its state budget.
     pub limited: bool,
     /// The hubs other than `h:any` reached by a state without the hub bit (`openSites`).
@@ -564,21 +567,13 @@ pub struct RootFacts {
 
 impl RootFacts {
     /// A selection-relevant hidden channel other than `h:any` in the cone (select's rule,
-    /// [`hidden_relevant_at`], with the universal term off; r3 review P3-8).
+    /// with the universal term off; r3 review P3-8).
     #[must_use]
     pub fn hidden_relevant(&self, g: &SitedGraph) -> Vec<(NodeIx, &'static str)> {
-        let mut out = Vec::new();
-        for (&n, &t) in &self.hidden_best {
-            let chs = g.hidden_callers(n);
-            if hidden_relevant_at(g, n, chs.iter().copied(), Some(t)) {
-                for &c in chs {
-                    if hidden_class(g, n, c).1 {
-                        out.push((n, c));
-                    }
-                }
-            }
-        }
-        out
+        (self.hidden.iter())
+            .flat_map(|&n| g.hidden_callers(n).iter().map(move |&c| (n, c)))
+            .filter(|&(n, c)| hidden_class(g, n, c).1)
+            .collect()
     }
 }
 
@@ -644,7 +639,7 @@ impl MultiSink for EventReach<'_> {
         }
         let g = self.g;
         let f = g.flags(s.node);
-        let hidden = !g.hidden_callers(s.node).is_empty();
+        let hidden = s.ext & ext::ANY == 0 && !g.hidden_callers(s.node).is_empty();
         let named_hub = f & flag::HUB != 0 && f & flag::UNIVERSAL == 0 && s.ext & ext::ANY == 0;
         for k in ones(roots) {
             let r = &mut self.roots[k];
@@ -661,10 +656,7 @@ impl MultiSink for EventReach<'_> {
                 }
             }
             if hidden {
-                let e = r.hidden_best.entry(s.node).or_insert(s.tier);
-                if s.tier < *e {
-                    *e = s.tier;
-                }
+                r.hidden.insert(s.node);
             }
             if named_hub {
                 r.hubs.insert(s.node);
@@ -696,12 +688,13 @@ impl MultiSink for EventReach<'_> {
 }
 
 /// The walk's options: no external callers (a test is in the program), every open site
-/// followed, as select's per-root walks.
+/// followed, as select's per-root walks. No possible call is (ENG-1222): the answer couldn't tell it
+/// from a known one, and the open site beside it reaches the test as `namedOpen`.
 fn walk_options(state_budget: usize) -> WalkOptions<'static> {
     WalkOptions {
         assume_no_dependents: true,
         state_budget,
-        ..WalkOptions::default()
+        ..WalkOptions::known_calls()
     }
 }
 
