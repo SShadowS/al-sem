@@ -166,8 +166,8 @@ pub(crate) fn frame_guards(
 /// Round-3 m04: an `Error(..)` statement's statement-tree leaf carries its
 /// CALL SITE id, while its `error-throw` fact names its `error-call`
 /// OPERATION id (`ui_events_error::extract_error`), so a guard recorded for
-/// the leaf never reached the fact: `if ShowError then Error(..)` stayed an
-/// error under `ShowError = false`. Give each `error-call` operation the
+/// the leaf never reached the fact: `if Shout then Error(..)` stayed an
+/// error under `Shout = false`. Give each `error-call` operation the
 /// requirements of the call site at the same source start, the pairing
 /// `control_context`'s error-call post-pass uses.
 pub(crate) fn alias_error_ops<T: Clone>(r: &ModelRoutine, by_site: &mut HashMap<String, T>) {

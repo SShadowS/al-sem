@@ -112,7 +112,7 @@ unconditional. Reading P7's control flow for unconditional facts is a later phas
 3. Dynamic dispatch the C# cannot resolve (an interface handle, `Codeunit.Run` on a
    variable id, `RecordRef`) stays unresolved, as in AL.
 4. Provenance is visible: evidence anchors point at the C# file and line
-   (`dep:<guid>:bin/COD6192821.cs:<line>`), with `sourceKind: "transpiled"`.
+   (`dep:<guid>:bin/COD50100.cs:<line>`), with `sourceKind: "transpiled"`.
 
 ## 6. Phases (route A)
 
