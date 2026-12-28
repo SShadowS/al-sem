@@ -1552,6 +1552,10 @@ The file `tree-sitter-al.commit` names the tree-sitter-al commit, and every work
 longer from the grammar's `main`. A new commit on `main` therefore breaks no build here. A run that asks for another
 commit than the file's fails. Local builds still use the clone in `tree-sitter-al/`.
 
+`scripts/cdo-speed` builds each side with the grammar that the side's own file names. A tree without the file is judged by
+its `CACHE_VERSION_GRAMMAR` stamp as before; when both are there and name different commits, it refuses. Its grammar
+snapshots carry the file, so a build in one knows its commit.
+
 ### Security (TLS-514: the privacy scan sees more kinds of names, and pull request texts)
 
 - `scripts/privacy-scan` now also stops on a private procedure name of three words or more, an object name that ends in a

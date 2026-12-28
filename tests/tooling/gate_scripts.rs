@@ -4818,7 +4818,7 @@ fn speed_json_names_each_sides_own_grammar() {
         proof.ends_with(&format!(" grammar={shared}/{g2}\n")),
         "{proof:?}"
     );
-    let snap = |g: &str| cache.join("grammar").join(&g[..12]);
+    let snap = |g: &str| cache.join("grammar").join(g);
     // The base was built (and cached) by the rows above, from g1's snapshot; the head now
     // from g2's.
     assert_eq!(
@@ -4829,6 +4829,11 @@ fn speed_json_names_each_sides_own_grammar() {
         assert_eq!(
             std::fs::read_to_string(snap(g).join("src/node-types.json")).unwrap(),
             crate::node_types(types)
+        );
+        // ⟨TLS-512⟩ The export says which commit it is: the build has no git to ask there.
+        assert_eq!(
+            std::fs::read_to_string(snap(g).join("tree-sitter-al.commit")).unwrap(),
+            format!("{g}\n")
         );
     }
     // Row 5: the keys name each side's own grammar.
@@ -4907,7 +4912,7 @@ fn speed_refuses_a_grammar_it_cannot_derive() {
         )
     };
     let bad = t.path("cache-bad");
-    let snap = bad.join("grammar").join(&g1[..12]);
+    let snap = bad.join("grammar").join(&g1);
     std::fs::create_dir_all(snap.join("src")).unwrap();
     std::fs::write(snap.join("src/node-types.json"), crate::node_types("other")).unwrap();
     let good = t.path("good-snap");
@@ -4997,11 +5002,14 @@ fn speed_refuses_a_grammar_it_cannot_derive() {
     t.commit("repo");
     refused(
         "HEAD",
-        &["has 0 CACHE_VERSION_GRAMMAR stamps", "fix the stamp"],
+        &[
+            "has no tree-sitter-al.commit, and 0 CACHE_VERSION_GRAMMAR stamps",
+            "it names no grammar",
+        ],
     );
     std::fs::write(&stamp, format!("{line}{line}")).unwrap();
     t.commit("repo");
-    refused("HEAD", &["has 2 CACHE_VERSION_GRAMMAR stamps"]);
+    refused("HEAD", &["and 2 CACHE_VERSION_GRAMMAR stamps"]);
     let named_none = restamp("v5", "g1");
     refused(&named_none, &["names no grammar commit"]);
     // ⟨TLS-360⟩ Row 5: an old stamp left in a block comment and the real item over two
@@ -5021,7 +5029,34 @@ fn speed_refuses_a_grammar_it_cannot_derive() {
     assert_eq!(grammar_of("HEAD"), (Some(0), format!("{g1}\n")));
     std::fs::write(&stamp, format!("// {line}")).unwrap();
     t.commit("repo");
-    refused("HEAD", &["has 0 CACHE_VERSION_GRAMMAR stamps"]);
+    refused("HEAD", &["and 0 CACHE_VERSION_GRAMMAR stamps"]);
+    // ⟨TLS-512⟩ tree-sitter-al.commit counts, with no stamp or one of the same commit. A stamp
+    // that names another is refused, and so is a file that names no commit: neither is picked.
+    let pin = |text: &str| {
+        std::fs::write(repo.join("tree-sitter-al.commit"), text).unwrap();
+        t.commit("repo");
+    };
+    pin(&format!("{g1}\n"));
+    assert_eq!(grammar_of("HEAD"), (Some(0), format!("{g1}\n")));
+    for other in ["abcdef12", "v5"] {
+        restamp(other, "g1");
+        refused("HEAD", &["make them name one commit", &g1, other]);
+    }
+    restamp(&g1[..8], "g1");
+    assert_eq!(grammar_of("HEAD"), (Some(0), format!("{g1}\n")));
+    // A file git cannot read (its blob is gone) is not a missing one: the stamp stays unasked.
+    let blob = t.git("repo", &["rev-parse", "HEAD:tree-sitter-al.commit"]);
+    let blob = repo.join(".git/objects").join(&blob[..2]).join(&blob[2..]);
+    let bytes = std::fs::read(&blob).unwrap();
+    std::fs::remove_file(&blob).unwrap();
+    refused("HEAD", &["git cannot read tree-sitter-al.commit"]);
+    std::fs::write(&blob, bytes).unwrap();
+    for bad in ["", "main\n", &g1[..8], &format!("{g1}\n{g1}\n")] {
+        pin(bad);
+        refused("HEAD", &["does not hold one commit of 40 hex digits"]);
+    }
+    std::fs::remove_file(repo.join("tree-sitter-al.commit")).unwrap();
+    std::fs::write(&stamp, "// none\n").unwrap();
 
     // A real run: `--warm` of a commit whose grammar is missing refuses before it builds.
     let (code, text) = t.speed(&["--warm", &missing], &cache, true, &[]);
@@ -6746,11 +6781,11 @@ fn speed_bin_cache_is_keyed_by_build_inputs() {
     write("tools/rustc.txt", "rustc 1.96.0 (stub)\n");
 
     // 14. The grammar clone edited during the build: the build read the commit's
-    // snapshot, `<cache>/grammar/<rev12>`, so the binary is that commit's and
+    // snapshot, `<cache>/grammar/<rev>`, so the binary is that commit's and
     // is cached.
     let c = t.path("cache-snapshot");
     // ⟨TLS-357⟩ The commit the revision names (the clone's HEAD moved on in row 10).
-    let g12 = t.named_grammar("HEAD")[..12].to_string();
+    let named = t.named_grammar("HEAD");
     let (a, seen) = (t.path("grammar/a.txt"), t.path("seen"));
     let (code, text) = base_build(
         &c,
@@ -6761,7 +6796,7 @@ fn speed_bin_cache_is_keyed_by_build_inputs() {
         ],
     );
     assert_eq!(code, Some(0), "{text}");
-    let snap = c.join("grammar").join(&g12);
+    let snap = c.join("grammar").join(&named);
     assert_eq!(
         std::fs::read_to_string(&seen).unwrap().trim(),
         snap.to_str().unwrap(),
