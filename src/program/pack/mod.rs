@@ -119,7 +119,10 @@ use crate::program::resolve::decl_surface::RoutineMeta;
 /// 41: `RoutineMeta::params_vary` (ENG-1187, an `#if` inside a parameter list).
 /// 42: grammar main 6b5504fc (ENG-1211): the new `PreprocConditionalBaseObject` shifts the
 /// positional kind index.
-pub const PACK_SCHEMA: u32 = 42;
+/// 43: ENG-1243.
+/// 44: grammar main 8abd83e3 (ENG-1237): three new `PreprocConditional*` kinds shift the positional
+/// kind index.
+pub const PACK_SCHEMA: u32 = 44;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PackedFile {
@@ -564,6 +567,7 @@ mod tests {
                     line: 7,
                     lost: true,
                     anywhere: true,
+                    cut_header: Some(9),
                 }),
                 // Fix round 1 (#M-2): real nodes, not `vec![]`. These are the
                 // bulk of what the spec §13 gate prices, and postcard is not
@@ -604,13 +608,13 @@ mod tests {
         let bytes = encode(&pack).expect("encode");
         assert_eq!(
             blake3::hash(&bytes).to_hex().as_str(),
-            // Schema 42 (ENG-1211; 41, ENG-1187: `26158fc2…`; 40, ENG-1186: `255b9618…`; 39, ENG-1178: `23bd9af5…`; 38, ENG-1177: `ba5d3dde…`; 37, ENG-1034: `05618eff…`;
+            // Schema 44 (ENG-1237; 42, ENG-1211: `d8e7a0e0…`; 41, ENG-1187: `26158fc2…`; 40, ENG-1186: `255b9618…`; 39, ENG-1178: `23bd9af5…`; 38, ENG-1177: `ba5d3dde…`; 37, ENG-1034: `05618eff…`;
             // 36, ENG-1126: `cf9878e8…`; 35, ENG-631: `6515e6ab…`; 34, ENG-828: `7ee4a7d0…`; 33, ENG-652: `4a775d68…`; 32, ENG-618:
             // `d293b00d…`; 31, ENG-625: `96d31180…`; 30, GRM-06: `fb7263c4…`; 29, ENG-592: `0dd09023…`; 28, ENG-595:
             // `d1972cde…`; 27, ENG-593: `2147d6ee…`; 26, ENG-163: `58fdbe1a…`; 25, ENG-167:
             // `5b5f4a8f…`; 24, ENG-152: `207dea50…`; 23, ENG-142: `d2491f2d…`; 22, GRM-05:
             // `0c347209…`).
-            "d8e7a0e05249aafe3282e73434e3f093b0d98f55bd6abb2b0713587df6cc38dd",
+            "9ec2c4cad6410da860ea1a05e6393bbedd5c2cab9849fa6486fa26c59a1e85f7",
             "the pack's serialized form changed: bump PACK_SCHEMA and re-pin"
         );
     }
@@ -625,7 +629,7 @@ mod tests {
     /// Stated precondition: set by assignment, whatever the fixture holds.
     #[test]
     fn pack_round_trips_method_ids() {
-        assert_eq!(PACK_SCHEMA, 42);
+        assert_eq!(PACK_SCHEMA, 44);
         let mut pack = sample_pack();
         pack.files[0].routines[0].abi_method_id = Some(-42);
         pack.files[0].routines[0].publisher_isolated = true;

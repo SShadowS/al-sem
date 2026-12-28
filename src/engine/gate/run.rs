@@ -1650,13 +1650,14 @@ pub(crate) fn empty_output_result(
     // reason should be the actual diagnostic text, not a generic fallback, whenever
     // one is available). The index rows come from the program build's parse; a
     // failed build parsed nothing and gives none (#160 §4.2.4: no fallback parse).
-    let diagnostics = crate::engine::gate::workspace_diagnostics::compute_workspace_diagnostics(
-        inputs,
-        fresh
-            .as_ref()
-            .ok()
-            .map(|f| f.files_without_object.as_slice()),
-    );
+    use crate::engine::gate::workspace_diagnostics as rows;
+    let files = fresh.as_ref().map(|f| f.files_without_object.as_slice());
+    let mut diagnostics = rows::compute_workspace_diagnostics(inputs, files.ok());
+    // ENG-1237: with a model, `attach_program_calls` adds these.
+    diagnostics.extend((files.unwrap_or_default().iter()).filter_map(|f| {
+        let at = format!("{}:{}", f.rel, f.cut_header?);
+        Some(rows::cut_header(&at))
+    }));
 
     let out = match args.format {
         OutputFormat::Sarif => format_sarif(&[], &[], version, focus_json, &[]),

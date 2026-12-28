@@ -123,6 +123,16 @@ pub struct RuleRunSummary {
     pub routines_passed: usize,
     pub findings_emitted: usize,
     pub errors: Option<Vec<String>>,
+    /// What the rule could say neither yes nor no to, and no finding tells of.
+    pub not_judged: Vec<NotJudged>,
+}
+
+/// What a rule could not judge: neither kept nor broken.
+#[derive(Debug, Clone)]
+pub struct NotJudged {
+    /// The routine (`Codeunit "Name"::Routine`) and where it stands; `None`: the rule as a whole.
+    pub at: Option<(String, crate::engine::l5::finding::SourceAnchor)>,
+    pub reason: String,
 }
 
 // ---------------------------------------------------------------------------

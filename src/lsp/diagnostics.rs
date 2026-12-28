@@ -819,6 +819,34 @@ mod tests {
         );
     }
 
+    /// ENG-1237: `Work` is called only from an object that is not read, since `#if` cuts its header,
+    /// so nothing says that it is never called. `Own` is `local`: no other object calls it. With a
+    /// plain header both answers are known again. Break: drop `self.cut_header` in
+    /// `expression_may_call`.
+    #[test]
+    fn unused_rule_says_nothing_beside_an_object_not_read() {
+        let hinted = |header: &str, work: &str| {
+            let dir = tempfile::tempdir().unwrap();
+            write_app(dir.path(), "10000000-0000-0000-0000-000000000012", "R12");
+            let worker = "codeunit 50100 Worker\n{\n    procedure Work()\n    begin\n    end;\n\n    \
+                          local procedure Own()\n    begin\n    end;\n}\n";
+            let user = format!(
+                "codeunit 50101 {header}\n{{\n    trigger OnRun()\n    var\n        W: Codeunit Worker;\n    \
+                 begin\n        {work}\n    end;\n}}\n"
+            );
+            std::fs::write(dir.path().join("Cu.al"), worker).unwrap();
+            std::fs::write(dir.path().join("User.al"), user).unwrap();
+            let snap = build(dir.path());
+            let diags = diagnostics_for(&snap, &DiagnosticConfig::default(), "Cu.al");
+            let hints = codes_of(&diags);
+            hints.iter().filter(|c| *c == "unused-procedure").count()
+        };
+        assert_eq!(hinted("User", ""), 2);
+        assert_eq!(hinted("User", "W.Work();"), 1);
+        let cut = "\n#if A\nUser\n#else\n\"User Old\"\n#endif";
+        assert_eq!(hinted(cut, "W.Work();"), 1);
+    }
+
     // ── R2: a well-formed [EventSubscriber] is used via a real EventFlow edge ─
 
     #[test]

@@ -323,6 +323,104 @@ pub(super) fn undecided_copies(indexes: &DiffIndexes) -> Option<DiffDiagnostic> 
     })
 }
 
+/// The kind of [`take_not_comparable`]'s note.
+pub(crate) const OBJECTS_NOT_COMPARABLE: &str = "objects-not-comparable";
+
+/// Where a snapshot has an object that was not read, because `#if` cuts its header.
+fn cut_headers(snap: &CborValue) -> &[CborValue] {
+    super::snapshot_array(snap, crate::engine::l5::snapshot_full::CUT_HEADERS)
+}
+
+/// ENG-1237: the ids of the objects that one side has and the other lacks, where the other side has
+/// an object that was not read. Each may be that object: al-sem doesn't know the unread one's name.
+pub(super) fn not_comparable(
+    indexes: &DiffIndexes,
+    snaps: [&CborValue; 2],
+) -> std::collections::BTreeSet<String> {
+    let cut = snaps.map(|s| !cut_headers(s).is_empty());
+    if cut == [false, false] {
+        return Default::default();
+    }
+    let [old, new] = [
+        (
+            &indexes.old_display_by_stable_id,
+            &indexes.old_contracts_by_subject,
+        ),
+        (
+            &indexes.new_display_by_stable_id,
+            &indexes.new_contracts_by_subject,
+        ),
+    ]
+    .map(|(names, contracts)| {
+        (names.keys().chain(contracts.keys()))
+            .map(|id| super::raises::object_of(id).0.to_string())
+            .collect::<std::collections::BTreeSet<_>>()
+    });
+    let gone = old.difference(&new).filter(|_| cut[1]);
+    let come = new.difference(&old).filter(|_| cut[0]);
+    gone.chain(come).cloned().collect()
+}
+
+/// Takes out what [`not_comparable`] objects may explain, and says so in one note: their own
+/// findings, and in the other objects what goes through them (an effect, a permission, a field or
+/// key that a table extension adds).
+pub(super) fn take_not_comparable(
+    findings: &mut Vec<DiffFinding>,
+    indexes: &DiffIndexes,
+    snaps: [&CborValue; 2],
+) -> Option<DiffDiagnostic> {
+    let objects = not_comparable(indexes, snaps);
+    if objects.is_empty() {
+        return None;
+    }
+    findings.retain(|f| {
+        let through = matches!(
+            f.category,
+            DiffCategory::Capabilities | DiffCategory::Permissions
+        ) || matches!(
+            f.kind,
+            DiffKind::EventSubscriberInducedCapabilityGained
+                | DiffKind::EventSubscriberInducedCapabilityLost
+                | DiffKind::TableFieldAdded
+                | DiffKind::TableFieldRemoved
+                | DiffKind::TableKeyAdded
+                | DiffKind::TableKeyRemoved
+                | DiffKind::TableKeyFieldsChanged
+        );
+        let own = super::raises::object_of(&f.subject.normalized_stable_id).0;
+        !through && !objects.contains(own)
+    });
+    let names: std::collections::BTreeSet<String> =
+        objects.iter().map(|id| indexes.display_for(id)).collect();
+    let kind = OBJECTS_NOT_COMPARABLE;
+    Some(DiffDiagnostic {
+        kind: kind.into(),
+        fields: vec![
+            ("kind".into(), CborValue::Text(kind.into())),
+            ("count".into(), CborValue::Int(names.len() as i64)),
+            (
+                "message".into(),
+                CborValue::Text(
+                    "One side has these objects, and the other has an object that al-sem did not read, \
+                     because `#if` cuts its header. It may be one of these, so they are not reported \
+                     as removed or added. Nor are, in any object, changed effects (capabilities), \
+                     changed permissions, added or removed table fields, and changed table keys: \
+                     they may come from it. `--fail-on` did not judge any of these."
+                        .into(),
+                ),
+            ),
+            (
+                "objects".into(),
+                CborValue::Array(names.into_iter().map(CborValue::Text).collect()),
+            ),
+            (
+                "notRead".into(),
+                CborValue::Array(snaps.map(cut_headers).concat()),
+            ),
+        ],
+    })
+}
+
 pub fn diff_abi(indexes: &DiffIndexes) -> Vec<DiffFinding> {
     let mut out: Vec<DiffFinding> = Vec::new();
 

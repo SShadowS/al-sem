@@ -118,6 +118,7 @@ pub fn lower_file(root: RawNode, source: &str) -> AlFile {
             line: errors.map_or(line, |e| if e.lost { line.min(e.line) } else { line }),
             lost: true,
             anywhere: anywhere || errors.is_some_and(|e| e.anywhere) || runs_without_a_name(source),
+            cut_header: unread_shapes::first_cut_header(root, source),
         }),
         None => errors,
     };
@@ -148,6 +149,7 @@ fn recovery_of(root: RawNode, source: &str) -> crate::ir::Recovery {
             line,
             lost: false,
             anywhere: false,
+            cut_header: None,
         };
     }
     let anywhere = spots.is_empty()
@@ -157,6 +159,7 @@ fn recovery_of(root: RawNode, source: &str) -> crate::ir::Recovery {
         line,
         lost: true,
         anywhere,
+        cut_header: None,
     }
 }
 
@@ -595,42 +598,45 @@ fn begin_file(root: RawNode, source: &str) {
 
 /// One object of [`object_nodes`]: its node, its kind, whether it sits in an
 /// `#if` arm (only some builds declare it), the symbols those arms decide, and the bytes
-/// its header is read from: the node's, or one arm's of a split header ([`header_copies`]).
-type ObjectNodeEntry<'t> = (RawNode<'t>, ObjectKind, bool, Syms, std::ops::Range<usize>);
+/// its header is read from: the node's, or those of a split header's arms ([`header_copies`]).
+type ObjectNodeEntry<'t> = (RawNode<'t>, ObjectKind, bool, Syms, Header);
+type Header = Vec<std::ops::Range<usize>>;
+
+fn in_header(n: &RawNode, header: &Header) -> bool {
+    let at = n.byte_range().start;
+    header.iter().any(|h| h.contains(&at))
+}
 
 /// The first `name` child of `node` within `header` ([`ObjectNodeEntry`]).
-fn header_field<'t>(
-    node: RawNode<'t>,
-    name: FieldName,
-    header: &std::ops::Range<usize>,
-) -> Option<RawNode<'t>> {
-    node.children_by_field(name)
-        .into_iter()
-        .find(|n| header.contains(&n.byte_range().start))
+fn header_field<'t>(node: RawNode<'t>, name: FieldName, header: &Header) -> Option<RawNode<'t>> {
+    (node.children_by_field(name).into_iter()).find(|n| in_header(n, header))
 }
 
 /// ENG-1186: the arms of a split header (`preproc_split_declaration`) that do not all name the
 /// same base object: the kind, symbols and bytes of each arm that some build of `ctx` has. Each
 /// is an object of its own over the shared body, as whole `#if` copies are, so a base of one
-/// build is never read as the base of every build. `None` when every arm names one base (with or
-/// without its namespace), or none does: the header stays one object, read from its first arm.
+/// build is never read as the base of every build. When every arm names one base (with or without
+/// its namespace), or none does, the header stays one object with the bytes of all those arms,
+/// read from the first; its symbols are `ctx`'s. `None` when no build of `ctx` has an arm.
 fn header_copies(
     node: RawNode,
     source: &str,
     ctx: &[(String, bool)],
-) -> Option<Vec<(ObjectKind, Syms, std::ops::Range<usize>)>> {
+) -> Option<Vec<(ObjectKind, Syms, Header)>> {
     let arms: Vec<_> = preproc_branches(node, source, ctx)
         .into_iter()
         .filter_map(|(syms, live, items)| {
             let bytes = items.first()?.byte_range().start..items.last()?.byte_range().end;
-            header_field(node, FieldName::ObjectName, &bytes)?;
-            Some((syms, live, items, bytes))
+            let header = vec![bytes];
+            header_field(node, FieldName::ObjectName, &header)?;
+            let syms = consistent(ctx, &syms).filter(|_| live)?;
+            Some((header_kind(items), syms, header))
         })
         .collect();
     // Each arm's base: its qualifier's segments, empty for a bare name, and its name.
     let bases: Vec<Option<(Vec<String>, String)>> = (arms.iter())
         .map(|a| {
-            let n = header_field(node, FieldName::BaseObject, &a.3)?;
+            let n = header_field(node, FieldName::BaseObject, &a.2)?;
             let segments = if n.kind() == RawKind::QualifiedName {
                 structural_children(n)
             } else {
@@ -650,13 +656,11 @@ fn header_copies(
         _ => false,
     };
     if bases.iter().all(|a| bases.iter().all(|b| same(a, b))) {
-        return None;
+        let kind = arms.first()?.0;
+        let header = arms.into_iter().flat_map(|a| a.2).collect();
+        return Some(vec![(kind, ctx.to_vec(), header)]);
     }
-    let copies = arms.into_iter().filter_map(|(syms, live, items, bytes)| {
-        let syms = consistent(ctx, &syms).filter(|_| live)?;
-        Some((header_kind(items), syms, bytes))
-    });
-    Some(copies.collect())
+    Some(arms)
 }
 
 /// The top-level object declarations, document order: each node, its kind,
@@ -679,18 +683,21 @@ fn object_nodes<'t>(
         } else {
             object_kind_of(child.kind())
         };
+        if kind.is_some() && unread_shapes::cut_header(child) {
+            continue;
+        }
         if child.kind() == RawKind::PreprocSplitDeclaration
             && let Some(copies) = header_copies(child, source, ctx)
         {
+            let in_arm = in_arm || copies.len() > 1;
             out.extend(
-                copies
-                    .into_iter()
-                    .map(|(kind, syms, header)| (child, kind, true, syms, header)),
+                (copies.into_iter())
+                    .map(|(kind, syms, header)| (child, kind, in_arm, syms, header)),
             );
             continue;
         }
         match kind {
-            Some(kind) => out.push((child, kind, in_arm, ctx.to_vec(), child.byte_range())),
+            Some(kind) => out.push((child, kind, in_arm, ctx.to_vec(), vec![child.byte_range()])),
             None => {
                 // Descend containers that may hold objects (namespace, preproc).
                 if child.kind() == RawKind::NamespaceDeclaration {
@@ -722,7 +729,7 @@ fn collect_objects(
         let mut found = Vec::new();
         let mut o = lower_object(child, kind, source, &ctx, &header, ir, &mut found);
         // The copies of a split header share one body: each issue in it counts once.
-        if header != child.byte_range() {
+        if header != [child.byte_range()] {
             found.retain(|i| !issues.contains(i));
         }
         issues.append(&mut found);
@@ -892,7 +899,7 @@ fn lower_object(
     kind: ObjectKind,
     source: &str,
     object_ctx: &[(String, bool)],
-    header: &std::ops::Range<usize>,
+    header: &Header,
     ir: &mut Ir,
     issues: &mut Vec<crate::ir::SyntaxIssue>,
 ) -> ObjectDecl {
@@ -992,10 +999,7 @@ fn lower_object(
     // as its last segment: objects carry no namespace) and `extends 50101` (`integer`).
     // The number is kept as the target's text, but every consumer looks the target up
     // by name, so it finds nothing; the `SyntaxIssue` says so.
-    //
-    // A base chosen by `#if` is not read (`unread_shapes`).
     let extends_target = header_field(node, FieldName::BaseObject, header)
-        .filter(|n| n.kind() != RawKind::PreprocConditionalBaseObject)
         .map(|n| {
             if n.kind() == RawKind::Integer {
                 issues.push(SyntaxIssue {
@@ -1011,7 +1015,7 @@ fn lower_object(
     // ENG-163: the qualifier of a qualified target (every segment but the last).
     // Any arm's: the arms of one header name one object ([`header_copies`]).
     let extends_namespace = (node.children_by_field(FieldName::BaseObject).into_iter())
-        .find(|n| n.kind() == RawKind::QualifiedName && header.contains(&n.byte_range().start))
+        .find(|n| n.kind() == RawKind::QualifiedName && in_header(n, header))
         .and_then(|n| {
             let segs = structural_children(n);
             let (_, ns) = segs.split_last()?;
@@ -6635,6 +6639,8 @@ mod declared_refs;
 mod declared_refs_tests;
 #[cfg(test)]
 mod grammar_3752d75d_tests;
+#[cfg(test)]
+mod grammar_8abd83e3_tests;
 #[cfg(test)]
 mod grammar_v4_tests;
 #[cfg(test)]

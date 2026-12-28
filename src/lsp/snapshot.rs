@@ -555,6 +555,8 @@ pub struct LspSnapshot {
     /// edge, so a count of 0 is no "never called" for those ([`Self::expression_may_call`]).
     /// Taken again at rung 2, forwarded at rung 1 (the definition surface holds its input).
     pub(crate) expression_callers: Arc<crate::program::expression_calls::ExpressionCallers>,
+    /// ENG-1237: [`a_header_is_cut`] of [`Self::parsed`].
+    pub(crate) cut_header: bool,
     /// Sorted by `origin.byte().start` within each file. `Arc`-wrapped per file
     /// (T3 Task 9) so an incremental rung-1/rung-2 rebuild can share every
     /// UNCHANGED file's decl list via a cheap `Arc::clone` instead of
@@ -618,6 +620,11 @@ pub struct LspSnapshot {
     /// change an identity, a file or a name). Empty on a snapshot built with
     /// [`OnDuplicate::Refuse`] (that build has none or failed).
     pub duplicate_objects: Arc<Vec<DuplicateObject>>,
+}
+
+/// Whether some workspace file has an object that is not read, since `#if` cuts its header.
+pub(crate) fn a_header_is_cut(parsed: &HashMap<String, Arc<ParsedFileEntry>>) -> bool {
+    (parsed.values()).any(|e| e.file.recovery.is_some_and(|r| r.cut_header.is_some()))
 }
 
 impl LspSnapshot {
@@ -907,6 +914,7 @@ impl LspSnapshot {
             }
         }
 
+        let cut_header = a_header_is_cut(&parsed_files);
         let snapshot = LspSnapshot {
             generation: 0,
             graph: Arc::new(graph),
@@ -919,6 +927,7 @@ impl LspSnapshot {
             ws_incoming: incoming,
             ws_publisher_fanout: Arc::new(publisher_fanout),
             expression_callers,
+            cut_header,
             decls_by_file,
             decl_by_id,
             dep_lines,
@@ -946,7 +955,8 @@ impl LspSnapshot {
     /// Whether something without an edge may call `id`: an expression outside a routine (ENG-312), or
     /// other code, when `id` is in an extension whose base depends on the build (ENG-1186: a call to
     /// it through one of the bases is not decided), or an undecided call to an own procedure of that
-    /// name (ENG-1222).
+    /// name (ENG-1222), or an object that is not read, since `#if` cuts its header (ENG-1237): also a
+    /// `local` subscriber, whose event may be in it.
     #[must_use]
     pub fn expression_may_call(&self, id: &RoutineNodeId) -> bool {
         use crate::program::node_extract::Access;
@@ -955,9 +965,11 @@ impl LspSnapshot {
         undecided.is_some_and(|refs| refs.iter().any(|r| r.possible))
             || GraphReads::routine(&*self.graph, id).is_some_and(|r| {
                 self.expression_callers.may_call(r)
+                    || self.cut_header && !r.event_subscribers.is_empty()
                     || r.access != Access::Local
-                        && GraphReads::object_first(&*self.graph, &id.object)
-                            .is_some_and(|o| o.base_varies())
+                        && (self.cut_header
+                            || GraphReads::object_first(&*self.graph, &id.object)
+                                .is_some_and(|o| o.base_varies()))
             })
     }
 

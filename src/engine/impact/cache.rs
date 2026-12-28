@@ -45,9 +45,10 @@ pub const ENTRY_SCHEMA: &str = "al-sem.impact-base";
 /// takes in some builds only keeps its other target. 11 since ENG-1178: so does one to a method
 /// that one build makes `local`. 12 since ENG-1186: the effects of an extension that extends
 /// another object in each build may not all be known. 13 since ENG-1187: a bare call that
-/// an own procedure or the platform's method of the name may take is undecided. The folder stays `v2`: the version is in the
-/// key, and the bounds prune the old entries.
-pub const ENTRY_VERSION: u32 = 13;
+/// an own procedure or the platform's method of the name may take is undecided. 14 since ENG-1237: an object whose
+/// header is cut by `#if` is not read, and the entry says that there is one (`cutHeaders`). The folder stays `v2`: the
+/// version is in the key, and the bounds prune the old entries.
+pub const ENTRY_VERSION: u32 = 14;
 /// The namespace under `~/.al-sem/`.
 pub const NAMESPACE: &str = "cache/impact-base/v2";
 /// Overrides the folder (tests, probes).

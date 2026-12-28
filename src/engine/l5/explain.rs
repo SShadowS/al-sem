@@ -236,6 +236,8 @@ struct FieldAnswer {
     writers: BTreeMap<String, Vec<(WriteKind, PAnchor)>>,
     /// `(searched, not searched)`, from `field_touches::search_words`.
     search: (String, String),
+    /// Some source was not read whole, so "no writer" is not known (`search` names the files).
+    lost: bool,
     /// References that may write, not confirmed: each `kind at file:line`.
     candidates: Vec<String>,
     /// Round 2 G23: per-kind counts of [`Self::candidates`]: `RecordRef.Field
@@ -1045,10 +1047,14 @@ pub(crate) fn find_field<'m>(
     let t = match resolve_table_selector(model, table) {
         Resolution::Resolved(t) => t,
         Resolution::Unmatched => {
-            return Err((
-                json!({ "kind": "table-not-found", "table": table }),
-                format!("explain: no table of the program has the name, number or id '{table}'"),
-            ));
+            let mut json = json!({ "kind": "table-not-found", "table": table });
+            let mut human =
+                format!("explain: no table of the program has the name, number or id '{table}'");
+            if let Some(why) = model.events.graph.lost_code.may_hold_the_name() {
+                human = format!("{human}; {why}");
+                json["notReadWhole"] = why.into();
+            }
+            return Err((json, human));
         }
         Resolution::Ambiguous(candidates) => {
             return Err((
@@ -1126,10 +1132,16 @@ fn resolve_field(model: &Model, table: &str, field: &str) -> Resolved {
     // not confirmed writers: `RecordRef.Field` by number and `TransferFields`
     // copies, from the same field-use index.
     let touches = crate::engine::l4::field_touches::field_touches(model, mt, mf, &|_| true);
-    let search = crate::engine::l4::field_touches::search_words(
+    let mut search = crate::engine::l4::field_touches::search_words(
         &touches.coverage,
         touches.coverage.dependency_bodies > 0,
     );
+    // ENG-1237: a writer may be in the lost code, or name the table by a name that is not known.
+    let lost = model.events.graph.lost_code.named();
+    let lost = lost.map(|files| crate::snapshot::parse::lost_code_reason(&files));
+    if let Some(why) = &lost {
+        search.1 = format!("{}; {why}", search.1);
+    }
     // ENG-163 (spec §5.3): the declared references, the query's own builder; a
     // declared reference is never a writer. A model with no dependency object is
     // a single-app one.
@@ -1209,6 +1221,7 @@ fn resolve_field(model: &Model, table: &str, field: &str) -> Resolved {
             captions: mf.captions.clone(),
             writers,
             search,
+            lost: lost.is_some(),
             candidates,
             candidate_kinds,
             declaring_unit,
@@ -2851,6 +2864,10 @@ fn explain_header(
             // writers are its field assignments and validations.
             let (searched, not_searched) = &f.search;
             match f.writers.len() {
+                0 if f.lost => format!(
+                    "not known whether a routine assigns or validates the field: {}",
+                    crate::engine::vocab::none_observed(searched, not_searched)
+                ),
                 0 => format!(
                     "the field is assigned or validated by no routine: {}",
                     crate::engine::vocab::none_observed(searched, not_searched)

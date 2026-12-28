@@ -204,6 +204,8 @@ mod types {
     pub enum FingerprintQueryDiagnostic {
         SelectorUnresolved {
             selector: String,
+            /// `LostCode::may_hold_the_name`.
+            not_read_whole: Option<String>,
         },
         SelectorAmbiguous {
             selector: String,
@@ -843,6 +845,7 @@ pub(crate) fn resolve_routine_selectors(
         if matches.is_empty() {
             diagnostics.push(FingerprintQueryDiagnostic::SelectorUnresolved {
                 selector: sel.clone(),
+                not_read_whole: None,
             });
         } else if matches.len() >= 2 {
             // candidates: (stableId, `<owner>::<display>`) — display falls back
@@ -1416,11 +1419,17 @@ fn project_query_envelope(
         .diagnostics
         .iter()
         .map(|d| match d {
-            FingerprintQueryDiagnostic::SelectorUnresolved { selector } => serde_json::json!({
-                "kind": "selector-unresolved",
-                "selector": selector,
-                "detail": "triedForms=stable-routine-id,full-display,two-segment,one-segment,object-qualified",
-            }),
+            FingerprintQueryDiagnostic::SelectorUnresolved { selector, not_read_whole } => {
+                let mut v = serde_json::json!({
+                    "kind": "selector-unresolved",
+                    "selector": selector,
+                    "detail": "triedForms=stable-routine-id,full-display,two-segment,one-segment,object-qualified",
+                });
+                if let Some(why) = not_read_whole {
+                    v["notReadWhole"] = why.as_str().into();
+                }
+                v
+            }
             FingerprintQueryDiagnostic::SelectorAmbiguous { selector, matched_form, .. } => {
                 serde_json::json!({
                     "kind": "selector-ambiguous",

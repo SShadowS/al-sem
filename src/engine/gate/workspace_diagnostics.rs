@@ -109,6 +109,9 @@ pub fn compute_workspace_diagnostics(
     // comment-only file.
     for f in files_without_object.unwrap_or_default() {
         let rel = &f.rel;
+        if f.cut_header.is_some() {
+            continue; // Its row is `cut_header`'s: files with another object have it too.
+        }
         out.push(if f.parse_failed {
             Diagnostic {
                 severity: "warning".to_string(),
@@ -128,6 +131,20 @@ pub fn compute_workspace_diagnostics(
     }
 
     out
+}
+
+/// ENG-1237: the row for an object that is not read, because `#if` cuts its header at `at`: silence
+/// about it is not "nothing found".
+pub fn cut_header(at: &str) -> Diagnostic {
+    Diagnostic {
+        severity: "warning".to_string(),
+        stage: "parse".to_string(),
+        message: format!(
+            "{at}: `#if` cuts the header of an object here, so the object is not read: nothing is \
+             reported in it, and what it would change elsewhere is not known. With the whole \
+             header in each branch, before one `{{`, it is read"
+        ),
+    }
 }
 
 /// The folders below `workspace` holding an `app.json` (not the root's own),
