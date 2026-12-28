@@ -38,6 +38,7 @@ impl Fixture {
             &root.join("privacy/owners.txt"),
             "# owners\nOWN\nNorthwind Traders\n",
         );
+        write(&root.join("privacy/files.txt"), "TeapotCosy.Codeunit.al\n");
         // paths.txt names the same folders the settings do (its own test unsets them).
         write(
             &root.join("privacy/paths.txt"),
@@ -97,6 +98,10 @@ impl Fixture {
 
     /// (exit, stdout + stderr) of a scan from base to HEAD.
     fn scan(&self, env: &[(&str, &str)]) -> (Option<i32>, String) {
+        self.run(&[self.base.as_str(), "HEAD"], env)
+    }
+
+    fn run(&self, args: &[&str], env: &[(&str, &str)]) -> (Option<i32>, String) {
         let do_roots = format!(
             "{}:{}",
             self.root.join("do1").display(),
@@ -104,7 +109,7 @@ impl Fixture {
         );
         let mut cmd = crate::clean_env::command("python3");
         cmd.arg(SCAN)
-            .args([self.base.as_str(), "HEAD"])
+            .args(args)
             .current_dir(&self.repo)
             .env("PYTHONDONTWRITEBYTECODE", "1")
             .env("ALSEM_PRIVACY_DIR", self.root.join("privacy"))
@@ -1109,6 +1114,248 @@ fn identities_and_replaced_objects_are_scanned() {
     assert!(text.contains("n.md:1: partner ("), "replaced: {text}");
 }
 
+/// ⟨TLS-514⟩ Procedure names, object names in their other spellings, object numbers and the
+/// dependencies' file names, each with its near misses, and the two lists; all asked through
+/// `--text`, one line of text each. Every name is made up. An empty rule: a clean line.
+#[test]
+fn names_numbers_and_the_two_lists_in_a_text() {
+    let f = Fixture::new();
+    write(
+        &f.root.join("do2/Kettle.Codeunit.al"),
+        "codeunit 7654321 \"Kettle Lid Mgt.\"\n{\n\
+         \x20   procedure BoilKettleTwice()\n\
+         \x20   procedure PourTea()\n\
+         \x20   procedure RinseOldCup()\n\
+         \x20   procedure StackCupsHigh()\n\
+         \x20   procedure FoldTeaTowel()\n\
+         \x20   local procedure \"Warm The Pot\"()\n\
+         \x20   procedure \"Stir The Cup\"()\n\
+         \x20   procedure StackTheSmallPlates()\n\
+         \x20   procedure rinseSmallPlate()\n\
+         \x20   procedure SmørBrød()\n\
+         \x20   procedure _HangLadleDry()\n\
+         \x20   procedure HangLadleWet_()\n\
+         \x20   procedure PourTea2CupsNow()\n\
+         \x20   procedure \"Wash The Old Pan\"()\n}\n\
+         table 7654333 \"Spoon Rest\"\n{\n}\n\
+         table 7654326 \"Køkkenbord\"\n{\n}\n\
+         page 7654327 \"Grød Skål\"\n{\n}\n\
+         page 7654328 \"Tea-Tray Rack\"\n{\n}\n\
+         page 7654329 \"Tea Tray Rack\"\n{\n}\n\
+         page 7654330 \"Egg Timer\"\n{\n}\n\
+         table 7654331 CakeTin\n{\n}\n\
+         table 7654332 \"Jam Jar\"\n{\n}\n\
+         page 7654321 \"Kettle Page\"\n{\n}\n\
+         page 7654322 \"Saucer Rack\"\n{\n}\n\
+         table 7654322 \"Teaspoon Drawer\"\n{\n}\n\
+         table 7654323 Samovar\n{\n}\n\
+         table 7654324 \"Napkin Ring\"\n{\n}\n\
+         table 7654325 \"Sugar Bowl\"\n{\n}\n\
+         table 51234 \"Cake Stand\"\n{\n}\n",
+    );
+    write(&f.root.join("do2/Ladle.Codeunit.al"), "// no object\n");
+    // The released app calls two of the procedures and uses two of the objects and a number, and
+    // has a variable spelled like a third object; Microsoft's source has another procedure and two of the pages.
+    write(
+        &f.root.join("cdo/Uses.Codeunit.al"),
+        "codeunit 50102 Uses\n{\n    var S: Page \"Saucer Rack\"; // no samovar, no køkkenbord\n    \
+         T: Record CakeTin; SpoonRest: Integer;\n    begin S.RinseOldCup(); S.\"Stir The Cup\"(); Open(7654332); end;\n}\n",
+    );
+    write(
+        &f.root.join("ms/Cups.Codeunit.al"),
+        "codeunit 9 Cups\n{\n    procedure StackCupsHigh()\n}\n\
+         page 9 \"Tea Tray Rack\"\n{\n}\npage 10 \"Egg Timer\"\n{\n}\n",
+    );
+    let paths = std::fs::read_to_string(f.root.join("privacy/paths.txt")).unwrap();
+    write(
+        &f.root.join("privacy/paths.txt"),
+        &format!("{paths}microsoft={}\n", f.root.join("ms").display()),
+    );
+    write(
+        &f.root.join("privacy/files.txt"),
+        // A byte order mark, as Windows writes one, hides no first entry.
+        "\u{feff}TeapotCosy.Codeunit.al\nSugarTongs.Codeunit.al\n",
+    );
+    write(
+        &f.root.join("privacy/allow.txt"),
+        "# false hits\nFoldTeaTowel | a made-up reason\n\"unused\" | another\n\
+         7654325 | a price\nNapkin Ring | a made-up reason\n\
+         SugarTongs.Codeunit.al | another\nUses.Codeunit.al | another\n\
+         Ladle.Codeunit.al | another\n",
+    );
+    let cases = [
+        ("it calls `BoilKettleTwice()`", "procedure"),
+        ("write(\"\\nboilkettletwice\")", "procedure"),
+        ("in Cups\\rinseSmallPlate", "procedure"),
+        ("it calls _HangLadleDry()", "procedure"),
+        ("it calls HangLadleWet_()", "procedure"),
+        // A name with spaces only in quotes: without them it may be a plain sentence.
+        ("it calls \"Warm The Pot\"() now", "procedure"),
+        ("write(\"it calls \\\"Warm The Pot\\\"\")", "procedure"),
+        ("first warm the pot, then go", ""),
+        // From four words on without spaces and underscores (Rust's spelling): three are anybody's.
+        ("fn _stack_the_small_plates()", "procedure"),
+        ("fn pour_tea2_cups_now()", "procedure"),
+        ("it calls WashTheOldPan", "procedure"),
+        ("fn boil_kettle_twice()", ""),
+        // Longer, two words (any letter is one), released, Microsoft's, let through.
+        ("it calls BoilKettleTwiceMore", ""),
+        ("it calls SmørBrød", ""),
+        ("it calls \"Stir The Cup\"()", ""),
+        ("it calls PourTea", ""),
+        ("it calls RinseOldCup", ""),
+        ("it calls StackCupsHigh", ""),
+        ("it calls FoldTeaTowel", ""),
+        // An object name that ends in a dot, before a member and at the end.
+        ("the Kettle Lid Mgt.Run call", "name"),
+        ("the \"Kettle Lid Mgt.\" codeunit", "name"),
+        ("the Kettle Lid Mgtx", ""),
+        // Written together: alone, in a longer name, in snake_case.
+        ("KettleLidMgt: Codeunit", "name"),
+        ("codeunit TestKettlePageOpen", "name"),
+        ("fn opens_kettle_page()", "name"),
+        ("the kettlepage", "name"),
+        ("OldKettlePages", ""),
+        // The longest of them; and one the released app spells so for something else.
+        ("the UnreleasedLedger", "name"),
+        ("let SpoonRest = 1", ""),
+        ("the Spoon Rest table", "name"),
+        ("the SaucerRack and the Saucer Rack", ""),
+        ("the NapkinRing", ""),
+        ("GrødSkål: Page", "name"),
+        // Two private names in one spelling, one of them Microsoft's; and Microsoft's alone.
+        ("the TeaTrayRack", "name"),
+        ("the EggTimer", ""),
+        ("the CakeTin table", ""),
+        // One word: whole, and never inside another name. A comment's word there is no use.
+        ("the Samovar table", "name"),
+        ("the Køkkenbord table", "name"),
+        ("TestSamovarOpen", ""),
+        // Numbers: grouped, in a file name; shared with a public object, short, let through.
+        ("codeunit 7654321", "number"),
+        ("dep:COD7654321.cs", "number"),
+        ("id 7_654_321", "number"),
+        ("commit 3fa7654321be09", ""),
+        ("id 17654321", ""),
+        ("id 7_654_3210", ""),
+        ("page 7654322", ""),
+        ("table 51234", ""),
+        ("table 7654325", ""),
+        ("table 7654332", ""),
+        ("see src/TeapotCosy.Codeunit.al:7", "path"),
+        ("see TeapotLid.Codeunit.al:7", ""),
+        ("see SugarTongs.Codeunit.al:7 and Uses.Codeunit.al:7", ""),
+        // The older rules hold here too.
+        ("for ACME PARTNER only", "partner"),
+        ("12 findings on OWN", "count"),
+        (PRIVATE, "source"),
+    ];
+    let text = f.root.join("body.md");
+    // An empty line between two cases: each stands alone.
+    let lines: Vec<&str> = cases.iter().flat_map(|(line, _)| [*line, ""]).collect();
+    write(&text, &lines.join("\n"));
+    let title = f.root.join("title.txt");
+    write(&title, "a plain title");
+    let (title, text) = (title.to_str().unwrap(), text.to_str().unwrap());
+    let (code, out) = f.run(&["--text", title, text], &[]);
+    assert_eq!(code, Some(1), "{out}");
+    for (k, (line, rule)) in cases.iter().enumerate() {
+        let at = format!("privacy-scan: HIT {text}:{}: ", 2 * k + 1);
+        let hits: Vec<&str> = out.lines().filter_map(|l| l.strip_prefix(&at)).collect();
+        assert_eq!(hits.is_empty(), rule.is_empty(), "{line}: {hits:?}");
+        assert!(
+            hits.iter().all(|h| h.starts_with(&format!("{rule} ("))),
+            "{line}: {hits:?}"
+        );
+    }
+    assert!(!out.contains(title), "{out}");
+    assert!(!out.to_lowercase().contains("kettle"), "{out}");
+    let last = out.lines().last().unwrap();
+    assert!(
+        last.contains("REFUSED") && last.contains("2 text(s)"),
+        "{out}"
+    );
+
+    // A clean text passes, a missing one or no file at all cannot be judged.
+    let (code, out) = f.run(&["--text", title], &[]);
+    assert_eq!(code, Some(0), "{out}");
+    let (code, out) = f.run(&["--text", title, "/nowhere/body.md"], &[]);
+    assert_eq!(code, Some(2), "{out}");
+    let (code, out) = f.run(&["--text"], &[]);
+    assert_eq!(code, Some(2), "{out}");
+    assert!(out.contains("--text <file>"), "{out}");
+
+    // Another encoding hides every name from the rules: refused, never read as clean.
+    let odd = f.root.join("odd.md");
+    let utf16: Vec<u8> = "the Samovar"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    for (bytes, why) in [
+        (utf16.as_slice(), "control character"),
+        (b"the K\xf8kkenbord", "not UTF-8"),
+    ] {
+        std::fs::write(&odd, bytes).unwrap();
+        let (code, out) = f.run(&["--text", odd.to_str().unwrap()], &[]);
+        assert_eq!(code, Some(2), "{out}");
+        assert!(out.contains(why), "{out}");
+    }
+
+    // The title and the text are one block, and a name may break over two lines.
+    let (head, body) = (f.root.join("head.txt"), f.root.join("two.md"));
+    write(&head, "fix OWN counts");
+    write(
+        &body,
+        "12 findings moved\n\nthe Kettle Lid\nMgt. codeunit\n",
+    );
+    let (head, body) = (head.to_str().unwrap(), body.to_str().unwrap());
+    let (code, out) = f.run(&["--text", head, body], &[]);
+    assert_eq!(code, Some(1), "{out}");
+    for hit in [
+        format!("{body}:1: count ("),
+        format!("{body}:4: name (wrapped"),
+    ] {
+        assert!(out.contains(&hit), "{hit}: {out}");
+    }
+
+    // Both private names behind one spelling count, in whatever order Python's sets give them.
+    let rack = f.root.join("rack.md");
+    write(&rack, "the TeaTrayRack");
+    for seed in ["1", "2", "3", "4", "5", "6"] {
+        let args = ["--text", rack.to_str().unwrap()];
+        let (code, out) = f.run(&args, &[("PYTHONHASHSEED", seed)]);
+        assert_eq!(code, Some(1), "seed {seed}: {out}");
+    }
+
+    // One word of 200,000 characters: under a second, but 53 s when every start word copies the rest.
+    let blob = f.root.join("blob.md");
+    write(&blob, &"a1".repeat(100_000));
+    let started = std::time::Instant::now();
+    let (code, out) = f.run(&["--text", blob.to_str().unwrap()], &[]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+
+    // A pushed commit's own message is read by the same rules; an allowed file name may be a path.
+    f.commit(
+        &[("new/Ladle.Codeunit.al", b"// x\n")],
+        "fix: x\n\nas BoilKettleTwice does",
+    );
+    let (code, out) = f.scan(&[]);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(out.contains(" message line 3: procedure ("), "{out}");
+    assert!(!out.contains("path ("), "{out}");
+
+    // An entry that gives no reason: refused.
+    write(&f.root.join("privacy/allow.txt"), "FoldTeaTowel |\n");
+    let (code, out) = f.run(&["--text", title], &[]);
+    assert_eq!(code, Some(2), "{out}");
+    assert!(out.contains("allow.txt entry 1"), "{out}");
+    assert!(!out.contains("FoldTeaTowel"), "{out}");
+    std::fs::write(f.root.join("privacy/allow.txt"), b"K\xf8k | a reason\n").unwrap();
+    let (code, out) = f.run(&["--text", title], &[]);
+    assert_eq!(code, Some(2), "{out}");
+}
+
 /// What it cannot judge, it refuses (2): fail closed.
 #[test]
 fn it_refuses_what_it_cannot_judge() {
@@ -1122,6 +1369,13 @@ fn it_refuses_what_it_cannot_judge() {
     write(&no_owners.join("partners.txt"), "");
     write(&empty_owners.join("partners.txt"), "");
     write(&empty_owners.join("owners.txt"), "# none\n");
+    // The same for the dependencies' file names.
+    let (no_files, empty_files) = (f.root.join("p-no-files"), f.root.join("p-empty-files"));
+    for d in [&no_files, &empty_files] {
+        write(&d.join("partners.txt"), "");
+        write(&d.join("owners.txt"), "OWN\n");
+    }
+    write(&empty_files.join("files.txt"), "# none\n");
     for (env, why) in [
         (
             ("ALSEM_PRIVACY_DIR", f.root.join("nowhere")),
@@ -1133,6 +1387,11 @@ fn it_refuses_what_it_cannot_judge() {
         ),
         (("ALSEM_PRIVACY_DIR", no_owners), "no owner list"),
         (("ALSEM_PRIVACY_DIR", empty_owners), "names nothing"),
+        (("ALSEM_PRIVACY_DIR", no_files), "no file name list"),
+        (
+            ("ALSEM_PRIVACY_DIR", empty_files),
+            "files.txt names nothing",
+        ),
         (
             ("ALSEM_PRIVACY_CDO", f.root.join("nowhere")),
             "no released snapshot folder",
