@@ -60,7 +60,9 @@ use crate::program::node::{AppRef, AppRegistry, ObjectNodeId, RoutineNodeId, Sha
 use crate::program::node_extract::ObjectNode;
 use crate::program::profile::BuildProfile;
 use crate::program::resolve::decl_surface::{DeclSurface, DepMeta};
-use crate::program::resolve::edge::{AbiRoutineKey, Edge, EdgeKind, RouteTarget, SourcePos};
+use crate::program::resolve::edge::{
+    AbiRoutineKey, Edge, EdgeKind, OpenBound, RouteTarget, SourcePos,
+};
 use crate::program::resolve::emit_event_flow_edges;
 use crate::program::resolve::full::{
     ClassifiedEdge, DuplicateObject, ObligationId, OnDuplicate, ProgramBuildError, ProgramContext,
@@ -88,6 +90,8 @@ use crate::snapshot::{AppSetSnapshot, ParsedFile, ParsedUnit};
 pub struct EdgeRef {
     pub file: Arc<str>,
     pub idx: u32,
+    /// ENG-1222: the edge only may run the target ([`LspTarget::MayRun`]).
+    pub possible: bool,
 }
 
 /// Reserved `EdgeRef.file` key for [`LspSnapshot::ws_event_edges`] — a
@@ -112,6 +116,9 @@ pub struct LspSpan {
 pub enum LspTarget {
     Routine(RoutineNodeId),
     Abi(Box<AbiRoutineKey>),
+    /// ENG-1222: an own procedure that an undecided call may run (`OpenBound::Own`). No list or
+    /// count takes it; [`LspSnapshot::expression_may_call`] does.
+    MayRun(RoutineNodeId),
 }
 
 /// The LSP's stored form of one resolved edge (engine-switch S10.5): only the
@@ -227,7 +234,7 @@ impl LspEdge {
     pub fn routine_targets(&self) -> impl Iterator<Item = &RoutineNodeId> {
         self.targets.iter().filter_map(|t| match t {
             LspTarget::Routine(id) => Some(id),
-            LspTarget::Abi(_) => None,
+            LspTarget::Abi(_) | LspTarget::MayRun(_) => None,
         })
     }
 }
@@ -938,17 +945,20 @@ impl LspSnapshot {
 
     /// Whether something without an edge may call `id`: an expression outside a routine (ENG-312), or
     /// other code, when `id` is in an extension whose base depends on the build (ENG-1186: a call to
-    /// it through one of the bases is not decided).
+    /// it through one of the bases is not decided), or an undecided call to an own procedure of that
+    /// name (ENG-1222).
     #[must_use]
     pub fn expression_may_call(&self, id: &RoutineNodeId) -> bool {
         use crate::program::node_extract::Access;
         use crate::program::resolve::reads::GraphReads;
-        GraphReads::routine(&*self.graph, id).is_some_and(|r| {
-            self.expression_callers.may_call(r)
-                || r.access != Access::Local
-                    && GraphReads::object_first(&*self.graph, &id.object)
-                        .is_some_and(|o| o.base_varies())
-        })
+        let undecided = self.ws_incoming.get(id);
+        undecided.is_some_and(|refs| refs.iter().any(|r| r.possible))
+            || GraphReads::routine(&*self.graph, id).is_some_and(|r| {
+                self.expression_callers.may_call(r)
+                    || r.access != Access::Local
+                        && GraphReads::object_first(&*self.graph, &id.object)
+                            .is_some_and(|o| o.base_varies())
+            })
     }
 
     /// Position lookup: file + 0-based line + UTF-8 byte col → routine whose
@@ -988,13 +998,13 @@ impl LspSnapshot {
             .into_iter()
             .chain(self.dep_events.incoming.get(id))
             .flatten()
+            .filter(|r| !r.possible)
     }
 
     /// The number of `incoming` refs of `id`.
     #[must_use]
     pub fn incoming_count(&self, id: &RoutineNodeId) -> usize {
-        self.ws_incoming.get(id).map_or(0, Vec::len)
-            + self.dep_events.incoming.get(id).map_or(0, Vec::len)
+        self.incoming(id).count()
     }
 
     /// `id`'s resolved-subscriber count as an event publisher (see
@@ -1197,11 +1207,12 @@ pub(crate) fn push_edge_targets(
         incoming.entry(target.clone()).or_default().push(EdgeRef {
             file: Arc::clone(file),
             idx,
+            possible: !edge.routine_targets().any(|t| t == target),
         });
     }
 }
 
-/// The DISTINCT `RouteTarget::Routine` targets `edge` pushes to — the same
+/// The DISTINCT routine targets `edge` pushes to, possible ones too — the same
 /// per-edge dedup rule [`push_edge_targets`] applies, exposed standalone so
 /// the rung-1 `incoming` patch (`apply_rung1_core`) can compute "which
 /// targets did this OLD edge contribute to" when REMOVING a touched file's
@@ -1209,8 +1220,10 @@ pub(crate) fn push_edge_targets(
 /// [`EdgeRef`] just to discard it.
 pub(crate) fn edge_targets(edge: &LspEdge) -> Vec<&RoutineNodeId> {
     let mut seen: Vec<&RoutineNodeId> = Vec::new();
-    for target in edge.routine_targets() {
-        if !seen.contains(&target) {
+    for target in &edge.targets {
+        if let LspTarget::Routine(target) | LspTarget::MayRun(target) = target
+            && !seen.contains(&target)
+        {
             seen.push(target);
         }
     }
@@ -1272,6 +1285,24 @@ pub(crate) fn recompute_file(
         .iter()
         .map(|ce| LspEdge::project_classified(ce, &unit))
         .collect();
+    // ENG-1222: what an undecided call may run.
+    let may_run: HashMap<&ObligationId, Vec<LspTarget>> = (file_res.site_facts.iter())
+        .map(|(id, facts)| {
+            let own = facts.rare().open.iter().filter_map(|b| match b {
+                OpenBound::Own(r) => Some(LspTarget::MayRun(r.clone())),
+                _ => None,
+            });
+            (id, own.collect::<Vec<_>>())
+        })
+        .filter(|(_, own)| !own.is_empty())
+        .collect();
+    if !may_run.is_empty() {
+        for e in &mut edges {
+            if let Some(own) = may_run.get(&e.obligation_id()) {
+                e.targets = e.targets.iter().chain(own).cloned().collect();
+            }
+        }
+    }
     // ENG-1186: the copies of a split header share one body, so each declaration and call in it
     // is at one place, and listed once. A call the copies' bases answer differently stays twice.
     if pf

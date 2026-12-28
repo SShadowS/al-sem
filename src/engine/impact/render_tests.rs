@@ -215,7 +215,8 @@ fn program_wide_needs_the_programs_entries_and_an_unlimited_walk() {
     );
     assert!(
         text.contains(
-            "candidates (relation not established): over a rule edge 0, over a hub 2 ancestors"
+            "candidates (relation not established): over a rule edge or an undecided call 0, over a \
+             hub 2 ancestors"
         ),
         "{text}"
     );
@@ -338,10 +339,47 @@ fn the_run_first_line_states_what_its_codeunits_cover() {
         text.contains(
             "tests: run first (app \"T\"): codeunits 69000 — whole codeunits, so every test in \
              them runs: a superset of the 1 test picked on a local path; 677 tests have a \
-             modeled path only via dependency code (446) or via a hub (231), outside this pick \
+             modeled path only via dependency code (446) or over a call that is not decided (231), outside this pick \
              (the whole-codeunit filter may still run some of them); then the whole suite"
         ),
         "{text}"
     );
     assert!(!text.contains("for the 678 tests"), "{text}");
+}
+
+/// ENG-1205: tests left out only behind undecided calls are known, so the line doesn't ask for the whole
+/// suite; with another reason beside them it does.
+#[test]
+fn undecided_ways_alone_make_the_selection_maybe_incomplete() {
+    use crate::engine::follow_up::Surface;
+    let line = |reasons: &[&str], surface| {
+        let reasons: Vec<Value> = reasons.iter().map(|r| json!({"reason": r})).collect();
+        let doc = json!({
+            "scope": {"apps": [{"name": "T"}], "workspaceTests": 0},
+            "runFirst": [], "runFirstTotal": 0, "tier": "local",
+            "byTier": {"local": 0, "throughDependency": 0, "onlyOpen": 1},
+            "selectionComplete": reasons.is_empty(),
+            "requiredFallback": reasons,
+        });
+        tests_line(&doc, surface)
+    };
+    for (surface, next) in [
+        (Surface::Cli, "alsem tests with --tier all"),
+        (Surface::Mcp, "alsem_tests with tier: \"all\""),
+    ] {
+        let alone = line(&["tests-left-out"], surface);
+        assert!(
+            alone.contains("over a call that is not decided (1), outside this pick")
+                && alone.contains(&format!(
+                    "; selection may be incomplete ({next} lists them);"
+                ))
+                && !alone.contains("whole suite"),
+            "{alone}"
+        );
+    }
+    let both = line(&["walk-limited", "tests-left-out"], Surface::Cli);
+    assert!(
+        both.contains("then the whole suite (selection incomplete: walk-limited, tests-left-out)"),
+        "{both}"
+    );
 }

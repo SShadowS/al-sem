@@ -26,6 +26,7 @@ use crate::engine::test_select::render::Part;
 use crate::engine::test_select::run::{
     RunPart, Target, root_ids, select_argv_with, select_parts, universes,
 };
+use crate::engine::test_select::way::{CALLER, NEAREST, Way};
 
 /// What `alsem impact` / `alsem_impact` asks.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -336,17 +337,28 @@ fn tests_outcome(
             }
         }
         for id in missing {
-            for a in ancestors_of(id) {
-                if let Some(p) = found.iter().find(|p| p["stableId"] == a["stableId"]) {
-                    nearest.insert(
-                        id.clone(),
-                        json!({"stableId": a["stableId"], "display": a["display"],
-                               "hopsUp": a["hops"], "testApp": p["testApp"],
-                               "nearestTest": p["nearest"], "nearestTestHops": p["nearestHops"],
-                               "nearestTestTier": p["nearestTier"]}),
-                    );
-                    break;
+            // The first caller up that a test reaches, by its nearest test; one that is only
+            // possible, on the way up or down from the test, after every known one (ENG-1222).
+            let tested = (ancestors_of(id).into_iter().enumerate())
+                .flat_map(|(i, a)| {
+                    let up = a["possible"] == true;
+                    (found.iter())
+                        .filter(|p| p["stableId"] == a["stableId"])
+                        .filter_map(|p| Some((p, Way::take(&mut p.clone(), &NEAREST)?)))
+                        .map(|(p, way)| ((up || way.is_possible(), i, way.order_probe()), p, way))
+                        .min_by_key(|x| x.0)
+                        .map(|(k, p, way)| (k, a, p, way))
+                })
+                .min_by_key(|x| x.0);
+            if let Some((_, a, p, way)) = tested {
+                let mut n = json!({"stableId": a["stableId"], "display": a["display"],
+                                   "hopsUp": a["hops"], "testApp": p["testApp"],
+                                   "nearestTest": p["nearest"]});
+                way.put(&mut n, &CALLER);
+                if a["possible"] == true {
+                    n["possible"] = json!(true);
                 }
+                nearest.insert(id.clone(), n);
             }
         }
     }

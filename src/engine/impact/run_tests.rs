@@ -201,6 +201,93 @@ fn a_root_not_in_projection_gets_its_nearest_tested_caller() {
         "{human}"
     );
     assert!(!human.contains("not reached"), "{human}");
+    assert!(!human.contains("[possible]"), "{human}");
+}
+
+/// ENG-1222: the way up to that caller, and the test's way to it, each say when only a possible call
+/// gives them.
+#[test]
+fn the_nearest_tested_caller_says_what_is_only_possible() {
+    let mut up = up_doc();
+    up["roots"][0]["nearestAncestors"][0]["possible"] = json!(true);
+    let probe = json!({"stableId": CALLER, "status": "reached", "nearestPossible": true,
+                       "nearest": "Codeunit T::X", "nearestTier": "local", "nearestHops": 2});
+    let mut parts = [
+        main_doc(),
+        up,
+        select("not-in-projection", vec![]),
+        select("not-in-projection", vec![probe]),
+    ]
+    .into_iter();
+    let mut run = |_: Target<'_>, _: Vec<String>| Ok(parts.next().expect("one answer per part"));
+    let compared = super::super::compare::Comparison {
+        source: "routines",
+        ..Default::default()
+    };
+    let human = orchestrate(&req(), compared, RenderOpts::default(), &mut run, None).unwrap();
+    let want = "nearest tested caller: [possible] Codeunit B::C (1 hop up), reached by [possible] Codeunit T::X";
+    assert!(human.text.contains(want), "{}", human.text);
+}
+
+/// Two test apps reach that caller: the shorter way is told, whichever app was asked first.
+#[test]
+fn the_nearest_tested_caller_is_the_best_of_two_test_apps() {
+    for hops in [[5, 2], [2, 5]] {
+        let mut main = main_doc();
+        let mut second = main["scope"]["apps"][0].clone();
+        second["name"] = json!("T2");
+        second["root"] = json!("/ws/Test2");
+        second["appId"] = json!("t2");
+        main["scope"]["apps"].as_array_mut().unwrap().push(second);
+        let probe = |i: usize| {
+            json!({"stableId": CALLER, "status": "reached", "nearest": format!("Codeunit T::N{i}"),
+                   "nearestTier": "local", "nearestHops": hops[i]})
+        };
+        let mut parts = [
+            main,
+            up_doc(),
+            select("not-in-projection", vec![]),
+            select("not-in-projection", vec![]),
+            select("not-in-projection", vec![probe(0)]),
+            select("not-in-projection", vec![probe(1)]),
+        ]
+        .into_iter();
+        let mut run =
+            |_: Target<'_>, _: Vec<String>| Ok(parts.next().expect("one answer per part"));
+        let compared = super::super::compare::Comparison {
+            source: "routines",
+            ..Default::default()
+        };
+        let opts = RenderOpts {
+            json: true,
+            ..RenderOpts::default()
+        };
+        let text = orchestrate(&req(), compared, opts, &mut run, None).unwrap();
+        let v: Value = serde_json::from_str(&text.text).unwrap();
+        let n = &v["roots"][0]["tests"]["nearestTestedCaller"];
+        assert_eq!(n["nearestTestHops"], 2, "{v:#}");
+        let best = if hops[0] == 2 { ("T", 0) } else { ("T2", 1) };
+        assert_eq!(n["testApp"], best.0, "{v:#}");
+        assert_eq!(n["nearestTest"], format!("Codeunit T::N{}", best.1));
+    }
+}
+
+/// Two test apps reach the routine itself: a way through dependency code goes before a shorter one
+/// over a hub.
+#[test]
+fn the_nearest_test_of_two_apps_is_no_undecided_one() {
+    let part = |test: &str, tier: &str, hops: u64| {
+        let mut v = select("reached", vec![]);
+        v["roots"][0] = json!({"stableId": ROOT, "status": "reached", "nearest": test,
+            "nearestTier": tier, "nearestHops": hops, "nearestRelation": "code",
+            "tests": {"local": 0, "throughDependency": 1, "onlyOpen": 1}});
+        v
+    };
+    let hub = part("Codeunit T::Hub", "onlyOpen", 2);
+    let sure = part("Codeunit T::Sure", "throughDependency", 5);
+    let roots = [&hub["roots"][0], &sure["roots"][0]];
+    let (nearest, _) = crate::engine::test_select::render::nearest_json(&roots).unwrap();
+    assert_eq!(nearest["test"], "Codeunit T::Sure", "{nearest:#}");
 }
 
 /// No base: nothing is called added or deleted, and the answer says the

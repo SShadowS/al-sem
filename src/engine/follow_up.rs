@@ -62,6 +62,8 @@ pub enum Input {
     Callers,
     /// Tests whose path passes dependency code too (tests: `--tier dependency`).
     TierDependency,
+    /// Tests over a call that is not decided too (tests: `--tier all`).
+    TierAll,
     /// The JSON document (`--format json`).
     FormatJson,
     /// More routines shown (impact: `--max-roots N`).
@@ -89,6 +91,7 @@ impl Input {
             Input::Detail => "--detail",
             Input::Callers => "--callers",
             Input::TierDependency => "--tier dependency",
+            Input::TierAll => "--tier all",
             Input::FormatJson => "--format json",
             Input::MaxRoots => "--max-roots N",
             Input::TableUnknown => "--table unknown",
@@ -107,6 +110,7 @@ impl Input {
             Input::Detail => "detail: true",
             Input::Callers => "callers: true",
             Input::TierDependency => "tier: \"dependency\"",
+            Input::TierAll => "tier: \"all\"",
             Input::FormatJson => "format: \"json\"",
             Input::MaxRoots => "maxRoots: N",
             Input::TableUnknown => "table: \"unknown\"",

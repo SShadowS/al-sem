@@ -60,7 +60,7 @@ fn walk_up<'g>(g: &'g SitedGraph, roots: &[NodeIx], shared: &'g Shared<'g>) -> U
     walk_multi(
         g,
         roots,
-        &WalkOptions::default(),
+        &WalkOptions::with_possible_calls(),
         &mut WalkScratch::default(),
         &mut v,
     );
@@ -1154,7 +1154,8 @@ fn multi_walk_traces_equal_on_the_up_worlds() {
     let mut page_actions = 0;
     for g in &graphs {
         page_actions +=
-            assert_traces_equal(g, &every_shape(g), &WalkOptions::default()).page_actions;
+            assert_traces_equal(g, &every_shape(g), &WalkOptions::with_possible_calls())
+                .page_actions;
     }
     assert!(page_actions > 0, "precondition: a page-action entry");
 }
@@ -1178,7 +1179,13 @@ fn multi_rows_equal_on_the_up_worlds() {
     let (mut candidates, mut ancestor_nearest) = (0, 0);
     for g in &graphs {
         for keep in [Keep::new(false), Keep::new(true)] {
-            let s = assert_rows_equal(g, &every_shape(g), &WalkOptions::default(), keep, &captions);
+            let s = assert_rows_equal(
+                g,
+                &every_shape(g),
+                &WalkOptions::with_possible_calls(),
+                keep,
+                &captions,
+            );
             candidates += s.candidates;
             ancestor_nearest += s.ancestor_nearest;
         }
@@ -1239,7 +1246,7 @@ fn an_entry_counts_only_in_its_best_population() {
     walk_multi(
         &g,
         &[r],
-        &WalkOptions::default(),
+        &WalkOptions::with_possible_calls(),
         &mut WalkScratch::default(),
         &mut rec,
     );
@@ -1256,7 +1263,7 @@ fn an_entry_counts_only_in_its_best_population() {
     assert_rows_equal(
         &g,
         &[vec![r]],
-        &WalkOptions::default(),
+        &WalkOptions::with_possible_calls(),
         Keep::new(false),
         &captions,
     );
@@ -1308,14 +1315,20 @@ fn a_full_list_takes_a_nearer_arrival_from_later_in_the_level() {
     };
     let captions = Captions::new(HashMap::new());
     let roots = vec![vec![r, r2]];
-    assert_rows_equal(&g, &roots, &WalkOptions::default(), keep, &captions);
+    assert_rows_equal(
+        &g,
+        &roots,
+        &WalkOptions::with_possible_calls(),
+        keep,
+        &captions,
+    );
     // The precondition, on the oracle: two page-action entries, the nearer one shown.
     let shared = Shared::new(&g, &roots[0].iter().copied().collect());
     let mut up = Up::new(&g, keep, &roots[0], &shared);
     walk_multi(
         &g,
         &roots[0],
-        &WalkOptions::default(),
+        &WalkOptions::with_possible_calls(),
         &mut WalkScratch::default(),
         &mut up,
     );

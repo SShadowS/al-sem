@@ -72,15 +72,20 @@
 //! test then counts as code, by its `reachesAll`). For such a test the
 //! per-root walks keep their code path, and the row carries the best one
 //! (`codePath`, `codePathTier`, `codePathHops`), so the answer shows a code
-//! path under a code test. A `reachesAll` entry whose relation is code also
-//! carries the root's best UI-navigation reach (`navigation`: tier, hops,
-//! candidate), so the renderer can judge the reach on its tier pick (a code
-//! path through a hub does not make a test a code test on a local path).
+//! path under a code test.
+//!
+//! ENG-1222: which way a test is shown and counted by depends on the answer's
+//! tiers ([`Way`]), so a row carries the best of each kind: `otherWay` and
+//! `otherCodePath` (known beside possible), and `ways` in a `reachesAll`
+//! entry with more than one (a code path through a hub does not make a test a
+//! code test on a local path).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use serde_json::{Value, json};
 
+use super::render::TierPick;
+use super::way::{CODE_PATH, NEAREST, REACH, Way};
 use crate::program::impact_graph::reverse::{
     ConeVisitor, HiddenChannel, NodeIx, SiteIx, Tier, Via, WalkOptions, WalkScratch, WalkState,
     walk_multi,
@@ -105,6 +110,22 @@ pub(crate) mod ext {
     /// ENG-255 (`tests --events`): the path stepped out of the universal hub
     /// `h:any`, so a path below it and a path over a named hub are two states.
     pub const ANY: u8 = 4;
+    /// ENG-1222: the path took a call that isn't decided, into an own procedure it may run
+    /// ([`super::SitedGraph::is_possible_call`]).
+    pub const POSSIBLE: u8 = 8;
+}
+
+/// Whether a state's path is only possible: it took a possible call ([`ext::POSSIBLE`]) and no hub.
+fn is_possible(s: &WalkState) -> bool {
+    s.ext & ext::POSSIBLE != 0 && s.tier != Tier::OnlyOpen
+}
+
+/// The best way of a test in its best tier, of its best that isn't possible and its best that is: the
+/// test counts in that tier, and the way is possible only where no known one has the tier.
+fn in_best_tier<T: Copy>(ways: ByCertainty<(WalkState, u32, T)>) -> (WalkState, u32, T) {
+    (ways.into_iter().flatten())
+        .min_by_key(|(s, hops, _)| (s.tier, is_possible(s), *hops))
+        .expect("a reached test has a way")
 }
 
 /// A reach's relation class, best first: a code path, an established
@@ -128,7 +149,7 @@ impl Class {
         }
     }
 
-    fn relation(self) -> &'static str {
+    pub(crate) fn relation(self) -> &'static str {
         match self {
             Class::Code => crate::engine::vocab::RELATION_CODE,
             _ => crate::engine::vocab::RELATION_NAVIGATION,
@@ -136,7 +157,7 @@ impl Class {
     }
 
     /// The `candidate` value of a reach in this class.
-    fn candidate(self) -> Option<&'static str> {
+    pub(super) fn candidate(self) -> Option<&'static str> {
         (self == Class::Candidate).then_some(RUNTIME_EDITABLE)
     }
 }
@@ -145,19 +166,21 @@ impl Class {
 /// `Editable(…)` setter may make editable (output validation r3 L3).
 pub const RUNTIME_EDITABLE: &str = "runtime-editable";
 
-/// The walk's visitor: per state its parent and root label, per node its
-/// best tier, every hidden node, every test's best state.
+/// The best way that isn't only possible (known, else over a hub), and the best that is.
+type ByCertainty<T> = [Option<T>; 2];
+
+/// The walk's visitor: per state its parent and root label, every hidden
+/// node, every test's best state.
 #[derive(Default)]
 struct Sel {
     parent: HashMap<WalkState, WalkState>,
-    best: HashMap<NodeIx, (Tier, u32)>,
     hidden: BTreeMap<NodeIx, BTreeSet<&'static str>>,
     universal: bool,
-    /// Test node -> (tier, hops, state, root label).
-    tests: HashMap<NodeIx, (Tier, u32, WalkState, u32)>,
-    /// With [`Sel::classes`]: per (test node, relation class) its best
-    /// (tier, hops, state).
-    by_class: HashMap<(NodeIx, Class), (Tier, u32, WalkState)>,
+    /// Per test node its best ways, as (state, hops, root label): which of them an answer takes depends
+    /// on its tiers ([`Way::shown`]).
+    tests: HashMap<NodeIx, ByCertainty<(WalkState, u32, u32)>>,
+    /// With [`Sel::classes`]: the same per (test node, relation class), as (state, hops).
+    by_class: HashMap<(NodeIx, Class), ByCertainty<(WalkState, u32)>>,
     /// Whether the walk tracks the relation class in its states (the
     /// per-root walks: a test reaches a root by code when ANY path is code,
     /// output validation r3 T1).
@@ -177,27 +200,21 @@ impl ConeVisitor for Sel {
         if let Some(f) = from {
             self.parent.insert(s, f);
         }
-        let e = self.best.entry(s.node).or_insert((s.tier, hops));
-        if (s.tier, hops) < *e {
-            *e = (s.tier, hops);
-        }
         if self.test_flagged[s.node as usize] {
-            self.found_test.set(true);
-            let better = self
-                .tests
-                .get(&s.node)
-                .is_none_or(|b| (s.tier, hops) < (b.0, b.1));
-            if better {
-                self.tests.insert(s.node, (s.tier, hops, s, root));
+            // After a possible way, or one over the hub beside it, the walk goes on: a known one may
+            // follow.
+            self.found_test
+                .set(self.found_test.get() || !(is_possible(&s) || s.tier == Tier::OnlyOpen));
+            let certainty = usize::from(is_possible(&s));
+            let best = &mut self.tests.entry(s.node).or_default()[certainty];
+            if best.is_none_or(|b| (s.tier, hops) < (b.0.tier, b.1)) {
+                *best = Some((s, hops, root));
             }
             if self.classes {
                 let k = (s.node, Class::of(s.ext));
-                if self
-                    .by_class
-                    .get(&k)
-                    .is_none_or(|b| (s.tier, hops) < (b.0, b.1))
-                {
-                    self.by_class.insert(k, (s.tier, hops, s));
+                let best = &mut self.by_class.entry(k).or_default()[certainty];
+                if best.is_none_or(|b| (s.tier, hops) < (b.0.tier, b.1)) {
+                    *best = Some((s, hops));
                 }
             }
         }
@@ -221,7 +238,8 @@ impl ConeVisitor for Sel {
     /// UI-navigation path is two states (output validation r3 T1, L3).
     fn step(&mut self, g: &SitedGraph, from: WalkState, site: SiteIx) -> Option<u8> {
         if !self.classes {
-            return (g.sites()[site as usize].via() != "clientEvent").then_some(from.ext);
+            return (g.sites()[site as usize].via() != "clientEvent")
+                .then(|| from.ext | possible_bit(g, site));
         }
         class_step(g, &self.nav_nodes, from, site)
     }
@@ -256,13 +274,11 @@ impl Sel {
         }
     }
 
-    /// Whether the cone holds a selection-relevant hidden channel in its
-    /// resolved part, or the universal hub.
+    /// Whether the cone holds a selection-relevant hidden channel, also behind an undecided call
+    /// (ENG-1205), or the universal hub.
     fn relevant_hidden(&self, g: &SitedGraph) -> bool {
         self.universal
-            || self.hidden.iter().any(|(n, chs)| {
-                hidden_relevant_at(g, *n, chs.iter().copied(), self.best.get(n).map(|b| b.0))
-            })
+            || (self.hidden.iter()).any(|(&n, chs)| chs.iter().any(|c| hidden_class(g, n, c).1))
     }
 
     /// The path of `s` back to its root: `s`'s node first.
@@ -284,7 +300,7 @@ impl Sel {
 /// which needs it to depend on `(from, site)` alone): a control add-in's
 /// event trigger is not followed (`clientEvent`, [`Sel::step`]); a step onto
 /// a page the path opens sets [`ext::NAV`], a candidate page-lifecycle site
-/// [`ext::CANDIDATE`] too; every bit of `from` is kept.
+/// [`ext::CANDIDATE`] too, a possible call [`ext::POSSIBLE`]; every bit of `from` is kept.
 pub(crate) fn class_step(
     g: &SitedGraph,
     nav_nodes: &[bool],
@@ -295,7 +311,7 @@ pub(crate) fn class_step(
     if st.via() == "clientEvent" {
         return None;
     }
-    let mut bits = from.ext;
+    let mut bits = from.ext | possible_bit(g, site);
     if nav_nodes.get(st.from as usize).copied().unwrap_or(false) {
         bits |= ext::NAV;
     }
@@ -305,17 +321,12 @@ pub(crate) fn class_step(
     Some(bits)
 }
 
-/// Whether node `n` of a cone, with hidden channels `chs` and its best tier
-/// in the walk `best`, makes the cone incomplete: a selection-relevant
-/// channel ([`hidden_class`]) in its resolved part. [`Sel`]'s rule without
-/// its universal-hub term, which ENG-255 reads apart.
-pub(crate) fn hidden_relevant_at<'c>(
-    g: &SitedGraph,
-    n: NodeIx,
-    mut chs: impl Iterator<Item = &'c str>,
-    best: Option<Tier>,
-) -> bool {
-    best.is_some_and(|t| t <= Tier::ThroughDependency) && chs.any(|c| hidden_class(g, n, c).1)
+fn possible_bit(g: &SitedGraph, site: SiteIx) -> u8 {
+    if g.is_possible_call(site) {
+        ext::POSSIBLE
+    } else {
+        0
+    }
 }
 
 /// A node's printed name: the one routine display (output validation V3,
@@ -402,6 +413,16 @@ pub(crate) fn tier_name(t: Tier) -> &'static str {
     }
 }
 
+/// The tier of a [`tier_name`]. An answer without one (a hand-built part) means a local way.
+pub(crate) fn tier_of(name: &str) -> Tier {
+    match name {
+        "local" | "" => Tier::Local,
+        // Schema 3 and the summary say it in their own word.
+        "throughDependency" | "via-dependency" => Tier::ThroughDependency,
+        _ => Tier::OnlyOpen,
+    }
+}
+
 /// The relation of a path (test first, then toward the root), by the
 /// renderer's own rule ([`super::render::is_navigation_hop`]); a node's
 /// answer is cached in `nav`.
@@ -414,6 +435,17 @@ fn path_relation(g: &SitedGraph, path: &[NodeIx], nav: &mut HashMap<NodeIx, bool
         crate::engine::vocab::RELATION_NAVIGATION
     } else {
         crate::engine::vocab::RELATION_CODE
+    }
+}
+
+/// The class of a path (test first, then toward the root).
+fn path_class(g: &SitedGraph, path: &[NodeIx], nav: &mut HashMap<NodeIx, bool>) -> Class {
+    if path_relation(g, path, nav) == crate::engine::vocab::RELATION_CODE {
+        Class::Code
+    } else if path_candidate(g, path) {
+        Class::Candidate
+    } else {
+        Class::Navigation
     }
 }
 
@@ -442,9 +474,18 @@ fn path_candidate(g: &SitedGraph, path: &[NodeIx]) -> bool {
     })
 }
 
+/// ENG-1222: the entries of a path that only a possible call leads to.
+fn possible_entries(g: &SitedGraph, path: &[NodeIx]) -> Vec<usize> {
+    (1..path.len())
+        .filter(|&i| g.only_possible_calls(path[i - 1], path[i]))
+        .collect()
+}
+
 fn class_of(s: &WalkState) -> &'static str {
     if s.tier == Tier::OnlyOpen {
         "dynamic"
+    } else if is_possible(s) {
+        "possible"
     } else if s.crossed_event {
         "event"
     } else {
@@ -466,8 +507,12 @@ fn first_dependency_node(g: &SitedGraph, path: &[NodeIx]) -> Option<NodeIx> {
         .copied()
 }
 
-/// A test's reach of a root: its relation class and (tier, hops) in it.
-type ReachClass = (Class, Tier, u32);
+/// A test's best ways to one root: not possible (known, else over a hub) and possible, each as
+/// one per [`Class`], in its order.
+pub(crate) type RootWays = [[Option<Way>; 3]; 2];
+
+/// A test's path that calls only, with the way it is.
+type CodePath = (Way, Vec<NodeIx>);
 
 /// What a root's own walk leaves once its states are dropped (output
 /// validation r3 L4: the walks run in parallel, then the roots are
@@ -476,14 +521,10 @@ pub(crate) struct RootWalk {
     /// The root's tests, (node, tier, hops, state), in (tier, hops, codeunit,
     /// name) order.
     pub(crate) mine: Vec<(NodeIx, Tier, u32, WalkState)>,
-    /// Per test of `mine`: its relation class and (tier, hops) in that class
-    /// (code when ANY path is code, r3 T1; a candidate only when every UI
-    /// path takes a candidate step, L3).
-    pub(crate) rel: Vec<(Class, Tier, u32)>,
-    /// Per test of `mine` whose class is code: its best UI-navigation reach
-    /// (an established one, else a candidate), when it has one (round-4
-    /// c28: the answer's tier pick can leave the code path out).
-    alt: Vec<Option<(Class, Tier, u32)>>,
+    /// Per test of `mine`: its best ways to this root, by calls, over an
+    /// established page and over a candidate one (L3). The one it counts by
+    /// depends on the answer's tiers ([`Way::counted`]; round-4 c28).
+    pub(crate) ways: Vec<RootWays>,
     /// A cap fired, or a selection-relevant hidden channel is in the cone.
     pub(crate) incomplete: bool,
     /// TLS-53: the walk stopped at its state budget, so `mine` may miss tests
@@ -492,11 +533,10 @@ pub(crate) struct RootWalk {
     /// Per through-dependency test of `mine`, in order: the first dependency
     /// node of its path.
     via: Vec<Option<NodeIx>>,
-    /// Round-4 c28: per test of `wanted` (a test whose printed path, the
-    /// multi-source walk's shortest one, opens a page) that reaches this
-    /// root by a code path: that path's (tier, hops, nodes), so a test
+    /// Round-4 c28: per test of `wanted` (a test that an answer may show by a
+    /// path that opens a page) its best code path to this root, so a test
     /// counted as code shows a code path, not only its UI one.
-    code_paths: Vec<(NodeIx, Tier, u32, Vec<NodeIx>)>,
+    code_paths: Vec<(NodeIx, CodePath)>,
 }
 
 impl RootWalk {
@@ -510,7 +550,7 @@ impl RootWalk {
         let opts = WalkOptions {
             assume_no_dependents: true,
             state_budget,
-            ..Default::default()
+            ..WalkOptions::with_possible_calls()
         };
         let mut own = Sel::with_classes(g, nav_nodes);
         let mut scratch = WalkScratch::default();
@@ -519,42 +559,23 @@ impl RootWalk {
         let mut mine: Vec<(NodeIx, Tier, u32, WalkState)> = own
             .tests
             .iter()
-            .map(|(&n, &(t, h, s, _))| (n, t, h, s))
-            .collect();
-        mine.sort_by_cached_key(|a| (a.1, a.2, key(a.0)));
-        let mut nav: HashMap<NodeIx, bool> = HashMap::new();
-        let rel = mine
-            .iter()
-            .map(|x| {
-                [Class::Code, Class::Navigation, Class::Candidate]
-                    .into_iter()
-                    .find_map(|c| own.by_class.get(&(x.0, c)).map(|b| (c, b.0, b.1)))
-                    .unwrap_or_else(|| {
-                        let path = own.path(x.3);
-                        let class = if path_relation(g, &path, &mut nav)
-                            == crate::engine::vocab::RELATION_CODE
-                        {
-                            Class::Code
-                        } else if path_candidate(g, &path) {
-                            Class::Candidate
-                        } else {
-                            Class::Navigation
-                        };
-                        (class, x.1, x.2)
-                    })
+            .map(|(&n, &ways)| {
+                let (s, h, _) = in_best_tier(ways);
+                (n, s.tier, h, s)
             })
             .collect();
-        let alt = mine
+        mine.sort_by_cached_key(|a| (a.1, a.2, key(a.0)));
+        let in_class = |n: NodeIx, c: Class, certainty: usize| -> Option<(Way, WalkState)> {
+            let (s, h) = own.by_class.get(&(n, c))?[certainty]?;
+            Some((Way::new(is_possible(&s), s.tier, c, h), s))
+        };
+        let ways = mine
             .iter()
-            .zip(&rel)
-            .map(|(x, r): (_, &ReachClass)| {
-                (r.0 == Class::Code)
-                    .then(|| {
-                        [Class::Navigation, Class::Candidate]
-                            .into_iter()
-                            .find_map(|c| own.by_class.get(&(x.0, c)).map(|b| (c, b.0, b.1)))
-                    })
-                    .flatten()
+            .map(|x| {
+                [0, 1].map(|certainty| {
+                    [Class::Code, Class::Navigation, Class::Candidate]
+                        .map(|c| in_class(x.0, c, certainty).map(|(w, _)| w))
+                })
             })
             .collect();
         let via = mine
@@ -565,18 +586,14 @@ impl RootWalk {
         let code_paths = mine
             .iter()
             .filter(|x| wanted.contains(&x.0))
-            .filter_map(|x| {
-                own.by_class
-                    .get(&(x.0, Class::Code))
-                    .map(|b| (x.0, b.0, b.1, own.path(b.2)))
-            })
+            .flat_map(|x| [0, 1].map(|certainty| (x.0, in_class(x.0, Class::Code, certainty))))
+            .filter_map(|(n, best)| best.map(|(way, s)| (n, (way, own.path(s)))))
             .collect();
         RootWalk {
             incomplete: own.limited || own.relevant_hidden(g),
             limited: own.limited,
             mine,
-            rel,
-            alt,
+            ways,
             via,
             code_paths,
         }
@@ -617,6 +634,10 @@ fn probe(g: &SitedGraph, id: &str, opts: &WalkOptions<'_>) -> Value {
         };
         return json!({"stableId": id, "status": st});
     }
+    probe_nodes(g, id, &nodes, opts)
+}
+
+fn probe_nodes(g: &SitedGraph, id: &str, nodes: &[NodeIx], opts: &WalkOptions<'_>) -> Value {
     let mut own = Sel::new(g, true);
     let found = std::rc::Rc::clone(&own.found_test);
     let stop = move || found.get();
@@ -625,15 +646,26 @@ fn probe(g: &SitedGraph, id: &str, opts: &WalkOptions<'_>) -> Value {
         ..*opts
     };
     let mut s2 = WalkScratch::default();
-    walk_multi(g, &nodes, &o, &mut s2, &mut own);
+    walk_multi(g, nodes, &o, &mut s2, &mut own);
+    let mut nav = HashMap::new();
     let best = own
         .tests
         .iter()
-        .map(|(&n, &(t, h, _, _))| (t, h, n))
-        .min_by_key(|&(t, h, n)| (t, h, display(g, n)));
+        .filter_map(|(&n, ways)| {
+            let mut of = |b: (WalkState, u32, u32)| {
+                let class = path_class(g, &own.path(b.0), &mut nav);
+                Way::new(is_possible(&b.0), b.0.tier, class, b.1)
+            };
+            let ways = ways.map(|b| b.map(&mut of));
+            Some((Way::shown(ways.into_iter().flatten(), TierPick::All)?, n))
+        })
+        .min_by_key(|&(way, n)| (way.order_probe(), display(g, n)));
     match best {
-        Some((t, h, n)) => json!({"stableId": id, "status": "reached", "nearest": display(g, n),
-                                  "nearestTier": tier_name(t), "nearestHops": h}),
+        Some((way, n)) => {
+            let mut v = json!({"stableId": id, "status": "reached", "nearest": display(g, n)});
+            way.put(&mut v, &NEAREST);
+            v
+        }
         None => json!({"stableId": id, "status": "not-reached"}),
     }
 }
@@ -654,7 +686,8 @@ fn probe(g: &SitedGraph, id: &str, opts: &WalkOptions<'_>) -> Value {
 /// target runs in its own session, and the model's calls do not carry it;
 /// the walks over the graph still reach the starter), a test's handler list, open sites, `r` itself,
 /// hubs, and a page action's `OnAction` trigger (page actions are counted
-/// apart, explain's F16j; a page's other triggers are callers).
+/// apart, explain's F16j; a page's other triggers are callers). One more than explain's: a possible
+/// caller ([`SitedGraph::is_possible_call`]), which the reader marks (ENG-1222).
 #[must_use]
 pub fn direct_callers(g: &SitedGraph, r: NodeIx) -> BTreeSet<NodeIx> {
     use crate::program::impact_graph::sited::Boundary;
@@ -733,10 +766,16 @@ impl Forward {
     fn of(g: &SitedGraph) -> Forward {
         let n = g.node_count();
         let mut off = vec![0u32; n + 1];
-        let keep = |s: &crate::program::impact_graph::sited::Site| {
-            s.boundary != crate::program::impact_graph::sited::Boundary::Open
+        // Nor a possible call (ENG-1222): what it runs isn't known.
+        let kept = || {
+            (g.sites().iter().zip(0u32..))
+                .filter(|&(s, i)| {
+                    s.boundary != crate::program::impact_graph::sited::Boundary::Open
+                        && !g.is_possible_call(i)
+                })
+                .map(|(s, _)| s)
         };
-        for s in g.sites().iter().filter(|s| keep(s)) {
+        for s in kept() {
             off[s.from as usize + 1] += 1;
         }
         for i in 0..n {
@@ -744,7 +783,7 @@ impl Forward {
         }
         let mut fill = off.clone();
         let mut to = vec![0u32; off[n] as usize];
-        for s in g.sites().iter().filter(|s| keep(s)) {
+        for s in kept() {
             let slot = &mut fill[s.from as usize];
             to[*slot as usize] = s.to;
             *slot += 1;
@@ -844,7 +883,11 @@ pub fn select(g: &SitedGraph, args: &SelectArgs<'_>) -> Value {
 /// size; the whole command 33.6 s and 35.6 s at 690 roots. The selected tests
 /// were the same; past the 128th root the capped answer had no per-root
 /// nearest test (562 of 690 at 690 roots).
-fn select_mapped(g: &SitedGraph, args: &SelectArgs<'_>, mapped: &[Vec<NodeIx>]) -> Value {
+pub(super) fn select_mapped(
+    g: &SitedGraph,
+    args: &SelectArgs<'_>,
+    mapped: &[Vec<NodeIx>],
+) -> Value {
     select_mapped_with(
         g,
         args,
@@ -876,7 +919,7 @@ fn select_mapped_with(
     }
     let opts = WalkOptions {
         assume_no_dependents: true,
-        ..Default::default()
+        ..WalkOptions::with_possible_calls()
     };
     let mut scratch = WalkScratch::default();
     let mut sel = Sel::new(g, false);
@@ -885,24 +928,18 @@ fn select_mapped_with(
     let mut tests: Vec<(NodeIx, Tier, u32, WalkState, usize)> = sel
         .tests
         .iter()
-        .map(|(&n, &(t, h, s, l))| (n, t, h, s, label_root[l as usize]))
+        .map(|(&n, &ways)| {
+            let (s, h, l) = in_best_tier(ways);
+            (n, s.tier, h, s, label_root[l as usize])
+        })
         .collect();
     let key = |n: NodeIx| (object_number(g, n).unwrap_or(i64::MAX), display(g, n));
     tests.sort_by_cached_key(|a| (a.1, a.2, key(a.0)));
-    // Hidden nodes in the resolved part of the cone.
-    let resolved_hidden: Vec<(NodeIx, &'static str)> = sel
-        .hidden
-        .iter()
-        .filter(|(n, _)| {
-            sel.best
-                .get(n)
-                .is_some_and(|b| b.0 <= Tier::ThroughDependency)
-        })
-        .flat_map(|(n, chs)| chs.iter().map(move |c| (*n, *c)))
-        .collect();
-    let hidden: Vec<Value> = resolved_hidden
-        .iter()
-        .map(|&(n, ch)| {
+    // The cone's hidden nodes, also those behind an undecided call: no tier lists what runs them
+    // (ENG-1205).
+    let hidden: Vec<Value> = (sel.hidden.iter())
+        .flat_map(|(&n, chs)| chs.iter().map(move |&c| (n, c)))
+        .map(|(n, ch)| {
             let (class, relevant, reason) = hidden_class(g, n, ch);
             json!({"node": display(g, n), "nodeId": g.node_id(n), "channel": ch,
                    "class": class, "selectionRelevant": relevant, "reason": reason})
@@ -914,14 +951,13 @@ fn select_mapped_with(
     let mut cone_size: HashMap<NodeIx, usize> = HashMap::new();
     let mut nav: HashMap<NodeIx, bool> = HashMap::new();
     let nav_nodes = std::sync::Arc::new(nav_mask(g));
-    // Round-4 c28: the tests whose printed path (their shortest) opens a
-    // page; the per-root walks keep a code path for each of them.
-    let nav_printed: HashSet<NodeIx> = tests
-        .iter()
-        .filter(|t| {
-            path_relation(g, &sel.path(t.3), &mut nav) != crate::engine::vocab::RELATION_CODE
+    // Round-4 c28: the tests that an answer may show by a path that opens a
+    // page; the per-root walks keep their code paths.
+    let nav_printed: HashSet<NodeIx> = (sel.tests.iter())
+        .filter(|(_, ways)| {
+            (ways.iter().flatten()).any(|b| path_class(g, &sel.path(b.0), &mut nav) != Class::Code)
         })
-        .map(|t| t.0)
+        .map(|(&n, _)| n)
         .collect();
     // Every root gets a walk of its own, run in parallel (each walk is
     // independent and only its summary outlives it). TLS-53 removed the
@@ -943,30 +979,16 @@ fn select_mapped_with(
             _ => (0..expanded).map(one).collect(),
         }
     };
-    // Per test: every root it reaches, (root index, tier, hops, relation
-    // class), from the per-root walks (exact: code when any path is code).
-    // Round-4 c28: with a code reach, the best UI-navigation reach of the
-    // same root too (a code path may lie outside the tier the answer picks).
-    type Reach = (usize, Tier, u32, Class, Option<ReachClass>);
-    let mut reach_all: HashMap<NodeIx, Vec<Reach>> = HashMap::new();
-    // Round-4 c28: per test whose printed path opens a page, its best code
-    // path to any changed routine (tier, hops, nodes; the first root wins a
-    // tie).
-    let mut code_path: HashMap<NodeIx, (Tier, u32, Vec<NodeIx>)> = HashMap::new();
+    // Per test: every root it reaches, with its best ways to it, from the
+    // per-root walks.
+    let mut reach_all: HashMap<NodeIx, Vec<(usize, RootWays)>> = HashMap::new();
+    // Round-4 c28: per test an answer may show by a path that opens a page,
+    // its best code path to any changed routine without a possible step and
+    // its best with one (the first root wins a tie).
+    let mut code_path: HashMap<NodeIx, [Option<CodePath>; 2]> = HashMap::new();
     // TLS-53: the roots whose own walk stopped at its state budget (their
     // reach inventory, and so `reachesComplete`, is incomplete).
     let mut reach_cut: Vec<&String> = Vec::new();
-    // A label reach's relation class, from its one path (a per-root walk a
-    // cap stopped may miss its label root; see `tests_out`).
-    let label_class = |path: &[NodeIx], nav: &mut HashMap<NodeIx, bool>| -> Class {
-        if path_relation(g, path, nav) == crate::engine::vocab::RELATION_CODE {
-            Class::Code
-        } else if path_candidate(g, path) {
-            Class::Candidate
-        } else {
-            Class::Navigation
-        }
-    };
     for (i, id) in args.roots.iter().enumerate() {
         let any_node = !g.nodes_with_stable_id(id).is_empty();
         let mut r = json!({"stableId": id});
@@ -985,15 +1007,15 @@ fn select_mapped_with(
         // labels a state with its NEAREST root only, so a root's tests nearer
         // another root would be counted there).
         let mut own = walks[i].take().expect("a mapped root has a walk");
-        for (n, t, h, p) in std::mem::take(&mut own.code_paths) {
-            if code_path.get(&n).is_none_or(|b| (t, h) < (b.0, b.1)) {
-                code_path.insert(n, (t, h, p));
+        for (n, (way, p)) in std::mem::take(&mut own.code_paths) {
+            let best = &mut code_path.entry(n).or_default()[usize::from(way.is_possible())];
+            if (best.as_ref()).is_none_or(|b| way.order() < b.0.order()) {
+                *best = Some((way, p));
             }
         }
         let RootWalk {
             mine,
-            rel,
-            alt,
+            ways,
             incomplete,
             limited,
             via: firsts,
@@ -1002,11 +1024,8 @@ fn select_mapped_with(
         if limited {
             reach_cut.push(id);
         }
-        for ((x, r), a) in mine.iter().zip(&rel).zip(&alt) {
-            reach_all
-                .entry(x.0)
-                .or_default()
-                .push((i, r.1, r.2, r.0, *a));
+        for (x, w) in mine.iter().zip(&ways) {
+            reach_all.entry(x.0).or_default().push((i, *w));
         }
         let count = |t: Tier| mine.iter().filter(|x| x.1 == t).count();
         let status = if !mine.is_empty() {
@@ -1020,21 +1039,23 @@ fn select_mapped_with(
         r["tests"] = json!({"local": count(Tier::Local),
                             "throughDependency": count(Tier::ThroughDependency),
                             "onlyOpen": count(Tier::OnlyOpen)});
+        let possible = mine.iter().filter(|x| is_possible(&x.3)).count();
+        if possible > 0 {
+            r["tests"]["possible"] = json!(possible);
+        }
         // Round-3 c21: the nearest test is the first code test (tier, hops,
         // codeunit, name), else the first UI-navigation one.
-        // A candidate (L3) after an established UI-navigation test.
-        if let Some((n, r_)) = mine
-            .iter()
-            .zip(&rel)
-            .min_by_key(|(x, r_)| (r_.0, r_.1, r_.2, key(x.0)))
+        // A candidate (L3) after an established UI-navigation test. Over all
+        // tiers, whatever the answer asks for.
+        if let Some((way, n)) = (mine.iter().zip(&ways))
+            .filter_map(|(x, w)| {
+                let every: Vec<Way> = w.iter().flatten().flatten().copied().collect();
+                Some((Way::told(&every, TierPick::All)?, x.0))
+            })
+            .min_by_key(|&(way, n)| (way.order_nearest(), key(n)))
         {
-            r["nearest"] = json!(display(g, n.0));
-            r["nearestTier"] = json!(tier_name(r_.1));
-            r["nearestHops"] = json!(r_.2);
-            r["nearestRelation"] = json!(r_.0.relation());
-            if let Some(c) = r_.0.candidate() {
-                r["nearestCandidate"] = json!(c);
-            }
+            r["nearest"] = json!(display(g, n));
+            way.put(&mut r, &NEAREST);
         }
         // Dependency-tier sameness (§4.5).
         let thr: Vec<&(NodeIx, Tier, u32, WalkState)> = mine
@@ -1096,33 +1117,50 @@ fn select_mapped_with(
             // root is always one of them (a capped per-root walk may miss it).
             let mut all = reach_all.get(&n).cloned().unwrap_or_default();
             if !all.iter().any(|x| x.0 == root) {
-                all.push((root, t, h, label_class(&path, &mut nav), None));
+                let class = path_class(g, &path, &mut nav);
+                let mut ways = RootWays::default();
+                ways[usize::from(is_possible(&s))][class as usize] =
+                    Some(Way::new(is_possible(&s), t, class, h));
+                all.push((root, ways));
             }
             all.sort_by_key(|x| x.0);
             let reaches_all: Vec<Value> = all
                 .iter()
-                .map(|&(r, rt, rh, class, alt)| {
-                    let mut v = json!({"stableId": args.roots[r], "tier": tier_name(rt),
-                                       "hops": rh, "relation": class.relation()});
-                    if let Some(c) = class.candidate() {
-                        v["candidate"] = json!(c);
+                .filter_map(|&(r, ways)| {
+                    let mut v = json!({"stableId": args.roots[r]});
+                    let ways: Vec<Way> = ways.into_iter().flatten().flatten().collect();
+                    Way::told(&ways, TierPick::All)?.put(&mut v, &REACH);
+                    // The one it counts by depends on the answer's tiers (round-4 c28).
+                    let every: Vec<Value> = (ways.iter())
+                        .map(|w| {
+                            let mut v = json!({});
+                            w.put(&mut v, &REACH);
+                            v
+                        })
+                        .collect();
+                    if every.len() > 1 {
+                        v["ways"] = json!(every);
                     }
-                    // Round-4 c28: the best UI-navigation reach beside a
-                    // code one, for a tier pick the code path is outside of.
-                    if let Some((ac, at, ah)) = alt {
-                        v["navigation"] = json!({"tier": tier_name(at), "hops": ah});
-                        if let Some(c) = ac.candidate() {
-                            v["navigation"]["candidate"] = json!(c);
-                        }
-                    }
-                    v
+                    Some(v)
                 })
                 .collect();
-            // The printed path's own candidate step (L3), for the human
-            // text's `UI navigation (candidate)`.
-            let path_is_candidate = path_relation(g, &path, &mut nav)
-                != crate::engine::vocab::RELATION_CODE
-                && path_candidate(g, &path);
+            // A path as a row holds it, with its own candidate step (L3) and
+            // the entries that only a possible call leads to (ENG-1222).
+            let mut path_json = |s: WalkState, hops: u32, path: &[NodeIx]| {
+                let mut v = json!({"tier": tier_name(s.tier), "class": class_of(&s), "hops": hops,
+                                   "path": path.iter().map(|&p| path_name(g, p)).collect::<Vec<_>>()});
+                if path_class(g, path, &mut nav) == Class::Candidate {
+                    v["pathCandidate"] = json!(RUNTIME_EDITABLE);
+                }
+                let possible = possible_entries(g, path);
+                if !possible.is_empty() {
+                    v["pathPossible"] = json!(possible);
+                } else if is_possible(&s) {
+                    // A long path is cut, here before its possible step.
+                    v["pathPossible"] = json!(true);
+                }
+                v
+            };
             let mut row = json!({
                 "stableId": g.stable_id(n),
                 "display": display(g, n),
@@ -1130,23 +1168,35 @@ fn select_mapped_with(
                 "codeunit": l.map(|l| l.object.to_string()),
                 "procedure": l.map(|l| l.routine.to_string()),
                 "file": l.map(|l| l.file.to_string()),
-                "tier": tier_name(t),
-                "class": class_of(&s),
-                "hops": h,
                 "reaches": args.roots[root],
                 "reachesAll": reaches_all,
-                "path": path.iter().map(|&p| path_name(g, p)).collect::<Vec<_>>(),
             });
-            if path_is_candidate {
-                row["pathCandidate"] = json!(RUNTIME_EDITABLE);
+            if let (Value::Object(m), Value::Object(p)) = (&mut row, path_json(s, h, &path)) {
+                m.extend(p);
             }
-            // Round-4 c28: the printed path opens a page but a code path
-            // reaches a changed routine too (the test counts as code): that
-            // code path, so the answer can show it.
-            if let Some((ct, ch, cp)) = code_path.get(&n) {
-                row["codePath"] = json!(cp.iter().map(|&p| path_name(g, p)).collect::<Vec<_>>());
-                row["codePathTier"] = json!(tier_name(*ct));
-                row["codePathHops"] = json!(ch);
+            // The best way of the other certainty: some tiers show that one.
+            let other = sel.tests[&n][usize::from(!is_possible(&s))];
+            if let Some((s, h, _)) = other {
+                row["otherWay"] = path_json(s, h, &sel.path(s));
+            }
+            // Round-4 c28: a path that opens a page may be shown while a code
+            // path reaches a changed routine too (the test counts as code):
+            // its code paths, so the answer can show one.
+            let mut code = (code_path.get(&n).into_iter().flatten().flatten()).map(|(way, cp)| {
+                let mut v = json!({
+                    "codePath": cp.iter().map(|&p| path_name(g, p)).collect::<Vec<_>>()});
+                way.put(&mut v, &CODE_PATH);
+                let possible = possible_entries(g, cp);
+                if !possible.is_empty() {
+                    v["codePathPossible"] = json!(possible);
+                }
+                v
+            });
+            if let (Value::Object(m), Some(Value::Object(p))) = (&mut row, code.next()) {
+                m.extend(p);
+            }
+            if let Some(p) = code.next() {
+                row["otherCodePath"] = p;
             }
             row
         })
@@ -1268,7 +1318,7 @@ mod tests {
             walk_multi(
                 &g,
                 &[root],
-                &WalkOptions::default(),
+                &WalkOptions::with_possible_calls(),
                 &mut WalkScratch::default(),
                 &mut sel,
             );
@@ -1424,6 +1474,73 @@ mod tests {
             "Send's nearest is the code test: {send_root:#}"
         );
         assert_eq!(send_root["nearestRelation"], "code", "{send_root:#}");
+    }
+
+    /// ENG-1222: a probe doesn't stop at a test that only a possible call leads to: `Maybe` may call
+    /// `P` itself, `Sure` calls it over two known steps.
+    #[test]
+    fn a_probe_prefers_a_longer_known_way() {
+        use crate::program::resolve::edge::{DispatchShape, EdgeKind, OpenBound};
+        use crate::program::resolve::full::{RareSiteFacts, SiteFacts};
+        let mut w = World::default();
+        let a = w.app("A");
+        let cu = w.obj(a, ObjectKind::Codeunit, 1, "Cu", TrustTier::Workspace);
+        let tests = w.obj(a, ObjectKind::Codeunit, 2, "Tests", TrustTier::Workspace);
+        // After `Tests` in the walk's order.
+        let many = w.obj(a, ObjectKind::Codeunit, 3, "Many", TrustTier::Workspace);
+        let [p, h1, h2] = ["P", "H1", "H2"].map(|n| w.rtn(&cu, n));
+        let [maybe, sure] = ["Maybe", "Sure"].map(|n| w.rtn(&tests, n));
+        for t in [&maybe, &sure] {
+            w.facts.routines.insert(
+                t.clone(),
+                RoutineFacts {
+                    test: true,
+                    ..Default::default()
+                },
+            );
+        }
+        let site = w.edge(&maybe, EdgeKind::Call, DispatchShape::Exact, vec![], 1);
+        w.site_facts.insert(
+            site,
+            SiteFacts::from(RareSiteFacts {
+                // As production makes them: the hub leads from `P` to `Maybe` too, one step later.
+                open: vec![
+                    OpenBound::Name {
+                        name_lc: "p".into(),
+                        arity: 0,
+                    },
+                    OpenBound::Own(p.clone()),
+                ],
+                ..Default::default()
+            }),
+        );
+        let nearest = |w: &World| {
+            let g = sited_of(w, a, &[]);
+            let root = g.routine_node(&p).expect("a node");
+            probe_nodes(&g, "p", &[root], &WalkOptions::with_possible_calls())
+        };
+        // The walk asks whether to stop every 4,096 states only: it does so once among the direct
+        // callers, after `Maybe`, and once among theirs, after `Maybe` over the hub and before `Sure`.
+        for i in 0..4200 {
+            let [c, d] = ["C", "D"].map(|n| w.rtn(&many, &format!("{n}{i}")));
+            w.call(&c, &p, 10 + i);
+            w.call(&d, &c, 5000 + i);
+        }
+        // Precondition: alone, the possible way is found, and marked.
+        let v = nearest(&w);
+        assert_eq!(v["nearest"], "Codeunit Tests::Maybe", "{v:#}");
+        assert_eq!(v["nearestPossible"], true, "{v:#}");
+        w.call(&sure, &h1, 2);
+        w.call(&h1, &h2, 3);
+        w.call(&h2, &p, 4);
+        let v = nearest(&w);
+        assert_eq!(v["nearest"], "Codeunit Tests::Sure", "{v:#}");
+        assert_eq!(v["nearestPossible"], Value::Null, "{v:#}");
+        // Nor does `P` count as something that `Maybe` runs: `Sure` runs `H1`, `H2` and `P` more.
+        let g = sited_of(&w, a, &[]);
+        let ix = |r| g.routine_node(r).expect("a node");
+        let [of_maybe, of_sure] = [&maybe, &sure].map(|t| Forward::of(&g).cone(ix(t)));
+        assert_eq!(of_sure, of_maybe + 3);
     }
 
     /// Output validation r3 T1: a test reaches a changed routine by `code`

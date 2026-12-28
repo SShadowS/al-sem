@@ -496,6 +496,7 @@ mod cli_table_procedure_overload;
 mod cli_temp_blob_not_file;
 mod cli_temporary_guards;
 mod cli_tests_events;
+mod cli_tests_own_calls;
 mod cli_tests_selection;
 mod cli_this_argument;
 mod cli_tls403_fingerprint_edits;

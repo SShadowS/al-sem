@@ -4797,7 +4797,7 @@ fn render_through_dependency(
     let answer = dep_callers::callers_through_dependency(
         g,
         &roots,
-        &crate::program::impact_graph::reverse::WalkOptions::default(),
+        &crate::program::impact_graph::reverse::WalkOptions::known_calls(),
     );
     // Disjoint from `up.transitiveCallers`, enforced (design r2 §3.2). A
     // stated LIMIT: on the fixture this filter removes nothing (a break that
@@ -6888,7 +6888,7 @@ fn field_scope(
             walk_one(
                 g,
                 root,
-                &WalkOptions::default(),
+                &WalkOptions::known_calls(),
                 &mut WalkScratch::default(),
                 &mut c,
             );
@@ -8493,7 +8493,7 @@ tableextension 50101 \"Cust Ext\" extends Cust
         walk_one(
             &g,
             root,
-            &WalkOptions::default(),
+            &WalkOptions::known_calls(),
             &mut WalkScratch::default(),
             &mut rec,
         );
