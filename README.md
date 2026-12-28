@@ -114,6 +114,8 @@ You need:
 - **On Windows**, the MSVC toolchain with its C compiler. If a path is too long, run
   `git config --global core.longpaths true` before cloning, and use a short
   `CARGO_TARGET_DIR` such as `C:\t`.
+- **One target folder per checkout.** Two checkouts that share a `CARGO_TARGET_DIR` can get
+  each other's build, with the other one's grammar, and cargo says nothing.
 
 ```bash
 git clone https://github.com/SShadowS/al-sem

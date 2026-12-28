@@ -70,5 +70,7 @@ __pycache__/
 .pytest_cache/
 
 # The AL grammar: a plain clone of SShadowS/tree-sitter-al (NOT a submodule), at the commit
-# in tree-sitter-al.commit: `cargo run -p xtask -- grammar`.
+# in tree-sitter-al.commit: `cargo run -p xtask -- grammar`. The second line: what that command
+# leaves when it is stopped half way.
 /tree-sitter-al/
+/.grammar-*/

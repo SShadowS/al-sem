@@ -11,9 +11,12 @@ that lands alone, and `scripts/land` takes only a commit on the grammar's public
 
 **Upgrading the grammar (the checklist every bump since v4.3.0 followed):**
 
-1. `cargo run -p xtask -- grammar move <commit, 40 hex digits>` — writes the file, puts the
-   grammar in place, and regenerates the raw vocabulary AND the `node-types.sha256` sidecar.
-   In a worktree the grammar is a folder of its own, so nobody else's build is disturbed.
+1. `env -u TREE_SITTER_AL_PATH cargo run -p xtask -- grammar move <commit, 40 hex digits>` —
+   writes the file, puts the grammar in place, and regenerates the raw vocabulary AND the
+   `node-types.sha256` sidecar. In a worktree the grammar is a folder of its own, so nobody
+   else's build is disturbed. `env -u`: where the variable is set, it alone decides which folder
+   is used, and the command leaves that folder as it is and refuses. Every later cargo call for
+   the new commit needs it too, `cargo run -p xtask -- grammar` included.
 2. `cargo run -p xtask -- gen-syntax` regenerates alone (after a generator change).
    `crates/al-syntax/build.rs` refuses a grammar at another commit than the file's, and one
    whose `node-types.json` is not the sidecar's.
