@@ -213,7 +213,16 @@ line says so where it was not asked, or where it answered right.
   call. This is too cautious where no other write is open. For `ModifyAll` and `DeleteAll` the `yes` is right, since the
   write is open from the first row on. For a page's row that code saves, see ENG-1126 (ENG-1157).
 - A page opened with a temporary record through `Page.Run` or `Page.RunModal` counts as working on the stored table, so
-  `prove` can say `yes` to a write that never reaches the database (ENG-1152; not asked of 3.1.0).
+  `prove` can say `yes` to a write that never reaches the database (ENG-1152; 3.1.0 was only asked
+  `callers-have-pending-writes`, and does the same).
+- WRONG: `callers-have-pending-writes` can say `yes` where only a temporary record is written before the call. 3.1.0 does
+  the same (ENG-1244). Found so far:
+  - `TempRow.Validate(Amount, 1)`, when the field's `OnValidate` calls `Modify()`;
+  - `Codeunit.Run(Codeunit::X, TempRow)` or `X.Run(TempRow)`, when the `OnRun` of `X` writes its `Rec`;
+  - `Fill(TempRow).Check(Row)`, when `Fill` writes the record it is handed.
+- WRONG: `callers-intercept-errors` can say `yes` for what a subscriber calls after `if Rec.IsTemporary() then exit;`,
+  when a `[TryFunction]` hands a temporary record to a procedure that changes it, and another caller hands that
+  procedure a stored one. 3.1.0 does the same (ENG-1244).
 - When an `#if` stands inside the declaration of a table field, al-sem can lose the field's name. A condition such as
   `if Post then` on a page with its own procedure `Post` then counts as a call of the procedure in every build (ENG-1188).
 - On a page with `SourceTableTemporary = true`, `Rec.Fill()` or `Fill()` calls a method of the source table that writes
@@ -373,9 +382,14 @@ end;
     with `FieldRef.SetFilter`.
   - The record is declared `temporary` in only one branch of an `#if`, also when that branch isn't in the build, and is
     handed to another procedure.
-- **Still a wrong `yes`, new since 3.1.0:** a procedure clears a temporary record it is handed and fills it through another
-  procedure whose parameter isn't marked `temporary`: `TempRow.DeleteAll(); AddLine(TempRow);` with
-  `AddLine(var R: Record Row)`. al-sem takes the `Insert` in `AddLine` for one of a stored record.
+- **Still a wrong `yes`, new since 3.1.0:** `callers-have-pending-writes` for a routine that is called after code in which
+  three things come together. The code clears a temporary record it is handed, with `TempRow.DeleteAll()`. A subscriber
+  of that table's delete event, which leaves for a temporary record, would write a stored record. And the code fills a
+  temporary record of the table that the subscriber writes, the same record or another one, through a procedure whose
+  parameter isn't marked `temporary`: `AddLine(TempRow)` with `AddLine(var R: Record Row)`. al-sem then takes the
+  `Insert` in `AddLine` for the subscriber's write. `Modify` and `Rename` with a subscriber of their events do the same.
+  So does `Insert`, where 3.1.0 already says `yes`. None of the `yes` answers that were checked for this in Microsoft's
+  Base App and System Application rests on it.
 - Still too sure as well: a check that isn't the first statement of the subscriber, such as
   `if not Rec.IsTemporary() then Log.Insert()`, is not read, so the `yes` stays there.
 - Three older wrong `yes` answers stay:
