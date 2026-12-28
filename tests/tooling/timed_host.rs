@@ -1027,7 +1027,6 @@ fn publishing_needs_the_proof_of_this_base_tree_and_entry() {
     let l = Laptop::new();
     let of_grammar = l.grammar();
     let base = l.rev("HEAD");
-    let grammar = l.path("grammar");
     let branch = |name: &str| {
         crate::git::run(&l.repo, &["checkout", "-qb", name, &base]);
     };
@@ -1141,10 +1140,6 @@ fn publishing_needs_the_proof_of_this_base_tree_and_entry() {
     }
     l.put(&file, &good);
     assert_eq!(may(&base, &product), (Some(0), String::new()));
-    let a = "src/parser.c";
-    crate::git::run(&grammar, &["update-index", "--assume-unchanged", a]);
-    refused("a grammar file git does not compare", "no proof says");
-    crate::git::run(&grammar, &["update-index", "--no-assume-unchanged", a]);
     let (code, text) = may("nothing", &product);
     assert_eq!(code, Some(1), "{text}");
     assert!(text.contains("can't be told"), "{text}");
@@ -1192,12 +1187,11 @@ fn publishing_needs_the_proof_of_this_base_tree_and_entry() {
     refused("back in trial", "for a trial by hand only");
 }
 
-/// ⟨TLS-357⟩ A grammar landing (GRM-06's case): the base names g1, the head g2, and the
-/// grammar clone was moved to g2 before its land. The proof `g1/g2` lets it out; one whose base
-/// half is the head's (review F2) does not; and (review L1) once the clone has moved on from
-/// the head's grammar, no proof matches, with the reason said.
+/// ⟨TLS-357⟩ A grammar landing (GRM-06's case): the base names g1, the head g2. The proof
+/// `g1/g2` lets it out; one whose base half is the head's (review F2) does not. ⟨TLS-512⟩ Where
+/// the grammar clone stands, and an edit in it, changes neither.
 #[test]
-fn publishing_a_grammar_landing_needs_each_sides_grammar_and_the_clone_at_the_heads() {
+fn publishing_a_grammar_landing_needs_each_sides_grammar() {
     let l = Laptop::new();
     let g1 = l.grammar()[..40].to_owned();
     let base = l.rev("HEAD");
@@ -1222,22 +1216,10 @@ fn publishing_a_grammar_landing_needs_each_sides_grammar_and_the_clone_at_the_he
     let (code, text) = may();
     assert_eq!(code, Some(1), "{text}");
     assert!(text.contains("no proof says"), "{text}");
-    // L1: the clone moved on (to g3) since the proof.
     l.put(&file, &proof(&format!("{g1}/{g2}")));
-    let g3 = crate::grammar_commit(&grammar, "g3", "g2");
-    let (code, text) = may();
-    assert_eq!(code, Some(1), "{text}");
-    assert!(
-        text.contains("no proof says")
-            && text.contains(&format!(
-                "names grammar {}, but the grammar clone",
-                &g2[..12]
-            ))
-            && text.contains(&format!(" is at {}", &g3[..12])),
-        "{text}"
-    );
-    crate::git::run(&grammar, &["checkout", "-q", &g2]);
-    assert_eq!(may(), (Some(0), String::new()), "back at g2");
+    crate::grammar_commit(&grammar, "g3", "g2");
+    std::fs::write(grammar.join("src/parser.c"), "edited").unwrap();
+    assert_eq!(may(), (Some(0), String::new()), "the clone moved on");
 }
 
 /// ⟨TLS-330⟩ What only the owner may let out (no speed check, a changed build profile, a

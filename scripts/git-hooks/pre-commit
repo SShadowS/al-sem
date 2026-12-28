@@ -153,7 +153,7 @@ if staged_names | grep -zE '\.rs$' >/dev/null; then
 fi
 
 # Paths whose change can move a golden family.
-golden_paths='^(src/|crates/al-syntax/src/|tests/r0-corpus/|tests/fixtures/|tests/[a-z0-9._-]*goldens/|tests/l4-summary-baseline/|tests/[a-z0-9._-]*-vectors/)'
+golden_paths='^(src/|crates/al-syntax/src/|tests/r0-corpus/|tests/fixtures/|tests/[a-z0-9._-]*goldens/|tests/l4-summary-baseline/|tests/[a-z0-9._-]*-vectors/|tree-sitter-al\.commit$)'
 
 if ! staged_names | grep -zE "$golden_paths" >/dev/null; then
     exit "$fmt_rc"
@@ -183,7 +183,8 @@ fi
 # whole line `<tree> laptop repo=<url> sha=<sha> grammar=<gsha>
 # request=<run-test|task|untimed> run=<id>`, with every one of these true: <tree> is
 # the staged tree; <sha>'s tree is <tree>; <url> is this repository's origin; <gsha>
-# is the HEAD of the grammar clone the goldens' build would compile (crates/al-syntax/
+# is the commit in the tree's tree-sitter-al.commit (⟨TLS-512⟩), or, in a tree without it,
+# the HEAD of the grammar clone the goldens' build would compile (crates/al-syntax/
 # build.rs: TREE_SITTER_AL_PATH when set, else this checkout's tree-sitter-al), and that
 # clone has no tracked change and no hidden (assume-unchanged, skip-worktree) entry.
 # Anything else (a bare-tree stamp of a local run, a gate-passed record copied here, no
@@ -233,6 +234,17 @@ stamp_trusted() {
         stamp_why="no designation file names the main checkout (<git common dir>/alsem-designated, main=)"
         return 1
     fi
+    # ⟨TLS-512⟩ The tree names its grammar: the gate's is that one, or the stamp counts for
+    # nothing. What a clone here holds says nothing about a gate elsewhere.
+    if ! g="$(git ls-tree --full-tree --name-only "$sha" -- tree-sitter-al.commit)"; then
+        stamp_why="git cannot list its tree"
+        return 1
+    fi
+    if [[ -n "$g" ]]; then
+        g="$(git show "$sha:tree-sitter-al.commit")" && [[ "${g%$'\r'}" == "$grammar" ]] && return 0
+        stamp_why="its grammar ${grammar:0:8} is not the one in tree-sitter-al.commit"
+        return 1
+    fi
     # The build's own rule: set (even empty) wins, else <this checkout>/tree-sitter-al.
     g="${TREE_SITTER_AL_PATH-$repo_root/tree-sitter-al}"
     if [[ "$g" != /* ]]; then
@@ -279,7 +291,7 @@ if ((goldens_rc == 69)); then
     echo "  No golden failed. Commit again when it does, or let the gate test this tree:" >&2
     echo "  1. 'git add' everything you want to commit, and leave no other edit of a tracked file" >&2
     echo "  2. ALSEM_REMOTE_GATE=1 scripts/ci-steps test" >&2
-    echo "  3. commit again, with the same TREE_SITTER_AL_PATH (an absolute path, a clean clone) for both" >&2
+    echo "  3. commit again (a tree without tree-sitter-al.commit: with the same TREE_SITTER_AL_PATH, an absolute path to a clean clone, for both)" >&2
     ((fmt_rc == 0)) || echo "  And cargo fmt --check failed (see above): fix that first." >&2
     exit 1
 fi

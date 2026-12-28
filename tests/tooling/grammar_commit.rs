@@ -233,6 +233,81 @@ fn the_readers_refuse_what_names_no_commit() {
     }
 }
 
+/// `ci-steps` and `cdo-gate` look for the grammar where the build does: the variable, the
+/// checkout's own folder, and for a commit that one is not at the worktrees' shared folder.
+#[cfg(unix)]
+#[test]
+fn the_scripts_look_where_the_build_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    crate::git::run(&root, &["init", "-q"]);
+    let own = root.join("tree-sitter-al");
+    std::fs::create_dir(&own).unwrap();
+    crate::git::run(&own, &["init", "-q"]);
+    crate::git::run(&own, &["commit", "-q", "--allow-empty", "-m", "g"]);
+    let head = crate::git::run(&own, &["rev-parse", "HEAD"]).stdout;
+    let head = String::from_utf8(head).unwrap().trim().to_owned();
+    let (shared, missing) = ("a".repeat(40), "b".repeat(40));
+    let shared_dir = root.join(".git/grammar").join(&shared);
+    let other = root.join("other");
+    for d in [&shared_dir, &other] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    for (script, name) in [
+        ("scripts/ci-steps", "grammar_dir"),
+        ("scripts/cdo-gate", "pass_grammar_dir"),
+    ] {
+        let text = read(script);
+        let start = text.find(&format!("\n{name}() {{\n")).expect(name);
+        let body = &text[start..];
+        let body = &body[..body.find("\n}\n").expect("its end") + 3];
+        for (pin, var, want) in [
+            (&head, "", &own),
+            (&shared, "", &shared_dir),
+            (&missing, "", &own),
+            (&shared, other.to_str().unwrap(), &other),
+        ] {
+            std::fs::write(root.join("tree-sitter-al.commit"), format!("{pin}\n")).unwrap();
+            let out = crate::clean_env::command("bash")
+                .args(["-uo", "pipefail", "-c", &format!("repo=$PWD{body}{name}")])
+                .current_dir(&root)
+                .env("TREE_SITTER_AL_PATH", var)
+                .output()
+                .unwrap();
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout).trim(),
+                want.to_str().unwrap(),
+                "{script}: {pin}, {var:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+    }
+
+    // The build looks in its own folder only: a ci-steps step tells it of the shared one.
+    let text = read("scripts/ci-steps");
+    let start = text.find("\ngrammar_dir() {\n").unwrap();
+    let after = text[start..].find("\nrequire_grammar() {\n").unwrap() + start;
+    let end = after + text[after..].find("\n}\n").unwrap() + 3;
+    let body = &text[start..end];
+    for (pin, dir, told) in [
+        (&head, &own, ""),
+        (&shared, &shared_dir, shared_dir.to_str().unwrap()),
+    ] {
+        std::fs::write(root.join("tree-sitter-al.commit"), format!("{pin}\n")).unwrap();
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("src/node-types.json"), "[]").unwrap();
+        let run = format!("{body}require_grammar && echo \"[$TREE_SITTER_AL_PATH]\"");
+        let out = crate::clean_env::command("bash")
+            .args(["-uo", "pipefail", "-c", &run])
+            .current_dir(&root)
+            .env("TREE_SITTER_AL_PATH", "")
+            .output()
+            .unwrap();
+        let said = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
+        assert_eq!(said.trim(), format!("[{told}]"), "{pin}");
+    }
+}
+
 /// The nightly's version check reads the first line only: a later line names the grammar.
 #[test]
 fn the_nightly_check_reads_the_first_line() {

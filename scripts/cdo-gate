@@ -82,8 +82,7 @@
 # cdo-speed judged with a test hook set (its speed.json's `test_hooks`), or when a side was
 # built from more than its commit, its grammar and the compilers (cdo-speed's build key).
 # `--may-publish` reads it, with the two grammars derived again for the two commits it is
-# asked about, and the head's must be the grammar clone's HEAD; only an entry that the published master has too counts
-# there. The proof stops mistakes: whoever can write it by hand can also push. What may go out
+# asked about; only an entry that the published master has too counts there. The proof stops mistakes: whoever can write it by hand can also push. What may go out
 # without it, and how the owner says so: `publish_check`, `owner_yes`.
 #
 # ⟨TLS-232⟩ `--skip-proven` (scripts/land passes it; refused with --only): a
@@ -533,10 +532,9 @@ owner_yes() {
 # ⟨TLS-357⟩ `<base grammar>/<head grammar>` for the commits <base> and <head> of the checkout
 # here: the grammar commit each names, as cdo-speed derives it for its builds
 # (`--revision-grammar`, in the grammar clone's objects) and names the two in speed.json;
-# nothing when a side's can't be derived (cdo-speed's reason goes to stderr), the clone is not
-# a clean clone's root (a folder in a clone, a changed or added file, a file git does not
-# compare), or ⟨TLS-357 review, L1⟩ the head's grammar is not the clone's HEAD (the grammar
-# land and ci-steps build with): a proof is for the grammar as it is now.
+# nothing when a side's can't be derived (cdo-speed's reason goes to stderr). ⟨TLS-512⟩ Where the
+# clone stands, and what is changed in it, doesn't matter here: cdo-speed builds what each tree
+# names, and the run whose proof this is checked the folder its phases built (`grammar_why`).
 # cdo-speed's `--revision-grammar` for <rev>, read from clone <g>. cdo-speed prints its
 # refusal on stdout (its `log`), which `$(...)` would drop: passed on to stderr here.
 revision_grammar_of() { # <g> <rev>
@@ -547,22 +545,14 @@ revision_grammar_of() { # <g> <rev>
     return 1
 }
 speed_grammar() { # <base> <head>
-    local g st b h now
-    g=$(pass_grammar_dir) && [[ "$(git -C "$g" rev-parse --show-toplevel 2>/dev/null)" == "$g" ]] \
-        && st=$(git -C "$g" status --porcelain --untracked-files=normal 2>/dev/null) && [[ -z "$st" ]] \
-        && [[ -z "$(pass_flagged "$g")" ]] \
-        && b=$(revision_grammar_of "$g" "$1") && h=$(revision_grammar_of "$g" "$2") \
-        && now=$(git -C "$g" rev-parse HEAD 2>/dev/null) || return 0
-    if [[ "$h" != "$now" ]]; then
-        echo "cdo-gate: ${2:0:8} names grammar ${h:0:12}, but the grammar clone $g is at ${now:0:12}" >&2
-        return 0
-    fi
+    local g b h
+    g=$(pass_grammar_dir) && b=$(revision_grammar_of "$g" "$1") && h=$(revision_grammar_of "$g" "$2") || return 0
     echo "$b/$h"
 }
 # `--may-publish <origin's master> <commit> [--owner-yes=<id>]`, asked by land and
 # merge-and-push: exit 0 only when <commit> publishes no product code, or it may (above) and a
 # proof says its exact tree passed the speed check against exactly that master, on this machine,
-# under its entry, with the grammar as it is now; or when the owner let it go without (4).
+# under its entry, with the grammars the two commits name; or when the owner let it go without (4).
 # Prints the owner's yes when one was used.
 may_publish() {
     local file rc=0
@@ -571,7 +561,7 @@ may_publish() {
         0)
             file="$(git rev-parse --path-format=absolute --git-common-dir)/speed-passed/$p_tree"
             if [[ "$(cat "$file" 2>/dev/null; echo .)" != "speed-passed base=$1 tree=$p_tree entry=$p_blob host=$p_host grammar=$(speed_grammar "$1" "$2")"$'\n.' ]]; then
-                refuse_for_yes "speed$p_profile" "$1" "$p_path is product code, and no proof says that tree ${p_tree:0:8} passed the speed check against origin's master ${1:0:8} on this machine, as it is approved now and with this grammar (a clean clone): run land (or a full cdo-gate) on it"
+                refuse_for_yes "speed$p_profile" "$1" "$p_path is product code, and no proof says that tree ${p_tree:0:8} passed the speed check against origin's master ${1:0:8} on this machine, as it is approved now and with the grammars they name: run land (or a full cdo-gate) on it"
                 rc=1
             fi
             ;;
@@ -729,14 +719,63 @@ pass_test_role() { # <phase>: its own test executable in the listing
     esac
 }
 pass_sha() { sha256sum | cut -c1-64; }
-# The grammar folder as crates/al-syntax/build.rs resolves it, `realpath`ed.
+# The grammar folder as crates/al-syntax/build.rs resolves it, `realpath`ed. ⟨TLS-512⟩ Not
+# set: the checkout's own, or the worktrees' shared one (ci-steps' `grammar_dir`).
 pass_grammar_dir() {
-    local g=${TREE_SITTER_AL_PATH:-../../tree-sitter-al}
+    local g=${TREE_SITTER_AL_PATH:-} pin shared
+    if [[ -z "$g" ]]; then
+        g=$repo/tree-sitter-al
+        if pin=$(tr -d '\r\n' 2>/dev/null <"$repo/tree-sitter-al.commit") && [[ -n "$pin" ]] \
+            && [[ "$(git -C "$g" rev-parse HEAD 2>/dev/null)" != "$pin" ]]; then
+            shared=$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir)/grammar/$pin
+            [[ ! -d "$shared" ]] || g=$shared
+        fi
+    fi
     if [[ "$g" == /* ]]; then
         realpath -e -- "$g" 2>/dev/null
     else
         (cd "$repo/crates/al-syntax" 2>/dev/null && realpath -e -- "$g" 2>/dev/null)
     fi
+}
+# ⟨TLS-512⟩ Why the grammar folder the phases build is not the commit this checkout names
+# (tree-sitter-al.commit; without that file, HEAD's stamp), with no change in it, and what mends
+# it; or nothing. The build itself compares only node-types.json, not parser.c or scanner.c.
+grammar_why() {
+    local g pin="" now st why="" shared
+    # A checkout with neither file names no grammar (a test's; al-sem doesn't compile without).
+    [[ -e "$repo/tree-sitter-al.commit" || -e "$repo/src/engine/gate/cache_prune.rs" ]] || return 0
+    g=$(pass_grammar_dir) \
+        || { echo "no grammar folder at ${TREE_SITTER_AL_PATH:-$repo/tree-sitter-al}: set TREE_SITTER_AL_PATH to a clone of tree-sitter-al"; return 0; }
+    if [[ -e "$repo/tree-sitter-al.commit" ]]; then
+        pin=$(tr -d '\r\n' <"$repo/tree-sitter-al.commit") || pin=""
+    else
+        pin=$(revision_grammar_of "$g" HEAD) || pin=""
+    fi
+    [[ "$pin" =~ ^[0-9a-f]{40}$ ]] || { echo "this checkout names no grammar commit: mend its tree-sitter-al.commit"; return 0; }
+    if [[ "$(git -C "$g" rev-parse --show-toplevel 2>/dev/null)" != "$g" ]] || ! now=$(git -C "$g" rev-parse HEAD 2>/dev/null); then
+        echo "the grammar folder $g is not the top of a git clone: set TREE_SITTER_AL_PATH to one at ${pin:0:12}"
+        return 0
+    fi
+    if [[ "$now" != "$pin" ]]; then
+        why="the grammar folder $g is at ${now:0:12}, but this checkout names ${pin:0:12}"
+    elif ! st=$(git -C "$g" status --porcelain --untracked-files=normal 2>/dev/null); then
+        why="git status failed in the grammar folder $g"
+    elif [[ -n "$st" ]]; then
+        why="the grammar folder $g has changed files (${st%%$'\n'*})"
+    else
+        st=$(pass_flagged "$g")
+        [[ -n "$st" ]] || return 0
+        why="the grammar folder $g: $st"
+    fi
+    shared=$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir)/grammar/$pin
+    if [[ "$g" == "$shared" ]]; then
+        why+=": mend that folder (git -C $g status)"
+    elif [[ -d "$shared" ]]; then
+        why+=": run it with TREE_SITTER_AL_PATH=$shared"
+    else
+        why+=": run git -C $g worktree add --detach $shared $pin, then this with TREE_SITTER_AL_PATH=$shared"
+    fi
+    echo "$why"
 }
 # Why the checkout is not clean, ignored files included (build output, the
 # grammar clone and .claude/ aside), or nothing. Also aside: Python's
@@ -2647,13 +2686,6 @@ record_speed_passed() {
         echo "cdo-gate: no proof of the speed PASS written (no clean tree, or in $logs/speed/speed.json no PASS, or test hooks set ($(jq -r '.test_hooks // ["not said"] | join(" ") | if . == "" then "none" else . end' "$logs/speed/speed.json" 2>/dev/null)), or no grammar: a side was built from more than its commit): product code can't be published from here on this run"
         return 0
     fi
-    # ⟨TLS-364⟩ `--may-publish` takes a proof only when its head grammar is the grammar
-    # clone's HEAD (speed_grammar, the same clone): said now, not first at publish time.
-    local head=${line##*/} g now
-    g=$(pass_grammar_dir) || g=""
-    now=$(git -C "${g:-/nonexistent}" rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null) || now=""
-    [[ "$head" == "$now" ]] \
-        || echo "cdo-gate: warning: this proof names head grammar ${head:0:12}, but the grammar clone ${g:-${TREE_SITTER_AL_PATH:-../../tree-sitter-al} (not found)} is at ${now:-no commit}: --may-publish (land, merge-and-push) will refuse the proof while the clone is not on ${head:0:12}" >&2
     dir="$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir)/speed-passed"
     if mkdir -p "$dir" && echo "$line" >"$dir/$psub_tree.$$" && mv -f "$dir/$psub_tree.$$" "$dir/$psub_tree"; then
         echo "cdo-gate: the speed PASS is proven for tree ${psub_tree:0:12}"
@@ -2924,6 +2956,16 @@ fi
 # held shared for the whole run, so no peer resets it under a later phase. The
 # speed phase checks its own folders. Its head record is bound to this run by a
 # token of its own: a record another run left in `--out` never counts.
+# ⟨TLS-512⟩ First: do the phases test the grammar this checkout names? Asked again before the
+# records. The build does not look in the worktrees' shared folder: told by the variable.
+gwhy=$(grammar_why) || gwhy=${gwhy:-the check of the grammar folder did not finish}
+if [[ -n "$gwhy" ]]; then
+    echo "cdo-gate: FAIL: $gwhy; nothing was built"
+    exit 1
+fi
+if [[ -z "${TREE_SITTER_AL_PATH:-}" ]] && g=$(pass_grammar_dir) && [[ "$g" != "$repo/tree-sitter-al" ]]; then
+    export TREE_SITTER_AL_PATH=$g
+fi
 heal_target cdo-gate cdo || exit 1
 speed_token=$(od -An -N8 -tx8 /dev/urandom | tr -d ' ')
 if [[ -n "$only" ]]; then
@@ -3318,6 +3360,13 @@ fi
 # ⟨TLS-308⟩ A lost holder stops here (exit 2): no pass record for phases run unheld.
 heal_lease "cdo-gate"
 oom_judge
+# ⟨TLS-512⟩ A grammar folder that changed during the run fails it the way a memory kill does,
+# a later `--summary=` too: nobody can say which grammar the phases tested.
+gwhy=$(grammar_why) || gwhy=${gwhy:-the check of the grammar folder did not finish}
+if [[ -n "$gwhy" && -z "$oom_said" ]]; then
+    oom_said="cdo-gate: FAIL: the grammar changed during the run: $gwhy"
+    echo "$oom_said" >"$logs/memory-kill"
+fi
 rc=0
 summarize || rc=$?
 if [[ "$rc" == 0 ]]; then

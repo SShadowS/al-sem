@@ -5,9 +5,12 @@ set -euo pipefail
 mkdir -p /work/src
 # the target of the image's ~/.al-sem link (.kraken/Dockerfile): its timings survive a rebuild
 mkdir -p /work/.al-sem
-# The AL grammar: CI clones main too; build.rs refuses a grammar whose node-types.json hash drifts
+# The AL grammar, at the commit this checkout names, as CI builds it. An existing clone is left as it is.
 if [ ! -d /work/src/tree-sitter-al/.git ]; then
   git clone https://github.com/SShadowS/tree-sitter-al.git /work/src/tree-sitter-al
+  # A clone left on main would look finished to the next run.
+  git -C /work/src/tree-sitter-al checkout -q --detach "$(tr -d '\r' < tree-sitter-al.commit)" \
+    || { rm -rf /work/src/tree-sitter-al; exit 1; }
 fi
 # the checkout's own grammar path (gitignored; al-syntax's build falls back to it without TREE_SITTER_AL_PATH)
 [ -e tree-sitter-al ] || ln -s /work/src/tree-sitter-al tree-sitter-al
