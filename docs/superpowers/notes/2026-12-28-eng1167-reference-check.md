@@ -106,8 +106,13 @@ again.
 ## The seventh list guards that result
 
 The big list is far too long for every test run. The seventh list takes the smallest program of each of the 278
-shapes, 142 programs, and adds about 40 seconds. **It was chosen after the answers, so it doesn't count as found.** What is still wrong stands in the
-table of known faults; an `unknown` that goes back to a firm `no` fails the test.
+shapes, 142 programs. **It was chosen after the answers, so it doesn't count as found.** What is still wrong stands in
+the table of known faults; an `unknown` that goes back to a firm `no` fails the test.
+
+**What the test costs.** In its first run on GitHub (run 52271174295, 2026-12-28) the lists started last, and each of
+the four parts of the suite waited for them alone at its end, for 90 to 389 seconds; the slowest part waited 116. Two
+things were changed after that. The lists now start early (`.config/nextest.toml`), and 10 programs share a workspace
+instead of 40, because the time per question grows with the workspace. The questions and answers are the same.
 
 ## How independent the result is
 

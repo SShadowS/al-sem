@@ -208,7 +208,7 @@ fn run_batch(dir: &Path, manifest: &Path, what: &str) {
             let _ = child.kill();
             break child.wait().expect("alsem's end");
         }
-        std::thread::sleep(Duration::from_millis(200));
+        std::thread::sleep(Duration::from_millis(20));
     };
     println!(
         "  {what}: {:.1} s, peak {} MB, {status}",
@@ -484,8 +484,8 @@ fn an_answer_is_read_and_every_surprise_in_it_is_told() {
 
 // --- The comparison ---
 
-/// How many programs share a workspace, and so one alsem.
-const GROUP: usize = 40;
+/// How many programs share a workspace, and so one alsem. With 40 a question took twice as long as with 13.
+const GROUP: usize = 10;
 /// How many programs are asked once more alone.
 const ALONE: usize = 20;
 
