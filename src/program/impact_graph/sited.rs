@@ -279,6 +279,8 @@ pub struct SitedGraph {
     /// ([`crate::program::page_ui`]), sorted: their relation is not
     /// established.
     ui_candidate_sites: Vec<u32>,
+    /// [`Self::is_possible_call`], ascending.
+    possible_call_sites: Vec<u32>,
     /// Per action-run site with named actions, sorted by site: the actions
     /// that run its target, each `(the object declaring it, its name)`
     /// (round-2 r2 §2.1 step 3).
@@ -451,6 +453,7 @@ impl SitedGraph {
             stable_of,
             action_run_sites,
             ui_candidate_sites,
+            possible_call_sites,
             action_run_actions,
             entry_inventory,
             rev_off,
@@ -491,6 +494,7 @@ impl SitedGraph {
                 "sited.action/ui sites + actions",
                 Box::new((action_run_sites, ui_candidate_sites, action_run_actions)),
             ),
+            ("sited.possible_call_sites", Box::new(possible_call_sites)),
             ("sited.entry_inventory", Box::new(entry_inventory)),
             ("sited.rev (off + sites)", Box::new((rev_off, rev_sites))),
             ("sited.local_names", Box::new(local_names)),
@@ -722,6 +726,28 @@ impl SitedGraph {
         self.ui_candidate_sites.binary_search(&s).is_ok()
     }
 
+    /// ENG-1222: whether site `s` is a call that isn't decided, into an own procedure it may run
+    /// (`OpenBound::Own`).
+    #[must_use]
+    pub fn is_possible_call(&self, s: u32) -> bool {
+        self.possible_call_sites.binary_search(&s).is_ok()
+    }
+
+    /// Whether the graph has such a call at all.
+    #[must_use]
+    pub fn has_possible_calls(&self) -> bool {
+        !self.possible_call_sites.is_empty()
+    }
+
+    /// Whether `from` calls `to`, and only by such calls.
+    #[must_use]
+    pub fn only_possible_calls(&self, from: u32, to: u32) -> bool {
+        let mut joining = (self.sites_into(to).iter())
+            .filter(|&&s| self.sites[s as usize].from == from)
+            .peekable();
+        joining.peek().is_some() && joining.all(|&s| self.is_possible_call(s))
+    }
+
     /// The actions an action-run site stands for, each `(the object
     /// declaring it, its name as declared)`; empty for any other site, and
     /// for an action-run site whose actions the facts do not name.
@@ -916,6 +942,14 @@ impl SitedGraph {
         &mut self.sites
     }
 
+    /// Tests only: makes every site out of `from` a candidate step ([`SitedGraph::is_ui_candidate`]).
+    #[cfg(test)]
+    pub(crate) fn make_ui_candidates(&mut self, from: u32) {
+        let out = (0u32..).zip(&self.sites).filter(|(_, s)| s.from == from);
+        self.ui_candidate_sites.extend(out.map(|(i, _)| i));
+        self.ui_candidate_sites.sort_unstable();
+    }
+
     /// A unit's name.
     #[must_use]
     pub fn unit(&self, ix: u32) -> &str {
@@ -1045,6 +1079,7 @@ impl SitedGraph {
             + self.stable_of.capacity() * size_of::<u32>()
             + self.action_run_sites.capacity() * size_of::<u32>()
             + self.ui_candidate_sites.capacity() * size_of::<u32>()
+            + self.possible_call_sites.capacity() * size_of::<u32>()
             + self.modal_page_sites.capacity() * size_of::<u32>()
             + self.outside_entries.capacity() * size_of::<u32>()
             + self.page_numbers.capacity() * size_of::<(u32, (String, u32))>()
@@ -1126,6 +1161,8 @@ pub(crate) struct SitedBuilder {
     pub(crate) action_run_sites: Vec<u32>,
     /// The candidate page-lifecycle sites ([`SitedGraph::is_ui_candidate`]).
     pub(crate) ui_candidate_sites: Vec<u32>,
+    /// [`SitedGraph::is_possible_call`]'s sites, in site order.
+    pub(crate) possible_call_sites: Vec<u32>,
     /// Per action-run site with named actions: those actions.
     pub(crate) action_run_actions: Vec<(u32, Vec<RunAction>)>,
     /// The sites the projection labelled `configuredDispatch`, in site order.
@@ -1155,6 +1192,7 @@ impl SitedBuilder {
             unit_ix: HashMap::new(),
             action_run_sites: Vec::new(),
             ui_candidate_sites: Vec::new(),
+            possible_call_sites: Vec::new(),
             action_run_actions: Vec::new(),
             configured_arms: Vec::new(),
             unseen_row_writes: Vec::new(),
@@ -1506,6 +1544,8 @@ impl SitedBuilder {
         ui_candidate_sites.sort_unstable();
         ui_candidate_sites.dedup();
         ui_candidate_sites.shrink_to_fit();
+        let mut possible_call_sites = self.possible_call_sites;
+        possible_call_sites.shrink_to_fit();
         let mut action_run_actions = self.action_run_actions;
         action_run_actions.sort();
         action_run_actions.dedup_by_key(|(s, _)| *s);
@@ -1581,6 +1621,7 @@ impl SitedBuilder {
             stable_of,
             action_run_sites,
             ui_candidate_sites,
+            possible_call_sites,
             action_run_actions,
             entry_inventory: std::sync::OnceLock::new(),
             rev_off,

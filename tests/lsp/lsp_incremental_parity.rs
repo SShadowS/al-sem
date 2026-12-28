@@ -696,6 +696,45 @@ fn add_file_stays_equivalent() {
     assert_snapshots_equivalent(&new_snap, &fresh, "add-file");
 }
 
+/// ENG-1222: a call that isn't decided (the page's record isn't known: its app isn't there) may run
+/// the page's own procedure. That goes with the call's body and comes back with it.
+#[test]
+fn an_undecided_calls_possible_target_follows_each_save() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("app.json"),
+        r#"{"id":"12220000-0000-4000-8000-000000000011","name":"Saves","publisher":"p","version":"1.0.0.0","dependencies":[{"id":"12220000-0000-4000-8000-000000000012","name":"Gone","publisher":"p","version":"1.0.0.0"}]}"#,
+    )
+    .unwrap();
+    let file = dir.path().join("Page.al");
+    let save = |body: &str| {
+        let code = format!(
+            "page 50100 \"P\"\n{{\n    SourceTable = \"Gone Table\";\n    procedure Start() begin \
+             {body} end;\n    local procedure Step(Nr: Decimal) begin end;\n}}\n"
+        );
+        std::fs::write(&file, code).unwrap();
+    };
+    let may_run = |s: &LspSnapshot| {
+        let decls = &s.decls_by_file["Page.al"];
+        let id = &decls.iter().find(|d| d.name == "Step").unwrap().id;
+        assert_eq!(s.incoming(id).count(), 0, "no reference is certain");
+        s.expression_may_call(id)
+    };
+    save("Step(0);");
+    let (mut snap, parsed) = build_full_with_parsed(dir.path());
+    let mut updater = Updater::new(dir.path().to_path_buf(), parsed);
+    assert!(may_run(&snap));
+    for (body, want) in [("", false), ("Step(0);", true)] {
+        save(body);
+        let batch = [ChangeEvent::FileSaved(file.clone())];
+        let (next, rung) = updater.apply_batch(&snap, &batch).unwrap();
+        assert_eq!((rung, may_run(&next)), (Rung::One, want), "{body}");
+        let fresh = LspSnapshot::build_full(dir.path(), OnDuplicate::Label).unwrap();
+        assert_snapshots_equivalent(&next, &fresh, body);
+        snap = next;
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Script 5: delete file — rung 2, its edges/incoming entries disappear
 // ---------------------------------------------------------------------------

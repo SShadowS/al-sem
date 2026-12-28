@@ -61,6 +61,8 @@ impl<'a> UndecidedCalls<'a> {
             // Not the triggers a platform call may run (`CurrPage.Update(true)`): an edge beside the
             // call's own.
             Resolution::Unknown(_) => e.dispatch_kind != DispatchKind::ImplicitTrigger,
+            // ENG-1222: every procedure it may run may be absent from the build.
+            Resolution::Ambiguous => e.candidates.as_ref().is_none_or(Vec::is_empty),
             _ => page_or_report(e).is_some() && !found.contains(e.callsite_id.as_str()),
         });
         let mut undecided: HashMap<&str, Vec<&CallEdge>> = HashMap::new();

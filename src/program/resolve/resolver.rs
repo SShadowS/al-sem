@@ -2895,6 +2895,52 @@ pub(crate) fn base_or_sibling_declares(
         || siblings.found.iter().any(|(e, _)| declares(e))
 }
 
+/// ENG-1222: the loaded procedures an undecided `name_lc(...)` or `this.name_lc(...)` may still run:
+/// the own object's, for an extension its base's and its siblings' (as
+/// [`resolve_in_extension_set`] gathers them), and those of `records`, the tables of a bare call's
+/// implicit records, and of their extensions. Possible ones only, whatever the arguments.
+pub(crate) fn possible_own_procedures(
+    from_object: &ObjectNode,
+    records: &[ObjectNodeId],
+    name_lc: &str,
+    arity: usize,
+    graph: &dyn GraphReads,
+    index: &dyn IndexReads,
+) -> Vec<RoutineNodeId> {
+    let own = &from_object.id;
+    let mut places = vec![own.clone()];
+    if extension_base_kind(own.kind).is_some() {
+        places.extend(
+            extension_base(from_object, graph, index)
+                .flatten()
+                .map(|b| b.id.clone()),
+        );
+        let siblings = sibling_extensions(from_object, name_lc, arity, graph, index);
+        places.extend(siblings.found.iter().map(|(e, _)| (*e).clone()));
+    }
+    let closure = graph.closure(own.app);
+    for table in records.iter().filter_map(|t| graph.object_first(t)) {
+        places.push(table.id.clone());
+        let extensions =
+            index.extensions_of(ObjectKind::TableExtension, &table.name.fold_identifier());
+        places.extend(
+            (extensions.each())
+                .filter(|(e, _)| closure.contains(&e.app))
+                .map(|(e, _)| e.clone()),
+        );
+    }
+    let mut out = Vec::new();
+    for place in &places {
+        for r in graph.routines_named(place, name_lc) {
+            let seen = place == own || lookup_routine_access(graph, &r.id) != Some(Access::Local);
+            if seen && !r.is_trigger && r.id.params_count == arity {
+                out.push(r.id.clone());
+            }
+        }
+    }
+    out
+}
+
 /// ENG-595: what the own object, its base and the base's other extensions hold for a page,
 /// report or table extension's bare call: ONE set of overloads (alc 18.0.41, SCOPES.md "After sol's
 /// review": when only the base's or a sibling's parameters fit, that one takes the call). Each

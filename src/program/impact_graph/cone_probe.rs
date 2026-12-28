@@ -211,7 +211,7 @@ pub fn run(ws: &Path, args: &ProbeArgs) -> Result<Value, String> {
     }
     let opts = WalkOptions {
         assume_no_dependents: args.assume_no_dependents,
-        ..Default::default()
+        ..WalkOptions::known_calls()
     };
     let rss_before = status_kib("VmRSS:");
     let mut scratch = WalkScratch::default();

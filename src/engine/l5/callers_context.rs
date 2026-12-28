@@ -602,7 +602,9 @@ impl<'a> Index<'a> {
             .collect();
         let n = g.node_count();
         let mut count = vec![0u32; n + 1];
-        for s in g.sites() {
+        // ENG-1222: a possible call is no known one; the walk leaves it out too.
+        let known = |i: usize| !g.is_possible_call(i as u32);
+        for (_, s) in g.sites().iter().enumerate().filter(|&(i, _)| known(i)) {
             count[s.from as usize + 1] += 1;
         }
         for i in 0..n {
@@ -610,7 +612,7 @@ impl<'a> Index<'a> {
         }
         let mut fill = count.clone();
         let mut fwd_sites = vec![0u32; g.site_count()];
-        for (i, s) in g.sites().iter().enumerate() {
+        for (i, s) in g.sites().iter().enumerate().filter(|&(i, _)| known(i)) {
             let at = &mut fill[s.from as usize];
             fwd_sites[*at as usize] = i as u32;
             *at += 1;
@@ -1668,7 +1670,7 @@ impl PageOpeners {
         let opts = WalkOptions {
             assume_no_dependents: true,
             cancel: cx.cancel,
-            ..WalkOptions::default()
+            ..WalkOptions::known_calls()
         };
         let stats = walk_multi(
             cx.g,
@@ -4824,7 +4826,10 @@ impl Visitor<'_, '_> {
             for &s in g.sites_into(n) {
                 let st = &g.sites()[s as usize];
                 // A `TestPage` that is only declared opens nothing.
-                if st.boundary == Boundary::Background || st.via() == "declaredRunnable" {
+                if st.boundary == Boundary::Background
+                    || st.via() == "declaredRunnable"
+                    || g.is_possible_call(s)
+                {
                     continue;
                 }
                 let call = self.ix.rows_of(g, st.from).into_iter().find_map(|r| {
@@ -5607,7 +5612,7 @@ fn answer_once<'a>(
         assume_no_dependents: cx.assume_no_dependents,
         cancel: cx.cancel,
         extra_entries: Some(config),
-        ..WalkOptions::default()
+        ..WalkOptions::known_calls()
     };
     let mut v = Visitor::new(q, cx, ix, None, under_ignore, runs);
     let mut config_unknown = Vec::new();

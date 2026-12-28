@@ -64,7 +64,7 @@ fn a_node_keeps_a_state_per_tier() {
     w.call(&x, &p, 4);
     w.call(&p, &r, 5);
     let g = sited_of(&w, a, &[]);
-    let rec = walk(&g, &[node(&g, &r)], &WalkOptions::default());
+    let rec = walk(&g, &[node(&g, &r)], &WalkOptions::known_calls());
     let xs = rec.of(node(&g, &x));
     let local = xs.iter().find(|(s, _)| s.tier == Tier::Local);
     let dep_state = xs.iter().find(|(s, _)| s.tier == Tier::ThroughDependency);
@@ -103,7 +103,7 @@ fn a_dependency_leaf_the_export_prunes_has_a_cone() {
         !exported.contains(&g.node_id(l)),
         "the export prunes the leaf"
     );
-    let rec = walk(&g, &[l], &WalkOptions::default());
+    let rec = walk(&g, &[l], &WalkOptions::known_calls());
     let cs = rec.of(node(&g, &c));
     assert_eq!(cs.len(), 1);
     assert_eq!(cs[0].1, 1);
@@ -203,7 +203,7 @@ fn the_universal_hub_is_walked_once_as_only_open() {
     let g = sited_of(&w, a, &[]);
     let hub = g.universal_hub().expect("an edge names h:any");
     for roots in [vec![node(&g, &r)], vec![node(&g, &r), node(&g, &r2)]] {
-        let rec = walk(&g, &roots, &WalkOptions::default());
+        let rec = walk(&g, &roots, &WalkOptions::known_calls());
         let hubs = rec.of(hub);
         assert_eq!(hubs.len(), 1, "the hub once");
         assert_eq!((hubs[0].0.tier, hubs[0].1), (Tier::OnlyOpen, 1));
@@ -228,7 +228,7 @@ fn the_universal_hub_is_walked_once_as_only_open() {
         &[node(&g, &r)],
         &WalkOptions {
             follow_open: false,
-            ..Default::default()
+            ..WalkOptions::known_calls()
         },
     );
     assert!(rec.of(hub).is_empty() && rec.of(node(&g, &u)).is_empty());
@@ -276,7 +276,7 @@ fn two_calls_between_the_same_routines_are_two_reverse_sites() {
     walk_one(
         &g,
         node(&g, &r),
-        &WalkOptions::default(),
+        &WalkOptions::known_calls(),
         &mut WalkScratch::default(),
         &mut steps,
     );
@@ -321,7 +321,7 @@ fn entries_come_from_source_not_from_indegree() {
         !g.sites_into(act).is_empty(),
         "precondition: a lifecycle site reaches the action trigger"
     );
-    let rec = walk(&g, &[node(&g, &r)], &WalkOptions::default());
+    let rec = walk(&g, &[node(&g, &r)], &WalkOptions::known_calls());
     let e = rec
         .entries
         .iter()
@@ -374,7 +374,7 @@ fn a_background_start_target_is_an_entry() {
         2,
     );
     let g = sited_of(&w, a, &[]);
-    let rec = walk(&g, &[node(&g, &r)], &WalkOptions::default());
+    let rec = walk(&g, &[node(&g, &r)], &WalkOptions::known_calls());
     let object = (0..g.node_count() as u32)
         .find(|&n| g.object_node(n).as_ref() == Some(&bg))
         .expect("the started codeunit's object node");
@@ -416,7 +416,7 @@ fn internal_routines_are_external_only_with_a_friend() {
     };
     let friended = sited_of(&w, a, &[a]);
     assert_eq!(
-        external_of(&friended, &WalkOptions::default()),
+        external_of(&friended, &WalkOptions::known_calls()),
         vec![ExternalWhy::Friend],
         "friend"
     );
@@ -425,7 +425,7 @@ fn internal_routines_are_external_only_with_a_friend() {
             &friended,
             &WalkOptions {
                 assume_no_dependents: true,
-                ..Default::default()
+                ..WalkOptions::known_calls()
             }
         )
         .is_empty(),
@@ -433,7 +433,7 @@ fn internal_routines_are_external_only_with_a_friend() {
     );
     let alone = sited_of(&w, a, &[]);
     assert!(
-        external_of(&alone, &WalkOptions::default()).is_empty(),
+        external_of(&alone, &WalkOptions::known_calls()).is_empty(),
         "no friend"
     );
 }
@@ -471,7 +471,13 @@ fn a_reused_scratch_walks_as_a_fresh_one() {
     let g = sited_of(&w, a, &[]);
     let walk = |scratch: &mut WalkScratch, r: &RoutineNodeId| {
         let mut per = PerRoot::default();
-        let stats = walk_one(&g, node(&g, r), &WalkOptions::default(), scratch, &mut per);
+        let stats = walk_one(
+            &g,
+            node(&g, r),
+            &WalkOptions::known_calls(),
+            scratch,
+            &mut per,
+        );
         (stats.states, per.1)
     };
     for make in [WalkScratch::default, WalkScratch::hash_only] {
@@ -508,7 +514,13 @@ fn a_multi_root_walk_keeps_one_state_per_state_not_per_root() {
     let ixs: Vec<NodeIx> = roots.iter().map(|r| node(&g, r)).collect();
     let mut per = PerRoot::default();
     let mut scratch = WalkScratch::default();
-    let stats = walk_multi(&g, &ixs, &WalkOptions::default(), &mut scratch, &mut per);
+    let stats = walk_multi(
+        &g,
+        &ixs,
+        &WalkOptions::known_calls(),
+        &mut scratch,
+        &mut per,
+    );
     assert_eq!(
         per.1, 1001,
         "each state once: 1,000 roots and the shared caller"
@@ -528,7 +540,7 @@ fn a_multi_root_walk_keeps_one_state_per_state_not_per_root() {
     walk_one(
         &g,
         ixs[0],
-        &WalkOptions::default(),
+        &WalkOptions::known_calls(),
         &mut scratch,
         &mut PerRoot::default(),
     );
@@ -552,7 +564,7 @@ fn the_state_budget_is_a_limit() {
         &[node(&g, &r)],
         &WalkOptions {
             state_budget: 2,
-            ..Default::default()
+            ..WalkOptions::known_calls()
         },
     );
     assert_eq!(rec.limits, vec![Limit::StateBudget(2)]);
@@ -610,7 +622,7 @@ fn apply_decay_is_reached_by_its_test_locally_in_four_hops() {
     let root = named(&g, "applydecay");
     let test = named(&g, "nightlyrecalcdecays");
     assert!(g.flags(test) & flag::TEST != 0, "precondition: a [Test]");
-    let rec = walk(&g, &[root], &WalkOptions::default());
+    let rec = walk(&g, &[root], &WalkOptions::known_calls());
     let ts = rec.of(test);
     assert!(!ts.is_empty(), "the test is in the cone");
     let best = ts
@@ -800,7 +812,13 @@ fn the_dense_visited_set_keeps_what_the_hash_set_keeps() {
                 rec: Recorder::default(),
                 mask,
             };
-            let stats = walk_multi(&g, &roots, &WalkOptions::default(), &mut scratch, &mut v);
+            let stats = walk_multi(
+                &g,
+                &roots,
+                &WalkOptions::known_calls(),
+                &mut scratch,
+                &mut v,
+            );
             (stats, v.rec)
         };
         let (ds, dense) = run(WalkScratch::default());

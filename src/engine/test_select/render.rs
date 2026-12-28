@@ -17,6 +17,10 @@ use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
+use super::select::Class;
+use super::way::{CODE_PATH, Keys, NEAREST, PATH, REACH, Way};
+use crate::program::impact_graph::reverse::Tier;
+
 /// Which tiers `runFirst` takes (`--tier`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TierPick {
@@ -41,10 +45,10 @@ impl TierPick {
         }
     }
 
-    fn takes(self, tier: &str) -> bool {
+    pub(super) fn takes(self, tier: Tier) -> bool {
         match self {
-            TierPick::Local => tier == "local",
-            TierPick::Dependency => tier == "local" || tier == "throughDependency",
+            TierPick::Local => tier == Tier::Local,
+            TierPick::Dependency => tier != Tier::OnlyOpen,
             TierPick::All => true,
         }
     }
@@ -58,47 +62,199 @@ impl TierPick {
     }
 }
 
-/// A test's relation (output validation r3 T1, round-4 c28): `code` when
-/// ANY of its reaches (`reachesAll`, one per changed routine it reaches) is
-/// code, `UI navigation` only when every one is; a test with no
-/// `reachesAll` (a hand-built part) takes its printed path's relation. The
-/// one rule for a row's `relation`, the ranking, `byRelation` and the
-/// headline, so a test is never counted as navigation-only while its own
-/// reaches say code.
-fn relation(t: &Value) -> &'static str {
-    match t["reachesAll"].as_array() {
-        Some(all) if !all.is_empty() => {
-            if all
-                .iter()
-                .any(|r| s(r, "relation") == crate::engine::vocab::RELATION_CODE)
-            {
-                crate::engine::vocab::RELATION_CODE
-            } else {
-                crate::engine::vocab::RELATION_NAVIGATION
-            }
+/// One path of a test, with the way it is.
+struct Path {
+    way: Way,
+    /// The printed names, the test first.
+    names: Vec<String>,
+    /// The entries of `names` that only a possible call leads to (ENG-1222).
+    possible: Vec<usize>,
+    /// The JSON's `class` (`direct`, `event`, …).
+    class: Value,
+}
+
+impl Path {
+    /// Takes the path under `key` out of a part's row. It opens a page when a
+    /// hop is one ([`is_navigation_hop`]).
+    fn take(v: &mut Value, key: &str, keys: &Keys) -> Option<Path> {
+        let names: Vec<String> = (v.get(key)?.as_array()?.iter())
+            .filter_map(|n| n.as_str().map(str::to_string))
+            .collect();
+        let possible = (v[keys.possible].as_array().into_iter().flatten())
+            .filter_map(|i| i.as_u64().map(|i| i as usize))
+            .collect();
+        let class = match names.iter().skip(1).any(|n| is_navigation_hop(n)) {
+            false => Class::Code,
+            true if v["pathCandidate"].is_null() => Class::Navigation,
+            true => Class::Candidate,
+        };
+        Some(Path {
+            way: Way::take(v, keys)?.of_class(class),
+            names,
+            possible,
+            class: v["class"].clone(),
+        })
+    }
+
+    /// Writes the path under `key`, its way, and which entries are possible.
+    fn put(&self, v: &mut Value, key: &str, keys: &Keys) {
+        self.way.put(v, keys);
+        v[key] = json!(self.names);
+        if !self.possible.is_empty() {
+            v[keys.possible] = json!(self.possible);
         }
-        _ => path_relation(t),
+    }
+
+    /// The hops after the test, each one that only a possible call leads to marked.
+    fn hops(&self) -> Vec<String> {
+        (self.names.iter().enumerate().skip(1))
+            .map(|(i, n)| {
+                let mark = if self.possible.contains(&i) {
+                    POSSIBLE
+                } else {
+                    ""
+                };
+                format!("{mark}{n}")
+            })
+            .collect()
     }
 }
 
-/// The render's internal mark on a test whose part's reach inventory is
-/// incomplete (r3 §7 B1, L4): such a test's UI-navigation relation holds for
-/// the changed routines its walks reached, not for the ones past the limit,
-/// so the answer never calls it "navigation only".
-const REACH_PARTIAL: &str = "_reachPartial";
+/// A test as one answer sees it: of its ways the ones that the answer's tiers
+/// give it (ENG-1222). `row` has none of them any more, so whoever prints or
+/// ranks a test takes a [`Way`], which says when it is only possible.
+struct Test {
+    row: Value,
+    /// The path it is shown by ([`Way::shown`]).
+    path: Path,
+    /// Its best code path in the tiers, when `path` opens a page and it is no less
+    /// sure (round-4 c28).
+    code: Option<Path>,
+    /// Per changed routine it reaches, what is said of the way it counts by ([`Way::told`]).
+    reaches: Vec<(String, Way)>,
+    /// The way it counts by as a whole: the one rule for a row's `relation`,
+    /// the ranking, `byRelation` and the headline (r3 T1).
+    counts: Way,
+    /// Its part's reach inventory is incomplete (r3 §7 B1, L4): its
+    /// UI-navigation relation holds for the changed routines its walks reached,
+    /// so the answer never calls it "navigation only".
+    partial: bool,
+}
+
+impl Test {
+    fn of(mut row: Value, partial: bool, pick: TierPick) -> Option<Test> {
+        let every = |row: &mut Value, key: &str, keys: &Keys, other: &str| -> Vec<Path> {
+            let mut other = row[other].take();
+            [
+                Path::take(row, key, keys),
+                Path::take(&mut other, key, keys),
+            ]
+            .into_iter()
+            .flatten()
+            .collect()
+        };
+        let best = |paths: Vec<Path>, pick: TierPick| {
+            let way = Way::shown(paths.iter().map(|p| p.way), pick)?;
+            paths.into_iter().find(|p| p.way == way)
+        };
+        let code = every(&mut row, "codePath", &CODE_PATH, "otherCodePath");
+        let paths = every(&mut row, "path", &PATH, "otherWay");
+        // A test outside the pick (counted apart) is described over all tiers.
+        let pick = match paths.iter().any(|p| p.way.within(pick)) {
+            true => pick,
+            false => TierPick::All,
+        };
+        let path = best(paths, pick)?;
+        let code = best(code, pick).filter(|c| c.way.within(pick) && c.way.as_sure_as(path.way));
+        let (reaches, counts) = match row["reachesAll"].take() {
+            Value::Array(all) if !all.is_empty() => {
+                let mut counted = Vec::new();
+                let reaches: Vec<(String, Way)> = (all.into_iter())
+                    .filter_map(|mut r| {
+                        let id = s(&r, "stableId").to_string();
+                        let ways = match r["ways"].take() {
+                            Value::Array(ways) => ways,
+                            _ => vec![r],
+                        };
+                        let ways: Vec<Way> = (ways.into_iter())
+                            .filter_map(|mut w| Way::take(&mut w, &REACH))
+                            .collect();
+                        counted.push(Way::counted(ways.iter().copied(), pick)?);
+                        Some((id, Way::told(&ways, pick)?))
+                    })
+                    .collect();
+                let counts = Way::counted_of_all(counted, pick)?;
+                (reaches, counts)
+            }
+            // A hand-built part: its label only, reached by its one path.
+            _ => {
+                let ids = match row["reaches"].take() {
+                    Value::Array(ids) => ids,
+                    id => vec![id],
+                };
+                let of = |id: Value| Some((id.as_str()?.to_string(), path.way));
+                (ids.into_iter().filter_map(of).collect(), path.way)
+            }
+        };
+        Some(Test {
+            row,
+            path,
+            code,
+            reaches,
+            counts,
+            partial,
+        })
+    }
+
+    fn relation(&self) -> &'static str {
+        self.counts.class().relation()
+    }
+
+    /// Whether a page is on its shown path while it counts as code.
+    fn mismatch(&self) -> bool {
+        self.counts.class() == Class::Code && self.path.way.class() != Class::Code
+    }
+
+    /// The path the human text prints (round-4 c28): the shown one, unless that
+    /// one opens a page while the test counts as code; then its code path, so the
+    /// line never shows a UI path under `code`. The last value is the label of the
+    /// path line (`path: `, or, r3 §7 B1, the tagged one when a code test has no
+    /// code path to show: its relation stays code, the path carries its own).
+    fn line(&self) -> (&Path, &'static str) {
+        match &self.code {
+            Some(code) if self.mismatch() => (code, "path: "),
+            None if self.mismatch() => (
+                &self.path,
+                "path [UI navigation; the test's code path is not kept]: ",
+            ),
+            _ => (&self.path, "path: "),
+        }
+    }
+
+    /// The relation as the human text prints it: `UI navigation (candidate)`
+    /// when its path's only UI step may be blocked at runtime (r3 L3).
+    fn relation_words(&self) -> String {
+        let r = self.relation();
+        if self.counts.class() != Class::Code && self.path.way.class() == Class::Candidate {
+            format!("{r} (candidate)")
+        } else {
+            r.to_string()
+        }
+    }
+}
 
 /// The words after a count of UI-navigation tests (r3 §7 B1): ` by UI
 /// navigation only` when every one's reach inventory is complete; otherwise
 /// the reach is named as incomplete (`not_expanded` changed routines past the
 /// limit), never "only".
-fn navigation_words(nav_tests: &[&Value], not_expanded: usize) -> String {
-    if nav_tests.iter().any(|t| t[REACH_PARTIAL] == json!(true)) && not_expanded == 0 {
+fn navigation_words(nav_tests: &[&Test], not_expanded: usize) -> String {
+    if nav_tests.iter().any(|t| t.partial) && not_expanded == 0 {
         // TLS-53: no routine is left unexpanded any more; a reach is
         // incomplete where a routine's own walk stopped at its state budget.
         " by UI navigation on the reaches computed (reach incomplete: a changed routine's \
          walk stopped at its state budget, so a code path may reach it)"
             .to_string()
-    } else if nav_tests.iter().any(|t| t[REACH_PARTIAL] == json!(true)) {
+    } else if nav_tests.iter().any(|t| t.partial) {
         format!(
             " by UI navigation on the reaches computed (reach incomplete: {} not expanded, \
              which a code path may reach)",
@@ -109,116 +265,8 @@ fn navigation_words(nav_tests: &[&Value], not_expanded: usize) -> String {
     }
 }
 
-/// The relation of a test's printed path (§8.1): `UI navigation` when any
-/// hop is a page the path opens (a bare page object between routines: the
-/// page's lifecycle edge), else `code`. The printed path is the test's
-/// shortest, so it can open a page while the test counts as code
-/// ([`relation`]).
-fn path_relation(t: &Value) -> &'static str {
-    let nav = t["path"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .skip(1)
-        .filter_map(Value::as_str)
-        .any(is_navigation_hop);
-    if nav {
-        crate::engine::vocab::RELATION_NAVIGATION
-    } else {
-        crate::engine::vocab::RELATION_CODE
-    }
-}
-
-/// A test's relation as the human text prints it: `UI navigation
-/// (candidate)` when its path's only UI step may be blocked at runtime
-/// (output validation r3 L3: the select part's `pathCandidate`).
-fn relation_words(t: &Value) -> String {
-    let r = relation(t);
-    if r == crate::engine::vocab::RELATION_NAVIGATION && t.get("pathCandidate").is_some() {
-        format!("{r} (candidate)")
-    } else {
-        r.to_string()
-    }
-}
-
-/// A test's reaches as the answer's tier pick sees them (round-4 c28, n02):
-/// a code reach whose best code path lies outside the pick (a via-hub path
-/// under `--tier local`) becomes the root's best UI-navigation reach when
-/// that one is inside it (the select part's `navigation` beside the code
-/// reach), so a test is not counted as reached "by code calls" on a local
-/// path through a hub only. The `navigation` alternatives leave, and a
-/// `codePath` outside the pick is dropped. Without a pick-side alternative
-/// a reach stays as it is.
-fn on_tier(t: &mut Value, pick: TierPick) {
-    if let Some(Value::Array(all)) = t.get_mut("reachesAll") {
-        for r in all.iter_mut() {
-            let Value::Object(m) = r else { continue };
-            let Some(nav) = m.remove("navigation") else {
-                continue;
-            };
-            let code_out = m.get("relation").and_then(Value::as_str)
-                == Some(crate::engine::vocab::RELATION_CODE)
-                && !pick.takes(m.get("tier").and_then(Value::as_str).unwrap_or(""));
-            if code_out && pick.takes(s(&nav, "tier")) {
-                m.insert("tier".into(), nav["tier"].clone());
-                m.insert("hops".into(), nav["hops"].clone());
-                m.insert(
-                    "relation".into(),
-                    json!(crate::engine::vocab::RELATION_NAVIGATION),
-                );
-                if let Some(c) = nav.get("candidate") {
-                    m.insert("candidate".into(), c.clone());
-                }
-            }
-        }
-    }
-    if t["codePath"].is_array()
-        && !pick.takes(s(t, "codePathTier"))
-        && let Value::Object(m) = t
-    {
-        for k in ["codePath", "codePathTier", "codePathHops"] {
-            m.remove(k);
-        }
-    }
-}
-
-/// The path the human text prints for a test, with its tier and hops
-/// (round-4 c28): its printed (shortest) path, unless that path opens a
-/// page while the test counts as code; then the code path the select part
-/// found (`codePath`), so the line never shows a UI path under `code`. The
-/// last value is the label of the path line (`path: `, or, r3 §7 B1, the
-/// tagged `path [UI navigation; the test's code path is not kept]: ` when a
-/// code test has no code path to show: its relation stays code, the path
-/// carries its own).
-fn shown_path(t: &Value) -> (&str, usize, Vec<String>, &'static str) {
-    let hops = |k: &str| {
-        t[k].as_array()
-            .into_iter()
-            .flatten()
-            .skip(1)
-            .filter_map(|p| p.as_str().map(str::to_string))
-            .collect::<Vec<_>>()
-    };
-    let mismatch = relation(t) == crate::engine::vocab::RELATION_CODE
-        && path_relation(t) != crate::engine::vocab::RELATION_CODE;
-    if mismatch && t["codePath"].is_array() {
-        (
-            s(t, "codePathTier"),
-            u(t, "codePathHops"),
-            hops("codePath"),
-            "path: ",
-        )
-    } else if mismatch {
-        (
-            s(t, "tier"),
-            u(t, "hops"),
-            hops("path"),
-            "path [UI navigation; the test's code path is not kept]: ",
-        )
-    } else {
-        (s(t, "tier"), u(t, "hops"), hops("path"), "path: ")
-    }
-}
+/// Before a procedure that a call may run, where the call isn't decided (ENG-1222).
+pub(crate) const POSSIBLE: &str = "[possible] ";
 
 /// Whether a path hop's printed name is a page the path opens: a bare page
 /// object (no `::`), the page's lifecycle edge. The one rule for a path's
@@ -229,20 +277,14 @@ pub(crate) fn is_navigation_hop(h: &str) -> bool {
 
 /// The pages the navigation-only tests open (round-3 n02): each test's
 /// first page hop, distinct, in rank order.
-fn opened_pages(nav_tests: &[&Value]) -> Vec<String> {
+fn opened_pages(nav_tests: &[&Test]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for t in nav_tests {
-        let first = t["path"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .skip(1)
-            .filter_map(Value::as_str)
-            .find(|h| is_navigation_hop(h));
+        let first = (t.path.names.iter().skip(1)).find(|h| is_navigation_hop(h));
         if let Some(p) = first
-            && !out.iter().any(|x| x == p)
+            && !out.contains(p)
         {
-            out.push(p.to_string());
+            out.push(p.clone());
         }
     }
     out
@@ -272,7 +314,7 @@ fn navigation_target(changed: &[Value]) -> &'static str {
 /// still needs, from its routine kind. Round-3 n02: it says only what is
 /// computed: the pages each test opens (its path's first page hop: named, at
 /// most three, then counted), never which table they are on.
-fn navigation_caveat(changed: &[Value], nav_tests: &[&Value]) -> String {
+fn navigation_caveat(changed: &[Value], nav_tests: &[&Test]) -> String {
     let pages = opened_pages(nav_tests);
     let opened = match pages.len() {
         0 => "each path opens a page".to_string(),
@@ -454,14 +496,6 @@ pub fn hidden_v1(grouped: &Value) -> Vec<Value> {
     out
 }
 
-/// One changed routine a returned test reaches, for schema 3's `reaches`.
-struct Reach {
-    stable_id: String,
-    hops: Value,
-    relation: String,
-    candidate: Option<String>,
-}
-
 /// What schema 3 adds that the version 2 document does not hold (output
 /// validation r3 T1, L3, L4, §5.2).
 struct V3Extra {
@@ -470,7 +504,7 @@ struct V3Extra {
     changed: Vec<(Option<String>, Option<String>)>,
     /// Per `runFirst` row: every changed routine it reaches (in `changed[]`
     /// order) and the test's selector.
-    rows: Vec<(Vec<Reach>, String)>,
+    rows: Vec<(Vec<(String, Way)>, String)>,
     reach_limit: Option<u64>,
     not_expanded: Vec<String>,
 }
@@ -486,8 +520,8 @@ pub const V3_VERSION: u64 = 3;
 ///   only path is a candidate page path (L3);
 /// - a `runFirst` row's `reaches` is one object per reached changed routine,
 ///   in `changed[]` order: `{"changed": "<key>", "hops", "relation"}`, plus
-///   `candidate` (L3); `reachesHops` and `reachesByNavigationOnly` leave;
-///   each row carries `selector` (the test's own display);
+///   `candidate` (L3) and `possible` (ENG-1222); `reachesHops`, `reachesByNavigationOnly` and
+///   `reachesOnlyPossible` leave; each row carries `selector` (the test's own display);
 /// - `result.selection` carries `reachLimit` and, when some changed routine
 ///   was past it, `notExpanded` (their keys; L4).
 fn v3_of(mut doc: Value, extra: &V3Extra) -> Value {
@@ -515,14 +549,14 @@ fn v3_of(mut doc: Value, extra: &V3Extra) -> Value {
             let Value::Object(m) = row else { continue };
             m.remove("reachesHops");
             m.remove("reachesByNavigationOnly");
+            m.remove("reachesOnlyPossible");
             let objs: Vec<Value> = reaches
                 .iter()
-                .map(|r| {
-                    let mut o = json!({"changed": key(&r.stable_id), "hops": r.hops,
-                                       "relation": r.relation});
-                    if let Some(c) = &r.candidate {
-                        o["candidate"] = json!(c);
-                    }
+                .map(|(id, way)| {
+                    let mut o = json!({"changed": key(id)});
+                    way.put(&mut o, &REACH);
+                    // Its tier is not part of the schema.
+                    o.as_object_mut().map(|o| o.remove(REACH.tier));
                     o
                 })
                 .collect();
@@ -550,7 +584,7 @@ fn v3_of(mut doc: Value, extra: &V3Extra) -> Value {
 /// The exact 3 → 2 rebuild (output validation r3 T1): each `reaches` key
 /// back to its routine's stable id, `reachesHops` in the same order,
 /// `reachesByNavigationOnly` as the ids whose relation is `UI navigation`
-/// (absent when none), every field schema 3 adds dropped (`key`,
+/// and `reachesOnlyPossible` as the possible ones (absent when none), every field schema 3 adds dropped (`key`,
 /// `selector`, `candidate`, `reachLimit`, `notExpanded`), and the version 2
 /// metadata. Orders and the absent-versus-empty distinction are the
 /// document's own.
@@ -587,6 +621,8 @@ pub fn v2_of_v3(mut doc: Value) -> Value {
                 .filter(|r| s(r, "relation") == crate::engine::vocab::RELATION_NAVIGATION)
                 .map(id)
                 .collect();
+            let possible = reaches.iter().filter(|r| r[REACH.possible] == true);
+            let possible: Vec<Value> = possible.map(id).collect();
             m.insert(
                 "reaches".into(),
                 Value::Array(reaches.iter().map(id).collect()),
@@ -597,6 +633,9 @@ pub fn v2_of_v3(mut doc: Value) -> Value {
             );
             if !nav.is_empty() {
                 m.insert("reachesByNavigationOnly".into(), Value::Array(nav));
+            }
+            if !possible.is_empty() {
+                m.insert("reachesOnlyPossible".into(), Value::Array(possible));
             }
         }
     }
@@ -743,43 +782,20 @@ fn u(v: &Value, k: &str) -> usize {
 /// routine takes its nearest test: of the tests that reach it (`reachesAll`,
 /// every root a test reaches, or the walk's label `reaches`; or the
 /// routine's own nearest test), the first by ITS path to this routine (code
-/// relation before navigation, then tier, hops; then the global rank);
+/// relation before navigation, then tier, hops, one that is only possible
+/// last: [`Way::order`]; then the global rank);
 /// a test already taken for an earlier routine is skipped, so it counts
 /// once; the remaining slots fill by the global rank. The result keeps the
 /// global rank's order.
-fn spread_cap<'v>(picked: &[&'v Value], changed: &[Value], cap: usize) -> Vec<&'v Value> {
+fn spread_cap<'v>(picked: &[&'v Test], changed: &[Value], cap: usize) -> Vec<&'v Test> {
     let mut taken: Vec<usize> = Vec::new();
-    let tier_rank = |t: &str| match t {
-        "local" => 0,
-        "throughDependency" => 1,
-        _ => 2,
+    // The test's way to routine `id`, or None when it does not reach it.
+    let way_to = |t: &Test, id: &str, nearest: Option<&str>| -> Option<Way> {
+        let own = || t.path.way.of_class(t.counts.class());
+        (t.reaches.iter().find(|r| r.0 == id).map(|r| r.1))
+            .or_else(|| nearest.is_some_and(|n| s(&t.row, "display") == n).then(own))
     };
-    let rel_rank = |r: &str| usize::from(r != crate::engine::vocab::RELATION_CODE);
-    // The test's path to routine `id`, ranked: (relation, tier, hops), or
-    // None when it does not reach it.
-    let reach_key = |t: &Value, id: &str, nearest: Option<&str>| -> Option<(usize, usize, usize)> {
-        let own = || (rel_rank(relation(t)), tier_rank(s(t, "tier")), u(t, "hops"));
-        if let Some(all) = t["reachesAll"].as_array() {
-            if let Some(r) = all.iter().find(|r| s(r, "stableId") == id) {
-                return Some((
-                    rel_rank(s(r, "relation")),
-                    tier_rank(s(r, "tier")),
-                    u(r, "hops"),
-                ));
-            }
-        } else {
-            let label = match &t["reaches"] {
-                Value::String(r) => r == id,
-                Value::Array(rs) => rs.iter().any(|r| r.as_str() == Some(id)),
-                _ => false,
-            };
-            if label {
-                return Some(own());
-            }
-        }
-        nearest.is_some_and(|n| s(t, "display") == n).then(own)
-    };
-    let same = |a: &Value, b: &Value| a["stableId"] == b["stableId"];
+    let same = |a: &Test, b: &Test| a.row["stableId"] == b.row["stableId"];
     for c in changed {
         if taken.len() >= cap {
             break;
@@ -790,7 +806,7 @@ fn spread_cap<'v>(picked: &[&'v Value], changed: &[Value], cap: usize) -> Vec<&'
             .iter()
             .enumerate()
             .filter(|(_, t)| !taken.iter().any(|&j| same(picked[j], t)))
-            .filter_map(|(i, t)| reach_key(t, id, nearest).map(|k| (k, i)))
+            .filter_map(|(i, t)| way_to(t, id, nearest).map(|w| (w.order(), i)))
             .min()
         {
             taken.push(i);
@@ -806,6 +822,19 @@ fn spread_cap<'v>(picked: &[&'v Value], changed: &[Value], cap: usize) -> Vec<&'
     }
     taken.sort_unstable();
     taken.into_iter().map(|i| picked[i]).collect()
+}
+
+/// The nearest test of one changed routine over the select parts' roots of it
+/// (round-3 c21), as an answer's `nearest`, with its way: [`Way::order`].
+pub(crate) fn nearest_json(roots: &[&Value]) -> Option<(Value, Way)> {
+    let (test, way) = (roots.iter())
+        .filter_map(|r| Some((r.get("nearest")?, Way::take(&mut (*r).clone(), &NEAREST)?)))
+        .min_by_key(|(_, way)| way.order())?;
+    let mut nearest = json!({"test": test});
+    way.put(&mut nearest, &REACH);
+    // Schema 3 says the candidate step itself.
+    nearest.as_object_mut()?.remove("candidate");
+    Some((nearest, way))
 }
 
 /// The scope line (§4.6) and whether there is any test scope. Output
@@ -895,7 +924,12 @@ enum Fallback {
     TestAppNotAnalyzed,
     WalkLimited,
     NoTestScope,
+    /// ENG-1205: tests that the asked tier leaves out.
+    TestsLeftOut,
 }
+
+/// [`Fallback::TestsLeftOut`]'s key. Alone it doesn't ask for the whole suite: the tests are known.
+pub(crate) const TESTS_LEFT_OUT: &str = "tests-left-out";
 
 impl Fallback {
     fn key(self) -> &'static str {
@@ -911,6 +945,7 @@ impl Fallback {
             Fallback::TestAppNotAnalyzed => "test-app-not-analyzed",
             Fallback::WalkLimited => "walk-limited",
             Fallback::NoTestScope => "no-test-scope",
+            Fallback::TestsLeftOut => TESTS_LEFT_OUT,
         }
     }
 
@@ -938,6 +973,7 @@ impl Fallback {
             Fallback::TestAppNotAnalyzed => "a test app not analyzed".to_string(),
             Fallback::WalkLimited => "a walk stopped at its state budget".to_string(),
             Fallback::NoTestScope => "no test code considered".to_string(),
+            Fallback::TestsLeftOut => format!("{} left out", n_of(n, "test", "tests")),
         }
     }
 }
@@ -1014,40 +1050,14 @@ pub fn render(roots: &Value, parts: &[Part], opts: RenderOpts) -> Rendered {
                              // §8.1, §8.3 (additive): the test-status words.
                              "testStatus": crate::engine::vocab::test_status(&best),
                              "nearestTestedCaller": Value::Null});
-        // Over the parts: a code test first, then tier, hops (round-3 c21).
-        let near_key = |r: &&&Value| {
-            (
-                usize::from(
-                    r.get("nearestRelation")
-                        .and_then(Value::as_str)
-                        .is_some_and(|x| x != crate::engine::vocab::RELATION_CODE),
-                ),
-                match s(r, "nearestTier") {
-                    "local" => 0,
-                    "throughDependency" => 1,
-                    _ => 2,
-                },
-                u(r, "nearestHops"),
-            )
-        };
         let selector = c["selector"]
             .as_str()
             .filter(|sel| Some(*sel) != c["display"].as_str())
             .map(str::to_string);
         let mut nearest_candidate = None;
-        if let Some(r) = per
-            .iter()
-            .filter(|r| r.get("nearest").is_some())
-            .min_by_key(near_key)
-        {
-            nearest_candidate = r["nearestCandidate"].as_str().map(str::to_string);
-            out["nearest"] =
-                json!({"test": r["nearest"], "tier": r["nearestTier"], "hops": r["nearestHops"]});
-            // Round-3 c21 (additive): the nearest test's relation (a code
-            // test first, else a UI-navigation one).
-            if let Some(rel) = r.get("nearestRelation") {
-                out["nearest"]["relation"] = rel.clone();
-            }
+        if let Some((nearest, way)) = nearest_json(&per) {
+            out["nearest"] = nearest;
+            nearest_candidate = way.class().candidate().map(str::to_string);
         }
         changed_out.push(out);
         changed_v3.push((selector, nearest_candidate));
@@ -1073,68 +1083,43 @@ pub fn render(roots: &Value, parts: &[Part], opts: RenderOpts) -> Rendered {
     // Every reached test over the parts, ranked; then the run-first subset.
     // r3 §7 B1: a test from a part whose reach inventory is incomplete (L4,
     // `reachesComplete: false`) may reach a routine past the limit by code
-    // calls, so it is never called "navigation only" ([`REACH_PARTIAL`]; an
-    // internal mark no output row copies).
-    let mut tests: Vec<Value> = ok_parts
+    // calls, so it is never called "navigation only" ([`Test::partial`]).
+    let mut tests: Vec<Test> = ok_parts
         .iter()
         .flat_map(|p| {
             let partial = p["reachesComplete"] == json!(false);
-            p["tests"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default()
-                .into_iter()
-                .map(move |mut t| {
-                    if partial && let Value::Object(m) = &mut t {
-                        m.insert(REACH_PARTIAL.into(), json!(true));
-                    }
-                    t
-                })
+            let rows = p["tests"].as_array().cloned().unwrap_or_default();
+            rows.into_iter().map(move |t| {
+                Test::of(t, partial, opts.tier).expect("a test of a select part has a way")
+            })
         })
         .collect();
-    // A test outside the pick (a via-dependency test counted apart under
-    // `--tier local`) is described on its own tier.
-    for t in &mut tests {
-        let pick = match s(t, "tier") {
-            tier if opts.tier.takes(tier) => opts.tier,
-            "throughDependency" => TierPick::Dependency,
-            _ => TierPick::All,
-        };
-        on_tier(t, pick);
-    }
-    let tier_rank = |t: &str| match t {
-        "local" => 0,
-        "throughDependency" => 1,
-        _ => 2,
-    };
     // Output validation V2 (§3.3, F13): code paths before UI-navigation ones,
     // then tier, hops, codeunit, name. Round-4 c28: by the test's relation
-    // (code when any reach is code) and the tier and hops of the path the
-    // answer shows for it (a code test's code path).
-    let rel_rank = |t: &Value| usize::from(relation(t) != crate::engine::vocab::RELATION_CODE);
+    // and the tier and hops of the path the answer shows for it (a code
+    // test's code path). A test that is only possible comes last (ENG-1222).
     // r3 §7 B1: among code tests, one whose code path is shown before one
     // whose code path was not kept (its shown path is a tagged UI one), so a
     // codeunit's first path is its shortest code path when one exists.
-    let rank_key = |t: &Value| {
-        let (tier, hops, _, label) = shown_path(t);
+    let rank_key = |t: &Test| {
+        let (path, label) = t.line();
+        let (possible, page, tier, hops) = path.way.of_class(t.counts.class()).order();
         (
-            rel_rank(t),
-            usize::from(label != "path: "),
-            tier_rank(tier),
-            hops,
-            t["codeunitId"].as_i64().unwrap_or(i64::MAX),
-            s(t, "display").to_string(),
+            (possible, page, label != "path: ", tier, hops),
+            t.row["codeunitId"].as_i64().unwrap_or(i64::MAX),
+            s(&t.row, "display").to_string(),
         )
     };
     tests.sort_by_cached_key(|t| rank_key(t));
-    let count = |t: &str| tests.iter().filter(|x| s(x, "tier") == t).count();
-    let by_tier = json!({"local": count("local"), "throughDependency": count("throughDependency"),
-                         "onlyOpen": count("onlyOpen")});
-    let picked: Vec<&Value> = tests
-        .iter()
-        .filter(|t| opts.tier.takes(s(t, "tier")))
+    let on = |tier: Tier| tests.iter().filter(move |t| t.path.way.tier() == tier);
+    let count = |tier: Tier| on(tier).count();
+    let by_tier = json!({"local": count(Tier::Local),
+                         "throughDependency": count(Tier::ThroughDependency),
+                         "onlyOpen": count(Tier::OnlyOpen)});
+    let picked: Vec<&Test> = (tests.iter())
+        .filter(|t| t.path.way.within(opts.tier))
         .collect();
-    let shown: Vec<&Value> = match opts.max_tests {
+    let shown: Vec<&Test> = match opts.max_tests {
         Some(m) => spread_cap(&picked, &changed_out, m),
         None => picked.clone(),
     };
@@ -1247,7 +1232,42 @@ pub fn render(roots: &Value, parts: &[Part], opts: RenderOpts) -> Rendered {
             "no test code was considered".into(),
         );
     }
+    // ENG-1205: `tests` holds every test that any way reaches. One that the tier leaves out, whatever its
+    // way is, makes the selection incomplete.
+    let left_out: Vec<&Test> = (tests.iter())
+        .filter(|t| !t.path.way.within(opts.tier))
+        .collect();
+    if let Some(first) = left_out.first() {
+        let known = (left_out.iter()).filter(|t| t.path.way.is_known()).count();
+        let how = match (left_out.len() - known, known) {
+            (_, 0) => "over a call that is not decided".to_string(),
+            (0, _) => "through dependency code".to_string(),
+            (open, known) => format!(
+                "over a call that is not decided ({}) or through dependency code ({})",
+                thousands(open),
+                thousands(known)
+            ),
+        };
+        add(
+            Fallback::TestsLeftOut,
+            left_out.len(),
+            format!(
+                "{} may reach the change {how} (first: {}{}); {} adds them",
+                n_of(left_out.len(), "test", "tests"),
+                first.path.way.mark(),
+                s(&first.row, "display"),
+                crate::engine::follow_up::Input::TierAll.on(opts.surface),
+            ),
+        );
+        // ENG-1222: a way over a hub is none of them, so all of these go through dependency code.
+        let possible = (left_out.iter()).filter(|t| t.path.way.is_possible());
+        if let (n @ 1.., Some(f)) = (possible.count(), fallback.last_mut()) {
+            f["possible"] = json!(n);
+        }
+    }
     let complete = fallback.is_empty();
+    // Only such tests are missing, and they are known: no need for the whole suite.
+    let maybe = matches!(&fallback[..], [f] if s(f, "reason") == TESTS_LEFT_OUT);
     // ENG-1068: the apps the production program or a test universe lacks, each once. A test part is
     // cross-app under `--single-app` too, which says nothing of them.
     let mut not_loaded: Vec<Value> = Vec::new();
@@ -1299,14 +1319,14 @@ pub fn render(roots: &Value, parts: &[Part], opts: RenderOpts) -> Rendered {
     });
 
     // Run first, grouped per codeunit (first-seen order of the ranked list).
-    let mut groups: Vec<(String, Vec<&Value>)> = Vec::new();
+    let mut groups: Vec<(String, Vec<&Test>)> = Vec::new();
     for t in &picked {
         let key = format!(
             "Codeunit {} {}",
-            t["codeunitId"]
+            t.row["codeunitId"]
                 .as_i64()
                 .map_or_else(String::new, |n| n.to_string()),
-            t["codeunit"].as_str().unwrap_or("")
+            t.row["codeunit"].as_str().unwrap_or("")
         );
         match groups.iter_mut().find(|(k, _)| *k == key) {
             Some((_, v)) => v.push(t),
@@ -1314,22 +1334,15 @@ pub fn render(roots: &Value, parts: &[Part], opts: RenderOpts) -> Rendered {
         }
     }
     // A group's tests by tier (§3.3): `local 0, via-dependency 18`.
-    let tiers_of = |v: &[&Value]| -> Vec<(&'static str, usize)> {
+    let tiers_of = |v: &[&Test]| -> Vec<(&'static str, usize)> {
         ["local", "via-dependency", "via-hub"]
             .into_iter()
-            .map(|w| {
-                (
-                    w,
-                    v.iter()
-                        .filter(|t| crate::engine::vocab::tier_key(s(t, "tier")) == w)
-                        .count(),
-                )
-            })
+            .map(|w| (w, v.iter().filter(|t| t.path.way.tier_word() == w).count()))
             .collect()
     };
     let codeunit_ids: Vec<String> = groups
         .iter()
-        .filter_map(|(_, v)| v[0]["codeunitId"].as_i64().map(|n| n.to_string()))
+        .filter_map(|(_, v)| v[0].row["codeunitId"].as_i64().map(|n| n.to_string()))
         .collect();
     let test_apps: Vec<String> = parts
         .iter()
@@ -1340,11 +1353,11 @@ pub fn render(roots: &Value, parts: &[Part], opts: RenderOpts) -> Rendered {
     // every witness needs UI navigation is not run first as if code called
     // the change: the headline says so whenever any selected test is
     // navigation-only.
-    let by_relation = |rel: &str| -> Vec<&Value> {
+    let by_relation = |rel: &str| -> Vec<&Test> {
         picked
             .iter()
             .copied()
-            .filter(|t| relation(t) == rel)
+            .filter(|t| t.relation() == rel)
             .collect()
     };
     let code_tests = by_relation(crate::engine::vocab::RELATION_CODE);
@@ -1353,11 +1366,11 @@ pub fn render(roots: &Value, parts: &[Part], opts: RenderOpts) -> Rendered {
     // (with the full selection's size beside them); the totals,
     // `selectionComplete` and the fallback stay about the full selection.
     let capped = shown.len() < picked.len();
-    let shown_of = |rel: &str| -> Vec<&Value> {
+    let shown_of = |rel: &str| -> Vec<&Test> {
         shown
             .iter()
             .copied()
-            .filter(|t| relation(t) == rel)
+            .filter(|t| t.relation() == rel)
             .collect()
     };
     let (line_code, line_nav) = if capped {
@@ -1373,10 +1386,10 @@ pub fn render(roots: &Value, parts: &[Part], opts: RenderOpts) -> Rendered {
     } else {
         String::new()
     };
-    let codeunits_of = |v: &[&Value]| -> String {
+    let codeunits_of = |v: &[&Test]| -> String {
         let mut ids: Vec<String> = Vec::new();
         for t in v {
-            if let Some(n) = t["codeunitId"].as_i64().map(|n| n.to_string())
+            if let Some(n) = t.row["codeunitId"].as_i64().map(|n| n.to_string())
                 && !ids.contains(&n)
             {
                 ids.push(n);
@@ -1390,6 +1403,11 @@ pub fn render(roots: &Value, parts: &[Part], opts: RenderOpts) -> Rendered {
         format!("app \"{}\"", test_apps.join("\", \""))
     };
     // §9.5 (F63): what to run, first, in the test app's terms.
+    let possible = (picked.iter()).filter(|t| t.path.way.is_possible()).count();
+    let only_possible = match possible {
+        0 => String::new(),
+        n => format!("; {} only possible", thousands(n)),
+    };
     let run_line = if picked.is_empty() {
         format!("run first: no test with a modeled {}", opts.tier.words())
     } else if !line_nav.is_empty() && line_code.is_empty() {
@@ -1424,7 +1442,7 @@ pub fn render(roots: &Value, parts: &[Part], opts: RenderOpts) -> Rendered {
         // them: `groups`, `runFirst`).
         let nav_codeunits = line_nav
             .iter()
-            .map(|t| (t["codeunitId"].as_i64(), s(t, "codeunit")))
+            .map(|t| (t.row["codeunitId"].as_i64(), s(&t.row, "codeunit")))
             .collect::<std::collections::BTreeSet<_>>()
             .len();
         format!(
@@ -1459,26 +1477,32 @@ pub fn render(roots: &Value, parts: &[Part], opts: RenderOpts) -> Rendered {
             ),
             opts.tier.words()
         )
-    } + &if complete {
-        "; selection complete".to_string()
-    } else {
-        // Round 2 G18: the whole suite names its run target.
-        let suite_tests: usize = u(roots, "workspaceTests")
-            + ok_parts.iter().map(|p| u(p, "testsLoaded")).sum::<usize>();
-        let target = if suite_tests == 0 {
-            String::new()
+    } + &only_possible
+        + &if complete {
+            "; selection complete".to_string()
+        } else if maybe {
+            format!(
+                "; selection may be incomplete: {}",
+                s(&fallback[0], "detail")
+            )
         } else {
-            format!(": {app_words}, {}", n_of(suite_tests, "test", "tests"))
+            // Round 2 G18: the whole suite names its run target.
+            let suite_tests: usize = u(roots, "workspaceTests")
+                + ok_parts.iter().map(|p| u(p, "testsLoaded")).sum::<usize>();
+            let target = if suite_tests == 0 {
+                String::new()
+            } else {
+                format!(": {app_words}, {}", n_of(suite_tests, "test", "tests"))
+            };
+            format!(
+                "; then the whole suite{target} (selection incomplete: {})",
+                fallback
+                    .iter()
+                    .map(|f| s(f, "reason").to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
         };
-        format!(
-            "; then the whole suite{target} (selection incomplete: {})",
-            fallback
-                .iter()
-                .map(|f| s(f, "reason").to_string())
-                .collect::<Vec<_>>()
-                .join(", ")
-        )
-    };
 
     // Output validation §5.2: the header's facts (human: the four lines;
     // JSON: `result.scope` and `result.selection`, F76).
@@ -1544,7 +1568,7 @@ pub fn render(roots: &Value, parts: &[Part], opts: RenderOpts) -> Rendered {
     };
     // `result.selection` (§5.2): complete, the cap asked, returned, total,
     // fallback.
-    let selection = json!({
+    let mut selection = json!({
         "complete": complete,
         "capAsked": opts.max_tests,
         "returned": shown.len(),
@@ -1560,18 +1584,24 @@ pub fn render(roots: &Value, parts: &[Part], opts: RenderOpts) -> Rendered {
         // routine), or only the one of its shortest path (many routines).
         "reachesComplete": ok_parts.iter().all(|p| p["reachesComplete"] == json!(true)),
     });
+    if possible > 0 {
+        selection["possible"] = json!(possible);
+    }
     // Schema 3 (output validation r3 §5.2): summary and index rows carry a
     // selector — a test's own display, a changed routine's selector (its
     // display unless that is not one).
     let v3 = opts.schema >= 3;
-    let test_row = |t: &Value| {
-        let mut row = json!({"row": "test", "test": t["display"], "stableId": t["stableId"],
-               "codeunitId": t["codeunitId"], "codeunit": t["codeunit"],
-               "procedure": t["procedure"],
-               "tier": crate::engine::vocab::tier_key(s(t, "tier")), "hops": t["hops"],
-               "relation": relation(t)});
+    let test_row = |t: &Test| {
+        let r = &t.row;
+        let mut row = json!({"row": "test", "test": r["display"], "stableId": r["stableId"],
+               "codeunitId": r["codeunitId"], "codeunit": r["codeunit"],
+               "procedure": r["procedure"]});
+        t.path.way.put(&mut row, &REACH);
+        row["tier"] = json!(t.path.way.tier_word());
+        row["relation"] = json!(t.relation());
+        row.as_object_mut().map(|row| row.remove("candidate"));
         if v3 {
-            row["selector"] = t["display"].clone();
+            row["selector"] = r["display"].clone();
         }
         row
     };
@@ -1596,7 +1626,7 @@ pub fn render(roots: &Value, parts: &[Part], opts: RenderOpts) -> Rendered {
     let returned_codeunits: Vec<String> = {
         let mut ids: Vec<String> = Vec::new();
         for t in &shown {
-            if let Some(n) = t["codeunitId"].as_i64().map(|n| n.to_string())
+            if let Some(n) = t.row["codeunitId"].as_i64().map(|n| n.to_string())
                 && !ids.contains(&n)
             {
                 ids.push(n);
@@ -1619,6 +1649,9 @@ pub fn render(roots: &Value, parts: &[Part], opts: RenderOpts) -> Rendered {
         "changed": changed_out.len(),
         "selectedTests": shown.iter().map(|t| test_row(t)).collect::<Vec<_>>(),
     });
+    if possible > 0 {
+        summary_core["possible"] = json!(possible);
+    }
     if capped {
         summary_core["selectionRunTarget"] = json!({"testApps": test_apps,
             "codeunits": codeunit_ids, "supersetOf": "selectedTests", "tests": picked.len()});
@@ -1633,49 +1666,37 @@ pub fn render(roots: &Value, parts: &[Part], opts: RenderOpts) -> Rendered {
                 // Round-3 c21: every changed routine the test reaches (the
                 // select part's `reachesAll`), with its hops beside it; the
                 // ones it reaches only by UI navigation are listed apart.
-                let (reaches, hops, nav_only) = match t["reachesAll"].as_array() {
-                    Some(all) => (
-                        all.iter().map(|r| r["stableId"].clone()).collect::<Vec<_>>(),
-                        all.iter().map(|r| r["hops"].clone()).collect::<Vec<_>>(),
-                        all.iter()
-                            .filter(|r| {
-                                s(r, "relation") == crate::engine::vocab::RELATION_NAVIGATION
-                            })
-                            .map(|r| r["stableId"].clone())
-                            .collect::<Vec<_>>(),
-                    ),
-                    // The label only: its one path's relation.
-                    None => (
-                        vec![t["reaches"].clone()],
-                        vec![t["hops"].clone()],
-                        if relation(t) == crate::engine::vocab::RELATION_NAVIGATION {
-                            vec![t["reaches"].clone()]
-                        } else {
-                            Vec::new()
-                        },
-                    ),
-                };
-                let mut row = json!({"stableId": t["stableId"], "codeunitId": t["codeunitId"], "codeunit": t["codeunit"],
-                       "procedure": t["procedure"], "file": t["file"], "tier": t["tier"],
-                       "class": t["class"], "hops": t["hops"], "reaches": reaches,
-                       "reachesHops": hops,
-                       "path": t["path"],
+                let nav_only: Vec<&String> = (t.reaches.iter())
+                    .filter(|(_, way)| way.class() != Class::Code)
+                    .map(|(id, _)| id)
+                    .collect();
+                let r = &t.row;
+                let mut row = json!({"stableId": r["stableId"], "codeunitId": r["codeunitId"], "codeunit": r["codeunit"],
+                       "procedure": r["procedure"], "file": r["file"],
+                       "class": t.path.class,
+                       "reaches": t.reaches.iter().map(|(id, _)| id).collect::<Vec<_>>(),
+                       "reachesHops": t.reaches.iter().map(|(_, way)| way.hops()).collect::<Vec<_>>(),
                        // §3.3, §8.3 (additive): the §8.1 words beside `tier`.
-                       "pathTier": crate::engine::vocab::tier_key(s(t, "tier")),
-                       "relation": relation(t)});
+                       "pathTier": t.path.way.tier_word(),
+                       "relation": t.relation()});
                 if !nav_only.is_empty() {
                     row["reachesByNavigationOnly"] = json!(nav_only);
                 }
-                // Round-4 c28 (additive): `path` is the test's shortest; when
-                // it opens a page while the test counts as code, its own
-                // relation is stated, and the code path beside it.
-                if path_relation(t) != relation(t) {
-                    row["pathRelation"] = json!(path_relation(t));
-                    if t["codePath"].is_array() {
-                        row["codePath"] = t["codePath"].clone();
-                        row["codePathHops"] = t["codePathHops"].clone();
-                        row["codePathTier"] =
-                            json!(crate::engine::vocab::tier_key(s(t, "codePathTier")));
+                let possible = t.reaches.iter().filter(|(_, way)| way.is_possible());
+                let possible: Vec<&String> = possible.map(|(id, _)| id).collect();
+                if !possible.is_empty() {
+                    row["reachesOnlyPossible"] = json!(possible);
+                }
+                t.path.put(&mut row, "path", &PATH);
+                // Round-4 c28 (additive): when the shown path opens a page while
+                // the test counts as code, its own relation is stated, and the
+                // code path beside it.
+                let path_relation = t.path.way.class().relation();
+                if path_relation != t.relation() {
+                    row["pathRelation"] = json!(path_relation);
+                    if let Some(code) = &t.code {
+                        code.put(&mut row, "codePath", &CODE_PATH);
+                        row["codePathTier"] = json!(code.way.tier_word());
                     }
                 }
                 row
@@ -1707,7 +1728,7 @@ pub fn render(roots: &Value, parts: &[Part], opts: RenderOpts) -> Rendered {
             "byTier": by_tier,
             // §3.3 (additive): each codeunit group's tests by tier.
             "groups": groups.iter().map(|(_, v)| json!({
-                "codeunitId": v[0]["codeunitId"], "codeunit": v[0]["codeunit"],
+                "codeunitId": v[0].row["codeunitId"], "codeunit": v[0].row["codeunit"],
                 "tests": v.len(),
                 "tiers": tiers_of(v).into_iter()
                     .map(|(k, n)| (k.to_string(), json!(n)))
@@ -1734,26 +1755,7 @@ pub fn render(roots: &Value, parts: &[Part], opts: RenderOpts) -> Rendered {
                     changed: changed_v3.clone(),
                     rows: shown
                         .iter()
-                        .map(|t| {
-                            let reaches = match t["reachesAll"].as_array() {
-                                Some(all) => all
-                                    .iter()
-                                    .map(|r| Reach {
-                                        stable_id: s(r, "stableId").to_string(),
-                                        hops: r["hops"].clone(),
-                                        relation: s(r, "relation").to_string(),
-                                        candidate: r["candidate"].as_str().map(str::to_string),
-                                    })
-                                    .collect(),
-                                None => vec![Reach {
-                                    stable_id: s(t, "reaches").to_string(),
-                                    hops: t["hops"].clone(),
-                                    relation: relation(t).to_string(),
-                                    candidate: None,
-                                }],
-                            };
-                            (reaches, s(t, "display").to_string())
-                        })
+                        .map(|t| (t.reaches.clone(), s(&t.row, "display").to_string()))
                         .collect(),
                     reach_limit,
                     not_expanded: not_expanded.clone(),
@@ -1774,7 +1776,7 @@ pub fn render(roots: &Value, parts: &[Part], opts: RenderOpts) -> Rendered {
     // one clause (the missing test-library apps and the fix are in the
     // JSON); the answer line already says to run the whole suite.
     let mut scope_text = scope_text;
-    if !complete {
+    if !complete && !maybe {
         let why: Vec<String> = fallback
             .iter()
             .map(|f| {
@@ -1878,22 +1880,18 @@ pub fn render(roots: &Value, parts: &[Part], opts: RenderOpts) -> Rendered {
             .iter()
             .zip(&changed_v3)
             .find_map(|(c, (_, cand))| c.get("nearest").cloned().map(|n| (n, cand.is_some())))
-            .map(|(n, candidate)| {
-                format!(
-                    "; nearest [{}{}]: {} ({} hops) (not a focused test)",
-                    match s(&n, "tier") {
-                        "" => "local",
-                        t => crate::engine::vocab::tier_key(t),
-                    },
-                    match s(&n, "relation") {
-                        "" => String::new(),
-                        // L3: a path whose only UI step is a candidate.
-                        r if candidate => format!(", {r} (candidate)"),
-                        r => format!(", {r}"),
-                    },
+            .and_then(|(mut n, candidate)| {
+                let way = Way::take(&mut n, &REACH)?;
+                Some(format!(
+                    "; nearest [{}, {}{}]: {}{} ({} hops) (not a focused test)",
+                    way.tier_word(),
+                    way.class().relation(),
+                    // L3: a path whose only UI step is a candidate.
+                    if candidate { " (candidate)" } else { "" },
+                    way.mark(),
                     s(&n, "test"),
-                    n["hops"]
-                )
+                    way.hops()
+                ))
             })
             .unwrap_or_default();
         out.push(format!("tests on a {}: none{nearest}", opts.tier.words()));
@@ -1911,18 +1909,19 @@ pub fn render(roots: &Value, parts: &[Part], opts: RenderOpts) -> Rendered {
         // on its own line, so a run of hops the paths share prints once
         // (prove's shared segments).
         out.push(format!(
-            "  by tier: {}",
+            "  by tier: {}{only_possible}",
             tiers_of(&picked)
                 .iter()
                 .map(|(w, n)| format!("{w} {}", thousands(*n)))
                 .collect::<Vec<_>>()
-                .join(", ")
+                .join(", "),
         ));
         let groups_start = out.len();
         for (k, v) in groups.iter().take(5) {
             let first = v[0];
             // Round-4 c28: a code test's line shows a code path.
-            let (path_tier, path_hops, path, path_label) = shown_path(first);
+            let (line, path_label) = first.line();
+            let path = line.hops();
             // §3.3 (F13): the group's tier distribution when its tests
             // differ in tier, its representative path's tier and relation.
             let tiers: Vec<(&str, usize)> = tiers_of(v);
@@ -1942,12 +1941,15 @@ pub fn render(roots: &Value, parts: &[Part], opts: RenderOpts) -> Rendered {
             // Round-2 r2 §2.2 (§5): tests mix relations, so each item
             // prints both axes; the navigation caveat is the headline's.
             out.push(format!(
-                "  {k}: {}{dist}; first [{}, {}] {} (first: {})",
+                "  {k}: {}{dist}; first [{}, {}] {} (first: {}{})",
                 n_of(v.len(), "test", "tests"),
-                crate::engine::vocab::tier_key(path_tier),
-                relation_words(first),
-                n_of(path_hops, "hop", "hops"),
-                first["procedure"].as_str().unwrap_or(s(first, "display")),
+                line.way.tier_word(),
+                first.relation_words(),
+                n_of(line.way.hops(), "hop", "hops"),
+                line.way.mark(),
+                first.row["procedure"]
+                    .as_str()
+                    .unwrap_or(s(&first.row, "display")),
             ));
             if !path.is_empty() {
                 out.push(format!(
@@ -1967,7 +1969,7 @@ pub fn render(roots: &Value, parts: &[Part], opts: RenderOpts) -> Rendered {
         let listed = out.split_off(groups_start);
         out.extend(crate::engine::path_segments::segment(listed));
     }
-    let thr = count("throughDependency");
+    let thr = count(Tier::ThroughDependency);
     let tier_note = format!(
         " ({} lists them)",
         crate::engine::follow_up::Input::TierDependency.on(opts.surface)
@@ -1981,19 +1983,23 @@ pub fn render(roots: &Value, parts: &[Part], opts: RenderOpts) -> Rendered {
                 .any(|r| r["throughDependency"]["sameness"] == json!(true))
         });
         out.push(format!(
-            "[via-dependency] {}{}",
+            "[via-dependency] {}{}{}",
             n_of(thr, "test", "tests"),
+            match (on(Tier::ThroughDependency))
+                .filter(|t| t.path.way.is_possible())
+                .count()
+            {
+                0 => String::new(),
+                n => format!(", {} only possible", thousands(n)),
+            },
             if same {
                 // Round-3 c07: what the sameness rule measured (each test's
                 // path enters dependency code whose own cone covers over half
                 // the graph), never a claim about what the tests are.
-                let via: Vec<&Value> = tests
-                    .iter()
-                    .filter(|t| s(t, "tier") == "throughDependency")
-                    .collect();
+                let via: Vec<&Test> = on(Tier::ThroughDependency).collect();
                 let codeunits = via
                     .iter()
-                    .filter_map(|t| t["codeunitId"].as_i64())
+                    .filter_map(|t| t.row["codeunitId"].as_i64())
                     .collect::<std::collections::BTreeSet<_>>()
                     .len();
                 let suite: usize = u(roots, "workspaceTests")
@@ -2007,10 +2013,11 @@ pub fn render(roots: &Value, parts: &[Part], opts: RenderOpts) -> Rendered {
                 // `tests on …: none; nearest` line already named it.
                 let nearest = match via.first() {
                     Some(t) if !picked.is_empty() => format!(
-                        "; nearest: {} [{}] ({})",
-                        s(t, "display"),
-                        relation_words(t),
-                        n_of(shown_path(t).1, "hop", "hops")
+                        "; nearest: {}{} [{}] ({})",
+                        t.path.way.mark(),
+                        s(&t.row, "display"),
+                        t.relation_words(),
+                        n_of(t.line().0.way.hops(), "hop", "hops")
                     ),
                     _ => String::new(),
                 };
@@ -2362,10 +2369,7 @@ mod tests {
             .map(|t| t["stableId"].as_str().unwrap())
             .collect();
         // Precondition: in the global rank `x` (code) is ahead of `y`.
-        assert_eq!(
-            relation(&json!({"path": ["Codeunit T2::x", "Codeunit X::C"]})),
-            "code"
-        );
+        assert!(!is_navigation_hop("Codeunit X::C"));
         assert_eq!(ids, ["t1", "y"], "r2 takes y: {v:#}");
         let y_row = &v["runFirst"][1];
         assert_eq!(y_row["reaches"], json!(["r1", "r2"]), "{y_row:#}");
@@ -2563,6 +2567,12 @@ mod tests {
                 "2 test calls unresolved",
             ),
             (json!({}), false, "no test code considered"),
+            (
+                json!({"tests": [{"tier": "onlyOpen", "display": "Codeunit T::A", "hops": 2,
+                                  "path": ["Codeunit T::A", "Codeunit X::A"]}]}),
+                true,
+                "1 test left out",
+            ),
         ] {
             let t = text(extra, scope);
             if !t.contains(&format!("analysis partial ({words})")) {
@@ -2813,6 +2823,32 @@ mod tests {
         (roots, vec![part])
     }
 
+    /// ENG-1205: a test that the default leaves out for its way through dependency code is missing too,
+    /// be that way known or only possible.
+    #[test]
+    fn a_test_left_out_through_a_dependency_makes_the_selection_maybe_incomplete() {
+        for (possible, how, mark) in [
+            (true, "over a call that is not decided", POSSIBLE),
+            (false, "through dependency code", ""),
+        ] {
+            let (roots, mut parts) = b1_parts(false);
+            let part = parts[0].result.as_mut().unwrap();
+            let code = &mut part["tests"][2];
+            assert_eq!(code["procedure"], "Code");
+            code["tier"] = json!("throughDependency");
+            let mut want = json!([{"reason": "tests-left-out", "count": 1, "detail": format!(
+                "1 test may reach the change {how} (first: {mark}Codeunit T50001::Code); --tier all adds them"
+            )}]);
+            if possible {
+                code["pathPossible"] = json!([1]);
+                want[0]["possible"] = json!(1);
+            }
+            let v: Value = serde_json::from_str(&render_v(&roots, &parts, 3, true).text).unwrap();
+            assert_eq!(v["requiredFallback"], want, "{v:#}");
+            assert_eq!(v["runFirst"].as_array().unwrap().len(), 4, "{v:#}");
+        }
+    }
+
     /// Output validation r3 §7 B1 (Fable's review condition): every count
     /// built from a test's relation equals the sum over the rows' own
     /// `relation` — the headline numbers, `by relation:`, `byRelation`, the
@@ -2825,8 +2861,8 @@ mod tests {
     ///
     /// DISCRIMINATION (2026-11-08): (1) the headline's and `byRelation`'s
     /// split taken from the printed path (`by_relation` filtering on
-    /// `path_relation(t)`) fails "byRelation is the rows' sum (schema 1)";
-    /// (2) the not-kept path's tag removed (`shown_path`'s second arm
+    /// the path's relation) fails "byRelation is the rows' sum (schema 1)";
+    /// (2) the not-kept path's tag removed ([`Test::line`]'s second arm
     /// labelled `path: `) fails "the path carries its own tag"; (3) the rank
     /// key's code-path-shown element made constant fails "a code path first"
     /// (NoKept's tagged UI path heads codeunit 50002). Each restored, it
@@ -3007,9 +3043,6 @@ mod tests {
             "{v:#}"
         );
         assert_eq!(v["result"]["selection"]["reachesComplete"], false);
-        for t in v["runFirst"].as_array().unwrap() {
-            assert!(t.get(REACH_PARTIAL).is_none(), "an internal mark: {t:#}");
-        }
         // Only navigation tests, incomplete: the no-witness line says so too.
         let (roots, mut parts) = b1_parts(true);
         if let Ok(Value::Object(m)) = &mut parts[0].result {
