@@ -1956,8 +1956,8 @@ fn cdo_gate_only_run_builds_and_runs_just_its_phases() {
     let target = tempfile::tempdir().unwrap();
     let ws = tempfile::tempdir().unwrap();
     let calls = stub.path().join("calls");
-    // The sampler starts once the build is done, and writes its first sample
-    // at once; each phase call waits (up to 10 s) to see it. TLS-74: the phase
+    // The sampler starts before the build and takes a sample every 2 s;
+    // each phase call waits (up to 10 s) to see it. TLS-74: the phase
     // call runs a stand-in `alsem` (bash under that name; `; :` keeps bash from
     // replacing itself with `sleep`) meanwhile, so the
     // sample it waits for must count one (`engines=` 1 or more).
@@ -2502,7 +2502,8 @@ fn profile_script_builds_symbols_and_passes_the_exit_code() {
 /// sample's gate MiB and `alsem` count; a sample at a phase's end second belongs
 /// to the next phase; a timeline from before TLS-74 (no `engines=`) shows "?";
 /// a phase that ended before the first sample prints nothing; peaks compare as
-/// numbers (1000 over 900).
+/// numbers (1000 over 900). ⟨TLS-516⟩ A sample taken during the speed timing has no
+/// gate share: `?`, never 0, and the run's peak says so when it is that sample.
 ///
 /// Mutation (2026-11-15): the window's end made inclusive (`<=`) -> phase a's
 /// peak becomes b's first sample (900 MiB, 4 processes) and the test fails.
@@ -2513,7 +2514,7 @@ fn cdo_gate_summary_names_each_phases_peak_memory() {
     let logs = dir.path();
     std::fs::write(
         logs.join("phases.times"),
-        "90 start z\n95 end z\n100 start a\n110 end a\n110 start b\n130 end b\n130 start c\n140 end c\n",
+        "90 start z\n95 end z\n100 start a\n110 end a\n110 start b\n130 end b\n130 start c\n140 end c\n140 start d\n150 end d\n",
     )
     .unwrap();
     std::fs::write(
@@ -2523,10 +2524,16 @@ fn cdo_gate_summary_names_each_phases_peak_memory() {
          108 400 380 engines=2 alsem/1:190\n\
          110 900 880 engines=4 alsem/3:220\n\
          120 1000 950 engines=3 alsem/3:210\n\
-         132 600 550 x/9:500\n",
+         132 600 550 x/9:500\n\
+         142 1100 ?\n",
     )
     .unwrap();
-    for name in ["a", "b", "c"] {
+    std::fs::write(
+        logs.join("memory.unreclaimable"),
+        "1153433600 2147483648 ?\n",
+    )
+    .unwrap();
+    for name in ["a", "b", "c", "d"] {
         std::fs::write(logs.join(format!("{name}.status")), "0 10\n").unwrap();
     }
     let out = crate::clean_env::command("bash")
@@ -2562,7 +2569,19 @@ fn cdo_gate_summary_names_each_phases_peak_memory() {
         ),
         "{text}"
     );
+    assert!(
+        line("d").ends_with(
+            "peak 1100 MiB (container, unreclaimable), the gate ? MiB, alsem processes ?"
+        ),
+        "{text}"
+    );
     assert!(!text.contains("memory z "), "{text}");
+    assert!(
+        text.contains("peak memory (container, unreclaimable) 1100 MiB of 2048 MiB"),
+        "{text}"
+    );
+    assert!(text.contains("that was during the speed timing"), "{text}");
+    assert!(!text.contains("own processes then"), "{text}");
 }
 
 /// TLS-32: the test phases' layout (`cdo-gate --layout` prints what
