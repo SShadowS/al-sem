@@ -3224,7 +3224,8 @@ fn laptop_gate_builds_in_turn_and_proves_its_speed_pass() {
     let fx = Fx::new();
     let repo = fx.repo();
     // `--timed-host` is the real cdo-speed's; a build waits up to STUB_WAIT x 0.1 s for the
-    // test build to start beside it; a timing writes STUB_JSON.
+    // test build to start beside it; a timing writes STUB_JSON, after waiting up to
+    // STUB_SAMPLED x 0.1 s for a memory sample without the gate's share.
     std::fs::rename(
         repo.join("scripts/cdo-speed"),
         repo.join("scripts/cdo-speed.real"),
@@ -3246,6 +3247,13 @@ case " $* " in
 esac
 while [ "$1" != --out ]; do shift; done
 mkdir -p "$2"
+t0=$(date +%s)
+for ((i = 0; i < ${STUB_SAMPLED:-0}; i++)); do
+    # The phase must end in a later second than the sample.
+    awk -v t="$t0" '$3 == "?" && $1 >= t { f = 1 } END { exit !f }' \
+        "$(dirname "$2")/memory.timeline" && { sleep 1.1; break; }
+    sleep 0.1
+done
 printf '%s\n' "$STUB_JSON" > "$2/${STUB_NAME:-speed.json}"
 echo "cdo-speed: PASS"
 "#,
@@ -3289,7 +3297,7 @@ echo "cdo-speed: PASS"
             ("STUB_JSON", &pass),
             (
                 "STUB_AT_BUILD",
-                "echo \"test build: jobs=${CARGO_BUILD_JOBS:-none}\" >> \"$STUB_FX/order\"",
+                "echo \"test build: jobs=${CARGO_BUILD_JOBS:-none} $*\" >> \"$STUB_FX/order\"",
             ),
         ];
         env.extend_from_slice(more);
@@ -3299,17 +3307,79 @@ echo "cdo-speed: PASS"
         (r, order, proof.unwrap_or_default())
     };
 
+    // ⟨TLS-516⟩ The test build in a small container: the dependencies and the lib with `jobs`,
+    // then the whole command with one compiler at a time. Elsewhere only that command.
+    let whole = "test --profile cdo --no-run --test program_resolve_harness --test lsp \
+                 --test l4_summary_differential --test cli -p al-sem --lib\n";
+    let first = |jobs: u32| {
+        format!(
+            "test build: jobs={jobs} test --profile cdo --no-run -p al-sem --test l4_summary_differential\n"
+        )
+    };
+    let in_two = |jobs: u32| format!("{}test build: jobs=1 {whole}", first(jobs));
+
     let (r, order, proof) = gate("aarch64", &[], &[]);
     let r = r.ok();
-    assert_eq!(
-        order, "speed build: beside=no jobs=2\ntest build: jobs=2\n",
-        "{}",
-        r.text
-    );
+    let speed_first = "speed build: beside=no jobs=2\n";
+    assert_eq!(order, speed_first.to_owned() + &in_two(2), "{}", r.text);
     let want = format!(
         "speed-passed base={base} tree={tree} entry={blob} host=host:test grammar={built_with}\n"
     );
     assert_eq!(proof, want, "{}", r.text);
+
+    // ⟨TLS-516⟩ The caller's own smaller number of jobs counts, a larger or unclear one does
+    // not, and the summary says each build's (cdo-speed takes the entry's for its own).
+    for (mine, used) in [("1", 1), ("9", 2), ("default", 2)] {
+        let (r, order, _) = gate("aarch64", &[], &[("CARGO_BUILD_JOBS", mine)]);
+        let r = r.ok();
+        assert!(
+            order.ends_with(&in_two(used)),
+            "{mine}: {order}: {}",
+            r.text
+        );
+        let said = format!(
+            "build jobs: the test build {used} and 1 for its last, large parts, the speed build 2\n"
+        );
+        assert!(r.text.contains(&said), "{mine}: {}", r.text);
+    }
+    write(&fx.root.join("big/memory.events"), "oom_kill 0\n");
+    write(&fx.root.join("big/memory.max"), "51539607552\n");
+    let big = fx.root.join("big").display().to_string();
+    let (r, order, _) = gate("aarch64", &["--no-speed"], &[("CDO_GATE_CGROUP", &big)]);
+    let r = r.ok();
+    assert_eq!(order, format!("test build: jobs=2 {whole}"), "{}", r.text);
+    // A failed first step fails the gate, and the second never starts.
+    let fails = "echo \"test build: jobs=$CARGO_BUILD_JOBS $*\" >> \"$STUB_FX/order\"; \
+                 case \"$*\" in *' --lib'*) ;; *) exit 101 ;; esac";
+    let (r, order, _) = gate("aarch64", &["--no-speed"], &[("STUB_AT_BUILD", fails)]);
+    assert_eq!(r.code, Some(1), "{}", r.text);
+    assert_eq!(order, first(2), "{}", r.text);
+    // ⟨TLS-516⟩ The memory record covers the build and the speed timing, and only in the timing
+    // it lacks the gate's own share. (A sample every 2 s: each build and the phase take 5 s.)
+    if std::fs::read_to_string("/sys/fs/cgroup/memory.stat").is_ok() {
+        let slow = [
+            ("STUB_SAMPLED", "200"),
+            ("STUB_AT_BUILD", "sleep 5"),
+            ("STUB_ON", "program_resolve_harness"),
+            ("STUB_DO", "sleep 5"),
+        ];
+        let r = gate("aarch64", &[], &slow).0.ok();
+        // Not the summary's line for speed: a sample from just before the timing, in its first
+        // second, may be that phase's peak.
+        let timeline = std::fs::read_to_string(r.logs().join("memory.timeline")).unwrap();
+        assert!(timeline.lines().any(|l| l.ends_with(" ?")), "{timeline}");
+        for phase in ["build", "program_resolve_harness"] {
+            let head = format!("cdo-gate:   memory {phase} ");
+            let line = r.text.lines().find(|l| l.starts_with(&head));
+            let line = line.unwrap_or_else(|| panic!("no memory line for {phase}: {}", r.text));
+            let share = line
+                .split("the gate")
+                .nth(1)
+                .and_then(|s| s.split(" MiB").next());
+            let share = share.unwrap_or_else(|| panic!("no sample: {line}")).trim();
+            assert!(share.parse::<u64>().is_ok(), "{line}");
+        }
+    }
 
     let unstable = json("HOST UNSTABLE");
     let no_grammar = json("PASS").replace(&grammars, r#""grammars": null"#);

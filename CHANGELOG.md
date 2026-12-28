@@ -1648,6 +1648,19 @@ snapshots carry the file, so a build in one knows its commit.
 - The grammar's name in the dependency cache's key is made from that commit, no longer written by hand. Cache files
   from an earlier version are not used again.
 
+### Fixed (TLS-516: the gate scripts on a machine with little memory)
+
+- In a small container (under 24 GB) `cdo-gate` builds its tests in two steps: the dependencies and the library first,
+  then the large test binaries with one compiler at a time. Two of those at once need more memory than such a container
+  has. What gets tested is the same; elsewhere nothing changes.
+- `cdo-gate` and `cdo-before-after` keep a `CARGO_BUILD_JOBS` that is smaller than the machine's entry in
+  `scripts/timed-hosts`; before, the entry's number replaced it without a word. The gate's summary says how many jobs
+  each build used. `cdo-speed`'s own build still takes the entry's.
+- `cdo-gate`'s memory record covers the builds and the speed check too, no longer only the test phases. During the timing
+  it reads only the container's figure, so that as little as possible runs beside it.
+- `land` without `TREE_SITTER_AL_PATH` takes the main checkout's `tree-sitter-al`. Before, it looked for one in the gate
+  worktree, where there is none, and refused.
+
 ### Security (TLS-514: the privacy scan sees more kinds of names, and pull request texts)
 
 - `scripts/privacy-scan` now also stops on a private procedure name of three words or more, an object name that ends in a

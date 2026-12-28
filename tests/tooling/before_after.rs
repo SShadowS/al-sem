@@ -1751,8 +1751,9 @@ fn before_after_compares_without_seconds_off_x86_64() {
 }
 
 /// ⟨TLS-323⟩ On a machine off x86-64 with an entry in master's scripts/timed-hosts, every
-/// build uses the entry's number of jobs, and cdo-speed starts none beside another run's
-/// hold (exit 69); cdo-before-after still times nothing. On x86-64 neither is so.
+/// build uses the entry's number of jobs (⟨TLS-516⟩ cdo-before-after's also a smaller one of the
+/// caller's), and cdo-speed starts none beside another run's hold (exit 69); cdo-before-after
+/// still times nothing. On x86-64 neither is so.
 #[test]
 fn laptop_builds_use_the_entrys_jobs_and_never_start_beside_a_hold() {
     let t = Ba::new();
@@ -1821,6 +1822,16 @@ fn laptop_builds_use_the_entrys_jobs_and_never_start_beside_a_hold() {
     assert_eq!(code, Some(0), "{text}");
     assert_eq!(jobs(), ["build 2", "build 2"], "{text}");
     assert_eq!(t.report("out")["base"]["timed"], json!(false));
+    // ⟨TLS-516⟩ cdo-before-after keeps the caller's own smaller number, not a larger one.
+    for (mine, want) in [("1", "build 1"), ("9", "build 2")] {
+        t.forget_cached();
+        let out = t.out(&format!("out{mine}"));
+        let args = ["--out", &out, "--fresh-base", &t.c1, &t.c2];
+        let env = [env[0], env[1], ("CARGO_BUILD_JOBS", mine)];
+        let (code, text) = t.run_on("aarch64", "repo", &args, &env);
+        assert_eq!(code, Some(0), "{mine}: {text}");
+        assert_eq!(jobs(), [want, want], "{mine}: {text}");
+    }
 
     t.forget_cached();
     let _hold = Hold::new(&t, "");

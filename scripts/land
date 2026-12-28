@@ -204,7 +204,7 @@
 # of awake time: a host suspend does not count, scripts/awake-clock, TLS-105),
 # LAND_SLOT_TIMEOUT_S (how long to wait for the land lock, and then for the CDO
 # slot; default: no limit), TREE_SITTER_AL_PATH (the shared grammar clone;
-# default <worktree>/tree-sitter-al), LAND_GRAMMAR (land's own grammar checkout;
+# default the main checkout's tree-sitter-al), LAND_GRAMMAR (land's own grammar checkout;
 # default /work/.al-sem/land-grammar), for --gh-ci LAND_GH_TIMEOUT_S (3600),
 # LAND_GH_POLL_S (30), LAND_GH_ERR_S (300), LAND_GH_LOST_S (180), LAND_CDO_STOP_S (60) and
 # LAND_GH_CALL_S (120: one gh call or push of landing/*),
@@ -365,7 +365,9 @@ fi
 
 cdo_ws="${CDO_WS:-/work/src/cdo-baseline/Cloud}"
 # ⟨TLS-228⟩ The shared grammar clone holds the commits; the gates build land's own checkout.
-grammar_shared="${TREE_SITTER_AL_PATH:-$worktree/tree-sitter-al}"
+# ⟨TLS-516⟩ Without the variable the main checkout's, as cdo-speed's grammar_clone. A missing
+# worktree is refused by name below, so git's failure doesn't end land here.
+grammar_shared="${TREE_SITTER_AL_PATH:-$(git -C "$worktree" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)/../tree-sitter-al}"
 # Beside the logs, not in them: a sweep of old run folders never removes it.
 land_grammar="${LAND_GRAMMAR:-/work/.al-sem/land-grammar}"
 logs_root="${LAND_LOGS:-/work/.al-sem/land}"
