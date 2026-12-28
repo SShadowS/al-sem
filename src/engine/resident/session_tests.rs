@@ -1366,6 +1366,38 @@ codeunit 50971 "HO Ops"
     local procedure AfterPut()
     begin
     end;
+
+    procedure StartFill()
+    begin
+        Fill();
+        AfterFill();
+    end;
+
+    local procedure Fill()
+    var
+        TempFilled: Record "HO Row" temporary;
+    begin
+        TempFilled.Insert(true);
+    end;
+
+    local procedure AfterFill()
+    begin
+    end;
+
+    [EventSubscriber(ObjectType::Table, Database::"HO Row", 'OnAfterInsertEvent', '', false, false)]
+    local procedure RowCame(var Rec: Record "HO Row"; RunTrigger: Boolean)
+    var
+        Log: Record "HO Log";
+    begin
+        if not RunTrigger then
+            exit;
+        Log.Insert();
+    end;
+}
+table 50972 "HO Log"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
 }
 "#;
     for low_mem in [false, true] {
@@ -1380,13 +1412,13 @@ codeunit 50971 "HO Ops"
         let s = Arc::new(
             ResidentSession::new(ws.to_path_buf(), false, "test".into()).with_low_mem(low_mem),
         );
-        let answer = || {
+        let answer = |routine: &str| {
             let p = s.pin_sited(Freshness::Fresh, &never).unwrap();
             let rev = revision(&p);
             let job = crate::engine::l5::prove::ProveJob {
                 detectors: crate::engine::l5::detectors::default_detectors(),
                 inputs: &rev.inputs,
-                routine_selector: "HO Ops.AfterPut",
+                routine_selector: routine,
                 question_text: "callers-have-pending-writes",
                 alsem_ver: "test",
                 deterministic: true,
@@ -1407,10 +1439,25 @@ codeunit 50971 "HO Ops"
             let answer = &doc["payload"]["result"]["answer"];
             answer.as_str().expect("an answer").to_string()
         };
-        assert_eq!(answer(), "no", "low_mem={low_mem}: temporary");
+        let put = "HO Ops.AfterPut";
+        assert_eq!(answer(put), "no", "low_mem={low_mem}: temporary");
         edit(ws, "Put(TempRow)", "Put(Row)");
-        assert_eq!(answer(), "yes", "low_mem={low_mem}: stored");
+        assert_eq!(answer(put), "yes", "low_mem={low_mem}: stored");
         assert_eq!(s.stats().last_build_class.as_deref(), Some("B"));
+        // ENG-1235: so is which code surely writes (`SureWrites`), and an edit of that code changes it.
+        // Break: one map for all revisions -> `yes` after the edit below.
+        let fill = "HO Ops.AfterFill";
+        assert_eq!(answer(fill), "yes", "low_mem={low_mem}: the log is written");
+        let unknown_flag = "TempFilled.Insert(Today() > 0D)";
+        edit(ws, "TempFilled.Insert(true)", unknown_flag);
+        // The second question reads what the first kept. Break: `true`, or `false`, kept for every search.
+        for question in ["first", "second"] {
+            assert_eq!(answer(fill), "unknown", "low_mem={low_mem}: {question}");
+        }
+        edit(ws, unknown_flag, "TempFilled.Insert(true)");
+        for question in ["first", "second"] {
+            assert_eq!(answer(fill), "yes", "low_mem={low_mem}: again, {question}");
+        }
     }
 }
 

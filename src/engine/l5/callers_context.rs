@@ -356,7 +356,12 @@ pub struct CallersCx<'a> {
     pub names: &'a crate::engine::l5::routine_rollup::RoutineNames<'a>,
     /// ENG-322: kept with the model's detector run ([`PageOpeners`]).
     pub(crate) page_openers: &'a [std::sync::OnceLock<PageOpeners>; 2],
+    pub(crate) sure_writes: &'a SureWrites,
 }
+
+/// ENG-1235: [`Visitor::surely_writes`], by routine id and table. It hangs on the model alone, never on
+/// the question, so it is kept with the detector run.
+pub(crate) type SureWrites = std::sync::Mutex<HashMap<(String, String), bool>>;
 
 /// The ext bit: a write is pending on this path (pending writes).
 const PENDING: u8 = 1;
@@ -1798,8 +1803,6 @@ struct Visitor<'a, 'c> {
     facts: HashMap<(NodeIx, usize), std::rc::Rc<CallerFacts>>,
     /// Whether the step at hand is on a path over an edge that only may run ([`may_edges`]).
     may_run: bool,
-    /// [`Visitor::surely_writes`], by routine id and table.
-    sure_writes: std::cell::RefCell<HashMap<(String, String), bool>>,
     guards: crate::engine::resident::guards::GuardCache,
     page_stops: HashSet<SiteIx>,
     /// ENG-344: the page sites [`Self::saved_by_user`] has judged; its answer hangs on the site alone.
@@ -2186,7 +2189,6 @@ impl<'a, 'c> Visitor<'a, 'c> {
             behavior_done: HashSet::new(),
             facts: HashMap::new(),
             may_run: false,
-            sure_writes: Default::default(),
             guards: Default::default(),
             page_stops: HashSet::new(),
             user_saves: HashSet::new(),

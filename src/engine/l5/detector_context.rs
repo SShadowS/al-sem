@@ -1165,6 +1165,9 @@ pub struct DetectorArtifacts {
     /// whether only `RunModal` counts.
     pub(crate) page_openers:
         [std::sync::OnceLock<crate::engine::l5::callers_context::PageOpeners>; 2],
+    /// ENG-1235: what the callers questions have read of which code surely writes, kept as above and
+    /// filled as they ask: on a large app most questions ask the same.
+    pub(crate) sure_writes: crate::engine::l5::callers_context::SureWrites,
 }
 
 /// SCCs and the very graph (`Arc`) they are of. [`DetectorArtifacts::graph_sccs`] refuses them for
@@ -2437,6 +2440,7 @@ pub(crate) fn harvest_detector_artifacts(
         unknown_reach: std::sync::OnceLock::new(),
         handed_records: std::sync::OnceLock::new(),
         page_openers: Default::default(),
+        sure_writes: Default::default(),
     };
     if crate::engine::census::enabled() {
         crate::census_hook::mark("census.context");
