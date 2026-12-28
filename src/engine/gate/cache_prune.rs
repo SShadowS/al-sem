@@ -36,13 +36,10 @@ use crate::engine::ids::sha256_hex;
 // version we own, independent of the engine's display/identity version.
 // ---------------------------------------------------------------------------
 
-/// Grammar version tag (mirrors `GRAMMAR_VERSION` in al-sem `discover.ts`).
-///
-/// Carries the grammar COMMIT as well as the package version: grammar `main`
-/// changed parse-tree shapes (B4/B5/G1-G11) without moving the package version
-/// off 4.4.1, and a cache minted under the old shapes must not be reused.
-/// `cache_version_grammar_tracks_the_linked_grammar` checks only the version part.
-pub const CACHE_VERSION_GRAMMAR: &str = "tree-sitter-al-v5.4.0-6b5504fc-native";
+/// The grammar this engine is built with, by its commit: grammar `main` changes parse-tree
+/// shapes without moving the package version, and a cache minted under the old shapes must
+/// not be reused. It follows from `tree-sitter-al.commit`; nobody writes it.
+pub const CACHE_VERSION_GRAMMAR: &str = al_syntax::language::GRAMMAR_TAG;
 
 /// Symbol-reader schema version (al-sem `cache-versions.ts` `symbolReader`).
 /// Bumped 17→18 for the temp-state-tracking epoch (Task 16): the symbol-reader
@@ -570,40 +567,15 @@ mod tests {
         assert!(extract_hex_key("nothex.json").is_none());
     }
 
-    /// `CACHE_VERSION_GRAMMAR` participates in the dependency-cache version tuple
-    /// (`expected` in `classify_artifact_for_prune`), so it must track the grammar
-    /// this engine actually links. It did not: it read
-    /// `"tree-sitter-al-v2.5.2-native"` while the pinned grammar was v3.2.0 —
-    /// never bumped across two grammar upgrades, and nothing failed.
-    ///
-    /// This is the executable form of that doc claim. A version literal that can be
-    /// compared against its source should die as an assert, not be hunted as prose.
-    ///
-    /// Path resolution: `TREE_SITTER_AL_PATH` first (the grammar clone is
-    /// gitignored, so worktrees have none — see CLAUDE.md's Prerequisites), falling back to
-    /// `CARGO_MANIFEST_DIR`/tree-sitter-al for a normal checkout. `ci.yml` exports
-    /// `TREE_SITTER_AL_PATH` for the test step, so both paths are covered.
-    ///
-    /// DISCRIMINATION PROOF (recorded 2026-08-02): set the constant back to
-    /// `"tree-sitter-al-v2.5.2-native"` — this test FAILS with `CACHE_VERSION_GRAMMAR
-    /// is "tree-sitter-al-v2.5.2-native" but the linked grammar is v3.2.0 — bump the
-    /// constant (it keys dependency-cache invalidation, it is not a comment)`.
-    /// Restore to the current constant — this test PASSES.
+    /// The key names the commit in `tree-sitter-al.commit`, whole. It was a literal once, and
+    /// stayed on an old grammar through two upgrades with nothing failing.
     #[test]
-    fn cache_version_grammar_tracks_the_linked_grammar() {
-        let root = std::env::var("TREE_SITTER_AL_PATH")
-            .unwrap_or_else(|_| format!("{}/tree-sitter-al", env!("CARGO_MANIFEST_DIR")));
-        let pkg = std::fs::read_to_string(format!("{root}/package.json")).expect(
-            "tree-sitter-al/package.json must be readable (set TREE_SITTER_AL_PATH or clone SShadowS/tree-sitter-al at the repo root)",
-        );
-        let v: serde_json::Value = serde_json::from_str(&pkg).expect("package.json parses");
-        let grammar_version = v["version"].as_str().expect("package.json has a version");
-
-        assert!(
-            CACHE_VERSION_GRAMMAR.contains(grammar_version),
-            "CACHE_VERSION_GRAMMAR is {CACHE_VERSION_GRAMMAR:?} but the linked grammar \
-             is v{grammar_version} — bump the constant (it keys dependency-cache \
-             invalidation, it is not a comment)"
+    fn cache_version_grammar_names_the_commit_in_the_file() {
+        let commit = include_str!("../../../tree-sitter-al.commit").trim_end();
+        assert_eq!(commit.len(), 40);
+        assert_eq!(
+            CACHE_VERSION_GRAMMAR,
+            format!("tree-sitter-al-{commit}-native")
         );
     }
 }

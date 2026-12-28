@@ -69,6 +69,6 @@ tests/goldens/semantic-edges/cdo-deanon-map.json
 __pycache__/
 .pytest_cache/
 
-# The AL grammar: a plain clone of SShadowS/tree-sitter-al, tracking `main`
-# (NOT a submodule, not pinned) so local builds use the same grammar CI does.
+# The AL grammar: a plain clone of SShadowS/tree-sitter-al (NOT a submodule), at the commit
+# in tree-sitter-al.commit: `cargo run -p xtask -- grammar`.
 /tree-sitter-al/

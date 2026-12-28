@@ -1,3 +1,5 @@
+//! `cargo run -p xtask -- grammar [move <commit>]`: see `grammar_cmd.rs`.
+//!
 //! `cargo run -p xtask -- gen-syntax [--check]`
 //!
 //! Generates the al-syntax *raw layer* from the pinned tree-sitter-al
@@ -40,45 +42,49 @@ use sha2::{Digest, Sha256};
 /// enum name is unusable. (Reviewer guidance: union enums only where materially useful.)
 const MAX_UNION_MEMBERS: usize = 5;
 
+#[path = "../../al-syntax/grammar.rs"]
+mod grammar;
+mod grammar_cmd;
+
 fn main() -> ExitCode {
-    let check = std::env::args().any(|a| a == "--check");
-    let mode = std::env::args().nth(1).unwrap_or_default();
-    if mode != "gen-syntax" {
-        eprintln!("usage: cargo run -p xtask -- gen-syntax [--check]");
-        return ExitCode::FAILURE;
-    }
-
+    let args: Vec<String> = std::env::args().skip(1).collect();
     let ws = workspace_root();
-    // Mirrors al-syntax/build.rs: TREE_SITTER_AL_PATH overrides the default
-    // workspace-relative grammar clone. xtask used to ignore this var even
-    // though every other tool that touches the grammar honours it — the clone
-    // is gitignored, so a git worktree has none, and this is the ONLY way to point
-    // gen-syntax at an already-checked-out grammar (e.g. the main checkout's).
-    let grammar_dir = match std::env::var_os("TREE_SITTER_AL_PATH") {
-        Some(p) => PathBuf::from(p),
-        None => ws.join("tree-sitter-al"),
-    };
-    let node_types = grammar_dir.join("src/node-types.json");
-    let out_dir = ws.join("crates/al-syntax/src/raw/generated");
-
-    if !node_types.exists() {
-        let via_env = std::env::var_os("TREE_SITTER_AL_PATH").is_some();
-        eprintln!("xtask gen-syntax: {} not found.", node_types.display());
-        eprintln!();
-        if via_env {
-            eprintln!("TREE_SITTER_AL_PATH is set but does not point at a checked-out");
-            eprintln!("tree-sitter-al/ (expected `<TREE_SITTER_AL_PATH>/src/node-types.json`).");
-            eprintln!("Fix the path and try again.");
-        } else {
-            eprintln!("This usually means gen-syntax is running from a git WORKTREE:");
-            eprintln!("the tree-sitter-al/ clone is gitignored, so a worktree has none.");
-            eprintln!("Run it in the MAIN checkout instead, or set TREE_SITTER_AL_PATH to an");
-            eprintln!("already-checked-out grammar (e.g. the main checkout's tree-sitter-al/).");
-            eprintln!("Note gen-syntax always WRITES generated files into THIS checkout's");
-            eprintln!("crates/al-syntax/, regardless of where TREE_SITTER_AL_PATH points.");
+    match args.first().map(String::as_str) {
+        Some("gen-syntax") => gen_syntax(&ws, args.iter().any(|a| a == "--check")),
+        Some("grammar") => match grammar_cmd::run(&ws, &args[1..]) {
+            Ok(()) if args.len() == 1 => ExitCode::SUCCESS,
+            Ok(()) => {
+                let done = gen_syntax(&ws, false);
+                if done == ExitCode::SUCCESS {
+                    println!("{}", grammar_cmd::MOVE_OWES);
+                }
+                done
+            }
+            Err(why) => {
+                eprintln!("xtask grammar: {why}");
+                ExitCode::FAILURE
+            }
+        },
+        _ => {
+            eprintln!(
+                "usage: cargo run -p xtask -- gen-syntax [--check]\n       \
+                 cargo run -p xtask -- grammar [move <commit>]"
+            );
+            ExitCode::FAILURE
         }
-        return ExitCode::FAILURE;
     }
+}
+
+fn gen_syntax(ws: &Path, check: bool) -> ExitCode {
+    let env = std::env::var_os("TREE_SITTER_AL_PATH").map(PathBuf::from);
+    let node_types = match grammar::find(ws, env) {
+        Ok((dir, _)) => dir.join("src/node-types.json"),
+        Err(why) => {
+            eprintln!("xtask gen-syntax: {why}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let out_dir = ws.join("crates/al-syntax/src/raw/generated");
 
     let bytes = match std::fs::read(&node_types) {
         Ok(b) => b,

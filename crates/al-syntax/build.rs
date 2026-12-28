@@ -1,14 +1,28 @@
 use sha2::{Digest, Sha256};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+mod grammar;
 
 /// Compile the tree-sitter-al grammar C into this crate. `al-syntax` is the ONLY
 /// crate that links the grammar; the rest of the workspace reaches it through
 /// `al_syntax::language::language()`.
 fn main() {
-    // Default to the repo-root grammar clone (build.rs CWD is this crate dir).
-    let tree_sitter_al = PathBuf::from(
-        std::env::var("TREE_SITTER_AL_PATH").unwrap_or_else(|_| "../../tree-sitter-al".to_string()),
+    let manifest = std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR");
+    let root = Path::new(&manifest)
+        .ancestors()
+        .nth(2)
+        .expect("the workspace root");
+    println!("cargo:rerun-if-env-changed=TREE_SITTER_AL_PATH");
+    println!(
+        "cargo:rerun-if-changed={}",
+        root.join(grammar::PIN).display()
     );
+    let env = std::env::var_os("TREE_SITTER_AL_PATH").map(PathBuf::from);
+    let (tree_sitter_al, commit) = grammar::find(root, env).unwrap_or_else(|why| {
+        // One plain line: a panic would bury it.
+        eprintln!("al-syntax: {why}");
+        std::process::exit(1)
+    });
     let src_dir = tree_sitter_al.join("src");
 
     // GRAMMAR HASH GUARD: the generated raw vocabulary (RawKind/FieldName) was
@@ -59,23 +73,13 @@ fn main() {
 
     build.compile("tree-sitter-al");
 
-    // ENG-110: the grammar commit, baked for the IR cache entries' diagnosis header (never
-    // compared; `unknown` when the grammar is no git checkout).
-    let commit = std::process::Command::new("git")
-        .arg("-C")
-        .arg(&tree_sitter_al)
-        .args(["rev-parse", "--short=8", "HEAD"])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| String::from_utf8(o.stdout).ok())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "unknown".to_string());
     println!("cargo:rustc-env=AL_SYNTAX_GRAMMAR_COMMIT={commit}");
-
+    // For tests only: a path must not get into a shipped binary.
+    println!(
+        "cargo:rustc-env=AL_SYNTAX_GRAMMAR_DIR={}",
+        tree_sitter_al.display()
+    );
     println!("cargo:rerun-if-changed={}", src_dir.display());
-    println!("cargo:rerun-if-env-changed=TREE_SITTER_AL_PATH");
 }
 
 fn hex(bytes: &[u8]) -> String {
