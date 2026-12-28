@@ -934,3 +934,98 @@ fn no_detector_counts_a_write_into_the_callers_buffer() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// ENG-1227: what only some `#if` build decides is no finding. A record that is temporary at the caller
+/// stays so for d39 and d40 when the called procedure may take a copy of it, and a subscriber that may
+/// leave first thing for a temporary record counts as leaving for d1.
+#[test]
+fn what_an_if_leaves_open_is_no_finding() {
+    let copied =
+        "\n#if not X\nvar Row: Record \"G13 Open\"\n#else\nRow: Record \"G13 Open\"\n#endif\n";
+    let program = |record: &str, list: &str, tail: &str, guard: &str| {
+        format!(
+            r#"
+table 50136 "G13 Open"
+{{
+    fields {{ field(1; "No."; Code[20]) {{ }} field(2; Name; Text[100]) {{ }} }}
+    keys {{ key(PK; "No.") {{ }} }}
+}}
+table 50137 "G13 Open Log" {{ fields {{ field(1; K; Integer) {{ }} }} keys {{ key(PK; K) {{ }} }} }}
+codeunit 50136 "G13 Opened"
+{{
+    procedure Dirty() var R: Record "G13 Open"{record}; begin Name({list_arg}); end;
+    procedure Unread(): Text var R: Record "G13 Open"{record}; begin exit(Show({list_arg})); end;
+    procedure Loop() var R: Record "G13 Open"{record}; I: Integer; begin for I := 1 to 9 do R.Insert(); end;
+    procedure Name({list}) begin Row.Validate(Name, 'X'); end;
+    procedure Show({list}): Text begin exit(Row.Name); end;
+    [EventSubscriber(ObjectType::Table, Database::"G13 Open", 'OnAfterInsertEvent', '', false, false)]
+    local procedure Hears(var Rec: Record "G13 Open"{tail}) var L: Record "G13 Open Log"; begin {guard} L.Insert(); end;
+}}
+"#,
+            list_arg = "R"
+        )
+    };
+    let plain = "var Row: Record \"G13 Open\"";
+    let leaves = "if Rec.IsTemporary() then exit;";
+    let varies = "\n#if X\n; RunTrigger: Boolean\n#endif\n";
+    let (d1, d39, d40) = (
+        "d1-db-op-in-loop",
+        "d39-record-left-dirty-across-chain",
+        "d40-transitive-load-missing",
+    );
+    // The table's own `IsTemporary` asks something else: the write in the subscriber still counts.
+    let own = program(" temporary", plain, "", leaves).replacen(
+        "keys { key(PK; \"No.\") { } }",
+        "keys { key(PK; \"No.\") { } } procedure IsTemporary(): Boolean begin exit(false); end;",
+        1,
+    );
+    assert!(own.contains("procedure IsTemporary"));
+    // Passed on by a procedure whose callers may hand it either: that call is not decided.
+    let passed = |list| {
+        let src = program("", list, "", "");
+        let direct = "begin exit(Show(R)); end;";
+        assert_eq!(src.matches(direct).count(), 1);
+        // It hands over a stored record itself, so d40 names it either way.
+        let dirty = "procedure Dirty() var R: Record \"G13 Open\"; begin Name(R); end;";
+        assert_eq!(src.matches(dirty).count(), 1);
+        src.replace(dirty, "").replace(direct, "begin exit(Passed(R)); end; procedure Passed(var P: Record \"G13 Open\"): Text begin exit(Show(P)); end;")
+    };
+    let mut wrong = Vec::new();
+    for (what, detector, src, want) in [
+        ("passed on", d40, passed(plain), true),
+        ("passed on, copied", d40, passed(copied), false),
+        ("own name", d1, own, true),
+        (
+            "temporary",
+            d39,
+            program(" temporary", copied, "", ""),
+            false,
+        ),
+        (
+            "temporary",
+            d40,
+            program(" temporary", copied, "", ""),
+            false,
+        ),
+        ("stored", d39, program("", copied, "", ""), true),
+        ("stored", d40, program("", copied, "", ""), true),
+        ("no guard", d1, program(" temporary", plain, "", ""), true),
+        (
+            "leaves",
+            d1,
+            program(" temporary", plain, "", leaves),
+            false,
+        ),
+        (
+            "may leave",
+            d1,
+            program(" temporary", plain, varies, leaves),
+            false,
+        ),
+    ] {
+        if run_detector(detector, &[al("G13Open", &src)]).is_empty() == want {
+            wrong.push(format!("{detector}, {what}: not {want}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

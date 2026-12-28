@@ -9,6 +9,13 @@
 //! - it is not: the call is followed;
 //! - nothing is known, as at the asked routine itself: the first search follows the call, and the
 //!   search for a sure route does not. What only the first one runs is neither a `yes` nor a `no`.
+//!
+//! ENG-1156: with a second condition (`if Rec.IsTemporary() or Other() then exit`) the call to the
+//! subscriber is followed, for `Other` runs. For a temporary record nothing after the guard does
+//! ([`Followed::past_guard`]). ENG-1227: the same for any routine that starts so for a `var` record it is
+//! given, as a procedure that the subscriber calls. Where nothing is known of that record, the search for
+//! a sure route doesn't pass the guard ([`Followed::undecided`]), but for the asked routine itself: its
+//! caller may hand it a stored one.
 
 use crate::fxhash::FxHashMap;
 use std::collections::{HashMap, HashSet};
@@ -19,9 +26,9 @@ use crate::engine::l4::summary_runner::{
     event_param_temp_state, pd_temp_state_at_callsite, table_event_param_temp_state,
     trigger_receiver_temp_state,
 };
-use crate::program::body::features::{PCallee, RECEIVER_PARAM_INDEX};
+use crate::program::body::features::{PCFNNode, PCallee, RECEIVER_PARAM_INDEX};
 use crate::program::model::workspace::ModelRoutine;
-use crate::program::table_event_guard::EntryExits;
+use crate::program::table_event_guard::{EntryExits, Leaves};
 
 /// What is known of a routine's record parameters: (parameter, whether its record is temporary),
 /// sorted. A parameter that is not listed is undecided.
@@ -37,13 +44,10 @@ pub(super) trait Rows<'a> {
     fn row_at(&self, stable: &str, site: &str) -> Option<&'a ModelRoutine>;
 }
 
-/// Whether every arm of `subscriber` exits for a temporary record before it does anything.
-fn exits_for_temporary<'a>(rows: &impl Rows<'a>, subscriber: &str) -> bool {
-    let rows = rows.rows(subscriber);
-    !rows.is_empty()
-        && rows
-            .iter()
-            .all(|r| r.table_event_exits.contains(EntryExits::TEMPORARY_REC))
+/// What `subscriber` exits on before it does anything, in all its arms.
+fn exits<'a>(rows: &impl Rows<'a>, subscriber: &str) -> EntryExits {
+    let arms = rows.rows(subscriber).iter().map(|r| r.table_event_exits);
+    arms.reduce(EntryExits::in_both).unwrap_or_default()
 }
 
 /// ENG-1074: the model calls the record of a codeunit's `OnRun` physical, but whoever runs the
@@ -56,6 +60,13 @@ fn is_run_record(caller: &ModelRoutine, name: &str) -> bool {
             .record_variables
             .iter()
             .any(|v| v.is_implicit_rec && plain(&v.name) == plain(name))
+}
+
+/// Whether `subscriber`'s parameter `i` is called `Rec`.
+fn is_rec(subscriber: &ModelRoutine, i: u32) -> bool {
+    use al_syntax::IdentifierFoldExt;
+    (subscriber.parameters.iter())
+        .any(|p| p.index == i && p.name.trim_matches('"').eq_fold_identifier("rec"))
 }
 
 /// The state, in `caller`'s own terms, of the record that `edge` hands to `callee`'s parameter `i`.
@@ -106,6 +117,8 @@ fn handed<'a>(
             (pd_temp_state_at_callsite(caller, site_id, i), name)
         }
         "implicit-trigger" => (trigger_receiver_temp_state(caller, site_id, i), op_name()),
+        // `xRec` by `var` is as temporary as `Rec` (measured on BC 28.4); not used yet, so undecided.
+        "table-event" if !callee.is_some_and(|s| is_rec(s, i)) => return TempState::Unknown,
         "table-event" => (
             table_event_param_temp_state(caller, site_id, callee, i),
             op_name(),
@@ -120,19 +133,67 @@ fn handed<'a>(
     }
 }
 
-/// The state of the record that raises the table event of `edge`, when its subscriber exits for a
-/// temporary one; `None` for any other edge.
+/// The state of the record that raises the table event of `edge`, when its subscriber exits, or may
+/// exit, for a temporary one; `None` for any other edge.
 fn raised_for<'a>(rows: &impl Rows<'a>, from: &str, edge: &OutEdge<'_>) -> Option<TempState> {
-    if edge.3 != "table-event" || !exits_for_temporary(rows, edge.0) {
+    if edge.3 != "table-event" {
         return None;
     }
-    // Every record parameter of a table event's subscriber is the raising record, or its earlier
-    // version (`table_event_param_temp_state`).
-    let rec = rows.rows(edge.0)[0]
+    match exits(rows, edge.0).leaves_for(EntryExits::TEMPORARY_REC) {
+        Leaves::Surely | Leaves::Maybe => {}
+        Leaves::No => return None,
+    }
+    let subscriber = rows.rows(edge.0)[0];
+    let rec =
+        (subscriber.parameters.iter()).find(|p| p.is_record && is_rec(subscriber, p.index))?;
+    Some(handed(rows, from, edge, rec.index))
+}
+
+/// The sites of `routine` that run only for a record that is not temporary, each with that
+/// record's parameter: what follows its first `if R.IsTemporary or … then exit`, with nothing but
+/// such exits before it. None with several `#if` arms, with a `with`, for an `R` that is no `var`
+/// parameter, or in a table event's `subscriber` for any but `Rec` (`xRec` by `var` is as
+/// temporary, measured on BC 28.4, but that is not used yet).
+fn past_guard<'a>(rows: &impl Rows<'a>, routine: &str, subscriber: bool) -> HashMap<String, u32> {
+    use al_syntax::IdentifierFoldExt;
+    fn only_exits(nodes: Option<&[PCFNNode]>) -> bool {
+        matches!(nodes, Some([n]) if n.kind == "exit"
+            || (n.kind == "block" && only_exits(n.children.as_deref())))
+    }
+    let mut out = HashMap::new();
+    let &[r] = rows.rows(routine) else {
+        return out;
+    };
+    let tree = r.statement_tree.as_deref();
+    let top = tree
+        .filter(|t| t.kind == "block")
+        .and_then(|t| t.children.as_deref())
+        .unwrap_or_default();
+    let guard = top
+        .iter()
+        .take_while(|n| {
+            n.kind == "if" && n.else_children.is_none() && only_exits(n.children.as_deref())
+        })
+        .enumerate()
+        .find_map(|(n, stmt)| Some((n, stmt.temporary_exit_guard()?)));
+    let Some((n, name)) = guard else {
+        return out;
+    };
+    let param = r
         .parameters
         .iter()
-        .find(|p| p.is_record)?;
-    Some(handed(rows, from, edge, rec.index))
+        .find(|p| p.is_record && p.is_var && p.name.trim_matches('"').eq_fold_identifier(name));
+    let is_followed = !r.names_opaque && (!subscriber || name.eq_fold_identifier("rec"));
+    let Some(param) = param.filter(|_| is_followed) else {
+        return out;
+    };
+    let mut ids = HashSet::new();
+    for later in &top[n + 1..] {
+        crate::engine::l5::recref_flow::subtree_ids(later, &mut ids);
+    }
+    out.extend(ids.into_iter().map(|id| (id, param.index)));
+    crate::engine::l4::param_guard::alias_error_ops(r, &mut out);
+    out
 }
 
 /// `state` of `from`'s frame under what is known there.
@@ -147,17 +208,32 @@ fn settled(state: &TempState, known: &Temps) -> Option<bool> {
 /// What a search over a set of edges follows.
 #[derive(Debug, Default)]
 pub(super) struct Followed<'a> {
-    /// The parameters a table event with such a subscriber is raised on, and those handed on to
-    /// one that is carried.
+    /// The parameters a table event with such a subscriber is raised on, the record parameter of a
+    /// routine in `past_guard`, and those handed on to one that is carried.
     pub carried: Carried<'a>,
     /// Per routine, its table-event edges to such a subscriber (positions in its out-edges).
     pub raises: FxHashMap<&'a str, Vec<u32>>,
+    /// ENG-1156, ENG-1227: per routine an edge enters, its [`past_guard`] sites, where it has any.
+    pub past_guard: FxHashMap<&'a str, HashMap<String, u32>>,
 }
 
 impl<'a> Followed<'a> {
     pub(super) fn over(out: &HashMap<&'a str, Vec<OutEdge<'a>>>, rows: &impl Rows<'a>) -> Self {
         let mut raises: FxHashMap<&'a str, Vec<u32>> = FxHashMap::default();
         let mut found: HashSet<(&'a str, u32)> = HashSet::new();
+        // Per routine an edge enters, whether it is a table event's subscriber.
+        let mut entered: FxHashMap<&'a str, bool> = FxHashMap::default();
+        for e in out.values().flatten() {
+            *entered.entry(e.0).or_default() |= e.3 == "table-event";
+        }
+        let past_guard: FxHashMap<&'a str, HashMap<String, u32>> = entered
+            .into_iter()
+            .map(|(r, subscriber)| (r, past_guard(rows, r, subscriber)))
+            .filter(|(_, sites)| !sites.is_empty())
+            .collect();
+        for (&s, sites) in &past_guard {
+            found.extend(sites.values().map(|&i| (s, i)));
+        }
         for (&from, edges) in out {
             for (j, e) in (0u32..).zip(edges) {
                 let Some(state) = raised_for(rows, from, e) else {
@@ -196,7 +272,26 @@ impl<'a> Followed<'a> {
             carried.entry(f).or_default().push(i);
         }
         carried.values_mut().for_each(|v| v.sort_unstable());
-        Followed { carried, raises }
+        Followed {
+            carried,
+            raises,
+            past_guard,
+        }
+    }
+
+    /// Whether `site` of `routine`, entered with `known`, comes after a guard that its temporary
+    /// record does not pass.
+    pub(super) fn stopped(&self, routine: &str, site: &str, known: &Temps) -> bool {
+        (self.past_guard.get(routine))
+            .and_then(|sites| sites.get(site))
+            .is_some_and(|&i| known.contains(&(i, true)))
+    }
+
+    /// The record parameter that `routine`'s guard asks, where `known` doesn't say whether it is
+    /// temporary.
+    pub(super) fn undecided(&self, routine: &str, known: &Temps) -> Option<u32> {
+        let &i = self.past_guard.get(routine)?.values().next()?;
+        known.iter().all(|&(k, _)| k != i).then_some(i)
     }
 
     /// [`bound`], of what this search carries.
@@ -245,10 +340,20 @@ pub(super) fn raise<'a>(
     edge: &OutEdge<'_>,
     known: &Temps,
 ) -> Raise {
-    match raised_for(rows, from, edge).map(|s| settled(&s, known)) {
-        None | Some(Some(false)) => Raise::Runs,
-        Some(Some(true)) => Raise::Exits,
-        Some(None) => Raise::Undecided,
+    let Some(state) = raised_for(rows, from, edge) else {
+        return Raise::Runs;
+    };
+    // What the raise proves of the record, and whether the subscriber exits then.
+    let (raised, unknown) = match settled(&state, known) {
+        Some(true) => (EntryExits::TEMPORARY_REC, false),
+        Some(false) => (EntryExits::NONE, false),
+        None => (EntryExits::NONE, true),
+    };
+    match exits(rows, edge.0).leaves_for(raised) {
+        Leaves::Surely => Raise::Exits,
+        Leaves::Maybe => Raise::Undecided,
+        Leaves::No if unknown => Raise::Undecided,
+        Leaves::No => Raise::Runs,
     }
 }
 
@@ -367,6 +472,7 @@ mod tests {
             is_record: true,
             table_name: Some("T".to_string()),
             declared_temporary: false,
+            copied: Default::default(),
         }];
         r.table_event_exits = exits;
         r
@@ -501,6 +607,12 @@ mod tests {
         routines.push(subscriber(EntryExits::NONE));
         assert_eq!(
             raise(&rows_of(&routines), "Writer", &RAISES, &known),
+            Raise::Undecided,
+            "which arm is built is not known"
+        );
+        let stored = vec![(0, false)];
+        assert_eq!(
+            raise(&rows_of(&routines), "Writer", &RAISES, &stored),
             Raise::Runs
         );
         routines.truncate(3);

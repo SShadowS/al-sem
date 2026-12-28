@@ -10,6 +10,7 @@ use std::collections::{HashMap, HashSet};
 use indexmap::IndexMap;
 
 use crate::engine::gate::cbor::CborValue;
+use crate::engine::l5::snapshot_full::EVENTS_BY_BUILD;
 
 use super::passes::is_abi_surface;
 use super::renames::{RenameTable, validate_overlay_against_snapshots};
@@ -367,7 +368,8 @@ pub fn build_diff_indexes<'a>(
     }
 }
 
-/// [`DiffIndexes::old_by_build`] of one snapshot: up from the call sites marked `buildChooses`.
+/// [`DiffIndexes::old_by_build`] of one snapshot: up from the call sites marked `buildChooses` and from the
+/// table events of [`EVENTS_BY_BUILD`].
 fn runs_by_build(
     snap: &CborValue,
     key_of: impl Fn(&str) -> String,
@@ -376,6 +378,7 @@ fn runs_by_build(
         .filter(|r| {
             matches!(r, CborValue::Map(m) if matches!(m.get("buildChooses"), Some(CborValue::Bool(true))))
         })
+        .chain(snapshot_array(snap, EVENTS_BY_BUILD))
         .filter_map(|r| {
             let ids = get_array(r, "candidates")?.iter();
             let ids = ids.filter_map(|c| match c {

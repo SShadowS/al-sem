@@ -2505,11 +2505,11 @@ pub(crate) fn is_known_temp(op: &ModelRecordOperation, routine: &ModelRoutine) -
 /// `#if` arm. It does nothing for an operation on one. The graph keeps the edge where only the callers
 /// say the record is temporary, so a detector that asks what an operation runs has to ask this too.
 pub(crate) fn exits_for_a_temporary_record(ctx: &DetectorContext, to: &str) -> bool {
-    use crate::program::table_event_guard::EntryExits;
     ctx.routine_by_id.get(to).is_some_and(|r| {
         let rows = ctx.arm_rows.rows_or(to, r);
-        rows.iter()
-            .all(|r| r.table_event_exits.contains(EntryExits::TEMPORARY_REC))
+        // Where only some build asks, the author still wants a stored record: no finding. A table's own
+        // `IsTemporary` asks something else, so there the finding stays.
+        (rows.iter()).all(|r| r.table_event_exits.may_leave().0)
     })
 }
 

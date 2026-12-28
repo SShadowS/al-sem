@@ -758,9 +758,52 @@ pub struct PlatformSites {
     of_several: crate::fxhash::FxHashSet<Box<str>>,
     /// ENG-1243: [`Self::chosen`].
     chosen: Vec<(Box<str>, Vec<Box<str>>)>,
+    /// ENG-1227: whether each of `chosen`, in its order, is a table event.
+    chosen_events: Vec<bool>,
+    /// ENG-1227: [`Self::only_opened`], by caller and callee.
+    opened: std::collections::BTreeSet<(String, String)>,
+    /// ENG-1227: [`Self::opened_subscribers`], by operation.
+    opened_events: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 impl PlatformSites {
+    /// ENG-1227: with the handovers `opened` (caller, callee) that lost their certain target. One that
+    /// another of `edges` makes for certain is left out.
+    #[must_use]
+    pub(super) fn with_opened(
+        mut self,
+        opened: impl IntoIterator<Item = (String, String)>,
+        opened_events: std::collections::BTreeMap<String, Vec<String>>,
+        edges: &[CallEdge],
+    ) -> Self {
+        self.opened = opened.into_iter().collect();
+        self.opened_events = opened_events;
+        for e in edges {
+            match &e.target {
+                CallTarget::One(to) => {
+                    self.opened.remove(&(e.from.clone(), to.clone()));
+                }
+                CallTarget::OneOf { .. } | CallTarget::NotKnown => {}
+            }
+        }
+        self
+    }
+
+    /// ENG-1227: the table-event subscribers whose edge from the record operation `op` was opened, where that
+    /// is all that is open there. Empty for every other operation.
+    #[must_use]
+    pub fn opened_subscribers(&self, op: &str) -> &[String] {
+        self.opened_events.get(op).map_or(&[], Vec::as_slice)
+    }
+
+    /// ENG-1227: whether `from` runs `to` only by handing over a record that some build takes as a copy.
+    /// The impact graph keeps that step, because `to` does run: a walk over it that asks what `to` does to
+    /// the database asks this too.
+    #[must_use]
+    pub fn only_opened(&self, from: &str, to: &str) -> bool {
+        !self.opened.is_empty() && self.opened.contains(&(from.to_string(), to.to_string()))
+    }
+
     /// The platform-method sites among `edges`.
     pub fn of<'e>(edges: impl IntoIterator<Item = &'e CallEdge> + Clone) -> Self {
         let targeted: crate::fxhash::FxHashSet<&str> = edges
@@ -779,6 +822,7 @@ impl PlatformSites {
         let mut by_build = crate::fxhash::FxHashSet::default();
         let mut of_several = crate::fxhash::FxHashSet::default();
         let mut chosen = Vec::new();
+        let mut chosen_events = Vec::new();
         for e in edges.clone() {
             match &e.target {
                 CallTarget::OneOf {
@@ -789,6 +833,7 @@ impl PlatformSites {
                     let ids: Vec<Box<str>> = ids.iter().map(|id| Box::from(id.as_str())).collect();
                     of_several.extend(ids.iter().cloned());
                     chosen.push((Box::from(e.from.as_str()), ids));
+                    chosen_events.push(e.dispatch_kind == DispatchKind::TableEvent);
                 }
                 CallTarget::OneOf {
                     why: OpenChoice::Other,
@@ -810,6 +855,9 @@ impl PlatformSites {
             by_build,
             of_several,
             chosen,
+            chosen_events,
+            opened: Default::default(),
+            opened_events: Default::default(),
         }
     }
 
@@ -819,6 +867,11 @@ impl PlatformSites {
         (self.chosen.iter())
             .map(|(from, ids)| (&**from, ids.iter().map(|id| &**id).collect()))
             .collect()
+    }
+
+    /// ENG-1227: for each of [`Self::chosen`], in its order, whether a table event runs it, not a call.
+    pub fn chosen_events(&self) -> &[bool] {
+        &self.chosen_events
     }
 
     /// Whether `site` (a call site id) is a platform method.
@@ -847,6 +900,11 @@ impl PlatformSites {
             v.sort_unstable();
             v
         })
+    }
+
+    /// What [`Self::only_opened`] and [`Self::opened_subscribers`] answer from (for the same view).
+    pub fn all_opened(&self) -> impl std::fmt::Debug + use<> {
+        (self.opened.clone(), self.opened_events.clone())
     }
 }
 

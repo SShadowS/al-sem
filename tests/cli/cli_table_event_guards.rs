@@ -342,7 +342,8 @@ fn prove_answer(ws: &str, routine: &str, question: &str) -> String {
 /// green): dropping the model's kill arm (`program_calls::table_events`)
 /// fails temp-local, deleteall-default; reading the RunTrigger
 /// site fact as never false fails deleteall-default; accepting a non-atom
-/// operand in a guard condition fails or-call; the union instead of the
+/// operand in a guard condition failed or-call (since ENG-1156 it is the same either way, and
+/// `cli_eng1155_temporary_per_caller`'s `OrTemp` holds that the call runs); the union instead of the
 /// intersection over a node's `#if` rows fails if-arms and if-arms-else;
 /// `recordref_constant_table` returning `None` fails ref-trigger, ref-event,
 /// ref-default-event; letting two disagreeing bindings pass fails
@@ -383,8 +384,9 @@ fn guarded_subscribers_do_not_run_where_the_site_proves_their_guard() {
             "TG W Temp",
             "unknown",
         ),
-        // A guard beside a call still runs: kept, temporary or not.
-        ("or-call", "TG Callers::InsertTemp", "TG W Call", "yes"),
+        // A guard beside a call: the call still runs, but what follows the guard does not (ENG-1156).
+        // `unknown` as in temp-local.
+        ("or-call", "TG Callers::InsertTemp", "TG W Call", "unknown"),
         // RunTrigger left out (false): the `not RunTrigger` guard exits.
         (
             "deleteall-default",
@@ -548,6 +550,56 @@ fn impact_entries_skip_a_raising_site_the_subscriber_cannot_run_from() {
             text.contains("TG Run Persistent") && text.contains("TG Run Temp"),
             "{sub}: {text}"
         );
+    }
+}
+
+/// ENG-1227: a subscriber that only may leave for a temporary record can run from a caller that has one,
+/// so `impact` lists that caller and `tests` a test on it. `Sure` leaves in every build and lists neither.
+#[test]
+fn a_caller_the_subscriber_may_run_from_stays_listed() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = workspace(dir.path());
+    let mut source = r#"tableextension 50774 "ML Ext" extends "ML Own" { procedure IsTemporary(): Boolean begin exit(false); end; }
+codeunit 50775 "ML Runs Kept" { trigger OnRun() var S: Record "ML Sure"; M: Record "ML May"; O: Record "ML Own"; begin S.Insert(); M.Insert(); O.Insert(); end; }
+codeunit 50776 "ML Runs Temp" { trigger OnRun() var S: Record "ML Sure" temporary; M: Record "ML May" temporary; O: Record "ML Own" temporary; begin S.Insert(); M.Insert(); O.Insert(); end; }
+codeunit 50777 "ML Tests"
+{
+    Subtype = Test;
+    [Test] procedure WithKept() begin Codeunit.Run(Codeunit::"ML Runs Kept"); end;
+    [Test] procedure WithTemp() begin Codeunit.Run(Codeunit::"ML Runs Temp"); end;
+}
+"#
+    .to_string();
+    let varies = "\n#if X\n; RunTrigger: Boolean\n#endif\n";
+    let tables = [("Sure", ""), ("May", varies), ("Own", "")];
+    for (i, (table, tail)) in tables.into_iter().enumerate() {
+        source += &format!(
+            r#"table {t} "ML {table}" {{ fields {{ field(1; K; Integer) {{ }} }} }}
+codeunit {c} "ML Hears {table}"
+{{
+    [EventSubscriber(ObjectType::Table, Database::"ML {table}", 'OnAfterInsertEvent', '', false, false)]
+    local procedure Hears(var Rec: Record "ML {table}"{tail}) begin if Rec.IsTemporary() then exit; Work(); end;
+    local procedure Work() begin end;
+}}
+"#,
+            t = 50771 + i,
+            c = 50778 + i
+        );
+    }
+    std::fs::write(ws.join("src/listed.al"), source).unwrap();
+    let w = ws.to_str().unwrap();
+    for (table, temp) in [("Sure", false), ("May", true), ("Own", true)] {
+        let routine = format!("ML Hears {table}::Work");
+        let impact = alsem_json(&["impact", "--routine", &routine, "--format=json", "--", w]);
+        let tests = alsem_json(&["tests", w, "--routine", &routine, "--format", "json"]);
+        for (what, out, kept, of_temp) in [
+            ("impact", impact, "ML Runs Kept", "ML Runs Temp"),
+            ("tests", tests, "WithKept", "WithTemp"),
+        ] {
+            let text = out.to_string();
+            assert!(text.contains(kept), "{what} {table}: {text}");
+            assert_eq!(text.contains(of_temp), temp, "{what} {table}: {text}");
+        }
     }
 }
 

@@ -1503,6 +1503,9 @@ pub struct TreeUnknownCode {
     /// The unknown-code call sites, every caller's, by the one classification
     /// ([`crate::engine::l5::pending_writes::unknown_code_sites`]). Sorted.
     pub sites: Vec<String>,
+    /// ENG-1227: the record operations, each after its routine's stable id, that run a table event's
+    /// subscriber of which the build decides what it does. No typed edge shows it.
+    pub opened_events: std::collections::BTreeSet<(String, String)>,
 }
 
 impl CapabilitySnapshot {
@@ -1558,6 +1561,13 @@ fn derive_unknown_code(ledger: &Ledger<'_>) -> TreeUnknownCode {
         .collect();
     TreeUnknownCode {
         sites: sites.into_iter().map(str::to_string).collect(),
+        opened_events: (ledger.calls.iter().chain(ledger.dependency_calls))
+            .filter(|e| e.dispatch_kind == DispatchKind::TableEvent && e.target.build_chooses())
+            .map(|e| {
+                let from = stable_routine_id(&e.from, ledger.routine_to_stable);
+                (from, e.operation_id.clone())
+            })
+            .collect(),
     }
 }
 
@@ -4921,7 +4931,10 @@ codeunit 50991 "E464 B"
         );
         let caught = |unknown: Vec<String>| {
             let mut t = tree.clone();
-            t.unknown_code = std::sync::Arc::new(TreeUnknownCode { sites: unknown });
+            t.unknown_code = std::sync::Arc::new(TreeUnknownCode {
+                sites: unknown,
+                ..Default::default()
+            });
             let reach = LiteralReach::new(&t, &base.resolved);
             let points = reach.run_points(&root.stable_routine_id);
             let (v, _) = reach

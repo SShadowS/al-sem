@@ -559,3 +559,654 @@ fn an_event_raised_for_a_record_that_is_surely_stored_is_a_sure_edge() {
         .map(|(a, body)| (*a, "M Asked::R", TRAPS, body.as_str()));
     check(&cases, cu);
 }
+
+/// One program about a table event: `Go` raises `event` of `table` with its own record and calls `Target`;
+/// `TryIt` raises it under a trap, and a background session's `OnRun` does too. The subscriber writes
+/// `M Log` and calls `M Asked::R` behind `guard`.
+#[derive(Clone, Copy)]
+struct Shape<'a> {
+    table: &'a str,
+    event: &'a str,
+    /// How the subscriber takes its records, and what follows them in its list.
+    by: &'a str,
+    tail: &'a str,
+    guard: &'a str,
+    /// More objects.
+    extra: &'a str,
+    /// What is done with the record `Tmp` instead of raising the event there.
+    does: Option<&'a str>,
+    /// More of `M C`.
+    more: &'a str,
+}
+
+const LEAVES_FOR_TEMPORARY: &str = "if Rec.IsTemporary() then exit;";
+const LEAVES_WITHOUT_TRIGGER: &str = "if not RunTrigger then exit;";
+const PLAIN: Shape<'static> = Shape {
+    table: "M Other",
+    event: "Insert",
+    by: "var ",
+    tail: "; RunTrigger: Boolean",
+    guard: LEAVES_FOR_TEMPORARY,
+    extra: "",
+    does: None,
+    more: "",
+};
+const MODIFIED: Shape<'static> = Shape {
+    event: "Modify",
+    guard: LEAVES_WITHOUT_TRIGGER,
+    ..PLAIN
+};
+
+impl Shape<'_> {
+    fn code(&self) -> String {
+        let Shape {
+            table,
+            event,
+            by,
+            tail,
+            guard,
+            extra,
+            does,
+            more,
+        } = self;
+        let raise = format!("Tmp.{event}();");
+        let does = does.unwrap_or(&raise);
+        let before = if *event == "Modify" {
+            format!("; {by}xRec: Record \"{table}\"")
+        } else {
+            String::new()
+        };
+        let own = format!("var Tmp: Record \"{table}\" temporary; W: Codeunit \"M C\";");
+        format!(
+            r#"{extra}
+codeunit 50110 "M C"
+{{
+    Access = Internal;
+    procedure Go() {own} begin {does} Target(); end;
+    procedure Trap() begin if TryIt() then; end;
+    [TryFunction] local procedure TryIt() {own} begin {does} end;
+    procedure Start() var S: Integer; begin StartSession(S, Codeunit::"M Job"); end;
+    procedure Target() begin end;
+    {more}
+}}
+codeunit 50111 "M Job" {{ Access = Internal; trigger OnRun() {own} begin {does} end; }}
+codeunit 50112 "M Told" {{ Access = Internal; procedure R() begin end; }}
+codeunit 50113 "M Hears"
+{{
+    Access = Internal;
+    [EventSubscriber(ObjectType::Table, Database::"{table}", 'OnAfter{event}Event', '', false, false)]
+    local procedure Changed({by}Rec: Record "{table}"{before}{tail})
+    var L: Record "M Log"; A: Codeunit "M Told";
+    begin
+        {guard}
+        L.Insert();
+        A.R();
+    end;
+}}
+"#
+        )
+    }
+
+    /// Pending writes before `Target`, a trap and a background start above `M Asked::R`, and whether `Go`
+    /// writes `M Log`. The third is `unknown` for [`PLAIN`] too (nobody calls `Go`): there it shows only that
+    /// no shape makes it a firm `yes`.
+    fn answers(&self) -> [String; 4] {
+        let code = self.code();
+        [
+            ("M C::Target", PENDING),
+            ("M Told::R", TRAPS),
+            ("M Told::R", NO_USER),
+            ("M C::Go", "writes-table:M Log"),
+        ]
+        .map(|(routine, question)| ask(&code, routine, question).0)
+    }
+}
+
+fn check_shapes(cases: &[(&str, Shape<'_>, [&str; 4])]) {
+    let mut wrong = Vec::new();
+    for (name, shape, want) in cases {
+        let got = shape.answers();
+        if got != *want {
+            wrong.push(format!("{name}: {got:?}, not {want:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Only the table's own `IsTemporary`, its extension's included, stands in for the platform's. Another
+/// table's leaves the guard as it is. (alc 18.0.41 binds the call to the record's own table.)
+#[test]
+fn another_tables_own_is_temporary_leaves_the_guard() {
+    let method = "procedure IsTemporary(): Boolean begin exit(false); end;";
+    let other =
+        format!("table 50120 \"M Own\" {{ fields {{ field(1; K; Integer) {{ }} }} {method} }}");
+    let field = "table 50120 \"M Own\" { fields { field(1; K; Integer) { } field(2; IsTemporary; Boolean) { } } }";
+    let extension = format!("tableextension 50121 \"M Ext\" extends \"M Other\" {{ {method} }}");
+    let extended_elsewhere =
+        format!("tableextension 50121 \"M Ext\" extends \"M Row\" {{ {method} }}");
+    let unread = format!(
+        "tableextension 50121 \"M Ext\"\n#if X\nextends \"M Row\"\n#else\nextends \"M Other\"\n#endif\n{{ {method} }}"
+    );
+    // Without a caller nobody knows whether a user is there.
+    let no = ["no", "no", "unknown", "no"];
+    let with = |extra| Shape { extra, ..PLAIN };
+    let modified = |extra| Shape { extra, ..MODIFIED };
+    check_shapes(&[
+        ("no such name", PLAIN, no),
+        ("another table's procedure", with(&other), no),
+        ("another table's field", with(field), no),
+        ("another table's extension", with(&extended_elsewhere), no),
+        ("no such name, RunTrigger", MODIFIED, no),
+        (
+            "another table's procedure, RunTrigger",
+            modified(&other),
+            no,
+        ),
+        ("another table's field, RunTrigger", modified(field), no),
+        ("its own extension's", with(&extension), ["unknown"; 4]),
+        // al-sem doesn't read such an object (ENG-1237), so the guard counts; the file's lost code keeps it open.
+        ("an unread extension's", with(&unread), ["unknown"; 4]),
+        // The guard never asks `Rec`, so the name does not matter.
+        ("its own extension's, RunTrigger", modified(&extension), no),
+    ]);
+}
+
+/// The same in a plain procedure, for both guards the engine reads there: one that leaves for a temporary
+/// record, and one that raises an error for a stored one, so that what follows has a temporary record.
+#[test]
+fn the_tables_own_is_temporary_is_no_guard_in_a_plain_procedure() {
+    let own = |table: &str| {
+        format!(
+            "tableextension 50121 \"M Ext\" extends \"{table}\" {{ procedure IsTemporary(): Boolean begin exit(false); end; }}"
+        )
+    };
+    let mut wrong = Vec::new();
+    for (guard, routine, question, no_guard) in [
+        (
+            "if Rw.IsTemporary() then exit;",
+            "M C::Go",
+            "writes-table:M Log",
+            "yes",
+        ),
+        // Any caller's record, so never surely a stored one.
+        (
+            "if not Rw.IsTemporary() then Error('x');",
+            "M C::Fill",
+            "writes-table:M Other",
+            "unknown",
+        ),
+    ] {
+        let more = format!(
+            "procedure Fill(var Rw: Record \"M Other\") var L: Record \"M Log\"; begin {guard} Rw.Insert(); L.Insert(); end;"
+        );
+        for (extra, want) in [
+            (String::new(), "no"),
+            (own("M Row"), "no"),
+            (own("M Other"), no_guard),
+        ] {
+            let shape = Shape {
+                does: Some("W.Fill(Tmp);"),
+                more: &more,
+                extra: &extra,
+                ..PLAIN
+            };
+            let (got, _) = ask(&shape.code(), routine, question);
+            if got != want {
+                wrong.push(format!("{guard} {extra}: {got}, not {want}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// What the code does not say gives no firm answer: the list of the subscriber varies by `#if`, so another
+/// build may take a copy, or nobody measured what a copy of a `TableType = Temporary` record is.
+#[test]
+fn a_subscriber_that_may_leave_proves_nothing() {
+    let varying = "\n#if X\n; RunTrigger: Boolean\n#endif\n";
+    let buffer =
+        "table 50122 \"M Buffer\" { TableType = Temporary; fields { field(1; K; Integer) { } } }";
+    let copy = Shape { by: "", ..PLAIN };
+    let open = ["unknown"; 4];
+    let opens = Shape {
+        does: Some("Page.RunModal(Page::\"M Page\");"),
+        extra: "page 50123 \"M Page\" { SourceTable = \"M Other\"; SourceTableTemporary = true; layout { area(Content) { repeater(R) { field(K; Rec.K) { } } } } }",
+        ..PLAIN
+    };
+    check_shapes(&[
+        (
+            "#if in the list",
+            Shape {
+                tail: varying,
+                ..PLAIN
+            },
+            open,
+        ),
+        (
+            "a copy of a TableType = Temporary record",
+            Shape {
+                table: "M Buffer",
+                extra: buffer,
+                ..copy
+            },
+            open,
+        ),
+        (
+            "a TableType = Temporary record by `var`",
+            Shape {
+                table: "M Buffer",
+                extra: buffer,
+                ..PLAIN
+            },
+            ["no", "no", "unknown", "no"],
+        ),
+        // Measured: a copy of any other temporary record is a stored one.
+        ("a copy", copy, ["yes"; 4]),
+        // A page's own inserts into its temporary records.
+        ("a page", opens, ["no", "no", "unknown", "no"]),
+        (
+            "a page, #if in the list",
+            Shape {
+                tail: varying,
+                ..opens
+            },
+            // As on stored records: what the page's user does is no write of `Go`.
+            ["no", "unknown", "unknown", "no"],
+        ),
+    ]);
+    // Where only one build has the parameter, the guard asks a variable of the codeunit in the other.
+    let head = "codeunit 50113 \"M Hears\"\n{\n    Access = Internal;";
+    for (tail, want) in [(MODIFIED.tail, "no"), (varying, "unknown")] {
+        let code = Shape { tail, ..MODIFIED }.code();
+        assert!(code.contains(head));
+        let code = code.replace(head, &format!("{head}\n    var RunTrigger: Boolean;"));
+        for (routine, question) in [("M C::Go", "writes-table:M Log"), ("M Told::R", TRAPS)] {
+            let got = ask(&code, routine, question).0;
+            assert_eq!(got, want, "a guard on RunTrigger, {question}: {code}");
+        }
+    }
+    // A `local` procedure that every caller hands a temporary record: the event stays where the
+    // subscriber only may leave.
+    // `Also` surely leaves for the same write, which says nothing of the other subscriber.
+    let raises = |tail| Shape {
+        extra: "codeunit 50124 \"M Also\" { [EventSubscriber(ObjectType::Table, Database::\"M Other\", 'OnAfterInsertEvent', '', false, false)] local procedure Also(var Rec: Record \"M Other\") begin if Rec.IsTemporary() then exit; end; }",
+        does: Some("Raise(Tmp);"),
+        more: "local procedure Raise(var Row: Record \"M Other\") begin Row.Insert(); end;",
+        tail,
+        ..PLAIN
+    };
+    // With an `#if` in the list the handover is undecided already; with the table's own `IsTemporary` only
+    // the guard is.
+    let own = "\ntableextension 50125 \"M Ext\" extends \"M Other\" { procedure IsTemporary(): Boolean begin exit(false); end; }";
+    let anothers = own.replace("extends \"M Other\"", "extends \"M Row\"");
+    for (tail, own, want) in [
+        (PLAIN.tail, "", "no"),
+        (varying, "", "unknown"),
+        (PLAIN.tail, own, "unknown"),
+        (PLAIN.tail, &anothers, "no"),
+    ] {
+        let code = raises(tail).code() + own;
+        // `M Job` can't call it.
+        let code = code.replace("OnRun() var Tmp: Record \"M Other\" temporary; W: Codeunit \"M C\"; begin Raise(Tmp); end;", "OnRun() begin end;");
+        for (routine, question) in [("M C::Go", "writes-table:M Log"), ("M Told::R", TRAPS)] {
+            let got = ask(&code, routine, question).0;
+            assert_eq!(
+                got, want,
+                "a local procedure in between, {question}: {code}"
+            );
+        }
+    }
+}
+
+/// The page of [`a_subscriber_that_may_leave_proves_nothing`] on stored records: its user may do nothing,
+/// and what they do is no write of `Go`. So nothing above a page is sure, whatever the subscriber does.
+#[test]
+fn nothing_above_a_page_on_stored_records_is_sure() {
+    let opens = Shape {
+        does: Some("Page.RunModal(Page::\"M Page\");"),
+        extra: "page 50123 \"M Page\" { SourceTable = \"M Other\"; layout { area(Content) { repeater(R) { field(K; Rec.K) { } } } } }",
+        ..PLAIN
+    };
+    check_shapes(&[("a page", opens, ["no", "unknown", "unknown", "no"])]);
+}
+
+/// Behind its own guard a subscriber goes on with a stored `Rec`, so what it raises with it surely runs a
+/// second one that leaves for a temporary record. One that only may have left can go on with a temporary.
+#[test]
+fn a_subscriber_that_may_have_left_goes_on_with_any_record() {
+    for (tail, want) in [
+        ("", "yes"),
+        ("\n#if X\n; RunTrigger: Boolean\n#endif\n", "unknown"),
+    ] {
+        let code = format!(
+            r#"codeunit 50110 "M C" {{ Access = Internal; procedure Go() var Tmp: Record "M Other" temporary; begin Tmp.Insert(); end; }}
+codeunit 50112 "M Told" {{ Access = Internal; procedure R() begin end; }}
+codeunit 50113 "M Hears"
+{{
+    Access = Internal;
+    [EventSubscriber(ObjectType::Table, Database::"M Other", 'OnAfterInsertEvent', '', false, false)]
+    local procedure Added(var Rec: Record "M Other"{tail}) var L: Record "M Log"; begin if Rec.IsTemporary() then exit; L.Insert(); Rec.Modify(); end;
+    [EventSubscriber(ObjectType::Table, Database::"M Other", 'OnAfterModifyEvent', '', false, false)]
+    local procedure Changed(var Rec: Record "M Other") var T: Codeunit "M Told"; begin if Rec.IsTemporary() then exit; T.R(); end;
+}}
+"#
+        );
+        let got = ask(&code, "M Told::R", PENDING).0;
+        assert_eq!(got, want, "{code}");
+    }
+}
+
+/// A `var` parameter that another `#if` build takes as a copy: a temporary record given to it leaves the
+/// answer open, a stored one does not.
+#[test]
+fn a_parameter_that_some_build_copies_gets_no_sure_temporary_record() {
+    const WRITES: &str = "writes-table:M Other";
+    let go = "var Tmp: Record \"M Other\" temporary; Kept: Record \"M Other\";";
+    // `Fill` takes a copy where `X` is defined; the other list has `var` in both builds.
+    let copied = "#if not X\nvar Row: Record \"M Other\"\n#else\nRow: Record \"M Other\"\n#endif";
+    let by_var =
+        "#if X\nvar Row: Record \"M Other\" temporary\n#else\nvar Row: Record \"M Other\"\n#endif";
+    let program = |does: &str, list: &str, guard: &str| {
+        format!(
+            "procedure Go() {go} begin {does} end; procedure Fill(\n{list}\n) begin {guard} Row.Insert(); Target(); end; local procedure Target() begin end;"
+        )
+    };
+    let guard = "if Row.IsTemporary() then exit;";
+    // The copy stands in the version that is read: that build writes it, whatever the call hands over.
+    let copied_first =
+        "#if not X\nRow: Record \"M Other\"\n#else\nvar Row: Record \"M Other\"\n#endif";
+    let mut cases = Vec::new();
+    for list in [copied, by_var, copied_first] {
+        let handed_over = if list == copied_first {
+            "yes"
+        } else {
+            "unknown"
+        };
+        for (want, does) in [
+            (handed_over, "Fill(Tmp);"),
+            ("yes", "Fill(Kept);"),
+            ("yes", "Fill(Tmp); Fill(Kept);"),
+        ] {
+            for guard in ["", guard] {
+                cases.push((want, "M C::Go", WRITES, program(does, list, guard)));
+            }
+            // For `Tmp` alone it is `unknown` without an `#if` too, so that says nothing.
+            if want == "yes" {
+                cases.push((want, "M C::Target", PENDING, program(does, list, "")));
+            }
+        }
+    }
+    // The same without `#if`: the caller's record decides.
+    let plain = "var Row: Record \"M Other\"";
+    cases.push(("no", "M C::Go", WRITES, program("Fill(Tmp);", plain, "")));
+    cases.push((
+        "yes",
+        "M C::Go",
+        WRITES,
+        program("Fill(Kept);", plain, guard),
+    ));
+    // A subscriber gets it from an event of a codeunit and from one of a table.
+    let hears = |of: &str, name: &str, event: &str| {
+        format!(
+            "[EventSubscriber(ObjectType::{of}, {name}, '{event}', '', false, false)] local procedure Hears(\n#if not X\nvar Rec: Record \"M Other\"\n#else\nRec: Record \"M Other\"\n#endif\n) begin Rec.Modify(); end;"
+        )
+    };
+    let raised = hears("Codeunit", "Codeunit::\"M C\"", "OnFill");
+    let written = hears("Table", "Database::\"M Other\"", "OnAfterDeleteEvent");
+    // The other order of the two versions, and `var` in every build.
+    let list = "#if not X\nvar Rec: Record \"M Other\"\n#else\nRec: Record \"M Other\"\n#endif";
+    let swapped = "#if not X\nRec: Record \"M Other\"\n#else\nvar Rec: Record \"M Other\"\n#endif";
+    assert_eq!(written.matches(list).count(), 1);
+    for (record, always) in [("Tmp", "no"), ("Kept", "yes")] {
+        for (want, list_of) in [("yes", swapped), (always, "var Rec: Record \"M Other\"")] {
+            let sub = written.replace(list, list_of);
+            cases.push((want, "M C::Go", WRITES, format!(
+                "procedure Go() {go} begin {record}.Delete(); Target(); end; {sub} local procedure Target() begin end;"
+            )));
+        }
+    }
+    // An event is opened where it is raised, so a stored record keeps its answer.
+    let event = "[IntegrationEvent(false, false)] local procedure OnFill(var Rec: Record \"M Other\") begin end;";
+    for (record, want) in [("Tmp", "unknown"), ("Kept", "yes")] {
+        cases.push((
+            want,
+            "M C::Go",
+            WRITES,
+            format!("procedure Go() {go} begin OnFill({record}); end; {event} {raised}"),
+        ));
+        cases.push((
+            want,
+            "M C::Go",
+            WRITES,
+            format!(
+                "procedure Go() {go} begin {record}.Modify(); {record}.Delete(); end; {written}"
+            ),
+        ));
+    }
+    // However far below the routine that is asked about the record is handed over: in `depth` procedures.
+    let target = "local procedure Target() begin end;";
+    for depth in 1..=3 {
+        for (record, want) in [("Tmp", "unknown"), ("Kept", "yes")] {
+            for (does, more) in [
+                (
+                    format!("Fill({record});"),
+                    format!("procedure Fill(\n{copied}\n) begin Row.Insert(); end;"),
+                ),
+                (format!("OnFill({record});"), format!("{event} {raised}")),
+                (format!("{record}.Delete();"), written.clone()),
+            ] {
+                // A stored record's own `Delete` is a write too.
+                let ups: String = (1..=depth)
+                    .map(|n| {
+                        let body = if n == depth {
+                            does.clone()
+                        } else {
+                            format!("Up{}();", n + 1)
+                        };
+                        format!("local procedure Up{n}() {go} begin {body} end; ")
+                    })
+                    .collect();
+                let body =
+                    format!("procedure Go() begin Up1(); Target(); end; {ups}{more} {target}");
+                cases.push((want, "M C::Go", WRITES, body.clone()));
+                cases.push((want, "M C::Target", PENDING, body));
+            }
+        }
+    }
+    // A parameter that is only passed on may hold either, so a stored record loses its `yes` too.
+    for record in ["Tmp", "Kept"] {
+        cases.push(("unknown", "M C::Go", WRITES, format!(
+            "procedure Go() {go} begin Pass({record}); Target(); end; local procedure Pass(var P: Record \"M Other\") begin Fill(P); end; procedure Fill(\n{copied}\n) begin Row.Insert(); end; {target}"
+        )));
+    }
+    // An event that hands on a temporary record of its own, whatever it is raised with.
+    for record in ["Tmp", "Kept"] {
+        cases.push(("unknown", "M C::Go", WRITES, format!(
+            "procedure Go() {go} begin OnFill({record}); end; [IntegrationEvent(false, false)] local procedure OnFill(Rec: Record \"M Other\" temporary) begin end; {raised}"
+        )));
+    }
+    // Beside a second way to the same table, over a subscriber that asks the table's own `IsTemporary`:
+    // two ways that only may write don't make a sure one. `Aside` hands `Fill` a stored record, away from
+    // `Target`.
+    for (record, want) in [("Tmp", "unknown"), ("Kept", "yes")] {
+        cases.push((want, "M C::Target", PENDING, format!(
+            "procedure Aside() {go} begin Fill(Kept); end; procedure Go() begin Up(); Target(); end; local procedure Up() {go} Own: Record \"M Own\"; begin Fill({record}); Own.Insert(); end; procedure Fill(\n{copied}\n) begin Row.Insert(); end; \
+             [EventSubscriber(ObjectType::Table, Database::\"M Own\", 'OnAfterInsertEvent', '', false, false)] local procedure Told(var Rec: Record \"M Own\") var O: Record \"M Other\"; begin if Rec.IsTemporary() then exit; O.Insert(); end; {target} }}\n\
+             table 50140 \"M Own\" {{ fields {{ field(1; K; Integer) {{ }} }} procedure IsTemporary(): Boolean begin exit(false); end;"
+        )));
+        // Nor is such a write named as the one that is pending.
+        let (_, _, _, body) = cases.last().unwrap();
+        let text = ask(&cu(body), "M C::Target", PENDING).1;
+        for (table, named) in [("M Own", want == "unknown"), ("M Other", want == "yes")] {
+            let line = format!("pending-write: Insert on \"{table}\"");
+            assert_eq!(text.contains(&line), named, "{record}, {table}: {text}");
+        }
+    }
+    // What the callee surely does besides is lost for this one call only.
+    for (record, want) in [("Tmp", "unknown"), ("Kept", "yes")] {
+        for question in ["writes-table:M Log", "may-commit"] {
+            cases.push((want, "M C::Go", question, format!(
+                "procedure Go() {go} begin Fill({record}); end; procedure Fill(\n{copied}\n) var L: Record \"M Log\"; begin Row.Insert(); L.Insert(); Commit(); end;"
+            )));
+        }
+    }
+    let cases: Vec<_> = (cases.iter())
+        .map(|(want, routine, question, body)| (*want, *routine, *question, body.as_str()))
+        .collect();
+    check(&cases, cu);
+    // Only the `#if` makes them `unknown`: with `var` in every build each has a firm answer. Four calls, two
+    // events and eighteen below `Up1` write a temporary record only.
+    let mut firm = vec!["no"; 4 + 2 + 18];
+    // `Pass` with `Tmp` and with `Kept`, the event's own temporary record twice, the insert into `M Own`, and
+    // what `Fill` does besides.
+    firm.extend(["no", "yes", "no", "no", "yes", "yes", "yes"]);
+    let same: Vec<_> = (cases.iter().filter(|c| c.0 == "unknown"))
+        .map(|(_, routine, question, body)| {
+            let same = body.replace(copied, plain).replace(by_var, plain);
+            let same = same.replace(list, "var Rec: Record \"M Other\"");
+            assert!(!same.contains("#if"), "{same}");
+            (*routine, *question, same)
+        })
+        .collect();
+    assert_eq!(same.len(), firm.len());
+    let same: Vec<_> = (firm.iter().zip(&same))
+        .map(|(want, (routine, question, body))| (*want, *routine, *question, body.as_str()))
+        .collect();
+    check(&same, cu);
+    // The procedure's list and its calls vary together, and it raises the event itself.
+    let old = "\n#if X\n; Old: Boolean\n#endif\n";
+    let more = format!(
+        "procedure Fill(var Row: Record \"M Other\" temporary{old}) begin Row.Insert(); Target(); end;"
+    );
+    let filled = Shape {
+        does: Some("\n#if X\nW.Fill(Tmp, true);\n#else\nW.Fill(Tmp);\n#endif\n"),
+        more: &more,
+        ..PLAIN
+    };
+    let more = more.replace(old, "");
+    let always = Shape {
+        does: Some("W.Fill(Tmp);"),
+        more: &more,
+        ..PLAIN
+    };
+    // Only the last question shows the `#if`: the others look at `Fill` with any caller's record, so they are
+    // open without it too.
+    check_shapes(&[
+        ("#if in the list and at the calls", filled, ["unknown"; 4]),
+        ("no #if", always, ["unknown", "unknown", "unknown", "no"]),
+    ]);
+    // An `#if` in the list is enough, also around another parameter, in front of the record (3.1.0: a wrong `yes`).
+    let front = "\n#if X\nA: Integer;\n#endif\n";
+    let calls = "\n#if X\nW.Fill(1, Tmp);\n#else\nW.Fill(Tmp);\n#endif\n";
+    for (front, calls, want) in [(front, calls, "unknown"), ("", "W.Fill(Tmp);", "no")] {
+        let more = format!(
+            "procedure Fill({front}var Row: Record \"M Other\") var L: Record \"M Log\"; begin if Row.IsTemporary() then exit; L.Insert(); end;"
+        );
+        let shape = Shape {
+            does: Some(calls),
+            more: &more,
+            ..PLAIN
+        };
+        let (got, _) = ask(&shape.code(), "M C::Go", "writes-table:M Log");
+        assert_eq!(got, want, "{calls}");
+    }
+    // Nor is the record in front taken for the one that is written.
+    for (two, one) in [("Kept, Tmp", "Tmp"), ("Tmp, Kept", "Kept")] {
+        let code = cu(&format!(
+            "procedure Go() {go} begin\n#if X\nFill({two});\n#else\nFill({one});\n#endif\nend; procedure Fill(\n#if X\nvar Front: Record \"M Other\";\n#endif\nvar Row: Record \"M Other\") begin Row.Insert(); end;"
+        ));
+        assert_eq!(ask(&code, "M C::Go", WRITES).0, "unknown", "{two}");
+    }
+    // The whole call is open when any such record is handed over, also one behind the stored one it writes.
+    // Both builds have as many parameters, so nothing else makes the call open.
+    let buf = "Buf: Record \"M Other\"";
+    for (buf, want) in [
+        (
+            format!("\n#if X\nvar {buf}\n#else\n{buf}\n#endif\n"),
+            "unknown",
+        ),
+        (format!("var {buf}"), "yes"),
+    ] {
+        let code = cu(&format!(
+            "procedure Go() {go} begin Fill(Kept, Tmp); end; procedure Fill(var Row: Record \"M Other\"; {buf}) begin Row.Insert(); end;"
+        ));
+        assert_eq!(ask(&code, "M C::Go", WRITES).0, want, "{buf}");
+    }
+    // `Fill` runs in every build, whichever way it takes the record: what it calls is under the trap, and in
+    // the session without a user, for certain.
+    for list in [copied, plain] {
+        let more = format!(
+            "procedure Fill(\n{list}\n) var A: Codeunit \"M Told\"; begin Row.Insert(); A.R(); end;"
+        );
+        let shape = Shape {
+            does: Some("W.Fill(Tmp);"),
+            more: &more,
+            ..PLAIN
+        };
+        for question in [TRAPS, NO_USER] {
+            let (got, _) = ask(&shape.code(), "M Told::R", question);
+            assert_eq!(got, "yes", "{list} {question}");
+        }
+    }
+}
+
+/// A subscriber that takes `Rec` without `var` works on a stored copy, whatever record raised the event
+/// (measured on BC 28.4, 2026-12-27): it never leaves for a temporary one, so its code surely runs. The
+/// same programs with `var` stay open.
+#[test]
+fn a_subscriber_that_takes_a_copy_never_leaves_for_a_temporary_record() {
+    let rows = "var Rows: Record \"M Other\" temporary";
+    let cases = |by: &str| {
+        let sub = |then: &str| {
+            format!(
+                "[EventSubscriber(ObjectType::Table, Database::\"M Other\", 'OnAfterModifyEvent', '', false, false)] local procedure Changed({by}Rec: Record \"M Other\"; {by}xRec: Record \"M Other\"; RunTrigger: Boolean) var A: Codeunit \"M Asked\"; L: Record \"M Log\"; begin if Rec.IsTemporary() then exit; {then} end;"
+            )
+        };
+        let asks = sub("A.R();");
+        [
+            // The write above the event, and the subscriber's own.
+            (
+                "M Asked::R",
+                PENDING,
+                format!(
+                    "procedure Fill({rows}) var L: Record \"M Log\"; begin L.Insert(); Rows.Modify(); end; {asks}"
+                ),
+            ),
+            (
+                "M C::Target",
+                PENDING,
+                format!(
+                    "procedure Fill({rows}) begin Rows.Modify(); Target(); end; local procedure Target() begin end; {}",
+                    sub("L.Insert();")
+                ),
+            ),
+            (
+                "M Asked::R",
+                TRAPS,
+                format!(
+                    "procedure Go({rows}) begin if TryIt(Rows) then; end; [TryFunction] procedure TryIt({rows}) begin Rows.Modify(); end; {asks}"
+                ),
+            ),
+            (
+                "M Asked::R",
+                NO_USER,
+                format!(
+                    "procedure Go() var S: Integer; begin StartSession(S, Codeunit::\"M Job\"); end; {asks} }} codeunit 50111 \"M Job\" {{ trigger OnRun() begin H.It(Rows); end; var H: Codeunit \"M H\"; Rows: Record \"M Other\" temporary; }} codeunit 50112 \"M H\" {{ Access = Internal; procedure It({rows}) begin Rows.Modify(); end;"
+                ),
+            ),
+            // Its copy raises the next event, whose subscriber leaves for a temporary record.
+            (
+                "M Asked::R",
+                TRAPS,
+                format!(
+                    "procedure Go(var P: Record \"M Row\" temporary) begin if TryIt(P) then; end; [TryFunction] procedure TryIt(var P: Record \"M Row\" temporary) begin P.Insert(); end; [EventSubscriber(ObjectType::Table, Database::\"M Row\", 'OnAfterInsertEvent', '', false, false)] local procedure Chain({by}Rec: Record \"M Row\"; RunTrigger: Boolean) begin if Rec.IsTemporary() then exit; Rec.Modify(); end;"
+                ),
+            ),
+        ]
+    };
+    let (copy, by_var) = (cases(""), cases("var "));
+    let expect = |answer, (r, q, body)| (answer, r, q, String::as_str(body));
+    let copy = (copy.iter()).map(|(r, q, body)| expect("yes", (*r, *q, body)));
+    let by_var = (by_var.iter()).map(|(r, q, body)| expect("unknown", (*r, *q, body)));
+    check(&copy.chain(by_var).collect::<Vec<_>>(), cu);
+}

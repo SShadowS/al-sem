@@ -19,6 +19,33 @@ const SUBSCRIBERS: &[(&str, &str, &str)] = &[
         "if Rec.IsTemporary() then exit; Rec := Other; WORK",
         "nnyy",
     ),
+    // ENG-1156: beside a second condition, or after another exit.
+    (
+        "OrFlag",
+        "if Rec.IsTemporary() or Flag then exit; WORK",
+        "nnyy",
+    ),
+    (
+        "Second",
+        "if Flag then exit; if Rec.IsTemporary() then exit; WORK",
+        "nnyy",
+    ),
+    // The write stands in a guard's condition, where every operand runs, or before the guard.
+    (
+        "OrTell",
+        "if Rec.IsTemporary() or Work.Tell() then exit;",
+        "yyyy",
+    ),
+    (
+        "TellFirst",
+        "if Work.Tell() then exit; if Rec.IsTemporary() then exit;",
+        "yyyy",
+    ),
+    (
+        "ElseExit",
+        "if Flag then begin WORK end else exit; if Rec.IsTemporary() then exit;",
+        "yyyy",
+    ),
     // The temporary record gets to the write.
     (
         "AndFlag",
@@ -42,24 +69,19 @@ const SUBSCRIBERS: &[(&str, &str, &str)] = &[
     ),
     // It doesn't, and the answer is more careful than it need be.
     (
-        "OrFlag",
-        "if Rec.IsTemporary() or Flag then exit; WORK",
-        "yyyy",
-    ),
-    (
         "InLoop",
         "repeat if Rec.IsTemporary() then exit; WORK until true;",
-        "yyyy",
-    ),
-    (
-        "Second",
-        "if Flag then exit; if Rec.IsTemporary() then exit; WORK",
         "yyyy",
     ),
     ("Around", "if not Rec.IsTemporary() then WORK", "yyyy"),
     (
         "ElseArm",
         "if Rec.IsTemporary() then exit else WORK",
+        "yyyy",
+    ),
+    (
+        "OrElseArm",
+        "if Rec.IsTemporary() or Flag then exit else WORK",
         "yyyy",
     ),
     ("IsFalse", "if Rec.IsTemporary() = false then WORK", "yyyy"),
@@ -522,14 +544,12 @@ const HANDED: [&str; 4] = ["Direct", "Passed", "PassedStored", "Both"];
 const GIVEN: [&str; 3] = ["Temp", "Stored", "ByValue"];
 
 fn source() -> String {
-    // Without a guard of `Show`'s kind in the project, `prove` doesn't look at what a caller hands over
-    // (ENG-1155).
     let mut s = format!(
         "table 50100 \"GT Log\" {{ {FIELDS} }}
 codeunit 50100 \"GT Work\"
 {{
     procedure Change() var L: Record \"GT Log\"; begin L.ModifyAll(V, 1); end;
-    procedure Show(Flag: Boolean) begin if Flag then Message('x'); end;
+    procedure Tell(): Boolean begin Change(); exit(false); end;
 }}
 table 50101 \"GT Own\" {{ {FIELDS} }}
 "

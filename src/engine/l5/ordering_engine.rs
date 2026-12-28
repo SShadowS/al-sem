@@ -220,6 +220,14 @@ fn to_by_build(
         });
         stack.push(&c.from);
     }
+    // ENG-1227: the record operations whose subscriber the build decides about.
+    for (from, op) in &snap.unknown_code.opened_events {
+        places.entry(from).or_default().push(ToByBuild {
+            order_id: order_of(op),
+            after_too: true,
+        });
+        stack.push(from);
+    }
     if stack.is_empty() {
         return places;
     }

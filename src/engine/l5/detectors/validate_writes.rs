@@ -358,7 +358,7 @@ pub(super) fn routes_by_op<'m>(
         {
             match &e.target {
                 CallTarget::One(_) => out.entry(e.operation_id.as_str()).or_default().push(e),
-                // A trigger's or subscriber's edge names the one it runs, or the table is not known.
+                // The table is not known, or (ENG-1227) the record isn't surely stored: d11 judges neither.
                 CallTarget::OneOf { .. } | CallTarget::NotKnown => {}
             }
         }

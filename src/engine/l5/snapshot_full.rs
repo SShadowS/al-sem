@@ -61,7 +61,7 @@ pub(crate) use key_classes::{close_shard, filter_by_class};
 /// 6 (ENG-762): `capabilityFacts` and `permissionFacts` rows that only a configured dispatch
 /// reaches carry `condition: "configuredDispatch"`. In a version 5 file such rows are there
 /// too, not told apart. ENG-1243: a `callsiteResolutions` row whose `candidates` the build chooses
-/// from carries `buildChooses: true`.
+/// from carries `buildChooses: true`. ENG-1227: `tableEventsByBuild`, only when there is one.
 pub const SNAPSHOT_SCHEMA_VERSION: i64 = 6;
 
 /// The oldest schema version the loader (`gate::snapshot_deserialize`) reads.
@@ -235,6 +235,34 @@ fn insert_cut_headers(m: &mut IndexMap<String, CborValue>, resolved: &Model) {
         let at = at.into_iter().map(CborValue::Text).collect();
         m.insert(CUT_HEADERS.into(), CborValue::Array(at));
     }
+}
+
+/// The snapshot member of [`insert_events_by_build`].
+pub(crate) const EVENTS_BY_BUILD: &str = "tableEventsByBuild";
+
+/// ENG-1227: `from` and `candidates` of each table event whose subscriber the build decides about. No call
+/// site and no edge shows it, and `alsem diff` must not take what the subscriber does for gone. Only when
+/// there is one.
+fn insert_events_by_build(m: &mut IndexMap<String, CborValue>, resolved: &Model) {
+    let sites = &resolved.calls.platform_sites;
+    let chosen = sites.chosen();
+    let mut events = (chosen.into_iter().zip(sites.chosen_events()))
+        .filter(|&(_, &event)| event)
+        .map(|(of, _)| of)
+        .peekable();
+    if events.peek().is_none() {
+        return;
+    }
+    let map = routine_to_stable_of(&resolved.workspace);
+    let id = |id: &str| CborValue::Text(stable_routine_id(id, &map));
+    let rows = events.map(|(from, ids)| {
+        let ids = ids.into_iter().map(id).collect();
+        CborValue::Map(IndexMap::from([
+            ("from".to_string(), id(from)),
+            ("candidates".to_string(), CborValue::Array(ids)),
+        ]))
+    });
+    m.insert(EVENTS_BY_BUILD.into(), CborValue::Array(rows.collect()));
 }
 
 pub fn compose_full_snapshot(resolved: &Model, opts: &FullSnapshotOptions) -> CborValue {
@@ -411,6 +439,7 @@ pub(crate) fn assemble_full_snapshot(
         m.insert("routineOrderFrames".into(), to_cbor_value(frames));
     }
     insert_cut_headers(&mut m, resolved);
+    insert_events_by_build(&mut m, resolved);
 
     m
 }
@@ -1891,7 +1920,7 @@ fn slice_for_app(
             "capabilityFacts" => filter_array_by_field(v, "subject", &in_app),
             "typedEdges" => filter_typed_edges(v, &in_app),
             "operationIndex" | "callsiteIndex" => filter_array_by_field(v, "routine", &in_app),
-            "callsiteResolutions" => filter_array_by_field(v, "from", &in_app),
+            "callsiteResolutions" | EVENTS_BY_BUILD => filter_array_by_field(v, "from", &in_app),
             "coverage" => filter_array_by_field(v, "subject", &in_app),
             "eventDeclarations" => filter_event_declarations(v, &in_app),
             _ => v.clone(),
@@ -3087,6 +3116,7 @@ page 50818 "T5 I-3 Wizard Alpha"
         let d_op_routine = format!("{dep}:Codeunit:10#op");
         let d_edge_target = format!("{dep}:Codeunit:10#to");
         let d_anchor = format!("{dep}:Codeunit:10#anc");
+        let d_hears = format!("{dep}:Codeunit:10#sub");
         let app = |guid: &str, role: &str| {
             map(vec![
                 ("appGuid", txt(guid)),
@@ -3096,10 +3126,17 @@ page 50818 "T5 I-3 Wizard Alpha"
                 ("role", txt(role)),
             ])
         };
-        let ids: Vec<CborValue> = [&p_obj, &p_r, &d_op_routine, &d_edge_target, &d_anchor]
-            .iter()
-            .map(|s| txt(s))
-            .collect();
+        let ids: Vec<CborValue> = [
+            &p_obj,
+            &p_r,
+            &d_op_routine,
+            &d_edge_target,
+            &d_anchor,
+            &d_hears,
+        ]
+        .iter()
+        .map(|s| txt(s))
+        .collect();
         let names: Vec<CborValue> = ids.iter().map(|_| txt("x")).collect();
         let frame = |id: i64, parent: i64| {
             map(vec![
@@ -3177,6 +3214,13 @@ page 50818 "T5 I-3 Wizard Alpha"
             ),
             ("callsiteIndex", CborValue::Array(vec![])),
             ("callsiteResolutions", CborValue::Array(vec![])),
+            (
+                EVENTS_BY_BUILD,
+                CborValue::Array(vec![map(vec![
+                    ("from", txt(&p_r)),
+                    ("candidates", CborValue::Array(vec![txt(&d_hears)])),
+                ])]),
+            ),
             ("analysisGaps", CborValue::Array(vec![])),
             ("coverage", CborValue::Array(vec![])),
             ("inputs", CborValue::Array(vec![])),
@@ -3283,6 +3327,8 @@ page 50818 "T5 I-3 Wizard Alpha"
             format!("{dep}:Codeunit:10#op"),
             format!("{dep}:Codeunit:10#to"),
             format!("{dep}:Codeunit:10#anc"),
+            // The subscriber that some build only runs so (ENG-1227).
+            format!("{dep}:Codeunit:10#sub"),
         ];
         assert_eq!(ids, full_order, "the full tree's identity order");
         assert!(
@@ -3338,8 +3384,10 @@ page 50818 "T5 I-3 Wizard Alpha"
             ("permissionSet", txt(&fid)),
             ("binding", map(vec![("publisherObject", txt(&fid))])),
         ]);
+        // In a snapshot only when it has rows, so no key of `SNAPSHOT_KEYS`.
+        let optional = [(EVENTS_BY_BUILD, KeyClass::Behaviour)];
         let mut snap: IndexMap<String, CborValue> = IndexMap::new();
-        for (key, class) in SNAPSHOT_KEYS {
+        for (key, class) in SNAPSHOT_KEYS.iter().chain(&optional) {
             let v = match (*key, class) {
                 (_, KeyClass::Header | KeyClass::Input | KeyClass::Gap) => {
                     CborValue::Array(vec![txt(&fid)])
@@ -3358,7 +3406,7 @@ page 50818 "T5 I-3 Wizard Alpha"
             snap.insert((*key).to_string(), v);
         }
         let shard = slice_for_app(&snap, P);
-        for (key, class) in SNAPSHOT_KEYS {
+        for (key, class) in SNAPSHOT_KEYS.iter().chain(&optional) {
             match (*key, class) {
                 (_, KeyClass::Header | KeyClass::Input | KeyClass::Gap) => {
                     assert_eq!(

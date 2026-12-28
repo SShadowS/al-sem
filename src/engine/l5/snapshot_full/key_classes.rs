@@ -172,6 +172,11 @@ pub const REFERENCES: &[KeyReferences] = &[
         ],
     ),
     (
+        super::EVENTS_BY_BUILD,
+        None,
+        &[("from", Identity), ("candidates", Identity)],
+    ),
+    (
         "typedEdges",
         Some("edgeId"),
         &[

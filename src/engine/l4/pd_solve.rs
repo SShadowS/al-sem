@@ -2141,6 +2141,7 @@ mod tests {
             is_record: true,
             table_name: Some("Item".to_string()),
             declared_temporary: false,
+            copied: Default::default(),
         }
     }
 

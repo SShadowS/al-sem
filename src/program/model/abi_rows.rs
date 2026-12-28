@@ -219,6 +219,7 @@ pub(crate) fn dep_routine_to_l3(r: &ProjectedRoutine, object_type: &str) -> Mode
         .parameters
         .iter()
         .map(|p| ModelParameter {
+            copied: Default::default(),
             index: p.index as u32,
             name: p.name.clone(),
             type_text: p.type_text.clone(),
