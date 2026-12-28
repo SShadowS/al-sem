@@ -2050,27 +2050,37 @@ fn effects_status(scope: &Value) -> Value {
     })
 }
 
-/// Render an unresolved/ambiguous selector as its own (exit-2) document, so a
+/// Render an unresolved/ambiguous table as its own (exit-2) document, so a
 /// bad selector produces a well-formed answer instead of a silent empty result.
-fn selector_failure_doc<T>(
+fn table_failure_doc<T>(
     kind: &str,
-    selector_field: &str,
     selector: &str,
     resolution: &Resolution<T>,
+    model: &Model,
     deps: &LoadedDependencies,
     alsem_ver: &str,
     deterministic: bool,
 ) -> QueryRunResult {
+    let mut extra = serde_json::Map::new();
+    let mut human = None;
+    if let Resolution::Unmatched = resolution
+        && let Some(why) = model.events.graph.lost_code.may_hold_the_name()
+    {
+        human = Some(format!(
+            "{kind}: table {selector:?} matched no table; {why}\n"
+        ));
+        extra.insert("notReadWhole".into(), why.into());
+    }
     selector_failure_doc_with(
         kind,
-        selector_field,
+        "table",
         selector,
         resolution,
         deps,
         alsem_ver,
         deterministic,
-        serde_json::Map::new(),
-        None,
+        extra,
+        human,
     )
 }
 
@@ -2682,11 +2692,11 @@ fn render_query_touches_body(
     let table = match resolve_table_selector(substrate.resolved(), table_selector) {
         Resolution::Resolved(t) => t,
         other => {
-            return selector_failure_doc(
+            return table_failure_doc(
                 "query.touches",
-                "table",
                 table_selector,
                 &other,
+                substrate.resolved(),
                 deps,
                 alsem_ver,
                 deterministic,
@@ -7106,11 +7116,11 @@ fn render_field_touches(
             };
         }
         other => {
-            return selector_failure_doc(
+            return table_failure_doc(
                 KIND,
-                "table",
                 ask.table,
                 &other,
+                model,
                 deps,
                 alsem_ver,
                 deterministic,
@@ -7141,7 +7151,7 @@ fn render_field_touches(
             } else {
                 Resolution::Ambiguous(candidates)
             };
-            return selector_failure_doc(
+            return selector_failure_doc_with(
                 KIND,
                 "field",
                 ask.field,
@@ -7149,6 +7159,8 @@ fn render_field_touches(
                 deps,
                 alsem_ver,
                 deterministic,
+                serde_json::Map::new(),
+                None,
             );
         }
     };

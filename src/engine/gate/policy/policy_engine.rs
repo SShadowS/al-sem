@@ -381,6 +381,7 @@ pub fn run_policy_engine(model: &PolicyModel, policy: &PolicyDoc) -> RunOutput {
             routines_passed: 0,
             findings_emitted: 0,
             errors: None,
+            not_judged: Vec::new(),
         };
         let coverage_gate = pick_coverage(rule, policy);
         let unknown_policy = pick_unknown(rule, policy);

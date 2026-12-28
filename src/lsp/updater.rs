@@ -131,9 +131,9 @@ use rayon::prelude::*;
 
 use crate::lsp::def_surface::{DefSurface, def_surface_fingerprint};
 use crate::lsp::snapshot::{
-    DeclEntry, LspEdge, LspSnapshot, ParsedFileEntry, build_decl_by_id, build_decl_multiplicity,
-    build_incoming, debug_assert_same_dep_links, decl_wins, edge_targets, push_edge_targets,
-    recompute_file, split_event_links,
+    DeclEntry, LspEdge, LspSnapshot, ParsedFileEntry, a_header_is_cut, build_decl_by_id,
+    build_decl_multiplicity, build_incoming, debug_assert_same_dep_links, decl_wins, edge_targets,
+    push_edge_targets, recompute_file, split_event_links,
 };
 use crate::program::assemble_program_graph;
 use crate::program::dep_cache::DepCache;
@@ -896,6 +896,7 @@ impl Updater {
             ),
             dependencies: Arc::clone(&cur.expression_callers.dependencies),
         });
+        let cut_header = a_header_is_cut(&parsed_files);
 
         LspSnapshot {
             generation: cur.generation + 1,
@@ -909,6 +910,7 @@ impl Updater {
             ws_incoming: incoming,
             ws_publisher_fanout: publisher_fanout,
             expression_callers,
+            cut_header,
             decls_by_file,
             decl_by_id,
             // Dependency source cannot change at rung 2 (it reuses the
@@ -1285,6 +1287,8 @@ fn apply_rung1_core(
         affected_ids,
     };
 
+    // Not forwarded: an object that is not read changes no definition surface.
+    let cut_header = a_header_is_cut(&parsed_files);
     let snapshot = LspSnapshot {
         generation: cur.generation + 1,
         graph: Arc::clone(&cur.graph),
@@ -1297,6 +1301,7 @@ fn apply_rung1_core(
         ws_incoming: incoming,
         ws_publisher_fanout: publisher_fanout,
         expression_callers: Arc::clone(&cur.expression_callers),
+        cut_header,
         decls_by_file,
         decl_by_id,
         // Rung 1 touches ONLY workspace files — dependency source is

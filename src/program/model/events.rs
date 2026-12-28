@@ -148,6 +148,25 @@ impl LostCode {
         crate::snapshot::parse::name_recovered(&self.files)
     }
 
+    /// ENG-1237: `App::src/a.al:12`, one per file, where `#if` cuts the header of an object that is
+    /// therefore not read; of the app named `app` only, when given.
+    pub(crate) fn cut_headers(&self, app: Option<&str>) -> Vec<String> {
+        (self.files.iter())
+            .filter(|f| app.is_none_or(|a| f.path.split("::").next() == Some(a)))
+            .filter_map(|f| Some(format!("{}:{}", f.path, f.cut_header?)))
+            .collect()
+    }
+
+    /// What an answer adds to "no such name" (ENG-1237); `None` when nothing was lost.
+    pub(crate) fn may_hold_the_name(&self) -> Option<String> {
+        self.named().map(|files| {
+            format!(
+                "the name may be declared in source that could not be read whole (a parse error, or \
+                 an object header with `#if`): {files}"
+            )
+        })
+    }
+
     pub(crate) fn of(ctx: &crate::program::resolve::full::ProgramContext) -> Self {
         let files = ctx.lost_files();
         if files.is_empty() {

@@ -140,6 +140,7 @@ pub fn detect_d70(
             .or_insert((t.id.as_str(), t.name.as_str()));
     }
 
+    let unread = !(ctx.event_graph.lost_code.cut_headers(None)).is_empty();
     let mut findings: Vec<Finding> = Vec::new();
     let mut candidates = 0usize;
     let mut skipped_parse_incomplete = 0u64;
@@ -189,9 +190,15 @@ pub fn detect_d70(
                 }
                 None => (
                     format!(
-                        "{} uses object id {id}: object id {id} is not in the workspace or its \
+                        "{} uses object id {id}: object id {id} is not {} the workspace or its \
                          dependencies.",
-                        routine.name
+                        routine.name,
+                        // ENG-1237: an object that is not read may have it.
+                        if unread {
+                            "among the objects that al-sem read in"
+                        } else {
+                            "in"
+                        }
                     ),
                     format!(
                         "Check the id, and name the object with {keyword}::\"<name>\" so the \

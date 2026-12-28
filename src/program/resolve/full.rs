@@ -7392,6 +7392,8 @@ pub struct FileWithoutObject {
     pub rel: String,
     /// `ParseStatus::Recovered`: the parser met a syntax error.
     pub parse_failed: bool,
+    /// [`al_syntax::ir::Recovery::cut_header`].
+    pub cut_header: Option<u32>,
 }
 
 impl FreshCoverage {
@@ -7944,6 +7946,7 @@ pub fn reduce_fresh_coverage(
         .map(|f| FileWithoutObject {
             rel: f.virtual_path.clone(),
             parse_failed: f.file.parse_status == al_syntax::ir::ParseStatus::Recovered,
+            cut_header: f.file.recovery.and_then(|r| r.cut_header),
         })
         .collect();
     files_without_object.sort_by(|a, b| a.rel.cmp(&b.rel));

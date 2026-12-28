@@ -1616,11 +1616,12 @@ fn what_only_one_base_has_is_unknown_in_the_shared_body() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// Two spellings of a split header that alc compiles and the grammar gives as an ERROR today: only the
-/// last base is read, and the code the parser lost leaves the other one open. Asserted is "not `no`",
-/// not the answer: once the grammar reads both bases, today's `yes` and `unknown` may change places.
+/// Two more spellings of a split header that alc compiles. With only the base in arms the extension
+/// is not read (ENG-1237); a whole header per `#if` is an ERROR, and only the last base is read. The
+/// code that is lost leaves the rest open. Asserted for both is "not `no`", not the answer: an
+/// engine that reads both bases may say `yes`.
 #[test]
-fn a_split_header_the_grammar_cannot_read_rules_nothing_out() {
+fn the_other_spellings_of_a_split_header_rule_nothing_out() {
     const HEADER: &str = r#"tableextension 50110 "E" extends"#;
     let inline = |a: &str, b: &str, body: &str| {
         format!("{HEADER}\n#if A\n\"{a}\"\n#else\n\"{b}\"\n#endif\n{body}\n")
@@ -1650,7 +1651,6 @@ fn a_split_header_the_grammar_cannot_read_rules_nothing_out() {
     // What the body takes from the base, whichever arm has it.
     for statement in ["if Foo then;", "Rec.FindFirst(7);", "if PL.Insert then;"] {
         for (a, b) in [("T4", "T2"), ("T2", "T4")] {
-            ask(inline(a, b, &doing(statement)), "E::W");
             ask(two_ifs(a, b, &doing(statement)), "E::W");
         }
     }

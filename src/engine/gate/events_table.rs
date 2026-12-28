@@ -83,7 +83,8 @@ impl Job for EventsTableJob<'_> {
         let doc: Result<(String, u8), String> = if self.req.census {
             Ok((census(inv).to_string() + "\n", 0))
         } else {
-            Ok(report(inv, &self.req, &deps, &names))
+            let lost = &model.events.graph.lost_code;
+            Ok(report(inv, lost, &self.req, &deps, &names))
         };
         Ok(SideDoc::new(doc))
     }
@@ -771,6 +772,7 @@ impl ConditionalGroup {
 
 fn report(
     inv: &TableEventInventory,
+    lost: &crate::program::model::events::LostCode,
     req: &EventsTableRequest<'_>,
     deps: &crate::program::resolve::full::LoadedDependencies,
     n: &Names,
@@ -785,7 +787,11 @@ fn report(
         let found = select(inv, sel);
         let t = match found.as_slice() {
             [] => {
-                diagnostics.push(format!("no table '{sel}' in the loaded apps"));
+                let mut said = format!("no table '{sel}' in the loaded apps");
+                if let Some(why) = lost.may_hold_the_name() {
+                    said = format!("{said}; {why}");
+                }
+                diagnostics.push(said);
                 continue;
             }
             [t] => *t,
