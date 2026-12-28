@@ -40,16 +40,17 @@ A base binary is built from `git archive REV` and cached by commit and build inp
 under `${ALSEM_SPEED_CACHE:-~/.cache/al-sem/cdo-speed}/bin/<sha>-g<grammar commit>-r<compilers>/`
 (TLS-198: the compilers are `rustc -vV`, `cargo -V` and `cc --version` as the build
 resolves them), so each master commit is built once per machine, whatever worktree asks
-for it; the grammar is read from a read-only snapshot of its commit (`grammar/<rev12>/`),
+for it; the grammar is read from a read-only snapshot of its commit (`grammar/<rev>/`),
 and each compilers identity builds in its own target folder (`build/target-r<compilers>/`:
 cargo does not rebuild C code when `cc` changes).
 TLS-357: each side (base, head, the working tree) builds with the grammar ITS OWN tree
 names, so a base and a head on two grammars both build: the commit in its
-CACHE_VERSION_GRAMMAR stamp (src/engine/gate/cache_prune.rs), found in the grammar clone's
-objects (TREE_SITTER_AL_PATH, else the main checkout's tree-sitter-al; its HEAD and files
+tree-sitter-al.commit (TLS-512; a tree from before that file: in its CACHE_VERSION_GRAMMAR
+stamp, src/engine/gate/cache_prune.rs), found in the grammar clone's objects
+(TREE_SITTER_AL_PATH, else the main checkout's tree-sitter-al; its HEAD and files
 play no part) as exactly one commit, whose src/node-types.json must hash to the side's
-crates/al-syntax/src/raw/generated/node-types.sha256. Any doubt (no stamp or two, a stamp
-with no commit, a commit the clone lacks or that is ambiguous, another hash) refuses
+crates/al-syntax/src/raw/generated/node-types.sha256. Any doubt (a file or a stamp with no
+commit, no file and not one stamp, a commit the clone lacks or that is ambiguous, another hash) refuses
 (exit 2), naming the side and the hash. A build
 with more inputs (a build override such as RUSTFLAGS or CARGO_PROFILE_*, set even to "",
 a Cargo config file in `$CARGO_HOME` or above the build folder, a rustup directory
@@ -2335,9 +2336,11 @@ def grammar_clone(repo):
         "..", "tree-sitter-al"))
 
 
-# ⟨TLS-357⟩ Where a revision names its grammar: the commit in its CACHE_VERSION_GRAMMAR
-# stamp (`...-<hex>-native`, the grammar-upgrade skill sets it) and the sha256 of that
-# commit's `src/node-types.json` in the sidecar (al-syntax's build.rs checks the same).
+# ⟨TLS-357, TLS-512⟩ Where a revision names its grammar: the commit in `tree-sitter-al.commit`
+# (a revision from before that file: the one in its CACHE_VERSION_GRAMMAR stamp,
+# `...-<hex>-native`), and the sha256 of that commit's `src/node-types.json` in the sidecar
+# (al-syntax's build.rs checks the same).
+GRAMMAR_PIN = "tree-sitter-al.commit"
 GRAMMAR_STAMP = "src/engine/gate/cache_prune.rs"
 GRAMMAR_SIDECAR = "crates/al-syntax/src/raw/generated/node-types.sha256"
 # ⟨TLS-360⟩ The item itself, matched in the file with its comments blanked
@@ -2397,10 +2400,11 @@ def rust_code_only(text):
 
 def revision_grammar(repo, rev, side):
     """⟨TLS-357⟩ The full grammar commit revision `rev` names (`None`: the working tree,
-    its files read from disk), derived and checked twice, never chosen: (1) the one
-    CACHE_VERSION_GRAMMAR stamp's commit and the one sha256 in the sidecar, from that
-    revision's own tree; (2) that commit resolved in the grammar clone's objects
-    (`grammar_clone`), exactly one commit; (3) the sha256 of its `src/node-types.json`
+    its files read from disk), derived and checked twice, never chosen: (1) the commit in
+    `tree-sitter-al.commit` (without that file, the one CACHE_VERSION_GRAMMAR stamp's; a
+    stamp that names another commit than the file is refused) and
+    the one sha256 in the sidecar, from that revision's own tree; (2) that commit resolved in
+    the grammar clone's objects (`grammar_clone`), exactly one commit; (3) the sha256 of its `src/node-types.json`
     equal to the sidecar's. Any doubt refuses (exit 2), naming `side`, the revision and
     the hash, and what to do. Each side of a run is built from a snapshot of its own
     grammar (`grammar_snapshot`), so a base and a head on two grammars both build."""
@@ -2412,22 +2416,43 @@ def revision_grammar(repo, rev, side):
             try:
                 with open(os.path.join(repo, path)) as f:
                     return f.read()
+            except FileNotFoundError:
+                return None
             except (OSError, UnicodeDecodeError):
                 return ""
         r = subprocess.run(["git", "-C", repo, "show", f"{rev}:{path}"], capture_output=True,
                            text=True, errors="replace")
-        return r.stdout if r.returncode == 0 else ""
+        if r.returncode == 0:
+            return r.stdout
+        # Not there, or not readable? Only the first may fall back to the stamp.
+        ls = subprocess.run(["git", "-C", repo, "ls-tree", "--full-tree", "--name-only", rev,
+                             "--", path], capture_output=True, text=True)
+        if ls.returncode != 0 or ls.stdout:
+            refuse(f"{where}: git cannot read {path}: {(ls.stderr or r.stderr).strip()}")
+        return None
 
-    stamps = STAMP_ITEM.findall(rust_code_only(read(GRAMMAR_STAMP)))
-    if len(stamps) != 1:
-        refuse(f"{where} has {len(stamps)} CACHE_VERSION_GRAMMAR stamps in {GRAMMAR_STAMP}, "
-               "one expected: fix the stamp (the grammar-upgrade skill, step 4)")
-    named = re.fullmatch(r".*-([0-9a-f]{7,40})-native", stamps[0])
-    if not named:
-        refuse(f"{where}: its stamp {stamps[0]!r} names no grammar commit (a revision from "
-               "before the stamp carried one): time it against a revision that names one")
+    pin = read(GRAMMAR_PIN)
+    # None in a tree whose engine makes the stamp from the file.
+    stamps = STAMP_ITEM.findall(rust_code_only(read(GRAMMAR_STAMP) or ""))
+    if pin is not None:
+        named = re.fullmatch(r"([0-9a-f]{40})\r?\n?", pin)
+        if not named:
+            refuse(f"{where}: {GRAMMAR_PIN} does not hold one commit of 40 hex digits: fix it")
+        for stamp in stamps:
+            of = re.fullmatch(r".*-([0-9a-f]{7,40})-native", stamp)
+            if not of or not named.group(1).startswith(of.group(1)):
+                refuse(f"{where}: {GRAMMAR_PIN} names {named.group(1)}, but the stamp in "
+                       f"{GRAMMAR_STAMP} is {stamp!r}: make them name one commit")
+    else:
+        if len(stamps) != 1:
+            refuse(f"{where} has no {GRAMMAR_PIN}, and {len(stamps)} CACHE_VERSION_GRAMMAR stamps "
+                   f"in {GRAMMAR_STAMP}, one expected: it names no grammar")
+        named = re.fullmatch(r".*-([0-9a-f]{7,40})-native", stamps[0])
+        if not named:
+            refuse(f"{where}: its stamp {stamps[0]!r} names no grammar commit (a revision from "
+                   "before the stamp carried one): time it against a revision that names one")
     named = named.group(1)
-    sidecar = re.fullmatch(r"([0-9a-f]{64})\n?", read(GRAMMAR_SIDECAR))
+    sidecar = re.fullmatch(r"([0-9a-f]{64})\n?", read(GRAMMAR_SIDECAR) or "")
     if not sidecar:
         refuse(f"{where}: {GRAMMAR_SIDECAR} holds no one sha256 line: fix the sidecar")
     if subprocess.run(["git", "-C", clone, "rev-parse", "--git-dir"],
@@ -2441,7 +2466,7 @@ def revision_grammar(repo, rev, side):
         text=True).stdout.strip() == "commit"]
     if len(commits) > 1:
         refuse(f"{where} names grammar {named}, which is ambiguous in {clone} "
-               f"({len(commits)} commits): name the commit in full in the stamp")
+               f"({len(commits)} commits): name the commit in full")
     if not commits:
         refuse(f"{where} names grammar {named}, which {clone} does not have: fetch the "
                "grammar clone")
@@ -2450,7 +2475,8 @@ def revision_grammar(repo, rev, side):
     have = hashlib.sha256(nt.stdout).hexdigest() if nt.returncode == 0 else "none"
     if have != sidecar.group(1):
         refuse(f"{where} names grammar {commits[0][:12]}, whose src/node-types.json hashes "
-               f"{have}, but its sidecar says {sidecar.group(1)}: fix the stamp or the sidecar")
+               f"{have}, but its sidecar says {sidecar.group(1)}: fix "
+               f"{'the stamp' if pin is None else GRAMMAR_PIN} or the sidecar")
     return commits[0]
 
 
@@ -3197,7 +3223,7 @@ def _build_inputs_key(repo, sha):
 
 
 def grammar_snapshot(root, grammar, rev, read_only=True):
-    """⟨TLS-198⟩ `<root>/grammar/<rev12>/`: `git archive` of the grammar clone's
+    """⟨TLS-198⟩ `<root>/grammar/<rev>/`: `git archive` of the grammar clone's
     commit `rev`, made once (extracted beside it, then renamed into place) and never
     changed. ⟨TLS-357⟩ Every build reads it, not the live clone, so the binary comes from
     exactly `rev` whatever happens to the clone during the build (a change and its
@@ -3205,7 +3231,7 @@ def grammar_snapshot(root, grammar, rev, read_only=True):
     grammar's C code is not compiled again each run. Called under the cache lock.
     Made read-only (every file and folder) before the rename, so "never changed" is
     enforced (review r2, Fable); a prune must give write access back first (TLS-216)."""
-    snap = os.path.join(root, "grammar", rev[:12])
+    snap = os.path.join(root, "grammar", rev)
     if os.path.lexists(snap):
         # ⟨TLS-357, sol #2⟩ Checked on every use: a real folder whose node-types equal the
         # commit's (which `revision_grammar` checked against the side's sidecar).
@@ -3235,6 +3261,9 @@ def grammar_snapshot(root, grammar, rev, read_only=True):
                                   f"(tar exit {untar.returncode})")
         if archive.wait() != 0:
             raise SystemExit(f"cdo-speed: git archive of the grammar {rev} failed")
+        # ⟨TLS-512⟩ An export has no git to ask: the build reads its commit here.
+        with open(os.path.join(tmp, GRAMMAR_PIN), "w") as f:
+            f.write(rev + "\n")
         for d, _, files in os.walk(tmp, topdown=False) if read_only else ():
             for p in [os.path.join(d, n) for n in files] + [d]:
                 if not os.path.islink(p):
