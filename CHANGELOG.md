@@ -284,6 +284,49 @@ line says so where it was not asked, or where it answered right.
 - One that is `local` in one build and `internal` in the other can count as callable from other apps. The answer is then
   `unknown` where one that is always `internal` can get `no` (ENG-1178).
 
+### Changed (ENG-1237: grammar tree-sitter-al `main` at `8abd83e3`, package still v5.4.0)
+
+- The grammar now parses an object whose header has only a part in `#if`: the name, the number and the name, `extends`
+  with its base, or just the base. It also parses headers in `#if` that each open the body with their own `{`
+  (tree-sitter-al PR 58). Before, each was a parse error.
+- **Known limit: al-sem does not read an object whose header is cut like that (ENG-1201).** The other objects of the
+  file are read as before. With the whole header in each branch, before one `{`, the object is read as it always was. While a
+  workspace or a dependency has an object that is not read:
+  - `analyze`, `prove`, `digest`, `fingerprint`, `diff`, `policy check`, `events fanout` and `events chains` warn once per
+    file, with the line and the reason. The other commands name the file where they say that an answer is not
+    definite. The exit code stays.
+  - Nothing is reported in the object. `prove` answers `unknown` where the object could change the answer, so one such
+    header can turn many a firm `no` into `unknown`. Some answers that were `yes` are `unknown` now.
+  - No procedure outside it is called unused in the editor or by `--analyze`, unless it is `local` and no event
+    subscriber. d12 (an integration event without subscribers) says nothing. `alsem tests` says that its selection is incomplete.
+  - `policy check` counts no routine as passed. It lists each rule under "Not judged" (`notJudged` in JSON, a
+    notification in SARIF). It still reports violations; one of a rule with `requires` can be wrong (see below).
+  - `diff` does not report an object as removed or added when the other side has such a header. A note,
+    `objects-not-comparable`, names the objects. In that case `diff` also reports, for the whole app, no changed effects
+    (capabilities), no changed permissions, no added or removed table fields and no changed table keys, because they may
+    come from the object that is not read. `--fail-on` does not judge any of this. `diff --raises` lists such an entry point as
+    `entry-not-known`. A saved snapshot lists the headers as `cutHeaders`; one saved by an older alsem has no such list.
+  - `impact --base` does not call a routine deleted or added when it may be in such an object, and does not compare what
+    a routine does when an object is on one side only. The counts say for how many routines this is not known
+    (`behavior.notKnown` in JSON; such a row under `deleted` has `notKnown`).
+  - **WRONG: `prove` can say `yes` where `unknown` is right** when three things meet: the header is cut and has the same
+    name in both branches, a dependency has an object of the same kind and name, and code uses that name. Then al-sem
+    takes the name for the dependency's object, in `explain`, `digest` and `impact` too (ENG-1269).
+  - **WRONG: `prove` can also say `yes` where `unknown` is right** when an extension is not read and has a procedure of
+    the same name as the object it extends, with other parameters. Then al-sem does not know the extension's
+    procedure and can take a call for the other one (ENG-1269).
+  - **WRONG: `policy check` can say that a rule with `requires` is violated where "not known" is right.** While an object
+    is not read, al-sem does not count the checks that callers make before the write (ENG-1259).
+- `explain --field` says that a writer is not known, no longer that there is none, when some source was not read whole.
+- When you ask for a table or a routine that al-sem doesn't find, and some file could not be read whole, the error now
+  says so and names the file: the name may be declared there. JSON answers of `explain`, `digest`, `query` and
+  `fingerprint` have it as `notReadWhole`.
+  The longer note beside a partial answer no longer blames only a parse error: it reads "source not read whole at ...".
+- When an `#if` around an object rules out the first branch of its header, the name, number and base now come from a
+  branch that some build has. Before, al-sem took them from the first, so `prove` could say `yes` for a name or a
+  base that no build has. This holds for a header that stands in `#if` as a whole, too.
+- `PACK_SCHEMA` goes from 42 to 44 (43 is ENG-1243's), the IR cache's format to 19 and `impact`'s base cache to 14.
+
 ### Fixed (ENG-452: a wrong `yes` for a subscriber of an isolated event)
 
 - `alsem prove <routine> callers-have-pending-writes`, and the callers part of `alsem explain`, said `yes` for a

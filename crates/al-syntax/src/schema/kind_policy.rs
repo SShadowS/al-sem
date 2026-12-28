@@ -42,6 +42,7 @@ pub fn preproc_role(k: RawKind) -> Option<PreprocRole> {
         | RawKind::PreprocConditionalArguments
         | RawKind::PreprocConditionalArrayDimensions
         | RawKind::PreprocConditionalAttributeArgs
+        | RawKind::PreprocConditionalBaseClause
         | RawKind::PreprocConditionalBaseObject
         | RawKind::PreprocConditionalCaptionSubfields
         | RawKind::PreprocConditionalCase
@@ -68,6 +69,8 @@ pub fn preproc_role(k: RawKind) -> Option<PreprocRole> {
         | RawKind::PreprocConditionalMoveElements
         | RawKind::PreprocConditionalNamespacePairs
         | RawKind::PreprocConditionalObject
+        | RawKind::PreprocConditionalObjectIdName
+        | RawKind::PreprocConditionalObjectName
         | RawKind::PreprocConditionalOperand
         | RawKind::PreprocConditionalOptionMembers
         | RawKind::PreprocConditionalOrderByFields
@@ -381,8 +384,13 @@ pub fn class_of(k: RawKind) -> Class {
         // brackets are cut by `#if`; the lowerer owns descent (GRM-06).
         | RawKind::PreprocSplitAttribute
         // main 6b5504fc (still package v5.4.0, tree-sitter-al PR 57): an extension's base
-        // name alone chosen by `#if`; not read yet (ENG-1211, `lower/unread_shapes.rs`).
+        // name alone chosen by `#if` (ENG-1211, `lower/unread_shapes.rs`).
         | RawKind::PreprocConditionalBaseObject
+        // main 8abd83e3 (still package v5.4.0, tree-sitter-al PR 58): a header's name, number
+        // and name, or `extends` with its base, chosen by `#if` (ENG-1237).
+        | RawKind::PreprocConditionalBaseClause
+        | RawKind::PreprocConditionalObjectIdName
+        | RawKind::PreprocConditionalObjectName
         // Later 2026-10 `main` additions (8682cb5f, still package v4.4.1). Structure,
         // not keywords. `chartpart_section` is a page-layout part beside `part`/
         // `systempart` (deferred-work 32); `filter_group` is a parenthesised filter

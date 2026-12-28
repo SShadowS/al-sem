@@ -413,9 +413,24 @@ pub fn compute(base: &Side<'_>, new: &Side<'_>, dependency_note: Option<&str>) -
     let by_new: HashMap<&str, &str> = auto.iter().map(|(o, n)| (n.as_str(), o.as_str())).collect();
     let by_base: HashMap<&str, &str> = auto.iter().map(|(o, n)| (o.as_str(), n.as_str())).collect();
     let renamed: HashMap<String, String> = auto.iter().cloned().collect();
+    // Schema and contract findings: the diff engine over the two contracts.
+    let result = run_diff_engine(
+        &base.contract,
+        &new.contract,
+        &DiffEngineOptions {
+            coverage_policy: CoveragePolicy::Loose,
+            deterministic: true,
+            rename_overlay: None,
+        },
+    );
+    // ENG-1237: some object is on one side only, and may be one that the other side doesn't read.
+    let not_comparable = (result.diagnostics.iter())
+        .any(|d| d.kind == crate::engine::gate::diff::passes::OBJECTS_NOT_COMPARABLE);
     let mut deltas = serde_json::Map::new();
     let mut changed = 0usize;
     let mut paired = 0usize;
+    // The changed, added and deleted routines that an unread object leaves undecided.
+    let mut not_known = 0usize;
     for id in new.roots() {
         let (pairing, base_id) = if base.inventory.contains(&id) {
             (Pairing::Id, Some(id.clone()))
@@ -435,6 +450,13 @@ pub fn compute(base: &Side<'_>, new: &Side<'_>, dependency_note: Option<&str>) -
             )
         };
         let d = match (&pairing, base_id.as_deref()) {
+            (Pairing::Added { .. }, _) if base.may_not_read(&id) => {
+                not_known += 1;
+                json!({
+                    "pairing": "notKnown",
+                    "notComputed": format!("this routine may be in the base too: {}", base.not_read()),
+                })
+            }
             (Pairing::Added { reason }, _) => {
                 json!({"pairing": "added", "reason": reason, "note": "new: its current effects are its whole behavior"})
             }
@@ -444,6 +466,20 @@ pub fn compute(base: &Side<'_>, new: &Side<'_>, dependency_note: Option<&str>) -
                     (Some(bs), Some(ns)) => {
                         let (own, cone) = root_delta_with(bs, ns, &renamed);
                         if !own.is_empty() || !cone.is_empty() {
+                            if not_comparable {
+                                not_known += 1;
+                                let side = if new.cut_headers().is_empty() {
+                                    base
+                                } else {
+                                    new
+                                };
+                                deltas.insert(id, json!({
+                                    "pairing": if pairing == Pairing::Id { "id" } else { "signature" },
+                                    "baseStableId": b,
+                                    "notComputed": format!("a change may come from an object that one side does not have: {}", side.not_read()),
+                                }));
+                                continue;
+                            }
                             changed += 1;
                         }
                         let unreliable = dependency_note.filter(|_| {
@@ -480,25 +516,20 @@ pub fn compute(base: &Side<'_>, new: &Side<'_>, dependency_note: Option<&str>) -
             continue;
         }
         let s = base.summaries.get(&id);
-        deleted.push(json!({
+        let mut row = json!({
             "stableId": id,
             "display": s.map(|s| s.display.clone()),
             "handle": s.map(|s| s.handle.clone()),
             "anchor": s.map(|s| json!({"file": s.file, "line": s.line})),
             "baseCallers": s.map(|s| &s.callers),
             "reason": unpaired_reason(&id, base, new),
-        }));
+        });
+        if new.may_not_read(&id) {
+            not_known += 1;
+            row["notKnown"] = json!(new.not_read());
+        }
+        deleted.push(row);
     }
-    // Schema and contract findings: the diff engine over the two contracts.
-    let result = run_diff_engine(
-        &base.contract,
-        &new.contract,
-        &DiffEngineOptions {
-            coverage_policy: CoveragePolicy::Loose,
-            deterministic: true,
-            rename_overlay: None,
-        },
-    );
     let findings: Vec<Value> = result
         .findings
         .iter()
@@ -514,6 +545,7 @@ pub fn compute(base: &Side<'_>, new: &Side<'_>, dependency_note: Option<&str>) -
         "deltas": deltas,
         "paired": paired,
         "behaviorChanged": changed,
+        "notKnown": not_known,
         "deleted": deleted,
         "schemaChanges": {
             "findings": findings,
@@ -554,6 +586,29 @@ fn unpaired_reason(id: &str, this: &Side<'_>, other: &Side<'_>) -> Option<String
 }
 
 impl Side<'_> {
+    /// ENG-1237: where this side has an object that is not read, because `#if` cuts its header.
+    fn cut_headers(&self) -> Vec<&str> {
+        let at = &self.doc["contract"][crate::engine::l5::snapshot_full::CUT_HEADERS];
+        (at.as_array().into_iter().flatten())
+            .filter_map(Value::as_str)
+            .collect()
+    }
+
+    /// Whether routine `id`, which this side lacks, may be in an object that it does not read: it
+    /// has no routine of `id`'s object.
+    fn may_not_read(&self, id: &str) -> bool {
+        let object = |id: &str| id.split('#').next().map(str::to_string);
+        !self.cut_headers().is_empty()
+            && !(self.inventory.iter()).any(|other| object(other) == object(id))
+    }
+
+    fn not_read(&self) -> String {
+        format!(
+            "`#if` cuts the header of an object at {}, so the object is not read",
+            self.cut_headers().join(", ")
+        )
+    }
+
     /// Routine id → display name, from the contract snapshot's identities.
     fn contract_ids(&self) -> HashMap<String, String> {
         let c = &self.doc["contract"]["identities"];

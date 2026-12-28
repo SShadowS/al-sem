@@ -591,6 +591,8 @@ pub struct NearName {
 pub struct SelectorHints {
     pub nearest: Vec<NearName>,
     pub dependency_only: Vec<(String, String)>,
+    /// ENG-1237: `LostCode::may_hold_the_name`, so that "no such name" is not the whole answer.
+    pub not_read_whole: Option<String>,
 }
 
 /// Levenshtein distance over chars.
@@ -657,6 +659,19 @@ pub(crate) fn selector_hints(
     owners: impl Fn(&str) -> String,
     selector: &str,
 ) -> SelectorHints {
+    let lost = &names.model.events.graph.lost_code;
+    SelectorHints {
+        not_read_whole: lost.may_hold_the_name(),
+        ..near_names(names, owners, selector)
+    }
+}
+
+/// [`selector_hints`]' names.
+fn near_names(
+    names: &crate::engine::l5::routine_rollup::RoutineNames<'_>,
+    owners: impl Fn(&str) -> String,
+    selector: &str,
+) -> SelectorHints {
     use crate::engine::l5::routine_rollup::format_routine;
     let Some((asked, owner)) = asked_name(selector) else {
         return SelectorHints::default();
@@ -698,6 +713,7 @@ pub(crate) fn selector_hints(
             return SelectorHints {
                 nearest: Vec::new(),
                 dependency_only: dep,
+                not_read_whole: None,
             };
         }
     }
@@ -755,6 +771,7 @@ pub(crate) fn selector_hints(
             })
             .collect(),
         dependency_only: Vec::new(),
+        not_read_whole: None,
     }
 }
 
@@ -795,6 +812,7 @@ pub(crate) fn snapshot_selector_hints<'r>(
             })
             .collect(),
         dependency_only: Vec::new(),
+        not_read_whole: None,
     }
 }
 
@@ -814,7 +832,7 @@ pub(crate) fn app_name(apps: &[serde_json::Value], guid: &str) -> String {
 /// The human lines an unmatched selector's hints print (V3 §2.4), after
 /// the failure's first line; `apps` name a dependency app.
 pub(crate) fn hint_lines(h: &SelectorHints, apps: &[serde_json::Value]) -> Vec<String> {
-    let mut out = Vec::new();
+    let mut out: Vec<String> = h.not_read_whole.iter().cloned().collect();
     if !h.dependency_only.is_empty() {
         let each: Vec<String> = h
             .dependency_only
@@ -861,6 +879,9 @@ pub(crate) fn hints_json(h: &SelectorHints) -> serde_json::Map<String, serde_jso
             })
             .collect(),
     );
+    if let Some(why) = &h.not_read_whole {
+        m.insert("notReadWhole".into(), why.as_str().into());
+    }
     if !h.dependency_only.is_empty() {
         m.insert(
             "foundOnlyIn".into(),

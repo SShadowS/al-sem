@@ -719,6 +719,7 @@ fn item16_unresolved_selector_human_message() {
     use al_sem::engine::l5::fingerprint_query::FingerprintQueryDiagnostic;
     let diags = vec![FingerprintQueryDiagnostic::SelectorUnresolved {
         selector: "DoesNotExist".to_string(),
+        not_read_whole: None,
     }];
     assert_eq!(
         format_selector_errors_human(&diags),

@@ -478,6 +478,8 @@ pub struct Recovery {
     /// or an error is in no object's body. Otherwise only what the file's own
     /// objects do is in doubt.
     pub anywhere: bool,
+    /// 1-based line of the first object that is not read because `#if` cuts its header (ENG-1237).
+    pub cut_header: Option<u32>,
 }
 
 /// A syntactic problem the lowerer recorded (recovery node, or an `Unknown` it

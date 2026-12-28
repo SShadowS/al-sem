@@ -963,6 +963,7 @@ mod tests {
         let listed = [crate::program::resolve::full::FileWithoutObject {
             rel: "locked/X.al".to_string(),
             parse_failed: false,
+            cut_header: None,
         }];
         assert!(only_the_walk(compute_workspace_diagnostics(
             &inputs,

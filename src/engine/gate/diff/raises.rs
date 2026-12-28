@@ -302,7 +302,7 @@ fn primary_app(snap: &CborValue) -> Option<String> {
 }
 
 /// `<app>:<Type>:<key>` of a routine id, and its type word.
-fn object_of(routine_id: &str) -> (&str, &str) {
+pub(super) fn object_of(routine_id: &str) -> (&str, &str) {
     let object = routine_id.split('#').next().unwrap_or(routine_id);
     let ty = object.split(':').nth(1).unwrap_or("");
     (object, ty)
@@ -497,6 +497,8 @@ pub enum EntryStatus {
     Removed,
     MissingOld,
     MissingNew,
+    /// ENG-1237: on one side only, and the other has an object that is not read: it may be in it.
+    NotKnown,
 }
 
 impl EntryStatus {
@@ -507,6 +509,7 @@ impl EntryStatus {
             EntryStatus::Removed => "removed",
             EntryStatus::MissingOld => "missing-old",
             EntryStatus::MissingNew => "missing-new",
+            EntryStatus::NotKnown => "not-known",
         }
     }
 
@@ -517,6 +520,7 @@ impl EntryStatus {
             EntryStatus::Removed => "entry-removed",
             EntryStatus::MissingOld => "entry-missing-old",
             EntryStatus::MissingNew => "entry-missing-new",
+            EntryStatus::NotKnown => "entry-not-known",
         }
     }
 
@@ -524,7 +528,7 @@ impl EntryStatus {
     /// raises are new (low, as a gain).
     pub fn severity(self) -> Option<Severity> {
         match self {
-            EntryStatus::Present => None,
+            EntryStatus::Present | EntryStatus::NotKnown => None,
             EntryStatus::Added => Some(Severity::Low),
             EntryStatus::Removed | EntryStatus::MissingOld | EntryStatus::MissingNew => {
                 Some(Severity::Medium)
@@ -791,6 +795,8 @@ struct Cx<'a, 'ix> {
     anchors: HashMap<String, String>,
     /// Each side's root rows as that side spells the id: (id, kinds).
     root_rows: [Vec<(String, Vec<String>)>; 2],
+    /// [`super::passes::not_comparable`].
+    not_comparable: std::collections::BTreeSet<String>,
 }
 
 impl Cx<'_, '_> {
@@ -1017,14 +1023,23 @@ impl Cx<'_, '_> {
                     let found = self.finding(subject, v);
                     // The capabilities pass makes a finding for every one-sided
                     // publish fact; without one the event would vanish silently.
-                    debug_assert!(found.is_some(), "a one-sided raise with no finding: {v}");
-                    if let Some((state, id)) = found {
-                        rows.push(Row {
-                            state,
-                            event: self.event(v),
-                            finding_id: Some(id),
-                        });
-                    }
+                    // ENG-1237: `take_not_comparable` took it, so the change is not known.
+                    let taken = !self.not_comparable.is_empty();
+                    debug_assert!(
+                        found.is_some() || taken,
+                        "a one-sided raise with no finding: {v}"
+                    );
+                    let (state, finding_id) = match found {
+                        Some((state, id)) => (state, Some(id)),
+                        None if !taken => continue,
+                        None if old.contains_key(v) => (RowState::BecameUnknown, None),
+                        None => (RowState::BecameKnown, None),
+                    };
+                    rows.push(Row {
+                        state,
+                        event: self.event(v),
+                        finding_id,
+                    });
                 }
                 let complete = |s: usize| {
                     view.coverage[s]
@@ -1094,6 +1109,7 @@ impl Cx<'_, '_> {
         let mut seen: HashSet<String> = HashSet::new();
         let status_of = |s: &str| match (self.present(0, s), self.present(1, s)) {
             (true, true) => EntryStatus::Present,
+            _ if self.not_comparable.contains(object_of(s).0) => EntryStatus::NotKnown,
             (true, false) => EntryStatus::Removed,
             _ => EntryStatus::Added,
         };
@@ -1240,6 +1256,7 @@ pub fn build_view(
     let cx = Cx {
         findings: raise_findings(result),
         ix,
+        not_comparable: super::passes::not_comparable(ix, [old_snap, new_snap]),
         sides: [SideSnap::of(old_snap), SideSnap::of(new_snap)],
         primary: primary_app(new_snap).or_else(|| primary_app(old_snap)),
         req,
@@ -1406,6 +1423,10 @@ fn render_entry(e: &EntryView, lines: &mut Vec<String>) {
     let indent = " ".repeat(20);
     match e.status {
         EntryStatus::Present => {}
+        EntryStatus::NotKnown => lines.push(format!(
+            "{}on one side only; the other has an object that is not read, because `#if` cuts its header",
+            state(e.status.row())
+        )),
         EntryStatus::Removed => lines.push(format!(
             "{}not on the new side; if it moved, pair it: --entry '{}=<new selector>'",
             state(e.status.row()),

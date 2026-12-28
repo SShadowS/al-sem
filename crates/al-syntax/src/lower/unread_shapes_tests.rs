@@ -131,6 +131,7 @@ fn a_shape_not_read_whole_marks_its_file() {
                     "a data item opened in an `#elif` arm",
                 ]
                 .contains(&what),
+            cut_header: what.starts_with("a base name per arm").then_some(1),
         };
         assert_eq!(f.recovery, Some(lost), "{what}");
     }
@@ -207,14 +208,6 @@ fn no_trigger_in_a_data_item_opened_per_arm_is_read() {
         triggers(&closed),
         [is("X", "T"), is("X", "T"), is("P", "V")]
     );
-}
-
-/// No text of the group is taken for the base's name.
-#[test]
-fn a_base_name_per_arm_names_no_base() {
-    let f = parse("tableextension 50110 E extends\n#if A\n\"T1\"\n#else\n\"T2\"\n#endif\n{\n}\n");
-    assert_eq!(f.objects[0].name, "E");
-    assert_eq!(f.objects[0].extends_target, None);
 }
 
 /// Shapes of the same nodes that are read whole. (2026-12-27: each arm and condition of `is_unread`, and both
