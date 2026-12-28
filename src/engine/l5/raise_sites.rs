@@ -19,10 +19,9 @@ use std::collections::{BTreeSet, HashMap};
 
 use crate::engine::l4::combined_graph::TypedEdge;
 use crate::program::body::features::PCallSite;
-use crate::program::model::calls::{CallEdge, ResolvedCalls};
+use crate::program::model::calls::{CallEdge, CallTarget, ResolvedCalls};
 use crate::program::model::events::EventGraph;
 use crate::program::model::projection::ArmRows;
-use crate::program::model::taxonomy::Resolution;
 use crate::program::model::workspace::ModelRoutine;
 
 /// A call that may raise an event without being bound to its publisher alone.
@@ -62,16 +61,19 @@ pub fn inexact_raise_sites<'a>(
     // (event, caller id, call site, resolution): one per call and event, whichever candidates.
     let mut keys: BTreeSet<(&str, &str, &str, &'static str)> = BTreeSet::new();
     for ce in calls {
-        if ce.resolution == Resolution::Ambiguous {
-            for c in ce.candidates.iter().flatten() {
-                if let Some(ev) = publisher_event_id(c.as_str()) {
-                    keys.insert((
-                        ev,
-                        ce.from.as_str(),
-                        ce.callsite_id.as_str(),
-                        "ambiguous-overload",
-                    ));
-                }
+        let candidates = match &ce.target {
+            CallTarget::OneOf { ids, .. } => ids.as_slice(),
+            // One target is judged by its typed edge (below), and none names no event.
+            CallTarget::One(_) | CallTarget::NotKnown => &[],
+        };
+        for c in candidates {
+            if let Some(ev) = publisher_event_id(c.as_str()) {
+                keys.insert((
+                    ev,
+                    ce.from.as_str(),
+                    ce.callsite_id.as_str(),
+                    "ambiguous-overload",
+                ));
             }
         }
     }
@@ -235,8 +237,11 @@ mod tests {
                 cs,
                 &format!("{cs}/op"),
             );
-            e.resolution = Resolution::Ambiguous;
-            e.candidates = Some(vec!["P1".to_string(), "P2".to_string()]);
+            e.resolution = crate::program::model::taxonomy::Resolution::Ambiguous;
+            e.target = CallTarget::OneOf {
+                ids: vec!["P1".to_string(), "P2".to_string()],
+                why: crate::program::model::calls::OpenChoice::Other,
+            };
             e
         };
         // One call from a held caller, one from a caller this model does not hold.

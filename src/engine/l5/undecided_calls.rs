@@ -17,7 +17,7 @@ use al_syntax::{IdentifierFoldExt, fold_identifier};
 use crate::program::body::features::{PCallSite, PCallee};
 use crate::program::body::node_util::strip_quotes;
 use crate::program::body::scope::unescape_al_identifier;
-use crate::program::model::calls::{CallEdge, ExternalTypeRef, UnknownReason};
+use crate::program::model::calls::{CallEdge, CallTarget, ExternalTypeRef, UnknownReason};
 use crate::program::model::taxonomy::{DispatchKind, Resolution};
 use crate::program::model::workspace::{Model, ModelObject, ModelRoutine};
 use crate::program::node_extract::ObjectRef;
@@ -64,7 +64,10 @@ impl<'a> UndecidedCalls<'a> {
             // call's own.
             Resolution::Unknown(_) => e.dispatch_kind != DispatchKind::ImplicitTrigger,
             // ENG-1222: every procedure it may run may be absent from the build.
-            Resolution::Ambiguous => e.candidates.as_ref().is_none_or(Vec::is_empty),
+            Resolution::Ambiguous => match &e.target {
+                CallTarget::OneOf { ids, .. } => ids.is_empty(),
+                CallTarget::One(_) | CallTarget::NotKnown => true,
+            },
             _ => page_or_report(e).is_some() && !found.contains(e.callsite_id.as_str()),
         });
         let mut undecided: HashMap<&str, Vec<&CallEdge>> = HashMap::new();
@@ -92,7 +95,10 @@ impl<'a> UndecidedCalls<'a> {
             }
         }
         let one_of_several = (model.calls.kept_edges().iter())
-            .flat_map(|e| e.candidates.iter().flatten())
+            .flat_map(|e| match &e.target {
+                CallTarget::OneOf { ids, .. } => ids.as_slice(),
+                CallTarget::One(_) | CallTarget::NotKnown => &[],
+            })
             .map(String::as_str)
             .collect();
         Self {

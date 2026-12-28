@@ -49,6 +49,7 @@ use crate::engine::l5::full_summary::FullRoutineSummary;
 use crate::engine::l5::reverse_call_graph::ReverseCallGraph;
 use crate::program::body::control_flow::{Via, reaching_in, reaching_stmts};
 use crate::program::body::features::{PCFNNode, PCallSite, PTempState, RECEIVER_PARAM_INDEX};
+use crate::program::model::calls::CallTarget;
 use crate::program::model::workspace::ModelRoutine;
 
 /// Every caller's out-edges as `(site, callee)`: the site is the edge's call site,
@@ -65,7 +66,11 @@ pub(crate) use crate::engine::l4::cone_derived::op_may_leave_write_pending;
 /// outside the model (`ExternalTarget`), an unresolved or ambiguous call; or an edge whose
 /// dispatch metadata lists implementations that did not resolve.
 fn is_unknown_alternative(e: &crate::program::model::calls::CallEdge) -> bool {
-    (e.to.is_none() && e.resolution != crate::program::model::taxonomy::Resolution::Builtin)
+    let no_target = match &e.target {
+        CallTarget::One(_) => false,
+        CallTarget::OneOf { .. } | CallTarget::NotKnown => true,
+    };
+    (no_target && e.resolution != crate::program::model::taxonomy::Resolution::Builtin)
         || e.dispatch_meta
             .as_ref()
             .is_some_and(|m| !m.unresolved_impls.is_empty())
@@ -481,7 +486,11 @@ impl UnknownFacts {
             .collect();
         let mut cone_gaps: Vec<u32> = primary
             .iter()
-            .filter(|e| e.to.is_some() && !crate::engine::l4::combined_graph::typed_cone_carries(e))
+            .filter(|e| match &e.target {
+                CallTarget::One(_) => !crate::engine::l4::combined_graph::typed_cone_carries(e),
+                // Its call site is unknown code (`is_unknown_alternative`).
+                CallTarget::OneOf { .. } | CallTarget::NotKnown => false,
+            })
             // Only rows of `routines` (a hand-built model can carry an edge of no row).
             .filter(|e| e.from_ix.get() < routines.len())
             .filter_map(|e| u32::try_from(e.from_ix.get()).ok())
@@ -519,8 +528,10 @@ impl UnknownFacts {
             HashMap<&str, &crate::program::body::features::PCallSite>,
         > = HashMap::new();
         for e in dependency {
-            let Some(to) = e.to.as_deref() else {
-                continue;
+            let to = match &e.target {
+                CallTarget::One(to) => to.as_str(),
+                // Its call site is unknown code (`is_unknown_alternative`).
+                CallTarget::OneOf { .. } | CallTarget::NotKnown => continue,
             };
             let from = e.from_ix.get();
             debug_assert!(from < routines.len(), "an edge of other rows");
@@ -592,7 +603,11 @@ pub(crate) fn unknown_code_sites<'a, 'e>(
     let mut dependency_builtin: HashSet<&str> = HashSet::new();
     for e in dependency {
         *unknown.entry(e.callsite_id.as_str()).or_default() |= is_unknown_alternative(e)
-            || (e.to.is_some() && !crate::engine::l4::combined_graph::typed_cone_carries(e));
+            || match &e.target {
+                CallTarget::One(_) => !crate::engine::l4::combined_graph::typed_cone_carries(e),
+                // Unknown by the line above.
+                CallTarget::OneOf { .. } | CallTarget::NotKnown => false,
+            };
         if e.resolution == crate::program::model::taxonomy::Resolution::Builtin {
             dependency_builtin.insert(e.callsite_id.as_str());
         }
@@ -1732,7 +1747,11 @@ fn handing_call<'a>(
 ) -> Option<crate::engine::l5::closed_world_temp::Call<'a>> {
     Some(crate::engine::l5::closed_world_temp::Call {
         from: &e.from,
-        to: e.to.as_deref()?,
+        to: match &e.target {
+            CallTarget::One(to) => to,
+            // No resolved site: `UnresolvedCalls` holds what it may call.
+            CallTarget::OneOf { .. } | CallTarget::NotKnown => return None,
+        },
         kind: e.dispatch_kind.as_str(),
         callsite_id: Some(&e.callsite_id),
         operation_id: Some(&e.operation_id),
@@ -1771,14 +1790,19 @@ pub(crate) fn always_handed_temporary<'a>(
     };
     // A call with a target among several is no caller of a `local` procedure beside them: no interface
     // reaches one. The edge of an event the platform raises says nothing about the call's own target.
+    let one = |e: &'a crate::program::model::calls::CallEdge| match &e.target {
+        CallTarget::One(to) => Some(to.as_str()),
+        // Not resolved: `unresolved` holds what it may call.
+        CallTarget::OneOf { .. } | CallTarget::NotKnown => None,
+    };
     let resolved: HashSet<&str> = own_edges()
-        .filter(|e| e.to.is_some() && e.dispatch_kind != DispatchKind::PlatformEvent)
+        .filter(|&e| one(e).is_some() && e.dispatch_kind != DispatchKind::PlatformEvent)
         .map(|e| e.callsite_id.as_str())
         .collect();
     // The arms of a caller split by `#if` may pass different records.
     let from_split: HashSet<&str> = own_edges()
         .filter(|e| rows[e.from_ix.get()].body_is_split())
-        .filter_map(|e| e.to.as_deref())
+        .filter_map(one)
         .collect();
     let unresolved = UnresolvedCalls::among(own(), &resolved, &model.calls.platform_sites);
     let unseen = |r: &ModelRoutine| {
@@ -3442,7 +3466,7 @@ mod tests {
         let rows = vec![ws, dep, inner];
         let edge = |ix: u32, from: &str, cs: &str, to: &str, res: Resolution| {
             let mut e = CallEdge::base(RoutineIx(ix), from, cs, "");
-            e.to = Some(to.to_string());
+            e.set_one(to);
             e.dispatch_kind = DispatchKind::Method;
             e.resolution = res;
             e
@@ -3547,7 +3571,7 @@ mod tests {
             cs,
             "",
         );
-        e.to = to.map(str::to_string);
+        to.into_iter().for_each(|to| e.set_one(to));
         e.resolution = res;
         // A kind the typed cone carries: a test that needs another kind sets it.
         e.dispatch_kind = crate::program::model::taxonomy::DispatchKind::Direct;

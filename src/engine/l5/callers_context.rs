@@ -138,6 +138,7 @@ use crate::program::impact_graph::reverse::{
     WalkOptions, WalkScratch, WalkState, config_entries, published_kinds, runs_with, walk_multi,
 };
 use crate::program::impact_graph::sited::{Anchor, Boundary, RECORD_OPS, flag};
+use crate::program::model::calls::CallTarget;
 use crate::program::model::event_param_temp::event_param_names_match;
 use crate::program::model::workspace::{Model, ModelObject, ModelRoutine};
 use crate::program::resolve::background::{Starter, starter_of_site};
@@ -504,8 +505,10 @@ impl<'a> Index<'a> {
             // ENG-835: a routine whose calls the model does not keep (dependency code) has no
             // entry, so this search stops there; the sited-graph search below covers it.
             for e in self.model.calls.kept_edges() {
-                if let Some(to) = e.to.as_deref() {
-                    m.entry(e.from.as_str()).or_default().push(to);
+                match &e.target {
+                    CallTarget::One(to) => m.entry(e.from.as_str()).or_default().push(to),
+                    // This search only finds a place to show; none found leaves the answer as it is.
+                    CallTarget::OneOf { .. } | CallTarget::NotKnown => {}
                 }
             }
             m
@@ -643,20 +646,24 @@ impl<'a> Index<'a> {
             .get_or_init(|| {
                 let mut out: HashMap<&str, Vec<RaisedEvent<'_>>> = HashMap::new();
                 for e in self.model.calls.kept_edges() {
-                    if e.dispatch_kind == crate::program::model::taxonomy::DispatchKind::TableEvent
-                        && let Some(to) = &e.to
+                    if e.dispatch_kind != crate::program::model::taxonomy::DispatchKind::TableEvent
                     {
-                        // An XmlPort import's own insert or modify runs at the import.
-                        let site = crate::program::model::program_calls::dataset_op_callsite(
-                            &e.callsite_id,
-                        )
-                        .unwrap_or(&e.callsite_id);
-                        out.entry(&e.from).or_default().push(RaisedEvent {
-                            site,
-                            to,
-                            event: e.table_event.as_ref(),
-                        });
+                        continue;
                     }
+                    let to = match &e.target {
+                        CallTarget::One(to) => to,
+                        // A table event's edge names its one subscriber.
+                        CallTarget::OneOf { .. } | CallTarget::NotKnown => continue,
+                    };
+                    // An XmlPort import's own insert or modify runs at the import.
+                    let site =
+                        crate::program::model::program_calls::dataset_op_callsite(&e.callsite_id)
+                            .unwrap_or(&e.callsite_id);
+                    out.entry(&e.from).or_default().push(RaisedEvent {
+                        site,
+                        to,
+                        event: e.table_event.as_ref(),
+                    });
                 }
                 out
             })
@@ -2855,17 +2862,19 @@ impl<'a, 'c> Visitor<'a, 'c> {
         let called = calls
             .kept_edges()
             .iter()
+            .filter(|e| e.from == id)
             .filter(|e| {
-                e.from == id
-                    && e.to.as_deref().is_some_and(|to| {
-                        self.cone_write(to).is_some() || self.writes_only_through_arms(to)
-                    })
-            })
-            // A checked run commits what it wrote, or rolls it back (measured, ENG-949).
-            .filter(|e| {
-                let row =
-                    e.to.as_deref()
-                        .and_then(|to| self.ix.by_id.get(to).copied());
+                let to = match &e.target {
+                    CallTarget::One(to) => to.as_str(),
+                    // No write is known at an open call: what `id` reaches is then unknown too, and both
+                    // users of this list ask that first.
+                    CallTarget::OneOf { .. } | CallTarget::NotKnown => return false,
+                };
+                if self.cone_write(to).is_none() && !self.writes_only_through_arms(to) {
+                    return false;
+                }
+                // A checked run commits what it wrote, or rolls it back (measured, ENG-949).
+                let row = self.ix.by_id.get(to).copied();
                 let call = sub.call_sites.iter().find(|c| c.id == e.callsite_id);
                 !call.is_some_and(|c| is_checked_run(c, row))
             })
@@ -3052,10 +3061,10 @@ impl<'a, 'c> Visitor<'a, 'c> {
             let calls = self.ix.model.calls.kept_edges().iter();
             calls
                 .filter(|e| e.from == r.id && statement_site(&e.callsite_id) == target_site)
-                .filter(|e| {
-                    triggers
-                        .iter()
-                        .any(|t| e.to.as_deref() == Some(t.id.as_str()))
+                .filter(|e| match &e.target {
+                    CallTarget::One(to) => triggers.iter().any(|t| *to == t.id),
+                    // Not one of `triggers`: a trigger's edge names the one trigger.
+                    CallTarget::OneOf { .. } | CallTarget::NotKnown => false,
                 })
                 .map(|e| e.callsite_id.as_str())
                 .collect()

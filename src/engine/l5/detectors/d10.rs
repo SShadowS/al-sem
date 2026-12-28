@@ -81,7 +81,7 @@ use crate::engine::l5::registry::{DetectorError, DetectorOutput, DetectorStats, 
 use crate::program::body::features::{
     FieldAccessKind, PAnchor, PCFNNode, PCallSite, PCallee, PLoop, PVarAssignment, PathHint,
 };
-use crate::program::model::calls::CallEdge;
+use crate::program::model::calls::{CallEdge, CallTarget};
 use crate::program::model::taxonomy::DispatchKind;
 use crate::program::model::workspace::{
     Model, ModelRecordOperation, ModelRoutine, ModelTable, table_by_id_preferring_real,
@@ -524,7 +524,11 @@ fn argument_may_change(
         .map_or(&[][..], |v| v.as_slice());
     let targets: Vec<&ModelRoutine> = edges
         .iter()
-        .filter_map(|e| e.to.as_deref().and_then(|to| cx.routines.get(to)).copied())
+        .filter_map(|e| match &e.target {
+            CallTarget::One(to) => cx.routines.get(to.as_str()).copied(),
+            // Then a target is missing below, and the argument may change.
+            CallTarget::OneOf { .. } | CallTarget::NotKnown => None,
+        })
         .collect();
     if !targets.is_empty() && targets.len() == edges.len() {
         // Workspace procedures: their parameter decides (review r2 Opus P3: a non-`var` record
@@ -959,10 +963,10 @@ fn may_reach_instance<'a>(
             if matches!(e.resolution, Resolution::Builtin) {
                 continue;
             }
-            let Some(to) = e.to.as_deref() else {
-                return true;
-            };
-            to
+            match &e.target {
+                CallTarget::One(to) => to.as_str(),
+                CallTarget::OneOf { .. } | CallTarget::NotKnown => return true,
+            }
         } else {
             return false;
         };
@@ -1165,7 +1169,12 @@ fn effect_writes_seen(
     let mut out = BTreeSet::new();
     let edges = cx.effects.get(&(r.id.as_str(), op.id.as_str()));
     for e in edges.into_iter().flatten() {
-        let Some(t) = e.to.as_deref().and_then(|to| cx.routines.get(to)) else {
+        let t = match &e.target {
+            CallTarget::One(to) => cx.routines.get(to.as_str()),
+            // What it runs is then not known (below).
+            CallTarget::OneOf { .. } | CallTarget::NotKnown => None,
+        };
+        let Some(t) = t else {
             unread = unread.or(Some("a trigger or subscriber it runs is not known"));
             continue;
         };

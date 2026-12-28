@@ -215,9 +215,10 @@ impl Visitor<'_, '_> {
         // Without the last call's parentheses that call may be none of these.
         o.record_variable_name.ends_with(')')
             && edges.peek().is_some()
-            && edges.all(|e| {
-                let to = e.to.as_deref().and_then(|to| self.ix.by_id.get(to));
-                to.is_some_and(|f| stored(f))
+            && edges.all(|e| match &e.target {
+                CallTarget::One(to) => self.ix.by_id.get(to.as_str()).is_some_and(|f| stored(f)),
+                // Which function hands the record back is not known.
+                CallTarget::OneOf { .. } | CallTarget::NotKnown => false,
             })
     }
 

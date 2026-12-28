@@ -30,6 +30,7 @@ use crate::engine::l4::operation_index::{IndexScope, OperationIndex, OwnerLookup
 use crate::engine::l5::digest_cli::{DigestEffectFull, DigestEntryFull};
 use crate::engine::l5::rollup::{CallerReason, PhysicalReason, WriteClass, classify_detail};
 use crate::engine::line_base::shown;
+use crate::program::model::calls::CallTarget;
 use crate::program::model::declaring::DeclaringRows;
 use crate::program::model::role::Role;
 use crate::program::model::workspace::{Model, ModelRoutine};
@@ -1109,7 +1110,11 @@ impl<'m> RollupCx<'m> {
                 .collect();
             let mut m = TableEventIndex::new();
             for e in self.model.calls.kept_edges() {
-                let Some(to) = e.to.as_deref() else { continue };
+                let to = match &e.target {
+                    CallTarget::One(to) => to.as_str(),
+                    // A trigger's or subscriber's edge, the only ones read here, names the one it runs.
+                    CallTarget::OneOf { .. } | CallTarget::NotKnown => continue,
+                };
                 match e.dispatch_kind {
                     DispatchKind::ImplicitTrigger => {
                         let name = names.get(to).copied().unwrap_or(to);

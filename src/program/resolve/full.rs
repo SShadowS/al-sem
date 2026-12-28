@@ -9666,7 +9666,7 @@ report 50805 RX
                 .collect();
             assert_eq!(undecided.len(), 1, "{caller}: one undecided edge");
             let e = undecided[0];
-            assert_eq!(e.to, None, "{caller}: to-less");
+            assert_eq!(e.one(), None, "{caller}: to-less");
             assert_ne!(
                 e.dispatch_kind,
                 DispatchKind::Dynamic,
@@ -13326,7 +13326,7 @@ codeunit 50130 "H Test"
                     .kept_edges()
                     .iter()
                     .filter(|e| e.dispatch_kind == kind && e.from_ix.get() == ri)
-                    .filter_map(|e| e.to.as_deref())
+                    .filter_map(|e| e.one())
                     .filter_map(|t| routines.iter().find(|x| x.id == t))
                     .map(|x| x.name.clone())
                     .collect();
@@ -13468,7 +13468,7 @@ codeunit 50130 "H Test"
                 let mut params: Vec<usize> = handler_edges
                     .iter()
                     .filter(|e| e.from_ix.get() == ri)
-                    .filter_map(|e| e.to.as_deref())
+                    .filter_map(|e| e.one())
                     .filter_map(|t| routines.iter().find(|x| x.id == t))
                     .map(|x| x.parameters.len())
                     .collect();
@@ -13743,14 +13743,14 @@ codeunit 50155 "PT Calls"
             let edges = of(caller);
             let to_part: Vec<_> = edges
                 .iter()
-                .filter(|e| e.to.as_deref() == Some(part_open.as_str()))
+                .filter(|e| e.one() == Some(part_open.as_str()))
                 .collect();
             assert_eq!(to_part.len(), 1, "{caller}: {edges:#?}");
             assert_eq!(to_part[0].fires, None, "{caller}: a plain part runs");
             for a in &amb {
                 let e = edges
                     .iter()
-                    .find(|e| e.to.as_deref() == Some(a.as_str()))
+                    .find(|e| e.one() == Some(a.as_str()))
                     .unwrap_or_else(|| panic!("{caller} -> {a}: {edges:#?}"));
                 assert_eq!(
                     e.fires,
@@ -13762,7 +13762,7 @@ codeunit 50155 "PT Calls"
             assert!(
                 edges
                     .iter()
-                    .any(|e| e.to.is_none() && e.external_type_ref.is_some()),
+                    .any(|e| e.one().is_none() && e.external_type_ref.is_some()),
                 "{caller}: the host run kept: {edges:#?}"
             );
         }
@@ -13770,7 +13770,7 @@ codeunit 50155 "PT Calls"
         assert_eq!(
             lookup
                 .iter()
-                .filter(|e| e.to.as_deref() == Some(part_open.as_str()))
+                .filter(|e| e.one() == Some(part_open.as_str()))
                 .count(),
             1,
             "the lookup page's part: {lookup:#?}"

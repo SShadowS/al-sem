@@ -42,6 +42,7 @@ use crate::engine::l5::global_writes::{self, NotFollowed, StoredWrite};
 use crate::engine::l5::unresolved_cone::UnresolvedConeItem;
 use crate::engine::line_base::{shown, shown_opt};
 use crate::engine::session::{Cell, prove_plan};
+use crate::program::model::calls::CallTarget;
 use al_syntax::IdentifierFoldExt;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -1789,8 +1790,10 @@ pub(crate) fn resolve_caller_dependent_writes(
     // leaves the write caller-dependent (an `unknown`, never a `no`).
     let mut callers_of: HashMap<&str, Vec<&str>> = HashMap::new();
     for e in model.calls.kept_edges() {
-        if let Some(to) = e.to.as_deref() {
-            callers_of.entry(to).or_default().push(e.from.as_str());
+        match &e.target {
+            CallTarget::One(to) => (callers_of.entry(to.as_str()).or_default()).push(&e.from),
+            // A missed caller: see above.
+            CallTarget::OneOf { .. } | CallTarget::NotKnown => {}
         }
     }
     let mut out = HashMap::new();

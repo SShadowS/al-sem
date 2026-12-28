@@ -283,7 +283,7 @@ fn assert_preconditions(m: &Model) {
                 .kept_edges()
                 .iter()
                 .filter(|e| e.callsite_id == site)
-                .all(|e| e.to.is_none() && e.resolution != Resolution::Builtin),
+                .all(|e| e.one().is_none() && e.resolution != Resolution::Builtin),
             "precondition: {routine}'s {method} has no target and no builtin edge"
         );
     }
@@ -443,7 +443,7 @@ fn cross_rules_variant_reads_a_targetless_gettable_as_unknown() {
     assert!(
         edges_at("CheckV")
             .iter()
-            .all(|e| e.to.is_none() && e.resolution != Resolution::Builtin),
+            .all(|e| e.one().is_none() && e.resolution != Resolution::Builtin),
         "precondition: CheckV's G.GetTable has no target and no builtin edge"
     );
     assert!(
@@ -605,7 +605,7 @@ fn literal_reach_reads_a_mixed_site_from_the_shared_platform_set() {
         .expect("precondition: MidB's Message has a builtin edge")
         .clone();
     let mut targeted = builtin.clone();
-    targeted.to = Some(routine_id(&base.resolved, "MidB"));
+    targeted.set_one(routine_id(&base.resolved, "MidB"));
     targeted.resolution = Resolution::Maybe;
     let calls = std::sync::Arc::make_mut(&mut base.resolved.calls);
     calls.platform_sites = std::sync::Arc::new(PlatformSites::of(
@@ -617,7 +617,7 @@ fn literal_reach_reads_a_mixed_site_from_the_shared_platform_set() {
             && m.calls
                 .kept_edges()
                 .iter()
-                .all(|e| e.callsite_id != site || e.to.is_none()),
+                .all(|e| e.callsite_id != site || e.one().is_none()),
         "precondition: the shared set drops the site; the model's edges give it no target"
     );
     assert!(
@@ -667,7 +667,7 @@ fn platform_sites_drop_a_site_that_also_has_a_target() {
         .expect("precondition: a builtin edge")
         .clone();
     let mut targeted = builtin.clone();
-    targeted.to = Some(routine_id(&m, "MidB"));
+    targeted.set_one(routine_id(&m, "MidB"));
     targeted.resolution = Resolution::Maybe;
     assert!(
         PlatformSites::of([&builtin]).contains(&builtin.callsite_id),

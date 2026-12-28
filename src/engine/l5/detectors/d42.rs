@@ -28,6 +28,7 @@ use crate::engine::l5::detectors::{
 use crate::engine::l5::finding::{Evidence, EvidenceStep, Finding, FixOption, id_list};
 use crate::engine::l5::registry::{DetectorError, DetectorOutput, DetectorStats};
 use crate::program::body::features::PAnchor;
+use crate::program::model::calls::CallTarget;
 use crate::program::model::workspace::{Model, ModelRecordOperation};
 use crate::program::resolve::member_catalog::{MemberCatalogKind, member_builtin};
 
@@ -154,9 +155,10 @@ pub fn detect_d42(
                 Some(e) => e,
                 None => continue,
             };
-            let to = match &edge.to {
-                Some(t) => t,
-                None => continue,
+            let to = match &edge.target {
+                CallTarget::One(t) => t,
+                // `SiteEdges` holds edges with one target only.
+                CallTarget::OneOf { .. } | CallTarget::NotKnown => continue,
             };
             let callee = match ctx.routine_by_id.get(to.as_str()) {
                 Some(c) => *c,

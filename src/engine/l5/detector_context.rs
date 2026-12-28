@@ -47,7 +47,7 @@ use crate::engine::l5::transaction_spans::{
 };
 use crate::engine::perf_trace as pt;
 use crate::program::body::features::PCallSite;
-use crate::program::model::calls::{CallEdge, UpgradedBinding};
+use crate::program::model::calls::{CallEdge, CallTarget, UpgradedBinding};
 use crate::program::model::declaring::DeclaringObjects;
 use crate::program::model::events::{EventGraph, EventSymbol};
 use crate::program::model::projection;
@@ -2727,10 +2727,15 @@ impl SiteEdges {
         let owners = projection::site_owners(&projection::RowsOfId::build(routines), routines);
         let mut first: HashMap<Box<str>, u32> = HashMap::new();
         for (i, ce) in calls.kept_edges().iter().enumerate() {
-            if ce.to.is_some()
-                // ENG-691: a platform event's subscriber shares the builtin's call-site id but is
-                // no callee of the call (and binds none of its arguments).
-                && ce.dispatch_kind != crate::program::model::taxonomy::DispatchKind::PlatformEvent
+            match &ce.target {
+                CallTarget::One(_) => {}
+                // No edge of the index: the site reads as [`SiteEdge::None`], or as the edge of an
+                // interface's other implementer.
+                CallTarget::OneOf { .. } | CallTarget::NotKnown => continue,
+            }
+            // ENG-691: a platform event's subscriber shares the builtin's call-site id but is
+            // no callee of the call (and binds none of its arguments).
+            if ce.dispatch_kind != crate::program::model::taxonomy::DispatchKind::PlatformEvent
                 && owners
                     .get(ce.callsite_id.as_str())
                     .is_none_or(|&o| o == ce.from_ix)
@@ -2820,8 +2825,11 @@ mod tests {
         };
         for e in std::sync::Arc::make_mut(&mut resolved.calls).edges_mut() {
             rekey(&mut e.from);
-            e.to.as_mut().map(rekey);
-            e.candidates.iter_mut().flatten().for_each(rekey);
+            match &mut e.target {
+                CallTarget::One(to) => rekey(to),
+                CallTarget::OneOf { ids, .. } => ids.iter_mut().for_each(rekey),
+                CallTarget::NotKnown => {}
+            }
         }
         let graph = &mut std::sync::Arc::make_mut(&mut resolved.events).graph;
         for e in &mut graph.edges {
@@ -2840,7 +2848,7 @@ mod tests {
     fn the_first_targeted_edge_represents_a_call_site() {
         let mk = |to: Option<&str>| {
             let mut e = CallEdge::base(RoutineIx(0), "caller", "cs1", "op1");
-            e.to = to.map(str::to_string);
+            to.into_iter().for_each(|to| e.set_one(to));
             e
         };
         let calls = crate::program::model::calls::ResolvedCalls::new(
@@ -2853,7 +2861,7 @@ mod tests {
         caller.app_guid = "app".to_string();
         let cs = crate::engine::l5::test_support::call_site("cs1", "X", vec![]);
         assert_eq!(
-            map.get(&caller, &cs).edge().and_then(|e| e.to.as_deref()),
+            map.get(&caller, &cs).edge().and_then(CallEdge::one),
             Some("a")
         );
     }
@@ -2868,7 +2876,7 @@ mod tests {
         use crate::program::model::calls::{CallEdge, ResolvedCalls};
         use crate::program::model::taxonomy::{DispatchKind, Resolution};
         let mut edge = CallEdge::base(RoutineIx(0), "from-r", "distinct-callsite", "distinct-op");
-        edge.to = Some("to-r".to_string());
+        edge.set_one("to-r");
         // Dynamic so the coverage path (`dynamic_dispatch_sites`) shows it too.
         edge.dispatch_kind = DispatchKind::Dynamic;
         edge.resolution = Resolution::Resolved;

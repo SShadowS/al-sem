@@ -19,6 +19,7 @@ use crate::engine::l5::detector_context::DetectorContext;
 use crate::engine::l5::detectors::{PathQuestion, PathStates, before_anchor, walk_paths};
 use crate::engine::record_state::l4_role;
 use crate::program::body::features::{PAnchor, PCFNNode, PCallArgumentBinding, PCallSite, PCallee};
+use crate::program::model::calls::CallTarget;
 use crate::program::model::workspace::{ModelRecordOperation, ModelRoutine};
 
 /// How deep a helper's own helpers are followed.
@@ -241,7 +242,10 @@ impl<'c> Proofs<'c> {
         {
             return None;
         }
-        self.ctx.routine_by_id.get(e.to.as_deref()?).copied()
+        match &e.target {
+            CallTarget::One(to) => self.ctx.routine_by_id.get(to.as_str()).copied(),
+            CallTarget::OneOf { .. } | CallTarget::NotKnown => None,
+        }
     }
 
     /// A call with no target that the resolver did not flag as unresolved: a

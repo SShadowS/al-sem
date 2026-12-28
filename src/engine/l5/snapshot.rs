@@ -52,9 +52,9 @@ use crate::engine::l4::inherited_facts::{
 use crate::fxhash::{FxHashMap, FxHashSet};
 use crate::program::body::features::{PAnchor, PCallSite, PCallee, POperationSite, shared_vocab};
 use crate::program::body::operation_order::{OperationOrder, ScopeFrame, apply_operation_order};
-use crate::program::model::calls::CallEdge;
+use crate::program::model::calls::{CallEdge, CallTarget};
 use crate::program::model::events::{EventGraph, EventSymbol};
-use crate::program::model::taxonomy::{DispatchKind, Resolution};
+use crate::program::model::taxonomy::DispatchKind;
 use crate::program::model::workspace::{Model, ModelRoutine};
 use crate::program::str_pool::SharedStr;
 
@@ -4175,8 +4175,11 @@ fn derive_callsite_resolutions(
             resolved_edges.sort();
             // ENG-1243: with an implementer's procedures of which the build chooses.
             let by_build: Vec<String> = (group_edges.iter())
-                .filter(|e| e.resolution == Resolution::Ambiguous)
-                .flat_map(|e| e.candidates.iter().flatten())
+                .flat_map(|e| match &e.target {
+                    CallTarget::OneOf { ids, .. } => ids.as_slice(),
+                    // Those with one target are in `iface`; no candidate is named otherwise.
+                    CallTarget::One(_) | CallTarget::NotKnown => &[],
+                })
                 .map(|id| stable_routine_id(id, map))
                 .collect();
             let undecided = !by_build.is_empty();
@@ -4230,9 +4233,11 @@ fn derive_callsite_resolutions(
 
         // D6: every target a body-less dependency row.
         let into_unfetched = base.bodyless_dependency.is_some_and(|b| {
-            group_edges
-                .iter()
-                .all(|e| e.to.as_deref().is_some_and(|t| b.contains(t)))
+            group_edges.iter().all(|e| match &e.target {
+                CallTarget::One(t) => b.contains(t.as_str()),
+                // Such a row has a status of its own (`classify_resolution`).
+                CallTarget::OneOf { .. } | CallTarget::NotKnown => false,
+            })
         });
         out.push(classify_resolution(
             representative,
@@ -4347,13 +4352,11 @@ fn classify_resolution(
             base_row(status, edges, None)
         }
         "ambiguous" => {
-            let mut cands: Vec<String> = ce
-                .candidates
-                .clone()
-                .unwrap_or_default()
-                .iter()
-                .map(|id| stable_routine_id(id, map))
-                .collect();
+            let ids: &[String] = match &ce.target {
+                CallTarget::OneOf { ids, .. } => ids,
+                CallTarget::One(_) | CallTarget::NotKnown => &[],
+            };
+            let mut cands: Vec<String> = ids.iter().map(|id| stable_routine_id(id, map)).collect();
             cands.sort();
             base_row(
                 "ambiguous",
@@ -4361,21 +4364,7 @@ fn classify_resolution(
                 if cands.is_empty() { None } else { Some(cands) },
             )
         }
-        "member-not-found" => {
-            let mut cands: Vec<String> = ce
-                .candidates
-                .clone()
-                .unwrap_or_default()
-                .iter()
-                .map(|id| stable_routine_id(id, map))
-                .collect();
-            cands.sort();
-            base_row(
-                "unresolved-member",
-                Vec::new(),
-                if cands.is_empty() { None } else { Some(cands) },
-            )
-        }
+        "member-not-found" => base_row("unresolved-member", Vec::new(), None),
         "external-target" => base_row("external", Vec::new(), None),
         "opaque" => base_row("unfetched-dependency", Vec::new(), None),
         "builtin" => base_row("builtin", Vec::new(), None),
@@ -4823,7 +4812,7 @@ mod builtin_site_tests {
         let rows = vec![r];
         let edge = |cs: &str, to: Option<&str>, res: Resolution, kind: DispatchKind| {
             let mut e = CallEdge::base(RoutineIx(0), "dep", cs, "");
-            e.to = to.map(str::to_string);
+            to.into_iter().for_each(|to| e.set_one(to));
             e.resolution = res;
             e.dispatch_kind = kind;
             e

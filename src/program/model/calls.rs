@@ -176,6 +176,29 @@ pub fn closed_interface_sites<'a>(
         .collect()
 }
 
+/// ENG-1243: which routine a [`CallEdge`] runs. A reader names all three cases, without a `_` arm or an
+/// `if let`, so that none forgets [`CallTarget::OneOf`]: its call runs one of them, and which is open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CallTarget {
+    /// This routine (internal id).
+    One(String),
+    /// One of these routines (internal ids), and nothing says which. Empty: none of them is in the model.
+    OneOf { ids: Vec<String>, why: OpenChoice },
+    /// No routine of the model is named: a platform method, one outside the model, or not resolved
+    /// (`CallEdge::resolution` tells).
+    NotKnown,
+}
+
+/// Why it is open which of the routines of a [`CallTarget::OneOf`] runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenChoice {
+    /// The type of an argument, and with it the overload, depends on the build
+    /// (`DispatchShape::OverloadByBuild`).
+    OverloadByBuild,
+    /// Anything else: an argument's type is not known, or the name has two readings.
+    Other,
+}
+
 /// A resolved (or unresolved) call edge. Ids are INTERNAL until projected.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CallEdge {
@@ -183,13 +206,11 @@ pub struct CallEdge {
     /// The row of `from` that emitted this edge (#160 step 11b §4.3): rows that
     /// share one string id tell their edges apart by it.
     pub from_ix: super::ix::RoutineIx,
-    pub to: Option<String>,
+    pub target: CallTarget,
     pub callsite_id: String,
     pub operation_id: String,
     pub dispatch_kind: DispatchKind,
     pub resolution: Resolution,
-    /// candidates (internal routine ids), for ambiguous / member-not-found.
-    pub candidates: Option<Vec<String>>,
     pub external_type_ref: Option<ExternalTypeRef>,
     /// method-dispatch receiver's declared type.
     pub receiver_type: Option<String>,
@@ -265,12 +286,11 @@ impl CallEdge {
         CallEdge {
             from: from.to_string(),
             from_ix,
-            to: None,
+            target: CallTarget::NotKnown,
             callsite_id: callsite_id.to_string(),
             operation_id: operation_id.to_string(),
             dispatch_kind: DispatchKind::Unresolved,
             resolution: Resolution::Unknown(UnknownReason::CalleeUnknown),
-            candidates: None,
             external_type_ref: None,
             receiver_type: None,
             dispatch_meta: None,
@@ -280,6 +300,22 @@ impl CallEdge {
             table_event: None,
             starts_object: crate::program::resolve::dataset::ObjectStart::No,
         }
+    }
+
+    /// For the unit tests: the one target, `None` in both other cases. Product code matches
+    /// [`CallEdge::target`] itself.
+    #[cfg(test)]
+    pub(crate) fn one(&self) -> Option<&str> {
+        match &self.target {
+            CallTarget::One(to) => Some(to),
+            CallTarget::OneOf { .. } | CallTarget::NotKnown => None,
+        }
+    }
+
+    /// For the unit tests: sets the one target.
+    #[cfg(test)]
+    pub(crate) fn set_one(&mut self, to: impl Into<String>) {
+        self.target = CallTarget::One(to.into());
     }
 }
 
@@ -714,7 +750,12 @@ impl PlatformSites {
             .into_iter()
             // ENG-691: a platform event's subscriber, keyed by the builtin's own call site, is
             // no target of the call: the builtin stays a platform method.
-            .filter(|e| e.to.is_some() && e.dispatch_kind != DispatchKind::PlatformEvent)
+            .filter(|e| e.dispatch_kind != DispatchKind::PlatformEvent)
+            .filter(|e| match &e.target {
+                CallTarget::One(_) => true,
+                // Its site has no `Builtin` edge beside it, so it is no platform method either way.
+                CallTarget::OneOf { .. } | CallTarget::NotKnown => false,
+            })
             .map(|e| e.callsite_id.as_str())
             .collect();
         Self(
@@ -899,6 +940,208 @@ pub(crate) fn mark_bindings_ambiguous(state: &mut BindingState) {
 }
 
 #[cfg(test)]
+mod target_reader_tests {
+    //! ENG-1243: product code reads a [`super::CallTarget`] by naming its three cases, so a new reader
+    //! can't pass over `OneOf` unseen. The compiler does not refuse a `_` arm or an `if let`: this does.
+
+    /// The index after the bracket that closes the one at `open`.
+    fn after_group(code: &str, open: usize) -> usize {
+        let mut depth = 0;
+        for (i, c) in code[open..].char_indices() {
+            depth += i32::from("({[".contains(c)) - i32::from(")}]".contains(c));
+            if depth == 0 {
+                return open + i + 1;
+            }
+        }
+        code.len()
+    }
+
+    /// The `{` of the block that holds `at`.
+    fn block_of(code: &str, at: usize) -> Option<usize> {
+        let mut depth = 0;
+        for (i, c) in code[..at].char_indices().rev() {
+            depth += i32::from(c == '}') - i32::from(c == '{');
+            if depth < 0 {
+                return Some(i);
+            }
+        }
+        None
+    }
+
+    /// Whether an arm of the `match` block at `open` takes any value: a name or `_`, alone or inside
+    /// another pattern (`Some(_)`).
+    fn has_catch_all(code: &str, open: usize) -> bool {
+        let block = &code[open + 1..after_group(code, open).saturating_sub(1)];
+        let mut at = 0;
+        while let Some(arrow) = block[at..].find("=>").map(|n| at + n) {
+            let head = &block[at..arrow];
+            let pattern = head.split(" if ").next().unwrap_or(head);
+            let any = |n: &str| n.starts_with(|c: char| c == '_' || c.is_lowercase());
+            let mut others = (pattern.split('|')).filter(|p| !p.contains("CallTarget::"));
+            if others.any(|p| {
+                let mut names = p.split(|c: char| !(c.is_alphanumeric() || "_:".contains(c)));
+                names.any(|n| any(n) && !n.contains("::"))
+            }) {
+                return true;
+            }
+            // The arm's value ends at its own block or at the next comma outside brackets.
+            at = arrow + 2;
+            at += block[at..].len() - block[at..].trim_start().len();
+            if block[at..].starts_with('{') {
+                at = after_group(block, at);
+                continue;
+            }
+            while let Some(c) = block[at..].chars().next().filter(|c| *c != ',') {
+                let group = "({[".contains(c);
+                at = if group {
+                    after_group(block, at)
+                } else {
+                    at + c.len_utf8()
+                };
+            }
+        }
+        false
+    }
+
+    /// The lines (from 1) of `code` that read a `CallTarget` without naming every case.
+    fn short_reads(code: &str) -> Vec<usize> {
+        let mut code: String = (code.lines())
+            .map(|l| l.split("//").next().unwrap_or("").to_string() + "\n")
+            .collect();
+        for bracket in ["'('", "')'", "'{'", "'}'", "'['", "']'"] {
+            code = code.replace(bracket, "'.'");
+        }
+        let line_of = |at: usize| code[..at].matches('\n').count() + 1;
+        let mut out = std::collections::BTreeSet::new();
+        for (at, m) in code.match_indices("matches!(") {
+            let end = after_group(&code, at + m.len() - 1);
+            if code[at..end].contains("CallTarget::") {
+                out.insert(line_of(at));
+            }
+        }
+        for (i, line) in code.lines().enumerate() {
+            let import = line.trim_start().starts_with("use ") && line.contains("CallTarget::");
+            let compared = ["== CallTarget::", "!= CallTarget::", "CallTarget as "];
+            if import || compared.iter().any(|w| line.contains(w)) {
+                out.insert(i + 1);
+            }
+        }
+        for (at, m) in code.match_indices("CallTarget::") {
+            let rest = code[at + m.len()..].trim_start_matches(|c: char| c.is_alphanumeric());
+            let open = code.len() - rest.trim_start().len();
+            let after = if rest.trim_start().starts_with(['(', '{']) {
+                after_group(&code, open)
+            } else {
+                open
+            };
+            // What follows a pattern, once the patterns around it are closed.
+            let next =
+                code[after..].trim_start_matches(|c: char| c.is_whitespace() || ")},.".contains(c));
+            if next.starts_with("= ") {
+                out.insert(line_of(at));
+            } else if ["=>", "| ", "if "].iter().any(|t| next.starts_with(t)) {
+                let mut block = block_of(&code, at);
+                while let Some(b) = block.filter(|b| {
+                    code[after_group(&code, *b)..]
+                        .trim_start()
+                        .starts_with("=>")
+                }) {
+                    block = block_of(&code, b);
+                }
+                if let Some(b) = block.filter(|b| has_catch_all(&code, *b)) {
+                    out.insert(line_of(b));
+                }
+            }
+        }
+        out.into_iter().collect()
+    }
+
+    /// `text` with its test modules blank, so that line numbers stay.
+    fn product_of(text: &str) -> String {
+        let (mut out, mut in_tests, mut test_next) = (String::new(), false, false);
+        for l in text.lines() {
+            in_tests |= test_next && l.starts_with("mod ") && l.ends_with('{');
+            test_next = l == "#[cfg(test)]";
+            if !in_tests {
+                out.push_str(l);
+            }
+            out.push('\n');
+            in_tests &= l != "}";
+        }
+        out
+    }
+
+    #[test]
+    fn a_short_read_is_seen() {
+        for bad in [
+            "if let CallTarget::One(to) = &e.target {",
+            "let CallTarget::One(to) = &e.target else {",
+            "let Some(CallTarget::One(to)) = x else {",
+            "matches!(e.target, CallTarget::One(_))",
+            "matches!(\n    e.target(),\n    CallTarget::One(_)\n)",
+            "if e.target == CallTarget::NotKnown {",
+            "use CallTarget::*;",
+            "use super::calls::CallTarget::One;",
+            "matches!(e.kind, Kind::A) && matches!(e.target, CallTarget::One(_))",
+            "let CallEdge {\n    target: CallTarget::One(to),\n    ..\n} = e else {",
+            "match &e.target {\n    CallTarget::One(to) => to,\n    _ => return,\n}",
+            "match edge.map(|e| &e.target) {\n    Some(CallTarget::One(to)) => to,\n    Some(_) | None => return,\n}",
+            "match &e.target {\n    CallTarget::One(to) => to,\n    CallTarget::OneOf { .. } | _ => return,\n}",
+            "match (a, &e.target) {\n    (A::B, CallTarget::One(to)) => to,\n    (_, _) => return,\n}",
+            "match edges\n    .iter()\n    .map(|e| &e.target)\n{\n    Some(CallTarget::One(to)) => f(to, 1),\n    _ => 2,\n}",
+            "match &e.target {\n    CallTarget::One(to) => {\n        to\n    }\n    other => return,\n}",
+        ] {
+            assert_eq!(short_reads(bad).len(), 1, "{bad}");
+        }
+        for good in [
+            "e.target = CallTarget::One(to);",
+            "let target = CallTarget::One(to);",
+            "matches!(e.kind, Kind::A) && f(CallTarget::NotKnown)",
+            "match &e.target {\n    CallTarget::One(to) => match to {\n        _ => 1,\n    },\n    \
+             CallTarget::OneOf { .. } | CallTarget::NotKnown => 2,\n}",
+        ] {
+            assert_eq!(short_reads(good), Vec::<usize>::new(), "{good}");
+        }
+    }
+
+    #[test]
+    fn every_product_reader_names_all_three_cases() {
+        fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(dir).expect("a readable src dir") {
+                let p = e.expect("a dir entry").path();
+                if p.is_dir() {
+                    walk(&p, out);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    out.push(p);
+                }
+            }
+        }
+        let mut files = Vec::new();
+        walk(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &mut files,
+        );
+        let (mut readers, mut hits) = (0, Vec::new());
+        for f in files {
+            if f.to_string_lossy().ends_with("_tests.rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&f).expect("a readable source");
+            let product = product_of(&text);
+            readers +=
+                usize::from(product.contains("CallTarget::One(") && !f.ends_with("calls.rs"));
+            let short = short_reads(&product).into_iter();
+            hits.extend(short.map(|l| format!("{}:{l}", f.display())));
+        }
+        assert!(
+            readers > 20,
+            "precondition: the walk found the readers: {readers}"
+        );
+        assert!(hits.is_empty(), "\n{}", hits.join("\n"));
+    }
+}
+
+#[cfg(test)]
 mod coverage_tests {
     //! ENG-835: a complete and a cut store, read as production reads them: `keeps`,
     //! `kept_edges`, `all_edges` and the detectors' `SiteEdges`.
@@ -946,7 +1189,7 @@ mod coverage_tests {
             .find(|c| c.id == cs)
             .expect("precondition: the row holds the site");
         match se.get(&r[ix], site) {
-            SiteEdge::Edge(e) => e.to.clone().unwrap_or_default(),
+            SiteEdge::Edge(e) => e.one().unwrap_or_default().to_string(),
             SiteEdge::None => "none".into(),
             SiteEdge::NotKept => "not kept".into(),
         }
@@ -954,7 +1197,7 @@ mod coverage_tests {
 
     fn edge(ix: usize, from: &str, cs: &str, op: &str, to: &str) -> CallEdge {
         let mut e = CallEdge::base(RoutineIx(ix as u32), from, cs, op);
-        e.to = Some(to.to_string());
+        e.set_one(to);
         e
     }
 
@@ -1022,8 +1265,11 @@ mod coverage_tests {
             Coverage::Complete,
         )
         .cut(PRIMARY, &r);
-        let tos =
-            |es: &[CallEdge]| -> Vec<String> { es.iter().filter_map(|e| e.to.clone()).collect() };
+        let tos = |es: &[CallEdge]| -> Vec<String> {
+            es.iter()
+                .filter_map(|e| e.one().map(str::to_string))
+                .collect()
+        };
         assert_eq!(tos(s.kept_edges()), vec!["PRIM".to_string()]);
         assert_eq!(tos(&dep), vec!["DEPT".to_string()]);
         assert_eq!(answer(&s, &r, 0, "S/cs0"), "PRIM");

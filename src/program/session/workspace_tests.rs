@@ -3705,7 +3705,7 @@ fn a_page_part_added_and_removed_moves_an_unchanged_runner(mode: MemoryMode) {
             .all_edges()
             .expect("an uncut model keeps every edge: a count of 0 means no edge")
             .iter()
-            .filter(|e| e.from_ix.get() == go && e.to.as_ref() == Some(open))
+            .filter(|e| e.from_ix.get() == go && e.one() == Some(open.as_str()))
             .count()
     };
     let mut s = WorkspaceSession::with_mode(mode);

@@ -82,6 +82,7 @@ use crate::program::body::features::PAnchor;
 use crate::program::body::rules::{
     CmpOp, ConditionAtom, MessageSource, PRule, RuleKind, RuleMessage, Stops,
 };
+use crate::program::model::calls::CallTarget;
 use crate::program::model::declaring::{DeclaringRows, sharing_a_body};
 use crate::program::model::role::Role;
 use crate::program::model::workspace::{
@@ -1526,7 +1527,12 @@ impl IndexData {
         let mut callers: HashMap<usize, Vec<usize>> = HashMap::new();
         // ENG-835: kept callers only; a cut model's card says so (`dependency-callers-not-read`).
         for e in model.calls.kept_edges() {
-            let Some(to) = e.to.as_deref().and_then(|t| ix_of.get(t)) else {
+            let to = match &e.target {
+                CallTarget::One(to) => ix_of.get(to.as_str()),
+                // No caller of one routine: the card says that an open call may run it.
+                CallTarget::OneOf { .. } | CallTarget::NotKnown => None,
+            };
+            let Some(to) = to else {
                 continue;
             };
             let from = e.from_ix.get();
@@ -1954,10 +1960,15 @@ fn direct_callees(
             e.dispatch_kind,
             DispatchKind::PageRun | DispatchKind::ReportRun | DispatchKind::CodeunitRun
         );
+        let one = match &e.target {
+            CallTarget::One(to) => Some(to.as_str()),
+            // Not listed as a call: the card's gaps name it.
+            CallTarget::OneOf { .. } | CallTarget::NotKnown => None,
+        };
         let slot = to_of.entry(e.callsite_id.as_str());
         if run {
-            slot.or_insert((e.to.as_deref(), run));
-        } else if let Some(to) = e.to.as_deref() {
+            slot.or_insert((one, run));
+        } else if let Some(to) = one {
             slot.insert_entry((Some(to), run));
         }
     }
@@ -2056,11 +2067,10 @@ impl<'m> EffectEvidenceIndex<'m> {
         let mut out_edges: HashMap<&str, Vec<&str>> = HashMap::new();
         // The workspace cone (see `change_company_sites`): kept callers' calls.
         for e in model.calls.kept_edges() {
-            if let Some(to) = &e.to {
-                out_edges
-                    .entry(e.from.as_str())
-                    .or_default()
-                    .push(to.as_str());
+            match &e.target {
+                CallTarget::One(to) => out_edges.entry(e.from.as_str()).or_default().push(to),
+                // It shows where a known effect happens; an open call has none.
+                CallTarget::OneOf { .. } | CallTarget::NotKnown => {}
             }
         }
         EffectEvidenceIndex {
@@ -4081,7 +4091,11 @@ impl RunBy {
         // ENG-835: kept callers only; a cut model's card says so (`dependency-callers-not-read`).
         for e in model.calls.kept_edges().iter().filter(|e| {
             e.dispatch_kind == DispatchKind::ImplicitTrigger
-                && e.to.as_deref().is_some_and(|t| ids.contains(t))
+                && match &e.target {
+                    CallTarget::One(t) => ids.contains(t.as_str()),
+                    // A trigger's edge names the one trigger, or its table is not known.
+                    CallTarget::OneOf { .. } | CallTarget::NotKnown => false,
+                }
         }) {
             let from = e.from_ix.get();
             let Some(op) = ix
@@ -4189,7 +4203,11 @@ impl RunBy {
             .iter()
             .filter(|e| {
                 e.dispatch_kind == DispatchKind::PageRun
-                    && e.to.as_deref().is_some_and(|t| ids.contains(t))
+                    && match &e.target {
+                        CallTarget::One(t) => ids.contains(t.as_str()),
+                        // A page's run names the one trigger, or the page is not known.
+                        CallTarget::OneOf { .. } | CallTarget::NotKnown => false,
+                    }
             })
             .map(|e| ix.qualified(e.from_ix.get()))
             .collect();
@@ -6437,7 +6455,7 @@ codeunit 50100 Handler
                 .all_edges()
                 .expect("a single-app model keeps every edge")
                 .iter()
-                .filter(|e| e.from == r.id && e.to.as_ref() == Some(&part_open.id))
+                .filter(|e| e.from == r.id && e.one() == Some(part_open.id.as_str()))
                 .count(),
             2,
             "precondition: both runs reach the part's trigger"

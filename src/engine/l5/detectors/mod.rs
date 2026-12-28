@@ -88,6 +88,7 @@ use crate::program::body::features::{
     FlowFact, PAnchor, PCFNNode, PCallArgumentBinding, PCallSite, PCallee, PExpressionInfo,
     PathHint,
 };
+use crate::program::model::calls::CallTarget;
 use crate::program::model::symbol_table::SymbolTable;
 use crate::program::model::workspace::{
     Model, ModelEntities, ModelObject, ModelRecordOperation, ModelRecordVariable, ModelRoutine,
@@ -253,7 +254,11 @@ pub(crate) fn record_load_points<'a>(
             continue;
         }
         let to = ctx.site_edges.get(routine, cs).edge();
-        let to = to.and_then(|e| e.to.as_deref());
+        let to = to.and_then(|e| match &e.target {
+            CallTarget::One(to) => Some(to.as_str()),
+            // `SiteEdges` holds edges with one target only.
+            CallTarget::OneOf { .. } | CallTarget::NotKnown => None,
+        });
         let roles = to.and_then(|to| ctx.parameter_roles_by_routine.get(to));
         let callee = to.and_then(|to| ctx.routine_by_id.get(to));
         let upgraded = ctx.upgraded_bindings_by_callsite().get(&cs.id);
@@ -1205,8 +1210,11 @@ fn receiver_procedure<'a>(
     ctx.site_edges
         .get(routine, cs)
         .edge()
-        .and_then(|e| e.to.as_deref())
-        .and_then(|to| ctx.routine_by_id.get(to).copied())
+        .and_then(|e| match &e.target {
+            CallTarget::One(to) => ctx.routine_by_id.get(to.as_str()).copied(),
+            // `SiteEdges` holds edges with one target only.
+            CallTarget::OneOf { .. } | CallTarget::NotKnown => None,
+        })
         .filter(|c| receiver_name_lc(c).is_some())
 }
 
@@ -1235,8 +1243,11 @@ fn callee_loads_shared_arg(
         .site_edges
         .get(routine, cs)
         .edge()
-        .and_then(|e| e.to.as_deref())
-        .and_then(|to| ctx.routine_by_id.get(to))
+        .and_then(|e| match &e.target {
+            CallTarget::One(to) => ctx.routine_by_id.get(to.as_str()),
+            // `SiteEdges` holds edges with one target only.
+            CallTarget::OneOf { .. } | CallTarget::NotKnown => None,
+        })
     else {
         return false;
     };
@@ -1383,8 +1394,11 @@ fn rebinds_record_ref(ctx: &DetectorContext, routine: &ModelRoutine, v: &str) ->
             SiteEdge::NotKept => true,
             edge => edge
                 .edge()
-                .and_then(|e| e.to.as_deref())
-                .and_then(|to| ctx.routine_by_id.get(to))
+                .and_then(|e| match &e.target {
+                    CallTarget::One(to) => ctx.routine_by_id.get(to.as_str()),
+                    // `SiteEdges` holds edges with one target only.
+                    CallTarget::OneOf { .. } | CallTarget::NotKnown => None,
+                })
                 .and_then(|callee| callee.parameters.get(b.parameter_index as usize))
                 .is_some_and(|p| p.is_var),
         }
@@ -1475,8 +1489,11 @@ fn load_summary(
                 let held = |v: &str| holds(r, &cs.source_anchor, v);
                 let callee = edge
                     .edge()
-                    .and_then(|e| e.to.as_deref())
-                    .and_then(|to| ctx.routine_by_id.get(to))
+                    .and_then(|e| match &e.target {
+                        CallTarget::One(to) => ctx.routine_by_id.get(to.as_str()),
+                        // `SiteEdges` holds edges with one target only.
+                        CallTarget::OneOf { .. } | CallTarget::NotKnown => None,
+                    })
                     .filter(|c| usable(c));
                 // Platform methods only when no user routine took the call (as
                 // `call_site_loads`).
@@ -1578,8 +1595,10 @@ fn callee_applies_op_to_by_var_arg(
     let Some(edge) = ctx.site_edges.get(routine, cs).edge() else {
         return false;
     };
-    let Some(to) = edge.to.as_deref() else {
-        return false;
+    let to = match &edge.target {
+        CallTarget::One(to) => to.as_str(),
+        // `SiteEdges` holds edges with one target only.
+        CallTarget::OneOf { .. } | CallTarget::NotKnown => return false,
     };
     let Some(callee) = ctx.routine_by_id.get(to) else {
         return false;
@@ -1794,9 +1813,11 @@ fn call_filter_event<'a>(
 /// shares a builtin's name, as a table's `SetRecFilter(Enable: Boolean)`), so it
 /// is not the builtin.
 fn calls_a_model_routine(edge: SiteEdge<'_>, ctx: &DetectorContext) -> bool {
-    edge.edge()
-        .and_then(|e| e.to.as_deref())
-        .is_some_and(|to| ctx.routine_by_id.contains_key(to))
+    edge.edge().is_some_and(|e| match &e.target {
+        CallTarget::One(to) => ctx.routine_by_id.contains_key(to.as_str()),
+        // `SiteEdges` holds edges with one target only.
+        CallTarget::OneOf { .. } | CallTarget::NotKnown => false,
+    })
 }
 
 /// ENG-835: a filter event of a call whose callee is unknown (the model does not keep the

@@ -46,7 +46,7 @@ use crate::engine::l4::capability_cone::{
 use crate::engine::l5::digest_cli::{DigestEntryFull, SITES_PARTIAL};
 use crate::engine::l5::routine_rollup::{ONLY_CONFIGURED, RollupCx, RollupTotals};
 use crate::program::body::features::PCallee;
-use crate::program::model::calls::CallEdge;
+use crate::program::model::calls::{CallEdge, CallTarget};
 use crate::program::model::taxonomy::DispatchKind;
 use crate::program::model::workspace::{Model, ModelRoutine};
 
@@ -320,8 +320,11 @@ impl<'m> Names<'m> {
         let mut edges_to: HashMap<&str, Vec<&CallEdge>> = HashMap::new();
         for e in model.calls.kept_edges() {
             edges_from.entry(e.from.as_str()).or_default().push(e);
-            if let Some(t) = &e.to {
-                edges_to.entry(t.as_str()).or_default().push(e);
+            match &e.target {
+                CallTarget::One(t) => edges_to.entry(t.as_str()).or_default().push(e),
+                // The change log compares calls that name one routine; an open one is in no routine's
+                // callers.
+                CallTarget::OneOf { .. } | CallTarget::NotKnown => {}
             }
         }
         let mut dependency_callers_not_read = std::collections::HashSet::new();
@@ -676,8 +679,10 @@ fn own_keys(
     // Resolved calls to routines (one per call site and target).
     let mut seen: BTreeSet<(&str, &str)> = BTreeSet::new();
     for e in names.edges_from.get(r.id.as_str()).into_iter().flatten() {
-        let Some(to) = e.to.as_deref() else {
-            continue;
+        let to = match &e.target {
+            CallTarget::One(to) => to.as_str(),
+            // As above: only calls that name one routine.
+            CallTarget::OneOf { .. } | CallTarget::NotKnown => continue,
         };
         // ENG-691: a builtin's platform-event subscriber and a test's handler are no own call
         // site of the routine (the platform and the test runner run them); the cone keys see

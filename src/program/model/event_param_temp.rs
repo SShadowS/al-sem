@@ -42,6 +42,7 @@ use super::role::Role;
 use super::workspace::{Model, ModelRoutine};
 use crate::engine::l5::closed_world_temp::UnresolvedCalls;
 use crate::program::body::features::{PCallee, PTempState};
+use crate::program::model::calls::CallTarget;
 
 fn unq(s: &str) -> &str {
     s.trim().trim_matches('"')
@@ -112,16 +113,23 @@ pub fn prove_event_param_temps(resolved: &mut Model, callers_left_out: &HashSet<
         resolved_sites.extend(
             all.iter()
                 .filter(by_call)
-                .filter(|e| e.to.is_some())
+                .filter(|e| match &e.target {
+                    CallTarget::One(_) => true,
+                    // The site counts below as one that may raise the event, unless an interface's other
+                    // implementer resolves it.
+                    CallTarget::OneOf { .. } | CallTarget::NotKnown => false,
+                })
                 .map(|e| (e.from_ix.get(), e.callsite_id.as_str())),
         );
         let mut raises: FxHashMap<&str, Vec<(usize, &str)>> = FxHashMap::default();
         for e in all.iter().filter(by_call) {
-            if let Some(to) = &e.to {
-                raises
+            match &e.target {
+                CallTarget::One(to) => raises
                     .entry(to.as_str())
                     .or_default()
-                    .push((e.from_ix.get(), e.callsite_id.as_str()));
+                    .push((e.from_ix.get(), e.callsite_id.as_str())),
+                // Counted by `resolved_sites` (above).
+                CallTarget::OneOf { .. } | CallTarget::NotKnown => {}
             }
         }
         let routine = |id: &str| index.get(id).map(|&i| &routines[i]);
@@ -351,7 +359,7 @@ codeunit 50892 "EI Sub"
             !m.calls
                 .kept_edges()
                 .iter()
-                .any(|e| e.from == other.id && e.to.is_some()),
+                .any(|e| e.from == other.id && e.one().is_some()),
             "precondition: the other object's OnX call is unresolved"
         );
         assert!(

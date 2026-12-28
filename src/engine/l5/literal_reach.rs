@@ -66,6 +66,7 @@ use crate::engine::l5::terminal_facts::TerminalFacts;
 use crate::engine::l5::traps::{TrapCallee, TrapKind, call_trap, is_try_function};
 use crate::fxhash::{FxHashMap, FxHashSet};
 use crate::program::body::features::{PCFNNode, TableCase};
+use crate::program::model::calls::CallTarget;
 use crate::program::model::events::PageRunStep;
 use crate::program::model::workspace::{Model, ModelRoutine};
 use al_syntax::IdentifierFoldExt;
@@ -2769,7 +2770,12 @@ impl<'a> ReachBase<'a> {
         let mut builtin_sites: HashSet<&str> = HashSet::new();
         let mut rows_only: FxHashMap<&str, Vec<&str>> = FxHashMap::default();
         for e in model.calls.kept_edges() {
-            if let Some(to) = e.to.as_deref()
+            let one = match &e.target {
+                CallTarget::One(to) => Some(to.as_str()),
+                // Such a site runs unknown code (`pending_writes::unknown_code_sites`).
+                CallTarget::OneOf { .. } | CallTarget::NotKnown => None,
+            };
+            if let Some(to) = one
                 && !crate::engine::l4::combined_graph::typed_cone_carries(e)
                 && let (Some(from), Some(to)) = (by_id.get(e.from.as_str()), by_id.get(to))
             {
@@ -2778,7 +2784,7 @@ impl<'a> ReachBase<'a> {
             }
             // ENG-691: a builtin's platform-event subscriber is no callee of its call site (it
             // takes none of the call's arguments); the snapshot edge carries its reach.
-            if let Some(to) = e.to.as_deref()
+            if let Some(to) = one
                 && e.dispatch_kind != crate::program::model::taxonomy::DispatchKind::PlatformEvent
             {
                 callees.entry(e.callsite_id.as_str()).or_default().push(to);

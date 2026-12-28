@@ -136,7 +136,7 @@ use crate::engine::l5::detectors::{is_known_temp, is_known_temp_var};
 use crate::engine::l5::undecided_calls::UndecidedCalls;
 use crate::program::body::features::{FieldAccessKind, PAnchor, PCallSite};
 use crate::program::body::rules::{ConditionAtom, PRule, Stops};
-use crate::program::model::calls::CallEdge;
+use crate::program::model::calls::{CallEdge, CallTarget};
 use crate::program::model::taxonomy::{DispatchKind, Resolution};
 use crate::program::model::workspace::{
     Model, ModelRecordOperation, ModelRoutine, table_by_id_preferring_real,
@@ -491,11 +491,13 @@ impl CrossRulesIndex {
         for ((from, site), edges) in &groups {
             let from = *from;
             let r = &routines[from];
+            let row_of = |e: &CallEdge| match &e.target {
+                CallTarget::One(to) => first_row.get(to.as_str()).copied(),
+                // A rule crosses only a call that names one routine (`definite`, below).
+                CallTarget::OneOf { .. } | CallTarget::NotKnown => None,
+            };
             let tos: Vec<usize> = {
-                let mut t: Vec<usize> = edges
-                    .iter()
-                    .filter_map(|e| e.to.as_deref().and_then(|to| first_row.get(to)).copied())
-                    .collect();
+                let mut t: Vec<usize> = edges.iter().filter_map(|e| row_of(e)).collect();
                 t.sort_unstable();
                 t.dedup();
                 t
@@ -529,7 +531,7 @@ impl CrossRulesIndex {
                     if e.fires != Some(TriggerFires::Always) {
                         continue;
                     }
-                    let Some(&to) = e.to.as_deref().and_then(|t| first_row.get(t)) else {
+                    let Some(to) = row_of(e) else {
                         continue;
                     };
                     steps.entry(from).or_default().push(OwnedStep {
@@ -556,8 +558,11 @@ impl CrossRulesIndex {
             let definite = edges.iter().all(|e| {
                 matches!(e.dispatch_kind, DispatchKind::Direct | DispatchKind::Method)
                     && e.resolution == Resolution::Resolved
-                    && e.to.is_some()
                     && e.fires.is_none()
+                    && match &e.target {
+                        CallTarget::One(_) => true,
+                        CallTarget::OneOf { .. } | CallTarget::NotKnown => false,
+                    }
             });
             if !definite || tos.len() != 1 {
                 continue;

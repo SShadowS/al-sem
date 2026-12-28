@@ -119,9 +119,10 @@ use al_syntax::IdentifierFoldExt;
 use serde::Serialize;
 
 use super::calls::{
-    BackgroundStart, BindingState, CallEdge, DispatchMeta, ExternalTypeRef, ResolvedCalls,
-    StartedCodeunit, UnknownReason as ModelReason, UpgradedBinding, initial_binding_state,
-    mark_bindings_ambiguous, object_run_dispatch_kind, upgrade_bindings, upgrade_bindings_with,
+    BackgroundStart, BindingState, CallEdge, CallTarget, DispatchMeta, ExternalTypeRef, OpenChoice,
+    ResolvedCalls, StartedCodeunit, UnknownReason as ModelReason, UpgradedBinding,
+    initial_binding_state, mark_bindings_ambiguous, object_run_dispatch_kind, upgrade_bindings,
+    upgrade_bindings_with,
 };
 use super::ix::RoutineIx;
 use super::taxonomy::{DispatchKind, Resolution};
@@ -966,7 +967,11 @@ fn drop_events_of_temporary_params(
                 if r.kind != "procedure" || r.widest_access() != Some("local") {
                     return None;
                 }
-                let to = e.to.as_deref()?;
+                let to = match &e.target {
+                    CallTarget::One(to) => to.as_str(),
+                    // A table event's edge names its one subscriber.
+                    CallTarget::OneOf { .. } | CallTarget::NotKnown => return None,
+                };
                 let mut ops = r.record_operations.iter();
                 let state = ops.find(|o| o.id == e.operation_id)?.temp_state.get(r)?;
                 let i = (state.kind == "parameter-dependent").then_some(state.parameter_index?)?;
@@ -1000,9 +1005,13 @@ fn drop_events_of_temporary_params(
         std::sync::Arc::new(dead.iter().map(|(_, op, _)| op.clone()).collect());
     calls.drop_edges(|e| {
         e.dispatch_kind == DispatchKind::TableEvent
-            && e.to.as_ref().is_some_and(|to| {
-                dead.contains(&(e.from_ix.get(), e.operation_id.clone(), to.clone()))
-            })
+            && match &e.target {
+                CallTarget::One(to) => {
+                    dead.contains(&(e.from_ix.get(), e.operation_id.clone(), to.clone()))
+                }
+                // A table event's edge names its one subscriber.
+                CallTarget::OneOf { .. } | CallTarget::NotKnown => false,
+            }
     });
 }
 
@@ -2445,12 +2454,13 @@ fn convert<'a>(
             // function's value makes the call a try call for the write
             // refusal; only a call statement is ordinary.
             if !cs.in_statement_position
-                && site_edges.iter().any(|e| {
-                    e.to.as_deref().is_some_and(|t| try_functions.contains(t))
-                        || e.candidates
-                            .iter()
-                            .flatten()
-                            .any(|t| try_functions.contains(t.as_str()))
+                && site_edges.iter().any(|e| match &e.target {
+                    CallTarget::One(t) => try_functions.contains(t.as_str()),
+                    // It may be a try call, and the refusal counts either way.
+                    CallTarget::OneOf { ids, .. } => {
+                        ids.iter().any(|t| try_functions.contains(t.as_str()))
+                    }
+                    CallTarget::NotKnown => false,
                 })
             {
                 dataset_ops.try_call_sites.push((ri, ci));
@@ -3284,7 +3294,12 @@ impl<'a> Converter<'a> {
                     e.external_type_ref = type_ref;
                 } else {
                     e.resolution = Resolution::Ambiguous;
-                    e.candidates = Some(ids);
+                    let why = if shape == DispatchShape::OverloadByBuild {
+                        OpenChoice::OverloadByBuild
+                    } else {
+                        OpenChoice::Other
+                    };
+                    e.target = CallTarget::OneOf { ids, why };
                 }
             }
             DispatchShape::DynamicOpen => {
@@ -3358,7 +3373,7 @@ impl<'a> Converter<'a> {
             (Target::Model(callee), _) => {
                 let id = Self::route_routine_id(route)?;
                 let _ = upgrade_bindings(state, callee, &cs.id);
-                e.to = Some(callee.id.clone());
+                e.target = CallTarget::One(callee.id.clone());
                 e.resolution = Resolution::Resolved;
                 // B6 round 2: a run reaches a per-record trigger (a report's
                 // `OnAfterGetRecord`, …) that may not run at all. A call site
@@ -3787,7 +3802,7 @@ impl<'a> Converter<'a> {
             .iter()
             .map(|t| {
                 let mut e = base();
-                e.to = Some(t.id.clone());
+                e.target = CallTarget::One(t.id.clone());
                 e.resolution = Resolution::Maybe;
                 e
             })
@@ -3802,7 +3817,10 @@ impl<'a> Converter<'a> {
             let mut e = base();
             e.dispatch_kind = DispatchKind::Method;
             e.resolution = Resolution::Ambiguous;
-            e.candidates = Some(by_build.iter().map(|t| t.id.clone()).collect());
+            e.target = CallTarget::OneOf {
+                ids: by_build.iter().map(|t| t.id.clone()).collect(),
+                why: OpenChoice::OverloadByBuild,
+            };
             out.push(e);
         }
         out[0].dispatch_meta = Some(meta);
@@ -4328,7 +4346,7 @@ impl<'a> Converter<'a> {
         tos.into_iter()
             .map(|to| {
                 let mut e = CallEdge::base(ix, &r.id, &op.id, &op.id);
-                e.to = Some(to);
+                e.target = CallTarget::One(to);
                 e.dispatch_kind = DispatchKind::ImplicitTrigger;
                 e.fires = Some(fires);
                 // Same rule as `implicit_edges::trigger_mapping`: Validate and
@@ -4506,7 +4524,7 @@ impl Converter<'_> {
                     may_exit,
                 };
                 let mut e = CallEdge::base(ix, &r.id, &op.id, &op.id);
-                e.to = Some(to);
+                e.target = CallTarget::One(to);
                 e.dispatch_kind = DispatchKind::TableEvent;
                 e.fires = Some(fires);
                 e.resolution = if meta.may_not_run()
@@ -4577,7 +4595,7 @@ impl Converter<'_> {
                 // `param_guard`) and its operation. A reader that binds a call site's arguments
                 // to its callees skips this kind: the subscriber takes none of them.
                 let mut e = CallEdge::base(ix, &r.id, site, operation);
-                e.to = Some(to);
+                e.target = CallTarget::One(to);
                 e.dispatch_kind = DispatchKind::PlatformEvent;
                 e.fires = Some(if conditional {
                     TriggerFires::Maybe
@@ -4639,14 +4657,12 @@ impl Converter<'_> {
                         t.name.fold_identifier(),
                         r.declaration_start_line
                     );
-                    if out
-                        .iter()
-                        .any(|e| e.callsite_id == site && e.to.as_deref() == Some(t.id.as_str()))
-                    {
+                    let target = CallTarget::One(t.id.clone());
+                    if (out.iter()).any(|e| e.callsite_id == site && e.target == target) {
                         continue;
                     }
                     let mut e = CallEdge::base(ix, &r.id, &site, &site);
-                    e.to = Some(t.id.clone());
+                    e.target = target;
                     e.dispatch_kind = DispatchKind::TestHandler;
                     e.resolution = Resolution::Resolved;
                     out.push(e);
@@ -5053,7 +5069,7 @@ mod tests {
                 .all(|r| r.app_guid == "11111111-0000-0000-0000-0000000g1abc")
         );
         let calls = m.calls.kept_edges();
-        assert!(calls.iter().any(|e| e.to.is_some()), "{calls:?}");
+        assert!(calls.iter().any(|e| e.one().is_some()), "{calls:?}");
     }
 
     /// Write `files` (relative path, bytes) under a fresh workspace with a root
@@ -5849,7 +5865,7 @@ mod no_fallback_tests {
             .collect();
         assert_eq!(got.len(), 1, "{got:?}");
         assert_eq!(got[0].dispatch_kind, DispatchKind::Interface);
-        assert_eq!(got[0].to, None);
+        assert_eq!(got[0].one(), None);
         assert_eq!(got[0].resolution, Resolution::ExternalTarget);
         assert_eq!(
             got[0].external_type_ref,
@@ -5901,7 +5917,7 @@ mod no_fallback_tests {
             .filter(|e| e.callsite_id == cs_id)
             .collect();
         assert!(
-            resolved_before.iter().any(|e| e.to.is_some()),
+            resolved_before.iter().any(|e| e.one().is_some()),
             "precondition: the site resolves while its program edge is found: {resolved_before:?}"
         );
 
@@ -5918,7 +5934,7 @@ mod no_fallback_tests {
             .filter(|e| e.callsite_id == cs_id)
             .collect();
         assert_eq!(site.len(), 1, "{site:?}");
-        assert_eq!(site[0].to, None);
+        assert_eq!(site[0].one(), None);
         assert_eq!(
             site[0].resolution,
             Resolution::Unknown(ModelReason::NoProgramSite)
