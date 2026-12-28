@@ -835,6 +835,8 @@ pub(crate) fn cdo_selection_ratchets() {
     // ENG-312: a routine marked by an object's expressions (a page field's source calling it)
     // gets the `expressionCaller` hidden caller, a caller no test path shows, so the
     // `hidden-callers` fallback joins the list. The selection stays the whole suite.
+    // ENG-1205: the default tier leaves out the tests that may reach the change through dependency code
+    // or over an open call only. Now the answer says so: `tests-left-out` joins the list.
     assert_eq!(ir["nearest"]["tier"], "via-hub", "{ir}");
     assert_eq!(v["selectionComplete"], false);
     let reasons: Vec<&str> = v["requiredFallback"]
@@ -845,7 +847,12 @@ pub(crate) fn cdo_selection_ratchets() {
         .collect();
     assert_eq!(
         reasons,
-        ["universal-hub", "hidden-callers", "unresolved-test-calls"],
+        [
+            "universal-hub",
+            "hidden-callers",
+            "unresolved-test-calls",
+            "tests-left-out"
+        ],
         "{reasons:?}"
     );
 }
