@@ -465,6 +465,16 @@ end;
   too, so there an answer that something never happens can become undecided. Otherwise the call stays undecided for
   them, as before.
 
+### Fixed (ENG-1258: `alsem tests` and `alsem impact` took far too long when they selected very many tests)
+
+- With twice as many selected tests, `alsem tests` and `alsem impact` took about four times as long, over `alsem mcp`
+  too. With tens of thousands of tests there was no answer within a minute. To fit the answer's short summary into its
+  limit, alsem left out one test at a time and wrote all the others out again to measure them. It now leaves out at once
+  what can't fit. `alsem digest` did the same with thousands of changed procedures. The answers stay the same.
+- `alsem tests` and `alsem impact` also no longer look for calls that are only possible on a way that took none.
+- On a made-up program, `alsem tests` with 4,000 selected tests went from about 7 seconds of processor time to half a
+  second. With 40,000 it gave no answer within a minute and now takes about 6 seconds.
+
 ### Fixed (ENG-344: a wrong `no` in what a user's save on a page runs)
 
 - `alsem prove <routine> callers-have-pending-writes`, and the callers part of `alsem explain`, could say `no` for code
