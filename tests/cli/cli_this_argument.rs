@@ -1,44 +1,42 @@
 //! `this.Global` as a call argument is typed as the object global it names, so
-//! an overload set picked on that argument resolves. Continia CDN:
-//! `this.Utilities.IsPurchaseDocument(this.CreationFactory)`, overloaded on
-//! `Codeunit "CTS-CDN eDoc. Creation Factory"` against `Integer`, stayed an
-//! ambiguous pair (and blocked `prove`) while the bare `Factory` resolved.
+//! an overload set picked on that argument resolves. A call
+//! `this.Attic.Hoist(this.Lantern)`, overloaded on
+//! a codeunit against `Text`, stayed an
+//! ambiguous pair (and blocked `prove`) while the bare `Lantern` resolved.
 
 use std::process::Command;
 
-const SOURCE: &str = r#"codeunit 50320 "OV Factory"
+const SOURCE: &str = r#"codeunit 50320 "OV Lantern"
 {
-    procedure Number(): Integer
+    procedure Glow()
     begin
-        exit(1);
     end;
 }
-codeunit 50321 "OV Util"
+codeunit 50321 "OV Attic"
 {
-    internal procedure IsPurchase(F: Codeunit "OV Factory"): Boolean
+    procedure Hoist(Rope: Text)
     begin
-        exit(IsPurchase(F.Number()));
     end;
 
-    internal procedure IsPurchase(N: Integer): Boolean
+    procedure Hoist(Lantern: Codeunit "OV Lantern")
     begin
-        exit(N = 1);
+        Lantern.Glow();
     end;
 }
 codeunit 50322 "OV Caller"
 {
     var
-        Factory: Codeunit "OV Factory";
-        Util: Codeunit "OV Util";
+        Attic: Codeunit "OV Attic";
+        Lantern: Codeunit "OV Lantern";
 
-    procedure Plain(): Boolean
+    procedure Plain()
     begin
-        exit(Util.IsPurchase(Factory));
+        Attic.Hoist(Lantern);
     end;
 
-    procedure WithThis(): Boolean
+    procedure WithThis()
     begin
-        exit(this.Util.IsPurchase(this.Factory));
+        this.Attic.Hoist(this.Lantern);
     end;
 }
 "#;
@@ -64,10 +62,10 @@ fn a_this_global_argument_picks_its_overload() {
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
-    // The Codeunit-parameter overload (declared at line 10).
+    // The Codeunit-parameter overload (declared at line 13).
     let codeunit_overload = rows
         .iter()
-        .find(|r| r["t"] == "node" && r["v"]["memberName"] == "IsPurchase" && r["v"]["line"] == 10)
+        .find(|r| r["t"] == "node" && r["v"]["memberName"] == "Hoist" && r["v"]["line"] == 13)
         .expect("precondition: the Codeunit overload is a node")["v"]["id"]
         .clone();
     let edges_at = |line: u64| -> Vec<&serde_json::Value> {
@@ -77,11 +75,11 @@ fn a_this_global_argument_picks_its_overload() {
             .collect()
     };
     // Precondition: the bare argument resolves to that overload.
-    let plain = edges_at(28);
+    let plain = edges_at(26);
     assert_eq!(plain.len(), 1, "precondition: {plain:?}");
     assert_eq!(plain[0]["callee"], codeunit_overload, "{plain:?}");
 
-    let this = edges_at(33);
+    let this = edges_at(31);
     assert_eq!(
         this.len(),
         1,

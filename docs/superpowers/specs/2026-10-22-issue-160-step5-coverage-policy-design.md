@@ -61,7 +61,7 @@ Words:
    `--scope all` (d35 x2.05, d9 x1.15), removed none, and left every other default
    detector's findings AND `detectorStats` byte-identical (d1 and d2 included). Two "partly
    analysed" hubs explain every added d35 finding at primary scope:
-   `ExecuteRequestInternal` (Codeunit 6225912, 85 %) and `LogMessageInternal` (Codeunit 8712,
+   a procedure of one dependency codeunit (85 %) and `LogMessageInternal` (Codeunit 8712,
    15 %); a few more hubs explain those at all scope. Every primary-scope one names
    `interface-open-world`.
 3. **d1 and d2 do not move on CDO.** d1 cannot move at all; d2 can only LOSE a finding, through

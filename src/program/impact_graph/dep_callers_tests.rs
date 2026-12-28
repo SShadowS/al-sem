@@ -131,7 +131,7 @@ fn world(form: Form) -> World {
     let g = sited_from_program(&program, &|| false).expect("not cancelled");
     let roots = g.nodes_with_stable_id(&target.stable_routine_id);
     assert!(!roots.is_empty(), "{form:?}: the root has a node");
-    let answer = callers_through_dependency(&g, &roots, &WalkOptions::default());
+    let answer = callers_through_dependency(&g, &roots, &WalkOptions::known_calls());
     World {
         g,
         roots,

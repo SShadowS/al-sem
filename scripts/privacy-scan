@@ -3,13 +3,17 @@
 # cdo-slot-guard: none reason=reads git history and two source folders; builds and runs nothing
 __doc__ = """scripts/privacy-scan: may these commits be pushed to the PUBLIC al-sem repo? (TLS-412)
 
-  scripts/privacy-scan <base> <sha>
+  scripts/privacy-scan <base> <sha>        before a push (gh-gate, land and build-host run it)
+  scripts/privacy-scan --text <file>...    before every `gh pr create` and `gh pr edit`: the
+                                           title and the text, each in a file (nothing runs
+                                           this by itself, TLS-514)
 
 Scans every commit in <base>..<sha> (merges against each parent: content a merge
-brings in is scanned too): each commit's message, every line it adds, and every
-path it adds. Exit 0: nothing found. Exit 1: a hit (one line each, never the text
-that matched, so a log does not repeat a private name). Exit 2: the scan could not
-run (a missing folder or list, git failed): nothing may be pushed then either.
+brings in is scanned too): each commit's message, author and committer, every line it
+adds, and every path it adds; or every line of the files. Exit 0: nothing found. Exit 1:
+a hit (one line each, never the text that matched, so a log does not repeat a private
+name). Exit 2: the scan could not run (a missing folder, list or file, git failed):
+nothing may be published then either.
 
 The rules (owner, 2026-12-20, q-20261220T011339-15646bb6, q-20261220T011410-b4bda51e):
   source  an added line holding a line of the private source, 40 characters or
@@ -28,10 +32,18 @@ The rules (owner, 2026-12-20, q-20261220T011339-15646bb6, q-20261220T011410-b4bd
   path    a private source path (relative to its root) or a private `.al` file name; and in
           any scanned text (TLS-454) the name of an `.al` file of the private source or the
           released snapshot, a private checkout folder (paths.txt), and anything below the
-          pinned baseline's folder (its name alone, or with Cloud or Test, may stay)
-  name    an object name of the private source that the released snapshot does not
-          have (unreleased work): the set difference of the two, whole identifier,
-          case-insensitive
+          pinned baseline's folder (its name alone, or with Cloud or Test, may stay); a
+          dependency's file name counts as a private one (files.txt)
+  name    an object name of the private source that the released snapshot does not show
+          (TLS-514: neither declares nor uses; a dependency's object it uses is public):
+          whole identifier, case-insensitive; also written together, alone or inside a
+          longer identifier (`TestSalesLedgerPost`, `sales_ledger`), when it has two words
+  procedure  (TLS-514) a procedure name of the private source with three words or more
+          (`PostSalesLedger`), whole identifier, case-insensitive, that neither the released
+          snapshot nor Microsoft's source has. No rule for two words, fields or variables:
+          most hits were false. In snake_case (`post_sales_ledger_now`) from four words on:
+          shorter ones are how our own Rust functions are named
+  number  (TLS-514) an object number of seven digits or more whose object's name is private
   partner a name in <privacy dir>/partners.txt (with an empty list the verdict line says
           that no partner names were checked; a missing list is refused)
   count   a count of the private workspace's own objects, findings or files within
@@ -57,8 +69,16 @@ Every private name and path lives in the privacy folder, never in this public sc
                 `checkout=<text>`: a folder name or path no text may hold (any case, written
                 with `/`, which matches a backslash too). At least one, or the scan refuses;
                 with no paths.txt at all the verdict line says they were not checked;
-                `microsoft=<folder>` (optional): Microsoft's source, for `options`
-Lists hold one entry a line; `#` starts a comment line.
+                `microsoft=<folder>` (optional): Microsoft's source, for `options`,
+                `procedure` and names written together
+  files.txt     (TLS-514) the `.al` file names inside the dependencies' packages (at least
+                one), less the names Microsoft's source has too (their source stands under
+                a private= root in files with other names)
+  allow.txt     (TLS-514, optional) false hits: `<name> | <reason>`, an object, procedure or
+                file name or an object number; an entry without a reason is refused
+Lists hold one entry a line, in UTF-8; `#` starts a comment line. Without the folder, or without
+partners.txt, owners.txt, files.txt or the source folders, the scan says what is missing and ends with
+exit 2: a machine that has no lists (GitHub's) can pass nothing.
 
 Settings: ALSEM_PRIVACY_DIR (/work/.al-sem/privacy); ALSEM_PRIVACY_DO (the private
 roots, colon-separated; unset: paths.txt's, plus DO_WS when set, TLS-413) and
@@ -67,6 +87,7 @@ not be inside the repository scanned: a list of private names in a public repo w
 publish them.
 """
 import bisect
+import functools
 import itertools
 import os
 import re
@@ -96,11 +117,20 @@ OPTION_WORD = r"option(?:s|members|caption(?:ml)?)?\W*(?:(?:value|[a-z]{3} ?=)\W
 QUOTE_CODE_RE = re.compile(r"(?<!\\)\\+(?:u00|x|u\{0*)2[27]\}?|&(?:quot|apos|#3[49]|#x2[27]);", re.IGNORECASE)
 OPTION_NAME_RE = re.compile(r'("(?:[^"\n]|"")+"|\w+)\s*:\s*(?:array\s*\[[^\]\n]*\]\s*of\s+)?$')
 OBJECT_RE = re.compile(
-    r'^\s*(table|tableextension|page|pageextension|codeunit|report|reportextension|query|xmlport|'
+    r'^\s*(?:table|tableextension|page|pageextension|codeunit|report|reportextension|query|xmlport|'
     r'enum|enumextension|interface|controladdin|permissionset|permissionsetextension|profile|entitlement)'
-    r'\s+(?:\d+\s+)?("([^"]+)"|([A-Za-z_][A-Za-z0-9_]*))',
+    r'\s+(?:(\d+)\s+)?(?:"([^"]+)"|([A-Za-z_][A-Za-z0-9_]*))',
     re.IGNORECASE,
 )
+# ⟨TLS-514⟩ A procedure's declaration (a control add-in's `event` too), and the words of an
+# identifier: `GetHTMLBody` is Get, HTML, Body. Two words (`GetLine`) are anybody's name.
+PROCEDURE_RE = re.compile(r'\b(?:procedure|event)\s+(?:"([^"\n]+)"|(\w+))\s*\(', re.IGNORECASE)
+WORD_RE = re.compile(r'[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+')
+MIN_PROCEDURE_WORDS = 3
+# In snake_case (`post_sales_ledger_now`) one word more: our own Rust functions are named so.
+MIN_SNAKE_WORDS = 4
+# An object number worth a rule: below seven digits it is anybody's (50100), or a plain amount.
+OBJECT_NUMBER_RE = re.compile(r'(?:\d{7,}|\d{1,3}(?:[_,.]\d{3}){2,})(?!\d)')
 # A count of the customer's own things: a word that counts objects, findings or files...
 COUNT_WORD_RE = re.compile(
     r'\b(findings?|fingerprints?|sites?|routines?|procedures?|triggers?|objects?|files?|codeunits?|'
@@ -309,18 +339,46 @@ def microsoft_options(roots):
     return keys
 
 
-def object_names(root):
-    names = set()
-    for p in al_files(root):
-        try:
-            with open(p, encoding="utf-8-sig", errors="replace") as fh:
-                for line in fh:
-                    m = OBJECT_RE.match(line)
-                    if m:
-                        names.add((m.group(3) or m.group(4)).lower())
-        except OSError as e:
-            die(f"cannot read {p} ({e.strerror})")
-    return names
+def read_al(p):
+    try:
+        with open(p, encoding="utf-8-sig", errors="replace") as fh:
+            return fh.read()
+    except OSError as e:
+        die(f"cannot read {p} ({e.strerror})")
+
+
+def objects(text):
+    """The objects declared in `text`: (name, number or None)."""
+    found = (OBJECT_RE.match(line) for line in text.split("\n"))
+    return [(m.group(2) or m.group(3), m.group(1)) for m in found if m]
+
+
+def words(name):
+    """⟨TLS-514⟩ The words of an identifier or name, in lower case; any letter counts (`Ø`)."""
+    shape = name if name.isascii() else "".join(
+        "A" if c.isupper() else "a" if c.isalpha() else "0" if c.isdigit() else " " for c in name)
+    return [name[m.start():m.end()].lower() for m in WORD_RE.finditer(shape)]
+
+
+def names_in(token, known, longest):
+    """⟨TLS-514⟩ The names of `known` (written together, none longer than `longest`) that an
+    identifier holds as a run of its words: `TestSalesLedgerPost` holds `salesledger`."""
+    ws = words(token)
+    for i in range(len(ws)):
+        run = ""
+        for j in range(i, len(ws)):  # no slice: one token may hold a million words
+            run += ws[j]
+            if len(run) > longest:
+                break
+            if run in known:
+                yield run
+
+
+def bounded(name):
+    """`name` as a whole identifier, any case. ⟨TLS-514⟩ One that ends in a dot is whole
+    before a member too (`Sales Mgt.Post`)."""
+    end = r"(?![A-Za-z0-9_])" if name[-1].isalnum() or name[-1] == "_" else ""
+    return re.compile(r"(?<![A-Za-z0-9_])" + re.escape(name) + end, re.IGNORECASE)
 
 
 def git(repo, *args):
@@ -333,10 +391,12 @@ def git(repo, *args):
 
 
 def main(argv):
-    if len(argv) != 3 or argv[1].startswith("-"):
-        print("usage: scripts/privacy-scan <base> <sha>", file=sys.stderr)
+    texts = argv[2:] if argv[1:2] == ["--text"] else []
+    if not texts and (len(argv) != 3 or argv[1].startswith("-")):
+        print("usage: scripts/privacy-scan <base> <sha>\n       scripts/privacy-scan --text <file>...",
+              file=sys.stderr)
         return 2
-    base, sha = argv[1], argv[2]
+    base, sha = ("", "") if texts else argv[1:]
     repo = os.getcwd()
     top = git(repo, "rev-parse", "--show-toplevel").decode().strip()
     pdir = os.path.realpath(os.environ.get("ALSEM_PRIVACY_DIR", "/work/.al-sem/privacy"))
@@ -347,8 +407,10 @@ def main(argv):
     def entries(name, what, at_least_one=False):
         p = os.path.join(pdir, name)
         try:
-            with open(p, encoding="utf-8") as fh:
+            with open(p, encoding="utf-8-sig") as fh:
                 out = [l.strip() for l in fh if l.strip() and not l.lstrip().startswith("#")]
+        except UnicodeDecodeError:
+            die(f"the {what} {p} is not UTF-8")
         except OSError as e:
             die(f"no {what} {p} ({e.strerror})" + ("" if at_least_one else "; an empty file is fine"))
         if at_least_one and not out:
@@ -357,6 +419,15 @@ def main(argv):
 
     partners = entries("partners.txt", "partner list")
     owners = entries("owners.txt", "owner list", at_least_one=True)
+    dep_files = {n.lower() for n in entries("files.txt", "file name list", at_least_one=True)}
+    # ⟨TLS-514⟩ Optional: without it nothing is let through, so there are only more hits.
+    allowed = set()
+    if os.path.exists(os.path.join(pdir, "allow.txt")):
+        for k, l in enumerate(entries("allow.txt", "allow list"), 1):
+            name, _, reason = (x.strip() for x in l.partition("|"))
+            if not name or not reason:
+                die(f"allow.txt entry {k} is no `<name> | <reason>`")
+            allowed.add(name.lower())
     # The private roots and the released snapshot: the settings, else paths.txt.
     if (os.environ.get("ALSEM_PRIVACY_DO") and os.environ.get("ALSEM_PRIVACY_CDO")
             and not os.path.exists(os.path.join(pdir, "paths.txt"))):
@@ -390,7 +461,8 @@ def main(argv):
                             0 if n.isupper() else re.IGNORECASE) for n in owners]
 
     # The private source, by normalized line; its paths and file names.
-    do_lines, do_paths, do_names, do_objects, do_options = set(), set(), set(), set(), set()
+    do_lines, do_paths, do_names, do_options = set(), set(), set(dep_files), set()
+    do_objects, do_procedures = set(), set()
     for do in dos:
         files = al_files(do)
         if not files:
@@ -399,27 +471,59 @@ def main(argv):
             rel = os.path.relpath(p, do).replace(os.sep, "/")
             do_paths.add(rel.lower())
             do_names.add(os.path.basename(p).lower())
-            try:
-                with open(p, encoding="utf-8-sig", errors="replace") as fh:
-                    text = fh.read()
-                for line in text.split("\n"):
-                    n = norm(line)
-                    if len(n) >= MIN_LINE and sum(c.isalnum() for c in n) >= MIN_CONTENT:
-                        do_lines.add(n)
-                do_options |= option_keys(text)
-            except OSError as e:
-                die(f"cannot read {p} ({e.strerror})")
-        do_objects |= object_names(do)
-    unreleased = do_objects - object_names(cdo)
-    name_res = [re.compile(r'(?<![A-Za-z0-9_])' + re.escape(n) + r'(?![A-Za-z0-9_])', re.IGNORECASE)
-                for n in sorted(unreleased)]
-    partner_res = [re.compile(r'(?<![A-Za-z0-9_])' + re.escape(n) + r'(?![A-Za-z0-9_])', re.IGNORECASE)
-                   for n in partners]
-    # ⟨TLS-454⟩ `.al` file names and checkout folders as they may stand in a text line.
-    released = {os.path.basename(p).lower() for p in al_files(cdo)}
+            text = read_al(p)
+            for line in text.split("\n"):
+                n = norm(line)
+                if len(n) >= MIN_LINE and sum(c.isalnum() for c in n) >= MIN_CONTENT:
+                    do_lines.add(n)
+            do_options |= option_keys(text)
+            do_objects.update(objects(text))
+            do_procedures.update(a or b for a, b in PROCEDURE_RE.findall(text))
+    # What the released app declares, and ⟨TLS-514⟩ what else its source shows: every
+    # identifier and quoted name in it, a dependency's object it uses included.
+    released, declared, shown = set(), set(), set()
+    for p in al_files(cdo):
+        released.add(os.path.basename(p).lower())
+        text = read_al(p)
+        declared |= {n.lower() for n, _ in objects(text)}
+        shown |= set(re.findall(r'\w+|"[^"\n]+"', text.lower())) | set(re.findall(r"\w+", text.lower()))
     if not released:
         die(f"no .al file under {cdo}")
-    file_names = do_names | released
+
+    # A one-word object name without quotes may be any word of a comment there.
+    def is_public(name):
+        n = name.lower()
+        return (n in allowed or n in declared or f'"{n}"' in shown
+                or len(words(name)) > 1 and n in shown)
+
+    private_objects = [(n, number) for n, number in do_objects if not is_public(n)]
+    name_res = [bounded(n) for n in sorted({n.lower() for n, _ in private_objects})]
+    # Names as an identifier may write them, each with the spellings it stands for: an object's
+    # written together (two words at least); a procedure's plain, and from four words on without
+    # its underscores and spaces (`post_sales_ledger_now`); a quoted one's between quotes.
+    together, procedures, long_procedures, quoted = {}, {}, {}, []
+    for n, _ in private_objects:
+        if len(words(n)) > 1:
+            together.setdefault("".join(words(n)), set()).add(n)
+    longest = max(map(len, together), default=0)
+    for n in do_procedures:
+        low, count = n.lower(), len(words(n))
+        if count < MIN_PROCEDURE_WORDS or low in shown or f'"{low}"' in shown or low in allowed:
+            continue
+        if re.fullmatch(r"\w+", n):
+            procedures.setdefault(low.strip("_"), set()).add(n)
+        else:
+            quoted.append((n, re.compile(r"[\"'`]" + re.escape(n) + r"\\?[\"'`]", re.IGNORECASE)))
+        if count >= MIN_SNAKE_WORDS:
+            long_procedures.setdefault("".join(words(n)), set()).add(n)
+    # A table and a page may share a number: one that is a public object's too is no hit.
+    numbers = ({k for _, k in private_objects if k and OBJECT_NUMBER_RE.fullmatch(k)}
+               - {k for n, k in do_objects if is_public(n)} - shown - allowed)
+    partner_res = [bounded(n) for n in partners]
+    # ⟨TLS-454⟩ `.al` file names and checkout folders as they may stand in a text line.
+    do_names -= allowed
+    do_paths -= allowed  # a file at the top of a private root
+    file_names = do_names | (released - allowed)
     # `_name_` is Markdown, and the `n` of an escaped `\n` before a name is no part of it.
     start = r'(?:(?<![a-z0-9])|(?<=\\[nrt]))'
     file_re = re.compile(start + '(?:' + "|".join(re.escape(n) for n in sorted(file_names)) + r')(?![a-z0-9])')
@@ -492,8 +596,40 @@ def main(argv):
                 start -= 1
             hits.append(f"{run[start][0]}: options (an option list over several lines, from this one on)")
 
-    def text_rules(text):
+    # ⟨TLS-514⟩ Microsoft's source has this name too, so it is nobody's secret. Asked only for
+    # a name that was found; without a `microsoft=` folder every such name is a hit.
+    @functools.lru_cache(maxsize=None)
+    def microsoft_has(name):
+        for root in microsoft:
+            r = subprocess.run(["git", "-C", root, "grep", "--no-index", "-qiwF", "-e", name, "--", "*.al"],
+                               capture_output=True)
+            if r.returncode not in (0, 1):
+                die(f"cannot search {root} ({r.stderr.decode(errors='replace').strip()[:200]})")
+            if r.returncode == 0:
+                return True
+        return False
+
+    def identifier_rules(text):
         found = []
+        # The `n` of an escaped `\n` before a name may be no part of it.
+        tokens = set(re.findall(r"\w+", text)) | set(re.findall(r"\w+", re.sub(r"\\[nrt]", " ", text)))
+        named = {n for t in tokens for n in (*procedures.get(t.lower().strip("_"), ()),
+                                             *long_procedures.get(t.lower().replace("_", ""), ()))}
+        named |= {n for n, r in quoted if r.search(text)}
+        if any(not microsoft_has(n) for n in named):
+            found.append("procedure (a procedure name of the private source)")
+        named = {n for t in tokens if t.lower() not in shown
+                 for r in names_in(t, together, longest) for n in together[r]}
+        if any(not microsoft_has(n) for n in named):
+            found.append("name (a private object name written together)")
+        # Seven digits in a row inside a hash are chance.
+        plain = re.sub(r"\b[0-9a-f]{12,}\b", " ", text)
+        if any(re.sub(r"\D", "", m) in numbers for m in OBJECT_NUMBER_RE.findall(plain)):
+            found.append("number (an object number of the private source)")
+        return found
+
+    def text_rules(text):
+        found = identifier_rules(text)
         n = norm(text)
         if len(n) >= MIN_LINE and copied(n):
             found.append("source (a copied line of the private source)")
@@ -605,7 +741,25 @@ def main(argv):
             block.append((where, text))
         count_hits(block)
 
-    commits = git(repo, "rev-list", f"{base}..{sha}").decode().split()
+    # ⟨TLS-514⟩ A pull request's title and text: every line as if added, all of them one block
+    # (an owner in the title, a count in the text). Another encoding would hide every name.
+    lines = []
+    for name in texts:
+        try:
+            with open(name, encoding="utf-8-sig") as fh:
+                text = fh.read()
+        except UnicodeDecodeError:
+            die(f"{name} is not UTF-8")
+        except OSError as e:
+            die(f"cannot read {name} ({e.strerror})")
+        if CONTROL_RE.search(text):
+            die(f"{name} holds a control character")
+        lines += [(f"{name}:{k}", line) for k, line in enumerate(text.split("\n"), 1)]
+    for where, line in lines:
+        text_hits(where, line)
+    count_hits(lines)
+    wrap_hits([(*x, True) for x in lines])
+    commits = [] if texts else git(repo, "rev-list", f"{base}..{sha}").decode().split()
     for c in commits:
         short = c[:12]
         msg = git(repo, "log", "-1", "--format=%B", c).decode(errors="replace")
@@ -688,10 +842,11 @@ def main(argv):
     # On the verdict line itself, so nobody reads "clean" as a partner check that never ran.
     unchecked = "" if partners else "; partner names NOT checked: partners.txt is empty"
     unchecked += "" if checkouts else "; checkout folders NOT checked: no checkout= in paths.txt"
+    what = f"{len(texts)} text(s)" if texts else f"{len(commits)} commit(s)"
     if hits:
-        print(f"privacy-scan: REFUSED ({len(seen)} hit(s) in {len(commits)} commit(s)); nothing may be pushed{unchecked}")
+        print(f"privacy-scan: REFUSED ({len(seen)} hit(s) in {what}); nothing may be {'published' if texts else 'pushed'}{unchecked}")
         return 1
-    print(f"privacy-scan: clean ({len(commits)} commit(s) from {base} to {sha}){unchecked}")
+    print(f"privacy-scan: clean ({what}{'' if texts else f' from {base} to {sha}'}){unchecked}")
     return 0
 
 

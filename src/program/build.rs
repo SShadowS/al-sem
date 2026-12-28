@@ -874,8 +874,8 @@ fn source_lookup_pages(graph: &ProgramGraph) -> HashMap<ObjectNodeId, Vec<String
 /// `internalsVisibleTo` friends can name an internal interface, so once every
 /// friend that app's manifest declares is a loaded app, no app outside the
 /// program can implement it. An app with a friend not loaded closes none
-/// (open-world). A dependency's interface closes too: Continia CDN's internal
-/// `IEndpointCreator` (CDN's friends all loaded) was dispatched open-world.
+/// (open-world). A dependency's interface closes too: one whose
+/// friends are all loaded was dispatched open-world.
 fn closed_internal_interfaces(
     graph: &ProgramGraph,
     snap: &AppSetSnapshot,

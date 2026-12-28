@@ -198,7 +198,7 @@ than 5 % of either, gate **comments only** as a `BuildProfile` field, following 
 `release-fast`, each binary built in its own target dir; peak RSS from
 `/usr/bin/time -v`, mean of 3 runs). The pinned CDO baseline
 (`U:/Git/DO-cdo-baseline/Cloud`) is not on the measuring machine, so the second
-workspace is the Continia DO checkout at `~/Projects/CONtinAI/work/ws/DO` (with
+workspace is another local checkout (with
 10 `.app` packages, and thousands of own-line `//` lines in its own source). To split
 the cost, a third build lowered everything except comments (`collect_comments`
 forced empty: no `AlFile::comments`, no `doc`); it was measured and not committed.

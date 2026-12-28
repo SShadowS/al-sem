@@ -336,7 +336,7 @@ pub fn member_json(m: &MemberPart<'_>) -> Value {
 /// node the model has no row for (a dependency routine or object reached on
 /// a reverse walk): `Codeunit "Job Queue Dispatcher" (448)::HandleRequest`,
 /// `Table "Sales Invoice Header" (110)."Applies-to Doc. No."::OnLookup`,
-/// `Codeunit "X" (6225383)` for an object node. The declared names come from
+/// `Codeunit "X" (50100)` for an object node. The declared names come from
 /// the graph node, never from its key; a table field member's declared case
 /// from `model`'s tables when it holds the table (the graph keeps the member
 /// lowercased). A workspace object prints no number. `None` for a hub or a

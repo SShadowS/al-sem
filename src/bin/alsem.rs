@@ -446,7 +446,9 @@ struct TestsCli {
     #[arg(long = "max-tests")]
     max_tests: Option<usize>,
 
-    /// Output format: human | json (`al-sem.tests/3`).
+    /// Output format: human | json (`al-sem.tests/3`). In a path, `[possible]`
+    /// stands before a procedure that a call may run, where the call is not
+    /// decided (JSON: its index in `pathPossible`).
     #[arg(long = "format", default_value = "human")]
     format: String,
 
@@ -598,7 +600,8 @@ struct ImpactCli {
     #[arg(long = "no-dependents", default_value_t = false)]
     no_dependents: bool,
 
-    /// Output format: human | json (`al-sem.impact/1`).
+    /// Output format: human | json (`al-sem.impact/1`). `[possible]` stands
+    /// before a direct caller whose call is not decided (JSON: `possible`).
     #[arg(long = "format", default_value = "human")]
     format: String,
 

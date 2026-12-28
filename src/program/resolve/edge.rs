@@ -503,6 +503,10 @@ pub enum OpenBound {
     /// ENG-1174: this object: the call runs it, or is something else (its own procedure, a
     /// query's column).
     Object(crate::program::node::ObjectNodeId),
+    /// ENG-1222: this loaded procedure of the calling object, its base, a sibling extension or its
+    /// implicit record (`resolver::possible_own_procedures`), or something the engine doesn't
+    /// know. Beside [`OpenBound::Name`], never alone.
+    Own(crate::program::node::RoutineNodeId),
     /// Any trigger the record operation `op` can fire: `insert`, `modify`,
     /// `delete`, `rename` or `validate`.
     Record { op: &'static str },

@@ -47,7 +47,7 @@ pub struct Guard {
 
 /// `Some(true)`: `GuiAllowed`, or a chain of only `and` that holds it. `Some(false)`: its negation.
 /// `None`: every other condition, whatever it says about `GuiAllowed`.
-fn gui_allowed(ir: &Ir, cond: ExprId) -> Option<bool> {
+pub(crate) fn gui_allowed(ir: &Ir, cond: ExprId) -> Option<bool> {
     let is_gui = |e: ExprId| matches!(&ir.expr(e).kind, ExprKind::Identifier(n) if n.eq_fold_identifier("guiallowed"));
     match &ir.expr(cond).kind {
         ExprKind::Identifier(_) => is_gui(cond).then_some(true),
@@ -127,6 +127,19 @@ pub fn anchor_guards_cached(
     a: &crate::program::impact_graph::sited::Anchor,
     cache: &mut GuardCache,
 ) -> Result<Vec<Guard>, String> {
+    read_at_anchor(inputs, g, from, a, cache, walk)
+}
+
+/// What `read` finds for anchor `a` in the body of node `from`'s routine ([`walk`]'s arguments: the
+/// file, its text, the body, and the anchor's bytes).
+pub(crate) fn read_at_anchor(
+    inputs: &WorkspaceInputs,
+    g: &SitedGraph,
+    from: u32,
+    a: &crate::program::impact_graph::sited::Anchor,
+    cache: &mut GuardCache,
+    read: impl FnOnce(&AlFile, &str, BlockId, usize, usize, &mut Vec<Guard>),
+) -> Result<Vec<Guard>, String> {
     let a = *a;
     let object = g
         .routine_object(from)
@@ -158,7 +171,7 @@ pub fn anchor_guards_cached(
             if let Some(body) = r.body
                 && contains(&file.ir.block(body).origin.byte(), start, end)
             {
-                walk(file, text, body, start, end, &mut out);
+                read(file, text, body, start, end, &mut out);
                 return Ok(out);
             }
         }
@@ -236,7 +249,7 @@ fn offset(text: &str, line: u32, col: u32) -> Option<usize> {
     (at <= text.len()).then_some(at)
 }
 
-fn contains(r: &std::ops::Range<usize>, start: usize, end: usize) -> bool {
+pub(crate) fn contains(r: &std::ops::Range<usize>, start: usize, end: usize) -> bool {
     r.start <= start && end <= r.end
 }
 

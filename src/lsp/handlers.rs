@@ -179,7 +179,11 @@ pub(crate) fn outgoing_targets_by_caller(
     let mut out: HashMap<&RoutineNodeId, std::collections::HashSet<&LspTarget>> = HashMap::new();
     let call_edges = snap.edges_by_file.values().flat_map(|edges| edges.iter());
     for e in call_edges.chain(snap.ws_event_edges.iter()) {
-        out.entry(&e.from).or_default().extend(e.targets.iter());
+        let sure = e
+            .targets
+            .iter()
+            .filter(|t| !matches!(t, LspTarget::MayRun(_)));
+        out.entry(&e.from).or_default().extend(sure);
     }
     out
 }
@@ -337,6 +341,7 @@ fn push_route_items(
                 None => continue,
             },
             LspTarget::Abi(key) => abi_symbol_item(snap, key),
+            LspTarget::MayRun(_) => continue,
         };
         out.push(CallHierarchyOutgoingCall {
             to: item,

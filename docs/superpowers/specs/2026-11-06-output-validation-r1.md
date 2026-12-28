@@ -307,7 +307,7 @@ Where the data is: workspace routines have the member in the model; graph nodes 
 ### 2.2 Dependency routines by name (F4)
 
 **Current** (c02, c12): `Codeunit 448::handlerequest`, `Table 110::applies-to doc. no.::onlookup`,
-`Codeunit 6225383::executerunner`. **New:** `Codeunit "Job Queue Dispatcher" (448)::HandleRequest`,
+`Codeunit 50100::dowork`. **New:** `Codeunit "Job Queue Dispatcher" (448)::HandleRequest`,
 `Table "Sales Invoice Header" (110)."Applies-to Doc. No."::OnLookup` — the declared case, the name
 first, the number in brackets. Read from the graph node's `objectName`/`memberName`/`member`, not
 from its id. Same files as §2.1.

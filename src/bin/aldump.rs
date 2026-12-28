@@ -1418,7 +1418,7 @@ fn caller_diff_cmd(args: &[String]) -> ExitCode {
         walk_one(
             &g,
             roots[0],
-            &WalkOptions::default(),
+            &WalkOptions::known_calls(),
             &mut WalkScratch::default(),
             &mut al_sem::program::impact_graph::reverse::CodeCalls(&mut c),
         );
@@ -1426,7 +1426,7 @@ fn caller_diff_cmd(args: &[String]) -> ExitCode {
         walk_one(
             &g,
             roots[0],
-            &WalkOptions::default(),
+            &WalkOptions::known_calls(),
             &mut WalkScratch::default(),
             &mut c,
         );

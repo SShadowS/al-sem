@@ -51,8 +51,11 @@ cd "$FAKE_HOME" || exit 255
 # In a session of its own, as sshd starts it: a kill of the client's group never reaches it.
 # A push's input is kept (`sent.*`): the objects it sent.
 if [ -n "${tap:-}" ]; then
-    tee "$tap" | HOME="$FAKE_HOME" setsid -w bash -c "$*"
-    rc=${PIPESTATUS[1]}
+    # As ssh, it ends when the command there ends: a refused push leaves its input open, and
+    # git waits for ssh, so waiting for `tee` then would never end (TLS-515).
+    HOME="$FAKE_HOME" setsid -w bash -c "$*" < <(exec tee "$tap" 2>/dev/null)
+    rc=$?
+    [ "$rc" != 0 ] || wait $!
 elif [[ -n "${SSH_CUT_GOLDENS:-}" && "$*" == *"build-host 'goldens' 'add'"* ]]; then
     head -c "$SSH_CUT_GOLDENS" | HOME="$FAKE_HOME" setsid -w bash -c "$*"
     rc=$?
@@ -71,6 +74,23 @@ struct Host {
     dir: tempfile::TempDir,
     repo: PathBuf,
     grammar: String,
+}
+
+/// A test that fails says what its clients said (`client`'s files).
+impl Drop for Host {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            return;
+        }
+        for file in std::fs::read_dir(self.dir.path()).into_iter().flatten() {
+            let file = file.map(|f| f.path()).unwrap_or_default();
+            if file.extension().is_some_and(|e| e == "txt") {
+                let said = std::fs::read(&file).unwrap_or_default();
+                let said = String::from_utf8_lossy(&said);
+                eprintln!("--- {}:\n{said}", file.display());
+            }
+        }
+    }
 }
 
 impl Host {
@@ -904,7 +924,7 @@ fn a_run_waiting_for_the_cdo_slot_holds_no_place() {
 }
 
 /// Runs `a` and `c`, one on each run place, for 300 s. A client that ends before both run, or
-/// 60 s without them, fails with the state and the output of each.
+/// 60 s without them, fails with the state of each (`Host`'s drop prints their output).
 fn both_places_held(h: &Host) -> [crate::cdo_slot::Reap; 2] {
     std::fs::create_dir_all(h.path("t")).unwrap();
     let up = "touch \"$1/$2\"; sleep 300";
@@ -913,16 +933,8 @@ fn both_places_held(h: &Host) -> [crate::cdo_slot::Reap; 2] {
     while !(h.path("t/a").exists() && h.path("t/c").exists()) {
         let ended = held.each_mut().map(|r| r.0.try_wait().unwrap());
         if ended.iter().any(Option::is_some) || began.elapsed().as_secs() >= 60 {
-            let said = ["a", "c"]
-                .map(|n| std::fs::read_to_string(h.path(&format!("{n}.txt"))).unwrap_or_default());
-            panic!(
-                "never: both places held, after {:?}\na (ended: {:?}):\n{}\nc (ended: {:?}):\n{}",
-                began.elapsed(),
-                ended[0],
-                said[0],
-                ended[1],
-                said[1]
-            );
+            let waited = began.elapsed();
+            panic!("never: both places held, after {waited:?}; a and c ended: {ended:?}");
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
@@ -932,10 +944,15 @@ fn both_places_held(h: &Host) -> [crate::cdo_slot::Reap; 2] {
 /// ⟨TLS-511⟩ Two lanes that are new on the host start at once: each gets its worktree. git dies on
 /// an entry that another `worktree add` has half made, so here the first one to add leaves such an
 /// entry for 3 s, once both lanes are past their pushes, before it goes on.
+/// ⟨TLS-515⟩ And the host's repo stands half made for 3 s: the second lane waits, and finds a
+/// whole one. The grammar's was left half made by an init that was killed: it is completed.
 #[test]
 fn two_new_lanes_get_their_worktrees_at_once() {
     let h = Host::new();
-    let git = "#!/bin/bash\ncase \"$*\" in \"-C alsem.git worktree add \"*)\n\
+    std::fs::create_dir_all(h.path("home/work/grammar.git")).unwrap();
+    let git = "#!/bin/bash\ncase \"$*\" in \"init -q --bare alsem.git\")\n\
+        echo >> \"$STUB_DIR/inits\"; mkdir -p alsem.git; sleep 3 ;;\n\
+        \"-C alsem.git worktree add \"*)\n\
         if mkdir \"$STUB_DIR/first\" 2>/dev/null; then\n\
         until [ -e locks/lane-a.lock ] && [ -e locks/lane-c.lock ]; do sleep 0.1; done\n\
         d=alsem.git/worktrees/half; mkdir -p $d; echo initializing > $d/locked\n\
@@ -947,6 +964,8 @@ fn two_new_lanes_get_their_worktrees_at_once() {
     std::fs::set_permissions(h.path("bin/git"), std::fs::Permissions::from_mode(0o755)).unwrap();
     let _held = both_places_held(&h);
     assert!(h.path("half-made").exists(), "precondition: a half entry");
+    let inits = std::fs::read_to_string(h.path("inits")).unwrap();
+    assert_eq!(inits.lines().count(), 1, "both lanes made the repo");
 }
 
 /// Waits until `lane` has a ticket in the line for `what` (`cdo` or `run`); the PID it names.

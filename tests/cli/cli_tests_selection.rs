@@ -43,10 +43,10 @@ fn universe_repo() -> tempfile::TempDir {
     std::fs::create_dir(t.path().join(".git")).unwrap();
     // A sibling that depends on the production app and holds no source (the
     // fixture cannot carry it: the fixture oracles build every app folder).
-    std::fs::create_dir(t.path().join("TestFR")).unwrap();
+    std::fs::create_dir(t.path().join("TestExtra")).unwrap();
     std::fs::write(
-        t.path().join("TestFR/app.json"),
-        r#"{"id": "7d3c1a20-5b8e-4f61-9a2d-0c4e6b1f8a03", "name": "TU Production Tests FR",
+        t.path().join("TestExtra/app.json"),
+        r#"{"id": "7d3c1a20-5b8e-4f61-9a2d-0c4e6b1f8a03", "name": "TU Production Tests Extra",
             "publisher": "al-sem tests", "version": "1.0.0.0",
             "dependencies": [{"id": "7d3c1a20-5b8e-4f61-9a2d-0c4e6b1f8a01", "name": "TU Production",
                               "publisher": "al-sem tests", "version": "1.0.0.0"}]}"#,
@@ -204,7 +204,7 @@ fn ranks_by_tier_then_hops() {
 }
 
 /// C-2 and C-3 through the binary: the sibling test app is discovered (its
-/// `TestFR` sibling skipped `no-source`), the production app is loaded into
+/// `TestExtra` sibling skipped `no-source`), the production app is loaded into
 /// the test universe as local source, and the changed root's StableRoutineId
 /// (resolved in the production universe) is found there: `Post` is reached
 /// by `PostUpdatesQty` at 1 hop, and the test's `reaches` names that
@@ -491,6 +491,199 @@ fn explain_callers_equal_direct_callers_in(fixture: &str, min_checked: usize) {
     assert!(differ.is_empty(), "{fixture}:\n{}", differ.join("\n"));
 }
 
+/// ENG-1205: three pages that run an object by a number that isn't known: a report for "S Row", a page for
+/// "H Row", an XMLport for "B Row", where the only one with code modifies the row. A test calls the page of
+/// "S Row"; the subscriber of an event that nothing raises calls the page of "H Row"; both call the one of
+/// "B Row". A test modifies "C Row" itself. The folder of the app.
+fn undecided_ways(t: &tempfile::TempDir) -> std::path::PathBuf {
+    std::fs::create_dir(t.path().join(".git")).unwrap();
+    let ws = t.path().join("App");
+    std::fs::create_dir_all(ws.join("src")).unwrap();
+    std::fs::write(
+        ws.join("app.json"),
+        r#"{"id": "0a5e0000-0000-0000-0000-000000001205", "name": "Ways", "publisher": "p", "version": "1.0.0.0",
+            "runtime": "13.0", "idRanges": [{"from": 50100, "to": 50199}]}"#,
+    )
+    .unwrap();
+    let code = r#"
+table 50101 "S Row"
+{
+    fields { field(1; K; Integer) { } field(2; V; Integer) { } }
+    trigger OnModify() begin V := V + 1; end;
+}
+page 50101 "S Page"
+{
+    procedure SaveIt() var N: Integer; begin Report.Run(N); end;
+}
+report 50101 "S Report"
+{
+    trigger OnPreReport() var S: Record "S Row"; begin S.Modify(true); end;
+}
+table 50102 "C Row"
+{
+    fields { field(1; K; Integer) { } field(2; V; Integer) { } }
+    trigger OnModify() begin V := V + 1; end;
+}
+codeunit 50103 "S Tests"
+{
+    Subtype = Test;
+    [Test] procedure SavesByPage() var P: Page "S Page"; begin P.SaveIt(); end;
+    [Test] procedure ModifiesItself() var C: Record "C Row"; begin C.Modify(true); end;
+    [Test] procedure SavesBoth() var P: Page "B Page"; begin P.SaveIt(); end;
+}
+table 50104 "H Row"
+{
+    fields { field(1; K; Integer) { } field(2; V; Integer) { } }
+    trigger OnModify() begin OnHidden(); end;
+    [IntegrationEvent(false, false)] local procedure OnHidden() begin end;
+}
+page 50104 "H Page"
+{
+    procedure SaveIt() var N: Integer; begin Page.Run(N); end;
+}
+page 50108 "H Run"
+{
+    trigger OnOpenPage() var H: Record "H Row"; begin H.Modify(true); end;
+}
+table 50105 "B Row"
+{
+    fields { field(1; K; Integer) { } field(2; V; Integer) { } }
+    trigger OnModify() begin V := V + 1; end;
+}
+page 50105 "B Page"
+{
+    procedure SaveIt() var N: Integer; begin XmlPort.Run(N); end;
+}
+xmlport 50105 "B Port"
+{
+    trigger OnPreXmlPort() var B: Record "B Row"; begin B.Modify(true); end;
+}
+codeunit 50106 "Quiet"
+{
+    [IntegrationEvent(false, false)] procedure OnQuiet() begin end;
+}
+codeunit 50107 "Listens"
+{
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"Quiet", 'OnQuiet', '', false, false)]
+    local procedure Hears() var H: Page "H Page"; B: Page "B Page"; begin H.SaveIt(); B.SaveIt(); end;
+}
+"#;
+    std::fs::write(ws.join("src/All.al"), code).unwrap();
+    ws
+}
+
+/// ENG-1205: a test that may reach the change only over a call that al-sem can't decide isn't picked,
+/// so the selection isn't called complete, and the answer names the test. With `--tier all` it is picked.
+#[test]
+fn a_test_left_out_behind_an_undecided_call_makes_the_selection_maybe_incomplete() {
+    let t = tempfile::tempdir().unwrap();
+    let ws = undecided_ways(&t);
+    let mut wrong = Vec::new();
+    for (routine, tier, maybe, picked) in [
+        ("S Row::OnModify", "local", true, ""),
+        ("S Row::OnModify", "dependency", true, ""),
+        ("S Row::OnModify", "all", false, "SavesByPage"),
+        ("C Row::OnModify", "local", false, "ModifiesItself"),
+    ] {
+        let ask = ["--routine", routine, "--tier", tier];
+        let (human, code) = tests(&ws, &ask);
+        let v = json(&ws, &ask);
+        let named = human.contains(
+            "; selection may be incomplete: 1 test may reach the change over a call that is not decided \
+             (first: Codeunit \"S Tests\"::SavesByPage); --tier all adds them",
+        );
+        let reason = &v["requiredFallback"][0]["reason"];
+        if code != 0
+            || named != maybe
+            || human.contains("selection complete") == maybe
+            || human.contains("whole suite")
+            || v["selectionComplete"] == maybe
+            || (reason == "tests-left-out") != maybe
+            || run_first(&v) != picked
+        {
+            wrong.push(format!(
+                "{routine}, {tier} (exit {code}):\n{human}{}",
+                v["requiredFallback"]
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
+/// The procedures of `runFirst`, with a comma between them.
+fn run_first(v: &Value) -> String {
+    let rows = v["runFirst"].as_array().unwrap().iter();
+    rows.map(|t| t["procedure"].as_str().unwrap())
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// The reasons of `requiredFallback`.
+fn reasons(v: &Value) -> Vec<&str> {
+    let rows = v["requiredFallback"].as_array().unwrap().iter();
+    rows.map(|f| f["reason"].as_str().unwrap()).collect()
+}
+
+/// ENG-1205: behind an undecided call stands a subscriber of an event that nothing raises. A test may raise
+/// it, and no tier lists that test: the selection is incomplete, though it is the only way to the change.
+#[test]
+fn a_hidden_caller_behind_an_undecided_call_makes_the_selection_incomplete() {
+    let t = tempfile::tempdir().unwrap();
+    let ws = undecided_ways(&t);
+    let mut wrong = Vec::new();
+    for tier in ["local", "dependency", "all"] {
+        let ask = ["--routine", "H Row::OnModify", "--tier", tier];
+        let (human, _) = tests(&ws, &ask);
+        let v = json(&ws, &ask);
+        if v["selectionComplete"] != false
+            || reasons(&v) != ["root-analysis-incomplete", "hidden-callers"]
+            || !human.contains("whole suite")
+        {
+            wrong.push(format!("{tier}:\n{human}{}", v["requiredFallback"]));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
+/// ENG-1205: such a subscriber beside a known test. `--tier all` adds the known one only, so no tier calls
+/// the selection complete, nor says that `--tier all` is enough.
+#[test]
+fn tier_all_is_not_complete_with_a_hidden_caller_behind_an_undecided_call() {
+    let t = tempfile::tempdir().unwrap();
+    let ws = undecided_ways(&t);
+    let mut wrong = Vec::new();
+    for (tier, why, picked) in [
+        ("local", vec!["hidden-callers", "tests-left-out"], ""),
+        ("all", vec!["hidden-callers"], "SavesBoth"),
+    ] {
+        let ask = ["--routine", "B Row::OnModify", "--tier", tier];
+        let (human, _) = tests(&ws, &ask);
+        let v = json(&ws, &ask);
+        if reasons(&v) != why
+            || v["selectionComplete"] != false
+            || run_first(&v) != picked
+            || !human.contains("whole suite")
+            || human.contains("may be incomplete")
+        {
+            wrong.push(format!("{tier}:\n{human}{}", v["requiredFallback"]));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
+/// ENG-1205: `--events` has the same rule: an event raised only behind such a subscriber is not flagged as
+/// one that no test reaches.
+#[test]
+fn an_event_raised_behind_a_hidden_caller_and_an_undecided_call_is_not_flagged() {
+    let t = tempfile::tempdir().unwrap();
+    let ws = undecided_ways(&t);
+    let (human, _) = tests(&ws, &["--events", "--event", "OnHidden"]);
+    assert!(
+        human.contains("analysis incomplete, not flagged") && human.contains("OnQuiet"),
+        "{human}"
+    );
+}
+
 /// `--test-app` names the app (no discovery); a routine no selector finds
 /// exits 2 and selects nothing.
 #[test]
@@ -515,8 +708,8 @@ fn named_test_apps_and_unresolved_routines() {
 }
 
 /// C-9 (CDO ratchet, `scripts/cdo-gate`): `alsem tests Cloud --routine
-/// "CDO Telemetry::UpdateLastUpload"` lists exactly its `CDO Telemetry
-/// Tests` tests, tier local, 1 hop (the pruned export has no such routine;
+/// "CDO Telemetry::UpdateLastUpload"` lists exactly the
+/// local tests, one hop away (the pruned export has no such routine;
 /// the sited graph does). The sibling test app is auto-discovered beside the
 /// pinned baseline (`DO-cdo-baseline/Test`). Also RunReportID's local
 /// tests and their codeunits, and IssueReminder's lack of any, with a nearest test
@@ -642,6 +835,8 @@ pub(crate) fn cdo_selection_ratchets() {
     // ENG-312: a routine marked by an object's expressions (a page field's source calling it)
     // gets the `expressionCaller` hidden caller, a caller no test path shows, so the
     // `hidden-callers` fallback joins the list. The selection stays the whole suite.
+    // ENG-1205: the default tier leaves out the tests that may reach the change through dependency code
+    // or over an open call only. Now the answer says so: `tests-left-out` joins the list.
     assert_eq!(ir["nearest"]["tier"], "via-hub", "{ir}");
     assert_eq!(v["selectionComplete"], false);
     let reasons: Vec<&str> = v["requiredFallback"]
@@ -652,7 +847,12 @@ pub(crate) fn cdo_selection_ratchets() {
         .collect();
     assert_eq!(
         reasons,
-        ["universal-hub", "hidden-callers", "unresolved-test-calls"],
+        [
+            "universal-hub",
+            "hidden-callers",
+            "unresolved-test-calls",
+            "tests-left-out"
+        ],
         "{reasons:?}"
     );
 }

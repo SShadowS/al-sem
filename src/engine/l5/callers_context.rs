@@ -37,7 +37,8 @@
 //! edge from a write on a physical record is an `inside-write` witness; on a
 //! temporary record it proves nothing. Above a publisher, the other
 //! subscribers of the same event run in an unknown order: their cone writes
-//! count (an over-approximation). A commit inside a callee before s does not
+//! count (an over-approximation), but for an isolated event they only block a
+//! `no` ([`isolated_event`], ENG-452). A commit inside a callee before s does not
 //! clear (keeps `no` sound). A TryFunction caller is not modelled (writes in
 //! a try function follow a server setting): it blocks `no`, on its own row.
 //! A caller the tree walk cannot place s in (no tree, s not found, no body
@@ -99,7 +100,9 @@
 //! pending writes, traps and UI are another session's). A call inside the
 //! then-branch of `if GuiAllowed then` is not followed (no witness through
 //! it); a condition that mentions `GuiAllowed` in another shape keeps the
-//! witness and is listed. Guards are read from the revision's pinned bytes
+//! witness and is listed. An entry above a check that ends a run without a
+//! user (`if not GuiAllowed() then exit;`) blocks `no` and is no witness
+//! ([`gui_checks`]). Guards are read from the revision's pinned bytes
 //! ([`crate::engine::resident::guards::site_guards`], M0-3), only for callers
 //! that mention `GuiAllowed`, so no per-site fact is added to the model.
 //! Tests are not witnesses (a test session handles UI with handlers); they
@@ -393,8 +396,12 @@ fn pending_any(ext: u8) -> bool {
 }
 /// The blocker of [`Visitor::stopped_commits`].
 const STOPPED_COMMIT: &str = "its Commit before the call may do nothing";
+/// The blocker of [`Visitor::called_commits`].
+const CALLED_COMMIT: &str = "a procedure it calls before the site commits";
 /// The ext bit: the path passed an unrecognized GuiAllowed guard.
 const UNRECOGNIZED: u8 = 1;
+/// The ext bit (without a user, ENG-432): the path passed a check that such a run does not get past.
+const PAST_GUI_CHECK: u8 = 4;
 
 /// The model's lookups, built once per answer.
 struct Index<'a> {
@@ -422,6 +429,8 @@ struct Index<'a> {
     /// (`CodeCone::physical_table_write_ops_of`), built on first read for this
     /// answer: every witness asks it again for the same callees.
     write_ops: std::cell::RefCell<HashMap<String, std::rc::Rc<WriteOps>>>,
+    /// ENG-452: the events [`Self::isolated_in_every_build`] holds, built on first use.
+    isolated_events: std::cell::OnceCell<HashSet<String>>,
 }
 
 /// One subscriber of a table event that a record operation raises.
@@ -593,7 +602,9 @@ impl<'a> Index<'a> {
             .collect();
         let n = g.node_count();
         let mut count = vec![0u32; n + 1];
-        for s in g.sites() {
+        // ENG-1222: a possible call is no known one; the walk leaves it out too.
+        let known = |i: usize| !g.is_possible_call(i as u32);
+        for (_, s) in g.sites().iter().enumerate().filter(|&(i, _)| known(i)) {
             count[s.from as usize + 1] += 1;
         }
         for i in 0..n {
@@ -601,7 +612,7 @@ impl<'a> Index<'a> {
         }
         let mut fill = count.clone();
         let mut fwd_sites = vec![0u32; g.site_count()];
-        for (i, s) in g.sites().iter().enumerate() {
+        for (i, s) in g.sites().iter().enumerate().filter(|&(i, _)| known(i)) {
             let at = &mut fill[s.from as usize];
             fwd_sites[*at as usize] = i as u32;
             *at += 1;
@@ -620,6 +631,7 @@ impl<'a> Index<'a> {
             calls_from: std::cell::OnceCell::new(),
             table_events_from: std::cell::OnceCell::new(),
             write_ops: Default::default(),
+            isolated_events: Default::default(),
         }
     }
 
@@ -1489,6 +1501,8 @@ fn unrecognized_gui_line(guards: &[crate::engine::resident::guards::Guard]) -> O
 #[derive(Default)]
 struct CallerFacts {
     fwd: Vec<(Option<String>, String)>,
+    /// Those of `fwd` over an edge that only may run ([`may_edges`]).
+    may: BTreeSet<(Option<String>, String)>,
     /// `(site, body site id, place)` of each unresolved site.
     open: Vec<(SiteIx, String, (String, u32))>,
     /// ENG-953: the statement sites that may write and leave it open, by code.
@@ -1656,7 +1670,7 @@ impl PageOpeners {
         let opts = WalkOptions {
             assume_no_dependents: true,
             cancel: cx.cancel,
-            ..WalkOptions::default()
+            ..WalkOptions::known_calls()
         };
         let stats = walk_multi(
             cx.g,
@@ -1763,6 +1777,10 @@ struct Visitor<'a, 'c> {
     openers: BTreeSet<String>,
     behavior_done: HashSet<NodeIx>,
     facts: HashMap<(NodeIx, usize), std::rc::Rc<CallerFacts>>,
+    /// Whether the step at hand is on a path over an edge that only may run ([`may_edges`]).
+    may_run: bool,
+    /// [`Visitor::surely_writes`], by routine id and table.
+    sure_writes: std::cell::RefCell<HashMap<(String, String), bool>>,
     guards: crate::engine::resident::guards::GuardCache,
     page_stops: HashSet<SiteIx>,
     /// ENG-344: the page sites [`Self::saved_by_user`] has judged; its answer hangs on the site alone.
@@ -1780,6 +1798,10 @@ struct Visitor<'a, 'c> {
     /// The routines whose `Commit` before the call was read as one that may do nothing (shown),
     /// and what may switch it off.
     stopped_commits: BTreeMap<String, String>,
+    /// ENG-427: [`Visitor::committed_by`], per procedure.
+    committed: HashMap<NodeIx, committing_calls::Committed>,
+    /// ENG-427: per caller (shown), a procedure it calls before the site that commits.
+    called_commits: BTreeMap<String, String>,
 }
 
 /// ENG-1095: a link on the way down from a `CommitBehavior::Ignore` that may never run, or that
@@ -2133,6 +2155,8 @@ impl<'a, 'c> Visitor<'a, 'c> {
             nodes: HashSet::new(),
             behavior_done: HashSet::new(),
             facts: HashMap::new(),
+            may_run: false,
+            sure_writes: Default::default(),
             guards: Default::default(),
             page_stops: HashSet::new(),
             user_saves: HashSet::new(),
@@ -2142,6 +2166,8 @@ impl<'a, 'c> Visitor<'a, 'c> {
             runs,
             relied: Default::default(),
             stopped_commits: BTreeMap::new(),
+            committed: HashMap::new(),
+            called_commits: BTreeMap::new(),
             any_page,
             any_page_open: [false; 2],
             met_page: false,
@@ -2271,6 +2297,10 @@ impl<'a, 'c> Visitor<'a, 'c> {
                 at,
             );
             return;
+        }
+        if self.may_run {
+            let what = format!("{}: {detail}", self.ix.display(self.cx.g, caller));
+            return self.block_may_run(format!("{caller}|{site}|{kind}"), what, at);
         }
         if !self.witness_keys.insert((caller, site, kind, uncertain)) {
             return;
@@ -2557,7 +2587,11 @@ impl<'a, 'c> Visitor<'a, 'c> {
         let first = |ids: Vec<_>| ids.into_iter().map(|id| cd.resolve_res(id)).min();
         let named = |t: &str| self.ix.table(t).to_string();
         let unnamed = self.unnamed_write_of(&sub.id);
-        match (first(sure), unnamed, first(doubted)) {
+        let mut sure: Vec<&str> = sure.into_iter().map(|id| cd.resolve_res(id)).collect();
+        sure.sort_unstable();
+        let runs = |t: &&str| self.surely_writes(&sub.id, t);
+        let doubted = first(doubted).or(sure.first().copied());
+        match (sure.iter().copied().find(runs), unnamed, doubted) {
             (Some(t), ..) => Some((named(t), true)),
             (_, Some((what, true)), _) => Some((what.to_string(), true)),
             (.., Some(t)) => Some((named(t), false)),
@@ -2566,14 +2600,16 @@ impl<'a, 'c> Visitor<'a, 'c> {
     }
 
     /// `CodeCone::unnamed_write_of`, and (ENG-1026) a write the summary leaves out
-    /// ([`UnknownCode::hidden`]), never a sure one.
+    /// ([`UnknownCode::hidden`]), never a sure one. Nor is one only behind an edge that may not run.
     fn unnamed_write_of(&self, id: &str) -> Option<(&'static str, bool)> {
         let hidden = || {
             let hidden = self.cx.unknown?.hidden?;
             hidden.contains(id).then_some((HIDDEN_WRITE, false))
         };
         let code = self.cx.cone_derived.code_only();
-        code.unnamed_write_of(id).or_else(hidden)
+        let written = code.unnamed_write_of(id);
+        let written = written.map(|(w, sure)| (w, sure && self.surely_writes(id, UNNAMED)));
+        written.or_else(hidden)
     }
 
     /// ENG-949: a write of `r` at a site `at` takes that has no table to name (IsolatedStorage, a
@@ -2583,7 +2619,7 @@ impl<'a, 'c> Visitor<'a, 'c> {
         &self,
         r: &'a ModelRoutine,
         at: impl Fn(&str) -> bool,
-        fwd: &[(Option<String>, String)],
+        facts: &CallerFacts,
     ) -> Option<(String, &'a crate::program::body::features::PAnchor, bool)> {
         let mut found = Vec::new();
         for o in &r.record_operations {
@@ -2613,7 +2649,8 @@ impl<'a, 'c> Visitor<'a, 'c> {
                 ));
             }
         }
-        for (site, to) in fwd {
+        for w in &facts.fwd {
+            let (site, to) = w;
             let Some(site) = site.as_deref().map(statement_site) else {
                 continue;
             };
@@ -2638,7 +2675,7 @@ impl<'a, 'c> Visitor<'a, 'c> {
                     format!("a write on {what} in {name}, which runs before the call"),
                     anchor,
                     // One that may commit may have ended its own write.
-                    sure && !code.may_commit_any(to),
+                    sure && !code.may_commit_any(to) && !facts.may.contains(w),
                 ));
             }
         }
@@ -2877,7 +2914,10 @@ impl<'a, 'c> Visitor<'a, 'c> {
                     sub.source_anchor.source_unit_id.to_string(),
                     sub.source_anchor.start_line + 1,
                 ));
-                if let Some((t, true)) = &wrote {
+                // ENG-452: what a sibling of an isolated event wrote ended with its own transaction.
+                if let Some((t, true)) = &wrote
+                    && !self.ix.isolated_in_every_build(r)
+                {
                     let uncertain = u_in || unknown;
                     self.witness(
                         "pending-write",
@@ -2924,13 +2964,18 @@ impl<'a, 'c> Visitor<'a, 'c> {
                             place.clone(),
                         );
                     }
-                    if let Some((t, false)) = wrote {
+                    if let Some((t, sure)) = wrote {
+                        let unless = if sure {
+                            "it runs in a transaction of its own (the event is isolated)"
+                        } else {
+                            "its record is temporary"
+                        };
                         self.block(
                             "effects-incomplete",
                             format!("{display}~{sd}"),
                             format!(
                                 "sibling subscriber {sd} of the same event may write {t}, unless \
-                                 its record is temporary"
+                                 {unless}"
                             ),
                             place,
                         );
@@ -3199,13 +3244,16 @@ impl<'a, 'c> Visitor<'a, 'c> {
         let may_ids: BTreeSet<&str> = may.iter().map(String::as_str).collect();
         let mut rep: Before = sites_before_may(r, &[target.as_str()], false, true, &may_ids);
         // ENG-1095: a Commit before the site is only a may-clear where a CommitBehavior may stop it.
-        if rep.committed && self.commits_may_be_ignored(c) {
+        let stopped = rep.committed && self.commits_may_be_ignored(c);
+        if stopped {
             let commits = commit_sites(r);
             let with: BTreeSet<&str> = may_ids.union(&commits).copied().collect();
             rep = sites_before_may(r, &[target.as_str()], false, false, &with);
             let why = self.ignore_words(c);
             self.stopped_commits.insert(display.clone(), why);
         }
+        // ENG-427: so is a call of a procedure that commits.
+        self.open_at_calls(c, r, &target, &may_ids, stopped, &mut rep);
         if rep.all {
             self.block(
                 "order-unknown",
@@ -3361,9 +3409,14 @@ impl<'a, 'c> Visitor<'a, 'c> {
         let target_ref = [target.as_str()];
         let site_arm = pcx.arm(&r.id, &target);
         let certain = |id: &str| pcx.arm(&r.id, id).is_none_or(|a| Some(a) == site_arm);
-        let pending_at = |b: &Before| pending_of(r, b, &target_ref, &pcx);
+        let unsure = std::cell::Cell::new(None);
+        let pending_at = |b: &Before| {
+            let mut p = pending_of(r, b, &target_ref, &pcx);
+            unsure.set(self.drop_unsure(r, b, &facts, &pcx, &mut p));
+            p
+        };
         let unnamed_at =
-            |b: &Before| self.unnamed_write(r, |s| b.sites.contains(s) && certain(s), fwd_own);
+            |b: &Before| self.unnamed_write(r, |s| b.sites.contains(s) && certain(s), &facts);
         let sure = |w: &Option<(String, _, bool)>| w.as_ref().is_some_and(|w| w.2);
         let firm_pending = firm_part.map(pending_at);
         let (wrep, pending, uncertain) = match firm_pending {
@@ -3381,7 +3434,7 @@ impl<'a, 'c> Visitor<'a, 'c> {
         let arm_writes = !wrote
             && (!pending.arm_tables.is_empty()
                 || self
-                    .unnamed_write(r, |s| wrep.sites.contains(s) && !certain(s), fwd_own)
+                    .unnamed_write(r, |s| wrep.sites.contains(s) && !certain(s), &facts)
                     .is_some());
         let undecided = pending.undecided.first().filter(|_| !wrote).cloned();
         let src = wrote.then_some((wrep, pending));
@@ -3405,12 +3458,7 @@ impl<'a, 'c> Visitor<'a, 'c> {
                 .min_by_key(|o| (o.source_anchor.start_line, o.source_anchor.start_column));
             self.next_write = own.map(|o| o.source_anchor.clone());
             // Another call or operation there may write another table only.
-            let cd = self.cx.cone_derived;
-            let writes_t = |id: &str| {
-                cd.code_only()
-                    .physical_write_ids_of(id)
-                    .any(|i| cd.resolve_res(i) == t)
-            };
+            let writes_t = |site: &str, id: &str| self.sure_write(&facts, site, id, t);
             let (detail, place) = match own {
                 _ if t.is_empty() => {
                     let (what, a, _) = unnamed.clone().expect("a sure write");
@@ -3444,7 +3492,7 @@ impl<'a, 'c> Visitor<'a, 'c> {
                                         .is_none_or(|h| *h == Handed::Physical)
                                 };
                                 (s.as_deref() == Some(cs.id.as_str())
-                                    && writes_t(callee)
+                                    && writes_t(&cs.id, callee)
                                     && ix.by_id.get(callee.as_str()).is_none_or(|to| stored(to)))
                                 .then_some((cs, callee))
                             })
@@ -3471,7 +3519,7 @@ impl<'a, 'c> Visitor<'a, 'c> {
                                     .ix
                                     .table_events_of(&r.id)
                                     .iter()
-                                    .any(|e| e.site == o.id && writes_t(e.to))
+                                    .any(|e| e.site == o.id && writes_t(e.site, e.to))
                         }) {
                             Some(o) => {
                                 self.next_write = Some(o.source_anchor.clone());
@@ -3564,6 +3612,15 @@ impl<'a, 'c> Visitor<'a, 'c> {
                 format!("{display}: {what}, unless it commits or its record is temporary"),
                 Some((a.source_unit_id.to_string(), a.start_line + 1)),
             );
+        }
+        if src.is_none()
+            && let Some(t) = unsure.take()
+        {
+            let what = format!(
+                "{display}: a write on {} before the call",
+                self.ix.table(&t)
+            );
+            self.block_may_run(format!("{display}#{target}"), what, at.clone());
         }
         if let Some(t) = undecided {
             self.block(
@@ -3920,6 +3977,10 @@ impl<'a, 'c> Visitor<'a, 'c> {
             }
             None => (GuiGuard::None, None),
         };
+        let past = match self.gui_check_before(site, r) {
+            Some(_) => PAST_GUI_CHECK,
+            None => 0,
+        };
         match guard {
             GuiGuard::Inside => SiteEval {
                 stop: Some("gui-allowed"),
@@ -3946,10 +4007,13 @@ impl<'a, 'c> Visitor<'a, 'c> {
                 );
                 SiteEval {
                     stop: None,
-                    bits: UNRECOGNIZED,
+                    bits: UNRECOGNIZED | past,
                 }
             }
-            _ => SiteEval::default(),
+            _ => SiteEval {
+                stop: None,
+                bits: past,
+            },
         }
     }
 
@@ -4006,6 +4070,7 @@ impl<'a, 'c> Visitor<'a, 'c> {
             } else {
                 vec![o.to]
             };
+            let before = out.fwd.len();
             for t in targets {
                 if let Some(callee) = self.ix.row_for(g, t, None) {
                     out.fwd.push((Some(bs.id().to_string()), callee.id.clone()));
@@ -4026,9 +4091,15 @@ impl<'a, 'c> Visitor<'a, 'c> {
                     }
                 }
             }
+            if may_edges::may_raise(g, &o) {
+                out.may.extend(out.fwd[before..].iter().cloned());
+            }
         }
         for e in self.ix.table_events_of(&r.id) {
             out.fwd.push((Some(e.site.to_string()), e.to.to_string()));
+            if (e.event).is_some_and(|m| self.may_exit(r, e.site, m.may_exit)) {
+                out.may.extend(out.fwd.last().cloned());
+            }
         }
         let calls: HashMap<&str, &PCallSite> =
             r.call_sites.iter().map(|c| (c.id.as_str(), c)).collect();
@@ -4321,6 +4392,7 @@ impl ConeVisitor for Visitor<'_, '_> {
         // ENG-382: reached with a write unknown code may have ended: a candidate entry (also
         // one reached with a candidate write only, sol rebase review P2).
         let open = s.tier == Tier::OnlyOpen
+            || s.ext & MAY_RUN != 0
             || (self.q == CallersQuestion::PendingWrites
                 && (s.ext & UNCERTAIN != 0 || s.ext & PENDING == 0));
         // TLS-55: the entry's own kind word (`vocab::entry_word`), for a
@@ -4364,6 +4436,10 @@ impl ConeVisitor for Visitor<'_, '_> {
                     | EntryKind::InstallCodeunit
                     | EntryKind::UpgradeCodeunit
                     | EntryKind::BackgroundStart => {
+                        if s.ext & PAST_GUI_CHECK != 0 {
+                            self.block_past_gui_check(s);
+                            continue;
+                        }
                         self.entries.entry(k.as_str()).or_default().insert(n);
                         if let Some(c) = vocab::entry_context(*k) {
                             self.entry_words.entry((open, c)).or_default().insert(n);
@@ -4410,6 +4486,15 @@ impl ConeVisitor for Visitor<'_, '_> {
     }
 
     fn step(&mut self, g: &SitedGraph, from: WalkState, site: SiteIx) -> Option<u8> {
+        self.may_run = from.ext & MAY_RUN != 0 || self.only_may_run(from, site);
+        let may = if self.may_run { MAY_RUN } else { 0 };
+        self.step_over(g, from, site).map(|ext| ext | may)
+    }
+}
+
+impl Visitor<'_, '_> {
+    /// [`ConeVisitor::step`], once it is known whether the path only may run ([`Self::may_run`]).
+    fn step_over(&mut self, g: &SitedGraph, from: WalkState, site: SiteIx) -> Option<u8> {
         let st = g.sites()[site as usize];
         let intercept = self.q == CallersQuestion::InterceptErrors;
         let walked = from;
@@ -4445,10 +4530,11 @@ impl ConeVisitor for Visitor<'_, '_> {
         // are evaluated for a firm write; past a stop none can be, and the candidate stays
         // pending there, so the path goes on as a settled candidate (its entries only).
         let candidate = self.q == CallersQuestion::PendingWrites && from.ext & CANDIDATE != 0;
+        let may = if self.may_run { MAY_RUN } else { 0 };
         let key = if self.past_a_page(from) {
-            (site, from.ext, from.tier == Tier::OnlyOpen)
+            (site, from.ext | may, from.tier == Tier::OnlyOpen)
         } else {
-            (site, from.ext & (UNCERTAIN | LATER), false)
+            (site, from.ext & (UNCERTAIN | LATER) | may, false)
         };
         let e = match self.evals.get(&key) {
             Some(e) => e.clone(),
@@ -4470,9 +4556,7 @@ impl ConeVisitor for Visitor<'_, '_> {
         let ext = if read { from.ext & !LATER } else { from.ext };
         Some(ext | e.bits & !LATER_READ)
     }
-}
 
-impl Visitor<'_, '_> {
     /// ENG-1092: whether `site` raises a table event for a record that every caller hands over as a
     /// temporary one, and the subscriber `from` came from exits for that. The walk itself stops only where
     /// the operation's own record is temporary (`reverse::site_guard`).
@@ -4742,7 +4826,10 @@ impl Visitor<'_, '_> {
             for &s in g.sites_into(n) {
                 let st = &g.sites()[s as usize];
                 // A `TestPage` that is only declared opens nothing.
-                if st.boundary == Boundary::Background || st.via() == "declaredRunnable" {
+                if st.boundary == Boundary::Background
+                    || st.via() == "declaredRunnable"
+                    || g.is_possible_call(s)
+                {
                     continue;
                 }
                 let call = self.ix.rows_of(g, st.from).into_iter().find_map(|r| {
@@ -5169,7 +5256,9 @@ impl Visitor<'_, '_> {
         {
             return None;
         }
-        let sure = (wrote.clone()).and_then(|(t, sure)| (sure && !unknown).then_some(t));
+        let sure = (!unknown)
+            .then(|| self.surely_written(&r.id, |_| true))
+            .flatten();
         let (kind, what) = match &wrote {
             _ if arms => (
                 crate::engine::l5::prove::CONFIGURED_DISPATCH,
@@ -5273,7 +5362,10 @@ impl Visitor<'_, '_> {
                     && own
                     && !commits
                     && !self.ix.collided.contains(r.id.as_str())
-                    && crate::engine::l5::pending_writes::open_at_exit_true(r, &self.write_sites(r))
+                    && crate::engine::l5::pending_writes::open_at_exit_true(
+                        r,
+                        &self.sure_write_sites(n, r),
+                    )
                 {
                     let detail = format!("a write on {t} in {d}, which the same close runs first");
                     let uncertain = from.ext & UNCERTAIN != 0;
@@ -5310,6 +5402,10 @@ impl Visitor<'_, '_> {
         word: &'static str,
         display: String,
     ) {
+        if s.ext & MAY_RUN != 0 {
+            let what = format!("{display} is a {kind} entry");
+            return self.block_may_run(format!("{}|{kind}", s.node), what, None);
+        }
         let key = (s.node, u32::MAX, kind, false);
         if !self.witness_keys.insert(key) {
             return;
@@ -5516,7 +5612,7 @@ fn answer_once<'a>(
         assume_no_dependents: cx.assume_no_dependents,
         cancel: cx.cancel,
         extra_entries: Some(config),
-        ..WalkOptions::default()
+        ..WalkOptions::known_calls()
     };
     let mut v = Visitor::new(q, cx, ix, None, under_ignore, runs);
     let mut config_unknown = Vec::new();
@@ -5665,6 +5761,14 @@ fn answer_once<'a>(
                 "effects-incomplete",
                 format!("{r}~commit"),
                 format!("{r}: {STOPPED_COMMIT}, {why}"),
+                None,
+            );
+        }
+        for (r, callee) in std::mem::take(&mut v.called_commits) {
+            v.block(
+                "effects-incomplete",
+                format!("{r}~called-commit"),
+                format!("{r}: {CALLED_COMMIT}, {callee}"),
                 None,
             );
         }
@@ -6384,11 +6488,13 @@ fn external_words(a: &CallersAnswer, n: usize) -> String {
 
 /// What a candidate write comes before, in words: it may have ended the transaction.
 fn may_end(a: &CallersAnswer) -> &'static str {
-    // ENG-1095
-    if (a.blocked_by.iter()).any(|b| b.detail.contains(STOPPED_COMMIT)) {
-        "unknown code or a Commit that may do nothing"
-    } else {
-        "unknown code"
+    let says = |words: &str| a.blocked_by.iter().any(|b| b.detail.contains(words));
+    // ENG-1095, ENG-427
+    match (says(STOPPED_COMMIT), says(CALLED_COMMIT)) {
+        (true, true) => "unknown code, a Commit that may do nothing or a call that commits",
+        (true, false) => "unknown code or a Commit that may do nothing",
+        (false, true) => "unknown code or a call that commits",
+        (false, false) => "unknown code",
     }
 }
 
@@ -6982,6 +7088,15 @@ pub fn format_human(header: &str, a: &CallersAnswer, detail: bool, hcx: &HumanCx
     ));
     lines.join("\n") + "\n"
 }
+
+#[path = "committing_calls.rs"]
+mod committing_calls;
+#[path = "callers_gui_checks.rs"]
+mod gui_checks;
+mod isolated_event;
+#[path = "callers_may_edges.rs"]
+mod may_edges;
+use may_edges::{MAY_RUN, UNNAMED};
 
 #[cfg(test)]
 #[path = "callers_context_tests.rs"]

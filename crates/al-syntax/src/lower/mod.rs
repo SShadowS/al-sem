@@ -9580,8 +9580,8 @@ codeunit 50105 T
     }
 
     /// S9.0e: a `#pragma` line between two arguments is no argument. The grammar
-    /// keeps it inside `argument_list`; counting it inflated the arity (CDO:
-    /// `CreateDefaultPaymentMeans(..)` — 6 args read as 8, an arity mismatch).
+    /// keeps it inside `argument_list`; counting it inflated the arity
+    /// (a call with 6 arguments read as 8, an arity mismatch).
     #[test]
     fn pragma_inside_an_argument_list_is_no_argument() {
         let src = r#"

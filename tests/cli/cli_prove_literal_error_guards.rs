@@ -2,13 +2,13 @@
 //! that guard an `Error(..)`, as `writes-table` and `may-commit` already did
 //! for writes and commits (G23).
 //!
-//! On Continia DO, `PupulateAppCache` calls `HasValidCredentials(false)`, and
-//! the error fires only under `if ShowError and not IsClientCredentialValid
-//! then Error(..)`; prove still listed that ERROR_THROW as a witness. Two
+//! On a real app a procedure calls a check with a literal `false`, and
+//! the error fires only under that parameter and a second condition
+//! (an `and`); prove still listed that ERROR_THROW as a witness. Two
 //! defects stacked:
 //! - an `Error(..)` statement's statement-tree leaf carries its call-site id
 //!   while its `error-throw` fact names its `error-call` operation id, so no
-//!   guard ever reached an explicit error, not even `if ShowError then
+//!   guard ever reached an explicit error, not even `if Shout then
 //!   Error(..)` (`param_guard::alias_error_ops`);
 //! - only a whole-condition guard (`P`, `not P`, `P = false`) was read, not
 //!   the guards among the operands of an `and` chain (THEN branch) or an `or`
@@ -28,12 +28,15 @@
 //! - `branch_reqs` ignoring `JunctionGuards::All`: fails at `AndFalse`;
 //! - `branch_reqs` ignoring `JunctionGuards::Any`: fails at `OrExitTrue`;
 //! - `branch_reqs` giving `All` its conjuncts on the ELSE branch too (an
-//!   unsound rule): fails at the control `AndElseFalse`.
+//!   unsound rule): fails at the control `AndElseFalse`;
+//! - (2026-12-28) `branch_reqs` and `literal_flow`'s `eval` both giving up on
+//!   an `and` with another bare Boolean operand that is unknown: fails at
+//!   `AndLocalFalse`.
 
 use std::path::Path;
 use std::process::Command;
 
-const SOURCE: &str = r#"codeunit 50250 "M04 Cred"
+const SOURCE: &str = r#"codeunit 50250 "M04 Orchard"
 {
     procedure SimpleFalse()
     begin
@@ -53,6 +56,16 @@ const SOURCE: &str = r#"codeunit 50250 "M04 Cred"
     procedure AndTrue()
     begin
         CheckAnd(true);
+    end;
+
+    procedure AndLocalFalse()
+    begin
+        CheckAndLocal(false);
+    end;
+
+    procedure AndLocalTrue()
+    begin
+        CheckAndLocal(true);
     end;
 
     procedure AndRecursiveFalse()
@@ -80,58 +93,71 @@ const SOURCE: &str = r#"codeunit 50250 "M04 Cred"
         CheckAndElse(false);
     end;
 
-    procedure OwnFlag(ShowError: Boolean)
+    procedure OwnFlag(Shout: Boolean)
     begin
-        CheckAnd(ShowError);
+        CheckAnd(Shout);
     end;
 
-    local procedure CheckSimple(ShowError: Boolean)
+    local procedure CheckSimple(Shout: Boolean)
     begin
-        if ShowError then
-            Error('Invalid');
+        if Shout then
+            Error('Not ripe');
     end;
 
-    local procedure CheckAnd(ShowError: Boolean): Boolean
+    local procedure CheckAnd(Shout: Boolean)
     var
-        IsValid: Boolean;
+        Plums: Integer;
     begin
-        IsValid := Valid();
-        if ShowError and not IsValid then
-            Error('Invalid')
+        Plums := Random(9);
+        if (Plums > 4) and Shout then
+            Error('Not ripe');
+    end;
+
+    // The other operand is a bare Boolean too, but a local with an unknown
+    // value: it adds nothing, and `Shout` still guards the Error, also beside
+    // an ELSE.
+    local procedure CheckAndLocal(Shout: Boolean)
+    var
+        Wormy: Boolean;
+        Baskets: Integer;
+    begin
+        Wormy := IsRipe();
+        if Wormy and Shout then
+            Error('Not ripe')
         else
-            exit(IsValid);
+            Baskets := 1;
     end;
 
-    local procedure RecA(ShowError: Boolean; Depth: Integer)
+    local procedure RecA(Shout: Boolean; Depth: Integer)
     begin
-        RecB(ShowError, Depth);
+        RecB(Shout, Depth);
     end;
 
-    local procedure RecB(ShowError: Boolean; Depth: Integer)
+    local procedure RecB(Shout: Boolean; Depth: Integer)
     begin
         if Depth < 3 then
-            RecA(ShowError, Depth + 1);
-        if (ShowError) and (Depth > 0) then
-            Error('Invalid');
+            RecA(Shout, Depth + 1);
+        if (Shout) and (Depth > 0) then
+            Error('Not ripe');
     end;
 
     local procedure CheckOrExit(Silent: Boolean)
     begin
-        if Silent or Valid() then
+        if Silent or IsRipe() then
             exit;
-        Error('Invalid');
+        Error('Not ripe');
     end;
 
     // The ELSE of an `and` is not constrained: `Strict = false` runs it.
     local procedure CheckAndElse(Strict: Boolean)
     begin
-        if Strict and Valid() then
+        if Strict and IsRipe() then
             exit
         else
-            Error('Invalid');
+            Error('Not ripe');
     end;
 
-    local procedure Valid(): Boolean
+    local procedure IsRipe(): Boolean
     begin
         exit(Random(2) = 1);
     end;
@@ -163,27 +189,34 @@ fn an_error_behind_a_literal_false_guard_is_not_thrown() {
         r#"{"id":"50250000-0000-4000-8000-000000000004","name":"M04","publisher":"t","version":"1.0.0.0"}"#,
     )
     .unwrap();
-    std::fs::write(ws.join("src/Cred.al"), SOURCE).unwrap();
+    std::fs::write(ws.join("src/Orchard.al"), SOURCE).unwrap();
     let prove = |name: &str| -> serde_json::Value {
         alsem(
             t.path(),
             &[
                 "prove",
                 "ws",
-                &format!("Codeunit \"M04 Cred\"::{name}"),
+                &format!("Codeunit \"M04 Orchard\"::{name}"),
                 "throws-error",
                 "--deterministic",
             ],
         )["payload"]["result"]
             .clone()
     };
-    for routine in ["SimpleFalse", "AndFalse", "AndRecursiveFalse", "OrExitTrue"] {
+    for routine in [
+        "SimpleFalse",
+        "AndFalse",
+        "AndLocalFalse",
+        "AndRecursiveFalse",
+        "OrExitTrue",
+    ] {
         let r = prove(routine);
         assert_eq!(r["answer"], "no", "{routine}: the only Error is dead: {r}");
     }
     for routine in [
         "SimpleTrue",
         "AndTrue",
+        "AndLocalTrue",
         "AndRecursiveTrue",
         "OrExitFalse",
         "AndElseFalse",

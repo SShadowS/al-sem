@@ -213,7 +213,7 @@ fn multi_rows_equal_the_per_root_visitor_on_cdo() {
         let seen = assert_rows_equal(
             &g,
             &roots,
-            &WalkOptions::default(),
+            &WalkOptions::with_possible_calls(),
             Keep::new(false),
             &Captions::new(texts),
         );
@@ -249,22 +249,22 @@ fn multi_rows_equal_the_per_root_visitor() {
         let roots = every_shape(&g);
         let no_dependents = WalkOptions {
             assume_no_dependents: true,
-            ..WalkOptions::default()
+            ..WalkOptions::with_possible_calls()
         };
         let budget = WalkOptions {
             state_budget: 7,
-            ..WalkOptions::default()
+            ..WalkOptions::with_possible_calls()
         };
         let short = Keep {
             per_list: 1,
             ancestors: 2,
         };
         for (opts, keep) in [
-            (WalkOptions::default(), Keep::new(false)),
+            (WalkOptions::with_possible_calls(), Keep::new(false)),
             (no_dependents, Keep::new(false)),
             (budget, Keep::new(false)),
-            (WalkOptions::default(), short),
-            (WalkOptions::default(), Keep::new(true)),
+            (WalkOptions::with_possible_calls(), short),
+            (WalkOptions::with_possible_calls(), Keep::new(true)),
         ] {
             let s = assert_rows_equal(&g, &roots, &opts, keep, &captions);
             total.roots += s.roots;

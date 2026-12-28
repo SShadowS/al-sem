@@ -216,11 +216,25 @@ line says so where it was not asked, or where it answered right.
   call. This is too cautious where no other write is open. For `ModifyAll` and `DeleteAll` the `yes` is right, since the
   write is open from the first row on. For a page's row that code saves, see ENG-1126 (ENG-1157).
 - A page opened with a temporary record through `Page.Run` or `Page.RunModal` counts as working on the stored table, so
-  `prove` can say `yes` to a write that never reaches the database (ENG-1152; not asked of 3.1.0).
+  `prove` can say `yes` to a write that never reaches the database (ENG-1152; 3.1.0 was only asked
+  `callers-have-pending-writes`, and does the same).
+- WRONG: `callers-have-pending-writes` can say `yes` where only a temporary record is written before the call. 3.1.0 does
+  the same (ENG-1244). Found so far:
+  - `TempRow.Validate(Amount, 1)`, when the field's `OnValidate` calls `Modify()`;
+  - `Codeunit.Run(Codeunit::X, TempRow)` or `X.Run(TempRow)`, when the `OnRun` of `X` writes its `Rec`;
+  - `Fill(TempRow).Check(Row)`, when `Fill` writes the record it is handed.
+- WRONG: `callers-intercept-errors` can say `yes` for what a subscriber calls after `if Rec.IsTemporary() then exit;`,
+  when a `[TryFunction]` hands a temporary record to a procedure that changes it, and another caller hands that
+  procedure a stored one. 3.1.0 does the same (ENG-1244).
 - When an `#if` stands inside the declaration of a table field, al-sem can lose the field's name. A condition such as
   `if Post then` on a page with its own procedure `Post` then counts as a call of the procedure in every build (ENG-1188).
 - On a page with `SourceTableTemporary = true`, `Rec.Fill()` or `Fill()` calls a method of the source table that writes
   its own record. `prove` says `yes`, though only the temporary copy is written. 3.1.0 does the same (ENG-848).
+- `callers-may-run-noninteractive` can say `yes` for code that no session without a user reaches, when the check goes
+  through a Boolean variable (`Gui := GuiAllowed();`) or a procedure of your own, is written as `case GuiAllowed() of`,
+  `System.GuiAllowed()` or `"GuiAllowed"`, or stands in every branch of an `#if` before the call. So it can when the
+  check ends with `CurrReport.Quit()`, or with an `Error` whose argument is not surely a text, such as an `ErrorInfo`.
+  3.1.0 does the same (ENG-432).
 
 **A wrong `no` that 3.1.0 answers right:**
 
@@ -269,6 +283,187 @@ line says so where it was not asked, or where it answered right.
     miss it, or report a renamed parameter where there is none.
 - One that is `local` in one build and `internal` in the other can count as callable from other apps. The answer is then
   `unknown` where one that is always `internal` can get `no` (ENG-1178).
+
+### Fixed (ENG-452: a wrong `yes` for a subscriber of an isolated event)
+
+- `alsem prove <routine> callers-have-pending-writes`, and the callers part of `alsem explain`, said `yes` for a
+  subscriber of an isolated event because another subscriber of the same event writes. An isolated event is one
+  declared with `[IntegrationEvent(…, …, true)]`, `[BusinessEvent(…, true)]` or `[InternalEvent(…, true)]`. The platform
+  runs each of its subscribers in a transaction of its own and commits it, or rolls it back, when the subscriber ends.
+  So the other subscriber's write is not still open. `System Initialization`'s `OnAfterLogin` in Microsoft's System
+  Application is one such event.
+- The other subscriber's write now makes the answer `unknown`, never `no`: an isolated event runs as a normal one while
+  a write is pending, and while an app is installed or upgraded. So a `yes` that was right only during an install or
+  upgrade is now `unknown` too. So is one where the raising code has a write open that `alsem` does not see for sure:
+  before a call to itself, before a `Commit` that `CommitBehavior::Ignore` turns off, in an earlier turn of a loop, or
+  in a try function.
+- `yes` stays where the code that raises the event wrote before it, and where the event is isolated in only some `#if`
+  builds, also when its parameters differ between them. A subscriber of a normal event gets the same answer as before.
+- Not fixed: what a subscriber wrote still counts as open after an isolated event has ended. So a routine that is
+  called after the raise, or a subscriber where the event is raised twice, can still get a wrong `yes`.
+
+### Fixed (ENG-432: a wrong `yes` for code behind `if not GuiAllowed() then exit;`)
+
+```al
+trigger OnInstallAppPerCompany()
+begin
+    if not GuiAllowed() then
+        exit;
+    ShowWelcome();
+end;
+```
+
+- **`callers-may-run-noninteractive` said `yes`** for `ShowWelcome`, though a session without a user leaves before the
+  call. 3.1.0 does the same. The answer is now `unknown`: al-sem doesn't claim that no such session gets there. The
+  blocker `unrecognized-guard` and `unrecognizedGuards` name the check and its line.
+- It reads any condition that has one outcome where `GuiAllowed` is false: `if Hide or not GuiAllowed() then`,
+  `if GuiAllowed() = false then`, `if GuiAllowed() then … else exit`, `while GuiAllowed() do`. A check before the call
+  counts when it ends with `exit`, `Error`, `break` or `continue`. A call in the `else` of `if Hide or not GuiAllowed()
+  then` is `unknown` too.
+- `yes` stays where a session without a user can get past: the call stands before the check, or the check only sometimes
+  leaves, stands inside another `if` or loop, or is missing in some build of an `#if`. It also stays when another way
+  to the code has no check, when `Error` is a procedure of your own or gets an `ErrorInfo` that may be collected, and
+  when al-sem can't tell whether `GuiAllowed` is the platform's and the program has a field or procedure of that name.
+- A right `yes` can become `unknown` when it rested on such a check and the way that does get there is one al-sem
+  doesn't follow: a table's `OnInsert` that an API page runs too (ENG-344).
+- No answer becomes a new `yes` or `no` by this.
+
+### Fixed (ENG-427: a write that a called procedure has already committed is no sure pending write)
+
+- **`alsem prove <routine> callers-have-pending-writes`, and the callers part of `alsem explain`, said `yes` for a write
+  that was already committed, when the `Commit()` stands in a procedure called before the routine.** In the Base App,
+  `Dimension Correction Undo` calls `SetUndoStatusInProgress`, which ends in `Modify(); Commit();`, and then
+  `UndoDimensionCorrection`: that write is not pending there. Only a `Commit()` in the caller itself counted. The answer
+  is `unknown` now, unless another write makes it `yes`, and the reason names the procedure that commits.
+- The answer is `unknown` and not `no`, because a `no` needs more than is read: another `#if` build may call another
+  procedure, a platform call further down may write after the commit, and a caller may call itself.
+- This holds where the procedure commits on every path before it returns and writes nothing after that. The commit may
+  be a call deeper (`LogActivityFailed` in `Doc. Exch. Service Mgt.`).
+- Where the procedure may leave before its commit (`if X then exit; Modify(); Commit();`), or the call itself may not
+  run, only the procedure's own write is taken as committed. What the caller wrote before the call is still pending.
+  The same goes for a procedure that writes only inside a checked `Codeunit.Run` of code that commits.
+- Nothing changes where the commit is not certain: in one arm of an `if` or `case`, in a loop, in an `#if`, before an
+  event, a trigger, another call that writes or a platform call that may write (`CurrPage.SaveRecord`, `DataTransfer`,
+  `TaskScheduler.CreateTask`). Nor in a procedure that has a `[TryFunction]` or `CommitBehavior` in some build, that has
+  an overload with as many parameters, or that stands in a report or XMLport, nor where the caller itself has a
+  `CommitBehavior`.
+- **Not covered, may still be a wrong `yes`:** a commit in every arm of an `if` or `case`, one in a `repeat` loop, one
+  in the `OnRun` of a codeunit that is run, in an event's subscriber or behind an interface, and one in a procedure of
+  an app the workspace depends on. The detectors and the answers about errors read the calls as before.
+
+### Fixed (ENG-1225: the callers questions took an event that may not run its subscriber for one that does)
+
+- `prove` with `callers-have-pending-writes`, `callers-intercept-errors` or `callers-may-run-noninteractive`, and the
+  callers part of `explain`, could say `yes` only because of an event that may not run the code. Most of these answers are
+  `unknown` now, unless something else makes the `yes` sure; the shapes that are left are named below. Most of these
+  `yes` answers were new since 3.1.0. There are two such events:
+  - A table event whose subscriber starts with `if Rec.IsTemporary() then exit`, when the record that is written comes
+    in as a parameter and no caller is known to hand over a stored one. `Rows.DeleteAll()` with
+    `var Rows: Record X temporary` is one example. The same goes for a subscriber that starts with
+    `if not RunTrigger then exit`, when the operation gets `RunTrigger` from a variable.
+  - An event such as `MakeDateFilter` of `Filter Helper Triggers`, which comes only when a filter text holds a word that
+    needs it. al-sem can't read a text that comes from a variable, a field or a parameter, so that text only may raise
+    the event.
+- It counts in both directions: for what a subscriber writes before the call, also deep inside another call, and for the
+  callers above the operation that raises the event.
+- The same goes for what a page's `OnQueryClosePage` leaves open for its `OnClosePage`. There a call that only writes a
+  temporary record it is handed no longer counts as such a write either.
+- The `yes` stays where the record surely is a stored one: a variable, the result of a function that returns such a
+  variable, a `RecordRef` or `FieldRef` on a table that is opened in the same procedure, or the `Rec` of a subscriber
+  that has itself just left for a temporary one. It also stays where one of the loaded callers hands over a stored one
+  in a plain call, for `Modify(true)` and `Rename`, for a filter text written out in the call that needs the event, and
+  where another write, try call or background start is found that needs no such event.
+- No answer becomes a `no` by this. A right `yes` can become `unknown`, because al-sem does not follow the record or
+  the text there:
+  - The record comes from a caller that is not loaded, through an event's own parameter (`OnBeforePost(Rec)` and a
+    subscriber that calls `Rec.Modify()`), from the `Rec` of a codeunit's `OnRun` that is handed on, from the `Rec` of a
+    table event's subscriber that is handed on, from an element of an array that is handed on, or from a function that
+    returns such an element or another function's result.
+  - The code checks `IsTemporary()` itself before it writes, or gives `Modify` its `RunTrigger` in a variable that
+    is always `true`.
+  - The filter text does hold such a word, but comes from a variable, a parameter, a label or joined texts, or is set
+    with `FieldRef.SetFilter`.
+  - The record is declared `temporary` in only one branch of an `#if`, also when that branch isn't in the build, and is
+    handed to another procedure.
+- **Still a wrong `yes`, new since 3.1.0:** `callers-have-pending-writes` for a routine that is called after code in which
+  three things come together. The code clears a temporary record it is handed, with `TempRow.DeleteAll()`. A subscriber
+  of that table's delete event, which leaves for a temporary record, would write a stored record. And the code fills a
+  temporary record of the table that the subscriber writes, the same record or another one, through a procedure whose
+  parameter isn't marked `temporary`: `AddLine(TempRow)` with `AddLine(var R: Record Row)`. al-sem then takes the
+  `Insert` in `AddLine` for the subscriber's write. `Modify` and `Rename` with a subscriber of their events do the same.
+  So does `Insert`, where 3.1.0 already says `yes`. None of the `yes` answers that were checked for this in Microsoft's
+  Base App and System Application rests on it.
+- Still too sure as well: a check that isn't the first statement of the subscriber, such as
+  `if not Rec.IsTemporary() then Log.Insert()`, is not read, so the `yes` stays there.
+- Three older wrong `yes` answers stay:
+  - One caller hands over a stored record, and only another one, which hands over a temporary one, has an open write.
+  - The subscriber of a validate event belongs to another field than the one the code validates.
+  - The write stands in a `Codeunit.Run` whose result is checked, one call further down.
+
+### Fixed (ENG-1205: `alsem tests` said "selection complete" though it left out a test)
+
+- A test can reach the changed code over a call that al-sem can't decide: a codeunit that is run by a computed number,
+  for example, or a call on an object of an app that isn't loaded. Or its only way goes through the code of a
+  dependency. By default such tests aren't in the list, and the answer could still say "selection complete". It now
+  gives their number, the kind of way and the first one by name. `--tier all` adds them to the list.
+- So `alsem tests` now says "selection may be incomplete" more often, also where alsem 3.1.0 said "selection complete":
+  it left out these tests without a word.
+- In the JSON, `selectionComplete` is then `false`, and `requiredFallback` has the new reason `tests-left-out`. If it is
+  the only reason, the answer says "selection may be incomplete" and doesn't ask for the whole suite. If there are other
+  reasons, it asks for the whole suite as before and names them all. The exit code stays as it was.
+- Behind such a call there can also be code that a test may start in a way al-sem doesn't see, such as a subscriber to
+  an event that nothing in the loaded code raises. That was left out as well, with `--tier all` too. The answer now asks
+  for the whole suite, with the reason `hidden-callers`. For the same reason `alsem tests --events` can now say "analysis
+  incomplete" for an event that it flagged before.
+- The tests line of `alsem impact` says "selection may be incomplete" too, and names the command that lists the tests. It
+  calls the undecided ways "over a call that is not decided" instead of "via a hub".
+
+### Fixed (ENG-1222: `alsem tests` left out a test behind an object's own procedure and said "selection complete")
+
+- Sometimes al-sem can't decide which procedure a call runs, though the calling object has one of that name itself. That
+  is so for a call such as `Weigh(0)` or `this.Weigh(0)` in an extension when the app that holds its base
+  object is older than an app asks for: the newer version may have a procedure that fits better. It is also so in a page
+  whose record's table is in an app that isn't loaded, and for an own procedure with the name of a record method or
+  of a platform function such as `Upload`. The way over such a call was then followed only with `--tier all`, so a test
+  behind it was missing by default.
+- `alsem tests` and `alsem impact` now also follow the call to the object's own procedures of that name and number of
+  parameters, and in an extension to those of its base and of the other extensions. In a page, a report or a codeunit
+  that works on a record, they follow it to the procedures of that record's table and its extensions too. alsem 3.1.0
+  found most of these tests; the versions after it lost them.
+- Such a step is shown as possible, not as certain. `[possible]` stands before the procedure in a test's path, before a
+  direct caller, and before the nearest test or tested caller. The counts of tests and direct callers say how many are
+  "only possible". Where a test also has a way of known calls in the tiers you ask for, that way is shown, even if it is
+  longer. If its known way goes over a page that the test opens, it counts as "UI navigation", not as "code".
+- Tests that are only possible come last in the list, and `--max-tests` and the nearest test prefer the others.
+- The same order now holds for a way over a hub: if a test has one and also a known way over a page, it counts and
+  shows by the known one. So a test's `relation` can now be "UI navigation" instead of "code", and with it the number of
+  tests "by UI navigation only", the nearest test, and which tests `--max-tests` keeps can change, also without
+  `--tier all`. This adds no test to the full selection and takes none out of it.
+- With `--tier local`, a test that reaches the change over a page of its own app or of a source folder, and by calls only
+  through a dependency, counts as "UI navigation". This now also holds when that page may be read-only and the test
+  reaches the change over a second page too, be it through a dependency or over a call al-sem can't decide. Such a test
+  counted as "code" before.
+- In `alsem impact`, the nearest tested caller is now the best one over all test apps; it was the one of the first test
+  app that had any. The nearest test of a routine is now one through dependency code before one over a hub, and in a very
+  large program the search for a tested caller no longer ends at a test over a hub.
+- `alsem impact` counts what reaches the change only over such a call under "candidates (relation not established)",
+  whose text now says "over a rule edge or an undecided call".
+- New in the JSON, each only where there is such a step:
+  - A test has `pathPossible` (and `codePathPossible`) with the step's index in the path, and `class: "possible"`.
+  - `possible: true` stands in a test's `reaches`, in `nearest`, in a direct caller, in `nearestAncestors` and in
+    `nearestTestedCaller`, which has `nearestTestPossible` too; and in the test rows of the MCP summary. In schemas 1
+    and 2, and so in `alsem impact`, `reaches` is a list of ids: there `reachesOnlyPossible` lists the possible ones.
+  - The number of such tests or callers is `possible` in `result.selection`, in the MCP summary, in a routine's `tests`,
+    in `callers`, and in the reason `tests-left-out`.
+- `alsem tests --events` doesn't follow such a call: the event stays "reached only conditionally (openSite)".
+- The editor no longer calls such an own procedure unused. Its code lens says "references not known", or "1+ references"
+  when there are certain ones too, and `al-call-hierarchy --analyze` doesn't list it as `unused_procedure`.
+- `alsem graph` has such a step again. It looks like an unclear overload: `Direct`, `OverApprox`, condition
+  `ambiguousDispatch`. The `Open` edge to the hub stays.
+- `d14` no longer calls a procedure dead if such a call may run it and every procedure the call may run stands under an
+  `#if`; alsem 3.1.0 didn't either. `d32`, `alsem events contract`, `alsem prove` and `alsem explain` read that rule
+  too, so there an answer that something never happens can become undecided. Otherwise the call stays undecided for
+  them, as before.
 
 ### Fixed (ENG-344: a wrong `no` in what a user's save on a page runs)
 
@@ -1356,6 +1551,22 @@ All of these are in 3.1.0 too.
 The file `tree-sitter-al.commit` names the tree-sitter-al commit, and every workflow that builds takes it from there, no
 longer from the grammar's `main`. A new commit on `main` therefore breaks no build here. A run that asks for another
 commit than the file's fails. Local builds still use the clone in `tree-sitter-al/`.
+
+### Security (TLS-514: the privacy scan sees more kinds of names, and pull request texts)
+
+- `scripts/privacy-scan` now also stops on a private procedure name of three words or more, an object name that ends in a
+  dot or is written together (also inside a longer name), an object number of seven digits or more, and the file names
+  inside the dependencies' packages. A name that the released app's source uses is no longer a hit.
+- `scripts/privacy-scan --text <file>...` reads a pull request's title and text by the same rules. Run it before
+  `gh pr create` and `gh pr edit`; nothing runs it by itself.
+- Two new lists in the privacy folder: `files.txt` (the dependencies' file names; without it the scan refuses with exit
+  2) and the optional `allow.txt` (false hits, each with its reason).
+
+### Fixed (TLS-515: two first runs ever on a build host)
+
+When two lanes started the first runs ever on a host at the same moment, one could push into a repository that the other
+had only half made; its push failed and was tried again. The repositories there are now made under a lock. And one that
+was left half made, by a kill or a restart, is completed; before, every later run on that host ended with exit 75.
 
 ### Fixed (TLS-511: `build-host` could refuse a lane that was new on the host)
 
@@ -20743,8 +20954,8 @@ CDO has no site of these shapes, so no CDO answer moves.
   primary scope unchanged (every fingerprint kept); `--scope all` loses
   one `d20-unreachable-after-exit` finding (one fingerprint removed); the
   call-graph histogram unchanged (unknown 0 both scopes); the interface pattern's
-  distinct matches equal on both sides. The removed d20 finding is ENG-80's intended change: `CTS-CDN
-  Net. Profile Selector::GetReceiverRegistrationCache` runs `Error(ErrorInfo); exit(false);`
+  distinct matches equal on both sides. The removed d20 finding is ENG-80's intended change: a
+  dependency procedure runs `Error(ErrorInfo); exit(false);`
   (for an error that is collected, not thrown); since ENG-80, `Error(ErrorInfo)` no longer
   ends the path, so the `exit` after it is no longer unreachable.
 - `scripts/claude-hooks/cdo-slot-guard` lets `cdo-before-after --dry-run` and `--help`
@@ -21277,8 +21488,8 @@ CDO has no site of these shapes, so no CDO answer moves.
   read their extensions (`table_code_not_loaded`); a request page's `var` section fails its
   routines' proofs closed.
 - On CDO (`bc3ccb18`, against master `630dd171`): no `primary` finding moved, every fingerprint
-  kept; at `all` one d20 gone: `CTS-CDN Net. Profile Selector::GetReceiverRegistrationCache`
-  (a dependency), whose `exit(false)` after `Error(ErrorInfo)`
+  kept; at `all` one d20 gone, in a dependency procedure
+  whose `exit(false)` after `Error(ErrorInfo)`
   the author wrote for exactly the collectible case. `cdo-gate --only harness,l4,output`
   passes (211 / 25 / 22 tests). The untrusted-routine census holds at 9 / 1 / 1 (its ratchet fails
   when pinned to 8).
@@ -22196,7 +22407,7 @@ CDO has no site of these shapes, so no CDO answer moves.
   does for `FieldRef.Validate`); a RecordRef result is an honest open dispatch; an object global
   through `this` (`this.X.FindSet()`) is a record operation on the global. On CDO, all in
   dependency code: some `this.X` sites, and a few RecordRef call results
-  (`Factory.GetHeaderRef().Modify()`, with `GetHeaderRef(): RecordRef`), honest
+  (`GetRef().Modify()`, with `GetRef(): RecordRef`), honest
   dynamic dispatches; no known-table call result. Base Application has 36 array-element writes.
   Probe: `docs/superpowers/notes/2026-11-12-eng12-record-ops-probe.md`.
 - Review round 1: a non-record parameter, local or return value shadows a record global of its
@@ -23580,8 +23791,8 @@ Terms used in the wave-2 sections below:
 - **CDO** (`bc3ccb18`, counted from source, not run): the workspace declares no object
   twice. Dependencies: Continia System Application declares a few object numbers in two
   files each (codeunits and an enum): one
-  of each pair is a whole object under `#if USEFILEPROVIDERS` (or `#if
-  USEFILESERVICE`), the other an unconditional object with ANOTHER name. The ids key on
+  of each pair is a whole object under a compile switch (an `#if`
+  around it), the other an unconditional object with ANOTHER name. The ids key on
   the number, so the join reads them as alternatives; their routine ids collide only
   where the two objects share a routine signature. No app declares
   one object twice in one file (Microsoft System Application's codeunit 8998 and enum
@@ -25975,8 +26186,8 @@ Spec `docs/superpowers/specs/2026-11-08-output-validation-r3.md` §2 (T1), §4 (
 - **The tests left out of the pick are not "not in this filter".** Impact's `tests:`
   line said the tests with a modeled path only via dependency code or a hub "are not
   in this filter", but the filter runs whole codeunits, so a left-out test in the
-  same codeunit as a picked one runs too (c20: both nearest tests are in "CDO ABS
-  Setup Tests"). It now says they are `outside this pick` and, when there is a
+  same codeunit as a picked one runs too (c20: both nearest tests are in one
+  test codeunit). It now says they are `outside this pick` and, when there is a
   codeunit filter, `the whole-codeunit filter may still run some of them`. The
   block lists the left-out tests by count only, so the overlap is stated, not
   counted. Reviewer astra's last round-3 item.
@@ -26040,7 +26251,7 @@ Field Value Part"` (`InsertAllowed = false`) selected tests for the variant entr
 - **An `Error(..)` behind a literal Boolean argument is no error on that path (m04).**
   `alsem prove 'Codeunit "CDO Subscribers"::OnAfterCreateCustomerFromTemplate' throws-error`
   listed an ERROR_THROW in a Continia Core codeunit, which
-  fires only under the shape `if ShowError and not IsValid then Error(..)`, while
+  fires only under the shape `if Flag and <condition> then Error(..)`, while
   its one route calls it with a literal `false`. Two defects stacked:
   - an `Error(..)` statement's statement-tree leaf carries its call-site id, while its
     `error-throw` fact names its `error-call` operation id, so no parameter guard ever
@@ -26088,7 +26299,7 @@ Field Value Part"` (`InsertAllowed = false`) selected tests for the variant entr
   navigation]` label and impact's `tests:` line (`nearest … (local, code, 1 hop)`) say it.
   Under `maxTests` each routine takes its nearest test by that test's own path to the
   routine (code before navigation, then tier, hops), so for BCSendMail a code test is
-  returned instead of `AttachmentsAssistEdit_OpensAttachmentsPage` (UI navigation only).
+  returned instead of a UI test (UI navigation only).
 - **The capped run target is the returned tests' (round-3 B1).** The envelope summary's
   `runTarget.codeunits` listed the full selection's codeunits (15 on c21) while the 10
   returned tests come from 4. It now lists the returned tests' codeunits, with
@@ -27705,9 +27916,9 @@ honesty parts). Multiple routes (E2) are not in this milestone.
 - **CDO** (`DO-cdo-baseline/Cloud`, release-fast, 2026-11-05): the workspace
   has no integer run (`--program-call-graph-stats` unchanged: 46,328 edges, 16 `honestDynamic`, 0
   unknown). Dependency bodies: `honestDynamic` 263 → 258, `resolvedSource` 191,142 → 191,147, 0
-  unknown before and after; all are Continia Delivery Network's
-  `CTS-CDN Document Output Mgt.` (the shape `Codeunit.Run(<number>, Header)`, each now the
-  `OnRun` of the `CTS-CDN … Chk. … Hdr.` codeunit with that id). `alsem analyze`: findings at
+  unknown before and after; all are in one dependency
+  codeunit (the shape `Codeunit.Run(<number>, Header)`, each now the
+  `OnRun` of the codeunit with that id). `alsem analyze`: findings at
   `--scope primary` and at `--scope all` identical before and after.
 
 ### Added (callgraph gap F3: static background starts are edges)
@@ -32292,8 +32503,8 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
   "The call is ambiguous", which stays ambiguous. Tables only; page and report
   extensions are unchanged (not measured). Found by loading Continia Approvals
   (29.2.0.242622, from the Continia catalogue with `continia deps download`)
-  next to Continia DO: its page extensions call `Rec.GetSalesPurchName()`,
-  which both Continia Business Foundation's `CTS-CBF Continia User Setup` and
+  next to Continia DO: its page extensions call a method
+  that both a base table (of another dependency) and
   Approvals' own table extension declare. With Approvals loaded, DO's
   dependency code resolves completely: 432,906 call edges, 0 unknown, 0
   ambiguous (the one unknown left before, Online Connector calling into
@@ -32520,10 +32731,10 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
 - **G28 closes a dependency's internal interfaces too.** An interface declared
   `Access = Internal` in any app with source closes its dispatch when every friend
   that app's manifest lists is loaded; before, only the workspace's own did.
-  Continia CDN's internal `IEndpointCreator`, `IPartyIdentificationCreator` and
-  `IPartyTaxSchemeCreator`, held in locals filled from factory getters, were
-  dispatched open-world from CDN's own code (the `CTS-CDN Party Type` path of
-  `IPartyInformationCreator` stays open: that enum is extensible). An object's
+  A dependency's internal interfaces,
+  held in locals filled from a getter's result, were
+  dispatched open-world from its own code (one path
+  stays open: its enum is extensible). An object's
   `Access = Internal` is now `ObjectNode::internal`; `PACK_SCHEMA` 9. Test
   `a_dependencys_internal_interface_with_every_friend_loaded_is_closed`.
 - **Three more argument shapes pick an overload.** The C6 literal gate degraded a
@@ -32541,8 +32752,8 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
   `SymbolReference.json` declares (`RoutineNode::abi_method_id`), matched by
   object, name and arity, then by parameter types among overloads. A
   `Dictionary`/`List` parameter's part of the id cannot be computed (Continia
-  Core's calls to Continia System Application's
-  `GetDictionary(var Dictionary of [Text, Text])`). A `[TryFunction]` that declares
+  Core's calls to a procedure of another dependency
+  with a `var Dictionary of [Text, Text]` parameter). A `[TryFunction]` that declares
   no return value hashes a `Boolean` return, as the compiler does (System
   Application's `Uri.IsValidUri(Text)`, `TryInitializeFromCurrentApp()`).
   `PACK_SCHEMA` 8. Tests `dependency_source_routines_take_their_symbol_method_ids`,
@@ -32570,8 +32781,8 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
   made the whole synthesized file `Recovered` and every object in it
   parse-incomplete. Half of all method ids are negative. A parse-incomplete object
   is not read as loaded source, so a run of a codeunit with no `OnRun` stayed
-  `external` instead of running nothing (Continia Core: `"databaseReader".Run()` on
-  `CSC DB Reader`). The id is now written quoted, `[MethodId('-5')]`, and read either
+  `external` instead of running nothing (seen on a run of a
+  dependency codeunit). The id is now written quoted, `[MethodId('-5')]`, and read either
   way. Extraction scheme 4. Tests `a_negative_method_id_keeps_the_file_clean`,
   `method_id_attribute_is_the_declared_id`, `synthesized_calls_bind_by_method_id`.
 - **Synthesized runtime code binds by the runtime's own method ids.** AL synthesized
@@ -32667,9 +32878,9 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
 - **A `this.Global` argument is typed, so the overload it picks resolves.** Argument
   typing (`arg_dispatch::type_one_arg`) read a bare identifier, a literal and
   `Rec.Field`, but not `this.X`, which names an object global only. A call
-  overloaded on that argument stayed an ambiguous pair: a Continia CDN call of the shape
-  `this.Helper.IsMyDocument(this.Factory)` (overloaded on
-  `Codeunit` against `Integer`) blocked many cone rows of DO claims. Several `#if`
+  overloaded on that argument stayed an ambiguous pair: a dependency's call of the shape
+  `this.Attic.Hoist(this.Lantern)` (overloaded on
+  a codeunit against another type) blocked many cone rows of DO claims. Several `#if`
   declarations of the global leave it untyped. Test `cli_this_argument`.
 - **One routine id and declared line bases across `graph`, `fingerprint` and
   `prove`** (G13), so a consumer can join their outputs.
@@ -32824,7 +33035,7 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
 - **`Rename` is a table write in the digest and `prove`** (G19). The capability
   facts had it (op `rename`), but the digest's effect taxonomy had no entry for it,
   so it was no effect at all and `writes-table` answered a confident `no` for
-  Continia DO's `CDO Document Template Line.OnRename` (`MovedLineAttachment.Rename(...)`).
+  a table's `OnRename` that renames another record.
   It is now a `DB_MODIFY` (a rename rewrites the row's key; the evidence keeps the
   `.Rename`), so it also gets the temp-state rule (G17) and the ordering engine's
   write handling. No golden moved; both DO claims now `yes` with the rename as
@@ -38029,7 +38240,7 @@ shared base (its adapter step, 6.8 s, is the largest part).
   S9.0e). CDO's dependency-body unknown edges 5 -> 4 and dependency
   `ambiguousResolved` 723 -> 710; workspace metrics unchanged. The
   call-result argument typer read only a bare variable base, so
-  `RaiseActionError(.., this.ErrorActions.GetObjectId(), ..)` left its
+  `Wk.F(this.H.GetInt())` left its
   discriminating positions untyped. A `this.X` base now reads the object
   global `X` (never a local or parameter, as `this.` means). Test
   `this_global_call_result_argument_picks_an_overload`; disabling the arm
@@ -38062,7 +38273,7 @@ shared base (its adapter step, 6.8 s, is the largest part).
   S9.0e). CDO's dependency-body unknown edges 10 -> 8; workspace metrics
   unchanged. The grammar keeps a `#pragma warning disable` line that sits
   between two arguments inside `argument_list`. `lower_arguments` lowered it
-  as an argument, so Continia's `CreateDefaultPaymentMeans(..)` (6 arguments)
+  as an argument, so a dependency's call with 6 arguments
   read as 8 and missed its 6-parameter target (`arityMismatch`). The lowerer
   now skips `pragma`, `#region` and `#endregion` there, as the statement
   lowerer already did. Test `pragma_inside_an_argument_list_is_no_argument`;
@@ -38138,7 +38349,7 @@ shared base (its adapter step, 6.8 s, is the largest part).
   It now also types an undeclared `Rec`/`xRec` through the receiver typer's
   implicit-record rule (`receiver::infer_implicit_rec`), and a member that is no
   field but a record built-in (`Rec.RecordId`, `Rec.SystemId`) by its return
-  type, not var-passable. CDO's `RaiseActionError(.., Rec.RecordId, ..)`
+  type, not var-passable. A dependency's
   overloads differ exactly there. Tests
   `type_one_arg_member_record_builtin_types_its_return` and
   `type_one_arg_member_field_implicit_rec_of_a_table_resolves`; removing either
@@ -46018,14 +46229,10 @@ Everything below this heading is the cumulative pre-1.0 history.
   declines; a lookup-miss declines without panicking; Record-id-vs-name
   Subtype equality; an unresolvable Subtype degrades; a scalar keyword's
   ordinary base-keyword route is unchanged. Plus 2 new fixtures
-  (`abi_ingest.rs`): one REAL generated `SymbolReference.json` fragment
-  (method `RegisterAssistedSetup`, genuinely declared on `Table 6192869
-  "CSC Temp. Assisted Setup"` — extracted verbatim from
-  `Continia Software_Continia Core_29.0.0.94574.app` in the CDO workspace's
-  own `.alpackages`, including its real extra `ModuleId` field on
-  `Subtype` — proving the parser tolerates real-world JSON shapes, not just
-  hand-authored text; the fixture wraps it in a fabricated Codeunit
-  wrapper, since only the Methods[] content carries test signal); and the
+  (`abi_ingest.rs`): one `SymbolReference.json` fragment in the shape the
+  compiler writes (scalar and enum parameters, with the extra `ModuleId`
+  field on `Subtype`, so the parser is shown to tolerate fields it doesn't
+  declare); and the
   tri-state-arity sibling (`parameters_known == false` retains as
   `Missing`, never a false empty `Complete`). 3 new end-to-end fixtures
   (`resolver.rs`):
@@ -47133,8 +47340,8 @@ Everything below this heading is the cumulative pre-1.0 history.
   - **`OptionMembers = TableData,...` first-position collision** (bare, unquoted, case-insensitive `tabledata` as
     the FIRST option member lexically collided with the `tabledata` keyword — hit MS `System`'s `Object.Table.al`,
     `NAVAppObjectPrerequisites.Table.al`, `DatabaseLocks.Table.al`) and **`# pragma` whitespace intolerance** (a
-    single space between `#` and `pragma` was rejected outright — hit Continia System Application's
-    `Http.Codeunit.al`). Grammar fix: a hidden `_tabledata_keyword` rule aliased to `identifier` in `option_member`
+    single space between `#` and `pragma` was rejected outright — hit one file
+    of a dependency). Grammar fix: a hidden `_tabledata_keyword` rule aliased to `identifier` in `option_member`
     (no new visible node kind); `pragma`/`preproc_region`/`preproc_endregion` tightened to `[ \t]*` (horizontal-only
     — an audit found `preproc_region`/`preproc_endregion` shared the identical `\s*` cross-line hazard, closed in
     the same pass).
@@ -47826,8 +48033,8 @@ Everything below this heading is the cumulative pre-1.0 history.
     confined to dependency (embedded) source — an `OptionMembers =
     TableData,...` first-position keyword collision (Microsoft `System`'s
     `Object`/`NAVAppObjectPrerequisites`/`DatabaseLocks` tables) and a
-    `# pragma` (space after `#`) not recognized (Continia System
-    Application's `Http.Codeunit.al`) — both out of this plan's scope, filed
+    `# pragma` (space after `#`) not recognized (one file
+    of a dependency) — both out of this plan's scope, filed
     for a future dedicated grammar task. All CDO-inert (zero live conditional
     `SourceTable`/`TableNo`/`implements` on this corpus) except the new
     diagnostic itself.
@@ -47931,7 +48138,7 @@ Everything below this heading is the cumulative pre-1.0 history.
     Microsoft `System`'s `Object`/`NAVAppObjectPrerequisites`/
     `DatabaseLocks` tables; (2) `# pragma warning disable LC0088` (a space
     between `#` and `pragma`) is not recognized, only `#pragma` (no space)
-    is, on Continia System Application's `Http.Codeunit.al`. Both are
+    is, in one file of a dependency. Both are
     confined to DEPENDENCY (embedded) source, never CDO's own primary
     workspace code, and are filed as a dated note for a future dedicated
     `tree-sitter-al` grammar task — fixing them is out of this plan's scope.
@@ -52137,7 +52344,7 @@ so this is the first published v3-compliant build.)
   framework kind with its 3-method catalog; `SessionInformation` kind already existed). DC
   deps-loaded: realUnknownRate 0.337% → 0.304% (unknown 111→100).
 - **`this.OwnMethod()` self-instance calls resolve.** A bare `this` receiver (the modern-AL
-  self-instance qualifier, e.g. `this.CTSCDNUpdateeDocumentStatus(...)` in a PageExtension) now
+  self-instance qualifier, e.g. `this.DoWork(...)` in a PageExtension) now
   types as the new `ReceiverType::SelfObject` and dispatches the method among the CALLER routine's
   own object's procedures (by `object_id`) — so it resolves for ANY object kind, including
   PageExtension/TableExtension that have no `ObjectKind` variant. The object-dispatch resolution
@@ -52318,8 +52525,8 @@ so this is the first published v3-compliant build.)
 - **L3 analysis scopes to one app at nested-`app.json` boundaries** (multi-app / monorepo
   support). The disk assembly (`assemble_l3_workspace_from_disk`, used by `aldump` + the
   cross-app stats) previously fail-closed when a workspace contained more than one `app.json`
-  anywhere in its tree — so a monorepo with a root app plus nested sub-apps (e.g. Continia
-  Document Capture: root + `Modules/Purchase Contracts/{Base,Integration}`) could not be
+  anywhere in its tree — so a monorepo with a root app plus nested sub-apps
+  (each in a folder of its own, with its own `app.json`) could not be
   analyzed at all. New `discover_al_files_app_scoped` treats a child directory carrying its
   own `app.json` as a SEPARATE project (the AL compiler's own semantics) and does NOT descend
   into it, so the targeted app's source is analyzed in isolation; each nested app is analyzed

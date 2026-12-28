@@ -625,10 +625,10 @@ pub fn ingest_abi(unit: &AppUnit, app: AppRef, cache: &AbiCache) -> AbiIngestRes
 /// The control add-ins a dependency WITH source declares only in its symbols:
 /// the nodes [`ingest_abi`] gives for each `ControlAddIn` whose id
 /// `in_source` does not hold. A package need not embed a `controladdin`'s
-/// `.al` (Continia's CDN embeds the page with `usercontrol(RefreshTimer;
-/// "CTS-CDN Refresh Timer")` but not the add-in), and an add-in has no AL body,
+/// `.al` (one can embed a page with `usercontrol(Crank; "Dep Dial")`
+/// but not the add-in), and an add-in has no AL body,
 /// so its symbols say all source would: its procedures and events. Without it,
-/// `CurrPage.RefreshTimer.Schedule(..)` had no add-in to resolve against.
+/// `CurrPage.Crank.Spin(..)` had no add-in to resolve against.
 pub(crate) fn source_app_symbol_control_addins(
     unit: &AppUnit,
     app: AppRef,
@@ -2404,72 +2404,44 @@ codeunit 50900 "Subscriber CU"
     }
 
     // -------------------------------------------------------------------
-    // Task 2 (roadmap-closure plan): `retain_abi_params` — including a REAL
-    // generated `SymbolReference.json` fragment (fixture (i)), not only
-    // hand-authored text.
+    // Task 2 (roadmap-closure plan): `retain_abi_params` — including a
+    // `SymbolReference.json` fragment in the compiler's shape (fixture (i)),
+    // not only single hand-built params.
     // -------------------------------------------------------------------
 
-    /// A REAL `Methods[].Parameters` fragment extracted verbatim from
-    /// `Continia Software_Continia Core_29.0.0.94574.app`'s own
-    /// `SymbolReference.json` (the CDO workspace's own `.alpackages`
-    /// dependency — see the task report for the extraction method):
-    /// `Table 6192869 "CSC Temp. Assisted Setup"`'s method
-    /// `RegisterAssistedSetup` (the method's own real `Id`, `707414482`).
-    /// Kept byte-for-byte (including the real `ModuleId` field on
-    /// `Subtype`, which `RawSubtype`/`RawTypeDef` never declare and serde
-    /// silently ignores — proving the parser tolerates real-world extra
-    /// JSON fields) so this fixture proves `retain_abi_params` against the
-    /// type_text SHAPES as they really are, not an idealized hand-authored
-    /// approximation.
-    ///
-    /// # Provenance correction (Task 2 review fix, Nit)
-    ///
-    /// Only the `Methods[]` entry below (parameters, method `Id`/`Name`) is
-    /// the real, verbatim-extracted fragment. The `Codeunit "ProbeAssistedSetup"`
-    /// (id `50700`) it is wrapped in here is a FABRICATED convenience
-    /// wrapper — the real SymbolReference.json declares this method on
-    /// `Table 6192869 "CSC Temp. Assisted Setup"`, not on any Codeunit; this
-    /// fixture re-houses the real Methods[] content under a synthetic
-    /// Codeunit purely because `retain_abi_params` operates on an
-    /// `AbiRoutine` regardless of its declaring object KIND, so the wrapper's
-    /// shape is immaterial to what this test actually proves.
-    const REAL_REGISTER_ASSISTED_SETUP_JSON: &str = r#"
+    /// A `Methods[].Parameters` fragment in the shape the compiler writes into
+    /// `SymbolReference.json`: scalar parameters with no `Subtype`, and an enum
+    /// parameter whose `Subtype` holds a name, an id and a `ModuleId`.
+    /// `RawSubtype`/`RawTypeDef` never declare `ModuleId` and serde silently
+    /// ignores it, so this fixture also proves that the parser tolerates extra
+    /// JSON fields. The names and numbers are made up. The declaring object's
+    /// kind does not matter: `retain_abi_params` works on an `AbiRoutine`.
+    const GARDEN_PLAN_JSON: &str = r#"
     {
       "Codeunits": [
         {
           "Id": 50700,
-          "Name": "ProbeAssistedSetup",
+          "Name": "Probe Garden",
           "Methods": [
             {
               "Parameters": [
-                { "Name": "AppID", "TypeDefinition": { "Name": "Code[10]" } },
-                { "Name": "AssistedSetupPageId", "TypeDefinition": { "Name": "Integer" } },
-                { "Name": "BasicSetupCompleted", "TypeDefinition": { "Name": "Boolean" } },
+                { "Name": "Acreage", "TypeDefinition": { "Name": "Decimal" } },
                 {
-                  "Name": "AssistedSetupCategory",
+                  "Name": "Soil",
                   "TypeDefinition": {
                     "Name": "Enum",
                     "Subtype": {
-                      "ModuleId": "63ca2fa4-4f03-4f2b-a480-172fef340d3f",
-                      "Name": "Assisted Setup Group",
-                      "Id": 1815
+                      "ModuleId": "50705070-0000-4000-8000-000000005070",
+                      "Name": "Garden Soil Kind",
+                      "Id": 50701
                     }
                   }
                 },
-                {
-                  "Name": "ManualSetupCategory",
-                  "TypeDefinition": {
-                    "Name": "Enum",
-                    "Subtype": {
-                      "ModuleId": "63ca2fa4-4f03-4f2b-a480-172fef340d3f",
-                      "Name": "Manual Setup Category",
-                      "Id": 1875
-                    }
-                  }
-                }
+                { "Name": "SownOn", "TypeDefinition": { "Name": "Date" } },
+                { "Name": "Nickname", "TypeDefinition": { "Name": "Text[35]" } }
               ],
-              "Id": 707414482,
-              "Name": "RegisterAssistedSetup"
+              "Id": 123454321,
+              "Name": "PlanBed"
             }
           ]
         }
@@ -2478,18 +2450,18 @@ codeunit 50900 "Subscriber CU"
     "#;
 
     #[test]
-    fn retain_abi_params_on_real_generated_symbol_reference_shape() {
-        let abi = parse_symbol_reference(REAL_REGISTER_ASSISTED_SETUP_JSON);
+    fn retain_abi_params_on_a_compiler_shaped_symbol_reference() {
+        let abi = parse_symbol_reference(GARDEN_PLAN_JSON);
         let obj = abi
             .objects
             .iter()
-            .find(|o| o.name == "ProbeAssistedSetup")
-            .expect("the fixture's fabricated wrapper Codeunit must parse");
+            .find(|o| o.name == "Probe Garden")
+            .expect("the fixture's Codeunit must parse");
         let routine = obj
             .routines
             .iter()
-            .find(|r| r.name == "RegisterAssistedSetup")
-            .expect("the real Method entry (verbatim from Table 6192869) must parse");
+            .find(|r| r.name == "PlanBed")
+            .expect("the fixture's Method entry must parse");
         assert!(
             routine.parameters_known,
             "a genuinely-present Parameters array must set parameters_known"
@@ -2498,34 +2470,27 @@ codeunit 50900 "Subscriber CU"
         let AbiParams::Complete(params) = retain_abi_params(routine) else {
             panic!("a genuinely-parsed Parameters array must retain as Complete");
         };
-        assert_eq!(params.len(), 5, "all 5 real parameters must be retained");
+        assert_eq!(params.len(), 4, "all 4 parameters must be retained");
 
-        // Scalars: real type_text verbatim, no Subtype at all.
-        assert_eq!(params[0].type_text, "Code[10]");
-        assert_eq!(params[0].subtype_id, None);
-        assert_eq!(params[0].subtype_raw_name, None);
-        assert_eq!(params[1].type_text, "Integer");
-        assert_eq!(params[2].type_text, "Boolean");
+        // Scalars: type_text verbatim, no Subtype at all.
+        assert_eq!(params[0].type_text, "Decimal");
+        assert_eq!(params[2].type_text, "Date");
+        assert_eq!(params[3].type_text, "Text[35]");
+        assert_eq!(params[3].subtype_id, None);
+        assert_eq!(params[3].subtype_raw_name, None);
 
-        // Object-typed (Enum), Subtype Name+Id BOTH real-present — the "full"
-        // shape, real ModuleId field on Subtype silently tolerated.
-        assert_eq!(params[3].type_text, "Enum \"Assisted Setup Group\"");
-        assert_eq!(params[3].subtype_id, Some(1815));
+        // Object-typed (Enum), Subtype Name+Id BOTH present — the "full"
+        // shape, the ModuleId field on Subtype silently tolerated.
+        assert_eq!(params[1].type_text, "Enum \"Garden Soil Kind\"");
+        assert_eq!(params[1].subtype_id, Some(50701));
         assert_eq!(
-            params[3].subtype_raw_name.as_deref(),
-            Some("Assisted Setup Group")
+            params[1].subtype_raw_name.as_deref(),
+            Some("Garden Soil Kind")
         );
-        assert_eq!(params[3].subtype_tag, SubtypeTag::Full);
-        assert_eq!(params[4].type_text, "Enum \"Manual Setup Category\"");
-        assert_eq!(params[4].subtype_id, Some(1875));
-        assert_eq!(
-            params[4].subtype_raw_name.as_deref(),
-            Some("Manual Setup Category")
-        );
-        assert_eq!(params[4].subtype_tag, SubtypeTag::Full);
+        assert_eq!(params[1].subtype_tag, SubtypeTag::Full);
 
-        // None of these are `var` — the real JSON carries no `IsVar` key on
-        // any of these 5 (absent → `false`, never a guessed `true`).
+        // None of these are `var` — the JSON carries no `IsVar` key on
+        // any of these 4 (absent → `false`, never a guessed `true`).
         assert!(params.iter().all(|p| !p.is_var));
     }
 

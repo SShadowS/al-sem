@@ -72,7 +72,7 @@ The two rows' acceptance items, checked against the measured data before the des
 | Attach saving ≥ parent `b3.adapter.join` − band(join), if join median ≥ 2 × band | 10 | **feasible; a speed step, its bounds can fail** (§8) | base, 5 interleaved rounds, census off (P4): cross-app `b3.adapter.join` 8,108.9 ms, band 571.8 (14.2 × band); `b3.adapter` 8,334.6, band 591.9; margin `8,108.9 − 571.8 − 591.9 = 6,945.2 ≥ 2 × 591.9`; `analyze.total` 26,140.4 band 1,792.9, net margin `8,108.9 − 571.8 − 1,792.9 = 5,744.2 ≥ 2 × 1,792.9`. Single-app `b3.adapter.join` 80.7 ms, band 2.4; `b3.adapter` 151.8, band 8.6. Where the cross-app join's time goes (probe sub-spans, P3): J4's loop 9,806.5 ms of 10,319.5 (95 %), the program map 317.5, the model loop 146.6, `texts` 9.2; the caller check 24 ms |
 | Both peaks ≤ parent + band | 10 | **feasible for the process peak; the post-attach peak cannot be read on Linux** (10A-4) | trace `peak.*` read 0 on Linux (#204); kernel peak RSS (`VmHWM` via `getrusage`), base, 3 runs (P5): cross-app 3,222.6 MB (band 31.0; the bound's 3 % band is 96.7 MB), single-app 704.8 MB (band 15.6; 3 % = 21.1 MB). Expected growth ≈ 12 MB at attach (§4.13), so B2 cannot see it; the census (§8 part 1) reports it |
 | Byte-identical (I2) on the 8 golden targets | 10 + 11a | **feasible**: the goldens' corpus has no differing pair at all (P2) | — |
-| `RowNodes` replaces `caller_mismatch`; J2, J5 deleted; output-neutral | 11a | **feasible** with recorded compatibility targets (§4.7-§4.9) | CDO cross-app: 2 collision groups (4 rows), both one node, both Base Application `PageManagement`; three `#if`-split routines with two rows at one anchor: `AcquireTokenFromCache` on two nodes (the cross-node alias, §3.2; its edges differ in `sig_fp`), `GetAccessToken` and `GetFreshAccessToken` each on ONE node (two string ids, so no collision group; corrected from P15's `from=` on both edges, final panel FP-16), one arm J5 cannot map; single-app 0 groups; r0: one group of two symbol-only rows (`ws-cross-object-chain`, cross-app) (P8, P9) |
+| `RowNodes` replaces `caller_mismatch`; J2, J5 deleted; output-neutral | 11a | **feasible** with recorded compatibility targets (§4.7-§4.9) | the baseline workspace, cross-app: two collision groups of two rows, both one node, both Base Application `PageManagement`; three `#if`-split routines with two rows at one anchor: `AcquireTokenFromCache` on two nodes (the cross-node alias, §3.2; its edges differ in `sig_fp`), `GetAccessToken` and `P2` (a second procedure of the same dependency file) each on ONE node (two string ids, so no collision group; corrected from P15's `from=` on both edges, final panel FP-16), one arm J5 cannot map; single-app 0 groups; r0: one group of two symbol-only rows (`ws-cross-object-chain`, cross-app) (P8, P9) |
 | 11a non-speed, no bench (Decision 58) | 11a | **yes** | `b3.adapter.by_decl` 9.6 ms (band 0.6) cross-app, 0.8 ms (band 0.1) single-app, against an analyze wall band of 1.8 s / 0.1 s (P4) |
 
 So the rows are delivered with five amendments for 10 (10A-1 to 10A-5) and four for 11a
@@ -205,18 +205,18 @@ Their `adapter_l3_fallback_sites` is the same 23 sites. Both are filed as discov
 
 These are what T1, T2, F2, F3, 10A-3 and 10A-5 assert, as SETS (any identity not on the
 list fails closed). Units are the model's; `dep:<BaseApp>` is the Base Application's
-`dep:<guid>` unit, `dep:<CC>` the dependency that holds `AccessToken.Table.al` and
-`CoreSessionManager.Codeunit.al` (the test spells the guids out, read from the run).
+`dep:<guid>` unit, `dep:<CC>` the dependency that holds two files, `F1` and
+`F2` (the test spells the guids out, read from the run).
 
 **R-PAIRS: the 23 call sites whose accepted pair differs, key vs span** (cross-app CDO; 0 in
 single-app CDO and in every r0/`tests/fixtures` dir; 0 op pairs):
 
 | Row (name) | Sites | Unit, lines | Equivalent edge? |
 |---|---|---|---|
-| `AcquireTokenFromCache` (`…b353d8a0`) | cs0-cs7 | `AccessToken.Table.al` 64:8, 65:8, 67:8, 72:42, 74:42, 76:24, 77:24, 81:45 | yes (8) |
-| `GetAccessToken` (`…6b4aafd9`) | cs0, cs1, cs3, cs5, cs7 | `CoreSessionManager.Codeunit.al` 59:8, 60:8, 73:38, 81:11, 89:15 | yes (5) |
+| `AcquireTokenFromCache` (`…b353d8a0`) | cs0-cs7 | `F1` 64:8, 65:8, 67:8, 72:42, 74:42, 76:24, 77:24, 81:45 | yes (8) |
+| `GetAccessToken` (`…6b4aafd9`) | cs0, cs1, cs3, cs5, cs7 | `F2` 59:8, 60:8, 73:38, 81:11, 89:15 | yes (5) |
 | `GetAccessToken` (`…6b4aafd9`) | cs4, cs6 | 76:11, 85:11 (`AccessToken.AcquireTokenFromCache(…)`) | **no**: span → node `acquiretokenfromcache`/5 `sig_fp` 9686704692977790200, key → `sig_fp` 8102086367325882817; both convert to row `…4f4ac631` (J2 alias) |
-| `GetFreshAccessToken` (`…61a9c530`) | cs0-cs3 | `CoreSessionManager.Codeunit.al` 101:8, 103:8, 104:11, 107:12 | yes (4) |
+| `P2` (`…61a9c530`) | cs0-cs3 | `F2` 101:8, 103:8, 104:11, 107:12 | yes (4) |
 | `GetSalesHeaderPageID` (`…f09488ab`, second twin row) | cs0-cs3 | `dep:<BaseApp>` `PageManagement.Codeunit.al` 297:8, 298:11, 299:19, 299:42 | yes (4) |
 
 The converted output of all 23 is identical on both joins (P15: 0 differing
@@ -565,7 +565,7 @@ both conversions on the SAME pristine model and returns three separate compariso
      `operation_site` +1, every other counter equal. The 24 span duplicates are the 23
      call edges of R-PAIRS' second arms (consumed by their own sites on the key side; the
      23 model call-site span duplicates are those same sites) plus one operation edge, the
-     non-firing record op at `AccessToken.Table.al` 68:11 of `AcquireTokenFromCache`'s
+     non-firing record op at `F1` 68:11 of `AcquireTokenFromCache`'s
      second arm (P6 listed it; P15 found 0 differing accepted op pairs, so it does not fire),
      which the key side counts as an `operation_site`.
    T1 asserts these deltas exactly at Task 1; any other delta is F2.

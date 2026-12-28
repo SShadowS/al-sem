@@ -315,6 +315,10 @@ pub struct WalkOptions<'a> {
     /// Follow `Open` sites and the universal hub (default `true`). `false`
     /// walks only resolved and over-approximated sites.
     pub follow_open: bool,
+    /// ENG-1222: follow a call that isn't decided into the own procedure it may run
+    /// ([`SitedGraph::is_possible_call`]). Only for a reader that marks such a step: to any other the
+    /// step looks certain.
+    pub follow_possible: bool,
     /// No app outside the program depends on these apps: report no external
     /// callers.
     pub assume_no_dependents: bool,
@@ -327,14 +331,27 @@ pub struct WalkOptions<'a> {
     pub extra_entries: Option<&'a HashMap<NodeIx, u16>>,
 }
 
-impl Default for WalkOptions<'_> {
-    fn default() -> Self {
+/// No `Default`: every walk states whether it follows a possible call.
+impl WalkOptions<'_> {
+    /// Leaves a possible call out ([`Self::follow_possible`]).
+    #[must_use]
+    pub fn known_calls() -> Self {
         WalkOptions {
             follow_open: true,
+            follow_possible: false,
             assume_no_dependents: false,
             state_budget: DEFAULT_STATE_BUDGET,
             cancel: None,
             extra_entries: None,
+        }
+    }
+
+    /// Follows it too: for a reader that marks the step.
+    #[must_use]
+    pub fn with_possible_calls() -> Self {
+        WalkOptions {
+            follow_possible: true,
+            ..Self::known_calls()
         }
     }
 }
@@ -595,7 +612,8 @@ pub fn walk_multi(
 }
 
 /// The table-event guard a step backwards over `site` from `s` carries, or `None` when the walk
-/// does not follow `site`: an open site without `follow_open`, or a raising site (a record
+/// does not follow `site`: an open site without `follow_open`, a possible call without
+/// `follow_possible`, or a raising site (a record
 /// operation's `tableEvent`, a temporary-source page's lifecycle) that proves `s`'s guard
 /// (table-event dead dispatch). An `eventFlow` site carries its subscriber's guard up to its
 /// publisher.
@@ -607,6 +625,9 @@ pub(super) fn site_guard(
 ) -> Option<u8> {
     let st = &g.sites()[site as usize];
     if st.conf == super::project::Conf::Open && !opts.follow_open {
+        return None;
+    }
+    if !opts.follow_possible && g.is_possible_call(site) {
         return None;
     }
     match st.via() {
