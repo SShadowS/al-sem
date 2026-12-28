@@ -1556,6 +1556,20 @@ commit than the file's fails. Local builds still use the clone in `tree-sitter-a
 its `CACHE_VERSION_GRAMMAR` stamp as before; when both are there and name different commits, it refuses. Its grammar
 snapshots carry the file, so a build in one knows its commit.
 
+### Changed (TLS-512, step 2: the gate and landing scripts take the grammar from `tree-sitter-al.commit`)
+
+- `cdo-gate`, `remote-gate`, the pre-commit hook, `land` and `merge-and-push` read the grammar commit from the tree they
+  test or land. For landings and the remote gates the shared grammar clone is only a store of commits: nobody has to move
+  it before a grammar change can land. A tree without the file is judged as before.
+- `cdo-gate` checks at its start that the grammar folder it builds with is at the commit the checkout names and has no
+  changed files. If not, it builds nothing and says which command mends it. A change made during the run fails it.
+- `land` and `merge-and-push` refuse a merge that deletes `tree-sitter-al.commit`.
+- `land` lets a branch move the grammar only when it is the only branch, and only to a commit on the grammar's public
+  `main`. When GitHub can't be asked, it refuses. `merge-and-push` asks the same again right before master moves.
+- `ci-steps` and `cdo-gate` find the grammar where the build will: the variable, the checkout's own folder, or the one
+  that the worktrees share per commit.
+- `kraken-setup.sh` checks a new grammar clone out at the commit in the file, no longer at `main`.
+
 ### Security (TLS-514: the privacy scan sees more kinds of names, and pull request texts)
 
 - `scripts/privacy-scan` now also stops on a private procedure name of three words or more, an object name that ends in a

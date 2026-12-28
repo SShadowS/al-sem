@@ -347,7 +347,7 @@ fn repo() -> Repo {
                  d=$(git rev-parse --path-format=absolute --git-common-dir)/speed-passed; mkdir -p \"$d\"\n\
                  t=$(git rev-parse 'HEAD^{tree}'); g=$(git -C \"$TREE_SITTER_AL_PATH\" rev-parse HEAD)\n\
                  echo \"speed-passed base=$(git rev-parse master) tree=$t entry=x86_64 \
-                 host=x86_64 grammar=$g/$g\" > \"$d/$t\"\n\
+                 host=x86_64 grammar=${STUB_BASE_GRAMMAR:-$g}/$g\" > \"$d/$t\"\n\
                  fi ;; esac\n";
     for (stub, var, extra) in [
         ("ci-steps", "CI_STEPS", ci_own),
@@ -445,7 +445,7 @@ fn repo() -> Repo {
         ),
     )
     .unwrap();
-    // merge-and-push reads the grammar at `<main>/tree-sitter-al` (ignored there).
+    // The grammar clone at `<main>/tree-sitter-al` (ignored there).
     std::os::unix::fs::symlink(r.grammar(), r.main.join("tree-sitter-al")).unwrap();
     std::fs::write(r.main.join(".git/info/exclude"), "tree-sitter-al\n").unwrap();
     // ⟨TLS-299 r1⟩ The operator's hook step: the absolute core.hooksPath.
@@ -2679,7 +2679,7 @@ fn parser_mtime(r: &Repo) -> u128 {
 }
 
 /// ⟨TLS-228, sol r2 #1⟩ The gates build land's OWN grammar checkout at the
-/// commit read from the shared clone at the check, so the shared clone moving
+/// commit master names, so the shared clone moving
 /// during the gates (here: to `v1` while ci runs) never reaches them. A second
 /// landing on the same commit re-points the checkout without touching a file
 /// (a fixed path and no rewrite: al-syntax's build reruns on either).
@@ -2716,8 +2716,10 @@ fn land_gates_build_its_own_grammar_checkout() {
         ]
     );
 
-    // The shared clone back on v2: the next landing re-points, touching nothing.
-    git::run(&r.grammar(), &["checkout", "-q", "v2"]);
+    // ⟨TLS-512⟩ The shared clone still on v1, with an edited and an untracked file: land takes
+    // the commit master names, so the next landing re-points, touching nothing.
+    std::fs::write(r.grammar().join("src/parser.c"), "edited").unwrap();
+    std::fs::write(r.grammar().join("stray"), "x").unwrap();
     let before = parser_mtime(&r);
     r.reset_calls();
     let (code, text) = r.land(&["tools/tls-59-x"], &[("STUB_CDO_GATE_HOOK", LOG_GRAMMAR)]);
@@ -2736,57 +2738,6 @@ fn land_gates_build_its_own_grammar_checkout() {
         before,
         "a re-point to the same commit rewrote a file"
     );
-}
-
-/// ⟨TLS-357⟩ land reads the shared clone's HEAD once: the branches' grammar check and land's
-/// grammar checkout use that one commit. Here the shared clone (a second clone, so the main
-/// checkout's clone stays on v2 and its recheck passes) moves to v1 while cdo-speed derives
-/// the branch's grammar: land's checkout still ends on v2.
-#[test]
-fn land_checks_out_the_grammar_it_read_once() {
-    let r = repo();
-    let v2 = r.git(&r.grammar(), &["rev-parse", "v2"]);
-    let shared = r.root.join("grammar-shared");
-    git::run(
-        &r.root,
-        &[
-            "clone",
-            "-q",
-            r.grammar().to_str().unwrap(),
-            shared.to_str().unwrap(),
-        ],
-    );
-    git::run(&shared, &["checkout", "-q", "--detach", "v2"]);
-    let land = wrapped_land(&r, "");
-    let speed = land.with_file_name("cdo-speed");
-    std::fs::remove_file(&speed).unwrap();
-    std::fs::write(
-        &speed,
-        // Python: cdo-gate runs it with `python3` (land runs it directly).
-        format!(
-            "#!/usr/bin/env python3\nimport os, subprocess, sys\n\
-             if sys.argv[1:2] == ['--revision-grammar']:\n    \
-             subprocess.run(['git', '-C', {:?}, 'checkout', '-q', '--detach', 'v1'], check=True)\n\
-             os.execvp('python3', ['python3', {:?}, *sys.argv[1:]])\n",
-            shared.display().to_string(),
-            r.scripts().join("cdo-speed").display().to_string()
-        ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&speed, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    let env = [("TREE_SITTER_AL_PATH", shared.to_str().unwrap())];
-    let (code, text) = run_out(r.land_cmd(&land, &["tools/tls-58-x"], &env));
-    assert_ne!(
-        r.git(&shared, &["rev-parse", "HEAD"]),
-        v2,
-        "the clone never moved: {text}"
-    );
-    assert_eq!(
-        r.git(&r.land_grammar(), &["rev-parse", "HEAD"]),
-        v2,
-        "{text}"
-    );
-    assert_eq!(code, Some(0), "{text}");
 }
 
 /// ⟨TLS-228, Fable r3⟩ A replaced shared clone (TREE_SITTER_AL_PATH names a
@@ -2846,87 +2797,114 @@ fn land_remakes_its_grammar_checkout_for_a_replaced_clone() {
     );
 }
 
-/// ⟨TLS-228, Fable r3 P2⟩ A dry run takes no lock, so it reads the shared clone
-/// only: it never re-points land's checkout (that would switch the grammar
-/// under a real landing's build). A shared clone with uncommitted changes is
-/// refused before anything is merged.
-///
-/// Proof (2026-12-03): the dry run let into the re-point (its `!dry_run` guard
-/// replaced by `true`) -> red (the checkout moved); restored -> passed.
+/// ⟨TLS-512⟩ A branch may move the grammar, alone and to a commit on the grammar's public main
+/// (here `upstream`, the shared clone's origin); an answer that does not come is a refusal. The
+/// gates then build that commit, wherever the shared clone stands. ⟨TLS-228, Fable r3 P2⟩ A dry
+/// run takes no lock, so it says so and never re-points land's checkout.
 #[test]
-fn land_dry_run_reads_the_shared_grammar_only() {
+fn a_branch_moves_the_grammar_alone_and_only_along_its_public_main() {
     let r = repo();
     let (code, text) = r.land(&["tools/tls-58-x"], &[]);
     assert_eq!(code, Some(0), "{text}");
-    let v2 = r.git(&r.grammar(), &["rev-parse", "v2"]);
+    r.reset_calls();
+    let g = r.grammar();
+    let v2 = r.git(&g, &["rev-parse", "v2"]);
     let before = parser_mtime(&r);
-    git::run(&r.grammar(), &["checkout", "-q", "v1"]);
-    let v1 = r.git(&r.grammar(), &["rev-parse", "v1"]);
-    // ⟨TLS-357⟩ A branch naming v1 (tls-59 names v2: refused now, `land_refuses_...`).
-    r.grammar_branch("tools/tls-61-v1", &v1, "v1");
-    let (code, text) = r.land(&["--dry-run", "tools/tls-61-v1"], &[]);
-    assert_eq!(code, Some(0), "{text}");
-    assert!(text.contains(&format!("grammar {}", &v1[..8])), "{text}");
-    assert_eq!(r.git(&r.land_grammar(), &["rev-parse", "HEAD"]), v2);
-    assert_eq!(parser_mtime(&r), before);
-
-    std::fs::write(r.grammar().join("src/parser.c"), "edited").unwrap();
-    let (code, text) = r.land(&["tools/tls-59-x"], &[]);
-    assert_eq!(code, Some(1), "{text}");
-    assert!(text.contains("has uncommitted changes"), "{text}");
-    // ⟨TLS-330⟩ Nor one with an untracked file, which merge-and-push would refuse at the end.
-    git::run(&r.grammar(), &["checkout", "-q", "."]);
-    std::fs::write(r.grammar().join("stray"), "x").unwrap();
-    let (code, text) = r.land(&["tools/tls-59-x"], &[]);
-    assert_eq!(code, Some(1), "{text}");
-    assert!(
-        text.contains("or untracked files:\n?? stray") && r.calls().len() == 2,
-        "{text}"
-    );
-    // The same in the main checkout's clone, with a clean one given to land.
-    let given = r.root.join("grammar-given");
+    // v3 is only a commit in the clone at first; main there stays on v2.
+    git::run(&g, &["switch", "-q", "--detach", "v2"]);
+    let v3 = crate::grammar_commit(&g, "v3", "v3");
+    git::run(&g, &["checkout", "-q", "v2"]);
+    r.grammar_branch("tools/tls-61-v3", &v3, "v3");
+    let refused = |args: &[&str], why: &str| {
+        let (code, text) = r.land(args, &[]);
+        assert_eq!(code, Some(1), "{args:?}: {text}");
+        assert!(
+            text.contains(why) && text.contains("nothing was merged"),
+            "{args:?}: {text}"
+        );
+        assert!(r.calls().is_empty(), "a gate ran: {text}");
+    };
+    let branch = "tools/tls-61-v3";
+    refused(&["tools/tls-59-x", branch], "such a branch lands alone");
+    refused(&[branch], "can't be told: git fetch");
+    let upstream = r.root.join("upstream");
     git::run(
         &r.root,
-        &["clone", "-q", "grammar", given.to_str().unwrap()],
+        &[
+            "clone",
+            "-q",
+            "--bare",
+            g.to_str().unwrap(),
+            upstream.to_str().unwrap(),
+        ],
     );
-    let given = [("TREE_SITTER_AL_PATH", given.to_str().unwrap())];
-    for args in [&["--dry-run", "tools/tls-59-x"][..], &["tools/tls-59-x"]] {
-        let (code, text) = r.land(args, &given);
-        assert_eq!(code, Some(1), "{text}");
-        let says = "main/tree-sitter-al has uncommitted changes or untracked files:\n?? stray";
-        assert!(text.contains(says) && r.calls().len() == 2, "{text}");
-    }
-    assert_eq!(r.landing_branches(), ["landing/tls58"]);
+    git::run(&g, &["remote", "add", "origin", upstream.to_str().unwrap()]);
+    refused(&[branch], "is not on the grammar's public main");
+    git::run(
+        &g,
+        &["push", "-q", "origin", &format!("{v3}:refs/heads/main")],
+    );
+    // Once it was there, a lost upstream is still no yes.
+    let (code, text) = r.land(&["--dry-run", branch], &[]);
+    assert_eq!(code, Some(0), "{text}");
+    let says = format!("moves the grammar from {} to {}", &v2[..8], &v3[..8]);
+    assert!(text.contains(&says), "{text}");
+    assert_eq!(r.git(&r.land_grammar(), &["rev-parse", "HEAD"]), v2);
+    assert_eq!(parser_mtime(&r), before);
+    let away = r.root.join("upstream-away");
+    std::fs::rename(&upstream, &away).unwrap();
+    refused(&[branch], "can't be told: git fetch");
+    std::fs::rename(&away, &upstream).unwrap();
+
+    // Product code and `--push`: the proof names both grammars, master's and the branch's.
+    let env = [
+        ("STUB_CDO_GATE_HOOK", LOG_GRAMMAR),
+        ("STUB_BASE_GRAMMAR", &v2),
+    ];
+    let (code, text) = r.land(&["--push", branch], &env);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(
+        r.calls().contains(&format!("grammar /land-grammar {v3}")),
+        "{text}"
+    );
+    assert_eq!(r.git(&g, &["rev-parse", "HEAD"]), v2, "the clone moved");
 }
 
-/// ⟨TLS-357⟩ Every branch must name the grammar land's checkout goes to (the shared clone's
-/// HEAD), and origin's master one the shared clone has and verifies: else refused before
-/// any merge, with the CDO slot never taken, dry run or not.
+/// ⟨TLS-357⟩ Every branch must name the grammar land's checkout goes to, and origin's master
+/// one the shared clone has and verifies: else refused before any merge, with the CDO slot
+/// never taken, dry run or not.
 #[test]
 fn land_refuses_a_branch_or_base_naming_another_grammar() {
     let r = repo();
     let v1 = r.git(&r.grammar(), &["rev-parse", "v1"]);
-    r.grammar_branch("tools/tls-61-v1", &v1[..8], "v1");
+    let v2 = r.git(&r.grammar(), &["rev-parse", "v2"]);
     let untouched = |text: &str| {
         assert!(r.landing_branches().is_empty(), "{text}");
         assert!(r.calls().is_empty(), "a gate ran: {text}");
         assert!(!r.root.join("slot").exists(), "it took the slot: {text}");
     };
-    // A branch naming v1 while the shared clone is on v2, alone or after a good one.
+    // A branch that forked while master named v1, alone or after a good one; the shared clone
+    // on v1 changes nothing.
+    crate::stamp_grammar(&r.main, &v1[..8], "v1");
+    git::run(&r.main, &["commit", "-qam", "grammar v1"]);
+    r.branch("tools/tls-61-old", &[("docs.md", b"docs")]);
+    crate::stamp_grammar(&r.main, &v2[..8], "v2");
+    git::run(&r.main, &["commit", "-qam", "grammar v2"]);
+    git::run(&r.grammar(), &["checkout", "-q", "--detach", "v1"]);
     for args in [
-        &["tools/tls-61-v1"][..],
-        &["--dry-run", "tools/tls-61-v1"],
-        &["tools/tls-58-x", "tools/tls-61-v1"],
+        &["tools/tls-61-old"][..],
+        &["--dry-run", "tools/tls-61-old"],
+        &["tools/tls-58-x", "tools/tls-61-old"],
     ] {
         let (code, text) = r.land(args, &[]);
         assert_eq!(code, Some(1), "{args:?}: {text}");
         assert!(
-            text.contains("tools/tls-61-v1 (")
-                && text.contains(&format!(
-                    "names grammar {}, but land's grammar checkout goes to",
-                    &v1[..8]
-                ))
-                && text.contains("rebase onto the grammar landing first"),
+            text.contains(&format!(
+                "names grammar {}, as master did where it forked, but master names {} now",
+                &v1[..8],
+                &v2[..8]
+            )) && text.contains("tools/tls-61-old (")
+                && text.contains("rebase onto master first"),
             "{text}"
         );
         untouched(&text);
@@ -2951,45 +2929,61 @@ fn land_refuses_a_branch_or_base_naming_another_grammar() {
     assert!(
         text.contains("the base origin/master (")
             && text.contains("its speed build would stop")
-            && text.contains("land: the way out: fix master's stamp or sidecar, or fetch")
+            && text
+                .contains("the way out: fix master's tree-sitter-al.commit or sidecar, or fetch")
             && text.contains("a pull request the owner merges"),
         "{text}"
     );
     untouched(&text);
 }
 
-/// ⟨TLS-358⟩ The landing tree must name the shared clone's grammar too, not only each tip:
-/// a docs branch forked while master named v1, master then bumped to v2, and the shared
-/// clone moved back to v1 by hand. The tip names v1 and the base (origin's master) verifies,
-/// but the merge carries master's v2 stamp: refused on the predicted merge, dry run or not,
-/// before the CDO slot is taken.
-///
-/// Proof (with Edit, reverted): /work/.al-sem/tools-notes/tls358-364/proofs.md.
+/// ⟨TLS-358⟩ The landing tree must name that grammar too, not only each tip. ⟨TLS-512⟩ A branch
+/// from before tree-sitter-al.commit moves the grammar in its stamp alone, while master has got
+/// the file since: the tip names v3 (on the public main), the merge v2 in its file and v3 in its
+/// stamp. Refused on the predicted merge, dry run or not, before the CDO slot is taken.
 #[test]
 fn land_refuses_a_landing_tree_naming_another_grammar() {
     let r = repo();
-    let v1 = r.git(&r.grammar(), &["rev-parse", "v1"]);
-    let v2 = r.git(&r.grammar(), &["rev-parse", "v2"]);
-    crate::stamp_grammar(&r.main, &v1[..8], "v1");
-    git::run(&r.main, &["commit", "-qam", "grammar v1"]);
-    r.branch("tools/tls-61-docs", &[("docs.md", b"docs")]);
-    crate::stamp_grammar(&r.main, &v2[..8], "v2");
-    git::run(&r.main, &["commit", "-qam", "grammar v2"]);
-    git::run(&r.grammar(), &["checkout", "-q", "--detach", "v1"]);
+    let g = r.grammar();
+    let v2 = r.git(&g, &["rev-parse", "v2"]);
+    let v3 = crate::grammar_commit(&g, "v3", "v2");
+    git::run(&g, &["remote", "add", "origin", g.to_str().unwrap()]);
+    r.grammar_branch("tools/tls-61-stamp", &v3, "v2");
+    std::fs::write(r.main.join("tree-sitter-al.commit"), format!("{v2}\n")).unwrap();
+    git::run(&r.main, &["add", "tree-sitter-al.commit"]);
+    git::run(&r.main, &["commit", "-qm", "the file"]);
     for args in [
-        &["--dry-run", "tools/tls-61-docs"][..],
-        &["tools/tls-61-docs"],
+        &["--dry-run", "tools/tls-61-stamp"][..],
+        &["tools/tls-61-stamp"],
     ] {
         let (code, text) = r.land(args, &[]);
         assert_eq!(code, Some(1), "{args:?}: {text}");
         assert!(
             text.contains("the landing tree (")
-                && text.contains(&format!(
-                    "names grammar {}, but land's grammar checkout goes to {}",
-                    &v2[..8],
-                    &v1[..8]
-                )),
+                && text.contains(&format!("tree-sitter-al.commit names {v2}, but the stamp"))
+                && text.contains(&v3[..8]),
             "{args:?}: {text}"
+        );
+        assert!(r.landing_branches().is_empty(), "{text}");
+        assert!(!r.root.join("slot").exists(), "it took the slot: {text}");
+    }
+
+    // A branch that deletes the file, its stamp still master's: refused, on GitHub's path too.
+    git::run(&r.main, &["switch", "-qc", "tools/tls-62-gone", "master"]);
+    git::run(&r.main, &["rm", "-q", "tree-sitter-al.commit"]);
+    git::run(&r.main, &["commit", "-qm", "gone"]);
+    git::run(&r.main, &["switch", "-q", "master"]);
+    let dry = &["--dry-run", "tools/tls-62-gone"];
+    for (code, text) in [
+        r.land(dry, &[]),
+        r.land(&dry[1..], &[]),
+        r.gh_land(dry, "[]", &[], &[]),
+        r.gh_land(&dry[1..], "[]", &[], &[]),
+    ] {
+        assert_eq!(code, Some(1), "{text}");
+        assert!(
+            text.contains("has no tree-sitter-al.commit, which master has: a branch deletes it"),
+            "{text}"
         );
         assert!(r.landing_branches().is_empty(), "{text}");
         assert!(!r.root.join("slot").exists(), "it took the slot: {text}");
@@ -3189,8 +3183,7 @@ fn land_runs_only_in_the_designated_paths_with_no_process_in_them() {
 
 /// ⟨TLS-299 r1⟩ The drain runs again after the slot wait, just before the first
 /// refresh: a process that enters the gate worktree while land waits for the CDO slot
-/// refuses the landing before anything is touched. The grammar merge-and-push will
-/// require is read again there too.
+/// refuses the landing before anything is touched.
 ///
 /// Proofs (with Edit, each reverted): /work/.al-sem/tools-notes/tls299/proofs.md.
 #[test]
@@ -3230,39 +3223,6 @@ fn land_drains_again_after_the_slot_wait() {
     assert_eq!(r.git(&r.gate, &["rev-parse", "HEAD"]), gate_head);
     assert!(!r.land_grammar().exists(), "{text}");
     assert!(r.calls().is_empty(), "a gate ran: {text}");
-
-    // So does merge-and-push's grammar: re-pointed at v1 during the wait, the grammar
-    // read after it (v2) is refused before anything is touched.
-    let r = repo();
-    let v1 = r.root.join("grammar-v1");
-    git::run(
-        &r.root,
-        &[
-            "clone",
-            "-q",
-            r.grammar().to_str().unwrap(),
-            v1.to_str().unwrap(),
-        ],
-    );
-    git::run(&v1, &["checkout", "-q", "v1"]);
-    let land = wrapped_land(
-        &r,
-        &format!(
-            "[ \"$1\" != acquire ] || ln -sfn '{}' '{}'",
-            v1.display(),
-            r.main.join("tree-sitter-al").display()
-        ),
-    );
-    let (code, text) = run_out(r.land_cmd(&land, &["tools/tls-58-x"], &[]));
-    assert_eq!(code, Some(1), "{text}");
-    assert!(
-        text.contains(
-            "tree-sitter-al's HEAD, which merge-and-push requires: refused (nothing was touched)"
-        ),
-        "{text}"
-    );
-    assert!(!r.land_grammar().exists(), "{text}");
-    assert!(r.calls().is_empty(), "a gate ran: {text}");
 }
 
 /// ⟨TLS-299 r1⟩ What land checks before it trusts its own gate:
@@ -3271,9 +3231,8 @@ fn land_drains_again_after_the_slot_wait() {
 ///   recheck: no `all ... land` record either way;
 /// - a passing `ci-steps all` that wrote no pass of its own (gate-local/<tree>) lands
 ///   but publishes no record;
-/// - a lane's copy of land, a relative core.hooksPath, a grammar that is not
-///   `<main>/tree-sitter-al`'s HEAD, and a prune-worktrees without `--busy` refuse
-///   before any gate.
+/// - a lane's copy of land, a relative core.hooksPath and a prune-worktrees without
+///   `--busy` refuse before any gate.
 ///
 /// Proofs (with Edit, each reverted): /work/.al-sem/tools-notes/tls299/proofs.md.
 #[test]
@@ -3377,30 +3336,6 @@ fn land_publishes_only_what_ci_steps_itself_would_record() {
         "core.hooksPath is not",
     );
     git::run(&r.main, &["config", "core.hooksPath", &hooks]);
-    // merge-and-push's grammar (<main>/tree-sitter-al) at v1, the gates' at v2.
-    let v1 = r.root.join("grammar-v1");
-    git::run(
-        &r.root,
-        &[
-            "clone",
-            "-q",
-            r.grammar().to_str().unwrap(),
-            v1.to_str().unwrap(),
-        ],
-    );
-    git::run(&v1, &["checkout", "-q", "v1"]);
-    let link = r.main.join("tree-sitter-al");
-    std::fs::remove_file(&link).unwrap();
-    std::os::unix::fs::symlink(&v1, &link).unwrap();
-    no_gate(
-        "another grammar",
-        &["tools/tls-58-x"],
-        &[],
-        // The check at the start (before the lock and the slot wait).
-        "/grammar is not at ",
-    );
-    std::fs::remove_file(&link).unwrap();
-    std::os::unix::fs::symlink(r.grammar(), &link).unwrap();
     // A prune-worktrees from before TLS-299 (no --busy mode).
     let pw = r.main.join("scripts/prune-worktrees");
     let saved = std::fs::read(&pw).unwrap();
@@ -3467,14 +3402,13 @@ fn land_publishes_only_what_ci_steps_itself_would_record() {
     assert_eq!(records().len(), 1, "{text}");
 }
 
-/// ⟨TLS-299 r2⟩ `--push` preflights: a main checkout off master refuses before any
-/// gate (merge-and-push would refuse after them), and a grammar bump in
-/// `<main>/tree-sitter-al` during the gates refuses right before the push, with
-/// merge-and-push never called.
+/// ⟨TLS-299 r2⟩ `--push` preflight: a main checkout off master refuses before any
+/// gate (merge-and-push would refuse after them). ⟨TLS-512⟩ Another grammar in
+/// `<main>/tree-sitter-al` during the gates stops nothing: merge-and-push reads the tree's.
 ///
 /// Proofs (with Edit, each reverted): /work/.al-sem/tools-notes/tls299/proofs.md.
 #[test]
-fn land_push_preflights_the_main_branch_and_grammar() {
+fn land_push_preflights_the_main_branch() {
     let r = repo();
     git::run(&r.main, &["switch", "-q", "--detach", "master"]);
     let (code, text) = r.land(&["--push", "tools/tls-58-x"], &[]);
@@ -3504,13 +3438,9 @@ fn land_push_preflights_the_main_branch_and_grammar() {
         &["--push", "tools/tls-58-x"],
         &[("STUB_CDO_GATE_HOOK", bump.as_str())],
     );
-    assert_eq!(code, Some(1), "{text}");
+    assert_eq!(code, Some(0), "{text}");
     assert!(
-        text.contains("FAIL before push") && text.contains("moved off"),
-        "{text}"
-    );
-    assert!(
-        !r.calls().iter().any(|c| c.starts_with("merge-and-push")),
+        r.calls().iter().any(|c| c.starts_with("merge-and-push")),
         "{:?}",
         r.calls()
     );

@@ -27,7 +27,7 @@
 #
 # ⟨TLS-299⟩ The receipt: on a green run only, and as its last act, one line goes to
 # <receipt file>: `repo=<origin URL> sha=<the sha sent> tree=<the claimed tree>
-# grammar=<the grammar sha sent> request=<run-test|task|untimed>`. Every field is the
+# grammar=<the grammar sha sent: the tree's tree-sitter-al.commit, TLS-512> request=<run-test|task|untimed>`. Every field is the
 # one this run checked and sent, read before the call, never again after it (a lane
 # that commits or moves its grammar clone during the call changes nothing in it).
 # Nothing is written on any other end. The receipt is the only evidence ci-steps and
@@ -69,8 +69,9 @@
 #   3. Green only when ssh exits 0, the output was saved whole, and its last line is
 #      exactly `TESTED <sha> <tree>` (no blank line or CR after it), the line before it the
 #      request's own PASS line (⟨TLS-322⟩ `ci-steps: PASS (1 step)` for `run-test`).
-#   Anything that keeps the laptop from testing <tree> (the tree moved, no tree, a
-#   grammar clone that is not its own repo or has changes, no temp folder, the
+#   Anything that keeps the laptop from testing <tree> (the tree moved, no tree, no
+#   readable tree-sitter-al.commit (or, in a tree without that file, a grammar clone
+#   that is not its own repo or has changes), no temp folder, the
 #   time cap, ssh's 255, gate-cmd's 75: no image, Docker down, its queue wait ran
 #   out) exits 75 with one line saying why
 #   (`remote-gate: laptop unavailable (rc N) (<reason>), running locally` for the
@@ -219,13 +220,22 @@ fi
 # ⟨TLS-299⟩ The repository the receipt names (its consumers compare it with theirs).
 repo="$(git config --get remote.origin.url)" || repo=""
 [[ "$repo" =~ ^[^[:space:]]+$ ]] || local_run "no remote 'origin' URL (one word) to name this repository in the receipt"
-grammar="${TREE_SITTER_AL_PATH:-$(git rev-parse --show-toplevel)/tree-sitter-al}"
-gtop="$(git -C "$grammar" rev-parse --show-toplevel 2>/dev/null)" || gtop=""
-[[ -n "$gtop" && "$(realpath "$gtop")" == "$(realpath "$grammar")" ]] \
-    || local_run "the grammar folder $grammar is not a git clone of its own"
-gsha="$(git -C "$grammar" rev-parse --verify HEAD)" || local_run "cannot read the grammar's commit in $grammar"
-gst="$(git -C "$grammar" status --porcelain --untracked-files=no)" || local_run "git status failed in $grammar"
-[[ -z "$gst" ]] || local_run "the grammar clone $grammar has uncommitted changes"
+# ⟨TLS-512⟩ The grammar the tested tree names, wherever a clone here stands. A tree from before
+# the file: the clone's HEAD.
+pin="$(git ls-tree --full-tree --name-only "$sha" -- tree-sitter-al.commit)" || local_run "cannot list the tree"
+if [[ -n "$pin" ]]; then
+    gsha="$(git show "$sha:tree-sitter-al.commit")" || local_run "cannot read the tree's tree-sitter-al.commit"
+    gsha=${gsha%$'\r'}
+    [[ "$gsha" =~ ^[0-9a-f]{40}$ ]] || local_run "the tree's tree-sitter-al.commit does not hold one commit of 40 hex digits"
+else
+    grammar="${TREE_SITTER_AL_PATH:-$(git rev-parse --show-toplevel)/tree-sitter-al}"
+    gtop="$(git -C "$grammar" rev-parse --show-toplevel 2>/dev/null)" || gtop=""
+    [[ -n "$gtop" && "$(realpath "$gtop")" == "$(realpath "$grammar")" ]] \
+        || local_run "the grammar folder $grammar is not a git clone of its own"
+    gsha="$(git -C "$grammar" rev-parse --verify HEAD)" || local_run "cannot read the grammar's commit in $grammar"
+    gst="$(git -C "$grammar" status --porcelain --untracked-files=no)" || local_run "git status failed in $grammar"
+    [[ -z "$gst" ]] || local_run "the grammar clone $grammar has uncommitted changes"
+fi
 # ⟨TLS-412, TLS-423⟩ The GitHub stages (scripts/gh-gate): 75 (no run could start) and 3 (two
 # gates run there already, TLS-421) go back to ci-steps, which decides what comes next; any
 # other exit is the run's own, receipt and count file written by gh-gate. --commit

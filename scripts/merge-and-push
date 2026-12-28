@@ -30,9 +30,10 @@
 #       gh-gate <date> run=N attempt=N sha=<sha> tree=<tree> grammar=<gsha> request=task
 #              ⟨TLS-412⟩ ci-steps' record of a `task` run on GitHub (gate.yml: task-lint
 #              and the suite, checked by scripts/gh-gate through the API and its receipt)
-#     and, for each, <sha>'s tree is the merged tree and <gsha> is the HEAD of
-#     `<main>/tree-sitter-al` (⟨TLS-299 r1⟩ gh-ci's too); a `task` record's <url> is
-#     origin's (`all` and `gh-ci` carry no origin).
+#     and, for each, <sha>'s tree is the merged tree and <gsha> is the commit in that
+#     tree's `tree-sitter-al.commit` (⟨TLS-512⟩; a tree without the file: the HEAD of
+#     `<main>/tree-sitter-al`); a `task` record's <url> is origin's (`all` and `gh-ci`
+#     carry no origin).
 #     Nothing else counts: no local or split record, no `untimed` or `test` receipt,
 #     no tree stamp, nothing under gate-local/.
 #     With no trusted record it runs the laptop's `task` on the merge commit itself
@@ -154,11 +155,33 @@ else
         -m "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>") || die "cannot make the merge commit"
 fi
 tree=$(git rev-parse "$merged^{tree}") || die "cannot read the merged tree"
-grammar=$(git -C "$main/tree-sitter-al" rev-parse --verify -q HEAD 2>/dev/null) || grammar=""
+# ⟨TLS-512⟩ The grammar the merged tree names; a tree from before the file: the clone's HEAD.
+pin=$(git ls-tree --full-tree --name-only "$merged" -- tree-sitter-al.commit) || die "cannot list the merged tree"
+if [ -n "$pin" ]; then
+    grammar=$(git show "$merged:tree-sitter-al.commit") || die "cannot read the merged tree's tree-sitter-al.commit"
+    grammar=${grammar%$'\r'} grammar_is="the merged tree's tree-sitter-al.commit"
+    [[ "$grammar" =~ ^[0-9a-f]{40}$ ]] || die "the merged tree's tree-sitter-al.commit does not hold one commit of 40 hex digits; master unchanged at ${before:0:8}"
+    # A merge that moves the grammar: only to a commit on its public main, asked now (land
+    # asked before its gates). No answer is a refusal.
+    was=$(git show "$published:tree-sitter-al.commit" 2>/dev/null) || was=""
+    if [[ "${was%$'\r'}" != "$grammar" ]]; then
+        timeout -k 5 120 git -C "$main/tree-sitter-al" fetch --quiet --no-tags --no-write-fetch-head --no-auto-maintenance \
+            origin +refs/heads/main:refs/remotes/origin/main \
+            || die "'$branch' moves the grammar to ${grammar:0:8}, and whether that is on the grammar's public main can't be told: git fetch in $main/tree-sitter-al failed; master unchanged at ${before:0:8}. Try again when GitHub answers"
+        git -C "$main/tree-sitter-al" merge-base --is-ancestor "$grammar" refs/remotes/origin/main \
+            || die "'$branch' moves the grammar to ${grammar:0:8}, which is not on the grammar's public main; master unchanged at ${before:0:8}"
+    fi
+else
+    # Where master has the file, a merge without it deletes it: nothing would name the grammar.
+    was=$(git ls-tree --full-tree --name-only "$published" -- tree-sitter-al.commit) || die "cannot list origin's master"
+    [ -z "$was" ] || die "'$branch' deletes tree-sitter-al.commit, which names the grammar; master unchanged at ${before:0:8}"
+    grammar=$(git -C "$main/tree-sitter-al" rev-parse --verify -q HEAD 2>/dev/null) || grammar=""
+    grammar_is="$main/tree-sitter-al's HEAD"
+fi
 origin_url=$(git config --get remote.origin.url) || origin_url=""
 
 # ⟨TLS-299⟩ The record <file> for the merged tree ($tree), trusted only in the forms
-# above, against $grammar (<main>/tree-sitter-al's HEAD) and $origin_url. Sets kind
+# above, against $grammar and $origin_url. Sets kind
 # (task, all, gh-ci; empty when not trusted), trusted (its words) and why (the refusal).
 judge_record() { # <file>
     local iso='[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([+-][0-9]{2}:[0-9]{2}|Z)'
@@ -175,7 +198,7 @@ judge_record() { # <file>
         elif [[ -z "$origin_url" || "$r_repo" != "$origin_url" ]]; then
             why="it names another repository ($r_repo)"
         elif [[ -z "$grammar" || "$r_grammar" != "$grammar" ]]; then
-            why="its grammar ${r_grammar:0:8} is not $main/tree-sitter-al's HEAD"
+            why="its grammar ${r_grammar:0:8} is not $grammar_is"
         else
             kind=task trusted="'ci-steps task' on the laptop"
         fi
@@ -184,7 +207,7 @@ judge_record() { # <file>
         if [[ "$r_tree" != "$tree" || "$(git rev-parse --verify -q "$r_sha^{tree}")" != "$tree" ]]; then
             why="its commit or tree is not the merged tree"
         elif [[ -z "$grammar" || "$r_grammar" != "$grammar" ]]; then
-            why="its grammar ${r_grammar:0:8} is not $main/tree-sitter-al's HEAD"
+            why="its grammar ${r_grammar:0:8} is not $grammar_is"
         else
             kind=all trusted="'ci-steps all' in scripts/land"
         fi
@@ -196,7 +219,7 @@ judge_record() { # <file>
         if [[ "$(git rev-parse --verify -q "${BASH_REMATCH[2]}^{tree}")" != "$tree" ]]; then
             why="its commit is not of the merged tree"
         elif [[ -z "$grammar" || "$r_grammar" != "$grammar" ]]; then
-            why="its grammar ${r_grammar:0:8} is not $main/tree-sitter-al's HEAD"
+            why="its grammar ${r_grammar:0:8} is not $grammar_is"
         else
             kind=gh-ci trusted="GitHub CI (land --gh-ci)"
         fi
@@ -206,7 +229,7 @@ judge_record() { # <file>
         if [[ "$r_tree" != "$tree" || "$(git rev-parse --verify -q "$r_sha^{tree}")" != "$tree" ]]; then
             why="its commit or tree is not the merged tree"
         elif [[ -z "$grammar" || "$r_grammar" != "$grammar" ]]; then
-            why="its grammar ${r_grammar:0:8} is not $main/tree-sitter-al's HEAD"
+            why="its grammar ${r_grammar:0:8} is not $grammar_is"
         else
             kind=gh-gate trusted="'ci-steps task' on GitHub (gate.yml)"
         fi
@@ -247,8 +270,7 @@ else
 fi
 
 # ⟨TLS-323, TLS-330⟩ A gate record says nothing about speed: product code needs the proof of a
-# speed PASS too, against what origin has now (fetched above), with $grammar's clone, or the
-# owner's yes.
+# speed PASS too, against what origin has now (fetched above), or the owner's yes.
 why=$(TREE_SITTER_AL_PATH="$main/tree-sitter-al" bash "$main/scripts/cdo-gate" --may-publish "$published" "$merged" ${owner_yes:+"$owner_yes"} 2>&1) \
     || die "${why#cdo-gate: }; master unchanged at ${before:0:8}, nothing pushed"
 [ -z "$why" ] || echo "merge-and-push: ${why#cdo-gate: }"
