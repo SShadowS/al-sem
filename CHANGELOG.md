@@ -1361,6 +1361,12 @@ All of these are in 3.1.0 too.
 - Two new lists in the privacy folder: `files.txt` (the dependencies' file names; without it the scan refuses with exit
   2) and the optional `allow.txt` (false hits, each with its reason).
 
+### Fixed (TLS-515: two first runs ever on a build host)
+
+When two lanes started the first runs ever on a host at the same moment, one could push into a repository that the other
+had only half made; its push failed and was tried again. The repositories there are now made under a lock. And one that
+was left half made, by a kill or a restart, is completed; before, every later run on that host ended with exit 75.
+
 ### Fixed (TLS-511: `build-host` could refuse a lane that was new on the host)
 
 When two lanes without a worktree there started at the same moment, one could end with "cannot make ..." and exit 75:

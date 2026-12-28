@@ -194,7 +194,14 @@ exec 2>&1
 w=$HOME/work
 mkdir -p "$w/locks" "$w/wt" "$w/grammar-wt" "$w/runs" || { echo "build-host: no $w"; echo "build-host: exit 75"; exit 0; }
 cd "$w" || exit 0
-for r in alsem grammar; do [ -d "$r.git" ] || git init -q --bare "$r.git"; done
+# ⟨TLS-515⟩ Under a lock: a second client new on the host would push into a half-made repo. And a
+# folder alone is no repo: an init that was killed leaves one, and `git init` completes it.
+(
+    flock 8
+    for r in alsem grammar; do
+        git --git-dir="$r.git" rev-parse >/dev/null 2>&1 || git init -q --bare "$r.git"
+    done
+) 8>locks/repos.lock
 # GB free: MemAvailable, or less when a cgroup above this one has a smaller room left
 # (server1 caps this user at 32 GiB in its user slice).
 avail() {
