@@ -17,7 +17,7 @@ use crate::program::impact_graph::configured_dispatch::CONDITION;
 
 use super::fingerprint::{DiffCategory, DiffKind, compute_diff_fingerprint};
 use super::indexes::{Contract, DiffIndexes};
-use super::{DiffDiagnostic, DiffFinding, DiffSubject, Severity, get_array, get_str};
+use super::{DiffDiagnostic, DiffFinding, DiffSubject, Severity, Side, get_array, get_str};
 
 // ── shared finding construction ─────────────────────────────────────────────
 
@@ -48,6 +48,7 @@ fn make_finding(
         comparison_cone,
         details,
         coverage_state: None,
+        lacking: None,
     }
 }
 
@@ -1093,6 +1094,28 @@ pub fn diff_events(indexes: &DiffIndexes) -> Vec<DiffFinding> {
             d
         };
 
+        // ENG-1243: `side`, when a subscriber of it may do the write in some build.
+        let lacking = |side: Side, table: &str, op: &str| {
+            let (subs, facts) = match side {
+                Side::Old => (&old_subs_by_event, &indexes.old_capability_facts_by_subject),
+                Side::New => (&new_subs_by_event, &indexes.new_capability_facts_by_subject),
+            };
+            let is = |f: &CborValue| {
+                get_str(f, "resourceKind") == Some("table")
+                    && get_str(f, "resourceId") == Some(table)
+                    && get_str(f, "op") == Some(op)
+            };
+            let may = |sub: &&CborValue| {
+                let routine = get_str(sub, "routine").unwrap_or("");
+                let routine = match side {
+                    Side::Old => indexes.normalize_old(routine),
+                    Side::New => routine.to_string(),
+                };
+                indexes.some_build_has(side, &routine, facts, is)
+            };
+            (subs.get(key).into_iter().flatten().any(may)).then_some(side)
+        };
+
         // gained: new not in old.
         for (table, ops) in &new_writes {
             let old_ops = old_writes.get(table);
@@ -1102,14 +1125,16 @@ pub fn diff_events(indexes: &DiffIndexes) -> Vec<DiffFinding> {
                 }
                 let kind = DiffKind::EventSubscriberInducedCapabilityGained;
                 let sk = format!("{event_name}|{table}|{op}");
-                out.push(event_finding(
+                let mut finding = event_finding(
                     kind,
                     event_severity(kind),
                     subject,
                     &sk,
                     induced(kind, arm),
                     indexes,
-                ));
+                );
+                finding.lacking = lacking(Side::Old, table, op);
+                out.push(finding);
             }
         }
         // lost: old not in new.
@@ -1121,14 +1146,16 @@ pub fn diff_events(indexes: &DiffIndexes) -> Vec<DiffFinding> {
                 }
                 let kind = DiffKind::EventSubscriberInducedCapabilityLost;
                 let sk = format!("{event_name}|{table}|{op}");
-                out.push(event_finding(
+                let mut finding = event_finding(
                     kind,
                     event_severity(kind),
                     subject,
                     &sk,
                     induced(kind, arm),
                     indexes,
-                ));
+                );
+                finding.lacking = lacking(Side::New, table, op);
+                out.push(finding);
             }
         }
     }
@@ -1483,6 +1510,21 @@ pub fn diff_permissions(indexes: &DiffIndexes) -> Vec<DiffFinding> {
             perms_by_target(indexes.old_permissions_by_subject.get(subject), indexes);
         let new_by_target =
             perms_by_target(indexes.new_permissions_by_subject.get(subject), indexes);
+        // ENG-1243: `side`, when it may need in some build a right of `has` that it doesn't state.
+        let lacking = |side: Side, key: &str, has: &Rights, states: Option<&Rights>| {
+            let facts = match side {
+                Side::Old => &indexes.old_permissions_by_subject,
+                Side::New => &indexes.new_permissions_by_subject,
+            };
+            let is = |f: &CborValue| {
+                let word = |name| get_str(f, name).unwrap_or("");
+                word("kind") == "required"
+                    && key == format!("{}|{}", word("targetKind"), word("target"))
+                    && (rights_of(f).iter())
+                        .any(|r| has.contains_key(r) && states.is_none_or(|s| !s.contains_key(r)))
+            };
+            (indexes.some_build_has(side, subject, facts, is)).then_some(side)
+        };
 
         // Old targets — removals + rights changes.
         for (key, old_rights) in &old_by_target {
@@ -1490,7 +1532,7 @@ pub fn diff_permissions(indexes: &DiffIndexes) -> Vec<DiffFinding> {
             let tk = &key[..sep];
             let tid = &key[sep + 1..];
             let Some(new_rights) = new_by_target.get(key) else {
-                out.push(make_finding(
+                let mut finding = make_finding(
                     DiffCategory::Permissions,
                     DiffKind::PermissionTargetRemoved,
                     permission_severity(DiffKind::PermissionTargetRemoved),
@@ -1506,7 +1548,9 @@ pub fn diff_permissions(indexes: &DiffIndexes) -> Vec<DiffFinding> {
                         only_by_arm(old_rights, None),
                     ),
                     indexes,
-                ));
+                );
+                finding.lacking = lacking(Side::New, key, old_rights, None);
+                out.push(finding);
                 continue;
             };
 
@@ -1517,18 +1561,20 @@ pub fn diff_permissions(indexes: &DiffIndexes) -> Vec<DiffFinding> {
 
             // Any right gained is an expansion, also beside a lost one.
             let gained = new_rights.keys().any(|r| !old_rights.contains_key(r));
-            let (kind, only_configured) = if gained {
+            let (kind, only_configured, side) = if gained {
                 (
                     DiffKind::PermissionRightsExpanded,
                     only_by_arm(new_rights, Some(old_rights)),
+                    lacking(Side::Old, key, new_rights, Some(old_rights)),
                 )
             } else {
                 (
                     DiffKind::PermissionRightsContracted,
                     only_by_arm(old_rights, Some(new_rights)),
+                    lacking(Side::New, key, old_rights, Some(new_rights)),
                 )
             };
-            out.push(make_finding(
+            let mut finding = make_finding(
                 DiffCategory::Permissions,
                 kind,
                 permission_severity(kind),
@@ -1544,7 +1590,9 @@ pub fn diff_permissions(indexes: &DiffIndexes) -> Vec<DiffFinding> {
                     only_configured,
                 ),
                 indexes,
-            ));
+            );
+            finding.lacking = side;
+            out.push(finding);
         }
 
         // New targets — additions.
@@ -1555,7 +1603,7 @@ pub fn diff_permissions(indexes: &DiffIndexes) -> Vec<DiffFinding> {
             let sep = key.find('|').unwrap_or(0);
             let tk = &key[..sep];
             let tid = &key[sep + 1..];
-            out.push(make_finding(
+            let mut finding = make_finding(
                 DiffCategory::Permissions,
                 DiffKind::PermissionTargetAdded,
                 permission_severity(DiffKind::PermissionTargetAdded),
@@ -1571,7 +1619,9 @@ pub fn diff_permissions(indexes: &DiffIndexes) -> Vec<DiffFinding> {
                     only_by_arm(new_rights, None),
                 ),
                 indexes,
-            ));
+            );
+            finding.lacking = lacking(Side::Old, key, new_rights, None);
+            out.push(finding);
         }
     }
 

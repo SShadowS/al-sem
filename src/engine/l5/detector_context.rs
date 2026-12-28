@@ -2675,23 +2675,27 @@ pub enum SiteEdge<'e> {
     /// The model does not keep the caller's edges (dependency code in a cut cross-app
     /// model): the site's callee is unknown, never "none".
     NotKept,
+    /// ENG-1243: the build chooses which of several overloads the site calls. Its callee is unknown
+    /// too: no overload is certain. In a build that has none of them the platform's method may run.
+    ByBuild,
 }
 
 impl<'e> SiteEdge<'e> {
-    /// The edge, if there is one (`None` for both other answers: a reader that takes this
-    /// must treat a missing edge as unknown wherever [`SiteEdge::NotKept`] could arise).
+    /// The edge, if there is one (`None` for every other answer: a reader that takes this
+    /// must treat a missing edge as unknown wherever [`Self::callee_unknown`] could hold).
     #[must_use]
     pub fn edge(self) -> Option<&'e CallEdge> {
         match self {
             SiteEdge::Edge(e) => Some(e),
-            SiteEdge::None | SiteEdge::NotKept => None,
+            SiteEdge::None | SiteEdge::NotKept | SiteEdge::ByBuild => None,
         }
     }
 
-    /// Whether the caller's edges are not kept.
+    /// Whether the site runs a routine that is not known: its caller's edges are not kept, or the
+    /// build chooses the overload.
     #[must_use]
-    pub fn not_kept(self) -> bool {
-        matches!(self, SiteEdge::NotKept)
+    pub fn callee_unknown(self) -> bool {
+        matches!(self, SiteEdge::NotKept | SiteEdge::ByBuild)
     }
 }
 
@@ -2729,8 +2733,8 @@ impl SiteEdges {
         for (i, ce) in calls.kept_edges().iter().enumerate() {
             match &ce.target {
                 CallTarget::One(_) => {}
-                // No edge of the index: the site reads as [`SiteEdge::None`], or as the edge of an
-                // interface's other implementer.
+                // No edge of the index: the site reads as [`SiteEdge::ByBuild`] or [`SiteEdge::None`], or as
+                // the edge of an interface's other implementer.
                 CallTarget::OneOf { .. } | CallTarget::NotKnown => continue,
             }
             // ENG-691: a platform event's subscriber shares the builtin's call-site id but is
@@ -2761,12 +2765,15 @@ impl SiteEdges {
     }
 
     /// Call site `cs` of `routine` (the row that holds it): its first targeted edge,
-    /// [`SiteEdge::None`], or [`SiteEdge::NotKept`] when the store does not keep
-    /// `routine`'s edges.
+    /// [`SiteEdge::None`], [`SiteEdge::ByBuild`], or [`SiteEdge::NotKept`] when the store does
+    /// not keep `routine`'s edges.
     #[must_use]
     pub fn get(&self, routine: &ModelRoutine, cs: &PCallSite) -> SiteEdge<'_> {
         if !self.calls.keeps(routine) {
             return SiteEdge::NotKept;
+        }
+        if self.calls.platform_sites.build_chooses(&cs.id) {
+            return SiteEdge::ByBuild;
         }
         self.first.get(cs.id.as_str()).map_or(SiteEdge::None, |&i| {
             SiteEdge::Edge(&self.calls.kept_edges()[i as usize])
@@ -3915,7 +3922,7 @@ mod not_kept_lifecycle_tests {
         let site_edges = SiteEdges::of(Arc::clone(&m.calls), rows);
         for cs in &rows[dep].call_sites {
             assert!(
-                site_edges.get(&rows[dep], cs).not_kept(),
+                site_edges.get(&rows[dep], cs).callee_unknown(),
                 "{at}: ctx {} NotKept",
                 cs.id
             );

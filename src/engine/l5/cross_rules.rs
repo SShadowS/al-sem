@@ -118,7 +118,7 @@
 //! before a later site as if it always ran (the control context the
 //! `top-level` test reads is built from the same tree). Writes made by event
 //! subscribers are not
-//! counted as writes of the publisher's caller. A callee's `FieldCompare` and
+//! counted as writes of the publisher's caller, nor are their checks as its checks. A callee's `FieldCompare` and
 //! similar atoms keep the callee's record-variable names (the `via` path says
 //! whose). A check in a `while` / `for` / `foreach` body never counts for a
 //! site after the loop, even when the loop surely runs.
@@ -136,7 +136,7 @@ use crate::engine::l5::detectors::{is_known_temp, is_known_temp_var};
 use crate::engine::l5::undecided_calls::UndecidedCalls;
 use crate::program::body::features::{FieldAccessKind, PAnchor, PCallSite};
 use crate::program::body::rules::{ConditionAtom, PRule, Stops};
-use crate::program::model::calls::{CallEdge, CallTarget};
+use crate::program::model::calls::{CallEdge, CallTarget, OpenChoice};
 use crate::program::model::taxonomy::{DispatchKind, Resolution};
 use crate::program::model::workspace::{
     Model, ModelRecordOperation, ModelRoutine, table_by_id_preferring_real,
@@ -269,6 +269,9 @@ pub struct CrossRulesIndex {
     /// Per row: every site that has an edge (call site id or op id) -> the
     /// target rows.
     site_targets: HashMap<usize, HashMap<String, Vec<usize>>>,
+    /// Per row: a call site of which the build chooses the overload -> the overloads (ENG-1243). It may
+    /// write what any of them writes; no rule crosses it.
+    possible: HashMap<usize, HashMap<String, Vec<usize>>>,
     /// Per row: whether it may write (itself or through its callees).
     may_write: Vec<bool>,
     /// Per row: the model does not keep its calls (dependency code in a cut cross-app model,
@@ -279,6 +282,18 @@ pub struct CrossRulesIndex {
     callers: HashMap<usize, Vec<(usize, SiteIx)>>,
     /// Object id -> its rows.
     rows_of_object: HashMap<String, Vec<usize>>,
+}
+
+/// ENG-1243: where a rule may apply that no walk sees, because a call may mean one of several
+/// overloads. By row.
+struct Doubt<'m> {
+    /// Its calls of which one of several overloads may run a check.
+    checks: HashMap<usize, Vec<&'m PCallSite>>,
+    /// It has such a call, or runs a routine that has one.
+    reaches_check: HashSet<usize>,
+    /// No way al-sem sees leads to it without a call that has several possible targets, for any reason:
+    /// what ran before is not known. In a cycle with no certain way in, that holds for all of it.
+    only_by_undecided: HashSet<usize>,
 }
 
 /// Cross-call rules over one model: one walk, over a [`CrossRulesIndex`].
@@ -302,6 +317,7 @@ pub struct CrossRules<'m> {
     declaring: std::cell::OnceCell<crate::program::model::declaring::DeclaringObjects<'m>>,
     /// Built on first use, once per walk ([`Self::undecided_call_to`]).
     undecided: std::cell::OnceCell<UndecidedCalls<'m>>,
+    doubt: std::cell::OnceCell<Doubt<'m>>,
 }
 
 fn pos_start(a: &PAnchor) -> (u32, u32) {
@@ -310,6 +326,22 @@ fn pos_start(a: &PAnchor) -> (u32, u32) {
 
 fn pos_end(a: &PAnchor) -> (u32, u32) {
     (a.end_line, a.end_column)
+}
+
+/// The call runs whenever its routine gets past it.
+fn call_is_top_level(cs: &PCallSite) -> bool {
+    context_to_conditionality(cs.control_context.as_deref()) == UNCONDITIONAL
+        && cs.under_asserterror != Some(true)
+}
+
+/// Whether record operation `id` of `r` runs whenever the routine gets past it. `None`: what its
+/// triggers check never counts.
+fn op_runs(r: &ModelRoutine, id: &str) -> Option<bool> {
+    let os = r.operation_sites.iter().find(|o| o.id == id);
+    let context = os.and_then(|o| o.control_context.as_deref());
+    let under = os.is_some_and(|o| o.under_asserterror == Some(true));
+    (context != Some("unreachable") && !under)
+        .then(|| context_to_conditionality(context) == UNCONDITIONAL)
 }
 
 /// `a` ends before `b` starts (same routine, so the same file).
@@ -488,9 +520,33 @@ impl CrossRulesIndex {
         let mut steps: HashMap<usize, Vec<OwnedStep>> = HashMap::new();
         let mut site_targets: HashMap<usize, HashMap<String, Vec<usize>>> = HashMap::new();
         let mut callers: HashMap<usize, Vec<(usize, SiteIx)>> = HashMap::new();
+        let mut possible: HashMap<usize, HashMap<String, Vec<usize>>> = HashMap::new();
+        let mut possible_callers: HashMap<usize, Vec<usize>> = HashMap::new();
         for ((from, site), edges) in &groups {
             let from = *from;
             let r = &routines[from];
+            for e in edges {
+                let ids = match &e.target {
+                    CallTarget::OneOf {
+                        ids,
+                        why: OpenChoice::OverloadByBuild,
+                    } => ids,
+                    // Read below, or left open by the arguments, as an unresolved call is.
+                    CallTarget::One(_)
+                    | CallTarget::OneOf {
+                        why: OpenChoice::Other,
+                        ..
+                    }
+                    | CallTarget::NotKnown => continue,
+                };
+                let rows = ids.iter().filter_map(|id| first_row.get(id.as_str()));
+                let rows: Vec<usize> = rows.copied().collect();
+                for &to in &rows {
+                    possible_callers.entry(to).or_default().push(from);
+                }
+                let of_row = possible.entry(from).or_default();
+                of_row.insert((*site).to_string(), rows);
+            }
             let row_of = |e: &CallEdge| match &e.target {
                 CallTarget::One(to) => first_row.get(to.as_str()).copied(),
                 // A rule crosses only a call that names one routine (`definite`, below).
@@ -513,20 +569,16 @@ impl CrossRulesIndex {
                 let Some(op_ix) = r.record_operations.iter().position(|o| o.id == *site) else {
                     continue;
                 };
-                let os = r.operation_sites.iter().find(|o| o.id == *site);
-                let context = os.and_then(|o| o.control_context.as_deref());
-                let reachable = context != Some("unreachable");
-                let under = os.is_some_and(|o| o.under_asserterror == Some(true));
+                let runs = op_runs(r, site);
                 for &to in &tos {
                     callers
                         .entry(to)
                         .or_default()
                         .push((from, SiteIx::Op(op_ix)));
                 }
-                if !reachable || under {
+                let Some(top_level) = runs else {
                     continue;
-                }
-                let top_level = context_to_conditionality(context) == UNCONDITIONAL;
+                };
                 for e in edges {
                     if e.fires != Some(TriggerFires::Always) {
                         continue;
@@ -577,13 +629,10 @@ impl CrossRulesIndex {
                 // A used TryFunction result catches the error.
                 continue;
             }
-            let top_level = context_to_conditionality(cs.control_context.as_deref())
-                == UNCONDITIONAL
-                && cs.under_asserterror != Some(true);
             steps.entry(from).or_default().push(OwnedStep {
                 to,
                 site: SiteIx::Call(cs_ix),
-                top_level,
+                top_level: call_is_top_level(cs),
             });
         }
         for (&from, v) in &mut steps {
@@ -608,7 +657,8 @@ impl CrossRulesIndex {
             .collect();
         let mut queue: Vec<usize> = (0..routines.len()).filter(|&i| may_write[i]).collect();
         while let Some(n) = queue.pop() {
-            for &(c, _) in callers.get(&n).map(Vec::as_slice).unwrap_or(&[]) {
+            let certain = callers.get(&n).into_iter().flatten().map(|&(c, _)| c);
+            for c in certain.chain(possible_callers.get(&n).into_iter().flatten().copied()) {
                 if !may_write[c] {
                     may_write[c] = true;
                     queue.push(c);
@@ -623,6 +673,7 @@ impl CrossRulesIndex {
             first_row: owned(first_row),
             steps,
             site_targets,
+            possible,
             may_write,
             opaque,
             callers,
@@ -654,6 +705,7 @@ impl<'m> CrossRules<'m> {
             extension_bases: std::cell::OnceCell::new(),
             declaring: std::cell::OnceCell::new(),
             undecided: std::cell::OnceCell::new(),
+            doubt: std::cell::OnceCell::new(),
         }
     }
 
@@ -724,11 +776,14 @@ impl<'m> CrossRules<'m> {
         let mut best: Option<&PAnchor> = own_writes(r).into_iter().min_by_key(|a| pos_start(a));
         let sites = self.ix.site_targets.get(&row);
         let opaque = self.ix.opaque[row];
+        let possible = self.ix.possible.get(&row);
         for cs in &r.call_sites {
             let writes = opaque
-                || sites
-                    .and_then(|s| s.get(cs.id.as_str()))
-                    .is_some_and(|tos| tos.iter().any(|&t| self.ix.may_write[t]));
+                || [sites, possible]
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|s| s.get(cs.id.as_str()))
+                    .any(|tos| tos.iter().any(|&t| self.ix.may_write[t]));
             if writes && best.is_none_or(|b| pos_start(&cs.source_anchor) < pos_start(b)) {
                 best = Some(&cs.source_anchor);
             }
@@ -1196,14 +1251,24 @@ impl<'m> CrossRules<'m> {
     /// across calls is unchanged: `all` of the step's target follows every
     /// `top-level` call beneath it (memoised, cycles cut, [`MAX_DEPTH`]).
     fn on_every_path(&self, row: usize, s: &Step<'_>, site: &PAnchor) -> bool {
-        if s.top_level {
-            return true;
-        }
         let id = match (s.call, s.op) {
             (Some(c), _) => LeafId::Call(c.id.as_str()),
             (None, Some(o)) => LeafId::Op(o.id.as_str()),
-            (None, None) => return false,
+            (None, None) => return s.top_level,
         };
+        self.leaf_on_every_path(row, s.top_level, id, site)
+    }
+
+    fn leaf_on_every_path(
+        &self,
+        row: usize,
+        top_level: bool,
+        id: LeafId<'_>,
+        site: &PAnchor,
+    ) -> bool {
+        if top_level {
+            return true;
+        }
         self.row(row)
             .statement_tree
             .as_deref()
@@ -1289,6 +1354,130 @@ impl<'m> CrossRules<'m> {
         rows.iter().any(|&r| undecided.may_call(self.row(r)))
     }
 
+    fn doubt(&self) -> &Doubt<'m> {
+        self.doubt.get_or_init(|| {
+            let routines = &self.model.workspace.routines;
+            // Row -> what its undecided calls may run; and back.
+            let mut sets: Vec<(usize, &str, Vec<usize>)> = Vec::new();
+            let mut callers: HashMap<usize, Vec<usize>> = HashMap::new();
+            let mut callees: HashMap<usize, Vec<usize>> = HashMap::new();
+            for (&to, from) in &self.ix.callers {
+                for &(c, _) in from {
+                    callers.entry(to).or_default().push(c);
+                    callees.entry(c).or_default().push(to);
+                }
+            }
+            // The callers over a certain call only, before the undecided ones join.
+            let called: HashSet<usize> = callers.keys().copied().collect();
+            for e in self.model.calls.kept_edges() {
+                let ids = match &e.target {
+                    CallTarget::OneOf { ids, .. } => ids,
+                    // Followed above, and a call with no candidate names no routine to look into.
+                    CallTarget::One(_) | CallTarget::NotKnown => continue,
+                };
+                let rows = ids
+                    .iter()
+                    .filter_map(|id| self.ix.first_row.get(id.as_str()));
+                let rows: Vec<usize> = rows.copied().collect();
+                for &to in &rows {
+                    callers.entry(to).or_default().push(e.from_ix.get());
+                }
+                sets.push((e.from_ix.get(), e.callsite_id.as_str(), rows));
+            }
+            let spread = |mut queue: Vec<usize>, next: &HashMap<usize, Vec<usize>>| {
+                let mut seen: HashSet<usize> = queue.iter().copied().collect();
+                while let Some(n) = queue.pop() {
+                    for &c in next.get(&n).into_iter().flatten() {
+                        if seen.insert(c) {
+                            queue.push(c);
+                        }
+                    }
+                }
+                seen
+            };
+            let stops = |r: &ModelRoutine| r.rules().iter().any(|p| p.stops == Stops::Always);
+            let own = (0..routines.len()).filter(|&i| stops(&routines[i]));
+            let may_check = spread(own.collect(), &callers);
+            let mut checks: HashMap<usize, Vec<&PCallSite>> = HashMap::new();
+            for (from, site, rows) in &sets {
+                if rows.iter().any(|t| may_check.contains(t))
+                    && let Some(cs) = routines[*from].call_sites.iter().find(|c| c.id == *site)
+                {
+                    checks.entry(*from).or_default().push(cs);
+                }
+            }
+            let undecided = |i: usize| self.undecided_call_to(&[i]);
+            let (open, closed): (Vec<usize>, Vec<usize>) =
+                (0..routines.len()).partition(|&i| undecided(i));
+            let entries = closed.into_iter().filter(|i| !called.contains(i));
+            let surely = spread(entries.collect(), &callees);
+            let mut only_by_undecided = spread(open, &callees);
+            only_by_undecided.retain(|i| !surely.contains(i));
+            Doubt {
+                reaches_check: spread(checks.keys().copied().collect(), &callers),
+                checks,
+                only_by_undecided,
+            }
+        })
+    }
+
+    /// ENG-1243: whether a check may run before `site` in `row` that [`Self::effective_at`] does not
+    /// list: an undecided call ends before it that may run one, or a call or a record operation's trigger
+    /// that leads to such a call. Only what [`Self::before_site`] would take from a certain call counts: one
+    /// that a way to `site` leaves out surely leaves that way unchecked. With `write`, `site` is a write, whose
+    /// own trigger counts too; a call at `site` is the way to the writer, not something before it.
+    pub(crate) fn undecided_check_before(&self, row: usize, site: &PAnchor, write: bool) -> bool {
+        let doubt = self.doubt();
+        let r = self.row(row);
+        // `O.Copy(..)` that may be the platform's or the table's own: the tree holds the two in the arms of an
+        // `if` of its own, so such a call counts wherever it stands. The operations that al-sem adds at a call
+        // (a report's reads) have no operation site.
+        let or_platform = |c: &PCallSite| {
+            (r.operation_sites.iter()).any(|o| same_site(&o.source_anchor, &c.source_anchor))
+        };
+        let call_before = |c: &PCallSite| {
+            let id = LeafId::Call(c.id.as_str());
+            ends_before(&c.source_anchor, site)
+                && (or_platform(c) || self.leaf_on_every_path(row, call_is_top_level(c), id, site))
+        };
+        let own = doubt.checks.get(&row).into_iter().flatten();
+        if own.copied().any(call_before) {
+            return true;
+        }
+        let Some(targets) = self.ix.site_targets.get(&row) else {
+            return false;
+        };
+        let op_before = |o: &ModelRecordOperation| {
+            let id = LeafId::Op(o.id.as_str());
+            ends_before(&o.source_anchor, site)
+                && op_runs(r, &o.id).is_some_and(|top| self.leaf_on_every_path(row, top, id, site))
+        };
+        let calls = (r.call_sites.iter())
+            .filter(|c| call_before(c) || (write && same_site(&c.source_anchor, site)))
+            .map(|c| &c.id);
+        let ops = (r.record_operations.iter())
+            .filter(|o| op_before(o) || (write && same_site(&o.source_anchor, site)))
+            .map(|o| &o.id);
+        calls
+            .chain(ops)
+            .filter_map(|id| targets.get(id.as_str()))
+            .flatten()
+            .any(|to| doubt.reaches_check.contains(to))
+    }
+
+    /// ENG-1243: whether it is not known what ran before the calls of `rows` that `caller` makes: a
+    /// check there is undecided, or nothing but an undecided call leads to `caller`.
+    pub(crate) fn caller_in_doubt(&self, caller: usize, rows: &[usize]) -> bool {
+        let id = self.row(caller).stable_routine_id.as_str();
+        rows.iter()
+            .flat_map(|&r| self.callers_of(r))
+            .filter(|&(c, _)| self.row(c).stable_routine_id == id)
+            .any(|(c, site)| {
+                self.doubt().only_by_undecided.contains(&c)
+                    || self.undecided_check_before(c, site, false)
+            })
+    }
+
     /// The caller rules of `rows` (spec §4.3).
     #[must_use]
     pub fn caller_rules(&self, rows: &[usize]) -> Vec<CallerRule> {
@@ -1317,6 +1506,11 @@ impl<'m> CrossRules<'m> {
                 return Vec::new();
             }
         }
+        self.known_caller_rules(rows)
+    }
+
+    /// [`Self::caller_rules`] of the known callers, also where there may be others.
+    pub(crate) fn known_caller_rules(&self, rows: &[usize]) -> Vec<CallerRule> {
         let callers = self.known_callers(rows);
         // caller -> its sites into the routine.
         let mut sites: BTreeMap<usize, Vec<&PAnchor>> = BTreeMap::new();

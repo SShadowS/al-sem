@@ -817,6 +817,33 @@ fn background_starts_and_loaded_only_tables_follow_edits(mode: MemoryMode) {
     assert_eq!(filled(&ws), (2, 2), "the second writer is loaded-only too");
 }
 
+const BB_CRATE: &str = "table 50180 \"BB Crate\"\n{\n    fields\n    {\n        field(1; Id; Integer) { }\n    }\n#if OLD\n    local procedure Count(): Text\n#else\n    procedure Count(): Text\n#endif\n    begin\n    end;\n}\n";
+const BB_USE: &str = "codeunit 50181 \"BB Use\"\n{\n    procedure Show(X: Text)\n    begin\n    end;\n\n    procedure Show(X: Integer)\n    begin\n    end;\n\n    procedure Go()\n    var\n        C: Record \"BB Crate\";\n    begin\n        Show(C.Count());\n    end;\n}\n";
+
+/// ENG-1243: the sites at which the build chooses the overload follow a body edit (one call more) and a
+/// declaration edit in another file (every build sees `Count`). Proof: with the first build's
+/// `PlatformSites` kept in a static, both modes fail at the count after "a second call".
+fn the_sites_the_build_chooses_follow_edits(mode: MemoryMode) {
+    let ws = Ws::new(&[("Crate.Table.al", BB_CRATE), ("Use.Codeunit.al", BB_USE)]);
+    let sites = |ws: &Ws| {
+        let x = assemble_and_resolve_cross_app_program(&ws.inputs(), false, AssemblyNeeds::RULES)
+            .expect("cold model");
+        x.resolved.calls.platform_sites.sorted()[1].len()
+    };
+    assert_eq!(sites(&ws), 1, "precondition: one such call");
+    let mut s = WorkspaceSession::with_mode(mode);
+    refresh_and_compare(&mut s, &ws, "cold");
+    let call = "        Show(C.Count());\n";
+    ws.edit("Use.Codeunit.al", call, &call.repeat(2));
+    let r = refresh_and_compare(&mut s, &ws, "a second call");
+    assert_eq!(r.class, ChangeClass::BodyOnly);
+    assert_eq!(sites(&ws), 2);
+    ws.edit("Crate.Table.al", "    local procedure", "    procedure");
+    let r = refresh_and_compare(&mut s, &ws, "every build sees it");
+    assert_eq!(r.class, ChangeClass::Declaration);
+    assert_eq!(sites(&ws), 0);
+}
+
 const CS_ROW: &str =
     "table 50170 \"CS Row\"\n{\n    fields\n    {\n        field(1; Id; Integer) { }\n    }\n}\n";
 const CS_USE: &str = "codeunit 50171 \"CS Use\"\n{\n    procedure Go()\n    var\n        R: Record \"CS Row\";\n    begin\n        R.Consistent(false);\n        R.Consistent(true);\n    end;\n}\n";
@@ -3820,6 +3847,7 @@ in_both_modes!(
     dependency_rows_keep_their_control_flow_trees,
     dependency_text_is_extracted_once_per_package,
     background_starts_and_loaded_only_tables_follow_edits,
+    the_sites_the_build_chooses_follow_edits,
     consistent_marks_follow_edits,
     under_with_follows_edits,
     declared_refs_follow_column_and_relation_edits,

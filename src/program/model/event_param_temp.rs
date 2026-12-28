@@ -115,8 +115,9 @@ pub fn prove_event_param_temps(resolved: &mut Model, callers_left_out: &HashSet<
                 .filter(by_call)
                 .filter(|e| match &e.target {
                     CallTarget::One(_) => true,
-                    // The site counts below as one that may raise the event, unless an interface's other
-                    // implementer resolves it.
+                    // The site counts below as one that may raise the event. Only an interface call has a
+                    // certain `One` beside it: it cannot run a `local` publisher, and for a subscriber that
+                    // is not `local` `UnresolvedCalls::among` counts the site as undecided.
                     CallTarget::OneOf { .. } | CallTarget::NotKnown => false,
                 })
                 .map(|e| (e.from_ix.get(), e.callsite_id.as_str())),

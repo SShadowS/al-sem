@@ -1821,6 +1821,9 @@ struct Visitor<'a, 'c> {
 /// may not carry the behavior along. An answer that rests on it says so.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum AssumedLink {
+    /// ENG-1243: a call of which the build chooses the overload. It runs in some build, so it always
+    /// counts ([`Visitor::commits_may_be_ignored`]) and is never an assumption.
+    OverloadByBuild,
     /// A page opened without `RunModal`: nobody measured whether the behavior holds in it. One
     /// opened with `RunModal` is a known link: it holds for what runs as the page opens and for
     /// what a user clicks (measured on BC 28, 2026-12-25).
@@ -1837,7 +1840,8 @@ pub enum AssumedLink {
 }
 
 impl AssumedLink {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
+        Self::OverloadByBuild,
         Self::OpenedPage,
         Self::ActionRun,
         Self::UnknownTarget,
@@ -1849,6 +1853,10 @@ impl AssumedLink {
     #[must_use]
     pub fn names(self) -> (&'static str, &'static str) {
         match self {
+            Self::OverloadByBuild => (
+                "overload-by-build",
+                "a call whose overload depends on the build",
+            ),
             Self::OpenedPage => ("opened-page", "an opened page"),
             Self::ActionRun => ("action-run", "an action's RunObject"),
             Self::UnknownTarget => ("unknown-target", "a call whose target is not known"),
@@ -1868,6 +1876,8 @@ impl AssumedLink {
         };
         if g.is_configured_dispatch(s) {
             Some(Self::ConfiguredDispatch)
+        } else if g.is_by_build_call(s) {
+            Some(Self::OverloadByBuild)
         } else if site.conf == Conf::Open {
             Some(Self::UnknownTarget)
         } else if opened.is_some_and(|o| o.kind == al_syntax::ir::ObjectKind::Page)
@@ -4269,8 +4279,11 @@ impl<'a, 'c> Visitor<'a, 'c> {
         let Some(reaches) = under.get(&n) else {
             return false;
         };
-        let ignored =
-            (reaches.iter()).any(|r| r.link.is_none_or(|(kind, _)| self.runs.contains(&kind)));
+        let ignored = (reaches.iter()).any(|r| {
+            r.link.is_none_or(|(kind, _)| {
+                kind == AssumedLink::OverloadByBuild || self.runs.contains(&kind)
+            })
+        });
         if !ignored {
             self.relied.borrow_mut().insert(n);
         }

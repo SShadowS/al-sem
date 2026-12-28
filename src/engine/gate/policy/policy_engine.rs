@@ -11,7 +11,7 @@
 //!
 //! The 3 finding variants reuse the engine's existing `fingerprint_of`.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::engine::gate::policy::policy_types::{PolicyDoc, Predicate, Rule, RuleRunSummary};
 use crate::engine::gate::policy::predicate_evaluator::{
@@ -21,15 +21,16 @@ use crate::engine::gate::policy::predicate_fields::{
     FieldEvalContext, FieldIndexes, RuleFact, WriteFact,
 };
 use crate::engine::l4::capability_cone::{CapabilityFact, configured_fact_test};
+use crate::engine::l4::combined_graph::TypedEdge;
 use crate::engine::l4::inherited_facts::{FactRef, InheritedFacts, InheritedSlice};
-use crate::engine::l5::detectors::d65::{RuleKey, applied, table_key};
+use crate::engine::l5::detectors::d65::{RuleKey, applied, surely_without, table_key};
 use crate::engine::l5::finding::{Evidence, Finding, FindingConfidence, SourceAnchor};
 use crate::engine::l5::fingerprint::FingerprintIndex;
 use crate::engine::l5::full_summary::FullRoutineSummary;
-use crate::engine::l5::rules_index::{RulesIndex, WriteSite};
+use crate::engine::l5::rules_index::{RulesIndex, Writer};
 use crate::engine::root_classification::{RootClassification, classification_per_id};
 use crate::program::impact_graph::configured_dispatch::ONLY_CONFIGURED;
-use crate::program::model::calls::ConfiguredSites;
+use crate::program::model::calls::{ConfiguredSites, PlatformSites, runs_by_build};
 use crate::program::model::declaring::DeclaringObjects;
 use crate::program::model::events::EventSymbol;
 use crate::program::model::role::Role;
@@ -157,6 +158,10 @@ pub struct PolicyModel<'a> {
     /// The pins' read of the writer index: `Some` only for a policy with a
     /// pin ([`PolicyDoc::has_pins`]), whose view filled `substrate::RULES`.
     pub pins: Option<PinIndex<'a>>,
+    /// ENG-1243: a routine -> the overloads it runs in some build only, at any depth.
+    by_build: HashMap<&'a str, HashSet<&'a str>>,
+    /// What such an overload does itself, as its caller has it: inherited.
+    done_by_build: HashMap<&'a str, Vec<CapabilityFact>>,
 }
 
 /// One writer of one field, as a pin reads it: the field's names, the
@@ -165,7 +170,7 @@ pub struct PinFact<'a> {
     pub table_id: &'a str,
     pub table: &'a str,
     pub field: &'a str,
-    pub sites: &'a [WriteSite],
+    pub writer: &'a Writer,
     pub keys: Vec<RuleKey>,
 }
 
@@ -194,7 +199,7 @@ impl<'a> PinIndex<'a> {
                         table_id: &f.table_id,
                         table: &f.table,
                         field: &f.field,
-                        sites: &w.sites,
+                        writer: w,
                         keys: applied(w, &t).into_keys().collect(),
                     });
             }
@@ -251,7 +256,87 @@ impl<'a> PolicyModel<'a> {
             configured: None,
             fingerprint_index,
             pins: None,
+            by_build: HashMap::new(),
+            done_by_build: HashMap::new(),
         }
+    }
+
+    /// The model with the calls whose overload the build chooses. `raw` must hold the facts of
+    /// [`overloads_by_build`] too.
+    #[must_use]
+    pub fn with_calls(self, sites: &'a PlatformSites, cone: &'a [TypedEdge]) -> Self {
+        let chosen = sites.chosen();
+        if chosen.is_empty() {
+            return self;
+        }
+        let mut callers: HashMap<&str, Vec<&str>> = HashMap::new();
+        for e in cone {
+            if let Some(to) = e.to.as_deref() {
+                callers.entry(to).or_default().push(&e.from);
+            }
+        }
+        let by_build = runs_by_build(&chosen, |id| callers.get(id).cloned().unwrap_or_default());
+        let done_by_build = (chosen.iter().flat_map(|(_, ids)| ids))
+            .filter_map(|&id| {
+                let facts = self.summaries.get(id)?.capability_facts_direct.iter();
+                let inherited = facts.map(|f| CapabilityFact {
+                    provenance: "inherited",
+                    via: "call",
+                    ..f.clone()
+                });
+                Some((id, inherited.collect()))
+            })
+            .collect();
+        PolicyModel {
+            by_build,
+            done_by_build,
+            ..self
+        }
+    }
+
+    /// The raw facts `id` inherits by code; `None` without a summary.
+    ///
+    /// R6 (fail loud): a routine with a summary is a cone member, and the witness pass gives every
+    /// member in scope a raw entry (empty when it inherits nothing). A missing entry is a scope that
+    /// missed a routine; reading it as "no inherited facts" would let `facts: inherited|any` pass
+    /// unseen.
+    fn raw_of(&self, id: &str) -> Option<InheritedSlice<'a>> {
+        self.summaries.get(id)?;
+        let raw = self.raw.code_only().get(id);
+        assert!(
+            raw.is_some(),
+            "policy: routine {id} has a summary but no raw inherited facts \
+             (the view's witness scope missed a routine that is read)"
+        );
+        raw
+    }
+
+    /// ENG-1243: whether an overload that `routine` runs in some build only does what `rule` forbids:
+    /// then the routine doesn't pass, nor does it break the rule for certain.
+    fn may_match(&self, rule: &Rule, routine: &ModelRoutine) -> bool {
+        if rule.facts.as_deref() == Some("direct") {
+            return false;
+        }
+        (self.by_build.get(routine.id.as_str()).into_iter().flatten()).any(|&id| {
+            let done = self.done_by_build.get(id).into_iter().flatten();
+            let raw = self.raw_of(id);
+            let arms = raw.and_then(|_| self.raw.code_and_arms().arms.get(id));
+            let inherited = raw.into_iter().chain(arms).flat_map(|s| s.iter());
+            (done.map(FactRef::Direct))
+                .chain(inherited.map(FactRef::Inherited))
+                .any(|fact| {
+                    let ctx = FieldEvalContext {
+                        routine,
+                        fact: Some(fact),
+                        write: None,
+                        rule: None,
+                        indexes: &self.field_indexes,
+                    };
+                    evaluate_result(&rule.when, &ctx) != Tristate::False
+                        && (rule.except.as_ref())
+                            .is_none_or(|e| evaluate_result(e, &ctx) != Tristate::True)
+                })
+        })
     }
 
     /// The model with the program's configured-dispatch sites (`model.calls.configured`).
@@ -309,6 +394,15 @@ fn rule_applies(rule: &Rule, routine: &ModelRoutine, indexes: &FieldIndexes<'_>)
             .except
             .as_ref()
             .is_none_or(|e| evaluate_applicability(e, &ctx) != Tristate::True)
+}
+
+/// The stable ids of the overloads of which the build chooses one, in any app: their callers' rules
+/// read their facts ([`PolicyModel::with_calls`]).
+pub(crate) fn overloads_by_build(model: &Model) -> BTreeSet<String> {
+    (model.workspace.routines.iter())
+        .filter(|r| model.calls.platform_sites.may_run_by_build(&r.id))
+        .map(|r| r.stable_routine_id.clone())
+        .collect()
 }
 
 /// The ids of the primary routines whose inherited facts a rule of `policy` can read, known
@@ -432,23 +526,10 @@ pub fn run_policy_engine(model: &PolicyModel, policy: &PolicyDoc) -> RunOutput {
             // output-identical to recomputing, so we recompute (the corpus is tiny).
             // Decorate-sort-undecorate so each sort key is computed once.
             let direct = summary_for_routine.map_or(&[][..], |s| &s.capability_facts_direct[..]);
-            // R6 (fail loud): a routine with a summary is a cone member, and
-            // the witness pass gives every member in scope a raw entry (empty
-            // when it inherits nothing). A missing entry is a scope that missed
-            // an evaluated routine; reading it as "no inherited facts" would
-            // let `facts: inherited|any` pass unseen. `direct` never reads it.
-            let raw = match model.raw.code_only().get(routine.id.as_str()) {
-                Some(v) => Some(v),
-                None if summary_for_routine.is_none()
-                    || rule.facts.as_deref() == Some("direct") =>
-                {
-                    None
-                }
-                None => panic!(
-                    "policy: routine {} has a summary but no raw inherited facts \
-                     (the view's witness scope missed an evaluated routine)",
-                    routine.id
-                ),
+            // `direct` never reads what the routine inherits.
+            let raw = match rule.facts.as_deref() {
+                Some("direct") => None,
+                _ => model.raw_of(&routine.id),
             };
             // ENG-762: a rule forbids an effect, so what only a configured dispatch reaches
             // counts too (the plan asked for it: `code_and_arms` panics when it did not).
@@ -456,10 +537,6 @@ pub fn run_policy_engine(model: &PolicyModel, policy: &PolicyDoc) -> RunOutput {
             let arms = raw.and_then(|_| model.raw.code_and_arms().arms.get(routine.id.as_str()));
             let mut facts = select_facts(rule, direct, raw.into_iter().chain(arms));
             sort_facts(&mut facts);
-            if facts.is_empty() {
-                summary.routines_passed += 1;
-                continue;
-            }
 
             let mut matched_facts: Vec<FactRef<'_>> = Vec::new();
             let mut saw_unknown = false;
@@ -494,7 +571,7 @@ pub fn run_policy_engine(model: &PolicyModel, policy: &PolicyDoc) -> RunOutput {
             if !matched_facts.is_empty() {
                 summary.routines_matched += 1;
                 rule_findings.push(emit_match_finding(rule, routine, model, &matched_facts));
-            } else if saw_unknown {
+            } else if saw_unknown || model.may_match(rule, routine) {
                 summary.routines_skipped_unknown += 1;
                 if unknown_policy == "fail-closed" {
                     rule_findings.push(emit_unknown_finding(rule, routine, model));
@@ -533,8 +610,9 @@ pub struct RunOutput {
 /// full. A selected write is satisfied when some key the writer applies makes
 /// `requires` true; a routine with an unsatisfied write violates the pin. No
 /// coverage gate (the loader refuses `requireCoverage` on a pin: it is about
-/// capability facts). When the writer index was cut short, a write with no
-/// matching key is unknown, and `onUnknown` decides.
+/// capability facts). When the writer index was cut short, or (ENG-1243) an
+/// undecided call may apply the rule, a write with no matching key is unknown,
+/// and `onUnknown` decides.
 fn run_pin(
     rule: &Rule,
     requires: &Predicate,
@@ -585,16 +663,16 @@ fn run_pin(
             {
                 continue;
             }
+            let required = |k: &RuleKey| {
+                let rule = Some(RuleFact {
+                    kind: k.kind,
+                    atoms: &k.atoms,
+                });
+                evaluate_result(requires, &FieldEvalContext { rule, ..wctx })
+            };
             let mut satisfied = false;
             for k in &fact.keys {
-                let rctx = FieldEvalContext {
-                    rule: Some(RuleFact {
-                        kind: k.kind,
-                        atoms: &k.atoms,
-                    }),
-                    ..wctx
-                };
-                match evaluate_result(requires, &rctx) {
+                match required(k) {
                     Tristate::True => {
                         satisfied = true;
                         break;
@@ -606,7 +684,8 @@ fn run_pin(
             if satisfied {
                 continue;
             }
-            if pins.truncated {
+            let it = |k: &RuleKey| required(k) == Tristate::True;
+            if pins.truncated || !surely_without(fact.writer, &table_key(fact.table), it) {
                 saw_unknown = true;
             } else {
                 violated.push(fact);
@@ -638,7 +717,7 @@ fn emit_pin_finding(
     // kinds of one rule and routine shared a fingerprint once the tables left it.
     let root_cause_key = format!("policy-{}/pin/{}", rule.id, routine.id);
     let anchor_of =
-        |f: &PinFact| crate::engine::l5::detectors::anchor_of(&f.sites[0].anchor, routine);
+        |f: &PinFact| crate::engine::l5::detectors::anchor_of(&f.writer.sites[0].anchor, routine);
     let primary_location = anchor_of(violated[0]);
     let fields: Vec<String> = violated
         .iter()
@@ -667,7 +746,7 @@ fn emit_pin_finding(
                 "writes {}.{} ({}) without a rule that matches requires",
                 f.table,
                 f.field,
-                f.sites[0].kind.as_str()
+                f.writer.sites[0].kind.as_str()
             ),
         })
         .collect();

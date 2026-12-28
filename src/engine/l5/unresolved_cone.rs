@@ -563,6 +563,7 @@ mod tests {
             result_consumed: None,
             under_asserterror: None,
             publisher_scoped: false,
+            build_chooses: false,
         }
     }
 

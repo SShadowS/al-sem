@@ -46,7 +46,7 @@ use crate::engine::l4::capability_cone::{
 use crate::engine::l5::digest_cli::{DigestEntryFull, SITES_PARTIAL};
 use crate::engine::l5::routine_rollup::{ONLY_CONFIGURED, RollupCx, RollupTotals};
 use crate::program::body::features::PCallee;
-use crate::program::model::calls::{CallEdge, CallTarget};
+use crate::program::model::calls::{CallEdge, CallTarget, OpenChoice};
 use crate::program::model::taxonomy::DispatchKind;
 use crate::program::model::workspace::{Model, ModelRoutine};
 
@@ -255,6 +255,9 @@ pub struct RootSummary {
     /// Who calls it on this side (direct resolved calls), for a deleted
     /// routine's "still called in the base".
     pub callers: Callers,
+    /// ENG-1243: the stable ids of the routines its calls run in some build only. In no `own` key.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub possible_callees: BTreeSet<String>,
 }
 
 /// Direct callers on one side.
@@ -270,6 +273,14 @@ pub struct Callers {
     /// (a cut cross-app model), so `count` is the workspace's callers only. Absent when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dependency_not_read: bool,
+    /// ENG-1243: the calls that may run this routine or another overload of it, as the build decides.
+    /// Not in `count`. Absent when 0.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub possible: usize,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -294,6 +305,8 @@ pub struct Names<'m> {
     edges_from: HashMap<&'m str, Vec<&'m CallEdge>>,
     /// Internal routine id → the edges that reach it (callers).
     edges_to: HashMap<&'m str, Vec<&'m CallEdge>>,
+    /// ENG-1243: internal routine id → the call sites that run it in some build only.
+    sites_by_build: HashMap<&'m str, BTreeSet<&'m str>>,
     /// ENG-835: in a cut model (dependency code's calls not kept), the stable ids dependency code
     /// may run ([`crate::engine::l5::detectors::dependency_may_run_test`], any row): their
     /// callers from `edges_to` are the workspace's only. Empty in a model that keeps every call.
@@ -318,13 +331,28 @@ impl<'m> Names<'m> {
         }
         let mut edges_from: HashMap<&str, Vec<&CallEdge>> = HashMap::new();
         let mut edges_to: HashMap<&str, Vec<&CallEdge>> = HashMap::new();
+        let mut sites_by_build: HashMap<&str, BTreeSet<&str>> = HashMap::new();
         for e in model.calls.kept_edges() {
             edges_from.entry(e.from.as_str()).or_default().push(e);
             match &e.target {
                 CallTarget::One(t) => edges_to.entry(t.as_str()).or_default().push(e),
+                // Counted apart from the callers.
+                CallTarget::OneOf {
+                    ids,
+                    why: OpenChoice::OverloadByBuild,
+                } => {
+                    for id in ids {
+                        let sites = sites_by_build.entry(id.as_str()).or_default();
+                        sites.insert(e.callsite_id.as_str());
+                    }
+                }
                 // The change log compares calls that name one routine; an open one is in no routine's
                 // callers.
-                CallTarget::OneOf { .. } | CallTarget::NotKnown => {}
+                CallTarget::OneOf {
+                    why: OpenChoice::Other,
+                    ..
+                }
+                | CallTarget::NotKnown => {}
             }
         }
         let mut dependency_callers_not_read = std::collections::HashSet::new();
@@ -348,6 +376,7 @@ impl<'m> Names<'m> {
             rows_by_stable,
             edges_from,
             edges_to,
+            sites_by_build,
             dependency_callers_not_read,
             rollup,
         }
@@ -800,6 +829,10 @@ fn callers(names: &Names<'_>, r: &ModelRoutine) -> Callers {
         dependency_not_read: names
             .dependency_callers_not_read
             .contains(r.stable_routine_id.as_str()),
+        possible: names
+            .sites_by_build
+            .get(r.id.as_str())
+            .map_or(0, BTreeSet::len),
         ..Callers::default()
     };
     for e in names.edges_to.get(r.id.as_str()).into_iter().flatten() {
@@ -895,7 +928,30 @@ pub fn summarize(
         labels,
         coverage,
         callers: callers(names, r),
+        possible_callees: possible_callees(names, r),
     })
+}
+
+/// [`RootSummary::possible_callees`] of `r`.
+fn possible_callees(names: &Names<'_>, r: &ModelRoutine) -> BTreeSet<String> {
+    let ids = |e: &&'_ CallEdge| match &e.target {
+        CallTarget::OneOf {
+            ids,
+            why: OpenChoice::OverloadByBuild,
+        } => ids.clone(),
+        // An own key names the first; the last two name no routine of this side.
+        CallTarget::One(_)
+        | CallTarget::OneOf {
+            why: OpenChoice::Other,
+            ..
+        }
+        | CallTarget::NotKnown => Vec::new(),
+    };
+    (names.edges_from.get(r.id.as_str()).into_iter().flatten())
+        .flat_map(ids)
+        .filter_map(|id| names.by_id.get(id.as_str()))
+        .map(|callee| callee.stable_routine_id.to_string())
+        .collect()
 }
 
 #[cfg(test)]

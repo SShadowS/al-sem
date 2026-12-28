@@ -199,7 +199,9 @@ pub(crate) enum SiteCallees<'a> {
 
 impl<'a> SiteCallees<'a> {
     /// The site's class from the reader's targets there and whether the resolver classified
-    /// it as a platform method. A site with targets is read by its targets.
+    /// it as a platform method. A site with targets is read by its targets. ENG-1243: an interface call
+    /// may have others beside them, which the build chooses; what runs there has the interface's
+    /// parameters, `var` included, as the targets here have.
     pub(crate) fn of(targets: Vec<&'a str>, platform: bool) -> Self {
         if !targets.is_empty() {
             Self::Routines(targets)

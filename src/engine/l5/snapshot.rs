@@ -1259,6 +1259,10 @@ pub struct SnapshotCallsiteResolution {
     /// select (`DispatchMeta::publisher_scoped`). Not serialized.
     #[serde(skip)]
     pub publisher_scoped: bool,
+    /// ENG-1243: the build chooses which of `candidates` runs ([`CallTarget::build_chooses`]). `alsem
+    /// diff` reads it. Absent when false.
+    #[serde(rename = "buildChooses", skip_serializing_if = "std::ops::Not::not")]
+    pub build_chooses: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -4227,6 +4231,7 @@ fn derive_callsite_resolutions(
                     .dispatch_meta
                     .as_ref()
                     .is_some_and(|dm| dm.publisher_scoped),
+                build_chooses: group_edges.iter().any(|e| e.target.build_chooses()),
             });
             continue;
         }
@@ -4292,6 +4297,7 @@ fn derive_callsite_resolutions(
             result_consumed: None,
             under_asserterror: None,
             publisher_scoped: false,
+            build_chooses: false,
         });
     }
 
@@ -4333,6 +4339,7 @@ fn classify_resolution(
             result_consumed,
             under_asserterror: ua,
             publisher_scoped: false,
+            build_chooses: ce.target.build_chooses(),
         }
     };
 

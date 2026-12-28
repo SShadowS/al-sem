@@ -249,8 +249,13 @@ fn cone_twin(own: &str) -> Option<String> {
 fn loss(new: &RootSummary, key: &str) -> (&'static str, Option<String>) {
     // A call in the routine's own body is read off the body itself: when the
     // body was analyzed, a call it no longer makes is removed, whatever the
-    // cone beyond it could not see.
-    if (key.starts_with("callee|") || key.starts_with("event|")) && !new.coverage.no_body {
+    // cone beyond it could not see. ENG-1243: unless it still makes it in some build.
+    let callee = (key.strip_prefix("callee|")).or_else(|| key.strip_prefix("event|"));
+    if callee.is_some_and(|id| new.possible_callees.contains(id)) {
+        let why = "the new side runs it in some build only";
+        return ("no-longer-observed", Some(why.into()));
+    }
+    if callee.is_some() && !new.coverage.no_body {
         return ("removed", None);
     }
     let mut why = new.coverage.why();

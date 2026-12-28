@@ -2772,7 +2772,9 @@ impl<'a> ReachBase<'a> {
         for e in model.calls.kept_edges() {
             let one = match &e.target {
                 CallTarget::One(to) => Some(to.as_str()),
-                // Such a site runs unknown code (`pending_writes::unknown_code_sites`).
+                // Such a site runs unknown code (`pending_writes::unknown_code_sites`). Beside a
+                // certain `One` it is an interface call: it cannot run a procedure without the
+                // interface's parameters, so each argument goes by value or by `var` as in `One`.
                 CallTarget::OneOf { .. } | CallTarget::NotKnown => None,
             };
             if let Some(to) = one

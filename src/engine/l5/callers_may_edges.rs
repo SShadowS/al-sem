@@ -390,7 +390,8 @@ impl Visitor<'_, '_> {
                         .map(|x| (x.to, self.may_exit_at(st, x.guard)))
                         .collect()
                 } else {
-                    vec![(st.to, may_raise(g, st))]
+                    // ENG-1243: some build runs another overload.
+                    vec![(st.to, may_raise(g, st) || g.is_by_build_call(s))]
                 };
                 for (to, may) in next {
                     let rows = ix.rows_of(g, to);

@@ -1878,7 +1878,17 @@ pub fn project(inp: &Inputs<'_>) -> Projection {
 pub fn project_keeping(inp: &Inputs<'_>, keep_local_sources: bool) -> Projection {
     let (b, hidden) = build(inp, &|| false).expect("an uncancellable build finishes");
     let keys = &b.sited.nodes;
-    let collapsed = collapse(&b.sited.sites);
+    // ENG-1243: the export's `Open` is a target that can't be listed. A call of which the build chooses
+    // the overload names every target it may have: one of a closed set, `someBuilds`.
+    let sites = b.sited.sites.iter().map(|site| Site {
+        conf: if site.is_by_build_call(keys) {
+            Conf::OverApprox
+        } else {
+            site.conf
+        },
+        ..*site
+    });
+    let collapsed = collapse(sites);
 
     // ── Pruning (spec §4.6) ────────────────────────────────────────────────
     let mut succ: HashMap<u32, Vec<u32>> = HashMap::new();
@@ -3541,7 +3551,7 @@ pub(crate) mod tests {
         assert_eq!((s0.line(), s1.line()), (Some(10), Some(4)));
         assert_eq!((s0.boundary, s0.via()), (Boundary::Sync, "call"));
         // The collapse of the sited graph is the export's edge.
-        let c = collapse(g.sites());
+        let c = collapse(g.sites().iter().copied());
         assert_eq!(c[&(fx, fy, Kind::Direct)].line, Some(4));
         assert_eq!(g.node_id(fx), o.node("Cu.X").id);
     }

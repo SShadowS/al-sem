@@ -453,6 +453,43 @@ mod tests {
         assert!(both.starts_with("1+ references"), "{both}");
     }
 
+    /// ENG-1243: where the build chooses the overload, the caller is listed at each, and counted there.
+    /// DISCRIMINATION: with `overloads_by_build` always `None`, the second one has 0 references.
+    #[test]
+    fn each_overload_that_some_build_runs_counts_its_caller() {
+        let asked = |count: &str| {
+            let dir = tempfile::tempdir().expect("tempdir");
+            std::fs::write(
+                dir.path().join("app.json"),
+                r#"{"id":"88888888-0000-0000-0000-000000001243","name":"E1243","publisher":"p","version":"1.0.0.0"}"#,
+            )
+            .unwrap();
+            let user = format!(
+                "table 50300 T {{ fields {{ field(1; A; Integer) {{ }} }}\n{count}\n}}\n\
+                 codeunit 50301 U {{\nprocedure Go() var R: Record T; begin Show(R.Count()); end;\n\
+                 procedure Show(X: Text) begin end;\nprocedure Show(X: Integer) begin end;\n}}\n"
+            );
+            std::fs::write(dir.path().join("U.al"), user).unwrap();
+            let snap = LspSnapshot::build_full(dir.path(), OnDuplicate::Label).expect("build_full");
+            let decls = snap.decls_by_file["U.al"].iter();
+            decls
+                .filter(|d| d.name == "Show")
+                .map(|d| {
+                    let callers = crate::lsp::handlers::incoming_callers(&snap, &d.id);
+                    (effective_incoming_count(&snap, &d.id), callers.len())
+                })
+                .collect::<Vec<_>>()
+        };
+        let one = "procedure Count(): Text begin end;";
+        assert_eq!(asked(one), [(1, 1), (0, 0)], "control");
+        for form in [
+            format!("#if OLD\nlocal {one}\n#else\n{one}\n#endif"),
+            format!("#if OLD\n{one}\n#endif"),
+        ] {
+            assert_eq!(asked(&form), [(1, 1), (1, 1)], "{form}");
+        }
+    }
+
     // ── complexity delegates to the canonical IR walker, never re-derived ──
 
     #[test]

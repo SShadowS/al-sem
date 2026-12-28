@@ -4949,6 +4949,7 @@ pub fn project_digest_document(
     // `refutableGuarantees` (the labels valid for refutation, written only
     // when one is; a label not listed is descriptive only), and the summary
     // row's `guaranteeLabels`.
+    // 3.8.0 / 2.7.0 (ENG-1243, additive): the `testCoverage.uncovered[].reason` `possible-path`.
     // 3.7.0 (ENG-201, additive): a table answer's `globalTriggers` (`--writes-table`).
     // 3.6.0 / 2.6.0 (ENG-345): an entry's `summary.errorsForSomeValues`, not in `kinds.errors`;
     // `moreSitesForSomeValues` (3.6.0) and a summary row's `effectCountsForSomeValues`.
@@ -4959,7 +4960,7 @@ pub fn project_digest_document(
     let table_answers = v3.as_ref().map(|v| v.table_answers);
     env.insert(
         "schemaVersion".into(),
-        if v3.is_some() { "3.7.0" } else { "2.6.0" }.into(),
+        if v3.is_some() { "3.8.0" } else { "2.7.0" }.into(),
     );
 
     // The block goes in after the null drop, so its `ratio: null` survives; the
@@ -5557,6 +5558,7 @@ fn root_test_status(
     {
         Some(R::NotInGraph) => "not in projection",
         Some(R::NoTestCode | R::DeclarationOnly) => "not loaded",
+        Some(R::PossiblePath) => "tests with a possible path",
         Some(R::PlatformEventSubscriber | R::DependencyEventSubscriber) => "analysis partial",
         Some(R::NoPath) if tc.coverage.status == "partial" => "analysis partial",
         Some(R::NoPath) => "no modeled path",

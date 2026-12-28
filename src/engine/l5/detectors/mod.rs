@@ -1150,8 +1150,11 @@ pub(crate) fn call_site_loads_with(
     // looks the same as a table procedure. ENG-184 (b) gives dependency calls their edges; the
     // resolved arm below then reads them.
     let edge = ctx.site_edges.get(routine, cs);
-    if edge.not_kept() {
-        return call_names(cs).any(|n| n == var_lc);
+    if edge.callee_unknown() {
+        // ENG-1243: a bare call of which the build chooses the overload is one to a procedure.
+        let on_own = bare_own && matches!(edge, SiteEdge::ByBuild);
+        return call_names(cs).any(|n| n == var_lc)
+            || on_own && bare_call_record(routine, cs).as_deref() == Some(var_lc);
     }
     // ENG-508: a bare call to a table procedure that loads its `Rec`, and still holds it loaded at its end (sol
     // r2), loads the caller's.
@@ -1392,6 +1395,8 @@ fn rebinds_record_ref(ctx: &DetectorContext, routine: &ModelRoutine, v: &str) ->
         match ctx.site_edges.get(routine, c) {
             // ENG-835: the callee is unknown, so it may rebind: no sharing proof.
             SiteEdge::NotKept => true,
+            // ENG-1243: "it may rebind" keeps a finding, and one of several overloads makes none certain.
+            SiteEdge::ByBuild => false,
             edge => edge
                 .edge()
                 .and_then(|e| match &e.target {
@@ -1478,9 +1483,11 @@ fn load_summary(
                 // (dependency code) may load what it touches (not a bare call's own `Rec`: see
                 // `call_site_loads`).
                 let edge = ctx.site_edges.get(r, cs);
-                if edge.not_kept() {
+                if edge.callee_unknown() {
+                    let own = matches!(edge, SiteEdge::ByBuild).then(|| bare_call_record(r, cs));
                     queue.extend(
                         call_names(cs)
+                            .chain(own.flatten())
                             .filter(|n| holds(r, &cs.source_anchor, n))
                             .map(|n| (r.id.clone(), n)),
                     );
@@ -1584,7 +1591,8 @@ fn load_summary(
 /// callees. Every uncertainty (unresolved callee, missing body, by-value
 /// binding, unresolved binding, unknown parameter) returns `false` — the
 /// detectors keep firing; so does a call whose caller's calls the model does not keep
-/// (ENG-835: `NotKept` is an unknown callee).
+/// (ENG-835: `NotKept` is an unknown callee). Only a call of which the build chooses the overload
+/// returns `true` for the record it names (ENG-1243).
 fn callee_applies_op_to_by_var_arg(
     ctx: &DetectorContext,
     routine: &ModelRoutine,
@@ -1592,7 +1600,12 @@ fn callee_applies_op_to_by_var_arg(
     var_lc: &str,
     param_check: impl Fn(&ModelRoutine, &str) -> bool,
 ) -> bool {
-    let Some(edge) = ctx.site_edges.get(routine, cs).edge() else {
+    let edge = ctx.site_edges.get(routine, cs);
+    if matches!(edge, SiteEdge::ByBuild) {
+        // ENG-1243: one of the overloads may do it, so the finding is not certain.
+        return call_names(cs).any(|n| n == var_lc);
+    }
+    let Some(edge) = edge.edge() else {
         return false;
     };
     let to = match &edge.target {
@@ -2000,11 +2013,13 @@ fn filter_state(
             // ENG-835: with an unknown callee every name counts (an event there only ever
             // moves toward "may clear", so ENG-347's `with X do` caveat does not apply).
             PCallee::Bare { name } if implicit_self => {
-                call_filter_event(name, cs, true, edge.not_kept())
+                call_filter_event(name, cs, true, edge.callee_unknown())
             }
             _ => return None,
         };
         let ev = match edge {
+            // ENG-1243: a procedure in every build, as `calls_a_model_routine` below.
+            SiteEdge::ByBuild => return None,
             SiteEdge::NotKept => unknown_callee_filter_event(ev, routine, cs, ctx, depth)?,
             edge if calls_a_model_routine(edge, ctx) => return None,
             _ => ev?,
@@ -2105,7 +2120,7 @@ fn copy_source_may_filter(
 ///
 /// Anything uncertain (unresolved callee, by-value binding, different
 /// variable, non-filtering callee, call after the op) returns `false` —
-/// d33 keeps firing.
+/// d33 keeps firing. The exception is `callee_applies_op_to_by_var_arg`'s.
 pub(crate) fn record_filtered_by_call_before(
     routine: &ModelRoutine,
     ctx: &DetectorContext,

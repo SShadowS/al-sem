@@ -32,7 +32,8 @@ use std::collections::BTreeMap;
 
 /// The schema version of the `--schema 4` document. 4.1.0: 3.14.0's `conditional` (ENG-762).
 /// 4.2.0: 3.15.0's `reason` (ENG-1068). 4.3.0: 3.16.0's `variesByBuild` (ENG-78).
-pub const VERSION: &str = "4.3.0";
+/// 4.4.0: 3.17.0's `possibleCallers` (ENG-1243).
+pub const VERSION: &str = "4.4.0";
 
 /// The keys of a row's routine that the routine table replaces by its id.
 const FULL: &str = "routine";

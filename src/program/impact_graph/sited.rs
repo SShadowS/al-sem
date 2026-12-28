@@ -204,6 +204,14 @@ impl Site {
     pub fn line(&self) -> Option<u32> {
         self.anchor.map(|a| a.start_line + 1)
     }
+
+    /// [`SitedGraph::is_by_build_call`], for the graph's `nodes`.
+    pub(crate) fn is_by_build_call(&self, nodes: &[Key]) -> bool {
+        self.conf == super::project::Conf::Open
+            && self.boundary == Boundary::Sync
+            && matches!(self.via(), "call" | "interface")
+            && matches!(nodes.get(self.to as usize), Some(Key::Routine(_)))
+    }
 }
 
 /// Per-node flag bits ([`SitedGraph::flags`]).
@@ -745,11 +753,7 @@ impl SitedGraph {
     /// doesn't ask here it is neither lost nor certain.
     #[must_use]
     pub fn is_by_build_call(&self, s: u32) -> bool {
-        let site = &self.sites[s as usize];
-        site.conf == super::project::Conf::Open
-            && site.boundary == Boundary::Sync
-            && matches!(site.via(), "call" | "interface")
-            && self.is_routine(site.to)
+        self.sites[s as usize].is_by_build_call(&self.nodes)
     }
 
     /// Whether the graph has a possible call at all.
@@ -1709,9 +1713,10 @@ impl Collapsed {
 
 /// The export's edges: `sites` collapsed on `(from, to, kind)`, folded in
 /// site order.
-pub(crate) fn collapse(sites: &[Site]) -> HashMap<(u32, u32, Kind), Collapsed> {
+pub(crate) fn collapse(sites: impl Iterator<Item = Site>) -> HashMap<(u32, u32, Kind), Collapsed> {
     let mut out: HashMap<(u32, u32, Kind), Collapsed> = HashMap::new();
     for s in sites {
+        let s = &s;
         match out.entry((s.from, s.to, s.kind)) {
             std::collections::hash_map::Entry::Vacant(v) => {
                 v.insert(Collapsed::of(s));

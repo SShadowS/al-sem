@@ -302,6 +302,8 @@ pub(crate) fn commit_declarers_of(
         .into_iter()
         .map(|(op, states)| (op.to_string(), states))
         .collect();
+    // Only `local` procedures are asked about: an interface call, the one kind of site that can hold a
+    // certain target beside a set the build chooses from (ENG-1243), cannot run one.
     let unresolved = crate::engine::l5::closed_world_temp::UnresolvedCalls::of(
         routines,
         dep_routine_ids,
@@ -1531,6 +1533,14 @@ fn span_template<'c>(
             pending_others.other.extend(member.other);
             pending_others.by_arm.extend(member.by_arm);
             pending_others.undecided.extend(member.undecided);
+        }
+        // ENG-1243: a call of which the build chooses the overload may run a member whose callers are
+        // in the span; that caller is not in it, and may have written before.
+        if visited.iter().any(|rid| {
+            (rid != seed || !seed_ends) && inputs.platform.may_run_by_build(rid.as_str())
+        }) {
+            others_coverage_complete = false;
+            others_coverage_after = false;
         }
         let mut once = once::template(seed, &visited, &span_roots, scratch.truncated, inputs);
         once.callers_commit = callers_commit;

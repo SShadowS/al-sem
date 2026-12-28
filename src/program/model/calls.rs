@@ -7,7 +7,7 @@
 //! resolver that also produced this shape was deleted in S9.6.
 
 use super::taxonomy::{DispatchKind, Resolution};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 // ---------------------------------------------------------------------------
 // Edge model (the resolver's internal-id shape).
@@ -187,6 +187,16 @@ pub enum CallTarget {
     /// No routine of the model is named: a platform method, one outside the model, or not resolved
     /// (`CallEdge::resolution` tells).
     NotKnown,
+}
+
+impl CallTarget {
+    /// Whether the build chooses which routine runs.
+    pub fn build_chooses(&self) -> bool {
+        match self {
+            CallTarget::OneOf { why, .. } => *why == OpenChoice::OverloadByBuild,
+            CallTarget::One(_) | CallTarget::NotKnown => false,
+        }
+    }
 }
 
 /// Why it is open which of the routines of a [`CallTarget::OneOf`] runs.
@@ -740,7 +750,15 @@ impl ResolvedCalls {
 /// only when the resolver said so, never by its name. A resolution, so it is
 /// kept beside the calls, never on the per-file body rows.
 #[derive(Debug, Default)]
-pub struct PlatformSites(crate::fxhash::FxHashSet<Box<str>>);
+pub struct PlatformSites {
+    platform: crate::fxhash::FxHashSet<Box<str>>,
+    /// ENG-1243: [`Self::build_chooses`].
+    by_build: crate::fxhash::FxHashSet<Box<str>>,
+    /// ENG-1243: [`Self::may_run_by_build`].
+    of_several: crate::fxhash::FxHashSet<Box<str>>,
+    /// ENG-1243: [`Self::chosen`].
+    chosen: Vec<(Box<str>, Vec<Box<str>>)>,
+}
 
 impl PlatformSites {
     /// The platform-method sites among `edges`.
@@ -758,29 +776,108 @@ impl PlatformSites {
             })
             .map(|e| e.callsite_id.as_str())
             .collect();
-        Self(
-            edges
-                .into_iter()
-                .filter(|e| {
-                    e.resolution == Resolution::Builtin
-                        && !targeted.contains(e.callsite_id.as_str())
-                })
-                .map(|e| Box::from(e.callsite_id.as_str()))
-                .collect(),
-        )
+        let mut by_build = crate::fxhash::FxHashSet::default();
+        let mut of_several = crate::fxhash::FxHashSet::default();
+        let mut chosen = Vec::new();
+        for e in edges.clone() {
+            match &e.target {
+                CallTarget::OneOf {
+                    ids,
+                    why: OpenChoice::OverloadByBuild,
+                } => {
+                    by_build.insert(Box::from(e.callsite_id.as_str()));
+                    let ids: Vec<Box<str>> = ids.iter().map(|id| Box::from(id.as_str())).collect();
+                    of_several.extend(ids.iter().cloned());
+                    chosen.push((Box::from(e.from.as_str()), ids));
+                }
+                CallTarget::OneOf {
+                    why: OpenChoice::Other,
+                    ..
+                }
+                | CallTarget::One(_)
+                | CallTarget::NotKnown => {}
+            }
+        }
+        let platform = edges
+            .into_iter()
+            .filter(|e| {
+                e.resolution == Resolution::Builtin && !targeted.contains(e.callsite_id.as_str())
+            })
+            .map(|e| Box::from(e.callsite_id.as_str()))
+            .collect();
+        Self {
+            platform,
+            by_build,
+            of_several,
+            chosen,
+        }
+    }
+
+    /// ENG-1243: the caller and the overloads of each such call, in every app: a cross-app model keeps
+    /// no edge of a call in dependency code.
+    pub fn chosen(&self) -> Vec<(&str, Vec<&str>)> {
+        (self.chosen.iter())
+            .map(|(from, ids)| (&**from, ids.iter().map(|id| &**id).collect()))
+            .collect()
     }
 
     /// Whether `site` (a call site id) is a platform method.
     pub fn contains(&self, site: &str) -> bool {
-        self.0.contains(site)
+        self.platform.contains(site)
     }
 
-    /// The sites, sorted (a model fingerprint's view).
-    pub fn sorted(&self) -> Vec<&str> {
-        let mut v: Vec<&str> = self.0.iter().map(|s| &**s).collect();
-        v.sort_unstable();
-        v
+    /// ENG-1243: whether the build chooses the overload that the call `site` runs. Such a site is not
+    /// decided, also when another edge gives it a certain target: an interface call runs one implementer
+    /// or the other.
+    pub fn build_chooses(&self, site: &str) -> bool {
+        self.by_build.contains(site)
     }
+
+    /// ENG-1243: whether such a call may run `routine` (an internal routine id): then it has a caller
+    /// that no edge names.
+    pub fn may_run_by_build(&self, routine: &str) -> bool {
+        self.of_several.contains(routine)
+    }
+
+    /// The platform sites, the ones of [`Self::build_chooses`] and the routines of
+    /// [`Self::may_run_by_build`], each sorted (a model fingerprint's view).
+    pub fn sorted(&self) -> [Vec<&str>; 3] {
+        [&self.platform, &self.by_build, &self.of_several].map(|sites| {
+            let mut v: Vec<&str> = sites.iter().map(|s| &**s).collect();
+            v.sort_unstable();
+            v
+        })
+    }
+}
+
+/// ENG-1243: for each routine, those it runs in some build only, at any depth: up from the calls whose
+/// overload the build chooses. `chosen` is the caller and the overloads of each such call, `callers` the
+/// callers of a routine by the calls that are certain. What such an overload runs in every build is not
+/// listed again.
+pub fn runs_by_build<'a>(
+    chosen: &[(&'a str, Vec<&'a str>)],
+    callers: impl Fn(&str) -> Vec<&'a str>,
+) -> HashMap<&'a str, HashSet<&'a str>> {
+    let mut out: HashMap<&str, HashSet<&str>> = HashMap::new();
+    // What an overload runs in some build only, its possible callers run too.
+    let mut possible: HashMap<&str, Vec<&str>> = HashMap::new();
+    for (from, ids) in chosen {
+        for id in ids {
+            possible.entry(id).or_default().push(from);
+        }
+    }
+    for (from, ids) in chosen {
+        let mut seen: HashSet<&str> = HashSet::new();
+        let mut stack = vec![*from];
+        while let Some(routine) = stack.pop() {
+            if seen.insert(routine) {
+                out.entry(routine).or_default().extend(ids);
+                stack.extend(callers(routine));
+                stack.extend(possible.get(routine).into_iter().flatten());
+            }
+        }
+    }
+    out
 }
 
 /// What a background start starts (`StartSession`, `Session.StartSession`,
@@ -1192,6 +1289,7 @@ mod coverage_tests {
             SiteEdge::Edge(e) => e.one().unwrap_or_default().to_string(),
             SiteEdge::None => "none".into(),
             SiteEdge::NotKept => "not kept".into(),
+            SiteEdge::ByBuild => "by build".into(),
         }
     }
 

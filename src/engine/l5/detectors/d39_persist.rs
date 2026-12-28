@@ -248,6 +248,13 @@ impl<'c> Proofs<'c> {
         }
     }
 
+    /// ENG-1243: the build chooses the overload that `cs` runs. It may save the record it takes, or make no
+    /// dirt, so it proves both: a finding that needs the opposite is not certain.
+    fn build_chooses(&self, cs: &PCallSite) -> bool {
+        let calls = self.ctx.site_edges.calls();
+        calls.platform_sites.build_chooses(&cs.id)
+    }
+
     /// A call with no target that the resolver did not flag as unresolved: a
     /// platform builtin. ENG-835: where the model does not keep `routine`'s calls (dependency
     /// code), "no edge" is no fact; the resolver's platform sites (both halves of the split)
@@ -256,7 +263,7 @@ impl<'c> Proofs<'c> {
         use crate::engine::l5::detector_context::SiteEdge;
         match self.ctx.site_edges.get(routine, cs) {
             SiteEdge::NotKept => self.ctx.site_edges.calls().platform_sites.contains(&cs.id),
-            SiteEdge::Edge(_) => false,
+            SiteEdge::Edge(_) | SiteEdge::ByBuild => false,
             SiteEdge::None => !self
                 .ctx
                 .own_uncertainty_edges(&routine.id)
@@ -308,6 +315,9 @@ impl<'c> Proofs<'c> {
         let bare_rec = bare_on_rec(routine, cs, var_lc);
         if !on_receiver && args.is_empty() && !bare_rec && !global {
             return VarEffect::None;
+        }
+        if (on_receiver || bare_rec || !args.is_empty()) && self.build_chooses(cs) {
+            return VarEffect::Persists;
         }
         let Some(callee) = self.certain_callee(routine, cs) else {
             // A builtin record method (`Job.TableCaption()`) or a builtin not
@@ -438,7 +448,7 @@ impl<'c> Proofs<'c> {
     ) -> bool {
         let (on_receiver, args) = record_args(cs, var_lc, None);
         let bare_rec = bare_on_rec(routine, cs, var_lc);
-        if !on_receiver && args.is_empty() && !bare_rec {
+        if !on_receiver && args.is_empty() && !bare_rec || self.build_chooses(cs) {
             return true;
         }
         let Some(callee) = self.certain_callee(routine, cs) else {

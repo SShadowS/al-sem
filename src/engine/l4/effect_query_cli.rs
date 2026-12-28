@@ -145,7 +145,9 @@ use crate::program::resolve::full::LoadedDependencies;
 /// (`reason`).
 /// 3.16.0 (ENG-78, additive): `payload.variesByBuild` in an effects answer: where in the cone an
 /// `#if` stands inside a statement, only when one does.
-const QUERY_SCHEMA_VERSION: &str = "3.16.0";
+/// 3.17.0 (ENG-1243, additive): `up.possibleCallers[]` in a touches answer: the routines that reach
+/// this one only by a call whose overload depends on the build; only when there is one.
+const QUERY_SCHEMA_VERSION: &str = "3.17.0";
 
 /// Which direction(s) a `query touches` run reports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -4999,6 +5001,40 @@ fn gap_kinds(undecided: &[(&CallerTouch<'_>, Vec<&'static str>)]) -> String {
     kinds.join(", ")
 }
 
+/// ENG-1243: the routines that reach `r` only past a call whose overload depends on the build, in model
+/// order. The solve graph has no edge for such a call, so its callers would be missing in silence. A call
+/// that dependency code makes is left to the list of the ways through it, which has its possible hops.
+fn possible_callers(cx: &TouchCx<'_, '_>, r: SolveIx) -> Vec<SolveIx> {
+    let query = cx.query;
+    let mut by_build: HashMap<&str, Vec<&str>> = HashMap::new();
+    let kept: HashSet<&str> = (cx.resolved.calls.kept_edges().iter())
+        .map(|e| e.from.as_str())
+        .collect();
+    for (from, ids) in cx.resolved.calls.platform_sites.chosen() {
+        for id in ids.into_iter().filter(|_| kept.contains(from)) {
+            by_build.entry(id).or_default().push(from);
+        }
+    }
+    if by_build.is_empty() {
+        return Vec::new();
+    }
+    let and_callers = |r| std::iter::once(r).chain(query.ancestors(r).into_iter().map(|(_, a)| a));
+    let certain: HashSet<SolveIx> = and_callers(r).collect();
+    let mut open: Vec<SolveIx> = certain.iter().copied().collect();
+    let mut possible = BTreeSet::new();
+    while let Some(to) = open.pop() {
+        let from = by_build.get(query.bundle().routine_id(to));
+        for x in (from.into_iter().flatten()).filter_map(|f| query.routine_ix(f)) {
+            for a in and_callers(x) {
+                if !certain.contains(&a) && possible.insert(a) {
+                    open.push(a);
+                }
+            }
+        }
+    }
+    possible.into_iter().collect()
+}
+
 /// The solve graph's half of `up`: every transitive caller probed ("has a summary row?", then
 /// "touches?"). When the routine touches the table itself (the trivial case)
 /// no caller witness is built: one counted line. Otherwise each touching
@@ -5161,8 +5197,27 @@ fn render_touches_up_solve(
                 .into(),
         );
     }
+    let possible = possible_callers(cx, rix);
+    if !possible.is_empty() {
+        let list = (possible.iter()).map(|&c| json!({"routine": cx.routine_json(c)}));
+        up.insert("possibleCallers".into(), list.collect::<Vec<_>>().into());
+    }
     payload.insert("up".into(), Value::Object(up));
     human.push_str(UP_RELATION_LINE);
+    if !possible.is_empty() {
+        let n = fold_len(possible.len(), 3, all || list_callers);
+        let mut names: Vec<String> = (possible[..n].iter())
+            .map(|&c| cx.routine_label(c))
+            .collect();
+        if n < possible.len() {
+            names.push(format!("… +{}", possible.len() - n));
+        }
+        human.push_str(&format!(
+            "  up, possible: {} may call it, by a call whose overload depends on the build: {}\n",
+            plural(possible.len(), "routine", "routines"),
+            names.join(", ")
+        ));
+    }
 
     let names = |list: &[&CallerTouch<'_>]| -> String {
         let n = fold_len(list.len(), 3, all || list_callers);
@@ -5200,7 +5255,11 @@ fn render_touches_up_solve(
             .routines
             .iter()
             .any(|r| r.id == internal && cx.resolved.may_have_unseen_caller(r));
-        human.push_str(if unseen {
+        human.push_str(if !possible.is_empty() && unseen {
+            "  up: no certain transitive callers; one the call graph does not show may call it\n"
+        } else if !possible.is_empty() {
+            "  up: no certain transitive callers\n"
+        } else if unseen {
             "  up: no transitive callers shown; one the call graph does not show may call it\n"
         } else {
             "  up: no transitive callers\n"

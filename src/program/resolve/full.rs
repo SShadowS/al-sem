@@ -544,7 +544,8 @@ pub enum PlatformVerdict {
     /// Anything else: no route, several, an `Unresolved` one, a `Catalog` route after a
     /// scope that could not be searched (a `with`, an unresolved base, a table not
     /// found), or a receiver name whose scope could not be searched. ENG-382: the site's
-    /// edge is one `Unresolved(BindingUndecided)` route (unknown code); the platform reading
+    /// edge is one `Unresolved(BindingUndecided)` route (unknown code), or the own procedures
+    /// of which the build picks one (ENG-1243); the platform reading
     /// is only a candidate ([`RareSiteFacts::candidates`]).
     Undecided,
 }
@@ -4930,7 +4931,8 @@ pub(crate) fn resolve_file_obligations(
                 }
                 // ENG-382 (design §3.1): an undecided site is the platform call or an unknown
                 // user procedure, so its edge is one unresolved call, the platform reading
-                // only a candidate: no `Builtin` or run route, no start, no platform facts.
+                // only a candidate: no `Builtin` or run route, no start, no platform facts (one
+                // exception below).
                 let undecided = bare_verdict == Some(PlatformVerdict::Undecided)
                     || member_verdict == Some(PlatformVerdict::Undecided);
                 let (kind, shape, completeness, routes, finding) = if undecided {
@@ -4948,13 +4950,20 @@ pub(crate) fn resolve_file_obligations(
                         surface,
                     );
                     table_events.clear();
-                    (
-                        EdgeKind::Call,
-                        DispatchShape::Exact,
-                        completeness_for_shape(DispatchShape::Exact),
-                        vec![unknown_route(UnknownReason::BindingUndecided)],
-                        None,
-                    )
+                    if shape == DispatchShape::OverloadByBuild {
+                        // ENG-1243: own procedures of which the build picks one stay on the edge: whoever
+                        // follows calls must see what they do. Where a build has none of them, the
+                        // platform's route stays beside them; each route is one of some builds.
+                        (kind, shape, completeness, routes, finding)
+                    } else {
+                        (
+                            EdgeKind::Call,
+                            DispatchShape::Exact,
+                            completeness_for_shape(DispatchShape::Exact),
+                            vec![unknown_route(UnknownReason::BindingUndecided)],
+                            None,
+                        )
+                    }
                 } else {
                     (kind, shape, completeness, routes, finding)
                 };
@@ -5531,7 +5540,8 @@ fn member_site_verdict(
 }
 
 /// ENG-382 (design §3.1): the site facts of an undecided site, whose edge is one
-/// `Unresolved(BindingUndecided)` route. `routes` are the ones the site resolved to before.
+/// `Unresolved(BindingUndecided)` route (ENG-1243: or keeps its own, when the build picks one of several
+/// own procedures). `routes` are the ones the site resolved to before.
 /// The platform reading leaves the facts ([`SiteFacts::drop_platform_reading`]) and becomes
 /// candidates, with each known user route. Open bounds: the procedure NAME (a user procedure
 /// of that name may run) and, when the platform reading runs or starts an object, a run of
