@@ -229,6 +229,55 @@ fn the_nearest_tested_caller_says_what_is_only_possible() {
     assert!(human.text.contains(want), "{}", human.text);
 }
 
+/// Two callers up are tested. The farther one is named when only a possible call gives the nearer one,
+/// on the way up to it or on the way of its test.
+#[test]
+fn a_known_tested_caller_goes_before_a_nearer_possible_one() {
+    const FARTHER: &str = "p:Codeunit:3#cc";
+    for (up_possible, test_possible, want) in [
+        (false, false, "Codeunit B::C"),
+        (true, false, "Codeunit D::E"),
+        (false, true, "Codeunit D::E"),
+    ] {
+        let mut up = up_doc();
+        let nearer = &mut up["roots"][0]["nearestAncestors"];
+        if up_possible {
+            nearer[0]["possible"] = json!(true);
+        }
+        let farther = json!({"stableId": FARTHER, "display": "Codeunit D::E", "hops": 4});
+        nearer.as_array_mut().unwrap().push(farther);
+        let probe = |id: &str| {
+            json!({"stableId": id, "status": "reached", "nearest": "Codeunit T::X",
+                   "nearestTier": "local", "nearestHops": 2})
+        };
+        let mut probes = vec![probe(CALLER), probe(FARTHER)];
+        if test_possible {
+            probes[0]["nearestPossible"] = json!(true);
+        }
+        let mut parts = [
+            main_doc(),
+            up,
+            select("not-in-projection", vec![]),
+            select("not-in-projection", probes),
+        ]
+        .into_iter();
+        let mut run =
+            |_: Target<'_>, _: Vec<String>| Ok(parts.next().expect("one answer per part"));
+        let compared = super::super::compare::Comparison {
+            source: "routines",
+            ..Default::default()
+        };
+        let opts = RenderOpts {
+            json: true,
+            ..RenderOpts::default()
+        };
+        let text = orchestrate(&req(), compared, opts, &mut run, None).unwrap();
+        let v: Value = serde_json::from_str(&text.text).unwrap();
+        let n = &v["roots"][0]["tests"]["nearestTestedCaller"];
+        assert_eq!(n["display"], want, "{v:#}");
+    }
+}
+
 /// Two test apps reach that caller: the shorter way is told, whichever app was asked first.
 #[test]
 fn the_nearest_tested_caller_is_the_best_of_two_test_apps() {

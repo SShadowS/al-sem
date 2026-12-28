@@ -1543,6 +1543,56 @@ mod tests {
         assert_eq!(of_sure, of_maybe + 3);
     }
 
+    /// ENG-1222: a changed routine's `possible` counts a test only when no known way in its tier leads
+    /// there: `Maybe` and `Both` may call `P` itself, and `Both` calls it over `H` too.
+    #[test]
+    fn a_test_with_a_longer_known_way_is_not_only_possible() {
+        use crate::program::resolve::edge::{DispatchShape, EdgeKind, OpenBound};
+        use crate::program::resolve::full::{RareSiteFacts, SiteFacts};
+        let mut w = World::default();
+        let a = w.app("A");
+        let cu = w.obj(a, ObjectKind::Codeunit, 1, "Cu", TrustTier::Workspace);
+        let tests = w.obj(a, ObjectKind::Codeunit, 2, "Tests", TrustTier::Workspace);
+        let [p, h] = ["P", "H"].map(|n| w.rtn(&cu, n));
+        let [maybe, both] = ["Maybe", "Both"].map(|n| w.rtn(&tests, n));
+        for (line, t) in [(1, &maybe), (2, &both)] {
+            let facts = RoutineFacts {
+                test: true,
+                ..Default::default()
+            };
+            w.facts.routines.insert(t.clone(), facts);
+            let site = w.edge(t, EdgeKind::Call, DispatchShape::Exact, vec![], line);
+            let hub = OpenBound::Name {
+                name_lc: "p".into(),
+                arity: 0,
+            };
+            let rare = RareSiteFacts {
+                open: vec![hub, OpenBound::Own(p.clone())],
+                ..Default::default()
+            };
+            w.site_facts.insert(site, SiteFacts::from(rare));
+        }
+        w.call(&both, &h, 3);
+        w.call(&h, &p, 4);
+        let g = sited_of(&w, a, &[]);
+        let v = select_mapped(
+            &g,
+            &SelectArgs {
+                roots: &["p".to_string()],
+                universe_key: "u",
+                test_app_id: "t",
+                production_app_id: "A-guid",
+                production_stamp: None,
+                declared: &[],
+                probes: &[],
+            },
+            &[vec![g.routine_node(&p).expect("a node")]],
+        );
+        let count = &v["roots"][0]["tests"];
+        assert_eq!(count["local"], 2, "{v:#}");
+        assert_eq!(count["possible"], 1, "{v:#}");
+    }
+
     /// Output validation r3 T1: a test reaches a changed routine by `code`
     /// when ANY of its paths is code, with that path's hops; `UI navigation`
     /// only when every path opens a page. Hand-stated program: `Both` opens

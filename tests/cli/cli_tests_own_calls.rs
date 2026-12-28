@@ -657,6 +657,14 @@ codeunit 50168 "V Calls"
     local procedure KeepStep() var T: Record "V Table"; begin T.Insert(); Commit(); KeepAsked(); end;
     local procedure KeepAsked() begin end;
 
+    // A write, then a call that may commit it, or that does nothing.
+    procedure Ends() var R: Record "Gone Table"; T: Record "V Table"; begin T.Insert(); with R do EndsStep(); EndsAsked(); end;
+    local procedure EndsStep() begin Commit(); end;
+    local procedure EndsAsked() begin end;
+    procedure Stays() var R: Record "Gone Table"; T: Record "V Table"; begin T.Insert(); with R do StaysStep(); StaysAsked(); end;
+    local procedure StaysStep() begin end;
+    local procedure StaysAsked() begin end;
+
     [ErrorBehavior(ErrorBehavior::Collect)]
     procedure Collect() begin CollectMiddle(); end;
     local procedure CollectMiddle() var R: Record "Gone Table"; begin with R do CollectStep(); end;
@@ -709,6 +717,21 @@ fn prove_takes_such_a_call_for_no_known_one() {
                 "unknown",
                 "no",
                 collect,
+            ),
+            // The caller's own write is no firm witness: the call after it may commit.
+            (
+                "V Calls::EndsAsked",
+                "callers-have-pending-writes",
+                "unknown",
+                "unknown",
+                "a call before the site is not resolved",
+            ),
+            (
+                "V Calls::StaysAsked",
+                "callers-have-pending-writes",
+                "yes",
+                "unknown",
+                "a call before the site is not resolved",
             ),
             // Downwards: the call is the only way to the `Commit` and the write.
             ("V Calls::KeepMiddle", "may-commit", "yes", "unknown", ""),

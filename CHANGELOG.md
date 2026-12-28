@@ -440,8 +440,9 @@ end;
   tests "by UI navigation only", the nearest test, and which tests `--max-tests` keeps can change, also without
   `--tier all`. This adds no test to the full selection and takes none out of it.
 - With `--tier local`, a test that reaches the change over a page of its own app or of a source folder, and by calls only
-  through a dependency, counts as "UI navigation". This now also holds if that page may be read-only and the test opens a
-  page of a dependency too; such a test counted as "code".
+  through a dependency, counts as "UI navigation". This now also holds when that page may be read-only and the test
+  reaches the change over a second page too, be it through a dependency or over a call al-sem can't decide. Such a test
+  counted as "code" before.
 - In `alsem impact`, the nearest tested caller is now the best one over all test apps; it was the one of the first test
   app that had any. The nearest test of a routine is now one through dependency code before one over a hub, and in a very
   large program the search for a tested caller no longer ends at a test over a hub.
