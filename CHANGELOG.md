@@ -475,6 +475,12 @@ end;
 - On a made-up program, `alsem tests` with 4,000 selected tests went from about 7 seconds of processor time to half a
   second. With 40,000 it gave no answer within a minute and now takes about 5 seconds.
 
+### Fixed (ENG-1271: with `--max-tests`, `alsem tests` could name other tests each time)
+
+- When two apps that a test app needs each have a test codeunit of the same number with a test of the same name,
+  `alsem tests` and the JSON of `alsem impact` could list the two in another order each time. With `--max-tests`,
+  `alsem tests` could name other tests each time for the same question. The order is now fixed.
+
 ### Fixed (ENG-344: a wrong `no` in what a user's save on a page runs)
 
 - `alsem prove <routine> callers-have-pending-writes`, and the callers part of `alsem explain`, could say `no` for code

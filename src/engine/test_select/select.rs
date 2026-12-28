@@ -929,7 +929,8 @@ fn select_mapped_with(
     let mut scratch = WalkScratch::default();
     let mut sel = Sel::new(g, false);
     let stats = walk_multi(g, &walk_roots, &opts, &mut scratch, &mut sel);
-    // Ranked tests (tier, hops, codeunit number, name).
+    // Ranked tests (tier, hops, codeunit number, name, and the node: two apps can each have a test
+    // of the same number and name, ENG-1271).
     let mut tests: Vec<(NodeIx, Tier, u32, WalkState, usize)> = sel
         .tests
         .iter()
@@ -938,7 +939,7 @@ fn select_mapped_with(
             (n, s.tier, h, s, label_root[l as usize])
         })
         .collect();
-    let key = |n: NodeIx| (object_number(g, n).unwrap_or(i64::MAX), display(g, n));
+    let key = |n: NodeIx| (object_number(g, n).unwrap_or(i64::MAX), display(g, n), n);
     tests.sort_by_cached_key(|a| (a.1, a.2, key(a.0)));
     // The cone's hidden nodes, also those behind an undecided call: no tier lists what runs them
     // (ENG-1205).
