@@ -710,11 +710,7 @@ fn before_after_builds_each_side_against_its_own_grammar() {
     let g2 = crate::grammar_commit(&t.path("grammar"), "g2", "g2");
     crate::stamp_grammar(&t.path("repo"), &g2[..8], "g2");
     let c3 = t.commit_side("B", "untrusted in app X: 8");
-    let snap = |g: &str| {
-        t.path(&format!("cache/grammar/{}", &g[..12]))
-            .display()
-            .to_string()
-    };
+    let snap = |g: &str| t.path(&format!("cache/grammar/{g}")).display().to_string();
     // The clone's HEAD (g2) is neither side's grammar for the base.
     let (code, text) = t.run(&["--census", "--out", &t.out("o1"), &t.c1, &c3], &[]);
     assert_eq!(code, Some(0), "{text}");
