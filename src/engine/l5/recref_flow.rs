@@ -42,6 +42,7 @@
 use crate::engine::l4::summary_runner::event_publisher_param;
 use crate::engine::l5::snapshot::SnapshotGraphEdge;
 use crate::program::body::features::{PCFNNode, PCallSite, PCallee, PlatformBinding, TableCase};
+use crate::program::model::calls::CallTarget;
 use crate::program::model::recref_alias::{BindSite, RecRefBind, bind_sites};
 use crate::program::model::workspace::ModelParameter;
 use crate::program::model::workspace::{Model, ModelRoutine};
@@ -659,7 +660,12 @@ impl FlowSites {
                 DispatchKind::PlatformEvent | DispatchKind::TestHandler => continue,
                 _ => {}
             }
-            match e.to.as_deref().and_then(|to| rows_by_id.get(to)) {
+            let rows = match &e.target {
+                CallTarget::One(to) => rows_by_id.get(to.as_str()),
+                // An open site (below).
+                CallTarget::OneOf { .. } | CallTarget::NotKnown => None,
+            };
+            match rows {
                 Some(rows) => {
                     for &t in rows {
                         push(e.callsite_id.as_str(), t);
@@ -4621,7 +4627,7 @@ codeunit 50693 "PE Calls"
                 model.calls.kept_edges().iter().any(|e| {
                     e.dispatch_kind == DispatchKind::PlatformEvent
                         && e.callsite_id == site
-                        && e.to.as_deref() == Some(routines[sub].id.as_str())
+                        && e.one() == Some(routines[sub].id.as_str())
                 }),
                 "precondition: {site} raises {subscriber}'s event at its site"
             );

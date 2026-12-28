@@ -887,7 +887,8 @@ fn dispatch_shape_str(s: DispatchShape) -> &'static str {
         DispatchShape::Polymorphic => "polymorphic",
         DispatchShape::Multicast => "multicast",
         DispatchShape::DynamicOpen => "dynamic_open",
-        DispatchShape::AmbiguousOverload => "ambiguous_overload",
+        // ENG-1243: the routes' `some_builds` says that the build chooses.
+        DispatchShape::AmbiguousOverload | DispatchShape::OverloadByBuild => "ambiguous_overload",
     }
 }
 
@@ -1181,6 +1182,7 @@ mod tests {
             return_type_id: None,
             abi_overload_collapsed: false,
             source_overload_aliased: false,
+            returns_vary: false,
             preproc_context: Box::default(),
             source_unit: None,
             abi_params: AbiParams::Missing,

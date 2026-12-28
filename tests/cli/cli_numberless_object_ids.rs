@@ -30,6 +30,7 @@ use std::path::Path;
 
 use al_sem::engine::deps::projection::project_abi_to_index;
 use al_sem::engine::deps::symbol_reference::parse_symbol_reference;
+use al_sem::program::model::calls::CallTarget;
 use al_sem::program::model::model_object_id;
 
 const GUID: &str = "83830000-0000-0000-0000-000000000083";
@@ -442,7 +443,7 @@ fn codeunits_without_a_parsed_number_get_distinct_ids() {
     assert!(
         edges
             .iter()
-            .any(|e| e.to.as_deref() == Some(run_a.id.as_str())),
+            .any(|e| e.target == CallTarget::One(run_a.id.clone())),
         "the dispatch reaches CU A's Run: {edges:#?}"
     );
     let meta = edges

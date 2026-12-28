@@ -115,7 +115,7 @@ use crate::program::node_extract::{
 use crate::program::resolve::edge::{BuiltinId, RouteTarget};
 use crate::program::resolve::extract::WithState;
 use crate::program::resolve::framework_returns::{
-    framework_return_kind, record_builtin_return_kind,
+    framework_return_kind, record_builtin_return_keyword, record_builtin_return_kind,
 };
 use crate::program::resolve::index::ObjectRefResolution;
 use crate::program::resolve::reads::{GraphReads, IndexReads, SurfaceReads};
@@ -125,8 +125,9 @@ use crate::program::resolve::receiver::{
     infer_implicit_rec, object_by_id, parsed_type_to_receiver, unquote_identifier,
 };
 use crate::program::resolve::resolver::{
-    extension_app_seen, object_access_visible_from, resolve_bare_in_routine, resolve_member,
-    routine_node_for_type_query,
+    extension_app_seen, may_be_absent, object_access_visible_from, resolve_bare_in_routine,
+    resolve_member_with_args, result_varies_by_build, routine_node_for_type_query,
+    same_result_in_every_build,
 };
 use crate::program::sig_fp::normalize_type_text;
 
@@ -181,6 +182,9 @@ pub(crate) enum CanonicalArgType {
         dims: String,
         elem: Box<CanonicalArgType>,
     },
+    /// ENG-1243: a call's result whose type depends on the build ([`result_varies_by_build`]). Only an
+    /// argument has it, never a parameter.
+    VariesByBuild,
 }
 
 /// The shape of a declared type text's `array[..] of <element>` prefix.
@@ -727,7 +731,7 @@ fn literal_canonical(lit: &Literal) -> Option<(CanonicalArgType, LiteralKind)> {
 /// Per-call-site-argument-position dispatch info (I7: NOT a bare
 /// `Option<String>` — canonical semantic type, literal origin, var-passable
 /// flag, all threaded so the pick can apply the full hardened rule set).
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct ArgDispatchInfo {
     /// The argument's canonical semantic type, when this increment can
     /// positively type it — `None` (untyped) for any expression shape the
@@ -760,6 +764,31 @@ impl ArgDispatchInfo {
             literal_kind: None,
             var_passable: false,
         }
+    }
+
+    /// A call's result of the base type `keyword`.
+    fn of_result(keyword: &'static str) -> Self {
+        ArgDispatchInfo {
+            canonical: Some(CanonicalArgType::Base(keyword.to_string())),
+            exact_text: Some(keyword.to_string()),
+            ..Self::untyped()
+        }
+    }
+
+    fn of_some_builds() -> Self {
+        ArgDispatchInfo {
+            canonical: Some(CanonicalArgType::VariesByBuild),
+            ..Self::untyped()
+        }
+    }
+
+    pub(crate) fn varies_by_build(&self) -> bool {
+        self.canonical == Some(CanonicalArgType::VariesByBuild)
+    }
+
+    /// The one type the argument has in every build: what the pick compares.
+    fn sure_type(&self) -> Option<&CanonicalArgType> {
+        self.canonical.as_ref().filter(|_| !self.varies_by_build())
     }
 }
 
@@ -1119,11 +1148,11 @@ fn type_one_arg(
             Some((canonical, kind)) => {
                 let text = match &canonical {
                     CanonicalArgType::Base(s) => s.clone(),
-                    // `literal_canonical` never produces `Object(..)`/`Generic(..)`/
-                    // `Array(..)`.
+                    // `literal_canonical` never produces another.
                     CanonicalArgType::Object(_)
                     | CanonicalArgType::Generic { .. }
-                    | CanonicalArgType::Array { .. } => {
+                    | CanonicalArgType::Array { .. }
+                    | CanonicalArgType::VariesByBuild => {
                         unreachable!("literal_canonical only ever returns CanonicalArgType::Base")
                     }
                 };
@@ -1623,6 +1652,11 @@ fn type_call_result_arg_bare(
         surface,
         with_state,
     );
+    let build = file.ir.preproc_context(function);
+    if result_varies_by_build(&routes, &fname_lc, build, from, graph, index) {
+        return same_result_in_every_build(&routes, &fname_lc, inner_arity, graph)
+            .map_or_else(ArgDispatchInfo::of_some_builds, ArgDispatchInfo::of_result);
+    }
     let [route] = routes.as_slice() else {
         return ArgDispatchInfo::untyped();
     };
@@ -1657,7 +1691,7 @@ fn type_call_result_arg_bare(
 ///    SAME `caller_scope_symbol` lookup the plain `Member` arm uses —
 ///    deliberately NOT the implicit-Rec fallback (same rationale as that
 ///    arm: an implicit `Rec` with no declared var in scope declines here).
-/// 4. **`resolve_member` SINGLE-route query**: `base_receiver.Method()`'s
+/// 4. **SINGLE-route query (`resolve_member_with_args`)**: `base_receiver.Method()`'s
 ///    resolved route set must be EXACTLY one route (an interface fan-out or
 ///    a genuine same-object overload ambiguity — >1 routes — declines,
 ///    never a guessed pick); a `RouteTarget::Unresolved`/`Builtin` target
@@ -1848,7 +1882,8 @@ fn type_call_result_arg_member(
     ) {
         return call_result_arg_from_routine_node(node, from, graph, index);
     }
-    let (_shape, routes) = resolve_member(
+    let build = file.ir.preproc_context(base_expr);
+    let (_shape, routes) = resolve_member_with_args(
         &base_receiver,
         &member_lc,
         inner_arity,
@@ -1856,7 +1891,13 @@ fn type_call_result_arg_member(
         graph,
         index,
         surface,
+        &[],
+        build,
     );
+    if result_varies_by_build(&routes, &member_lc, build, from, graph, index) {
+        return same_result_in_every_build(&routes, &member_lc, inner_arity, graph)
+            .map_or_else(ArgDispatchInfo::of_some_builds, ArgDispatchInfo::of_result);
+    }
     let route = match routes.as_slice() {
         [route] => route,
         // Same-arity overloads that all return the same type: the call is
@@ -1865,7 +1906,7 @@ fn type_call_result_arg_member(
         // …)`, `GetContentLength` being `(var InStream)` / `(Text)`, both
         // Integer, over `(…; InStream; …)` / `(…; Integer; …)` stayed ambiguous.
         [_, _, ..] => {
-            let mut typed = routes.iter().map(|r| {
+            let typed = routes.iter().map(|r| {
                 if !matches!(
                     r.target,
                     RouteTarget::Routine(_) | RouteTarget::AbiSymbol { .. }
@@ -1876,16 +1917,25 @@ fn type_call_result_arg_member(
                     .map(|n| call_result_arg_from_routine_node(n, from, graph, index))
                     .filter(|a| a.canonical.is_some())
             });
-            let Some(Some(first)) = typed.next() else {
+            let typed: Option<Vec<ArgDispatchInfo>> = typed.collect();
+            let Some([first, rest @ ..]) = typed.as_deref() else {
                 return ArgDispatchInfo::untyped();
             };
-            let agree = typed.all(|a| {
-                a.as_ref().is_some_and(|a| {
-                    a.canonical == first.canonical && a.exact_text == first.exact_text
-                })
-            });
-            return if agree {
-                first
+            let agree = |a: &ArgDispatchInfo| {
+                a.canonical == first.canonical && a.exact_text == first.exact_text
+            };
+            // ENG-1243: they disagree, and a build that lacks one leaves the call to another.
+            let varies = || {
+                typed.iter().flatten().any(ArgDispatchInfo::varies_by_build)
+                    || routes.iter().any(|r| {
+                        matches!(&r.target, RouteTarget::Routine(rid)
+                            if may_be_absent(&[rid], build, from, graph, index))
+                    })
+            };
+            return if rest.iter().all(agree) {
+                first.clone()
+            } else if varies() {
+                ArgDispatchInfo::of_some_builds()
             } else {
                 ArgDispatchInfo::untyped()
             };
@@ -1940,29 +1990,8 @@ fn type_call_result_arg_member(
     if matches!(route.target, RouteTarget::Builtin(_))
         && matches!(base_receiver, ReceiverType::Record { .. })
     {
-        // `Count`/`CountApprox` and `FieldNo` return an Integer (MS Learn,
-        // methods-auto/record), which the table's generic `Scalar` does not
-        // say: Base Application's `AddAllowedTable(Database::"…",
-        // Log.FieldNo(SystemCreatedAt))` over `(Integer, Integer)` /
-        // `(Integer, JsonArray)` stayed ambiguous.
-        let integer = matches!(
-            (member_lc.as_str(), inner_arity),
-            ("count" | "countapprox", 0) | ("fieldno", 1)
-        );
-        let keyword = match record_builtin_return_kind(&member_lc, true, inner_arity) {
-            _ if integer => "integer",
-            Some(FrameworkKind::RecordId) => "recordid",
-            Some(FrameworkKind::Guid) => "guid",
-            Some(FrameworkKind::DateTime) => "datetime",
-            Some(FrameworkKind::Text) => "text",
-            _ => return ArgDispatchInfo::untyped(),
-        };
-        return ArgDispatchInfo {
-            canonical: Some(CanonicalArgType::Base(keyword.to_string())),
-            exact_text: Some(keyword.to_string()),
-            literal_kind: None,
-            var_passable: false,
-        };
+        return record_builtin_return_keyword(&member_lc, inner_arity)
+            .map_or_else(ArgDispatchInfo::untyped, ArgDispatchInfo::of_result);
     }
     if matches!(
         route.target,
@@ -2006,7 +2035,12 @@ fn call_result_arg_from_routine_node(
         return ArgDispatchInfo::untyped();
     }
     let Some(ty_text) = node.return_type.as_deref() else {
-        return ArgDispatchInfo::untyped();
+        // ENG-1243: its `#if` copies return different types.
+        return if node.returns_vary {
+            ArgDispatchInfo::of_some_builds()
+        } else {
+            ArgDispatchInfo::untyped()
+        };
     };
     // ENG-152: an interface return type binds in the callee's app, as the
     // receiver path's `declared_in` does.
@@ -2400,7 +2434,7 @@ fn literal_forbidden_families(kind: LiteralKind) -> &'static [&'static str] {
 /// closer C5), plus (S9.5c) the length fit of a by-value `Text`/`Code`
 /// parameter ([`length_fits`]).
 fn position_exact_match(arg: &ArgDispatchInfo, param: &ParamDispatchInfo) -> bool {
-    let Some(arg_canonical) = &arg.canonical else {
+    let Some(arg_canonical) = arg.sure_type() else {
         return false;
     };
     if arg_canonical != &param.canonical {
@@ -2467,7 +2501,7 @@ fn position_provably_incompatible(
     param: &ParamDispatchInfo,
     is_a: IsA<'_>,
 ) -> bool {
-    let Some(arg_canonical) = &arg.canonical else {
+    let Some(arg_canonical) = arg.sure_type() else {
         return false;
     };
     // A by-value `Variant` parameter takes any argument (S9.5c probe: InStream,
@@ -2547,7 +2581,7 @@ fn position_provably_incompatible(
             CanonicalArgType::Base(b) => !DOTNET_CONVERTIBLE.contains(&b.as_str()),
             CanonicalArgType::Object(id) => id.kind != ObjectKind::Enum,
             CanonicalArgType::Generic { .. } => true,
-            CanonicalArgType::Array { .. } => false,
+            CanonicalArgType::Array { .. } | CanonicalArgType::VariesByBuild => false,
         };
     }
     if arg_canonical != &param.canonical {
@@ -2727,7 +2761,7 @@ pub(crate) fn exactly_the_type(arg: &ArgDispatchInfo, param: &ParamDispatchInfo)
             ObjectKind::Table | ObjectKind::Codeunit | ObjectKind::Enum | ObjectKind::Interface
         ),
         CanonicalArgType::Generic { base, .. } => matches!(base.as_str(), "list" | "dictionary"),
-        CanonicalArgType::Array { .. } => false,
+        CanonicalArgType::Array { .. } | CanonicalArgType::VariesByBuild => false,
     };
     listed
         && arg.canonical.as_ref() == Some(&param.canonical)
@@ -2821,7 +2855,9 @@ pub(crate) fn pick_candidate_with(
     // XmlRootNode)` (an untyped DotNet member first) over `(DotNet XmlNode; …;
     // var DotNet XmlNode)` / `(XmlNode; …; var XmlNode)`: the third argument
     // rules out the second.
-    let untyped = discriminating.iter().any(|&p| args[p].canonical.is_none());
+    let untyped = discriminating
+        .iter()
+        .any(|&p| args[p].sure_type().is_none());
     for &pos in &discriminating {
         // `Any` wildcard gate: no compiler-proven precedence for `Any`.
         // `Variant` is handled after this loop (S9.0e, proven below).
@@ -5235,6 +5271,7 @@ codeunit 50100 "C"
             return_type_id: None,
             abi_overload_collapsed: false,
             source_overload_aliased: false,
+            returns_vary: false,
             preproc_context: Box::default(),
             source_unit: None,
             abi_params: AbiParams::Missing,
@@ -5486,6 +5523,7 @@ codeunit 50700 "Caller"
             return_type_id: None,
             abi_overload_collapsed: false,
             source_overload_aliased: false,
+            returns_vary: false,
             preproc_context: Box::default(),
             source_unit: None,
             abi_params,

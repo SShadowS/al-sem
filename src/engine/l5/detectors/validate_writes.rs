@@ -28,7 +28,7 @@ use crate::engine::l5::detectors::{
 };
 use crate::engine::l5::finding::EvidenceStep;
 use crate::program::body::features::{PAnchor, PCallSite, PCallee};
-use crate::program::model::calls::{CallEdge, UnknownReason};
+use crate::program::model::calls::{CallEdge, CallTarget, UnknownReason};
 use crate::program::model::taxonomy::{DispatchKind, Resolution};
 use crate::program::model::workspace::{Model, ModelRoutine};
 
@@ -122,11 +122,12 @@ impl RecordPersists {
                 let edge = ctx.site_edges.get(r, cs).edge();
                 let callees: Vec<&ModelRoutine> = match (edge, &cs.callee) {
                     (Some(e), _) if e.resolution == Resolution::Resolved => {
-                        e.to.as_deref()
-                            .and_then(|to| ctx.routine_by_id.get(to).copied())
-                            .filter(|c| usable(c))
-                            .into_iter()
-                            .collect()
+                        let callee = match &e.target {
+                            CallTarget::One(to) => ctx.routine_by_id.get(to.as_str()).copied(),
+                            // `SiteEdges` holds edges with one target only.
+                            CallTarget::OneOf { .. } | CallTarget::NotKnown => None,
+                        };
+                        callee.filter(|c| usable(c)).into_iter().collect()
                     }
                     // ENG-508 (orchestrator ruling, after ENG-595): a bare call under `with` whose name the
                     // calling object declares is left unresolved (`WithScopeGuard`: AL binds the name to the
@@ -353,10 +354,13 @@ pub(super) fn routes_by_op<'m>(
         if matches!(
             e.dispatch_kind,
             DispatchKind::ImplicitTrigger | DispatchKind::TableEvent
-        ) && e.to.is_some()
-            && wanted.contains(e.operation_id.as_str())
+        ) && wanted.contains(e.operation_id.as_str())
         {
-            out.entry(e.operation_id.as_str()).or_default().push(e);
+            match &e.target {
+                CallTarget::One(_) => out.entry(e.operation_id.as_str()).or_default().push(e),
+                // A trigger's or subscriber's edge names the one it runs, or the table is not known.
+                CallTarget::OneOf { .. } | CallTarget::NotKnown => {}
+            }
         }
     }
     out
@@ -371,8 +375,11 @@ pub(super) fn validate_write_path(
     routes: &[&CallEdge],
 ) -> Option<Vec<EvidenceStep>> {
     let target = |e: &&CallEdge| {
-        let to = e.to.as_deref()?;
-        let t = *ctx.routine_by_id.get(to)?;
+        let t = match &e.target {
+            CallTarget::One(to) => *ctx.routine_by_id.get(to.as_str())?,
+            // Not among the routes (above).
+            CallTarget::OneOf { .. } | CallTarget::NotKnown => return None,
+        };
         let var = match e.dispatch_kind {
             DispatchKind::ImplicitTrigger => receiver_name_lc(t)?,
             _ => t

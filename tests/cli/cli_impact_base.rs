@@ -423,6 +423,63 @@ fn b4_a_deleted_routine_is_listed_with_its_base_callers() {
     );
 }
 
+/// ENG-1243: a deleted overload that the base called in some build only is not "called by 0 routines"
+/// and nothing more: the calls that may have run it are counted apart.
+///
+/// DISCRIMINATION: with `sites_by_build` left empty in `Names::new`, `possible` is missing in the
+/// `missing` form.
+#[test]
+fn a_deleted_overload_that_some_build_called_says_so() {
+    for (form, count) in [
+        ("every", "procedure Count(): Text begin end;"),
+        (
+            "missing",
+            "\n#if OLD\n    procedure Count(): Text begin end;\n#endif\n",
+        ),
+    ] {
+        let crate_table = format!(
+            "table 50802 \"FX Crate\" {{ fields {{ field(1; K; Integer) {{ }} }} {count} }}\n"
+        );
+        let r = repo(&format!(
+            "{crate_table}codeunit 50810 \"FX Core\"\n{{\n    procedure Caller()\n    var\n        C: \
+             Record \"FX Crate\";\n    begin\n        Gone(C.Count());\n    end;\n\n    procedure \
+             Gone(T: Text)\n    begin\n    end;\n\n    procedure Gone(N: Integer)\n    begin\n    \
+             end;\n}}\n"
+        ));
+        r.write(
+            "src/Core.al",
+            &format!(
+                "{crate_table}codeunit 50810 \"FX Core\"\n{{\n    procedure Caller()\n    begin\n    end;\n}}\n"
+            ),
+        );
+        let v = impact(&r, &[]);
+        let mut callers: Vec<(u64, u64)> = (v["deleted"].as_array().unwrap().iter())
+            .map(|d| &d["baseCallers"])
+            .map(|c| {
+                (
+                    c["count"].as_u64().unwrap(),
+                    c["possible"].as_u64().unwrap_or(0),
+                )
+            })
+            .collect();
+        callers.sort_unstable();
+        let right = match form {
+            "every" => [(0, 0), (1, 0)],
+            _ => [(0, 1), (0, 1)],
+        };
+        assert_eq!(callers, right, "{form}: {v:#}");
+        let p = r.dir.path().join("answer.json");
+        std::fs::write(&p, v.to_string()).unwrap();
+        let (text, ..) = crate::cli_impact::from_json(&p);
+        for said in [
+            "0 still called in the base, 2 more in some build only",
+            "called in the base by 0 routines; 1 call more may run it (the build decides which overload)",
+        ] {
+            assert_eq!(text.contains(said), form != "every", "{form}: {text}");
+        }
+    }
+}
+
 /// B-5: a parameter added to a routine pairs it with its base self by
 /// `renames.rs` (`signatureChanged`, pairing `signature`); two overloads
 /// changed at once stay unpaired: one deleted, one added, with the reason.

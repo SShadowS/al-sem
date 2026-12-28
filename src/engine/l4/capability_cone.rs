@@ -8815,7 +8815,7 @@ mod step4_tests {
         for (from, to) in [(&post, &on_dep_post), (&call_touch, &touch)] {
             assert!(
                 dep.iter()
-                    .any(|e| &e.from == from && e.to.as_deref() == Some(to.as_str())),
+                    .any(|e| &e.from == from && e.one() == Some(to.as_str())),
                 "precondition: the dependency half holds {from} -> {to}"
             );
         }
@@ -8983,7 +8983,7 @@ mod step4_tests {
         let dep = dependency_half(&ws);
         let to_less: Vec<&crate::program::model::calls::CallEdge> = dep
             .iter()
-            .filter(|e| e.from == dep_caller && e.to.is_none())
+            .filter(|e| e.from == dep_caller && e.one().is_none())
             .collect();
         assert!(
             to_less.len() == 2 && to_less[0].callsite_id != to_less[1].callsite_id,

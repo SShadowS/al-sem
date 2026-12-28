@@ -831,6 +831,7 @@ fn v5_yes_beats_unknown() {
 
 use al_sem::engine::l4::combined_graph::build_combined_graph;
 use al_sem::engine::l5::snapshot::compose_snapshot;
+use al_sem::program::model::calls::CallTarget;
 use al_sem::program::model::taxonomy::DispatchKind;
 use al_sem::program::model::workspace::Model;
 use al_sem::program::resolve::edge::{DispatchShape, SetCompleteness};
@@ -972,7 +973,7 @@ fn interface_site(m: &Model, object: &str, routine: &str) -> Site {
         candidates: rows[0].candidates.clone(),
         meta: format!("{dm:?}"),
         enum_implementers: dm.enum_implementers.clone(),
-        has_to_less_edge: edges.iter().any(|e| e.to.is_none()),
+        has_to_less_edge: (edges.iter()).any(|e| !matches!(e.target, CallTarget::One(_))),
         open_world_uncertainty,
     }
 }

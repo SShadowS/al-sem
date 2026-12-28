@@ -595,7 +595,7 @@ fn collided_edge_list_is_order_free_in_production() {
         let at: Vec<usize> = calls
             .iter()
             .enumerate()
-            .filter(|(_, e)| e.from == id && e.to.as_deref() == Some(helper.as_str()))
+            .filter(|(_, e)| e.from == id && e.one() == Some(helper.as_str()))
             .map(|(i, _)| i)
             .collect();
         assert_eq!(at.len(), 2, "precondition: one Helper1 edge per arm");
@@ -1509,7 +1509,7 @@ fn collided_call_site_takes_the_last_owning_row() {
         ctx.site_edges
             .get(row, pcs)
             .edge()
-            .and_then(|e| e.to.clone())
+            .and_then(|e| e.one().map(str::to_string))
     };
     let bindings = |cs: &str| {
         ctx.upgraded_bindings_by_callsite()
@@ -2271,7 +2271,7 @@ codeunit 50892 "EU Sub"
         m.calls
             .kept_edges()
             .iter()
-            .any(|e| e.from_ix.get() == ri && e.callsite_id == cs0 && e.to.is_some())
+            .any(|e| e.from_ix.get() == ri && e.callsite_id == cs0 && e.one().is_some())
     };
     assert_eq!(
         (resolved_at(rows[0]), resolved_at(rows[1])),

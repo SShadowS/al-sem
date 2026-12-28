@@ -173,7 +173,8 @@ use crate::program::resolve::recordref_returns::{
     RecordRefFamilyKind, recordref_family_return_kind,
 };
 use crate::program::resolve::resolver::{
-    implicit_rec_table_id, resolve_bare_in_routine, resolve_member, routine_node_for_type_query,
+    implicit_rec_table_id, resolve_bare_in_routine, resolve_member_with_args,
+    result_varies_by_build, routine_node_for_type_query, same_result_in_every_build,
     unplaced_extension_declares,
 };
 
@@ -2455,6 +2456,7 @@ fn infer_compound_member_receiver(
                         graph,
                         index,
                         bm,
+                        file.ir.preproc_context(object_expr_id),
                     )
                 })
                 .unwrap_or(ReceiverType::Unknown);
@@ -2698,6 +2700,7 @@ fn infer_compound_member_receiver(
             graph,
             index,
             bm,
+            file.ir.preproc_context(object_expr_id),
         )
     {
         return recv;
@@ -2828,6 +2831,7 @@ fn zero_arg_aware_lookup<T: PartialEq>(
 /// ([`routine_node_for_type_query`], which also applies the ABI-PREFIX
 /// UNIQUENESS GUARD for an `AbiSymbol` target) when the interface's own
 /// signature isn't modeled.
+#[allow(clippy::too_many_arguments)]
 fn infer_cross_object_chain_receiver(
     base_ty: &ReceiverType,
     member_lc: &str,
@@ -2836,8 +2840,9 @@ fn infer_cross_object_chain_receiver(
     graph: &dyn GraphReads,
     index: &dyn IndexReads,
     surface: &dyn SurfaceReads,
+    build: &[(String, bool)],
 ) -> Option<ReceiverType> {
-    let (shape, routes) = resolve_member(
+    let (shape, routes) = resolve_member_with_args(
         base_ty,
         member_lc,
         arity,
@@ -2845,7 +2850,14 @@ fn infer_cross_object_chain_receiver(
         graph,
         index,
         surface,
+        &[],
+        build,
     );
+    if result_varies_by_build(&routes, member_lc, build, &from_object.id, graph, index) {
+        let keyword = same_result_in_every_build(&routes, member_lc, arity, graph)?;
+        let ty = classify_type_text(keyword);
+        return Some(parsed_type_to_receiver(ty, from_object, graph, index));
+    }
     // An unpicked same-arity overload set (S9.0e, `Regex.Replace(..)`): the
     // chain is typed when every candidate returns the same type, since then
     // it does not matter which one the compiler binds.
@@ -3303,6 +3315,12 @@ fn infer_call_result_receiver(
         surface,
         with_state,
     );
+    let build = file.ir.preproc_context(*function);
+    if result_varies_by_build(&routes, &function_lc, build, &from_object.id, graph, index) {
+        let keyword = same_result_in_every_build(&routes, &function_lc, args.len(), graph)?;
+        let ty = classify_type_text(keyword);
+        return Some(parsed_type_to_receiver(ty, from_object, graph, index));
+    }
     let [route] = routes.as_slice() else {
         return None;
     };
@@ -7870,6 +7888,7 @@ mod tests {
             return_type_id: None,
             abi_overload_collapsed: false,
             source_overload_aliased: false,
+            returns_vary: false,
             preproc_context: Box::default(),
             source_unit: None,
             abi_params: AbiParams::Missing,
@@ -9747,6 +9766,7 @@ codeunit 50100 "C"
             return_type_id: None,
             abi_overload_collapsed: false,
             source_overload_aliased: false,
+            returns_vary: false,
             preproc_context: Box::default(),
             source_unit: None,
             abi_params: AbiParams::Missing,

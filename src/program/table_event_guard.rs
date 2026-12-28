@@ -804,7 +804,7 @@ page 50741 "TG Page"
                 .filter(|e| {
                     e.dispatch_kind == crate::program::model::taxonomy::DispatchKind::TableEvent
                         && e.from == f
-                        && e.to.as_deref() == Some(t.as_str())
+                        && e.one() == Some(t.as_str())
                 })
                 .map(|e| {
                     let meta = e.table_event.as_ref().expect("table-event meta");
@@ -886,7 +886,7 @@ page 50762 "TG Saving"
                 .id;
             let edge = |kind| {
                 (m.calls.kept_edges().iter())
-                    .find(|e| e.dispatch_kind == kind && e.from == *from && e.to.is_some())
+                    .find(|e| e.dispatch_kind == kind && e.from == *from && e.one().is_some())
                     .expect("one edge of the kind")
             };
             assert_eq!(edge(DispatchKind::ImplicitTrigger).fires, Some(fires));

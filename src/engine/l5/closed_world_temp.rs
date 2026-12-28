@@ -186,12 +186,14 @@ impl<'a> UnresolvedCalls<'a> {
         )
     }
 
-    /// The calls of `routines` that are not in `resolved`.
+    /// The calls of `routines` that are not in `resolved`, or of which the build chooses the overload
+    /// ([`PlatformSites::build_chooses`]): a certain target beside it does not decide the call.
     pub(crate) fn among(
         routines: impl Iterator<Item = &'a ModelRoutine>,
         resolved: &HashSet<&str>,
         platform_sites: &PlatformSites,
     ) -> Self {
+        let resolved = |site: &str| resolved.contains(site) && !platform_sites.build_chooses(site);
         let mut out = Self::default();
         for r in routines {
             for cs in &r.call_sites {
@@ -199,13 +201,13 @@ impl<'a> UnresolvedCalls<'a> {
                 let name = match &cs.callee {
                     PCallee::Bare { name } => name,
                     PCallee::Member { method, .. } => method,
-                    PCallee::Unknown if !resolved.contains(cs.id.as_str()) => {
+                    PCallee::Unknown if !resolved(&cs.id) => {
                         out.unknown_from.insert(&r.object_id);
                         continue;
                     }
                     _ => continue,
                 };
-                if !resolved.contains(cs.id.as_str()) && !platform_sites.contains(&cs.id) {
+                if !resolved(&cs.id) && !platform_sites.contains(&cs.id) {
                     let name = al_syntax::fold_identifier(strip_quotes(name));
                     out.unresolved.entry(name).or_default().insert(&r.object_id);
                 }
@@ -951,6 +953,8 @@ fn prove_inner(
             if cs.varying_names().iter().any(|n| name_matches(n, &r.name)) {
                 return false; // another build may call R here
             }
+            // ENG-1243: one that also has an undecided target is an interface call, which cannot run a
+            // `local` procedure.
             if env.resolved_callsites.contains(cs.id.as_str()) {
                 continue; // resolved — if it targets R it shows up as an edge
             }

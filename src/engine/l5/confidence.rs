@@ -833,7 +833,7 @@ codeunit 50292 "E287 Install"
             .calls
             .kept_edges()
             .iter()
-            .filter(|e| e.from == trigger.id && e.to.as_deref() == Some(find.id.as_str()))
+            .filter(|e| e.from == trigger.id && e.one() == Some(find.id.as_str()))
             .collect();
         assert_eq!(edges.len(), 1, "precondition: one edge to Find: {edges:#?}");
         assert!(
@@ -952,7 +952,7 @@ codeunit 50295 "E287 Install Two"
         assert!(
             model.calls.kept_edges().iter().any(|e| e.from == trigger.id
                 && e.dispatch_kind == crate::program::model::taxonomy::DispatchKind::Interface
-                && e.to.as_deref() == Some(ping.id.as_str())),
+                && e.one() == Some(ping.id.as_str())),
             "precondition: the interface call resolves to Ping"
         );
         {

@@ -64,6 +64,7 @@ use crate::engine::l5::snapshot::CapabilitySnapshot;
 use crate::engine::l5::terminal_facts::TerminalRecord;
 use crate::engine::l5::traps::TrapKind;
 use crate::program::body::features::{PAnchor, PCFNNode, PathHint};
+use crate::program::model::calls::CallTarget;
 use crate::program::model::workspace::{Model, ModelRoutine, NamesVary};
 use al_syntax::IdentifierFoldExt;
 
@@ -1591,7 +1592,11 @@ fn conditional_subscribers(model: &Model) -> HashSet<&str> {
         .kept_edges()
         .iter()
         .filter(|e| e.table_event.as_ref().is_some_and(|t| t.conditional))
-        .filter_map(|e| e.to.as_deref())
+        .filter_map(|e| match &e.target {
+            CallTarget::One(to) => Some(to.as_str()),
+            // A table event's edge names its one subscriber.
+            CallTarget::OneOf { .. } | CallTarget::NotKnown => None,
+        })
         .map(|to| stable.get(to).copied().unwrap_or(to));
     events.chain(table_events).collect()
 }

@@ -839,6 +839,9 @@ pub struct RoutineNode {
     /// definition-surface CHANGE-DETECTION fingerprint reads, the other is
     /// about what goes over the wire.
     pub source_overload_aliased: bool,
+    /// ENG-1243: the `#if` copies of this source routine return different types, so `return_type` is
+    /// `None` (issue #264). Without it a missing return type says nothing about builds.
+    pub returns_vary: bool,
     /// The build conditions this routine exists under
     /// (`al_syntax::ir::RoutineDecl::preproc_context`); empty for a routine
     /// every build compiles, and for every ABI routine. Overload selection
@@ -1626,6 +1629,7 @@ pub fn extract_nodes(
                 return_type_id: None,
                 abi_overload_collapsed: false,
                 source_overload_aliased: false,
+                returns_vary: false,
                 preproc_context: r.preproc_context().into(),
                 // Stamped by the build that owns the dedup population.
                 source_unit: None,
@@ -1709,6 +1713,7 @@ pub(crate) mod test_fixtures {
             return_type_id: Some(("Sales-Post".into(), 80)),
             abi_overload_collapsed: false,
             source_overload_aliased: true,
+            returns_vary: true,
             preproc_context: vec![("CLEAN27".to_string(), false)].into_boxed_slice(),
             // `serde(skip)`: a round trip always gives `None`, so the probe
             // carries `None` here.

@@ -20,7 +20,7 @@ use crate::engine::l5::detector_context::DetectorContext;
 use crate::engine::l5::detectors::{anchor_of, before_anchor, callee_param_table_subject};
 use crate::engine::l5::finding::{Evidence, EvidenceStep, Finding, FixOption, id_list};
 use crate::engine::l5::registry::{DetectorError, DetectorOutput, DetectorStats};
-use crate::program::model::calls::UpgradedBinding;
+use crate::program::model::calls::{CallTarget, UpgradedBinding};
 use crate::program::model::workspace::{Model, ModelRecordOperation};
 
 pub(crate) const DETECTOR: &str = "d41-transitive-filter-loss";
@@ -66,9 +66,10 @@ pub fn detect_d41(
                 Some(e) => e,
                 None => continue,
             };
-            let to = match &edge.to {
-                Some(t) => t,
-                None => continue,
+            let to = match &edge.target {
+                CallTarget::One(t) => t,
+                // `SiteEdges` holds edges with one target only.
+                CallTarget::OneOf { .. } | CallTarget::NotKnown => continue,
             };
             let callee = match ctx.routine_by_id.get(to.as_str()) {
                 Some(c) => *c,

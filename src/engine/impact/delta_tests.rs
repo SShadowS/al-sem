@@ -228,6 +228,21 @@ fn a_new_try_calls_refusal_is_one_change() {
     );
 }
 
+/// ENG-1243: a call that the new side still makes in some build is not removed.
+///
+/// Break: skip the test of `possible_callees` in `loss` → "removed".
+#[test]
+fn a_call_that_some_build_still_makes_is_not_removed() {
+    let calls = [("callee|g:Codeunit:1#cc", &[site(4, "x/0")][..])];
+    let b = summary(&calls, &[], complete());
+    let mut n = summary(&[], &[], complete());
+    n.possible_callees.insert("g:Codeunit:1#cc".into());
+    let (own, _) = root_delta(&b, &n);
+    assert_eq!(own[0].wording, "no-longer-observed");
+    let why = own[0].reason.as_deref().unwrap();
+    assert!(why.contains("in some build only"), "{why}");
+}
+
 /// A call the analyzed body no longer makes is removed even when the new
 /// side's cone is incomplete (the call is read off the body, not the cone);
 /// an effect key under the same coverage is only "no longer observed".

@@ -30,6 +30,7 @@ use crate::engine::l4::operation_index::{IndexScope, OperationIndex, OwnerLookup
 use crate::engine::l5::digest_cli::{DigestEffectFull, DigestEntryFull};
 use crate::engine::l5::rollup::{CallerReason, PhysicalReason, WriteClass, classify_detail};
 use crate::engine::line_base::shown;
+use crate::program::model::calls::CallTarget;
 use crate::program::model::declaring::DeclaringRows;
 use crate::program::model::role::Role;
 use crate::program::model::workspace::{Model, ModelRoutine};
@@ -1109,7 +1110,11 @@ impl<'m> RollupCx<'m> {
                 .collect();
             let mut m = TableEventIndex::new();
             for e in self.model.calls.kept_edges() {
-                let Some(to) = e.to.as_deref() else { continue };
+                let to = match &e.target {
+                    CallTarget::One(to) => to.as_str(),
+                    // A trigger's or subscriber's edge, the only ones read here, names the one it runs.
+                    CallTarget::OneOf { .. } | CallTarget::NotKnown => continue,
+                };
                 match e.dispatch_kind {
                     DispatchKind::ImplicitTrigger => {
                         let name = names.get(to).copied().unwrap_or(to);
@@ -1796,6 +1801,9 @@ pub struct RollupTotals {
     /// Explain only (step 1b): the `[Test]` procedures the search started
     /// from; `None` when no test search ran.
     pub tests_loaded: Option<usize>,
+    /// Explain only (ENG-1243): no test reaches it for certain, but one does past a call of which the
+    /// build chooses the overload.
+    pub tests_possible: bool,
     /// Explain only (agent-tasks C, item 1): the sibling test apps the
     /// scope discovery found (`apps`) and whether it finished (`complete`),
     /// so the summary agrees with the `tests:` detail line. `None` when no
@@ -2001,6 +2009,9 @@ impl RollupTotals {
         if let Some(n) = self.tests_loaded {
             v["testsLoaded"] = json!(n);
         }
+        if self.tests_possible {
+            v["testsPossible"] = json!(true);
+        }
         if let Some(s) = self.sibling_tests {
             v["testApps"] = json!({"discovered": s.apps, "discoveryComplete": s.complete});
         }
@@ -2198,8 +2209,13 @@ impl RollupTotals {
                 (0, Some(0), None) => "tests: none (no test code loaded)".to_string(),
                 (0, Some(0), Some(s)) => format!("tests: none in the workspace; {s}"),
                 (0, Some(n), s) => format!(
-                    "tests: none of {} loaded{}",
+                    "tests: none of {} loaded{}{}",
                     thousands(n),
+                    if self.tests_possible {
+                        " for certain (the build decides)"
+                    } else {
+                        ""
+                    },
                     s.map(|s| format!("; also {s}")).unwrap_or_default()
                 ),
                 (0, None, _) => "tests: not searched".to_string(),
@@ -3116,6 +3132,7 @@ impl RoutineRollup {
             page_actions: None,
             tests: None,
             tests_loaded: None,
+            tests_possible: false,
             sibling_tests: None,
         }
     }

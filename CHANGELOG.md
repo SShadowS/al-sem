@@ -235,6 +235,13 @@ line says so where it was not asked, or where it answered right.
   `System.GuiAllowed()` or `"GuiAllowed"`, or stands in every branch of an `#if` before the call. So it can when the
   check ends with `CurrReport.Quit()`, or with an `Error` whose argument is not surely a text, such as an `ErrorInfo`.
   3.1.0 does the same (ENG-432).
+- WRONG: `Show(Line.Count)` without parentheses, `Show(Rec.Count())` in a table extension or `Show(Lines[1].Count())`
+  on an array's element, where `Show` has several overloads for that many arguments. The argument's type isn't read, so
+  each of them counts as called, and the `callers-…` questions can say `yes` for one that never runs. 3.1.0 does the
+  same (ENG-1245).
+- WRONG: a procedure whose return type stands in an `#if` of its own (`procedure Size() #if OLD : Text #else : Integer
+  #endif`). al-sem takes the first type for every build, so `Show(Size())` counts as a certain call of `Show(Text)`.
+  Written as two whole procedures it is read right. 3.1.0 does the same (ENG-1249).
 
 **A wrong `no` that 3.1.0 answers right:**
 
@@ -265,6 +272,12 @@ line says so where it was not asked, or where it answered right.
 - With an `#if` around the word alone (`#if OLD local #endif procedure`), a rule on `routine.accessModifier` sees a
   public procedure, though one build makes it `local`; also with `local` in one build and `internal` in the other
   (ENG-1178).
+
+**`policy check` can report what the code never does:**
+
+- **New since 3.1.0:** a call of which the build chooses the overload also counts where it never runs, such as after an
+  `exit`. With `fail-closed`, also when the rule names no `onUnknown`, the routine gets a finding where it passed before
+  (ENG-1275).
 
 **A procedure that only one build makes public (its copies stand in the arms of an `#if`):**
 
@@ -325,7 +338,7 @@ line says so where it was not asked, or where it answered right.
 - When an `#if` around an object rules out the first branch of its header, the name, number and base now come from a
   branch that some build has. Before, al-sem took them from the first, so `prove` could say `yes` for a name or a
   base that no build has. This holds for a header that stands in `#if` as a whole, too.
-- `PACK_SCHEMA` goes from 42 to 44 (43 is ENG-1243's), the IR cache's format to 19 and `impact`'s base cache to 14.
+- `PACK_SCHEMA` goes from 42 to 45 (44 is this change, 45 ENG-1243), the IR cache's format to 19 and `impact`'s base cache to 14.
 
 ### Fixed (ENG-452: a wrong `yes` for a subscriber of an isolated event)
 
@@ -674,6 +687,57 @@ table 50100 T
   takes the call there. In a table extension, the same method of a table in another app is a target too.
 - The same for `internal` seen from another app and for `protected` seen from a page. A caller that sees the method in
   every build keeps the one firm target, such as code in the same table.
+- The type that such a call returns is no longer certain either (ENG-1243). When a build hides the table's
+  `Count(): Text`, or lacks it, the platform's `Count` returns an Integer there, and `Show(Line.Count())` calls another
+  `Show`. Such an argument, and a call on the result (`Line.RecordId().TableNo()`), gave a firm `yes` and gives
+  `unknown` now, also when al-sem asks who calls `Show`. The same for the argument `Vault.Token()` when the `#if` arms
+  of `Token` return different types. In 3.1.0 the `yes` was there where a build lacks the procedure or the types differ,
+  not where a build hides it. Every `Show` that the other arguments allow stays a possible target, and `tests` and
+  `impact` mark a way over such a call `[possible]`. When the overloads have the name of a platform method, such as
+  `Upload`, both also count one more open place for that call, "call by name", behind which more callers may stand.
+  Where only one overload is left, or the table's `Count` returns an Integer as the platform's does, the call stays
+  certain. Otherwise a right `no` can become `unknown` too: for a `Show` that no
+  build calls, and for what the calling procedure writes when none of the possible `Show`s writes. Not
+  covered yet: `Rec.Count()` in a table extension, an array's element (`Lines[1].Count()`) and `Line.Count` without
+  parentheses (ENG-1245, see Known limits).
+- d14 no longer reports a local procedure as dead, and d32 no longer judges its parameters, when a call that may mean
+  one of several overloads may run it (ENG-1243).
+- `explain` says that a caller of a procedure isn't decided when such a call may run it (ENG-1243).
+- Where the build chooses the overload of a call, more outputs now name every overload it may run (ENG-1243).
+  `explain` lists them on its `calls:` line with "(the build decides)", and says when only such a call takes a test to
+  the routine (`testsPossible`). `query touches` lists the callers over such a call apart, as `possibleCallers`.
+  `digest --tests` gives the reason `possible-path` instead of `no-path`. `alsem graph` writes such an edge as
+  `OverApprox` with the condition `someBuilds`. New in the JSON: `up.possibleCallers[]` in `query touches` (schema
+  3.17.0, 4.4.0 and 5.3.0) and the reason `possible-path` in `testCoverage.uncovered[]` of `digest` (3.8.0, 2.7.0,
+  4.5.0 and 5.4.0).
+- `prove … callers-have-pending-writes` no longer trusts a `Commit` when a caller with `CommitBehavior::Ignore` reaches it
+  over such a call: the answer is `unknown`, not `no` (ENG-1243). 3.1.0 gives the wrong `no` too.
+- The detectors that read what a called procedure does with a record no longer take such a call for a platform method
+  (ENG-1243). One of the overloads may load, filter or save the record, so a finding that rests on the opposite is no
+  longer given (d3, d11, d33, d39, d40, d41, d43, d55), also where every overload does the same.
+- An interface call that has one certain implementer and one whose overload the build chooses is no longer taken as
+  decided (ENG-1243). `prove` said `no` for what a subscriber writes that such a call may run with a real record.
+- `digest` says `unknown`, not `span-has-no-known-writes`, in the `transactionContext` of a `Commit` when a caller over
+  such a call may have written before it (ENG-1243).
+- d47 and d49 take a call that leads to such a call as a boundary (ENG-1243): a `Commit` may run behind it in some
+  build, so the write before it isn't known to be open. d47 does so for a web call in an event subscriber too. A table
+  trigger or a subscriber that leads to such a call counts like the call.
+- `impact --base` counts the calls that may have run a deleted overload apart from its callers, and a call that the new
+  side makes in some build only is "no longer observed", not "removed" (ENG-1243). New in the JSON: `possible` in
+  `baseCallers`, and in a caller through dependency code.
+- `policy check` no longer decides a rule on inherited facts when only some build runs what the rule forbids
+  (ENG-1243): the rule's `onUnknown` decides. A policy can end differently for you. With `fail-open`, a finding about
+  such a caller is gone, and the routine is counted as `skipped (unknown)`. With `fail-closed`, also when the rule names
+  no `onUnknown`, a caller that passed gets a finding when the forbidden write is in the overload that al-sem didn't
+  pick before. A pin (`requires`) does the same around every call that may mean one of several overloads, also without an
+  `#if`: when such a call stands on every way to the write and may run the check, also in a table trigger, or when it may
+  run the routine that writes, the write is unknown. It stays a violation where a write, or a caller of its routine,
+  lacks the check without such a call, or where a way to the write leaves the call out; al-sem looks one caller up, as
+  before. d65 reports only such a write, and `explain --emit-policy` lists the others as "Not known".
+- `alsem diff` states the coverage of a permission or a subscriber's write that a side may still have in some build, and
+  `--coverage-policy strict` leaves that finding out (ENG-1243). New in the JSON: `coverageState` on these kinds. Where
+  it is missing, the coverage is not stated; that doesn't mean "covered". New in the snapshot (version 6):
+  `buildChooses` on such a call.
 - Where al-sem asks who may call a procedure, the widest access of its `#if` copies counts: `local` and public together
   are public, `local` and `internal` are `internal`. A copy that said `local` was taken as if every caller were known.
   `policy check` and the snapshot still show the word a copy is written with, and `public` where the `#if` stands around

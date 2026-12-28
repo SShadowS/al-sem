@@ -521,7 +521,7 @@ fn explain_and_digest_answer_with_every_effect_flag() {
         assert_eq!(says, flags.contains(&"--writes-table"), "{flags:?}: {out}");
     }
     // Every form of digest's JSON says it.
-    for (schema, version) in [("5", "5.3.0"), ("4", "4.4.0"), ("3", "3.7.0")] {
+    for (schema, version) in [("5", "5.4.0"), ("4", "4.5.0"), ("3", "3.8.0")] {
         let form = ["--schema", schema, "--format", "json"];
         let out = alsem(&[&["digest", ws][..], &one, &table, &form].concat());
         assert!(
@@ -1119,6 +1119,7 @@ codeunit 50131 "GT Install"
         Unsure(1);
         Varies(1, 1);
         Under();
+        Pick(1);
     end;
 
     // A trigger of its own: the call that isn't resolved makes this one `unknown` by itself.
@@ -1183,6 +1184,36 @@ codeunit 50131 "GT Install"
         Varies(1,
 #endif
             1);
+    end;
+
+    // ENG-1243: a public procedure runs `Pick(Integer)`, and so `Picked`, in one build only.
+    local procedure Picked()
+    begin
+        Unused.Always();
+    end;
+
+    local procedure Pick(I: Integer)
+    begin
+        Picked();
+    end;
+
+    local procedure Pick(T: Text)
+    begin
+    end;
+
+#if A
+    local procedure Size(): Text
+    begin
+    end;
+#else
+    local procedure Size(): Integer
+    begin
+    end;
+#endif
+
+    procedure CallsPick()
+    begin
+        Pick(Size());
     end;
 
     trigger OnRun()
@@ -1343,6 +1374,7 @@ fn a_write_to_a_table_that_is_always_logged_is_unknown() {
         ("GT Install::OnRun", "unknown"),
         // A public procedure calls it in one build only, or by a call that is not resolved.
         ("Varies", "unknown"),
+        ("Picked", "unknown"),
         ("Under", "unknown"),
         ("UnderAtInstall", "except"),
     ];

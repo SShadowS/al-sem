@@ -90,7 +90,7 @@ fn edge(
     res: Resolution,
 ) -> CallEdge {
     let mut e = CallEdge::base(RoutineIx(0), &from.id, &cs.id, &cs.operation_id);
-    e.to = to.map(|t| t.id.clone());
+    to.into_iter().for_each(|t| e.set_one(&t.id));
     e.dispatch_kind = kind;
     e.resolution = res;
     e
@@ -620,7 +620,7 @@ fn page_run_reaches_the_base_and_extension_entry_triggers() {
         edges.iter().all(|e| e.resolution == Resolution::Resolved),
         "{edges:?}"
     );
-    let mut to: Vec<_> = edges.into_iter().filter_map(|e| e.to).collect();
+    let mut to: Vec<_> = edges.iter().filter_map(CallEdge::one).collect();
     to.sort();
     to.dedup();
     assert_eq!(to.len(), 2, "both triggers, each its own edge: {to:?}");
@@ -695,7 +695,7 @@ fn ambiguous_overload_in_a_dependency_keeps_its_candidates() {
     let cs = a.site("Caller", "O.F");
     let got = a.edges(&cs.id);
     assert_eq!(got.len(), 1, "{got:#?}");
-    assert_eq!(got[0].to, None);
+    assert_eq!(got[0].one(), None);
     assert_eq!(got[0].resolution, Resolution::ExternalTarget);
     let mut targets: Vec<&str> = a
         .calls
@@ -740,7 +740,10 @@ fn ambiguous_overload() {
         DispatchKind::Direct,
         Resolution::Ambiguous,
     );
-    want.candidates = Some(ids);
+    want.target = CallTarget::OneOf {
+        ids,
+        why: OpenChoice::Other,
+    };
     assert_eq!(a.edges(&cs.id), vec![want]);
     assert_eq!(
         a.bindings(&cs.id),
@@ -966,7 +969,7 @@ fn symbol_only_dependency_bindings_by_abi_params() {
         vec![b(0, true, "resolved"), b(1, false, "resolved")]
     );
     assert_eq!(edges.len(), 1);
-    assert_eq!(edges[0].to, None);
+    assert_eq!(edges[0].one(), None);
     assert_eq!(edges[0].resolution, Resolution::ExternalTarget);
     assert_eq!(
         (
@@ -999,7 +1002,7 @@ fn untrusted_abi_params_leave_bindings_unresolved() {
     ];
     let (a, edges, bindings) = mix(true, Some(AbiParams::Missing));
     assert_eq!(bindings, unresolved);
-    assert_eq!(edges[0].to, None);
+    assert_eq!(edges[0].one(), None);
     let c = &a.census;
     assert_eq!(
         (
@@ -1012,7 +1015,7 @@ fn untrusted_abi_params_leave_bindings_unresolved() {
     );
     let (a, edges, bindings) = mix(true, Some(AbiParams::CollapsedUntrusted));
     assert_eq!(bindings, unresolved);
-    assert_eq!(edges[0].to, None);
+    assert_eq!(edges[0].one(), None);
     let c = &a.census;
     assert_eq!(
         (
@@ -1050,7 +1053,7 @@ fn dependency_overload_sets_keep_stage_one_bindings() {
         assert_eq!(with.bindings(&cs.id), without.bindings(&cs.id), "{callee}");
         assert_eq!(with.edges(&cs.id), without.edges(&cs.id), "{callee}");
         assert!(
-            with.edges(&cs.id).iter().all(|e| e.to.is_none()),
+            with.edges(&cs.id).iter().all(|e| e.one().is_none()),
             "{callee}"
         );
         assert!(
@@ -1128,7 +1131,7 @@ fn source_dependency_bindings_by_declaration() {
         a.census
     );
     assert_eq!(edges.len(), 1, "{edges:?}");
-    assert_eq!(edges[0].to, None);
+    assert_eq!(edges[0].one(), None);
     assert_eq!(edges[0].resolution, Resolution::ExternalTarget);
     assert_eq!(
         (
@@ -1173,7 +1176,7 @@ fn name_keyed_symbol_callee_and_no_routine_run() {
     );
     let nm = a.site("Caller", "N.Nm");
     assert_eq!(a.bindings(&nm.id), vec![b(0, true, "resolved")]);
-    assert!(a.edges(&nm.id).iter().all(|e| e.to.is_none()));
+    assert!(a.edges(&nm.id).iter().all(|e| e.one().is_none()));
     let run = a.site("Caller", "Page.Run");
     assert_eq!(
         a.bindings(&run.id),
@@ -1254,7 +1257,7 @@ fn implicit_trigger_to_workspace() {
         .unwrap();
     let trig = |o: &ModelRecordOperation, to: &ModelRoutine, res: Resolution| {
         let mut e = CallEdge::base(RoutineIx(0), &caller.id, &o.id, &o.id);
-        e.to = Some(to.id.clone());
+        e.set_one(&to.id);
         e.dispatch_kind = DispatchKind::ImplicitTrigger;
         e.resolution = res;
         // `Insert(true)` and `Validate` both fire every time (#96 D1).
@@ -1287,7 +1290,7 @@ fn implicit_trigger_to_workspace() {
 /// every time (#96 D1).
 fn trigger_edge(caller: &ModelRoutine, op: &ModelRecordOperation, to: &ModelRoutine) -> CallEdge {
     let mut e = CallEdge::base(RoutineIx(0), &caller.id, &op.id, &op.id);
-    e.to = Some(to.id.clone());
+    e.set_one(&to.id);
     e.dispatch_kind = DispatchKind::ImplicitTrigger;
     e.resolution = Resolution::Maybe;
     e.fires = Some(TriggerFires::Always);
@@ -1343,7 +1346,7 @@ fn table_extension_trigger_is_emitted_beyond_l3() {
         trigger_edge(caller, op, base[0]),
         trigger_edge(caller, op, extension[0]),
     ];
-    want.sort_by(|x, y| x.to.cmp(&y.to));
+    want.sort_by(|x, y| x.one().cmp(&y.one()));
     assert_eq!(a.edges(&op.id), want);
 }
 
@@ -1422,8 +1425,9 @@ fn parenless_call_in_an_expression_reaches_the_model() {
     assert_eq!(sites, vec!["IsOn", "IsOn"], "two parens-less calls, no `B`");
     let is_on = a.routine("IsOn").id.clone();
     for cs in &a.routine("Caller").call_sites {
-        let to: Vec<Option<String>> = a.edges(&cs.id).into_iter().map(|e| e.to).collect();
-        assert_eq!(to, vec![Some(is_on.clone())], "{}", cs.id);
+        let edges = a.edges(&cs.id);
+        let to: Vec<Option<&str>> = edges.iter().map(CallEdge::one).collect();
+        assert_eq!(to, vec![Some(is_on.as_str())], "{}", cs.id);
     }
     assert_eq!(a.census.program_only_site, 0, "{:#?}", a.census);
 }
@@ -1519,9 +1523,10 @@ fn multi_route_call_keeps_every_route() {
     let got = at(&calls, &caller.call_sites[0].id);
     assert_eq!(got.len(), 1, "{got:#?}");
     assert_eq!(got[0].resolution, Resolution::Ambiguous);
-    let mut want = vec![id_of("Foo"), id_of("Bar")];
-    want.sort();
-    assert_eq!(got[0].candidates, Some(want));
+    let mut ids = vec![id_of("Foo"), id_of("Bar")];
+    ids.sort();
+    let why = OpenChoice::Other;
+    assert_eq!(got[0].target, CallTarget::OneOf { ids, why });
     assert_eq!(census.adapter_multi_route_sites, 1, "{census:#?}");
 }
 
@@ -1680,7 +1685,7 @@ fn unmatched_site_is_unknown_not_l3() {
     let cs = a.site("Caller", "Foo");
     let got = a.edges(&cs.id);
     assert_eq!(got.len(), 1);
-    assert_eq!(got[0].to, None);
+    assert_eq!(got[0].one(), None);
     assert_eq!(
         got[0].resolution,
         Resolution::Unknown(ModelReason::NoProgramSite)
@@ -1707,7 +1712,7 @@ fn edge_order_is_call_sites_then_triggers() {
         .calls
         .kept_edges()
         .iter()
-        .map(|e| (name(&e.from), e.to.as_deref().map(name)))
+        .map(|e| (name(&e.from), e.one().map(name)))
         .collect();
     assert_eq!(
         got,

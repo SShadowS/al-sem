@@ -121,6 +121,8 @@ pub struct Hop {
     pub site: SiteIx,
     /// The catalog entry and arm, on a hop through a configured site.
     pub configured: Option<ConfiguredArm>,
+    /// ENG-1243: a call that runs `to` in some build only ([`SitedGraph::is_by_build_call`]).
+    pub by_build: bool,
 }
 
 /// One workspace routine that reaches the root through dependency code.
@@ -335,6 +337,7 @@ fn witness(
             to,
             site,
             configured,
+            by_build: g.is_by_build_call(site),
         });
         i += 1;
     }
@@ -396,6 +399,9 @@ pub fn hop_json(g: &SitedGraph, h: &Hop, name: &dyn Fn(NodeIx) -> String) -> ser
             serde_json::json!({ "entry": c.entry_name(), "arm": &*c.label }),
         );
     }
+    if h.by_build {
+        m.insert("possible".into(), true.into());
+    }
     serde_json::Value::Object(m)
 }
 
@@ -450,6 +456,7 @@ pub fn witness_human(c: &DepCaller, name: &dyn Fn(NodeIx) -> String, all: bool) 
     let hop = |h: &Hop| {
         let arrow = match (&h.configured, h.kind) {
             (Some(a), _) => format!(" -[configured: {}]->", a.label),
+            (None, _) if h.by_build => " -[possible, the build decides]->".to_string(),
             (None, HopKind::Event) => " -[event]->".to_string(),
             (None, HopKind::Run) => " -[run]->".to_string(),
             (None, HopKind::RecordTrigger) => " -[record trigger]->".to_string(),

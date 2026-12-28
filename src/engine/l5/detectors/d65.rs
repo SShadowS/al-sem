@@ -32,7 +32,8 @@
 //! **Majority.** A key that at least [`MIN_FOLLOWERS`] writers apply, and at
 //! least [`MIN_SHARE`] of all writers of the field, is a majority rule. Each
 //! writer that does not apply it is a finding, at its first write of the
-//! field, confidence `possible`.
+//! field, confidence `possible`; but not where a call that may mean one of several overloads leaves
+//! open whether it applies it ([`surely_without`]).
 //!
 //! **Blind spot** (spec §4.5): writers are counted in the primary app only.
 //! Where workspace code writes a dependency's field (a Base Application
@@ -217,6 +218,22 @@ pub(crate) fn applied<'a>(w: &'a Writer, t: &str) -> BTreeMap<RuleKey, &'a Inh> 
     own
 }
 
+/// Whether `w`, which [`applied`] gives no key that `is_it` accepts, surely writes without one. ENG-1243:
+/// where an undecided call leaves its rules open, only a write and a caller without such a call show it.
+/// A caller that no other calls, or that some certain way leads to, is enough.
+pub(crate) fn surely_without(w: &Writer, t: &str, is_it: impl Fn(&RuleKey) -> bool) -> bool {
+    let Some(doubt) = &w.doubt else {
+        return true;
+    };
+    let lacks = |rules: &[Inh]| !keys(rules.iter(), t).keys().any(&is_it);
+    let entered = if doubt.callers.is_empty() {
+        !doubt.called
+    } else {
+        (doubt.callers.iter()).any(|(rules, open)| !open && lacks(rules))
+    };
+    entered && (w.sites.iter()).any(|s| !s.doubt && lacks(&s.rules))
+}
+
 /// One key some writer of a field applies: the first follower's rule (an
 /// example), the writers that apply it and those that do not (indexes into
 /// `FieldWriters::writers`).
@@ -308,6 +325,7 @@ pub fn detect_d65(
     let mut candidates = 0usize;
     let mut too_few = 0u64;
     let mut no_majority = 0u64;
+    let mut undecided = 0u64;
     for f in &index.fields {
         candidates += f.writers.len();
         if f.writers.len() < MIN_FOLLOWERS {
@@ -334,6 +352,11 @@ pub fn detect_d65(
             let examples: Vec<String> = followers.iter().take(2).map(|&wi| name(wi)).collect();
             for wi in missing {
                 let w = &f.writers[wi];
+                // Counted among the writers all the same, so no other one's share grows.
+                if !surely_without(w, &table_key(&f.table), |k| *k == key) {
+                    undecided += 1;
+                    continue;
+                }
                 let site = &w.sites[0];
                 let routine = &routines[site.row];
                 let id = format!("d65/{}/{}/{}/{}", routine.id, f.table_id, f.field, key);
@@ -400,6 +423,8 @@ pub fn detect_d65(
     let mut stats = DetectorStats::new(DETECTOR, candidates, emitted);
     stats.add_skip("tooFewWriters", too_few);
     stats.add_skip("noMajorityRule", no_majority);
+    // ENG-1243: an undecided call may run the rule before the write.
+    stats.add_skip("ruleUndecided", undecided);
     stats.add_skip("crossCallTruncated", u64::from(index.truncated));
     // ENG-835: the walk reached dependency code whose calls are not read (a cut model).
     stats.add_skip(

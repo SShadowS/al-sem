@@ -16,8 +16,8 @@
 //!
 //! Every changed root counts (minus test code). One the digest query has no entry
 //! for is `uncovered` with reason `not-in-graph`; the other reasons are
-//! `declaration-only`, `platform-event-subscriber`, `dependency-event-subscriber`,
-//! `no-test-code` (no `[Test]` procedure was considered: the block is then
+//! `declaration-only`, `platform-event-subscriber`, `possible-path`,
+//! `dependency-event-subscriber`, `no-test-code` (no `[Test]` procedure was considered: the block is then
 //! `partial`, never `complete`) and `no-path`.
 //!
 //! The test universe is the workspace app's own tests. Sibling test apps (the
@@ -80,6 +80,8 @@ pub struct CoverageGraph {
     pub(crate) subscriber_facts: BTreeMap<String, SubscriberFacts>,
     /// Routines an expression outside a routine may call (ENG-312): no edge shows it.
     pub(crate) expression_called: BTreeSet<String>,
+    /// from → the overloads of a call of which the build chooses one (ENG-1243): never a certain edge.
+    pub(crate) possible: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl CoverageGraph {
@@ -88,6 +90,24 @@ impl CoverageGraph {
     #[must_use]
     pub fn test_procedures(&self) -> usize {
         self.roots.len()
+    }
+
+    /// ENG-1243: what a test reaches when the calls of which the build chooses the overload count too;
+    /// empty when there is no such call.
+    #[must_use]
+    pub(crate) fn possibly_reached(&self) -> BTreeSet<&str> {
+        let mut reached = BTreeSet::new();
+        if self.possible.is_empty() {
+            return reached;
+        }
+        let mut stack: Vec<&str> = self.roots.iter().map(String::as_str).collect();
+        while let Some(n) = stack.pop() {
+            if reached.insert(n) {
+                stack.extend(self.edges.get(n).into_iter().flatten().map(|(to, _)| &**to));
+                stack.extend(self.possible.get(n).into_iter().flatten().map(|to| &**to));
+            }
+        }
+        reached
     }
 }
 
@@ -119,11 +139,13 @@ pub struct ChangedRoutine {
 pub enum UncoveredReason {
     DeclarationOnly,
     NotInGraph,
-    PlatformEventSubscriber,
-    DependencyEventSubscriber,
     /// No `[Test]` procedure was considered at all: "no path" would read as
     /// a finding, and there was nothing to search from (round-1 c25).
     NoTestCode,
+    PlatformEventSubscriber,
+    /// Every path al-sem sees from a test passes a call whose overload depends on the build (ENG-1243).
+    PossiblePath,
+    DependencyEventSubscriber,
     NoPath,
 }
 
@@ -356,6 +378,8 @@ pub fn compute_test_coverage(g: &CoverageGraph, changed: &[ChangedRoutine]) -> T
         dependency_tests += usize::from(dependency);
     }
 
+    let possible = g.possibly_reached();
+
     let mut distinct: BTreeMap<&str, &ChangedRoutine> = BTreeMap::new();
     for c in changed {
         distinct.entry(c.stable_id.as_str()).or_insert(c);
@@ -386,6 +410,8 @@ pub fn compute_test_coverage(g: &CoverageGraph, changed: &[ChangedRoutine]) -> T
             ChangedShape::Routine if facts.is_some_and(|f| f.platform) => {
                 UncoveredReason::PlatformEventSubscriber
             }
+            // More is known than of a dependency's event that nothing here reaches.
+            ChangedShape::Routine if possible.contains(id) => UncoveredReason::PossiblePath,
             ChangedShape::Routine
                 if facts.is_some_and(|f| {
                     f.outside_publisher
@@ -659,6 +685,18 @@ impl CoverageGraph {
                 }
                 None => flag(&mut g.incomplete, from, "object-run-unresolved"),
             }
+        }
+
+        let stable: HashMap<&str, &str> = (ws.routines.iter())
+            .map(|r| (r.id.as_str(), r.stable_routine_id.as_str()))
+            .collect();
+        for (from, ids) in resolved.calls.platform_sites.chosen() {
+            let Some(from) = stable.get(from) else {
+                continue;
+            };
+            let to = ids.iter().filter_map(|id| stable.get(id));
+            let of_caller = g.possible.entry(from.to_string()).or_default();
+            of_caller.extend(to.map(|t| t.to_string()));
         }
 
         for row in snap.callsite_resolutions.iter() {

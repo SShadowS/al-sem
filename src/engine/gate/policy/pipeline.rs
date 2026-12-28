@@ -27,7 +27,8 @@ use crate::engine::gate::policy::format_policy::{
     format_policy_human, format_policy_json, format_policy_sarif,
 };
 use crate::engine::gate::policy::policy_engine::{
-    PolicyDiagnostic, PolicyModel, PolicyRunResult, routines_with_facts_read, run_policy_engine,
+    PolicyDiagnostic, PolicyModel, PolicyRunResult, overloads_by_build, routines_with_facts_read,
+    run_policy_engine,
 };
 use crate::engine::gate::policy::policy_loader::{
     BUNDLED_DEFAULT_POLICY_YAML, LoadResult, load_policy_from_file, load_policy_from_input,
@@ -301,7 +302,11 @@ impl Job for PolicyJob<'_> {
         let plan = policy_plan(default_detectors(), self.policy.is_some(), self.pins());
         Ok(PlanPart {
             plan: match &self.policy {
-                Some(p) => raw_only_for(plan, routines_with_facts_read(cx.model(), p)),
+                Some(p) => raw_only_for(
+                    plan,
+                    routines_with_facts_read(cx.model(), p),
+                    overloads_by_build(cx.model()),
+                ),
                 None => plan,
             },
             reads: self.reads().to_vec(),
@@ -440,7 +445,8 @@ impl PolicyJob<'_> {
                     &det.summaries,
                     view.raw(),
                 )
-                .with_configured(&resolved.calls.configured);
+                .with_configured(&resolved.calls.configured)
+                .with_calls(&resolved.calls.platform_sites, &det.cone);
                 let model = if policy.has_pins() {
                     model.with_pins(view.rules())
                 } else {

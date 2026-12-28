@@ -185,6 +185,33 @@ pub enum DispatchShape {
     /// `resolver::resolve_in_object` when overload selection cannot pick one
     /// candidate (CDO: 23 workspace / 459 dependency edges, 2026-10-13).
     AmbiguousOverload,
+    /// ENG-1243: the same closed set, where the type of an argument depends on the build
+    /// (`Show(C.Count())` with a `Count()` that one build lacks): each build runs one of them, and
+    /// not every build the same. So no candidate is a sure target and none is a sure caller, but
+    /// each may be one. Every route carries [`Condition::SomeBuilds`].
+    OverloadByBuild,
+}
+
+impl DispatchShape {
+    /// The shape of this answer's routes joined with those of another reading of the call
+    /// ([`mark_two_readings`]; the platform method's is `Exact`): one closed set, `Exact`, unless
+    /// the build chooses among the overloads of either.
+    #[must_use]
+    pub(crate) fn beside(self, other: Self) -> Self {
+        let by_build = |shape| match shape {
+            Self::OverloadByBuild => true,
+            Self::Exact
+            | Self::Polymorphic
+            | Self::Multicast
+            | Self::DynamicOpen
+            | Self::AmbiguousOverload => false,
+        };
+        if by_build(self) || by_build(other) {
+            Self::OverloadByBuild
+        } else {
+            Self::Exact
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

@@ -30,6 +30,7 @@ use crate::engine::l5::finding::{
 };
 use crate::engine::l5::registry::{DetectorError, DetectorOutput, DetectorStats};
 use crate::program::body::features::PAnchor;
+use crate::program::model::calls::CallTarget;
 use crate::program::model::workspace::{Model, ModelRoutine};
 
 pub(crate) const DETECTOR: &str = "d61-ishandled-bypasses-critical-write";
@@ -192,8 +193,10 @@ pub fn detect_d61(
             let Some(edge) = ctx.site_edges.get(caller, cs).edge() else {
                 continue;
             };
-            let Some(to) = edge.to.as_deref() else {
-                continue;
+            let to = match &edge.target {
+                CallTarget::One(to) => to.as_str(),
+                // `SiteEdges` holds edges with one target only.
+                CallTarget::OneOf { .. } | CallTarget::NotKnown => continue,
             };
             let Some(&(param_index, event_id)) = publisher_meta.get(to) else {
                 continue;

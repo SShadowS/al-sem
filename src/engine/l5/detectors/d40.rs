@@ -42,6 +42,7 @@ use crate::engine::l5::detectors::{
 };
 use crate::engine::l5::finding::{Evidence, EvidenceStep, Finding, FixOption, id_list};
 use crate::engine::l5::registry::{DetectorError, DetectorOutput, DetectorStats, NotReported};
+use crate::program::model::calls::CallTarget;
 use crate::program::model::workspace::Model;
 
 pub(crate) const DETECTOR: &str = "d40-transitive-load-missing";
@@ -99,9 +100,10 @@ pub fn detect_d40(
                     continue;
                 }
             };
-            let to = match &edge.to {
-                Some(t) => t,
-                None => continue,
+            let to = match &edge.target {
+                CallTarget::One(t) => t,
+                // `SiteEdges` holds edges with one target only.
+                CallTarget::OneOf { .. } | CallTarget::NotKnown => continue,
             };
             let callee = match ctx.routine_by_id.get(to.as_str()) {
                 Some(c) => *c,

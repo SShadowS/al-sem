@@ -23,13 +23,13 @@ use crate::engine::l5::ordering::{
     pass_may_skip,
 };
 use crate::engine::l5::ordering_inter::{
-    CallChain, CallsiteByIdMap, OccurrenceWithChain, ResolutionByCallsiteId, error_escapes_chain,
-    inter_hb, io_direction, reconstruct_call_chains, reconstruct_frame_chain,
-    resolution_by_callsite_id,
+    CallChain, CallsiteByIdMap, OccurrenceWithChain, ResolutionByCallsiteId,
+    chain_common_prefix_length, error_escapes_chain, inter_hb, io_direction,
+    reconstruct_call_chains, reconstruct_frame_chain, resolution_by_callsite_id,
 };
 use crate::engine::l5::snapshot::{
     CapabilitySnapshot, SnapCapabilityExtra, SnapTempState, SnapshotCallsiteEvidence,
-    SnapshotCallsiteResolution, SnapshotOperationEvidence,
+    SnapshotCallsiteResolution, SnapshotGraphEdge, SnapshotOperationEvidence,
 };
 use crate::engine::return_summary::RoutineReturnSummary;
 use serde_json::Value as JsonValue;
@@ -190,6 +190,68 @@ pub struct OrderingIndex<'s> {
     http_method_by_callsite_id: HashMap<&'s str, &'s str>,
     background_kickoff_callsite_ids: HashSet<&'s str>,
     resolution_by_callsite_id: ResolutionByCallsiteId<'s>,
+    /// ENG-1243: per routine, where it runs a routine the build chooses, or something that leads to such
+    /// a call.
+    to_by_build: HashMap<&'s str, Vec<ToByBuild>>,
+}
+
+/// One place of [`OrderingIndex::to_by_build`].
+#[derive(Clone, Copy)]
+struct ToByBuild {
+    /// The call's or the record operation's order; `None` where it is not known.
+    order_id: Option<u32>,
+    /// A subscriber of the operation's own event, or a table extension's `OnAfter…` trigger: it may run after
+    /// the operation itself.
+    after_too: bool,
+}
+
+/// [`OrderingIndex::to_by_build`]: up from the calls whose routine the build chooses, over every edge of the
+/// snapshot: calls, object runs, triggers, and the subscribers of own, table and platform events.
+fn to_by_build(
+    snap: &CapabilitySnapshot,
+    order_of: impl Fn(&str) -> Option<u32>,
+) -> HashMap<&str, Vec<ToByBuild>> {
+    let mut places: HashMap<&str, Vec<ToByBuild>> = HashMap::new();
+    let mut stack: Vec<&str> = Vec::new();
+    for c in snap.callsite_resolutions.iter().filter(|c| c.build_chooses) {
+        places.entry(&c.from).or_default().push(ToByBuild {
+            order_id: order_of(&c.callsite_id),
+            after_too: false,
+        });
+        stack.push(&c.from);
+    }
+    if stack.is_empty() {
+        return places;
+    }
+    let mut callers: HashMap<&str, Vec<&SnapshotGraphEdge>> = HashMap::new();
+    for e in snap.typed_edges.iter() {
+        if let Some(to) = e.edge_to() {
+            callers.entry(to).or_default().push(e);
+        }
+    }
+    let mut seen: HashSet<&str> = HashSet::new();
+    while let Some(routine) = stack.pop() {
+        if !seen.insert(routine) {
+            continue;
+        }
+        for e in callers.get(routine).into_iter().flatten() {
+            // An event's own edge has no place: the call that raises it has.
+            if let Some(site) = e.edge_callsite_id().or_else(|| e.edge_operation_id()) {
+                places.entry(e.edge_from()).or_default().push(ToByBuild {
+                    order_id: order_of(site),
+                    after_too: match e {
+                        SnapshotGraphEdge::TableEvent { .. } => true,
+                        SnapshotGraphEdge::ImplicitTrigger { trigger_kind, .. } => {
+                            al_syntax::fold_identifier(trigger_kind).starts_with("onafter")
+                        }
+                        _ => false,
+                    },
+                });
+            }
+            stack.push(e.edge_from());
+        }
+    }
+    places
 }
 
 impl<'s> OrderingIndex<'s> {
@@ -240,6 +302,11 @@ impl<'s> OrderingIndex<'s> {
                 background_kickoff_callsite_ids.insert(wc);
             }
         }
+        let to_by_build = to_by_build(snap, |site| {
+            let call = cs_by_id.get(site).and_then(|c| c.order);
+            let order = call.or_else(|| op_by_id.get(site).and_then(|o| o.order));
+            order.map(|o| o.order_id)
+        });
         OrderingIndex {
             op_by_id,
             cs_by_id,
@@ -249,7 +316,55 @@ impl<'s> OrderingIndex<'s> {
             http_method_by_callsite_id,
             background_kickoff_callsite_ids,
             resolution_by_callsite_id: resolution_by_callsite_id(snap),
+            to_by_build,
         }
+    }
+
+    /// ENG-1243: whether `routine` between the two positions runs a routine the build chooses, or something
+    /// that leads to such a call: what it does is known in no order (a Commit in some build).
+    fn by_build_between(&self, routine: &str, a: u32, b: u32) -> bool {
+        self.by_build_in(routine, Some(a.min(b)), Some(a.max(b)))
+    }
+
+    /// [`Self::by_build_between`] with an end that may be open: `None` is the routine's start or end, or
+    /// a position not known. A place whose own position is not known counts in every stretch.
+    fn by_build_in(&self, routine: &str, after: Option<u32>, before: Option<u32>) -> bool {
+        let places = self.to_by_build.get(routine).into_iter().flatten();
+        places.into_iter().any(|p| {
+            p.order_id.is_none_or(|o| {
+                after.is_none_or(|a| o > a || (p.after_too && o == a))
+                    && before.is_none_or(|b| o < b)
+            })
+        })
+    }
+
+    /// ENG-1243: [`Self::by_build_between`] where `from` and `to` may lie in different routines: in the
+    /// one that leads to both, after `from` on the way back to it, and before `to` on the way down.
+    fn by_build_on_the_way(&self, from: &OccurrenceWithChain, to: &OccurrenceWithChain) -> bool {
+        fn at(c: &OccurrenceWithChain, level: usize) -> (&str, Option<u32>) {
+            match c.chain.links.get(level) {
+                Some(l) => (
+                    &l.caller_routine_id,
+                    l.callsite_order.as_ref().map(|o| o.order_id),
+                ),
+                None => (
+                    &c.terminal_routine_id,
+                    c.terminal_op.as_ref().map(|o| o.order_id),
+                ),
+            }
+        }
+        let (up, down) = (&from.chain.links, &to.chain.links);
+        let shared = chain_common_prefix_length(up, down);
+        let ((within, after), (_, before)) = (at(from, shared), at(to, shared));
+        self.by_build_in(within, after, before)
+            || (shared + 1..=up.len()).any(|level| {
+                let (routine, after) = at(from, level);
+                self.by_build_in(routine, after, None)
+            })
+            || (shared + 1..=down.len()).any(|level| {
+                let (routine, before) = at(to, level);
+                self.by_build_in(routine, None, before)
+            })
     }
 
     fn callsites_of(&self, routine_id: &str) -> &[&'s SnapshotCallsiteEvidence] {
@@ -1280,6 +1395,12 @@ pub fn compute_ordering(
                             sink_callsite_id,
                         );
                     }
+                    // The write and the sink are in one routine, the root or one below it.
+                    if let (Some(w), Some(s)) = (write_op, sink_op) {
+                        let within = &write_chain.terminal_routine_id;
+                        intra_boundary_between |=
+                            index.by_build_between(within, w.order_id, s.order_id);
+                    }
 
                     out_labels[sink_idx].push(sink_label);
                     out_scoped[sink_idx].push(ScopedGuarantee {
@@ -1394,7 +1515,8 @@ pub fn compute_ordering(
                     && c_op.zip(sink_op).is_some_and(|(c, s)| pass_may_skip(c, s));
                 w_before_c && c_before_sink && !skipped
             });
-            if commit_between {
+            // A Commit may run between them in some build (ENG-1243).
+            if commit_between || index.by_build_on_the_way(write_chain, sink_chain) {
                 continue;
             }
 

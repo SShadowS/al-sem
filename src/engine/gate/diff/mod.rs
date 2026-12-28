@@ -48,8 +48,18 @@ pub struct DiffFinding {
     pub comparison_cone: Vec<String>,
     /// The `details` object as ordered (key, value) pairs (JSON+sarif sort later).
     pub details: Vec<(String, CborValue)>,
-    /// Attached by the coverage policy: `{old, new}` coverage statuses.
+    /// Attached by the coverage policy: `{old, new}` coverage statuses. Absent means "not stated",
+    /// not "covered": a permission or an event finding carries it only where `lacking` says so.
     pub coverage_state: Option<(String, String)>,
+    /// ENG-1243: the side that lacks the effect may have it in some build. Not printed.
+    pub lacking: Option<Side>,
+}
+
+/// One of the two snapshots.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Old,
+    New,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

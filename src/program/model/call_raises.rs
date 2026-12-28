@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 
 use al_syntax::IdentifierFoldExt;
 
-use super::calls::CallEdge;
+use super::calls::{CallEdge, CallTarget};
 use super::workspace::{ModelEntities, ModelRoutine, ModelTable, table_by_id_preferring_real};
 use crate::program::body::features::{
     CallRaises, NotChecked, PCFNNode, PCallSite, PCallee, PExpressionInfo, split_label_path,
@@ -299,11 +299,12 @@ impl<'a> Values<'a> {
         }
         let mut targets: HashMap<&str, Vec<&str>> = HashMap::new();
         for e in edges.iter().filter(|e| inside.contains(e.from.as_str())) {
-            targets.entry(e.callsite_id.as_str()).or_default().extend(
-                e.to.iter()
-                    .chain(e.candidates.iter().flatten())
-                    .map(String::as_str),
-            );
+            let of_site = targets.entry(e.callsite_id.as_str()).or_default();
+            match &e.target {
+                CallTarget::One(to) => of_site.push(to),
+                CallTarget::OneOf { ids, .. } => of_site.extend(ids.iter().map(String::as_str)),
+                CallTarget::NotKnown => {}
+            }
         }
         Self {
             tables: table_by_id_preferring_real(&ws.tables),

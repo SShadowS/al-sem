@@ -9,6 +9,7 @@ use std::process::Command;
 use al_sem::engine::l5::detectors::registered_detectors;
 use al_sem::engine::l5::registry::run_detectors;
 use al_sem::program::inputs::WorkspaceInputs;
+use al_sem::program::model::calls::CallTarget;
 use al_sem::program::model::program_calls::assemble_and_resolve_workspace_program;
 use al_sem::program::model::workspace::{AssemblyNeeds, Model};
 
@@ -108,7 +109,7 @@ fn only_the_expression_calls(m: &Model, name: &str, marked: bool) {
             .all_edges()
             .expect("a single-app model keeps every edge")
             .iter()
-            .any(|e| e.to.as_deref() == Some(&*r.id)),
+            .any(|e| e.target == CallTarget::One(r.id.clone())),
         "precondition: no call site calls {name}"
     );
     assert_eq!(

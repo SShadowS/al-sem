@@ -82,6 +82,7 @@ use crate::program::body::features::PAnchor;
 use crate::program::body::rules::{
     CmpOp, ConditionAtom, MessageSource, PRule, RuleKind, RuleMessage, Stops,
 };
+use crate::program::model::calls::{CallTarget, OpenChoice};
 use crate::program::model::declaring::{DeclaringRows, sharing_a_body};
 use crate::program::model::role::Role;
 use crate::program::model::workspace::{
@@ -1539,7 +1540,12 @@ impl IndexData {
         let mut callers: HashMap<usize, Vec<usize>> = HashMap::new();
         // ENG-835: kept callers only; a cut model's card says so (`dependency-callers-not-read`).
         for e in model.calls.kept_edges() {
-            let Some(to) = e.to.as_deref().and_then(|t| ix_of.get(t)) else {
+            let to = match &e.target {
+                CallTarget::One(to) => ix_of.get(to.as_str()),
+                // No caller of one routine: the card says that an open call may run it.
+                CallTarget::OneOf { .. } | CallTarget::NotKnown => None,
+            };
+            let Some(to) = to else {
                 continue;
             };
             let from = e.from_ix.get();
@@ -1955,6 +1961,8 @@ fn direct_callees(
     // ENG-828: a run site's first edge is the run's own (an empty run's names no
     // routine); the part triggers its page runs come after it, so a run keeps it.
     let mut to_of: HashMap<&str, (Option<&str>, bool)> = HashMap::new();
+    // ENG-1243: the overloads of a call of which the build chooses one.
+    let mut by_build: HashMap<&str, &[String]> = HashMap::new();
     for e in model
         .calls
         .kept_edges()
@@ -1967,10 +1975,26 @@ fn direct_callees(
             e.dispatch_kind,
             DispatchKind::PageRun | DispatchKind::ReportRun | DispatchKind::CodeunitRun
         );
+        let one = match &e.target {
+            CallTarget::One(to) => Some(to.as_str()),
+            CallTarget::OneOf {
+                ids,
+                why: OpenChoice::OverloadByBuild,
+            } => {
+                by_build.insert(&e.callsite_id, ids);
+                None
+            }
+            // Not listed as a call: the card's gaps name it.
+            CallTarget::OneOf {
+                why: OpenChoice::Other,
+                ..
+            }
+            | CallTarget::NotKnown => None,
+        };
         let slot = to_of.entry(e.callsite_id.as_str());
         if run {
-            slot.or_insert((e.to.as_deref(), run));
-        } else if let Some(to) = e.to.as_deref() {
+            slot.or_insert((one, run));
+        } else if let Some(to) = one {
             slot.insert_entry((Some(to), run));
         }
     }
@@ -1979,7 +2003,24 @@ fn direct_callees(
     let mut seen = HashSet::new();
     let mut items: Vec<(String, u32)> = Vec::new();
     let mut runs: Vec<(String, String, u32)> = Vec::new();
+    let in_card = |stable: &str, display: &str| match (own.get(stable), display.split_once("::")) {
+        (Some(x), Some((_, rest))) if x.enclosing_member.is_none() => {
+            crate::engine::vocab::this_object(rest)
+        }
+        _ => display.to_string(),
+    };
     for c in sites {
+        let line = c.source_anchor.start_line + 1;
+        if let Some(ids) = by_build.get(c.id.as_str()) {
+            let shown: Vec<String> = (ids.iter())
+                .filter_map(|id| stable_of.get(id.as_str()))
+                .map(|s| in_card(s, &names.display(s)))
+                .collect();
+            let shown = format!("{} (the build decides)", shown.join(" or "));
+            if seen.insert(shown.clone()) {
+                items.push((shown, line));
+            }
+        }
         let Some(&(Some(to), run)) = to_of.get(c.id.as_str()) else {
             continue;
         };
@@ -1987,7 +2028,6 @@ fn direct_callees(
             continue;
         };
         let display = names.display(stable);
-        let line = c.source_anchor.start_line + 1;
         if run {
             let object = display
                 .split_once("::")
@@ -2009,12 +2049,7 @@ fn direct_callees(
             }
             continue;
         }
-        let shown = match (own.get(stable), display.split_once("::")) {
-            (Some(x), Some((_, rest))) if x.enclosing_member.is_none() => {
-                crate::engine::vocab::this_object(rest)
-            }
-            _ => display.clone(),
-        };
+        let shown = in_card(stable, &display);
         if !seen.insert(shown.clone()) {
             continue;
         }
@@ -2069,11 +2104,10 @@ impl<'m> EffectEvidenceIndex<'m> {
         let mut out_edges: HashMap<&str, Vec<&str>> = HashMap::new();
         // The workspace cone (see `change_company_sites`): kept callers' calls.
         for e in model.calls.kept_edges() {
-            if let Some(to) = &e.to {
-                out_edges
-                    .entry(e.from.as_str())
-                    .or_default()
-                    .push(to.as_str());
+            match &e.target {
+                CallTarget::One(to) => out_edges.entry(e.from.as_str()).or_default().push(to),
+                // It shows where a known effect happens; an open call has none.
+                CallTarget::OneOf { .. } | CallTarget::NotKnown => {}
             }
         }
         EffectEvidenceIndex {
@@ -2439,6 +2473,7 @@ fn render(
             g.test_procedures(),
         )
     });
+    let tests_possible = (effects.coverage_graph.as_ref()).map(|g| g.possibly_reached());
     let cards_span = span("explain", "explain.cards");
     // §5.2: with one card its summary line is the answer's `answer:` line.
     let single = resolved.roots.len() == 1 && resolved.field.is_none();
@@ -2456,6 +2491,7 @@ fn render(
                 rcx,
                 CardTests {
                     reaching: tests_reaching.as_ref().map(|(t, n)| (t, *n)),
+                    possible: tests_possible.as_ref(),
                     scope: Some(test_scope),
                 },
                 opts,
@@ -3521,6 +3557,8 @@ type ReachingTests = BTreeMap<String, Vec<(String, bool)>>;
 #[derive(Clone, Copy)]
 struct CardTests<'a> {
     reaching: Option<(&'a ReachingTests, usize)>,
+    /// `CoverageGraph::possibly_reached` (ENG-1243).
+    possible: Option<&'a BTreeSet<&'a str>>,
     scope: Option<&'a crate::engine::test_select::scope::Scope>,
 }
 
@@ -4098,7 +4136,11 @@ impl RunBy {
         // ENG-835: kept callers only; a cut model's card says so (`dependency-callers-not-read`).
         for e in model.calls.kept_edges().iter().filter(|e| {
             e.dispatch_kind == DispatchKind::ImplicitTrigger
-                && e.to.as_deref().is_some_and(|t| ids.contains(t))
+                && match &e.target {
+                    CallTarget::One(t) => ids.contains(t.as_str()),
+                    // A trigger's edge names the one trigger, or its table is not known.
+                    CallTarget::OneOf { .. } | CallTarget::NotKnown => false,
+                }
         }) {
             let from = e.from_ix.get();
             let Some(op) = ix
@@ -4206,7 +4248,11 @@ impl RunBy {
             .iter()
             .filter(|e| {
                 e.dispatch_kind == DispatchKind::PageRun
-                    && e.to.as_deref().is_some_and(|t| ids.contains(t))
+                    && match &e.target {
+                        CallTarget::One(t) => ids.contains(t.as_str()),
+                        // A page's run names the one trigger, or the page is not known.
+                        CallTarget::OneOf { .. } | CallTarget::NotKnown => false,
+                    }
             })
             .map(|e| ix.qualified(e.from_ix.get()))
             .collect();
@@ -4488,6 +4534,7 @@ impl Card {
     ) -> Card {
         let CardTests {
             reaching: tests_reaching,
+            possible: tests_possible,
             scope: test_scope,
         } = card_tests;
         let model = ix.model;
@@ -5386,6 +5433,7 @@ impl Card {
         totals.page_actions = Some(reached_from.len());
         totals.tests = Some(tests.len());
         totals.tests_loaded = tests_reaching.map(|(_, n)| n);
+        totals.tests_possible = tests.is_empty() && tests_possible.is_some_and(|p| p.contains(rid));
         // The summary's `tests:` clause reads the same scope as the detail
         // line (agent-tasks C, item 1).
         totals.sibling_tests =
@@ -6092,8 +6140,13 @@ impl Card {
                     )
                 ),
                 (Some(n), _) => format!(
-                    "tests: {} loaded; none reaches it (not a reason to skip tests){}",
+                    "tests: {} loaded; none reaches it{} (not a reason to skip tests){}",
                     rf_plural(n, "[Test] procedure", "[Test] procedures"),
+                    if self.totals.tests_possible {
+                        " for certain: a call whose overload depends on the build may"
+                    } else {
+                        ""
+                    },
                     siblings
                         .map(|s| format!("; also {}, {not_here}", s.sibling_summary()))
                         .unwrap_or_default()
@@ -6454,7 +6507,7 @@ codeunit 50100 Handler
                 .all_edges()
                 .expect("a single-app model keeps every edge")
                 .iter()
-                .filter(|e| e.from == r.id && e.to.as_ref() == Some(&part_open.id))
+                .filter(|e| e.from == r.id && e.one() == Some(part_open.id.as_str()))
                 .count(),
             2,
             "precondition: both runs reach the part's trigger"

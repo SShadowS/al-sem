@@ -674,10 +674,11 @@ pub fn policy_plan(detectors: Vec<Detector>, rules: bool, pins: bool) -> Plan {
 }
 
 /// `plan` with its request for the primary routines' raw facts narrowed to `ids` (internal
-/// ids): the reader must read those of no other routine.
+/// ids) and widened by `also` (stable ids, any app): the reader must read those of no other routine.
 #[must_use]
-pub(crate) fn raw_only_for(mut plan: Plan, ids: BTreeSet<String>) -> Plan {
+pub(crate) fn raw_only_for(mut plan: Plan, ids: BTreeSet<String>, also: BTreeSet<String>) -> Plan {
     plan.witness.only = Some(ids);
+    plan.witness.ids.extend(also);
     plan
 }
 

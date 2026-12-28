@@ -60,7 +60,8 @@ pub(crate) use key_classes::{close_shard, filter_by_class};
 /// uses the frames.
 /// 6 (ENG-762): `capabilityFacts` and `permissionFacts` rows that only a configured dispatch
 /// reaches carry `condition: "configuredDispatch"`. In a version 5 file such rows are there
-/// too, not told apart.
+/// too, not told apart. ENG-1243: a `callsiteResolutions` row whose `candidates` the build chooses
+/// from carries `buildChooses: true`.
 pub const SNAPSHOT_SCHEMA_VERSION: i64 = 6;
 
 /// The oldest schema version the loader (`gate::snapshot_deserialize`) reads.
@@ -3603,6 +3604,7 @@ page 50818 "T5 I-3 Wizard Alpha"
             result_consumed: Some(true),
             under_asserterror: Some(true),
             publisher_scoped: false,
+            build_chooses: true,
         };
         let mut frame = frames().remove(1);
         frame.branch_always_terminates = Some(true);

@@ -452,7 +452,7 @@ pub fn multi_walk(
                 let Some(ext) = sink.step(g, s, site, &union) else {
                     continue;
                 };
-                let n = state_over(g, s, site, ext, guard);
+                let n = state_over(g, s, site, ext, guard, opts);
                 let off = states.of(n);
                 if g.is_action_run(site) {
                     let done = &mut states.bits[off + w..off + 2 * w];

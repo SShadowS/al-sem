@@ -9,7 +9,7 @@ use crate::engine::gate::cbor::CborValue;
 
 use super::fingerprint::DiffKind;
 use super::indexes::DiffIndexes;
-use super::{CoveragePolicy, DiffDiagnostic, DiffFinding, get_str};
+use super::{CoveragePolicy, DiffDiagnostic, DiffFinding, Side, get_str};
 
 /// The cone coverage status: `complete` unless any cone member's inheritedStatus
 /// is `partial` (→ partial) or `unknown`/absent (→ unknown, short-circuits).
@@ -73,12 +73,23 @@ pub fn apply_coverage_policy(
     let mut diagnostics: Vec<DiffDiagnostic> = Vec::new();
 
     for finding in findings {
-        if !is_coverage_sensitive(finding.kind) {
+        // The other kinds state no coverage, except where the build decides whether a side has the
+        // effect (ENG-1243).
+        if !is_coverage_sensitive(finding.kind) && finding.lacking.is_none() {
             out_findings.push(finding);
             continue;
         }
-        let old_status = cone_status(&finding.comparison_cone, indexes, false);
-        let new_status = cone_status(&finding.comparison_cone, indexes, true);
+        let mut old_status = cone_status(&finding.comparison_cone, indexes, false);
+        let mut new_status = cone_status(&finding.comparison_cone, indexes, true);
+        // An event finding's cone is its publisher; what is open is at a subscriber.
+        let open = match finding.lacking {
+            Some(Side::Old) => Some(&mut old_status),
+            Some(Side::New) => Some(&mut new_status),
+            None => None,
+        };
+        if let Some(status) = open.filter(|s| *s == "complete") {
+            *status = "partial".into();
+        }
         let old_partial = old_status != "complete";
         let new_partial = new_status != "complete";
 
