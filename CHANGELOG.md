@@ -1351,6 +1351,16 @@ All of these are in 3.1.0 too.
   1, no `roots` list), `alsem policy check` now stops with exit code 1 and names the reason. Such a file used to be
   ignored without a word. Without a file, and with `--no-policy`, nothing changes.
 
+### Security (TLS-514: the privacy scan sees more kinds of names, and pull request texts)
+
+- `scripts/privacy-scan` now also stops on a private procedure name of three words or more, an object name that ends in a
+  dot or is written together (also inside a longer name), an object number of seven digits or more, and the file names
+  inside the dependencies' packages. A name that the released app's source uses is no longer a hit.
+- `scripts/privacy-scan --text <file>...` reads a pull request's title and text by the same rules. Run it before
+  `gh pr create` and `gh pr edit`; nothing runs it by itself.
+- Two new lists in the privacy folder: `files.txt` (the dependencies' file names; without it the scan refuses with exit
+  2) and the optional `allow.txt` (false hits, each with its reason).
+
 ### Fixed (TLS-511: `build-host` could refuse a lane that was new on the host)
 
 When two lanes without a worktree there started at the same moment, one could end with "cannot make ..." and exit 75:
