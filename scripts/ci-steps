@@ -11,12 +11,10 @@
 # found only after CI had been red for two days.
 #
 # ⟨final-review.md I-4⟩ "The exact commands" is true of argv, not of the
-# environment: every step except `fmt` needs `TREE_SITTER_AL_PATH` — CI
-# supplies it via a per-step `env:` block (`ci.yml:44,57,62,67,72`); locally
-# it defaults to the `tree-sitter-al/` clone at the repo root, same as
-# `al-syntax`'s `build.rs` and `xtask gen-syntax`. That clone is gitignored, so
-# a git worktree has none (CLAUDE.md Prerequisites) and the default resolves to
-# nothing there.
+# environment: every step except `fmt` needs the grammar. CI names its folder in
+# `TREE_SITTER_AL_PATH` via a per-step `env:` block; without the variable it is
+# the `tree-sitter-al/` clone at the repo root or the worktrees' shared folder
+# (`grammar_dir` below), same as `al-syntax`'s `build.rs` and `xtask gen-syntax`.
 # `require_grammar` below checks the effective path before compiling anything,
 # so the failure is this script's own message, not a `cc` build error over a
 # missing `parser.c`.
@@ -364,7 +362,7 @@ hidden_flags() {
 # (CI always sets it), else the checkout's own tree-sitter-al/. ⟨TLS-512⟩ When that one is
 # not at the commit tree-sitter-al.commit names, the folder this repository's worktrees share
 # for that commit, if there is one. Nothing here checks that the folder is at that commit: the
-# build compares its node-types.json, and a gate's receipt names the commit it tested.
+# build does and says what to run, and a gate's receipt names the commit it tested.
 # (cdo-gate's `pass_grammar_dir` looks the same way.)
 grammar_dir() {
     if [ -n "${TREE_SITTER_AL_PATH:-}" ]; then
@@ -394,8 +392,8 @@ require_grammar() {
         echo "  && git -C tree-sitter-al checkout --detach \"\$(cat tree-sitter-al.commit)\"" >&2
         return 1
     fi
-    # ⟨TLS-512⟩ The build does not look in the worktrees' shared folder: told by the variable.
-    [ "$dir" = "$(git rev-parse --show-toplevel)/tree-sitter-al" ] || export TREE_SITTER_AL_PATH="$dir"
+    # ⟨TLS-517⟩ Never export the folder from here: the build finds it itself, and a variable
+    # that a hand build does not have makes cargo build al-syntax and al-sem again.
 }
 
 # No silent fallback to `cargo test`: local and CI must run the same runner.
@@ -506,12 +504,6 @@ run_clippy_dev_all() {
     CARGO_PROFILE_DEV_DEBUG_ASSERTIONS=false cargo clippy "${LINT_PKGS[@]}" --all-targets --all-features -- -D warnings
 }
 
-# NOTE: cannot run from a git worktree with no grammar checkout — the grammar
-# clone is gitignored, so a worktree has none and `tree-sitter-al/src/node-types.json` is
-# absent. Run it in the main checkout, or point TREE_SITTER_AL_PATH at an
-# already-checked-out grammar (e.g. the main checkout's) — see CLAUDE.md
-# Prerequisites.
-#
 # ⟨TLS-299⟩ Any change under the generated folder fails, a new untracked file too
 # (`git diff` sees only tracked ones): git status must succeed AND print nothing.
 run_gen_syntax() {

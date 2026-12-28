@@ -242,6 +242,7 @@ fn the_scripts_look_where_the_build_does() {
     let other = root.join("other");
     for d in [&shared_dir, &other] {
         std::fs::create_dir_all(d).unwrap();
+        std::fs::write(d.join("tree-sitter-al.commit"), format!("{shared}\n")).unwrap();
     }
     for (script, name) in [
         ("scripts/ci-steps", "grammar_dir"),
@@ -270,31 +271,33 @@ fn the_scripts_look_where_the_build_does() {
                 "{script}: {pin}, {var:?}: {}",
                 String::from_utf8_lossy(&out.stderr)
             );
+            let build = crate::grammar_cmd::find(&root, Some(var.into()));
+            let build = build.ok().map(|(dir, _)| dir);
+            let want = (*pin != missing).then(|| want.clone());
+            assert_eq!(build, want, "the build: {pin}, {var:?}");
         }
     }
 
-    // The build looks in its own folder only: a ci-steps step tells it of the shared one.
+    // ⟨TLS-517⟩ A ci-steps step leaves the variable as it found it. Cargo builds al-syntax and
+    // al-sem again when it changes, so a step and a hand build would never share their output.
     let text = read("scripts/ci-steps");
     let start = text.find("\ngrammar_dir() {\n").unwrap();
     let after = text[start..].find("\nrequire_grammar() {\n").unwrap() + start;
     let end = after + text[after..].find("\n}\n").unwrap() + 3;
     let body = &text[start..end];
-    for (pin, dir, told) in [
-        (&head, &own, ""),
-        (&shared, &shared_dir, shared_dir.to_str().unwrap()),
-    ] {
+    for (pin, dir) in [(&head, &own), (&shared, &shared_dir)] {
         std::fs::write(root.join("tree-sitter-al.commit"), format!("{pin}\n")).unwrap();
         std::fs::create_dir_all(dir.join("src")).unwrap();
         std::fs::write(dir.join("src/node-types.json"), "[]").unwrap();
-        let run = format!("{body}require_grammar && echo \"[$TREE_SITTER_AL_PATH]\"");
+        let run = format!("{body}require_grammar && echo \"[${{TREE_SITTER_AL_PATH-unset}}]\"");
         let out = crate::clean_env::command("bash")
             .args(["-uo", "pipefail", "-c", &run])
             .current_dir(&root)
-            .env("TREE_SITTER_AL_PATH", "")
+            .env_remove("TREE_SITTER_AL_PATH")
             .output()
             .unwrap();
         let said = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
-        assert_eq!(said.trim(), format!("[{told}]"), "{pin}");
+        assert_eq!(said.trim(), "[unset]", "{pin}");
     }
 }
 

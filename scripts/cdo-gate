@@ -739,7 +739,7 @@ pass_grammar_dir() {
 }
 # ⟨TLS-512⟩ Why the grammar folder the phases build is not the commit this checkout names
 # (tree-sitter-al.commit; without that file, HEAD's stamp), with no change in it, and what mends
-# it; or nothing. The build itself compares only node-types.json, not parser.c or scanner.c.
+# it; or nothing. The build compares the commit too, but not whether files in the folder changed.
 grammar_why() {
     local g pin="" now st why="" shared
     # A checkout with neither file names no grammar (a test's; al-sem doesn't compile without).
@@ -2966,14 +2966,12 @@ fi
 # speed phase checks its own folders. Its head record is bound to this run by a
 # token of its own: a record another run left in `--out` never counts.
 # ⟨TLS-512⟩ First: do the phases test the grammar this checkout names? Asked again before the
-# records. The build does not look in the worktrees' shared folder: told by the variable.
+# records. ⟨TLS-517⟩ The build looks in the same places itself, so the folder is not exported:
+# a variable that a hand build does not have makes cargo build al-syntax and al-sem again.
 gwhy=$(grammar_why) || gwhy=${gwhy:-the check of the grammar folder did not finish}
 if [[ -n "$gwhy" ]]; then
     echo "cdo-gate: FAIL: $gwhy; nothing was built"
     exit 1
-fi
-if [[ -z "${TREE_SITTER_AL_PATH:-}" ]] && g=$(pass_grammar_dir) && [[ "$g" != "$repo/tree-sitter-al" ]]; then
-    export TREE_SITTER_AL_PATH=$g
 fi
 heal_target cdo-gate cdo || exit 1
 # ⟨TLS-516⟩ The jobs a build may use, for the summary: cdo-speed's own takes the entry's.
@@ -3052,8 +3050,11 @@ else
     # In a process group of its own (`set -m` for this one job), so stopping it
     # stops cdo-speed and its cargo builds too, not only the subshell: an
     # orphaned base build would hold the cache lock for minutes.
+    # ⟨TLS-517⟩ cdo-speed reads each side's grammar from a clone: the folder checked above, told
+    # to it alone. Its own default, the main checkout's clone, may be missing or older.
+    speed_g=$(pass_grammar_dir) || speed_g=""
     set -m
-    run_phase speed_build "$(dirname "$0")/cdo-speed" "$ws" --build-only \
+    run_phase speed_build env TREE_SITTER_AL_PATH="$speed_g" "$(dirname "$0")/cdo-speed" "$ws" --build-only \
         --out "$logs/speed" --run-token "$speed_token" &
     speed_build=$!
     set +m
@@ -3121,8 +3122,8 @@ fi
 if [[ "$speed" -eq 1 ]]; then
     if speed_built; then
         : > "$logs/speed.timing"
-        run_phase speed "$(dirname "$0")/cdo-speed" "$ws" --no-build --out "$logs/speed" \
-            --run-token "$speed_token"
+        run_phase speed env TREE_SITTER_AL_PATH="$speed_g" "$(dirname "$0")/cdo-speed" "$ws" --no-build \
+            --out "$logs/speed" --run-token "$speed_token"
         rm -f "$logs/speed.timing"
     else
         # No timing without both binaries: the phase fails with the build.

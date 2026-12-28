@@ -735,9 +735,10 @@ fn cdo_gate_tells_the_board_where_it_is() {
 }
 
 /// ⟨TLS-512⟩ cdo-gate tests the grammar its checkout names, or nothing: a clone at another
-/// commit (its node-types.json the same, so the build would take it), a changed file in it, or
-/// one git does not compare is refused before the build. A change made during the run fails
-/// it. With the variable unset, the build is told of the worktrees' shared folder.
+/// commit, a changed file in it (the build would take that one), or one git does not compare is
+/// refused before the build. A change made during the run fails
+/// it. ⟨TLS-517⟩ With the variable unset it checks the worktrees' shared folder, as the build
+/// does, and leaves the variable alone: cargo takes a new value for a reason to build again.
 #[cfg(target_os = "linux")]
 #[test]
 fn cdo_gate_tests_only_the_grammar_its_checkout_names() {
@@ -796,7 +797,7 @@ fn cdo_gate_tests_only_the_grammar_its_checkout_names() {
     assert!(fx.record().is_some(), "{text}");
 
     // The command the refusal names, then no variable, with a clone of the checkout's own at
-    // another commit: the build must take the folder that was checked.
+    // another commit: it passes, so the shared folder is the one that was checked.
     crate::git::run(&g, &["worktree", "add", "-q", "--detach", shared, &named]);
     let own = repo.join("tree-sitter-al");
     crate::git::run(&repo, &["clone", "-q", clone, own.to_str().unwrap()]);
@@ -805,7 +806,7 @@ fn cdo_gate_tests_only_the_grammar_its_checkout_names() {
     let saw = "echo \"$TREE_SITTER_AL_PATH\" > \"$OUT/saw\"";
     let text = fx.gate(&[("TREE_SITTER_AL_PATH", ""), ("STUB_DO", saw)]);
     let saw = std::fs::read_to_string(fx.out().join("saw")).unwrap();
-    assert_eq!(saw.trim(), shared, "{text}");
+    assert_eq!(saw.trim(), "", "{text}");
 
     // A checkout from before the file: its stamp.
     crate::git::run(&repo, &["rm", "-q", "tree-sitter-al.commit"]);
@@ -1789,6 +1790,7 @@ fn cdo_gate_only_pass_records_the_tree_it_ran_on() {
             .env("CDO_SLEEP_LOG", target.path().join("no-sleep.jsonl"))
             .env("STUB_SPEED", speed)
             .env("STUB_SPEED_BUILD", build)
+            .env_remove("TREE_SITTER_AL_PATH")
             .output()
             .expect("spawn bash scripts/cdo-gate");
         (
@@ -1848,6 +1850,18 @@ fn cdo_gate_only_pass_records_the_tree_it_ran_on() {
     let (_, text) = full_with(&check, &record);
     assert!(
         !row(&text, "speed").contains("FAILED") && tok.exists(),
+        "{text}"
+    );
+
+    // ⟨TLS-517⟩ Both cdo-speed runs are told the grammar folder that the gate checked.
+    let g = repo.path().join("tree-sitter-al");
+    std::fs::create_dir(&g).unwrap();
+    let g = g.canonicalize().unwrap();
+    let told = format!("[ \"$TREE_SITTER_AL_PATH\" = '{}' ] || exit 1", g.display());
+    let (_, text) = full_with(&told, &told);
+    let speed = row(&text, "speed");
+    assert!(
+        !speed.contains("FAILED") && !speed.contains("VOID"),
         "{text}"
     );
 }
