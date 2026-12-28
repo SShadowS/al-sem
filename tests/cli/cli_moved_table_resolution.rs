@@ -4,7 +4,7 @@
 //! Base Application keeps `table 308 "No. Series"` as a `Moved` stub (`MovedTo`
 //! Business Foundation) under `#if not CLEANSCHEMA27`, so for every app seeing
 //! both, the name resolved to two tables: ambiguous, and `Record "No. Series"`
-//! had no table (Continia CDN's `InvalidCharsInNoSeries(NoSeriesRec)` over
+//! had no table (a call to a dependency's overload pair
 //! `(Code[20])` / `(Record "No. Series")` stayed `ambiguousResolved`).
 
 use std::path::Path;

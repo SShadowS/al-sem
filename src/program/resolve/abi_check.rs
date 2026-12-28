@@ -324,7 +324,7 @@ pub fn abi_ingestion_integrity(edges: &[Edge], raw_abi_index: &RawAbiIndex) -> A
 /// (`abi_ingest::source_app_symbol_control_addins`): a source dependency's
 /// symbols can declare an add-in its source does not (the System
 /// Application's legacy `Microsoft.Dynamics.Nav.Client.WebPageViewer` beside
-/// its source `WebPageViewer`; Continia CDN's `CTS-CDN Refresh Timer`), and
+/// its source `WebPageViewer`, and one add-in of a dependency), and
 /// the build ingests that add-in's procedures as SymbolOnly routines. The
 /// index takes every add-in of such an app, not only the ones source lacks:
 /// which ones source lacks is the build's own decision, and deciding it here

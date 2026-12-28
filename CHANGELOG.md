@@ -20737,8 +20737,8 @@ CDO has no site of these shapes, so no CDO answer moves.
   primary scope unchanged (every fingerprint kept); `--scope all` loses
   one `d20-unreachable-after-exit` finding (one fingerprint removed); the
   call-graph histogram unchanged (unknown 0 both scopes); the interface pattern's
-  distinct matches equal on both sides. The removed d20 finding is ENG-80's intended change: `CTS-CDN
-  Net. Profile Selector::GetReceiverRegistrationCache` runs `Error(ErrorInfo); exit(false);`
+  distinct matches equal on both sides. The removed d20 finding is ENG-80's intended change: a
+  dependency procedure runs `Error(ErrorInfo); exit(false);`
   (for an error that is collected, not thrown); since ENG-80, `Error(ErrorInfo)` no longer
   ends the path, so the `exit` after it is no longer unreachable.
 - `scripts/claude-hooks/cdo-slot-guard` lets `cdo-before-after --dry-run` and `--help`
@@ -21271,8 +21271,8 @@ CDO has no site of these shapes, so no CDO answer moves.
   read their extensions (`table_code_not_loaded`); a request page's `var` section fails its
   routines' proofs closed.
 - On CDO (`bc3ccb18`, against master `630dd171`): no `primary` finding moved, every fingerprint
-  kept; at `all` one d20 gone: `CTS-CDN Net. Profile Selector::GetReceiverRegistrationCache`
-  (a dependency), whose `exit(false)` after `Error(ErrorInfo)`
+  kept; at `all` one d20 gone, in a dependency procedure
+  whose `exit(false)` after `Error(ErrorInfo)`
   the author wrote for exactly the collectible case. `cdo-gate --only harness,l4,output`
   passes (211 / 25 / 22 tests). The untrusted-routine census holds at 9 / 1 / 1 (its ratchet fails
   when pinned to 8).
@@ -22190,7 +22190,7 @@ CDO has no site of these shapes, so no CDO answer moves.
   does for `FieldRef.Validate`); a RecordRef result is an honest open dispatch; an object global
   through `this` (`this.X.FindSet()`) is a record operation on the global. On CDO, all in
   dependency code: some `this.X` sites, and a few RecordRef call results
-  (`Factory.GetHeaderRef().Modify()`, with `GetHeaderRef(): RecordRef`), honest
+  (`GetRef().Modify()`, with `GetRef(): RecordRef`), honest
   dynamic dispatches; no known-table call result. Base Application has 36 array-element writes.
   Probe: `docs/superpowers/notes/2026-11-12-eng12-record-ops-probe.md`.
 - Review round 1: a non-record parameter, local or return value shadows a record global of its
@@ -23574,8 +23574,8 @@ Terms used in the wave-2 sections below:
 - **CDO** (`bc3ccb18`, counted from source, not run): the workspace declares no object
   twice. Dependencies: Continia System Application declares a few object numbers in two
   files each (codeunits and an enum): one
-  of each pair is a whole object under `#if USEFILEPROVIDERS` (or `#if
-  USEFILESERVICE`), the other an unconditional object with ANOTHER name. The ids key on
+  of each pair is a whole object under a compile switch (an `#if`
+  around it), the other an unconditional object with ANOTHER name. The ids key on
   the number, so the join reads them as alternatives; their routine ids collide only
   where the two objects share a routine signature. No app declares
   one object twice in one file (Microsoft System Application's codeunit 8998 and enum
@@ -25969,8 +25969,8 @@ Spec `docs/superpowers/specs/2026-11-08-output-validation-r3.md` §2 (T1), §4 (
 - **The tests left out of the pick are not "not in this filter".** Impact's `tests:`
   line said the tests with a modeled path only via dependency code or a hub "are not
   in this filter", but the filter runs whole codeunits, so a left-out test in the
-  same codeunit as a picked one runs too (c20: both nearest tests are in "CDO ABS
-  Setup Tests"). It now says they are `outside this pick` and, when there is a
+  same codeunit as a picked one runs too (c20: both nearest tests are in one
+  test codeunit). It now says they are `outside this pick` and, when there is a
   codeunit filter, `the whole-codeunit filter may still run some of them`. The
   block lists the left-out tests by count only, so the overlap is stated, not
   counted. Reviewer astra's last round-3 item.
@@ -26034,7 +26034,7 @@ Field Value Part"` (`InsertAllowed = false`) selected tests for the variant entr
 - **An `Error(..)` behind a literal Boolean argument is no error on that path (m04).**
   `alsem prove 'Codeunit "CDO Subscribers"::OnAfterCreateCustomerFromTemplate' throws-error`
   listed an ERROR_THROW in a Continia Core codeunit, which
-  fires only under the shape `if ShowError and not IsValid then Error(..)`, while
+  fires only under the shape `if Flag and <condition> then Error(..)`, while
   its one route calls it with a literal `false`. Two defects stacked:
   - an `Error(..)` statement's statement-tree leaf carries its call-site id, while its
     `error-throw` fact names its `error-call` operation id, so no parameter guard ever
@@ -26082,7 +26082,7 @@ Field Value Part"` (`InsertAllowed = false`) selected tests for the variant entr
   navigation]` label and impact's `tests:` line (`nearest … (local, code, 1 hop)`) say it.
   Under `maxTests` each routine takes its nearest test by that test's own path to the
   routine (code before navigation, then tier, hops), so for BCSendMail a code test is
-  returned instead of `AttachmentsAssistEdit_OpensAttachmentsPage` (UI navigation only).
+  returned instead of a UI test (UI navigation only).
 - **The capped run target is the returned tests' (round-3 B1).** The envelope summary's
   `runTarget.codeunits` listed the full selection's codeunits (15 on c21) while the 10
   returned tests come from 4. It now lists the returned tests' codeunits, with
@@ -27699,9 +27699,9 @@ honesty parts). Multiple routes (E2) are not in this milestone.
 - **CDO** (`DO-cdo-baseline/Cloud`, release-fast, 2026-11-05): the workspace
   has no integer run (`--program-call-graph-stats` unchanged: 46,328 edges, 16 `honestDynamic`, 0
   unknown). Dependency bodies: `honestDynamic` 263 → 258, `resolvedSource` 191,142 → 191,147, 0
-  unknown before and after; all are Continia Delivery Network's
-  `CTS-CDN Document Output Mgt.` (the shape `Codeunit.Run(<number>, Header)`, each now the
-  `OnRun` of the `CTS-CDN … Chk. … Hdr.` codeunit with that id). `alsem analyze`: findings at
+  unknown before and after; all are in one dependency
+  codeunit (the shape `Codeunit.Run(<number>, Header)`, each now the
+  `OnRun` of the codeunit with that id). `alsem analyze`: findings at
   `--scope primary` and at `--scope all` identical before and after.
 
 ### Added (callgraph gap F3: static background starts are edges)
@@ -32286,8 +32286,8 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
   "The call is ambiguous", which stays ambiguous. Tables only; page and report
   extensions are unchanged (not measured). Found by loading Continia Approvals
   (29.2.0.242622, from the Continia catalogue with `continia deps download`)
-  next to Continia DO: its page extensions call `Rec.GetSalesPurchName()`,
-  which both Continia Business Foundation's `CTS-CBF Continia User Setup` and
+  next to Continia DO: its page extensions call a method
+  that both a base table (of another dependency) and
   Approvals' own table extension declare. With Approvals loaded, DO's
   dependency code resolves completely: 432,906 call edges, 0 unknown, 0
   ambiguous (the one unknown left before, Online Connector calling into
@@ -32514,10 +32514,10 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
 - **G28 closes a dependency's internal interfaces too.** An interface declared
   `Access = Internal` in any app with source closes its dispatch when every friend
   that app's manifest lists is loaded; before, only the workspace's own did.
-  Continia CDN's internal `IEndpointCreator`, `IPartyIdentificationCreator` and
-  `IPartyTaxSchemeCreator`, held in locals filled from factory getters, were
-  dispatched open-world from CDN's own code (the `CTS-CDN Party Type` path of
-  `IPartyInformationCreator` stays open: that enum is extensible). An object's
+  A dependency's internal interfaces,
+  held in locals filled from a getter's result, were
+  dispatched open-world from its own code (one path
+  stays open: its enum is extensible). An object's
   `Access = Internal` is now `ObjectNode::internal`; `PACK_SCHEMA` 9. Test
   `a_dependencys_internal_interface_with_every_friend_loaded_is_closed`.
 - **Three more argument shapes pick an overload.** The C6 literal gate degraded a
@@ -32535,8 +32535,8 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
   `SymbolReference.json` declares (`RoutineNode::abi_method_id`), matched by
   object, name and arity, then by parameter types among overloads. A
   `Dictionary`/`List` parameter's part of the id cannot be computed (Continia
-  Core's calls to Continia System Application's
-  `GetDictionary(var Dictionary of [Text, Text])`). A `[TryFunction]` that declares
+  Core's calls to a procedure of another dependency
+  with a `var Dictionary of [Text, Text]` parameter). A `[TryFunction]` that declares
   no return value hashes a `Boolean` return, as the compiler does (System
   Application's `Uri.IsValidUri(Text)`, `TryInitializeFromCurrentApp()`).
   `PACK_SCHEMA` 8. Tests `dependency_source_routines_take_their_symbol_method_ids`,
@@ -32564,8 +32564,8 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
   made the whole synthesized file `Recovered` and every object in it
   parse-incomplete. Half of all method ids are negative. A parse-incomplete object
   is not read as loaded source, so a run of a codeunit with no `OnRun` stayed
-  `external` instead of running nothing (Continia Core: `"databaseReader".Run()` on
-  `CSC DB Reader`). The id is now written quoted, `[MethodId('-5')]`, and read either
+  `external` instead of running nothing (seen on a run of a
+  dependency codeunit). The id is now written quoted, `[MethodId('-5')]`, and read either
   way. Extraction scheme 4. Tests `a_negative_method_id_keeps_the_file_clean`,
   `method_id_attribute_is_the_declared_id`, `synthesized_calls_bind_by_method_id`.
 - **Synthesized runtime code binds by the runtime's own method ids.** AL synthesized
@@ -32661,9 +32661,9 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
 - **A `this.Global` argument is typed, so the overload it picks resolves.** Argument
   typing (`arg_dispatch::type_one_arg`) read a bare identifier, a literal and
   `Rec.Field`, but not `this.X`, which names an object global only. A call
-  overloaded on that argument stayed an ambiguous pair: a Continia CDN call of the shape
-  `this.Helper.IsMyDocument(this.Factory)` (overloaded on
-  `Codeunit` against `Integer`) blocked many cone rows of DO claims. Several `#if`
+  overloaded on that argument stayed an ambiguous pair: a dependency's call of the shape
+  `this.Attic.Hoist(this.Lantern)` (overloaded on
+  a codeunit against another type) blocked many cone rows of DO claims. Several `#if`
   declarations of the global leave it untyped. Test `cli_this_argument`.
 - **One routine id and declared line bases across `graph`, `fingerprint` and
   `prove`** (G13), so a consumer can join their outputs.
@@ -32818,7 +32818,7 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
 - **`Rename` is a table write in the digest and `prove`** (G19). The capability
   facts had it (op `rename`), but the digest's effect taxonomy had no entry for it,
   so it was no effect at all and `writes-table` answered a confident `no` for
-  Continia DO's `CDO Document Template Line.OnRename` (`MovedLineAttachment.Rename(...)`).
+  a table's `OnRename` that renames another record.
   It is now a `DB_MODIFY` (a rename rewrites the row's key; the evidence keeps the
   `.Rename`), so it also gets the temp-state rule (G17) and the ordering engine's
   write handling. No golden moved; both DO claims now `yes` with the rename as
@@ -38023,7 +38023,7 @@ shared base (its adapter step, 6.8 s, is the largest part).
   S9.0e). CDO's dependency-body unknown edges 5 -> 4 and dependency
   `ambiguousResolved` 723 -> 710; workspace metrics unchanged. The
   call-result argument typer read only a bare variable base, so
-  `RaiseActionError(.., this.ErrorActions.GetObjectId(), ..)` left its
+  `Wk.F(this.H.GetInt())` left its
   discriminating positions untyped. A `this.X` base now reads the object
   global `X` (never a local or parameter, as `this.` means). Test
   `this_global_call_result_argument_picks_an_overload`; disabling the arm
@@ -38056,7 +38056,7 @@ shared base (its adapter step, 6.8 s, is the largest part).
   S9.0e). CDO's dependency-body unknown edges 10 -> 8; workspace metrics
   unchanged. The grammar keeps a `#pragma warning disable` line that sits
   between two arguments inside `argument_list`. `lower_arguments` lowered it
-  as an argument, so Continia's `CreateDefaultPaymentMeans(..)` (6 arguments)
+  as an argument, so a dependency's call with 6 arguments
   read as 8 and missed its 6-parameter target (`arityMismatch`). The lowerer
   now skips `pragma`, `#region` and `#endregion` there, as the statement
   lowerer already did. Test `pragma_inside_an_argument_list_is_no_argument`;
@@ -38132,7 +38132,7 @@ shared base (its adapter step, 6.8 s, is the largest part).
   It now also types an undeclared `Rec`/`xRec` through the receiver typer's
   implicit-record rule (`receiver::infer_implicit_rec`), and a member that is no
   field but a record built-in (`Rec.RecordId`, `Rec.SystemId`) by its return
-  type, not var-passable. CDO's `RaiseActionError(.., Rec.RecordId, ..)`
+  type, not var-passable. A dependency's
   overloads differ exactly there. Tests
   `type_one_arg_member_record_builtin_types_its_return` and
   `type_one_arg_member_field_implicit_rec_of_a_table_resolves`; removing either
@@ -46012,14 +46012,10 @@ Everything below this heading is the cumulative pre-1.0 history.
   declines; a lookup-miss declines without panicking; Record-id-vs-name
   Subtype equality; an unresolvable Subtype degrades; a scalar keyword's
   ordinary base-keyword route is unchanged. Plus 2 new fixtures
-  (`abi_ingest.rs`): one REAL generated `SymbolReference.json` fragment
-  (method `RegisterAssistedSetup`, genuinely declared on `Table 6192869
-  "CSC Temp. Assisted Setup"` — extracted verbatim from
-  `Continia Software_Continia Core_29.0.0.94574.app` in the CDO workspace's
-  own `.alpackages`, including its real extra `ModuleId` field on
-  `Subtype` — proving the parser tolerates real-world JSON shapes, not just
-  hand-authored text; the fixture wraps it in a fabricated Codeunit
-  wrapper, since only the Methods[] content carries test signal); and the
+  (`abi_ingest.rs`): one `SymbolReference.json` fragment in the shape the
+  compiler writes (scalar and enum parameters, with the extra `ModuleId`
+  field on `Subtype`, so the parser is shown to tolerate fields it doesn't
+  declare); and the
   tri-state-arity sibling (`parameters_known == false` retains as
   `Missing`, never a false empty `Complete`). 3 new end-to-end fixtures
   (`resolver.rs`):
@@ -47127,8 +47123,8 @@ Everything below this heading is the cumulative pre-1.0 history.
   - **`OptionMembers = TableData,...` first-position collision** (bare, unquoted, case-insensitive `tabledata` as
     the FIRST option member lexically collided with the `tabledata` keyword — hit MS `System`'s `Object.Table.al`,
     `NAVAppObjectPrerequisites.Table.al`, `DatabaseLocks.Table.al`) and **`# pragma` whitespace intolerance** (a
-    single space between `#` and `pragma` was rejected outright — hit Continia System Application's
-    `Http.Codeunit.al`). Grammar fix: a hidden `_tabledata_keyword` rule aliased to `identifier` in `option_member`
+    single space between `#` and `pragma` was rejected outright — hit one file
+    of a dependency). Grammar fix: a hidden `_tabledata_keyword` rule aliased to `identifier` in `option_member`
     (no new visible node kind); `pragma`/`preproc_region`/`preproc_endregion` tightened to `[ \t]*` (horizontal-only
     — an audit found `preproc_region`/`preproc_endregion` shared the identical `\s*` cross-line hazard, closed in
     the same pass).
@@ -47820,8 +47816,8 @@ Everything below this heading is the cumulative pre-1.0 history.
     confined to dependency (embedded) source — an `OptionMembers =
     TableData,...` first-position keyword collision (Microsoft `System`'s
     `Object`/`NAVAppObjectPrerequisites`/`DatabaseLocks` tables) and a
-    `# pragma` (space after `#`) not recognized (Continia System
-    Application's `Http.Codeunit.al`) — both out of this plan's scope, filed
+    `# pragma` (space after `#`) not recognized (one file
+    of a dependency) — both out of this plan's scope, filed
     for a future dedicated grammar task. All CDO-inert (zero live conditional
     `SourceTable`/`TableNo`/`implements` on this corpus) except the new
     diagnostic itself.
@@ -47925,7 +47921,7 @@ Everything below this heading is the cumulative pre-1.0 history.
     Microsoft `System`'s `Object`/`NAVAppObjectPrerequisites`/
     `DatabaseLocks` tables; (2) `# pragma warning disable LC0088` (a space
     between `#` and `pragma`) is not recognized, only `#pragma` (no space)
-    is, on Continia System Application's `Http.Codeunit.al`. Both are
+    is, in one file of a dependency. Both are
     confined to DEPENDENCY (embedded) source, never CDO's own primary
     workspace code, and are filed as a dated note for a future dedicated
     `tree-sitter-al` grammar task — fixing them is out of this plan's scope.
@@ -52131,7 +52127,7 @@ so this is the first published v3-compliant build.)
   framework kind with its 3-method catalog; `SessionInformation` kind already existed). DC
   deps-loaded: realUnknownRate 0.337% → 0.304% (unknown 111→100).
 - **`this.OwnMethod()` self-instance calls resolve.** A bare `this` receiver (the modern-AL
-  self-instance qualifier, e.g. `this.CTSCDNUpdateeDocumentStatus(...)` in a PageExtension) now
+  self-instance qualifier, e.g. `this.DoWork(...)` in a PageExtension) now
   types as the new `ReceiverType::SelfObject` and dispatches the method among the CALLER routine's
   own object's procedures (by `object_id`) — so it resolves for ANY object kind, including
   PageExtension/TableExtension that have no `ObjectKind` variant. The object-dispatch resolution
@@ -52312,8 +52308,8 @@ so this is the first published v3-compliant build.)
 - **L3 analysis scopes to one app at nested-`app.json` boundaries** (multi-app / monorepo
   support). The disk assembly (`assemble_l3_workspace_from_disk`, used by `aldump` + the
   cross-app stats) previously fail-closed when a workspace contained more than one `app.json`
-  anywhere in its tree — so a monorepo with a root app plus nested sub-apps (e.g. Continia
-  Document Capture: root + `Modules/Purchase Contracts/{Base,Integration}`) could not be
+  anywhere in its tree — so a monorepo with a root app plus nested sub-apps
+  (each in a folder of its own, with its own `app.json`) could not be
   analyzed at all. New `discover_al_files_app_scoped` treats a child directory carrying its
   own `app.json` as a SEPARATE project (the AL compiler's own semantics) and does NOT descend
   into it, so the targeted app's source is analyzed in isolation; each nested app is analyzed

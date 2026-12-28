@@ -46,19 +46,19 @@ fn repo() -> tempfile::TempDir {
     );
     al(&r.join("Test/src"), "T.Codeunit.al", TEST_CU);
     app(
-        &r.join("TestFR"),
+        &r.join("TestExtra"),
         "33333333-3333-3333-3333-333333333333",
-        "Prod Tests FR",
+        "Prod Tests Extra",
         &[PROD],
     );
     app(
-        &r.join("FR"),
+        &r.join("AddOnA"),
         "44444444-4444-4444-4444-444444444444",
-        "Prod FR",
+        "Prod Add-on A",
         &[PROD],
     );
     al(
-        &r.join("FR/src"),
+        &r.join("AddOnA/src"),
         "R.Codeunit.al",
         "codeunit 50200 R\n{\n    Subtype = TestRunner;\n}\n",
     );
@@ -78,7 +78,7 @@ fn repo() -> tempfile::TempDir {
 ///
 /// DISCRIMINATION (2026-11-05): dropping the dependency check (`depends_on`
 /// returning `true`) lists `Other` as a test app; reading `Subtype =
-/// TestRunner` as a test codeunit lists `FR`.
+/// TestRunner` as a test codeunit lists `AddOnA`.
 #[test]
 fn discovery_finds_dependents_with_test_codeunits_and_lists_the_skips() {
     let t = repo();
@@ -97,13 +97,13 @@ fn discovery_finds_dependents_with_test_codeunits_and_lists_the_skips() {
     assert_eq!(
         skipped,
         [
-            ("Prod FR", "no-test-codeunit"),
-            ("Prod Tests FR", "no-source")
+            ("Prod Add-on A", "no-test-codeunit"),
+            ("Prod Tests Extra", "no-source")
         ]
     );
     assert_eq!(
         s.searched, 4,
-        "Test, TestFR, FR, Other (the workspace's own excluded)"
+        "Test, TestExtra, AddOnA, Other (the workspace's own excluded)"
     );
     assert_eq!(s.search_root.as_ref().map(|r| r.1), Some(true));
 }
@@ -131,7 +131,7 @@ fn configured_and_called_test_apps_replace_discovery() {
     let s = discover(
         &ws,
         &ScopeRequest {
-            test_apps: Some(vec![t.path().join("TestFR")]),
+            test_apps: Some(vec![t.path().join("TestExtra")]),
         },
     );
     assert_eq!(s.origin, Origin::Call);

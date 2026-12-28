@@ -3222,7 +3222,7 @@ fn resolve_call_site_obligation(
                 // element and `this.X` are record operations,
                 // `record_ops::receiver_variable`). On CDO a few such sites, all in
                 // dependency code and all RecordRef results
-                // (`Factory.GetHeader().Modify`).
+                // (`GetRef().Modify()`).
                 // A known table: a record operation of its own
                 // (`CallResultRecord`, built by the model as ENG-06's
                 // `FieldRef.Validate` is); a RecordRef: an honest open dispatch;
@@ -10885,8 +10885,7 @@ page 50002 Pg
     }
 
     /// S9.0e: a `this.Global.Method()` argument types by the method's return,
-    /// so it picks an overload (CDO's `RaiseActionError(.., this.ErrorActions.
-    /// GetObjectId(), ..)`).
+    /// so it picks an overload (`Wk.F(this.H.GetInt())`).
     #[test]
     fn this_global_call_result_argument_picks_an_overload() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -10979,8 +10978,8 @@ page 50002 Pg
     /// object-level arms whose parameters the argument typer cannot tell apart
     /// (Base App `OnBeforeUpdateColumnCaptions`: `array[15] of Text[80]` vs
     /// `of Text`). A call inside `#if not CLEAN27` / `#else` binds its own arm
-    /// (`P`); so does a call in a split caller's arm (`R`, Continia
-    /// `CoreSessionManager`); a call with no build context stays ambiguous (`Q`).
+    /// (`P`); so does a call in a split caller's arm (`R`, seen in
+    /// a dependency); a call with no build context stays ambiguous (`Q`).
     #[test]
     fn overload_candidates_are_narrowed_to_the_call_sites_build() {
         let dir = tempfile::tempdir().expect("tempdir");

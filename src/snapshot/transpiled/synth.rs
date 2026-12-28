@@ -949,9 +949,9 @@ mod tests {
     #[test]
     fn a_negative_method_id_keeps_the_file_clean() {
         let symbols: Value = serde_json::from_str(
-            r#"{ "Codeunits": [ { "Id": 6192855, "Name": "CSC DB Reader", "Methods": [
-                { "Id": -324976780, "Name": "GetName" },
-                { "Id": 798086828, "Name": "GetCreator" } ] } ] }"#,
+            r#"{ "Codeunits": [ { "Id": 50100, "Name": "Dep Crane", "Methods": [
+                { "Id": -135791113, "Name": "LiftLoad" },
+                { "Id": 246810121, "Name": "DropLoad" } ] } ] }"#,
         )
         .expect("json");
         let files = synthesize(&symbols, &[]);
@@ -967,7 +967,7 @@ mod tests {
                 crate::program::resolve::decl_surface::RoutineMeta::from_decl(r, "C.al").method_id
             })
             .collect();
-        assert_eq!(ids, vec![Some(-324976780), Some(798086828)], "{text}");
+        assert_eq!(ids, vec![Some(-135791113), Some(246810121)], "{text}");
     }
 
     /// ENG-348: an API query keeps its `QueryType`: its triggers run in a web service call.

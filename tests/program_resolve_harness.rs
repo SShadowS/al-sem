@@ -1480,8 +1480,8 @@ fn cdo_full_program_coverage_and_self_reported_metric() {
     //    the platform's standard NAV-object-type option list.
     // 2. `# pragma warning disable LC0088` (a SPACE between `#` and
     //    `pragma`) was not recognized as a pragma directive at all — only
-    //    `#pragma` (no space) was. Hit Continia System Application's
-    //    `Http.Codeunit.al` (one stray `# pragma` amid otherwise-consistent
+    //    `#pragma` (no space) was. Hit one
+    //    dependency file (one stray `# pragma` amid otherwise-consistent
     //    `#pragma` usage in the same file).
     //
     // FIXED 2026-07-04 (grammar-defects-and-repin plan, Task 1) — both were
@@ -2305,10 +2305,10 @@ fn cdo_full_program_coverage_and_self_reported_metric() {
     // that Step 2 succeeds outright, that overwrite path is never reached for
     // these 7 sites. Spot-check VERIFIED against real CDO/CTS-CDN source
     // (both `.app`s extracted directly): the base page
-    // (page 6252183) declares `internal procedure GetIsSingleConnect`/
+    // declares `internal procedure GetIsSingleConnect`/
     // `GeteCandidatesFiltered`/`GetIsVendor`; `IPrePostValidator.Validate`'s
-    // TWO implementers (`CTS-CDN Default PrePost Valid.` id 6225611 and
-    // `CTS-CDN Legacy PrePost Valid.` id 6225586) both declare `internal
+    // TWO implementers (both codeunits of the
+    // interface's own app) both declare `internal
     // procedure Validate`; CTS-CDN's `NavxManifest.xml` `<InternalsVisibleTo>`
     // explicitly lists `<Module Id="f4b69b55-..." Name="Continia Document
     // Output" .../>` — every restored edge targets the CORRECT, real
@@ -2621,7 +2621,7 @@ fn cdo_full_program_coverage_and_self_reported_metric() {
     // run before vs. after the review fix (isolated via `git stash` against
     // the SAME warm CDO snapshot, not two separate measurements): exactly ONE
     // site dropped, `UseContiniaAuthorization` (`Codeunit 6175322 "CDO Http
-    // Management"`, calling `ContiniaOnlineAuth.Authorize(HttpClient,
+    // Management"`, calling an authorization codeunit with `(HttpClient,
     // false)`) — no site was added. Root cause: this routine's own body
     // contains NO real `with` block (the AST-depth signal is correctly 0),
     // but its LEADING COMMENT (prose about how callers must share one
@@ -2733,7 +2733,7 @@ fn cdo_full_program_coverage_and_self_reported_metric() {
     //     overloads (non-discriminating, but the new Member arm's typing of
     //     it is what unblocks the previously-degraded whole call).
     //   - `UseContiniaAuthorization` (`Codeunit 6175322 "CDO Http
-    //     Management"`) calls `ContiniaOnlineAuth.Authorize(HttpClient,
+    //     Management"`) calls an authorization codeunit with `(HttpClient,
     //     false)` — this is NOT a member-field flip at all: `HttpClient` is
     //     the codeunit's OWN object-level global (bare identifier, ordinary
     //     pre-existing typing), and this is the RESTORATION the comment-aware
@@ -5654,9 +5654,10 @@ codeunit 50241 "XP Caller"
 /// (Business Foundation's `AddAction(ErrorInfo, NoSeriesLine.RecordId(), …)`
 /// over `RecordId` / `Code[20]`), and an enum value's name list read by `Get`
 /// (System Application's `SetHttpMethod(Method.Names.Get(…))` over `Text` /
-/// `Enum "Http Method"`), a RecordRef's `Number()` (Continia CDN's
-/// `IsSalesDocument(RecordRef.Number())`), and a framework call chain
-/// (`Token.AsValue().AsText()`).
+/// `Enum "Http Method"`), a RecordRef's `Number()`
+/// (over `Integer` / `Variant`), and a framework call chain
+/// (`Token.AsValue().AsText()`). The first pair also takes a `List` and a
+/// `JsonObject` alike in both overloads: they decide nothing and block nothing.
 #[test]
 fn record_builtin_and_enum_list_results_pick_overloads() {
     let tmp = tempfile::tempdir().expect("tempdir");
@@ -5670,86 +5671,85 @@ fn record_builtin_and_enum_list_results_pick_overloads() {
     .expect("write app.json");
     std::fs::write(
         src.join("Probe.al"),
-        r#"table 50230 "AA Line"
+        r#"table 50230 "AA Crate"
 {
-    fields { field(1; K; Integer) { } }
-    keys { key(PK; K) { } }
+    fields { field(1; Slot; Integer) { } }
+    keys { key(PK; Slot) { } }
 }
-codeunit 50231 "AA Errors"
+codeunit 50231 "AA Picker"
 {
-    procedure ThrowLine(Line: Record "AA Line"; ActionDictionary: Dictionary of [Text, Text])
+    procedure RecordIdResult(Crate: Record "AA Crate"; Stripes: List of [Integer])
     var
-        ErrorInfo: ErrorInfo;
+        Ribbons: JsonObject;
     begin
-        AddAction(ErrorInfo, Line.RecordId(), ActionDictionary);
+        PutTag(Crate.RecordId(), Stripes, Ribbons);
     end;
 
-    procedure ThrowCode(NoSeriesCode: Code[20]; ActionDictionary: Dictionary of [Text, Text])
+    procedure CodeParameter(Tray: Code[20]; Stripes: List of [Integer])
     var
-        ErrorInfo: ErrorInfo;
+        Ribbons: JsonObject;
     begin
-        AddAction(ErrorInfo, NoSeriesCode, ActionDictionary);
+        PutTag(Tray, Stripes, Ribbons);
     end;
 
-    local procedure AddAction(var ErrorInfo: ErrorInfo; RecordId: RecordId; ActionDictionary: Dictionary of [Text, Text]) begin end;
-    local procedure AddAction(var ErrorInfo: ErrorInfo; NoSeriesCode: Code[20]; ActionDictionary: Dictionary of [Text, Text]) begin end;
+    local procedure PutTag(Origin: RecordId; Stripes: List of [Integer]; Ribbons: JsonObject) begin end;
+    local procedure PutTag(Tray: Code[20]; Stripes: List of [Integer]; Ribbons: JsonObject) begin end;
 
-    procedure SetMethod(Method: Enum "AA Method")
+    procedure EnumNameFromList(Shade: Enum "AA Shade")
     begin
-        SetHttpMethod(Method.Names.Get(Method.Ordinals.IndexOf(Method.AsInteger())));
+        PaintCrate(Shade.Names.Get(Shade.Ordinals.IndexOf(Shade.AsInteger())));
     end;
 
-    procedure SetHttpMethod(MethodName: Text) begin end;
-    procedure SetHttpMethod(Method: Enum "AA Method") begin end;
+    procedure PaintCrate(Colour: Text) begin end;
+    procedure PaintCrate(Shade: Enum "AA Shade") begin end;
 
     procedure RefNumberCall()
     var
-        RecRef: RecordRef;
+        Handle: RecordRef;
     begin
-        IsSales(RecRef.Number());
+        WeighLoad(Handle.Number());
     end;
 
-    procedure IsSales(Factory: Codeunit "AA Errors"): Boolean begin end;
-    procedure IsSales(TableNo: Integer): Boolean begin end;
-    procedure IsSales(DocumentTable: Variant): Boolean begin end;
+    procedure WeighLoad(Grams: Integer) begin end;
+    procedure WeighLoad(Anything: Variant) begin end;
 
     procedure JsonChain()
     var
-        SeverityToken: JsonToken;
+        Piece: JsonToken;
     begin
-        SetSeverity(SeverityToken.AsValue().AsText());
+        StampLid(Piece.AsValue().AsText());
     end;
 
-    procedure SetSeverity(NewSeverity: Text) begin end;
-    procedure SetSeverity(NewSeverity: Enum "AA Method") begin end;
+    procedure StampLid(Motto: Text) begin end;
+    procedure StampLid(Shade: Enum "AA Shade") begin end;
 
-    procedure ModuleId()
+    procedure ModuleGuid()
     var
-        CallerModuleInfo: ModuleInfo;
+        Info: ModuleInfo;
     begin
-        IsRegistered(CallerModuleInfo.Id());
+        GreetApp(Info.Id());
     end;
 
-    procedure IsRegistered(CallerModuleInfo: ModuleInfo): Boolean begin end;
-    procedure IsRegistered(AppId: Guid): Boolean begin end;
+    procedure GreetApp(Info: ModuleInfo) begin end;
+    procedure GreetApp(Who: Guid) begin end;
 }
-enum 50232 "AA Method" { value(0; GET) { } value(1; POST) { } }
+enum 50232 "AA Shade" { value(0; Amber) { } value(1; Teal) { } }
 "#,
     )
     .expect("write probe");
     let report = resolve_full_program(tmp.path()).expect("resolve");
-    assert_binds_param(&report, tmp.path(), "throwline", "recordid: recordid");
-    assert_binds_param(&report, tmp.path(), "throwcode", "noseriescode: code[20]");
-    assert_binds_param(&report, tmp.path(), "setmethod", "methodname: text");
+    assert_binds_param(&report, tmp.path(), "recordidresult", "origin: recordid");
+    assert_binds_param(&report, tmp.path(), "codeparameter", "tray: code[20]");
+    assert_binds_param(&report, tmp.path(), "enumnamefromlist", "colour: text");
     // A RecordRef's `Number()` with parentheses, as the parens-less form;
     // an exact Integer beats the Variant overload.
-    assert_binds_param(&report, tmp.path(), "refnumbercall", "tableno: integer");
-    // A framework call on a framework call result (Continia CDN's
-    // `SetSeverity(SeverityToken.AsValue().AsText())`).
-    assert_binds_param(&report, tmp.path(), "jsonchain", "newseverity: text");
+    assert_binds_param(&report, tmp.path(), "refnumbercall", "grams: integer");
+    // A framework call on a framework call result
+    // (`Piece.AsValue().AsText()`).
+    assert_binds_param(&report, tmp.path(), "jsonchain", "motto: text");
     // `ModuleInfo.Id()` is a Guid (System Application's
     // `IsCapabilityRegistered(Capability, CallerModuleInfo.Id())`).
-    assert_binds_param(&report, tmp.path(), "moduleid", "appid: guid");
+    assert_binds_param(&report, tmp.path(), "moduleguid", "who: guid");
 }
 
 /// Three argument shapes that left a same-arity overload pair
@@ -5760,10 +5760,9 @@ enum 50232 "AA Method" { value(0; GET) { } value(1; POST) { } }
 /// - a table's own field named bare (Base Application's
 ///   `Cust.CheckBlockedCustOnJnls(Cust, "Document Type", false)` in Gen.
 ///   Journal Line, over `Enum` / `var Record`);
-/// - a RecordRef's `Number`, on a variable or a call result (Continia CDN's
-///   `IsPurchaseDocument(RecRef.Number)` /
-///   `IsPurchaseDocument(Factory.GetHeader().Number)`, over `Integer` /
-///   `Codeunit`).
+/// - a RecordRef's `Number`, on a variable or a call result
+///   (`StackOn(Ref.Number)` / `StackOn(Kettle.Lid().Number)`, over `Integer` /
+///   a record).
 #[test]
 fn literals_own_fields_and_ref_members_pick_overloads() {
     let tmp = tempfile::tempdir().expect("tempdir");
@@ -5804,15 +5803,15 @@ table 50212 "LE Doc"
 
 enum 50213 "LE Doc Type" { value(0; Invoice) { } }
 
-codeunit 50214 "LE Factory"
+codeunit 50214 "LE Kettle"
 {
-    procedure GetHeader(): RecordRef begin end;
+    procedure Lid(): RecordRef begin end;
 }
 
-codeunit 50215 "LE Util"
+codeunit 50215 "LE Shelf"
 {
-    procedure IsPurchase(Factory: Codeunit "LE Factory"): Boolean begin end;
-    procedure IsPurchase(TableNo: Integer): Boolean begin end;
+    procedure StackOn(Storey: Integer) begin end;
+    procedure StackOn(Paper: Record "LE Doc") begin end;
 }
 
 codeunit 50211 "LE Caller"
@@ -5829,18 +5828,18 @@ codeunit 50211 "LE Caller"
 
     procedure RefNumber()
     var
-        U: Codeunit "LE Util";
-        RecRef: RecordRef;
+        Shelf: Codeunit "LE Shelf";
+        Ref: RecordRef;
     begin
-        U.IsPurchase(RecRef.Number);
+        Shelf.StackOn(Ref.Number);
     end;
 
     procedure CallRefNumber()
     var
-        U: Codeunit "LE Util";
-        F: Codeunit "LE Factory";
+        Shelf: Codeunit "LE Shelf";
+        Kettle: Codeunit "LE Kettle";
     begin
-        U.IsPurchase(F.GetHeader().Number);
+        Shelf.StackOn(Kettle.Lid().Number);
     end;
 }
 "#,
@@ -5849,15 +5848,15 @@ codeunit 50211 "LE Caller"
     let report = resolve_full_program(tmp.path()).expect("resolve");
     assert_binds_param(&report, tmp.path(), "textliteral", "variant: code[20]");
     assert_binds_param(&report, tmp.path(), "ownfieldothertable", "doctype: enum");
-    assert_binds_param(&report, tmp.path(), "refnumber", "tableno: integer");
-    assert_binds_param(&report, tmp.path(), "callrefnumber", "tableno: integer");
+    assert_binds_param(&report, tmp.path(), "refnumber", "storey: integer");
+    assert_binds_param(&report, tmp.path(), "callrefnumber", "storey: integer");
 }
 
 /// A dependency's source routine takes the method id its app's symbols
 /// declare: a `Dictionary`/`List` parameter's subtype hash cannot be computed
 /// from the signature, so before, `__alsem_mid_<n>` to it stayed unresolved
-/// (Continia Core's calls to Continia System Application's
-/// `GetDictionary(var Dictionary of [Text, Text])`, symbol id 169123018). Two
+/// (here `LoadWords(var Dictionary of [Text, Text])`,
+/// symbol id 135792468). Two
 /// overloads of one arity are told apart by their parameter types (the
 /// symbols name a generic type by its keyword alone).
 #[test]
@@ -5877,7 +5876,7 @@ fn dependency_source_routines_take_their_symbol_method_ids() {
     .expect("write app.json");
     let dep_al = r#"codeunit 60200 "SM Dims"
 {
-    procedure GetDictionary(var Dict: Dictionary of [Text, Text])
+    procedure LoadWords(var Dict: Dictionary of [Text, Text])
     begin
     end;
 
@@ -5893,7 +5892,7 @@ fn dependency_source_routines_take_their_symbol_method_ids() {
     let dict = r#"{"Name":"Dict","IsVar":true,"TypeDefinition":{"Name":"Dictionary","TypeArguments":[{"Name":"Text"},{"Name":"Text"}]}}"#;
     let symbols = format!(
         r#"{{"Codeunits":[{{"Id":60200,"Name":"SM Dims","Methods":[
-{{"Id":169123018,"Name":"GetDictionary","Parameters":[{dict}]}},
+{{"Id":135792468,"Name":"LoadWords","Parameters":[{dict}]}},
 {{"Id":777,"Name":"SetValue","Parameters":[{dict},{{"Name":"N","TypeDefinition":{{"Name":"Integer"}}}}]}},
 {{"Id":888,"Name":"SetValue","Parameters":[{dict},{{"Name":"T","TypeDefinition":{{"Name":"Text"}}}}]}}]}}],
 "AppId":"{dep_guid}","Name":"SMDep","Publisher":"probe","Version":"1.0.0.0"}}"#
@@ -5918,7 +5917,7 @@ fn dependency_source_routines_take_their_symbol_method_ids() {
         D: Codeunit "SM Dims";
         X: Dictionary of [Text, Text];
     begin
-        D."__alsem_mid_169123018"(X);
+        D."__alsem_mid_135792468"(X);
     end;
 
     procedure ByIntegerOverload()
@@ -5952,7 +5951,7 @@ fn dependency_source_routines_take_their_symbol_method_ids() {
             rs => format!("{rs:?}"),
         }
     };
-    assert_eq!(bound("bygenericparam"), "getdictionary/1");
+    assert_eq!(bound("bygenericparam"), "loadwords/1");
     assert_eq!(bound("byintegeroverload"), "setvalue/2");
     assert_eq!(bound("bytextoverload"), "setvalue/2");
     // The two `SetValue`s by their second parameter's type, off the routes.
@@ -11697,11 +11696,11 @@ fn dependency_body_unknown_ceiling_on_cdo() {
 /// one source-checked:
 /// - CDO's pre- and post-validation codeunit (`CTS-CDN IPrePostValidator`
 ///   over `CTS-CDN PrePost Valid. Type`, an own call with a named return);
-/// - CDN's reminder and billing document codeunits
-///   (`CTS-CDN INetworkProfileSelector` over `CTS-CDN Net. Profile
-///   Selection`, a parameter of the enum type);
-/// - SYS's Azure blob storage codeunit
-///   (`CTS-SYS IAzureBlobAuthorization` over `CTS-SYS Azure Blob Auth. Type`, a
+/// - document codeunits of a dependency
+///   (a dependency interface over a dependency enum,
+///   a parameter of the enum type);
+/// - a codeunit of the publisher's system app
+///   (an interface of that app over its enum, a
 ///   global enum variable);
 /// - System App `CopilotCapabilityImpl.Codeunit.al:121` (`AI Service Name` over
 ///   `Azure AI Service Type`, a parameter);

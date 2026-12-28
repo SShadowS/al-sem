@@ -376,8 +376,8 @@ fn framework_kind_arg(
 /// A parens-less member of a `RecordRef`/`FieldRef` value (`base`, folded) as
 /// an argument: the type its method returns (MS Learn, methods-auto/recordref
 /// and /fieldref). `RecRef.Number` is an Integer, so
-/// `IsPurchaseDocument(RecRef.Number)` picks `(Integer)` over
-/// `(Codeunit "…Factory")` (Continia CDN). Any other member stays untyped.
+/// `StackOn(Ref.Number)` picks `(Integer)` over
+/// `(Record "LE Doc")`. Any other member stays untyped.
 fn ref_member_arg(
     base: &str,
     member: &str,
@@ -1140,8 +1140,8 @@ fn type_one_arg(
         // local or parameter (the keyword's whole point), and a `with` cannot
         // rebind it. Typed as the bare identifier arm types the global.
         // Without it an overload set picked on such an argument stayed
-        // ambiguous (Continia CDN: `this.Utilities.IsPurchaseDocument(
-        // this.CreationFactory)`, overloaded on `Codeunit` against `Integer`).
+        // ambiguous (`this.Attic.Hoist(this.Lantern)`,
+        // overloaded on `Codeunit` against `Text`).
         ExprKind::Member { object, member, .. }
             if matches!(
                 &file.ir.expr(*object).kind,
@@ -1218,7 +1218,7 @@ fn type_one_arg(
                 ExprKind::Identifier(n) | ExprKind::QuotedIdentifier(n) => n,
                 // Multi-hop base (itself a Member/Call/…): only a RecordRef or
                 // FieldRef one types its member
-                // (`Factory.GetHeader().Number`), off the base's own type.
+                // (`Kettle.Lid().Number`), off the base's own type.
                 _ => {
                     let base = type_one_arg(
                         file,
@@ -1803,7 +1803,7 @@ fn type_call_result_arg_member(
         }
         // Any other multi-hop base (a Call, a deeper Member, …): only a
         // framework-typed one types the call, by the kind its member returns
-        // (`Token.AsValue().AsText()`, Continia CDN's `SetSeverity(…)` over
+        // (`Token.AsValue().AsText()`, for a dependency procedure over
         // `Text` / `Enum`). Anything else declines rather than guesses.
         _ => {
             let base = type_one_arg(
@@ -4524,8 +4524,8 @@ codeunit 50100 "C"
 
     /// S9.0e: `Foo(Rec.RecordId)` — `RecordId` is no field of the table, so
     /// the arg types as the record built-in's return (`RecordId`), never
-    /// var-passable (a call result). CDO's `RaiseActionError(.., Rec.RecordId,
-    /// ..)` overloads differ exactly there.
+    /// var-passable (a call result). A dependency's
+    /// overloads differ exactly there.
     #[test]
     fn type_one_arg_member_record_builtin_types_its_return() {
         let src = r#"

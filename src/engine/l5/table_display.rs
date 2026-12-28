@@ -12,7 +12,7 @@
 //!     ` (type not loaded)`. The common case when the type lives in a dependency
 //!     we couldn't load.
 //!  3. Variable name itself, prefixed with `var `, as a last-resort identity
-//!     (e.g. `var DocGroup`).
+//!     (e.g. `var CrateRow`).
 //!  4. The string `"unknown table"`.
 
 use al_syntax::IdentifierFoldExt;
@@ -135,24 +135,24 @@ mod tests {
     #[test]
     fn tier2_declared_type_with_not_loaded_suffix() {
         let by_id: HashMap<&str, &ModelTable> = HashMap::new();
-        let routine = routine_with(vec![rec_var("DocGroup", Some("CDC Document Group"))]);
+        let routine = routine_with(vec![rec_var("CrateRow", Some("Other App Group"))]);
         // tableId unresolved, but the var has a declared type.
         let op = DescribeOp {
             table_id: None,
-            record_variable_name: "DocGroup",
+            record_variable_name: "CrateRow",
         };
         assert_eq!(
             describe_table(&op, Some(&routine), &by_id),
-            "CDC Document Group (type not loaded)"
+            "Other App Group (type not loaded)"
         );
         // Case-insensitive match on the variable name.
         let op_lc = DescribeOp {
             table_id: None,
-            record_variable_name: "docgroup",
+            record_variable_name: "craterow",
         };
         assert_eq!(
             describe_table(&op_lc, Some(&routine), &by_id),
-            "CDC Document Group (type not loaded)"
+            "Other App Group (type not loaded)"
         );
     }
 
@@ -174,12 +174,12 @@ mod tests {
     fn tier3_var_name_when_no_resolved_or_declared_type() {
         let by_id: HashMap<&str, &ModelTable> = HashMap::new();
         // var has NO declared type → fall through to `var <name>`.
-        let routine = routine_with(vec![rec_var("DocGroup", None)]);
+        let routine = routine_with(vec![rec_var("CrateRow", None)]);
         let op = DescribeOp {
             table_id: None,
-            record_variable_name: "DocGroup",
+            record_variable_name: "CrateRow",
         };
-        assert_eq!(describe_table(&op, Some(&routine), &by_id), "var DocGroup");
+        assert_eq!(describe_table(&op, Some(&routine), &by_id), "var CrateRow");
     }
 
     #[test]
@@ -187,9 +187,9 @@ mod tests {
         let by_id: HashMap<&str, &ModelTable> = HashMap::new();
         let op = DescribeOp {
             table_id: None,
-            record_variable_name: "DocGroup",
+            record_variable_name: "CrateRow",
         };
-        assert_eq!(describe_table(&op, None, &by_id), "var DocGroup");
+        assert_eq!(describe_table(&op, None, &by_id), "var CrateRow");
     }
 
     #[test]
@@ -207,11 +207,11 @@ mod tests {
         // Declared type present but empty string → al-sem's `rv.tableName !== ""`
         // guard skips tier 2, falling to `var <name>`.
         let by_id: HashMap<&str, &ModelTable> = HashMap::new();
-        let routine = routine_with(vec![rec_var("DocGroup", Some(""))]);
+        let routine = routine_with(vec![rec_var("CrateRow", Some(""))]);
         let op = DescribeOp {
             table_id: None,
-            record_variable_name: "DocGroup",
+            record_variable_name: "CrateRow",
         };
-        assert_eq!(describe_table(&op, Some(&routine), &by_id), "var DocGroup");
+        assert_eq!(describe_table(&op, Some(&routine), &by_id), "var CrateRow");
     }
 }

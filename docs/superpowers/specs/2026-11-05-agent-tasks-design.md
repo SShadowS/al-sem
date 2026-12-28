@@ -96,7 +96,7 @@ astra's answers to r1's open questions are folded into §13 with the owner's dec
 | f8 | D's "no new IR" is false for `by-number`; `rule` and `copy` read gated or missing facts | **Accepted.** r2 says D needs new facts for `by-number` (a RecordRef `Field(<literal>)` site) and for TransferFields' source table; the `rule` kind reads the `TestField` record operation (no message text, no `rules` assembly). The D1 probe decides whether each new fact is in v1 or the kind is printed `not searched` | §7.2-7.3 |
 | f9 | `session/check` placement and side effects | **Accepted, mechanism changed** (with a6): the check runs in the MCP process against the published descriptor; cached hashing on a checker thread, `verify` hashing on the same thread with its own deadline. The check never clears `dirty` and never counts a fresh hit | §2.2 |
 | f10 | Impact over hundreds of roots must not keep a cone per root | **Accepted.** Multi-source walk labelling the nearest root, per-root streaming summaries; R0-6 counts allocations | §3.4 |
-| f11 | Discovery facts on the pinned baseline workspace differ from r1's example | **Accepted.** `TestFR` has an `app.json` but no `.al` file: skipped and listed. 73 % of the test app's files hold a `[Test]`, and 1 % fewer test nodes loaded than `[Test]` lines were counted; the C1 probe explains the difference. The scan is cached | §4.2, C-3 |
+| f11 | Discovery facts on the pinned baseline workspace differ from r1's example | **Accepted.** A sibling test app has an `app.json` but no `.al` file: skipped and listed. 73 % of the test app's files hold a `[Test]`, and 1 % fewer test nodes loaded than `[Test]` lines were counted; the C1 probe explains the difference. The scan is cached | §4.2, C-3 |
 | f12 | Citations | **Accepted.** Fixture is `tests/fixtures/test-selection-graph`. `HunkOutsideRoutines` carries only file and lines; B1's classification is new work. No `F`/`A-S` classes. The ancestor count was the test universe's; the mock-ups say illustrative. Explain `/4` and query 3.2.0 were right | throughout |
 | f13 | P0a not filed; #155 is a second commit hole | **Accepted.** P0a is in progress on branch `fix/commit-up-chain`; #155 (`Database.Commit()` gives no commit fact) is **P0c**. Both are hard dependencies of A and B2 | §0.2 |
 | f14 | `runs-without-ui` can read the capability `start` fact today | **Accepted.** Verified: `extract_background` records `TaskScheduler.CreateTask` (arg0) and `StartSession` (arg1) with a classified value source | §6.5 |
@@ -123,7 +123,7 @@ spelling.
 | "27 % of the changed routines changed behavior" | A **count-change census** over three counts (tables written, own commit sites, error kinds). It misses equal-count changes and other effect families |
 | the `.al` file count (verify cost) | The pinned baseline workspace has fewer `.al` files than r1 said, and 70 MB in 11 packages (measured with `find`/`du`) |
 | "Errors: a caller's earlier writes are rolled back" under any trap | A TryFunction does not roll back database changes. A checked `Codeunit.Run` runs its own transaction, which is rolled back on error |
-| §4.2 discovery would find `TestFR` | `TestFR` has no `.al` file; it is skipped |
+| §4.2 discovery would find a sibling test app with no source | It has no `.al` file; it is skipped |
 
 ---
 
@@ -585,8 +585,8 @@ peak); both in default and `--low-mem`, and while another heavy request runs on 
 
 CDO keeps its tests in a sibling app, `DO-cdo-baseline/Test` ("Continia Document Output 365 -
 Test"): 73 % of its `.al` files hold a `[Test]`, each a `Subtype = Test` codeunit, and there is
-a `Subtype = TestRunner` (Fable, measured). `TestFR` has an
-`app.json` that depends on Cloud and no `.al` file. `FR`, `OnPrem`, `DemoApp` depend on Cloud
+a `Subtype = TestRunner` (Fable, measured). A sibling test app has an
+`app.json` that depends on Cloud and no `.al` file. The other app folders depend on Cloud
 and hold no test codeunit. The workspace app has no `[Test]`. So every `tests: none reach it`
 in today's outputs means "no test code loaded" (callgraph spec limit F7).
 
@@ -641,7 +641,7 @@ ship with those milestones; C takes `--routine`, `--file` and `--diff` only.
       never "no app depends on this one". The scan is cached, keyed by the git top level and the
       `app.json` paths and mtimes.
 
-On CDO this finds `Test`, skips `TestFR` (no source) and lists `FR`, `OnPrem`, `DemoApp` as
+On CDO this finds `Test`, skips a sibling test app with no source and lists the other app folders as
 "depends on the workspace, no test codeunit".
 
 **As built: a project-collection marker.** A folder holding a file `.al-sem-projects` says each
@@ -746,7 +746,7 @@ Human (mock-up; counts are shown as `<n>`; ids, paths
 and the fallback reason are illustrative):
 
 ```
-test scope: workspace 0 [Test]; 1 test app — Continia Document Output 365 - Test (/…/Test, auto-discovered; <n> tests loaded; production app loaded as local source, tier localApproximate); skipped: TestFR (no source)
+test scope: workspace 0 [Test]; 1 test app — Production Tests (/…/Test, auto-discovered; <n> tests loaded; production app loaded as local source, tier localApproximate); skipped: TestExtra (no source)
 revisions: production generation 12, tests generation 3 (same production bytes)
 changed: 1 routine (Codeunit CDO E-Mail Handler::RunReportID) — reached
 run first — local path, <n> tests in <n> codeunits:
@@ -1221,7 +1221,7 @@ facts for one field. The query schema is 3.2.0 on master already (output step 1b
 **Measured on the pinned baseline workspace** (`cdo` profile, cold one-shot CLI, `/usr/bin/time -v`; hand-checked
 against source): the e-mail log's field 22 "Sent with": the sites are `SetCurrentKey` (Send Mail
 Management :308), `SetRange` (:312), the implicit write in the table's `InitNewEntryCore`
-(:385), and a by-number candidate in CDN's `GetLineUnitPrice` (`RecRef.GetTable(<Variant>)`
+(:385), and a by-number candidate in a dependency procedure (`RecRef.GetTable(<Variant>)`
 then `Field(22)`); the field's enum values (`"X"::Y`) are rightly not sites, the page
 columns are the stated declaration gap. Cross-app 23.2 s / 3.14 GB peak; `--from
 WaitForMailLimit` (cone 1; callers by R0, above) 15.0 s / 3.19 GB on a quieter machine;
@@ -2010,7 +2010,7 @@ revert). Measurement: explain card size on CDO `RunReportID` before and after I-
   `digest base/Cloud --diff rev.patch --diff-root base …`. Roots joined by `routine.stableId`.
   The "27 %" is a **count-change census**: it compared `summary.mayWriteTables.count`,
   `summary.commits.ownSites` and `summary.kinds.errors` only.
-- Source counts (Fable, on the baseline): the `Test/` shares of §4.1; `TestFR/` no `.al`. `Cloud`
+- Source counts (Fable, on the baseline): the `Test/` shares of §4.1; a sibling test app with no `.al`. `Cloud`
   file and package counts by `find … -name '*.al' | wc -l` and `du -sh .alpackages` (this
   revision).
 - Call-site counts: the `histogram` in the `meta` line of `graph-cdo.out` (`wholeProgram`
@@ -2031,8 +2031,8 @@ auto-discovered, the production app injected, nothing written into it):
   `selectionComplete: false`. Making them coverable needs a resolver fact (each record write's
   table as a route into its platform events), not a weaker rule.
 - **The missing tests** between the `[Test]` lines and the loaded nodes: of the `grep '\[Test\]'`
-  occurrences in `Test/` a few are commented out (`// [Test]`, in `CDOOpenDocumentsTests` and
-  `CDOSendCustStatementTests`); the others are attribute lines, and the loaded
+  occurrences in `Test/` a few are commented out (`// [Test]`, in two
+  test codeunits); the others are attribute lines, and the loaded
   graph has as many test nodes, with the same count in every file. No test is lost; the earlier
   line count did not reproduce.
 - **Dependency-tier sameness**: RunReportID's through-dependency tests reach it via 7

@@ -1,31 +1,31 @@
 //! A dependency page's `CurrPage.<usercontrol>.<procedure>()` resolves when the
 //! package embeds the page but declares its control add-in only in symbols.
 //!
-//! Continia's CDN embeds `usercontrol(RefreshTimer; "CTS-CDN Refresh Timer")` and
-//! calls `CurrPage.RefreshTimer.Schedule(..)`, but ships no `controladdin` `.al`.
+//! A dependency can embed a page with a `usercontrol` and
+//! call the add-in's procedures there, but ship no `controladdin` `.al`.
 //! A dependency with source took no objects from its symbols, so the add-in was
 //! missing (`compoundReceiver`); and the symbols' add-ins were read with no
-//! procedures at all, so once present it had no `Schedule` (`memberNotFound`).
+//! procedures at all, so once present it had no `Spin` (`memberNotFound`).
 
 use std::process::Command;
 
 const DEP_GUID: &str = "28282828-0000-4000-8000-000000000028";
 
 const DEP_SYMBOLS: &str = r#"{"AppId":"28282828-0000-4000-8000-000000000028","Name":"DepAddin","Publisher":"probe","Version":"1.0.0.0",
-"Pages":[{"Id":50300,"Name":"Dep Timer Page"}],
-"ControlAddIns":[{"Name":"Dep Timer",
-  "Methods":[{"MethodKind":5,"Name":"Schedule","Parameters":[{"Name":"Ms","TypeDefinition":{"Name":"Integer"}}]},{"MethodKind":5,"Name":"Cancel"}],
-  "Events":[{"Name":"Ready"}]}]}"#;
+"Pages":[{"Id":50300,"Name":"Dep Dial Page"}],
+"ControlAddIns":[{"Name":"Dep Dial",
+  "Methods":[{"MethodKind":5,"Name":"Halt"},{"MethodKind":5,"Name":"Spin","Parameters":[{"Name":"Degrees","TypeDefinition":{"Name":"Decimal"}},{"Name":"Upward","TypeDefinition":{"Name":"Boolean"}}]}],
+  "Events":[{"Name":"Struck"}]}]}"#;
 
-const DEP_PAGE: &str = r#"page 50300 "Dep Timer Page"
+const DEP_PAGE: &str = r#"page 50300 "Dep Dial Page"
 {
     layout
     {
         area(Content)
         {
-            usercontrol(Timer; "Dep Timer")
+            usercontrol(Crank; "Dep Dial")
             {
-                trigger Ready()
+                trigger Struck()
                 begin
                     Go();
                 end;
@@ -35,8 +35,8 @@ const DEP_PAGE: &str = r#"page 50300 "Dep Timer Page"
 
     procedure Go()
     begin
-        CurrPage.Timer.Schedule(10);
-        CurrPage.Timer.Cancel();
+        CurrPage.Crank.Halt();
+        CurrPage.Crank.Spin(45, true);
     end;
 }
 "#;
@@ -45,7 +45,7 @@ const WS: &str = r#"codeunit 50310 "Ws Runner"
 {
     procedure Open()
     begin
-        Page.Run(Page::"Dep Timer Page");
+        Page.Run(Page::"Dep Dial Page");
     end;
 }
 "#;
@@ -69,7 +69,7 @@ fn write_workspace(t: &tempfile::TempDir) -> std::path::PathBuf {
         "DepAddin",
         "1.0.0.0",
         DEP_SYMBOLS,
-        &[("src/DepTimerPage.Page.al", DEP_PAGE)],
+        &[("src/DepDialPage.Page.al", DEP_PAGE)],
         "",
     );
     ws
@@ -111,7 +111,7 @@ fn a_source_dependency_symbol_addin_maps_back_to_the_raw_abi() {
     let t = tempfile::tempdir().unwrap();
     let ws = write_workspace(&t);
     let report = al_sem::program::resolve::abi_check::run_abi_integrity_check(&ws);
-    // Precondition: the build ingested `Schedule` and `Cancel` as SymbolOnly
+    // Precondition: the build ingested `Halt` and `Spin` as SymbolOnly
     // routines, so the check has something to look up.
     assert_eq!(report.abi_routes_total, 2, "{report:?}");
     assert_eq!(report.abi_unmapped, 0, "{report:?}");
@@ -123,7 +123,7 @@ fn a_source_dependency_symbol_addin_maps_back_to_the_raw_abi() {
 fn a_usercontrol_trigger_stays_an_entry() {
     usercontrol_trigger_is_an_entry(r#"page 50311 "Ws Page""#, "area");
     usercontrol_trigger_is_an_entry(
-        r#"pageextension 50311 "Ws Ext" extends "Dep Timer Page""#,
+        r#"pageextension 50311 "Ws Ext" extends "Dep Dial Page""#,
         "addlast",
     );
 }
@@ -134,8 +134,8 @@ fn usercontrol_trigger_is_an_entry(object: &str, place: &str) {
     let head = format!("{object}\n{{\n    layout {{ {place}(Content)");
     std::fs::write(
         ws.join("src/Page.al"),
-        head + r#" { usercontrol(Clock; "Dep Timer") { trigger Ready() begin G.Modify(); W.Lower(); end; } } }
-    procedure Starts() begin CurrPage.Clock.Schedule(10); end;
+        head + r#" { usercontrol(Winch; "Dep Dial") { trigger Struck() begin G.Modify(); W.Lower(); end; } } }
+    procedure Starts() begin CurrPage.Winch.Spin(45, true); end;
     var
         G: Record "Ws Flag";
         W: Codeunit "Ws Work";
@@ -167,7 +167,7 @@ table 50312 "Ws Flag" { fields { field(1; K; Integer) { } } }
     let prove_ok = result["entries"]["trigger-page"] == 1;
     let impact = alsem(&["impact", ".", "--routine", lower, "--no-tests"]).to_string();
     let impact_ok =
-        impact.contains(r#""kind":"trigger-page""#) && impact.contains("control(Clock)::Ready");
+        impact.contains(r#""kind":"trigger-page""#) && impact.contains("control(Winch)::Struck");
     let dead = alsem(&["analyze", ".", "--detector", "d14-dead-routine"]).to_string();
     assert!(dead.contains("Never"), "{dead}");
     let d14_ok = !dead.contains("Lower");

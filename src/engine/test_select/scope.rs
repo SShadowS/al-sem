@@ -55,8 +55,8 @@
 //! An app **qualifies** when its `app.json` lists the workspace app's `id` in
 //! `dependencies` AND one of its `.al` files declares a codeunit with
 //! `Subtype = Test`. A dependent with no `.al` file is skipped `no-source`
-//! (CDO's `TestFR`), one without a test codeunit `no-test-codeunit` (CDO's
-//! `FR`, `OnPrem`, `DemoApp`). An app that does not depend on the workspace is
+//! (a test app shipped without its code), one without a test codeunit
+//! `no-test-codeunit` (an add-on app). An app that does not depend on the workspace is
 //! not listed (it is counted in `searched`). A configured or named app that
 //! does not depend on the workspace is skipped `not-a-dependent`.
 //!

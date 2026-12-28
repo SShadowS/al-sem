@@ -10,7 +10,7 @@ superseded by the sections below.
 
 ## Samples
 
-`/home/sshadows/Projects/CONtinAI/work/ws/{DO,CDN,CDN-Onboarding,DO-onprem}/.alpackages/*.app`
+The `.app` files in the `.alpackages` folders of four local workspaces:
 
 - 36 files, all in the runtime form.
 - Only **10 distinct packages**: the 36 files are byte-identical copies (same SHA-256)
@@ -122,8 +122,8 @@ The scramble is public, so none of the old workarounds are needed any more — b
 they remain the fallback if the format ever moves:
 
 1. **Descramble and read it** (what al-sem does now): manifest, symbols and source.
-2. **Use the source we have.** DO, CDN, CDN-Onboarding and DO-onprem have their
-   source in `ws/*/` as well; match a package to a workspace by `app.json`
+2. **Use the source we have.** Some of the apps have their source on this
+   machine as well; match a package to a workspace by `app.json`
    id/name/publisher/version (not by the header GUID). This covers 4 of the 10.
 3. **Symbol packages from a BC server.** The dev endpoint (`/dev/packages`) returns
    symbol packages for published apps, normally with `SymbolReference.json` readable.
