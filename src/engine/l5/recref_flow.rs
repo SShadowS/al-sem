@@ -2969,7 +2969,7 @@ pub(crate) fn exit_guards(
 }
 
 /// The operation and call-site ids in `node`'s subtree.
-fn subtree_ids(node: &PCFNNode, out: &mut HashSet<String>) {
+pub(super) fn subtree_ids(node: &PCFNNode, out: &mut HashSet<String>) {
     for id in [&node.operation_id, &node.callsite_id]
         .into_iter()
         .flatten()

@@ -917,6 +917,10 @@ fn attach_program_calls_with(
         let _s = pt::span("attach", "attach.settle_rules");
         crate::program::model::workspace::settle_rules(&mut resolved);
     }
+    {
+        let _s = pt::span("attach", "attach.copied_params");
+        open_handovers_to_copies(&mut resolved);
+    }
     // A `local` event raised only with temporary records makes its subscribers'
     // same-named `var` parameters temporary (engine-switch S8).
     {
@@ -949,6 +953,164 @@ fn attach_program_calls_with(
     (resolved, meta, census)
 }
 
+/// ENG-1227: a record that isn't surely a stored one goes to a parameter that some `#if` build takes as a
+/// copy ([`CopiedInSomeBuilds`]): what the callee does to the database then depends on the build. So that
+/// one handover loses its certain target, in the forms every reader knows: a call becomes one whose
+/// overload the build chooses, a table event's edge the same, beside an operation that is open. An event is
+/// opened at the call that raises it. What the callee surely does beside its writes on that record is lost
+/// for this one call.
+///
+/// [`CopiedInSomeBuilds`]: crate::program::model::workspace::CopiedInSomeBuilds
+fn open_handovers_to_copies(resolved: &mut crate::program::model::workspace::Model) {
+    use super::calls::{OpenChoice, PlatformSites};
+    use crate::program::body::features::PTempState;
+    let stored = |t: Option<&PTempState>| t.and_then(PTempState::known_value) == Some(false);
+    // Per routine its copied parameters, and whether even a stored record handed to it leaves it open.
+    let mut copies: HashMap<&str, Vec<(u32, bool)>> = HashMap::new();
+    let routines = &resolved.workspace.routines;
+    for r in routines {
+        for p in r.parameters.iter().filter(|p| p.copied.is_set()) {
+            copies.entry(&r.id).or_default().push((p.index, false));
+        }
+    }
+    if copies.is_empty() {
+        return;
+    }
+    let rows = super::projection::RowsOfId::build(routines);
+    let mut raised: Vec<(&str, (u32, bool))> = Vec::new();
+    let graph = &resolved.events.graph;
+    for ev in &graph.events {
+        let Some(publisher) = ev.publisher_routine_id.as_deref() else {
+            continue;
+        };
+        for e in graph.edges.iter().filter(|e| e.event_id == ev.id) {
+            for &(i, _) in copies
+                .get(e.subscriber_routine_id.as_str())
+                .into_iter()
+                .flatten()
+            {
+                for (&p, &s) in rows.rows(publisher).iter().flat_map(|p| {
+                    rows.rows(&e.subscriber_routine_id)
+                        .iter()
+                        .map(move |s| (p, s))
+                }) {
+                    let (p, s) = (&routines[p.get()], &routines[s.get()]);
+                    let Some(pp) =
+                        crate::engine::l4::summary_runner::event_publisher_param(p, s, i)
+                    else {
+                        continue;
+                    };
+                    let state = (p.record_variables.iter())
+                        .find(|v| v.is_parameter && v.parameter_index == Some(pp.index))
+                        .map(|v| &v.temp_state);
+                    if !stored(state) {
+                        let callers_own = state.is_some_and(|t| t.kind == "parameter-dependent");
+                        raised.push((publisher, (pp.index, !callers_own)));
+                    }
+                }
+            }
+        }
+    }
+    for (publisher, param) in raised {
+        copies.entry(publisher).or_default().push(param);
+    }
+    let edges = (resolved.calls.all_edges()).expect("before the cross-app cut");
+    let mut opened: Vec<(usize, String)> = Vec::new();
+    for (ix, e) in edges.iter().enumerate() {
+        let to = match &e.target {
+            CallTarget::One(to) => to,
+            // Open already.
+            CallTarget::OneOf { .. } | CallTarget::NotKnown => continue,
+        };
+        let Some(params) = copies.get(to.as_str()) else {
+            continue;
+        };
+        let r = &routines[e.from_ix.get()];
+        let open = match e.dispatch_kind {
+            DispatchKind::TableEvent => {
+                let op = r.record_operations.iter().find(|o| o.id == e.operation_id);
+                !stored(op.and_then(|o| o.temp_state.get(r)))
+            }
+            // The platform's own events and a test's handlers: no record of `r` is handed over.
+            DispatchKind::PlatformEvent | DispatchKind::TestHandler => false,
+            _ => {
+                let site = r.call_sites.iter().find(|c| c.id == e.callsite_id);
+                let state = |i| site.and_then(|c| c.source_temp_state_for(i));
+                (params.iter()).any(|&(i, always)| always || !stored(state(i)))
+            }
+        };
+        if open {
+            opened.push((ix, to.clone()));
+        }
+    }
+    if opened.is_empty() {
+        return;
+    }
+    // An operation that is open for a reason of its own stays so whatever its subscribers do.
+    let own_open: HashSet<(usize, &str)> = (edges.iter())
+        .filter(|e| {
+            use crate::program::model::calls::UnknownReason::RecordTableUnresolved;
+            e.resolution == Resolution::Unknown(RecordTableUnresolved)
+        })
+        .map(|e| (e.from_ix.get(), e.operation_id.as_str()))
+        .collect();
+    let mut pairs = Vec::new();
+    let mut open_operations = Vec::new();
+    let mut subscribers: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    let mut seen: HashSet<(usize, &str)> = HashSet::new();
+    for (ix, to) in &opened {
+        let e = &edges[*ix];
+        pairs.push((e.from.clone(), to.clone()));
+        if e.dispatch_kind != DispatchKind::TableEvent
+            || own_open.contains(&(e.from_ix.get(), &e.operation_id))
+        {
+            continue;
+        }
+        let of_op = subscribers.entry(e.operation_id.clone()).or_default();
+        of_op.push(to.clone());
+        if seen.insert((e.from_ix.get(), &e.operation_id)) {
+            let r = &routines[e.from_ix.get()];
+            let op = r.record_operations.iter().find(|o| o.id == e.operation_id);
+            open_operations.extend(op.map(|op| open_record_edge(e.from_ix, r, op, &op.id)));
+        }
+    }
+    let calls = std::sync::Arc::make_mut(&mut resolved.calls);
+    let mut kept = Vec::with_capacity(calls.kept_edges().len());
+    let mut opened = opened.into_iter().peekable();
+    for (ix, mut e) in std::mem::take(calls.edges_mut()).into_iter().enumerate() {
+        let Some((_, to)) = opened.next_if(|(at, _)| *at == ix) else {
+            kept.push(e);
+            continue;
+        };
+        e.target = CallTarget::OneOf {
+            ids: vec![to],
+            why: OpenChoice::OverloadByBuild,
+        };
+        // It names who may run. That unread code may run there, its operation's own open edge says.
+        if e.dispatch_kind == DispatchKind::TableEvent {
+            kept.push(e);
+            continue;
+        }
+        e.resolution = Resolution::Ambiguous;
+        // As `Converter::interface` makes an implementer the build chooses.
+        if e.dispatch_kind == DispatchKind::Interface {
+            e.dispatch_kind = DispatchKind::Method;
+        }
+        for b in (calls.upgraded_bindings.get_mut(&e.callsite_id))
+            .into_iter()
+            .flatten()
+            .filter(|b| b.binding_resolution != "non-record-arg")
+        {
+            b.binding_resolution = "ambiguous".to_string();
+        }
+        kept.push(e);
+    }
+    kept.extend(open_operations);
+    let sites = PlatformSites::of(&kept).with_opened(pairs, subscribers, &kept);
+    calls.platform_sites = std::sync::Arc::new(sites);
+    *calls.edges_mut() = kept;
+}
+
 /// ENG-1092: a subscriber that starts with `if Rec.IsTemporary() then exit` runs nothing for an operation
 /// on a `local` procedure's `var` parameter that every caller hands a temporary record: that edge goes, as
 /// [`Adapter::table_event_edges`] makes none for an operation it knows is temporary. The keyword
@@ -957,7 +1119,7 @@ fn drop_events_of_temporary_params(
     resolved: &mut crate::program::model::workspace::Model,
     callers_left_out: &HashSet<String>,
 ) {
-    use crate::program::table_event_guard::EntryExits;
+    use crate::program::table_event_guard::{EntryExits, Leaves};
     let dead: HashSet<(usize, String, String)> = {
         let routines = &resolved.workspace.routines;
         let rows = super::projection::RowsOfId::build(routines);
@@ -984,7 +1146,11 @@ fn drop_events_of_temporary_params(
                 let subscribers = rows.rows(to);
                 let exits = subscribers.iter().all(|s| {
                     let exits = routines[s.get()].table_event_exits;
-                    exits.intersects(EntryExits::TEMPORARY_REC)
+                    match exits.leaves_for(EntryExits::TEMPORARY_REC) {
+                        Leaves::Surely => true,
+                        // The edge stays, marked by `RaiseContext::undecided`.
+                        Leaves::Maybe | Leaves::No => false,
+                    }
                 });
                 (exits && !subscribers.is_empty()).then_some((e, (r.id.as_str(), i), to))
             })
@@ -2165,15 +2331,15 @@ fn convert<'a>(
         registry: ctx.registry(),
         targets: std::cell::RefCell::new(Vec::new()),
         table_event_exits: {
-            // Per node, what EVERY row of it exits on first thing (the
-            // intersection): two `#if` arms are two rows of one node, and the
-            // dispatch is dead only if neither arm runs past its guard.
+            // Per node, what its rows exit on first thing: two `#if` arms are two
+            // rows of one node, and the dispatch is dead only if neither arm runs
+            // past its guard. What only one exits on, the node may.
             let mut m: HashMap<RoutineNodeId, crate::program::table_event_guard::EntryExits> =
                 HashMap::new();
             for (ri, r) in ws.routines.iter().enumerate() {
                 if let Some(Some(n)) = row_nodes.node_of.get(ri) {
                     m.entry(n.clone())
-                        .and_modify(|x| *x = x.intersection(r.table_event_exits))
+                        .and_modify(|x| *x = x.in_both(r.table_event_exits))
                         .or_insert(r.table_event_exits);
                 }
             }
@@ -4497,18 +4663,22 @@ impl Converter<'_> {
                 }
                 // What the subscriber exits on first thing, in every row of
                 // its node (`#if` arms).
+                use crate::program::table_event_guard::Leaves;
                 let exits = self.table_event_exits.get(sid).copied().unwrap_or_default();
                 match self.target(route) {
-                    // A subscriber whose first statements exit on what this
-                    // site proves (its record temporary, RunTrigger false)
-                    // runs nothing from here: no edge.
-                    Target::Model(_) if raise.kills(exits) => {}
-                    Target::Model(t) => out.push((
-                        event_id.clone(),
-                        t.id.clone(),
-                        !route.conditions.is_empty(),
-                        raise.undecided(exits, record_not_temporary),
-                    )),
+                    Target::Model(t) => match raise.kills(exits) {
+                        // A subscriber whose first statements exit on what this
+                        // site proves (its record temporary, RunTrigger false)
+                        // runs nothing from here: no edge.
+                        Leaves::Surely => {}
+                        // One that may exit keeps its edge, marked so.
+                        Leaves::Maybe | Leaves::No => out.push((
+                            event_id.clone(),
+                            t.id.clone(),
+                            !route.conditions.is_empty(),
+                            raise.undecided(exits, record_not_temporary),
+                        )),
+                    },
                     Target::MissingFromModel => c.adapter_routes_dropped += 1,
                     Target::Outside => {
                         if self.record_target(&op.id, route) {

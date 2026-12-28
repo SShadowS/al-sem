@@ -1085,6 +1085,7 @@ mod tests {
             is_record: false,
             table_name: None,
             declared_temporary: false,
+            copied: Default::default(),
         }
     }
 

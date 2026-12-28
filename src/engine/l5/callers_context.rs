@@ -440,6 +440,8 @@ struct RaisedEvent<'a> {
     site: &'a str,
     to: &'a str,
     event: Option<&'a crate::program::model::calls::TableEventMeta>,
+    /// ENG-1227: some build hands it a copy of the record, so what it does there is not certain.
+    open: bool,
 }
 
 type WriteOps = std::collections::BTreeMap<String, Vec<&'static str>>;
@@ -650,20 +652,24 @@ impl<'a> Index<'a> {
                     {
                         continue;
                     }
-                    let to = match &e.target {
-                        CallTarget::One(to) => to,
-                        // A table event's edge names its one subscriber.
-                        CallTarget::OneOf { .. } | CallTarget::NotKnown => continue,
+                    let (to, open) = match &e.target {
+                        CallTarget::One(to) => (std::slice::from_ref(to), false),
+                        CallTarget::OneOf { ids, .. } => (ids.as_slice(), true),
+                        CallTarget::NotKnown => continue,
                     };
                     // An XmlPort import's own insert or modify runs at the import.
                     let site =
                         crate::program::model::program_calls::dataset_op_callsite(&e.callsite_id)
                             .unwrap_or(&e.callsite_id);
-                    out.entry(&e.from).or_default().push(RaisedEvent {
-                        site,
-                        to,
-                        event: e.table_event.as_ref(),
-                    });
+                    let event = e.table_event.as_ref();
+                    out.entry(&e.from)
+                        .or_default()
+                        .extend(to.iter().map(|to| RaisedEvent {
+                            site,
+                            to,
+                            event,
+                            open,
+                        }));
                 }
                 out
             })
@@ -2772,6 +2778,23 @@ impl<'a, 'c> Visitor<'a, 'c> {
                 None => self.cone_write(e.to),
             };
             let unknown = self.cx.unknown.is_some_and(|u| u.reach.contains(e.to));
+            if e.open {
+                let may_commit = unknown || cone.code.may_commit_any(e.to);
+                if before && may_commit {
+                    bits |= UNCERTAIN;
+                }
+                if table.is_some() || may_commit || cone.arms.may_write(e.to) {
+                    let doubt =
+                        "gets a copy of the record in some build, so what it writes is not certain";
+                    self.block(
+                        "effects-incomplete",
+                        key,
+                        format!("{who}, {doubt}"),
+                        at.clone(),
+                    );
+                }
+                continue;
+            }
             if before && unknown {
                 // It may commit what ran before the operation.
                 bits |= UNCERTAIN;
@@ -3538,35 +3561,35 @@ impl<'a, 'c> Visitor<'a, 'c> {
                             )
                         }
                         // ENG-873: a table event's subscriber writes, at the record operation.
-                        None => match r.record_operations.iter().find(|o| {
-                            wrep.sites.contains(&o.id)
-                                && certain(&o.id)
-                                && self
-                                    .ix
-                                    .table_events_of(&r.id)
-                                    .iter()
-                                    .any(|e| e.site == o.id && writes_t(e.site, e.to))
-                        }) {
-                            Some(o) => {
-                                self.next_write = Some(o.source_anchor.clone());
-                                (
-                                    format!(
-                                        "a write on {} by a subscriber of the table event that {} \
+                        None => {
+                            match r.record_operations.iter().find(|o| {
+                                wrep.sites.contains(&o.id)
+                                    && certain(&o.id)
+                                    && self.ix.table_events_of(&r.id).iter().any(|e| {
+                                        !e.open && e.site == o.id && writes_t(e.site, e.to)
+                                    })
+                            }) {
+                                Some(o) => {
+                                    self.next_write = Some(o.source_anchor.clone());
+                                    (
+                                        format!(
+                                            "a write on {} by a subscriber of the table event that {} \
                                          raises before the call",
-                                        self.ix.table(t),
-                                        o.op
-                                    ),
-                                    Some((
-                                        o.source_anchor.source_unit_id.to_string(),
-                                        o.source_anchor.start_line + 1,
-                                    )),
-                                )
+                                            self.ix.table(t),
+                                            o.op
+                                        ),
+                                        Some((
+                                            o.source_anchor.source_unit_id.to_string(),
+                                            o.source_anchor.start_line + 1,
+                                        )),
+                                    )
+                                }
+                                None => (
+                                    format!("a write on {} before the call", self.ix.table(t)),
+                                    at.clone(),
+                                ),
                             }
-                            None => (
-                                format!("a write on {} before the call", self.ix.table(t)),
-                                at.clone(),
-                            ),
-                        },
+                        }
                     }
                 }
             };
@@ -4123,7 +4146,7 @@ impl<'a, 'c> Visitor<'a, 'c> {
         }
         for e in self.ix.table_events_of(&r.id) {
             out.fwd.push((Some(e.site.to_string()), e.to.to_string()));
-            if (e.event).is_some_and(|m| self.may_exit(r, e.site, m.may_exit)) {
+            if e.open || (e.event).is_some_and(|m| self.may_exit(r, e.site, m.may_exit)) {
                 out.may.extend(out.fwd.last().cloned());
             }
         }
@@ -4598,9 +4621,15 @@ impl Visitor<'_, '_> {
     /// temporary one, and the subscriber `from` came from exits for that. The walk itself stops only where
     /// the operation's own record is temporary (`reverse::site_guard`).
     fn exits_for_its_record(&self, from: WalkState, site: SiteIx) -> bool {
-        use crate::program::table_event_guard::EntryExits;
+        use crate::program::table_event_guard::{EntryExits, Leaves};
         let temporary = &self.ix.model.calls.temporary_operations;
-        if from.guard & EntryExits::TEMPORARY_REC.bits() == 0 || temporary.is_empty() {
+        let exits = EntryExits::from_bits(from.guard).leaves_for(EntryExits::TEMPORARY_REC);
+        match exits {
+            Leaves::Surely => {}
+            // One that only may leave is followed, and `only_may_run` marks the step.
+            Leaves::Maybe | Leaves::No => return false,
+        }
+        if temporary.is_empty() {
             return false;
         }
         let g = self.cx.g;

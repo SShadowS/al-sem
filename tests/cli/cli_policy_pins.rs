@@ -386,7 +386,27 @@ procedure Copy(N: Integer) begin TestField(Status, Status::Open); end;
 COUNT }
 codeunit 51392 "MT Runner" { TableNo = "MT Order"; trigger OnRun() var P: Codeunit "MT Pins"; begin P.Before(Rec); end; }
 report 51393 "MT Report" { dataset { dataitem(D; "MT Order") { trigger OnAfterGetRecord() var P: Codeunit "MT Pins"; begin P.Before(D); end; } } }
+table 51394 "MT Side" { fields { field(1; K; Integer) { } } }
+codeunit 51395 "MT Side Events" { [EventSubscriber(ObjectType::Table, Database::"MT Side", 'OnBeforeDeleteEvent', '', false, false)]
+local procedure OnDrop(
+#if not OLD
+var Rec: Record "MT Side"
+#else
+Rec: Record "MT Side"
+#endif
+; RunTrigger: Boolean) var P: Codeunit "MT Pins"; O: Record "MT Order"; begin P.Before(O); end;
+[EventSubscriber(ObjectType::Table, Database::"MT Side", 'OnBeforeDeleteEvent', '', false, false)]
+local procedure Heard(
+#if not OLD
+var Rec: Record "MT Side"
+#else
+Rec: Record "MT Side"
+#endif
+; RunTrigger: Boolean) var P: Codeunit "MT Pins"; O: Record "MT Order"; begin O.Amount := 1; P.BelowHeard(O); end; }
 codeunit 51391 "MT Pins" {
+procedure Evented(var O: Record "MT Order") begin Drop(); O.Amount := 1; end;
+procedure Drop() var S: Record "MT Side" temporary; begin S.Delete(); end;
+procedure BelowHeard(var O: Record "MT Order") begin O.Amount := 1; end;
 procedure Started(var O: Record "MT Order") begin Codeunit.Run(Codeunit::"MT Runner", O); O.Amount := 1; end;
 procedure Own(var O: Record "MT Order") begin O.Validate(Price, 1); end;
 procedure Fired(var O: Record "MT Order") begin O.Insert(true); O.Amount := 1; end;
@@ -455,7 +475,10 @@ procedure Deep(var O: Record "MT Order") begin O.Amount := 1; end; }
 /// `OtherArm`, `Skipped`, `SkippedBelow`, `SkippedFire`, `Looped`, `Reported` (a way to the write leaves the
 /// call out, as for a certain check; `OwnArm` and `PastExit` have no such way),
 /// `Idle` (no overload checks),
-/// `Bare` (`Four` calls it for certain, unchecked), `Checked` (its one caller checks).
+/// `Bare` (`Four` calls it for certain, unchecked), `Checked` (its one caller checks),
+/// `Evented` (ENG-1227: only a table event's subscriber may check, and that is no step of a pin; the event is
+/// open, because some build hands the subscriber a copy of a temporary record), and so `Heard`, a subscriber
+/// of that event, and `BelowHeard`, which only it calls: an open event is no undecided call either.
 ///
 /// DISCRIMINATION: with `surely_without` always `true`, each `unknown` is a violation; without `s.doubt`
 /// `Guarded` is; without `reaches_check` `Beneath`; without `undecided_check_before` in `caller_in_doubt`
@@ -466,7 +489,8 @@ procedure Deep(var O: Record "MT Order") begin O.Amount := 1; end; }
 /// caller's call too, `Behind` is unknown. Without `leaf_on_every_path` `OtherArm`, `Skipped`, `SkippedBelow`,
 /// `SkippedFire`, `Looped` and `Reported` are unknown; without `or_platform` `Named` is a violation, and with it
 /// over every record operation `Reported` is unknown. When the undecided site drops its own procedures,
-/// `Listed` and `Halved` are violations.
+/// `Listed` and `Halved` are violations. When `doubt` follows table events, `Evented` is unknown;
+/// when `UndecidedCalls` counts them, `Heard` and `BelowHeard`.
 #[test]
 fn a_pin_is_firm_only_where_no_undecided_call_decides_it() {
     let writers = [
@@ -488,6 +512,9 @@ fn a_pin_is_firm_only_where_no_undecided_call_decides_it() {
         ("Listed", "unknown", "passed"),
         ("Halved", "unknown", "passed"),
         ("Reported", "violated", "violated"),
+        ("Evented", "violated", "violated"),
+        ("Heard", "violated", "violated"),
+        ("BelowHeard", "violated", "violated"),
         ("OtherArm", "violated", "violated"),
         ("OwnArm", "unknown", "passed"),
         ("Skipped", "violated", "violated"),

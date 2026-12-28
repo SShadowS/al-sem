@@ -62,9 +62,8 @@ pub struct RoutineFacts {
     pub test_pages: Vec<RunTarget>,
     /// What the routine exits on first thing, as a table-event subscriber
     /// ([`crate::program::table_event_guard::subscriber_entry_exits`], the
-    /// model's `ModelRoutine::table_event_exits` too). Union over `#if` arms
-    /// would be unsound (one arm may not exit), so an arm without the guard
-    /// clears it: the intersection.
+    /// model's `ModelRoutine::table_event_exits` too). What only some `#if` arms exit on, the
+    /// routine may exit on (`EntryExits::in_both`).
     pub table_event_exits: crate::program::table_event_guard::EntryExits,
 }
 
@@ -156,6 +155,7 @@ pub fn extract_source_facts(
     // share (the intersection; see `RoutineFacts::table_event_exits`).
     let mut exits: HashMap<RoutineNodeId, crate::program::table_event_guard::EntryExits> =
         HashMap::new();
+    let own_is_temporary = crate::program::table_event_guard::OwnIsTemporary::of(graph);
     // Per page (every copy of it): declared `SourceTableTemporary = true`.
     let mut temp_pages: HashMap<ObjectNodeId, bool> = HashMap::new();
     // Per routine node, its declarations' places (`declaration_places`).
@@ -199,12 +199,17 @@ pub fn extract_source_facts(
                         .iter()
                         .any(|a| a.name.eq_ignore_ascii_case("eventsubscriber"))
                 }) {
+                    // As the model does (`workspace::drop_guards_by_own_names`), but for a table that is
+                    // `TableType = Temporary`: only the model knows the tables of apps without source.
+                    // Such a subscriber then counts as running here but keeps the mark that it asks a
+                    // copy, and a reader that needs a sure answer asks the model (`callers_may_edges`).
                     let e = crate::program::table_event_guard::subscriber_entry_exits(
                         &pf.file, &pf.text, routine,
-                    );
+                    )
+                    .settled_but_for_a_copy(own_is_temporary.may_be_of_rec(routine));
                     exits
                         .entry(decl_nodes[obj_ix][routine_ix].clone())
-                        .and_modify(|x| *x = x.intersection(e))
+                        .and_modify(|x| *x = x.in_both(e))
                         .or_insert(e);
                 }
                 if obj.kind == ObjectKind::Page {

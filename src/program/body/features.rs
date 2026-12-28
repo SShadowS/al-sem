@@ -1251,6 +1251,10 @@ pub struct PCFNRare {
     /// (either side, through parentheses) and whose then-branch is only `exit`:
     /// `(R folded, [T folded])`. Past it, `R` holds table `T`.
     pub table_exit_guard: Option<(String, Vec<String>)>,
+    /// ENG-1156: on an `if` with no `else` whose condition is `R.IsTemporary` or an `or`
+    /// chain with it, and whose then-branch is only `exit`: `R` folded. Past it, `R` is not
+    /// temporary. AL evaluates every operand of the `or`, so the condition's own calls run.
+    pub temporary_exit_guard: Option<String>,
     /// Round-3 m04: on an `if` whose condition is not one simple guard
     /// (`condition_guard` is `None`) but an `and` or an `or` chain (through
     /// parentheses) with simple guards among its operands ([`JunctionGuards`]).
@@ -1326,6 +1330,26 @@ impl PCFNNode {
     }
     pub fn table_exit_guard(&self) -> Option<&(String, Vec<String>)> {
         self.rare.as_ref().and_then(|r| r.table_exit_guard.as_ref())
+    }
+    pub fn temporary_exit_guard(&self) -> Option<&str> {
+        self.rare
+            .as_ref()
+            .and_then(|r| r.temporary_exit_guard.as_deref())
+    }
+    /// Takes every [`PCFNRare::temporary_exit_guard`] of a record that `of` picks out of the tree.
+    pub fn drop_temporary_exit_guards(&mut self, of: &dyn Fn(&str) -> bool) {
+        if let Some(rare) = &mut self.rare {
+            rare.temporary_exit_guard.take_if(|name| of(name));
+        }
+        [
+            &mut self.condition_leaves,
+            &mut self.children,
+            &mut self.else_children,
+        ]
+        .into_iter()
+        .flatten()
+        .flatten()
+        .for_each(|n| n.drop_temporary_exit_guards(of));
     }
     pub fn junction_guards(&self) -> Option<&JunctionGuards> {
         self.rare.as_ref().and_then(|r| r.junction_guards.as_ref())

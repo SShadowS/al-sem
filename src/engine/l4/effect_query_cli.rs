@@ -5223,7 +5223,7 @@ fn render_touches_up_solve(
             names.push(format!("… +{}", possible.len() - n));
         }
         human.push_str(&format!(
-            "  up, possible: {} may call it, by a call whose overload depends on the build: {}\n",
+            "  up, possible: {} may run it, by a call or table event that depends on the build: {}\n",
             plural(possible.len(), "routine", "routines"),
             names.join(", ")
         ));

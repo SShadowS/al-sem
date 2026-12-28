@@ -188,10 +188,7 @@ line says so where it was not asked, or where it answered right.
   one that another caller hands a stored record, d44, `diff` and `policy check` still count what the table's subscribers
   do, even those that leave at once for a temporary record. This is too cautious: `policy check` can report a violation
   that is none, and a build can fail on it: `diff --fail-on high` and `analyze --fail-on medium` with d44 named can end
-  with exit code 1 where 3.1.0 ended with 0. `writes-table`, `may-commit`, `query effects` and `digest` do the same only
-  when neither the project nor its loaded dependencies has a condition that al-sem follows from caller to caller, such as
-  `if Flag then` on a Boolean parameter that nothing changes. There `prove` says `yes` for a write that never reaches the
-  database. 3.1.0 answered `no` where the parameter is declared `temporary`; without that keyword it had the same fault
+  with exit code 1 where 3.1.0 ended with 0. `prove`, `query effects` and `digest` don't have this fault
   (ENG-1155). Until this is fixed: for d44, put `// al-sem-ignore d44-event-multi-subscriber-overlap: <reason>` on the
   line directly above `procedure` (below the `[EventSubscriber]` line) of every subscriber it reports, or accept the
   findings with `--baseline <file> --update-baseline`. `diff` has no way to accept one finding; it reports this one only
@@ -204,7 +201,7 @@ line says so where it was not asked, or where it answered right.
 - It doesn't read such a check when it stands in a called routine that answers `true` only for certain tables
   (`if IsSalesDocument(R) then`), so it can name a line that never runs for that record. In every case found, the `yes`
   itself was right (ENG-1105).
-- For a temporary record, `prove`, `query effects`, `digest` and d44 count what a table subscriber does after
+- For a temporary record, d44, `diff` and `policy check` count what a table subscriber does after
   `if Rec.IsTemporary or <a call> then exit`, though it never gets that far. 3.1.0 does the same (ENG-1156).
 - For a write that may be refused inside a try call, `throws-error` doesn't take checks around that write into account, so
   it can say `yes` although the write never runs (ENG-1153).
@@ -339,6 +336,53 @@ line says so where it was not asked, or where it answered right.
   branch that some build has. Before, al-sem took them from the first, so `prove` could say `yes` for a name or a
   base that no build has. This holds for a header that stands in `#if` as a whole, too.
 - `PACK_SCHEMA` goes from 42 to 45 (44 is this change, 45 ENG-1243), the IR cache's format to 19 and `impact`'s base cache to 14.
+
+### Fixed (ENG-1155, ENG-1156, ENG-1227: code that leaves at once for a temporary record)
+
+- `alsem prove`, `query effects` and `digest` no longer count what never runs for a routine's own temporary record:
+  - what stands after `if Rec.IsTemporary or <a call> then exit` in a table's subscriber. The call itself still runs and
+    counts;
+  - what stands after such a check, with or without a second condition, in a procedure that gets the record as a `var`
+    parameter, for example one that the subscriber calls. Here 3.1.0 could say a right `no` where this version said
+    `yes` until now;
+  - what a subscriber does when the record reaches the write through a procedure that isn't `local`, in a project
+    without any condition that al-sem follows from caller to caller.
+- When such code can still run, but only through a workflow that somebody has set up in Business Central, its places move
+  from the ones reached directly to the ones reached only through a configured workflow (Workflow Response Handling).
+- **A wrong `no`, also in 3.1.0:** a table's subscriber that takes `Rec` without `var` and starts with
+  `if Rec.IsTemporary then exit`. For a temporary record al-sem left it out, but Business Central gives it a copy that is
+  not temporary (measured on BC 28.4), so it goes on, and what it writes with that `Rec` goes to the database. `prove`,
+  `query effects`, `digest`, `impact` and the detectors now count it, so some answers go from `no` to `yes`.
+- When nothing says whether such a procedure is given a temporary record, `prove` says `unknown` for what stands after the
+  check, and names the call. Asked about the procedure itself, it still answers `yes`: a caller may hand it a stored
+  record. Asked about a table's subscriber such as `OnRowInserted` that has no such check itself and hands its `Rec` to
+  such a procedure, `prove` can now say `unknown` where it said `yes`.
+- Such a check counts only at the start of the procedure, with nothing before it but other `if … then exit`, and in a
+  table's subscriber only when it asks `Rec`. A check with an `#if` inside its condition, in a procedure with a `with`, or
+  on a parameter that some build takes without `var` proves nothing. (A subscriber that takes `Rec` by
+  `var` in every build and starts with a plain `if Rec.IsTemporary then exit` is left out as a whole, as before, `with`
+  or not.)
+- Where an `#if` stands in a procedure's parameter list, al-sem reads its first version. In another build the procedure may
+  take a copy of a record that this version takes by `var`. So where a call gives it a record that isn't surely a stored
+  one, `prove` now treats that one call as undecided and says `unknown` for everything the procedure does there, a write to
+  another table or a `Commit` included. The same holds for a subscriber with such a list. A record that is only passed on
+  from a `var` parameter isn't surely stored either, so that a right `yes` can become `unknown`. A record known to be stored
+  counts as before, unless the same call also hands over another record that isn't surely stored. d39, d40 and d45 say nothing where the
+  build decides whether a record is copied. Nor do d47 and d49 for a web call or a dialog after such a call or event, for
+  what was written before it, even when the procedure doesn't commit. This also ends a wrong `yes`, which 3.1.0 has too,
+  for a write that such a check rules out, where some build has one more parameter in front of the record.
+- What such an undecided call or event does, `policy check` counts as unknown, not as passed, even where every build does
+  it. `diff` marks a permission that depends on it as partial coverage, not as removed or added for certain. A saved
+  snapshot lists such events as `tableEventsByBuild`, only when there are any.
+- `prove` also says `unknown`, never a firm answer, for what depends on whether a table's subscriber leaves at once and the
+  code doesn't tell: its parameter list varies by `#if`, or it takes `Rec` without `var` from a table that is
+  `TableType = Temporary` and starts with a plain `if Rec.IsTemporary then exit`.
+- Where a table or an extension of it has its own procedure or field named `IsTemporary`, a subscriber that starts by asking
+  it may leave or not: `prove` says `unknown`. Checks that ask a record of another table are read as usual.
+- `alsem impact` works out its stored results anew once.
+- **What to do:** nothing in your code or settings. A script that reads the answer to one of these questions can
+  now get `no` or `unknown` where it got `yes`, or `yes` where it got `no`; the exit code is the same.
+- d44, `diff` and `policy check` still count such code (known limits, above).
 
 ### Fixed (ENG-452: a wrong `yes` for a subscriber of an isolated event)
 
@@ -2031,9 +2075,7 @@ ends, and shows what both clients printed.
   Before, `prove` could say a firm `yes` for a write to a record that was temporary.
 - A table subscriber that leaves at once for a temporary record (`if Rec.IsTemporary then exit;`) no
   longer counts for a write to one. When it is not known whether the record is temporary, what the
-  subscriber does is `unknown`. One exception: in a project without any condition that al-sem follows from caller to
-  caller, `writes-table` and `may-commit` still count it when the record reaches the write through a procedure that is
-  not `local`, or through a `local` one that is also handed a stored record (ENG-1155, under the known limits).
+  subscriber does is `unknown`.
 
 ### Fixed (ENG-1026: a write to a record that is not known is no `yes`)
 

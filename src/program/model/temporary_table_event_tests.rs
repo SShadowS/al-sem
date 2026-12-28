@@ -168,3 +168,56 @@ fn an_edge_goes_only_when_every_caller_hands_over_a_temporary_record() {
     wrong.extend((others.iter().filter(|(_, s, f)| !runs(s, f, &temp))).map(|(n, ..)| *n));
     assert!(wrong.is_empty(), "wrong rows: {wrong:#?}");
 }
+
+/// ENG-1227: where some build hands the subscriber a copy, its edge stays and names it, beside one open edge
+/// for the operation. Who may run there is told only when nothing else is open there: the second round has
+/// the open edge already, as a table whose code isn't loaded gives one.
+#[test]
+fn an_opened_table_event_names_its_subscriber_and_hides_no_other_doubt() {
+    let code = r#"table 50900 "TP Row" { fields { field(1; "No."; Code[20]) { } } keys { key(PK; "No.") { } } }
+codeunit 50901 "TP Sub"
+{
+    procedure Go() var R: Record "TP Row" temporary; begin R.Insert(); end;
+    [EventSubscriber(ObjectType::Table, Database::"TP Row", 'OnAfterInsertEvent', '', false, false)]
+    local procedure Hears(
+#if not X
+        var Rec: Record "TP Row"
+#else
+        Rec: Record "TP Row"
+#endif
+    ) begin Rec.Modify(); end;
+}
+"#;
+    let mut m = assemble_and_resolve_inline_program(
+        &[("Rows.al".to_string(), code.to_string())],
+        "22222222-0000-0000-0000-000000122701",
+    );
+    let id = |n: &str| {
+        let r = m.workspace.routines.iter().find(|r| r.name == n);
+        r.expect(n).id.clone()
+    };
+    let hears = id("Hears");
+    let table_event = |e: &&CallEdge| e.dispatch_kind == DispatchKind::TableEvent;
+    let look = |m: &crate::program::model::workspace::Model| {
+        let mut events = m.calls.kept_edges().iter().filter(table_event);
+        let e = events.next().expect("the event keeps its edge");
+        assert!(events.next().is_none());
+        let named = match &e.target {
+            CallTarget::OneOf { ids, .. } => ids.clone(),
+            other => panic!("not opened: {other:?}"),
+        };
+        let edges = m.calls.kept_edges().iter();
+        let open = edges.filter(|o| o.operation_id == e.operation_id && !table_event(o));
+        let told = m.calls.platform_sites.opened_subscribers(&e.operation_id);
+        (named, open.count(), told.to_vec())
+    };
+    assert_eq!(look(&m), (vec![hears.clone()], 1, vec![hears.clone()]));
+    let calls = std::sync::Arc::make_mut(&mut m.calls);
+    for e in calls.edges_mut() {
+        if e.dispatch_kind == DispatchKind::TableEvent {
+            e.target = CallTarget::One(hears.clone());
+        }
+    }
+    open_handovers_to_copies(&mut m);
+    assert_eq!(look(&m), (vec![hears], 1, vec![]));
+}

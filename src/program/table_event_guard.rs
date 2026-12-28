@@ -48,8 +48,12 @@
 //!    raises the events with the call's RunTrigger. `Record.DeleteAll`:
 //!    "Setting `RunTrigger` to false only affects the `OnDelete` trigger."
 //!
-//! Nothing here was probed on a live BC: the kraken BC sidecar is reachable
-//! only from server1, and this change was made on a developer laptop.
+//! 4. **Only a `var` parameter is the raising record.** Measured on BC 28.4 (2026-12-27,
+//!    ENG-1227) for insert, modify, delete, rename and validate: `Rec` and `xRec` of a temporary
+//!    record are temporary in a subscriber that takes them by `var`. One without `var` gets a
+//!    copy that is NOT temporary, and its `Insert` writes to the database.
+//!
+//! Facts 1 to 3 were not probed on a live BC when they were written.
 //!
 //! # The guard shape
 //!
@@ -61,20 +65,45 @@
 //! - `not RunTrigger` / `RunTrigger = false` ([`EntryExits::NO_RUN_TRIGGER`]).
 //!
 //! `Rec` and `RunTrigger` must be the routine's own parameters (an event
-//! subscriber's parameters bind to the event's by name). Any other atom ends
+//! subscriber's parameters bind to the event's by name). For a `Rec` without `var` the
+//! first atom says nothing about the raising record (fact 4), so it is read past and decides
+//! nothing ([`EntryExits::ASKS_A_COPY`]). Any other atom ends
 //! the reading: AL evaluates every operand of `or`, so a call beside the test
 //! (`if Rec.IsTemporary or Mgt.AreSubscribersDisabled() then exit`) still
 //! runs, and that subscriber is not dead. Every recognized statement has no
 //! effect but its exit, so reading past one is sound.
+//!
+//! # What only may exit
+//!
+//! Three shapes leave open whether the subscriber exits ([`Leaves::Maybe`]). Its dispatch stays, and an
+//! answer that rests on it is `unknown`, never a firm `yes` or `no`:
+//!
+//! - the parameter list varies by `#if`, or only some `#if` arms have the guard;
+//! - the table of `Rec`, or an extension of it, has its own `IsTemporary` ([`OwnIsTemporary`]); that one
+//!   may do anything, so nothing in the guard counts as effect-free;
+//! - `Rec` without `var` of a table that is `TableType = Temporary`: whether such a copy is temporary was
+//!   never measured.
+
+use std::collections::HashSet;
 
 use al_syntax::IdentifierFoldExt;
 use al_syntax::ir::{
     AlFile, BinaryOp, BlockItem, ExprId, ExprKind, Literal, RoutineDecl, StmtKind, UnaryOp,
 };
 
-/// What a subscriber exits on before doing anything: a bit set.
+/// What a subscriber exits on before doing anything: a bit set. A situation it surely exits on, or one it
+/// may exit on: there the code does not say, so its dispatch is kept and proves nothing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct EntryExits(u8);
+
+/// Whether a subscriber exits in a situation. Match every answer, without a catch-all arm: a reader that
+/// takes [`Leaves::Maybe`] for one of the others gives a firm answer nobody proved (ENG-1227).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Leaves {
+    No,
+    Maybe,
+    Surely,
+}
 
 impl EntryExits {
     /// Exits when `Rec` is temporary.
@@ -82,6 +111,18 @@ impl EntryExits {
     /// Exits when the operation passed `RunTrigger = false`.
     pub const NO_RUN_TRIGGER: EntryExits = EntryExits(2);
     pub const NONE: EntryExits = EntryExits(0);
+    /// May exit when `Rec` is temporary: another `#if` build may take a copy, or has no such guard.
+    pub const MAYBE_TEMPORARY_REC: EntryExits = EntryExits(1 << MAYBE);
+    /// May exit when the operation passed `RunTrigger = false`: another `#if` build may have no such
+    /// parameter.
+    pub const MAYBE_NO_RUN_TRIGGER: EntryExits = EntryExits(2 << MAYBE);
+    /// May exit whatever raised it: an own `IsTemporary` decides, or a copy nobody measured.
+    pub const MAYBE_ALWAYS: EntryExits = EntryExits(16);
+    /// Asks a `Rec` it takes without `var`. Of a table that keeps its rows in the database that copy is
+    /// never temporary (measured on BC 28.4), so it exits for nothing; [`Self::settled`] reads this.
+    pub const ASKS_A_COPY: EntryExits = EntryExits(32);
+    /// The situations it surely exits on.
+    const SURE: u8 = 3;
 
     #[must_use]
     pub fn bits(self) -> u8 {
@@ -90,7 +131,7 @@ impl EntryExits {
 
     #[must_use]
     pub fn from_bits(b: u8) -> EntryExits {
-        EntryExits(b & 3)
+        EntryExits(b & 63)
     }
 
     #[must_use]
@@ -98,26 +139,89 @@ impl EntryExits {
         self.0 == 0
     }
 
-    #[must_use]
-    pub fn contains(self, o: EntryExits) -> bool {
-        self.0 & o.0 == o.0 && o.0 != 0
-    }
-
+    /// One guard after the other, or two tests of one guard.
     #[must_use]
     pub fn union(self, o: EntryExits) -> EntryExits {
-        EntryExits(self.0 | o.0)
+        Self::of(self.0 | o.0, self.0 & Self::SURE | o.0 & Self::SURE)
     }
 
+    /// Two declarations of one subscriber, as two `#if` arms: what only one of them exits on, it may.
     #[must_use]
-    pub fn intersection(self, o: EntryExits) -> EntryExits {
-        EntryExits(self.0 & o.0)
+    pub fn in_both(self, o: EntryExits) -> EntryExits {
+        Self::of(self.0 | o.0, self.0 & o.0 & Self::SURE)
     }
 
+    /// `any`: every bit of the parts; `sure`: what it surely exits on. The rest of `any` it may.
+    fn of(any: u8, sure: u8) -> EntryExits {
+        let situations = any & Self::SURE | any >> MAYBE & Self::SURE;
+        let rest = any & (Self::MAYBE_ALWAYS.0 | Self::ASKS_A_COPY.0);
+        EntryExits(sure | (situations & !sure) << MAYBE | rest)
+    }
+
+    /// The situations it may exit on, surely or not, but for [`Self::MAYBE_ALWAYS`].
+    fn situations(self) -> u8 {
+        self.0 & Self::SURE | self.0 >> MAYBE & Self::SURE
+    }
+
+    /// What the raising record's table says of it. `own_name`: that table may have an own `IsTemporary`
+    /// ([`OwnIsTemporary`]), which may write before the subscriber exits, whatever it exits for.
+    /// `only_temporary`: the table is declared `TableType = Temporary`; whether a copy of its record is
+    /// temporary too was never measured.
     #[must_use]
-    pub fn intersects(self, o: EntryExits) -> bool {
-        self.0 & o.0 != 0
+    pub fn settled(self, own_name: bool, only_temporary: bool) -> EntryExits {
+        let copy = self.0 & Self::ASKS_A_COPY.0 != 0;
+        let asks = copy
+            || self.situations() & Self::TEMPORARY_REC.0 != 0
+            || self.0 & Self::MAYBE_ALWAYS.0 != 0;
+        if own_name && asks {
+            return Self::MAYBE_ALWAYS;
+        }
+        let kept = EntryExits(self.0 & !Self::ASKS_A_COPY.0);
+        if copy && only_temporary {
+            return kept.union(Self::MAYBE_ALWAYS);
+        }
+        kept
+    }
+
+    /// [`Self::settled`] for a reader that doesn't know every table: one that asks a copy keeps saying so.
+    #[must_use]
+    pub fn settled_but_for_a_copy(self, own_name: bool) -> EntryExits {
+        EntryExits(self.settled(own_name, false).0 | self.0 & Self::ASKS_A_COPY.0)
+    }
+
+    /// Whether it may exit whatever raised it, where its table is not known ([`Self::ASKS_A_COPY`] stands).
+    #[must_use]
+    pub fn may_always_leave_unread(self) -> bool {
+        self.0 & (Self::MAYBE_ALWAYS.0 | Self::ASKS_A_COPY.0) != 0
+    }
+
+    /// Whether it exits where a site proves the situations `raised` ([`RaiseContext::as_exits`]).
+    #[must_use]
+    pub fn leaves_for(self, raised: EntryExits) -> Leaves {
+        if self.0 & raised.0 & Self::SURE != 0 {
+            Leaves::Surely
+        } else if self.0 & Self::MAYBE_ALWAYS.0 != 0 || self.situations() & raised.0 != 0 {
+            Leaves::Maybe
+        } else {
+            Leaves::No
+        }
+    }
+
+    /// Whether it may exit, surely or not, when `Rec` is temporary; when `RunTrigger` is `false`; whatever
+    /// raised it.
+    #[must_use]
+    pub fn may_leave(self) -> (bool, bool, bool) {
+        let has = |bit: EntryExits| self.situations() & bit.0 != 0;
+        (
+            has(Self::TEMPORARY_REC),
+            has(Self::NO_RUN_TRIGGER),
+            self.0 & Self::MAYBE_ALWAYS.0 != 0,
+        )
     }
 }
+
+/// How far a situation's "may" bit is from its "surely" bit in [`EntryExits`].
+const MAYBE: u8 = 2;
 
 /// What a raising site proves about the dispatch, in [`EntryExits`] terms:
 /// the situations a subscriber exiting on them meets for sure. A subscriber
@@ -149,25 +253,26 @@ impl RaiseContext {
 
     /// Whether a subscriber exiting on `exits` runs only its guard here.
     #[must_use]
-    pub fn kills(self, exits: EntryExits) -> bool {
-        self.as_exits().intersects(exits)
+    pub fn kills(self, exits: EntryExits) -> Leaves {
+        exits.leaves_for(self.as_exits())
     }
 
-    /// Those of `exits` a subscriber not killed here ([`Self::kills`]) may
-    /// still exit on: the site does not decide the situation.
+    /// Those of `exits` a subscriber not surely killed here ([`Self::kills`]) may
+    /// still exit on: the site does not decide the situation, or the subscriber only may exit in it.
     /// `record_not_temporary`: the caller knows the record is persistent.
     /// Such a dispatch is kept, marked with them (`TableEventMeta::may_exit`),
     /// so a path through it says what it assumes.
     #[must_use]
     pub fn undecided(self, exits: EntryExits, record_not_temporary: bool) -> EntryExits {
-        let mut decided = EntryExits::NONE;
-        if self.record_temporary || record_not_temporary {
-            decided = decided.union(EntryExits::TEMPORARY_REC);
+        // What the site rules out. What it proves is decided too where the subscriber surely exits on it.
+        let mut decided = self.as_exits().0 & exits.0;
+        if record_not_temporary {
+            decided |= EntryExits::TEMPORARY_REC.0;
         }
-        if self.run_trigger_false || self.run_trigger_true {
-            decided = decided.union(EntryExits::NO_RUN_TRIGGER);
+        if self.run_trigger_true {
+            decided |= EntryExits::NO_RUN_TRIGGER.0;
         }
-        EntryExits(exits.0 & !decided.0)
+        EntryExits(exits.situations() & !decided | exits.0 & EntryExits::MAYBE_ALWAYS.0)
     }
 
     #[must_use]
@@ -275,6 +380,94 @@ fn guard_statement(file: &AlFile, source: &str, s: al_syntax::ir::StmtId) -> Opt
     condition(file, *cond)
 }
 
+/// ENG-1090: the tables that declare their own `IsTemporary`, a procedure or a field, themselves or in an
+/// extension. `X.IsTemporary()` calls that procedure and `X.IsTemporary` reads that field (alc 18.0.41),
+/// so a guard that asks it of such an `X` proves nothing.
+#[derive(Debug, Default)]
+pub struct OwnIsTemporary {
+    /// The names (folded) and numbers of these tables.
+    own: HashSet<String>,
+    /// Those of every loaded table; empty when no table declares the name.
+    loaded: HashSet<String>,
+    /// An extension that declares the name extends a table that is not loaded.
+    any_table: bool,
+}
+
+impl OwnIsTemporary {
+    #[must_use]
+    pub fn of(graph: &crate::program::graph::ProgramGraph) -> Self {
+        use crate::program::node_extract::ObjectNode;
+        use al_syntax::ir::ObjectKind;
+        let is_it = |name: &str| name.eq_fold_identifier("IsTemporary");
+        let methods: HashSet<_> = (graph.routines.iter())
+            .filter(|r| is_it(&r.id.name_lc))
+            .map(|r| &r.id.object)
+            .collect();
+        let declares = |o: &&ObjectNode| {
+            matches!(o.id.kind, ObjectKind::Table | ObjectKind::TableExtension)
+                && (methods.contains(&o.id) || o.fields.iter().any(|f| is_it(&f.name_lc)))
+        };
+        let declaring: Vec<&ObjectNode> = graph.objects.iter().filter(declares).collect();
+        let mut out = Self::default();
+        if declaring.is_empty() {
+            return out;
+        }
+        let keys = |o: &ObjectNode| {
+            let number = o.declared_id.map(|n| n.to_string());
+            [Some(o.name.fold_identifier()), number]
+                .into_iter()
+                .flatten()
+        };
+        let tables: Vec<&ObjectNode> = (graph.objects.iter())
+            .filter(|o| o.id.kind == ObjectKind::Table)
+            .collect();
+        out.loaded = tables.iter().flat_map(|t| keys(t)).collect();
+        for o in declaring {
+            if o.id.kind == ObjectKind::Table {
+                out.own.extend(keys(o));
+                continue;
+            }
+            let mut bases = o.bases().map(|b| b.fold_identifier()).peekable();
+            out.any_table |= bases.peek().is_none();
+            for base in bases {
+                let named = tables.iter().filter(|t| keys(t).any(|k| k == base));
+                let before = out.own.len();
+                out.own.extend(named.flat_map(|t| keys(t)));
+                out.any_table |= before == out.own.len() && !out.own.contains(&base);
+            }
+        }
+        out
+    }
+
+    /// Whether no loaded table declares the name.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.loaded.is_empty() && !self.any_table
+    }
+
+    /// Whether `IsTemporary` of a record of `table` (as declared, unquoted) may be the table's own. Where
+    /// some table declares the name, a table that is not known counts as one that does.
+    #[must_use]
+    pub fn may_be_of(&self, table: Option<&str>) -> bool {
+        !self.is_empty()
+            && (self.any_table
+                || table.is_none_or(|t| {
+                    let t = t.fold_identifier();
+                    self.own.contains(&t) || !self.loaded.contains(&t)
+                }))
+    }
+
+    /// [`Self::may_be_of`] the parameter `Rec` of `r`.
+    #[must_use]
+    pub fn may_be_of_rec(&self, r: &RoutineDecl) -> bool {
+        let rec = (r.params.iter()).find(|p| p.name.eq_fold_identifier("rec"));
+        let table = rec
+            .and_then(|p| p.ty.as_ref())
+            .and_then(|ty| crate::program::model::record_types::record_table_name_of(ty));
+        self.may_be_of(table.as_deref())
+    }
+}
+
 /// What routine `r` exits on before anything else runs (see the module doc):
 /// [`EntryExits::NONE`] for any other shape, and for a routine without the
 /// `Rec` / `RunTrigger` parameter a recognized atom names. `source`: `file`'s text.
@@ -284,6 +477,18 @@ pub fn subscriber_entry_exits(file: &AlFile, source: &str, r: &RoutineDecl) -> E
         return EntryExits::NONE;
     };
     let has_param = |n: &str| r.params.iter().any(|p| p.name.eq_fold_identifier(n));
+    // Fact 4: what asking `Rec` tells.
+    let rec = (r.params.iter()).find(|p| p.name.eq_fold_identifier("rec"));
+    let asked = match rec {
+        // Of a header that varies by `#if`, one arm is read; another may take a copy.
+        _ if !file.ir.signature_complete(body) => {
+            EntryExits::MAYBE_TEMPORARY_REC.union(EntryExits::ASKS_A_COPY)
+        }
+        Some(p) if p.by_ref => EntryExits::TEMPORARY_REC,
+        // `Rec: Record X temporary`: what it holds then was never measured.
+        Some(p) if p.temporary => EntryExits::MAYBE_ALWAYS.union(EntryExits::ASKS_A_COPY),
+        Some(_) | None => EntryExits::ASKS_A_COPY,
+    };
     let mut out = EntryExits::NONE;
     for item in &file.ir.block(body).items {
         let BlockItem::Stmt(s) = item else {
@@ -292,13 +497,25 @@ pub fn subscriber_entry_exits(file: &AlFile, source: &str, r: &RoutineDecl) -> E
         let Some(exits) = guard_statement(file, source, *s) else {
             break;
         };
-        if exits.intersects(EntryExits::TEMPORARY_REC) && !has_param("rec") {
+        // A guard's atoms are sure ones.
+        let asks = |what: EntryExits| exits.0 & what.0 != 0;
+        if asks(EntryExits::TEMPORARY_REC) && !has_param("rec") {
             break;
         }
-        if exits.intersects(EntryExits::NO_RUN_TRIGGER) && !has_param("runtrigger") {
+        if asks(EntryExits::NO_RUN_TRIGGER) && !has_param("runtrigger") {
             break;
         }
-        out = out.union(exits);
+        if asks(EntryExits::TEMPORARY_REC) {
+            out = out.union(asked);
+        }
+        if asks(EntryExits::NO_RUN_TRIGGER) {
+            // In another build of such a header the name may be a global's.
+            out = out.union(if file.ir.signature_complete(body) {
+                EntryExits::NO_RUN_TRIGGER
+            } else {
+                EntryExits::MAYBE_NO_RUN_TRIGGER
+            });
+        }
     }
     out
 }
@@ -477,16 +694,46 @@ mod tests {
         );
     }
 
+    /// Fact 4: a `Rec` that some build takes without `var` is a stored copy there.
+    #[test]
+    fn only_a_var_rec_is_the_raising_record() {
+        let varying = "\n#if X\nvar Rec: Record Customer;\n#else\nRec: Record Customer;\n#endif\nRunTrigger: Boolean";
+        let copy = "Rec: Record Customer; RunTrigger: Boolean";
+        let (run, may_run) = (EntryExits::NO_RUN_TRIGGER, EntryExits::MAYBE_NO_RUN_TRIGGER);
+        for (params, of_rec, run) in [
+            (copy, EntryExits::NONE, run),
+            // There `RunTrigger` may be a global's name in the other build.
+            (varying, EntryExits::MAYBE_TEMPORARY_REC, may_run),
+        ] {
+            for (body, want) in [
+                ("if Rec.IsTemporary() then exit;", EntryExits::NONE),
+                // The other test is still read, beside it and after it.
+                ("if Rec.IsTemporary() or not RunTrigger then exit;", run),
+                (
+                    "if Rec.IsTemporary() then exit;\nif not RunTrigger then exit;",
+                    run,
+                ),
+            ] {
+                let got = exits_of(&sub(params, body)).settled(false, false);
+                assert_eq!(got, want.union(of_rec), "{params}: {body}");
+            }
+        }
+    }
+
     #[test]
     fn raise_context_kills_only_the_matching_guard() {
         let temp = RaiseContext {
             record_temporary: true,
             ..RaiseContext::default()
         };
-        assert!(temp.kills(EntryExits::TEMPORARY_REC));
-        assert!(!temp.kills(EntryExits::NO_RUN_TRIGGER));
-        assert!(!temp.kills(EntryExits::NONE));
-        assert!(!RaiseContext::default().kills(EntryExits::TEMPORARY_REC));
+        assert_eq!(temp.kills(EntryExits::TEMPORARY_REC), Leaves::Surely);
+        assert_eq!(temp.kills(EntryExits::NO_RUN_TRIGGER), Leaves::No);
+        assert_eq!(temp.kills(EntryExits::NONE), Leaves::No);
+        assert_eq!(temp.kills(EntryExits::MAYBE_TEMPORARY_REC), Leaves::Maybe);
+        let nothing = RaiseContext::default();
+        assert_eq!(nothing.kills(EntryExits::TEMPORARY_REC), Leaves::No);
+        assert_eq!(nothing.kills(EntryExits::MAYBE_TEMPORARY_REC), Leaves::No);
+        assert_eq!(nothing.kills(EntryExits::MAYBE_ALWAYS), Leaves::Maybe);
         // Undecided sites keep the dispatch, and say on what.
         let (rec, run) = (EntryExits::TEMPORARY_REC, EntryExits::NO_RUN_TRIGGER);
         let open = RaiseContext::default();
@@ -499,7 +746,66 @@ mod tests {
             ..RaiseContext::default()
         };
         assert_eq!(rt.undecided(run, false), EntryExits::NONE);
-        assert!(!rt.kills(EntryExits::NO_RUN_TRIGGER));
+        assert_eq!(rt.kills(EntryExits::NO_RUN_TRIGGER), Leaves::No);
+        // One that only may exit stays open where the site proves the situation, too.
+        let maybe = EntryExits::MAYBE_TEMPORARY_REC;
+        assert_eq!(temp.undecided(maybe, false), rec);
+        assert_eq!(temp.undecided(rec, false), EntryExits::NONE);
+        assert_eq!(open.undecided(maybe, true), EntryExits::NONE);
+        let always = EntryExits::MAYBE_ALWAYS;
+        assert_eq!(open.undecided(always, true), always);
+    }
+
+    /// Two `#if` arms, and one guard after the other.
+    #[test]
+    fn what_one_arm_exits_on_the_routine_may() {
+        let (rec, run, maybe) = (
+            EntryExits::TEMPORARY_REC,
+            EntryExits::NO_RUN_TRIGGER,
+            EntryExits::MAYBE_TEMPORARY_REC,
+        );
+        assert_eq!(rec.in_both(rec), rec);
+        assert_eq!(rec.in_both(EntryExits::NONE), maybe);
+        assert_eq!(rec.union(run).in_both(run), run.union(maybe));
+        assert_eq!(rec.in_both(maybe), maybe);
+        assert_eq!(rec.union(maybe), rec);
+        assert_eq!(maybe.union(run).leaves_for(run), Leaves::Surely);
+        for e in [rec, run, maybe, EntryExits::MAYBE_ALWAYS] {
+            assert_eq!(EntryExits::from_bits(e.bits()), e);
+        }
+    }
+
+    /// What the record's table adds: its own `IsTemporary`, and `TableType = Temporary` for a copy.
+    #[test]
+    fn the_table_of_rec_settles_what_asking_it_tells() {
+        let (rec, run, copy) = (
+            EntryExits::TEMPORARY_REC,
+            EntryExits::NO_RUN_TRIGGER,
+            EntryExits::ASKS_A_COPY,
+        );
+        let always = EntryExits::MAYBE_ALWAYS;
+        assert_eq!(rec.settled(false, false), rec);
+        assert_eq!(rec.settled(false, true), rec);
+        assert_eq!(copy.settled(false, false), EntryExits::NONE);
+        assert_eq!(copy.settled(false, true), always);
+        assert_eq!(copy.union(run).settled(false, false), run);
+        // An own procedure may write before the subscriber leaves for `RunTrigger`.
+        for asks in [rec, copy, copy.union(run), rec.union(run)] {
+            assert_eq!(asks.settled(true, false), always);
+        }
+        assert_eq!(run.settled(true, true), run);
+        // Where nobody knows the table, one that asks a copy may leave whatever raised it.
+        for (exits, may) in [
+            (rec, false),
+            (run, false),
+            (copy, true),
+            (copy.union(run), true),
+        ] {
+            let unread = exits.settled_but_for_a_copy(false);
+            assert_eq!(unread.may_always_leave_unread(), may, "{exits:?}");
+            assert_eq!(unread.may_leave(), exits.settled(false, false).may_leave());
+        }
+        assert!(rec.settled_but_for_a_copy(true).may_always_leave_unread());
     }
 
     #[test]

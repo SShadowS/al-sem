@@ -904,6 +904,7 @@ pub fn program_event_graph(
                                             type_text: ty,
                                             // The registry does not keep the keyword; no reader asks an event row.
                                             declared_temporary: false,
+                                            copied: Default::default(),
                                         }
                                     })
                                     .collect(),
