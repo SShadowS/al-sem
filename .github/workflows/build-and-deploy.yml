@@ -11,6 +11,8 @@ on:
       - 'Cargo.lock'
       - 'rust-toolchain.toml'  # a toolchain bump changes the shipped binaries (TLS-09)
       - 'build.rs'
+      - 'tree-sitter-al.commit'  # another grammar changes them too (TLS-512)
+      - '.github/actions/grammar/**'
       - '.github/workflows/build-and-deploy.yml'
   workflow_dispatch:  # Allow manual trigger
 
@@ -26,11 +28,8 @@ jobs:
       - name: Checkout al-call-hierarchy
         uses: actions/checkout@v4
 
-      - name: Checkout tree-sitter-al
-        uses: actions/checkout@v4
-        with:
-          repository: SShadowS/tree-sitter-al
-          path: tree-sitter-al
+      - name: Checkout tree-sitter-al at tree-sitter-al.commit
+        uses: ./.github/actions/grammar
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -71,11 +70,8 @@ jobs:
       - name: Checkout al-call-hierarchy
         uses: actions/checkout@v4
 
-      - name: Checkout tree-sitter-al
-        uses: actions/checkout@v4
-        with:
-          repository: SShadowS/tree-sitter-al
-          path: tree-sitter-al
+      - name: Checkout tree-sitter-al at tree-sitter-al.commit
+        uses: ./.github/actions/grammar
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -209,11 +205,8 @@ jobs:
       - name: Checkout al-call-hierarchy
         uses: actions/checkout@v4
 
-      - name: Checkout tree-sitter-al
-        uses: actions/checkout@v4
-        with:
-          repository: SShadowS/tree-sitter-al
-          path: tree-sitter-al
+      - name: Checkout tree-sitter-al at tree-sitter-al.commit
+        uses: ./.github/actions/grammar
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -269,11 +262,8 @@ jobs:
       - name: Checkout al-call-hierarchy
         uses: actions/checkout@v4
 
-      - name: Checkout tree-sitter-al
-        uses: actions/checkout@v4
-        with:
-          repository: SShadowS/tree-sitter-al
-          path: tree-sitter-al
+      - name: Checkout tree-sitter-al at tree-sitter-al.commit
+        uses: ./.github/actions/grammar
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
