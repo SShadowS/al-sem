@@ -465,6 +465,13 @@ end;
   too, so there an answer that something never happens can become undecided. Otherwise the call stays undecided for
   them, as before.
 
+### Added (ENG-1167: a reference check for `alsem prove`)
+
+A new test, `--test reference`, runs small generated AL programs by rules that were measured on Business Central, and asks
+`alsem prove` about each effect that a run shows. A firm `no` there is wrong. The wrong answers that are still open stand
+in a table with their card and their number: a new one fails the test, and so does a mended one that stays in the table.
+How it works and what it doesn't cover: `docs/superpowers/notes/2026-12-28-eng1167-reference-check.md`.
+
 ### Fixed (ENG-344: a wrong `no` in what a user's save on a page runs)
 
 - `alsem prove <routine> callers-have-pending-writes`, and the callers part of `alsem explain`, could say `no` for code
