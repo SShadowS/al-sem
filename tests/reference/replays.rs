@@ -371,6 +371,7 @@ const SERVICE_HEADER: Names = Names {
 };
 
 pub struct Replay {
+    /// How and when it was measured, then the case: its letter in that measurement, or in words.
     pub name: &'static str,
     program: &'static [(Place, Kind)],
     steps: &'static [Step],
@@ -382,7 +383,7 @@ pub struct Replay {
 
 const REPLAYS: &[Replay] = &[
     Replay {
-        name: "row-trigger K3",
+        name: "web client 2026-12-26, row triggers: K3",
         program: &[
             (Place::OpenPage, Kind::Write),
             (Place::RowRead, Kind::CheckedRun),
@@ -393,7 +394,7 @@ const REPLAYS: &[Replay] = &[
         log: "[-] start > [-] Lo0 > [W] wrote > [-] Lr1 > [-] tries > [-] ALLOWED > [-] Lr2 > [-] tries > [-] ALLOWED > [-] Lr3 > [-] tries > [-] ALLOWED > [-] Lr1 > [-] tries > [-] ALLOWED > [-] Lr1 > [-] tries > [-] ALLOWED > [-] Lc1 > [-] Lr2 > [-] tries > [-] ALLOWED > [-] Lr2 > [-] tries > [-] ALLOWED > [-] Lc2 > [-] Lr2 > [-] tries > [-] ALLOWED > [-] Lr3 > [-] tries > [-] ALLOWED > [-] Lr2 > [-] tries > [-] ALLOWED > [-] Lr1 > [-] tries > [-] ALLOWED > [-] Lr2 > [-] tries > [-] ALLOWED > [-] Lr2 > [-] tries > [-] ALLOWED > [-] Lc2 > [-] Lr2 > [-] tries > [-] ALLOWED > [-] action > [-] Lr2 > [-] tries > [-] ALLOWED > [-] Lr2 > [-] tries > [-] ALLOWED > [-] Lr3 > [-] tries > [-] ALLOWED > [-] Lr2 > [-] tries > [-] ALLOWED > [-] Lr1 > [-] tries > [-] ALLOWED > [-] Lr2 > [-] tries > [-] ALLOWED > [-] Lr2 > [-] tries > [-] ALLOWED > [-] Lc2 > [-] close >",
     },
     Replay {
-        name: "row-trigger L1",
+        name: "web client 2026-12-26, row triggers: L1",
         program: &[(Place::RowRead, Kind::Write)],
         steps: &[Step::Select, Step::Refresh, Step::Action, Step::Close],
         names: ROW_TRIGGER,
@@ -401,7 +402,7 @@ const REPLAYS: &[Replay] = &[
         log: "[-] start > [-] Lo0 > [-] Lr1 > [W] wrote > [W] Lr2 > [W] wrote > [W] Lr3 > [W] wrote > [W] Lr1 > [W] wrote > [-] Lr1 > [W] wrote > [-] Lc1 > [-] Lr2 > [W] wrote > [W] Lr2 > [W] wrote > [-] Lc2 > [-] Lr2 > [W] wrote > [W] Lr3 > [W] wrote > [W] Lr2 > [W] wrote > [W] Lr1 > [W] wrote > [-] Lr2 > [W] wrote > [W] Lr2 > [W] wrote > [-] Lc2 > [-] Lr2 > [W] wrote > [W] action > [W] Lr2 > [W] wrote > [-] Lr2 > [W] wrote > [W] Lr3 > [W] wrote > [W] Lr2 > [W] wrote > [W] Lr1 > [W] wrote > [-] Lr2 > [W] wrote > [W] Lr2 > [W] wrote > [-] Lc2 > [-] close >",
     },
     Replay {
-        name: "row-trigger L3",
+        name: "web client 2026-12-26, row triggers: L3",
         program: &[
             (Place::CurrentRowRead, Kind::CheckedRun),
             (Place::CurrentRowRead, Kind::Write),
@@ -412,7 +413,7 @@ const REPLAYS: &[Replay] = &[
         log: "[-] start > [-] Lo0 > [-] Lr1 > [-] Lr2 > [-] Lr3 > [-] Lr1 > [-] Lr1 > [-] Lc1 > [-] tries > [-] ALLOWED > [W] wrote > [-] Lr2 > [-] Lr2 > [-] Lc2 > [-] tries > [-] ALLOWED > [W] wrote > [-] Lr2 > [-] Lr3 > [-] Lr2 > [-] Lr1 > [-] Lr2 > [-] Lr2 > [-] Lc2 > [-] tries > [-] ALLOWED > [W] wrote > [-] Lr2 > [-] action > [-] Lr2 > [-] Lr2 > [-] Lr3 > [-] Lr2 > [-] Lr1 > [-] Lr2 > [-] Lr2 > [-] Lc2 > [-] tries > [-] ALLOWED > [W] wrote > [-] close >",
     },
     Replay {
-        name: "row-trigger L4",
+        name: "web client 2026-12-26, row triggers: L4",
         program: &[
             (Place::RowRead, Kind::CheckedRun),
             (Place::RowRead, Kind::Write),
@@ -424,7 +425,7 @@ const REPLAYS: &[Replay] = &[
     },
     // After the refusal the probe's page is read again; here an error ends the run.
     Replay {
-        name: "action-write K0, up to the error",
+        name: "web client 2026-12-26, an action's write: K0, up to the error",
         program: &[
             (Place::Action, Kind::Write),
             (Place::Action, Kind::CheckedRun),
@@ -435,7 +436,7 @@ const REPLAYS: &[Replay] = &[
         log: "[-] start > [-] Lr1 > [-] Lr2 > [-] Lr3 > [-] Lr1 > [-] Lr1 > [-] Lc1 > [-] Lr1 > [-] action > [W] action wrote > [W] tries >",
     },
     Replay {
-        name: "action-write L1, up to the error",
+        name: "web client 2026-12-26, an action's write: L1, up to the error",
         program: &[
             (Place::RowRead, Kind::CheckedRun),
             (Place::Action, Kind::Write),
@@ -446,7 +447,7 @@ const REPLAYS: &[Replay] = &[
         log: "[-] start > [-] Lr1 > [-] tries > [-] ALLOWED > [-] Lr2 > [-] tries > [-] ALLOWED > [-] Lr3 > [-] tries > [-] ALLOWED > [-] Lr1 > [-] tries > [-] ALLOWED > [-] Lr1 > [-] tries > [-] ALLOWED > [-] Lc1 > [-] Lr1 > [-] tries > [-] ALLOWED > [-] action > [W] action wrote > [W] action ends > [W] Lr1 > [W] tries >",
     },
     Replay {
-        name: "action-write L3",
+        name: "web client 2026-12-26, an action's write: L3",
         program: &[
             (Place::RowRead, Kind::CheckedRun),
             (Place::Action, Kind::Write),
@@ -458,7 +459,7 @@ const REPLAYS: &[Replay] = &[
         log: "[-] start > [-] Lr1 > [-] tries > [-] ALLOWED > [-] Lr2 > [-] tries > [-] ALLOWED > [-] Lr3 > [-] tries > [-] ALLOWED > [-] Lr1 > [-] tries > [-] ALLOWED > [-] Lr1 > [-] tries > [-] ALLOWED > [-] Lc1 > [-] Lr1 > [-] tries > [-] ALLOWED > [-] action > [W] action wrote > [-] action ends > [-] Lr1 > [-] tries > [-] ALLOWED > [-] Lr1 > [-] tries > [-] ALLOWED > [-] Lr2 > [-] tries > [-] ALLOWED > [-] Lr3 > [-] tries > [-] ALLOWED > [-] Lr1 > [-] tries > [-] ALLOWED > [-] Lr1 > [-] tries > [-] ALLOWED > [-] Lc1 > [-] Lr2 > [-] tries > [-] ALLOWED > [-] Lr2 > [-] tries > [-] ALLOWED > [-] Lc2 > [-] close >",
     },
     Replay {
-        name: "action-write L4",
+        name: "web client 2026-12-26, an action's write: L4",
         program: &[
             (Place::CurrentRowRead, Kind::CheckedRun),
             (Place::Action, Kind::Write),
@@ -469,7 +470,7 @@ const REPLAYS: &[Replay] = &[
         log: "[-] start > [-] Lr1 > [-] Lr2 > [-] Lr3 > [-] Lr1 > [-] Lr1 > [-] Lc1 > [-] tries > [-] ALLOWED > [-] Lr1 > [-] action > [W] action wrote > [W] action ends > [W] Lr1 > [-] Lr1 > [-] Lr2 > [-] Lr3 > [-] Lr1 > [-] Lr1 > [-] Lc1 > [-] tries > [-] ALLOWED > [-] Lr2 > [-] Lr2 > [-] Lc2 > [-] tries > [-] ALLOWED > [-] close >",
     },
     Replay {
-        name: "trigger-run U1",
+        name: "web client 2026-12-26, a checked run in a trigger: U1",
         program: &[(Place::ModifyTable, Kind::CheckedRun)],
         steps: &[Step::TypeValue],
         names: USER_CHANGE,
@@ -477,7 +478,7 @@ const REPLAYS: &[Replay] = &[
         log: "[-] page > [-] before event > [-] ext OnBefore > [-] table > TRIES > RAN > [W] ext OnAfter > [W] after event >",
     },
     Replay {
-        name: "trigger-run U2",
+        name: "web client 2026-12-26, a checked run in a trigger: U2",
         program: &[
             (Place::ModifyRecord, Kind::Write),
             (Place::ModifyTable, Kind::CheckedRun),
@@ -488,7 +489,7 @@ const REPLAYS: &[Replay] = &[
         log: "[-] page > [W] page trigger wrote > [W] before event > [W] ext OnBefore > [W] table > TRIES >",
     },
     Replay {
-        name: "trigger-run U3",
+        name: "web client 2026-12-26, a checked run in a trigger: U3",
         program: &[
             (Place::InsertRecord, Kind::Write),
             (Place::InsertTable, Kind::CheckedRun),
@@ -502,7 +503,7 @@ const REPLAYS: &[Replay] = &[
         log: "[-] page > [W] page trigger wrote > [W] before event > [W] ext OnBefore > [W] table > TRIES >",
     },
     Replay {
-        name: "trigger-run U4",
+        name: "web client 2026-12-26, a checked run in a trigger: U4",
         program: &[(Place::InsertExtAfter, Kind::CheckedRun)],
         steps: &[Step::NewRow],
         names: USER_CHANGE,
@@ -510,7 +511,7 @@ const REPLAYS: &[Replay] = &[
         log: "[-] page > [-] before event > [-] ext OnBefore > [-] table > [W] ext OnAfter > TRIES >",
     },
     Replay {
-        name: "trigger-run U6",
+        name: "web client 2026-12-26, a checked run in a trigger: U6",
         program: &[
             (Place::DeleteRecord, Kind::Write),
             (Place::DeleteTable, Kind::CheckedRun),
@@ -521,7 +522,7 @@ const REPLAYS: &[Replay] = &[
         log: "[-] page > [W] page trigger wrote > [W] before event > [W] ext OnBefore > [W] table > TRIES >",
     },
     Replay {
-        name: "trigger-run U7",
+        name: "web client 2026-12-26, a checked run in a trigger: U7",
         program: &[(Place::DeleteExtAfter, Kind::CheckedRun)],
         steps: &[Step::DeleteOne],
         names: USER_CHANGE,
@@ -529,7 +530,7 @@ const REPLAYS: &[Replay] = &[
         log: "[-] page > [-] before event > [-] ext OnBefore > [-] table > [W] ext OnAfter > TRIES >",
     },
     Replay {
-        name: "delete-run D1",
+        name: "web client 2026-12-26, two rows deleted: D1",
         program: &[],
         steps: &[Step::DeleteTwo],
         names: TWO_DELETES,
@@ -537,7 +538,7 @@ const REPLAYS: &[Replay] = &[
         log: "[-] page OnDeleteRecord #1 > [-] before event #1 > [-] table #1 > [W] ext OnAfter #1 > [W] after event #1 > [W] page OnDeleteRecord #2 > [W] before event #2 > [W] table #2 > [W] ext OnAfter #2 > [W] after event #2 >",
     },
     Replay {
-        name: "save-probe4 D1",
+        name: "web client 2026-12-26, a save by code: D1",
         program: &[(Place::Action, Kind::Change), (Place::Action, Kind::Save)],
         steps: &[Step::Action],
         names: SAVE_BY_CODE,
@@ -545,7 +546,7 @@ const REPLAYS: &[Replay] = &[
         log: "[-] before SaveRecord (page 1=11/0; database 1=10/0 2=20/0 3=30/0 4=40/0) > [-] page OnModifyRecord > [-] table OnModify > [W] event: modified > [W] after SaveRecord (page 1=11/0; database 1=11/0 2=20/0 3=30/0 4=40/0) >",
     },
     Replay {
-        name: "save-probe4 B1",
+        name: "web client 2026-12-26, a save by code: B1",
         program: &[(Place::Action, Kind::Save)],
         steps: &[Step::Action],
         names: SAVE_BY_CODE,
@@ -553,7 +554,7 @@ const REPLAYS: &[Replay] = &[
         log: "[-] before SaveRecord (page 1=10/0; database 1=10/0 2=20/0 3=30/0 4=40/0) > [-] after SaveRecord (page 1=10/0; database 1=10/0 2=20/0 3=30/0 4=40/0) >",
     },
     Replay {
-        name: "save-probe4 F1",
+        name: "web client 2026-12-26, a save by code: F1",
         program: &[(Place::RowRead, Kind::Change), (Place::Action, Kind::Save)],
         steps: &[Step::Action],
         names: SAVE_BY_CODE,
@@ -561,7 +562,7 @@ const REPLAYS: &[Replay] = &[
         log: "[-] before SaveRecord (page 1=10/7; database 1=10/0 2=20/0 3=30/0 4=40/0) > [-] page OnModifyRecord > [-] table OnModify > [W] event: modified > [W] after SaveRecord (page 1=10/7; database 1=10/7 2=20/0 3=30/0 4=40/0) >",
     },
     Replay {
-        name: "save-probe4 F3",
+        name: "web client 2026-12-26, a save by code: F3",
         program: &[
             (Place::CurrentRowRead, Kind::Change),
             (Place::Action, Kind::Save),
@@ -573,7 +574,7 @@ const REPLAYS: &[Replay] = &[
     },
     // The user typed the key, then a value whose OnValidate saves.
     Replay {
-        name: "save-probe4 C3",
+        name: "web client 2026-12-26, a save by code: C3",
         program: &[(Place::ValueValidate, Kind::Save)],
         steps: &[Step::TypeKey, Step::TypeValue],
         names: SAVE_BY_CODE,
@@ -582,7 +583,7 @@ const REPLAYS: &[Replay] = &[
     },
     // The save inside this OnValidate, where the log ends, is left out.
     Replay {
-        name: "save-probe4 C1, up to the save",
+        name: "web client 2026-12-26, a save by code: C1, up to the save",
         program: &[],
         steps: &[Step::TypeKey],
         names: KEY_CONTROL,
@@ -590,7 +591,7 @@ const REPLAYS: &[Replay] = &[
         log: "[-] table OnRename 1 to 201 > [W] event: renamed, RunTrigger Yes > [W] before SaveRecord (page 201=10/0; database 2=20/0 3=30/0 4=40/0 201=10/0) >",
     },
     Replay {
-        name: "save-probe5 G1",
+        name: "web client 2026-12-26, all triggers of a save: G1",
         program: &[(Place::Action, Kind::Change), (Place::Action, Kind::Save)],
         steps: &[Step::Action],
         names: USER_CARD,
@@ -598,7 +599,7 @@ const REPLAYS: &[Replay] = &[
         log: "[-] before SaveRecord (page 1=11/0; database 1=10/0 2=20/0 3=30/0 4=40/0) > [-] page OnModifyRecord > [-] page ext OnModifyRecord > [-] page event OnModifyRecordEvent > [-] event OnBeforeModify > [-] ext OnBeforeModify > [-] table OnModify > [-] ext OnModify > [W] ext OnAfterModify > [W] event OnAfterModify > [W] after SaveRecord (page 1=11/0; database 1=11/0 2=20/0 3=30/0 4=40/0) >",
     },
     Replay {
-        name: "save-probe5 H3, from the typing on",
+        name: "web client 2026-12-26, all triggers of a save: H3, from the typing on",
         program: &[(Place::ValueValidate, Kind::Write)],
         steps: &[Step::TypeValue],
         names: USER_LIST,
@@ -606,7 +607,7 @@ const REPLAYS: &[Replay] = &[
         log: "[-] control V OnValidate > [W] control V OnValidate after its own write > [-] page OnModifyRecord > [-] event OnBeforeModify > [-] ext OnBeforeModify > [-] table OnModify > [-] ext OnModify > [W] ext OnAfterModify > [W] event OnAfterModify > [-] page OnAfterGetRecord 2 > [-] page OnAfterGetRecord 2 > [-] page OnAfterGetCurrRecord 2 >",
     },
     Replay {
-        name: "save-probe5 H4, the new row up to its insert",
+        name: "web client 2026-12-26, all triggers of a save: H4, the new row up to its insert",
         program: &[],
         steps: &[Step::NewRow],
         names: USER_LIST,
@@ -614,7 +615,7 @@ const REPLAYS: &[Replay] = &[
         log: "[-] page OnNewRecord > [-] page OnAfterGetCurrRecord 0 > [-] page OnInsertRecord > [-] event OnBeforeInsert > [-] ext OnBeforeInsert > [-] table OnInsert > [-] ext OnInsert > [W] ext OnAfterInsert > [W] event OnAfterInsert >",
     },
     Replay {
-        name: "save-probe5 H5, up to the insert",
+        name: "web client 2026-12-26, all triggers of a save: H5, up to the insert",
         program: &[(Place::NewRecord, Kind::Write)],
         steps: &[Step::NewRow],
         names: USER_CARD,
@@ -622,7 +623,7 @@ const REPLAYS: &[Replay] = &[
         log: "[-] page OnNewRecord > [W] page OnNewRecord after its own write > [-] page OnInsertRecord > [-] event OnBeforeInsert > [-] ext OnBeforeInsert > [-] table OnInsert > [-] ext OnInsert > [W] ext OnAfterInsert > [W] event OnAfterInsert >",
     },
     Replay {
-        name: "closewrite W9",
+        name: "web client 2026-12-25, closing: W9",
         program: &[(Place::QueryClose, Kind::Write)],
         steps: &[Step::Close],
         names: CLOSING,
@@ -630,7 +631,7 @@ const REPLAYS: &[Replay] = &[
         log: "[-] part OnQueryClosePage > [-] OnQueryClosePage > [W] OnQueryClosePage wrote > [W] part OnClosePage > [W] OnClosePage >",
     },
     Replay {
-        name: "closewrite W1",
+        name: "web client 2026-12-25, closing: W1",
         program: &[(Place::Action, Kind::Write), (Place::Action, Kind::Close)],
         steps: &[Step::Action],
         names: CLOSING,
@@ -638,7 +639,7 @@ const REPLAYS: &[Replay] = &[
         log: "[W] before Close > [W] after Close > [-] part OnQueryClosePage > [-] OnQueryClosePage > [-] part OnClosePage > [-] OnClosePage >",
     },
     Replay {
-        name: "closewrite W5, from the save on",
+        name: "web client 2026-12-25, closing: W5, from the save on",
         program: &[(Place::Action, Kind::Change), (Place::Action, Kind::Close)],
         steps: &[Step::Action],
         names: CLOSING,
@@ -647,7 +648,7 @@ const REPLAYS: &[Replay] = &[
     },
     // Up to the jump to the last line, a step we don't have.
     Replay {
-        name: "client-round-2 A2",
+        name: "web client 2026-12-26, opening and source expressions: A2",
         program: &[(Place::RowRead, Kind::Write)],
         steps: &[Step::Select, Step::Refresh, Step::Action],
         names: LONG_LIST,
@@ -655,7 +656,7 @@ const REPLAYS: &[Replay] = &[
         log: "[-] start > [-] OnInit 0 > [-] OnOpenPage 0 > [-] get 1 > [W] WROTE > [W] expr 1 > [W] get 2 > [W] WROTE > [W] expr 2 > [W] get 3 > [W] WROTE > [W] expr 3 > ... > [W] get 1 > [W] WROTE > [-] get 1 > [W] WROTE > [W] expr 1 > [-] current 1 > [-] expr 1 > [-] get 2 > [W] WROTE > [W] get 2 > [W] WROTE > [W] expr 2 > [-] current 2 > [-] expr 2 > [-] get 2 > [W] WROTE > [W] expr 2 > [W] get 3 > [W] WROTE > [W] expr 3 > ... > [W] get 2 > [W] WROTE > [W] get 1 > [W] WROTE > [W] expr 1 > [-] get 2 > [W] WROTE > [W] get 2 > [W] WROTE > [W] expr 2 > [-] current 2 > [-] expr 2 > [-] get 2 > [W] WROTE > [W] action > [W] get 2 > [W] WROTE > [W] expr 2 > [-] get 2 > [W] WROTE > [W] expr 2 > [W] get 3 > [W] WROTE > [W] expr 3 > ... > [W] get 2 > [W] WROTE > [W] get 1 > [W] WROTE > [W] expr 1 > [-] get 2 > [W] WROTE > [W] get 2 > [W] WROTE > [W] expr 2 > [-] current 2 > [-] expr 2 >",
     },
     Replay {
-        name: "client-round-2 A3",
+        name: "web client 2026-12-26, opening and source expressions: A3",
         program: &[(Place::RowExpression, Kind::Write)],
         steps: &[Step::Select, Step::Refresh, Step::Action, Step::Close],
         names: LONG_LIST,
@@ -663,7 +664,7 @@ const REPLAYS: &[Replay] = &[
         log: "[-] start > [-] OnInit 0 > [-] OnOpenPage 0 > [-] get 1 > [-] expr 1 > [W] WROTE > [W] get 2 > [W] expr 2 > [W] WROTE > [W] get 3 > [W] expr 3 > [W] WROTE > ... > [W] get 1 > [-] get 1 > [-] expr 1 > [W] WROTE > [-] current 1 > [-] expr 1 > [W] WROTE > [-] get 2 > [-] get 2 > [-] expr 2 > [W] WROTE > [-] current 2 > [-] expr 2 > [W] WROTE > [-] get 2 > [-] expr 2 > [W] WROTE > [W] get 3 > [W] expr 3 > [W] WROTE > ... > [W] get 2 > [W] get 1 > [W] expr 1 > [W] WROTE > [-] get 2 > [-] get 2 > [-] expr 2 > [W] WROTE > [-] current 2 > [-] expr 2 > [W] WROTE > [-] get 2 > [-] action > [-] get 2 > [-] expr 2 > [W] WROTE > [-] get 2 > [-] expr 2 > [W] WROTE > [W] get 3 > [W] expr 3 > [W] WROTE > ... > [W] get 2 > [W] get 1 > [W] expr 1 > [W] WROTE > [-] get 2 > [-] get 2 > [-] expr 2 > [W] WROTE > [-] current 2 > [-] expr 2 > [W] WROTE > [-] close >",
     },
     Replay {
-        name: "client-round-2 B1",
+        name: "web client 2026-12-26, opening and source expressions: B1",
         program: &[(Place::OnInit, Kind::Write)],
         steps: &[],
         names: LONG_LIST,
@@ -671,7 +672,7 @@ const REPLAYS: &[Replay] = &[
         log: "[-] start > [-] OnInit 0 > [W] WROTE > [-] OnOpenPage 0 > [-] get 1 > [-] expr 1 > [-] get 2 > [-] expr 2 > [-] get 3 > [-] expr 3 > ... > [-] get 1 > [-] get 1 > [-] expr 1 > [-] current 1 > [-] expr 1 >",
     },
     Replay {
-        name: "client-round-2 B2",
+        name: "web client 2026-12-26, opening and source expressions: B2",
         program: &[(Place::OpenPage, Kind::Write)],
         steps: &[],
         names: LONG_LIST,
@@ -679,7 +680,7 @@ const REPLAYS: &[Replay] = &[
         log: "[-] start > [-] OnInit 0 > [-] OnOpenPage 0 > [W] WROTE > [-] get 1 > [-] expr 1 > [-] get 2 > [-] expr 2 > [-] get 3 > [-] expr 3 > ... > [-] get 1 > [-] get 1 > [-] expr 1 > [-] current 1 > [-] expr 1 >",
     },
     Replay {
-        name: "client-round-2 C1, from the typing on",
+        name: "web client 2026-12-26, a typed key: C1, from the typing on",
         program: &[],
         steps: &[Step::TypeKey, Step::TypeValue, Step::Close],
         names: TYPED_KEY,
@@ -687,7 +688,7 @@ const REPLAYS: &[Replay] = &[
         log: "[-] event before key validate 201 > [-] table key OnValidate 201 > [-] event after key validate 201 > [-] event before rename 201 > [-] ext OnBeforeRename 201 > [-] table OnRename 201 > [-] ext OnRename 201 > [W] ext OnAfterRename 201 > [W] event after rename 201 > [W] control key OnValidate 201 > [W] stored: 2=20 3=30 4=40 201=10 > [-] table value OnValidate 201 > [-] control value OnValidate 201 > [-] page OnModifyRecord 201 > [-] event before modify 201 > [-] table OnModify 201 > [W] event after modify 201 > [-] get 2 > [-] get 2 > [-] current 2 > [-] close, stored: 2=20 3=30 4=40 201=5 >",
     },
     Replay {
-        name: "client-round-2 C2, from the typing on",
+        name: "web client 2026-12-26, a typed key: C2, from the typing on",
         program: &[(Place::KeyTable, Kind::Write)],
         steps: &[Step::TypeKey, Step::TypeValue, Step::Close],
         names: TYPED_KEY,
@@ -695,7 +696,7 @@ const REPLAYS: &[Replay] = &[
         log: "[-] event before key validate 201 > [-] table key OnValidate 201 > [W] WROTE > [W] event after key validate 201 > [W] event before rename 201 > [W] ext OnBeforeRename 201 > [W] table OnRename 201 > [W] ext OnRename 201 > [W] ext OnAfterRename 201 > [W] event after rename 201 > [W] control key OnValidate 201 > [W] stored: 2=20 3=30 4=40 201=10 > [-] table value OnValidate 201 > [-] control value OnValidate 201 > [-] page OnModifyRecord 201 > [-] event before modify 201 > [-] table OnModify 201 > [W] event after modify 201 > [-] get 2 > [-] get 2 > [-] current 2 > [-] close, stored: 2=20 3=30 4=40 201=5 >",
     },
     Replay {
-        name: "client-round-2 C3, the new row up to its insert",
+        name: "web client 2026-12-26, a typed key: C3, the new row up to its insert",
         program: &[],
         steps: &[Step::NewRow],
         names: NEW_ROW,
@@ -703,7 +704,7 @@ const REPLAYS: &[Replay] = &[
         log: "[-] page OnNewRecord 0 > [-] current 0 > [-] event before key validate 301 > [-] table key OnValidate 301 > [-] event after key validate 301 > [-] control key OnValidate 301 > [-] stored: 1=10 2=20 3=30 4=40 > [-] page OnInsertRecord 301 > [-] event before insert 301 > [-] table OnInsert 301 > [W] event after insert 301 >",
     },
     Replay {
-        name: "client-round-2 C4, the new row up to its insert",
+        name: "web client 2026-12-26, a typed key: C4, the new row up to its insert",
         program: &[(Place::KeyTable, Kind::Write)],
         steps: &[Step::NewRow],
         names: NEW_ROW,
@@ -711,7 +712,7 @@ const REPLAYS: &[Replay] = &[
         log: "[-] page OnNewRecord 0 > [-] current 0 > [-] event before key validate 301 > [-] table key OnValidate 301 > [W] WROTE > [W] event after key validate 301 > [W] control key OnValidate 301 > [W] stored: 1=10 2=20 3=30 4=40 > [-] page OnInsertRecord 301 > [-] event before insert 301 > [-] table OnInsert 301 > [W] event after insert 301 >",
     },
     Replay {
-        name: "client-round-2 C5, from the typing up to the end of the step",
+        name: "web client 2026-12-26, a typed key: C5, from the typing up to the end of the step",
         program: &[(Place::KeyValidate, Kind::Save)],
         steps: &[Step::TypeKey],
         names: TYPED_KEY,
@@ -719,7 +720,7 @@ const REPLAYS: &[Replay] = &[
         log: "[-] event before key validate 201 > [-] table key OnValidate 201 > [-] event after key validate 201 > [-] event before rename 201 > [-] ext OnBeforeRename 201 > [-] table OnRename 201 > [-] ext OnRename 201 > [W] ext OnAfterRename 201 > [W] event after rename 201 > [W] control key OnValidate 201 > [W] stored: 2=20 3=30 4=40 201=10 > [W] event before rename 201 > [W] ext OnBeforeRename 201 > [W] table OnRename 201 > [W] ext OnRename 201 >",
     },
     Replay {
-        name: "client-round-2 P1",
+        name: "web client 2026-12-26, pasting: P1",
         program: &[],
         steps: &[Step::PasteOver, Step::Close],
         names: PASTE,
@@ -727,7 +728,7 @@ const REPLAYS: &[Replay] = &[
         log: "[-] start > [-] event before value validate 1 > [-] table value OnValidate 1 > [-] event after value validate 1 > [-] control value OnValidate 1 > [-] page OnModifyRecord 1 > [-] event before modify 1 > [-] table OnModify 1 > [W] event after modify 1 > [-] event before value validate 2 > [-] table value OnValidate 2 > [-] event after value validate 2 > [-] control value OnValidate 2 > [-] page OnModifyRecord 2 > [-] event before modify 2 > [-] table OnModify 2 > [W] event after modify 2 > [-] close, stored: 1=50 2=60 3=30 4=40 >",
     },
     Replay {
-        name: "client-round-2 P2",
+        name: "web client 2026-12-26, pasting: P2",
         program: &[],
         steps: &[Step::PasteKeys, Step::Close],
         names: PASTE,
@@ -735,7 +736,7 @@ const REPLAYS: &[Replay] = &[
         log: "[-] start > [-] table key OnValidate -2 > [-] event before rename -2 > [-] table OnRename -2 > [W] event after rename -2 > [W] control key OnValidate -2 > [-] event before value validate -2 > [-] table value OnValidate -2 > [-] event after value validate -2 > [-] control value OnValidate -2 > [-] page OnModifyRecord -2 > [-] event before modify -2 > [-] table OnModify -2 > [W] event after modify -2 > [-] table key OnValidate -1 > [-] event before rename -1 > [-] table OnRename -1 > [W] event after rename -1 > [W] control key OnValidate -1 > [-] event before value validate -1 > [-] table value OnValidate -1 > [-] event after value validate -1 > [-] control value OnValidate -1 > [-] page OnModifyRecord -1 > [-] event before modify -1 > [-] table OnModify -1 > [W] event after modify -1 > [-] close, stored: -2=50 -1=60 3=30 4=40 >",
     },
     Replay {
-        name: "client-round-2 P3",
+        name: "web client 2026-12-26, pasting: P3",
         program: &[(Place::ValueValidate, Kind::Write)],
         steps: &[Step::PasteOver, Step::Close],
         names: PASTE,
@@ -743,7 +744,7 @@ const REPLAYS: &[Replay] = &[
         log: "[-] start > [-] event before value validate 1 > [-] table value OnValidate 1 > [-] event after value validate 1 > [-] control value OnValidate 1 > [W] WROTE > [-] page OnModifyRecord 1 > [-] event before modify 1 > [-] table OnModify 1 > [W] event after modify 1 > [-] event before value validate 2 > [-] table value OnValidate 2 > [-] event after value validate 2 > [-] control value OnValidate 2 > [W] WROTE > [-] page OnModifyRecord 2 > [-] event before modify 2 > [-] table OnModify 2 > [W] event after modify 2 > [-] close, stored: 1=50 2=60 3=30 4=40 >",
     },
     Replay {
-        name: "client-round-2 P4",
+        name: "web client 2026-12-26, pasting: P4",
         program: &[(Place::ValueTable, Kind::Write)],
         steps: &[Step::PasteOver, Step::Close],
         names: PASTE,
@@ -751,7 +752,7 @@ const REPLAYS: &[Replay] = &[
         log: "[-] start > [-] event before value validate 1 > [-] table value OnValidate 1 > [W] WROTE > [W] event after value validate 1 > [W] control value OnValidate 1 > [-] page OnModifyRecord 1 > [-] event before modify 1 > [-] table OnModify 1 > [W] event after modify 1 > [-] event before value validate 2 > [-] table value OnValidate 2 > [W] WROTE > [W] event after value validate 2 > [W] control value OnValidate 2 > [-] page OnModifyRecord 2 > [-] event before modify 2 > [-] table OnModify 2 > [W] event after modify 2 > [-] close, stored: 1=50 2=60 3=30 4=40 >",
     },
     Replay {
-        name: "client-round-2 P5",
+        name: "web client 2026-12-26, pasting: P5",
         program: &[(Place::ValueValidate, Kind::Write)],
         steps: &[Step::PasteNew, Step::Close],
         names: PASTE,
@@ -759,7 +760,7 @@ const REPLAYS: &[Replay] = &[
         log: "[-] start > [-] table key OnValidate 11 > [-] control key OnValidate 11 > [-] event before value validate 11 > [-] table value OnValidate 11 > [-] event after value validate 11 > [-] control value OnValidate 11 > [W] WROTE > [-] page OnInsertRecord 11 > [-] event before insert 11 > [-] table OnInsert 11 > [W] event after insert 11 > [-] table key OnValidate 12 > [-] control key OnValidate 12 > [-] event before value validate 12 > [-] table value OnValidate 12 > [-] event after value validate 12 > [-] control value OnValidate 12 > [W] WROTE > [-] page OnInsertRecord 12 > [-] event before insert 12 > [-] table OnInsert 12 > [W] event after insert 12 > [-] close, stored: 1=10 2=20 3=30 4=40 11=1 12=2 >",
     },
     Replay {
-        name: "client-round-2 P6",
+        name: "web client 2026-12-26, pasting: P6",
         program: &[(Place::ValueTable, Kind::Write)],
         steps: &[Step::PasteNew, Step::Close],
         names: PASTE,
@@ -767,7 +768,7 @@ const REPLAYS: &[Replay] = &[
         log: "[-] start > [-] table key OnValidate 11 > [-] control key OnValidate 11 > [-] event before value validate 11 > [-] table value OnValidate 11 > [W] WROTE > [W] event after value validate 11 > [W] control value OnValidate 11 > [-] page OnInsertRecord 11 > [-] event before insert 11 > [-] table OnInsert 11 > [W] event after insert 11 > [-] table key OnValidate 12 > [-] control key OnValidate 12 > [-] event before value validate 12 > [-] table value OnValidate 12 > [W] WROTE > [W] event after value validate 12 > [W] control value OnValidate 12 > [-] page OnInsertRecord 12 > [-] event before insert 12 > [-] table OnInsert 12 > [W] event after insert 12 > [-] close, stored: 1=10 2=20 3=30 4=40 11=1 12=2 >",
     },
     Replay {
-        name: "client-round-2 P7",
+        name: "web client 2026-12-26, two rows deleted, second round: P7",
         program: &[],
         steps: &[Step::DeleteTwo, Step::Close],
         names: PASTE,
@@ -776,7 +777,7 @@ const REPLAYS: &[Replay] = &[
     },
     // The probe's list has four rows, ours three: the opening's read of row 4 is cut as `...`.
     Replay {
-        name: "client-round-2 D1",
+        name: "web client 2026-12-26, a typed value: D1",
         program: &[],
         steps: &[Step::TypeValue, Step::Close],
         names: NO_CURRENT,
@@ -784,7 +785,7 @@ const REPLAYS: &[Replay] = &[
         log: "[-] start > [-] get 1 > [-] get 2 > [-] get 3 > ... > [-] get 1 > [-] event before value validate 1 > [-] table value OnValidate 1 > [-] event after value validate 1 > [-] control value OnValidate 1 > [-] page OnModifyRecord 1 > [-] event before modify 1 > [-] table OnModify 1 > [W] event after modify 1 > [-] get 3 > [-] close, stored: 1=51 2=20 3=30 4=40 >",
     },
     Replay {
-        name: "client-round-2 D2",
+        name: "web client 2026-12-26, a typed value: D2",
         program: &[(Place::RowRead, Kind::Write)],
         steps: &[Step::TypeValue, Step::Close],
         names: NO_CURRENT,
@@ -792,7 +793,7 @@ const REPLAYS: &[Replay] = &[
         log: "[-] start > [-] get 1 > [W] WROTE > [W] get 2 > [W] WROTE > [W] get 3 > [W] WROTE > ... > [W] get 1 > [W] WROTE > [-] event before value validate 1 > [-] table value OnValidate 1 > [-] event after value validate 1 > [-] control value OnValidate 1 > [-] page OnModifyRecord 1 > [-] event before modify 1 > [-] table OnModify 1 > [W] event after modify 1 > [-] get 3 > [W] WROTE > [W] close, stored: 1=51 2=20 3=30 4=40 >",
     },
     Replay {
-        name: "client-round-2 V2",
+        name: "web client 2026-12-26, a typed value: V2",
         program: &[(Place::ValueBefore, Kind::Write)],
         steps: &[Step::TypeValue, Step::Close],
         names: NO_CURRENT,
@@ -800,7 +801,7 @@ const REPLAYS: &[Replay] = &[
         log: "[-] start > [-] get 1 > [-] get 2 > [-] get 3 > ... > [-] get 1 > [-] event before value validate 1 > [W] WROTE > [W] table value OnValidate 1 > [W] event after value validate 1 > [W] control value OnValidate 1 > [-] page OnModifyRecord 1 > [-] event before modify 1 > [-] table OnModify 1 > [W] event after modify 1 > [-] get 3 > [-] close, stored: 1=51 2=20 3=30 4=40 >",
     },
     Replay {
-        name: "client-round-2 V3",
+        name: "web client 2026-12-26, a typed value: V3",
         program: &[(Place::ValueTable, Kind::Write)],
         steps: &[Step::TypeValue, Step::Close],
         names: NO_CURRENT,
@@ -808,7 +809,7 @@ const REPLAYS: &[Replay] = &[
         log: "[-] start > [-] get 1 > [-] get 2 > [-] get 3 > ... > [-] get 1 > [-] event before value validate 1 > [-] table value OnValidate 1 > [W] WROTE > [W] event after value validate 1 > [W] control value OnValidate 1 > [-] page OnModifyRecord 1 > [-] event before modify 1 > [-] table OnModify 1 > [W] event after modify 1 > [-] get 3 > [-] close, stored: 1=51 2=20 3=30 4=40 >",
     },
     Replay {
-        name: "client-round-2 V4",
+        name: "web client 2026-12-26, a typed value: V4",
         program: &[(Place::ValueAfter, Kind::Write)],
         steps: &[Step::TypeValue, Step::Close],
         names: NO_CURRENT,
@@ -817,7 +818,7 @@ const REPLAYS: &[Replay] = &[
     },
     // In D3 and D4 the user clicks the last row after the delete: the log's `get 4` there is our `get 3`.
     Replay {
-        name: "client-round-2 D3",
+        name: "web client 2026-12-26, one row deleted: D3",
         program: &[],
         steps: &[Step::Select, Step::DeleteOne, Step::Close],
         names: NO_CURRENT,
@@ -825,7 +826,7 @@ const REPLAYS: &[Replay] = &[
         log: "[-] start > [-] get 1 > [-] get 2 > [-] get 3 > ... > [-] get 1 > [-] get 2 > [-] get 2 > [-] page OnDeleteRecord 2 > [-] event before delete 2 > [-] table OnDelete 2 > [W] event after delete 2 > [-] get 3 > [-] close, stored: 1=10 3=30 4=40 >",
     },
     Replay {
-        name: "client-round-2 D4",
+        name: "web client 2026-12-26, one row deleted: D4",
         program: &[(Place::RowRead, Kind::Write)],
         steps: &[Step::Select, Step::DeleteOne, Step::Close],
         names: NO_CURRENT,
@@ -834,7 +835,7 @@ const REPLAYS: &[Replay] = &[
     },
     // Rows 1 to 3 of 60; the others are like the third.
     Replay {
-        name: "client-round-2 E6O_List",
+        name: "web service 2026-12-26: a list page is read",
         program: &[(Place::RowRead, Kind::Write)],
         steps: &[Step::ServiceRead],
         names: SERVICE_READ,
@@ -842,7 +843,7 @@ const REPLAYS: &[Replay] = &[
         log: "[-] OpenBefore 1 > [W] OpenAfter > [W] OpenBefore 2 > [W] OpenAfter > [W] OpenBefore 3 > [W] OpenAfter >",
     },
     Replay {
-        name: "client-round-2 E6O_Card",
+        name: "web service 2026-12-26: a card page is read",
         program: &[(Place::RowRead, Kind::Write)],
         steps: &[Step::ServiceRead],
         names: SERVICE_CARD,
@@ -850,7 +851,7 @@ const REPLAYS: &[Replay] = &[
         log: "[-] OpenBefore 1 > [W] OpenAfter > [W] OpenBefore 2 > [W] OpenAfter > [W] OpenBefore 3 > [W] OpenAfter >",
     },
     Replay {
-        name: "client-round-2 E6O_CardCommit",
+        name: "web service 2026-12-26: a card page that commits is read",
         program: &[
             (Place::RowRead, Kind::Write),
             (Place::RowRead, Kind::Commit),
@@ -861,7 +862,7 @@ const REPLAYS: &[Replay] = &[
         log: "[-] OpenBefore 1 > [-] OpenAfter > [-] OpenBefore 2 > [-] OpenAfter > [-] OpenBefore 3 > [-] OpenAfter >",
     },
     Replay {
-        name: "client-round-2 two-a and two-b, batch-api, batch-plain",
+        name: "web service 2026-12-26: two inserts, as two requests or in one $batch",
         program: &[(Place::InsertRecord, Kind::Write)],
         steps: &[Step::ServiceInsert],
         names: SERVICE_INSERT,
@@ -869,16 +870,16 @@ const REPLAYS: &[Replay] = &[
         log: "[-] pageStart > [W] pageEnd > [W] tableStart > [W] tableEnd > [-] pageStart > [W] pageEnd > [W] tableStart > [W] tableEnd >",
     },
     Replay {
-        name: "client-round-2 batch-api-snapshot, batch-plain-snapshot",
+        name: "web service 2026-12-26: two inserts in one $batch with Isolation: snapshot",
         program: &[(Place::InsertRecord, Kind::Write)],
         steps: &[Step::ServiceSnapshot],
         names: SERVICE_INSERT,
         skip_opening: false,
         log: "[-] pageStart > [W] pageEnd > [W] tableStart > [W] tableEnd > [W] pageStart > [W] pageEnd > [W] tableStart > [W] tableEnd >",
     },
-    // one-page and one-table are the first halves of the next two.
+    // The same requests with one line gave the first halves of the next two.
     Replay {
-        name: "client-round-2 deep-page",
+        name: "web service 2026-12-26: a header with two lines, the lines' page writes",
         program: &[(Place::InsertRecord, Kind::Write)],
         steps: &[Step::ServiceHeader],
         names: SERVICE_HEADER,
@@ -886,7 +887,7 @@ const REPLAYS: &[Replay] = &[
         log: "[W] pageStart > [W] pageEnd > [W] tableStart > [W] tableEnd > [W] pageStart > [W] pageEnd > [W] tableStart > [W] tableEnd >",
     },
     Replay {
-        name: "client-round-2 deep-table",
+        name: "web service 2026-12-26: a header with two lines, the lines' table writes",
         program: &[(Place::InsertTable, Kind::Write)],
         steps: &[Step::ServiceHeader],
         names: SERVICE_HEADER,
@@ -895,7 +896,7 @@ const REPLAYS: &[Replay] = &[
     },
     // Test runner. Its log puts the sign after the name.
     Replay {
-        name: "windows-probe-1223 K4",
+        name: "test runner 2026-12-23, a new row: K4",
         program: &[
             (Place::InsertRecord, Kind::Write),
             (Place::InsertTable, Kind::Commit),
@@ -957,21 +958,21 @@ const FACTS: &[Fact] = &[
         holds: |o| o.trace.contains(&(Event::Failed, false)) && !has_run(o) && o.rows.w == 0,
     },
     Fact {
-        name: "client-round-2 C5: the save rolls the user's step back, the old rows are stored",
+        name: "web client 2026-12-26, a typed key: C5: the save rolls the user's step back, the old rows are stored",
         program: &[(Place::KeyValidate, Kind::Save)],
         steps: &[Step::TypeKey],
         holds: |o| o.end == End::Error && o.rows.t[0] == (1, 10),
     },
     // The probe tries at row 2 only; here row 1 tries too, with nothing open.
     Fact {
-        name: "delete-run D2: refused at the second row, both rows are back",
+        name: "web client 2026-12-26, two rows deleted: D2: refused at the second row, both rows are back",
         program: &[(Place::DeleteRecord, Kind::CheckedRun)],
         steps: &[Step::DeleteTwo],
         holds: |o| has_run(o) && o.end == End::Error && o.rows.t.len() == 3,
     },
     // The probe's own error stands in the after event; here a refused run raises it.
     Fact {
-        name: "windows-probe-1223 K3: error without Commit: the page's row is gone",
+        name: "test runner 2026-12-23, a new row: K3: error without Commit: the page's row is gone",
         program: &[
             (Place::InsertRecord, Kind::Write),
             (Place::InsertAfter, Kind::CheckedRun),
@@ -980,7 +981,7 @@ const FACTS: &[Fact] = &[
         holds: |o| o.end == End::Error && o.rows.w == 0 && o.rows.t.len() == 3,
     },
     Fact {
-        name: "windows-probe-1223 K4: error after Commit: the page's row stays, the new row does not",
+        name: "test runner 2026-12-23, a new row: K4: error after Commit: the page's row stays, the new row does not",
         program: &[
             (Place::InsertRecord, Kind::Write),
             (Place::InsertTable, Kind::Commit),

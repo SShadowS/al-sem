@@ -18,8 +18,8 @@ one). The two are counted apart and never added up.
 
 `unknown` is never wrong here. It is only counted.
 
-Every rule in `rules.rs` names the probe and the log line that measured it. `replays.rs` runs the programs of those
-probes and compares each step with the log. For each rule, a test turns the rule into its opposite and expects at
+Every rule in `rules.rs` says on which BC, how and when it was measured. `replays.rs` runs the programs of those
+measurements and compares each step with BC's log, or with what a web service answered. For each rule, a test turns the rule into its opposite and expects at
 least one replay to fail. **A run that comes to a point nobody has measured is cut short.** What it showed
 before that point still counts; nothing after it is guessed.
 

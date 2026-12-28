@@ -627,7 +627,7 @@ impl Machine<'_> {
 
     fn action(&mut self) -> Go {
         let row = self.key;
-        // Rec isn't loaded anew here: what an earlier read changed in it is still there (save-probe4 F3).
+        // Rec isn't loaded anew here: what an earlier read changed in it is still there.
         self.place(Place::RowRead, row)?;
         self.goes_on(Rule::ActionSharesBefore);
         self.place(Place::Action, row)?;
@@ -906,8 +906,8 @@ impl Machine<'_> {
         self.no_other_row_read_code()
     }
 
-    /// Before a typed value, a write in OnAfterGetRecord doesn't matter (client-round-2 part 2, D2): the edit
-    /// reads no row first and starts with nothing open.
+    /// Before a typed value, a write in OnAfterGetRecord doesn't matter (`EditCloses`): the edit reads no row
+    /// first and starts with nothing open.
     fn no_other_row_read_code(&self) -> Go {
         if !self.row_read_acted && !self.has_code(Place::RowExpression) {
             return Ok(());

@@ -149,19 +149,18 @@ fn sha256(text: &str) -> String {
 }
 
 #[test]
-fn every_rule_has_one_row_with_its_log() {
+fn every_rule_has_one_row_with_its_measurement() {
     let rules: BTreeSet<Rule> = TABLE.iter().map(|r| r.rule).collect();
     assert_eq!(rules.len(), TABLE.len(), "a rule has two rows");
     for r in TABLE {
-        let texts = [r.says, r.probe, r.file, r.case];
         assert!(
-            texts.iter().all(|t| !t.is_empty()),
+            !r.says.is_empty() && !r.measured.is_empty(),
             "{:?} lacks its source",
             r.rule
         );
         println!(
-            "{:?} (measured on: {:?}): {} [{} {} {}]",
-            r.rule, r.on, r.says, r.probe, r.file, r.case
+            "{:?} (measured on: {:?}): {} [{}]",
+            r.rule, r.on, r.says, r.measured
         );
     }
 }
