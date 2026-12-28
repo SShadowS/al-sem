@@ -5,6 +5,7 @@
 //!
 //! alc 18.0.41 binds each call below as its row says, once with and once without `OLD`.
 
+use crate::clean_env::command;
 use crate::cli_eng662_unsure_alone::{alsem, answers, call_targets};
 
 const DEP: &str = "e1178000-0000-4000-8000-000000001177";
@@ -554,4 +555,733 @@ codeunit 51368 "MB Cu"
     ];
     let asked = rows.map(|(from, table, _)| (from, table));
     assert_eq!(answers(t.path(), &asked), rows.map(|r| r.2), "{asked:?}");
+}
+
+const TILL: &str = r#"table 51380 "MT Mark" { fields { field(1; K; Integer) { } } keys { key(PK; K) { } } }
+table 51381 "MT Hard" { fields { field(1; K; Integer) { } } keys { key(PK; K) { } } }
+codeunit 51382 "MT Till"
+{
+    procedure Ring() var H: Record "MT Hard"; begin H.Insert(); end;
+    procedure TableNo(): Integer begin Ring(); end;
+}
+codeunit 51383 "MT Board"
+{
+    procedure Show(X: Text) var T: Codeunit "MT Till"; begin T.Ring(); end;
+    procedure Show(X: Integer) begin end;
+    procedure Take(X: Variant) var T: Codeunit "MT Till"; begin T.Ring(); end;
+    procedure Never(X: Text) var T: Codeunit "MT Till"; begin T.Ring(); end;
+    procedure Never(X: Integer) begin end;
+    procedure Never(X: Boolean) begin end;
+    procedure Other(X: Variant) var T: Codeunit "MT Till"; begin T.Ring(); end;
+    procedure Other(X: Integer) begin end;
+}
+"#;
+
+/// The workspace of [`TILL`] and `files`.
+fn till(files: &[&str]) -> tempfile::TempDir {
+    let t = tempfile::tempdir().unwrap();
+    let ws = t.path().join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    std::fs::write(
+        ws.join("app.json"),
+        r#"{"id":"e1178000-0000-4000-8000-0000000011c8","name":"MT","publisher":"t","version":"1.0.0.0","runtime":"15.0"}"#,
+    )
+    .unwrap();
+    std::fs::write(ws.join("till.al"), TILL).unwrap();
+    for (i, text) in files.iter().enumerate() {
+        std::fs::write(ws.join(format!("f{i}.al")), text).unwrap();
+    }
+    t
+}
+
+/// What `MT Go` writes (down), and whether `Ring` runs with a write open (up).
+fn down_and_up(files: &[&str]) -> [String; 2] {
+    let t = till(files);
+    let up = "callers-have-pending-writes";
+    let ring = "Codeunit \"MT Till\"::Ring";
+    let r = &alsem(t.path(), &["prove", "ws", ring, up, "--no-dependents"])["payload"]["result"];
+    // An `unknown` says why.
+    let why = r["blockedBy"].as_array().is_some_and(|b| !b.is_empty());
+    assert_eq!(why, r["answer"] == "unknown", "{files:?}: {r:#}");
+    [
+        answers(t.path(), &[("GoMt", "MT Hard")]).remove(0),
+        r["answer"].as_str().unwrap().into(),
+    ]
+}
+
+/// ENG-1243: the type that a call returns is not certain where a build hides the table's procedure or
+/// lacks it: the platform's `Count` returns an Integer, so another `Show` runs, and its `RecordId` has a
+/// `TableNo` of its own. It was a firm `yes`, down and up. It stays one where every build of the call has
+/// the procedure and sees it, and where only one procedure can take the call (`Take`).
+///
+/// DISCRIMINATION: without `result_varies_by_build` in `type_call_result_arg_member`, `C.Count()` is a
+/// firm `yes`; in `type_call_result_arg_bare`, `Count()`; in `infer_cross_object_chain_receiver`,
+/// `C.RecordId()`; in `infer_call_result_receiver`, `RecordId()`. Without `overloads_by_build` in
+/// `select_overload`, `Show` is a firm `yes` going up; without `sure_type` in
+/// `position_provably_incompatible`, `Other(Variant)` is one, down too.
+#[test]
+fn the_type_of_a_method_that_one_build_hides_or_lacks_is_not_certain() {
+    const SURE: [&str; 2] = ["yes", "yes"];
+    const OPEN: [&str; 2] = ["unknown", "unknown"];
+    const COUNT: &str = "procedure Count(): Text";
+    const ID: &str = "procedure RecordId(): Codeunit \"MT Till\"";
+    // Only `Never(Text)` calls `Ring`, and no build runs it.
+    const NEVER: &str = "procedure Count(): Boolean";
+    let mut wrong = Vec::new();
+    for (head, call, in_extension, sure, open) in [
+        (COUNT, "V.Show(C.Count())", false, SURE, OPEN),
+        (COUNT, "V.Show(Count())", true, SURE, OPEN),
+        (COUNT, "V.Take(C.Count())", false, SURE, SURE),
+        (COUNT, "V.Other(C.Count())", false, SURE, OPEN),
+        (NEVER, "V.Never(C.Count())", false, ["no", "no"], OPEN),
+        (ID, "I := C.RecordId().TableNo()", false, SURE, OPEN),
+        (ID, "I := RecordId().TableNo()", true, SURE, OPEN),
+    ] {
+        let body = "begin\n    end;";
+        let in_old = format!("#if OLD\n{call};\n#endif\n        I := 0");
+        let call = call.to_string();
+        for (methods, call, right) in [
+            // In every build.
+            (
+                format!("#if OLD\n    {head}\n#else\n    {head}\n#endif\n    {body}"),
+                &call,
+                sure,
+            ),
+            // Hidden in one build.
+            (
+                format!("#if OLD\n    local {head}\n#else\n    {head}\n#endif\n    {body}"),
+                &call,
+                open,
+            ),
+            // Missing in one build.
+            (
+                format!("#if OLD\n    {head}\n    {body}\n#endif"),
+                &call,
+                open,
+            ),
+            // Missing in one build, and the call with it.
+            (
+                format!("#if OLD\n    {head}\n    {body}\n#endif"),
+                &in_old,
+                sure,
+            ),
+        ] {
+            let table = format!(
+                "table 51384 \"MT Crate\"\n{{\n    fields {{ field(1; K; Integer) {{ }} }}\n{methods}\n}}\n"
+            );
+            let object = match in_extension {
+                true => "tableextension 51385 \"MT Ext\" extends \"MT Crate\"",
+                false => "codeunit 51385 \"MT Use\"",
+            };
+            let user = format!(
+                "{object}\n{{\n    procedure GoMt()\n    var\n        C: Record \"MT Crate\";\n        M: \
+                 Record \"MT Mark\";\n        V: Codeunit \"MT Board\";\n        I: Integer;\n    begin\n        \
+                 M.Insert();\n        {call};\n    end;\n}}\n"
+            );
+            let got = down_and_up(&[&table, &user]);
+            if got != right {
+                wrong.push(format!("{call}: {got:?}, right: {right:?}: {methods}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// ENG-1243: an ordinary call without `#if` has one type in every build, so its caller stays certain.
+/// A `[TryFunction]` and the run of a codeunit or page return a value without naming a type, and an
+/// overload without a return type (`Load(Text)`) says nothing about builds.
+///
+/// DISCRIMINATION: with a missing return type read as one that varies in
+/// `call_result_arg_from_routine_node`, `TryPost()`, the runs and `Load(1)` are `unknown`.
+#[test]
+fn the_type_of_an_ordinary_call_does_not_depend_on_the_build() {
+    const LOG: &str = r#"codeunit 51384 "MT Log"
+{
+    procedure Note(Ok: Boolean) var T: Codeunit "MT Till"; begin T.Ring(); end;
+    procedure Note(Msg: Text) begin end;
+    procedure Close(How: Action) var T: Codeunit "MT Till"; begin T.Ring(); end;
+    procedure Close(Msg: Text) begin end;
+}
+codeunit 51386 "MT Post"
+{
+    trigger OnRun() begin end;
+    [TryFunction] procedure TryPost() begin end;
+    procedure Posted(): Boolean begin end;
+    procedure Load(Id: Integer): Boolean begin end;
+    procedure Load(Name: Text) begin end;
+}
+page 51387 "MT Sheet" { trigger OnOpenPage() begin end; }
+"#;
+    for call in [
+        "L.Note(P.TryPost())",
+        "L.Note(P.Run())",
+        "L.Note(Codeunit.Run(Codeunit::\"MT Post\"))",
+        "L.Note(P.Posted())",
+        "L.Note(P.Load(1))",
+        "L.Note(M.IsEmpty())",
+        "L.Note(Confirm('Post?'))",
+        "L.Close(S.RunModal())",
+        "L.Close(Page.RunModal(Page::\"MT Sheet\"))",
+    ] {
+        let user = format!(
+            "codeunit 51385 \"MT Use\" {{ procedure GoMt() var M: Record \"MT Mark\"; L: Codeunit \"MT \
+             Log\"; P: Codeunit \"MT Post\"; S: Page \"MT Sheet\"; begin M.Insert(); {call}; end; }}"
+        );
+        assert_eq!(down_and_up(&[LOG, &user])[1], "yes", "{call}");
+    }
+}
+
+/// ENG-1243: a table's own `Modify` that the platform can't take, called with an argument whose type
+/// depends on the build: which one runs isn't known, and the caller is still shown.
+///
+/// DISCRIMINATION: with `TableProcedure::shape` always `Exact`, up is a firm `yes`.
+#[test]
+fn a_caller_of_a_tables_own_modify_is_not_lost_where_its_argument_depends_on_the_build() {
+    const DOC: &str = r#"table 51386 "MT Doc"
+{
+    fields { field(1; K; Integer) { } }
+    procedure Modify(Note: Text; Force: Boolean) var T: Codeunit "MT Till"; begin T.Ring(); end;
+    procedure Modify(Qty: Integer; Force: Boolean) begin end;
+}
+"#;
+    let user = "codeunit 51385 \"MT Use\" { procedure GoMt() var M: Record \"MT Mark\"; D: Record \"MT \
+                Doc\"; C: Record \"MT Crate\"; begin M.Insert(); D.Modify(C.Count(), true); end; }";
+    for (count, right) in [
+        ("procedure Count(): Text begin end;", ["yes", "yes"]),
+        (
+            "\n#if OLD\n    procedure Count(): Text begin end;\n#endif\n",
+            ["unknown", "unknown"],
+        ),
+    ] {
+        let table = format!(
+            "table 51384 \"MT Crate\" {{ fields {{ field(1; K; Integer) {{ }} }} {count} }}"
+        );
+        assert_eq!(down_and_up(&[DOC, &table, user]), right, "{count}");
+    }
+}
+
+/// `MT Crate` with a `Count(): Text` in every build, hidden in one, and missing in one.
+const CRATES: [(&str, &str); 3] = [
+    ("every", "procedure Count(): Text begin end;"),
+    (
+        "hidden",
+        "\n#if OLD\n    local procedure Count(): Text begin end;\n#else\n    procedure Count(): Text begin end;\n#endif\n",
+    ),
+    (
+        "missing",
+        "\n#if OLD\n    procedure Count(): Text begin end;\n#endif\n",
+    ),
+];
+
+fn crate_table(count: &str) -> String {
+    format!("table 51384 \"MT Crate\" {{ fields {{ field(1; K; Integer) {{ }} }} {count} }}")
+}
+
+/// ENG-1243: where the type of an argument depends on the build, each overload that some build may run
+/// stays a target, in every way to call it: none is certain, down or up, and none is lost.
+///
+/// DISCRIMINATION: with `overloads_by_build` always `None`, `second` is a firm `no` in the hidden and
+/// the missing form; with `DispatchShape::OverloadByBuild` read as `AmbiguousOverload` in `project.rs`,
+/// up is a firm `yes`, as with `is_by_build_call` always `false`; without the implementer's
+/// routes in `interface_delegate_routes`, `implementer` loses its caller; without `by_build` in the
+/// adapter's `interface`, it is a firm `yes` going down.
+#[test]
+fn every_overload_that_some_build_runs_stays_a_target_and_none_is_certain() {
+    const RING: &str = "var T: Codeunit \"MT Till\"; begin T.Ring(); end;";
+    let bell = |head: &str, rest: &str| {
+        format!("codeunit 51386 \"MT Bell\" {head} {{ {} }}", {
+            rest.replace("RING", RING)
+        })
+    };
+    let two = "procedure Say(X: Text) begin end; procedure Say(X: Integer) RING";
+    let interface = "interface \"IMtBell\" { procedure Say(X: Text); procedure Say(X: Integer); }";
+    let holder = r#"interface "IMtStep" { procedure Act(); }
+codeunit 51388 "MT Quiet" implements "IMtStep" { procedure Act() begin end; }
+codeunit 51389 "MT Loud" implements "IMtStep" { procedure Act() var T: Codeunit "MT Till"; begin T.Ring(); end; }
+codeunit 51387 "MT Host"
+{
+    Access = Internal;
+    var Step: Interface "IMtStep";
+    internal procedure Keep(S: Interface "IMtStep"; Note: Text) begin Step := S; end;
+    internal procedure Keep(S: Interface "IMtStep"; Size: Integer) begin Step := S; end;
+    internal procedure Act() begin Step.Act(); end;
+}
+codeunit 51390 "MT One" { procedure A() var H: Codeunit "MT Host"; Q: Codeunit "MT Quiet"; begin H.Keep(Q, 'x'); H.Act(); end; }
+"#;
+    let open = ["unknown", "unknown"];
+    let mut wrong = Vec::new();
+    // `sure`: with the table's `Count` in every build; `varies`: hidden or missing in one.
+    for (name, files, call, sure, varies) in [
+        // Every build with the table's `Count` runs `Say(Text)`, the others `Say(Integer)`.
+        (
+            "second",
+            bell("", two),
+            "B.Say(C.Count())",
+            ["no", "no"],
+            open,
+        ),
+        (
+            "all",
+            bell(
+                "",
+                "procedure Say(X: Text) RING procedure Say(X: Integer) RING",
+            ),
+            "B.Say(C.Count())",
+            ["yes", "yes"],
+            open,
+        ),
+        // The first argument picks, and the overloads agree on the one that depends on the build.
+        (
+            "agree",
+            bell(
+                "",
+                "procedure Say(X: Integer; Y: Variant) RING procedure Say(X: Text; Y: Variant) begin end;",
+            ),
+            "B.Say(1, C.Count())",
+            ["yes", "yes"],
+            ["yes", "yes"],
+        ),
+        // The first argument rules `Say(Text; ..)` out; which of the other two runs is a gap going down.
+        (
+            "ruled-out",
+            bell(
+                "",
+                "procedure Say(X: Text; Y: Text) RING procedure Say(X: Integer; Y: Text) begin end; procedure Say(X: Integer; Y: Integer) begin end;",
+            ),
+            "B.Say(1, C.Count())",
+            ["no", "no"],
+            ["unknown", "no"],
+        ),
+        // Another app may implement the interface: never a `no` going down.
+        (
+            "implementer",
+            format!("{interface}\n{}", bell("implements \"IMtBell\"", two)),
+            "I := B; I.Say(C.Count())",
+            ["unknown", "no"],
+            open,
+        ),
+        // Both `Keep` store the codeunit, so every build runs `MT Loud`.
+        (
+            "holder",
+            holder.to_string(),
+            "H.Keep(L, C.Count()); H.Act()",
+            ["yes", "yes"],
+            ["yes", "unknown"],
+        ),
+    ] {
+        let vars = match name {
+            "implementer" => "B: Codeunit \"MT Bell\"; I: Interface \"IMtBell\";",
+            "holder" => "H: Codeunit \"MT Host\"; L: Codeunit \"MT Loud\";",
+            _ => "B: Codeunit \"MT Bell\";",
+        };
+        let user = format!(
+            "codeunit 51385 \"MT Use\" {{ procedure GoMt() var M: Record \"MT Mark\"; C: Record \"MT \
+             Crate\"; {vars} begin M.Insert(); {call}; end; }}"
+        );
+        for (form, count) in CRATES {
+            let right = if form == "every" { sure } else { varies };
+            let got = down_and_up(&[&files, &crate_table(count), &user]);
+            if got != right {
+                wrong.push(format!("{name}, {form}: {got:?}, right: {right:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// ENG-1243: a call on an internal interface is closed: al-sem knows every procedure it may run. Where
+/// the build chooses the overload of one implementer, both are named beside the other implementer's
+/// procedure, and the call stays open. With no other implementer the row is `ambiguous`, which counts as
+/// not resolved.
+///
+/// DISCRIMINATION: without `by_build` in `derive_callsite_resolutions`, the row names one; without
+/// `undecided` there, it is closed.
+#[test]
+fn a_closed_interface_call_names_the_overloads_that_some_build_runs() {
+    use al_sem::program::model::program_calls::assemble_and_resolve_workspace_program;
+    let bell = "interface \"IMtBell\" { Access = Internal; procedure Say(X: Variant); }\ncodeunit 51386 \
+                \"MT Bell\" implements \"IMtBell\" { procedure Say(X: Variant) begin end; procedure \
+                Say(X: Integer) begin end; }";
+    let chime = "codeunit 51387 \"MT Chime\" implements \"IMtBell\" { procedure Say(X: Variant) begin \
+                 end; }";
+    let user = "codeunit 51385 \"MT Use\" { procedure GoMt(I: Interface \"IMtBell\") var C: Record \"MT \
+                Crate\"; begin I.Say(C.Count()); end; }";
+    for ((form, count), others) in (CRATES.iter()).flat_map(|c| [(c, ""), (c, chime)]) {
+        let t = till(&[bell, others, &crate_table(count), user]);
+        let inputs = al_sem::program::inputs::WorkspaceInputs::read(
+            &t.path().join("ws"),
+            &crate::fingerprint_needs(),
+        );
+        let needs = al_sem::program::model::workspace::AssemblyNeeds::BASE;
+        let model = assemble_and_resolve_workspace_program(&inputs, false, needs).unwrap();
+        let snapshot = al_sem::engine::l5::snapshot::compose_snapshot(&model);
+        let rows: Vec<_> = (snapshot.callsite_resolutions.iter())
+            .filter(|r| r.callee_display == "I.Say")
+            .collect();
+        assert_eq!(rows.len(), 1, "{form}: {rows:#?}");
+        let named = rows[0].candidates.as_ref().map_or(0, Vec::len);
+        let is = (rows[0].status.as_str(), named, rows[0].open_world);
+        let right = match (*form, others) {
+            ("every", "") => ("polymorphic", 1, Some(false)),
+            ("every", _) => ("polymorphic", 2, Some(false)),
+            (_, "") => ("ambiguous", 2, None),
+            _ => ("polymorphic", 3, Some(true)),
+        };
+        assert_eq!(is, right, "{form}: {rows:#?}");
+    }
+}
+
+/// ENG-1243: a procedure that only such a call may run is not dead: neither for d14 nor for the
+/// editor's `--analyze`. A sibling that nobody calls still is.
+///
+/// DISCRIMINATION: without `one_of_several` in `UndecidedCalls::may_call`, d14 names both `Say`.
+#[test]
+fn an_overload_that_some_build_runs_is_not_dead() {
+    let user = "codeunit 51385 \"MT Use\" { trigger OnRun() var C: Record \"MT Crate\"; begin \
+                Say(C.Count()); end; local procedure Say(X: Text) begin end; local procedure Say(X: \
+                Integer) begin end; local procedure Idle() begin end; }";
+    for (form, count) in &CRATES[1..] {
+        let t = till(&[&crate_table(count), user]);
+        let d14 = [
+            "analyze",
+            "ws",
+            "--detector",
+            "d14-dead-routine",
+            "--format",
+            "json",
+        ];
+        let found = alsem(t.path(), &d14)["payload"]["findings"].to_string();
+        assert!(found.contains("Idle"), "{form}: {found}");
+        assert!(!found.contains("Say"), "{form}: {found}");
+        let out = command(env!("CARGO_BIN_EXE_al-call-hierarchy"))
+            .args(["--project", "ws", "--analyze", "--format", "json"])
+            .arg("--no-telemetry")
+            .current_dir(t.path())
+            .output()
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let unused = v.to_string();
+        assert!(unused.contains("Idle' is never called"), "{form}: {unused}");
+        assert!(!unused.contains("Say' is never called"), "{form}: {unused}");
+    }
+}
+
+/// ENG-1243: the same where the procedure stands in a dependency, read from its source and again from
+/// the stored copy. And a codeunit's procedure whose arms return different types: `Show(Text)` runs in
+/// one build only, so asked who calls `Ring`, a firm `yes` was wrong.
+///
+/// DISCRIMINATION: without the build's mark for a missing return type in
+/// `call_result_arg_from_routine_node`, `M.Coin()` is a firm `yes` going up; without `varies` in
+/// `type_call_result_arg_member`, `M.Weigh(1)`.
+#[test]
+fn the_result_of_a_procedure_that_varies_by_build_is_not_certain_in_a_dependency_either() {
+    const SHELF: &str = r#"table 51386 "MT Shelf"
+{
+    fields { field(1; K; Integer) { } }
+#if OLD
+    procedure Count(): Text begin end;
+    internal procedure Mark(): Text begin end;
+#else
+    procedure Mark(): Text begin end;
+#endif
+    procedure Label(): Text begin end;
+}
+codeunit 51387 "MT Mint"
+{
+#if OLD
+    procedure Coin(): Text begin end;
+#else
+    procedure Coin(): Integer begin end;
+#endif
+#if OLD
+    procedure Melt(X: Integer): Text begin end;
+#else
+    procedure Melt(X: Integer): Integer begin end;
+#endif
+    procedure Melt(X: Decimal): Text begin end;
+#if OLD
+    procedure Weigh(X: Integer): Text begin end;
+#endif
+    procedure Weigh(X: Decimal): Integer begin end;
+}
+"#;
+    for (call, in_dependency, right) in [
+        ("S.Label()", true, "yes"),
+        ("S.Count()", true, "unknown"),
+        ("S.Mark()", true, "unknown"),
+        ("M.Coin()", true, "unknown"),
+        ("M.Coin()", false, "unknown"),
+        ("M.Weigh(1)", true, "unknown"),
+        ("M.Weigh(1)", false, "unknown"),
+        ("M.Melt(1)", false, "unknown"),
+    ] {
+        let user = format!(
+            "codeunit 51385 \"MT Use\" {{ procedure GoMt() var S: Record \"MT Shelf\"; K: Record \"MT \
+             Mark\"; M: Codeunit \"MT Mint\"; V: Codeunit \"MT Board\"; begin K.Insert(); V.Show({call}); \
+             end; }}"
+        );
+        let own = if in_dependency { "" } else { SHELF };
+        let t = till(&[&user, own]);
+        let ws = t.path().join("ws");
+        if in_dependency {
+            std::fs::write(
+                ws.join("app.json"),
+                format!(
+                    r#"{{"id":"e1178000-0000-4000-8000-0000000011c8","name":"MT","publisher":"t","version":"1.0.0.0","runtime":"15.0","dependencies":[{{"id":"{DEP}","name":"Dep1178","publisher":"probe","version":"1.0.0.0"}}]}}"#
+                ),
+            )
+            .unwrap();
+            // The IR cache keeps no package of fewer than 8 files.
+            let more: Vec<_> = (51390..51398)
+                .map(|n| {
+                    let text = format!("codeunit {n} \"MT More {n}\" {{ }}");
+                    (format!("src/More{n}.al"), text)
+                })
+                .collect();
+            let mut files = vec![("src/Shelf.al", SHELF)];
+            files.extend(more.iter().map(|(p, t)| (p.as_str(), t.as_str())));
+            crate::symbol_app::write_source_app(
+                &ws.join(".alpackages/probe_Dep1178_1.0.0.0.app"),
+                DEP,
+                "Dep1178",
+                "1.0.0.0",
+                "{}",
+                &files,
+                "",
+            );
+        }
+        for warm in [false, true] {
+            for (routine, question) in [
+                ("Codeunit \"MT Use\"::GoMt", "writes-table:MT Hard"),
+                ("Codeunit \"MT Till\"::Ring", "callers-have-pending-writes"),
+            ] {
+                let report = t.path().join("report.jsonl");
+                let _ = std::fs::remove_file(&report);
+                let out = command(env!("CARGO_BIN_EXE_alsem"))
+                    .args(["prove", "ws", routine, question])
+                    .args(question.starts_with("callers").then_some("--no-dependents"))
+                    .current_dir(t.path())
+                    .env("RUST_LOG", "off")
+                    .env("XDG_CACHE_HOME", t.path().join("xdg"))
+                    .env("ALSEM_IR_CACHE", "on")
+                    .env(
+                        "ALSEM_IR_CACHE_DIR",
+                        t.path().join("ir").join(question.replace(':', "-")),
+                    )
+                    .env("ALSEM_IR_CACHE_REPORT", &report)
+                    .output()
+                    .unwrap();
+                let what =
+                    format!("{call}, in a dependency: {in_dependency}, warm: {warm}, {question}");
+                let v: serde_json::Value =
+                    serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
+                        panic!("{what}: {e}: {}", String::from_utf8_lossy(&out.stderr))
+                    });
+                assert_eq!(v["payload"]["result"]["answer"], right, "{what}: {v}");
+                if in_dependency && cfg!(target_os = "linux") {
+                    let hits = std::fs::read_to_string(&report)
+                        .unwrap()
+                        .lines()
+                        .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+                        .filter_map(|l| l["counters"]["disk_hits"].as_u64())
+                        .sum::<u64>();
+                    assert_eq!(hits > 0, warm, "{what}: precondition, hits: {hits}");
+                }
+            }
+        }
+    }
+}
+
+/// ENG-1243: `tests` and `impact` don't lose the caller whose overload depends on the build, and show it
+/// as possible: behind the overload, and as the direct caller of the overload itself.
+///
+/// DISCRIMINATION: with `is_by_build_call` always `false`, no caller is possible and the way is
+/// `onlyOpen`; with a boundary of its own, the overload has no direct caller.
+#[test]
+fn a_caller_whose_overload_depends_on_the_build_is_still_shown() {
+    for (open, table) in [
+        (false, "procedure Count(): Text begin end;"),
+        (
+            true,
+            "\n#if OLD\n    procedure Count(): Text begin end;\n#endif\n",
+        ),
+    ] {
+        let table = format!(
+            "table 51384 \"MT Crate\" {{ fields {{ field(1; K; Integer) {{ }} }} {table} }}"
+        );
+        let test = r#"codeunit 51385 "MT Test"
+{
+    Subtype = Test;
+    [Test] procedure Goes() var C: Record "MT Crate"; V: Codeunit "MT Board"; begin V.Show(C.Count()); end;
+}"#;
+        let t = till(&[&table, test]);
+        let ask = |command: &str, routine: &str, more: &[&str]| {
+            let args = [
+                &[command, "ws", "--routine", routine, "--format", "json"],
+                more,
+            ];
+            let v = alsem(t.path(), &args.concat());
+            v.get("payload").unwrap_or(&v).clone()
+        };
+        let ring = "Codeunit \"MT Till\"::Ring";
+        let show = "Codeunit \"MT Board\"::Show(Text)";
+        for routine in [ring, show] {
+            for tier in [&[][..], &["--tier", "local"]] {
+                let v = ask("tests", routine, tier);
+                let selected = v["runFirst"].as_array().unwrap();
+                let goes = selected.iter().find(|r| r["procedure"] == "Goes");
+                let goes = goes.unwrap_or_else(|| panic!("{routine}, {tier:?}: {v:#}"));
+                assert_eq!(goes["class"] == "possible", open, "{routine}: {goes:#}");
+            }
+            let up = &ask("impact", routine, &[])["roots"][0]["up"];
+            assert_eq!(up["ancestors"]["onlyOpen"], 0, "{routine}: {up:#}");
+            if routine == show {
+                assert_eq!(up["callers"]["count"], 1, "{up:#}");
+                let first = &up["callers"]["first"][0];
+                assert_eq!(first["possible"] == true, open, "{up:#}");
+            }
+        }
+    }
+}
+
+/// ENG-1243: an error raised behind a call of which the build chooses the target still passes the
+/// `[TryFunction]` around that call, so an unprotected way is never ruled out for want of a caller.
+///
+/// DISCRIMINATION: with a boundary of its own for such a call, the way ends at the call.
+#[test]
+fn who_catches_the_error_is_asked_past_a_call_of_which_the_build_chooses_the_target() {
+    let user = "codeunit 51385 \"MT Use\" { procedure GoMt() var C: Record \"MT Crate\"; B: Codeunit \
+                \"MT Bell\"; begin B.Say(C.Count()); end; [TryFunction] procedure TryGo() begin \
+                GoMt(); end; procedure Bare() begin if TryGo() then; end; }";
+    let bell = "codeunit 51386 \"MT Bell\" { procedure Say(X: Text) var T: Codeunit \"MT Till\"; begin \
+                T.Ring(); end; procedure Say(X: Integer) begin end; }";
+    for (form, count) in CRATES {
+        let t = till(&[&crate_table(count), bell, user]);
+        let ring = "Codeunit \"MT Till\"::Ring";
+        let ask = "callers-intercept-errors";
+        let v = alsem(t.path(), &["prove", "ws", ring, ask, "--no-dependents"]);
+        let answer = &v["payload"]["result"]["answer"];
+        let right = if form == "every" { "yes" } else { "unknown" };
+        assert_eq!(answer, right, "{form}: {v:#}");
+    }
+}
+
+/// ENG-1243: the same past a page. Where some build opens the page over an overload that is a
+/// `[TryFunction]`, or that a procedure calls which collects errors, `no` is not certain: not even one
+/// with a condition.
+///
+/// DISCRIMINATION: with the steps of `is_by_build_call` left out in `site_guard` or in
+/// `collecting_openers`, or with a boundary of their own, such a row says `no`.
+#[test]
+fn who_catches_the_error_of_a_page_is_asked_past_such_a_call_too() {
+    let page = "codeunit 51388 \"MT Raise\" { procedure Raise() var Info: ErrorInfo; begin \
+                Info.Message := 'x'; Info.Collectible(true); Error(Info); end; }\npage 51389 \"MT \
+                Leaf\" { trigger OnOpenPage() var R: Codeunit \"MT Raise\"; begin R.Raise(); end; }";
+    let bell = |attribute: &str| {
+        format!(
+            "codeunit 51386 \"MT Bell\" {{ {attribute} procedure Say(X: Text) begin end; {attribute} \
+             procedure Say(X: Integer) begin Page.RunModal(Page::\"MT Leaf\"); end; }}"
+        )
+    };
+    let user = |attribute: &str, call: &str| {
+        format!(
+            "codeunit 51385 \"MT Use\" {{ {attribute} procedure GoMt() var C: Record \"MT Crate\"; B: \
+             Codeunit \"MT Bell\"; begin {call} end; }}"
+        )
+    };
+    let collect = "[ErrorBehavior(ErrorBehavior::Collect)]";
+    for (name, bell, user) in [
+        ("collect", bell(""), user(collect, "B.Say(C.Count());")),
+        (
+            "try",
+            bell("[TryFunction]"),
+            user("", "if B.Say(C.Count()) then;"),
+        ),
+    ] {
+        for (form, count) in CRATES {
+            let t = till(&[&crate_table(count), page, &bell, &user]);
+            let ask = "callers-intercept-errors";
+            let raise = "Codeunit \"MT Raise\"::Raise";
+            let v = alsem(t.path(), &["prove", "ws", raise, ask, "--no-dependents"]);
+            let answer = &v["payload"]["result"]["answer"];
+            let right = if form == "every" { "no" } else { "unknown" };
+            assert_eq!(answer, right, "{name}, {form}: {v:#}");
+        }
+    }
+}
+
+/// ENG-1243: a table's procedure with exactly the type of the platform's method leaves the argument's
+/// type certain, whichever of the two runs. A BigInteger where the platform returns an Integer does not.
+///
+/// DISCRIMINATION: with `same_result_in_every_build` always `None`, `Integer` is `unknown`; without its
+/// comparison of the types, `BigInteger` is certain.
+#[test]
+fn the_same_type_in_every_build_is_certain() {
+    let bell = "codeunit 51386 \"MT Bell\" { procedure Say(X: Integer) var T: Codeunit \"MT Till\"; begin \
+                T.Ring(); end; procedure Say(X: BigInteger) begin end; }";
+    let user = "codeunit 51385 \"MT Use\" { procedure GoMt() var M: Record \"MT Mark\"; C: Record \"MT \
+                Crate\"; B: Codeunit \"MT Bell\"; begin M.Insert(); B.Say(C.Count()); end; }";
+    for (ty, right) in [("Integer", "yes"), ("BigInteger", "unknown")] {
+        for count in [
+            format!("\n#if OLD\n    procedure Count(): {ty} begin end;\n#endif\n"),
+            format!(
+                "\n#if OLD\n    local procedure Count(): {ty} begin end;\n#else\n    procedure Count(): {ty} begin end;\n#endif\n"
+            ),
+        ] {
+            let got = down_and_up(&[bell, &crate_table(&count), user]);
+            assert_eq!(got, [right, right], "{count}");
+        }
+    }
+}
+
+/// ENG-1243: an overload whose parameter list holds an `#if` stays a target: which types it takes
+/// depends on the build too.
+///
+/// DISCRIMINATION: without the test of `params_vary` in `overloads_by_build`, going up says `no`.
+#[test]
+fn an_overload_with_an_if_in_its_parameters_stays_a_target() {
+    let bell = "codeunit 51386 \"MT Bell\" { procedure Say(\n#if OLD\n X: Guid\n#else\n X: Text\n#endif\n) \
+                var T: Codeunit \"MT Till\"; begin T.Ring(); end; procedure Say(X: Integer) begin end; }";
+    let user = "codeunit 51385 \"MT Use\" { procedure GoMt() var M: Record \"MT Mark\"; C: Record \"MT \
+                Crate\"; B: Codeunit \"MT Bell\"; begin M.Insert(); B.Say(C.Count()); end; }";
+    for (form, count) in &CRATES[1..] {
+        let got = down_and_up(&[bell, &crate_table(count), user]);
+        assert_eq!(got, ["unknown", "unknown"], "{form}");
+    }
+}
+
+/// A table's own `SetRecFilter()` runs where the caller sees it, with and without parentheses, in the
+/// table and in its extension. A codeunit doesn't see a `protected` one, and the platform's runs there
+/// (measured on BC 28.4).
+#[test]
+fn a_tables_own_method_runs_where_it_is_seen() {
+    for call in ["SetRecFilter()", "Rec.SetRecFilter()", "C.SetRecFilter"] {
+        let go = |call: &str| {
+            format!(
+                "    procedure GoMt()\n    var\n        C: Record \"MT Crate\";\n        M: Record \
+                 \"MT Mark\";\n    begin\n        M.Insert();\n        {call};\n    end;\n}}\n"
+            )
+        };
+        let table = "table 51384 \"MT Crate\"\n{\n    fields { field(1; K; Integer) { } }\n    protected \
+                     procedure SetRecFilter()\n    var\n        T: Codeunit \"MT Till\";\n    begin\n        \
+                     T.Ring();\n    end;\n";
+        let alone = format!("{table}}}\n");
+        let inside = format!("{table}{}", go(call));
+        let extension = format!(
+            "tableextension 51385 \"MT Ext\" extends \"MT Crate\"\n{{\n{}",
+            go(call)
+        );
+        let outside = format!("codeunit 51385 \"MT Use\"\n{{\n{}", go("C.SetRecFilter()"));
+        assert_eq!(
+            down_and_up(&[&inside]),
+            ["yes", "yes"],
+            "in the table: {call}"
+        );
+        assert_eq!(
+            down_and_up(&[&alone, &extension]),
+            ["yes", "yes"],
+            "in its extension: {call}"
+        );
+        assert_eq!(down_and_up(&[&alone, &outside]), ["no", "no"], "outside");
+    }
 }

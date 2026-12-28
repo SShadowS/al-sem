@@ -39,8 +39,9 @@ use crate::snapshot::TrustTier;
 /// whether it sets symbols itself (`#define`/`#undef`). 6 (ENG-652): an object encodes
 /// its `presence`. 7 (ENG-828): a page control encodes `hidden`. 8 (ENG-631): a field encodes
 /// its `access`; (ENG-682) a query column encodes `conditional`. 9 (ENG-1187): a routine
-/// encodes whether an `#if` stands in its parameter list.
-pub const DECL_PROJECTION_VERSION: u32 = 9;
+/// encodes whether an `#if` stands in its parameter list. 10 (ENG-1243): a routine encodes
+/// `returns_vary`.
+pub const DECL_PROJECTION_VERSION: u32 = 10;
 
 /// The fields the projection leaves out, and only these: the positions of a
 /// declaration (they move with every edit above it; the location domains of
@@ -709,6 +710,7 @@ impl Classify for RoutineNode {
             return_type_id,
             abi_overload_collapsed,
             source_overload_aliased,
+            returns_vary,
             preproc_context,
             // EXCLUDED: a build-local index (see `EXCLUDED`).
             source_unit: _,
@@ -733,6 +735,7 @@ impl Classify for RoutineNode {
         return_type_id.classify(h);
         abi_overload_collapsed.classify(h);
         source_overload_aliased.classify(h);
+        returns_vary.classify(h);
         preproc_context.classify(h);
         abi_params.classify(h);
         abi_method_id.classify(h);

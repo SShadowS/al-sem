@@ -1958,7 +1958,7 @@ fn key_join<'a>(
                 && view
                     .site_facts
                     .get(&ce.obligation_id())
-                    .is_some_and(|f| !f.rare().table_procedure.is_empty());
+                    .is_some_and(|f| f.rare().table_procedure.is_some());
             if !table_procedure {
                 consumed.insert(k);
             }
@@ -3035,7 +3035,7 @@ impl<'a> Converter<'a> {
             && self
                 .site_facts
                 .get(&ce.obligation_id())
-                .is_some_and(|f| !f.rare().table_procedure.is_empty());
+                .is_some_and(|f| f.rare().table_procedure.is_some());
         let (mut edges, bindings) = self.call_edges(ix, r, cs, ce, c)?;
         if both {
             for e in &mut edges {
@@ -3059,20 +3059,20 @@ impl<'a> Converter<'a> {
         // with the operation's own edge (its triggers); the call reaches the procedure's routes
         // (`RareSiteFacts::table_procedure`), as an ordinary method call.
         let as_call;
-        let ce = match self.site_facts.get(&ce.obligation_id()) {
-            Some(f)
-                if ce.edge.kind == EdgeKind::ImplicitTrigger
-                    && !f.rare().table_procedure.is_empty() =>
-            {
+        let own = (self.site_facts.get(&ce.obligation_id()))
+            .filter(|_| ce.edge.kind == EdgeKind::ImplicitTrigger)
+            .and_then(|f| f.rare().table_procedure.as_ref());
+        let ce = match own {
+            Some(own) => {
                 let mut x = ce.clone();
                 x.edge.kind = EdgeKind::Call;
-                x.edge.shape = DispatchShape::Exact;
+                x.edge.shape = own.shape;
                 x.edge.completeness = SetCompleteness::Complete;
-                x.edge.routes = f.rare().table_procedure.clone();
+                x.edge.routes = own.routes.clone();
                 as_call = x;
                 &as_call
             }
-            _ => ce,
+            None => ce,
         };
         let edge = &ce.edge;
         let mut state = initial_binding_state(cs);
@@ -3247,7 +3247,8 @@ impl<'a> Converter<'a> {
                 let edges = self.interface(ix, r, cs, ce, &mut state, c)?;
                 return Some((edges, state.bindings));
             }
-            DispatchShape::AmbiguousOverload => {
+            // ENG-1243: where the build chooses, each candidate may be the one, as here.
+            DispatchShape::AmbiguousOverload | DispatchShape::OverloadByBuild => {
                 let mut ids = Vec::new();
                 let mut dep_ref = None;
                 let mut dep_routes = Vec::new();
@@ -3267,7 +3268,9 @@ impl<'a> Converter<'a> {
                 for route in dep_routes {
                     if self.record_target(&cs.id, route) {
                         c.adapter_ambiguous_dependency_candidates += 1;
-                    } else if two_reading && matches!(route.target, RouteTarget::Builtin(_)) {
+                    } else if (two_reading || shape == DispatchShape::OverloadByBuild)
+                        && matches!(route.target, RouteTarget::Builtin(_))
+                    {
                         c.adapter_two_reading_platform_routes += 1;
                     } else {
                         c.adapter_routes_dropped += 1;
@@ -3590,6 +3593,8 @@ impl<'a> Converter<'a> {
     /// - one to-less `Interface`+`ExternalTarget` edge per DEPENDENCY implementer
     ///   object (its body is not in the model), sorted, with its
     ///   `external_type_ref` — these routes used to be dropped;
+    /// - ENG-1243: one `Ambiguous` edge with the overloads of which the build
+    ///   chooses (`Condition::SomeBuilds`) as its candidates;
     /// - with no implementer reached, one to-less `Unknown(InterfaceNoImpl)` edge.
     ///
     /// `dispatch_meta` (on the first edge) names the interface the program
@@ -3608,9 +3613,13 @@ impl<'a> Converter<'a> {
     ) -> Option<Vec<CallEdge>> {
         mark_bindings_ambiguous(state);
         let mut callees: Vec<&ModelRoutine> = Vec::new();
+        let mut by_build: Vec<&ModelRoutine> = Vec::new();
         let mut dependency: Vec<ObjectNodeId> = Vec::new();
         for route in &ce.edge.routes {
             match (self.target(route), &route.target) {
+                (Target::Model(m), _) if route.conditions.contains(&Condition::SomeBuilds) => {
+                    by_build.push(m)
+                }
                 (Target::Model(m), _) => callees.push(m),
                 // A workspace implementer with no model routine: the whole site
                 // is an honest unknown (S3.1).
@@ -3626,6 +3635,8 @@ impl<'a> Converter<'a> {
         }
         callees.sort_by(|a, b| a.id.cmp(&b.id));
         callees.dedup_by(|a, b| a.id == b.id);
+        by_build.sort_by(|a, b| a.id.cmp(&b.id));
+        by_build.dedup_by(|a, b| a.id == b.id);
         dependency.sort();
         dependency.dedup();
         // The site converts (no `?` below): record each dependency route's
@@ -3707,7 +3718,8 @@ impl<'a> Converter<'a> {
         };
         let reached = |o: &ObjectNode| {
             let object_id = self.model_object_id(&o.id);
-            callees.iter().any(|t| t.object_id == object_id) || dependency.contains(&o.id)
+            let mut in_model = callees.iter().chain(&by_build);
+            in_model.any(|t| t.object_id == object_id) || dependency.contains(&o.id)
         };
         // G24: also a closed enum mapping a value to a codeunit outside the
         // program: that value dispatches to code no route reaches.
@@ -3765,7 +3777,7 @@ impl<'a> Converter<'a> {
             e.dispatch_kind = DispatchKind::Interface;
             e
         };
-        if callees.is_empty() && dependency.is_empty() {
+        if callees.is_empty() && dependency.is_empty() && by_build.is_empty() {
             let mut e = base();
             e.resolution = Resolution::Unknown(ModelReason::InterfaceNoImpl);
             e.dispatch_meta = Some(meta);
@@ -3786,6 +3798,13 @@ impl<'a> Converter<'a> {
             e.external_type_ref = self.type_ref(&object_key(o));
             e
         }));
+        if !by_build.is_empty() {
+            let mut e = base();
+            e.dispatch_kind = DispatchKind::Method;
+            e.resolution = Resolution::Ambiguous;
+            e.candidates = Some(by_build.iter().map(|t| t.id.clone()).collect());
+            out.push(e);
+        }
         out[0].dispatch_meta = Some(meta);
         Some(out)
     }

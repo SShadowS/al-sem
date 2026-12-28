@@ -54,7 +54,7 @@ use crate::program::body::features::{PAnchor, PCallSite, PCallee, POperationSite
 use crate::program::body::operation_order::{OperationOrder, ScopeFrame, apply_operation_order};
 use crate::program::model::calls::CallEdge;
 use crate::program::model::events::{EventGraph, EventSymbol};
-use crate::program::model::taxonomy::DispatchKind;
+use crate::program::model::taxonomy::{DispatchKind, Resolution};
 use crate::program::model::workspace::{Model, ModelRoutine};
 use crate::program::str_pool::SharedStr;
 
@@ -4173,8 +4173,17 @@ fn derive_callsite_resolutions(
             let mut resolved_edges: Vec<String> =
                 iface.iter().map(|(eid, _)| eid.clone()).collect();
             resolved_edges.sort();
-            let mut candidates: Vec<String> =
-                iface.iter().filter_map(|(_, to)| to.clone()).collect();
+            // ENG-1243: with an implementer's procedures of which the build chooses.
+            let by_build: Vec<String> = (group_edges.iter())
+                .filter(|e| e.resolution == Resolution::Ambiguous)
+                .flat_map(|e| e.candidates.iter().flatten())
+                .map(|id| stable_routine_id(id, map))
+                .collect();
+            let undecided = !by_build.is_empty();
+            let mut candidates: Vec<String> = (iface.iter())
+                .filter_map(|(_, to)| to.clone())
+                .chain(by_build)
+                .collect();
             candidates.sort();
             let unresolved = representative
                 .dispatch_meta
@@ -4182,7 +4191,7 @@ fn derive_callsite_resolutions(
                 .map(|dm| dm.unresolved_impls.clone())
                 .unwrap_or_default();
             // #264: closed in every row (the combined graph's rule too).
-            let closed = closed_sites.contains(callsite_key.as_str());
+            let closed = !undecided && closed_sites.contains(callsite_key.as_str());
             out.push(SnapshotCallsiteResolution {
                 callsite_id: callsite_key.clone(),
                 from,

@@ -235,6 +235,10 @@ line says so where it was not asked, or where it answered right.
   `System.GuiAllowed()` or `"GuiAllowed"`, or stands in every branch of an `#if` before the call. So it can when the
   check ends with `CurrReport.Quit()`, or with an `Error` whose argument is not surely a text, such as an `ErrorInfo`.
   3.1.0 does the same (ENG-432).
+- WRONG: `Show(Line.Count)` without parentheses, `Show(Rec.Count())` in a table extension or `Show(Lines[1].Count())`
+  on an array's element, where `Show` has several overloads for that many arguments. The argument's type isn't read, so
+  each of them counts as called, and the `callers-…` questions can say `yes` for one that never runs. 3.1.0 does the
+  same (ENG-1245).
 
 **A wrong `no` that 3.1.0 answers right:**
 
@@ -608,6 +612,19 @@ table 50100 T
   takes the call there. In a table extension, the same method of a table in another app is a target too.
 - The same for `internal` seen from another app and for `protected` seen from a page. A caller that sees the method in
   every build keeps the one firm target, such as code in the same table.
+- The type that such a call returns is no longer certain either (ENG-1243). When a build hides the table's
+  `Count(): Text`, or lacks it, the platform's `Count` returns an Integer there, and `Show(Line.Count())` calls another
+  `Show`. Such an argument, and a call on the result (`Line.RecordId().TableNo()`), gave a firm `yes` and gives
+  `unknown` now, also when al-sem asks who calls `Show`. The same for the argument `Vault.Token()` when the `#if` arms
+  of `Token` return different types. In 3.1.0 the `yes` was there where a build lacks the procedure or the types differ,
+  not where a build hides it. Every `Show` that the other arguments allow stays a possible target, and `tests` and
+  `impact` mark a way over such a call `[possible]`. Where only one is left, or the table's `Count` returns an Integer
+  as the platform's does, the call stays certain. Otherwise a right `no` can become `unknown` too: for a `Show` that no
+  build calls, and for what the calling procedure writes when none of the possible `Show`s writes. Not covered yet: `Rec.Count()` in a table extension, an array's element
+  (`Lines[1].Count()`) and `Line.Count` without parentheses (ENG-1245, see Known limits).
+- d14 no longer reports a local procedure as dead, and d32 no longer judges its parameters, when a call that may mean
+  one of several overloads may run it (ENG-1243).
+- `explain` says that a caller of a procedure isn't decided when such a call may run it (ENG-1243).
 - Where al-sem asks who may call a procedure, the widest access of its `#if` copies counts: `local` and public together
   are public, `local` and `internal` are `internal`. A copy that said `local` was taken as if every caller were known.
   `policy check` and the snapshot still show the word a copy is written with, and `public` where the `#if` stands around

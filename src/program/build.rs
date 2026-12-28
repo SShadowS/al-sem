@@ -1035,6 +1035,7 @@ pub(crate) fn inject_platform_event_publishers(graph: &mut ProgramGraph) {
                 return_type_id: None,
                 abi_overload_collapsed: false,
                 source_overload_aliased: false,
+                returns_vary: false,
                 preproc_context: Box::default(),
                 source_unit: None,
                 // Synthesized, not ingested from any `SymbolReference.json`
@@ -1476,6 +1477,7 @@ fn dedup_routines_preserving_genuine_overloads(routines: &mut Vec<RoutineNode>) 
             if return_disagrees {
                 survivor.return_type = None;
                 survivor.return_type_id = None;
+                survivor.returns_vary = true;
             }
         }
         if let Some(facts) = facts {
@@ -2274,6 +2276,7 @@ codeunit 50100 "Ws2 Cu"
             return_type_id: None,
             abi_overload_collapsed: false,
             source_overload_aliased: false,
+            returns_vary: false,
             preproc_context: Box::default(),
             source_unit: None,
             abi_params: AbiParams::Missing,
@@ -2320,6 +2323,7 @@ codeunit 50100 "Ws2 Cu"
             return_type_id: None,
             abi_overload_collapsed: false,
             source_overload_aliased: false,
+            returns_vary: false,
             preproc_context: Box::default(),
             source_unit: None,
             abi_params: AbiParams::Missing,

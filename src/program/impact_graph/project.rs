@@ -525,22 +525,20 @@ impl<'a> Builder<'a> {
             // platform operation may run instead keeps the operation's trigger edge; its call to
             // the procedure (`RareSiteFacts::table_procedure`) is a call edge too, over-
             // approximate (Fable r2 on ENG-173: test selection missed the caller).
-            let table_procedure: &[crate::program::resolve::edge::Route] =
-                match ce.obligation_kind() {
-                    ObligationKind::CallSite if e.kind == EdgeKind::ImplicitTrigger => inp
-                        .edges
-                        .site_facts
-                        .get(&ce.obligation_id())
-                        .map_or(&[], |f| f.rare().table_procedure.as_slice()),
-                    _ => &[],
-                };
+            let table_procedure = match ce.obligation_kind() {
+                ObligationKind::CallSite if e.kind == EdgeKind::ImplicitTrigger => inp
+                    .edges
+                    .site_facts
+                    .get(&ce.obligation_id())
+                    .and_then(|f| f.rare().table_procedure.as_ref()),
+                _ => None,
+            };
             let routes = e
                 .may_reachable_routes()
                 .map(|r| (e.kind, e.shape, false, r))
                 .chain(
-                    table_procedure
-                        .iter()
-                        .map(|r| (EdgeKind::Call, DispatchShape::Exact, true, r)),
+                    (table_procedure.into_iter())
+                        .flat_map(|t| t.routes.iter().map(|r| (EdgeKind::Call, t.shape, true, r))),
                 );
             for (ekind, eshape, over_approx, r) in routes {
                 if r.evidence.kind() == EvidenceKind::Unknown || r.target == RouteTarget::Unresolved
@@ -598,15 +596,15 @@ impl<'a> Builder<'a> {
                                 EdgeKind::Run | EdgeKind::Call => self.run_key(&oid),
                                 _ => Key::Object(self.run_object(&oid)),
                             };
-                            self.add(
-                                from.clone(),
-                                to,
-                                kind,
-                                Conf::OverApprox,
-                                via,
-                                line,
-                                conditions,
-                            );
+                            let conf = match eshape {
+                                DispatchShape::OverloadByBuild => Conf::Open,
+                                DispatchShape::Exact
+                                | DispatchShape::Polymorphic
+                                | DispatchShape::Multicast
+                                | DispatchShape::DynamicOpen
+                                | DispatchShape::AmbiguousOverload => Conf::OverApprox,
+                            };
+                            self.add(from.clone(), to, kind, conf, via, line, conditions);
                         }
                     }
                 }
@@ -956,9 +954,17 @@ impl<'a> Builder<'a> {
             }
             EdgeKind::Call => {
                 let (k, c, via) = match shape {
+                    // ENG-1243: an implementer's overload that the build chooses.
+                    DispatchShape::Polymorphic if conditions.contains("someBuilds") => {
+                        (Kind::Interface, Conf::Open, "interface")
+                    }
                     DispatchShape::Polymorphic => (Kind::Interface, Conf::OverApprox, "interface"),
                     DispatchShape::AmbiguousOverload => (Kind::Direct, Conf::OverApprox, "call"),
-                    _ => (Kind::Direct, conf, "call"),
+                    // ENG-1243: no build is sure to run this one.
+                    DispatchShape::OverloadByBuild => (Kind::Direct, Conf::Open, "call"),
+                    DispatchShape::Exact
+                    | DispatchShape::Multicast
+                    | DispatchShape::DynamicOpen => (Kind::Direct, conf, "call"),
                 };
                 self.add(
                     from.clone(),
@@ -1397,7 +1403,8 @@ impl<'a> Builder<'a> {
                     );
                     // A table's own procedure may take a record operation's call.
                     let facts = self.inp.edges.site_facts.get(&ce.obligation_id());
-                    let own = facts.map_or(&[][..], |f| f.rare().table_procedure.as_slice());
+                    let own = (facts.and_then(|f| f.rare().table_procedure.as_ref()))
+                        .map_or(&[][..], |t| t.routes.as_slice());
                     let read = run
                         || ce.edge.routes.iter().chain(own).all(|r| {
                             r.evidence.kind() != EvidenceKind::Unknown
@@ -2181,6 +2188,7 @@ pub(crate) mod tests {
                 return_type_id: None,
                 abi_overload_collapsed: false,
                 source_overload_aliased: false,
+                returns_vary: false,
                 preproc_context: Box::default(),
                 source_unit: None,
                 abi_params: AbiParams::Missing,

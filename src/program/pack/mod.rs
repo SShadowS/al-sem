@@ -119,7 +119,8 @@ use crate::program::resolve::decl_surface::RoutineMeta;
 /// 41: `RoutineMeta::params_vary` (ENG-1187, an `#if` inside a parameter list).
 /// 42: grammar main 6b5504fc (ENG-1211): the new `PreprocConditionalBaseObject` shifts the
 /// positional kind index.
-pub const PACK_SCHEMA: u32 = 42;
+/// 43: `RoutineNode::returns_vary` (ENG-1243, `#if` copies that return different types).
+pub const PACK_SCHEMA: u32 = 43;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PackedFile {
@@ -604,13 +605,13 @@ mod tests {
         let bytes = encode(&pack).expect("encode");
         assert_eq!(
             blake3::hash(&bytes).to_hex().as_str(),
-            // Schema 42 (ENG-1211; 41, ENG-1187: `26158fc2…`; 40, ENG-1186: `255b9618…`; 39, ENG-1178: `23bd9af5…`; 38, ENG-1177: `ba5d3dde…`; 37, ENG-1034: `05618eff…`;
+            // Schema 43 (ENG-1243; 42, ENG-1211: `d8e7a0e0…`; 41, ENG-1187: `26158fc2…`; 40, ENG-1186: `255b9618…`; 39, ENG-1178: `23bd9af5…`; 38, ENG-1177: `ba5d3dde…`; 37, ENG-1034: `05618eff…`;
             // 36, ENG-1126: `cf9878e8…`; 35, ENG-631: `6515e6ab…`; 34, ENG-828: `7ee4a7d0…`; 33, ENG-652: `4a775d68…`; 32, ENG-618:
             // `d293b00d…`; 31, ENG-625: `96d31180…`; 30, GRM-06: `fb7263c4…`; 29, ENG-592: `0dd09023…`; 28, ENG-595:
             // `d1972cde…`; 27, ENG-593: `2147d6ee…`; 26, ENG-163: `58fdbe1a…`; 25, ENG-167:
             // `5b5f4a8f…`; 24, ENG-152: `207dea50…`; 23, ENG-142: `d2491f2d…`; 22, GRM-05:
             // `0c347209…`).
-            "d8e7a0e05249aafe3282e73434e3f093b0d98f55bd6abb2b0713587df6cc38dd",
+            "6b3da1ceed7241ae9662bb5d647de289ab161808f879c35bede9c17f006ed59e",
             "the pack's serialized form changed: bump PACK_SCHEMA and re-pin"
         );
     }
@@ -625,9 +626,10 @@ mod tests {
     /// Stated precondition: set by assignment, whatever the fixture holds.
     #[test]
     fn pack_round_trips_method_ids() {
-        assert_eq!(PACK_SCHEMA, 42);
+        assert_eq!(PACK_SCHEMA, 43);
         let mut pack = sample_pack();
         pack.files[0].routines[0].abi_method_id = Some(-42);
+        pack.files[0].routines[0].returns_vary = true;
         pack.files[0].routines[0].publisher_isolated = true;
         let meta = &mut pack.files[0].routine_meta[0].1;
         (meta.method_id, meta.try_function) = (Some(-7), true);

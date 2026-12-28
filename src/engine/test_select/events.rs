@@ -117,7 +117,7 @@ pub fn raise_callers(g: &SitedGraph, p: &[NodeIx]) -> BTreeMap<NodeIx, bool> {
                 && g.routine_object(st.from).is_some()
                 && g.flags(st.from) & flag::HUB == 0
                 // As `walk_options`: the hub beside it gives the open raiser.
-                && !g.is_possible_call(s)
+                && !g.has_hub_beside(s)
             {
                 let exact = st.via() != "interface"
                     && st.conf == crate::program::impact_graph::project::Conf::Resolved;

@@ -29,6 +29,8 @@ pub(crate) struct UndecidedCalls<'a> {
     undecided: HashMap<&'a str, Vec<&'a CallEdge>>,
     /// A folded name -> each such call that names it, and each call whose `#if` does, with the caller's row.
     by_name: HashMap<String, Vec<(&'a ModelRoutine, &'a PCallSite)>>,
+    /// ENG-1243: the overloads of each call that may mean one of several.
+    one_of_several: HashSet<&'a str>,
 }
 
 /// The page or report of another app that the call of `e` is made on.
@@ -89,10 +91,15 @@ impl<'a> UndecidedCalls<'a> {
                 }
             }
         }
+        let one_of_several = (model.calls.kept_edges().iter())
+            .flat_map(|e| e.candidates.iter().flatten())
+            .map(String::as_str)
+            .collect();
         Self {
             model,
             undecided,
             by_name,
+            one_of_several,
         }
     }
 
@@ -109,9 +116,9 @@ impl<'a> UndecidedCalls<'a> {
             .filter(move |(from, cs)| self.fits(from, cs, to))
     }
 
-    /// Whether an undecided call may run `to`.
+    /// Whether an undecided call may run `to`, or one that means one of several overloads.
     pub(crate) fn may_call(&self, to: &ModelRoutine) -> bool {
-        self.to(to).next().is_some()
+        self.one_of_several.contains(to.id.as_str()) || self.to(to).next().is_some()
     }
 
     /// Whether the call `cs` in `from`, which names `to`, can be one to it: by the object it can name

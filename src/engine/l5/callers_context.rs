@@ -238,7 +238,7 @@ pub struct PathHop {
     pub file: Option<String>,
     pub line: Option<u32>,
     /// The edge's boundary into the next hop (`sync`, `run`, `event`,
-    /// `trigger`, `lifecycle`, `test`, `open`); `None` for R.
+    /// `trigger`, `lifecycle`, `test`, `open`, `by-build`); `None` for R.
     pub boundary: Option<&'static str>,
     /// The hub kind (§8.1 words) when this hop is a hub: an unresolved
     /// dispatch the graph stands for with one node.
@@ -603,7 +603,7 @@ impl<'a> Index<'a> {
         let n = g.node_count();
         let mut count = vec![0u32; n + 1];
         // ENG-1222: a possible call is no known one; the walk leaves it out too.
-        let known = |i: usize| !g.is_possible_call(i as u32);
+        let known = |i: usize| !g.has_hub_beside(i as u32);
         for (_, s) in g.sites().iter().enumerate().filter(|&(i, _)| known(i)) {
             count[s.from as usize + 1] += 1;
         }
@@ -1292,8 +1292,12 @@ fn past_a_page_trigger(s: WalkState) -> bool {
     s.ext & (PAGE | PAGE_EVENT) == PAGE
 }
 
-fn boundary_str(b: Boundary) -> &'static str {
-    match b {
+/// [`PathHop::boundary`] of a call of which the build chooses the target (ENG-1243).
+const BY_BUILD: &str = "by-build";
+
+fn boundary_str(g: &SitedGraph, site: SiteIx) -> &'static str {
+    match g.sites()[site as usize].boundary {
+        Boundary::Sync if g.is_by_build_call(site) => BY_BUILD,
         Boundary::Sync => "sync",
         Boundary::Run => "run",
         Boundary::Background => "background",
@@ -1737,6 +1741,8 @@ struct Visitor<'a, 'c> {
     blockers: BTreeMap<&'static str, Vec<ProveBlocker>>,
     blocker_keys: HashSet<(&'static str, String)>,
     blocked_counts: BTreeMap<&'static str, usize>,
+    /// ENG-1243: the states reached over a call of which the build chooses the target.
+    by_build: HashSet<WalkState>,
     entries: BTreeMap<&'static str, BTreeSet<NodeIx>>,
     entry_words: BTreeMap<(bool, &'static str), BTreeSet<NodeIx>>,
     uncaught: Option<(Tier, u32, Vec<PathHop>)>,
@@ -2143,6 +2149,7 @@ impl<'a, 'c> Visitor<'a, 'c> {
             blockers: BTreeMap::new(),
             blocker_keys: HashSet::new(),
             blocked_counts: BTreeMap::new(),
+            by_build: HashSet::new(),
             entries: BTreeMap::new(),
             entry_words: BTreeMap::new(),
             uncaught: None,
@@ -2241,7 +2248,7 @@ impl<'a, 'c> Visitor<'a, 'c> {
                         .anchor
                         .map(|a| anchor_place(g, st.from, &a))
                         .map_or((None, None), |(f, l)| (Some(f), Some(l)));
-                    (file, line, Some(boundary_str(st.boundary)), Some(*child))
+                    (file, line, Some(boundary_str(g, *site)), Some(*child))
                 }
                 None => (None, None, None, None),
             };
@@ -2309,7 +2316,7 @@ impl<'a, 'c> Visitor<'a, 'c> {
         let st = &g.sites()[site as usize];
         // The witness's path is open when the state it came from was, or the
         // site itself is (a hub's stand-in edge).
-        let tier = if st.boundary == Boundary::Open {
+        let tier = if st.boundary == Boundary::Open || g.is_by_build_call(site) {
             Tier::OnlyOpen
         } else if g.flags(caller) & flag::LOCAL == 0 {
             from.tier.max(Tier::ThroughDependency)
@@ -2335,7 +2342,7 @@ impl<'a, 'c> Visitor<'a, 'c> {
             stable_id: g.stable_id(caller),
             file: st.anchor.map(|a| anchor_place(g, st.from, &a).0),
             line: st.anchor.map(|a| a.start_line + 1),
-            boundary: Some(boundary_str(st.boundary)),
+            boundary: Some(boundary_str(g, site)),
             hub: crate::engine::l5::routine_rollup::hub_kind_of(g, caller),
         }];
         path.extend(self.path_of(walked));
@@ -4041,7 +4048,7 @@ impl<'a, 'c> Visitor<'a, 'c> {
             let Some(bs) = body_site(r, u, &a) else {
                 continue;
             };
-            if o.boundary == Boundary::Open {
+            if o.boundary == Boundary::Open || g.is_by_build_call(s2) {
                 out.open
                     .push((s2, bs.id().to_string(), anchor_place(g, c, &a)));
             }
@@ -4324,14 +4331,22 @@ impl ConeVisitor for Visitor<'_, '_> {
         self.nodes.insert(s.node);
         if let (Via::Site(site), Some(f)) = (via, from) {
             self.parent.insert(s, (f, site));
+            if self.by_build.contains(&f) || self.cx.g.is_by_build_call(site) {
+                self.by_build.insert(s);
+            }
         }
         let pending = self.q == CallersQuestion::PendingWrites && s.ext & PENDING != 0;
         if s.tier == Tier::OnlyOpen && !pending && !self.past_a_page(s) {
             let d = self.ix.display(self.cx.g, s.node);
+            let over = if self.by_build.contains(&s) {
+                "over a call of which the build decides what it runs"
+            } else {
+                "over a hub"
+            };
             self.block(
                 "only-open",
                 d.clone(),
-                format!("{d} reaches it only over a hub"),
+                format!("{d} reaches it only {over}"),
                 None,
             );
         }
@@ -4828,7 +4843,7 @@ impl Visitor<'_, '_> {
                 // A `TestPage` that is only declared opens nothing.
                 if st.boundary == Boundary::Background
                     || st.via() == "declaredRunnable"
-                    || g.is_possible_call(s)
+                    || g.has_hub_beside(s)
                 {
                     continue;
                 }
@@ -5773,6 +5788,20 @@ fn answer_once<'a>(
             );
         }
     }
+    if v.witness_count == v.open_witness_count {
+        let calls: Vec<(String, Option<(String, u32)>)> = (v.open_witnesses.iter())
+            .flat_map(|w| by_build_hops(&w.path))
+            .map(|h| (h.display.clone(), h.file.clone().zip(h.line)))
+            .collect();
+        for (d, at) in calls {
+            v.block(
+                "unresolved-callsite",
+                format!("{d}~{at:?}"),
+                format!("{d}: which procedure this call runs depends on the build"),
+                at,
+            );
+        }
+    }
     let commit_assumptions = commit_assumptions(&v);
     let witness_count = v.witness_count;
     let mut blocked_by: Vec<ProveBlocker> = v.blockers.into_values().flatten().collect();
@@ -6247,6 +6276,22 @@ fn candidate_hubs(a: &CallersAnswer, cap: usize) -> Vec<String> {
     out
 }
 
+/// ENG-1243: the hops of `path` that leave by a call of which the build chooses the target.
+fn by_build_hops(path: &[PathHop]) -> impl Iterator<Item = &PathHop> {
+    path.iter().filter(|h| h.boundary == Some(BY_BUILD))
+}
+
+/// What the candidates of an answer pass, and what that means: a hub, or (ENG-1243) only calls of
+/// which the build chooses the target.
+fn passed(a: &CallersAnswer) -> (&'static str, &'static str) {
+    let paths = || (a.witnesses.iter()).filter(|w| w.tier == Tier::OnlyOpen);
+    if paths().any(|w| by_build_hops(&w.path).next().is_some()) && candidate_hubs(a, 1).is_empty() {
+        ("an undecided call", "which may run another procedure")
+    } else {
+        ("a hub", "which may lead anywhere")
+    }
+}
+
 /// A witness path's hops, a hub in the §8.1 form with its entering site. A
 /// location prints once (§7.5, F45): the hop that enters a hub does not
 /// print the site the hub's `at` names.
@@ -6502,21 +6547,22 @@ fn may_end(a: &CallersAnswer) -> &'static str {
 /// callers show, and why the answer is still unknown.
 fn plain_reading(a: &CallersAnswer) -> String {
     // What the analyzed callers show when they found witnesses (each only over a hub).
+    let (over, may) = passed(a);
     let found: String = match a.question {
         CallersQuestion::NonInteractive => {
-            "every non-interactive route found passes a hub, which may lead anywhere".into()
+            format!("every non-interactive route found passes {over}, {may}")
         }
         // ENG-382: or after unknown code, which may have ended the transaction.
         CallersQuestion::PendingWrites if a.uncertain_witness_count > 0 => format!(
-            "every pending write found reaches it over a hub or after {}, which may \
+            "every pending write found reaches it over {over} or after {}, which may \
              have ended the transaction",
             may_end(a)
         ),
         CallersQuestion::PendingWrites => {
-            "every pending write found reaches it over a hub, which may lead anywhere".into()
+            format!("every pending write found reaches it over {over}, {may}")
         }
         CallersQuestion::InterceptErrors => {
-            "every interception found reaches it over a hub, which may lead anywhere".into()
+            format!("every interception found reaches it over {over}, {may}")
         }
     };
     let why: Vec<String> = blocker_counts(a)
@@ -6705,14 +6751,16 @@ fn found_among_line(a: &CallersAnswer) -> String {
     let found = if a.uncertain_witness_count > 0 {
         // ENG-382: candidates after unknown code (it may have ended the transaction).
         format!(
-            "none established among {among} ({} over a hub or after {})",
+            "none established among {among} ({} over {} or after {})",
             plural(a.open_witness_count, "candidate", "candidates"),
+            passed(a).0,
             may_end(a)
         )
     } else if a.open_witness_count > 0 {
         format!(
-            "none established among {among} ({} over a hub)",
-            plural(a.open_witness_count, "candidate", "candidates")
+            "none established among {among} ({} over {})",
+            plural(a.open_witness_count, "candidate", "candidates"),
+            passed(a).0
         )
     } else {
         format!("none found among {among}")
@@ -6802,10 +6850,11 @@ pub fn format_human(header: &str, a: &CallersAnswer, detail: bool, hcx: &HumanCx
         // evidence.
         ProveAnswer::Unknown if candidates > a.uncertain_witness_count => {
             let hubs = candidate_hubs(a, 3);
+            let (over, _) = passed(a);
             // ENG-251: the blocker (the hub) leads.
             format!(
-                "  answer:   unknown — blocked by: {} a hub{}; no {} without a hub was established in \
-                 the analyzed graph",
+                "  answer:   unknown — blocked by: {} {over}{}; no {} without {over} was established \
+                 in the analyzed graph",
                 plural(
                     candidates - a.uncertain_witness_count,
                     "candidate passes",
@@ -6928,7 +6977,7 @@ pub fn format_human(header: &str, a: &CallersAnswer, detail: bool, hcx: &HumanCx
         if candidates > 0 {
             let by = entry_words_line(a, true);
             let label = match a.uncertain_witness_count {
-                0 => "candidates over a hub".to_string(),
+                0 => format!("candidates over {}", passed(a).0),
                 u if u == candidates => {
                     format!(
                         "candidates after {} (it may have ended the transaction)",
@@ -6936,8 +6985,9 @@ pub fn format_human(header: &str, a: &CallersAnswer, detail: bool, hcx: &HumanCx
                     )
                 }
                 u => format!(
-                    "candidates ({} over a hub, {u} after {})",
+                    "candidates ({} over {}, {u} after {})",
                     candidates - u,
+                    passed(a).0,
                     may_end(a)
                 ),
             };

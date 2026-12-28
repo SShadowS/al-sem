@@ -726,17 +726,37 @@ impl SitedGraph {
         self.ui_candidate_sites.binary_search(&s).is_ok()
     }
 
-    /// ENG-1222: whether site `s` is a call that isn't decided, into an own procedure it may run
-    /// (`OpenBound::Own`).
+    /// Whether site `s` is a call that isn't decided, into a procedure it may run: what a reader marks.
+    /// Only [`Self::has_hub_beside`] says that a reader may leave it out.
     #[must_use]
     pub fn is_possible_call(&self, s: u32) -> bool {
+        self.has_hub_beside(s) || self.is_by_build_call(s)
+    }
+
+    /// ENG-1222: whether site `s` is such a call into an own procedure (`OpenBound::Own`). The hub of
+    /// the callee's name stands beside it, so a reader may leave it out.
+    #[must_use]
+    pub fn has_hub_beside(&self, s: u32) -> bool {
         self.possible_call_sites.binary_search(&s).is_ok()
     }
 
-    /// Whether the graph has such a call at all.
+    /// ENG-1243: whether site `s` is a call into one of several procedures of which the build chooses.
+    /// It stands alone: who leaves it out loses the caller. It is `Conf::Open`, so to a reader that
+    /// doesn't ask here it is neither lost nor certain.
+    #[must_use]
+    pub fn is_by_build_call(&self, s: u32) -> bool {
+        let site = &self.sites[s as usize];
+        site.conf == super::project::Conf::Open
+            && site.boundary == Boundary::Sync
+            && matches!(site.via(), "call" | "interface")
+            && self.is_routine(site.to)
+    }
+
+    /// Whether the graph has a possible call at all.
     #[must_use]
     pub fn has_possible_calls(&self) -> bool {
         !self.possible_call_sites.is_empty()
+            || (0..self.sites.len() as u32).any(|s| self.is_by_build_call(s))
     }
 
     /// Whether `from` calls `to`, and only by such calls.

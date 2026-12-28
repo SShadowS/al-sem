@@ -80,7 +80,7 @@ use crate::program::node::{AppRef, ObjKey, ObjectNodeId, RoutineNodeId};
 use crate::program::node_extract::{Access, ObjectNode, RoutineNode};
 use crate::program::resolve::arg_dispatch::{
     ArgDispatchInfo, ParamDispatchInfo, candidate_param_infos, candidate_param_infos_abi,
-    interface_binds, pick_candidate_with,
+    candidate_provably_cannot_take, interface_binds, pick_candidate_with,
 };
 use crate::program::resolve::builtins::{catalog_version, global_builtin_id};
 use crate::program::resolve::dataset::ObjectStart;
@@ -988,7 +988,17 @@ fn select_overload(
                 }
             }
 
-            let candidate_routes: Vec<Route> = visible
+            let (shape, condition, candidates) =
+                match overloads_by_build(&visible, args, graph, index, surface) {
+                    Some(some) => (DispatchShape::OverloadByBuild, Condition::SomeBuilds, some),
+                    None => (
+                        DispatchShape::AmbiguousOverload,
+                        Condition::AmbiguousDispatch,
+                        visible,
+                    ),
+                };
+
+            let candidate_routes: Vec<Route> = candidates
                 .iter()
                 .map(|rid| make_routine_route(rid, tier_of(rid), surface, graph))
                 .collect();
@@ -1004,13 +1014,54 @@ fn select_overload(
             let routes = candidate_routes
                 .into_iter()
                 .map(|mut r| {
-                    r.conditions.push(Condition::AmbiguousDispatch);
+                    r.conditions.push(condition);
                     r
                 })
                 .collect();
-            (DispatchShape::AmbiguousOverload, routes)
+            (shape, routes)
         }
     }
+}
+
+/// ENG-1243: the overloads of `visible` that some build may run because the type of an argument
+/// depends on the build: those the other arguments allow. `None` when they don't differ at such an
+/// argument, so that the build doesn't choose.
+fn overloads_by_build<'r>(
+    visible: &[&'r RoutineNodeId],
+    args: &[ArgDispatchInfo],
+    graph: &dyn GraphReads,
+    index: &dyn IndexReads,
+    surface: &dyn SurfaceReads,
+) -> Option<Vec<&'r RoutineNodeId>> {
+    if !args.iter().any(ArgDispatchInfo::varies_by_build) {
+        return None;
+    }
+    // `None`: not known, or of one `#if` arm alone. Such an overload stays, and may differ.
+    let params = |rid: &RoutineNodeId| {
+        let varies = surface.get(rid).is_some_and(|m| m.params_vary);
+        (!varies)
+            .then(|| candidate_param_infos_either(rid, graph, index, surface))
+            .flatten()
+    };
+    let (some, params): (Vec<_>, Vec<_>) = (visible.iter().copied())
+        .map(|rid| (rid, params(rid)))
+        .filter(|(_, p)| {
+            p.as_ref().is_none_or(|p| {
+                !candidate_provably_cannot_take(args, p, &|a, p| {
+                    interface_binds(graph, index, a, p)
+                })
+            })
+        })
+        .unzip();
+    let differ = |i: usize| {
+        params.windows(2).any(|w| match (&w[0], &w[1]) {
+            (Some(a), Some(b)) => a.get(i) != b.get(i),
+            _ => true,
+        })
+    };
+    (args.iter().enumerate())
+        .any(|(i, a)| a.varies_by_build() && differ(i))
+        .then_some(some)
 }
 
 /// Per-candidate parameter metadata lookup for the arg-type pick (Task 2,
@@ -1321,7 +1372,7 @@ fn routine_build_unsure(
 /// Overloads that together cover every build (`#if`/`#else`) leave none without one.
 /// ENG-1178: one that a build hides from the caller ([`hidden_in_some_build`]) is absent there;
 /// which build is not kept, so it never counts as covering any.
-fn may_be_absent(
+pub(crate) fn may_be_absent(
     rids: &[&RoutineNodeId],
     build: &[(String, bool)],
     from: &ObjectNodeId,
@@ -1361,6 +1412,56 @@ fn may_be_absent(
     // where the symbols are the same.
     let together = all_same || rids.iter().all(|r| r.object == rids[0].object);
     !(together && crate::program::build::covers_every_build(&open))
+}
+
+/// ENG-1243: whether what the call of `method_lc` in `from` runs, and so the type it returns, depends
+/// on the build: `routes` hold two readings or say that the build decides, or a table's procedure that
+/// some build of the call lacks or hides ([`may_be_absent`]), where the platform's record method of
+/// that name runs instead.
+pub(crate) fn result_varies_by_build(
+    routes: &[Route],
+    method_lc: &str,
+    build: &[(String, bool)],
+    from: &ObjectNodeId,
+    graph: &dyn GraphReads,
+    index: &dyn IndexReads,
+) -> bool {
+    routes.iter().any(|r| {
+        r.conditions.contains(&Condition::SomeBuilds)
+            || matches!(r.evidence, Evidence::Unknown(UnknownReason::BuildUnsure))
+            || matches!(&r.target, RouteTarget::Routine(rid)
+                if matches!(rid.object.kind, ObjectKind::Table | ObjectKind::TableExtension)
+                    && may_be_absent(&[rid], build, from, graph, index)
+                    && member_builtin_id(MemberCatalogKind::Record, method_lc).is_some())
+    })
+}
+
+/// ENG-1243: the type a call returns although the build decides what it runs ([`result_varies_by_build`]):
+/// each of `routes` is a table's procedure or the platform's record method, and each procedure is
+/// declared with exactly the type the method returns.
+pub(crate) fn same_result_in_every_build(
+    routes: &[Route],
+    method_lc: &str,
+    arity: usize,
+    graph: &dyn GraphReads,
+) -> Option<&'static str> {
+    let platform = crate::program::resolve::framework_returns::record_builtin_return_keyword(
+        method_lc, arity,
+    )?;
+    let same = |r: &Route| match &r.target {
+        RouteTarget::Builtin(_) => true,
+        RouteTarget::Routine(rid) => {
+            matches!(
+                rid.object.kind,
+                ObjectKind::Table | ObjectKind::TableExtension
+            ) && graph
+                .routine(rid)
+                .and_then(|r| r.return_type.as_deref())
+                .is_some_and(|t| al_syntax::eq_fold_identifier(t.trim(), platform))
+        }
+        _ => false,
+    };
+    routes.iter().all(same).then_some(platform)
 }
 
 /// ENG-662: whether a hit's every route is to a routine, and the call's build may have none of
@@ -1916,7 +2017,6 @@ fn resolve_in_extendable_scope(
             args,
             build,
         )
-        .map(|(_, r)| r)
     };
     // ENG-1178: the same where the overload this call selects may be absent, though the extension
     // has another one in every build (alc 18.0.41: `Foo(1)` then runs the base's `Foo(Integer)`).
@@ -1925,7 +2025,7 @@ fn resolve_in_extendable_scope(
         own_extension
             .iter()
             .filter_map(|own| routes_of(own))
-            .flatten()
+            .flat_map(|(_, routes)| routes)
             .any(|r| routes_all_build_unsure(&[r], build, &from_object.id, graph, index))
     };
     // ENG-662: an own extension whose only candidates may be absent would have won with them,
@@ -1947,13 +2047,13 @@ fn resolve_in_extendable_scope(
         if let ([own], [other]) = (unsure.as_slice(), rest.as_slice()) {
             let known = |c: &(ObjectNodeId, TrustTier)| {
                 routes_of(c)
-                    .filter(|r| !r.iter().any(|x| matches!(x.evidence, Evidence::Unknown(_))))
+                    .filter(|(_, r)| !r.iter().any(|x| matches!(x.evidence, Evidence::Unknown(_))))
             };
-            if let (Some(mut a), Some(b)) = (known(own), known(other)) {
+            if let (Some((shape, mut a)), Some((other_shape, b))) = (known(own), known(other)) {
                 a.extend(b);
                 // ENG-707: one of the two binds, by the build.
                 mark_two_readings(&mut a, Condition::SomeBuilds);
-                return TableScopeOutcome::Resolved(DispatchShape::Exact, a);
+                return TableScopeOutcome::Resolved(shape.beside(other_shape), a);
             }
         }
         return TableScopeOutcome::Resolved(
@@ -3207,7 +3307,7 @@ pub(crate) fn resolve_bare_with_args(
         }
     }
     mark_two_readings(&mut all, Condition::SomeBuilds);
-    (DispatchShape::Exact, all)
+    (d.shape.unwrap_or(shape).beside(shape), all)
 }
 
 /// ENG-706: the procedures a bare call's search set aside as maybe absent from the call's build
@@ -3215,7 +3315,16 @@ pub(crate) fn resolve_bare_with_args(
 #[derive(Default)]
 struct Deferral {
     routes: Vec<Route>,
+    /// Of the `routes` together; `None` while there are none.
+    shape: Option<DispatchShape>,
     open: bool,
+}
+
+impl Deferral {
+    fn set_aside(&mut self, (shape, routes): (DispatchShape, Vec<Route>)) {
+        self.shape = Some(self.shape.unwrap_or(shape).beside(shape));
+        self.routes.extend(routes);
+    }
 }
 
 /// ENG-1187: whether an argument's type (`arg_dispatch`'s) is certain: no other declaration of the
@@ -3544,7 +3653,7 @@ fn resolve_bare_body(
         if record && let Some(bid) = member_builtin_id(MemberCatalogKind::Record, name_lc) {
             routes.extend(member_catalog_route(bid).1);
             mark_two_readings(&mut routes, Condition::AmbiguousDispatch);
-            return (DispatchShape::Exact, routes);
+            return (shape.beside(DispatchShape::Exact), routes);
         }
         (shape, routes)
     };
@@ -3567,8 +3676,8 @@ fn resolve_bare_body(
         });
     if by_id || (!record_first && with_state == WithState::NoWithProven) {
         if own_unsure {
-            if let Some((_, routes)) = own_hit.take() {
-                d.routes.extend(routes);
+            if let Some(hit) = own_hit.take() {
+                d.set_aside(hit);
             }
         } else if let Some(hit) = own_hit {
             return beside_platform(record_answers, hit);
@@ -3710,7 +3819,7 @@ fn resolve_bare_body(
                                 index,
                             ) && (own_answers || builtin_answers || later_place_answers(step))
                             {
-                                d.routes.extend(routes);
+                                d.set_aside((shape, routes));
                                 true
                             } else {
                                 if with_decides || is_bare_builtin_or_page_intrinsic(name_lc) {
@@ -3858,8 +3967,8 @@ fn resolve_bare_body(
     // ENG-595: no implicit record took the name, so the own object or its base does.
     // ENG-706: unless it may be absent from the build (set aside, the search goes on).
     if own_unsure {
-        if let Some((_, routes)) = own_hit.take() {
-            d.routes.extend(routes);
+        if let Some(hit) = own_hit.take() {
+            d.set_aside(hit);
         }
     } else if let Some(hit) = own_hit {
         // The record's method was asked above, before the own object.
@@ -5336,8 +5445,8 @@ pub(crate) fn table_procedure_routes(
     surface: &dyn SurfaceReads,
     args: &[ArgDispatchInfo],
     build: &[(String, bool)],
-) -> Option<Vec<Route>> {
-    match resolve_in_table_scope(
+) -> Option<crate::program::resolve::full::TableProcedure> {
+    let (shape, routes) = match resolve_in_table_scope(
         from_object,
         table_id,
         name_lc,
@@ -5348,12 +5457,14 @@ pub(crate) fn table_procedure_routes(
         args,
         build,
     ) {
-        TableScopeOutcome::Resolved(_, routes) => Some(routes),
-        TableScopeOutcome::Ambiguous => {
-            Some(vec![unresolved_route(UnknownReason::OverloadAmbiguous)])
-        }
-        TableScopeOutcome::NotVisible { .. } => None,
-    }
+        TableScopeOutcome::Resolved(shape, routes) => (shape.beside(DispatchShape::Exact), routes),
+        TableScopeOutcome::Ambiguous => (
+            DispatchShape::Exact,
+            vec![unresolved_route(UnknownReason::OverloadAmbiguous)],
+        ),
+        TableScopeOutcome::NotVisible { .. } => return None,
+    };
+    Some(crate::program::resolve::full::TableProcedure { shape, routes })
 }
 
 /// ENG-173: the catalog route of the platform Record method `method_lc`, if it is one.
@@ -5484,13 +5595,26 @@ fn member_dynamic_open_route() -> (DispatchShape, Vec<Route>) {
 /// unwrap of that invariant — `absent` (the `None`-name-absent fallback,
 /// pre-built by each call site with its own tier/reason) is the only other
 /// path.
-fn interface_delegate_route(result: Option<(DispatchShape, Vec<Route>)>, absent: Route) -> Route {
+///
+/// ENG-1243: a set the build chooses from is not dropped: each build runs one of its routes, all
+/// marked [`Condition::SomeBuilds`], and a caller that is certain in no build must still be shown.
+fn interface_delegate_routes(
+    result: Option<(DispatchShape, Vec<Route>)>,
+    absent: Route,
+) -> Vec<Route> {
     match result {
+        Some((DispatchShape::OverloadByBuild, routes)) => routes,
         Some((DispatchShape::AmbiguousOverload, _candidate_routes)) => {
-            unresolved_route(UnknownReason::OverloadAmbiguous)
+            vec![unresolved_route(UnknownReason::OverloadAmbiguous)]
         }
-        Some((_, mut routes)) => routes.pop().unwrap_or(absent),
-        None => absent,
+        Some((
+            DispatchShape::Exact
+            | DispatchShape::Polymorphic
+            | DispatchShape::Multicast
+            | DispatchShape::DynamicOpen,
+            mut routes,
+        )) => vec![routes.pop().unwrap_or(absent)],
+        None => vec![absent],
     }
 }
 
@@ -5952,7 +6076,7 @@ pub(crate) fn resolve_member_with_args(
                     // ENG-707: exactly one of the two binds, by the build; one closed
                     // set, never the object's own overload set.
                     mark_two_readings(&mut routes, Condition::SomeBuilds);
-                    shape = DispatchShape::Exact;
+                    shape = shape.beside(DispatchShape::Exact);
                 }
                 (shape, routes)
             } else {
@@ -6042,7 +6166,7 @@ pub(crate) fn resolve_member_with_args(
                         args,
                         build,
                     ) {
-                        ExtensionBase::Resolved(_, r) => Some(r),
+                        ExtensionBase::Resolved(shape, r) => Some((shape, r)),
                         _ => None,
                     };
                     // A page or report extension's `this` is the page's or report's instance
@@ -6063,11 +6187,11 @@ pub(crate) fn resolve_member_with_args(
                                 .then(|| member_builtin_id(MemberCatalogKind::Record, method_lc))
                                 .flatten()
                         })
-                        .map(|bid| member_catalog_route(bid).1);
+                        .map(member_catalog_route);
                     // A base procedure that may be absent too leaves the platform method as a
                     // third reading (review r1, sol P1 / Opus P2-3).
                     let other = match base {
-                        Some(mut b)
+                        Some((base_shape, mut b))
                             if routes_all_build_unsure(
                                 &b,
                                 build,
@@ -6076,13 +6200,13 @@ pub(crate) fn resolve_member_with_args(
                                 index,
                             ) =>
                         {
-                            b.extend(builtin.into_iter().flatten());
-                            Some(b)
+                            b.extend(builtin.into_iter().flat_map(|(_, r)| r));
+                            Some((base_shape, b))
                         }
                         Some(b) => Some(b),
                         None => builtin,
                     };
-                    if let Some(other) = other {
+                    if let Some((other_shape, other)) = other {
                         if other
                             .iter()
                             .any(|r| matches!(r.evidence, Evidence::Unknown(_)))
@@ -6093,7 +6217,7 @@ pub(crate) fn resolve_member_with_args(
                         routes.extend(other);
                         // ENG-707: one of the two binds, by the build; one closed set.
                         mark_two_readings(&mut routes, Condition::SomeBuilds);
-                        return (DispatchShape::Exact, routes);
+                        return (shape.beside(other_shape), routes);
                     }
                 }
                 (shape, routes)
@@ -6171,7 +6295,7 @@ pub(crate) fn resolve_member_with_args(
                 // fallback carries its tier (reason-split Task 2). A nested
                 // `AmbiguousOverload` result collapses to a single route,
                 // never extends this Polymorphic edge — see
-                // `interface_delegate_route`'s doc (Task 4 round-1 addendum,
+                // `interface_delegate_routes`'s doc (Task 4 round-1 addendum,
                 // interface nesting OUT OF SCOPE).
                 let result = resolve_in_object(
                     impl_id,
@@ -6185,7 +6309,7 @@ pub(crate) fn resolve_member_with_args(
                     args,
                     build,
                 );
-                routes.push(interface_delegate_route(
+                routes.extend(interface_delegate_routes(
                     result,
                     unresolved_route_with_tier(UnknownReason::MemberNotFound, impl_tier),
                 ));
@@ -7978,6 +8102,7 @@ pageextension 52911 "ExtA" extends BasePage
             return_type_id: None,
             abi_overload_collapsed: false,
             source_overload_aliased: false,
+            returns_vary: false,
             preproc_context: Box::default(),
             source_unit: None,
             abi_params: AbiParams::Missing,
@@ -8179,6 +8304,7 @@ pageextension 52911 "ExtA" extends BasePage
             return_type_id: Some(("Dep Http Content".into(), 60101)),
             abi_overload_collapsed: collapsed,
             source_overload_aliased: false,
+            returns_vary: false,
             preproc_context: Box::default(),
             source_unit: None,
             abi_params: AbiParams::Missing,
@@ -8399,6 +8525,7 @@ pageextension 52911 "ExtA" extends BasePage
                 return_type_id: None,
                 abi_overload_collapsed: false,
                 source_overload_aliased: false,
+                returns_vary: false,
                 preproc_context: Box::default(),
                 source_unit: None,
                 abi_params,
@@ -8561,6 +8688,7 @@ codeunit 50611 "MixedCU"
             return_type_id: None,
             abi_overload_collapsed: false,
             source_overload_aliased: false,
+            returns_vary: false,
             preproc_context: Box::default(),
             source_unit: None,
             abi_params: AbiParams::Complete(vec![AbiParamRetained {
@@ -8653,6 +8781,7 @@ codeunit 50612 "MixedCU2"
             return_type_id: None,
             abi_overload_collapsed: false,
             source_overload_aliased: false,
+            returns_vary: false,
             preproc_context: Box::default(),
             source_unit: None,
             abi_params: AbiParams::Missing,
@@ -8823,6 +8952,7 @@ codeunit 50612 "MixedCU2"
             return_type_id: None,
             abi_overload_collapsed: collapsed,
             source_overload_aliased: false,
+            returns_vary: false,
             preproc_context: Box::default(),
             source_unit: None,
             abi_params: AbiParams::Missing,
@@ -9054,6 +9184,7 @@ codeunit 50612 "MixedCU2"
             return_type_id: None,
             abi_overload_collapsed: collapsed,
             source_overload_aliased: false,
+            returns_vary: false,
             preproc_context: Box::default(),
             source_unit: None,
             abi_params: AbiParams::Missing,
@@ -9249,6 +9380,7 @@ codeunit 50612 "MixedCU2"
             return_type_id: None,
             abi_overload_collapsed: false,
             source_overload_aliased: false,
+            returns_vary: false,
             preproc_context: Box::default(),
             source_unit: None,
             abi_params: AbiParams::Missing,
@@ -9290,6 +9422,7 @@ codeunit 50612 "MixedCU2"
             return_type_id: None,
             abi_overload_collapsed: collapsed,
             source_overload_aliased: false,
+            returns_vary: false,
             preproc_context: Box::default(),
             source_unit: None,
             abi_params: AbiParams::Missing,
@@ -14526,6 +14659,7 @@ codeunit 50000 "Caller"
             return_type_id: None,
             abi_overload_collapsed: false,
             source_overload_aliased: false,
+            returns_vary: false,
             preproc_context: Box::default(),
             source_unit: None,
             abi_params: AbiParams::Missing,
@@ -14558,6 +14692,7 @@ codeunit 50000 "Caller"
             return_type_id: None,
             abi_overload_collapsed: false,
             source_overload_aliased: false,
+            returns_vary: false,
             preproc_context: Box::default(),
             source_unit: None,
             abi_params: AbiParams::Missing,
@@ -16845,6 +16980,7 @@ codeunit 53971 "OverloadNCaller"
                 return_type_id: None,
                 abi_overload_collapsed: false,
                 source_overload_aliased: false,
+                returns_vary: false,
                 preproc_context: Box::default(),
                 source_unit: None,
                 abi_params: AbiParams::Missing,
@@ -17261,6 +17397,7 @@ codeunit 53975 "Overload3Caller"
                 return_type_id: None,
                 abi_overload_collapsed: true,
                 source_overload_aliased: false,
+                returns_vary: false,
                 preproc_context: Box::default(),
                 source_unit: None,
                 abi_params: AbiParams::Missing,
@@ -17291,6 +17428,7 @@ codeunit 53975 "Overload3Caller"
                 return_type_id: None,
                 abi_overload_collapsed: false,
                 source_overload_aliased: false,
+                returns_vary: false,
                 preproc_context: Box::default(),
                 source_unit: None,
                 abi_params: AbiParams::Missing,
@@ -17500,6 +17638,7 @@ codeunit 60152 "AliasTarget"
                 return_type_id: None,
                 abi_overload_collapsed: false,
                 source_overload_aliased: true,
+                returns_vary: false,
                 preproc_context: Box::default(),
                 source_unit: None,
                 abi_params: AbiParams::Missing,
@@ -17523,6 +17662,7 @@ codeunit 60152 "AliasTarget"
                 return_type_id: None,
                 abi_overload_collapsed: false,
                 source_overload_aliased: true,
+                returns_vary: false,
                 preproc_context: Box::default(),
                 source_unit: None,
                 abi_params: AbiParams::Missing,

@@ -142,7 +142,9 @@ use crate::program::model::workspace::{Model, ModelRoutine};
 /// its other target, so a routine's effects may grow and its coverage may become partial.
 /// 41 (ENG-1186): an extension that extends another object in each build is there for each of them,
 /// and its own code's coverage is partial, so a routine's effects may grow or shrink.
-pub const SUMMARY_SCHEMA: u32 = 41;
+/// 42 (ENG-1243): an argument whose type depends on the build leaves each overload a possible
+/// target, so a routine's effects may shrink and its coverage may become partial.
+pub const SUMMARY_SCHEMA: u32 = 42;
 
 /// One own site of a key.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
