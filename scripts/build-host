@@ -13,8 +13,8 @@
 # files included, ignored ones not) goes to server1 as one commit, pushed over ssh
 # to a bare repo there (refs/build/<run>/<sha>, the run's own, deleted once checked out; never GitHub).
 # There, one worktree per lane (~/work/wt/<lane>, its target/ kept between runs,
-# so builds stay warm) is moved to that commit, and the grammar the tree's
-# CACHE_VERSION_GRAMMAR stamp names (`cdo-speed --revision-grammar`, pushed from the
+# so builds stay warm) is moved to that commit, and the grammar the tree
+# names in tree-sitter-al.commit (`cdo-speed --revision-grammar`, pushed from the
 # lane's grammar clone) is checked out at ~/work/grammar-wt/<commit>. The command
 # runs in the lane's worktree with TREE_SITTER_AL_PATH at that grammar, cargo, rustc
 # and the tests capped to cores 0-7 (`taskset`, CARGO_BUILD_JOBS, NEXTEST_TEST_THREADS,

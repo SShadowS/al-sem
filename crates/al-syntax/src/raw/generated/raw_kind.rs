@@ -291,6 +291,7 @@ pub enum RawKind {
     PreprocConditionalArguments,
     PreprocConditionalArrayDimensions,
     PreprocConditionalAttributeArgs,
+    PreprocConditionalBaseClause,
     PreprocConditionalBaseObject,
     PreprocConditionalCaptionSubfields,
     PreprocConditionalCase,
@@ -317,6 +318,8 @@ pub enum RawKind {
     PreprocConditionalMoveElements,
     PreprocConditionalNamespacePairs,
     PreprocConditionalObject,
+    PreprocConditionalObjectIdName,
+    PreprocConditionalObjectName,
     PreprocConditionalOperand,
     PreprocConditionalOptionMembers,
     PreprocConditionalOrderByFields,
@@ -831,6 +834,7 @@ impl RawKind {
                 Some(RawKind::PreprocConditionalArrayDimensions)
             }
             "preproc_conditional_attribute_args" => Some(RawKind::PreprocConditionalAttributeArgs),
+            "preproc_conditional_base_clause" => Some(RawKind::PreprocConditionalBaseClause),
             "preproc_conditional_base_object" => Some(RawKind::PreprocConditionalBaseObject),
             "preproc_conditional_caption_subfields" => {
                 Some(RawKind::PreprocConditionalCaptionSubfields)
@@ -867,6 +871,8 @@ impl RawKind {
                 Some(RawKind::PreprocConditionalNamespacePairs)
             }
             "preproc_conditional_object" => Some(RawKind::PreprocConditionalObject),
+            "preproc_conditional_object_id_name" => Some(RawKind::PreprocConditionalObjectIdName),
+            "preproc_conditional_object_name" => Some(RawKind::PreprocConditionalObjectName),
             "preproc_conditional_operand" => Some(RawKind::PreprocConditionalOperand),
             "preproc_conditional_option_members" => Some(RawKind::PreprocConditionalOptionMembers),
             "preproc_conditional_order_by_fields" => Some(RawKind::PreprocConditionalOrderByFields),
@@ -1404,6 +1410,7 @@ impl RawKind {
             RawKind::PreprocConditionalArguments => "preproc_conditional_arguments",
             RawKind::PreprocConditionalArrayDimensions => "preproc_conditional_array_dimensions",
             RawKind::PreprocConditionalAttributeArgs => "preproc_conditional_attribute_args",
+            RawKind::PreprocConditionalBaseClause => "preproc_conditional_base_clause",
             RawKind::PreprocConditionalBaseObject => "preproc_conditional_base_object",
             RawKind::PreprocConditionalCaptionSubfields => "preproc_conditional_caption_subfields",
             RawKind::PreprocConditionalCase => "preproc_conditional_case",
@@ -1430,6 +1437,8 @@ impl RawKind {
             RawKind::PreprocConditionalMoveElements => "preproc_conditional_move_elements",
             RawKind::PreprocConditionalNamespacePairs => "preproc_conditional_namespace_pairs",
             RawKind::PreprocConditionalObject => "preproc_conditional_object",
+            RawKind::PreprocConditionalObjectIdName => "preproc_conditional_object_id_name",
+            RawKind::PreprocConditionalObjectName => "preproc_conditional_object_name",
             RawKind::PreprocConditionalOperand => "preproc_conditional_operand",
             RawKind::PreprocConditionalOptionMembers => "preproc_conditional_option_members",
             RawKind::PreprocConditionalOrderByFields => "preproc_conditional_order_by_fields",
@@ -1947,6 +1956,7 @@ impl RawKind {
         RawKind::PreprocConditionalArguments,
         RawKind::PreprocConditionalArrayDimensions,
         RawKind::PreprocConditionalAttributeArgs,
+        RawKind::PreprocConditionalBaseClause,
         RawKind::PreprocConditionalBaseObject,
         RawKind::PreprocConditionalCaptionSubfields,
         RawKind::PreprocConditionalCase,
@@ -1973,6 +1983,8 @@ impl RawKind {
         RawKind::PreprocConditionalMoveElements,
         RawKind::PreprocConditionalNamespacePairs,
         RawKind::PreprocConditionalObject,
+        RawKind::PreprocConditionalObjectIdName,
+        RawKind::PreprocConditionalObjectName,
         RawKind::PreprocConditionalOperand,
         RawKind::PreprocConditionalOptionMembers,
         RawKind::PreprocConditionalOrderByFields,
@@ -2193,7 +2205,7 @@ impl RawKind {
 /// `build.rs` asserts the checked-in grammar matches, so a silent grammar swap
 /// fails the build.
 pub const GRAMMAR_NODE_TYPES_HASH: &str =
-    "7033a416bcd2b32079f06b04158b3caa6065054fe53a17fbc03fdbd71b1f0dd6";
+    "f7ac4fad2359ea45878dcead680780aa0796feb9c215f04fbc18aee31047d968";
 
 /// Count of NAMED kinds (excludes `Error`). Sanity anchor for the coverage test.
-pub const NAMED_KIND_COUNT: usize = 520;
+pub const NAMED_KIND_COUNT: usize = 523;

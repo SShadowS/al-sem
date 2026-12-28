@@ -324,11 +324,17 @@ pub fn format_selector_errors_human(diags: &[FingerprintQueryDiagnostic]) -> Str
     let mut out = String::new();
     for d in diags {
         match d {
-            FingerprintQueryDiagnostic::SelectorUnresolved { selector } => {
+            FingerprintQueryDiagnostic::SelectorUnresolved {
+                selector,
+                not_read_whole,
+            } => {
                 // triedForms join — the SELECTOR_FORMS list (fingerprint-query.ts:132).
                 out.push_str(&format!(
                     "error: --routine '{selector}' did not match any routine (tried: stable-routine-id, full-display, two-segment, one-segment, object-qualified)\n"
                 ));
+                if let Some(why) = not_read_whole {
+                    out.push_str(&format!("  {why}\n"));
+                }
             }
             FingerprintQueryDiagnostic::SelectorAmbiguous {
                 selector,
@@ -842,10 +848,15 @@ fn resolve_selectors(cx: &ResolveCx<'_>, opts: &FingerprintOptions) -> SelectorR
     let model = cx.model();
     let idx = build_selector_indexes(cx.ids(), primary_guid_of(model));
     let owners = OwnerIndex::build(model);
-    resolve_routine_selectors(&opts.routine_selectors, &idx, &owners).map_err(|diags| {
+    resolve_routine_selectors(&opts.routine_selectors, &idx, &owners).map_err(|mut diags| {
         let mut declared = std::collections::HashMap::new();
-        for d in &diags {
-            if let FingerprintQueryDiagnostic::SelectorUnresolved { selector } = d {
+        for d in &mut diags {
+            if let FingerprintQueryDiagnostic::SelectorUnresolved {
+                selector,
+                not_read_whole,
+            } = d
+            {
+                *not_read_whole = model.events.graph.lost_code.may_hold_the_name();
                 let lines = crate::engine::l5::selector_index::owner_check_candidates(
                     selector,
                     &idx,
@@ -998,7 +1009,7 @@ fn emit_query(
             let mut msg = String::new();
             for d in selector_errors {
                 msg.push_str(&format_selector_errors_human(std::slice::from_ref(d)));
-                if let FingerprintQueryDiagnostic::SelectorUnresolved { selector } = d {
+                if let FingerprintQueryDiagnostic::SelectorUnresolved { selector, .. } = d {
                     let declared = declared_owners(selector);
                     if !declared.is_empty() {
                         msg.push_str(&format!(

@@ -198,6 +198,11 @@ pub fn diff_with<T>(
     findings.extend(passes::diff_events(&indexes));
     findings.extend(passes::diff_capabilities(&indexes));
     findings.extend(passes::diff_permissions(&indexes));
+    diagnostics.extend(passes::take_not_comparable(
+        &mut findings,
+        &indexes,
+        [old_snap, new_snap],
+    ));
 
     let (policy_findings, policy_diags) =
         policy::apply_coverage_policy(findings, &indexes, opts.coverage_policy);

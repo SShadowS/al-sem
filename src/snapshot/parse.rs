@@ -76,6 +76,8 @@ pub struct RecoveredFile {
     pub lost: bool,
     /// [`al_syntax::ir::Recovery::anywhere`].
     pub anywhere: bool,
+    /// [`al_syntax::ir::Recovery::cut_header`].
+    pub cut_header: Option<u32>,
 }
 
 impl RecoveredFile {
@@ -86,6 +88,7 @@ impl RecoveredFile {
             line: r.line,
             lost: r.lost,
             anywhere: r.anywhere,
+            cut_header: r.cut_header,
         }
     }
 }
@@ -127,8 +130,8 @@ pub fn name_recovered(files: &[RecoveredFile]) -> Option<String> {
 #[must_use]
 pub fn lost_code_reason(files: &str) -> String {
     format!(
-        "parse errors at {files}: some code there could not be read, so answers that depend on \
-         it are not definite until the file parses without errors"
+        "source not read whole at {files} (a parse error, or a declaration cut by `#if`): answers \
+         that depend on the rest of it are not definite"
     )
 }
 

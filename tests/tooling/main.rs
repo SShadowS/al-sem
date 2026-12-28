@@ -150,6 +150,8 @@ mod gate_scripts;
 // bash, flock-free; libc::kill for its TERM test.
 #[cfg(unix)]
 mod gh_gate;
+mod grammar_cmd;
+mod grammar_commit;
 #[cfg(target_os = "linux")]
 mod instr_count;
 #[cfg(target_os = "linux")]

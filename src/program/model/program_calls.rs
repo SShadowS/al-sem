@@ -876,6 +876,16 @@ fn attach_program_calls_with(
     ));
     let (meta, body) = program.into_parts();
     body.release();
+    let mut workspace_diagnostics =
+        crate::engine::gate::workspace_diagnostics::compute_workspace_diagnostics(
+            &meta.inputs,
+            Some(&meta.coverage.files_without_object),
+        );
+    // ENG-1237: silence about such an object is not "nothing found".
+    workspace_diagnostics.extend(
+        (events.graph.lost_code.cut_headers(None).iter())
+            .map(|at| crate::engine::gate::workspace_diagnostics::cut_header(at)),
+    );
     // #160 §4.1.4: everything retained from here on is post-attach.
     pt::mark_phase_start("post_attach");
     let mut resolved = crate::program::model::workspace::Model {
@@ -884,11 +894,7 @@ fn attach_program_calls_with(
         primary_app: rows.primary_app,
         infra_diagnostics: rows.infra_diagnostics,
         roots_config_gaps: rows.roots_config_gaps,
-        workspace_diagnostics:
-            crate::engine::gate::workspace_diagnostics::compute_workspace_diagnostics(
-                &meta.inputs,
-                Some(&meta.coverage.files_without_object),
-            ),
+        workspace_diagnostics,
         dependency_diagnostics: meta.coverage.dependency_diagnostics(),
         dependency_package_not_loaded: meta.coverage.a_package_not_loaded(),
         friended_apps,

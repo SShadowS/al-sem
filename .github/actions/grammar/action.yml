@@ -1,0 +1,41 @@
+name: The grammar this tree names
+description: >-
+  Checks SShadowS/tree-sitter-al out into tree-sitter-al/ at the commit in the file tree-sitter-al.commit
+  of the tree checked out in the workspace (TLS-512). Never at a branch.
+
+inputs:
+  expected:
+    description: a commit the caller names too; when given, another one than the file's fails
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    - name: Read tree-sitter-al.commit
+      id: file
+      shell: bash
+      env:
+        EXPECTED: ${{ inputs.expected }}
+      run: |
+        [[ -f tree-sitter-al.commit ]] || { echo "::error::this commit names no grammar (no tree-sitter-al.commit)"; exit 1; }
+        commit=$(tr -d '\r' < tree-sitter-al.commit)
+        [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::tree-sitter-al.commit does not hold one commit of 40 hex digits"; exit 1; }
+        [[ -z "$EXPECTED" || "$EXPECTED" == "$commit" ]] \
+          || { echo "::error::asked for grammar $EXPECTED, but tree-sitter-al.commit names $commit"; exit 1; }
+        echo "commit=$commit" >> "$GITHUB_OUTPUT"
+
+    - name: Checkout tree-sitter-al
+      uses: actions/checkout@v4
+      with:
+        repository: SShadowS/tree-sitter-al
+        path: tree-sitter-al
+        ref: ${{ steps.file.outputs.commit }}
+        persist-credentials: false
+
+    # Read again, not from the step above: with an empty `ref:` the checkout takes `main` without a word.
+    - name: The grammar is that commit
+      shell: bash
+      run: |
+        want=$(tr -d '\r' < tree-sitter-al.commit)
+        got=$(git -C tree-sitter-al rev-parse HEAD)
+        [[ -n "$want" && "$got" == "$want" ]] || { echo "::error::tree-sitter-al is at $got, not at '$want'"; exit 1; }

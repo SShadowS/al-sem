@@ -360,15 +360,26 @@ hidden_flags() {
     done
 }
 
-# Effective grammar dir: TREE_SITTER_AL_PATH if set (CI always sets it; a
-# worktree session usually points it at the main checkout's copy), else the
-# repo-root clone default — mirrors `build.rs`'s own fallback exactly.
+# Effective grammar dir, in al-syntax's build script's order: TREE_SITTER_AL_PATH if set
+# (CI always sets it), else the checkout's own tree-sitter-al/. ⟨TLS-512⟩ When that one is
+# not at the commit tree-sitter-al.commit names, the folder this repository's worktrees share
+# for that commit, if there is one. Nothing here checks that the folder is at that commit: the
+# build compares its node-types.json, and a gate's receipt names the commit it tested.
+# (cdo-gate's `pass_grammar_dir` looks the same way.)
 grammar_dir() {
     if [ -n "${TREE_SITTER_AL_PATH:-}" ]; then
         printf '%s' "$TREE_SITTER_AL_PATH"
-    else
-        printf '%s' "$(git rev-parse --show-toplevel)/tree-sitter-al"
+        return
     fi
+    local top dir pin shared
+    top="$(git rev-parse --show-toplevel)"
+    dir="$top/tree-sitter-al"
+    if pin="$(tr -d '\r\n' 2>/dev/null <"$top/tree-sitter-al.commit")" && [ -n "$pin" ] \
+        && [ "$(git -C "$dir" rev-parse HEAD 2>/dev/null)" != "$pin" ]; then
+        shared="$(git rev-parse --path-format=absolute --git-common-dir)/grammar/$pin"
+        [ ! -d "$shared" ] || dir="$shared"
+    fi
+    printf '%s' "$dir"
 }
 
 # Steps that compile against the grammar call this first so a missing
@@ -378,11 +389,13 @@ require_grammar() {
     dir="$(grammar_dir)"
     if [ ! -f "$dir/src/node-types.json" ]; then
         echo "ci-steps: no tree-sitter-al grammar checkout at $dir/src/node-types.json" >&2
-        echo "  Set TREE_SITTER_AL_PATH to an already-checked-out tree-sitter-al/ (e.g. the" >&2
-        echo "  main checkout's), or clone it at the repo root:" >&2
-        echo "  git clone https://github.com/SShadowS/tree-sitter-al. See CLAUDE.md Prerequisites." >&2
+        echo "  Set TREE_SITTER_AL_PATH to a checkout of the commit in tree-sitter-al.commit, or" >&2
+        echo "  clone it at the repo root: git clone https://github.com/SShadowS/tree-sitter-al" >&2
+        echo "  && git -C tree-sitter-al checkout --detach \"\$(cat tree-sitter-al.commit)\"" >&2
         return 1
     fi
+    # ⟨TLS-512⟩ The build does not look in the worktrees' shared folder: told by the variable.
+    [ "$dir" = "$(git rev-parse --show-toplevel)/tree-sitter-al" ] || export TREE_SITTER_AL_PATH="$dir"
 }
 
 # No silent fallback to `cargo test`: local and CI must run the same runner.

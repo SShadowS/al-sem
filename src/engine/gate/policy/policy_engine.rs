@@ -20,7 +20,9 @@ use crate::engine::gate::policy::predicate_evaluator::{
 use crate::engine::gate::policy::predicate_fields::{
     FieldEvalContext, FieldIndexes, RuleFact, WriteFact,
 };
-use crate::engine::l4::capability_cone::{CapabilityFact, configured_fact_test};
+use crate::engine::l4::capability_cone::{
+    CapabilityFact, capability_via_for_edge_kind, configured_fact_test,
+};
 use crate::engine::l4::combined_graph::TypedEdge;
 use crate::engine::l4::inherited_facts::{FactRef, InheritedFacts, InheritedSlice};
 use crate::engine::l5::detectors::d65::{RuleKey, applied, surely_without, table_key};
@@ -162,6 +164,8 @@ pub struct PolicyModel<'a> {
     by_build: HashMap<&'a str, HashSet<&'a str>>,
     /// What such an overload does itself, as its caller has it: inherited.
     done_by_build: HashMap<&'a str, Vec<CapabilityFact>>,
+    /// A routine's steps towards such an overload: where each goes, and its `capability.via`.
+    steps_by_build: HashMap<&'a str, Vec<(&'a str, &'static str)>>,
 }
 
 /// One writer of one field, as a pin reads it: the field's names, the
@@ -258,6 +262,7 @@ impl<'a> PolicyModel<'a> {
             pins: None,
             by_build: HashMap::new(),
             done_by_build: HashMap::new(),
+            steps_by_build: HashMap::new(),
         }
     }
 
@@ -281,15 +286,27 @@ impl<'a> PolicyModel<'a> {
                 let facts = self.summaries.get(id)?.capability_facts_direct.iter();
                 let inherited = facts.map(|f| CapabilityFact {
                     provenance: "inherited",
-                    via: "call",
                     ..f.clone()
                 });
                 Some((id, inherited.collect()))
             })
             .collect();
+        let mut steps_by_build: HashMap<&str, Vec<(&str, &'static str)>> = HashMap::new();
+        for (from, ids) in &chosen {
+            let via = "call";
+            let steps = steps_by_build.entry(*from).or_default();
+            steps.extend(ids.iter().map(|&id| (id, via)));
+        }
+        for e in cone {
+            if let Some(to) = e.to.as_deref().filter(|to| by_build.contains_key(to)) {
+                let via = capability_via_for_edge_kind(&e.kind);
+                steps_by_build.entry(&e.from).or_default().push((to, via));
+            }
+        }
         PolicyModel {
             by_build,
             done_by_build,
+            steps_by_build,
             ..self
         }
     }
@@ -317,17 +334,26 @@ impl<'a> PolicyModel<'a> {
         if rule.facts.as_deref() == Some("direct") {
             return false;
         }
+        let runs = |r: &str, id: &str| self.by_build.get(r).is_some_and(|ids| ids.contains(id));
+        let steps = self.steps_by_build.get(routine.id.as_str());
         (self.by_build.get(routine.id.as_str()).into_iter().flatten()).any(|&id| {
+            // The overload's own rows say how the overload gets there, not how `routine` does.
+            let vias: BTreeSet<&'static str> = (steps.into_iter().flatten())
+                .filter(|&&(to, _)| to == id || runs(to, id))
+                .map(|&(_, via)| via)
+                .collect();
             let done = self.done_by_build.get(id).into_iter().flatten();
             let raw = self.raw_of(id);
             let arms = raw.and_then(|_| self.raw.code_and_arms().arms.get(id));
             let inherited = raw.into_iter().chain(arms).flat_map(|s| s.iter());
             (done.map(FactRef::Direct))
                 .chain(inherited.map(FactRef::Inherited))
-                .any(|fact| {
+                .flat_map(|fact| vias.iter().map(move |&via| (fact, via)))
+                .any(|(fact, via)| {
                     let ctx = FieldEvalContext {
                         routine,
                         fact: Some(fact),
+                        via: Some(via),
                         write: None,
                         rule: None,
                         indexes: &self.field_indexes,
@@ -385,6 +411,7 @@ fn rule_applies(rule: &Rule, routine: &ModelRoutine, indexes: &FieldIndexes<'_>)
     let ctx = FieldEvalContext {
         routine,
         fact: None,
+        via: None,
         write: None,
         rule: None,
         indexes,
@@ -475,6 +502,7 @@ pub fn run_policy_engine(model: &PolicyModel, policy: &PolicyDoc) -> RunOutput {
             routines_passed: 0,
             findings_emitted: 0,
             errors: None,
+            not_judged: Vec::new(),
         };
         let coverage_gate = pick_coverage(rule, policy);
         let unknown_policy = pick_unknown(rule, policy);
@@ -545,6 +573,7 @@ pub fn run_policy_engine(model: &PolicyModel, policy: &PolicyDoc) -> RunOutput {
                 let ctx = FieldEvalContext {
                     routine,
                     fact: Some(fact),
+                    via: None,
                     write: None,
                     rule: None,
                     indexes: &model.field_indexes,
@@ -630,6 +659,7 @@ fn run_pin(
         let base = FieldEvalContext {
             routine,
             fact: None,
+            via: None,
             write: None,
             rule: None,
             indexes: &model.field_indexes,

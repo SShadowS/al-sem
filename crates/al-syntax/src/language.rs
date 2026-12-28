@@ -7,9 +7,16 @@ unsafe extern "C" {
     fn tree_sitter_al() -> Language;
 }
 
-/// The grammar checkout's commit at build time (`unknown` if none), for diagnosis only
-/// (ENG-110's IR cache entry header).
+/// The commit of the grammar this crate was built with, 40 hex digits: the one in the
+/// repository's `tree-sitter-al.commit` (`build.rs` builds no other).
 pub const GRAMMAR_COMMIT: &str = env!("AL_SYNTAX_GRAMMAR_COMMIT");
+
+/// The grammar's name in a cache key.
+pub const GRAMMAR_TAG: &str = concat!(
+    "tree-sitter-al-",
+    env!("AL_SYNTAX_GRAMMAR_COMMIT"),
+    "-native"
+);
 
 /// Get the tree-sitter AL language.
 ///

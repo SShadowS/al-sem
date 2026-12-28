@@ -15,12 +15,12 @@ on:
       - '**.md'
   # TLS-228: `scripts/land --gh-ci` dispatches this on its pushed landing/* branch
   # (a dispatch has no paths filter, so a docs-only landing gets a run too) and
-  # pins the grammar to the commit its local gates build with.
+  # names the grammar commit its local gates build with, which must be the file's.
   workflow_dispatch:
     inputs:
       grammar_ref:
-        description: tree-sitter-al commit to build against
-        default: main
+        description: the grammar commit the dispatcher builds with; another one than tree-sitter-al.commit's fails
+        default: ''
       land_id:
         description: scripts/land's run id; names the run, so land knows it as its own
         default: ''
@@ -51,13 +51,10 @@ jobs:
       - name: Checkout al-call-hierarchy
         uses: actions/checkout@v4
 
-      - name: Checkout tree-sitter-al
-        uses: actions/checkout@v4
+      - name: Checkout tree-sitter-al at tree-sitter-al.commit
+        uses: ./.github/actions/grammar
         with:
-          repository: SShadowS/tree-sitter-al
-          path: tree-sitter-al
-          # TLS-228: a landing's dispatch pins the commit; push and PR runs use main.
-          ref: ${{ inputs.grammar_ref || 'main' }}
+          expected: ${{ inputs.grammar_ref }}
 
       - name: Install Rust
         # `@stable` installs a base stable + rustfmt/clippy; the actual version every
@@ -122,12 +119,10 @@ jobs:
       - name: Checkout al-call-hierarchy
         uses: actions/checkout@v4
 
-      - name: Checkout tree-sitter-al
-        uses: actions/checkout@v4
+      - name: Checkout tree-sitter-al at tree-sitter-al.commit
+        uses: ./.github/actions/grammar
         with:
-          repository: SShadowS/tree-sitter-al
-          path: tree-sitter-al
-          ref: ${{ inputs.grammar_ref || 'main' }}
+          expected: ${{ inputs.grammar_ref }}
 
       - name: Install Rust
         # Version pinned by rust-toolchain.toml; see the `lint` job.
@@ -162,7 +157,7 @@ jobs:
   suite:
     uses: ./.github/workflows/suite.yml
     with:
-      grammar_ref: ${{ inputs.grammar_ref || 'main' }}
+      grammar_ref: ${{ inputs.grammar_ref }}
 
   # TLS-228, TLS-375: the job land requires. It succeeds only when every job it
   # needs succeeded (the suite's own join checks the parts ran exactly the listed
@@ -195,13 +190,10 @@ jobs:
       - name: Checkout al-call-hierarchy
         uses: actions/checkout@v4
 
-      - name: Checkout tree-sitter-al
-        uses: actions/checkout@v4
+      - name: Checkout tree-sitter-al at tree-sitter-al.commit
+        uses: ./.github/actions/grammar
         with:
-          repository: SShadowS/tree-sitter-al
-          path: tree-sitter-al
-          # TLS-228: a landing's dispatch pins the commit; push and PR runs use main.
-          ref: ${{ inputs.grammar_ref || 'main' }}
+          expected: ${{ inputs.grammar_ref }}
 
       - name: Install Rust
         # Version pinned by rust-toolchain.toml; see the `lint` job.
@@ -237,12 +229,10 @@ jobs:
       - name: Checkout al-call-hierarchy
         uses: actions/checkout@v4
 
-      - name: Checkout tree-sitter-al
-        uses: actions/checkout@v4
+      - name: Checkout tree-sitter-al at tree-sitter-al.commit
+        uses: ./.github/actions/grammar
         with:
-          repository: SShadowS/tree-sitter-al
-          path: tree-sitter-al
-          ref: ${{ inputs.grammar_ref || 'main' }}
+          expected: ${{ inputs.grammar_ref }}
 
       - name: Install Rust
         # Version pinned by rust-toolchain.toml; see the `lint` job.

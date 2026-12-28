@@ -105,6 +105,8 @@ pub struct FieldEvalContext<'a> {
     /// The fact under evaluation, direct or inherited, borrowed (an inherited
     /// fact is read through its accessors, never materialized).
     pub fact: Option<FactRef<'a>>,
+    /// ENG-1243: the first step on the way to `fact`, where `fact` is another routine's row.
+    pub via: Option<&'static str>,
     pub write: Option<WriteFact<'a>>,
     pub rule: Option<RuleFact<'a>>,
     pub indexes: &'a FieldIndexes<'a>,
@@ -465,7 +467,7 @@ pub fn evaluate_field(def: &PredicateFieldDef, ctx: &FieldEvalContext) -> FieldV
             None => FieldValue::Unknown(UnknownReason::EvaluatorError),
         },
         "capability.via" => match ctx.fact {
-            Some(f) => FieldValue::KnownStr(f.via().to_string()),
+            Some(f) => FieldValue::KnownStr(ctx.via.unwrap_or(f.via()).to_string()),
             None => FieldValue::Unknown(UnknownReason::EvaluatorError),
         },
         // ---- pin fields ----

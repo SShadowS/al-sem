@@ -64,6 +64,9 @@ pub fn detect_d12(
     let mut candidates_considered = 0usize;
     let mut skipped_other = 0u64;
     let mut skipped_dependency = 0u64;
+    // No dependency subscribes to the primary app's events.
+    let app = resolved.primary_app.as_ref().map(|a| a.name.as_str());
+    let unread = !ctx.event_graph.lost_code.cut_headers(app).is_empty();
 
     for ev in &ctx.event_graph.events {
         if ev.event_kind != "integration" {
@@ -104,6 +107,11 @@ pub fn detect_d12(
         }
         candidates_considered += 1;
         if subs_by_event.get(ev.id.as_str()).copied().unwrap_or(0) > 0 {
+            skipped_other += 1;
+            continue;
+        }
+        // ENG-1237: an object that is not read may subscribe.
+        if unread {
             skipped_other += 1;
             continue;
         }

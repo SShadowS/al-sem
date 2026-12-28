@@ -48,11 +48,12 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
 
-      - name: Checkout tree-sitter-al
-        uses: actions/checkout@v4
-        with:
-          repository: SShadowS/tree-sitter-al
-          path: tree-sitter-al
+      # A commit from before the file (TLS-512) has no such action either; never the grammar's `main` for it.
+      - name: The commit names its grammar
+        run: test -f tree-sitter-al.commit || { echo "::error::this commit names no grammar (no tree-sitter-al.commit)"; exit 1; }
+
+      - name: Checkout tree-sitter-al at tree-sitter-al.commit
+        uses: ./.github/actions/grammar
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -102,11 +103,8 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
 
-      - name: Checkout tree-sitter-al
-        uses: actions/checkout@v4
-        with:
-          repository: SShadowS/tree-sitter-al
-          path: tree-sitter-al
+      - name: Checkout tree-sitter-al at tree-sitter-al.commit
+        uses: ./.github/actions/grammar
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -167,6 +165,7 @@ jobs:
             [ -f "$bin" ] || bin=$bin.exe
             v=$("$bin" --version)
             echo "$v"
+            v=${v%%$'\n'*} # the first line is the program's own; later lines may name what it is built from (TLS-512)
             [[ "$v" == *"+$BUILD_META" ]] || { echo "::error::$b --version does not end in +$BUILD_META"; exit 1; }
           done
 
@@ -402,11 +401,8 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
 
-      - name: Checkout tree-sitter-al
-        uses: actions/checkout@v4
-        with:
-          repository: SShadowS/tree-sitter-al
-          path: tree-sitter-al
+      - name: Checkout tree-sitter-al at tree-sitter-al.commit
+        uses: ./.github/actions/grammar
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -452,6 +448,7 @@ jobs:
             [ -f "$bin" ] || bin=$bin.exe
             v=$("$bin" --version)
             echo "$v"
+            v=${v%%$'\n'*} # the first line is the program's own; later lines may name what it is built from (TLS-512)
             [[ "$v" == *"+$BUILD_META" ]] || { echo "::error::$b --version does not end in +$BUILD_META"; exit 1; }
           done
 

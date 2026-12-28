@@ -328,9 +328,9 @@ fn every_compiler_property_is_classified() {
         "TableView",
     ];
     assert!(NAMES_SOMETHING_ELSE.is_sorted(), "binary_search needs it");
-    let grammar = std::env::var("TREE_SITTER_AL_PATH")
-        .unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/../../tree-sitter-al").into());
-    let table = std::path::Path::new(&grammar).join("tools/alc_facts/property-hosts.tsv");
+    // The folder the build took the grammar from.
+    let table = std::path::Path::new(env!("AL_SYNTAX_GRAMMAR_DIR"))
+        .join("tools/alc_facts/property-hosts.tsv");
     let text =
         std::fs::read_to_string(&table).unwrap_or_else(|e| panic!("{}: {e}", table.display()));
     let mut kinds = std::collections::BTreeMap::<String, Vec<&str>>::new();

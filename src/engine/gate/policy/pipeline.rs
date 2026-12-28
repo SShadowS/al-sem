@@ -34,7 +34,7 @@ use crate::engine::gate::policy::policy_loader::{
     BUNDLED_DEFAULT_POLICY_YAML, LoadResult, load_policy_from_file, load_policy_from_input,
     load_policy_from_string,
 };
-use crate::engine::gate::policy::policy_types::{PolicyDoc, predicate_to_json};
+use crate::engine::gate::policy::policy_types::{NotJudged, PolicyDoc, predicate_to_json};
 use crate::engine::gate::run::{analyzer_diagnostics_of_view, diagnostic_lines};
 use crate::engine::l5::detectors::default_detectors;
 use crate::engine::session::{Cell, policy_plan, raw_only_for};
@@ -461,6 +461,18 @@ impl PolicyJob<'_> {
                     crate::engine::l5::registry::uncertainty_of(det),
                     &mut out.findings,
                 );
+                // ENG-1237: what an object that is not read does, and what runs through it, is known
+                // to no rule: none counts a routine as passed. A violation stays one.
+                let cut = resolved.events.graph.lost_code.cut_headers(None).join(", ");
+                if !cut.is_empty() {
+                    for s in &mut out.rule_summaries {
+                        s.routines_skipped_unknown += std::mem::take(&mut s.routines_passed);
+                        s.not_judged.push(NotJudged {
+                            at: None,
+                            reason: format!("object header cut by `#if` in {cut}, not read"),
+                        });
+                    }
+                }
                 // ENG-593: a routine the parser lost was never evaluated.
                 if let Some(files) = resolved.events.graph.lost_code.named() {
                     out.diagnostics.push(PolicyDiagnostic {

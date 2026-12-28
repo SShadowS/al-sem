@@ -734,6 +734,90 @@ fn cdo_gate_tells_the_board_where_it_is() {
     });
 }
 
+/// ⟨TLS-512⟩ cdo-gate tests the grammar its checkout names, or nothing: a clone at another
+/// commit (its node-types.json the same, so the build would take it), a changed file in it, or
+/// one git does not compare is refused before the build. A change made during the run fails
+/// it. With the variable unset, the build is told of the worktrees' shared folder.
+#[cfg(target_os = "linux")]
+#[test]
+fn cdo_gate_tests_only_the_grammar_its_checkout_names() {
+    let mut fx = Psub::new(&[]);
+    let (repo, g) = (fx.repo(), fx.root.join("grammar"));
+    std::fs::create_dir(&g).unwrap();
+    crate::git::run(&g, &["init", "-q", "-b", "main"]);
+    let named = crate::grammar_commit(&g, "one", "t");
+    let other = crate::grammar_commit(&g, "two", "t");
+    crate::git::run(&g, &["checkout", "-q", "--detach", &named]);
+    std::fs::write(repo.join("tree-sitter-al.commit"), format!("{named}\n")).unwrap();
+    crate::git::run(&repo, &["add", "tree-sitter-al.commit"]);
+    crate::git::run(&repo, &["commit", "-q", "-m", "the file"]);
+    let tree = crate::git::run(&repo, &["rev-parse", "HEAD^{tree}"]).stdout;
+    fx.tree = String::from_utf8(tree).unwrap().trim().to_owned();
+
+    let clone = g.to_str().unwrap();
+    let refused = |why: &str| {
+        let env = [("TREE_SITTER_AL_PATH", clone), ("STUB_DO", ":")];
+        let out = fx.gate_command(&env, false).output().unwrap();
+        let text = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
+        assert_eq!(out.status.code(), Some(1), "{why}: {text}");
+        assert!(text.contains(why), "{why}: {text}");
+        assert!(!fx.out().join("done").exists(), "a phase ran: {text}");
+    };
+    let shared = repo.join(".git/grammar").join(&named);
+    let shared = shared.to_str().unwrap();
+    crate::git::run(&g, &["checkout", "-q", "--detach", &other]);
+    refused(&format!(
+        "is at {}, but this checkout names {}: run git -C {clone} worktree add --detach {shared} {named}, then",
+        &other[..12],
+        &named[..12]
+    ));
+    crate::git::run(&g, &["checkout", "-q", "--detach", &named]);
+    std::fs::write(g.join("src/parser.c"), "edited").unwrap();
+    refused("has changed files ( M src/parser.c)");
+    let hide = ["update-index", "--assume-unchanged", "src/parser.c"];
+    crate::git::run(&g, &hide);
+    refused("a tracked file git does not compare");
+    crate::git::run(&g, &["update-index", "--no-assume-unchanged", hide[2]]);
+    std::fs::write(g.join("src/parser.c"), "one").unwrap();
+
+    let edit = "echo x >> \"$TREE_SITTER_AL_PATH/src/parser.c\"";
+    let env = [("TREE_SITTER_AL_PATH", clone), ("STUB_DO", edit)];
+    let out = fx.gate_command(&env, false).output().unwrap();
+    let text = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    assert!(
+        text.contains("FAIL: the grammar changed during the run: the grammar folder")
+            && !text.contains("cdo-gate: PASS")
+            && fx.record().is_none(),
+        "{text}"
+    );
+    std::fs::write(g.join("src/parser.c"), "one").unwrap();
+    let text = fx.gate(&[("TREE_SITTER_AL_PATH", clone)]);
+    assert!(fx.record().is_some(), "{text}");
+
+    // The command the refusal names, then no variable, with a clone of the checkout's own at
+    // another commit: the build must take the folder that was checked.
+    crate::git::run(&g, &["worktree", "add", "-q", "--detach", shared, &named]);
+    let own = repo.join("tree-sitter-al");
+    crate::git::run(&repo, &["clone", "-q", clone, own.to_str().unwrap()]);
+    crate::git::run(&own, &["checkout", "-q", "--detach", &other]);
+    std::fs::remove_file(fx.out().join("done")).unwrap();
+    let saw = "echo \"$TREE_SITTER_AL_PATH\" > \"$OUT/saw\"";
+    let text = fx.gate(&[("TREE_SITTER_AL_PATH", ""), ("STUB_DO", saw)]);
+    let saw = std::fs::read_to_string(fx.out().join("saw")).unwrap();
+    assert_eq!(saw.trim(), shared, "{text}");
+
+    // A checkout from before the file: its stamp.
+    crate::git::run(&repo, &["rm", "-q", "tree-sitter-al.commit"]);
+    crate::stamp_grammar(&repo, &named[..8], "t");
+    crate::git::run(&repo, &["add", "src", "crates"]);
+    crate::git::run(&repo, &["commit", "-q", "-m", "a stamp"]);
+    fx.gate(&[("TREE_SITTER_AL_PATH", clone)]);
+    std::fs::remove_file(fx.out().join("done")).unwrap();
+    crate::git::run(&g, &["checkout", "-q", "--detach", &other]);
+    refused("but this checkout names");
+}
+
 /// ⟨TLS-318⟩ T1 (E1): a tracked file edited and restored with `cp -p` (its
 /// mtime kept) during a phase: no record, and the message names the file.
 /// Proof: proofs.md "R1 ctime".
@@ -1913,8 +1997,10 @@ fn cdo_gate_only_run_builds_and_runs_just_its_phases() {
         stub.path().display(),
         std::env::var("PATH").unwrap_or_default()
     );
+    // ⟨TLS-512⟩ In a checkout that names no grammar: the gate runs only with the one its checkout names.
+    let checkout = Psub::new(&[]);
     let out = crate::cdo_slot::owned(&mut crate::clean_env::command("bash"))
-        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-gate"))
+        .arg(checkout.repo().join("scripts/cdo-gate"))
         .env("TREE_SITTER_AL_PATH", NO_HOST_GRAMMAR)
         .args(["--only", "harness,l4,lsp,output"])
         .arg(ws.path())
@@ -2759,8 +2845,10 @@ fn cdo_gate_stops_at_once_on_term_during_its_build() {
         std::env::var("PATH").unwrap_or_default()
     );
     use std::os::unix::process::CommandExt;
+    // ⟨TLS-512⟩ In a checkout that names no grammar: the gate runs only with the one its checkout names.
+    let checkout = Psub::new(&[]);
     let mut gate = crate::cdo_slot::owned(&mut crate::clean_env::command("bash"))
-        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/cdo-gate"))
+        .arg(checkout.repo().join("scripts/cdo-gate"))
         .env("TREE_SITTER_AL_PATH", NO_HOST_GRAMMAR)
         .arg("--no-speed")
         .arg(ws.path())
@@ -4818,7 +4906,7 @@ fn speed_json_names_each_sides_own_grammar() {
         proof.ends_with(&format!(" grammar={shared}/{g2}\n")),
         "{proof:?}"
     );
-    let snap = |g: &str| cache.join("grammar").join(&g[..12]);
+    let snap = |g: &str| cache.join("grammar").join(g);
     // The base was built (and cached) by the rows above, from g1's snapshot; the head now
     // from g2's.
     assert_eq!(
@@ -4829,6 +4917,11 @@ fn speed_json_names_each_sides_own_grammar() {
         assert_eq!(
             std::fs::read_to_string(snap(g).join("src/node-types.json")).unwrap(),
             crate::node_types(types)
+        );
+        // ⟨TLS-512⟩ The export says which commit it is: the build has no git to ask there.
+        assert_eq!(
+            std::fs::read_to_string(snap(g).join("tree-sitter-al.commit")).unwrap(),
+            format!("{g}\n")
         );
     }
     // Row 5: the keys name each side's own grammar.
@@ -4907,7 +5000,7 @@ fn speed_refuses_a_grammar_it_cannot_derive() {
         )
     };
     let bad = t.path("cache-bad");
-    let snap = bad.join("grammar").join(&g1[..12]);
+    let snap = bad.join("grammar").join(&g1);
     std::fs::create_dir_all(snap.join("src")).unwrap();
     std::fs::write(snap.join("src/node-types.json"), crate::node_types("other")).unwrap();
     let good = t.path("good-snap");
@@ -4997,11 +5090,14 @@ fn speed_refuses_a_grammar_it_cannot_derive() {
     t.commit("repo");
     refused(
         "HEAD",
-        &["has 0 CACHE_VERSION_GRAMMAR stamps", "fix the stamp"],
+        &[
+            "has no tree-sitter-al.commit, and 0 CACHE_VERSION_GRAMMAR stamps",
+            "it names no grammar",
+        ],
     );
     std::fs::write(&stamp, format!("{line}{line}")).unwrap();
     t.commit("repo");
-    refused("HEAD", &["has 2 CACHE_VERSION_GRAMMAR stamps"]);
+    refused("HEAD", &["and 2 CACHE_VERSION_GRAMMAR stamps"]);
     let named_none = restamp("v5", "g1");
     refused(&named_none, &["names no grammar commit"]);
     // ⟨TLS-360⟩ Row 5: an old stamp left in a block comment and the real item over two
@@ -5021,7 +5117,34 @@ fn speed_refuses_a_grammar_it_cannot_derive() {
     assert_eq!(grammar_of("HEAD"), (Some(0), format!("{g1}\n")));
     std::fs::write(&stamp, format!("// {line}")).unwrap();
     t.commit("repo");
-    refused("HEAD", &["has 0 CACHE_VERSION_GRAMMAR stamps"]);
+    refused("HEAD", &["and 0 CACHE_VERSION_GRAMMAR stamps"]);
+    // ⟨TLS-512⟩ tree-sitter-al.commit counts, with no stamp or one of the same commit. A stamp
+    // that names another is refused, and so is a file that names no commit: neither is picked.
+    let pin = |text: &str| {
+        std::fs::write(repo.join("tree-sitter-al.commit"), text).unwrap();
+        t.commit("repo");
+    };
+    pin(&format!("{g1}\n"));
+    assert_eq!(grammar_of("HEAD"), (Some(0), format!("{g1}\n")));
+    for other in ["abcdef12", "v5"] {
+        restamp(other, "g1");
+        refused("HEAD", &["make them name one commit", &g1, other]);
+    }
+    restamp(&g1[..8], "g1");
+    assert_eq!(grammar_of("HEAD"), (Some(0), format!("{g1}\n")));
+    // A file git cannot read (its blob is gone) is not a missing one: the stamp stays unasked.
+    let blob = t.git("repo", &["rev-parse", "HEAD:tree-sitter-al.commit"]);
+    let blob = repo.join(".git/objects").join(&blob[..2]).join(&blob[2..]);
+    let bytes = std::fs::read(&blob).unwrap();
+    std::fs::remove_file(&blob).unwrap();
+    refused("HEAD", &["git cannot read tree-sitter-al.commit"]);
+    std::fs::write(&blob, bytes).unwrap();
+    for bad in ["", "main\n", &g1[..8], &format!("{g1}\n{g1}\n")] {
+        pin(bad);
+        refused("HEAD", &["does not hold one commit of 40 hex digits"]);
+    }
+    std::fs::remove_file(repo.join("tree-sitter-al.commit")).unwrap();
+    std::fs::write(&stamp, "// none\n").unwrap();
 
     // A real run: `--warm` of a commit whose grammar is missing refuses before it builds.
     let (code, text) = t.speed(&["--warm", &missing], &cache, true, &[]);
@@ -5030,27 +5153,37 @@ fn speed_refuses_a_grammar_it_cannot_derive() {
         text.contains(&format!("REFUSED: warm {missing}")) && !text.contains("building"),
         "{text}"
     );
-    // The working tree names no commit: `--build-only` refuses, nothing built.
+    // The working tree, its files read from disk, names no commit: `--build-only` refuses,
+    // nothing built. ⟨TLS-512⟩ Without the file the stamp is asked, with one it is not.
     let (ws, base, out) = (t.path("ws"), t.path("base-alsem"), t.path("out"));
-    let (code, text) = t.speed(
-        &[
-            ws.to_str().unwrap(),
-            "--build-only",
-            "--base-exe",
-            base.to_str().unwrap(),
-            "--out",
-            out.to_str().unwrap(),
-        ],
-        &cache,
-        true,
-        &[],
-    );
-    assert_eq!(code, Some(2), "{text}");
-    assert!(
-        text.contains("REFUSED: the head (the working tree)")
-            && !text.contains("building the working tree"),
-        "{text}"
-    );
+    for (file, why) in [
+        (None, "has no tree-sitter-al.commit"),
+        (Some("main\n"), "does not hold one commit of 40 hex digits"),
+    ] {
+        if let Some(text) = file {
+            std::fs::write(repo.join("tree-sitter-al.commit"), text).unwrap();
+        }
+        let (code, text) = t.speed(
+            &[
+                ws.to_str().unwrap(),
+                "--build-only",
+                "--base-exe",
+                base.to_str().unwrap(),
+                "--out",
+                out.to_str().unwrap(),
+            ],
+            &cache,
+            true,
+            &[],
+        );
+        assert_eq!(code, Some(2), "{text}");
+        assert!(
+            text.contains("REFUSED: the head (the working tree)")
+                && text.contains(why)
+                && !text.contains("building the working tree"),
+            "{why}: {text}"
+        );
+    }
 }
 
 /// ⟨TLS-298⟩ cdo-speed's wait for its build lock is bounded
@@ -6746,11 +6879,11 @@ fn speed_bin_cache_is_keyed_by_build_inputs() {
     write("tools/rustc.txt", "rustc 1.96.0 (stub)\n");
 
     // 14. The grammar clone edited during the build: the build read the commit's
-    // snapshot, `<cache>/grammar/<rev12>`, so the binary is that commit's and
+    // snapshot, `<cache>/grammar/<rev>`, so the binary is that commit's and
     // is cached.
     let c = t.path("cache-snapshot");
     // ⟨TLS-357⟩ The commit the revision names (the clone's HEAD moved on in row 10).
-    let g12 = t.named_grammar("HEAD")[..12].to_string();
+    let named = t.named_grammar("HEAD");
     let (a, seen) = (t.path("grammar/a.txt"), t.path("seen"));
     let (code, text) = base_build(
         &c,
@@ -6761,7 +6894,7 @@ fn speed_bin_cache_is_keyed_by_build_inputs() {
         ],
     );
     assert_eq!(code, Some(0), "{text}");
-    let snap = c.join("grammar").join(&g12);
+    let snap = c.join("grammar").join(&named);
     assert_eq!(
         std::fs::read_to_string(&seen).unwrap().trim(),
         snap.to_str().unwrap(),
@@ -19349,8 +19482,8 @@ fn locale_check_allows_outlined_atomics_on_aarch64_only() {
 #[test]
 fn locale_check_takes_its_target_from_the_objects_it_compiled() {
     let root = env!("CARGO_MANIFEST_DIR");
-    let grammar =
-        std::env::var("TREE_SITTER_AL_PATH").unwrap_or_else(|_| format!("{root}/tree-sitter-al"));
+    let env = std::env::var("TREE_SITTER_AL_PATH").ok().map(Into::into);
+    let (grammar, _) = crate::grammar_cmd::find(std::path::Path::new(root), env).unwrap();
     let out = crate::clean_env::command("python3")
         .arg(format!("{root}/scripts/check-parse-path-locale"))
         .current_dir(root)

@@ -1014,6 +1014,15 @@ fn names_a_known_table(model: &crate::program::model::workspace::Model, query: &
     tables_named(model, query).next().is_some()
 }
 
+/// The reason of an answer about a table that [`names_a_known_table`] does not find.
+fn no_table_of_that_name(model: &crate::program::model::workspace::Model) -> String {
+    let mut said = "no table of the program has that name or number".to_string();
+    if let Some(why) = model.events.graph.lost_code.may_hold_the_name() {
+        said = format!("{said}; {why}");
+    }
+    said
+}
+
 /// The tables [`names_a_known_table`] finds.
 fn tables_named<'a>(
     model: &'a crate::program::model::workspace::Model,
@@ -2062,7 +2071,8 @@ impl TableQuestions<'_> {
     pub(crate) fn answer(&self, table: &str) -> Result<TableAnswer, String> {
         if !names_a_known_table(self.model, table) {
             return Err(format!(
-                "unknown table '{table}': no table of the program has that name or number"
+                "unknown table '{table}': {}",
+                no_table_of_that_name(self.model)
             ));
         }
         let question = ProveQuestion::WritesTable {
@@ -5464,8 +5474,8 @@ fn prove_view(cx: &mut ViewCx<'_>, job: &ProveJob<'_>) -> Result<ProveRunResult,
         && !names_a_known_table(resolved, table)
     {
         return Err(format!(
-            "prove: unknown table '{table}' in '{question_text}': no table of the program has \
-             that name or number"
+            "prove: unknown table '{table}' in '{question_text}': {}",
+            no_table_of_that_name(resolved)
         ));
     }
     // G47: the same for an event no publisher of the program declares.

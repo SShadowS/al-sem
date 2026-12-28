@@ -1,10 +1,9 @@
 name: Grammar drift
 
-# The build (crates/al-syntax/build.rs) refuses a tree-sitter-al `main` whose node-types.json no longer
-# matches the committed node-types.sha256, and CI builds against `main`. So a grammar commit turns CI red
-# for every open PR; on 2026-10-20 that cost an issue in flight 40 min and its only CI fix. This checks
-# once a day and opens one issue, so the bump lands as its own PR (CLAUDE.md "Upgrading the grammar").
-# It sees only vocabulary changes (node-types.json), not shape changes that keep the vocabulary.
+# Every build uses the one tree-sitter-al commit in `tree-sitter-al.commit` (TLS-512), so a new commit
+# on the grammar's `main` changes nothing here until that file moves. This looks once a day whether
+# `main` has moved past it and opens one issue, or brings the open one up to date, so the move is not
+# forgotten. It is part of no gate and no landing.
 on:
   schedule:
     - cron: "17 5 * * *"
@@ -26,35 +25,38 @@ jobs:
         with:
           repository: SShadowS/tree-sitter-al
           path: tree-sitter-al
+          ref: main
 
-      - name: Compare node-types.json with the committed hash
+      - name: Compare main with tree-sitter-al.commit
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          main=$(git -C tree-sitter-al rev-parse HEAD)
+          ours=$(tr -d '\r' < tree-sitter-al.commit)
+          if [ "$main" = "$ours" ]; then
+            echo "tree-sitter-al.commit names main, $main"
+            exit 0
+          fi
           actual=$(sha256sum tree-sitter-al/src/node-types.json | cut -d' ' -f1)
           expected=$(tr -d '[:space:]' < crates/al-syntax/src/raw/generated/node-types.sha256)
-          grammar_sha=$(git -C tree-sitter-al rev-parse --short=8 HEAD)
-          if [ "$actual" = "$expected" ]; then
-            echo "grammar main $grammar_sha matches the committed vocabulary"
-            exit 0
-          fi
-          echo "grammar main $grammar_sha drifted: $actual (committed $expected)"
-          gh label create grammar-drift --color D93F0B --description "tree-sitter-al main moved past the committed vocabulary" --force
-          open=$(gh issue list --label grammar-drift --state open --json number --jq 'length')
-          if [ "$open" != "0" ]; then
-            echo "a grammar-drift issue is already open"
-            exit 0
-          fi
+          if [ "$actual" = "$expected" ]; then kinds="the same as"; else kinds="not the same as"; fi
+          echo "main is at $main, tree-sitter-al.commit names $ours; its list of node kinds is $kinds ours"
+          gh label create grammar-drift --color D93F0B --description "tree-sitter-al main moved past the commit al-sem builds with" --force
           {
-            echo "tree-sitter-al \`main\` is at \`$grammar_sha\`; its \`node-types.json\` hashes to \`$actual\`, but"
-            echo "\`crates/al-syntax/src/raw/generated/node-types.sha256\` holds \`$expected\`. The build refuses this"
-            echo "grammar, so CI is red for every PR until the bump lands."
+            echo "al-sem builds with one fixed commit of its AL grammar, SShadowS/tree-sitter-al: the one named in"
+            echo "\`tree-sitter-al.commit\`, now \`$ours\`. The grammar's \`main\` is at \`$main\`."
             echo
-            echo "## Acceptance"
+            echo "Nothing is broken: every GitHub build keeps the fixed commit. The list of node kinds"
+            echo "(\`node-types.json\`) on \`main\` is $kinds the one al-sem has."
             echo
-            echo "- Follow CLAUDE.md \"Upgrading the grammar\" (pull, \`cargo run -p xtask -- gen-syntax\`, triage new"
-            echo "  kinds, bump \`CACHE_VERSION_GRAMMAR\`, measure both sides)."
-            echo "- CI green on the bump PR; the bump lands as its own PR, not inside another issue's branch."
+            echo "This is a reminder to move al-sem to a newer grammar, as a change of its own, tested with the old"
+            echo "and the new one. While it is open, \`.github/workflows/grammar-drift.yml\` opens no other and keeps"
+            echo "the commits here up to date."
           } > drift-body.md
-          gh issue create --label grammar-drift \
-            --title "Grammar drift: tree-sitter-al main at $grammar_sha" --body-file drift-body.md
+          title="Grammar: tree-sitter-al main is at ${main:0:8}"
+          open=$(gh issue list --label grammar-drift --state open --json number --jq '.[0].number // empty')
+          if [ -n "$open" ]; then
+            gh issue edit "$open" --title "$title" --body-file drift-body.md
+          else
+            gh issue create --label grammar-drift --title "$title" --body-file drift-body.md
+          fi

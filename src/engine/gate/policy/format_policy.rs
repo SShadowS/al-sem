@@ -12,7 +12,7 @@
 
 use crate::engine::gate::ordered_json::{Jv, serialize_jv};
 use crate::engine::gate::policy::policy_engine::PolicyRunResult;
-use crate::engine::gate::policy::policy_types::RuleRunSummary;
+use crate::engine::gate::policy::policy_types::{NotJudged, RuleRunSummary};
 use crate::engine::l5::finding::{EvidenceStep, Finding, SourceAnchor};
 use crate::engine::line_base::{LINE_BASE, shown};
 
@@ -224,7 +224,7 @@ pub fn format_policy_json(
     } else {
         crate::engine::gate::format_json::pinned_or_now_iso8601(false)
     };
-    let envelope = Jv::Obj(vec![
+    let mut pairs = vec![
         ("al_sem_version".to_string(), Jv::s(driver_version)),
         // ENG-154: the scheme of every `fingerprint` below.
         (
@@ -271,8 +271,98 @@ pub fn format_policy_json(
                     .collect(),
             ),
         ),
-    ]);
-    serialize_jv(&envelope)
+    ];
+    let open = not_judged(result);
+    if !open.is_empty() {
+        let first = open.iter().take(MAX_NOT_JUDGED).map(|(rule, n)| {
+            let mut row = vec![("ruleId".to_string(), Jv::s(rule))];
+            if let Some((routine, location)) = &n.at {
+                row.push(("routine".to_string(), Jv::s(routine)));
+                row.push(("primaryLocation".to_string(), anchor_to_jv(location)));
+            }
+            row.push(("reason".to_string(), Jv::s(&n.reason)));
+            Jv::Obj(row)
+        });
+        let v = Jv::Obj(vec![
+            ("total".to_string(), Jv::Num(open.len() as i64)),
+            ("first".to_string(), Jv::Arr(first.collect())),
+        ]);
+        pairs.push(("notJudged".to_string(), v));
+    }
+    serialize_jv(&Jv::Obj(pairs))
+}
+
+/// How many entries of what could not be judged the JSON and SARIF list, and the text.
+const MAX_NOT_JUDGED: usize = 100;
+const MAX_NOT_JUDGED_LINES: usize = 20;
+
+/// Everything the rules could not judge and no finding tells of, with the rule's id.
+fn not_judged(result: &PolicyRunResult) -> Vec<(&str, &NotJudged)> {
+    (result.rule_summaries.iter())
+        .flat_map(|s| s.not_judged.iter().map(|n| (s.rule_id.as_str(), n)))
+        .collect()
+}
+
+/// The SARIF location of `a`. Its regions are 1-based in line AND column (SARIF 2.1.0 §3.30.5-6), as
+/// the analyze SARIF writes them (#368).
+fn sarif_locations(a: &SourceAnchor) -> Jv {
+    let region = vec![
+        ("startLine".to_string(), Jv::Num(shown(a.start_line) as i64)),
+        (
+            "startColumn".to_string(),
+            Jv::Num(a.start_column as i64 + 1),
+        ),
+    ];
+    let artifact = Jv::Obj(vec![("uri".to_string(), Jv::s(&a.source_unit_id))]);
+    Jv::Arr(vec![Jv::Obj(vec![(
+        "physicalLocation".to_string(),
+        Jv::Obj(vec![
+            ("artifactLocation".to_string(), artifact),
+            ("region".to_string(), Jv::Obj(region)),
+        ]),
+    )])])
+}
+
+/// What could not be judged, as notifications of the run: a reader of SARIF counts each result as a
+/// finding.
+fn sarif_invocations(open: &[(&str, &NotJudged)]) -> Jv {
+    let text = |t: &str| Jv::Obj(vec![("text".to_string(), Jv::s(t))]);
+    let mut notes: Vec<Jv> = (open.iter().take(MAX_NOT_JUDGED))
+        .map(|(rule, n)| {
+            let id = Jv::s(&format!("policy-{rule}"));
+            let what = n.at.as_ref().map_or("The rule", |(routine, _)| routine);
+            let mut note = vec![
+                (
+                    "associatedRule".to_string(),
+                    Jv::Obj(vec![("id".to_string(), id)]),
+                ),
+                ("level".to_string(), Jv::s("warning")),
+                (
+                    "message".to_string(),
+                    text(&format!("{what} could not be judged: {}", n.reason)),
+                ),
+            ];
+            if let Some((_, location)) = &n.at {
+                note.push(("locations".to_string(), sarif_locations(location)));
+            }
+            Jv::Obj(note)
+        })
+        .collect();
+    if open.len() > MAX_NOT_JUDGED {
+        let more = format!(
+            "{} more could not be judged ({} in all).",
+            open.len() - MAX_NOT_JUDGED,
+            open.len()
+        );
+        notes.push(Jv::Obj(vec![
+            ("level".to_string(), Jv::s("warning")),
+            ("message".to_string(), text(&more)),
+        ]));
+    }
+    Jv::Arr(vec![Jv::Obj(vec![
+        ("executionSuccessful".to_string(), Jv::Bool(true)),
+        ("toolExecutionNotifications".to_string(), Jv::Arr(notes)),
+    ])])
 }
 
 /// SARIF severity → level (al-sem ternary): info/low → note, medium → warning, else error.
@@ -313,34 +403,7 @@ pub fn format_policy_sarif(result: &PolicyRunResult, driver_version: &str) -> St
                     ("level".to_string(), Jv::s(sarif_level(&f.severity))),
                     (
                         "locations".to_string(),
-                        Jv::Arr(vec![Jv::Obj(vec![(
-                            "physicalLocation".to_string(),
-                            Jv::Obj(vec![
-                                (
-                                    "artifactLocation".to_string(),
-                                    Jv::Obj(vec![(
-                                        "uri".to_string(),
-                                        Jv::s(&f.primary_location.source_unit_id),
-                                    )]),
-                                ),
-                                (
-                                    "region".to_string(),
-                                    Jv::Obj(vec![
-                                        // SARIF regions are 1-based in line AND
-                                        // column (SARIF 2.1.0 §3.30.5-6), as the
-                                        // analyze SARIF writes them (#368).
-                                        (
-                                            "startLine".to_string(),
-                                            Jv::Num(shown(f.primary_location.start_line) as i64),
-                                        ),
-                                        (
-                                            "startColumn".to_string(),
-                                            Jv::Num(f.primary_location.start_column as i64 + 1),
-                                        ),
-                                    ]),
-                                ),
-                            ]),
-                        )])]),
+                        sarif_locations(&f.primary_location),
                     ),
                 ];
                 // fingerprints: skip-if-none.
@@ -358,29 +421,31 @@ pub fn format_policy_sarif(result: &PolicyRunResult, driver_version: &str) -> St
             .collect(),
     );
 
+    let mut run = vec![
+        (
+            "tool".to_string(),
+            Jv::Obj(vec![(
+                "driver".to_string(),
+                Jv::Obj(vec![
+                    ("name".to_string(), Jv::s("al-sem")),
+                    ("version".to_string(), Jv::s(driver_version)),
+                    ("rules".to_string(), rules),
+                ]),
+            )]),
+        ),
+        ("results".to_string(), results),
+    ];
+    let open = not_judged(result);
+    if !open.is_empty() {
+        run.push(("invocations".to_string(), sarif_invocations(&open)));
+    }
     let envelope = Jv::Obj(vec![
         (
             "$schema".to_string(),
             Jv::s("https://json.schemastore.org/sarif-2.1.0.json"),
         ),
         ("version".to_string(), Jv::s("2.1.0")),
-        (
-            "runs".to_string(),
-            Jv::Arr(vec![Jv::Obj(vec![
-                (
-                    "tool".to_string(),
-                    Jv::Obj(vec![(
-                        "driver".to_string(),
-                        Jv::Obj(vec![
-                            ("name".to_string(), Jv::s("al-sem")),
-                            ("version".to_string(), Jv::s(driver_version)),
-                            ("rules".to_string(), rules),
-                        ]),
-                    )]),
-                ),
-                ("results".to_string(), results),
-            ])]),
-        ),
+        ("runs".to_string(), Jv::Arr(vec![Jv::Obj(run)])),
     ]);
     serialize_jv(&envelope)
 }
@@ -404,15 +469,19 @@ pub fn format_policy_human(result: &PolicyRunResult) -> String {
         ));
     }
     lines.push(String::new());
+    let open = not_judged(result);
     if result.findings.is_empty() {
-        lines.push(
-            if result.diagnostics.is_empty() {
-                "No policy findings."
-            } else {
-                "No policy findings in the code that could be checked."
-            }
-            .to_string(),
-        );
+        let checked = if result.diagnostics.is_empty() {
+            "No policy findings"
+        } else {
+            "No policy findings in the code that could be checked"
+        };
+        // Never the all-clear alone while something is open.
+        lines.push(if open.is_empty() {
+            format!("{checked}.")
+        } else {
+            format!("{checked}, but not everything could be judged.")
+        });
     } else {
         lines.push(format!("Findings ({}):", result.findings.len()));
         for f in &result.findings {
@@ -422,6 +491,22 @@ pub fn format_policy_human(result: &PolicyRunResult) -> String {
                 &f.root_cause
             };
             lines.push(format!("\t[{}] {} — {}", f.severity, f.detector, label));
+        }
+    }
+    if !open.is_empty() {
+        lines.push(format!("Not judged ({}):", open.len()));
+        for (rule, n) in open.iter().take(MAX_NOT_JUDGED_LINES) {
+            let place = n.at.as_ref().map_or_else(String::new, |(routine, at)| {
+                let line = shown(at.start_line);
+                format!(" — {routine} ({}:{line})", at.source_unit_id)
+            });
+            lines.push(format!("\tpolicy-{rule}{place}: {}", n.reason));
+        }
+        if open.len() > MAX_NOT_JUDGED_LINES {
+            lines.push(format!(
+                "\t... and {} more",
+                open.len() - MAX_NOT_JUDGED_LINES
+            ));
         }
     }
     for d in &result.diagnostics {

@@ -1336,6 +1336,85 @@ fn a_caller_with_two_undecided_ways_is_named_once_and_never_certain() {
     }
 }
 
+/// ENG-1243, ENG-1258: more tests than the answer lists, and most reach the overload only over a call
+/// of which the build chooses the target. Each is named or counted as only possible, a cut is said, and
+/// the known ones come first.
+///
+/// DISCRIMINATION, each fails it: `possible_bit` with `has_hub_beside` for `is_possible_call` (the walk's own
+/// `debug_assert`); `possible` counted over `shown` for `picked`; `with_index` that drops rows without
+/// noting them.
+#[test]
+fn far_more_tests_than_the_limit_still_say_which_are_only_possible() {
+    use crate::mcp_server::{Server, envelope};
+    const SURE: usize = 3;
+    const MAYBE: usize = 57;
+    let mut tests = String::from("codeunit 51387 \"MT Test\" { Subtype = Test;\n");
+    for i in 0..SURE {
+        tests += &format!(
+            "[Test] procedure Sure{i:02}() var B: Codeunit \"MT Board\"; begin B.Show('x'); end;\n"
+        );
+    }
+    for i in 0..MAYBE {
+        tests += &format!(
+            "[Test] procedure Maybe{i:02}() var B: Codeunit \"MT Board\"; C: Record \"MT Crate\"; \
+             begin B.Show(C.Count()); end;\n"
+        );
+    }
+    tests += "}\n";
+    let show = "Codeunit \"MT Board\"::Show(Text)";
+    for (form, count) in CRATES {
+        let t = till(&[&crate_table(count), &tests]);
+        let possible = if form == "every" { 0 } else { MAYBE };
+        for limit in [None, Some(20)] {
+            let what = format!("{form}, limit {limit:?}");
+            let mut args = vec!["tests", "ws", "--routine", show, "--format", "json"];
+            args.extend(limit.map(|_| "--max-tests=20"));
+            let v = alsem(t.path(), &args);
+            let v = v.get("payload").unwrap_or(&v);
+            let rows = v["runFirst"].as_array().unwrap();
+            assert_eq!(rows.len(), limit.unwrap_or(SURE + MAYBE), "{what}");
+            for (i, r) in rows.iter().enumerate() {
+                let sure = r["procedure"].as_str().unwrap().starts_with("Sure");
+                if possible > 0 {
+                    assert_eq!(sure, i < SURE, "the known ones first, {what}: {r:#}");
+                }
+                assert_eq!(
+                    r["class"] == "possible",
+                    !sure && possible > 0,
+                    "{what}: {r:#}"
+                );
+            }
+            let said = v["result"]["selection"]["possible"].as_u64().unwrap_or(0);
+            assert_eq!(said, possible as u64, "{what}: {:#}", v["result"]);
+        }
+        let mut server = Server::ready(&t.path().join("ws"), None);
+        let ask = serde_json::json!({"routines": [show], "format": "json"});
+        let env = envelope(&server.call(1, "alsem_tests", ask));
+        let summary = &env["summary"];
+        let listed = summary["selectedTests"].as_array().unwrap();
+        let cut = &summary["summaryTruncated"];
+        assert!(
+            SURE < listed.len() && listed.len() < SURE + MAYBE,
+            "precondition, some rows are cut: {summary:#}"
+        );
+        assert_eq!(cut["rowsListed"], listed.len(), "{form}: {cut:#}");
+        assert_eq!(cut["rowsTotal"], SURE + MAYBE, "{form}: {cut:#}");
+        assert_eq!(
+            summary["possible"].as_u64().unwrap_or(0),
+            possible as u64,
+            "{form}: {summary:#}"
+        );
+        for r in listed {
+            let maybe = r["procedure"].as_str().unwrap().starts_with("Maybe");
+            assert_eq!(
+                r["possible"] == true,
+                maybe && possible > 0,
+                "{form}: {r:#}"
+            );
+        }
+    }
+}
+
 /// ENG-1243, ENG-427, ENG-452: what `callers-have-pending-writes` reads below a call before the site.
 /// `Late` runs `Fill`, whose write may stand behind a table event that a temporary record leaves, and
 /// behind the call of which the build chooses the overload: neither is sure. `Kept` runs `Save`, which
@@ -2227,6 +2306,114 @@ fn a_rule_is_not_passed_where_some_build_runs_what_it_forbids() {
         // The report is in the order of the rules' names.
         right.sort_unstable();
         assert_eq!(found, right, "{form}");
+    }
+}
+
+/// ENG-1243: `capability.via` is the first step that the routine itself takes, also where the build
+/// chooses the overload that does what the rule forbids. `Go..` calls it, `Run..` runs an object that
+/// does, `Ring..` inserts a row whose table event has a subscriber that does, `Add..` inserts a row whose
+/// trigger does. The overload inserts by itself (`Own`) or runs an object that does (`Far`). `Both` calls
+/// it, and runs an object that leads to another table's insert.
+///
+/// DISCRIMINATION, in the hidden form: with `via: None` in `may_match`, `AddFar` passes the rule on
+/// `implicit-trigger`; without the steps of `cone`, it passes the one that allows `call`; with every step
+/// of the routine in `vias`, `Both` doesn't pass that one.
+#[test]
+fn a_rule_on_the_first_step_sees_the_routines_own_step() {
+    let mut code = String::from(
+        "codeunit 51386 \"MT Bell\" { trigger OnRun() var M: Record \"MT Mark\"; begin M.Insert(); \
+         end; }\n",
+    );
+    let ways = [
+        ("Own", "var M: Record \"MT Mark\"; begin M.Insert(); end;"),
+        ("Far", "begin Codeunit.Run(Codeunit::\"MT Bell\"); end;"),
+    ];
+    for (n, (way, body)) in ways.iter().enumerate() {
+        let id = 51390 + 10 * n;
+        let call = format!(
+            "var C: Record \"MT Crate\"; S: Codeunit \"MT Show {way}\"; begin S.Show(C.Count()); end;"
+        );
+        code += &format!(
+            "codeunit {id} \"MT Show {way}\" {{ procedure Show(T: Text) {body}\n\
+             procedure Show(N: Integer) begin end; }}\n\
+             codeunit {} \"MT Start {way}\" {{ trigger OnRun() {call} }}\n\
+             table {} \"MT Row {way}\" {{ fields {{ field(1; K; Integer) {{ }} }} trigger OnInsert() \
+             {call} }}\n\
+             codeunit {} \"MT Use {way}\" {{ procedure Go{way}() {call}\n\
+             procedure Run{way}() begin Codeunit.Run(Codeunit::\"MT Start {way}\"); end;\n\
+             procedure Ring{way}() var S: Record \"MT Slip {way}\"; begin S.Insert(); end;\n\
+             procedure Add{way}() var R: Record \"MT Row {way}\"; begin R.Insert(true); end;\n\
+             [EventSubscriber(ObjectType::Table, Database::\"MT Slip {way}\", 'OnAfterInsertEvent', '', \
+             false, false)] local procedure Hear(var Rec: Record \"MT Slip {way}\") {call} }}\n\
+             table {} \"MT Slip {way}\" {{ fields {{ field(1; K; Integer) {{ }} }} }}\n",
+            id + 1,
+            id + 2,
+            id + 3,
+            id + 4
+        );
+    }
+    let steps = [
+        ("Go", "call"),
+        ("Run", "object-run"),
+        ("Ring", "event-dispatch"),
+        ("Add", "implicit-trigger"),
+    ];
+    code += "codeunit 51387 \"MT Show Else\" { procedure Show(T: Text) var H: Record \"MT Hard\"; begin \
+             H.Insert(); end; procedure Show(N: Integer) begin end; }\n\
+             codeunit 51388 \"MT Start Else\" { trigger OnRun() var C: Record \"MT Crate\"; S: Codeunit \
+             \"MT Show Else\"; begin S.Show(C.Count()); end; }\n\
+             codeunit 51389 \"MT Use Both\" { procedure Both() var C: Record \"MT Crate\"; S: Codeunit \
+             \"MT Show Own\"; begin S.Show(C.Count()); Codeunit.Run(Codeunit::\"MT Start Else\"); end; }\n";
+    let mut routines = vec![("Both".to_string(), "call")];
+    for (start, step) in steps {
+        routines.extend(ways.map(|(way, _)| (format!("{start}{way}"), step)));
+    }
+    // A rule's id -> its text (the rule, and the same as an `except`), and whether it is on the right step.
+    let mut rules = std::collections::BTreeMap::new();
+    for (name, step) in &routines {
+        for (_, via) in steps {
+            let id = format!("{}-{via}", name.to_lowercase());
+            let on = format!(
+                "routine.name: {name}, capability.op: insert, capability.resource.table.name: \
+                 \"MT Mark\""
+            );
+            let text = format!(
+                "  - {{ id: {id}, severity: high, facts: inherited, when: {{ {on}, capability.via: \
+                 {via} }} }}\n  - {{ id: {id}-not, severity: high, facts: inherited, except: {{ \
+                 capability.via: {via} }}, when: {{ {on} }} }}\n"
+            );
+            rules.insert(id.clone(), (text, *step == via));
+        }
+    }
+    let texts: String = rules.values().map(|(text, _)| text.as_str()).collect();
+    for (form, count) in CRATES {
+        let t = till(&[&crate_table(count), &code]);
+        std::fs::write(
+            t.path().join("p.yaml"),
+            format!("version: 1\nrules:\n{texts}"),
+        )
+        .unwrap();
+        let ask = [
+            "policy", "check", "ws", "--policy", "p.yaml", "--format", "json",
+        ];
+        let v = alsem(t.path(), &ask);
+        let hit = if form == "every" {
+            "routinesMatched"
+        } else {
+            "routinesSkippedUnknown"
+        };
+        let found = v["ruleSummaries"].as_array().unwrap();
+        assert_eq!(found.len(), 2 * rules.len(), "{form}");
+        for s in found {
+            let id = s["ruleId"].as_str().unwrap();
+            let (key, not) = id.strip_suffix("-not").map_or((id, false), |k| (k, true));
+            let field = if rules[key].1 != not {
+                hit
+            } else {
+                "routinesPassed"
+            };
+            assert_eq!(s[field], 1, "{form}, {id}: {s:#}");
+        }
     }
 }
 

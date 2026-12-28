@@ -1254,6 +1254,32 @@ fn delta_clauses(d: &Value, detail: bool) -> Vec<String> {
         .collect()
 }
 
+/// The base's routines that the working tree lacks: the deleted ones, and (ENG-1237) those that may
+/// be in an object it does not read.
+fn deleted_and_not_known(deleted: &Value) -> (Vec<&Value>, Vec<&Value>) {
+    (deleted.as_array().into_iter().flatten()).partition(|x| x["notKnown"].is_null())
+}
+
+/// How sure the counts of added and deleted routines are.
+fn inventories(d: &super::run::DeltaOutcome) -> &'static str {
+    if u(&d.delta, "notKnown") == 0 {
+        "complete inventories"
+    } else {
+        "not complete: an object is not read, since `#if` cuts its header"
+    }
+}
+
+/// What to add to a count of changed, added or deleted routines: those it can't judge (ENG-1237).
+fn not_known(d: &super::run::DeltaOutcome) -> String {
+    match u(&d.delta, "notKnown") {
+        0 => String::new(),
+        n => format!(
+            " (not known for {}: an object is not read, since `#if` cuts its header)",
+            plural(n, "more routine", "more routines")
+        ),
+    }
+}
+
 /// Whether a root's delta block holds a change.
 fn delta_changed(d: &Value) -> bool {
     ["own", "cone"]
@@ -1437,11 +1463,17 @@ pub fn render(
             "union": up.as_ref().ok().map(|u| u["union"].clone()),
             "schemaChanges": delta.as_ref().ok().map(|d| d.delta["schemaChanges"].clone()),
             "deleted": delta.as_ref().ok().map(|d| d.delta["deleted"].clone()),
-            "behavior": delta.as_ref().ok().map(|d| json!({
-                "paired": d.delta["paired"], "behaviorChanged": d.delta["behaviorChanged"],
-                "added": roots.iter().filter(|r| r["status"] == "added").count(),
-                "deleted": d.delta["deleted"].as_array().map_or(0, Vec::len),
-            })),
+            "behavior": delta.as_ref().ok().map(|d| {
+                let mut b = json!({
+                    "paired": d.delta["paired"], "behaviorChanged": d.delta["behaviorChanged"],
+                    "added": roots.iter().filter(|r| r["status"] == "added").count(),
+                    "deleted": deleted_and_not_known(&d.delta["deleted"]).0.len(),
+                });
+                if u(&d.delta, "notKnown") > 0 {
+                    b["notKnown"] = d.delta["notKnown"].clone();
+                }
+                b
+            }),
             "schemaLines": schema_lines,
             "tests": match tests {
                 Ok(t) => t.doc.clone(),
@@ -1622,6 +1654,7 @@ impl View {
             block: doc["base"].clone(),
             delta: json!({"paired": doc["behavior"]["paired"],
                           "behaviorChanged": doc["behavior"]["behaviorChanged"],
+                          "notKnown": doc["behavior"]["notKnown"],
                           "deleted": doc["deleted"], "schemaChanges": doc["schemaChanges"]}),
         });
         let r = &c["render"];
@@ -1776,11 +1809,12 @@ impl View {
         // 1. Input accounting (always first).
         let mut input = match delta {
             Ok(d) => format!(
-                "input: {} resolved: {} paired with the base, {} added, {} deleted (complete inventories)",
+                "input: {} resolved: {} paired with the base, {} added, {} deleted ({})",
                 plural(roots.len(), "changed routine", "changed routines"),
                 d.delta["paired"],
                 roots.iter().filter(|r| r["status"] == "added").count(),
-                d.delta["deleted"].as_array().map_or(0, Vec::len)
+                deleted_and_not_known(&d.delta["deleted"]).0.len(),
+                inventories(d)
             ),
             Err(_) => format!(
                 "input: {} resolved",
@@ -1986,9 +2020,10 @@ impl View {
             };
             match delta {
                 Ok(d) => vec![format!(
-                    "behavior changed in {} of the {} paired with the base; ranked: changed behavior first, then reached from a user or a job, then by ancestors; {which}:",
+                    "behavior changed in {} of the {} paired with the base{}; ranked: changed behavior first, then reached from a user or a job, then by ancestors; {which}:",
                     d.delta["behaviorChanged"],
                     plural(u(&d.delta, "paired"), "routine", "routines"),
+                    not_known(d),
                 )],
                 Err(e) => {
                     let mut h = Vec::new();
@@ -2145,9 +2180,10 @@ fn impact_header(
         (false, _) => {
             let behavior = match delta {
                 Ok(d) => format!(
-                    "; behavior changed in {} of the {} paired with the base",
+                    "; behavior changed in {} of the {} paired with the base{}",
                     d.delta["behaviorChanged"],
-                    u(&d.delta, "paired")
+                    u(&d.delta, "paired"),
+                    not_known(d)
                 ),
                 Err(_) => String::new(),
             };
@@ -2451,9 +2487,25 @@ fn hidden_line(hidden: &Value) -> Option<String> {
 
 /// The deleted routines and the schema findings of a before/after answer.
 fn before_after_tail(out: &mut Vec<String>, d: &super::run::DeltaOutcome, opts: RenderOpts) {
-    let deleted = d.delta["deleted"].as_array().cloned().unwrap_or_default();
+    let (deleted, not_known) = deleted_and_not_known(&d.delta["deleted"]);
+    if let Some(first) = not_known.first() {
+        let shown = if opts.detail { usize::MAX } else { 5 };
+        let more = not_known.len().saturating_sub(shown);
+        let names: Vec<String> = not_known.iter().take(shown).map(|x| named(x)).collect();
+        out.push(format!(
+            "not known whether deleted: {} of the base ({}): {}{}",
+            plural(not_known.len(), "routine", "routines"),
+            s(first, "notKnown"),
+            names.join(", "),
+            if more > 0 {
+                format!(" and {more} more")
+            } else {
+                String::new()
+            }
+        ));
+    }
     if !deleted.is_empty() {
-        let called: Vec<&Value> = deleted
+        let called: Vec<&&Value> = deleted
             .iter()
             .filter(|x| u(&x["baseCallers"], "count") > 0)
             .collect();
@@ -2462,8 +2514,9 @@ fn before_after_tail(out: &mut Vec<String>, d: &super::run::DeltaOutcome, opts: 
             .filter(|x| u(&x["baseCallers"], "possible") > 0)
             .count();
         out.push(format!(
-            "deleted: {} (in the base, no routine of the working tree has or pairs with them; complete inventories); {} still called in the base{}",
+            "deleted: {} (in the base, no routine of the working tree has or pairs with them; {}); {} still called in the base{}",
             plural(deleted.len(), "routine", "routines"),
+            inventories(d),
             called.len(),
             if maybe > 0 {
                 format!(", {maybe} more in some build only")
@@ -2578,11 +2631,15 @@ fn before_after_tail(out: &mut Vec<String>, d: &super::run::DeltaOutcome, opts: 
             s(&f["subject"], "displayName")
         ));
     }
-    // ENG-1202: the counts above do not say that some procedures could not be decided.
+    // ENG-1202: the counts above do not say that some procedures could not be decided; ENG-1237: nor
+    // that some objects could not be compared.
+    use crate::engine::gate::diff::passes::{IF_COPIES_UNDECIDED, OBJECTS_NOT_COMPARABLE};
     for d in (sc["diagnostics"].as_array().into_iter().flatten())
-        .filter(|d| d["kind"] == crate::engine::gate::diff::passes::IF_COPIES_UNDECIDED)
+        .filter(|d| d["kind"] == IF_COPIES_UNDECIDED || d["kind"] == OBJECTS_NOT_COMPARABLE)
     {
-        let names: Vec<&str> = (d["procedures"].as_array().into_iter().flatten())
+        let names: Vec<&str> = (d["procedures"].as_array().or(d["objects"].as_array()))
+            .into_iter()
+            .flatten()
             .filter_map(Value::as_str)
             .collect();
         let shown = if opts.detail { names.len() } else { 5 };
@@ -2764,11 +2821,12 @@ fn summary_text(
     if let Ok(d) = delta {
         out.push(base_clause(&d.block));
         out.push(format!(
-            "before/after: behavior changed in {} of {} paired routines; {} added; {} deleted",
+            "before/after: behavior changed in {} of {} paired routines; {} added; {} deleted{}",
             d.delta["behaviorChanged"],
             d.delta["paired"],
             roots.iter().filter(|r| r["status"] == "added").count(),
-            d.delta["deleted"].as_array().map_or(0, Vec::len)
+            deleted_and_not_known(&d.delta["deleted"]).0.len(),
+            not_known(d)
         ));
         for r in roots.iter().filter(|r| delta_changed(&r["delta"])).take(5) {
             let c = delta_clauses(&r["delta"], false);

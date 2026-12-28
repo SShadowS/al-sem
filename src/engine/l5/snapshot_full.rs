@@ -216,7 +216,25 @@ pub fn contract_snapshot(resolved: &Model, universe: &str) -> CborValue {
     m.insert("identities".into(), to_cbor_value(&identities));
     m.insert("contractFacts".into(), derive_contracts(resolved));
     m.insert("schemaFacts".into(), derive_schema(resolved));
+    insert_cut_headers(&mut m, resolved);
     CborValue::Map(m)
+}
+
+/// The snapshot member of [`insert_cut_headers`].
+pub(crate) const CUT_HEADERS: &str = "cutHeaders";
+
+/// ENG-1237: where the primary app has an object that is not read, because `#if` cuts its header:
+/// `alsem diff` does not take such an object for removed or added. Only when there is one.
+fn insert_cut_headers(m: &mut IndexMap<String, CborValue>, resolved: &Model) {
+    let app = resolved
+        .primary_app
+        .as_ref()
+        .map_or("", |a| a.name.as_str());
+    let at = resolved.events.graph.lost_code.cut_headers(Some(app));
+    if !at.is_empty() {
+        let at = at.into_iter().map(CborValue::Text).collect();
+        m.insert(CUT_HEADERS.into(), CborValue::Array(at));
+    }
 }
 
 pub fn compose_full_snapshot(resolved: &Model, opts: &FullSnapshotOptions) -> CborValue {
@@ -392,6 +410,7 @@ pub(crate) fn assemble_full_snapshot(
     if let Some(frames) = &core.routine_order_frames {
         m.insert("routineOrderFrames".into(), to_cbor_value(frames));
     }
+    insert_cut_headers(&mut m, resolved);
 
     m
 }

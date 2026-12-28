@@ -244,7 +244,7 @@ echo "PERF ran"; exit "${PERF_RC:-0}""#,
         crate::git::run(&root, &["init", "-q", "--bare", "bare.git"]);
         // ⟨TLS-299⟩ The receipt names origin's URL (with_merge_and_push makes the repo
         // there); the operator's designation file names this checkout main; its
-        // `tree-sitter-al` is the grammar clone (merge-and-push reads its HEAD),
+        // `tree-sitter-al` is the grammar clone (merge-and-push reads it),
         // excluded so the tree stays clean.
         let real = std::fs::canonicalize(&root).unwrap();
         crate::git::run(
@@ -1169,6 +1169,130 @@ fn remote_gate_runs_locally_when_it_cannot_send_the_tree() {
         "{}",
         r.text
     );
+}
+
+/// ⟨TLS-512⟩ A tree names its grammar in tree-sitter-al.commit: the gate is asked for that
+/// commit, the hook and merge-and-push judge by it, and where the grammar clone here stands
+/// (another commit, an edit in it) changes nothing. A file that names no commit is sent nowhere.
+/// (A tree without the file: every other test here.)
+#[test]
+fn the_gate_builds_the_grammar_the_tree_names() {
+    let named = "a".repeat(40);
+    let pin = |f: &Fixture, text: &str| {
+        std::fs::write(f.repo.join("tree-sitter-al.commit"), text).unwrap();
+        std::fs::write(f.root.join("grammar/src/node-types.json"), "[1]").unwrap();
+    };
+
+    let f = Fixture::new();
+    f.with_hook();
+    std::fs::create_dir_all(f.repo.join("src")).unwrap();
+    std::fs::write(f.repo.join("src/x.txt"), "x\n").unwrap();
+    pin(&f, "main\n");
+    f.git(&["add", "src/x.txt", "tree-sitter-al.commit"]);
+    let r = f.run(&["ci-steps", "test"], &[REMOTE]);
+    assert!(
+        r.text.contains("does not hold one commit of 40 hex digits") && r.ssh.is_empty(),
+        "{}",
+        r.text
+    );
+    // As a checkout on Windows may write it.
+    pin(&f, &format!("{named}\r\n"));
+    f.git(&["add", "tree-sitter-al.commit"]);
+    let r = f.run(&["ci-steps", "test"], &[REMOTE]);
+    assert_eq!(r.code, Some(0), "{}", r.text);
+    assert!(
+        r.ssh
+            .lines()
+            .any(|l| l.contains(" run-test ") && l.contains(&named)),
+        "{}",
+        r.ssh
+    );
+    let stamp = r.stamp.expect("the laptop's pass stamps");
+    let (_, text, ran) = f.hook(&[]);
+    assert!(!ran && text.contains("passed a trusted gate"), "{text}");
+    std::fs::write(f.stamp_file(), stamp.replace(&named, &f.gsha())).unwrap();
+    let (_, text, ran) = f.hook(&[]);
+    assert!(
+        ran && text.contains("is not the one in tree-sitter-al.commit"),
+        "{text}"
+    );
+    // A commit of that file alone can move goldens too.
+    f.git(&["commit", "-qm", "the file"]);
+    pin(&f, &format!("{}\n", "b".repeat(40)));
+    f.git(&["add", "tree-sitter-al.commit"]);
+    let (_, text, ran) = f.hook(&[]);
+    assert!(ran, "{text}");
+
+    let f = Fixture::new();
+    f.with_merge_and_push();
+    pin(&f, &format!("{named}\n"));
+    f.git(&["add", "tree-sitter-al.commit"]);
+    f.git(&["commit", "-qm", "the file"]);
+    f.git(&["push", "-q", "origin", "master"]);
+    let tree = f.branch("feat-names");
+    let sha = f.git(&["rev-parse", "HEAD"]);
+    let record = |grammar: &str| {
+        let dir = f.repo.join(".git/gate-passed");
+        std::fs::create_dir_all(&dir).unwrap();
+        let line =
+            format!("all 2026-12-10T00:00:00+00:00 land sha={sha} tree={tree} grammar={grammar}\n");
+        std::fs::write(dir.join(&tree), line).unwrap();
+    };
+    // The clone's own commit is not the tree's: the laptop is asked, for the tree's.
+    record(&f.gsha());
+    f.git(&["branch", "again"]);
+    let before = f.git(&["rev-parse", "master"]);
+    let text = f.merge("feat-names");
+    assert!(
+        text.contains("is not the merged tree's tree-sitter-al.commit")
+            && text.contains("the laptop's task gate passed on"),
+        "{text}"
+    );
+    // Master back where it was (a scratch repo): with the tree's own grammar it is trusted.
+    f.git(&["reset", "-q", "--hard", &before]);
+    f.git(&["push", "-q", "--force", "origin", "master"]);
+    record(&named);
+    let text = f.merge("again");
+    assert!(
+        text.contains("already passed 'ci-steps all' in scripts/land"),
+        "{text}"
+    );
+
+    // A merge that moves the grammar: only along its public main, and never without an answer.
+    let moves = |branch: &str, to: &str| {
+        pin(&f, to);
+        f.branch(branch);
+        f.git(&["switch", "-q", "master"]);
+    };
+    let refused = |branch: &str, why: &str| {
+        let before = f.git(&["rev-parse", "master"]);
+        let r = f.run(&["merge-and-push", branch], &[]);
+        assert_eq!(r.code, Some(1), "{}", r.text);
+        assert!(r.text.contains(why) && r.ssh.is_empty(), "{}", r.text);
+        assert_eq!(f.git(&["rev-parse", "master"]), before);
+    };
+    moves("feat-bad", "main\n");
+    refused("feat-bad", "does not hold one commit of 40 hex digits");
+    moves("feat-moves", &format!("{}\n", f.gsha()));
+    refused("feat-moves", "can't be told: git fetch");
+    let (grammar, public) = (f.root.join("grammar"), f.root.join("public.git"));
+    let public = public.to_str().unwrap();
+    crate::git::run(&f.root, &["init", "-q", "--bare", public]);
+    crate::git::run(&grammar, &["remote", "add", "origin", public]);
+    let empty = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+    let out = crate::git::run(&grammar, &["commit-tree", empty, "-m", "other"]).stdout;
+    let other = format!("{}:refs/heads/main", String::from_utf8(out).unwrap().trim());
+    crate::git::run(&grammar, &["push", "-q", "origin", &other]);
+    refused("feat-moves", "is not on the grammar's public main");
+    crate::git::run(&grammar, &["push", "-qf", "origin", "HEAD:refs/heads/main"]);
+    f.merge("feat-moves");
+
+    // A merge that deletes the file: no clone's HEAD stands in for it.
+    f.git(&["switch", "-q", "-c", "feat-deletes"]);
+    f.git(&["rm", "-q", "tree-sitter-al.commit"]);
+    f.git(&["commit", "-qm", "gone"]);
+    f.git(&["switch", "-q", "master"]);
+    refused("feat-deletes", "deletes tree-sitter-al.commit");
 }
 
 /// ⟨r1 item 4, TLS-299⟩ merge-and-push never runs a gate on server1: with no trusted

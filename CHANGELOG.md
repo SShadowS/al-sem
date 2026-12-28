@@ -273,6 +273,12 @@ line says so where it was not asked, or where it answered right.
   public procedure, though one build makes it `local`; also with `local` in one build and `internal` in the other
   (ENG-1178).
 
+**`policy check` can report what the code never does:**
+
+- **New since 3.1.0:** a call of which the build chooses the overload also counts where it never runs, such as after an
+  `exit`. With `fail-closed`, also when the rule names no `onUnknown`, the routine gets a finding where it passed before
+  (ENG-1275).
+
 **A procedure that only one build makes public (its copies stand in the arms of an `#if`):**
 
 - WRONG: the copies spell a parameter's type differently (`Record Customer` and `Record "Customer"`, the table's number,
@@ -290,6 +296,49 @@ line says so where it was not asked, or where it answered right.
     miss it, or report a renamed parameter where there is none.
 - One that is `local` in one build and `internal` in the other can count as callable from other apps. The answer is then
   `unknown` where one that is always `internal` can get `no` (ENG-1178).
+
+### Changed (ENG-1237: grammar tree-sitter-al `main` at `8abd83e3`, package still v5.4.0)
+
+- The grammar now parses an object whose header has only a part in `#if`: the name, the number and the name, `extends`
+  with its base, or just the base. It also parses headers in `#if` that each open the body with their own `{`
+  (tree-sitter-al PR 58). Before, each was a parse error.
+- **Known limit: al-sem does not read an object whose header is cut like that (ENG-1201).** The other objects of the
+  file are read as before. With the whole header in each branch, before one `{`, the object is read as it always was. While a
+  workspace or a dependency has an object that is not read:
+  - `analyze`, `prove`, `digest`, `fingerprint`, `diff`, `policy check`, `events fanout` and `events chains` warn once per
+    file, with the line and the reason. The other commands name the file where they say that an answer is not
+    definite. The exit code stays.
+  - Nothing is reported in the object. `prove` answers `unknown` where the object could change the answer, so one such
+    header can turn many a firm `no` into `unknown`. Some answers that were `yes` are `unknown` now.
+  - No procedure outside it is called unused in the editor or by `--analyze`, unless it is `local` and no event
+    subscriber. d12 (an integration event without subscribers) says nothing. `alsem tests` says that its selection is incomplete.
+  - `policy check` counts no routine as passed. It lists each rule under "Not judged" (`notJudged` in JSON, a
+    notification in SARIF). It still reports violations; one of a rule with `requires` can be wrong (see below).
+  - `diff` does not report an object as removed or added when the other side has such a header. A note,
+    `objects-not-comparable`, names the objects. In that case `diff` also reports, for the whole app, no changed effects
+    (capabilities), no changed permissions, no added or removed table fields and no changed table keys, because they may
+    come from the object that is not read. `--fail-on` does not judge any of this. `diff --raises` lists such an entry point as
+    `entry-not-known`. A saved snapshot lists the headers as `cutHeaders`; one saved by an older alsem has no such list.
+  - `impact --base` does not call a routine deleted or added when it may be in such an object, and does not compare what
+    a routine does when an object is on one side only. The counts say for how many routines this is not known
+    (`behavior.notKnown` in JSON; such a row under `deleted` has `notKnown`).
+  - **WRONG: `prove` can say `yes` where `unknown` is right** when three things meet: the header is cut and has the same
+    name in both branches, a dependency has an object of the same kind and name, and code uses that name. Then al-sem
+    takes the name for the dependency's object, in `explain`, `digest` and `impact` too (ENG-1269).
+  - **WRONG: `prove` can also say `yes` where `unknown` is right** when an extension is not read and has a procedure of
+    the same name as the object it extends, with other parameters. Then al-sem does not know the extension's
+    procedure and can take a call for the other one (ENG-1269).
+  - **WRONG: `policy check` can say that a rule with `requires` is violated where "not known" is right.** While an object
+    is not read, al-sem does not count the checks that callers make before the write (ENG-1259).
+- `explain --field` says that a writer is not known, no longer that there is none, when some source was not read whole.
+- When you ask for a table or a routine that al-sem doesn't find, and some file could not be read whole, the error now
+  says so and names the file: the name may be declared there. JSON answers of `explain`, `digest`, `query` and
+  `fingerprint` have it as `notReadWhole`.
+  The longer note beside a partial answer no longer blames only a parse error: it reads "source not read whole at ...".
+- When an `#if` around an object rules out the first branch of its header, the name, number and base now come from a
+  branch that some build has. Before, al-sem took them from the first, so `prove` could say `yes` for a name or a
+  base that no build has. This holds for a header that stands in `#if` as a whole, too.
+- `PACK_SCHEMA` goes from 42 to 45 (44 is this change, 45 ENG-1243), the IR cache's format to 19 and `impact`'s base cache to 14.
 
 ### Fixed (ENG-452: a wrong `yes` for a subscriber of an isolated event)
 
@@ -472,6 +521,29 @@ end;
   too, so there an answer that something never happens can become undecided. Otherwise the call stays undecided for
   them, as before.
 
+### Fixed (ENG-1258: `alsem tests` and `alsem impact` took far too long when they selected very many tests)
+
+- With twice as many selected tests, `alsem tests` and `alsem impact` took about four times as long, over `alsem mcp`
+  too. With tens of thousands of tests there was no answer within a minute. To fit the answer's short summary into its
+  limit, alsem left out one test at a time and wrote all the others out again to measure them. It now leaves out at once
+  what can't fit. `alsem digest` did the same with thousands of changed procedures. The answers stay the same.
+- `alsem tests` and `alsem impact` also no longer look for calls that are only possible on a way that took none.
+- On a made-up program, `alsem tests` with 4,000 selected tests went from about 7 seconds of processor time to half a
+  second. With 40,000 it gave no answer within a minute and now takes about 5 seconds.
+
+### Fixed (ENG-1271: with `--max-tests`, `alsem tests` could name other tests each time)
+
+- When two apps that a test app needs each have a test codeunit of the same number with a test of the same name,
+  `alsem tests` and the JSON of `alsem impact` could list the two in another order each time. With `--max-tests`,
+  `alsem tests` could name other tests each time for the same question. The order is now fixed.
+
+### Added (ENG-1167: a reference check for `alsem prove`)
+
+A new test, `--test reference`, runs small generated AL programs by rules that were measured on Business Central, and asks
+`alsem prove` about each effect that a run shows. A firm `no` there is wrong. The wrong answers that are still open stand
+in a table with their card and their number: a new one fails the test, and so does a mended one that stays in the table.
+How it works and what it doesn't cover: `docs/superpowers/notes/2026-12-28-eng1167-reference-check.md`.
+
 ### Fixed (ENG-344: a wrong `no` in what a user's save on a page runs)
 
 - `alsem prove <routine> callers-have-pending-writes`, and the callers part of `alsem explain`, could say `no` for code
@@ -621,8 +693,10 @@ table 50100 T
   `unknown` now, also when al-sem asks who calls `Show`. The same for the argument `Vault.Token()` when the `#if` arms
   of `Token` return different types. In 3.1.0 the `yes` was there where a build lacks the procedure or the types differ,
   not where a build hides it. Every `Show` that the other arguments allow stays a possible target, and `tests` and
-  `impact` mark a way over such a call `[possible]`. Where only one is left, or the table's `Count` returns an Integer
-  as the platform's does, the call stays certain. Otherwise a right `no` can become `unknown` too: for a `Show` that no
+  `impact` mark a way over such a call `[possible]`. When the overloads have the name of a platform method, such as
+  `Upload`, both also count one more open place for that call, "call by name", behind which more callers may stand.
+  Where only one overload is left, or the table's `Count` returns an Integer as the platform's does, the call stays
+  certain. Otherwise a right `no` can become `unknown` too: for a `Show` that no
   build calls, and for what the calling procedure writes when none of the possible `Show`s writes. Not
   covered yet: `Rec.Count()` in a table extension, an array's element (`Lines[1].Count()`) and `Line.Count` without
   parentheses (ENG-1245, see Known limits).
@@ -1601,6 +1675,42 @@ All of these are in 3.1.0 too.
 - When `roots.config.json` exists but can't be used as a whole (unreadable, no JSON object, a `version` other than
   1, no `roots` list), `alsem policy check` now stops with exit code 1 and names the reason. Such a file used to be
   ignored without a word. Without a file, and with `--no-policy`, nothing changes.
+
+### Changed (TLS-512: the GitHub workflows build with one named grammar commit)
+
+The file `tree-sitter-al.commit` names the tree-sitter-al commit, and every workflow that builds takes it from there, no
+longer from the grammar's `main`. A new commit on `main` therefore breaks no build here. A run that asks for another
+commit than the file's fails. Local builds still use the clone in `tree-sitter-al/`.
+
+`scripts/cdo-speed` builds each side with the grammar that the side's own file names. A tree without the file is judged by
+its `CACHE_VERSION_GRAMMAR` stamp as before; when both are there and name different commits, it refuses. Its grammar
+snapshots carry the file, so a build in one knows its commit.
+
+### Changed (TLS-512, step 2: the gate and landing scripts take the grammar from `tree-sitter-al.commit`)
+
+- `cdo-gate`, `remote-gate`, the pre-commit hook, `land` and `merge-and-push` read the grammar commit from the tree they
+  test or land. For landings and the remote gates the shared grammar clone is only a store of commits: nobody has to move
+  it before a grammar change can land. A tree without the file is judged as before.
+- `cdo-gate` checks at its start that the grammar folder it builds with is at the commit the checkout names and has no
+  changed files. If not, it builds nothing and says which command mends it. A change made during the run fails it.
+- `land` and `merge-and-push` refuse a merge that deletes `tree-sitter-al.commit`.
+- `land` lets a branch move the grammar only when it is the only branch, and only to a commit on the grammar's public
+  `main`. When GitHub can't be asked, it refuses. `merge-and-push` asks the same again right before master moves.
+- `ci-steps` and `cdo-gate` find the grammar where the build will: the variable, the checkout's own folder, or the one
+  that the worktrees share per commit.
+- `kraken-setup.sh` checks a new grammar clone out at the commit in the file, no longer at `main`.
+
+### Changed (TLS-512, step 3: a build takes only the grammar commit in `tree-sitter-al.commit`)
+
+- `cargo run -p xtask -- grammar` puts the AL grammar in place at the named commit: `tree-sitter-al/` in a clone of
+  al-sem, one shared folder per commit for its git worktrees. It names shared folders that no worktree uses any more and
+  deletes none. `grammar move <commit>` changes the commit and regenerates the raw vocabulary.
+- A build stops when the grammar it finds is at another commit, also when the node types are the same, and says in one
+  line what to run. It looks at `TREE_SITTER_AL_PATH`, then `tree-sitter-al/`, then the shared folder.
+- `--version` of `alsem`, `aldump` and `al-call-hierarchy` prints a second line, `tree-sitter-al <commit>`. The first
+  line and `-V` are as before.
+- The grammar's name in the dependency cache's key is made from that commit, no longer written by hand. Cache files
+  from an earlier version are not used again.
 
 ### Security (TLS-514: the privacy scan sees more kinds of names, and pull request texts)
 
