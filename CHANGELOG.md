@@ -356,7 +356,9 @@ line says so where it was not asked, or where it answered right.
 - When nothing says whether such a procedure is given a temporary record, `prove` says `unknown` for what stands after the
   check, and names the call. Asked about the procedure itself, it still answers `yes`: a caller may hand it a stored
   record. Asked about a table's subscriber such as `OnRowInserted` that has no such check itself and hands its `Rec` to
-  such a procedure, `prove` can now say `unknown` where it said `yes`.
+  such a procedure, `prove` can now say `unknown` where it said `yes`. So it can when a subscriber such as `OnRowChanged`
+  does ask `if Rec.IsTemporary() then exit` itself before it hands `Rec` on. The reason given then says too much: it
+  claims that nothing says whether the record is temporary, though the subscriber's own check does (ENG-1247).
 - Such a check counts only at the start of the procedure, with nothing before it but other `if … then exit`, and in a
   table's subscriber only when it asks `Rec`. A check with an `#if` inside its condition, in a procedure with a `with`, or
   on a parameter that some build takes without `var` proves nothing. (A subscriber that takes `Rec` by
