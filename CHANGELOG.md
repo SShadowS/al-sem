@@ -363,8 +363,9 @@ line says so where it was not asked, or where it answered right.
 
 ### Changed (TLS-521: `alsem_status` before the first question)
 
-- **`alsem_status` gives no time any more for a workspace that has no engine yet.** With dependencies included, it now
-  says that the first call "can take a while on a large workspace": how long depends on the workspace and the machine.
+- **With dependencies included, `alsem_status` gives no time any more for a workspace that has no engine running.** It says
+  that the analysis call that builds one "can take a while on a large workspace": how long depends on the workspace and
+  the machine.
 
 ### Changed (ENG-1237: grammar tree-sitter-al `main` at `8abd83e3`, package still v5.4.0)
 
@@ -44037,7 +44038,7 @@ Everything below this heading is the cumulative pre-1.0 history.
   identifier. New choke point: `al_syntax::{fold_identifier, eq_fold_identifier,
   IdentifierFoldExt}` (`crates/al-syntax/src/casing.rs`) — `is_ascii()`-guarded,
   so behavior is **byte-identical to today's `to_ascii_lowercase` for every
-  all-ASCII identifier** (measured on the CDO north-star output);
+  all-ASCII identifier** (by that guard; the CDO north-star output did not change);
   the non-ASCII branch is a per-char simple 1:1 fold
   (`char::to_lowercase(c).next()`, empirically the sole Unicode codepoint
   with a multi-char `to_lowercase()` result is Turkish `İ`, U+0130 — so this
