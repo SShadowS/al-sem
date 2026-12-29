@@ -58,13 +58,53 @@ pub struct ExpressionCalls {
     runs: HashSet<(String, String)>,
     /// ENG-1226: the objects with an expression that divides by a value that may be 0.
     divides: HashSet<ObjectNodeId>,
-    /// ENG-1095, per report, report extension and XMLport: the routines its expressions may call,
-    /// and whether one may write or run code that no routine here shows.
+    /// ENG-1095, per report, page (ENG-1283), extension of one and XMLport: the routines its expressions
+    /// may call, and whether one may write or run code that no routine here shows.
     rows: HashMap<ObjectNodeId, (BTreeSet<RoutineNodeId>, bool)>,
-    /// ENG-1259: the page's own routines that the source of one of its fields surely calls, in every build
-    /// and with no other call beside it, which could check first. Never of a dependency tier that is kept
-    /// (`unseen`): it asks whether every app is loaded.
-    sure: HashSet<RoutineNodeId>,
+    /// ENG-1259, ENG-1283: the routines of a page or report that the source of one of its fields or
+    /// columns, or its caption (`DataCaptionExpression`), surely calls, in every build and with no other
+    /// call in the same expression, which could check first. Never of a dependency tier that is kept (`unseen`): it
+    /// asks whether every app is loaded.
+    sure: HashMap<RoutineNodeId, SureCall>,
+}
+
+/// What a routine in [`ExpressionCalls::sure`] is called from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SureCall {
+    /// The page or report, the one it extends and that one's other extensions: a trigger of theirs may run
+    /// before the expression.
+    pub objects: BTreeSet<ObjectNodeId>,
+    /// An app that isn't loaded may have such an extension too.
+    pub missing_app: bool,
+}
+
+/// Whether trigger `name_lc` of a page or report, or the page event of that name, may run before a field,
+/// caption or column is evaluated for the first time (ENG-1283). A page is shown before its user can do
+/// anything, so what a user starts comes later; a report's request page comes before its columns. Where
+/// Business Central's order wasn't measured (`OnNewRecord`, say) the answer is yes.
+#[must_use]
+pub fn may_run_before(is_report: bool, name_lc: &str) -> bool {
+    if is_report {
+        return name_lc != "onpostreport";
+    }
+    !matches!(
+        name_lc.strip_suffix("event").unwrap_or(name_lc),
+        "onclosepage"
+            | "onqueryclosepage"
+            | "onaction"
+            | "onbeforeaction"
+            | "onafteraction"
+            | "onvalidate"
+            | "onbeforevalidate"
+            | "onaftervalidate"
+            | "onlookup"
+            | "onafterlookup"
+            | "ondrilldown"
+            | "onassistedit"
+            | "oninsertrecord"
+            | "onmodifyrecord"
+            | "ondeleterecord"
+    )
 }
 
 impl ExpressionCalls {
@@ -107,10 +147,10 @@ impl ExpressionCallers {
         self.workspace.may_call(r) || self.dependencies.may_call(r)
     }
 
-    /// Whether a field of its own page surely calls `r`, with nothing run before ([`ExpressionCalls::sure`]).
+    /// The sure call of `r` by an expression of its own page or report ([`ExpressionCalls::sure`]).
     #[must_use]
-    pub fn a_field_calls(&self, r: &RoutineNode) -> bool {
-        self.workspace.sure.contains(&r.id)
+    pub fn sure_call(&self, r: &RoutineNodeId) -> Option<&SureCall> {
+        self.workspace.sure.get(r)
     }
 
     /// The objects whose run may evaluate an expression (ENG-312 4b), as
@@ -280,10 +320,28 @@ pub(crate) fn expression_calls<'a>(
                 })
         };
         let may_be_sure = unseen.is_none()
-            && matches!(o.kind, ObjectKind::Page | ObjectKind::PageExtension)
+            && matches!(
+                o.kind,
+                ObjectKind::Page | ObjectKind::PageExtension | ObjectKind::Report
+            )
             && (all_its_own() || graph.topology.closure_complete(app));
-        // Per field: the one routine its source calls; `None` when that is not sure.
-        let mut fields: HashMap<&str, Option<RoutineNodeId>> = HashMap::new();
+        let is_report = o.kind == ObjectKind::Report;
+        // Whether a run of the object evaluates it: a source, not a request page's, which may not be shown.
+        let surely_evaluated = |c: &DeclaredCall| {
+            let at = c.origin.byte().start;
+            // Such a report makes no dataset: not measured, so its columns are not sure.
+            let makes_none = || o.properties.iter().any(|p| p.name == "processingonly");
+            match &*c.property {
+                "" => {
+                    !(is_report
+                        && (makes_none() || o.request_pages.iter().any(|p| p.byte().contains(&at))))
+                }
+                "datacaptionexpression" => !is_report && c.holder.is_empty(),
+                _ => false,
+            }
+        };
+        // Per field, column or caption: the one routine it calls; `None` when that is not sure.
+        let mut fields: HashMap<(&str, &str), Option<RoutineNodeId>> = HashMap::new();
         for c in &o.declared_calls {
             // ENG-1186: which base the code of such an object sees is not known, so a name in it may
             // mean any routine; in any other object its calls have their edges.
@@ -338,7 +396,7 @@ pub(crate) fn expression_calls<'a>(
                     *out.anywhere.entry(name).or_default() |= c.args.is_some();
                 }
             }
-            if may_be_sure && !in_code && c.property.is_empty() && !(known && hits.is_empty()) {
+            if may_be_sure && !in_code && surely_evaluated(c) && !(known && hits.is_empty()) {
                 let on_the_page = c
                     .receiver
                     .as_deref()
@@ -347,7 +405,10 @@ pub(crate) fn expression_calls<'a>(
                     .filter(|r| known && on_the_page && c.build.is_empty() && r.object == own)
                     .filter(|r| r.params_count == usize::from(c.args.unwrap_or(0)))
                     .filter(|r| hits.iter().all(|h| h == *r));
-                (fields.entry(&c.holder).and_modify(|f| *f = None)).or_insert_with(|| one.cloned());
+                (fields
+                    .entry((&c.holder, &c.property))
+                    .and_modify(|f| *f = None))
+                .or_insert_with(|| one.cloned());
             }
             if in_code {
                 out.called.extend(hits);
@@ -356,13 +417,35 @@ pub(crate) fn expression_calls<'a>(
                 called.extend(hits);
             }
         }
-        out.sure.extend(fields.into_values().flatten());
+        let mut sure = fields.into_values().flatten().peekable();
+        if sure.peek().is_some() {
+            let mut objects: BTreeSet<ObjectNodeId> =
+                scopes.this.iter().flatten().cloned().collect();
+            let bases: Vec<&'a ObjectNode> = (objects.iter())
+                .filter(|id| id.kind == kind)
+                .filter_map(|id| graph.object(id))
+                .collect();
+            let missing_app =
+                (bases.iter()).any(|b| graph.topology.unloaded_app_may_extend(b.id.app));
+            // Of every loaded app, not only of those that this one can name.
+            let extensions = bases.iter().flat_map(|b| names.extensions_of(b));
+            objects.extend(extensions.map(|e| e.id.clone()));
+            let call = SureCall {
+                objects,
+                missing_app,
+            };
+            out.sure.extend(sure.map(|r| (r, call.clone())));
+        }
         calls_code |= unnamed;
         out.called.extend(called.iter().cloned());
         if (calls_code || writes)
             && matches!(
                 o.kind,
-                ObjectKind::Report | ObjectKind::ReportExtension | ObjectKind::XmlPort
+                ObjectKind::Report
+                    | ObjectKind::ReportExtension
+                    | ObjectKind::Page
+                    | ObjectKind::PageExtension
+                    | ObjectKind::XmlPort
             )
         {
             let of = out.rows.entry(own.clone()).or_default();
@@ -475,6 +558,27 @@ impl<'g> Names<'g> {
             }
         }
         n
+    }
+}
+
+impl<'g> Names<'g> {
+    /// The extensions of `o`, in any app.
+    fn extensions_of(&self, o: &ObjectNode) -> impl Iterator<Item = &'g ObjectNode> {
+        let extension = match o.id.kind {
+            ObjectKind::Table => Some(ObjectKind::TableExtension),
+            ObjectKind::Page => Some(ObjectKind::PageExtension),
+            ObjectKind::Report => Some(ObjectKind::ReportExtension),
+            _ => None,
+        };
+        // `extends` gives a name, or (allowed too) the number.
+        let keys = [
+            Some(o.name.fold_identifier()),
+            o.declared_id.map(|n| n.to_string()),
+        ];
+        (keys.into_iter().flatten())
+            .filter_map(move |key| self.extensions.get(&(extension?, key)))
+            .flatten()
+            .copied()
     }
 }
 
@@ -657,28 +761,13 @@ impl<'a> Scopes<'a> {
             return None;
         }
         let mut out: HashSet<ObjectNodeId> = found.iter().map(|o| o.id.clone()).collect();
-        let extension = match kind {
-            ObjectKind::Table => ObjectKind::TableExtension,
-            ObjectKind::Page => ObjectKind::PageExtension,
-            ObjectKind::Report => ObjectKind::ReportExtension,
-            _ => return Some(out),
-        };
         for o in &found {
-            // `extends` gives a name, or (allowed too) the number.
-            let keys = [
-                Some(o.name.fold_identifier()),
-                o.declared_id.map(|n| n.to_string()),
-            ];
-            for key in keys.into_iter().flatten() {
-                let extensions = self.names.extensions.get(&(extension, key));
-                out.extend(
-                    extensions
-                        .into_iter()
-                        .flatten()
-                        .filter(|e| self.visible.contains(&e.id.app))
-                        .map(|e| e.id.clone()),
-                );
-            }
+            let extensions = self.names.extensions_of(o);
+            out.extend(
+                extensions
+                    .filter(|e| self.visible.contains(&e.id.app))
+                    .map(|e| e.id.clone()),
+            );
         }
         Some(out)
     }

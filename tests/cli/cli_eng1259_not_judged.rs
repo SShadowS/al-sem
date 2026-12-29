@@ -8,7 +8,7 @@
 //! without `platform_runs` `pressed` and `installed` aren't beside lost code, with procedures alone `heard`
 //! isn't; without `internal` there `inner` is violated, and with `Dependency` counted for a writer that has no
 //! known caller `lone` is not judged; with `surely_without` true for such a writer `inner` is violated,
-//! and without `field_called` `shown` and `hidden` are not judged.
+//! and without `surely_shown` `shown` and `hidden` are not judged.
 
 use std::path::Path;
 
@@ -82,12 +82,18 @@ page 53659 "Kept Card"
 {
     PageType = Card;
     SourceTable = "Kept";
-    layout { area(Content) { field(Sum; Hidden(Rec)) { } field(Rest; Open(Rec)) { } field(Inner; Hand.Inner(Rec)) { } field(Lid; Hand.Lid(Rec)) { } field(After; Checked(Rec) + After(Rec)) { } } }
+    layout { area(Content) { field(Sum; Hidden(Rec)) { } field(Rest; Open(Rec)) { } field(Inner; Hand.Inner(Rec)) { } field(Lid; Hand.Lid(Rec)) { } } }
     var Hand: Codeunit "Kept Hand";
-    local procedure Checked(var C: Record "Kept"): Decimal begin C.TestField(Seal, C.Seal::Whole); end;
-    local procedure After(var C: Record "Kept"): Decimal begin C.Fill := 1; exit(C.Fill); end;
     local procedure Hidden(var C: Record "Kept"): Decimal begin C.Fill := 1; exit(C.Fill); end;
     procedure Open(var C: Record "Kept"): Decimal begin C.Fill := 1; exit(C.Fill); end;
+}
+page 53660 "Kept After"
+{
+    PageType = Card;
+    SourceTable = "Kept";
+    layout { area(Content) { field(After; Checked(Rec) + After(Rec)) { } } }
+    local procedure Checked(var C: Record "Kept"): Decimal begin C.TestField(Seal, C.Seal::Whole); end;
+    local procedure After(var C: Record "Kept"): Decimal begin C.Fill := 1; exit(C.Fill); end;
 }
 codeunit 53670 "Kept Hand"
 {
@@ -284,7 +290,7 @@ fn a_writer_whose_callers_may_not_all_be_known_is_neither_broken_nor_passed() {
     assert_eq!(answers(&v), want, "{v:#}");
     assert_eq!(v["notJudged"]["total"], violated_and_open().1, "{v:#}");
     let first = &v["notJudged"]["first"][0];
-    assert_eq!(first["routine"], "Page \"Kept Card\"::After", "{first:#}");
+    assert_eq!(first["routine"], "Page \"Kept After\"::After", "{first:#}");
     assert_eq!(first["primaryLocation"]["sourceUnitId"], "ws:src/Casks.al");
 
     // The workspace alone: no dependency code counts, so only the calls no routine makes stay open.

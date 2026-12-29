@@ -133,14 +133,18 @@ use crate::engine::l4::combined_graph::TriggerFires;
 use crate::engine::l4::param_guard::{SiteCallees, frame_guards_over};
 use crate::engine::l5::conditionality::{UNCONDITIONAL, context_to_conditionality};
 use crate::engine::l5::detectors::{is_known_temp, is_known_temp_var};
+use crate::engine::l5::rules_index::ShownWriter;
 use crate::engine::l5::undecided_calls::UndecidedCalls;
-use crate::program::body::features::{FieldAccessKind, PAnchor, PCallSite};
+use crate::program::body::features::{FieldAccessKind, PAnchor, PCallSite, PCallee};
 use crate::program::body::rules::{ConditionAtom, PRule, Stops};
-use crate::program::model::calls::{CallEdge, CallTarget, OpenChoice};
+use crate::program::expression_calls::may_run_before;
+use crate::program::model::calls::{CallEdge, CallTarget, OpenChoice, Shown};
+use crate::program::model::platform_natives::pure_native;
 use crate::program::model::taxonomy::{DispatchKind, Resolution};
 use crate::program::model::workspace::{
     Model, ModelObject, ModelRecordOperation, ModelRoutine, table_by_id_preferring_real,
 };
+use crate::program::resolve::event::is_platform_page_event;
 
 /// The most routine expansions one run makes (see the module doc, "Bounds").
 pub const EXPANSION_BUDGET: usize = 200_000;
@@ -334,7 +338,12 @@ pub struct CrossRules<'m> {
     /// Built on first use, once per walk ([`Self::undecided_call_to`]).
     undecided: std::cell::OnceCell<UndecidedCalls<'m>>,
     doubt: std::cell::OnceCell<Doubt<'m>>,
+    calls_from: std::cell::OnceCell<CallsFrom<'m>>,
 }
+
+/// For [`CrossRules::shown_writer`]: routine id -> the ids it may run, and the routines that call one
+/// outside the model.
+type CallsFrom<'m> = (HashMap<&'m str, Vec<&'m str>>, HashSet<&'m str>);
 
 fn pos_start(a: &PAnchor) -> (u32, u32) {
     (a.start_line, a.start_column)
@@ -723,6 +732,7 @@ impl<'m> CrossRules<'m> {
             dependency_may_run: std::cell::OnceCell::new(),
             undecided: std::cell::OnceCell::new(),
             doubt: std::cell::OnceCell::new(),
+            calls_from: std::cell::OnceCell::new(),
         }
     }
 
@@ -1497,6 +1507,104 @@ impl<'m> CrossRules<'m> {
                 self.doubt().only_by_undecided.contains(&c)
                     || self.undecided_check_before(c, site, false)
             })
+    }
+
+    /// The rules that may run before the expression of `shown` (ENG-1283): those of every routine that its
+    /// triggers or other expressions, or a subscriber to the page's own events, may reach, wherever the
+    /// check stands. As with a known caller, a call that alsem can't resolve adds none.
+    pub(crate) fn shown_writer(&self, shown: &Shown) -> ShownWriter {
+        let (calls, leaves) = self.calls_from.get_or_init(|| {
+            let mut calls: HashMap<&str, Vec<&str>> = HashMap::new();
+            let mut leaves: HashSet<&str> = HashSet::new();
+            for e in self.model.calls.kept_edges() {
+                let to = match &e.target {
+                    CallTarget::One(to) => std::slice::from_ref(to),
+                    CallTarget::OneOf { ids, .. } => ids,
+                    CallTarget::NotKnown => &[],
+                };
+                // A routine that the model doesn't hold.
+                let outside = matches!(
+                    e.resolution,
+                    Resolution::ExternalTarget | Resolution::Opaque
+                );
+                if to.is_empty() && outside {
+                    leaves.insert(e.from.as_str());
+                }
+                let of = calls.entry(e.from.as_str()).or_default();
+                of.extend(to.iter().map(String::as_str));
+            }
+            let events = &self.model.events.graph;
+            let raised: HashMap<&str, &str> = (events.events.iter())
+                .filter_map(|e| Some((e.id.as_str(), e.publisher_routine_id.as_deref()?)))
+                .collect();
+            for e in &events.edges {
+                if let Some(publisher) = raised.get(e.event_id.as_str()) {
+                    let of = calls.entry(publisher).or_default();
+                    of.push(e.subscriber_routine_id.as_str());
+                }
+            }
+            (calls, leaves)
+        });
+        let events = &self.model.events.graph;
+        let of_the_page: HashSet<&str> = (events.events.iter())
+            .filter(|e| {
+                let name = e.event_name.fold_identifier();
+                e.publisher_routine_id.is_none()
+                    && shown.objects.contains(&e.publisher_object_id)
+                    && is_platform_page_event(&name)
+                    && may_run_before(false, &name)
+            })
+            .map(|e| e.id.as_str())
+            .collect();
+        let subscribers = (events.edges.iter())
+            .filter(|e| of_the_page.contains(e.event_id.as_str()))
+            .map(|e| e.subscriber_routine_id.as_str());
+        let mut stack: Vec<&str> = shown.before.iter().map(String::as_str).collect();
+        stack.extend(subscribers);
+        let mut seen: HashSet<&str> = HashSet::new();
+        while let Some(id) = stack.pop() {
+            if seen.insert(id) {
+                stack.extend(calls.get(id).into_iter().flatten().copied());
+            }
+        }
+        let mut out = ShownWriter {
+            before: Vec::new(),
+            unread: shown.unread,
+            missing_app: shown.missing_app,
+        };
+        for (row, r) in self.model.workspace.routines.iter().enumerate() {
+            if seen.contains(r.id.as_str()) {
+                // An extension may name a dataitem or a protected variable of its base, whose record its
+                // rules don't have: `TestField` on it gives no rule.
+                // Nor does a bare `TestField` outside a table give one, which means `Rec`, nor `Dialog.Error`.
+                let is_check = |n: &str| {
+                    n.eq_fold_identifier("TestField") || n.eq_fold_identifier("FieldError")
+                };
+                let calls = r.call_sites.iter().filter(|c| match &c.callee {
+                    PCallee::Bare { name } => is_check(name),
+                    PCallee::Member { receiver, method } => {
+                        is_check(method)
+                            || method.eq_fold_identifier("Error")
+                                && receiver.trim_matches('"').eq_fold_identifier("Dialog")
+                    }
+                    _ => false,
+                });
+                let on_records = r.record_operations.iter().filter(|o| is_check(&o.op));
+                let start = |a: &PAnchor| (a.start_line, a.start_column);
+                let no_rule = (calls.map(|c| &c.source_anchor))
+                    .chain(on_records.map(|o| &o.source_anchor))
+                    // Inside a `with`, a bare one in a table has a rule, but on the table's own `Rec`.
+                    .any(|a| {
+                        r.names_opaque || !r.rules().iter().any(|p| start(&p.anchor) == start(a))
+                    });
+                out.unread |= self.ix.opaque[row]
+                    || leaves.contains(r.id.as_str())
+                    || !r.body_available && pure_native(r).is_none()
+                    || no_rule;
+                out.before.extend(self.own(row));
+            }
+        }
+        out
     }
 
     /// The caller rules of `rows` (spec §4.3): none where another caller may apply none of them.
