@@ -47,7 +47,8 @@ pub(crate) use seam::parse_package;
 /// 12: ENG-828's `PageControl::hidden` and its `visibleoverride` kind.
 /// 13: ENG-970's `Param::temporary` and `RoutineRare::return_temporary`.
 /// 19: ENG-1237's `Recovery::cut_header` (14 to 18 belong to other changes).
-pub(crate) const IR_FORMAT: u32 = 19;
+/// 20: ENG-1226's `ObjectDecl::expression_divides`.
+pub(crate) const IR_FORMAT: u32 = 20;
 
 /// One process's IR cache: where it lives, whether it reads and writes, and its counters.
 pub struct IrCache {

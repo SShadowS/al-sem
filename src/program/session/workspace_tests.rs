@@ -571,6 +571,30 @@ fn expression_runs_follow_a_refresh(mode: MemoryMode) {
         "        X += 1;\n        exit(X);",
     );
     refresh_and_compare(&mut s, &ws, "a body edit keeps the expression runs");
+    // ENG-1226: the mark of a page that divides outside its routines, on the call that runs it.
+    let page = "page 50173 \"E1226 Page\"\n{\n    layout { area(Content) { field(F; 7 * Pack) { } } }\n    var Pack: Integer;\n}\n";
+    let run = "codeunit 50174 \"E1226 Run\"\n{\n    procedure Go()\n    begin\n        Page.Run(Page::\"E1226 Page\");\n    end;\n}\n";
+    let ws = Ws::new(&[("E1226.Page.al", page), ("E1226.Run.al", run)]);
+    let mut s = WorkspaceSession::with_mode(mode);
+    refresh_and_compare(&mut s, &ws, "cold, a page that doesn't divide");
+    let marked = |ws: &Ws| {
+        use crate::program::body::features::CallRaises;
+        let cold = assemble_and_resolve_cross_app_program(&ws.inputs(), false, COMPARED);
+        let routines = cold.expect("cold model").resolved.workspace.routines;
+        let mut sites = routines.iter().flat_map(|r| r.call_sites.iter());
+        sites.any(|c| {
+            c.rare
+                .as_ref()
+                .is_some_and(|x| x.raises == Some(CallRaises::Divides))
+        })
+    };
+    assert!(!marked(&ws));
+    // The same names before and after, so that only the division tells the two apart.
+    ws.edit("E1226.Page.al", "7 * Pack", "7 / Pack");
+    assert!(marked(&ws), "precondition: the run is marked");
+    refresh_and_compare(&mut s, &ws, "the page's expression now divides by a value");
+    ws.edit("E1226.Page.al", "7 / Pack", "7 * Pack");
+    refresh_and_compare(&mut s, &ws, "the page's expression no longer divides");
 }
 
 /// ENG-312 4b (review F3): a run inside dependency code of a page whose field source

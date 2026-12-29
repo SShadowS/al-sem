@@ -356,7 +356,16 @@ impl<'a> GroupPaths<'a> {
         let owner = reach.op_owner(op).and_then(|o| reach.row_at(o, op));
         let may_raise = owner
             .and_then(|r| r.call_sites.iter().find(|c| c.id == op))
-            .and_then(|c| crate::program::model::call_raises::may_raise_text(c, true));
+            .and_then(|c| crate::program::model::call_raises::may_raise_text(c, true))
+            .or_else(|| {
+                let sites = &owner?.operation_sites;
+                let division = sites
+                    .iter()
+                    .find(|o| o.id == op && o.kind == crate::program::body::ir_walk::DIVISION)?;
+                Some(crate::program::model::call_raises::division_text(Some(
+                    &division.source_anchor,
+                )))
+            });
         let anchor = owner.and_then(|r| {
             r.record_operations
                 .iter()

@@ -720,6 +720,7 @@ pub(crate) fn site_facts<'m>(
         let name = match o.kind.as_str() {
             "error-call" => Some("Error".to_string()),
             "commit" => Some("Commit".to_string()),
+            crate::program::body::ir_walk::DIVISION => Some("division".to_string()),
             _ => None,
         };
         return SiteFacts {

@@ -578,6 +578,141 @@ codeunit 50101 "TC Plain Ask"
     );
 }
 
+/// ENG-1247: the reason of an `unknown` is true of the code: who checks the record, and what is open.
+#[test]
+fn the_reason_names_the_check_that_is_there() {
+    let source = r#"table 50100 "TC Sent" { fields { field(1; K; Integer) { } } keys { key(PK; K) { } } }
+table 50101 "TC Some" { fields { field(1; K; Integer) { } } keys { key(PK; K) { } } }
+codeunit 50101 "TC Sends"
+{
+    procedure Asks(var R: Record "TC Sent") begin if R.IsTemporary() then exit; Guarded(R); end;
+    procedure Raises(var R: Record "TC Sent") begin if R.IsTemporary() then exit; R.Delete(); end;
+    [EventSubscriber(ObjectType::Table, Database::"TC Sent", 'OnAfterInsertEvent', '', false, false)]
+    local procedure Inserted(var Rec: Record "TC Sent") begin if Rec.IsTemporary() then exit; Guarded(Rec); end;
+    procedure Real() var S: Record "TC Sent"; begin Sent(S); end;
+    local procedure Sent(var R: Record "TC Sent") begin if R.IsTemporary() then exit; Guarded(R); end;
+    procedure InHelper(var R: Record "TC Sent") begin if not IsKept(R) then exit; Guarded(R); end;
+    local procedure IsKept(var R: Record "TC Sent"): Boolean begin if R.IsTemporary() then exit(false); exit(true); end;
+    procedure Passes(var R: Record "TC Sent") begin Guarded(R); end;
+    procedure PassesOn(var R: Record "TC Sent") begin Asks(R); end;
+    [EventSubscriber(ObjectType::Table, Database::"TC Sent", 'OnAfterModifyEvent', '', false, false)]
+    local procedure Modified(var Rec: Record "TC Sent") begin Guarded(Rec); end;
+    procedure RaisesOnly(var R: Record "TC Sent") begin R.Delete(); end;
+    procedure Twice(var R: Record "TC Sent") begin Guarded(R); if R.IsTemporary() then exit; Guarded(R); end;
+    procedure InExit(var R: Record "TC Sent") begin if Stops(R) then exit; if R.IsTemporary() then exit; R.Next(); end;
+    local procedure Stops(var R: Record "TC Sent"): Boolean begin if R.IsTemporary() then exit(false); Commit(); end;
+    procedure Late(var R: Record "TC Sent") begin Guarded(R); if R.IsTemporary() then exit; end;
+    procedure LateRaise(var R: Record "TC Sent") begin R.Delete(); if R.IsTemporary() then exit; end;
+    procedure Another(var Q: Record "TC Sent"; var R: Record "TC Sent") begin if Q.IsTemporary() then exit; Guarded(R); end;
+    procedure Some(var S: Record "TC Some") begin if S.IsTemporary() then exit; S.Delete(); end;
+    procedure Temp() var T: Record "TC Sent" temporary; begin Asks(T); end;
+    procedure Guarded(var R: Record "TC Sent") begin if R.IsTemporary() then exit; Commit(); end;
+    [EventSubscriber(ObjectType::Table, Database::"TC Sent", 'OnAfterDeleteEvent', '', false, false)]
+    local procedure Deleted(var Rec: Record "TC Sent") begin if Rec.IsTemporary() then exit; Commit(); end;
+    [EventSubscriber(ObjectType::Table, Database::"TC Sent", 'OnAfterDeleteEvent', '', false, false)]
+    local procedure SecondDeleted(var Rec: Record "TC Sent") begin if Rec.IsTemporary() then exit; Commit(); end;
+    procedure Middle(var R: Record "TC Sent") begin if R.IsTemporary() then exit; Passes(R); end;
+    procedure SomeTemp() var T: Record "TC Some" temporary; begin T.Delete(); end;
+#if GUARDED
+    [EventSubscriber(ObjectType::Table, Database::"TC Some", 'OnAfterDeleteEvent', '', false, false)]
+    local procedure SomeDeleted(var Rec: Record "TC Some") begin if Rec.IsTemporary() then exit; Commit(); end;
+#else
+    [EventSubscriber(ObjectType::Table, Database::"TC Some", 'OnAfterDeleteEvent', '', false, false)]
+    local procedure SomeDeleted(var Rec: Record "TC Some") begin Commit(); end;
+#endif
+    procedure Copied(var C: Record "TC Copied") begin if C.IsTemporary() then exit; C.Delete(); end;
+    [EventSubscriber(ObjectType::Table, Database::"TC Copied", 'OnAfterDeleteEvent', '', false, false)]
+    local procedure CopyDeleted(Rec: Record "TC Copied" temporary) begin if Rec.IsTemporary() then exit; Commit(); end;
+    procedure Asked(var O: Record "TC Asked Own") begin O.Delete(); end;
+    [EventSubscriber(ObjectType::Table, Database::"TC Asked Own", 'OnAfterDeleteEvent', '', false, false)]
+    local procedure OwnDeleted(var Rec: Record "TC Asked Own") begin if Rec.IsTemporary() then exit; Commit(); end;
+}
+table 50103 "TC Copied" { fields { field(1; K; Integer) { } } keys { key(PK; K) { } } }
+table 50102 "TC Asked Own"
+{
+    fields { field(1; K; Integer) { } }
+    keys { key(PK; K) { } }
+    procedure IsTemporary(): Boolean begin exit(false); end;
+}
+"#;
+    let t = project(&[("Sends.al", source)]);
+    let ws = t.path().to_str().unwrap();
+    let handed = |from: &str| {
+        format!(
+            "only if the record that {from} hands to Guarded is not temporary, and al-sem cannot tell"
+        )
+    };
+    let own = |name: &str| {
+        format!(
+            "only if {name} is given a record that is not temporary, and al-sem does not work out"
+        )
+    };
+    let raised = |r: &str| format!("only if R in {r} is not temporary, and al-sem cannot tell");
+    let leaves = |s: &str| format!("only if {s} does not leave at once");
+    let want = [
+        // Its own check.
+        ("Asks", "unknown", own("Asks")),
+        // One reason per subscriber, so each names its own.
+        (
+            "Raises",
+            "unknown",
+            format!("through SecondDeleted {}", own("Raises")),
+        ),
+        ("Inserted", "unknown", own("Inserted")),
+        // `Real` hands it a stored record, so the reason may not say that nobody does.
+        ("Sent", "unknown", own("Sent")),
+        // The check stands in a helper: it isn't the procedure's own.
+        ("InHelper", "unknown", handed("InHelper")),
+        // No check, or none of this record before the call.
+        ("Passes", "unknown", handed("Passes")),
+        (
+            "PassesOn",
+            "unknown",
+            "only if the record that PassesOn hands to Asks is not".into(),
+        ),
+        ("Modified", "unknown", handed("Modified")),
+        ("Middle", "unknown", handed("Passes")),
+        ("RaisesOnly", "unknown", raised("RaisesOnly")),
+        (
+            "InExit",
+            "unknown",
+            "only if the record that InExit hands to Stops is not".into(),
+        ),
+        ("Late", "unknown", handed("Late")),
+        // Of its two calls, the first one is named.
+        ("Twice", "unknown", handed("Twice")),
+        ("LateRaise", "unknown", raised("LateRaise")),
+        ("Another", "unknown", handed("Another")),
+        // Past its own check no build of `SomeDeleted` leaves.
+        ("Some", "unknown", own("Some")),
+        // What is open is which build this is, not the record.
+        ("SomeTemp", "unknown", leaves("SomeDeleted")),
+        // Whether a copy declared `temporary` is temporary was never measured, for a stored record either.
+        ("Copied", "unknown", leaves("CopyDeleted")),
+        // Or what the table's own `IsTemporary` answers.
+        ("Asked", "unknown", leaves("OwnDeleted")),
+        ("Real", "yes", String::new()),
+        ("Temp", "no", String::new()),
+    ];
+    let names = want.each_ref().map(|(r, ..)| format!("TC Sends.{r}"));
+    let ask = |name| vec!["prove", ws, name, "may-commit", "--format", "json"];
+    let asks: Vec<_> = names.iter().map(|n| ask(n.as_str())).collect();
+    let mut wrong = Vec::new();
+    for ((routine, want, says), out) in want.iter().zip(batch(t.path(), &asks)) {
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap_or_default();
+        let result = &v["payload"]["result"];
+        let reason = result["blockedBy"].to_string();
+        let names_own = reason.contains(&own(routine));
+        if result["answer"] != *want
+            || !reason.contains(says)
+            || names_own != says.contains(&own(routine))
+        {
+            wrong.push(format!("{routine}: {}: {reason}", result["answer"]));
+        }
+    }
+    assert!(wrong.is_empty(), "{}:\n{}", wrong.len(), wrong.join("\n"));
+}
+
 #[test]
 fn a_table_with_its_own_is_temporary_proves_nothing() {
     let t = project(&[("Own.al", OWN), ("More.al", UNRELATED)]);

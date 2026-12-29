@@ -140,6 +140,61 @@ fn an_if_inside_an_expression_of_a_routine_gives_the_calls_of_every_arm() {
     assert_eq!(of("codeunit 50100 C", &long), [".#if: One/0"]);
 }
 
+/// ENG-1226: whether an expression outside the routines divides by something other than a written number
+/// that isn't 0.
+#[test]
+fn a_division_outside_the_routines_is_kept() {
+    let of = |field: &str, code: &str| {
+        let src = format!(
+            "page 50100 P\n{{\n    layout {{ area(Content) {{ field(F; {field}) {{ }} }} }}\n    trigger OnOpenPage() begin {code} end;\n}}\n"
+        );
+        let af = crate::parse(&src);
+        assert_eq!(af.parse_status, crate::ir::ParseStatus::Clean, "{src}");
+        af.objects[0].expression_divides
+    };
+    let mut wrong = Vec::new();
+    for (field, want) in [
+        ("7 / N", true),
+        ("7 div N", true),
+        ("7 mod N", true),
+        ("1 + F(2 * (7 / N))", true),
+        ("7 / (3 - N)", true),
+        ("7 / 0", true),
+        ("7 / -(0.0)", true),
+        ("7 / 0L", true),
+        ("1 +\n#if X\n2\n#else\n7 / N\n#endif\n", true),
+        // Operators that stand beside an `#if`, not in a division's node.
+        ("F(7\n#if X\n/ N\n#endif\n)", true),
+        ("F(7\n#if X\n* N\n#endif\n)", false),
+        ("1 +\n#if X\n7 /\n#endif\nN", true),
+        ("1 +\n#if X\n7 +\n#endif\nN", false),
+        ("F(7\n#if X\n*\n#else\ndiv\n#endif\nN)", true),
+        (
+            "1 +\n#if X\n7\n#if Y\n/ N\n#endif\n#else\n1\n#endif\n",
+            true,
+        ),
+        // A divisor that an `#if` changes.
+        ("7 /\n#if X\nN +\n#endif\n2", true),
+        ("7 / (2\n#if X\n- 2\n#endif\n)", true),
+        ("Lines[7 div N].Kind::Item", true),
+        ("Lines[7 div 2].Kind::Item", false),
+        ("7 * N", false),
+        ("N / 100", false),
+        ("N / -(0.5)", false),
+        ("N / 100L", false),
+        ("'7 / N'", false),
+        ("N", false),
+    ] {
+        if of(field, "") != want {
+            wrong.push(field);
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    // The routines' own divisions are operations of theirs, also in an arm that isn't read.
+    assert!(!of("N", "N := 7 div N;"));
+    assert!(!of("N", "N := 1 +\n#if X\n2\n#else\n7 div N\n#endif\n;"));
+}
+
 #[test]
 fn a_page_reads_sources_and_properties_and_no_code() {
     let got = calls(

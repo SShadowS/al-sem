@@ -756,18 +756,46 @@ impl<'r, 'a> Reasons<'r, 'a> {
         None
     }
 
+    /// ENG-1247: the reason when `f` has asked that record itself before `site`: then the doubt is what
+    /// `f` is given, and who calls `f` is not looked up.
+    fn own_check(&self, f: &str, site: &str, to: &str) -> Option<String> {
+        let mut edges = self.all.out.get(f).into_iter().flatten();
+        let checked = edges.any(|e| {
+            e.0 == to
+                && e.1.and_then(EdgeSite::guarded) == Some(site)
+                && super::temp::is_checked_before(&*self.all.base, f, e)
+        });
+        let (name, to) = (self.name(f), self.name(to));
+        checked.then(|| {
+            format!(
+                "it runs through {to} only if {name} is given a record that is not temporary, and al-sem \
+                 does not work out here whether it is: {name} leaves first for a temporary record"
+            )
+        })
+    }
+
     /// The table event `f` raises at `site`, whose subscriber `to` leaves at once for a temporary
     /// record, where nothing says whether this one is (ENG-1026).
     fn undecided_raise(&self, f: &'a str, site: &'a str, to: &'a str) -> Blocked<'a> {
         let row = self.all.row_at(f, site);
         let op = row.and_then(|r| r.record_operations.iter().find(|o| o.id == site));
         let record = op.map_or("the record", |o| o.record_variable_name.as_str());
-        let detail = format!(
-            "it runs only if {record} in {} is not temporary, which nothing says here: {} leaves \
-             at once for a temporary record",
-            self.name(f),
-            self.name(to)
-        );
+        let to_name = self.name(to);
+        let detail = self.own_check(f, site, to).unwrap_or_else(|| {
+            let temporary = crate::program::table_event_guard::EntryExits::TEMPORARY_REC;
+            if super::temp::may_leave(&*self.all.base, to, temporary) {
+                format!(
+                    "it runs only if {to_name} does not leave at once, and al-sem cannot tell whether \
+                     it does"
+                )
+            } else {
+                format!(
+                    "it runs only if {record} in {} is not temporary, and al-sem cannot tell whether \
+                     it is: {to_name} leaves at once for a temporary record",
+                    self.name(f),
+                )
+            }
+        });
         let at = op.map(|o| (o.source_anchor.start_line, o.source_anchor.start_column));
         Blocked {
             routine: f,
@@ -793,11 +821,13 @@ impl<'r, 'a> Reasons<'r, 'a> {
             Some((a.start_line, a.start_column))
         });
         let to_name = self.name(to);
-        let detail = format!(
-            "it runs only if the record that {} hands to {to_name} is not temporary, which nothing \
-             says here: {to_name} leaves first for a temporary record",
-            self.name(f),
-        );
+        let detail = self.own_check(f, site, to).unwrap_or_else(|| {
+            format!(
+                "it runs only if the record that {} hands to {to_name} is not temporary, and al-sem \
+                 cannot tell whether it is: {to_name} leaves first for a temporary record",
+                self.name(f),
+            )
+        });
         Blocked {
             routine: f,
             site,

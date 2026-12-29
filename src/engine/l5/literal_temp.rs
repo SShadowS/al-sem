@@ -196,6 +196,35 @@ fn past_guard<'a>(rows: &impl Rows<'a>, routine: &str, subscriber: bool) -> Hash
     out
 }
 
+/// Whether the code leaves open that `subscriber` leaves at once where `raised` is known. For a temporary
+/// record: its check is in some builds only, or it may leave for any record; for [`EntryExits::NONE`] only
+/// the second.
+pub(super) fn may_leave<'a>(rows: &impl Rows<'a>, subscriber: &str, raised: EntryExits) -> bool {
+    match exits(rows, subscriber).leaves_for(raised) {
+        Leaves::Maybe => true,
+        Leaves::No | Leaves::Surely => false,
+    }
+}
+
+/// ENG-1247: whether `edge` hands on, or raises an event with, the record that `from`'s own guard has asked.
+/// Only for the reason's text: no answer reads it.
+pub(super) fn is_checked_before<'a>(rows: &impl Rows<'a>, from: &str, edge: &OutEdge<'_>) -> bool {
+    let site = edge.1.and_then(EdgeSite::guarded);
+    let Some(i) = site.and_then(|s| past_guard(rows, from, false).remove(s)) else {
+        return false;
+    };
+    // Then a stored record settles nothing.
+    if may_leave(rows, edge.0, EntryExits::NONE) {
+        return false;
+    }
+    let state = raised_for(rows, from, edge).or_else(|| {
+        let asked = past_guard(rows, edge.0, edge.3 == "table-event");
+        let &asked = asked.values().next()?;
+        Some(handed(rows, from, edge, asked))
+    });
+    state == Some(TempState::ParameterDependent(i))
+}
+
 /// `state` of `from`'s frame under what is known there.
 fn settled(state: &TempState, known: &Temps) -> Option<bool> {
     match state {

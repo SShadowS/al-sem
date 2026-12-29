@@ -843,7 +843,7 @@ impl Exec<'_> {
         if n.kind == "try" {
             w.iter_mut().for_each(|x| *x = true);
         }
-        if n.callsite_id.is_some() || n.operation_id.is_some() {
+        if (n.callsite_id.is_some() || n.operation_id.is_some()) && !n.is_division() {
             formals(w);
         }
         if let Some(ws) = n.callsite_id.as_ref().and_then(|cs| self.p.writes.get(cs)) {
@@ -919,7 +919,7 @@ impl Exec<'_> {
                 if let Some(s) = st.as_ref() {
                     self.record_recv(n, s);
                 }
-                if st.is_some() {
+                if st.is_some() && !n.is_division() {
                     if let (Some(cs), Some(FlowFact::Args(a)), Some(s)) =
                         (&n.callsite_id, n.flow.as_deref(), st.as_ref())
                     {

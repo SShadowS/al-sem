@@ -824,6 +824,13 @@ fn attach_program_calls_with(
             .expect("the adapter keeps every caller's edges"),
         &calls.expression_called,
     );
+    super::call_raises::mark_runs(
+        &mut rows.workspace,
+        calls
+            .all_edges()
+            .expect("the adapter keeps every caller's edges"),
+        &callers.divides(program.body().ctx.graph()),
+    );
     for (ri, ci, mark) in dataset_ops.consistent_sites {
         rows.workspace.routines[ri].call_sites[ci]
             .rare

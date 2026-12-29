@@ -82,8 +82,10 @@ impl<'r> Cx<'r> {
                 out.push((ff, lp));
             }
             // (b) `if R.FindFirst() then <the loop>`: the found branch is exactly the loop.
+            let leaves = n.condition_leaves.iter().flatten();
+            let leaves: Vec<_> = leaves.filter(|l| !l.is_division()).collect();
             if n.kind == "if"
-                && let Some([leaf]) = n.condition_leaves.as_deref()
+                && let [leaf] = leaves[..]
                 && leaf.missed_on() == Some((false, true))
                 && let Some([then_block]) = n.children.as_deref()
                 && let Some([only]) = then_block.children.as_deref()

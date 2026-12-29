@@ -1143,7 +1143,7 @@ fn the_reason_names_where_the_value_comes_from() {
             "R"
         };
         let want = format!(
-            "{var}.Open can raise an error if {from} does not fit, and whether it fits here is not known"
+            "{var}.Open can raise an error if {from} does not fit, and whether that happens here is not known"
         );
         if result["answer"] != "unknown" || result["blockedBy"][0]["detail"] != want.as_str() {
             wrong.push(format!("{routine}: {}", result["blockedBy"]));
@@ -1293,7 +1293,7 @@ table 50922 \"CR Near Log\"
             "{ask}"
         );
         assert!(
-            ask.contains("errors at 1 place for some values: ERROR (a platform call, for some values; not known whether it meets one) beyond "),
+            ask.contains("errors at 1 place for some values: ERROR (a platform call or division, for some values; not known whether it meets one) beyond "),
             "{ask}"
         );
         let both = card(cmd, "CR Near::Both", "human");
@@ -1306,7 +1306,7 @@ table 50922 \"CR Near Log\"
         assert!(json.contains(r#""kinds":{"errors":1}"#), "{json}");
         // The errors known to be raised come first, each kind is counted; `--detail` names all.
         const FIRM: &str = "ERROR_THROW at ws:near.al";
-        const SOME: &str = "ERROR (a platform call, for some values";
+        const SOME: &str = "ERROR (a platform call or division, for some values";
         let many = card(cmd, "CR Near::Many", "human");
         for head in [
             "  errors at 8 places, at 3 more for some values: ",

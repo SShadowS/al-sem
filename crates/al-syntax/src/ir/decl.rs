@@ -145,6 +145,9 @@ pub struct ObjectDecl {
     /// document order, every `#if` arm's. Page, report, XmlPort and table kinds
     /// and their extensions. Of every kind: those [`DeclaredCall::in_code`] (ENG-581).
     pub declared_calls: Vec<DeclaredCall>,
+    /// ENG-1226: an expression outside the object's routines (those [`Self::declared_calls`] reads, any
+    /// `#if` arm's) divides by something other than a written number that isn't 0.
+    pub expression_divides: bool,
     /// The `value(<n>; <Name>)` declarations of an Enum or EnumExtension
     /// object, document order, values inside `#if` wrappers included (every
     /// arm). Empty for every other object kind.
@@ -1086,6 +1089,7 @@ impl ObjectDecl {
             keys,
             run_objects,
             declared_calls,
+            expression_divides: _,
             enum_values,
             actions,
             extends_namespace: _,

@@ -1616,7 +1616,7 @@ fn evaluate_may_question(
         let text = text.unwrap_or("this platform call can raise an error if a value does not fit");
         ProveBlocker {
             kind: CALL_MAY_RAISE,
-            detail: format!("{text}, and whether it fits here is not known"),
+            detail: format!("{text}, and whether that happens here is not known"),
             anchor: Some(BlockerAnchor {
                 source_kind: at.source_kind.to_string(),
                 file: at.file.clone(),

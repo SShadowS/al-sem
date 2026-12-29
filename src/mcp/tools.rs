@@ -373,7 +373,7 @@ pub fn tool_list() -> Vec<Value> {
                     ),
                     (
                         "after",
-                        json!({"type": "string", "description": "commit-between only: site A, <file>:<line>[:<col>] (1-based; a call or record operation). The answer: can a COMMIT that ends the caller's transaction run after A returns and before the next B, with the errors that may follow it before B. Code that al-sem knows it can't read or follow and that may run A or B gives `unknown`, or a `no` that names its assumption, wherever the routine calls it."}),
+                        json!({"type": "string", "description": "commit-between only: site A, <file>:<line>[:<col>] (1-based; a call or record operation). The answer: can a COMMIT that ends the caller's transaction run after A returns and before the next B, with the errors that may follow it before B. A yes means in some run, not in every run. Code that al-sem knows it can't read or follow and that may run A or B gives `unknown`, or a `no` that names its assumption, wherever the routine calls it."}),
                     ),
                     (
                         "before",
