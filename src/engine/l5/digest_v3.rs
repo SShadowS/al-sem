@@ -510,7 +510,7 @@ fn effect_v3(
         }
     }
     // Round-2 G41: a group's boundary in the one display (the crossing's
-    // own name, `Codeunit "CTS-SYS Azure Blob" (6225924)::Put`), never the
+    // own name, `Codeunit "My Codeunit" (50100)::Put`), never the
     // snapshot's unquoted identity display.
     if is_group(e)
         && detail.contains_key("boundary")

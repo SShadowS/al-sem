@@ -53,8 +53,8 @@ fn is_unreadable(e: &crate::program::resolve::full::LedgerEntry) -> bool {
 /// verified, its contract held, no file was parsed with recovery, and no
 /// dependency package was unreadable, unidentified or encrypted. Unknown call
 /// edges, symbol-only dependencies and unbound subscriptions do NOT count: they
-/// are the same in every run, and real workspaces always have some (DO: 1,142
-/// unknown edges), so a rule that stopped on them would never prune.
+/// are the same in every run, and real workspaces nearly always have
+/// some, so a rule that stopped on them would never prune.
 pub fn inputs_whole(fresh: &Result<FreshCoverage, String>) -> bool {
     let Ok(fc) = fresh else {
         return false;

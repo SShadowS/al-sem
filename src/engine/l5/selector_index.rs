@@ -565,7 +565,7 @@ pub(crate) const SELECTOR_FORMS: &str = "selector forms: Object::Routine, \
 /// share of the longer name's length. 0.4 keeps a typo, a missing or extra
 /// word of a short name and a dropped suffix (`SendMailTwice` → `SendMail`:
 /// 5 of 13) and drops a name that shares only a word (`SendMailTwice` →
-/// `Send`: 9 of 13); measured on the fixtures and CDO (the V3 report).
+/// `Send`: 9 of 13); measured on the fixtures and a real workspace.
 pub(crate) const NEAREST_RATIO: f64 = 0.4;
 
 /// How many nearest names a failure lists at most (V3 §2.4).

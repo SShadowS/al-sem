@@ -43,7 +43,7 @@ pub struct Point {
 /// field-by-field — a hand-listed comparison silently stops covering any field
 /// added later (`src/program/pack`'s codec tests rely on this).
 ///
-/// ENG-86: 28 bytes, not 48 (one per expression, statement and block: about 3.9 M on CDO). The
+/// ENG-86: 28 bytes, not 48 (one per expression, statement and block: millions on a large workspace). The
 /// kind is the grammar's symbol id, read back through the same table `RawNode::kind_str` uses,
 /// and the byte range is two `u32`s; [`Origin::kind_text`] and [`Origin::byte`] give the old
 /// values. `PartialEq` and `Debug` read through them, so both behave as before.

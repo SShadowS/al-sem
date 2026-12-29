@@ -801,7 +801,7 @@ pub(super) fn derive_fact_base(inp: &TreeInputs<'_>) -> FactBase {
         .into_iter()
         .map(|g| g.expect("every group placed"))
         .collect();
-    // ENG-127: the reps grew by pushes (65,536 slots for 46,101 reps of 440 B on CDO); the
+    // ENG-127: the reps grew by pushes (many unused slots of 440 B each); the
     // base keeps them for its lifetime, so at their length.
     let mut tables = b.tables;
     tables.reps.shrink_to_fit();
@@ -1481,7 +1481,7 @@ pub(super) mod tests {
     /// in the view's evidence, found through the base's `*_rest` lists.
     ///
     /// No fixture produces one (the view-equality tests of commit `39dedcb4`
-    /// counted 0 extra ids over 1,508 fixture views and six CDO views: an
+    /// counted 0 extra ids over 1,508 fixture views: an
     /// inherited row's call site is its first hop's, a typed-edge
     /// anchor, and its operation is a covered callee's direct witness), so the
     /// precondition is stated by hand: in a real base, the site and the

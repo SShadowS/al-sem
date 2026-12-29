@@ -146,7 +146,7 @@ pub(crate) fn implicit_error_record_op(
 /// extractor's own `receiver_type_of`, or the implicit `Rec` / `xRec`) or bare
 /// in table or page code. G50: a call whose optional Boolean "ok" result is
 /// discarded raises an error when it fails, as `Get` does: `Evaluate(X, Text)`
-/// as a statement (Continia DO's `CDO Functions.GetCDOVerAsInteger`), and
+/// as a statement, and
 /// `ReadFrom` on a JSON or XML value; ENG-08: a call the resolver decided
 /// starts an XmlPort in a way that may fail ([`PCallSite::start_may_fail`]:
 /// an import, whose input can make it fail whatever its properties, or a

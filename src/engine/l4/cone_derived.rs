@@ -789,8 +789,8 @@ type Windows = crate::fxhash::FxHashMap<u64, Vec<Range<u32>>>;
 /// range in `ranges` at its window there. The ranges are visited in their old order (by
 /// start), so the new layout is a function of the old. Runs once per store, in
 /// [`ConeDerivedBuilder::finish`]: sharing while rows are added would put the lookups in the
-/// parallel walk's merge, which runs under one lock (`cone_walk_par`; measured +100-160 ms
-/// in `cone.walk` on CDO when it did).
+/// parallel walk's merge, which runs under one lock (`cone_walk_par`; `cone.walk` was
+/// measurably slower when it did).
 fn compact_pool<T: Copy + Eq + std::hash::Hash>(
     pool: &mut Vec<T>,
     mut ranges: Vec<&mut Range<u32>>,
@@ -1045,8 +1045,8 @@ impl ConeDerivedStore {
     // its cone with `get()` and never had the degeneracy at all.
     //
     // Its doc also carried the claim that the collapse hit "a handful of routines
-    // per workspace". That was measured and is wrong by three orders of magnitude:
-    // 23.9 % of the routines of one measured workspace and 16.7 % of another's.
+    // per workspace". That was measured and is far too low:
+    // it is 16.7 % of the BC Base App's routines.
     // See `.superpowers/sdd/scope-routine-id-collision.md`.
 
     /// ENG-480: set `bit` on every row of `reach` and clear it on every other row (a resident

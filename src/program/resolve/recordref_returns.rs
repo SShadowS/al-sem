@@ -147,25 +147,21 @@ pub fn recordref_family_return_kind(
 
         // ---------------------------------------------------------------
         // RecordRef.FieldIndex(Integer) — methods-auto/recordref: single
-        // arity-1 overload, returns `FieldRef`. Real CDO site (Task 4
-        // gate adjudication): `Codeunit 6175399 "CDO Data Delete
-        // Handler"`, `SourceRecRef.KeyIndex(1).FieldIndex(1)`.
+        // arity-1 overload, returns `FieldRef`.
         // ---------------------------------------------------------------
         (RecordRef, "fieldindex", true, 1) => Some(FieldRef),
 
         // ---------------------------------------------------------------
         // RecordRef.KeyIndex(Integer) — methods-auto/recordref: single
-        // arity-1 overload, returns `KeyRef`. Real CDO sites (Task 4 gate
-        // adjudication): `Codeunit 6175399 "CDO Data Delete Handler"`,
-        // `SourceRecRef.KeyIndex(1).FieldCount` and
-        // `SourceRecRef.KeyIndex(1).FieldIndex(1)`.
+        // arity-1 overload, returns `KeyRef`. Real code chains on it:
+        // `RecRef.KeyIndex(1).FieldCount` and
+        // `RecRef.KeyIndex(1).FieldIndex(1)`.
         // ---------------------------------------------------------------
         (RecordRef, "keyindex", true, 1) => Some(KeyRef),
 
         // ---------------------------------------------------------------
         // KeyRef.FieldIndex(Integer) — methods-auto/keyref: single arity-1
-        // overload, returns `FieldRef`. Real CDO site (Task 4 gate
-        // adjudication): `Codeunit 6175310 "CDO Subscribers"`,
+        // overload, returns `FieldRef`. Real code chains on it:
         // `KeyRef.FieldIndex(1).Value`.
         // ---------------------------------------------------------------
         (KeyRef, "fieldindex", true, 1) => Some(FieldRef),

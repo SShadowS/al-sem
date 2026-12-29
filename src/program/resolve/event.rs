@@ -144,7 +144,7 @@ pub fn read_event_subscriber_ir(attr: &AttributeIr, ir: &Ir) -> ParsedSubscriber
 
     // Arg 2: the event name, as a text literal (`'OnAfterX'`) or as an
     // identifier (`OnAfterX`, `"On After X"`); AL accepts both, and real code
-    // uses both (35 of CDO's 96 subscriptions name the event as an identifier).
+    // uses both.
     // More than the attribute's six arguments is an expression the grammar did
     // not take as one (`'On' + 'X'` is three items), so the event is unknown.
     let event_name = arg(2)
@@ -665,8 +665,8 @@ mod tests {
     }
 
     // Engine-switch S4.3a: AL also accepts the event name and the element as
-    // identifiers (real CDO shapes: `OnOpenPageEvent`, and
-    // `OnAfterValidateEvent, EnabledFeature`). Neither engine read them before.
+    // identifiers (`OnOpenPageEvent`, or a field name after
+    // `OnAfterValidateEvent`). Neither engine read them before.
     #[test]
     fn identifier_event_name_and_element_parse() {
         let src = r#"codeunit 50106 Sub
@@ -709,8 +709,8 @@ mod tests {
         );
     }
 
-    // Engine-switch S4.3b: AL also accepts the publisher's object number (4 % of
-    // the pinned baseline's subscriptions, e.g. `ObjectType::Codeunit, 80`).
+    // Engine-switch S4.3b: AL also accepts the publisher's object number (real
+    // code does this, e.g. `ObjectType::Codeunit, 80`).
     #[test]
     fn numeric_publisher_parses_to_an_id() {
         let src = r#"codeunit 50107 Sub
@@ -763,8 +763,8 @@ mod tests {
         assert_eq!(parsed.builds, SubscriberBuilds::Unknown);
     }
 
-    /// ENG-618: an `[EventSubscriber]` in a `#if` arm its procedure is not in (the
-    /// shape of the four CDO/DO dependency hits) carries the arm's guard, so the
+    /// ENG-618: an `[EventSubscriber]` in a `#if` arm its procedure is not in (a
+    /// shape real dependency code has) carries the arm's guard, so the
     /// app's compiled symbols can decide it.
     ///
     /// DISCRIMINATION (2026-12-14, each red, then green on revert): a new
