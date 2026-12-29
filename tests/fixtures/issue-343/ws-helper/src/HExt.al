@@ -1,28 +1,28 @@
-tableextension 50344 "H Job Ext" extends "H Job"
+tableextension 50344 "H Canoe Ext" extends "H Canoe"
 {
-    trigger OnAfterModify()                  // A36: d39 (a bare call to a table procedure works on Rec)
-    var
-        M: Codeunit "H Mgt";
+    procedure PaintSelf()                    // validates the receiver
     begin
-        M.DirtPublic(Rec);
-        ReloadSelf();
-        M.SaveRec(Rec);
+        Validate(Color, 'purple');
     end;
 
-    procedure DirtyMe()                      // validates the receiver
-    begin
-        Validate(Name, 'r');
-    end;
-
-    procedure ReloadSelf()                   // reloads the receiver
+    procedure RereadSelf()                   // reloads the receiver
     begin
         if Get("No.") then;
     end;
 
-    // The receiver and `Alias` are the same record when called as `Job.SaveAlias(Job, ..)`.
-    procedure SaveAlias(var Alias: Record "H Job"; Template: Record "H Job")
+    // The receiver and `Same` are one record when called as `Canoe.StoreAlias(Canoe, ..)`.
+    procedure StoreAlias(var Same: Record "H Canoe"; Spare: Record "H Canoe")
     begin
-        Alias := Template;
-        Insert();
+        Same := Spare;
+        Modify();
+    end;
+
+    trigger OnAfterInsert()                  // d39 (a bare call to a table procedure works on Rec)
+    var
+        Boathouse: Codeunit "H Boathouse";
+    begin
+        Boathouse.PaintRow(Rec);
+        RereadSelf();
+        Boathouse.StoreRow(Rec);
     end;
 }

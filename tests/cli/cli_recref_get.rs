@@ -245,39 +245,37 @@ codeunit 50434 "GE Mgt"
         L.Insert();
     end;
 
-    // ENG-160: `Id := R.RecordId; …; R.Get(Id)` moves R back to the table the ID was taken from
-    // (Continia DO's `RunReportID`): here an Entry, so the guard holds.
+    // ENG-160: `Id := R.RecordId; …; R.Get(Id)` moves R back to the table the ID was taken from:
+    // here from a detour over GE Other to an Entry, never to a Doc, so the guard holds.
     procedure OwnIdRoot()
     var
+        Start: Record "GE Entry";
+        Detour: Record "GE Other";
+        WayBack: RecordId;
         R: RecordRef;
-        F: RecordRef;
-        E: Record "GE Entry";
-        Id: RecordId;
     begin
-        R.GetTable(E);
-        F.GetTable(E);
-        Id := R.RecordId;
-        R := F.Duplicate();
-        R.Get(Id);
+        R.GetTable(Start);
+        WayBack := R.RecordId;
+        R.GetTable(Detour);
+        R.Get(WayBack);
         Guarded(R);
     end;
 
-    // The same with R handed to a Variant first (one handle, so one alias class), as
-    // RunReportID does: the class takes the ID's sources too.
+    // The same with a Variant that holds R (one handle, so one alias class): the class takes the
+    // ID's sources too.
     procedure OwnIdAliasedRoot()
     var
+        Start: Record "GE Entry";
+        Detour: Record "GE Other";
+        WayBack: RecordId;
+        Holder: Variant;
         R: RecordRef;
-        F: RecordRef;
-        E: Record "GE Entry";
-        V: Variant;
-        Id: RecordId;
     begin
-        R.GetTable(E);
-        F.GetTable(E);
-        V := R;
-        Id := R.RecordId;
-        R := F.Duplicate();
-        R.Get(Id);
+        R.GetTable(Start);
+        WayBack := R.RecordId;
+        Holder := R;
+        R.GetTable(Detour);
+        R.Get(WayBack);
         Guarded(R);
     end;
 

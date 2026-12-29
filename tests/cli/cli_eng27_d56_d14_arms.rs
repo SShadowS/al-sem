@@ -1,7 +1,7 @@
 //! ENG-27: d56 reported a copy into a TEMPORARY buffer as "an extra SQL
 //! round-trip", and twice when two copies preceded one write; d14 reported a
-//! procedure once per `#if` arm under one id. Found in ENG-25's CDO triage
-//! (page "CDO Setup Wizard User Setup", Base App `PageManagement`).
+//! procedure once per `#if` arm under one id (seen in Base App's
+//! `PageManagement`).
 
 use std::process::Command;
 
@@ -15,49 +15,57 @@ table 52800 "E27 Row"
     }
     keys { key(PK; K) { } }
 }
+table 52808 "E27 Plant"
+{
+    fields
+    {
+        field(1; Pot; Integer) { }
+        field(2; Species; Text[50]) { }
+        field(3; "Dry Days"; Integer) { }
+    }
+    keys { key(PK; Pot) { } }
+}
 page 52801 "E27 Temp Page"
 {
     PageType = List;
-    SourceTable = "E27 Row";
+    SourceTable = "E27 Plant";
     SourceTableTemporary = true;
-    layout { area(Content) { repeater(G) { field(K; Rec.K) { } } } }
+    layout { area(Content) { repeater(G) { field(Pot; Rec.Pot) { } } } }
 
-    procedure Fill()
+    // Brings the listed rows up to date; the write is to the page's own temporary `Rec`.
+    // It must be a Modify or Delete: d56 looks at no Insert.
+    procedure RefreshPlants()
     var
-        Src: Record "E27 Row";
+        Plant: Record "E27 Plant";
     begin
-        if Src.FindSet() then
+        if Plant.FindSet() then
             repeat
-                Rec := Src;
-                if Rec.Find() then begin
-                    if Rec.Code = '' then begin
-                        Rec := Src;
-                        Rec.Modify();
-                    end;
-                end else
-                    Rec.Insert();
-            until Src.Next() = 0;
+                Rec := Plant;
+                Rec.Modify();
+            until Plant.Next() = 0;
     end;
 }
 page 52802 "E27 Real Page"
 {
     PageType = List;
-    SourceTable = "E27 Row";
-    layout { area(Content) { repeater(G) { field(K; Rec.K) { } } } }
+    SourceTable = "E27 Plant";
+    layout { area(Content) { repeater(G) { field(Pot; Rec.Pot) { } } } }
 
-    procedure Fill()
+    // The first copy is only looked at; the Modify writes the second.
+    procedure WaterDryPlants()
     var
-        Src: Record "E27 Row";
-        Copy: Record "E27 Row";
+        Plant: Record "E27 Plant";
+        Watered: Record "E27 Plant";
     begin
-        if Src.FindSet() then
+        Plant.SetFilter("Dry Days", '>7');
+        if Plant.FindSet() then
             repeat
-                Copy := Src;
-                if Copy.Code = '' then begin
-                    Copy := Src;
-                    Copy.Modify();
-                end;
-            until Src.Next() = 0;
+                Watered := Plant;
+                Watered.TestField(Species);
+                Watered := Plant;
+                Watered."Dry Days" := 0;
+                Watered.Modify();
+            until Plant.Next() = 0;
     end;
 }
 codeunit 52803 "E27 Temp Local"
@@ -273,11 +281,10 @@ fn of<'a>(fs: &'a [serde_json::Value], detector: &str, object: &str) -> Vec<&'a 
 /// An earlier copy that a later one overwrites before the write is not what
 /// the write writes: `Copy := Src; Copy := TempBuf; Copy.Modify()` writes the
 /// temporary copy, so nothing is reported.
-/// Breaks (2026-11-13): drop the target-temp skip in `detect_d56` -> "E27
-/// Temp Page" reports; drop the overwritten-copy skip -> "E27 Overwrite"
-/// reports (and "E27 Real Page" would report 2: round 1's per-write map and
-/// first-copy breaks failed there, and that map is now unreachable, so it is
-/// gone). Round 2: count a field write as an overwrite -> `FieldNamed` is
+/// Breaks (2026-11-13; the first two again 2026-12-29): drop the target-temp
+/// skip in `detect_d56` -> "E27 Temp Page" reports; drop the overwritten-copy skip -> "E27 Overwrite"
+/// reports ("E27 Real Page" stays at 1: the per-write map keeps the copy
+/// nearest the write). Round 2: count a field write as an overwrite -> `FieldNamed` is
 /// lost; count an inner loop's copy -> `Nested` is lost. Round 3: count only
 /// copies in the copy's own innermost loop -> `NestedWrite` reports twice.
 /// Round 4: drop `unconditional_before` from the overwrite check ->
@@ -319,17 +326,20 @@ fn d56_skips_a_temporary_target_and_reports_one_finding_per_write() {
             r["ruleId"].as_str().is_some_and(|id| id.contains("d56"))
                 && r["message"]["text"]
                     .as_str()
-                    .is_some_and(|m| m.contains("— Fill copies"))
+                    .is_some_and(|m| m.contains("— WaterDryPlants copies"))
         })
         .collect();
     assert_eq!(d56.len(), 1, "{d56:#?}");
     let copy_line = &d56[0]["codeFlows"][0]["threadFlows"][0]["locations"][0]["location"]["physicalLocation"]
         ["region"]["startLine"];
-    // `Copy := Src;` inside the `if`, the copy the Modify writes.
+    // The second `Watered := Plant;`, the copy the Modify writes.
     let nearest = SOURCE
         .lines()
-        .position(|l| l.trim() == "Copy := Src;" && l.starts_with("                    "))
+        .enumerate()
+        .filter(|(_, l)| l.trim() == "Watered := Plant;")
+        .nth(1)
         .unwrap()
+        .0
         + 1;
     assert_eq!(*copy_line, serde_json::json!(nearest), "{:#?}", d56[0]);
 }

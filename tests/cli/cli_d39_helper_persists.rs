@@ -2,8 +2,8 @@
 //! the record to a table procedure, that persists the record on every path to
 //! an exit (`helperPersists`). Path-sensitive: an `exit` reached with the
 //! callee's dirt unsaved keeps the finding, unless that path runs only when the
-//! callee returned the value on which it leaves the record clean (the CDO
-//! `if not InitRecurringDailyJob(..) then exit;` shape).
+//! callee returned the value on which it leaves the record clean (the shape
+//! `if HasColor(..) then exit;`, where only `false` means the record changed).
 //!
 //! Drives the REAL analyze pipeline (`run_analyze_with_exit`) over the committed
 //! fixture `tests/fixtures/issue-343/ws-helper`; every precondition is written in
@@ -65,47 +65,49 @@ fn d39_rows() -> Vec<String> {
     rows
 }
 
-/// Only A1 (CDO shape), A4 (plain helper), A6 (receiver call on a table
-/// procedure), A9 (helper persisting through its own helper), A20 (three
-/// helper levels), A26 (a helper between that provably leaves the record be)
-/// and A27 (a guard whose callee's helper provably makes no dirt) are skipped.
-/// Every other shape reports; each is named in the fixture. Without #343 all
-/// 36 report (measured on a `506149da` build).
+/// Seven shapes are skipped: `GuardOnCleanValue` (the guard leaves only when the
+/// callee left the record clean), `PlainHelper`, `ReceiverCall` (a call on the
+/// record to a table procedure), `NestedHelper` (a helper persisting through its
+/// own helper), `ThreeLevels` (three helper levels), `PreservingHelper` (a helper
+/// between that provably leaves the record be) and `GuardWithCleanHelper` (a
+/// guard whose callee's helper provably makes no dirt). Each of the other 29
+/// reports; the fixture says why. Without the `helperPersists` skip all 36 report.
 #[test]
 fn d39_counts_a_helper_that_persists_on_every_path() {
     let mut expected = vec![
-        "ExitBeforeHelper\tL90",
-        "ExitWithCall\tL101",
-        "HelperOnOnePath\tL117",
-        "GuardOnDirtyValue\tL133",
-        "GuardDirtyOnFalse\tL142",
-        "PersistInOtherArm\tL160",
-        // Revision 2: fail-closed shapes.
-        "HelperReinits\tL179",
-        "CallerReloads\tL187",
-        "LoopGuard\tL208",
-        "ForHeader\tL226",
-        "AssertErrorShape\tL233",
-        "TernaryShape\tL242",
-        "IsHandledHelper\tL265",
-        "ReceiverInClean\tL283",
-        "PublisherInClean\tL309",
-        "FourLevels\tL346",
-        // Revision 3: no L4-role trust for an intervening call; publishers fail closed.
-        "ReassignInLoop\tL358",
-        "IndirectReplace\tL372",
-        "WrappedReceiverInClean\tL396",
-        "PublisherBeforePersist\tL413",
-        // Final panel round 1: more fail-closed shapes.
-        "TryHelperShape\tL462",
-        "AssignFromCall\tL475",
-        "GlobalTouch\tL491",
-        "AssignInHelperClean\tL519",
-        "AssignDirectClean\tL539",
-        "AssertInHelper\tL554",
-        "EarlyExitHelper\tL570",
-        "AliasSave\tL578",
-        "OnAfterModify\tL7", // HExt.al
+        // A path of the caller that does not reach the save, or may not.
+        "ExitBeforeHelper\tL71",
+        "SaveInOtherArm\tL82",
+        "ForHeader\tL99",
+        "TernaryShape\tL107",
+        "AssertErrorShape\tL115",
+        // A guard, or an exit, on the value the dirtying call returned.
+        "GuardOnDirtyValue\tL143",
+        "ExitWithCall\tL153",
+        "LoopGuard\tL163",
+        "GuardNeverClean\tL181",
+        "ReceiverInClean\tL218",
+        "WrappedReceiverInClean\tL242",
+        "PublisherInClean\tL268",
+        "AssignInHelperClean\tL296",
+        "AssignDirectClean\tL316",
+        // A helper that does not provably save on every path.
+        "HelperOnOnePath\tL334",
+        "EarlyExitHelper\tL350",
+        "IsHandledHelper\tL373",
+        "PublisherBeforeSave\tL389",
+        "HelperReinits\tL404",
+        "TryHelperShape\tL418",
+        "AliasSave\tL434",
+        "FourLevels\tL486",
+        // Something between the call and the save may drop the write.
+        "AssertInHelper\tL511",
+        "CallerReloads\tL520",
+        "IndirectReplace\tL534",
+        "AssignFromCall\tL548",
+        "ReassignInLoop\tL560",
+        "GlobalTouch\tL572",
+        "OnAfterInsert\tL24", // HExt.al
     ];
     expected.sort();
     assert_eq!(d39_rows(), expected);

@@ -361,6 +361,11 @@ line says so where it was not asked, or where it answered right.
 - Known limit: the publisher in an `[EventSubscriber]` attribute is still read by its last name alone, as in 3.1.0, so a
   subscriber of `Database::Mill.Crate` counts for our own `Crate` too (ENG-1206, ENG-1209).
 
+### Changed (TLS-521: `alsem_status` before the first question)
+
+- **`alsem_status` gives no time any more for a workspace that has no engine yet.** With dependencies included, it now
+  says that the first call "can take a while on a large workspace": how long depends on the workspace and the machine.
+
 ### Changed (ENG-1237: grammar tree-sitter-al `main` at `8abd83e3`, package still v5.4.0)
 
 - The grammar now parses an object whose header has only a part in `#if`: the name, the number and the name, `extends`

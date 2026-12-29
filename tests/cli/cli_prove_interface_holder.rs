@@ -1,15 +1,14 @@
 //! G30: an interface call on an object global that only its own codeunit
 //! writes, from an `internal` setter whose every caller passes a codeunit
 //! variable, dispatches over those codeunits alone: a closed site, in the
-//! default world, with no assumption. On Continia DO: `CDO Template Variant
-//! Mgt`'s `FieldChainEvaluator`, set by `SetFieldChainEvaluator`.
+//! default world, with no assumption.
 //!
-//! Here a second implementer (`G30 Writing Evaluator`) writes the table, but
-//! no setter call stores it: the site's routes narrow to `G30 Real
-//! Evaluator`, so `writes-table` is `no`. The site stays open (an open-world
-//! row, and a MAY `yes` through the writing implementer) when the setter is
-//! public (code that is not loaded may call it), or when a caller passes an
-//! interface value (any implementation).
+//! Here an alarm clock sounds the alarm plugged into it. A second implementer
+//! (`G30 Diary Alarm`) writes the table, but no `Plug` call stores it: the
+//! site's routes narrow to `G30 Radio Alarm`, so `writes-table` is `no`. The
+//! site stays open (an open-world row, and a MAY `yes` through the writing
+//! implementer) when the setter is public (code that is not loaded may call
+//! it), or when a caller passes an interface value (any implementation).
 
 use std::path::Path;
 use std::process::Command;
@@ -21,46 +20,48 @@ fn source(setter_access: &str, caller: &str) -> String {
     fields {{ field(1; Code; Code[20]) {{ }} }}
     keys {{ key(PK; Code) {{ }} }}
 }}
-interface "G30 Evaluator"
+interface "G30 Alarm"
 {{
-    procedure Evaluate(): Text;
+    procedure Sound(Minutes: Integer);
 }}
-codeunit 50311 "G30 Real Evaluator" implements "G30 Evaluator"
+codeunit 50311 "G30 Radio Alarm" implements "G30 Alarm"
 {{
-    procedure Evaluate(): Text
+    procedure Sound(Minutes: Integer)
     begin
-        exit('x');
+        Message('Music for %1 minutes.', Minutes);
     end;
 }}
-codeunit 50312 "G30 Writing Evaluator" implements "G30 Evaluator"
+codeunit 50312 "G30 Diary Alarm" implements "G30 Alarm"
 {{
-    procedure Evaluate(): Text
+    procedure Sound(Minutes: Integer)
     var
         T: Record "G30 T";
     begin
-        T.Code := 'X';
+        T.Code := 'WOKEN';
         T.Insert();
-        exit('w');
     end;
 }}
-codeunit 50313 "G30 Holder"
+codeunit 50313 "G30 Clock"
 {{
     Access = Internal;
 
     var
-        Evaluator: Interface "G30 Evaluator";
+        WakeHour: Integer;
+        Plugged: Interface "G30 Alarm";
 
-    {setter_access} procedure SetEvaluator(NewEvaluator: Interface "G30 Evaluator")
+    internal procedure StrikeHour(Hour: Integer)
     begin
-        Evaluator := NewEvaluator;
+        if Hour = WakeHour then
+            Plugged.Sound(10);
     end;
 
-    internal procedure Lookup(): Text
+    {setter_access} procedure Plug(AtHour: Integer; Alarm: Interface "G30 Alarm")
     begin
-        exit(Evaluator.Evaluate());
+        WakeHour := AtHour;
+        Plugged := Alarm;
     end;
 }}
-codeunit 50314 "G30 Caller"
+codeunit 50314 "G30 Bedroom"
 {{
 {caller}
 }}
@@ -68,32 +69,32 @@ codeunit 50314 "G30 Caller"
     )
 }
 
-const PASSES_CODEUNIT: &str = r#"    procedure Go(): Text
+const PASSES_CODEUNIT: &str = r#"    procedure WakeAtSeven(Hour: Integer)
     var
-        Real: Codeunit "G30 Real Evaluator";
-        Holder: Codeunit "G30 Holder";
+        Clock: Codeunit "G30 Clock";
+        Radio: Codeunit "G30 Radio Alarm";
     begin
-        Holder.SetEvaluator(Real);
-        exit(Holder.Lookup());
+        Clock.Plug(7, Radio);
+        Clock.StrikeHour(Hour);
     end;"#;
 
 /// One caller passes a codeunit, another an interface value: the second alone
 /// keeps the site open.
-const PASSES_INTERFACE: &str = r#"    procedure Go(): Text
+const PASSES_INTERFACE: &str = r#"    procedure WakeAtSeven(Hour: Integer)
     var
-        Real: Codeunit "G30 Real Evaluator";
-        Holder: Codeunit "G30 Holder";
+        Clock: Codeunit "G30 Clock";
+        Radio: Codeunit "G30 Radio Alarm";
     begin
-        Holder.SetEvaluator(Real);
-        exit(Holder.Lookup());
+        Clock.Plug(7, Radio);
+        Clock.StrikeHour(Hour);
     end;
 
-    procedure GoAny(Any: Interface "G30 Evaluator"): Text
+    procedure WakeGuest(OwnAlarm: Interface "G30 Alarm")
     var
-        Holder: Codeunit "G30 Holder";
+        Clock: Codeunit "G30 Clock";
     begin
-        Holder.SetEvaluator(Any);
-        exit(Holder.Lookup());
+        Clock.Plug(9, OwnAlarm);
+        Clock.StrikeHour(9);
     end;"#;
 
 fn alsem(cwd: &Path, args: &[&str]) -> serde_json::Value {
@@ -255,7 +256,7 @@ fn blocks_on_dispatch(r: &serde_json::Value) -> bool {
 
 #[test]
 fn a_global_set_only_from_codeunit_variables_is_closed() {
-    for routine in ["Go", "Lookup"] {
+    for routine in ["WakeAtSeven", "StrikeHour"] {
         let r = prove("internal", PASSES_CODEUNIT, routine);
         assert_eq!(r["answer"], "no", "{routine}: {r}");
         assert!(!blocks_on_dispatch(&r), "{routine}: {r}");
@@ -266,10 +267,10 @@ fn a_global_set_only_from_codeunit_variables_is_closed() {
 #[test]
 fn a_public_setter_or_an_interface_argument_keeps_it_open() {
     for (case, r) in [
-        ("public setter", prove("", PASSES_CODEUNIT, "Lookup")),
+        ("public setter", prove("", PASSES_CODEUNIT, "StrikeHour")),
         (
             "interface argument",
-            prove("internal", PASSES_INTERFACE, "Lookup"),
+            prove("internal", PASSES_INTERFACE, "StrikeHour"),
         ),
     ] {
         assert_eq!(r["answer"], "yes", "{case}: every implementer: {r}");

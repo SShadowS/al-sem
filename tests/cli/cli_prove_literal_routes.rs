@@ -2,14 +2,13 @@
 //! arguments decide beyond `case` / `if` branches.
 //!
 //! - An interface local assigned from a known enum value dispatches only to
-//!   that value's implementation (c15: `ModuleLicense := ModuleType` with
-//!   `ModuleType` bound to `"CDO Module Type"::Essential`).
+//!   that value's implementation (c15: `S := Kind` in `Dispatch`, with `Kind`
+//!   bound to `"LR Kind"::Fast`).
 //! - An unresolved call site no route can reach blocks nothing (c15: the
-//!   `GetModuleName` dispatch reached only under `if ShowError`, every caller
-//!   passing `false`).
+//!   `S.Run()` in `Inner`, reached only when its caller passes `true`).
 //! - A `Variant` parameter whose caller passes a variable of known static
-//!   type decides the parameter's type tests (p01: `RecordIsTemporary(Rec)`
-//!   behind `if not VariantRecord.IsRecord then Error(…)`).
+//!   type decides the parameter's type tests (p01: `MustBeRow(Rec)`, whose
+//!   `Error` runs only when `Cargo.IsRecord` is false).
 //!
 //! Each case states its precondition in `SOURCE` and asks `prove …
 //! writes-table:<T>` (one table per guarded write); the controls keep every
@@ -177,22 +176,22 @@ codeunit 50430 "LR Variant"
 codeunit 50440 "LR Blocker"
 {
     // ---- an unresolved site behind a branch the literals rule out ----
-    procedure ShowFalse()
+    procedure RunFalse()
     begin
         Inner(false);
     end;
 
-    procedure ShowTrue()
+    procedure RunTrue()
     begin
         Inner(true);
     end;
 
-    local procedure Inner(Show: Boolean)
+    local procedure Inner(RunIt: Boolean)
     var
         T: Record "LR T7";
         S: Interface "LR Strategy";
     begin
-        if Show then
+        if RunIt then
             S.Run();
         T.Get('X');
     end;
@@ -222,12 +221,12 @@ codeunit 50445 "LR Commit"
 /// `AllLiteral` every route binds the enum to a literal (`Fast`, `Slow`), so
 /// the implementation is fixed and the call is not open world. `Mixed` adds
 /// one route with a variable enum and `Loop` one with a `foreach` over the
-/// ordinals (as codeunit "CDO Core Event Handler" does): open world.
+/// ordinals: open world.
 const NARROW: &str = r#"
 table 50460 "LN Seen" { fields { field(1; Code; Code[20]) { } } keys { key(PK; Code) { } } }
-codeunit 50461 "LN Manager"
+codeunit 50461 "LN Ferry"
 {
-    procedure IsActive(Kind: Enum "LR Kind"; Show: Boolean)
+    procedure Sail(Kind: Enum "LR Kind")
     var
         S: Interface "LR Strategy";
     begin
@@ -240,73 +239,65 @@ codeunit 50462 "LN Roots"
     procedure AllLiteral()
     var
         Seen: Record "LN Seen";
-        M: Codeunit "LN Manager";
+        Ferry: Codeunit "LN Ferry";
     begin
-        M.IsActive("LR Kind"::Fast, false);
-        M.IsActive("LR Kind"::Slow, false);
+        Ferry.Sail("LR Kind"::Fast);
+        Ferry.Sail("LR Kind"::Slow);
         Seen.Get('X');
     end;
 
     procedure Mixed(K: Enum "LR Kind")
     var
         Seen: Record "LN Seen";
-        M: Codeunit "LN Manager";
+        Ferry: Codeunit "LN Ferry";
     begin
-        M.IsActive("LR Kind"::Fast, false);
-        M.IsActive(K, false);
+        Ferry.Sail("LR Kind"::Fast);
+        Ferry.Sail(K);
         Seen.Get('X');
     end;
 
     procedure Loop()
     var
         Seen: Record "LN Seen";
-        M: Codeunit "LN Manager";
+        Ferry: Codeunit "LN Ferry";
         K: Enum "LR Kind";
     begin
         foreach K in Enum::"LR Kind".Ordinals() do
-            M.IsActive(K, false);
+            Ferry.Sail(K);
         Seen.Get('X');
     end;
 }
 "#;
 
-/// A table whose trigger passes its own `Rec` to a `Variant` (p01's shape):
-/// `OnInsert` → `NextNo` → `IsTemp(Rec)`, whose `Error` runs only when the
-/// argument is not a record.
-const P01: &str = r#"table 50450 "LR Attach"
+/// A table whose trigger passes its own `Rec` to a `Variant` (p01):
+/// `OnInsert` calls `Moor`, which calls `MustBeRow(Rec)`, whose `Error` runs
+/// only when the argument is not a record; `PaintName` passes a Text.
+const P01: &str = r#"table 50450 "LR Boat"
 {
-    fields { field(1; "Entry No."; Integer) { } }
-    keys { key(PK; "Entry No.") { } }
+    fields { field(1; "Berth No."; Integer) { } }
+    keys { key(PK; "Berth No.") { } }
 
     trigger OnInsert()
     begin
-        "Entry No." := NextNo();
+        Moor();
     end;
 
-    procedure NextNo(): Integer
+    local procedure Moor()
     begin
-        if IsTemp(Rec) then
-            exit(1);
-        exit(2);
+        MustBeRow(Rec);
     end;
 
-    procedure NextNoText(): Integer
+    procedure PaintName()
     var
-        X: Text;
+        BoatName: Text;
     begin
-        if IsTemp(X) then
-            exit(1);
-        exit(2);
+        MustBeRow(BoatName);
     end;
 
-    local procedure IsTemp(VariantRecord: Variant) ReturnValue: Boolean
-    var
-        RecRef: RecordRef;
+    local procedure MustBeRow(Cargo: Variant)
     begin
-        if not VariantRecord.IsRecord then
-            Error('You can only use IsTemp with record.');
-        RecRef.GetTable(VariantRecord);
-        ReturnValue := RecRef.IsTemporary;
+        if not Cargo.IsRecord then
+            Error('A berth is kept for a boat from the harbour list.');
     end;
 }
 "#;
@@ -493,20 +484,20 @@ fn a_variant_type_test_follows_the_arguments_static_type() {
     ]);
 }
 
-/// c15's blocker: an unresolved interface call reached only under `if Show`
-/// is no blocker when every route passes `Show = false`; the answer says once
+/// c15's blocker: an unresolved interface call reached only under `if RunIt`
+/// is no blocker when every route passes `RunIt = false`; the answer says once
 /// how many were ruled out. With `true` it still blocks. Break: the cone not
-/// filtered by `literal_dead_sites` (the `ShowFalse` answer is `unknown`).
+/// filtered by `literal_dead_sites` (the `RunFalse` answer is `unknown`).
 #[test]
 fn an_unresolved_site_the_literals_rule_out_blocks_nothing() {
     let ws = Ws::with_source(SOURCE);
-    let f = ws.prove("ShowFalse", "writes-table:LR T7");
+    let f = ws.prove("RunFalse", "writes-table:LR T7");
     assert_eq!(f["answer"], "no", "{f:#}");
     assert_eq!(f["obligations"]["literalDeadSites"], 1, "{f:#}");
-    let t = ws.prove("ShowTrue", "writes-table:LR T7");
+    let t = ws.prove("RunTrue", "writes-table:LR T7");
     assert_eq!(t["answer"], "unknown", "{t:#}");
     assert!(t["obligations"].get("literalDeadSites").is_none(), "{t:#}");
-    let h = ws.prove_human("ShowFalse", "writes-table:LR T7");
+    let h = ws.prove_human("RunFalse", "writes-table:LR T7");
     assert_eq!(
         h.matches("ruled out by literal arguments: 1 call site")
             .count(),
@@ -601,15 +592,16 @@ fn a_dead_rows_route_is_not_shown() {
 #[test]
 fn p01_a_record_argument_rules_out_the_not_a_record_error() {
     let ws = Ws::with_source(P01);
-    let insert = ws.explain_human("Table \"LR Attach\"::OnInsert");
+    let insert = ws.explain_human("Table \"LR Boat\"::OnInsert");
+    assert!(insert.contains("OnInsert"), "an answer: {insert}");
     assert!(
-        !insert.contains("VariantRecord.IsRecord"),
+        !insert.contains("Cargo.IsRecord"),
         "no inherited rule: {insert}"
     );
     assert!(!insert.contains("ERROR_THROW"), "no error: {insert}");
-    let text = ws.explain_human("Table \"LR Attach\"::NextNoText");
+    let text = ws.explain_human("Table \"LR Boat\"::PaintName");
     assert!(
-        text.contains("rejects when not VariantRecord.IsRecord"),
+        text.contains("rejects when not Cargo.IsRecord"),
         "a Text keeps the rule: {text}"
     );
     assert!(text.contains("ERROR_THROW"), "and the error: {text}");

@@ -6,9 +6,9 @@
 //!
 //! - (a) MULTI-HOP wrappers: the by-var arg is forwarded by-var through a
 //!   chain of resolved callees (any depth since ENG-179) and a recognized load op lands on it
-//!   deeper down (`FindTemplate` -> `FindTemplateWithReportID` -> `FindSet`),
-//!   including Get-or-Insert facades (`InsertIfNotExists`: Reset; if not Get
-//!   then Init+Insert — the record is in a defined state either way).
+//!   deeper down (`FilterThenFetch` -> `FetchRows` -> `FindSet`), including
+//!   Get-or-Insert facades (`MakeSureRowExists`: leave when Get finds the row,
+//!   else Init+Insert — the record is in a defined state either way).
 //! - (b) RECORD ASSIGNMENT: `RecB := RecA` loads `RecB` when `RecA` is itself
 //!   provably loaded at the assignment point (prior Get/Find/call-load, a
 //!   platform-loaded trigger `Rec`, or a further assignment from a loaded var
@@ -104,62 +104,62 @@ codeunit 50160 "G16 TwoHop"
     );
 }
 
-/// Non-Get-named 2-hop wrapper: `FindTemplate` -> `FindTemplateWithReportID`
-/// -> `FindSet` (the CDO shape from the gap evidence). NO d11.
+/// 2-hop chain whose load is a `FindSet`, not a `Get`: `FilterThenFetch` sets
+/// a filter, `FetchRows` loads. NO d11.
 #[test]
-fn find_template_chain_suppresses_d11() {
+fn filter_then_fetch_chain_suppresses_d11() {
     let cu_src = r#"
-codeunit 50161 "G16 FindTemplate"
+codeunit 50161 "G16 FilterThenFetch"
 {
-    procedure UseTemplate()
-    var Template: Record "G16 Item";
+    local procedure FetchRows(var Lamp: Record "G16 Item")
     begin
-        FindTemplate(Template);
-        Template.Modify();
+        Lamp.FindSet();
     end;
 
-    local procedure FindTemplate(var T: Record "G16 Item")
+    local procedure FilterThenFetch(var Lamp: Record "G16 Item")
     begin
-        FindTemplateWithReportID(T);
+        Lamp.SetFilter(Description, 'broken*');
+        FetchRows(Lamp);
     end;
 
-    local procedure FindTemplateWithReportID(var T: Record "G16 Item")
+    procedure ModifyFirstBrokenLamp()
+    var Lamp: Record "G16 Item";
     begin
-        T.SetRange("No.", 'X');
-        T.FindSet();
+        FilterThenFetch(Lamp);
+        Lamp.Modify();
     end;
 }
 "#;
-    let findings = run_g16_detectors(&[al("G16Item", TABLE_SRC), al("G16FindTemplate", cu_src)]);
+    let findings = run_g16_detectors(&[al("G16Item", TABLE_SRC), al("G16FilterThenFetch", cu_src)]);
     assert!(
         findings.is_empty(),
-        "FindTemplate -> FindTemplateWithReportID -> FindSet loads the record — \
+        "FilterThenFetch -> FetchRows -> FindSet loads the record — \
          d11 must not fire. findings: {findings:#?}"
     );
 }
 
-/// Get-or-Insert facade (`InsertIfNotExists` shape): `Reset; if not Get then
-/// begin Init; Insert; end` — the record is in a defined state after the call
-/// either way. One hop (regression guard on the G-10 summary). NO d11.
+/// Get-or-Insert facade: `if Get then exit; Init; Insert` — the record is in a
+/// defined state after the call either way. One hop (regression guard on the
+/// G-10 summary). NO d11.
 #[test]
-fn insert_if_not_exists_facade_suppresses_d11() {
+fn get_or_insert_facade_suppresses_d11() {
     let cu_src = r#"
 codeunit 50162 "G16 GetOrInsert"
 {
-    procedure EnsureAndModify()
-    var Item: Record "G16 Item";
+    local procedure MakeSureRowExists(var Kettle: Record "G16 Item")
     begin
-        InsertIfNotExists(Item);
-        Item.Modify();
+        if Kettle.Get('KETTLE') then
+            exit;
+        Kettle.Init();
+        Kettle."No." := 'KETTLE';
+        Kettle.Insert();
     end;
 
-    local procedure InsertIfNotExists(var R: Record "G16 Item")
+    procedure ModifyExistingOrNewRow()
+    var Kettle: Record "G16 Item";
     begin
-        R.Reset();
-        if not R.Get('S') then begin
-            R.Init();
-            R.Insert();
-        end;
+        MakeSureRowExists(Kettle);
+        Kettle.Modify();
     end;
 }
 "#;
@@ -383,7 +383,7 @@ codeunit 50167 "G16 DeepFilter"
 /// ENG-179: there is no hop bound any more. One cycle-safe load summary per run
 /// (`detectors::param_loads`) follows a by-var chain to any depth, so a load 4
 /// callee hops down loads the caller's record and d11 stays silent (it used to
-/// fire: the 3-hop bound missed a 4-deep wrapper chain on CDO). The chain
+/// fire: the 3-hop bound missed a 4-deep wrapper chain in real code). The chain
 /// that never loads (`ModifyAfterDeepFilter`, above) still fires, and a cycle
 /// that never loads is pinned in `cli_d21_record_loaded` (`CycleNoLoad`).
 #[test]

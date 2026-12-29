@@ -578,7 +578,7 @@ pub fn headline(e: &EngineState<'_>) -> String {
 #[must_use]
 pub fn no_engine_headline(workspace: &str, universe: &str) -> String {
     let estimate = if universe == "cross-app" {
-        " (about 25 s cross-app on CDO)"
+        " (which can take a while on a large workspace)"
     } else {
         ""
     };

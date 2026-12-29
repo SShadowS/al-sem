@@ -1,44 +1,43 @@
 //! `Page.Run(0, Rec)` runs the lookup page of `Rec`'s table: its
 //! `LookupPageId`, or the one a table extension sets. With none, the platform
 //! shows a page of its own, which runs no AL code. Either way the run was a
-//! dynamic one (`Page.Run(<dynamic>)`) that `prove` blocked on (Continia DO:
-//! `CDO E-Mail Log.ShowLog`).
+//! dynamic one (`Page.Run(<dynamic>)`) that `prove` blocked on.
 
 use std::path::Path;
 use std::process::Command;
 
-const SOURCE: &str = r#"table 50410 "LP Log"
-{
-    fields { field(1; Code; Code[20]) { } }
-    keys { key(PK; Code) { } }
-
-    procedure ShowLog()
-    begin
-        Page.Run(0, Rec);
-    end;
-}
-table 50411 "LP Entry"
-{
-    LookupPageId = "LP Entry List";
-    fields { field(1; Code; Code[20]) { } }
-    keys { key(PK; Code) { } }
-
-    procedure ShowEntries()
-    begin
-        Page.Run(0, Rec);
-    end;
-}
-page 50412 "LP Entry List"
+const SOURCE: &str = r#"page 50412 "LP Nest Boxes"
 {
     PageType = List;
-    SourceTable = "LP Entry";
+    SourceTable = "LP Nest Box";
 
     trigger OnOpenPage()
     var
-        Log: Record "LP Log";
+        Sighting: Record "LP Sighting";
     begin
-        Log.Code := 'X';
-        Log.Insert();
+        Sighting.Number := 7;
+        Sighting.Insert();
+    end;
+}
+table 50411 "LP Nest Box"
+{
+    LookupPageId = "LP Nest Boxes";
+    fields { field(1; Number; Integer) { } }
+    keys { key(PK; Number) { } }
+
+    procedure RunPageOfTableWithLookup()
+    begin
+        Page.Run(0, Rec);
+    end;
+}
+table 50410 "LP Sighting"
+{
+    fields { field(1; Number; Integer) { } }
+    keys { key(PK; Number) { } }
+
+    procedure RunPageOfTableWithoutLookup()
+    begin
+        Page.Run(0, Rec);
     end;
 }
 "#;
@@ -86,14 +85,20 @@ fn page_run_zero_runs_the_tables_lookup_page() {
             .to_string();
         alsem(
             t.path(),
-            &["prove", "ws", &id, "writes-table:LP Log", "--deterministic"],
+            &[
+                "prove",
+                "ws",
+                &id,
+                "writes-table:LP Sighting",
+                "--deterministic",
+            ],
         )["payload"]["result"]
             .clone()
     };
-    // The lookup page's OnOpenPage writes the log.
-    let entries = prove("ShowEntries");
-    assert_eq!(entries["answer"], "yes", "{entries}");
+    // The lookup page's OnOpenPage writes a sighting.
+    let with_lookup = prove("RunPageOfTableWithLookup");
+    assert_eq!(with_lookup["answer"], "yes", "{with_lookup}");
     // No lookup page: no AL code runs.
-    let log = prove("ShowLog");
-    assert_eq!(log["answer"], "no", "{log}");
+    let without_lookup = prove("RunPageOfTableWithoutLookup");
+    assert_eq!(without_lookup["answer"], "no", "{without_lookup}");
 }

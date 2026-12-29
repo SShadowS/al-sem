@@ -1255,7 +1255,7 @@ fn status_checks_the_disk_against_the_published_revision() {
     assert_eq!(
         st["headline"],
         format!(
-            "no engine is running for {w} (cross-app), so nothing was checked. An analysis call builds it (about 25 s cross-app on CDO), for instance alsem_explain {{\"routines\": [\"<routine>\"]}}; a status call builds nothing."
+            "no engine is running for {w} (cross-app), so nothing was checked. An analysis call builds it (which can take a while on a large workspace), for instance alsem_explain {{\"routines\": [\"<routine>\"]}}; a status call builds nothing."
         ),
         "{st}"
     );

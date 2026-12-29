@@ -1,6 +1,6 @@
 //! Gap G-5 (docs/engine-gaps.md): wrong table name in rootCause.
 //!
-//! Symptom (CDO batch 2/3): in a routine with SEVERAL SEQUENTIAL `repeat` blocks,
+//! Symptom: in a routine with SEVERAL SEQUENTIAL `repeat` blocks,
 //! each over a DIFFERENT local record var of a DIFFERENT table, an op in a LATER
 //! sub-loop was reported against an EARLIER/unrelated record var's table name.
 //! The finding itself is real — only the table/record NAME in the rootCause text
@@ -132,8 +132,7 @@ codeunit 50170 "G5 Two Subloops"
 
 // --- (2) escalated repro: three sub-loops, unloaded types, Insert cross-writes ---
 
-/// The real-world G-5 shape (CDO CreateMergeTables): several sequential
-/// `FindSet`/`repeat`/`Next` sub-loops, each reading one var and WRITING a
+/// Three sequential `repeat` sub-loops, each reading one var and WRITING a
 /// different var whose type is NOT loaded in the workspace (dependency table).
 /// The unloaded write targets exercise describe_table tier 2
 /// (`<declared type> (type not loaded)`) — each op must surface ITS OWN var's
@@ -141,34 +140,31 @@ codeunit 50170 "G5 Two Subloops"
 #[test]
 fn d1_names_correct_table_across_three_subloops_with_unloaded_types() {
     let cu_src = r#"
-codeunit 50171 "G5 Merge Tables"
+codeunit 50171 "G5 Garden Diary"
 {
-    procedure CreateMergeTables()
+    procedure WriteDiary()
     var
-        AlphaRec: Record "G5 Alpha";
-        BetaRec: Record "G5 Beta";
+        FrostNight: Record "G5 Frost Night";
         GammaRec: Record "G5 Gamma";
-        MergeTableTopBottom: Record "G5 Merge Top Bottom";
-        HtmlTableStyle: Record "G5 Html Table Style";
-        HtmlTableStyleLine: Record "G5 Html Table Style Line";
+        BirdVisit: Record "G5 Bird Visit";
+        AlphaRec: Record "G5 Alpha";
+        SeedPacket: Record "G5 Seed Packet";
+        BetaRec: Record "G5 Beta";
     begin
+        if GammaRec.FindSet() then
+            repeat
+                FrostNight.Insert();
+            until GammaRec.Next() = 0;
+
         if AlphaRec.FindSet() then
             repeat
-                MergeTableTopBottom.Init();
-                MergeTableTopBottom.Insert();
+                BirdVisit.Insert();
             until AlphaRec.Next() = 0;
 
         if BetaRec.FindSet() then
             repeat
-                HtmlTableStyle.Init();
-                HtmlTableStyle.Insert();
+                SeedPacket.Insert();
             until BetaRec.Next() = 0;
-
-        if GammaRec.FindSet() then
-            repeat
-                HtmlTableStyleLine.Init();
-                HtmlTableStyleLine.Insert();
-            until GammaRec.Next() = 0;
     end;
 }
 "#;
@@ -176,7 +172,7 @@ codeunit 50171 "G5 Merge Tables"
         al("G5Alpha", ALPHA_TABLE_SRC),
         al("G5Beta", BETA_TABLE_SRC),
         al("G5Gamma", GAMMA_TABLE_SRC),
-        al("G5MergeTables", cu_src),
+        al("G5GardenDiary", cu_src),
     ]);
     let inserts: Vec<_> = findings
         .iter()
@@ -188,18 +184,9 @@ codeunit 50171 "G5 Merge Tables"
         "exactly three in-loop Insert findings expected (one per sub-loop). findings: {findings:#?}"
     );
     for (op_and_table, var) in [
-        (
-            "Insert on G5 Merge Top Bottom (type not loaded)",
-            "MergeTableTopBottom",
-        ),
-        (
-            "Insert on G5 Html Table Style (type not loaded)",
-            "HtmlTableStyle",
-        ),
-        (
-            "Insert on G5 Html Table Style Line (type not loaded)",
-            "HtmlTableStyleLine",
-        ),
+        ("Insert on G5 Frost Night (type not loaded)", "FrostNight"),
+        ("Insert on G5 Bird Visit (type not loaded)", "BirdVisit"),
+        ("Insert on G5 Seed Packet (type not loaded)", "SeedPacket"),
     ] {
         assert!(
             root_cause_of(&findings, op_and_table).is_some(),
@@ -211,17 +198,16 @@ codeunit 50171 "G5 Merge Tables"
 
 // --- (3) THE G-5 root cause: tableextension object-number collision --------------
 
-/// The ACTUAL G-5 shape (CDO batch 2/3): a `tableextension` whose OWN object
-/// number equals a REAL table's number in the same app. Both were indexed as
-/// `ModelTable` under the SAME internal id `{appGuid}/table/{number}`, so the
-/// last-wins `table_by_id` maps rendered ops on the REAL table with the
-/// EXTENSION's name (e.g. real op on "CDO Merge Table Top/Bottom" reported as
-/// "CDOReturnShipmentHeader"). Each sub-loop's finding must name the REAL table.
+/// The cause of G-5: a `tableextension` whose OWN object number equals a REAL
+/// table's number in the same app. Both were indexed as `ModelTable` under the
+/// SAME internal id `{appGuid}/table/{number}`, so the last-wins `table_by_id`
+/// maps rendered ops on the REAL table with the EXTENSION's name. Each
+/// sub-loop's finding must name the REAL table.
 #[test]
 fn d1_names_real_table_not_colliding_tableextension() {
     // Real table number 50180 — its name is what findings must report.
     let real_table_src = r#"
-table 50180 "G5 Merge Top Bottom"
+table 50180 "G5 Real Table"
 {
     fields
     {
@@ -233,7 +219,7 @@ table 50180 "G5 Merge Top Bottom"
     // A tableextension with the SAME object number 50180 (extends an unrelated
     // table). Its name must NEVER appear as a finding's table name.
     let ext_src = r#"
-tableextension 50180 "G5ReturnShipmentExt" extends "G5 Alpha"
+tableextension 50180 "G5SameNumberExt" extends "G5 Alpha"
 {
     fields
     {
@@ -247,17 +233,17 @@ codeunit 50180 "G5 Collision"
     procedure ProcessBoth()
     var
         AlphaRec: Record "G5 Alpha";
-        MergeTopBottom: Record "G5 Merge Top Bottom";
+        RealRec: Record "G5 Real Table";
     begin
         if AlphaRec.FindSet() then
             repeat
                 AlphaRec.Modify();
             until AlphaRec.Next() = 0;
 
-        if MergeTopBottom.FindSet() then
+        if RealRec.FindSet() then
             repeat
-                MergeTopBottom.Insert();
-            until MergeTopBottom.Next() = 0;
+                RealRec.Insert();
+            until RealRec.Next() = 0;
     end;
 }
 "#;
@@ -265,21 +251,21 @@ codeunit 50180 "G5 Collision"
     // clobbers the real table in a last-wins id map (the G-5 mislabel).
     let findings = run_d1(&[
         al("G5Alpha", ALPHA_TABLE_SRC),
-        al("G5MergeTopBottom", real_table_src),
-        al("G5ReturnShipmentExt", ext_src),
+        al("G5RealTable", real_table_src),
+        al("G5SameNumberExt", ext_src),
         al("G5Collision", cu_src),
     ]);
     assert!(
-        root_cause_of(&findings, "Insert on G5 Merge Top Bottom").is_some(),
-        "the Insert on `MergeTopBottom` must be reported on the REAL table \
-         'G5 Merge Top Bottom' — never the number-colliding tableextension's \
-         name 'G5ReturnShipmentExt' (the G-5 mislabel). findings: {findings:#?}"
+        root_cause_of(&findings, "Insert on G5 Real Table").is_some(),
+        "the Insert on `RealRec` must be reported on the REAL table \
+         'G5 Real Table' — never the number-colliding tableextension's \
+         name 'G5SameNumberExt' (the G-5 mislabel). findings: {findings:#?}"
     );
     assert!(
         findings
             .iter()
-            .all(|f| !f.root_cause.contains("G5ReturnShipmentExt")),
-        "no finding may name the tableextension 'G5ReturnShipmentExt' as a \
+            .all(|f| !f.root_cause.contains("G5SameNumberExt")),
+        "no finding may name the tableextension 'G5SameNumberExt' as a \
          table. findings: {findings:#?}"
     );
     // The mislabel must not change finding PRESENCE: both sub-loops still fire.
@@ -294,7 +280,7 @@ codeunit 50180 "G5 Collision"
 #[test]
 fn d1_names_real_table_not_colliding_tableextension_reversed_order() {
     let real_table_src = r#"
-table 50181 "G5 Html Table Style"
+table 50181 "G5 Later Table"
 {
     fields
     {
@@ -304,7 +290,7 @@ table 50181 "G5 Html Table Style"
 }
 "#;
     let ext_src = r#"
-tableextension 50181 "G5AJobExt" extends "G5 Alpha"
+tableextension 50181 "G5EarlierExt" extends "G5 Alpha"
 {
     fields
     {
@@ -315,32 +301,34 @@ tableextension 50181 "G5AJobExt" extends "G5 Alpha"
     let cu_src = r#"
 codeunit 50181 "G5 Collision Rev"
 {
-    procedure ProcessStyles()
+    procedure ModifyEachRow()
     var
-        StyleRec: Record "G5 Html Table Style";
+        LaterRec: Record "G5 Later Table";
     begin
-        if StyleRec.FindSet() then
+        if LaterRec.FindSet() then
             repeat
-                StyleRec.Modify();
-            until StyleRec.Next() = 0;
+                LaterRec.Modify();
+            until LaterRec.Next() = 0;
     end;
 }
 "#;
-    // Extension file name sorts BEFORE the table file ("G5AJobExt" < "G5Html...").
+    // Extension file name sorts BEFORE the table file ("G5EarlierExt" < "G5Later...").
     let findings = run_d1(&[
         al("G5Alpha", ALPHA_TABLE_SRC),
-        al("G5AJobExt", ext_src),
-        al("G5HtmlTableStyle", real_table_src),
+        al("G5EarlierExt", ext_src),
+        al("G5LaterTable", real_table_src),
         al("G5CollisionRev", cu_src),
     ]);
     assert!(
-        root_cause_of(&findings, "Modify on G5 Html Table Style").is_some(),
-        "the Modify on `StyleRec` must be reported on the REAL table 'G5 Html \
-         Table Style' regardless of assembly order. findings: {findings:#?}"
+        root_cause_of(&findings, "Modify on G5 Later Table").is_some(),
+        "the Modify on `LaterRec` must be reported on the REAL table 'G5 Later \
+         Table' regardless of assembly order. findings: {findings:#?}"
     );
     assert!(
-        findings.iter().all(|f| !f.root_cause.contains("G5AJobExt")),
-        "no finding may name the tableextension 'G5AJobExt' as a table. \
+        findings
+            .iter()
+            .all(|f| !f.root_cause.contains("G5EarlierExt")),
+        "no finding may name the tableextension 'G5EarlierExt' as a table. \
          findings: {findings:#?}"
     );
 }
