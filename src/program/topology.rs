@@ -54,6 +54,16 @@ impl DependencyGraph {
                 .all(|a| !self.missing_dep.contains(a))
     }
 
+    /// Whether an app that isn't loaded may extend an object of `of` (ENG-1283). It can't where `of` needs
+    /// it, directly or through others, since apps can't need each other in a circle. Which app is missing
+    /// isn't kept, only who declares it: `of` surely needs it when it needs that one.
+    pub fn unloaded_app_may_extend(&self, of: AppRef) -> bool {
+        !self.missing_dep.is_empty() && {
+            let needed = self.closure(of);
+            !self.missing_dep.iter().all(|a| needed.contains(a))
+        }
+    }
+
     /// `from` + all transitively reachable dependencies. Cycle-safe.
     pub fn closure(&self, from: AppRef) -> BTreeSet<AppRef> {
         crate::program::resolve::reads::probe();
@@ -93,5 +103,19 @@ mod tests {
         assert!(cl.contains(&a) && cl.contains(&b) && cl.contains(&c));
         let only_c = g.closure(c);
         assert!(only_c.contains(&c) && only_c.contains(&a) && only_c.contains(&b));
+    }
+
+    /// Which apps an unloaded one may extend, by who declares it.
+    #[test]
+    fn an_unloaded_app_may_extend_only_what_does_not_need_it() {
+        let mut g = DependencyGraph::default();
+        let (ours, base, other) = (AppRef(0), AppRef(1), AppRef(2));
+        g.add_dependency(ours, base);
+        assert!(!g.unloaded_app_may_extend(base), "nothing is missing");
+        g.add_missing_dependency(ours);
+        assert!(!g.unloaded_app_may_extend(ours));
+        assert!(g.unloaded_app_may_extend(base));
+        g.add_missing_dependency(other);
+        assert!(g.unloaded_app_may_extend(ours), "only `other` needs that");
     }
 }

@@ -95,6 +95,19 @@ pub struct WriterDoubt {
     pub called: Option<UnseenCaller>,
     /// Per known caller: the rules it applies, and whether another may apply there.
     pub callers: Vec<(Vec<Inh>, bool)>,
+    /// ENG-1283: an expression of its own page or report surely calls it.
+    pub shown: Option<ShownWriter>,
+}
+
+/// What may run before an expression of a page or report that surely calls a writer (ENG-1283).
+#[derive(Debug, Clone)]
+pub struct ShownWriter {
+    /// The rules of every routine that may run before, wherever they stand in it.
+    pub before: Vec<Inh>,
+    /// alsem doesn't see all of that code.
+    pub unread: bool,
+    /// An app that isn't loaded may bring more.
+    pub missing_app: bool,
 }
 
 /// One write of the field.
@@ -231,18 +244,15 @@ impl RulesIndex {
                                 }
                             })
                         };
-                        // A field of its own page runs it, and nothing checks there: no caller is needed.
-                        let field_called = &model.calls.field_called;
-                        if (rows.iter()).any(|&r| field_called.contains(&routines[r].id)) {
-                            let open = WriterDoubt {
-                                called: None,
-                                callers: Vec::new(),
-                            };
-                            return (callers, open);
-                        }
+                        let shown = (rows.iter())
+                            .find_map(|&r| model.calls.surely_shown.get(&routines[r].id))
+                            .map(|s| cross.shown_writer(s));
                         let called = unseen.filter(|c| match c {
                             UnseenCaller::Undecided => true,
-                            UnseenCaller::Unread => !callers.is_empty() || !own_way_in(),
+                            // An expression that calls it is a way in that is known: it decides.
+                            UnseenCaller::Unread => {
+                                shown.is_some() || !callers.is_empty() || !own_way_in()
+                            }
                             UnseenCaller::Dependency => !callers.is_empty(),
                         });
                         let known = if called.is_some() {
@@ -256,6 +266,7 @@ impl RulesIndex {
                         let open = WriterDoubt {
                             called,
                             callers: known.collect(),
+                            shown,
                         };
                         (callers, open)
                     })

@@ -7,7 +7,7 @@
 //! resolver that also produced this shape was deleted in S9.6.
 
 use super::taxonomy::{DispatchKind, Resolution};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 // ---------------------------------------------------------------------------
 // Edge model (the resolver's internal-id shape).
@@ -425,8 +425,9 @@ pub struct ResolvedCalls {
     /// page field's source, a property value). It makes no edge, so "no edge reaches it"
     /// is no "nobody calls it" for them. Set at attach; empty without a program build.
     pub expression_called: std::sync::Arc<std::collections::HashSet<String>>,
-    /// ENG-1259: those of them that a field of their own page surely calls, with nothing run before.
-    pub field_called: std::sync::Arc<std::collections::HashSet<String>>,
+    /// ENG-1259, ENG-1283: those of them that a field, column or caption of their own page or report surely
+    /// calls, with what may run before it.
+    pub surely_shown: std::sync::Arc<BTreeMap<String, Shown>>,
     /// ENG-1092: the operations on a parameter that every caller hands a temporary record, whose edges to
     /// subscribers that exit for one are dropped. For a walk over another graph, which still has them.
     pub(crate) temporary_operations: std::sync::Arc<std::collections::BTreeSet<String>>,
@@ -437,6 +438,19 @@ pub struct ResolvedCalls {
     /// name it, the objects it may extend and their apps. Set at attach. Read it through
     /// [`Self::shared_bases_text`].
     pub(crate) shared_bases: std::sync::Arc<std::collections::BTreeMap<String, String>>,
+}
+
+/// What may run before the expression that surely calls a routine (`program::expression_calls::SureCall`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Shown {
+    /// The page or report, the one it extends and that one's other extensions (internal object ids).
+    pub objects: std::collections::BTreeSet<String>,
+    /// Their triggers, and what their other expressions call, that may run before (internal routine ids).
+    pub before: std::collections::BTreeSet<String>,
+    /// The model holds not all of those, or not every subscriber to the page's events.
+    pub unread: bool,
+    /// An app that isn't loaded may bring another one.
+    pub missing_app: bool,
 }
 
 /// ENG-762: the sites of the model's rows that lie in an arm of a catalogued configured
@@ -563,7 +577,7 @@ pub(crate) struct CallsParts<'a> {
     pub platform_sites: &'a PlatformSites,
     pub configured: &'a ConfiguredSites,
     pub expression_called: &'a std::collections::HashSet<String>,
-    pub field_called: &'a std::collections::HashSet<String>,
+    pub surely_shown: &'a BTreeMap<String, Shown>,
     pub temporary_operations: &'a std::collections::BTreeSet<String>,
     pub dependencies_left_out: bool,
     pub shared_bases: &'a std::collections::BTreeMap<String, String>,
@@ -585,7 +599,7 @@ impl ResolvedCalls {
             platform_sites: Default::default(),
             configured: Default::default(),
             expression_called: Default::default(),
-            field_called: Default::default(),
+            surely_shown: Default::default(),
             temporary_operations: Default::default(),
             dependencies_left_out: false,
             shared_bases: Default::default(),
@@ -695,7 +709,7 @@ impl ResolvedCalls {
             platform_sites,
             configured,
             expression_called,
-            field_called,
+            surely_shown,
             temporary_operations,
             dependencies_left_out,
             shared_bases,
@@ -719,7 +733,7 @@ impl ResolvedCalls {
         cut.platform_sites = platform_sites;
         cut.configured = configured;
         cut.expression_called = expression_called;
-        cut.field_called = field_called;
+        cut.surely_shown = surely_shown;
         cut.temporary_operations = temporary_operations;
         cut.dependencies_left_out = dependencies_left_out;
         cut.shared_bases = shared_bases;
@@ -739,7 +753,7 @@ impl ResolvedCalls {
             platform_sites,
             configured,
             expression_called,
-            field_called,
+            surely_shown,
             temporary_operations,
             dependencies_left_out,
             shared_bases,
@@ -755,7 +769,7 @@ impl ResolvedCalls {
             platform_sites,
             configured,
             expression_called,
-            field_called,
+            surely_shown,
             temporary_operations,
             dependencies_left_out: *dependencies_left_out,
             shared_bases,

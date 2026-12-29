@@ -275,10 +275,11 @@ pub fn emit_policy(model: &Model, index: &RulesIndex, candidates: bool) -> Strin
                 );
                 // As `policy check` answers: not known where an undecided call (ENG-1243) or a caller that
                 // alsem doesn't see (ENG-1259) leaves the writer's rules open.
-                let (without, open): (Vec<usize>, Vec<usize>) = c
-                    .missing
-                    .iter()
-                    .partition(|&&wi| d65::surely_without(&f.writers[wi], f, |k| *k == c.key));
+                let asks_for = |x: &str| d65::names_field(&c.key.atoms, x);
+                let (without, open): (Vec<usize>, Vec<usize>) =
+                    c.missing.iter().partition(|&&wi| {
+                        d65::surely_without(&f.writers[wi], f, |k| *k == c.key, &asks_for)
+                    });
                 if c.missing.is_empty() {
                     let _ = writeln!(active, "  # Every writer applies it.");
                 }

@@ -113,7 +113,7 @@
 //! **Order** is the legacy resolver's: call sites in routine order, then the
 //! trigger edges in routine/op order (`edge_order_is_call_sites_then_triggers`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use al_syntax::IdentifierFoldExt;
 use serde::Serialize;
@@ -636,6 +636,93 @@ pub(crate) fn site_census_rows(
     join(view, ctx, rows, demand).census
 }
 
+/// The rows that an expression of their own page or report surely calls, with the triggers, and what the
+/// other expressions call, that may run before it (ENG-1283).
+fn surely_shown(
+    graph: &ProgramGraph,
+    rows: &crate::program::model::workspace::ModelRows,
+    callers: &crate::program::expression_calls::ExpressionCallers,
+) -> BTreeMap<String, super::calls::Shown> {
+    use crate::program::resolve::event::is_platform_page_event;
+    use crate::program::resolve::reads::GraphReads;
+    let of_node = || {
+        let routines = rows.workspace.routines.iter();
+        routines.zip(rows.row_nodes.node_of.iter().map(Option::as_ref))
+    };
+    let mut ids: Option<HashMap<&RoutineNodeId, Vec<&str>>> = None;
+    let mut far = None;
+    let mut out = BTreeMap::new();
+    for (r, call) in of_node().filter_map(|(r, n)| Some((r, callers.sure_call(n?)?))) {
+        let ids = ids.get_or_insert_with(|| {
+            let mut ids: HashMap<&RoutineNodeId, Vec<&str>> = HashMap::new();
+            for (r, n) in of_node() {
+                if let Some(n) = n {
+                    ids.entry(n).or_default().push(&r.id);
+                }
+            }
+            ids
+        });
+        let mut shown = super::calls::Shown {
+            missing_app: call.missing_app,
+            ..Default::default()
+        };
+        for id in &call.objects {
+            (shown.objects).insert(crate::program::model::model_object_id(graph, id));
+            // Symbols list no trigger. A call to the base has no target while that isn't known (ENG-1201).
+            shown.unread |= (graph.object(id))
+                .is_none_or(|o| o.tier == TrustTier::SymbolOnly || o.base_name_is_shared());
+            let is_report = matches!(id.kind, ObjectKind::Report | ObjectKind::ReportExtension);
+            let may_run_before = crate::program::expression_calls::may_run_before;
+            let triggers = GraphReads::routines_of(graph, id)
+                .filter(|t| t.is_trigger && may_run_before(is_report, &t.id.name_lc));
+            let triggers =
+                triggers.flat_map(|t| std::iter::once(&t.id).chain(graph.declarations_of(&t.id)));
+            // The order between two fields or columns wasn't measured.
+            let expressions = callers.rows_of(id).flat_map(|(called, _)| called);
+            for before in triggers.chain(expressions) {
+                match ids.get(before) {
+                    Some(rows) => shown.before.extend(rows.iter().map(|r| (*r).to_string())),
+                    None => shown.unread = true,
+                }
+            }
+        }
+        shown.before.remove(&r.id);
+        // A subscriber in a dependency is in the model only where the workspace's code leads to it. One to a
+        // page's name that two pages have is there without its page.
+        let far = far.get_or_insert_with(|| {
+            let mut once = HashSet::new();
+            let pages = graph
+                .objects
+                .iter()
+                .filter(|o| o.id.kind == ObjectKind::Page);
+            let twice: HashSet<String> = (pages.map(|o| o.name.fold_identifier()))
+                .filter(|name| !once.insert(name.clone()))
+                .collect();
+            (graph.routines.iter())
+                .flat_map(|s| s.event_subscribers.iter().map(move |e| (s, e)))
+                .filter(|(s, e)| {
+                    !ids.contains_key(&s.id) || twice.contains(&e.publisher_name.fold_identifier())
+                })
+                .map(|(_, e)| e)
+                .filter(|e| {
+                    *e.publisher_object_type == *"page"
+                        && is_platform_page_event(&e.event_name)
+                        && crate::program::expression_calls::may_run_before(false, &e.event_name)
+                })
+                .collect::<Vec<_>>()
+        });
+        shown.unread |= far.iter().any(|e| {
+            let pages = call.objects.iter().filter(|o| o.kind == ObjectKind::Page);
+            pages.filter_map(|o| graph.object(o)).any(|o| {
+                o.name.eq_fold_identifier(&e.publisher_name)
+                    || e.publisher_id.is_some() && o.declared_id == e.publisher_id
+            })
+        });
+        out.insert(r.id.clone(), shown);
+    }
+    out
+}
+
 /// The production step that points the detectors at the program engine's
 /// calls: run the adapter (dependency bindings upgraded), build the event graph
 /// from the program engine's subscriptions (S4.2), drop the program model, and
@@ -765,18 +852,18 @@ fn attach_program_calls_with(
         .collect();
     // ENG-312: while the rows still know their nodes.
     let callers = callers.unwrap_or_else(|| program.body().ctx.expression_callers());
-    let ids_where = |is_it: &dyn Fn(&crate::program::node_extract::RoutineNode) -> bool| {
+    calls.expression_called = {
         let ctx = &program.body().ctx;
         let nodes = &rows.row_nodes.node_of;
         let called = rows.workspace.routines.iter().zip(nodes).filter(|(_, n)| {
             n.as_ref()
                 .and_then(|n| crate::program::resolve::reads::GraphReads::routine(ctx.graph(), n))
-                .is_some_and(is_it)
+                .is_some_and(|n| callers.may_call(n))
         });
         std::sync::Arc::new(called.map(|(r, _)| r.id.clone()).collect())
     };
-    calls.expression_called = ids_where(&|n| callers.may_call(n));
-    calls.field_called = ids_where(&|n| callers.a_field_calls(n));
+    calls.surely_shown =
+        std::sync::Arc::new(surely_shown(program.body().ctx.graph(), &rows, &callers));
     let snap = program.body().ctx.snapshot();
     let graph = program.body().ctx.graph();
     let all_loaded = || {

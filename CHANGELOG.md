@@ -653,17 +653,34 @@ How it works and what it doesn't cover: `docs/superpowers/notes/2026-12-28-eng11
   fingerprint is new and its confidence is `possible`. With `onUnknown: fail-open` there is no finding any more: it
   stands under "Not judged" in the text, in `notJudged` in the JSON and in the run's notifications in SARIF.
 - A procedure that a field of its own page shows (`field(Total; GetTotal())`) runs without a check, so it stays
-  "violated". alsem counts this only where the call is plain: the field's whole source has no other call in it, no `#if`
-  is around it, and nothing else of that name can be meant. Known limit (ENG-1283): while an app that the workspace
-  needs isn't loaded, alsem counts it only for a page and a source table of the same app and the same `namespace`.
-  Elsewhere the answer is then "not judged".
-- Other expressions don't count so (ENG-1283): a `local` or `internal` procedure that only a page's caption
-  (`DataCaptionExpression = GetCaption()`) or a report column (`column(Total; GetTotal())`) calls can go from "violated"
-  to "not judged", though perhaps nothing checks before it. alsem doesn't follow such an expression.
+  "violated". So does one that the page's caption (`DataCaptionExpression = GetCaption()`) or a column of its own report
+  (`column(Total; GetTotal())`) calls. alsem counts this only where the call is plain: the whole expression has no other
+  call in it, no `#if` is around it, and nothing else of that name can be meant.
+- Such a procedure goes from "violated" to "not judged" where code that may run before the expression makes the check
+  (ENG-1283): a trigger such as `OnOpenPage` or `OnAfterGetRecord`, of the page or report itself, of the one it extends
+  or of another extension, a subscriber to the page's own events, another field, column or property there that calls a
+  procedure, or what one of these calls. A trigger that runs later, such as `OnClosePage` or an action's `OnAction`,
+  changes nothing.
+- It is "not judged" too where alsem doesn't see all of that code, for example in a procedure of another app, or where an
+  extension makes a check on a dataitem or a protected variable of the object it extends. So it often is for a page
+  extension of another app's page, whose own triggers alsem reads only where the workspace's code leads to them. A call
+  before the expression that alsem can't resolve at all doesn't count: the answer is then still "violated". But where two
+  loaded pages have one name, or two reports, an extension of that name (for pages also a subscriber to such a page's
+  event that may come before) leaves the answer open, whatever its code does.
+- And it is "not judged" where such code may reach any `Error` or `FieldError`, since that may be the same check in
+  another shape. The price: a stop that surely isn't one, for example `if not Setup.Get() then Error(...)` in
+  `OnOpenPage`, leaves the answer open too. A `TestField` does so only on a field that the rule names,
+  of the pinned table or of a table that alsem doesn't know.
+- Known limit (ENG-1296): a rule names a check as it is written. So in the procedure itself another spelling of the
+  check doesn't count, for example `Cask.TestField(Cask.Seal)` for a rule on `Seal`: that is "violated", as before.
+- While an app that the workspace needs isn't loaded, alsem counts such an expression only on a page whose source table
+  is of the same app and the same `namespace`, or on a page or report in a file without a `namespace` that uses only
+  its own app's tables; elsewhere the answer is then "not judged". It is "not judged" too where the missing app may
+  extend the page or report, which an app that the page's own app needs can't. An app that no loaded app names is not
+  thought of.
 - Known limits (ENG-1264): alsem doesn't look at what a user can do on a page. Where every caller in code checks and
   none can be missing, the answer is still "passed", also when a page lets a user type into the field or save the
-  record. For a procedure that a field shows, alsem doesn't look whether that field is hidden, or whether the page
-  checked when it opened: such a one is "violated", as before.
+  record. For a procedure that a field or column shows, alsem doesn't look whether that one is hidden.
 - With a `requires` rule, a routine with one write that breaks it and another that can't be judged now shows both: the
   finding, and an entry under "Not judged" (in the JSON with `alsoViolated: true`). The rules' own counts don't change
   by it.
