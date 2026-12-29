@@ -7,8 +7,8 @@ methods-auto reference (Microsoft Learn, fetched 2026-07-02) rather than an actu
 compile/diagnostic run, cross-checked against this project's own SymbolReference-generated
 `tools/gen-al-builtins/out/member_builtins.json` (AL extension `ms-dynamics-smb.al-18.0.2293710`).
 The `cdo_l3_semantic_audit_no_fresh_wrong` gate (`genuine_wrong == 0`) is the regression backstop;
-this document is the intended CORRECTNESS proof artifact, reinforced by an EXHAUSTIVE grep against
-a real CDO workspace (a second private workspace) for every fixture.
+this document is the intended CORRECTNESS proof artifact, reinforced by an EXHAUSTIVE grep of
+private workspaces for every fixture.
 
 ## What this fixture covers
 
@@ -22,28 +22,23 @@ a real CDO workspace (a second private workspace) for every fixture.
 3. A course-correction on the brief's third sub-item (HTTPCONTENT) — see "HTTPCONTENT
    investigation finding" below.
 4. A genuine pre-existing bug found and fixed while grounding fixture (a1)/(a2)/(n3) against real
-   CDO source — see "Step-4 bare-identifier guard fix" below.
+   source — see "Step-4 bare-identifier guard fix" below.
 
-## Real CDO source grounding (exhaustive grep, not a sample)
+## Real source grounding (exhaustive grep, not a sample)
 
-Every positive/negative fixture below is grounded in an ACTUAL call shape found by grepping the
-real CDO workspace, not an invented scenario:
+Each chain below was looked up in private source:
 
-| Fixture | Real CDO site |
+| Fixture | In real code |
 |---|---|
-| (a1) `XmlElement.Create(Text).AsXmlNode()` | the Xml document codeunit and the Xml management codeunit (both the fixture's shape) |
-| (a2) `XmlElement.Create(Text,Text,Any).AsXmlNode()` | the Xml node codeunit, twice (the third argument empty / a text) |
-| (a3) `Node.AsXmlElement().GetChildNodes()` | the Xml node codeunit — the SAME `AsXmlElement()` chain entry also resolves the `....AsXmlElement().Add(...)` sites in the same file |
-| (a4) `Child.AsXmlText().Value()` | the Xml node codeunit (property form there: an assignment to `.Value`) |
-| (b) `RecRef.KeyIndex(1).FieldIndex(1).Value()` | the subscribers codeunit (`.FieldIndex(1).Value` on a local var of type `KeyRef`); the data delete codeunit (`.KeyIndex(1).FieldIndex(1)` on a `RecordRef`) |
-| — `RecordRef.KeyIndex(1)` chain alone | the data delete codeunit (`.KeyIndex(1).FieldCount` in a condition) — the SAME `KeyIndex` entry this fixture set exercises |
-| (c) `RecRef.Field(1).Caption()` | No real CDO chain uses `.Field(n)` as an intermediate receiver (every real `.Field(n)` site assigns straight to a `FieldRef` var) — this fixture proves the `Field` row of the table independently, since it is validated (methods-auto/recordref) even though unexercised as a chain prefix in this corpus |
+| (a1)-(a4), the Xml chains | found, (a4) in its property form (an assignment to `.Value`) |
+| (b), the RecordRef-family chain | found: from a RecordRef or a KeyRef to a key's field, its value, or the number of fields |
+| (c) `RecRef.Field(1).Caption()` | not found: `.Field(n)` is assigned to a `FieldRef` variable first. This fixture proves the `Field` row of the table independently, since it is validated (methods-auto/recordref) |
 | (n8) `Content.AsText()` on `HttpContent` | See "HTTPCONTENT investigation finding" below |
 
-This adds up to exactly the **~10 real Xml sites** and **~3 real RecordRef-family sites** the task
-brief called for: 2 (`create` arity 1) + 2 (`create` arity 3) + 1 (`asxmlelement`→`getchildnodes`) +
-4 (`asxmlelement`→`add`) + 1 (`asxmltext`→`value`) = 10 Xml sites; `KeyIndex`→`FieldCount`,
-`KeyIndex`→`FieldIndex`, `KeyRef.FieldIndex`→`Value` = 3 RecordRef-family sites.
+This covers the real Xml sites and the real RecordRef-family sites the task
+brief called for: `create` arity 1, `create` arity 3, `asxmlelement`→`getchildnodes`,
+`asxmlelement`→`add` and `asxmltext`→`value` for Xml; `KeyIndex`→`FieldCount`,
+`KeyIndex`→`FieldIndex` and `KeyRef.FieldIndex`→`Value` for the RecordRef family.
 
 ## HTTPCONTENT investigation finding — course correction
 
@@ -68,12 +63,11 @@ NOT implemented as stated:**
   (`ReceiverType::Object`), never via the `Framework(HttpContent)` catalog. `classify_type_text`
   cleanly distinguishes the two: `Codeunit "Http Content"` (first token `"codeunit"`) vs.
   `HttpContent` (first token `"httpcontent"`) — there is no name-collision risk.
-- The ONE real CDO site matching this shape, `Codeunit 6175364 "CDO Universign E-Seal Service"`,
-  `ProcessSealResponse`, `Response.GetContent().AsText()` / `.AsBlob()` (where
-  `Response: Codeunit "Http Response Message"`), was **already resolved by the prior plan v2.1 Task
+- The real shape, a call on the content that a `Codeunit "Http Response Message"` returns,
+  was **already resolved by the prior plan v2.1 Task
   3 cross-object-chain fix** — see `tests/program_resolve_harness.rs`'s
-  `cdo_full_program_coverage_and_self_reported_metric` ceiling-comment history (search
-  `"Response.GetContent().AsText()"`), which documents the exact adjudication (System Application
+  `cdo_full_program_coverage_and_self_reported_metric` ceiling-comment history,
+  which documents the exact adjudication (System Application
   id 2356/2354, confirmed against the System App's embedded source directly).
 
 Per this project's fail-closed cardinal rule and "uncertain OMITTED" policy (`framework_returns.rs`
@@ -85,7 +79,7 @@ Fixture (n8) instead REGRESSION-PINS the correct behavior: `Content.AsText()` on
 
 ## Step-4 bare-identifier guard fix (discovered while grounding this fixture)
 
-While building fixture (a1)/(a2) against real CDO source, a genuine PRE-EXISTING fail-open bug was
+While building fixture (a1)/(a2) against real source, a genuine PRE-EXISTING fail-open bug was
 found in `infer_receiver_type`'s Step 4 (`src/program/resolve/receiver.rs`): `classify_type_text`
 was called on the RAW receiver text unconditionally, and its `Xml` arm uses a prefix wildcard
 (`s.starts_with("xml")`, the ONLY non-exact-match arm in the whole function — every other framework
@@ -107,7 +101,7 @@ because none of its base names happen to start with the one wildcarded framework
 | Case | Fixture routine | Rust test(s) |
 |---|---|---|
 | (a1) POSITIVE: `XmlElement.Create(Text)` chain, arity 1 | `TestXmlElementCreateArity1AsXmlNode` | `ws_chain_tables_xml_create_arity1_as_xml_node_resolves_catalog` |
-| (a2) POSITIVE: `XmlElement.Create(Text,Text,Any)` chain, arity 3 (real CDO arity) | `TestXmlElementCreateArity3AsXmlNode` | `ws_chain_tables_xml_create_arity3_as_xml_node_resolves_catalog` |
+| (a2) POSITIVE: `XmlElement.Create(Text,Text,Any)` chain, arity 3 (found in real code) | `TestXmlElementCreateArity3AsXmlNode` | `ws_chain_tables_xml_create_arity3_as_xml_node_resolves_catalog` |
 | (a3) POSITIVE: `AsXmlElement()` chain -> `GetChildNodes()` leaf | `TestXmlNodeAsXmlElementGetChildNodes` | `ws_chain_tables_xml_as_xml_element_get_child_nodes_resolves_catalog` |
 | (a4) POSITIVE: `AsXmlText()` chain -> `Value()` leaf | `TestXmlNodeAsXmlTextValue` | `ws_chain_tables_xml_as_xml_text_value_resolves_catalog` |
 | (b) POSITIVE: `KeyIndex`->`KeyRef`, `FieldIndex`->`FieldRef`, `Value` leaf | `TestRecordRefKeyIndexFieldIndexValue` | `ws_chain_tables_recordref_keyindex_fieldindex_value_resolves_catalog` |

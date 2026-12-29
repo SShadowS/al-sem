@@ -36,15 +36,11 @@ and `src/program/resolve/receiver.rs` (`infer_receiver_type`'s Step 2 quote-pari
    parens-less call chained through its return value. A same-named routine anywhere in the same
    visibility-scoped table surface must block field-typing.
 
-## Real CDO source grounding
+## Real source grounding
 
-The plan's own measured population (grepped 2026-07-02, `CDO_WS`): **38 real sites** in the
-`UntrackedReceiver` bucket — bare `"Field".X()` inside a Table/TableExtension routine, ~35 Blob + 1 Text.
-Representative real site: the Blob field of `Table 6175301 "CDO File"`, accessed bare
-(`"File Blob".CreateOutStream(...)`) from within the table's own code —
-this fixture's naming and field shape directly echo that real declaration (see also
-`ws-record-field-chain/PROOF.md`'s sibling grounding for the same `"File Blob"` field, there accessed via
-the explicit `Rec.` form).
+The plan measured this shape in real code (2026-07-02): bare `"Field".X()` inside a
+Table/TableExtension routine, mostly on Blob fields
+(see also `ws-record-field-chain/PROOF.md`, for the explicit `Rec.` form).
 
 ## Fixture map
 
@@ -72,10 +68,9 @@ duplicate-field fixture already established for `field_in_table`'s own duplicate
 
 **Correction:** the earlier framing here was backwards. A quoted receiver name is NOT merely a
 naming convention that echoes a Report dataitem — production source has a real `dataitem(...)` with a
-quoted name, used bare as a receiver (`"Order Rows".GetView()`, `"Order Rows".GetFilters()`; the name is
-made up here). Verified directly against the pinned baseline workspace.
+quoted name, used bare as a receiver.
 
-The `quote_parity_quoted_var_receiver_resolves_as_var` unit test uses the same made-up name only to exercise the
+The `quote_parity_quoted_var_receiver_resolves_as_var` unit test uses such a name only to exercise the
 GENERIC mechanism under test — Step 2's quote-parity fix compares a quoted receiver against `VarDecl`/
 `Param`/global names and is receiver-name-agnostic; it does not, and was never intended to, claim the real
 report-dataitem site resolves through this path. The fresh engine (`src/program`) does not model Report

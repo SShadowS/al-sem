@@ -21,7 +21,7 @@ On the kraken sidecar (the `bc-measure` skill has the method):
 2. Compile with alc into a folder outside the repo:
    `/opt/al-tool/al compile /project:<app folder> /packagecachepath:<symbols> /out:<scratch>/<app>.app`.
    `<symbols>` holds the platform's `Microsoft_System` package; these apps have no other dependency. The 2026-11-28
-   runs used `Microsoft_System_28.0.50197.0.app` copied from the CDO workspace's `.alpackages`
+   runs used `Microsoft_System_28.0.50197.0.app` copied from a workspace's `.alpackages`
    (`bcdev_symbols_download` is the bc-dev tool for fetching symbols from the server).
 3. Publish with `bcdev_app_publish` (server `http://bc`, instance `BC`, tenant `default`, `schemaUpdateMode`
    `recreate`) and run the app's test codeunits with `bcdev_test_run`.
