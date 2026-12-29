@@ -6,6 +6,24 @@
 #[path = "committing_calls_tests.rs"]
 mod committing_calls;
 
+/// ENG-1235: a server that runs for days must not grow with every question. Break: no limit in `keep`.
+#[test]
+fn the_store_of_sure_writes_stays_small() {
+    let (store, most) = (super::SureWrites::default(), super::SureWrites::MOST);
+    let key = |i: usize| (i.to_string(), "table".to_string());
+    for i in 0..most {
+        store.keep(key(i), i % 2 == 0);
+    }
+    assert_eq!(
+        store.get(&key(0)),
+        Some(true),
+        "nothing goes before it is full"
+    );
+    store.keep(key(most), false);
+    assert_eq!(store.map().len(), 1, "it starts anew");
+    assert_eq!(store.get(&key(most)), Some(false), "with the newest entry");
+}
+
 /// A one-app workspace (no dependency) with `files` under `src/`.
 fn ws(files: &[(&str, &str)]) -> tempfile::TempDir {
     let tmp = tempfile::tempdir().unwrap();

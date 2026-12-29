@@ -388,7 +388,8 @@ line says so where it was not asked, or where it answered right.
 
 - A running server (such as `alsem mcp`) keeps what it has worked out about which code surely writes a table, and uses
   it again for the next `callers-have-pending-writes` or callers part of `explain`. Before, every question worked it out
-  again. After an edit it starts anew. No answer changes. A single `alsem prove` gains little or nothing.
+  again. After an edit it starts anew, and also when it has kept 30,000 results, so their number can't grow without
+  end. No answer changes. A single `alsem prove` gains little or nothing.
 
 ### Fixed (ENG-452: a wrong `yes` for a subscriber of an isolated event)
 

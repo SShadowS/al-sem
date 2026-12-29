@@ -359,9 +359,33 @@ pub struct CallersCx<'a> {
     pub(crate) sure_writes: &'a SureWrites,
 }
 
-/// ENG-1235: [`Visitor::surely_writes`], by routine id and table. It hangs on the model alone, never on
-/// the question, so it is kept with the detector run.
-pub(crate) type SureWrites = std::sync::Mutex<HashMap<(String, String), bool>>;
+/// ENG-1235: [`Visitor::surely_writes`], by routine id and table. It hangs on the model,
+/// its graph and the detector run, never on the question or a caller, so it is kept with that run.
+#[derive(Default)]
+pub(crate) struct SureWrites(std::sync::Mutex<HashMap<(String, String), bool>>);
+
+impl SureWrites {
+    /// A server that nobody edits on keeps one model for days, and each new question can add entries. The limit
+    /// is there so that the store can't grow without end; what it held is only worked out again.
+    const MOST: usize = 30_000;
+
+    fn map(&self) -> std::sync::MutexGuard<'_, HashMap<(String, String), bool>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn get(&self, key: &(String, String)) -> Option<bool> {
+        self.map().get(key).copied()
+    }
+
+    /// A full store starts anew: what it held is only worked out again.
+    fn keep(&self, key: (String, String), sure: bool) {
+        let mut map = self.map();
+        if map.len() >= Self::MOST {
+            map.clear();
+        }
+        map.insert(key, sure);
+    }
+}
 
 /// The ext bit: a write is pending on this path (pending writes).
 const PENDING: u8 = 1;

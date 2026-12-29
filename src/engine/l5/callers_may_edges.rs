@@ -349,12 +349,11 @@ impl Visitor<'_, '_> {
     pub(super) fn surely_writes(&self, id: &str, table: &str) -> bool {
         let key = (id.to_string(), table.to_string());
         // Not locked while it searches: another question may ask meanwhile.
-        let kept = || (self.cx.sure_writes.lock()).unwrap_or_else(|e| e.into_inner());
-        if let Some(&known) = kept().get(&key) {
+        if let Some(known) = self.cx.sure_writes.get(&key) {
             return known;
         }
         let sure = self.code_writes(id, table) && self.finds_sure_write(id, table);
-        kept().insert(key, sure);
+        self.cx.sure_writes.keep(key, sure);
         sure
     }
 

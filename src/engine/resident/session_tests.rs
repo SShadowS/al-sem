@@ -1338,6 +1338,133 @@ fn sited_graph_follows_a_body_edit_default_mode() {
     sited_graph_follows_a_body_edit(false);
 }
 
+/// The result of `prove <routine> callers-have-pending-writes` on the server `s`.
+fn callers_have_pending_writes(s: &Arc<ResidentSession>, routine: &str) -> serde_json::Value {
+    let p = s.pin_sited(Freshness::Fresh, &never).unwrap();
+    let rev = revision(&p);
+    let job = crate::engine::l5::prove::ProveJob {
+        detectors: crate::engine::l5::detectors::default_detectors(),
+        inputs: &rev.inputs,
+        routine_selector: routine,
+        question_text: "callers-have-pending-writes",
+        alsem_ver: "test",
+        deterministic: true,
+        single_app: false,
+        closed_world: false,
+        assume_no_dependents: true,
+        human: false,
+        detail: false,
+        out: None,
+        slice: None,
+        surface: Default::default(),
+    };
+    let out = rev.answer(&job, &Control::unreserved()).unwrap();
+    let [WriteAction::Stdout(bytes), ..] = &out.actions[..] else {
+        panic!("prove writes stdout first: {out:?}");
+    };
+    let mut doc: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+    doc["payload"]["result"].take()
+}
+
+/// ENG-1235: which code surely writes is kept for every later question (`SureWrites`), while whether a
+/// subscriber leaves for a temporary record is judged per caller (ENG-1155). Callers with a temporary and
+/// with a stored record, asked in several orders on one server: each result is the one a new server gives.
+/// `AfterHanded` reads what `AfterStored` kept for `Drop`; today both callers find the same there.
+/// Break: `false` kept for every search -> `AfterHanded` after `AfterStored` differs.
+#[test]
+fn what_one_caller_settled_does_not_answer_for_another() {
+    const SOURCE: &str = r#"table 50970 "KC Row"
+{
+    fields { field(1; Id; Integer) { } }
+    keys { key(PK; Id) { } }
+}
+table 50972 "KC Log"
+{
+    fields { field(1; Id; Integer) { } }
+    keys { key(PK; Id) { } }
+}
+codeunit 50971 "KC Ops"
+{
+    procedure ForTemporary()
+    var
+        TempRow: Record "KC Row" temporary;
+    begin
+        TempRow.Delete();
+        AfterTemporary();
+    end;
+
+    procedure ForStored()
+    var
+        Row: Record "KC Row";
+    begin
+        Drop(Row);
+        AfterStored();
+    end;
+
+    procedure HandsTemporary()
+    var
+        TempRow: Record "KC Row" temporary;
+    begin
+        Drop(TempRow);
+        AfterHanded();
+    end;
+
+    local procedure Drop(var Row: Record "KC Row")
+    begin
+        Row.Delete();
+    end;
+
+    local procedure AfterTemporary()
+    begin
+    end;
+
+    local procedure AfterStored()
+    begin
+    end;
+
+    local procedure AfterHanded()
+    begin
+    end;
+
+    [EventSubscriber(ObjectType::Table, Database::"KC Row", 'OnAfterDeleteEvent', '', false, false)]
+    local procedure RowGone(var Rec: Record "KC Row")
+    var
+        Log: Record "KC Log";
+    begin
+        if Rec.IsTemporary() then
+            exit;
+        Log.Insert();
+    end;
+}
+"#;
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path();
+    std::fs::write(
+        ws.join("app.json"),
+        r#"{"id":"97979797-0000-4000-8000-000000000098","name":"KC","publisher":"t","version":"1.0.0.0"}"#,
+    )
+    .unwrap();
+    std::fs::write(ws.join("Callers.al"), SOURCE).unwrap();
+    let server = || Arc::new(ResidentSession::new(ws.to_path_buf(), false, "test".into()));
+    let asked = [
+        "KC Ops.AfterTemporary",
+        "KC Ops.AfterStored",
+        "KC Ops.AfterHanded",
+    ];
+    let fresh = asked.map(|routine| callers_have_pending_writes(&server(), routine));
+    // The third one's `yes` is wrong, with or without the store: all callers of `Drop` are taken together
+    // (ENG-1244). So only its sameness is asked.
+    let answers = (fresh.each_ref()).map(|r| r["answer"].as_str().expect("an answer"));
+    assert_eq!(answers[..2], ["no", "yes"]);
+    for order in [[0, 1, 2], [2, 1, 0], [1, 0, 2], [1, 2, 0]] {
+        let s = server();
+        for i in order {
+            let result = callers_have_pending_writes(&s, asked[i]);
+            assert_eq!(result, fresh[i], "{} in the order {order:?}", asked[i]);
+        }
+    }
+}
+
 /// ENG-1026: what callers hand a routine is kept per revision (`HandedRecords::kept`). An edit of
 /// only a caller's body, a temporary argument to a stored one, changes the called routine's answer.
 #[test]
@@ -1413,31 +1540,8 @@ table 50972 "HO Log"
             ResidentSession::new(ws.to_path_buf(), false, "test".into()).with_low_mem(low_mem),
         );
         let answer = |routine: &str| {
-            let p = s.pin_sited(Freshness::Fresh, &never).unwrap();
-            let rev = revision(&p);
-            let job = crate::engine::l5::prove::ProveJob {
-                detectors: crate::engine::l5::detectors::default_detectors(),
-                inputs: &rev.inputs,
-                routine_selector: routine,
-                question_text: "callers-have-pending-writes",
-                alsem_ver: "test",
-                deterministic: true,
-                single_app: false,
-                closed_world: false,
-                assume_no_dependents: true,
-                human: false,
-                detail: false,
-                out: None,
-                slice: None,
-                surface: Default::default(),
-            };
-            let out = rev.answer(&job, &Control::unreserved()).unwrap();
-            let [WriteAction::Stdout(bytes), ..] = &out.actions[..] else {
-                panic!("prove writes stdout first: {out:?}");
-            };
-            let doc: serde_json::Value = serde_json::from_slice(bytes).unwrap();
-            let answer = &doc["payload"]["result"]["answer"];
-            answer.as_str().expect("an answer").to_string()
+            let result = callers_have_pending_writes(&s, routine);
+            result["answer"].as_str().expect("an answer").to_string()
         };
         let put = "HO Ops.AfterPut";
         assert_eq!(answer(put), "no", "low_mem={low_mem}: temporary");
