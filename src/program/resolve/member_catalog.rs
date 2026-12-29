@@ -463,8 +463,7 @@ static ENUM_VALUE: phf::Set<&'static str> = phf_set! {
 /// integer value"; its own doc page's syntax example is literally
 /// `Enum::YesNo.FromInteger(10)`, the type-reference-receiver shape). `Names`
 /// and `Ordinals` are ALSO real on this surface — confirmed by production AL
-/// (`Enum::"CDO Module Type".Ordinals()`, real CDO sites, `Codeunit 6175279`
-/// and `Codeunit 6175317`) even though MS Learn's own
+/// (`Enum::"My Enum".Ordinals()`) even though MS Learn's own
 /// "instance methods" categorization would suggest otherwise: AL resolves
 /// these purely by STATIC TYPE (no real object-instance dispatch), so the
 /// enum-enumeration pair (`Names`/`Ordinals`, always documented together,
@@ -1625,13 +1624,13 @@ fn kind_write_txn_class(kind: &str, m: &str) -> Option<WriteTxnClass> {
 ///   **That is NOT a reason to give them no catalog, and treating it as one was
 ///   a real defect** (2026-09-13): `object_instance_framework_kind` returned
 ///   `None` for `ObjectKind::Query`, so `V: Query "X"; V.Open()` had no catalog
-///   to resolve against and became `Unknown(MemberNotFound)` — a few sites on
-///   CDO, the entire residual of the north-star metric. `QUERY_INSTANCE` above
+///   to resolve against and became `Unknown(MemberNotFound)`, which
+///   the north-star metric showed. `QUERY_INSTANCE` above
 ///   now supplies the members; they stay out of THIS list, which is correct.
 ///   This is the same conflation the Page/Report catalog fixed once already —
 ///   see `is_metadata_sensitive_instance_method`'s history note.
 ///   `XmlPort` got its catalog (`XMLPORT_INSTANCE`) on 2026-10-07 (S9.0e), when
-///   CDO's dependency bodies gave it a population of `currXMLport.*` sites.
+///   dependency bodies gave it a population of `currXMLport.*` sites.
 pub const ENTRY_DISPATCH_BUILTIN_IDS: &[&str] = &[
     "PageInstance::run",
     "PageInstance::runmodal",
@@ -1831,7 +1830,7 @@ mod tests {
     #[test]
     fn query_instance_members_resolve() {
         let kind = FrameworkKind::QueryInstance;
-        // The three CDO actually calls.
+        // Three that real code calls.
         for m in ["open", "read", "close"] {
             assert!(member_builtin(MemberCatalogKind::Framework(&kind), m));
         }

@@ -4,8 +4,7 @@
 //!
 //! An inherited fact is "callee fact X, reached through my first-hop edge Y".
 //! There are few distinct callee facts (reps) and few distinct first hops, but
-//! millions of (rep, hop) pairs: 17.0 M on the cross-app CDO model, against
-//! 27,477 reps and 38,081 hops. So a fact is stored as an [`InheritedRef`], two
+//! millions of (rep, hop) pairs on a large cross-app model. So a fact is stored as an [`InheritedRef`], two
 //! `u32` indexes (8 bytes) into the shared [`InheritedTables`], and read through
 //! a borrowed [`InheritedFactRef`] whose accessors apply `retag`'s rules. Only
 //! [`InheritedFactRef::materialize`] builds an owned [`CapabilityFact`] from it;

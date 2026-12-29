@@ -705,8 +705,8 @@ fn map_table_id(internal: &str) -> String {
 /// Per position it looks up one substring per DISTINCT key length (longest first),
 /// not every key: two keys of equal length cannot both match at one position, so
 /// this is the same longest-first rule. The per-key scan was (characters × keys)
-/// per string, and a cross-app model holds very many routines (55 s on CDO,
-/// engine-switch S8.0).
+/// per string, and a cross-app model holds very many routines (engine-switch
+/// S8.0).
 fn make_stable_finding_id_fn(map: &HashMap<String, String>) -> impl Fn(&str) -> String + '_ {
     let mut lengths: Vec<usize> = map.keys().map(String::len).collect();
     lengths.sort_unstable_by(|a, b| b.cmp(a));
@@ -894,10 +894,10 @@ fn project_finding(
     // `cohort_contexts[0].witness` / `cohort_contexts[1..].witness` via
     // `flatten_witness` — a consumer already has to branch on `cohort_contexts`
     // for d1 (its `contexts` is always `None`, the C6 cutover), so branching the
-    // SAME way for the flattened path is no new burden. Measured on DO's R4
-    // dump: `evidencePath` + `additionalPaths` were ~5.6MB of a d1 finding's
-    // ~14.6MB (~38%) — a byte-for-byte TRIPLICATION of `cohort_contexts[].witness`
-    // (~6.0MB) for zero informational gain. Every OTHER detector (no
+    // SAME way for the flattened path is no new burden. Measured on a real
+    // R4 dump: `evidencePath` + `additionalPaths` were ~38% of a d1 finding's
+    // bytes — a byte-for-byte TRIPLICATION of `cohort_contexts[].witness`
+    // for zero informational gain. Every OTHER detector (no
     // `cohort_contexts`) is unaffected — `evidence_path`/`additional_paths` stay
     // its ONLY witness data, unchanged.
     let is_cohort_bearing = f.cohort_contexts.is_some();

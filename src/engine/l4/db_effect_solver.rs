@@ -909,8 +909,8 @@ pub struct SideFacts {
 ///
 /// `conflicts` counts the differing case, which is the ONLY case in which
 /// `dedupe_uncertainties`' last-write-wins is observable at all (the key is
-/// `kind|at`, so it drops `interface_name` and the losing id fields). It measured
-/// **0** on both 8020 and DO, and is now reported by the census permanently and
+/// `kind|at`, so it drops `interface_name` and the losing id fields). It never
+/// occurred on the BC Base App (8020), and is now reported by the census permanently and
 /// for free — the counter increments only on the branch that is never taken.
 #[inline]
 fn fold_shared(

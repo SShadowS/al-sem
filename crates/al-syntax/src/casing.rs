@@ -27,8 +27,7 @@
 //!
 //! ASCII fast path: for an all-ASCII input, `fold_identifier` is byte-identical to
 //! `str::to_ascii_lowercase()` — today's behavior, unchanged for the overwhelming
-//! majority of real AL source (measured: DO's entire primary source tree is 100% ASCII;
-//! see the investigation doc). The `is_ascii()` guard is a single bulk byte scan, so the
+//! majority of real AL source (see the investigation doc). The `is_ascii()` guard is a single bulk byte scan, so the
 //! hot resolver-join paths keep their current cost (~1.03–1.07x, measured, within noise).
 
 /// Case-fold an AL identifier for case-insensitive comparison/storage.
@@ -53,7 +52,8 @@ pub fn fold_identifier(s: &str) -> String {
 /// identical to `a.eq_ignore_ascii_case(b)`. Mixed/non-ASCII path: compares the two folds
 /// char by char, which equals `fold_identifier(a) == fold_identifier(b)` because the fold
 /// maps every char to exactly one char. Never allocates (ENG-84: folding both sides into
-/// `String`s here was ~1.2% of the CDO model build's CPU, Danish names in scope lookups).
+/// `String`s here was ~1.2% of a large workspace's model build CPU, non-ASCII names in scope
+/// lookups).
 #[inline]
 pub fn eq_fold_identifier(a: &str, b: &str) -> bool {
     if a.is_ascii() && b.is_ascii() {

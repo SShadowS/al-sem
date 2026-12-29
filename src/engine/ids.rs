@@ -315,7 +315,7 @@ pub fn routine_signature_fingerprint(
 ///
 /// **Conditional, not unconditional, and that is the whole design.** Without a
 /// member discriminator two `trigger OnAction()` bodies in one page hash to one
-/// id (measured: 23.9 % of DO routines, 16.7 % of BC Base App routines collapse
+/// id (measured: 16.7 % of BC Base App routines collapse
 /// onto a shared id). Appending the part only when a member exists means every
 /// routine that never collides — procedures, object-level triggers, and the
 /// whole dependency-ABI side, which passes `None` — keeps a byte-identical id,
@@ -414,8 +414,8 @@ pub fn encode_routine_id(key: &CanonicalRoutineKey) -> String {
 /// their FINDINGS. `l5::fingerprint::fingerprint_of` hashes the `rootCauseKey`
 /// with every internal id substituted to its STABLE image, so while the stable
 /// id stayed member-blind two sibling triggers' findings hashed to ONE
-/// fingerprint and a single baseline entry suppressed both (measured on DO:
-/// `b2d1b142f0577a38`, `47500c86760f3f93`).
+/// fingerprint and a single baseline entry suppressed both (seen on real
+/// code).
 ///
 /// **The shape is load-bearing and does not change.** The result is always
 /// `{stableObjectId}#{64 lowercase hex}`: `sha256_of_strings` returns the same
@@ -832,7 +832,7 @@ mod tests {
     /// The conditional fold, both directions: no member reproduces the legacy
     /// `{stableObjectId}#{normalizedSignatureHash}` byte for byte (so every
     /// procedure, object-level trigger and dependency-ABI routine keeps its stable
-    /// id and 96.6 % of a user's DO baseline keeps matching), and `Some("")` is
+    /// id and nearly all of a user's baseline keeps matching), and `Some("")` is
     /// still distinguishable from `None`.
     #[test]
     fn absent_member_reproduces_the_legacy_stable_routine_id() {

@@ -179,15 +179,14 @@ pub fn check_declared_size(declared: u64, cap: u64) -> Result<(), CapReadError> 
 
 // ===========================================================================
 // Per-surface caps (Task T2.2). Each ceiling is grounded in a real size
-// measured against the CDO_WS reference workspace
-// (a second private workspace at the time, with real BC apps
-// including Microsoft BaseApp/System Application) — see the task report —
+// measured against a real workspace with real BC apps
+// (including Microsoft BaseApp/System Application) — see the task report —
 // with headroom chosen to comfortably admit legitimate outliers while still
 // giving a hostile archive a fixed, known ceiling instead of none.
 // ===========================================================================
 
 /// Cap for a `SymbolReference.json` zip entry. BaseApp — by far the largest
-/// real app in the CDO workspace — measures ~58.3 MB uncompressed (28.0
+/// real app measured — is ~58.3 MB uncompressed (28.0
 /// release, 2026-04). 512 MB gives ~8.8x headroom over that for larger W1/
 /// localized BaseApp variants while still bounding a hostile entry to a fixed
 /// allocation.
@@ -195,13 +194,13 @@ pub const SYMBOL_REFERENCE_JSON_CAP: u64 = 512 * 1024 * 1024;
 
 /// Cap for a `NavxManifest.xml` zip entry. A small, fixed-shape metadata
 /// document (app identity + `<Dependency>`/`<Module>` lists); BaseApp
-/// measures ~6.3 KB in the CDO workspace. 4 MB gives generous (~650x)
+/// measures ~6.3 KB. 4 MB gives generous (~650x)
 /// headroom for an app with an unusually large dependency/InternalsVisibleTo
 /// list.
 pub const NAVX_MANIFEST_XML_CAP: u64 = 4 * 1024 * 1024;
 
 /// Cap for a single embedded `.al` source-file zip entry. The largest real
-/// file in the CDO workspace is BaseApp's `SalesPost.Codeunit.al` at ~789 KB
+/// file measured is BaseApp's `SalesPost.Codeunit.al` at ~789 KB
 /// uncompressed. 16 MB gives >20x headroom for an unusually large real AL
 /// object while still bounding a hostile entry.
 pub const EMBEDDED_AL_SOURCE_CAP: u64 = 16 * 1024 * 1024;
@@ -218,8 +217,7 @@ pub const READY_TO_RUN_APP_CAP: u64 = 512 * 1024 * 1024;
 /// checked before it is read. The descrambled zip inside it is bounded per
 /// entry by the same readers that open a plain package's zip.
 ///
-/// Largest real sample so far: 14,015,741 bytes (Continia Document Output
-/// 29.0.0.213763, 2026-10-27).
+/// Every real sample so far is far below this cap (2026-10-27).
 pub const RUNTIME_APP_STREAM_CAP: u64 = 512 * 1024 * 1024;
 
 /// Cap for a `.cbor.gz` capability-snapshot artifact (the cli-b diff engine's

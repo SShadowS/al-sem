@@ -58,9 +58,8 @@
 //! The transpose passes key their working maps on `&str` BORROWED from the
 //! frozen universe (which outlives the build), allocating a `String` only for
 //! the `<= n_tables` surviving map keys. The pre-Task-6 shape cloned the table
-//! id TWICE per (class, effect) membership — 2·B allocations, ~131k on DO and
-//! an extrapolated ~4M (~190 MB of churn) at 8020 scale, landing in peak RSS
-//! inside an arc whose point was killing a 24 GB allocation. `B` is
+//! id TWICE per (class, effect) membership — 2·B allocations, landing in peak
+//! RSS inside an arc whose point was killing one huge allocation. `B` is
 //! Σ-over-distinct-classes of base cardinality, so that cost scaled with the
 //! transpose work, not with the (much smaller) table count it produced.
 //!
@@ -78,7 +77,7 @@
 //!    nothing here derives reachability or cycle membership from it.
 //! 2. **Membership comes from the index; WITNESSES come from the bundle.** The
 //!    posting lists discard [`crate::engine::l4::effect_store::ViaRank`], and
-//!    98.8% of real memberships (measured on DO) are `via: inherited` —
+//!    nearly all real memberships are `via: inherited` —
 //!    so a surface that answers "does R touch T?" from postings alone and
 //!    stops there has answered the less useful half of the question ("does
 //!    THIS routine do it, or something twelve frames down?").
@@ -91,14 +90,14 @@
 //!   substitutes the literal sentinel `"unknown"` when a record operation's
 //!   target table could not be determined (`summary_runner.rs`, the
 //!   `op.table_id.clone().unwrap_or_else(|| "unknown".to_string())` line), and
-//!   on DO that bucket is the LARGEST posting of all (36% of the routines). The
+//!   on a real workspace that bucket can be the LARGEST posting of all. The
 //!   index stores it verbatim — it is a real, queryable effect population —
 //!   but any surface that renders a table must state what it is rather than
 //!   showing it as though it were a table id. See
 //!   [`crate::engine::l4::effect_query::UNKNOWN_TABLE_ID`].
 //! - **[`SolveIx`] is not a user-facing identity.**
 //!   [`SummaryBundle::routine_id`] yields the INTERNAL id
-//!   (`<appGuid>:Codeunit:6175271#<bodyhash>`). Rendering needs a join to
+//!   (`<appGuid>:Codeunit:<number>#<bodyhash>`). Rendering needs a join to
 //!   `ModelRoutine` (`name` / `object_type` / `stable_routine_id` /
 //!   `source_anchor`); that join belongs to the CONSUMER, not here — see
 //!   `effect_query_cli.rs`.
@@ -507,7 +506,7 @@ impl ReverseEffectIndex {
     /// `self.effect_classes(effect).any(|c| c == class)`, which walked a SORTED
     /// posting element-by-element (a full bit-scan in the dense case) and so
     /// contradicted this doc's own "same no-decompression shape" claim.
-    /// Harmless at DO's mean posting of 25, wrong asymptotics as written.
+    /// Harmless on short postings, wrong asymptotics as written.
     pub fn touches_effect(&self, bundle: &SummaryBundle, r: SolveIx, effect: EffectId) -> bool {
         let Some(class) = class_of(bundle, r) else {
             return false;
@@ -804,8 +803,8 @@ mod tests {
     // ⟨Task 6, scope §1.5⟩ Before this, all 7 tests used postings of 1-2
     // elements, so `Dense` construction, `Dense::contains`' word-bounds check
     // and `iter_bits` were exercised by production data and by NOTHING else —
-    // on DO, 7% of the table postings cross `POSTING_SPARSE_THRESHOLD` (largest
-    // x2.5 of it). The first two tests below hand-state the precondition (a literal
+    // some table postings of a real workspace cross `POSTING_SPARSE_THRESHOLD`.
+    // The first two tests below hand-state the precondition (a literal
     // >= 256-element id list) rather than depending on a bundle happening to
     // produce one; the third then proves the production build path REACHES the
     // dense branch, asserting that rather than assuming it.

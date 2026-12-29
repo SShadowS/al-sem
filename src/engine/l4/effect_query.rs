@@ -15,13 +15,13 @@
 //! **"does this write a physical table?"** use that one — do not build a second
 //! answer to it. What it structurally cannot cover, and what sends you here:
 //!
-//! | carried by `db_effects` | DO evidence | `cone_derived` |
+//! | carried by `db_effects` | on real workspaces | `cone_derived` |
 //! |---|---|---|
-//! | reads on TEMP tables | 34.6% of the memberships are `temp = known(true)`; `physical_table_reads` excludes every one | absent |
-//! | the full read verb set (`Get`/`Next`/`FindSet`/`CalcFields`/`IsEmpty`/`LockTable`/…) | relative to `Get`: x1 / x0.98 / x0.86 / x0.67 / x0.39 / x0.06 … | collapsed to one physical-read id set |
-//! | parameter-dependent temp state | 0.2% of the memberships | not modeled |
-//! | per-operation identity (`operation_id`) | distinct ids, 1% as many as memberships | not carried |
-//! | `via` provenance | direct 1.0% / implicit-trigger 0.2% / event-subscriber 0.01% / inherited 98.8% | not carried |
+//! | reads on TEMP tables | a large share of the memberships is `temp = known(true)`; `physical_table_reads` excludes every one | absent |
+//! | the full read verb set (`Get`/`Next`/`FindSet`/`CalcFields`/`IsEmpty`/`LockTable`/…) | some verbs are nearly as common as `Get` | collapsed to one physical-read id set |
+//! | parameter-dependent temp state | rare | not modeled |
+//! | per-operation identity (`operation_id`) | far fewer distinct ids than memberships | not carried |
+//! | `via` provenance | nearly all inherited; then direct, implicit-trigger, event-subscriber | not carried |
 //!
 //! ## Three queries, very different support
 //!
@@ -52,17 +52,15 @@
 //! [`DbEffectQuery::ancestor_witnesses_built`] counts the caller witnesses a
 //! query built, so a test can see the full product was not made.
 //!
-//! U-global alone is not a feature and must not be rendered raw: on DO the
-//! per-table `routines_touching` cardinality has a **median of 10%** of the
-//! routines (top 29% / 26% / 24% / 18%, excluding the `"unknown"` bucket).
-//! The scoping is what turns the substrate into an answer.
+//! U-global alone is not a feature and must not be rendered raw: on a real
+//! workspace a typical table is touched by very many routines. The scoping is what turns the substrate into an answer.
 //!
 //! ## Two design rules, held here so consumers cannot break them
 //!
 //! 1. **Membership from the index, WITNESSES from the bundle.**
 //!    [`Self::touches_table`] is a posting probe; [`Self::touches`] re-reads
 //!    [`SummaryBundle::db_effects`] for the hits, because the postings drop
-//!    [`ViaRank`] and 98.8% of real memberships are `inherited` — so "yes" alone
+//!    [`ViaRank`] and nearly all real memberships are `inherited` — so "yes" alone
 //!    answers the less useful half of the user's question ("does THIS routine do
 //!    it, or something twelve frames down?").
 //! 2. **This facade returns [`SolveIx`] + effect facts, never rendered
@@ -89,8 +87,8 @@ use crate::engine::l4::scc::SccResult;
 /// The literal sentinel `summary_runner`'s base extraction substitutes when a
 /// record operation's target table could not be determined (`op.table_id` was
 /// `None`) — see that module's `base_intraprocedural_summary`. It is **NOT a
-/// table id**: it is the "effect is real, target unresolved" bucket, and on DO
-/// it is the LARGEST posting of all (36% of the routines).
+/// table id**: it is the "effect is real, target unresolved" bucket, and on a
+/// real workspace it can be the LARGEST posting of all.
 ///
 /// Consequences every surface must honour:
 ///
@@ -127,7 +125,7 @@ pub struct TableTouch<'a> {
     pub operation_id: &'a str,
     pub temp_state: &'a TempStateKind,
     /// `direct` | `implicit-trigger` | `event-subscriber` | `dynamic` |
-    /// `inherited`. 98.8% of real memberships are `inherited`.
+    /// `inherited`. Nearly all real memberships are `inherited`.
     pub via: ViaRank,
 }
 
@@ -139,7 +137,7 @@ pub struct AncestorTouch<'a> {
     /// BFS distance in the ORIGINAL Tarjan condensation: `0` = a cycle-mate
     /// (same SCC as the routine asked about), `1` = a direct caller's SCC, and
     /// so on. Lets a UI show nearest-first and cap the list honestly instead of
-    /// dumping 1 051 rows.
+    /// dumping a very long list.
     pub depth: u32,
 }
 
@@ -639,7 +637,7 @@ impl<'a> DbEffectQuery<'a> {
     /// **U-global.** Every routine in the workspace that touches `table_id`,
     /// ascending [`SolveIx`].
     ///
-    /// WORKSPACE-WIDE and unscoped: on DO the median answer is 10% of the routines.
+    /// WORKSPACE-WIDE and unscoped: a typical answer is a long list.
     /// Report the count and scope it (see [`Self::ancestors_touching`]) rather
     /// than rendering the list raw.
     pub fn routines_touching(&self, table_id: &str) -> Vec<SolveIx> {

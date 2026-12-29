@@ -155,7 +155,7 @@ pub fn detect_d17(
         };
         // Only a MAJOR.MINOR drift can mean a missing API: a build/revision bump
         // inside one release adds no API the workspace could depend on (engine-switch
-        // triage: 80 % of the cross-app findings on CDO/DO were build drift).
+        // triage: most of the cross-app findings on real workspaces were build drift).
         if cmp_version(
             &major_minor(resolved_version),
             &major_minor(&dep.min_version),

@@ -51,9 +51,8 @@ static INNER: al_sem::release_alloc::ReleasingMiMalloc = al_sem::release_alloc::
 
 /// Whether the wrapper counts (`PROBE_NO_COUNT=1` turns it off at start-up):
 /// the three shared atomics per request serialize parallel, allocation-heavy
-/// passes (plan 2026-11-03 L5: a parallel `cone.direct` measured 0.55 s
-/// counted against 0.06 s uncounted on CDO, and 0.28-0.31 s serial
-/// uncounted), so time parallel code uncounted. Off, the byte figures
+/// passes (plan 2026-11-03 L5: a parallel `cone.direct` took about x9 of its
+/// uncounted time when counted, more than the serial uncounted pass), so time parallel code uncounted. Off, the byte figures
 /// (`live`, peaks) are meaningless.
 static COUNT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 

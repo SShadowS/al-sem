@@ -34,8 +34,8 @@
 //! only the first edge of each pair. So a swap between two calls on ONE line, or
 //! among later calls to a callee already called earlier, gives the compiler and
 //! the program the same pairs and the same first lines. No check against this
-//! oracle can find it. CDO has 269 (caller, class, line) groups where more than
-//! one target first appears on the same line.
+//! oracle can find it. Real code has many (caller, class, line) groups where
+//! more than one target first appears on the same line.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};

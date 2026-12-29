@@ -1,8 +1,8 @@
 //! ENG-179: ONE answer, for d11 (Modify without Get) and d21 (read without load), to "does this
 //! record operation's record need a load of its own in this routine?". The two detectors had their
 //! own copies of the skips and drifted: d21 never got d11's caller-owned `Rec` skip (#299), so on
-//! CDO its default-scope findings were mostly the implicit `Rec` of a table procedure (the caller's
-//! record) -- 73 % of the sampled `CalcFields` findings.
+//! real code its default-scope findings were mostly the implicit `Rec` of a table procedure (the
+//! caller's record).
 //!
 //! The answer, checked in this order (the last two only for operations that would otherwise be
 //! reported, so their counters mean what they say):
@@ -178,7 +178,7 @@ fn loaded_elsewhere(globals: &GlobalLoads, routine: &ModelRoutine, v: &str) -> b
 /// Whether the routine itself sets the variable `v` (lowercased) before `anchor` -- loads it,
 /// copies another variable into it, or `Clear`s it: then its own path decides, not the
 /// object-wide rule. Text order, not paths: a `Clear` on one branch counts for the other too
-/// (ENG-188). Handing it to a call is no such evidence: a call cannot unload it (CDO's Base App
+/// (ENG-188). Handing it to a call is no such evidence: a call cannot unload it (Base App's
 /// `FinChrgMemoIssue.OnRun` hands its global to an event and to `CheckVATDate(..)` by value
 /// before reading it; another routine, `Set`, fills it).
 fn own_evidence_before(routine: &ModelRoutine, v: &str, anchor: &PAnchor) -> bool {

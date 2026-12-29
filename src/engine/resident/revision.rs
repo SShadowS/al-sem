@@ -71,8 +71,8 @@ pub const SERVED_COMMANDS: &[&str] = &[
     // `alsem impact`'s production parts (agent-tasks §8.4): the main part
     // off the model (digest's plan over the roots), the up part off the
     // revision's sited graph. Left out, each part ran the one-shot path: a
-    // whole program build per part on every call, warm or not (CDO, B1's
-    // binary: main 34-50 s, up 13-43 s, no fill and no eviction counted).
+    // whole program build per part on every call, warm or not (no fill and no
+    // eviction counted).
     "impact",
     "impact-up",
     // `alsem events table` (ENG-167): the model's table-event inventory
@@ -82,11 +82,11 @@ pub const SERVED_COMMANDS: &[&str] = &[
 ];
 
 /// The most roots one effects read memoizes as witnesses
-/// ([`ArtifactKey::Witness`]). A witness is 5.6-7.9 MiB resident per root
-/// on CDO, and an effects read finishes CLONES of its roots' witnesses, so a
-/// read over many roots held them twice: an impact over a large diff (hundreds
-/// of roots, CDO) held 2+ GB of witnesses in the store, pinned through its own
-/// trees, and its trees' reservation was refused at 7.6 GB of 8 GiB. A read
+/// ([`ArtifactKey::Witness`]). A witness is several MiB resident per root
+/// on a large workspace, and an effects read finishes CLONES of its roots'
+/// witnesses, so a read over many roots held them twice: an impact over a large
+/// diff (hundreds of roots) held a large part of the budget as witnesses in the
+/// store, pinned through its own trees, and its trees' reservation was refused. A read
 /// over more roots computes its entries itself, as a one-shot run does (the
 /// same bytes: the memo is only a cache), and publishes none: the memo
 /// serves the few-root asks it was made for (explain, prove, digest on a
@@ -450,8 +450,8 @@ impl Revision {
             raw_counts: RawCounts::default(),
             witness: WitnessCounts::default(),
             // Serial in the resident engine (owner decision 2026-11-12,
-            // q-20261112T032637-1269d8fc): the parallel pass left about 2 %
-            // of the 8 GiB budget for two impacts in a row, serial about 3 %;
+            // q-20261112T032637-1269d8fc): the parallel pass left even
+            // less of the budget than the serial one for two impacts in a row;
             // one-shot CLI reads keep the workers.
             reach_workers: crate::engine::l5::digest_cli::ReachWorkers::SERIAL,
             #[cfg(test)]
@@ -712,7 +712,7 @@ impl Revision {
     /// the roots' witnesses (small, plan 2026-11-03 W), the views' raw
     /// facts (re-emitted from the fold's cones, plan L6), then the views'
     /// trees, runs and the det, then explain's
-    /// indexes (plan W2: ~1 s to rebuild from the model, cheaper than any
+    /// indexes (plan W2: rebuilt from the model, cheaper than any
     /// kind after it), then the tree store's whole sections and the fold
     /// (the cones), then ordering and rules. Never the model, the relation
     /// or the L4 seed.
@@ -1621,8 +1621,8 @@ impl Revision {
         // request in one batch (`fill_witness`); each later witness fill is
         // a lookup in `scratch` and reserves nothing. Reserving again per
         // root (each at the batch's observed peak, the case's estimate once
-        // observed) refused a 699-root diff on CDO: 2042 MiB per root over
-        // a 7.4 GB RSS, after the batch itself had fitted.
+        // observed) refused a diff over hundreds of roots, after the batch
+        // itself had fitted.
         let reserve = |kind: &'static str,
                        units: usize|
          -> Result<crate::engine::resident::store::Guard<'_>, String> {

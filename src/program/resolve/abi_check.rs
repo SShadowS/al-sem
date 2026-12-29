@@ -179,8 +179,8 @@ pub struct UnmappedAbiSite {
 /// edges (a declared need, see the `declared-needs` skill). There is no
 /// default: every caller of `full::resolve_full_program_with` states it.
 ///
-/// The check re-reads every dependency's SymbolReference (0.8–1.0 s on the CDO
-/// baseline). Its readers are the north-star stats (`aldump
+/// The check re-reads every dependency's SymbolReference, which a large
+/// workspace notices. Its readers are the north-star stats (`aldump
 /// --program-call-graph-stats`, through `full::resolve_full_program`) and the
 /// CDO ratchet tests; no command and no LSP path reads it, so the command
 /// builders (`full::fresh_program_from_snapshot_with`, behind

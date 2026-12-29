@@ -4,7 +4,7 @@
 //!
 //! **Pin** ([`ResidentSession::pin`]): per request, by its freshness mode:
 //! - `fresh` (default): observe the manifest (stat-cached against the
-//!   published one, 1-2 ms on CDO); equal → the published revision; else a
+//!   published one, a very short check); equal → the published revision; else a
 //!   refresh, and the answer comes from the new revision.
 //! - `verify`: `fresh`, with every input hashed.
 //! - `latest-built`: the published revision now, `stale` with the changed
@@ -58,8 +58,8 @@ pub const REVISION_READ: WorkspaceNeeds = WorkspaceNeeds {
 ///
 /// ENG-758: it holds the table-event inventory, which every default-set ask (prove, digest,
 /// impact, fingerprint, events) reads through d5, so a session builds once, not twice. An
-/// explain- or query-only session pays it too (~0.13 s per refresh on the pinned baseline,
-/// ~2.5-3 s under `--low-mem` until ENG-770). A test pins that it covers
+/// explain- or query-only session pays it too (a little per refresh, about x20 of that
+/// under `--low-mem` until ENG-770). A test pins that it covers
 /// `ViewNeeds::default_set()`.
 pub const REVISION_NEEDS: ViewNeeds = ViewNeeds {
     table_events: true,
@@ -557,11 +557,11 @@ impl ResidentSession {
     /// measured bytes of every evictable artifact of the published revision
     /// a reclaim could evict now ([`Revision::reclaimable_bytes`]). An
     /// artifact a request holds is no room: counted as evictable, a request
-    /// holding 2.1 GB of its own needs (an impact over 699 roots on CDO, its
-    /// tree and raw facts) read a floor of 3.5 GB, so a reservation that
-    /// could never fit was not called impossible: the reclaim evicted the
-    /// session's dependency rows (10,881 entries, which the next build must
-    /// make again), the RSS fell 0.18 GB, and it refused anyway.
+    /// holding much of the memory for its own needs (an impact over hundreds
+    /// of roots, its tree and raw facts) read too low a floor, so a reservation
+    /// that could never fit was not called impossible: the reclaim evicted the
+    /// session's dependency rows (which the next build must make again), the
+    /// RSS fell only a little, and it refused anyway.
     pub fn update_floor(&self) {
         let Some(b) = &self.budget else { return };
         let evictable = match self.published() {
@@ -930,7 +930,7 @@ impl ResidentSession {
 
     /// The state a request that reads the sited graph is answered from
     /// (agent-tasks design §1.2 M0-1, owner answer 2026-11-05: the graph
-    /// costs ~1 s per refresh on CDO, over the 300 ms bar, so it is built
+    /// costs more per refresh than the 300 ms bar on a large workspace, so it is built
     /// only once a question needs it). [`Self::pin`]; then, when the pinned
     /// revision has no sited graph, the session builds it with every revision
     /// from now on, and adds it to the pinned revision for this request
@@ -940,8 +940,8 @@ impl ResidentSession {
     /// store beside every artifact already filled. No workspace read and no
     /// new revision: a rebuild here (as first built) published a new
     /// revision with an empty store, so the next digest or explain filled
-    /// everything again (CDO: 9-13 s once the first impact or tests call had
-    /// run). Only when the pinned revision is no longer the published one,
+    /// everything again once the first impact or tests call had
+    /// run. Only when the pinned revision is no longer the published one,
     /// or its program is not the session's to rebuild (cross-app with no
     /// model-instance id), does it rebuild once. `stop` also cancels the
     /// graph's build (polled every `CANCEL_EVERY` sites): the revision then

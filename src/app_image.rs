@@ -25,7 +25,7 @@
 //! **Where the bytes live.** The graph build and the cross-app model read a
 //! package's symbols again long after the loader (`program::abi_ingest`), so
 //! an image lives as long as the snapshot. Held in memory, the closure's
-//! images (73 MB on CDO) sat on top of the build's peak (+48 MB measured).
+//! images sat on top of the build's peak (measured on a large workspace).
 //! So an image above [`PRIVATE_COPY_MIN_BYTES`] is moved, once hashed, out
 //! of the heap into a **sealed private copy**: an anonymous temp file (no
 //! name any other process can open; on Unix unlinked at creation), written

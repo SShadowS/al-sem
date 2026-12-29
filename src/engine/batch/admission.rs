@@ -3,8 +3,8 @@
 //! E16 budget at its heaviest kind, at most 4, at most 2 with `policy check`.
 //!
 //! Limit L1: the budget holds for manifests no heavier than the measured
-//! shapes (spec D12); the rows are CDO's, so a larger workspace needs them
-//! re-measured.
+//! shapes (spec D12); the rows were measured on one large workspace, so a
+//! larger one needs them re-measured.
 
 use super::job::ViewUniverse;
 use crate::engine::perf_trace as pt;
@@ -20,67 +20,41 @@ use ViewUniverse::{CrossApp as X, SingleApp as S};
 /// 256 MiB in KiB: every row is rounded up to a multiple of it.
 const STEP: u64 = 262_144;
 
-/// policy check cross-app, the largest row: max(`p` 8,279,568, `U`
-/// 10,056,180 KiB) → 9.75 GiB.
+/// policy check cross-app, the largest row.
 const POLICY_X: u64 = 39 * STEP;
 
 /// One row per (command, universe), rounded up to the next 256 MiB: each the
-/// max of the kind's standalone CDO `VmHWM` median and the median peak of
-/// every measured shape whose heaviest standalone member it is (spec D12).
-/// Numbers: Task 12's bench, `docs/measurements/2026-10-25-issue-277-160-step12.md`
-/// Part 4b (release-fast, `maxrss.py`, H medians over 3–5 rounds; the
-/// letters are its manifests). A kind with no row takes the largest row.
+/// max of the kind's standalone `VmHWM` median and the median peak of
+/// every measured shape whose heaviest standalone member it is (spec D12;
+/// release-fast, medians over 3–5 rounds). A kind with no row takes the
+/// largest row.
 pub static KIND_PEAK_KIB: &[(JobKind, u64)] = &[
-    // Part 4b: max(`a` 3,162,240, `aa`, `AS`) KiB → 3.25 GiB.
     (("analyze", X), 13 * STEP),
-    // Part 4b: `s` 727,772 KiB → 0.75 GiB.
     (("analyze", S), 3 * STEP),
-    // Part 4b: max(`d`, `h`, `AD`, `ADF`, `O`, `Up` 3,711,548) KiB → 3.75 GiB.
     (("digest", X), 15 * STEP),
-    // Part 4b: `ds` 747,896 KiB → 0.75 GiB.
     (("digest", S), 3 * STEP),
-    // `digest --include-reads` (#246,
-    // `docs/measurements/2026-10-25-issue-246-digest-include-reads.md`): `Up`
-    // with the flag on d and h, median 4,062,196 (max 4,075,056) KiB → 4.0 GiB.
+    // `digest --include-reads` (#246): the digest shapes with the flag.
     (("digest reads", X), 16 * STEP),
-    // #246: `ds` with the flag, median 732,292 KiB → 0.75 GiB.
     (("digest reads", S), 3 * STEP),
     (("policy check", X), POLICY_X),
-    // Part 4b: `ps` 727,824 KiB → 0.75 GiB.
     (("policy check", S), 3 * STEP),
-    // Part 4b: `fr` 3,144,176, `fi` 3,146,120 KiB → 3.25 GiB.
     (("fingerprint", X), 13 * STEP),
-    // Part 4b: max(`f` 1,467,800, `frs`, `fis`) KiB → 1.5 GiB.
     (("fingerprint", S), 6 * STEP),
-    // Part 4b: `pr` 3,155,308 KiB → 3.25 GiB.
     (("prove", X), 13 * STEP),
-    // Part 4b: `prs` 731,948 KiB → 0.75 GiB.
     (("prove", S), 3 * STEP),
-    // Part 4b: max(`df`, `dfs` 1,473,272) KiB → 1.5 GiB.
     (("diff", S), 6 * STEP),
-    // ENG-253 step 0: the raise view (`diff --entry/--entry-kind/--raises`) on CDO,
-    // two workspace sides. Single-app: max(edited 1,969,912, `--raises` 1,970,752)
-    // KiB → 2 GiB (above plain diff's row). Cross-app: max(3,374,088, 3,380,804)
-    // KiB → 3.25 GiB.
+    // ENG-253 step 0: the raise view (`diff --entry/--entry-kind/--raises`), two
+    // workspace sides. Single-app it is above plain diff's row.
     (("diff raises", S), 8 * STEP),
     (("diff raises", X), 13 * STEP),
-    // Part 4b: `ev` 3,184,072 KiB → 3.25 GiB.
     (("events fanout", X), 13 * STEP),
-    // Part 4b: `evs` 719,668 KiB → 0.75 GiB.
     (("events fanout", S), 3 * STEP),
-    // Part 4b: `ec` 3,161,128 KiB → 3.25 GiB.
     (("events chains", X), 13 * STEP),
-    // Part 4b: `ecs` 725,472 KiB → 0.75 GiB.
     (("events chains", S), 3 * STEP),
-    // Part 4b: `qt` 3,167,556 KiB → 3.25 GiB.
     (("query touches", X), 13 * STEP),
-    // Part 4b: `qts` 735,544 KiB → 0.75 GiB.
     (("query touches", S), 3 * STEP),
-    // Part 4b: `qe` 3,166,676 KiB → 3.25 GiB.
     (("query effects", X), 13 * STEP),
-    // Part 4b: `qes` 738,864 KiB → 0.75 GiB.
     (("query effects", S), 3 * STEP),
-    // Part 4b: `g` 2,596,904 KiB → 2.5 GiB.
     (("graph", X), 10 * STEP),
 ];
 
@@ -233,8 +207,8 @@ mod tests {
         assert_eq!(peak_kib(&[("query effects", S)], KIND_PEAK_KIB), 3 * STEP);
     }
 
-    /// #246: `--include-reads` has its own row (its `Up` median 4,062,196
-    /// KiB → 16 steps, `ds` on → 3); a plain digest keeps Part 4b's 15. Every
+    /// #246: `--include-reads` has its own row (16 steps, single-app 3); a
+    /// plain digest keeps its 15. Every
     /// T17 shape keeps its `W`, the flag-on `Up` too: 16 steps fit 7 times.
     #[test]
     fn digest_row_covers_include_reads() {
