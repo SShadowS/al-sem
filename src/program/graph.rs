@@ -44,6 +44,10 @@ pub struct ProgramGraph {
     /// `NodeSet`: the dependency part is shared, never copied (see
     /// `program::node_set`).
     pub objects: NodeSet<ObjectNode>,
+    /// ENG-1201: where `build::mark_shared_bases` changed dependency objects, `objects` holds a copy
+    /// of its own for them: the shared part it was made from, and a digest of the changes. The two
+    /// together say which copy it is (`session::dep_record`), where its address doesn't.
+    pub dep_before_bases: Option<(std::sync::Arc<Vec<ObjectNode>>, u64)>,
     /// All routine nodes, sorted by `RoutineNodeId` for determinism.
     pub routines: NodeSet<RoutineNode>,
     pub obj_index: ObjectIndex,
@@ -307,6 +311,29 @@ impl ProgramGraph {
         found
     }
 
+    /// Every loaded object the extension `o` may extend: [`ObjectNode::rivals`], else each one its app
+    /// sees by a name of [`ObjectNode::bases`]. Empty for any other object.
+    pub fn bases_of(&self, o: &ObjectNode) -> Vec<&ObjectNode> {
+        if o.base_name_is_shared() {
+            return o.rivals().iter().filter_map(|id| self.object(id)).collect();
+        }
+        let Some(kind) = o.id.kind.extension_base_kind() else {
+            return Vec::new();
+        };
+        o.bases()
+            .flat_map(|name| self.visible_objects(o.id.app, kind, name))
+            .collect()
+    }
+
+    /// The one object the extension `o` extends in every build; `None` when that is not known.
+    pub fn base_of(&self, o: &ObjectNode) -> Option<&ObjectNode> {
+        o.extends_target.as_ref()?;
+        match self.bases_of(o).as_slice() {
+            [base] => Some(base),
+            _ => None,
+        }
+    }
+
     /// [`Self::resolve_object`] for an object named by NUMBER (an
     /// `[EventSubscriber(ObjectType::Codeunit, 50, …)]`; engine-switch S4.3b):
     /// `from`'s own object wins (object numbers are unique across installed apps),
@@ -407,7 +434,7 @@ mod tests {
             declared_id: None,
             extends_target: None,
             extends_some_builds: vec![],
-            extends_namespace: None,
+            namespaces: None,
             implements: vec![],
             interface_bases: vec![],
             tier: TrustTier::Workspace,
@@ -513,7 +540,7 @@ mod tests {
             declared_id,
             extends_target: None,
             extends_some_builds: vec![],
-            extends_namespace: None,
+            namespaces: None,
             implements: vec![],
             interface_bases: vec![],
             tier: TrustTier::Workspace,

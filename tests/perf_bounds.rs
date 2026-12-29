@@ -668,7 +668,7 @@ mod release_checks {
         fn assemble(workspace: &Path) -> Self {
             use al_sem::engine::l4::combined_graph::build_combined_graph;
             use al_sem::engine::l4::scc::{SccInputGraph, tarjan_scc};
-            use al_sem::engine::l4::summary_runner::FieldIndex;
+            use al_sem::engine::l4::summary_runner::{FieldIndex, IndexedField};
             use al_sem::program::model::program_calls::assemble_and_resolve_workspace_with_program_calls;
             use std::collections::HashMap;
 
@@ -695,7 +695,10 @@ mod release_checks {
                     for field in &table.fields {
                         field_index
                             .entry((table.id.clone(), field.name.to_lowercase()))
-                            .or_insert_with(|| field.id.clone());
+                            .or_insert_with(|| IndexedField {
+                                id: field.id.clone(),
+                                or_procedure: false,
+                            });
                     }
                 }
                 (graph, scc, calls, field_index)

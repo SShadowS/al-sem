@@ -633,7 +633,7 @@ pub(crate) fn assemble(
             interface_name: None,
         },
     }));
-    // --- a routine whose names mean something else in another build (ENG-1186) ---
+    // --- a routine whose names may mean something else (ENG-1186, ENG-1201) ---
     let varying = (workspace.routines.iter()).filter_map(|r| Some((r, r.names_vary?)));
     uncertainty_edges.extend(varying.map(|(r, why)| UncertaintyEdge {
         from: r.id.clone(),
@@ -830,12 +830,14 @@ pub(crate) fn sites_running<'e>(
             name.replace("\"\"", "\"").fold_identifier(),
         )
     };
-    // By name and by number: `extends 50110` and `SourceTable = 18` name a number.
-    let mut by_key: HashMap<(String, String), &ModelObject> = HashMap::new();
+    // By name and by number: `extends 50110` and `SourceTable = 18` name a number. Every object of
+    // it: which of two pages of one name an extension extends isn't asked here (ENG-1201).
+    let mut by_key: HashMap<(String, String), Vec<&ModelObject>> = HashMap::new();
     for o in &workspace.objects {
-        by_key.insert(key(&o.object_type, &o.name), o);
+        (by_key.entry(key(&o.object_type, &o.name)).or_default()).push(o);
         if o.object_number != 0 {
-            by_key.insert(key(&o.object_type, &o.object_number.to_string()), o);
+            let number = key(&o.object_type, &o.object_number.to_string());
+            by_key.entry(number).or_default().push(o);
         }
     }
     let object_of: HashMap<&str, &str> = workspace
@@ -843,25 +845,27 @@ pub(crate) fn sites_running<'e>(
         .iter()
         .map(|r| (r.id.as_str(), r.object_id.as_str()))
         .collect();
-    let found = |k: (String, String)| by_key.get(&k).copied().ok_or(k);
     // The object's own expressions, by name or number, and its source table's (a
     // field's `CaptionClass` runs when the page shows the field).
-    let keys_of = |o: Result<&ModelObject, (String, String)>| -> Vec<(String, String)> {
-        let o = match o {
-            Ok(o) => o,
-            Err(k) => return vec![k],
-        };
+    let keys_of = |o: &ModelObject| -> Vec<(String, String)> {
         let mut out = vec![key(&o.object_type, &o.name)];
         if o.object_number != 0 {
             out.push(key(&o.object_type, &o.object_number.to_string()));
         }
         if let Some(table) = &o.source_table_name {
-            match found(key("Table", table)) {
-                Ok(t) => out.push(key("Table", &t.name)),
-                Err(k) => out.push(k),
+            let k = key("Table", table);
+            match by_key.get(&k) {
+                Some(ts) => out.extend(ts.iter().map(|t| key("Table", &t.name))),
+                None => out.push(k),
             }
         }
         out
+    };
+    let named = |k: (String, String)| -> Vec<(String, String)> {
+        match by_key.get(&k) {
+            Some(found) => found.iter().flat_map(|o| keys_of(o)).collect(),
+            None => vec![k],
+        }
     };
     let mut seen: HashSet<(&str, &str)> = HashSet::new();
     for ce in call_edges {
@@ -878,20 +882,20 @@ pub(crate) fn sites_running<'e>(
             (Resolution::Builtin, _) => ce
                 .external_type_ref
                 .as_ref()
-                .map_or_else(Vec::new, |t| keys_of(found(key(&t.kind, &t.name)))),
+                .map_or_else(Vec::new, |t| named(key(&t.kind, &t.name))),
             (Resolution::Resolved, Some(to)) => {
                 let rows = object_of.get(to.as_str()).and_then(|o| by_id.get(o));
                 (rows.into_iter().flatten().copied())
                     .flat_map(|o| match o.object_type.fold_identifier().as_str() {
                         "pageextension" | "reportextension" => {
-                            let mut keys = keys_of(found(key(
+                            let mut keys = named(key(
                                 o.object_type.trim_end_matches("Extension"),
                                 o.extends_target_name.as_deref().unwrap_or_default(),
-                            )));
-                            keys.extend(keys_of(Ok(o)));
+                            ));
+                            keys.extend(keys_of(o));
                             keys
                         }
-                        _ => keys_of(Ok(o)),
+                        _ => keys_of(o),
                     })
                     .collect()
             }

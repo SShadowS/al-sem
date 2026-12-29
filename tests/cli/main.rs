@@ -294,6 +294,8 @@ mod cli_eng1178_access_by_build;
 mod cli_eng1186_split_header_bases;
 mod cli_eng1187_bare_platform_name;
 mod cli_eng1198_unread_calls;
+mod cli_eng1201_possible_fields;
+mod cli_eng1201_shared_base_name;
 mod cli_eng1202_access_of_all_arms;
 mod cli_eng1211_data_item_per_arm;
 mod cli_eng1226_division;

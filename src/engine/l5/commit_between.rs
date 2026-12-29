@@ -1865,14 +1865,15 @@ pub(crate) fn compute<'a>(
                 .to_string(),
         ));
     }
-    // ENG-1186: nor what the names of a routine mean in another build.
+    // ENG-1186, ENG-1201: nor what the names of a routine mean.
     for why in NamesVary::ALL.into_iter().filter(|v| root_has(v.kind())) {
         w.out.blockers.push((
             why.kind(),
             format!(
-                "for a routine in the root's cone, {}, so another build may run other procedures \
+                "for a routine in the root's cone, {}, so {} \
                  there than the engine read; they may commit between A and B",
-                why.text()
+                why.text_in(&model.calls, None),
+                why.so()
             ),
         ));
     }

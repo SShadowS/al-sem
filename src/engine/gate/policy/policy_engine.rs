@@ -28,11 +28,13 @@ use crate::engine::l4::capability_cone::{
 use crate::engine::l4::combined_graph::TypedEdge;
 use crate::engine::l4::inherited_facts::{FactRef, InheritedFacts, InheritedSlice};
 use crate::engine::l5::cross_rules::UnseenCaller;
-use crate::engine::l5::detectors::d65::{RuleKey, applied, surely_without, table_key};
+use crate::engine::l5::detectors::d65::{
+    RuleKey, TableKey, applied, checked_by_number, surely_without,
+};
 use crate::engine::l5::finding::{Evidence, Finding, FindingConfidence, SourceAnchor};
 use crate::engine::l5::fingerprint::FingerprintIndex;
 use crate::engine::l5::full_summary::FullRoutineSummary;
-use crate::engine::l5::rules_index::{RulesIndex, Writer};
+use crate::engine::l5::rules_index::{FieldWriters, RulesIndex, Writer};
 use crate::engine::root_classification::{RootClassification, classification_per_id};
 use crate::program::impact_graph::configured_dispatch::ONLY_CONFIGURED;
 use crate::program::model::calls::{ConfiguredSites, PlatformSites, runs_by_build};
@@ -179,6 +181,7 @@ pub struct PinFact<'a> {
     pub field: &'a str,
     pub writer: &'a Writer,
     pub keys: Vec<RuleKey>,
+    of: &'a FieldWriters,
 }
 
 /// The writer index as pins read it (rules-to-policy spec §2.1): per routine
@@ -197,7 +200,7 @@ impl<'a> PinIndex<'a> {
     pub fn new(index: &'a RulesIndex) -> PinIndex<'a> {
         let mut by_writer: HashMap<&'a str, Vec<PinFact<'a>>> = HashMap::new();
         for f in &index.fields {
-            let t = table_key(&f.table);
+            let t = TableKey::of(f);
             for w in &f.writers {
                 by_writer
                     .entry(w.stable_id.as_str())
@@ -208,6 +211,7 @@ impl<'a> PinIndex<'a> {
                         field: &f.field,
                         writer: w,
                         keys: applied(w, &t).into_keys().collect(),
+                        of: f,
                     });
             }
         }
@@ -737,9 +741,12 @@ fn run_pin(
             let it = |k: &RuleKey| required(k) == Tristate::True;
             let why = if pins.truncated {
                 "alsem stopped before it had followed every check"
-            } else if surely_without(fact.writer, &table_key(fact.table), it) {
+            } else if surely_without(fact.writer, fact.of, it) {
                 violated.push(fact);
                 continue;
+            } else if checked_by_number(fact.writer, fact.of, it) {
+                "a check is on a record that is declared by a table's number, and alsem doesn't show that it \
+                 is a stored record of this table"
             } else {
                 let called = fact.writer.doubt.as_ref().and_then(|d| d.called);
                 why_not_sure(called, fact.writer.callers.is_empty())

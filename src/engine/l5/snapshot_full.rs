@@ -21,7 +21,7 @@
 //! serde [`Serializer`] that targets `CborValue` and preserves map insertion order
 //! (`to_cbor_value`). The header derivers build their `CborValue` directly.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use indexmap::IndexMap;
 
@@ -39,7 +39,7 @@ use crate::engine::l5::snapshot::{
 };
 use crate::program::impact_graph::configured_dispatch::CONDITION;
 use crate::program::model::role::{Role, role_of_stable_id};
-use crate::program::model::workspace::Model;
+use crate::program::model::workspace::{Model, ModelTable};
 use crate::program::resolve::semantic_golden::ClosureErrorKind;
 
 mod to_cbor;
@@ -62,6 +62,8 @@ pub(crate) use key_classes::{close_shard, filter_by_class};
 /// reaches carry `condition: "configuredDispatch"`. In a version 5 file such rows are there
 /// too, not told apart. ENG-1243: a `callsiteResolutions` row whose `candidates` the build chooses
 /// from carries `buildChooses: true`. ENG-1227: `tableEventsByBuild`, only when there is one.
+/// ENG-1201: in `schemaFacts` the fields and keys of an extension that may extend several tables carry
+/// `mayExtend`, and a key of it that names a field of its table `namesBaseField: true`.
 pub const SNAPSHOT_SCHEMA_VERSION: i64 = 6;
 
 /// The oldest schema version the loader (`gate::snapshot_deserialize`) reads.
@@ -1022,6 +1024,20 @@ fn derive_schema(resolved: &Model) -> CborValue {
         tm.insert("stableId".into(), CborValue::Text(stable_table.clone()));
         tm.insert("shapeFingerprint".into(), CborValue::Text(table_shape));
         rows.push((stable_table.clone(), CborValue::Map(tm)));
+        // ENG-1201: the tables that this extension may extend. None has a row for its fields and keys, so
+        // each of the extension's own rows names them. A table of the app may have the same number.
+        let own = format!("{}/", tbl.id);
+        let may_have = |t: &ModelTable| {
+            let mut ids = (t.possible_fields.iter().map(|p| &p.field.id))
+                .chain(t.possible_keys.iter().map(|k| &k.id));
+            ids.any(|id| id.starts_with(&own))
+        };
+        let may_extend: BTreeSet<String> = (ws.tables.iter())
+            .filter(|t| tbl.is_extension_stub && may_have(t))
+            .map(|t| crate::engine::ids::to_stable_table_id(&t.app_guid, t.table_number))
+            .collect();
+        let may_extend = (!may_extend.is_empty())
+            .then(|| CborValue::Array(may_extend.into_iter().map(CborValue::Text).collect()));
 
         for fld in &tbl.fields {
             let stable_field = format!("{stable_table}#{}", fld.field_number);
@@ -1042,6 +1058,9 @@ fn derive_schema(resolved: &Model) -> CborValue {
             fm.insert("shapeFingerprint".into(), CborValue::Text(field_shape));
             // #156: the display name `alsem diff` shows for field findings.
             fm.insert("name".into(), CborValue::Text(fld.name.clone()));
+            if let Some(tables) = &may_extend {
+                fm.insert("mayExtend".into(), tables.clone());
+            }
             rows.push((stable_field, CborValue::Map(fm)));
         }
 
@@ -1086,6 +1105,12 @@ fn derive_schema(resolved: &Model) -> CborValue {
             km.insert("kind".into(), CborValue::Text("key".into()));
             km.insert("stableId".into(), CborValue::Text(stable_key.clone()));
             km.insert("shapeFingerprint".into(), CborValue::Text(key_shape));
+            if let Some(tables) = &may_extend {
+                km.insert("mayExtend".into(), tables.clone());
+                if key.fields.contains(&None) {
+                    km.insert("namesBaseField".into(), CborValue::Bool(true));
+                }
+            }
             rows.push((stable_key, CborValue::Map(km)));
         }
     }

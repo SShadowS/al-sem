@@ -28,6 +28,25 @@ fn the_pass_and_the_lowerer_find_the_same_objects() {
     assert_eq!(found.len(), 6, "every object, every container: {found:?}");
 }
 
+/// ENG-1201: a comment or a line break inside a `namespace` or `using` name is no part of it. Break:
+/// take the node's text in `namespace_name`.
+#[test]
+fn a_comment_inside_a_namespace_is_no_part_of_it() {
+    for (name, want) in [
+        ("A.B", "A.B"),
+        ("A./* old */B", "A.B"),
+        ("A.\n    B", "A.B"),
+        ("A", "A"),
+    ] {
+        let af = parse(&format!(
+            "namespace {name};\nusing {name};\ntable 50100 T {{ }}\n"
+        ));
+        let o = &af.objects[0];
+        assert_eq!(o.namespace.as_deref(), Some(want), "{name}");
+        assert_eq!(o.using_namespaces, [want], "{name}");
+    }
+}
+
 fn row(r: &DeclaredFieldRef) -> String {
     let target = match &r.target {
         RefTarget::Host { field, bare } => {
@@ -897,6 +916,72 @@ pageextension 50102 PX extends 50103
         parse("table 50104 U { }").objects[0].namespace.as_deref(),
         Some("")
     );
+}
+
+/// ENG-1285: the namespace of a file that one `#if` holds whole. `namespace` stays not known.
+///
+/// Break, one at a time in `namespace_with_the_file`: each condition; its own row fails.
+#[test]
+fn the_namespace_inside_the_if_that_holds_the_whole_file_is_read() {
+    let table = "table 50100 T { }\n";
+    for (what, src, right) in [
+        (
+            "whole",
+            format!("#if not X\nnamespace A.B;\nusing C;\n{table}#endif\n"),
+            Some("A.B"),
+        ),
+        (
+            "comments and a pragma outside",
+            format!(
+                "// licence\n#pragma warning disable AL0432\n#if X\nnamespace A.B;\n{table}#endif\n/* end */\n"
+            ),
+            Some("A.B"),
+        ),
+        (
+            "another arm",
+            format!("#if X\nnamespace A;\n{table}#else\nnamespace B;\n{table}#endif\n"),
+            None,
+        ),
+        (
+            "an empty other arm",
+            format!("#if X\nnamespace A;\n{table}#else\n#endif\n"),
+            None,
+        ),
+        (
+            "another arm by `#elif`",
+            format!("#if X\nnamespace A;\n{table}#elif Y\n{table}#endif\n"),
+            None,
+        ),
+        (
+            "the line alone",
+            format!("#if X\nnamespace A;\n#endif\n{table}"),
+            None,
+        ),
+        (
+            "an object after it",
+            format!("#if X\nnamespace A;\n{table}#endif\ntable 50101 U {{ }}\n"),
+            None,
+        ),
+        (
+            "two groups",
+            format!("#if X\nnamespace A;\n{table}#endif\n#if Y\ntable 50101 U {{ }}\n#endif\n"),
+            None,
+        ),
+        (
+            "an `#if` round the line inside",
+            format!("#if X\n#if Y\nnamespace A;\n#else\nnamespace B;\n#endif\n{table}#endif\n"),
+            None,
+        ),
+    ] {
+        let af = parse(&src);
+        let o = &af.objects[0];
+        assert_eq!(o.namespace, None, "{what}");
+        assert_eq!(o.namespace_with_the_file.as_deref(), right, "{what}");
+    }
+    // Without its `#endif` the file is one error node: no object is lowered from it today, so ask the reader.
+    let src = format!("#if X\nnamespace A;\n{table}");
+    let tree = crate::raw::FlatTree::parse(&src);
+    assert_eq!(super::namespace_with_the_file(tree.root(), &src), None);
 }
 
 /// Review sol r11 / Fable r11: a file's `using` lines; a `namespace` line in

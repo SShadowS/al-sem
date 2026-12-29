@@ -49,7 +49,7 @@ use crate::program::node::{AppRef, ObjectNodeId, RoutineNodeId};
 use crate::program::node_extract::{FieldNode, InterfaceRef, ObjectNode, ObjectRef, RoutineNode};
 use crate::program::node_set::NodeSetIter;
 use crate::program::resolve::decl_surface::{DeclSurface, RoutineMeta};
-use crate::program::resolve::index::{Extensions, ObjectRefResolution, ResolveIndex};
+use crate::program::resolve::index::{Extends, Extensions, ObjectRefResolution, ResolveIndex};
 
 /// Bumped whenever a trait method, a [`Query`] variant or `session::dep_record::eval`'s answer
 /// changes meaning: a kept log of another version is never trusted.
@@ -60,7 +60,8 @@ use crate::program::resolve::index::{Extensions, ObjectRefResolution, ResolveInd
 /// 6 (ENG-691): `subscribed_platform_publishers` ([`Query::SubscribedPlatformPublishers`]).
 /// 7 (ENG-828): `object_ref_candidates` ([`Query::ObjectRefCandidates`]).
 /// 8 (ENG-1186): one [`Query::ExtensionsOf`], which says of each extension whether every build has it.
-pub const FACADE_VERSION: u32 = 8;
+/// 9 (ENG-1201): `object_extends` also answers "not known".
+pub const FACADE_VERSION: u32 = 9;
 
 /// A run of routines as resolution reads it: one candidate per routine. The
 /// declarations of a split subscriber (`program::split_decls`) are one routine
@@ -294,7 +295,7 @@ pub trait IndexReads {
         graph: &dyn GraphReads,
         from: &ObjectNodeId,
         target: &ObjectNodeId,
-    ) -> bool;
+    ) -> Extends;
 }
 
 /// The [`DeclSurface`] reads of call-site resolution.
@@ -589,7 +590,7 @@ impl IndexReads for ResolveIndex {
         graph: &dyn GraphReads,
         from: &ObjectNodeId,
         target: &ObjectNodeId,
-    ) -> bool {
+    ) -> Extends {
         ResolveIndex::object_extends(self, graph.raw(Token(())), from, target)
     }
 }
@@ -1032,7 +1033,7 @@ impl IndexReads for Recorder<'_> {
         _graph: &dyn GraphReads,
         from: &ObjectNodeId,
         target: &ObjectNodeId,
-    ) -> bool {
+    ) -> Extends {
         let _g = self.note(Query::ObjectExtends(from.clone(), target.clone()));
         IndexReads::object_extends(self.index, self.graph, from, target)
     }

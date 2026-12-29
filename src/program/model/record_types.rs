@@ -456,13 +456,9 @@ pub fn resolve_routine_record_types(
                 .source_table_name
                 .as_deref()
                 .and_then(|st| resolve_table_ref_to_id(symbols, &app, st)),
-            "TableExtension" => obj
-                .extends_target_name
-                .as_deref()
-                .and_then(|et| resolve_table_ref_to_id(symbols, &app, et)),
-            "PageExtension" => obj.extends_target_name.as_ref().and_then(|et| {
-                // ENG-194 (sol r1): the base page as the extension's app sees it.
-                let base_page = symbols.object_by_type_name_from(&app, "Page", et)?;
+            "TableExtension" => symbols.base_table_of(obj).map(|t| t.id.clone()),
+            // ENG-194 (sol r1): the base page as the extension's app sees it.
+            "PageExtension" => symbols.base_page_of(obj).and_then(|base_page| {
                 let st = base_page.source_table_name.as_deref()?;
                 // Fable r1 S4: the base page's `SourceTable` is written in the
                 // base page's app, so it binds as that app sees it.
@@ -883,7 +879,7 @@ pub fn resolve_routine_record_types(
         .and_then(|t| symbols.table_by_id(t))
         .is_some_and(|t| t.is_temporary)
     {
-        mark_implicit_rec_bindings_temp(routine);
+        mark_implicit_rec_bindings(routine, &crate::program::body::scope::ts_known(true));
     }
 
     // --- routine ENTRY-guard override (G-2 Part 2) -----------------------------
@@ -959,15 +955,24 @@ pub fn resolve_routine_record_types(
     // A PageExtension's `Rec` is its BASE page's (#302 CR1): read the base page's
     // flag, within the extension's app's closure (ENG-194, sol r2): known only
     // when every `#if` alternative of the one page agrees
-    // (`SymbolTable::page_temporary_from`, Fable r4).
+    // (`SymbolTable::base_page_temporary`, Fable r4).
     let page_temp = |o: &ModelObject| match o.object_type.as_str() {
-        "PageExtension" => o
-            .extends_target_name
-            .as_deref()
-            .and_then(|base| symbols.page_temporary_from(&o.app_guid, base)),
+        "PageExtension" => symbols.base_page_temporary(o),
         _ => o.source_table_temporary,
     };
-    if object.and_then(page_temp) == Some(true) {
+    let temporary = object.and_then(page_temp);
+    // ENG-1201: the base's name doesn't say which page this `Rec` is on, so it may be temporary. A state
+    // proven temporary above stays.
+    let unsure =
+        object.is_some_and(|o| o.object_type == "PageExtension" && symbols.base_name(o).is_none());
+    if unsure || temporary == Some(true) {
+        let known = crate::program::body::scope::ts_known(true);
+        let state = if unsure {
+            crate::program::body::ir_walk::ts_unknown()
+        } else {
+            known.clone()
+        };
+        let names_opaque = routine.names_opaque;
         // Only the IMPLICIT `Rec` / `xRec` (#302 F5): a declared param, local or
         // global of that name is its own record, temporary only if declared so.
         // ENG-246: the implicit `Rec` by its row, under its own name (`Rec`, or a reserved one when a declared `Rec`
@@ -987,9 +992,11 @@ pub fn resolve_routine_record_types(
             if implicit_names.contains(&name.fold_identifier())
                 || (name.eq_fold_identifier("xrec") && !xrec_declared)
             {
-                op.temp_state
-                    .set(Some(crate::program::body::scope::ts_known(true)));
-                if op.op == "Truncate" {
+                if unsure && op.temp_state.get_with(names_opaque) == Some(&known) {
+                    continue;
+                }
+                op.temp_state.set(Some(state.clone()));
+                if op.op == "Truncate" && !unsure {
                     op.declared_temporary = Some(true);
                 }
             }
@@ -998,12 +1005,12 @@ pub fn resolve_routine_record_types(
         // on a SourceTableTemporary page it is genuinely temporary. Without this the
         // L2-default Known(false) would wrongly mark a temp-page Rec as physical.
         for variable in routine.record_variables.iter_mut() {
-            if variable.is_implicit_rec {
-                mark_known_temp(variable);
+            if variable.is_implicit_rec && variable.temp_state != known {
+                std::sync::Arc::make_mut(variable).temp_state = state.clone();
             }
         }
         // ...and so must a call argument that passes the implicit Rec/xRec.
-        mark_implicit_rec_bindings_temp(routine);
+        mark_implicit_rec_bindings(routine, &state);
     }
 
     // Last, so no temp pass above overrides it.
@@ -1046,12 +1053,16 @@ fn mark_known_temp(variable: &mut std::sync::Arc<ModelRecordVariable>) {
 /// copy. Such a binding has no record-variable or table id, so the overrides that
 /// key on those cannot reach it; without this, L2's state (none, or the L2-default
 /// `Known(false)`) reads as physical to d39's G-13 skip, the L4 PD substitution
-/// and the capability cone.
-fn mark_implicit_rec_bindings_temp(routine: &mut ModelRoutine) {
+/// and the capability cone. ENG-1201: or force `state`, not known, on each that isn't `Known(true)`.
+fn mark_implicit_rec_bindings(
+    routine: &mut ModelRoutine,
+    state: &crate::program::body::features::PTempState,
+) {
+    let known = Some(crate::program::body::scope::ts_known(true));
     for cs in routine.call_sites.iter_mut() {
         for b in cs.argument_bindings.iter_mut() {
-            if b.source_kind == "implicit-rec" {
-                b.source_temp_state = Some(crate::program::body::scope::ts_known(true));
+            if b.source_kind == "implicit-rec" && b.source_temp_state != known {
+                b.source_temp_state = Some(state.clone());
             }
         }
     }
@@ -1163,6 +1174,62 @@ mod tests {
                 r.record_operations[1].temp_state.get(&r) == temp.as_ref(),
             );
             assert_eq!(got, want, "is_implicit_rec = {implicit}");
+        }
+        // ENG-1201: a page extension with no known base: not known, but what the entry guard proves.
+        // An argument keeps what is proven too, and a `Truncate` isn't one on a declared temporary table.
+        // DISCRIMINATION: red without `unsure`, without each of the three checks for a state proven
+        // temporary (operation, variable, argument), and without the one at `Truncate`.
+        let extension = ModelObject {
+            object_type: "PageExtension".to_string(),
+            source_table_temporary: None,
+            ..page.clone()
+        };
+        for (guard, want) in [(None, None), (Some("Rec".to_string()), Some(true))] {
+            let mut r = crate::engine::l4::db_effect_solver::tests::pd_routine("r");
+            r.object_type = "PageExtension".to_string();
+            r.entry_temp_guard_receiver = guard;
+            r.record_operations = vec![op("Rec")];
+            r.record_operations[0].op = "Truncate".to_string();
+            let argument = |state| crate::program::body::features::PCallArgumentBinding {
+                parameter_index: 0,
+                source_kind: "implicit-rec".into(),
+                source_variable_name: Some("Rec".to_string()),
+                source_record_variable_id: None,
+                source_parameter_index: None,
+                caller_source_parameter_is_var: None,
+                source_temp_state: Some(ts_known(state)),
+                argument_anchor: r.record_operations[0].source_anchor.clone(),
+            };
+            let mut call = crate::engine::l5::test_support::call_site("c", "Save", Vec::new());
+            call.argument_bindings = vec![argument(false), argument(true)];
+            r.call_sites = vec![call];
+            r.record_variables = vec![std::sync::Arc::new(ModelRecordVariable {
+                id: "r/rv/rec".into(),
+                name: "Rec".to_string(),
+                table_name: None,
+                table_id: None,
+                is_parameter: false,
+                parameter_index: None,
+                temp_state: ts_known(false),
+                scope: None,
+                is_receiver: false,
+                is_implicit_rec: true,
+            })];
+            resolve_routine_record_types(
+                &mut r,
+                Some(&extension),
+                &symbols,
+                &crate::program::model::recref_alias::ShadowedBuiltins::none(),
+            );
+            let on_op = r.record_operations[0].temp_state.get(&r).unwrap().value;
+            let got = (on_op, r.record_variables[0].temp_state.value);
+            assert_eq!(got, (want, want));
+            assert_eq!(r.record_operations[0].declared_temporary, None);
+            let arguments = r.call_sites[0].argument_bindings.iter();
+            let arguments: Vec<_> = arguments
+                .map(|b| b.source_temp_state.as_ref().unwrap().value)
+                .collect();
+            assert_eq!(arguments, [None, Some(true)]);
         }
     }
 

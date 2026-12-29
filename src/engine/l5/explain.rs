@@ -86,7 +86,7 @@ use crate::program::model::calls::{CallTarget, OpenChoice};
 use crate::program::model::declaring::{DeclaringRows, sharing_a_body};
 use crate::program::model::role::Role;
 use crate::program::model::workspace::{
-    CardAction, Model, ModelField, ModelObject, ModelRoutine, ModelTable,
+    CardAction, FieldOf, Model, ModelField, ModelObject, ModelRoutine, ModelTable,
     table_by_id_preferring_real,
 };
 use al_syntax::IdentifierFoldExt;
@@ -1079,11 +1079,31 @@ pub(crate) fn find_field<'m>(
     };
     let number: Option<i64> = field.trim().parse().ok();
     let want = field.trim().fold_identifier();
+    // Several extensions that may extend the table may give one number to different fields.
+    if let FieldOf::Possible(p) = mt.find_field(|f| number == Some(f.field_number))
+        && p.iter()
+            .any(|x| !x.field.name.eq_fold_identifier(&p[0].field.name))
+    {
+        let names: Vec<&str> = p.iter().map(|x| x.field.name.as_str()).collect();
+        return Err((
+            json!({ "kind": "field-ambiguous", "table": mt.name, "field": field, "candidates": names }),
+            format!(
+                "explain: field {field} of table '{}' may be {}; pass its name",
+                mt.name,
+                names.join(" or ")
+            ),
+        ));
+    }
+    // A field that the table may have only (ENG-1201) is asked too; the answer says so
+    // (`field_touches::Coverage::names_vary`).
+    let one = |found: FieldOf<'m>| match found {
+        FieldOf::Own(f) => Some(f),
+        FieldOf::Possible(p) => Some(&p[0].field),
+        FieldOf::No => None,
+    };
     let in_copy = |c: &'m ModelTable| {
-        c.fields
-            .iter()
-            .find(|f| f.name.fold_identifier() == want)
-            .or_else(|| number.and_then(|n| c.fields.iter().find(|f| f.field_number == n)))
+        one(c.find_field(|f| f.name.fold_identifier() == want))
+            .or_else(|| one(c.find_field(|f| number == Some(f.field_number))))
     };
     // ENG-163 (Fable r14 finding 1): a field only another `#if` copy of the
     // table declares (the index keeps one copy per id).
@@ -1117,7 +1137,8 @@ fn resolve_field(model: &Model, table: &str, field: &str) -> Resolved {
     };
     let mut writers: BTreeMap<String, Vec<(WriteKind, PAnchor)>> = BTreeMap::new();
     for w in field_writes(model) {
-        if w.table_id == mt.id && w.field == mf.name {
+        // Two extensions may spell one possible field differently (ENG-1201).
+        if w.table_id == mt.id && w.field.eq_fold_identifier(&mf.name) {
             let r = &model.workspace.routines[w.routine_ix];
             writers
                 .entry(r.stable_routine_id.clone())
@@ -2689,7 +2710,7 @@ fn render(
     // reads (spec §4.4, §4.5 step 2).
     let rules_index = resolved.field.as_ref().map(|f| {
         RulesIndex::build_where_over(model, &indexes.cross, |t, n| {
-            t == f.table_id && n == f.field
+            t == f.table_id && n.eq_fold_identifier(&f.field)
         })
     });
     let entry = resolved
@@ -4869,8 +4890,10 @@ impl Card {
                 let mut captions = Map::new();
                 if let Some(t) = tables.get(table_id) {
                     for f in &fields {
-                        let Some(mf) = t.fields.iter().find(|x| x.name == *f) else {
-                            continue;
+                        let mf = match t.find_field(|x| x.name == *f) {
+                            FieldOf::Own(mf) => mf,
+                            // ENG-1201: one extension's caption is not surely this field's.
+                            FieldOf::Possible(_) | FieldOf::No => continue,
                         };
                         match one_text(&mf.captions) {
                             Ok(Some(c)) => {
@@ -5470,8 +5493,10 @@ impl Card {
         let mut header = header_facts(&rollup, full, &counted);
         // ENG-1186: nor is the card complete where a caller may be missing.
         if caller_missing
-            && let Some(why) =
-                crate::program::model::workspace::NamesVary::list_reason(&model.workspace.routines)
+            && let Some(why) = crate::program::model::workspace::NamesVary::list_reason(
+                &model.calls,
+                &model.workspace.routines,
+            )
         {
             use crate::engine::result_header::Analysis;
             header.analysis = header

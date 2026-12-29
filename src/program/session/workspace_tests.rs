@@ -1611,6 +1611,73 @@ fn name_collision_introduced_and_removed(mode: MemoryMode) {
     );
 }
 
+/// ENG-1201: the package gains, then loses, a second table with the name of an extension's base. The
+/// extension's own file doesn't change, but which table it extends is known no more, then again.
+fn a_second_object_of_a_bases_name_follows_the_package(mode: MemoryMode) {
+    let table = |id: u32| {
+        format!("table {id} \"Twin\"\n{{\n    fields {{ field(1; K; Integer) {{ }} }}\n}}\n")
+    };
+    let ext = "tableextension 50161 \"Twin Ext\" extends \"Twin\"\n{\n    procedure Go()\n    begin\n        if Line then;\n    end;\n}\n";
+    let base = table(50160).replacen(
+        "}\n}\n",
+        "}\n\n    procedure Line(): Boolean\n    begin\n    end;\n}\n",
+        1,
+    );
+    let ws = Ws::new(&[("Twin.Table.al", &base), ("TwinExt.TableExt.al", ext)]);
+    let mut s = WorkspaceSession::with_mode(mode);
+    let twin = table(70020);
+    for (what, two) in [("one", false), ("two", true), ("one again", false)] {
+        let mut lib = vec![("src/DepLib.Codeunit.al", DEP_LIB)];
+        if two {
+            lib.push(("src/Twin.Table.al", &twin));
+        }
+        ws.write_dep(&lib);
+        let (_, model) = refresh_compared(&mut s, &ws, what);
+        let routines = &model.resolved.workspace.routines;
+        let go = routines.iter().find(|r| r.name == "Go").expect("Go");
+        let why = two.then_some(crate::program::model::workspace::NamesVary::BaseName);
+        assert_eq!(go.names_vary, why, "{what}");
+    }
+}
+
+/// ENG-1201: the workspace has a second object of the name that a dependency's extension extends, so the
+/// dependency's nodes are a copy that says so. A refresh that leaves those marks as they are keeps the
+/// dependency's resolutions; one that changes them doesn't.
+///
+/// Breaks: `EvalState::tier` by the copy's own address: "another procedure" resolves every dependency
+/// file again (`dependency_rule` false). The same without the marks' hash: "one of the name" trusts a
+/// record that names the extension by its place in the tier, whatever its marks are.
+fn a_shared_base_name_in_a_dependency_keeps_its_record(mode: MemoryMode) {
+    let table = |id: u32, more: &str| {
+        format!("table {id} \"Twin\"\n{{\n    fields {{ field(1; K; Integer) {{ }} }}\n{more}}}\n")
+    };
+    let ext = "tableextension 70021 \"Twin Ext\" extends \"Twin\"\n{\n    procedure Go()\n    begin\n        Modify();\n    end;\n}\n";
+    let ws = Ws::new(&[("Twin.Table.al", &table(50160, ""))]);
+    ws.write_dep(&[
+        ("src/DepLib.Codeunit.al", DEP_LIB),
+        ("src/Twin.Table.al", &table(70020, "")),
+        ("src/TwinExt.TableExt.al", ext),
+    ]);
+    let mut s = WorkspaceSession::with_mode(mode);
+    refresh_and_compare(&mut s, &ws, "cold");
+    let more = "\n    procedure More()\n    begin\n    end;\n";
+    s_edit(
+        &mut s,
+        &ws,
+        "another procedure",
+        |w| w.write("Twin.Table.al", &table(50160, more)),
+        false,
+        0,
+    );
+    let other = table(50160, more).replacen("\"Twin\"", "\"Other\"", 1);
+    ws.write("Twin.Table.al", &other);
+    let r = refresh_and_compare(&mut s, &ws, "one of the name");
+    assert!(!r.dependency_rule, "one of the name: resolved again");
+    ws.write("Twin.Table.al", &table(50160, more));
+    let r = refresh_and_compare(&mut s, &ws, "two of the name again");
+    assert!(!r.dependency_rule, "two of the name again: resolved again");
+}
+
 const DEP_GHOST_USER: &str = "codeunit 70012 \"Dep Ghost User\"\n{\n    procedure CallG(X: Interface \"Ghost I\")\n    begin\n        X.M();\n    end;\n}\n";
 const WS_GHOST: &str = "interface \"Ghost I\"\n{\n    procedure M();\n}\n\ncodeunit 50151 \"Ghost Impl\" implements \"Ghost I\"\n{\n    procedure M()\n    begin\n    end;\n}\n";
 
@@ -3832,6 +3899,8 @@ in_both_modes!(
     implementer_method_changes_under_an_unchanged_implements_list,
     extension_added_and_removed,
     name_collision_introduced_and_removed,
+    a_second_object_of_a_bases_name_follows_the_package,
+    a_shared_base_name_in_a_dependency_keeps_its_record,
     dependency_dispatch_over_a_workspace_enum,
     an_unseen_interface_binding_follows_the_workspace,
     demand_expansion_and_contraction,

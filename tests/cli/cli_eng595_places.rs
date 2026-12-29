@@ -1664,13 +1664,15 @@ fn an_extension_whose_base_is_not_one_object_leaves_its_calls_undecided() {
         ws
     };
     let amb = tempfile::tempdir().unwrap();
+    // The own `K()` runs. No `no` beside it: alc 18.0.41 refuses this program (AL0275, `extends` is
+    // ambiguous), so which table's code belongs to the extension isn't known (ENG-1201).
     check(
         &amb_ws(amb.path(), false),
         &[
             (50812, "CallsF1", UNDECIDED),
-            (50812, "CallsK0", OWN),
+            (50812, "CallsK0", "unknown yes"),
             (50812, "CallsThisF1", UNDECIDED),
-            (50812, "CallsThisK0", OWN),
+            (50812, "CallsThisK0", "unknown yes"),
         ],
     );
 

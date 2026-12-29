@@ -27,6 +27,8 @@
 
 use std::fmt::Write as _;
 
+use al_syntax::IdentifierFoldExt;
+
 use crate::engine::batch::job::{
     Doc, Job, JobFailure, PlanPart, ResolveCx, SideDoc, SideIx, ViewCx, ViewDemand, ViewFailure,
     ViewNeeds, WorkspaceRead,
@@ -117,7 +119,10 @@ impl Job for EmitPolicyJob<'_> {
                 Err((_, human)) => Emitted::NotFound(human),
                 Ok((mt, mf)) => {
                     let (tid, fname) = (mt.id.clone(), mf.name.clone());
-                    let index = RulesIndex::build_where(model, |t, f| t == tid && f == fname);
+                    // Two extensions may spell one possible field differently (ENG-1201).
+                    let index = RulesIndex::build_where(model, |t, f| {
+                        t == tid && f.eq_fold_identifier(&fname)
+                    });
                     Emitted::Yaml(emit_policy(model, &index, true))
                 }
             },
@@ -270,12 +275,10 @@ pub fn emit_policy(model: &Model, index: &RulesIndex, candidates: bool) -> Strin
                 );
                 // As `policy check` answers: not known where an undecided call (ENG-1243) or a caller that
                 // alsem doesn't see (ENG-1259) leaves the writer's rules open.
-                let (without, open): (Vec<usize>, Vec<usize>) =
-                    c.missing.iter().partition(|&&wi| {
-                        d65::surely_without(&f.writers[wi], &d65::table_key(&f.table), |k| {
-                            *k == c.key
-                        })
-                    });
+                let (without, open): (Vec<usize>, Vec<usize>) = c
+                    .missing
+                    .iter()
+                    .partition(|&&wi| d65::surely_without(&f.writers[wi], f, |k| *k == c.key));
                 if c.missing.is_empty() {
                     let _ = writeln!(active, "  # Every writer applies it.");
                 }

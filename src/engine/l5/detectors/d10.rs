@@ -84,7 +84,7 @@ use crate::program::body::features::{
 use crate::program::model::calls::{CallEdge, CallTarget};
 use crate::program::model::taxonomy::DispatchKind;
 use crate::program::model::workspace::{
-    Model, ModelRecordOperation, ModelRoutine, ModelTable, table_by_id_preferring_real,
+    FieldOf, Model, ModelRecordOperation, ModelRoutine, ModelTable, table_by_id_preferring_real,
 };
 use al_syntax::IdentifierFoldExt;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -267,14 +267,14 @@ fn within(a: &PAnchor, outer: &PAnchor) -> bool {
 
 /// The field id (`${tableId}/${fieldNumber}`) `text` names in `table`: a field name, quoted or
 /// not, or one qualified by a record (`Line."Posting Date"`). `None` when it names none.
+///
+/// d10 asks it of names that are written, validated, sorted or filtered on, so always a field's. Two
+/// possible ones of the name (ENG-1201) are one here: only whether two places name the same counts.
 fn field_id(table: &ModelTable, text: &str) -> Option<String> {
-    let find = |name: &str| {
-        let k = field_key(name);
-        table
-            .fields
-            .iter()
-            .find(|f| field_key(&f.name) == k)
-            .map(|f| f.id.clone())
+    let find = |name: &str| match table.field_of(name) {
+        FieldOf::Own(f) => Some(f.id.clone()),
+        FieldOf::Possible(p) => Some(p[0].field.id.clone()),
+        FieldOf::No => None,
     };
     let t = text.trim();
     find(t).or_else(|| {

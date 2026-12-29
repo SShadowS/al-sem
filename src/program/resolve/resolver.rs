@@ -91,7 +91,7 @@ use crate::program::resolve::edge::{
     SetCompleteness, SiteId, SourcePos, UnknownReason, Witness, callee_fp, mark_two_readings,
 };
 use crate::program::resolve::extract::WithState;
-use crate::program::resolve::index::SubscriberIndex;
+use crate::program::resolve::index::{Extends, SubscriberIndex};
 use crate::program::resolve::member_catalog::{
     MemberCatalogKind, member_builtin, member_builtin_id,
 };
@@ -146,24 +146,9 @@ fn extension_base<'g>(
     graph: &'g dyn GraphReads,
     index: &dyn IndexReads,
 ) -> Option<Option<&'g ObjectNode>> {
-    use crate::program::node_extract::ObjectRef;
-    use crate::program::resolve::index::ObjectRefResolution;
     let kind = extension_base_kind(from_object.id.kind)?;
-    let Some(target) = from_object.extends_target.as_deref() else {
-        return Some(None);
-    };
-    let base_ref = ObjectRef::Name {
-        raw: target.into(),
-        normalized_lc: target.fold_identifier(),
-    };
-    Some(
-        match index.resolve_object_ref(graph, from_object.id.clone(), kind, &base_ref) {
-            ObjectRefResolution::Unique(id) => graph.object_first(&id),
-            ObjectRefResolution::Ambiguous
-            | ObjectRefResolution::OutOfClosure
-            | ObjectRefResolution::Unresolved => None,
-        },
-    )
+    let base = crate::program::resolve::receiver::one_base(from_object, kind, graph, index);
+    Some(base.and_then(|id| graph.object_first(&id)))
 }
 
 /// ENG-613: whether an extension's base may hold more than the engine sees: it is not one
@@ -823,6 +808,21 @@ fn select_overload(
         visible
     };
 
+    // ENG-1201: a `protected` procedure of an object that the caller's may extend, or may not: another
+    // overload or the platform's method takes the call if it doesn't. No target, so that no reader of
+    // the call takes one, or its return type, for certain.
+    if visible.iter().any(|rid| {
+        matches!(
+            lookup_routine_access(graph, rid),
+            Some(Access::Protected | Access::Varies(_))
+        ) && index.object_extends(graph, from, &rid.object) == Extends::NotKnown
+    }) {
+        return (
+            DispatchShape::Exact,
+            vec![unresolved_route(UnknownReason::ReceiverOutOfClosure)],
+        );
+    }
+
     match visible.len() {
         // The lone visible candidate, whether or not access narrowed a larger
         // same-arity set down to it. S9.0e: AL leaves an inaccessible overload
@@ -1110,10 +1110,13 @@ fn candidate_param_infos_either(
 ///   see [`internal_visible_across`]). Cross-app `internal` from a
 ///   true-stranger app still fails closed.
 /// - [`Access::Protected`] → visible when `rid.object == *from_object` (self)
-///   OR `index.object_extends(graph, from_object, &rid.object)` is `true`
+///   OR `index.object_extends(graph, from_object, &rid.object)` is `Yes`
 ///   (`from_object` is a DIRECT, kind-compatible extension of the
 ///   candidate's declaring object).
 /// - Lookup miss (`None`) → fails closed (excluded), never assumed visible.
+///
+/// ENG-1178, ENG-1201: one that is visible in some build only, or not known to be, is a candidate
+/// too; [`hidden_in_some_build`] weighs the reading without it.
 ///
 /// A pure DELEGATE to [`object_access_visible_from`] (Task 2 fold-in, review
 /// finding from Task 1): the two functions applied the IDENTICAL per-`Access`
@@ -1129,13 +1132,11 @@ fn routine_candidate_is_visible(
     graph: &dyn GraphReads,
     index: &dyn IndexReads,
 ) -> bool {
-    object_access_visible_from(
-        &rid.object,
-        lookup_routine_access(graph, rid),
-        from_object,
-        graph,
-        index,
-    )
+    let access = lookup_routine_access(graph, rid);
+    match object_access_visible_from(&rid.object, access, from_object, graph, index) {
+        Seen::Yes | Seen::NotKnown => true,
+        Seen::No => false,
+    }
 }
 
 /// ENG-1186: [`routine_candidate_is_visible`], and every `protected` procedure: another extension of
@@ -1296,20 +1297,19 @@ pub(crate) fn routine_in_every_build(
 
 /// ENG-1178: whether some build makes routine `n` `local` (or `internal`, `protected`) and so
 /// hides it from a caller in `from`, which then calls what it would without `n`. Which build is
-/// not kept.
-fn hidden_in_some_build(
+/// not kept. ENG-1201: so may a `protected` one be, where it is not known whether `from` extends its
+/// object.
+pub(crate) fn hidden_in_some_build(
     n: &RoutineNode,
     from: &ObjectNodeId,
     graph: &dyn GraphReads,
     index: &dyn IndexReads,
 ) -> bool {
-    matches!(n.access, Access::Varies(narrowest) if !object_access_visible_from(
-        &n.id.object,
-        Some(narrowest.into()),
-        from,
-        graph,
-        index,
-    ))
+    match object_access_visible_from(&n.id.object, Some(n.access), from, graph, index) {
+        Seen::NotKnown => true,
+        // Hidden in every build: no caller here has it as a candidate.
+        Seen::Yes | Seen::No => false,
+    }
 }
 
 /// ENG-651: whether routine `rid` exists in no build the call site in `from` allows, judged
@@ -1544,7 +1544,7 @@ fn lookup_routine_access(graph: &dyn GraphReads, rid: &RoutineNodeId) -> Option<
 ///   Cross-app `internal` from a true stranger (no friend declaration in
 ///   either direction) still fails closed to `Unknown`.
 /// - [`Access::Protected`] → visible when `obj_id == from_object` (self) OR
-///   `index.object_extends(graph, from_object, obj_id)` is `true` — `from_object`
+///   `index.object_extends(graph, from_object, obj_id)` is `Yes` — `from_object`
 ///   is a DIRECT, kind-compatible extension of the candidate's declaring
 ///   object (see [`ResolveIndex::object_extends`] for the full DIRECT +
 ///   KIND-COMPATIBLE + never-reverse + never-peer contract). This closes the
@@ -1561,17 +1561,38 @@ pub(crate) fn object_access_visible_from(
     from_object: &ObjectNodeId,
     graph: &dyn GraphReads,
     index: &dyn IndexReads,
-) -> bool {
+) -> Seen {
+    let sure = |seen: bool| if seen { Seen::Yes } else { Seen::No };
     match access {
-        // ENG-1178: visible in some build; `may_be_absent` weighs the other.
-        Some(Access::Public | Access::Varies(_)) => true,
-        Some(Access::Local) => obj_id == from_object,
-        Some(Access::Internal) => internal_visible_across(obj_id.app, from_object.app, graph),
-        Some(Access::Protected) => {
-            obj_id == from_object || index.object_extends(graph, from_object, obj_id)
+        Some(Access::Public) => Seen::Yes,
+        // ENG-1178: visible in some build.
+        Some(Access::Varies(narrowest)) => {
+            let narrowest = Some(narrowest.into());
+            match object_access_visible_from(obj_id, narrowest, from_object, graph, index) {
+                Seen::Yes => Seen::Yes,
+                Seen::No | Seen::NotKnown => Seen::NotKnown,
+            }
         }
-        None => false,
+        Some(Access::Local) => sure(obj_id == from_object),
+        Some(Access::Internal) => sure(internal_visible_across(obj_id.app, from_object.app, graph)),
+        Some(Access::Protected) if obj_id == from_object => Seen::Yes,
+        Some(Access::Protected) => match index.object_extends(graph, from_object, obj_id) {
+            Extends::Yes => Seen::Yes,
+            Extends::No => Seen::No,
+            Extends::NotKnown => Seen::NotKnown,
+        },
+        None => Seen::No,
     }
+}
+
+/// Whether an object sees a declaration of another one ([`object_access_visible_from`]).
+#[must_use]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Seen {
+    Yes,
+    No,
+    /// Only in some builds (ENG-1178), or by a base that is not known ([`Extends::NotKnown`]).
+    NotKnown,
 }
 
 /// ENG-977: whether code of app `from` surely sees what `owner`, a table or an extension of
@@ -1624,28 +1645,12 @@ fn object_has_visible_member_candidate(
     if obj_tier == TrustTier::SymbolOnly {
         return index
             .routines_in_object(graph, obj_id, method_lc)
-            .any(|rid| {
-                object_access_visible_from(
-                    obj_id,
-                    lookup_routine_access(graph, rid),
-                    from_object,
-                    graph,
-                    index,
-                )
-            });
+            .any(|rid| routine_candidate_is_visible(rid, from_object, graph, index));
     }
     index
         .routines_in_object(graph, obj_id, method_lc)
         .filter(|rid| rid.params_count == arity)
-        .any(|rid| {
-            object_access_visible_from(
-                obj_id,
-                lookup_routine_access(graph, rid),
-                from_object,
-                graph,
-                index,
-            )
-        })
+        .any(|rid| routine_candidate_is_visible(rid, from_object, graph, index))
 }
 
 /// Diagnostic companion to [`object_has_visible_member_candidate`] (Task 3):
@@ -1685,7 +1690,8 @@ fn access_exclusion_reason(
                 Some(UnknownReason::InternalNotVisible)
             }
             Some(Access::Protected)
-                if obj_id != from_object && !index.object_extends(graph, from_object, obj_id) =>
+                if obj_id != from_object
+                    && index.object_extends(graph, from_object, obj_id) == Extends::No =>
             {
                 Some(UnknownReason::ProtectedNotVisible)
             }
@@ -1890,7 +1896,8 @@ fn resolve_in_extendable_scope(
             // it (another overload, the platform's method).
             if graph.routines_named(ext_id, name_lc).any(|r| {
                 !r.is_trigger
-                    && r.id.params_count == arity
+                    && (r.id.params_count == arity
+                        || r.id.params_count == crate::program::abi_ingest::UNKNOWN_ARITY)
                     && visible_or_protected(&r.id, &from_object.id, graph, index)
                     && !routine_outside_call_build(&r.id, build, &from_object.id, graph)
             }) {
@@ -1954,13 +1961,7 @@ fn resolve_in_extendable_scope(
                     .filter(|rid| rid.params_count == arity)
                     .any(|rid| {
                         !routine_outside_call_build(rid, build, &from_object.id, graph)
-                            && object_access_visible_from(
-                                oid,
-                                lookup_routine_access(graph, rid),
-                                &from_object.id,
-                                graph,
-                                index,
-                            )
+                            && routine_candidate_is_visible(rid, &from_object.id, graph, index)
                     }))
         })
         .collect();
@@ -1988,13 +1989,7 @@ fn resolve_in_extendable_scope(
                             !routine_outside_call_build(rid, build, &from_object.id, graph)
                                 && (!sure_only
                                     || !may_be_absent(&[rid], build, &from_object.id, graph, index))
-                                && object_access_visible_from(
-                                    oid,
-                                    lookup_routine_access(graph, rid),
-                                    &from_object.id,
-                                    graph,
-                                    index,
-                                )
+                                && routine_candidate_is_visible(rid, &from_object.id, graph, index)
                         })
             })
             .collect()
@@ -3086,13 +3081,7 @@ fn resolve_in_extension_set(
     let base = extension_base(from_object, graph, index).flatten();
     if let Some(base) = base {
         add(&base.id, base.tier, false, &|rid: &RoutineNodeId| {
-            object_access_visible_from(
-                &base.id,
-                lookup_routine_access(graph, rid),
-                caller,
-                graph,
-                index,
-            )
+            routine_candidate_is_visible(rid, caller, graph, index)
         });
     }
     let siblings = sibling_extensions(from_object, name_lc, arity, graph, index);
@@ -4451,10 +4440,13 @@ fn dispatch_entry_trigger(
         }
     };
     for (ext_id, some_builds) in extensions.each() {
-        let ext_tier = graph
-            .object_first(ext_id)
-            .map_or(TrustTier::Workspace, |o| o.tier);
+        let ext = graph.object_first(ext_id);
+        let ext_tier = ext.map_or(TrustTier::Workspace, |o| o.tier);
         routes.extend(entries_of(ext_id).into_iter().map(|rid| {
+            // ENG-1201: no build surely has it on this object.
+            if ext.is_some_and(ObjectNode::base_name_is_shared) {
+                return unresolved_route(UnknownReason::BuildUnsure);
+            }
             let mut route = route_to(rid, ext_tier);
             // ENG-1186: its triggers run in the builds that have it on this object.
             route
@@ -4637,10 +4629,10 @@ pub(crate) fn part_triggers_from(
         for (part, unsure) in parts_shown(&page, node, graph, index) {
             let may = may || unsure;
             match part {
-                Some(part) if may => maybe.push_back(part),
-                Some(part) => plain.push_back(part),
-                None => {
-                    let mut hole = unresolved_route(UnknownReason::ObjectNotInGraph);
+                Ok(part) if may => maybe.push_back(part),
+                Ok(part) => plain.push_back(part),
+                Err(reason) => {
+                    let mut hole = unresolved_route(reason);
                     if may {
                         hole.conditions.push(Condition::AmbiguousDispatch);
                     }
@@ -4652,16 +4644,17 @@ pub(crate) fn part_triggers_from(
     routes
 }
 
-/// The pages `page` (`node`) and its extensions show as a `part`, `None` for one naming no page
-/// the declaring app sees, each with whether it only may be shown: one of several pages of the
-/// name, (ENG-869) one whose `Visible` an extension's `modify()` writes, or (ENG-1186) one of an
+/// The pages `page` (`node`) and its extensions show as a `part`, or why one isn't known: it names no
+/// page the declaring app sees, or (ENG-1201) only an extension whose base can't be told shows it, so
+/// no build surely has it on this page. Each with whether it only may be shown: one of several pages of
+/// the name, (ENG-869) one whose `Visible` an extension's `modify()` writes, or (ENG-1186) one of an
 /// extension that extends the page in some builds only.
 fn parts_shown(
     page: &ObjectNodeId,
     node: &ObjectNode,
     graph: &dyn GraphReads,
     index: &dyn IndexReads,
-) -> Vec<(Option<ObjectNodeId>, bool)> {
+) -> Vec<(Result<ObjectNodeId, UnknownReason>, bool)> {
     use crate::program::node_extract::PageControlKind;
     use crate::program::resolve::index::ObjectRefResolution;
 
@@ -4669,12 +4662,13 @@ fn parts_shown(
     let name_lc = node.name.fold_identifier();
     let extensions = index.extensions_of(ObjectKind::PageExtension, &name_lc);
     declarers.extend(extensions.each());
-    let overridden: Vec<&str> = declarers
+    // Whose `modify()` may write a control's `Visible`; `true`: an extension whose base can't be told.
+    let overridden: Vec<(&str, bool)> = declarers
         .iter()
         .filter_map(|(d, _)| graph.object_first(d))
-        .flat_map(|d| d.page_controls.iter())
-        .filter(|c| c.kind == PageControlKind::VisibleOverride)
-        .map(|c| c.name_lc.as_str())
+        .flat_map(|d| (d.page_controls.iter()).map(|c| (c, d.base_name_is_shared())))
+        .filter(|(c, _)| c.kind == PageControlKind::VisibleOverride)
+        .map(|(c, shared)| (c.name_lc.as_str(), shared))
         .collect();
     let mut out = Vec::new();
     for (declarer, some_builds) in declarers {
@@ -4686,23 +4680,28 @@ fn parts_shown(
             .iter()
             .filter(|c| c.kind == PageControlKind::Part)
         {
-            let may_show = overridden.contains(&c.name_lc.as_str());
+            let mut writers = (overridden.iter()).filter(|(name, _)| *name == &*c.name_lc);
+            let may_show = writers.clone().next().is_some();
             // A `Visible = false` part runs nothing, unless an extension's `modify()` may show it.
             if c.hidden && !may_show {
+                continue;
+            }
+            if d.base_name_is_shared() || (c.hidden && writers.all(|(_, shared)| *shared)) {
+                out.push((Err(UnknownReason::BuildUnsure), true));
                 continue;
             }
             let unsure = may_show || some_builds;
             let from = declarer.clone();
             match index.resolve_object_ref(graph, from.clone(), ObjectKind::Page, &c.target) {
-                ObjectRefResolution::Unique(part) => out.push((Some(part), unsure)),
+                ObjectRefResolution::Unique(part) => out.push((Ok(part), unsure)),
                 ObjectRefResolution::Ambiguous => out.extend(
                     index
                         .object_ref_candidates(graph, from, ObjectKind::Page, &c.target)
                         .into_iter()
-                        .map(|p| (Some(p), true)),
+                        .map(|p| (Ok(p), true)),
                 ),
                 ObjectRefResolution::OutOfClosure | ObjectRefResolution::Unresolved => {
-                    out.push((None, unsure));
+                    out.push((Err(UnknownReason::ObjectNotInGraph), unsure));
                 }
             }
         }
@@ -4724,7 +4723,7 @@ fn certain_pages(
             continue;
         };
         for (part, unsure) in parts_shown(&page, node, graph, index) {
-            if let Some(p) = part.filter(|p| !unsure && !pages.contains(p)) {
+            if let Some(p) = part.ok().filter(|p| !unsure && !pages.contains(p)) {
                 pages.push(p);
             }
         }
@@ -5332,10 +5331,12 @@ pub fn resolve_implicit_trigger(
     let extensions = index.extensions_of(ObjectKind::TableExtension, &table_name_lc);
     for (ext_id, some_builds) in extensions.each() {
         let condition = some_builds.then_some(Condition::SomeBuilds);
-        let ext_tier = graph
-            .object_first(ext_id)
-            .map(|o| o.tier)
-            .unwrap_or(TrustTier::Workspace);
+        let ext = graph.object_first(ext_id);
+        // ENG-1201: no build surely has it on this table: `full::table_code_not_loaded` says so.
+        if ext.is_some_and(ObjectNode::base_name_is_shared) {
+            continue;
+        }
+        let ext_tier = ext.map_or(TrustTier::Workspace, |o| o.tier);
         for name in &ext_names {
             for rid in index.routines_in_object(graph, ext_id, name) {
                 let mut route = if routine_is_collapse_marked(rid, graph) {
@@ -6983,6 +6984,7 @@ mod tests {
         ProgramGraph {
             apps,
             topology,
+            dep_before_bases: None,
             objects: objects.into(),
             routines: routines.into(),
             obj_index,
@@ -8020,7 +8022,7 @@ pageextension 52911 "ExtA" extends BasePage
                 declared_id: Some(50100),
                 extends_target: Some("BaseRpt".into()),
                 extends_some_builds: vec![],
-                extends_namespace: None,
+                namespaces: None,
                 implements: vec![],
                 interface_bases: vec![],
                 tier: TrustTier::Workspace,
@@ -8050,7 +8052,7 @@ pageextension 52911 "ExtA" extends BasePage
                 declared_id: Some(60000),
                 extends_target: None,
                 extends_some_builds: vec![],
-                extends_namespace: None,
+                namespaces: None,
                 implements: vec![],
                 interface_bases: vec![],
                 tier: TrustTier::SymbolOnly,
@@ -8218,7 +8220,7 @@ pageextension 52911 "ExtA" extends BasePage
                 declared_id: Some(50600),
                 extends_target: None,
                 extends_some_builds: vec![],
-                extends_namespace: None,
+                namespaces: None,
                 implements: vec![],
                 interface_bases: vec![],
                 tier: TrustTier::Workspace,
@@ -8248,7 +8250,7 @@ pageextension 52911 "ExtA" extends BasePage
                 declared_id: Some(60104),
                 extends_target: None,
                 extends_some_builds: vec![],
-                extends_namespace: None,
+                namespaces: None,
                 implements: vec![],
                 interface_bases: vec![],
                 tier: TrustTier::SymbolOnly,
@@ -8443,7 +8445,7 @@ pageextension 52911 "ExtA" extends BasePage
                 declared_id: Some(50610),
                 extends_target: None,
                 extends_some_builds: vec![],
-                extends_namespace: None,
+                namespaces: None,
                 implements: vec![],
                 interface_bases: vec![],
                 tier: TrustTier::Workspace,
@@ -8473,7 +8475,7 @@ pageextension 52911 "ExtA" extends BasePage
                 declared_id: Some(60110),
                 extends_target: None,
                 extends_some_builds: vec![],
-                extends_namespace: None,
+                namespaces: None,
                 implements: vec![],
                 interface_bases: vec![],
                 tier: TrustTier::SymbolOnly,
@@ -8871,7 +8873,7 @@ codeunit 50612 "MixedCU2"
                 declared_id: Some(50610),
                 extends_target: None,
                 extends_some_builds: vec![],
-                extends_namespace: None,
+                namespaces: None,
                 implements: vec![],
                 interface_bases: vec![],
                 tier: TrustTier::Workspace,
@@ -8901,7 +8903,7 @@ codeunit 50612 "MixedCU2"
                 declared_id: Some(60150),
                 extends_target: None,
                 extends_some_builds: vec![],
-                extends_namespace: None,
+                namespaces: None,
                 implements: vec![],
                 interface_bases: vec![],
                 tier: TrustTier::SymbolOnly,
@@ -9134,7 +9136,7 @@ codeunit 50612 "MixedCU2"
             declared_id: Some(60160),
             extends_target: None,
             extends_some_builds: vec![],
-            extends_namespace: None,
+            namespaces: None,
             implements: vec![],
             interface_bases: vec![],
             tier: TrustTier::SymbolOnly,
@@ -9299,7 +9301,7 @@ codeunit 50612 "MixedCU2"
                 declared_id: Some(60170),
                 extends_target: None,
                 extends_some_builds: vec![],
-                extends_namespace: None,
+                namespaces: None,
                 implements: vec![],
                 interface_bases: vec![],
                 tier: TrustTier::SymbolOnly,
@@ -9329,7 +9331,7 @@ codeunit 50612 "MixedCU2"
                 declared_id: Some(60171),
                 extends_target: None,
                 extends_some_builds: vec![],
-                extends_namespace: None,
+                namespaces: None,
                 implements: vec![],
                 interface_bases: vec![],
                 tier: TrustTier::SymbolOnly,
@@ -9928,7 +9930,7 @@ codeunit 50203 "NoTriggerCU"
             declared_id: Some(60000),
             extends_target: None,
             extends_some_builds: vec![],
-            extends_namespace: None,
+            namespaces: None,
             implements: vec![],
             interface_bases: vec![],
             tier: TrustTier::SymbolOnly,
@@ -10238,7 +10240,7 @@ codeunit 50300 "OverloadCU"
             declared_id: Some(1),
             extends_target: None,
             extends_some_builds: vec![],
-            extends_namespace: None,
+            namespaces: None,
             implements: vec![],
             interface_bases: vec![],
             tier: TrustTier::Workspace,
@@ -12256,6 +12258,131 @@ tableextension 52671 "BarExtI" extends Bar
         assert_eq!(rid.object.kind, ObjectKind::Table);
     }
 
+    /// ENG-1201: a `protected` procedure known only by symbols, called from an extension whose base is
+    /// not known, is no target. Break: ask only the source tier in `select_overload`'s test.
+    #[test]
+    fn a_protected_procedure_of_a_possible_base_known_by_symbols_is_no_target() {
+        use crate::program::resolve::receiver::ReceiverType;
+
+        let app_id = make_app_id("TestApp");
+        let mut table = make_unit(
+            app_id.clone(),
+            "Crate.al",
+            "table 52674 \"Crate\" { protected procedure Count() begin end; }",
+        );
+        table.files[0].provenance.tier = TrustTier::SymbolOnly;
+        let ext = "tableextension 52675 \"CrateExt\" extends \"Crate\" { }";
+        let units = [table, make_unit(app_id, "CrateExt.al", ext)];
+        for known in [true, false] {
+            let mut graph = build_graph(&units, None);
+            for o in graph.objects.iter_mut().filter(|o| o.name == "CrateExt") {
+                if !known {
+                    o.extends_some_builds.extend(o.extends_target.take());
+                }
+            }
+            let index = ResolveIndex::build(&graph);
+            // No text of the table: its routines are known by the graph alone.
+            let surface = DeclSurface::build(&graph, &units[1..]);
+            let receiver = ReceiverType::Record {
+                table: Some(find_obj(&graph, "Crate").id.clone()),
+            };
+            let from = find_obj(&graph, "CrateExt");
+            let (_, routes) = resolve_member(&receiver, "count", 0, from, &graph, &index, &surface);
+            assert!(
+                matches!(routes[..], [ref r] if match r.target {
+                    RouteTarget::AbiSymbol { .. } => known,
+                    RouteTarget::Unresolved => !known,
+                    _ => false,
+                }),
+                "known: {known}: {routes:?}"
+            );
+        }
+    }
+
+    /// ENG-1201: a procedure of an extension that may extend the table, known by symbols that don't say
+    /// how many parameters it has, may take the call. Break: compare the numbers only, in
+    /// `resolve_in_extendable_scope`.
+    #[test]
+    fn a_procedure_of_a_possible_extension_without_a_known_arity_may_take_the_call() {
+        use crate::program::resolve::receiver::ReceiverType;
+
+        let app_id = make_app_id("TestApp");
+        let base = "table 52674 \"Crate\" { procedure Weigh(N: Integer) begin end; }";
+        let ext =
+            "tableextension 52675 \"CrateExt\" extends \"Crate\" { procedure Weigh() begin end; }";
+        let units = [
+            make_unit(app_id.clone(), "Crate.al", base),
+            make_unit(app_id.clone(), "CrateExt.al", ext),
+            make_unit(app_id, "Use.al", "codeunit 52676 \"Use\" { }"),
+        ];
+        for arity_known in [true, false] {
+            let mut graph = build_graph(&units, None);
+            for o in graph.objects.iter_mut().filter(|o| o.name == "CrateExt") {
+                o.extends_some_builds.extend(o.extends_target.take());
+            }
+            if !arity_known {
+                let mut routines = (graph.routines.iter_mut())
+                    .filter(|r| r.id.object.kind == ObjectKind::TableExtension);
+                let weigh = routines.next().expect("Weigh");
+                weigh.id.params_count = crate::program::abi_ingest::UNKNOWN_ARITY;
+            }
+            let index = ResolveIndex::build(&graph);
+            let surface = DeclSurface::build(&graph, &units);
+            let receiver = ReceiverType::Record {
+                table: Some(find_obj(&graph, "Crate").id.clone()),
+            };
+            let from = find_obj(&graph, "Use");
+            let (_, routes) = resolve_member(&receiver, "weigh", 1, from, &graph, &index, &surface);
+            assert!(
+                matches!(routes[..], [ref r] if match r.target {
+                    RouteTarget::Routine(_) => arity_known,
+                    RouteTarget::Unresolved => !arity_known,
+                    _ => false,
+                }),
+                "known: {arity_known}: {routes:?}"
+            );
+        }
+    }
+
+    /// ENG-1201: which objects a base of some builds may mean, as source and as symbols write it. Breaks:
+    /// drop the `#<app>#Name` form in `object_extends`, or let an object that is not in the graph be `No`.
+    #[test]
+    fn a_base_that_is_not_known_may_mean_each_object_of_its_name() {
+        let app_id = make_app_id("TestApp");
+        let ext = "tableextension 52675 \"CrateExt\" extends \"Crate\" { }";
+        let units = [
+            make_unit(app_id.clone(), "Crate.al", "table 52674 \"Crate\" { }"),
+            make_unit(app_id.clone(), "CrateExt.al", ext),
+        ];
+        for (base, may) in [
+            ("Crate", Extends::NotKnown),
+            ("52674", Extends::NotKnown),
+            ("#0123456789abcdef0123456789abcdef#Crate", Extends::NotKnown),
+            ("Box", Extends::No),
+            ("#0123456789abcdef0123456789abcdef#Box", Extends::No),
+        ] {
+            let mut graph = build_graph(&units, None);
+            for o in graph.objects.iter_mut().filter(|o| o.name == "CrateExt") {
+                o.extends_target = None;
+                o.extends_some_builds = vec![base.into()];
+            }
+            let index = ResolveIndex::build(&graph);
+            let (from, crate_) = (find_obj(&graph, "CrateExt"), find_obj(&graph, "Crate"));
+            let got = index.object_extends(&graph, &from.id, &crate_.id);
+            assert_eq!(got, may, "{base}");
+
+            let elsewhere = [make_unit(
+                app_id.clone(),
+                "Box.al",
+                "table 52676 \"Box\" { }",
+            )];
+            let elsewhere = build_graph(&elsewhere, None);
+            let gone = &find_obj(&elsewhere, "Box").id;
+            let got = index.object_extends(&graph, &from.id, gone);
+            assert_eq!(got, Extends::NotKnown, "{base}, not in the graph");
+        }
+    }
+
     // (i) PageExtension→base Page generalization: `ResolveIndex::object_extends`
     // is DIRECTLY exercised (not via `resolve_member`/`object_has_visible_
     // member_candidate` — Page member calls never route through
@@ -12287,8 +12414,9 @@ pageextension 52681 "BasePageExtI" extends BasePage
         let base_page = find_obj(&graph, "BasePage");
         let page_ext = find_obj(&graph, "BasePageExtI");
 
-        assert!(
+        assert_eq!(
             index.object_extends(&graph, &page_ext.id, &base_page.id),
+            Extends::Yes,
             "a PageExtension must be recognized as DIRECTLY extending its \
              base Page — the kind-generalized object_extends contract"
         );
@@ -12296,7 +12424,8 @@ pageextension 52681 "BasePageExtI" extends BasePage
         // does not "extend" anything (not an extension kind at all), so the
         // reverse direction is trivially false — see the dedicated reverse
         // test below for the full base/extension asymmetry.
-        assert!(!index.object_extends(&graph, &base_page.id, &page_ext.id));
+        let reverse = index.object_extends(&graph, &base_page.id, &page_ext.id);
+        assert_eq!(reverse, Extends::No);
     }
 
     // `object_extends` must be kind-compatible: a TableExtension's
@@ -12344,12 +12473,14 @@ tableextension 52692 "SharedExt" extends Shared
             .expect("page Shared");
         let ext_obj = find_obj(&graph, "SharedExt");
 
-        assert!(
+        assert_eq!(
             index.object_extends(&graph, &ext_obj.id, &table_obj.id),
+            Extends::Yes,
             "a TableExtension must extend the SAME-KIND (Table) object"
         );
-        assert!(
-            !index.object_extends(&graph, &ext_obj.id, &page_obj.id),
+        assert_eq!(
+            index.object_extends(&graph, &ext_obj.id, &page_obj.id),
+            Extends::No,
             "a TableExtension must NEVER be considered to extend a \
              same-NAMED but WRONG-KIND (Page) object"
         );
@@ -12380,9 +12511,11 @@ tableextension 52694 "RevExt" extends RevBase
         let base_obj = find_obj(&graph, "RevBase");
         let ext_obj = find_obj(&graph, "RevExt");
 
-        assert!(index.object_extends(&graph, &ext_obj.id, &base_obj.id));
-        assert!(
-            !index.object_extends(&graph, &base_obj.id, &ext_obj.id),
+        let forward = index.object_extends(&graph, &ext_obj.id, &base_obj.id);
+        assert_eq!(forward, Extends::Yes);
+        assert_eq!(
+            index.object_extends(&graph, &base_obj.id, &ext_obj.id),
+            Extends::No,
             "a base object must NEVER be considered to extend its own \
              extension (the relationship is not symmetric)"
         );
@@ -12419,12 +12552,14 @@ tableextension 52697 "PeerExtB" extends PeerBase
         let ext_a = find_obj(&graph, "PeerExtA");
         let ext_b = find_obj(&graph, "PeerExtB");
 
-        assert!(
-            !index.object_extends(&graph, &ext_b.id, &ext_a.id),
+        assert_eq!(
+            index.object_extends(&graph, &ext_b.id, &ext_a.id),
+            Extends::No,
             "sibling extensions of the same base must NEVER be considered \
              to extend each other"
         );
-        assert!(!index.object_extends(&graph, &ext_a.id, &ext_b.id));
+        let other_way = index.object_extends(&graph, &ext_a.id, &ext_b.id);
+        assert_eq!(other_way, Extends::No);
     }
 
     // (j) PEER-extension `Protected` BLEED — the biggest latent false-`Source`
@@ -14608,7 +14743,7 @@ codeunit 50000 "Caller"
             declared_id: Some(50100),
             extends_target: None,
             extends_some_builds: vec![],
-            extends_namespace: None,
+            namespaces: None,
             implements: vec![],
             interface_bases: vec![],
             tier: TrustTier::SymbolOnly,
@@ -16893,7 +17028,7 @@ codeunit 53971 "OverloadNCaller"
                 declared_id: Some(53990),
                 extends_target: None,
                 extends_some_builds: vec![],
-                extends_namespace: None,
+                namespaces: None,
                 implements: vec![],
                 interface_bases: vec![],
                 tier: TrustTier::Workspace,
@@ -16923,7 +17058,7 @@ codeunit 53971 "OverloadNCaller"
                 declared_id: Some(63990),
                 extends_target: None,
                 extends_some_builds: vec![],
-                extends_namespace: None,
+                namespaces: None,
                 implements: vec![],
                 interface_bases: vec![],
                 tier: TrustTier::Workspace,
@@ -17313,7 +17448,7 @@ codeunit 53975 "Overload3Caller"
                 declared_id: Some(50611),
                 extends_target: None,
                 extends_some_builds: vec![],
-                extends_namespace: None,
+                namespaces: None,
                 implements: vec![],
                 interface_bases: vec![],
                 tier: TrustTier::Workspace,
@@ -17343,7 +17478,7 @@ codeunit 53975 "Overload3Caller"
                 declared_id: Some(60151),
                 extends_target: None,
                 extends_some_builds: vec![],
-                extends_namespace: None,
+                namespaces: None,
                 implements: vec![],
                 interface_bases: vec![],
                 tier: TrustTier::SymbolOnly,
@@ -17540,7 +17675,7 @@ codeunit 53975 "Overload3Caller"
                 declared_id: Some(50700),
                 extends_target: None,
                 extends_some_builds: vec![],
-                extends_namespace: None,
+                namespaces: None,
                 implements: vec![],
                 interface_bases: vec![],
                 tier: TrustTier::Workspace,
@@ -17570,7 +17705,7 @@ codeunit 53975 "Overload3Caller"
                 declared_id: Some(60152),
                 extends_target: None,
                 extends_some_builds: vec![],
-                extends_namespace: None,
+                namespaces: None,
                 implements: vec![],
                 interface_bases: vec![],
                 tier: TrustTier::Workspace,
@@ -17894,8 +18029,9 @@ pageextension 54002 "SharedExt" extends Shared
 
         // Sanity: kind-compatible resolution — the extension relationship
         // holds against the Page, never the Table.
-        assert!(index.object_extends(&graph, &from_obj.id, &page_obj.id));
-        assert!(!index.object_extends(&graph, &from_obj.id, &table_obj.id));
+        let extends = |target| index.object_extends(&graph, &from_obj.id, target);
+        assert_eq!(extends(&page_obj.id), Extends::Yes);
+        assert_eq!(extends(&table_obj.id), Extends::No);
 
         let receiver = ReceiverType::Object {
             kind: ObjectKind::Table,

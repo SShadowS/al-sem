@@ -2442,6 +2442,14 @@ impl<'a> EnumImpls<'a> {
                 return None;
             };
             let objs = self.declaring.get(&**e)?;
+            // ENG-1201: two enums of the name: which one has the value is not known. The `#if` copies
+            // of one enum have one id.
+            let mut enums = objs.iter().filter(|o| o.object_type == "Enum");
+            if let Some(first) = enums.next()
+                && enums.any(|o| o.id != first.id)
+            {
+                return None;
+            }
             // The base enum's default covers an extension value that names
             // none of its own.
             let base_default = objs

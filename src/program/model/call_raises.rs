@@ -10,7 +10,9 @@ use std::collections::{HashMap, HashSet};
 use al_syntax::IdentifierFoldExt;
 
 use super::calls::{CallEdge, CallTarget};
-use super::workspace::{ModelEntities, ModelRoutine, ModelTable, table_by_id_preferring_real};
+use super::workspace::{
+    FieldOf, ModelEntities, ModelRoutine, ModelTable, table_by_id_preferring_real,
+};
 use crate::program::body::features::{
     CallRaises, NotChecked, PCFNNode, PCallSite, PCallee, PExpressionInfo, split_label_path,
 };
@@ -465,7 +467,13 @@ impl<'a> Values<'a> {
             None => v.is_implicit_rec,
         })?;
         let t = self.tables.get(v.table_id.as_deref()?)?;
-        let f = t.fields.iter().find(|f| unquoted(&f.name) == *field)?;
+        let f = match t.find_field(|f| unquoted(&f.name) == *field) {
+            FieldOf::Own(f) => f,
+            // ENG-1201: "the field" is said only of what can't be a call.
+            FieldOf::Possible(p) if p.iter().any(|p| p.or_procedure) => return None,
+            FieldOf::Possible(p) => &p[0].field,
+            FieldOf::No => return None,
+        };
         Some(format!("the field \"{}\"", f.name.trim_matches('"')).into())
     }
 

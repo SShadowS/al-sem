@@ -61,7 +61,9 @@ use crate::engine::line_base::{LINE_BASE, shown};
 use crate::engine::session::{Cell, View, query_cone_plan, query_plan};
 use crate::program::body::features::RECEIVER_PARAM_INDEX;
 use crate::program::model::declaring::DeclaringObjects;
-use crate::program::model::workspace::{Model, ModelRoutine, table_by_id_preferring_real};
+use crate::program::model::workspace::{
+    FieldOf, Model, ModelKey, ModelRoutine, ModelTable, table_by_id_preferring_real,
+};
 use crate::program::resolve::full::LoadedDependencies;
 
 /// The JSON envelope's `schemaVersion` for both `query` subcommands. 1.1.0 (#66):
@@ -143,10 +145,13 @@ use crate::program::resolve::full::LoadedDependencies;
 /// in `summary.literalRoutes`.
 /// 3.15.0 (ENG-1068, additive): a `dependencies.apps[]` row may say why its app is not loaded
 /// (`reason`).
-/// 3.16.0 (ENG-78, additive): `payload.variesByBuild` in an effects answer: where in the cone an
-/// `#if` stands inside a statement, only when one does.
+/// 3.16.0 (ENG-78, additive): `payload.undecidedCode` in an effects answer: where in the cone an
+/// `#if` stands inside a statement, only when one does. Before its release, ENG-1186 and ENG-1201
+/// gave the same field to code whose names may mean something else than the engine read.
 /// 3.17.0 (ENG-1243, additive): `up.possibleCallers[]` in a touches answer: the routines that reach
-/// this one only by a call whose overload depends on the build; only when there is one.
+/// this one only by a call whose overload depends on the build; only when there is one. Before its
+/// release, ENG-1201 added `payload.possibleKeys[]` to a field answer: the keys holding the field
+/// that an extension declares which may extend another table of the name; only when there is one.
 const QUERY_SCHEMA_VERSION: &str = "3.17.0";
 
 /// Which direction(s) a `query touches` run reports.
@@ -2002,7 +2007,7 @@ fn query_scope_json(payload: &Value, deps: &LoadedDependencies) -> Value {
                 crate::snapshot::parse::lost_code_reason(files),
             ]));
     }
-    if !failed && let Some(why) = payload.get("variesByBuild").and_then(Value::as_str) {
+    if !failed && let Some(why) = payload.get("undecidedCode").and_then(Value::as_str) {
         h.analysis = std::mem::replace(&mut h.analysis, Analysis::Complete)
             .and(Analysis::Partial(vec![why.to_string()]));
     }
@@ -2591,10 +2596,10 @@ fn finish_human(
     {
         gaps.push(crate::snapshot::parse::lost_code_reason(files));
     }
-    if r.json_text.contains("\"variesByBuild\"")
+    if r.json_text.contains("\"undecidedCode\"")
         && let Ok(doc) = serde_json::from_str::<Value>(&r.json_text)
         && let Some(why) = doc
-            .pointer("/payload/variesByBuild")
+            .pointer("/payload/undecidedCode")
             .and_then(Value::as_str)
     {
         gaps.push(why.to_string());
@@ -3373,10 +3378,13 @@ fn render_query_touches_body(
     if let Some(files) = substrate.resolved().events.graph.lost_code.named() {
         payload.insert("parseErrors".into(), files.into());
     }
-    // ENG-1186: nor is what a name means in another build.
-    let routines = &substrate.resolved().workspace.routines;
-    if let Some(why) = crate::program::model::workspace::NamesVary::list_reason(routines) {
-        payload.insert("variesByBuild".into(), why.into());
+    // ENG-1186, ENG-1201: nor is what a name may mean otherwise.
+    let model = substrate.resolved();
+    if let Some(why) = crate::program::model::workspace::NamesVary::list_reason(
+        &model.calls,
+        &model.workspace.routines,
+    ) {
+        payload.insert("undecidedCode".into(), why.into());
     }
     let summary = touches_summary(&payload);
     QueryRunResult {
@@ -3481,7 +3489,7 @@ fn table_keys_line(model: &Model, table_id: &str) -> String {
         // never one of them as the primary key.
         None => {
             let rest: Vec<String> = added.collect();
-            if rest.is_empty() {
+            if rest.is_empty() && t.possible_keys.is_empty() {
                 return String::new();
             }
             (
@@ -3499,8 +3507,39 @@ fn table_keys_line(model: &Model, table_id: &str) -> String {
             line.push_str(&format!(", … +{}", rest.len() - SHOWN));
         }
     }
+    line.push_str(&possible_keys_text(
+        t,
+        &t.possible_keys.iter().collect::<Vec<_>>(),
+    ));
     line.push('\n');
     line
+}
+
+/// The members of a possible key (ENG-1201) as the loaded declarations name them.
+fn possible_key_names(t: &ModelTable, k: &ModelKey) -> Vec<String> {
+    let name = |m: &String| match t.field_of(m) {
+        FieldOf::Own(f) => f.name.clone(),
+        FieldOf::Possible(p) => p[0].field.name.clone(),
+        FieldOf::No => m.clone(),
+    };
+    k.members.iter().map(name).collect()
+}
+
+/// `keys`, some of `t`'s possible keys, as the end of a key line; empty with none.
+fn possible_keys_text(t: &ModelTable, keys: &[&ModelKey]) -> String {
+    if keys.is_empty() {
+        return String::new();
+    }
+    let quoted = |n: &str| format!("\"{}\"", n.replace('"', "\"\""));
+    let one = |k: &&ModelKey| {
+        let names: Vec<String> = possible_key_names(t, k).iter().map(|n| quoted(n)).collect();
+        let by = k.declared_by.as_deref().unwrap_or_default();
+        format!("({}; from tableextension {})", names.join(", "), quoted(by))
+    };
+    format!(
+        "; possible keys, of an extension that may extend another table of the name: {}",
+        keys.iter().map(one).collect::<Vec<_>>().join(", ")
+    )
 }
 
 /// Round 2 G21 (r1 §8.1's target-resolution words): why a record
@@ -6028,15 +6067,16 @@ fn render_query_effects_body(
         })
     });
     if let Some(places) = varies {
-        payload["variesByBuild"] = places.trim_start_matches(": ").into();
+        payload["undecidedCode"] = places.trim_start_matches(": ").into();
     } else if let Some(why) = beyond.as_ref().and_then(|b| {
         use crate::program::model::workspace::NamesVary;
         (b.entry.coverage_reasons.iter()).find_map(|r| NamesVary::of_reason(r))
     }) {
-        // ENG-1186
-        payload["variesByBuild"] = format!(
-            "for a routine here, {}, so another build may run other procedures than the engine read",
-            why.text()
+        // ENG-1186, ENG-1201
+        payload["undecidedCode"] = format!(
+            "for a routine here, {}, so {} than the engine read",
+            why.text_in(&substrate.resolved().calls, None),
+            why.so()
         )
         .into();
     }
@@ -7492,13 +7532,10 @@ fn render_field_touches(
         ));
     }
 
-    // ENG-1186: nor one through a name that means something else in another build.
+    // ENG-1186, ENG-1201: nor one through a name that may mean something else.
     let varies = cov.names_vary.clone();
     if let Some(why) = &varies {
-        reasons.push((
-            json!({"kind": "names-vary-by-build", "why": why}),
-            why.clone(),
-        ));
+        reasons.push((json!({"kind": "names-undecided", "why": why}), why.clone()));
     }
 
     // JSON.
@@ -7684,10 +7721,15 @@ fn render_field_touches(
         payload.insert("parseErrors".into(), files.into());
     }
     if let Some(why) = varies {
-        payload.insert("variesByBuild".into(), why.into());
+        payload.insert("undecidedCode".into(), why.into());
     }
     payload.insert("fieldTouches".into(), Value::Array(site_json));
     payload.insert("declaredKeys".into(), Value::Array(keys_json));
+    if !answer.possible_keys.is_empty() {
+        let one = |k: &&ModelKey| json!({"fields": possible_key_names(table, k), "declaredBy": k.declared_by});
+        let keys = answer.possible_keys.iter().map(one).collect();
+        payload.insert("possibleKeys".into(), Value::Array(keys));
+    }
     payload.insert(
         "declaredReferences".into(),
         super::declared_refs::section_json(&declared, cross_app, scope.is_some()),
@@ -7804,8 +7846,14 @@ fn render_field_touches(
         }
     ));
     // §9.3 (F60): the declared keys first, so the verdict can say "above".
+    let possible_keys = possible_keys_text(table, &answer.possible_keys);
     let keys_line = if answer.declared_keys.is_empty() {
-        "  declared keys holding the field: none\n".to_string()
+        let none = if possible_keys.is_empty() {
+            "none"
+        } else {
+            "none for certain"
+        };
+        format!("  declared keys holding the field: {none}{possible_keys}\n")
     } else {
         let keys: Vec<String> = answer
             .declared_keys
@@ -7825,7 +7873,7 @@ fn render_field_touches(
                 }
             })
             .collect();
-        format!("  declared keys: {}\n", keys.join("; "))
+        format!("  declared keys: {}{possible_keys}\n", keys.join("; "))
     };
     human.push_str(&keys_line);
     // ENG-163 (spec §5.2): the declared references, apart from the code sites,
@@ -8204,6 +8252,8 @@ tableextension 50101 \"Cust Ext\" extends Cust
             expects_temporary: false,
             is_extension_stub: stub,
             extends_table_id: None,
+            possible_fields: vec![],
+            possible_keys: vec![],
         }
     }
 

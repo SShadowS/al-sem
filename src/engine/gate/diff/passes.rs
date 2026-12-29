@@ -324,6 +324,94 @@ pub(super) fn undecided_copies(indexes: &DiffIndexes) -> Option<DiffDiagnostic> 
     })
 }
 
+/// ENG-1201: whether one of these rows is a field or key of an extension that may extend several tables
+/// (`derive_schema`). A table of the app may have the same id, so an id can have rows of both. An older
+/// snapshot marks none.
+fn open_base(rows: &[&CborValue]) -> bool {
+    rows.iter().any(|r| get_array(r, "mayExtend").is_some())
+}
+
+/// The rows of tables that aren't compared: an extension has the field or key on both sides, and only one
+/// side leaves its table open, so only the other can have it on the table. A row doesn't say whether it is
+/// the extension's or a field of the table itself with that number.
+fn uncompared(indexes: &DiffIndexes) -> BTreeSet<String> {
+    let (old, new) = (
+        &indexes.old_schema_by_subject,
+        &indexes.new_schema_by_subject,
+    );
+    let mut out = BTreeSet::new();
+    for (open, certain, is_old) in [(old, new, true), (new, old, false)] {
+        for (id, rows) in open {
+            let Some((extension, part)) = id.split_once('#') else {
+                continue;
+            };
+            if certain.get(id).is_none_or(|rows| open_base(rows)) {
+                continue;
+            }
+            let part = match part.strip_prefix('K') {
+                Some(index) => format!("Kext/{}/{index}", extension.replacen(":Table:", "/", 1)),
+                None => part.to_string(),
+            };
+            for table in (rows.iter()).flat_map(|r| get_array(r, "mayExtend").unwrap_or_default()) {
+                if let CborValue::Text(table) = table {
+                    let old_id = is_old.then(|| indexes.normalize_old(table));
+                    out.insert(format!("{}#{part}", old_id.as_ref().unwrap_or(table)));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Whether the rows of an extension's key can't be compared: it names a field of the extended table, and
+/// only one side knows which table that is.
+fn hides_key(old: &[&CborValue], new: &[&CborValue]) -> bool {
+    let names = |rows: &[&CborValue]| {
+        (rows.first())
+            .is_some_and(|r| matches!(r, CborValue::Map(m) if m.contains_key("namesBaseField")))
+    };
+    (names(old) || names(new)) && open_base(old) != open_base(new)
+}
+
+/// The kind of [`undecided_bases`]' note.
+pub(crate) const EXTENSION_BASE_UNDECIDED: &str = "extension-base-undecided";
+
+/// One note for the whole diff that names the extensions whose table a side leaves open ([`open_base`]).
+pub(super) fn undecided_bases(indexes: &DiffIndexes) -> Option<DiffDiagnostic> {
+    let sides = [
+        &indexes.old_schema_by_subject,
+        &indexes.new_schema_by_subject,
+    ];
+    let open = (sides.into_iter().flatten()).filter(|(_, rows)| open_base(rows));
+    let all: BTreeSet<&str> = open.filter_map(|(id, _)| id.split('#').next()).collect();
+    if all.is_empty() {
+        return None;
+    }
+    let names: Vec<CborValue> = (all.iter())
+        .map(|id| id.replacen(":Table:", ":TableExtension:", 1))
+        .map(|id| CborValue::Text(indexes.display_for(&id)))
+        .collect();
+    let kind = EXTENSION_BASE_UNDECIDED;
+    Some(DiffDiagnostic {
+        kind: kind.into(),
+        fields: vec![
+            ("kind".into(), CborValue::Text(kind.into())),
+            ("count".into(), CborValue::Int(names.len() as i64)),
+            (
+                "message".into(),
+                CborValue::Text(
+                    "It isn't known which table these table extensions extend, in one of the snapshots or in \
+                     both. When only one side leaves it open, their fields and keys are compared at the \
+                     extension, not at the tables. Not compared then: a field of such a table that has the number of an \
+                     extension's field, and an extension's key that names a field of the table."
+                        .into(),
+                ),
+            ),
+            ("objects".into(), CborValue::Array(names)),
+        ],
+    })
+}
+
 /// The kind of [`take_not_comparable`]'s note.
 pub(crate) const OBJECTS_NOT_COMPARABLE: &str = "objects-not-comparable";
 
@@ -642,9 +730,12 @@ fn schema_severity(kind: DiffKind) -> Severity {
 
 pub fn diff_schema(indexes: &DiffIndexes) -> Vec<DiffFinding> {
     let mut out: Vec<DiffFinding> = Vec::new();
+    let uncompared = uncompared(indexes);
+    // A key of a later `#if` copy ends in `/alt<n>` on the table.
+    let compared = |id: &str| !uncompared.contains(id.split("/alt").next().unwrap_or(id));
 
     for (stable_id, old_facts) in &indexes.old_schema_by_subject {
-        let Some(old_fact) = old_facts.first() else {
+        let Some(old_fact) = old_facts.first().filter(|_| compared(stable_id)) else {
             continue;
         };
         let new_fact = indexes
@@ -743,7 +834,13 @@ pub fn diff_schema(indexes: &DiffIndexes) -> Vec<DiffFinding> {
                     ));
                 }
             }
-        } else if (old_kind == "enum-value" || old_kind == "key") && old_fp != new_fp {
+        } else if (old_kind == "enum-value" || old_kind == "key")
+            && old_fp != new_fp
+            && !hides_key(
+                old_facts,
+                (indexes.new_schema_by_subject.get(stable_id)).map_or(&[], Vec::as_slice),
+            )
+        {
             // A key's shape is its field set (`derive_schema`).
             let kind = if old_kind == "key" {
                 DiffKind::TableKeyFieldsChanged
@@ -772,7 +869,7 @@ pub fn diff_schema(indexes: &DiffIndexes) -> Vec<DiffFinding> {
         if indexes.old_schema_by_subject.contains_key(stable_id) {
             continue;
         }
-        let Some(new_fact) = new_facts.first() else {
+        let Some(new_fact) = new_facts.first().filter(|_| compared(stable_id)) else {
             continue;
         };
         let new_kind = get_str(new_fact, "kind").unwrap_or("");

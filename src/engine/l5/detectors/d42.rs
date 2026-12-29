@@ -29,7 +29,7 @@ use crate::engine::l5::finding::{Evidence, EvidenceStep, Finding, FixOption, id_
 use crate::engine::l5::registry::{DetectorError, DetectorOutput, DetectorStats};
 use crate::program::body::features::PAnchor;
 use crate::program::model::calls::CallTarget;
-use crate::program::model::workspace::{Model, ModelRecordOperation};
+use crate::program::model::workspace::{FieldOf, Model, ModelField, ModelRecordOperation};
 use crate::program::resolve::member_catalog::{MemberCatalogKind, member_builtin};
 
 pub(crate) const DETECTOR: &str = "d42-cross-call-wrong-setloadfields";
@@ -213,12 +213,24 @@ pub fn detect_d42(
                 // `P.RecordId`, `P.ReadIsolation`, `P.Count`: a platform member read without
                 // parentheses, not a field. The table is asked first: a field may have that
                 // name. A name neither knows stays (a field of an extension not loaded).
-                let platform_member = |name: &str| {
-                    table.is_some_and(|t| {
-                        !t.fields
-                            .iter()
-                            .any(|f| normalize_load_field_arg(&f.name) == name)
-                    }) && member_builtin(MemberCatalogKind::Record, name)
+                let builtin = |name: &str| member_builtin(MemberCatalogKind::Record, name);
+                let not_loaded_by_name = |name: &str| {
+                    let is_it = |f: &ModelField| normalize_load_field_arg(&f.name) == name;
+                    table.is_some_and(|t| match t.find_field(is_it) {
+                        FieldOf::Own(_) => false,
+                        // ENG-1201: in doubt no finding: any of them may be a call or a FlowField.
+                        FieldOf::Possible(p) => {
+                            builtin(name)
+                                || p.iter().any(|p| {
+                                    p.or_procedure
+                                        || matches!(
+                                            p.field.field_class.as_str(),
+                                            "FlowField" | "FlowFilter"
+                                        )
+                                })
+                        }
+                        FieldOf::No => builtin(name),
+                    })
                 };
                 let excluded_fields = table
                     .map(|t| {
@@ -231,7 +243,7 @@ pub fn detect_d42(
                     .into_iter()
                     .filter(|f| {
                         let name = normalize_load_field_arg(f);
-                        !excluded_fields.contains(&name) && !platform_member(&name)
+                        !excluded_fields.contains(&name) && !not_loaded_by_name(&name)
                     })
                     .collect();
                 if rf.is_empty() {

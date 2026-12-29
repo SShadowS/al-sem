@@ -39,7 +39,7 @@
 //!    implementing this module; the audit doc's §4 item 2.1 now records it
 //!    too, see below**
 //! 3. `declared_id`
-//! 4. `extends_target` + `extends_some_builds` + `extends_namespace`
+//! 4. `extends_target` + `extends_some_builds` + `namespaces` (which object of the name it is)
 //! 5. `implements` (document order, as extracted)
 //! 6. `source_table` + `source_table_temporary`
 //! 7. `table_no`
@@ -244,7 +244,14 @@ pub fn def_surface_fingerprint(pf: &ParsedFile) -> DefSurface {
         write_opt_i64(h, obj.declared_id); // 3
         write_opt_str(h, &obj.extends_target); // 4
         write_list(h, &obj.extends_some_builds, |h, b| write_str(h, b)); // 4 (cont'd)
-        write_opt_str(h, &obj.extends_namespace); // 4 (cont'd)
+        write_bool(h, obj.namespaces.is_some()); // 4 (cont'd)
+        if let Some(n) = &obj.namespaces {
+            write_opt_str(h, &n.own);
+            write_opt_str(h, &n.with_the_file);
+            write_opt_str(h, &n.extends);
+            write_list(h, &n.other_names, |h, o| write_str(h, o));
+            write_bool(h, n.seen_in_some_builds);
+        }
         write_list(h, &obj.implements, write_iface_ref); // 5
         write_opt_object_ref(h, &obj.source_table); // 6
         write_bool(h, obj.source_table_temporary); // 6 (cont'd)
@@ -655,6 +662,15 @@ mod tests {
         let y = x.replace("#if X", "#if Y");
         assert_eq!(x.len(), y.len(), "precondition: same byte offsets");
         assert_ne!(fp(x), fp(&y));
+    }
+
+    /// ENG-1285: the namespace line inside the `#if` that holds the whole file, by which an extension in
+    /// ANOTHER file may have one base, takes rung 2.
+    /// Break: without `with_the_file` the two fingerprints are equal.
+    #[test]
+    fn the_namespace_of_a_wrapped_file_changes_fingerprint() {
+        let a = "#if X\nnamespace A;\ntable 50100 T { }\n#endif\n";
+        assert_ne!(fp(a), fp(&a.replace("namespace A;", "namespace B;")));
     }
 
     /// ENG-1178: the access word of one `#if` arm alone, which calls in OTHER files read, takes

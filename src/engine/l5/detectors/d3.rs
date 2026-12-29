@@ -27,7 +27,7 @@ use crate::engine::l5::detectors::{
 use crate::engine::l5::finding::{Evidence, EvidenceStep, Finding, FixOption};
 use crate::engine::l5::registry::{DetectorError, DetectorOutput, DetectorStats};
 use crate::program::body::features::{PAnchor, PCallSite, PCallee};
-use crate::program::model::workspace::{Model, ModelRecordOperation, ModelRoutine};
+use crate::program::model::workspace::{FieldOf, Model, ModelRecordOperation, ModelRoutine};
 
 pub(crate) const DETECTOR: &str = "d3-missing-setloadfields";
 
@@ -247,10 +247,12 @@ pub fn detect_d3(resolved: &Model, ctx: &DetectorContext) -> Result<DetectorOutp
             ) {
                 continue;
             }
-            // fieldNameById: id → lowercased name.
+            // fieldNameById: id → lowercased name. ENG-1201: with the possible fields; the summary's ids
+            // leave out each that may be a call.
             let field_name_by_id: HashMap<&str, String> = table
                 .fields
                 .iter()
+                .chain(table.possible_fields.iter().map(|p| &p.field))
                 .map(|f| (f.id.as_str(), normalize_load_field_arg(&f.name)))
                 .collect();
 
@@ -266,6 +268,7 @@ pub fn detect_d3(resolved: &Model, ctx: &DetectorContext) -> Result<DetectorOutp
             let flowfield_names: HashSet<String> = table
                 .fields
                 .iter()
+                .chain(table.possible_fields.iter().map(|p| &p.field))
                 .filter(|f| f.field_class == "FlowField")
                 .map(|f| normalize_load_field_arg(&f.name))
                 .collect();
@@ -276,14 +279,10 @@ pub fn detect_d3(resolved: &Model, ctx: &DetectorContext) -> Result<DetectorOutp
             // A member that is not a field of the (resolved) table is a method
             // called without parentheses (`Field.Count`), not a field read. With
             // no fields known, keep every name (suppression-direction: keep firing).
-            let table_field_names: HashSet<String> = table
-                .fields
-                .iter()
-                .map(|f| normalize_load_field_arg(&f.name))
-                .collect();
-            let is_table_field = |name_lc: &str| {
-                table_field_names.is_empty()
-                    || table_field_names.contains(&normalize_load_field_arg(name_lc))
+            let is_table_field = |name_lc: &str| match table.field_of(name_lc) {
+                FieldOf::Own(_) => true,
+                FieldOf::Possible(p) => !p.iter().any(|p| p.or_procedure),
+                FieldOf::No => table.fields.is_empty(),
             };
 
             let retrieval_anchor = &state.retrieval_op.source_anchor;

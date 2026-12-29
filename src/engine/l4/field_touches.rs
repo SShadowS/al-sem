@@ -59,7 +59,8 @@ use crate::program::body::features::{FieldAccessKind, PAnchor, PCallSite, PCalle
 use crate::program::body::record_op::{FieldArgs, FieldUse, field_method};
 use crate::program::model::role::Role;
 use crate::program::model::workspace::{
-    Model, ModelField, ModelRecordVariable, ModelRoutine, ModelTable, table_by_id_preferring_real,
+    FieldOf, Model, ModelField, ModelKey, ModelRecordVariable, ModelRoutine, ModelTable,
+    table_by_id_preferring_real,
 };
 
 /// A field name as the body walk records it, compared the AL way:
@@ -173,7 +174,7 @@ pub struct Coverage {
     /// `FieldIndex(n)` sites (the n-th field; never matched).
     pub field_index_sites: usize,
     /// ENG-1186: why a use of the field in some routine may not be listed
-    /// (`NamesVary::list_reason`).
+    /// (`NamesVary::list_reason`); ENG-1201: that the field may be another table's.
     pub names_vary: Option<String>,
 }
 
@@ -185,6 +186,8 @@ pub struct FieldAnswer<'m> {
     pub sites: Vec<FieldSite<'m>>,
     /// The table's keys that contain the field (declaration, `declared-key`).
     pub declared_keys: Vec<usize>,
+    /// ENG-1201: those of the table's possible keys that name it.
+    pub possible_keys: Vec<&'m ModelKey>,
     pub coverage: Coverage,
 }
 
@@ -294,11 +297,20 @@ pub fn resolve_field<'m>(
         .then(|| sel.parse().ok())
         .flatten();
     let key = field_key(sel);
-    let hits: Vec<&ModelField> = table
-        .fields
-        .iter()
-        .filter(|f| number.is_some_and(|n| f.field_number == n) || field_key(&f.name) == key)
-        .collect();
+    let is_it =
+        |f: &ModelField| number.is_some_and(|n| f.field_number == n) || field_key(&f.name) == key;
+    let hits: Vec<&ModelField> = match table.find_field(is_it) {
+        // Every one of the table's own: two make the selector ambiguous.
+        FieldOf::Own(_) => table.fields.iter().filter(|f| is_it(f)).collect(),
+        // Two of one name are one here: the answer goes by the name, and says that the field may
+        // belong to another table ([`Coverage::names_vary`]).
+        FieldOf::Possible(p) => {
+            let mut p: Vec<&ModelField> = p.iter().map(|p| &p.field).collect();
+            p.dedup_by_key(|f| field_key(&f.name));
+            p
+        }
+        FieldOf::No => Vec::new(),
+    };
     match hits.as_slice() {
         [one] => Ok(one),
         many => Err(many
@@ -470,17 +482,50 @@ pub fn field_touches<'m>(
     }
     let fkey = field_key(&field.name);
     let names_f = |text: &str| field_key(text) == fkey;
+    // ENG-1201: several extensions that may extend the table may give the name to different numbers.
+    let same_name: Vec<&ModelField> = match table.field_of(&field.name) {
+        // Not one whose number is a field of the table itself in every build.
+        FieldOf::Possible(p) => (p.iter().map(|p| &p.field))
+            .filter(|p| {
+                !(table.fields.iter()).any(|f| f.field_number == p.field_number && !f.conditional)
+            })
+            .collect(),
+        FieldOf::Own(_) | FieldOf::No => vec![field],
+    };
+    let is_number = |n: i64| same_name.iter().any(|f| f.field_number == n);
     let has_number = |table_id: &str| {
-        tables.get(table_id).is_some_and(|t| {
-            t.fields
-                .iter()
-                .any(|f| f.field_number == field.field_number)
-        })
+        tables
+            .get(table_id)
+            .is_some_and(|t| match t.find_field(|f| is_number(f.field_number)) {
+                FieldOf::Own(_) | FieldOf::Possible(_) => true,
+                FieldOf::No => false,
+            })
     };
     let read = model.workspace.routines.iter().enumerate();
     let read = read.filter(|(ix, _)| in_scope(*ix)).map(|(_, r)| r);
+    // ENG-1201: a field that the table may have only.
+    let may_belong = (table.possible_fields.iter())
+        .filter(|p| names_f(&p.field.name))
+        .filter_map(|p| (model.calls).shared_bases_text(Some(&p.field.declaring_object_id)))
+        .map(|bases| format!("the field may belong to another table: {bases}"));
+    let may_belong = may_belong.filter(|_| !table.fields.iter().any(|f| names_f(&f.name)));
+    let varies = crate::program::model::workspace::NamesVary::list_reason(&model.calls, read);
+    // The answer shows one declaration's facts.
+    let others: Vec<String> = (same_name.iter())
+        .filter(|f| f.declaring_object_id != field.declaring_object_id)
+        .map(|f| format!("{} {} ({})", f.field_number, f.data_type, f.field_class))
+        .collect();
+    let others = (!others.is_empty()).then(|| {
+        format!(
+            "another extension declares a field of the name too, as {}; the number, type, class and \
+             captions shown are those of field {}",
+            others.join(" and "),
+            field.field_number
+        )
+    });
+    let why: Vec<String> = may_belong.chain(others).chain(varies).collect();
     let mut coverage = Coverage {
-        names_vary: crate::program::model::workspace::NamesVary::list_reason(read),
+        names_vary: (!why.is_empty()).then(|| why.join("; ")),
         ..Coverage::default()
     };
     let mut sites: Vec<FieldSite<'m>> = Vec::new();
@@ -673,7 +718,7 @@ pub fn field_touches<'m>(
                             coverage.by_number_not_literal += 1;
                             continue;
                         };
-                        if n != field.field_number {
+                        if !is_number(n) {
                             continue;
                         }
                         let decided = ref_tables
@@ -747,6 +792,9 @@ pub fn field_touches<'m>(
         field,
         sites,
         declared_keys,
+        possible_keys: (table.possible_keys.iter())
+            .filter(|k| k.members.iter().any(|m| names_f(m)))
+            .collect(),
         coverage,
     }
 }

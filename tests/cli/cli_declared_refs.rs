@@ -4480,7 +4480,9 @@ fn review_r13_probes() {
 ///   page by number: all five references are matches, and either name
 ///   selects the table.
 /// - `n2.al`: a table extension of the renamed table: the global's column
-///   is `host-field-differs-by-arm` (it answered right before r14 too).
+///   is a candidate (it answered right before r14 too). Since ENG-1201 its
+///   reason is the base: a table with another name in another build isn't
+///   surely the extension's.
 /// - `x2.al`: two different extensions in `#if`/`#else` sharing a field
 ///   number: both asks of the column `Other.HasValue` are candidates.
 #[test]
@@ -4505,7 +4507,8 @@ fn review_r14_probes() {
     }
     let d = r12_ws(&[("n2.al", R14_N2)]);
     let p = touches(d.path(), "N Glob", "HasValue", &[]);
-    assert_eq!(by_holder(&p), [hc("C1")], "{p}");
+    let base = "extension-base-not-decided".to_string();
+    assert_eq!(by_holder(&p), [("C1".to_string(), base)], "{p}");
     let d = r12_ws(&[("x2.al", R14_X2)]);
     let p = touches(d.path(), "Y Glob", "HasValue", &[]);
     assert_eq!(by_holder(&p), [hc("C1")], "{p}");

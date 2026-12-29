@@ -2056,7 +2056,7 @@ page 50108 "S6" { SourceTable = "T5"; }
 /// al-sem can place when the base depends on the build. And two answers that nothing but the mark
 /// holds open: a body whose only call is `if Foo then`, and an event with a platform method's name.
 ///
-/// DISCRIMINATION, one at a time: without `variesByBuild` in `touches`' table answer, without
+/// DISCRIMINATION, one at a time: without `undecidedCode` in `touches`' table answer, without
 /// `Coverage::names_vary`, without `NamesVary` in `query effects`' count, and without `names_vary` in
 /// `undecided_calls.rs`, its own row fails.
 #[test]
@@ -2168,7 +2168,7 @@ codeunit 50108 "Tests"
         let hidden = "\"byChannel\":{\"expressionCaller\":1}";
         // One that no such caller may call says nothing of it.
         let other = ["impact", ws, "--routine", "C::Insert1", "--format", "json"];
-        let quiet = !alsem(&other).to_string().contains("variesByBuild");
+        let quiet = !alsem(&other).to_string().contains("undecidedCode");
         let impact_open = impact.to_string().contains(hidden) && header(&impact) && quiet;
         let tests = foo(&["tests", ws]);
         let tests_open = tests.to_string().contains("\"expression-caller\"")

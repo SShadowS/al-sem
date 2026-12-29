@@ -1860,6 +1860,8 @@ pub struct DigestEffects {
     /// The files the parser lost code in, to name beside a `source-lost`
     /// coverage reason (`LostCode::named`).
     pub lost_code: Option<Arc<str>>,
+    /// ENG-1201: `ResolvedCalls::shared_bases_text`.
+    pub shared_bases: Option<String>,
 }
 
 /// A root's unresolved cone: its items and the traversal block (depth,
@@ -2639,6 +2641,7 @@ impl<'t> FinishCx<'t> {
                 slice: None,
                 background_starts: Arc::clone(&self.background_starts),
                 lost_code: self.model.events.graph.lost_code.named().map(Into::into),
+                shared_bases: self.model.calls.shared_bases_text(None),
             })
             .collect()
     }
@@ -4095,10 +4098,10 @@ pub fn run_digest_query_full_from_entries(
         for r in &mut cov_reasons {
             if let Some(why) = NamesVary::of_reason(r) {
                 *r = format!(
-                    "{}: for a routine here, {}, so another build may run other procedures than \
-                     the engine read",
+                    "{}: for a routine here, {}, so {} than the engine read",
                     why.kind(),
-                    why.text()
+                    why.text_with(effects.shared_bases.as_deref()),
+                    why.so()
                 );
             }
         }

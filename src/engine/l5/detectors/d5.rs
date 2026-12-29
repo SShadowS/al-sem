@@ -29,10 +29,11 @@ use crate::program::body::loop_row_work::{
 };
 use crate::program::model::calls::CallEdge;
 use crate::program::model::taxonomy::Resolution;
-use crate::program::model::workspace::{Model, ModelRoutine};
 use crate::program::model::workspace::{
-    ModelField, ModelRecordOperation, ModelRecordVariable, ModelTable, table_by_id_preferring_real,
+    FieldOf, ModelField, ModelRecordOperation, ModelRecordVariable, ModelTable,
+    table_by_id_preferring_real,
 };
+use crate::program::model::workspace::{Model, ModelRoutine};
 use al_syntax::IdentifierFoldExt;
 
 pub(crate) const DETECTOR: &str = "d5-set-based-opportunity";
@@ -358,9 +359,16 @@ impl<'m> JudgeCx<'m> {
 
     /// The field `name_lc` of the table; where its declarations differ, the one d5 refuses.
     fn field(&self, table_id: &str, name_lc: &str) -> Option<&'m ModelField> {
+        let is_it = |f: &ModelField| f.name.fold_identifier() == name_lc;
         self.declarations(table_id)
-            .flat_map(|t| &t.fields)
-            .filter(|f| f.name.fold_identifier() == name_lc)
+            .flat_map(|t| match t.find_field(is_it) {
+                // Each one: two `#if` arms of the table may both declare the name.
+                FieldOf::Own(_) => t.fields.iter().filter(|f| is_it(f)).collect(),
+                // ENG-1201: in doubt no finding: it may be a call.
+                FieldOf::Possible(p) if p.iter().any(|p| p.or_procedure) => Vec::new(),
+                FieldOf::Possible(p) => p.iter().map(|p| &p.field).collect(),
+                FieldOf::No => Vec::new(),
+            })
             .max_by_key(|f| !is_stored(f) || f.is_blob_like)
     }
 }
@@ -556,7 +564,8 @@ fn judge(
     }
     if cx
         .declarations(&table.id)
-        .flat_map(|t| &t.keys)
+        // ENG-1201: in doubt no advice, so a key that the table may have counts.
+        .flat_map(|t| t.keys.iter().chain(&t.possible_keys))
         .any(|k| k.members.iter().filter(|m| is_written(m)).count() > 1)
     {
         return Err("shared-key");

@@ -26,7 +26,8 @@
 use serde_json::Value;
 
 /// The schema version of the default document. 5.1.0: 3.14.0's `conditional` (ENG-762).
-/// 5.2.0: 3.16.0's `variesByBuild` (ENG-78). 5.3.0: 3.17.0's `possibleCallers` (ENG-1243).
+/// 5.2.0: 3.16.0's `undecidedCode` (ENG-78). 5.3.0: 3.17.0's `possibleCallers` (ENG-1243) and
+/// `possibleKeys` (ENG-1201).
 pub const VERSION: &str = "5.3.0";
 
 /// The 4.x keys that become their §8.1 names in 5.0.0 (G43).

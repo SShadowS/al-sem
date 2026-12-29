@@ -744,7 +744,10 @@ fn ingest_abi_objects(
             extends_target: abi_obj.extends_target_name.as_deref().map(SharedStr::from),
             // A package is one build.
             extends_some_builds: vec![],
-            extends_namespace: None,
+            namespaces: Some(Box::new(crate::program::node_extract::ObjectNamespaces {
+                own: abi_obj.namespace.as_deref().map(SharedStr::from),
+                ..Default::default()
+            })),
             // ENG-152: a bare symbol reference is the package's own interface
             // (alc writes another app's `#<guid>#`), so every reference read here
             // knows its app.

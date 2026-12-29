@@ -425,9 +425,7 @@ fn editable_at_runtime(graph: &ProgramGraph) -> (HashSet<ObjectNodeId>, bool) {
     let base_page = |o: &ObjectNode| -> Option<ObjectNodeId> {
         match o.id.kind {
             ObjectKind::Page => Some(o.id.clone()),
-            ObjectKind::PageExtension => graph
-                .resolve_object(o.id.app, ObjectKind::Page, o.extends_target.as_deref()?)
-                .map(|b| b.id.clone()),
+            ObjectKind::PageExtension => graph.base_of(o).map(|b| b.id.clone()),
             _ => None,
         }
     };

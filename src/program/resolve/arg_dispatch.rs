@@ -125,7 +125,7 @@ use crate::program::resolve::receiver::{
     infer_implicit_rec, object_by_id, parsed_type_to_receiver, unquote_identifier,
 };
 use crate::program::resolve::resolver::{
-    extension_app_seen, may_be_absent, object_access_visible_from, resolve_bare_in_routine,
+    Seen, extension_app_seen, may_be_absent, object_access_visible_from, resolve_bare_in_routine,
     resolve_member_with_args, result_varies_by_build, routine_node_for_type_query,
     same_result_in_every_build,
 };
@@ -886,10 +886,12 @@ fn source_table_takes_name(
     };
     // ENG-631: AL goes past a field the page cannot see. alc is not asked about another app's
     // `Internal` field that this app may see (`internalsVisibleTo`).
-    if field.access.is_some()
-        && !object_access_visible_from(&owner, field.access, from, graph, index)
-    {
-        return None;
+    if field.access.is_some() {
+        match object_access_visible_from(&owner, field.access, from, graph, index) {
+            Seen::No => return None,
+            Seen::NotKnown => return Some(false),
+            Seen::Yes => {}
+        }
     }
     let access_known = match field.access {
         Some(Access::Internal) => owner.app == from.app,
@@ -4404,7 +4406,7 @@ mod tests {
             declared_id: Some(18),
             extends_target: None,
             extends_some_builds: vec![],
-            extends_namespace: None,
+            namespaces: None,
             implements: vec![],
             interface_bases: vec![],
             tier: TrustTier::Workspace,
@@ -4446,7 +4448,7 @@ mod tests {
             declared_id: Some(999),
             extends_target: None,
             extends_some_builds: vec![],
-            extends_namespace: None,
+            namespaces: None,
             implements: vec![],
             interface_bases: vec![],
             tier: TrustTier::Workspace,
@@ -5189,7 +5191,7 @@ codeunit 50100 "C"
                 declared_id: Some(50700),
                 extends_target: None,
                 extends_some_builds: vec![],
-                extends_namespace: None,
+                namespaces: None,
                 implements: vec![],
                 interface_bases: vec![],
                 tier: TrustTier::Workspace,
@@ -5219,7 +5221,7 @@ codeunit 50100 "C"
                 declared_id: Some(60700),
                 extends_target: None,
                 extends_some_builds: vec![],
-                extends_namespace: None,
+                namespaces: None,
                 implements: vec![],
                 interface_bases: vec![],
                 tier: TrustTier::SymbolOnly,
@@ -5398,7 +5400,7 @@ codeunit 50700 "Caller"
             declared_id: Some(table_id),
             extends_target: None,
             extends_some_builds: vec![],
-            extends_namespace: None,
+            namespaces: None,
             implements: vec![],
             interface_bases: vec![],
             tier: TrustTier::SymbolOnly,
@@ -5452,7 +5454,7 @@ codeunit 50700 "Caller"
                 declared_id: Some(*table_id),
                 extends_target: None,
                 extends_some_builds: vec![],
-                extends_namespace: None,
+                namespaces: None,
                 implements: vec![],
                 interface_bases: vec![],
                 tier: TrustTier::SymbolOnly,
@@ -5543,7 +5545,7 @@ codeunit 50700 "Caller"
             declared_id: None,
             extends_target: None,
             extends_some_builds: vec![],
-            extends_namespace: None,
+            namespaces: None,
             implements: vec![],
             interface_bases: vec![],
             tier: TrustTier::SymbolOnly,

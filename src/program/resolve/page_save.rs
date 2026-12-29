@@ -26,13 +26,13 @@ use crate::fxhash::FxHashMap;
 use crate::program::body::node_util::strip_quotes;
 use crate::program::model::workspace::SYSTEM_FIELDS;
 use crate::program::node::ObjectNodeId;
-use crate::program::node_extract::{ObjectNode, ObjectRef};
+use crate::program::node_extract::ObjectNode;
 use crate::program::resolve::closed_enum::unparen;
 use crate::program::resolve::edge::{Condition, Route, RouteTarget};
-use crate::program::resolve::index::ObjectRefResolution;
 use crate::program::resolve::reads::{GraphReads, IndexReads, SurfaceReads};
 use crate::program::resolve::receiver::{
-    ImplicitRec, RecSource, extension_base_object, implicit_rec_of,
+    ImplicitRec, RecSource, extension_base_object, implicit_rec_of, possible_bases,
+    possible_own_tables,
 };
 use crate::snapshot::TrustTier;
 
@@ -348,7 +348,7 @@ impl PageSave {
             Change::No | Change::Touched => None,
             Change::Yes => Some(Self::runs(cx, table, surface)),
             Change::Unsure(by) | Change::Key(by) => {
-                // ENG-1186: which page it is depends on the build. What may run here has this caller.
+                // ENG-1186, ENG-1201: which page it is is not known. What may run here has this caller.
                 let (runs, mut events) = if cx.node.base_varies() {
                     Self::runs(cx, None, surface)
                 } else {
@@ -382,25 +382,8 @@ impl PageSave {
         let mut page_events = Vec::new();
         let varies = cx.node.base_varies();
         let (pages, tables): (Vec<&ObjectNode>, Vec<ObjectNodeId>) = if varies {
-            let find = |kind, from: &ObjectNode, name: &ObjectRef| match (cx.index)
-                .resolve_object_ref(cx.graph, from.id.clone(), kind, name)
-            {
-                ObjectRefResolution::Unique(id) => Some(id),
-                _ => None,
-            };
-            let pages: Vec<&ObjectNode> = (cx.node.bases())
-                .filter_map(|base| {
-                    let name = ObjectRef::Name {
-                        raw: base.to_string(),
-                        normalized_lc: base.fold_identifier(),
-                    };
-                    cx.graph
-                        .object_first(&find(ObjectKind::Page, cx.node, &name)?)
-                })
-                .collect();
-            let tables = (pages.iter())
-                .filter_map(|p| find(ObjectKind::Table, p, p.source_table.as_ref()?))
-                .collect();
+            let pages = possible_bases(cx.node, cx.graph, cx.index);
+            let tables = possible_own_tables(cx.node, cx.graph, cx.index);
             out.code_not_loaded = true;
             (pages, tables)
         } else {
@@ -421,6 +404,12 @@ impl PageSave {
                 out.code_not_loaded |= o.tier == TrustTier::SymbolOnly || o.parse_incomplete;
                 for r in cx.index.routines_in_object(cx.graph, id, "onmodifyrecord") {
                     if cx.graph.routine(r).is_none_or(|r| r.is_trigger) {
+                        // ENG-1201: no build surely has it on this page. An undecided save (`varies`)
+                        // says that of all it runs.
+                        if o.base_name_is_shared() && !varies {
+                            out.code_not_loaded = true;
+                            continue;
+                        }
                         let mut route = make_routine_route(r, o.tier, surface, cx.graph);
                         if some_builds || varies {
                             route.conditions.push(Condition::SomeBuilds);
