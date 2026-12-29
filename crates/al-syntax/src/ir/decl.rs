@@ -68,6 +68,9 @@ pub struct ObjectDecl {
     /// `namespace` line sits in an `#if` arm, so a build may have another
     /// (Fable r11).
     pub namespace: Option<String>,
+    /// ENG-1285: where [`Self::namespace`] isn't known because one `#if` holds the whole file, the
+    /// namespace in the builds that have the file.
+    pub namespace_with_the_file: Option<String>,
     /// ENG-163: the namespaces the file imports (`using A.B;`) in every build,
     /// in order. alc ignores them in a file that declares no namespace
     /// (AL0789).
@@ -1101,6 +1104,7 @@ impl ObjectDecl {
             extends_namespace: _,
             extends_namespace_in_some_builds: _,
             namespace: _,
+            namespace_with_the_file: _,
             using_namespaces,
             using_namespaces_in_arms,
             implicit_with_off: _,

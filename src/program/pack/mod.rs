@@ -124,7 +124,7 @@ use crate::program::resolve::decl_surface::RoutineMeta;
 /// kind index.
 /// 45: `RoutineNode::returns_vary` (ENG-1243, `#if` copies that return different types).
 /// 46: `ObjectNode::namespaces` in place of `extends_namespace` (ENG-1201: what says whether an object
-/// is surely the base of an extension).
+/// is surely the base of an extension; ENG-1285: also the namespace inside the `#if` that holds a file).
 pub const PACK_SCHEMA: u32 = 46;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -617,7 +617,7 @@ mod tests {
             // `d1972cde…`; 27, ENG-593: `2147d6ee…`; 26, ENG-163: `58fdbe1a…`; 25, ENG-167:
             // `5b5f4a8f…`; 24, ENG-152: `207dea50…`; 23, ENG-142: `d2491f2d…`; 22, GRM-05:
             // `0c347209…`).
-            "84b426df5b8d704a0c74ef1b0555da46c26d0fcd62f51cfa964693a7f6e662d0",
+            "ca8b574210f3ffdf0c9cfccb8c538ff21db146bc2f04faac8445d956b8d93f58",
             "the pack's serialized form changed: bump PACK_SCHEMA and re-pin"
         );
     }

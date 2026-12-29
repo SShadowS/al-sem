@@ -596,6 +596,8 @@ struct Named {
     name: SharedStr,
     /// `None`: not known.
     namespace: Option<SharedStr>,
+    /// [`ObjectNamespaces::with_the_file`].
+    with_the_file: Option<SharedStr>,
     /// Every build declares it `ObsoleteState = Moved` or `Removed`.
     gone: bool,
     /// `Access = Internal`.
@@ -658,6 +660,9 @@ fn mark_shared_bases(
                 // A file with errors may have lost its `namespace` line.
                 namespace: facts
                     .map_or(Some("".into()), |n| n.own.clone())
+                    .filter(|_| !o.parse_incomplete),
+                with_the_file: facts
+                    .and_then(|n| n.with_the_file.clone())
                     .filter(|_| !o.parse_incomplete),
                 gone: o.obsolete_gone && !varies,
                 internal: (o.internal || o.symbol_internal) && !varies,
@@ -738,9 +743,10 @@ fn surely_live(direct: &[AppRef], app: AppRef, all: &[Named]) -> bool {
         return false;
     };
     let near = one.id.app == app || (direct.contains(&one.id.app) && !one.internal);
+    // A build without the gone object has the live one alone.
     let same_place = |n: &Named| {
-        (n.namespace.as_ref().zip(one.namespace.as_ref()))
-            .is_some_and(|(a, b)| a.eq_fold_identifier(b))
+        let stood = n.namespace.as_ref().or(n.with_the_file.as_ref());
+        (stood.zip(one.namespace.as_ref())).is_some_and(|(a, b)| a.eq_fold_identifier(b))
     };
     near && one.known && one.always && all.iter().all(|n| !n.renamed && same_place(n))
 }
@@ -1307,6 +1313,8 @@ fn dedup_objects(objects: &mut Vec<ObjectNode>) {
             let a = kept.namespaces.get_or_insert_with(global);
             a.seen_in_some_builds |= varies || b.seen_in_some_builds;
             a.own = a.own.take().filter(|own| b.own.as_ref() == Some(own));
+            a.with_the_file =
+                (a.with_the_file.take()).filter(|n| b.with_the_file.as_ref() == Some(n));
             a.extends = a.extends.take().or(b.extends);
             a.other_names.extend(other_names);
         }
@@ -3934,6 +3942,14 @@ codeunit 50110 "Repro Obj Sub"
         const NUMBER: &str = "tableextension 50101 E extends 50100 { }\n";
         // `LIVE` with an error in a field.
         const CUT: &str = "namespace N;\ntable 50100 T { fields { field(1; ) } }\n";
+        const WRAPPED: &str =
+            "#if not X\nnamespace N;\ntable 50100 T { ObsoleteState = Moved; }\n#endif\n";
+        const WRAPPED_LIVE: &str = "#if not X\nnamespace N;\ntable 50100 T { }\n#endif\n";
+        const WRAPPED_LIVE_ELSE: &str = "#if X\nnamespace N;\ntable 50100 T { }\n#endif\n";
+        const TWO_FILES: &str = "#if not X\nnamespace N;\ntable 50100 T { ObsoleteState = Moved; }\n#endif\n\
+                                 //FILE\n#if X\nnamespace M;\ntable 50100 T { ObsoleteState = Moved; }\n#endif\n";
+        const WRAPPED_CUT: &str = "#if not X\nnamespace N;\ntable 50100 T { ObsoleteState = Moved; fields { \
+                                   field(1; ) } }\n#endif\n";
         let rebuilt = "transpiled/a.al";
         let (src, symbols) = ("a.al", "symbols.al");
         // (what, near's file, far's, the own app's, the extension, the base is known)
@@ -4049,6 +4065,63 @@ codeunit 50110 "Repro Obj Sub"
                 false,
             ),
             ("live, not read whole", (src, CUT), GONE, "", extends, false),
+            // ENG-1285: one `#if` holds the old table's whole file, as Microsoft writes it.
+            (
+                "moved, in a wrapped file",
+                (src, LIVE),
+                WRAPPED,
+                "",
+                extends,
+                true,
+            ),
+            (
+                "moved elsewhere, wrapped",
+                (src, ELSEWHERE),
+                WRAPPED,
+                "",
+                extends,
+                false,
+            ),
+            (
+                "wrapped, not moved",
+                (src, LIVE),
+                WRAPPED_LIVE,
+                "",
+                extends,
+                false,
+            ),
+            (
+                "the live one wrapped",
+                (src, WRAPPED_LIVE),
+                GONE,
+                "",
+                extends,
+                false,
+            ),
+            (
+                "both wrapped, one per build",
+                (src, WRAPPED_LIVE_ELSE),
+                WRAPPED,
+                "",
+                extends,
+                false,
+            ),
+            (
+                "moved, a file per namespace",
+                (src, LIVE),
+                TWO_FILES,
+                "",
+                extends,
+                false,
+            ),
+            (
+                "moved, wrapped, not read whole",
+                (src, LIVE),
+                WRAPPED_CUT,
+                "",
+                extends,
+                false,
+            ),
             ("both gone", (src, GONE), GONE, "", extends, false),
             (
                 "two live, one gone",
@@ -4083,8 +4156,12 @@ codeunit 50110 "Repro Obj Sub"
             };
             let mut middle = unit(&id("Near"), tier, &[near]);
             middle.declared_deps = vec![on("Far")];
+            let far: Vec<(&str, &str)> = ["a.al", "b.al"]
+                .into_iter()
+                .zip(far.split("//FILE"))
+                .collect();
             let snap = AppSetSnapshot {
-                apps: vec![ws, middle, unit(&id("Far"), embedded, &[(src, far)])],
+                apps: vec![ws, middle, unit(&id("Far"), embedded, &far)],
                 workspace_app: id("Ws"),
                 world: World::Closed,
             };

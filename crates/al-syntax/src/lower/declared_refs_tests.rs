@@ -922,6 +922,68 @@ pageextension 50102 PX extends 50103
 /// an `#if` arm only (not known: `None`); a split field header (its first
 /// arm's name only: conditional); a key whose member list holds an `#if`
 /// group, and a key in an arm (conditional), against a plain one.
+/// ENG-1285: the namespace of a file that one `#if` holds whole. `namespace` stays not known.
+///
+/// Break, one at a time in `namespace_with_the_file`: each condition; its own row fails.
+#[test]
+fn the_namespace_inside_the_if_that_holds_the_whole_file_is_read() {
+    let table = "table 50100 T { }\n";
+    for (what, src, right) in [
+        (
+            "whole",
+            format!("#if not X\nnamespace A.B;\nusing C;\n{table}#endif\n"),
+            Some("A.B"),
+        ),
+        (
+            "comments and a pragma outside",
+            format!(
+                "// licence\n#pragma warning disable AL0432\n#if X\nnamespace A.B;\n{table}#endif\n/* end */\n"
+            ),
+            Some("A.B"),
+        ),
+        (
+            "another arm",
+            format!("#if X\nnamespace A;\n{table}#else\nnamespace B;\n{table}#endif\n"),
+            None,
+        ),
+        (
+            "an empty other arm",
+            format!("#if X\nnamespace A;\n{table}#else\n#endif\n"),
+            None,
+        ),
+        (
+            "another arm by `#elif`",
+            format!("#if X\nnamespace A;\n{table}#elif Y\n{table}#endif\n"),
+            None,
+        ),
+        (
+            "the line alone",
+            format!("#if X\nnamespace A;\n#endif\n{table}"),
+            None,
+        ),
+        (
+            "an object after it",
+            format!("#if X\nnamespace A;\n{table}#endif\ntable 50101 U {{ }}\n"),
+            None,
+        ),
+        (
+            "two groups",
+            format!("#if X\nnamespace A;\n{table}#endif\n#if Y\ntable 50101 U {{ }}\n#endif\n"),
+            None,
+        ),
+        (
+            "an `#if` round the line inside",
+            format!("#if X\n#if Y\nnamespace A;\n#else\nnamespace B;\n#endif\n{table}#endif\n"),
+            None,
+        ),
+    ] {
+        let af = parse(&src);
+        let o = &af.objects[0];
+        assert_eq!(o.namespace, None, "{what}");
+        assert_eq!(o.namespace_with_the_file.as_deref(), right, "{what}");
+    }
+}
+
 #[test]
 fn usings_conditional_namespace_split_fields_and_keys_are_read() {
     let src = r#"namespace A;

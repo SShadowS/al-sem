@@ -958,6 +958,131 @@ fn every_operation_may_run_the_trigger_of_either() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
 }
 
+const FOUNDATION: &str = r#""id":"f3552374-a1f2-4356-848e-196002525837","name":"Business Foundation","publisher":"Microsoft","version":"27.0.0.0""#;
+const BASE: &str = r#""id":"437dbf0e-84ff-417a-965d-ed2bb9650972","name":"Base Application","publisher":"Microsoft","version":"27.0.0.0""#;
+/// What a table says that moved to [`FOUNDATION`].
+const MOVED: &str = "ObsoleteState = Moved;\n    MovedTo = 'f3552374-a1f2-4356-848e-196002525837';";
+
+/// An app with `code` that declares `sees`, and the source of Business Foundation and Base Application.
+fn beside_microsofts_apps(
+    sees: &str,
+    in_foundation: &str,
+    in_base: &str,
+    code: &str,
+) -> tempfile::TempDir {
+    let t = tempfile::tempdir().unwrap();
+    let app = format!(
+        r#"{{"id":"12011201-0000-4000-8000-000000001204","name":"G1201","publisher":"t","version":"1.0.0.0","runtime":"15.0",{sees}}}"#
+    );
+    for (at, text) in [
+        ("bf/app.json", &*format!("{{{FOUNDATION}}}")),
+        ("bf/s.al", in_foundation),
+        (
+            "base/app.json",
+            &*format!(r#"{{{BASE},"dependencies":[{{{FOUNDATION}}}]}}"#),
+        ),
+        ("base/s.al", in_base),
+        ("ws/app.json", &*app),
+        (
+            "ws/al-sem.dependencies.json",
+            r#"{"sources":["../bf","../base"]}"#,
+        ),
+        ("ws/e.al", code),
+    ] {
+        let at = t.path().join(at);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    t
+}
+
+/// ENG-1285: what an app's own extension of a moved table does stays certain, with the old table written
+/// as Microsoft does: the same answers as without it.
+///
+/// DISCRIMINATION: without `with_the_file` in `surely_live`, five of the nine answers are `unknown`.
+#[test]
+fn an_own_extension_of_a_moved_table_is_answered_as_with_one_table() {
+    const LIVE: &str = "namespace Microsoft.Foundation.NoSeries;\ntable 308 \"No. Series\"\n{\n    fields { \
+                        field(1; Code; Code[20]) { } }\n    keys { key(PK; Code) { } }\n}\n";
+    const CODE: &str = r#"namespace Ext;
+using Microsoft.Foundation.NoSeries;
+tableextension 50405 "Series Ext" extends "No. Series"
+{
+    fields
+    {
+        field(50405; Approved; Boolean)
+        {
+            trigger OnValidate()
+            var
+                S: Record "Series Log";
+            begin
+                S.Insert();
+            end;
+        }
+    }
+
+    procedure Approve()
+    begin
+        Rec.Approved := true;
+        Rec.Modify();
+    end;
+}
+table 50406 "Series Log"
+{
+    fields { field(1; Entry; Integer) { AutoIncrement = true; } }
+}
+codeunit 50407 "Approval"
+{
+    procedure Assigns()
+    var
+        N: Record "No. Series";
+    begin
+        N.Get('A');
+        N.Approved := true;
+        N.Modify();
+    end;
+
+    procedure Validates()
+    var
+        N: Record "No. Series";
+    begin
+        N.Get('A');
+        N.Validate(Approved, true);
+        N.Modify();
+    end;
+
+    procedure CallsOwn()
+    var
+        N: Record "No. Series";
+    begin
+        N.Get('A');
+        N.Approve();
+    end;
+}
+"#;
+    let old = format!(
+        "#if not CLEANSCHEMA27\n{}#endif\n",
+        LIVE.replacen('{', &format!("{{\n    {MOVED}"), 1)
+    );
+    let mut wrong = Vec::new();
+    for (what, in_base) in [("one table", ""), ("moved", &*old)] {
+        let t = beside_microsofts_apps(r#""application":"27.0.0.0""#, LIVE, in_base, CODE);
+        for (routine, log) in [("Assigns", "no"), ("Validates", "yes"), ("CallsOwn", "no")] {
+            for (question, right) in [
+                ("writes-table:No. Series", "yes"),
+                ("writes-table:Series Log", log),
+                ("may-commit", "no"),
+            ] {
+                let r = prove(&t, &format!("Approval::{routine}"), question);
+                if r["answer"] != right {
+                    wrong.push(format!("{what}, {routine}, {question}: not {right}: {r}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
 /// Base App still has a table that moved to Business Foundation, with the state `Moved`: an extension
 /// extends the live one, and an insert runs its trigger. `application` alone declares both apps. It is not
 /// known when the live one is only passed on, or internal, or when the two may not be the same table.
@@ -969,19 +1094,18 @@ fn a_table_that_moved_to_another_app_is_the_live_one() {
     const LIVE: &str =
         "namespace Moved;\ntable 50401 \"Series\"\n{\n    fields { field(1; K; Integer) { } }\n}\n";
     let live = |property: &str| LIVE.replacen('{', &format!("{{\n    {property}"), 1);
-    let gone = live("ObsoleteState = Moved;");
-    let in_one_build = live("\n#if A\n    ObsoleteState = Moved;\n#endif\n");
+    let gone = live(MOVED);
+    let in_one_build = live(&format!("\n#if A\n    {MOVED}\n#endif\n"));
     let elsewhere = gone.replace("namespace Moved", "namespace Another");
     let internal = live("Access = Internal;");
+    let wrapped = |table: &str| format!("#if not CLEANSCHEMA27\n{table}#endif\n");
     let extension = "namespace Ext;\nusing Moved;\ntableextension 50402 \"SE\" extends \"Series\"\n{\n    \
                      trigger OnAfterInsert()\n    var\n        D: Record \"Mark\";\n    begin\n        \
                      D.Insert();\n    end;\n}\ntable 50403 \"Mark\"\n{\n    fields { field(1; K; Integer) \
                      { } }\n}\ncodeunit 50404 \"Use\"\n{\n    procedure Go()\n    var\n        S: Record \
                      Moved.\"Series\";\n    begin\n        S.Insert(true);\n    end;\n}\n";
-    let foundation = r#""id":"f3552374-a1f2-4356-848e-196002525837","name":"Business Foundation","publisher":"Microsoft","version":"27.0.0.0""#;
-    let base = r#""id":"437dbf0e-84ff-417a-965d-ed2bb9650972","name":"Base Application","publisher":"Microsoft","version":"27.0.0.0""#;
     let application = r#""application":"27.0.0.0""#.to_string();
-    let base_only = format!(r#""dependencies":[{{{base}}}]"#);
+    let base_only = format!(r#""dependencies":[{{{BASE}}}]"#);
     let mut wrong = Vec::new();
     for (what, sees, in_foundation, in_base, right) in [
         ("declared", &application, LIVE, &gone, "yes"),
@@ -1000,6 +1124,21 @@ fn a_table_that_moved_to_another_app_is_the_live_one() {
             &elsewhere,
             "unknown",
         ),
+        // ENG-1285: as Microsoft writes the old table.
+        (
+            "in a file that one `#if` holds",
+            &application,
+            LIVE,
+            &wrapped(&gone),
+            "yes",
+        ),
+        (
+            "another namespace, in such a file",
+            &application,
+            LIVE,
+            &wrapped(&elsewhere),
+            "unknown",
+        ),
         (
             "moved in one build",
             &application,
@@ -1008,30 +1147,7 @@ fn a_table_that_moved_to_another_app_is_the_live_one() {
             "unknown",
         ),
     ] {
-        let t = tempfile::tempdir().unwrap();
-        let write = |at: &str, text: &str| {
-            let at = t.path().join(at);
-            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
-            std::fs::write(at, text).unwrap();
-        };
-        write("bf/app.json", &format!("{{{foundation}}}"));
-        write("bf/s.al", in_foundation);
-        write(
-            "base/app.json",
-            &format!(r#"{{{base},"dependencies":[{{{foundation}}}]}}"#),
-        );
-        write("base/s.al", in_base);
-        write(
-            "ws/app.json",
-            &format!(
-                r#"{{"id":"12011201-0000-4000-8000-000000001204","name":"G1201","publisher":"t","version":"1.0.0.0","runtime":"15.0",{sees}}}"#
-            ),
-        );
-        write(
-            "ws/al-sem.dependencies.json",
-            r#"{"sources":["../bf","../base"]}"#,
-        );
-        write("ws/e.al", extension);
+        let t = beside_microsofts_apps(sees, in_foundation, in_base, extension);
         let r = prove(&t, "Use::Go", "writes-table:Mark");
         if r["answer"] != right {
             wrong.push(format!("{what}: not {right}: {r}"));

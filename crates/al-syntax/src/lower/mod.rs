@@ -68,6 +68,10 @@ pub fn lower_file(root: RawNode, source: &str) -> AlFile {
     for o in &mut objects {
         o.namespace.clone_from(&ns);
     }
+    let with_the_file = namespace_with_the_file(root, source);
+    for o in &mut objects {
+        o.namespace_with_the_file.clone_from(&with_the_file);
+    }
     // ... and the namespaces it imports (`using A.B;`).
     let mut usings = (Vec::new(), Vec::new());
     file_usings(root, source, false, &mut usings);
@@ -441,6 +445,28 @@ fn file_namespace(root: RawNode, source: &str) -> Option<String> {
         }
     }
     if in_arm { None } else { Some(String::new()) }
+}
+
+/// ENG-1285: the namespace of a file that one `#if` without another arm holds whole, its `namespace`
+/// line included: every build that has the file's objects has them there. `None` for any other file.
+/// Microsoft wraps a table that moved to another app like this.
+fn namespace_with_the_file(root: RawNode, source: &str) -> Option<String> {
+    let mut top = structural_children(root);
+    top.retain(|n| n.kind() != RawKind::Pragma);
+    let [whole] = top[..] else {
+        return None;
+    };
+    // Only the file and an `#if` hold a `namespace` line.
+    let members = structural_children(whole);
+    let other_arm = |n: &RawNode| matches!(n.kind(), RawKind::PreprocElif | RawKind::PreprocElse);
+    if members.iter().any(other_arm) {
+        return None;
+    }
+    let line = members
+        .iter()
+        .find(|n| n.kind() == RawKind::NamespaceDeclaration)?;
+    let name = line.field(FieldName::Name)?;
+    Some(namespace_name(name, source))
 }
 
 /// A `namespace` or `using` name by its segments, so a comment or a line break inside it is no part
@@ -1216,6 +1242,7 @@ fn lower_object(
         extends_namespace,
         extends_namespace_in_some_builds,
         namespace: Some(String::new()),
+        namespace_with_the_file: None,
         using_namespaces: Vec::new(),
         using_namespaces_in_arms: Vec::new(),
         implicit_with_off: Some(false),

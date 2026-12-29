@@ -481,6 +481,7 @@ impl Classify for ObjectNode {
         h.tag(u8::from(namespaces.is_some()));
         if let Some(ObjectNamespaces {
             own,
+            with_the_file,
             extends,
             other_names,
             seen_in_some_builds,
@@ -488,6 +489,7 @@ impl Classify for ObjectNode {
         }) = namespaces.as_deref()
         {
             own.classify(h);
+            with_the_file.classify(h);
             extends.classify(h);
             other_names.classify(h);
             seen_in_some_builds.classify(h);

@@ -247,6 +247,7 @@ pub fn def_surface_fingerprint(pf: &ParsedFile) -> DefSurface {
         write_bool(h, obj.namespaces.is_some()); // 4 (cont'd)
         if let Some(n) = &obj.namespaces {
             write_opt_str(h, &n.own);
+            write_opt_str(h, &n.with_the_file);
             write_opt_str(h, &n.extends);
             write_list(h, &n.other_names, |h, o| write_str(h, o));
             write_bool(h, n.seen_in_some_builds);
@@ -661,6 +662,15 @@ mod tests {
         let y = x.replace("#if X", "#if Y");
         assert_eq!(x.len(), y.len(), "precondition: same byte offsets");
         assert_ne!(fp(x), fp(&y));
+    }
+
+    /// ENG-1285: the namespace line inside the `#if` that holds the whole file, by which an extension in
+    /// ANOTHER file may have one base, takes rung 2.
+    /// Break: without `with_the_file` the two fingerprints are equal.
+    #[test]
+    fn the_namespace_of_a_wrapped_file_changes_fingerprint() {
+        let a = "#if X\nnamespace A;\ntable 50100 T { }\n#endif\n";
+        assert_ne!(fp(a), fp(&a.replace("namespace A;", "namespace B;")));
     }
 
     /// ENG-1178: the access word of one `#if` arm alone, which calls in OTHER files read, takes

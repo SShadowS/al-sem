@@ -493,6 +493,9 @@ pub fn norm_guid(g: &str) -> String {
 pub struct ObjectNamespaces {
     /// The namespace the object is in (`""`: the global one); `None` when not known.
     pub own: Option<SharedStr>,
+    /// ENG-1285: `own` isn't known because one `#if` holds the object's whole file; the namespace it has
+    /// where it stands. Only `build::surely_live` asks, and only of an object that is gone.
+    pub with_the_file: Option<SharedStr>,
     /// The namespace an extension's base is written with (`extends A.B."T"`: `A.B`).
     pub extends: Option<SharedStr>,
     /// The names it has in other builds: another `#if` arm of its header, or another copy, says so.
@@ -511,6 +514,7 @@ impl ObjectNamespaces {
     fn of(o: &al_syntax::ir::ObjectDecl) -> Option<Self> {
         let n = Self {
             own: o.namespace.as_deref().map(SharedStr::from),
+            with_the_file: o.namespace_with_the_file.as_deref().map(SharedStr::from),
             extends: o.extends_namespace.as_deref().map(SharedStr::from),
             other_names: (o.other_names.iter().map(|n| n.as_str().into())).collect(),
             seen_in_some_builds: o.properties.iter().any(|p| {
@@ -1819,6 +1823,7 @@ pub(crate) mod test_fixtures {
             extends_some_builds: vec!["Old Card".into()],
             namespaces: Some(Box::new(ObjectNamespaces {
                 own: Some("Fabrikam".into()),
+                with_the_file: Some("Fabrikam".into()),
                 extends: Some("Contoso.Sales".into()),
                 other_names: vec!["Sales Page".into()],
                 seen_in_some_builds: true,
