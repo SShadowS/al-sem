@@ -6396,6 +6396,7 @@ pub(crate) fn callers_answer(
         unknown: unknown.as_ref(),
         names,
         page_openers: &det.page_openers,
+        sure_writes: &det.sure_writes,
     };
     // The first by place: the ids are hashes.
     let mut header = roots

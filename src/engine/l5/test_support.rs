@@ -541,6 +541,7 @@ pub fn empty_artifacts(
         unknown_reach: std::sync::OnceLock::new(),
         handed_records: std::sync::OnceLock::new(),
         page_openers: Default::default(),
+        sure_writes: Default::default(),
     }
 }
 
