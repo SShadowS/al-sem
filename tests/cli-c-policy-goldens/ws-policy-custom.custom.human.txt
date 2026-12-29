@@ -17,4 +17,10 @@ Findings (8):
 	[info] policy-cust-not-rule — Table facts with non-write ops (exercises not-kind predicate)
 	[info] policy-cust-not-rule — Table facts with non-write ops (exercises not-kind predicate)
 	[info] policy-cust-not-rule — Table facts with non-write ops (exercises not-kind predicate)
-	[medium] policy-cust-unknown-table — Reads of unresolved ledger entries (exercises unknown tri-state)
+	[medium] policy-cust-unknown-table — Reads of unresolved ledger entries (exercises unknown tri-state) (ws:src/Writer.al:26): The rule could not be judged here: alsem doesn't know something the rule asks about, such as which table is used (onUnknown=fail-closed).
+Not judged (5):
+	policy-cust-any-rule — Codeunit CustomPub::OnCustomEvent (ws:src/Publisher.al:10): alsem doesn't know something the rule asks about, such as which table is used
+	policy-cust-any-rule — Codeunit CustomPub::Fire (ws:src/Publisher.al:4): alsem doesn't know something the rule asks about, such as which table is used
+	policy-cust-any-rule — Codeunit CustomSub::HandleCustomEvent (ws:src/Subscriber.al:5): alsem doesn't know something the rule asks about, such as which table is used
+	policy-cust-any-rule — Codeunit "Custom Writer"::ReadExternal (ws:src/Writer.al:26): alsem doesn't know something the rule asks about, such as which table is used
+	policy-cust-coverage-gate — Codeunit "Custom Writer"::DispatchDynamic (ws:src/Writer.al:35): too little of what it calls is known (coverage partial, the rule asks for complete)

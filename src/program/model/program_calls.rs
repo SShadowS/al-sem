@@ -717,16 +717,18 @@ fn attach_program_calls_with(
         .collect();
     // ENG-312: while the rows still know their nodes.
     let callers = callers.unwrap_or_else(|| program.body().ctx.expression_callers());
-    calls.expression_called = {
+    let ids_where = |is_it: &dyn Fn(&crate::program::node_extract::RoutineNode) -> bool| {
         let ctx = &program.body().ctx;
         let nodes = &rows.row_nodes.node_of;
         let called = rows.workspace.routines.iter().zip(nodes).filter(|(_, n)| {
             n.as_ref()
                 .and_then(|n| crate::program::resolve::reads::GraphReads::routine(ctx.graph(), n))
-                .is_some_and(|n| callers.may_call(n))
+                .is_some_and(is_it)
         });
         std::sync::Arc::new(called.map(|(r, _)| r.id.clone()).collect())
     };
+    calls.expression_called = ids_where(&|n| callers.may_call(n));
+    calls.field_called = ids_where(&|n| callers.a_field_calls(n));
     let snap = program.body().ctx.snapshot();
     let graph = program.body().ctx.graph();
     let all_loaded = || {

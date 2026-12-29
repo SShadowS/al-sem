@@ -1038,12 +1038,10 @@ codeunit 50120 Use
     assert_eq!(cut, ["yes"], "ENG-1269");
 }
 
-/// KNOWN LIMIT, a WRONG answer held on purpose (ENG-1259): the only caller of `Bill` checks `State`
-/// first, so the rule with `requires` passes. An object that is not read could call `Bill` too; then
-/// al-sem counts no caller's check, and says `violated`. Right is "not known". When this test goes
-/// red because the rule is not known, the limit is gone: change the row and drop the CHANGELOG's line.
+/// The only caller of `Bill` checks `State` first, so the rule with `requires` passes. An object that is
+/// not read could call `Bill` too, without the check: then the rule is not known (ENG-1259).
 #[test]
-fn known_limit_a_rule_with_requires_is_violated_beside_an_unread_object() {
+fn a_rule_with_requires_is_not_known_beside_an_unread_object() {
     const OBJECTS: &str = r#"table 50101 Parcel
 {
     fields
@@ -1111,8 +1109,7 @@ rules:
         })
     };
     assert_eq!(counts("User"), [0, 1, 0], "every object is read");
-    // WRONG: [0, 0, 1] is right.
-    assert_eq!(counts(CUT), [1, 0, 0], "ENG-1259");
+    assert_eq!(counts(CUT), [0, 0, 1], "ENG-1259");
 }
 
 /// `impact --base`: a routine of an object that one side doesn't read is neither deleted nor added,

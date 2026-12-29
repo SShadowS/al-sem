@@ -310,7 +310,7 @@ line says so where it was not asked, or where it answered right.
   - No procedure outside it is called unused in the editor or by `--analyze`, unless it is `local` and no event
     subscriber. d12 (an integration event without subscribers) says nothing. `alsem tests` says that its selection is incomplete.
   - `policy check` counts no routine as passed. It lists each rule under "Not judged" (`notJudged` in JSON, a
-    notification in SARIF). It still reports violations; one of a rule with `requires` can be wrong (see below).
+    notification in SARIF). It still reports violations.
   - `diff` does not report an object as removed or added when the other side has such a header. A note,
     `objects-not-comparable`, names the objects. In that case `diff` also reports, for the whole app, no changed effects
     (capabilities), no changed permissions, no added or removed table fields and no changed table keys, because they may
@@ -325,8 +325,6 @@ line says so where it was not asked, or where it answered right.
   - **WRONG: `prove` can also say `yes` where `unknown` is right** when an extension is not read and has a procedure of
     the same name as the object it extends, with other parameters. Then al-sem does not know the extension's
     procedure and can take a call for the other one (ENG-1269).
-  - **WRONG: `policy check` can say that a rule with `requires` is violated where "not known" is right.** While an object
-    is not read, al-sem does not count the checks that callers make before the write (ENG-1259).
 - `explain --field` says that a writer is not known, no longer that there is none, when some source was not read whole.
 - When you ask for a table or a routine that al-sem doesn't find, and some file could not be read whole, the error now
   says so and names the file: the name may be declared there. JSON answers of `explain`, `digest`, `query` and
@@ -589,6 +587,54 @@ A new test, `--test reference`, runs small generated AL programs by rules that w
 `alsem prove` about each effect that a run shows. A firm `no` there is wrong. The wrong answers that are still open stand
 in a table with their card and their number: a new one fails the test, and so does a mended one that stays in the table.
 How it works and what it doesn't cover: `docs/superpowers/notes/2026-12-28-eng1167-reference-check.md`.
+
+### Changed (ENG-1259: `alsem policy check` says what it could not judge)
+
+- The text no longer ends with "No policy findings." alone while something is open. A list "Not judged" names each rule,
+  routine, place and reason, at most 20 of them and always the total. Until now only a number in the rule's summary said
+  so (`skipped(unknown)`, `skipped(coverage)`).
+- The JSON key `notJudged` (new since 3.1.0, see ENG-1237) names them too: `total` and the first 100 (`ruleId`,
+  `routine`, `primaryLocation`, `reason`). It is there only when something is open. In SARIF they are notifications of
+  the run, not results.
+- With `onUnknown: fail-closed` (the default) such a routine stays a finding. Its message now gives the reason, and the
+  text output shows it with the place, no longer only the rule's title. It isn't listed under
+  "Not judged" as well, so that list can be shorter than the summaries' skipped numbers add up to.
+- A rule that asks for a check before a write (`requires`) is no longer "violated" where every caller alsem knows makes
+  the check, and a user or code it doesn't see may run the routine without it, for example a dependency that saves the
+  record. It is "not judged". So is a routine without a known caller, when code alsem can't follow may call it: a
+  `local` or `internal` procedure, or a trigger of a table, codeunit or XMLport. A public procedure without a known
+  caller stays "violated", since anyone may call it, and so does what the platform runs itself: a trigger of a page or
+  report, or an install or upgrade trigger. Where all code that opens the page or report checks before, it is "not
+  judged", and with `--single-app` "passed", as before.
+- Not only `alsem policy check` is affected. The check `d65-guard-bypass` of `alsem analyze` no longer reports such a
+  routine, and says nothing in its place. In `alsem explain --emit-policy` the comment on a suggested rule names it under
+  "Not known", no longer under "Without it".
+- So a rule on what a table field's `OnValidate`, or another trigger of a table, writes can go from "violated" to "not
+  judged", also where a page lets a user type into that field: alsem can't show that the user gets there without the
+  check, since code of the page may run before and stop them.
+- What a pipeline that reads the output sees of this: with `onUnknown: fail-closed` (the default) there is still a
+  finding in the text, the JSON and SARIF, with the same severity, but its key has `/unknown/` in place of `/pin/`, its
+  fingerprint is new and its confidence is `possible`. With `onUnknown: fail-open` there is no finding any more: it
+  stands under "Not judged" in the text, in `notJudged` in the JSON and in the run's notifications in SARIF.
+- A procedure that a field of its own page shows (`field(Total; GetTotal())`) runs without a check, so it stays
+  "violated". alsem counts this only where the call is plain: the field's whole source has no other call in it, no `#if`
+  is around it, and nothing else of that name can be meant. Known limit (ENG-1283): while an app that the workspace
+  needs isn't loaded, alsem counts it only for a page and a source table of the same app and the same `namespace`.
+  Elsewhere the answer is then "not judged".
+- Other expressions don't count so (ENG-1283): a `local` or `internal` procedure that only a page's caption
+  (`DataCaptionExpression = GetCaption()`) or a report column (`column(Total; GetTotal())`) calls can go from "violated"
+  to "not judged", though perhaps nothing checks before it. alsem doesn't follow such an expression.
+- Known limits (ENG-1264): alsem doesn't look at what a user can do on a page. Where every caller in code checks and
+  none can be missing, the answer is still "passed", also when a page lets a user type into the field or save the
+  record. For a procedure that a field shows, alsem doesn't look whether that field is hidden, or whether the page
+  checked when it opened: such a one is "violated", as before.
+- With a `requires` rule, a routine with one write that breaks it and another that can't be judged now shows both: the
+  finding, and an entry under "Not judged" (in the JSON with `alsoViolated: true`). The rules' own counts don't change
+  by it.
+- The exit code stays 0, as before, also for a violated rule: `alsem policy check` alone never fails a build. The help
+  text now says so. An option that makes it do so is planned.
+- Four `requires` rules that each select every write in Microsoft's Base App now take instructions x0.43 and memory x1.02
+  of what they took in the development version just before this change (not compared with 3.1.0).
 
 ### Fixed (ENG-344: a wrong `no` in what a user's save on a page runs)
 

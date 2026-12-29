@@ -33,7 +33,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use crate::engine::l5::cross_rules::{CallerRule, CrossRules, CrossRulesIndex, Inh};
+use crate::engine::l5::cross_rules::{CallerRule, CrossRules, CrossRulesIndex, Inh, UnseenCaller};
 use crate::engine::l5::field_writers::{WriteKind, field_writes};
 use crate::program::body::features::PAnchor;
 use crate::program::body::rules::Stops;
@@ -76,16 +76,19 @@ pub struct Writer {
     /// Each known caller (its first row) with the rules it applies before
     /// every call it makes into the routine. Empty: no known caller.
     pub callers: Vec<(usize, Vec<Inh>)>,
-    /// ENG-1243: set where a call that may mean one of several overloads leaves open which rules
-    /// apply here.
+    /// Set where it is open which rules apply here: a call may mean one of several overloads
+    /// (ENG-1243), or there may be a caller that alsem doesn't see (ENG-1259).
     pub doubt: Option<WriterDoubt>,
 }
 
 /// What is known of a writer whose rules are not all known (ENG-1243).
 #[derive(Debug, Clone)]
 pub struct WriterDoubt {
-    /// Such a call may run the writer.
-    pub called: bool,
+    /// What may run the writer beside `callers`. ENG-1259: with no known caller, unread code counts
+    /// only where the writer is no public procedure (that one anyone may call without the rule), and
+    /// a dependency not at all. The two differ for a trigger since our own unread code could be the
+    /// only way in, while nothing we see names a dependency as one.
+    pub called: Option<UnseenCaller>,
     /// Per known caller: the rules it applies, and whether another may apply there.
     pub callers: Vec<(Vec<Inh>, bool)>,
 }
@@ -208,9 +211,37 @@ impl RulesIndex {
                                 })
                                 .collect()
                         };
-                        let callers = applied(&cross.caller_rules(&rows));
-                        let called = cross.undecided_call_to(&rows);
-                        let known = if called {
+                        let unseen = cross.unseen_caller(&rows);
+                        let callers = applied(&if unseen.is_none() {
+                            cross.known_caller_rules(&rows)
+                        } else {
+                            Vec::new()
+                        });
+                        let own_way_in = || {
+                            rows.iter().any(|&row| {
+                                let r = &routines[row];
+                                if r.kind == "trigger" {
+                                    cross.platform_runs(row)
+                                } else {
+                                    !matches!(r.widest_access(), Some("local" | "internal"))
+                                }
+                            })
+                        };
+                        // A field of its own page runs it, and nothing checks there: no caller is needed.
+                        let field_called = &model.calls.field_called;
+                        if (rows.iter()).any(|&r| field_called.contains(&routines[r].id)) {
+                            let open = WriterDoubt {
+                                called: None,
+                                callers: Vec::new(),
+                            };
+                            return (callers, open);
+                        }
+                        let called = unseen.filter(|c| match c {
+                            UnseenCaller::Undecided => true,
+                            UnseenCaller::Unread => !callers.is_empty() || !own_way_in(),
+                            UnseenCaller::Dependency => !callers.is_empty(),
+                        });
+                        let known = if called.is_some() {
                             applied(&cross.known_caller_rules(&rows))
                         } else {
                             callers.clone()
@@ -237,7 +268,7 @@ impl RulesIndex {
                         doubt: cross.undecided_check_before(row, anchor, true),
                     })
                     .collect();
-                let in_doubt = open.called
+                let in_doubt = open.called.is_some()
                     || open.callers.iter().any(|(_, doubt)| *doubt)
                     || sites.iter().any(|s| s.doubt);
                 writers.push(Writer {

@@ -470,6 +470,7 @@ impl PolicyJob<'_> {
                         s.not_judged.push(NotJudged {
                             at: None,
                             reason: format!("object header cut by `#if` in {cut}, not read"),
+                            also_violated: false,
                         });
                     }
                 }

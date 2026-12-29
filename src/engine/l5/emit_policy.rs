@@ -268,7 +268,8 @@ pub fn emit_policy(model: &Model, index: &RulesIndex, candidates: bool) -> Strin
                     "  # {counts} (for example {}).",
                     names(f, &examples)
                 );
-                // ENG-1243: `policy check` calls a writer unknown whose rules an undecided call leaves open.
+                // As `policy check` answers: not known where an undecided call (ENG-1243) or a caller that
+                // alsem doesn't see (ENG-1259) leaves the writer's rules open.
                 let (without, open): (Vec<usize>, Vec<usize>) =
                     c.missing.iter().partition(|&&wi| {
                         d65::surely_without(&f.writers[wi], &d65::table_key(&f.table), |k| {

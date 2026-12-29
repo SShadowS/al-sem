@@ -32,8 +32,8 @@
 //! **Majority.** A key that at least [`MIN_FOLLOWERS`] writers apply, and at
 //! least [`MIN_SHARE`] of all writers of the field, is a majority rule. Each
 //! writer that does not apply it is a finding, at its first write of the
-//! field, confidence `possible`; but not where a call that may mean one of several overloads leaves
-//! open whether it applies it ([`surely_without`]).
+//! field, confidence `possible`; but not where a call that may mean one of several overloads, or a
+//! caller that alsem doesn't see, leaves open whether it applies it ([`surely_without`]).
 //!
 //! **Blind spot** (spec §4.5): writers are counted in the primary app only.
 //! Where workspace code writes a dependency's field (a Base Application
@@ -220,6 +220,7 @@ pub(crate) fn applied<'a>(w: &'a Writer, t: &str) -> BTreeMap<RuleKey, &'a Inh> 
 
 /// Whether `w`, which [`applied`] gives no key that `is_it` accepts, surely writes without one. ENG-1243:
 /// where an undecided call leaves its rules open, only a write and a caller without such a call show it.
+/// So does ENG-1259's caller that alsem doesn't see: that one may lack the rule, but none is known to.
 /// A caller that no other calls, or that some certain way leads to, is enough.
 pub(crate) fn surely_without(w: &Writer, t: &str, is_it: impl Fn(&RuleKey) -> bool) -> bool {
     let Some(doubt) = &w.doubt else {
@@ -227,7 +228,7 @@ pub(crate) fn surely_without(w: &Writer, t: &str, is_it: impl Fn(&RuleKey) -> bo
     };
     let lacks = |rules: &[Inh]| !keys(rules.iter(), t).keys().any(&is_it);
     let entered = if doubt.callers.is_empty() {
-        !doubt.called
+        doubt.called.is_none()
     } else {
         (doubt.callers.iter()).any(|(rules, open)| !open && lacks(rules))
     };
@@ -423,7 +424,8 @@ pub fn detect_d65(
     let mut stats = DetectorStats::new(DETECTOR, candidates, emitted);
     stats.add_skip("tooFewWriters", too_few);
     stats.add_skip("noMajorityRule", no_majority);
-    // ENG-1243: an undecided call may run the rule before the write.
+    // An undecided call may run the rule before the write (ENG-1243), or a caller that alsem doesn't see may
+    // leave it out (ENG-1259).
     stats.add_skip("ruleUndecided", undecided);
     stats.add_skip("crossCallTruncated", u64::from(index.truncated));
     // ENG-835: the walk reached dependency code whose calls are not read (a cut model).
