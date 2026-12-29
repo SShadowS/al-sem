@@ -456,7 +456,10 @@ fn namespace_with_the_file(root: RawNode, source: &str) -> Option<String> {
     let [whole] = top[..] else {
         return None;
     };
-    // Only the file and an `#if` hold a `namespace` line.
+    // An `#if` without its `#endif` is another node.
+    if whole.kind() != RawKind::PreprocConditionalObject {
+        return None;
+    }
     let members = structural_children(whole);
     let other_arm = |n: &RawNode| matches!(n.kind(), RawKind::PreprocElif | RawKind::PreprocElse);
     if members.iter().any(other_arm) {

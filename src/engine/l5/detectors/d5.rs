@@ -564,7 +564,8 @@ fn judge(
     }
     if cx
         .declarations(&table.id)
-        .flat_map(|t| &t.keys)
+        // ENG-1201: in doubt no advice, so a key that the table may have counts.
+        .flat_map(|t| t.keys.iter().chain(&t.possible_keys))
         .any(|k| k.members.iter().filter(|m| is_written(m)).count() > 1)
     {
         return Err("shared-key");

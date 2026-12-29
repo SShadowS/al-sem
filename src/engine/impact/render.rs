@@ -2632,10 +2632,17 @@ fn before_after_tail(out: &mut Vec<String>, d: &super::run::DeltaOutcome, opts: 
         ));
     }
     // ENG-1202: the counts above do not say that some procedures could not be decided; ENG-1237: nor
-    // that some objects could not be compared.
-    use crate::engine::gate::diff::passes::{IF_COPIES_UNDECIDED, OBJECTS_NOT_COMPARABLE};
+    // that some objects could not be compared; ENG-1201: nor which table an extension extends.
+    use crate::engine::gate::diff::passes::{
+        EXTENSION_BASE_UNDECIDED, IF_COPIES_UNDECIDED, OBJECTS_NOT_COMPARABLE,
+    };
+    let notes = [
+        IF_COPIES_UNDECIDED,
+        OBJECTS_NOT_COMPARABLE,
+        EXTENSION_BASE_UNDECIDED,
+    ];
     for d in (sc["diagnostics"].as_array().into_iter().flatten())
-        .filter(|d| d["kind"] == IF_COPIES_UNDECIDED || d["kind"] == OBJECTS_NOT_COMPARABLE)
+        .filter(|d| notes.iter().any(|n| d["kind"] == *n))
     {
         let names: Vec<&str> = (d["procedures"].as_array().or(d["objects"].as_array()))
             .into_iter()

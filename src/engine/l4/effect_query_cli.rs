@@ -61,7 +61,9 @@ use crate::engine::line_base::{LINE_BASE, shown};
 use crate::engine::session::{Cell, View, query_cone_plan, query_plan};
 use crate::program::body::features::RECEIVER_PARAM_INDEX;
 use crate::program::model::declaring::DeclaringObjects;
-use crate::program::model::workspace::{Model, ModelRoutine, table_by_id_preferring_real};
+use crate::program::model::workspace::{
+    FieldOf, Model, ModelKey, ModelRoutine, ModelTable, table_by_id_preferring_real,
+};
 use crate::program::resolve::full::LoadedDependencies;
 
 /// The JSON envelope's `schemaVersion` for both `query` subcommands. 1.1.0 (#66):
@@ -147,7 +149,9 @@ use crate::program::resolve::full::LoadedDependencies;
 /// `#if` stands inside a statement, only when one does. Before its release, ENG-1186 and ENG-1201
 /// gave the same field to code whose names may mean something else than the engine read.
 /// 3.17.0 (ENG-1243, additive): `up.possibleCallers[]` in a touches answer: the routines that reach
-/// this one only by a call whose overload depends on the build; only when there is one.
+/// this one only by a call whose overload depends on the build; only when there is one. Before its
+/// release, ENG-1201 added `payload.possibleKeys[]` to a field answer: the keys holding the field
+/// that an extension declares which may extend another table of the name; only when there is one.
 const QUERY_SCHEMA_VERSION: &str = "3.17.0";
 
 /// Which direction(s) a `query touches` run reports.
@@ -3485,7 +3489,7 @@ fn table_keys_line(model: &Model, table_id: &str) -> String {
         // never one of them as the primary key.
         None => {
             let rest: Vec<String> = added.collect();
-            if rest.is_empty() {
+            if rest.is_empty() && t.possible_keys.is_empty() {
                 return String::new();
             }
             (
@@ -3503,8 +3507,39 @@ fn table_keys_line(model: &Model, table_id: &str) -> String {
             line.push_str(&format!(", … +{}", rest.len() - SHOWN));
         }
     }
+    line.push_str(&possible_keys_text(
+        t,
+        &t.possible_keys.iter().collect::<Vec<_>>(),
+    ));
     line.push('\n');
     line
+}
+
+/// The members of a possible key (ENG-1201) as the loaded declarations name them.
+fn possible_key_names(t: &ModelTable, k: &ModelKey) -> Vec<String> {
+    let name = |m: &String| match t.field_of(m) {
+        FieldOf::Own(f) => f.name.clone(),
+        FieldOf::Possible(p) => p[0].field.name.clone(),
+        FieldOf::No => m.clone(),
+    };
+    k.members.iter().map(name).collect()
+}
+
+/// `keys`, some of `t`'s possible keys, as the end of a key line; empty with none.
+fn possible_keys_text(t: &ModelTable, keys: &[&ModelKey]) -> String {
+    if keys.is_empty() {
+        return String::new();
+    }
+    let quoted = |n: &str| format!("\"{}\"", n.replace('"', "\"\""));
+    let one = |k: &&ModelKey| {
+        let names: Vec<String> = possible_key_names(t, k).iter().map(|n| quoted(n)).collect();
+        let by = k.declared_by.as_deref().unwrap_or_default();
+        format!("({}; from tableextension {})", names.join(", "), quoted(by))
+    };
+    format!(
+        "; possible keys, of an extension that may extend another table of the name: {}",
+        keys.iter().map(one).collect::<Vec<_>>().join(", ")
+    )
 }
 
 /// Round 2 G21 (r1 §8.1's target-resolution words): why a record
@@ -7690,6 +7725,11 @@ fn render_field_touches(
     }
     payload.insert("fieldTouches".into(), Value::Array(site_json));
     payload.insert("declaredKeys".into(), Value::Array(keys_json));
+    if !answer.possible_keys.is_empty() {
+        let one = |k: &&ModelKey| json!({"fields": possible_key_names(table, k), "declaredBy": k.declared_by});
+        let keys = answer.possible_keys.iter().map(one).collect();
+        payload.insert("possibleKeys".into(), Value::Array(keys));
+    }
     payload.insert(
         "declaredReferences".into(),
         super::declared_refs::section_json(&declared, cross_app, scope.is_some()),
@@ -7806,8 +7846,14 @@ fn render_field_touches(
         }
     ));
     // §9.3 (F60): the declared keys first, so the verdict can say "above".
+    let possible_keys = possible_keys_text(table, &answer.possible_keys);
     let keys_line = if answer.declared_keys.is_empty() {
-        "  declared keys holding the field: none\n".to_string()
+        let none = if possible_keys.is_empty() {
+            "none"
+        } else {
+            "none for certain"
+        };
+        format!("  declared keys holding the field: {none}{possible_keys}\n")
     } else {
         let keys: Vec<String> = answer
             .declared_keys
@@ -7827,7 +7873,7 @@ fn render_field_touches(
                 }
             })
             .collect();
-        format!("  declared keys: {}\n", keys.join("; "))
+        format!("  declared keys: {}{possible_keys}\n", keys.join("; "))
     };
     human.push_str(&keys_line);
     // ENG-163 (spec §5.2): the declared references, apart from the code sites,
@@ -8207,6 +8253,7 @@ tableextension 50101 \"Cust Ext\" extends Cust
             is_extension_stub: stub,
             extends_table_id: None,
             possible_fields: vec![],
+            possible_keys: vec![],
         }
     }
 

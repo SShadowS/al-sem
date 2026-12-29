@@ -918,10 +918,6 @@ pageextension 50102 PX extends 50103
     );
 }
 
-/// Review sol r11 / Fable r11: a file's `using` lines; a `namespace` line in
-/// an `#if` arm only (not known: `None`); a split field header (its first
-/// arm's name only: conditional); a key whose member list holds an `#if`
-/// group, and a key in an arm (conditional), against a plain one.
 /// ENG-1285: the namespace of a file that one `#if` holds whole. `namespace` stays not known.
 ///
 /// Break, one at a time in `namespace_with_the_file`: each condition; its own row fails.
@@ -982,8 +978,16 @@ fn the_namespace_inside_the_if_that_holds_the_whole_file_is_read() {
         assert_eq!(o.namespace, None, "{what}");
         assert_eq!(o.namespace_with_the_file.as_deref(), right, "{what}");
     }
+    // Without its `#endif` the file is one error node: no object is lowered from it today, so ask the reader.
+    let src = format!("#if X\nnamespace A;\n{table}");
+    let tree = crate::raw::FlatTree::parse(&src);
+    assert_eq!(super::namespace_with_the_file(tree.root(), &src), None);
 }
 
+/// Review sol r11 / Fable r11: a file's `using` lines; a `namespace` line in
+/// an `#if` arm only (not known: `None`); a split field header (its first
+/// arm's name only: conditional); a key whose member list holds an `#if`
+/// group, and a key in an arm (conditional), against a plain one.
 #[test]
 fn usings_conditional_namespace_split_fields_and_keys_are_read() {
     let src = r#"namespace A;

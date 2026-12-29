@@ -115,7 +115,7 @@ fn kind_text(k: RuleKind) -> &'static str {
 }
 
 /// The atom's key part when it is on table `t` (folded name).
-fn atom_key(a: &ConditionAtom, t: &str) -> Option<String> {
+fn atom_key(a: &ConditionAtom, t: &TableKey) -> Option<String> {
     match a {
         ConditionAtom::FieldCompare {
             table: Some(table),
@@ -123,13 +123,13 @@ fn atom_key(a: &ConditionAtom, t: &str) -> Option<String> {
             op,
             value: v,
             ..
-        } if ident(table) == t => Some(format!("{} {} {}", ident(field), op_text(*op), value(v))),
+        } if t.is(table) => Some(format!("{} {} {}", ident(field), op_text(*op), value(v))),
         ConditionAtom::FieldEmpty {
             table: Some(table),
             field,
             negated,
             ..
-        } if ident(table) == t => Some(format!(
+        } if t.is(table) => Some(format!(
             "{} {}",
             ident(field),
             if *negated { "is not empty" } else { "is empty" }
@@ -161,8 +161,47 @@ pub(crate) fn table_key(table: &str) -> String {
     ident(table)
 }
 
+/// A field's table as an atom names it.
+pub(crate) struct TableKey {
+    name: String,
+    /// ENG-1201: set only to ask whether a check MAY be on the table. An atom with its number
+    /// (`Record 50107`) doesn't say so for certain: the digits may be another table's quoted name, and
+    /// the record may be temporary.
+    number: Option<String>,
+}
+
+impl TableKey {
+    pub(crate) fn of(f: &FieldWriters) -> TableKey {
+        TableKey {
+            name: table_key(&f.table),
+            number: None,
+        }
+    }
+
+    fn or_by_number(f: &FieldWriters) -> TableKey {
+        TableKey {
+            number: f.table_number.map(|n| n.to_string()),
+            ..TableKey::of(f)
+        }
+    }
+
+    fn is(&self, written: &str) -> bool {
+        let written = ident(written);
+        written == self.name || Some(written) == self.number
+    }
+}
+
+/// Whether a check on a record declared by the table's number may be the one that `is_it` accepts.
+pub(crate) fn checked_by_number(
+    w: &Writer,
+    f: &FieldWriters,
+    is_it: impl Fn(&RuleKey) -> bool,
+) -> bool {
+    applied(w, &TableKey::or_by_number(f)).keys().any(is_it)
+}
+
 /// A rule's key on table `t` (module doc): `None` when no atom is on `t`.
-pub(crate) fn rule_key(r: &PRule, t: &str) -> Option<RuleKey> {
+pub(crate) fn rule_key(r: &PRule, t: &TableKey) -> Option<RuleKey> {
     let atoms: BTreeSet<String> = r
         .when
         .iter()
@@ -180,7 +219,7 @@ pub(crate) fn rule_key(r: &PRule, t: &str) -> Option<RuleKey> {
 }
 
 /// The keys (with one rule of each, as an example) of `rules` on `t`.
-fn keys<'a>(rules: impl Iterator<Item = &'a Inh>, t: &str) -> BTreeMap<RuleKey, &'a Inh> {
+fn keys<'a>(rules: impl Iterator<Item = &'a Inh>, t: &TableKey) -> BTreeMap<RuleKey, &'a Inh> {
     let mut out = BTreeMap::new();
     for i in rules {
         if let Some(k) = rule_key(&i.rule, t) {
@@ -191,8 +230,8 @@ fn keys<'a>(rules: impl Iterator<Item = &'a Inh>, t: &str) -> BTreeMap<RuleKey, 
 }
 
 /// The keys `w` applies (module doc, "Applied"), each with an example rule.
-/// `t` is the field's table, as [`table_key`] gives it.
-pub(crate) fn applied<'a>(w: &'a Writer, t: &str) -> BTreeMap<RuleKey, &'a Inh> {
+/// `t` is the field's table.
+pub(crate) fn applied<'a>(w: &'a Writer, t: &TableKey) -> BTreeMap<RuleKey, &'a Inh> {
     // Every write: the intersection over the sites.
     let mut sites = w.sites.iter();
     let mut own = sites
@@ -221,12 +260,21 @@ pub(crate) fn applied<'a>(w: &'a Writer, t: &str) -> BTreeMap<RuleKey, &'a Inh> 
 /// Whether `w`, which [`applied`] gives no key that `is_it` accepts, surely writes without one. ENG-1243:
 /// where an undecided call leaves its rules open, only a write and a caller without such a call show it.
 /// So does ENG-1259's caller that alsem doesn't see: that one may lack the rule, but none is known to.
-/// A caller that no other calls, or that some certain way leads to, is enough.
-pub(crate) fn surely_without(w: &Writer, t: &str, is_it: impl Fn(&RuleKey) -> bool) -> bool {
+/// A caller that no other calls, or that some certain way leads to, is enough. A check by the table's
+/// number leaves it open too ([`checked_by_number`]).
+pub(crate) fn surely_without(
+    w: &Writer,
+    f: &FieldWriters,
+    is_it: impl Fn(&RuleKey) -> bool,
+) -> bool {
+    if checked_by_number(w, f, &is_it) {
+        return false;
+    }
     let Some(doubt) = &w.doubt else {
         return true;
     };
-    let lacks = |rules: &[Inh]| !keys(rules.iter(), t).keys().any(&is_it);
+    let t = TableKey::or_by_number(f);
+    let lacks = |rules: &[Inh]| !keys(rules.iter(), &t).keys().any(&is_it);
     let entered = if doubt.callers.is_empty() {
         doubt.called.is_none()
     } else {
@@ -260,7 +308,7 @@ impl KeyCount<'_> {
 /// majority keys a writer misses ([`majorities`]); `explain --emit-policy`
 /// pins every majority key, a unanimous one included.
 pub(crate) fn key_counts(f: &FieldWriters) -> Vec<KeyCount<'_>> {
-    let t = table_key(&f.table);
+    let t = TableKey::of(f);
     let n = f.writers.len();
     let per: Vec<BTreeMap<RuleKey, &Inh>> = f.writers.iter().map(|w| applied(w, &t)).collect();
     let mut count: BTreeMap<&RuleKey, (Vec<usize>, &Inh)> = BTreeMap::new();
@@ -354,7 +402,7 @@ pub fn detect_d65(
             for wi in missing {
                 let w = &f.writers[wi];
                 // Counted among the writers all the same, so no other one's share grows.
-                if !surely_without(w, &table_key(&f.table), |k| *k == key) {
+                if !surely_without(w, f, |k| *k == key) {
                     undecided += 1;
                     continue;
                 }

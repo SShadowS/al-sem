@@ -237,7 +237,17 @@ pub const NON_REFERENCE_FIELDS: &[(&str, &[&str])] = &[
             "parameters",
         ],
     ),
-    ("schemaFacts", &["kind", "shapeFingerprint", "name"]),
+    // `mayExtend` names tables only to say which rows are not there; a dependency's table is no row.
+    (
+        "schemaFacts",
+        &[
+            "kind",
+            "shapeFingerprint",
+            "name",
+            "mayExtend",
+            "namesBaseField",
+        ],
+    ),
     (
         "permissionFacts",
         &[

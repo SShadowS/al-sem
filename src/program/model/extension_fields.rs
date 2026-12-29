@@ -54,8 +54,8 @@ pub fn merge_extension_fields(
             })
             .collect()
     };
-    // ENG-1201: a base's name that doesn't say one table: the extension's fields (a stub per `#if`
-    // alternative) are merged into none, and each table it may extend has them as possible ones.
+    // ENG-1201: a base's name that doesn't say one table: the extension's fields and keys (a stub per
+    // `#if` alternative) are merged into none, and each table it may extend has them as possible ones.
     let mut placed: HashSet<&str> = HashSet::new();
     for o in &workspace.objects {
         if o.object_type != "TableExtension" || !placed.insert(&o.id) {
@@ -65,17 +65,23 @@ pub fn merge_extension_fields(
             continue;
         };
         let stub = encode_table_id(&o.app_guid, o.object_number);
-        let possible: Vec<PossibleField> = (workspace.tables.iter())
-            .filter(|t| t.is_extension_stub && t.id == stub)
-            .flat_map(|t| &t.fields)
-            .map(|f| PossibleField {
-                or_procedure: scope.rivals_declare(&o.id, &field_key(&f.name)),
-                field: f.clone(),
-            })
-            .collect();
+        let (mut fields, mut keys) = (Vec::new(), Vec::new());
+        for t in &workspace.tables {
+            if t.is_extension_stub && t.id == stub {
+                fields.extend(t.fields.iter().map(|f| PossibleField {
+                    or_procedure: scope.rivals_declare(&o.id, &field_key(&f.name)),
+                    field: f.clone(),
+                }));
+                keys.extend(t.keys.iter().map(|k| ModelKey {
+                    declared_by: Some(o.name.clone()),
+                    ..k.clone()
+                }));
+            }
+        }
         for t in &mut workspace.tables {
             if !t.is_extension_stub && rivals.contains(&t.id) {
-                t.possible_fields.extend(possible.iter().cloned());
+                t.possible_fields.extend(fields.iter().cloned());
+                t.possible_keys.extend(keys.iter().cloned());
             }
         }
     }

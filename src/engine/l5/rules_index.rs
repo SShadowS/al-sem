@@ -33,6 +33,8 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use al_syntax::IdentifierFoldExt;
+
 use crate::engine::l5::cross_rules::{CallerRule, CrossRules, CrossRulesIndex, Inh, UnseenCaller};
 use crate::engine::l5::field_writers::{WriteKind, field_writes};
 use crate::program::body::features::PAnchor;
@@ -59,6 +61,8 @@ pub struct FieldWriters {
     pub table_id: String,
     /// The table's name.
     pub table: String,
+    /// Its number.
+    pub table_number: Option<i64>,
     /// The field's name as the table declares it.
     pub field: String,
     /// One per routine (stable id), in the order of each one's first write.
@@ -288,6 +292,7 @@ impl RulesIndex {
                 table: tables
                     .get(table_id)
                     .map_or_else(|| table_id.to_string(), |t| t.name.clone()),
+                table_number: tables.get(table_id).map(|t| t.table_number),
                 field: field.to_string(),
                 writers,
             });
@@ -304,6 +309,7 @@ impl RulesIndex {
     pub fn field(&self, table_id: &str, field: &str) -> Option<&FieldWriters> {
         self.fields
             .iter()
-            .find(|f| f.table_id == table_id && f.field == field)
+            // Two extensions may spell one possible field differently (ENG-1201).
+            .find(|f| f.table_id == table_id && f.field.eq_fold_identifier(field))
     }
 }

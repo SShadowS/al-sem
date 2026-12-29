@@ -562,6 +562,9 @@ pub struct ModelTable {
     /// ENG-1201: the fields of the extensions that may extend this table, or another of its name: they
     /// are in no table's `fields`. A reader asks [`Self::field_of`], which looks at both.
     pub possible_fields: Vec<PossibleField>,
+    /// ENG-1201: the keys of the same extensions, in no table's `keys`. Their members are read by name
+    /// ([`ModelKey::members`]): the field ids are the extension's.
+    pub possible_keys: Vec<ModelKey>,
 }
 
 /// A field that a table may have ([`ModelTable::possible_fields`]).
@@ -1904,6 +1907,7 @@ fn index_table_ir(
         is_extension_stub,
         extends_table_id: None,
         possible_fields: vec![],
+        possible_keys: vec![],
     }
 }
 

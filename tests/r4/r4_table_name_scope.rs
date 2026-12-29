@@ -283,6 +283,10 @@ tableextension 50260 "Ws NS Ext" extends "No. Series"
             CalcFormula = count("Ws Only");
         }
     }
+
+    trigger OnBeforeInsert()
+    begin
+    end;
 }
 
 tableextension 50265 "Ws Solo Ext" extends "Solo"
@@ -1183,6 +1187,8 @@ fn flowfield_and_recordref_tables_bind_as_the_resolver_binds_them() {
 /// row's) fails "each base its own alternative's trigger"; pairing an id's
 /// rows with its stubs in reverse fails "each table's trigger is its own
 /// alternative's".
+/// DISCRIMINATION (ENG-1201): with `extends_table_id` set to the first of the tables that the extension may
+/// extend (`merge_extension_fields`), one `No. Series` has the trigger of "Ws NS Ext".
 #[test]
 fn table_triggers_are_those_of_the_extensions_of_this_table() {
     use al_sem::engine::l5::cross_rules::{CrossRules, CrossRulesIndex};
@@ -1203,6 +1209,28 @@ fn table_triggers_are_those_of_the_extensions_of_this_table() {
     assert!(!trigger_owner(&unrelated_ext), "Unrelated's trigger");
     let ix = CrossRulesIndex::new(&model);
     let rules = CrossRules::over(&model, &ix);
+    // The workspace's own extension of such a name is loaded, with its trigger: it is on neither table.
+    let ws_ext = format!("{WS}/TableExtension/50260");
+    assert!(
+        trigger_owner(&ws_ext),
+        "precondition: the trigger of \"Ws NS Ext\""
+    );
+    let two: Vec<&str> = (ws.tables.iter())
+        .filter(|t| !t.is_extension_stub && ["Shared", "No. Series"].contains(&t.name.as_str()))
+        .map(|t| t.id.as_str())
+        .collect();
+    assert_eq!(
+        two.len(),
+        4,
+        "precondition: two tables of each name: {two:?}"
+    );
+    for table in two {
+        let foreign: Vec<&str> = (rules.table_triggers(table, None, "Insert").into_iter())
+            .map(|i| &*ws.routines[i].object_id)
+            .filter(|o| o.contains("/TableExtension/"))
+            .collect();
+        assert!(foreign.is_empty(), "{table}: {foreign:?}");
+    }
     // sol r1: the workspace's split "Ws Moving Ext" has an `OnBeforeInsert`
     // in each `#if` alternative, one on "Ws Only" and one on "Keyed" (one
     // object id): each table gets its own alternative's trigger row only.

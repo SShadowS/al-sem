@@ -191,6 +191,7 @@ pub fn diff_with<T>(
     let indexes = indexes::build_diff_indexes(old_snap, new_snap, &rename_table);
     diagnostics.extend(indexes.rename_diagnostics.clone());
     diagnostics.extend(passes::undecided_copies(&indexes));
+    diagnostics.extend(passes::undecided_bases(&indexes));
 
     let mut findings: Vec<DiffFinding> = Vec::new();
     findings.extend(passes::diff_abi(&indexes));

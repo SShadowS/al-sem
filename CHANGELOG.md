@@ -112,6 +112,13 @@ line says so where it was not asked, or where it answered right.
   without source extends another app's object, and when the base is written as a number (`extends 50100`) (ENG-1223).
 - An extension counts as one of the only loaded object that has the name of its base. When the package with the right
   object is missing, that can be another app's object, and an answer through it can be wrong (ENG-1201).
+- When only one of the two sides leaves open which table an extension extends (a second table of that name, or a table
+  that has another name in some build), `alsem diff` shows the note `extension-base-undecided` and can miss two kinds of
+  change made in the same step. One is a field or key that shares its number with one of the extension's: a field of the
+  table itself, or any field or key where a table and an extension of the app have the same number. The other is a field
+  or key in only one `#if` copy of the extension (ENG-1201).
+- When a package that an app needs is not loaded, `T.Rate` without parentheses may be a procedure of the missing code. For a
+  field that an extension adds to one of two tables of a name, the detectors then say nothing (ENG-1201).
 - `prove` can say a wrong `no` for a page that has another name in some build (`#if` around its header). An extension
   that names the second one and sets `DeleteAllowed` or `ModifyAllowed` back to `true` is not seen, so al-sem takes it
   that no user can delete or change a row there (ENG-1269).
@@ -1537,9 +1544,28 @@ All of these are in 3.1.0 too.
   `#if` decides about its name, `Access` or `ObsoleteState`. Microsoft puts the whole old file into one `#if`, its
   `namespace` line too; `alsem` now reads the namespace there as well (ENG-1285).
 - A field that such an extension adds counts as a possible field of each of the tables. `query touches --field` and
-  `explain --field` answer for it and say that it may belong to another table, a policy pin counts what writes it, and
-  the detectors report on it as with one table. Where a table of that name, or an extension of one, has a procedure
-  called like the field, a read of it gives no finding.
+  `explain --field` answer for it and say that it may belong to another table (they said that there is no such field),
+  and a policy pin counts what writes it (it said "passed"). When two such extensions declare a field of the name, the
+  answer names both.
+- The detectors report on such a field as with one table of the name. With a second one, 3.1.0 said nothing about it in
+  `d3-missing-setloadfields` and `d22-flowfield-without-calcfields`, and `d42` took a FlowField for a stored field, a
+  false finding. These findings of d3 and d22 are back, in the same place and with the same text. Where a table of that
+  name, or an extension of one, has a procedure called like the field, a read of it gives no finding.
+- A key that such an extension adds counts as a possible key of each of the tables: `query touches` names it apart from
+  the table's own keys (new in the JSON of a `--field` answer: `possibleKeys`), and `d5` advises no set-based write where
+  such a key holds two of the written fields.
+- In `alsem diff`, a second table of the name that comes in or goes changes no field and no key of such an extension.
+  While a side leaves open which table it is, the extension's fields and keys are compared at the extension, not at the
+  table. When only one side does, two things aren't compared: a field of such a table that has the number of one of the
+  extension's fields, and a key of the extension that names a field of the table. One note says so and names the
+  extensions (the diagnostic `extension-base-undecided` in `diff` and `impact`). A snapshot marks the fields and keys of
+  such an extension (`mayExtend`, and `namesBaseField` on such a key); one without such an extension is unchanged, and
+  its version stays 6.
+- A policy pin and `d65` no longer say that a routine lacks a check when it makes that check on a record declared by the
+  table's number (`Record 50107`). They compared the number with the table's name, so a routine that does check was
+  reported. The pin now says that the routine isn't judged: alsem doesn't show that the number means this table, or that
+  the record isn't temporary. A pin on a field that an extension of a shared name adds said "passed" for such a routine,
+  because it didn't count the write; it isn't judged now either.
 - **Right answers that become `unknown`:** those that go through an extension of a table, page or report whose name two
   loaded apps have, also when the extension's app sees only one of the two. An app's extension of its own table is one,
   when another loaded app has a table of that name. So is an extension of `No. Series` when Business Foundation is loaded

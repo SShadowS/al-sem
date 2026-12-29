@@ -670,6 +670,7 @@ pub(crate) mod tests {
             is_extension_stub: stub,
             extends_table_id: None,
             possible_fields: vec![],
+            possible_keys: vec![],
         }
     }
 

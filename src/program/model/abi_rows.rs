@@ -152,6 +152,7 @@ pub(crate) fn dep_table_to_l3(t: &ProjectedTable) -> ModelTable {
         is_extension_stub: false,
         extends_table_id: None,
         possible_fields: vec![],
+        possible_keys: vec![],
     }
 }
 
