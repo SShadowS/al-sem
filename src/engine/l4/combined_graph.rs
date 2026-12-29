@@ -780,18 +780,38 @@ pub const SOURCE_LOST: &str = "source-lost";
 /// does not follow those expressions into what they call.
 pub const EXPRESSION_NOT_FOLLOWED: &str = "expression-not-followed";
 
-/// ENG-312 4b: an [`EXPRESSION_NOT_FOLLOWED`] uncertainty on each site that runs
-/// (statically, resolved or with no trigger) an object of
-/// [`EventGraph::expression_runs`], once per routine and site.
+/// ENG-312 4b: an [`EXPRESSION_NOT_FOLLOWED`] uncertainty on each site that runs an object of
+/// [`EventGraph::expression_runs`].
 fn expression_run_gaps(
     workspace: &ModelEntities,
     call_edges: &[CallEdge],
     runs: &std::collections::BTreeSet<(String, String)>,
     uncertainty_edges: &mut Vec<UncertaintyEdge>,
 ) {
+    let sites = sites_running(workspace, call_edges, runs);
+    uncertainty_edges.extend(sites.into_iter().map(|ce| UncertaintyEdge {
+        from: ce.from.clone(),
+        uncertainty: Uncertainty {
+            kind: EXPRESSION_NOT_FOLLOWED.to_string(),
+            callsite_id: Some(ce.callsite_id.clone()),
+            operation_id: None,
+            routine_id: None,
+            interface_name: None,
+        },
+    }));
+}
+
+/// The sites that run (statically, resolved or with no trigger) an object of `runs`, keyed as
+/// [`EventGraph::expression_runs`], once per routine and site.
+pub(crate) fn sites_running<'e>(
+    workspace: &ModelEntities,
+    call_edges: &'e [CallEdge],
+    runs: &std::collections::BTreeSet<(String, String)>,
+) -> Vec<&'e CallEdge> {
     use al_syntax::IdentifierFoldExt;
+    let mut out = Vec::new();
     if runs.is_empty() {
-        return;
+        return out;
     }
     // The edge names its target in both forms (`Page.Run(Page::X)` has no `ObjectRun`
     // callee): a run with no trigger keeps the object in `external_type_ref`, a resolved
@@ -878,18 +898,10 @@ fn expression_run_gaps(
             _ => Vec::new(),
         };
         if keys.iter().any(|k| runs.contains(k)) && seen.insert((&ce.from, &ce.callsite_id)) {
-            uncertainty_edges.push(UncertaintyEdge {
-                from: ce.from.clone(),
-                uncertainty: Uncertainty {
-                    kind: EXPRESSION_NOT_FOLLOWED.to_string(),
-                    callsite_id: Some(ce.callsite_id.clone()),
-                    operation_id: None,
-                    routine_id: None,
-                    interface_name: None,
-                },
-            });
+            out.push(ce);
         }
     }
+    out
 }
 
 /// ENG-593: a [`SOURCE_LOST`] uncertainty on every routine when the lost code

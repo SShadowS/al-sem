@@ -127,7 +127,8 @@ line says so where it was not asked, or where it answered right.
   `assumptions`, although code on the request page, such as a field's `OnValidate`, runs when the user acts there. For a
   `Report.Run` that can show its request page it names it. Not measured in Business Central
   (ENG-1212).
-- A call in the second index of an array, such as `M[1, SaveAll()]`, is not followed (ENG-1136).
+- A call or a division in the second index of an array, such as `M[1, SaveAll()]` or `M[1, 7 div N]`, is not seen. So
+  `prove` can say `no` there, which is wrong (ENG-1136).
 - A procedure, receiver or overload that an `#if` picks counts as called in one build only (ENG-1137). So
   `callers-intercept-errors` can say `no` for what a codeunit runs when a caller starts it with a checked `Codeunit.Run`
   that stands in the branch not read, such as `if A() #if FEATURE or Codeunit.Run(Codeunit::B) #endif then`.
@@ -355,8 +356,8 @@ line says so where it was not asked, or where it answered right.
   check, and names the call. Asked about the procedure itself, it still answers `yes`: a caller may hand it a stored
   record. Asked about a table's subscriber such as `OnRowInserted` that has no such check itself and hands its `Rec` to
   such a procedure, `prove` can now say `unknown` where it said `yes`. So it can when a subscriber such as `OnRowChanged`
-  does ask `if Rec.IsTemporary() then exit` itself before it hands `Rec` on. The reason given then says too much: it
-  claims that nothing says whether the record is temporary, though the subscriber's own check does (ENG-1247).
+  does ask `if Rec.IsTemporary() then exit` itself before it hands `Rec` on. The reason then says that it depends on
+  the record `OnRowChanged` is given, and that al-sem doesn't work out here whether that one is temporary.
 - Such a check counts only at the start of the procedure, with nothing before it but other `if … then exit`, and in a
   table's subscriber only when it asks `Rec`. A check with an `#if` inside its condition, in a procedure with a `with`, or
   on a parameter that some build takes without `var` proves nothing. (A subscriber that takes `Rec` by
@@ -642,6 +643,30 @@ How it works and what it doesn't cover: `docs/superpowers/notes/2026-12-28-eng11
   text now says so. An option that makes it do so is planned.
 - Four `requires` rules that each select every write in Microsoft's Base App now take instructions x0.43 and memory x1.02
   of what they took in the development version just before this change (not compared with 3.1.0).
+
+### Fixed (ENG-1226: `throws-error` said `no` past a division that may be by 0)
+
+- `alsem prove … throws-error` now says `unknown` when a run can reach a division (`/`, `div`, `mod`, `/=`), and names
+  it with the reason `call-may-raise`. Only a division by a number other than 0 that is written in the code stays `no`.
+- A division in the argument of a try function's call stands in the caller, so the try function doesn't catch its error
+  (measured on BC 28.4). One in the try function's own body it does, and that stays `no`.
+- It says so too for the call that runs a page or report with such a division outside its routines: in a column's or
+  field's source, or in a property such as `Visible`. That includes a page's table, its extensions and the pages it shows
+  as a part. What the run writes or commits is known as before.
+- **Some answers that were right are now `unknown`:** a check such as `if N <> 0 then` isn't read yet, so a division behind
+  it also gives `unknown` for now.
+  Measured on two random draws (fixed seed) from Microsoft's Base App. Of 150 procedures that divide by a name and also
+  compare that name with 0, 54 had answered `no`, and all 54 are now `unknown`. Of 40 other procedures with a division by
+  anything but a plain number, 16 had answered `no`, and all 16 are now `unknown`. The draws hold only procedures with
+  such a division, so they say nothing about the Base App as a whole.
+- A call in the index of a record or codeunit array was lost where the call behind it has no parentheses, such as `Find()`
+  in `Customers[Find()].Reset;`. So `prove` could say `no` for what `Find` writes, commits or raises, which was wrong.
+- `d19-unused-parameter` no longer reports a parameter that is only used as an index before a dot, such as `ColumnNo` in
+  `Periods[ColumnNo]."Starts On"`.
+- `explain` and `digest` count such a division among the errors "for some values". The two texts that spoke of a platform
+  call only now say "a platform call or division" and "whether that happens here is not known".
+- **`alsem policy check`:** a rule of your own on `capability.resourceKind: error` now also fires for such a division,
+  though it fails only for some values.
 
 ### Fixed (ENG-344: a wrong `no` in what a user's save on a page runs)
 

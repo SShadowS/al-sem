@@ -1466,7 +1466,7 @@ pub(crate) fn is_try_refusal_row(effect_type: &str, detail: &[(String, String)])
 }
 
 pub(crate) const CALL_MAY_RAISE_LABEL: &str =
-    "ERROR (a platform call, for some values; not known whether it meets one)";
+    "ERROR (a platform call or division, for some values; not known whether it meets one)";
 
 /// ENG-482, ENG-345: the name of an implicit error with a marker of its own
 /// (`capability_cone::is_error_marker`); `None` for any other row.
@@ -4066,11 +4066,14 @@ pub fn run_digest_query_full_from_entries(
                         .as_ref()
                         .filter(|_| eff.effect_type == "UI_WINDOW_OPEN" && !eff.boundary_group)
                         .and_then(|cs| window_calls.get(cs).copied()),
-                    may_raise: eff
-                        .evidence_callsite_id
-                        .as_ref()
-                        .filter(|_| eff.effect_type == "ERROR_IMPLICIT" && !eff.boundary_group)
-                        .and_then(|cs| may_raise_calls.get(cs).cloned()),
+                    may_raise: match &eff.evidence_callsite_id {
+                        _ if eff.effect_type != "ERROR_IMPLICIT" || eff.boundary_group => None,
+                        Some(cs) => may_raise_calls.get(cs).cloned(),
+                        // The one such error at an operation of its own.
+                        None => (error_marker_label(&eff.effect_type, &eff.detail)
+                            == Some(CALL_MAY_RAISE_LABEL))
+                        .then(|| crate::program::model::call_raises::division_text(None)),
+                    },
                     literal_unreachable: eff.literal_unreachable,
                     flow_notes: eff.flow_notes.take(),
                     crossing: eff.crossing.clone(),

@@ -7,7 +7,7 @@
 //! [`NAMES_SOMETHING_ELSE`] name: a place nobody thought of is read, not missed.
 
 use super::{
-    consistent, has_member_arms, holds_preproc, ident_text, origin_of, preproc_branches,
+    binary_op, consistent, has_member_arms, holds_preproc, ident_text, origin_of, preproc_branches,
     structural_children,
 };
 use crate::casing::IdentifierFoldExt;
@@ -152,22 +152,63 @@ pub(super) const NAMES_SOMETHING_ELSE: &[&str] = &[
 ];
 
 /// The entries of one object, document order, every `#if` arm's. `expressions`: also those outside its
-/// routines; without it only what [`Walk::code`] finds.
+/// routines; without it only what [`Walk::code`] finds. And
+/// [`crate::ir::ObjectDecl::expression_divides`].
 pub(super) fn collect(
     node: RawNode,
     source: &str,
     ctx: &[(String, bool)],
     expressions: bool,
-) -> Vec<DeclaredCall> {
+) -> (Vec<DeclaredCall>, bool) {
     let mut w = Walk {
         source,
         expressions,
+        divides: false,
         out: Vec::new(),
     };
     if expressions || w.may_lose_a_name(node) {
         w.walk(node, None, ctx);
     }
-    w.out
+    (w.out, w.divides)
+}
+
+/// Whether `e` divides by something other than a written number that isn't 0, or by one that an `#if` may
+/// change (`7 / #if X N + #endif 2`).
+fn divides(e: RawNode, source: &str) -> bool {
+    use crate::ir::BinaryOp::{Div, IntDiv, Mod};
+    match e.kind() {
+        RawKind::MultiplicativeExpression => {
+            if !matches!(binary_op(e, source), Div | IntDiv | Mod) {
+                return false;
+            }
+            if holds_preproc(e) {
+                return true;
+            }
+        }
+        // `7 #if X / N #endif`: the operators stand beside the operands.
+        RawKind::PreprocConditionalExpressionTail
+        | RawKind::PreprocConditionalOperand
+        | RawKind::PreprocOperandPrefix => {
+            let operators = e.children_by_field(FieldName::Operator);
+            return operators.iter().any(|o| {
+                let op = o.text(source).to_ascii_lowercase();
+                ["/", "div", "mod"].contains(&op.as_str())
+            });
+        }
+        _ => return false,
+    }
+    let mut divisor = e.field(FieldName::Right);
+    while let Some(d) = divisor {
+        divisor = match d.kind() {
+            RawKind::ParenthesizedExpression => structural_children(d).into_iter().next(),
+            RawKind::UnaryExpression => d.field(FieldName::Operand),
+            RawKind::Integer | RawKind::Decimal | RawKind::BigintegerLiteral => {
+                return !d.text(source).contains(|c| matches!(c, '1'..='9'));
+            }
+            _ => return true,
+        };
+    }
+    true
 }
 
 /// Every name in the code of the object `node` ([`DeclaredCall::IN_BODY`]).
@@ -175,6 +216,7 @@ pub(super) fn body_names(node: RawNode, source: &str, ctx: &[(String, bool)]) ->
     let mut w = Walk {
         source,
         expressions: false,
+        divides: false,
         out: Vec::new(),
     };
     let at = Place {
@@ -215,6 +257,8 @@ fn may_index_twice(text: &str) -> bool {
 struct Walk<'s> {
     source: &'s str,
     expressions: bool,
+    /// An expression outside the routines [`divides`].
+    divides: bool,
     out: Vec<DeclaredCall>,
 }
 
@@ -412,8 +456,10 @@ impl Walk<'_> {
     /// Every name in `e` that may be a call, its receivers and arguments too.
     fn expression(&mut self, e: RawNode, at: Place<'_>) {
         // No recursion: `1 + 1 + …` is as deep as it is long.
+        let outside = ![DeclaredCall::IN_CODE, DeclaredCall::IN_BODY].contains(&at.property);
         let mut todo = vec![e];
         while let Some(e) = todo.pop() {
+            self.divides |= outside && divides(e, self.source);
             match e.kind() {
                 // Names of a type or an object, and an `#if` line's symbols.
                 RawKind::TypeSpecification
@@ -425,7 +471,15 @@ impl Walk<'_> {
                 // An enum's or a field's name, but `F()::Value` calls. ENG-1186: and in a body of which the
                 // base is not known any name there may (`GetLine().Type::Item`).
                 RawKind::QualifiedEnumValue => {
-                    todo.extend(e.field(FieldName::EnumType).filter(|t| {
+                    let mut of = e.field(FieldName::EnumType);
+                    // ENG-1226: elsewhere only what the names stand on (`GetLine()`).
+                    while let Some(m) = of.filter(|t| {
+                        at.property != DeclaredCall::IN_BODY
+                            && t.kind() == RawKind::MemberExpression
+                    }) {
+                        of = m.field(FieldName::Object);
+                    }
+                    todo.extend(of.filter(|t| {
                         at.property == DeclaredCall::IN_BODY
                             || matches!(
                                 t.kind(),

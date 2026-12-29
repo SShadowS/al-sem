@@ -147,7 +147,9 @@ use crate::program::model::workspace::{Model, ModelRoutine};
 /// 43 (ENG-1155, ENG-1156, ENG-1227): what stands after `if R.IsTemporary or … then exit` goes for a
 /// caller's own temporary record; a call that hands one to a parameter that some build takes by value
 /// has no certain target, so a routine's effects may shrink and its coverage may become partial.
-pub const SUMMARY_SCHEMA: u32 = 43;
+/// 44 (ENG-1226): a division that may be by 0 raises an error for some values, so a routine may gain
+/// the key `error|error-implicit|call-may-raise`.
+pub const SUMMARY_SCHEMA: u32 = 44;
 
 /// One own site of a key.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

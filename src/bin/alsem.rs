@@ -1472,7 +1472,8 @@ struct ProveCli {
     /// commit-between only: site A, FILE:LINE[:COL] (a source path or its
     /// tail, a 1-based line, an optional 1-based column; a call or record
     /// operation). The question: can a COMMIT that ends the caller's
-    /// transaction run after A returns and before the next run of B?
+    /// transaction run after A returns and before the next run of B? A `yes`
+    /// means in some run, not in every run.
     /// Code that al-sem knows it can't read or follow and that may run A or B
     /// gives `unknown`, or a `no` that names its assumption, wherever the
     /// routine calls it.

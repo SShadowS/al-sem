@@ -603,6 +603,9 @@ pub enum CallRaises {
     /// Whether its value can be a wrong one is not known. Holds where the value comes from (`the
     /// field "Table No."`), when that is known.
     NotFollowed(Option<Box<str>>),
+    /// ENG-1226: it runs an object with an expression outside its routines (a column's source, a
+    /// property value) that divides by a value that may be 0.
+    Divides,
     /// It counts as no error, and a `no` says it was not checked.
     NotChecked(NotChecked),
 }
@@ -1304,6 +1307,10 @@ impl PCFNNode {
     pub fn rare_mut(&mut self) -> &mut PCFNRare {
         self.rare.get_or_insert_default()
     }
+    /// Whether this is the leaf of a division, which runs no code ([`FlowFact::Division`]).
+    pub fn is_division(&self) -> bool {
+        matches!(self.flow.as_deref(), Some(FlowFact::Division))
+    }
     pub fn is_case_else(&self) -> bool {
         self.rare.as_ref().is_some_and(|r| r.is_case_else)
     }
@@ -1430,6 +1437,8 @@ pub enum FlowFact {
     With,
     /// A statement the lowerer did not recognise: it may write anything.
     Opaque,
+    /// On the leaf of a division (ENG-1226): it may raise an error, but runs no other code.
+    Division,
 }
 
 /// Whether a routine is OPAQUE to every reader that resolves an argument, variable or condition

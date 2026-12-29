@@ -18,9 +18,10 @@
 //!   ([`OperationIndex::first_record_operation_row`]).
 //!
 //! An operation id names a record operation (`Insert`, `Modify`, …, which is
-//! also listed as an operation site), a `Commit` / `Error` operation site, or a
+//! also listed as an operation site), a `Commit` / `Error` operation site, a
 //! call site's own operation (`cs.operation_id`, numbered after the routine's
-//! operations, so the spaces never overlap). A call-site id (`…/cs{N}`) is
+//! operations, so the spaces never overlap), or a division that may be by 0
+//! (ENG-1226, numbered last). A call-site id (`…/cs{N}`) is
 //! indexed apart.
 
 use crate::program::body::features::{PAnchor, PCallSite, POperationSite};

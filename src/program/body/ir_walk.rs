@@ -157,6 +157,17 @@ pub(crate) fn names_in(text: &str) -> Vec<String> {
     names.into_iter().collect()
 }
 
+/// Whether `e` is a name, or names joined by dots (`Rec.Data`).
+fn is_dotted_name(file: &AlFile, mut e: ExprId) -> bool {
+    loop {
+        match &file.ir.expr(e).kind {
+            ExprKind::Member { object, .. } => e = *object,
+            ExprKind::Identifier(_) | ExprKind::QuotedIdentifier(_) => return true,
+            _ => return false,
+        }
+    }
+}
+
 /// Whether `e` is the `this` keyword (the object instance).
 fn is_this(file: &AlFile, e: ExprId) -> bool {
     matches!(&file.ir.expr(e).kind, ExprKind::Identifier(t) if t.eq_fold_identifier("this"))
@@ -173,11 +184,17 @@ fn lhs_base_name(file: &AlFile, target: ExprId, own: &NameSet) -> Option<String>
     }
 }
 
+/// The [`POperationSite::kind`] of a division that may be by 0 (ENG-1226).
+pub(crate) const DIVISION: &str = "division";
+
 /// The spine result of the IR walk: the op/cs id maps (keyed by the call ExprId,
 /// formatted `{routine_id}/op{N}` / `/cs{N}` in DFS order — exactly legacy's
 /// numbering), plus `has_branching`. Consumed by the CFN builder.
 pub struct IrSpine {
     pub op_id_by_expr: HashMap<ExprId, String>,
+    /// ENG-1226: the operation id of each division that may be by 0, by its expression; of a `/=`,
+    /// by its target.
+    pub division_by_expr: HashMap<ExprId, String>,
     pub cs_id_by_expr: HashMap<ExprId, String>,
     pub has_branching: bool,
     pub loop_count: u32,
@@ -825,9 +842,47 @@ struct SpineCtx<'a> {
     assign_raises: Option<bool>,
     /// [`IrSpine::value_labels`].
     value_labels: HashMap<ExprId, ValueLabel>,
+    /// The divisions of [`IrSpine::division_by_expr`] in walk order, numbered when the walk ends.
+    divisions: Vec<(ExprId, POperationSite)>,
 }
 
 impl<'a> SpineCtx<'a> {
+    /// ENG-1226: the division `key` (at `origin`) by `divisor` raises an error when that is 0. Only
+    /// a number written in code can't be: any other value may.
+    fn note_division(&mut self, key: ExprId, origin: &Origin, mut divisor: ExprId) {
+        use al_syntax::ir::Literal::{Decimal, Int};
+        let nonzero = loop {
+            match &self.file.ir.expr(divisor).kind {
+                ExprKind::Parenthesized(x) => divisor = *x,
+                ExprKind::Unary {
+                    op: al_syntax::ir::UnaryOp::Neg | al_syntax::ir::UnaryOp::Plus,
+                    operand,
+                } => divisor = *operand,
+                ExprKind::Literal(Int(n) | Decimal(n)) => {
+                    break n.contains(|c: char| matches!(c, '1'..='9'));
+                }
+                // `100L`: the tree keeps no literal for it.
+                _ => {
+                    let origin = &self.file.ir.expr(divisor).origin;
+                    break origin.kind_text() == "biginteger_literal"
+                        && self.raw(origin).contains(|c| matches!(c, '1'..='9'));
+                }
+            }
+        };
+        if !nonzero {
+            let site = POperationSite {
+                id: String::new(),
+                kind: DIVISION.to_string(),
+                loop_stack: self.loop_stack_ids(),
+                source_anchor: self.anchor(origin),
+                under_asserterror: (self.assert_depth > 0).then_some(true),
+                control_context: None,
+                order: None,
+            };
+            self.divisions.push((key, site));
+        }
+    }
+
     /// PAnchor for an IR node origin (utf16 columns via `Utf16Cols`, exactly as the
     /// legacy `Ctx::anchor`; `syntax_kind` = the raw grammar kind).
     fn anchor(&self, origin: &Origin) -> PAnchor {
@@ -1553,6 +1608,14 @@ impl<'a> SpineCtx<'a> {
                     self.note_tested(*value);
                 }
                 self.walk_expr(*value);
+                let bytes = |e: ExprId| self.file.ir.expr(e).origin.byte();
+                let operator = self
+                    .source
+                    .get(bytes(*target).end..bytes(*value).start)
+                    .unwrap_or("/=");
+                if *compound && operator.contains("/=") {
+                    self.note_division(*target, &st.origin, *value);
+                }
             }
             Call(x) => {
                 self.in_stmt_position = true;
@@ -2057,7 +2120,8 @@ impl<'a> SpineCtx<'a> {
                     // identifier-refs), or when it is itself a chained call (legacy
                     // `chained_receiver_descent` visits the inner call regardless).
                     let object_is_call = matches!(self.file.ir.expr(object).kind, Call { .. });
-                    if is_parens_call || object_is_call {
+                    // ENG-1226: or when it holds more than names (`R[F()].Reset;`): code runs there.
+                    if is_parens_call || object_is_call || !is_dotted_name(self.file, object) {
                         // Chained-call receiver → harvest its function name (legacy
                         // collect_identifiers_from counts the receiver subtree).
                         if object_is_call {
@@ -2154,10 +2218,13 @@ impl<'a> SpineCtx<'a> {
                     _ => self.walk_expr(enum_type),
                 }
             }
-            Binary { lhs, rhs, .. } => {
-                let (lhs, rhs) = (*lhs, *rhs);
+            Binary { op, lhs, rhs } => {
+                let (op, lhs, rhs) = (*op, *lhs, *rhs);
                 self.walk_expr(lhs);
                 self.walk_expr(rhs);
+                if matches!(op, BinaryOp::Div | BinaryOp::IntDiv | BinaryOp::Mod) {
+                    self.note_division(eid, &e.origin, rhs);
+                }
             }
             Unary { operand, .. } => {
                 let operand = *operand;
@@ -2295,6 +2362,7 @@ pub fn walk_spine(
         assign_target: None,
         assign_raises: None,
         value_labels: HashMap::new(),
+        divisions: Vec::new(),
     };
     if let Some(b) = routine.body {
         ctx.walk_block(b);
@@ -2309,8 +2377,20 @@ pub fn walk_spine(
     // The next declaration of this id starts after every number minted here:
     // the call sites' `operation_id`s follow the ops.
     let call_count = u32::try_from(ctx.call_sites.len()).expect("a call-site count fits u32");
+    // ENG-1226: the divisions come last, so no other site's number depends on one.
+    let mut next_op = op_count + call_count;
+    let mut division_by_expr = HashMap::new();
+    for (key, mut site) in ctx.divisions {
+        // Site-id tag: keep in sync with `l5::fingerprint::ROUTINE_SITE_TAGS`.
+        site.id = format!("{routine_id}/op{next_op}");
+        next_op += 1;
+        division_by_expr.insert(key, site.id.clone());
+        let expr_ix = u32::try_from(key.index()).expect("an expression index fits u32");
+        ctx.site_exprs.op_sites.push(expr_ix);
+        ctx.operation_sites.push(site);
+    }
     let next_base = SiteIdBase {
-        op: op_count + call_count,
+        op: next_op,
         cs: ctx.cs_index,
         loops: base.loops + u32::try_from(ctx.loops.len()).expect("a loop count fits u32"),
         unreachable: ctx.unreachable_index,
@@ -2337,6 +2417,7 @@ pub fn walk_spine(
     identifier_references.sort();
     IrSpine {
         op_id_by_expr: ctx.op_id_by_expr,
+        division_by_expr,
         cs_id_by_expr: ctx.cs_id_by_expr,
         has_branching: ctx.has_branching,
         loop_count: ctx.loop_count,
@@ -2694,6 +2775,14 @@ impl<'a> IrCfn<'a> {
         }
     }
 
+    /// The leaf of the division `key` ([`IrSpine::division_by_expr`]).
+    fn division_leaf(&self, key: ExprId) -> Option<PCFNNode> {
+        let mut leaf = cfn_node("op");
+        leaf.operation_id = Some(self.spine.division_by_expr.get(&key)?.clone());
+        leaf.flow = Some(Box::new(FlowFact::Division));
+        Some(leaf)
+    }
+
     fn harvest(&self, eid: ExprId, out: &mut Vec<PCFNNode>) {
         use ExprKind::*;
         let e = self.ir().expr(eid);
@@ -2783,6 +2872,7 @@ impl<'a> IrCfn<'a> {
             Binary { lhs, rhs, .. } => {
                 self.harvest(*lhs, out);
                 self.harvest(*rhs, out);
+                out.extend(self.division_leaf(eid));
             }
             Unary { operand, .. } => self.harvest(*operand, out),
             Parenthesized(x) => self.harvest(*x, out),
@@ -3665,6 +3755,8 @@ impl<'a> IrCfn<'a> {
             } => {
                 let mut leaves = self.harvest_vec(*target);
                 leaves.extend(self.harvest_vec(*value));
+                // A `/=`: its target is no division itself.
+                leaves.extend(self.division_leaf(*target));
                 let mut n = cfn_node("other");
                 n.condition_leaves = some_if(leaves);
                 n.flow = Some(Box::new(FlowFact::Assign {
@@ -5862,6 +5954,31 @@ codeunit 50001 T
     end;
 }
 "#;
+
+    /// ENG-1226: a division moves the id of no other site.
+    #[test]
+    fn a_division_is_numbered_after_every_other_site() {
+        let sites = |divisor: &str| {
+            let first = format!("Ok := 7 / {divisor} > 1;\n        DoThing();\n        Commit();");
+            let source = SRC.replacen("DoThing();", &first, 1);
+            let (f, _, _) =
+                ir_features_for_named_routine(&source, "Caller", "g", "u").expect("routine");
+            let ops = f.operation_sites.iter();
+            let (divisions, others): (Vec<_>, Vec<_>) = ops
+                .map(|o| (o.kind.to_string(), o.id.to_string()))
+                .partition(|(kind, _)| kind == super::DIVISION);
+            let calls: Vec<_> = f
+                .call_sites
+                .iter()
+                .map(|c| (c.id.to_string(), c.operation_id.to_string()))
+                .collect();
+            (divisions.len(), others, calls)
+        };
+        let (none, others, calls) = sites("2");
+        assert_eq!((none, others.len(), calls.len()), (0, 1, 3));
+        assert_eq!(sites("StrLen('')").0, 1);
+        assert_eq!(sites("Ok"), (1, others, calls));
+    }
 
     #[test]
     fn statement_position_set_only_for_bare_call_statements() {

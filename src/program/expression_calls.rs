@@ -35,13 +35,16 @@ use al_syntax::ir::{DeclaredCall, ObjectDecl, ObjectKind};
 use crate::program::graph::ProgramGraph;
 use crate::program::impact_graph::facts::property_object_ref;
 use crate::program::node::{AppRef, ObjKey, ObjectNodeId, RoutineNodeId};
-use crate::program::node_extract::{Access, ObjectNode, ObjectRef, RoutineNode};
+use crate::program::node_extract::{Access, ObjectNode, ObjectRef, PageControlKind, RoutineNode};
 use crate::program::resolve::edge::record_trigger_op;
 use crate::program::resolve::reads::GraphReads;
 use crate::program::resolve::receiver::{
     ParsedType, classify_type_text, strip_namespace, unquote_identifier,
 };
 use crate::snapshot::ParsedUnit;
+
+/// An object that is run: (folded kind, folded name).
+type RunKey = (String, String);
 
 /// What the expressions of some units may call.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -53,6 +56,8 @@ pub struct ExpressionCalls {
     /// The objects a run of which may evaluate an expression: (folded kind, folded name), an
     /// extension's under the object it extends. By name, as `LostCode` is.
     runs: HashSet<(String, String)>,
+    /// ENG-1226: the objects with an expression that divides by a value that may be 0.
+    divides: HashSet<ObjectNodeId>,
     /// ENG-1095, per report, report extension and XMLport: the routines its expressions may call,
     /// and whether one may write or run code that no routine here shows.
     rows: HashMap<ObjectNodeId, (BTreeSet<RoutineNodeId>, bool)>,
@@ -116,6 +121,68 @@ impl ExpressionCallers {
         self.workspace.runs.iter().chain(deps).cloned().collect()
     }
 
+    /// ENG-1226: the objects a run of which may divide by 0 in an expression, keyed as [`Self::runs`]:
+    /// an extension's under what it extends, and with a page each page that shows it as a part. By name
+    /// alone, so rather too many than too few.
+    pub(crate) fn divides(&self, graph: &ProgramGraph) -> BTreeSet<RunKey> {
+        let mut out = BTreeSet::new();
+        let deps = self.dependencies.divides.iter();
+        let found: Vec<_> = (self.workspace.divides.iter().chain(deps))
+            .filter_map(|id| graph.object_first(id))
+            .collect();
+        if found.is_empty() {
+            return out;
+        }
+        let kind_text = |kind: ObjectKind| format!("{kind:?}").fold_identifier();
+        // The model unescapes a quoted name's `""`; so must the key.
+        let name_text = |name: &str| name.replace("\"\"", "\"").fold_identifier();
+        let mut numbers: HashMap<(ObjectKind, i64), Vec<&str>> = HashMap::new();
+        for o in graph.objects.iter() {
+            if let Some(n) = o.declared_id {
+                numbers.entry((o.id.kind, n)).or_default().push(&o.name);
+            }
+        }
+        let keys = |kind: ObjectKind, r: &ObjectRef| -> Vec<RunKey> {
+            let key = |name: &str| (kind_text(kind), name_text(name));
+            match r {
+                ObjectRef::Name { raw, .. } => vec![key(raw)],
+                ObjectRef::Id(n) => (numbers.get(&(kind, *n)).into_iter().flatten())
+                    .map(|name| key(name))
+                    .collect(),
+            }
+        };
+        let own_keys = |o: &ObjectNode| -> Vec<RunKey> {
+            match base_kind(o.id.kind) {
+                Some(base) => o.bases().flat_map(|b| keys(base, &named(b))).collect(),
+                None => vec![(kind_text(o.id.kind), name_text(&o.name))],
+            }
+        };
+        out.extend(found.into_iter().flat_map(own_keys));
+        // Each page with its table and the pages it shows.
+        let mut pages: Vec<(Vec<RunKey>, Vec<RunKey>)> = Vec::new();
+        for o in graph.objects.iter() {
+            if !matches!(o.id.kind, ObjectKind::Page | ObjectKind::PageExtension) {
+                continue;
+            }
+            let parts = (o.page_controls.iter()).filter(|c| c.kind == PageControlKind::Part);
+            let shown = (parts.flat_map(|c| keys(ObjectKind::Page, &c.target)))
+                .chain((o.source_table.iter()).flat_map(|t| keys(ObjectKind::Table, t)))
+                .collect();
+            pages.push((own_keys(o), shown));
+        }
+        loop {
+            let before = out.len();
+            for (page, shown) in &pages {
+                if shown.iter().any(|k| out.contains(k)) {
+                    out.extend(page.iter().cloned());
+                }
+            }
+            if out.len() == before {
+                return out;
+            }
+        }
+    }
+
     /// ENG-1095: what the expressions of report, report extension or XMLport `object` may call
     /// ([`ExpressionCalls::rows`]).
     pub(crate) fn rows_of(
@@ -138,7 +205,7 @@ fn objects<'a>(
         u.files
             .iter()
             .flat_map(|f| f.file.objects.iter())
-            .filter(|o| !o.declared_calls.is_empty())
+            .filter(|o| !o.declared_calls.is_empty() || o.expression_divides)
             .filter_map(move |o| Some((app?, o)))
     })
 }
@@ -301,6 +368,9 @@ pub(crate) fn expression_calls<'a>(
             let of = out.rows.entry(own.clone()).or_default();
             of.0.append(&mut called);
             of.1 |= unnamed || writes;
+        }
+        if o.expression_divides {
+            out.divides.insert(own.clone());
         }
         if let Some(name) = name.filter(|_| calls_code) {
             // The model unescapes a quoted name's `""`; so must the key.

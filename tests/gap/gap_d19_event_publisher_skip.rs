@@ -226,6 +226,37 @@ codeunit 50252 "D19 Mixed Case Publisher"
     assert_eq!(run.skip("eventPublisher"), 1, "skipped: {:?}", run.skipped);
 }
 
+/// ENG-1226: a parameter that is only used as an array index before a dot is used; the one beside it isn't.
+#[test]
+fn an_index_before_a_dot_uses_the_parameter() {
+    let src = r#"
+table 50254 "D19 Period" { fields { field(1; "Starts On"; Date) { } } keys { key(PK; "Starts On") { } } }
+codeunit 50255 "D19 Matrix"
+{
+    var
+        Periods: array[12] of Record "D19 Period";
+
+    procedure FirstDay(ColumnNo: Integer; Unused: Integer): Date
+    begin
+        exit(Periods[ColumnNo]."Starts On");
+    end;
+
+    procedure Clean(RowNo: Integer; AlsoUnused: Integer)
+    begin
+        Periods[RowNo].Reset();
+    end;
+}
+"#;
+    let run = run_d19(src);
+    run.assert_assembled("FirstDay", "procedure", 2);
+    run.assert_assembled("Clean", "procedure", 2);
+    let causes: Vec<&str> = run.findings.iter().map(|f| f.root_cause.as_str()).collect();
+    assert_eq!(causes.len(), 2, "{causes:#?}");
+    for name in ["'Unused'", "'AlsoUnused'"] {
+        assert!(causes.iter().any(|c| c.contains(name)), "{causes:#?}");
+    }
+}
+
 /// Case 4 — THE POSITIVE CONTROL. An ordinary procedure with a genuinely unused
 /// parameter must STILL fire; without this, "skip everything" would pass cases 1-3.
 #[test]
