@@ -160,7 +160,7 @@ impl<T: SortKey> NodeSet<T> {
     /// key held by one element (nearly all of them). A key held by several elements, or whose
     /// hash another key shares, takes the binary search, so the same element of a run of equal
     /// keys is returned as before (ENG-84: the resolver's routine lookups by id were 2-4% of
-    /// the CDO model build's CPU, string comparisons in a binary search).
+    /// a large model build's CPU, string comparisons in a binary search).
     pub fn find(&self, key: &T::Key) -> Option<usize>
     where
         T::Key: std::hash::Hash,

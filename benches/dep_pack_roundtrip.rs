@@ -14,11 +14,9 @@
 //! The brief specified ONE synthetic `PackedFile` per app, on the grounds that
 //! the gate prices RECORD cost rather than per-file framing. That is a floor:
 //! spec §6 stores contributions per SOURCE FILE, so the real artifact carries
-//! one `virtual_path` string, one bool and three length prefixes per file —
-//! 10,800 dependency source files on DO, of which 7,416 become frames (the
-//! rest declare no routines and never bucket); see
-//! `docs/2026-08-07-dep-pack-gate-measurement.md` for the count and why it
-//! supersedes the unreproducible 11,856 an earlier sizing doc quoted. Since
+//! one `virtual_path` string, one bool and three length prefixes per file
+//! that becomes a frame (a file that declares no routine never buckets); see
+//! `docs/2026-08-07-dep-pack-gate-measurement.md`. Since
 //! the omission can only ADD cost, this bench builds and times BOTH shapes
 //! and the verdict is taken from the larger. That keeps the decision on
 //! measured ground: nothing here is adjusted by an estimate of what the
@@ -78,7 +76,7 @@ fn main() {
 
     // `parse_snapshot` + `build_dep_layer` timed separately: together they are
     // exactly what a pack HIT replaces, so this is the saving the load cost has
-    // to be weighed against — measured on THIS corpus. Spec §13 quotes ~1,280 ms
+    // to be weighed against — measured on THIS corpus. Spec §13 quotes a time
     // from `docs/2026-08-02-dep-parse-sizing.md`, but that figure was taken on a
     // corpus whose workspace root was never recorded and which no root in this
     // checkout reproduces, so a ratio against it would cross populations.
@@ -253,7 +251,7 @@ fn main() {
     // The seam (spec step 5) must hand `LspSnapshot`/`DeclSurface` an
     // `Arc<DepMetaMap>` — a `HashMap<RoutineNodeId, RoutineMeta>`. A pack
     // stores that tier as a Vec, so the map build is real hit-path work this
-    // gate's rounds do NOT contain, and hashing a String-bearing key 120k
+    // gate's rounds do NOT contain, and hashing a String-bearing key very many
     // times is not obviously cheap. Reported separately and excluded from the
     // verdict, because the format decision does not turn on it: a shared
     // string table would not make a HashMap build any faster.
@@ -387,8 +385,8 @@ fn measure(paths: &[PathBuf], packs: &[Vec<u8>], apps: &AppRegistry) -> Vec<f64>
     let pool = al_sem::big_stack::big_stack_pool();
 
     // The integrity pass on its own. `decode` blake3s the whole body before it
-    // parses a field, and at 33 MB that is no longer the free check Task 5
-    // measured on a 296 KB pack. Printed because it bounds what a format
+    // parses a field, and at a real pack's size that is no longer the free
+    // check Task 5 measured on a small one. Printed because it bounds what a format
     // switch could win: the string table changes the PARSE, not the hash.
     //
     // Runs on the in-memory `packs`, so unlike the read probe below it cannot
@@ -508,7 +506,7 @@ fn measure(paths: &[PathBuf], packs: &[Vec<u8>], apps: &AppRegistry) -> Vec<f64>
     // substituting an estimate. Getting a genuinely cold round needs a read
     // that bypasses the cache manager — on Windows a `FILE_FLAG_NO_BUFFERING`
     // handle with sector-aligned buffers — which is the route if a future
-    // revision decides the sub-13 ms read share is worth unsafe FFI in a bench.
+    // revision decides the small read share is worth unsafe FFI in a bench.
     let io = pool.install(|| {
         let start = Instant::now();
         let bytes: usize = paths

@@ -2,7 +2,7 @@
 //!
 //! The std `HashMap` hashes with SipHash-1-3 under a random key: built to resist
 //! hash flooding by an attacker choosing the keys. The engine's keys come from the
-//! workspace and its packages, and the CDO model build spent 12.6% of its CPU
+//! workspace and its packages, and a large model build spent 12.6% of its CPU
 //! samples hashing (TLS-66's profile: `String`, `reads::Query`, `ObligationId` and
 //! `RoutineNodeId` keys; 43% of it rehashing as maps grew). This is the hasher
 //! rustc uses for the same reason: the multiply-rotate "FxHash" of rustc-hash 1.x

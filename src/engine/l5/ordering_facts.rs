@@ -215,9 +215,8 @@ pub fn to_source_anchor(
 ///
 /// Each root's digest entry is reduced to its facts as soon as it is computed (on
 /// the worker that computed it), so the full set of entries — every effect's
-/// witness paths — is never held at once. On CDO with the B3 calls that set is
-/// 67 k effects over 1359 roots, while only roots with an ordering fact keep
-/// anything.
+/// witness paths — is never held at once. On a large workspace that set is
+/// very large, while only roots with an ordering fact keep anything.
 pub fn compute_ordering_facts(resolved: &Model) -> HashMap<String, OrderingFacts> {
     crate::engine::perf_trace::counter_delta("build.ordering_facts", 1);
     compute_digest_effects_for_ordering_with(resolved, |entry| ordering_facts_of_entry(&entry))

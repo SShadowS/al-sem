@@ -219,9 +219,8 @@ pub struct RawSiteV2 {
 ///
 /// Task 4 (receiver-closure-and-arg-increments plan) made the raw-text scan
 /// comment/string/quoted-identifier AWARE (see [`routine_has_with_token`]'s
-/// doc) — a `with` token appearing only in a comment (the exact shape that
-/// caused a real CDO false-`Unknown`: `UseContiniaAuthorization`'s leading
-/// comment, see the CDO harness ratchet history) no longer disagrees with the
+/// doc) — a `with` token appearing only in a comment (which once caused a
+/// false `Unknown` on real code) no longer disagrees with the
 /// AST signal. The two-signal ANDed design itself is UNCHANGED — only the
 /// text signal's precision improved; an uncertain (unterminated) comment/
 /// string/quoted-identifier still conservatively counts as a hit.
@@ -1607,9 +1606,7 @@ codeunit 50100 "C"
         assert!(routine_has_with_token(src, 0..src.len()));
     }
 
-    /// The real CDO regression shape (`UseContiniaAuthorization`, `Codeunit
-    /// 6175322 "CDO Http Management"`, see the CDO harness's ratchet history
-    /// for the Task-2-review-fix that first surfaced this): a routine's
+    /// A regression once found on real code: a routine's
     /// LEADING COMMENT mentions "with" as a standalone word, but the routine
     /// has no real `with` block at all — end-to-end through `extract_sites`,
     /// the comment-aware scan must no longer disagree with the AST-depth

@@ -681,8 +681,8 @@ impl<K: StoreKey, V: StoreValue> Store<K, V> {
                         // a new snapshot, so a snapshot held here would be a
                         // second owner of every other value: no later kind
                         // could go, and the floor read the whole RSS (an
-                        // explain refused as impossible on CDO with 2.5 GB of
-                        // other requests' trees resident, round 4 p09).
+                        // explain refused as impossible while other requests'
+                        // trees were resident).
                         let guard = match (ctl.reserve)(k.kind(), units(k)) {
                             Ok(g) => g,
                             // `claims` drops: released, waiters woken.

@@ -701,13 +701,14 @@ fn build_block<'w>(
 // ---------------------------------------------------------------------------
 
 /// ENG-106: at most this many root blocks are built at once, below the literal
-/// pass's [`ReachWorkers`] count. Measured on CDO (2026-11-16, `fingerprint`,
-/// release-fast; CPU against the serial base's 84.6 s mean, base wall 52-64 s):
-/// 2 workers CPU x1.00, wall 34 s; 4: x1.09, 24 s; 8: x1.25, 18.6 s (against
+/// pass's [`ReachWorkers`] count. Measured on a large workspace (2026-11-16,
+/// `fingerprint`, release-fast; against the serial base, mean CPU and the
+/// middle of its wall range):
+/// 2 workers CPU x1.00, wall x0.59; 4: x1.09, x0.41; 8: x1.25, x0.32 (CPU against
 /// one clean base round or 1 worker, x1.09-x1.12, x1.15-x1.22 and x1.34-x1.40;
 /// the final head at 2: CPU x0.93-x0.98 of its base, wall about x0.55). The
 /// one-shot often runs beside other work, so the count is the cheapest in CPU
-/// that meets the wall bar (30-35 s).
+/// that meets the wall bar.
 ///
 /// [`ReachWorkers`]: crate::engine::l5::digest_cli::ReachWorkers
 pub const FINGERPRINT_BLOCK_WORKERS: usize = 2;

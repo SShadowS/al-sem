@@ -29,8 +29,8 @@
 //! ([`Manifest::observe`]), which re-run the same discovery the reader runs
 //! and hash what they find. An observation may reuse the previous
 //! observation's hash for a file whose length, modification time and (TLS-56)
-//! status-change time are unchanged (the per-request freshness check, 1-2 ms
-//! on CDO); `verify` hashes everything. A rewrite can keep length and mtime
+//! status-change time are unchanged (the per-request freshness check, a very
+//! short one); `verify` hashes everything. A rewrite can keep length and mtime
 //! but not ctime, so it is usually seen. Stated residual (§5.3), missed
 //! until `verify` or a change notification: a same-size rewrite within one
 //! timestamp tick of the last check (ctime and mtime unmoved); a rewrite on

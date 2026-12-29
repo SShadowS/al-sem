@@ -20,7 +20,7 @@
 //!
 //! `docs/superpowers/specs/2026-07-12-t3-lsp-migration-design.md` plus
 //! `.superpowers/sdd/t3-stage-split.md` measured `ResolveIndex::build` +
-//! `DeclSurface::build` at ~200-350ms on CDO scale — 2-3.5x rung 1's ENTIRE
+//! `DeclSurface::build` on a large workspace at a multiple of rung 1's ENTIRE
 //! 100ms budget — so rung 1 must NEVER transiently rebuild them (the
 //! brief's "documented contingency," now mandatory). The fix is to cache
 //! `ResolveIndex`/`DeclSurface` and REUSE them across many consecutive rung-1
@@ -56,7 +56,7 @@
 //! `workspace: ParsedUnit`.** Under the OLD `BodyMap<'a>`-based design, the
 //! borrow above had to reach across every dependency's parse too, so the
 //! updater had no choice but to keep every dependency `ParsedUnit` alive for
-//! its entire lifetime (~1.5GB of `AlFile` IR on a CDO-scale workspace).
+//! its entire lifetime (a lot of memory on a large workspace).
 //! `DeclSurface` replaces that borrow with an OWNED, two-tier projection
 //! (`local` rebuilt per rung from `workspace` alone; `frozen` — dependency
 //! `RoutineMeta` metadata, never the body — built ONCE at startup/rung-3 and
@@ -67,7 +67,7 @@
 //! `DepLayer`'s `AppRegistry` is cloned into every assembled graph, never
 //! re-interned). The surviving reason the hot loop still caches
 //! `index`/`surface` across many consecutive rung-1 calls is COST (the
-//! ~200-350ms rebuild budget above), not a borrow-lifetime constraint — and
+//! rebuild cost above), not a borrow-lifetime constraint — and
 //! the `pending` overlay still exists so a cached surface (built from a
 //! specific `workspace` snapshot) stays consistent with the published
 //! snapshot between flushes, exactly as before.
@@ -4074,7 +4074,7 @@ mod tests {
 
     // -----------------------------------------------------------------------
     // T3 Task 9 Step 3b: RE-MEASURE rung 1/rung 2 against the REAL updater
-    // code path (Task 3's original 1.9s rung-2 pin was an UPPER BOUND: it
+    // code path (Task 3's original rung-2 pin was an UPPER BOUND: it
     // predated `assemble_program_graph`/this task's real rung-2 path
     // entirely — see `.superpowers/sdd/t3-stage-split.md`).
     //

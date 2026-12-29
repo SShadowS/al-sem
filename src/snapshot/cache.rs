@@ -81,7 +81,7 @@ const MAGIC: &[u8; 8] = b"ALSEMSRC";
 /// Magic, format, scheme, index length, text length, the blake3 of the package hash, the index
 /// and the text.
 const HEADER_LEN: usize = 8 + 4 + 4 + 8 + 8 + 32;
-/// The largest index read (a package's paths; CDO's largest is well under 1 MiB): a damaged or
+/// The largest index read (a package's paths; real ones are far smaller): a damaged or
 /// hostile length cannot make the reader parse an unbounded JSON document.
 const MAX_INDEX_LEN: usize = 64 << 20;
 

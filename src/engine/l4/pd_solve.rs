@@ -72,9 +72,8 @@ pub struct ConeLink {
 ///
 /// **Limits** (each checked where a state is stored: a workspace past one panics naming it,
 /// never wraps; widen the field): producers, routines, states, links and edges at most
-/// `u32::MAX` each (CDO: 3.36 M states, 4.77 M links, far fewer of the others);
-/// distance at most `u32::MAX` (CDO: 51); distinct requirement lists at most 65,535 (`u16`;
-/// CDO: 39).
+/// `u32::MAX` each; distance at most `u32::MAX`; distinct requirement lists at most 65,535
+/// (`u16`). A large real workspace stays far below every one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArenaState {
     pub t: TempState,
@@ -171,7 +170,7 @@ pub struct ConeArena {
     /// The internal routine ids the states name, indexed by `ArenaState::routine`.
     routines: Vec<Arc<str>>,
     /// The distinct requirement lists, indexed by `ArenaState::reqs`; index 0 is the empty
-    /// list (104,252 of CDO's 3.36 M states have one, in 39 distinct lists).
+    /// list (few states of a real workspace have one, in few distinct lists).
     req_lists: Vec<Box<[Req]>>,
     /// The distinct typed edges the links cross, ONE copy each (D1.4: a link
     /// is an index, not a clone of the edge and its five strings).
@@ -711,10 +710,10 @@ type Reps = HashMap<(usize, TempState), Arc<CapabilityFact>>;
 /// `dist`, one first-hop `sort_key`), the cone keeps the first. Before stage
 /// 1b that was the first discovered; now it is the lowest producer rank, then
 /// the most precise `t` (`Known < ParameterDependent < Unknown`). Measured on
-/// CDO (`bc3ccb18`): ranking the last tie by discovery instead of `(t, reqs)`
+/// a large workspace: ranking the last tie by discovery instead of `(t, reqs)`
 /// reproduces every snapshot section byte for byte, and `(t, reqs)` changes
-/// 236 of 581,584 tie groups' winners, 224 to a state with the same rep (no
-/// output moves) and 12 from `Unknown` to `Known(false)` of the same producer.
+/// very few tie groups' winners, nearly all to a state with the same rep (no
+/// output moves), the rest from `Unknown` to `Known(false)` of the same producer.
 ///
 /// The indices of the result are positions in that order and nothing else:
 /// no index from discovery survives. `first_hop` borrows the graph's edge; of
@@ -723,8 +722,8 @@ type Reps = HashMap<(usize, TempState), Arc<CapabilityFact>>;
 /// sorts below give one result whatever their input order.
 ///
 /// `names` is the solve's interner: every state's `routine` is one of its
-/// `Arc`s, so a routine's rank is looked up by pointer and the 2.8 M-state sort
-/// on CDO compares integers, not 80-byte ids.
+/// `Arc`s, so a routine's rank is looked up by pointer and the sort of all
+/// states compares integers, not 80-byte ids.
 fn finalize<'g>(
     mut work: WorkArena<'_>,
     edges: Vec<(&'g str, &'g TypedOutEdge)>,
@@ -1309,7 +1308,7 @@ const MIN_SOLVE_CHUNK: usize = 4;
 
 /// One chunk's scratch for [`solve_producer`] (ENG-121): its visited set, its edge index and
 /// its links as found, cleared per producer and reused across the chunk, so a producer's walk
-/// does not grow them again from empty. On CDO their rehashing was 4.2-4.9 % of the sampled CPU
+/// does not grow them again from empty. Their rehashing was 4.2-4.9 % of the sampled CPU
 /// of a one-shot prove or analyze, and fell by 1.3-1.8 points (CHANGELOG ENG-121).
 #[derive(Default)]
 struct SolveScratch {

@@ -408,9 +408,8 @@ impl SnapshotBuilder {
             // (computed before `rd.package` is moved into `abi`).
             let dep_compilation = context_from_metadata(&rd.package.metadata);
             let mut dep_declared = rd.package.metadata.dependencies.clone();
-            // Friend apps THIS dep's own manifest declares (Task 1.5) — e.g.
-            // CTS-CDN's manifest lists CDO as a friend, granting CDO
-            // visibility into CTS-CDN's `internal` members.
+            // Friend apps THIS dep's own manifest declares (Task 1.5): a
+            // friend app sees this dep's `internal` members.
             let dep_friends = rd.package.metadata.internals_visible_to.clone();
             // Implicit Microsoft Application-/Platform-tier deps for THIS dep
             // app too (beyond-1B.3b Task 5.5) — a dependency app can itself
@@ -971,20 +970,15 @@ mod tests {
     }
 
     /// CDO pin (Tier-1 remediation, Task T1.2, H-2 re-measure protocol):
-    /// names the real duplicate-GUID dependencies the fix found and dropped
-    /// on the frozen CDO workspace, so the fix's real-world effect (not just
-    /// the synthetic fixtures above) is a durable regression guard.
+    /// the duplicate-GUID drops on the frozen workspace, so a change in them
+    /// is seen on a real workspace too, not just on the synthetic fixtures
+    /// above.
     ///
-    /// Investigative run (2026-07-10): the root of the workspace then used
-    /// for CDO (a second private workspace) has its OWN
-    /// `.alpackages`, and its ANCESTOR
-    /// folder has a SECOND `.alpackages` that `find_all_alpackages_
-    /// folders` also scans (by design — a monorepo's shared package cache) —
-    /// 10 of CDO's 12 real dependency apps are cached in BOTH,
-    /// byte-identical. TWO (`Continia Document Output`, `Continia Connector
-    /// App`) additionally have a genuinely STALE extra copy in the ancestor
-    /// folder — the literal "stale ancestor-folder copy" scenario the H-2 fix
-    /// exists for, confirmed on real data, not just a constructed fixture.
+    /// The scenario: a workspace with its OWN `.alpackages` and a SECOND one
+    /// in an ancestor folder, which `find_all_alpackages_folders` also scans
+    /// (by design — a monorepo's shared package cache), can hold an app in
+    /// BOTH, byte-identical, or a STALE extra copy in the ancestor folder —
+    /// what the H-2 fix exists for.
     #[test]
     fn cdo_dedup_names_the_real_dropped_duplicates() {
         let Some(ws) = crate::cdo::cdo_ws_or_enforce() else {
@@ -998,16 +992,12 @@ mod tests {
         .map(|(s, r)| (s, r.dropped))
         .expect("snapshot build");
 
-        // RE-DERIVED 2026-09-14 for the pinned `bc3ccb18` baseline: 12 -> 0.
+        // RE-DERIVED 2026-09-14 for the pinned baseline.
         //
-        // The 12 were never a property of CDO's dependencies. They were a property
-        // of the OLD workspace's LAYOUT: that tree had its own `.alpackages` AND an
-        // ancestor one (in the folder above it), and
-        // `find_all_alpackages_folders` scans both, so 10 apps appeared twice
-        // byte-identically and 2 more carried a genuinely stale ancestor copy.
-        //
-        // `U:/Git/DO-cdo-baseline/Cloud` has ONE `.alpackages` and an ancestor with
-        // none, so that duplicate population cannot form. 0 is not a loosened pin --
+        // The earlier drops came from a workspace LAYOUT, not from the
+        // dependencies: a second package folder that
+        // `find_all_alpackages_folders` also scans. The pinned workspace has no
+        // such folder, so those duplicates cannot form. 0 is not a loosened pin --
         // it is the honest count for a workspace shaped this way, and the
         // byte-identical / stale-name breakdowns that used to follow have no
         // population left to describe (see git history, pre-2026-09-14).
@@ -1021,7 +1011,8 @@ mod tests {
         // grammar move; the golden gate will not tell you.
         //
         // If a future baseline reintroduces an ancestor package cache this becomes
-        // nonzero again -- RE-DERIVE it against that workspace, do not restore 12.
+        // nonzero again -- RE-DERIVE it against that workspace, do not restore the
+        // old count.
         assert!(
             dropped.is_empty(),
             "the pinned bc3ccb18 baseline has ONE .alpackages and no ancestor \

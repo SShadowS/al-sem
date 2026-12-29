@@ -10,7 +10,7 @@
 //! **Estimates** ([`Estimates`]): before the first build, from the
 //! workspace's `.al` bytes and its packages' bytes, never below a nonzero
 //! floor (cross-app 1.5 GiB, single-app 0.5 GiB); after it, a per-case table
-//! measured on CDO, scaled by the revision's routine count. Once a case has
+//! measured on a large workspace, scaled by the revision's routine count. Once a case has
 //! been observed, the largest of its last three observed peaks replaces the
 //! table value, per size class: a request's trees and its witness batch are
 //! observed and estimated by the number of roots they cover ([`size_class`]),
@@ -45,28 +45,27 @@ pub const GIB: u64 = 1 << 30;
 pub const MIB: u64 = 1 << 20;
 
 /// The default `--memory-budget` of a cross-app child. The design's 4 GiB
-/// (§7, an open point of §13) is below what CDO retains after one build
-/// (3.7 GB RSS, stage 3 measurement), so it would refuse every first
-/// explain there. Stage 3 set 6 GiB for CDO's then peak (5.4 GB); stage 5b's
-/// cone and tree stores raised the resident default-mode figure to about
-/// 6.0 GB after a B edit (peak 6.34 GB), right at 6 GiB, so trees were
-/// evicted under normal use. 8 GiB (owner decision, 2026-11-03) keeps them
+/// (§7, an open point of §13) is too little for the peak of a first explain
+/// on the large workspace measured, which it would refuse every time. Stage 3
+/// set 6 GiB; stage 5b's cone and tree stores raised the resident memory of
+/// the default mode, so trees were evicted under that budget in
+/// normal use. 8 GiB (owner decision, 2026-11-03) keeps them
 /// with margin; `--low-mem` keeps its own 6 GiB.
 pub const DEFAULT_BUDGET_CROSS_APP: u64 = 8 * GIB;
 
-/// The default `--memory-budget` of a single-app child (CDO single-app
-/// one-shot peak 0.75-0.9 GB).
+/// The default `--memory-budget` of a single-app child (well above the
+/// one-shot peak measured on a large workspace).
 pub const DEFAULT_BUDGET_SINGLE_APP: u64 = 2 * GIB;
 
 /// The default `--memory-budget` of a cross-app child under `--low-mem`: the
-/// same 6 GiB, set by measurement (CDO, 2026-11-02, the four asks then a B,
-/// an S and an S edit, each followed by the four asks). `--low-mem` keeps the
-/// RSS about 1 GB lower (3.7 GB after the four asks, 4.4 GB after the edits,
-/// against 4.7 and 5.4 GB), but a lower budget refuses real work: an S
+/// same 6 GiB, set by measurement (a large workspace, 2026-11-02, the four
+/// asks then a B, an S and an S edit, each followed by the four asks).
+/// `--low-mem` keeps the RSS lower (x0.79 after the four asks, x0.81 after
+/// the edits), but a lower budget refuses real work: an S
 /// refresh parses every dependency file again, its observed peak becomes its
-/// estimate, and the retained floor creeps up 0.2-0.3 GB per refresh
-/// (allocator retention). At 4.5 GiB the asks after the first S were refused,
-/// at 5 GiB the second S was refused as impossible; at 6 GiB nothing was
+/// estimate, and the retained floor creeps up a little per refresh
+/// (allocator retention). Under a lower budget the asks after an S refresh, or
+/// the next refresh itself, were refused; at 6 GiB nothing was
 /// refused or evicted. The saving is headroom (fewer evictions, room under
 /// `--total-budget` for a second child), not a smaller default.
 pub const DEFAULT_BUDGET_CROSS_APP_LOW_MEM: u64 = 6 * GIB;
@@ -117,7 +116,7 @@ pub const ESTIMATE_FLOOR_SINGLE_APP: u64 = GIB / 2;
 /// The default `--idle-timeout` (§7).
 pub const DEFAULT_IDLE_TIMEOUT_SECS: u64 = 600;
 
-/// The routine count the per-case table was measured at (CDO, cross-app).
+/// The routine count that the per-case table is scaled from (cross-app).
 pub const TABLE_ROUTINES: u64 = 33_287;
 
 /// What a reservation is for.
@@ -146,7 +145,7 @@ impl Case {
         }
     }
 
-    /// The measured CDO peak over the RSS before the work (stage 3, MiB),
+    /// The measured peak over the RSS before the work (stage 3, MiB),
     /// scaled by routine count; `Cold` is the pre-model formula's.
     fn table_mib(self) -> u64 {
         match self {
@@ -155,7 +154,7 @@ impl Case {
             Case::Fill("fold") => 900,
             // A view's raw facts (plan 2026-11-03 L6): emitted from the
             // fold's retained cones, no longer a raw-only composition (the
-            // old 600). One root on CDO: 14 ms, 0.32 MiB left resident
+            // old 600). One root leaves very little resident
             // (`census-probe incr`, `PROBE_RAW_BYTES=1`); the default's
             // 60 MiB until the fill's peak is measured apart.
             Case::Fill("raw") => 60,
@@ -166,18 +165,18 @@ impl Case {
             // the `Trees` case's composition half; not measured apart.
             Case::Fill("tree") => 900,
             Case::Fill("tree_base") => 450,
-            // A root's witnesses (plan 2026-11-03 W): 5.6-7.9 MiB resident
-            // per root on CDO (`census-probe incr --witness`); a request's
+            // A root's witnesses (plan 2026-11-03 W): several MiB resident
+            // per root (`census-probe incr --witness`); a request's
             // first witness fill computes all its roots and the tree's
-            // indexes (~0.1 s of work), so the default's 60 MiB stands until
+            // indexes, so the default's 60 MiB stands until
             // the fill's peak is measured apart.
             Case::Fill("witness") => 60,
             // Explain's indexes (plan 2026-11-03 W2): the fill's peak over
-            // the live heap before it, +29.0 MiB on CDO, 25.7 MiB left
-            // resident (`census-probe incr --witness`, 2026-11-03).
+            // the live heap before it, most of it left resident
+            // (`census-probe incr --witness`, 2026-11-03).
             Case::Fill("explain_indexes") => 30,
             // The sited graph (agent-tasks M0-1/M0-5), built inside the
-            // revision's build: 46 MiB left resident on CDO cross-app
+            // revision's build: what it leaves resident
             // (`aldump --session-refresh --sited`, 2026-11-05), plus its
             // build's resolve index, source facts and collapse map, not
             // measured apart.
@@ -195,10 +194,10 @@ pub struct InputSizes {
     pub package_bytes: u64,
 }
 
-/// Bytes of peak per `.al` byte (CDO single-app: 0.8 GB over 4.74 MiB).
+/// Bytes of peak per `.al` byte (measured single-app on a large workspace).
 pub const PER_AL_BYTE: u64 = 180;
 
-/// Bytes of peak per package byte (CDO cross-app: 2.9 GB over 70 MiB).
+/// Bytes of peak per package byte (measured cross-app on a large workspace).
 pub const PER_PACKAGE_BYTE: u64 = 45;
 
 /// The estimator (see the module doc).
@@ -218,11 +217,11 @@ pub struct Estimates {
 
 /// The size class of a piece of work over `units` roots (0 or 1: class 0;
 /// then one class per factor of 4: 2-4, 5-16, 17-64, 65-256, ...). A
-/// request's trees and its witness batch grow with their roots: one 699-root
-/// impact's trees peaked at 4.2 GB on CDO, a one-root digest's at a few
-/// hundred MiB. An estimate is read from its own class's observations, so a
+/// request's trees and its witness batch grow with their roots: the trees of
+/// an impact over hundreds of roots peak at many times a one-root digest's.
+/// An estimate is read from its own class's observations, so a
 /// large request's peak never becomes the next small request's estimate
-/// (it refused every later one-routine ask: 4174 MiB over a 5.7 GB RSS).
+/// (it refused every later one-routine ask).
 #[must_use]
 pub fn size_class(units: u64) -> u32 {
     let mut class = 0;
@@ -277,7 +276,7 @@ impl Estimates {
     /// the last three peaks observed in its size class ([`size_class`]);
     /// else the table's, scaled by routine count (the pre-model formula for
     /// a cold build), or the largest peak a SMALLER class observed when that
-    /// is larger. A larger class's peaks are never read: a 699-root
+    /// is larger. A larger class's peaks are never read: a many-root
     /// request's is no estimate of a one-root one.
     #[must_use]
     pub fn of_sized(&self, case: Case, sizes: InputSizes, units: u64) -> u64 {
@@ -532,7 +531,7 @@ pub struct Budget {
 
 /// ENG-375: the default [`Budget::wait_cap`]. A latency policy: how long a
 /// refused reservation waits for in-flight work to give memory back before
-/// it evicts and tries once more (CDO's `l4`/`det` fills take seconds).
+/// it evicts and tries once more (`l4` and `det` fills are slow on a large workspace).
 pub const WAIT_CAP: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// A held reservation; released on drop. A fill's counts as a fill worker

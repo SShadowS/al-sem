@@ -2,14 +2,14 @@
 //! child (`alsem engine-host`) the interior of every large block it frees is
 //! handed back to the OS (context-server design §7, the per-refresh RSS creep).
 //!
-//! **Why.** Every refresh builds the next revision's model and artifacts (about
-//! 1.8 GB on CDO) while the published one is still alive, then frees the old
+//! **Why.** Every refresh builds the next revision's model and artifacts
+//! while the published one is still alive, then frees the old
 //! one. The live heap stays flat (`tools/census-probe refresh-seq`: within
 //! 1 MiB over 30 refreshes), but mimalloc keeps a page resident while any
 //! block in it is live, and a freed block's memory stays resident inside such
-//! a page: the pages fragment. On CDO the bytes mimalloc held beyond its
-//! blocks in use grew from 451 MiB after the cold build to 835 MiB after
-//! three B and three S refreshes (`PROBE_MI_AREAS`), most of it in the larger
+//! a page: the pages fragment. After three B and three S refreshes the
+//! bytes mimalloc held beyond its blocks in use were x1.85 of what they were
+//! after the cold build (`PROBE_MI_AREAS`), most of it in the larger
 //! size classes (10 KiB to 512 KiB, many of them a growing `Vec`'s abandoned
 //! buffers), where a 512 KiB or 4 MiB page holds only a few blocks, so one
 //! live block keeps a lot of freed memory resident. mimalloc 3 has no option
@@ -34,32 +34,32 @@
 //! time. Turning them off for the process keeps the released pages released,
 //! at a cost in speed (fewer TLB hits), so only `--low-mem`, the mode that
 //! trades speed for memory, does ([`set_resident`]); the default mode, which
-//! the owner keeps the fastest, releases with huge pages on. Measured on CDO
-//! (`front-seq`, one child, 40 B then 20 S refreshes, each with the four
-//! asks; the RSS after the cold build, after the first refresh, at most over
-//! the 60, and the band over the first refresh):
+//! the owner keeps the fastest, releases with huge pages on. Measured on a
+//! large workspace (`front-seq`, one child, 40 B then 20 S refreshes, each with
+//! the four asks; the RSS after the cold build, after the first refresh, at most
+//! over the 60, and the band over the first refresh, each against the same
+//! figure without the release):
 //!
 //! | | cold | first | max | band |
 //! |---|---:|---:|---:|---:|
-//! | before | 4.81 GB | 5.06 GB | 5.46 GB | 0.40 GB |
-//! | release (the default mode) | 4.58 GB | 4.78 GB | 5.07 GB | 0.29 GB |
-//! | release, huge pages off | 4.24 GB | 4.44 GB | 4.66 GB | 0.22 GB |
+//! | release (the default mode) | x0.95 | x0.94 | x0.93 | x0.73 |
+//! | release, huge pages off | x0.88 | x0.88 | x0.85 | x0.55 |
 //!
-//! `--low-mem` (20 B then 10 S): before 3.81 / 4.03 / 4.37 GB (band 0.34),
-//! after 3.50 / 3.73 / 3.95 GB (band 0.22). Every series flattens after about
+//! `--low-mem` (20 B then 10 S): x0.92 / x0.93 / x0.90 (band x0.65). Every
+//! series flattens after about
 //! ten refreshes of each kind. Speed (two interleaved runs of 6 B and 2 S):
-//! the four asks 36.0 s before, 36.6 s with the release, 38.2 s with huge
+//! the four asks took x1.02 with the release, x1.06 with huge
 //! pages off too. Huge pages off without the release only lower the level
-//! (cold 4.42 GB) and leave the creep.
+//! (cold x0.92) and leave the creep.
 
 use std::alloc::{GlobalAlloc, Layout};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 
 /// The engine child's threshold: the smallest freed block whose interior is
-/// discarded. Measured on CDO (`front-seq`, 6 B and 2 S refreshes, each with
-/// the four asks, huge pages on): RSS after them 4.86 GB at 16 KiB, 5.00 GB at 64 KiB,
-/// 5.15 GB off; 8 KiB released no more than 16 KiB but made twice the
-/// calls (about 50,000 per B refresh at 16 KiB).
+/// discarded. Measured on a large workspace (`front-seq`, 6 B and 2 S refreshes, each
+/// with the four asks, huge pages on): RSS after them x0.94 at 16 KiB and x0.97 at 64 KiB
+/// of the RSS with the release off; 8 KiB released no more than 16 KiB but made twice
+/// the calls.
 pub const RELEASE_MIN: usize = 16 * 1024;
 
 /// The threshold in force; 0 = off (`usize::MAX` would be off too).

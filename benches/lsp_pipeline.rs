@@ -181,8 +181,8 @@ fn bench_compute_all(c: &mut Criterion) {
 }
 
 /// The incremental updater's rung-1 (body-only edit) path against a
-/// 1000-file snapshot (T3 Task 9 Step-3b CDO re-measurement: ~10.5ms
-/// warm-context; CLAUDE.md target: <100ms). Every iteration re-saves the
+/// 1000-file snapshot (T3 Task 9 Step 3b re-measured it on a large
+/// workspace; CLAUDE.md target: <100ms). Every iteration re-saves the
 /// SAME already-applied content (unchanged fingerprint relative to whatever
 /// was just published), which is exactly rung 1's own gate condition — see
 /// `tests/perf_bounds.rs`'s equivalent test for the full rationale.
@@ -249,8 +249,8 @@ fn bench_rung1_body_edit_scoped(c: &mut Criterion) {
 }
 
 /// The incremental updater's rung-2 (definition-surface-change) path against
-/// a 1000-file snapshot (T3 Task 9 Step-3b CDO re-measurement: ~1.464s;
-/// REPLACES Task 3's superseded ~1.9s algebraic upper-bound estimate — see
+/// a 1000-file snapshot (T3 Task 9 Step 3b re-measured it on a large
+/// workspace, which REPLACES Task 3's algebraic upper-bound estimate — see
 /// `.superpowers/sdd/t3-stage-split.md`). Each iteration needs its OWN fresh
 /// baseline: rung 2's gate compares against the CURRENTLY PUBLISHED
 /// fingerprint, so re-using one already-escalated snapshot across iterations

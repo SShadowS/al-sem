@@ -1,9 +1,7 @@
 //! G30: an interface call on an object GLOBAL of a workspace codeunit, where
 //! the codeunit itself is the only writer, dispatches over the codeunits its
-//! writes can store. Continia DO: `CDO Template Variant Mgt` holds
-//! `FieldChainEvaluator: Interface "CDO IField Chain Evaluator"`, written only
-//! by `internal procedure SetFieldChainEvaluator(Evaluator: …)`, whose one
-//! caller passes a `Codeunit "CDO Field Chain Evaluator"` variable.
+//! writes can store: a setter's parameter counts through what its callers
+//! pass to it.
 //!
 //! Two steps, because the second needs every call edge of the program:
 //! 1. per interface call site ([`holder_sources`], from `full.rs`'s member

@@ -10,7 +10,7 @@
 //!
 //! [`cmp_joined`] gives exactly `a.join("|").cmp(&b.join("|"))` for every
 //! input, without allocating. Building one key `String` per row cost one heap
-//! allocation per row (17 M rows on the cross-app CDO snapshot).
+//! allocation per row (millions of rows on a large cross-app snapshot).
 
 use std::cmp::Ordering;
 

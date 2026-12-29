@@ -21,10 +21,9 @@
 //! table's PRIMARY KEY (`ModelTable.keys` first entry) or a field named in a
 //! `SetCurrentKey` call on the SOURCE cursor in the SAME routine (the current
 //! key, which need not be the PK). Such a write retargets the clone at a
-//! DIFFERENT physical row, so the clone is functionally required — the
-//! real-world case: Continia's MoveEmailLog (`EmailLog2 := EmailLog;
-//! EmailLog2."Record ID" := ...; EmailLog2.Modify()` inside a loop where
-//! "Record ID" is the SetCurrentKey field, not the table's declared PK). The
+//! DIFFERENT physical row, so the clone is functionally required —
+//! also when the written field belongs to the cursor's current key and not to
+//! the table's declared PK. The
 //! write signal is derived structurally (never a raw field read): a
 //! `field_accesses` entry counts as a write only when its exact
 //! `(start_line, start_column, field_name)` matches a recorded

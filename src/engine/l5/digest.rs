@@ -1274,9 +1274,9 @@ fn is_bfs_carrier(d: &Fact, f: &Fact) -> bool {
         // caller (only the producer solve binds one, and a producer is no
         // carrier), so a carrier names a resource exactly when the fact does.
         // `fact_equivalent`'s one-sided leniency made a resource-less fact the
-        // witness of every same-op fact: Continia DO's temporary
-        // `RecRef.Insert` was shown writing many tables that a dependency
-        // boundary below it writes. #369, the other way round: a typed insert
+        // witness of every same-op fact: an insert through a `RecordRef` would
+        // be shown writing tables that only a dependency boundary below it
+        // writes. #369, the other way round: a typed insert
         // was shown as the witness of an unresolved insert in dependency code
         // below it, and the two rows shared one path, terminal and `factId`.
         && f.resource_id().is_some() == d.resource_id().is_some()
@@ -1450,8 +1450,8 @@ fn seed_reach(
 /// search over states ([`seed_reach`]), answered at the crossing, before any
 /// longer uncrossed path is walked (its "level" is `i`). #369: this was a walk
 /// of every simple path below the crossing until one reached a seed, which is
-/// exponential in the dependency code's depth; on CDO it spent `MAX_STATES`
-/// before any proof, and 77 rows of two roots lost their witness. Once `cap`
+/// exponential in the dependency code's depth; on a large workspace it spent
+/// `MAX_STATES` before any proof, and rows lost their witness. Once `cap`
 /// keys are found, the rest of that level is still enumerated: every candidate
 /// left out is longer than all of those, so the capped result is a prefix of
 /// the uncapped one in key order. Every distinct (edges, producer) proof found
@@ -1520,9 +1520,9 @@ fn enumerate_proofs<'i>(
     let mut seen: crate::fxhash::FxHashSet<(Vec<EdgeIx>, usize)> = Default::default();
     // Each distinct key once, as a dense id (its index in `key_ids`): a pop
     // tests `found[id]` and never hashes the key again (#289: hashing it per
-    // pop cost ≈4× CPU on CDO `h`). `IndexSet` keeps each entry's hash, so
+    // pop cost ≈4× CPU). `IndexSet` keeps each entry's hash, so
     // growing it never rehashes a key. Fx, not SipHash (ENG-98: SipHash over
-    // the keys' hop JSON was 17.9% of `alsem fingerprint`'s CPU on CDO); an
+    // the keys' hop JSON was 17.9% of one `alsem fingerprint`'s CPU); an
     // `IndexSet` keeps insertion order whatever its hasher.
     let mut key_ids: indexmap::IndexSet<ProofKey, crate::fxhash::FxBuildHasher> =
         indexmap::IndexSet::default();
@@ -1818,7 +1818,7 @@ impl<'i> HopCache<'i> {
     /// `edge`'s projected hop JSON as a dense id: equal ids exactly when the JSON
     /// texts are equal, within this cache (one root). The text is hashed once per
     /// edge, here, so a proof key of ids never re-reads it (ENG-100: interning keys
-    /// of whole JSON texts cost 14.8% of `alsem fingerprint`'s CPU on CDO).
+    /// of whole JSON texts cost 14.8% of one `alsem fingerprint`'s CPU).
     fn json_id(&mut self, edge: &'i SnapshotGraphEdge, idx: &FingerprintIndexes) -> u32 {
         let memo = self.get(edge, idx);
         if let Some(&id) = memo.json_id.get() {
@@ -3021,16 +3021,13 @@ fn walk_marking<'i>(
 /// nearest carriers. That answers "does the root commit?", but a COMMIT's
 /// rows are read as the root's commit SITES (`explain`'s `commits:` list and
 /// its counts, `prove may-commit`'s evidence, `commits-on-success-path`, the
-/// ordering engine): from `RunReportID` on CDO the nearer COMMIT in
-/// Codeunit "CDO E-Mail Template Management" hid both the one in
-/// Table "CDO File" and the COMMIT beyond `Sales-Calc. Discount::OnRun`
+/// ordering engine): a nearer COMMIT could hide ones farther down, also one
 /// that the same root's writes witness through. For these types the rows come
 /// from [`reconstruct_site_witnesses`] instead.
 ///
 /// The same holds for every other resource-less kind: `explain`'s "UI at N
-/// places", "errors at N places", … count rows, and from `CreateReportsForRecord`
-/// the UI_MESSAGE and error crossings beyond `Sales-Calc. Discount::OnRun` were
-/// hidden by nearer sites. A table write or an event keeps its one row per
+/// places", "errors at N places", … count rows, and far UI_MESSAGE and error
+/// crossings could be hidden by nearer sites. A table write or an event keeps its one row per
 /// table or event (presence is what those rows claim).
 pub(crate) const SITE_ENUMERATED: &[&str] = &[
     "COMMIT",
@@ -3459,7 +3456,7 @@ impl ProjHop {
 ///
 /// Why it exists: on dense call graphs a root's paths share long prefixes, and
 /// materializing every path's hops and JSON string cost Σ(path length × hop
-/// size) in allocations (CDO with the B3 calls: 874 k paths, 11.9 M hops).
+/// size) in allocations (many millions of hops on a large workspace).
 #[derive(Debug, Clone)]
 struct ProjPath(Vec<Rc<ProjHop>>);
 
@@ -7249,7 +7246,7 @@ pub(crate) fn reportable_roots(resolved: &Model) -> Vec<String> {
     let mut roots: Vec<String> = Vec::new();
     for r in &resolved.workspace.routines {
         // A cross-app model (engine-switch S8.0) holds every dependency routine,
-        // whose roots no finding can keep (CDO: 46 s of ordering facts for them).
+        // whose roots no finding can keep (their ordering facts cost a lot of time).
         if resolved.routine_role(r) == crate::program::model::role::Role::Dependency {
             continue;
         }
