@@ -671,13 +671,13 @@ How it works and what it doesn't cover: `docs/superpowers/notes/2026-12-28-eng11
   another shape. The price: a stop that surely isn't one, for example `if not Setup.Get() then Error(...)` in
   `OnOpenPage`, leaves the answer open too. A `TestField` does so only on a field that the rule names,
   of the pinned table or of a table that alsem doesn't know.
-- Known limit (ENG-1283): a rule names a check as it is written. So in the procedure itself another spelling of the check
-  doesn't count, as before: that is "violated".
+- Known limit (ENG-1296): a rule names a check as it is written. So in the procedure itself another spelling of the
+  check doesn't count, for example `Cask.TestField(Cask.Seal)` for a rule on `Seal`: that is "violated", as before.
 - While an app that the workspace needs isn't loaded, alsem counts such an expression only on a page whose source table
   is of the same app and the same `namespace`, or on a page or report in a file without a `namespace` that uses only
-  its own app's tables; elsewhere the answer is then "not judged". It is "not judged"
-  too where the missing app may extend the page or report, which an app that the page's own app needs can't. An app that
-  no loaded app names is not thought of.
+  its own app's tables; elsewhere the answer is then "not judged". It is "not judged" too where the missing app may
+  extend the page or report, which an app that the page's own app needs can't. An app that no loaded app names is not
+  thought of.
 - Known limits (ENG-1264): alsem doesn't look at what a user can do on a page. Where every caller in code checks and
   none can be missing, the answer is still "passed", also when a page lets a user type into the field or save the
   record. For a procedure that a field or column shows, alsem doesn't look whether that one is hidden.
