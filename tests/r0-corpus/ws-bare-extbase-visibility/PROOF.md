@@ -36,13 +36,10 @@ code first and failed with the EXACT wrong route recorded above (`RouteTarget::R
 at the base object's inaccessible member, `Evidence::Source`) before the Step-2 access filter was
 implemented; controls (b)/(d)/(f) already passed pre-fix and stayed green post-fix.
 
-## CDO real-world confirmation (case (c) pattern)
+## Real-world confirmation (case (c) pattern)
 
-The CDO corpus (`CDO_WS`) independently exercises exactly the case-(c) pattern:
-the eCandidates page extension (PageExtension 6175296, app
-"Continia Document Output") bare-calls `internal procedure`s `GetIsSingleConnect`/
-`GeteCandidatesFiltered`/`GetIsVendor`, all declared on the base Page `"CTS-CDN Connect
-eCandidates"` (id 6252183) in app "Continia Delivery Network" — a genuinely different dependency
-app (confirmed via `app.json`'s `dependencies` GUIDs and by extracting that dependency's embedded
-ShowMyCode source directly). 10 such call sites flipped from false `Source` to honest `Unknown`
-after this fix — see `CHANGELOG.md` for the full accounting.
+A private workspace independently exercises exactly the case-(c) pattern: a page extension
+bare-calls `internal procedure`s declared on its base Page in a genuinely different dependency
+app (confirmed via `app.json`'s `dependencies` GUIDs and by reading that dependency's embedded
+source directly). Those call sites flipped from false `Source` to honest `Unknown` after this
+fix — see `CHANGELOG.md`.

@@ -1,6 +1,6 @@
 // Round-2 c06: which callers run a check before their call to SetUsage.
-// The check sits two calls deep (HasRecipients -> FindLine), as CDO's
-// HasRecipients -> FindEMailTemplateLine does. The app sits one folder down
+// The check sits two calls deep (HasRecipients ->
+// FindLine). The app sits one folder down
 // (App/) so the ids parent-baseline record, which covers every fixture with
 // a root app.json, does not take it in.
 table 50900 "CRP Order"

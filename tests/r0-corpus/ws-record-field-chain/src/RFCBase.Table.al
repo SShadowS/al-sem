@@ -2,10 +2,10 @@
 // record-field chain arm (`infer_compound_member_receiver`,
 // `src/program/resolve/receiver.rs`) and the EnumType-as-chain-base arm
 // (`enum_chain_return_kind`, `src/program/resolve/framework_returns.rs`).
-// Field names/types mirror real CDO grounding (grepped 2026-07-02):
-// `Table 6175273 "CDO E-Mail Log"` has a Blob field "Error Message",
-// `Table 6175329 "CDO E-Seal Setup"` an enum field
-// "eSeal Service" — see PROOF.md.
+// The field types mirror real code (grepped 2026-07-02):
+// a Blob field read in a chain, and
+// an enum field whose values are counted
+// in one — see PROOF.md.
 table 51500 "RFC Base"
 {
     fields
@@ -17,10 +17,10 @@ table 51500 "RFC Base"
         field(2; "Error Message"; Blob) { }
 
         // (b) POSITIVE: Enum field — the multi-level chain
-        // Rec."eSeal Service".Ordinals().Count() must type EnumType, then
+        // Rec."Parcel Method".Ordinals().Count() must type EnumType, then
         // Framework(List) via the new enum_chain_return_kind arm, then
         // resolve List::count.
-        field(3; "eSeal Service"; Enum "RFC Service") { }
+        field(3; "Parcel Method"; Enum "RFC Service") { }
 
         // (f) NEGATIVE: a scalar-typed field — a member call on it must
         // decline (classify_type_text("Integer") -> Primitive -> CatalogMiss).

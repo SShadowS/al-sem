@@ -2,10 +2,10 @@
 // quoted-field receiver arm (`infer_receiver_type`'s Step 3a,
 // `src/program/resolve/receiver.rs`): `"Field".X()` with NO `Rec.` prefix at
 // all, written inside the TABLE's OWN procedure, means exactly
-// `Rec."Field".X()`. Field names/types mirror real CDO grounding (the
-// measured UntrackedReceiver population): `Table 6175301 "CDO
-// File"`'s Blob field "File Blob", accessed bare from within the table's
-// own procedures — see PROOF.md.
+// `Rec."Field".X()`. The receiver is the implicit Rec's
+// field, so it must not end
+// in the UntrackedReceiver bucket
+// — see PROOF.md.
 table 51520 "RBF Base"
 {
     fields
@@ -17,8 +17,8 @@ table 51520 "RBF Base"
         // Framework(Blob) and resolve the Blob catalog leaf.
         field(2; "File Blob"; Blob) { }
 
-        // Extra POSITIVE: a Text field — the measured "~1 Text[250] .Trim()"
-        // population from the plan's grounding.
+        // Extra POSITIVE: a Text field — the measured Text `.Trim()`
+        // population from the plan.
         field(3; "Some Text"; Text[250]) { }
 
         // NEGATIVE target: declared BUT also named identically to a
@@ -48,8 +48,8 @@ table 51520 "RBF Base"
     // ---- POSITIVES -----------------------------------------------------
 
     // (a) `"File Blob".CreateInStream(S)` — bare implicit-Rec Blob field.
-    // Real CDO shape: `Table 6175301 "CDO File"`,
-    // `"File Blob".CreateInStream(ReadStream);` inside the table's own code.
+    // There is no `Rec.` prefix:
+    // it is the implicit Rec's field.
     procedure TestBareBlobField()
     var
         S: InStream;

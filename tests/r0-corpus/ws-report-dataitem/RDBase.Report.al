@@ -1,10 +1,10 @@
 // Dataitem-receivers plan, Task 1 — report-dataitem receivers end to end.
-// Real CDO grounding (grepped `CDO_WS`, see the plan): `Report 6175283 "CDO
-// Update Output Profile"` declares many dataitems with
+// Real grounding (see the plan): a report that
+// declares many dataitems with
 // quoted-name receiver uses; the measured UntrackedReceiver
-// subpopulation this task resolves. This fixture mirrors that shape:
-// `Cust` (plain name) / `"Sales Cr.Memo Header Filter"` (a real dot-bearing
-// dataitem name, the quote-guard fix's own grounding).
+// subpopulation this task resolves. This fixture has that shape:
+// `Cust` (plain name) / `"Posted Cr.Note Header Lines"` (a dot-bearing
+// dataitem name, what the quote-guard fix is about).
 report 51700 "RD Base Report"
 {
     dataset
@@ -24,14 +24,14 @@ report 51700 "RD Base Report"
         }
 
         // (b): a QUOTED dataitem name with an EMBEDDED PERIOD — the naive
-        // dot-substring quote-guard fix's own real-CDO grounding. No trigger
+        // dot-substring quote-guard fix's own real grounding. No trigger
         // here (a second `OnAfterGetRecord` under a different dataitem in
         // the SAME report is legal AL but not distinguishable by this
         // fixture set's `edges_for_object_routine` test helper, which keys
         // only on `(object, routine name)` — the dot-bearing NAME lookup is
         // tested via `TestBareDotBearingName` below instead, equally
         // exercising the quote-guard fix).
-        dataitem("Sales Cr.Memo Header Filter"; "RD Sales Header")
+        dataitem("Posted Cr.Note Header Lines"; "RD Sales Header")
         {
         }
 
@@ -89,10 +89,10 @@ report 51700 "RD Base Report"
 
     // POSITIVE (Step 2b, quoted + embedded period — the naive dot-guard
     // fix): a QUOTED dataitem-NAME receiver with an embedded period, exactly
-    // like the real CDO `"Sales Cr.Memo Header Filter"` shape.
+    // like real code has it.
     procedure TestBareDotBearingName()
     begin
-        "Sales Cr.Memo Header Filter".GetFilters();
+        "Posted Cr.Note Header Lines".GetFilters();
     end;
 
     // NEGATIVE (genuinely compound receiver stays compound): an unquoted

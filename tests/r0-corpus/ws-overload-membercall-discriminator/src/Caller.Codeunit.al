@@ -1,6 +1,6 @@
 // T3 (pageext-merge-and-final-residual plan) POSITIVE fixture — the
-// PrintPDFFile shape (`Page 6175389`'s `PrintPDFFile(DOTempBlob.
-// ToBase64String(), PrinterName)`, grounded in the real CDO corpus):
+// member-call-result shape: the result of a record's
+// function goes to an overloaded procedure:
 // `T.P(Rec.ToBase64String())` — the arg is a MEMBER-function call-result
 // (`Rec.ToBase64String()`), not a bare identifier. `ToBase64String` returns
 // `Text`, exact-eliminating the Record-typed sibling overload.

@@ -6363,13 +6363,13 @@ fn ws_overload_callexpr_discriminator_picks_integer_overload_via_call_result_arg
 }
 
 /// Test 35a (T3, pageext-merge-and-final-residual plan): `ws-overload-
-/// membercall-discriminator` — the PrintPDFFile shape. `T.P(Rec.
+/// membercall-discriminator` — the member-call-result shape. `T.P(Rec.
 /// ToBase64String())`: the arg is a MEMBER-function call-result
 /// (`arg_dispatch::type_one_arg`'s new `Call{function: Member{..}}` arm,
 /// mirrors Step 6's cross-object-chain base typing). `ToBase64String()`
 /// (declared on `"MCD Rec"`) returns `Text`, exact-matching `P(S: Text)` and
 /// PROVABLY eliminating the Record-typed sibling `P(R: Record "MCD Rec")` —
-/// the real CDO shape (`Page 6175389`'s two `PrintPDFFile` sites) grounding
+/// the real shape grounding
 /// this task's expected `ambiguousResolved` flip.
 #[test]
 fn ws_overload_membercall_discriminator_picks_text_overload_via_member_call_result_arg() {
@@ -9292,11 +9292,11 @@ fn ws_compound_framework_jsontoken_asobject_resolves_catalog() {
     assert_eq!(bid.0, "JsonObject::get");
 }
 
-/// Test 30c (fixture c, POSITIVE): `this.DialogWindow.Open()` — `this`-strip
-/// resolves `DialogWindow` against the object-GLOBALS-only self scope →
+/// Test 30c (fixture c, POSITIVE): `this.StatusWindow.Open()` — `this`-strip
+/// resolves `StatusWindow` against the object-GLOBALS-only self scope →
 /// `Framework(Dialog)` — `Open` is a real Dialog catalog member, so the call
 /// resolves `Evidence::Catalog`. Exactly 1 call obligation (no inner call —
-/// `this.DialogWindow` has no parens).
+/// `this.StatusWindow` has no parens).
 #[test]
 fn ws_compound_framework_this_strip_dialogwindow_resolves_catalog() {
     let report = ws_compound_framework_report();
@@ -9304,7 +9304,7 @@ fn ws_compound_framework_this_strip_dialogwindow_resolves_catalog() {
     assert_eq!(
         edges.len(),
         1,
-        "this.DialogWindow.Open() has exactly 1 call obligation (no inner call)"
+        "this.StatusWindow.Open() has exactly 1 call obligation (no inner call)"
     );
     let route = &edges[0].edge.routes[0];
     assert_eq!(route.evidence, Evidence::Catalog);
@@ -10460,7 +10460,7 @@ fn ws_record_field_chain_blob_field_resolves_catalog() {
 }
 
 /// Test 33b (fixture b, POSITIVE — multi-level chain):
-/// `Rec."eSeal Service".Ordinals().Count()` — Enum field -> `EnumType` ->
+/// `Rec."Parcel Method".Ordinals().Count()` — Enum field -> `EnumType` ->
 /// `.Ordinals()` [new `enum_chain_return_kind` arm] -> `Framework(List)` ->
 /// `.Count()` is a real List catalog member. 2 nested call obligations
 /// (`Ordinals()`, `Count()`).
@@ -10471,7 +10471,7 @@ fn ws_record_field_chain_enum_field_multilevel_resolves_catalog() {
     assert_eq!(
         edges.len(),
         2,
-        "Rec.\"eSeal Service\".Ordinals().Count() has 2 nested call obligations"
+        "Rec.\"Parcel Method\".Ordinals().Count() has 2 nested call obligations"
     );
     let route = rfc_outer_route(&report, 51504, "testenumfieldmultilevelchain");
     assert_eq!(route.evidence, Evidence::Catalog);
@@ -10767,7 +10767,7 @@ fn ws_report_dataitem_bare_name_receiver_resolves() {
 }
 
 /// Fixture (b), POSITIVE (the quote-guard fix): a QUOTED dataitem name with
-/// an EMBEDDED PERIOD (`"Sales Cr.Memo Header Filter"`, the real CDO shape)
+/// an EMBEDDED PERIOD (`"Posted Cr.Note Header Lines"`, a real shape)
 /// resolves via Step 2b — the naive dot-substring guard this task replaces
 /// would have mislabeled this `CompoundReceiver` before it ever reached the
 /// dataitem-name lookup.

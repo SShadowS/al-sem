@@ -12,21 +12,21 @@ document is the intended CORRECTNESS proof artifact.
 
 Task 1 made `resolve_in_object`'s (and `object_has_visible_member_candidate`'s) `Access::Internal`
 rule strictly app-scoped: `obj_id.app == from_object.app`, else `Unknown`. Measuring the resulting
-CDO `InternalNotVisible` bucket (60 sites total — the +51 Task 1 added plus 9 pre-existing) found
-**100% of them** are calls from CDO ("Continia Document Output") to `internal` members of its
-CTS-CDN dependency ("Continia Delivery Network"), whose `NavxManifest.xml` contains:
+`InternalNotVisible` bucket on a private workspace found that **all of them** are calls from the
+workspace's app to `internal` members of a dependency whose `NavxManifest.xml` names that app
+(id and names invented here):
 
 ```xml
 <InternalsVisibleTo>
   ...
-  <Module Id="f4b69b55-c90d-4937-8f53-2742898fa948" Name="Continia Document Output" Publisher="Continia Software" />
+  <Module Id="11111111-2222-3333-4444-555555555555" Name="Caller App" Publisher="Some Publisher" />
   ...
 </InternalsVisibleTo>
 ```
 
 AL: an `internal` member is visible within its declaring app AND to any app the declaring app's
-manifest lists in `<InternalsVisibleTo>` (a "friend" app). CDO is an explicitly-declared friend of
-CTS-CDN — every one of those 60 calls is AL-LEGAL. The strict same-app-only rule was an
+manifest lists in `<InternalsVisibleTo>` (a "friend" app). The caller is an explicitly-declared friend of
+the dependency — every one of those calls is AL-LEGAL. The strict same-app-only rule was an
 OVER-DECLINE, not a soundness win. This task models the friend list (already fully parsed —
 `<InternalsVisibleTo>` sits right next to `<Dependencies>` in the same manifest) so the
 `Access::Internal` rule becomes: same-app, OR the declaring app's manifest names the caller's app a

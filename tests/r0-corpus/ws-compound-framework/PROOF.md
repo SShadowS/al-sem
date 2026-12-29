@@ -53,37 +53,17 @@ This is a conservative, DOCUMENTED scope narrowing, not an oversight — see
 
 ## Real-world validation (stronger than the spec citation alone)
 
-`Page 6175313 "CDO eDocuments Setup Wizard"` (real CDO source, Continia Document Output) has this
-shape (the code below is made up):
-
-```al
-    var
-        Progress: Dialog;
-
-    local procedure ShowProgress()
-    begin
-        this.Progress.Open(this.ProgressTxt);
-    end;
-
-    local procedure HideProgress()
-    begin
-        this.Progress.Close();
-    end;
-```
-
-In the real page the `Dialog` is declared in the object's OWN `var` section (confirmed by reading the
-surrounding lines: it sits among other object-level globals), not inside either
-procedure. This is EXACTLY the `this.<Global>.<Member>()` shape this task's positive fixture
+Real, compiling code reaches a global of its own object through `this.` and calls a member of it,
+the `this.<Global>.<Member>()` shape that this task's positive fixture
 (`TestThisStripDialogWindow` in `tests/r0-corpus/ws-compound-framework/src/CFCaller.Codeunit.al`)
-models — the fixture was written to mirror this real, compiling, shipped AL code, not an invented
-scenario. Both real call sites (the `Open(...)` and the `Close()`) were
-independently hand-adjudicated as CORRECT resolutions to the `Dialog` catalog's `Open`/`Close`
-members during this task's CDO gate pass (`.superpowers/sdd/task-4-report.md` §6, rows 4-5).
+models. The real call sites were
+independently hand-adjudicated as CORRECT resolutions to members of the `Dialog` catalog
+during this task's CDO gate pass (`.superpowers/sdd/task-4-report.md`).
 
 ## Case-by-case matrix
 
 | Case | Fixture routine | AL rule applied | Rust test(s) |
 |---|---|---|---|
 | (a) POSITIVE: `this.<Global>` property access | `TestThisStripDialogWindow` | `this.` addresses object globals | `ws_compound_framework_this_strip_dialogwindow_resolves_catalog` (fixture); `this_strip_dialogwindow_resolves_to_dialog` (unit) |
-| (b) NEGATIVE: `this.<rest>` must NOT see locals/params | `this_strip_ignores_locals_and_params` (unit only — no dedicated fixture routine, since the fixture already declares `DialogWindow` as a global, so a same-named local there would just prove the SAME resolution, not the exclusion) | locals/params are not "members of the object itself" | `this_strip_ignores_locals_and_params` |
+| (b) NEGATIVE: `this.<rest>` must NOT see locals/params | `this_strip_ignores_locals_and_params` (unit only — no dedicated fixture routine, since the fixture already declares `StatusWindow` as a global, so a same-named local there would just prove the SAME resolution, not the exclusion) | locals/params are not "members of the object itself" | `this_strip_ignores_locals_and_params` |
 | (c) NEGATIVE: `this.Method(...)` CALL form deferred | `this_strip_call_form_declines` (unit) | typing a procedure's return type is out of this step's scope | `this_strip_call_form_declines` |

@@ -4,16 +4,16 @@
 // regression pin. One PROCEDURE per scenario so `edges_for_object_routine`
 // can isolate each call obligation cleanly, mirroring
 // `tests/r0-corpus/ws-compound-framework/`'s layout (beyond-1B.3b Task 4).
-// See PROOF.md for the real-CDO-source grounding of every positive fixture
+// See PROOF.md for the real-source grounding of every positive fixture
 // and the HTTPCONTENT investigation finding.
 codeunit 51201 "CT Caller"
 {
     // ---- POSITIVES (Xml framework chains) --------------------------------
 
     // (a1) `XmlElement.Create(Text)` [chain, arity 1] -> `Xml` -> `.AsXmlNode()`
-    // [leaf]. Real CDO shape: `Codeunit 6175323 "CDO Xml Document"` /
-    // `Codeunit 6175326 "CDO Xml Management"`, `XmlElement.Create(Name).
-    // AsXmlNode()`.
+    // [leaf]. Real code makes
+    // a node from a name
+    // this way.
     procedure TestXmlElementCreateArity1AsXmlNode()
     var
         NewNode: XmlNode;
@@ -22,8 +22,8 @@ codeunit 51201 "CT Caller"
     end;
 
     // (a2) `XmlElement.Create(Text, Text, Any)` [chain, arity 3] -> `Xml` ->
-    // `.AsXmlNode()` [leaf]. Real CDO shape: `Codeunit 6175324 "CDO Xml
-    // Node"`, `XmlElement.Create(Name, '', InnerText).AsXmlNode()`.
+    // `.AsXmlNode()` [leaf]. Real code uses
+    // the three-argument form too.
     procedure TestXmlElementCreateArity3AsXmlNode()
     var
         NewNode: XmlNode;
@@ -32,8 +32,8 @@ codeunit 51201 "CT Caller"
     end;
 
     // (a3) `Node.AsXmlElement()` [chain] -> `.GetChildNodes()` [leaf]. Real
-    // CDO shape: `Codeunit 6175324 "CDO Xml Node"`,
-    // `Node.AsXmlElement().GetChildNodes()`.
+    // code lists a node's children
+    // this way.
     procedure TestXmlNodeAsXmlElementGetChildNodes()
     var
         Node: XmlNode;
@@ -42,10 +42,10 @@ codeunit 51201 "CT Caller"
         Children := Node.AsXmlElement().GetChildNodes();
     end;
 
-    // (a4) `Child.AsXmlText()` [chain] -> `.Value()` [leaf]. Real CDO shape
-    // (property form there): `Codeunit 6175324 "CDO Xml Node"`,
-    // `Child.AsXmlText().Value := V`. Exercised here in the
-    // method-call form (also real AL syntax — confirmed elsewhere in CDO for
+    // (a4) `Child.AsXmlText()` [chain] -> `.Value()` [leaf]. Real code
+    // sets the value through the
+    // property form. Exercised here in the
+    // method-call form (also real AL syntax — confirmed for
     // the sibling `FieldRef.Value()`, see PROOF.md) to prove the table entry
     // is form-correct (`is_method: true`).
     procedure TestXmlNodeAsXmlTextValue()
@@ -60,8 +60,8 @@ codeunit 51201 "CT Caller"
 
     // (b) `RecRef.KeyIndex(1)` [chain, `RecordRef`->`KeyRef`] ->
     // `.FieldIndex(1)` [chain, `KeyRef`->`FieldRef`] -> `.Value()` [leaf].
-    // Real CDO shape: `Codeunit 6175310 "CDO Subscribers"`,
-    // `KeyRef.FieldIndex(1).Value`.
+    // Real code reads the value of a key's field
+    // through such a chain.
     procedure TestRecordRefKeyIndexFieldIndexValue()
     var
         RecRef: RecordRef;
@@ -71,7 +71,7 @@ codeunit 51201 "CT Caller"
     end;
 
     // (c) `RecRef.Field(1)` [chain, `RecordRef`->`FieldRef`] -> `.Caption()`
-    // [leaf]. Covers the `Field` row of the table (the `~3 real sites`
+    // [leaf]. Covers the `Field` row of the table (the real sites
     // exercise `FieldIndex`/`KeyIndex`, not `Field`, as a chain prefix — see
     // PROOF.md — this fixture proves the `Field` row independently).
     procedure TestRecordRefFieldCaption()
@@ -176,9 +176,9 @@ codeunit 51201 "CT Caller"
     // (`Clear`/`GetHeaders`/`IsSecretContent`/`ReadAs`/`WriteFrom`) is
     // already complete and correct, not stale. The real methods with those
     // names belong to the UNRELATED System Application `Codeunit "Http
-    // Content"` (`System.RestClient`), whose one real CDO call site
-    // (`Codeunit 6175364 "CDO Universign E-Seal Service"`,
-    // `Response.GetContent().AsText()`) was ALREADY resolved by the prior
+    // Content"` (`System.RestClient`); the real call
+    // on that codeunit
+    // was ALREADY resolved by the prior
     // plan v2.1 Task 3 cross-object-chain fix — see this harness's own
     // `cdo_full_program_coverage_and_self_reported_metric` ceiling-comment
     // history. This fixture regression-pins that the FRAMEWORK catalog is
