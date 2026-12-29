@@ -11,7 +11,7 @@ use crate::program::dep_summary::{BuildParse, DepUnitSummary, summarize_file};
 use crate::program::graph::{AbiIngestError, ObjectIndex, ProgramGraph};
 use crate::program::node::{AppRef, AppRegistry, ObjectNodeId, RoutineNodeId};
 use crate::program::node_extract::{
-    AbiParams, Access, ObjectNode, QueryColumnNode, RoutineNode, extract_nodes,
+    AbiParams, Access, ObjectNamespaces, ObjectNode, QueryColumnNode, RoutineNode, extract_nodes,
 };
 use crate::program::node_set::NodeSet;
 use crate::program::profile::BuildProfile;
@@ -19,7 +19,7 @@ use crate::program::resolve::decl_surface::{DepMeta, RoutineMeta};
 use crate::program::resolve::event::{
     PublisherKind, is_platform_page_event, is_platform_table_event, platform_event_display_name,
 };
-use crate::program::str_pool::{ShareStrings, StrPool};
+use crate::program::str_pool::{ShareStrings, SharedStr, StrPool};
 use crate::program::topology::DependencyGraph;
 use crate::snapshot::{AppSetSnapshot, ParsedUnit, TrustTier, parse_snapshot};
 
@@ -529,7 +529,10 @@ pub fn assemble_program_graph(
     drop(extract_span);
 
     let index_span = pt::span("graph", "graph.layer_index");
-    let objects = NodeSet::layered(Arc::clone(&dep.dep_objects), objects);
+    let mut dep_objects = Arc::clone(&dep.dep_objects);
+    let dep_before_bases =
+        mark_shared_bases(&dep.topology, &dep.friends, &mut dep_objects, &mut objects);
+    let objects = NodeSet::layered(dep_objects, objects);
     let routines = NodeSet::layered(Arc::clone(&dep.dep_routines), routines);
     let obj_index = ObjectIndex::build(&objects);
     drop(index_span);
@@ -537,6 +540,7 @@ pub fn assemble_program_graph(
     let mut graph = ProgramGraph {
         apps: dep.apps.clone(),
         topology: dep.topology.clone(),
+        dep_before_bases,
         objects,
         routines,
         obj_index,
@@ -584,6 +588,161 @@ pub fn assemble_program_graph(
     }
 
     graph
+}
+
+/// A loaded table, page or report that has the name of some extension's base ([`mark_shared_bases`]).
+struct Named {
+    id: ObjectNodeId,
+    name: SharedStr,
+    /// `None`: not known.
+    namespace: Option<SharedStr>,
+    /// Every build declares it `ObsoleteState = Moved` or `Removed`.
+    gone: bool,
+    /// `Access = Internal`.
+    internal: bool,
+    /// Its `Access` and `ObsoleteState` are read, and are the same in every build.
+    known: bool,
+    /// It stands in every build.
+    always: bool,
+    /// Another build gives it another name.
+    renamed: bool,
+}
+
+/// ENG-1201: marks each extension whose base's name doesn't say one object
+/// ([`ObjectNode::base_name_is_shared`]). This is the one place that decides it, and no reader takes a
+/// link between such an extension and a base for certain.
+///
+/// The name says one object only when one loaded object has it. Namespaces, `using` lines, and what the
+/// extension's app sees choose none of several. The one exception is [`surely_live`]. A package that
+/// isn't loaded changes nothing: the one object of the name is then taken for the base, as before.
+///
+/// Returns [`ProgramGraph::dep_before_bases`].
+fn mark_shared_bases(
+    topology: &DependencyGraph,
+    friends: &HashMap<AppRef, BTreeSet<AppRef>>,
+    dep: &mut Arc<Vec<ObjectNode>>,
+    own: &mut [ObjectNode],
+) -> Option<(Arc<Vec<ObjectNode>>, u64)> {
+    use al_syntax::IdentifierFoldExt;
+    let bases_of = |o: &ObjectNode| -> Vec<(ObjectKind, String)> {
+        match (o.id.kind, o.id.kind.extension_base_kind()) {
+            (
+                ObjectKind::TableExtension
+                | ObjectKind::PageExtension
+                | ObjectKind::ReportExtension,
+                Some(kind),
+            ) => o.bases().map(|b| (kind, b.fold_identifier())).collect(),
+            _ => Vec::new(),
+        }
+    };
+    let mut named: HashMap<(ObjectKind, String), Vec<Named>> = (dep.iter().chain(&*own))
+        .flat_map(bases_of)
+        .map(|base| (base, Vec::new()))
+        .collect();
+    for o in dep.iter().chain(&*own) {
+        if !matches!(
+            o.id.kind,
+            ObjectKind::Table | ObjectKind::Page | ObjectKind::Report
+        ) {
+            continue;
+        }
+        for name in o.names() {
+            let Some(list) = named.get_mut(&(o.id.kind, name.fold_identifier())) else {
+                continue;
+            };
+            let facts = o.namespaces.as_deref();
+            let varies = facts.is_some_and(|n| n.seen_in_some_builds);
+            list.push(Named {
+                id: o.id.clone(),
+                name: o.name.clone(),
+                // A file with errors may have lost its `namespace` line.
+                namespace: facts
+                    .map_or(Some("".into()), |n| n.own.clone())
+                    .filter(|_| !o.parse_incomplete),
+                gone: o.obsolete_gone && !varies,
+                internal: (o.internal || o.symbol_internal) && !varies,
+                // A symbol file's `ObsoleteState` is not read.
+                known: !varies && o.tier != TrustTier::SymbolOnly,
+                always: o.presence.is_empty(),
+                renamed: facts.is_some_and(|n| !n.other_names.is_empty()),
+            });
+        }
+    }
+    let one_object = |app: AppRef, all: &[Named]| match all {
+        [] => true,
+        [one] => {
+            let may_name = one.id.app == app
+                || !one.internal
+                || (friends.get(&one.id.app)).is_some_and(|f| f.contains(&app));
+            !one.renamed && may_name
+        }
+        _ => surely_live(topology.direct_of(app), app, all),
+    };
+    // The objects that `o` may extend, when the name doesn't say which; else none.
+    let rivals = |o: &ObjectNode| -> Vec<&Named> {
+        let bases = bases_of(o);
+        let lists = || bases.iter().filter_map(|b| named.get(b));
+        // `#if` copies that name one base in two namespaces: two objects have the name in any case.
+        let two_namespaces = o.extends_target.is_none() && bases.len() == 1;
+        if !two_namespaces && lists().all(|all| one_object(o.id.app, all)) {
+            return Vec::new();
+        }
+        let mut seen = HashSet::new();
+        (lists().flatten()).filter(|n| seen.insert(&n.id)).collect()
+    };
+    let mark = |o: &mut ObjectNode| {
+        let rivals = rivals(o);
+        if rivals.is_empty() {
+            return;
+        }
+        o.extends_some_builds.extend(o.extends_target.take());
+        // A reader finds the extension by a base's own name, which may be another build's here.
+        for r in &rivals {
+            let known = &mut o.extends_some_builds;
+            if !known.iter().any(|b| b.eq_fold_identifier(&r.name)) {
+                known.push(r.name.clone());
+            }
+        }
+        let facts = o
+            .namespaces
+            .get_or_insert_with(|| Box::new(ObjectNamespaces::global()));
+        facts.rivals = rivals.iter().map(|r| r.id.clone()).collect();
+    };
+    own.iter_mut().for_each(mark);
+    // The dependencies' nodes are shared with other graphs: copied only when one of them changes.
+    let mut changes = std::hash::DefaultHasher::new();
+    let mut changed = false;
+    for (i, o) in dep.iter().enumerate() {
+        for r in rivals(o) {
+            changed = true;
+            std::hash::Hash::hash(&(i, &r.id, &*r.name), &mut changes);
+        }
+    }
+    if !changed {
+        return None;
+    }
+    let before = Arc::clone(dep);
+    Arc::make_mut(dep).iter_mut().for_each(mark);
+    Some((before, std::hash::Hasher::finish(&changes)))
+}
+
+/// Whether, of several objects of one name, the only live one is surely the base of an extension in
+/// `app`: every other one is gone (`ObsoleteState = Moved` or `Removed`) and stood in its namespace, and
+/// `app` surely sees the live one. Microsoft moved tables such as "No. Series" from Base Application to
+/// Business Foundation this way. `direct`: the dependencies `app` declares; what one of them passes on
+/// is not counted.
+fn surely_live(direct: &[AppRef], app: AppRef, all: &[Named]) -> bool {
+    use al_syntax::IdentifierFoldExt;
+    let mut live = all.iter().filter(|n| !n.gone);
+    let (Some(one), None) = (live.next(), live.next()) else {
+        return false;
+    };
+    let near = one.id.app == app || (direct.contains(&one.id.app) && !one.internal);
+    let same_place = |n: &Named| {
+        (n.namespace.as_ref().zip(one.namespace.as_ref()))
+            .is_some_and(|(a, b)| a.eq_fold_identifier(b))
+    };
+    near && one.known && one.always && all.iter().all(|n| !n.renamed && same_place(n))
 }
 
 /// ENG-691: the publisher routines of the events [`crate::program::resolve::member_catalog::
@@ -857,10 +1016,12 @@ fn source_lookup_pages(graph: &ProgramGraph) -> HashMap<ObjectNodeId, Vec<String
         // resolve to one table; the extension's lookup page may then serve any
         // of them, so it is attached to each (as the impact graph attaches the
         // extension itself). So it is to each base only some builds have (ENG-1186).
-        let bases = ext
-            .bases()
-            .flat_map(|t| graph.visible_objects(ext.id.app, ObjectKind::Table, t));
-        for base in bases {
+        // But not where the base can't be told (ENG-1201): the run then has a page that isn't known
+        // (`full::lookup_page_unsure`).
+        if ext.base_name_is_shared() {
+            continue;
+        }
+        for base in graph.bases_of(ext) {
             if let Some(found) = out.get_mut(&base.id) {
                 found.extend(pages(ext));
             }
@@ -1119,13 +1280,11 @@ fn dedup_objects(objects: &mut Vec<ObjectNode>) {
         let extends_lc = |o: &ObjectNode| o.extends_target.as_ref().map(|t| t.fold_identifier());
         // ENG-1186: the bases themselves are kept, each as one that only some builds have. A name in
         // two namespaces is two objects. With a namespace in one copy only, it is read as one object.
-        let namespaces = kept
-            .extends_namespace
-            .as_ref()
-            .zip(dup.extends_namespace.as_ref());
+        let written = |o: &ObjectNode| o.namespaces.as_ref()?.extends.clone();
+        let namespaces = written(kept).zip(written(dup));
         if !kept.extends_some_builds.is_empty()
             || extends_lc(kept) != extends_lc(dup)
-            || namespaces.is_some_and(|(a, b)| !a.eq_fold_identifier(b))
+            || namespaces.is_some_and(|(a, b)| !a.eq_fold_identifier(&b))
         {
             let bases = kept.extends_target.take().into_iter();
             for base in bases.chain(dup.extends_target.take()) {
@@ -1135,10 +1294,22 @@ fn dedup_objects(objects: &mut Vec<ObjectNode>) {
                 }
             }
         }
-        kept.extends_namespace = kept
-            .extends_namespace
-            .take()
-            .or(dup.extends_namespace.take());
+        // ENG-1201: another build's copy may have another name, be internal, or be gone.
+        let hidden = |o: &ObjectNode| (o.obsolete_gone, o.internal);
+        let varies = hidden(kept) != hidden(dup);
+        let other_names: Vec<SharedStr> = (dup.names())
+            .filter(|n| !kept.names().any(|k| k.eq_fold_identifier(n)))
+            .cloned()
+            .collect();
+        if varies || !other_names.is_empty() || kept.namespaces != dup.namespaces {
+            let global = || Box::new(ObjectNamespaces::global());
+            let b = dup.namespaces.take().unwrap_or_else(global);
+            let a = kept.namespaces.get_or_insert_with(global);
+            a.seen_in_some_builds |= varies || b.seen_in_some_builds;
+            a.own = a.own.take().filter(|own| b.own.as_ref() == Some(own));
+            a.extends = a.extends.take().or(b.extends);
+            a.other_names.extend(other_names);
+        }
         // ENG-625: whole-object copies sit in `#if` arms, so the lowerer marks every field of
         // each one `conditional` (ENG-163); a field one copy lacks is marked already.
         for field in std::mem::take(&mut dup.fields) {
@@ -3731,6 +3902,309 @@ codeunit 50110 "Repro Obj Sub"
                 ("i".into(), ObjectRef::Id(2))
             ]
         );
+    }
+
+    /// ENG-1201: one loaded object of the base's name is the base; of several, none is known to be, but
+    /// for the live one of moved ones. The extension's app depends on `near`, which depends on `far`.
+    ///
+    /// Break, one at a time in `mark_shared_bases` and `surely_live`: each condition; its own row fails.
+    #[test]
+    fn a_base_name_says_one_object_or_none() {
+        use crate::program::dep_summary::tests::{app_id, unit};
+        const LIVE: &str = "namespace N;\ntable 50100 T { }\n";
+        const GONE: &str = "namespace N;\ntable 50100 T { ObsoleteState = Moved; }\n";
+        const INTERNAL: &str = "namespace N;\ntable 50100 T { Access = Internal; }\n";
+        const ELSEWHERE: &str = "namespace Other;\ntable 50100 T { }\n";
+        const GONE_IN_ONE: &str =
+            "namespace N;\ntable 50100 T {\n#if A\nObsoleteState = Moved;\n#endif\n}\n";
+        const INTERNAL_IN_ONE: &str =
+            "namespace N;\ntable 50100 T {\n#if A\nAccess = Internal;\n#endif\n}\n";
+        const INTERNAL_COPY: &str = "namespace N;\n#if A\ntable 50100 T { Access = Internal; }\n\
+                                     #else\ntable 50100 T { }\n#endif\n";
+        const RENAMED: &str =
+            "namespace N;\n#if A\ntable 50100 T\n#else\ntable 50100 U\n#endif\n{ }\n";
+        const IN_ONE: &str = "namespace N;\n#if A\ntable 50100 T { }\n#endif\n";
+        // The other build's copy of `IN_ONE`'s table, beside the extension.
+        const COPY_ELSEWHERE: &str = "namespace X;\nusing N;\ntableextension 50101 E extends T { }\n\
+                                      #if A\n#else\ntable 50100 T { }\n#endif\n";
+        const PAGE: &str = "namespace N;\npage 50100 T { }\n";
+        const NAMESPACES: &str = "namespace X;\nusing N;\n#if A\ntableextension 50101 E extends \
+                                  N.T { }\n#else\ntableextension 50101 E extends Other.T { }\n#endif\n";
+        let extends = "namespace X;\nusing N;\ntableextension 50101 E extends T { }\n";
+        const NUMBER: &str = "tableextension 50101 E extends 50100 { }\n";
+        // `LIVE` with an error in a field.
+        const CUT: &str = "namespace N;\ntable 50100 T { fields { field(1; ) } }\n";
+        let rebuilt = "transpiled/a.al";
+        let (src, symbols) = ("a.al", "symbols.al");
+        // (what, near's file, far's, the own app's, the extension, the base is known)
+        for (what, near, far, own, e, known) in [
+            ("one", (src, LIVE), "", "", extends, true),
+            ("one, by its number", (src, LIVE), "", "", NUMBER, true),
+            ("one, passed on", (src, ""), LIVE, "", extends, true),
+            ("one of two kinds", (src, LIVE), PAGE, "", extends, true),
+            ("one internal", (src, INTERNAL), "", "", extends, false),
+            // It is the one wherever the extension compiles.
+            (
+                "one internal in one build",
+                (src, INTERNAL_IN_ONE),
+                "",
+                "",
+                extends,
+                true,
+            ),
+            (
+                "the own internal one",
+                (src, ""),
+                "",
+                INTERNAL,
+                extends,
+                true,
+            ),
+            ("one of two names", (src, RENAMED), "", "", extends, false),
+            (
+                "one, two namespaces",
+                (src, LIVE),
+                "",
+                "",
+                NAMESPACES,
+                false,
+            ),
+            ("two", (src, LIVE), LIVE, "", extends, false),
+            ("two, one the own", (src, LIVE), "", LIVE, extends, false),
+            ("two namespaces", (src, LIVE), ELSEWHERE, "", extends, false),
+            ("moved", (src, LIVE), GONE, "", extends, true),
+            ("moved to the own app", (src, GONE), "", LIVE, extends, true),
+            ("moved too far", (src, GONE), LIVE, "", extends, false),
+            (
+                "moved to either of two namespaces",
+                (src, GONE),
+                "",
+                IN_ONE,
+                COPY_ELSEWHERE,
+                false,
+            ),
+            (
+                "moved, now internal",
+                (src, INTERNAL),
+                GONE,
+                "",
+                extends,
+                false,
+            ),
+            (
+                "moved elsewhere",
+                (src, ELSEWHERE),
+                GONE,
+                "",
+                extends,
+                false,
+            ),
+            (
+                "moved in one build",
+                (src, LIVE),
+                GONE_IN_ONE,
+                "",
+                extends,
+                false,
+            ),
+            (
+                "internal in one build",
+                (src, INTERNAL_IN_ONE),
+                GONE,
+                "",
+                extends,
+                false,
+            ),
+            (
+                "internal in one copy",
+                (src, INTERNAL_COPY),
+                GONE,
+                "",
+                extends,
+                false,
+            ),
+            ("live in one build", (src, IN_ONE), GONE, "", extends, false),
+            (
+                "live under two names",
+                (src, RENAMED),
+                GONE,
+                "",
+                extends,
+                false,
+            ),
+            (
+                "live, from symbols",
+                (rebuilt, LIVE),
+                GONE,
+                "",
+                extends,
+                false,
+            ),
+            (
+                "live, known by symbols alone",
+                (symbols, LIVE),
+                GONE,
+                "",
+                extends,
+                false,
+            ),
+            ("live, not read whole", (src, CUT), GONE, "", extends, false),
+            ("both gone", (src, GONE), GONE, "", extends, false),
+            (
+                "two live, one gone",
+                (src, LIVE),
+                GONE,
+                LIVE,
+                extends,
+                false,
+            ),
+        ] {
+            let id = |name: &str| AppId {
+                guid: format!("guid-{name}"),
+                ..app_id(name)
+            };
+            let on = |name: &str| crate::dependencies::AppDependency {
+                app_id: format!("guid-{name}"),
+                name: name.into(),
+                publisher: "Test".into(),
+                version: "1.0.0.0".into(),
+                implied_by: None,
+            };
+            let embedded = TrustTier::EmbeddedSource;
+            let mut ws = unit(
+                &id("Ws"),
+                TrustTier::Workspace,
+                &[("own.al", own), ("e.al", e)],
+            );
+            ws.declared_deps = vec![on("Near")];
+            let tier = match near.0 {
+                "symbols.al" => TrustTier::SymbolOnly,
+                _ => embedded,
+            };
+            let mut middle = unit(&id("Near"), tier, &[near]);
+            middle.declared_deps = vec![on("Far")];
+            let snap = AppSetSnapshot {
+                apps: vec![ws, middle, unit(&id("Far"), embedded, &[(src, far)])],
+                workspace_app: id("Ws"),
+                world: World::Closed,
+            };
+            let graph =
+                build_program_graph_from_parsed(&snap, &AbiCache::new(), &parse_snapshot(&snap));
+            let find = |kind| graph.objects.iter().filter(move |o| o.id.kind == kind);
+            let e = find(ObjectKind::TableExtension).next().expect("E");
+            assert_eq!(!e.base_name_is_shared(), known, "{what}: {e:?}");
+            assert_eq!(e.extends_target.is_some(), known, "{what}: {e:?}");
+            if !known {
+                let tables: HashSet<_> = find(ObjectKind::Table).map(|o| &o.id).collect();
+                assert_eq!(e.rivals().iter().collect::<HashSet<_>>(), tables, "{what}");
+            }
+            // One yes and only sure noes, or not known for each of them, and so is what a `protected`
+            // member of the table is to the extension. Break: any arm of `object_extends`, or the arm
+            // `NotKnown` of `object_access_visible_from`. No program shows that last one: no routine of
+            // such an extension gets a `no`, and `select_overload` stops before it for a procedure.
+            use crate::program::node_extract::Access;
+            use crate::program::resolve::index::{Extends, ResolveIndex};
+            use crate::program::resolve::resolver::{Seen, object_access_visible_from};
+            let index = ResolveIndex::build(&graph);
+            let mut said: Vec<Extends> = find(ObjectKind::Table)
+                .map(|o| {
+                    let extends = index.object_extends(&graph, &e.id, &o.id);
+                    let access = Some(Access::Protected);
+                    let seen = object_access_visible_from(&o.id, access, &e.id, &graph, &index);
+                    let right = match extends {
+                        Extends::Yes => Seen::Yes,
+                        Extends::No => Seen::No,
+                        Extends::NotKnown => Seen::NotKnown,
+                    };
+                    assert_eq!(seen, right, "{what}");
+                    extends
+                })
+                .collect();
+            if known {
+                let yes = said.iter().position(|s| *s == Extends::Yes);
+                let _ = said.remove(yes.expect(what));
+            }
+            let rest = if known {
+                Extends::No
+            } else {
+                Extends::NotKnown
+            };
+            assert!(said.iter().all(|s| *s == rest), "{what}: {said:?}");
+        }
+    }
+
+    /// ENG-1201: a base of digits is the object of that number, never one of that name (alc 18.0.41
+    /// refuses `extends "50100"` with AL0806). Break: look the name up first in `object_extends`.
+    #[test]
+    fn a_base_written_as_a_number_is_the_object_of_that_number() {
+        use crate::program::dep_summary::tests::{app_id, unit};
+        use crate::program::resolve::index::{Extends, ResolveIndex};
+        let src = "table 60000 \"50100\" { }\ntable 50100 Other { }\ntable 50102 Third { }\n\
+                   tableextension 50101 E extends 50100 { }\n";
+        let snap = AppSetSnapshot {
+            apps: vec![unit(&app_id("Ws"), TrustTier::Workspace, &[("a.al", src)])],
+            workspace_app: app_id("Ws"),
+            world: World::Closed,
+        };
+        let graph =
+            build_program_graph_from_parsed(&snap, &AbiCache::new(), &parse_snapshot(&snap));
+        let index = ResolveIndex::build(&graph);
+        let find = |kind| graph.objects.iter().filter(move |o| o.id.kind == kind);
+        let e = find(ObjectKind::TableExtension).next().expect("E");
+        for t in find(ObjectKind::Table) {
+            let right = if t.name == "Other" {
+                Extends::Yes
+            } else {
+                Extends::No
+            };
+            assert_eq!(
+                index.object_extends(&graph, &e.id, &t.id),
+                right,
+                "{}",
+                t.name
+            );
+        }
+    }
+
+    /// ENG-1201: an app that the table's app names as a friend sees its internal table. Break: drop
+    /// `friends` in `mark_shared_bases`.
+    #[test]
+    fn a_friend_extends_the_internal_table() {
+        use crate::program::dep_summary::tests::{app_id, unit};
+        let named = |name: &str| AppId {
+            guid: format!("guid-{name}"),
+            ..app_id(name)
+        };
+        for friend in [true, false] {
+            let extends = [("e.al", "tableextension 50101 E extends T { }")];
+            let mut ws = unit(&named("Ws"), TrustTier::Workspace, &extends);
+            ws.declared_deps = vec![crate::dependencies::AppDependency {
+                app_id: "guid-Near".into(),
+                name: "Near".into(),
+                publisher: "Test".into(),
+                version: "1.0.0.0".into(),
+                implied_by: None,
+            }];
+            let table = [("a.al", "table 50100 T { Access = Internal; }")];
+            let mut near = unit(&named("Near"), TrustTier::EmbeddedSource, &table);
+            if friend {
+                near.internals_visible_to = vec![crate::app_package::FriendApp {
+                    app_id: "guid-Ws".into(),
+                    name: "Ws".into(),
+                    publisher: "Test".into(),
+                }];
+            }
+            let snap = AppSetSnapshot {
+                apps: vec![ws, near],
+                workspace_app: named("Ws"),
+                world: World::Closed,
+            };
+            let graph =
+                build_program_graph_from_parsed(&snap, &AbiCache::new(), &parse_snapshot(&snap));
+            let mut all = graph.objects.iter();
+            let e = all.find(|o| o.id.kind == ObjectKind::TableExtension);
+            assert_eq!(e.expect("E").base_name_is_shared(), !friend);
+        }
     }
 
     /// A platform table event gets a synthetic publisher unless the table

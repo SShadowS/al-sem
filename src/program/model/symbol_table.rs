@@ -223,14 +223,18 @@ impl<'a> SymbolTable<'a> {
     /// alternatives name one table has that table in every build); more than
     /// one left (two pages, or alternatives naming different tables) declines
     /// (sol r3, Fable r4). Its `SourceTableTemporary` is
-    /// [`Self::page_temporary_from`]'s, not this row's.
+    /// [`Self::base_page_temporary`]'s, not this row's.
     pub fn object_by_type_name_from(
         &self,
         from: &str,
         object_type: &str,
         name: &str,
     ) -> Option<&ModelObject> {
-        let mut found = self.objects_by_type_name_from(from, object_type, name);
+        Self::one_object(self.objects_by_type_name_from(from, object_type, name))
+    }
+
+    /// The one object among `found`, as [`Self::object_by_type_name_from`] says.
+    fn one_object(mut found: Vec<&ModelObject>) -> Option<&ModelObject> {
         let mut seen = std::collections::HashSet::new();
         found.retain(|o| {
             seen.insert((
@@ -244,12 +248,39 @@ impl<'a> SymbolTable<'a> {
         }
     }
 
-    /// ENG-194: the base page's `SourceTableTemporary` for a page extension
-    /// of app `from`: known only when one page id is meant and every `#if`
+    /// The name of the base of the extension `ext`, if that says one object (ENG-1201).
+    pub(super) fn base_name<'o>(&self, ext: &'o ModelObject) -> Option<&'o str> {
+        let shared = self.scope.is_some_and(|s| s.rivals(&ext.id).is_some());
+        ext.extends_target_name.as_deref().filter(|_| !shared)
+    }
+
+    /// The rows of the page that the page extension `ext` extends: each its app sees by the name.
+    fn base_pages(&self, ext: &ModelObject) -> Vec<&ModelObject> {
+        self.base_name(ext).map_or_else(Vec::new, |name| {
+            self.objects_by_type_name_from(&ext.app_guid, "Page", name)
+        })
+    }
+
+    /// The page that the page extension `ext` extends ([`Self::object_by_type_name_from`]).
+    pub fn base_page_of(&self, ext: &ModelObject) -> Option<&ModelObject> {
+        Self::one_object(self.base_pages(ext))
+    }
+
+    /// The table that the table extension `ext` extends, as its app sees the name or number.
+    pub fn base_table_of(&self, ext: &ModelObject) -> Option<&ModelTable> {
+        let target = self.base_name(ext)?;
+        match target.trim().parse::<i64>() {
+            Ok(n) => self.table_by_number_from(&ext.app_guid, n),
+            Err(_) => self.table_by_name_from(&ext.app_guid, target),
+        }
+    }
+
+    /// ENG-194: the base page's `SourceTableTemporary` for the page extension
+    /// `ext`: known only when one page id is meant and every `#if`
     /// alternative of it agrees (absent and `false` both mean not temporary:
     /// sol r4); else `None` (not known, so never forced temporary).
-    pub fn page_temporary_from(&self, from: &str, name: &str) -> Option<bool> {
-        let found = self.objects_by_type_name_from(from, "Page", name);
+    pub fn base_page_temporary(&self, ext: &ModelObject) -> Option<bool> {
+        let found = self.base_pages(ext);
         let first = found.first()?;
         let temp = |o: &&ModelObject| o.source_table_temporary.unwrap_or(false);
         found
@@ -363,6 +394,13 @@ pub struct TableScope {
     internal: std::collections::HashSet<String>,
     /// app guid → the app guids it lists in `internalsVisibleTo`.
     friends: HashMap<String, std::collections::HashSet<String>>,
+    /// ENG-1201: an extension whose base's name doesn't say one object (its model id) → the objects
+    /// it may extend (`ObjectNode::rivals`): a table's model table id, else the model id.
+    rivals: HashMap<String, std::collections::HashSet<String>>,
+    /// ENG-1201: such a table extension → the folded names of the procedures that those tables and all
+    /// their extensions declare. From the program's graph: a cross-app model lacks the routines that
+    /// nothing in the workspace reaches.
+    rival_procedures: HashMap<String, std::collections::HashSet<String>>,
 }
 
 impl TableScope {
@@ -440,13 +478,69 @@ impl TableScope {
                 Some((owner, trusted))
             })
             .collect();
+        let id = |o: &crate::program::node::ObjectNodeId| {
+            crate::program::model::model_object_id(graph, o)
+        };
+        let rival = |r: &crate::program::node::ObjectNodeId| {
+            let table = (r.kind == al_syntax::ir::ObjectKind::Table)
+                .then(|| graph.object(r)?.declared_id)
+                .flatten();
+            table.map_or_else(
+                || id(r),
+                |n| crate::engine::ids::encode_table_id(&graph.apps.resolve(r.app).guid, n),
+            )
+        };
+        let rivals = (graph.objects.iter())
+            .filter(|o| o.base_name_is_shared())
+            .map(|o| (id(&o.id), o.rivals().iter().map(rival).collect()))
+            .collect();
+        // Each table or extension whose procedures count, with the extensions they count for.
+        let mut counts_for: HashMap<_, Vec<String>> = HashMap::new();
+        let extensions = || {
+            (graph.objects.iter())
+                .filter(|o| o.id.kind == al_syntax::ir::ObjectKind::TableExtension)
+        };
+        for o in extensions().filter(|o| o.base_name_is_shared()) {
+            let others = extensions()
+                .filter(|x| graph.bases_of(x).iter().any(|b| o.rivals().contains(&b.id)))
+                .map(|x| &x.id);
+            for x in o.rivals().iter().chain(others) {
+                counts_for.entry(x).or_default().push(id(&o.id));
+            }
+        }
+        let mut rival_procedures: HashMap<String, std::collections::HashSet<String>> =
+            HashMap::new();
+        if !counts_for.is_empty() {
+            for r in graph.routines.iter().filter(|r| !r.is_trigger) {
+                for ext in counts_for.get(&r.id.object).into_iter().flatten() {
+                    let names = rival_procedures.entry(ext.clone()).or_default();
+                    names.insert(crate::engine::l4::field_touches::field_key(&r.name));
+                }
+            }
+        }
         TableScope {
             visible,
             gone,
             direct,
             internal,
             friends,
+            rivals,
+            rival_procedures,
         }
+    }
+
+    /// ENG-1201: the ids of the objects that the extension `ext` (its model id) may extend, where its
+    /// base's name doesn't say one; `None` when it does.
+    #[must_use]
+    pub fn rivals(&self, ext: &str) -> Option<&std::collections::HashSet<String>> {
+        self.rivals.get(ext)
+    }
+
+    /// Whether one of the tables that `ext` may extend, or any extension of theirs, declares a
+    /// procedure `name` (folded).
+    #[must_use]
+    pub fn rivals_declare(&self, ext: &str, name: &str) -> bool {
+        (self.rival_procedures.get(ext)).is_some_and(|names| names.contains(name))
     }
 
     /// ENG-163 (Fable r16): code of app `from` may access what app `owner`
@@ -499,7 +593,7 @@ impl TableScope {
     /// gone ids), for a comparison of two models (the session tests).
     #[must_use]
     #[allow(clippy::type_complexity)]
-    pub fn sorted(&self) -> [Vec<(&str, Vec<&str>)>; 5] {
+    pub fn sorted(&self) -> [Vec<(&str, Vec<&str>)>; 7] {
         fn order(m: &HashMap<String, std::collections::HashSet<String>>) -> Vec<(&str, Vec<&str>)> {
             let mut v: Vec<(&str, Vec<&str>)> = m
                 .iter()
@@ -527,6 +621,8 @@ impl TableScope {
             order(&self.direct),
             set("internal", &self.internal),
             order(&self.friends),
+            order(&self.rivals),
+            order(&self.rival_procedures),
         ]
     }
 
@@ -550,6 +646,8 @@ impl TableScope {
             gone: gone.iter().map(|s| (*s).to_string()).collect(),
             internal: std::collections::HashSet::new(),
             friends: HashMap::new(),
+            rivals: HashMap::new(),
+            rival_procedures: HashMap::new(),
         }
     }
 }
@@ -571,6 +669,7 @@ pub(crate) mod tests {
             expects_temporary: false,
             is_extension_stub: stub,
             extends_table_id: None,
+            possible_fields: vec![],
         }
     }
 

@@ -229,6 +229,14 @@ pub fn summarize_file(
     let mut objects = Vec::new();
     let mut routines = Vec::new();
     extract_nodes(app, file, tier, &mut objects, &mut routines);
+    // ENG-1201: text rebuilt from symbols (`snapshot::transpiled`) leaves out `Access` and
+    // `ObsoleteState`, so what an extension's base may be there is not known.
+    if virtual_path.starts_with("transpiled/") {
+        for o in &mut objects {
+            let global = || Box::new(crate::program::node_extract::ObjectNamespaces::global());
+            o.namespaces.get_or_insert_with(global).seen_in_some_builds = true;
+        }
+    }
     PackedFile {
         virtual_path: virtual_path.to_string(),
         recovery: file.recovery,
@@ -371,6 +379,26 @@ codeunit 60002 "Plain Cu"
             // A recovered parse may legitimately yield no routines.
             assert!(broken || !s.routine_meta.is_empty(), "{}", pf.virtual_path);
             assert_eq!(s.recovery.is_some(), broken);
+        }
+    }
+
+    /// ENG-1201: text rebuilt from symbols leaves out `Access` and `ObsoleteState`; an object in it still
+    /// says its own namespace. Break: drop the check for `transpiled/`.
+    #[test]
+    fn an_object_rebuilt_from_symbols_may_be_internal_or_obsolete() {
+        for (src, own) in [
+            ("namespace N;\ntable 50100 T { }\n", "N"),
+            ("table 50100 T { }\n", ""),
+        ] {
+            let file = al_syntax::parse(src);
+            let said = |path: &str| {
+                let s = summarize_file(AppRef(0), TrustTier::EmbeddedSource, path, &file);
+                let n = s.objects[0].namespaces.as_deref().cloned();
+                let n = n.unwrap_or_else(crate::program::node_extract::ObjectNamespaces::global);
+                (n.own.map(|o| o.to_string()), n.seen_in_some_builds)
+            };
+            assert_eq!(said("transpiled/a.al"), (Some(own.into()), true));
+            assert_eq!(said("src/a.al"), (Some(own.into()), false));
         }
     }
 

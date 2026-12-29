@@ -434,13 +434,24 @@ fn file_namespace(root: RawNode, source: &str) -> Option<String> {
         if child.kind() == RawKind::NamespaceDeclaration {
             return child
                 .field(FieldName::Name)
-                .map(|n| n.text(source).split_whitespace().collect::<String>());
+                .map(|n| namespace_name(n, source));
         }
         if is_preproc_wrapper(child) && has_namespace_line(child) {
             in_arm = true;
         }
     }
     if in_arm { None } else { Some(String::new()) }
+}
+
+/// A `namespace` or `using` name by its segments, so a comment or a line break inside it is no part
+/// of it (`A. /* old */ B` is `A.B`).
+fn namespace_name(n: RawNode, source: &str) -> String {
+    let segments = structural_children(n);
+    if segments.is_empty() {
+        return ident_text(n, source);
+    }
+    let texts: Vec<_> = segments.iter().map(|s| ident_text(*s, source)).collect();
+    texts.join(".")
 }
 
 /// A `namespace` line somewhere in this `#if` wrapper.
@@ -458,7 +469,7 @@ fn file_usings(root: RawNode, source: &str, in_arm: bool, out: &mut (Vec<String>
     for child in root.named_children() {
         if child.kind() == RawKind::UsingStatement {
             if let Some(n) = child.field(FieldName::Namespace) {
-                let ns = n.text(source).split_whitespace().collect::<String>();
+                let ns = namespace_name(n, source);
                 if in_arm { &mut out.1 } else { &mut out.0 }.push(ns);
             }
         } else if is_preproc_wrapper(child) {
@@ -908,6 +919,14 @@ fn lower_object(
     let name = header_field(node, FieldName::ObjectName, header)
         .map(|n| ident_text(n, source))
         .unwrap_or_default();
+    // Every arm's, also where each arm is a copy of its own ([`header_copies`]).
+    let mut other_names: Vec<String> = Vec::new();
+    for n in node.children_by_field(FieldName::ObjectName) {
+        let other = ident_text(n, source);
+        if !(std::iter::once(&name).chain(&other_names)).any(|n| n.eq_fold_identifier(&other)) {
+            other_names.push(other);
+        }
+    }
 
     // Routines: every procedure/trigger anywhere in the object subtree (incl. field
     // /action triggers nested in sections, and both #if/#else branches). A dataitem
@@ -1014,18 +1033,21 @@ fn lower_object(
         .filter(|s| !s.is_empty());
     // ENG-163: the qualifier of a qualified target (every segment but the last).
     // Any arm's: the arms of one header name one object ([`header_copies`]).
-    let extends_namespace = (node.children_by_field(FieldName::BaseObject).into_iter())
-        .find(|n| n.kind() == RawKind::QualifiedName && in_header(n, header))
-        .and_then(|n| {
-            let segs = structural_children(n);
-            let (_, ns) = segs.split_last()?;
-            (!ns.is_empty()).then(|| {
-                ns.iter()
-                    .map(|s| ident_text(*s, source))
-                    .collect::<Vec<_>>()
-                    .join(".")
-            })
-        });
+    let (qualified, bare): (Vec<_>, Vec<_>) = (node.children_by_field(FieldName::BaseObject))
+        .into_iter()
+        .filter(|n| n.is_named() && in_header(n, header))
+        .partition(|n| n.kind() == RawKind::QualifiedName);
+    let extends_namespace_in_some_builds = !qualified.is_empty() && !bare.is_empty();
+    let extends_namespace = qualified.first().and_then(|&n| {
+        let segs = structural_children(n);
+        let (_, ns) = segs.split_last()?;
+        (!ns.is_empty()).then(|| {
+            ns.iter()
+                .map(|s| ident_text(*s, source))
+                .collect::<Vec<_>>()
+                .join(".")
+        })
+    });
 
     // `implements` interface names (Codeunit / Enum / Interface).
     let (implements_qualifiers, implements): (Vec<_>, Vec<_>) = if matches!(
@@ -1180,6 +1202,7 @@ fn lower_object(
         kind,
         id,
         name,
+        other_names,
         routines,
         globals,
         protected_globals,
@@ -1191,6 +1214,7 @@ fn lower_object(
         dataset_items,
         extends_target,
         extends_namespace,
+        extends_namespace_in_some_builds,
         namespace: Some(String::new()),
         using_namespaces: Vec::new(),
         using_namespaces_in_arms: Vec::new(),
@@ -7143,6 +7167,32 @@ page 50100 \"Run Shapes\"
         );
         // The bare name may be either of the two others.
         assert_eq!(bases(&["T1", "Microsoft.Sales.T1", "Other.T1"]).len(), 3);
+        // ENG-1201: whether every build has the namespace.
+        for (arms, some_builds) in [
+            (["T1", "Microsoft.Sales.T1"], true),
+            (["Microsoft.Sales.T1", "T1"], true),
+            (["Microsoft.Sales.T1", "Microsoft.Sales.\"T1\""], false),
+            (["T1", "\"T1\""], false),
+        ] {
+            let [a, b] = arms;
+            let src = format!(
+                "#if A\ntableextension 50110 E extends {a}\n#else\ntableextension 50110 E extends {b}\n#endif\n{{\n}}\n"
+            );
+            let [o] = parse(&src).objects.try_into().unwrap();
+            assert_eq!(o.extends_namespace_in_some_builds, some_builds, "{src}");
+        }
+    }
+
+    /// ENG-1201: a header split across `#if` arms says every name the object has in some build.
+    #[test]
+    fn a_split_header_keeps_its_other_names() {
+        for (arms, others) in [(["T", "\"T New\""], &["T New"][..]), (["T", "\"t\""], &[])] {
+            let [a, b] = arms;
+            let src = format!("#if A\ntable 50110 {a}\n#else\ntable 50110 {b}\n#endif\n{{\n}}\n");
+            let [o] = parse(&src).objects.try_into().unwrap();
+            assert_eq!(o.name, "T", "{src}");
+            assert_eq!(o.other_names, others, "{src}");
+        }
     }
 
     /// S9.0e: a header split across `#if` arms takes its first header's kind

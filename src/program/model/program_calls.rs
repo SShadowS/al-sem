@@ -656,6 +656,50 @@ pub fn attach_program_calls(
     (model, meta)
 }
 
+/// `ResolvedCalls::shared_bases` (ENG-1201).
+fn shared_bases(
+    graph: &crate::program::graph::ProgramGraph,
+) -> std::collections::BTreeMap<String, String> {
+    (graph.objects.iter())
+        .filter(|o| o.base_name_is_shared())
+        .map(|o| {
+            (
+                super::model_object_id(graph, &o.id),
+                shared_base_words(graph, o),
+            )
+        })
+        .collect()
+}
+
+/// ENG-1201: `extension`, whose base's name doesn't say one object, with the objects it may extend and
+/// the app of each.
+pub(crate) fn shared_base_words(
+    graph: &crate::program::graph::ProgramGraph,
+    extension: &crate::program::node_extract::ObjectNode,
+) -> String {
+    let words = |o: &crate::program::node_extract::ObjectNode| {
+        let kind = crate::program::body::ir_walk::ir_object_type(&o.id.kind).unwrap_or("Object");
+        let number = o.declared_id.map_or_else(String::new, |n| format!("{n} "));
+        let app = &graph.apps.resolve(o.id.app).name;
+        // `kind` is one of our fixed words ("TableExtension"), no identifier: no identifier fold.
+        format!("{} {number}\"{}\" ({app})", kind.to_lowercase(), o.name)
+    };
+    let rivals: Vec<String> = (extension.rivals().iter())
+        .filter_map(|id| graph.object(id))
+        .map(words)
+        .collect();
+    // One that the extension's app can't see, or that has the name in some builds only.
+    let other = match rivals.len() {
+        1 => " or an object of that name that is not loaded",
+        _ => "",
+    };
+    format!(
+        "{} may extend {}{other}",
+        words(extension),
+        rivals.join(" or ")
+    )
+}
+
 /// [`attach_program_calls`] for a cross-app model (engine-switch S7.3): `abi_rows`
 /// joins a symbol-only dependency routine to its model row. Also returns the
 /// adapter's census (#160 §5.2: the cross-app loss gate reads it through this,
@@ -686,17 +730,21 @@ fn attach_program_calls_with(
         let routines = demand.map(|d| &d.routines);
         adapter(body.edge_view(), &body.ctx, &rows, true, abi_rows, routines)
     };
-    // ENG-1186: also while they do.
-    let varying: HashSet<&ObjectNodeId> = (program.body().ctx.graph().objects.iter())
+    // ENG-1186, ENG-1201: also while they do.
+    let varying: HashMap<&ObjectNodeId, NamesVary> = (program.body().ctx.graph().objects.iter())
         .filter(|o| o.base_varies())
-        .map(|o| &o.id)
+        .map(|o| match o.base_name_is_shared() {
+            true => (&o.id, NamesVary::BaseName),
+            false => (&o.id, NamesVary::Base),
+        })
         .collect();
-    let nodes = &rows.row_nodes.node_of;
-    for (r, n) in rows.workspace.routines.iter_mut().zip(nodes) {
-        if !varying.is_empty() && n.as_ref().is_some_and(|n| varying.contains(&n.object)) {
-            r.names_vary = Some(NamesVary::Base);
+    if !varying.is_empty() {
+        let nodes = &rows.row_nodes.node_of;
+        for (r, n) in rows.workspace.routines.iter_mut().zip(nodes) {
+            r.names_vary = n.as_ref().and_then(|n| varying.get(&n.object).copied());
         }
     }
+    calls.shared_bases = std::sync::Arc::new(shared_bases(program.body().ctx.graph()));
     // ENG-1091: while the rows still know their nodes, as below.
     let callers_left_out: HashSet<String> = demand.map_or_else(HashSet::new, |d| {
         let rows = rows.workspace.routines.iter().zip(&rows.row_nodes.node_of);
@@ -4087,10 +4135,17 @@ impl<'a> Converter<'a> {
                         it.name
                     )
                 }
-                (Some(it), None) => format!(
-                    "{run_text} {verb} the table of {}, which does not resolve",
-                    it.name
-                ),
+                (Some(it), None) => match owner.filter(|o| o.base_name_is_shared()) {
+                    Some(o) => format!(
+                        "{run_text} may run the dataitem {}: {}",
+                        it.name,
+                        shared_base_words(self.graph, o)
+                    ),
+                    None => format!(
+                        "{run_text} {verb} the table of {}, which does not resolve",
+                        it.name
+                    ),
+                },
                 (None, _) => {
                     let why = match owner {
                         Some(o) if !o.dataset.known => "the symbol data has no dataitems",

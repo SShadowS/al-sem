@@ -308,7 +308,7 @@ fn alias_capped_by(kind: &str) -> &'static [&'static str] {
         crate::engine::l4::combined_graph::CALL_VARIES_BY_BUILD => &["unresolved-call"],
         // ENG-78: a statement with an `#if` inside: another build may run something else.
         crate::engine::l4::combined_graph::STATEMENT_VARIES_BY_BUILD => &["unresolved-call"],
-        // ENG-1186: a routine whose names mean something else in another build.
+        // ENG-1186, ENG-1201: a routine whose names may mean something else.
         k if crate::program::model::workspace::NamesVary::of_reason(k).is_some() => {
             &["unresolved-call"]
         }

@@ -81,6 +81,17 @@ pub enum ObjectRefResolution {
     Unresolved,
 }
 
+/// Whether one object extends another ([`ResolveIndex::object_extends`]). ENG-1201: "not known" is an
+/// answer of its own. There is no way from it to a yes or a no, so each reader says what it does with
+/// it, and none matches it with `_`.
+#[must_use]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Extends {
+    Yes,
+    No,
+    NotKnown,
+}
+
 // ---------------------------------------------------------------------------
 // SubscriberEntry / Subscription — public types produced by the event index
 // ---------------------------------------------------------------------------
@@ -1684,19 +1695,20 @@ impl ResolveIndex {
     ///    consulted — "extension of an extension" is not an AL construct, so
     ///    there is nothing to walk transitively.
     /// 3. **Identity-resolved.** `from`'s `extends_target` (a raw name) is
-    ///    resolved via [`Self::resolve_object_ref`] (fail-closed, dependency-
-    ///    closure-scoped from `from`) and the result must be EXACTLY
-    ///    `target`'s `ObjectNodeId` — `Ambiguous`/`OutOfClosure`/`Unresolved`
-    ///    all decline (`false`), never guessed.
+    ///    resolved via [`Self::resolve_object_ref`] (dependency-closure-scoped
+    ///    from `from`). [`Extends::Yes`] needs EXACTLY `target`'s
+    ///    `ObjectNodeId`. Where the name gives no one object, or the extension
+    ///    has no one base (ENG-1201), it is [`Extends::NotKnown`] for each
+    ///    object that its base, as written, may mean, and `No` for the rest.
     ///
     /// Deliberately **NOT reverse**: a base object does not "extend" its own
-    /// extension, so `object_extends(base, extension)` is always `false` — a
+    /// extension, so `object_extends(base, extension)` is always `No` — a
     /// base object's `Protected` members stay invisible from a caller that is
     /// itself the extension only via the symmetric self/extends check at the
-    /// visibility call site, never via this function returning `true`
+    /// visibility call site, never via this function returning `Yes`
     /// backwards. And **NEVER peer**: a sibling extension `ExtB`'s
     /// `extends_target` resolves to the shared BASE, never to a co-extension
-    /// `ExtA` — so `object_extends(ExtB, ExtA)` is always `false`, closing the
+    /// `ExtA` — so `object_extends(ExtB, ExtA)` is always `No`, closing the
     /// peer-extension `Protected`-bleed gap (the biggest latent false-`Source`
     /// this task closes).
     pub fn object_extends(
@@ -1704,27 +1716,50 @@ impl ResolveIndex {
         graph: &ProgramGraph,
         from: &ObjectNodeId,
         target: &ObjectNodeId,
-    ) -> bool {
+    ) -> Extends {
         if !from.kind.is_extension_kind() || from.kind.extension_base_kind() != Some(target.kind) {
-            return false;
+            return Extends::No;
         }
-        // `graph.objects` is sorted by `ObjectNodeId` at construction
-        // (`build_program_graph` Step 4 / every in-memory test fixture);
-        // `NodeSet::find` returns what a binary search over it finds (ENG-84).
-        let Some(from_obj) = graph.objects.find(from).map(|i| &graph.objects[i]) else {
-            return false;
+        // An object that is not in the graph: nothing says what it extends, or what its name is.
+        let (Some(from_obj), Some(target_obj)) = (
+            Self::find_object(graph, from),
+            Self::find_object(graph, target),
+        ) else {
+            return Extends::NotKnown;
         };
-        let Some(extends) = from_obj.extends_target.as_deref() else {
-            return false;
+        if let Some(extends) = from_obj.extends_target.as_deref() {
+            // Digits are always the number: alc 18.0.41 refuses `extends "50107"` (AL0806).
+            let base = match extends.parse() {
+                Ok(number) => ObjectRef::Id(number),
+                Err(_) => ObjectRef::Name {
+                    raw: extends.to_string(),
+                    normalized_lc: extends.fold_identifier(),
+                },
+            };
+            match self.resolve_object_ref(graph, from.clone(), target.kind, &base) {
+                ObjectRefResolution::Unique(id) if &id == target => return Extends::Yes,
+                ObjectRefResolution::Unique(_) => return Extends::No,
+                ObjectRefResolution::Ambiguous
+                | ObjectRefResolution::OutOfClosure
+                | ObjectRefResolution::Unresolved => {}
+            }
+        }
+        let number = target_obj.declared_id.map(|n| n.to_string());
+        let names: Vec<String> = (target_obj.names())
+            .map(|n| n.fold_identifier())
+            .chain(number)
+            .collect();
+        // A package's symbols write a base in another app as `#<app>#Name`.
+        let may_mean = |base: &SharedStr| {
+            let base = base.fold_identifier();
+            (names.iter())
+                .any(|n| base == *n || base.starts_with('#') && base.ends_with(&format!("#{n}")))
         };
-        let base_ref = ObjectRef::Name {
-            raw: extends.to_string(),
-            normalized_lc: extends.fold_identifier(),
-        };
-        matches!(
-            self.resolve_object_ref(graph, from.clone(), target.kind, &base_ref),
-            ObjectRefResolution::Unique(id) if &id == target
-        )
+        if from_obj.bases().any(may_mean) {
+            Extends::NotKnown
+        } else {
+            Extends::No
+        }
     }
 }
 
@@ -1884,14 +1919,9 @@ impl PublisherExtensions {
             ) {
                 continue;
             }
-            let Some(base_kind) = obj.id.kind.extension_base_kind() else {
-                continue;
-            };
-            // Every base the extension's app sees by that name (ENG-193).
-            let bases: Vec<&ObjectNode> = obj
-                .bases()
-                .flat_map(|target| graph.visible_objects(obj.id.app, base_kind, target))
-                .collect();
+            // Every base the extension's app sees by that name (ENG-193), or every one of a shared name
+            // (ENG-1201).
+            let bases = graph.bases_of(obj);
             let index = if bases.len() == 1 && obj.extends_target.is_some() {
                 &mut by_base
             } else {
@@ -2113,7 +2143,7 @@ mod tests {
             declared_id,
             extends_target: extends_target.map(SharedStr::from),
             extends_some_builds: vec![],
-            extends_namespace: None,
+            namespaces: None,
             implements: implements.into_iter().map(InterfaceRef::from).collect(),
             interface_bases: vec![],
             tier: TrustTier::Workspace,

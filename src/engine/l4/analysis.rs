@@ -14,9 +14,9 @@ use crate::engine::l4::exec_relation::ExecRelation;
 use crate::engine::l4::scc::{SccInputGraph, SccResult, tarjan_scc};
 use crate::engine::l4::summary::RoutineSummary;
 use crate::engine::l4::summary_runner::{
-    Cancelled, FieldIndex, L4Control, NON_CONVERGENCE_TAIL, SolveOutcome, SummarizeDiagnostic,
-    V2Inputs, compute_summaries_v2_bundle_seeded, compute_summaries_v2_bundle_with_leaves,
-    summaries_census,
+    Cancelled, FieldIndex, IndexedField, L4Control, NON_CONVERGENCE_TAIL, SolveOutcome,
+    SummarizeDiagnostic, V2Inputs, compute_summaries_v2_bundle_seeded,
+    compute_summaries_v2_bundle_with_leaves, summaries_census,
 };
 use crate::engine::l5::detector_context::CrossAppInputs;
 use crate::engine::perf_trace as pt;
@@ -196,10 +196,15 @@ pub(crate) fn graph_scc(graph: &PrimaryGraph) -> SccResult {
 pub(crate) fn field_index(ws: &ModelEntities) -> FieldIndex {
     let mut field_index: FieldIndex = HashMap::new();
     for table in &ws.tables {
-        for field in &table.fields {
+        let own = table.fields.iter().map(|f| (f, false));
+        let possible = (table.possible_fields.iter()).map(|p| (&p.field, p.or_procedure));
+        for (field, or_procedure) in own.chain(possible) {
             field_index
                 .entry((table.id.clone(), field.name.fold_identifier()))
-                .or_insert_with(|| field.id.clone());
+                .or_insert_with(|| IndexedField {
+                    id: field.id.clone(),
+                    or_procedure,
+                });
         }
     }
     field_index

@@ -559,6 +559,31 @@ pub struct ModelTable {
     /// table, or when the base is not known. The readers that ask "the
     /// extensions of table T" match this, never the extended NAME.
     pub extends_table_id: Option<String>,
+    /// ENG-1201: the fields of the extensions that may extend this table, or another of its name: they
+    /// are in no table's `fields`. A reader asks [`Self::field_of`], which looks at both.
+    pub possible_fields: Vec<PossibleField>,
+}
+
+/// A field that a table may have ([`ModelTable::possible_fields`]).
+#[derive(Debug, Clone)]
+pub struct PossibleField {
+    /// As the extension declares it; its id names the extension, not the table.
+    pub field: ModelField,
+    /// A table of the name, or an extension of one, has a procedure called so: no detector then takes
+    /// `Rec.X` read without parentheses for a read of this field. Where the record's own table may have
+    /// the procedure, the resolver has made the read a call before; so this mark matters only for one of
+    /// another table of the name, and is cautious there: a finding can be missing, none is wrong.
+    /// What is assigned, validated or filtered on is a field all the same.
+    pub or_procedure: bool,
+}
+
+/// What a table says of a field ([`ModelTable::field_of`]).
+pub enum FieldOf<'a> {
+    /// The table's own field, or one that a loaded extension surely adds.
+    Own(&'a ModelField),
+    /// Extensions that may extend the table declare it (at least one).
+    Possible(Vec<&'a PossibleField>),
+    No,
 }
 
 /// The system fields the platform adds to every table, as (lowercased name,
@@ -632,13 +657,46 @@ pub(crate) fn model_keys(
 }
 
 impl ModelTable {
+    /// Whether the table has the field `name`, a name as the code or the user writes it: `field_key` of
+    /// both sides. Not for a name whose quotes are gone already: one inside it would go too.
+    #[must_use]
+    pub fn field_of(&self, name: &str) -> FieldOf<'_> {
+        use crate::engine::l4::field_touches::field_key;
+        let key = field_key(name);
+        self.find_field(|f| {
+            // Only a name with a quote in it needs a `field_key` of its own.
+            if f.name.contains('"') {
+                field_key(&f.name) == key
+            } else {
+                f.name.trim().eq_fold_identifier(&key)
+            }
+        })
+    }
+
+    /// [`Self::field_of`] for a field told by something else than its name.
+    pub fn find_field(&self, is_it: impl Fn(&ModelField) -> bool) -> FieldOf<'_> {
+        if let Some(f) = self.fields.iter().find(|f| is_it(f)) {
+            return FieldOf::Own(f);
+        }
+        let possible: Vec<_> = (self.possible_fields.iter())
+            .filter(|p| is_it(&p.field))
+            .collect();
+        if possible.is_empty() {
+            FieldOf::No
+        } else {
+            FieldOf::Possible(possible)
+        }
+    }
+
     /// The name of the table's field `id` (`${tableId}/${fieldNumber}`): a
     /// declared field (an extension's merged in), else a system field
     /// ([`SYSTEM_FIELDS`]) of this table.
     #[must_use]
     pub fn field_name(&self, id: &str) -> Option<&str> {
-        if let Some(f) = self.fields.iter().find(|f| f.id == id) {
-            return Some(f.name.as_str());
+        match self.find_field(|f| f.id == id) {
+            FieldOf::Own(f) => return Some(&f.name),
+            FieldOf::Possible(p) => return Some(&p[0].field.name),
+            FieldOf::No => {}
         }
         let number: i64 = id
             .strip_prefix(self.id.as_str())?
@@ -1459,7 +1517,8 @@ pub struct CardAction {
     pub anchor: crate::program::body::features::PAnchor,
 }
 
-/// Why the names in a whole routine mean something else in another build (ENG-1186). Each reason is an
+/// Why the names in a whole routine may mean something else than the engine read: in another build
+/// (ENG-1186), or in every build (ENG-1201). Each reason is an
 /// uncertainty kind of its own ([`Self::kind`]) with one text for the user; every reader goes through
 /// [`Self::of_reason`] or [`ModelRoutine::names_vary`], so a new reason is a variant here and the place
 /// that sets it.
@@ -1468,25 +1527,58 @@ pub enum NamesVary {
     /// Its object extends another object in another build: a name may be the platform's method in one
     /// build and a procedure or variable of the base in another.
     Base,
+    /// ENG-1201: the name of the object its object extends doesn't say which object that is: a name may
+    /// be a procedure or variable of any of them
+    /// ([`crate::program::node_extract::ObjectNode::base_name_is_shared`]).
+    BaseName,
 }
 
 impl NamesVary {
-    pub const ALL: [Self; 1] = [Self::Base];
+    pub const ALL: [Self; 2] = [Self::Base, Self::BaseName];
 
     /// The uncertainty kind, which is also the coverage reason.
     #[must_use]
     pub const fn kind(self) -> &'static str {
         match self {
             Self::Base => "base-varies-by-build",
+            Self::BaseName => "base-name-ambiguous",
         }
     }
 
-    /// What depends on the build, as a user reads it. No capital and no full stop: readers build
+    /// What is not known, as a user reads it. No capital and no full stop: readers build
     /// their sentence around it.
     #[must_use]
     pub const fn text(self) -> &'static str {
         match self {
             Self::Base => "which object this extension extends depends on the build",
+            Self::BaseName => {
+                "the name of the object this extension extends doesn't say which one it is"
+            }
+        }
+    }
+
+    /// [`Self::text`], with what the extension may extend: `only` the one with this model id, else each
+    /// such extension of the program.
+    #[must_use]
+    pub fn text_in(self, calls: &super::calls::ResolvedCalls, only: Option<&str>) -> String {
+        self.text_with(calls.shared_bases_text(only).as_deref())
+    }
+
+    /// [`Self::text_in`] with the names already asked for.
+    #[must_use]
+    pub fn text_with(self, shared_bases: Option<&str>) -> String {
+        match shared_bases {
+            Some(names) if self == Self::BaseName => format!("{} ({names})", self.text()),
+            _ => self.text().to_string(),
+        }
+    }
+
+    /// What follows from [`Self::text`], for a sentence that says "…, so …".
+    #[must_use]
+    pub const fn so(self) -> &'static str {
+        match self {
+            Self::Base => "another build may run other procedures",
+            Self::BaseName => "other procedures may run",
         }
     }
 
@@ -1496,10 +1588,13 @@ impl NamesVary {
         (Self::ALL.into_iter()).find(|v| reason.starts_with(v.kind()))
     }
 
-    /// Why a list of what `routines` use is not whole, with at most three files; `None` when no name
-    /// in them depends on the build.
+    /// Why a list of what `routines` use is not whole, with at most three files; `None` when every
+    /// name in them has one meaning.
     #[must_use]
-    pub fn list_reason<'a>(routines: impl IntoIterator<Item = &'a ModelRoutine>) -> Option<String> {
+    pub fn list_reason<'a>(
+        calls: &super::calls::ResolvedCalls,
+        routines: impl IntoIterator<Item = &'a ModelRoutine>,
+    ) -> Option<String> {
         let mut files = std::collections::BTreeSet::new();
         let mut why = None;
         for r in routines {
@@ -1513,7 +1608,7 @@ impl NamesVary {
         Some(format!(
             "{}{more}: {}, so what the code there uses may not all be listed",
             files.join(", "),
-            why?.text()
+            why?.text_in(calls, None)
         ))
     }
 }
@@ -1808,6 +1903,7 @@ fn index_table_ir(
         ),
         is_extension_stub,
         extends_table_id: None,
+        possible_fields: vec![],
     }
 }
 
@@ -2703,8 +2799,11 @@ fn project_ir(
             source_table_name: source_table_name.clone(),
             extends_target_name,
             namespace: ObjectNamespace {
-                own: o.namespace.clone(),
-                extends: o.extends_namespace.clone(),
+                // ENG-1201: a header that names its base's namespace in some builds only says neither
+                // that one nor, without it, the file's own first.
+                own: (o.namespace.clone()).filter(|_| !o.extends_namespace_in_some_builds),
+                extends: (o.extends_namespace.clone())
+                    .filter(|_| !o.extends_namespace_in_some_builds),
                 usings: o.using_namespaces.clone(),
                 usings_in_arms: o.using_namespaces_in_arms.clone(),
             },

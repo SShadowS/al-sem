@@ -992,6 +992,7 @@ fn model_parts(x: &CrossAppProgram) -> Vec<Part<'_>> {
         field_called,
         temporary_operations,
         dependencies_left_out,
+        shared_bases,
     } = calls.parts();
     let platform_sites = (platform_sites.sorted(), platform_sites.all_opened());
     let mut expression_called: Vec<_> = expression_called.iter().collect();
@@ -1046,6 +1047,7 @@ fn model_parts(x: &CrossAppProgram) -> Vec<Part<'_>> {
                 "{expression_called:?}\n{field_called:?}\n{dependencies_left_out}"
             )
         })),
+        Part::Text(Box::new(move |w| writeln!(w, "{shared_bases:?}"))),
         Part::Text(Box::new(move |w| writeln!(w, "{temporary_operations:?}"))),
         Part::Seq("events.graph.events", Box::new(&event_symbols[..])),
         Part::Seq("events.graph.edges", Box::new(&event_edges[..])),

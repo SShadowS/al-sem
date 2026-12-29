@@ -334,7 +334,7 @@ mod tests {
             declared_id: Some(id),
             extends_target: None,
             extends_some_builds: vec![],
-            extends_namespace: None,
+            namespaces: None,
             implements: vec![],
             interface_bases: vec![],
             tier: TrustTier::Workspace,
@@ -440,6 +440,7 @@ mod tests {
         let graph = ProgramGraph {
             apps,
             topology: DependencyGraph::default(),
+            dep_before_bases: None,
             objects: objects.into(),
             routines: routines.into(),
             obj_index,

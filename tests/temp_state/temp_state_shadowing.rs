@@ -76,6 +76,7 @@ fn make_table(name: &str, number: i64) -> ModelTable {
         expects_temporary: false,
         is_extension_stub: false,
         extends_table_id: None,
+        possible_fields: vec![],
     }
 }
 

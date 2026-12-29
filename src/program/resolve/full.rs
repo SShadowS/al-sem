@@ -680,6 +680,7 @@ impl SiteFacts {
             r.own_run = None;
             r.part_triggers.clear();
             r.part_hosts.clear();
+            r.either_base_hosts.clear();
             r.run_trigger_excluded.clear();
             r.dataset_run = None;
             r.validate_field = None;
@@ -766,6 +767,7 @@ impl std::fmt::Debug for SiteFacts {
             own_run,
             part_triggers,
             part_hosts,
+            either_base_hosts: _,
             build_context,
             may_call,
             run_trigger_excluded,
@@ -895,6 +897,9 @@ pub struct RareSiteFacts {
     /// (ENG-1122) the code a user starts there. `true`: the run may show another page instead
     /// (ENG-869).
     pub part_hosts: Vec<(ObjectNodeId, bool)>,
+    /// ENG-1201: the lookup pages that only extensions whose base can't be told set: the run may show
+    /// one of them, if its extension is one of this table. Its edge has an Unknown route for them.
+    pub either_base_hosts: Vec<ObjectNodeId>,
     /// S9.0d: the build context the call site sits in (`Ir::preproc_context`:
     /// its `#if` branches and its routine's arm); empty for unconditional code.
     pub build_context: Vec<(String, bool)>,
@@ -1244,18 +1249,48 @@ pub(crate) fn trigger_op_opens_unseen_code(
 }
 
 /// ENG-16: whether `table`'s own triggers may be code the engine cannot see:
-/// the table, or a table extension of it, is loaded from symbols only.
+/// the table, or a table extension of it, is loaded from symbols only. ENG-1201: or one may extend
+/// it or another table of its name, so whether its triggers run here is not known.
 pub(crate) fn table_code_not_loaded(
     table: &ObjectNode,
     graph: &dyn GraphReads,
     index: &dyn IndexReads,
 ) -> bool {
     let symbol_only = |tier| tier == crate::snapshot::TrustTier::SymbolOnly;
+    let has_trigger = |o: &ObjectNode| {
+        o.parse_incomplete
+            // A field's, too.
+            || ["insert", "modify", "delete", "rename", "validate"].iter().any(|op| {
+                ["on", "onbefore", "onafter"].iter().any(|when| {
+                    let name = format!("{when}{op}");
+                    (index.routines_in_object(graph, &o.id, &name).next()).is_some()
+                })
+            })
+    };
     symbol_only(table.tier)
         || index
             .extensions_of(ObjectKind::TableExtension, &table.name.fold_identifier())
             .each()
-            .any(|(e, _)| graph.object_first(e).is_some_and(|o| symbol_only(o.tier)))
+            .filter_map(|(e, _)| graph.object_first(e))
+            .any(|o| symbol_only(o.tier) || (o.base_name_is_shared() && has_trigger(o)))
+}
+
+/// ENG-1201: the extensions that may extend `table` or another table of its name and set the lookup page
+/// (or may have lost it): with one of them, which page a run of `table`'s shows is not known.
+fn lookup_page_unsure<'g>(
+    table: &ObjectNodeId,
+    graph: &'g dyn GraphReads,
+    index: &dyn IndexReads,
+) -> Vec<&'g ObjectNode> {
+    let Some(node) = graph.object_first(table) else {
+        return Vec::new();
+    };
+    index
+        .extensions_of(ObjectKind::TableExtension, &node.name.fold_identifier())
+        .each()
+        .filter_map(|(e, _)| graph.object_first(e))
+        .filter(|o| o.base_name_is_shared() && (o.parse_incomplete || !o.lookup_pages.is_empty()))
+        .collect()
 }
 
 /// What a `FieldRef.Validate(…)` call validates (engine limits B9). The
@@ -1828,14 +1863,11 @@ fn table_field_takes_name(
     {
         return Some(false);
     }
-    if !crate::program::resolve::resolver::object_access_visible_from(
-        &owner,
-        field.access,
-        &from.id,
-        graph,
-        index,
-    ) {
-        return None;
+    use crate::program::resolve::resolver::{Seen, object_access_visible_from};
+    match object_access_visible_from(&owner, field.access, &from.id, graph, index) {
+        Seen::No => return None,
+        Seen::NotKnown => return Some(false),
+        Seen::Yes => {}
     }
     Some(
         crate::program::resolve::resolver::extension_app_seen(&owner, table, from.id.app, graph)
@@ -2553,6 +2585,20 @@ fn sure_arg_types(
         .collect()
 }
 
+/// ENG-1201: whether the extension `o`'s base is not known and a table that its record may be of
+/// declares a procedure named `name_lc`, which would run in place of the platform's (ENG-173).
+fn a_possible_own_table_declares(
+    o: &ObjectNode,
+    name_lc: &str,
+    graph: &dyn GraphReads,
+    index: &dyn IndexReads,
+) -> bool {
+    o.base_varies()
+        && crate::program::resolve::receiver::possible_own_tables(o, graph, index)
+            .iter()
+            .any(|t| index.table_scope_has_routine(graph, o, t, name_lc))
+}
+
 /// ENG-173: whether the table procedure(s) `routes` resolved for a call of the record method
 /// `method_lc` HIDE the platform method ([`platform_record_fit::platform_hidden_by`]: exactly an
 /// overload's parameter types, alc AL0524). A symbol-only routine carries no parameter types, so
@@ -3232,6 +3278,11 @@ fn resolve_call_site_obligation(
                         s = s.beside(DispatchShape::Exact);
                     }
                 }
+                if matches!(recv, ReceiverType::Record { table: None })
+                    && a_possible_own_table_declares(obj_node, &method_lc, graph, index)
+                {
+                    r = vec![unknown_route(UnknownReason::ReceiverOutOfClosure)];
+                }
                 finding = builtin_dispatch_finding(&recv, &method_lc, &r, file, call_args);
                 // ENG-12 (ENG-06 review gap (b)): a record operation on a
                 // record no variable names (a call's result,
@@ -3646,16 +3697,13 @@ fn resolve_call_site_obligation(
                 let mut runs: Vec<(Option<ObjectNodeId>, Vec<Route>)> = Vec::new();
                 // The lookup pages the run may show (ENG-828: their parts run too).
                 let mut shown: Vec<ObjectNodeId> = Vec::new();
+                let named =
+                    |v: &str| match crate::program::impact_graph::facts::property_object_ref(v) {
+                        crate::program::node_extract::ObjectRef::Id(n) => (n.to_string(), false),
+                        crate::program::node_extract::ObjectRef::Name { raw, .. } => (raw, true),
+                    };
                 for v in pages {
-                    let (text, is_name) =
-                        match crate::program::impact_graph::facts::property_object_ref(v) {
-                            crate::program::node_extract::ObjectRef::Id(n) => {
-                                (n.to_string(), false)
-                            }
-                            crate::program::node_extract::ObjectRef::Name { raw, .. } => {
-                                (raw, true)
-                            }
-                        };
+                    let (text, is_name) = named(v);
                     let (_, _, mut r) = resolve_object_run(
                         caller_app,
                         ObjectKind::Page,
@@ -3700,6 +3748,23 @@ fn resolve_call_site_obligation(
                             "onopenpage",
                         )],
                     ));
+                }
+                let unsure = lookup_page_unsure(&table, graph, index);
+                if !unsure.is_empty() {
+                    runs.push((None, vec![unknown_route(UnknownReason::BuildUnsure)]));
+                    let pages = unsure.iter().flat_map(|o| &o.lookup_pages).filter_map(|v| {
+                        let (text, is_name) = named(v);
+                        let page = crate::program::resolve::resolver::object_run_target(
+                            caller_app,
+                            ObjectKind::Page,
+                            &text,
+                            is_name,
+                            graph,
+                            index,
+                        );
+                        page.map(|p| p.id.clone())
+                    });
+                    facts_out.rare_mut().either_base_hosts = pages.collect();
                 }
                 // ENG-869: one run shows one of the pages, so only what each of them shows is
                 // certain. A page that is not found may be the one shown: then none is.
@@ -3904,6 +3969,12 @@ fn resolve_call_site_obligation(
                     }
                     ReceiverType::Record { table: None } => {
                         named_not_loaded = true;
+                        if a_possible_own_table_declares(obj_node, &op_lc, graph, index) {
+                            facts_out.rare_mut().table_procedure = Some(TableProcedure {
+                                shape: DispatchShape::Exact,
+                                routes: vec![unknown_route(UnknownReason::ReceiverOutOfClosure)],
+                            });
+                        }
                         None
                     }
                     // A local RecordRef bound only to one literal table
@@ -4815,10 +4886,13 @@ pub(crate) fn resolve_file_obligations(
                             .iter()
                             .any(|r| matches!(r.evidence, Evidence::Unknown(_)))
                     };
-                    // ENG-1186: `if H.Run then` in an extension whose base depends on the build: `H` may
-                    // be a variable of one of the bases, so what is not found may be a call.
+                    // ENG-1186, ENG-1201: `if H.Run then` or `if Line then` in an extension whose base is
+                    // not known: `H` may be a variable and `Line` a procedure of one of the bases, so
+                    // what is not found may be a call. An operation here is a read of the known table's
+                    // own field (`record_op_field_every_build`), and has no route.
                     let unseen_call = unseen_call
                         || obj_node_opt.is_some_and(ObjectNode::base_varies)
+                            && kind != EdgeKind::ImplicitTrigger
                             && routes.iter().all(|r| r.target == RouteTarget::Unresolved);
                     if !parenless_undecided && !user_reading && !starts && !unseen_call {
                         if let CalleeShape::Member { method, .. } = &site.shape

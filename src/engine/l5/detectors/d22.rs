@@ -22,7 +22,7 @@ use crate::engine::l5::finding::{
     Evidence, EvidenceStep, Finding, FindingConfidence, FixOption, LooseSubject, id_list,
 };
 use crate::engine::l5::registry::{DetectorError, DetectorOutput, DetectorStats};
-use crate::program::model::workspace::Model;
+use crate::program::model::workspace::{FieldOf, Model};
 use al_syntax::IdentifierFoldExt;
 
 pub(crate) const DETECTOR: &str = "d22-flowfield-without-calcfields";
@@ -94,13 +94,16 @@ pub fn detect_d22(
 
             // Find the field in the table (case-insensitive).
             let field_name_lc = fa.field_name.fold_identifier();
-            let field = match table
-                .fields
-                .iter()
-                .find(|f| f.name.fold_identifier() == field_name_lc)
-            {
-                Some(f) => f,
-                None => continue,
+            let field = match table.find_field(|f| f.name.fold_identifier() == field_name_lc) {
+                FieldOf::Own(f) => f,
+                // Every field that the name may mean must be a FlowField, and it may be no call.
+                FieldOf::Possible(p)
+                    if p.iter()
+                        .all(|p| !p.or_procedure && p.field.field_class == "FlowField") =>
+                {
+                    &p[0].field
+                }
+                FieldOf::Possible(_) | FieldOf::No => continue,
             };
 
             // Only FlowFields are of interest.

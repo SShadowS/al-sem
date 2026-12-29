@@ -39,11 +39,13 @@ const WS_MAIN: &str = r#"codeunit 50201 "Ws Main"
     procedure Go()
     var
         NS: Record "No. Series";
+        So: Record "Solo";
         Z: Codeunit "Z Main";
         U: Codeunit "U Main";
     begin
         NS.FindFirst();
         NS.CalcFields("Ws Only Count");
+        So.CalcFields("Solo Count");
         Z.Work();
         U.Add();
     end;
@@ -276,6 +278,18 @@ tableextension 50260 "Ws NS Ext" extends "No. Series"
             end;
         }
         field(50261; "Ws Only Count"; Integer)
+        {
+            FieldClass = FlowField;
+            CalcFormula = count("Ws Only");
+        }
+    }
+}
+
+tableextension 50265 "Ws Solo Ext" extends "Solo"
+{
+    fields
+    {
+        field(50265; "Solo Count"; Integer)
         {
             FieldClass = FlowField;
             CalcFormula = count("Ws Only");
@@ -670,7 +684,12 @@ fn fixture() -> tempfile::TempDir {
             "Found",
             format!(
                 r#""Tables":[{}],"Pages":[{{"Id":64,"Name":"Moved Page","Properties":[{source_no_series}]}}]"#,
-                [table(308, "No. Series", ""), table(70, "Dup", "")].join(",")
+                [
+                    table(308, "No. Series", ""),
+                    table(70, "Dup", ""),
+                    table(71, "Solo", "")
+                ]
+                .join(",")
             ),
         ),
         (
@@ -754,20 +773,13 @@ fn var_table(ws: &ModelEntities, app: &str, routine: &str, var: &str) -> Option<
 /// fails "moved gives way"; an empty `TableScope::gone` fails "moved gives
 /// way"; `abi_ingest` setting `obsolete_gone: false` fails "moved gives way";
 /// no own-table branch for a `Table`'s `Rec` fails "own Rec";
-/// `merge_extension_fields` taking the last table of the name
-/// (`table_by_name`) fails "extension merges into the seen base" (only with
-/// `Zz Unrelated` a source app too: as a symbol-only app its table sat before
-/// ZBase's, and the last-wins pick was right by luck); `sees` always true
-/// fails "closure only"; `page_temp` reading the last page of the name fails
-/// "... not the unrelated temporary page"; merging into the FIRST row of a
+/// `sees` always true fails "closure only"; merging into the FIRST row of a
 /// split base fails "split base: the kept row"; one target per extension id
 /// fails "split extension: both targets"; a number through the last table
 /// object of the number fails "number, as its app sees it" (own-first is
 /// proven in `symbol_table`'s unit test: ZBase does not see the other 50);
-/// pass 3 picking the base page unscoped fails "page extension's base page";
 /// every row of a split tableextension taking the LAST stub fails "split
-/// extension: both targets"; no gone object ids in `TableScope::of` fails "a
-/// moved page gives way"; deduplicating base-page rows by id alone fails
+/// extension: both targets"; deduplicating base-page rows by id alone fails
 /// "alternatives naming different tables decline"; deduplicating them by
 /// table AND temporary flag fails "alternatives naming one table give it";
 /// the temporary flag read from the last alternative fails "alternatives that
@@ -818,7 +830,8 @@ fn a_table_name_binds_as_the_resolver_binds_it_in_the_model() {
         Some(format!("{WS}/table/50200").as_str()),
         "own Rec"
     );
-    // A tableextension's fields join the base its own app sees.
+    // ENG-1201: two loaded tables are named `Shared`, so which one ZBase's extension extends isn't known,
+    // and its field joins neither. The answer before was right (ZBase sees its own table only).
     let has_flag = |id: String| {
         ws.tables
             .iter()
@@ -826,8 +839,8 @@ fn a_table_name_binds_as_the_resolver_binds_it_in_the_model() {
             .any(|t| t.fields.iter().any(|f| f.name == "Z Flag"))
     };
     assert!(
-        has_flag(format!("{ZBASE}/table/50")),
-        "extension merges into the seen base"
+        !has_flag(format!("{ZBASE}/table/50")),
+        "one of two tables of the name is not known to be the base"
     );
     assert!(
         !has_flag(format!("{UNRELATED}/table/60")),
@@ -873,10 +886,12 @@ fn a_table_name_binds_as_the_resolver_binds_it_in_the_model() {
             .count()
     };
     assert_eq!(pages_named("Moved Page"), 2, "precondition: two Moved Page");
+    // ENG-1201: not here: the live page comes without source, so its `Access`
+    // isn't known. The answer before, Found's table, was right.
     assert_eq!(
-        var_table(&ws, WS, "PeTouch", "Rec").as_deref(),
-        Some(format!("{FOUND}/table/308").as_str()),
-        "a moved page gives way"
+        var_table(&ws, WS, "PeTouch", "Rec"),
+        None,
+        "one of two pages of the name is not known to be the base"
     );
     // sol r3 / Fable r4: `#if` alternatives of a base page that name
     // different tables decline; alternatives that name one table give it,
@@ -1034,31 +1049,13 @@ fn a_table_name_binds_as_the_resolver_binds_it_in_the_model() {
         Some(format!("{ZBASE}/table/50").as_str()),
         "number, as its app sees it"
     );
-    // sol r2: a page extension's base page is the one its app sees: its
-    // table, and its (absent) `SourceTableTemporary`, not the unrelated
-    // temporary page's.
-    assert_eq!(
-        var_table(&ws, ZBASE, "ExtTouch", "Rec").as_deref(),
-        Some(format!("{ZBASE}/table/50").as_str()),
-        "page extension's base page"
-    );
-    let ext_rec = ws
-        .routines
-        .iter()
-        .find(|r| r.app_guid == ZBASE && r.name == "ExtTouch")
-        .and_then(|r| {
-            r.record_variables
-                .iter()
-                .find(|v| v.name.eq_ignore_ascii_case("Rec"))
-        })
-        .expect("ExtTouch's Rec");
-    assert_ne!(
-        (
-            ext_rec.temp_state.kind.to_string(),
-            ext_rec.temp_state.value
-        ),
-        ("known".to_string(), Some(true)),
-        "page extension's base page is not the unrelated temporary page"
+    // ENG-1201: two loaded pages are named `Z Page`, so which one ZBase's page
+    // extension extends isn't known. Its `ExtTouch` is on neither for certain,
+    // so no call reaches it and, as code of a dependency, it isn't loaded into
+    // the model. The answer before, ZBase's own page, was right.
+    assert!(
+        !(ws.routines.iter()).any(|r| r.app_guid == ZBASE && r.name == "ExtTouch"),
+        "a procedure of an extension whose base isn't known is on no page"
     );
 }
 
@@ -1070,10 +1067,7 @@ fn a_table_name_binds_as_the_resolver_binds_it_in_the_model() {
 /// "a moved formula table gives way"; the RecordRef number through the
 /// model-wide number index fails "RecordRef number, own app"; the formula
 /// bound from the host table's app instead of the field's declaring app
-/// fails "an extension field's formula binds from its declaring app"; a
-/// table and its extensions sharing `Rec` by NAME again (`object_groups`)
-/// fails "another app's extension of a same-named table shares no Rec";
-/// sharing through the union of every row of an object id (not the routine's
+/// fails "an extension field's formula binds from its declaring app"; sharing through the union of every row of an object id (not the routine's
 /// declaring row) fails "a split extension's alternative shares Rec only
 /// with its own base"; a table extension that never shares fails "the
 /// alternative shares Rec with its own base".
@@ -1105,12 +1099,20 @@ fn flowfield_and_recordref_tables_bind_as_the_resolver_binds_them() {
         vec![table(format!("{FOUND}/table/308"))],
         "a moved formula table gives way"
     );
-    // Fable r1: the workspace's extension field on Found's `No. Series`
-    // counts the workspace's own "Ws Only": the formula is the workspace's,
-    // seen from it (Found, the host table's app, does not see it).
+    // Fable r1: the workspace's extension field on Found's `Solo` counts the
+    // workspace's own "Ws Only": the formula is the workspace's, seen from it
+    // (Found, the host table's app, does not see it).
+    // ENG-1201: the same field on `No. Series` is on no table for certain: two
+    // loaded tables have the name, and Found's comes without source, so its
+    // `Access` isn't known. The answer before was right (the other is `Moved`).
+    let of_go = calc_sources(WS, "Go");
+    assert!(
+        matches!(&of_go[0], FlowFieldSource::Undecided(_)),
+        "one of two tables of the name is not known to have the field: {of_go:?}"
+    );
     assert_eq!(
-        calc_sources(WS, "Go"),
-        vec![table(format!("{WS}/table/50220"))],
+        of_go[1..],
+        [table(format!("{WS}/table/50220"))],
         "an extension field's formula binds from its declaring app"
     );
     // ZBase's `count("Shared")`: the unrelated app's `Shared` is not seen.
@@ -1138,26 +1140,12 @@ fn flowfield_and_recordref_tables_bind_as_the_resolver_binds_them() {
         "RecordRef name, within the closure"
     );
     // Fable r1: Unrelated's "U Ext" (of ITS `Shared`) sets
-    // `SetAutoCalcFields("U Flow")` on its `Rec`; ZBase's own `Shared`
-    // retrieves its `Rec`: the two do not share (a table and its extensions
-    // share by table id), so ZBase's retrieval reads no "U Flow".
-    let p_reads: Vec<String> = routine(ZBASE, "P")
-        .record_operations
-        .iter()
-        .filter(|op| op.op == "FindFirst")
-        .flat_map(|op| op.flow_field_reads.iter().map(|r| r.field.clone()))
-        .collect();
+    // `SetAutoCalcFields("U Flow")` on its `Rec`, which ZBase's own `Shared`
+    // must not read. ENG-1201: that trigger isn't in the model any more: which
+    // `Shared` its extension extends isn't known, so nothing surely runs it.
     assert!(
-        !p_reads.iter().any(|f| f == "U Flow"),
-        "another app's extension of a same-named table shares no Rec: {p_reads:?}"
-    );
-    let auto = routine(UNRELATED, "OnBeforeInsert")
-        .call_sites
-        .iter()
-        .any(|c| c.argument_texts.iter().any(|a| a.contains("U Flow")));
-    assert!(
-        auto,
-        "precondition: Unrelated's SetAutoCalcFields is in the model"
+        !(ws.routines.iter()).any(|r| r.app_guid == UNRELATED && r.name == "OnBeforeInsert"),
+        "a trigger of an extension whose base isn't known is on no table"
     );
     // sol r2: the workspace's split "Ws Moving Ext" sets
     // `SetAutoCalcFields("A Count")` in its "Ws Only" alternative only; the
@@ -1189,14 +1177,9 @@ fn flowfield_and_recordref_tables_bind_as_the_resolver_binds_them() {
 
 /// ENG-218: "the triggers of table T" (cross_rules' `table_triggers`) are
 /// its own and those of the extensions whose stub says they extend T
-/// (`ModelTable::extends_table_id`), not every tableextension of T's NAME:
-/// ZBase's and Unrelated's `Shared` each have an extension with
-/// `OnBeforeInsert`.
+/// (`ModelTable::extends_table_id`), not every tableextension of T's NAME.
 /// DISCRIMINATION (2026-11-27, each break made with Edit, run red, restored,
-/// green): matching extensions by the extended name again fails "ZBase's
-/// Shared: its own extension's trigger only"; `merge_extension_fields` not
-/// setting `extends_table_id` fails it too (no extension trigger at all);
-/// keeping every routine of a matching object id (not only the declaring
+/// green): keeping every routine of a matching object id (not only the declaring
 /// row's) fails "each base its own alternative's trigger"; pairing an id's
 /// rows with its stubs in reverse fails "each table's trigger is its own
 /// alternative's".
@@ -1212,34 +1195,14 @@ fn table_triggers_are_those_of_the_extensions_of_this_table() {
     };
     let zbase_ext = format!("{ZBASE}/TableExtension/51");
     let unrelated_ext = format!("{UNRELATED}/TableExtension/63");
-    // Precondition: both extensions' triggers are in the model.
-    assert!(trigger_owner(&zbase_ext), "precondition: ZBase's trigger");
-    assert!(
-        trigger_owner(&unrelated_ext),
-        "precondition: Unrelated's trigger"
-    );
+    // ENG-1201: two loaded tables are named `Shared`, so which one each of the two extensions
+    // extends isn't known: nothing surely runs their triggers, so a dependency's aren't loaded
+    // into the model, and an insert says that code may run there that isn't seen
+    // (`full::table_code_not_loaded`). The answer before, each on its own app's table, was right.
+    assert!(!trigger_owner(&zbase_ext), "ZBase's trigger");
+    assert!(!trigger_owner(&unrelated_ext), "Unrelated's trigger");
     let ix = CrossRulesIndex::new(&model);
     let rules = CrossRules::over(&model, &ix);
-    let owners = |table: String| {
-        let mut o: Vec<String> = rules
-            .table_triggers(&table, None, "Insert")
-            .into_iter()
-            .map(|i| ws.routines[i].object_id.to_string())
-            .collect();
-        o.sort();
-        o.dedup();
-        o
-    };
-    assert_eq!(
-        owners(format!("{ZBASE}/table/50")),
-        vec![zbase_ext.clone()],
-        "ZBase's Shared: its own extension's trigger only"
-    );
-    assert_eq!(
-        owners(format!("{UNRELATED}/table/60")),
-        vec![unrelated_ext.clone()],
-        "Unrelated's Shared: its own extension's trigger only"
-    );
     // sol r1: the workspace's split "Ws Moving Ext" has an `OnBeforeInsert`
     // in each `#if` alternative, one on "Ws Only" and one on "Keyed" (one
     // object id): each table gets its own alternative's trigger row only.
@@ -1278,12 +1241,10 @@ fn table_triggers_are_those_of_the_extensions_of_this_table() {
 /// field on the table the extension's stub says it extends
 /// (`explain::trigger_table`), not by a model-wide match of the extended
 /// name: the workspace's "Ws NS Ext" extends `No. Series`, of which the model
-/// holds two (Found's live one and ZOld's `Moved` one). `explain` takes only
-/// workspace routines, and the workspace sees every app of the model, so a
-/// moved table is where the stub and the name differ.
-/// DISCRIMINATION (2026-11-27, break made with Edit, run red, restored,
-/// green): `trigger_table` resolving the extended name model-wide again
-/// fails "the field card names Found's table".
+/// holds two (Found's live one and ZOld's `Moved` one).
+/// ENG-1201: Found's comes without source, so its `Access` isn't known and
+/// neither table is surely the base: the card names none. The answer before,
+/// Found's, was right.
 #[test]
 fn explain_finds_an_extension_fields_table_through_its_stub() {
     let dir = fixture();
@@ -1306,11 +1267,12 @@ fn explain_finds_an_extension_fields_table_through_its_stub() {
             String::from_utf8_lossy(&out.stderr)
         )
     });
+    assert_eq!(v["cards"].as_array().map(Vec::len), Some(1), "{v:#}");
     let run_by = &v["cards"][0]["runBy"];
     assert_eq!(
         (run_by["kind"].as_str(), run_by["table"].as_str()),
-        (Some("field-validate"), Some("No. Series")),
-        "the field card names Found's table: {v:#}"
+        (Some("not-listed"), None),
+        "the field card names neither table: {v:#}"
     );
 }
 

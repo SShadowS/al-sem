@@ -6880,11 +6880,14 @@ fn census_cross_app_base(b: &R3a5CrossAppBase) {
     emit(
         "base.field_index",
         Tally::default()
-            .buf::<((String, String), String)>(b.field_index.len())
+            .buf::<(
+                (String, String),
+                crate::engine::l4::summary_runner::IndexedField,
+            )>(b.field_index.len())
             .strs(
                 b.field_index
                     .iter()
-                    .flat_map(|((t, f), id)| [t.as_str(), f.as_str(), id.as_str()]),
+                    .flat_map(|((t, f), x)| [t.as_str(), f.as_str(), x.id.as_str()]),
             ),
     );
     emit(

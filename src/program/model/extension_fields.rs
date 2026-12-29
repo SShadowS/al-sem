@@ -15,8 +15,9 @@
 //! One exception (ENG-163): a conditional field (only some builds declare it)
 //! whose number only conditional fields hold, under other names, merges too.
 
-use super::workspace::{ModelEntities, ModelField, ModelKey};
+use super::workspace::{ModelEntities, ModelField, ModelKey, PossibleField};
 use crate::engine::ids::{encode_field_id, encode_table_id};
+use crate::engine::l4::field_touches::field_key;
 use std::collections::HashSet;
 
 /// Merge each TableExtension's fields into its base table's field set, mutating
@@ -46,18 +47,38 @@ pub fn merge_extension_fields(
             .objects
             .iter()
             .map(|o| {
-                let target = o.extends_target_name.as_deref()?;
                 if o.object_type != "TableExtension" {
                     return None;
                 }
-                let base = match target.trim().parse::<i64>() {
-                    Ok(n) => symbols.table_by_number_from(&o.app_guid, n),
-                    Err(_) => symbols.table_by_name_from(&o.app_guid, target),
-                }?;
-                Some(base.id.clone())
+                Some(symbols.base_table_of(o)?.id.clone())
             })
             .collect()
     };
+    // ENG-1201: a base's name that doesn't say one table: the extension's fields (a stub per `#if`
+    // alternative) are merged into none, and each table it may extend has them as possible ones.
+    let mut placed: HashSet<&str> = HashSet::new();
+    for o in &workspace.objects {
+        if o.object_type != "TableExtension" || !placed.insert(&o.id) {
+            continue;
+        }
+        let Some(rivals) = scope.rivals(&o.id) else {
+            continue;
+        };
+        let stub = encode_table_id(&o.app_guid, o.object_number);
+        let possible: Vec<PossibleField> = (workspace.tables.iter())
+            .filter(|t| t.is_extension_stub && t.id == stub)
+            .flat_map(|t| &t.fields)
+            .map(|f| PossibleField {
+                or_procedure: scope.rivals_declare(&o.id, &field_key(&f.name)),
+                field: f.clone(),
+            })
+            .collect();
+        for t in &mut workspace.tables {
+            if !t.is_extension_stub && rivals.contains(&t.id) {
+                t.possible_fields.extend(possible.iter().cloned());
+            }
+        }
+    }
     // The bases are resolved above; each one's index (and the extension's
     // stub's) is found per extension below. We must mutate tables in place,
     // so we resolve indices, then apply.

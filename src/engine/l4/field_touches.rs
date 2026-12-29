@@ -59,7 +59,8 @@ use crate::program::body::features::{FieldAccessKind, PAnchor, PCallSite, PCalle
 use crate::program::body::record_op::{FieldArgs, FieldUse, field_method};
 use crate::program::model::role::Role;
 use crate::program::model::workspace::{
-    Model, ModelField, ModelRecordVariable, ModelRoutine, ModelTable, table_by_id_preferring_real,
+    FieldOf, Model, ModelField, ModelRecordVariable, ModelRoutine, ModelTable,
+    table_by_id_preferring_real,
 };
 
 /// A field name as the body walk records it, compared the AL way:
@@ -173,7 +174,7 @@ pub struct Coverage {
     /// `FieldIndex(n)` sites (the n-th field; never matched).
     pub field_index_sites: usize,
     /// ENG-1186: why a use of the field in some routine may not be listed
-    /// (`NamesVary::list_reason`).
+    /// (`NamesVary::list_reason`); ENG-1201: that the field may be another table's.
     pub names_vary: Option<String>,
 }
 
@@ -294,11 +295,20 @@ pub fn resolve_field<'m>(
         .then(|| sel.parse().ok())
         .flatten();
     let key = field_key(sel);
-    let hits: Vec<&ModelField> = table
-        .fields
-        .iter()
-        .filter(|f| number.is_some_and(|n| f.field_number == n) || field_key(&f.name) == key)
-        .collect();
+    let is_it =
+        |f: &ModelField| number.is_some_and(|n| f.field_number == n) || field_key(&f.name) == key;
+    let hits: Vec<&ModelField> = match table.find_field(is_it) {
+        // Every one of the table's own: two make the selector ambiguous.
+        FieldOf::Own(_) => table.fields.iter().filter(|f| is_it(f)).collect(),
+        // Two of one name are one here: the answer goes by the name, and says that the field may
+        // belong to another table ([`Coverage::names_vary`]).
+        FieldOf::Possible(p) => {
+            let mut p: Vec<&ModelField> = p.iter().map(|p| &p.field).collect();
+            p.dedup_by_key(|f| field_key(&f.name));
+            p
+        }
+        FieldOf::No => Vec::new(),
+    };
     match hits.as_slice() {
         [one] => Ok(one),
         many => Err(many
@@ -472,15 +482,24 @@ pub fn field_touches<'m>(
     let names_f = |text: &str| field_key(text) == fkey;
     let has_number = |table_id: &str| {
         tables.get(table_id).is_some_and(|t| {
-            t.fields
-                .iter()
-                .any(|f| f.field_number == field.field_number)
+            match t.find_field(|f| f.field_number == field.field_number) {
+                FieldOf::Own(_) | FieldOf::Possible(_) => true,
+                FieldOf::No => false,
+            }
         })
     };
     let read = model.workspace.routines.iter().enumerate();
     let read = read.filter(|(ix, _)| in_scope(*ix)).map(|(_, r)| r);
+    // ENG-1201: a field that the table may have only.
+    let may_belong = (table.possible_fields.iter())
+        .filter(|p| names_f(&p.field.name))
+        .filter_map(|p| (model.calls).shared_bases_text(Some(&p.field.declaring_object_id)))
+        .map(|bases| format!("the field may belong to another table: {bases}"));
+    let may_belong = may_belong.filter(|_| !table.fields.iter().any(|f| names_f(&f.name)));
+    let varies = crate::program::model::workspace::NamesVary::list_reason(&model.calls, read);
+    let why: Vec<String> = may_belong.chain(varies).collect();
     let mut coverage = Coverage {
-        names_vary: crate::program::model::workspace::NamesVary::list_reason(read),
+        names_vary: (!why.is_empty()).then(|| why.join("; ")),
         ..Coverage::default()
     };
     let mut sites: Vec<FieldSite<'m>> = Vec::new();

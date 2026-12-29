@@ -28,6 +28,25 @@ fn the_pass_and_the_lowerer_find_the_same_objects() {
     assert_eq!(found.len(), 6, "every object, every container: {found:?}");
 }
 
+/// ENG-1201: a comment or a line break inside a `namespace` or `using` name is no part of it. Break:
+/// take the node's text in `namespace_name`.
+#[test]
+fn a_comment_inside_a_namespace_is_no_part_of_it() {
+    for (name, want) in [
+        ("A.B", "A.B"),
+        ("A./* old */B", "A.B"),
+        ("A.\n    B", "A.B"),
+        ("A", "A"),
+    ] {
+        let af = parse(&format!(
+            "namespace {name};\nusing {name};\ntable 50100 T {{ }}\n"
+        ));
+        let o = &af.objects[0];
+        assert_eq!(o.namespace.as_deref(), Some(want), "{name}");
+        assert_eq!(o.using_namespaces, [want], "{name}");
+    }
+}
+
 fn row(r: &DeclaredFieldRef) -> String {
     let target = match &r.target {
         RefTarget::Host { field, bare } => {

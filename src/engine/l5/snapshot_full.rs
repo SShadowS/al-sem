@@ -1023,7 +1023,10 @@ fn derive_schema(resolved: &Model) -> CborValue {
         tm.insert("shapeFingerprint".into(), CborValue::Text(table_shape));
         rows.push((stable_table.clone(), CborValue::Map(tm)));
 
-        for fld in &tbl.fields {
+        // ENG-1201: the possible ones too, or `alsem diff` calls a field removed when only another table
+        // of the name came in.
+        let possible = tbl.possible_fields.iter().map(|p| &p.field);
+        for fld in tbl.fields.iter().chain(possible) {
             let stable_field = format!("{stable_table}#{}", fld.field_number);
             // field shape: {dataType, fieldClass, isBlobLike}. canonicalJson sorts
             // keys → {dataType, fieldClass, isBlobLike} (already alphabetical).

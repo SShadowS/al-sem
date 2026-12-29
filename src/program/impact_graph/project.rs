@@ -229,6 +229,13 @@ struct Builder<'a> {
     /// ENG-178: the route being added may not run at all (a table procedure a record operation's
     /// call may bind where the platform operation may run instead): over-approximate.
     site_over_approx: bool,
+    /// ENG-1201: the sites being added are there only if an extension whose base can't be told extends
+    /// this object: open edges.
+    site_either_base: bool,
+    /// ENG-1222: the site being added is an undecided call's possible own procedure ([`OpenBound::Own`]).
+    /// Every reader marks such a site as possible or leaves it out, so it stays one in an extension
+    /// whose base can't be told too: `impact` doesn't list an open edge's caller among the direct ones.
+    site_own: bool,
     /// What each page blocks a user from doing to its source table's records
     /// through it ([`crate::program::page_ui`]); pages blocking nothing are
     /// absent.
@@ -267,16 +274,13 @@ impl<'a> Builder<'a> {
         let mut base_of = HashMap::new();
         let mut exts_of: HashMap<ObjectNodeId, Vec<&ObjectNodeId>> = HashMap::new();
         for o in g.objects.iter() {
-            if let Some(bk) = o.id.kind.extension_base_kind() {
+            if o.id.kind.extension_base_kind().is_some() {
                 // A base name several visible objects carry (an own and a
                 // dependency object, ENG-193): the extension's triggers run with
                 // each, so it extends them all; a run of it stands for its base
                 // only when that base is one object. The same for the bases that only some
                 // builds have (ENG-1186).
-                let bases: Vec<&ObjectNode> = o
-                    .bases()
-                    .flat_map(|t| g.visible_objects(o.id.app, bk, t))
-                    .collect();
+                let bases = g.bases_of(o);
                 if let [base] = bases.as_slice() {
                     base_of.insert(&o.id, base.id.clone());
                 }
@@ -303,6 +307,8 @@ impl<'a> Builder<'a> {
             added: 0,
             site_guard: 0,
             site_over_approx: false,
+            site_either_base: false,
+            site_own: false,
             page_ui: crate::program::page_ui::page_ui_blocks(g),
         }
     }
@@ -371,6 +377,22 @@ impl<'a> Builder<'a> {
             ("testRunner", _, _) => Boundary::TestRunner,
             ("testHandler", _, _) => Boundary::TestHandler,
             _ => Boundary::Open,
+        };
+        // ENG-1201: such a route may be the other object's, which this code never reaches: an open edge,
+        // which proves no `yes`. (ENG-1186: with a base per build, some build does run it.) So may a
+        // trigger of the extension that a run of the object starts.
+        let of_either = |r: &RoutineNodeId| {
+            (self.obj_by_id.get(&r.object)).is_some_and(|o| o.base_name_is_shared())
+        };
+        let either_base = match (&from, &to) {
+            (Key::Routine(r), _) => conditions.contains("ambiguousDispatch") && of_either(r),
+            (Key::Object(o) | Key::Start(o, _), Key::Routine(r)) => r.object != *o && of_either(r),
+            _ => false,
+        };
+        let (conf, boundary) = if (either_base && !self.site_own) || self.site_either_base {
+            (Conf::Open, Boundary::Open)
+        } else {
+            (conf, boundary)
         };
         let mut site = Site {
             from: self.sited.node(&from),
@@ -642,6 +664,21 @@ impl<'a> Builder<'a> {
                     };
                     self.add(from.clone(), to, Kind::Run, conf, "run", line, conditions);
                 }
+                self.site_either_base = true;
+                for page in &f.rare().either_base_hosts {
+                    let to = Key::Object(self.run_object(page));
+                    let conf = Conf::OverApprox;
+                    self.add(
+                        from.clone(),
+                        to,
+                        Kind::Run,
+                        conf,
+                        "run",
+                        line,
+                        BTreeSet::new(),
+                    );
+                }
+                self.site_either_base = false;
             }
             // B6 round 2: the platform's own dataset operations at a run (an
             // XmlPort import's insert or modify) may run the table's
@@ -761,6 +798,7 @@ impl<'a> Builder<'a> {
                     // no hub's `Open` one.
                     OpenBound::Own(rid) => {
                         let before = self.sited.sites.len();
+                        self.site_own = true;
                         self.add(
                             from.clone(),
                             Key::Routine(rid.clone()),
@@ -770,6 +808,7 @@ impl<'a> Builder<'a> {
                             line,
                             BTreeSet::from(["ambiguousDispatch"]),
                         );
+                        self.site_own = false;
                         // A procedure that calls itself gets no site.
                         if self.sited.sites.len() > before {
                             self.sited.possible_call_sites.push(before as u32);
@@ -1110,25 +1149,32 @@ impl<'a> Builder<'a> {
         if let Some(exts) = self.exts_of.get(oid) {
             members.extend(exts.iter().copied());
         }
-        let mut opens: Vec<Key> = Vec::new();
+        // ENG-1201: an extension whose base can't be told may not be on this object. What only it brings
+        // is open (`site_either_base`); `true` below.
+        let either = |m: &ObjectNodeId| {
+            (self.obj_by_id.get(m)).is_some_and(|o| m != oid && o.base_name_is_shared())
+        };
+        let mut opens: Vec<(Key, bool)> = Vec::new();
         let mut action_runs: HashSet<Key> = HashSet::new();
         // Per run target: the actions that run it, each as `(the object
         // declaring it, its name)` (round-2 r2 §2.1 step 3).
         let mut action_names: HashMap<Key, Vec<(ObjectNodeId, Box<str>)>> = HashMap::new();
         let mut tables: Vec<ObjectNodeId> = Vec::new();
-        // ENG-828: the pages this page shows as parts, `true` for an ambiguous part's candidate.
-        let mut parts: Vec<(ObjectNodeId, bool)> = Vec::new();
+        // ENG-828: the pages this page shows as parts, with whether only an extension whose base can't
+        // be told shows it, then whether it is an ambiguous part's candidate.
+        let mut parts: Vec<(ObjectNodeId, bool, bool)> = Vec::new();
         // A `Visible = false` part runs nothing, unless an extension's `modify()` may show it.
-        let overridden: Vec<&str> = members
+        let overridden: Vec<(&str, bool)> = members
             .iter()
-            .filter_map(|m| self.obj_by_id.get(*m))
-            .flat_map(|o| o.page_controls.iter())
-            .filter(|c| c.kind == PageControlKind::VisibleOverride)
-            .map(|c| c.name_lc.as_str())
+            .filter_map(|m| Some((self.obj_by_id.get(*m)?, either(m))))
+            .flat_map(|(o, either)| o.page_controls.iter().map(move |c| (c, either)))
+            .filter(|(c, _)| c.kind == PageControlKind::VisibleOverride)
+            .map(|(c, either)| (c.name_lc.as_str(), either))
             .collect();
         for m in &members {
+            let of_either = either(m);
             if let Some(f) = self.inp.facts.objects.get(*m) {
-                opens.extend(f.opens.iter().map(|t| self.run_target_key(t)));
+                opens.extend((f.opens.iter()).map(|t| (self.run_target_key(t), of_either)));
                 action_runs.extend(f.action_runs.iter().map(|t| self.run_target_key(t)));
                 for (t, name) in &f.action_run_names {
                     action_names
@@ -1143,11 +1189,12 @@ impl<'a> Builder<'a> {
             // of an ambiguous part, marked so.
             if let Some(mo) = self.obj_by_id.get(*m) {
                 for c in &mo.page_controls {
-                    if c.kind != PageControlKind::Part
-                        || (c.hidden && !overridden.contains(&c.name_lc.as_str()))
-                    {
+                    let mut writers = (overridden.iter()).filter(|(name, _)| *name == &*c.name_lc);
+                    let written = writers.clone().next().is_some();
+                    if c.kind != PageControlKind::Part || (c.hidden && !written) {
                         continue;
                     }
+                    let open = of_either || (c.hidden && writers.all(|(_, either)| *either));
                     match self.inp.index.resolve_object_ref(
                         self.inp.graph,
                         (*m).clone(),
@@ -1155,10 +1202,9 @@ impl<'a> Builder<'a> {
                         &c.target,
                     ) {
                         // ENG-869: one an extension's `modify()` shows or hides only may run.
-                        ObjectRefResolution::Unique(t) => parts.push((
-                            self.run_object(&t),
-                            overridden.contains(&c.name_lc.as_str()),
-                        )),
+                        ObjectRefResolution::Unique(t) => {
+                            parts.push((self.run_object(&t), open, written));
+                        }
                         ObjectRefResolution::Ambiguous => parts.extend(
                             self.inp
                                 .index
@@ -1169,7 +1215,7 @@ impl<'a> Builder<'a> {
                                     &c.target,
                                 )
                                 .iter()
-                                .map(|t| (self.run_object(t), true)),
+                                .map(|t| (self.run_object(t), open, true)),
                         ),
                         ObjectRefResolution::OutOfClosure | ObjectRefResolution::Unresolved => {}
                     }
@@ -1195,7 +1241,7 @@ impl<'a> Builder<'a> {
                 .visible_objects(oid.app, ObjectKind::Table, raw)
             {
                 if let Some(f) = self.inp.facts.objects.get(&table.id) {
-                    opens.extend(f.lookup_pages.iter().map(|t| self.run_target_key(t)));
+                    opens.extend((f.lookup_pages.iter()).map(|t| (self.run_target_key(t), false)));
                 }
                 tables.push(table.id.clone());
             }
@@ -1205,7 +1251,7 @@ impl<'a> Builder<'a> {
             && let Some(RunTarget::Object(table)) = self.resolve_ref(oid, ObjectKind::Table, st)
         {
             if let Some(f) = self.inp.facts.objects.get(&table) {
-                opens.extend(f.lookup_pages.iter().map(|t| self.run_target_key(t)));
+                opens.extend((f.lookup_pages.iter()).map(|t| (self.run_target_key(t), false)));
             }
             if self
                 .inp
@@ -1222,7 +1268,8 @@ impl<'a> Builder<'a> {
         // One hop per part page (a page and its extension may both show it), resolved first.
         parts.sort();
         parts.dedup_by(|b, a| a.0 == b.0);
-        for (part, ambiguous) in parts {
+        for (part, open, ambiguous) in parts {
+            self.site_either_base = open;
             let (conf, conditions) = if ambiguous {
                 (Conf::OverApprox, BTreeSet::from(["ambiguousDispatch"]))
             } else {
@@ -1238,7 +1285,8 @@ impl<'a> Builder<'a> {
                 conditions,
             );
         }
-        for to in opens {
+        for (to, open) in opens {
+            self.site_either_base = open;
             let action = action_runs.contains(&to);
             let names = if action {
                 action_names.get(&to).cloned().unwrap_or_default()
@@ -1265,6 +1313,7 @@ impl<'a> Builder<'a> {
                 }
             }
         }
+        self.site_either_base = false;
         for table in tables {
             let mut targets: Vec<(RoutineNodeId, u8)> = self
                 .triggers_with_extensions(&table)
@@ -1337,9 +1386,10 @@ impl<'a> Builder<'a> {
         };
         let inp = self.inp;
         let mut unseen = members.iter().any(|m| {
-            self.obj_by_id
-                .get(*m)
-                .is_none_or(|o| o.parse_incomplete || o.tier == TrustTier::SymbolOnly)
+            self.obj_by_id.get(*m).is_none_or(|o| {
+                // ENG-1201: the last one's triggers have only an open edge from here (`add`).
+                o.parse_incomplete || o.tier == TrustTier::SymbolOnly || o.base_name_is_shared()
+            })
         });
         let mut runs: Vec<(RoutineNodeId, bool)> = Vec::new();
         for (called, unnamed) in members
@@ -2111,7 +2161,7 @@ pub(crate) mod tests {
                 },
                 extends_target: None,
                 extends_some_builds: vec![],
-                extends_namespace: None,
+                namespaces: None,
                 implements: vec![],
                 interface_bases: vec![],
                 tier,

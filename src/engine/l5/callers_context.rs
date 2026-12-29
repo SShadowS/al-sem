@@ -3429,14 +3429,15 @@ impl<'a, 'c> Visitor<'a, 'c> {
                 Some((r.source_anchor.source_unit_id.to_string(), line)),
             );
         }
-        // ENG-1186: nor what its names mean in another build.
+        // ENG-1186, ENG-1201: nor what its names mean.
         if let Some(why) = r.names_vary {
             self.block(
                 "effects-incomplete",
                 format!("{display}#{}", why.kind()),
                 format!(
-                    "{display}: {}, so another build may run other procedures before the site",
-                    why.text()
+                    "{display}: {}, so {} before the site",
+                    why.text_in(&self.cx.model.calls, Some(&r.object_id)),
+                    why.so()
                 ),
                 at.clone(),
             );
@@ -5882,6 +5883,13 @@ fn answer_once<'a>(
     let commit_assumptions = commit_assumptions(&v);
     let witness_count = v.witness_count;
     let mut blocked_by: Vec<ProveBlocker> = v.blockers.into_values().flatten().collect();
+    if witness_count == v.open_witness_count
+        && !(v.blocked_counts.is_empty() && witness_count == 0)
+        && let Some(b) = super::prove::shared_bases_blocker(&cx.model.calls, &blocked_by)
+    {
+        *v.blocked_counts.entry(b.kind).or_default() += 1;
+        blocked_by.push(b);
+    }
     blocked_by.sort_by(|a, b| a.kind.cmp(b.kind).then(a.detail.cmp(&b.detail)));
     // A witness only through an open site (a hub's stand-in for "any page
     // run", "any call of this name") makes no `yes`: the hub over-approximates.

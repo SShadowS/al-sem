@@ -31,7 +31,10 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use al_sem::engine::l4::summary::RoutineSummary;
-use al_sem::engine::l4::summary_runner::{FieldIndex, compute_summaries_v2_with_leaves_core};
+use al_sem::engine::l4::summary_runner::{
+    FieldIndex, IndexedField, compute_summaries_v2_with_leaves_core,
+};
+use al_sem::program::model::workspace::ModelEntities;
 
 // Task 9 (l4-summary-fixpoint-redesign): the CDO_WS/ENFORCE_CDO_WS gating helper
 // lives in `tests/common/cdo.rs` (shared with `program_resolve_harness.rs` and
@@ -53,6 +56,25 @@ mod regen_helper;
 
 fn regen() -> bool {
     regen_helper::regen_mode()
+}
+
+/// The solver's field index, as `l4::analysis::field_index` builds it: a table's own fields first, then
+/// those it may have.
+fn field_index(ws: &ModelEntities) -> FieldIndex {
+    let mut index = FieldIndex::new();
+    for table in &ws.tables {
+        let own = table.fields.iter().map(|f| (f, false));
+        let possible = (table.possible_fields.iter()).map(|p| (&p.field, p.or_procedure));
+        for (field, or_procedure) in own.chain(possible) {
+            index
+                .entry((table.id.clone(), field.name.to_lowercase()))
+                .or_insert_with(|| IndexedField {
+                    id: field.id.clone(),
+                    or_procedure,
+                });
+        }
+    }
+    index
 }
 
 /// Line-ending-insensitive compare (autocrlf=true checkouts; the baseline files
@@ -289,14 +311,7 @@ fn cdo_whole_program_v2_matches_frozen_digest() {
         edges_by_from: &scc_adjacency,
     });
 
-    let mut field_index: FieldIndex = HashMap::new();
-    for table in &ws.tables {
-        for field in &table.fields {
-            field_index
-                .entry((table.id.clone(), field.name.to_lowercase()))
-                .or_insert_with(|| field.id.clone());
-        }
-    }
+    let field_index = field_index(ws);
     let leaf_summaries: HashMap<String, RoutineSummary> = HashMap::new();
 
     let (new, _diags) = compute_summaries_v2_with_leaves_core(
@@ -1096,14 +1111,7 @@ fn cdo_reverse_index_matches_slow_oracle() {
         edges_by_from: &scc_adjacency,
     });
 
-    let mut field_index: FieldIndex = HashMap::new();
-    for table in &ws.tables {
-        for field in &table.fields {
-            field_index
-                .entry((table.id.clone(), field.name.to_lowercase()))
-                .or_insert_with(|| field.id.clone());
-        }
-    }
+    let field_index = field_index(ws);
     let leaf_summaries: HashMap<String, RoutineSummary> = HashMap::new();
     let (bundle, _map, _diags) = compute_summaries_v2_bundle_with_leaves(
         &ws.routines,

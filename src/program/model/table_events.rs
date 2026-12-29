@@ -519,8 +519,7 @@ fn base_presence_met(
 ) -> Vec<(String, bool)> {
     let base = graph
         .object(&id.object)
-        .and_then(|o| o.extends_target.as_deref())
-        .and_then(|t| graph.resolve_object(id.object.app, ObjectKind::Table, t))
+        .and_then(|o| graph.base_of(o))
         .filter(|b| b.id.app == id.object.app && !b.presence.is_empty());
     let Some(base) = base else {
         return Vec::new();
@@ -1479,19 +1478,20 @@ pub fn build(
                         .resolve_object(r.id.object.app, ObjectKind::Table, t)
                         .map(|o| o.id.clone())
                 };
-                let target = graph
-                    .object(&r.id.object)
-                    .and_then(|o| o.extends_target.as_ref())
-                    .and_then(|t| resolve(t));
-                let target = match target {
-                    Some(t) => Ok(t),
+                let node = graph.object(&r.id.object);
+                let shared = node.filter(|o| o.base_name_is_shared());
+                let target = node.and_then(|o| graph.base_of(o)).map(|b| b.id.clone());
+                let target = match (target, shared) {
+                    // ENG-1201: another table has the name, also when only one is loaded.
+                    (_, Some(o)) => Err(o.bases().map(ToString::to_string).collect()),
+                    (Some(t), None) => Ok(t),
                     // The `#if` copies of the extension extend different
                     // tables (the graph keeps no target): each candidate is
                     // the table of a copy holding a live declaration of THIS
                     // trigger (exact node id). A single candidate is its
                     // table; whether the trigger is definite is `possible`'s
                     // (below), the one rule for every trigger row.
-                    None => {
+                    (None, None) => {
                         match arm_targets(&trigger_decls, &loc(&r.id), &preproc_active).as_slice() {
                             [one] => resolve(one).ok_or_else(|| vec![one.clone()]),
                             many => Err(many.to_vec()),
@@ -1501,7 +1501,12 @@ pub fn build(
                 match target {
                     Ok(t) => (Some(t), true),
                     Err(candidates) => {
-                        let only_some = (candidates.len() == 1).then_some(POSSIBLE_TRIGGER);
+                        let shared = shared.map(|o| {
+                            let words = super::program_calls::shared_base_words(graph, o);
+                            format!("a table extension trigger whose table is not known: {words}")
+                        });
+                        let only_some = (shared.as_deref())
+                            .or_else(|| (candidates.len() == 1).then_some(POSSIBLE_TRIGGER));
                         push_unplaced_trigger(
                             &mut inv,
                             r,
@@ -1576,15 +1581,12 @@ pub fn build(
             // app's tables, and of the tables its extensions extend, are not
             // seen.
             for o in &table_objects {
-                let table = match o.id.kind {
-                    ObjectKind::Table => Some(o.id.clone()),
-                    _ => o
-                        .extends_target
-                        .as_ref()
-                        .and_then(|t| graph.resolve_object(o.id.app, ObjectKind::Table, t))
-                        .map(|t| t.id.clone()),
+                // ENG-1201: each table that an extension may extend.
+                let tables = match o.id.kind {
+                    ObjectKind::Table => vec![**o],
+                    _ => graph.bases_of(o),
                 };
-                if let Some(t) = table.and_then(|id| table_ref(graph, &id)) {
+                for t in tables.iter().filter_map(|t| table_ref(graph, &t.id)) {
                     inv.unseen_triggers.push((t, app.id.guid.clone()));
                 }
             }

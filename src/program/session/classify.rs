@@ -23,8 +23,8 @@ use crate::engine::deps::symbol_reference::SubtypeTag;
 use crate::program::dep_summary::summarize_file;
 use crate::program::node::{AppRef, ObjKey, ObjectNodeId, RoutineNodeId};
 use crate::program::node_extract::{
-    AbiParamRetained, AbiParams, Access, DataitemNode, FieldNode, ObjectNode, ObjectRef,
-    PageControlKind, PageControlNode, QueryColumnNode, RoutineNode,
+    AbiParamRetained, AbiParams, Access, DataitemNode, FieldNode, ObjectNamespaces, ObjectNode,
+    ObjectRef, PageControlKind, PageControlNode, QueryColumnNode, RoutineNode,
 };
 use crate::program::resolve::decl_surface::{ParamMeta, RoutineMeta};
 use crate::program::resolve::edge::{AbiEventKind, AbiRoutineKind};
@@ -40,8 +40,8 @@ use crate::snapshot::TrustTier;
 /// its `presence`. 7 (ENG-828): a page control encodes `hidden`. 8 (ENG-631): a field encodes
 /// its `access`; (ENG-682) a query column encodes `conditional`. 9 (ENG-1187): a routine
 /// encodes whether an `#if` stands in its parameter list. 10 (ENG-1243): a routine encodes
-/// `returns_vary`.
-pub const DECL_PROJECTION_VERSION: u32 = 10;
+/// `returns_vary`. 11 (ENG-1201): an object encodes its `namespaces`.
+pub const DECL_PROJECTION_VERSION: u32 = 11;
 
 /// The fields the projection leaves out, and only these: the positions of a
 /// declaration (they move with every edit above it; the location domains of
@@ -116,6 +116,16 @@ pub trait Classify {
 impl Classify for bool {
     fn classify(&self, h: &mut ProjectionHasher) {
         h.tag(u8::from(*self));
+    }
+}
+
+impl Classify for crate::program::resolve::index::Extends {
+    fn classify(&self, h: &mut ProjectionHasher) {
+        h.tag(match self {
+            Self::No => 0,
+            Self::Yes => 1,
+            Self::NotKnown => 2,
+        });
     }
 }
 
@@ -438,7 +448,7 @@ impl Classify for ObjectNode {
             declared_id,
             extends_target,
             extends_some_builds,
-            extends_namespace,
+            namespaces,
             implements,
             interface_bases,
             tier,
@@ -468,7 +478,21 @@ impl Classify for ObjectNode {
         declared_id.classify(h);
         extends_target.classify(h);
         extends_some_builds.classify(h);
-        extends_namespace.classify(h);
+        h.tag(u8::from(namespaces.is_some()));
+        if let Some(ObjectNamespaces {
+            own,
+            extends,
+            other_names,
+            seen_in_some_builds,
+            rivals,
+        }) = namespaces.as_deref()
+        {
+            own.classify(h);
+            extends.classify(h);
+            other_names.classify(h);
+            seen_in_some_builds.classify(h);
+            rivals.classify(h);
+        }
         implements.classify(h);
         interface_bases.classify(h);
         tier.classify(h);

@@ -89,6 +89,7 @@ mod tests {
             expects_temporary: false,
             is_extension_stub: false,
             extends_table_id: None,
+            possible_fields: vec![],
         }
     }
 

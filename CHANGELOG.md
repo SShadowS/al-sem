@@ -108,6 +108,13 @@ line says so where it was not asked, or where it answered right.
   (ENG-1133; only the first case was asked of 3.1.0).
 - A procedure of your own that is called without parentheses and whose result is read further, such as `Names.Count`,
   is not followed (ENG-676).
+- What an extension's triggers, parts and lookup page run is not followed from its base in two cases: when a package
+  without source extends another app's object, and when the base is written as a number (`extends 50100`) (ENG-1223).
+- An extension counts as one of the only loaded object that has the name of its base. When the package with the right
+  object is missing, that can be another app's object, and an answer through it can be wrong (ENG-1201).
+- `prove` can say a wrong `no` for a page that has another name in some build (`#if` around its header). An extension
+  that names the second one and sets `DeleteAllowed` or `ModifyAllowed` back to `true` is not seen, so al-sem takes it
+  that no user can delete or change a row there (ENG-1269).
 - `no, except may via global trigger` is such a `no` too: in the JSON `answer` is `no`, and `globalTriggers`,
   `assumptions` and `scope.analysis` say that it is not firm.
   An app can make the change log always log further tables (event `OnAfterIsAlwaysLoggedTable`). `prove` doesn't read
@@ -208,6 +215,10 @@ line says so where it was not asked, or where it answered right.
   it can say `yes` although the write never runs (ENG-1153).
 - `callers-have-pending-writes` can say `yes` when the open write and the stored record come from two different callers
   (ENG-1145).
+- `callers-have-pending-writes` can say a WRONG `yes` when a table has its own procedure with the name of a record method,
+  such as `Find(What: Text)`, and code calls the method (`C.Find('-')`). Business Central may run its own method there, but
+  al-sem counts the table's procedure, and what it calls, as run. The same goes for a `Reset()` that the table declares
+  only inside an `#if`. 3.1.0 does the same (ENG-1242).
 - When code writes a single row (`Insert`, `Modify`, `Delete`, `Rename`), `callers-have-pending-writes` can say `yes` in
   code that runs before Business Central opens that write: a subscriber of the `OnBefore…` event, the table's own
   trigger, a table extension's `OnBefore…` or `On…` trigger (such as `OnBeforeModify` and `OnModify`), and what these
@@ -240,6 +251,13 @@ line says so where it was not asked, or where it answered right.
 - WRONG: a procedure whose return type stands in an `#if` of its own (`procedure Size() #if OLD : Text #else : Integer
   #endif`). al-sem takes the first type for every build, so `Show(Size())` counts as a certain call of `Show(Text)`.
   Written as two whole procedures it is read right. 3.1.0 does the same (ENG-1249).
+- `prove` can say a WRONG `yes` when an `#if` stands inside an object's header: around the name, around the number and the
+  name, around `extends X`, or when each branch opens the object with its own `{`. al-sem then loses the name or base of
+  one branch, so an extension can count as one of another app's object of that name in every build (ENG-1237). An `#if`
+  around whole headers is read.
+- `prove` can say a WRONG `yes` when two objects have a name with a doubled quote in it (`"Lot ""X"" Tab"`) and one of them
+  comes from a package without source: al-sem doesn't see that the names are the same, so an extension of one can count as
+  an extension of the other (ENG-1238).
 
 **A wrong `no` that 3.1.0 answers right:**
 
@@ -255,6 +273,9 @@ line says so where it was not asked, or where it answered right.
 - On a page with `SourceTableTemporary = true`, a procedure has its `var` section and its `begin` in the arms of an
   `#if`, and declares its own stored `Rec` there. `prove` takes `Rec.Insert()` in it for a write to the page's temporary
   record and says `no` (ENG-848).
+- A table field with `Access = Protected` or `Local` has the name of a record method, such as `Insert`, and code that
+  can't see the field writes `if C.Insert then;` without parentheses. That inserts, but `prove` takes it for the field
+  and says `no` (ENG-1278).
 - Where a call picks an overload by its argument's type, and that overload stands in an `#if` (`#if OLD` around
   `Baz(Code[20])`, beside a `Baz(Text)`), `prove` can say `no` to what the other overload does, though it runs in the
   build without `OLD` (ENG-1179).
@@ -320,9 +341,9 @@ line says so where it was not asked, or where it answered right.
   - `impact --base` does not call a routine deleted or added when it may be in such an object, and does not compare what
     a routine does when an object is on one side only. The counts say for how many routines this is not known
     (`behavior.notKnown` in JSON; such a row under `deleted` has `notKnown`).
-  - **WRONG: `prove` can say `yes` where `unknown` is right** when three things meet: the header is cut and has the same
-    name in both branches, a dependency has an object of the same kind and name, and code uses that name. Then al-sem
-    takes the name for the dependency's object, in `explain`, `digest` and `impact` too (ENG-1269).
+  - **WRONG: `prove` can say `yes` where `unknown` is right** when three things meet: the header is cut, a dependency
+    has an object of the same kind and of the name in one of the branches (or in both), and code uses that name. Then
+    al-sem takes the name for the dependency's object, in `explain`, `digest` and `impact` too (ENG-1269).
   - **WRONG: `prove` can also say `yes` where `unknown` is right** when an extension is not read and has a procedure of
     the same name as the object it extends, with other parameters. Then al-sem does not know the extension's
     procedure and can take a call for the other one (ENG-1269).
@@ -862,6 +883,9 @@ table 50100 T
   `--coverage-policy strict` leaves that finding out (ENG-1243). New in the JSON: `coverageState` on these kinds. Where
   it is missing, the coverage is not stated; that doesn't mean "covered". New in the snapshot (version 6):
   `buildChooses` on such a call.
+- The type that such a call returns is no longer certain either. When a build hides the table's `Count(): Text`, the
+  platform's `Count` returns an Integer there, and `Show(Line.Count())` calls another `Show`. Such an argument, and a
+  call on the result (`Line.RecordId().TableNo()`), gave a firm `yes` and gives `unknown` now.
 - Where al-sem asks who may call a procedure, the widest access of its `#if` copies counts: `local` and public together
   are public, `local` and `internal` are `internal`. A copy that said `local` was taken as if every caller were known.
   `policy check` and the snapshot still show the word a copy is written with, and `public` where the `#if` stands around
@@ -969,7 +993,7 @@ Log.Insert();
   line break at the `or`, `GuiAllowed() and A xor B` and `GuiAllowed() and A = B` gave a wrong `no`.
 - A right `no` of `callers-have-pending-writes` becomes `unknown` when a `Commit()` stands between such a statement and
   the call: al-sem does not tell yet that the `Commit()` ends what the statement may have written.
-- **`query effects` and `digest` name the statement too.** `query effects` has a new field `variesByBuild`, only when
+- **`query effects` and `digest` name the statement too.** `query effects` has a new field `undecidedCode`, only when
   there is one.
 - **A check for a temporary record** (`if Rec.IsTemporary() … then exit;`) with an `#if` in its condition no longer
   hides the write, in a procedure or in a table event's subscriber.
@@ -1478,7 +1502,7 @@ All of these are in 3.1.0 too.
   procedures, and for what they may call, no command rules anything out any more: `prove` says `unknown` with the
   reason `base-varies-by-build` ("which object this extension extends depends on the build"), and `digest` gives the
   same reason. `query effects`, `query touches` and `explain --field` say that their list may not be whole (JSON:
-  `variesByBuild`), and so does the header of `explain` and `impact` for a procedure that this code may call. No check or list calls a
+  `undecidedCode`), and so does the header of `explain` and `impact` for a procedure that this code may call. No check or list calls a
   procedure or event unused that this code may use. An extension of the same object in every arm is answered as an
   ordinary one.
 - This holds for whole copies too, one per arm, also where they stand in two files, or where each names its
@@ -1492,6 +1516,60 @@ All of these are in 3.1.0 too.
   refresh.
 - Known limit, as before for an extension inside an `#if`: `alsem` does not compare the arm with the caller's own
   `#if`. A call that is only compiled where the extension extends the other object is `yes`, although no build runs it.
+
+### Fixed (ENG-1201: an extension whose base shares its name with another object)
+
+- Two objects of one kind can have the same name, in two namespaces of two apps. `alsem` took an extension of such a
+  name for one that extends nothing. A call without parentheses to a procedure
+  of the base (`if Line then;`), or to a codeunit variable of the base (`if H.Run then;`), was then dropped, and `prove`
+  could say a firm `no` for what it runs. Its trigger counted as run for both objects, a firm `yes`. alsem 3.1.0 said
+  the same.
+- Builds after 3.1.0 also let a field or procedure that such an extension adds to one table hide a page's or codeunit's
+  own procedure of that name when it works on the other table (`if Flag then;`): a firm `no` where 3.1.0 said `yes`.
+- Now, when two loaded objects have the name, `alsem` doesn't say which one the extension extends, also where the
+  namespaces would tell. Nothing is ruled out through the extension's code, and nothing that it adds (a field, a
+  FlowField, a trigger, a procedure, a data item, a page part, a lookup page) is certain on either object: such an
+  answer is `unknown`. The new reason `base-name-ambiguous` names the extension and both objects, each with its app. The
+  commands that name `base-varies-by-build` (ENG-1186) name this one in the same places.
+- One exception: an object that moved to another app. Microsoft's `No. Series` is still in Base Application, with
+  `ObsoleteState = Moved`, and live in Business Foundation, in the same namespace. An extension extends the live one when
+  its app declares a dependency on that app (`application` in `app.json` counts), the object is not `Internal`, and no
+  `#if` decides about its name, `Access` or `ObsoleteState`. Microsoft puts the whole old file into one `#if`, its
+  `namespace` line too; `alsem` now reads the namespace there as well (ENG-1285).
+- A field that such an extension adds counts as a possible field of each of the tables. `query touches --field` and
+  `explain --field` answer for it and say that it may belong to another table, a policy pin counts what writes it, and
+  the detectors report on it as with one table. Where a table of that name, or an extension of one, has a procedure
+  called like the field, a read of it gives no finding.
+- **Right answers that become `unknown`:** those that go through an extension of a table, page or report whose name two
+  loaded apps have, also when the extension's app sees only one of the two. An app's extension of its own table is one,
+  when another loaded app has a table of that name. So is an extension of `No. Series` when Business Foundation is loaded
+  without source, because its `Access` isn't known then. An insert into such a table no longer names the extension's
+  trigger, and `explain` names no table for a trigger of such an extension's field. A finding that rests on such an
+  answer can go away or get a lower severity (`d50`, `d1`).
+- What code of an extension of such a page does with its own `Rec` is `unknown` too (`Helper.Save(Rec)`), because the
+  page may have `SourceTableTemporary`. When none of the pages has it, a `yes` before was right.
+- One object of the name is not enough either when it is another app's `Access = Internal` object, or has another name
+  in another build. Then the answer is `unknown` too.
+- A wrong `yes` that 3.1.0 gave too is gone: an extension in a dependency was taken for one of our own object of the
+  base's name, which that dependency can't see, although its real base was loaded. Its trigger counted as run for our
+  object.
+- When code of such an extension calls a `protected` procedure of an object that it may extend, `alsem` no longer leaves
+  that procedure out. It did, and took a public overload or the platform's method of the name for the target: a firm
+  wrong `yes` and `no`, in 3.1.0 too. Such a call now has no target, and the answer is `unknown`. That holds too where
+  only the procedure can take the call, because no overload and no platform method fits it: too cautious, but such a call
+  stays among the possible callers in `impact` and `tests`. The same for the extension's own record
+  (`Rec.SetRecFilter()`).
+- In the code of such an extension, and of one that extends another object in each `#if` arm (ENG-1186), reading a table
+  field that has the name of a record method (`if C.Insert then;`) no longer counts as the platform's insert. Builds
+  after 3.1.0 said a firm `yes` there for the `#if` form.
+- Not covered: when only one object of the name is loaded, because a package is missing, the extension counts as that
+  one's. An extension in a package without source, of another app's object, is not covered either, nor are the triggers,
+  parts and lookup page of one whose base is written as a number (ENG-1223). All three are under "Known limits".
+- With two enums of one name, the implementation of an interface that an enum value has is no longer taken from the first
+  one, which could give a wrong `no`: every implementation counts as one that may run. Known limit: this holds too when
+  the namespace says which enum is meant.
+- `PACK_SCHEMA` goes from 45 to 46, the IR cache's format from 20 to 21, `impact`'s base cache from 14 to 15 and
+  `SUMMARY_SCHEMA` from 44 to 45, so stored data is built again once.
 
 ### Fixed (ENG-1099: an app loaded without source may open a page by its number)
 

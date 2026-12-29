@@ -68,7 +68,7 @@ use crate::program::body::features::RECEIVER_PARAM_INDEX;
 use crate::program::model::calls::ConfiguredSites;
 use crate::program::model::flow_fields::{auto_calculates_unknown_table, receiver_key};
 use crate::program::model::role::Role;
-use crate::program::model::workspace::ModelTable;
+use crate::program::model::workspace::{FieldOf, ModelTable};
 use crate::program::model::workspace::{Model, ModelEntities, ModelRecordOperation, ModelRoutine};
 // Only the `search_loops`/`WalkResult` shadow oracle still handles OWNED
 // uncertainties; the production cohort path carries `UncertaintyId`s and resolves
@@ -216,16 +216,17 @@ pub(crate) fn flowfield_gate_blocks_downgrade(
 
     for info in infos {
         let arg_lc = unquoted_field_name(info).fold_identifier();
-        let field = table
-            .fields
-            .iter()
-            .find(|f| f.name.fold_identifier() == arg_lc);
-        match field {
-            // Unresolvable field name (not in the table) → conservative → block.
-            None => return true,
+        match table.find_field(|f| f.name.fold_identifier() == arg_lc) {
             // ANY FlowField field arg → the calculation queries the flow targets.
-            Some(f) if f.field_class == "FlowField" => return true,
-            Some(_) => {}
+            FieldOf::Own(f) if f.field_class == "FlowField" => return true,
+            FieldOf::Own(_) => {}
+            // ENG-1201: what `CalcFields` names is a field: whichever of these it is.
+            FieldOf::Possible(p) if p.iter().any(|p| p.field.field_class == "FlowField") => {
+                return true;
+            }
+            FieldOf::Possible(_) => {}
+            // Unresolvable field name (not in the table) → conservative → block.
+            FieldOf::No => return true,
         }
     }
     // Every field arg is a confirmed non-FlowField → in-memory → allow the downgrade.
