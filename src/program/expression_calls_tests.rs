@@ -126,7 +126,7 @@ fn a_bare_name_means_the_object_or_its_source_table() {
 fn a_field_surely_calls_a_routine_of_its_own_page() {
     let sure = |source: &str, deps: &str| {
         routines_where(source, deps, |snap, r| {
-            snap.expression_callers.a_field_calls(r)
+            snap.expression_callers.sure_call(&r.id).is_some()
         })
     };
     let field = |source: &str| page("", &format!("field(F; {source}) {{ }}"));
@@ -149,6 +149,10 @@ fn a_field_surely_calls_a_routine_of_its_own_page() {
         sure(&format!("{two_pages}{}", extension("Pg")), ""),
         ["Ext.OfExt"]
     );
+    // ENG-1283.
+    assert_eq!(sure(&format!("{SHARED}{report}"), ""), ["Rep.OfRep"]);
+    let caption = page("DataCaptionExpression = Own();", "");
+    assert_eq!(sure(&caption, ""), ["Pg.Own"]);
     for (why, source) in [
         ("another call may check first", field("NotCalled() + Own()")),
         (
@@ -187,7 +191,23 @@ fn a_field_surely_calls_a_routine_of_its_own_page() {
                 extension("Pg2")
             ),
         ),
-        ("a report's column", format!("{SHARED}{report}")),
+        (
+            "another call in the caption",
+            page("DataCaptionExpression = NotCalled() + Own();", ""),
+        ),
+        ("another caption", page("Caption = Own();", "")),
+        (
+            "a part's, which may not be shown",
+            page("", "part(Sub; Pg) { DataCaptionExpression = Own(); }"),
+        ),
+        (
+            "a request page's field",
+            format!("{SHARED}{report}").replace(
+                "    local procedure",
+                "    requestpage { layout { area(Content) { field(F; OnlyAsked()) { } } } }\n    local procedure OnlyAsked(): Text begin end;\n    local procedure",
+            )
+            .replace("OfRep()) { }", "Src.\"No.\") { }"),
+        ),
     ] {
         assert!(!marked(&source).is_empty(), "precondition: {why}");
         assert_eq!(sure(&source, ""), [""; 0], "{why}");

@@ -58,7 +58,7 @@ use crate::engine::l5::detector_context::DetectorContext;
 use crate::engine::l5::detectors::anchor_of;
 use crate::engine::l5::finding::{Evidence, EvidenceStep, Finding, FixOption};
 use crate::engine::l5::registry::{DetectorError, DetectorOutput, DetectorStats};
-use crate::engine::l5::rules_index::{FieldWriters, Writer};
+use crate::engine::l5::rules_index::{FieldWriters, ShownWriter, Writer};
 use crate::program::body::rules::{CmpOp, ConditionAtom, PRule, RuleKind};
 use crate::program::model::workspace::Model;
 
@@ -118,14 +118,14 @@ fn kind_text(k: RuleKind) -> &'static str {
 fn atom_key(a: &ConditionAtom, t: &TableKey) -> Option<String> {
     match a {
         ConditionAtom::FieldCompare {
-            table: Some(table),
+            table,
             field,
             op,
             value: v,
             ..
         } if t.is(table) => Some(format!("{} {} {}", ident(field), op_text(*op), value(v))),
         ConditionAtom::FieldEmpty {
-            table: Some(table),
+            table,
             field,
             negated,
             ..
@@ -161,6 +161,19 @@ pub(crate) fn table_key(table: &str) -> String {
     ident(table)
 }
 
+/// The name after the last dot outside quotes: `Seal No.` of `this.Held."Seal No."`, `Cask` of `My.Room.Cask`.
+fn last_part(text: &str) -> &str {
+    let mut quoted = false;
+    let mut last = 0;
+    for (i, c) in text.char_indices() {
+        quoted ^= c == '"';
+        if c == '.' && !quoted {
+            last = i + 1;
+        }
+    }
+    &text[last..]
+}
+
 /// A field's table as an atom names it.
 pub(crate) struct TableKey {
     name: String,
@@ -168,6 +181,8 @@ pub(crate) struct TableKey {
     /// (`Record 50107`) doesn't say so for certain: the digits may be another table's quoted name, and
     /// the record may be temporary.
     number: Option<String>,
+    /// ENG-1283: an atom whose table isn't known, or is named with a namespace, may be on it too.
+    or_unsure: bool,
 }
 
 impl TableKey {
@@ -175,6 +190,7 @@ impl TableKey {
         TableKey {
             name: table_key(&f.table),
             number: None,
+            or_unsure: false,
         }
     }
 
@@ -185,9 +201,26 @@ impl TableKey {
         }
     }
 
-    fn is(&self, written: &str) -> bool {
-        let written = ident(written);
-        written == self.name || Some(written) == self.number
+    fn or_unsure(f: &FieldWriters) -> TableKey {
+        TableKey {
+            or_unsure: true,
+            ..TableKey::or_by_number(f)
+        }
+    }
+
+    fn is(&self, written: &Option<String>) -> bool {
+        let Some(written) = written else {
+            return self.or_unsure;
+        };
+        let name = ident(written);
+        // A name after a namespace ends at its first space: `Record My.Room."Sealed Cask"` gives `My.Room."Sealed`.
+        let after_namespace = || {
+            let part = last_part(written);
+            let cut = part.strip_prefix('"').filter(|p| !p.ends_with('"'));
+            ident(part) == self.name
+                || cut.is_some_and(|p| self.name.starts_with(&p.fold_identifier()))
+        };
+        name == self.name || Some(name) == self.number || self.or_unsure && after_namespace()
     }
 }
 
@@ -200,15 +233,73 @@ pub(crate) fn checked_by_number(
     applied(w, &TableKey::or_by_number(f)).keys().any(is_it)
 }
 
-/// A rule's key on table `t` (module doc): `None` when no atom is on `t`.
-pub(crate) fn rule_key(r: &PRule, t: &TableKey) -> Option<RuleKey> {
-    let atoms: BTreeSet<String> = r
-        .when
+/// The atoms of a rule's key on table `t` ([`atom_key`]), sorted.
+fn key_atoms(r: &PRule, t: &TableKey) -> BTreeSet<String> {
+    r.when
         .iter()
         .enumerate()
         .filter(|(k, _)| !r.when_earlier.get(*k).copied().unwrap_or(false))
         .filter_map(|(_, a)| atom_key(a, t))
-        .collect();
+        .collect()
+}
+
+/// Whether `r` may be a check that `is_it` accepts, made on some way only: a key holds the conditions
+/// around a check too, so some of its atoms are enough (ENG-1283).
+fn may_be(r: &PRule, t: &TableKey, is_it: impl Fn(&RuleKey) -> bool) -> bool {
+    let atoms: Vec<String> = key_atoms(r, t).into_iter().collect();
+    // So many conditions around one check: not tried one by one.
+    atoms.len() > 6
+        || (1..1usize << atoms.len()).any(|some| {
+            let some = (atoms.iter().enumerate()).filter(|(k, _)| some >> k & 1 == 1);
+            is_it(&RuleKey {
+                kind: kind_text(r.kind),
+                atoms: some.map(|(_, a)| &**a).collect::<Vec<_>>().join(" and "),
+            })
+        })
+}
+
+/// Whether `r`, which isn't the check asked for as written, may be the same check in another shape
+/// (ENG-1283). Any stop may, whatever stands around it or before it (`if Seal = Whole then exit; Error('')`).
+/// A `TestField` may where it asks for a field that the check `names`: its own condition is its last atom.
+/// A question that leaves the procedure stops nothing after it.
+fn may_mean_it(r: &PRule, t: &TableKey, names: &dyn Fn(&str) -> bool) -> bool {
+    match (r.kind, r.when.last()) {
+        (RuleKind::ConfirmExit, _) => false,
+        (
+            RuleKind::TestField,
+            Some(
+                ConditionAtom::FieldCompare { table, field, .. }
+                | ConditionAtom::FieldEmpty { table, field, .. },
+            ),
+        ) => {
+            // `Rec.TestField(Rec.Seal)` keeps its text.
+            t.is(table) && (names(&ident(field)) || names(ident(last_part(field)).trim()))
+        }
+        _ => true,
+    }
+}
+
+/// Whether the `atoms` of a [`RuleKey`] name `field`, as [`ident`] gives it.
+pub(crate) fn names_field(atoms: &str, field: &str) -> bool {
+    let atoms = format!(" and {}", atoms.fold_identifier());
+    // An operator follows: `seal no. = 1` doesn't name `seal`. `C.TestField(C.Seal)` gives `c.seal is empty`.
+    let names = |start: &str| {
+        ["=", "<", ">", "is "]
+            .iter()
+            .any(|op| atoms.contains(&format!("{start} {op}")))
+    };
+    // Nothing stands after the last dot of `No.`.
+    !field.is_empty()
+        && (names(&format!(" and {field}"))
+            || names(&format!(".{field}"))
+            || names(&format!(".\"{field}\""))
+            // `"My C"."Seal No."`: [`ident`] took the outer quotes.
+            || names(&format!(".\"{field}")))
+}
+
+/// A rule's key on table `t` (module doc): `None` when no atom is on `t`.
+pub(crate) fn rule_key(r: &PRule, t: &TableKey) -> Option<RuleKey> {
+    let atoms = key_atoms(r, t);
     if atoms.is_empty() {
         return None;
     }
@@ -261,11 +352,13 @@ pub(crate) fn applied<'a>(w: &'a Writer, t: &TableKey) -> BTreeMap<RuleKey, &'a 
 /// where an undecided call leaves its rules open, only a write and a caller without such a call show it.
 /// So does ENG-1259's caller that alsem doesn't see: that one may lack the rule, but none is known to.
 /// A caller that no other calls, or that some certain way leads to, is enough. A check by the table's
-/// number leaves it open too ([`checked_by_number`]).
+/// number leaves it open too ([`checked_by_number`]). So is an expression of the writer's own page or
+/// report enough, where no check may run before it (ENG-1283). `names`: the fields that the check asks for.
 pub(crate) fn surely_without(
     w: &Writer,
     f: &FieldWriters,
     is_it: impl Fn(&RuleKey) -> bool,
+    names: &dyn Fn(&str) -> bool,
 ) -> bool {
     if checked_by_number(w, f, &is_it) {
         return false;
@@ -275,12 +368,37 @@ pub(crate) fn surely_without(
     };
     let t = TableKey::or_by_number(f);
     let lacks = |rules: &[Inh]| !keys(rules.iter(), &t).keys().any(&is_it);
-    let entered = if doubt.callers.is_empty() {
+    let shown = (doubt.shown.as_ref()).is_some_and(|s| check_before(s, f, &is_it, names).is_none());
+    let entered = if shown {
+        true
+    } else if doubt.callers.is_empty() {
         doubt.called.is_none()
     } else {
         (doubt.callers.iter()).any(|(rules, open)| !open && lacks(rules))
     };
     entered && (w.sites.iter()).any(|s| !s.doubt && lacks(&s.rules))
+}
+
+/// Why a check that `is_it` accepts may run before the page or report calls the writer; `None` when none
+/// does (ENG-1283).
+pub(crate) fn check_before(
+    s: &ShownWriter,
+    f: &FieldWriters,
+    is_it: impl Fn(&RuleKey) -> bool,
+    names: &dyn Fn(&str) -> bool,
+) -> Option<&'static str> {
+    let t = &TableKey::or_unsure(f);
+    if s.before.iter().any(|i| may_be(&i.rule, t, &is_it)) {
+        Some("code that may run before the page or report calls it makes the check")
+    } else if s.missing_app {
+        Some("an app that isn't loaded may extend the page or report and make the check before")
+    } else if (s.before.iter()).any(|i| may_mean_it(&i.rule, t, names)) {
+        Some("code that may run before the page or report calls it may make the check")
+    } else {
+        s.unread.then_some(
+            "alsem can't read all the code that may run before the page or report calls it",
+        )
+    }
 }
 
 /// One key some writer of a field applies: the first follower's rule (an
@@ -402,7 +520,8 @@ pub fn detect_d65(
             for wi in missing {
                 let w = &f.writers[wi];
                 // Counted among the writers all the same, so no other one's share grows.
-                if !surely_without(w, f, |k| *k == key) {
+                let names = |x: &str| names_field(&key.atoms, x);
+                if !surely_without(w, f, |k| *k == key, &names) {
                     undecided += 1;
                     continue;
                 }
@@ -494,5 +613,21 @@ mod tests {
         assert_eq!(value("\"Sales Header\".Status::\"Released\""), "::released");
         assert_eq!(value("''"), "''");
         assert_eq!(ident("\"Calls Order\""), ident("calls order"));
+    }
+
+    #[test]
+    fn a_key_names_the_fields_of_all_its_atoms() {
+        let atoms = "Mark is empty and seal no. = ::broken and c.fill <> 0 and c.\"lid no.\" > 1 and my c\".\"room no. is empty";
+        for (field, named) in [
+            ("mark", true),
+            ("seal no.", true),
+            ("seal", false),
+            ("fill", true),
+            ("lid no.", true),
+            ("room no.", true),
+            ("", false),
+        ] {
+            assert_eq!(names_field(atoms, field), named, "{field}");
+        }
     }
 }

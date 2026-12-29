@@ -14,7 +14,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::engine::gate::policy::policy_types::{
-    NotJudged, PolicyDoc, Predicate, Rule, RuleRunSummary,
+    NotJudged, PolicyDoc, Predicate, PredicateValue, Rule, RuleRunSummary,
 };
 use crate::engine::gate::policy::predicate_evaluator::{
     Tristate, evaluate_applicability, evaluate_result,
@@ -29,7 +29,7 @@ use crate::engine::l4::combined_graph::TypedEdge;
 use crate::engine::l4::inherited_facts::{FactRef, InheritedFacts, InheritedSlice};
 use crate::engine::l5::cross_rules::UnseenCaller;
 use crate::engine::l5::detectors::d65::{
-    RuleKey, TableKey, applied, checked_by_number, surely_without,
+    RuleKey, TableKey, applied, check_before, checked_by_number, names_field, surely_without,
 };
 use crate::engine::l5::finding::{Evidence, Finding, FindingConfidence, SourceAnchor};
 use crate::engine::l5::fingerprint::FingerprintIndex;
@@ -651,6 +651,21 @@ pub struct RunOutput {
     pub diagnostics: Vec<PolicyDiagnostic>,
 }
 
+/// The texts that `p` compares `rule.atoms` with.
+fn pinned_atoms<'p>(p: &'p Predicate, out: &mut Vec<&'p str>) {
+    match p {
+        Predicate::Field { field, value, .. } if field == "rule.atoms" => match value {
+            PredicateValue::Str(s) => out.push(s),
+            PredicateValue::List(l) => out.extend(l.iter().map(String::as_str)),
+        },
+        Predicate::Field { .. } => {}
+        Predicate::All { children } | Predicate::Any { children } => {
+            children.iter().for_each(|c| pinned_atoms(c, out));
+        }
+        Predicate::Not { child } => pinned_atoms(child, out),
+    }
+}
+
 /// One pin over the routines (rules-to-policy spec §2.2). Per routine, as a
 /// fact rule: the applicability and structural `except` skips on its routine
 /// fields; then per write fact (one field it writes), `when` and `except` in
@@ -673,6 +688,9 @@ fn run_pin(
     let pins = model.pins.as_ref().expect(
         "policy: a pin needs the writer index (declare substrate::RULES in the policy plan)",
     );
+    let mut atoms = Vec::new();
+    pinned_atoms(requires, &mut atoms);
+    let names = |field: &str| atoms.iter().any(|a| names_field(a, field));
     for routine in routines {
         summary.routines_evaluated += 1;
         let base = FieldEvalContext {
@@ -741,15 +759,20 @@ fn run_pin(
             let it = |k: &RuleKey| required(k) == Tristate::True;
             let why = if pins.truncated {
                 "alsem stopped before it had followed every check"
-            } else if surely_without(fact.writer, fact.of, it) {
+            } else if surely_without(fact.writer, fact.of, it, &names) {
                 violated.push(fact);
                 continue;
             } else if checked_by_number(fact.writer, fact.of, it) {
                 "a check is on a record that is declared by a table's number, and alsem doesn't show that it \
                  is a stored record of this table"
             } else {
-                let called = fact.writer.doubt.as_ref().and_then(|d| d.called);
-                why_not_sure(called, fact.writer.callers.is_empty())
+                let doubt = fact.writer.doubt.as_ref();
+                (doubt.and_then(|d| d.shown.as_ref()))
+                    .and_then(|s| check_before(s, fact.of, it, &names))
+                    .unwrap_or_else(|| {
+                        let called = doubt.and_then(|d| d.called);
+                        why_not_sure(called, fact.writer.callers.is_empty())
+                    })
             };
             unknown.get_or_insert(why);
             open.push(why);

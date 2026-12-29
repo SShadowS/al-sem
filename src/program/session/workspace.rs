@@ -989,7 +989,7 @@ fn model_parts(x: &CrossAppProgram) -> Vec<Part<'_>> {
         platform_sites,
         configured,
         expression_called,
-        field_called,
+        surely_shown,
         temporary_operations,
         dependencies_left_out,
         shared_bases,
@@ -997,8 +997,6 @@ fn model_parts(x: &CrossAppProgram) -> Vec<Part<'_>> {
     let platform_sites = (platform_sites.sorted(), platform_sites.all_opened());
     let mut expression_called: Vec<_> = expression_called.iter().collect();
     expression_called.sort();
-    let mut field_called: Vec<_> = field_called.iter().collect();
-    field_called.sort();
     let ProgramEvents {
         graph,
         census,
@@ -1044,7 +1042,7 @@ fn model_parts(x: &CrossAppProgram) -> Vec<Part<'_>> {
         Part::Text(Box::new(move |w| {
             writeln!(
                 w,
-                "{expression_called:?}\n{field_called:?}\n{dependencies_left_out}"
+                "{expression_called:?}\n{surely_shown:?}\n{dependencies_left_out}"
             )
         })),
         Part::Text(Box::new(move |w| writeln!(w, "{shared_bases:?}"))),

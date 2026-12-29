@@ -302,6 +302,7 @@ mod cli_eng1226_division;
 mod cli_eng1237_header_parts;
 mod cli_eng1259_not_judged;
 mod cli_eng1271_twin_tests;
+mod cli_eng1283_shown;
 mod cli_eng12_record_ops;
 mod cli_eng131_event_fold;
 mod cli_eng131_grouping_fold;
