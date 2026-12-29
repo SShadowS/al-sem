@@ -2,8 +2,8 @@
 
 False-positive / quality classes surfaced by triaging the **post-temp-state-epoch** binary
 against a real shipping app (the live private workspace; every crit+high finding
-in primary scope reviewed against source → ~21% false positives). The temp-state epoch
-fixed the *declared*-temp class (the `ClearFiles` d33 critical is gone); these are the
+in primary scope reviewed against source). The temp-state epoch
+fixed the *declared*-temp class (its d33 critical is gone); these are the
 classes that remain. Ordered by volume × ease.
 
 Each gap: symptom, evidence (which triage batches + example sites), suggested approach.
@@ -42,10 +42,8 @@ rebaseline remains with the consolidated rebaseline task.
 terminator of the very loop being iterated. That `Next()` *is* the loop's advancement, not
 an extra DB op added to the body — removing it breaks the loop.
 
-**Evidence:** the single largest FP class. Batch 5 (lines 191, 966, 972), batch 6 (CDO Setup
-Data 268/291/314, CDO Send Cust. Statement Mgt. 245/273, CDO Handled Fields 74/105/238),
-batch 7 (multiple `Next` on RecordRef terminators), batch 10 (VendorLedgerEntry.Next:354,
-EMailLog.Next:189).
+**Evidence:** the single largest FP class. Batches 5 and 6 (plain record loops),
+batch 7 (`Next` on RecordRef terminators), batch 10 (ledger entry and log loops).
 
 **Approach:** in the d1 candidate filter, exclude a `Next()` op whose call site is the
 `until`-condition position of the *enclosing* `repeat` (the loop it advances), as opposed to
@@ -80,12 +78,9 @@ declaration stay `Unknown` → detectors fire. Two shapes:
 - a **table** with `OnInsert` (or other trigger) doing `if not Rec.IsTemporary then Error(...)`
   — its records are meant to be temporary.
 - a **routine** opening with `if not Rec.IsTemporary then Error(...)` — its body operates on a
-  temp record (`CDO Printer::UpdateFromXml`, `CDO Continia Online PDF Mgt::EmbedFiles`,
-  `CDO E-Mail Template Line::FindAndInsertSignaturesInTemplate`).
+  temp record.
 
-**Evidence:** batch 1 (operations on the app's file table, over half of the FPs), batch 9
-(EmbedFiles, signatures), batch 11 (that table's SetAttachmentsCopy, the printer table's
-UpdateFromXml).
+**Evidence:** batches 1, 9 and 11.
 
 **Approach:** two sub-features, both structural reads (no dataflow):
 1. **Self-guarding temp table:** replaced by ENG-541, see the status above.
@@ -121,8 +116,7 @@ rebaseline task.
 applied by a *helper procedure call* (`SetMyFilter(Rec)`, `GetMyLines(Rec)`) immediately
 before, rather than an inline `SetRange`/`SetFilter`.
 
-**Evidence:** batch 9 (CDO E-Mail Template Line OnDelete 456/458, DeleteEMailTemplate 872),
-batch 10 (Output Profile Conflicts, Payment Link Template UpdateFromXml, MergeField OnDelete).
+**Evidence:** batches 9 and 10 (`OnDelete` triggers and delete or import procedures).
 
 **Approach:** when a `DeleteAll`/`ModifyAll` receiver has, earlier in the routine, a call to a
 procedure that takes the receiver `var` and whose body sets a filter on it, treat the receiver
@@ -156,8 +150,7 @@ Z that has **no loop of its own**, because an ancestor X loops. The op runs once
 iteration, but the finding reads as if Z loops — and some of these are genuinely not the
 intended target (single op in a non-looping leaf).
 
-**Evidence:** batch 7 (CDO Log Management CreateEDocLogEntries:149, CreateEDocLogErrorEntries:189
-— single Inserts in non-looping routines), batch 10 (Electronic Document Mgt CreateSalesSourceDocs:171).
+**Evidence:** batches 7 and 10 (single Inserts in non-looping routines).
 
 **Approach:** review the transitive-loop attribution: distinguish "op is inside a loop somewhere
 on the path" (real, keep) from "op is a single statement in a leaf, the loop is purely in an
@@ -174,8 +167,8 @@ declaration is indexed as an `L3Table` stub whose internal id reuses the EXTENSI
 object number (`${appGuid}/table/${extNumber}`, kept so `merge_extension_fields` can find
 the extension's fields). When a real table in the same app shares that number, the stub
 clobbered it in every LAST-wins `table_by_id` lookup, so `describe_table` tier 1 rendered
-the EXTENSION's name (`CDOReturnShipmentHeader` / `CDOPurchaseReceiptHeader` / `CDOJobExt`
-are tableextension names whose numbers collide with the real tables the ops target). The
+the EXTENSION's name (a tableextension whose number collides with the real table the op
+targets). The
 sequential-sub-loop correlation in the evidence was coincidental. Fix: new
 `L3Table::is_extension_stub` marker + REAL-over-stub collision preference in every table
 lookup map (`SymbolTable` by-name/by-id, `table_by_id_preferring_real` →
@@ -187,12 +180,10 @@ unloaded-type / transitive multi-subloop guards). No in-repo golden moved; the C
 rebaseline remains with the consolidated rebaseline task.
 
 **Symptom:** rootCause text names the wrong table/record for some findings — e.g. reports
-`CDOReturnShipmentHeader` / `CDOPurchaseReceiptHeader` / `CDOJobExt` where the source op is on
-`MergeTableTopBottom` / `HtmlTableStyle` / `HtmlTableStyleLine` local vars. The finding is
+a tableextension's name where the source op is on a local var of another table. The finding is
 otherwise real; only the name is wrong. Erodes trust in every finding.
 
-**Evidence:** batch 2 (ExportAsXML 387/391/395/399, ImportXmlDocument 866/877), batch 3
-(CreateMergeTables sub-loops 558/559/569/570/580/581). Same routines with several sequential
+**Evidence:** batches 2 and 3. Same routines with several sequential
 sub-loops over different local record vars.
 
 **Approach:** the name resolution appears to mis-bind the record var for later sub-loops in a
@@ -222,7 +213,7 @@ rebaseline remains with the consolidated rebaseline task.
 which have no physical SQL backing (they read BC's internal metadata store). Engine marks them
 "type not loaded" and fires conservatively.
 
-**Evidence:** batch 5 (AllObjWithCaption, for example 223, and Field, for example 666).
+**Evidence:** batch 5 (AllObjWithCaption and Field).
 
 **Approach:** maintain a small allowlist of known virtual/system tables (AllObjWithCaption,
 Field, Object, Integer, Date, etc.) classified non-physical → SQL-cost detectors skip them.
@@ -247,8 +238,7 @@ adopt the same helper if triage shows volume). Covered by `tests/gap_g7_dead_rou
 **Symptom:** `d1`/`d14` fire on a routine whose only caller is commented out — the routine is
 dead, the finding moot.
 
-**Evidence:** batch 4 (CDO Data Upgrade `UpgradeOutputProfileOnDocsWorker`:115; its caller
-`UpgradeOutputProfileOnDocs` is commented out at line 17).
+**Evidence:** batch 4.
 
 **Approach:** the parser already drops commented code, so the call edge is correctly absent —
 the gap is that reachability/dead-routine analysis didn't down-rank the finding. Cross-detector:
@@ -302,7 +292,7 @@ Confirm before treating as a bug.
 
 # Additional gaps from the medium/low triage
 
-Triaging the medium+low primary findings (~37% FP) surfaced these,
+Triaging the medium+low primary findings surfaced these,
 dominated by detectors that reason about *load state* (d3/d11/d21/d37) rather than loops.
 
 ## G-9 — page/table trigger `Rec` is platform-loaded (NEW, the biggest medium/low FP class)
@@ -325,8 +315,7 @@ these the AL platform has already loaded `Rec` before the trigger runs, and a fi
 persistence is the caller's responsibility — not a missing Get / lost Validate.
 
 **Evidence:** the single largest medium/low FP source — across batches 2, 5, 6, 9, 10,
-11, 12 (e.g. CDO E-Mail Template Card page triggers, CDO Setup/CDO Vendor OnValidate, every
-SMTP Setup OnAction).
+11, 12 (card page triggers, field `OnValidate` and page `OnAction`).
 
 **Approach:** when the enclosing routine is a page trigger OR a table field/record trigger and
 the subject record is `Rec` (the trigger's implicit current record), suppress d11/d21/d37 — the
@@ -346,7 +335,7 @@ whose binding RESOLVED to a by-`var` record parameter of a workspace callee
 (`resolved_call_edge_by_callsite` + `upgraded_bindings_by_callsite`, the d37/d39/d40 join)
 and the callee's own body performs a recognized load op on that parameter —
 `record_state`'s `text_loads` column is the exact set d11/d21 use intraprocedurally, shared so the two
-stay in lockstep. Covers custom `FindXxx`/`GetXxx` wrappers, `InsertIfNotExists` (Insert
+stay in lockstep. Covers custom `FindXxx`/`GetXxx` wrappers, `InsertIfMissing` (Insert
 is a recognized load) and var-out facade loaders in one mechanism; this is the load analog
 of G-3's filter summary (one hop, callee body only — G-3 can reuse the pattern). Anything
 uncertain (unresolved callee, by-value binding, non-loading callee, call after the op,
@@ -355,12 +344,12 @@ Tests: `tests/gap_g10_load_wrappers.rs` (both suppressions + six controls). No i
 golden moved; the CDO-run rebaseline remains with the consolidated rebaseline task.
 
 **Symptom:** `d11`/`d21` fire even though the record was loaded by a method that isn't the
-literal `Get`/`Find`: `GetBySystemId`, custom `FindTemplate`/`FindXxx` wrappers,
-`InsertIfNotExists`, and `var`-out facade loaders like
-`GetApplicationAreaSetupRecFromCompany(var Rec, …): Boolean`.
+literal `Get`/`Find`: `GetBySystemId`, custom `FindXxx` wrappers,
+`InsertIfMissing`, and `var`-out facade loaders like
+`GetSetupForCompany(var Rec, …): Boolean`.
 
-**Evidence:** batches 1 (GetBySystemId), 10 (FindTemplate, SetDataRecord/GetDataRecord),
-11 (facade loaders, InsertIfNotExists), 12.
+**Evidence:** batches 1 (GetBySystemId), 10 (custom find and get wrappers),
+11 (facade loaders, get-or-insert), 12.
 
 **Approach:** treat platform loaders `GetBySystemId`/`GetBySystemId` and any callee that takes
 the record `var` and performs a `Get`/`Find` on it (one-hop summary, same machinery as G-3) as
@@ -388,8 +377,8 @@ on an `exit(...)` line (`exit(0); // note` → the comment column is treated as 
 a single-line function body that is just `exit(expr)`, and (c) the fall-through `exit(0)` after
 a *conditional* `if … then exit(x)`.
 
-**Evidence:** batches 4 (ReadSendEDocsOrdinal conditional exit), 7 (conditional exit-in-loop),
-11 (CDO Functions single-line exits), 12 (trailing-comment exits). All clearly
+**Evidence:** batches 4 (conditional exit), 7 (conditional exit-in-loop),
+11 (single-line exits), 12 (trailing-comment exits). All clearly
 wrong.
 
 **Approach:** fix d20's position/reachability logic: an `exit` only makes following code dead if
@@ -445,24 +434,18 @@ IsTemporary guard, PK/FlowField field class), everything else stays firing.
 
 ---
 
-## FP-rate summary (this CDO run, post-temp-state binary)
+## FP-rate summary (post-temp-state binary)
 
-| Severity band reviewed | Confirmed real | FP rate |
-|---|---|---|
-| critical + high (primary) | ~79% | ~21% |
-| medium + low (primary) | ~63% | ~37% |
-
-The medium/low band's higher FP rate is concentrated in G-9 (trigger-`Rec`) and the load-state
-detectors — addressing G-9 alone would remove the largest single chunk.
+In the medium/low band the false positives come first of all from G-9 (trigger-`Rec`) and the
+load-state detectors.
 
 
 ---
 
 # Iteration-2 gaps (G-13..G-19) — residual FPs found re-triaging the post-G1..G12 binary
 
-Re-triaged all post-fix primary findings against source (19 Sonnet batches) → ~14% residual
-false positives, down from ~29%. Several are INCOMPLETE prior fixes; a few are genuinely
-missed detectors. Ordered by volume x ease.
+Found by re-triaging the post-fix primary findings against source. Several are INCOMPLETE prior
+fixes; a few are genuinely missed detectors. Ordered by volume x ease.
 
 ## G-13 — d10 (self-modifying-loop) and d39 never temp-gated (HIGH volume, easy)
 **Symptom:** `d10-self-modifying-loop` fires on `Delete`/`Modify` of the iterating record even when
@@ -470,8 +453,7 @@ it is a `temporary` record. (Corrected 2026-12-22: BC skips or repeats rows of a
 just as of a real one, measured on BC 28.4; the gate stays because judging them has so far given
 almost only false findings, ENG-929.) The temp-state epoch gated d1/d3/d33/d36/d37/d40 on `Known(true)`
 but d10 (and `d39-record-left-dirty-across-chain`) were never added to that set.
-**Evidence:** batches 1, 4, 13, 14, 17 (TempDOFileEDoc, temp worksheet line,
-OpenDocFiles, DOFileExportedXml...). d39 on temp: batch 19 (DOFile).
+**Evidence:** batches 1, 4, 13, 14, 17. d39 on temp: batch 19.
 **Approach:** add the same `Known(true)` temp gate the other detectors use to d10 and d39
 (skip/suppress when the op's record is `Known(true)` temporary). Reuse the existing `op.temp_state`
 check + (for d10) the path-resolved verdict. Suppression-direction safe.
@@ -523,10 +505,10 @@ normal-field reads (same-routine, RHS-of-assignment, pre-Init, and cross-call) s
 
 ## G-16 — record loaded via deeper wrappers / record-assignment not recognized (medium)
 **Symptom:** d11/d21 fire "never loaded" when the record was loaded via (a) a multi-hop or
-non-Get-named wrapper (`FindTemplate`->`FindTemplateWithReportID`->FindSet;
-`GetApplicationAreaSetupRecFromCompany(var,...)` facade; `InsertIfNotExists` which Gets-or-Inserts),
-or (b) a record `:=` assignment from a loaded var (`Cust := Rec`, `Log2 := Log`).
-**Evidence:** batches 8, 16 (with assign), 18 (facade, assign), 19 (InsertIfNotExists).
+non-Get-named wrapper (`FindLayout`->`FindLayoutForUser`->FindSet;
+`GetSetupForCompany(var,...)` facade; `InsertIfMissing` which Gets-or-Inserts),
+or (b) a record `:=` assignment from a loaded var (`RecB := RecA`).
+**Evidence:** batches 8, 16 (with assign), 18 (facade, assign), 19 (get-or-insert).
 residual-of-G10 (one-hop was too shallow) + NEW record-assign-as-load.
 **Approach:** (a) extend G-10's callee-load summary to follow >1 hop (bounded depth) and recognize
 Get/Find anywhere in the wrapper's transitive body on the by-var arg; (b) treat `RecB := RecA` as
@@ -539,7 +521,7 @@ in `src/engine/l5/detectors/mod.rs`) now recurses through `callee_loads_param` b
 join (`callee_applies_op_to_by_var_arg`), and a wrapper-internal `<param>.GetBySystemId(...)`
 counts as a tier-1 load too. A load 4+ hops down, an unresolved hop, a by-value binding, or a
 chain that never loads keep firing (`remaining_hops` strictly decreases, so mutually recursive
-wrappers terminate). `InsertIfNotExists`-style Get-or-Insert was already covered at one hop
+wrappers terminate). `InsertIfMissing`-style Get-or-Insert was already covered at one hop
 (`Init`/`Insert` are text loads in `record_state`) — locked in as a regression guard. (b) NEW
 `record_loaded_by_assignment_before`: a whole-record assignment `RecB := RecA` strictly before
 the op loads `RecB` when `RecA` is provably loaded at the assignment point (recognized load op /
@@ -602,7 +584,7 @@ as a filter-applying builtin; dep-table helpers need the ABI side (lower priorit
 Reproduced exactly as triaged: the ROOT CAUSE is an internal routine-id COLLISION, not the
 path walker (which is per-branch sound). `compute_routine_id` keys app/object-type/number/
 kind/name/signature with NO member discriminator, so two same-name same-signature triggers
-in one object — two page actions' `trigger OnAction()` (the CDO shape), two fields'
+in one object — two page actions' `trigger OnAction()`, two fields'
 `OnValidate`, … — get the SAME internal id, and every derived id collides with them
 (`{rid}/cs{n}`, `{rid}/op{n}`, `{rid}/loop{n}`). The combined graph then files BOTH bodies'
 edges under the one shared `from` key, and d1's root-edge lookup (`callsite_id == cs.id`
@@ -642,7 +624,7 @@ row both survive; `ConeDerivedStore::forget` is deleted (nothing else reached it
 **The ROOT CAUSE — the internal id collision itself — is FIXED (Task 3, 2026-07-25).**
 `CanonicalRoutineKey` carries `enclosing_member: Option<String>` and
 `encode_canonical_routine_key` appends it as a CONDITIONAL 7th hash part, so sibling member
-triggers get distinct ids (collision groups on the live private workspace → 0; 8020 3 058 → 15, the residual being
+triggers get distinct ids (8020: 3 058 collision groups → 15, the residual being
 XMLport same-name elements at different nesting paths + preproc `#if` alternatives). The
 derived `{rid}/cs{n}` / `{rid}/op{n}` / `{rid}/loop{n}` ids therefore no longer collide
 either, and the combined graph no longer files two bodies' edges under one `from` key. d1's
@@ -656,16 +638,16 @@ shape by hand rather than deriving it from `compute_routine_id`; deleting the gu
 the production lookup (`d1_graph.rs:220`) fails both, with the original false positive
 back in the output. The three page-action tests in that file no longer collide at all and
 would NOT notice the deletion — that gap was found by the task-3 review (I-1) and closed
-in its fix wave. De-colliding is visibly what let two previously
-unaddressable `OnValidate` bodies in DO's `CDOMergeTableField` start reporting. What remains
+in its fix wave. De-colliding is visibly what let previously
+unaddressable `OnValidate` bodies start reporting. What remains
 open is only the **stable** id, which still has no discriminator ⇒ sibling triggers' findings
 still share a fingerprint; tracked in `docs/OUTSTANDING.md`'s Parked section.
 
 **Symptom:** d1 reports an op as in-a-loop when, on the real call path, it is NOT inside any loop —
 the engine attributes a loop from a SIBLING call path of a shared callee. (Distinct from G-4, which
 was wording for genuinely-per-iteration ops; here the op truly runs once.)
-**Evidence:** batch 7 (eDocumentsConfigExists IsEmpty — reached via a non-looping chain, loop
-mis-attributed from RunReport's separate path).
+**Evidence:** batch 7 (an `IsEmpty` reached via a non-looping chain, loop
+mis-attributed from a caller's separate path).
 **Approach:** audit the transitive loop-attribution / path construction — a loop must be on the
 ACTUAL path to the op, not merely in some sibling call of an ancestor. Needs care; correctness fix.
 
@@ -697,9 +679,9 @@ public, internal, unresolved same-object call, zero callers, event subscriber, d
 local shape).
 
 **Symptom:** d1/d3/d10/d33 fire inside a callee on a `var Record X` param that LACKS the `temporary`
-keyword, even though every resolved caller in this app passes a `temporary` local. Per-path the op
+keyword, even when every resolved caller in the app passes a `temporary` local. Per-path the op
 is `ParameterDependent`; with no single caller frame (intra-callee finding) it stays Unknown/fires.
-**Evidence:** batches 1, 11 (TempAut*), 15 (CDO Temp Blob), 16, 19.
+**Evidence:** batches 1, 11, 15, 16, 19.
 **Assessment:** OPEN-WORLD CORRECT to fire (the callee could be called with a physical record
 elsewhere). Two non-suppression options: (1) whole-program closed-world — if ALL resolved callers
 pass temp, treat the param as temp (precision, app-scoped); (2) recommend the SOURCE add the

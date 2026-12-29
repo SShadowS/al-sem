@@ -50,8 +50,8 @@ What moves: only names holding one of the 27 chars whose fold changed (`µ`, `İ
 `ϐ ϑ ϕ ϖ ϰ ϱ ϴ ϵ`, U+1C80-1C88, `ẛ`, `ẞ`, U+1FBE, the Ohm, Kelvin and Ångström signs), plus, in
 stable ids only, a word-final capital `Σ` (which `to_lowercase` made `ς`). `ı` and `ſ` do not
 move. The fold follows the Rust toolchain's Unicode tables; `casing::tests` pins how many chars
-it changes (1,503), so a toolchain that adds case pairs is a visible change. The counts on CDO and
-DO are in the CHANGELOG entry.
+it changes (1,503), so a toolchain that adds case pairs is a visible change. What moved on
+real workspaces is in the CHANGELOG entry.
 
 Measured by Fable (alc 18.0.41, .NET 10.0.15): over all 1,112,064 scalars no .NET
 `OrdinalIgnoreCase` class is split by the fold; the fold merges 25 Unicode 17 pairs (Beria Erfe,

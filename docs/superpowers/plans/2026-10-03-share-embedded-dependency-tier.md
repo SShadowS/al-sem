@@ -30,7 +30,7 @@ Expected after: shared ≈ 110 + 55 + 44 + 24 MiB once; per root ≈ `event_edge
 
 ## Global Constraints
 
-- **Behaviour-preserving.** Every golden family (`scripts/check-goldens`) and the CDO gate (`CDO_WS=U:/Git/DO-cdo-baseline/Cloud scripts/cdo-gate`) byte-identical. LSP answers (decls, edges, incoming, event edges, custom requests that read `dep_texts`) for a root built on a cache HIT must equal a cache-less build of the same root.
+- **Behaviour-preserving.** Every golden family (`scripts/check-goldens`) and the CDO gate (`CDO_WS=<CDO workspace> scripts/cdo-gate`) byte-identical. LSP answers (decls, edges, incoming, event edges, custom requests that read `dep_texts`) for a root built on a cache HIT must equal a cache-less build of the same root.
 - Share only under the existing `DepKey` (ordered `snap.apps[1..]`, path + pre-read stamp + `has_source`) and a `(path, pre-read stamp)` key for source; never a stat taken after the read; an unstamped app is never shared.
 - CLI/aldump/alsem paths keep a throwaway `DepCache::default()` → always a miss → unchanged behaviour (they still parse everything; whole-program resolution needs dependency bodies).
 - Edit with Edit/Write tools only; `rustfmt <file>` per file, never `cargo fmt`; clippy clean (`scripts/ci-steps clippy`); every new test has a discrimination proof in its commit message; `df -h /u` before builds.

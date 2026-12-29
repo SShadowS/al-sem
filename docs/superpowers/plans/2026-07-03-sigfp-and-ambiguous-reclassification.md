@@ -16,17 +16,17 @@
 > signal (e.g. `condition:"ambiguous_dispatch"` documented as may-fire + a `may_fire:true` field or equivalent additive
 > key); define the DTO mapping in T3 and pin it with an export fixture. (4) COLLISION-GUARD OBSERVABILITY: count
 > guard-aborted Unknown degradations separately in the T5 report; if the guard fires beyond the known CDO pairs'
-> signatures, treat as a threshold alert (investigate, don't mask). Eighth resolution arc (master `9b798fb`, CDO primary real-`unknown` 0.83% /
-> `unknown=151`: CompoundReceiver 51, OverloadAmbiguous 56, UntrackedReceiver 18, MemberNotFound 25 (tier split 12/13),
-> BuiltinPrecedenceCollision 1; `genuine_wrong=0`). Two grounding reports (this session, file:line + CDO-measured) fixed
+> signatures, treat as a threshold alert (investigate, don't mask). Eighth resolution arc (master `9b798fb`, the reasons left in primary real-`unknown`:
+> BuiltinPrecedenceCollision, CompoundReceiver, MemberNotFound (both tiers), OverloadAmbiguous,
+> UntrackedReceiver). Two grounding reports (this session, file:line + measured) fixed
 > the design AND the sequencing:
 > 1. **Source `sig_fp=0` aliasing** (opus-elevated; the untreated twin of the fixed ABI collapse): two same-name/same-arity
->    param-type-differing SOURCE overloads alias ONE `RoutineNodeId` (**measured on a few CDO pairs** — a real AL idiom). Dispatch
+>    param-type-differing SOURCE overloads alias ONE `RoutineNodeId` (a real AL idiom). Dispatch
 >    already fails closed (aliased pairs correctly count as 2 candidates → decline). The REAL gaps: (d) publisher
 >    witness/span corruption (`emit_event_flow_edges` + `BodyMap` last-write-wins — a marked publisher's EventFlow edge can
 >    carry its SIBLING's span, inviting (from,site) dedup to drop a fan-out) and (e) merged caller identity (two overloads'
 >    outgoing edges indistinguishable under one node).
-> 2. **The `OverloadAmbiguous=56` reclassification** (data-backed: uniformly genuine >1-visible-same-arity): candidates
+> 2. **The `OverloadAmbiguous` reclassification** (genuine >1-visible-same-arity): candidates
 >    carried as non-default-reachable routes under a NEW taxonomy trio — never reuse `ManualBinding` (a factual runtime
 >    claim) or `Polymorphic` (open-world completeness + interface-applicability teeth would misfire — both code-confirmed).
 > 3. **SEQUENCING (grounded):** the reclassification NEEDS the sig_fp identity fix first — a candidate set deduped on
@@ -38,7 +38,7 @@
 >    plan). The `.dependencies` special-casing audit (user-requested) rides as T5's first step.
 
 **Goal:** Give source overloads real identity (fixing publisher-span + caller-attribution fidelity), then honestly
-reclassify the 56 genuine compile-time ambiguities out of real-`unknown` as candidate-carrying `AmbiguousResolved` —
+reclassify the genuine compile-time ambiguities out of real-`unknown` as candidate-carrying `AmbiguousResolved` —
 an EXPLICIT, documented metric-definition change — with zero false `Source`/`Catalog` (`genuine_wrong` stays 0).
 
 **Tech Stack:** Rust (edition 2024). No new dependency. No `engine::l3`/`engine::l2` import in `src/program/resolve`
@@ -85,10 +85,10 @@ SINGLE tests.
   `make_routine_route` (Source for source tiers, Opaque+AbiSymbol for SymbolOnly — never bare Abi), each carrying
   `Condition::AmbiguousDispatch`; the collapse-marker guard applies per-candidate (a marked candidate contributes an
   `AbiCollapsedOverload`-flavored Unresolved route, not a false Opaque/Source — explicit decision).
-- **Scope caveat (grounded):** not all 56 necessarily emit from `resolve_in_object`'s `_` arm — `resolve_bare`'s
+- **Scope caveat (grounded):** not all of them necessarily emit from `resolve_in_object`'s `_` arm — `resolve_bare`'s
   table-scope `TableScopeOutcome::Ambiguous` (resolver.rs:1102-1104, CROSS-OBJECT ambiguity — different candidate
   objects) and the interface per-implementer `matching != 1` arm (resolver.rs:1848-1852, conflates arity-0 with >1)
-  also emit the reason. T4 Step 0 partitions the 56 by emission site on CDO FIRST; only the same-object
+  also emit the reason. T4 Step 0 partitions them by emission site FIRST; only the same-object
   `resolve_in_object` population reclassifies this plan (the others get their own honest treatment or stay Unknown —
   decide from the measured partition, documented).
 - **Metric-definition change (MANDATORY docs):** the reclassified edges leave `unknown`/`real_unknown_rate`/
@@ -98,8 +98,8 @@ SINGLE tests.
   ratchets re-derived (never loosened); CHANGELOG states it plainly.
 - **Audit-gate interaction (grounded hypothesis — VERIFY on CDO):** fresh currently projects `{}` targets for these sites;
   if L3's golden is also empty → they land in `fresh_extra` (UNGATED — grep-confirmed no ceiling). If any site's L3
-  target is non-empty, it's structurally ⊆ fresh's candidate set → `fresh_ahead_dispatch`, but increments the ZERO-MARGIN
-  `FRESH_WRONG_CEILING=149` — adjudicate + re-derive with a dated note. `genuine_wrong` must stay 0.
+  target is non-empty, it's structurally ⊆ fresh's candidate set → `fresh_ahead_dispatch`, but increments the count under
+  `FRESH_WRONG_CEILING` (no margin) — adjudicate + re-derive with a dated note. `genuine_wrong` must stay 0.
 
 ## Round-1 review addenda (BINDING — supersedes conflicting text elsewhere)
 
@@ -187,7 +187,7 @@ fixtures + gates.
   a true re-parse duplicate (same param_sig_key) still collapses unmarked; (d) single-publisher-sibling case unchanged
   (the existing `compound_obj_dup_and_overload_subscription...` fixture stays green).
 - [ ] Step 2: run — fail. Step 3: implement (marker set in `dedup_routines_preserving_genuine_overloads` where both
-  survive; the event guard). Step 4: CDO gates — expect byte-identical 151/0.83% (the aliased pairs: verify whether any
+  survive; the event guard). Step 4: CDO gates — expect a byte-identical count and rate (the aliased pairs: verify whether any
   is a dual-publisher — record; `genuine_wrong=0`). Step 5: gates + commit
   `fix(resolve): mark aliased source overloads + guard event-publisher span attribution (Task 1)`.
 
@@ -202,7 +202,7 @@ fixtures + gates.
   fnv1a over length-delimited lowercased param type texts (reuse the `param_sig_key` normalization; the
   `abi_ingest::param_type_fp` primitive). Audit the `#[cfg(test)]` `sig_fp:0` literals that run REAL parsed AL. Step 4:
   CDO gates — dispatch outcomes should be UNCHANGED (aliased pairs were already 2 candidates; now 2 distinct ids —
-  confirm byte-identical 151/0.83% breakdown OR adjudicate any diagnostic-label shifts); semantic goldens must NOT move
+  confirm a byte-identical breakdown OR adjudicate any diagnostic-label shifts); semantic goldens must NOT move
   (site keys don't encode sig_fp — verify); frozen trigger/event digests — the aliased pairs' publisher spans may CORRECT
   (adjudicate as fidelity fixes, document). Step 5: gates + commit
   `feat(resolve): real source sig_fp via shared RoutineNodeId constructor — distinct overload identity (Task 2)`.
@@ -215,12 +215,12 @@ harness invariants.
   outcomes unchanged; the ConditionalResolved/ManualBinding path untouched); completeness mapping (AmbiguousOverload →
   Complete); the export strings; the Histogram field + BOTH histogram copies.
 - [ ] Step 2: run — fail. Step 3: implement. NOTHING emits the new shapes yet: Step 4 = full workspace + CDO
-  byte-identical (151/0.83%, goldens untouched — this task is inert by construction; if anything moves, STOP). Step 5:
+  byte-identical (goldens untouched — this task is inert by construction; if anything moves, STOP). Step 5:
   gates + commit `feat(resolve): AmbiguousDispatch/AmbiguousOverload/AmbiguousResolved taxonomy — inert mechanics (Task 3)`.
 
 ### Task 4: Candidate-carrying `resolve_in_object` + the metric-definition change
 **Files:** `resolver.rs` (the tuple signature + 7 sites + the Interface extend), fixtures, charter/CHANGELOG/ratchets.
-- [ ] **Step 0 (measure first):** partition the 56 by emission site on CDO (resolve_in_object `_` arm vs table-scope
+- [ ] **Step 0 (measure first):** partition the `OverloadAmbiguous` edges by emission site (resolve_in_object `_` arm vs table-scope
   Ambiguous vs interface `matching!=1`) + confirm the fresh_extra hypothesis (what does the frozen golden hold for these
   sites?). The reclassification scope = the same-object `resolve_in_object` population ONLY; document the partition +
   the decision for the others (stay Unknown this plan unless the partition shows a trivially-honest case).
@@ -245,7 +245,7 @@ harness invariants.
 - [ ] Step 2: full re-measure (all gates); adjudication sign-off; ratchets at the floor; CHANGELOG (the arc + the
   metric-definition change restated + DEFERRED: the workspace-tier MemberNotFound w/ the preprocessor fixture prerequisite, arg-type dispatch,
   the remaining Unknown-partition populations); charter memory + MEMORY.md. Commit
-  `docs(resolve): sig_fp identity + AmbiguousResolved complete — real-unknown 0.83%→X% (Task 5)`.
+  `docs(resolve): sig_fp identity + AmbiguousResolved complete — real-unknown before→after (Task 5)`.
 
 ## Roadmap — beyond this plan
 The workspace-tier proven-absent design (starts with the `#if UNDEFINED ... procedure ... #endif` fixture); arg-type

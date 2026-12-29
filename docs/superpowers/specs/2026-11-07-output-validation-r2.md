@@ -7,8 +7,8 @@ revisions 1 and 2 "with changes"). No code lands with this file.
 "Current / New / Files / Tests" shape, the word table r1 §8.1 (owner-approved; reused here, and
 every new word is marked **new word**), the JSON migration rule r1 §8.3, and the test rules of
 r1 §12.1 (one discrimination proof per correctness guard; none for wording or size).
-**Input:** the 40 round-2 calls (c01–c30 repeated, n01–n10 new) on the CDO baseline
-(`bc3ccb18`); the fact checks; two independent reviews against one rubric (Fable, astra). All
+**Input:** the 40 round-2 calls (c01–c30 repeated, n01–n10 new) on the CDO baseline;
+the fact checks; two independent reviews against one rubric (Fable, astra). All
 under `target/tmp/output-validation/round2/` (local, not committed): `review/review-bundle.md`,
 `bundle.md`, `factcheck/*.md`, `review/review-{fable,astra}.md`, `review/rubric.md`.
 **Reviews of this spec:** revision 1, `review/spec-r2-review-{fable,astra}.md`; revision 2,
@@ -17,6 +17,7 @@ under `target/tmp/output-validation/round2/` (local, not committed): `review/rev
 **Register:** every finding of both output reviews, merged, is in Appendix A (G1–G62; G59–G62
 added in revision 2). Round-1 findings a reviewer marked not resolved or partly resolved are
 reopened in Appendix B.
+**Samples:** names and numbers in the samples are invented.
 
 Words used here are r1's (hub, tier, relation, boilerplate, envelope). Also:
 - **population**: one group of ancestors that share a relation and a tier (for example
@@ -90,7 +91,7 @@ today" names what was checked).
 | astra (G11 order and dedup) | §3.5: deterministic order, one test serving several routines counted once, totals and fallback about the full selection |
 | astra (G13/G42 suppression and sites) | §3.7: `coverage incomplete` is dropped only when each of its reasons is a listed blocker; §4.5 G42: a blocker without a site keeps its kind with `site: null`; nothing tells a script to skip it |
 | astra (G24 computed population) | §4.1: the count is computed from G3's direct callers that the callers' context analyzed |
-| astra (G33 estimate) | §4.4, §6: one candidate overall by default (the measured ~3.4 KB option), counts by context kept |
+| astra (G33 estimate) | §4.4, §6: one candidate overall by default (the measured option), counts by context kept |
 | astra (§1: c08 gate before W1; `usage-error`) | §1: both added |
 | astra (register the new words) | §5: `relation not recorded`, `relation not established` |
 
@@ -107,13 +108,13 @@ today" names what was checked).
 ### R2.4 W2 as built: cost result and departures (for review before landing)
 
 **Cost, measured** (release-fast, the up walk alone on CDO, median of 3; before is the commit
-that only adds the cost fields, after is the W2 binary):
+that only adds the cost fields, after is the W2 binary; each cell is after against before):
 
 | Call | States | Walk time | Scratch | Visitor | Peak RSS |
 |---|---|---|---|---|---|
-| c12 | 70,466 → 137,937 (1.96×) | 52.0 → 134.4 ms (2.59×) | 1.13 → 2.12 MB | 1.33 → 3.17 MB | 2.48 → 2.48 GB |
-| c20 | 38,772 → 100,992 (2.60×) | 33.2 → 108.7 ms (3.27×) | 0.87 → 2.07 MB | 1.33 → 3.17 MB | 2.44 → 2.48 GB |
-| n09 | 38,757 → 100,977 (2.61×) | 30.8 → 107.9 ms (3.51×) | 0.87 → 2.07 MB | 1.33 → 3.17 MB | 2.46 → 2.46 GB |
+| c12 | 1.96× | 2.59× | 1.88× | 2.38× | 1.00× |
+| c20 | 2.60× | 3.27× | 2.38× | 2.38× | 1.02× |
+| n09 | 2.61× | 3.51× | 2.38× | 2.38× | 1.00× |
 
 The states target (≤ 2×) holds on c12 only; the time target (≤ 1.5×) is missed on all three.
 Two per-step costs were already removed (an allocation per step and a name scan). By §2.1, W2
@@ -121,8 +122,8 @@ stops here.
 
 **Proposal (to decide):**
 - **(A, recommended) Accept the measured cost; pruning stays a later item.** The up walk is
-  under 0.14 s on calls of about 10 s (≈1.3%); peak RSS does not move; scratch plus visitor
-  stay under 6 MB. The relative targets were a guard against state explosion. The states grow
+  about 0.01× of the whole call; peak RSS does not move; scratch plus visitor
+  stay small. The relative targets were a guard against state explosion. The states grow
   2–2.6×, which is bounded by the 8 `ext` values and is far from explosion. The pruning design,
   with its dominance proof, becomes a register item. It is built only if a later measurement
   shows the walk matters (for example, a multi-routine impact over a hub).
@@ -144,34 +145,31 @@ stops here.
    population is empty.
 5. **n09's "raised by … Customer deletes at <k> sites" clause is not built.** The existing
    `raised by:` line stays, now tagged `[tier, code]`. The §2.2 expectation was wrong on the
-   source: the subscriber exits when `RunTrigger` is false. Within 2 hops of the publisher there
-   is no routine, only the Customer pages, which delete by navigation. Code: 1 ancestor (the
-   publisher). UI navigation: 25% of the program's entries.
-6. **c12 is not program-wide.** UI navigation reaches 25% of the program's entries. That is below the 50% threshold, so neither `program-wide` nor `broad reach` fires
-   on these calls. The thresholds stay as written.
+   source: a page that deletes a record by navigation is no delete site in code.
+6. **c12 is not program-wide.** UI navigation stays under the threshold, so neither `program-wide` nor
+   `broad reach` fires on these calls. The thresholds stay as written.
 
-A check on real output: in every walk the population totals add up to the old ancestor total
-(c12: none + 65 % + 9 % + 25 %).
+A check on real output: in every walk the population totals add up to the old ancestor total.
 
 #### R2.4 review result (2026-11-07): both reviewers "accept with changes", option A
 
 **Cost: A.** Pruning is not a landing condition. Corrections to the reasoning above:
-- The walks alone take 108–134 ms. The whole up part, with summaries and captions (`walkMs`),
-  rises from 49–70 ms to 199–210 ms. Both numbers stay visible.
+- The times above are the walks alone. The whole up part, with summaries and captions (`walkMs`),
+  is longer and rises too. Both numbers stay visible.
 - Time grows faster than states (c20 3.27× against 2.60×; n09 3.51× against 2.61×): the work per
   state rose 25–35% (`site_bits`, `Population::of`, `canon.add`). Noted; no fix.
-- Peak RSS is roughly stable, not unchanged (c20 +40 MiB).
+- Peak RSS is roughly stable, not unchanged (c20 1.02×).
 - **The relative targets are replaced by an absolute bar:** the up part (`walkMs`) at most
   250 ms per changed routine on CDO c12, release-fast.
 - **Register item, pruning (with its dominance proof):** triggered by a measured impact on many
   changed routines (or over a hub) whose up part exceeds 5% of the call. A multi-root
   performance check is part of that item. The state budget and partial-result guards stay.
 
-**Departure 5, reworded reason:** the RunTrigger guard is real (in the data delete codeunit),
-but it is not why there are no delete sites. Fable scanned the Base Application (8,073 files)
+**Departure 5, reworded reason:** a guard in the subscriber
+is not why there are no delete sites. Fable scanned the Base Application (8,073 files)
 and Business Foundation: no typed `Customer` `Delete`/`DeleteAll` site and no `Rec.Delete` in a
 Customer-sourced object. In the analyzed production program the only Customer deletes are page
-deletions (UI navigation). The CDO test app does delete Customers (`Delete(true)`), which is
+deletions (UI navigation). A test app may delete Customers in code, which is
 landing change 3.
 
 **Landing changes (both reviewers' required items):**
@@ -243,7 +241,7 @@ checks each on the call that raised it.
 | Branch | What it fixes | Calls | Register |
 |---|---|---|---|
 | `fix/r2-temp-events` | paths through a temporary record's table event into a subscriber that exits on `IsTemporary`; c02's RecordRef "hub" that is a fixed table (`UpgradeBaseApp.Codeunit.al:2100`) | c12, c20, n09, n10, c02 | fact checks |
-| `fix/r2-counts` | first-codeunit-OnRun witness from the merged bucket; c20's "run first … codeunits 69000 — a superset … for the <n> tests"; c11's "1 dependency routine entered" beside three; n09's "raised by <n>" (publishers among ancestors, not raisers); n09's `analysis complete` against explain's `partial`; n07's "dependency code: none reached" beside dependency calls; n08's `rootsRequested: 0`; the ambiguous `outcome` (c26, n08); c06's caller-rule check depth; c08's `analysis: complete` against family blockers | c06, c08, c11, c12, c20, c26, n07, n08, n09 | G5, G6 |
+| `fix/r2-counts` | first-codeunit-OnRun witness from the merged bucket; c20's "run first … codeunits 50110 — a superset … for the <n> tests"; c11's "1 dependency routine entered" beside three; n09's "raised by <n>" (publishers among ancestors, not raisers); n09's `analysis complete` against explain's `partial`; n07's "dependency code: none reached" beside dependency calls; n08's `rootsRequested: 0`; the ambiguous `outcome` (c26, n08); c06's caller-rule check depth; c08's `analysis: complete` against family blockers | c06, c08, c11, c12, c20, c26, n07, n08, n09 | G5, G6 |
 | `fix/r2-inventory` | named return values not inventoried (c30); Temp Blob streams counted as FILE (c25, n10) | c25, c30, n10 | fact checks |
 | r1 §10 (engine, deferred) | deep reads and locks in query effects; declaration-level field consumers for a rename; callers' held locks and lock order | c08, c11, c22, n10 | G46, G47, G48 |
 
@@ -269,7 +267,7 @@ What this spec needs from them:
 reached by code callers: no — no code caller found in the analyzed graph (every candidate decided)
 reached beyond it: <n> ancestors — by tier: local 0, via-dependency <n>, via-hub <n>
   entries among them, by kind (counted per legacy bucket: …): page actions <n> (via-hub <n>), codeunit OnRun <n> (via-hub <n>), …
-  first page action: [local] PageExtension CDOSalesInvoiceExt.action(CDOOpenEMail)::OnAction (0 hops)
+  first page action: [local] PageExtension LetterInvoiceExt.action(OpenLetter)::OnAction (0 hops)
 external: apps outside the program may call routines of its cone (by reason, routines): friend <n>, public <n>
 ```
 The defect (astra's statement): **the tier words are right as tiers.** What is missing is the
@@ -411,7 +409,7 @@ measured.
   (`best`), and keeps per class at most the witnesses it keeps today. States themselves (the
   level queues) grow with the classes actually reached, bounded by the state-count target.
 - **Targets**, on `release-fast`, before and after, on c12, c20 and n09: up-walk states
-  (`Up.states`) at most 2×; up-walk phase time at most 1.5× (the phase alone: c12's 10.2 s call
+  (`Up.states`) at most 2×; up-walk phase time at most 1.5× (the phase alone: c12's call
   is mostly effects); peak scratch plus visitor memory measured and reported against the
   figures above.
 - If the targets are missed after (a), W2 stops and a pruning design (with its dominance proof
@@ -421,7 +419,7 @@ measured.
 
 c12 (`<…>` are computed; the witness line is illustrative):
 ```
-calls: Codeunit "CDO Document E-Mail Management"::SalesInvHeaderOpenEMail (:51)
+calls: Codeunit "Letter Document Mgt."::OpenInvoiceLetter (:21)
 the changed routine is a page action (an entry itself)
 reached by code: none — no code path reaches it in the analyzed graph (every candidate decided)
 reached by UI navigation: <a> ancestors — via-dependency <a1>, local <a2>; program-wide: <p>% of the program's entries (<n> of <N>); counts by kind folded (detail: true prints them)
@@ -534,14 +532,14 @@ block), `src/engine/impact/cache.rs`.
 **Current:**
 ```
 answer: run first (app "<test app>"): codeunits <id>|<id>|… — a superset: whole codeunits, for the <n> selected test procedures on a local path; then the whole suite (…)
-  Codeunit <id> <test codeunit>: <n> tests; first [local] <h> hops (…; via Page "CDO E-Mail Template Card" → Page "CDO E-MailTemplateMergeFields" → Table "CDO E-Mail Template MergeField"."Get Field From"::OnValidate); this witness requires UI navigation; invocation of the action is not established
+  Codeunit <id> Letter Variant UI Tests: <n> tests; first [local] <h> hops (…; via Page "Letter Template Card" → Page "Letter Variant Lines" → Table "Letter Variant Line"."Text Source"::OnValidate); this witness requires UI navigation; invocation of the action is not established
 ```
 
 **New:**
 ```
 answer: no modeled code-call witness in the selected scope; <n> tests reach this trigger by UI navigation only (each opens a page on the field's table; whether the page shows or edits the field is not established) — candidates: codeunits <id>|<id>|… (a superset: whole codeunits); then the whole suite (selection incomplete: unresolved-test-calls)
 tests on a local path: <n> tests in <n> codeunits — by relation: code none, UI navigation <n>
-  Codeunit <id> <test codeunit>: <n> tests; first [local, UI navigation] <h> hops (…)
+  Codeunit <id> Letter Variant UI Tests: <n> tests; first [local, UI navigation] <h> hops (…)
 ```
 Rules:
 - The headline states the split by relation whenever any selected test is navigation-only. When
@@ -570,15 +568,15 @@ navigation]` (break: drop the relation from the headline). One proof.
 **Raised by** Fable (B3, misleading, low); fact check c01-c10 #1, n01-n10 #9. Calls c06, n10.
 
 **Current** c06: `callers: <n>, reached from <n> page actions`, while the same card's
-caller-rule line counts more than three times as many (`checked by <n> callers … <n> analyzed callers`). Explain moves a direct
+caller-rule line counts many more (`checked by <n> callers … <n> analyzed callers`). Explain moves a direct
 `OnAction` caller out of the callers (`is_action_trigger`, `explain.rs`) into `reached_from`,
 which holds every page action whose trigger reaches the routine over resolved calls, directly or
-not. n10: `callers:` shows fewer than half of the graph's direct callers.
+not. n10: `callers:` shows only some of the graph's direct callers.
 
 **New:**
 ```
 callers and tests: callers: <n> direct (<n> routines and page triggers, <n> page actions); <n> page actions reach it in all; tests: …
-callers: <n> direct — <n> routines and page triggers: Page "CDO Vendor Remittance Advice"::HasRecipients, …; <n> page actions in <n> objects (detail: true lists them); <n> page actions reach it in all (directly or through callers)
+callers: <n> direct — <n> routines and page triggers: Page "Vendor Letters"::HasReceivers, …; <n> page actions in <n> objects (detail: true lists them); <n> page actions reach it in all (directly or through callers)
 ```
 n10: `callers: <n> direct (<n> table-extension procedures, <n> page actions); <n> page actions reach it in all`.
 Rules: "callers" is one set on every line of a card: the direct callers, the caller-rule line's
@@ -594,12 +592,12 @@ exclude action triggers again).
 
 **Raised by** Fable (B4, misleading, low) and astra (n07, missing). Calls n07, c10, c05.
 
-**Current** n07: `callers: none` on `Table "CDO Template Line Report"."Background FP PDF File
+**Current** n07: `callers: none` on `Table "Letter Template Report"."Background File
 Name"::OnValidate`.
 
 **New** (on a trigger, `callers:` becomes `run by:`, **new word**):
 ```
-run by: Validate calls on the field: none observed (searched: <n> workspace bodies, <n> dependency bodies; not searched: dynamic field numbers); potential UI surfaces: <n> pages on table "CDO Template Line Report" (Page "…", Page "…"; whether a page shows or edits this field is not established); an assignment to the field does not run it
+run by: Validate calls on the field: none observed (searched: <n> workspace bodies, <n> dependency bodies; not searched: dynamic field numbers); potential UI surfaces: <n> pages on table "Letter Template Report" (Page "…", Page "…"; whether a page shows or edits this field is not established); an assignment to the field does not run it
 ```
 
 | Trigger | Code that runs it | What a user may do | Milestone |
@@ -630,7 +628,7 @@ again). One proof; W3 adds one for a table trigger reached by a record operation
 **Both.** Reopens r1 F56, F75. **Current:** `effects: may write <n> table (<n> owned by this app, 0 by
 dependencies)`. **New** (explain's formatter, r1 §9.1, reused; conditionality kept):
 ```
-effects: may write <setup table> (Modify at <file>:<line>; the routine assigns "Azure Blob Folder", "Azure Blob Container Name", "Azure Blob Private Endpoint URL"); errors <n>
+effects: may write <setup table> (Modify at <file>:<line>; the routine assigns "Storage Folder", "Storage Container", "Storage Address"); errors <n>
   target company: not established by this analysis (ChangeCompany at <file>:<line>)
 ```
 n09 names its tables the same way. **Files:** `impact/render.rs` reads explain's
@@ -663,14 +661,14 @@ record writes and the Validate is not counted there (break: sort key-relevant fi
 engines), so `testStatus: "not loaded"` is true but leaves the agent stuck. **New:** the
 summary's `testScope` and the result index carry `next: {"tool": "alsem_tests", "arguments":
 {"files": ["src/MyFolder/MyMailManagement.Codeunit.al"]}}`; human digest
-prints `tests: not analyzed here (test app "Continia Document Output 365 - Test" is not loaded in
+prints `tests: not analyzed here (test app "Letters - Test" is not loaded in
 this engine) — alsem_tests {"files": […]} selects them`. The selection stays the tests tool's
 (r1 §9.5); astra accepts the handoff. **Files:** `l5/digest_cli.rs`, `result_index.rs`.
 
 ### 3.4 G10: digest summary rows fit, and keep what a decision needs (c25)
 
-**Both.** Reopens r1 F42. **Current:** 30 % of the rows fit (`summaryTruncated: rowsListed <n>`):
-the `SendMail` answers are ~400 characters each; `"shared": {}` is empty although the overloads
+**Both.** Reopens r1 F42. **Current:** only some of the rows fit (`summaryTruncated: rowsListed <n>`):
+the `SendLetter` answers are long; `"shared": {}` is empty although the overloads
 share most facts. **New:**
 - A row carries `selector`, `analysis`, `testStatus`, `tableAnswers` and a short `answer`;
   `signature` and `stableId` move to the index row the summary row names (compact reference).
@@ -694,7 +692,7 @@ Fable. **Current:** `maxTests: 10` returns ten tests that all reach one of the c
 `runFirst` takes, in changed-routine order (the `changed[]` order), each routine's nearest test
 (code relation before navigation, then tier, hops, test display); a test already taken for an
 earlier routine is skipped, so it counts once; then the remaining slots fill by the global rank.
-`runFirstLine` describes the returned tests: `codeunits 68874|68914|68929 — for the 10 returned
+`runFirstLine` describes the returned tests: `codeunits 50110|50120|50130 — for the 10 returned
 tests (<n> selected in all)`; totals, `selectionComplete` and the fallback stay about the full
 selection. **Files:** `test_select/render.rs`. **Tests:** two changed routines, a cap of 2: one
 test per routine; one test nearest to both counts once (break: rank globally). One proof.
@@ -711,7 +709,7 @@ surface contract test (c21's shape carries `summary`).
 
 **Both.** Reopens r1 F42 (c15 part). **Current** c15: `"firstBlocker": {"detail": "coverage
 status: partial", "kind": "coverage-incomplete"}` while `blockedBy[1]` is the real site
-(a call chain in a dependency's license codeunit). c19: `blocked by:
+(a call chain in a dependency). c19: `blocked by:
 interface dispatch (open world) <n>, coverage incomplete 1`.
 **New:**
 - `coverage incomplete` is dropped from the blocker list and count **only when each of its
@@ -719,8 +717,8 @@ interface dispatch (open world) <n>, coverage incomplete 1`.
   stays a blocker.
 - `firstBlocker` is the first blocker with a site; when no blocker has one, the first blocker as
   it is (`site: null`).
-- When 3 tables or fewer are observed written, the row names them: `"observedWrites": ["CDO E-Mail
-  Log", "CDO Log Attachment"]`.
+- When 3 tables or fewer are observed written, the row names them: `"observedWrites": ["Letter
+  Log", "Letter Archive Attachment"]`.
 **Files:** `l5/digest_cli.rs`, `l5/prove.rs`. **Tests:** one open-world dispatch: `firstBlocker`
 has its site and the count is 1; a coverage gap with an unlisted reason stays a blocker (break:
 drop the meta-entry always). One proof.
@@ -739,8 +737,8 @@ invariant: a body limit clause implies a non-empty `limits:` (break: hard-code `
 
 ### 3.9 G15: impact prints the routine's direct callees (c12)
 
-Fable. Reopens r1 F55 for impact. **New:** `calls: Codeunit "CDO Document E-Mail
-Management"::SalesInvHeaderOpenEMail (:51)` from explain's `calls_line`. Lands in W1 with G1.
+Fable. Reopens r1 F55 for impact. **New:** `calls: Codeunit "Letter Document
+Mgt."::OpenInvoiceLetter (:21)` from explain's `calls_line`. Lands in W1 with G1.
 
 ### 3.10 Smaller missing items
 
@@ -749,12 +747,12 @@ Management"::SalesInvHeaderOpenEMail (:51)` from explain's `calls_line`. Lands i
 | G16 | n01 | `answer: yes`; the one pathed witness is a dependency activation-wizard commit | `answer: yes — COMMIT at <file>:<line> (condition not resolved), and <n> more`; workspace sites listed before dependency ones; a conditional first witness prints its condition (both) |
 | G17 | n04 | `[ERROR_IMPLICIT] at …:50` | `Get (implicit error) at …:50 (in a loop)`, c27's form; the routine's own declaration, when it is one: `declared TryFunction; interception depends on how the caller invokes it` (an error still propagates when the caller ignores the Boolean result; nothing is printed when it is not a TryFunction); `whether a caller traps it: alsem_prove {"routine": …, "question": "callers-intercept-errors"}` (both). The rollback claim is declined (G57) |
 | G18 | c07 | `then the whole suite` | `then the whole suite: app "<test app>", <n> tests`; `tier: "dependency" gives the <n> tests' codeunit filter` (both) |
-| G19 | c04, c23 | c04 (`showSource: true`) ends after the header; c23 lacks the trigger's location and route | c04: `defined at …` and the excerpt of the root's first statements; c23: `defined at …:<l>` and `route: OnValidate → SetMergePDF → Modify (:467)` (astra; reopens r1 F48) |
+| G19 | c04, c23 | c04 (`showSource: true`) ends after the header; c23 lacks the trigger's location and route | c04: `defined at …` and the excerpt of the root's first statements; c23: `defined at …:<l>` and `route: OnValidate → SetMergeLetters → Modify (:<l>)` (astra; reopens r1 F48) |
 | G20 | c02 | blockers by count; the unrecognized guard is mid-text | the blockers that carry an action print first (r1 §7.5): `to narrow it: the guard at <file>:<line> is not recognized; a roots.config.json would name the background targets` (both) |
 | G21 | c18 | `table: not resolved (RecordRef)` | `table: not resolved (RecordRef RecRef: opened from a variable)`, r1 §8.1's target-resolution words (astra) |
 | G22 | c30 | key-relevant uses without the key | `keys: PK "Code"; …` before the key-relevant line; `not searched: key and ordering uses in declarations (page SourceTableView, report DataItemTableView)` (astra) |
-| G23 | c10 | the field answer, then a whole OnValidate card; `at …:97: no rule`; `(kinds: RecordRef.Field by number, TransferFields copies): <n>`; `alsem_query_touches with table and field` | the field card only, with `field 60 declared at <file>:<line>`; the trigger as a follow-up call; per-kind counts (`RecordRef.Field by number <n>, TransferFields copies 0`); `no rule` replaced by what was checked, or dropped (the implementer finds what it reports); complete calls for both follow-ups (both) |
-| G60 | n07 | `tests: … not analyzed in this call — alsem_tests selects them` | the complete call: `alsem_tests {"routines": ["Table \"CDO Template Line Report\".\"Background FP PDF File Name\"::OnValidate"]}` (astra) |
+| G23 | c10 | the field answer, then a whole OnValidate card; `at …:<l>: no rule`; `(kinds: RecordRef.Field by number, TransferFields copies): <n>`; `alsem_query_touches with table and field` | the field card only, with `field <n> declared at <file>:<line>`; the trigger as a follow-up call; per-kind counts (`RecordRef.Field by number <n>, TransferFields copies 0`); `no rule` replaced by what was checked, or dropped (the implementer finds what it reports); complete calls for both follow-ups (both) |
+| G60 | n07 | `tests: … not analyzed in this call — alsem_tests selects them` | the complete call: `alsem_tests {"routines": ["Table \"Letter Template Report\".\"Background File Name\"::OnValidate"]}` (astra) |
 | G62 | n05 | the zero-operation answer does not say its scope | the scope clause says `record operations only; not page-context restrictions or non-record effects` (astra) |
 
 ---
@@ -771,8 +769,8 @@ callers' context analyzed (`pending writes: none found among <k> analyzed direct
 because <m> routines other apps may call`); `locks held by callers: not analyzed (no lock
 facts)`; the `callers:` line (G3); then the effects as summary lines only (`detail: true` for the
 writes). Caption and "most actions" lines move behind `detail: true`. The pending-write witness
-names its operation and table: `Modify on "CDO E-Mail Template Header" at <file:line> in
-DocOutput.GetRecipientsDescription, before the call at …:264`. Target: n10 from 40 KB to ~5 KB.
+names its operation and table: `Modify on "Letter Template Header" at <file:line> in
+LetterMgt.GetReceiversText, before the call at …:<line>`. Target: n10 at the size these cuts give.
 
 ### 4.2 G25: one copy of each line
 
@@ -786,9 +784,9 @@ every list in full`.
 
 | id | Calls | Change |
 |---|---|---|
-| G26 | c05 | the action's snippet prints once; `reached from page action <itself>` becomes `entry point: this action (no code caller)`; an excerpt says which line it shows (`first statement at :183`), since `defined at :178` was followed by lines 183–187 (fact check c05 #5) (both) |
+| G26 | c05 | the action's snippet prints once; `reached from page action <itself>` becomes `entry point: this action (no code caller)`; an excerpt says which line it shows (`first statement at :<l>`), since `defined at :<l>` was followed by later lines (fact check c05 #5) (both) |
 | G27 | all human | the header's `scope:` keeps the clause that differs per tool; the dependency-write clause prints only when the cone enters dependency code (c04) (both) |
-| G28 | c07, c21, c28, n02 | `test scope:` and the symbols paragraph become one clause: `selection incomplete: <n> unresolved test calls (7 test-library apps missing; format: "json" lists them and the fix)` (both). Once per session is declined (G58) |
+| G28 | c07, c21, c28, n02 | `test scope:` and the symbols paragraph become one clause: `selection incomplete: <n> unresolved test calls (<n> test-library apps missing; format: "json" lists them and the fix)` (both). Once per session is declined (G58) |
 | G29 | c11, c23 | the `answer:` line splits into `writes:`, `reads:`, `locks:` lines; c11's operation rows print before the deep-write summary (both) |
 | G30 | c13 | `not computed here: events, capabilities and permissions` stays; `(the CLI's diff command gives them; it is not available over MCP)` goes; the hunk list folds to `<n> files (detail: true)` (both) |
 | G31 | c19, n01 | `top callees not resolved` prints only when it adds to the blocker list; c19 lists all blocking calls instead of `+1`; interface calls count as `interface dispatch (open world)`, not "not resolved" (fact check n01 #3) (both) |
@@ -797,12 +795,12 @@ every list in full`.
 
 | id | Call | Change |
 |---|---|---|
-| G32 | c28, n02 | tests human paths use prove's shared segments (`path_segments.rs`): c28's five paths share their last five hops; n02's share the navigation tail; a `by tier:` totals line first (both) |
-| G33 | c02 | **one candidate overall** by default (counts by context stay; `detail: true` gives one per context); repeated member and file elided on consecutive hops; one `stopped:` line (~3.4 KB, the implementer's measured option) |
-| G34 | c08 | tables for table id/name and `origin.file`; `qualifiedDisplay` derived; per-table summary rows folded (~480 KB); `summary.writes.byTable` complete when 20 tables or fewer (c08 has fewer); `selector` stays on every row. Pretty JSON stays the default. Schema: §4.6 |
-| G35 | c25 | hops as arrays; compact form as the digest file default (~290 KB), with `rowDetail: compact` in the envelope and `compact: false` still available; path prefixes shared only if the segment work gives them. Schema: §4.6 |
-| G36 | c17 | each object's callers grouped by hop distance (~58 KB); the few callers whose first touch is not the shared one say so in one line; "the three are disjoint" names the three populations |
-| G37 | c20 | the whole-change block prints counts only; the hubs line once; nearest entry per population per routine (~4.3 KB, before G7 adds the table names) |
+| G32 | c28, n02 | tests human paths use prove's shared segments (`path_segments.rs`): c28's paths share their last hops; n02's share the navigation tail; a `by tier:` totals line first (both) |
+| G33 | c02 | **one candidate overall** by default (counts by context stay; `detail: true` gives one per context); repeated member and file elided on consecutive hops; one `stopped:` line (the implementer's measured option) |
+| G34 | c08 | tables for table id/name and `origin.file`; `qualifiedDisplay` derived; per-table summary rows folded; `summary.writes.byTable` complete when 20 tables or fewer; `selector` stays on every row. Pretty JSON stays the default. Schema: §4.6 |
+| G35 | c25 | hops as arrays; compact form as the digest file default, with `rowDetail: compact` in the envelope and `compact: false` still available; path prefixes shared only if the segment work gives them. Schema: §4.6 |
+| G36 | c17 | each object's callers grouped by hop distance (inside the 60 KB target); the few callers whose first touch is not the shared one say so in one line; "the three are disjoint" names the three populations |
+| G37 | c20 | the whole-change block prints counts only; the hubs line once; nearest entry per population per routine (before G7 adds the table names) |
 | G38 | n05 (c08, n08) | JSON gains `dependencyCount` and `dependencyClosure` (additive); the full `dependencies.apps` list leaves only in each schema's next major (§4.6); `families` keeps its structured fields and drops the four constant sentences into the schema doc (both) |
 
 ### 4.5 Consistency
@@ -811,23 +809,23 @@ every list in full`.
 facts use **new words**: `field assignment` and `validation`. c10: `answer: the field is assigned
 or validated by <n> routine` and `confirmed field writers (assignment or validation): <n>`; the
 record-level summary keeps `writes:`. An operation prints its own verb: c25's `may modify …
-(Delete at :141)` becomes `may delete …`; mixed kinds `may change`. G8 applies the same split.
+(Delete at :<l>)` becomes `may delete …`; mixed kinds `may change`. G8 applies the same split.
 
 **G40: not-found and ambiguous answers** (both; reopens r1 F8). One failure sentence (not three:
 c03, c26, n06); no assumptions or scope clause on a lookup miss; nearest names ranked by edit
-distance (n06's `SendEMailAction` first); a complete call (`alsem_explain {"routines": [<both
-selectors>]}`) with the distinguishing parameter named (c26: `differs in: a trailing Boolean`);
+distance (n06's `SendLetterAction` first); a complete call (`alsem_explain {"routines": [<both
+selectors>]}`) with the distinguishing parameter named (c26: `differs in: <parameter>`);
 n08 prints one candidate array (selector, signature, stable id, `defined at`), ordered by line,
-and no effect metadata (11 KB to ~2 KB). Ambiguity never picks a routine (G52).
+and no effect metadata (target ~2 KB). Ambiguity never picks a routine (G52).
 
 **G41: names residue** (both; fact checks). Every object name in renderer-owned text and JSON
 display fields goes through r1 §2.1's formatter. Instances: by-object lists (c18, c30, n03, n10
 `most actions`, `by publisher`); detail strings (c15 and c25 `detail.boundary`, c25
-`uncovered[].objectDisplay`, n01 `beyond Codeunit CSC Core::…`); JSON `objectDisplay` (c16, c18,
-n05); c15's `changed.routines` echo and n08's `candidates`; c22's header (`of CDO Queue Entry`);
-c27's prove header; c05's `calls:` line (`Object::Routine`); c06's `Table 6175283 (app
-f4b69b55-…)` becomes `Table "CDO E-Mail Template Header"`; n09's `first page action: Page "CDO
-Unhandled"` names the action that opens it; `selector` on every routine row (c08's `routines`
+`uncovered[].objectDisplay`, n01 `beyond Codeunit Usage Log::…`); JSON `objectDisplay` (c16, c18,
+n05); c15's `changed.routines` echo and n08's `candidates`; c22's header (`of Letter Queue Entry`);
+c27's prove header; c05's `calls:` line (`Object::Routine`); c06's `Table 50102 (app
+<guid>)` becomes `Table "Letter Template Header"`; n09's `first page action: Page "Open
+Letters"` names the action that opens it; `selector` on every routine row (c08's `routines`
 table, c21's rows). What the caller asked for stays as given in its own field; the canonical
 display is a separate field (astra 6). JSON locations: §4.6. Single-word names stay unquoted
 (G55).
@@ -846,8 +844,8 @@ it as skippable (astra).
 ["generatedAt"]` beside it (additive).
 
 **G45: a location says its role** (astra; fact check c21-c30 #5; reopens r1 F78). c29's
-`Page "CDO Customer Card"::OnOpenPage (…:345)` cites the call line, c30's transitive list the
-definition line. Each prints its role: `(called at :345)`, `(defined at :243)`.
+`Page "Customer Letters"::OnOpenPage (…:34)` cites the call line, c30's transitive list the
+definition line. Each prints its role: `(called at :34)`, `(defined at :21)`.
 
 ### 4.6 Schema migrations (astra 6)
 
@@ -878,10 +876,10 @@ Query 5.0.0 and digest 5.0.0 are the only breaks; each ships with its consumer n
 
 | Item | Fable | astra | Decision |
 |---|---|---|---|
-| c08 729 KB (target 200 KB) | take the four options (~480 KB); no compact default; accept missing 200 KB | ~480 KB acceptable as an explicit revised budget after normalization, not as meeting 200 KB | **Owner:** the 200 KB target is dropped; the size check is pinned at about 480 KB after G34's cuts. Pretty JSON stays the default |
-| c25 643 KB (target 300 KB) | arrays plus compact file default (~290 KB), if `rowDetail: compact` is stated and `compact: false` stays | compact acceptable only with an adequate readable index | **Owner:** compact is allowed as the default for digest files (~290 KB); a readable index and a pretty option remain. This changes r1 §7.3. astra's must-change 7 applies: the index keeps conditional persistence, uncertainty, table verdicts and test status (G10) |
-| c02 6.7 KB (target 3 KB) | take all three options | the same; one candidate overall | **Owner:** the target moves to the measured size after the cuts: 3.5 KB (G33) |
-| c20 7.0 KB (target 4 KB) | take all three; add table names | counts only, hubs once; ~4.3 KB acceptable with the table evidence | **Owner:** the target moves to the measured value after the cuts, about 4.6 KB (G37 + G7) |
+| c08 size (target 200 KB) | take the four options; no compact default; accept missing 200 KB | the size after them acceptable as an explicit revised budget after normalization, not as meeting 200 KB | **Owner:** the 200 KB target is dropped; the size check is pinned at the size after G34's cuts. Pretty JSON stays the default |
+| c25 size (target 300 KB) | arrays plus compact file default, if `rowDetail: compact` is stated and `compact: false` stays | compact acceptable only with an adequate readable index | **Owner:** compact is allowed as the default for digest files; a readable index and a pretty option remain. This changes r1 §7.3. astra's must-change 7 applies: the index keeps conditional persistence, uncertainty, table verdicts and test status (G10) |
+| c02 size (target 3 KB) | take all three options | the same; one candidate overall | **Owner:** the target moves to 3.5 KB, after the cuts (G33) |
+| c20 size (target 4 KB) | take all three; add table names | counts only, hubs once; over the target is acceptable with the table evidence | **Owner:** the target moves to the size after the cuts (G37 + G7) |
 | new words | — | — | **Owner:** approved once both spec reviewers accept them; no second owner sign-off |
 
 The new words: `program-wide` (with its percentage), `run by:`, `potential UI surfaces`, `field
@@ -895,7 +893,7 @@ tool that mixes relations (tests, impact) prints both axes on every item.
 
 | Item | Fable | astra | Decision |
 |---|---|---|---|
-| c17 73 KB (target 60 KB) | take hop grouping (~58 KB) | acceptable as is; grouping optional | **G36**: meets the target, loses no identity |
+| c17 size (target 60 KB) | take hop grouping | acceptable as is; grouping optional | **G36**: meets the target, loses no identity |
 | impact: no relation split, no configuration tier | not acceptable | not acceptable | **G1**: interim in W1, engine in W2 |
 | entry counts per legacy bucket | acceptable; moot after G1 | acceptable as interim; prefer distinct | W1 counts distinct nodes; **canonical kinds in W2** |
 | `outcome` from the answer text | acceptable if pinned per value | not acceptable | **structured, on `fix/r2-counts`**, a test per value |
@@ -928,7 +926,7 @@ tool that mixes relations (tests, impact) prints both axes on every item.
 |---|---|---|---|
 | Bracket form | `[<tier>, <relation>]`, with "a bare `[<tier>]` means a code path" | do not redefine `[local]` to mean code | **astra's rule, Fable's form** (§5): redefining a tier word would make every existing `[local]` claim a relation it never measured. Tools that mix relations print both axes; code-only tools say so once in their scope. Fable's need (an agent can tell code from navigation on any line) is met |
 | `external:` in W1 | restrict to the code population | suppress until the code population exists | **astra**: in W1 there is no code population, so "restricted to it" means not printed. JSON keeps it with its population named |
-| c02 default (G33) | one candidate per context | one candidate overall | **astra**: it is the implementer's measured ~3.4 KB option behind the owner's 3.5 KB target; per context is behind `detail: true`, and the counts by context stay on the default line |
+| c02 default (G33) | one candidate per context | one candidate overall | **astra**: it is the implementer's measured option behind the owner's 3.5 KB target; per context is behind `detail: true`, and the counts by context stay on the default line |
 | `TestHandler` class | decide; would say code | not code-call, so classify explicitly | **code** (Fable's reason: the test's code opened the page); the table says so, and it only occurs in test universes |
 | Rule edges (`declaredRunnable`) | not followed is defensible | an "excluded rule" class | **followed, as candidates** (relation not established): not following would drop reach with no evidence of absence; labelling them keeps the population honest. Revision 3: only the `TestPage` declaration rule is a candidate; the typed-receiver builtin rule is code; the known-false plain declarations stay excluded (§2.1 step 1) |
 | Cost fallback (b) | conditional fallback | needs a dominance proof first | **cut from W2** (§R2.3): a separate reviewed design if (a) misses the targets |
@@ -948,7 +946,7 @@ round-2 recorder, and checks the calls named below.
 | W2 | `cli-output-goldens/impact`, impact JSON goldens, `cli-output-goldens/mcp-surface` (impact); `r0-goldens` must **not** move (also after the `seen` widening) | c12 (code none; navigation program-wide), c20 (Copy Company report by code, its page by navigation), n09 (code through Customer deletes), the second c20 routine (narrow); §2.1's cost targets on c12, c20, n09 |
 | W3 | `cli-query-goldens`, `cli-explain-goldens`, `cli-output-goldens` (digest, tests, cdo), `cli-output-goldens/mcp-surface`, the overflow and header invariants | c20 (table, fields, company), n03, c18, c30, c25 (every row, ≤ 8 KiB, `next`), c21 (spread, `runFirstLine`, inline summary), c15, c19, c01, c11, c23, n01, n04, c07, c04, c02, c10, n05, n07; a table trigger's `run by:` |
 | W4 | every human family (names), `cli-query-goldens` and digest JSON (new fields, query 5.0.0, digest 5.0.0 with their `schema: 4` documents), prove JSON goldens | c05, c06, c08, c15, c16, c18, c22, c25, c27, c29, c30, n01, n03, n05, n08, n09, n10; c03, c26, n06 (G40) |
-| W5 | `cli-output-goldens` (digest, tests, prove, cdo), `cli-query-goldens`, the size ratchets in `output_invariants*.rs` set to §5's values in the same commits | c02 (≤ 3.5 KB), c05, c06, c08 (~480 KB), c13, c14, c17 (< 60 KB), c19, c20 (~4.6 KB), c22, c25 (~290 KB compact), c28, c29, n02, n05, n10 (~5 KB) |
+| W5 | `cli-output-goldens` (digest, tests, prove, cdo), `cli-query-goldens`, the size ratchets in `output_invariants*.rs` set to §5's values in the same commits | c02 (≤ 3.5 KB), c05, c06, c08, c13, c14, c17 (< 60 KB), c19, c20, c22, c25 (compact), c28, c29, n02, n05, n10 |
 
 ---
 
@@ -980,7 +978,7 @@ one row and say so.
 | G7 | c20 does not name the table, fields, operation or company context; n09 its tables | c20, n09 | both | missing | design §3.1 |
 | G8 | touches on a bare table samples only Gets; writes not listed (merged: Fable n03, c30; astra n03, c18, cross-tool 9) | n03, c18, c30 | both | missing | design §3.2 |
 | G9 | digest `tests: true` gives `not loaded` with no handoff | c25 | both | missing | design §3.3 |
-| G10 | digest summary lists the wrong 30 % of the rows; answers cover writes only; `shared` unused | c25 | both | missing | design §3.4 |
+| G10 | digest summary lists the wrong rows; answers cover writes only; `shared` unused | c25 | both | missing | design §3.4 |
 | G11 | capped tests pick 10 tests of one routine; `runFirstLine` describes the uncapped set | c21 | fable | missing | design §3.5 |
 | G12 | large inline JSON has no compact selection summary | c21 | astra | missing | design §3.6 |
 | G13 | `firstBlocker` is the meta-entry; `coverage incomplete` counted as a blocker; observed tables not named | c15, c19 | both | missing | design §3.7 |
@@ -994,23 +992,23 @@ one row and say so.
 | G21 | unresolved-table sites without receiver and reason | c18 | astra | missing | design §3.10 |
 | G22 | key-relevant uses without the key fields or the declaration exclusions | c30 | astra | missing | design §3.10 |
 | G23 | field answer followed by a trigger card; `no rule`; kinds with no entries; follow-ups not complete calls | c10 | both | missing | design §3.10 |
-| G24 | callers'-context cards lead with effects; captions and 35 KB of effects bury the callers' answers; no "lock state not analyzed" | c06, n10 | both | noise | design §4.1 |
+| G24 | callers'-context cards lead with effects; captions and long effects bury the callers' answers; no "lock state not analyzed" | c06, n10 | both | noise | design §4.1 |
 | G25 | repeated lines in one answer | c02, c05, c06, c10, c14, c22, c29, n07 | both | noise | design §4.2 |
 | G26 | action snippet twice; the action "reached from" itself; excerpt not at the cited line | c05 | both | noise | design §4.3 |
 | G27 | header line 3 carries per-tool scope prose on every answer | all | both | noise | design §4.3 |
-| G28 | tests boilerplate ~600 bytes per answer | c07, c21, c28, n02 | both | noise | design §4.3 |
-| G29 | query-effects answer is one 560–600 character sentence | c11, c23 | both | noise | design §4.3 |
+| G28 | tests boilerplate on every answer | c07, c21, c28, n02 | both | noise | design §4.3 |
+| G29 | query-effects answer is one very long sentence | c11, c23 | both | noise | design §4.3 |
 | G30 | dead CLI pointer; hunk list and method paragraph for a BOM-only change | c13 | both | noise | design §4.3 |
 | G31 | `top callees not resolved` repeats the blockers, misses one, mixes interface calls | c19, n01 | both | noise | design §4.3 |
 | G32 | tests paths repeat long shared tails | c28, n02 | both | size | design §4.4 |
-| G33 | c02 6.9 KB (target 3 KB) | c02 | both | size | design §4.4, owner decision §5 |
-| G34 | c08 729 KB (target 200 KB); `byTable` cut at 10 tables | c08 | both | size | design §4.4, owner decision §5 |
-| G35 | c25 643 KB (target 300 KB) | c25 | both | size | design §4.4, owner decision §5 |
-| G36 | c17 73 KB (target 60 KB); a few callers with their own touch unnamed; "the three" unnamed | c17 | both (astra: acceptable) | size | design §4.4, §5 |
-| G37 | c20 7.0 KB (target 4 KB); whole-change block repeats; hubs ×3 | c20 | both | size | design §4.4, owner decision §5 |
-| G38 | 7 KB for zero rows: dependency list and family prose per call | n05, c08, n08 | both | size | design §4.4, §4.6 |
+| G33 | c02 over its target (3 KB) | c02 | both | size | design §4.4, owner decision §5 |
+| G34 | c08 over its target (200 KB); `byTable` cut at 10 tables | c08 | both | size | design §4.4, owner decision §5 |
+| G35 | c25 over its target (300 KB) | c25 | both | size | design §4.4, owner decision §5 |
+| G36 | c17 over its target (60 KB); a few callers with their own touch unnamed; "the three" unnamed | c17 | both (astra: acceptable) | size | design §4.4, §5 |
+| G37 | c20 over its target (4 KB); whole-change block repeats; hubs repeated | c20 | both | size | design §4.4, owner decision §5 |
+| G38 | a long answer for zero rows: dependency list and family prose per call | n05, c08, n08 | both | size | design §4.4, §4.6 |
 | G39 | "writes" means field assignment and record write; Delete printed as "modify" | c10, c25 | astra | consistency | design §4.5 |
-| G40 | not-found sentence ×3; nearest names unranked; no complete call; 11 KB for an ambiguity | c03, c26, n06, n08 | both | consistency | design §4.5 |
+| G40 | not-found sentence ×3; nearest names unranked; no complete call; a long answer for an ambiguity | c03, c26, n06, n08 | both | consistency | design §4.5 |
 | G41 | unquoted multi-word names, `Object: Routine`, table by number, GUID in text-like JSON, page for an action, rows without `selector` | c05, c06, c08, c15, c16, c18, c21, c22, c25, c27, c30, n01, n03, n05, n08, n09, n10 | both | consistency | design §4.5, §4.6 |
 | G42 | polymorphic `effectsByType`; two `table` shapes; blocker without a site | c15, c16 | fable | consistency | design §4.5, §4.6 |
 | G43 | `known(false)` in the envelope; `entryPoints` in JSON | c08, c15 | astra | consistency | design §4.5, §4.6 |
@@ -1021,15 +1019,15 @@ one row and say so.
 | G48 | callers' held locks and lock order [engine] | n10 | astra | missing | handled elsewhere: a deferred engine requirement (§1); its output limitation ("locks held by callers: not analyzed") is G24 |
 | G49 | c05's event names dominate a small card | c05 | astra | noise | rejected: r1 F80 (owner-approved) asked for the names; they are one line |
 | G50 | routes to c05's error sites | c05 | astra | missing | rejected: optional per the reviewer; the locations are usable and prove gives routes |
-| G51 | the via-dependency count rose by a fifth with no note | c07 | fable | missing | rejected: not agent-facing (the reviewer says so); recorded for the owner |
-| G52 | expand an ambiguous digest root to every overload | n08 | fable | missing | rejected: an ambiguous selector never picks (r1 §11.1, c26 row); G40's complete call gives all five in one paste |
-| G53 | c15 118 KB: semantic bulk (repeated signatures, overlapping shared-effect detail) | c15 | astra | size | rejected for this round (deferred): the shared blocks and the normalized artifact already serve the comparison, and G13 makes the summary carry the verdicts; astra accepts deferral on that basis |
+| G51 | the via-dependency count rose with no note | c07 | fable | missing | rejected: not agent-facing (the reviewer says so); recorded for the owner |
+| G52 | expand an ambiguous digest root to every overload | n08 | fable | missing | rejected: an ambiguous selector never picks (r1 §11.1, c26 row); G40's complete call gives all of them in one paste |
+| G53 | c15's size: semantic bulk (repeated signatures, overlapping shared-effect detail) | c15 | astra | size | rejected for this round (deferred): the shared blocks and the normalized artifact already serve the comparison, and G13 makes the summary carry the verdicts; astra accepts deferral on that basis |
 | G54 | explain header shows no revision generation | all explain | both (both accept) | consistency | rejected (no change): both accept; the envelope has it |
 | G55 | single-word object names unquoted (`Table Customer (18)`) | c20, n09 | fable | consistency | rejected: r1 §2.1 (owner-approved) quotes only when AL needs quotes |
 | G56 | print `limits:` only when non-empty | all | fable | noise | rejected: wave-2 §3.7 keeps limits visible; G14 makes it truthful |
 | G57 | n04: say "the publisher's transaction rolls back" | n04 | fable | missing | rejected: the analysis does not establish rollback (c29: "nothing here says which writes roll back"); G17 adds the TryFunction fact and the interception follow-up |
 | G58 | tests boilerplate once per session | c07, c21, c28, n02 | fable | noise | rejected: the answer is the CLI's stdout byte for byte, which has no session; G28 shortens it |
-| G59 | c21 JSON repeats long test paths (normalized shared paths) | c21 | astra | size | rejected for this round (deferred to the next tests schema major): c21 is 31 KB, inside the inline cap; G11 and G12 put the selection first; a paths table is a tests major with no reader asking yet |
+| G59 | c21 JSON repeats long test paths (normalized shared paths) | c21 | astra | size | rejected for this round (deferred to the next tests schema major): c21 is inside the inline cap; G11 and G12 put the selection first; a paths table is a tests major with no reader asking yet |
 | G60 | n07 test status gives no complete `alsem_tests` call | n07 | astra | missing | design §3.10 |
 | G61 | n07 `doc:` text should stay visibly a source comment | n07 | astra | consistency | rejected (no change): it already prints under the `doc:` label, which marks it as the source's doc comment; the reviewer asked that it remain so |
 | G62 | n05 does not say its answer is about record operations, not page safety | n05 | astra | missing | design §3.10 |
@@ -1050,18 +1048,18 @@ reviewer's evidence. "→" names the round-2 row that carries it.
 | F58 | not resolved (Fable) | c01: `limits: none`; nothing on OnModify / OnAfterModifyEvent subscribers | G14 |
 | F55 | not resolved for impact (Fable) | c12 has no `calls:` line | G15 |
 | F48 | not resolved (astra: c04); partly (c10, c23) | c04 ends after the header; c10 lacks the field declaration; c23 the trigger location | G19, G23 |
-| r1 c05 item | not resolved (Fable) | c05 lines 183–187 printed twice | G26 |
+| r1 c05 item | not resolved (Fable) | c05's excerpt lines printed twice | G26 |
 | F66 | not resolved (astra) | c16 `deterministic: false` unexplained | G44 |
 | F61 (engine part) | not resolved (astra) | `deeper dependency locks are not inventoried` | G46 |
 | F60 | not resolved (astra) | c22 still excludes columns, CalcFormula, TableRelation | G47 |
 | F77 | not resolved (astra); partly (Fable) | c25 `"testStatus": "not loaded"`, no follow-up. (F26, the false coverage presentation, astra marks **resolved**) | G9 |
-| F42 | partly (both) | c25 `summaryTruncated: rowsListed 6, rowsTotal 20`; c15 `firstBlocker` is `coverage status: partial` | G10, G13 |
-| F45 | partly (both: c02); not resolved (astra: c28) | c02 6,863 bytes with `stopped:` twice; c28 five full paths, 7,729 bytes | G33, G32 |
-| F40 | partly (both) | c08 1,006 KB → 729 KB | G34 |
-| F41 | partly (both) | c25 1.18 MB → 643 KB; c15 118 KB | G35 (c25), G53 (c15) |
-| F38 | resolved (Fable: repeated witness); partly but acceptable (astra: size) | c17 320 KB → 73 KB | G36 |
-| F46 | partly (both) | c20 whole-change block repeats; hubs line ×3 | G37 |
-| F1–F4, r1 §2.1 selector | partly (both) | `Codeunit CSC Core::LogUsageExtended`; `Table 6175283 (app …)`; c08 `r:262` without `selector` | G41 |
+| F42 | partly (both) | c25 `summaryTruncated: rowsListed <n>, rowsTotal <n>`; c15 `firstBlocker` is `coverage status: partial` | G10, G13 |
+| F45 | partly (both: c02); not resolved (astra: c28) | c02 with `stopped:` twice; c28 prints every path in full | G33, G32 |
+| F40 | partly (both) | c08 smaller than in round 1 | G34 |
+| F41 | partly (both) | c25 smaller than in round 1; c15 still large | G35 (c25), G53 (c15) |
+| F38 | resolved (Fable: repeated witness); partly but acceptable (astra: size) | c17 many times smaller than in round 1 | G36 |
+| F46 | partly (both) | c20 whole-change block repeats; hubs line repeated | G37 |
+| F1–F4, r1 §2.1 selector | partly (both) | `Codeunit Usage Log::NoteUsage`; `Table 50102 (app …)`; c08 `r:<n>` without `selector` | G41 |
 | F8 | partly (astra) | c26 gives a parameter fragment, not a complete call | G40 |
 | F36 | partly (astra) | c26/n08 `outcome: not-found` | G6 |
 | F50, F61 | partly (astra) | c08 `analysis: complete` beside `notExhaustive` families | G5 |
@@ -1069,6 +1067,6 @@ reviewer's evidence. "→" names the round-2 row that carries it.
 | F29, F47 | partly (astra) | c06 headline `writes: no`; caption and caller lists dominate | G24 |
 | F28, F30, F44 | partly (astra) | c21's selection follows large arrays; no inline summary; repeated paths | G11, G12, G59 |
 | F63 | partly (both) | c07 `then the whole suite` without a run target; no dependency filter | G18 |
-| F64, F31, F32 | partly (both) | tests paragraphs per answer; header line 3 ~250–450 bytes | G28, G27 |
+| F64, F31, F32 | partly (both) | tests paragraphs per answer; header line 3 long | G28, G27 |
 | F34, F35 | partly (both) | c13's CLI pointer; c10 `alsem_query_touches with table and field`; n07's tests line | G30, G23, G60 |
 | F49, F51 | partly (astra) | envelope `known(false)`; JSON `entryPoints` | G43 |

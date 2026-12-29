@@ -32,7 +32,7 @@
   edit (isolating the stale-rename diffs), then apply the grammar fix and verify the 4 fixtures' final diffs are
   STRICTLY the `member_trigger_name`/`in_expression` rename classes — zero structural shifts anywhere else. Any
   unexpected hunk = STOP.
-- **ZERO-METRIC STRICTNESS (gpt I5):** this plan may move ONLY `recoveredFiles` (8→0) and the grammar-repo test
+- **ZERO-METRIC STRICTNESS (gpt I5):** this plan may move ONLY `recoveredFiles` (to empty) and the grammar-repo test
   counts. ANY movement in real-unknown, ambiguousResolved, genuine_wrong, coverage totals, or semantic CDO output =
   STOP and investigate — no "adjudicated-additive" loophole (the un-Recovered content is resolution-inert per the
   prior span analysis; if coverage moves, that analysis was wrong and the plan halts).
@@ -43,15 +43,15 @@
   checks (full whitespace tolerance); if literal variants → the CHANGELOG scopes the claim to exactly the accepted
   forms (single-space), no over-claiming.
 
-> Context: Twelfth arc — infrastructure (master `5e4ee0c`, CDO real-unknown 0.0000%,
-> ambiguousResolved 0, `recoveredFiles=8` pinned). TWO REPOS: the grammar submodule `tree-sitter-al/` (HEAD `f150581` =
+> Context: Twelfth arc — infrastructure (master `5e4ee0c`, the CDO zero-metrics
+> and `recoveredFiles` pinned). TWO REPOS: the grammar submodule `tree-sitter-al/` (HEAD `f150581` =
 > origin/main tip, `SShadowS/tree-sitter-al` — WE OWN IT; pushing to origin correct per the push policy) and the engine.
 > The grounding report (this session) is authoritative; anchors below.
 
 **Goal:** Fix the two Recovered-parse grammar defects (the `OptionMembers = TableData` keyword collision; the
 `# pragma` whitespace intolerance) + the latent same-class `# if`/`# elif` gap, refresh the 4 stale test fixtures,
-ship the grammar (tag + push), repin the engine, and retighten `recoveredFiles` 8→0 — with zero movement on the
-zero-metrics (real-unknown 0.0000%, ambiguousResolved 0, `genuine_wrong=0`).
+ship the grammar (tag + push), repin the engine, and retighten the `recoveredFiles` pin to empty — with zero movement on the
+zero-metrics (real-unknown, ambiguousResolved, `genuine_wrong`).
 
 **Tech Stack:** tree-sitter grammar (grammar.js + regenerated parser.c/grammar.json/node-types.json — committed
 TOGETHER per the grammar repo's own rule); Rust engine. FOREGROUND everything.
@@ -103,10 +103,10 @@ TOGETHER per the grammar repo's own rule); Rust engine. FOREGROUND everything.
   local-only, engine repinned to the local SHA, gen-syntax zero-diff verified, the FULL engine suites green) — and
   only then the publish pair: push grammar main + tag, push the engine bump immediately after (the hazard window
   shrinks to minutes; a bad grammar never becomes public).
-- **Engine effects:** `recoveredFiles` 8→0 (the pinned list at `program_resolve_harness.rs:1405-1416` is the COMPLETE
-  Recovered set — 4 files ×2 pre-dedup scopes); the un-Recovered content is resolution-inert (3 MS System tables'
-  option fields + 1 pragma line — per the plan-10 review's span verification); expect real-unknown 0.0000% and
-  ambiguousResolved 0 UNCHANGED, coverage possibly +0 or small-additive (adjudicate any movement). Version bump:
+- **Engine effects:** the `recoveredFiles` pin becomes empty (the pinned list at `program_resolve_harness.rs:1405-1416` is
+  the COMPLETE Recovered set); the un-Recovered content is resolution-inert (per the plan-10 review's span
+  verification); expect real-unknown and
+  ambiguousResolved UNCHANGED, coverage possibly +0 or small-additive (adjudicate any movement). Version bump:
   additive-only → minor (3.0.1 → 3.1.0 per the v2.5.2→v2.6.0 precedent), tag.
 
 ## Global Constraints
@@ -146,8 +146,8 @@ the 4 stale fixtures, grammar CHANGELOG; the engine submodule gitlink (local), `
 - [ ] LOCAL engine validation: point the submodule at the local grammar SHA; `cargo run -p xtask -- gen-syntax` →
   assert a STRICTLY EMPTY diff (the hidden route — any movement = STOP); retighten `expected_recovered` to empty
   (dated); `cargo test --workspace` (al-sem differential goldens ZERO divergence — any = STOP) + the FULL CDO harness:
-  recoveredFiles=0 and NOTHING ELSE MOVES (real-unknown 0/18108 exact, ambiguousResolved=0, genuine_wrong=0, coverage
-  totals identical — any other movement = STOP, no adjudication loophole). Commit the engine changes locally.
+  the `recoveredFiles` pin holds empty and NOTHING ELSE MOVES (the other metrics and the coverage
+  totals are identical — any other movement = STOP, no adjudication loophole). Commit the engine changes locally.
 
 ### Task 2: The publish pair + close
 - [ ] Re-verify both local commits' gates one final time; then: push the grammar branch → merge/land on origin main +
@@ -158,7 +158,7 @@ the 4 stale fixtures, grammar CHANGELOG; the engine submodule gitlink (local), `
   at the grammar source; the `#\s*region` audit outcome; the route's exact tolerance claims); the grammar-issues
   memory updated (the 2 defects → FIXED; the preventive `# if`; the region audit). Grammar commit:
   `fix(grammar): TableData as first option member; whitespace-tolerant # pragma / # if / # elif (v3.1.0)`. Engine
-  commit: `chore(grammar): bump tree-sitter-al to v3.1.0 — Recovered-parse defects fixed, recoveredFiles 8→0 (Task 2)`.
+  commit: `chore(grammar): bump tree-sitter-al to v3.1.0 — Recovered-parse defects fixed (Task 2)`.
 
 ## Roadmap — beyond this plan
 The .dependencies double-include root cause; ProvenAbsent (blueprint recorded); ABI param retention;

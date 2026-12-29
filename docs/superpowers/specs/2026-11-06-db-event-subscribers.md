@@ -134,16 +134,16 @@ gets no edge; its identity goes to `external_targets`, as a dependency trigger's
 ## 5. Cost on CDO
 
 Measured with release-fast builds, before (`6e577c24`) and after, on the pinned baseline
-(`/home/sshadows/Projects/DO-cdo-baseline/Cloud`, `bc3ccb18`):
+(`$CDO_WS`):
 
-- **Edges.** 98 new `TableEvent` edges at workspace record ops, 6,132 in dependency bodies
-  (5,859 in the Base Application), all resolved; `unknown` stays 0 in both. Only record ops
+- **Edges.** Some new `TableEvent` edges at workspace record ops, many more in dependency bodies
+  (most in the Base Application). Only record ops
   on a table some loaded app subscribes to get one, so no hub forms: each edge has at most
   two routes (the before and after publisher).
 - **The cone grows where it should.** The cross-app model demands the subscribers of the
   table events the workspace raises and their cones; on CDO the `--scope all` findings grow
   (almost all in that newly demanded dependency code), the `--scope primary` ones by
-  about 1 % as much. A table event with many subscribers (Customer, Job Queue Entry, Sales Line) pulls in all
+  far less. A table event with many subscribers (Customer, Job Queue Entry, Sales Line) pulls in all
   of them; that is the platform's behaviour, not an over-approximation.
 - **Time and memory** of one explain and one prove: the CHANGELOG entry gives them (the host
   ran at a load of 150-400 on 22 cores during the measurement, so wall times are noisy; user

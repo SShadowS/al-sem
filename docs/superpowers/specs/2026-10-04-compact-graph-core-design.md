@@ -31,19 +31,19 @@ branch `census/graph-bytes` @ `37beb3f1`) and the field-usage map (`usage-map.md
 At 7 CG roots, default (`embedded`) mode:
 
 - **The peak is the problem.** The first root holds every dependency's syntax trees at once:
-  804 MiB (CDO: 915 MiB). Process peak: 1,121 MiB (CDO 1,324 MiB). That is more than all 7
-  roots keep afterwards together (360 MiB). `alsem analyze` peaks at 1,335 MiB on CDO for the
+  804 MiB. Process peak: 1,121 MiB. That is more than all 7
+  roots keep afterwards together (360 MiB). `alsem analyze` peaks high on a private workspace for the
   same reason (`fresh_coverage`).
 - **Kept memory:** a shared tier of 234 MiB, plus 18 MiB per extra root. 86% of the per-root
   part is event links that are byte-identical in every root; 92% of those links have no
   subscriber.
 - **Duplication:** 801,553 copies of 112,238 distinct `RoutineNodeId`s (96.6 MiB); strings are
-  80-89% duplicates; CDO's `dep_meta` is 43% empty hash slots (40 MiB).
-- **The old L3 model is small** (90 MiB on CDO, plus 55 MiB of detector context) and never
+  80-89% duplicates; `dep_meta` has many empty hash slots.
+- **The old L3 model is small** (a tenth of the peak on CDO, detector context included) and never
   lives at the same time as the program graph. B3 is about correct results and one parse,
   not about memory on its own.
-- **Why B3 matters for results:** on CDO the L3 resolver leaves hundreds of calls unresolved and
-  treats as many dependency calls as dead ends; the program engine has 0 unknown. Every
+- **Why B3 matters for results:** on the pinned baseline the L3 resolver leaves many calls unresolved and
+  treats many dependency calls as dead ends; the program engine resolves more. Every
   call-following detector sees less than it could.
 - **Not yet measured (review finding, gpt-6.1-sol, 2026-10-04):** the census built snapshots
   but did not run the LSP updater. Each root's updater builds a `Rung1Context` (a whole-graph
@@ -140,7 +140,7 @@ keeps every unit until the context dies.
 2. A test proves `Summary` frees trees as it goes: live dependency syntax trees during the
    build stay bounded by about one per worker thread.
 3. Probe re-run. Target for THIS step: the first root's build peak loses the co-resident
-   dependency syntax trees (804 MiB on CG, 915 MiB on CDO, minus about one file per worker
+   dependency syntax trees (804 MiB on CG, minus about one file per worker
    thread); `alsem`'s `fresh_coverage` peak falls by a similar amount. The 7-root process
    peak this step reaches is recorded, not targeted: it also includes the updater indexes
    (§3), which step 2 shares. Step 0 sets the exact number.
@@ -285,7 +285,7 @@ conditions) and **the call graph** (L3's resolution). The call graph is the weak
   triage as their written evidence.
 
 **Main risk: the adapter.** The engines identify routines and sites differently (L3 string
-ids versus `RoutineNodeId`; on CDO the program has a third more edges than L3 has call sites, since its edges also
+ids versus `RoutineNodeId`; the program has more edges than L3 has call sites, since its edges also
 include event and trigger links). Position matching alone is not enough (review finding 3).
 The Phase A adapter's contract:
 - **Normalized site identity:** file + routine + byte span. L2 anchors use UTF-16 columns
@@ -369,7 +369,7 @@ links are now shared per dependency tier (plan
 at about 1.2 MiB of copies outside the canonical rows on CG (all copies 9.13 MiB) and are not
 built. S10.5 done (item 4, plan `2026-10-08-s10-5-lsp-edges.md`): the LSP keeps an
 `LspEdge` per call site (targets and route count, no witness, evidence, conditions or repeated
-caller copies); CDO idle with updaters 201.5 → 184.7 MiB, CG 145.3 → 142.0. The full facts stay in the
+caller copies); CDO idle with updaters x0.92, CG 145.3 → 142.0 MiB. The full facts stay in the
 program report, so no tool loses them. It is built as the LSP snapshot's own stored form, not
 as a `BuildProfile` field: the LSP snapshot is the only light view (as with
 `empty_event_edges` above), and classification still runs on the complete edge. The resolver's linear object scans (item 1's speed

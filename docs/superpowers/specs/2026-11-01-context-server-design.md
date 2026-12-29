@@ -43,9 +43,9 @@ from here.
 
 AI agents (Claude Code and others) want to ask al-sem small questions about one routine
 many times in a session. Today every question is a fresh process that rebuilds the whole
-model: on the CDO baseline 5–9 s and 0.75–0.9 GB per question single-app, 14–29 s and
-3.4 GB cross-app (the default). Most of that is the model build, which is the same for
-every question about the same workspace revision.
+model, and on the CDO baseline a cross-app question (the default) costs several times the
+time and memory of a single-app one (§1.1). Most of that is the model build, which is the
+same for every question about the same workspace revision.
 
 The design is one engine-side **session core** that keeps a built **revision** of a
 workspace and updates it per change, plus thin front ends: an MCP server over stdio for
@@ -65,7 +65,7 @@ agents and, later, custom methods on the existing LSP server for editors.
 - After an edit the revision is **updated, not rebuilt**: files are classified by a
   complete declaration projection; parse and resolution are per file; every whole-program
   step that would need a fragile cache key is simply rerun whole, with its measured cost
-  (demand 0.15 s, adapter 0.3 s, finishing 0.3–0.4 s, final passes 1.3–1.6 s today);
+  (demand, adapter, finishing and final passes, §1.2);
   the L4 solve is seeded; the capability cone and the snapshot sections are retained
   with explicit input-validity rules (§6).
 - Every answer is the CLI's **exact bytes** plus a revision id; "fresh" means the
@@ -76,83 +76,93 @@ agents and, later, custom methods on the existing LSP server for editors.
 
 ## 1. Measurements
 
-Every number below was measured on the CDO baseline (`DO-cdo-baseline/Cloud`, detached
-at `bc3ccb18`, 11 dependency `.app`s), release-fast builds, on
-a shared Linux machine (treat ±10 % as noise). Numbers from the requirements spec are
-kept where still valid; later rounds added the rest.
+Every number below was measured on the CDO baseline (`$CDO_WS`), release-fast builds, on
+a shared Linux machine (treat ±10 % as noise). Names in the samples are invented. Numbers from the requirements spec are
+kept where still valid; later rounds added the rest. Results here and in the as-built notes
+are ratios; where a range was measured, its middle is used. The full measurements are kept
+privately.
 
 ### 1.1 What one question costs today (one process per question)
 
-| Command | Single-app wall | Single-app peak RSS | Cross-app wall | Cross-app peak RSS | JSON out |
-|---|---:|---:|---:|---:|---:|
-| `explain --routine IssueReminder` | 5.71 s | 752 MB | 27.47 s | 3,399 MB | 157 KB / 308 KB |
-| `explain --diff` (2 routines) | 5.94 s | 888 MB | 26.85 s | 3,382 MB | 314 KB / 616 KB |
-| `explain --table "CDO Queue Entry" --field "Language Code"` | 5.68 s | 768 MB | 23.35 s | 3,387 MB | 532 KB |
-| `prove IssueReminder may-commit` | 8.95 s | 767 MB | 29.08 s | 3,350 MB | 23 KB / 2 KB |
-| `digest --routine IssueReminder` | 6.24 s | 758 MB | 28.07 s | 3,368 MB | 2.8 MB / 5.6 MB |
-| `digest --diff` | 6.17 s | 878 MB | 27.97 s | 3,371 MB | 5.6 MB / 11.2 MB |
-| `query effects --routine IssueReminder` | 5.37 s | 765 MB | 14.62 s | 3,364 MB | 626 KB / 670 KB |
-| `query touches --table "CDO Queue Entry"` | 5.15 s | 761 MB | 14.36 s | 3,350 MB | 440 KB |
+The single-app `explain --routine SendLetter` = 1, for wall and for peak RSS.
 
-A digest is 2.8–11 MB of JSON, an explain card 157–308 KB, a query 440–670 KB: none of
+| Command | Single-app wall | Single-app peak RSS | Cross-app wall | Cross-app peak RSS |
+|---|---:|---:|---:|---:|
+| `explain --routine SendLetter` | 1 | 1 | 4.81 | 4.52 |
+| `explain --diff` (2 routines) | 1.04 | 1.18 | 4.70 | 4.50 |
+| `explain --table "Letter Entry" --field "Language Code"` | 0.99 | 1.02 | 4.09 | 4.50 |
+| `prove SendLetter may-commit` | 1.57 | 1.02 | 5.09 | 4.45 |
+| `digest --routine SendLetter` | 1.09 | 1.01 | 4.92 | 4.48 |
+| `digest --diff` | 1.08 | 1.17 | 4.90 | 4.48 |
+| `query effects --routine SendLetter` | 0.94 | 1.02 | 2.56 | 4.47 |
+| `query touches --table "Letter Entry"` | 0.90 | 1.01 | 2.51 | 4.45 |
+
+A digest is by far the largest JSON; an explain card and a query are smaller, but none of
 these fit an agent's context inline (§8.3).
 
 ### 1.2 Where the time goes, cross-app (one process)
 
-| Stage | ms |
+The whole model build = 1.
+
+| Stage | Wall |
 |---|---:|
-| snapshot build (read files, identify apps) | 310–340 |
-| parse | 1,230–1,375 |
-| dependency layer | 980–1,170 |
-| assemble graph | 310–335 |
-| resolve workspace bodies | 1,565–1,715 |
-| resolve dependency bodies | 4,020–4,740 |
-| demand | 130–150 |
-| model assembly | 1,800–2,070 (finishing 280–400 inside it) |
-| attach program calls | 1,860–2,040: adapter 280–310, event graph 140–160, drops ~270, **final passes 1,140–1,630** (event-parameter proofs 1,240–1,600; dead marks 13; rules 0–10) |
-| relation + base facts | 260–290 + 290–320 |
-| **model build total** | **13,500–14,600** |
-| L4 solve (`compute_summaries`) | 300–330 |
-| transaction spans + default detector run | 330 + 150 |
-| **capability-cone composition** (per view) | **5,540–7,210** with primary subjects; 9,040–9,150 in two of three runs with a Base App subject; of which the pd solve 3,700–4,200 |
-| one tree (`snapshot.derive`) | 1,860–2,660 per tree |
-| per-root witness (`digest.roots`) | 400–4,200 per root; 2,735–3,015 for `IssueReminder`; eight roots in one read 3,355 (+0.62 s over one); three explain roots 3,357 |
-| prove's own post-root work | `prove.literal_reach` 261–272, `prove.group_paths` 25–26, `prove.reach_effects` 411–446 (0.70–0.74 s) |
-| explain card render | 810–900 one card; 926 for three cards |
-| `close_holder_sites` (whole-program interface refinement) | < 1 |
-| `deps.layer_consume` | 210–480 |
-| `deps.extract_cpu_ns` | 360–1,410 **CPU, summed over parallel files**, not wall |
+| snapshot build (read files, identify apps) | 0.02 |
+| parse | 0.09 |
+| dependency layer | 0.08 |
+| assemble graph | 0.02 |
+| resolve workspace bodies | 0.12 |
+| resolve dependency bodies | 0.31 |
+| demand | 0.01 |
+| model assembly | 0.14 (finishing 0.02 inside it) |
+| attach program calls | 0.14: adapter 0.02, event graph 0.01, drops 0.02, **final passes 0.10** (almost all of it the event-parameter proofs; dead marks and rules next to nothing) |
+| relation + base facts | 0.02 + 0.02 |
+| **model build total** | **1** |
+| L4 solve (`compute_summaries`) | 0.02 |
+| transaction spans + default detector run | 0.02 + 0.01 |
+| **capability-cone composition** (per view) | **0.45** with primary subjects; 0.65 in two of three runs with a Base App subject; of which the pd solve 0.28 |
+| one tree (`snapshot.derive`) | 0.16 per tree |
+| per-root witness (`digest.roots`) | varies widely per root; 0.20 for `SendLetter`; eight roots in one read, or three explain roots, 0.24 |
+| prove's own post-root work | 0.05: `prove.literal_reach` 0.02, `prove.reach_effects` 0.03, `prove.group_paths` next to nothing |
+| explain card render | 0.06 one card; 0.07 for three cards |
+| `close_holder_sites` (whole-program interface refinement) | next to nothing |
+| `deps.layer_consume` | 0.02 |
+| `deps.extract_cpu_ns` | **CPU, summed over parallel files**, not wall |
 
 ### 1.3 Warm costs measured as batch increments (the lower bound a server can reach)
 
+The same command in a process of its own (§1.1) = 1.
+
 | Batch | Single-app increment per extra job | Cross-app increment |
 |---|---:|---:|
-| explain | +0.40 s | +4.2 s (each job its own tree before stage 0; shared since) |
-| prove | ≈ 0 | +1.4 s |
-| digest | ≈ 0 | +0.4 s |
+| explain | +0.07 | +0.15 (each job its own tree before stage 0; shared since) |
+| prove | ≈ 0 | +0.05 |
+| digest | ≈ 0 | +0.01 |
 | query effects | ≈ 0 | ≈ 0 |
 
-Peak RSS did not grow with the number of jobs (3,352–3,402 MB cross-app for 1–8 jobs).
+Peak RSS did not grow with the number of jobs (cross-app, 1–8 jobs).
 
 ### 1.4 Memory
 
-| Quantity (cross-app) | Number |
+The peak of the model build = 1.
+
+| Quantity (cross-app) | Memory |
 |---|---:|
-| build peak | 3.36–3.49 GB |
-| model + base resident after the build, mimalloc with purge 0 | 1.34–1.37 GB; 2.78 GB under the platform allocator |
-| relation | 33 MB |
-| composition: derived store 73 MB; raw for every primary routine 90 MB; pd arena 441 MB (link graph 346 + working 95) | ≈ 605 MB |
-| all-subject composition | +24 s, +1.27 GB; the all-subject snapshot +1.23 GB (peak 5.30 GB) |
-| the LSP server (`LspSnapshot`, LIGHT) | 0.67–0.71 GB resident; with `--l4-host` 3.1–3.5 GB (platform allocator) |
-| stat pass over the workspace (every `.al` file + 11 `.app`) | 1.2–1.7 ms |
+| build peak | 1 |
+| model + base resident after the build, mimalloc with purge 0 | 0.40; 0.81 under the platform allocator |
+| relation | 0.01 |
+| composition: derived store 0.02; raw for every primary routine 0.03; pd arena 0.13 (mostly its link graph) | ≈ 0.18 |
+| all-subject composition | +0.37, and more time than the model build; the all-subject snapshot +0.36 (peak 1.55) |
+| the LSP server (`LspSnapshot`, LIGHT) | 0.20 resident; with `--l4-host` 0.96 (platform allocator) |
+
+A stat pass over the workspace (every `.al` file and every `.app`) takes next to no time.
 
 ### 1.5 What the LSP's incremental updater does today
 
-Body edit + `didSave` visible in `incomingCalls` in 112 ms; a signature-level edit in
-1.3–1.6 s — on the LIGHT `LspSnapshot`, which holds none of what explain, prove, digest
+Body edit + `didSave` is visible in `incomingCalls` almost at once; a signature-level edit
+takes about 13 times as long — on the LIGHT `LspSnapshot`, which holds none of what explain, prove, digest
 and query read (no `Model`, no dependency bodies, no relation, no composition). The
-`--l4-host` re-solves only affected SCCs (well under 1% on a body edit) but republishes
-after 18.7 s because it rebuilds the front end. The design below reuses its generation /
+`--l4-host` re-solves only affected SCCs (very few on a body edit) but republishes
+late because it rebuilds the front end. The design below reuses its generation /
 cancel / publish-only-if-current pattern and its SCC invalidation rule.
 
 ## 2. Words
@@ -248,7 +258,7 @@ model.
 
 | Owned by `WorkspaceState` (survives a revision drop) | Owned by `Revision` (dropped with it) |
 |---|---|
-| inputs (acquired images, manifest); parse per file; the dependency tier (strong: nodes, parsed packages, body units, extracted sources, `DepKey`, image hashes); app registry and file-key table; graph, `DeclSemantics`, `DeclLocations` per file; per-file pre-refinement resolutions; refined edges; event-flow edges; demand; per-file projections (workspace, dependency, ABI); the L4 seed of the last published revision (`SolveBaseline` + `Arc<CoreSummaries>` + `Arc<L4Analysis>` — the complete triple; dropping any part forces a full solve, 0.33 s); the cone and tree stores' **tables** (interner, arena, section tables), append-only and epoch-tagged | the finished `Model`, the cross-app base (with `rel`, `dependency_calls: Arc<Vec<_>>`), `ordering`, `rules`, this revision's `l4` + `core`, and the revision's **artifact snapshot** (§4.2) |
+| inputs (acquired images, manifest); parse per file; the dependency tier (strong: nodes, parsed packages, body units, extracted sources, `DepKey`, image hashes); app registry and file-key table; graph, `DeclSemantics`, `DeclLocations` per file; per-file pre-refinement resolutions; refined edges; event-flow edges; demand; per-file projections (workspace, dependency, ABI); the L4 seed of the last published revision (`SolveBaseline` + `Arc<CoreSummaries>` + `Arc<L4Analysis>` — the complete triple; dropping any part forces a full solve); the cone and tree stores' **tables** (interner, arena, section tables), append-only and epoch-tagged | the finished `Model`, the cross-app base (with `rel`, `dependency_calls: Arc<Vec<_>>`), `ordering`, `rules`, this revision's `l4` + `core`, and the revision's **artifact snapshot** (§4.2) |
 
 A request holds one `Arc<Revision>` and, from `ensure_prepared`, one `Arc<ArtifactSnapshot>`.
 Nothing reachable from either is ever modified.
@@ -444,7 +454,7 @@ discards the build and retries (at most three times, then `failed { inputsUnstab
 
 ### 5.3 The check and the watcher
 
-Per `fresh` request: re-walk the manifest's directories and `stat` every entry (1.2–1.7 ms
+Per `fresh` request: re-walk the manifest's directories and `stat` every entry (cheap
 on CDO); a difference re-reads and hashes that entry. The watcher (the LSP's `watcher.rs`
 mapping) marks paths dirty; dirty texts and dirty packages are re-hashed and their cache
 entries confirmed. Stated residual: a rewrite preserving mtime and length with no watcher
@@ -478,7 +488,7 @@ attributes play no part. `DefSurface` stays for the LSP.
 | Case | Condition | Reruns |
 |---|---|---|
 | **B** body-only | every file in Δ_files has an equal projection; M = P = ∅ | parse Δ_body; resolve Δ_body's files; the whole-program refinements; demand; rows for changed files; finishing, attach, final passes (whole); relation, base facts; seeded L4; cone dirty set; tree sections |
-| **S** declaration (incl. **F** file add/remove/rename) | some projection changed, or a file added or removed; M ∩ P-fields = ∅; P = ∅ | as B plus: graph layer, `DeclSemantics`, `ResolveIndex`; every workspace file re-resolved; **every dependency body re-resolved** (4.0–4.7 s, conservative; *as built since plan item S:
+| **S** declaration (incl. **F** file add/remove/rename) | some projection changed, or a file added or removed; M ∩ P-fields = ∅; P = ∅ | as B plus: graph layer, `DeclSemantics`, `ResolveIndex`; every workspace file re-resolved; **every dependency body re-resolved** (conservative; *as built since plan item S:
 only the dependency files whose recorded answers changed, §6.6*); projections for every re-resolved file |
 | **A-S** config | `app.json` fields outside the P set, `roots.config.json`, coverage yaml | root `app.json` → S plus model fields; `roots.config.json` → finishing and the root-classification section; coverage yaml → nothing served reads it |
 | **P** package / identity | a `.app` or source dependency changed, or `app.json`'s `id`, `name`, `publisher`, `version`, `dependencies`, `application`, `platform`, `internalsVisibleTo`, `propagateDependencies` | full rebuild (§4.5) |
@@ -500,7 +510,7 @@ on-disk **pack** persists declaration products and `RoutineMeta` per app under t
 spec's content key (format version, extraction fingerprint, `.app` content hash, tier,
 compilation context, grammar sha), written atomically with an integrity trailer, remapped
 symbolically on load; dependency bodies are re-parsed from the packages (their IR is
-~1.5 GB) and their resolution is never persisted (it depends on the workspace). Savings
+large) and their resolution is never persisted (it depends on the workspace). Savings
 are **measured** as the fresh path minus the pack path, end to end (wall and peak), with
 `deps.layer_consume` on both sides; no number is promised beforehand.
 
@@ -539,19 +549,19 @@ are **measured** as the fresh path minus the pack path, end to end (wall and pea
 **As built (stage 4, `program::session`).** Two parts of this section were deliberately
 not built, and the contract above holds without them:
 
-- **No `DeclSemantics` / `DeclLocations` split.** Graph reassembly cost 0.31–0.33 s, but
+- **No `DeclSemantics` / `DeclLocations` split.** Graph reassembly had a visible cost, but
   that was a scan of every routine per platform-event subscriber in
   `inject_platform_event_publishers`. A run lookup on the cold path (`program/build.rs`,
-  same answer) cut it to about 20 ms, so the graph is rebuilt every revision, which is
+  same answer) cut it to about x0.06, so the graph is rebuilt every revision, which is
   exact. Witnesses keep their cold `Witness::SourceSpan` form and are recomputed from the
   current declarations on every reused route, instead of being stored as
   `Witness::Decl(rid)` and materialized late. The rules are the ones stated above: only
   `SourceSpan` routes on routines are touched, `AbiSymbol`/`None` are left alone, a
   missing routine is an invariant failure, and there is no zero-span fallback for callees.
-- **Event-flow edges stay whole, and cost 64–88 ms, not milliseconds-by-design.** The
-  0.73–0.94 s first measured was a scan of every routine per subscriber route in
+- **Event-flow edges stay whole, and cost more than the design assumed.** The
+  cost first measured was a scan of every routine per subscriber route in
   `emit_event_flow_edges`; a run lookup (`resolve/resolver.rs`, same routine, first in
-  merged order) removed it on the cold path too. No finer rule is correct: the test
+  merged order) removed it on the cold path too (x0.09 of the time). No finer rule is correct: the test
   `event_flow_edge_of_an_unchanged_publisher_moves_under_b` shows a body-only edit above a
   workspace subscriber moving the edge of an unchanged dependency publisher, because the
   edge carries the subscriber's span.
@@ -571,9 +581,8 @@ Per-file **pre-refinement** `FileResolution`s are retained. Under B only Δ_body
 are re-resolved (the LSP's rung-1 argument: a call's resolution reads other files'
 declaration surfaces, never their bodies). Under S every workspace file is. The
 whole-program refinement `close_holder_sites` is rerun every revision from the retained
-inputs (< 1 ms); its output is diffed per obligation and changed obligations join
-Δ_resolved. Dependency bodies are reused across B and re-resolved **whole** under S
-(4.0–4.7 s): their resolution reads the whole-graph index (interface implementers,
+inputs (it costs next to nothing); its output is diffed per obligation and changed obligations join
+Δ_resolved. Dependency bodies are reused across B and re-resolved **whole** under S: their resolution reads the whole-graph index (interface implementers,
 extensions, name uniqueness) and a precise dependency key was judged fragile. A finer,
 object-level rule is a later refinement gated by a tripwire test proving no read bypasses
 its recording facade.
@@ -596,8 +605,8 @@ its recording facade.
   raw read outside a recorder method is a bypass. `resolve::reads::tests` resolves every file
   of every r0-corpus workspace and two dependency fixtures through recorders (and, gated on
   `CDO_WS`, every CDO dependency file) and asserts zero bypasses and an unchanged resolution.
-  Passing the plain graph instead of the recorder fails it (13,313 bypassing reads), and so
-  does one recorder method reading without its guard (8,364).
+  Passing the plain graph instead of the recorder fails it, and so
+  does one recorder method reading without its guard.
 - **The answer** (`program/session/dep_record.rs`, `eval`) is blake3 over the declaration
   projection's encoding (§6.1's `Classify`) of everything the query hands out: ids by value;
   a node or a run of nodes by the whole node, so a field read later off a returned node is
@@ -626,17 +635,17 @@ its recording facade.
   (no negative `implementers_of` answers, no `routines_named` records, comparing queries
   without answers, no witness re-materialization on the shared path) each fails a named test.
 - **Measured on CDO** (`aldump --session-refresh --verify`, every step equal to cold): all
-  dependency files, 499,011 distinct queries, record ~68 MB. Adding a procedure, a signature
-  change and adding a file re-resolve 0 files (no answer changed: no dependency file reads
-  them); a new implementer of a dependency interface re-resolves 2. The check costs ~30 ms and
-  the digests ~40 ms per S. Timed (release-fast, quiet machine, two rounds, against master
-  `7b97a134`): resident S refresh 7.2-8.0 s → 3.09-3.16 s (`census-probe incr`, uncounted);
-  model refresh for a procedure added 6.65-7.21 s → 2.43-2.70 s, a signature change
-  2.47-2.67 s, a file added 6.97-7.31 s → 3.50-3.81 s, the new implementer 3.67-3.85 s. The
-  file-added case pays ~1 s to copy the kept edges and re-stamp their `FileIx` (every
+  dependency files. Adding a procedure, a signature
+  change and adding a file re-resolve no file (no answer changed: no dependency file reads
+  them); a new implementer of a dependency interface re-resolves very few. The check and
+  the digests are a small part of an S. Timed (release-fast, quiet machine, two rounds, against master
+  `7b97a134`): resident S refresh x0.41 (`census-probe incr`, uncounted);
+  model refresh for a procedure added x0.37 (a signature change costs about the same), a file
+  added x0.51 (the new implementer costs about the same). The
+  file-added case pays extra to copy the kept edges and re-stamp their `FileIx` (every
   dependency file is renumbered); numbering dependency files apart from workspace files would
-  remove it. The recording costs a cold build ~0.5 s (program 7.27-7.56 s → 7.80-8.20 s) and
-  0.23 GB of peak RSS (3.48 → 3.71 GB); P is unchanged within noise.
+  remove it. The recording costs a cold build x1.08 in program time and
+  x1.07 in peak RSS; P is unchanged within noise.
 
 ### 6.7 Routine ids
 
@@ -646,22 +655,24 @@ fingerprints and baselines unchanged.
 
 ### 6.8 The model pipeline, layer by layer
 
+Costs are shares of the cold model build (§1.2).
+
 | Layer | Computes | Inputs / cache key | Scope and cost |
 |---|---|---|---|
 | L0 | parse | owned image | per file |
 | L1 | projection, nodes, `DeclSemantics`, `DeclLocations`, physical rows | L0 | per file; semantics whole under S |
 | L2 | per-file pre-refinement resolution (symbolic cross-file witnesses) | L0 of the file, `DeclSemantics` | per file |
-| L2b | `close_holder_sites`; event-flow edges | all workspace L2 results; `DeclSemantics` | whole; < 1 ms + ms |
-| L2c | `cross_app_demand` | refined workspace edges ∪ **all dependency-body edges** ∪ event-flow edges; graph seeds; primary app | whole; 0.13–0.15 s |
+| L2b | `close_holder_sites`; event-flow edges | all workspace L2 results; `DeclSemantics` | whole; next to nothing |
+| L2c | `cross_app_demand` | refined workspace edges ∪ **all dependency-body edges** ∪ event-flow edges; graph seeds; primary app | whole; 0.01 |
 | L3 | file projections: workspace (`whole_file_population`); dependency (`demanded_population(file, demand)`); ABI apps (`project_abi_to_index`) | per file: (parse hash, parenless set, **demanded slice of the file**); per ABI app: image hash | per file / per app |
 | L4 | raw rows in the **cold order**: workspace files by name, document order; then **symbol-only** dependency apps by package path (ABI objects then routines in `SymbolReference` order); then **source-bearing** apps by package path, files by virtual path, document order | L3 | identities: source rows `(FileKey, ordinal)`; ABI rows `(AppId, ABI object ordinal, ABI routine ordinal)`; node ids beside; `AbiRowIds` as today |
-| L5 | `finish_resolved` (record types, extension-field merge, root classifications, primary app) | L4, configs | whole; 0.28–0.40 s; clones raw → finished rows (the one copy per revision) |
-| L6 | `RowNodes::build` | L5, `DeclLocations`, graph | whole; 67 ms |
-| L7 | the adapter (every edge converted and joined: it reads `j2_row`, callee rows, graph objects, interface metadata, `SiteFacts`, the registry), two-pass order (all call-site edges in row then site order, then all implicit-trigger edges), event graph, `upgraded_bindings`, `from_ix` | materialized report, L5, `RowNodes`, graph, `AbiRowIds`, demand | **whole**; adapter 0.28–0.31 s + events 0.14–0.16 s |
-| L8 | `settle_dead_mark_trust` (13 ms), `settle_rules` (≤ 10 ms), `prove_event_param_temps` (**1.24–1.60 s**; an index `object_id → rows` makes its `complete(p)` scan per object, behaviour-preserving, measured before and after) | L7 model | whole; in place on the finished rows |
-| L9 | cut, relation, base facts | L8 | whole; 0.6 s |
+| L5 | `finish_resolved` (record types, extension-field merge, root classifications, primary app) | L4, configs | whole; 0.02; clones raw → finished rows (the one copy per revision) |
+| L6 | `RowNodes::build` | L5, `DeclLocations`, graph | whole; under 0.01 |
+| L7 | the adapter (every edge converted and joined: it reads `j2_row`, callee rows, graph objects, interface metadata, `SiteFacts`, the registry), two-pass order (all call-site edges in row then site order, then all implicit-trigger edges), event graph, `upgraded_bindings`, `from_ix` | materialized report, L5, `RowNodes`, graph, `AbiRowIds`, demand | **whole**; adapter 0.02 + events 0.01 |
+| L8 | `settle_dead_mark_trust` and `settle_rules` (next to nothing), `prove_event_param_temps` (**0.10**; an index `object_id → rows` makes its `complete(p)` scan per object, behaviour-preserving, measured before and after) | L7 model | whole; in place on the finished rows |
+| L9 | cut, relation, base facts | L8 | whole; 0.04 |
 
-The sum of the existing spans for L2b–L9 is a **subtotal** of 2.7–3.2 s; it omits the
+The sum of the existing spans for L2b–L9 is a **subtotal** of 0.21; it omits the
 cut, the raw→finished clone, witness materialization, report aggregates and drops. Stage
 4 measures the whole refresh under a `revision.refresh` span and a `model.copied_bytes`
 counter before any gate is set.
@@ -698,7 +709,7 @@ conservative: every routine holding a state of an affected producer in the old o
 arena, plus routines whose own entries referenced such a state; their derived rows are
 re-folded, their raw re-emitted (primary) or dropped (dependency), their tree sections
 rebuilt — independent of cone dirtiness or cut-off. `pd.delta` gets its own span and peak
-counter; the measured `pd.solve` (3.7–4.2 s) is the solve alone.
+counter; the measured `pd.solve` (§1.2) is the solve alone.
 
 **Canonical arena (stage 1b, total ranks).** Ranks use the solve's own identities: producer
 `(owner internal id, operation id)`; edge = the full `TypedOutEdge` identity in internal
@@ -710,11 +721,11 @@ permutes producers, states, edges and links, remaps every reference, rebuilds li
 stable id stay two states. Storage indices are epoch-local and never serialized.
 
 **Raw emission** for primary subjects eagerly; dependency subjects on demand from the
-retained cones (the all-subject emission measured 24 s, and a Base App subject's
+retained cones (the all-subject emission took longer than the model build, and a Base App subject's
 emission can cost seconds, so it is never eager). *Amended 2026-11-03 (owner decision,
 plan `2026-11-03-context-server-remaining.md` item L6): every subject, primary too, is
 emitted on demand from the retained cones, per view (`Raw(scope)`); the eager primary
-emission was 6.7–7.5 s of a 11.3–13.1 s cold fold. See the L6 as-built note in §6.11.*
+emission was more than half of a cold fold's time. See the L6 as-built note in §6.11.*
 
 **Compaction** of the interner tables and the arena when garbage exceeds 25 % or every 64
 revisions, under §4.5's rules.
@@ -750,10 +761,10 @@ row including anchors**: any file in Δ_files marks every id with a row in it.
   inputs) is equal; a P change is a full solve. The seed lives on the
   revision chain rather than in a `WorkspaceState` column: the seeded
   solve compares digests, so a seed from any earlier revision with an equal
-  key gives the cold answer. *Found while measuring:* the fill's 2.2-2.4 s
+  key gives the cold answer. *Found while measuring:* the fill's time
   on CDO was almost all the serial `Debug` digest of every routine row (the
-  seeded solve itself is 0.13 s); the digests are now hashed in parallel and
-  the fill is 0.57-0.70 s cold or seeded (well under 1% of the SCCs re-solved after a
+  seeded solve itself is x0.06 of it); the digests are now hashed in parallel and
+  the fill is x0.28, cold or seeded (very few SCCs re-solved after a
   body edit).
 - *Producers (§6.10 "Producers"), done, without the arena tables.* Each
   resident fold keeps `pd_input_digests` (per routine: every model row of
@@ -765,8 +776,8 @@ row including anchors**: any file in Δ_files marks every id with a row in it.
   (one contiguous range per producer in the canonical order) with each link's
   edge re-found in the current graph by its full identity, and everything is
   finalized by stage 1b's canonical pass, so the arena equals a full solve's.
-  CDO, body edit: 98 % of the producers copied, `pd.solve` 4.0 s -> 1.4 s
-  (copy 0.37 s, finalize 0.86 s). **Deviation:** no append-only interner or
+  CDO, body edit: nearly all producers copied, `pd.solve` x0.35
+  (of what is left, copy 0.26, finalize 0.61). **Deviation:** no append-only interner or
   arena tables, no epochs and no `lens`: a revision's fold is a self-contained
   immutable value that shares nothing mutable with the next revision (the
   next fold reads the previous fold through an `Arc`), so §4.2's epoch
@@ -781,13 +792,13 @@ row including anchors**: any file in Δ_files marks every id with a row in it.
   T-obj-only / T-tree, and the live T-prepared cases for retained stores.
   The composition is otherwise recomputed whole every revision.
 - *Where the time goes after a body edit (CDO, release-fast, census over
-  the composition):* the fold is about 15 s: producer solve 1.4 s (was 4.0),
-  fact cones about 2.2 s, singleton walks about 2.6 s (memo rows, cone scans,
-  raw materialization), direct facts about 0.4 s, graph and Tarjan about
-  0.25 s, the recursive sets about 0.4 s, and an untimed remainder. Each
-  heavy answer then spends 7-11 s of its own on top of a prepared fold (its
-  tree: `snapshot.derive` 2.9-3.3 s, roots 3.2-3.7 s; prove's det and run
-  about 1.5 s): the tree store is the other half of the ≤ 1 s target.
+  the composition; the whole fold = 1):* producer solve 0.09 (was 0.27),
+  fact cones about 0.15, singleton walks about 0.17 (memo rows, cone scans,
+  raw materialization), direct facts about 0.03, graph and Tarjan about
+  0.02, the recursive sets about 0.03, and an untimed remainder. Each
+  heavy answer then spends about 0.60 of its own on top of a prepared fold (its
+  tree: `snapshot.derive` 0.21, roots 0.23; prove's det and run
+  about 0.10): the tree store is the other half of the ≤ 1 s target.
 
 **As built (stage 5b: the cone store and the tree store; branch
 `ctxsrv/stage5b`).**
@@ -798,9 +809,9 @@ row including anchors**: any file in Δ_files marks every id with a row in it.
   `pd.output_delta`, `cone.walk`, `cone.finish`, `revision.fold`,
   `revision.seed_release`), and so does every tree section (`tree.base`
   and its sections; `snapshot.derive` for a view). The earlier "untimed
-  remainder" was the SCC walk itself: 10.1 s of the 12.0 s fold after a body
-  edit (census: singleton walks 6.7 s with their raw scans 2.5 s and raw
-  emission 2.4 s, fact cones 1.9 s, recursive members 1.3 s).
+  remainder" was the SCC walk itself: 0.84 of the fold after a body
+  edit (census, shares of the fold: singleton walks 0.56 with their raw scans 0.21 and raw
+  emission 0.20, fact cones 0.16, recursive members 0.11).
 - *The cone store (§6.10), done.* Kept per SCC, keyed by the member set:
   an input digest, a product fingerprint, the non-root fact and coverage
   cones (`Arc`, shared with the next fold). The input digest covers each
@@ -825,8 +836,8 @@ row including anchors**: any file in Δ_files marks every id with a row in it.
   (2) A root SCC keeps no cones, as before; one that gains a caller is
   dirty (the root flag is in its digest) and is built then. (3) No
   persistent maps: the next fold copies the reused rows into its own stores
-  (`cone.walk` 0.18-0.20 s after a body edit, almost all copying). (4)
-  BLAKE3 for the store's digests (SHA-256 over 4.7 M entries cost 2 s of a
+  (`cone.walk` after a body edit is almost all copying). (4)
+  BLAKE3 for the store's digests (SHA-256 over the entries cost a visible part of a
   cold fold). (5) The store is kept under `--low-mem` too.
 - *The tree store (§6.11), done for one revision.* `TreeBase` (identities,
   typed edges with the skipped-edge keys, call-site resolutions, gaps,
@@ -836,47 +847,47 @@ row including anchors**: any file in Δ_files marks every id with a row in it.
   pd arena) over it. `routine_order_frames` moved to the whole sections: its
   deriver reads rows only, never raw. Deviations: (1) no per-key sections
   across revisions (operation and call-site evidence, capability facts are
-  derived per view per revision: 0.65 s; the pd projection 0.85-0.92 s;
-  counted figures, see the L4a/L3 note below for uncounted ones and for the
+  derived per view per revision, and so is the pd projection;
+  see the L4a/L3 note below for their cost and for the
   view-independent half moved into the base);
-  (2) a view's tree holds clones of the whole sections (65 ms), not shared
+  (2) a view's tree holds clones of the whole sections, not shared
   `Arc`s, which would change `CapabilitySnapshot`'s field types at about 65
   construction and assignment sites; so a revision with one view holds the
   sections twice (*superseded by L3 below: the sections are `Arc`s*). A
   refresh frees the published revision's trees before it builds.
 - *Measured on CDO* (release-fast census probe with mimalloc, quiet machine
   unless noted; `--verify` runs: every answer equal to its cold run after B,
-  B, S and after B, S):
+  B, S and after B, S). The cold refresh = 1:
 
-  | step | refresh | fold | L4 | tree base | explain | prove | digest | query |
-  |---|---:|---:|---:|---:|---:|---:|---:|---:|
-  | cold | 18.0-18.8 s | 14.3-14.9 s | 0.57-0.59 s | 1.47 s | 6.1-6.3 s | 5.7-6.1 s | 3.2-3.4 s | 40 ms |
-  | B | 3.1-3.3 s | 2.16-2.25 s | 0.60-0.67 s | 1.45 s | 6.0-6.1 s | 5.8-6.3 s | 3.5 s | 37 ms |
-  | B (no Δ) | 3.3 s | 1.97 s | 0.63 s | 1.43 s | 5.9 s | 5.9 s | 3.5 s | 37 ms |
-  | S | 10.4-11.2 s | 2.27-2.33 s | 0.64 s | 1.46-1.55 s | 6.3 s | 5.9-6.2 s | 3.3-3.8 s | 36 ms |
-  | P | 19.5 s | 15.2 s | 0.58 s | 1.50 s | 6.2 s | 5.9 s | 3.5 s | 40 ms |
+  | step | refresh | fold | L4 | tree base | explain | prove | digest |
+  |---|---:|---:|---:|---:|---:|---:|---:|
+  | cold | 1 | 0.79 | 0.03 | 0.08 | 0.34 | 0.32 | 0.18 |
+  | B | 0.17 | 0.12 | 0.03 | 0.08 | 0.33 | 0.33 | 0.19 |
+  | B (no Δ) | 0.18 | 0.11 | 0.03 | 0.08 | 0.32 | 0.32 | 0.19 |
+  | S | 0.59 | 0.13 | 0.03 | 0.08 | 0.34 | 0.33 | 0.19 |
+  | P | 1.06 | 0.83 | 0.03 | 0.08 | 0.34 | 0.32 | 0.19 |
 
-  Before stage 5b (same machine): fold after B 12.0 s, explain 7.5-7.8 s,
-  prove 8.7-9.1 s, digest 6.3-6.5 s. Resident memory (no budget enforced by
-  the probe): default RSS 6.0 GB after B, peak 6.34 GB (6 GiB budget: 6.44
-  GB; the cone store holds 4.73 M entries, +0.6 GB; a revision's trees +0.6
-  GB until evicted or the next refresh); `--low-mem` 4.8 / 5.2 GB (5.9 GB
-  peak across S).
+  A query costs next to nothing at every step. Against before stage 5b (same
+  machine): fold after B x0.18, explain x0.79,
+  prove x0.68, digest x0.55. Resident memory (no budget enforced by
+  the probe): the largest additions to the default's peak are the cone
+  store and a revision's trees, held until evicted or the next refresh; `--low-mem` x0.80 of the default's RSS after B and
+  x0.82 of its peak (more across S).
 - *The ≤ 1 s hypothesis is missed.* "Analysis prepared" after a non-hub
-  body edit is fold 2.2 s + L4 0.6 s = 2.8 s, and 4.2-4.4 s with the tree
-  base. The fold after a body edit: `pd.solve` 0.95-1.18 s (copy 0.32 s,
-  canonical finalize 0.58-0.74 s), `cone.direct` 0.33 s (every routine's
-  direct facts), `cone.walk` 0.19 s, `pd.digests` 0.16 s, graph, Tarjan and
-  dedup 0.18 s, `pd.output_delta` 0.02-0.08 s, the rest under 0.1 s. L4:
-  row digests 0.17 s of 0.6 s. The tree base is rebuilt whole by the rule
-  (typed edges 0.52 s, call-site resolutions 0.48 s, order frames 0.22 s).
+  body edit (fold + L4) is well over it, and further over with the tree
+  base. Shares of the fold after a body edit: `pd.solve` 0.48 (copy 0.15,
+  canonical finalize 0.30), `cone.direct` 0.15 (every routine's
+  direct facts), `cone.walk` 0.09, `pd.digests` 0.07, graph, Tarjan and
+  dedup 0.08, `pd.output_delta` 0.02, the rest small. L4:
+  row digests 0.28 of it. The tree base is rebuilt whole by the rule
+  (typed edges 0.36 of it, call-site resolutions 0.33, order frames 0.15).
   A heavy answer's own work is now dominated by the root witnesses
-  (`digest.roots` 2.9-3.2 s per answer, recomputed by each of explain,
-  prove and digest for the same root), then `explain.indexes` 0.9 s and
-  prove's det and run about 1.5 s.
+  (`digest.roots`, about half of an explain or a prove, recomputed by each of explain,
+  prove and digest for the same root), then `explain.indexes` (0.15 of an explain) and
+  prove's det and run (about a quarter of a prove).
 - *Not built:* per-key tree sections carried across revisions; shared
   (`Arc`) whole sections inside a view's tree; a per-producer merge in place
-  of the global canonical re-sort (0.58-0.74 s); parallel fresh-producer
+  of the global canonical re-sort; parallel fresh-producer
   solving for cold and P; incremental direct facts; a per-revision memo of
   root witnesses (not in this design; the largest remaining per-answer
   cost; built since, below).
@@ -906,17 +917,15 @@ apart; (4) the fill counter counts published keys, so the batch shows in `batche
 
 Measured on CDO (release-fast probe, mimalloc, `census-probe incr --witness`, load 2-4, every
 answer equal to its cold run in a `--verify` run after cold, B, S and P): per command with its
-view's tree warm, the root's witness evicted (miss) against present (hit): explain 4.3-4.5 s →
-1.09-1.20 s, prove 3.8-4.2 s → 0.86-0.92 s, digest 3.1-3.4 s → 0.15 s (`digest.roots` 2.4-3.2
-s, `digest.fingerprint_indexes` 84-111 ms per pass). A step's round of explain, then prove and
-digest on the same root (cold, B, B; same machine, same hour, master `14a23675` beside it):
-explain 5.8-6.1 s, prove 2.55-2.63 s (with the revision's first det and run), digest 0.15-0.16 s,
-against 5.9-6.1 / 5.6-6.0 / 3.2-3.6 s on master; RSS 5.82-6.00 GB, peak 5.94-6.21 GB, against
-5.82-5.99 / 6.20-6.33 GB on master (the `--witness` runs show ~7.1 GB: their extra views). Cross view: explain over three roots 6.1-6.3 s
-(one pass), then prove on one of them 0.92 s (a hit). A witness holds 7.9 MiB (`IssueReminder`,
-`IssueFinanceChargeMemo`) or 5.6 MiB (`RunReportID`). What a hit still pays: explain's
-`explain.indexes` 0.87-1.14 s (cards 4-24 ms, reaching tests 3-4 ms), above W2's 0.4 s bar;
-prove's literal reach 0.29-0.31 s and `prove.reach_effects` 0.41-0.46 s.
+view's tree warm, the root's witness present (hit) against evicted (miss): explain x0.26,
+prove x0.22, digest x0.05. A step's round of explain, then prove and
+digest on the same root (cold, B, B; same machine, same hour, against master `14a23675`):
+explain x0.99, prove x0.45 (with the revision's first det and run), digest x0.05;
+RSS x1.00, peak x0.97 (the `--witness` runs show more: their extra views). Cross view: explain over three roots
+(one pass), then prove on one of them is a hit. A witness is
+small. What a hit still pays: explain's
+`explain.indexes` (0.88 of the hit), above W2's 0.4 s bar;
+prove's literal reach (0.34) and `prove.reach_effects` (0.49).
 
 **As built (explain's indexes, plan item W2; branch `ctxsrv/explain-indexes`).** `Indexes` and
 `CrossRules` borrowed the model, so they got an owned form: `ExplainIndexes` (in
@@ -936,18 +945,18 @@ explain with no root, whose `--table/--field` answer reads the cross-rules index
 `RulesIndex::build_where_over`); `serve_plan` hands it to `View::served`, and explain's compute
 asserts a served view carries it. The one-shot path builds the same owned form per run, so no
 output moves. Eviction: after the det, before `tree_base`; reclaimed at a refresh; never
-carried. `Case::Fill("explain_indexes")` is 30 MiB (measured peak). Deviation: the plan's
+carried. `Case::Fill("explain_indexes")` is 30 MiB. Deviation: the plan's
 "break: share the memo" does not discriminate (see above); the proof shares the stop flag.
 
 Measured on CDO (release-fast probe, mimalloc, `census-probe incr --witness`, cold and B,
-master `0d902458` beside it, same machine and hour): explain with its witness warm (hit) 1.16-1.17
-s → 0.20-0.22 s; explain over three roots 6.3-6.4 s → 5.2-5.4 s; a step's first explain 6.2-6.4 s
-→ 5.9 s; prove and digest unchanged. The fill takes 0.87-0.94 s, peaks +29.0 MiB and leaves 25.7
-MiB (212,165 allocations). RSS after each step 7.10 / 7.21 GB on both (the `--witness` runs'
-extra views); the HWM 7.49 / 7.56 GB against 7.32 / 7.39 GB, which includes the branch probe's
+against master `0d902458`, same machine and hour): explain with its witness warm (hit)
+x0.18; explain over three roots x0.83; a step's first explain
+x0.94; prove and digest unchanged. The fill stays inside its 30 MiB
+estimate. RSS after each step is the same on both;
+the HWM is x1.02, which includes the branch probe's
 extra evict-and-refill measure of the indexes. A `--verify` run after cold, B, S and P: every
 answer (the four commands, explain over three roots, explain with its indexes evicted and
-present) equal to its cold run; explain hit 0.22-0.24 s, fill 0.89-1.03 s.
+present) equal to its cold run.
 
 **As built (direct facts in parallel and the finalize split, plan items L5 and L1's
 measurement; branch `ctxsrv/l5-l1`).** `det_cone_inputs_over` extracts each row's direct facts
@@ -957,20 +966,19 @@ mutable state. `pd.finalize` has two child spans: `pd.finalize.sort` (the produc
 state rankings) and `pd.finalize.build` (the pass that places states, remaps and sorts links,
 and builds `by_routine` and the resolved entries). Measured on CDO (release-fast probe,
 mimalloc, `PROBE_NO_COUNT=1`; serial and parallel builds back to back): `cone.direct`
-0.28-0.31 s → 0.058-0.068 s; the fold after B 2.03-2.07 s → 1.79-1.92 s; analysis prepared
-after B 3.88-3.91 s → 3.59-3.69 s; cold fold 14.2-14.3 s either way. `pd.finalize.sort`
-0.20-0.24 s and `pd.finalize.build` 0.45-0.61 s at every step. Deviations: (1) L5 step 2 (the
-per-routine memo) is not built: step 1 leaves 0.06 s, under the 0.1 s bar. (2) L1 proper (the
+x0.21; the fold after B x0.90; analysis prepared
+after B x0.93; the cold fold the same either way. `pd.finalize.sort` is
+0.29 of the two spans and `pd.finalize.build` 0.71 at every step. Deviations: (1) L5 step 2 (the
+per-routine memo) is not built: what step 1 leaves is under the 0.1 s bar. (2) L1 proper (the
 per-producer merge) is not built: its gate is a sort half ≥ 0.3 s. The claim it would rest on
 holds in the code (a copied producer's range keeps the previous canonical order, and its rank
 key `(dist, routine in string order, t, reqs)` does not depend on the rest of the solve), but
 fresh producers' states are interleaved in BFS order, so a merge would also bucket them by
 producer first; the build half is the larger target for L2 or a later item. (3) The probe's
-counting allocator (three shared atomics per allocation) made the parallel pass look slower
-(0.55 s counted); `census-probe` gained `PROBE_NO_COUNT=1`, and every number above is
+counting allocator (three shared atomics per allocation) made the parallel pass look slower; `census-probe` gained `PROBE_NO_COUNT=1`, and every number above is
 uncounted. Earlier tables in this section were counted, so they read higher, most on parallel,
-allocation-heavy steps (same master code, same day: fold after B 2.23 s counted against 2.07 s
-uncounted; cold refresh 17.7 s against 12.2 s; prove 2.6 s against 1.6-1.7 s). A `--verify`
+allocation-heavy steps (same master code, same day, counted against uncounted: fold after B x1.08;
+cold refresh x1.45; prove x1.58). A `--verify`
 run after cold, B, S and P: every answer equal to its cold run.
 
 **As built (the view-independent tree work in the base, and shared sections; plan items L4a
@@ -997,7 +1005,7 @@ Proof: until the whole per-view derivation was deleted (commit `bf1fa3d6`), it w
 of a section-by-section equality test, `Debug` of every field plus the facts' JSON and the pd
 arena: 1,508 views over the r0 corpus and eight cross-app fixtures (no subject, each primary
 routine, every primary routine, dependency roots, a dependency root with a primary routine;
-shared base with borrowed raw facts and owned base with drained ones) and six cross-app CDO
+shared base with borrowed raw facts and owned base with drained ones) and a few cross-app CDO
 views (the primary routine with most raw facts, the top three, a dependency root with
 inherited rows, that root with the top routine, every primary routine, none), all equal
 (`39dedcb4`). No view on any fixture or on CDO adds an evidence id beyond the base (an
@@ -1006,33 +1014,29 @@ callee's direct witness), so the plan's discrimination "leave a subject's inheri
 out of the per-view filter" changes no real answer; the view's own half is pinned by a
 hand-stated test instead (`a_site_only_a_subjects_inherited_fact_names_is_in_its_view`: a site
 and an operation a subject's inherited row names are moved by assignment from the base's rows
-to its rest lists). Deviation: the evidence's base rows are cloned into each view (22-28 ms);
+to its rest lists). Deviation: the evidence's base rows are cloned into each view (cheap);
 they could be shared like the whole sections, but stay per view as the plan scoped them.
 
-Measured on CDO (release-fast probe, mimalloc, uncounted, `census-probe incr --witness`; master
-`75d0e65e` beside it, same machine and day): per view, `snapshot.derive` 1.32-1.48 s → 0.18-0.24
-s (master: operation index 0.20-0.24 s, call-site index 0.22-0.27 s, facts 0.08-0.10 s, pd
-0.72-0.85 s, cloning the whole sections 0.04-0.06 s; now `tree.evidence` 21-28 ms,
-`tree.capability_facts` 6-10 ms, `tree.pd_solution` 0.14-0.21 s over ~916,000 kept states,
-the sections 1-3 ms). `tree.base` 1.15-1.29 s → 1.28-1.46 s (`tree.evidence_base` 0.11-0.13 s,
-`tree.fact_base` 0.09 s, `tree.pd_base` 0.05 s; the 0.17-0.18 s order-frames pass is folded into
-the first). First heavy answer on a root (its view's tree new, base prepared): explain 5.0-5.8
-s → 4.1-4.6 s; explain over three roots 4.5-4.7 s → 3.4-3.7 s. Analysis prepared after B 3.60-3.70
-s → 3.74-4.01 s (the base's extra 0.1-0.25 s). Memory (counted, `PROBE_TREE_BYTES=1`, four views
-per revision): the trees 1,607 MiB → 1,438 MiB (L4a) → 992 MiB (L3), the base 185 → 286 MiB, so
-1,792 → 1,278 MiB per revision. RSS (uncounted) with four views 7.12-7.27 GB → 6.60-6.78 GB, peak
-7.51-7.62 → 6.99-7.13 GB; with one view per revision unchanged (default 5.89-6.07 → 5.83-6.03 GB,
-peak 6.27 both; `--low-mem` 4.68-5.10 → 4.64-5.07 GB, peak 5.90 → 5.89 GB). Uncounted master
-figures for the earlier (counted) tables: tree base 1.15-1.29 s (counted 1.45-1.55 s), per-view
-tree 1.32-1.48 s (counted 0.65 + 0.85-0.92 s plus clones). A `--verify` run after cold, B, S and P
+Measured on CDO (release-fast probe, mimalloc, uncounted, `census-probe incr --witness`; against master
+`75d0e65e`, same machine and day): per view, `snapshot.derive` x0.15
+(on master its shares were: operation index 0.16, call-site index 0.18, facts 0.06, pd
+0.56, cloning the whole sections 0.04; now almost all of it is
+`tree.pd_solution` over the kept states). `tree.base` x1.12 (`tree.evidence_base`,
+`tree.fact_base` and `tree.pd_base` are new; the order-frames pass is folded into
+the first). First heavy answer on a root (its view's tree new, base prepared): explain
+x0.81; explain over three roots x0.77. Analysis prepared after B
+x1.06 (the base's extra work). Memory (counted, `PROBE_TREE_BYTES=1`, four views
+per revision): the trees x0.89 (L4a), then x0.62 of master (L3), the base x1.55, so
+x0.71 per revision. RSS (uncounted) with four views x0.93, peak
+x0.93; with one view per revision unchanged (default and `--low-mem`). A `--verify` run after cold, B, S and P
 (explain, prove, digest, query, explain over three roots, explain with its indexes evicted and
 present): every answer equal to its cold run.
 
 **L4b (cross-revision per-key sections) is not recommended.** A view's own tree work is now
-0.18-0.24 s, of which ~0.15 s is projecting ~916,000 pd states, which L4b does not touch (the
-pd arena is per view by §6.11). L4b's other target, the tree base's per-row halves (typed edges
-0.41-0.43 s, call-site resolutions 0.39-0.42 s, evidence and facts bases 0.2 s), is at most
-~1 s per edit, against a cost of per-key digests and carry rules across three sections. The
+small, and most of it is projecting pd states, which L4b does not touch (the
+pd arena is per view by §6.11). L4b's other target, the tree base's per-row halves (typed edges,
+call-site resolutions, evidence and facts bases), would save little per edit,
+against a cost of per-key digests and carry rules across three sections. The
 remaining per-view lever is the pd projection's representation (an owned routine string per
 state), not L4b.
 
@@ -1049,30 +1053,30 @@ looked up once per incoming edge. The results are concatenated in producer order
 shifted, edges deduplicated by address) and finalized; `finalize` debug-asserts that no
 address is in its edge table twice, since its identity merge would hide a dropped dedup (with
 the assertion off, dropping the dedup changes no arena: the plan's "the arena differs" does not
-hold). **Deviation:** after the parallel walk, `finalize` was two thirds of a cold solve
-(0.78 of 1.18 s), so its sorts (`par_sort_unstable`, every key total), link pass and first hops
+hold). **Deviation:** after the parallel walk, `finalize` was two thirds of a cold solve,
+so its sorts (`par_sort_unstable`, every key total), link pass and first hops
 run on rayon too, and `by_routine` and the resolved entries are filed per routine rank, not by a
 string hash per state. Proof: a `cfg(test)` guard (`pd_solve::test_serial`) makes every solve
 also run the pre-L2 walk and finalize (kept as test oracles) and assert `==` (the arena types
 derive `PartialEq`): every r0 app and the eight dependency fixtures, in node order and with
 permuted producers, the seeded and hand-stated solves, and cross-app CDO; the CDO arena dump is
 byte-identical to master's; a `--verify` run after cold, B, S and P gave every answer equal to
-cold. Measured on CDO (release-fast probe, mimalloc, uncounted, three rounds, master beside it):
-`pd.solve` cold 3.31-3.42 s → 0.76-0.83 s (walk 0.23-0.25 s, concatenation 0.13-0.14 s,
-finalize 0.37-0.41 s, of which sort 0.05 s), P 3.51-3.78 s → 0.77-0.83 s, B 1.07-1.15 s →
-0.70-0.78 s, S 1.07-1.11 s → 0.72-0.74 s; fold cold 13.7-14.0 s → 11.1-11.7 s, P 15.0-15.6 s →
-12.6-12.7 s, B 1.81-1.92 s → 1.46-1.56 s, S 1.84-1.93 s → 1.51-1.53 s. Peak RSS unchanged within
-noise (counted: 6.24 → 6.30 GB over the run). Found on the way: a witness fill whose key a
+cold. Measured on CDO (release-fast probe, mimalloc, uncounted, three rounds, against master):
+`pd.solve` cold x0.24 (of what is left: walk 0.30, concatenation 0.17,
+finalize 0.49, its sort 0.06), P x0.22, B x0.67,
+S x0.67; fold cold x0.82, P x0.83,
+B x0.81, S x0.81. Peak RSS unchanged within
+noise (counted: x1.01 over the run). Found on the way: a witness fill whose key a
 concurrent request published between the store's claim and its fill failed ("not a witness of
 the request's plan"); it now returns the published entry. What is left of a cold `pd.solve` is
-serial: the concatenation's moves and the build pass's placement (~0.45 s together).
+serial: the concatenation's moves and the build pass's placement (more than half of it together).
 
 **As built (lazy raw emission for primary subjects, plan item L6; branch `ctxsrv/l6-lazy-raw`;
 an amendment, approved by the owner, to §6.10's "raw emission for primary subjects eagerly"
 and to the T-order fill expectations).** Measured first (CDO, release-fast probe, mimalloc,
 uncounted, two rounds, the fold's raw scope switched off by a throwaway knob): the eager
-primary emission was 6.7–7.5 s of a 11.3–13.1 s cold fold (12.3/12.5 s → 5.5/5.1 s) and
-7.0–7.1 s of the P fold, far above the plan's 1.5 s stop bar. The resident fold now composes
+primary emission was more than half of a cold fold (without it x0.45 and x0.41) and
+of the P fold, far above the plan's 1.5 s stop bar. The resident fold now composes
 with `raw: None` (derived rows, coverage, the pd arena, the cones; no raw facts; the singleton
 walks' raw scans and the recursive members' BFS walks are gone). Its `ConeStore` also keeps
 what a subject's emission reads (`EmitSource`): the typed-edge graph, its SCCs and each SCC's
@@ -1112,7 +1116,7 @@ subjects), so no output and no golden moves; `session::emit_raw_ids` remains as 
 T-order fill expectations amended: a request with a tree now fills one `raw` per distinct view
 (primary roots included; was 0 for a primary root); the dependency-root test now counts 2 (the
 primary explain's view and the dependency root's). Budget: `Case::Fill("raw")` 600 → 60 MiB (one
-root on CDO leaves 0.32 MiB). Tests: `retained_emission_equals_a_composition_for_every_routine`
+root on CDO leaves far less). Tests: `retained_emission_equals_a_composition_for_every_routine`
 (every routine of every r0 app, rule B, the witness fixture and a new two-call-site producer
 fixture, against a raw-`All` composition), `retained_emission_equals_a_composition_on_cdo`
 (every primary routine and 200 dependency routines, CDO-gated),
@@ -1129,16 +1133,16 @@ the previous entry whatever was re-folded fails "insert to modify: Explain on Go
 (and seven other cone/incremental tests); a `changed` set without Δ_pd_output fails the producer
 cone test. Each reverted, green.
 
-Measured on CDO (release-fast probe, mimalloc, uncounted, master `73072c34` beside it, same hour,
-load 4–7, two rounds; the first master round's explain was noisy): cold fold 11.3–13.1 s →
-5.0–5.3 s; P fold 12.2–12.5 s → 5.2–5.5 s; analysis prepared cold 13.1–15.1 s → 6.7–7.0 s, P
-14.2–14.5 s → 7.1–7.4 s; cold refresh + prepared + first explain 29.2 s (quiet round) → 22.4–23.3
-s; B fold 1.49–1.76 s → 1.45–1.46 s, S 1.52–1.66 s → 1.50–1.51 s (unchanged within noise); the
-first answer on a never-emitted primary root pays `cone.emit_raw` 13.6 ms (`IssueReminder`; 38 ms
-for an explain over three roots; 2.7 ms when adopted after B). Memory: the fold's raw (77.7 MiB)
-is gone and the cone store grew 573.2 → 625.9 MiB (the graph, SCCs and frames), net −25 MiB
-(counted `census-probe resident`); RSS cold 5.89 → 5.84–5.86 GB, after B 5.99–6.01 → 5.93–5.97
-GB, peak 6.00–6.04 → 5.97–5.98 GB cold and unchanged later (6.25–6.32 GB). A `--verify` run after
+Measured on CDO (release-fast probe, mimalloc, uncounted, against master `73072c34`, same hour,
+load 4–7, two rounds; the first master round's explain was noisy): cold fold x0.42;
+P fold x0.43; analysis prepared cold x0.49, P
+x0.51; cold refresh + prepared + first explain x0.78 (quiet round);
+B and S folds unchanged within noise; the
+first answer on a never-emitted primary root pays a small `cone.emit_raw`
+(less still when adopted after B). Memory: the fold's raw
+is gone and the cone store grew x1.09 (the graph, SCCs and frames), a small net saving
+(counted `census-probe resident`); RSS cold x0.99, after B x0.99,
+peak a little lower cold and unchanged later. A `--verify` run after
 cold, B, S and P (explain, prove, digest, query, witness miss and hit, explain over three roots,
 explain with its indexes evicted and present): every answer equal to its cold run.
 
@@ -1146,73 +1150,74 @@ explain with its indexes evicted and present): every answer equal to its cold ru
 
 Landed: grouping by equal `tests`, repeatable `--routine` (sorted distinct roots,
 per-selector diagnostics, exit 0 if any card else 2, single-selector document unchanged).
-Measured: three roots in one read cost +0.4–0.6 s over one; renders 0.93 s for three.
+Measured: three roots in one read cost x1.17 of one; rendering three cards costs little more than one.
 
 ### 6.13 Cost per case (hypotheses until the stages measure them)
 
 | Case | Today | Finished |
 |---|---:|---:|
-| B | ≈ 21 s (build + composition) | model ≤ 2.5 s (requires the `complete(p)` index: the whole steps are 2.7–3.2 s today); analysis ≤ 1 s for a non-hub edit |
-| S / F / A-S | ≈ 21 s | ≤ 9 s (dependency re-resolution 4.0–4.7 s + workspace 1.7 s + whole steps) |
-| P | ≈ 21 s | ≈ 14–15 s model + composition |
-| `roots.config.json` | ≈ 21 s | < 1 s |
+| B | build + composition | model ≤ 2.5 s (requires the `complete(p)` index: the whole steps alone are over it today); analysis ≤ 1 s for a non-hub edit |
+| S / F / A-S | build + composition | ≤ 9 s (dependency re-resolution + workspace + whole steps) |
+| P | build + composition | a cold model build + composition |
+| `roots.config.json` | build + composition | < 1 s |
 
 **As built (stage 4), model published**, measured on a temporary copy of CDO
-(release-fast, `aldump --session-refresh --verify`, every step equal to the cold build):
-B **2.43–2.53 s** (was 5.7–6.0 s before the per-file rows); S/F **7.0–7.35 s**; P
-12.2–13.6 s (the cold model build on the same binary: 11.7–12.4 s). A B refresh still
-spends: snapshot build 0.35–0.39 s, resolve 0.19 s (event flow 64–88 ms), demand 0.17 s,
-dependency rows 0.25 s (cloning the kept rows), `finish_resolved` 0.27–0.30 s,
-`RowNodes` 0.08 s, attach 0.90–1.0 s. S still re-resolves every dependency body
-(4.1–4.7 s): the finer rule needs stage 6's recording facade and its audit.
-`model.copied_bytes` is 15.5 MB per B. "Analysis prepared" is stage 5's.
+(release-fast, `aldump --session-refresh --verify`, every step equal to the cold build).
+The cold model build on the same binary = 1:
+B **0.21** (x0.42 of what it was before the per-file rows); S/F **0.60**; P
+1.07. Shares of what a B refresh still
+spends: snapshot build 0.15, resolve 0.08 (event flow inside it), demand 0.07,
+dependency rows 0.10 (cloning the kept rows), `finish_resolved` 0.11,
+`RowNodes` 0.03, attach 0.38. S still re-resolves every dependency body
+(0.61 of its time): the finer rule needs stage 6's recording facade and its audit.
+"Analysis prepared" is stage 5's.
 
 ## 7. Memory
 
 Budgeted and reported by the child (`status`): retained floor, reserved, snapshots
 pinned, tables retained, fill workers. ~~Targets: resident after a build and one request
-of each kind ≤ 3 GB; peak ≤ one cold build (3.4–3.5 GB) — measured by T-mem, not
+of each kind ≤ 3 GB; peak ≤ one cold build — measured by T-mem, not
 assumed. `--memory-budget` (default 4 GB cross-app, 1.5 GB single-app)~~ — **superseded**
 by the owner's decision and stage 3's defaults below. `--idle-timeout` 600 s; the front
 end's `--max-children` (default 2) and `--total-budget`. Eviction order: dependency
 subjects' raw and rows, tree indexes, det and runs, cones (digests kept); never the model,
 relation, tier or L4 seed.
 
-**Measured cost of stage 4's retained rows:** about 1 GB. The peak of the whole
+**Measured cost of stage 4's retained rows:** the peak of the whole
 `aldump --session-refresh --verify` run on CDO (session plus the verifying cold builds)
-rose from 5.46 GB to 6.50 GB. Stage 3's T-mem must account for it against the 3 GB
-resident target; dropping the dependency rows' copy (0.25 s per B) and sharing them
+rose x1.19. Stage 3's T-mem must account for it against the 3 GB
+resident target; dropping the dependency rows' copy and sharing them
 instead is the first candidate if it does not fit.
 
-**Owner decision (2026-11-02).** The default keeps everything and is the fastest; about
-**4.6 GB resident on CDO** (cross-app, after a build and one ask of each served kind) is
+**Owner decision (2026-11-02).** The default keeps everything and is the fastest; what
+that keeps **resident on CDO** (cross-app, after a build and one ask of each served kind) is
 the accepted default target, replacing the 3 GB above. An opt-in **`--low-mem`** keeps no
 dependency syntax trees between revisions and parses dependency files again when a step
 needs them (below). The default budgets stay as stage 3 set them: **6 GiB cross-app,
 2 GiB single-app**, for both modes. *Superseded 2026-11-03 (owner decision): after stage
-5b's cone and tree stores the default mode reached ~6.0 GB RSS after a B edit (peak 6.34
-GB), right at 6 GiB, so the default cross-app budget is now **8 GiB**; `--low-mem` keeps
+5b's cone and tree stores the default mode's memory after a B edit
+left too little room in 6 GiB, so the default cross-app budget is now **8 GiB**; `--low-mem` keeps
 6 GiB and single-app 2 GiB.*
 
 **As built (stage 3, `engine::resident::budget`, master `a48f8e0e`).**
 
 - *Where the memory went* (`census-probe resident <ws> [routine]`, a counting allocator
   over the build `alsem engine-host` makes, the four asks twice, then every retained part
-  dropped in order; CDO, master `e5b515be`): live heap after the build 3,522 MiB, after the
-  four asks 4,441 MiB. The workspace session held 2,635 MiB of it (dependency body parse
-  trees 1,121, only 115 of it source text; dependency rows 691; dependency resolution 595;
-  workspace rows 70; workspace trees and resolutions 69; metadata 72), the model and
-  cross-app base 888 MiB (routine rows 576), the artifacts 918 MiB (fold 602, det 191, l4
-  79, run 46). The child's RSS is about 0.7 GB above its live heap (28 M live
-  allocations); `mi_collect` after an ask frees none of it.
+  dropped in order; CDO, master `e5b515be`; live heap after the build = 1): after the
+  four asks 1.26. The workspace session held 0.75 of it (dependency body parse
+  trees 0.32, only 0.03 of it source text; dependency rows 0.20; dependency resolution 0.17;
+  workspace rows 0.02; workspace trees and resolutions 0.02; metadata 0.02), the model and
+  cross-app base 0.25 (routine rows 0.16), the artifacts 0.26 (fold 0.17, det 0.05, l4
+  0.02, run 0.01). The child's RSS is above its live heap;
+  `mi_collect` after an ask frees none of the difference.
 - *What was reduced and how*: no spare capacity is retained. Each parse's arenas are
   moved into exact allocations (`al_syntax::ir::exact_size`: mimalloc keeps a block a
   `shrink_to_fit` still fills by half); the dependency edges and their route vectors are
   exactly sized; the session keeps a clone of the dependency rows, not the push-built
   original; a routine's `statement_tree` is behind an `Arc`, one exact copy shared by the
-  kept rows and every revision's model. Live heap after the build 2,792 MiB (was 3,522),
-  after the four asks 3,711 MiB (was 4,441); child RSS after the build 3.69 GB (was
-  4.26), after the four asks 4.55 GB (was 5.14), peak 5.37 GB (was 5.98). Answers
+  kept rows and every revision's model. Live heap after the build x0.79,
+  after the four asks x0.84; child RSS after the build x0.87,
+  after the four asks x0.89, peak x0.90. Answers
   unchanged (every golden and T-order test).
 - *Admission and reservation* (§4.5): every build, fill and request's trees reserve
   their estimated peak; `rss + reserved + estimate ≤ budget`, else admission closes, the
@@ -1235,14 +1240,13 @@ GB), right at 6 GiB, so the default cross-app budget is now **8 GiB**; `--low-me
   `session/cancel` (not answered); `alsem_refresh` is `session/refresh {wait}`;
   `--memory-budget`, `--idle-timeout`, `--max-children` (default 2: a call for another
   workspace ends the least recently used idle child) and `--total-budget`.
-- *Default budgets, and why*: **6 GiB cross-app** — the design's 4 GiB is below what CDO
-  retains after one build (3.7 GB RSS), so it would refuse every first explain; 6 GiB
-  holds CDO's measured peak (5.4 GB) with margin. **2 GiB single-app** (CDO single-app
-  one-shot peak 0.75–0.9 GB). Measured with the default budget: no refusal, RSS after
-  query + explain + prove + digest 4.59 GB, retained floor 3.90 GB; with 5 GiB the
-  explain's trees reclaimed the dependency rows (every file) and every answer was given
-  (RSS 4.34, peak 5.10 GB); with 4.5 GiB explain is refused `budget` (floor 3.75 GB plus
-  the trees' 0.9 GB).
+- *Default budgets, and why*: **6 GiB cross-app** — the design's first default is too little for what a large
+  workspace retains after one build plus a request, so it would refuse every first explain.
+  **2 GiB single-app** (well above the single-app
+  one-shot peak). Measured with the default budget: no refusal. Smaller budgets were tried: with
+  one, the explain's trees reclaimed the dependency rows (every file) and every answer was given;
+  with a smaller one still, explain is refused `budget` (the floor plus
+  the trees).
 
 **As built (`--low-mem`, 2026-11-02).** `alsem engine-host --low-mem`, `alsem mcp
 --low-mem` (passed to each child), `aldump --session-refresh --low-mem`, `census-probe
@@ -1250,7 +1254,7 @@ resident … --low-mem`. The cross-app workspace session builds with
 `BuildProfile::ON_DEMAND` (`DependencyBodies::OnDemand`): the tier keeps no tree (it is
 the `Summary` tier and shares its `DepKey`), and a build's context holds the trees only
 when it parsed them, so they die with it. The session keeps each source-bearing
-dependency's extracted text instead (117 MiB on CDO): the file list the snapshot shares,
+dependency's extracted text instead: the file list the snapshot shares,
 so the next snapshot reads that same text through the session's `DepCache` at the same
 `.app` stamp, and nothing is extracted again. §5.2's rules hold: the text is the one the
 snapshot read from the acquired package image, a tree is `al_syntax::parse` of it, and a
@@ -1265,56 +1269,57 @@ changed package is P, which drops all of it. What is parsed when:
 The row cache keys a file's rows and a dependency file's routine ids on the text, not the
 tree's identity (the text stands for the parse), so it holds no tree in either mode; the
 on-demand file numbering comes from the snapshot's file lists in the parse's order.
-Measured on CDO (release-fast, `IssueReminder`, one child over the protocol; every
-refresh step equal to cold):
+Measured on CDO (release-fast, `SendLetter`, one child over the protocol; every
+refresh step equal to cold; the default mode = 1 in each row):
 
-| Measure | Default | `--low-mem` |
-|---|---:|---:|
-| RSS after query, explain, prove, digest | 4.70 GB | **3.72 GB** |
-| retained floor (`status.memory.retainedBytes`) | 3.90–3.91 GB | 2.95–2.97 GB |
-| peak during the asks | 5.56 GB | 4.56 GB |
-| live heap after the asks (census-probe) | 3,711 MiB (trees 925 MiB, text inside) | 2,903 MiB (text 117 MiB) |
-| warm query / explain / prove / digest | 0.04 / 6.3–6.4 / 6.1–6.4 / 5.5–5.7 s | 0.04 / 6.3–6.4 / 6.2–6.3 / 5.4–5.7 s |
-| refresh B | 2.52–2.86 s | 2.29–2.37 s (no text extracted again) |
-| refresh S / F | 6.8–7.2 s | 8.0–8.5 s (+1.2–1.4 s: every dependency file parsed) |
-| refresh P | 12.3–13.1 s | 11.9–12.5 s |
-| RSS after a B, an S and an S edit, each with the four asks | 5.36 GB | 4.39 GB |
+| Measure | `--low-mem` |
+|---|---:|
+| RSS after query, explain, prove, digest | **0.79** |
+| retained floor (`status.memory.retainedBytes`) | 0.76 |
+| peak during the asks | 0.82 |
+| live heap after the asks (census-probe) | 0.78 |
+| warm query / explain / prove / digest | 1.00 / 1.00 / 1.00 / 0.99 |
+| refresh B | 0.87 (no text extracted again) |
+| refresh S / F | 1.18 (every dependency file parsed) |
+| refresh P | 0.96 |
+| RSS after a B, an S and an S edit, each with the four asks | 0.82 |
 
-The low-mem default budget stays 6 GiB, set by measurement: at 4.5 GiB the asks after
-the first S edit were refused, at 5 GiB the second S was refused as impossible (an S
+The low-mem default budget stays 6 GiB, set by measurement: with the smallest budget tried the asks after
+the first S edit were refused, with a larger one the second S was refused as impossible (an S
 parses every dependency file, its observed peak becomes its estimate, and the floor
-creeps 0.2–0.3 GB per refresh in both modes, allocator retention); at 6 GiB nothing was
+creeps up a little per refresh in both modes, allocator retention); at 6 GiB nothing was
 refused or evicted. The saving is headroom, not a smaller default. Two findings left for
-later: the default mode extracts the dependency text again on every B (about 0.3 s that
+later: the default mode extracts the dependency text again on every B (a cost that
 `--low-mem` does not pay), and the per-refresh RSS creep. (Both fixed, next note.)
 
 **As built (the refresh creep and the dependency text, 2026-11-02).** *The dependency
 text:* the workspace session keeps each source-bearing dependency's extracted file list
 in both modes, so the default mode's B and S refreshes share the text through the
 session's `DepCache` at the same `.app` stamp (size, time, image blake3) instead of
-extracting it again; a changed package is P. B refresh median 2.76 s -> 2.61 s on CDO.
+extracting it again; a changed package is P. B refresh median x0.95 on CDO.
 *The creep* was measured before it was fixed (`census-probe refresh-seq` in process with a
 counting allocator over mimalloc, and `front-seq` against a real child; each refresh
-followed by the four asks). It is **not a retention**: the live heap stays within 2 MiB
+followed by the four asks). It is **not a retention**: the live heap stays flat
 over 30 refreshes in both modes. It is **mimalloc page fragmentation**: every refresh
 builds the next revision beside the published one and then frees the old one, and a freed
 block stays resident in any page a live block still holds; transparent huge pages make it
 worse (`khugepaged` fills released ranges back in). It converges rather than grows without
-end: over 40 B then 20 S refreshes the child went 4.81 GB cold, 5.06 GB after the first
-refresh, and flattened at 5.44-5.46 GB. The fix is in the allocator, not the engine
+end: over 40 B then 20 S refreshes the child went to x1.05 of its cold RSS after the first
+refresh, and flattened at x1.13-x1.14. The fix is in the allocator, not the engine
 (`al_sem::release_alloc`): `alsem engine-host` discards the interior of every freed block
 of 16-512 KiB (`madvise(MADV_DONTNEED)`, Linux), and a `--low-mem` child also turns
 transparent huge pages off for itself; every other command keeps plain mimalloc. After,
-same refreshes (RSS cold / after the first refresh / at most):
+same refreshes (RSS cold / after the first refresh / at most; each mode's cold RSS before the
+fix = 1):
 
-| Mode | Before | After | Band over the first refresh |
+| Mode | Before | After | At most, over the first refresh |
 |---|---|---|---:|
-| default (40 B, 20 S) | 4.81 / 5.06 / 5.46 GB | 4.58 / 4.78 / 5.07 GB | 0.40 -> **0.29 GB** |
-| default, huge pages off as well | | 4.24 / 4.44 / 4.66 GB | **0.22 GB** |
-| `--low-mem` (20 B, 10 S; huge pages off) | 3.81 / 4.03 / 4.37 GB | 3.50 / 3.73 / 3.95 GB | 0.34 -> **0.22 GB** |
+| default (40 B, 20 S) | 1 / 1.05 / 1.14 | 0.95 / 0.99 / 1.05 | 1.08 -> **1.06** |
+| default, huge pages off as well | | 0.88 / 0.92 / 0.97 | **1.05** |
+| `--low-mem` (20 B, 10 S; huge pages off) | 1 / 1.06 / 1.15 | 0.92 / 0.98 / 1.04 | 1.08 -> **1.06** |
 
 Every series is flat after about ten refreshes of each kind. Huge pages off cost about
-4 % on the asks (the four asks 36.0 s before, 36.6 s with the release, 38.2 s with huge
+4 % on the asks (the four asks x1.02 of before with the release, x1.06 with huge
 pages off as well), so the default mode — kept the fastest by the owner's decision —
 releases with huge pages on, and `--low-mem` turns them off. The retained floor follows
 the RSS, so the budget's estimates see it. Pinned by `tests/resident_memory_bound.rs` (no
@@ -1412,12 +1417,11 @@ reads). The editor process never holds the FULL model.
   `.al-sem.json` (`enabled` default true, `executable`, `memoryBudget`, `lowMem`,
   `idleTimeoutSecs`, `maxChildren`), read at the first engine request; outputs in
   `~/.al-sem/lsp-out/<instance>/`.
-- *Measured on CDO* (release-fast, `IssueReminder`, a shared machine under heavy load —
-  load average 110–265 — so latencies are upper bounds): the LSP's RSS 6.0–6.1 MiB idle,
-  8.2 MiB after the first engine request, 8.5 MiB after nine; the child 3.96 GB after the
-  first explain (peak 4.78 GB), 4.09–4.27 GB after the warm asks. First explain (cold child
-  and build) 37.0–39.7 s; warm explain 7.7–8.5 s, warm query 0.04–0.16 s, warm prove 7.8 s
-  on the quieter run. Tests: `tests/lsp/lsp_engine.rs` (T-lsp).
+- *Measured on CDO* (release-fast, `SendLetter`, a shared machine under heavy load —
+  load average 110–265 — so latencies are upper bounds): the LSP's own RSS stays tiny, idle
+  and after engine requests; the model's memory is all in the child. A warm explain takes
+  x0.21 of the first one (cold child and build), a warm prove about the same as a warm
+  explain, and a warm query next to nothing. Tests: `tests/lsp/lsp_engine.rs` (T-lsp).
 
 ## 10. Output policy and path safety
 
@@ -1472,7 +1476,7 @@ was seen to fail (CLAUDE.md). CDO-based tests run on a temporary copy of the bas
 |---|---|---|
 | 0, 1, 1b, ids, 2-plumbing, 4 | landed (4 without the semantics/locations split; §6.5) | — |
 | **2 (completion)** | resident revision; `ensure_prepared` (§4.2); the full-manifest three-way check; `requestFiles`, deadlines, cancel, `notifyChanged`, enforcement, mandatory `diffRootDecided`; lossless stderr, boundary-safe frame recovery, bounded front-end queue; private-namespace outputs; `Answer::terminal`; exit 3 | T-order, T-prepared (cold roots), T-acquire-*, T-exit3, T-terminal, T-frame, T-stderr, T-frame-boundary, T-queue-bound, T-paths, T-fresh/T-manifest, T-tier, T-failed-build, T-pin, T-plan; measured sequential warm numbers per command |
-| 3 | admission with fill workers counted; eviction via snapshots; `latest-built`; watcher; idle; LSP | **landed** (master `a48f8e0e`; §7's as-built note; the LSP front end and T-lsp since, §9's as-built note) **except** per-root cancellation inside `digest_effects_each`, and an automated T-mem bound (measured by hand, `census-probe resident`). The 3 GB resident target is superseded (§7: ~4.6 GB default, `--low-mem` 3.7 GB) |
+| 3 | admission with fill workers counted; eviction via snapshots; `latest-built`; watcher; idle; LSP | **landed** (master `a48f8e0e`; §7's as-built note; the LSP front end and T-lsp since, §9's as-built note) **except** per-root cancellation inside `digest_effects_each`, and an automated T-mem bound (measured by hand, `census-probe resident`). The 3 GB resident target is superseded (§7) |
 | 5 | seeded L4; cone store with Δ_pd_output and per-member coverage refresh; tree store with whole sections and per-section spans; retained stores integrated only after T-prepared's publication invariants pass | T-cone, T-cone-edge, T-pd-out, T-typed-edges, T-callsite-res, T-coverage, T-obj-only, T-tree, T-prepared (live), T-incr end to end |
 | 6 | declaration pack; finer dependency rule behind its audit | fresh − pack path measured end to end |
 
@@ -1480,17 +1484,17 @@ was seen to fail (CLAUDE.md). CDO-based tests run on a temporary copy of the bas
 
 | Measure | Target | Status |
 |---|---:|---|
-| model published after B | ≤ 2.5 s | measured 2.43–2.53 s (stage 4) |
-| model published after S/F | ≤ 9 s | measured 7.0–7.35 s (stage 4) |
-| model published after P | ≈ 14–15 s | measured 12.2–13.6 s (stage 4); analysis adds the composition |
+| model published after B | ≤ 2.5 s | measured (stage 4) |
+| model published after S/F | ≤ 9 s | measured, met (stage 4) |
+| model published after P | about a cold model build | measured x1.07 of it (stage 4); analysis adds the composition |
 | analysis prepared after B | ≤ 1 s non-hub | hypothesis |
 | warm `query` | ≤ 0.1 s | measured |
-| warm `prove`, one root | roots 2.8–2.9 s + prove's 0.70–0.74 s + ≈ 0.25 s + first-use 0.6 s | measured spans; end-to-end is stage 2's number |
-| warm `explain`, one / three roots | roots 2.7–3.0 / 3.36 s + render 0.8–0.9 / 0.93 s | measured |
-| dependency-root request | emission 0.1–3 s (observed delta) + roots (ms) | hypothesis range |
+| warm `prove`, one root | roots + prove's own post-root work (§1.2) + first use | measured spans; end-to-end is stage 2's number |
+| warm `explain`, one / three roots | roots + render (§1.2) | measured |
+| dependency-root request | emission (varies widely) + roots (ms) | hypothesis range |
 | cold start with pack | fresh − pack path | no number promised |
-| resident / peak | ~~≤ 3 GB / ≤ one cold build~~ superseded: ~4.6 GB default (owner, 2026-11-02) | measured 4.70 / 5.56 GB default, 3.72 / 4.56 GB `--low-mem` (§7) |
-| manifest check | ≤ 10 ms (1.2–1.7 ms Linux) | Windows to measure |
+| resident / peak | ~~≤ 3 GB / ≤ one cold build~~ superseded: what the default keeps (owner, 2026-11-02) | measured, `--low-mem` x0.79 / x0.82 of the default (§7) |
+| manifest check | ≤ 10 ms (met on Linux) | Windows to measure |
 
 ## 13. Decisions taken and points still open
 
@@ -1499,8 +1503,8 @@ engine-host` in the `alsem` binary; the epic's "no daemon / no persistent cache"
 non-goals lifted; explain shares one tree and takes several roots; whole-step reruns
 where a precise key would be fragile.
 
-Decided (owner, 2026-11-02): the memory targets — the default keeps everything (~4.6 GB
-resident on CDO), `--low-mem` is the opt-in, budgets 6 GiB cross-app / 2 GiB single-app
+Decided (owner, 2026-11-02): the memory targets — the default keeps everything,
+`--low-mem` is the opt-in, budgets 6 GiB cross-app / 2 GiB single-app
 (§7).
 
 Open: an editor child beside an agent child is two children's memory; selective cone retention if the store exceeds its target;

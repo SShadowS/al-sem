@@ -269,7 +269,7 @@ in `timeit.py`; there is no `/usr/bin/time`). The T1 builds passed `--timings`; 
 
 `output_cdo` and the full `cdo-gate` time are **still open**: they are to come from the
 orchestrator's next real `cdo-gate` run, and there has been none. CLAUDE.md's figures from
-2026-11-09 (the lanes 756–910 s, about 1,300 s with the speed phase) are the only ones.
+2026-11-09 are the only ones.
 
 ## 8. Part 2: results
 

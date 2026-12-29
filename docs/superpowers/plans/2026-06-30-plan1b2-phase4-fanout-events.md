@@ -146,7 +146,7 @@ This is a **scoped sub-phase**, NOT "Phase 4 complete" per spec §7 (which says 
 - Reachability honesty: a `Manual` subscriber is a CONDITIONAL may-edge (dead unless `BindSubscription`), NOT an unconditional Multicast AND-route. Either a distinct handling or a downstream contract that Multicast iterators exclude `ManualBinding` by default.
 - Event emission must NOT land as normal shipping graph output without the qualified oracle/gate (no fixture-only shipping of the most fan-out-heavy edge kind).
 
-**1B.3** — full SymbolReference ABI cross-check (verify `Abi`/`Opaque` routes); deep re-baseline; retire L3 oracle. Carry-over: `regression_page_rec` (Page implicit-Rec source-table → ObjectNode), `regression_compound_receiver` (chained receiver propagation), `regression_codeunit_implicit_rec`, same-arity-type overload disambiguation (`disambiguate_by_arg_types`-equivalent), the 17 Cat-D different-named-target divergences.
+**1B.3** — full SymbolReference ABI cross-check (verify `Abi`/`Opaque` routes); deep re-baseline; retire L3 oracle. Carry-over: `regression_page_rec` (Page implicit-Rec source-table → ObjectNode), `regression_compound_receiver` (chained receiver propagation), `regression_codeunit_implicit_rec`, same-arity-type overload disambiguation (`disambiguate_by_arg_types`-equivalent), the Cat-D different-named-target divergences.
 
 ## Self-Review
 

@@ -234,6 +234,6 @@ fn review_by_value_publisher_param_composes_entry_only() {
 
 - [ ] **Step 1: Every parked test is placed.** List the `fn` names under `#[test]` in `.agent/issue-107/pending-tests/` and in the committed files; the first list is a subset of the second. Leave the stash in place and name it in the report.
 - [ ] **Step 2: CHANGELOG** entry (plain English; name the stated leniencies and their owners: the d41 / `record_load_points` bodyless guard and the order-blind `validates && Unknown` rule, both discoveries to file).
-- [ ] **Step 3: Gates.** `bash scripts/check-goldens --verify-coverage`, `bash scripts/check-goldens`, `bash scripts/ci-steps all`, `bash scripts/cdo-gate U:/Git/DO-cdo-baseline/Cloud`, each to a log, all green.
+- [ ] **Step 3: Gates.** `bash scripts/check-goldens --verify-coverage`, `bash scripts/check-goldens`, `bash scripts/ci-steps all`, `bash scripts/cdo-gate $CDO_WS`, each to a log, all green.
 - [ ] **Step 4: CDO measurement** (`cdo-measure` skill, release-fast `alsem` from base `8405f96d` and from the branch head): the spec's Measurement plan steps 1-6. Must hold: every non-role detector and `d3` byte-identical; roles cap hits 0 and 0; histogram, db-effect and cone projections byte-identical; non-empty publisher bodies 0. Triage every new d39/d40/d41/d42 finding (`triage-findings`); a detector over 30% false positives on its new findings: fix the cause. Report the numbers in the task report.
 - [ ] **Step 5: Commit.** `git add CHANGELOG.md`; `git commit -m "#107: CHANGELOG"`.

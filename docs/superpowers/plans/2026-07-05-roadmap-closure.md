@@ -76,7 +76,7 @@
 
 > **DATED CORRECTION (Task 5, 2026-07-05, append-only — the bullet above stays unedited).** The claim just above —
 > "`queryextension` EXISTS as an AL object type... the prior 'nonexistent construct' wording was false" — was itself
-> **FALSIFIED** by Task 3's mandatory pre-wording probe (`al.exe` v18.0.37.11445, CDO's `.alpackages` cache,
+> **FALSIFIED** by Task 3's mandatory pre-wording probe (`al.exe` v18.0.37.11445, a local `.alpackages` cache,
 > platform/application `28.0.0.0`): 3/3 code-bearing shapes (bare, `+procedure`, `+trigger OnBeforeOpen()`) all
 > reject identically with `AL0198: Expected one of the application object keywords (table, tableextension, page,
 > pageextension, pagecustomization, profile, profileextension, codeunit, report, reportextension, xmlport, query,
@@ -96,11 +96,11 @@
 - The T5 counts recomputed after the rewordings; the product backlog (BC-Brain) listed SEPARATELY from
   doctrine-deferred call-graph items.
 - The T4 no-push gate explicit: no grammar tag/push and no engine push until local grammar commit + local engine
-  repin + gen-syntax zero-diff + engine suites + CDO byte-identical + BC.History ×2 manifest-compare ALL pass. Thirteenth arc (master `0b3945e`; CDO real-unknown 0.0000% [0/18108],
-> ambiguousResolved 0, recoveredFiles 0, genuine_wrong 0; grammar v3.1.0 published). The grounding report (this
+  repin + gen-syntax zero-diff + engine suites + CDO byte-identical + BC.History ×2 manifest-compare ALL pass. Thirteenth arc (master `0b3945e`).
+> The grounding report (this
 > session) is authoritative. THE ARC'S NATURE: machinery-completion + hygiene — the zero-metrics must stay EXACTLY
-> zero throughout (any movement = STOP); the deliverables are fixture-proven machinery for standard-AL constructs CDO
-> doesn't exercise, one grammar-limitation closure, and the roadmap's honest final state.
+> zero throughout (any movement = STOP); the deliverables are fixture-proven machinery for standard-AL constructs,
+> one grammar-limitation closure, and the roadmap's honest final state.
 > PERMANENT LAW reminder: `.dependencies` folders are ordinary source — nothing may premise on the name.
 
 **Goal:** Close every remaining buildable roadmap item (the Report/ReportExtension merge via scope-resolver
@@ -110,9 +110,9 @@ stale list entries append-only, and leave the roadmap containing ONLY doctrine-d
 taxonomy awaiting real corpora).
 
 **Tech Stack:** Rust engine + the tree-sitter-al grammar (v3.2.0 at the end). FOREGROUND everything. Full CDO harness
-per task (`CDO_WS="<a second private workspace>"` + `ENFORCE_CDO_WS=1`, `--test-threads=1`).
-Clippy `--all-targets` clean. Zero-metric strictness: NOTHING moves on CDO in any task (all machinery is
-CDO-population-less by grounding; byte-identical harness runs are the acceptance bar).
+per task (`CDO_WS="<the private workspace>"` + `ENFORCE_CDO_WS=1`, `--test-threads=1`).
+Clippy `--all-targets` clean. Zero-metric strictness: NOTHING moves on CDO in any task (byte-identical
+harness runs are the acceptance bar).
 
 ## Key facts (verified on `0b3945e` / grammar `307dc39`; the grounding report is authoritative)
 
@@ -139,7 +139,7 @@ CDO-population-less by grounding; byte-identical harness runs are the acceptance
   `resolver.rs:556` gate (`obj_tier != SymbolOnly` — the ONLY `candidate_param_infos` call site) lifts to
   BodyMap-then-ABI where metadata is complete (any candidate lacking retained params → the existing
   call-level-degradation rule declines — NO unknown-metadata candidate is ever filtered out). Memory: negligible
-  (tens of MB at the 259k pre-dedup routine ceiling). Guards: var-mode fidelity is REAL (is_var carried) — the
+  (small even at the pre-dedup routine ceiling). Guards: var-mode fidelity is REAL (is_var carried) — the
   ByRef-exact rule applies; Variant/soft-family/collapse gates unchanged. Fixtures: a SYNTHETIC SymbolOnly overload
   corpus (an ABI-only app fixture — check how existing SymbolOnly fixtures are built, `ws-*` app.json w/o source?
   the abi fixtures precedent) proving: distinct-param-type ABI overloads pick; a var-mode ABI param eliminates a
@@ -150,8 +150,8 @@ CDO-population-less by grounding; byte-identical harness runs are the acceptance
   fields LANDED in the tenth arc — a dated correcting entry); the charter memory's list purges (dot-quoted +
   unquoted = DONE; Sender param-TYPE = RETIRED [a Sender-type mismatch is a compile error — structurally impossible
   population; EventFlow already fully disambiguates via the attribute triple]; QueryExtension = RETIRED
-  [nonexistent construct]; protected `Variables[]` = DEFERRED-WITH-DESIGN [real declarations exist on CDO (a few pages),
-  ZERO consuming extension sites; the 3-layer lift documented: VarDecl access-modifier field (grammar parses it,
+  [nonexistent construct]; protected `Variables[]` = DEFERRED-WITH-DESIGN [legal AL, but no consuming extension
+  site is known yet; the 3-layer lift documented: VarDecl access-modifier field (grammar parses it,
   lowering drops it) → ObjectNode globals exposure → the scope-merge analog]). (c) Worktree cleanup: remove the
   stale diagnostic worktrees (`git worktree remove` — the `--force` one needs the user informed it's scratch-only;
   list first, remove the unambiguous ones, report).
@@ -185,7 +185,7 @@ CDO-population-less by grounding; byte-identical harness runs are the acceptance
   (both repos where touched). Gates per task: clippy `--release --all-features --all-targets -- -D warnings`,
   `cargo fmt --check`, `cargo test --workspace` (al-sem differential goldens zero-divergence), the FULL CDO harness.
 - **Zero-metric strictness (the arc's bar):** every task's CDO harness run is BYTE-IDENTICAL on all metrics
-  (0/18108, ambiguousResolved 0, recoveredFiles 0, genuine_wrong 0, coverage totals, digests). Any movement = STOP
+  (real-unknown, ambiguousResolved, recoveredFiles, genuine_wrong, coverage totals, digests). Any movement = STOP
   and investigate. The T1 refactor additionally proves behavior-preservation via zero fixture edits.
 - **Soundness:** T2's gate lift keeps every dispatch guard (call-level degradation, ByRef-exact w/ real is_var,
   Variant, soft-family, collapse-marker degrade); no unknown-metadata candidate filtered out. T4 must not
@@ -220,7 +220,7 @@ CDO-population-less by grounding; byte-identical harness runs are the acceptance
 `resolver.rs` (the gate), synthetic SymbolOnly fixtures.
 - [ ] Failing fixtures FIRST (the synthetic ABI corpus): distinct-param ABI overloads → pick; is_var eliminates a
   literal; collapsed set declines; missing-metadata candidate degrades the call; a mixed BodyMap+ABI set works.
-- [ ] Implement per the design; FULL CDO harness byte-identical (CDO has no SymbolOnly routines — the lift is inert
+- [ ] Implement per the design; FULL CDO harness byte-identical (the lift is inert
   there by grounding); gates. Commit: `feat(resolve): retain ABI param types — SymbolOnly arg dispatch (Task 2)`.
 
 ### Task 3: WithState symmetry + roadmap hygiene + worktrees

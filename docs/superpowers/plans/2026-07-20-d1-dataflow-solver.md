@@ -42,7 +42,7 @@ exact) is verified against `d1_temp.rs::cross_hop`/`resolve_terminal`.
 - rustfmt per file, NEVER `cargo fmt`. `cargo clippy --all-targets --all-features` clean.
 - Goldens: `scripts/check-goldens --regen` regenerates ALL five families; regen is a
   MEASUREMENT — triage, never blind-bless. Pre-commit hook enforces check-goldens.
-- Fresh resolver (`src/program/`) untouched; north-star SHA `0a3b85bc…` must reproduce.
+- Fresh resolver (`src/program/`) untouched; the recorded north-star hash must reproduce.
 - Never pipe a gate through `| tail` (exit code lies) — redirect to a log + grep.
 - Measurement: `cargo build --profile release-fast`; kill stale `alsem.exe` first; quiet
   machine; DO workspace: a second private workspace; 8020 corpus
@@ -312,7 +312,7 @@ drop the batch arena after emitting its aggregates.
   serial (>4h) and 7a (>1h10m/42.8GB) baselines.
 - [ ] Step 3: Full-default 8020 — the arc finish bar. Background; record FINISHED y/n,
   total wall, peak RSS, per-detector tail.
-- [ ] Step 4: Regression bands: DO default (band 9-11s; Task 5 measured 5.23s) + 8020
+- [ ] Step 4: Regression bands: DO default (Task 5 measured well under its band) + 8020
   3-det (`--detector d61-ishandled-bypasses-critical-write,d62-telemetry-before-success,d64-api-page-write-surface`).
 - [ ] Step 5: Update the handoff doc (§0/§2 with the after-numbers; §5 queue: d1 done,
   B1-narrow next) + commit. If d1 STILL doesn't finish or RSS exceeds the substrate
@@ -323,7 +323,7 @@ drop the batch arena after emitting its aggregates.
 
 ### Post-plan user gates (not tasks)
 
-- `scripts/cdo-gate <CDO_WS>` — north-star SHA `0a3b85bc…` reproduces (fresh resolver
+- `scripts/cdo-gate <CDO_WS>` — the recorded north-star hash reproduces (fresh resolver
   untouched).
 - CDO d1 finding-level triage: since components 1-6 are preserved, expect the CDO d1
   findings identical to the Task-5 cutover modulo witness fields.

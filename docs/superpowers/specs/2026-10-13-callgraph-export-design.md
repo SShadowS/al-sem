@@ -159,9 +159,8 @@ pass found.
    - Platform entry points (session and company initialization, global triggers) have
      no callers.
    - A run reaches only the entry trigger, not the rest of the run object's triggers.
-10. **Q6, size.** DO, release-fast `aldump --graphify-export` (workspace edges + event
-    flow, no dependency bodies): 5.7 s, about 95 % of the routine nodes in
-    dependencies, 126 MB of graphify JSON. Dependency-body edges were not measured.
+10. **Q6, size.** Measured on DO with a release-fast `aldump --graphify-export` (workspace
+    edges + event flow, no dependency bodies). Dependency-body edges were not measured.
 11. **Q5, fixtures.** No test walks `tests/fixtures/` as a whole, so a new fixture
     there is safe. Avoid `tests/r0-corpus/` (it moves three golden families).
 12. **Existing pieces to reuse:** `is_framework_invocation_attribute` (the test and
@@ -255,7 +254,7 @@ trigger is a `Multicast`, so shape alone would mislabel it):
 |---|---|---|
 | `EdgeKind::Run`, or a `Call` route whose target is a trigger (typed-variable run; no other `Call` reaches a trigger) | `Run`, caller -> the run object's node (4.4) | `Resolved` (static target); `OverApprox` with `ambiguousDispatch` for a lookup page that a run only may show (ENG-869, 4.4 rule 1) |
 | `Call`, `Exact` | `Direct` | `Resolved` |
-| `Call`, `AmbiguousOverload` (each candidate; the review read `edge.rs:103-118`, "NOTHING constructs this shape yet", but that doc is stale: `resolve_in_object`'s `_` arm builds it, and DO has 23 workspace and 459 dependency `ambiguousResolved` edges. The unit test still hand-states the edge, so it does not depend on the resolver producing one) | `Direct` | `OverApprox` |
+| `Call`, `AmbiguousOverload` (each candidate; the review read `edge.rs:103-118`, "NOTHING constructs this shape yet", but that doc is stale: `resolve_in_object`'s `_` arm builds it (an `ambiguousResolved` edge). The unit test still hand-states the edge, so it does not depend on the resolver producing one) | `Direct` | `OverApprox` |
 | `Call`, `Polymorphic` (interface dispatch) | `Interface` | `OverApprox` |
 | `ImplicitTrigger` | `Trigger` | `Resolved`, or `OverApprox` with conditions |
 | `EventFlow` (publisher -> subscriber) | `Event` | `Resolved`, or `OverApprox` (`manualBinding`) |
@@ -356,8 +355,8 @@ are exact derivations from parsed declarations, not new dispatch resolution.
    (`member_catalog::DISPATCHING_BUILTINS`, e.g. `ReportVar.SaveAsPdf()`,
    `QueryVar.Open()`) on a receiver typed as an object X of kind K used to get a
    `declaredRunnable` edge to X at that line. Since ENG-19 the resolver makes every
-   such call a `run` route itself, so that edge had no source shape left (0 on CDO,
-   and none from a fixture of all 20 builtins); `declaredRunnable` now means a
+   such call a `run` route itself, so that edge had no source shape left (none
+   from a fixture of all 20 builtins); `declaredRunnable` now means a
    `TestPage`/`TestRequestPage` declaration only, and never carries a `line`.
    **Narrowed 2026-11-06 (round-1 c12):** before, every routine of an
    object whose globals declared `Page "Sales Invoice"` ran that page, so `Document
@@ -954,7 +953,7 @@ input state in the consumer, not a less precise export.
   it says a site is open but not what it may reach, so the consumer could only treat
   every open site as reaching everything. Bounded hubs are as simple for the consumer
   and far more precise.
-- **Emitting every dependency routine**: about 95 % of all routine nodes on the live private workspace, nearly all off any
+- **Emitting every dependency routine**: such nodes can outnumber the workspace's own while lying off any
   workspace path.
 - **Test-selection rules in the consumer** (lifecycle, handlers, test pages): would
   re-derive engine facts in TypeScript.
@@ -1019,12 +1018,8 @@ Answers to section 15 and the decisions the build took:
   (out of it); every hub edge is `Open`.
 - **`methodId`** is not emitted until Stage C.
 - **Measured on DO** (the day-to-day checkout, release-fast `alsem`, 2026-10-13, dev
-  machine; 10 apps with embedded source plus the symbol-only `Application`): 10.4 s
-  cold / 9.2 s warm wall, 2.13 GB peak working set, 24.0 MB of JSONL; nodes
-  46 % methods, 45 % triggers, 9 % objects, plus the hubs; after pruning
-  no universal-hub caller; coverage contract holds. Dependency bodies:
-  no `unknown`, 0.2 % `honestDynamic`. The unpruned counts were not
-  measured.
+  machine): warm wall x0.88 of cold; coverage contract holds. The unpruned counts were
+  not measured.
 
 ### 16.1 F3: static background starts (as built, 2026-11-05)
 
@@ -1053,6 +1048,4 @@ Answers to section 15 and the decisions the build took:
   instance builtins with a static target; `RecordRef.Insert(true)` after `Open(Database::T)`.
 - **Follow-ups found:** the capability `start` fact (explain/digest `BACKGROUND_TASK`) does not
   cover `CurrPage.EnqueueBackgroundTask`, and its line does not name the started codeunit.
-- **Measured on CDO** (`DO-cdo-baseline/Cloud`, 2026-11-05): no background start in the workspace
-  (workspace histogram unchanged); dependency bodies +58 edges, all `resolvedSource`; `alsem graph`
-  callers of `h:run:codeunit` fell by a third, 21 `backgroundStart` edges after pruning.
+- **Measured on CDO** (`$CDO_WS`, 2026-11-05): the workspace histogram is unchanged.

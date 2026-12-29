@@ -13,7 +13,8 @@ fingerprint off the cut.
 
 Every citation is at `b028ec32`, as `file:line` plus the line's text, so it can be found after the code moves.
 Every number is cited from a file (path given) or read in this attempt's probes (§9). An estimate is labelled
-**estimate** and shows its arithmetic.
+**estimate** and shows its arithmetic. Peaks and sizes measured on the pinned baseline are given as ratios. The full
+measurements are kept privately.
 
 **Step 9 is a SPEED step** (epic row 9: "both peaks ≤ parent cross-app analyze + band"). Its bounds are peak
 bounds. Time and output size are reported, not bounded.
@@ -50,9 +51,9 @@ Source: `/work/bench/160-9/OPERATOR-DECISIONS-2026-10-24.md`; probe record
 
 - **OD-1 = S′.** The pre-stated rule chose F (fold dependency-origin facts) only if the fold left ≤ 10 % of the
   raw facts AND B0 projected within P_a + 1.5 GiB AND `diff` within P_a + 2.5 GiB. Measured: the fold keeps
-  **97.65 %** (8,283,963 of 8,483,157 facts; ≥ 97.48 % under any carrier attribution), because the fold key
+  **nearly all of them** (under any carrier attribution), because the fold key
   holds the subject and the facts are already nearly distinct per subject. Fingerprint B0 cross-app was
-  **killed by the shared 32 GiB cgroup at ≥ 29,113,888 KiB** before it serialized. So: **step 9 ships prove,
+  **killed at the memory limit** before it serialized. So: **step 9 ships prove,
   the fingerprint query with `--routine`, and `fingerprint --inventory-only` cross-app.** Fingerprint B0 and
   `diff` cross-app are a filed follow-up (ledger `## Discoveries`), which must not rely on the fold as the
   pre-draft's D9 wrote it.
@@ -96,7 +97,7 @@ Source: `/work/bench/160-9/OPERATOR-DECISIONS-2026-10-24.md`; probe record
   (D9, §4.10): it removes a contradiction between #220's gap derivation and its own assertion.
 - The ordering cell stays on the cut (step 6 §14.2, #161).
 - No change to `unresolved_cone`'s caps (`unresolved_cone.rs:55` `pub(crate) const DEFAULT_MAX_DEPTH: u32 = 64;`,
-  `:56` `const DEFAULT_MAX_VISITED: usize = 25_000;`). P4 shows them unreached on CDO.
+  `:56` `const DEFAULT_MAX_VISITED: usize = 25_000;`). They were enough in P4.
 - No universe statement in prove's or the query's output (neither carries one today; digest does not either).
 - No prove-local workaround for a ledger, gap or rule-B defect (F8).
 - No `WitnessRequest` change (§4.7).
@@ -106,13 +107,13 @@ Source: `/work/bench/160-9/OPERATOR-DECISIONS-2026-10-24.md`; probe record
 
 | # | Epic row 9 / contract item | Evidence |
 |---|---|---|
-| A9.1 | the cross-app `View` for the commands | prove: §4.2, T1, T2, T8. Query `--routine`: §4.3, T3, T8. Inventory-only: §4.4, T8, T11. Fingerprint B0 and `diff`: **not deliverable in this step, because** OD-1 measured B0 at ≥ 29.1 GB (killed); follow-up filed. If F3, F7 or F8 fires for a form, that form's row reads as §7's alternate contract states |
+| A9.1 | the cross-app `View` for the commands | prove: §4.2, T1, T2, T8. Query `--routine`: §4.3, T3, T8. Inventory-only: §4.4, T8, T11. Fingerprint B0 and `diff`: **not deliverable in this step, because** OD-1's B0 run was killed at the memory limit; follow-up filed. If F3, F7 or F8 fires for a form, that form's row reads as §7's alternate contract states |
 | A9.2 | `--single-app` | T8 (dependency fixture), T23 (the corpus-wide parent-versus-head sweep), §8.3 Part 1 (CDO) |
-| A9.3 | three stated output moves | (1) diagnostics source: **pinned by construction, no discriminating fixture**: each command reads its diagnostics off the one view that answers it (§4.2 item 3, §4.3 step 3). No diagnostic is known that only a cross-app build emits; P1 shows 0 lines on CDO in both universes. T14 pins the CHANNEL only. (2) dependency shards: **not deliverable**, shards are a B0 form (follow-up). (3) `unresolved_cone` caps: unchanged by this step; "unchanged" rests on P4's distribution (the largest cone stays under the cap; none truncated). T15 pins that a truncation reaches prove's answer end to end and that the depth cap of 64 is what truncates its chain |
+| A9.3 | three stated output moves | (1) diagnostics source: **pinned by construction, no discriminating fixture**: each command reads its diagnostics off the one view that answers it (§4.2 item 3, §4.3 step 3). No diagnostic is known that only a cross-app build emits, and P1 found none. T14 pins the CHANNEL only. (2) dependency shards: **not deliverable**, shards are a B0 form (follow-up). (3) `unresolved_cone` caps: unchanged by this step; "unchanged" rests on P4 (the caps were enough). T15 pins that a truncation reaches prove's answer end to end and that the depth cap of 64 is what truncates its chain |
 | A9.4 | fixtures (a), (a'), (b), (c), (d) | (a) T1; (a') T2; (b) T3 on the query path; (d) T5, T6. (c) dependency-mediated `capability-gained` is a `diff` fixture: **not deliverable**, follow-up |
 | A9.5 | one discrimination per filter | role filters: T5, T6. Universe switches: T1-B1, T3-B, T8, T21. Gap count: T1-B2, T2-B2. Boundary-group matching: T24. Rule B in the query: T25. Rule B in prove: T19 |
 | A9.6 | no-dependency parity (E9) | T7 over every r0 dir with an `app.json` and no dependency; T22 pins that the dirs with no `app.json` keep today's error, unchanged, in both universes |
-| A9.7 | CDO fingerprint time and size reported | §8.3 Part 3: `fq`, `fi` and single-app B0 time and size. Cross-app B0: the OD-1 lower bound (≥ 29.1 GB, killed, no output) is the report |
+| A9.7 | fingerprint time and size reported | §8.3 Part 3: `fq`, `fi` and single-app B0 time and size. Cross-app B0: the OD-1 result (killed at the memory limit, no output) is the report |
 | A9.8 | both peaks ≤ P_a + band | §8.1: B2 (prove), B1q (`--routine` query), B1i (inventory-only) as worded. B0 and `diff`: no-regression bounds B1s, B3s (they stay single-app) |
 | A9.9 | cell census | §8.3 Part 1: the new output-time census line (§4.5) and `witness.non_primary_members=0` per cross-app run |
 | A9.10 | a miss walks §5.12's ladder | §7 |
@@ -342,11 +343,11 @@ WitnessRequest::Roots(_)), "a tree is composed over a Roots witness request");` 
 dies inside `prepare` after `digest_effects` (`session.rs:540-547`).
 
 **Why the tree is read inside `prepare`, not kept (O9-10).** A kept tree would live through `det` and the run.
-Its size was measured (P19, §9): the cross-app tree of digest `d` holds **296,115,964 B (282.4 MiB)** of
-census buckets, of which `pd_solution` is 201,311,977 B (exact) and `capability_facts` only 22,679,160 B
-(shallow). So a `--routine` or inventory tree is ≈ 270-280 MiB whatever its raw scope (the skeleton, without
-`capability_facts`, is 260.8 MiB, and the shallow buckets undercount owned strings), against a band of
-≈ 95 MB (`0.03 × P_a`). Keeping it through `det` would very likely miss B1q and B1i. So every tree is read and
+Its size was measured (P19, §9): the census buckets of the cross-app tree of digest `d` add up to
+**0.09 × P_a**, of which `pd_solution` is 0.68 (exact) and `capability_facts` only 0.08
+(shallow). So a `--routine` or inventory tree is about as large whatever its raw scope (the skeleton, without
+`capability_facts`, is 0.92 of it, and the shallow buckets undercount owned strings), against a band of
+`0.03 × P_a`. Keeping it through `det` would very likely miss B1q and B1i. So every tree is read and
 dropped inside `prepare`, before `det`, as digest's is; this keeps E18 (the producer arena is never alive
 during a run) without an amendment.
 
@@ -575,18 +576,18 @@ T7, T16 and T23 rows revert to the base's. The other forms ship as specified.
 
 ### 8.0 Feasibility (before any code)
 
-Reference: `P_a` ≈ 3.14-3.16 GB (step 6 parent `o` 3,158,924 KiB; P4's cross-app digest `d` at the base,
-3,137,152 KiB). Bound per command: `≤ 1.03 × P_a` ≈ 3.24-3.25 GB; the band is ≈ 95 MB.
+Reference: `P_a` = 1, taken here from step 6's parent `o` (P4's cross-app digest `d` at the base: 0.99).
+Bound per command: `≤ 1.03 × P_a`; the band is `0.03 × P_a`.
 
-| Bound | Command (CDO) | Peak estimate | Reasoning | Feasible? |
+| Bound | Command | Peak estimate (`P_a` = 1) | Reasoning | Feasible? |
 |---|---|--:|---|---|
-| B2 | `prove $WS R may-commit` | ≈ 3.14 GB | prove is digest with one root. Digest `d` (a few roots) at the base: 3,137,152 KiB (P4, P19); `h` (many roots): 3,216,736 KiB; `--tests` (a tree, its read before `det`): 3,169,488 KiB (P19). The tree is dropped before `det` | **yes**; margin ≈ 3 % |
-| B1q | `fingerprint $WS --routine R --format json` | ≈ 3.14-3.2 GB (**estimate**) | digest's shape: `Roots({R})`, the tree (≈ 282 MiB, P19) read and dropped before `det`, as digest's. The query result for one root is small | **yes** on estimate; F2, F3 |
-| B1i | `fingerprint $WS --inventory-only` | ≈ 3.14-3.3 GB (**estimate**) | `Roots(∅)`; the read builds four CBOR keys over the tree before `det` (identities 7.2 MB, coverage 3.8 MB, root classifications 3.1 MB shallow, P19) | **yes** on estimate; F2, F3 |
-| B1s | `fingerprint $WS --format json` (B0, single-app) | unchanged ≈ 1.47 GB | path unchanged (step 6 bench: 1,471,224 KiB) | yes |
+| B2 | `prove $WS R may-commit` | ≈ 0.99 | prove is digest with one root. Digest `d` (a few roots) at the base: 0.99 (P4, P19); `h` (many roots): 1.02; `--tests` (a tree, its read before `det`): 1.00 (P19). The tree is dropped before `det` | **yes**; margin ≈ 3 % |
+| B1q | `fingerprint $WS --routine R --format json` | ≈ 0.99-1.01 (**estimate**) | digest's shape: `Roots({R})`, the tree (≈ 0.09, P19) read and dropped before `det`, as digest's. The query result for one root is small | **yes** on estimate; F2, F3 |
+| B1i | `fingerprint $WS --inventory-only` | ≈ 0.99-1.04 (**estimate**) | `Roots(∅)`; the read builds four CBOR keys over the tree before `det` (identities, coverage and root classifications: together about 0.05 of the tree's memory, shallow, P19) | **yes** on estimate; F2, F3 |
+| B1s | `fingerprint $WS --format json` (B0, single-app) | unchanged ≈ 0.47 | path unchanged (step 6 bench) | yes |
 | B3s | `diff $WS $WS --format json` (single-app) | unchanged | path unchanged | yes |
-| — | cross-app B0 / `diff` | ≥ 29.1 GB (B0, killed) | OD-1 | **no**: the follow-up |
-| — | wide query forms cross-app | **estimate** ≥ 8 GB | root classifications for 71 % of the primary routines; policy's composition over all primary routines peaks at 8,327,444 KiB (step 6 B5) before any tree | **no**: they stay single-app (§2) |
+| — | cross-app B0 / `diff` | far above the bound (B0 was killed) | OD-1 | **no**: the follow-up |
+| — | wide query forms cross-app | far above the bound (**estimate**) | root classifications for most of the primary routines; policy's composition over all primary routines peaks at 2.64 (step 6 B5) before any tree | **no**: they stay single-app (§2) |
 
 ### 8.1 Bounds (pre-stated; bands from this bench's parent runs; OD-4's void rule)
 
@@ -636,9 +637,9 @@ stand, its wall times are not quoted). Files: `/work/bench/160-9/a10-probe/`.
 | probe | result | evidence |
 |---|---|---|
 | P0 drift | step 6's merge moved 22 files between the pre-draft's `581f3397` and `b028ec32`; every cite was re-read at `b028ec32` | `git diff --stat 581f3397 b028ec32 -- src tests` |
-| P1 diagnostics (move 1) | CDO digest `d` and `h`: **0** envelope diagnostics in both universes | `p14-{d,h}-{x,s}.sum` |
-| P4 caps (move 3) | cross-app: the max visited of `d` and `h` differ by under 1 % and stay under the cap; **none truncated**. Single-app: x0.02 of that. Unresolved items summed over roots, cross-app against single-app: x5.4 for both `d` and `h` | `p14-*.sum` |
-| P4 peaks | cross-app digest `d` 3,137,152 KiB, `h` 3,216,736 KiB; single-app 743,192 / 736,700 KiB | `p14-*.err` |
+| P1 diagnostics (move 1) | digest `d` and `h`: the envelope diagnostics are the same in both universes | `p14-{d,h}-{x,s}.sum` |
+| P4 caps (move 3) | the caps were enough for `d` and `h`. Cross-app visits more than single-app and gives more unresolved items summed over roots | `p14-*.sum` |
+| P4 peaks (each universe against its cross-app run = 1) | `h` cross-app is 1.03 of `d`; single-app `d` 0.24, `h` 0.23 | `p14-*.err` |
 | P15 prove single-app == digest single-app | for all 18 non-dummy cli-b prove cases, the golden's `evidence` equals digest `--single-app --routine R`'s effects with the same `factId`s; both report 0 unresolved items. Limit: only cited effects; no case has an unresolved item or a gap (T23 covers more) | `p15.txt`, `cases.tsv` |
 | P5 dependency root rows | **yes**: `classify_roots` (`root_classification.rs:290`) classifies every model row and is called on the whole cross-app `ModelEntities` (`workspace.rs:1920-1921`), with no role filter; a demanded dependency trigger (table, page, codeunit `OnRun`) or subscriber is classified. Dynamic confirmation is T6's precondition | source |
 | P7 no-dependency r0 dirs | 216 dirs; 12 hold `.alpackages`, 13 declare a dependency, 9 have no `app.json`; 201 have no dependency, of which 192 have an `app.json` (T7) and 9 do not (T22) | shell count |
@@ -648,7 +649,7 @@ stand, its wall times are not quoted). Files: `/work/bench/160-9/a10-probe/`.
 | P16 `routine_to_stable` | the cut base's map is built by `routine_to_stable_of(ws)` | `capability_cone.rs:4555`, `:4647` |
 | P17 permissions | `derive_permissions` reads `base.coverage`, `base.direct_full` and `base.raw` | `snapshot_full.rs:912-951` |
 | P18 cli-b prove fixtures | every one has an `app.json` and no dependency | case list; `ls` |
-| P19 tree size (O9-10) | `ALSEM_RETAINED_CENSUS=1` on CDO digest `d`: the tree's census buckets sum to 296,115,964 B (282.4 MiB) cross-app (`pd_solution` 201,311,977 B exact; `typed_edges` 16.6 MB, `callsite_resolutions` 16.3 MB, `capability_facts` 22.7 MB, `routine_order_frames` 10.7 MB, `callsite_index` 9.0 MB, `identities` 7.2 MB, shallow) and 14,488,230 B (13.8 MiB) single-app. `--tests` gives the same tree. Peaks: `d` cross-app 3,137,052 KiB, single-app 732,472 KiB, `--tests` 3,169,488 KiB | `census-{d-x,d-s,dt-x}.err` (run by a `sonnet` agent) |
+| P19 tree size (O9-10) | `ALSEM_RETAINED_CENSUS=1` on digest `d`, memory with the sum of the cross-app tree's census buckets = 1: `pd_solution` 0.68 (exact); `capability_facts` 0.08, `typed_edges` 0.06, `callsite_resolutions` 0.06, `routine_order_frames` 0.04, `callsite_index` 0.03, `identities` 0.02 (shallow). The single-app tree is 0.05. `--tests` gives the same tree. Peaks: `d` cross-app 1, single-app 0.23, `--tests` 1.01 | `census-{d-x,d-s,dt-x}.err` (run by a `sonnet` agent) |
 
 Not run: P2/P3 cross-app B0 and `diff` (done for OD-1; out of scope now); P10 (the bench's own parent rounds
 give the band); P6 (T5 states it); any probe above 8 GB.
@@ -668,7 +669,7 @@ give the band); P6 (T5 states it); any probe above 8 GB.
 - **9A-10** row 9 is delivered for prove, the `--routine` query and inventory-only (bounds as worded).
   Fingerprint B0, the wide query forms and `diff` cross-app, with fixture (c), the dependency-shard move and
   the cli-b `cross-app` header, move to the follow-up (OD-1 = S′), which starts from OD-1's numbers and must
-  not assume the subject-keyed fold helps (97.65 % kept).
+  not assume the subject-keyed fold helps (it keeps nearly all).
 - **9A-11** #220's gap derivation is corrected to its own F21 rule (§4.10): `symbol-only-boundary` names only
   an app with no source.
 - **9A-12 (E18, S9-15)** no amendment is needed: every tree, with its producer arena, is read and dropped

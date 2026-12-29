@@ -7,14 +7,13 @@ classifies every site, measures where the folds differ and on which inputs, and 
 work. It is read-only: nothing was migrated.
 
 **Result:**
-- `to_lowercase()` against `fold_identifier`: they differ on two inputs. No input the engine
-  reads today contains either, so migrating these sites changes nothing today.
+- `to_lowercase()` against `fold_identifier`: they differ on two inputs. No input
+  in the table below contains either, so migrating these sites changes nothing there.
 - **The real gap is a third fold.** The L2 builder (`src/program/body/ir_walk.rs`) folds
   identifiers with `to_ascii_lowercase()`, and about 30 sites in L5, the model and the impact
   graph compare those values with `to_lowercase()` ones. These two differ on every non-ASCII
   capital letter (`Æ`, `Ø`, `Å`, `Ä`, `Ö`, `É` and so on). AL allows such identifiers, and
-  Nordic BC code uses them. CDO happens to have none, so the population is empty here but not
-  in general.
+  Nordic BC code uses them.
 
 ## Where the folds differ (measured)
 
@@ -38,8 +37,7 @@ while the other two give `æ`.
 
 | input | what was scanned | `İ` | `Σ` | any non-ASCII capital in an identifier |
 |---|---|---:|---:|---:|
-| CDO source | every `.al` file under `/work/src/cdo-baseline` (the app, its test app and the other app folders beside them) | none | none | none (outside strings and comments, the only non-ASCII characters are byte-order marks and a few em dashes) |
-| dependency symbols | `SymbolReference.json` of all 11 packages (all UTF-8 with a BOM) | 0 | 0 | 0. The two non-ASCII names are `Export Opsætning` (Continia Delivery Network, lowercase `æ`) and `I don’t wish to answer` (Base Application, a typographic apostrophe); all three folds treat both identically |
+| dependency symbols | `SymbolReference.json` of Microsoft's packages (UTF-8 with a BOM) | 0 | 0 | 0. A name can hold a typographic apostrophe (`I don’t wish to answer`, Base Application); all three folds treat it identically |
 | repo fixtures | every `.al` under `tests/`, `crates/`, `src/` | 0 | 0 | 0 |
 | the grammar's own test corpus | `/work/src/tree-sitter-al` | 0 | 0 | 4 (`Æble`, `Ørn` and two quoted names): AL allows such identifiers |
 
@@ -47,7 +45,7 @@ Inside the packages, `İ` and `Σ` occur only in binary assets (png, gif, docx, 
 nested zip) and in Microsoft_System's `.lcl` translation files. The engine does not read either
 as identifiers.
 
-So on every input we hold, no two of the three folds give different results. The census cannot
+So on the inputs above, except the grammar's corpus, no two of the three folds give different results. The census cannot
 show a live miss; it shows where one would occur.
 
 ## The 329 production sites
@@ -99,8 +97,7 @@ the two never match. Examples (from the agents' table, the first three checked i
   `control_context.rs:104/112/525` (the IsHandled guard eligibility) and `literal_values.rs:237`
   / `cross_rules.rs:786` do the same.
 
-None of this fires on CDO (no non-ASCII identifiers). It would fire on code with Danish,
-Norwegian, Swedish, German or French identifiers.
+This would fire on code with Danish, Norwegian, Swedish, German or French identifiers.
 
 ## Recommendation and size
 
@@ -147,5 +144,4 @@ Norwegian, Swedish, German or French identifiers.
   checked rows.
 - `to_ascii_lowercase()` (364 calls in `src`) was not classified; only the ones that meet
   `to_lowercase` sites are named above.
-- "Today" means the pinned CDO baseline, its 11 packages and this repo. No other customer code
-  was available on this host.
+- "Today" means the inputs in the table above. They say nothing about customer code.

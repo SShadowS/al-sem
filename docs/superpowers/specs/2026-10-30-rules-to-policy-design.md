@@ -14,9 +14,8 @@ does not apply it, on every later run, like the bundled rules.
    `T.F` as policy entries. `alsem explain <ws> --emit-policy` does the same for every
    field the workspace writes.
 2. `alsem policy check <ws> --policy <file>` enforces those entries.
-3. A team can also write or edit an entry by hand: the triage on Continia DO found a
-   majority rule on only 4 % of the fields with 3 or more writers, so an
-   auto-mined majority must not be the only way in.
+3. A team can also write or edit an entry by hand: a field with several writers
+   can have no majority rule, so an auto-mined majority must not be the only way in.
 
 **Terms.** A **pin** is a policy entry with a `requires:` block (2.2). A **write
 fact** is one writer of one field: one routine and one table field it writes
@@ -189,8 +188,7 @@ policy's: a policy records an exception with `except`.
   document; a team copies the entries it confirms.
 - Literal table names in `write.table`: the field is a glob, like the policy's other
   name fields, so a table whose name contains `*` or `?` matches more tables than
-  itself. The emitter writes the name as it is. No table in the Continia DO
-  workspace uses either character (checked 2026-10-30); a pin on such a table should
+  itself. The emitter writes the name as it is; a pin on such a table should
   be checked by hand.
 
 ## 4. Tests

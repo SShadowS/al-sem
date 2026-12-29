@@ -12,9 +12,9 @@
 **Measurement it is built on:** `docs/2026-07-31-preflight-census.md`.
 **Design pointers:** `docs/superpowers/notes/2026-08-01-preflight-cache-pointers.md`.
 
-`preflight.fresh_coverage` is **83.4 % of a DO run** (2,642 ms of 3,171 ms) and
+`preflight.fresh_coverage` is **83.4 % of a DO run** and
 10.8 % of 8020. It builds, resolves and destroys a whole-program model of
-many files — ~95 % of them dependency source that did not change since the last run —
+many files — most of them dependency source that did not change since the last run —
 to produce four scalars.
 
 ---
@@ -74,7 +74,7 @@ persists dep-internal classified edges keyed only on dep bytes is unsound.
 tier, …)` (`build.rs:89-97`) reads only the parsed file and its tier; `parse_snapshot`
 is one `al_syntax::parse` per file. Nothing primary-dependent enters.
 
-**That boundary is fortunate: the pure side is the expensive side** (the 1,139 ms
+**That boundary is fortunate: the pure side is the expensive side** (the
 parse) and the impure side is the cheap one. It unblocks the follow-up lever (§6)
 without unblocking an unsound version of it.
 
@@ -99,8 +99,8 @@ in-memory map (`abi_ingest.rs:121-135`) whose key is `(guid, name, publisher,
 version)` — version-based, so persisting it as-is is unsound (rebuilding a dep `.app`
 at the same version with different content is routine in dev). And on DO the
 dependencies ship embedded source, so they are parsed as source rather than ingested
-as ABI: the path it covers is a slice of `dep_layer`'s **141.9 ms**, not of the
-1,139 ms parse. Sized honestly it is a tens-of-ms lever on DO and a **0 ms** lever on
+as ABI: the path it covers is a slice of **`dep_layer`**, not of the
+eight times longer parse. Sized honestly it is a very small lever on DO and a **0 ms** lever on
 8020. Fold it into §6 if the dep-artifact cache ever makes a content hash cheap to
 reach; do not build it standalone.
 
@@ -108,9 +108,9 @@ reach; do not build it standalone.
 
 | | DO | 8020 |
 |---|---:|---:|
-| preflight today | 2,642 ms (83.4 % of run) | 3,503 ms (10.8 %) |
-| warm-hit floor (`snapshot_build` + key) | ~470 ms | ~455 ms |
-| **saved per warm hit** | **~2.17 s** | **~3.05 s** |
+| preflight today | 1 (83.4 % of run) | 3,503 ms (10.8 %) |
+| warm-hit floor (`snapshot_build` + key) | x0.18 | ~455 ms |
+| **saved per warm hit** | **x0.82** | **~3.05 s** |
 
 **It does not help the edit loop.** The key must cover primary source content, so any
 edit is a guaranteed miss and a full recompute. This is an *identical-input rerun*
@@ -302,7 +302,7 @@ five-times-caught defect.
 ## §6 — Follow-up, now unblocked by Q2
 
 The **dependency parse-artifact cache** — the lever that helps the *edit* loop, worth
-~1.1 s + 142 ms on **every** DO run rather than only identical-input reruns. Q2 sets
+about half of the preflight on **every** DO run rather than only identical-input reruns. Q2 sets
 its boundary: **persist the pure parse/declaration products** (per-dep extracted
 `ObjectNode`/`RoutineNode`, per-dep `recovered_files` paths), **never dep-internal
 edges**, which are not a pure function of dep content.
@@ -316,7 +316,7 @@ Two things it still needs, neither blocking this spec:
 
 Do **not** persist raw `al_syntax::ir`: it has zero serde derives today (a whole-crate
 serialization surface plus schema-versioning burden), parse is cheap per byte
-(0.098 ms/file, parallel), and serialized IR for ~114 MB of dep text would plausibly
+(and parallel), and serialized IR for all the dep text would plausibly
 cost as much to deserialize as to re-parse — the "cache that costs more to load than to
 recompute" failure. Persist the smaller derived products instead.
 

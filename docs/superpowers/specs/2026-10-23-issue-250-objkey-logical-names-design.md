@@ -24,7 +24,7 @@ dependency object equals its projected model id (P3 == P8), which closes the #83
 
 - **Resolving dependency objects whose name holds `""`.** Probe P2 shows two misses.
   They come from the name indexes, which key on `ObjectNode.name`, not from `ObjKey`.
-  There is no such object on CDO or in any fixture (P3). This issue does not change
+  There is no such object in any fixture (P3). This issue does not change
   them; they are discovery D-A.
 - **`ObjectNode.name` and every other graph name field** (`extends_target`, `implements`,
   `ObjectRef`s, page controls, dataitems, query columns). They stay raw on the source
@@ -48,10 +48,7 @@ dependency object equals its projected model id (P3 == P8), which closes the #83
 
   The same calls resolve source to source (S2), and against a dependency that ships its
   source (S3), because there both sides are raw. This is out of scope; see D-A.
-- **P3.** No object name holds `"` anywhere real:
-  - the pinned baseline workspace's `.al` files;
-  - the `Name` values of its 11 `.app` symbol files: the 0.04 % that hold `"`
-    are control `Name`s that are source expressions;
+- **P3.** No object name holds `"` in these places:
   - `tests/**/*.al`;
   - every golden directory.
 
@@ -154,7 +151,7 @@ reference text: every production `ObjKey::Name` comes from a declaration (D1) or
 - for source objects: the `alsem graph` node-id hash, the differential harness key
   text, the LSP def-surface hash, and `item.data`.
 
-P3 counts zero such objects on CDO and in every fixture and golden. The #83 T3 source
+P3 counts zero such objects in every fixture and golden. The #83 T3 source
 literal (`@%C3%B8%20%22q%22%20%2F%3A%23%25%40%20if`) does not move.
 
 ## Acceptance matrix
@@ -222,7 +219,7 @@ literal (`@%C3%B8%20%22q%22%20%2F%3A%23%25%40%20if`) does not move.
     "reproducer": "A symbol-only dependency declares table 50200 T with a field named A\"\"B (JSON Name) and a codeunit procedure named Do\"\"It. The workspace uses R.\"A\"\"\"\"B\" and Cu.\"Do\"\"\"\"It\"(); the members do not bind. The same code with names AB and DoIt binds.",
     "pre_existing": true,
     "capability": "every member name the graph stores and every member name a source reference looks up is the folded LOGICAL name, on source and ABI alike",
-    "acceptance": "Graph member names (fields, routines, events, enum values, dataitems, controls) are unescaped once at node_extract, and member queries go through one helper, under the same two-shapes rule as D-A. One test per member shape passes against a symbol-only dependency member whose name holds \"\", with a discrimination proof per site. CDO resolution is unchanged (cdo-gate). Population: 0 in the 11 CDO .app files and in the CDO source."
+    "acceptance": "Graph member names (fields, routines, events, enum values, dataitems, controls) are unescaped once at node_extract, and member queries go through one helper, under the same two-shapes rule as D-A. One test per member shape passes against a symbol-only dependency member whose name holds \"\", with a discrimination proof per site. CDO resolution is unchanged (cdo-gate)."
   },
   {
     "subsystem": "LSP custom requests (event reference lookup)",
@@ -240,7 +237,7 @@ literal (`@%C3%B8%20%22q%22%20%2F%3A%23%25%40%20if`) does not move.
 
 ## Measurement plan
 
-1. **Before** (master `678d6540`) and **after**, on `/work/src/cdo-baseline/Cloud`, run
+1. **Before** (master `678d6540`) and **after**, on `$CDO_WS`, run
    `target/cdo/aldump --program-call-graph-stats` and `--dependency-bodies-stats`, and
    save both outputs in `/work/bench/250/`. Expected: byte-identical JSON.
 2. `scripts/check-goldens`. Expected: green, and no golden file changes.

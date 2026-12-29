@@ -49,9 +49,9 @@ Words used below:
 
 Binary: master `ae3439c5`, `cargo build --profile release-fast --bin alsem`, copied to
 `/work/bench/252/before/alsem`. Workspaces: `/work/bench/252/p2/*`. CDO: the pinned
-`/work/src/cdo-baseline/Cloud` at `bc3ccb18`, 0 dirty paths, run with
+`$CDO_WS`, 0 dirty paths, run with
 `--detector <the 16 names>` (list in `/work/bench/252/p3/detectors.txt`), outputs
-`/work/bench/252/p3/before-{primary,all}.json` (18 s each).
+`/work/bench/252/p3/before-{primary,all}.json`.
 
 | probe | result | evidence |
 |---|---|---|
@@ -75,8 +75,8 @@ Binary: master `ae3439c5`, `cargo build --profile release-fast --bin alsem`, cop
 | P7 table mismatch (Task 1 stop-and-revise) | On master: the P5 generic-`Record` shape gives 0 findings for d39 (`Validate`+`exit` helper, two variants), d40 (`Modify`) and d42 (`SetLoadFields` callers, helper reads `Address`); only d41 fires. A callee declared `var R: Record Customer` called with an `Item` (compile-invalid, parses clean) gives 2 findings per detector with one shared loose key: d39 `d5c2ded7b4a5f997`, d40 `e9f74b1117eaf6a9`, d41 `caa8c009477bf228`, d42 `f8cea889e143e973`. The same pass confirmed the d48 move/direct-vs-transitive/two-object shapes and d7's two-cycle shape fire | `/work/bench/252/p7/{d39g,d39g2,d40g,d42g,d39gm,d40gm,d41gm,d42gm,d48*,d7two}`, `before/alsem analyze … --detector <name>` |
 | P5 generic `Record` (r2, sol 1) | One helper `ResetIt(var R: Record)` (no table), called from `CallerC` with `Customer` and `CallerI` with `Item`. d41 **fires twice**, both loose `caa8c009477bf228`, `affectedTables: []`. alsem warns "1 recovered file": bare `Record` is not valid AL and the parser recovers, but the engine still builds the role and the finding. So same callee + same index + different caller tables is reachable, and callee/index alone does not separate tables. **sol 1 confirmed.** | `p2/d41g`, `--detector d41-transitive-filter-loss` |
 | P6 d7 anchor object (r2, sol 2) | Two-object cycle: `D7X` (`OnA`, `RaiseA`, a subscriber to `D7Y.OnB` calling `RaiseA`), `D7Y` (`OnB`, `RaiseB`, `SubA` subscribing to `OnA`, calling `RaiseB`). Renaming only `D7Y`'s subscriber: `SubA` → anchor `D7X`/`RaiseA`; `Q3`, `Q6`, `Q7` → anchor `D7Y`/that routine; `SubA2`, `HandleA`, `Q1`, `Q2`, `Q4`, `Q5`, `Q8`, `Q9` → `D7X`. A rename inside one object moves the anchor to the other object. **sol 2 confirmed**, and the pair `SubA`/`Q3` gives a pinned test. Master loose differs for every rename (the other members stay in the key). | `p2/d7x-*`, `p2/d7y-*`, `--detector d7-recursive-event-expansion` |
-| P3 population of the pinned baseline workspace (distinct loose keys as a share of the findings, today → predicted after) | **primary**: d12, d18, d43 100 % → same; d16 56 % → same; d39 33 % → same; d40 40 % → 61 %; d42 50 % → same; d45 98 % → 100 %; d48 36 % → ~6 %. **all**: as primary, plus d18 94 % → 92 %, d22 67 % → 60 %, d43 100 % → same, d48 37 % → ~6 %, d59 82 % → 100 %. **No finding** in both scopes: d4, d7, d41, d57, d60. | jq over `p3/before-*.json` (group by detector: length, unique looseFingerprint). "After" is a jq prediction from the JSON (object + tables + the subject's parts, read from `id`/`rootCause`), not a run; d48's prediction lacks the loop object, which the JSON does not show. The measurement plan replaces it with real numbers. |
-| P3 d45 pairs | The baseline's d45 collisions are `OnAfterEnableCDOFeature` vs `OnAfterDisableCDOFeature` on tables 471, 472, 9178. The new subject separates them. | jq group_by looseFingerprint |
+| P3 population of the pinned baseline workspace (distinct loose keys as a share of the findings, today → predicted after) | **primary**: d12, d16, d18, d39, d42, d43 same; d40, d45 more; d48 far fewer. **all**: as primary, plus d18 and d22 a little fewer, d43 same, d48 far fewer, d59 more. | jq over `p3/before-*.json` (group by detector: length, unique looseFingerprint). "After" is a jq prediction from the JSON (object + tables + the subject's parts, read from `id`/`rootCause`), not a run; d48's prediction lacks the loop object, which the JSON does not show. The measurement plan replaces it with real numbers. |
+| P3 d45 pairs | Two publishers that expose the same tables collide today. The new subject separates them. | jq group_by looseFingerprint |
 | P4 consumers of `looseFingerprint` | Computed once: `projection.rs:111` (`loose_fingerprint_of`). Emitted once: `format_json.rs:211`. Test-only literals `""`: `baseline.rs:132`, `filter.rs:102`, `inline_suppression.rs:302,344`, `format_pr_summary.rs:285`, `format_terminal.rs:495`, `tests/cli/cli_analyze_coverage_ledger.rs:285`, `tests/cli/gate_suppress_baseline_differential.rs:469`. Goldens: only `tests/cli-a-goldens/json/*` (19 files). Not in SARIF (`format_sarif.rs:298` uses `fingerprint`), HTML, baselines or r4. | `grep -rn 'loose_fingerprint\|looseFingerprint' src tests` |
 | P4 cli-a lines that will move | Findings of listed detectors in cli-a: d45 in `ws-d8-commit-in-tx.{all,default}.json` (1 each), d48 in `ws-txn-d48-pos.all.json` (2). **4 lines.** d12 is listed but its subject equals today's key, so it does not move. | jq over `tests/cli-a-goldens/json/*.json` |
 | P4 consumers of `rootCauseKey` | `fingerprint_of` (`fingerprint.rs:160`), `loose_fingerprint_of` (`:175`), `path_merge.rs:208` (d1/d2 only), sort ties (`finding.rs:972,1072`, `registry.rs:746`), `d45.rs:241` (cap grouping), policy JSON (`format_policy.rs:119`), r4 `StableFinding` (`finding.rs:535`). None changes, because `rootCauseKey` does not change. | grep |
@@ -279,7 +279,7 @@ The existing T1–T5 and the other `fingerprint.rs` #247 unit tests stay unchang
   This is the issue's definition (the routine is ignored); counting per key handles it.
   d48 is the largest: on the pinned baseline workspace, primary, about x6 today's findings per key.
 - *Unknown table* (d4, d18, d60). The record variable name stays in the subject, so a
-  rename there still changes the key. On the baseline: no such d18 finding, no d4/d60 finding.
+  rename there still changes the key.
 - *Anchor that switches objects* (d7, dependency d45). The anchor is the first routine
   by internal id, so a rename can move it to another object (P6). Fixed by the
   detector-chosen `object_id`, a hash input only (sol 2; revision 1 wrongly called this
@@ -305,7 +305,7 @@ The existing T1–T5 and the other `fingerprint.rs` #247 unit tests stay unchang
 ## Measurement plan
 
 `cdo-measure` skill, before = `/work/bench/252/before/alsem` (master `ae3439c5`), after =
-branch HEAD, both `release-fast`, on `/work/src/cdo-baseline/Cloud` at `bc3ccb18`:
+branch HEAD, both `release-fast`, on `$CDO_WS`:
 
 1. Default `measure.py run` on both sides: findings per detector identical; fingerprint
    multiset identical (`comp` prints 0 added, 0 removed).

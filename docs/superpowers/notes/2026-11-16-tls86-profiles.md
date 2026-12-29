@@ -2,7 +2,7 @@
 
 Recorded on server1 (22 cores) with samply 0.13.1 (`scripts/profile`, the `profiling` build:
 release-fast's code with symbols and line tables). The workspace is the pinned CDO baseline
-(`/work/src/cdo-baseline/Cloud`, workspace git `bc3ccb18`). "CPU" is every thread's CPU, summed
+(`$CDO_WS`). "CPU" is every thread's CPU, summed
 from samply's per-sample deltas.
 
 The raw profiles are not in git; they go stale with every engine change. They are on the
@@ -43,13 +43,13 @@ alsem ...`. Two readers in `tools/census-probe/runs-eng84/` read it:
 - **Binary:** master `9c1c099b`.
 - **Command:**
   ```
-  git -C /work/src/cdo-baseline diff --no-color --no-ext-diff --diff-algorithm=histogram \
-    --src-prefix=a/ --dst-prefix=b/ bc3ccb18~5 bc3ccb18 -- Cloud > range.diff
-  alsem impact /work/src/cdo-baseline/Cloud --diff - --diff-root /work/src/cdo-baseline \
+  git -C $CDO_WS/.. diff --no-color --no-ext-diff --diff-algorithm=histogram \
+    --src-prefix=a/ --dst-prefix=b/ HEAD~5 HEAD -- '<app folder>' > range.diff
+  alsem impact $CDO_WS --diff - --diff-root $CDO_WS/.. \
     --format json < range.diff
   ```
-- **Result:** the gate's diff impact, many roots. 536.1 s CPU at the one-shot's default 8
-  workers. Wall time 337 s, which includes the profiling build.
+- **Result:** the gate's diff impact, many roots, at the one-shot's default 8
+  workers.
 
 | self | function |
 |---:|---|
@@ -91,9 +91,9 @@ alsem ...`. Two readers in `tools/census-probe/runs-eng84/` read it:
 
 - **Binary:** master `9c1c099b`.
 - **Commands:**
-  - `alsem prove /work/src/cdo-baseline/Cloud "CDO E-Mail Handler::RunReportID" may-commit --format json`
-  - `alsem explain /work/src/cdo-baseline/Cloud --routine "CDO E-Mail Handler::RunReportID" --format json`
-- **Result:** prove took 81.4 s CPU (36 s wall), explain 76.3 s CPU (34 s wall). Both are
+  - `alsem prove $CDO_WS "<one routine>" may-commit --format json`
+  - `alsem explain $CDO_WS --routine "<the same routine>" --format json`
+- **Result:** explain took x0.94 of prove's CPU. Both are
   one-shot runs, so most of their time is the model build.
 
 | self | prove | explain |
@@ -136,22 +136,22 @@ alsem ...`. Two readers in `tools/census-probe/runs-eng84/` read it:
 ## 3. The ENG-98 and ENG-100 profiles
 
 These are kept so the next change has the "before" (ENG-98 and ENG-100 have landed; the
-numbers below are historic). Workspace `bc3ccb18`.
+numbers below are historic). Workspace: the pinned baseline.
 
-- **ENG-98 `alsem analyze --format json /work/src/cdo-baseline/Cloud`**
-  - Binary: master `52d349ab`, before ENG-98. Raw file: `eng98-analyze.json.gz`. 72.5 s CPU.
+- **ENG-98 `alsem analyze --format json $CDO_WS`**
+  - Binary: master `52d349ab`, before ENG-98. Raw file: `eng98-analyze.json.gz`.
   - Self: memcmp 6.33 %, `ts_tree_cursor_goto_sibling_internal` 4.22 %, SipHash 3.78 %,
     `ts_tree_cursor_goto_first_child_internal` 3.52 %, `mi_page_free_list_extend` 3.42 %,
     memcpy 3.10 %, `ts_lex` 2.54 %, `ts_lexer__advance` 2.24 %, `mi_page_malloc_zero` 2.19 %,
     `ts_parser_parse` 2.04 %, `fact_pd_index` 2.01 %.
   - ENG-98 moved its hottest SipHash maps (`pd_solve`'s, `ResInterner::by_str`) to FxHash.
-- **ENG-98 `alsem fingerprint /work/src/cdo-baseline/Cloud`**
+- **ENG-98 `alsem fingerprint $CDO_WS`**
   - Before: binary `52d349ab`, raw file `eng98-fp.json.gz`.
   - After: binary `6d12dc5e`, the ENG-98 change, raw file `eng98-fp2.json.gz`.
   - Their numbers: SipHash 20.7 % -> 2.82 % (the CHANGELOG's ENG-98 entry says 2.84 %), CPU
-    256.5 -> 241.6 s.
-- **ENG-100 `alsem fingerprint /work/src/cdo-baseline/Cloud`**
-  - Raw file: `e100-fp.json.gz`. 99.3 s CPU.
+    x0.94.
+- **ENG-100 `alsem fingerprint $CDO_WS`**
+  - Raw file: `e100-fp.json.gz`.
   - Binary: the ENG-100 change before its rebase onto ENG-99. The profile started at 09:45 UTC.
     `47cf6aed`, the commit as it is now, is the rebased one (committed at 11:40, with ENG-99
     under it), so it is not this binary. The base is unknown, so this profile cannot be rebuilt

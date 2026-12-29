@@ -31,7 +31,7 @@ OPEN on any doubt.
 | probe | result | evidence |
 |---|---|---|
 | P1a resolver | The receiver is typed from its declared type only. `src/program/resolve/resolver.rs:2930-2992` fans out over `index.implementers_of` (codeunits only, built at `src/program/resolve/index.rs:598-611`, read at `:879`) as `Polymorphic`. `src/program/resolve/full.rs:438-443` maps `Polymorphic` to `Partial{ReverseDependentImplementers}` unconditionally; applied at `full.rs:736`. `full.rs:670-672` records `SiteFacts.interface`. | read; repro switch dump `/work/bench/256/repro-closed/switch/calls.edges.txt`: `Maybe`, `to: Demo Impl.NextKm`, `total_impls 1`, `enum_implementers [Enum 50102]` |
-| P1b north-star bucket | A site with a real route already counts `resolvedSource`/`resolvedAbiExternal`: `src/program/resolve/edge.rs:640-660` returns before completeness is read. Completeness matters only for an EMPTY fan-out (`edge.rs:667-677`: open+empty → `HonestEmpty`; closed+empty → `Unknown`). `conditionalResolved` here means "every route needs a manual `BindSubscription`". Only `edge.rs:669` and `src/program/graphify_export.rs:500` read completeness (opus verified). | repro stats: `resolvedSource 4`, `conditionalResolved 0`; CDO `cdo/stats.json`: whole `conditionalResolved 266` (events), primary `0` |
+| P1b north-star bucket | A site with a real route already counts `resolvedSource`/`resolvedAbiExternal`: `src/program/resolve/edge.rs:640-660` returns before completeness is read. Completeness matters only for an EMPTY fan-out (`edge.rs:667-677`: open+empty → `HonestEmpty`; closed+empty → `Unknown`). `conditionalResolved` here means "every route needs a manual `BindSubscription`". Only `edge.rs:669` and `src/program/graphify_export.rs:500` read completeness (opus verified). | repro stats: `resolvedSource 4`, `conditionalResolved 0` |
 | P1c adapter | `src/program/model/program_calls.rs:2023-2150`: one `Maybe` edge per model implementer, one to-less `ExternalTarget` edge per implementer outside the model (`:2060-2070`, `:2134-2147`); `DispatchMeta` only on `out[0]` (`:2148`). | read |
 | P1d uncertainty | `src/engine/l4/combined_graph.rs:358-381` emits one `interface-open-world` per targeted interface call site; `:384-404` the same for a to-less interface edge. Site ownership rules at `:310-327`. | read |
 | P1e snapshot / ledger readers | `src/engine/l5/snapshot.rs:2201` sets `open_world: Some(true)` for every interface group, reading `representative.dispatch_meta` (`:2184`). `src/engine/l5/test_coverage.rs:502-515` has its own closed rule. `src/engine/l5/unresolved_cone.rs:147-149` harvests every row that is not `resolved`/`builtin` (so `polymorphic` rows) and keeps `openWorld` only when `Some(true)` (`:178`); `src/engine/l5/prove.rs:199-205,233-251` counts a row without `openWorld` as an `unresolved-callsite` blocker; `src/engine/l5/digest_cli.rs:1148` emits `openWorld` only when true. **So `openWorld: false` alone would make a closed site look WORSE in prove/digest** (opus 1, confirmed). | read |
@@ -44,9 +44,9 @@ OPEN on any doubt.
 | P3 existing typing | `infer_receiver_type_for_expr` (`src/program/resolve/receiver.rs:1443`) yields `EnumType{name_lc}` — a NAME, not an identity. A record field's type text is read from the field (`receiver.rs:1994-2009`, `index.field_in_table` at `index.rs:924`, which returns the `FieldNode` without its declaring object) and re-resolved in the CALLER's context (`parsed_type_to_receiver`, `receiver.rs:3177-3211`), where an own-app object of the same name wins (`src/program/graph.rs:90-138`). **So a name cannot prove which enum a value belongs to** (sol 1, confirmed). The `X::Value` arm drops the name for `Enum::"K"::V`/`EnumVar::V` (`receiver.rs:1612-1616`); `"K"::V` keeps it via `:1628-1641`. `FromInteger` on `EnumTypeStatic` types as `Unknown` (`receiver.rs:1954-1962`). Only a first-assignment walker exists (`src/program/body/ir_walk.rs:2402-2470`), and it matches `ExprKind::Identifier` only (`:2440-2441`). No extensibility or value-mapping fact exists: `ObjectNode` (`src/program/node_extract.rs:127-183`), `AbiObject` (`src/engine/deps/symbol_reference.rs:264-290`, `derive(Default)`, built with `..Default::default()` in `src/engine/deps/projection.rs:446`), `RawObject` (`symbol_reference.rs:494-513`, no `Values`). Enum values (`enum_value_declaration`) are not lowered (`crates/al-syntax/src/ir/decl.rs:9-58`; one `ObjectDecl` construction, `crates/al-syntax/src/lower/mod.rs:335`). Object properties ARE lowered for every object body (`lower/mod.rs:320-327`, `collect_properties` unions `#if` arms, `:791-800`). | read, grep |
 | P3b dedup and recovery | Two whole-object `#if` alternatives give two `ObjectNode`s with one id; `src/program/build.rs:307-308` (dependency sources) and `:370-371` (workspace) keep the first (sol 2, confirmed). `src/snapshot/parse.rs:39-58`: a `Recovered` file cannot back an absence proof. `ObjectNode::parse_incomplete` (`node_extract.rs:160-182`) is the file-level flag. `build.rs:260-281`: ABI ingestion continues after a read failure (`abi_ingest_errors`). | read |
 | P3c pack | `ObjectNode` is serialized in dependency packs; `src/program/pack/mod.rs:55-71`: a payload-shape change bumps `PACK_SCHEMA` (now 6). | read |
-| P4a the pinned baseline workspace | Interface call sites have 30 edges (25 `Maybe`, 5 `ExternalTarget`) in the single-app switch-dump model. Every source enum that implements an interface is `Extensible = true`. A few sites are enum-sourced from a closed enum: the e-document validation codeunit (an interface variable assigned from an own-object procedure returning a closed enum of a dependency, `Extensible "0"`, whose values map to its 2 implementers). In the single-app model these sites are to-less `ExternalTarget` with `unresolved_impls []` (`cdo/switch/calls.edges.txt:3085-3093`) → **none closed there** under §5's rule. In the default cross-app `analyze` model the CDN bodies are demanded, so the edges carry targets → **these are predicted closed** (not yet measured). | `cdo/switch/calls.edges.txt` (release-fast master); source grep |
-| P4b dependency population | Some interface-implementing enums in the 11 `.alpackages` are not extensible (3 Base App, 4 System App, the rest the publisher's other apps; a few with `Extensible` absent). Their source has dozens of assignments from them: `ICDataExchange := ICPartner."Data Exchange Type"` ×12, `IDimPerspective := DimPerspectiveName."Perspective Type"` ×8, `Enum::SignatureAlgorithm::RSA` ×3, `FromInteger(Ordinal)` ×5, enum locals/params. Regex estimate; M2 gives the engine number. | symbol + source extraction under the session scratchpad |
-| P4c d35 on the pinned baseline workspace | primary: 21 % of d35 high, 79 % medium, 79 % name `interface-open-world`, 12 % as the only reason; all: 49 %/51 %, 50 %, 12 %. Every sole-reason finding's "partly analysed" routine dispatches over an extensible or list-held interface (`Telemetry Logger` from a `List of [Interface]`, `Email Connector`, `Contact Business Relation Link`, the app's own field-chain evaluator). **Prediction: no d35 finding disappears there**; reason text can move only via a hidden "+N more" routine. | `cdo/an-{primary,all}.json` |
+| P4a the pinned baseline workspace | A site can take its interface value from a closed enum of a dependency. In the single-app model such a site is a to-less `ExternalTarget` with `unresolved_impls []` → **not closed there** under §5's rule. In the default cross-app `analyze` model the dependency's bodies are demanded, so the edges carry targets → **predicted closed** (not yet measured). | the single-app switch dump (release-fast master); source grep |
+| P4b dependency population | Some interface-implementing enums in the `.alpackages` are not extensible (among them 3 in Base App and 4 in System App). Their source has dozens of assignments from them: `ICDataExchange := ICPartner."Data Exchange Type"` ×12, `IDimPerspective := DimPerspectiveName."Perspective Type"` ×8, `Enum::SignatureAlgorithm::RSA` ×3, `FromInteger(Ordinal)` ×5, enum locals/params. Regex estimate; M2 gives the engine number. | symbol + source extraction under the session scratchpad |
+| P4c d35 on the pinned baseline workspace | A d35 finding whose only reason is `interface-open-world` stays when its "partly analysed" routine dispatches over an extensible or list-held interface. **Prediction: no d35 finding disappears there**; reason text can move only via a hidden "+N more" routine. | `cdo/an-{primary,all}.json` |
 | P5 goldens/ratchets | No histogram bucket moves (P1b; the design changes completeness only on non-empty, all-real fan-outs and does not touch shared typing). So `CDO_AMBIGUOUS_RESOLVED` (`tests/program_resolve_harness.rs:2898-2905`), the unknown ratchets and the `conditional_resolved` asserts do not move: **no re-pin**. Semantic-edges goldens hold sites and target sets, not completeness (`src/program/resolve/semantic_golden.rs:133-152`). r0-corpus: the only enum fixture (`ws-interface-dispatch`) dispatches through a GLOBAL → open. `tests/fixtures/test-selection-graph/src/Tax.al:26-31` (`TaxRate := Region`, enum parameter, `Extensible = false`) becomes closed; `tests/cli/cli_graph_export.rs:242-250` and `tests/cli/cli_digest_test_coverage.rs:288` stay green (routes unchanged; no open-world there already). `aldump --switch-dump` text gains the new `DispatchMeta` field. | grep/read |
 
 ## Non-goals
@@ -54,15 +54,14 @@ OPEN on any doubt.
 - **Enums known only from symbols (an app with no source).** The ABI reader
   runs only for apps that ship no source (`src/program/build.rs:259-264`).
   Every measured case has source: the CentralGauge repro, and every closed
-  CDO dependency enum in P4b (all in apps whose `.app` carries its `.al`
-  files; only `Microsoft_Application` ships none, and it holds none of them).
+  enum in P4b (it comes from an app that ships its `.al` files).
   A symbol-only enum keeps `closed_enum = false` (the `ObjectNode` default),
   so its dispatch stays open. No `symbol_reference.rs` change. Stated limit;
   follow-up in Discovery D1.
 - **Narrowing routes to the enum's mapping.** Routes stay "every loaded
   implementer of I". §2 now loads the mapping anyway (for the proof), so
   narrowing is a few lines, but it changes target sets (graph export,
-  semantic goldens) and buys nothing measured (P4a: 2 = 2). Follow-up issue;
+  semantic goldens) and buys nothing measured. Follow-up issue;
   T14 pins today's limit (an unmapped implementer that commits still makes d35
   say Yes).
 - Receivers that are parameters, `var` parameters, globals, return values or
@@ -383,18 +382,17 @@ style). Every break is made with Edit, run red, reverted with Edit, run green
 ## Measurement plan
 
 Release-fast build of the branch vs master 9bd2996f, on
-`/work/src/cdo-baseline/Cloud` (`bc3ccb18`, clean).
+the pinned baseline (`$CDO_WS`, clean).
 
 - **M1** `aldump --program-call-graph-stats`: whole and primary histograms
-  byte-identical (whole `total 46328, unknown 0, ambiguousResolved 23,
-  conditionalResolved 266, resolvedSource 11568`; primary `total 20916`). Any
+  byte-identical (every bucket, `unknown` 0). Any
   move → F1.
 - **M2** `aldump --switch-dump` + `--switch-compare` (single-app model): the
   only `calls.edges` difference is the new field; **0** sites with non-empty
   `closed_over` (P4a). Cross-app: count closed sites in the `analyze` model
   (a temporary census counter or the snapshot rows with `openWorld false`);
-  the `IPrePostValidator` sites MAY close (CDN ships source, its enum is
-  `Extensible "0"`, and the callee is an own-object procedure) but this is
+  the enum-sourced sites of P4a MAY close (when the dependency ships source and its
+  enum is `Extensible "0"`) but this is
   not promised; plus N dependency sites from source-backed enums. Report the
   number measured, list every site with its enum, and spot-check ≥10 (or all)
   against source.

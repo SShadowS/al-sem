@@ -44,5 +44,5 @@ pack schema 21). The display prints `Report X.requestpage::OnOpenPage`, and a fi
 
 **Decided: C**, owner, q-20261118T113518-4b94aa60 ("I want the best solution, not the fastest,
 simplest or easiest. The result has to be correct, as this is about deterministic output."). Same
-moves as A: on CDO only the stable routine ids of its request-page triggers, no finding, no fingerprint.
+moves as A: on the pinned baseline only the stable routine ids of its request-page triggers, no finding, no fingerprint.
 Principles: 1 (correct first), 3 (root cause), 13 (no magic text).

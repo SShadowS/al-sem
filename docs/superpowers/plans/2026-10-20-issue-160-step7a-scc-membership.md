@@ -36,7 +36,7 @@ byte-neutral: **no golden may move in any commit** (spec A7a.3, epic I2).
   `.gitignore`, `Cargo.toml` version fields, `tree-sitter-al`, `.agent/` (except the
   ledger's proof table and Timeline lines a task names).
 - Environment: `export TREE_SITTER_AL_PATH=/work/src/tree-sitter-al`. CDO only through a
-  per-command prefix, `CDO_WS=/work/src/cdo-baseline/Cloud cargo test --profile cdo …`.
+  per-command prefix, `CDO_WS=<CDO workspace> cargo test --profile cdo …`.
   Never export `CDO_WS`. Never quote a timing from the `cdo` profile.
 - Per-task gate, before the commit: `scripts/ci-steps task-affected > <log> 2>&1`, then
   `grep` the log (never `| tail`). Then `cargo test -p al-sem --lib scc_set_tests` green
@@ -293,7 +293,7 @@ Spec §5.8 (T8), A7a.2. Depends on Task 3.
 
 **Files:** none changed unless the run fails; the ledger Timeline line.
 
-- [ ] **Step 1:** `CDO_WS=/work/src/cdo-baseline/Cloud cargo test --profile cdo -p al-sem --lib scc_set_matches_member_walk_on_cdo -- --nocapture > <log> 2>&1`;
+- [ ] **Step 1:** `CDO_WS=<CDO workspace> cargo test --profile cdo -p al-sem --lib scc_set_matches_member_walk_on_cdo -- --nocapture > <log> 2>&1`;
   require BOTH lines `scc-set oracle on CDO (cross-app): ` and `scc-set oracle on CDO
   (single-app): ` (T8 prints one per universe, its `scc-set oracle on CDO ({mode}): …`
   format) and

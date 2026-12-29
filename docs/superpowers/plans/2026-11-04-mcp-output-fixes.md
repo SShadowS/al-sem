@@ -31,13 +31,13 @@ What is left: see "Left after wave 3" at the end of item T.
    checks it and tells its maintainers before wave 1's line-base change is merged.
 3. **One copy of the answer:** the MCP default format for `prove` becomes `human` (one
    compact copy); JSON stays available on request.
-4. **CDO routines for item T:** `IssueReminder` (the reviewed one), `RunReportID` (a hub,
-   already used by the stage-5 and W measurements), and one small plain routine chosen in
+4. **Routines for item T:** `SendLetter` (the reviewed one), one already
+   used by the stage-5 and W measurements, and one small plain routine chosen in
    wave 0.
 5. **The major digest schema change in wave 2 is accepted**, with `--detail` keeping the
    full form for one release.
-**Input:** a hands-on run of every `alsem_*` MCP tool on the CDO baseline (routine
-`IssueReminder`, Codeunit "CDO Issue Document") and the review of those outputs at
+**Input:** a hands-on run of every `alsem_*` MCP tool on the pinned baseline (routine
+`SendLetter`; names and numbers in the samples are invented) and the review of those outputs at
 `target/tmp/mcp-output-review-fable.md` (local, not committed). The review's finding
 numbers (B1–B6, P1–P6, D1–D7, Q1–Q6, T1–T3, S1–S2, E1–E7, X1–X10) are used below so each
 one can be traced to an item; the first draft's own B1–B10/M1–M3 numbering is kept in
@@ -50,18 +50,16 @@ goldens to show nothing else moved.
 
 ## 0. The problem in one paragraph
 
-The engine's facts are mostly right and sometimes deep, but the outputs fail an agent. For
-one routine: `explain` is 80 KB / 558 lines (almost half of the writes have a blank table
-name, about a third no location at all, about a tenth are exact duplicates; nearly all gaps
-are inside dependency code); `digest` is 5.6 MB and its "short" MCP summary is 270,781 characters,
-which Claude Code moves out of the conversation into a file; in `query effects` almost half
-of the lines are temporary-record operations and only x0.04 are physical writes; `query
-touches` reports witnesses for one table that are nearly all temporary, then repeats all
-of them under `up`. Every human output prints 0-based line numbers as `file:line`, so an
-agent's `Read` lands one statement early. The three tools disagree on whether
-`IssueReminder` writes "Issued Reminder Header" (`prove` yes with a path, `explain` hides
-it in a blank-named group, `query effects` omits it) — and that disagreement has a
-structural cause (§2, M3), not a rendering one.
+The engine's facts are mostly right and sometimes deep, but the outputs fail an agent:
+`explain` is far too long, with blank table names, writes without a location and exact
+duplicates; `digest` is larger still, and its "short" MCP summary can be so long
+that Claude Code moves it out of the conversation into a file; `query effects` mixes
+temporary-record operations with physical writes; `query touches` counts temporary
+witnesses as touches, then can repeat all of them under `up`. Every human output prints
+0-based line numbers as `file:line`, so an agent's `Read` lands one statement early. The
+three tools can disagree on whether a routine writes a table (`prove` yes with a path,
+`explain` hides it in a blank-named group, `query effects` omits it) — and that
+disagreement has a structural cause (§2, M3), not a rendering one.
 
 ## 1. Why the tests did not catch it
 
@@ -72,7 +70,7 @@ structural cause (§2, M3), not a rendering one.
   files contain zero blank-name lines because blank names come from *dependency boundary
   groups*, which exist only in a cross-app model whose dependency ships bodies. Every
   explain/query golden fixture is single-app; the `.alpackages` fixtures under
-  `tests/r0-corpus/` are symbol-only. Size problems (a 5.6 MB digest) cannot appear on a
+  `tests/r0-corpus/` are symbol-only. Size problems (a far too large digest) cannot appear on a
   20-routine fixture at all.
 - **The MCP tests check faithfulness, not quality.** `tests/cli/mcp_server.rs` asserts the
   MCP answer is byte-identical to the CLI's, which it is. The one summary assertion checks
@@ -104,13 +102,12 @@ Rendering defects (each is a renderer reading the wrong field or not reading one
   and `raises  (…)`: the group's tables live in `detail.boundary/resources`
   (`digest.rs:4274-4300`), but `explain.rs:1302-1303, 1380-1388` read only
   `resourceId/resourceDisplay`. Same cause: `extension point : 0 subscriber(s)`
-  (`explain.rs:1398-1460`). Well over a third of the routine's effects are groups.
+  (`explain.rs:1398-1460`).
 - **B2 boundary name without its object** [B2]. `boundary_terminal` (`digest.rs:1598-1601`)
   formats `{app}.{routine}` with the bare routine name: "Base Application.OnRun" names both
-  Reminder-Issue.OnRun and a `Codeunit.Run` of "Sales-Calc. Discount".
-- **B3 temporary writes shown as writes** [B3]. `explain` never reads `tempState` (about a
-  fifth of the effects are `known(true)`); `prove` already excludes them (`prove.rs:550
-  writes_only_temporary`), so two tools disagree on what a write is.
+  Receipt-Issue.OnRun and a `Codeunit.Run` of "Parcel-Calc. Rebate".
+- **B3 temporary writes shown as writes** [B3]. `explain` never reads `tempState`;
+  `prove` already excludes them (`prove.rs:550 writes_only_temporary`), so two tools disagree on what a write is.
 - **B4 field lists per routine, not per operation** [B4] (`explain.rs:1306-1311`,
   `ix.row_fields`): a `DeleteAll` is annotated with fields. Note the data: a record
   operation carries `fieldArguments` only for operations that name fields (Validate,
@@ -119,7 +116,7 @@ Rendering defects (each is a renderer reading the wrong field or not reading one
   as the routine's assignments", not a per-op recomputation.
 - **B5 exact duplicate lines** [M1]: a temporary and a non-temporary group (`|kt` keys,
   `digest.rs:4303-4309`) render to the same text.
-- **B6 `(no anchor)` rows** (about a third of the writes; **missing from the first draft**). Dependency-
+- **B6 `(no anchor)` rows** (**missing from the first draft**). Dependency-
   internal writes whose evidence is `sourceKind: unavailable`. The digest knows the owning
   routine and the via path; the card prints nothing an agent can act on.
 - **P1 may-commit evidence proves nothing** [B6 second half]: `groupPath` is produced only
@@ -133,25 +130,25 @@ Rendering defects (each is a renderer reading the wrong field or not reading one
   them".
 - **D1 digest summary embeds every unresolved call site** [B5] (`src/mcp/pool.rs:746`
   `"unresolved": e["unresolved"]`) and the summary is inserted after `bound_frame` ran
-  (`pool.rs:956-957`), so it is outside the frame bound: 270,781 characters.
+  (`pool.rs:956-957`), so it is outside the frame bound.
 - **D2 the summary decides nothing** (**only half in the first draft**): it needs per-root
   counts by effect type, physical tables written (count, names, workspace vs dependency),
   commits, boundaries entered, coverage reasons — about 1 KB.
-- **D3 5.6 MB, 59% of it `viaPaths`** [M2]: many paths, about 9 hops each, ~700 bytes a hop (two 90-char
+- **D3 far too large, most of it `viaPaths`** [M2]: many paths, many hops each, long hops (two 90-char
   ids, two displays, `edgeKind` and `kind` both, receiver type). `--max-paths` is parsed
   (`src/bin/alsem.rs:930`) and never read (`digest_cli.rs:2484, 2506`). `entryDiagnostics`
-  (32 KB) and `scopedGuarantees` (17 KB, one object per effect saying the same thing) are
+  and `scopedGuarantees` (one object per effect saying the same thing) are
   not in the first draft.
 - **D4 group resources cut at 10** [B7] (`digest.rs:4283 .take(10)`), the rest available
-  nowhere. "Issued Reminder Header" happened to be tenth.
-- **D5 unverifiable deletes beyond a boundary** (`Sales Header` through Reminder-Issue):
+  nowhere.
+- **D5 unverifiable deletes beyond a boundary** (`Receipt Draft Header` through Receipt-Issue):
   same fix as P1, a path per group resource on demand.
 - **D7 the "effects of a change" naming** (**missing from the first draft**): `routines`
   mode is explain-minus-rules-plus-paths; the change modes are `diff`/`files`, and the
   description should say so.
 - **Q3 `via inherited` on every line** [M1] of a single-routine query carries no information.
 - **Q4 `RecordRef.Next()` printed as `on unknown (target table unresolved — not a table)`**
-  [M1]: many lines whose honest reading is "RecordRef: table decided at run time".
+  [M1]: a line whose honest reading is "RecordRef: table decided at run time".
 - **Q5 `dep:<36-char guid>:…` anchors** [2g]; **Q6** the 400-char `dependencies:` header on
   every answer, the `LockTable` line without a line number, no line-base statement
   (**header and LockTable missing from the first draft**).
@@ -161,7 +158,7 @@ Rendering defects (each is a renderer reading the wrong field or not reading one
   1102`; `effect_query_cli.rs:725, 1078`; `prove.rs:1262ff`; `digest_cli.rs` human);
   `lineBase` only in prove/fingerprint JSON.
 - **E2 a spilled file gets no summary except for digest** (**missing from the first
-  draft**): the 80 KB explain card went to a file and the envelope said only `{path,
+  draft**): the long explain card went to a file and the envelope said only `{path,
   bytes, sha256}`. **E3** the summary is not frame-bounded (with D1). **E6** the placeholder
   string `stdoutText: "<the next content block>"` (`server.rs:405`).
 - **P3/E1 the answer delivered up to three times** [B10] (`server.rs:398-420`: content
@@ -236,7 +233,7 @@ Structural cause (not a rendering bug):
   (its human form is six lines; add `groupPath` to it in 2f). Measure, do not assume,
   whether `structuredContent` counts toward Claude Code's result limit (the docs do not
   say): one call through Claude Code, look at what it saved.
-- **1d. qualified boundary names** (B2: `Codeunit Reminder-Issue::OnRun`, the same
+- **1d. qualified boundary names** (B2: `Codeunit Receipt-Issue::OnRun`, the same
   `qualified()` the query renderer uses), **no `unresolvedResources` for resource-less
   types** (P2: count only `DB_*` facts; omit `resourceCount/resources` on COMMIT, UI,
   ERROR, HTTP, FILE, BACKGROUND groups), **all resources in JSON** (D4: a `resources[]`
@@ -257,8 +254,8 @@ Structural cause (not a rendering bug):
 2a–2c reshape the same renderers and land together; 2d–2h after, each its own commit.
 
 - **2a. Boundary groups rendered properly** (B1, B6, X3). In `Card::build`, branch on
-  `detail("boundary")`: `writes 10 table(s) in dependency code beyond Codeunit
-  Reminder-Issue::OnRun: Cust. Ledger Entry, … (DB_DELETE)`; JSON gets `boundary`,
+  `detail("boundary")`: `writes <n> table(s) in dependency code beyond Codeunit
+  Receipt-Issue::OnRun: Receipt Rate Entry, … (DB_DELETE)`; JSON gets `boundary`,
   `resourceCount`, `resources[]`; groups are skipped when collecting extension points.
   Rows with `evidence.sourceKind: unavailable` print `in dependency code:
   <Object::Routine> (no source position kept)` and fold into a per-table count — never a
@@ -266,7 +263,7 @@ Structural cause (not a rendering bug):
 - **2b. Physical vs temporary separated in every tool** (B3, T1, Q2, X4), the way `prove`
   does it: explain's writes split into physical writes and a `temp writes: N` section;
   query effects and touches headline physical first (`down: yes — <n> physical touch (read,
-  CalcFields in CDO File::CreateZip); <n> temporary-record touches; <n> unknown`); temp and
+  CalcFields in Letter File::PackLetters); <n> temporary-record touches; <n> unknown`); temp and
   read rows behind `--all` (query) / `--detail` (explain). **JSON keeps every effect**
   with its `tempState` — this wave changes no fact and no JSON row (see §5 Q3).
 - **2c. Summary first, then groups, then detail** (M2, X5, 1.2, D6, T2, Q3, Q6). One
@@ -279,7 +276,7 @@ Structural cause (not a rendering bug):
   single-routine mode (print the first hop instead); the `up` section in the trivial case
   is one line; the `dependencies:` header moves into the envelope's `universe` block and a
   one-line `dependencies: N apps (--detail lists them)`; the `LockTable` row gets its line.
-  Target for `IssueReminder`: explain human under 150 lines; query effects human under
+  Target for `SendLetter`: explain human under 150 lines; query effects human under
   100 lines by default; digest JSON under 200 KB by default. The digest human output gets
   the same grouping (D6) and diagnostics as counts by reason, op ids behind `--detail`.
 - **2d. Field lists** (B4): attached only to INSERT/MODIFY/VALIDATE effects, labelled
@@ -300,7 +297,7 @@ Structural cause (not a rendering bug):
   minor bump removes nothing), with the previous shape available behind `--detail` for one
   release.
 - **2g. Readable dependency locations** (Q5): the human form prints
-  `dep:Base Application:src/Sales/Reminder/ReminderIssue.Codeunit.al:182`; the JSON keeps
+  `dep:Base Application:src/Receipts/ReceiptIssue.Codeunit.al:182`; the JSON keeps
   the guid, because `aldump --dump-dependency-source` writes dependency AL to
   `<out>/<app guid>/<virtual path>` precisely so a `dep:<guid>:<path>` citation resolves
   to a file, and an external pipeline (ConTinAI, per that test's doc) relies on it. No
@@ -354,7 +351,7 @@ Built in wave 0/1, extended per wave. Two homes: a new `cli` umbrella member
 (`tests/cli/output_invariants.rs`) that runs on the wave-0 fixture in every `cargo test`,
 and a CDO-gated member (`tests/cli/output_cdo.rs`, gated by `crate::cdo::cdo_ws_or_enforce`
 — the first CDO-gated member in the `cli` umbrella) that runs under `scripts/cdo-gate` on a
-fixed routine set: `IssueReminder`, one hub (a routine with the most transitive callers,
+fixed routine set: `SendLetter`, one hub (a routine with the most transitive callers,
 chosen once and named in the test), and one routine with no dependency calls.
 
 Invariants (each with the defect it would have caught and the break that proves it):
@@ -371,7 +368,7 @@ Invariants (each with the defect it would have caught and the break that proves 
 | **Every effect kind digest reports for the routine appears in explain's card** (HTTP, FILE, …) | M2 | drop a match arm |
 | **Cross-tool agreement**: for each table T in the union of tables any of the four tools names for routine R, `prove writes-table:T` is yes ⇔ T is in explain's physical writes (own or beyond-boundary) ⇔ T is in digest's effects (own or group resources) ⇔ (after 3a) T is in query effects' physical rows. On the fixture: every table; on CDO: at most 12 tables per routine (prove's cone walk is seconds each) | M3, D4, Q1 | restore `.take(10)`; skip groups in explain |
 | **Size budgets**: for the fixture and the CDO routines, explain human ≤ 150 lines, query effects human ≤ 100 lines, digest JSON ≤ 200 KB, every `summary` ≤ 8 KB; the whole serialized `tools/call` result (content + `structuredContent`) ≤ 40,000 characters when the stdout went to a file. Recorded in the test as ratchets (a number may go down freely; up only by editing the test) | D1, D3, E3, E4 | re-embed `unresolved` |
-| **MCP result against the client's real limit**: Claude Code saves a text result over 50,000 characters or 25,000 tokens (`MAX_MCP_OUTPUT_TOKENS`) to a file instead of showing it; the test asserts the inline-cap default keeps a routine like `IssueReminder` under both (50,000 chars is the binding one for the summary-only envelope; the 64 KiB inline cap is above it — lower the default inline cap to 48 KiB or make the test prove the envelope stays under) | E4, D1 | raise the cap |
+| **MCP result against the client's real limit**: Claude Code saves a text result over 50,000 characters or 25,000 tokens (`MAX_MCP_OUTPUT_TOKENS`) to a file instead of showing it; the test asserts the inline-cap default keeps a routine like `SendLetter` under both (50,000 chars is the binding one for the summary-only envelope; the 64 KiB inline cap is above it — lower the default inline cap to 48 KiB or make the test prove the envelope stays under) | E4, D1 | raise the cap |
 | **Rendering goldens on CDO**: the explain human, query effects human, touches human, prove human (may-commit and one writes-table) and digest summary for the three CDO routines, byte-compared under `cdo-gate`, regenerated only on purpose with the diff in the commit | the whole class: the next blank name or duplicate shows up as a golden diff someone must read | any renderer change |
 | **One copy**: the serialized `tools/call` result contains the stdout text exactly once | P3 | restore `stdoutText` in `structuredContent` |
 | **Descriptions**: every tool description and `INSTRUCTIONS` contain "1-based" and a size sentence; `alsem_refresh`'s does not contain "no built revision" | S1, E7 | revert the text |
@@ -399,7 +396,7 @@ edited in the same commit with the reason.
 | every effect kind in explain's card | wave 3 (`every_effect_kind_digest_reports_is_in_the_card`, CDO twin) |
 | cross-tool agreement | before (T-W2-16 legs 1-3, 3a's query leg, fixture and CDO) |
 | size budgets | before (summaries ≤ 8 KiB, digest JSON ratchets); wave 3 (human lines AND bytes, every line ≤ 2,000 characters; CDO per-routine ratchets pinned to the input stamps) |
-| MCP result against the client's limit | before (CDO `structuredContent`); wave 3 (two budgets, the escaped-answer fix, `every_answer_fits_the_client_and_the_wire`); explain cards inline with ≥ 1 KiB margin (`cdo_explain_cards_stay_inline_with_a_margin`: RunReportID 37,901 B, margin 3,059; IssueReminder 32,627 B) |
+| MCP result against the client's limit | before (CDO `structuredContent`); wave 3 (two budgets, the escaped-answer fix, `every_answer_fits_the_client_and_the_wire`); explain cards inline with ≥ 1 KiB margin (`cdo_explain_cards_stay_inline_with_a_margin`) |
 | rendering goldens on CDO | wave 3 (`cdo_rendering_goldens`, `tests/cli-output-goldens/cdo/`, `STAMP.json`) |
 | one copy | before |
 | descriptions | before; wave 3 (`descriptions_name_exactly_the_inputs_the_schemas_take`) |
@@ -476,7 +473,7 @@ feature off with a warning on 2.x. `lineBase` is in `payload.lineBase`.
   `alsem analyze --with-evidence` evidence ranges and adds 1: since #368 they are 1-based
   (evidence `schemaVersion` 2.0.0, `payload.lineBase: 1`), so that `+ 1` must go (better:
   `line - (payload.lineBase ?? 0) + 1`) in the same pin move.
-- **ConTinAI** (local only, `/home/sshadows/Projects/CONtinAI`): no change needed.
+- **ConTinAI** (local only, `~/Projects/CONtinAI`): no change needed.
   `work/scripts/verify.py:216-220` and `graphs.py:32,39,42` honor `lineBase`;
   `dep:<guid>:<path>` citations now open exactly at the cited statement (the old ones were
   one line early). Suggested: `effects.py:71-72` should record `payload.lineBase` beside the
@@ -520,8 +517,8 @@ feature off with a warning on 2.x. `lineBase` is in `payload.lineBase`.
    + 0-based JSON with `lineBase: 0` stated in every document and in the envelope — but
    then the G13 "+1" rule must appear in every description, forever.
 2. **Targets and the detail flag.** ~150 lines / ~200 KB are the right order for
-   `IssueReminder` (the summary-and-groups form of its card is about 60 lines of substance
-   plus the raises, which a count header makes skimmable). Full detail stays behind flags,
+   `SendLetter` (the summary-and-groups form of its card is far shorter;
+   the raises come on top, and a count header makes them skimmable). Full detail stays behind flags,
    never removed: digest already has `--include-reads` and `--tests`; add `--detail` to
    explain and digest, `--all` to query, honour `--max-paths`; the MCP tool inputs expose
    each. Goldens pin both forms.
@@ -592,5 +589,5 @@ feature off with a warning on 2.x. `lineBase` is in `payload.lineBase`.
 3. 1c: accept two copies of a JSON answer under protocol 2025-06-18 (content block +
    `structuredContent.output`, as the MCP spec recommends) or make `human` the MCP default
    for prove and keep JSON opt-in.
-4. The CDO routine set for item T beyond `IssueReminder` (which hub, which plain routine).
+4. The routine set for item T beyond `SendLetter` (which hub, which plain routine).
 5. 2f's major digest schema bump and its one-release `--detail` compatibility window.

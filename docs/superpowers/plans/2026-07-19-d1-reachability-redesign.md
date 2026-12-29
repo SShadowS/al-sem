@@ -44,19 +44,19 @@ dependencies.
 - Goldens: `scripts/check-goldens --regen` regenerates ALL five families
   together; NEVER regen one family alone. Regen is a measurement — inspect and
   TRIAGE the diff, never blind-rebless. Pre-commit hook enforces check-goldens.
-- Fresh resolver (`src/program/`) untouched; north-star SHA `0a3b85bc…` must
+- Fresh resolver (`src/program/`) untouched; the recorded north-star SHA must
   still reproduce (user runs `scripts/cdo-gate` — not runnable in sandbox).
 - `REGEN_TEMP_GOLDENS=1 cargo test` is value-tested (`=1` exactly).
 - Never pipe long gates through `| tail` (exit code lies); redirect to a log.
 - Measurement builds: `cargo build --profile release-fast`; kill stale
   `alsem.exe` first; quiet machine (`Get-CimInstance Win32_Processor` load
-  < ~15%); DO workspace: `<a second private workspace>`;
+  < ~15%); DO workspace: `<the live private workspace>`;
   8020 corpus recipe: Wave-1 plan Global Constraints
   (`docs/superpowers/plans/2026-07-18-engine-memory-speed-wave1.md`).
 - CHANGELOG.md updated (Keep a Changelog; Added/Changed/Removed/Fixed groups).
 - Stage files explicitly; never `git add -A`. Never push/merge to master
   unrequested.
-- DO regression bands: DO default 9.0-10.7 s / ~1.6 GB; 8020 3-det 41-45 s.
+- DO regression bands: DO default within its usual time and memory; 8020 3-det 41-45 s.
 
 ## Migration doctrine (from external review, adopted)
 
@@ -563,7 +563,7 @@ git commit -m "feat(l5): d1_reach — product-state reachability search + witnes
   "new-coverage" vs "severity-upgrade"). Run:
 
 ```bash
-DO_WS='<a second private workspace>' \
+DO_WS='<the live private workspace>' \
   cargo test -p al-call-hierarchy --lib shadow_do_workspace -- --ignored --nocapture \
   > logs/d1-shadow-do.log 2>&1
 grep -E "SUBSET|SEVERITY|added|upgraded" logs/d1-shadow-do.log
@@ -703,14 +703,14 @@ Expected: all green.
 
 ```bash
 cargo build --profile release-fast 2>&1 | tail -2
-./target/release-fast/alsem analyze '<a second private workspace>' \
+./target/release-fast/alsem analyze '<the live private workspace>' \
   --format json > logs/d1-do-after.json 2> logs/d1-do-after.err
 ```
 
 Compare against a pre-cutover JSON (generate from master with the same command
 before starting Step 1 — save as `logs/d1-do-before.json`). Assert: rootCauseKey
-subset oracle holds, severity non-decreasing, runtime within the DO band
-(9-11 s). Record added/upgraded counts; they must match Task 4's shadow log.
+subset oracle holds, severity non-decreasing, runtime within the DO
+band. Record added/upgraded counts; they must match Task 4's shadow log.
 
 - [ ] **Step 6: CHANGELOG + docs + commit**
 
@@ -774,7 +774,7 @@ git commit -m "docs(specs): d1 reachability redesign measured — 8020 full-defa
 
 ### Post-plan user gates (not tasks)
 
-- `scripts/cdo-gate <CDO_WS>` — north-star SHA `0a3b85bc…` must reproduce
+- `scripts/cdo-gate <CDO_WS>` — the recorded north-star SHA must reproduce
   (fresh resolver untouched by this plan; this is the proof).
 - CDO finding-level triage of the d1 diff (same partition as Task 5 Step 4) —
   the `triage-findings` skill; new-coverage findings are candidate REAL wins,
@@ -803,7 +803,7 @@ git commit -m "docs(specs): d1 reachability redesign measured — 8020 full-defa
 ## Task 7 — search_loops scaling (added 2026-07-20, licensed by Task 6)
 
 **Why:** Task 6 measured d1-only 8020 at >4h STILL inside `search_loops`
-(census never emitted), while DO ran in 5.23s. Root cause (verified
+(census never emitted), while DO finished. Root cause (verified
 `d1_reach.rs:617` + `:362`): `search_loops` runs ONE product-state BFS per loop
 group with a FRESH per-group `seen` map — zero cross-group sharing. On Base
 Application's dense 797-member SCC, thousands of loop groups each re-traverse the

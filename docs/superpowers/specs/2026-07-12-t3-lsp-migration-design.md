@@ -35,9 +35,9 @@ The LSP surface is the last consumer of the old engine.
 ### Measured facts driving the decision (2026-07-12, release build, dev machine)
 
 - Full engine pipeline (`aldump --program-call-graph-stats`) on CDO (workspace
-  + 20 deps, 43,375 whole-program edges): **~5.3–5.6s wall-clock**, warm
+  + deps): measured with a warm
   dependency-source cache. Output SHA-256 byte-matches the frozen baseline
-  `0a3b85bc832ff0a3e77acee118d203edbf62827dc37617c8d9315fe52d5cb7d0`.
+  (the recorded hash).
 - `RoutineNodeId` is **content-addressed** (`src/program/node.rs:132`): object identity
   + `name_lc` + `enclosing_member_lc` + `params_count` + `sig_fp`. Editing one file
   does not renumber other files' nodes — the property that makes sound incrementality
@@ -97,7 +97,7 @@ LspSnapshot {
 - `CallHierarchyItem.data` carries a serialized content-addressed `RoutineNodeId`
   (stable across edits — strictly better than legacy's `{object, procedure}` strings).
 - **Law (the H-10 lesson):** no derived index is ever surgically edited. `incoming`
-  is rebuilt from the edge buckets on every update (43k edges → a few ms). The
+  is rebuilt from the edge buckets on every update (a few ms). The
   incremental-edge-surgery bug class cannot recur.
 
 ## 4. Incremental engine: two-rung soundness ladder
@@ -132,7 +132,7 @@ claim thereafter.
 object property change, file add/delete): rebuild the workspace layer of the graph +
 indexes (dep layer and parses of unchanged files reused via Arc), re-resolve all
 workspace obligations. Runs in the background; queries serve the previous snapshot
-until the swap. Estimate ~1–2s on CDO-size (parse dominates the measured 5.3s; the
+until the swap. Estimate x0.2–x0.4 of the full pipeline on CDO-size (parse dominates it; the
 actual snapshot/parse/build/resolve split is an early plan task, and the rung-2
 target is re-pinned from that measurement).
 
@@ -229,7 +229,7 @@ spaces, and emoji.
   maintained snapshot's edge set must equal a fresh batch rebuild byte-for-byte.
   CI on fixtures; CDO env-gated. This is the permanent H-10 insurance and reuses
   the dual-run pattern that built the resolver.
-- Frozen CDO SHA `0a3b85bc…` re-measured byte-identical at arc end.
+- Frozen CDO SHA (the recorded hash) re-measured byte-identical at arc end.
 - New Unicode regression coverage: `Løbenr` symbols, `æøå`/emoji positions,
   `Løsninger` paths — the classes the current ASCII-only tests never exercised
   (all four H-bugs are latent in code existing tests do not reach).
@@ -247,7 +247,7 @@ CI convention, same synthetic 1000-file corpus (`tests/perf_support/`):
 | Rung-1 save-to-swap (body edit) | < 100ms |
 | Rung-2 (surface change, background) | < 2s corpus; re-pinned from the measured stage split |
 
-Real-world reference point: ~5.3s full pipeline on CDO (with its 20 deps, warm
+Real-world reference point: the full pipeline on CDO (with its deps, warm
 dep cache). The snapshot/parse/build/resolve split measurement is an early plan
 task; rung targets are pinned from data, not guesses.
 
@@ -292,7 +292,7 @@ task; rung targets are pinned from data, not guesses.
 
 ## 13. Binding constraints (inherited)
 
-- Frozen CDO baseline SHA `0a3b85bc832ff0a3e77acee118d203edbf62827dc37617c8d9315fe52d5cb7d0`
+- Frozen CDO baseline SHA (the recorded hash)
   byte-identical at every gate (`scripts/cdo-gate`, `ENFORCE_CDO_WS=1`).
 - Fail closed: an unprovable edge is Unknown/Ambiguous, never a guessed resolve.
 - Rust-owned goldens; value-gated regen; per-file `rustfmt`; clippy

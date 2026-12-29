@@ -166,12 +166,12 @@ timeout.
 
 - [ ] Ask for the slot; MemAvailable ≥ 35 GB at start; nothing else running.
 - [ ] Build `release-fast` of the branch head.
-- [ ] Composite `impact --diff` (TLS-16 input) and `--base bc3ccb18~5` at 1, 2, 4, 8, 16: traced
+- [ ] Composite `impact --diff` (TLS-16 input) and `--base HEAD~5` at 1, 2, 4, 8, 16: traced
   run (spans, walk window) and untraced run (`timeit.py`: wall, CPU, peak); stdout equal to
   count 1's.
 - [ ] `--part up` with the `--root-id`s from count 1's output, at 1, 2, 4, 8, 16, traced +
   untraced; stdout (three fields blanked) equal to `4f2459a6`'s `--part up` on the same roots.
 - [ ] `scripts/cdo-speed` head vs master: resident ratio ~1.00.
-- [ ] Note `docs/superpowers/notes/2026-11-12-parallel-up-walk.md` with the scripts and raw rows in
-  `docs/superpowers/notes/parallel-up-walk/`; CHANGELOG numbers; keep/drop per spec section 5.
+- [ ] Note `docs/superpowers/notes/2026-11-12-parallel-up-walk.md` with the scripts in
+  `docs/superpowers/notes/parallel-up-walk/` (the full measurements are kept privately); CHANGELOG numbers; keep/drop per spec section 5.
 - [ ] Task gate, commit, push; tell the orchestrator the head.

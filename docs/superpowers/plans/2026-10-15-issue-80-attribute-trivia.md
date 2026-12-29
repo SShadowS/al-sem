@@ -224,7 +224,7 @@ temporary `attr_items.iter().map(|e| e.node)` until Task 3). Tests (step 6): A1 
   argument reading from the routine's context). Record both.
 - [ ] **Step 2:** Population (2) scan, BEFORE comparing CDO numbers. A scratch script under `$SCRATCH`
   lists every `preproc_conditional_attribute_args` / `preproc_conditional_field_list_items` in CDO
-  (`U:/Git/DO-cdo-baseline/Cloud`) and its `.alpackages` sources that is nested, shares a symbol with
+  (`$CDO_WS`) and its `.alpackages` sources that is nested, shares a symbol with
   a sibling group in the same list, or has a self-contradictory arm. Record the count and the list.
 - [ ] **Step 3:** Re-measure, with the same commands as `$SCRATCH/base.sh`, on the branch build:
   `aldump --program-call-graph-stats`, `--dependency-bodies-stats`, and `alsem analyze --scope primary`

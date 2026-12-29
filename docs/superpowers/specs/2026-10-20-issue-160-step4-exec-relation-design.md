@@ -169,7 +169,7 @@ The split stays where the cut is made. `build_cross_app_base` partitions
 `primary` into the cut model's `ResolvedCalls` with the upgraded bindings, diagnostics
 and external targets (today `:3572-3582`, `:3665`). The dependency half no longer clones
 `upgraded_bindings` and `external_targets` (`:3604-3607`): the build never read them
-(P10), so a transient copy of the upgraded bindings (15.5 MB on CDO, P12) is gone.
+(P10), so a transient copy of the upgraded bindings (P12) is gone.
 
 | Field | Today | Step 4 | Same because |
 |---|---|---|---|
@@ -247,9 +247,9 @@ end):
 - `policy check --single-app`: through the RAW build's cone, from `release_all_but(&[Cell::Rel])`
   (`pipeline.rs:242`) to `release(Cell::Rel)` (`:309`).
 
-Size: the single-app SCC is 794 455 B on CDO (`l4.scc`,
-`docs/measurements/2026-10-19-issue-160-step2.md:85`), about 0.9 % of the 3 % peak band
-(85 MB). Splitting the SCC out of the relation into its own cell would avoid the overlap
+Size: the single-app SCC on CDO (`l4.scc`,
+`docs/measurements/2026-10-19-issue-160-step2.md`, "A2.4") is about 0.9 % of the 3 % peak band.
+Splitting the SCC out of the relation into its own cell would avoid the overlap
 but give the relation two owners of one fact; this spec accepts the overlap and BOUNDS
 it (three single-app peak bounds, §2, §7 item 4: `analyze --single-app`, `policy check --single-app`, `events fanout
 --single-app`). If a measurement shows a peak above parent + band, the fallback is the
@@ -433,7 +433,7 @@ event-dispatch edge in its event graph (the inline §5.2 fixture has both, so th
 fail on corpus drift). Whether any corpus dir has a non-empty `dependency_uncertainty` is
 printed, not required; §5.4's inline witness is the mandatory one (S1-10).
 
-- **CDO half:** the same comparison on `U:/Git/DO-cdo-baseline/Cloud`, both models, gated
+- **CDO half:** the same comparison on `$CDO_WS`, both models, gated
   by `crate::cdo::cdo_ws_or_enforce()` (step 3's pattern, `capability_cone.rs:5857-5862`)
   and run by `scripts/cdo-gate`, which runs the whole `--lib` (`scripts/cdo-gate:101-102`,
   P29).
@@ -614,7 +614,7 @@ dependency half is not empty (task review t45 #1; the ledger records both runs).
 | A4.8 | CDO detector baseline identical | `cdo-measure` before/after: no detector count change at `--scope primary` or `--scope all`, fingerprints added 0 / removed 0 (§7) |
 | A4.9 | Dependency-publisher fixture, "Primary callers only" discrimination | §5.2 |
 | A4.10 | Two-caller `from_order` fixture, reverse it, d17 flips | §5.3 |
-| A4.11 | E14 CDO ratchets | `scripts/cdo-gate U:/Git/DO-cdo-baseline/Cloud`, incl. §5.1's CDO half |
+| A4.11 | E14 CDO ratchets | `scripts/cdo-gate $CDO_WS`, incl. §5.1's CDO half |
 | A4.12 | E17 Transfer rules reproduce today's adjacency per field | §4.3 + §5.1 + §5.2 |
 
 Invariants touched: I1 (§4.9), I2 (A4.7; §5.6), I3 (§4.4: a `prepare`-filled cell, SCC
@@ -628,7 +628,7 @@ measured (§4.4).
 
 All on the pinned CDO workspace, `release-fast`, base `c554b704` against head, the
 `cdo-measure` discipline (both binaries copied before running; both sides must name
-`bc3ccb18` with the same dirty count, else the comparison is void).
+the same commit with the same dirty count, else the comparison is void).
 
 1. **Findings:** `measure.py run` for both sides, `measure.py comp`: no detector changed,
    both scopes; fingerprints added 0, removed 0. A non-zero delta fails the step (I2).
@@ -644,11 +644,11 @@ All on the pinned CDO workspace, `release-fast`, base `c554b704` against head, t
      per side, I6). Each path has two bounds, both relative (Decisions 22, 33): head
      median process peak ≤ parent median + band, and head median post-attach peak
      (`peak.post_attach_mb`) ≤ parent median + band, where band = §5.12's peak noise band,
-     3 % of that path's own parent median (the "about 85 MB" of §5.12 is 3 % of CDO's
+     3 % of that path's own parent median (the band named in §5.12 is 3 % of CDO's
      cross-app peak; the single-app paths' bands are smaller and are written into the
      numbers file from the parent runs before the head is measured). stdout hash
      equal on both sides. A miss fails the step and walks §5.12's ladder; its first rung
-     here is the separate-SCC-cell fallback of §4.4, since the expected change is ~0.8 MB.
+     here is the separate-SCC-cell fallback of §4.4, since the expected change is about that cell's size.
    - **Reported, no bound** (the epic sets none for step 4): `analyze` and `digest`
      cross-app, both peaks, same harness and rounds. Expected direction, not a claim:
      lower by the base's deleted event-graph clone and the dependency half's deleted
@@ -694,7 +694,7 @@ question):
   each `compose_cone_over_graph` builds a typed graph and runs Tarjan, `:2832-2850`), so
   policy builds the pair twice. Holding the pair in the relation would remove policy's
   second build (the typed graph plus one Tarjan; graph, Tarjan, dedup and coverage
-  together are < 0.25 s on CDO, epic §3), at the cost of keeping the typed graph alive
+  together are cheap on CDO, epic §3), at the cost of keeping the typed graph alive
   from the det cone through every run, policy's rule engine and, in digest and prove,
   through snapshot composition beside the snapshot's own typed graph; and of one Tarjan
   more in every view that builds no cone (query; `analyze --detector d47-…`). Policy's

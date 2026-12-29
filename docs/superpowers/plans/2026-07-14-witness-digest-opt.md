@@ -2,15 +2,15 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Cut `alsem analyze --preset transaction-integrity` on CDO from 88 s toward <30 s with byte-identical output, by removing measured redundancy in `digest_one_root` (2.3× duplicate effect facts + an O(F²) merge loop) and cheapening `compose_snapshot`.
+**Goal:** Cut `alsem analyze --preset transaction-integrity` on CDO to about a third of its time with byte-identical output, by removing measured redundancy in `digest_one_root` (duplicate effect facts + an O(F²) merge loop) and cheapening `compose_snapshot`.
 
 **Architecture:** Three independent, byte-identical-by-construction cuts, ranked by the
 re-profile in `.superpowers/sdd/alsem-parallel/witness-investigation.md`: the digest
-par-loop is ~76 s of the 88 s and splits ~50% witness BFS / ~48% per-fact merge+projection;
-both halves pay a measured 2.32× duplicate-effect-fact factor, and the merge is O(F²) with
+par-loop is most of the run and splits ~50% witness BFS / ~48% per-fact merge+projection;
+both halves pay for duplicate effect facts, and the merge is O(F²) with
 repeated `query_hops_json` serialization concentrated in the few tail Page roots (the most
 facts each) that bound the parallel wall. Fix order: (1) O(F) effect-map index + memoized
-path JSON (mechanical), (2) merge-identity effect-fact dedup (the 2.3× lever, with an
+path JSON (mechanical), (2) merge-identity effect-fact dedup (the biggest lever, with an
 invariance proof), (3) `compose_snapshot` cached-key sort + parallel fact emission.
 Explicitly REJECTED by measurement — do not implement: `valid_nodes` memo (0.4% of cost),
 cross-root cone/suffix sharing (byte-unstable, payoff ≤ dedup).
@@ -24,7 +24,7 @@ cross-root cone/suffix sharing (byte-unstable, payoff ≤ dedup).
 - CDO byte-compare per code task: run `alsem analyze '<a second private workspace>' --preset transaction-integrity --deterministic --format json` (the `--deterministic` flag pins the `generatedAt` timestamp) before/after and `fc.exe /b` the outputs — must be identical.
 - `rustfmt <file>` per touched file, NEVER `cargo fmt`. `cargo clippy --all-targets --all-features` clean per task. CHANGELOG.md per code task.
 - Commits: stage only intended paths (never `git add -A`; never stage `.panel/`, `demo-out/`, `finish-cleanup.ps1`, `finish-t1-cleanup.ps1`, `scripts/peak_rss.py`). Trailer: `Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>`.
-- Baseline (median, CDO): default analyze 7.31 s; transaction-integrity preset 88.4 s (compose_snapshot 3.1 s, digest par-loop ~76 s, d48 3.8 s).
+- Baseline (median, CDO): the transaction-integrity preset takes about x12 the default analyze (the digest par-loop is most of it; compose_snapshot and d48 are small parts).
 
 ---
 
@@ -44,7 +44,7 @@ cross-root cone/suffix sharing (byte-unstable, payoff ≤ dedup).
 cd U:\Git\al-call-hierarchy; cargo build --release --bin alsem
 .\target\release\alsem.exe analyze '<a second private workspace>' --preset transaction-integrity --deterministic --format json 1>$env:TEMP\witness-base.json 2>$null
 ```
-Also time it with a Stopwatch and record (expect ~88 s).
+Also time it with a Stopwatch and record (expect about the baseline).
 
 - [ ] **Step 2: Implement the index + memoized JSON**
 
@@ -183,7 +183,7 @@ cause; do not proceed.
 - digest per-root merge loop de-quadratized: O(1) HashMap index over the insertion-ordered
   effect map (was an O(F) scan per fact → O(F²) on fact-heavy Page roots) + `query_hops_json`
   memoized per path instead of re-serialized on every merge sort/dedupe. Byte-identical
-  (fc-verified on CDO). transaction-integrity preset: 88.4 s → <measured> s.
+  (fc-verified on CDO). transaction-integrity preset: x<measured> of the baseline.
 ```
 ```powershell
 git add src/engine/l5/digest.rs CHANGELOG.md
@@ -194,7 +194,7 @@ Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>"
 
 ---
 
-### Task 2: Merge-identity effect-fact dedup (the 2.3× lever)
+### Task 2: Merge-identity effect-fact dedup (the biggest lever)
 
 **Files:**
 - Modify: `src/engine/l5/digest.rs` (`digest_one_root` loop head, right after the `detail` computation)
@@ -215,8 +215,8 @@ idempotently for equal inputs, so the duplicate's entire merge is a NO-OP; the
 first-insert-only fields (`evidence*`, `provenance`, `fact_subject`) are set by the
 representative. Duplicate BFS outcomes' `diagnostics`/`incomplete` are NOT consumed in
 `digest_one_root` (only `reconstruct_witness_paths_pub` forwards them — different caller),
-so skipping emits nothing different. Measured dedup factor on CDO: ≤2.32× (case-C calls per
-distinct identity).
+so skipping emits nothing different. On a private workspace many of the case-C calls
+repeat an identity already seen.
 
 - [ ] **Step 1: Add the identity key fn**
 
@@ -230,7 +230,7 @@ must include EVERY `Fact` field `digest_one_root` reads, and over-inclusion is a
 /// merge inputs — so every occurrence after the first is a provable no-op on
 /// `effect_map` (the merge dedupes identical paths by hops-JSON and merges
 /// temp_state/truncation idempotently). Skipping them changes nothing in the output
-/// while removing the measured ~2.3× duplicate-fact cost (witness-investigation.md §3).
+/// while removing the measured duplicate-fact cost (witness-investigation.md §3).
 /// Fields: provenance + witness anchors (BFS inputs), op/resource_kind/resource_id +
 /// the serialized `extra` (fact_equivalent's resource_arg_source / dispatch objectType,
 /// plus temp_state), subject (fact_subject), and the computed effect detail.
@@ -285,22 +285,22 @@ missing a consumed field — fix the key, never the golden.
 - [ ] **Step 4: CDO byte-compare + timing**
 
 Same commands as Task 1 Step 4 (compare against `$env:TEMP\witness-base.json`).
-Expected: `FC: no differences encountered`; elapsed drops further (dedup removes ~2.3×
-of BOTH the witness and merge halves). Record elapsed. STOP on any byte difference.
+Expected: `FC: no differences encountered`; elapsed drops further (dedup cuts
+BOTH the witness and merge halves). Record elapsed. STOP on any byte difference.
 
 - [ ] **Step 5: rustfmt, CHANGELOG, commit**
 
 `rustfmt src/engine/l5/digest.rs`. CHANGELOG under `Changed`:
 ```markdown
-- digest per-root loop now skips duplicate effect facts (merge-identity dedup, measured
-  ~2.3× duplication on CDO): a fact identical in every consumed field to an earlier one
+- digest per-root loop now skips duplicate effect facts (merge-identity dedup; common
+  on CDO): a fact identical in every consumed field to an earlier one
   contributes a provable no-op to the effect map, so its witness BFS + projection +
   merge are skipped entirely. Byte-identical (fc-verified). transaction-integrity
-  preset: <t1> s → <measured> s.
+  preset: x<measured> of Task 1's time.
 ```
 ```powershell
 git add src/engine/l5/digest.rs CHANGELOG.md
-git commit -m "perf: merge-identity effect-fact dedup in digest_one_root (~2.3x on CDO)
+git commit -m "perf: merge-identity effect-fact dedup in digest_one_root
 
 Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>"
 ```
@@ -354,7 +354,7 @@ fn derive_capability_facts(base: &R3a3SourceBase) -> Vec<SnapshotCapabilityFact>
     let mut all: Vec<SnapshotCapabilityFact> = per_routine.into_iter().flatten().collect();
     // sort_by_cached_key: identical order to sort_by_key (same key, both stable),
     // but the 8-field join("|") String is built ONCE per fact instead of per
-    // comparison (~128k facts on CDO).
+    // comparison.
     all.sort_by_cached_key(capability_fact_sort_key);
     all
 }
@@ -381,7 +381,7 @@ Same byte-compare as Task 1 Step 4 (against `$env:TEMP\witness-base.json`). Reco
 ```markdown
 - `compose_snapshot`'s capability-fact materialization parallelized per routine and its
   canonical sort switched to `sort_by_cached_key` (key built once per fact instead of per
-  comparison; ~128k facts on CDO). Byte-identical. compose_snapshot: 3.1 s → <measured>.
+  comparison). Byte-identical. compose_snapshot: x<measured>.
 ```
 ```powershell
 git add src/engine/l5/snapshot.rs CHANGELOG.md
@@ -412,28 +412,30 @@ WITHOUT `--deterministic`, matching §11's methodology). Raw runs to the close-o
 ```markdown
 ## 12. alsem witness/digest optimization (2026-07-14)
 
-Investigation: `.superpowers/sdd/alsem-parallel/witness-investigation.md`. The 88 s
-transaction-integrity run was ~76 s digest par-loop, split ~50% witness BFS / ~48%
-O(F²) merge+projection, both amplified 2.3× by duplicate effect facts.
+Investigation: `.superpowers/sdd/alsem-parallel/witness-investigation.md`. The
+transaction-integrity run was mostly digest par-loop, split ~50% witness BFS / ~48%
+O(F²) merge+projection, both amplified by duplicate effect facts.
+
+Each row's own baseline = x1:
 
 | Command (CDO) | §11 baseline | After |
 |---|---:|---:|
-| `analyze` (default set) | 7.31 s | <measured> |
-| `--preset transaction-integrity` | 88.4 s | <measured> |
+| `analyze` (default set) | x1 | <measured> |
+| `--preset transaction-integrity` | x1 | <measured> |
 
-Landed: O(1) effect-map index + memoized path JSON; merge-identity effect-fact dedup
-(~2.3×); parallel + cached-key compose_snapshot. All byte-identical (fc-verified vs
+Landed: O(1) effect-map index + memoized path JSON; merge-identity effect-fact dedup;
+parallel + cached-key compose_snapshot. All byte-identical (fc-verified vs
 pre-branch output with --deterministic).
 
-Measured and REJECTED (do not re-chase): valid_nodes memo (260× dedup but 0.4% of
+Measured and REJECTED (do not re-chase): valid_nodes memo (many repeats but 0.4% of
 cost); cross-root cone/suffix sharing (first hop carries the root id — not portable —
 and shared BFS budgets break byte-identity).
 
-Remaining lever if <30 s is still wanted: Candidate F — inner-root parallelism over the
+Remaining lever if the target is still wanted: Candidate F — inner-root parallelism over the
 distinct-fact loop of the few giant Page roots (deterministic re-assembly required);
 see witness-investigation.md §5.
 ```
-(fill measured numbers; state whether the <30 s target was met and the go/no-go on F).
+(fill measured numbers; state whether the target was met and the go/no-go on F).
 
 - [ ] **Step 3: Commit**
 

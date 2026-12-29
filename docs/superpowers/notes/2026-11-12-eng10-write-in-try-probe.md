@@ -78,26 +78,16 @@ reaches raises an error that the try call does **not** catch; a checked `Codeuni
 them catches it as it catches any error. With the result not used the call is ordinary and the
 write is allowed. A temporary record's write is allowed.
 
-## On CDO (master d887bb47)
+## Shapes to expect (master d887bb47)
 
-A few of CDO's `[TryFunction]` procedures have cones that may write (cross-app digest):
+A `[TryFunction]`'s cone can write in shapes such as these (the cross-app digest shows them):
 
-- `CDO Contnia Online PDF Mgt.`::`TryPerformRequest`, `TryMergePdf` and
-  `TryPerformSignatureRequest` reach Continia Core's token cache. Path:
-  `PerformRequest` → `if not TryPerformRequest(...)` (a used try)
-  → `CDO Http Management`::`Request` (it asks for a token) → `CSC Core`::
-  `RequestAccessToken` → `Insert` on `CSC Access Token` (in Continia Core).
-  CDO knows this shape as an earlier bug, and `PerformRequest` fetches the token
-  before the try so that it is cached and the insert does not run inside it. A caller that
-  reaches the try another way must fetch the token first, and so must a subscriber that
-  replaces that step; otherwise the bug is back.
-  That guard depends on data (a cached token), which the engine does not read, so the engine's
-  answer is "may raise", not a confirmed defect. Whether the token can expire between the warm and
-  the request was not checked.
-- `CDO DO-eDocs Notific. Handler`::`ShowMigrationNotification` and `CDO Conflict Notific.
-  Handler`::`TryShowConflictNotification` may write `My Notifications`.
-- `CDO Legacy eDoc Dispatcher`::`TryRunReport` runs a report chosen at run time (its writes are
-  unknown).
+- A write in a helper far below a used try, such as a cache that inserts a row on a miss.
+  A caller can fill the cache before the try, so that the insert does not run inside it.
+  That guard depends on data (a cached row), which the engine does not read, so the engine's
+  answer is "may raise", not a confirmed defect.
+- A notification that may write `My Notifications`.
+- A report chosen at run time (its writes are unknown).
 
 Whether alc or `altool graph` report a write inside a try function was not checked.
 

@@ -5,12 +5,12 @@
 > Status: **v2.1** (external review round 2 = both GO-WITH-CHANGES; round-1 criticals confirmed closed, round-2 findings folded:
 > the overload-narrowing false-`Source` guard, the `Func()` local-variable-shadowing decline, Task-2 golden-neutrality
 > mechanics, framework-table per-entry provenance, the AST-native recursion helper, compiler-validated `this.` scope, scoped
-> protected-ABI claims). Verification agent confirmed the enabling primitives. The next plan after three merged resolution arcs (master `fd34b91`→`f7856cb`, CDO real-`unknown`
-> 6.46%→1.97%, residual stratified). Two grounded threads from the data-driven roadmap:
+> protected-ABI claims). Verification agent confirmed the enabling primitives. The next plan after three merged resolution arcs (master `fd34b91`→`f7856cb`,
+> residual stratified). Two grounded threads from the data-driven roadmap:
 > 1. **Soundness (opus-elevated):** make `resolve_in_object` UNIFORMLY access-aware — but as a PER-CANDIDATE filter, not an
 >    existential "some visible candidate exists" check. Closes the `ReceiverType::Object` arm + both `Interface`-impl
 >    delegates still emitting false `Source` for cross-app `internal`/other-object `local` members.
-> 2. **Burndown (the compound half of the 73% lever):** resolve the `compoundReceiver` bucket (167 CDO edges, 47%) via two
+> 2. **Burndown (the compound half of the biggest lever):** resolve the `compoundReceiver` bucket via two
 >    FAIL-CLOSED single-hop receiver-type resolvers — `Func().Method()` (typed by REUSING the bare-call resolver, not a naive
 >    scan) and `<Framework>.<Prop|Method()>` (a versioned static table) — operating on the PARSED receiver AST, not string
 >    splitting. Enabled by a dedicated infra task (thread the receiver `ExprId`; add `return_type` to the source
@@ -79,11 +79,11 @@ the charter (§5 taxonomy, §6 no-false-certainty, §8 metric).
   `receiver_text.contains('.')`. `infer_receiver_type` (`receiver.rs:421-548`) Steps 0–4 only match a BARE identifier.
 - L3 reference (port APPROACH): `compound_call_result_receiver` (`src/engine/l3/receiver_type.rs:579-687`),
   `compound_framework_property_kind` (`:527-552` + table `src/engine/l3/member_builtins.rs:380-458`), `strip_this_prefix`
-  (`:893-900`). CDO measured `compoundReceiver=167`; L3's analogous residual is ~an order of magnitude smaller.
+  (`:893-900`).
 
-**Metric gates:** `cdo_full_program_coverage_and_self_reported_metric` (primary `<= 0.021`, measured 1.97% / `unknown=356`);
-`cdo_l3_semantic_audit_no_fresh_wrong` (`genuine_wrong == 0`, `FRESH_MISSING_CEILING = 10`, `FRESH_WRONG_CEILING = 149`);
-`sum(unknownByReason) == unknown`. `CDO_WS="<a second private workspace>"`.
+**Metric gates:** `cdo_full_program_coverage_and_self_reported_metric` (primary under its ratchet);
+`cdo_l3_semantic_audit_no_fresh_wrong` (`genuine_wrong == 0`, `FRESH_MISSING_CEILING`, `FRESH_WRONG_CEILING`);
+`sum(unknownByReason) == unknown`. `CDO_WS="<the private workspace>"`.
 
 ## Global Constraints
 
@@ -166,15 +166,15 @@ the charter (§5 taxonomy, §6 no-false-certainty, §8 metric).
 
 ### Task 1.5: Model `internalsVisibleTo` (friend apps) — cross-app `internal` visible to declared friends
 
-**Inserted after Task 1** (Task-1 review finding). Task 1 correctly fails closed on cross-app `internal`, but the CDO
-measurement proved that 100% of the resulting `InternalNotVisible` bucket (every site — those Task 1 added AND the few
-pre-existing from the prior merged plan) are calls from CDO to `internal` members of the CTS-CDN dependency, whose manifest
-`<InternalsVisibleTo>` **explicitly declares CDO a friend** → these calls are AL-LEGAL. Declining them is an OVER-DECLINE, not
-a soundness win. AL: an `internal` member is visible within its declaring app AND to any app that app's manifest lists in
+**Inserted after Task 1** (Task-1 review finding). Task 1 fails closed on every cross-app `internal`, so the
+`InternalNotVisible` bucket (the declines Task 1 added AND the pre-existing ones from the prior merged plan) can also
+take in calls to `internal` members of a dependency whose manifest `<InternalsVisibleTo>` **explicitly declares the
+caller's app a friend** → such calls are AL-LEGAL. Declining them is an OVER-DECLINE, not a soundness win.
+AL: an `internal` member is visible within its declaring app AND to any app that app's manifest lists in
 `<InternalsVisibleTo>`. The friend list is ALREADY fully parsed in each dependency's `.app` manifest before tier selection —
 it is simply an unread field. Model it: cross-app `internal` → visible IFF the declaring app declares the caller a friend.
 This RESTORES the friend calls to correct `Source` (`genuine_wrong` stays 0 — resolving to the right target) and drops
-CDO real-`unknown` below 1.97% with SOUND semantics (declines only TRUE-stranger cross-app internal). Also correct Task 1's
+CDO real-`unknown` below its level before Task 1 with SOUND semantics (declines only TRUE-stranger cross-app internal). Also correct Task 1's
 narrative (report/CHANGELOG/ratchet comments claiming "soundness correction").
 
 **Files:** Modify `src/app_package.rs` (parse), `src/snapshot/snapshot.rs` + `src/program/build.rs` (carry/wire),
@@ -202,12 +202,12 @@ narrative (report/CHANGELOG/ratchet comments claiming "soundness correction").
 - [ ] **Step 4: Run — pass** (all incl. controls). Then (WITH `CDO_WS`, SINGLE tests) `cdo_l3_semantic_audit_no_fresh_wrong`
   (`genuine_wrong` stays 0 — the restored friend edges must resolve to the CORRECT target, and `fresh_missing` must not rise)
   + `cdo_full_program_coverage_and_self_reported_metric` (the `InternalNotVisible` bucket should DROP toward 0; real-`unknown`
-  drops below 1.97%). ADJUDICATE a sample of restored `Source` edges (correct target?). Re-TIGHTEN the Task-1 ratchets (rate
-  0.023→ the new lower floor; count 415→ new) with a dated justification. **Correct the Task-1 narrative** in `CHANGELOG.md`
+  drops below its level before Task 1). ADJUDICATE a sample of restored `Source` edges (correct target?). Re-TIGHTEN the Task-1 ratchets (rate
+  and count, to the new lower floor) with a dated justification. **Correct the Task-1 narrative** in `CHANGELOG.md`
   (Task 1's added declines were a transient over-decline now resolved by friend modeling — the combined Task-1+1.5 story is: decline
   true-stranger cross-app internal, resolve friend-authorized cross-app internal).
 - [ ] **Step 5: rustfmt + clippy + (no-CDO) test + commit** — `feat(resolve): model internalsVisibleTo friend apps — cross-app
-  internal visible to declared friends (restores CDO→CTS-CDN legal calls; Task 1.5)`.
+  internal visible to declared friends (restores legal friend calls; Task 1.5)`.
 
 ---
 
@@ -285,9 +285,10 @@ Test `tests/r0-corpus/ws-compound-call-result/` + CDO gate.
 **Files:** Modify `src/program/resolve/receiver.rs`, add the framework table (`member_catalog.rs` or new module); Test
 `tests/r0-corpus/ws-compound-framework/` + CDO gate.
 
-- [ ] **Step 1: Write failing + negative fixtures** — POSITIVES: `Response.GetContent().ReadAsText()` (`Response:
-  HttpResponseMessage` → `GetContent()`→`HttpContent` table entry → `ReadAsText` resolves); `JToken.AsObject().Get(...)`
-  (→`JsonObject`); `this.DialogWindow.Open()` (this-strip → `DialogWindow` global → member resolves). NEGATIVES (→ `Unknown`):
+- [ ] **Step 1: Write failing + negative fixtures** — POSITIVES: a method on what a
+  method of an HTTP response returns (table entry → `HttpContent` → the member resolves); a method on what a JSON
+  token's `AsObject()` returns (→`JsonObject`); a member of a global reached through `this.` (this-strip → the global →
+  member resolves). NEGATIVES (→ `Unknown`):
   base not a known framework type; prop/method not in the table (table-miss = fail-closed); wrong arity/form (a table
   method-entry invoked as a property or with wrong arity); a base whose recursion mis-types (assert decline); a same-named
   member on a non-framework type must NOT hit the table; DEFERRED record-field `Rec.BlobField.X()` stays `Unknown`.
@@ -301,12 +302,12 @@ Test `tests/r0-corpus/ws-compound-call-result/` + CDO gate.
   not best-effort. (ii) a Phase-A step operating on the AST: if the receiver `Expr` is `ExprKind::Member{base, member}` (or a
   `Call` whose function is a `Member`), recurse via an **AST-NATIVE helper `infer_receiver_type_for_expr(base_expr_id, …)`**
   that derives the base's type from the IR node directly — NOT by re-parsing `receiver_text` or the member name string (a text
-  recurse would mis-handle `Response.GetContent().ReadAsText()` and string-literal-dot cases). If the base resolves to
+  recurse would mis-handle a call on a call's result and string-literal-dot cases). If the base resolves to
   `Framework{kind}` and `(kind, member_lc, is_method, arity)` is in the table → the receiver is the returned kind; else
-  decline. Add an invariant asserting the node shape for `Response.GetContent().ReadAsText()` is
-  `Call(function=Member(base=<Response>, member=GetContent), args=[])`. (iii) `this`-strip: if the base `Expr` is the
+  decline. Add an invariant asserting the node shape for the receiver of a call on a call's result is
+  `Call(function=Member(base=<variable>, member=<first method>), args=[])`. (iii) `this`-strip: if the base `Expr` is the
   `this`/self identifier, resolve the member against a `SelfObject` self-only scope that includes ONLY the symbol classes AL
-  actually permits addressing via `this.` (compiler-check the `this.DialogWindow.Open()` positive before implementing;
+  actually permits addressing via `this.` (compiler-check the `this.` positive before implementing;
   EXCLUDE locals/params). If that self-only scope can't be cleanly distinguished from a shadowing bare lookup, DEFER `this.`
   stripping entirely (leave as `Unknown`) rather than risk a false `Source` on invalid syntax. All fail-closed.
 - [ ] **Step 4: Run — pass** (incl. negatives). CDO gate: record the further drop; `genuine_wrong` 0; ADJUDICATE every
@@ -341,7 +342,7 @@ Test `tests/r0-corpus/ws-compound-call-result/` + CDO gate.
 - [ ] **Step 6: Charter memory** — append: per-candidate uniform-access done; `compoundReceiver` burned down via the two
   fail-closed AST resolvers; real-`unknown` X%; next: record-field + cross-object return-type (node-model), `untrackedReceiver`,
   reclassification, protected-ABI. Update `MEMORY.md` pointer. Commit: `docs(resolve): uniform-access + compound-receiver
-  resolution complete — real-unknown 1.97%→X% (Task 5)`.
+  resolution complete (Task 5)`.
 
 ---
 

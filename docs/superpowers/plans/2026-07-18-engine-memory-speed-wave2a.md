@@ -252,7 +252,7 @@ edge examined, measured 77+ min alone at 8020)."
   1. slice-5400 full-default (`--format json`, no detector flag) — pre-fix contended baseline was 2608s/93.9% loop; expect the loop share to collapse.
   2. baseapp-ws 8020 full-default — pre-fix run never finished d1 (77+ min in d1, killed at 2.5h cap). Cap this run at 2h via the detached monitor-script pattern if >10 min foreground (Wave-1 plan describes the detached monitor).
   3. baseapp-ws 8020 3-detector triple (regression guard: was 90.3s/6.1GB after Wave 1 — must not regress).
-  4. DO default (was 10.7s — must not regress, output byte-identical).
+  4. DO default (must not regress, output byte-identical).
 - [ ] **Step 3:** With `ALSEM_STAGE_TIMING=1` on the 5400 run, extract the new per-detector table (same extraction as `.superpowers/sdd/w2-jacobi-5400-analysis.md`); confirm d19/d12/d1 fell into the pack, and record the NEW top-5 (the residual list decides Wave-2b's detector content, if any).
 - [ ] **Step 4:** Hand the numbers to T5.
 

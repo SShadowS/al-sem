@@ -258,9 +258,9 @@ on, so it must not touch `src/` or `tests/`.
     harness, commands;
   - Part 1: SARIF `cmp` in both scopes, histogram SHA, retained buckets head ≤ parent,
     the T8' lines;
-  - Part 2: B1 and B2, each with its void check first (B1: `4,382.1 ≥ 2 × Bq`; B2:
-    `4,382.1 − Bq ≥ 2 × Bc`). Then `Pq − Hq ≥ 4,382.1 − Bq` and
-    `Pc − Hc ≥ 4,382.1 − Bq − Bc`, with the literal form `Pc − Hc ≥ 4,382.1 − Bc`
+  - Part 2: B1 and B2, each with its void check first (B1: `X ≥ 2 × Bq`; B2:
+    `X − Bq ≥ 2 × Bc`). Then `Pq − Hq ≥ X − Bq` and
+    `Pc − Hc ≥ X − Bq − Bc`, with the literal form `Pc − Hc ≥ X − Bc`
     reported. The sub-timers and the `closed:` line are reported;
   - Part 3: `analyze --single-app` and cross-app `policy check`, 3 rounds per side
     (epic Decision 58), reported, with the spec §8 `Both` fallback rule;

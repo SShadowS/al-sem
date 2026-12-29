@@ -1,6 +1,6 @@
 # Temp-state tracking epoch — structural capture + substitution + path-time resolution — Design
 
-> **Context:** Real-world validation on a shipping AppSource app (Continia Document Output v29)
+> **Context:** Real-world validation on a shipping AppSource app
 > surfaced a false-positive class: a codeunit MEMBER variable declared as a `temporary` record
 > was not recognized as temporary — d33 (unfiltered-bulk-write) fired **critical** on
 > its `DeleteAll()` (an in-memory buffer clear), and d1 stamped member-var ops
@@ -43,7 +43,7 @@ Broken/missing (the gaps this epoch closes):
   text inside `declaredType`. Member-var ops fall to `Unknown` at `routine-indexer.ts:285`.
 - **G2 — half-finished L3 fallback**: `record-types.ts:65-85` backfills `tableId` from the
   unified variable list (includes globals) but never tempState — the asymmetry that produced the
-  CDO finding.
+  finding from the Context note.
 - **G3 — `TableType = Temporary` tables**: `Table` entity (`entities.ts:201-208`) has no flag;
   the property is never read. Every record of such a table is temp regardless of var modifier.
 - **G4 — page `SourceTableTemporary`**: not modeled; implicit `Rec` ops in such a page are temp.
@@ -159,7 +159,7 @@ ShareTable is the single odd corner and is rare; revisit only if real-world FPs 
 ## Detector policy
 
 No detector logic changes. All consumers already gate on `Known(true)`:
-- d33: the CDO `ClearFiles` critical disappears via the existing suppression
+- d33: the critical from the Context note disappears via the existing suppression
   (`d33-unfiltered-bulk-write.ts:79`); its `skippedTempRecord` counter now also counts member-var
   suppressions.
 - d1: member-var temp ops downgrade to info with the existing honest note "(temporary record — not
@@ -180,8 +180,8 @@ conservative firing. No new diagnostic categories; coverage reporting untouched.
 - **Metamorphic soundness oracle** (`test/soundness/`, probe-harness style): for each fixture,
   adding `temporary` to any record declaration may only ever **remove or downgrade** findings,
   never add one — a mechanical guard for the suppression direction across the whole epoch.
-- **Real-world acceptance:** rerun on the CDO workspace
-  (a second private workspace) — the `ClearFiles` d33 critical is gone;
+- **Real-world acceptance:** rerun on the real workspace
+  — that d33 critical is gone;
   member-var d1 findings drop to info with the temp note.
 - Per-layer unit tests (capture, promotion, shadowing, substitution table, path resolution);
   e2e snapshots rebaselined.
@@ -224,9 +224,9 @@ The TS oracle is retired; this epoch lands ONLY in `src/engine/`. The Rust imple
    CalcFields-Blob-on-temp, shadowing, mixed callers, recursion-through-PD, event-subscriber-PD)
    and the metamorphic soundness oracle (RV-2's carved property) are Rust integration tests under
    `tests/`.
-8. **Acceptance:** rerun `alsem analyze` on the CDO workspace
-   (a second private workspace) — the `ClearFiles` d33 critical is gone;
-   `LoadFiles`' CalcFields-on-Blob drops to info; a synthetic CalcFields-on-FlowField-on-temp case
+8. **Acceptance:** rerun `alsem analyze` on the real workspace
+   — that d33 critical is gone;
+   a CalcFields-on-Blob on a temporary record drops to info; a synthetic CalcFields-on-FlowField-on-temp case
    keeps firing.
 9. Known interaction: the frozen `--with-evidence` / inventory schemas (al-perf P3.2/P4 consumers)
    are SHAPE-stable; this epoch changes finding *content*, not schema — al-perf's stub-based tests
@@ -256,22 +256,22 @@ of `Unknown`.
 
 The design body above is SUPERSEDED where it conflicts with this block. Reviewer claims were
 verified against actual code, the actual tree-sitter-al grammar, a REAL `.app` symbol package
-(Continia Core 29.0), and the REAL AL compiler (alc 18.0.35, runtimes 15.0 and 17.0, compiled
+(a private dependency's), and the REAL AL compiler (alc 18.0.35, runtimes 15.0 and 17.0, compiled
 against Microsoft 28.0 symbols). Implement to THIS revision.
 
 ### RV-1 — CalcFields on temp records still hits SQL when FlowFields are involved (MUST) [gemini — the headline]
 A temporary record's FlowField is computed by evaluating its `CalcFormula` against the (physical)
 flow-target tables — a REAL SQL query per call, host tempness irrelevant. Blob loads on a temp
 record ARE in-memory. Therefore d1's blanket "temp ⇒ info, not a SQL round-trip" is WRONG for
-`CalcFields`/`SetAutoCalcFields`: it would fix the CDO d33 FP while creating a NEW false-negative
+`CalcFields`/`SetAutoCalcFields`: it would fix the d33 FP while creating a NEW false-negative
 class in the same function family. **Policy:** an op `CalcFields`/`SetAutoCalcFields` on a
 known-temp record downgrades ONLY when EVERY named field argument resolves (via the table model)
 to `fieldClass !== "FlowField"`; any FlowField or unresolvable field argument ⇒ keep firing at
 normal severity with an honest note ("temporary record, but FlowField calculation queries the flow
 targets"). FEASIBLE TODAY: `fieldClass` (Normal/FlowField/FlowFilter + `isBlobLike`) is modeled on
 BOTH sides (`object-indexer.ts:166-179` native; `symbol-reference-parser.ts:345-349` ABI), and
-`RecordOperation.fieldArguments` captures the named fields. Note: the motivating CDO `LoadFiles`
-does `Files.CalcFields("File Blob", …)` — Blob fields → in-memory → the downgrade IS correct
+`RecordOperation.fieldArguments` captures the named fields. Note: a temporary record that
+calls `CalcFields` only on Blob fields stays in memory → the downgrade IS correct
 there; the policy preserves that while protecting the FlowField case.
 
 ### RV-2 — Metamorphic oracle carve-out (MUST) [gemini, follows RV-1]
@@ -305,8 +305,8 @@ no longer takes the `var` keyword as proof: it asks the callers
 other reader.
 
 ### RV-4 — ABI carries the markers; capture is a parser read, not a format gap (verified) [supersedes §1d]
-Inspected the real Continia Core 29.0 `SymbolReference.json`: record parameters carry
-`TypeDefinition: { Name: "Record", Subtype: {...}, "Temporary": true }` (175 occurrences), and
+Inspected a private dependency's real `SymbolReference.json`: record parameters carry
+`TypeDefinition: { Name: "Record", Subtype: {...}, "Temporary": true }`, and
 temp tables carry the property `{"Name":"TableType","Value":"Temporary"}`. The parser DTOs simply
 never read them (`AbiParameter` has no temp field; no `TableType` read). §1d is upgraded from
 "verify + fallback" to: READ `TypeDefinition.Temporary` (params + return types) and the `TableType`
@@ -329,7 +329,7 @@ locals to precede promoted globals). The Rust port has the SAME bug, self-docume
 The original Component 3 claimed per-path truth with "zero detector changes" — self-contradictory
 against the real consumers:
 - **d33 needs NO path resolution.** It is intra-routine (`d33:75-82`) and already skips by-var
-  params entirely (`paramRecordNames`, `d33:69-86`). The CDO member-var fix is delivered 100% by
+  params entirely (`paramRecordNames`, `d33:69-86`). The member-var fix is delivered 100% by
   Component 1 (capture → backfill → `op.tempState = Known(true)` → the existing suppression).
 - **d1 reads `terminalOp.tempState` / `effect.tempState`** (`d1:86,135,155,398`), never walks
   frames. Per-path truth therefore requires a NEW shared helper — `resolveTempAlongPath(path,

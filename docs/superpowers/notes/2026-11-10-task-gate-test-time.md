@@ -237,4 +237,4 @@ noisy). Records: `task-gate-test-time/tls14-runs.jsonl`.
 About 26 s less CPU per run (-1.6%), 1.3 s less wall, every pair; the test itself -11%. That is far
 less than the fingerprint twin (87 -> 21 s) and than the -35 s of CPU TLS-12's note expected: for
 prove, the per-root work, not the model build, is most of the test's cost (prove's first call per
-routine is 13-16 s on CDO; see the TLS-16 note's product candidate P4).
+routine is slow on CDO; see the TLS-16 note's product candidate P4).

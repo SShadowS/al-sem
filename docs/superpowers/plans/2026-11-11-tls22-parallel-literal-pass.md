@@ -168,7 +168,7 @@ held by `LiteralPass` and exposed by `Revision` for the resident tests.
 - [ ] **Step 1:** temporary trace fields (per-root allocation peak at workers 1, `flow_cache` lock
   wait, duplicate builds); release-fast build to `target2` style dir (never beside a gate).
 - [ ] **Step 2:** spec 8.7 runs, one job at a time with the orchestrator's go: `impact --diff` and
-  `impact --base bc3ccb18~5 --no-tests --format json` at `AL_SEM_REACH_WORKERS` 1/2/4/8/16; resident
+  `impact --base HEAD~5 --no-tests --format json` at `AL_SEM_REACH_WORKERS` 1/2/4/8/16; resident
   `alsem mcp` default and `--low-mem`, `Trees` and `Fill("witness")`, one and two concurrent.
   Byte-compare the `--diff` JSON at 1 and the chosen count.
 - [ ] **Step 3:** set `REACH_WORKERS` per spec 8.7; raise the two `table_mib` keys if measured; if

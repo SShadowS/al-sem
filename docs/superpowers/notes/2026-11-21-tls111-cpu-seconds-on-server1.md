@@ -6,44 +6,45 @@ Status: findings and a proposal; the rule change is an owner decision.
 
 ENG-168's first landing (2026-11-20, run `20261120-190123-140745`) failed cdo-speed on
 warm-tests CPU x1.44 with instructions x0.9997 and no engine change (ENG-168 filters analyze
-output only). warm-tests per pass and side (CPU s, wall s; instructions ~213.0e9 in all four):
+output only). warm-tests per pass and side (CPU, wall; pass 1's base = 1; the same instructions in
+all four). The full measurements are kept privately.
 
 | pass | head | base |
 |---|---|---|
-| 0 | 98.2, 14.9 | 102.1, 16.4 |
-| 1 | 127.4, 18.4 | 59.1, 10.0 |
+| 0 | 1.66, 1.49 | 1.73, 1.64 |
+| 1 | 2.16, 1.84 | 1, 1 |
 
-The re-land the same evening passed with the same shape the other way round: pass 0 head
-53.7 / base 53.5, pass 1 base 104.6 / head 99.1. CPU **and wall** double on identical work,
+The re-land the same evening passed with the same shape the other way round (CPU, same unit): pass 0
+head 0.91 / base 0.91, pass 1 base 1.77 / head 1.68. CPU **and wall** double on identical work,
 with low stall shares (3.9-4.0 %) and low host pressure: the work ran slower, it did not wait.
 
 ## 2. The experiment (2026-11-21, under a timed slot hold)
 
-master's `alsem fingerprint` on CDO (a parallel model build), 12 runs alternating all cores and
+master's `alsem fingerprint` on the pinned baseline (a parallel model build), 12 runs alternating all cores and
 pinned to the P-cores (`taskset -c 0-11`), counting user-mode instructions and cycles per core
 kind (`cpu_core` = P, `cpu_atom` = E and LP-E; fixed counters, no multiplexing). Script and log:
-`/work/.al-sem/tools-notes/tls111/cores.sh`, `cores.log`.
+`/work/.al-sem/tools-notes/tls111/cores.sh`, `cores.log`. In each column the lowest run = 1:
 
-| run | mode | CPU s | wall s | instr (e9) | cycles P+E (e9) | E share of instr |
+| run | mode | CPU | wall | instr | cycles P+E | E share of instr |
 |---|---|---|---|---|---|---|
-| 1 | all | 150.1 | 57.6 | 519.4 | 246.1 | 24 % |
-| 1 | pinned | 132.8 | 63.3 | 519.8 | 234.6 | 0 |
-| 2 | all | 185.9 | 79.4 | 520.0 | 234.5 | 27 % |
-| 2 | pinned | 151.5 | 66.4 | 519.9 | 232.3 | 0 |
-| 3 | all | 147.7 | 57.2 | 520.0 | 246.5 | 28 % |
-| 3 | pinned | 128.8 | 61.6 | 519.4 | 239.5 | 0 |
-| 4 | all | 175.8 | 72.9 | 519.5 | 226.7 | 20 % |
-| 4 | pinned | 154.3 | 68.9 | 519.8 | 231.2 | 0 |
-| 5 | all | 158.2 | 62.5 | 519.5 | 250.9 | 34 % |
-| 5 | pinned | 124.1 | 58.6 | 519.7 | 237.9 | 0 |
-| 6 | all | 187.8 | 80.1 | 519.6 | 229.5 | 25 % |
-| 6 | pinned | 172.7 | 79.1 | 519.8 | 235.1 | 0 |
+| 1 | all | 1.21 | 1.01 | 1.00 | 1.09 | 24 % |
+| 1 | pinned | 1.07 | 1.11 | 1.00 | 1.03 | 0 |
+| 2 | all | 1.50 | 1.39 | 1.00 | 1.03 | 27 % |
+| 2 | pinned | 1.22 | 1.16 | 1.00 | 1.02 | 0 |
+| 3 | all | 1.19 | 1 | 1.00 | 1.09 | 28 % |
+| 3 | pinned | 1.04 | 1.08 | 1.00 | 1.06 | 0 |
+| 4 | all | 1.42 | 1.27 | 1.00 | 1 | 20 % |
+| 4 | pinned | 1.24 | 1.20 | 1.00 | 1.02 | 0 |
+| 5 | all | 1.27 | 1.09 | 1.00 | 1.11 | 34 % |
+| 5 | pinned | 1 | 1.02 | 1.00 | 1.05 | 0 |
+| 6 | all | 1.51 | 1.40 | 1.00 | 1.01 | 25 % |
+| 6 | pinned | 1.39 | 1.38 | 1.00 | 1.04 | 0 |
 
-- **Pinned to P-cores, user CPU seconds still spread 95-126 s (x1.33)** while user-mode P
-  cycles stay at 231-240e9 (about ±1.7 %). The effective clock (user cycles / user seconds)
-  ran from 1.86 to 2.50 GHz, against a 4.8 GHz peak. System time was a steady 29-32 s, except
-  46 s in the slowest run.
-- All cores: CPU 148-188 s (x1.27), cycles 227-251e9 (about ±5 %); 20-34 % of the work ran on
+- **Pinned to P-cores, user CPU seconds still spread x1.33** while user-mode P
+  cycles stay within about ±1.7 %. The effective clock (user cycles / user seconds)
+  ran from 1.86 to 2.50 GHz, against a 4.8 GHz peak. System time was steady, except about x1.5
+  in the slowest run.
+- All cores: CPU spread x1.27, cycles about ±5 %; 20-34 % of the work ran on
   E and LP-E cores. Core placement adds spread, but the larger part is the clock.
 - Not on battery (the batteries read "Not charging"); `intel_pstate` active, `powersave`
   governor, `balance_performance` preference. P threads 1 and 2 reach 5.1 GHz, the others 4.8.
@@ -60,14 +61,15 @@ server is pinned to ONE thread of each P-core (0,1,3,6,8,10). Arms, interleaved,
 **alone**; **e-burn**, a busy loop on every E/LP-E thread (12-21: power drawn, no core shared);
 **sib-burn**, a busy loop on each server thread's sibling (2,4,5,7,9,11: cores shared). Per call:
 user and system seconds of the server tree; user instructions, user cycles, user ref-cycles
-(cycles / ref-cycles = the clock against nominal) and kernel cycles. Same output (`ce1c54ed`)
-and 212e9 user instructions in all nine.
+(cycles / ref-cycles = the clock against nominal) and kernel cycles. The same output
+and the same user instructions in all nine. The three values are the rounds; times and cycles have
+the first alone run = 1:
 
-| arm | wall s | user s | sys s | user cycles (e9) | clock / TSC (3.09 GHz) | GHz (cycles / user s) | kernel cycles (e9) |
+| arm | wall | user | sys | user cycles | clock / TSC (3.09 GHz) | GHz (cycles / user s) | kernel cycles |
 |---|---|---|---|---|---|---|---|
-| alone | 10.9 / 12.5 / 15.3 | 24.9 / 26.8 / 38.7 | 6.6 / 6.5 / 8.9 | 88.7 / 87.6 / 87.9 | 115 / 106 / 74 % | 3.57 / 3.28 / 2.27 | 25.6 / 22.4 / 22.6 |
-| e-burn | 22.8 / 21.3 / 19.5 | 63.8 / 48.9 / 50.8 | 10.9 / 11.4 / 9.9 | 100.0 / 91.9 / 93.2 | 51 / 61 / 60 % | 1.57 / 1.88 / 1.84 | 17.4 / 20.8 / 18.2 |
-| sib-burn | 24.5 / 21.4 / 23.1 | 60.6 / 46.8 / 48.4 | 11.7 / 10.9 / 12.3 | 144.1 / 146.1 / 145.6 | 77 / 101 / 98 % | 2.38 / 3.12 / 3.01 | 29.9 / 38.0 / 38.9 |
+| alone | 1 / 1.15 / 1.40 | 1 / 1.08 / 1.55 | 1 / 0.98 / 1.35 | 1 / 0.99 / 0.99 | 115 / 106 / 74 % | 3.57 / 3.28 / 2.27 | 1 / 0.88 / 0.88 |
+| e-burn | 2.09 / 1.95 / 1.79 | 2.56 / 1.96 / 2.04 | 1.65 / 1.73 / 1.50 | 1.13 / 1.04 / 1.05 | 51 / 61 / 60 % | 1.57 / 1.88 / 1.84 | 0.68 / 0.81 / 0.71 |
+| sib-burn | 2.25 / 1.96 / 2.12 | 2.43 / 1.88 / 1.94 | 1.77 / 1.65 / 1.86 | 1.62 / 1.65 / 1.64 | 77 / 101 / 98 % | 2.38 / 3.12 / 3.01 | 1.17 / 1.48 / 1.52 |
 
 Each of two things can roughly double the call's CPU and wall time on identical work (against
 the same round's alone run: e-burn x2.38 / x1.81 / x1.28 CPU, sib-burn x2.30 / x1.74 / x1.28):
@@ -98,11 +100,11 @@ Not separated by this run:
   the two sides of a pass. Pressure signals see none of them.
 - **User cycles** remove the clock (cause 1) but not core sharing (x1.65), and a lower clock
   makes them read 3-13 % low. They are no replacement for CPU seconds.
-- **Instructions** held in every run (212e9) but miss memory stalls and lost parallelism
+- **Instructions** held in every run but miss memory stalls and lost parallelism
   (TLS-83).
 - History (Fable, 150 `speed.json` files): warm-tests' second/first CPU in one pass has a tight
-  core (median 1.00, p10-p90 0.94-1.12) and a two-state tail: the call costs about 42-65 s or
-  about 100-127 s, and 4 % of pairs pass x1.3. Pass-to-pass disagreement (max/min of the two
+  core (median 1.00, p10-p90 0.94-1.12) and a two-state tail: the call costs one amount or
+  about twice that, and 4 % of pairs pass x1.3. Pass-to-pass disagreement (max/min of the two
   ratios): median x1.06, p90 x1.23, p95 x1.80, max x2.67.
 - **Disagreeing passes are not always noise.** A steady position effect k (the second side
   slower) makes the passes disagree by k² while their geometric mean stays right
@@ -123,7 +125,7 @@ Not separated by this run:
    unchanged tree cannot fail the x1.30 mean below x1.69), cdo-speed runs one more flipped pair
    (two passes, fresh servers, each order once more). If the two ratios of the same order
    agree within x1.25, the geometric mean of all four judges; if they still disagree, the
-   verdict is `HOST UNSTABLE`, exit 2 (cannot run), never a PASS. It costs two passes (~3 min)
+   verdict is `HOST UNSTABLE`, exit 2 (cannot run), never a PASS. It costs two passes
    only on a contradicted failure, said in the verdict.
 3. **Owner question, narrowed (TLS-83's):** may a CPU-only failure with equal instructions AND
    a `CLOCK` or `CPI` label be advisory? A clean clock and equal cycles per instruction with

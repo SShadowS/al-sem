@@ -42,7 +42,7 @@ that makes the measurement instruments honest FIRST, so every later fix is prova
 
 ## The meta-finding: the north-star zero is currently unfalsifiable
 
-The 0.0000% real-unknown rate on CDO is not a lie, but it is not currently a
+A real-unknown rate of zero is not a lie, but it is not currently a
 *measurement* either. Four independent mechanisms force it to read zero regardless of
 engine correctness:
 

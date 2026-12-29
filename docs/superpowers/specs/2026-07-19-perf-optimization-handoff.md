@@ -10,7 +10,7 @@ docs, but nothing load-bearing is only there.
 `alsem analyze` on Microsoft Base Application 28.0 (8,020 files, ~101k
 routines) went from unrunnable to: **3-detector run 41 s** (was DNF at
 90 min / 35.8 GB), **5400-file full-default ~300 s** (was 2,608 s), DO
-unchanged (~9-10 s, byte-identical throughout). The full-54-detector 8020 run
+unchanged (byte-identical throughout). The full-54-detector 8020 run
 still does not finish — and we now know EXACTLY why, per component:
 
 - **Substrate (parse→L3→L4 cones+Jacobi): ~24 min / 43.5 GB — clean,
@@ -29,7 +29,7 @@ still does not finish — and we now know EXACTLY why, per component:
 |---|---|---|---|
 | 1 (10 tasks) | `9c0ee77..708f000` | Demand-driven detector substrate (detectors declare requires; parity-tested), Jacobi overhaul #1 (uncertainty-edge index, serde-free change keys, take-snapshots, dirty frontier), SpanTemplates, move-not-clone hand-offs, parallel L3 parse, parallel diagnostics re-parse, FingerprintIndex/cross-ext hoists, L2→L3 moves | 8020 3-det DNF→90 s; the only output change: substrate-skipping runs omit cap-hit diagnostics (decision (a), user-approved) |
 | 2a | `e2e34fc`, `136c4e2` | Structural fingerprint substitution (killed the per-finding O(F·R·L) scan — d19 988→0.23 s, d12 425→0.07 s), zero-alloc reachable + d1 touches_db memo | 5400 full-default 2608→304 s |
-| 2b | `a640815`, `f9ff427` | Implicit-trigger builder parity (field-specific OnValidate + RunTrigger gate, oracle = `applicability.rs:159-227`) | Precision only — SCC-shatter hypothesis FALSIFIED (846→797); 65 edges pruned on DO, findings byte-identical |
+| 2b | `a640815`, `f9ff427` | Implicit-trigger builder parity (field-specific OnValidate + RunTrigger gate, oracle = `applicability.rs:159-227`) | Precision only — SCC-shatter hypothesis FALSIFIED (846→797); some edges pruned on a private workspace, findings byte-identical |
 | 2c | `511845c` | d1 walk_evidence memoized per callee (caller-independence proven, memoized≡fresh test) | Walk count O(callsites)→O(distinct callees); necessary but not sufficient |
 | tracing | branch `worktree-tracing-infra` | **Permanent perf_trace layer** (§3) + the decisive attribution runs | Ends the throwaway-probe cycle; measured disabled overhead −0.93% |
 
@@ -54,7 +54,7 @@ trigger-edge share, d1-redundancy-dominance). Standing iron law:
 - **THE RATIO** (run 3, stable across 20 checkpoints): 30.9% cut results /
   69.1% complete. Cut-elision (CompleteOnly streaming) trims ≤31% — real but
   secondary.
-- Historical bands for regression guards: DO default 9.0-10.7 s / ~1.6 GB;
+- Historical bands for regression guards:
   8020 3-det ~41-45 s / ~6.1 GB; 5400 full-default ~300 s.
 
 ## 3. The measurement infrastructure (USE THIS — no more ad-hoc probes)
@@ -142,7 +142,7 @@ C. Keep exhaustive enumeration; accept ~3 h d1 at this density (batch-only).
   then regen-and-TRIAGE, never blind rebaseline.
 - DO byte-diff (modulo the `generatedAt` line) pre/post.
 - Fresh resolver (`src/program/`) untouched by advisory-engine perf work —
-  north-star SHA `0a3b85bc…` must reproduce (user runs `scripts/cdo-gate`).
+  the recorded north-star hash must reproduce (user runs `scripts/cdo-gate`).
 - Full `cargo test` + clippy clean; rustfmt per file; explicit staging.
 - Measure before building. Attribution before optimization. External review
   (pi CLI file-pointer pattern, gpt-5.6-sol has full context of this arc)

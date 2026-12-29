@@ -96,7 +96,7 @@ Another agent is writing the spec §5 tests in this worktree now (uncommitted, i
    `uncertainty_all()` there is exactly `primary().uncertainty_edges`. Pinned by T3 (single-app).
 3. **The policy RAW build** (`gate/policy/pipeline.rs:266`) goes through `det_cone_inputs` too,
    so policy and analyze read one coverage. Pinned by T2 (production `policy check`).
-4. **An edge whose `from` has no row** is ignored, as today. 0 on CDO (P1).
+4. **An edge whose `from` has no row** is ignored, as today.
    `fold_uncertainty_reasons` is looked up per row id, so this needs no code.
 5. **Order.** The scan builds a `BTreeSet` per routine, so the order of the two halves cannot
    move output (spec §4.4). Covered by T4/T5 (both halves present).
@@ -208,7 +208,7 @@ Spec §7, §8, §10, A5-A9. Depends on Task 1's commit.
      `detectorStats`. Fingerprint bytes equal (A5).
   2. d45 explicitly at both scopes and `--single-app` (as `run-d45.sh`). Expected: the same findings,
      text changes only.
-  3. `analyze --single-app` both sides. Expected: d35 rises about elevenfold, d9 by over a third.
+  3. `analyze --single-app` both sides. Expected: d35 and d9 move.
   4. `events fanout --format json --deterministic`, both universes. Diff
      `capabilityComposition` per event.
   5. `policy check`, bundled (byte-identical required, A9) and `ws-policy-custom`, both

@@ -68,8 +68,8 @@ runs below all three C runs, ≈ −17 MB. **Whole-run wall is flat** (37.2/36.8
 37.1/37.1/36.9 s) — a ~200 ms saving is not visible in a 37 s run, and is not
 claimed from it.
 
-DO: `fact_cone` 5.9 → 5.2 ms (−11.9 %), `phases_total` 64.1 → 61.0 (−4.8 %), peak
-flat at ~1,579 MB. Same direction, absolute sizes far below anything claimable.
+DO: `fact_cone` −11.9 %, `phases_total` −4.8 %, peak
+flat. Same direction, absolute sizes far below anything claimable.
 
 ## The allocator swap masked most of this
 
@@ -86,7 +86,7 @@ legible as the allocator gets better at hiding it.
 
 ## Gates
 
-DO `f022f677d2650b2399fc3aa5a7625bc6c078d90dd51cdb80e1e3705808fee3ea` and 8020
+DO the recorded hash and 8020
 `36151bf67e17620724abb6b2cdbad55bcf8f97ffe3c3237782a0cf4c25ecc5fb`, both exact.
 `scripts/check-goldens` green (9 targets, 0 failed, zero files under `tests/`
 moved), 1,716 lib tests green, `cargo clippy --all-targets --all-features` clean.

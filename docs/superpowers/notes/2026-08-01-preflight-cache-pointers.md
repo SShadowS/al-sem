@@ -17,15 +17,15 @@ SYMBOL-ONLY deps. Two facts kill the framing:
   can never survive a run. It matters only if `build_dep_layer` runs more than once in
   one process (LSP updater rebuilds — a separate concern; `alsem analyze` calls it once).
 - On DO the deps ship **embedded source**, so they are parsed as source, not ingested as
-  ABI. The ABI-ingest path `AbiCache` covers is a slice of `dep_layer`'s 141.9 ms, not
-  the 1,139 ms parse. Persisting the ABI cache is a ~tens-of-ms lever on DO and a 0 ms
+  ABI. The ABI-ingest path `AbiCache` covers is a slice of `dep_layer`, not
+  the parse. Persisting the ABI cache is a small lever on DO and a 0 ms
   lever on 8020.
 
 **1b. Cross-run dependency caching partially EXISTS already — extraction, not parsing.**
 `src/snapshot/cache.rs` is a content-addressed on-disk cache (`cached_source`, key =
 blake3 of the whole `.app`, `~/.cache/al-ch-snapshot-cache/<hash>.json`) for the
 zip-extraction of embedded dep source. So on every warm run, dep *text* loads from a JSON
-cache; what repeats from scratch is the tree-sitter parse + IR lowering of ~11,000 dep
+cache; what repeats from scratch is the tree-sitter parse + IR lowering of all dep
 files (`parse_snapshot`, `src/snapshot/parse.rs:85`) and node extraction
 (`build_dep_layer`, `src/program/build.rs:70`). This file is also the house pattern to
 copy for atomic writes and fail-open reads (see §6).
@@ -44,7 +44,7 @@ re-runs, running `alsem` twice for two `--format`s, re-running after a no-op. Th
 that helps the *edit* loop (dep content unchanged, primary edited — the actual dev
 workflow) is the dependency-artifact cache, which is a much bigger design (§2, §5).
 
-Everything else in the brief checks out: DO ~95 % dep parse arithmetic is consistent with
+Everything else in the brief checks out: the arithmetic that DO's parse is mostly deps is consistent with
 `parse.rs` (one `al_syntax::parse` per file, all source-bearing apps, deps included), and
 the four-scalar-throwaway description matches `fresh_coverage`
 (`src/program/resolve/full.rs:1263-1293`).
@@ -58,13 +58,13 @@ sound (§3), and its ceiling on the measured pain point is the whole thing:
 
 | Lever | DO ceiling | 8020 ceiling | When it pays | Cost/risk |
 |---|---|---|---|---|
-| **1. Verdict cache** (cache `FreshCoverage`, keyed on content) | ~2.1–2.2 s of 2.64 s per warm hit (snapshot_build ~459 ms + key hash remain as the warm floor; parse/dep_layer/assemble/resolve/ctx_drop all skipped) | ~3.06 s of 3.50 s | Identical-content reruns only (1d) | Tiny artifact (~1 KB); the entire risk is key completeness |
-| **2. Dep-universe artifact cache** (persist dep-derived parse/extract products) | up to ~1.1 s parse share + ~142 ms dep_layer, on EVERY run incl. after primary edits | ~0 (no deps) | The edit loop — the common case | Real design work; IR not serializable today; two soundness holes to close first (§5, §9) |
-| **3. Persist `AbiCache`** keyed by `.app` content hash | tens of ms | 0 | always | trivial, but must NOT reuse its current version-based key (§8) |
-| 4. Narrow the preflight resolve to primary scope | part of resolve_full (536 ms DO / 1,838 ms 8020) | part of 1.8 s | always | NOT a cache — a verdict-semantics change; currently unsound to do blindly (§9-Q1) |
+| **1. Verdict cache** (cache `FreshCoverage`, keyed on content) | about four fifths of the preflight per warm hit (snapshot_build + key hash remain as the warm floor; parse/dep_layer/assemble/resolve/ctx_drop all skipped) | ~3.06 s of 3.50 s | Identical-content reruns only (1d) | Tiny artifact (~1 KB); the entire risk is key completeness |
+| **2. Dep-universe artifact cache** (persist dep-derived parse/extract products) | up to most of the parse share + dep_layer, on EVERY run incl. after primary edits | ~0 (no deps) | The edit loop — the common case | Real design work; IR not serializable today; two soundness holes to close first (§5, §9) |
+| **3. Persist `AbiCache`** keyed by `.app` content hash | small | 0 | always | trivial, but must NOT reuse its current version-based key (§8) |
+| 4. Narrow the preflight resolve to primary scope | part of resolve_full | part of 1.8 s | always | NOT a cache — a verdict-semantics change; currently unsound to do blindly (§9-Q1) |
 
 Lever 1's warm floor is `snapshot_build`, deliberately: the sound key derives *from the
-snapshot* (§4), so you keep paying ~459 ms (DO) to build it. Trying to beat that floor
+snapshot* (§4), so you keep paying to build it. Trying to beat that floor
 with a cheaper pre-snapshot key means a second discovery implementation that can drift
 from the real one — the exact defect class 1c documents. Accept the floor.
 
@@ -188,8 +188,8 @@ directories by name to build the key is both a law violation and a drift risk.
 `blake3( binary_hash ‖ canonical_fold(snapshot) )`, 64 hex chars, used as the cache
 filename (the `<64-hex>.json` convention `cache_prune.rs:151-156` already validates).
 Marginal cost over a run that already builds the snapshot: the workspace per-file fold
-(~5–10 MB on DO, few ms) + string folds. The `.app` hashes are already paid for by
-`cached_source`. Total warm overhead ≈ snapshot_build + <20 ms.
+(little work on DO) + string folds. The `.app` hashes are already paid for by
+`cached_source`. Total warm overhead ≈ snapshot_build + a small overhead.
 
 ---
 
@@ -197,7 +197,7 @@ Marginal cost over a run that already builds the snapshot: the workspace per-fil
 
 Ranked by (recompute saved) ÷ (bytes × deserialization + design risk):
 
-1. **`FreshCoverage` verdict** — ~1 KB, microseconds to load, saves 2.2 s (DO warm).
+1. **`FreshCoverage` verdict** — ~1 KB, microseconds to load, saves most of the preflight (DO warm).
    Unbeatable ratio. Build first.
 2. **Parsed `SymbolReferenceAbi` per symbol-only dep** (Lever 3) — small JSON already in
    hand at ingest; keyed by `.app` blake3. Cheap, always-on win, tens of ms.
@@ -208,15 +208,14 @@ Ranked by (recompute saved) ÷ (bytes × deserialization + design risk):
    *bodies* — because the resolve is whole-program ("all source-bearing routines in all
    apps", `ProgramReport` doc `full.rs:182-183`), `coverage_holds` spans all edges, and
    `recovered_files` spans all units. That means either (a) serialize dep-internal
-   classified edges + obligations (≈25k edges on CDO: wholeProgram 43,375 − primary
-   18,113), or (b) change the verdict semantics to primary-scoped (§9-Q1 — a
+   classified edges + obligations (there can be more of these edges than the primary
+   app has), or (b) change the verdict semantics to primary-scoped (§9-Q1 — a
    contract change, not an optimization). Two hard traps before any of this is
    speccable — see §9-Q2/Q3.
 4. **Raw parsed IR on disk — recommend AGAINST.** Three reasons: `al_syntax::ir` has
    zero serde derives today (grepped — none; only `SourceFile` in snapshot/embedded.rs
    is serializable), so this is a whole-crate serialization surface + schema-versioning
-   burden; parse is *cheap per byte* (0.098 ms/file — 1.1 s wall, parallel, for ~11.6k
-   files) while serialized IR for ~114 MB of dep text would be hundreds of MB whose
+   burden; parse is *cheap per byte* while serialized IR for all the dep text would be several times that text, whose
    deserialization + allocation plausibly costs the same order as re-parsing; and it's
    dominated by option 3, which persists the much smaller *derived* products instead.
    This is exactly the "cache that costs more to load than to recompute" failure named

@@ -32,7 +32,7 @@ ONE app, zero dependencies, only 3 cheap detectors selected):
 - one run was later found alive at **7.1 GB RSS**;
 - 2,674-file slices of the SAME corpus finish in ~3 min each → time superlinear,
   memory strongly superlinear in corpus size;
-- for scale: DO (Continia DocumentOutput, a much smaller workspace) analyzes in ~7-11 s.
+- for scale: DO (Continia DocumentOutput, a much smaller workspace) analyzes in seconds.
 
 The user's driving question: **how does so little source code consume so much
 memory?** 8k files of AL is maybe 40-80 MB of text; the engine turns it into 7+ GB.
@@ -100,7 +100,7 @@ none are confirmed — treat as suspects, cite file:line evidence for each verdi
 - **Event graph pair costs:** publishers × subscribers shapes (Base App has
   thousands of events).
 - **L4 capability cones / witness digests:** the witness-perf arc (see memory +
-  git history) fixed 80 min → 14 min on CDO but explicitly DEFERRED a
+  git history) took CDO to about x0.18 but explicitly DEFERRED a
   "flow-insensitive §7" step — that residual has never been measured on a corpus
   this dense.
 - **Double substrate:** analyze now materializes BOTH the fresh program engine
@@ -167,8 +167,8 @@ then reconcile:
 - Read `CLAUDE.md` first and follow it (build commands, golden discipline,
   rustfmt-per-file, `scripts/check-goldens`, never `git add -A`).
 - The north-star behavior anchor: `aldump --program-call-graph-stats` on
-  a second private workspace currently hashes SHA-256
-  `0a3b85bc832ff0a3e77acee118d203edbf62827dc37617c8d9315fe52d5cb7d0`. ANY future
+  a second private workspace currently gives
+  the recorded hash. ANY future
   implementation of these designs must reproduce resolution SEMANTICS (Track B may
   change output SHAPE, never resolution TRUTH — same edges, same taxonomy counts).
 - Doctrine: measure the population before building; fix root causes, never

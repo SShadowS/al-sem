@@ -733,11 +733,11 @@ No new source. This task produces evidence; it commits only `CHANGELOG.md` (meas
 
 - [ ] **Step 2: Branch gate.** `scripts/ci-steps all > .agent/issue-69/ci-all.log 2>&1; echo rc=$?` and `scripts/check-goldens --verify-coverage` → rc=0 both.
 
-- [ ] **Step 3: CDO gate.** `scripts/cdo-gate U:/Git/DO-cdo-baseline/Cloud > .agent/issue-69/cdo-gate.log 2>&1; echo rc=$?` → rc=0. `target/cdo/aldump.exe --program-call-graph-stats U:/Git/DO-cdo-baseline/Cloud` must be byte-identical to B0's (build B0's with `--profile cdo --bin aldump` in the B0 worktree; `cmp` the two JSON outputs).
+- [ ] **Step 3: The gate on the pinned baseline.** `scripts/cdo-gate $CDO_WS > .agent/issue-69/cdo-gate.log 2>&1; echo rc=$?` → rc=0. `target/cdo/aldump.exe --program-call-graph-stats $CDO_WS` must be byte-identical to B0's (build B0's with `--profile cdo --bin aldump` in the B0 worktree; `cmp` the two JSON outputs).
 
-- [ ] **Step 4: Detector deltas on CDO.** `alsem analyze` (cross-app default), `--scope primary` and `--scope all`, B0 and branch (`release-fast`). Per detector (full ids): added, removed, changed, cap-substituted findings. Triage each against source (`triage-findings` skill); record in the ledger. A change not explained by D1/D3/D5 (spec "False-positive and failure shapes") is a bug.
+- [ ] **Step 4: Detector deltas on the pinned baseline.** `alsem analyze` (cross-app default), `--scope primary` and `--scope all`, B0 and branch (`release-fast`). Per detector (full ids): added, removed, changed, cap-substituted findings. Triage each against source (`triage-findings` skill); record in the ledger. A change not explained by D1/D3/D5 (spec "False-positive and failure shapes") is a bug.
 
-- [ ] **Step 5: `temp-state-incoherent` count on CDO.** Run `alsem digest U:/Git/DO-cdo-baseline/Cloud --deterministic --format json --file <f> ...` over every `.al` file of the workspace in batches of 200 `--file` arguments (a driver script in the scratchpad, not committed). Count `entryDiagnostics` items with `kind == "temp-state-incoherent"` by `reason`, and the total DB_* effects checked. Target 0; explain every residual from source in the ledger.
+- [ ] **Step 5: `temp-state-incoherent` count on the pinned baseline.** Run `alsem digest $CDO_WS --deterministic --format json --file <f> ...` over every `.al` file of the workspace in batches of 200 `--file` arguments (a driver script in the scratchpad, not committed). Count `entryDiagnostics` items with `kind == "temp-state-incoherent"` by `reason`, and the total DB_* effects checked. Target 0; explain every residual from source in the ledger.
 
 - [ ] **Step 6: Cost budget (D1.4), DO and CDO.** `release-fast` builds of `alsem` for B0 and branch. Per workspace (DO = the day-to-day checkout at one recorded SHA for both sides; CDO pinned), 3 runs each side of:
   - `python scripts/peak_rss.py <alsem> analyze <ws>` → `elapsed_s`, `peak_rss_mb`;

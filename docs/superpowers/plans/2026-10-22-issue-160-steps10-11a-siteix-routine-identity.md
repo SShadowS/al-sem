@@ -314,7 +314,7 @@ their CDO variants, deleted), `links_keep_every_edge_and_qualify_by_app` (delete
   single-app join reported); Part 3 (digest, fingerprint, 3 rounds, reported); the re-run rule
   and the verdict. Every number `<bench>`.
 - [ ] **Step 6: Discoveries** (spec 10A-3) as ledger `## Discoveries` entries: (1) "body walk:
-  XmlPort table elements are record receivers (18 Base Application sites on CDO)"; (2) "11b:
+  XmlPort table elements are record receivers (18 Base Application sites)"; (2) "11b:
   J2's cross-node alias, J5's two mapping gaps and the collision group's `NoProgramSite`
   sites" (with the `j2_alias_nodes` / `j5_compat_rows` counts from Task 2 Step 4's census
   line); (3) A8's precondition must be restated by 11b (spec §5.10).

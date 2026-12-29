@@ -19,8 +19,7 @@ gitignored), so every load-bearing figure is restated here and at its use site.
 - **The blast radius is 6 production call sites in 5 files, not ~51** — and
   `to_confidence`'s signature does not change at all. That argument parked this work
   twice; it was wrong.
-- **On a real customer workspace (DO) this structure is 2.8 MiB.** This is a BC Base App
-  improvement. **Nobody should later read this arc as a customer-workspace win.**
+- **This is a BC Base App improvement.** **Nobody should later read this arc as a customer-workspace win.**
 
 ## The measurement trap, stated before anyone measures
 
@@ -74,8 +73,7 @@ Take the two free wins along the way, both identified in scoping:
 the retained win does not need it.
 
 Also correct the two wrong vocabulary statements (`docs/OUTSTANDING.md`,
-`d1_cohort.rs`'s `UncertaintyTable` doc) to 19,311, and record the DO 2.8 MiB figure
-beside the 8020 one.
+`d1_cohort.rs`'s `UncertaintyTable` doc) to 19,311.
 
 ### Gate
 Goldens zero-moved; DO byte-identical; census before/after (live bytes **and**

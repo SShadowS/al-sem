@@ -4,8 +4,7 @@ Written 2026-11-10, at the end of the session that worked on al-sem on the Linux
 that added this file. **If you read this, you have no memory of that session. This note, `CLAUDE.md` and
 `docs/engine-limits.md` are what you have.** Read `CLAUDE.md` first.
 
-CDO names in this repo are fine: the owner confirmed on 2026-11-10 that CDO object, routine and file names may be
-pushed to this public repo. Keep secrets, credentials and other private data out.
+What may be pushed is decided by the privacy scan and the owner's current rules.
 
 ## 1. What is finished
 
@@ -34,7 +33,7 @@ Start nothing without the owner's go-ahead. These are what is on the list.
    - Phase 0 (baseline) and Phase 1 (cheap wins) come first and can stop the work; Phase 1 costs about 2 days.
    - Section 10 lists four owner decisions still open.
    - **Fable (Agent, model `fable`) and gpt-6-astra (`mcp__pi__pi_ask`) review it again before Phase 2 and review each phase's diff.** The owner asked for this.
-   - The owner also asked for the design document to be copied into this container. It arrives here through git at the path above. A copy also sits at `/home/sshadows/al-sem-crate-split-design.md` on the desktop.
+   - The owner also asked for the design document to be copied into this container. It arrives here through git at the path above. A copy also sits at `~/al-sem-crate-split-design.md` on the desktop.
 2. **Outside consumers update.** See section 3.
 3. **Engine limits waves 3–8.** `docs/engine-limits.md` section 3 gives the order. Waves need the owner's go-ahead.
 4. **Wrong answers still open.** See section 4. Decide with the owner when they go in.
@@ -60,7 +59,7 @@ Programs that read `alsem` output must be updated. The old shapes are kept behin
 - L28: a checked run with a write pending is itself a run-time error, and the run's own error is not an error site.
 - L35, L36: `GetBySystemId` and record array elements produce no record operation. Not yet in a wave.
 
-**Owner decision pending:** L34. Seven test-library apps are missing from the pinned baseline's `Test/.alpackages`, so every CDO `alsem tests` answer is incomplete.
+**Owner decision pending:** L34 (when a test app's packages are not all there, `alsem tests` answers are incomplete).
 
 **Verification gaps:** `docs/engine-limits.md` section 4.
 

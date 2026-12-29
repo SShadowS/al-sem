@@ -34,13 +34,13 @@ at Base App scale and does not at customer-workspace scale:
 
 | corpus | A peak | B peak (default delay) | C peak (`purge_delay = 0`) |
 |---|---:|---:|---:|
-| DO | 1,598 MB | **1,717 MB (+7.4 %)** | **1,577 MB (−1.3 %)** |
+| DO | base | **+7.4 %** | **−1.3 %** |
 | 8020 | 5,320 MB | 5,012 MB (−5.8 %) | ~4,945 MB (−7.1 %) |
 
 Shipping B would have repeated exactly the failure this repo already recorded once
-(the uncertainty substrate cost DO +0.4 MiB silently) at 300× the size. C costs
-roughly **7–9 % of the wall-clock win** — 8020 35.2 → 37.8 s and DO 2,869 →
-3,123 ms, measured directly — and buys a configuration that regresses **neither**
+(the uncertainty substrate cost DO a little memory silently) at 300× the size. C costs
+roughly **7–9 % of the wall-clock win** — 8020 35.2 → 37.8 s and DO
+x1.09, measured directly — and buys a configuration that regresses **neither**
 axis on **either** corpus. That trade is taken deliberately.
 
 The option index is derived, not hardcoded blind: `libmimalloc-sys` exports no
@@ -49,8 +49,8 @@ neighbour, is behind that crate's `v2` feature), so it is `mi_option_use_numa_no
 - 1`, pinned by a `const` assertion against the two unconditionally-exported
 neighbours — a numbering shift fails to COMPILE. **The semantic check is the
 measurement**: a wrong index cannot move peak RSS, and setting it in code
-reproduces the `MIMALLOC_PURGE_DELAY=0` env-var control to within 2 MB
-(1,579 vs 1,577 MB, against 1,724 MB at the default).
+reproduces the `MIMALLOC_PURGE_DELAY=0` env-var control almost exactly
+(the default peaks about 9 % higher).
 
 ## MEASURED — 8020 (BC Base App, 100,941 routines), 4 alternating pairs
 
@@ -96,15 +96,14 @@ The small corpus must not regress — that is a standing rule here, and plain
 mimalloc broke it (see the table above). With `purge_delay = 0` it does not.
 
 **Whole run: `analyze.total` per-pair C/A = 0.733 / 0.720 / 0.762 / 0.794 / 0.775,
-median 0.762 → −23.8 %** (4.38/4.37/4.04/4.10/4.16 s → 3.21/3.14/3.08/3.25/3.22 s).
+median 0.762 → −23.8 %**.
 Five pairs, all negative, tight spread.
 
-**Peak RSS: 1,602 / 1,604 / 1,604 / 1,603 / 1,602 MB → 1,580 / 1,581 / 1,581 /
-1,579 / 1,580 MB = −1.4 % (−23 MB).** A small win, not a regression — the whole
+**Peak RSS: −1.4 %.** A small win, not a regression — the whole
 point of the option.
 
-DO's only span above the 150 ms reporting floor is `preflight.fresh_coverage`
-(3,394 → 2,668 ms, −21.4 %); the rest of its run is below it.
+DO's only span above the reporting floor is `preflight.fresh_coverage`
+(−21.4 %); the rest of its run is below it.
 
 ## What this does NOT do
 
@@ -125,7 +124,7 @@ DO's only span above the 150 ms reporting floor is `preflight.fresh_coverage`
 
 ## Gates
 
-DO `f022f677d2650b2399fc3aa5a7625bc6c078d90dd51cdb80e1e3705808fee3ea` and 8020
+DO (the recorded hash) and 8020
 `36151bf67e17620724abb6b2cdbad55bcf8f97ffe3c3237782a0cf4c25ecc5fb`, both exact —
 which is the strong form of "an allocator cannot change output", checked rather
 than assumed. `scripts/check-goldens` green with zero files under `tests/` moved;

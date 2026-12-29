@@ -23,7 +23,7 @@ Build a **fresh, clean-room call/behaviour-edge resolver** over the `ProgramGrap
 4. Is validated at every step by a **dual-run differential oracle** against the existing L3
    resolver — but only for the edge domains L3 actually models, aligned by stable semantic site
    identity (not ordinals) — so the from-scratch rebuild provably matches-or-beats the current
-   0.11% real-unknown baseline on the CDO corpus before anything ships.
+   real-unknown baseline on the CDO corpus before anything ships.
 
 This is a **clean-room rebuild**: the resolver, the receiver-type inference, the edge model, AND
 the builtin catalogs are re-derived from their authoritative sources, not grandfathered from L3.

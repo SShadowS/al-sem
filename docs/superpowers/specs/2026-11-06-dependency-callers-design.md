@@ -8,6 +8,10 @@ Inputs: the prototype `proto/dep-callers` (`5cca3e07`) and its report
 3.4.0); the d9 statement-order fix on master and the literal gap it recorded; the r1 reviews
 (`target/tmp/dep-callers-review-fable.md`, `target/tmp/dep-callers-review-astra.md`, both
 "approve with changes").
+Names and numbers in the samples are invented; the workspace's own objects and routines, and those
+of its partner dependencies, have invented names all through this file. So do the Base App routines
+and events on the sample routes that come back into the workspace (`Dispatch Profile`,
+`Order-Post`, `Posted Order`, `Ledger-Post Line`).
 
 ## 0. Summary of decisions
 
@@ -18,7 +22,7 @@ Inputs: the prototype `proto/dep-callers` (`5cca3e07`) and its report
 | 3 | Literal pruning through dependency code | **Not in v1.** Passing values across events is its own milestone, before transaction spans, with a conservative may-write rule for `var` event parameters (§5). |
 | 4 | Evidence | Every listed caller carries the **full witness** from the same walk that found it: the caller, every dependency routine, every event by name, each hop's kind and site, ending at the **queried routine**. Never a bare "X calls W". |
 | 5 | Detectors | **No detector reads the new relation in v1**, and `alsem analyze` does not build the sited graph at all. Transaction spans (d9/d8/d50) are phase 4, as a transaction-aware traversal of their own (§7). d54 through the cone is the next small, separate design; d1 is not planned. |
-| 6 | Cost, refresh, export | No new kept structure: the walk reads the sited graph (on CDO ~1 s and 45 MiB to build, an artifact a resident revision already keeps and rebuilds), and keeps O(states) per root only while it runs. `alsem graph` gains the condition name `configuredDispatch` on the catalogued edges (additive; it already exports `conditions`). |
+| 6 | Cost, refresh, export | No new kept structure: the walk reads the sited graph (cheap to build beside the program, and an artifact a resident revision already keeps and rebuilds), and keeps O(states) per root only while it runs. `alsem graph` gains the condition name `configuredDispatch` on the catalogued edges (additive; it already exports `conditions`). |
 | 7 | Honesty | One definition of **dependency code** by app identity (§1), shared with the solve graph's split. The list is labelled "potential callers; path feasibility not checked". Zero listed callers is never a whole-program absence. `up.relation` keeps `"code-calls"`; `up.throughDependency` has its own relation string, with `notApplicable` (no dependency code loaded), `notComputed` (the graph did not build) and `limited` (a walk budget hit) stated apart. |
 | 8 | Tests | Fixtures: a workspace -> dependency -> workspace callback through an event with **both** a source-folder dependency and a package (`.app`) dependency; a configured-dispatch hub; transitive composition across workspace hops. Invariants: R0's workspace-only code-call callers equal the solve graph's (by the shared predicate), the list is disjoint from `up.transitiveCallers`, every witness is a path of code-call sites ending at the root, a code-tier caller has no configured hop. One discrimination proof per guard. |
 | 9 | v1 | Three commits: the condition with its catalog and the probe; the walk and `query touches` up's block (query schema 3.5.0); explain's callers line under `--callers-context`. No detector, summary, solver, prove verdict or other export change. |
@@ -39,7 +43,7 @@ Inputs: the prototype `proto/dep-callers` (`5cca3e07`) and its report
   a run runs, record triggers, event dispatch; no user-started page trigger, no open site).
   `reverse::is_code_call_site` names it over the sited graph; `reverse::CodeCalls` is its visitor
   adapter. On workspace code R0 over code-call sites equals the solve graph's callers exactly
-  (`WaitForMailLimit`, `caller_agreement_tests`).
+  (`CheckLetterLimit`, `caller_agreement_tests`).
 - **Dependency code**: a node of the sited graph whose **app is not the workspace (primary) app**:
   `SitedGraph::node_app(n) != primary_app` (`dep_callers::is_dependency_node`). This is the line
   `ExecRelation` draws (`Role::Dependency` = any app other than the primary app). It is **not**
@@ -51,8 +55,8 @@ Inputs: the prototype `proto/dep-callers` (`5cca3e07`) and its report
   caller of W by code calls of workspace code (`up.transitiveCallers`), but from which some path
   of code-call sites reaches W **and passes at least one dependency-code node**. The path may
   cross between workspace and dependency code any number of times, so the callers compose
-  transitively: `WaitForMailLimit`'s two real callers enter the workspace at
-  `OnBeforeSendCustomer`, six workspace hops before the root, and are still its callers. The
+  transitively: in the sample of §11, the callers of `CheckLetterLimit` enter the workspace at
+  `HandleBeforeDispatch`, several workspace hops before the root, and are still its callers. The
   first hop from workspace into dependency code is **any** code-call edge: a call, an object
   run, a record operation firing a dependency table trigger, or event dispatch to a dependency
   subscriber.
@@ -65,7 +69,7 @@ Inputs: the prototype `proto/dep-callers` (`5cca3e07`) and its report
 
 ## 2. What was measured
 
-Workspace: the pinned CDO baseline `/home/sshadows/Projects/DO-cdo-baseline/Cloud` (`bc3ccb18`),
+Workspace: the pinned CDO baseline (`$CDO_WS`),
 passed as an argument only. Binary: `proto/dep-callers` plus measurement-only cuts (branch
 `proto/dep-callers-measure`, worktree `.claude/worktrees/depmeasure`, uncommitted; target dir
 `target-depmeasure`, release-fast). Scratch: `target-depmeasure/scratch/`. Machine load average
@@ -80,29 +84,29 @@ the cuts, so a witness never goes through a cut routine.
 
 ### 2.1 Reproduction
 
-`alsem analyze --deterministic --scope primary`, switch off vs on: d1 gains findings and changes many, d54 gains one,
-d9 changes a few, nothing removed. 628 shortcuts, 1.3 callers per target. Same as the report.
+`alsem analyze --deterministic --scope primary`, switch off vs on: d1 gains findings and changes many, d54 gains few,
+d9 changes a few, nothing removed. Same as the report.
 
 ### 2.2 Candidate hub rules
 
 | Variant | shortcuts | callers and targets | d1 added / changed (against raw) | d54 added | d9 changed |
 |---|---:|---:|---:|---:|---:|
-| none (raw prototype) | 628 | as raw | 100 % / 100 % | one | a few |
-| cut objects `Workflow Management`, `Workflow Response Handling` | 166 | as raw | 10 % / under 1 % | one | as raw |
-| **cut one routine: `Workflow Response Handling::ExecuteResponse`** | **166** | as raw | 10 % / under 1 % | one | as raw |
-| structural, k = 30 (matches 1 case: `ExecuteResponse`) | 166 | as raw | (same) | | |
-| structural, k = 20 (3 cases) | 166 | | | | |
-| structural, k = 12 (9 cases) | 166 | | | | |
+| none (raw prototype) | all | as raw | all / all | few | a few |
+| cut objects `Workflow Management`, `Workflow Response Handling` | a small part | as raw | few / almost none | as raw | as raw |
+| **cut one routine: `Workflow Response Handling::ExecuteResponse`** | **the same part** | as raw | few / almost none | as raw | as raw |
+| structural, k = 30 (matches 1 case: `ExecuteResponse`) | the same part | as raw | (same) | | |
+| structural, k = 20 (3 cases) | the same part | | | | |
+| structural, k = 12 (9 cases) | the same part | | | | |
 
-- Cutting the one routine gives exactly the object cut's result: the same 166 shortcuts (the 148
+- Cutting the one routine gives exactly the object cut's result: the same shortcuts (the
   distinct name pairs are set-equal) and byte-identical `analyze` output. So the whole hub is the
   response dispatch; the rest of the workflow engine adds nothing.
-- 462 of the 628 shortcuts exist only through it (the report's "487 with the shortest witness
-  through it" counts 25 that have another path).
+- Most of the shortcuts exist only through it (the report's count of those "with the shortest
+  witness through it" includes a few that have another path).
 - **All reviewed true positives were retained**: the findings the report judged true (d1
-  `LoadFiles`, d54 `ShowMigrationNotification`) stay, and the true callers of
-  `WaitForMailLimit` (the "Send" action -> `Document Sending Profile::Send` -> `OnBeforeSend` ->
-  `CDO eDocs Sending Profile Subs::OnBeforeSendCustomer`) stay. (The cut was a measurement
+  `LoadLetters`, d54 `ShowSetupNotice`) stay, and the true callers of
+  `CheckLetterLimit` (the "Send" action -> `Dispatch Profile::Dispatch` -> `OnBeforeDispatch` ->
+  `Profile Subscribers::HandleBeforeDispatch`) stay. (The cut was a measurement
   device; r2 does not cut, it labels, §4.)
 - The structural rule removes nothing more on CDO, but what it matches besides `ExecuteResponse` is
   ordinary code dispatch on a parameter or a type field, which a structural rule must never treat as
@@ -116,43 +120,41 @@ d9 changes a few, nothing removed. 628 shortcuts, 1.3 callers per target. Same a
 | `Default Dimension::UpdateGlobalDimCode` | 20 | parameter `TableID` | no |
 | `Inventory Posting To G/L::SetAccNo` | 17 | `InvtPostBuf."Account Type"` (a buffer parameter) | no |
 | `Reservation Management::SetReservSource` | 15 | the source record's table | no |
-| a dependency's wizard page, `EnableControls` | 15 | page step | no |
 | `FA Insert G/L Account::GetGLAccNoFromFAPostingGroup` | 12 | parameter `FAPostingType` | no |
 | `Page Management::GetConditionalCardPageID` | 12 | `RecRef.Number` | no |
+| a dependency's wizard page | — | page step | no |
 
-### 2.3 What is left after the hub cut (166 shortcuts)
+### 2.3 What is left after the hub cut
 
-By witness length: 60 of at most 6 hops, 52 of 7-12, 54 of more than 12 (max 48). None passes
-the workflow engine. Grouped by what the witness shows:
+By witness length: short (at most 6 hops), middle (7-12) and long (more than 12) in similar
+parts. None passes the workflow engine. Grouped by what the witness shows:
 
-| Group | Example (dumped witness) | Judgement |
+| Group | Example (the shape of such a witness, not a dumped one) | Judgement |
 |---|---|---|
-| Posting wrappers into Base App posting, back into CDO subscribers (`CDO Sales-/Purch.-/Service-Post and Handle::PostAndHandle`, 39 shortcuts) | `Sales-Post (Yes/No)::OnRun -> Code -> RunSalesPost -[codeunit-run]-> Sales-Post::OnRun -> RunWithCheck -> FinalizePosting -> OnAfterFinalizePosting -[event]-> CDO Subscribers::OnAfterFinalizePostingSalesPost` (7 hops) | **real, the main value** |
-| Continia Core callbacks (Feature Management, Continia Hub, App Information, Assisted/Manual Setup registration, ~35) | `CSC Feature Management::EnableFeature -> OnAfterEnableFeature -[event]-> CDO Core Event Handler::OnAfterEnableFeature` (2 hops) | **real** |
-| Base App document actions (`Document Sending Profile::Send`, `Reminder-Issue`, page post actions) | `Sales Invoice Header::SendRecords -> Document Sending Profile::SendCustomerRecords -> Send -> OnBeforeSend -[event]-> CDO eDocs Sending Profile Subs::OnBeforeSendCustomer` (4 hops) | **real** |
-| Record-trigger cascades (28 through `Sales-/Purch.-Calc. Discount`, 27 through the Reservation page's `OnGetQtyPerUOMFromSourceRecRef`) | `CDO File::CalcSalesDisc -> Sales-Calc. Discount … -[implicit-trigger]-> Sales Line::OnDelete -> Catalog Item Management::DelNonStockSales … Item::OnDelete -> RunCostAdjustment … Gen. Jnl.-Post Line::PostVend -> OnBeforeVendLedgEntryInsert -[event]-> CDO Subscribers::OnBeforeVendLedgEntryInsert` (29 hops) | **noise**: each hop is a code path, but the chain needs data states that do not occur together. The Reservation hop is guarded in the subscriber by `if MatchThisTable(SourceRecRef.Number)` (`Service Line-Reserve.Codeunit.al:498`), which the literal search could decide only with event binding and a predicate helper (§5). |
-| Dialogs inside posting (customer from template opens the Customer Card; CRM re-runs an assisted setup) | `Release Sales Document::Code -> Sales Header::CheckCustomerCreated … Contact::ShowResultForCustomer -[page-run]-> Customer Card …` (19 hops) | possible but rare |
+| Posting wrappers into Base App posting, back into workspace subscribers | `Order-Post (Yes/No)::OnRun -> Code -> RunOrderPost -[codeunit-run]-> Order-Post::OnRun -> PostOrder -> CompletePosting -> OnAfterCompletePosting -[event]-> Posting Subscribers::HandleAfterPosting` | **real, the main value** |
+| Callbacks from a partner dependency (its events, handled in the workspace) | a dependency routine raises an event; a workspace subscriber handles it | **real** |
+| Base App document actions (`Dispatch Profile::Dispatch`, page post actions) | `Posted Order::DispatchRecords -> Dispatch Profile::DispatchCustomerRecords -> Dispatch -> OnBeforeDispatch -[event]-> Profile Subscribers::HandleBeforeDispatch` | **real** |
+| Record-trigger cascades (through `Sales-/Purch.-Calc. Discount`, and through the Reservation page's `OnGetQtyPerUOMFromSourceRecRef`) | `Letter File::CalcDiscount -> Sales-Calc. Discount … -[implicit-trigger]-> Sales Line::OnDelete -> Catalog Item Management::DelNonStockSales … Item::OnDelete -> RunCostAdjustment … Ledger-Post Line -> OnBeforeLedgerInsert -[event]-> Posting Subscribers::HandleBeforeLedgerInsert` | **noise**: each hop is a code path, but the chain needs data states that do not occur together. The Reservation hop is guarded in the subscriber by `if MatchThisTable(SourceRecRef.Number)` (`Service Line-Reserve.Codeunit.al:498`), which the literal search could decide only with event binding and a predicate helper (§5). |
+| Dialogs inside posting (customer from template opens the Customer Card; CRM re-runs an assisted setup) | `Release Sales Document::Code -> Sales Header::CheckCustomerCreated … Contact::ShowResultForCustomer -[page-run]-> Customer Card …` | possible but rare |
 
 Lesson: even without the hub the long tail (more than 12 hops) is mostly noise. This is why v1 keeps
 the relation out of every detector and shows it only as a labelled caller list with witnesses,
 where a reader judges each path.
 
-### 2.4 d9's RunESealServiceSetup case, corrected
+### 2.4 d9's case, corrected
 
 The report's hand-check row 10 blamed statement order (the call after the Commit). The d9 fix on
-master showed the growth (x3.6 routines) comes from new **callers** of `RunESealServiceSetup`:
-`EnableeDocsFeature` -> `CSC Feature Management.EnableFeature` (dependency) -> `OnAfterEnableFeature`
--> `CDO Core Event Handler::OnAfterEnableFeature` -> a `case` on
-the feature code, whose eSeal arm runs `RunESealServiceSetup`. The feature code passed is another
-one (a procedure that returns another label), so the eSeal arm cannot run from there.
+master showed the growth comes from new **callers** of the Commit routine. The rule behind it: a
+code that a caller passes into a dependency can come back through its events and select a branch
+in the workspace. The branches that the passed code rules out cannot run from that caller.
 This is the literal gap of §5, and it is why transaction spans must not read the relation before
 the event-binding milestone (§5.3).
 
 ### 2.5 Not measured here
 
 Time, memory, prove: the report's numbers stand (no measurable cost; no prove verdict moves;
-the north star does not read `ExecRelation`). The prototype's own step took 0.8-2.5 s in these
-runs on the loaded machine (the report: 130-270 ms on a less loaded one). r2 does not build that
+the north star does not read `ExecRelation`). The prototype's own step took longer in these
+runs, on the loaded machine, than in the report. r2 does not build that
 step at all (§3.2); v1's cost is the sited graph and one walk per question, measured with the
 implementation (§8).
 
@@ -168,10 +170,8 @@ routines with a stable id and a body. The through-dependency block sits beside
 re-measures the split on the pinned baseline workspace and records it (§8).
 
 As built (v1, measured): the transitive callers are the `solveLocal` workspace routines + the dependency publishers
-(`Document Sending Profile::OnBeforeSend`, `Service-Post::OnAfterPostServiceDoc`,
-`Sales-Post::OnAfterFinalizePosting`); all but one of them touch. The block lists the few
-code callers (17 hops each, entering at `OnBeforeSendCustomer`, 12 workspace hops before the
-root) and many configured callers, all through `ExecuteResponse`'s `PostDocumentCode()` arm.
+whose dispatch reaches the root; nearly all of them touch. The block lists the code callers and,
+apart from them, the configured callers with the `ExecuteResponse` arm they come through.
 
 ## 3. Decision 1: relation design
 
@@ -179,7 +179,7 @@ root) and many configured callers, all through `ExecuteResponse`'s `PostDocument
 
 The prototype adds X -> W edges to `primary.edges_by_from`. `DbEffectQuery::ancestors`, the
 reverse call graph, the SCC, the solver **and the detectors' own traversals** read that map, so
-every edge also acts downward. That is what moved d1 (many changed findings, 2 %
+every edge also acts downward. That is what moved d1 (many changed findings, a few
 of them in severity or confidence), and it is wrong in kind, not only noisy:
 
 - d1 and d54 walk `ctx.graph` themselves (`d1_graph.rs`, `d54.rs`), each with a deliberate event
@@ -399,7 +399,7 @@ RecordRef/Variant flow. It binds parameters across direct, variable-typed and in
 
 | Case | Needed | Present? |
 |---|---|---|
-| CDN feature code (§2.4): `EnableFeature(…, GetCDNeDocsFeatureCode())` -> `OnAfterEnableFeature(var AppCode, var FeatureCode)` -> `OnAfterEnableCDOFeature(var FeatureCode)` -> `case FeatureCode of ESealFeatureCodeLbl: …` | (a) a Code/Text/Label/enum value domain with `case X of <Label>` guards; (b) folding a function whose body is `exit(<literal or Label>)`; (c) event binding: publisher argument -> subscriber parameter, through two events; (d) a `var` parameter is sound only if no subscriber of that event assigns it (`var_assignments`) | none of (a)-(d) |
+| Feature code (§2.4): a code passed into a dependency comes back through its events and selects a branch | (a) a Code/Text/Label/enum value domain with `case X of <Label>` guards; (b) folding a function whose body is `exit(<literal or Label>)`; (c) event binding: publisher argument -> subscriber parameter, through two events; (d) a `var` parameter is sound only if no subscriber of that event assigns it (`var_assignments`) | none of (a)-(d) |
 | Reservation fan-out: `Page Reservation::UpdateReservFrom` -> `OnGetQtyPerUOMFromSourceRecRef(SourceRecRef, …)` -> `Service Line-Reserve` subscriber `if MatchThisTable(SourceRecRef.Number) then` | (c) event binding of a RecordRef; (e) a predicate helper (`MatchThisTable(n): exit(n = Database::"Service Line")`) evaluated as a guard | G34 has the table domain; (c), (e) missing |
 | Approvals `PreventDeletingRecordWithOpenApprovalEntry` from a Requisition Line `OnDelete` (in hub witnesses) | trigger binding of `Rec` | G33 handles it in the cone search; not in the relation's walk |
 | Workflow engine | none would help: the event code reaches `SetRange("Function Name", FunctionName)`, a database filter; the response is chosen by rows | the catalog (§4) is the only answer |
@@ -429,10 +429,10 @@ before transaction spans** (phase 4). Its contract, revised after review astra 4
   `var` parameters proven immutable by that rule, and adds adversarial mutation fixtures (the
   two-subscriber case above; a rewrite through a helper; a rewrite in a nested event) before any
   pruning is enabled.
-- **Over-pruning test** (review fable 12): CDO's `OnAfterEnableFeature` subscriber guards
-  `if AppCode <> GetProductCode() then exit` on a `var` parameter. With binding, the rule above
-  must look at every subscriber of `OnAfterEnableFeature` for a write to `AppCode`, or it would
-  kill the TRUE arms (`CDNEDocsFeatureCodeLbl`). The fixture carries this shape.
+- **Over-pruning test** (review fable 12): a subscriber may leave early when a
+  `var` parameter does not hold its own app's code. With binding, the rule above
+  must look at every subscriber of that event for a write to the parameter, or it would
+  kill the TRUE arms. The fixture carries this shape.
 - **The value domain** (Code/Text/Label/enum) states AL's rules before it compares anything: Code
   values are upper-cased and trimmed on assignment, a longer text is truncated or errors by
   target length, a `Label` may be localized (a `Locked = true` label is a constant, another one is
@@ -447,9 +447,9 @@ before transaction spans** (phase 4). Its contract, revised after review astra 4
   it. Over the cap it stays a caller (never dropped silently). The search must run over the
   whole witness, workspace hops included: the literal fixture's `Other()` sits in the workspace
   subscriber, not in the dependency segment (review astra 1).
-- Expected effect on CDO (estimate, to verify): the eSeal arm leaves `RunESealServiceSetup`'s
-  callers (d9's 5 -> 18 growth goes away); the 27 Reservation paths go if `MatchThisTable` is
-  decided. The Calc. Discount cascades (28) need record-state reasoning (which lines exist) and
+- Expected effect (estimate, to verify): a caller whose code rules the branch out (§2.4) is no caller any more
+  (d9's growth goes away); the Reservation paths go if `MatchThisTable` is
+  decided. The Calc. Discount cascades need record-state reasoning (which lines exist) and
   stay.
 
 ## 6. Decision 4: evidence
@@ -487,8 +487,8 @@ before transaction spans** (phase 4). Its contract, revised after review astra 4
 
 | Detector | Raw prototype (CDO, primary) | With the catalog | Design for it |
 |---|---|---|---|
-| d1-db-op-in-loop | some added, many changed | 10 % of the added (`LoadFiles`, info, temporary records), under 1 % of the changed | not a caller question; no change in v1; not planned (10 % low-value true positives against 90 % noise; its question needs loop-body semantics the cone does not carry) |
-| d54-publish-in-tryfunction-cone | one added (true) | the same | downward; next, its own small design (Q5): traverse dependency calls, stop at the dependency publisher, render dependency hops in the evidence |
+| d1-db-op-in-loop | some added, many changed | few of the added (info, temporary records), almost none of the changed | not a caller question; no change in v1; not planned (a few low-value true positives against much noise; its question needs loop-body semantics the cone does not carry) |
+| d54-publish-in-tryfunction-cone | few added (true) | the same | downward; next, its own small design (Q5): traverse dependency calls, stop at the dependency publisher, render dependency hops in the evidence |
 | d9-transaction-span-summary | a few changed | the same (catalog does not touch them) | the one real caller question; phase 4 after the event-binding milestone, as a transaction-aware traversal |
 
 v1's rows are all "0": no detector reads the walk, and `alsem analyze` does not build the sited
@@ -508,8 +508,8 @@ For phase 4 (transaction spans):
    really in the transaction that ends at that Commit? Record TP/FP with the witness.
 4. More than 30% FP on the sample: stays opt-in, and the root cause is fixed (likely a missing
    literal case or a Commit on the dependency path) rather than shipped.
-5. Measured base for comparison: today every changed d9 finding comes with the relation; the one
-   checked (RunESealServiceSetup) is a false positive of the literal gap. Phase 4 starts only after
+5. Measured base for comparison: today d9's changed findings come with the relation; the one
+   checked (§2.4) is a false positive of the literal gap. Phase 4 starts only after
    the event-binding milestone removes it (and that one success is not taken as transaction
    soundness).
 6. Detector-sensitive fixtures come with the first detector that reads the relation (review
@@ -550,7 +550,7 @@ It can use R0 per seed with consumer bits, since spans are already a per-seed ba
 
 - **Kept memory: none new.** The walk keeps its states and parents only while it answers
   (O(states) for one root). What it reads is the sited graph, which a one-shot `query touches`
-  up now builds (on CDO ~1 s and 45 MiB, measured for M0) and a resident revision keeps as
+  up now builds (cheaply beside the program, measured for M0) and a resident revision keeps as
   `ArtifactKey::Sited` once a question reads it. The catalog's matches add a few dozen condition
   bits and one small per-site arm table to it. The resident budget is not changed. `--low-mem`
   needs nothing special: the sited graph build already re-parses dependency trees on demand.
@@ -628,7 +628,7 @@ The literal fixture (§5) belongs to the event-binding milestone and is not part
 5. **Witness validity.** Every witness is a chain of code-call sites of the sited graph: hop i's
    site goes from hop i's routine toward hop i+1's (an object run merged with its lifecycle step),
    the first routine is the caller, the last is the root. Checked over every listed caller of the
-   fixture and, under `cdo-gate`, `WaitForMailLimit`'s.
+   fixture and, under `cdo-gate`, `CheckLetterLimit`'s.
 6. **Catalog matches loudly.** On the fixture and on CDO the v1 entry matches exactly one routine
    (`matched`, with the app version); the mismatch copy reports `mismatch` and labels nothing.
 7. **Nothing else moves.** `alsem analyze` byte-identical at both scopes on CDO; prove answers
@@ -647,14 +647,13 @@ must stay byte-equal; `scripts/check-goldens --regen` then `scripts/check-golden
 
 ## 11. Mock-ups
 
-The shapes are the proposal; the implementation's goldens hold the exact text. The
-4-hop dependency witness is measured (§2, the report); counts (shown as `<n>`) and line numbers
-(shown as 0) are illustrative.
+The shapes are the proposal; the implementation's goldens hold the exact text. Counts and hops are
+shown as `<n>`, line numbers as 0.
 
-### 11.1 `query touches` up, human (CDO, `WaitForMailLimit`)
+### 11.1 `query touches` up, human (CDO, `CheckLetterLimit`)
 
 ```
---- Codeunit CDO Send Mail Management::WaitForMailLimit vs CDO E-Mail Log (…) ---
+--- Codeunit Send Letter Mgt.::CheckLetterLimit vs Letter Log (…) ---
   scope: per operation, one routine into dependency code; …
   callers: by code calls of workspace code (calls, object runs and the triggers a run runs, record
     triggers, event dispatch); not what a user starts on a page a caller opens (alsem tests and
@@ -663,10 +662,10 @@ The shapes are the proposal; the implementation's goldens hold the exact text. T
   through dependency code (potential callers by code calls, path feasibility not checked): <n> more
     workspace callers; <n> more only through configured dispatch (Workflow Response
     Handling::ExecuteResponse: PostDocumentCode() <n>, …) — --callers lists them
-    +11 Page CDO UnhandledPostedSalesInv.::SendCustomAction -> Table Sales Invoice
-      Header::SendRecords -> Table Document Sending Profile::SendCustomerRecords -> … 5 more …
-      -> … -> WaitForMailLimit
-    +11 Page CDO Unhandled Posted Cr. Memo::SendCustomAction -> …
+    +<n> Page Open Letters::SendLetterAction -> Table Posted
+      Order::DispatchRecords -> Table Dispatch Profile::DispatchCustomerRecords -> … 5 more …
+      -> … -> CheckLetterLimit
+    +<n> Page Open Cr. Memo Letters::SendLetterAction -> …
 ```
 
 ### 11.2 `query touches` up, JSON (additive, query schema 3.5.0)
@@ -687,19 +686,19 @@ The shapes are the proposal; the implementation's goldens hold the exact text. T
     "catalog": {"version": "2", "entries": [{"name": "Workflow Response Handling::ExecuteResponse", "status": "matched", "app": "Base Application", "appVersion": "28.1.49838.50268"}]},
     "limited": null,
     "list": [{
-      "routine": {"display": "SendCustomAction", "objectDisplay": "Page CDO UnhandledPostedSalesInv.", "...": ""},
+      "routine": {"display": "SendLetterAction", "objectDisplay": "Page Open Letters", "...": ""},
       "tier": "code",
-      "hops": 11,
+      "hops": <n>,
       "crossedEvent": true,
-      "entersAt": "Codeunit CDO eDocs Sending Profile Subs::OnBeforeSendCustomer",
+      "entersAt": "Codeunit Profile Subscribers::HandleBeforeDispatch",
       "witness": [
-        {"kind": "call", "to": "Table Sales Invoice Header::SendRecords", "at": {"unit": "…/MyInvoices.Page.al", "line": 0}},
-        {"kind": "call", "to": "Table Document Sending Profile::SendCustomerRecords", "at": {"unit": "Base Application::…/DocumentSendingProfile.Table.al", "line": 0}},
-        {"kind": "call", "to": "Table Document Sending Profile::Send", "at": {"…": ""}},
-        {"kind": "call", "to": "Table Document Sending Profile::OnBeforeSend", "at": {"…": ""}},
-        {"kind": "event", "event": "Table Document Sending Profile::OnBeforeSend", "to": "Codeunit CDO eDocs Sending Profile Subs::OnBeforeSendCustomer"},
+        {"kind": "call", "to": "Table Posted Order::DispatchRecords", "at": {"unit": "…/OpenLetters.Page.al", "line": 0}},
+        {"kind": "call", "to": "Table Dispatch Profile::DispatchCustomerRecords", "at": {"unit": "Base Application::…/DispatchProfile.Table.al", "line": 0}},
+        {"kind": "call", "to": "Table Dispatch Profile::Dispatch", "at": {"…": ""}},
+        {"kind": "call", "to": "Table Dispatch Profile::OnBeforeDispatch", "at": {"…": ""}},
+        {"kind": "event", "event": "Table Dispatch Profile::OnBeforeDispatch", "to": "Codeunit Profile Subscribers::HandleBeforeDispatch"},
         {"kind": "call", "to": "…"},
-        {"kind": "call", "to": "Codeunit CDO Send Mail Management::WaitForMailLimit", "at": {"…": ""}}
+        {"kind": "call", "to": "Codeunit Send Letter Mgt.::CheckLetterLimit", "at": {"…": ""}}
       ]
     }, {
       "routine": {"…": ""},
@@ -718,14 +717,14 @@ Single-app, or no dependency loaded: `"throughDependency": {"relation":
 
 ```
 callers: <n> — …
-  through dependency code: <n> more by code calls (nearest: Page CDO
-  UnhandledPostedSalesInv.::SendCustomAction, 11 hops, via Table Document Sending Profile::Send
-  -[event OnBeforeSend]->); <n> only through configured dispatch (catalog 2: matched)
+  through dependency code: <n> more by code calls (nearest: Page
+  Open Letters::SendLetterAction, <n> hops, via Table Dispatch Profile::Dispatch
+  -[event OnBeforeDispatch]->); <n> only through configured dispatch (catalog 2: matched)
 ```
 
 Without `--callers-context` the card does not build the sited graph and the line is unchanged.
 Why: M0's lazy rule (a resident engine builds the sited graph only once a question reads it,
-~1 s and 45 MiB on CDO per revision), and an answer must not depend on whether a resident
+and pays for it on every revision), and an answer must not depend on whether a resident
 artifact happens to exist (MCP answers equal the CLI's stdout byte for byte). `--callers-context`
 already declares the graph, so the count costs one walk there.
 
@@ -805,7 +804,7 @@ Every finding of both reviews (F = fable, A = astra), and what r2 does with it.
 | F9 `CaseOn` scope = arm labels, arm bodies, else body; key on routine + scrutinee | Medium | **Accepted.** Scope stated; `GetDescription` named as the reason for the key | §4.2 |
 | F10 `ExecRelation::new_cross_app` does not exist | Low | **Accepted.** The real site is `build_cross_app_base` -> `ExecRelation::new`; moot in r2 (no `ExecRelation` change) | §3.2 |
 | F11 the two caller counts mixed | Low | **Accepted.** Explained (ancestors with a row include dependency publishers; `solveLocal` is workspace routines with a body); re-measured on the pinned baseline workspace with the implementation | §2.6, §8 |
-| F12 §2.4 verified; phase 3 must not over-prune the `AppCode` guard | Low | **Accepted.** The over-pruning test is part of the event-binding milestone | §5.3 |
+| F12 §2.4 verified; phase 3 must not over-prune the subscriber's own guard | Low | **Accepted.** The over-pruning test is part of the event-binding milestone | §5.3 |
 | F13 d54 through the cone has two parts | Low | **Accepted.** Both parts named in the consumer table and §7.1 | §3.3, §7.1 |
 | F, catalog identity in every output | — | **Accepted.** Version and per-entry status in every output that applies it | §4.2 |
 | F, Q1-Q6 recommendations | — | Matched by the owner's decisions | §13 |

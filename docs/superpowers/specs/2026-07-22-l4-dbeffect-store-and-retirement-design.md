@@ -282,7 +282,7 @@ case. Then, in one final task:
   NOT bill Step 2 for the full 40GB); Step 3 (shared SetId + deltas + feed-forward on ids →
   re-measure: the RSS win lands here); Step 4 (inverted index). Then Part B (retirement).
 - ⟨rev3⟩ Each step is differential-gated against old on FIXTURES + generated small-graphs; the CDO
-  differential leg (~729s/40GB on the old solver, `CDO_WS`-gated) is opt-in per step but **MANDATORY
+  differential leg (slow on the old solver, `CDO_WS`-gated) is opt-in per step but **MANDATORY
   before Part B** — a step "gated on fixtures only" is not proven.
 - ⟨rev3⟩ Add a debug/test assertion counting present effects with NO attributed via (the `"inherited"`
   floor must never silently hide a real provenance gap).

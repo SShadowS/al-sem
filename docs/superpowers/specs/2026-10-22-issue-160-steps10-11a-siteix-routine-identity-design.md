@@ -62,18 +62,18 @@ The two rows' acceptance items, checked against the measured data before the des
 | Item | Row | Verdict | Numbers (ledger row) |
 |---|---|---|---|
 | `losses() == []`, single-app, r0 | 10 | **feasible**, holds today | 0 losses on every r0-corpus and `tests/fixtures` dir with an `app.json`, 220 runs (P2) |
-| `losses() == []`, single-app, the pinned baseline workspace | 10 | **feasible**, holds today | `losses=[]` over every call site (P1) |
+| `losses() == []`, single-app, the pinned baseline workspace | 10 | **feasible**, holds today | the gate holds (P1) |
 | `losses() == []`, cross-app, r0 | 10 | **feasible**, holds today | 0 losses, 220 cross-app runs (P2; most fixtures have no dependency, §5.2 adds a dependency fixture) |
-| `losses() == []`, cross-app, the baseline | 10 | **not feasible as written; needs 10A-2 and 10A-3** | Today: nearly all losses are `program_only_site` (93 %) or `implicit_trigger_unmatched` (7 %); the rest are `duplicate_program_span` 74, `duplicate_l3_span` 23, `shape_mismatch` 18, `caller_mismatch` 5, `adapter_l3_fallback_sites` 23 (P1). Counting only program sites of callers the model holds (10A-2): `shape_mismatch` 18, `caller_mismatch` 5, `duplicate_program_span` 24, `duplicate_l3_span` 23. Every span duplicate is two expressions at one span (74 of 74, P6) and the model has 0 duplicate keys in every site category (P15), so the key join has no duplicate counter. Left: **23 named sites, two root causes, neither a join defect** (§3.4, listed exactly in §3.5) |
-| Span↔key parity (open question 7: every op the body walk numbers has an `ExprId` the extractor sees) | 10 | **yes** | Row-indexed, both joins' accepted pairs and their complete conversion compared (P15). The single-app baseline and every r0 dir: identical. The cross-app baseline: **a few accepted call pairs differ** (listed in §3.5), every other one is identical, and no accepted op pair differs; **the converted calls are identical**: compared per `(from, site)` group of edges, external targets and bindings, 84,717 edges on each side, 0 differing groups |
-| Byte identity of the model's calls under the key join | 10 | **yes on CDO, both universes** | the 23 differing pairs convert to identical edges: 21 select an edge of equal kind, shape and routes; 2 (`GetAccessToken` cs4, cs6) select edges whose target nodes differ (`acquiretokenfromcache`/5, `sig_fp` 9686704692977790200 by span, 8102086367325882817 by key), and J2 maps both nodes to the same row (the first row at their shared anchor, §4.7). Hence 11a must keep that J2 answer (§4.7) |
-| J4 replaceable without source text | 10 | **yes** | the extractor's own op name gives the same `can_fire_trigger` answer as `op_name(span_text)` on every `ImplicitTrigger` site of the baseline, cross-app and single-app, 0 disagreements; same on r0 (P7) |
+| `losses() == []`, cross-app, the baseline | 10 | **not feasible as written; needs 10A-2 and 10A-3** | Today: most losses are `program_only_site`, the next largest group is `implicit_trigger_unmatched`; the rest are a few `duplicate_program_span`, `duplicate_l3_span`, `shape_mismatch`, `caller_mismatch` and `adapter_l3_fallback_sites` (P1). Counting only program sites of callers the model holds (10A-2), only the small groups stay, with fewer `duplicate_program_span`. A span duplicate is two expressions at one span (P6), which are two keys (P15), so the key join has no duplicate counter. Left: **a few named sites, two root causes, neither a join defect** (§3.4, listed exactly in §3.5) |
+| Span↔key parity (open question 7: every op the body walk numbers has an `ExprId` the extractor sees) | 10 | **yes** | Row-indexed, both joins' accepted pairs and their complete conversion compared (P15). The single-app baseline and every r0 dir: identical. The cross-app baseline: **a few accepted call pairs differ** (listed in §3.5), the others are identical; **the converted calls are identical**: compared per `(from, site)` group of edges, external targets and bindings |
+| Byte identity of the model's calls under the key join | 10 | **yes on the baseline, both universes** | the differing pairs convert to identical edges: most select an edge of equal kind, shape and routes; the others (calls in routine B of §3.5) select edges whose target nodes differ (two nodes of routine A, with one `sig_fp` by span and another by key), and J2 maps both nodes to the same row (the first row at their shared anchor, §4.7). Hence 11a must keep that J2 answer (§4.7) |
+| J4 replaceable without source text | 10 | **yes** | the extractor's own op name gives the same `can_fire_trigger` answer as `op_name(span_text)` on every `ImplicitTrigger` site of the baseline, cross-app and single-app; same on r0 (P7) |
 | `edge_order_is_call_sites_then_triggers` green | 10 | **feasible by construction** (order comes from model routine order, §4.3) | — |
-| Attach saving ≥ parent `b3.adapter.join` − band(join), if join median ≥ 2 × band | 10 | **feasible; a speed step, its bounds can fail** (§8) | base, 5 interleaved rounds, census off (P4): cross-app `b3.adapter.join` 8,108.9 ms, band 571.8 (14.2 × band); `b3.adapter` 8,334.6, band 591.9; margin `8,108.9 − 571.8 − 591.9 = 6,945.2 ≥ 2 × 591.9`; `analyze.total` 26,140.4 band 1,792.9, net margin `8,108.9 − 571.8 − 1,792.9 = 5,744.2 ≥ 2 × 1,792.9`. Single-app `b3.adapter.join` 80.7 ms, band 2.4; `b3.adapter` 151.8, band 8.6. Where the cross-app join's time goes (probe sub-spans, P3): J4's loop 9,806.5 ms of 10,319.5 (95 %), the program map 317.5, the model loop 146.6, `texts` 9.2; the caller check 24 ms |
-| Both peaks ≤ parent + band | 10 | **feasible for the process peak; the post-attach peak cannot be read on Linux** (10A-4) | trace `peak.*` read 0 on Linux (#204); kernel peak RSS (`VmHWM` via `getrusage`), base, 3 runs (P5): cross-app 3,222.6 MB (band 31.0; the bound's 3 % band is 96.7 MB), single-app 704.8 MB (band 15.6; 3 % = 21.1 MB). Expected growth ≈ 12 MB at attach (§4.13), so B2 cannot see it; the census (§8 part 1) reports it |
+| Attach saving ≥ parent `b3.adapter.join` − band(join), if join median ≥ 2 × band | 10 | **feasible; a speed step, its bounds can fail** (§8) | base, 5 interleaved rounds, census off (P4): cross-app `b3.adapter.join` is 14.2 × its band and 0.31 of `analyze.total`; `b3.adapter` has a band of 0.07 of its median, and so has `analyze.total`; the margin (join − its band − the adapter's band) and the net margin (with `analyze.total`'s band) are both above 2 × the band they are checked against. Single-app `b3.adapter.join` is 0.53 of `b3.adapter`, bands 0.03 and 0.06. Where the cross-app join's time goes (probe sub-spans, P3): J4's loop 95 %, the program map 3 %, the model loop 1 %, `texts` and the caller check under 1 %. The full measurements are kept privately |
+| Both peaks ≤ parent + band | 10 | **feasible for the process peak; the post-attach peak cannot be read on Linux** (10A-4) | trace `peak.*` read 0 on Linux (#204); kernel peak RSS (`VmHWM` via `getrusage`), base, 3 runs (P5): the observed band is 1 % of the median cross-app and 2 % single-app, inside the bound's 3 %. Expected growth at attach is under 1 % (§4.13), so B2 cannot see it; the census (§8 part 1) reports it |
 | Byte-identical (I2) on the 8 golden targets | 10 + 11a | **feasible**: the goldens' corpus has no differing pair at all (P2) | — |
-| `RowNodes` replaces `caller_mismatch`; J2, J5 deleted; output-neutral | 11a | **feasible** with recorded compatibility targets (§4.7-§4.9) | the baseline workspace, cross-app: two collision groups of two rows, both one node, both Base Application `PageManagement`; three `#if`-split routines with two rows at one anchor: `AcquireTokenFromCache` on two nodes (the cross-node alias, §3.2; its edges differ in `sig_fp`), `GetAccessToken` and `P2` (a second procedure of the same dependency file) each on ONE node (two string ids, so no collision group; corrected from P15's `from=` on both edges, final panel FP-16), one arm J5 cannot map; single-app 0 groups; r0: one group of two symbol-only rows (`ws-cross-object-chain`, cross-app) (P8, P9) |
-| 11a non-speed, no bench (Decision 58) | 11a | **yes** | `b3.adapter.by_decl` 9.6 ms (band 0.6) cross-app, 0.8 ms (band 0.1) single-app, against an analyze wall band of 1.8 s / 0.1 s (P4) |
+| `RowNodes` replaces `caller_mismatch`; J2, J5 deleted; output-neutral | 11a | **feasible** with recorded compatibility targets (§4.7-§4.9) | the baseline, cross-app: a few collision groups, all one node, all Base Application `PageManagement`; some `#if`-split routines with two rows at one anchor (§3.5): routine A on two nodes (the cross-node alias, §3.2; its edges differ in `sig_fp`), routines B and C each on ONE node (two string ids, so no collision group; corrected from P15's `from=` on both edges, final panel FP-16), one arm J5 cannot map; r0: one group of two symbol-only rows (`ws-cross-object-chain`, cross-app) (P8, P9) |
+| 11a non-speed, no bench (Decision 58) | 11a | **yes** | `b3.adapter.by_decl` is under 1 % of `b3.adapter`, cross-app and single-app, and far inside `analyze`'s wall band (P4) |
 
 So the rows are delivered with five amendments for 10 (10A-1 to 10A-5) and four for 11a
 (11A-1 to 11A-4); none drops an item.
@@ -85,10 +85,10 @@ ExprId)`. The adapter pairs them by that key. The span join, the `texts` map and
 deleted. The span becomes a debug assertion on every accepted pair.
 
 Why: the span join is the largest single phase of model assembly on cross-app CDO, and most
-of it is J4. On this base, cross-app `analyze` walks **25,289,392,125 bytes** of source text
+of it is J4. On this base, cross-app `analyze` walks **far more source text than the files hold**
 inside `span_text` (P3): for each program site that no call site took (many,
 almost all dependency-body sites of routines the model does not hold), it scans its file from
-byte 0 to the site's line, twice. The join is 8,108.9 ms (band 571.8) of a 26.1 s cross-app
+byte 0 to the site's line, twice. The join is 31 % of a cross-app
 `analyze` (P4), and 95 % of it is that loop (P3).
 
 **Step 11a.** At assembly, each row's node, each node's program declaration anchor, and the
@@ -154,8 +154,8 @@ cross-app census is discarded (`:664` keeps `.0`).
   of the model (`entry().or_insert`, `:1035-1037`); `Converter::l3_routine` (`:1178-1191`;
   callers `:1197`, `:1878`) goes node → `DeclSurface` declaration (last write wins per node,
   `decl_surface.rs:288-292`) → anchor → row. When two NODES' declarations share an anchor,
-  both map to the first row there (the cross-node alias, P15: `AcquireTokenFromCache`'s two
-  nodes both map to row `…4f4ac631`).
+  both map to the first row there (the cross-node alias, P15: the two nodes of routine A,
+  §3.5, both map to one row).
 - **J5**: `program_event_graph` (`events.rs:269+`) maps rows to nodes by
   `(file, start, end)`: workspace rows from the graph's physical rows (first wins,
   `:288-293`), dependency rows from the surface's one declaration per node (`:305-319`,
@@ -186,43 +186,43 @@ cross-app census is discarded (`:664` keeps `.0`).
 
 ### 3.4 The cross-app residual (P1, P15)
 
-With the program side restricted to callers the model holds, 23 sites remain. Both causes are
+With the program side restricted to callers the model holds, a few sites remain. Both causes are
 disagreements between the two walks, not join defects:
 
-- **18 `shape_mismatch`**, all in Base Application `ICOutboxImpExp.XmlPort.al` (11 ×
+- **`shape_mismatch`**, all in Base Application `ICOutboxImpExp.XmlPort.al` (11 ×
   `X.DeleteAll`, 7 × `X.Insert`): the receiver is an XmlPort table element. The extractor
   treats table elements as record variables (S9.0e, `full.rs:936-946`), so it emits a record
   op; the body walk's record-receiver set does not include them, so the model has a call
   site. Each gets one `Unknown(NoProgramSite)` edge today.
-- **5 `caller_mismatch`**, all in Base Application `PageManagement.GetPurchaseHeaderPageID`,
+- **`caller_mismatch`**, all in Base Application `PageManagement.GetPurchaseHeaderPageID`,
   which has two rows (two `#if` arms at lines 324 and 353, one string id, one node;
   collision group 2 of §4.10). The surface keeps the LAST arm's declaration, so the first
-  arm's 5 call sites fail the anchor check. They too get `Unknown(NoProgramSite)` edges.
+  arm's call sites fail the anchor check. They too get `Unknown(NoProgramSite)` edges.
 
-Their `adapter_l3_fallback_sites` is the same 23 sites. Both are filed as discoveries (10A-3).
+Their `adapter_l3_fallback_sites` is the same sites. Both are filed as discoveries (10A-3).
 
 ### 3.5 The reference lists (P15)
 
 These are what T1, T2, F2, F3, 10A-3 and 10A-5 assert, as SETS (any identity not on the
 list fails closed). Units are the model's; `dep:<BaseApp>` is the Base Application's
-`dep:<guid>` unit, `dep:<CC>` the dependency that holds two files, `F1` and
-`F2` (the test spells the guids out, read from the run).
+`dep:<guid>` unit; routines A, B and C are `#if`-split routines of a dependency (the test
+spells the names and guids out, read from the run).
 
-**R-PAIRS: the 23 call sites whose accepted pair differs, key vs span** (cross-app CDO; 0 in
-single-app CDO and in every r0/`tests/fixtures` dir; 0 op pairs):
+**R-PAIRS: the call sites whose accepted pair differs, key vs span** (the baseline cross-app; the
+list is empty for the single-app gate and for every r0/`tests/fixtures` dir; call pairs only):
 
 | Row (name) | Sites | Unit, lines | Equivalent edge? |
 |---|---|---|---|
-| `AcquireTokenFromCache` (`…b353d8a0`) | cs0-cs7 | `F1` 64:8, 65:8, 67:8, 72:42, 74:42, 76:24, 77:24, 81:45 | yes (8) |
-| `GetAccessToken` (`…6b4aafd9`) | cs0, cs1, cs3, cs5, cs7 | `F2` 59:8, 60:8, 73:38, 81:11, 89:15 | yes (5) |
-| `GetAccessToken` (`…6b4aafd9`) | cs4, cs6 | 76:11, 85:11 (`AccessToken.AcquireTokenFromCache(…)`) | **no**: span → node `acquiretokenfromcache`/5 `sig_fp` 9686704692977790200, key → `sig_fp` 8102086367325882817; both convert to row `…4f4ac631` (J2 alias) |
-| `P2` (`…61a9c530`) | cs0-cs3 | `F2` 101:8, 103:8, 104:11, 107:12 | yes (4) |
-| `GetSalesHeaderPageID` (`…f09488ab`, second twin row) | cs0-cs3 | `dep:<BaseApp>` `PageManagement.Codeunit.al` 297:8, 298:11, 299:19, 299:42 | yes (4) |
+| routine A | its call sites | the dependency's | yes |
+| routine B | its other call sites | the dependency's | yes |
+| routine B | its calls to routine A | the dependency's | **no**: span → one node of routine A, key → its other node (another `sig_fp`); both convert to the same row (J2 alias) |
+| routine C | its call sites | the dependency's | yes |
+| `GetSalesHeaderPageID` (second twin row) | cs0-cs3 | `dep:<BaseApp>` `PageManagement.Codeunit.al` 297:8, 298:11, 299:19, 299:42 | yes |
 
-The converted output of all 23 is identical on both joins (P15: 0 differing
-`(from, site)` groups, edges, external targets and bindings included).
+The converted output of all of them is identical on both joins (P15: compared per
+`(from, site)` group, edges, external targets and bindings included).
 
-**R-RESIDUAL: the 23 loss sites of cross-app CDO under 10A-2** (each `(reason, unit,
+**R-RESIDUAL: the loss sites of the cross-app baseline under 10A-2** (each `(reason, unit,
 start, end)`):
 - `shape_mismatch`, `dep:<BaseApp>` `src/Finance/Intercompany/Outbox/ICOutboxImpExp.XmlPort.al`:
   656:8-656:33, 657:8-657:35, 658:8-658:33, 659:8-659:36, 660:8-660:37, 661:8-661:36,
@@ -231,7 +231,7 @@ start, end)`):
   725:24-725:50 (`…Insert`).
 - `caller_mismatch`, `dep:<BaseApp>` `src/Utilities/PageManagement.Codeunit.al`:
   329:8-329:39, 330:11-330:46, 331:19-331:84, 331:42-331:83, 350:8-350:70.
-- `adapter_l3_fallback_sites`: the same 23 sites.
+- `adapter_l3_fallback_sites`: the same sites.
 
 ## 4. Design
 
@@ -336,11 +336,11 @@ keep pinning the LSP's output.
 
 **What the key join changes (P15).** At an `#if`-split routine, two decls' sites sit at one
 span with two expressions. The span join hands the second decl's site the FIRST decl's
-edge; the key join hands each site its own decl's edge. On cross-app CDO that is exactly
-R-PAIRS (§3.5): 23 call sites, 0 ops. Their converted calls are identical, because for 21
-the edges are equivalent and for 2 J2 maps both target nodes to one row. 11a keeps that J2
+edge; the key join hands each site its own decl's edge. On the cross-app baseline that is exactly
+R-PAIRS (§3.5): a few call sites. Their converted calls are identical, because for most
+the edges are equivalent and for the others J2 maps both target nodes to one row. 11a keeps that J2
 answer (§4.7), so the claim is byte-neutral on the model's calls. The census's duplicate
-counters fall from 24/23 to 0 (span duplicates are distinct keys; P6, P15).
+counters fall to 0 (span duplicates are distinct keys; P6, P15).
 
 ### 4.4 J4's replacement: `fires` on the program side
 
@@ -369,7 +369,7 @@ demand set the model was built from, or the model was built without demand.
 predicate is the one `demanded_population` applies to the same node ids
 (`workspace.rs:1583-1585`, `:1611`), so a demanded routine's missing site is still a loss.
 
-On the pinned baseline workspace the filter drops 74 % of the cross-app program sites before any hashing (P1).
+On the pinned baseline workspace the filter drops most of the cross-app program sites before any hashing (P1).
 Single-app is unchanged (no demand, primary only).
 
 ### 4.6 `RoutineIx` and `RowNodes` (step 11a)
@@ -429,8 +429,8 @@ today; the anchor read per node is the surface's declaration (last write wins pe
 at that anchor over all rows" is `by_decl`'s `entry().or_insert`. Only matched nodes are
 stored, so the walk costs time, not memory. A node with no surface
 declaration, or whose anchor no row has, is absent from `j2_row` (J2's `None`). It therefore keeps the
-cross-node alias (both `AcquireTokenFromCache` nodes → row `…4f4ac631`, which is what keeps
-R-PAIRS' two non-equivalent pairs byte-identical) and the two collision shapes:
+cross-node alias (both nodes of routine A → one row, which is what keeps
+R-PAIRS' non-equivalent pairs byte-identical) and the two collision shapes:
 `GetPurchaseHeaderPageID` (two anchors → the row at line 353) and `GetSalesHeaderPageID`
 (two rows at one anchor → the first). The alias is a known wrong answer; correcting it to
 `node_of`-based selection is 11b's (11A-3, the 11b discovery of 10A-3).
@@ -443,10 +443,10 @@ line, row anchor col)`. The left side is the program's own declaration, captured
 independently of any row at assembly (R1-03); the right side is the row as it is at join
 time. So moving a row's anchor still fails the check
 (`caller_anchor_disagreement_is_caller_mismatch`, `program_calls.rs:2298-2315`, stays as it
-is), and the answer equals today's on every site, including the 5 `caller_mismatch` sites of
+is), and the answer equals today's on every site, including the `caller_mismatch` sites of
 R-RESIDUAL. One `HashMap` lookup and a tuple compare per pair; no surface lookup, no `format!`.
 
-The caller check costs 24 ms on cross-app CDO today (P3), so this is an identity change,
+The caller check costs next to nothing on cross-app CDO today (P3), so this is an identity change,
 not a speed one.
 
 ### 4.9 J5 replaced by its recorded answer
@@ -478,8 +478,8 @@ non-subscriber's `None` against its node, a non-answer and not a gap. A non-subs
 `#if` duplicate (e.g. `PageManagement.GetPurchaseHeaderPageID`'s rows) is J2's shape and
 is counted by `j2_alias_nodes` and the `caller_mismatch` residual, not here.
 `j5_compat_rows_counts_the_subscriber_gaps_only` (r4) pins the count on a fixture with both. Measured by the probe (P8, P9): the pinned baseline workspace cross-app, a few
-groups (all one node, dependency source, `PageManagement` codeunit 700); single-app
-none; r0 `ws-cross-object-chain` cross-app, one group of two symbol-only `OnRun`
+groups (all one node, dependency source, `PageManagement` codeunit 700);
+r0 `ws-cross-object-chain` cross-app, one group of two symbol-only `OnRun`
 rows of codeunit 60105.
 
 ### 4.11 What is deleted
@@ -526,14 +526,14 @@ lines. Task 2 / Task 3 is committed only after that record exists and is green.
 
 | Item | Lives | Size on CDO cross-app (P11, P15) | Charged in |
 |---|---|---|---|
-| `ClassifiedEdge.site` (`Option<ProgramSite>`, 16 B) | the program body, released at attach (Decision 35) | 16 B × ≈ 477,700 edges (46,328 workspace + 431,248 dependency body + publisher) ≈ 7.6 MB | `census.program` (`ResolvedProgram::census`), new bucket `program.edge_site` |
-| `ModelRoutine.{file, site_exprs}` | the rows, assembly → attach: only the join and the census read them, so the attach clears them (the key vectors are freed; the inline 80 B per row stays in the rows' buffer, charged by `model`) (final panel r1, FP-12) | 4 B per site + 3 vector headers + 8 B per row: a few MB | new bucket `model.site_exprs`, emitted at the attach (`census.program`) before they are cleared |
+| `ClassifiedEdge.site` (`Option<ProgramSite>`, 16 B) | the program body, released at attach (Decision 35) | 16 B per edge (workspace, dependency body and publisher edges) | `census.program` (`ResolvedProgram::census`), new bucket `program.edge_site` |
+| `ModelRoutine.{file, site_exprs}` | the rows, assembly → attach: only the join and the census read them, so the attach clears them (the key vectors are freed; the inline 80 B per row stays in the rows' buffer, charged by `model`) (final panel r1, FP-12) | 4 B per site + 3 vector headers + 8 B per row | new bucket `model.site_exprs`, emitted at the attach (`census.program`) before they are cleared |
 | `FileTable` | the `ProgramContext` | one entry per parsed file (`AppRef` + `String` path + map slot, ≈ 100-150 B); the file count was not read at spec time | `census.program`, new bucket `program.file_table` |
-| `RowNodes` | build-local (assembly → attach) | `node_of` and `j5_node`, one entry per row; `decl_anchor` (callers of read edges only) and `j2_row` (matched nodes only, ≈ one per row; the extra entries are the cross-node aliases); ≈ 11 MB in all | `census.program`, bucket `program.row_nodes`, marked at attach |
+| `RowNodes` | build-local (assembly → attach) | `node_of` and `j5_node`, one entry per row; `decl_anchor` (callers of read edges only) and `j2_row` (matched nodes only, ≈ one per row; the extra entries are the cross-node aliases) | `census.program`, bucket `program.row_nodes`, marked at attach |
 | deleted: the join's `String`-keyed maps (`SiteLinks`, `program`, `consumed`, `l3_*`) | transient inside the join | not measured (P3 has no byte census) | — |
 
-Expected net growth at the process peak (set in attach, epic §5.12): ≈ 12-20 MB up, minus the
-deleted maps. B2's 3 % band (96.7 MB cross-app) is about 5-8 × that, so B2 can only catch a
+Expected net growth at the process peak (set in attach, epic §5.12): under 1 % up, minus the
+deleted maps. B2's 3 % band is about 5-8 × that, so B2 can only catch a
 gross mistake; the census (§8 part 1) is the real check and is reported per bucket (§10 F8).
 The census command: `ALSEM_RETAINED_CENSUS=1 alsem analyze <ws> --format sarif`, one run per
 side and universe.
@@ -559,15 +559,14 @@ both conversions on the SAME pristine model and returns three separate compariso
    consumed by its own arm's call site (no counter), a non-firing operation edge becomes an
    `operation_site`, a firing one an `implicit_trigger_matched`. Expected, derived from P15
    (not measured in key mode; the probe's key mode recomputed pairs, not the census):
-   - single-app CDO and every r0 / `tests/fixtures` dir: every counter equal (0 duplicates
-     either side, P2, P15);
-   - cross-app CDO: `duplicate_program_span` 24 → 0, `duplicate_l3_span` 23 → 0,
-     `operation_site` +1, every other counter equal. The 24 span duplicates are the 23
+   - single-app CDO and every r0 / `tests/fixtures` dir: every counter equal
+     (P2, P15);
+   - the baseline cross-app: `duplicate_program_span` → 0, `duplicate_l3_span` → 0,
+     `operation_site` up by the recorded number, every other counter equal. The program span duplicates are the
      call edges of R-PAIRS' second arms (consumed by their own sites on the key side; the
-     23 model call-site span duplicates are those same sites) plus one operation edge, the
-     non-firing record op at `F1` 68:11 of `AcquireTokenFromCache`'s
-     second arm (P6 listed it; P15 found 0 differing accepted op pairs, so it does not fire),
-     which the key side counts as an `operation_site`.
+     model call-site span duplicates are those same sites) plus the operation edges of
+     non-firing record ops in such arms (P6 lists them),
+     which the key side counts as `operation_site`.
    T1 asserts these deltas exactly at Task 1; any other delta is F2.
 
 Tests:
@@ -576,9 +575,9 @@ Tests:
   differences on these dirs).
 - `key_join_equals_span_join_on_cdo` (`cdo_ws_or_enforce`, both universes): single-app
   identical; cross-app: the set of differing accepted pairs EQUALS R-PAIRS (§3.5) as a set of
-  `(row id, site id, unit, start)`; the two non-equivalent pairs carry the hand-stated target
-  nodes of §3.5 (`acquiretokenfromcache`/5, `sig_fp` 9686704692977790200 by span,
-  8102086367325882817 by key); conversion identical; census as point 3.
+  `(row id, site id, unit, start)`; the non-equivalent pairs carry the hand-stated target
+  nodes of §3.5 (routine A's two nodes, one by span,
+  the other by key); conversion identical; census as point 3.
 Break: swap the first two call sites' `site_exprs` entries of one fixture row → pairs differ
 → fails. Revert → green.
 
@@ -589,8 +588,8 @@ Break: swap the first two call sites' `site_exprs` entries of one fixture row �
   `adapter_cross_app_losses_on_cdo`, through a new entry
   `adapter_census_for_workspace_cross_app(ws)` that shares
   `assemble_and_resolve_cross_app_program`'s code (a helper both call, not a copy), so the
-  test pins the use. The CDO gate asserts `losses()` equals `[("caller_mismatch", 5),
-  ("shape_mismatch", 18), ("adapter_l3_fallback_sites", 23)]` AND the census's `unmatched`
+  test pins the use. The gate asserts `losses()` equals the recorded number of `caller_mismatch`,
+  `shape_mismatch` and `adapter_l3_fallback_sites` AND the census's `unmatched`
   set equals R-RESIDUAL exactly (`(reason, unit, start, end)`; set equality, so a new loss
   replacing a fixed one fails).
 - New `--lib`, dependency fixture (`program_calls_adapter_tests.rs`, a source-bearing
@@ -717,7 +716,7 @@ passing silently. The real `#if` precedent is `r4_cross_app_program.rs`'s
   declared in `#if A` / `#else` arms at two lines, same signature. Asserts: one node, two
   rows; `j2_row` = the second arm's row; the first arm's sites `caller_mismatch` (today's
   answer, R-RESIDUAL's shape).
-- **T7b one anchor, two nodes** (the `AcquireTokenFromCache` shape): a split header whose arms
+- **T7b one anchor, two nodes** (routine A's shape, §3.5): a split header whose arms
   differ in a parameter type, so the two decls have different `sig_fp`. Asserts: two nodes,
   two rows at one anchor; `j2_row` of BOTH nodes = the first row (the recorded alias).
 - **T7c one anchor, one node, two rows** (the `GetSalesHeaderPageID` twins): asserts
@@ -788,13 +787,13 @@ Changed by assertion only: A8 (§5.10).
 
 **I6 for every bound.**
 
-| Bound | Timer | Median at this base | Band at this base | ≥ 2 × band | Re-checked |
-|---|---|--:|--:|---|---|
-| B1 (A10.8) | `b3.adapter.join` (P4); bound read on `b3.adapter` | 8,108.9 ms (`b3.adapter` 8,334.6) | 571.8 (591.9) | yes, 14.2×; margin 6,945.2 ≥ 1,183.8 | the final bench's parent runs; void blocks |
-| B3 (A10.8, net) | `b3.adapter.join` against `analyze.total` | 8,108.9 ms (`analyze.total` 26,140.4) | 571.8 (1,792.9) | margin 5,744.2 ≥ 3,585.8 | same |
-| — single-app join (reported, 10A-4) | same | 80.7 ms (151.8) | 2.4 (8.6) | yes, 33.6× | reported only |
-| B2 (A10.9) process peak | kernel peak RSS (P5) | 3,222.6 MB cross-app, 704.8 MB single-app | 3 % of the parent median (96.7 / 21.1 MB; observed max − min 31.0 / 15.6) | n/a | same |
-| — `b3.adapter.by_decl` (11a, reported) | span | 9.6 ms / 0.8 ms | 0.6 / 0.1 | — | non-speed (Decision 58) |
+| Bound | Timer | Band at this base (its median = 1) | ≥ 2 × band | Re-checked |
+|---|---|--:|---|---|
+| B1 (A10.8) | `b3.adapter.join` (P4); bound read on `b3.adapter` | 0.07 (`b3.adapter` 0.07) | yes, 14.2×; the margin too | the final bench's parent runs; void blocks |
+| B3 (A10.8, net) | `b3.adapter.join` against `analyze.total` | 0.07 (`analyze.total` 0.07) | yes, the margin | same |
+| — single-app join (reported, 10A-4) | same | 0.03 (0.06) | yes, 33.6× | reported only |
+| B2 (A10.9) process peak | kernel peak RSS (P5) | bound: 3 % of the parent median (observed max − min: 1 % cross-app, 2 % single-app) | n/a | same |
+| — `b3.adapter.by_decl` (11a, reported) | span | not needed: under 1 % of `b3.adapter` | — | non-speed (Decision 58) |
 
 Invariants touched: I1 (no build counter moves), I2, I6, I7 (§4.3, §4.6), I9 (§5), I10.
 I3, I4, I5, I8, I11 untouched.
@@ -802,8 +801,8 @@ I3, I4, I5, I8, I11 untouched.
 ## 7. False-positive and failure shapes
 
 - **Silent mis-pair by key.** Two sites with one key on one side. Guard: both duplicate
-  counters are losses (T4); 0 duplicate program keys and 0 duplicate model keys per category
-  measured on CDO (P6, P15); the span assertion catches an accepted pair whose spans differ
+  counters are losses (T4), checked per category for program and model keys
+  (P6, P15); the span assertion catches an accepted pair whose spans differ
   (T5, debug).
 - **Two apps, one path** (a `FileTable` keyed without the app): T4b.
 - **The key join pairs differently from the span join beyond R-PAIRS**: T1 fails closed (set
@@ -836,8 +835,8 @@ instruction for this claim was psutil RSS sampling (`read_rss` is a stub off Win
 20 ms (`scripts/bench_ab.py`), so a peak shorter than the interval is missed.
 `/work/bench/160-10-11a/maxrss.py` reads `getrusage(RUSAGE_CHILDREN).ru_maxrss` after the
 child exits: the child's `VmHWM`, the same quantity (peak resident set) tracked by the kernel
-on every page fault, with no sampling gap. At the median the two agreed within 3 MB on the
-probe runs (P5: cross-app 3,219.9 psutil vs 3,222.6 MB `VmHWM`; single-app 707.4 vs 704.8); B2 binds the `VmHWM` reading, and the psutil one is reported beside it.
+on every page fault, with no sampling gap. At the median the two agreed within 1 % on the
+probe runs (P5, cross-app and single-app); B2 binds the `VmHWM` reading, and the psutil one is reported beside it.
 
 - **Part 1 (identity; 10 and 11a).** Build both sides from clean trees. Histogram SHA equal.
   SARIF `cmp` at `--scope primary` and `--scope all`, cross-app and `--single-app`. The
@@ -863,13 +862,13 @@ probe runs (P5: cross-app 3,219.9 psutil vs 3,222.6 MB `VmHWM`; single-app 707.4
 `P` / `H` = the parent's / head's median, `B` = the parent's band (max − min), `a` =
 `b3.adapter`, `j` = `b3.adapter.join`, `t` = `analyze.total`, `m` = kernel peak. The
 single-app join is read and reported with B1's formula, not bound: its expected saving
-(≈ 70-75 ms) sits within a few ms of its bound (69.7 ms), so it would measure the noise of a
-3.8 s command, not the step (10A-4).
+sits very close to its bound, so it would measure the noise of the
+whole command, not the step (10A-4).
 
 Expected (P3/P4, not a claim): the head's key join costs about what the probe's `program` +
-`model` sub-spans cost without their `String` keys, a few hundred ms at most; `Pa − Ha` ≈
-7.8-8.0 s against B1's ≈ 6.9 s; `Pt − Ht` about the same minus the preparation work (tens of
-ms) against B3's ≈ 5.7 s.
+`model` sub-spans cost without their `String` keys, a small part of the parent's join;
+`Pa − Ha` clearly above B1's limit; `Pt − Ht` about the same minus the (small) preparation
+work, clearly above B3's.
 
 **A void bound (pre-stated, binding; 7b §8).** A void bound never passes. If either void
 check is void, re-run Part 2 once (fresh 5 rounds per side, same exclusive slot) and read
@@ -888,13 +887,13 @@ Numbers go to `docs/measurements/2026-10-22-issue-160-steps10-11a.md`.
 - **10A-2: the cross-app census counts program sites of callers the model holds** (§4.5).
   Without it, "`losses() == []` cross-app" is false by construction (every
   non-demanded edge counts as a loss, P1).
-- **10A-3: the cross-app CDO loss gate asserts R-RESIDUAL (§3.5), not `[]`.** 18
-  `shape_mismatch` (XmlPort table-element record ops the body walk misses) and 5
-  `caller_mismatch` (the collision group's first `#if` arm), with their 23
+- **10A-3: the cross-app loss gate on the baseline asserts R-RESIDUAL (§3.5), not `[]`.** A few
+  `shape_mismatch` (XmlPort table-element record ops the body walk misses) and a few
+  `caller_mismatch` (the collision group's first `#if` arm), with their
   `adapter_l3_fallback_sites`. Fixing either moves output, so neither is in this byte-neutral
   claim. Discoveries filed with this claim: (1) "body walk: XmlPort table elements are record
-  receivers (18 Base Application sites on CDO)"; (2) "11b: J2's cross-node alias, J5's two
-  mapping gaps and the collision group's 5 `NoProgramSite` sites" (the compatibility
+  receivers (Base Application sites)"; (2) "11b: J2's cross-node alias, J5's two
+  mapping gaps and the collision group's `NoProgramSite` sites" (the compatibility
   answers of §4.7-§4.9, with `RowNodes.node_of` as the correction's input). Cross-app r0 and
   the dependency fixture stay `[]`.
 - **10A-4: the speed bound is B1 on `b3.adapter` plus B3 on `analyze.total`, both
@@ -910,7 +909,7 @@ Numbers go to `docs/measurements/2026-10-22-issue-160-steps10-11a.md`.
   of a phase peak. The post-attach peak is reported "not measured", and the epic's row-10
   "both peaks" is met for the process peak only until #204 lands.
 - **10A-5: "byte-identical" for step 10 is read on the converted model, not on the accepted
-  pairs.** At the 23 R-PAIRS sites the key join accepts a different program edge than the
+  pairs.** At the R-PAIRS sites the key join accepts a different program edge than the
   span join (each `#if` arm's own); the converted calls are identical (P15), and T1 asserts
   both facts. No output allowance is needed.
 - **11A-1: steps 10 and 11a in one claim** — taken by the epic (Decision 57); listed for
@@ -920,7 +919,7 @@ Numbers go to `docs/measurements/2026-10-22-issue-160-steps10-11a.md`.
   11a. 11b adds a field if a reader needs one.
 - **11A-3: "J2, J5 deleted" means their per-use derivations are deleted; their answers are
   recorded at assembly (`j2_row`, `j5_node`), wrong answers included.** The epic row says
-  11a is output-neutral; P15 shows J2's cross-node alias is what keeps R-PAIRS' two
+  11a is output-neutral; P15 shows J2's cross-node alias is what keeps R-PAIRS'
   non-equivalent pairs identical, and J5's gaps decide which `#if` row emits event edges. So
   11a keeps today's answers as named compatibility targets beside the true `node_of`, and the
   corrections are 11b's (10A-3 discovery 2).
@@ -945,13 +944,13 @@ nothing switched), with the reason in the ledger.
 | F6 | T8 finds `j5_node` / the event graph ≠ J5's | Same rule as F5 for J5's two maps (the physical rows; the surface's spans in graph-routine order), including `None`; not closed → stop at Task 1 |
 | F7 | The cross-app residual on CDO is not exactly R-RESIDUAL at Task 2 | T2 fails by design. Triage: a key-join or filter defect → fix, re-run T1 and T2; the set is never updated to admit a new identity in this claim. Not closed in one attempt → stop at Task 1 |
 | F8 | Part 1's census: a bucket of §4.13 exceeds its estimate by more than 50 %, or B2 misses | Name the bucket. Store `u32` indices into `graph.routines` instead of `RoutineNodeId` clones in `RowNodes`, and pack `fires` into `FileIx`'s top bit (`ProgramSite` 8 bytes, `Option` 12); re-run Part 1 and Part 2 once. B2 still missed → B2 FAILS (F10's rule) |
-| F9 | B1 or B3 void twice (§8) | A10.8 **FAILS**: the claim stops at blocked; nothing merges. The ledger records both runs' readings. No re-labelling after the fact: the epic row's "else a non-speed step" was a feasibility test on the step-0 median, and it was met (8,108.9 ≥ 2 × 571.8) |
+| F9 | B1 or B3 void twice (§8) | A10.8 **FAILS**: the claim stops at blocked; nothing merges. The ledger records both runs' readings. No re-labelling after the fact: the epic row's "else a non-speed step" was a feasibility test on the step-0 median, and it was met (14.2 × band) |
 | F10 | B1, B3 or B2 met-not-void but MISSED | Name the miss with `trace_summary.py`: if the head's `b3.adapter.join` is not ≈ 0, profile it with sub-spans (the probe patch's `b3.join.*` shape); for B3 find the grown span; for B2 the grown census bucket. ONE fix, then re-run Part 2 once. Still missed → the bound FAILS: the claim stops at blocked, nothing merges (7b §8's rule: there is no second design attempt within the claim) |
 | F11 | The panel rejects one claim for 10 + 11a | Not applicable: Decision 57 is the epic's |
 
 ## 11. Risks and open questions
 
-1. **The compatibility answers keep known wrong pairings** (J2's alias, J5's gaps, the 5
+1. **The compatibility answers keep known wrong pairings** (J2's alias, J5's gaps, the
    `caller_mismatch` sites). That is the price of a byte-neutral 11a; 11b's discovery carries
    the count (`j2_alias_nodes`, `j5_compat_rows`, §4.10).
 2. **Does demand equal the model's population for every dependency file?** The filter uses
