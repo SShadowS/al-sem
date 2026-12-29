@@ -5,7 +5,7 @@
 //! Base Application: 7211 methods so, one `"Parameters": []`). Ingestion read
 //! the missing key as an unknown arity, which matches no call: every 0-argument
 //! call to the platform's `System` package was an `arityMismatch` unknown
-//! (Continia DO: 38 in System and Base Application, among them
+//! (in System and Base Application code, among them
 //! `AgentUtilities.BlockPageFromBeingOpenedByAgent()` and
 //! `IndexManagement.GetSupportedOptimizedTextSearchLanguages().Get(..)`, whose
 //! `.Get` was a `compoundReceiver` unknown behind it).

@@ -3,13 +3,12 @@
 //! can run.
 //!
 //! Under rule B a witness ends where it enters dependency code, and the group
-//! only lists the tables reached: Continia DO's `writes-table:CDO E-Mail Log`
-//! was `yes` through `Base Application.CalcInvDiscForHeader` with no path to
-//! check. The path comes from the guarded search G33 runs, so a branch it
-//! proves dead is never shown: here the shortest route to the `Dep Log` write
-//! goes through a `case RecRef.Number` branch for another table (a `Dep Line`
-//! delete trigger hands its own `Rec`), and the path shown is the longer live
-//! one.
+//! only lists the tables reached: a `writes-table` answer was `yes` through a
+//! dependency function with no path to check. The path comes from the guarded
+//! search G33 runs, so a branch it proves dead is never shown: here the
+//! shortest route to the `Dep Log` write goes through a `case RecRef.Number`
+//! branch for another table (a `Dep Line` delete trigger hands its own `Rec`),
+//! and the path shown is the longer live one.
 
 use std::process::Command;
 

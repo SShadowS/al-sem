@@ -1,6 +1,6 @@
 //! ENG-179: d11 and d21 ask ONE question (`detectors::record_loaded`): does this record need a
 //! load of its own here? d21 used to lack d11's caller-owned `Rec` (#299), and read `CalcSums`
-//! as a read of the current record; on CDO its default-scope findings were mostly those.
+//! as a read of the current record; both gave false findings in real code.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -236,7 +236,7 @@ codeunit 50523 "R Mgt"
     end;
 
     // Silent: handing the global to a call (here by value) is no evidence the routine unloaded it;
-    // another routine loads it (CDO's Base App `FinChrgMemoIssue.OnRun` shape).
+    // another routine loads it (Base App's `FinChrgMemoIssue.OnRun` shape).
     procedure GlobalHandedThenRead()
     begin
         Inspect(Loaded);

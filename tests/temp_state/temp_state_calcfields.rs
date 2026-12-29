@@ -62,36 +62,36 @@ const FLOWFIELD_NOTE: &str = "temporary record, but FlowField calculation querie
 
 // --- (a) CalcFields on a Blob field of a temp record → no finding (in-memory) -
 
-/// The CDO LoadFiles case: a TEMPORARY record, `CalcFields("File Blob")` where
-/// "File Blob" is a Blob field (field_class "Normal", is_blob_like). The Blob load
+/// A TEMPORARY record, `CalcFields("Pen Drawing")` where
+/// "Pen Drawing" is a Blob field (field_class "Normal", is_blob_like). The Blob load
 /// is in-memory.
 #[test]
 fn calcfields_blob_on_temp_gives_no_finding() {
     let src = r#"
-table 50121 "CF Files"
+table 50121 "CF Sketches"
 {
     fields
     {
         field(1; "No."; Code[20]) { }
-        field(2; "File Blob"; Blob) { }
-        field(3; "Amount"; Decimal) { FieldClass = FlowField; CalcFormula = sum("CF Ledger".Amount where("File No." = field("No."))); }
+        field(2; "Pen Drawing"; Blob) { }
+        field(3; "Amount"; Decimal) { FieldClass = FlowField; CalcFormula = sum("CF Ledger".Amount where("Sketch No." = field("No."))); }
     }
     keys { key(PK; "No.") { } }
 }
 
 table 50122 "CF Ledger"
 {
-    fields { field(1; "File No."; Code[20]) { } field(2; Amount; Decimal) { } }
-    keys { key(PK; "File No.") { } }
+    fields { field(1; "Sketch No."; Code[20]) { } field(2; Amount; Decimal) { } }
+    keys { key(PK; "Sketch No.") { } }
 }
 
 codeunit 50121 "CF D1 Blob"
 {
-    procedure LoadFiles()
-    var TempFiles: Record "CF Files" temporary; i: Integer;
+    procedure DrawSketches()
+    var TempSketches: Record "CF Sketches" temporary; i: Integer;
     begin
         for i := 1 to 10 do
-            TempFiles.CalcFields("File Blob");
+            TempSketches.CalcFields("Pen Drawing");
     end;
 }
 "#;
@@ -108,30 +108,30 @@ codeunit 50121 "CF D1 Blob"
 #[test]
 fn calcfields_flowfield_on_temp_keeps_firing() {
     let src = r#"
-table 50123 "FF Files"
+table 50123 "FF Sketches"
 {
     fields
     {
         field(1; "No."; Code[20]) { }
-        field(2; "File Blob"; Blob) { }
-        field(3; "Amount"; Decimal) { FieldClass = FlowField; CalcFormula = sum("FF Ledger".Amount where("File No." = field("No."))); }
+        field(2; "Pen Drawing"; Blob) { }
+        field(3; "Amount"; Decimal) { FieldClass = FlowField; CalcFormula = sum("FF Ledger".Amount where("Sketch No." = field("No."))); }
     }
     keys { key(PK; "No.") { } }
 }
 
 table 50124 "FF Ledger"
 {
-    fields { field(1; "File No."; Code[20]) { } field(2; Amount; Decimal) { } }
-    keys { key(PK; "File No.") { } }
+    fields { field(1; "Sketch No."; Code[20]) { } field(2; Amount; Decimal) { } }
+    keys { key(PK; "Sketch No.") { } }
 }
 
 codeunit 50123 "FF D1 Flow"
 {
-    procedure SumFiles()
-    var TempFiles: Record "FF Files" temporary; i: Integer;
+    procedure SumSketches()
+    var TempSketches: Record "FF Sketches" temporary; i: Integer;
     begin
         for i := 1 to 10 do
-            TempFiles.CalcFields("Amount");
+            TempSketches.CalcFields("Amount");
     end;
 }
 "#;
@@ -167,23 +167,23 @@ codeunit 50123 "FF D1 Flow"
 #[test]
 fn calcfields_unresolvable_field_keeps_firing() {
     let src = r#"
-table 50125 "UR Files"
+table 50125 "UR Sketches"
 {
     fields
     {
         field(1; "No."; Code[20]) { }
-        field(2; "File Blob"; Blob) { }
+        field(2; "Pen Drawing"; Blob) { }
     }
     keys { key(PK; "No.") { } }
 }
 
 codeunit 50125 "UR D1 Unres"
 {
-    procedure LoadFiles()
-    var TempFiles: Record "UR Files" temporary; i: Integer;
+    procedure DrawSketches()
+    var TempSketches: Record "UR Sketches" temporary; i: Integer;
     begin
         for i := 1 to 10 do
-            TempFiles.CalcFields("Nonexistent Field");
+            TempSketches.CalcFields("Nonexistent Field");
     end;
 }
 "#;
@@ -208,35 +208,35 @@ codeunit 50125 "UR D1 Unres"
 
 // --- (d) mixed field args: any FlowField → keeps firing -----------------------
 
-/// `CalcFields("File Blob", "Amount")` on a temp record: "File Blob" is Normal but
+/// `CalcFields("Pen Drawing", "Amount")` on a temp record: "Pen Drawing" is Normal but
 /// "Amount" is a FlowField. ANY FlowField ⇒ keep firing.
 #[test]
 fn calcfields_mixed_args_any_flowfield_keeps_firing() {
     let src = r#"
-table 50127 "MX Files"
+table 50127 "MX Sketches"
 {
     fields
     {
         field(1; "No."; Code[20]) { }
-        field(2; "File Blob"; Blob) { }
-        field(3; "Amount"; Decimal) { FieldClass = FlowField; CalcFormula = sum("MX Ledger".Amount where("File No." = field("No."))); }
+        field(2; "Pen Drawing"; Blob) { }
+        field(3; "Amount"; Decimal) { FieldClass = FlowField; CalcFormula = sum("MX Ledger".Amount where("Sketch No." = field("No."))); }
     }
     keys { key(PK; "No.") { } }
 }
 
 table 50128 "MX Ledger"
 {
-    fields { field(1; "File No."; Code[20]) { } field(2; Amount; Decimal) { } }
-    keys { key(PK; "File No.") { } }
+    fields { field(1; "Sketch No."; Code[20]) { } field(2; Amount; Decimal) { } }
+    keys { key(PK; "Sketch No.") { } }
 }
 
 codeunit 50127 "MX D1 Mixed"
 {
-    procedure LoadFiles()
-    var TempFiles: Record "MX Files" temporary; i: Integer;
+    procedure DrawSketches()
+    var TempSketches: Record "MX Sketches" temporary; i: Integer;
     begin
         for i := 1 to 10 do
-            TempFiles.CalcFields("File Blob", "Amount");
+            TempSketches.CalcFields("Pen Drawing", "Amount");
     end;
 }
 "#;
@@ -266,7 +266,7 @@ codeunit 50127 "MX D1 Mixed"
 #[test]
 fn non_calcfields_temp_op_gives_no_finding() {
     let src = r#"
-table 50129 "NC Files"
+table 50129 "NC Sketches"
 {
     fields { field(1; "No."; Code[20]) { } }
     keys { key(PK; "No.") { } }
@@ -275,10 +275,10 @@ table 50129 "NC Files"
 codeunit 50129 "NC D1 NonCalc"
 {
     procedure Purge()
-    var TempFiles: Record "NC Files" temporary; i: Integer;
+    var TempSketches: Record "NC Sketches" temporary; i: Integer;
     begin
         for i := 1 to 10 do
-            TempFiles.DeleteAll();
+            TempSketches.DeleteAll();
     end;
 }
 "#;
@@ -294,23 +294,23 @@ codeunit 50129 "NC D1 NonCalc"
 fn temporary_record_skip_excludes_gated_flowfield_calcfields() {
     // Blob CalcFields on a temp record → no finding → counted.
     let blob_src = r#"
-table 50131 "ST Blob Files"
+table 50131 "ST Blob Sketches"
 {
     fields
     {
         field(1; "No."; Code[20]) { }
-        field(2; "File Blob"; Blob) { }
+        field(2; "Pen Drawing"; Blob) { }
     }
     keys { key(PK; "No.") { } }
 }
 
 codeunit 50131 "ST D1 Blob"
 {
-    procedure LoadFiles()
-    var TempFiles: Record "ST Blob Files" temporary; i: Integer;
+    procedure DrawSketches()
+    var TempSketches: Record "ST Blob Sketches" temporary; i: Integer;
     begin
         for i := 1 to 10 do
-            TempFiles.CalcFields("File Blob");
+            TempSketches.CalcFields("Pen Drawing");
     end;
 }
 "#;
@@ -319,29 +319,29 @@ codeunit 50131 "ST D1 Blob"
 
     // FlowField CalcFields on a temp record → GATED (fires) → NOT counted.
     let flow_src = r#"
-table 50133 "ST Flow Files"
+table 50133 "ST Flow Sketches"
 {
     fields
     {
         field(1; "No."; Code[20]) { }
-        field(3; "Amount"; Decimal) { FieldClass = FlowField; CalcFormula = sum("ST Flow Ledger".Amount where("File No." = field("No."))); }
+        field(3; "Amount"; Decimal) { FieldClass = FlowField; CalcFormula = sum("ST Flow Ledger".Amount where("Sketch No." = field("No."))); }
     }
     keys { key(PK; "No.") { } }
 }
 
 table 50134 "ST Flow Ledger"
 {
-    fields { field(1; "File No."; Code[20]) { } field(2; Amount; Decimal) { } }
-    keys { key(PK; "File No.") { } }
+    fields { field(1; "Sketch No."; Code[20]) { } field(2; Amount; Decimal) { } }
+    keys { key(PK; "Sketch No.") { } }
 }
 
 codeunit 50133 "ST D1 Flow"
 {
-    procedure SumFiles()
-    var TempFiles: Record "ST Flow Files" temporary; i: Integer;
+    procedure SumSketches()
+    var TempSketches: Record "ST Flow Sketches" temporary; i: Integer;
     begin
         for i := 1 to 10 do
-            TempFiles.CalcFields("Amount");
+            TempSketches.CalcFields("Amount");
     end;
 }
 "#;
@@ -351,10 +351,10 @@ codeunit 50133 "ST D1 Flow"
 
 // --- (g) merge: FlowFieldGated path + physical path on the same op ------------
 
-/// A helper `H(var Files)` does `Files.CalcFields("Amount")` (PD temp_state, "Amount"
-/// is a FlowField). Caller A loops calling `H(TempFiles)` (a TEMPORARY local) → that
+/// A helper `H(var Sketches)` does `Sketches.CalcFields("Amount")` (PD temp_state, "Amount"
+/// is a FlowField). Caller A loops calling `H(TempSketches)` (a TEMPORARY local) → that
 /// path resolves Temporary, gate trips → `FlowFieldGated` (fires). Caller B loops
-/// calling `H(PhysFiles)` (a PHYSICAL local) → that path resolves `Physical` (fires).
+/// calling `H(PhysSketches)` (a PHYSICAL local) → that path resolves `Physical` (fires).
 /// Both share the SAME terminal op so `merge_by_terminal` collapses them to ONE
 /// finding.
 ///
@@ -368,41 +368,41 @@ codeunit 50133 "ST D1 Flow"
 #[test]
 fn merge_flowfield_gated_with_physical_preserves_flowfield_note() {
     let src = r#"
-table 50135 "MF Files"
+table 50135 "MF Sketches"
 {
     fields
     {
         field(1; "No."; Code[20]) { }
-        field(3; "Amount"; Decimal) { FieldClass = FlowField; CalcFormula = sum("MF Ledger".Amount where("File No." = field("No."))); }
+        field(3; "Amount"; Decimal) { FieldClass = FlowField; CalcFormula = sum("MF Ledger".Amount where("Sketch No." = field("No."))); }
     }
     keys { key(PK; "No.") { } }
 }
 
 table 50136 "MF Ledger"
 {
-    fields { field(1; "File No."; Code[20]) { } field(2; Amount; Decimal) { } }
-    keys { key(PK; "File No.") { } }
+    fields { field(1; "Sketch No."; Code[20]) { } field(2; Amount; Decimal) { } }
+    keys { key(PK; "Sketch No.") { } }
 }
 
 codeunit 50135 "MF D1 Merge"
 {
-    procedure CalcHelper(var Files: Record "MF Files")
+    procedure CalcHelper(var Sketches: Record "MF Sketches")
     begin
-        Files.CalcFields("Amount");
+        Sketches.CalcFields("Amount");
     end;
 
     procedure CallerTemp()
-    var TempFiles: Record "MF Files" temporary; i: Integer;
+    var TempSketches: Record "MF Sketches" temporary; i: Integer;
     begin
         for i := 1 to 10 do
-            CalcHelper(TempFiles);
+            CalcHelper(TempSketches);
     end;
 
     procedure CallerPhysical()
-    var PhysFiles: Record "MF Files"; i: Integer;
+    var PhysSketches: Record "MF Sketches"; i: Integer;
     begin
         for i := 1 to 10 do
-            CalcHelper(PhysFiles);
+            CalcHelper(PhysSketches);
     end;
 }
 "#;

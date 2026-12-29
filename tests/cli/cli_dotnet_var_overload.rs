@@ -6,7 +6,7 @@
 //! passes a `DotNet XmlElement`. Every DotNet type canonicalizes to `dotnet`,
 //! and the `var` exact-text rule called `XmlElement` against `XmlNode`
 //! incompatible, so both candidates were out and the call stayed
-//! `ambiguousResolved` (Continia DO: 7 such dependency sites). A `var` DotNet
+//! `ambiguousResolved`. A `var` DotNet
 //! parameter takes a derived class, so two aliases are undecided; the native
 //! `XmlNode` one never takes a DotNet value.
 //!

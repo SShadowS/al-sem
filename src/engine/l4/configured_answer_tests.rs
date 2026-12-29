@@ -391,31 +391,31 @@ fn a_write_only_through_an_arm_is_never_no() {
     assert_conditional(&v, "writes-table");
 }
 
-/// Buttons that hand a document to `Handle`, which queues it or calls the dispatcher.
+/// Buttons that hand a parcel to `Route`, which puts it on hold or calls the dispatcher.
 const BUTTONS: &str = "codeunit 52893 \"CF Buttons\"
 {
-    procedure QueueNow()
+    procedure HoldNow()
     begin
-        Handle(true);
+        Route(true);
     end;
 
-    procedure QueueOn()
+    procedure HoldOn()
     begin
         PassOn(true);
     end;
 
-    procedure SendNow()
+    procedure ReleaseNow()
     begin
         PassOn(false);
     end;
 
     procedure Asked()
     var
-        UseQueue: Boolean;
+        OnHold: Boolean;
     begin
-        UseQueue := true;
-        Ask(UseQueue);
-        Handle(UseQueue);
+        OnHold := true;
+        Ask(OnHold);
+        Route(OnHold);
     end;
 
     procedure SetAgain()
@@ -423,15 +423,15 @@ const BUTTONS: &str = "codeunit 52893 \"CF Buttons\"
         Overrule(true);
     end;
 
-    local procedure Overrule(UseQueue: Boolean)
+    local procedure Overrule(OnHold: Boolean)
     begin
-        UseQueue := false;
-        Handle(UseQueue);
+        OnHold := false;
+        Route(OnHold);
     end;
 
-    local procedure Ask(var UseQueue: Boolean)
+    local procedure Ask(var OnHold: Boolean)
     begin
-        UseQueue := false;
+        OnHold := false;
     end;
 
     procedure EachOne()
@@ -441,10 +441,10 @@ const BUTTONS: &str = "codeunit 52893 \"CF Buttons\"
         InEach(true, Flags);
     end;
 
-    local procedure InEach(UseQueue: Boolean; Flags: List of [Boolean])
+    local procedure InEach(OnHold: Boolean; Flags: List of [Boolean])
     begin
-        foreach UseQueue in Flags do
-            Handle(UseQueue);
+        foreach OnHold in Flags do
+            Route(OnHold);
     end;
 
     procedure Counted()
@@ -452,10 +452,10 @@ const BUTTONS: &str = "codeunit 52893 \"CF Buttons\"
         InFor(true);
     end;
 
-    local procedure InFor(UseQueue: Boolean)
+    local procedure InFor(OnHold: Boolean)
     begin
-        for UseQueue := false to true do
-            Handle(UseQueue);
+        for OnHold := false to true do
+            Route(OnHold);
     end;
 
     procedure Evaluated()
@@ -463,10 +463,10 @@ const BUTTONS: &str = "codeunit 52893 \"CF Buttons\"
         ByEvaluate(true);
     end;
 
-    local procedure ByEvaluate(UseQueue: Boolean)
+    local procedure ByEvaluate(OnHold: Boolean)
     begin
-        if Evaluate(UseQueue, 'false') then
-            Handle(UseQueue);
+        if Evaluate(OnHold, 'false') then
+            Route(OnHold);
     end;
 
     procedure Cleared()
@@ -474,10 +474,10 @@ const BUTTONS: &str = "codeunit 52893 \"CF Buttons\"
         ByClear(true);
     end;
 
-    local procedure ByClear(UseQueue: Boolean)
+    local procedure ByClear(OnHold: Boolean)
     begin
-        Clear(UseQueue);
-        Handle(UseQueue);
+        Clear(OnHold);
+        Route(OnHold);
     end;
 
     procedure Listed()
@@ -487,10 +487,10 @@ const BUTTONS: &str = "codeunit 52893 \"CF Buttons\"
         FromList(true, Flags);
     end;
 
-    local procedure FromList(UseQueue: Boolean; Flags: List of [Boolean])
+    local procedure FromList(OnHold: Boolean; Flags: List of [Boolean])
     begin
-        if Flags.Get(1, UseQueue) then
-            Handle(UseQueue);
+        if Flags.Get(1, OnHold) then
+            Route(OnHold);
     end;
 
     procedure Looked()
@@ -500,10 +500,10 @@ const BUTTONS: &str = "codeunit 52893 \"CF Buttons\"
         FromDictionary(true, Flags);
     end;
 
-    local procedure FromDictionary(UseQueue: Boolean; Flags: Dictionary of [Integer, Boolean])
+    local procedure FromDictionary(OnHold: Boolean; Flags: Dictionary of [Integer, Boolean])
     begin
-        if Flags.Get(1, UseQueue) then
-            Handle(UseQueue);
+        if Flags.Get(1, OnHold) then
+            Route(OnHold);
     end;
 
     procedure Streamed()
@@ -513,10 +513,10 @@ const BUTTONS: &str = "codeunit 52893 \"CF Buttons\"
         FromStream(true, S);
     end;
 
-    local procedure FromStream(UseQueue: Boolean; S: InStream)
+    local procedure FromStream(OnHold: Boolean; S: InStream)
     begin
-        S.Read(UseQueue);
-        Handle(UseQueue);
+        S.Read(OnHold);
+        Route(OnHold);
     end;
 
     procedure EachWrites()
@@ -551,18 +551,18 @@ const BUTTONS: &str = "codeunit 52893 \"CF Buttons\"
             Log.Insert();
     end;
 
-    local procedure PassOn(UseQueue: Boolean)
+    local procedure PassOn(OnHold: Boolean)
     begin
-        Handle(UseQueue);
+        Route(OnHold);
     end;
 
-    local procedure Handle(UseQueue: Boolean)
+    local procedure Route(OnHold: Boolean)
     var
         Handling: Codeunit \"Workflow Response Handling\";
         StepInstance: Record \"Workflow Step Instance\";
         V: Variant;
     begin
-        if UseQueue then
+        if OnHold then
             Clear(V)
         else
             Handling.ExecuteResponse(V, StepInstance, V);
@@ -575,24 +575,24 @@ pub(super) fn buttons_ws() -> tempfile::TempDir {
     ws_with(&[("ws/src/Callers.al", "codeunit 52808 \"CF Outer\"", BUTTONS)])
 }
 
-/// A button that only queues never runs the workflow: its literal `true` closes the branch that
-/// calls the dispatcher, also through a routine that passes the value on, so no conditional row
-/// blocks its `no`. Its twin that sends directly has one, and so has every caller whose value is
+/// A button that only puts on hold never runs the workflow: its literal `true` closes the branch
+/// that calls the dispatcher, also through a routine that passes the value on, so no conditional row
+/// blocks its `no`. Its twin that releases has one, and so has every caller whose value is
 /// not known: one a helper sets by `var`, and a parameter the routine sets itself.
 ///
-/// Breaks: the walk to the dispatcher without its guards -> `QueueNow` is `unknown`; closing on
+/// Breaks: the walk to the dispatcher without its guards -> `HoldNow` is `unknown`; closing on
 /// a value not known (`param_guard::across_edge`) -> `Asked` is `no`.
 #[test]
-fn a_button_that_only_queues_has_no_conditional_row() {
+fn a_button_that_only_holds_has_no_conditional_row() {
     let t = buttons_ws();
     let w = t.path().join("ws");
     let ask = |r: &str| prove(&w, &format!("CF Buttons.{r}"), "writes-table:CF Log", None);
-    for queues in ["QueueNow", "QueueOn"] {
-        let v = ask(queues);
-        assert_eq!(answer(&v), "no", "{queues}: {:?}", blocker_kinds(&v));
+    for holds in ["HoldNow", "HoldOn"] {
+        let v = ask(holds);
+        assert_eq!(answer(&v), "no", "{holds}: {:?}", blocker_kinds(&v));
     }
-    for sends in ["SendNow", "Asked", "SetAgain"] {
-        assert_conditional(&ask(sends), sends);
+    for releases in ["ReleaseNow", "Asked", "SetAgain"] {
+        assert_conditional(&ask(releases), releases);
     }
 }
 

@@ -786,8 +786,8 @@ fn overloads_with_one_display_are_two_targets() {
 /// `PostWith`'s own `if Flag then L.Insert()` fires, into `WriteLedger`)
 /// makes `WriteLedger`'s insert reachable beyond the crossing too, but only
 /// when `Flag` is true. The group row is the `TwoCallsOnly` group's, given
-/// `TwoCalls`' crossing and that one operation (as CDO's RunReportID group
-/// holds a workspace operation reached by re-entry).
+/// `TwoCalls`' crossing and that one operation (a group can hold a workspace
+/// operation reached by re-entry).
 struct G1 {
     _tmp: tempfile::TempDir,
     base: R3a5CrossAppBase,
@@ -1450,11 +1450,11 @@ fn a_mixed_dispatch_is_entered_only_by_its_dependency_edge() {
     );
 }
 
-/// Final CDO output review, item 2 (design §3.4.2): an own write row whose
+/// Final output review, item 2 (design §3.4.2): an own write row whose
 /// listed paths ALL cannot run under literal arguments, while the write
 /// stays live, gets its witness from the root's guarded search, ending at
-/// the row's own operation (CDO: IssueReminder's `CDO Queue Entry` Insert
-/// printed its anchor with no `path:` and no reason). Precondition
+/// the row's own operation (before, such a row printed its anchor with no
+/// `path:` and no reason). Precondition
 /// hand-stated: `TwoCalls`' own `Dep Ledger` insert (in `WriteLedger`)
 /// gets, in place of its one listed path, a path through `PostWith(false)`
 /// to PostWith's `if Flag then L.Insert()`, which cannot run.
@@ -1588,11 +1588,11 @@ fn an_own_row_whose_listed_paths_cannot_run_gets_a_searched_witness() {
     );
 }
 
-/// W2-0b's census (design §11.4): how many crossings of each site kind the
-/// CDO baseline has, and how many group rows of IssueReminder (IR) and
-/// RunReportID (RR) sit on an `ev:` crossing. Decides whether event crossings
-/// are in W2-0b's scope. CDO-gated (`CDO_WS`); prints the counts and pins
-/// them.
+/// W2-0b's census (design §11.4): how many crossings of each site kind a
+/// large workspace has, and how many group rows of two entry routines (IR and
+/// RR in the output) sit on an `ev:` crossing. Which kinds exist decides
+/// whether event crossings are in W2-0b's scope. Gated on `CDO_WS`; prints the
+/// counts and pins that no crossing is an event's.
 #[test]
 fn cdo_crossing_census() {
     let Some(ws) = crate::cdo::cdo_ws_or_enforce() else {
@@ -1640,10 +1640,10 @@ fn cdo_crossing_census() {
             .count();
         rows.push((groups, ev));
     }
-    // Measured 2026-11-04: 813 call-site and 15 operation crossings, no event
-    // crossing; IR 108 and RR 91 group rows, none on an `ev:` crossing. So
-    // W2-0b treats event crossings uniformly and fixtures them only by hand.
-    assert_eq!(by_kind.get("event"), None, "no event crossing on CDO");
+    // Measured 2026-11-04: call-site and operation crossings only, and no
+    // group row on an `ev:` crossing. So W2-0b treats event crossings
+    // uniformly and fixtures them only by hand.
+    assert_eq!(by_kind.get("event"), None, "no event crossing");
     assert!(rows.iter().all(|&(_, ev)| ev == 0), "{rows:?}");
 
     // W2-0b's suffix cache on every group resource of both roots: its

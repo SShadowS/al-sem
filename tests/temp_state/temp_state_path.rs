@@ -540,7 +540,7 @@ fn record_op(
     al_sem::program::model::workspace::ModelRecordOperation {
         id: id.to_string(),
         op: "Insert".to_string(),
-        record_variable_name: "EMailLog".to_string(),
+        record_variable_name: "BerthLog".to_string(),
         record_variable_id: None,
         table_id: None,
         temp_state: al_sem::program::model::workspace::OpTemp::new(Some(temp_state)),

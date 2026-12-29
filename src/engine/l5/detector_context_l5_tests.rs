@@ -138,7 +138,7 @@ fn parallel_direct_facts_equal_serial_on_cdo() {
     let (single, cross) = check_dir(&ws, "CDO", &mut failures);
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
     println!("L5 direct facts on CDO: {single} single-app rows, {cross} cross-app rows equal");
-    // Precondition (2026-11-03, the pinned baseline): 5,479 / 33,287 rows.
+    // Precondition: rows to compare in both modes, and dependency rows in the cross-app one.
     assert!(
         single > 5_000 && cross > 30_000,
         "routines {single} / {cross}"

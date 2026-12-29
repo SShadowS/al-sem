@@ -59,8 +59,8 @@ unsafe impl GlobalAlloc for Counting {
 static GLOBAL: Counting = Counting;
 
 /// The shared tables (one rep per distinct callee fact, one hop per caller)
-/// are a fixed cost the per-fact bytes amortize, as on a real workspace
-/// (CDO cross-app: 27,477 reps and 38,081 hops over 17.0 M facts). At 100
+/// are a fixed cost the per-fact bytes amortize, as on a large workspace,
+/// where the facts far outnumber the reps and hops. In this corpus, at 100
 /// callers they were 4.6 B/fact of the raw and 9 B/row of the snapshot
 /// (measured); 400 callers keep them under a quarter of each bound, so the
 /// bound reads the per-fact cost.

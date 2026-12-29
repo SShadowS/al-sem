@@ -124,7 +124,7 @@ codeunit 50501 "E Mgt"
         C.Modify();
     end;
 
-    // Silent (CDO triage): the build-then-insert pattern `Clear(R); R.TransferFields(Src); R.Validate(..);
+    // Silent (triaged): the build-then-insert pattern `Clear(R); R.TransferFields(Src); R.Validate(..);
     // R.Insert()`. Since ENG-185 d11 judges no Validate, so this row decides nothing about `Clear` (the design
     // reports `Clear(R); R.Modify()`; `gap_eng187_pin_today` pins both).
     procedure ClearBuilds()
@@ -136,7 +136,7 @@ codeunit 50501 "E Mgt"
         A.Insert();
     end;
 
-    // Silent (CDO triage): a record a call fills through a var argument has the callee's state.
+    // Silent (triaged): a record a call fills through a var argument has the callee's state.
     procedure FilledByCall()
     var Edited: Record "E Entry";
         A: Record "E Entry";
@@ -147,7 +147,7 @@ codeunit 50501 "E Mgt"
         A.Modify();
     end;
 
-    // Silent (CDO triage): `TransferFields` from a loaded record, as `Copy`, on the branch
+    // Silent (triaged): `TransferFields` from a loaded record, as `Copy`, on the branch
     // without the `Insert`.
     procedure TransferredOn(B: Boolean)
     var Src, A: Record "E Entry";
@@ -160,7 +160,7 @@ codeunit 50501 "E Mgt"
             A.Modify();
     end;
 
-    // Silent (CDO triage): a parens-less load in a condition is an op leaf of the tree.
+    // Silent (triaged): a parens-less load in a condition is an op leaf of the tree.
     procedure ParenlessLoad()
     var L, A: Record "E Entry";
     begin

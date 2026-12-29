@@ -59,21 +59,24 @@ fn the_pre_model_estimate_follows_the_input_sizes() {
         package_bytes: 0,
     };
     assert_eq!(e.pre_model(small), ESTIMATE_FLOOR_CROSS_APP);
-    let cdo = InputSizes {
-        al_bytes: 4_970_000,
-        package_bytes: 73_320_000,
+    let large = InputSizes {
+        al_bytes: 10_000_000,
+        package_bytes: 40_000_000,
     };
-    let big = e.pre_model(cdo);
-    assert_eq!(big, 4_970_000 * PER_AL_BYTE + 73_320_000 * PER_PACKAGE_BYTE);
+    let big = e.pre_model(large);
+    assert_eq!(
+        big,
+        10_000_000 * PER_AL_BYTE + 40_000_000 * PER_PACKAGE_BYTE
+    );
     let edited = InputSizes {
-        al_bytes: 4_000_000,
-        ..cdo
+        al_bytes: 9_000_000,
+        ..large
     };
     assert!(e.pre_model(edited) < big);
     // Single-app reads no packages.
     assert_eq!(
-        Estimates::new(true).pre_model(cdo),
-        (4_970_000 * PER_AL_BYTE).max(ESTIMATE_FLOOR_SINGLE_APP)
+        Estimates::new(true).pre_model(large),
+        (10_000_000 * PER_AL_BYTE).max(ESTIMATE_FLOOR_SINGLE_APP)
     );
 }
 
@@ -117,17 +120,16 @@ fn finishing_observes_the_peak_and_counts_an_overrun() {
     assert_eq!(b.status().overruns, 1);
 }
 
-/// Estimates by size class: a large request's observed peak (a 699-root
-/// impact's trees, 4174 MiB on CDO) is that class's estimate, never a small
-/// request's (which then refused every later one-routine ask over a 5.7 GB
-/// RSS); a small class keeps its own observations, or the table when it has
-/// none; an unobserved larger class reads the larger of the table and the
-/// smaller classes' peaks. A finished sized reservation observes in its
-/// class.
+/// Estimates by size class: a large request's observed peak (the trees of an
+/// impact with hundreds of roots) is that class's estimate, never a small
+/// request's (which then refused every later one-routine ask); a small class
+/// keeps its own observations, or the table when it has none; an unobserved
+/// larger class reads the larger of the table and the smaller classes' peaks.
+/// A finished sized reservation observes in its class.
 ///
 /// DISCRIMINATION (2026-11-05): `of_sized` reading every class's peaks (the
 /// class dropped from the lookup, as before) fails "one root still reads the
-/// table" (4174 MiB against 900 MiB); restored, passes.
+/// table" (the large peak against 900 MiB); restored, passes.
 #[test]
 fn a_large_requests_peak_is_not_a_small_requests_estimate() {
     let (b, meter) = budget(8 * GIB, 5 * GIB);
@@ -136,15 +138,15 @@ fn a_large_requests_peak_is_not_a_small_requests_estimate() {
     assert_eq!(size_class(1), 0);
     assert_eq!(size_class(4), 1);
     assert_eq!(size_class(5), 2);
-    assert_eq!(size_class(699), 5);
+    assert_eq!(size_class(700), 5);
     let table = b.estimate(Case::Trees, none);
     assert_eq!(table, 900 * MIB, "precondition: the table, no routines yet");
-    // A 699-root request's trees peak at 4174 MiB over their start.
-    let r = b.reserve_sized(Case::Trees, 699, table).unwrap();
-    meter.peak.store(5 * GIB + 4174 * MIB, Ordering::SeqCst);
+    // A 700-root request's trees peak at 4000 MiB over their start.
+    let r = b.reserve_sized(Case::Trees, 700, table).unwrap();
+    meter.peak.store(5 * GIB + 4000 * MIB, Ordering::SeqCst);
     r.finish();
-    assert_eq!(b.estimate_sized(Case::Trees, none, 699), 4174 * MIB);
-    assert_eq!(b.estimate_sized(Case::Trees, none, 400), 4174 * MIB);
+    assert_eq!(b.estimate_sized(Case::Trees, none, 700), 4000 * MIB);
+    assert_eq!(b.estimate_sized(Case::Trees, none, 400), 4000 * MIB);
     assert_eq!(
         b.estimate_sized(Case::Trees, none, 1),
         900 * MIB,
@@ -157,7 +159,7 @@ fn a_large_requests_peak_is_not_a_small_requests_estimate() {
     meter.peak.store(5 * GIB + 300 * MIB, Ordering::SeqCst);
     r.finish();
     assert_eq!(b.estimate_sized(Case::Trees, none, 1), 300 * MIB);
-    assert_eq!(b.estimate_sized(Case::Trees, none, 699), 4174 * MIB);
+    assert_eq!(b.estimate_sized(Case::Trees, none, 700), 4000 * MIB);
     // An unobserved middle class: the table or a smaller class's peak.
     assert_eq!(b.estimate_sized(Case::Trees, none, 10), 900 * MIB);
     let mut e = Estimates::new(false);

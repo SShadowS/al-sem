@@ -240,8 +240,7 @@ codeunit 50581 "Ev Ws Sub"
 
 /// A platform field event fires per field. `OnAfterValidateEvent` for "Alpha" and
 /// for "Beta" are different events, so their subscribers are not co-subscribers:
-/// d44 pairs the two "Alpha" subscribers only. Found on CDO, where two
-/// subscribers of Sales Header's `OnAfterValidateEvent` filter different fields.
+/// d44 pairs the two "Alpha" subscribers only.
 #[test]
 fn d44_pairs_platform_field_event_subscribers_per_field() {
     let dir = tempfile::tempdir().unwrap();

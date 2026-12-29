@@ -1,10 +1,10 @@
-//! ENG-93: `aldump --session-refresh` edits a CRLF workspace (CDO's line ending) for real,
+//! ENG-93: `aldump --session-refresh` edits a CRLF workspace for real,
 //! and fails instead of reporting a step it did not exercise.
 //!
 //! Until ENG-93 the `body` edit looked for `"\n    begin\n"`, which a CRLF file never
-//! contains: on CDO it changed nothing, the step refreshed an unchanged workspace, and
+//! contains: there it changed nothing, the step refreshed an unchanged workspace, and
 //! `--verify` reported it equal to a cold build. The body-only refresh path was never
-//! exercised there.
+//! exercised on such a workspace.
 
 use std::path::Path;
 use std::process::{Command, Output};

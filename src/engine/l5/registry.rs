@@ -1482,7 +1482,7 @@ mod tests {
     /// Engine-switch S7.6 triage fix, hand-stated: a finding whose ENCLOSING
     /// routine is the workspace's but whose primary location is dependency source
     /// (`dep:` unit) is dropped by `run_detectors_cross_app` — the user cannot
-    /// change that line (CDO d47 located an IO fact inside the System
+    /// change that line (d47 once located an IO fact inside the System
     /// Application's `Temp Blob`). The finding is a real d13 finding with only its
     /// location moved.
     ///

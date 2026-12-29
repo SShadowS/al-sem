@@ -5,7 +5,7 @@
 //!
 //! It also pins the narrow/required comparison on normalized names: a quoted `SetLoadFields`
 //! argument covers the same field the callee reads unquoted (every quoted field read as missing
-//! before, which was the live-workspace false positive).
+//! before, a false positive).
 //!
 //! One workspace; each caller of codeunit "D42 Dep" is one row. The test asserts the exact set of
 //! callers d42 fires on, each with the fields it names as missing.
@@ -37,25 +37,25 @@ const SOURCE: &str = r#"codeunit 50750 "D42 Dep"
         ReadsNameNoAddress(R);
     end;
 
-    // NOT FLAGGED: the narrow names a quoted field ("Send Code") that the callee reads; the
-    // quotes must not make it look missing (the live-workspace false positive).
+    // NOT FLAGGED: the narrow names a quoted field ("Crate Mark") that the callee reads; the
+    // quotes must not make it look missing.
     procedure NarrowQuotedCovers()
     var
         R: Record "Dep Cust";
     begin
-        R.SetLoadFields("Send Code");
+        R.SetLoadFields("Crate Mark");
         R.FindFirst();
-        ReadsSendCode(R);
+        ReadsCrateMark(R);
     end;
 
-    // FLAGGED: the quoted narrow covers "Send Code" but the callee also reads Address.
+    // FLAGGED: the quoted narrow covers "Crate Mark" but the callee also reads Address.
     procedure NarrowQuotedMisses()
     var
         R: Record "Dep Cust";
     begin
-        R.SetLoadFields("Send Code");
+        R.SetLoadFields("Crate Mark");
         R.FindFirst();
-        ReadsSendCodeAddress(R);
+        ReadsCrateMarkAddress(R);
     end;
 
     // NOT FLAGGED: a field whose name holds a quote ("" in source, one " in the symbols): the
@@ -74,14 +74,14 @@ const SOURCE: &str = r#"codeunit 50750 "D42 Dep"
         Message(C."Ship ""A""" + C."No.");
     end;
 
-    local procedure ReadsSendCode(var C: Record "Dep Cust")
+    local procedure ReadsCrateMark(var C: Record "Dep Cust")
     begin
-        Message(C."Send Code" + C."No.");
+        Message(C."Crate Mark" + C."No.");
     end;
 
-    local procedure ReadsSendCodeAddress(var C: Record "Dep Cust")
+    local procedure ReadsCrateMarkAddress(var C: Record "Dep Cust")
     begin
-        Message(C."Send Code" + C.Address);
+        Message(C."Crate Mark" + C.Address);
     end;
 
     local procedure ReadsNameAndNo(var C: Record "Dep Cust")
@@ -111,7 +111,7 @@ fn workspace() -> tempfile::TempDir {
     .unwrap();
     std::fs::write(ws.join("src/d.al"), SOURCE).unwrap();
     let symbols = format!(
-        r#"{{"RuntimeVersion":"13.0","Tables":[{{"Id":70750,"Name":"Dep Cust","Fields":[{{"Id":1,"Name":"No.","TypeDefinition":{{"Name":"Code"}}}},{{"Id":2,"Name":"Name","TypeDefinition":{{"Name":"Text"}}}},{{"Id":3,"Name":"Address","TypeDefinition":{{"Name":"Text"}}}},{{"Id":4,"Name":"Send Code","TypeDefinition":{{"Name":"Code"}}}},{{"Id":5,"Name":"Ship \"A\"","TypeDefinition":{{"Name":"Code"}}}}],"Keys":[{{"Name":"Key1","FieldNames":["No."]}},{{"Name":"Key2","FieldNames":["Address"],"Properties":[{{"Name":"Enabled","Value":"0"}}]}},{{"Name":"Key3","FieldNames":["Name"]}}]}}],"AppId":"{DEP}","Name":"DepCust750","Publisher":"probe","Version":"1.0.0.0"}}"#
+        r#"{{"RuntimeVersion":"13.0","Tables":[{{"Id":70750,"Name":"Dep Cust","Fields":[{{"Id":1,"Name":"No.","TypeDefinition":{{"Name":"Code"}}}},{{"Id":2,"Name":"Name","TypeDefinition":{{"Name":"Text"}}}},{{"Id":3,"Name":"Address","TypeDefinition":{{"Name":"Text"}}}},{{"Id":4,"Name":"Crate Mark","TypeDefinition":{{"Name":"Code"}}}},{{"Id":5,"Name":"Ship \"A\"","TypeDefinition":{{"Name":"Code"}}}}],"Keys":[{{"Name":"Key1","FieldNames":["No."]}},{{"Name":"Key2","FieldNames":["Address"],"Properties":[{{"Name":"Enabled","Value":"0"}}]}},{{"Name":"Key3","FieldNames":["Name"]}}]}}],"AppId":"{DEP}","Name":"DepCust750","Publisher":"probe","Version":"1.0.0.0"}}"#
     );
     crate::symbol_app::write_symbol_app(
         &ws.join(".alpackages/probe_DepCust750_1.0.0.0.app"),

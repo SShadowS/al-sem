@@ -1,18 +1,16 @@
 //! G51: a guard in a dependency that ships only transpiled C# prunes like AL.
 //!
-//! Continia Core ships no AL. al-sem synthesizes it from the symbols and the
-//! C# BC transpiled it into, and used to replace every branch condition with
-//! an opaque Boolean. Core's `Notification Mgt.MessageHandler` opens a
-//! `Message` under `if ShowMessage then`, and DO reaches it only with
-//! `ShowMessage = false`; with the condition opaque, `prove … reaches-ui`
-//! answered `yes` for a dialog that cannot open.
+//! For a dependency that ships no AL, al-sem synthesizes it from the symbols
+//! and the C# BC transpiled it into, and used to replace every branch
+//! condition with an opaque Boolean. A `Message` under a guard on a Boolean
+//! parameter then counted as reachable even when every caller passes `false`:
+//! `prove … reaches-ui` answered `yes` for a dialog that cannot open.
 //!
 //! The dependency here is in the transpiler's shape (no publisher's code):
-//! `Check(ShowMessage)` forwards its parameter to `Handler(ShowMessage)`,
-//! which shows a message under `if ShowMessage`. `Reassigned(ShowMessage)`
-//! sets the parameter to `true` before the same guard: the synthesized body
-//! drops assignments, so its condition must stay opaque, or `prove` would
-//! prune a message that does open.
+//! `Check` forwards its Boolean parameter to `Handler`, which shows a message
+//! only when it is true. `Reassigned` sets its parameter to `true` before the
+//! same guard: the synthesized body drops assignments, so its condition must
+//! stay opaque, or `prove` would prune a message that does open.
 
 use std::path::Path;
 use std::process::Command;
@@ -24,17 +22,17 @@ public sealed class Codeunit50490 : NavCodeunit
 {
     [NavName("Check")]
     [MethodId(5101)]
-    public async ValueTask Check(bool showMessage)
+    public async ValueTask Check(bool speakUp)
     {
-        ALMethodScope<(bool showMessage, bool γfiller)> γscope = default;
+        ALMethodScope<(bool speakUp, bool γfiller)> γscope = default;
         try
         {
-            γscope = new ALMethodScope<(bool showMessage, bool γfiller)>(this, "Check", MethodScopeFlags.None, 5101);
+            γscope = new ALMethodScope<(bool speakUp, bool γfiller)>(this, "Check", MethodScopeFlags.None, 5101);
             γscope.ALStart();
-            γscope.Target.showMessage = showMessage;
+            γscope.Target.speakUp = speakUp;
             {
                 γscope.StmtHit(0);
-                await this.Handler(γscope.Target.showMessage);
+                await this.Handler(γscope.Target.speakUp);
             }
         }
         finally
@@ -45,16 +43,16 @@ public sealed class Codeunit50490 : NavCodeunit
 
     [NavName("Handler")]
     [MethodId(5102)]
-    public async ValueTask Handler(bool showMessage)
+    public async ValueTask Handler(bool speakUp)
     {
-        ALMethodScope<(bool showMessage, bool γfiller)> γscope = default;
+        ALMethodScope<(bool speakUp, bool γfiller)> γscope = default;
         try
         {
-            γscope = new ALMethodScope<(bool showMessage, bool γfiller)>(this, "Handler", MethodScopeFlags.None, 5102);
+            γscope = new ALMethodScope<(bool speakUp, bool γfiller)>(this, "Handler", MethodScopeFlags.None, 5102);
             γscope.ALStart();
-            γscope.Target.showMessage = showMessage;
+            γscope.Target.speakUp = speakUp;
             {
-                if (γscope.CStmtHit(0) & (γscope.Target.showMessage))
+                if (γscope.CStmtHit(0) & (γscope.Target.speakUp))
                 {
                     γscope.StmtHit(1);
                     NavDialog.ALMessage(this.Session, System.Guid.Parse("8da61efd-0002-0003-0507-0b0d1113171d"), new NavText("hi"));
@@ -69,18 +67,18 @@ public sealed class Codeunit50490 : NavCodeunit
 
     [NavName("Reassigned")]
     [MethodId(5103)]
-    public async ValueTask Reassigned(bool showMessage)
+    public async ValueTask Reassigned(bool speakUp)
     {
-        ALMethodScope<(bool showMessage, bool γfiller)> γscope = default;
+        ALMethodScope<(bool speakUp, bool γfiller)> γscope = default;
         try
         {
-            γscope = new ALMethodScope<(bool showMessage, bool γfiller)>(this, "Reassigned", MethodScopeFlags.None, 5103);
+            γscope = new ALMethodScope<(bool speakUp, bool γfiller)>(this, "Reassigned", MethodScopeFlags.None, 5103);
             γscope.ALStart();
-            γscope.Target.showMessage = showMessage;
+            γscope.Target.speakUp = speakUp;
             {
                 γscope.StmtHit(0);
-                γscope.Target.showMessage = true;
-                if (γscope.CStmtHit(1) & (γscope.Target.showMessage))
+                γscope.Target.speakUp = true;
+                if (γscope.CStmtHit(1) & (γscope.Target.speakUp))
                 {
                     γscope.StmtHit(2);
                     NavDialog.ALMessage(this.Session, System.Guid.Parse("8da61efd-0002-0003-0507-0b0d1113171d"), new NavText("hi"));
@@ -149,7 +147,7 @@ fn a_transpiled_guard_on_a_parameter_prunes_a_literal_false() {
     )
     .unwrap();
     std::fs::write(ws.join("src/Caller.al"), WS_AL).unwrap();
-    let bool_param = r#"[{"Name":"ShowMessage","TypeDefinition":{"Name":"Boolean"}}]"#;
+    let bool_param = r#"[{"Name":"SpeakUp","TypeDefinition":{"Name":"Boolean"}}]"#;
     crate::symbol_app::write_source_app(
         &ws.join(".alpackages/probe_G51Core_1.0.0.0.app"),
         DEP_GUID,
@@ -191,13 +189,13 @@ fn a_transpiled_guard_on_a_parameter_prunes_a_literal_false() {
     assert_eq!(
         ifs,
         [
-            "if showMessage then begin // cs 36",
+            "if speakUp then begin // cs 36",
             "if \"alsem branch\" then begin // cs 62",
         ],
         "{synth}"
     );
     assert!(
-        synth.contains("\"__alsem_mid_5102\"(showMessage); // cs 16"),
+        synth.contains("\"__alsem_mid_5102\"(speakUp); // cs 16"),
         "Check forwards its flag bare, so the argument binds to the parameter: {synth}"
     );
 
@@ -244,12 +242,12 @@ fn a_transpiled_guard_on_a_parameter_prunes_a_literal_false() {
     let quiet = prove("Quiet");
     assert_eq!(
         quiet["answer"], "no",
-        "Check(false) forwards false to Handler's `if ShowMessage`: {quiet}"
+        "Check(false) forwards false to Handler's `if SpeakUp`: {quiet}"
     );
 
     let reassigned = prove("QuietButReassigned");
     assert_eq!(
         reassigned["answer"], "yes",
-        "Reassigned sets ShowMessage before the guard: its condition must stay opaque: {reassigned}"
+        "Reassigned sets SpeakUp before the guard: its condition must stay opaque: {reassigned}"
     );
 }

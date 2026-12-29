@@ -757,7 +757,7 @@ fn abi_page_props(properties: &Option<Vec<RawProperty>>) -> AbiPageProps {
 /// Task 6 (G7, RV-4): a table is declared temporary when it carries the property
 /// `{"Name":"TableType","Value":"Temporary"}` (case-insensitive value match). Mirror
 /// how `parse_field` reads the `fieldclass` property — structural read, NO
-/// string-sniffing. Verified against a real Continia Core 29.0 SymbolReference.json.
+/// string-sniffing. Verified against a real SymbolReference.json.
 fn raw_table_is_temporary(properties: &Option<Vec<RawProperty>>) -> bool {
     raw_object_property(properties, "TableType")
         .map(|v| v.eq_ignore_ascii_case("Temporary"))
@@ -1106,7 +1106,7 @@ fn return_type_subtype_id(t: &RawTypeDef) -> Option<(String, i64)> {
 ///   `("", None, None, SubtypeTag::NoName)`.
 /// - `Name` ALREADY CONTAINS A `"` (a RECORD-typed param's `Name` is observed
 ///   to carry the FULL source-shaped text already, e.g. `Record "Normal
-///   Table"` — a real Continia Core 29.0 shape, see `tests/temp_state_abi.rs`)
+///   Table"` — a shape real packages have, see `tests/temp_state_abi.rs`)
 ///   → `(Name, Subtype.Id, Subtype.Name, SubtypeTag::AlreadyQuoted)` UNCHANGED,
 ///   even when a Subtype is ALSO present (sometimes redundantly naming the SAME
 ///   object) — NEVER re-append `"{Subtype.Name}"`, which would double-quote-
@@ -1138,7 +1138,7 @@ fn reconstruct_param_field_type(
     // ALREADY-QUOTED LANDMINE (round-2 fold-in fix): a RECORD-typed param's
     // `TypeDefinition.Name` is observed to carry the FULL source-shaped text
     // ALREADY (`Record "Normal Table"`, quote embedded) rather than a bare
-    // keyword like `"Codeunit"` — verified against a real Continia Core 29.0
+    // keyword like `"Codeunit"` — verified against a real
     // `SymbolReference.json` (see `parse_method`'s Task 6 doc; pinned by
     // `tests/temp_state_abi.rs`'s `TempMarkedParam` fixture, which carries
     // BOTH this shape AND a redundant same-named `Subtype`). When `outer_name`
@@ -1241,8 +1241,8 @@ fn parse_method(m: &RawMethod) -> AbiRoutine {
                     type_text,
                     is_var: p.is_var == Some(true),
                     // Task 6 (G7, RV-4): a record param carries `TypeDefinition.Temporary`
-                    // when declared `temporary` in source (verified against a real Continia
-                    // Core 29.0 SymbolReference.json). Read it so the ABI→L3 projection can
+                    // when declared `temporary` in source (verified against a real
+                    // SymbolReference.json). Read it so the ABI→L3 projection can
                     // model the same Known(true) temp shape the native path produces.
                     is_temporary: p.type_definition.as_ref().and_then(|t| t.temporary)
                         == Some(true),
@@ -2628,7 +2628,7 @@ mod tests {
     }
 
     // ALREADY-QUOTED LANDMINE regression (round-2 fold-in fix, found by
-    // `tests/temp_state_abi.rs`'s real-Continia-shaped fixture): a
+    // `tests/temp_state_abi.rs`'s fixture): a
     // RECORD-typed param's outer `Name` is ALREADY the full source-shaped
     // text (`Record "Normal Table"`), sometimes ALONGSIDE a redundant
     // same-named `Subtype` — the naive "append the Subtype name" rule would
