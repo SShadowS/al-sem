@@ -868,8 +868,8 @@ head_ok   # the oracle test builds the head tree again (cdo profile)
 grep -q "^scc-set oracle on CDO (cross-app): " $B/cdo-oracle.log && grep -q "^scc-set oracle on CDO (single-app): " $B/cdo-oracle.log && grep -q "^test result: ok\. 1 passed" $B/cdo-oracle.log || { echo "FAIL oracle lines"; exit 1; }
 ```
 
-Pass: both `cmp` silent; the two histogram SHA-256 equal (step 4 recorded
-`c032c8db…a1594ef`); for each bucket, head `bytes=` ≤ parent `bytes=` (A7a.6; equal
+Pass: both `cmp` silent; the two histogram SHA-256 equal (and equal to
+step 4's); for each bucket, head `bytes=` ≤ parent `bytes=` (A7a.6; equal
 expected); the oracle log has both `scc-set oracle on CDO (cross-app): ` and `scc-set
 oracle on CDO (single-app): ` lines and `test result: ok. 1 passed`.
 
