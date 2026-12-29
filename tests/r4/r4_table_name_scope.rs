@@ -1368,7 +1368,7 @@ fn explain_declines_a_card_whose_alternatives_extend_different_tables() {
 /// ENG-217: a key member that names no field of its table is KEPT, marked
 /// unresolved, never left out: "Odd Key"'s `key(PK; "No.", "Missing")` is two
 /// members with the second not known, never the one-field key `"No."`. And a
-/// tableextension's own key over a base field (CDO has one: "Ws Key Ext"'s
+/// tableextension's own key over a base field ("Ws Key Ext"'s
 /// `key(WsKey; "Entry No.", "Ext Code")`) resolves on its stub against the
 /// base the extension extends (Fable r1), as the merged key does.
 /// DISCRIMINATION (2026-11-27, each break made with Edit, run red, restored,

@@ -5752,8 +5752,8 @@ mod tests {
     }
 
     /// A bare implicit-`Rec` record op in a table: both engines make it a
-    /// record op (S3.5; before, the program engine made it a bare call, the
-    /// `op_shape_mismatch` sites on CDO).
+    /// record op (S3.5; before, the program engine made it a bare call, an
+    /// `op_shape_mismatch` site).
     #[test]
     fn bare_implicit_rec_op_is_a_record_op_in_both_engines() {
         let table = "table 50100 \"T\"\n{\n    fields\n    {\n        field(1; Code; Code[20]) { }\n    }\n    trigger OnModify()\n    begin\n    end;\n\n    procedure P()\n    begin\n        Modify();\n    end;\n}\n";
