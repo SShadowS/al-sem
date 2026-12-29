@@ -83,7 +83,8 @@ fn existence_form(op: &ModelRecordOperation) -> Option<String> {
 
 /// The operation ids the statement tree uses only for their Boolean result (module doc).
 fn tested_ops(n: &PCFNNode, out: &mut BTreeSet<String>) {
-    let leaves = n.condition_leaves.as_deref().unwrap_or(&[]);
+    let leaves = n.condition_leaves.iter().flatten();
+    let leaves: Vec<_> = leaves.filter(|l| !l.is_division()).collect();
     match n.kind.as_str() {
         "if" | "while" => {
             for l in leaves {
@@ -93,7 +94,7 @@ fn tested_ops(n: &PCFNNode, out: &mut BTreeSet<String>) {
             }
         }
         "exit" => {
-            if let [l] = leaves
+            if let [l] = leaves[..]
                 && l.kind == "op"
                 && l.condition_leaves.is_none()
             {

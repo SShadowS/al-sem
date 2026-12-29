@@ -24,7 +24,7 @@ more: detail: true lists every list in full; format: "json" for every effect row
   events raised (1 in workspace code, downstream): Codeunit "Out Issue Document": OnAfterIssueDoc; 1 more only beyond dependency calls
   HTTP at 1 place: HTTP at ws:src/OutIssueDocument.Codeunit.al:72 (unconditional on success)
   background tasks at 1 place: BACKGROUND_TASK at ws:src/OutIssueDocument.Codeunit.al:19 (unconditional on success), starts Codeunit Out Job
-  errors at 6 places, at 1 more for some values: ERROR_IMPLICIT at ws:src/OutIssueDocument.Codeunit.al lines 12, 14, 61, 72 (unconditional on success); ERROR_IMPLICIT beyond Codeunit "Base Poster" (70100)::OnRun; ERROR_IMPLICIT beyond Codeunit "Base Calc" (70101)::OnRun; ERROR (a platform call, for some values; not known whether it meets one) at ws:src/OutIssueDocument.Codeunit.al:39 (unconditional on success)
+  errors at 6 places, at 1 more for some values: ERROR_IMPLICIT at ws:src/OutIssueDocument.Codeunit.al lines 12, 14, 61, 72 (unconditional on success); ERROR_IMPLICIT beyond Codeunit "Base Poster" (70100)::OnRun; ERROR_IMPLICIT beyond Codeunit "Base Calc" (70101)::OnRun; ERROR (a platform call or division, for some values; not known whether it meets one) at ws:src/OutIssueDocument.Codeunit.al:39 (unconditional on success)
   gaps in workspace code (2 calls the engine cannot follow):
     Codeunit.Run(<dynamic>) (dynamic-target) in IssueDoc at ws:src/OutIssueDocument.Codeunit.al:21
     Handler.Handle (polymorphic) in IssueDoc at ws:src/OutIssueDocument.Codeunit.al:23

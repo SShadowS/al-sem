@@ -147,6 +147,34 @@ pub(crate) fn mark(
     }
 }
 
+/// ENG-1226: mark the calls that run an object of `divides`
+/// ([`crate::program::expression_calls::ExpressionCallers::divides`]).
+pub(crate) fn mark_runs(
+    ws: &mut ModelEntities,
+    edges: &[CallEdge],
+    divides: &std::collections::BTreeSet<(String, String)>,
+) {
+    let sites: HashSet<(&str, &str)> =
+        crate::engine::l4::combined_graph::sites_running(ws, edges, divides)
+            .into_iter()
+            .map(|e| (e.from.as_str(), e.callsite_id.as_str()))
+            .collect();
+    if sites.is_empty() {
+        return;
+    }
+    for r in &mut ws.routines {
+        for cs in &mut r.call_sites {
+            if sites.contains(&(r.id.as_str(), cs.id.as_str())) {
+                let rare = cs.rare.get_or_insert_with(Default::default);
+                // An error the platform raises on data says more.
+                if rare.raises != Some(CallRaises::OnData) {
+                    rare.raises = Some(CallRaises::Divides);
+                }
+            }
+        }
+    }
+}
+
 /// Whether argument `index`, a filter text, or a value behind it may bring text of the data into
 /// the filter: a text not written in code (a `StrSubstNo` too: `%1` in it is replaced before the
 /// filter is read), or a `Variant` value (measured: raises when it does not fit the field).
@@ -210,23 +238,37 @@ pub(crate) fn call_text(site: &PCallSite) -> String {
 
 /// What may go wrong at `site`, to name in an answer that is not known: the call, its place when
 /// `placed`, and where the value comes from when that is known. `None` for a call not marked
-/// [`CallRaises::NotFollowed`].
+/// [`CallRaises::NotFollowed`] or [`CallRaises::Divides`].
 pub(crate) fn may_raise_text(site: &PCallSite, placed: bool) -> Option<String> {
-    let Some(CallRaises::NotFollowed(origin)) = site.rare.as_ref()?.raises.as_ref() else {
-        return None;
-    };
-    let call = call_text(site);
+    let raises = site.rare.as_ref()?.raises.as_ref()?;
     let at = if placed {
         let a = &site.source_anchor;
         format!(" at {}:{}", a.source_unit_id, a.start_line + 1)
     } else {
         String::new()
     };
-    let value = match origin {
-        Some(origin) => format!("the value from {origin} does not fit"),
-        None => "a value it is given or reads does not fit".to_string(),
+    let value = match raises {
+        CallRaises::NotFollowed(Some(origin)) => format!("the value from {origin} does not fit"),
+        CallRaises::NotFollowed(None) => "a value it is given or reads does not fit".to_string(),
+        CallRaises::Divides => {
+            return Some(format!(
+                "running this object{at} may raise an error: an expression outside its routines \
+                 divides by a value that may be 0"
+            ));
+        }
+        CallRaises::OnData | CallRaises::NotChecked(_) => return None,
     };
+    let call = call_text(site);
     Some(format!("{call}{at} can raise an error if {value}"))
+}
+
+/// As [`may_raise_text`], for a division (ENG-1226), at `placed` when its place is to be named.
+pub(crate) fn division_text(placed: Option<&crate::program::body::features::PAnchor>) -> String {
+    let division = match placed {
+        Some(a) => format!("the division at {}:{}", a.source_unit_id, a.start_line + 1),
+        None => "this division".to_string(),
+    };
+    format!("{division} raises an error if its divisor is 0")
 }
 
 /// How much is known of a value: of several, the least holds.

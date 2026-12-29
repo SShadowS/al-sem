@@ -257,7 +257,8 @@ pub(crate) const TRUNCATE_SUBSCRIBED: &str = "truncate-subscribed";
 pub(crate) const TRUNCATE_MAY_BE_TEMPORARY: &str = "truncate-may-be-temporary";
 
 /// ENG-345: the resource of an error a platform call raises only for a value the engine does not
-/// follow (`CallRaises::NotFollowed`), on an `error-implicit` fact witnessed by the call. `prove
+/// follow (`CallRaises::NotFollowed`), on an `error-implicit` fact witnessed by the call. ENG-1226: a
+/// division by anything but a number written in code too, witnessed by its operation. `prove
 /// throws-error` never answers `yes` by it alone.
 pub(crate) const CALL_MAY_RAISE: &str = "call-may-raise";
 
@@ -1420,11 +1421,23 @@ fn make_direct_facts(
                 facts.push(implicit(None, Some(cs.id.clone())));
             } else if cs.rare.as_ref().is_some_and(|x| {
                 use crate::program::body::features::CallRaises;
-                matches!(x.raises, Some(CallRaises::NotFollowed(_)))
+                matches!(
+                    x.raises,
+                    Some(CallRaises::NotFollowed(_) | CallRaises::Divides)
+                )
             }) {
                 facts.push(CapabilityFact {
                     resource_id: Some(CALL_MAY_RAISE.to_string()),
                     ..implicit(None, Some(cs.id.clone()))
+                });
+            }
+        }
+        // ENG-1226: a division by 0 raises an error (BC 28.4), and the divisor's value is not followed.
+        for op in &operation_sites {
+            if op.kind == crate::program::body::ir_walk::DIVISION {
+                facts.push(CapabilityFact {
+                    resource_id: Some(CALL_MAY_RAISE.to_string()),
+                    ..implicit(Some(op.id.clone()), None)
                 });
             }
         }

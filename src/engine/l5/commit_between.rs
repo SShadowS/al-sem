@@ -662,7 +662,13 @@ fn resolve<'a>(model: &'a Model, p: &SitePoint, flag: &str) -> Result<Resolved<'
         let mut anchors: Vec<&'a PAnchor> = Vec::new();
         anchors.extend(r.call_sites.iter().map(|c| &c.source_anchor));
         anchors.extend(r.record_operations.iter().map(|o| &o.source_anchor));
-        anchors.extend(r.operation_sites.iter().map(|o| &o.source_anchor));
+        // A division is no site to ask from: with one, a line would name two.
+        let sites = r.operation_sites.iter();
+        anchors.extend(
+            sites
+                .filter(|o| o.kind != crate::program::body::ir_walk::DIVISION)
+                .map(|o| &o.source_anchor),
+        );
         for a in anchors {
             if a.start_line + 1 != p.line || !p.file_matches(&a.source_unit_id) {
                 continue;
@@ -2512,7 +2518,8 @@ fn check_complete<'a>(w: &mut Walk<'a, '_>, routine: &'a str, row: &'a ModelRout
         }
     }
     for o in &row.operation_sites {
-        if !held.contains(o.id.as_str()) {
+        // ENG-1226: a division commits nothing, wherever it runs.
+        if o.kind != crate::program::body::ir_walk::DIVISION && !held.contains(o.id.as_str()) {
             unplaced_ops.push((&o.id, &o.source_anchor));
             if matters(&o.id) {
                 missing.push(&o.source_anchor);

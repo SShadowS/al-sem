@@ -1163,7 +1163,8 @@ fn lower_object(
             | ObjectKind::Table
             | ObjectKind::TableExtension
     );
-    let declared_calls = declared_calls::collect(node, source, object_ctx, expressions);
+    let (declared_calls, expression_divides) =
+        declared_calls::collect(node, source, object_ctx, expressions);
     if matches!(
         kind,
         ObjectKind::Page
@@ -1209,6 +1210,7 @@ fn lower_object(
         keys: keys.members,
         run_objects,
         declared_calls,
+        expression_divides,
         enum_values,
         actions,
         // A header split across arms; `collect_objects` adds "in an arm".

@@ -307,6 +307,7 @@ fn write_expression_calls(h: &mut Hasher, o: &al_syntax::ir::ObjectDecl) {
     // An extension of this page marks more when its table is in only some builds, so
     // this counts even for a page with no expression of its own.
     write_bool(h, o.source_table_in_some_builds);
+    write_bool(h, o.expression_divides);
     if o.declared_calls.is_empty() {
         return;
     }
@@ -893,6 +894,17 @@ page 50100 "Card"
         let bit = |s: &str| al_syntax::parse(s).objects[0].source_table_in_some_builds;
         assert!(!bit(base) && bit(variant), "precondition: the bit moves");
         assert_ne!(fp(base), fp(variant));
+    }
+
+    /// ENG-1226: the same names, but one page divides by a value outside its routines.
+    #[test]
+    fn a_division_outside_the_routines_changes_fingerprint() {
+        let page = |op: &str| {
+            format!(
+                "page 50100 \"Card\"\n{{\n    layout {{ area(Content) {{ field(F; 7 {op} Pack) {{ }} }} }}\n    var Pack: Integer;\n}}\n"
+            )
+        };
+        assert_ne!(fp(&page("*")), fp(&page("/")));
     }
 
     #[test]

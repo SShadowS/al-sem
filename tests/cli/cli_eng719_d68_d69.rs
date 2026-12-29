@@ -53,6 +53,14 @@ codeunit 50720 "E Checks"
         exit(R.FindFirst());
     end;
 
+    // ENG-1226: a division beside it runs no code.
+    procedure ExitFindFirstAndDivision(N: Integer): Boolean
+    var
+        R: Record "E Row";
+    begin
+        exit(R.FindFirst() and (7 / N > 1));
+    end;
+
     procedure FindMinus()
     var
         R: Record "E Row";
@@ -194,6 +202,19 @@ codeunit 50720 "E Checks"
         Total: Integer;
     begin
         if R.FindFirst() then
+            repeat
+                Total := Total + 1;
+            until R.Next() = 0;
+        exit(Total);
+    end;
+
+    // ENG-1226: a division beside it runs no code.
+    procedure IfFindFirstOrDivisionLoop(N: Integer): Integer
+    var
+        R: Record "E Row";
+        Total: Integer;
+    begin
+        if R.FindFirst() or (7 / N > 1) then
             repeat
                 Total := Total + 1;
             until R.Next() = 0;
@@ -377,6 +398,7 @@ fn d68_fires_on_existence_checks_never_read() {
         got,
         set(&[
             "ExitFindFirst",
+            "ExitFindFirstAndDivision",
             "FindMinus",
             "IfFindFirstExit",
             "NotFindSetExit",
@@ -399,7 +421,14 @@ fn d68_fires_on_existence_checks_never_read() {
 #[test]
 fn d69_fires_on_findfirst_paired_with_its_loop() {
     let (got, stats) = run(D69);
-    assert_eq!(got, set(&["BareFindFirstLoop", "IfFindFirstLoop"]));
+    assert_eq!(
+        got,
+        set(&[
+            "BareFindFirstLoop",
+            "IfFindFirstLoop",
+            "IfFindFirstOrDivisionLoop"
+        ])
+    );
     assert_eq!(stats["skipped"]["tempRecord"], 1, "{stats}");
     assert_eq!(stats["skipped"]["loopRepositions"], 1, "{stats}");
 }
