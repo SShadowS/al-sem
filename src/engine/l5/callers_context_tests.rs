@@ -6913,8 +6913,10 @@ fn a_page_save_asks_for_the_app_of_the_pages_table() {
             other,
             "no",
         ),
+        // ENG-1201: which of the two tables the extension extends isn't known, whatever the app without
+        // source sees; the reason names both.
         (
-            "two of a name",
+            "an extension of two",
             &named,
             on_table(qualified),
             page(qualified, "}\n"),
@@ -6923,10 +6925,28 @@ fn a_page_save_asks_for_the_app_of_the_pages_table() {
             "unknown",
         ),
         (
-            "two of a name",
+            "an extension of two",
             &named,
             on_table(qualified),
             page(qualified, "}\n"),
+            false,
+            other,
+            "unknown",
+        ),
+        (
+            "two of a name",
+            &named,
+            String::new(),
+            page(qualified, &deletes),
+            false,
+            its,
+            "unknown",
+        ),
+        (
+            "two of a name",
+            &named,
+            String::new(),
+            page(qualified, &deletes),
             false,
             other,
             "no",
@@ -6997,7 +7017,8 @@ fn a_page_save_asks_for_the_app_of_the_pages_table() {
     ] {
         let t = tempfile::tempdir().unwrap();
         let mut files = vec![("Target.al", TARGET), ("DepX.al", &ext), ("Page.al", &page)];
-        if row == "two of a name" {
+        let either = row == "an extension of two";
+        if either || row == "two of a name" {
             files.push(("Ours.al", ours));
         }
         let w = with_dependency(
@@ -7013,8 +7034,14 @@ fn a_page_save_asks_for_the_app_of_the_pages_table() {
         }
         app_without_source(&w, depends_on);
         let v = prove_json(&w, "Pw Target::R", "callers-have-pending-writes", true);
-        let why = v["payload"]["result"]["blockedBy"].to_string();
-        if answer(&v) != want || (want == "unknown") != why.contains("loaded without source") {
+        let why = (v["payload"]["result"]["blockedBy"].to_string()).replace("\\\"", "\"");
+        let said = if either {
+            why.contains("table 50280 \"Dep Rec\" (Opener Dep 0)")
+                && why.contains("table 50164 \"Dep Rec\" (CallersWs)")
+        } else {
+            (want == "unknown") == why.contains("loaded without source")
+        };
+        if answer(&v) != want || !said {
             wrong.push(format!(
                 "{row}, {depends_on}: {} {why}, not {want}",
                 answer(&v)

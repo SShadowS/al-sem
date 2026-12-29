@@ -1615,7 +1615,7 @@ mod tests {
             declared_id: None,
             extends_target: None,
             extends_some_builds: vec![],
-            extends_namespace: None,
+            namespaces: None,
             implements: implements.into_iter().map(Into::into).collect(),
             interface_bases: vec![],
             tier: TrustTier::Workspace,

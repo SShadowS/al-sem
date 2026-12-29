@@ -46,7 +46,8 @@ use serde_json::{Value, json};
 use super::field_touches::field_key;
 use crate::program::model::role::Role;
 use crate::program::model::workspace::{
-    Model, ModelDeclaredRef, ModelField, ModelObject, ModelTable, table_by_id_preferring_real,
+    FieldOf, Model, ModelDeclaredRef, ModelField, ModelObject, ModelTable,
+    table_by_id_preferring_real,
 };
 
 /// Why a declared reference may name the field but is not a match (spec §4.4).
@@ -1064,16 +1065,26 @@ impl Ask<'_> {
         if !self.names_f(name) {
             return Verdict::No;
         }
+        // ENG-1201: several extensions may give the table a field of the name: the one the code here sees.
+        let target = self.target.map(|(t, f)| match t.field_of(&f.name) {
+            FieldOf::Possible(all) => {
+                let sees = |f: &ModelField| {
+                    ctx.sees(&f.declaring_app_id) && ctx.field_access(f) != Access::No
+                };
+                (
+                    t,
+                    all.iter().map(|p| &p.field).find(|f| sees(f)).unwrap_or(f),
+                )
+            }
+            FieldOf::Own(_) | FieldOf::No => (t, f),
+        });
         // The asked field from an extension the referring app cannot see is
         // not the field it names (Fable r12 adversarial pass, finding 3).
-        if self
-            .target
-            .is_some_and(|(_, f)| !ctx.sees(&f.declaring_app_id))
-        {
+        if target.is_some_and(|(_, f)| !ctx.sees(&f.declaring_app_id)) {
             return Verdict::No;
         }
         // Seen only transitively: visible to alc only if propagated.
-        if let Some((t, f)) = self.target
+        if let Some((t, f)) = target
             && !ctx.sees_directly(&f.declaring_app_id)
             && matches!(look, Lookup::One(x) if self.is_table(x))
         {
@@ -1081,7 +1092,7 @@ impl Ask<'_> {
         }
         // The asked field's `Access` (Fable r16): one the referrer may not
         // access is not the field it names; one not decided is a candidate.
-        if let Some((t, f)) = self.target {
+        if let Some((t, f)) = target {
             match ctx.field_access(f) {
                 Access::No => return Verdict::No,
                 Access::Maybe if matches!(look, Lookup::One(x) if self.is_table(x)) => {
@@ -1109,7 +1120,7 @@ impl Ask<'_> {
             // with a package missing: it may belong to another table of the
             // name, so a direct reference to it is not proof (sol r12,
             // finding 1).
-            Lookup::One(t) if self.is_table(t) => match self.target {
+            Lookup::One(t) if self.is_table(t) => match target {
                 Some((_, f)) if self.unsure.extensions.contains(&f.declaring_object_id) => {
                     Verdict::Candidate(DeclCandidate::ExtensionBaseNotDecided, vec![t.name.clone()])
                 }

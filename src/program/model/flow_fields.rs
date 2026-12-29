@@ -110,7 +110,7 @@ use std::collections::HashMap;
 use al_syntax::IdentifierFoldExt;
 
 use super::workspace::{
-    ModelEntities, ModelField, ModelObject, ModelRecordOperation, ModelRoutine, ModelTable,
+    FieldOf, ModelEntities, ModelField, ModelObject, ModelRecordOperation, ModelRoutine, ModelTable,
 };
 use crate::program::body::features::{PAnchor, PCallSite, PCallee, PTempState};
 use crate::program::body::node_util::strip_quotes;
@@ -327,6 +327,9 @@ fn member_call(text: &str) -> Option<(&str, String, &str)> {
     ))
 }
 
+/// An argument that names a field not known ([`FieldSel::Unknown`]), as an answer shows it.
+const UNKNOWN_FIELD: &str = "a field (not known)";
+
 /// The field an argument names. A record-qualified field (`X."Total
 /// Amount"`) names the field after its last dot; `Rec.FieldNo(F)` names `F`;
 /// an integer literal is a field number; a text literal (`RecRef.Field('No.')`)
@@ -415,9 +418,9 @@ impl<'a> Tables<'a> {
 
     /// What reading the field `sel` of table `table_id` reads through a
     /// FlowField. A field that is not found (or not known) is not decided
-    /// (`not_found`) when the table has a FlowField, and reads nothing more
-    /// when it has none. `calculates`: the call computes the field it names
-    /// (`CalcFields`, `SetAutoCalcFields`, `CalcField`), so a table that is not
+    /// (`not_found`) when the table has a FlowField, or may get one from an
+    /// extension whose base can't be told, and reads nothing more otherwise.
+    /// `calculates`: the call computes the field it names (`CalcFields`, `SetAutoCalcFields`, `CalcField`), so a table that is not
     /// loaded is not decided; a filter on such a table adds nothing (its
     /// retrieval is the read).
     fn sel_reads(
@@ -435,21 +438,25 @@ impl<'a> Tables<'a> {
             }
             return;
         };
-        let field = match sel {
-            FieldSel::Name(name) => host.fields.iter().find(|f| f.name.eq_fold_identifier(name)),
-            FieldSel::Number(n) => host.fields.iter().find(|f| f.field_number == *n),
-            FieldSel::Unknown => None,
-        };
-        match field {
-            Some(field) => self.field_reads(field, out),
-            None if host.fields.iter().any(|f| f.field_class == "FlowField") => {
+        // A name that is no field may be a variable that holds the number of any field, a possible one too.
+        let possible = host.possible_fields.iter().map(|p| &p.field);
+        let mut any = host.fields.iter().chain(possible);
+        let flow = |f: &ModelField| f.field_class == "FlowField";
+        match host.find_field(|f| match sel {
+            FieldSel::Name(name) => f.name.eq_fold_identifier(name),
+            FieldSel::Number(n) => f.field_number == *n,
+            FieldSel::Unknown => false,
+        }) {
+            FieldOf::Own(field) => self.field_reads(field, out),
+            FieldOf::Possible(p) if !p.iter().any(|p| flow(&p.field)) => {}
+            FieldOf::Possible(_) | FieldOf::No if any.any(flow) => {
                 let label = match sel {
                     FieldSel::Name(name) => name.clone(),
                     _ => written.to_string(),
                 };
                 push(out, &label, FlowFieldSource::Undecided(not_found));
             }
-            None => {}
+            FieldOf::Possible(_) | FieldOf::No => {}
         }
     }
 
@@ -1045,8 +1052,18 @@ impl<'a> Pass<'a> {
         let sharing = Sharing::new(objects, tables);
         let mut shared_auto: HashMap<String, Vec<String>> = HashMap::new();
         for routine in routines {
+            let rivals = scope.rivals(&routine.object_id);
             for (key, arg, this) in auto_calc_calls(routine) {
                 for scope in sharing.scopes(routine, &key, this) {
+                    // ENG-1201: in each table that the extension may extend, which field it sets is
+                    // not known.
+                    let own = format!("id:{}|", routine.object_id);
+                    if let Some(record) = scope.strip_prefix(&own) {
+                        for table in rivals.into_iter().flatten() {
+                            let maybe = shared_auto.entry(format!("table:{table}|{record}"));
+                            maybe.or_default().push(UNKNOWN_FIELD.into());
+                        }
+                    }
                     shared_auto.entry(scope).or_default().push(arg.clone());
                 }
             }
@@ -1262,6 +1279,8 @@ codeunit 50102 "C"
             expects_temporary: false,
             is_extension_stub: false,
             extends_table_id: None,
+            possible_fields: vec![],
+            possible_keys: vec![],
         }
     }
 

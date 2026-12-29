@@ -444,6 +444,8 @@ struct Names<'g> {
     by_number: HashMap<(ObjectKind, i64), Vec<&'g ObjectNode>>,
     /// Keyed by the extension's kind.
     extensions: HashMap<(ObjectKind, String), Vec<&'g ObjectNode>>,
+    /// ENG-1201: the extensions whose base the namespaces don't decide.
+    open: HashSet<&'g ObjectNodeId>,
 }
 
 impl<'g> Names<'g> {
@@ -452,9 +454,13 @@ impl<'g> Names<'g> {
             by_name: HashMap::new(),
             by_number: HashMap::new(),
             extensions: HashMap::new(),
+            open: HashSet::new(),
         };
         for o in graph.objects.iter() {
             let kind = o.id.kind;
+            if o.base_name_is_shared() {
+                n.open.insert(&o.id);
+            }
             for base in o.bases() {
                 let base = base.fold_identifier();
                 n.extensions.entry((kind, base)).or_default().push(o);
@@ -573,6 +579,9 @@ impl<'a> Scopes<'a> {
 
     /// The object, the one it extends and that one's other extensions.
     fn own_scope(&self) -> Scope {
+        if self.names.open.contains(self.own) {
+            return None;
+        }
         let mut s = match base_kind(self.own.kind) {
             Some(base) => self.extended(base, &named(self.o.extends_target.as_deref()?))?,
             None => self
@@ -610,6 +619,9 @@ impl<'a> Scopes<'a> {
 
     /// The source table of the extended page; any when al-sem does not know it.
     fn base_page_records(&self) -> Scope {
+        if self.names.open.contains(self.own) {
+            return None;
+        }
         let base = named(self.o.extends_target.as_deref()?);
         let pages = self.objects(ObjectKind::Page, &base);
         if pages.is_empty() || pages.iter().any(|p| p.source_table_unknown) {

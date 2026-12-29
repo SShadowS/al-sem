@@ -953,10 +953,10 @@ impl LspSnapshot {
     }
 
     /// Whether something without an edge may call `id`: an expression outside a routine (ENG-312), or
-    /// other code, when `id` is in an extension whose base depends on the build (ENG-1186: a call to
-    /// it through one of the bases is not decided), or an undecided call to an own procedure of that
-    /// name (ENG-1222), or an object that is not read, since `#if` cuts its header (ENG-1237): also a
-    /// `local` subscriber, whose event may be in it.
+    /// other code, when `id` is in an extension whose base depends on the build (ENG-1186) or shares its
+    /// name with another object (ENG-1201; a call to it through one of the bases is not decided), or an
+    /// undecided call to an own procedure of that name (ENG-1222), or an object that is not read, since
+    /// `#if` cuts its header (ENG-1237): also a `local` subscriber, whose event may be in it.
     #[must_use]
     pub fn expression_may_call(&self, id: &RoutineNodeId) -> bool {
         use crate::program::node_extract::Access;

@@ -312,7 +312,15 @@ CHANGELOG "B2 per-arm ids").
   - An extension that extends another object in each `#if` arm (a split header, or whole copies): the
     names in its code are not read per base. Each of its routines carries `base-varies-by-build`
     (`NamesVary`), so nothing is ruled out through it, and a name in it counts as a possible call of
-    every procedure of that name that is not `local`. A `yes` stays (ENG-1186).
+    every procedure of that name that is not `local`. A `yes` stays (ENG-1186). The same holds, with
+    `base-name-ambiguous`, for an extension whose base's name two loaded objects have, whatever the
+    namespaces say (`build::mark_shared_bases`, ENG-1201), or one that is internal in another app or
+    has another name in another build. There its triggers are no `yes` either. The one exception is a
+    live object beside moved ones of its namespace (`build::surely_live`). With one object of the name
+    loaded, that one is taken, also when the right one's package is missing. An extension without source
+    of another app's object, and a base written as a number, aren't found on their base at all
+    (ENG-1223). A variable or an enum value that names one of two objects of a name is not read by
+    namespace yet (ENG-158).
   - Site guards list no `#if` arm as a guard.
 - *Imprecise but safe.*
   - A `case` arm or two-arm `if` arm that always raises still makes the code after it

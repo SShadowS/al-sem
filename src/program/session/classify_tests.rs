@@ -125,6 +125,17 @@ fn an_if_inside_a_parameter_list_changes_the_projection() {
     assert_ne!(proj(&plain), proj(&varies));
 }
 
+/// ENG-1285: the namespace line inside the `#if` that holds the whole file: an extension in another file
+/// may have one base by it.
+///
+/// DISCRIMINATION: without `with_the_file` in the projection the two are equal.
+#[test]
+fn the_namespace_of_a_wrapped_file_changes_the_projection() {
+    let a = format!("#if X\nnamespace A;\n{BASE}\n#endif\n");
+    let b = a.replace("namespace A;", "namespace B;");
+    assert_ne!(proj(&a), proj(&b));
+}
+
 /// An enum's extensibility and its implementation map decide `closed_enum` and
 /// `enum_impls` (#264); each change is S.
 #[test]

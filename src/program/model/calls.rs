@@ -433,6 +433,10 @@ pub struct ResolvedCalls {
     /// ENG-1026: the app declares dependencies, and this is a workspace-only build or one of them is not
     /// loaded. Set at attach; for "may a dependency call it" ask [`Self::misses_dependency_calls`].
     pub(crate) dependencies_left_out: bool,
+    /// ENG-1201: each extension (its model id) whose base's name doesn't say one object, in words that
+    /// name it, the objects it may extend and their apps. Set at attach. Read it through
+    /// [`Self::shared_bases_text`].
+    pub(crate) shared_bases: std::sync::Arc<std::collections::BTreeMap<String, String>>,
 }
 
 /// ENG-762: the sites of the model's rows that lie in an arm of a catalogued configured
@@ -562,6 +566,7 @@ pub(crate) struct CallsParts<'a> {
     pub field_called: &'a std::collections::HashSet<String>,
     pub temporary_operations: &'a std::collections::BTreeSet<String>,
     pub dependencies_left_out: bool,
+    pub shared_bases: &'a std::collections::BTreeMap<String, String>,
 }
 
 impl ResolvedCalls {
@@ -583,6 +588,25 @@ impl ResolvedCalls {
             field_called: Default::default(),
             temporary_operations: Default::default(),
             dependencies_left_out: false,
+            shared_bases: Default::default(),
+        }
+    }
+
+    /// ENG-1201: the extensions whose base can't be told, with what each may extend (at most five);
+    /// `only`: the one with this model id. `None` when there is none.
+    #[must_use]
+    pub fn shared_bases_text(&self, only: Option<&str>) -> Option<String> {
+        const SHOWN: usize = 5;
+        let of = |id: &str| only.is_none_or(|o| o == id);
+        let all: Vec<&str> = (self.shared_bases.iter())
+            .filter(|(id, _)| of(id))
+            .map(|(_, text)| text.as_str())
+            .collect();
+        let shown = all.iter().take(SHOWN).copied().collect::<Vec<_>>();
+        match all.len() {
+            0 => None,
+            n if n > SHOWN => Some(format!("{}; and {} more", shown.join("; "), n - SHOWN)),
+            _ => Some(shown.join("; ")),
         }
     }
 
@@ -674,6 +698,7 @@ impl ResolvedCalls {
             field_called,
             temporary_operations,
             dependencies_left_out,
+            shared_bases,
         } = self;
         // Mutable: its fields are filled after the split, which asks it `keeps`.
         let mut cut = ResolvedCalls::new(
@@ -697,6 +722,7 @@ impl ResolvedCalls {
         cut.field_called = field_called;
         cut.temporary_operations = temporary_operations;
         cut.dependencies_left_out = dependencies_left_out;
+        cut.shared_bases = shared_bases;
         (cut, dependency)
     }
 
@@ -716,6 +742,7 @@ impl ResolvedCalls {
             field_called,
             temporary_operations,
             dependencies_left_out,
+            shared_bases,
         } = self;
         CallsParts {
             edges,
@@ -731,6 +758,7 @@ impl ResolvedCalls {
             field_called,
             temporary_operations,
             dependencies_left_out: *dependencies_left_out,
+            shared_bases,
         }
     }
 

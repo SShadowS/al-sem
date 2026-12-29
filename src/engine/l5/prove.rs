@@ -443,6 +443,37 @@ fn note_loaded_subscribers(r: &mut ProveResult, entry: &DigestEntryFull, cone: C
     r.obligations.events_raised = raised;
 }
 
+/// ENG-1201: the blocker that names the program's extensions whose base can't be told, for an `unknown`
+/// that `said` doesn't name them in: what is not known there may be such an extension's trigger or
+/// procedure, and most reasons don't say so.
+pub(super) fn shared_bases_blocker(
+    calls: &crate::program::model::calls::ResolvedCalls,
+    said: &[ProveBlocker],
+) -> Option<ProveBlocker> {
+    let names = calls.shared_bases_text(None)?;
+    if said.iter().any(|b| b.detail.contains(&names)) {
+        return None;
+    }
+    Some(ProveBlocker {
+        kind: crate::program::model::workspace::NamesVary::BaseName.kind(),
+        detail: format!(
+            "what is not known here may be the code of an extension whose base's name doesn't say \
+             which object it is: {names}"
+        ),
+        anchor: None,
+    })
+}
+
+/// [`shared_bases_blocker`] added to an `unknown`.
+fn note_shared_bases(r: &mut ProveResult, model: &crate::program::model::workspace::Model) {
+    if r.answer != ProveAnswer::Unknown {
+        return;
+    }
+    let mut blockers = r.blocked_by.take().unwrap_or_default();
+    blockers.extend(shared_bases_blocker(&model.calls, &blockers));
+    r.blocked_by = Some(sort_blockers(blockers));
+}
+
 /// ENG-201: says of a final `no` which global triggers of `writes` it did not follow. A `yes` stands
 /// on its witness, and an `unknown` claims nothing. Where one of them certainly runs, the `no` of `root`
 /// is an `unknown`. `between`: for `commit-between`, those of `writes` between its two places
@@ -2203,6 +2234,7 @@ pub(crate) fn table_answers(
                         let r = &mut a.result;
                         note_global_triggers(r, model, root, &entry.stored, None, &records);
                     }
+                    note_shared_bases(&mut a.result, model);
                     values.push(table_answer_value(t, &a));
                     lines.push(table_answer_human(t, &a));
                 }
@@ -3131,7 +3163,8 @@ fn resolved_target(
 /// 2.30.0 (ENG-1126, additive): the blocker kind `page-save-undecided` (`commit-between`); 2.29.0
 /// was taken by the filtered document. 2.32.0 (ENG-78, additive): the coverage reason and
 /// `commit-between` blocker kind `statement-varies-by-build`; 2.31.0 was taken by the filtered document.
-/// Before 2.32.0 was released, ENG-1186 added `base-varies-by-build`, also as both.
+/// Before 2.32.0 was released, ENG-1186 added `base-varies-by-build` and ENG-1201
+/// `base-name-ambiguous`, also as both.
 /// 2.34.0 (ENG-201, additive): `result.globalTriggers`, the assumption `global-triggers-not-followed` and the
 /// blocker kind `global-trigger-not-followed`; 2.33.0 was taken by the filtered document.
 pub const PROVE_SCHEMA_VERSION: &str = "2.34.0";
@@ -5639,6 +5672,7 @@ fn prove_view(cx: &mut ViewCx<'_>, job: &ProveJob<'_>) -> Result<ProveRunResult,
         let r = &mut prove_result;
         note_global_triggers(r, model, root, &entry.stored, between.as_deref(), &records);
     }
+    note_shared_bases(&mut prove_result, cx.view().model());
 
     // W2-6: the human answer's paths read the model's names (and, W2-7, the
     // loaded apps' names); V3 §2.1: so do the root's identity fields.

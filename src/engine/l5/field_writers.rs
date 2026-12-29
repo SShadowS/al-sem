@@ -100,8 +100,11 @@ pub fn field_writes(model: &Model) -> Vec<FieldWrite<'_>> {
     let mut field_of = |table_id: &str, name: &str| -> Option<&str> {
         let t: &ModelTable = tables.get(table_id)?;
         let by_name = fields.entry(t.id.as_str()).or_insert_with(|| {
-            t.fields
-                .iter()
+            // ENG-1201: a write, never dropped. The code compiles and the table is known, so the name is
+            // a field of an extension of this table; only which extension is open, not that it writes.
+            // The first possible one counts, and any of the table's own before it.
+            (t.possible_fields.iter().rev().map(|p| &p.field))
+                .chain(&t.fields)
                 .map(|f| (field_key(&f.name), f.name.as_str()))
                 .collect()
         });

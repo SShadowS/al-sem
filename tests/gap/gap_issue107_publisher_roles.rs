@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use al_sem::engine::l4::combined_graph::{CombinedGraph, build_combined_graph};
 use al_sem::engine::l4::scc::{SccInputGraph, tarjan_scc};
 use al_sem::engine::l4::summary::{FieldList, RecordRoleSummary};
-use al_sem::engine::l4::summary_runner::{FieldIndex, compute_summaries_v2};
+use al_sem::engine::l4::summary_runner::{FieldIndex, IndexedField, compute_summaries_v2};
 use al_sem::engine::l5::detector_context::build_detector_context;
 use al_sem::engine::l5::detectors::registered_detectors;
 use al_sem::engine::l5::registry::{run_detectors, substrate};
@@ -125,7 +125,10 @@ fn solve(
         for f in &t.fields {
             fields
                 .entry((t.id.clone(), f.name.to_lowercase()))
-                .or_insert_with(|| f.id.clone());
+                .or_insert_with(|| IndexedField {
+                    id: f.id.clone(),
+                    or_procedure: false,
+                });
         }
     }
     let (map, _) = compute_summaries_v2(routines, graph, &scc, &m.calls.upgraded_bindings, &fields);

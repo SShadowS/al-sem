@@ -282,6 +282,13 @@ pub(crate) fn resolve_field_guarded_writes(
         .flat_map(|t| &t.fields)
         .map(|f| f.field_number)
         .collect();
+    // ENG-1201: and those that an extension may add, or add to another table of the name: with one of
+    // them the write is neither.
+    let maybe_fields: HashSet<i64> = asked
+        .iter()
+        .flat_map(|t| &t.possible_fields)
+        .map(|p| p.field.field_number)
+        .collect();
     let workspace_declared = !primary_guid.is_empty()
         && asked
             .iter()
@@ -302,7 +309,7 @@ pub(crate) fn resolve_field_guarded_writes(
         };
         if fields.iter().any(|n| asked_fields.contains(n)) {
             out.insert(i, true);
-        } else if workspace_declared {
+        } else if workspace_declared && !fields.iter().any(|n| maybe_fields.contains(n)) {
             out.insert(i, false);
         }
     }

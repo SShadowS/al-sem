@@ -14,7 +14,7 @@ use super::{DiffDiagnostic, DiffEngineResult, DiffFinding, DiffSummary, Severity
 /// The diff-report contract version (al-sem `DIFF_CONTRACT_VERSION`). 1.1.0 (ENG-762, additive):
 /// the kinds `capability-moved-to-configured-dispatch` and `capability-moved-to-code`, and the
 /// detail `condition`; ENG-1202: the diagnostic `if-copies-undecided` and the detail `note`;
-/// ENG-1237: the diagnostic `objects-not-comparable`.
+/// ENG-1237: the diagnostic `objects-not-comparable`; ENG-1201: `extension-base-undecided`.
 const DIFF_CONTRACT_VERSION: &str = "1.1.0";
 
 /// Render the diff result in the requested format. `driver_version` /

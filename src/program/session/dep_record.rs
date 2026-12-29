@@ -62,10 +62,15 @@ pub(crate) struct EvalState<'a> {
 impl EvalState<'_> {
     /// The identity of the immutable dependency parts the digests name by
     /// position or address (see the module doc), with the facade version.
-    pub(crate) fn tier(&self) -> [usize; 4] {
+    pub(crate) fn tier(&self) -> [usize; 5] {
+        let (objects, changes) = match &self.graph.dep_before_bases {
+            Some((before, changes)) => (before, *changes),
+            None => (self.graph.objects.shared(), 0),
+        };
         [
             FACADE_VERSION as usize,
-            std::sync::Arc::as_ptr(self.graph.objects.shared()) as usize,
+            std::sync::Arc::as_ptr(objects) as usize,
+            changes as usize,
             std::sync::Arc::as_ptr(self.graph.routines.shared()) as usize,
             self.surface.frozen_identity(),
         ]
@@ -285,7 +290,7 @@ pub(crate) struct DepFile {
 /// module doc).
 pub(crate) struct DepRecord {
     /// [`EvalState::tier`] of the state the digests were taken against.
-    pub tier: [usize; 4],
+    pub tier: [usize; 5],
     /// In resolution order.
     pub files: Vec<DepFile>,
     pub queries: Vec<Query>,

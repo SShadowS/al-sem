@@ -73,7 +73,8 @@ pub struct DatasetEffect {
     pub op: &'static str,
     /// The property that makes the platform do it (`AutoSave`, …), if any.
     pub property: Option<&'static str>,
-    /// The item's table; `None` when it does not resolve or is not known.
+    /// The item's table; `None` when it does not resolve or is not known, also of a report extension
+    /// whose base can't be told ([`ObjectNode::base_name_is_shared`]).
     pub table: Option<ObjectNodeId>,
     /// The item's `UseTemporary`: `None` when builds disagree.
     pub temporary: Option<bool>,
@@ -268,7 +269,8 @@ pub fn dataset_effects(
                     op: &'static str,
                     property: Option<&'static str>| {
             let it = item.map(|i| &owner.dataset.items[i]);
-            let table = it.and_then(|it| {
+            // ENG-1201: an extension that may be another report's: whether its item runs is not known.
+            let table = it.filter(|_| !owner.base_name_is_shared()).and_then(|it| {
                 crate::program::resolve::receiver::resolve_source_table_ref(
                     owner.id.clone(),
                     &it.source_table,

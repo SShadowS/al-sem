@@ -801,6 +801,11 @@ impl FlowSites {
                 _ => {}
             }
         }
+        // ENG-1201: nor one that adds the field, whose fields were merged into no table.
+        proc_target_unknown |= (model.workspace.tables.iter())
+            .filter(|t| t.is_extension_stub && t.extends_table_id.is_none())
+            .flat_map(|t| &t.fields)
+            .any(|f| f.name.eq_fold_identifier("recordid"));
         let own_id_tables = model
             .workspace
             .tables

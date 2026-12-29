@@ -12,6 +12,8 @@ pub struct ObjectDecl {
     /// Object number where the grammar provides one (codeunit/table/page/...).
     pub id: Option<i64>,
     pub name: String,
+    /// ENG-1201: the names that the other `#if` arms of its header give it.
+    pub other_names: Vec<String>,
     pub routines: Vec<RoutineDecl>,
     pub globals: Vec<VarDecl>,
     /// The names (unquoted, as written) of the [`Self::globals`] declared in a
@@ -58,11 +60,17 @@ pub struct ObjectDecl {
     /// (`extends Contoso.Sales."Customer X"` → `Contoso.Sales`); `None` when it
     /// is not qualified.
     pub extends_namespace: Option<String>,
+    /// ENG-1201: another `#if` arm of the header names the base without a namespace, so only some
+    /// builds have [`Self::extends_namespace`].
+    pub extends_namespace_in_some_builds: bool,
     /// ENG-163: the namespace the file declares (`namespace A.B;`), `Some("")`
     /// when it declares none (the global namespace), `None` when its only
     /// `namespace` line sits in an `#if` arm, so a build may have another
     /// (Fable r11).
     pub namespace: Option<String>,
+    /// ENG-1285: where [`Self::namespace`] isn't known because one `#if` holds the whole file, the
+    /// namespace in the builds that have the file.
+    pub namespace_with_the_file: Option<String>,
     /// ENG-163: the namespaces the file imports (`using A.B;`) in every build,
     /// in order. alc ignores them in a file that declares no namespace
     /// (AL0789).
@@ -1071,6 +1079,7 @@ impl ObjectDecl {
             kind: _,
             id: _,
             name: _,
+            other_names,
             routines,
             globals,
             protected_globals,
@@ -1093,7 +1102,9 @@ impl ObjectDecl {
             enum_values,
             actions,
             extends_namespace: _,
+            extends_namespace_in_some_builds: _,
             namespace: _,
+            namespace_with_the_file: _,
             using_namespaces,
             using_namespaces_in_arms,
             implicit_with_off: _,
@@ -1108,6 +1119,7 @@ impl ObjectDecl {
             preproc_context,
             origin: _,
         } = self;
+        exact_size(other_names);
         exact_size(preproc_context);
         exact_size(using_namespaces_in_arms);
         exact_size(request_page_tables);

@@ -1988,19 +1988,81 @@ pub(crate) fn extension_base_object<'g>(
     index: &dyn IndexReads,
 ) -> Option<Option<&'g ObjectNode>> {
     let base_kind = from_object.id.kind.extension_base_kind()?;
-    let Some(extends) = from_object.extends_target.as_deref() else {
-        return Some(None);
-    };
+    let base = one_base(from_object, base_kind, graph, index);
+    Some(base.and_then(|id| object_by_id(graph, &id)))
+}
+
+/// The one object of kind `kind` that the extension `o` extends: the one that its base's name means in
+/// its closure. `None` when that is no one object (ambiguous, out of the closure, not loaded, `#if`
+/// copies that extend different ones, a name that two loaded objects have (ENG-1201)): never a guess.
+/// Every lookup from an extension to its base goes through here.
+pub(crate) fn one_base(
+    o: &ObjectNode,
+    kind: ObjectKind,
+    graph: &dyn GraphReads,
+    index: &dyn IndexReads,
+) -> Option<ObjectNodeId> {
+    let extends = o.extends_target.as_deref()?;
     let base_ref = ObjectRef::Name {
         raw: extends.into(),
         normalized_lc: extends.fold_identifier(),
     };
-    let ObjectRefResolution::Unique(base_id) =
-        index.resolve_object_ref(graph, from_object.id.clone(), base_kind, &base_ref)
-    else {
-        return Some(None);
+    match index.resolve_object_ref(graph, o.id.clone(), kind, &base_ref) {
+        ObjectRefResolution::Unique(id) => Some(id),
+        ObjectRefResolution::Ambiguous
+        | ObjectRefResolution::OutOfClosure
+        | ObjectRefResolution::Unresolved => None,
+    }
+}
+
+/// Every loaded object an extension whose [`ObjectNode::base_varies`] may extend: its base depends on
+/// the build (ENG-1186), or two objects have the base's name (ENG-1201). Empty for no extension.
+pub(crate) fn possible_bases<'g>(
+    o: &ObjectNode,
+    graph: &'g dyn GraphReads,
+    index: &dyn IndexReads,
+) -> Vec<&'g ObjectNode> {
+    let Some(kind) = o.id.kind.extension_base_kind() else {
+        return Vec::new();
     };
-    Some(object_by_id(graph, &base_id))
+    if o.base_name_is_shared() {
+        return (o.rivals().iter())
+            .filter_map(|id| graph.object_first(id))
+            .collect();
+    }
+    o.bases()
+        .flat_map(|base| {
+            let name = ObjectRef::Name {
+                raw: base.to_string(),
+                normalized_lc: base.fold_identifier(),
+            };
+            index.object_ref_candidates(graph, o.id.clone(), kind, &name)
+        })
+        .filter_map(|id| graph.object_first(&id))
+        .collect()
+}
+
+/// The tables whose record the code of the extension `o` may mean by `Rec`: each of
+/// [`possible_bases`], or its source table.
+pub(crate) fn possible_own_tables(
+    o: &ObjectNode,
+    graph: &dyn GraphReads,
+    index: &dyn IndexReads,
+) -> Vec<ObjectNodeId> {
+    let mut tables = Vec::new();
+    for base in possible_bases(o, graph, index) {
+        if base.id.kind == ObjectKind::Table {
+            tables.push(base.id.clone());
+        } else if let Some(table) = &base.source_table {
+            tables.extend(index.object_ref_candidates(
+                graph,
+                base.id.clone(),
+                ObjectKind::Table,
+                table,
+            ));
+        }
+    }
+    tables
 }
 
 use crate::record_ops::array_element_type;
@@ -3726,17 +3788,7 @@ pub(crate) fn resolve_reportext_base_report(
     graph: &dyn GraphReads,
     index: &dyn IndexReads,
 ) -> Option<ObjectNodeId> {
-    let extends = from_object.extends_target.as_deref()?;
-    let base_ref = ObjectRef::Name {
-        raw: extends.into(),
-        normalized_lc: extends.fold_identifier(),
-    };
-    match index.resolve_object_ref(graph, from_object.id.clone(), ObjectKind::Report, &base_ref) {
-        ObjectRefResolution::Unique(id) => Some(id),
-        ObjectRefResolution::Ambiguous
-        | ObjectRefResolution::OutOfClosure
-        | ObjectRefResolution::Unresolved => None,
-    }
+    one_base(from_object, ObjectKind::Report, graph, index)
 }
 
 /// Resolve an object's `SourceTable` [`ObjectRef`] to a table `ObjectNodeId`,
@@ -3782,12 +3834,7 @@ pub(crate) fn resolve_tableext_base_table(
     graph: &dyn GraphReads,
     index: &dyn IndexReads,
 ) -> Option<ObjectNodeId> {
-    let extends = from_object.extends_target.as_deref()?;
-    let base_ref = ObjectRef::Name {
-        raw: extends.into(),
-        normalized_lc: extends.fold_identifier(),
-    };
-    resolve_source_table_ref(from_object.id.clone(), &base_ref, graph, index)
+    one_base(from_object, ObjectKind::Table, graph, index)
 }
 
 /// Resolve a PageExtension's `extends_target` to the base Page's
@@ -3802,17 +3849,7 @@ pub(crate) fn resolve_pageext_base_page(
     graph: &dyn GraphReads,
     index: &dyn IndexReads,
 ) -> Option<ObjectNodeId> {
-    let extends = from_object.extends_target.as_deref()?;
-    let base_ref = ObjectRef::Name {
-        raw: extends.into(),
-        normalized_lc: extends.fold_identifier(),
-    };
-    match index.resolve_object_ref(graph, from_object.id.clone(), ObjectKind::Page, &base_ref) {
-        ObjectRefResolution::Unique(id) => Some(id),
-        ObjectRefResolution::Ambiguous
-        | ObjectRefResolution::OutOfClosure
-        | ObjectRefResolution::Unresolved => None,
-    }
+    one_base(from_object, ObjectKind::Page, graph, index)
 }
 
 /// Resolve a PageExtension's inherited `SourceTable`: follow `extends_target`
@@ -4552,7 +4589,7 @@ mod tests {
                 declared_id,
                 extends_target: None,
                 extends_some_builds: vec![],
-                extends_namespace: None,
+                namespaces: None,
                 implements: vec![],
                 interface_bases: vec![],
                 tier: TrustTier::Workspace,
@@ -4705,7 +4742,7 @@ mod tests {
             declared_id,
             extends_target: extends_target.map(SharedStr::from),
             extends_some_builds: vec![],
-            extends_namespace: None,
+            namespaces: None,
             implements: vec![],
             interface_bases: vec![],
             tier: TrustTier::Workspace,

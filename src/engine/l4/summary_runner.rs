@@ -640,8 +640,12 @@ fn compute_record_roles(routine: &ModelRoutine, fields: &FieldIndex) -> Vec<Reco
             if fa.record_variable_name.fold_identifier() != rec_var_name_lc {
                 continue;
             }
-            if let Some(fid) = resolve_field(&table_id, &fa.field_name, fields) {
-                reads_fields.push(fid);
+            // ENG-1201: a read and a write differ on purpose. `P.X` read may be a call of a procedure
+            // `X`, so such a name is no read of a field; what `Validate` names below is a field always.
+            if let Some(f) = resolve_field(&table_id, &fa.field_name, fields)
+                && !f.or_procedure
+            {
+                reads_fields.push(f.id.clone());
             }
         }
 
@@ -654,8 +658,8 @@ fn compute_record_roles(routine: &ModelRoutine, fields: &FieldIndex) -> Vec<Reco
                 && let Some(args) = &op.field_arguments
             {
                 for arg in args {
-                    if let Some(fid) = resolve_field(&table_id, arg, fields) {
-                        writes_fields.push(fid);
+                    if let Some(f) = resolve_field(&table_id, arg, fields) {
+                        writes_fields.push(f.id.clone());
                     }
                 }
             }
@@ -741,20 +745,30 @@ fn compute_record_roles(routine: &ModelRoutine, fields: &FieldIndex) -> Vec<Reco
 /// their merged extension fields). Mirrors the case-insensitive
 /// `resolveField` lookup al-sem performs against `ctx.tableById` in
 /// `src/engine/summary-engine.ts`.
-pub type FieldIndex = HashMap<(String, String), String>;
+pub type FieldIndex = HashMap<(String, String), IndexedField>;
+
+/// A field of the [`FieldIndex`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexedField {
+    pub id: String,
+    /// [`crate::program::model::workspace::PossibleField::or_procedure`]; never for a table's own.
+    pub or_procedure: bool,
+}
 
 /// Resolve a field name to its internal FieldId by table, case-insensitively.
 /// Mirrors al-sem `resolveField` (summary-engine.ts):
 ///   `table?.fields.find(f => f.name.toLowerCase() === fieldName.toLowerCase())?.id`.
 /// Returns None when the table is unresolved (`"unknown"`) or the field is not
 /// found on the table.
-fn resolve_field(table_id: &str, field_name: &str, fields: &FieldIndex) -> Option<String> {
+fn resolve_field<'a>(
+    table_id: &str,
+    field_name: &str,
+    fields: &'a FieldIndex,
+) -> Option<&'a IndexedField> {
     if table_id == "unknown" {
         return None;
     }
-    fields
-        .get(&(table_id.to_string(), field_name.fold_identifier()))
-        .cloned()
+    fields.get(&(table_id.to_string(), field_name.fold_identifier()))
 }
 
 /// Compute ONLY a routine's `parameter_roles` — the cross-call exit-effect
@@ -2963,14 +2977,7 @@ codeunit 50102 Cyc
                 .any(|s| s.recursive && s.members.contains(&pid) && s.members.contains(&hid)),
             "precondition: OnCyc and HandleCyc form one recursive SCC"
         );
-        let mut fields: FieldIndex = HashMap::new();
-        for t in &m.workspace.tables {
-            for f in &t.fields {
-                fields
-                    .entry((t.id.clone(), f.name.fold_identifier()))
-                    .or_insert_with(|| f.id.clone());
-            }
-        }
+        let fields = crate::engine::l4::analysis::field_index(&m.workspace);
         let fixed: HashSet<String> = if fix_publisher {
             HashSet::from([pid.clone()])
         } else {
@@ -2992,6 +2999,39 @@ codeunit 50102 Cyc
             None => run(),
         };
         (pid, hid, map, diags)
+    }
+
+    /// ENG-1201: of the fields that the table may have, a read counts unless a procedure has the name; a
+    /// write counts always.
+    ///
+    /// DISCRIMINATION: without `!f.or_procedure` the read of `Rate` counts; with it on the write too,
+    /// the write of `Rate` goes; without the possible fields in `field_index`, all go.
+    #[test]
+    fn a_possible_field_is_read_unless_it_may_be_a_call_and_written_always() {
+        use crate::program::model::workspace::PossibleField;
+        let mut m = model(
+            "codeunit 50103 Use\n{\n    procedure Go(var P: Record Cust)\n    begin\n        if P.Flag and \
+             (P.Rate = 1) then;\n        P.Validate(Flag);\n        P.Validate(Rate);\n    end;\n}\n",
+        );
+        let table = (m.workspace.tables.iter_mut())
+            .find(|t| t.name == "Cust")
+            .unwrap();
+        for (name, or_procedure) in [("Flag", false), ("Rate", true)] {
+            let mut field = table.fields[0].clone();
+            field.id = name.to_string();
+            field.name = name.to_string();
+            table.possible_fields.push(PossibleField {
+                field,
+                or_procedure,
+            });
+        }
+        let fields = crate::engine::l4::analysis::field_index(&m.workspace);
+        let go = m.workspace.routines.iter().find(|r| r.name == "Go");
+        let roles = compute_record_roles(go.unwrap(), &fields);
+        let known =
+            |names: &[&str]| FieldList::Known(names.iter().map(|n| n.to_string()).collect());
+        assert_eq!(roles[0].reads_fields, known(&["Flag"]));
+        assert_eq!(roles[0].writes_fields, known(&["Flag", "Rate"]));
     }
 
     #[test]

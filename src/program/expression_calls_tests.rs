@@ -470,6 +470,85 @@ report 50160 Rep
     }
 }
 
+/// ENG-1201: two tables have the name of the extension's base, so a call to the extension's procedure
+/// through a record of that name is not decided. The editor must not call the procedure unused.
+/// Break: without `build::mark_shared_bases`, the first row fails.
+#[test]
+fn an_extension_of_a_shared_name_may_be_called() {
+    let seen = |second: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |at: &str, text: &str| {
+            let at = dir.path().join(at);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+        };
+        const DEP: &str = r#""id":"e3120000-0000-4000-8000-000000000002","name":"D","publisher":"p","version":"1.0.0.0""#;
+        write("dep/app.json", &format!("{{{DEP}}}"));
+        write("dep/D.al", &format!("table 50200 {second} {{ }}"));
+        write(
+            "ws/app.json",
+            &format!(
+                r#"{{"id":"e3120000-0000-4000-8000-000000000001","name":"E","publisher":"p","version":"1.0.0.0","dependencies":[{{{DEP}}}]}}"#
+            ),
+        );
+        write("ws/al-sem.dependencies.json", r#"{"sources":["../dep"]}"#);
+        write(
+            "ws/A.al",
+            "table 50100 Src { }
+tableextension 50101 Ext extends Src
+{
+    procedure Seen() begin end;
+    local procedure Own() begin end;
+}",
+        );
+        let snap =
+            LspSnapshot::build_full(&dir.path().join("ws"), OnDuplicate::Label).expect("build");
+        let mut out: Vec<String> = (snap.graph.routines.iter())
+            .filter(|r| snap.expression_may_call(&r.id))
+            .map(|r| r.name.to_string())
+            .collect();
+        out.sort();
+        out
+    };
+    assert_eq!(seen("Src"), ["Seen"]);
+    assert!(seen("Another").is_empty());
+}
+
+/// ENG-1201: another build gives the bases another name, so which objects the extensions extend is not
+/// known there, and what a name in their expressions means is any routine, not only one of the base.
+/// Break: without `open` in `own_scope`, `Cap` goes; without it in `base_page_records`, `IsBig`.
+#[test]
+fn an_expression_of_an_extension_of_an_unsure_base_means_any_routine() {
+    let marked = |table: &str, page: &str| {
+        marked(&format!(
+            "namespace Own;
+{table} {{ fields {{ field(1; A; Integer) {{ }} }} }}
+table 50101 Other
+{{
+    fields {{ field(1; A; Integer) {{ }} }}
+    procedure IsBig(): Boolean begin end;
+    procedure Cap(): Text begin end;
+}}
+{page} {{ SourceTable = 50100; layout {{ area(Content) {{ }} }} }}
+pageextension 50103 PE extends P
+{{
+    layout {{ addlast(Content) {{ group(G) {{ Visible = Rec.IsBig(); }} }} }}
+}}
+tableextension 50104 TE extends Src
+{{
+    fields {{ field(50100; F; Integer) {{ CaptionClass = Cap(); }} }}
+}}"
+        ))
+    };
+    let two = |header: &str| format!("#if A\n{header}\n#else\n{header}Old\n#endif\n");
+    let (table, page) = ("table 50100 Src", "page 50102 P");
+    assert!(marked(table, page).is_empty());
+    assert_eq!(
+        marked(&two(table), &two(page)),
+        ["Other.Cap", "Other.IsBig"]
+    );
+}
+
 /// A subscriber whose `#if` arms subscribe differently is one node per declaration
 /// (`split_decls`); name lookup shows one of them, and either may be the one built.
 #[test]

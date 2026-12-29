@@ -46,7 +46,7 @@
 use super::Bindings;
 use crate::engine::l4::param_guard::{is_exit_only, loop_vars};
 use crate::program::body::features::{PCFNNode, ValueFact, ValueLabel};
-use crate::program::model::workspace::{ModelRoutine, ModelTable};
+use crate::program::model::workspace::{FieldOf, ModelRoutine, ModelTable};
 use al_syntax::IdentifierFoldExt;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -472,8 +472,11 @@ pub(super) fn resolve_label(
     }
     let field_of = |table_id: Option<&str>, field: &str| -> Option<Val> {
         let t = tables.get(table_id?)?;
-        let f = t.fields.iter().find(|f| fold(&f.name) == field)?;
-        typed_label(&f.data_type, member)
+        match t.find_field(|f| fold(&f.name) == field) {
+            FieldOf::Own(f) => typed_label(&f.data_type, member),
+            // ENG-1201: which extension's field it is, so which value, is not known.
+            FieldOf::Possible(_) | FieldOf::No => None,
+        }
     };
     match path.as_slice() {
         [v] => {
@@ -491,10 +494,12 @@ pub(super) fn resolve_label(
                 return enum_value();
             };
             let table = tables.get(rec.table_id.as_deref()?)?;
-            if table.fields.iter().any(|f| fold(&f.name) == *v) {
-                return field_of(rec.table_id.as_deref(), v);
+            // The field wins over the enum (alc 18.0.41).
+            match table.find_field(|f| fold(&f.name) == *v) {
+                FieldOf::Own(f) => typed_label(&f.data_type, member),
+                FieldOf::Possible(_) => None,
+                FieldOf::No => enum_value(),
             }
-            enum_value()
         }
         [rv, f] => {
             let rec = r.record_variables.iter().find(|x| fold(&x.name) == *rv)?;

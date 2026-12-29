@@ -151,6 +151,8 @@ pub(crate) fn dep_table_to_l3(t: &ProjectedTable) -> ModelTable {
         // treated as real (preserves the pre-G-5 LAST-wins semantics for dep sets).
         is_extension_stub: false,
         extends_table_id: None,
+        possible_fields: vec![],
+        possible_keys: vec![],
     }
 }
 

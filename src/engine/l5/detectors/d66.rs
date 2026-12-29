@@ -41,7 +41,8 @@ use crate::program::body::features::{FieldAccessKind, PAnchor};
 use crate::program::model::role::Role;
 use crate::program::model::table_relation::{PredicateKind, Relation, read_relation};
 use crate::program::model::workspace::{
-    Model, ModelField, ModelRoutine, ModelTable, enum_value_set, table_by_id_preferring_real,
+    FieldOf, Model, ModelField, ModelRoutine, ModelTable, enum_value_set,
+    table_by_id_preferring_real,
 };
 
 pub(crate) const DETECTOR: &str = "d66-hard-coded-related-value";
@@ -482,8 +483,16 @@ pub fn detect_d66(
             let relation_shape = site.shape != "setfilter-option";
             // The field, and whether the site is one D66 judges at all.
             let resolved_field = site.table_id.and_then(|t| tables.get(t)).map(|t| {
-                let key = field_key(site.field);
-                (t, t.fields.iter().find(|f| field_key(&f.name) == key))
+                let field = match t.field_of(site.field) {
+                    FieldOf::Own(f) => Some(f),
+                    // Assigned or filtered on, so it is a field; two may have two relations.
+                    FieldOf::Possible(p) => match p.as_slice() {
+                        [one] => Some(&one.field),
+                        _ => None,
+                    },
+                    FieldOf::No => None,
+                };
+                (t, field)
             });
             let (table, field) = match resolved_field {
                 None => {

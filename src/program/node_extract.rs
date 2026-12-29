@@ -487,6 +487,56 @@ pub fn norm_guid(g: &str) -> String {
         .collect()
 }
 
+/// ENG-1201: what `build::mark_shared_bases` asks of an [`ObjectNode`] to tell whether a name means
+/// one object.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ObjectNamespaces {
+    /// The namespace the object is in (`""`: the global one); `None` when not known.
+    pub own: Option<SharedStr>,
+    /// ENG-1285: `own` isn't known because one `#if` holds the object's whole file; the namespace it has
+    /// where it stands. Only `build::surely_live` asks, and only of an object that is gone.
+    pub with_the_file: Option<SharedStr>,
+    /// The namespace an extension's base is written with (`extends A.B."T"`: `A.B`).
+    pub extends: Option<SharedStr>,
+    /// The names it has in other builds: another `#if` arm of its header, or another copy, says so.
+    pub other_names: Vec<SharedStr>,
+    /// The object's `Access` or `ObsoleteState` isn't known for every build: an `#if` arm sets it, the
+    /// copies differ, or its text was rebuilt from symbols without them.
+    pub seen_in_some_builds: bool,
+    /// The loaded objects that this extension may extend, where its base's name doesn't say which.
+    /// Depends on what is loaded, so it is set per graph and never packed.
+    #[serde(skip)]
+    pub rivals: Vec<ObjectNodeId>,
+}
+
+impl ObjectNamespaces {
+    /// `None` when there is nothing to say ([`ObjectNode::namespaces`]).
+    fn of(o: &al_syntax::ir::ObjectDecl) -> Option<Self> {
+        let n = Self {
+            own: o.namespace.as_deref().map(SharedStr::from),
+            with_the_file: o.namespace_with_the_file.as_deref().map(SharedStr::from),
+            extends: o.extends_namespace.as_deref().map(SharedStr::from),
+            other_names: (o.other_names.iter().map(|n| n.as_str().into())).collect(),
+            seen_in_some_builds: o.properties.iter().any(|p| {
+                p.conditional
+                    && (p.name.eq_fold_identifier("access")
+                        || p.name.eq_fold_identifier("obsoletestate"))
+            }),
+            rivals: Vec::new(),
+        };
+        (n != Self::global()).then_some(n)
+    }
+
+    /// What `None` stands for: the global namespace, and nothing else to say.
+    #[must_use]
+    pub fn global() -> Self {
+        Self {
+            own: Some("".into()),
+            ..Self::default()
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ObjectNode {
     pub id: ObjectNodeId,
@@ -497,11 +547,11 @@ pub struct ObjectNode {
     pub extends_target: Option<SharedStr>,
     /// ENG-1186: the bases of an object whose `#if` copies extend different ones, each in some
     /// builds only (`build::dedup_objects`); empty for every other object. No certain answer
-    /// may rest on one of them.
+    /// may rest on one of them. ENG-1201: also the base's name when it doesn't say one object
+    /// ([`Self::base_name_is_shared`]).
     pub extends_some_builds: Vec<SharedStr>,
-    /// The namespace the base is written with, only to tell the copies' bases apart: nothing is
-    /// looked up by namespace.
-    pub extends_namespace: Option<SharedStr>,
+    /// ENG-1201: `None` for an object in the global namespace of which there is nothing else to say.
+    pub namespaces: Option<Box<ObjectNamespaces>>,
     /// The interfaces an object's `implements` names ([`InterfaceRef`]).
     pub implements: Vec<InterfaceRef>,
     /// An interface's `extends` list (ENG-142): the base interfaces,
@@ -901,10 +951,31 @@ impl ObjectNode {
         self.extends_target.iter().chain(&self.extends_some_builds)
     }
 
-    /// Whether another build's copy of this extension extends another object.
+    /// Whether it is not known which object this extension extends: another build's copy extends
+    /// another one, or two objects have the base's name ([`Self::base_name_is_shared`]).
     #[must_use]
     pub fn base_varies(&self) -> bool {
         !self.extends_some_builds.is_empty()
+    }
+
+    /// ENG-1201: the name of this extension's base doesn't say which object that is
+    /// (`build::mark_shared_bases`). Unlike with copies in `#if` arms, no build is sure to have it on
+    /// any of [`Self::rivals`].
+    #[must_use]
+    pub fn base_name_is_shared(&self) -> bool {
+        !self.rivals().is_empty()
+    }
+
+    /// The loaded objects this extension may extend, where its base's name doesn't say which.
+    #[must_use]
+    pub fn rivals(&self) -> &[ObjectNodeId] {
+        self.namespaces.as_ref().map_or(&[], |n| &n.rivals)
+    }
+
+    /// Every name some build gives the object.
+    pub fn names(&self) -> impl Iterator<Item = &SharedStr> {
+        let others = self.namespaces.iter().flat_map(|n| &n.other_names);
+        std::iter::once(&self.name).chain(others)
     }
 }
 
@@ -913,9 +984,15 @@ impl ShareStrings for ObjectNode {
         self.id.share_strings(pool);
         pool.share(&mut self.name);
         pool.share_opt(&mut self.extends_target);
-        pool.share_opt(&mut self.extends_namespace);
         for base in &mut self.extends_some_builds {
             pool.share(base);
+        }
+        if let Some(n) = self.namespaces.as_deref_mut() {
+            pool.share_opt(&mut n.own);
+            pool.share_opt(&mut n.extends);
+            for name in &mut n.other_names {
+                pool.share(name);
+            }
         }
         for r in self.implements.iter_mut().chain(&mut self.interface_bases) {
             pool.share(&mut r.name);
@@ -1506,7 +1583,7 @@ pub fn extract_nodes(
             declared_id: obj.id,
             extends_target: obj.extends_target.as_deref().map(SharedStr::from),
             extends_some_builds: vec![],
-            extends_namespace: obj.extends_namespace.as_deref().map(SharedStr::from),
+            namespaces: ObjectNamespaces::of(obj).map(Box::new),
             implements: qualified_refs(&obj.implements, &obj.implements_qualifiers),
             // An interface whose own node holds a parse error lowers with no
             // bases (`al_syntax`'s `interface_extends_names`), so its list is never
@@ -1744,7 +1821,14 @@ pub(crate) mod test_fixtures {
             declared_id: Some(50100),
             extends_target: Some("Base Card".into()),
             extends_some_builds: vec!["Old Card".into()],
-            extends_namespace: Some("Contoso.Sales".into()),
+            namespaces: Some(Box::new(ObjectNamespaces {
+                own: Some("Fabrikam".into()),
+                with_the_file: Some("Fabrikam".into()),
+                extends: Some("Contoso.Sales".into()),
+                other_names: vec!["Sales Page".into()],
+                seen_in_some_builds: true,
+                rivals: vec![],
+            })),
             implements: vec!["ICustomInterface".into()],
             interface_bases: vec![],
             tier: TrustTier::EmbeddedSource,
@@ -1990,6 +2074,30 @@ codeunit 50100 "Sales Helper"
             &mut routs,
         );
         objs
+    }
+
+    /// ENG-1201: `Access` or `ObsoleteState` in an `#if` arm, but no other property there, says that
+    /// only some builds show the object. Break: either name, or `conditional`, out of the check.
+    #[test]
+    fn an_access_in_an_arm_is_one_of_some_builds() {
+        for (property, in_arm, want) in [
+            ("Access = Internal;", true, true),
+            ("ObsoleteState = Removed;", true, true),
+            ("Caption = 'x';", true, false),
+            ("Access = Internal;", false, false),
+        ] {
+            let (open, close) = if in_arm {
+                ("#if A\n", "\n#endif")
+            } else {
+                ("", "")
+            };
+            let src = format!(
+                "namespace N;\ntable 50100 T\n{{\n{open}    {property}{close}\n    fields {{ field(1; A; Integer) {{ }} }}\n}}\n"
+            );
+            let o = &extract_objs(&src)[0];
+            let said = o.namespaces.as_ref().unwrap().seen_in_some_builds;
+            assert_eq!(said, want, "{src}");
+        }
     }
 
     // -- source_table / page_controls (Page) ----------------------------------
