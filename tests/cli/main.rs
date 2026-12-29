@@ -297,6 +297,7 @@ mod cli_eng1198_unread_calls;
 mod cli_eng1202_access_of_all_arms;
 mod cli_eng1211_data_item_per_arm;
 mod cli_eng1237_header_parts;
+mod cli_eng1259_not_judged;
 mod cli_eng1271_twin_tests;
 mod cli_eng12_record_ops;
 mod cli_eng131_event_fold;

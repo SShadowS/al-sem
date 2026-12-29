@@ -363,7 +363,9 @@ codeunit 50051 "V Dep"
 /// Cross rules' caller side: a routine dependency code may run (here a table-extension trigger,
 /// run by any `Modify(true)` in the dependency too) has callers the cut model does not read, so
 /// no rule counts as applied by every caller. Without that, its two workspace callers (each
-/// `TestField(Blocked, false)` before `Modify(true)`) made it a writer that applies the rule.
+/// `TestField(Blocked, false)` before `Modify(true)`) made it a writer that applies the rule. No
+/// caller is known to leave the check out either, so it is no violation (ENG-1259): d65 says
+/// nothing, and `policy check` says that it can't judge it.
 #[test]
 fn caller_rules_are_not_claimed_where_dependency_code_may_call() {
     const DEP: &str = r#"table 50060 "K Dep Tab"
@@ -441,12 +443,25 @@ codeunit 60061 "K Ws"
 "#;
     let dir = tempfile::tempdir().unwrap();
     let ws = two_apps(dir.path(), &[("Dep.al", DEP)], WS);
-    // W1-W3 apply the rule themselves; the trigger only through its two workspace callers,
-    // which no longer count: 3 of 4 writers, and the trigger is the bypass.
-    assert_eq!(
-        flagged(&ws, "d65-guard-bypass"),
-        vec!["OnBeforeModify".to_string()]
-    );
+    // W1-W3 apply the rule themselves; the trigger only through its two workspace callers.
+    assert_eq!(flagged(&ws, "d65-guard-bypass"), Vec::<String>::new());
+    let policy = dir.path().join("p.yaml");
+    let rule = |name: &str| {
+        format!(
+            "  - id: at-{}\n    severity: medium\n    onUnknown: fail-open\n    when:\n      routine.name: {name}\n      \
+             write.field: Status\n    requires:\n      rule.kind: TestField\n",
+            name.to_ascii_lowercase()
+        )
+    };
+    let rules = rule("OnBeforeModify") + &rule("W1");
+    write(&policy, &format!("version: 2\nrules:\n{rules}"));
+    let (w, p) = (ws.to_str().unwrap(), policy.to_str().unwrap());
+    let text = alsem(&["policy", "check", w, "--policy", p, "--format", "json"]);
+    let doc: serde_json::Value = serde_json::from_str(&text).expect("json");
+    assert_eq!(doc["findings"], serde_json::json!([]), "{doc}");
+    let open = doc["notJudged"]["first"].as_array().expect("notJudged");
+    let open: Vec<_> = open.iter().map(|n| &n["ruleId"]).collect();
+    assert_eq!(open, ["at-onbeforemodify"], "{doc}");
 }
 
 /// d5 in dependency code: the loop's only call is `Today()`, which the store does not keep. The

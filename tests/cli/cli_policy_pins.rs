@@ -429,6 +429,9 @@ procedure Download(var O: Record "MT Order"; X: Integer) begin O.TestField(Statu
 procedure Reported(var O: Record "MT Order") begin if O.K = 1 then Report.Run(Report::"MT Report", false, false, O); O.Amount := 1; end;
 procedure OtherArm(var O: Record "MT Order") begin case O.K of 1: Guard(O, O.Count()); 2: O.Amount := 1; end; end;
 procedure OwnArm(var O: Record "MT Order") begin if O.K = 1 then begin Guard(O, O.Count()); O.Amount := 1; end; end;
+procedure Partly(var O: Record "MT Order") begin case O.K of 1: begin Sure(O); O.Amount := 1; end;
+  2: begin Guard(O, O.Count()); O.Amount := 1; end; end; end;
+procedure Sure(var O: Record "MT Order") begin O.TestField(Status, O.Status::Open); end;
 procedure Skipped(var O: Record "MT Order") begin if O.K = 1 then Guard(O, O.Count()); O.Amount := 1; end;
 procedure SkippedBelow(var O: Record "MT Order") begin if O.K = 1 then Before(O); O.Amount := 1; end;
 procedure SkippedFire(var O: Record "MT Order") begin if O.K = 1 then O.Insert(true); O.Amount := 1; end;
@@ -470,7 +473,7 @@ procedure Deep(var O: Record "MT Order") begin O.Amount := 1; end; }
 /// function's name, one of them in some builds only (`Halved`). `Started`: in a codeunit's run.
 /// `Shown`: the caller that checks may run either. `Both`, `Some`: one certain caller
 /// checks, and an undecided one does (`Both`) or doesn't. `Deep`: its one caller is itself called
-/// undecidedly. Firm all the same: `Behind` and `FiredLate` (the call or trigger comes after the write, also
+/// undecidedly. `Partly`: of its two writes one is surely checked, the other undecidedly. Firm all the same: `Behind` and `FiredLate` (the call or trigger comes after the write, also
 /// seen from `Behind`'s caller),
 /// `OtherArm`, `Skipped`, `SkippedBelow`, `SkippedFire`, `Looped`, `Reported` (a way to the write leaves the
 /// call out, as for a certain check; `OwnArm` and `PastExit` have no such way),
@@ -481,7 +484,7 @@ procedure Deep(var O: Record "MT Order") begin O.Amount := 1; end; }
 /// of that event, and `BelowHeard`, which only it calls: an open event is no undecided call either.
 ///
 /// DISCRIMINATION: with `surely_without` always `true`, each `unknown` is a violation; without `s.doubt`
-/// `Guarded` is; without `reaches_check` `Beneath`; without `undecided_check_before` in `caller_in_doubt`
+/// `Guarded` is, without the `lacks` beside it `Partly`; without `reaches_check` `Beneath`; without `undecided_check_before` in `caller_in_doubt`
 /// `Under`; without `doubt.called` `Both` and `Some`; without
 /// `only_by_undecided` `Deep`; with `entered` never set by a certain caller, `Bare` is unknown; with every
 /// undecided call counted as a check, `Idle` is, and without `ends_before`, `Behind`. With calls only in
@@ -517,6 +520,7 @@ fn a_pin_is_firm_only_where_no_undecided_call_decides_it() {
         ("BelowHeard", "violated", "violated"),
         ("OtherArm", "violated", "violated"),
         ("OwnArm", "unknown", "passed"),
+        ("Partly", "unknown", "passed"),
         ("Skipped", "violated", "violated"),
         ("SkippedBelow", "violated", "violated"),
         ("SkippedFire", "violated", "violated"),

@@ -200,7 +200,7 @@
         {
           "ruleId": "policy-cust-unknown-table",
           "message": {
-            "text": "Predicate could not be resolved on any fact; onUnknown=fail-closed."
+            "text": "The rule could not be judged here: alsem doesn't know something the rule asks about, such as which table is used (onUnknown=fail-closed)."
           },
           "level": "warning",
           "locations": [
@@ -219,6 +219,123 @@
           "fingerprints": {
             "al-sem/v2": "e778745b26b9646d"
           }
+        }
+      ],
+      "invocations": [
+        {
+          "executionSuccessful": true,
+          "toolExecutionNotifications": [
+            {
+              "associatedRule": {
+                "id": "policy-cust-any-rule"
+              },
+              "level": "warning",
+              "message": {
+                "text": "Codeunit CustomPub::OnCustomEvent could not be judged: alsem doesn't know something the rule asks about, such as which table is used"
+              },
+              "locations": [
+                {
+                  "physicalLocation": {
+                    "artifactLocation": {
+                      "uri": "ws:src/Publisher.al"
+                    },
+                    "region": {
+                      "startLine": 10,
+                      "startColumn": 5
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "associatedRule": {
+                "id": "policy-cust-any-rule"
+              },
+              "level": "warning",
+              "message": {
+                "text": "Codeunit CustomPub::Fire could not be judged: alsem doesn't know something the rule asks about, such as which table is used"
+              },
+              "locations": [
+                {
+                  "physicalLocation": {
+                    "artifactLocation": {
+                      "uri": "ws:src/Publisher.al"
+                    },
+                    "region": {
+                      "startLine": 4,
+                      "startColumn": 5
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "associatedRule": {
+                "id": "policy-cust-any-rule"
+              },
+              "level": "warning",
+              "message": {
+                "text": "Codeunit CustomSub::HandleCustomEvent could not be judged: alsem doesn't know something the rule asks about, such as which table is used"
+              },
+              "locations": [
+                {
+                  "physicalLocation": {
+                    "artifactLocation": {
+                      "uri": "ws:src/Subscriber.al"
+                    },
+                    "region": {
+                      "startLine": 5,
+                      "startColumn": 5
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "associatedRule": {
+                "id": "policy-cust-any-rule"
+              },
+              "level": "warning",
+              "message": {
+                "text": "Codeunit \"Custom Writer\"::ReadExternal could not be judged: alsem doesn't know something the rule asks about, such as which table is used"
+              },
+              "locations": [
+                {
+                  "physicalLocation": {
+                    "artifactLocation": {
+                      "uri": "ws:src/Writer.al"
+                    },
+                    "region": {
+                      "startLine": 26,
+                      "startColumn": 5
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "associatedRule": {
+                "id": "policy-cust-coverage-gate"
+              },
+              "level": "warning",
+              "message": {
+                "text": "Codeunit \"Custom Writer\"::DispatchDynamic could not be judged: too little of what it calls is known (coverage partial, the rule asks for complete)"
+              },
+              "locations": [
+                {
+                  "physicalLocation": {
+                    "artifactLocation": {
+                      "uri": "ws:src/Writer.al"
+                    },
+                    "region": {
+                      "startLine": 35,
+                      "startColumn": 5
+                    }
+                  }
+                }
+              ]
+            }
+          ]
         }
       ]
     }

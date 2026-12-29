@@ -139,7 +139,7 @@ use crate::program::body::rules::{ConditionAtom, PRule, Stops};
 use crate::program::model::calls::{CallEdge, CallTarget, OpenChoice};
 use crate::program::model::taxonomy::{DispatchKind, Resolution};
 use crate::program::model::workspace::{
-    Model, ModelRecordOperation, ModelRoutine, table_by_id_preferring_real,
+    Model, ModelObject, ModelRecordOperation, ModelRoutine, table_by_id_preferring_real,
 };
 
 /// The most routine expansions one run makes (see the module doc, "Bounds").
@@ -171,6 +171,20 @@ pub struct TriggerAt {
     /// The record operation as written (`Validate`, `Modify`, ...).
     pub op: String,
     pub anchor: PAnchor,
+}
+
+/// [`crate::engine::l5::detectors::dependency_may_run_test`], kept.
+type DependencyMayRun<'m> = Box<dyn Fn(Option<&ModelObject>, &ModelRoutine) -> bool + 'm>;
+
+/// What may run a routine beside its known callers, and apply none of their rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnseenCaller {
+    /// A call that could not be decided (ENG-1014, ENG-1243).
+    Undecided,
+    /// An expression outside a routine, or lost code (ENG-312).
+    Unread,
+    /// Dependency code, whose calls a cut model does not hold (ENG-835).
+    Dependency,
 }
 
 /// A rule a known caller has before its call.
@@ -315,6 +329,8 @@ pub struct CrossRules<'m> {
     /// the declaring row of a routine.
     extension_bases: std::cell::OnceCell<Vec<Option<&'m str>>>,
     declaring: std::cell::OnceCell<crate::program::model::declaring::DeclaringObjects<'m>>,
+    /// Built on first use, once per walk ([`Self::unseen_caller`]): it reads every object and routine.
+    dependency_may_run: std::cell::OnceCell<DependencyMayRun<'m>>,
     /// Built on first use, once per walk ([`Self::undecided_call_to`]).
     undecided: std::cell::OnceCell<UndecidedCalls<'m>>,
     doubt: std::cell::OnceCell<Doubt<'m>>,
@@ -704,6 +720,7 @@ impl<'m> CrossRules<'m> {
             reached_unread: Cell::new(false),
             extension_bases: std::cell::OnceCell::new(),
             declaring: std::cell::OnceCell::new(),
+            dependency_may_run: std::cell::OnceCell::new(),
             undecided: std::cell::OnceCell::new(),
             doubt: std::cell::OnceCell::new(),
         }
@@ -1482,35 +1499,58 @@ impl<'m> CrossRules<'m> {
             })
     }
 
-    /// The caller rules of `rows` (spec §4.3).
+    /// The caller rules of `rows` (spec §4.3): none where another caller may apply none of them.
     #[must_use]
     pub fn caller_rules(&self, rows: &[usize]) -> Vec<CallerRule> {
-        // A caller al-sem cannot see (an expression outside a routine, lost
-        // code) may apply none of them: the known callers are not all (ENG-312).
-        // Nor may a call that could not be decided (ENG-1014).
-        if rows
-            .iter()
-            .any(|&r| self.model.may_have_unseen_caller(self.row(r)))
-            || self.undecided_call_to(rows)
-        {
+        if self.unseen_caller(rows).is_some() {
             return Vec::new();
         }
-        // ENG-835: nor when dependency code may run it in a cut model: its callers there are not
-        // read.
-        if self.model.calls.is_cut() {
-            let ws = &self.model.workspace;
-            let declaring = self.declaring.get_or_init(|| {
-                crate::program::model::declaring::DeclaringObjects::new(&ws.objects)
-            });
-            let may_run = crate::engine::l5::detectors::dependency_may_run_test(ws);
-            if rows.iter().any(|&r| {
-                let r = self.row(r);
-                may_run(declaring.of(r), r)
-            }) {
-                return Vec::new();
-            }
-        }
         self.known_caller_rules(rows)
+    }
+
+    /// Why the known callers of `rows` may not be all, if they may not.
+    pub(crate) fn unseen_caller(&self, rows: &[usize]) -> Option<UnseenCaller> {
+        if self.undecided_call_to(rows) {
+            return Some(UnseenCaller::Undecided);
+        }
+        if (rows.iter()).any(|&r| self.model.may_have_unseen_caller(self.row(r))) {
+            return Some(UnseenCaller::Unread);
+        }
+        if !self.model.calls.is_cut() {
+            return None;
+        }
+        let may_run = self.dependency_may_run.get_or_init(|| {
+            let ws = &self.model.workspace;
+            Box::new(crate::engine::l5::detectors::dependency_may_run_test(ws))
+        });
+        (rows.iter().map(|&r| self.row(r)))
+            .any(|r| may_run(self.declaring().of(r), r))
+            .then_some(UnseenCaller::Dependency)
+    }
+
+    fn declaring(&self) -> &crate::program::model::declaring::DeclaringObjects<'m> {
+        self.declaring.get_or_init(|| {
+            let objects = &self.model.workspace.objects;
+            crate::program::model::declaring::DeclaringObjects::new(objects)
+        })
+    }
+
+    /// Whether the platform runs `row`, a trigger, itself: one of a page or a report, or an install or upgrade
+    /// trigger (one of these that ran before may have checked: not looked at). A table's, or a codeunit's
+    /// `OnRun`, needs code or a user.
+    pub(crate) fn platform_runs(&self, row: usize) -> bool {
+        let r = self.row(row);
+        match &*r.object_type {
+            "Page" | "PageExtension" | "Report" | "ReportExtension" => true,
+            "Codeunit" => {
+                let subtype = (self.declaring().of(r)).and_then(|o| o.object_subtype.as_deref());
+                !r.name.eq_fold_identifier("OnRun")
+                    && subtype.is_some_and(|s| {
+                        s.eq_fold_identifier("Install") || s.eq_fold_identifier("Upgrade")
+                    })
+            }
+            _ => false,
+        }
     }
 
     /// [`Self::caller_rules`] of the known callers, also where there may be others.
@@ -1631,9 +1671,7 @@ impl<'m> CrossRules<'m> {
         }
         objects.sort_unstable();
         objects.dedup();
-        let declaring = self
-            .declaring
-            .get_or_init(|| crate::program::model::declaring::DeclaringObjects::new(&ws.objects));
+        let declaring = self.declaring();
         let mut out: Vec<usize> = objects
             .iter()
             .flat_map(|o| self.ix.rows_of_object.get(*o).into_iter().flatten())

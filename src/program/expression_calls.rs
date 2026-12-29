@@ -56,6 +56,10 @@ pub struct ExpressionCalls {
     /// ENG-1095, per report, report extension and XMLport: the routines its expressions may call,
     /// and whether one may write or run code that no routine here shows.
     rows: HashMap<ObjectNodeId, (BTreeSet<RoutineNodeId>, bool)>,
+    /// ENG-1259: the page's own routines that the source of one of its fields surely calls, in every build
+    /// and with no other call beside it, which could check first. Never of a dependency tier that is kept
+    /// (`unseen`): it asks whether every app is loaded.
+    sure: HashSet<RoutineNodeId>,
 }
 
 impl ExpressionCalls {
@@ -96,6 +100,12 @@ impl ExpressionCallers {
     #[must_use]
     pub fn may_call(&self, r: &RoutineNode) -> bool {
         self.workspace.may_call(r) || self.dependencies.may_call(r)
+    }
+
+    /// Whether a field of its own page surely calls `r`, with nothing run before ([`ExpressionCalls::sure`]).
+    #[must_use]
+    pub fn a_field_calls(&self, r: &RoutineNode) -> bool {
+        self.workspace.sure.contains(&r.id)
     }
 
     /// The objects whose run may evaluate an expression (ENG-312 4b), as
@@ -148,10 +158,22 @@ pub(crate) fn expression_calls<'a>(
 ) -> ExpressionCalls {
     let mut out = ExpressionCalls::default();
     let names = Names::of(graph);
+    let units: Vec<&'a ParsedUnit> = units.into_iter().collect();
+    // Each table that every build has: its app, its folded name and its file's namespace.
+    let mut tables: Option<HashSet<(AppRef, String, &str)>> = None;
+    let read_tables = || {
+        (units.iter())
+            .filter_map(|u| Some((graph.apps.find(&u.app)?, u)))
+            .flat_map(|(app, u)| u.files.iter().map(move |f| (app, f)))
+            .flat_map(|(app, f)| f.file.objects.iter().map(move |o| (app, o)))
+            .filter(|(_, o)| o.kind == ObjectKind::Table && !o.conditional)
+            .filter_map(|(app, o)| Some((app, o.name.fold_identifier(), o.namespace.as_deref()?)))
+            .collect()
+    };
     let mut closures: HashMap<AppRef, HashSet<AppRef>> = HashMap::new();
     // Names of routines a bare name on a receiver al-sem cannot type may call; built once.
     let mut bare_routines: Option<HashSet<String>> = None;
-    for (app, o) in objects(graph, units) {
+    for (app, o) in objects(graph, units.iter().copied()) {
         let own = ObjectNodeId {
             app,
             kind: o.kind,
@@ -173,6 +195,28 @@ pub(crate) fn expression_calls<'a>(
         let mut writes = false;
         let mut scopes = Scopes::new(o, &own, &names, visible);
         let base_varies = graph.object_first(&own).is_some_and(|n| n.base_varies());
+        // An app that is not loaded may give the page's table a procedure, which wins over the page's. Not
+        // this app's own table; in a file with a namespace that name may mean the other app's, but for a
+        // table of the file's own namespace, which wins over every `using` (alc 18.0.41, ENG-163).
+        let mut all_its_own = || {
+            let own_app = |scope: &HashSet<ObjectNodeId>| scope.iter().all(|id| id.app == app);
+            let mut source = o.properties.iter().filter(|p| p.name == "sourcetable");
+            scopes.bare.as_ref().is_some_and(own_app)
+                && o.namespace.as_deref().is_some_and(|ns| {
+                    let tables = tables.get_or_insert_with(read_tables);
+                    ns.is_empty()
+                        || o.kind == ObjectKind::Page
+                            && source.all(|p| {
+                                let table = unquote_identifier(&p.value).fold_identifier();
+                                !p.conditional && tables.contains(&(app, table, ns))
+                            })
+                })
+        };
+        let may_be_sure = unseen.is_none()
+            && matches!(o.kind, ObjectKind::Page | ObjectKind::PageExtension)
+            && (all_its_own() || graph.topology.closure_complete(app));
+        // Per field: the one routine its source calls; `None` when that is not sure.
+        let mut fields: HashMap<&str, Option<RoutineNodeId>> = HashMap::new();
         for c in &o.declared_calls {
             // ENG-1186: which base the code of such an object sees is not known, so a name in it may
             // mean any routine; in any other object its calls have their edges.
@@ -197,7 +241,9 @@ pub(crate) fn expression_calls<'a>(
                     }
                 }
             };
-            match scopes.of(c) {
+            let scope = scopes.of(c);
+            let known = scope.is_some();
+            match scope {
                 Some(scope) => {
                     scope.iter().for_each(mark);
                     // A built-in of the record or object, which marks nothing (ENG-813).
@@ -225,6 +271,17 @@ pub(crate) fn expression_calls<'a>(
                     *out.anywhere.entry(name).or_default() |= c.args.is_some();
                 }
             }
+            if may_be_sure && !in_code && c.property.is_empty() && !(known && hits.is_empty()) {
+                let on_the_page = c
+                    .receiver
+                    .as_deref()
+                    .is_none_or(|r| r.fold_identifier() == "this");
+                let one = (hits.first())
+                    .filter(|r| known && on_the_page && c.build.is_empty() && r.object == own)
+                    .filter(|r| r.params_count == usize::from(c.args.unwrap_or(0)))
+                    .filter(|r| hits.iter().all(|h| h == *r));
+                (fields.entry(&c.holder).and_modify(|f| *f = None)).or_insert_with(|| one.cloned());
+            }
             if in_code {
                 out.called.extend(hits);
             } else {
@@ -232,6 +289,7 @@ pub(crate) fn expression_calls<'a>(
                 called.extend(hits);
             }
         }
+        out.sure.extend(fields.into_values().flatten());
         calls_code |= unnamed;
         out.called.extend(called.iter().cloned());
         if (calls_code || writes)

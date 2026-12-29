@@ -281,6 +281,9 @@ pub fn format_policy_json(
                 row.push(("primaryLocation".to_string(), anchor_to_jv(location)));
             }
             row.push(("reason".to_string(), Jv::s(&n.reason)));
+            if n.also_violated {
+                row.push(("alsoViolated".to_string(), Jv::Bool(true)));
+            }
             Jv::Obj(row)
         });
         let v = Jv::Obj(vec![
@@ -490,7 +493,18 @@ pub fn format_policy_human(result: &PolicyRunResult) -> String {
             } else {
                 &f.root_cause
             };
-            lines.push(format!("\t[{}] {} — {}", f.severity, f.detector, label));
+            // One that `fail-closed` made of "not judged" says so, with the reason and the place.
+            let key = f.root_cause_key.strip_prefix(&*f.detector);
+            let not_judged =
+                key.is_some_and(|k| k.starts_with("/unknown/") || k.starts_with("/coverage/"));
+            let why = if not_judged {
+                let at = &f.primary_location;
+                let line = shown(at.start_line);
+                format!(" ({}:{line}): {}", at.source_unit_id, f.root_cause)
+            } else {
+                String::new()
+            };
+            lines.push(format!("\t[{}] {} — {label}{why}", f.severity, f.detector));
         }
     }
     if !open.is_empty() {

@@ -28,7 +28,7 @@ your `app.json`. Run `alsem <command> --help` for every flag.
 | `alsem events fanout` / `chains` / `table` / `contract` | Event publishers and their subscribers; what runs when a table's records are inserted, modified, deleted or renamed; and per workspace publisher, where it is raised, under which conditions and with which arguments (`contract`). |
 | `alsem graph <ws>` | The call graph as JSONL (schema `al-sem.callgraph`), for test-selection tools. |
 | `alsem fingerprint <ws>`, `alsem diff <old> <new>` | A capability summary per entry point, and what changed between two versions (the public surface other apps compile against, table schema, events, permissions). |
-| `alsem policy check <ws>` | Checks team rules from a policy file (or the bundled default rules). |
+| `alsem policy check <ws>` | Checks team rules from a policy file (or the bundled default rules). Exits 0 also when a rule is violated or could not be judged: read the output. |
 | `alsem batch <manifest>` | Runs many commands on one workspace with one shared build. |
 | `alsem cache prune --dry-run` | Tidies the dependency cache under `~/.al-sem/cache/`. |
 | `alsem mcp` | The context server for AI agents (see below). |
