@@ -425,6 +425,8 @@ pub struct ResolvedCalls {
     /// page field's source, a property value). It makes no edge, so "no edge reaches it"
     /// is no "nobody calls it" for them. Set at attach; empty without a program build.
     pub expression_called: std::sync::Arc<std::collections::HashSet<String>>,
+    /// ENG-1259: those of them that a field of their own page surely calls, with nothing run before.
+    pub field_called: std::sync::Arc<std::collections::HashSet<String>>,
     /// ENG-1092: the operations on a parameter that every caller hands a temporary record, whose edges to
     /// subscribers that exit for one are dropped. For a walk over another graph, which still has them.
     pub(crate) temporary_operations: std::sync::Arc<std::collections::BTreeSet<String>>,
@@ -557,6 +559,7 @@ pub(crate) struct CallsParts<'a> {
     pub platform_sites: &'a PlatformSites,
     pub configured: &'a ConfiguredSites,
     pub expression_called: &'a std::collections::HashSet<String>,
+    pub field_called: &'a std::collections::HashSet<String>,
     pub temporary_operations: &'a std::collections::BTreeSet<String>,
     pub dependencies_left_out: bool,
 }
@@ -577,6 +580,7 @@ impl ResolvedCalls {
             platform_sites: Default::default(),
             configured: Default::default(),
             expression_called: Default::default(),
+            field_called: Default::default(),
             temporary_operations: Default::default(),
             dependencies_left_out: false,
         }
@@ -667,6 +671,7 @@ impl ResolvedCalls {
             platform_sites,
             configured,
             expression_called,
+            field_called,
             temporary_operations,
             dependencies_left_out,
         } = self;
@@ -689,6 +694,7 @@ impl ResolvedCalls {
         cut.platform_sites = platform_sites;
         cut.configured = configured;
         cut.expression_called = expression_called;
+        cut.field_called = field_called;
         cut.temporary_operations = temporary_operations;
         cut.dependencies_left_out = dependencies_left_out;
         (cut, dependency)
@@ -707,6 +713,7 @@ impl ResolvedCalls {
             platform_sites,
             configured,
             expression_called,
+            field_called,
             temporary_operations,
             dependencies_left_out,
         } = self;
@@ -721,6 +728,7 @@ impl ResolvedCalls {
             platform_sites,
             configured,
             expression_called,
+            field_called,
             temporary_operations,
             dependencies_left_out: *dependencies_left_out,
         }

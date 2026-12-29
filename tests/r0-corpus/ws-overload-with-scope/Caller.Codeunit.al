@@ -1,6 +1,6 @@
 // Task 2 review fix (Finding 1) fixture: the dormant wrong-pick vector —
 // `arg_dispatch`'s bare-identifier arg typing never used to consult
-// `WithState` (dormant on CDO, which has zero `with` blocks). `SomeField`
+// `WithState` (dormant where code has no `with` block). `SomeField`
 // is declared BOTH as a table field on "WS With Scope Table" (Decimal) AND
 // as a global variable on this codeunit (Text). Inside `with Rec do`, AL
 // rebinds the bare identifier `SomeField` to the WITH receiver's field —

@@ -13,7 +13,9 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use crate::engine::gate::policy::policy_types::{PolicyDoc, Predicate, Rule, RuleRunSummary};
+use crate::engine::gate::policy::policy_types::{
+    NotJudged, PolicyDoc, Predicate, Rule, RuleRunSummary,
+};
 use crate::engine::gate::policy::predicate_evaluator::{
     Tristate, evaluate_applicability, evaluate_result,
 };
@@ -25,6 +27,7 @@ use crate::engine::l4::capability_cone::{
 };
 use crate::engine::l4::combined_graph::TypedEdge;
 use crate::engine::l4::inherited_facts::{FactRef, InheritedFacts, InheritedSlice};
+use crate::engine::l5::cross_rules::UnseenCaller;
 use crate::engine::l5::detectors::d65::{RuleKey, applied, surely_without, table_key};
 use crate::engine::l5::finding::{Evidence, Finding, FindingConfidence, SourceAnchor};
 use crate::engine::l5::fingerprint::FingerprintIndex;
@@ -538,14 +541,20 @@ pub fn run_policy_engine(model: &PolicyModel, policy: &PolicyDoc) -> RunOutput {
                 .and_then(|s| s.coverage.as_ref().map(|c| c.inherited_status.as_str()));
             if !passes_coverage_gate(coverage_status, coverage_gate) {
                 summary.routines_skipped_coverage += 1;
+                let status = coverage_status.unwrap_or("unknown");
                 if unknown_policy == "fail-closed" {
                     rule_findings.push(emit_coverage_finding(
                         rule,
                         routine,
                         model,
-                        coverage_status.unwrap_or("unknown"),
+                        status,
                         coverage_gate,
                     ));
+                } else {
+                    let reason = format!(
+                        "too little of what it calls is known (coverage {status}, the rule asks for {coverage_gate})"
+                    );
+                    summary.not_judged.push(not_judged(routine, model, reason));
                 }
                 continue;
             }
@@ -602,8 +611,13 @@ pub fn run_policy_engine(model: &PolicyModel, policy: &PolicyDoc) -> RunOutput {
                 rule_findings.push(emit_match_finding(rule, routine, model, &matched_facts));
             } else if saw_unknown || model.may_match(rule, routine) {
                 summary.routines_skipped_unknown += 1;
+                let why = if saw_unknown { UNKNOWN_FACT } else { BY_BUILD };
                 if unknown_policy == "fail-closed" {
-                    rule_findings.push(emit_unknown_finding(rule, routine, model));
+                    rule_findings.push(emit_unknown_finding(rule, routine, model, why));
+                } else {
+                    summary
+                        .not_judged
+                        .push(not_judged(routine, model, why.into()));
                 }
             } else {
                 summary.routines_passed += 1;
@@ -640,8 +654,9 @@ pub struct RunOutput {
 /// `requires` true; a routine with an unsatisfied write violates the pin. No
 /// coverage gate (the loader refuses `requireCoverage` on a pin: it is about
 /// capability facts). When the writer index was cut short, or (ENG-1243) an
-/// undecided call may apply the rule, a write with no matching key is unknown,
-/// and `onUnknown` decides.
+/// undecided call may apply the rule, or (ENG-1259) every known caller applies it
+/// and one that is not seen may not, a write with no matching key is unknown, and
+/// `onUnknown` decides.
 fn run_pin(
     rule: &Rule,
     requires: &Predicate,
@@ -673,7 +688,10 @@ fn run_pin(
             continue;
         }
         let mut violated: Vec<&PinFact> = Vec::new();
-        let mut saw_unknown = false;
+        // The first reason why it is not known.
+        let mut unknown: Option<&'static str> = None;
+        // The reason of each write that is not judged.
+        let mut open: Vec<&'static str> = Vec::new();
         for fact in pins.facts_of(routine) {
             let write = Some(WriteFact {
                 table: fact.table,
@@ -683,7 +701,7 @@ fn run_pin(
             match evaluate_result(&rule.when, &wctx) {
                 Tristate::False => continue,
                 Tristate::Unknown => {
-                    saw_unknown = true;
+                    unknown.get_or_insert(UNKNOWN_FACT);
                     continue;
                 }
                 Tristate::True => {}
@@ -707,7 +725,9 @@ fn run_pin(
                         satisfied = true;
                         break;
                     }
-                    Tristate::Unknown => saw_unknown = true,
+                    Tristate::Unknown => {
+                        unknown.get_or_insert(UNKNOWN_FACT);
+                    }
                     Tristate::False => {}
                 }
             }
@@ -715,23 +735,83 @@ fn run_pin(
                 continue;
             }
             let it = |k: &RuleKey| required(k) == Tristate::True;
-            if pins.truncated || !surely_without(fact.writer, &table_key(fact.table), it) {
-                saw_unknown = true;
-            } else {
+            let why = if pins.truncated {
+                "alsem stopped before it had followed every check"
+            } else if surely_without(fact.writer, &table_key(fact.table), it) {
                 violated.push(fact);
-            }
+                continue;
+            } else {
+                let called = fact.writer.doubt.as_ref().and_then(|d| d.called);
+                why_not_sure(called, fact.writer.callers.is_empty())
+            };
+            unknown.get_or_insert(why);
+            open.push(why);
         }
         if !violated.is_empty() {
             summary.routines_matched += 1;
             out.push(emit_pin_finding(rule, routine, model, &violated));
-        } else if saw_unknown {
+            // The finding lists only the writes that break the rule: the others are said here, for any
+            // `onUnknown`.
+            if let Some(why) = open.first() {
+                let reason = format!(
+                    "for {} of its writes (another one breaks the rule): {why}",
+                    open.len()
+                );
+                summary.not_judged.push(NotJudged {
+                    also_violated: true,
+                    ..not_judged(routine, model, reason)
+                });
+            }
+        } else if let Some(why) = unknown {
             summary.routines_skipped_unknown += 1;
             if unknown_policy == "fail-closed" {
-                out.push(emit_unknown_finding(rule, routine, model));
+                out.push(emit_unknown_finding(rule, routine, model, why));
+            } else {
+                summary
+                    .not_judged
+                    .push(not_judged(routine, model, why.into()));
             }
         } else {
             summary.routines_passed += 1;
         }
+    }
+}
+
+const UNKNOWN_FACT: &str =
+    "alsem doesn't know something the rule asks about, such as which table is used";
+const BY_BUILD: &str = "in some builds other code runs here, which may break the rule";
+
+/// Why a writer that shows no matching rule may have one, or a caller without one (ENG-1259).
+/// `alone`: it has no known caller.
+fn why_not_sure(called: Option<UnseenCaller>, alone: bool) -> &'static str {
+    match called {
+        Some(UnseenCaller::Unread) if alone => {
+            "alsem follows no call to it, and code that it can't follow may make the check"
+        }
+        Some(UnseenCaller::Dependency) => {
+            "alsem can't show that a user, or code in a dependency, gets here without the check"
+        }
+        Some(UnseenCaller::Unread) => {
+            "alsem can't show that a user, or code that it can't follow, gets here without the check"
+        }
+        Some(UnseenCaller::Undecided) => {
+            "a call that alsem can't decide may run it without the check"
+        }
+        None => "a call that alsem can't decide may make the check",
+    }
+}
+
+fn not_judged(routine: &ModelRoutine, model: &PolicyModel, reason: String) -> NotJudged {
+    let owner = (model.field_indexes.declaring.of(routine)).map_or_else(String::new, |o| {
+        crate::engine::l4::effect_query_cli::object_display(&o.object_type, &o.name)
+    });
+    NotJudged {
+        at: Some((
+            crate::engine::l4::effect_query_cli::owner_qualified(&owner, &routine.name),
+            build_primary_location(routine),
+        )),
+        reason,
+        also_violated: false,
     }
 }
 
@@ -996,7 +1076,12 @@ fn emit_coverage_finding(
     finding
 }
 
-fn emit_unknown_finding(rule: &Rule, routine: &ModelRoutine, model: &PolicyModel) -> Finding {
+fn emit_unknown_finding(
+    rule: &Rule,
+    routine: &ModelRoutine,
+    model: &PolicyModel,
+    why: &str,
+) -> Finding {
     let root_cause_key = format!("policy-{}/unknown/{}", rule.id, routine.id);
     let primary_location = build_primary_location(routine);
     let mut finding = Finding {
@@ -1004,8 +1089,7 @@ fn emit_unknown_finding(rule: &Rule, routine: &ModelRoutine, model: &PolicyModel
         root_cause_key,
         detector: format!("policy-{}", rule.id),
         title: rule.title.clone().unwrap_or_else(|| rule.id.clone()).into(),
-        root_cause: "Predicate could not be resolved on any fact; onUnknown=fail-closed."
-            .to_string(),
+        root_cause: format!("The rule could not be judged here: {why} (onUnknown=fail-closed)."),
         severity: rule.severity.clone(),
         confidence: FindingConfidence {
             level: "possible".to_string(),

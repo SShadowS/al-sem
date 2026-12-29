@@ -25,29 +25,28 @@ dedupe/duplicate cardinality for `ResolveIndex::field_in_table`) and `src/progra
    `src/program/resolve/framework_returns.rs`): `Ordinals()`/`Names()` on an Enum VALUE receiver ->
    `Framework(List)`, enabling the multi-level `Rec."Field".Ordinals().Count()` chain.
 
-## Real CDO source grounding (exhaustive grep, not a sample)
+## Real source grounding (exhaustive grep, not a sample)
 
-Grepped `CDO_WS` (then a second private workspace) on 2026-07-02:
+Grepped a private workspace on 2026-07-02:
 
-| Fixture | Real CDO site |
+| Fixture | The shape in real code |
 |---|---|
-| (a) `Rec."Error Message".CreateInStream(S)` | the e-mail log table (guarded by a `HasValue()` on the field — a second real Blob-field-chain site, same field) |
-| — sibling Blob field | the file table (`CreateOutStream`, then `Clear`) — the field this fixture's naming echoes |
-| (b) `Rec."eSeal Service".Ordinals().Count()` | the e-seal setup wizard page (compared with a number) — the field is declared in the e-seal setup table, with an Enum type |
-| (c) TableExtension-folded field | Established pattern (`ResolveIndex::table_extensions_of`, `tests/r0-corpus/ws-bare-extbase-visibility`) generalized to fields — no single CDO grep line, proven structurally by the same folding mechanism routines already use |
-| (d) ABI-tier field | `Table 6175273`/`Table 6175301`/`Table 6175329` above are all EmbeddedSource-tier in CDO's own deps (per the CDO harness's own ABI-coverage note in `tests/program_resolve_harness.rs`), so CDO itself does not exercise the ABI-tier field path — covered by the dedicated unit test instead (see item 1 above) |
+| (a) a Blob field chain | found: a Blob field read as a stream |
+| — sibling Blob field | found: a Blob field written as a stream |
+| (b) `Rec."Parcel Method".Ordinals().Count()` | found: the values of an Enum field counted in one chain |
+| (c) TableExtension-folded field | Established pattern (`ResolveIndex::table_extensions_of`, `tests/r0-corpus/ws-bare-extbase-visibility`) generalized to fields — no single grep line, proven structurally by the same folding mechanism routines already use |
+| (d) ABI-tier field | the workspace's tables of these shapes are all EmbeddedSource-tier, so it does not exercise the ABI-tier field path — covered by the dedicated unit test instead (see item 1 above) |
 
-Both real Blob sites (`Table 6175273`, `Table 6175301`) and the one real multi-level Enum chain
-(`Page 6175455`) are exactly the real CDO `CompoundReceiver` sites this task's `unknown` ceiling
-delta accounts for (one more `HasValue()` call on the SAME `"Error Message"` field in
-`Table 6175273` is a second edge off the SAME chain-typed receiver, not a new distinct site).
+The real Blob sites and the real multi-level Enum chain are exactly the `CompoundReceiver` sites
+this task's `unknown` ceiling delta accounts for (another call on the SAME field is one
+more edge off the SAME chain-typed receiver, not a new distinct site).
 
-## Negative fixtures — not CDO-grounded, engine-invariant proofs
+## Negative fixtures — engine-invariant proofs, not grounded in real code
 
 (e) unknown field name, (f) scalar-typed field, (g) duplicate field name across base+extension, (h) a
 Page receiver with a quoted member, and (i) a local variable shadowing a field name are all
-**engine-invariant fail-closed proofs** (every AL program, not a specific CDO shape) — grounded in the
-task brief's explicit negative list, not a CDO grep line.
+**engine-invariant fail-closed proofs** (every AL program, not a specific shape) — grounded in the
+task brief's explicit negative list, not a grep line.
 
 ## Note on (i)
 

@@ -6,19 +6,33 @@ use crate::program::resolve::full::OnDuplicate;
 
 /// `Object.Routine` of every marked routine, sorted.
 fn marked(source: &str) -> Vec<String> {
+    routines_where(source, "", |snap, r| snap.expression_may_call(&r.id))
+}
+
+/// `Object.Routine` of every routine of `source` that `is_it` accepts, sorted. `deps`: the manifest's
+/// dependencies, none of which is there.
+fn routines_where(
+    source: &str,
+    deps: &str,
+    is_it: impl Fn(&LspSnapshot, &crate::program::node_extract::RoutineNode) -> bool,
+) -> Vec<String> {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(
         dir.path().join("app.json"),
-        r#"{"id":"e3120000-0000-4000-8000-000000000001","name":"E","publisher":"p","version":"1.0.0.0"}"#,
+        format!(
+            r#"{{"id":"e3120000-0000-4000-8000-000000000001","name":"E","publisher":"p","version":"1.0.0.0","dependencies":[{deps}]}}"#
+        ),
     )
     .unwrap();
-    std::fs::write(dir.path().join("A.al"), source).unwrap();
+    for (i, file) in source.split("// NEXT FILE\n").enumerate() {
+        std::fs::write(dir.path().join(format!("{i}.al")), file).unwrap();
+    }
     let snap = LspSnapshot::build_full(dir.path(), OnDuplicate::Label).expect("build");
     let mut out: Vec<String> = snap
         .graph
         .routines
         .iter()
-        .filter(|r| snap.expression_may_call(&r.id))
+        .filter(|r| is_it(&snap, r))
         .map(|r| {
             let object = snap.graph.object(&r.id.object).expect("its object");
             format!("{}.{}", object.name, r.name)
@@ -103,6 +117,95 @@ fn a_bare_name_means_the_object_or_its_source_table() {
             "{source}"
         );
     }
+}
+
+/// ENG-1259: only where nothing else can be meant, no build lacks the call and nothing runs before it.
+///
+/// DISCRIMINATION: each condition of `sure` alone, by the row that names it.
+#[test]
+fn a_field_surely_calls_a_routine_of_its_own_page() {
+    let sure = |source: &str, deps: &str| {
+        routines_where(source, deps, |snap, r| {
+            snap.expression_callers.a_field_calls(r)
+        })
+    };
+    let field = |source: &str| page("", &format!("field(F; {source}) {{ }}"));
+    for source in ["Own()", "Own", "this.Own()", "Own() + Format(Rec.\"No.\")"] {
+        assert_eq!(sure(&field(source), ""), ["Pg.Own"], "{source}");
+    }
+    let own = |name: &str| field("OfTable()").replace("NotCalled()", name);
+    let extension = |base: &str| {
+        format!(
+            "pageextension 50112 Ext extends {base}\n{{\n    layout {{ addlast(Content) {{ field(G; OfExt()) {{ }} }} }}\n    local procedure OfExt(): Text begin end;\n}}\n"
+        )
+    };
+    let report = "report 50113 Rep
+{
+    dataset { dataitem(D; Src) { column(C; OfRep()) { } } }
+    local procedure OfRep(): Text begin end;
+}";
+    let two_pages = format!("{SHARED}page 50110 Pg {{ }}\npage 50111 Pg2 {{ }}\n");
+    assert_eq!(
+        sure(&format!("{two_pages}{}", extension("Pg")), ""),
+        ["Ext.OfExt"]
+    );
+    for (why, source) in [
+        ("another call may check first", field("NotCalled() + Own()")),
+        (
+            "a call it can't place may check first",
+            field("H.Get().Help() + Own()"),
+        ),
+        (
+            "not in every build",
+            page("", "\n#if A\nfield(F; Own()) { }\n#endif\n"),
+        ),
+        (
+            "a property",
+            page("", "field(F; Rec.\"No.\") { Visible = Own() = ''; }"),
+        ),
+        ("the table's procedure wins", own("OfTable()")),
+        (
+            "two overloads",
+            field("Own()").replace("NotCalled()", "Own(I: Integer)"),
+        ),
+        ("not its arguments", field("Own(1)")),
+        ("another object's", field("H.Help()")),
+        ("its table's", field("OfTableExt()")),
+        (
+            "another page of its kind",
+            field("P.NotCalled()").replace("var H:", "var P: Page Pg; H:"),
+        ),
+        (
+            "a table it doesn't know",
+            field("Own()").replace("SourceTable = Src", "SourceTable = Gone"),
+        ),
+        (
+            "a base that a build changes",
+            format!(
+                "{two_pages}#if A\n{}#else\n{}#endif\n",
+                extension("Pg"),
+                extension("Pg2")
+            ),
+        ),
+        ("a report's column", format!("{SHARED}{report}")),
+    ] {
+        assert!(!marked(&source).is_empty(), "precondition: {why}");
+        assert_eq!(sure(&source, ""), [""; 0], "{why}");
+    }
+    let gone = r#"{"id":"e3120000-0000-4000-8000-0000000000d9","name":"Gone","publisher":"p","version":"1.0.0.0"}"#;
+    // An app that isn't loaded: it can't extend this app's table, but may have one of its name.
+    let own = field("Own()");
+    assert_eq!(sure(&own, gone), ["Pg.Own"]);
+    // In a file with a namespace it may mean that one, but for a table of the same namespace.
+    let named = format!("namespace A.B;\n{own}");
+    assert_eq!(sure(&named, gone), ["Pg.Own"]);
+    let elsewhere = own.replacen(
+        SHARED,
+        &format!("namespace C.D;\n{SHARED}// NEXT FILE\nnamespace A.B;\nusing C.D;\n"),
+        1,
+    );
+    assert_eq!(sure(&elsewhere, ""), ["Pg.Own"]);
+    assert_eq!(sure(&elsewhere, gone), [""; 0]);
 }
 
 #[test]

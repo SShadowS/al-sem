@@ -4,11 +4,11 @@
 // app (`InternalsVisibleTo`/friend-app is out of scope, documented; fails
 // closed to `Unknown`).
 //
-// This is the CDO-confirmed real-world pattern this task's fix closes: see
-// the eCandidates page extension (app "Continia Document Output")
-// bare-calling `internal procedure`s (`GetIsSingleConnect`/
-// `GeteCandidatesFiltered`/`GetIsVendor`) declared on the base Page
-// `"CTS-CDN Connect eCandidates"` in app "Continia Delivery Network" — a
+// This is the real-world pattern this task's fix closes:
+// a page extension of one app
+// bare-calls `internal procedure`s
+// that the base page declares
+// in another app — a
 // genuinely different dependency app.
 //
 // AL semantics: DOES NOT COMPILE from `ExtA` (access error — `I` is not

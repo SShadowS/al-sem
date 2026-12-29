@@ -564,7 +564,7 @@
       "rootCauseKey": "policy-cust-unknown-table/unknown/0fd22cc3ac0f4bb1/be92fb5601f169f246545f91208b4a9c2d4fe2df661c3712fae8bceda5fc17ab",
       "detector": "policy-cust-unknown-table",
       "title": "Reads of unresolved ledger entries (exercises unknown tri-state)",
-      "rootCause": "Predicate could not be resolved on any fact; onUnknown=fail-closed.",
+      "rootCause": "The rule could not be judged here: alsem doesn't know something the rule asks about, such as which table is used (onUnknown=fail-closed).",
       "severity": "medium",
       "confidence": {
         "level": "possible",
@@ -611,5 +611,90 @@
       "fingerprint": "e778745b26b9646d"
     }
   ],
-  "diagnostics": []
+  "diagnostics": [],
+  "notJudged": {
+    "total": 5,
+    "first": [
+      {
+        "ruleId": "cust-any-rule",
+        "routine": "Codeunit CustomPub::OnCustomEvent",
+        "primaryLocation": {
+          "sourceUnitId": "ws:src/Publisher.al",
+          "range": {
+            "startLine": 10,
+            "startColumn": 4,
+            "endLine": 12,
+            "endColumn": 8
+          },
+          "enclosingRoutineId": "0fd22cc3ac0f4bb1/3044968b9e420ece8f023e3d9ff91fc2af531b8b29791db10590888a8e5710d5",
+          "syntaxKind": "procedure"
+        },
+        "reason": "alsem doesn't know something the rule asks about, such as which table is used"
+      },
+      {
+        "ruleId": "cust-any-rule",
+        "routine": "Codeunit CustomPub::Fire",
+        "primaryLocation": {
+          "sourceUnitId": "ws:src/Publisher.al",
+          "range": {
+            "startLine": 4,
+            "startColumn": 4,
+            "endLine": 7,
+            "endColumn": 8
+          },
+          "enclosingRoutineId": "0fd22cc3ac0f4bb1/a60816c5d671e643ce57b0be604687c1ab98cf218a99284adeffdac8799150e4",
+          "syntaxKind": "procedure"
+        },
+        "reason": "alsem doesn't know something the rule asks about, such as which table is used"
+      },
+      {
+        "ruleId": "cust-any-rule",
+        "routine": "Codeunit CustomSub::HandleCustomEvent",
+        "primaryLocation": {
+          "sourceUnitId": "ws:src/Subscriber.al",
+          "range": {
+            "startLine": 5,
+            "startColumn": 4,
+            "endLine": 8,
+            "endColumn": 8
+          },
+          "enclosingRoutineId": "0fd22cc3ac0f4bb1/a9ffaf7ccd12db8c002c28121ef3178329ca0c9b776b4b6b701fe7205f0ba1d0",
+          "syntaxKind": "procedure"
+        },
+        "reason": "alsem doesn't know something the rule asks about, such as which table is used"
+      },
+      {
+        "ruleId": "cust-any-rule",
+        "routine": "Codeunit \"Custom Writer\"::ReadExternal",
+        "primaryLocation": {
+          "sourceUnitId": "ws:src/Writer.al",
+          "range": {
+            "startLine": 26,
+            "startColumn": 4,
+            "endLine": 33,
+            "endColumn": 8
+          },
+          "enclosingRoutineId": "0fd22cc3ac0f4bb1/be92fb5601f169f246545f91208b4a9c2d4fe2df661c3712fae8bceda5fc17ab",
+          "syntaxKind": "procedure"
+        },
+        "reason": "alsem doesn't know something the rule asks about, such as which table is used"
+      },
+      {
+        "ruleId": "cust-coverage-gate",
+        "routine": "Codeunit \"Custom Writer\"::DispatchDynamic",
+        "primaryLocation": {
+          "sourceUnitId": "ws:src/Writer.al",
+          "range": {
+            "startLine": 35,
+            "startColumn": 4,
+            "endLine": 42,
+            "endColumn": 8
+          },
+          "enclosingRoutineId": "0fd22cc3ac0f4bb1/3a6acca2fcd82c3d18dee387447310e8b3ca6590be75583e799b06be396ce06b",
+          "syntaxKind": "procedure"
+        },
+        "reason": "too little of what it calls is known (coverage partial, the rule asks for complete)"
+      }
+    ]
+  }
 }

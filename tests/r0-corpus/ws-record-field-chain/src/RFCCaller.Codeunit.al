@@ -3,16 +3,16 @@
 // arm) + the EnumType-as-chain-base arm (`enum_chain_return_kind`). One
 // PROCEDURE per scenario so `edges_for_object_routine` can isolate each call
 // obligation cleanly, mirroring `tests/r0-corpus/ws-compound-framework/`'s
-// layout. See PROOF.md for the real-CDO-source grounding of every positive
+// layout. See PROOF.md for the real-source grounding of every positive
 // fixture.
 codeunit 51504 "RFC Caller"
 {
     // ---- POSITIVES ---------------------------------------------------------
 
     // (a) `Rec."Error Message".CreateInStream(S)` — Blob field -> Framework
-    // (Blob) -> CreateInStream is a real Blob catalog member. Real CDO shape:
-    // `Table 6175273 "CDO E-Mail Log"`,
-    // the same chain on a Blob field.
+    // (Blob) -> CreateInStream is a real Blob catalog member.
+    // The field's type makes
+    // the receiver a Blob.
     procedure TestBlobFieldChain()
     var
         Rec: Record "RFC Base";
@@ -21,17 +21,17 @@ codeunit 51504 "RFC Caller"
         Rec."Error Message".CreateInStream(S);
     end;
 
-    // (b) `Rec."eSeal Service".Ordinals().Count()` — Enum field -> EnumType ->
+    // (b) `Rec."Parcel Method".Ordinals().Count()` — Enum field -> EnumType ->
     // `.Ordinals()` [NEW chain-base arm] -> Framework(List) -> `.Count()` is a
-    // real List catalog member. The multi-level chain. Real CDO shape:
-    // `Codeunit 6175455 "CDO E-Seal Setup Wizard"`,
-    // `Rec."eSeal Service".Ordinals().Count() = 1`.
+    // real List catalog member. The multi-level chain. Real code
+    // counts an enum field's values
+    // in one chain too.
     procedure TestEnumFieldMultiLevelChain()
     var
         Rec: Record "RFC Base";
         N: Integer;
     begin
-        N := Rec."eSeal Service".Ordinals().Count();
+        N := Rec."Parcel Method".Ordinals().Count();
     end;
 
     // (c) `Rec."Ext Blob".CreateInStream(S)` — a TableExtension-declared field

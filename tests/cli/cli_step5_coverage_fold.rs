@@ -300,6 +300,19 @@ fn step5_t2_policy_coverage_gate_both_on_unknown_modes() {
         // 1-based, as `policy check` prints lines since #368.
         .map(|i| i as u64 + 1);
     assert_eq!(at, helper_line, "A's finding is on Helper");
+    // ENG-1259: the text gives the place and the reason too, not only the rule's title.
+    let text = crate::clean_env::command(env!("CARGO_BIN_EXE_alsem"))
+        .args(["policy", "check"])
+        .arg(&ws)
+        .args(["--policy", &policy, "--single-app"])
+        .output()
+        .expect("run policy check");
+    let text = String::from_utf8_lossy(&text.stdout).to_string();
+    let line = (text.lines())
+        .find(|l| l.contains("] policy-helper-modify-closed — "))
+        .unwrap_or_else(|| panic!("{text}"));
+    let end = format!(":{}): {}", helper_line.unwrap(), findings[0].1);
+    assert!(line.ends_with(&end), "{line}");
 }
 
 /// The fanout entry of `OnS5` (its `coverage` object), if present.

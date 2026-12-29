@@ -21,7 +21,7 @@ codeunit 50343 "H Mgt"
 {
     // ---- dirtying callees -------------------------------------------------
 
-    // The CDO shape: clean on every exit(false), dirty only through exit(true).
+    // Clean on every exit(false), dirty only through exit(true).
     local procedure InitJob(var Job: Record "H Job"): Boolean
     begin
         if Job.IsEmpty() then

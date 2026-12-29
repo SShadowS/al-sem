@@ -989,12 +989,15 @@ fn model_parts(x: &CrossAppProgram) -> Vec<Part<'_>> {
         platform_sites,
         configured,
         expression_called,
+        field_called,
         temporary_operations,
         dependencies_left_out,
     } = calls.parts();
     let platform_sites = (platform_sites.sorted(), platform_sites.all_opened());
     let mut expression_called: Vec<_> = expression_called.iter().collect();
     expression_called.sort();
+    let mut field_called: Vec<_> = field_called.iter().collect();
+    field_called.sort();
     let ProgramEvents {
         graph,
         census,
@@ -1038,7 +1041,10 @@ fn model_parts(x: &CrossAppProgram) -> Vec<Part<'_>> {
         // ENG-762: BTreeMaps, ordered.
         Part::Text(Box::new(move |w| writeln!(w, "{configured:?}"))),
         Part::Text(Box::new(move |w| {
-            writeln!(w, "{expression_called:?}\n{dependencies_left_out}")
+            writeln!(
+                w,
+                "{expression_called:?}\n{field_called:?}\n{dependencies_left_out}"
+            )
         })),
         Part::Text(Box::new(move |w| writeln!(w, "{temporary_operations:?}"))),
         Part::Seq("events.graph.events", Box::new(&event_symbols[..])),

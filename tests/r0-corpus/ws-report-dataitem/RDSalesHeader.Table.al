@@ -1,7 +1,7 @@
 // Dataitem-receivers plan, Task 1 — the table backing the DOT-BEARING
-// dataitem name fixture. Real CDO grounding: `Report 6175283 "CDO Update
-// Output Profile"`, `dataitem("Sales Cr.Memo Header Filter"; "Sales
-// Header")`, referenced bare as `"Sales Cr.Memo Header Filter".GetFilters()`.
+// dataitem name fixture. A real report has a dataitem with a period in
+// its name, and
+// calls a function on it by its bare name.
 table 51711 "RD Sales Header"
 {
     fields

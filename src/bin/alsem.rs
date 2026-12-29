@@ -920,6 +920,8 @@ struct PolicyCli {
 #[derive(Subcommand)]
 enum PolicyCommands {
     /// Check an AL workspace against a policy (bundled default, auto-detected, or --policy).
+    /// Exits 0 also when a rule is violated or could not be judged: read the output.
+    /// Its list "Not judged" leaves out what `onUnknown: fail-closed` reports as a finding.
     Check(PolicyCheckCli),
     /// Explain a single policy rule (rule summary + normalized AST).
     Explain(PolicyExplainCli),

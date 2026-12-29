@@ -6,11 +6,11 @@
 // `tests/r0-corpus/ws-compound-call-result/`'s layout (Task 3).
 codeunit 51101 "CF Caller"
 {
-    // `this.DialogWindow.Open()` (fixture c) addresses this OBJECT GLOBAL —
+    // `this.StatusWindow.Open()` (fixture c) addresses this OBJECT GLOBAL —
     // `this.` deliberately never sees locals/params (see `infer_this_member`'s
     // doc), only globals like this one.
     var
-        DialogWindow: Dialog;
+        StatusWindow: Dialog;
 
     // ---- POSITIVES ------------------------------------------------------
 
@@ -37,12 +37,12 @@ codeunit 51101 "CF Caller"
         JToken.AsObject().Get('key', Found);
     end;
 
-    // (c) `this`-strip: `DialogWindow` resolved against the OBJECT-GLOBAL-only
+    // (c) `this`-strip: `StatusWindow` resolved against the OBJECT-GLOBAL-only
     // self scope (never `routine.params`/`routine.locals`) → `Framework(Dialog)`
     // — `Open` (a real Dialog member) must resolve via the catalog route.
     procedure TestThisStripDialogWindow()
     begin
-        this.DialogWindow.Open();
+        this.StatusWindow.Open();
     end;
 
     // ---- NEGATIVES (all must stay honest Unknown) ------------------------

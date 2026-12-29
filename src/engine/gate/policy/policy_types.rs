@@ -133,6 +133,8 @@ pub struct NotJudged {
     /// The routine (`Codeunit "Name"::Routine`) and where it stands; `None`: the rule as a whole.
     pub at: Option<(String, crate::engine::l5::finding::SourceAnchor)>,
     pub reason: String,
+    /// The routine breaks the rule with another write, so a finding counts it already.
+    pub also_violated: bool,
 }
 
 // ---------------------------------------------------------------------------

@@ -26,9 +26,8 @@ and lowerer unit tests in `crates/al-syntax/src/lower/mod.rs`
    `TestBareCustName`.
 3. **The quote-aware token guard** (`is_atomic_receiver_token`, centralized): a QUOTED
    dataitem name with an EMBEDDED PERIOD resolves — `RDBase.Report.al`'s
-   `TestBareDotBearingName`, `"Sales Cr.Memo Header Filter".GetFilters()`, grounded in real
-   CDO source (`Report 6175283 "CDO Update Output Profile"`,
-   `dataitem("Sales Cr.Memo Header Filter"; "Sales Header")`).
+   `TestBareDotBearingName`, `"Posted Cr.Note Header Lines".GetFilters()`, a shape that
+   real source has (the name is made up).
 4. **The `modify()` lowerer gap + resolve-time fallback**: `RDExt.ReportExtension.al`'s
    `modify(Cust) { trigger OnAfterGetRecord() .. }` — the lowerer's additive `Target`-field
    read populates `enclosing_member` + `in_dataset_modify_context`, and the resolver's
