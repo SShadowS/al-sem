@@ -356,6 +356,35 @@ pub struct CallersCx<'a> {
     pub names: &'a crate::engine::l5::routine_rollup::RoutineNames<'a>,
     /// ENG-322: kept with the model's detector run ([`PageOpeners`]).
     pub(crate) page_openers: &'a [std::sync::OnceLock<PageOpeners>; 2],
+    pub(crate) sure_writes: &'a SureWrites,
+}
+
+/// ENG-1235: [`Visitor::surely_writes`], by routine id and table. It hangs on the model,
+/// its graph and the detector run, never on the question or a caller, so it is kept with that run.
+#[derive(Default)]
+pub(crate) struct SureWrites(std::sync::Mutex<HashMap<(String, String), bool>>);
+
+impl SureWrites {
+    /// A server that nobody edits on keeps one model for days, and each new question can add entries. The limit
+    /// is there so that the store can't grow without end; what it held is only worked out again.
+    const MOST: usize = 30_000;
+
+    fn map(&self) -> std::sync::MutexGuard<'_, HashMap<(String, String), bool>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn get(&self, key: &(String, String)) -> Option<bool> {
+        self.map().get(key).copied()
+    }
+
+    /// A full store starts anew: what it held is only worked out again.
+    fn keep(&self, key: (String, String), sure: bool) {
+        let mut map = self.map();
+        if map.len() >= Self::MOST {
+            map.clear();
+        }
+        map.insert(key, sure);
+    }
 }
 
 /// The ext bit: a write is pending on this path (pending writes).
@@ -1798,8 +1827,6 @@ struct Visitor<'a, 'c> {
     facts: HashMap<(NodeIx, usize), std::rc::Rc<CallerFacts>>,
     /// Whether the step at hand is on a path over an edge that only may run ([`may_edges`]).
     may_run: bool,
-    /// [`Visitor::surely_writes`], by routine id and table.
-    sure_writes: std::cell::RefCell<HashMap<(String, String), bool>>,
     guards: crate::engine::resident::guards::GuardCache,
     page_stops: HashSet<SiteIx>,
     /// ENG-344: the page sites [`Self::saved_by_user`] has judged; its answer hangs on the site alone.
@@ -2186,7 +2213,6 @@ impl<'a, 'c> Visitor<'a, 'c> {
             behavior_done: HashSet::new(),
             facts: HashMap::new(),
             may_run: false,
-            sure_writes: Default::default(),
             guards: Default::default(),
             page_stops: HashSet::new(),
             user_saves: HashSet::new(),

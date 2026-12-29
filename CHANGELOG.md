@@ -384,6 +384,13 @@ line says so where it was not asked, or where it answered right.
   now get `no` or `unknown` where it got `yes`, or `yes` where it got `no`; the exit code is the same.
 - d44, `diff` and `policy check` still count such code (known limits, above).
 
+### Changed (ENG-1235: less work for each further callers question on a running server)
+
+- A running server (such as `alsem mcp`) keeps what it has worked out about which code surely writes a table, and uses
+  it again for the next `callers-have-pending-writes` or callers part of `explain`. Before, every question worked it out
+  again. After an edit it starts anew, and also when it has kept 30,000 results, so their number can't grow without
+  end. No answer changes. A single `alsem prove` gains little or nothing.
+
 ### Fixed (ENG-452: a wrong `yes` for a subscriber of an isolated event)
 
 - `alsem prove <routine> callers-have-pending-writes`, and the callers part of `alsem explain`, said `yes` for a

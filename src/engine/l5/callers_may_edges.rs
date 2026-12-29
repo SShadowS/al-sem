@@ -348,11 +348,12 @@ impl Visitor<'_, '_> {
     /// that only may run.
     pub(super) fn surely_writes(&self, id: &str, table: &str) -> bool {
         let key = (id.to_string(), table.to_string());
-        if let Some(&known) = self.sure_writes.borrow().get(&key) {
+        // Not locked while it searches: another question may ask meanwhile.
+        if let Some(known) = self.cx.sure_writes.get(&key) {
             return known;
         }
         let sure = self.code_writes(id, table) && self.finds_sure_write(id, table);
-        self.sure_writes.borrow_mut().insert(key, sure);
+        self.cx.sure_writes.keep(key, sure);
         sure
     }
 

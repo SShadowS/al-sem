@@ -488,6 +488,7 @@ impl Job for ExplainJob<'_> {
                         // No app label: the answers' own displays.
                         names: cx.names().bare(),
                         page_openers: &det.page_openers,
+                        sure_writes: &det.sure_writes,
                     };
                     // §6.1: the section's follow-ups name each card's selector.
                     let names = &cx.names().rollup().names;
