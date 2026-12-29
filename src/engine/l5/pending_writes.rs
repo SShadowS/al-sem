@@ -1883,6 +1883,18 @@ impl HandedRecords {
         }
     }
 
+    /// ENG-1281: whether every caller seen hands parameter `i` of `routine` a physical record, where
+    /// [`Self::of`] is content with one of them.
+    pub(crate) fn only_physical(&self, routine: &str, i: u32) -> bool {
+        use crate::engine::l5::closed_world_temp::passed;
+        let of = self.decided.get(routine).into_iter().flatten();
+        of.copied().any(|(p, by)| {
+            p == i
+                && by & passed::PHYSICAL != 0
+                && by & (passed::TEMPORARY | passed::UNNAMED | passed::UNCERTAIN) == 0
+        })
+    }
+
     /// `cone`: every caller's typed edges. A cross-app model's own calls are the workspace callers' only,
     /// so what dependency code hands over is read there. Not all of that code is read, nor is each of
     /// its calls typed: a dependency's routine always counts as having an unseen caller.

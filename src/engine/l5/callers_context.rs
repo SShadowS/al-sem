@@ -339,6 +339,8 @@ pub struct CallersCx<'a> {
     /// ENG-1026: the record that a routine's callers hand its parameter. A caller outside the
     /// program is the walk's own blocker.
     pub(crate) handed: crate::engine::l5::pending_writes::PassedTo<'a>,
+    /// ENG-1281: whether each caller seen hands that parameter a stored record.
+    pub(crate) only_physical: &'a dyn Fn(&str, u32) -> bool,
     pub model: &'a Model,
     pub g: &'a SitedGraph,
     pub summaries: &'a HashMap<String, FullRoutineSummary>,
@@ -2834,7 +2836,9 @@ impl<'a, 'c> Visitor<'a, 'c> {
                 Some(_) if e.event.is_some_and(|m| m.may_not_run()) => "may not run",
                 Some(_) if unknown => "writes and may run unknown code, which may commit",
                 Some(_) if !(before || bulk || repeats) => "writes and may have run already",
-                Some((_, false)) => "may write, unless its record is temporary",
+                Some((_, false)) => {
+                    "may write, unless its record is temporary or that code does not run"
+                }
                 Some((t, _)) if !cone.code.may_commit_any(e.to) => {
                     let detail = format!("a write on {t} by {who}");
                     self.witness(
@@ -2989,8 +2993,13 @@ impl<'a, 'c> Visitor<'a, 'c> {
                     sub.source_anchor.source_unit_id.to_string(),
                     sub.source_anchor.start_line + 1,
                 ));
+                // ENG-1281: one raise with a stored record is a way on which it writes.
+                let may_leave = self.leaves_for_handed(r, sub, &|id, i| {
+                    (self.cx.handed)(id, i) == Handed::Physical
+                });
                 // ENG-452: what a sibling of an isolated event wrote ended with its own transaction.
                 if let Some((t, true)) = &wrote
+                    && !may_leave
                     && !self.ix.isolated_in_every_build(r)
                 {
                     let uncertain = u_in || unknown;
@@ -3040,10 +3049,13 @@ impl<'a, 'c> Visitor<'a, 'c> {
                         );
                     }
                     if let Some((t, sure)) = wrote {
-                        let unless = if sure {
+                        let unless = if !sure {
+                            "its record is temporary or that code does not run"
+                        } else if self.ix.isolated_in_every_build(r) {
                             "it runs in a transaction of its own (the event is isolated)"
                         } else {
-                            "its record is temporary"
+                            "it leaves at its start, as it does for a temporary record or without \
+                             `RunTrigger`"
                         };
                         self.block(
                             "effects-incomplete",
@@ -3672,9 +3684,14 @@ impl<'a, 'c> Visitor<'a, 'c> {
                 crate::engine::l5::prove::CONFIGURED_DISPATCH,
                 format!("{display}#{id}"),
                 format!(
-                    "{display}: {} runs before the site and writes only through a configured \
-                     dispatch",
-                    to.map_or("a call", |t| t.name.as_str())
+                    "{display}: {} runs before the site and {}",
+                    to.map_or("a call", |t| t.name.as_str()),
+                    if to.is_some_and(|t| self.cone_write(&t.id).is_some()) {
+                        "may write: through a configured dispatch, to a record that may be \
+                         temporary, or in code that may not run"
+                    } else {
+                        "writes only through a configured dispatch"
+                    }
                 ),
                 at.clone(),
             );
@@ -3685,7 +3702,10 @@ impl<'a, 'c> Visitor<'a, 'c> {
             self.block(
                 "effects-incomplete",
                 format!("{display}#{target}~unnamed"),
-                format!("{display}: {what}, unless it commits or its record is temporary"),
+                format!(
+                    "{display}: {what}, unless it commits, its record is temporary or that code \
+                     does not run"
+                ),
                 Some((a.source_unit_id.to_string(), a.start_line + 1)),
             );
         }
@@ -4164,6 +4184,9 @@ impl<'a, 'c> Visitor<'a, 'c> {
                         && let Some(sub) = self.ix.row_for(g, x.to, None)
                     {
                         out.fwd.push((Some(bs.id().to_string()), sub.id.clone()));
+                        if self.may_leave_first(&x) {
+                            out.may.extend(out.fwd.last().cloned());
+                        }
                     }
                 }
             }
