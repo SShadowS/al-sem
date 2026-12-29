@@ -90,10 +90,10 @@ numbers file and compared under §6.
 | A1b.2 | The body is released at today's point | the `b3.ctx_drop` span is still where it is (`program_calls.rs:674-676`) and A1b.4's post-attach peak is flat; no unit test (`attach_program_calls` consumes the program, so a read after the release does not compile; nothing at run time is left to assert, see §8.3) | 1b |
 | A1b.3 | The two edge sets reach the projection in today's order | `project::add_keeps_first_via_on_conf_tie` + `resolved::all_edges_is_edges_then_dependency_bodies` (the helpers) + `project::cross_set_tie_keeps_the_first_sets_via` (the use: a hand-stated tie across the two sets through `project`, which reads them only through `EdgeView::all_edges`, §8.3); dropping `dependency_body_edges`, or only the DEPENDENCY `site_facts` (the merge `full.rs:2177` does today), from the projection input → `graph_export_covers_dependencies` fails (`cli_graph_export.rs:597-650`; extended if needed, §8.3) | 1b |
 | A1b.4 | No new peak | both peaks ≤ parent + band on CDO analyze and digest (§6.3) | 1b |
-| A1b.5 | `InputSet` bytes are in the census | the `inputs` bucket prints a number (5.09 MB expected on CDO) | 1b |
+| A1b.5 | `InputSet` bytes are in the census | the `inputs` bucket prints a number | 1b |
 | A2.1 | One solve per command; one context per command (policy: two, its RAW build is the stated second, §4.4.4) | A0.2's table at its §4.4.8 values | 2 |
 | A2.2 | Byte-neutral | 8 golden targets + lib; CDO detector baseline identical (`cdo-measure`) | 2 |
-| A2.3 | digest is faster | CDO digest wall saving (parent median − head median) ≥ parent median of `digest.tx_context_map` − band(`digest.tx_context_map`) − band(digest wall) (§6.3; the span is added at step 0, §4.1.1; relative per epic I6, never the P5 "21 s"). The left side is a difference of two whole-command walls, so the whole-command wall's own noise band is subtracted too; the head has no matching span to measure against | 2 |
+| A2.3 | digest is faster | CDO digest wall saving (parent median − head median) ≥ parent median of `digest.tx_context_map` − band(`digest.tx_context_map`) − band(digest wall) (§6.3; the span is added at step 0, §4.1.1; relative per epic I6, never P5's absolute time). The left side is a difference of two whole-command walls, so the whole-command wall's own noise band is subtracted too; the head has no matching span to measure against | 2 |
 | A2.4 | No new peak | both peaks ≤ parent + band on CDO analyze, digest (cross-app) and prove, and on `fingerprint` and `digest --single-app` (single-app: the view builds and owns the graph, so a missed `release(Graph)` shows only there; prove and digest: `l4` now lives through snapshot composition, §4.4.4) | 2 |
 | A2.5 | Output never depends on fill state | `RunKey` carries the mask; the superset-mask parity test compares the whole `DetectorOutput` (§4.4.6) | 2 |
 | A2.6 | prove's `Some(root)` moves nothing | cli-b prove goldens unchanged; they are the pin (§8.4) | 2 |
@@ -119,7 +119,7 @@ a new counter: the old name is deleted, never left reading zero (perf-probe law 
 
 **The gating rule for every new counter.** `add()` (`detector_context.rs:431-433`) is
 UNGATED: it always does a `fetch_add`. `add_gated()` (`:439-443`) exists because an
-ungated per-entry `add` once inflated compose from about 11.0 s to 12.8 s. So:
+ungated per-entry `add` once inflated compose to about x1.16. So:
 
 - A count inside a per-entry or per-pick loop (`SGL_CONE_ENTRIES`, `SGL_OWN_ENTRIES`,
   `SGL_OPEN_ENTRIES`, `BFS_PICKS`) is folded into a local `usize` in the loop, the way
@@ -139,10 +139,10 @@ medians (steps 7a, 7b, 10, 11).
 
 | Timer / counter | Where it is taken | What it answers |
 |---|---|---|
-| `BFS_WALK_NANOS`, `BFS_FOLD_NANOS`, `BFS_PICKS` (replace `BFS_NANOS`) | `capability_cone.rs:2552-2561`: walk = `inherited_facts_by_bfs` (`:2553-2560`), fold = `emit_picks` (`:2561`); `BFS_PICKS` += `picks.len()` before the fold | G-3: how much of the 10.0–10.5 s is the walk 7a removes and how much is the per-pick fold only `fold_row` (7b) removes |
+| `BFS_WALK_NANOS`, `BFS_FOLD_NANOS`, `BFS_PICKS` (replace `BFS_NANOS`) | `capability_cone.rs:2552-2561`: walk = `inherited_facts_by_bfs` (`:2553-2560`), fold = `emit_picks` (`:2561`); `BFS_PICKS` += `picks.len()` before the fold | G-3: how much of the BFS time is the walk 7a removes and how much is the per-pick fold only `fold_row` (7b) removes |
 | `SGL_SCAN_CONE_NANOS`, `SGL_SCAN_OWN_NANOS`, `SGL_SUBST_NANOS` (replace `SGL_SCAN_NANOS`); `SGL_CONE_ENTRIES`, `SGL_OWN_ENTRIES`, `SGL_OPEN_ENTRIES` (replace `SGL_CONE_ENTRIES`) | `capability_cone.rs:1776-1798` (`subst`: the frame-bound entries carried per edge), `:1812-1852` (the cone scan; count closed entries and open entries from `edge_subst` apart), `:1856-1873` (the own-entry loop) | the singleton cost per entry class: closed cone entries (7b's memo target), open (frame-bound) entries (stay on `substitute_entry`), own entries (G-1's population) |
-| `PD_SOLVE_NANOS`, `PD_SOLVE_CALLS` | around `super::pd_solve::solve(..)` at `capability_cone.rs:2447` | G-1: the solve's share of the untimed 4.0–4.8 s compose remainder; a second solve is a second call |
-| `PD_SOLVE_BYTES_ARENA`, `PD_SOLVE_BYTES_WORKING` (replace `PD_SOLVE_BYTES`) | `pd_solve.rs:465-500`: `solve_bytes` splits into `arena_bytes(arena)` (producers, states, links, edges, `by_routine`: what step 6 may retain) and `working_bytes(resolved, names, reps)` (the resolved own entries, the interned names, the reps: what step 6 decides to retain or re-solve). Today `PD_SOLVE_BYTES` has a SECOND charge site: `derive_pd_arena` adds each snapshot `PdArena`'s bytes to it, next to `PD_SNAPSHOT_BYTES` (`src/engine/l5/snapshot.rs:1602-1606`; the counter's doc says so, `detector_context.rs:411-415`). After the split that site charges `PD_SNAPSHOT_BYTES` alone, never `_ARENA` (that would count the retained arena twice) or `_WORKING`. So today's `solve_bytes=` value is `arena + working + snapshot_bytes`; the report prints all three, and the numbers file states that sum next to the old figure, so the epic's 525 MiB figure (epic §3) keeps its meaning | G-1: the two budgets step 6 chooses between |
+| `PD_SOLVE_NANOS`, `PD_SOLVE_CALLS` | around `super::pd_solve::solve(..)` at `capability_cone.rs:2447` | G-1: the solve's share of the untimed compose remainder; a second solve is a second call |
+| `PD_SOLVE_BYTES_ARENA`, `PD_SOLVE_BYTES_WORKING` (replace `PD_SOLVE_BYTES`) | `pd_solve.rs:465-500`: `solve_bytes` splits into `arena_bytes(arena)` (producers, states, links, edges, `by_routine`: what step 6 may retain) and `working_bytes(resolved, names, reps)` (the resolved own entries, the interned names, the reps: what step 6 decides to retain or re-solve). Today `PD_SOLVE_BYTES` has a SECOND charge site: `derive_pd_arena` adds each snapshot `PdArena`'s bytes to it, next to `PD_SNAPSHOT_BYTES` (`src/engine/l5/snapshot.rs:1602-1606`; the counter's doc says so, `detector_context.rs:411-415`). After the split that site charges `PD_SNAPSHOT_BYTES` alone, never `_ARENA` (that would count the retained arena twice) or `_WORKING`. So today's `solve_bytes=` value is `arena + working + snapshot_bytes`; the report prints all three, and the numbers file states that sum next to the old figure, so the epic's figure (epic §3) keeps its meaning | G-1: the two budgets step 6 chooses between |
 | `COMPOSE_REST_NANOS` (an `AtomicI64`, the one SIGNED census counter; the others stay unsigned, `detector_context.rs:348-424`) | `compose_inherited_cones`, charged PER CALL: at entry read the eight component atomics (`FACTCONE`, `COVERAGE`, `BFS_WALK`, `BFS_FOLD`, `SINGLETON`, `DERIVED`, `EMIT`, `PD_SOLVE`) into locals; at exit add `elapsed as i64 − Σ(component now − component at entry) as i64`, computed in `i64` (no saturating or wrapping `u64` arithmetic), and `report()` prints it signed. The atomics accumulate over the process (digest composes three times, §4.1.3), so a whole-process subtraction would be meaningless; the per-call delta is not | what is still unexplained after the split (the report prints it; a negative value is a timer overlap bug) |
 | span `digest.tx_context_map` (and `prove.tx_context_map`) | around the `compute_tx_context_map` call (`digest_cli.rs:1616`; `prove.rs:958`): the whole duplicate context build step 2 deletes | A2.3's bound: the saving is measured against the parent's median of this span, not an absolute figure (epic I6). Step 2 deletes the call, and the span with it |
 | spans `b3.adapter.join`, `b3.adapter.by_decl`, `b3.adapter.convert` | inside `adapter` (`program_calls.rs:922-970`): `join(..)` (`:929`; the span join J1), the `by_decl` map (`:933-943`; J2), the conversion loop (`:972` onward) | steps 10 and 11 read `join` and `by_decl` (epic Decisions 45, 46) |
@@ -222,7 +222,7 @@ These match the epic's counts for digest (5 graphs, 4 solves, 3 cones; epic §3)
 #### 4.1.4 The post-attach phase peak
 
 The OS peak (`peak_working_set`, `perf_trace.rs:121-171`) is a lifetime maximum set in
-attach (2,847 MB on CDO, epic §3), so it cannot see a later retention. The phase peak is
+attach (epic §3), so it cannot see a later retention. The phase peak is
 sampled:
 
 - `pt::mark_phase_start("post_attach")` is called right after the `b3.ctx_drop` span
@@ -270,7 +270,7 @@ producer-solve buckets: `arena.link_graph` and `arena.working` (via
 `pd_solve::arena_tally` and `working_tally`), and `snapshot.pd_solution` (via
 `pd_arena_bytes`). They count every `Vec`, `String` and hash table at capacity, with one
 control byte per slot. That keeps the accounting of the pre-#160 `solve_bytes` figure
-(525 MiB on CDO, epic §3), so step 0's numbers stay comparable with it (final panel
+(epic §3), so step 0's numbers stay comparable with it (final panel
 r2-r3, F3-2, F4-1). One `census.rs` module
 under `src/engine/` with one `fn bucket(name, bytes, allocs, kind)` printer; each site
 walks its own structure.
@@ -310,8 +310,8 @@ the binary cannot compute a residual. So:
   `InputSet.al_files[].text` are the SAME `Arc<str>` from step 1 on (`embedded.rs:19`,
   §4.2.3 row 1). At step 0 there is no `InputSet`, and `program.snapshot_texts` walks
   every unit. From step 1 on, the `inputs` bucket owns the workspace texts and
-  `program.snapshot_texts` walks the DEPENDENCY units only, so Σ never counts the
-  ~5 MB twice. The numbers file says which rule each step's line used.
+  `program.snapshot_texts` walks the DEPENDENCY units only, so Σ never counts
+  them twice. The numbers file says which rule each step's line used.
 - The numbers file, not the binary, computes per mark: probe live heap, Σ of the buckets
   alive there, and `residual = live − Σ`. Σ ≤ live at every mark is the check that can
   fail (a double count, or a bucket that counts capacity it does not own).
@@ -335,7 +335,7 @@ the binary cannot compute a residual. So:
 | `arena` | `pd_solve::census` (`pd_solve.rs:435-457`) | the two halves of §4.1.1 |
 | `context.<field>`, `l4.<field>` (step 2; amended in attempt 5, plan A4) | `context.*` when the det cell is built; `l4.*` when `build_l4` fills an `L4Analysis` | the owned artifacts (`DetectorArtifacts`) and the solve (`l4.bundle`, `l4.scc`, `l4.summarize_diagnostics`, `l4.warnings`); an `Arc` shared with the cross-app base (its graph, its SCC) is counted by `base.*` only, with no alias line. The borrowed maps a `DetectorContext` builds (`routine_by_id`, `objects_by_id`, `table_by_id`, `call_site_by_id`, `fingerprint_index`) print as `context.*` when the context is constructed, as in step 0, so parent and head line up |
 
-A walk over 15 M cone entries is not free; it runs only under the flag, and A0.5 proves
+A walk over every cone entry is not free; it runs only under the flag, and A0.5 proves
 the flag changes no byte of output.
 
 #### 4.1.6 Full-graph timings for step 6's stop rule
@@ -1024,8 +1024,8 @@ returns (`AnalysisModel.fresh` = `meta.coverage`, moved out of the meta
 steps; it joins a holder at the first step whose reader needs it after the build (epic
 §5.2). What the process retains is the command's own `Arc<InputSet>` (§4.2.6), which
 `meta.inputs` shares. Its size is NOT "a few KB": `al_files[].text` is the whole
-workspace source, 5.09 MB on CDO, and grows with the workspace. On CDO this
-is inside the 85 MB band; the `inputs` census bucket prints it (A1b.5) so a larger
+workspace source, and grows with the workspace. On CDO this
+is inside the band; the `inputs` census bucket prints it (A1b.5) so a larger
 workspace is a number, not a surprise. Everything else in `ProgramMeta` is small
 (histograms, ledger rows, the loaded-app rows).
 
@@ -1071,7 +1071,7 @@ pub fn build_l4(model: &Model, graph: &CombinedGraph, req: L4Request,
 at `:1005`, the `pd_solve` arena dropped at `:1017`) and the SCC and v2 solve after it
 (`:1296-1396`); the harvest drains `core_summaries` last (`:1427-1495`). So the bundle
 and the core map (up to ~730 MiB on 8020, `:1440`) never exist while the cone's working
-set (the 525 MiB `pd_solve` arena and 15 M entries, epic §3) is alive. Step 2 keeps that
+set (the `pd_solve` arena and the cone entries, epic §3) is alive. Step 2 keeps that
 order: when a `det` fill happens, `build_detector_artifacts` calls `build_l4` itself, at
 today's `:1296` position, after its cone (§4.4.2). Only a plan with no `det` fill (query)
 calls `build_l4` from `prepare` directly; it builds no cone.
@@ -1763,7 +1763,7 @@ new, `context.event_combined_graph` and `context.core_scc_tarjan` are gone, and
 
 ### 6.1 Protocol (every step)
 
-CDO `U:/Git/DO-cdo-baseline/Cloud` at `bc3ccb18`, clean, pinned `.alpackages`;
+CDO `$CDO_WS`, clean, pinned `.alpackages`;
 `release-fast` binaries copied out of `target/` (cdo-measure skill §1); the parent commit
 and the step's head built from the same `tree-sitter-al` commit; no concurrent cargo
 build. Commands: `analyze --format sarif`, `digest --diff c.diff` (the P5 diff),
@@ -1776,7 +1776,7 @@ trace (§4.1.4). `RAYON_NUM_THREADS` unset on both sides (Decision 36).
 
 Per timer: median and band = max − min over the parent's runs (G-5, Decision 54). That
 observed band is for WALL times and timers only. **A peak's band is the epic's: 3 % of
-the parent median (epic §5.12, Decision 22; about 85 MB on CDO).** So `band(peak)` below
+the parent median (epic §5.12, Decision 22).** So `band(peak)` below
 always means 3 % of that peak's parent median; the observed max − min of the peaks is
 recorded in the numbers file but bounds nothing. A bound is written as "head median ≤ /
 ≥ parent median ± band". The numbers file records every run, not only the medians.
@@ -1787,10 +1787,10 @@ One bound, A0.1's use-level check: CDO `analyze` `context.capability_cones` wall
 the census OFF, head median ≤ parent median + band. A miss means a new probe costs
 production time; the probe is fixed before any step-0 number is recorded. Records:
 §4.1.7's table, including whether each timer's median is ≥ 2 × its
-band (I6's rule). From the P5 numbers the expectation is: `context.capability_cones`
-(20.9 s), `digest.tx_context_map` (≈ 21 s, A2.3's baseline; A2.3 subtracts both its band and
+band (I6's rule). From the P5 numbers the expectation is: `context.capability_cones`,
+`digest.tx_context_map` (A2.3's baseline; A2.3 subtracts both its band and
 digest's wall band, so the check is its median ≥ 2 × the sum of the two) and digest's wall
-(63–67 s) comfortably; `b3.adapter` (4.8 s) likely;
+comfortably; `b3.adapter` likely;
 `b3.adapter.join` and `b3.adapter.by_decl` unknown until measured — if either's median
 is < 2 × its band, step 10 / 11 is re-labelled non-speed before its spec is written
 (epic I6). Census on/off byte check on SARIF (A0.5).
@@ -1799,9 +1799,9 @@ is < 2 × its band, step 10 / 11 is re-labelled non-speed before its spec is wri
 
 | Step | Bound | Expected |
 |---|---|---|
-| 1 | none; both peaks and `analyze.total` reported against the parent; LSP `build_full` (Criterion, 100 and 1000 files) recorded parent vs head (§4.2.6) | peak +5 MB (the retained texts), inside the band; `build_full` flat (a `build_only` read does today's disk work) |
-| 1b | process peak and post-attach peak ≤ parent median + band(peak) for analyze and digest | flat within the band: the retained `Arc<InputSet>` holds the workspace texts (5.09 MB on CDO, §4.3.4) and nothing else of size; the body drops where it did |
-| 2 | digest wall: parent median − head median ≥ parent median(`digest.tx_context_map`) − band(`digest.tx_context_map`) − band(digest wall) (A2.3; band(digest wall) = max − min of the parent's digest wall runs, §6.1: the saving is read off two whole-command walls, whose noise the span's band does not cover, e.g. 63.70 vs 66.81 s on P5); both peaks ≤ parent median + band(peak) for analyze, digest (cross-app) and prove, and for `fingerprint` and `digest --single-app` (A2.4); cell census printed when each cell is filled (A2.8 as amended) | ≈ −21 s on digest on the P5 machine (the deleted context; indicative only, the bound is relative); peaks flat or lower: inside the `det` fill the solve still follows the cone (§4.4.4); the one new overlap is `l4` alive during snapshot composition in digest and prove (§4.4.4): `l4.bundle` cross-app (the SCC is the base's), `l4.bundle` + `l4.scc` single-app; sized by the `l4` buckets and expected well below the deleted context's working set; prove deletes the same two builds as digest (an `ALL` context, `prove.rs:843`, and a bundle, `:964`), events one `ALL` context (`events.rs:422-426`, cone plus v2 solve), so each saves the same order as digest's ~21 s on CDO, not fractions of a second. Not bounded: the §4.4.8 counters pin those deletions; the prove run of §6.1 records its wall; analyze unchanged |
+| 1 | none; both peaks and `analyze.total` reported against the parent; LSP `build_full` (Criterion, 100 and 1000 files) recorded parent vs head (§4.2.6) | peak up by the retained texts, inside the band; `build_full` flat (a `build_only` read does today's disk work) |
+| 1b | process peak and post-attach peak ≤ parent median + band(peak) for analyze and digest | flat within the band: the retained `Arc<InputSet>` holds the workspace texts (§4.3.4) and nothing else of size; the body drops where it did |
+| 2 | digest wall: parent median − head median ≥ parent median(`digest.tx_context_map`) − band(`digest.tx_context_map`) − band(digest wall) (A2.3; band(digest wall) = max − min of the parent's digest wall runs, §6.1: the saving is read off two whole-command walls, whose noise the span's band does not cover, e.g. x1.05 between two runs on P5); both peaks ≤ parent median + band(peak) for analyze, digest (cross-app) and prove, and for `fingerprint` and `digest --single-app` (A2.4); cell census printed when each cell is filled (A2.8 as amended) | about a third off digest on the P5 machine (the deleted context; indicative only, the bound is relative); peaks flat or lower: inside the `det` fill the solve still follows the cone (§4.4.4); the one new overlap is `l4` alive during snapshot composition in digest and prove (§4.4.4): `l4.bundle` cross-app (the SCC is the base's), `l4.bundle` + `l4.scc` single-app; sized by the `l4` buckets and expected well below the deleted context's working set; prove deletes the same two builds as digest (an `ALL` context, `prove.rs:843`, and a bundle, `:964`), events one `ALL` context (`events.rs:422-426`, cone plus v2 solve), so each saves the same order as digest does, not fractions of a second. Not bounded: the §4.4.8 counters pin those deletions; the prove run of §6.1 records its wall; analyze unchanged |
 
 A miss on a peak walks the epic's fallback ladder (§5.12). A miss on the digest saving
 is a stop: the deleted context is the whole claim.
@@ -1951,7 +1951,7 @@ moves with it) and makes the module `#[cfg(test)] pub(crate) mod test_support;`.
 | G-2 (step-2 half) | §4.4.4: digest's and prove's snapshot is composed after `det` is released; the tx map is a small projection taken before the release (Decision 56); `snapshot.<field>` census buckets size the `ViewTree`-equivalent | step 6: which `ViewTree` parts a digest-only plan keeps, and the digest fallback rung |
 | G-3 (instrument half) | `BFS_WALK_NANOS` / `BFS_FOLD_NANOS` / `BFS_PICKS`; the numbers file names the command each is measured on (analyze cross-app, default set) | step 7a: its bound reads the walk half and names the command |
 | G-5 | §6.1: per-timer band = max − min of the parent's interleaved runs; §6.2 records whether each median is ≥ 2 × its band | steps 7a, 7b, 10, 11 apply the rule before writing a bound |
-| G-6 | §4.3.4: the command's `Arc<InputSet>` (shared by the builder-local `ProgramMeta`) holds the workspace text (5.09 MB on CDO); the `inputs` census bucket | — |
+| G-6 | §4.3.4: the command's `Arc<InputSet>` (shared by the builder-local `ProgramMeta`) holds the workspace text; the `inputs` census bucket | — |
 | R6-2 | §4.4.6: all four fields of `DetectorOutput`; `D1CohortIndex` and `LoopSetRegistry` derive `PartialEq` | — |
 | R6-3 | §4.4.5: the no-id row keeps one build, under today's single-app `Summary` profile (`ResolvedProgram::build(inputs, Summary)`, review B13; never `FULL`); `fresh` is its `Result`; the `Err` text is pinned by a test; the second build is gone and counted | — |
 | R6-5 | §4.3.2: the sets are named for what they hold; the order is kept because the projection's tie rule is order-sensitive; the `dependencyBodies` histogram equality is pinned | — |
@@ -2009,7 +2009,7 @@ memory/speed/scheduling review.
 | B8 | `L4Analysis` kept the ~730 MiB harvest alive through the query phase; today only the bundle survives | `detector_context.rs:1440`; `effect_query_cli.rs:219`; `prove.rs:964` | Fixed: `L4Harvest` moves into `det` by value; `L4Analysis` keeps scc, field index, bundle, diagnostics, warnings; no `Arc` fields (§4.4.1, §4.4.2). **Superseded:** `L4Harvest` by the unharvested `CoreSummaries` (a2-r1 2-8; a `prepare` local since a2-r2 R1-8, a local of the builder that calls `build_l4` since a2-r4 1), and "no `Arc` fields" by `scc: Arc<SccResult>` (D-M2) |
 | B9 | Single-app `prepare` always ran Tarjan; today it runs only under `CORE_SUMMARIES` | `detector_context.rs:1296` | Fixed: `scc` is filled with `l4` (§4.4.3 rule 1) |
 | B10 | `inputs.read` called a span in A1.1 and §4.2.1, a counter in §4.1.2 | spec | Fixed: a counter everywhere |
-| B11 | §6.3 said `ProgramMeta` is small; §4.3.4 says 5.09 MB | spec | Fixed: §6.3 matches §4.3.4 |
+| B11 | §6.3 said `ProgramMeta` is small; §4.3.4 says it is not | spec | Fixed: §6.3 matches §4.3.4 |
 | B12 | Goal 2 overstated the freeze: the loader re-reads each `.app`; the closure test pins the hash rows only | spec §4.2.2, §8.2 | Fixed: Goal 2 names the exception; the test states its limit |
 | B13 | The no-id row ran a `FULL` build (with `resolve_dependency_bodies`) for an empty output | `full.rs:2165-2180`; `run.rs:285-307` | Fixed: the no-id row builds under `Summary`, today's profile (§4.4.5) |
 | B14 | A second `mark_phase_start` (diff, once per side) was unspecified | `diff/cli.rs:103` → `program_calls.rs:727` | Fixed: restart; the last phase's maximum is reported (§4.1.4) |
@@ -2072,7 +2072,7 @@ R2-1 (the R1 row holds the fix); R2's note on B8's stale wording is part of R1-1
 
 | Round | Id | Severity | Outcome | Evidence |
 |---|---|---|---|---|
-| a2-r2 | R1-1 | important | fixed: §4.1.1 gating rule (per-entry counts folded locally, every new charge via `add_gated`, `COMPOSE_REST` snapshot under `enabled()`); A0.1 gains a use-level check (census-off CDO cone wall ≤ parent + band, §6.2); §5 | `detector_context.rs:431-433` (`add` ungated), `:439-443` (`add_gated`, the 11.0 → 12.8 s note), `:454-456`; `capability_cone.rs:1882-1885` (today's per-routine fold `c_entries`) |
+| a2-r2 | R1-1 | important | fixed: §4.1.1 gating rule (per-entry counts folded locally, every new charge via `add_gated`, `COMPOSE_REST` snapshot under `enabled()`); A0.1 gains a use-level check (census-off cone wall ≤ parent + band, §6.2); §5 | `detector_context.rs:431-433` (`add` ungated), `:439-443` (`add_gated`, the x1.16 note), `:454-456`; `capability_cone.rs:1882-1885` (today's per-routine fold `c_entries`) |
 | a2-r2 | R1-2 | minor | fixed: §4.4.2 deletes `declared_ordering_facts_are_filled_before_the_parallel_loop` (+ its probe) and replaces it with `session::prepare_fills_ordering_before_the_runs`; `undeclared_…_fails_loudly` kept, rewritten to the shim, runs in release; §7 step 2 and §8.4 list both; §1 and §7 allow these named `--lib` changes | `registry.rs:613-621` (the fill), `:892-903` (`c.ordering_facts.get()`), `:926-951`, `:962-982`; `detector_context.rs:831-846` |
 | a2-r2 | R1-3 | minor | fixed: §4.2.3 / §4.2.6 / §7: the banned list gains `project_coverage_inputs`; the S2a selection test builds through an `InputSet` | `switch_dump.rs:355-377` (`project_coverage_disk` needle), `:384-428` (`build_program_with_coverage(&root)`, `select_program_files(&root, &ctx)`) |
 | a2-r2 | R1-4 | important | fixed: option (b), an `inputs: &InputSet` PARAMETER on `attach_program_calls[_with]` (3 callers, none in `tests/`); `AppSetSnapshot` gains no field, so the LSP holds no InputSet (§4.2.4, §5); the `*_from_program` chain takes `&InputSet` in place of `&Path` (§4.2.3) | `snapshot.rs:61-68` (`apps`, `workspace_app`, `world`; `Clone, Debug`); `program_calls.rs:641-658`, callers `run.rs:357`, `program_calls.rs:727`, `:898`; `workspace.rs:1431`, `:1457`, `:1636-1671` |
@@ -2159,7 +2159,7 @@ holds. Epic amended for O2, O3, O10, O11 (epic Round 12). Register:
 | panel-r1 | S4 | minor | fixed: §4.3.4: `ProgramMeta` is a builder local at steps 1b-2; readers' values are copied out; the process retains the command's `Arc<InputSet>`; §4.4.3, §5, §6.3, §9 G-6 follow | §4.3.3 (builders keep return shapes; `fresh` = `meta.coverage.clone()`); `run.rs:251-261` |
 | panel-r1 | S5 | minor | fixed: step 1's `inputs::walk_error_fails_the_build` calls `build_program_with_coverage(&inputs)`; step 1b's commit switches it to `ResolvedProgram::build` | `full.rs:2123-2153` (the step-1 entry) |
 | panel-r1 | O1 | important | fixed: §4.1.7: step 0 deletes the per-cone `report()` call and prints once at process exit from `alsem`'s and `aldump`'s `main` | `detector_context.rs:1150` (the only `cones_census::report()` call); `capability_cone.rs:2764-2906`, `:4015-4101` (none) |
-| panel-r1 | O2 | important | fixed: A2.3, §6.3 and the epic bound digest's saving on the parent median of a new step-0 span `digest.tx_context_map` minus its band (I6), not on the P5 "21 s" | `digest_cli.rs:1616`, `prove.rs:958` (the `compute_tx_context_map` calls); epic I6, Decisions 20, 44 |
+| panel-r1 | O2 | important | fixed: A2.3, §6.3 and the epic bound digest's saving on the parent median of a new step-0 span `digest.tx_context_map` minus its band (I6), not on P5's absolute time | `digest_cli.rs:1616`, `prove.rs:958` (the `compute_tx_context_map` calls); epic I6, Decisions 20, 44 |
 | panel-r1 | O4 | important | fixed: `project`'s `Inputs.edges` becomes an `EdgeView` read only through `all_edges`; new `project::cross_set_tie_keeps_the_first_sets_via` pins the use with a hand-stated cross-set tie; `all_edges_is_edges_then_dependency_bodies` also covers `edge_view` | `project.rs:32`, `:322-325`, `:333-335`, `:406-452` (keep-first at `:287`) ; test builder `:1351-1383` |
 | panel-r1 | O6 | important | fixed: §8 recipe gains a Windows folder recipe (deny ACE via `icacls … /deny *S-1-1-0:(RD)`, restored by `/remove:d`); A1.7 case (b) runs on Windows and Linux | spec §8 recipe (was "A folder: returns `None`"); §6.1 (Windows dev machine) |
 | panel-r1 | O7 | minor | fixed: each command's `Plan` comes from a named production function (`digest_plan`, `events_plan`, …) taking the detector set; new `session::command_plans_declare_after_run` calls them with a set lacking d9 and d1 | `detectors/mod.rs:1242-1251` (d1), `:1290-1295` (d9); `registry.rs:141` |
@@ -2177,7 +2177,7 @@ in source at `U:/Git/al-sem-issue-160-a2`. None refuted. Epic amended for P1-7 a
 
 | Round | Id | Severity | Outcome | Evidence |
 |---|---|---|---|---|
-| panel-r2 | P1-7 (opus re-raise) | important | fixed: A2.3, §6.2, §6.3, the epic step-2 row, E15 and I6: the saving is a difference of two whole-command walls, so the bound also subtracts band(digest wall) (max − min of the parent's digest wall runs); I6 states the rule for a deleted sub-phase | P5 digest walls 63.70 vs 66.81 s; the head has no `digest.tx_context_map` span (step 2 deletes the call, `digest_cli.rs:1616`) |
+| panel-r2 | P1-7 (opus re-raise) | important | fixed: A2.3, §6.2, §6.3, the epic step-2 row, E15 and I6: the saving is a difference of two whole-command walls, so the bound also subtracts band(digest wall) (max − min of the parent's digest wall runs); I6 states the rule for a deleted sub-phase | P5 digest walls x1.05 apart; the head has no `digest.tx_context_map` span (step 2 deletes the call, `digest_cli.rs:1616`) |
 | panel-r2 | P1-10 (sol re-raise) | minor | fixed: §4.4.4: `Plan`'s fields are private to `session.rs` (a literal plan outside it does not compile); each command's pipeline is a public wrapper over a `pub(crate)` inner form that takes the detector set; new `--lib` use tests `digest_cli::tx_context_without_d9`, `prove::tx_context_without_d9`, `events::{fanout,chains}_without_d1_d9` run the inner form with a reduced set (union asserted to lack the bit) and expect `prepare`'s panic; the break calls a temporary no-`after_run` factory from the command, leaving `digest_plan` unchanged | `digest_cli.rs:906-914` (a missing span map reads `"unknown"`, no error); `detectors/mod.rs:1242-1251`, `:1290-1295`; `digest_cli.rs:1558`, `prove.rs:880`, `gate/events.rs:369`, `:520` (the entries) |
 | panel-r2 | P2-1 (sol N1 = opus N1) | important | fixed: epic §5.8 drops `field index` from `L4Analysis`; §5.9 rule 3, Decision 56 and the G-2 row state the `l4` overlap during composition instead of "no co-residency" / "phase peak flat" | child §4.4.1, §4.4.4; `digest_cli.rs:744-761` (`DbTempStates` borrows the bundle) |
 | panel-r2 | P2-2 (opus N2) | minor | fixed: §4.1.7: a `pub fn report_cones_census()` wrapper in `detector_context` for the binaries; `perf_trace::maybe_exit_after` calls `cones_census::report()` before its `process::exit(0)` | `detector_context.rs:344` (`pub(crate) mod cones_census`); `src/engine/l5/mod.rs:54`; `src/engine/perf_trace.rs:622-629`; no other `process::exit` in `src/` outside `main.rs` |
@@ -2193,5 +2193,5 @@ for P3-2 (epic Round 14).
 | Round | Id | Severity | Outcome | Evidence |
 |---|---|---|---|---|
 | panel-r3 | P3-1 (sol N1) | minor | fixed: §4.4.3's `Plan` block declares its four fields without `pub`, matching §4.4.4's rule (private to `session.rs`, built only by the factories); every field read in the spec (`plan.need_l4`, `plan.after_run`) is inside `session.rs` | child §4.4.3 `Plan` block (was `pub runs … pub after_run`); §4.4.4 privacy paragraph |
-| panel-r3 | P3-2 (opus N3-1) | minor | fixed: epic I6 withdraws the "8 % of the command median" band for every bound; a whole-command wall's band is max − min of the parent's wall runs, as child A2.3 and §6.3 already use | epic I6 (kept 8 % "only for whole-command bounds" next to max − min); P5 digest walls 63.70 vs 66.81 s (3.1 s spread vs ≈ 5 s at 8 %) |
+| panel-r3 | P3-2 (opus N3-1) | minor | fixed: epic I6 withdraws the "8 % of the command median" band for every bound; a whole-command wall's band is max − min of the parent's wall runs, as child A2.3 and §6.3 already use | epic I6 (kept 8 % "only for whole-command bounds" next to max − min); P5 digest walls x1.05 apart (a spread of 5 % vs 8 %) |
 | panel-r3 | P3-3 (opus N3-2) | minor | fixed: the §8.2 `walk_error_fails_the_build` row names the Linux capture route: WSL2 Ubuntu on the dev machine (cargo 1.96, uid 1000), parent-commit clone and `target/` on ext4 not `/mnt/u`, tempdir under `/tmp`, a scratch uncommitted capture test printing `{e:#}`; CI `ubuntu-latest` runs the `#[cfg(unix)]` arm per PR. No protected path is edited | `wsl -l -v` (Ubuntu, WSL 2); `wsl -d Ubuntu -- cargo --version` = 1.96.0, `id -u` = 1000; `.github/workflows/ci.yml:22` (`runs-on: ubuntu-latest`); child §6.1 (Windows dev machine) |

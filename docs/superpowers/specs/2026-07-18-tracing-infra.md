@@ -63,7 +63,7 @@ Hot-loop rule: test `enabled(Hot)` ONCE outside the loop, thread
 
 `ALSEM_TRACE` absent/`0`: no files, no output, no clocks, no K32 calls, no
 allocation, no JSON; a single predictable OnceLock test at coarse sites.
-"Zero measurable" is an ACCEPTANCE TEST: Criterion micro + repeated DO runs,
+"Zero measurable" is an ACCEPTANCE TEST: Criterion micro + repeated runs on a private workspace,
 <1% pipeline-level guard.
 
 ### RSS

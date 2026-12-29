@@ -6,7 +6,7 @@ measured peak decides).
 
 ## 1. The problem
 
-`alsem analyze --scope all` on CDO spends about 5 s of 24 s in `cone.walk`
+`alsem analyze --scope all` on CDO spends about a fifth of its time in `cone.walk`
 (`compose_inherited_cones`, `src/engine/l4/capability_cone.rs`), the largest single span. The
 walk visits the SCCs (strongly connected components: groups of routines that call each other in a
 cycle) one at a time in Tarjan order, callees first. An SCC reads only its successors' cones, so
@@ -16,15 +16,15 @@ Census (`ALSEM_CONES_CENSUS=1`, the pinned baseline workspace, 2026-11-13, two r
 
 | | |
 |---|---|
-| levels / widest level | 81 / 48 % of the SCCs |
-| sum of per-SCC times | 4,951-5,292 ms |
-| critical path (any scheduler's bound) | 381-406 ms |
-| slowest single SCC (the largest one) | 122-129 ms |
-| `fact_cone_for_scc` | 2,703 ms (55%) |
-| closed-set memo row builds | 1,140 ms (1.7 reads per build) |
-| subst / derived fold / own entries | 247 / 209 / 146 ms |
+| levels / widest level | many / a large part of the SCCs |
+| sum of per-SCC times | 1 |
+| critical path (any scheduler's bound) | x0.08 |
+| slowest single SCC (the largest one) | x0.02 |
+| `fact_cone_for_scc` | 55% |
+| closed-set memo row builds | 23% |
+| subst / derived fold / own entries | 5 / 4 / 3 % |
 | raw-half work (`scan_cone`, BFS picks) | 0: analyze composes derived rows only |
-| peak live fact-cone entries: Tarjan order / level by level | 1,392,716 / 3,116,791 |
+| peak live fact-cone entries | far more level by level than in Tarjan order |
 
 The backlog item "The cone singleton walk" (`docs/OUTSTANDING.md`) is moot for analyze: its scan
 runs only for the raw half since #160 step 7b (`singleton_scans=0`). Not folded in.
@@ -32,19 +32,19 @@ runs only for the raw half since #160 step 7b (`singleton_scans=0`). Not folded 
 ## 2. The schedule (simulated, `ALSEM_CONES_SCHEDULE_FILE` dump)
 
 A ready queue: an SCC is ready when all its successors are done; a free worker takes the ready
-SCC with the LOWEST index. No window. Simulated on CDO's dump (cone counted live from its SCC's
-start, freed when its last reader finishes):
+SCC with the LOWEST index. No window. Simulated on that census's dump (cone counted live from its
+SCC's start, freed when its last reader finishes):
 
 | workers | walk | peak live entries |
-|---:|---:|---:|
-| 1 | 5,292 ms | 1,392,716 |
-| 6 | 946 ms | −0.2% |
-| **8** | **742 ms** | **+3.2%** |
-| 12 | 539 ms | +3.2% |
+|---:|---:|---|
+| 1 | 1 | the reference |
+| 6 | x0.18 | about the same |
+| **8** | **x0.14** | **slightly more** |
+| 12 | x0.10 | slightly more |
 
 A window (an SCC starts only within W of the oldest unfinished one) made both worse at 8 workers
-(W = 2,048: 838 ms, +4.2%). Level by level (every cone of a level built before its frees) is
-+124%. The one-shot worker count is `default_reach_workers()` (`REACH_WORKERS` = 8, capped by the
+(W = 2,048: walk x0.16). Level by level (every cone of a level built before its frees) holds
+far more entries. The one-shot worker count is `default_reach_workers()` (`REACH_WORKERS` = 8, capped by the
 cores), as for TLS-21/22. The simulation counts cone entries only; the measured peak RSS decides.
 **Kept only if the measured peak stays within a few % of master; otherwise a window or fewer
 workers, and the note says which.**
@@ -188,7 +188,7 @@ set), so a schedule-dependent break shows deterministically, not by a race.
 
 ## 6. Measurement
 
-On CDO (release-fast, one window, MemAvailable ≥ 35 GiB, load < 10 before each run), master
+On the pinned baseline (release-fast, one window, MemAvailable ≥ 35 GiB, load < 10 before each run), master
 against the branch: `analyze --scope all --format json --deterministic`: wall, CPU, peak RSS, the
 `cone.walk` span; outputs byte-identical. `digest` and `impact --diff` once each as a
 no-regression check (their walk stays serial): outputs byte-identical. Pass if the outputs are
@@ -198,5 +198,5 @@ equal and analyze's peak is within a few % of master; otherwise a window or fewe
 
 - The resident engine's walk (stays serial unless `cdo-speed` passes with memory within 1.10).
 - Raw compositions (digest, impact, prove; serial). Follow-up: a task-local raw builder per SCC.
-- `pd.solve` (1.2 s, before the walk) and `fact_cone_for_scc`'s own cost (7.7 M `merge_cone`
+- `pd.solve` (before the walk) and `fact_cone_for_scc`'s own cost (very many `merge_cone`
   calls); separate items.

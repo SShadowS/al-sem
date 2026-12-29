@@ -5,24 +5,24 @@ pole), option (A).
 
 ## 1. The problem
 
-`cdo-gate`'s last phase, `output_cdo_impact`, took 414 / 466 / 421 s in the three gates of
+`cdo-gate`'s last phase, `output_cdo_impact`, took minutes in each of the three gates of
 2026-11-12. It is 2 tests running 5 one-shot `alsem impact` processes on CDO at once:
 `cdo_impact_ratchets` (`--diff` JSON, `--diff` human, `--routine`) and
 `cdo_impact_base_ratchets` (`--base` JSON `--no-tests`, `--base` human).
 
-One `alsem impact --diff` on CDO (TLS-21's 8-worker trace, release-fast, 145 s wall):
+One `alsem impact --diff` on CDO (TLS-21's 8-worker trace, release-fast; the whole wall time = 1):
 
-| step | s |
+| step | share |
 |---|---:|
-| main part: program + context build | ~29 |
-| main part: digest batches (`digest.stream_batch` ×22) | 70.7 |
-| up part: program build again (`program_build_full` + `resolve_dependency_bodies`) | ~10 |
-| up part: `graph.sited` + the up walk | 2.4 + 8.4 |
-| tests-select part: program build again | ~10 |
-| tests-select part: `graph.sited` + select | 2.3 + 1.7 |
+| main part: program + context build | 0.20 |
+| main part: digest batches (`digest.stream_batch`) | 0.49 |
+| up part: program build again (`program_build_full` + `resolve_dependency_bodies`) | 0.07 |
+| up part: `graph.sited` + the up walk | 0.02 + 0.06 |
+| tests-select part: program build again | 0.07 |
+| tests-select part: `graph.sited` + select | 0.02 + 0.01 |
 
 The digest batches are already parallel inside (`QueryCx::run` is a `par_iter`;
-`prove.reach_effects` is TLS-22's pass): 66 of their 70.7 s. They run one after another on
+`prove.reach_effects` is TLS-22's pass): 93 % of their time. They run one after another on
 purpose (one batch's witnesses alive at a time). That is option (B), small, after this.
 
 The program is rebuilt because `impact::run::orchestrate` runs its parts in order (up needs
@@ -30,9 +30,9 @@ main's roots, tests-select main's ids), and the CLI runs each part through
 `run_part_with_stdin` → `batch::standalone_output`: a fresh read and a fresh drive, so a fresh
 `build_view_model`. The main and up parts' `ViewKey`s are equal (workspace, `CrossApp`,
 `no_roots_config`). The tests-select part's is equal only when the test universe is the
-workspace itself; **on CDO it is not** (as built, measured): CDO's tests live in the sibling app
-`Test`, so the select part builds that test universe, a different program. On CDO the change
-therefore saves one build (the up part's), not two; see the note
+workspace itself (as built, measured). When the tests live in an app of their own, the select part
+builds that test universe, a different program, and the change saves one build (the up part's),
+not two; see the note
 `docs/superpowers/notes/2026-11-12-impact-shared-sited.md`.
 
 ## 2. The change
@@ -97,7 +97,7 @@ On CDO (release-fast, CDO window from the orchestrator, ≥ 35 GiB free and load
 run): `impact --diff` (JSON), `--base` (JSON `--no-tests`) and `--routine`, master against the
 branch: wall, CPU, peak; the outputs byte-equal. Then one whole `cdo-gate` for the
 `output_cdo_impact` phase time. The `manifest.stamp` cost per view is reported (it hashes every
-input; expected well under the ~10 s build it saves).
+input; expected well under the build it saves).
 
 ## 5. Not in scope
 

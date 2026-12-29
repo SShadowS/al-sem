@@ -43,7 +43,7 @@ DO was run twice — census OFF and census ON — and produced the same bytes bo
 times, so the probe changes no output on either setting.
 
 ```
-f022f677d2650b2399fc3aa5a7625bc6c078d90dd51cdb80e1e3705808fee3ea  DO
+the recorded hash                                                 DO
 36151bf67e17620724abb6b2cdbad55bcf8f97ffe3c3237782a0cf4c25ecc5fb  8020
 ```
 
@@ -106,13 +106,15 @@ calls) is 215.0 ms of it; `routines_by_id` 17.7 ms, `body_avail` 16.8 ms,
 
 Populations from the same run:
 
-| counter | 8020 | DO |
-|---|---:|---:|
-| edges scanned in the edge loop | 150,211 | 7,296 |
-| `shared.insert(uncertainty_key(u), u.clone())` calls | **4,397,866** | 13,962 |
-| `opaque-callee` uncertainties pushed | 1,821 | 20 |
-| elements cloned by `shared_vec.clone()` | **3,687,409** | 12,858 |
-| elements passed to `dedupe_uncertainties` | **3,708,222** | 13,965 |
+| counter | 8020 |
+|---|---:|
+| edges scanned in the edge loop | 150,211 |
+| `shared.insert(uncertainty_key(u), u.clone())` calls | **4,397,866** |
+| `opaque-callee` uncertainties pushed | 1,821 |
+| elements cloned by `shared_vec.clone()` | **3,687,409** |
+| elements passed to `dedupe_uncertainties` | **3,708,222** |
+
+On DO every one of these is far smaller.
 
 **The edge loop's cost is not the edges.** 1,773.4 ms over 150,211 edges is
 11.8 µs per edge, which no edge scan costs. The loop does 4,397,866 `shared`
@@ -136,10 +138,10 @@ over-materialization shape the transaction-spans arc found (261.8 M strings for 
 ## Two things this census FALSIFIED before anything was built
 
 1. **The `settled.clone()` in `solve_scc_db_effects`'s multi-sibling general path
-   never runs.** `multi_eff_sccs=0` on 8020 AND on DO — every Tarjan SCC
+   never runs on 8020.** `multi_eff_sccs=0` there — every Tarjan SCC
    decomposes into exactly one effective SCC, so the workspace-sized
    `HashMap<String, RoutineSummary>` clone this code is written to survive is
-   dead on both corpora. `local_settled=0.0ms`. It is a correctness path with no
+   dead on that corpus. `local_settled=0.0ms`. It is a correctness path with no
    measured population; do not size work against it.
 2. **The roles JACOBI fixpoint is not the cost on 8020** — 777.8 ms, 9.8 %. It is
    the one remaining fixpoint in the file and reads like the expensive thing; it
@@ -147,9 +149,9 @@ over-materialization shape the transaction-spans arc found (261.8 M strings for 
 
 ## DO is a different shape — this is a Base-App item
 
-DO: whole span is **130.0 ms**, and inside it `roles` (54.8 ms,
-42.2 %) slightly EXCEEDS `db_solver` (52.2 ms, 40.1 %), with `side_facts` at
-16.4 ms / 12.6 %. The 8020 ranking (side_facts 46.5 %, roles 9.8 %) does not hold
+DO: the whole span is short, and inside it `roles`
+(42.2 %) slightly EXCEEDS `db_solver` (40.1 %), with `side_facts` at
+12.6 %. The 8020 ranking (side_facts 46.5 %, roles 9.8 %) does not hold
 on a customer-sized workspace. Any fix here is a survive-Base-App item, exactly
 like B2 — its DO effect will round to nothing, and its DO effect must not be
 negative.
@@ -258,17 +260,17 @@ the thing replacing them was also fast.
 
 ## DO does not regress
 
-DO's whole span went 130.0 ms → 96.7 ms, and `shared_clone_elems` reached **0**
-(every DO effective SCC is a singleton, so every member takes the move path). This
+DO's whole span went to x0.74 (a member that is alone in its effective SCC takes
+the move path, so nothing is cloned for it). This
 is the check the uncertainty-substrate arc failed — that substrate cost DO
-+0.4 MiB. This one does not cost DO anything.
+a little memory. This one does not cost DO anything.
 
 ## Gates
 
 Byte identity, both corpora, `--deterministic`, with the FINAL binary:
 
 ```
-f022f677d2650b2399fc3aa5a7625bc6c078d90dd51cdb80e1e3705808fee3ea  DO
+the recorded hash                                                 DO
 36151bf67e17620724abb6b2cdbad55bcf8f97ffe3c3237782a0cf4c25ecc5fb  8020
 ```
 

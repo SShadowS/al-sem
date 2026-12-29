@@ -4,15 +4,14 @@
 > implicit `Rec`, C1 framework-property hop, C2 call-result hop) shipped across the engine-d22
 > commit run and recorded in `CHANGELOG.md`. Final gate measured deps-loaded cross-app
 > (against tree-sitter-al **v2.6.0** / `cddeb82`, the current pin):
-> **CDO realUnknownRate 1.55% → 0.029%** (4 unknown / 13689 edges),
-> **DC 2.10% → 0.252%** (83 unknown / 32888). The plan's targeted buckets (non-object 68,
-> untracked 81, compound 62) are eliminated; CDO residual is the genuine 4-edge floor
-> (cross-codeunit method-return chain ×2, `Dialog.Error`, an overloaded self-call).
+> **CDO realUnknownRate fell to almost zero** (a handful of unknown edges),
+> **DC fell to a small fraction of what it was**. The plan's targeted buckets (non-object,
+> untracked, compound) are eliminated; CDO residual is the genuine floor.
 >
 > **Grammar note (2026-06-17):** v2.6.0 (`cddeb82`) is a clean upgrade from v2.5.2-shim
-> (`89b1d05`) — identical CDO resolution, DC resolves slightly MORE (resolved 18791→19103),
+> (`89b1d05`) — identical CDO resolution, DC resolves slightly MORE,
 > and it parses the full repo set, not just BC base app. (A transient pre-release WIP commit
-> `a9dc044` had regressed CDO to 0.63%, but it never shipped; v2.6.0 final is clean.) Adopting
+> `a9dc044` had regressed CDO, but it never shipped; v2.6.0 final is clean.) Adopting
 > v2.6.0 surfaced a pre-existing, grammar-independent test bug: cli-a differential html
 > goldens lacked an `eol=lf` `.gitattributes` rule, so `core.autocrlf=true` checked them out
 > as CRLF and the LF-emitting engine byte-mismatched — fixed by adding the rule.
@@ -25,9 +24,9 @@
 
 **Tech Stack:** Rust, `phf` perfect-hash catalogs, tree-sitter-al. Measure with `aldump --l3-call-graph-stats-cross-app` / `--l3-unknown-breakdown-cross-app` on a second private workspace (CDO, clean deps — the source of truth) and a third (DC).
 
-**Baseline (deps-loaded):** CDO 1.55% (212 unknown: non-object 68, untracked 81, compound 62). DC 2.10%.
+**Baseline (deps-loaded):** CDO low but not zero (unknown: untracked, non-object and compound, in similar parts). DC somewhat higher.
 
-**Source-of-truth caveat:** DC's compound/untracked are inflated by the missing Continia Document Output 29.0 dep. Prioritize by CDO's clean numbers; treat DC deltas as confirmation only.
+**Source-of-truth caveat:** DC's compound/untracked are inflated by a missing dependency. Prioritize by CDO's clean numbers; treat DC deltas as confirmation only.
 
 ---
 
@@ -47,7 +46,7 @@ The `non-object-receiver-type` bucket is NOT a primitives floor — it is AL pla
 
 - [ ] **Step 4 (test):** A unit test in `member_builtins.rs` asserting `classify_receiver("Notification") == Some(Notification)`, `classify_receiver("Text[1024]") == Some(Text)`, and `member_builtin_disposition(Notification, "send") == Some(Builtin)`, `member_builtin_disposition(Text, "split") == Some(Builtin)`.
 
-- [ ] **Step 5:** `cargo test`. Then release-build aldump and measure both apps. Expected: CDO non-object 68 → small residual (only genuinely-uncatalogable types); a `framework-method-not-in-catalog` bucket may appear for any method the JSON catalog lacks — that is HONEST (a real catalog gap), list it. realUnknownRate drops on both.
+- [ ] **Step 5:** `cargo test`. Then release-build aldump and measure both apps. Expected: non-object → small residual (only genuinely-uncatalogable types); a `framework-method-not-in-catalog` bucket may appear for any method the JSON catalog lacks — that is HONEST (a real catalog gap), list it. realUnknownRate drops on both.
 
 - [ ] **Step 6:** Commit `feat(engine-d22): AL platform-type builtin catalogs (Notification/ErrorInfo/Text/RecordId/…) — non-object-receiver win`. Include the probe tag already on `ReceiverType::Primitive` (declared-type::method receiver_shape).
 

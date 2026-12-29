@@ -51,13 +51,13 @@
 - Narrative corrections are APPEND-ONLY errata (dated correcting entries in CHANGELOG/charter/memory; no silent
   rewrites of plan-10 claims).
 
-> Context: Eleventh resolution arc (master `9b5f3de`, CDO primary real-`unknown`
-> 0.0497% / 9: MemberNotFound 7, UntrackedReceiver 1, BuiltinPrecedenceCollision 1; `ambiguousResolved=7`;
-> `genuine_wrong=0`). Two grounding reports (this session) — the first FALSIFIED the plan's original premise, the SECOND
+> Context: Eleventh resolution arc (master `9b5f3de`, what is left of CDO primary real-`unknown`:
+> MemberNotFound, UntrackedReceiver, BuiltinPrecedenceCollision; and
+> `ambiguousResolved`). Two grounding reports (this session) — the first FALSIFIED the plan's original premise, the SECOND
 > time this class of lesson has struck (plan 9's "workspace absences" were a catalog gap; now):
-> **The "verified-real eCandidates absences" are NOT absences.** CDO's own workspace ships
-> a page extension of the dependency's page "CTS-CDN Connect eCandidates"
-> declaring ALL the missing members (`internal`, same app as the caller = visible). The plan-8-era "verified absent" check
+> **The "verified-real absences" are NOT absences.** An app can extend
+> a dependency's page and declare the missing members in its own page extension
+> (`internal`, same app as the caller = visible). The plan-8-era "verified absent" check
 > inspected only the BASE page inside the dependency `.app`. THE ENGINE GAP: `resolve_member`'s `ReceiverType::Object`
 > arm (`resolver.rs:1986-2091`) calls `resolve_in_object` directly — NO base∪extension merge. The Table analog exists
 > (`resolve_in_table_scope` `resolver.rs:954`, `table_extensions_of` `index.rs:515`); a PageExtension's routines are
@@ -67,7 +67,7 @@
 > (YAGNI + the twice-learned lesson: MEASURE the population before building taxonomy for it).
 
 **Goal:** Close the PageExtension-merge engine gap, the Page implicit-Rec field arm, assess the
-collision narrowing, and land call-result/boolean arg typing (ambiguousResolved 7 → ~4) — driving real-unknown
+collision narrowing, and land call-result/boolean arg typing (fewer ambiguousResolved) — driving real-unknown
 toward the floor, `genuine_wrong=0`, zero false edges, and correcting the "verified-real absences" narrative honestly
 in CHANGELOG/charter/memory.
 
@@ -81,18 +81,18 @@ applies to every CDO movement.
 - **T1 (the merge):** mirror `resolve_in_table_scope` for Page/PageExtension in the `Object` arm BEFORE the
   instance-builtin catalog fallback: base Page's routines ∪ every closure-visible PageExtension's routines (the
   `table_extensions_of` pattern — whole-snapshot, dependency-closure-filtered; an out-of-closure extension is
-  AL-invisible). Visibility filtering per the existing access machinery (internal + same-app = visible — the eCandidates
+  AL-invisible). Visibility filtering per the existing access machinery (internal + same-app = visible — the measured
   shape). Overloads across base+extensions feed the SAME ambiguity/pick machinery (a base-vs-extension same-name
   same-arity pair = genuine ambiguity → AmbiguousResolved, not first-wins). ALSO: check the REPORT/QUERY analogs
   (reportextension exists in AL — does the index have report_extensions? If the merge pattern generalizes cheaply, do
-  Report too; if not, dated note). The eCandidates sites' fix expectation: all → Resolved (internal, same-app). fresh/L3: L3
+  Report too; if not, dated note). The absent-member sites' fix expectation: all → Resolved (internal, same-app). fresh/L3: L3
   likely ALSO missed these (verify per the ledger — matches vs fresh_extra).
 - **T2 (the Page field + the collision):** (a) widen Step 3a's implicit-self gate (`receiver.rs:892-919`, currently
   Table|TableExtension) to Page|PageExtension via the EXISTING `implicit_rec_table_id` (`resolver.rs:1072-1087` — has
   the Page→source_table + PageExtension arms; used by resolve_bare Step 3 today); same with_state +
-  `table_scope_has_routine` guards; the known site: `"My Blob".CreateInStream(...)` on Page 6175411
-  (a Blob field of its SourceTable — verified). (b) the BuiltinPrecedenceCollision: bare `Run()` in a page action trigger
-  (the e-mail jobs page) vs the SourceTable's own `procedure Run()` — the
+  `table_scope_has_routine` guards; the shape: a member call on a bare field name of the page's
+  SourceTable. (b) the BuiltinPrecedenceCollision: a bare call whose name is both a procedure of
+  the SourceTable and an instance method, such as `Run()` — the
   PROBE-THEN-DECIDE guard fires because `run` is in PAGE_INSTANCE and in the 785-name GLOBAL_BUILTIN_METHODS union;
   but `Run`/`RunModal`-class names are INSTANCE methods (Codeunit/Page/Report), never bare-callable globals (the
   catalog's flat-union inheritance, not per-name verification — its own doc admits it). THE FIX IS GLOBAL (per the
@@ -106,17 +106,17 @@ applies to every CDO movement.
   function both); reuse Step-5/6's guards verbatim (shadow guard, `resolve_bare`/`resolve_member` SINGLE-route
   contract = the inner-uniqueness rule; no recursion into pick_candidate) but BYPASS only the Primitive-decline
   (`receiver_from_routine_node`'s `receiver.rs:1838-1840` — args WANT primitives; keep the
-  `abi_overload_collapsed`/`return_type_id` guards verbatim); WithState-gated; `var_passable:false`. Verified-real
-  yield: the `PrintPDFFile` sites (`Page 6175389` — a member call on a table variable → workspace
-  `Table 6175296` single-overload arity-0 returns Text → exact-eliminates the 2 Record-typed siblings). (b)
+  `abi_overload_collapsed`/`return_type_id` guards verbatim); WithState-gated; `var_passable:false`. The
+  yield: member-call-result sites (a member call on a record variable → a table's
+  single-overload procedure with a declared return type → exact-eliminates the siblings of another type). (b)
   Binary/Parenthesized bool typing: comparison/logical ops (`Eq,Ne,Lt,Le,Gt,Ge,And,Or,Xor,In`) are UNCONDITIONALLY
   Boolean in AL — type without operand inspection; arithmetic + `Other` decline; `Parenthesized` unwraps recursively.
   (c) a minimal builtin return-type catalog (`strsubstno→text`, `format→text`, `copystr→text`, `lowercase/uppercase→
   text`, `round→decimal`, `strlen→integer` — framework_returns-style, per-entry cited, fail-closed absences), gated on
   `resolve_bare` positively reporting `RouteTarget::Builtin` (never name-string matching alone). (d) **the
   remaining-ambiguous dump diagnostic** (`#[ignore]`d, the flip-dump precedent) so the residual is mechanically
-  re-groundable. HONEST YIELD: expect ambiguousResolved 7→~4-5 — sites #1/#7/#8's OUTER receivers (`CTS-SYS
-  Telemetry`, `AOAI Chat Messages`) are SymbolOnly (not embedded) and the tier gate (`resolver.rs:543`) never attempts
+  re-groundable. HONEST YIELD: expect somewhat fewer ambiguousResolved — some sites' OUTER receivers
+  are SymbolOnly (not embedded) and the tier gate (`resolver.rs:543`) never attempts
   the pick regardless of arg typing — they stay honest; ABI param retention is the separately-tracked lever.
 - **T4 (contingent close):** re-measure after T1-T3. IF MemberNotFound emptied → ProvenAbsent DEFERRED with the full
   design recorded (the grounding's §1a/§1b: the `Route::proven_absent` marker + `ObligationOutcome::ProvenAbsent` +
@@ -125,8 +125,8 @@ applies to every CDO movement.
   the session memory (the twice-learned lesson recorded). IF a residual survives T1 → STOP and present the residual to
   the user before building ProvenAbsent (scope decision).
 - The union-read pin exists (`lower/mod.rs:1668-1706`, plan-9 T3); embedded `.app` source goes through the SAME
-  al_syntax lowerer (`embedded.rs:54-74` → `parse.rs:104`) — same union-read + ParseStatus semantics; the CTS-CDN and
-  PageExt files are both Clean (not among the 8 recoveredFiles).
+  al_syntax lowerer (`embedded.rs:54-74` → `parse.rs:104`) — same union-read + ParseStatus semantics; the dependency's and
+  PageExt files are both Clean (not among the recoveredFiles).
 
 ## Global Constraints
 
@@ -145,7 +145,7 @@ applies to every CDO movement.
 
 ## Tasks
 
-### Task 1: The Page/PageExtension routine merge (the 7)
+### Task 1: The Page/PageExtension routine merge
 **Files:** `resolver.rs` (the merge in the Object arm), `index.rs` (a `page_extensions_of` analog if absent), fixtures.
 - [ ] Failing fixtures: a base-Page-typed receiver calling a PageExtension-declared internal procedure (same app) →
   Resolved/Source; a DIFFERENT-app internal extension member → declines (visibility); an out-of-closure extension →
@@ -156,13 +156,13 @@ applies to every CDO movement.
 - [ ] Implement (mirror resolve_in_table_scope; CALLER-closure-anchored per the addenda; check Report/ReportExtension
   generalizes cheaply — do or date-note).
 - [ ] FULL harness on the pinned baseline workspace + the ledger (every site): expect MemberNotFound → none (all internal-same-app → Resolved),
-  unknown 9→2 (0.011%); adjudicate vs L3 per the discipline; ratchets dated; `genuine_wrong=0`. **STOP-GATE: if
+  unknown to drop; adjudicate vs L3 per the discipline; ratchets dated; `genuine_wrong=0`. **STOP-GATE: if
   MemberNotFound is NONZERO after this harness run, STOP the plan and present the residual before T2.** Commit:
   `fix(resolve): merge PageExtension routines into base-Page member resolution — the missing scope analog (Task 1)`.
 
-### Task 2: The Page implicit-Rec field arm + the collision narrowing (the 2)
+### Task 2: The Page implicit-Rec field arm + the collision narrowing
 **Files:** `receiver.rs` (Step 3a widening), `resolver.rs`/`member_catalog.rs` (the narrowed probe), fixtures.
-- [ ] Failing fixtures: (a) `"View (Blob)".CreateInStream(X)` in a Page-with-SourceTable procedure → resolves via
+- [ ] Failing fixtures: (a) `"My Blob".CreateInStream(X)` in a Page-with-SourceTable procedure → resolves via
   implicit-Rec field chain; PageExtension variant; with-unproven + routine-shadow declines; a Page WITHOUT SourceTable
   → declines. (b) THE GLOBAL SUPPRESSION (per the addenda): bare `Run()` where the SourceTable declares `Run()` →
   the table's procedure; bare `Run()` with NO source candidate → Unknown (NOT Builtin — the negative); the same in a
@@ -170,19 +170,19 @@ applies to every CDO movement.
   `Report.Run(...)` statics still resolve); a genuinely-global name (`Message`) still probes as builtin; an
   uncited/uncertain name stays colliding (honest); the per-name×context grounding matrix documented in the report.
 - [ ] Implement (resolver-terms candidate-set filtering); FULL CDO harness + ledger: EXPECT (not promise)
-  UntrackedReceiver 1→0, BuiltinPrecedenceCollision 1→0 (target floor 0 primary — ratchets only from MEASURED values;
+  UntrackedReceiver →0, BuiltinPrecedenceCollision →0 (target floor 0 primary — ratchets only from MEASURED values;
   any grounding failure → the honest residual stated and pinned); `genuine_wrong=0`. Commit:
   `fix(resolve): Page implicit-Rec fields + bare-call builtin probe narrowed per compiler grounding (Task 2)`.
 
-### Task 3: Call-result + boolean arg typing (ambiguousResolved 7→~4)
+### Task 3: Call-result + boolean arg typing (fewer ambiguousResolved)
 **Files:** `arg_dispatch.rs` (the Call/Binary/Parenthesized arms + the builtin catalog), the dump diagnostic, fixtures.
 - [ ] Failing fixtures: same-object bare-call-result arg (`Foo(GetCount())` — wire the orphaned `-callexpr-discriminator`
-  bank); member-call-result (`Foo(X.Method())` — the PrintPDFFile shape); the inner-overload-set decline (2 same-arity
+  bank); member-call-result (`Foo(X.Method())`); the inner-overload-set decline (2 same-arity
   inners → untyped); a SymbolOnly-inner decline; Binary comparison → Boolean; arithmetic declines; Parenthesized
   unwraps; the builtin catalog (`StrSubstNo(...)` → text; an uncataloged builtin → untyped); Variant/var gates
   unchanged (the stack applies).
-- [ ] Implement + the remaining-ambiguous dump diagnostic; FULL CDO harness + ledger: record exactly which of the 7
-  flip (expect the PrintPDFFile sites; adjudicate each pick compiler-correct; the SymbolOnly-blocked sites documented
+- [ ] Implement + the remaining-ambiguous dump diagnostic; FULL CDO harness + ledger: record exactly which of them
+  flip (expect the member-call-result sites; adjudicate each pick compiler-correct; the SymbolOnly-blocked sites documented
   honestly); ambiguousResolved pins re-derived; `genuine_wrong=0`. Commit:
   `feat(resolve): call-result and boolean argument typing — member-call results, builtin returns, bool exprs (Task 3)`.
 
@@ -194,7 +194,7 @@ applies to every CDO movement.
   session memory update. Ratchets at floors, dated. CHANGELOG capstone; DEFERRED roadmap visible (ABI param retention
   now the ambiguousResolved lever; the 2 grammar defects; the double-include; Report/Query merges if noted; implicit
   conversions; protected Variables[]; Sender param-TYPE; Step-4b WithState symmetry). Commit:
-  `docs(resolve): pageext-merge arc complete — real-unknown 0.05%→~0.01% (Task 4)`.
+  `docs(resolve): pageext-merge arc complete (Task 4)`.
 
 ## Roadmap — beyond this plan
 ABI param-type retention (SymbolOnly dispatch — now the ONLY remaining `ambiguousResolved` lever, currently
@@ -202,7 +202,7 @@ population-less on CDO: `ambiguousResolved`=0 after Task 3); `ProvenAbsent` (blu
 4 measured `MemberNotFound`==0 on CDO, so there is no population to validate the machinery against; see the
 Task-4 contingent-close decision); the 2 tree-sitter-al grammar fixes (`OptionMembers=TableData,...` keyword
 collision, `# pragma` with a stray space — both confined to dependency/embedded source, pinned via `recovered_files`);
-the `.dependencies/CDO` same-slug double-include root cause; Report/ReportExtension routine-merge (mechanically cheap
+the `.dependencies` same-slug double-include root cause; Report/ReportExtension routine-merge (mechanically cheap
 per Task 1's index inspection, but needs its own `ArityMismatch`-preserving fixtures + a fresh CDO measurement — zero
 measured population motivating it today); implicit conversions; protected `Variables[]`; `Sender` parameter-TYPE
 validation; Step-4b `WithState` symmetry (opus A).
@@ -212,7 +212,7 @@ validation; Step-4b `WithState` symmetry (opus A).
 **Status: DEFERRED-WITH-BLUEPRINT, not implemented.** Task 4's full re-measure found CDO's `MemberNotFound` bucket at
 **0** (closed by Task 1's PageExtension merge) — building `ProvenAbsent` machinery now would be taxonomy without a
 population to validate it against, the exact "measure before taxonomy" mistake this plan's own preamble names as
-*already having struck twice* (plan-9's "workspace absences" were a catalog gap; this plan's own "eCandidates
+*already having struck twice* (plan-9's "workspace absences" were a catalog gap; this plan's own "verified-real
 absences" were an engine gap — see the errata note in CHANGELOG.md and the arc capstone below). The design is recorded
 here so a FUTURE corpus that genuinely produces `MemberNotFound` sites has a reviewed starting point, not a blank page.
 
@@ -251,7 +251,7 @@ conjunction, never a preponderance):
 | O1 | Receiver resolved | The receiver's `ObjectNodeId` set (base, or base ∪ every closure-visible extension — Task 1's aggregate-then-adjudicate scope) was found in the whole-program graph, never `ObjectNotInGraph`. | An absent-object claim is a DIFFERENT, weaker shape (no receiver to search) — stays plain `Unknown(ObjectNotInGraph)`. |
 | O2 | Closure-complete scope | EVERY extension of the receiver's kind visible from the CALLER's dependency closure was enumerated (mirrors Task 1's merge exactly) — never a partial scope. | A partially-searched scope can only prove "not found in the part searched", never absence; stays `MemberNotFound`. |
 | O3 | Source-complete trust tier, whole scope | Every object in the scope carries [`TrustTier`] `>= LocalSourceApproximate` (never `SymbolOnly`) — the SAME bar `MemberNotFound`'s own doc already states ("`SymbolOnly`'s ABI listing is not exhaustive of the real object"), extended from "the object" to "every object in the merged scope" (a base with real source but ONE `SymbolOnly` extension in the visible set still poisons the proof). | Any `SymbolOnly` member of the scope means the search wasn't exhaustive of the real declaration — stays `MemberNotFound`, `receiver_tier` unchanged. |
-| O4 | `ParseStatus` clean (the recoveredFiles-consult invariant) | None of the scope's declaring files appear in [`recovered_files`][`crate::program::resolve::full::ProgramReport::recovered_files`] (`resolve_full_program`'s own diagnostic — see its doc, already pinned exact on the pinned baseline workspace for 2 real, dated `tree-sitter-al` grammar defects). | A `ParseStatus::Recovered` file may have silently DROPPED the very member being searched for (proven, not hypothetical — see the 2 pinned grammar defects); any scope file appearing here forces fallback. |
+| O4 | `ParseStatus` clean (the recoveredFiles-consult invariant) | None of the scope's declaring files appear in [`recovered_files`][`crate::program::resolve::full::ProgramReport::recovered_files`] (`resolve_full_program`'s own diagnostic — see its doc, already pinned exact on the pinned baseline workspace for real, dated `tree-sitter-al` grammar defects). | A `ParseStatus::Recovered` file may have silently DROPPED the very member being searched for (proven, not hypothetical — see the pinned grammar defects); any scope file appearing here forces fallback. |
 | O5 | `#if` union-completeness | The name was searched across EVERY preprocessor branch the union-read materializes (Task 3, preproc foundations plan, `dbf2c56`) — not just the default/first-taken branch. | A member declared only under an untaken `#if` branch is a real false-`ProvenAbsent` vector if only one branch is searched; stays `MemberNotFound`. |
 | O6 | Name+arity+visibility exhaustiveness | The search covered every arity overload of the name (not merely the call's own arity) and every access level (`Local`/`Internal`/`Protected`/`Public`) — "absent at THIS arity" (`ArityMismatch`, a DIFFERENT reason) is never conflated with "absent under ANY arity/access". | A same-name candidate at a different arity or an access-excluded candidate both mean the name IS declared — the correct outcome there is `ArityMismatch`/`{Local,Internal,Protected}NotVisible`, never `ProvenAbsent`. |
 | O7 | Exact (non-approximate) receiver typing at the call site | The CALL SITE's own receiver-type inference reached its target without any heuristic/approximate step (e.g. never through a `LocalSourceApproximate`-tiered guess) — the search target itself must be exactly identified, not merely "probably this object". | An approximately-typed receiver means the search itself may have targeted the wrong scope; stays `MemberNotFound`. |

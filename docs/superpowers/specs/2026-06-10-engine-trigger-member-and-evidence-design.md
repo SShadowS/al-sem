@@ -277,11 +277,11 @@ appPublisher, appVersion, appId}`. Findings:
   Country/Region Code - OnValidate"`, `"Line Discount % - OnValidate"`). Matches the AL field name →
   the engine's `strip_quotes`'d `enclosingMember` byte-matches. No escaped-quote cases in the corpus
   (the RE-4 unescape stays as correct defensive handling). Separator is `" - "`; procedures with an
-  "OnValidate" SUBSTRING (`NoOnAfterValidateCRE`, `Sales Line_OnValidate…`) have NO `" - "` → reliably
+  "OnValidate" SUBSTRING (`NoOnAfterValidateABC`, `Sales Line_OnValidate…`) have NO `" - "` → reliably
   distinguished from field triggers.
 - **RE-5 CORRECTED — `originatingObject` IS joinable (the review's pessimism was wrong).** An
-  extension-declared field trigger frame carries `scriptId:"PageExtension_50022"` (the EXTENSION object,
-  not the base) + `declaringApplication.appId:"0c88…"` (the extension's app). So the profile DOES carry
+  extension-declared field trigger frame carries `scriptId:"PageExtension_50100"` (the EXTENSION object,
+  not the base) + `declaringApplication.appId:"<guid>"` (the extension's app). So the profile DOES carry
   the declaring-object identity. al-perf can match `originatingObject` (the declaring object's
   StableObjectId = appGuid:objectType:objectNumber) against `(declaringApplication.appId, scriptId→
   objectType/number)`. The two-extensions case IS resolvable. KEEP `originatingObject` as a real

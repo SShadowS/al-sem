@@ -18,7 +18,7 @@
 - No silent skip: the payload always carries `verified_by` (`"identity"` or `"gates"`) and `identity_refused` (a list, empty on a skip).
 - `ci-steps all` stays CI's exact bar. `perf_bounds` stays on `cargo test --release`.
 - No `cargo nextest` installed means the script fails with a clear message, never a fallback to `cargo test`.
-- Never set `CDO_WS` globally. Pass `CDO_WS=U:/Git/DO-cdo-baseline/Cloud` per command.
+- Never set `CDO_WS` globally. Pass `CDO_WS=<CDO workspace>` per command.
 - Don't pipe long gates through `| tail`. Redirect to a log file and grep it.
 - CHANGELOG entry under `## [Unreleased]`.
 

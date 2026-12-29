@@ -415,7 +415,7 @@ without `--rule` judges only the key; it prints `PASS` only together with a rule
    publication, warm disk hits, impact with every hit verified. Exact owner steps (PowerShell,
    after `scripts/install-windows.ps1` installed to `~/.al-sem/bin/`):
    ```
-   $env:CDO_WS = 'U:\Git\DO-cdo-baseline\Cloud'
+   $env:CDO_WS = '<CDO workspace>'
    $bin = "$HOME\.al-sem\bin\alsem.exe"
    $env:ALSEM_IR_CACHE = 'on'
    $env:ALSEM_IR_CACHE_DIR = "$env:LOCALAPPDATA\al-ch-snapshot-cache\ir-accept-$(Get-Date -Format yyyyMMddHHmmss)"
@@ -427,7 +427,7 @@ without `--rule` judges only the key; it prints `PASS` only together with a rule
    $env:ALSEM_IR_CACHE_REPORT = "$r\warm.jsonl"; & $bin analyze $env:CDO_WS > "$r\warm.out"
    # c) impact, every hit parsed again and compared
    $env:ALSEM_IR_CACHE_VERIFY = '1'; $env:ALSEM_IR_CACHE_REPORT = "$r\impact.jsonl"
-   & $bin impact $env:CDO_WS --routine 'CDO Telemetry::UpdateLastUpload' --format json > "$r\impact.out"
+   & $bin impact $env:CDO_WS --routine '<Object::Routine>' --format json > "$r\impact.out"
    Remove-Item Env:ALSEM_IR_CACHE_VERIFY
    python scripts\ir-cache-report-check --require-key --rule output "$r\cold.jsonl"
    python scripts\ir-cache-report-check --require-key --rule warm-build "$r\warm.jsonl"
@@ -1055,7 +1055,7 @@ Save each step's whole output to a file and send the files back.
    product's own tests, but they run unstamped cargo builds, which get no key on Windows, so they
    do not count as acceptance. The older gate steps, for reference:
    ```
-   export CDO_WS=U:/Git/DO-cdo-baseline/Cloud
+   export CDO_WS='<CDO workspace>'
    export ALSEM_IR_CACHE_DIR="$LOCALAPPDATA/al-ch-snapshot-cache/ir-tls117-$(date +%s)"
    # a) fresh-root publish
    bash scripts/cdo-gate --only output "$CDO_WS"

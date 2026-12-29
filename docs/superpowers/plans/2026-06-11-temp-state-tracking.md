@@ -381,11 +381,11 @@ The substitution table (RV-7), applied per-callsite to each inherited callee eff
 - [ ] **Step 1: Build release + run.** `cargo build --release`. Run: `target/release/alsem.exe analyze <a second private workspace> --format terminal`.
 
 - [ ] **Step 2: Assert acceptance criteria (manual/scripted):**
-  - `CDOCDNEDocEmbedReqSubs.ClearFiles` d33 **critical is GONE** (member temp var `Files` now Known(true) via Task 3 capture — d33's existing suppression fires).
-  - `LoadFiles`' CalcFields-on-Blob (`Files.CalcFields("File Blob", …)`) **drops to info** (Task 11 gate: Blob field, not FlowField → downgrade).
+  - The motivating d33 **critical is GONE** (the member temp var is now Known(true) via Task 3 capture — d33's existing suppression fires).
+  - A CalcFields-on-Blob on a temporary record **drops to info** (Task 11 gate: Blob field, not FlowField → downgrade).
   - A synthetic CalcFields-on-FlowField-on-temp case **still fires** (Task 11 / Task 14 cover this; if not present in CDO, the synthetic fixture from Task 13 suffices).
 
-- [ ] **Step 3: Record the before/after** in `CHANGELOG.md` and/or a short note in `docs/`. Commit any test/doc artifact: `test(engine-ts15): CDO acceptance — ClearFiles critical gone, LoadFiles Blob→info, FlowField-on-temp still fires`.
+- [ ] **Step 3: Record the before/after** in `CHANGELOG.md` and/or a short note in `docs/`. Commit any test/doc artifact: `test(engine-ts15): real-world acceptance — member-var critical gone, Blob→info, FlowField-on-temp still fires`.
 
 ---
 

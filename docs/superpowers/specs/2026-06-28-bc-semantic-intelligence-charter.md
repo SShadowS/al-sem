@@ -64,7 +64,7 @@ not a single call graph.
   edge carries a **`(DispatchShape, Vec<Route>)`** classification (§5) + a `(file,range)`
   call-site citation.
 - **Cross-app & in-memory:** unified via canonical node identity + **dependency-topology-aware**
-  resolution (no flat global name match across 11k files); built once per snapshot;
+  resolution (no flat global name match across all files); built once per snapshot;
   **content-addressed cached** by `.app`/source hash so warm rebuilds are fast.
 - **Node fidelity rule:** promote everything that affects **behavior / data-flow / resolution /
   reachability / lifecycle / security** into the node — types, `temporary`, FieldClass/
@@ -192,12 +192,12 @@ opaque/dynamic blockers it crossed.
   were modeled, and whether the answer is **complete / conservative / blocked**.
 
 ### E. Performance & scale (so it is usable, not a vanity batch job)
-- **E1.** Handle the full snapshot in memory (11k+ files; Base App alone ~8k) without blowup
+- **E1.** Handle the full snapshot in memory (Base App alone ~8k files) without blowup
   (interned/arena model; source released after fact-extraction; re-parse on demand from cache).
 - **E2.** Content-addressed caching keyed by `.app`/source hash — fast warm rebuilds. *(Cache +
   stable identity are substrate-era decisions, not deferred.)*
 - **E3.** Incremental updates for the active workspace — editor-grade latency, not minutes.
-- **E4.** Indexed, dependency-topology-aware lookup — no O(N²) global name scans across 11k
+- **E4.** Indexed, dependency-topology-aware lookup — no O(N²) global name scans across all
   files.
 
 ---
@@ -243,16 +243,15 @@ existing diagnostic sub-states: `ambiguous`, `memberNotFound`.
 > runtime from the tooling's perspective** — a closed candidate set, not a pick — which is why
 > `real_unknown_rate` reports BOTH ways (see `Histogram::real_unknown_rate` — the new, correct
 > metric — and `Histogram::legacy_unknown_rate_including_ambiguous` — the old, pre-Task-4
-> definition, kept side-by-side so this reclassification is never stat-juked). Measured on CDO
-> (`--test-threads=1`, full 160-test harness, all green): `unknown` 151→95 (the FULL
-> same-object `OverloadAmbiguous` population reclassified `ambiguousResolved` — Step 0 measured
-> 100% of these baseline edges as this direct same-object shape, zero from the cross-object/interface
-> populations this plan leaves out of scope), `realUnknownRate` 0.8341%→0.5247% (primary-scoped,
-> 95/18104 edges), `realUnknownRateLegacyIncludingAmbiguous` byte-identical to the pre-Task-4
-> `realUnknownRate` (0.008340698188245692) — the both-ways proof this is a pure relabeling, never
+> definition, kept side-by-side so this reclassification is never stat-juked). Measured on the pinned
+> baseline (`--test-threads=1`, full 160-test harness, all green): `unknown` drops (the FULL
+> same-object `OverloadAmbiguous` population reclassified `ambiguousResolved`; the cross-object/interface
+> populations stay out of this plan's scope), `realUnknownRate` drops with it (primary-scoped), and
+> `realUnknownRateLegacyIncludingAmbiguous` is byte-identical to the pre-Task-4
+> `realUnknownRate` — the both-ways proof this is a pure relabeling, never
 > a stat-juke. `genuine_wrong` stays 0 (hard gate); every reclassified site's frozen L3 golden was
-> empty (`fresh_extra` 4968→5024, `matches` 6257→6201, `fresh_wrong`/`fresh_missing` byte-identical
-> at 149/3) — no fresh-vs-L3 ceiling needed to move.
+> empty (the sites move from `matches` to `fresh_extra`, `fresh_wrong`/`fresh_missing`
+> byte-identical) — no fresh-vs-L3 ceiling needed to move.
 
 ## 6. Principles (non-negotiable)
 

@@ -38,10 +38,10 @@ lies between runs (host state) or between passes, using the cdo-speed results al
 - **ENG-94** (x0.871 against x0.989, 12.7 %) is a ~2.2σ draw of that difference. This is an
   inference from the other runs: the lane's x0.871 run is not among the 75 files (only the
   landing's x0.989 is). Pass noise alone can explain it; a host effect is not ruled out.
-- **The base build's CPU** moves much more between runs (70-103 s) than the ratio does. Host
+- **The base build's CPU** moves much more between runs (by up to about x1.5) than the ratio does. Host
   state shifts both sides of a run together, and the within-run ratio cancels most of it.
-- **Pass 1 costs more on both sides.** Median CPU by position: pass 1 first 81.8 s, pass 1
-  second 79.8 s, pass 2 first 78.3 s, pass 2 second 77.1 s. By means, base costs 4.0 % ± 1.0
+- **Pass 1 costs more on both sides.** Median CPU by position, against pass 1 first: pass 1
+  second x0.98, pass 2 first x0.96, pass 2 second x0.94. By means, base costs 4.0 % ± 1.0
   more in pass 1 than in pass 2, and head 2.2 % ± 0.9 (review r1, Fable; the first draft read
   the medians alone as 3.6 % on base only). A cost common to pass 1 cancels in the ratio. The
   part specific to the run's very first build is about 1.7 % ± 1.4, not significant. The mean
@@ -57,10 +57,10 @@ lies between runs (host state) or between passes, using the cdo-speed results al
    runs close in time can share a host effect, so space them apart). (Memory rule since ENG-94;
    proposed for CLAUDE.md and the cdo-measure skill.)
 3. **Ways to resolve more**, to be measured before one is built:
-   - (a) More passes. Four passes give sd 0.030, ±6 %; eight give ±4 %. Each pass costs about
-     +1.5 min.
+   - (a) More passes. Four passes give sd 0.030, ±6 %; eight give ±4 %. Each pass makes the
+     run longer.
    - (b) An untimed first build at the start of the run, to take the first-build cost off
-     pass 1 (≈ +30 s).
+     pass 1.
    - (c) Count the server's user-mode instructions over the build call (`perf stat`, attached
      to the server's PID) next to its CPU seconds. Pinned instruction counts resolved about
      0.1 % where CPU seconds swing about ±10 % (ENG-121, 2026-11-17). Whether that holds for
@@ -68,12 +68,12 @@ lies between runs (host state) or between passes, using the cdo-speed results al
      it needs a run of master against itself.
 4. **Runs this needs** (CDO slot, timed): 6 runs of master against itself, plus 4 of the
    ENG-94 pair (52d349ab against its head). They restate the resolution from fresh data and
-   test (b) and (c). That is about 50 minutes of slot time. The orchestrator split it: (c)
+   test (b) and (c). The orchestrator split it: (c)
    first, in one block.
 
 ## Block 1 (2026-11-18 05:30-05:47 UTC): instructions against CPU seconds
 
-**Setup.** 3 cdo-speed runs on CDO of one release-fast binary (11-16) against a copy of itself,
+**Setup.** 3 cdo-speed runs on the pinned baseline of one release-fast binary (11-16) against a copy of itself,
 `--rounds 2`, engine lane paused, host CPU pressure about 1 %. Every timed call also counted
 user-mode instructions: `perf stat --no-scale -e cpu_core/instructions/u -e
 cpu_atom/instructions/u -p <server and its live children>`, attached for the call and summed.
@@ -102,7 +102,7 @@ is 1:
     that figure flatters.
 - **The build's six instruction ratios** were 0.99862, 0.99988, 0.99969, 0.99216, 1.00013 and
   1.00011.
-  - Typically within ±0.1 %. One base build read 372.98e9 against about 370.05e9, a 0.8 %
+  - Typically within ±0.1 %. One base build read a 0.8 %
     jump: one in 12 builds.
   - Without it, sd is about 0.0006; with n = 6, sd is known only to a factor of about 2.
   - If the jump recurs, it is real extra work in the build, not counting noise.

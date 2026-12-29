@@ -49,11 +49,12 @@ Words:
   per-root digest entries (with their unresolved cones) and the ordering facts computed from the
   tree.
 - **The bound commands** (epic row 6): `d` = cross-app `digest <WS> --file
-  <file> --format json` on Codeunit "CDO Issue Document" (a few roots at the
+  <file> --format json` on one codeunit (a few roots at the
   base); `o` = cross-app `analyze <WS> --detector
   d47-io-unsafe-txn,d49-uncommitted-write-before-ui,d51-retry-side-effect-duplication
   --format sarif`.
-- Memory units: `maxrss.py` prints `ru_maxrss` in KiB. 14,331,236 KiB = 13.67 GiB.
+- Memory units: `maxrss.py` prints `ru_maxrss` in KiB. Results on CDO are given as ratios. The
+  full measurements are kept privately.
 
 ## 0. What the probes changed in the pre-draft
 
@@ -61,21 +62,21 @@ Words:
    det cone today (its `cone 1` is the cut snapshot's, `cli_build_counters.rs:233`; d47/d49/d51
    require `ORDERING_FACTS` only, `detectors/mod.rs:1575`, `:1592`, `:1609`), so nothing can
    be fused: the head composes once over the full cone graph where the parent composed over the
-   cut. Indicative base numbers: a full-graph composition in DerivedOnly mode is 6,136 ms
-   (`context.capability_cones`, cross-app default analyze, `direct=` included; `pd_solve`
-   2,788 ms, fact cones 1,543 ms); the cut's is 677 ms (`r3a3.compose_cone`; `pd_solve` 74 ms).
+   cut. Indicative base numbers: the cut's composition (`r3a3.compose_cone`) takes x0.11 of a
+   full-graph composition in DerivedOnly mode (`context.capability_cones`, cross-app default
+   analyze, `direct=` included), and its `pd_solve` x0.03 of the full graph's.
    The modes differ (`o`'s head composition is `{derived: false, raw: roots}`), so these
    numbers show that the head adds a large cost, not its size; Task 1 measures it in the head's
    exact shape (§8.4) and 6A-10 states the cost bound.
 2. **Policy violates I5 today.** Its RAW build composes raw for EVERY routine on the cone graph,
    dependency rows included (`det_cone_inputs` nodes = every model routine,
-   `detector_context.rs:1266`; `Both` at `:1375`). The base peaks at 13.67 GiB (custom policy)
-   and 12.59 GiB (bundled); the two compositions together take 36.6 s of cone time, the
-   derived-only one ≈ 6.1 s. Scoping it to primary subjects is the step's largest memory and
+   `detector_context.rs:1266`; `Both` at `:1375`). The bundled policy's base peak is x0.92 of a
+   custom one's; of the two compositions' cone time, the
+   derived-only one takes about x0.17. Scoping it to primary subjects is the step's largest memory and
    time win.
-3. **The void check is fragile on a shared server1.** At the base, `d`'s band is 2.1 s (9.8 %
-   of 21.6 s); `o`'s `analyze.total` band is 2.6 s on the clean side (14 %), 12.3 s on the
-   side a load spike hit. 10+11a measured `d`'s band at 0.2 s in a quiet slot. §8 re-measures
+3. **The void check is fragile on a shared server1.** At the base, `d`'s band is 9.8 %
+   of its wall; `o`'s `analyze.total` band is 14 % on the clean side, and x4.73 as wide on the
+   side a load spike hit. 10+11a measured a far narrower band for `d` in a quiet slot. §8 re-measures
    `o`'s parent band in the Task 1 slot and pre-states the band rule before any code (R1-26).
 4. **The cone is still keyed by string id after 11b** (`capability_cone.rs:2586`), so
    `WitnessScope` holds string ids.
@@ -114,13 +115,13 @@ session); base numbers indicative until the post-#220 re-measure.
 
 | Item (row 6) | Verdict | Evidence |
 |---|---|---|
-| Unscoped tree on the cone graph | not feasible, not needed | step 0: 31.4 GB peak; the tentacle limit is 32 GB |
+| Unscoped tree on the cone graph | not feasible, not needed | step 0: the peak leaves too little of the tentacle's memory |
 | One composition per view where a det cone exists (digest, policy, analyze with summaries) | feasible by construction | §4.2 |
 | #161 acceptance; context == tree coverage | feasible | T1, T8 |
-| **A6.3 `d` wall ≤ parent + band** | **likely**: the head deletes the cut base (952 ms) and derive (988 ms) and adds the raw walk for `d`'s roots, the cone-graph tree derive and the unresolved cones of those roots (T, Task 1) | P3 base half |
-| A6.3 `d` peaks | process peak likely (3.15 GB, set in attach); the post-attach peak is not readable on Linux (#204, 6A-8) | P7 peaks |
+| **A6.3 `d` wall ≤ parent + band** | **likely**: the head deletes the cut base and derive and adds the raw walk for `d`'s roots, the cone-graph tree derive and the unresolved cones of those roots (T, Task 1) | P3 base half |
+| A6.3 `d` peaks | process peak likely (set in attach); the post-attach peak is not readable on Linux (#204, 6A-8) | P7 peaks |
 | **A6.4 `o` wall ≤ parent + band** | **not deliverable as worded, because** the parent composes over the cut and the head must compose over the full cone graph (§0 item 1). Delivered as 6A-10's cost bound | §0 item 1 |
-| A6.4 `o` peak ≤ 1.03 × parent | unknown until Task 1: what is new is the raw of every reportable root and the cone-graph tree, at the top of the graph where cones are largest. Ceiling: every routine's raw is 9.4 GiB (step 0). F2 is the first rung | §8.4 S2 |
+| A6.4 `o` peak ≤ 1.03 × parent | unknown until Task 1: what is new is the raw of every reportable root and the cone-graph tree, at the top of the graph where cones are largest. Ceiling: every routine's raw (step 0). F2 is the first rung | §8.4 S2 |
 | counters at the final row | feasible | §4.9 |
 | no raw for a dependency subject | feasible by construction; fixes policy's violation | D3, T8 |
 | CDO `policy check` moves nothing | feasible: same composition, same facts for the primary routines it evaluates | P10 SHAs |
@@ -460,7 +461,7 @@ step 9 (6A-9).
 
 The census is shallow (lower bounds: owned strings are not walked, `snapshot.rs:1322-1346`), so
 it names what is alive but cannot certify a fit (R1-04). The fit is read from measured process
-peaks (§8.4 S2, B2, B4). Policy's peak should DROP (13.67 GiB today), reported in Part 3 and
+peaks (§8.4 S2, B2, B4). Policy's peak should DROP, reported in Part 3 and
 checked in S2.
 
 ## 5. Test plan
@@ -565,7 +566,7 @@ The plan lists each with its replacement.
   **Findings moved by D6** (a root call into a body-less dependency row becomes a boundary) are
   triaged apart: the boundary is correct when the callee has no body.
 - **Changed digest coverage on CDO** (`complete` → `partial` where the only four-kind edge is
-  in dependency code; step 5 measured 17.6 % of primary routines): correct since step 5; reported.
+  in dependency code; step 5 measured it): correct since step 5; reported.
 - **The scoped pd closure misses a state a proof needs**: T3's digest arm.
 - **A dependency subject gets raw**: T8.
 - **An anchorless edge carries a link**: T6; CDO must be 0 (F6).
@@ -623,8 +624,8 @@ numbers and the stop rule's reading.
 
 ### 8.3 Expected (not a claim)
 
-`d`: − the cut base (≈ 0.95 s at the base) − the cut derive (0.99 s) + T(its roots) + the raw
-walk of its roots. `o`: + K + T + E′ − S_P, several seconds.
+`d`: − the cut base − the cut derive + T(its roots) + the raw
+walk of its roots. `o`: + K + T + E′ − S_P.
 
 ### 8.4 The stop rule (Decision 52), read after Task 1, before Task 2
 
@@ -658,7 +659,7 @@ E′, S_P and D_P (medians and bands) before Task 2.
   stops at the effects, so its peak is a lower bound for the command's; B2/B4 bound the whole
   command. **Policy** (R1-24): its `Raw` overlaps `det`, `l4` and the rule evaluation (§4.7),
   which the probe does not reach, so its peak is bounded on the final command instead: B5,
-  cross-app `policy check` kernel peak ≤ 1.03 × the parent's (13.67 GiB at the base), read in
+  cross-app `policy check` kernel peak ≤ 1.03 × the parent's, read in
   Part 3.
   The probe still prints policy's composition peak as an early warning: over the parent's
   whole-command peak → F13 before Task 2.
@@ -785,31 +786,32 @@ Words used below (beyond the spec's own):
 
 ### 14.1 Why the spec changes
 
-Task 1's stop rule failed (ledger `## Task 1 STOP`): on the cone graph, `d`'s E′ was 147,893.7 ms against a 200 ms
-allowance, and `o` ran over 35 minutes and 22.9 GB. The cost was the per-fact witness search in
+Task 1's stop rule failed (ledger `## Task 1 STOP`): on the cone graph, `d`'s E′ was far over its
+allowance, and `o` ran many times longer and larger than its parent. The cost was the per-fact witness search in
 `reconstruct_witness_paths` (`digest.rs:1121`): one simple-path BFS per inherited effect fact, each
 able to expand up to `MAX_STATES` = 25,000 states (`digest.rs:418`). On the cone graph a root inherits every write and
-commit its dependency callees make, so `d`'s few roots carry 15,983 effect facts (the cut: 138), and 4,627 of those
+commit its dependency callees make, so `d`'s few roots carry many more effect facts than on the cut graph, and many of those
 searches hit the state limit or truncated (diagnostic build, ledger `## Timeline`).
 
 A prototype replaced the per-fact search with one BFS per (root, first hop) that keeps every shortest-path predecessor
-(§14.3). It cut `d`'s E′ to about 6 s, but `o` stayed at 285 s E′ and 25.2 GB peak: its composition alone
-(K 14.9 s + T 25.9 s for every primary routine and 8.48 M raw facts) is past the 0.5 × Po cap of 6A-10. No witness design
+(§14.3). It cut `d`'s E′ to about x0.04, but `o`'s E′ and peak stayed far too high: its composition alone
+(K + T for every primary routine and all their raw facts) is past the 0.5 × Po cap of 6A-10. No witness design
 can bring `o` back, so the operator chose to split the step.
 
 The §14 panel round 1 then found three things the first text missed (scratch prototypes `w6/proto4.sh` to
 `proto9.sh`, outputs `w6/p4/` to `w6/p9/`):
 1. **The peaks were taken under the wrong allocator.** The probe runs in `aldump` (system malloc); production `alsem`
    runs mimalloc with purge delay 0 (`alsem.rs:28`). Every peak in §14 is now taken under mimalloc (§14.6).
-2. **A digest of an ordinary file did not fit.** A codeunit with many roots, with the
-   shortest-path witnesses alone: 301,356 effect facts, E′ 77.0 s, peak 22.5 GB. Digest's cost scaled with its
+2. **A digest of an ordinary file did not fit.** For a codeunit with many roots, the
+   shortest-path witnesses alone took too long and too much memory. Digest's cost scaled with its
    OUTPUT: every dependency write a root reaches became its own effect with full witness paths.
 3. **Digest's per-root ordering pass was quadratic.** `compute_ordering` materialized every happens-before pair of an
    owner group and cloned the group's ops into every occurrence (§14.3.7). Cutting witnesses at the boundary alone
-   (option A) made it worse: `d` peak 28.3-29.0 GB, that many-root file killed at 32 GB.
+   (option A) made it worse: `d`'s peak was about nine times the final design's (§14.6), that many-root file
+   was killed at the memory limit.
 
-Option B (§14.3.5) plus the on-demand happens-before test (§14.3.7) brings `d` to E′ 3.1 s at the parent's peak and
-the many-root file to E′ 21.2-22.0 s at 3.1 GB (§14.4).
+Option B (§14.3.5) plus the on-demand happens-before test (§14.3.7) brings `d` to the parent's peak and
+the many-root file to x0.28-x0.29 of the shortest-path E′ at x0.14 of its peak (§14.4).
 
 ### 14.2 6A-12: the split
 
@@ -1012,8 +1014,8 @@ An effect's conditionality is the least restrictive over its witness paths, as t
 shortest ones (plus the proofs). Today, when the old search finished (no cut, no limit), its set was every simple path
 that stops at the first carrier, of any length. So if the shortest path is guarded and a longer path is unguarded,
 today said `unconditional-on-success`, the DAG says `conditional`. This is accepted as the rule's meaning: a
-witness is a shortest path, and conditionality is read over the witnesses. Measured on CDO on today's cut tree: 2 of
-138 effects changed conditionality, both `unknown` → `conditional` where the old search hit its state limit
+witness is a shortest path, and conditionality is read over the witnesses. Measured on CDO on today's cut tree: very few
+effects changed conditionality, all `unknown` → `conditional` where the old search hit its state limit
 (§14.3.4). Test W7 pins it (a guarded shortest path plus an unguarded longer one → `conditional`). **Operator veto
 point:** the sound alternative (a carrier reachable at a depth greater than `dmin` turns the effect's
 conditionality to `unknown` unless a witness is unconditional) would mark most dependency effects `unknown`; it is
@@ -1036,22 +1038,19 @@ set. No hash-map iteration order reaches the output. The roots still run in para
 Measured on CDO with production `alsem` built from the prototype, on TODAY's cut tree, old search against DAG
 (`w6/proto1.sh`, `proto3.sh`; outputs `w6/p1/`, `w6/p3/`). The DAG is the only difference.
 
-| Output | Old | DAG |
-|---|--:|--:|
-| `d` (cut): effects | 138 | 138 (types, detail, evidence equal) |
-| printed via paths | 370 | 336 |
-| effects with 3 / 2 / 1 printed paths | 116 / 0 / 22 | 84 / 30 / 24 |
-| effects whose printed paths have mixed lengths ("padding") | 36 | 4 |
-| `viaPathsTruncated: true` | 88 | 84 |
-| conditionality `unknown` → `conditional` | — | 2 effects |
-| `o` SARIF (d47/d49/d51), `--scope all` and default | — | byte-identical (1 + 3 rounds) |
-| `o` wall (whole command, 3 rounds) | 17.56-17.91 s | 17.01-18.13 s |
-| `o` peak | 3,112,528-3,148,344 KiB | 3,131,136-3,151,104 KiB |
-| `d` (cut) wall / peak | 21.58-21.99 s / 3,125,852-3,157,336 KiB | 21.25-22.40 s / 3,130,496-3,163,296 KiB |
+| Output | DAG, against old |
+|---|---|
+| `d` (cut): effects | the same (types, detail, evidence equal) |
+| printed via paths | somewhat fewer |
+| effects whose printed paths have mixed lengths ("padding") | far fewer |
+| `viaPathsTruncated: true` | a few fewer |
+| conditionality `unknown` → `conditional` | very few effects |
+| `o` SARIF (d47/d49/d51), `--scope all` and default | byte-identical (1 + 3 rounds) |
+| `o` and `d` (cut), wall and peak (whole command, 3 rounds) | the same within the rounds' spread |
 
 Reading: the old search filled the 3 printed slots with LONGER paths when fewer than 3 shortest ones existed
-("padding"). The DAG prints shortest paths only, so 30 effects now print 2. The 4 effects still mixing lengths merge
-facts with different first hops or carriers. The 4 truncation flips and the 2 conditionality flips are expected
+("padding"). The DAG prints shortest paths only, so some effects now print 2. The few effects still mixing lengths merge
+facts with different first hops or carriers. The truncation flips and the conditionality flips are expected
 where the old search hit its state limit (`incomplete` folds into truncated and makes conditionality `unknown`).
 These are intended changes of a Rust-owned output (CLAUDE.md, Testing Philosophy): every printed BFS path is now a
 shortest witness. The producer proofs (`enumerate_proofs`) are unchanged and may still be longer.
@@ -1140,13 +1139,13 @@ Here, applied to the dependency boundary of digest's cone-graph tree:
    into `Dep Lib.Outer`, Customer (18) in the `DB_MODIFY` group's resources, both `conditionality: unknown`. T1
    asserts exactly that.
 
-Measured on CDO (prototype `w6/proto9.sh`, mimalloc, 3 rounds each; §14.4): `d`'s 15,983 effect facts give 1,020
-effects (56 groups, 19,509 printed hops; the shortest-path witnesses alone gave 15,983 effects and 1,230,675 hops);
-the many-root file gives 22,232 effects (862 groups, 411,655 hops). The prototype keyed a group by the boundary of a
+Measured on CDO (prototype `w6/proto9.sh`, mimalloc, 3 rounds each; §14.4): `d` gives far fewer
+effects than it has effect facts, and far fewer printed hops (the shortest-path witnesses alone gave one effect per fact);
+the many-root file gives more of both than `d`. The prototype keyed a group by the boundary of a
 fact's FIRST witness and left proofs and the ordering pass as they were; the round-2 rules (items 2-5: one group
 per boundary identity, the conservative ordering, proofs cut at the boundary) are not prototyped. They can add
 groups (a fact counted under several boundaries) and remove ordering and proof work; with the margins of §14.4
-(`d` 1.5 s against 8 s, `h` 21 s against 60 s, peaks at 3.1 GB against parent + 3 GiB and 12 GiB) no new number is
+(`d` against 8 s, `h` against 60 s, peaks against parent + 3 GiB and 12 GiB, all well inside) no new number is
 needed before Task 1′, which measures the full rule (P-1, P-2) and reads S1′-S3′ on it.
 
 Tests (literal fixtures; each with its break): B1 (T1's shape; break: key by `dedupe_key` → one effect per resource
@@ -1193,7 +1192,7 @@ quadratic in time. Fix, byte-equal by construction:
 - each group's ops are built once and shared (`Arc<[OrderedOp]>`) by its occurrences.
 Measured (prototype): CDO `o` SARIF byte-identical (`--scope all`, `--scope primary`, `--single-app`; hash
 `60708358…`, the parent's); the cut digest JSON byte-identical to the DAG-only build; `d`'s per-root ordering pass
-2.5 → 0.2 CPU-s.
+x0.08 in CPU.
 
 `ordered_before` is asymmetric (`a.order_id < b.order_id` is required, `ordering.rs:117-120`), so for `i > j` the
 `!(OB(y,x) && MC(y,x))` guard is always true when `OB(x,y)` holds: the test reduces to "same group and
@@ -1211,41 +1210,42 @@ appears → fails.
 and reporting them is #161's point. So digest gets a STATED cost (operator decision 1), for `d` and, since a
 digest of a whole file is the ordinary case (A1-12), for a multi-root file:
 
-- `d` = cross-app `digest <WS> --file` on Codeunit "CDO Issue Document" (a few roots);
+- `d` = cross-app `digest <WS> --file` on one codeunit (a few roots);
 - `h` = cross-app `digest <WS> --file` on a codeunit with many roots.
 
 Measured on the rule-B prototype (`w6/proto9.sh`, output `w6/p9/`; the probe under mimalloc with purge delay 0,
-§14.6; 3 rounds each; ms and KiB). Parent terms are from Task 1 and are re-measured under the same rule at Task 1′.
+§14.6; medians of 3 rounds each). Parent terms are from Task 1 and are re-measured under the same rule at Task 1′.
+Times: `D_P` (the parent's det cone on `d`) = 1. Peaks: the parent's whole-command peak on `d` = 1.
 
-| Term | `d`, 3 rounds | `d` median | `h`, 3 rounds | `h` median |
-|---|---|--:|---|--:|
-| K (inputs + compose) | 6,132.8 / 6,012.1 / 5,885.9 | 6,012.1 | 6,212.4 / 6,932.8 / 6,351.9 | 6,351.9 |
-| T (`compose_tree`) | 2,321.0 / 2,243.3 / 2,228.1 | 2,243.3 | 2,530.2 / 2,617.4 / 2,589.4 | 2,589.4 |
-| E′ (S4 entries + unresolved cones) | 3,162.0 / 3,058.6 / 3,080.6 | 3,080.6 | 22,004.8 / 21,203.5 / 21,251.4 | 21,251.4 |
-| probe process peak | 3,100,628 / 3,116,448 / 3,098,464 | 3,100,628 | 3,115,068 / 3,104,576 / 3,122,936 | 3,115,068 |
-| effects (groups) | 1,020 (56) | | 22,232 (862) | |
-| digest's ordering pass, CPU-s | 0.2 | | 111.8-124.8 | |
-| D_P, S_P(d) (Task 1) | 6,894.9, 2,901.4 | | — | |
+| Term | `d` | `h` |
+|---|--:|--:|
+| K (inputs + compose) | 0.87 | 0.92 |
+| T (`compose_tree`) | 0.33 | 0.38 |
+| E′ (S4 entries + unresolved cones) | 0.45 | 3.08 |
+| S_P(d) (Task 1) | 0.42 | — |
+| probe process peak | 0.99 | 1.00 |
 
-`S1′(d) = K − D_P + T + E′ − S_P = 6,012.1 − 6,894.9 + 2,243.3 + 3,080.6 − 2,901.4 = 1,539.7 ms` predicted extra
-wall for `d`; the probe peak is the parent's whole-command peak (3,128,520 KiB) within noise.
+Digest's ordering pass costs almost nothing on `d` and is a large part of `h`'s CPU time.
+
+`S1′(d) = K − D_P + T + E′ − S_P` = 0.22 of `D_P`, the predicted extra
+wall for `d`; the probe peak is the parent's whole-command peak within noise.
 
 **The bounds** (pre-stated; the operator's numbers):
 
 | Bound | Rule | Measured | Void check |
 |---|---|---|---|
-| **S1′** (Task 1′ stop rule, probe) | `d`: `K − D_P + T + E′ − S_P ≤ 8,000 ms` | 1,539.7 ms | probe rounds ≥ 3 in the quiet slot |
+| **S1′** (Task 1′ stop rule, probe) | `d`: `K − D_P + T + E′ − S_P ≤ 8,000 ms` | well inside | probe rounds ≥ 3 in the quiet slot |
 | **S2′** (Task 1′ stop rule, probe) | `d`: probe peak `≤ Pm(d) + 3,145,728 KiB` (3.0 GiB) | ≈ Pm(d) | none |
-| **S3′** (Task 1′ stop rule, probe) | `h`: E′ `≤ 60,000 ms` and probe peak `≤ 12,582,912 KiB` (12 GiB) | 21,251.4 ms; 3,115,068 KiB | probe rounds ≥ 3 |
+| **S3′** (Task 1′ stop rule, probe) | `h`: E′ `≤ 60,000 ms` and probe peak `≤ 12,582,912 KiB` (12 GiB) | both well inside | probe rounds ≥ 3 |
 | **B1′** (A6.3 wall, final bench) | `Hd ≤ Pd + 8,000 ms + Bd` | — | `Bd ≤ 0.05 × Pd`, no load tick > 8 (§8.1) |
 | **B2′** (A6.3 peak, final bench) | `Hm(d) ≤ Pm(d) + 3,145,728 KiB` | — | none |
 | **B6** (multi-root wall, final bench) | `Hh ≤ Ph + 60,000 ms + Bh` | — | `Bh ≤ 0.05 × Ph`, load as B1′ |
 | **B7** (multi-root peak, final bench) | `Hm(h) ≤ 12,582,912 KiB` | — | none |
 
 The `h` numbers set no tighter bound than the operator's. 12 GiB is a SINGLE-job ceiling (A2-08): it keeps one
-digest far from the 32 GB tentacle limit (the shortest-path DAG alone reached 22.5 GB, and rule A was killed at
+digest far from the 32 GB tentacle limit (the shortest-path DAG alone came much closer, and rule A was killed at
 32 GB). It does not license four parallel jobs (4 × 12 GiB = 48 GiB); parallel jobs are step 12's bound (E16,
-summed peak ≤ RAM − 4 GB), and at the measured 3.1 GB per job four fit. 60 s is the slowest digest a review hook
+summed peak ≤ RAM − 4 GB). 60 s is the slowest digest a review hook
 should wait for. `Pd`, `Pm`, `Ph`
 and every term are re-measured at Task 1′ on the branch's base; the bound constants are fixed here. A later saving
 does not tighten them, and a miss is never relabelled. The post-attach peak stays "not measured" (6A-8).
@@ -1255,9 +1255,8 @@ does not tighten them, and a miss is never relabelled. The post-attach peak stay
 - **`o` (A6.4) is a no-regression bound again**, as row 6 words it: B3 `Ho ≤ Po + Bo` on `analyze.total`
   (void check `Bo ≤ 0.05 × Po`), B4 `Hm ≤ 1.03 × Pm`. The head changes `o`'s path only by the DAG rule; measured
   neutral (§14.3.4). E15's "6 within parent" holds for `o`.
-- **Policy (Task 3) is kept only if B5 holds**: cross-app `policy check` kernel peak `≤ 1.03 × Pm(policy)` (Task 1
-  parent: 14,324,904 KiB → 14,754,651 KiB). Task 1's early warning did not fire (probe policy composition 9,433,852
-  KiB < 14,324,904 KiB), so F13 is not pre-decided. Policy has no tree, so the DAG does not touch it. If B5 misses,
+- **Policy (Task 3) is kept only if B5 holds**: cross-app `policy check` kernel peak `≤ 1.03 × Pm(policy)`.
+  Task 1's early warning did not fire (probe policy composition x0.66 of the parent's peak), so F13 is not pre-decided. Policy has no tree, so the DAG does not touch it. If B5 misses,
   F13 runs once (§10); if it still misses, **Task 3's commit is reverted on the branch before the merge**
   (`git revert`, no force), `RAW_INHERITED_FACTS`, policy's RAW build and `inherited_raw` stay, and a follow-up is
   filed. Task 2 does not depend on Task 3.
@@ -1273,20 +1272,20 @@ does not tighten them, and a miss is never relabelled. The post-attach peak stay
 **Measurement rule (A1-14).** Every peak that a bound reads is taken under production `alsem`'s allocator: on
 `alsem` itself, or on a probe binary that installs mimalloc and runs with `MIMALLOC_PURGE_DELAY=0` (`alsem.rs:28`,
 `:31-63`). The first §14 text took its probe peaks on `aldump` under the system allocator, which inflated them
-(same `d` run: 6.0 GB system malloc, 4.79 GB mimalloc; `MALLOC_ARENA_MAX=2` alone gave 4.71 GB).
+(same `d` run: mimalloc x0.80 of system malloc; `MALLOC_ARENA_MAX=2` alone gave x0.79).
 
-Where the memory went (`d`, mimalloc, `w6/p7/`, `w6/p9/`, KiB):
+Where the memory went (`d`, mimalloc, `w6/p7/`, `w6/p9/`; the design's median = 1):
 
 | Configuration | Peak |
 |---|--:|
-| K + T only (effects skipped) | 3,117,124-3,126,384 |
-| shortest-path DAG witnesses, no boundary | 4,784,684-4,793,032 |
-| same, one thread | 3,996,264 |
-| same, at most 3 paths per fact | 4,739,788 |
-| rule A alone (boundary witnesses, no grouping) | 28,269,536-29,036,648 |
-| **rule B + on-demand happens-before (the design)** | **3,098,464-3,116,448** |
+| K + T only (effects skipped) | 1.01 |
+| shortest-path DAG witnesses, no boundary | 1.54-1.55 |
+| same, one thread | 1.29 |
+| same, at most 3 paths per fact | 1.53 |
+| rule A alone (boundary witnesses, no grouping) | 9.12-9.36 |
+| **rule B + on-demand happens-before (the design)** | **1** |
 
-Attribution: not the DAGs (4 builds, 76,897 nodes, 95,061 predecessors for `d`), not the number of paths per fact
+Attribution: not the DAGs, not the number of paths per fact
 (3 instead of 256 changed nothing), but the number of EFFECTS per root and digest's per-root ordering pass over them
 (§14.3.7), times the roots running in parallel. Rule B bounds the effects; §14.3.7 removes the quadratic. The merge's
 retained paths are bounded too (§14.3.1a). P-2 (a census arm, `digest.effects` and `digest.ordering` buckets per
@@ -1315,7 +1314,7 @@ root) confirms this at Task 1′ on the port; a peak more than 10 % off the prot
 | W-tests | W1-W6 as first written, plus W4b, W4c, W6b, W7, W8, W9, W10, B1-B8, O1 (§14.3) |
 | §4.7 `Cell::Effects` contents | each root keeps its S4 entry, its unresolved-cone items AND their `UnresolvedTraversal` (depth, truncation, visited routines; serialized at `digest_cli.rs:1230-1246`, read by prove's obligations at `prove.rs:207-224`), plus `identities` and `coverage` (A1-16). A test pins the serialized traversal block of a cli-b digest golden after the tree is released |
 | F11 (#228, reuse the base's direct maps) | kept, now only as a K reducer for `d` |
-| F12 (`dependency_calls` > 50 MB) | void unless P8 changes: 40,771,782 B measured |
+| F12 (`dependency_calls` > 50 MB) | void unless P8 changes: it measured below that |
 | F13 | kept for Task 3 |
 | §4.8 rows "the cut graph" and "ordering's own snapshot" | struck: both stay |
 | §4.4 "`compose_snapshot(model)` asserts no dependency-role row" | struck: the ordering cell calls it cross-app |

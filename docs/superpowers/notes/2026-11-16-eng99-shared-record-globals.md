@@ -7,9 +7,8 @@ Status: design, before code. Census: ENG-96 (`tools/census-probe/runs-eng96/`).
 `ModelRoutine.record_variables` holds the routine's own record variables (params, a named return
 value, locals, the implicit `Rec`, report dataitem names) followed by every object GLOBAL record
 variable the routine does not shadow, copied into each routine and re-keyed
-`{routine_id}/rv/{name}` (workspace.rs, "Task 3 PROMOTION + SHADOWING"). On CDO 80% of the
-564,998 rows are such copies (~45 MiB of 104-byte rows, plus the dependency rows' unshared ids,
-30.9 MiB). Scalar globals already avoid this: `RoutineVariables` shares the object's
+`{routine_id}/rv/{name}` (workspace.rs, "Task 3 PROMOTION + SHADOWING"). On a large app most of the
+rows are such copies (104-byte rows, plus the dependency rows' unshared ids). Scalar globals already avoid this: `RoutineVariables` shares the object's
 `Arc<[ModelVariable]>` and keeps a per-routine shadow set.
 
 ## What the consumers need (consumer map, 2026-11-16)
@@ -86,7 +85,7 @@ exactly, and makes every per-routine write copy-on-write by construction:
   it copies that one row for that routine, exactly when and where the write happens today, so every
   earlier reader (the G-8 backfill, pass 2a, the `GetTable` pass) still sees what it sees today.
   Writes only when the value changes, so an unchanged row stays shared.
-- **Cost:** a pointer per promoted row stays (~3.6 MiB of ~45 MiB on CDO); rows the `TableType`
+- **Cost:** a pointer per promoted row stays (x0.08 of the copies' memory on CDO); rows the `TableType`
   override touches are copied per routine (globals of temporary-type tables, rare).
 - **Fingerprint:** `{:#?}` of an `Arc<T>` prints `T`, so `model_fingerprint` is unchanged in form.
 

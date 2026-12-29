@@ -11,7 +11,7 @@
 **Architecture:** Both LSP-surface fixes are *sharing* fixes, not caching fixes.
 Source text becomes one `Arc<str>` per file shared by
 `SourceFile`/`ParsedFile`/`ParsedFileEntry`/`dep_texts` (was: 3 independent
-allocations of the same ~118 MB). Parsed IR becomes one `Arc<AlFile>` per file
+allocations of the same text). Parsed IR becomes one `Arc<AlFile>` per file
 shared by the published snapshot and the updater's working state (was: two fully
 independent `parse_snapshot` passes at startup, plus a fresh `al_syntax::parse`
 per touched file at rung 1 and per workspace file at rung 2 — all solely because
@@ -168,7 +168,7 @@ types don't line up until `SourceFile.text` becomes `Arc<str>`).
 ///
 /// `text` is `Arc<str>` (perf safe-wins Task 1): the SAME allocation is
 /// shared by `ParsedFile.text` and `LspSnapshot::dep_texts` — embedded
-/// dependency source (~114 MB on a real BC workspace) must exist in memory
+/// dependency source (large on a real BC workspace) must exist in memory
 /// exactly once. Serde's `rc` feature serializes it as a plain string, so
 /// the content-addressed source cache format (`snapshot::cache`) is
 /// unchanged.
@@ -255,7 +255,7 @@ Expected: all green, no new clippy warnings.
 `rustfmt` each touched `.rs` file individually. Add to `CHANGELOG.md` under
 `Changed`: one entry describing the single-allocation text sharing
 (`SourceFile`/`ParsedFile`/`ParsedFileEntry`/`dep_texts`, serde `rc`), citing
-the perf doc §3.1 (~228 MB duplicate text on the reference workspace).
+the perf doc §3.1 (two duplicate copies of the text).
 
 ```bash
 git add Cargo.toml Cargo.lock src/snapshot/embedded.rs src/snapshot/provider.rs src/snapshot/parse.rs src/lsp/snapshot.rs src/lsp/updater.rs src/lsp/def_surface.rs tests/lsp_incremental_parity.rs CHANGELOG.md
@@ -509,7 +509,7 @@ Expected: PASS.
 `rustfmt` each touched file. `CHANGELOG.md` under `Changed`/`Fixed`: duplicate
 whole-program parse at LSP startup eliminated (`build_full_with_parsed` now
 returns the one shared parse; rung-1/rung-2 per-file re-parses removed) —
-cite perf doc §2.3/§3.2 (~1 s cold start + one full dep text+arena set on the
+cite perf doc §2.3/§3.2 (cold start time + one full dep text+arena set on the
 reference workspace).
 
 ```bash
@@ -826,15 +826,15 @@ If `<a second private workspace>` is reachable:
 
 ```powershell
 cargo build --release --bin al-call-hierarchy
-# CLI wall time (was 3.69-4.04 s)
+# CLI wall time (compare with the build before)
 Measure-Command { .\target\release\al-call-hierarchy.exe --project <a second private workspace> }
-# Peak RSS (was 1,869 MB CLI / ~2,000 MB LSP steady state)
+# Peak RSS (compare with the build before: CLI and LSP steady state)
 python scripts/peak_rss.py .\target\release\al-call-hierarchy.exe --project <a second private workspace>
 ```
 
 Expected direction: LSP cold start toward CLI parity (§3.2 predicted
-5.1 s → ~4 s, minus Task 3's savings), steady-state RSS down by roughly two
-dep-text copies (~228 MB) + one full dep arena+text set. Dep IR arenas are
+about x0.8, minus Task 3's savings), steady-state RSS down by roughly two
+dep-text copies + one full dep arena+text set. Dep IR arenas are
 STILL retained once by the updater — that is §3.3 (stable dep identity),
 explicitly out of scope here.
 

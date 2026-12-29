@@ -26,12 +26,10 @@ checkout of its own).
 
 ### DO identity baseline
 
-```
-f022f677d2650b2399fc3aa5a7625bc6c078d90dd51cdb80e1e3705808fee3ea  logs/txspan-base-do.json
-```
+The recorded hash is that of `logs/txspan-base-do.json`.
 
-This is the SAME hash the uncertainty-substrate arc recorded in `CHANGELOG.md` for DO
-(`f022f677…`), so the baseline reproduces committed evidence rather than merely being
+This is the SAME hash the uncertainty-substrate arc recorded for DO,
+so the baseline reproduces committed evidence rather than merely being
 self-consistent.
 
 ### Prior-run attribution that motivated the arc
@@ -83,7 +81,6 @@ fresh worktree checkout). Consequences for this arc, stated up front:
 
 | corpus | `template_calls` | `templates` (BFS walks) | `visited_total` | `spans_emitted` | `payload_strings` | `materialized_strings` | mean cone |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| DO | — | — | — | — | — | — | 73.5 |
 | 8020 | 955 | 927 | 129,350 | 1,061 | 2,390,888 | **261,772,789** | 139.5 |
 
 ### What the census falsified, and what it found
@@ -131,8 +128,7 @@ Every other census figure is byte-for-byte unchanged (`template_calls=955`,
 emitted payloads are untouched; only the union's representation changed.
 
 **Identity evidence.**
-- DO `--deterministic` SHA-256 `f022f677d2650b2399fc3aa5a7625bc6c078d90dd51cdb80e1e3705808fee3ea`
-  — unchanged from the Task-0 baseline and from the hash the uncertainty arc recorded.
+- DO `--deterministic` SHA-256: the recorded hash — unchanged from the Task-0 baseline and from the hash the uncertainty arc recorded.
 - The two non-deterministic 8020 runs differ in exactly **6 bytes**, all inside the
   `generatedAt` timestamp (first differing offset 14,944); the remaining 251,169,090 bytes
   are identical.
@@ -175,7 +171,7 @@ saving in a span that is no longer on the critical path.
   read-only inputs into `SpanInputs` and the run-lifetime scratch into `SpanScratch`
   took it to 4 and cleared the warning rather than silencing it.
 - `scripts/check-goldens`: EXIT 0, zero files under `tests/` modified.
-- DO `--deterministic` after the refactor: `f022f677…`, unchanged.
+- DO `--deterministic` after the refactor: the recorded hash, unchanged.
 
 ### Post-fix 8020 profile — the re-ranked lever list
 

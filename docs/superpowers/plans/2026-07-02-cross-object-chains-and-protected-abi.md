@@ -10,13 +10,13 @@
 > discipline — never first-visible/order-dependent; the T3 ABI-prefix uniqueness guard — same-name/same-arity ABI overloads
 > decline, closing both the AbiSymbol re-derivation divergence AND the degraded-param-fingerprint mis-pick without fixing
 > param subtypes now; Name+Id cross-validation with Id-only→decline; FieldRef.Value non-chainable; name-only scan `.any()`
-> + never-emits audit; changed-target adjudication; ABI-Variables[]-unmodeled proof). Fifth resolution arc (master `8a484d4`, CDO real-`unknown` primary 1.82% /
-> `unknown=329`, whole-program 0.76%, `genuine_wrong=0`). The two opus-ranked roadmap items, both grounded this session:
+> + never-emits audit; changed-target adjudication; ABI-Variables[]-unmodeled proof). Fifth resolution arc (master `8a484d4`).
+> The two opus-ranked roadmap items, both grounded this session:
 > 1. **Soundness (the flagged latent hole):** the ABI/SymbolOnly tier mislabels dependency `protected` members as `Public`
 >    (the schema field exists but is unparsed) AND `resolve_in_object`'s SymbolOnly branch takes `candidates.first()` with NO
->    visibility check — a false-`Source`/`Catalog` vector for any ABI-only dep (measured DORMANT on CDO: its one true
->    SymbolOnly unit is an empty shell; every real dep is EmbeddedSource — fixture-proven like the dormant Task-3 resolver).
-> 2. **Burndown (the bulk of the residual):** `compoundReceiver=156` bucketed by real CDO shape: (a) `Var.Method().X()`
+>    visibility check — a false-`Source`/`Catalog` vector for any ABI-only dep
+>    (fixture-proven like the dormant Task-3 resolver).
+> 2. **Burndown (the bulk of the residual):** `compoundReceiver` bucketed by shape: (a) `Var.Method().X()`
 >    cross-object call-result chains (source + ABI prefix) — the missing Phase-A arm; (b) Xml framework chains — pure
 >    `framework_returns.rs` table extension; (d) `RecordRef`/`FieldRef`/`KeyRef` chains — a new typed-return family; plus a
 >    stale `HTTPCONTENT` member catalog. (c) `Rec."Field".X()` record-field chains stay DEFERRED (no table-field index —
@@ -62,8 +62,8 @@ charter (§5 taxonomy, §6 no-false-certainty, §8 metric).
      would wrongly suppress a legitimately-visible candidate.
   3. `access_exclusion_reason` (`:525-527`): SymbolOnly early-return `None` — compute the real `ProtectedNotVisible` reason.
   Plus stale doc comments (`:233-235`, `:434-443`, `:524-525`) asserting "SymbolOnly is always Public".
-- CDO realized exposure measured **0** (the only true SymbolOnly unit, `Microsoft_Application_28.*.app`, is a 376-byte empty
-  shell; all real deps are EmbeddedSource) → this task is CDO-neutral (1.82%/329 byte-identical); proof = fixtures.
+- This task must be CDO-neutral (byte-identical); proof = fixtures. (Microsoft's `Microsoft_Application_28.*.app` is
+  SymbolOnly, but an empty shell.)
 
 **ABI return-type (Task 2):**
 - `abi_ingest.rs:294-298` hard-sets ABI `RoutineNode.return_type = None` (test `abi_routine_return_type_is_discarded` :661 —
@@ -96,11 +96,11 @@ charter (§5 taxonomy, §6 no-false-certainty, §8 metric).
   interface-safe — all inherited). Evidence taxonomy: NO new kind needed (Phase A receiver-typing is invisible to Phase B
   dispatch — verified).
 
-**Leaf tables (Task 4) — the other real CDO buckets:**
-- Bucket (b) Xml chains (real sites in the pinned baseline workspace: `XmlElement.Create(...).AsXmlNode()`, `AsXmlElement().GetChildNodes()`,
+**Leaf tables (Task 4) — the other buckets:**
+- Bucket (b) Xml chains (for example `XmlElement.Create(...).AsXmlNode()`, `AsXmlElement().GetChildNodes()`,
   `AsXmlText().Value`, …): base already types `Framework(Xml)`; `framework_returns.rs` simply lacks Xml entries
   (deliberate Task-4 scope cut). Pure table extension, MS-Learn provenance per the file's own doctrine.
-- Bucket (d) RecordRef-family chains (a few real sites: `R.KeyIndex(1).FieldCount`, `K.FieldIndex(1).Value`):
+- Bucket (d) RecordRef-family chains (for example `R.KeyIndex(1).FieldCount`, `K.FieldIndex(1).Value`):
   `infer_compound_member_receiver` (`receiver.rs:870-872`) hard-matches `ReceiverType::Framework` — `RecordRef`/`FieldRef`/
   `KeyRef` are SIBLING ReceiverType variants that decline before any table. `member_catalog.rs`'s RECORDREF/KEYREF sets are
   membership-only (no return types). Needs a small new typed-return table for `(RecordRef|FieldRef|KeyRef, member_lc,
@@ -110,13 +110,13 @@ charter (§5 taxonomy, §6 no-false-certainty, §8 metric).
   `HttpContent` receiver can't resolve them. Extend with MS-Learn/SymbolReference-validated entries.
 
 **Deferred (next plan):** bucket (c) `Rec."Field".X()` record-field chains — `ObjectNode` has NO table-field index
-(`FieldDecl` parsed, zero consumers under `src/` — re-verified); needs its own field-modelling task. `untrackedReceiver=91`;
-the honest-taxonomy reclassification (OverloadAmbiguous 56 / MemberNotFound 25); ABI param-fingerprint degradation.
+(`FieldDecl` parsed, zero consumers under `src/` — re-verified); needs its own field-modelling task. `untrackedReceiver`;
+the honest-taxonomy reclassification (OverloadAmbiguous / MemberNotFound); ABI param-fingerprint degradation.
 
-**Metric gates:** `cdo_full_program_coverage_and_self_reported_metric` (primary ceiling `0.019`, measured 1.82% /
-`unknown=329`, count ceiling 337); `cdo_l3_semantic_audit_no_fresh_wrong` (`genuine_wrong == 0`, `FRESH_MISSING_CEILING=10`,
-`FRESH_WRONG_CEILING=149`); `sum(unknownByReason) == unknown`.
-`CDO_WS="<a second private workspace>"`. Run CDO tests SINGLY (parallel L3 assemblies crash).
+**Metric gates:** `cdo_full_program_coverage_and_self_reported_metric` (primary rate ceiling and count
+ceiling, both just above the measured values); `cdo_l3_semantic_audit_no_fresh_wrong` (`genuine_wrong == 0`, `FRESH_MISSING_CEILING`,
+`FRESH_WRONG_CEILING`); `sum(unknownByReason) == unknown`.
+`CDO_WS="<the private workspace>"`. Run CDO tests SINGLY (parallel L3 assemblies crash).
 
 ## Global Constraints
 
@@ -202,10 +202,10 @@ no-CDO harness + CDO gate.
   (`abi_ingest` ingests Methods only) — record it in the report; if they ARE modeled anywhere, escalate (the protected-var
   deferral would be unsound).
 - [ ] **Step 4: Run — pass** (all incl. controls). CDO (WITH `CDO_WS`, SINGLE tests): `cdo_l3_semantic_audit_no_fresh_wrong`
-  (`genuine_wrong` stays 0) + `cdo_full_program_coverage_and_self_reported_metric` — expected BYTE-IDENTICAL 1.82%/329.
-  NOTE (round-1 I3): byte-identical is EMPIRICAL (CDO's true-SymbolOnly surface is empty), not logically guaranteed by the
+  (`genuine_wrong` stays 0) + `cdo_full_program_coverage_and_self_reported_metric` — expected BYTE-IDENTICAL.
+  NOTE (round-1 I3): byte-identical is EMPIRICAL, not logically guaranteed by the
   selection-logic change — on any workspace with real SymbolOnly candidates this task legitimately changes output. Emit a
-  quick diagnostic enumerating non-empty SymbolOnly objects on CDO (expected: none) so any metric movement is immediately
+  quick diagnostic enumerating non-empty SymbolOnly objects on CDO so any metric movement is immediately
   attributable. If anything moves, STOP and adjudicate.
 - [ ] **Step 5: rustfmt + clippy + (no-CDO) test + commit** — `fix(resolve): protected-ABI soundness — parse IsProtected,
   carry Access::Protected, per-candidate visibility on the SymbolOnly path (Task 1)`.
@@ -238,7 +238,7 @@ no-CDO harness + CDO gate.
   an ABI-side lookup — implementer's choice, but the cross-validation data must reach Task 3). Note the param-fingerprint
   sibling gap in CHANGELOG as out-of-scope follow-up. `RoutineNode.return_type` remains non-serialized (prior-plan
   invariant) — confirm no golden path reads it.
-- [ ] **Step 4: Run — pass** + full workspace green + CDO byte-identical (1.82%/329; this task is resolution-neutral — if a
+- [ ] **Step 4: Run — pass** + full workspace green + CDO byte-identical (this task is resolution-neutral — if a
   golden or count moves, STOP).
 - [ ] **Step 5: rustfmt + clippy + commit** — `feat(resolve): carry structured ABI return types (Subtype) into
   RoutineNode.return_type — source-shaped, resolution-neutral (Task 2)`.
@@ -250,12 +250,12 @@ no-CDO harness + CDO gate.
 **Files:** Modify `src/program/resolve/receiver.rs` (the new Phase-A arm); Test `tests/r0-corpus/ws-cross-object-chain/`
 (incl. an ABI-prefix probe `.app` with nested Subtype) + CDO gate.
 
-- [ ] **Step 1: Write failing + fail-closed-negative fixtures.** POSITIVES: (a) source prefix —
-  `Retriever.FindProfile(X).Code()`-style… use a method-call leaf: `Helper.GetCustomer(No).Name()` where `Helper: Codeunit
+- [ ] **Step 1: Write failing + fail-closed-negative fixtures.** POSITIVES: (a) source prefix
+  with a method-call leaf: `Helper.GetCustomer(No).Name()` where `Helper: Codeunit
   CRHelper` declares `procedure GetCustomer(No: Code[20]): Record Customer` and `Name` is a Customer proc → final edge
-  `Source` to `Customer.Name`, exact id; (b) ABI prefix — `Response.GetContent().ReadAs(...)` where `Response: Codeunit
-  "Http Response Message"` is a SymbolOnly probe dep whose `GetContent` carries the nested Subtype → the chain types
-  `Codeunit "Http Content"` and the leaf resolves (Abi/Catalog as appropriate); (c) chain into the friend/access rules —
+  `Source` to `Customer.Name`, exact id; (b) ABI prefix — a call on what a method of a
+  codeunit variable returns, where that codeunit is a SymbolOnly probe dep whose method carries the nested Subtype → the
+  chain types the returned codeunit and the leaf resolves (Abi/Catalog as appropriate); (c) chain into the friend/access rules —
   the leaf call still respects per-candidate visibility (an `internal` leaf cross-app non-friend → `Unknown`); (d)
   **single-implementer interface prefix SUCCESS control** — `IVar.Method().X()` where the interface has EXACTLY ONE
   implementer in the closure: 1 route → the guard accepts → the chain types by that implementer's return type (which AL
@@ -306,8 +306,8 @@ no-CDO harness + CDO gate.
 `src/program/resolve/receiver.rs` (the RecordRef-family arm); Test `tests/r0-corpus/ws-chain-tables/` + CDO gate.
 
 - [ ] **Step 1: Write failing + negative fixtures.** POSITIVES: (a) `XmlElement.Create(...).AsXmlNode()` +
-  `N.AsXmlElement().GetChildNodes()` + `Child.AsXmlText().Value()` (the real shapes) resolve via new Xml entries;
-  (b) `RecRef.KeyIndex(1).FieldIndex(1).Value()` — `KeyIndex→KeyRef`, `FieldIndex→FieldRef`, leaf resolves (Catalog);
+  `N.AsXmlElement().GetChildNodes()` + `Child.AsXmlText().Value()` resolve via new Xml entries;
+  (b) the value of a key's field, read in one chain from a RecordRef — `KeyIndex→KeyRef`, `FieldIndex→FieldRef`, leaf resolves (Catalog);
   (c) `Content.AsText()` on a typed `HttpContent` receiver resolves via the refreshed HTTPCONTENT set. NEGATIVES
   (→ `Unknown`): un-tabled Xml member; wrong arity/form (a method-entry invoked as a property, a property invoked with
   parens+args, wrong arg count); a same-named member on a non-framework receiver; an unvalidated/omitted entry stays
@@ -348,19 +348,19 @@ no-CDO harness + CDO gate.
 - [ ] **Step 3: Tighten ratchets to the measured floor** (rate + count DOWN). Keep `genuine_wrong==0` +
   FRESH_WRONG/FRESH_MISSING.
 - [ ] **Step 4: Run** — (no CDO) green; (WITH `CDO_WS`) all gates green, deterministic.
-- [ ] **Step 5: CHANGELOG (honest, SCOPED)** — T1 protected-ABI (dormant on CDO — fixture-proven; ABI-only workspaces now
+- [ ] **Step 5: CHANGELOG (honest, SCOPED)** — T1 protected-ABI (fixture-proven; ABI-only workspaces now
   safe); T2 structured ABI returns (param-fingerprint sibling gap noted as follow-up); T3 cross-object chains; T4 tables;
-  the MEASURED net delta. DEFERRED stays visible: record-field chains (needs the table-field index), `untrackedReceiver=91`,
+  the MEASURED net delta. DEFERRED stays visible: record-field chains (needs the table-field index), `untrackedReceiver`,
   reclassification, ABI param fingerprints.
 - [ ] **Step 6: Charter memory** — append the arc + roadmap; update `MEMORY.md` pointer. Commit — `docs(resolve):
-  cross-object chains + protected-ABI complete — real-unknown 1.82%→X% (Task 5)`.
+  cross-object chains + protected-ABI complete — real-unknown before→after (Task 5)`.
 
 ---
 
 ## Roadmap — beyond this plan
 
 Record-field chains (`Rec."Field".X()` — a table-field type index on `ObjectNode`; `FieldDecl` already parsed, zero
-consumers); `untrackedReceiver=91`; honest-taxonomy reclassification (OverloadAmbiguous/MemberNotFound → charter §5
+consumers); `untrackedReceiver`; honest-taxonomy reclassification (OverloadAmbiguous/MemberNotFound → charter §5
 sub-states); ABI param-fingerprint degradation (the `Subtype` drop on parameters); protected `Variables[]` (`"Protected":true`
 on dep page/table vars — relevant once var-access modelling exists). North-star (charter §8): the residual becomes provably
 dynamic, risk-weighted by centrality.

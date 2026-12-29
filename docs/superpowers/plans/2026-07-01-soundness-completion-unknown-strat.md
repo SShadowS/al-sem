@@ -6,7 +6,7 @@
 > would churn the anonymized semantic goldens' serde → add `Evidence::kind()` and serialize/compare the KIND at the
 > golden/audit boundary (reason lives ONLY in the aldump breakdown; goldens byte-identical, NO regen); (b) `object_extends`
 > is DIRECT + kind-compatible (not transitive, not reverse, never peer); (c) no AL compiler in CI → check in a
-> `COMPILER_PROOF.md` artifact (required for the protected self/peer/extension cases); (d) reworded Task 4's stale "346
+> `COMPILER_PROOF.md` artifact (required for the protected self/peer/extension cases); (d) reworded Task 4's stale "count
 > unchanged"; (e) `UnknownReason::as_str()` stable spelling; (f) `ObsoleteState=Removed` added to the roadmap as a latent
 > false-`Source` vector to check.
 >
@@ -23,20 +23,20 @@
 > out of scope → fail-closed `Unknown`, documented. (6) TDD Step-2 asserts the EXACT pre-fix wrong route.
 >
 > v1 (DRAFT). The next plan after the two merged resolution arcs (master `fd34b91`,
-> CDO real-`unknown` 6.46%→1.91%). **Deliberately measure-precisely-first**, not a metric chase — grounding
-> (this session) proved the residual 346 Unknown edges can't be targeted without diagnostic reason-tagging, and
-> that no cheap taxonomy-reclassification lever exists (dynamics are already `HonestDynamic`, 42==42 vs L3).
+> CDO real-`unknown` well below where they started). **Deliberately measure-precisely-first**, not a metric chase — grounding
+> (this session) proved the residual Unknown edges can't be targeted without diagnostic reason-tagging, and
+> that no cheap taxonomy-reclassification lever exists (dynamics are already `HonestDynamic`, as in L3).
 > Two strands:
 > 1. **Complete the fail-closed thesis** — close the last two reviewer-flagged latent false-`Source` vectors:
 >    cross-app `Access::Protected` unfiltered + same-app `local` treated as app-scoped (both in one helper), and
 >    the `resolve_object_name_lc` numeric-vs-quoted shape-loss (symmetric to the landed I1 `Record` fix).
 > 2. **Stratify the residual** — the fresh engine emits a BARE `Evidence::Unknown` (no reason) from 13 structurally
 >    distinct decline sites; add a fresh-native diagnostic `UnknownReason` + a stratified `aldump` breakdown so the
->    346 are precisely characterized (charter §8 stratified reporting). This is the prerequisite for the NEXT plan's
+>    residual edges are precisely characterized (charter §8 stratified reporting). This is the prerequisite for the NEXT plan's
 >    targeted burndown + the honest-taxonomy reclassification decision — both made WITH data, not guessed here.
 
 **Goal:** Close the two remaining latent false-`Source` vectors (fail-closed — Task 1/2 MAY raise the real-`unknown`
-count as a soundness correction, and that is CORRECT), and precisely characterize the 346 CDO real-`unknown` edges by
+count as a soundness correction, and that is CORRECT), and precisely characterize the CDO real-`unknown` edges by
 adding fresh-native reason-tagging (Task 3 is diagnostic-only — count + classification unchanged), with `genuine_wrong`
 staying 0. **Soundness beats the metric: eliminating a false `Source` takes priority over the real-`unknown` rate.**
 
@@ -81,7 +81,7 @@ NO new resolution logic — this plan measures and hardens; it does not burn dow
 - **Record-builtin-collision guard (Item 4) is NOT a bug — do NOT "fix" it.** `is_bare_builtin_or_page_intrinsic`
   (`resolver.rs:519-525`) checks `Global` + `Framework(PageInstance)` only; `resolve_member`'s Record arm lets a
   source candidate shadow the Record catalog without a collision check. Grounding proved (test
-  `resolve_member_record_source_proc_shadows_same_named_builtin` `resolver.rs:3167-3224`, the 42-CDO-instance corpus)
+  `resolve_member_record_source_proc_shadows_same_named_builtin` `resolver.rs:3167-3224`, the instances found on CDO)
   that Source-shadows-Catalog for a `Record` receiver is CORRECT AL precedence; adding a `Record` guard would REGRESS
   the beyond-1B.3b Task 1 fixes into false-`Unknown`. Scope: an explanatory comment ONLY.
 
@@ -89,7 +89,7 @@ NO new resolution logic — this plan measures and hardens; it does not burn dow
 - `Evidence` (`src/program/resolve/edge.rs:117-124`) is a BARE unit enum `{Source, Abi, Catalog, Opaque, Unknown}` —
   no payload, no reason. `grep UnknownReason src/program/` = zero hits (it exists only in `engine::l3::call_resolver`,
   never imported — grep-guarded). `aldump --program-call-graph-stats` prints only the aggregate histogram.
-- The 346 originate from ~13 distinct `member_unknown_route()`/`unknown_route()` call sites in `resolver.rs`/`full.rs`,
+- The Unknown edges originate from ~13 distinct `member_unknown_route()`/`unknown_route()` call sites in `resolver.rs`/`full.rs`,
   each a distinct honest-decline cause (grounding enumerated): `ReceiverType::Unknown` (compound/untracked receiver);
   `CalleeShape::Unknown` (unclassifiable expr); overload ambiguity `>1` candidates (`:466`, `:1240`); table-proc↔builtin
   precedence collision (`:627-628`); `with`-scope guard-decline; Codeunit-`TableNo` bare-Rec (strict-kind excluded);
@@ -97,15 +97,14 @@ NO new resolution logic — this plan measures and hardens; it does not burn dow
   `Framework`/`EnumType` catalog-miss (`:1003-1029`, `:1256-1265`); Object-receiver out-of-closure / no-identity
   (`:1084-1087`); member-not-found (object resolved, method/arity absent).
 - `classify_obligation` (`edge.rs:250`); `ObligationOutcome {Resolved, ConditionalResolved, HonestDynamic, HonestEmpty,
-  Unknown}` — no `Ambiguous`/`MemberNotFound` variant (L3 has them as non-failure buckets: `ambiguous=55`,
-  `memberNotFound=81` on the narrower L3 population). **This plan does NOT add those variants or reclassify** — it only
+  Unknown}` — no `Ambiguous`/`MemberNotFound` variant (L3 has them as non-failure buckets: `ambiguous`,
+  `memberNotFound`, on the narrower L3 population). **This plan does NOT add those variants or reclassify** — it only
   TAGS the reason so the next plan can decide, with data, which reasons are honest sub-states vs true failures.
-- CDO baseline (measured this session): `primaryScoped total=18104, resolvedSource=8204, resolvedCatalog=5615,
-  resolvedAbiExternal=4, conditionalResolved=17, honestDynamic=42, honestEmpty=3876, unknown=346` (1.91%).
+- CDO baseline: the `primaryScoped` histogram, measured this session.
 
-**Metric gates:** `cdo_full_program_coverage_and_self_reported_metric` (primary `<= 0.021`, measured 1.91%);
-`cdo_l3_semantic_audit_no_fresh_wrong` (`genuine_wrong == 0`, `FRESH_MISSING_CEILING = 10`, `FRESH_WRONG_CEILING = 149`).
-`CDO_WS="<a second private workspace>"`.
+**Metric gates:** `cdo_full_program_coverage_and_self_reported_metric` (primary rate ceiling, just above the measured rate);
+`cdo_l3_semantic_audit_no_fresh_wrong` (`genuine_wrong == 0`, `FRESH_MISSING_CEILING`, `FRESH_WRONG_CEILING`).
+`CDO_WS="<the private workspace>"`.
 
 ## Global Constraints
 
@@ -115,7 +114,7 @@ NO new resolution logic — this plan measures and hardens; it does not burn dow
   `cargo test --workspace` (NO `CDO_WS`, green). New fixtures under `tests/r0-corpus/`.
 - **Soundness is the cardinal rule.** The Task-1/2 fixes only make resolution MORE fail-closed (decline where AL can't
   see the member / where the object-ref shape is ambiguous). `genuine_wrong == 0` MUST hold after every task; the
-  soundness fixes may CORRECT a few over-resolutions (like beyond-1B.3b Task 2's +6) — confirm any CDO movement is a
+  soundness fixes may CORRECT a few over-resolutions (as beyond-1B.3b Task 2 did) — confirm any CDO movement is a
   `fresh_extra`→`matches` correction, never a `matches`→`fresh_missing` over-decline.
 - **Count discipline (split — gpt/gemini round-1):** Task 3 (diagnostic tagging) is COUNT- AND CLASSIFICATION-preserving
   (assert the `ObligationOutcome` histogram is byte-identical before/after — the reason is an annotation, nothing moves).
@@ -283,7 +282,7 @@ ProtectedNotVisible, LocalNotVisible, InternalNotVisible, CatalogMiss, ReceiverO
 (fresh-native, in `edge.rs`; `derive(Ord)` for stable ordering; extend/merge as the 13 sites dictate — NO catch-all
 "BareUnresolved forgot-to-tag" bucket). **Carry it as a PAYLOAD on the evidence — `Evidence::Unknown(UnknownReason)`**
 (gpt/gemini round-1), NOT `Option<UnknownReason>` on `Route`: the payload forces every construction to supply a reason
-at compile time (exhaustive by construction) and adds no per-edge memory to the ~98% healthy edges. Rippling every
+at compile time (exhaustive by construction) and adds no per-edge memory to the healthy edges. Rippling every
 `Evidence::Unknown` match is the POINT (it surfaces every untagged site). Provide required-reason constructors
 `member_unknown_route(reason, …)` / `unknown_route(reason, …)`; delete/privatize any zero-arg unknown constructor.
 
@@ -325,7 +324,7 @@ at compile time (exhaustive by construction) and adds no per-edge memory to the 
 charter memory; Test.
 
 - [ ] **Step 1: Full re-measure** (WITH `CDO_WS` + `ENFORCE_CDO_WS=1`, SINGLE tests): record the FINAL rate + `unknown`
-  count — it should equal the pre-plan 346 baseline EXCEPT for any Task-1/2 justified soundness corrections (false-`Source`
+  count — it should equal the pre-plan baseline EXCEPT for any Task-1/2 justified soundness corrections (false-`Source`
   → honest `Unknown` may RAISE it; that is correct); Task 3 is count-preserving. Record the per-`UnknownReason` breakdown +
   `genuine_wrong`. Capture the breakdown table for the CHANGELOG + the next-plan roadmap.
 - [ ] **Step 2: Ratchets** — TIGHTEN if a Task-1/2 soundness correction dropped the rate/count. If Task 1/2 RAISED the
@@ -338,13 +337,13 @@ charter memory; Test.
   gates green, deterministic, `checked_sites > 0`.
 - [ ] **Step 4: CHANGELOG (honest)** — Task 1 caller-identity-aware visibility (same-app-local object-scope + cross-app
   Protected); Task 2 object-typed declared-var shape-preservation; Task 3 the fresh-native `UnknownReason` diagnostic +
-  the MEASURED per-reason breakdown of the 346. State plainly: this plan HARDENED soundness + STRATIFIED the residual;
+  the MEASURED per-reason breakdown of the residual. State plainly: this plan HARDENED soundness + STRATIFIED the residual;
   it did NOT reduce the real-`unknown` count (that is the next, data-driven plan). List the breakdown so the next plan
   can prioritize (the biggest reason bucket = the next lever). No `engine::l3` import (grep-guarded).
-- [ ] **Step 5: Charter memory** — append a concise entry (soundness completion done; the 346 now stratified by reason;
+- [ ] **Step 5: Charter memory** — append a concise entry (soundness completion done; the residual now stratified by reason;
   the per-reason breakdown → the next plan's prioritized burndown + the honest-taxonomy reclassification decision).
   Update `MEMORY.md` pointer if warranted.
-- [ ] **Step 6: Commit** — `docs(resolve): soundness completion + Unknown stratification — 346 residual characterized by reason`.
+- [ ] **Step 6: Commit** — `docs(resolve): soundness completion + Unknown stratification — residual characterized by reason`.
 
 ---
 

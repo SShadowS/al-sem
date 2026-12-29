@@ -1,7 +1,7 @@
 # Transpiled bodies for runtime packages without AL source
 
-Status: draft, 2026-10-28, at base `d47a7099` (branch `continai-gaps`). Asked for by the
-CONtinAI verifier session (G24 follow-up). Not yet reviewed by a panel.
+Status: draft, 2026-10-28, at base `d47a7099`. Asked for by the
+session of another program that reads the output (G24 follow-up). Not yet reviewed by a panel.
 
 **Decided by the owner (2026-10-28): route A (§3, §8), and building it in this public
 repo is fine (Q2: yes, with hand-written fixtures only).**
@@ -10,32 +10,32 @@ repo is fine (Q2: yes, with hand-written fixtures only).**
 
 A BC **runtime package** (`.NEA`, read since #366) holds the app as BC's transpiled C#
 (`bin/*.cs`) plus `SymbolReference.json`. A publisher may also ship the AL `src/` in it
-(Continia's `allowDownloadingSource`), and then al-sem reads the app as source. When it
+(`allowDownloadingSource`), and then al-sem reads the app as source. When it
 does not, al-sem knows the app from its symbols only: every routine is **bodyless**.
 A cone that enters one is `opaque-dependency`, the app is a `symbol-only-boundary`
 analysis gap, and `prove` cannot answer `no`.
 
-On the live private workspace one package is like that: **Core** (`bin/*.cs` files and no
+A dependency of the live private workspace is like that (`bin/*.cs` files and no
 `.al`). It is behind most of that workspace's undecided `prove` claims (measured at `d47a7099`,
-with and without `--closed-world`: 78 % proven, 22 % unknown, under 1 % contradicted):
+with and without `--closed-world`: most proven, some unknown, few contradicted):
 
 | Blocker in the unknown claims | Share of them |
 |---|---|
-| `coverage-incomplete` (reasons include `opaque-dependency`) | 86 % |
-| `analysis-gap` — the gap is Core's `symbol-only-boundary` | 49 % |
-| unresolved calls into Core | about 40 % |
+| `coverage-incomplete` (reasons include `opaque-dependency`) | most |
+| `analysis-gap` — the gap is that package's `symbol-only-boundary` | many |
+| unresolved calls into that package | many |
 
 The C# is not obfuscated and is regular. The effects are in it.
 
-## 2. Facts (probes, all on Core 29.0.0.221304)
+## 2. Facts (probes, all on that package)
 
 - **P1 Routine identity is exact.** Each C# method has `[MethodId(n)]`; it equals the
-  `Id` of that method in `SymbolReference.json`. In one codeunit checked, all methods match
+  `Id` of that method in `SymbolReference.json`. In the codeunit probed, all methods match
   by id and name.
 - **P2 Calls name their target exactly.** A codeunit variable is
   `x = new NavCodeunitHandle(scope, <codeunit id>)`; a call is
   `x.Target.InvokeAsync(<method id>, new object[] { args })`. Target app is open
-  (the id can be one of another app, which has AL source).
+  (it can be in another dependency, one that has AL source).
 - **P3 Record variables name table and temporariness.**
   `new NavRecordHandle(scope, <table id>, <temporary: bool>, SecurityFiltering.…)`.
 - **P4 Record operations are runtime calls with AL names.** `ALInsertAsync`,
@@ -45,7 +45,7 @@ The C# is not obfuscated and is regular. The effects are in it.
 - **P5 Other effects are static runtime calls.** `ALDatabase.ALCommit`,
   `NavDialog.ALError` (the most common), `ALMessage`, `ALConfirm`,
   `ALSystemOperatingSystem.ALHyperlink`.
-- **P6 Events.** `[NavEvent(…)]` publishers (Integration 83 %, Internal 16 %, Business 1 %)
+- **P6 Events.** `[NavEvent(…)]` publishers (most Integration, some Internal, few Business)
   and `[NavEventSubscriber(…)]` subscribers.
 - **P7 Control flow is kept** (`if`, loops, `try`/`catch` around `ALMethodScope`, the
   `CStmtHit(n)` statement counters).
@@ -124,7 +124,7 @@ unconditional. Reading P7's control flow for unconditional facts is a later phas
    new unclassified one.
 3. **Synthesizer** (§8.2): declarations from P10 + symbols, bodies from phase 2.
 4. **Hook + measure:** `extract_embedded_source`, cache version, the `transpiled`
-   provenance on anchors; measure DO's claims.
+   provenance on anchors; measure the live workspace's claims.
 5. Later: conditionality from control flow (unconditional facts for the MUST question).
 
 ## 7. Questions for the owner (answered)
@@ -137,7 +137,7 @@ unconditional. Reading P7's control flow for unconditional facts is a later phas
 
 ### 8.1 More facts
 
-- **P10 Per-object metadata.** `bin/<KIND><id>.xml` (in Core: `CodeUnit`,
+- **P10 Per-object metadata.** `bin/<KIND><id>.xml` (`CodeUnit`,
   `MetaTable`, pages, enums, queries, interfaces, permission sets) holds each
   object's declaration: a table's fields (id, name, `Datatype`, length, `FieldClass`, …),
   keys and properties. With `SymbolReference.json` (routine signatures, ids, attributes)
@@ -150,8 +150,8 @@ unconditional. Reading P7's control flow for unconditional facts is a later phas
   an array is `Array`), plus each parameter's subtype hash (object id, or 1) when the
   method can be overloaded (not an event, subscriber or handler) and a parameter is an
   object type. `Combine(a, b) = ((a << 5) + a + (a >> 27)) ^ b` on `i32`.
-  Checked: 14 of 14 probe methods compiled with alc 18.0.43; 98 % of Core's
-  methods. The misses all take a generic (`List of [...]`, `Dictionary`) or
+  Checked: 14 of 14 probe methods compiled with alc 18.0.43; nearly all of the
+  package's methods. The misses all take a generic (`List of [...]`, `Dictionary`) or
   `ModuleInfo` parameter; not yet understood, so such a target stays unresolved.
 
 ### 8.2 Shape

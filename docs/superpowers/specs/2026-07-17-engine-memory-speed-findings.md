@@ -677,7 +677,7 @@ same machine, release-fast:
 | slice-5400, 3 detectors | 236 s / 9.8 GB | **57.9 s / 3.4 GB** |
 | 8020, 3 detectors | **DNF (killed 90 min) / 35.8 GB** | **90.3 s / 6.1 GB** |
 | 8020, full default set | DNF (killed 90 min) / 35.8 GB, died INSIDE the Jacobi block | **still DNF (killed at a 60-min cap) / 45.2 GB — but the bottleneck MOVED** |
-| DO default set (regression) | ~7-11 s | 10.7 s / 1.6 GB (byte-identical output) |
+| DO default set (regression) | baseline | within the earlier range (byte-identical output) |
 
 The 3-detector production case is ~60× faster than its kill point and finishes
 comfortably; the remaining 90 s at 8020 is dominated by the fresh preflight

@@ -14,10 +14,11 @@ with three blockers for W2-0b/W2-1, an invariant table and answers to §9) and F
 (`…-review-fable-r2.md`, "approve", N1–N15 and answers), folded into this revision (§0). Revisions 1
 and 2: `target/tmp/mcp-output-wave2-design.md`, `…-design-r2.md`.
 **Owner choices** where the reviews differ are applied; round one's in §0.R2.2, round two's in §0.2.
-**Measured on:** the CDO baseline (`/home/sshadows/Projects/DO-cdo-baseline/Cloud`, `bc3ccb18`),
-routines `CDO Issue Document::IssueReminder` (IR) and `CDO E-Mail Handler::RunReportID` (RR), with a
-`release-fast` build of the branch (`a2464efc`). Every number is from those runs unless it is marked
-"estimate" or "mock-up". How they were produced: Appendix A.
+**Measured on:** the CDO baseline,
+two large routines, IR and RR, with a `release-fast` build of the branch (`a2464efc`). How the
+measurements were made: Appendix A.
+**Names and numbers in the samples are invented.** The text uses the same invented names: IR is
+`Letter Desk::IssueReceipt`, RR is `Letter Handler::RunRoute`.
 
 Words used in this spec (each is defined again where it is first used):
 - **crossing**: one edge from workspace code into dependency code — a call site, an implicit-trigger
@@ -60,7 +61,7 @@ for this round are marked **R3a–R3j** (§0.2).
 | astra 10 | Invariant corrections; T-W2-23 conflicts with the wire representation | Accepted (R3i). Each row amended as astra's table asks; T-W2-23 has two budgets: `structuredContent` (the client-consumed limit) and total wire size; T-W2-12's source-check parser must handle `dep:Base Application:…` anchors with spaces | §8.3 |
 | astra 11 | The issue's reproduction join and its `alsem diff` impact are wrong | Accepted. The issue text reproduces ownership from internal `origin_operation_ids`; the demonstrated impact is ambiguous digest row identity and unsafe external joins, not `alsem diff` (whose capability key is op, resource kind and resource id) | §10, issue file |
 | astra invariant table | Per-row assessment of T-W2-1..24 | Accepted row by row | §8.3 |
-| astra answers q1–q6 | Budgets 1,000,000 / 480,000 B; narrowed default paths; +1 s warm as a review trigger; `/3` accepted; schema-2 end date at release prep; prove wording | Accepted (R3j, R3e) | §9 |
+| astra answers q1–q6 | Provisional budgets; narrowed default paths; +1 s warm as a review trigger; `/3` accepted; schema-2 end date at release prep; prove wording | Accepted (R3j, R3e) | §9 |
 | Fable N1 | Event-dispatch edges carry no id in `LiteralReach` | Accepted (R3b). `event_id` is carried on event-dispatch adjacency (W2-0a, done) | §3.4.3, §11 |
 | Fable N2 | One product BFS and a suffix cache do not compose | Accepted (R3b). Prefix phase = today's root tree; suffix tree cached per `(target, bindings)`; cap per suffix tree; fallback per crossing | §3.4.3 |
 | Fable N3 | An `ev:` crossing is one per event, not per publish site | Accepted (R3b). `sites` is plural; an event crossing with several dependency subscribers is multi-target | §3.3 |
@@ -75,7 +76,7 @@ for this round are marked **R3a–R3j** (§0.2).
 | Fable N12 | Which path a digest group row carries | Accepted. One representative terminal witness per may-persist group row; the prefix lives once on the crossing | §4.4.2 |
 | Fable N13 | Dangling "§3.9" references | Fixed (they pointed at §4.4.2 and §3.8 rule 6) | §0.R2.1, §4.2 |
 | Fable N14 | The factId fix's home | Accepted. `build_canonical_key` falls back to the first origin operation id when a non-group row has no terminal id; put in the issue | §10, issue file |
-| Fable N15 | CDO facts verified; add the `CDO Log Attachment` case | Accepted (T-W2-16 CDO case) | T-W2-16 |
+| Fable N15 | CDO facts verified; add the `Letter Log Enclosure` case | Accepted (T-W2-16 CDO case) | T-W2-16 |
 | Fable answers q1–q6 | Budgets; per-group-row witness; +1.5 s; schema-2 end rule; prove wording | Owner took the budgets, the per-group-row witness, astra's review trigger (+1 s), the combined end-date rule (R3j) and astra's prove wording (R3e) | §9 |
 
 ### 0.2 Owner choices applied (round two)
@@ -121,7 +122,7 @@ gives the evidence. Owner choices are marked **O1–O4** and **OS** (size) in §
 | A3 | COMMIT groups have no `group_ops`; a prefix to an entry point is no evidence for every table listed; path and anchor chosen apart | Accepted. Read-side terminal-fact index (every direct fact, resource-less ones included); witness bundle with terminal; explicit `unavailable` outcomes; path and anchor from one witness. The per-table promise for tables beyond an entry point is narrowed and put to the owner | §3.4, §9 q2 |
 | A4 | The default drops assumptions, non-call limits and scoped guarantees; "no" reads like a proof | Accepted (O3). Always-visible `coverage:` + `assumptions:` + `limits:` lines; typed limitations; "no observed COMMIT" unless completeness holds; non-trivial `scopedGuarantees` kept | §3.7, §4.4.2 |
 | A5 | `payload.routines` keyed by display; `path` shape vs T-W2-8; `pathCount`; producer truncation hidden; hop line without file; table ids dropped | Accepted. Keys are hashed stable ids; `paths: [{hops, terminal}]` for every cap; `pathsProducerTruncated` and `pathsOmitted` kept apart; a hop's line is in its calling routine's file, named in the routine table; table resources keep `{id, display}` | §4.4.2 |
-| A6 | Count units; representatives are not an inventory; one COMMIT group ≠ one site; ownership vs execution; unions; event units; LockTable; "RecordRef" overclaims; fields vs original op kinds | Accepted. Units and dedup keys defined (§3.6); operations counted from the terminal-fact index, not from `origin_operation_ids`; "commit-bearing entry points"; owner vs where axes; unions; LockTable its own class; "table not resolved"; fields by original op kind with ModifyAll/Rename/Validate fixtures. Measured: r1's count of events beyond was in the wrong unit (the union is 17 % higher) | §3.6, §4.5 |
+| A6 | Count units; representatives are not an inventory; one COMMIT group ≠ one site; ownership vs execution; unions; event units; LockTable; "RecordRef" overclaims; fields vs original op kinds | Accepted. Units and dedup keys defined (§3.6); operations counted from the terminal-fact index, not from `origin_operation_ids`; "commit-bearing entry points"; owner vs where axes; unions; LockTable its own class; "table not resolved"; fields by original op kind with ModifyAll/Rename/Validate fixtures. Measured: r1's count of events beyond was in the wrong unit (the union is higher) | §3.6, §4.5 |
 | A7 | Touches folding must change the computation; temporary touches matter (schema, triggers); `firstHop` must be a real association | Accepted (O4). Branch before witness expansion; membership probes; per-caller aggregation; "any record touch" vs persistent / possibly persistent; `firstHop` checked by summary membership or `null` with a reason | §4.5, §4.6 |
 | A8 | Owner recovery needs a shared index with fallbacks; "unavailable" is not "dependency" | Accepted. One operation index (internal op id → owner routine, anchor, original kind) with `missing` / `ambiguous` outcomes; workspace vs dependency by the owner's app; recovered location shown | §3.5 |
 | A9 | `--detail = old schema` traps; prove reuses `effect_to_value`; flag precedence | Accepted. `--schema 2` (frozen renderer) and `--detail` = unfolded 3.x; prove's serializer separate from the digest-v3 projection; precedence table | §4.4, §5 |
@@ -187,7 +188,7 @@ gives the evidence. Owner choices are marked **O1–O4** and **OS** (size) in §
   persistent; never dropped.
 - **OS (size):** accept ~300–320 KB pretty with a ratcheted per-fixture budget and an opt-in
   `--compact`. **Measured since: not reachable together with O2 and the identity fields both reviews
-  require** — IR is 469 KB pretty with no event names and 981 KB with every name (§4.4.3). This needs
+  require** — IR is over it even with no event names, and far over it with every name (§4.4.3). This needs
   a new owner number (§9 q1). The design keeps the ratchet mechanism and proposes the numbers.
 - Both reviews agree, adopted: crossing records; G1 as its own prerequisite commit; terminal-fact
   index; explicit unavailable outcomes; stable-id keys; `paths: [{hops, terminal}]`; table ids kept;
@@ -201,68 +202,52 @@ gives the evidence. Owner choices are marked **O1–O4** and **OS** (size) in §
 
 Facts r1 did not have or had wrong. Each is from the runs in Appendix A.
 
-1. **Sizes after wave 1.** Digest JSON IR 7,339,040 B (r1: 5.6 MB on master), RR 4,952,155 B (r1:
-   3.2 MB): 1d lists every resource. Explain human IR 80,769 B / 558 lines (unchanged), RR 194,357 B;
-   explain JSON IR 310,692 B, RR 760,024 B; digest human IR 95,870 B, RR 74,945 B; query effects
-   JSON IR 670,121 B, human 126,430 B; touches IR vs `CDO File` (down only) JSON 193,498 B.
-2. **Groups are crossings, and some crossings have several targets.** IR: 61 % of the effects are own
-   rows, 39 % group rows, and there are 1.2 crossings per distinct entry-point display. Some entry
-   points are entered at two sites (`CSC Core::IsAppActiveOrAskToActivate`, `Reporting Triggers::GetPrinterName`,
-   `CTS-CDN Network Doc. Mgt.::CreateEDocumentLog`, `::SendNetworkDocument`,
-   `Document Attachment::ExportToStream`). One crossing has three targets: a `Page.Run` in
-   the send-mail codeunit enters `Page Email Account Wizard::OnInit, ::OnOpenPage,
-   ::OnQueryClosePage` (the joined display comes from `digest.rs:382-394 boundary_displays`). The two
-   sites of `CSC Core::IsAppActiveOrAskToActivate` write different table sets (the smaller is a
-   subset). RR: about the same, with the same three-target crossing.
-3. **Write classes on the pinned baseline workspace.** IR (own rows, distinct tables): 16 % known persistent, 60 % temp state
-   unknown (nearly all of them the no-path rows, whose L4 join is empty), 24 % temporary, **none
-   caller-dependent**. The fixture has one caller-dependent write (`Out Doc` `Modify` on IssueDoc's
-   `var` parameter). IR may-persist tables, union over own rows and non-temporary groups: 97 %
-   owned by dependencies, 3 % by the workspace, plus a few writes whose table is not resolved. Temporary-only
-   tables (never in a may-persist row): 8 % in workspace code, the rest only beyond entry points. RR:
-   about the same.
-4. **Events, in one unit (distinct event id).** IR raises 1 % of its distinct events in workspace
-   code, 99 % only beyond entry points (r1 printed a wrong unit: one group alone lists 93 % of all).
-   Events barely repeat across crossings (memberships x1.001). RR: about the same.
-5. **The no-path rows (B6).** IR: 53 % INSERT, 42 % MODIFY, 5 % DELETE; 82 % of class "temp state
-   unknown" (on Base Application, System Application and delivery-network app tables) and
-   18 % temporary. 70 % of those tables are also written beyond an entry point. RR: a third as many rows.
-   **The rows share 5 `factId`s** (one per effect type and temp class): a fact id hashes the
+1. **Sizes after wave 1.** The digest JSON of both routines is by far the largest output, and larger
+   than r1 saw on master: 1d lists every resource. Most of the others are also too large to read in
+   a conversation.
+2. **Groups are crossings, and some crossings have several targets.** An entry point can be entered
+   at two sites, and the two sites of one entry point can write different table sets. One crossing
+   can have three targets: a `Page.Run` enters `Page Mailbox Wizard::OnInit, ::OnOpenPage,
+   ::OnQueryClosePage` (the joined display comes from `digest.rs:382-394 boundary_displays`).
+3. **Write classes.** Writes with temp state unknown can be the no-path rows, whose L4 join is
+   empty. The fixture covers the caller-dependent class: it has one
+   caller-dependent write (`Out Doc` `Modify` on IssueDoc's `var` parameter). Most may-persist
+   tables are owned by dependencies, and for a few writes the table is not resolved. Most
+   temporary-only tables (never in a may-persist row) are only beyond entry points.
+4. **Events, in one unit (distinct event id).** Nearly all distinct events are raised only beyond
+   entry points (r1 printed a wrong unit). Events barely repeat across crossings.
+5. **The no-path rows (B6).** Most are of class "temp state unknown" on dependency tables, the rest
+   temporary. Most of those tables are also written beyond an entry point.
+   **The rows share a few `factId`s** (one per effect type and temp class): a fact id hashes the
    terminal anchor, which these rows lack. So `factId` is not a unique row key, which breaks r1's
    T-W2-6 and makes digest row identity ambiguous for external joins (§10; revision 3: not an
    `alsem diff` problem, whose key is not `factId`). Their operation ids are on the
    `temp-state-incoherent` (`no-l4-row`) diagnostics; their owner routines are nearly all
    distinct, none of them in query's one-routine-deep store.
-6. **Scoped guarantees.** IR: many, all trivial (`scope: owning-routine`, `interveningBoundary: none`,
+6. **Scoped guarantees.** IR: all trivial (`scope: owning-routine`, `interveningBoundary: none`,
    `validForRefutation: false`); the fixture has 1 non-trivial of 14 (`WRITE_PENDING_AT_EXTERNAL_IO`,
    `scope: root`, `interveningBoundary: unknown`). So "fold the trivial ones" loses nothing on CDO
    and keeps the fixture's one.
-7. **Paths.** IR: 52 % of the rows carry 3 paths, 56 % have `viaPathsTruncated: true` (the producer cut some).
-8. **Gaps.** IR: of the unresolved call sites 6 % are in workspace code, 92 % in
-   dependency code (95 % of those interface calls), and **2 % have no call-site anchor**.
-   r1's dependency count lumped those in.
+7. **Paths.** Many rows carry 3 paths and have `viaPathsTruncated: true` (the producer cut some).
+8. **Gaps.** Most unresolved call sites are in dependency code, most of those interface calls; some
+   are in workspace code, and **a few have no call-site anchor**. r1's dependency count lumped
+   those in.
 9. **Query (L4) reports operations the cone rules out under literal arguments, inside workspace
-   code.** IR query lists `Modify` on the log attachment table several times (`MoveToFilesystem`,
-   `MoveToAzureBlob`, `DeleteLogAndAttachmentData`); the digest has no `DB_MODIFY` on that table at
-   all. Source: the routes from IR pass `true` for an "on insert" parameter (in the log attachment
-   table and the e-mail log table), and the callee exits on it before the `Modify` and before the
-   call that moves the attachment. So r1's mock-up line
-   "CDO Log Attachment: …, MODIFY <n>", taken from query, was wrong for explain. The cone's literal
-   handling and query's are different substrates; wave 3's fourth agreement leg must allow for it
-   (§7).
-10. **Query buckets, measured.** IR: every operation is `via: inherited`. Shares of the operations:
-    writes that may persist 5 % (90 % known persistent, the rest temp state unknown); locks 1 %
-    (`Reminder/Fin. Charge Entry` is lock-only), some of them on an unresolved table; table not
-    resolved 11 %; reads 40 %; temporary 45 %, on few tables.
-11. **G1, on the branch.** `prove "CDO E-Mail Handler::RunReportID" writes-table:"CDO E-Mail Log"`:
-    `yes`; the last evidence row is the group beyond `Codeunit Sales-Calc. Discount::OnRun`, entered in
-    `Table CDO File`; its long `groupPath` runs only through workspace
-    code (`… → CDO Log Management.CreateLogEntries → implicit-trigger → CDO E-Mail Log.OnInsert →
-    MoveEMailToFile → UpdateStoredAtBasedOnFilePath`). Its hops print `Object.Routine` (dot), not
-    1d's qualified `Codeunit X::Y`.
-12. **Where the COMMIT is.** IR has none of its own; its COMMIT is the group beyond
-    `Codeunit Reminder-Issue::OnRun`. RR has an own COMMIT (in `Codeunit CDO E-Mail Template Management`,
-    guarded by IsHandled) and no group COMMIT.
+   code.** Query can list `Modify` on a table where the digest has no `DB_MODIFY` at all: when every
+   route from the root passes a literal that makes the callee exit before the `Modify`. So r1's
+   mock-up line "Letter Log Enclosure: …, MODIFY <n>", taken from query, was wrong for explain. The
+   cone's literal handling and query's are different substrates; wave 3's fourth agreement leg must
+   allow for it (§7).
+10. **Query buckets, measured.** IR: every operation is `via: inherited`. Most operations are reads
+    or on temporary records; writes that may persist, locks and operations on a table not resolved
+    are the smaller buckets. A table can be lock-only, and a lock can be on an unresolved table.
+11. **G1, on the branch.** `prove "Letter Handler::RunRoute" writes-table:"Letter Log"`:
+    `yes`; the last evidence row is the group beyond `Codeunit Parcel-Calc. Rebate::OnRun`; its long
+    `groupPath` runs only through workspace code (`… → Letter Log Mgt.AddEntries →
+    implicit-trigger → Letter Log.OnInsert → MoveLetterToBox → SetBoxFromPath`). Its hops print
+    `Object.Routine` (dot), not 1d's qualified `Codeunit X::Y`.
+12. **Where the COMMIT is.** Both cases occur: IR's only COMMIT is in a group beyond an entry point
+    (`Codeunit Receipt-Issue::OnRun` in the samples), RR's is an own one.
 13. **Digest v3 sizes** (rules of §4.4 applied by script to the real 2.1.0 documents): §4.4.3.
 
 ---
@@ -302,8 +287,7 @@ Consequences, each a change from today:
   (`explain.rs:40-43`). It must declare the L4 db-effect store for the temp-state join and run the
   literal-reach pass (declared-needs rules: the view plan states both). Cost to measure in W2-1
   before landing: cold `alsem explain` time and RSS on CDO for IR and RR, before/after, and the
-  per-root cost of the pass (0.94 s for one CDO root today, prove's measurement at
-  `digest_cli.rs:1443`). On the resident engine the L4 store already exists after any query. If the
+  per-root cost of the pass (prove's measurement at `digest_cli.rs:1443`). On the resident engine the L4 store already exists after any query. If the
   cost per root is above 1 s the owner decides (§9 q3); the design does not offer a cheaper
   explain that disagrees with prove.
   **Revision 3 (R3h, Fable N9, astra 9):** measure the split before W2-1 lands —
@@ -492,7 +476,7 @@ Fixture: the mixed workspace/dependency dispatch sharing one site id (W2-0a), an
   sites lists each site, and its table set is the union over its crossings (each site keeps its own
   set under `--detail`);
 - a crossing with **several** targets is shown as itself, unattributed:
-  `Page.Run at <site> enters Page Email Account Wizard::OnInit, ::OnOpenPage, ::OnQueryClosePage`.
+  `Page.Run at <site> enters Page Mailbox Wizard::OnInit, ::OnOpenPage, ::OnQueryClosePage`.
   Splitting its resources per target needs per-target attribution, which the cone does not keep;
   the design does not invent it.
 - an event-dispatch crossing names the subscriber as the entry point and says `(event subscriber)`;
@@ -600,8 +584,7 @@ The fix (revision 3: two phases, Fable N2; typed membership, astra 2; event ids,
    holding another root's prefix). A witness is prefix + suffix; the shortest total wins, ties by
    prefix visit order. This is r1's restart at the entry point **with** bindings, which is sound:
    the suffix depends on nothing but `(target, bindings)`. For object-run, trigger and event
-   crossings the bindings are always default, so there is one suffix tree per target per read (IR:
-   at most 31). The terminal is the first suffix state whose routine owns a live terminal record
+   crossings the bindings are always default, so there is one suffix tree per target per read. The terminal is the first suffix state whose routine owns a live terminal record
    of the resource in the row's class (`!dead_at(owner, op, b)` and the root-frame class join of
    §3.4.1); for a resource-less COMMIT witness, a live state owning a direct COMMIT record.
    Edge identity is kept: `GroupPaths.kind` is keyed by `(from, to)` today (`group_path.rs:79`),
@@ -646,8 +629,8 @@ The fix (revision 3: two phases, Fable N2; typed membership, astra 2; event ids,
      table with the temporary route **shorter**, and one parameterized writer called with a
      temporary and with a persistent argument (astra 3); the physical row's witness must end at the
      persistent operation.
-6. **CDO before/after** in the commit message: RR / `CDO E-Mail Log` evidence 3 (today: 10 hops, all
-   workspace) and IR / `Issued Reminder Header`.
+6. **CDO before/after** in the commit message: RR / `Letter Log`, the last evidence row (today: all
+   hops in the workspace) and IR / `Issued Receipt Header`.
 
 ### 3.5 The operation index (owner, anchor, original kind)
 
@@ -767,7 +750,7 @@ a state in which prove answers `unknown`. Prove's JSON is unchanged here.
    never `(no anchor)`.
 6. **Routine names:** qualified `<Type> <Object>::<Routine>`; in a path the object prints only when
    it changes. Two hops with one display but different stable ids print their signatures
-   (`CreateAndSendMail(Rec)` / `CreateAndSendMail(Rec, Bool)`).
+   (`WriteAndSend(Rec)` / `WriteAndSend(Rec, Bool)`).
 7. **Paths:** `path: <root> → <hop> → …`; tags `[run]`, `[event]`, `[trigger]`, `[interface]`; the
    rules of §3.4. `--max-paths N` prints up to N.
 8. **Duplicates:** the rollup has no two records with one key (section, class, table or crossing,
@@ -816,8 +799,8 @@ Rules for the implementer:
 - **2d, fields (A6, B4):** by original op kind. `Insert`, `Modify`: the fields the owning routine
   assigns on that table, a routine-level fact (`ix.row_fields` unions field writes per routine and
   table — other record variables, later assignments, Validate and ModifyAll included), so the
-  wording is exactly that (revision 3, astra 8): `fields CreateLogEntries assigns on this table (not
-  operation-specific): E-Mail, Table No.`; when several owners write the table, one clause per
+  wording is exactly that (revision 3, astra 8): `fields AddEntries assigns on this table (not
+  operation-specific): Addressee, Sheet No.`; when several owners write the table, one clause per
   owner. `ModifyAll` and `Validate`: the operation's own field argument (a per-op
   fact): `validates: Status (in X::Y)`. `Rename`: `renames (primary key)`. `Delete`, `DeleteAll`,
   `LockTable`: nothing. A fact with no op row prints no fields.
@@ -828,91 +811,90 @@ Rules for the implementer:
   routine owning one of the table's live operations, then by name; one BFS per crossing over the
   same post-crossing search §3.4.3 caches.
 
-**Mock-up: IR, the new card.** Real names and sites from the branch run on CDO; counts are shown
+**Mock-up: IR, the new card.** Counts are shown
 as `<n>` and a workspace location as `ws:<file>:<line>`. Marked values are not computable before W2 lands: `‹op counts›` (from the terminal-fact
 index), `‹path›` (the COMMIT's
-terminal witness, from §3.4), `‹order›` (nearest-first table order, hand-picked from the source).
-The workspace-code paths are today's shortest witnesses.
+terminal witness, from §3.4), `‹order›` (nearest-first table order).
 
 ```text
-Codeunit CDO Issue Document::IssueReminder  ws:<file>:<line>
+Codeunit Letter Desk::IssueReceipt  ws:<file>:<line>
   summary: may write <n> tables (<n> owned by this app, <n> by dependencies) and <n> writes on a table not resolved; caller-dependent: none; commits: may (<n> commit-bearing entry point); events: <n> (<n> raised in workspace code); UI at <n> places; HTTP <n>; file <n>; background tasks <n>; isolated storage <n>; telemetry <n>; errors <n>; callers: none, reached from <n> page action; tests: none; gaps: <n> in workspace code, <n> in dependency code, <n> not placed
   coverage: partial — <n> interface calls open world, <n> object runs not resolved
   assumptions: loaded program; unloaded implementations/subscribers are not enumerated
   limits: no-path-kept <n> operations on <n> tables (owners named below)
   scope: dependency code followed through every resolved call, with literal arguments, grouped per entry point (<n> entry points at <n> sites); temporary records are not writes; no lock facts (alsem query effects lists locks); counts are distinct tables unless a line says operations; lines count from one; --detail lists everything
   rules: none of its own; inherited: none
-  callers: none; reached from <n> page action: "Issue and send/print" (IssueSendPrintAction) on Page CDO Reminder Actions at ws:<file>:<line>
+  callers: none; reached from <n> page action: "Issue Receipt" (IssueReceiptAction) on Page Letter Desk Actions at ws:<file>:<line>
   commits: may — none in workspace code; <n> commit-bearing entry point:
-    Codeunit Reminder-Issue::OnRun, entered at ws:<file>:<line>
-      path: IssueReminder → [run] Reminder-Issue::OnRun → ‹path› (terminal: the Commit's own anchor in dep:Base Application:…)
+    Codeunit Receipt-Issue::OnRun, entered at ws:<file>:<line>
+      path: IssueReceipt → [run] Receipt-Issue::OnRun → ‹path› (terminal: the Commit's own anchor in dep:Base Application:…)
   writes in workspace code (<n> tables and writes on a table not resolved, ‹op counts› operations):
-    CDO E-Mail Log: Insert <n>, Modify <n> — Modify with temp state unknown
+    Letter Log: Insert <n>, Modify <n> — Modify with temp state unknown
       at ws:<file>:<line>
-      path: IssueReminder → CDO E-Mail Handler::DocHandle → RunReport → RunReportID → CDO Document Template Line::SendElectronicDocument → CDO E-Mail Template Management::CreateAndSendMail → CreateAndSendMail(…) → CDO Log Management::CreateSkipLogEntries → CreateLogEntries
-      fields CreateLogEntries assigns: Insert E-Mail, Table No.
-    CDO Log Attachment: DeleteAll <n>, Insert <n> — known persistent
+      path: IssueReceipt → Letter Handler::HandleLetter → RunRoute → Letter Layout Mgt.::WriteAndSend → WriteAndSend(…) → Letter Log Mgt.::AddEntries
+      fields AddEntries assigns: Insert Addressee, Sheet No.
+    Letter Log Enclosure: DeleteAll <n>, Insert <n> — known persistent
       at ws:<file>:<line>
-      path: IssueReminder → CDO E-Mail Handler::DocHandle → RunReport → RunReportID → CDO Document Template Line::SendElectronicDocument → CDO E-Mail Template Management::CreateAndSendMail → CreateAndSendMail(…) → CDO Log Management::CreateSkipLogEntries → CreateLogEntries
-      fields MoveFilesToLogAttachment assigns: Insert Attachment, Entry No., File Name, Log Entry No.
-    CDO File: Insert <n>, Modify <n> — temp state unknown (also temporary records in workspace code; section below)
+      path: IssueReceipt → Letter Handler::HandleLetter → RunRoute → Letter Layout Mgt.::WriteAndSend → WriteAndSend(…) → Letter Log Mgt.::AddEntries
+      fields AddEnclosures assigns: Insert Entry No., Weight
+    Letter Sheet: Insert <n>, Modify <n> — temp state unknown (also temporary records in workspace code; section below)
       at ws:<file>:<line>
-      path: IssueReminder → CDO E-Mail Handler::DocHandle → RunReport → RunReportID → CDO Document Template Line::SendElectronicDocument → CDO E-Mail Template Management::CreateDocuments → CreateDocumentsForRecord → CDO Electronic Document Mgt.::SendElectronicDocument → CDO Legacy eDoc Dispatcher::GetFile
-      fields GetFile assigns: Insert Entry No.; fields … assign: Modify File Blob, File Blob Password Protected
-    CDO Template Recipient Setup: Insert <n> — known persistent
+      path: IssueReceipt → Letter Handler::HandleLetter → RunRoute → Courier Mgt.::SendByCourier → Old Courier Dispatcher::GetSheet
+      fields GetSheet assigns: Insert Entry No.; fields … assign: Modify Ink Color, Paper Size
+    Letter Addressee Setup: Insert <n> — known persistent
       at ws:<file>:<line>
-      path: IssueReminder → CDO E-Mail Handler::DocHandle → RunReport → RunReportID → ValidateCombineGroupRecipients → GetResolvedRecipientKey → ResolveRecipients → CDO E-Mail Template Header::GetRecipients → CDO Recipient Mgt.::MoveRecipientFromHeaderToTable
-      fields MoveRecipientFromHeaderToTable assigns: Insert E-Mail Address Field, E-Mail Recipients Field, E-Mail Template Code, Priority
-    … <n> more tables in the same form (CDO Azure Application Setup, CDO Document Template Line, …, Incoming Document Attachment (Base Application table))
+      path: IssueReceipt → Letter Handler::HandleLetter → FindAddressees → Addressee Mgt.::CopyAddresseeToTable
+      fields CopyAddresseeToTable assigns: Insert Addressee, Street
+    … <n> more tables in the same form (Letter Box Setup, Letter Layout Line, …, Incoming Parcel Note (Base Application table))
     table not resolved (determined at run time or not resolved): Insert <n>, Modify <n> — at ws:<file>:<line>
   writes beyond dependency entry points (<n> tables through <n> entry points at <n> sites; names nearest first ‹order›):
-    Codeunit Sales-Calc. Discount::OnRun at ws:<file>:<line> — <n> tables (Insert on <n>, Modify on <n>, Delete on <n>): Sales Header, Sales Line, … +<n> tables; also file, background task, isolated storage, telemetry, UI_HYPERLINK, UI_PROGRESS; <n> events
-      prefix: IssueReminder → CDO E-Mail Handler::DocHandle → … → CDO File::‹routine at that site›
-      e.g. path: … → [run] Sales-Calc. Discount::OnRun → ‹nearest writer› (Sales Header)
-    Codeunit Reminder-Issue::OnRun at ws:<file>:<line> — <n> tables (Insert on <n>, Modify on <n>, Delete on <n>): Reminder Header, Reminder Line, Reminder Comment Line, Issued Reminder Header, Issued Reminder Line, Reminder/Fin. Charge Entry, Reminder Action Log, Cust. Ledger Entry, Detailed Cust. Ledg. Entry, Gen. Journal Line, VAT Entry, No. Series Line, … +<n> tables; also COMMIT, errors; <n> events
-      e.g. path: IssueReminder → [run] Reminder-Issue::OnRun → ‹nearest writer› (Reminder Header)
-    Codeunit CTS-CDN Network Doc. Mgt.::CreateEDocument at ws:<file>:<line> — <n> tables (Insert on <n>, Delete on <n>, Modify on <n>): …; <n> events
-    Codeunit <a dependency codeunit>::IsAppActiveOrAskToActivate at 2 sites (ws:<file>:<line>: <n> tables; ws:<file>:<line>: <n> of them) — <n> tables (Delete on <n>, Insert on <n>, Modify on <n>): <a dependency table>, …; also HTTP, telemetry, UI_CONFIRM, UI_MESSAGE, UI_WINDOW_OPEN; <n> events
-    Table Incoming Document Attachment::OnInsert (trigger) at ws:<file>:<line> — <n> tables (Delete on <n>, Modify on <n>): …; <n> events
+    Codeunit Parcel-Calc. Rebate::OnRun at ws:<file>:<line> — <n> tables (Insert on <n>, Modify on <n>, Delete on <n>): Parcel Header, Parcel Line, … +<n> tables; also file, background task, isolated storage, telemetry, UI_HYPERLINK, UI_PROGRESS; <n> events
+      prefix: IssueReceipt → Letter Handler::HandleLetter → … → Letter Sheet::‹routine at that site›
+      e.g. path: … → [run] Parcel-Calc. Rebate::OnRun → ‹nearest writer› (Parcel Header)
+    Codeunit Receipt-Issue::OnRun at ws:<file>:<line> — <n> tables (Insert on <n>, Modify on <n>, Delete on <n>): Receipt Draft Header, Receipt Draft Line, Issued Receipt Header, Issued Receipt Line, Receipt Rate Entry, Stamp Entry, … +<n> tables; also COMMIT, errors; <n> events
+      e.g. path: IssueReceipt → [run] Receipt-Issue::OnRun → ‹nearest writer› (Receipt Draft Header)
+    Codeunit Courier Network Mgt.::CreateWaybill at ws:<file>:<line> — <n> tables (Insert on <n>, Delete on <n>, Modify on <n>): …; <n> events
+    Codeunit License Core::CheckOrAskToActivate at 2 sites (ws:<file>:<line>: <n> tables; ws:<file>:<line>: <n> of them) — <n> tables (Delete on <n>, Insert on <n>, Modify on <n>): License Entry, …; also HTTP, telemetry, UI_CONFIRM, UI_MESSAGE, UI_WINDOW_OPEN; <n> events
+    Table Incoming Parcel Note::OnInsert (trigger) at ws:<file>:<line> — <n> tables (Delete on <n>, Modify on <n>): …; <n> events
     … <n> more entry points with <n> tables each, one line each (as above)
-    <n> entry points at <n> sites write only temporary records or raise only events, among them the three-target crossing Page.Run at ws:<file>:<line> → Page Email Account Wizard::OnInit, ::OnOpenPage, ::OnQueryClosePage (--detail lists them)
-  writes with no path kept (<n> tables, <n> operations; the witness walk found no path from IssueReminder — tracked in the no-path issue):
-    in Base Application code (<n> tables): Activity Log, Attachment, Data Exch., Deferral Posting Buffer, IC Outbox Transaction, IC Partner, Interaction Log Entry, Job Planning Line Archive, Job Queue Entry, Job Task Archive, My Notifications, Notification Entry, … +<n> tables
-    in System Application code (<n> tables): Email Outbox, Email Rate Limit, Feature Data Update Status, Guided Experience Item, Sent Email
-    in <a dependency>'s code (<n> tables): <its tables by name>, …
-  temporary records (not writes): <n> tables only temporary in workspace code (CDO E-Mail Signature, CDO Temp Blob, CDO Template Line Attachment, CDO Template Variant Entry, Error Message, …) and <n> only beyond entry points
-  events: <n> raised in workspace code, by publisher: CDO E-Mail Template Management <n>, CDO File <n>, CDO Contnia Online PDF Mgt. <n>, CDO Payment Link Handler <n>, CDO E-Mail Handler <n>, CDO Universign eSeal Service <n>, … +<n> publishers; <n> more only beyond entry points
+    <n> entry points at <n> sites write only temporary records or raise only events, among them the three-target crossing Page.Run at ws:<file>:<line> → Page Mailbox Wizard::OnInit, ::OnOpenPage, ::OnQueryClosePage (--detail lists them)
+  writes with no path kept (<n> tables, <n> operations; the witness walk found no path from IssueReceipt — tracked in the no-path issue):
+    in Base Application code (<n> tables): Parcel Archive, Parcel Rate, Stamp Entry, Stamp Exchange, … +<n> tables
+    in System Application code (<n> tables): Mailbox Limit, Mailbox Outbox
+    in Courier Network code (<n> tables): Waybill Line, Waybill Surcharge, …
+  temporary records (not writes): <n> tables only temporary in workspace code (Letter Draft Buffer, Letter Signature Buffer, …) and <n> only beyond entry points
+  events: <n> raised in workspace code, by publisher: Letter Layout Mgt. <n>, Letter Sheet <n>, Letter Handler <n>, Wax Seal Service <n>, … +<n> publishers; <n> more only beyond entry points
   extension points: none (the routine publishes no event itself)
-  UI at <n> places: UI_FILE_DIALOG at ws:<file>:<line> (conditional); UI_CONFIRM, UI_MESSAGE, UI_WINDOW_OPEN beyond Codeunit CSC Core::IsAppActiveOrAskToActivate; UI_HYPERLINK, UI_PROGRESS beyond Codeunit Sales-Calc. Discount::OnRun
-  HTTP <n>: WebClient.Get at ws:<file>:<line>; beyond Codeunit CSC Core::IsAppActiveOrAskToActivate
-  file <n>: TempBlob.CreateOutStream at ws:<file>:<line>; beyond Codeunit Sales-Calc. Discount::OnRun
-  background tasks <n>: beyond Codeunit CSC Core::UploadUsageAsync; beyond Codeunit Sales-Calc. Discount::OnRun
-  isolated storage <n>: IsolatedStorage.Contains at ws:<file>:<line>; beyond Codeunit Sales-Calc. Discount::OnRun
-  telemetry <n>: beyond Codeunit CSC Core::IsAppActiveOrAskToActivate; beyond Codeunit Sales-Calc. Discount::OnRun
-  errors <n> place: ERROR_THROW, ERROR_IMPLICIT, UI_ERROR beyond Codeunit Reminder-Issue::OnRun (the routine's own checks are under rules)
+  UI at <n> places: UI_FILE_DIALOG at ws:<file>:<line> (conditional); UI_CONFIRM, UI_MESSAGE, UI_WINDOW_OPEN beyond Codeunit License Core::CheckOrAskToActivate; UI_HYPERLINK, UI_PROGRESS beyond Codeunit Parcel-Calc. Rebate::OnRun
+  HTTP <n>: WebClient.Get at ws:<file>:<line>; beyond Codeunit License Core::CheckOrAskToActivate
+  file <n>: TempBlob.CreateOutStream at ws:<file>:<line>; beyond Codeunit Parcel-Calc. Rebate::OnRun
+  background tasks <n>: beyond Codeunit License Core::RenewInBackground; beyond Codeunit Parcel-Calc. Rebate::OnRun
+  isolated storage <n>: IsolatedStorage.Contains at ws:<file>:<line>; beyond Codeunit Parcel-Calc. Rebate::OnRun
+  telemetry <n>: beyond Codeunit License Core::CheckOrAskToActivate; beyond Codeunit Parcel-Calc. Rebate::OnRun
+  errors <n> place: ERROR_THROW, ERROR_IMPLICIT, UI_ERROR beyond Codeunit Receipt-Issue::OnRun (the routine's own checks are under rules)
   tests: none reach it
   gaps in workspace code (<n> calls the engine cannot follow): … (the lines of r1's mock-up, unchanged)
-  gaps in dependency code: <n> (<n> interface, <n> dynamic); not placed: <n> (owners named with --detail); top callees: CurrLineWithPrice.SetLine ×<n>, Codeunit.Run(<dynamic>) ×<n>, CurrLineWithPrice.GetTableNo ×<n>, CurrLineWithPrice.GetLine ×<n>, PriceCalculation.ApplyPrice ×<n>
+  gaps in dependency code: <n> (<n> interface, <n> dynamic); not placed: <n> (owners named with --detail); top callees: ParcelRate.SetParcel ×<n>, Codeunit.Run(<dynamic>) ×<n>, ParcelRate.GetZone ×<n>, RateCalculation.ApplyRate ×<n>
   next: alsem prove <routine> writes-table:<table> for one table with its witness; may-commit for the commit; alsem query effects for every operation one routine deep
 ```
 
-About 75 lines and 16 KB in full (estimate from the mock-up; before 558 lines, 80,769 B). The
+In full it is a small part of today's card (estimate from the mock-up). The
 section "literal arguments rule out" is absent: on CDO the pass is not run for explain today, so
 the count is not known yet (W2-1 measures it).
 
-**RR, header and callers** (real data):
+**RR, header and callers:**
 
 ```text
-Codeunit CDO E-Mail Handler::RunReportID  ws:<file>:<line>
+Codeunit Letter Handler::RunRoute  ws:<file>:<line>
   summary: may write <n> tables (<n> owned by this app, <n> by dependencies) and <n> writes on a table not resolved; caller-dependent: none; commits: may (<n> site); events: <n> (<n> raised in workspace code); …; callers: <n>, reached from <n> page actions on <n> pages; tests: none; gaps: <n> in workspace code, <n> in dependency code, <n> not placed
   …
-  callers: 2 — Codeunit CDO E-Mail Handler::RunReport, ::RunReportSelection
-    caller rule (applied by ::RunReport; skipped by ::RunReportSelection): rejects when not <parameter>.IsRecord: "<error text>"  [Error ws:<file>:<line>]
-    reached from <n> page actions on <n> pages and page extensions, all through ::RunReport; by caption: Open Email <n>, Print PDF <n>, Save PDF <n>, Queue Email <n>, Send/Print <n>, Send eDocument <n>, Print/Email <n>, Post and send/print <n>, … +<n> captions
-    most actions: Page CDO Sales Invoice Actions <n>, Page CDO Sales Order Actions <n>, PageExtension CDOSalesOrderExt <n>, PageExtension CDOSalesOrderListExt <n>, PageExtension CDOSalesInvoiceExt <n>, PageExtension CDOSalesInvoiceListExt <n>, … +<n> page objects (--detail lists every action)
-  commits: may — 1 site
+  callers: <n> — Codeunit Letter Handler::StartRoute, ::PickRoute
+    caller rule (applied by ::StartRoute; skipped by ::PickRoute): rejects when <condition>: "<error text>"  [Error ws:<file>:<line>]
+    reached from <n> page actions on <n> pages and page extensions, all through ::StartRoute; by caption: Open Letter <n>, Seal Letter <n>, Post Letter <n>, … +<n> captions
+    most actions: Page Letter Desk Actions <n>, Page Parcel Desk Actions <n>, PageExtension LetterParcelExt <n>, … +<n> page objects (--detail lists every action)
+  commits: may — <n> site
     COMMIT at ws:<file>:<line> (guarded by IsHandled)
-      path: RunReportID → CDO Document Template Line::Print → CDO E-Mail Template Management::PrintDoc → PrintDocuments → PrintDocuments(…)
+      path: RunRoute → Letter Layout Mgt.::FoldLetters → FoldLetters(…)
 ```
 
 ### 4.2 explain, JSON (`al-sem.explain/3`)
@@ -932,20 +914,20 @@ Major bump from the branch's `/2`: group rows change shape and lists fold. **No 
     "rules": { /* unchanged */ },
     "effects": {
       "writes": [
-        { "op": "DB_INSERT", "opKinds": {"Insert": <n>}, "table": "CDO E-Mail Log", "tableId": "f4b69b55-…/table/6175273",
+        { "op": "DB_INSERT", "opKinds": {"Insert": <n>}, "table": "Letter Log", "tableId": "11111111-…/table/50101",
           "class": "physical", "classReason": "known-persistent", "tempState": "known(false)",
-          "fields": {"CreateLogEntries": ["E-Mail", "Table No."]},
-          "via": ["CDO E-Mail Handler::DocHandle", "…"], "anchor": { /* the same witness's terminal */ },
-          "paths": [{"hops": [/* §4.4.2 hop */], "terminal": {"operationId": "…", "file": "ws:…", "line": 392}}] },
-        { "op": "DB_INSERT", "crossing": "c:3f1a…", "class": "physical", "classReason": "not-joined",
-          "resourceCount": <n>, "resources": [{"id": "<app id>/table/<id>", "display": "Issued Reminder Header"}, "…"],
+          "fields": {"AddEntries": ["Addressee", "Sheet No."]},
+          "via": ["Letter Handler::HandleLetter", "…"], "anchor": { /* the same witness's terminal */ },
+          "paths": [{"hops": [/* §4.4.2 hop */], "terminal": {"operationId": "…", "file": "ws:…", "line": 1}}] },
+        { "op": "DB_INSERT", "crossing": "c:1b2c…", "class": "physical", "classReason": "not-joined",
+          "resourceCount": <n>, "resources": [{"id": "<app id>/table/<id>", "display": "Issued Receipt Header"}, "…"],
           "anchor": { /* the crossing's site */ } },
-        { "op": "DB_MODIFY", "table": "Activity Log", "tableId": "…", "class": "physical", "classReason": "not-joined",
+        { "op": "DB_MODIFY", "table": "Stamp Entry", "tableId": "…", "class": "physical", "classReason": "not-joined",
           "noPathKept": true, "owner": {"display": "Codeunit … ::…", "stableId": "…", "outcome": "found", "anchor": {…}} }
       ],
-      "crossings": [ {"key": "c:3f1a…", "id": "cs:…", "kind": "objectRun", "targets": ["Codeunit Reminder-Issue::OnRun"],
-                      "targetIds": ["437dbf0e-…:Codeunit:393#…"], "site": {…}, "prefix": {"hops": []}} ],
-      "commitSites": [ {"conditionality": "…", "crossing": "c:3f1a…", "anchor": {…}, "paths": [ … ], "pathOutcome": "found"} ],
+      "crossings": [ {"key": "c:1b2c…", "id": "cs:…", "kind": "objectRun", "targets": ["Codeunit Receipt-Issue::OnRun"],
+                      "targetIds": ["22222222-…:Codeunit:201#…"], "site": {…}, "prefix": {"hops": []}} ],
+      "commitSites": [ {"conditionality": "…", "crossing": "c:1b2c…", "anchor": {…}, "paths": [ … ], "pathOutcome": "found"} ],
       "events": [ /* own raise rows; group rows as {crossing, resourceCount, resourcesListed: false} */ ],
       "ui": [], "http": [], "file": [], "backgroundTasks": [], "isolatedStorage": [], "telemetry": [], "errors": []
     },
@@ -962,7 +944,7 @@ Major bump from the branch's `/2`: group rows change shape and lists fold. **No 
 Group rows lose `table: ""` / `tableId: ""`. Folded by default, back with `--detail`: dependency
 gaps, `reachedFrom[].via`/`tooltip`, **event-group names** (O2: explain folds them;
 `resourcesListed: false` and the count), per-table witnesses beyond crossings. Every row keeps its
-`tempState`. Size: estimate IR ~270 KB, RR ~580 KB; both are files in MCP with the 1e summary.
+`tempState`. Size: a little smaller than today (estimate); both are files in MCP with the 1e summary.
 Readers: the plan's §4.1 (`1ebd5103`, a read-only check of every repo on the owner's account)
 found that the editor extension (al-lsp-for-agents) uses only the call-hierarchy and property
 requests, and no repo uses the `al-call-hierarchy/{explain,…}` engine requests yet. So `/3` has no
@@ -975,8 +957,8 @@ The explain card's effect sections (9–18, 20–21) for each root, rendered by 
 (`render_effect_sections(&RoutineRollup, opts)`), plus the digest's own lines: changed-roots
 diagnostics (unchanged), `coverage:` / `assumptions:` / `limits:`, and `diagnostics:` as counts by
 kind and reason (`evidence-unavailable <n>; temp-state-incoherent <n> (no-l4-row <n>)`; op ids with
-`--detail`). No rules, callers or tests (the `--tests` block stays as today). IR about 70 lines,
-~14 KB (estimate; before 95,870 B).
+`--detail`). No rules, callers or tests (the `--tests` block stays as today). A small part of
+today's size (estimate).
 
 ### 4.4 digest, JSON (schema 3.0.0)
 
@@ -993,34 +975,34 @@ Branch: 2.1.0 (1a → 2.0.0, 1d → 2.1.0). Wave 2 removes fields from the defau
     "lineBase": 1, "changed": {…}, "changedRootsDiagnostics": [], "dependencies": {…},
     "summary": {…},
     "routines": {                                  // every routine a hop or a target names
-      "r:5b0c9e31a2f4": {"stableId": "f4b69b55-…:Codeunit:6175303#9d6f…", "display": "Codeunit CDO E-Mail Handler::DocHandle",
-                         "signature": "DocHandle(var Rec)", "file": "ws:<file>"}
+      "r:1a2b3c4d5e6f": {"stableId": "11111111-…:Codeunit:50103#4e5f…", "display": "Codeunit Letter Handler::HandleLetter",
+                         "signature": "HandleLetter(var Rec)", "file": "ws:<file>"}
     },
     "entries": [{
       "routine": { /* unchanged: anchor and anchors (bc-dev-mcp reads them) */ },
       "coverage": {"status": "partial", "reasons": [ … ], "assumptions": [], "limits": [ … ]},
       "summary": { /* RollupTotals */ },
       "crossings": {
-        "c:3f1a…": {"id": "cs:…", "kind": "objectRun", "targets": ["r:…"],
+        "c:1b2c…": {"id": "cs:…", "kind": "objectRun", "targets": ["r:…"],
                     "site": {"file": "ws:<file>", "line": 1, "column": 8},
                     "prefix": {"hops": [ … ]}}
       },
       "effects": [                                 // EVERY effect row
-        { "factId": "aa70fd66e09a9913", "type": "DB_INSERT", "provenance": "transitive", "confidence": "static",
+        { "factId": "0a1b2c3d4e5f6a7b", "type": "DB_INSERT", "provenance": "transitive", "confidence": "static",
           "conditionality": "unknown", "transactionContext": "unknown", "guarantees": [],
-          "detail": {"resourceDisplay": "Incoming Document Attachment", "resourceId": "437dbf0e-…/table/133", "tempState": "known(false)"},
+          "detail": {"resourceDisplay": "Incoming Parcel Note", "resourceId": "22222222-…/table/202", "tempState": "known(false)"},
           "class": "physical",
           "evidence": {"file": "ws:<file>", "line": 1, "column": 12, "excerpt": "MyRec.Insert", "sourceKind": "source"},
-          "paths": [{"hops": [{"edge": "variable-typed-call", "to": "r:5b0c9e31a2f4", "line": 23}, "…"],
+          "paths": [{"hops": [{"edge": "variable-typed-call", "to": "r:1a2b3c4d5e6f", "line": 23}, "…"],
                      "terminal": {"operationId": "…", "file": "ws:<file>", "line": 1}}],
           "pathsKept": 3, "pathsOmitted": 2, "pathsProducerTruncated": true },
-        { "factId": "44b466b874cd339c", "type": "DB_INSERT", "crossing": "c:3f1a…", "class": "physical",
+        { "factId": "1b2c3d4e5f6a7b8c", "type": "DB_INSERT", "crossing": "c:1b2c…", "class": "physical",
           "provenance": "transitive", "confidence": "static", "conditionality": "unknown", "transactionContext": "unknown",
           "guarantees": ["COMMIT_REACHABLE"], "detail": {"resourceCount": "<n>"},
-          "resources": [{"id": "437dbf0e-…/table/297", "display": "Issued Reminder Header"}, "…"] },
+          "resources": [{"id": "22222222-…/table/203", "display": "Issued Receipt Header"}, "…"] },
         { "factId": "…", "type": "EVENT_PUBLISH", "crossing": "c:77d0…", "detail": {"resourceCount": "<n>"},
-          "eventsByPublisher": [{"publisher": "437dbf0e-…/Codeunit/101", "publisherDisplay": "Codeunit Cust. Entry-Edit",
-                                 "events": ["onafterupdatecustledgerentry", "onbeforesetapplid", "…"]}, "…"] }
+          "eventsByPublisher": [{"publisher": "22222222-…/Codeunit/204", "publisherDisplay": "Codeunit Stamp Entry-Edit",
+                                 "events": ["onafterupdatestampentry", "onbeforesetstampid", "…"]}, "…"] }
       ],
       "scopedGuaranteesFolded": <n>,
       "unresolved": [ /* workspace call sites and not-placed ones (with owner), candidates → candidateCount */ ],
@@ -1043,14 +1025,14 @@ Branch: 2.1.0 (1a → 2.0.0, 1d → 2.1.0). Wave 2 removes fields from the defau
 | hop file provenance (revision 3, astra 5) | a stable id can have several declarations (collided declarations; digest carries plural `routine.anchors`), so `payload.routines[k].file` is the routine's **default** file and a hop carries `file` whenever its call site's source unit differs from that default | same | a hop's line is always locatable |
 | group row path (Fable N12) | one representative terminal witness per may-persist group row (`paths[0]`, labelled `representative: true`); the prefix lives once on the crossing | every per-resource witness | prove and the digest cite the same witness for the same row |
 | contribution status (revision 3, R3c) | `status` (`live`, `literal-dead` or `not-established`) on every row; a group's `resources` is the refined list and `resourceCount` counts it; `resourcesOriginalCount` when the refined list is shorter | same | astra 4: a count describes its own list |
-| group rows: `evidence` ("enters X at site") → `crossing` key | the site, targets and prefix live once in `entries[].crossings` | same | each crossing's prefix was copied 3.5 times on average |
+| group rows: `evidence` ("enters X at site") → `crossing` key | the site, targets and prefix live once in `entries[].crossings` | same | each crossing's prefix was copied several times |
 | group `resources` (tables) | every resource, `{id, display}` | same | D4, A5 |
 | group events | every event (O2), grouped by publisher: `eventsByPublisher[{publisher, publisherDisplay, events[]}]`; the event id is `<publisher>/event/<name>`, so the list is lossless; `resourceCount` == number of names | same | O2; half the bytes of `{id, display}` (§4.4.3) |
 | `detail.resources` (the first-ten comma string kept by 1d "one more minor") | dropped | dropped | 1d's stated end |
 | `class` on DB rows | new | same | §3.2 |
 | `scopedGuarantees` | only non-trivial entries; **trivial** = `scope == owning-routine && interveningBoundary == none && !validForRefutation && commitEffectiveness` absent (revision 3, Fable N8); `scopedGuaranteesFolded` per entry | every entry | O3, A4 |
 | `entryDiagnostics` | counts by kind and reason | the list | D3 |
-| `unresolved` | workspace and not-placed items without `candidates` (→ `candidateCount`); dependency items as counts + top 10 callees | full list | 270 KB |
+| `unresolved` | workspace and not-placed items without `candidates` (→ `candidateCount`); dependency items as counts + top 10 callees | full list | its size |
 | `entries[].summary`, `crossings`, `coverage.assumptions/limits`, `payload.routines` | new | same | D2, A2, A4 |
 
 Kept exactly: every effect row (multiplicity included — `factId` is not unique, §1 item 5), `factId`,
@@ -1064,27 +1046,25 @@ the engine still keeps up to 3 (`HARD_PATH_CAP`), so the R4-F projections do not
 Built from the real 2.1.0 documents by a script that applies §4.4.2 (sorted keys, 2-space indent,
 the repo serializer's shape; the summary is a 1.5 KB placeholder):
 
-| | 2.1.0 today | 3.0.0 core (event names left out) | 3.0.0, events by publisher (proposed) | 3.0.0, events as `{id, display}` (1d shape) |
-|---|---|---|---|---|
-| IR pretty | 7,339,040 B | 468,641 B (13,110 lines) | **980,618 B** (23,467 lines) | 2,041,015 B |
-| IR compact | — | 266,534 B | 589,018 B | 1,352,266 B |
-| RR pretty | 4,952,155 B | 422,771 B | **928,650 B** | 1,986,356 B |
-| RR compact | — | 243,854 B | 562,984 B | 1,323,476 B |
+- **2.1.0 today** is by far the largest, for both routines.
+- **3.0.0 core** (event names left out) is the smallest.
+- **3.0.0, events by publisher** (proposed) is larger than the core.
+- **3.0.0, events as `{id, display}`** (1d shape) is larger again.
+- Compact (no indentation) is clearly smaller than pretty in every form.
 
-Where IR's core goes (approximate, measured at top-level indent): own rows 130 KB (own events 55 KB,
-own temporary rows 14 KB, paths 22 KB, evidence 21 KB), group rows 166 KB (table resources with ids
-113 KB), crossings 38 KB, routine table 19 KB, workspace unresolved 8 KB, the rest 24 KB. r1's
-307 KB left out table ids, used string hops and had no crossing records or terminals; both reviews
-require those (A5, A2/F2). Every event name (O2) adds ~510 KB even grouped by publisher.
+The largest parts of the core are the group rows (mostly table resources with ids) and the own
+rows; crossings and the routine table are small. r1's smaller estimate left out table ids, used
+string hops and had no crossing records or terminals; both reviews require those (A5, A2/F2).
+Every event name (O2) adds a lot, even grouped by publisher.
 
 **The owner's 300–320 KB target is not reachable** with O2 and the identity fields. **Settled
-(R3j, §9 q1):** provisional budgets whole document ≤ 1,000,000 bytes pretty for IR and RR, and the
-core (the document without `eventsByPublisher`) ≤ 480,000 bytes pretty, both per routine, pinned to
-the CDO input (§8.3 T-W2-15), **remeasured once the real indexes, witnesses and summaries exist**
+(R3j, §9 q1):** a provisional budget for the whole document, pretty, for IR and RR, and one for the
+core (the document without `eventsByPublisher`), pretty, both per routine, pinned to
+the baseline's input (§8.3 T-W2-15), **remeasured once the real indexes, witnesses and summaries exist**
 (W2-2) and set from that measurement. Every event name is kept, grouped losslessly by publisher,
 and a test reconstructs every event id exactly. The sizing script is kept; its numbers are not a
 lower bound.
-`--compact` (opt-in, no indentation) gives 589 / 563 KB. The MCP digest is always a file
+`--compact` (opt-in, no indentation) is smaller still. The MCP digest is always a file
 (`always_file`, `src/mcp/tools.rs`) with the ≤ 8 KiB summary, so the size never reaches the
 conversation.
 
@@ -1094,25 +1074,25 @@ Human, default (IR; counts shown as `<n>`; `‹hop›` marks first hops computed
 membership rule below, hand-checked against the source):
 
 ```text
---- effects of Codeunit CDO Issue Document::IssueReminder ---
+--- effects of Codeunit Letter Desk::IssueReceipt ---
   summary: <n> operations — writes that may persist <n> on <n> tables (<n> known persistent, <n> temp state unknown); locks <n> on <n> tables; reads <n> on <n> tables; temporary records <n> on <n> tables in <n> routines; table not resolved <n> in <n> routines
   coverage: one routine into dependency code; operations ruled out by literal arguments are listed (alsem explain and prove drop them); lines are 1-based
-  scope: per operation, one routine into dependency code (alsem explain and prove follow the whole cone); temporary records are not writes; dependencies: 11 apps (--all lists them)
+  scope: per operation, one routine into dependency code (alsem explain and prove follow the whole cone); temporary records are not writes; dependencies: <n> apps (--all lists them)
   writes that may persist (<n> tables):
-    CDO E-Mail Log: Insert <n>, Modify <n> (+ LockTable <n>) — first Insert at ws:<file>:<line> in Codeunit CDO Log Management::CreateLogEntries, through CDO E-Mail Handler::DocHandle
-    CDO Log Attachment: Modify <n>, DeleteAll <n>, Delete <n>, Insert <n> — first DeleteAll at ws:<file>:<line> in Codeunit CDO Log Management::CreateLogEntries, through CDO E-Mail Handler::DocHandle
-    CDO File: Insert <n>, Modify <n> (temp state unknown) — first Insert at ws:<file>:<line> in Codeunit CDO Legacy eDoc Dispatcher::GetFile, through CDO E-Mail Handler::DocHandle
-    Reminder Header (Base Application): Delete 1, Modify 1 — first Delete at dep:Base Application:src/Sales/Reminder/ReminderIssue.Codeunit.al:183 in Codeunit Reminder-Issue::OnRun, through Reminder-Issue::OnRun ‹hop›
+    Letter Log: Insert <n>, Modify <n> (+ LockTable <n>) — first Insert at ws:<file>:<line> in Codeunit Letter Log Mgt.::AddEntries, through Letter Handler::HandleLetter
+    Letter Log Enclosure: Modify <n>, DeleteAll <n>, Delete <n>, Insert <n> — first DeleteAll at ws:<file>:<line> in Codeunit Letter Log Mgt.::AddEntries, through Letter Handler::HandleLetter
+    Letter Sheet: Insert <n>, Modify <n> (temp state unknown) — first Insert at ws:<file>:<line> in Codeunit Old Courier Dispatcher::GetSheet, through Letter Handler::HandleLetter
+    Receipt Draft Header (Base Application): Delete <n>, Modify <n> — first Delete at dep:Base Application:src/Receipts/ReceiptIssue.Codeunit.al:<line> in Codeunit Receipt-Issue::OnRun, through Receipt-Issue::OnRun ‹hop›
     … <n> more tables, one line each
-  locks (<n> tables): CDO E-Mail Log, CDO Azure Application Setup (both also written), Reminder/Fin. Charge Entry (Base Application) at dep:Base Application:src/Sales/Reminder/ReminderIssue.Codeunit.al:‹line› in Codeunit Reminder-Issue::‹routine›; table not resolved: <n> more
+  locks (<n> tables): Letter Log, Letter Box Setup (both also written), Receipt Rate Entry (Base Application) at dep:Base Application:src/Receipts/ReceiptIssue.Codeunit.al:‹line› in Codeunit Receipt-Issue::‹routine›; table not resolved: <n> more
   reads: <n> on <n> tables (Get <n>, Next <n>, CalcFields <n>, …) — --all lists them
   temporary records: <n> operations on <n> tables in <n> routines — --all lists them
   table not resolved (determined at run time or not resolved): <n> operations in <n> routines (FindSet <n>, Next <n>, FindFirst <n>, …) — --all lists them
   next: alsem prove <routine> writes-table:<table> follows the whole cone for one table
 ```
 
-The `CDO Log Attachment: Modify 3` line is real: query lists those operations although the cone
-rules them out (§1 item 9). The coverage line says so; wave 3 decides whether query should apply the
+The `Letter Log Enclosure: Modify <n>` line shows a real case: query lists operations although the
+cone rules them out (§1 item 9). The coverage line says so; wave 3 decides whether query should apply the
 same literal pass (§7).
 
 Rules:
@@ -1154,7 +1134,7 @@ JSON (`query.effects`, schema **3.0.0**, shared with touches, §4.6):
       "reads": {"operations": <n>, "tables": <n>},
       "temporary": {"operations": <n>, "tables": <n>, "routines": <n>},
       "tableNotResolved": {"operations": <n>, "routines": <n>},
-      "byTable": [{"table": "CDO E-Mail Log", "tableId": "…", "app": "…",
+      "byTable": [{"table": "Letter Log", "tableId": "…", "app": "…",
                    "ops": {"Insert": <n>, "Modify": <n>, "LockTable": <n>}, "class": "physical",
                    "first": {"operationId": "…"}, "beyond": []}],      // beyond: wave 3
       "scope": "operations-one-routine-deep"
@@ -1164,13 +1144,13 @@ JSON (`query.effects`, schema **3.0.0**, shared with touches, §4.6):
 ```
 
 Every existing row field stays (`op`, `operationId`, `origin`, `tableId`, `tableName`, `tempState`,
-`via`, `isUnknownBucket`). Size: IR 670 KB → ~690 KB (estimate). A file in MCP with the 1e summary.
+`via`, `isUnknownBucket`). Size: a little larger than today (estimate). A file in MCP with the 1e summary.
 
 ### 4.6 query touches, human and JSON
 
 **The computation changes, not only the output** (A7). Today `ancestors_touching`
 (`effect_query.rs:315`) enumerates every ancestor's witnesses and the renderer builds rows and lines
-from them; for RR vs `CDO File` that is every caller times every witness (r1: 257 MB JSON).
+from them; for RR vs `Letter Sheet` that is every caller times every witness (a huge JSON).
 - **Trivial case** (the root touches the table: `touches_table`, `effect_query.rs:194`): branch
   before any witness expansion. For each transitive caller one **has-summary-row** probe first
   (revision 3, astra 7: the existing membership boolean cannot tell "no touch" from "no row"), then
@@ -1185,25 +1165,24 @@ from them; for RR vs `CDO File` that is every caller times every witness (r1: 25
   depend on the table's schema and run its triggers and table-event subscribers. Operations on a
   table not resolved are counted apart ("may be this table").
 
-Human (IR vs `CDO File`; counts shown as `<n>`):
+Human (IR vs `Letter Sheet`; counts shown as `<n>`):
 
 ```text
---- Codeunit CDO Issue Document::IssueReminder vs table CDO File (workspace) ---
+--- Codeunit Letter Desk::IssueReceipt vs table Letter Sheet (workspace) ---
   scope: per operation, one routine into dependency code; lines are 1-based
   down: yes — <n> record touches: <n> known persistent, <n> possibly persistent (temp state unknown), <n> on temporary records (they persist nothing but use the table's schema and run its triggers)
-    [CalcFields] read at ws:<file>:<line> in Table CDO File::CreateZip, through CDO E-Mail Handler::DocHandle
-    [CalcFields] read at ws:<file>:<line> in Codeunit CDO Universign eSeal Service::SendSealRequest (temp state unknown), through CDO E-Mail Handler::DocHandle
-    [Insert] write at ws:<file>:<line> in Codeunit CDO Legacy eDoc Dispatcher::GetFile (temp state unknown), through CDO E-Mail Handler::DocHandle
-    [Insert] write at ws:<file>:<line> in Codeunit CDO eDocuments Dispatcher::GetFile (temp state unknown), through CDO E-Mail Handler::DocHandle
-    [Modify] write at ws:<file>:<line> in Codeunit CDO Universign eSeal Service::ProcessSealResponse (temp state unknown), through CDO E-Mail Handler::DocHandle
-    temporary records: <n> touches in <n> routines (Table CDO File::MergeAndReplacePDF <n>, Codeunit CDO E-Mail Template Management::CreateDocumentsForRecord <n>, ::CreateReportsForRecord <n>, ::CreateDocuments <n>, … +<n> routines) — --all lists them
-  up: <n> transitive caller (Page CDO Reminder Actions::OnAction): touches it, through this routine — not a finding; --all lists its witnesses
+    [CalcFields] read at ws:<file>:<line> in Table Letter Sheet::BundleSheets, through Letter Handler::HandleLetter
+    [CalcFields] read at ws:<file>:<line> in Codeunit Wax Seal Service::RequestSeal (temp state unknown), through Letter Handler::HandleLetter
+    [Insert] write at ws:<file>:<line> in Codeunit Old Courier Dispatcher::GetSheet (temp state unknown), through Letter Handler::HandleLetter
+    [Insert] write at ws:<file>:<line> in Codeunit Courier Dispatcher::GetSheet (temp state unknown), through Letter Handler::HandleLetter
+    [Modify] write at ws:<file>:<line> in Codeunit Wax Seal Service::ReadSealAnswer (temp state unknown), through Letter Handler::HandleLetter
+    temporary records: <n> touches in <n> routines (Table Letter Sheet::JoinSheets <n>, Codeunit Letter Layout Mgt.::WriteLetters <n>, ::WriteCopies <n>, … +<n> routines) — --all lists them
+  up: <n> transitive caller (Page Letter Desk Actions::OnAction): touches it, through this routine — not a finding; --all lists its witnesses
 ```
 
-(Measured on the branch: 98 % of the witnesses are `known(true)`, 2 % `unknown`, and under 1 %
-`known(false)` (the `CreateZip` CalcFields).)
+(Measured on the branch: nearly all witnesses are `known(true)`.)
 
-RR vs `CDO File`: `up: <n> transitive callers: <n> touch it, <n> do not, <n> unknown — through this
+RR vs `Letter Sheet`: `up: <n> transitive callers: <n> touch it, <n> do not, <n> unknown — through this
 routine; not a finding`.
 
 JSON: `down` keeps every witness row (temp ones marked) and adds `down.counts {knownPersistent,
@@ -1211,31 +1190,30 @@ possiblyPersistent: {tempStateUnknown, callerDependent}, temporary, tableNotReso
 holds `transitiveCallers, callersTouching, callersNotTouching, callersUnknown, informative, note`;
 the trivial case has **no** `witnesses` (built never); the informative case has `callers[]`
 (`depth, routine, firstWitness, witnessCount`); `--all` adds `witnesses`. A removed default field:
-query schema **3.0.0**. Size: RR ~195 KB (the down list, 193,498 B measured with `--direction
-down`), IR ~195 KB.
+query schema **3.0.0**. Size: about that of the down list alone, for both routines.
 
 ### 4.7 prove, human and JSON
 
-Human (IR real except `‹path›`):
+Human (IR):
 
 ```text
---- Codeunit CDO Issue Document::IssueReminder ---
-  question: writes-table:Issued Reminder Header
+--- Codeunit Letter Desk::IssueReceipt ---
+  question: writes-table:Issued Receipt Header
   answer:   yes
   evidence: 2 effects
-    [DB_INSERT] beyond Codeunit Reminder-Issue::OnRun, entered at ws:<file>:<line>
-      path: IssueReminder → [run] Reminder-Issue::OnRun → ‹path to the Insert›
-    [DB_MODIFY] beyond Codeunit Reminder-Issue::OnRun, entered at ws:<file>:<line>
-      path: IssueReminder → [run] Reminder-Issue::OnRun → ‹path to the Modify›
+    [DB_INSERT] beyond Codeunit Receipt-Issue::OnRun, entered at ws:<file>:<line>
+      path: IssueReceipt → [run] Receipt-Issue::OnRun → ‹path to the Insert›
+    [DB_MODIFY] beyond Codeunit Receipt-Issue::OnRun, entered at ws:<file>:<line>
+      path: IssueReceipt → [run] Receipt-Issue::OnRun → ‹path to the Modify›
   coverage: incomplete — <n> object runs not resolved (<n> in this workspace; top: Codeunit.Run(<dynamic>) ×<n>), <n> interface calls open world (<n> in this workspace); alsem explain lists the workspace ones under gaps
   assumptions: none (default world; --closed-world assumes the loaded interface implementations)
 
---- Codeunit CDO Issue Document::IssueReminder ---
+--- Codeunit Letter Desk::IssueReceipt ---
   question: may-commit
   answer:   yes
   evidence: 1 effect
-    [COMMIT] beyond Codeunit Reminder-Issue::OnRun, entered at ws:<file>:<line>
-      path: IssueReminder → [run] Reminder-Issue::OnRun → ‹path› (Commit at dep:Base Application:‹file›:‹line›)
+    [COMMIT] beyond Codeunit Receipt-Issue::OnRun, entered at ws:<file>:<line>
+      path: IssueReceipt → [run] Receipt-Issue::OnRun → ‹path› (Commit at dep:Base Application:‹file›:‹line›)
   coverage: …
   assumptions: none (…)
 ```
@@ -1312,21 +1290,20 @@ part of all three contracts; a helper change that moves any one of them is caugh
 
 | Output | Routine | Before | After | Plan target | Met? |
 |---|---|---|---|---|---|
-| explain human | IR | 558 lines, 80,769 B | ~75 lines, ~16 KB (mock-up) | ~150 lines | yes |
-| explain human | RR | 194,357 B | ~85 lines, ~17 KB (estimate) | ~150 lines | yes |
-| explain JSON | IR / RR | 310,692 / 760,024 B | ~270 / ~580 KB (estimate) | none | file + summary |
-| digest human | IR / RR | 95,870 / 74,945 B | ~70 lines, ~14 KB each (estimate) | grouped | yes |
-| digest JSON | IR | 7,339,040 B | 980,618 B pretty (core 468,641); 589,018 B compact | ~200 KB | no: §9 q1 |
-| digest JSON | RR | 4,952,155 B | 928,650 B pretty (core 422,771); 562,984 B compact | ~200 KB | no: §9 q1 |
-| query effects human | IR | 126,430 B | ~25 lines, ~5 KB | < 100 lines | yes |
-| query effects JSON | IR / RR | 670,121 / 646,165 B | ~690 / ~665 KB (rows kept) | none | file + summary |
-| touches human | IR, CDO File | 412 lines (r1) | 10 lines | one-line `up` | yes |
-| touches JSON | RR, CDO File | 257,337,809 B (r1, master) | ~195 KB | — | file + summary |
-| prove human | IR, RR | 5–6 lines | 9–14 lines (paths, coverage, assumptions) | — | — |
+| explain human | IR | far over the target | under it (mock-up) | ~150 lines | yes |
+| explain human | RR | far over the target | under it (estimate) | ~150 lines | yes |
+| explain JSON | IR / RR | too large to read inline | a little smaller (estimate) | none | file + summary |
+| digest human | IR / RR | a long flat list | far shorter (estimate) | grouped | yes |
+| digest JSON | IR / RR | by far the largest | far smaller, but the target is missed | ~200 KB | no: §9 q1 |
+| query effects human | IR | far over the target | under it | < 100 lines | yes |
+| query effects JSON | IR / RR | too large to read inline | a little larger (rows kept) | none | file + summary |
+| touches human | IR, Letter Sheet | one line per witness (r1) | a few lines | one-line `up` | yes |
+| touches JSON | RR, Letter Sheet | every caller times every witness (r1, master) | the down list only | — | file + summary |
+| prove human | IR, RR | short | a few lines more (paths, coverage, assumptions) | — | — |
 
 MCP against Claude Code's 50,000-character limit: the inline cap is **40 KiB** (branch 1c), and
 Claude Code reads and size-checks `structuredContent` only (measured in 1c). Every human default
-above is under 20 KB. The digest always goes to a file (`always_file`), whatever its size, with the
+above is well under that cap. The digest always goes to a file (`always_file`), whatever its size, with the
 ≤ 8 KiB summary. Revision 3 (astra 10, R3i): MCP sends stdout once as text content (the byte
 contract) and once as `structuredContent`, so the whole result can exceed 50,000 characters while
 `structuredContent` stays under the client limit. T-W2-23 therefore has **two budgets**: the
@@ -1346,7 +1323,7 @@ in the fixture, because a raw 40 KiB cap guarantees neither.
   writes (own + beyond); query may name more, and each extra is accounted for by a stated
   substrate difference (literal-dead in the cone is one; revision 3, astra 11: not the only one,
   so never assumed for all)" — or 3a applies the literal pass to query's rows too (to be decided
-  in 3a's spec). The `CDO Log Attachment` case (IR, `DB_MODIFY` absent from the digest; prove
+  in 3a's spec). The `Letter Log Enclosure` case (IR, `DB_MODIFY` absent from the digest; prove
   `yes` only through the Insert) is pinned by its exact operation ids in `output_cdo.rs`.
   **Decided in 3a (§12.2): state the substrate difference; no literal pass on query's rows.**
 - **3a (Q4):** the per-operation RecordRef bit; before it, "table not resolved" is the wording.
@@ -1386,7 +1363,7 @@ the discrimination proofs of its invariants; the branch gate (with `scripts/cdo-
 
 Must **not** move: `tests/r4f-goldens/` (if it moves, a render change leaked into what the engine
 projects), `cli-b-goldens/{fingerprint,snapshot,diff,split,single-app,cross-app}`, `cli-a`, `cli-c*`,
-`graph`. CDO rendering goldens for IR, RR and `CDO Telemetry::UpdateLastUpload` (explain human, query
+`graph`. CDO rendering goldens for IR, RR and one small routine (explain human, query
 effects human, touches human, prove human may-commit and one writes-table, digest summary),
 byte-compared under `scripts/cdo-gate` from `tests/cli/output_cdo.rs`, minted after W2-8.
 
@@ -1404,17 +1381,17 @@ line base, one copy, summaries, descriptions, boundary names).
 | T-W2-3 | Every list goes through `fold`; unit tests at cap−1, cap, cap+1 and the 12/15 rule (fixture uses a test-only cap knob, F9); on the CDO goldens every `… +N <unit>` line also carries the full count with the same unit | A11-3, F9 | drop the `+N` suffix in `fold` |
 | T-W2-4 | Fields only on Insert, Modify (routine assignments, named per owner), ModifyAll and Validate (the op's field); never on Delete, DeleteAll, Rename, LockTable. Fixture adds ModifyAll, Rename, Validate, a DeleteAll on a table its routine assigns fields to, and two writing routines on one table | A11-4, A6, F invariants 4 | attach fields to every op |
 | T-W2-5 | Every table in "writes in workspace code" has a witness whose last hop owns the printed anchor's operation, or an `unavailable` reason; every commit witness ends at a COMMIT operation or has a reason; a crossing's prefix ends at its site; a direct effect is a valid zero-hop path | A11-5, A3, F13 | pick the path and the anchor from different rows |
-| T-W2-6 | Default 3.x and `--detail` 3.x hold the same **multiset** of rows keyed by (factId, type, tempState, resource id or crossing), multiplicity included (CDO IR: many rows on 5 factIds); every `known(true)` row present with its `tempState`; the `--schema 2` goldens are byte-stable un-regenerated | A11-6, F16i | filter temporary rows out of the default |
+| T-W2-6 | Default 3.x and `--detail` 3.x hold the same **multiset** of rows keyed by (factId, type, tempState, resource id or crossing), multiplicity included (IR: many rows share a `factId`); every `known(true)` row present with its `tempState`; the `--schema 2` goldens are byte-stable un-regenerated | A11-6, F16i | filter temporary rows out of the default |
 | T-W2-7 | Every DB group lists exactly the resource ids the cone gives (set equality against a recomputation on the fixture); `resourceCount ==` listed count, for events too in the digest (O2); explain's event groups carry `resourcesListed: false` and the count; resource-less groups carry neither; `unresolvedResources` only on DB groups | A11-7, F invariants 7 | `.take(10)` on table resources |
 | T-W2-8 | `paths` is a list of `{hops, terminal}`; its length ≤ the effective cap (§5) for caps 0, 1, 2, 3 and 7; `pathsOmitted == pathsKept − len(paths)`; `pathsProducerTruncated` equals the engine's flag; every hop's `to` is a `payload.routines` key and the number of distinct stable ids referenced equals `len(payload.routines)` | A11-8, A5, F7 | key the routine table by display |
-| T-W2-9 | Every group witness (prove `groupPath`, digest/explain `--detail` witnesses) traverses its group's crossing edge (edge id and site equal), is live under `LiteralReach::path_live`, and ends at a live operation of the resource; fixture: two crossings to `PostWith` with `true`/`false` and a **shorter** workspace route to `Base Ledger 13`; a capped fallback passes only with `throughEntryPoint: false` and a reason; CDO: RR / `CDO E-Mail Log` evidence 3 | A11-9, A2, F4, F16h | start the search at the root without the crossing condition |
+| T-W2-9 | Every group witness (prove `groupPath`, digest/explain `--detail` witnesses) traverses its group's crossing edge (edge id and site equal), is live under `LiteralReach::path_live`, and ends at a live operation of the resource; fixture: two crossings to `PostWith` with `true`/`false` and a **shorter** workspace route to `Base Ledger 13`; a capped fallback passes only with `throughEntryPoint: false` and a reason; baseline: RR / `Letter Log`, the last evidence row | A11-9, A2, F4, F16h | start the search at the root without the crossing condition |
 | T-W2-10 | Touches: in the trivial case no ancestor witness is built (a counter in `effect_query`, read by a unit test on a synthetic bundle) and human `up` is one line, JSON `up` has no `witnesses`; `knownPersistent + possiblyPersistent + temporary == down` witnesses; `callersTouching + callersNotTouching + callersUnknown == transitiveCallers`; cases: temporary-only root, caller-frame temp rebinding, rowless caller, `--direction up`, no `--from`, `--all` | A11-10, A7, F invariants 10 | restore the per-witness `up` loop |
 | T-W2-11 | Query buckets are exclusive in the §4.5 precedence and sum to `effectCount`; every `firstHop` is a direct callee whose summary contains the operation, or `null` with a reason | A11-11, A7, F10 | print the first sorted direct callee without the membership check |
 | T-W2-12 | No `dep:<guid>:` in any **parsed** human anchor (so `--show-source` text may contain a guid); JSON keeps the guid; two loaded apps with one name are told apart; no `%20` | A11-12 | print the guid |
 | T-W2-13 | The MCP summary is the `RollupTotals` serialization (one struct); ≤ 8 KiB; equals a hand-written expected summary on the fixture | A11-13, F15 | rebuild the 1e summary from the stdout |
 | T-W2-14 | With more than 3 page actions the page-action part of `callers:` is ≤ 3 lines (routine callers and caller rules are not counted); the grouped and `--detail` forms name the same action ids (CDO RR) | A11-14, F16g | drop the grouping |
-| T-W2-15 | Size ratchets, bytes **and** lines, pinned to the CDO input stamps (`workspace_git_sha`, closure stamp): explain human ≤ 150 lines, query effects human ≤ 100, touches human ≤ 20, every human line ≤ 2,000 characters, digest JSON whole and core (§4.4.3) per the owner's number | A11-15, OS | re-embed `viaPaths` |
-| T-W2-16 | **Rewritten in revision 3 (astra 1, R3a).** Three legs. (1) **Classification:** explain's and digest's rollups give every live effect contribution the same `WriteClass` (equal records). (2) **One table answer:** for a table set T that includes every table named by explain, digest or prove for R **and** tables named by **none** of them (fixture: every table of both apps; the pinned baseline workspace: the ones named per routine plus as many drawn from the model's tables that no output names), explain/digest's `evaluate_writes_table(R, T)` equals prove `writes-table:T`'s `answer`, `blockedBy` and `assumptions` exactly. (3) **Evidence:** every prove `yes` match is attributable to one of `Named` (a row naming T in the physical class), `ViaCaller`, or `FieldGuarded` (a table-not-resolved row whose field guard matches T); every `no`/`unknown` follows the complete obligation rules (unresolved calls, open-world dispatch, analysis gaps, coverage, truncation). Group `unresolvedResources` count as writes on a table not resolved (Fable N6). Fixture cases: literal-dead, parameter-dependent, a field-guarded unknown-table write **in a group**, an absent table with only ordinary obligations (expect `unknown`). Baseline case: IR against the log attachment table is `yes` only through the Insert (Fable N15) | astra 1, A11-16, A1, F1, F3, N6, N15 | in `evaluate_writes_table` drop the `FieldGuarded` match (leg 2 fails on the fixture's group case); classify `parameter-dependent` as physical (leg 1) |
+| T-W2-15 | Size ratchets, bytes **and** lines, pinned to the baseline's input stamps (`workspace_git_sha`, closure stamp): explain human ≤ 150 lines, query effects human ≤ 100, touches human ≤ 20, every human line ≤ 2,000 characters, digest JSON whole and core (§4.4.3) per the owner's number | A11-15, OS | re-embed `viaPaths` |
+| T-W2-16 | **Rewritten in revision 3 (astra 1, R3a).** Three legs. (1) **Classification:** explain's and digest's rollups give every live effect contribution the same `WriteClass` (equal records). (2) **One table answer:** for a table set T that includes every table named by explain, digest or prove for R **and** tables named by **none** of them (fixture: every table of both apps; the pinned baseline workspace: the ones named per routine plus as many drawn from the model's tables that no output names), explain/digest's `evaluate_writes_table(R, T)` equals prove `writes-table:T`'s `answer`, `blockedBy` and `assumptions` exactly. (3) **Evidence:** every prove `yes` match is attributable to one of `Named` (a row naming T in the physical class), `ViaCaller`, or `FieldGuarded` (a table-not-resolved row whose field guard matches T); every `no`/`unknown` follows the complete obligation rules (unresolved calls, open-world dispatch, analysis gaps, coverage, truncation). Group `unresolvedResources` count as writes on a table not resolved (Fable N6). Fixture cases: literal-dead, parameter-dependent, a field-guarded unknown-table write **in a group**, an absent table with only ordinary obligations (expect `unknown`). Baseline case: IR against `Letter Log Enclosure` is `yes` only through the Insert (Fable N15) | astra 1, A11-16, A1, F1, F3, N6, N15 | in `evaluate_writes_table` drop the `FieldGuarded` match (leg 2 fails on the fixture's group case); classify `parameter-dependent` as physical (leg 1) |
 | T-W2-17 | Every prove evidence row has `evidence.file` or `evidence.sourceKind: unavailable` | F missing (a), F8 | drop `evidence` from group rows in prove |
 | T-W2-18 | Every crossing's targets are routines in the model; the printed entry point equals the target's qualified display, or the multi-target form lists every target | F missing (b), F2 | print a different target's display |
 | T-W2-19 | No table is both in "may write" and `temporaryOnlyTables` of one card, with `temporaryOnlyTables` computed from the temporary rows, not as a complement (Fable); the temporary section still lists a table's temporary work when the table is also in "may write" (astra 8) | F missing (c), astra 8 | put `kt` group resources in both |
@@ -1466,12 +1443,11 @@ labelled and membership-checked.
 
 ## 9. Open questions — settled (revision 3, R3j)
 
-1. **Digest size budget.** Provisional: whole ≤ 1,000,000 bytes and core ≤ 480,000 bytes pretty per
+1. **Digest size budget.** Provisional: one budget for the whole and one for the core, pretty, per
    routine (IR, RR), remeasured after the real indexes, witnesses and summaries exist (W2-2), plus
    opt-in `--compact`. Every event name kept, grouped losslessly by publisher (§4.4.3).
-   **Decided (owner, 2026-11-04, after W2-2's measurement):** whole ≤ 1,250,000 bytes and core
-   (without event names) ≤ 720,000 bytes, pretty JSON, for IssueReminder and RunReportID on the
-   CDO baseline `bc3ccb18`; pinned as CDO-gated ratchets in `tests/cli/output_cdo.rs`
+   **Decided (owner, 2026-11-04, after W2-2's measurement):** one limit for the whole and a lower
+   one for the core (without event names), in bytes of pretty JSON; pinned as ratchets in `tests/cli/output_cdo.rs`
    (`cdo_digest_json_fits_its_size_budgets`, T-W2-15).
 2. **Paths beyond entry points.** Approved: per crossing its prefix once and one representative
    terminal witness by default, labelled as representative, never implying that every site reaches
@@ -1578,18 +1554,19 @@ arms of one file.
 
 ### 11.3 Cost on CDO
 
-`release-fast`, CDO baseline `bc3ccb18` passed as an argument, two runs each, `/usr/bin/time -v`
-(no probes, so `PROBE_NO_COUNT` did not apply):
+`release-fast`, CDO baseline passed as an argument, two runs each, `/usr/bin/time -v`
+(no probes, so `PROBE_NO_COUNT` did not apply). W2-0a against master `367a664d`, means of the two
+runs:
 
-| Command | Before (master `367a664d`) | After (W2-0a) |
+| Command | Wall time | Peak RSS |
 |---|---|---|
-| `digest --routine "CDO Issue Document::IssueReminder" --format json --deterministic` | 20.25 / 20.82 s, 3,104,464 / 3,113,232 KB | 21.04 / 20.90 s, 3,131,076 / 3,116,436 KB |
-| `digest --routine "CDO E-Mail Handler::RunReportID" …` | 20.23 / 20.67 s, 3,165,740 / 3,137,896 KB | 20.82 / 20.64 s, 3,145,412 / 3,115,620 KB |
-| `prove … IssueReminder "writes-table:Issued Reminder Header" --format json` | 21.97 / 21.46 s, 3,134,444 / 3,107,952 KB | 21.62 / 21.37 s, 3,145,544 / 3,119,516 KB |
-| `query effects … --routine "CDO Issue Document.IssueReminder" --format json` | 11.14 / 11.38 s, 3,124,712 / 3,105,128 KB | 11.31 / 11.32 s, 3,113,516 / 3,127,192 KB |
+| `digest --routine "Letter Desk::IssueReceipt" --format json --deterministic` | x1.02 | x1.00 |
+| `digest --routine "Letter Handler::RunRoute" …` | x1.01 | x0.99 |
+| `prove … IssueReceipt "writes-table:Issued Receipt Header" --format json` | x0.99 | x1.00 |
+| `query effects … --routine "Letter Desk.IssueReceipt" --format json` | x1.00 | x1.00 |
 
-The differences are inside the run-to-run spread (about ±0.5 s and ±30 MB). Outputs: digest
-byte-identical (7,339,040 and 4,952,155 B); prove and query identical except `generatedAt`.
+The differences are inside the run-to-run spread. Outputs: digest
+byte-identical; prove and query identical except `generatedAt`.
 
 ### 11.4 For the owner
 
@@ -1606,7 +1583,7 @@ byte-identical (7,339,040 and 4,952,155 B); prove and query identical except `ge
 ### 11.5 W2-0b as built (G1)
 
 **Event crossings, counted first** (`cdo_crossing_census`, CDO-gated, run by `scripts/cdo-gate`):
-in the baseline tree read for IR and RR 98 % of the crossings are by call site and 2 % by firing operation,
+in the baseline tree read for IR and RR nearly all crossings are by call site, the rest by firing operation,
 **no event crossing**; IR's and RR's group rows sit on none. So event crossings are **in
 scope by construction** (the search matches an event edge by its `event_id`, as any other typed
 edge) but are fixtured only by the hand-stated edges of W2-0a's test; no event-specific work
@@ -1663,26 +1640,24 @@ edge, an implicit trigger fired by `PostWith`'s `if Flag then L.Insert()` into `
 | `cdo_crossing_census` (CDO-gated) | no event crossing on CDO; prints the suffix cache's outcomes and cost | — |
 
 **CDO before/after** (`release-fast`, master `cc9365ae` → W2-0b; prove JSON, `--deterministic`):
-- RunReportID `writes-table:"CDO E-Mail Log"`: answer `yes` → `yes`, 3 evidence rows, every field
-  but the group-path ones identical. Evidence 3 (`DB_MODIFY` beyond `Codeunit Sales-Calc.
-  Discount::OnRun`): before, a 10-hop `groupPath` through workspace code only (`… →
-  CreateLogEntries → implicit-trigger → CDO E-Mail Log.OnInsert → MoveEMailToFile →
-  UpdateStoredAtBasedOnFilePath`, §1 item 11); after, `groupPathUnavailable: "no-witness"`: the
+- RunRoute `writes-table:"Letter Log"`: answer `yes` → `yes`, the same evidence rows, every field
+  but the group-path ones identical. The last row (`DB_MODIFY` beyond `Codeunit Parcel-Calc.
+  Rebate::OnRun`): before, a long `groupPath` through workspace code only (§1 item 11); after, `groupPathUnavailable: "no-witness"`: the
   completed search finds no live route through that crossing to the operation. W2-0c's
   crossing-local status (§3.3.1) is where the resource itself is judged; W2-0b lists it unchanged.
-- IssueReminder `writes-table:"Issued Reminder Header"`: answer `yes` → `yes`, 2 evidence rows;
-  both `groupPath`s identical (they already traversed `Codeunit Reminder-Issue::OnRun`), now with
+- IssueReceipt `writes-table:"Issued Receipt Header"`: answer `yes` → `yes`, the same evidence rows;
+  their `groupPath`s identical (they already traversed `Codeunit Receipt-Issue::OnRun`), now with
   `throughEntryPoint: true` and a `groupWitness` (e.g. `object-run-resolved` at
   `ws:<file>:<line>`, `direct-call` to
-  `InsertIssuedReminderHeader` at `…ReminderIssue.Codeunit.al:157`, terminal line 474).
-- IssueReminder `may-commit`: identical but `schemaVersion`.
+  `InsertIssuedReceiptHeader` at `…ReceiptIssue.Codeunit.al:<line>`, and the terminal's line).
+- IssueReceipt `may-commit`: identical but `schemaVersion`.
 
 **Cost** (the machine carried heavy outside load during the runs, load average 100–400, so wall
-times are not comparable; in-process spans): `prove.reach_effects` RR 16.26 s → 3.45 s, IR header
-3.14 s → 0.17 s, IR may-commit 0.66 s → 0.65 s; `prove.literal_reach` (model-wide, unchanged
-code) 0.3–1.3 s either way; peak RSS 3,104,604–3,122,548 KB before, 3,102,616–3,125,416 KB after.
-The census over all group resources of IR and RR (CDO-gated test, `cdo` profile): 30 suffix
-trees built, peak 48,840 states held, 0 evicted. The first version scanned each suffix tree per
+times are not comparable; in-process spans): `prove.reach_effects` RR x0.21, IR header
+x0.05, IR may-commit x0.98; `prove.literal_reach` (model-wide, unchanged
+code) in the same range either way; peak RSS x1.00.
+The census over all group resources of IR and RR (CDO-gated test, `cdo` profile) stays far below
+the cache limits and evicts nothing. The first version scanned each suffix tree per
 resource and cost far more; the per-tree routine index fixed it before landing.
 
 ### 11.6 W2-0c as built (crossing-local resource status)
@@ -1706,28 +1681,15 @@ is shorter than its raw one prints `resourceCount` of the refined list, `resourc
 ten, and `resourcesOriginalCount`. Digest has no literal pass until W2-1, so its output is
 unchanged.
 
-Census on the pinned baseline workspace (`cdo_crossing_census`, prove's pass on IR and RR),
-as shares of each row:
-
-| Root | Kind | Reachable | Disproved | Not established |
-|---|---|---|---|---|
-| IR | DB_INSERT | 33 % | under 1 % | 67 % (NoEntry) |
-| IR | DB_MODIFY | 23 % | none | 77 % (NoEntry) |
-| IR | DB_DELETE | 26 % | none | 74 % (NoEntry) |
-| IR | EVENT_PUBLISH | — | — | all (KindNotJudged) |
-| RR | DB_INSERT / MODIFY / DELETE | all | none | none |
-| RR | EVENT_PUBLISH | — | — | all (KindNotJudged) |
-
-IR's `NoEntry` resources sit on crossings the root's search never takes (G48 drops those rows
-whole already, e.g. `Sales-Calc. Discount::OnRun` behind a guard that leaves unless the RecordRef
-holds a Sales Header). The pass costs 0.58 s for IR and 3.28 s for RR (`cdo` profile, census).
-The one disproved resource: IR's `DB_INSERT` `Email Connector Logo` beyond `Codeunit Email
-Account::IsAnyAccountRegistered` (called from the
-e-mail codeunit); the only candidate is `Email Account Impl.::ImportLogo`. Checked in System Application's
-source: `IsAnyAccountRegistered` calls `GetAllAccounts(false, EmailAccount)`, and
-`GetAllAccounts` calls `ImportLogo` only `if LoadLogos then`; so that insert cannot run beyond
+A census (`cdo_crossing_census`, prove's pass on IR and RR) sorts each write resource into
+reachable, disproved or not established; events are never judged (`KindNotJudged`).
+`NoEntry` resources sit on crossings the root's search never takes (G48 drops those rows
+whole already). An example of a disproved resource: IR's `DB_INSERT` `Mailbox Logo` beyond `Codeunit
+Mailbox::IsAnyRegistered`; the only candidate is `Mailbox Impl.::ImportLogo`. Checked in the
+dependency's source: `IsAnyRegistered` passes a literal `false` to `GetMailboxes`, and
+`GetMailboxes` calls `ImportLogo` only when that parameter is true; so that insert cannot run beyond
 this crossing. No other row of IR writes the table, so dropping it moves prove's
-`writes-table:"Email Connector Logo"` answer (step 2).
+`writes-table:"Mailbox Logo"` answer (step 2).
 
 **Step 2 (the refinement):** §11.7.
 
@@ -1737,18 +1699,17 @@ The literal pass merges each `Disproved` resource into `dead_group_resources` (b
 root-level ones); prove's refined list and counts follow (§11.6). `NotEstablished` never drops.
 
 **Verdicts.** Fixtures: no golden moved (`check-goldens`, no regen). CDO, step 1 → step 2 (one
-`alsem batch` per binary; prove IR `writes-table:"Email Connector Logo"`, RR `writes-table:"CDO
-E-Mail Log"`, IR `writes-table:"Issued Reminder Header"`, IR `may-commit`, digest IR and RR):
-everything byte-identical except IR / `Email Connector Logo`: `yes` → `unknown`. Its one evidence
-row was the group beyond `Codeunit Email Account::IsAnyAccountRegistered`, disproved by the source
-reading of §11.6; with no evidence left, prove's open-world obligations (the `Email Connector`
-interface calls in `ImportLogo`, `GetAllAccounts`, …) block an absence proof. That is the census's
-only disproved resource on IR and RR, and the only table it leaves without another live row, so
-no other writes-table answer of these roots can move. Both digests equal the wave-1 documents
+`alsem batch` per binary; prove IR `writes-table:"Mailbox Logo"`, RR `writes-table:"Letter
+Log"`, IR `writes-table:"Issued Receipt Header"`, IR `may-commit`, digest IR and RR):
+everything byte-identical except IR / `Mailbox Logo`: `yes` → `unknown`. Its one evidence
+row was the group beyond `Codeunit Mailbox::IsAnyRegistered`, disproved by the source
+reading of §11.6; with no evidence left, prove's open-world obligations (the
+interface calls in `ImportLogo`, `GetMailboxes`, …) block an absence proof. An answer can
+move only for a table that the disproved resource leaves without another live row. Both digests equal the wave-1 documents
 byte for byte (digest has no literal pass until W2-1).
 
-**Cost:** the same pass as step 1 (merging is a list union); batch of six jobs 29.95 s / 3.10 GB
-(step 1) vs 29.44 s / 3.10 GB (step 2).
+**Cost:** the same pass as step 1 (merging is a list union); batch of six jobs, step 2 against
+step 1: wall x0.98, peak memory x1.00.
 
 ### 11.8 W2-1 as built
 
@@ -1769,8 +1730,8 @@ byte for byte (digest has no literal pass until W2-1).
   declared L4 store would be built and never read (declared-needs rule 4), and adding a class to
   explain's JSON now would move every explain golden, which the owner limited to the pass's own
   removals. W2-2 declares it together with its reader (the class lines), and its cost is measured
-  there; the L4 build cost on CDO is the existing `query effects` one (§3.1: ~13.6 s build +
-  2.5 s cold solve, 0.3 s seeded; nothing after any query on the resident engine).
+  there; the L4 build cost on CDO is the existing `query effects` one (§3.1: a build and
+  a cold solve, much less when seeded; nothing after any query on the resident engine).
 
 **Goldens:** none moved (no fixture has a literal-dead row, a dead listed path or a disproved
 resource). Two test expectations moved: `output_invariants::digest_summary_through_mcp_on_the_fixture`
@@ -1781,32 +1742,33 @@ discrimination (memoizing the entry after prove's pass) is no longer observable 
 outputs, because every reader runs the idempotent pass on its own copy; the clone rule stays.
 
 **CDO (release-fast; W2-0c step 2 → W2-1):**
-- Digest IR (2.1.0 shape): the same rows either way; 8 % of them, all group rows, now
-  `literalUnreachable` (G48: crossings that cannot run, beyond `Sales-Calc. Discount::OnRun` and
-  `Incoming Document Attachment` / `Import Attachment - Inc. Doc.` routines); listed paths −2 %; one group
-  refined (`DB_INSERT` beyond `Email Account::IsAnyAccountRegistered`: `resourceCount 0`,
-  `resourcesOriginalCount 1`, §11.6); one `EVENT_PUBLISH` row (`OnServerFileDelete`) loses its
+- Digest IR (2.1.0 shape): the same rows either way; a few of them, all group rows, now
+  `literalUnreachable` (G48: crossings that cannot run, e.g. beyond `Parcel-Calc. Rebate::OnRun`);
+  slightly fewer listed paths; one group
+  refined (`DB_INSERT` beyond `Mailbox::IsAnyRegistered`: `resourceCount 0`,
+  `resourcesOriginalCount 1`, §11.6); one `EVENT_PUBLISH` row loses its
   evidence anchor, because its only listed path, which the anchor came from, cannot run (it then
-  reports `evidence-unavailable`, as prove's read did). Digest RR: no literal-dead row; paths
-  −1 %; the same `OnServerFileDelete` anchor. Explain IR: some `literalUnreachable` marks;
+  reports `evidence-unavailable`, as prove's read did). Digest RR: no literal-dead row; slightly
+  fewer paths; the same lost anchor. Explain IR: some `literalUnreachable` marks;
   explain RR: none (fewer `via` names where paths were dropped). Prove IR `may-commit`:
   byte-identical.
-- Cost, cold CLI explain IR: 21.46 s / 3.155 GB → 22.56 s / 3.168 GB (+1.1 s, +13 MB). Spans of
-  the pass in that run: `prove.literal_reach` (model-wide `LiteralReach::new`) 0.37 s,
-  `prove.group_paths` 0.05 s, `prove.reach_effects` (per root: G33, statuses, paths) 0.35 s.
+- Cost, cold CLI explain IR: wall x1.05, peak memory x1.00. Spans of
+  the pass in that run: `prove.literal_reach` (model-wide `LiteralReach::new`) and
+  `prove.reach_effects` (per root: G33, statuses, paths) cost about the same,
+  `prove.group_paths` far less.
 - Warm, one `alsem batch` per binary (six jobs on one build: explain IR, explain RR, digest IR,
-  digest RR, digest IR+RR, prove IR `may-commit`): before 62.3 s / 3.12 GB, after 50.5 s /
-  3.14 GB (wall dominated by outside load during the before run). The after run reads three
-  effect trees; per tree `literal_reach` 0.30 / 0.30 / 0.34 s and `reach_effects` 3.08 /
-  3.60 / 0.23 s: the multi-root digest (IR + RR) pays the per-root parts of both roots, about
-  3.6 s, of which RR's is ~3.3 s (its groups' suffix searches). The +1 s warm review trigger
-  (§3.1) is met for IR (~0.6 s) and exceeded for RR (~3.6 s): the owner's call (§11.9).
+  digest RR, digest IR+RR, prove IR `may-commit`): wall x0.81, peak
+  memory x1.01 (wall dominated by outside load during the before run). The after run reads three
+  effect trees; `literal_reach` costs the same for each, `reach_effects` far more for the two
+  with RR: the multi-root digest (IR + RR) pays the per-root parts of both roots, nearly all of
+  it RR's (its groups' suffix searches). The +1 s warm review trigger
+  (§3.1) is met for IR and exceeded for RR: the owner's call (§11.9).
 - On the resident engine `LiteralReach` is still built per read, not kept per revision: that
   cache (§3.1, R3h) is the remedy if RR's cost is too high.
 
 ### 11.9 For the owner after W2-1
 
-- RR's pass costs ~3.6 s per read (IR ~0.6 s), above the +1 s review trigger; the remedy is a
+- RR's pass costs more per read than the +1 s review trigger (IR's does not); the remedy is a
   per-revision `LiteralReach` and suffix cache on the resident engine, not skipping the pass.
 - Explain's L4 join is deferred to W2-2 (with its reader), as stated above.
 - Digest JSON gained `literalUnreachable` (and W2-0c's `resourcesOriginalCount`) without a schema
@@ -1825,7 +1787,7 @@ reader now runs it. So the pass moved to where a root's entry is made
 and the existing per-revision, per-root `Witness` artifact keeps the PASSED entry: no new artifact
 kind, the same pinning and eviction, dropped with the revision (every change type makes a new
 revision). The CLI builds it per read as before. What this does not give: a FIRST ask on another
-root of the same revision pays its own `LiteralReach::new` (~0.3 s) and suffix trees again; the
+root of the same revision pays its own `LiteralReach::new` and suffix trees again; the
 owned-data refactor would remove that and is left for when it is measured to matter.
 
 **Equal answers:** the resident and context-server session tests (`engine::resident::*`,
@@ -1833,17 +1795,17 @@ owned-data refactor would remove that and is left for when it is measured to mat
 renamed `a_digest_after_a_prove_answers_as_a_cold_digest` and pins the pruned digest.
 
 **Measured on CDO** (release-fast; one long-lived `alsem mcp` session per binary over stdio,
-asks in order; machine under outside load, so first asks vary):
+asks in order; two runs each; machine under outside load, so first asks vary):
 
-| Ask | W2-1 | W2-1b |
-|---|---|---|
-| digest RR, 1st (cold engine) | 25.8 s / 30.5 s | 26.0 s / 76.3 s (load) |
-| digest RR, 2nd (same revision) | 3.34 s / 4.02 s | 0.16 s / 0.46 s |
-| explain IR, 1st | 4.74 s / 10.2 s | 4.74 s / 7.96 s |
-| explain IR, 2nd | 0.70 s / 0.91 s | 0.25 s / 0.23 s |
-| engine child peak RSS (VmHWM) | 6,150,516 KB | 6,168,452 KB |
+| Ask | W2-1b against W2-1 |
+|---|---|
+| digest RR, 1st (cold engine) | x1.01 (the calmer run) |
+| digest RR, 2nd (same revision) | x0.08 (both runs) |
+| explain IR, 1st | x1.00 (the calmer run) |
+| explain IR, 2nd | x0.30 (both runs) |
+| engine child peak RSS (VmHWM) | x1.00 |
 
-The passed entries cost ~+18 MB of engine RSS (within the 8 GiB cross-app budget); a per-root
+The passed entries cost under 1 % of engine RSS (within the 8 GiB cross-app budget); a per-root
 entry was already kept, now with its pruned paths and statuses.
 
 **Schemas:** digest JSON 2.1.0 → 2.2.0 and explain JSON `al-sem.explain/2` → `/2.1` for the
@@ -1895,12 +1857,12 @@ then and no group path is computed, exactly as before W2-0b (no fixture reaches 
 Query's per-operation rows are L4's, and ConTinAI reads them; marking or dropping rows by a
 second judgement would put a cone fact on a substrate that cannot reproduce it (L4 has no
 literal frames, and the cone's literal handling is both `param_guard` in singleton SCCs and the
-per-root `LiteralReach` pass). Measured first (CDO `bc3ccb18`, before and after 3a): at the
-**table** level the two substrates already agree in both directions for IssueReminder and
-RunReportID: every table explain's physical class names (own and
+per-root `LiteralReach` pass). Measured first (CDO, before and after 3a): at the
+**table** level the two substrates already agree in both directions for IssueReceipt and
+RunRoute: every table explain's physical class names (own and
 beyond) is in query's writes once beyond is filled, and no table query's per-operation rows write
 may persist is outside the cone. The difference is per **operation kind**: query lists the
-`CDO Log Attachment` `Modify` operations (§1 item 9) and a `Delete` the cone drops, while the
+`Letter Log Enclosure` `Modify` operations (§1 item 9) and a `Delete` the cone drops, while the
 table stays a physical write of both through its `DeleteAll` and `Insert`. So the leg is:
 
 1. every table the cone's physical class names is in query's writes (per-operation rows or
@@ -1918,7 +1880,7 @@ table stays a physical write of both through its `DeleteAll` and `Insert`. So th
 Tests: `output_invariants::query_effects_writes_agree_with_the_cone_on_the_fixture` (always on;
 discrimination: `cone_root` returning `None` for effects fails at "the cone was read") and
 `output_cdo::cdo_query_effects_writes_agree_with_the_cone` (CDO-gated, the three routines and
-the `CDO Log Attachment` pin).
+the `Letter Log Enclosure` pin).
 
 ### 12.3 Q4, the RecordRef receiver bit
 
@@ -1930,60 +1892,58 @@ The IR knows the receiver's declaration where the body walk captures a record op
 operation, beside two existing bools; nothing measured to gate). Only `alsem query` reads it:
 `on a RecordRef (table decided at run time)` for those operations, `table not resolved` for the
 rest; JSON `receiver: "RecordRef"` on such a row, `tableNotResolved.recordRef` and
-`down.counts.tableNotResolvedRecordRef`. On CDO every one of IR's and RR's unresolved-table
-operations is on a declared `RecordRef` (`FilterRecord`, `RecRef`, `MergeTableRec`, … checked
-against the declarations); the fixtures show both cases (`OutIssueDocument`'s `RecRef` and
+`down.counts.tableNotResolvedRecordRef`. The fixtures show both cases (`OutIssueDocument`'s `RecRef` and
 `OutFieldOps`' RecordRef lock; r2a's undeclared `Missing.Get` stays "table not resolved").
 
 ### 12.4 Cost on CDO
 
-`release-fast`, baseline passed as an argument. Cold CLI (`/usr/bin/time -v`; wall / peak RSS):
+`release-fast`, baseline passed as an argument. Cold CLI (`/usr/bin/time -v`), after against
+before (`3cc163f0`):
 
-| Command | Before (`3cc163f0`) | After |
+| Command | Wall time | Peak RSS |
 |---|---|---|
-| `query effects` IR human / JSON | 12.9 / 14.2 s, 3.06 / 3.11 GB | 20.6 / 20.3 s, 3.13 / 3.11 GB |
-| `query effects` RR human / JSON | 14.2 / 13.7 s, 3.12 / 3.10 GB | 22.1 / 22.2 s, 3.10 / 3.15 GB |
-| `query touches` IR vs `CDO File`, human / JSON | 14.6 / 14.5 s, 3.13 / 3.11 GB | 19.9 / 20.5 s, 3.11 / 3.17 GB |
-| `query touches` RR vs `CDO File`, human / JSON | 19.6 / 21.5 s, 3.14 / 3.11 GB | 21.7 / 22.3 s, 3.13 / 3.11 GB |
-| `explain` IR / RR human (reference) | load-skewed | 21.0 / 23.0 s, 3.15 / 3.14 GB |
+| `query effects` IR human / JSON | x1.60 / x1.43 | x1.02 / x1.00 |
+| `query effects` RR human / JSON | x1.56 / x1.62 | x0.99 / x1.02 |
+| `query touches` IR vs `Letter Sheet`, human / JSON | x1.36 / x1.41 | x0.99 / x1.02 |
+| `query touches` RR vs `Letter Sheet`, human / JSON | x1.11 / x1.04 | x1.00 / x1.00 |
 
-Resident engine, one long-lived `alsem mcp` session per binary, asks in order (engine child
-VmHWM after each):
+Resident engine, one long-lived `alsem mcp` session per binary, asks in order (memory: engine child
+VmHWM after the ask), after against before:
 
-| Ask | Before | After | After, `--low-mem` (before) |
-|---|---|---|---|
-| query effects IR, 1st (cold engine) | 13.1 s, 3.71 GB | 25.1 s, 5.58 GB | 23.5 s, 4.41 GB (13.0 s, 2.70 GB) |
-| query effects IR, 2nd | 0.05 s | 0.25 s | 0.25 s |
-| query effects RR, 1st / 2nd | 0.05 / 0.05 s | 5.8 / 0.26 s | 5.9 / 0.26 s |
-| query touches IR / RR vs `CDO File` | 0.04 / 0.05 s | 0.23 / 0.25 s | 0.24 / 0.26 s |
-| explain IR after the queries | 14.0 s | 1.2 s | 1.1 s (11.5 s) |
-| digest RR, last | 7.4 s, 6.06 GB | 1.05 s, 6.19 GB | 1.05 s, 4.98 GB (4.99 GB) |
+| Ask | Default | `--low-mem` |
+|---|---|---|
+| query effects IR, 1st (cold engine) | time x1.92, memory x1.50 | time x1.81, memory x1.63 |
+| query effects IR, 2nd | time x5 | — |
+| query effects RR, 1st / 2nd | time over x100 / x5 | — |
+| query touches IR / RR vs `Letter Sheet` | time x6 / x5 | — |
+| explain IR after the queries | time x0.09 | time x0.10 |
+| digest RR, last | time x0.14, memory x1.02 | memory x1.00 |
 
-A query-only session now holds the fold and the root's tree (+1.9 GB at the first query, the
+A query-only session now holds the fold and the root's tree (the
 same cells the first explain built before); after one ask of each kind the engine peak is
-6.19 GB against 6.06 GB (+0.12 GB, inside the 8 GiB cross-app budget) and 4.98 GB under
-`--low-mem` (inside 6 GiB). A warm query costs ~0.2 s more (the rollup and its rendering).
-Sizes: query effects human IR 4.9 → 20.9 KB (25 → 62 lines), RR 4.5 → 24.7 KB (23 → 70 lines);
-JSON IR 853 → 893 KB, RR 828 → 940 KB.
+x1.02 (inside the 8 GiB cross-app budget) and x1.00 under
+`--low-mem` (inside 6 GiB). A warm query costs a few times more than before, still far less than a cold one (the
+added part is the rollup and its rendering); the first query on RR now pays for RR's tree.
+Sizes: the human query effects output is a few times longer, the JSON a little larger.
 
 ## 13. The final hands-on CDO review (2026-11-05, branch `mcpout/w3bc`)
 
 Three output bugs, each with its root cause and the rule it now follows.
 
-1. **Prove's human `unknown` listed every blocker** (§4.7). IR `writes-table:Data Exch.`:
-   47,875 B, over the inline cap. The human block now groups by kind
+1. **Prove's human `unknown` listed every blocker** (§4.7). For IR and one
+   table the answer was over the inline cap. The human block now groups by kind
    (first-seen order), states each kind's count split by place (this workspace, dependency code,
    not placed; omitted for a kind with no place, such as `coverage-incomplete`), and lists the
    first 3 per kind, workspace ones first; `--detail` / MCP `detail` lists all. JSON unchanged.
-   After: 22 lines, 2,076 B.
-2. **A workspace-code write with no `path:` and no reason** (§3.4.2). IR's `CDO Queue Entry`
-   Insert: the cone listed three paths, all through `RunReportID → QueueMail`, which IR's literal
+   After: a short block, far under the cap.
+2. **A workspace-code write with no `path:` and no reason** (§3.4.2). IR's `Letter Queue Entry`
+   Insert: every path the cone listed went through `RunRoute → QueueLetter`, which IR's literal
    arguments rule out; the literal pass dropped them (`via_paths` empty, `pathsProducerTruncated`)
    while the row stayed live, since row liveness is judged by kind (any live direct fact of the
    kind and table). The pass now searches the root's guarded tree for the first live state owning
    one of the row's own operations (`DigestEffectResult::own_path`); the line prints that witness,
    or `no path kept: <reason>`. On CDO the witness re-enters workspace code beyond
-   `Codeunit Reminder-Issue::OnRun` (33 hops, through Sales-Post and a CDO event subscriber), and
+   `Codeunit Receipt-Issue::OnRun` (a long path, through dependency code and a workspace event subscriber), and
    the line says so. **Open for the owner:** by §3.4.1's placement rule ("a workspace operation
    reached only after crossing into dependency code is placed under that crossing") such a row
    belongs under the crossing, not in "writes in workspace code". The fix does not move it: the
@@ -2001,33 +1961,32 @@ Three output bugs, each with its root cause and the rule it now follows.
 ## 14. Output step 1b: query marks rows, it still drops none (2026-11-05)
 
 §12.2 kept query's rows L4's and stated the substrate difference once, on the coverage line. The
-second review (astra top 5) showed that is too far from the row: IssueReminder's `CDO Queue Entry`
-row said `through DocHandle`, a route the root's literal arguments rule out. Query now **marks**
+second review (astra top 5) showed that is too far from the row: IssueReceipt's `Letter Queue Entry`
+row said `through HandleLetter`, a route the root's literal arguments rule out. Query now **marks**
 each row the cone can judge (`literalRoute`), and still drops none; `via` is unchanged. Because
 the cone keeps no per-operation identity for every row (one effect per kind and table, one
 evidence operation; `origin_operation_ids` need not hold every operation of the kind), a row is
 judged by operation only where the cone names its operation (origin or evidence anchor), and by
 kind only to say the cone keeps no live write of that kind on that table (`notInCone`; no group
-lists it for that kind; the cone search was not truncated). Measured on CDO `bc3ccb18`:
-of IssueReminder's rows 5 % are `coneRoute`, under 1 % `notInCone` (the `CDO Log Attachment` `Modify`
-operations of §12.2), under 1 % `otherRoute` (`CDO Queue Entry`, the cone's live route entering through
-`Reminder-Issue::OnRun`), 94 % not judged (reads, locks, temporary records, dependency rows, and
-writes whose kind the cone keeps live but whose operation it does not name); RunReportID is
-about the same. A first cut judged `notInCone` per operation id and marked four times as many IssueReminder
-rows, among them `CDO E-Mail Log` inserts explain shows live: that is the identity gap above.
+lists it for that kind; the cone search was not truncated). Measured on CDO:
+of IssueReceipt's rows a few are `coneRoute`, very few `notInCone` (the `Letter Log Enclosure` `Modify`
+operations of §12.2) or `otherRoute` (`Letter Queue Entry`, the cone's live route entering through
+`Receipt-Issue::OnRun`), and most are not judged (reads, locks, temporary records, dependency rows, and
+writes whose kind the cone keeps live but whose operation it does not name); RunRoute is
+about the same. A first cut judged `notInCone` per operation id and marked many more IssueReceipt
+rows, among them `Letter Log` inserts explain shows live: that is the identity gap above.
 
 ---
 
 ## Appendix A. How the numbers were produced
 
-- Build: `TREE_SITTER_AL_PATH=/home/sshadows/Projects/al-sem/tree-sitter-al
-  CARGO_TARGET_DIR=/home/sshadows/Projects/al-sem/target-w2r2 cargo build --profile release-fast
+- Build: `TREE_SITTER_AL_PATH=~/Projects/al-sem/tree-sitter-al
+  CARGO_TARGET_DIR=~/Projects/al-sem/target-w2r2 cargo build --profile release-fast
   --bin alsem` in the `mcpout/wave0-1` worktree at `a2464efc` (2 min 13 s).
 - One `alsem batch` manifest, 21 jobs on the CDO baseline (passed as an argument; `CDO_WS` not
   set): explain human/JSON, digest JSON/human (`--deterministic`), query effects JSON/human, prove
-  may-commit JSON/human for IR and RR; prove `writes-table:CDO E-Mail Log` (RR) and
-  `writes-table:Issued Reminder Header` (IR); touches IR vs `CDO File` `--direction down` JSON.
-  Wall 5 min 43 s, peak RSS 3.15 GB.
+  may-commit JSON/human for IR and RR; prove `writes-table:Letter Log` (RR) and
+  `writes-table:Issued Receipt Header` (IR); touches IR vs `Letter Sheet` `--direction down` JSON.
 - Class, union, crossing, event, no-path and gap counts: a script over the digest JSON applying the
   §3.2 rules to `detail.tempState` (`classify`), unions by resource id, crossings by the group
   evidence site; owner apps of no-path operations from the app-hash part of their operation ids
@@ -2036,7 +1995,7 @@ rows, among them `CDO E-Mail Log` inserts explain shows live: that is the identi
   routine keys, crossing records with prefix, one path on decision effects, non-trivial scoped
   guarantees, folded diagnostics and dependency unresolved), serialized with sorted keys and
   two-space indent.
-- §1 item 9: query rows for `CDO Log Attachment` against the digest's rows for it, then the CDO
-  source (the log attachment table and the e-mail log table), read only.
+- §1 item 9: query rows for `Letter Log Enclosure` against the digest's rows for it, then the CDO
+  source, read only.
 - Mock-up lines are 1-based as the branch prints them. Scratch outputs were removed after the
   measurements; the build directory `target-w2r2` was kept for re-runs.

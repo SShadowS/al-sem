@@ -196,19 +196,18 @@ than 5 % of either, gate **comments only** as a `BuildProfile` field, following 
 
 **Measured 2026-10-30** (step 2; before = `1de18d98`, after = the step 2 commit;
 `release-fast`, each binary built in its own target dir; peak RSS from
-`/usr/bin/time -v`, mean of 3 runs). The pinned CDO baseline
-(`U:/Git/DO-cdo-baseline/Cloud`) is not on the measuring machine, so the second
-workspace is another local checkout (with
-10 `.app` packages, and thousands of own-line `//` lines in its own source). To split
+`/usr/bin/time -v`, mean of 3 runs). The pinned baseline
+(`$CDO_WS`) is not on the measuring machine, so another
+workspace stands in for it. To split
 the cost, a third build lowered everything except comments (`collect_comments`
 forced empty: no `AlFile::comments`, no `doc`); it was measured and not committed.
 
 | Run | Before | No comments | After | Delta, total | Delta, comments only |
 |---|---|---|---|---|---|
-| `aldump --program-call-graph-stats` on DO | 1,477.8 MB | 1,511.7 MB | 1,540.9 MB | +63.2 MB, **+4.3 %** | +29.2 MB, **+2.0 %** |
+| `aldump --program-call-graph-stats` on that workspace | 1 | x1.02 | x1.04 | **+4.3 %** | **+2.0 %** |
 | `al-call-hierarchy --project` (the LSP build path, `LspSnapshot::build_full_with`) on the 1000-file perf corpus | 59.7 MB | 61.1 MB | 61.0 MB | +1.3 MB, +2.2 % | ~0 (the corpus has no comments) |
 
-The stats JSON on DO is byte-identical before and after. Comments cost 2.0 %, under
+The stats JSON there is byte-identical before and after. Comments cost 2.0 %, under
 the 5 % bar, so **no gate is added**. The corpus has no captions or comments, so its
 +1.3 MB is not text: it is the new fields and run-to-run noise (the no-comments
 build is within 0.1 MB of the full one). The LSP was measured through its CLI build
@@ -721,7 +720,7 @@ own spec: `docs/superpowers/specs/2026-10-30-rules-to-policy-design.md`.
 - **Needs.** `policy check` declares `ViewNeeds::rules` and the writer index
   (`Plan::own = substrate::RULES`, a new plan field for a substrate a command reads
   outside any run) only for a policy with a pin.
-- **Hand confirmation.** Triage on Continia DO found a majority rule on few fields,
+- **Hand confirmation.** Triage on a real workspace found a majority rule on few fields,
   so `--table/--field --emit-policy` also writes every key below the bar,
   commented out, with its counts.
 
@@ -836,7 +835,7 @@ about to change. Steps 5–6 make the card trustworthy across calls and add the 
 
 1. Memory cost of the text fields on the LSP corpus and the CDO closure (step 2).
    Decides only whether comments get a gate. *Answered 2026-10-30 (4.1b): comments
-   +2.0 % on DO, no gate. Re-measure on the pinned CDO baseline when it is at hand.*
+   +2.0 %, no gate. Re-measure on the pinned baseline when it is at hand.*
 2. Does `SymbolReference.json` carry field `Caption` / `ToolTip` for symbol-only apps?
    Check on a real `.app` before promising captions for them.
 3. Should `explain --diff` be a flag on `digest` (`digest --diff p --explain`) rather

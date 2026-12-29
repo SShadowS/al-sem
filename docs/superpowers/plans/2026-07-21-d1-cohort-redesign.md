@@ -36,7 +36,7 @@ witness per `(loop, terminal)` (3.2M), each walking ~28k-hop predecessor chains.
 - Goldens: `scripts/check-goldens --regen` regenerates ALL five families; regen is
   a MEASUREMENT — triage, never blind-bless. This redesign CHANGES output shape →
   goldens WILL move → regen + triage confirming the DECOMPRESSED tuples match.
-- Fresh resolver (`src/program/`) untouched; north-star SHA `0a3b85bc…` reproduces.
+- Fresh resolver (`src/program/`) untouched; the recorded north-star hash reproduces.
 - Never pipe a gate through `| tail` (exit code lies) — redirect to a log + grep.
 - Measurement: `cargo build --profile release-fast`; kill stale `alsem.exe`; DETACHED
   run via `logs/run-det-d1only.ps1` (Start-Process survives harness reaping) +
@@ -44,7 +44,7 @@ witness per `(loop, terminal)` (3.2M), each walking ~28k-hop predecessor chains.
   Stages, gating off Hot counters; perf_trace.rs:58-61); span/counter names are
   BARE not cat-prefixed; `serde_json` sorts object keys so grep individual keys.
   8020 corpus at `…/scratchpad/corpus-8020`; DO at
-  a second private workspace; substrate ~19 min.
+  a second private workspace; on 8020 the substrate alone takes many minutes.
 - CHANGELOG.md updated. Stage explicitly; never `git add -A`. Branch:
   `feat/d1-reachability` (continue). Commit trailer:
   `Claude-Session: https://claude.ai/code/session_016wtDZDfc9Gcyjz1GjZpPhQ`
@@ -275,7 +275,7 @@ only when a consumer needs the full loop list.
   d1 wall, the census (ΣNeed / static+reached facts / cohorts / unique loopsets),
   peak RSS. Compare to the ~8 h / killed baselines.
 - [ ] Full-default 8020: FINISHED y/n, total wall, peak RSS, per-detector tail.
-- [ ] Regression bands: DO default (5.23 s), 8020 3-det.
+- [ ] Regression bands: DO default, 8020 3-det.
 - [ ] Update handoff doc; commit. If STILL above target, the census tells whether to
   build the deferred global-arrival-cohort solver (Task R-full).
 

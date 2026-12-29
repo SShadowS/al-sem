@@ -9,33 +9,33 @@
 > would be synchronized wrongness); the Id-only-subtype collapse sliver closed by including the raw subtype discriminator
 > in the param fp AND making PLAIN dispatch decline on the collapse marker (it previously only gated chain type-queries);
 > T4 precedence wording fixed (var-first, never fields-first); extension-field folding visibility-scoped-or-fail-closed;
-> the sig_fp persistence audit; classify-only (no `is_blob_like` broadening); quoted-only undercoverage documented). Sixth resolution arc (master `f495e24`, CDO real-`unknown` primary 1.75% /
-> `unknown=317`: CompoundReceiver 144, UntrackedReceiver 91, OverloadAmbiguous 56, MemberNotFound 25, BuiltinPrecedenceCollision 1;
-> `genuine_wrong=0`). Three grounded threads:
+> the sig_fp persistence audit; classify-only (no `is_blob_like` broadening); quoted-only undercoverage documented). Sixth resolution arc (master `f495e24`; the
+> `unknown` reasons are BuiltinPrecedenceCollision, CompoundReceiver, MemberNotFound, OverloadAmbiguous and
+> UntrackedReceiver). Three grounded threads:
 > 1. **The `*_applicability` defect (broken gate on master):** `verify_event_subscriber_route`'s strict arity invariant
 >    (`differential.rs:571-573`, `sub > publisher → violation`) predates commit `ae35e90`'s Sender-tolerant `+1` wiring
 >    (`index.rs:255-306`, `[IntegrationEvent(IncludeSender=true)]` prepends an implicit Sender param). The
 >    `event_violations` are EXACTLY the newly, legitimately wired subscribers (`ae35e90`'s own measured delta). Fix = mirror
 >    the `+1` in the checker + docs + a regression unit test. Restores the full CDO harness green (126/128 → 128/128).
-> 2. **ABI param-Subtype fidelity (soundness, CDO-yield ZERO measured):** `parse_method`'s param mapping takes only the
+> 2. **ABI param-Subtype fidelity (soundness):** `parse_method`'s param mapping takes only the
 >    outer `RawTypeDef.name` — same root cause as the fixed return-type gap. Consequence beyond the (already-fail-closed)
 >    chain guard: collapsed same-arity ABI overloads resolve CONFIDENTLY via plain dispatch (`Evidence::Abi`, arbitrary
 >    survivor) — an UNGUARDED latent false-`Source` class for plain calls. Carrying param Subtype un-collapses genuine
 >    overloads (they then correctly decline `OverloadAmbiguous` at dispatch when args can't disambiguate). Frame honestly:
->    defensive plumbing, no CDO metric delta (all CDO deps are EmbeddedSource; 0 collapse-marked routines measured).
-> 3. **Record-field chains (the real yield):** `Rec."Field".X()` + bare implicit-Rec `"Field".X()` — measured **real
->    sites in the pinned baseline workspace** (x0.14 in CompoundReceiver, x0.86 in UntrackedReceiver — the largest single lever left), ALL resolvable via existing
+>    defensive plumbing.
+> 3. **Record-field chains (the real yield):** `Rec."Field".X()` (CompoundReceiver) + bare implicit-Rec `"Field".X()`
+>    (UntrackedReceiver), resolvable via existing
 >    catalogs (Blob/Text/Enum) once a table-field type index exists. `FieldDecl` is parsed with zero consumers; add a field
 >    surface on `ObjectNode`, fold TableExtension fields (the established `table_extensions_of` pattern), one non-method
 >    Member arm, one EnumType-as-chain-base→List entry, and the bare-quoted-field implicit-Rec recognition.
 
 **Goal:** Fix the broken master gate at its root; close the plain-dispatch ABI arbitrary-survivor class; resolve the
-record-field chain population — driving CDO real-`unknown` down (~317 → ~275, measured not promised) with **zero
+record-field chain population — driving real-`unknown` down (measured not promised) with **zero
 false-`Source`/`Catalog`** (`genuine_wrong` stays 0), every new resolution fixture-proven + exhaustively adjudicated.
 
 **Architecture:** T1 first (a one-line invariant fix + test — unblocks a fully-green CDO harness for every later gate run).
 T2 second (ingestion-layer fidelity; includes the ABI table-field Subtype fix T3 consumes). T3 the field index + the
-explicit `Rec."Field".X()` arm. T4 the bare implicit-Rec quoted-field capture (most of the population). T5 measure/close. All fail-closed;
+explicit `Rec."Field".X()` arm. T4 the bare implicit-Rec quoted-field capture. T5 measure/close. All fail-closed;
 reuse `classify_type_text`/`parsed_type_to_receiver`/the existing catalogs — zero new type-classification code.
 
 **Tech Stack:** Rust (edition 2024, toolchain 1.96.0). No new dependency. No `engine::l3`/`engine::l2` import in
@@ -80,7 +80,7 @@ reuse `classify_type_text`/`parsed_type_to_receiver`/the existing catalogs — z
   REWRITE its stale doc comment (:6899-6917). Keep a companion fixture that still exercises the collapse marker (two
   IDENTICAL raw entries — a true duplicate). Stale doc comments to fix: `abi_ingest.rs:322-340`, `build.rs:314-333`,
   `resolver.rs:260-282`/:1711-1757 ("ABI params never carry Subtype" → "degraded only on the decline subset").
-- **CDO yield: 0 (measured).** All CDO deps are EmbeddedSource; 0 collapse-marked routines. Fixture-proven, like T1 of plan 5.
+- Fixture-proven, like T1 of plan 5.
 
 **T3/T4 — record-field chains:**
 - `FieldDecl{number,name,data_type,field_class,is_blob_like}` (`crates/al-syntax/src/ir/decl.rs:56-62`) — zero consumers
@@ -94,24 +94,24 @@ reuse `classify_type_text`/`parsed_type_to_receiver`/the existing catalogs — z
   `classify_type_text(&field.type_text)` → `parsed_type_to_receiver` — zero new classification code (`"blob"→Framework(Blob)`,
   `"enum ..."→EnumType`, `"text"/"code"→Framework(Text)` all exist).
 - Enum chain base: `ReceiverType::EnumType` already dispatches `Ordinals/Names/AsInteger/FromInteger` via the Enum catalog
-  (`resolver.rs:1672-1682`); the multi-level `Rec."My Enum".Ordinals().Count()` needs ONE new mapping — EnumType as a
+  (`resolver.rs:1672-1682`); counting an enum field's ordinals in one chain needs ONE new mapping — EnumType as a
   chain BASE: `Ordinals()`/`Names()` → `Framework(List)` (LIST already has `count`, `member_catalog.rs:180-184`).
 - **T4 (the bare form):** bare `"Field".X()` inside a Table/TableExtension routine (no dot in `receiver_text` → lands
   `UntrackedReceiver` today). Recognize a QUOTED identifier receiver in Table/TableExt scope as an implicit-Rec field
-  (mirror the bare-call Step-3 implicit-Rec precedent) → the same field-index typing. Measured population: nearly all
-  Blob, one kind Text[250] `.Trim()`, after excluding the report-dataitem-named Record vars (`"My Dataitem".GetView()`
-  — a quoted DATAITEM name is a Record VAR, not a field). **PRECEDENCE (round-1 critical, one rule):** the existing
+  (mirror the bare-call Step-3 implicit-Rec precedent) → the same field-index typing. Report-dataitem-named
+  Record vars are excluded (`"My Dataitem".GetView()` — a quoted DATAITEM name is a Record VAR,
+  not a field). **PRECEDENCE (round-1 critical, one rule):** the existing
   var/param/global/dataitem lookup runs FIRST and WINS (AL scoping — vars shadow fields); the field lookup fires ONLY on a
   var-lookup miss; on any collision/uncertainty → the non-field binding or `Unknown`, NEVER prefer the field. Quoted-only
   is deliberate fail-closed UNDERCOVERAGE (unquoted field receivers `MyBlob.CreateInStream()` are legal AL — deferred,
   documented; T3's explicit `Rec.Field` arm handles both quoted and unquoted since `Rec.` disambiguates).
-- Fixtures ground truth: `Rec."Error Message".X()` Blob, `Rec."File Blob"`, `Rec."My Enum".Ordinals().Count()`
-  (Enum, multi-level), `"File Blob".CreateInStream(...)` bare (the most common), etc.
+- Fixtures ground truth: `Rec."My Note".X()` Blob, `Rec."My Blob"`, the count of an enum field's ordinals
+  (Enum, multi-level), `"My Blob".CreateInStream(...)` bare, etc.
 
-**Gates:** `cdo_full_program_coverage_and_self_reported_metric` (ceilings 0.01751 / 317);
-`cdo_l3_semantic_audit_no_fresh_wrong` (`genuine_wrong==0`, `FRESH_MISSING_CEILING=10`, `FRESH_WRONG_CEILING=149`);
+**Gates:** `cdo_full_program_coverage_and_self_reported_metric` (ceilings at the measured rate and count);
+`cdo_l3_semantic_audit_no_fresh_wrong` (`genuine_wrong==0`, `FRESH_MISSING_CEILING`, `FRESH_WRONG_CEILING`);
 `sum(unknownByReason)==unknown`; post-T1 also `fan_out_applicability_zero_violations` + `route_applicability_zero_violations`
-(newly green — then GATED for every later task). `CDO_WS="<a second private workspace>"`, SINGLE tests.
+(newly green — then GATED for every later task). `CDO_WS="<the private workspace>"`, SINGLE tests.
 
 ## Round-2 addenda (binding on the tasks; the reviewers' remaining guardrails)
 
@@ -183,7 +183,7 @@ reuse `classify_type_text`/`parsed_type_to_receiver`/the existing catalogs — z
 - [ ] **Step 4: Run — pass** + (WITH `CDO_WS`, SINGLE) `fan_out_applicability_zero_violations` +
   `route_applicability_zero_violations` now GREEN (event_violations → 0 — all of them are IncludeSender-true routes, per the
   `ae35e90` population math); `cdo_full_program_coverage_and_self_reported_metric` + `cdo_l3_semantic_audit_no_fresh_wrong`.
-  EXPECTATION: byte-identical 1.75%/317 IF no non-IncludeSender over-wired route exists on CDO; if the conditional wiring
+  EXPECTATION: byte-identical rate and count IF no non-IncludeSender over-wired route exists on CDO; if the conditional wiring
   REMOVES over-wired routes, that is a false-`Source` correction — ADJUDICATE each (don't auto-fail), record the delta.
   Full CDO harness 128/128.
 - [ ] **Step 5: rustfmt + clippy + (no-CDO) test + commit** — `fix(resolve): event-applicability checker honors the implicit
@@ -205,7 +205,7 @@ Test unit + probe `.app` + CDO gates.
   (e) a TRUE-duplicate probe pair (identical raw entries incl. discriminators) still collapse-marks; (f) **PLAIN-DISPATCH
   MARKER GUARD (round-1 critical):** plain `resolve_in_object` dispatch on a collapse-MARKED SymbolOnly candidate declines
   (the marker previously only gated chain type-queries — a marked survivor must never resolve confidently via plain
-  dispatch either); (g) NEUTRALITY: CDO byte-identical (0 marked on CDO).
+  dispatch either); (g) NEUTRALITY: CDO byte-identical.
 - [ ] **Step 2: Run — fail.**
 - [ ] **Step 3: Implement** — generalize the reconstruction helper for params + fields (bare-fallback TEXT rule + the
   discriminator-bearing FP rule — text and fp serve different contracts); `parse_method` + `parse_field` carry the
@@ -216,8 +216,8 @@ Test unit + probe `.app` + CDO gates.
   stable across fidelity changes; if any, version-bump it. Rewrite the stale doc comments (`abi_ingest.rs:322-340`,
   `build.rs:314-333`, `resolver.rs:260-282`/:1711-1757 — the marker now fires on exact duplicates AND unsafe
   indistinguishable degraded overloads, not "only true duplicates") and the N11 test's doc (`program_resolve_harness.rs:6899-6917`).
-- [ ] **Step 4: Run — pass** + CDO byte-identical (1.75%/317; 0 collapse-marked before AND after — the fix is dormant on
-  CDO by construction; if anything moves, STOP) + the 2 applicability gates stay green.
+- [ ] **Step 4: Run — pass** + CDO byte-identical (the fix is dormant there; if anything
+  moves, STOP) + the 2 applicability gates stay green.
 - [ ] **Step 5: rustfmt + clippy + (no-CDO) test + commit** — `feat(resolve): ABI param/field Subtype fidelity — genuine
   overloads un-collapse and decline honestly; bare-fallback on decline shapes (Task 2)`.
 
@@ -229,7 +229,7 @@ Test unit + probe `.app` + CDO gates.
 `framework_returns.rs` (or the Enum catalog site); Test `tests/r0-corpus/ws-record-field-chain/` + CDO gates.
 
 - [ ] **Step 1: Write failing + negative fixtures.** POSITIVES: (a) `Rec."Error Msg Blob".CreateInStream(S)` (Blob field →
-  Framework(Blob) → catalog member resolves); (b) `Rec."Doc Status".Ordinals().Count()` (Enum field → EnumType →
+  Framework(Blob) → catalog member resolves); (b) the count of an enum field's ordinals (Enum field → EnumType →
   `Ordinals()` → Framework(List) → `Count()` resolves — the multi-level chain); (c) a TableExtension-declared field on the
   base table resolves the same way (folding); (d) an ABI-tier table's field (needs T2's parse_field) types correctly.
   NEGATIVES (→ `Unknown`): unknown field name; a field whose type is scalar (`Integer`) — member call on it declines;
@@ -257,7 +257,7 @@ Test unit + probe `.app` + CDO gates.
 
 **Files:** Modify `src/program/resolve/receiver.rs`; Test fixtures + CDO gates.
 
-- [ ] **Step 1: Write failing + negative fixtures.** POSITIVES: (a) inside a Table's procedure, `"File Blob".CreateInStream(S)`
+- [ ] **Step 1: Write failing + negative fixtures.** POSITIVES: (a) inside a Table's procedure, `"My Blob".CreateInStream(S)`
   → the implicit-Rec field types Framework(Blob) → resolves; (b) same inside a TableExtension procedure (the base+own field
   surface). NEGATIVES (→ `Unknown` or the correct non-field binding): (c) a quoted RECORD VAR / report-dataitem name used as
   a receiver (`"My Dataitem".GetView()`) — the VAR binding wins (AL scoping: locals/params/globals/dataitems shadow
@@ -292,12 +292,12 @@ Test unit + probe `.app` + CDO gates.
   (fixture-proven); T3/T4 the measured drops. DEFERRED visible: untrackedReceiver residual, reclassification, protected
   Variables[], deeper chains.
 - [ ] **Step 6: Charter memory + MEMORY.md pointer. Commit** — `docs(resolve): applicability fix + param-Subtype +
-  record-field chains complete — real-unknown 1.75%→X% (Task 5)`.
+  record-field chains complete — real-unknown before→after (Task 5)`.
 
 ---
 
 ## Roadmap — beyond this plan
 
-The honest-taxonomy reclassification (OverloadAmbiguous 56 / MemberNotFound 25 → charter §5 sub-states); the remaining
+The honest-taxonomy reclassification (OverloadAmbiguous / MemberNotFound → charter §5 sub-states); the remaining
 `untrackedReceiver` non-field residual; protected `Variables[]` (once var-access modelling exists); deeper cross-object
 chains; risk-weighted centrality reporting (charter §8).

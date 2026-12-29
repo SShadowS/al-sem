@@ -2,11 +2,11 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking. Use superpowers:systematic-debugging for any failure (root cause before fixes).
 
-**Goal:** Drive the CDO real-`unknown` call-edge rate (23.6% today) down to its provably-dynamic residual via strict-enum taxonomy, a generated platform-global catalog, framework-catalog gaps, then typed receiver dispatch — without a false-positive explosion in the L5 detectors.
+**Goal:** Drive the CDO real-`unknown` call-edge rate (high today) down to its provably-dynamic residual via strict-enum taxonomy, a generated platform-global catalog, framework-catalog gaps, then typed receiver dispatch — without a false-positive explosion in the L5 detectors.
 
 **Architecture:** Replace the stringly-typed `(dispatch_kind, resolution)` ladder with strict Rust enums (`DispatchKind` / `Resolution`, folding `UnknownReason` into `Resolution::Unknown(reason)`), keeping the golden/projection boundary byte-stable via `enum→&str`. Then ship pure RECLASSIFICATION (no new resolved edges): a generated bare-global catalog + framework-catalog gaps. Baseline the metric cleanly. THEN ship graph EXPANSION (new resolved edges) phase by phase — Record table-procedure dispatch, receiver-type scope/globals/return-type inference, TableID const-prop, guard-predicate suppression — each gated by a fresh CDO re-measurement + detector-precision re-triage.
 
-**Tech Stack:** Rust, `phf` perfect-hash catalogs, tree-sitter-al V2, rayon. Goldens are Rust-owned (`REGEN_TEMP_GOLDENS=1 cargo test`). Measurement harness: `aldump --l3-call-graph-stats <ws>` + `aldump --l3-unknown-breakdown <ws>`. CDO app under test: a second private workspace.
+**Tech Stack:** Rust, `phf` perfect-hash catalogs, tree-sitter-al V2, rayon. Goldens are Rust-owned (`REGEN_TEMP_GOLDENS=1 cargo test`). Measurement harness: `aldump --l3-call-graph-stats <ws>` + `aldump --l3-unknown-breakdown <ws>`. App under test: CDO, a private workspace.
 
 **Branch:** `engine-d22` (continue; off `master`).
 
@@ -154,7 +154,7 @@ mod tests {
 
 ---
 
-## Task 2: Generated bare-global catalog (reclassify ~1247 `bare-unresolved`)
+## Task 2: Generated bare-global catalog (reclassify `bare-unresolved`)
 
 **Rationale:** AL forbids unqualified cross-object calls, so a bare `Foo()` not in the caller's own object and not in the ~25-entry allowlist is overwhelmingly a missing PLATFORM GLOBAL (GuiAllowed, CreateInStream, StrSubstNo overloads, Database::, etc.). A hand-list drifts per BC version → wrong architecture. Build an OFFLINE generator that emits a `phf_set!`/`phf_map!` from an authoritative source; apply on the bare `NotFound` path as pure reclassification (NO new resolved-to-routine edges).
 
@@ -197,13 +197,13 @@ fn platform_global_not_in_hand_allowlist_is_builtin() {
 - [ ] **Step 3: Build the generator** — `tools/gen-al-builtins/main.rs`: parse the chosen source into a sorted, deduped, lowercased name list (+ overload arity where the source carries it); emit `global_builtins.rs` via `phf_codegen` (or a literal `phf_set!`/`phf_map!` text emit). Header comment: provenance. Run it; commit the generated file + generator + vendored source snapshot.
 - [ ] **Step 4: Wire** `global_builtin_disposition` to consult generated set after the hand list. Rebuild `cargo build --lib`.
 - [ ] **Step 5: Run** the new test → PASS. Run `cargo test l3cg` → existing member/global tests green.
-- [ ] **Step 6: Re-measure CDO** — build `cargo build --release --bin aldump`; run `--l3-call-graph-stats` + `--l3-unknown-breakdown`. Confirm `bare-unresolved` dropped by ~1247 (to its irreducible residual = genuine typos / truly-missing), realUnknownRate fell, and `resolved` count UNCHANGED (pure reclassification). Record numbers in the commit body.
+- [ ] **Step 6: Re-measure CDO** — build `cargo build --release --bin aldump`; run `--l3-call-graph-stats` + `--l3-unknown-breakdown`. Confirm `bare-unresolved` dropped sharply (to its irreducible residual = genuine typos / truly-missing), realUnknownRate fell, and `resolved` count UNCHANGED (pure reclassification). Record numbers in the commit body.
 - [ ] **Step 7: Reconsider regenerating `member_builtins.rs`** from the same generator so both catalogs share one source of truth. If the source cleanly covers Record/RecordRef/framework intrinsics, regenerate `member_builtins.rs` and diff against the hand catalog — any DROP is a regression to investigate (the hand list may have entries the source lacks); any ADD is a gain. Keep whichever is the superset; document the merge.
 - [ ] **Step 8: Commit** — generator + generated catalog(s) + wiring + tests + CHANGELOG (Added). Message records BC-version provenance + CDO delta.
 
 ---
 
-## Task 3: Framework catalog gaps (reclassify ~39 `framework-method-not-in-catalog`)
+## Task 3: Framework catalog gaps (reclassify `framework-method-not-in-catalog`)
 
 **Files:**
 - Modify: `src/engine/l3/call_resolver.rs` — extend `--l3-unknown-breakdown` to NAME the missing `(kind, method)` pairs (so the gap list is concrete). Add an `aldump --l3-framework-gaps <ws>` sub-report OR augment the existing breakdown output with the top missing `(ReceiverBuiltinKind, method)` tuples.
@@ -223,14 +223,14 @@ fn platform_global_not_in_hand_allowlist_is_builtin() {
 
 **Files:** measurement only + oracle hardening.
 
-- [ ] **Step 1:** Build release `aldump` + `alsem`. Run `--l3-call-graph-stats` + `--l3-unknown-breakdown` on CDO. Confirm cumulative: unknown dropped ~1286 (1247 + 39), realUnknownRate materially down, ZERO new resolved edges across Tasks 1–3, and the breakdown now dominated by the EXPANSION buckets (`record-table-procedure` ~812, `untracked-receiver` ~881, `compound-receiver` ~243).
+- [ ] **Step 1:** Build release `aldump` + `alsem`. Run `--l3-call-graph-stats` + `--l3-unknown-breakdown` on a private workspace. Confirm cumulative: unknown dropped by what Tasks 2 and 3 reclassified, realUnknownRate materially down, ZERO new resolved edges across Tasks 1–3, and the breakdown now dominated by the EXPANSION buckets (`record-table-procedure`, `untracked-receiver`, `compound-receiver`).
 - [ ] **Step 2: Detector-precision check** — run `alsem analyze` on CDO; confirm the actionable-finding count + per-detector TP% did NOT move (Tasks 1–3 add NO edges, so detectors must be byte-stable). Any movement = a reclassification leaked into the cone; root-cause it.
 - [ ] **Step 3: Extend contract oracles** (`tests/l3cg_oracles.rs`): every `builtin` edge's method is in a catalog (global or member); no edge is both `builtin` and `resolved`; every `unknown` carries a concrete `UnknownReason`; every `resolved` edge's `to` exists in the symbol table.
 - [ ] **Step 4: Commit** the baseline as a labeled checkpoint. `cargo test` full → GREEN. Message: "clean reclassification baseline — CDO realUnknownRate X%".
 
 ---
 
-## Task 5: Phase 3 — Record table-procedure dispatch (first NEW resolved edges, ~812)
+## Task 5: Phase 3 — Record table-procedure dispatch (first NEW resolved edges)
 
 > **GATE:** Re-measure CDO BEFORE starting (capture the `record-table-procedure` count). This task lands NEW resolved edges → pair with a CDO detector re-triage (spec §7) on completion.
 
@@ -247,13 +247,13 @@ fn platform_global_not_in_hand_allowlist_is_builtin() {
 - [ ] **Step 2:** Build `ReceiverType` + `infer_receiver_type` for the EXISTING cases first (Object/Interface/Enum/Framework/Record-builtin), routing the current logic through it. Full suite GREEN with zero golden diff = refactor sound.
 - [ ] **Step 3:** Add Record-receiver Phase-B branch (b): catalog miss → `routines_in_object(tableObj)` arity dispatch → `resolved`/`member-not-found`. Use the d22 effective-own-table logic for the receiver's table id.
 - [ ] **Step 4:** New test → PASS. Full `cargo test` → triage every golden diff (some `record-table-procedure` unknowns legitimately become `resolved`/`method` edges — regen Rust-owned goldens, inspect each diff is intended).
-- [ ] **Step 5: Re-measure CDO** — `record-table-procedure` → near 0; `resolved` UP ~800; realUnknownRate down.
+- [ ] **Step 5: Re-measure** — `record-table-procedure` → near 0; `resolved` UP; realUnknownRate down.
 - [ ] **Step 6: Detector re-triage** (spec §7) — `alsem analyze` CDO; use the `triage-findings` skill. Per-detector TP% must NOT regress. New transitive FPs (e.g. `db-op-in-loop` now tracing through a resolved table proc) are the signal for the Task 8 guard work — record them, do not suppress ad hoc.
 - [ ] **Step 7: Commit** — CHANGELOG (Added/Changed) + CDO delta + triage summary.
 
 ---
 
-## Task 6: Phase 4 — receiver-type scope + globals + return-type + chained inference (untracked ~881 + compound ~243)
+## Task 6: Phase 4 — receiver-type scope + globals + return-type + chained inference (untracked + compound)
 
 > **GATE:** Re-measure CDO before/after. Lands new resolved edges → detector re-triage.
 
@@ -269,11 +269,11 @@ fn platform_global_not_in_hand_allowlist_is_builtin() {
 
 ---
 
-## Task 7: Phase 5 — intra-procedural TableID/Enum const-prop (dynamic→static; reclassify ~70 floor)
+## Task 7: Phase 5 — intra-procedural TableID/Enum const-prop (dynamic→static; reclassify the floor)
 
 > **GATE:** Re-measure. Keep layers ACYCLIC — no L4→L3 feedback.
 
-**Architecture (spec §5):** Cheap intra-procedural const tracker in L3 Phase A. `MyId := Database::Customer` caches a static table id in the routine env; `RecordRef.Open(MyId)` / `.GetTable(rec)` flows a static `Record{table_id}` (dynamic→resolved). Cross-procedural / DB-derived ids stay honestly `dynamic` (a new `Resolution` lens — NOT `unknown`). Reclassify the `non-object-receiver-type` Variant/primitive floor (~70) to `dynamic` where genuinely runtime-typed.
+**Architecture (spec §5):** Cheap intra-procedural const tracker in L3 Phase A. `MyId := Database::Customer` caches a static table id in the routine env; `RecordRef.Open(MyId)` / `.GetTable(rec)` flows a static `Record{table_id}` (dynamic→resolved). Cross-procedural / DB-derived ids stay honestly `dynamic` (a new `Resolution` lens — NOT `unknown`). Reclassify the `non-object-receiver-type` Variant/primitive floor to `dynamic` where genuinely runtime-typed.
 
 **Files:**
 - Modify: `src/engine/l3/receiver_type.rs` — add the intra-procedural const tracker; `RecordRef` with a known table id → `Record{table_id}` dispatch.
@@ -302,7 +302,7 @@ fn platform_global_not_in_hand_allowlist_is_builtin() {
 
 ## Final validation (after Task 8)
 
-- [ ] `cargo build --release --bin aldump` + `--bin alsem`. Final CDO `--l3-call-graph-stats` + `--l3-unknown-breakdown`: report the full before/after journey (23.6% → residual), with the residual provably dynamic.
+- [ ] `cargo build --release --bin aldump` + `--bin alsem`. Final CDO `--l3-call-graph-stats` + `--l3-unknown-breakdown`: report the full before/after journey (first rate → residual), with the residual provably dynamic.
 - [ ] Full `cargo test` GREEN. `KNOWN_DIVERGENCES.json` stays `[]`.
 - [ ] All contract oracles in `tests/l3cg_oracles.rs` pass (resolved→symbol-exists, builtin→catalog, unknown→reason, dynamic→genuinely-runtime, no builtin∧resolved).
 - [ ] Per-detector TP% on CDO non-regressed across all phases (the §7 guard work is the lever).

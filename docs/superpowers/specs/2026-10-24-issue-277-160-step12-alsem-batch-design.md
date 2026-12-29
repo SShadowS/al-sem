@@ -51,10 +51,10 @@ Words (each defined once):
    after the one tree, `:543` `drop(dependency_calls);`). With two tree jobs they are lent to every tree and
    dropped after the last (D5.3).
 3. **P-N6: a dropped view's pages do not stack under the next view.** `diff $WS $WS` (two single-app views
-   in one process) peaks at 1.11 × single-app `fingerprint` (1,631,876 vs 1,466,292 KiB, cdo profile, two
+   in one process) peaks at 1.11 × single-app `fingerprint` (cdo profile, two
    rounds each), not ≈ 2 ×. So views built one after another (D4) cost the largest view, plus what is held.
 4. **Step 9's outcome S′** (conductor, 2026-10-24): fingerprint B0 and `diff` stay single-app in case B too;
-   prove, `fingerprint --routine` and `fingerprint --inventory-only` go cross-app at ≈ 3.1-3.3 GB each
+   prove, `fingerprint --routine` and `fingerprint --inventory-only` go cross-app, each with a peak near one digest's
    (step 9 §8.0, **estimate**). The bench's `f` (fingerprint B0) is single-app in both cases, so `ADF` has
    the same shape in case A and case B.
 5. **`WitnessRequest`'s set form is agreed with step 9; this step lands it** (D5.1, §9). Two seam points
@@ -140,7 +140,7 @@ Spec panel round 2 (findings S15-S18, O16-O19 and sol's re-raises of S2, O15, O2
 
 Why: CI and the bc-dev tooling run analyze, digest and fingerprint on the same revision. Each pays the
 program build, attach, context and default run again. Default analyze and digest run the SAME detector run,
-so on CDO a batch of the two should cost about one digest (23.8 s) instead of 17.0 + 23.8 s (**estimate**,
+so a batch of the two should cost about one digest instead of 1.7 digests (**estimate**,
 P-N5 confirms).
 
 ## 2. Non-goals
@@ -496,12 +496,12 @@ pub enum TreeRead { Effects /* digest; prove in case B */,
 ```
 
 Case A ships `TreeRead::Effects` only; `FingerprintQuery` and `Inventory` are step 9's (§9; names from step 9
-§4.5, which may still move). **No tree outlives `prepare`** (step 9 §4.5: a cross-app tree is ≈ 282 MiB,
-201 MB of it the pd arena): each tree is composed, its read is computed on it, and it is dropped, all inside
+§4.5, which may still move). **No tree outlives `prepare`** (step 9 §4.5: a cross-app tree is large,
+most of it the pd arena): each tree is composed, its read is computed on it, and it is dropped, all inside
 `prepare` before `det` takes `caps`, as digest's is today. So the producer arena is never alive during a run
 (E18) and a worker holds no tree across a view boundary. Each tree job gets its OWN tree over its OWN
 subjects (the epic's `trees: BTreeMap<JobId, _>`, §5.9). So a job's tree is its standalone tree by
-construction. The cost is one `compose_tree` per tree job (2.2 s for `d`, step 6 §14.4), never a second
+construction. The cost is one `compose_tree` per tree job (about a tenth of `d`'s wall, step 6 §14.4), never a second
 pass. The assertion `"a tree is composed over a Roots witness request"` (`session.rs:408-410`) becomes
 "every tree demand's subjects are inside the view's request" (same intent: a tree never sees a subject the
 pass did not compose).
@@ -603,7 +603,7 @@ after the last view: (11) again, for every job left
 - **D6.3 What a worker retains across a view boundary** (S6). Item (11) writes a job as soon as it and every
   earlier job are finished, so a worker holds across a view boundary only:
   (a) the `SideDoc`s of a diff job whose other side is on a later view (one side's snapshot; P-N6 sizes it at
-  ≈ 160 MB on CDO), and (b) the `JobOutput`s of finished jobs that wait for an EARLIER job still on a later
+  about 0.11 × single-app `fingerprint`'s peak), and (b) the `JobOutput`s of finished jobs that wait for an EARLIER job still on a later
   view. A manifest whose jobs are listed grouped by view holds nothing under (b). (c) (amended at Task 8,
   R7-1) the `WorkspaceInputs` of views still to come: D3 reads every workspace before the first build, so a
   later view's read exists from the start; each read is freed after its last view (a job hands its read to
@@ -614,8 +614,8 @@ after the last view: (11) again, for every job left
   outputs=<bytes> sides=<bytes> inputs=<bytes>` at each view start (`sides` counts diff's snapshot sides,
   the only side that can wait; `inputs` is each read's `inputs` census bucket, once per read). **No tree term**: every tree read's output is fully owned and each tree is dropped right after its
   read (D5.4), so held tree reads (`DigestEffects`, case B `TreeReadOut`) are part of the jobs' `SideDoc`s /
-  `JobOutput`s, never a tree. CDO output sizes (step 6 Part 1 files): analyze SARIF 9.8 MB (primary), 74 MB (`--scope all`);
-  digest `d` 20 MB, `h` 443 MB; fingerprint B0 JSON 130 MB. Part 2's output-heavy manifest `O` measures the
+  `JobOutput`s, never a tree. The outputs (step 6 Part 1 files) differ a lot in size: digest `h` is by far the largest, then
+  fingerprint B0 JSON and analyze SARIF with `--scope all`; `d` and primary SARIF are small. Part 2's output-heavy manifest `O` measures the
   worst case we run (§7); F5 spills held outputs to temp files if `O` misses.
 - **D6.4 Cut readers.** They keep composing their own cut snapshot inside `compute` at (9), after `det` is
   released, exactly as standalone. Each is one more composition on the single-app view
@@ -755,27 +755,27 @@ Two rules, kept apart (S7):
   `⌊E16_BUDGET_KIB / P⌋ = 0` (no row today comes near), `W` = 1 and the parent prints one stderr line
   `al-sem batch: the largest measured job peak exceeds the 28 GiB budget; running one worker`.
 - **`KIND_PEAK_KIB`** (committed table, one row per (command, universe), rounded up to the next 256 MiB)
-  holds, per kind, the max of (a) that kind's standalone CDO `VmHWM` median and (b) the median peak of every
+  holds, per kind, the max of (a) that kind's standalone `VmHWM` median and (b) the median peak of every
   measured batch shape whose **heaviest standalone member** is that kind (O16/S15, decided). A shape's peak
   is charged to ONE row, never to every kind in it: `U` → policy; `U−p` (U without policy) and `O` → digest
   (`h` is their heaviest member); `AD`, `ADF` → digest; `AS` → analyze cross-app. A manifest's `P` is the max
   row over its kinds, so a manifest shaped like a measured shape is admitted at that shape's peak (its
   heaviest member is in it), while a light kind is not inflated by a heavy shape it happens to be part of.
-  Rejected: rows keyed by shape (they need a shape matcher for arbitrary manifests). Rows known today (release-fast, step 6 bench): analyze
-  cross-app ≈ 2.99 GiB, digest ≈ 3.01-3.35 GiB, policy cross-app 7.94 GiB, fingerprint B0 single-app
-  1.40 GiB, analyze single-app ≈ 0.72 GB. Part 4b measures every other row (events, query, graph, prove,
+  Rejected: rows keyed by shape (they need a shape matcher for arbitrary manifests). Peaks known today (release-fast, step 6 bench; analyze
+  cross-app = 1): digest 1.00-1.12, policy cross-app 2.65, fingerprint B0 single-app
+  0.47, analyze single-app about 0.23. Part 4b measures every other row (events, query, graph, prove,
   diff, and the case B rows). A kind with no row takes the largest row (fail-safe). The table cites its
   numbers file.
 - **Limit L1 (stated, not a guarantee).** The budget is enforced for manifests whose views are no heavier
   than the measured shapes: per view, at most the union of `U`'s requests and at most `U`'s tree jobs; per
   worker, held bytes (D6.3) at most `O`'s. A manifest outside these shapes (many large-root digests on one
-  view, or a long list of 443 MB outputs that wait for a late job) can exceed its row. `alsem batch --help`
-  says so, and that the table is CDO-calibrated: a larger workspace needs a re-measure.
-- What `W` gives with the projected rows (§7.3 estimates; Part 4b replaces them): the digest row ≈ max(`h`
-  3.35 GiB, `O` ≈ 3.64 GB, `U−p` ≈ 3.6 GB) ≈ 3.6 GB rounds to 3.75 GiB → no policy: `⌊28 / 3.75⌋ = 7` →
-  **4** (so `ADF`, `W4`, `W4u` all run at 4); the policy row ≈ max(7.94 GiB, `U` ≈ 8.7 GB) rounds to
-  8.25 GiB → with policy: `⌊28 / 8.25⌋ = 3`, capped → **2**; case B rows (prove, `fingerprint --routine`,
-  `--inventory-only`, ≈ 3.1-3.3 GB, **estimate**) → **4**.
+  view, or a long list of very large outputs that wait for a late job) can exceed its row. `alsem batch --help`
+  says so, and that the table is calibrated on the pinned baseline: a larger workspace needs a re-measure.
+- What `W` gives with the projected rows (§7.3 estimates; Part 4b replaces them): the digest row is the max of
+  `h`, `O` and `U−p`, and the budget holds it more than four times → no policy:
+  **4** (so `ADF`, `W4`, `W4u` all run at 4); the policy row is the max of `p` and `U`, and the budget holds it
+  more than twice → with policy, capped → **2**; case B rows (prove, `fingerprint --routine`,
+  `--inventory-only`, each near one digest's peak, **estimate**) → **4**.
 - Each worker, a one-batch run's in-process worker 0 included (amended at final round 1, FR-10), prints
   `[batch] worker <b> peak_kib=<VmHWM>` (read from `/proc/self/status` at the end of its
   run; omitted where the file does not exist) to its stderr under `ALSEM_RETAINED_CENSUS=1`, so Part 4 can
@@ -815,7 +815,7 @@ in the spawned binary exist only under `cfg(debug_assertions)` (the test profile
 | T14 | `witness_request_union` (lib): `scope(union(a, b)) = scope(a) ∪ scope(b)` on a model with primary and dependency rows, stated by assignment | — | equal sets | `primary: a.primary && b.primary` |
 | T15 | `analyze_and_digest_share_one_run` (cli): one view, analyze default + digest | — | the trace has one `finish_run` per `RunKey` | put the job index in `RunKey` → two runs |
 | T16 | `single_app_builders_agree` (lib, P-N10): the three single-app builders give equal models on r0 dirs (`--no-roots-config` both ways) | — | equal model rows | flip `skip_roots_config` in one → differs |
-| T17 | `batch_worker_count`: (lib) the admission function over an injected table: `⌊budget / P⌋` = 0, 1, 3, ≥ 4 (enough batches) → `W` = 1, 1, 3, 4 without policy and **1, 1, 2, 2** with policy (the formula's `min`, then the cap: S16); (lib, the COMMITTED table, the shape-charging rule O16) the bench manifests `AD`, `ADF`, `U−p`, `O` ×4 batches → `W` 4, and `U` ×4 → 2: a shape's peak raised only its heaviest member's row, so the analyze and digest rows stay under `budget / 4`; (cli, the real table) manifests of 1, 3, 5 batches without policy and 3 batches with one `policy check` job | — | lib: the stated `W`s; cli: the `batch.workers` instant reads 1, 3, 4, **2**, and the child start/exit instants never show more than `W` children alive | drop the policy cap → 3; drop `max(1, …)` → 0; charge `U`'s peak to every kind in it → `ADF` gets 3 |
+| T17 | `batch_worker_count`: (lib) the admission function over an injected table: `⌊budget / P⌋` = 0, 1, 3, ≥ 4 (enough batches) → `W` = 1, 1, 3, 4 without policy and **1, 1, 2, 2** with policy (the formula's `min`, then the cap: S16); (lib, the COMMITTED table, the shape-charging rule O16) the bench manifests `AD`, `ADF`, `U−p`, `O` and `U`, ×4 batches each → the `W` that the heaviest member's row allows: a shape's peak raised only its heaviest member's row; (cli, the real table) manifests of 1, 3, 5 batches without policy and 3 batches with one `policy check` job | — | lib: the stated `W`s; cli: the `batch.workers` instant reads 1, 3, 4, **2**, and the child start/exit instants never show more than `W` children alive | drop the policy cap → 3; drop `max(1, …)` → 0; charge `U`'s peak to every kind in it → `ADF` gets too few |
 | T19 | `empty_request_composes_only_with_a_tree` (cli, counters from the trace; `witness.members` from the worker's stderr with `ALSEM_RETAINED_CENSUS=1`, `detector_context.rs:1380-1387`): (a) `digest --tests` on a change that resolves no root, alone and in a batch with analyze; (b) `query` alone and a batch of query + graph (no run, no request, no tree); (c) case B adds `fingerprint --inventory-only` | (a) the census line reads `witness.members=0` | (a) `build.cone` 1, `build.snapshot` 1, `build.witness_pass` 0; (b) `build.cone` 0, `build.witness_pass` 0 | infer "no composition" from `witness.is_empty()` → (a) `build.snapshot` 0 and the `testCoverage` block is missing; make an empty request compose → (b) `build.cone` 1 |
 | T20 | `write_order_under_merged_streams` (cli, standalone, `2>&1` into one pipe): degraded analyze (the `al-sem: warning:` line before stdout, `alsem.rs:1664-1670`); `policy check` with diagnostics and `--out` (output file, then the diagnostic lines, `:921-925`); a policy job whose `--out` write fails (the stderr lines that follow are not written) | the warning / diagnostics are non-empty (asserted) | the merged bytes equal goldens minted from the base binary at Task 0 | write a fixed stdout, stderr, files order → the degraded-analyze golden differs |
 | T22 | **case B only; activates on the rebase onto step 9** (`#[ignore]` with reason "needs step 9" until then): `batch_tree_reads_use_own_subjects` (cli): ONE cross-app batch of `fingerprint --inventory-only`, `fingerprint --routine R1`, `fingerprint --routine R2` (R1 ≠ R2), `prove R1 may-commit`, on `ws_split` (not `ws_dep()`: there `DoWork` writes the dependency's table 18 itself, so no output shows a shared raw set and the union break is not observable; measured at Task 11) | R1's and R2's standalone query outputs differ, and R1's cone reaches a dependency routine R2's does not (asserted), so a shared raw set is observable | each job byte-equal to its standalone run (stdout, stderr lines, exit, files) | give every tree read the whole union `raw` → inventory gains inherited facts / dependency apps (`filter_by_class`) and the R2 query gains R1's dependency rows |
@@ -850,16 +850,16 @@ in the spawned binary exist only under `cfg(debug_assertions)` (the test profile
 
 ### 7.1 How it runs
 
-One CDO bench after the final panel, through `agentflow run --name bench`: `release-fast`, clean detached
+One bench on the pinned baseline after the final panel, through `agentflow run --name bench`: `release-fast`, clean detached
 worktrees, `WS` from `cdo_ws` in `.agent/config.json` (never written into a file), peaks and walls by
 `maxrss.py` (`/work/bench/160-10-11a/maxrss.py`: kernel `VmHWM`, mimalloc as shipped). `P` = branch base,
 `H` = final-panel head. A round is void when the external load exceeds 8 (load gate before each part, as
 step 9's OD-4). Runs interleave (a, d, f, s, AD, ADF, AS, U, O, a, …), never back to back of one kind. Every
 run stays in the shared 32 GiB cgroup; no other memory-heavy work runs in the slot (step 9's session shares
-it). `F` = step 6's `d` file; `F88` = step 6's `h` file set (many roots).
+it). `F` = step 6's `d` file; `G` = step 6's `h` file set (many roots).
 
 Jobs: `a` = `analyze $WS --format sarif` (default detectors); `d` = `digest $WS --file $F --format json`;
-`h` = `digest $WS <F88> --format json`; `f` = `fingerprint $WS --format json --out $T/f.json` (B0,
+`h` = `digest $WS <G> --format json`; `f` = `fingerprint $WS --format json --out $T/f.json` (B0,
 single-app in both cases); `s` = `analyze $WS --single-app --format sarif`; `p` = `policy check $WS
 --format json` (bundled policy); `aa` = `analyze $WS --scope all --format sarif`.
 
@@ -868,7 +868,7 @@ Batches:
 - **`U` (union-heavy)** = [a, d, h, p, events fanout, query touches] (one cross-app view: the union of `d`'s
   and `h`'s roots plus policy's `primary`, two trees, D5.3's borrow mode for both digests).
 - **`O` (output-heavy)** = [s, h, f, aa] (views: single-app (s, f) first, then cross-app (h, aa)): `f`'s
-  130 MB output waits for `h` across the single→cross boundary (D6.3 (b)), on top of `h`'s view.
+  large output waits for `h` across the single→cross boundary (D6.3 (b)), on top of `h`'s view.
 
 - **Part 1 (identity, counters, census)**: histogram SHA P = H; SARIF P vs H (both scopes, both universes);
   per job of `AD`, `ADF`, `AS`, `U`, `O`: stdout, stderr lines, exit, files `cmp` against H standalone
@@ -916,46 +916,49 @@ B1 as first worded (ADF < a + d) is **reported, not a bound** (decided: replaced
 
 ### 7.3 Feasibility from measured numbers (CDO; step 6 final bench, release-fast, 3 rounds)
 
-| Run | Wall, median [range] | Peak (`VmHWM`) |
+| Run (`o` = 1) | Wall, median | Peak (`VmHWM`) |
 |---|---|---|
-| `o` (analyze d47/d49/d51; proxy for `a`) | 16.99 s [16.93-17.04] | 3,137,828 KiB |
-| `d` digest, a few roots | 23.77 s [23.71-24.34] | 3,151,384 KiB |
-| `h` digest, many roots | 41.39 s [41.38-41.45] | 3,510,088 KiB |
-| policy cross-app | 27.50 s [27.49-27.84] | 8,327,444 KiB |
-| fingerprint B0 single-app (1 round) | 5.39 s | 1,471,224 KiB |
-| analyze `--single-app` (older head) | 3.7 s | 714-755 MB |
+| `o` (analyze d47/d49/d51; proxy for `a`) | 1 | 1 |
+| `d` digest, a few roots | 1.40 | 1.00 |
+| `h` digest, many roots | 2.44 | 1.12 |
+| policy cross-app | 1.62 | 2.65 |
+| fingerprint B0 single-app (1 round) | 0.32 | 0.47 |
+| analyze `--single-app` (older head) | 0.22 | about 0.23 |
 
-Default `a` was not timed at step 6's head (10+11a head: 18.6 s); Part 2 measures it (P-N8).
+The band of each 3-round wall is under 3 % of its median. The full measurements are kept privately. All walls
+and peaks below use the same unit.
+
+Default `a` was not timed at step 6's head; Part 2 measures it (P-N8).
 
 **Estimates** (not measured):
-- `AD` on one view = digest's whole run (its run IS analyze's) + analyze's projection and SARIF (≈ 1 s) ≈
-  **24.8 s**. `ADF` = `AD` + the single-app `f` view (≈ 5.4 s) ≈ **30.2 s**. Same in case A and case B
+- `AD` on one view = digest's whole run (its run IS analyze's) + analyze's projection and SARIF (≈ 0.06) ≈
+  **1.46**. `ADF` = `AD` + the single-app `f` view (≈ 0.32) ≈ **1.78**. Same in case A and case B
   (S′ keeps `f` single-app).
 - `U` ≤ policy's peak (raw of every primary routine held through `det`) + `h`'s tree at (5) while policy's
-  raw is alive (`h` − `d` ≈ 0.36 GB is the tree's own increment at step 6). No clone term: D5.3 borrows. No
+  raw is alive (`h` − `d` ≈ 0.11 is the tree's own increment at step 6). No clone term: D5.3 borrows. No
   tree bytes past the read: every tree read's output is fully owned (step 9 §4.7: `FingerprintQueryResult`
   carries each witness's terminal evidence; the inventory map its five keys), so each tree is dropped right
   after its read, at (5), before `det`. The tree increment and policy's own peak (at the `det` fill) need
-  not coincide, so ≈ **8.7 GB** is an upper estimate, against a limit of 1.15 × 8,327,444 = 9,576,561 KiB.
+  not coincide, so ≈ **2.77** is an upper estimate, against a limit of 1.15 × policy's peak = 3.05.
   P-N9 checks the borrow mode keeps no extra bytes.
-- `O` ≈ `h`'s view peak + `f`'s held 130 MB output (no held tree) ≈ **3.64 GB** against 1.15 × 3,510,088 =
-  4,036,601 KiB.
+- `O` ≈ `h`'s view peak + `f`'s held output (≈ 0.04; no held tree) ≈ **1.16** against 1.15 × `h`'s peak =
+  1.29.
 
 | Bound | Limit | Projection | Verdict |
 |---|---|---|---|
-| B1a | < 40.02 s − bands | 24.8 s | pass (saving ≈ 15 s; void need ≈ 2 s) |
-| B1b | < 45.4 s − bands | 30.2 s | pass |
-| B1 as first worded (reported) | < 40.02 s | 30.2 s | would pass |
-| B2 (ADF) | ≤ 3,624,092 KiB | ≈ 3.16-3.20 M KiB (view 1's peak; `a`, `d` are written before view 2 since they precede `f`) | pass, ≈ 0.4 GB room |
-| B3 (AS) | ≤ 3,608,502 KiB | ≈ a's peak | pass |
-| **B2u** | ≤ 9,576,561 KiB | ≤ ≈ 8.7 GB (**estimate**, provisional) | pass with ≈ 0.9 GB room; P-N9 at Task 1 decides; then F13's checks, then STOP |
-| **B2o** | ≤ 4,036,601 KiB | ≈ 3.64 GB | pass |
+| B1a | < `a` + `d` − bands | 1.46 | pass (saving ≈ 0.9; void need ≈ 0.12) |
+| B1b | < `a` + `d` + `f` − bands | 1.78 | pass |
+| B1 as first worded (reported) | < `a` + `d` | 1.78 | would pass |
+| B2 (ADF) | ≤ 1.15 × `d`'s peak | ≈ 1.01-1.02 (view 1's peak; `a`, `d` are written before view 2 since they precede `f`) | pass, ≈ 0.13 room |
+| B3 (AS) | ≤ 1.15 × `a`'s peak | ≈ a's peak | pass |
+| **B2u** | ≤ 3.05 | ≤ ≈ 2.77 (**estimate**, provisional) | pass with ≈ 0.28 room; P-N9 at Task 1 decides; then F13's checks, then STOP |
+| **B2o** | ≤ 1.29 | ≈ 1.16 | pass |
 | B4 | ≤ 1.03 × P | a one-job batch holds a plan and one output (D6.1 keeps today's release points) | pass (likely) |
-| B5 (ADF, case A and B) | Σ ≤ 29,360,128 KiB | 4 × ≈ 3.2 M ≈ 12.8 M KiB | pass |
-| B5 (W4u) | same | 4 × ≈ 3.6 GB ≈ 14.4 GB (**estimate**) | pass |
-| B5, case B batch of prove / `fingerprint --routine` / `--inventory-only` (reported) | same | 4 × ≈ 3.3 GB ≈ 13.2 GB (**estimate**, step 9 §8.0) | pass (estimate; Part 4b measures the rows) |
-| B5p (policy, W = 2) | Σ of two ≤ 29,360,128 KiB | 2 × 8,327,444 ≈ 16.7 M KiB | pass |
-| B6 | W4 ≤ 1.25 × W1q | unknown: `d` uses ≈ 4.6 cores on average (110 CPU-s / 23.8 s), `o` ≈ 8.8; four at Q = 5 use 20 of 22 CPUs; the risk is memory bandwidth | **unknown → P-N7** |
+| B5 (ADF, case A and B) | Σ ≤ 29,360,128 KiB | four times `ADF`'s projected peak: well inside | pass |
+| B5 (W4u) | same | four times `U−p`'s projected peak: well inside (**estimate**) | pass |
+| B5, case B batch of prove / `fingerprint --routine` / `--inventory-only` (reported) | same | four times a peak near one digest's: well inside (**estimate**, step 9 §8.0) | pass (estimate; Part 4b measures the rows) |
+| B5p (policy, W = 2) | Σ of two ≤ 29,360,128 KiB | twice policy's peak: well inside | pass |
+| B6 | W4 ≤ 1.25 × W1q | unknown: `d` uses ≈ 4.6 cores on average, `o` ≈ 8.8; four at Q = 5 use 20 of 22 CPUs; the risk is memory bandwidth | **unknown → P-N7** |
 | B7 | W4 ≤ 4 × W1f | W4 ≈ 1.2-1.6 × W1f (**estimate**) | pass (likely) |
 
 ### 7.4 Projection before the code (binding)
@@ -967,7 +970,7 @@ At Task 1, before the driver is written:
   what D5.3's borrow mode keeps alive for one `compose_tree` longer, and `U`'s estimate. It is read with
   D5.3's borrow mode applied (it is the design); a projected B2u miss then goes through F13 before the stop.
 - **P-N7**: four concurrent standalone `d` at `RAYON_NUM_THREADS=5` vs one at 5 vs one at full, Σ `VmHWM`;
-  projects B5-B7. It needs an **exclusive memory slot** (≈ 12.6 GB in the shared cgroup, no other session's
+  projects B5-B7. It needs an **exclusive memory slot** (four digests' memory in the shared cgroup, no other session's
   memory-heavy run). **If no exclusive slot is free at Task 1**: Task 1 does not project B6 from a contended
   run; the driver task waits (its earlier, non-driver tasks may proceed); the conductor decides when the slot
   is free (it schedules both sessions sharing the cgroup) and runs P-N7 then, before the driver task starts.
@@ -1040,7 +1043,7 @@ neither redesigns.
 - **Counter rows**: the second to merge restates D10's rows for its commands (prove becomes `DIGEST_ROW` in a
   batch view, step 9 §4.6).
 - **Bounds**: B1a, B1b, B2, B3 use B0 `f`, single-app in both cases, so their projections do not change. B5
-  in case B adds the reported row for the cross-app prove / query forms (≈ 3.3 GB each, **estimate**;
+  in case B adds the reported row for the cross-app prove / query forms (**estimate** in §7.3;
   Part 4b measures and the table takes them).
 
 ## 10. Decided items and amendments this spec asks the epic to take
@@ -1091,20 +1094,20 @@ Asked of the epic:
 - **12A-18 (operator decision, 2026-10-24, after Task 1's STOP)**: B6 (four-worker throughput ≥ 0.8 × 4 ×
   one) is **reported, not gating**. Task 1 measured four concurrent digests at 1.45 × one (bound 1.25 ×) on
   clean rounds, while every other bound passed. The same reading found master's digest regressed after step
-  6's merge (`d` 40 s vs 23.8 s, `h` 118 s vs 41 s; cause 444d0c8b, filed as #289), which inflates the
+  6's merge (`d` x1.7, `h` x2.9; cause 444d0c8b, filed as #289), which inflates the
   contention. The operator chose a working `alsem batch` now over the throughput target: `W` stays as D12
   derives it; Task 12 measures and reports B6 (on #289's fix if it has landed); a follow-up investigation of
   four-worker throughput is filed as a discovery. B1a, B1b, B2, B2u, B2o, B5 and B7 stay gating.
 - **12A-19 (operator decision, 2026-10-25, "Accept and merge", after Task 12's bench)**: three bounds that
   Task 12 missed are **reported, not gating**; the numbers are in
   `docs/measurements/2026-10-25-issue-277-160-step12.md`.
-  - **B2u**: `U` peaked at 10,056,180 KiB, 1.216 × `p` 8,273,244 (bound 1.15 ×; rerun 1.215). F13's diagnosis
+  - **B2u**: `U` peaked at 1.216 × `p` (bound 1.15 ×; rerun 1.215). F13's diagnosis
     is case (c): the miss is the union itself, not an entry or a tree kept alive past its reader. Reported,
-    not gating; a follow-up is filed. `KIND_PEAK_KIB`'s policy check cross-app row carries `U`'s peak (39
-    steps), so `W` is derived from it.
-  - **B1a, B1b**: void twice (F3). The walls' bands on the shared host (3-9 s, rerun 7-18 s) exceed what the
-    void check allows, while the saving was stable at about 15.5 s per round. Reported, not gating.
-  - **B4 walls**: `H + bH ≤ P + bP` missed on 14 of 24 rows (F8): H's median is up to 1.9 s over P,
+    not gating; a follow-up is filed. `KIND_PEAK_KIB`'s policy check cross-app row carries `U`'s peak,
+    so `W` is derived from it.
+  - **B1a, B1b**: void twice (F3). The walls' bands on the shared host (wider still in the rerun) exceed what the
+    void check allows, while the saving was stable from round to round. Reported, not gating.
+  - **B4 walls**: `H + bH ≤ P + bP` missed on 14 of 24 rows (F8): H's median is somewhat over P,
     and on three missed rows (`a`, `ecs`, `qes`) H is at or below P and misses only on the noise band;
     every B4 peak passed. B4's walls are reported, not gating; its peaks stay gating.
   - **B6** stays reported (12A-18). B2, B3, B2o and the B4 peaks stay gating.

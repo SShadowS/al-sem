@@ -18,9 +18,8 @@ refactors:
 - Identical count already present on 2026-07-14, BEFORE both refactor
   merges, with `FC: no differences` byte-comparison at the time.
 - The authoritative fresh resolver (`aldump --program-call-graph-stats`) on the
-  same workspace: **unknown = 0 in both scopes**, output SHA-256 byte-identical
-  to the recorded baseline
-  `0a3b85bc832ff0a3e77acee118d203edbf62827dc37617c8d9315fe52d5cb7d0`.
+  same workspace: output byte-identical to the recorded baseline (its SHA-256 is
+  the recorded hash).
 
 Possible future task: make `alsem analyze`'s preflight consume the fresh
 resolver's coverage instead of L3's, so the misleading warning goes away.
@@ -30,34 +29,22 @@ resolver's coverage instead of L3's, so the misleading warning goes away.
 | Check | Result |
 |---|---|
 | Full suite `cargo nextest run --release` | 2457/2457 pass (7 skipped = `#[ignore]`d dumps) |
-| CDO gate (`ENFORCE_CDO_WS=1`) | PASS — 188/188 harness (26.2 s, shared substrate holding) + program_graph + snapshot_robustness |
-| North-star on CDO/DO | unknown=0 both scopes, hash matches baseline |
-| `alsem analyze` default on the live private workspace | ~6–7 s, exit 0 |
-| `alsem analyze --preset transaction-integrity` | several detectors fire, 25.4 s |
-| `al-call-hierarchy --project <workspace> --analyze` | finding count exactly matches the documented pre-refactor baseline (about a quarter critical, the rest warnings), 0.3 s |
+| CDO gate (`ENFORCE_CDO_WS=1`) | PASS — the whole harness (shared substrate holding) + program_graph + snapshot_robustness |
+| North-star on CDO/DO | hash matches the recorded baseline |
+| `alsem analyze` default on the live private workspace | exit 0 |
+| `alsem analyze --preset transaction-integrity` | several detectors fire |
+| `al-call-hierarchy --project <workspace> --analyze` | finding count exactly matches the documented pre-refactor baseline (some critical, the rest warnings) |
 
 ### Detector inventory on the live private workspace (default run)
 
-27 default detectors, x0.81 of which emitted findings. Most common first:
-d1 db-op-in-loop (over a third of findings), d19 unused-parameter (about a quarter),
-d3 missing-setloadfields (about a tenth), d14 dead-routine, d21 read-without-load,
-d11 modify-without-get, d10 self-modifying-loop, d34 commit-in-loop,
-d9 transaction-span, d8 commit-in-transaction, d16 obsolete-routine-call,
-d5 set-based-opportunity, d12 dead-integration-event,
-d33 unfiltered-bulk-write, d37 validate-without-persist,
-d18 constant-filter-in-loop, d35 commit-in-event-subscriber,
-d39 record-dirty-across-chain, d42 cross-call-wrong-setloadfields,
-d45 event-transitive-table-exposure, d32 constant-boolean-parameter,
-d20 unreachable-after-exit.
-
-12 legitimately zero on this codebase (test-covered, healthy skip instrumentation
-— e.g. d2 correctly attributes its opaque callees): d2, d4, d7, d13, d17, d22,
-d29, d36, d38, d41, d43, d44.
+27 default detectors, most of which emitted findings, among them
+d1 db-op-in-loop, d3 missing-setloadfields, d14 dead-routine and
+d19 unused-parameter. A default detector without findings is test-covered and
+has healthy skip instrumentation (e.g. d2 correctly attributes its opaque callees).
 
 7 opt-in: d40 transitive-load-missing, d46 commit-in-lifecycle, d47 io-unsafe-txn,
 d48 io-in-loop, d49 uncommitted-write-before-ui, d50 checked-run-implicit-commit,
-d51 retry-side-effect-duplication. Preset run emitted, most common first:
-d48, d34, d8, d35, d49, d46.
+d51 retry-side-effect-duplication. The preset run emitted findings too.
 
 Other surfaces all fine: alsem digest/prove/fingerprint/diff/events/policy,
 LSP diagnostics + code lens, quality metrics.
@@ -154,29 +141,26 @@ were fixed at ROOT CAUSE (not demoted-and-shipped-broken).
   opt-in for its opt-in members).
 - Verification: full suite **2468 pass**; CDO gate **PASS**; north-star resolver
   output byte-identical — `aldump --program-call-graph-stats` SHA-256
-  `0a3b85bc832ff0a3e77acee118d203edbf62827dc37617c8d9315fe52d5cb7d0` unchanged
-  (detectors are downstream of resolution).
+  is still the recorded hash (detectors are downstream of resolution).
 
 ### DO measurement (final, post-fix)
 
-- Default run: **x1.01 findings**, entirely from the two new DEFAULT
-  detectors that match there — d55 event-publish-in-loop (nearly all of them) and
-  d54 publish-in-tryfunction-cone, **both 100% precision** (triaged against
-  source). d53 and d60 emit 0 on DO after their precision fixes; d52/d57/d58/d59
-  emit 0 (pattern absent in DO).
-- `bcquality` preset (d52–d64): only d55, d54 and d56 emit, d55 most of it (part
-  of d56 is `.dependencies/`-scope).
+- Default run: **a few more findings**, from the new DEFAULT detectors d55
+  event-publish-in-loop and d54 publish-in-tryfunction-cone, **both precise**
+  (triaged against source).
+- `bcquality` preset (d52–d64): findings from d54, d55 and d56 (part of d56 is
+  `.dependencies/`-scope).
 
 ### FP triage → root-cause fixes
 
 | Detector | Pre-fix FP | Root cause | Fix | Post-fix FP |
 |----------|-----------:|------------|-----|------------:|
-| d55 | none | — precise | — | none |
-| d54 | none | — precise | — | none |
-| d63 | all | flagged pure-literal HTML templates joined with `+` (a `StrSubstNo` template; data enters via `%n`, not concat) | require a non-literal `+` operand | none |
-| d53 | all | flagged the trailing call of a deliberate `if not TryX(a) then TryX(b);` fallback | skip a try consumed elsewhere in the routine | none |
-| d60 | all | fired on any upgrade `repeat…Modify` without inspecting the body; the identifier-only `condition_references` signal also missed paren/quoted conditions | require a DataTransfer-shaped body via a **structural control-flow-tree** branch check | none |
-| d56 | all | never checked whether the copy SOURCE is `temporary` (a temp-buffer → persisted materialization is a different row, not a redundant re-write) | skip a temporary source; **demoted DEFAULT → OPT-IN** | some (opt-in, documented) |
+| d55 | — | — precise | — | — |
+| d54 | — | — precise | — | — |
+| d63 | yes | flagged pure-literal HTML templates joined with `+` (a `StrSubstNo` template; data enters via `%n`, not concat) | require a non-literal `+` operand | fixed |
+| d53 | yes | flagged the trailing call of a deliberate `if not TryX(a) then TryX(b);` fallback | skip a try consumed elsewhere in the routine | fixed |
+| d60 | yes | fired on any upgrade `repeat…Modify` without inspecting the body; the identifier-only `condition_references` signal also missed paren/quoted conditions | require a DataTransfer-shaped body via a **structural control-flow-tree** branch check | fixed |
+| d56 | yes | never checked whether the copy SOURCE is `temporary` (a temp-buffer → persisted materialization is a different row, not a redundant re-write) | skip a temporary source; **demoted DEFAULT → OPT-IN** | some (opt-in, documented) |
 
 Only **d56** was demoted: after the temp-source fix, one residual FP shape
 remains — a persisted-source clone that reassigns the clone's current-key field

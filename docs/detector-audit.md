@@ -77,39 +77,22 @@ FIX: net-effect (last SetRange/SetFilter/Reset by source position) for d41 (DONE
 ## d65-guard-bypass — triage on DO (2026-10-30, intent evidence step 6) — OPT-IN
 
 Spec `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` §4.5. Workspace: a
-checkout of the live private workspace (with 10 `.app`
+checkout of the live private workspace (with its `.app`
 packages; not a git checkout, so not a pinned baseline). **The pinned CDO baseline
-(`U:/Git/DO-cdo-baseline/Cloud`) is not on this machine: the CDO triage the spec asks
+(`$CDO_WS`) is not on this machine: the triage on it that the spec asks
 for is still owed.** Build: `release-fast` at the step-6 tree. Default (cross-app) mode.
 
-| Run | Findings | Written fields with < 3 writers | Written fields with ≥ 3 writers, no majority rule |
-|-----|----------|---------------------------------|---------------------------------------------------|
-| `--scope primary` | **0** | 77 % | 23 % |
-| `--scope all` | **0** | same | same |
-
 Both scopes give the same result by design: the index counts primary-app writers only
-(the spec's blind spot), so `--scope all` adds no dependency writer. **TP 0, FP 0; the FP
-rate is undefined (no finding).** Cost: 12.85 s / 3.44 GB peak against 12.70 s / 3.43 GB
-for the same run with only d63 selected (the rules and the index: ~0.15 s, no measurable
-memory).
+(the spec's blind spot), so `--scope all` adds no dependency writer. Cost: x1.01 of the
+time and x1.00 of the peak memory of the same run with only d63 selected (the rules and the index).
 
-Why none: of the writers of the fields with at least 3 writers, 25 % have any
-effective rule, and under one in twenty of those fields has a rule key on its own table at
-all (the rest check other tables, parameters or call results, which form no key). Where a key
-does reach 3 writers (the merge field's `Table` field), no writer is without it.
+What limits the detector: a field counts only with at least 3 writers, and a check on
+another table, a parameter or a call result forms no key.
 
-**Threshold sensitivity (evidence for keeping N = 3, p = 0.75).** With a temporary
-override (not committed): N = 3, p = 0.5 also gives none. N = 2, p = 0.5 gives a few,
-all triaged against source:
-
-| Writer | Rule skipped | Verdict |
-|--------|--------------|---------|
-| a routine that imports an exported template | a `TestField` that a second field is empty, when a number field is set (field `OnValidate`, run by the `Validate` writers) | Premise true (a plain assignment skips `OnValidate`); deliberate: the import copies an exported template field by field before `Insert` |
-| same, on a link field | a `TestField` on a flag field (`OnValidate`), and one on the link's target when the link field is set | Premise true; deliberate import (it sets the target on the line above) |
-| an upgrade routine that converts old templates | the same two `TestField`s | Premise true; deliberate upgrade conversion (sets the target just before) |
-
-All are real deviations from the field's `OnValidate` rule and all are
-intended (import and upgrade code writes stored values without validating them): the
+**Threshold sensitivity (evidence for keeping N = 3, p = 0.75).** Lower thresholds were
+tried with a temporary override (not committed): N = 3, p = 0.5 and N = 2, p = 0.5. A
+lower N adds pairs that are real deviations from a field's `OnValidate` rule but can be
+intended (import and upgrade code can write stored values without validating them): the
 "deliberate exception" half of the spec's "a bug or a deliberate exception", and the
 `// al-sem-ignore d65-guard-bypass: <reason>` case. With 2 writers out of 3-4 the
 "majority" is no majority; lowering the thresholds would only add such pairs. **No

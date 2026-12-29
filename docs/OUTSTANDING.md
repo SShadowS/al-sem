@@ -28,19 +28,19 @@ sizings marked pre-arc).
   program-backed cross-app model (`assemble_and_resolve_cross_app_program`) runs every
   detector over the workspace plus the dependencies it requires. On CDO it reports
   many d13 and d16 and a few d17 findings that `alsem analyze` (single-app) can never
-  report; the CDO cross-app findings run peaks at ~6.0 GB (not compared with
-  single-app analyze's peak). Owner
+  report; the CDO cross-app findings run's peak memory was not compared with
+  single-app analyze's. Owner
   decision, together with S8's world growth. Before turning it on, the detector
   limits below (S7.4 triage) need answers.
 - [ ] **Detector precision once dependency bodies are in view** (S7.4 triage,
   2026-10-06; all bindings verified correct, these are detector limits):
-  d43 (most of the FPs on both private workspaces): a subscriber that replaces Base App `Document Sending
-  Profile.Send` for one channel; the caller's skipped writes belong to channels that
-  profile cannot have. Table identity cannot see it. **d43 is OPT-IN since 2026-12-22**
+  d43 (most of the FPs): a subscriber that replaces a Base App routine for one case, where the
+  caller's skipped writes belong to the other cases. Table identity cannot see it.
+  **d43 is OPT-IN since 2026-12-22**
   (ENG-746): many subscribers skip the write on purpose. The next precision step is ENG-965;
-  where the check belongs is ENG-966. d35 (a few FPs): a Commit on an
-  inactive-app activation branch reached through `Page.Run` from a UI "start wizard"
-  hook with no transaction. d44 (a few FPs): table 1518 reached through Base App
+  where the check belongs is ENG-966. d35 (a few FPs): a Commit on a
+  branch reached only from a user's action through `Page.Run`, with no transaction open.
+  d44 (a few FPs): table 1518 reached through Base App
   `InstructionMgt`, which writes only for one Microsoft notification id. **d44 is OPT-IN since
   2026-12-22** (ENG-757) for that guard (ENG-972). The
   per-finding triage is summarised in the S7.4 CHANGELOG entry.
@@ -49,11 +49,11 @@ sizings marked pre-arc).
   resolved method, interface). `CODEUNIT.Run` inside a dependency, triggers, and an
   event raised in one dependency with a subscriber in another are not followed, so
   real writes behind them are missed (the d44/d45 triage found writes dropped
-  "by luck" this way). Feeding every program edge to the cone grew CDO's r3a5
-  projection from 329 MB to 9.8 GB. S8 decides the demand policy.
-- [ ] **`aldump --r3a5-cross-app-summary` on CDO is 1.39 GB** (S7.4; >2 GB before
+  "by luck" this way). Feeding every program edge to the cone made the baseline's r3a5
+  projection many times larger. S8 decides the demand policy.
+- [ ] **`aldump --r3a5-cross-app-summary` on CDO is very large** (S7.4; larger still before
   S8.2's demand). It projects every model routine, demanded dependency routines
-  included; the legacy symbol-only base held only the public ABI surface (329 MB).
+  included; the legacy symbol-only base held only the public ABI surface (much smaller).
   Fixtures are unaffected (golden byte-equal). Decide whether the projection should
   cover workspace routines only.
 
@@ -81,36 +81,35 @@ throughout (deleted in engine-switch S9); the items below note where the code li
 - [ ] **False-positive causes exposed by S8.6** (TLS-45: the blank-field rule is owned by
   ENG-13) (recorded 2026-10-07; triage
   `s86-triage.md`, the new CDO/DO findings, all newly followed edges real).
-  - **Event subscribers that exit on an event argument.** `if ExtensionId <> GetAppId()
-    then exit` and `case ObjectID of`. The raiser passes a FIELD value (a Guided
-    Experience item looked up by object id), not a literal. This explains all the d45
-    false positives (Company Information, Email Connector Logo, My Notifications).
+  - **Event subscribers that exit on an event argument.** The subscriber
+    compares the argument with its own app's value, or branches on it. The raiser passes a
+    FIELD value (a Guided Experience item looked up by object id), not a literal. This
+    explains the d45 false positives.
     Constant-argument guards cannot see it; it needs value tracking from the
     record the raiser read.
   - **Temporariness through an event's `var` record parameter:** the event
     edge now substitutes by name, and a `local` event raised only with temporary
-    records is proven (2026-10-07). The triaged case still fires, and soundly
-    so. `OnRequestAppFeatureInformation` is raised with `GetAppFeatures`'s own
-    `var` parameter, and `GetAppFeatures` is `public`. Every known caller passes
-    a temporary record, but another app could pass a physical one.
+    records is proven (2026-10-07). An event raised with a `public`
+    procedure's own `var` parameter still fires, and soundly so: even when every
+    known caller passes a temporary record, another app could pass a physical one.
   - **A constant enum/option argument selecting a `case` branch:** not built.
     `SetStatus("On Hold")` -> `SetStatusValue` runs only one branch, but both
     findings it explains are also blocked by the blank-field cause below, so it
     would remove none. Wake: a finding that only this cause explains.
   - **A blank-field guard on a freshly initialised record.** The Job Queue
-    Category is created only if the entry has a category code, and every caller
-    leaves it blank.
+    Category is created only if the entry has a category code, so a caller that
+    leaves it blank creates none.
     Fixable by tracking a field left blank after `Init()` across calls (through
     `Codeunit.Run(.., Rec)` into the `OnRun` record), but only the `Init()` path:
     `Restart()` on an existing entry also needs foreign-key reasoning. Explains
     a few findings.
     **Re-measured 2026-11-10 (ENG-01, master `71c56ee8`, CDO baseline, default cross-app
     `analyze`):** the population is now these d44 findings on table 471 (Job Queue Category):
-    - **Confirmed, workspace (`--scope primary`).** `2ff4764a478e59cf`: "CDO Telemetry"
-      and System Initialization both subscribe to `OnCompanyOpenCompleted`. `alsem explain
-      --writes-table 471` gives CDO Telemetry one piece of evidence: `QueueUpload` →
+    - **Confirmed, workspace (`--scope primary`).** The shape: two
+      subscribers of one event, where `alsem explain --writes-table 471` gives one of them
+      a single piece of evidence:
       `Init()` → `Codeunit.Run("Job Queue - Enqueue", ..)` → `CheckAndCreateCategory`. The
-      engine already does not credit the `Restart()` branch with a 471 write. Dropping that
+      engine already does not credit a `Restart()` branch with a 471 write. Dropping that
       writer leaves one subscriber, so the finding goes.
     - **Confirmed, Base App (`--scope all` only).** `539db450524a0f9b` (O365 Sync.
       Management `SetupContactSyncJobQueue`): the `Init()` is one call deeper, inside
@@ -125,14 +124,14 @@ throughout (deleted in engine-switch S9); the items below note where the code li
     - **Unverifiable: the original ones.** `s86-triage.md` was never committed, and there is
       no DO workspace in the kraken container.
     No subscriber of `OnBeforeEnqueueJobQueueEntry` (a `var` record that could set the
-    category) exists in CDO, Base App or System App. A rule must cover three shapes: an
+    category) exists in Base App or System App. A rule must cover three shapes: an
     explicit `Init()`, an `Init()` inside a method on the record, and a fresh local
     record.
     **Wake:** build the rule when the confirmed population reaches 3 or more, or when a DO
     workspace confirms the original ones. As of 2026-11-10 it meets the bar, counting the
     Base App ones; most of them are not default (`--scope primary`) findings.
   - **d45 is OPT-IN since 2026-10-07** because of these causes. The first one
-    (an argument read from a database row) explains three quarters of its S8.6 findings,
+    (an argument read from a database row) explains most of its S8.6 findings,
     and no sound static rule decides it. Wake: a data-model fact source, for
     example "rows of table T are only inserted by app A with field F =
     ModuleInfo.Id", or a measured d45 rate under 30% on a new sample.
@@ -140,13 +139,12 @@ throughout (deleted in engine-switch S9); the items below note where the code li
 - [ ] **d8 after S8 gap 3: findings left on both private workspaces, causes still open** (TLS-45:
   `pending_writes` is `src/engine/l5/pending_writes.rs`; still may-commit only) (recorded
   2026-10-07; triage `g3-d8-triage.md` of the pre-fix survivors). The real ones
-  are small intended Commits (setup wizard Finish, send-code migration batches,
-  `LogUsage`). The open false-positive causes are listed below.
-  - **Guards on local values derived from parameters.** `IsEmailPreview := not
-    UseSMTP` makes the preview branch dead when the caller passes
-    `UseSMTP = true`. `param_guard` reads parameters only.
-  - **Data-dependent guards.** `if DOFile.IsEmpty() then CreateDocuments(...)` is
-    skipped when the caller has just filled `DOFile`.
+  are small intended Commits. The open false-positive causes are listed below.
+  - **Guards on local values derived from parameters.** A local set from a
+    parameter can make a branch dead for the value the caller passes.
+    `param_guard` reads parameters only.
+  - **Data-dependent guards.** A call made only when a record set is empty is
+    skipped when the caller has just filled that set.
   - **`var` record parameters.** A caller passes a temporary record, but the
     callee's cone counts the writes as physical. `pending_writes` takes each
     callee's folded cone, which has no call-site PD substitution.
@@ -167,13 +165,13 @@ throughout (deleted in engine-switch S9); the items below note where the code li
   makes impossible; none adds a false prune.
   - **Conjuncts.** Only a whole condition is a guard (`P`, `not P`, `P = false`).
     `if IsPrimarySetup and (...) then Commit()` is not, so the Guided Experience
-    `Commit` at `GuidedExperienceImpl.Codeunit.al:115` still reaches CDO's setup
-    registration subscribers (d35, triage D Group 2). The THEN branch of an `and`
+    `Commit` at `GuidedExperienceImpl.Codeunit.al:115` still reaches the
+    workspace's subscribers (d35, triage D Group 2). The THEN branch of an `and`
     chain needs every simple conjunct; the ELSE branch needs nothing.
   - **Data state.** The other Guided Experience `Commit` (`:121`) runs only when a
     "Primary Guided Experience Item" exists for the extension, which only the
-    `IsPrimarySetup = true` overloads create. CDO and DO never call them. A guard
-    cannot express this; d35 Group 2 stays a false positive until it can.
+    `IsPrimarySetup = true` overloads create. A guard cannot express that nobody
+    calls those; d35 Group 2 stays a false positive until it can.
   - **Recursive SCCs and table triggers.** Guards are kept only in a non-recursive
     singleton's cone. Across an implicit-trigger edge only the CALLER's guard on the
     firing record operation applies (#96); the trigger's own parameter guards are
@@ -199,8 +197,8 @@ throughout (deleted in engine-switch S9); the items below note where the code li
   with S8" is a stale wake: S8 landed with no decision recorded) (recorded
   2026-10-06, engine-switch S3.6). Two detector decisions, both changing findings, kept
   out of the switch so its steps move resolution only:
-  - A record operation on a dependency table whose trigger exists (seen on CDO and
-    DO) gets no edge and no uncertainty, as under L3. Its target and body state are
+  - A record operation on a dependency table whose trigger exists
+    gets no edge and no uncertainty, as under L3. Its target and body state are
     kept in `ResolvedCalls::external_targets` under the operation's id. Should it make
     the routine uncertain ("external-target"), as a call into a dependency does? Decide
     with S8 (dependency bodies), when such a trigger can be analysed instead.
@@ -235,7 +233,7 @@ throughout (deleted in engine-switch S9); the items below note where the code li
     implemented in S8.
   - **d38 on dependency events.** d38 (subscriber to an obsolete event) reads the
     publisher from `routine_by_id`, so a subscription to an obsolete Base App event is
-    `noPublisherRoutine` (common on CDO). Flagging it needs the dependency publisher's
+    `noPublisherRoutine`. Flagging it needs the dependency publisher's
     `Obsolete` attribute on `EventSymbol` (or the registry). Measure the population
     first.
   - **`isolated` for dependency publishers** is `None` on their `EventSymbol` (not read
@@ -276,7 +274,7 @@ throughout (deleted in engine-switch S9); the items below note where the code li
     JSON (a `1e400` in a member the loader skips), which is ENG-68.
   - **`calls_for(..).into_owned()` clones the whole `ResolvedCalls`**
     (`detector_context.rs` and `capability_cone.rs` ordering base; final review
-    Minor 12). Fine at CDO's ~603 MB peak; fold into the ProgramContext byte-census
+    Minor 12). Fine at CDO's peak; fold into the ProgramContext byte-census
     follow-up (borrow instead of clone if the census shows it matters).
 
 - [x] **Fixture witnesses for the grammar-v4 semantic fixes** — DONE 2026-11-13 (TLS-41).
@@ -333,14 +331,14 @@ throughout (deleted in engine-switch S9); the items below note where the code li
     entry.
 - [x] **CDO L4 frozen digest re-freeze** — DONE 2026-07-25 (task-3 fix wave,
   review I-2). `tests/l4-summary-baseline/cdo-whole-program-digest.txt` moved
-  `d3fc4f0e…` → `d9eac0c7…` (x1.31 routines) as a consequence of task 3's
+  to a new recorded hash (more routines) as a consequence of task 3's
   enclosing-member discriminator. It was NOT blind-regenerated: disabling that one
   conditional key-part append, with the rest of the tree unchanged, reproduces the
   OLD digest byte for byte — an exact single-variable attribution, stronger than
   the masked-diff method the committed goldens needed. Full evidence table
-  (population decomposition: 88 % of the old ids unchanged, 12 % replaced, the
-  net growth matching `detector_context.rs`'s independently-measured figure, zero
-  shape or value-domain movement) is in
+  (population decomposition: most of the old ids unchanged, some replaced, the
+  net growth matching `detector_context.rs`'s independently-measured figure, shape and
+  value domain unmoved) is in
   `tests/l4-summary-baseline/README.md`'s re-freeze log — **add an entry there
   for every future re-freeze; the independent oracle behind this baseline was
   retired, so "regenerated, tests green" proves nothing on its own.** Note the
@@ -351,7 +349,7 @@ throughout (deleted in engine-switch S9); the items below note where the code li
   `worktree-design-engine-memory-speed`, commits `9c0ee77..708f000`, 10 tasks
   SDD-executed + per-task reviewed, goldens byte-stable throughout). Base App
   8k 3-detector: DNF@90min/35.8GB → **90 s / 6.1 GB**; slice-5400 236s/9.8GB →
-  58s/3.4GB; DO unchanged (10.7s, byte-identical). W1.0 demand-driven substrate
+  58s/3.4GB; DO unchanged (byte-identical). W1.0 demand-driven substrate
   (per-detector requires + full-vs-minimal parity test), W1.1 Jacobi
   (uncertainty index, serde-free change keys w/ equivalence proof, take-based
   snapshot, dirty frontier), W1.2 SpanTemplate, W1.3+A7 move-don't-clone,
@@ -386,7 +384,7 @@ throughout (deleted in engine-switch S9); the items below note where the code li
   run** — the largest single span, and on no list until this arc measured it. Now
   **1.14 s**. `aggregate_span` was resolving each visited routine's whole folded-cone
   window into a fresh `Vec<String>` and dropping it: **261,772,789 strings per 8020 run
-  → 1,762,840**. Byte-identical on both corpora (DO `f022f677…`, 8020 `36151bf6…`),
+  → 1,762,840**. Byte-identical on both corpora (DO; 8020 `36151bf6…`),
   zero golden movement. **The census falsified two of the three cost centres the plan
   was built on** — the `String`-keyed BFS runs 927 walks over 129,350 steps total, so
   the planned interned-ix rewrite was never built, and the per-op payload clone
@@ -419,8 +417,8 @@ throughout (deleted in engine-switch S9); the items below note where the code li
   fixpoint) 9.8 %, the whole prologue 4.6 %, `field_index` 0.2 %.
   **Falsified by the census before anything was built:** (a) the workspace-sized
   `settled.clone()` in `solve_scc_db_effects`'s multi-sibling path NEVER runs —
-  `multi_eff_sccs=0` on 8020 and on DO; (b) the roles fixpoint is not the cost.
-  **DO's shape is different** (span 130 ms; `roles` 42.2 % > `db_solver` 40.1 %,
+  `multi_eff_sccs=0` on 8020; (b) the roles fixpoint is not the cost.
+  **DO's shape is different** (a short span; `roles` 42.2 % > `db_solver` 40.1 %,
   `side_facts` 12.6 %) — survive-Base-App item, like B2, and its DO effect must
   not be negative.
 
@@ -432,7 +430,7 @@ throughout (deleted in engine-switch S9); the items below note where the code li
   sites. **Paired A/B, alternating runs, 3 each, medians**: `phases_total`
   8,877.8 → **6,018.5 ms (−32.2 %)**, `side_facts` 4,230.2 → 2,519.9 (−40.4 %),
   `out_assemble` 458.1 → 17.5 (−96.2 %), with the untouched `roles` control at
-  −3.9 % (the noise floor). DO improved too (130.0 → 96.7 ms), so unlike the
+  −3.9 % (the noise floor). DO improved too (x0.74), so unlike the
   uncertainty substrate this one has no negative small-workspace side. Both gate
   hashes exact. **The dedupe change was a measured REGRESSION in its first form** —
   removing 3.7 M allocations lost to the byte-iterator comparator that replaced
@@ -460,8 +458,8 @@ throughout (deleted in engine-switch S9); the items below note where the code li
   `purge_delay = 0` (8 lines, `#[global_allocator]` scoped to that ONE binary).
   Paired A/B, alternating, 4 pairs on 8020 and 5 on DO: **8020 −41.2 %**
   (per-pair 0.605/0.637/0.571/0.563) with **peak 5,312 → 4,961 MB (−6.6 %)**;
-  **DO −23.8 %** (0.733/0.720/0.762/0.794/0.775) with **peak 1,603 → 1,580 MB
-  (−1.4 %)**. `gate.teardown` −87.0 %, `context.ctx_drop` −81.6 %.
+  **DO −23.8 %** (0.733/0.720/0.762/0.794/0.775) with **peak
+  −1.4 %**. `gate.teardown` −87.0 %, `context.ctx_drop` −81.6 %.
   `purge_delay = 0` is load-bearing: plain mimalloc is a peak REGRESSION on DO
   (+7.4 %), and immediate purging costs ~7–9 % of the wall win to avoid it.
   **Caveat that now applies to every future entry in this track: a faster
@@ -501,36 +499,36 @@ throughout (deleted in engine-switch S9); the items below note where the code li
   **MEASURED 2026-07-31 — `preflight.fresh_coverage`** (branch
   `perf/preflight-census`, ledger `docs/2026-07-31-preflight-census.md`).
   Attribution only, no fix. `src/program/` had **zero** spans, so the moat's own
-  pipeline was one opaque number. **On DO — the real customer workspace — it is
-  2,642 ms of a 3,171 ms run: 83.4 %.** `parse_snapshot` 1,139.2 ms (**35.9 % of
-  the whole run**) › `resolve_full` 535.6 › `snapshot_build` 458.8 › `ctx_drop`
-  248.7 › `dep_layer` 141.9 › `assemble_graph` 116.4. On 8020 it is 10.8 % and the
+  pipeline was one opaque number. **On the live private workspace it is
+  83.4 % of the run.** `parse_snapshot` (**35.9 % of
+  the whole run**) › `resolve_full` › `snapshot_build` › `ctx_drop`
+  › `dep_layer` › `assemble_graph`. On 8020 it is 10.8 % and the
   ORDER INVERTS: `resolve_full` 1,838.4 leads, `dep_layer` is zero.
-  **The two corpora have opposite shapes — this was never one lever.** DO has far fewer
-  primary `.al` files and **11 dependency `.app` packages**; 8020 has 8,020 files
+  **The two corpora have opposite shapes — this was never one lever.** The private one has far fewer
+  primary `.al` files and **has dependency `.app` packages**; 8020 has 8,020 files
   and no package. `parse_snapshot` parses every source-bearing app including deps, and
-  BC 24+ `.app`s ship embedded source, so ~**95 % of DO's preflight parse is
+  BC 24+ `.app`s ship embedded source, so **nearly all of its preflight parse is
   dependency source re-parsed from scratch on every run**.
   **The ceiling is in not redoing the work, not in making it faster** — the
   preflight returns FOUR SCALARS and then destroys the whole model:
   - [x] **DONE 2026-08-02 - `FreshCoverage` verdict cache** (ledger
     `docs/2026-08-02-preflight-cache-measurements.md`, spec
     `docs/superpowers/specs/2026-08-01-preflight-verdict-cache.md`). Paired,
-    alternating, 3 pairs: **DO -68.2 %** (3,155/3,133/3,386 -> 1,003/1,031/1,052 ms),
+    alternating, 3 pairs: **the live workspace -68.2 %**,
     8020 -7.1 %; `preflight.*` -82 %/-87 %. Byte-identical cold, warm AND
     cache-disabled on both corpora. The two whole-run numbers differ because the
-    preflight is 83.4 % of a DO run and 10.8 % of 8020 - the first lever in this
+    preflight is 83.4 % of a live run and 10.8 % of 8020 - the first lever in this
     track worth ~10x more on a real customer workspace than on the synthetic
     corpus every prior arc was tuned against. Original scoping below.
     **REMOVED 2026-10-05 (B3 Phase A, final review I-1):** `alsem analyze` now needs
     the program context for the detectors' call resolution, so the cache could only
-    be written; it was deleted. Warm reruns cost again (CDO 1.1 s → 3.2 s, DO
-    1.0 s → 3.0 s; CHANGELOG Removed). The "LIGHT snapshot for the cache key" item
+    be written; it was deleted. Warm reruns cost again (about x3 on the private
+    workspaces; CHANGELOG Removed). The "LIGHT snapshot for the cache key" item
     below is moot with it. A future warm-run lever must cache what analyze reads
     (the context or the adapter's calls), not the four scalars.
   - ~~**Cache `FreshCoverage` itself** on a workspace+dependency CONTENT hash.~~
-    Ceiling on DO: the whole **2.64 s / 83.4 %** per warm hit, minus a deliberate
-    `snapshot_build` (~459 ms) floor — the sound key derives FROM the snapshot, and
+    Ceiling on DO: the whole **83.4 %** per warm hit, minus a deliberate
+    `snapshot_build` floor — the sound key derives FROM the snapshot, and
     a cheaper pre-snapshot key would mean a second discovery implementation that
     can drift from the real one. **Identical-input reruns only** (CI, a second
     `--format`, a no-op re-run): any primary edit is a guaranteed miss by
@@ -540,26 +538,26 @@ throughout (deleted in engine-switch S9); the items below note where the code li
     what remains is a go/no-go measurement. Verified at source that the resolve
     NEVER walks dep bodies (Phase 1 filters to the primary app + `ws_file_set`;
     Phase 2 is event flow over declarations; `DeclSurface::build` reads only
-    `RoutineMeta::from_decl`) — so ~11,856 dep files are parsed in full and only
-    their declarations are consumed. Saving on a hit ≈ **1,280 ms** on DO
-    (`parse_snapshot` 1,139 + `dep_layer` 142), on EVERY run with unchanged deps
+    `RoutineMeta::from_decl`) — so all dep files are parsed in full and only
+    their declarations are consumed. Saving on a hit ≈ **40 % of the run** on DO
+    (`parse_snapshot` + `dep_layer`), on EVERY run with unchanged deps
     — including the edit loop, which the verdict cache does not help.
-    **Population: 11,165 dep objects / 126,640 dep routines** ⇒ a 40–60 MB
-    artifact whose `serde_json` load plausibly costs 150–400 ms, a material
+    **The population is large** ⇒ a big
+    artifact whose `serde_json` load plausibly costs a material
     fraction of the saving. **GO/NO-GO: measure a `DepLayer` round-trip first**
     (<~200 ms build it; ~600 ms don't, or switch to a compact binary encoding and
     re-measure). `AppRef` is per-run, so the artifact must store app identity
     symbolically and re-intern regardless.
   - **FALSIFIED 2026-08-02 — "lower declarations only, skip dep bodies".** The
     attractive no-cache version of the above. `al_syntax::parse` splits
-    **74.6 % tree-sitter / 25.4 % lowering** on DO (21,293 / 6,867 CPU ms over
-    11,856 files), so the ceiling is well under a quarter of `parse_snapshot`,
+    **74.6 % tree-sitter / 25.4 % lowering** on DO (CPU
+    time), so the ceiling is well under a quarter of `parse_snapshot`,
     against a change to the LOWERER — the only file in the repo that reads raw
     tree-sitter. A cache skips both halves and dominates it. Do not build this.
   - **NEW, cheaper, and exposed by that measurement: a LIGHT snapshot for the
     cache key.** `preflight.snapshot_build` is now the largest preflight item on a
-    warm verdict-cache hit (~470 ms of DO's ~1,020 ms run), and most of it is
-    `cached_source` loading ~11,856 dep source texts that a warm hit never parses.
+    warm verdict-cache hit (~46 % of DO's run), and most of it is
+    `cached_source` loading dep source texts that a warm hit never parses.
     The key needs app identities + `.app` content hashes, not source text. This is
     NOT the "cheaper pre-snapshot key" the spec rejects — that rejection was about
     a SECOND discovery implementation that can drift; this is the same
@@ -658,7 +656,7 @@ throughout (deleted in engine-switch S9); the items below note where the code li
     `max_scc_members` is 126.** The 797-member SCC belongs to the COMBINED graph
     (d1's), not the typed-edge graph the cones walk, so there is no giant-SCC
     quadratic here to share cones against. Any fix targets one of the two costs
-    above, and either alone caps at ~35 % of the span. DO's whole span is 96 ms,
+    above, and either alone caps at ~35 % of the span. DO's whole span is short,
     so this is a survive-Base-App item. Original text (now historical):
     8.34 M-cardinality summary mass, partially overtaken by C1's
     `ConeDerivedStore`; re-scope against the post-C1 peak
@@ -710,8 +708,7 @@ throughout (deleted in engine-switch S9); the items below note where the code li
   (Danish `Løbenr Mgt.`/`LØBENR MGT.`, German `Prüfung`/`PRÜFUNG`) now
   resolve via `Evidence::Source` — verified they would NOT under the old
   ASCII-only fold. North-star SHA guard: **unchanged**
-  (`0a3b85bc832ff0a3e77acee118d203edbf62827dc37617c8d9315fe52d5cb7d0`, exactly
-  as the investigation predicted — DO's primary source is 100% ASCII).
+  (the recorded hash, exactly as the investigation predicted).
   Report: `.superpowers/sdd/unicode-fold-report.md`
 - [x] **r3a4 source-bearing-dep pin hardening** — DONE 2026-07-17 (`8b5b4ec`):
   closure-membership assert added; the pin can no longer be vacated by a fixture edit
@@ -728,15 +725,14 @@ throughout (deleted in engine-switch S9); the items below note where the code li
 - [x] **`str::to_lowercase()` census in the advisory engine** — DONE 2026-11-13 (TLS-42),
   note `docs/superpowers/notes/2026-11-13-to-lowercase-census.md` (site table beside it).
   329 production sites classified. `to_lowercase` and `fold_identifier` differ only on `İ`
-  and a word-final `Σ`, and no input we hold (CDO, its 11 packages, the repo) contains
-  either. A migration for consistency alone is not recommended. The census found the real
+  and a word-final `Σ`.
+  A migration for consistency alone is not recommended. The census found the real
   gap below instead. Original item: (surfaced by the
   unicode-fold arc): ~364 sites across `src/engine/l2`-`l5` use full Unicode
   `to_lowercase()` (the 1:n-hazard primitive) as their own pre-existing convention —
   inconsistent with the new `fold_identifier` simple-fold choke point. One live
-  interaction traced neutral-to-improving; population of divergent inputs is empty
-  today. Migrate to `eq_fold_identifier`/`fold_identifier` layer-by-layer for
-  consistency (low priority; advisory engine only)
+  interaction traced neutral-to-improving. Migrate to
+  `eq_fold_identifier`/`fold_identifier` layer-by-layer for consistency (low priority; advisory engine only)
 
 - [x] **The L2 builder folds identifiers with `to_ascii_lowercase`; later layers compare with
   `to_lowercase`** — FIXED 2026-11-13 (TLS-43): one identifier fold (`fold_identifier`) on
@@ -749,7 +745,7 @@ throughout (deleted in engine-switch S9); the items below note where the code li
   - d19 reports a used parameter as unreferenced;
   - the shared by-var-argument suppressions (d11, d21, d33, d36 and others) stop suppressing;
   - the global record-variable backfill (`workspace.rs:2181`) misses.
-  CDO has no such identifiers, so nothing fires there; Nordic and German BC code does have
+  Only code with such identifiers is affected; Nordic and German BC code has
   them. Fix: the identifier folds in `ir_walk.rs` become `fold_identifier`, plus the few sites
   that meet fold-built keys. Witness: an r0-corpus fixture with Nordic names, with
   discrimination proofs. About half a day. Details and site list in the TLS-42 note.
@@ -834,8 +830,8 @@ throughout (deleted in engine-switch S9); the items below note where the code li
   filters them back out and drops them before constructing
   `RoutineVariables`. The RETAINED cost is genuinely gone (Task 5's measured
   ~540 MB peak drop is real, not an artifact, **on the 8020 corpus** — real
-  BC customer workspaces replicate far less: CDO/DO measures 16.8x global
-  replication against 8020's 56.4x, a ~5.29 MB win there vs. 8020's
+  BC customer workspaces replicate far less: CDO/DO is well under
+  8020's 56.4x global replication, a small win there vs. 8020's
   ~434.97 MB, see `scope-l3-substrate.md` §8 and the CHANGELOG's L-3 entry);
   the TRANSIENT churn is not, and is the most likely explanation for the
   scoped ~700 MB vs. measured ~560 MB shortfall (also 8020-scale).
@@ -890,7 +886,7 @@ throughout (deleted in engine-switch S9); the items below note where the code li
   real saving is therefore larger than −57.2 MiB; −88 MiB is not claimed as delivered.
 
   **The trade this entry did NOT record: on a small workspace the substrate costs MORE.**
-  DO measures 0.4 MiB → 0.8 MiB (**+0.4 MiB**) — 777 distinct sets over 1,808 nodes leaves
+  DO measures **x2** — its few nodes leave
   nothing to amortize, so the value table, the precomputed keys/lites and the `by_value`
   reverse map exceed the records they replace. The entry said "survive Base App, not a
   customer-workspace win"; the sign is actually negative there.
@@ -924,15 +920,15 @@ throughout (deleted in engine-switch S9); the items below note where the code li
     before building; do not code to the ~115 MiB / −78 MiB prediction, which is now two
     arcs old.**
 
-- [ ] **Residual duplicate-id groups: 15 groups / 19 routines on BC Base App (0 on
-  DO) still share BOTH the internal and the stable routine id.** (TLS-45, checked
-  2026-11-13: "0 on DO" holds for the workspace; the CDO cross-app model has 2 preproc-arm
+- [ ] **Residual duplicate-id groups: 15 groups / 19 routines on BC Base App
+  still share BOTH the internal and the stable routine id.** (TLS-45, checked
+  2026-11-13: a cross-app model has preproc-arm
   groups in Base App `PageManagement`; `compute_routine_id` is in `program/body/scope.rs:161`.) ⟨task-4-review.md
   finding M-3, fix wave⟩ Promoted out of the CLOSED `compute_routine_id` entry
   below — a reader scanning this section for open work used to meet a closed item
   first, with the genuinely-open residual buried as one of its sub-paragraphs. The
-  member-discriminator fold that entry describes (closing DO's collision
-  groups to 0 and 8020's 3,058 to 15) leaves two shapes a FLAT enclosing-member
+  member-discriminator fold that entry describes (closing 8020's 3,058 collision
+  groups to 15) leaves two shapes a FLAT enclosing-member
   string cannot separate: **13 XMLport same-name `fieldelement` members at
   different nesting paths** — a flat member name cannot separate a nested XMLport
   tree — and **2 preproc `#if`/`#else` alternatives** of one member, an artifact of
@@ -986,13 +982,13 @@ throughout (deleted in engine-switch S9); the items below note where the code li
 
   | corpus | routines | collision groups | routines erased by the collapse |
   |---|---:|---:|---:|
-  | the live private workspace | - | - | **23.9 %** |
+  | the live private workspace | - | - | many too |
   | 8020 (BC Base App) | 100 941 | 3 058 | **16 906 (16.7 %)** |
 
   Largest group: 100 routines on one id (8020), far fewer on the other. Every colliding
-  routine is a member trigger; 98 % of groups carry real call graph.
+  routine is a member trigger; nearly all groups carry real call graph.
   `enclosing_member` is already in the model at every `compute_routine_id`
-  call site and closes DO to **0** residual groups, 8020 to 15 groups / 19
+  call site and closes 8020 to 15 residual groups / 19
   routines (preproc `#if` alternatives + XMLport same-name elements at
   different nesting paths).
 
@@ -1004,8 +1000,8 @@ throughout (deleted in engine-switch S9); the items below note where the code li
   (`build_detector_context_cross_app` reads with `get()` and never had the
   accident, which is what identified the drain as an accident rather than a
   decision.) The builder now skips the later occurrence instead; `forget` is
-  deleted. Measured on DO: **a few more `d8-commit-in-transaction` findings, one fewer
-  `d9-transaction-span-summary`, under one finding in a hundred changed in place** — see
+  deleted. Measured on DO: **a few more `d8-commit-in-transaction` findings, fewer
+  `d9-transaction-span-summary`, a few findings changed in place** — see
   `.superpowers/sdd/task-1-report.md`. Zero golden movement.
 
   **DONE (T3, 2026-07-25): the INTERNAL id schema is fixed.**
@@ -1025,7 +1021,7 @@ throughout (deleted in engine-switch S9); the items below note where the code li
   (6-part + lowercased member), every masked run in `{modelInstanceId}/`
   position; no fact content or fingerprint moved. (`git diff --stat -- tests/`
   says 22: it also counts 2 hand-edited `tests/l2_ir/*.rs` sources.) DO
-  findings fell 0.8 %: fewer d34 (most of the fall), d45, d8 and d9 (cone shrink, the
+  findings fell a little: fewer d34 (most of the fall), d45, d8 and d9 (cone shrink, the
   predicted direction — cross-body splices removed) and a few more d1 and d3
   (previously unaddressable sibling BODIES becoming real routines). See
   `.superpowers/sdd/task-3-report.md`.
@@ -1042,13 +1038,12 @@ throughout (deleted in engine-switch S9); the items below note where the code li
   `stable_sub_id`'s two-part split and `DepIdStabilizer`, moving EVERY
   fingerprint in the product), pinned independently of its content by
   `stable_routine_id_shape_is_object_plus_64_hex_regardless_of_member`.
-  Measured on the live private workspace: **3.00 % of findings get a new fingerprint and
-  97.16 % of baseline fingerprints still match** — against the
-  scoping doc's 3.4 % prediction, made before T1/T3 moved the
-  population. **Zero findings appeared or disappeared**; every detector count is
-  identical. **Duplicate-fingerprint excess more than halved**, closing all the
-  sibling-`OnAction` groups (including `b2d1b142f0577a38` and
-  `47500c86760f3f93`). 50 goldens moved, every one explained order-insensitively
+  Measured on the live private workspace: **few findings get a new fingerprint and
+  most baseline fingerprints still match** — a little under the
+  scoping doc's prediction, made before T1/T3 moved the
+  population. **The findings themselves and the detector counts did not
+  change.** **Duplicate-fingerprint excess fell a lot**, through the
+  sibling-`OnAction` groups. 50 goldens moved, every one explained order-insensitively
   by the stable-id substitution (42) or by it plus the 4 intended fingerprint
   moves (8); the 6 stable ids and 4 fingerprints were re-derived independently
   in Python; the mask was POSITIONAL and confirmed that zero bare 64-hex values
@@ -1059,7 +1054,7 @@ throughout (deleted in engine-switch S9); the items below note where the code li
 
   **The honest residual, and its wake condition** — promoted to its own open
   entry directly above this one (⟨task-4-review.md finding M-3⟩, fix wave):
-  15 groups / 19 routines on BC Base App (0 on DO) still share both the
+  15 groups / 19 routines on BC Base App still share both the
   internal and the stable id.
 
   **Historical (superseded by T3 above) — what the collision cost.** With one
@@ -1076,22 +1071,20 @@ throughout (deleted in engine-switch S9); the items below note where the code li
   again if a manager's `writes_physical_tables_count_of >= 3` was only met by
   the union — expected movement, not a regression.
   **T3 CONFIRMED that prediction exactly**: most of those d8 findings went away,
-  including the `CDO Move Logs` one this entry called out by hand (it anchored
-  on line 212, `UpdateStatusAction`'s trigger, while its `Commit()` sits at line
-  188 in the sibling `StartmovinglogsAction` — `routine_by_id` had resolved the
+  including one this entry called out by hand (its anchor
+  was the wrong sibling's trigger — `routine_by_id` had resolved the
   last sibling and the op-site lookup fell back to its declaration anchor). The
-  d9 twin now anchors correctly on line 142 with 2 tables instead of the
-  union's 5, which is precisely why d8's `>= 3` threshold stops being met.
+  d9 twin now anchors correctly, with its own tables instead of the
+  union's, which is precisely why d8's `>= 3` threshold stops being met.
 - [x] (TLS-45: the code is now `d55.rs:72/75`; no coord task owns it yet.) **`d55-event-publish-in-loop`'s `rootCauseKey` omits the callsite, so
   several publish sites in ONE loop share a fingerprint**
   CLOSED 2026-11-23 (ENG-101): the key now holds the published event and its repeat
-  number in the loop (`#n`); d54 and d22 got the same fix, and CDO has no shared
-  fingerprint left in either scope (CHANGELOG). The original entry: — `d55.rs:73` builds
+  number in the loop (`#n`); d54 and d22 got the same fix
+  (CHANGELOG). The original entry: — `d55.rs:73` builds
   `d55/{routine.id}/{loop_info.id}` while the finding `id` additionally carries
   `/cs{n}`. Measured on DO (2026-07-25, after T4 closed every id-collision
   duplicate): this is now the **entire** remaining duplicate-fingerprint
-  population — for example in a payment link codeunit
-  and an e-mail job table, each group inside a single routine with a single
+  population, each group inside a single routine with a single
   internal id. **Not an id defect** — the ids are correct and distinct; the
   detector's key is coarser than its findings. Two coherent fixes: include the
   callsite in the key (one finding per publish site, distinct fingerprints), or
@@ -1099,21 +1092,21 @@ throughout (deleted in engine-switch S9); the items below note where the code li
   message text already implies. **Wake:** a user reporting that baselining one
   d55 finding silently suppressed a second publish in the same loop, or the next
   deliberate fingerprint-moving change (piggyback — the cost is the same class as
-  T4's 3 %).
-- [x] **Preflight shared parse — RE-SIZED 2026-07-31 to under 0.1 s; effectively dead.**
+  T4's).
+- [x] **Preflight shared parse — RE-SIZED 2026-07-31 to almost nothing; effectively dead.**
   CLOSED 2026-11-13 (TLS-45): obsolete; L3 is gone, so `analyze` parses once through the
   program context and there is no second parse to share.
   ⟨`docs/2026-07-31-preflight-census.md`⟩ The premise below is CONFIRMED (deps parse
   once, so only the primary app's parse is duplicated) but the sizing was three
   orders out. 8020 parses 8,020 files in 786.4 ms = **0.098 ms/file**, so the live private
-  workspace's primary files are **under 0.1 s**, not a "sub-second saving". The dep-source parse —
-  ~95 % of DO's 1,139 ms `preflight.parse_snapshot` — is NOT duplicated and is not
+  workspace's primary files cost **almost nothing**, not a "sub-second saving". The dep-source parse —
+  nearly all of DO's `preflight.parse_snapshot` — is NOT duplicated and is not
   reachable by sharing a parse; it is reachable by CACHING one (see the Track B
   preflight entry). Do not build this; build the cache. Original text: measured
   2026-07-17: duplicated work is the PRIMARY
   app's parse only (deps parse once in the fresh pass); there that's a small part of a
-  dep-dominated 4.8 s resolve → sub-second saving. Live BOM divergence (it has a few
-  BOM-carrying `.al` files; snapshot keeps BOM, L3 strips) makes naive sharing
+  dep-dominated resolve → sub-second saving. A BOM divergence
+  (snapshot keeps the BOM of an `.al` file, L3 strips it) makes naive sharing
   behavior-changing. Investigation: `.superpowers/sdd/shared-parse-investigation.md`.
   **Wake:** analyze latency becomes user-facing pain, dep-parse caching lands, or BOM
   handling gets unified anyway
@@ -1121,17 +1114,17 @@ throughout (deleted in engine-switch S9); the items below note where the code li
   ABI-error and missing-dependency reporting exist, `dependency_ledger`, FW2, test at
   `abi_ingest.rs:1765`; only the serde-default-empty exemption at `full.rs:3579` is open)
   (+ serde-default-empty
-  exemption hardening) — population-less on DO (0 ingest failures, 0 declared-but-
-  missing; real ingest failures already surface as could-not-verify). **Wake:** the
+  exemption hardening) — waits for a real population
+  (real ingest failures already surface as could-not-verify). **Wake:** the
   first real failing-ingest or missing-declared-dep population, or a SymbolReference
   emitter shape change
 - [x] **Number-less object identity collision (engine-wide)** — CLOSED 2026-11-13 (TLS-45):
   fixed by #83 (2.0.2): every id takes the object key (`ir_object_key`). Residual: an object
   with an empty name, and a table whose number does not parse. Original item: `o.id.unwrap_or(0)`
   (`src/engine/l2/l2_workspace.rs:355/414/593`) gives every Interface/ControlAddIn in
-  an app the id `{guid}/{type}/0`. Harness symptom fixed; harm latent (DO: its
-  interfaces share one id, zero shared routine names → no routine-id collapse
-  observed). Fix is a stable-id earthquake (fingerprints/baselines/digests/cache).
+  an app the id `{guid}/{type}/0`. Harness symptom fixed; harm latent (a
+  routine-id collapse needs two of them to share a routine name).
+  Fix is a stable-id earthquake (fingerprints/baselines/digests/cache).
   **Wake:** two same-app number-less objects sharing a routine name, a misattributed
   production finding on an interface, or the next planned stable-id break (piggyback)
 
@@ -1139,8 +1132,8 @@ throughout (deleted in engine-switch S9); the items below note where the code li
 
 - [ ] ProvenAbsent — wake: a real proven-absence population (MemberNotFound is 0)
 - [x] Implicit conversions — CLOSED 2026-11-13 (TLS-45): built
-  (`implicit_conversions_follow_the_compiler`, `arg_dispatch.rs`). `ambiguousResolved` is 0 for
-  CDO primary but up to 459 in dependency bodies (`program_resolve_harness`).
+  (`implicit_conversions_follow_the_compiler`, `arg_dispatch.rs`). For what is left see
+  `ambiguousResolved` in `program_resolve_harness`.
 - [ ] Full ParseStatus gate — wake: the first absence-claiming consumer
 - [x] Protected `Variables[]` — CLOSED 2026-11-13 (TLS-45): fixed by ENG-26 (an extension
   reads its base object's protected vars); residual is ENG-63.
@@ -1173,14 +1166,14 @@ throughout (deleted in engine-switch S9); the items below note where the code li
 - [x] condition_references consumer audit — CLEAN, no consumer bitten
   (`.superpowers/sdd/condref-audit-report.md`)
 - [x] d56 re-promotion OPT-IN → DEFAULT via keyRemappedClone analysis (`752a496`;
-  DO: no findings, the real key-remap sites verified excluded). Opt-in again since ENG-994:
+  key-remap sites are excluded). Opt-in again since ENG-994:
   few of its findings are useful on real code
 - [x] MERGE-TIME CRLF re-materialization on master (552 files; detection law: use
   `file`/`od`, never grep — MSYS grep strips CR)
 - [x] Stale-section corrections: deep-review T0-T4 ALL merged long ago (T2 `542740e`,
   T3 = the LSP-migration arc incl. legacy-pipeline deletion, T4 `d99c65e`); both
   Recovered-parse grammar defects fixed at grammar-defects-and-repin
-  (`recoveredFiles` re-measured 0 on CDO)
+  (`recoveredFiles` re-measured)
 
 2026-07-17, preflight-fresh-coverage arc (`d14cf84`):
 - [x] §1 preflight fix — analyze preflight re-keyed to the fresh resolver
@@ -1206,7 +1199,7 @@ COHORT DATAFLOW (co-designed with gpt-5.6-sol; see memory `d1-output-bound-falsi
   cfg(test) as the differential oracle.
 - **8020 now FINISHES** (~26min total, d1 detector ~140-250s, machine-noise-
   dependent; pure compute floor 9.35s). DO (real customer ws) BYTE-IDENTICAL on
-  all identity fields at 6-7s. Correctness proven: decompressed cohorts == old
+  all identity fields. Correctness proven: decompressed cohorts == old
   (loop,terminal,verdict,depth_bucket,unc) tuples + reachable_verdicts (differential
   + regenerated goldens + DO diff). Whole-branch review clean.
 - Output shape CHANGED (user-approved): compressed cohorts vs old per-loop contexts;

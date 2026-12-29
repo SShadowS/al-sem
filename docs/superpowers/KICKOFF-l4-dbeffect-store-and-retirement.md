@@ -147,8 +147,8 @@ The 8020 corpus (~22 min full, ~11 min trimmed) is the perf proof. Gotchas learn
 
 ## BC containers (available; use where they fit — do not force-fit)
 
-Three Business Central containers are available: **Cronus28, Cronus281, Cronus282** — all
-user/pass **`sshadows` / `1234`**. Access via the MCP tools (load with ToolSearch as needed):
+Three Business Central containers are available: **Cronus28, Cronus281, Cronus282**
+(ask the user for the login). Access via the MCP tools (load with ToolSearch as needed):
 `mcp__bc-dev__*` (bcdev_source, bcdev_test_run/discover, bcdev_debug_*, bcdev_status) and `mcp__bc__*`.
 Fitting uses for THIS arc (optional, where they add value): (1) pull real AL app source as an
 additional real-workspace differential/validation corpus beyond the synthetic 8020 (strengthens the
@@ -191,7 +191,7 @@ resume at the first task not marked complete. Never re-dispatch a task the ledge
 ## Definition of done
 
 A1–A5 + B1 complete and reviewed; live differential green throughout Part A, flipped to the frozen
-complete-internal baseline in B1; goldens byte-identical (except inspected trace goldens); DO
-byte-identical; 8020 `compute_summaries` in seconds with peak RSS <1GB (target <300MB), re-measured;
+complete-internal baseline in B1; goldens byte-identical (except inspected trace goldens); the private
+workspace byte-identical; 8020 `compute_summaries` in seconds with peak RSS <1GB (target <300MB), re-measured;
 old Jacobi + R3b deleted (one path); `cargo build` warning-free; CHANGELOG + OUTSTANDING updated; final
 whole-branch review clean. Then present the finish options and stop for the user's merge decision.

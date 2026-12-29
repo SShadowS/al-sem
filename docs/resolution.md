@@ -26,25 +26,21 @@ while being blind.
 
 ## Current measurement
 
-Measured on CDO — Continia's real Business Central workspace — immediately after the
-Tier-1 deep-review-remediation merge (commit `f171d0f`). JSON SHA-256
-`0a3b85bc832ff0a3e77acee118d203edbf62827dc37617c8d9315fe52d5cb7d0`.
+Measured on a real private Business Central workspace, the pinned baseline, immediately after
+the Tier-1 deep-review-remediation merge (commit `f171d0f`).
 
 Two scopes are reported. `primaryScoped` counts calls in the workspace's own code —
 this is the one that describes what you'd see analyzing your project. `wholeProgram`
 additionally counts calls *inside* dependencies.
 
-| Scope | total | resolvedSource | resolvedCatalog | resolvedAbiExternal | honestDynamic | honestEmpty | conditionalResolved | unknown | ambiguousResolved |
-|-------|------:|----------------:|-----------------:|----------------------:|----------------:|-------------:|----------------------:|--------:|--------------------:|
-| primaryScoped | 18113 | 8325 | 5783 | 57 | 55 | 3876 | 17 | **0** | 0 |
-| wholeProgram | 43375 | 10219 | 5783 | 57 | 55 | 26942 | 319 | **0** | 0 |
+The goal is that `unknown` is zero in both scopes. A call in any other bucket has an answer: a
+target, a closed set of targets, or the proof that there is none to find before runtime. The
+measurements themselves are kept privately.
 
-`realUnknownRate` is **0.0000%** in both scopes.
-
-Read that as a point-in-time measurement to re-verify, not a permanent property. The
-review that produced it also found that the metric had previously been *structurally
+Read any such figure as a point-in-time measurement to re-verify, not a permanent property. The
+review behind the first one also found that the metric had previously been *structurally
 unfalsifiable* — a missed call could be miscounted as a built-in, vanish entirely, or
-never be measured at all. Those holes were closed first; the zero above is the first
+never be measured at all. Those holes were closed first; this was the first
 measurement taken with the fixed instrument.
 
 ## Reproducing it
@@ -53,7 +49,7 @@ measurement taken with the fixed instrument.
 aldump --program-call-graph-stats path/to/workspace
 ```
 
-The numbers in the table need CDO, which only exists on machines with access to it. The
+The measurement above needs the pinned baseline, which only exists on machines with access to it. The
 full gated suite — the zero-unresolved ratchet, the coverage contract, the exact
 `ambiguousResolved` pin — runs as:
 

@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** d39 stops reporting a record that is persisted on every path after the dirtying call, by the caller or by a later helper whose own body provably persists it. A path that runs only on the `if C(..)` / `if not C(..)` arm where the callee returned the Boolean literal on which it provably leaves the record clean needs no persist. Every proof fails closed: when unsure, the finding stays. This removes the CDO false positives (`CDOSetupData`) and moves no Base App row.
+**Goal:** d39 stops reporting a record that is persisted on every path after the dirtying call, by the caller or by a later helper whose own body provably persists it. A path that runs only on the `if C(..)` / `if not C(..)` arm where the callee returned the Boolean literal on which it provably leaves the record clean needs no persist. Every proof fails closed: when unsure, the finding stays. This removes the pinned baseline's false positives and moves no Base App row.
 
 **Architecture:**
 - L2: one in-memory field `PCFNNode.path_hint: Option<PathHint>` (`#[serde(skip)]`, outside `PartialEq`). It marks an `if` whose whole condition is a call, `exit(<bool literal>)`, `asserterror`, and ternary alternatives.
@@ -15,7 +15,7 @@
 
 ## Global Constraints
 
-- No other detector moves. The d39 move is exactly the fingerprints of the CDO false positives in `CDOSetupData`; the Base App set is empty (F5: a `var` event publisher on the path fails the proof).
+- No other detector moves. The d39 move is exactly the fingerprints of the pinned baseline's false positives; the Base App set is empty (F5: a `var` event publisher on the path fails the proof).
 - `callerPersists` is unchanged.
 - Only `tests/ir-l2-goldens/l2_features.snapshot` moves (Debug digest of the new field: 988 changed, 0 added, 0 removed), regenerated after a hash-only triage with a receipt.
 - `rustfmt --edition 2024 <file>` only. Protected paths are never touched: `.github/ scripts/ .claude/ CLAUDE.md .gitignore Cargo.toml tree-sitter-al .agent/`.

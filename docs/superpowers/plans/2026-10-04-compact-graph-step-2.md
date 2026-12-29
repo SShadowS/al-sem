@@ -17,7 +17,7 @@
 - Edit/Write tools only — no inline python/sed edits.
 - No golden may move. `FULL`/CLI output byte-identical to `master`. Every LSP answer identical to the previous commit.
 - Real-unknown rate stays 0 (`scripts/cdo-gate`).
-- Per task: `scripts/ci-steps task` rc=0 before the commit. Tasks that touch resolution or LSP state also run `scripts/cdo-gate U:/Git/DO-cdo-baseline/Cloud` (PASS; it includes the CDO LIGHT==FULL test). Never pipe a gate through `| tail`.
+- Per task: `scripts/ci-steps task` rc=0 before the commit. Tasks that touch resolution or LSP state also run `scripts/cdo-gate $CDO_WS` (PASS; it includes the CDO LIGHT==FULL test). Never pipe a gate through `| tail`.
 - Every new or changed test gets a discrimination proof (break → FAIL, revert → PASS), break asserted as applied, recorded in the commit message.
 - `tools/census-probe` is compiled by no gate: run `cargo check --manifest-path tools/census-probe/Cargo.toml` (with `CARGO_TARGET_DIR=C:/lpt`) whenever a task changes a type the probe reads.
 - Never delete a fact `FULL`/the program report keeps (spec §2). The LSP snapshot is the light view.
@@ -83,7 +83,7 @@ Replace each of the five `graph.objects.iter().map(|o| (o.id.clone(), o)).collec
 
 - [ ] **Step 1:** add `census_parts` (destructure `self`; box every field). Unit test: the returned names are exactly the struct's field names (a new field must be added to the census — the test fails until it is).
 - [ ] **Step 2:** probe mode `--index-split`: for each corpus (CG 7 roots and CDO; embedded and symbols), build root 1, then `ResolveIndex::build(&graph)` and `workspace_object_map`, settle, and for each census part drop it and record the live-heap drop and allocation drop. Also record `ResolveIndex` total and the object map, and the same per-root totals across 7 CG roots.
-- [ ] **Step 3:** write the report: per-field MiB and allocations, the share of the 57.45 MiB (CG) / 66.3 MiB (CDO) per-root updater cost each explains, and the residual. Conventions header like the step 0 report. Commit (`measure: what the idle updater's resolver index holds, by field`). The controller runs the measurement-auditor on it.
+- [ ] **Step 3:** write the report: per-field MiB and allocations, the share of the per-root updater cost (57.45 MiB on CG, more on the private workspace) each explains, and the residual. Conventions header like the step 0 report. Commit (`measure: what the idle updater's resolver index holds, by field`). The controller runs the measurement-auditor on it.
 - [ ] **Decision (controller, recorded in the ledger):** Task 5 runs only if `routines_by_obj_name` is at least half of the per-root updater cost on CG embedded; otherwise Task 5 is replaced by a ledger ruling and the next lever is chosen from the table.
 
 ---

@@ -6,7 +6,7 @@ Spec: `docs/superpowers/specs/2026-10-04-compact-graph-core-design.md` §8 item 
 ## What the bytes and the code say
 
 - Dependency source text is **108.3 MiB of CG root 1's 251.2 MiB** (shared tier, counted
-  once); CDO embedded likewise dominates its 381 MiB.
+  once); on CDO embedded it dominates likewise.
 - The LSP reads it in one place: `LspSnapshot::decl_and_line_table`'s dependency branch builds
   `LineTable::new(text)` so `handlers` can turn a dependency routine's `origin` /
   `name_origin` into an editor `Range`. Only `LineTable::col_out` is called on it. `col_in`
@@ -95,25 +95,25 @@ measurement-auditor agent (2026-10-08); its corrections are folded in.
 | CG `embedded`, root 1 retained (`cg-embedded-base`) | 251.2 | 152.2 | −99.0 |
 | CG `embedded`, 7 roots live (`cg-embedded-updaters`) | 292.9 | 193.8 | −99.1 |
 | CG `embedded`, 7 roots idle with updaters (`cg-embedded-updaters`) | 327.5 | 228.4 | −99.1 |
-| CDO `embedded`, retained (`cdo-embedded-base`) | 381.4 | 275.7 | −105.7 |
-| CDO `embedded`, idle with updater (`cdo-embedded-updaters`) | 393.7 | 287.9 | −105.8 |
-| CG and CDO `symbols` (no dependency text: the control) | — | — | ±0.1 |
+| the pinned baseline, `embedded`, retained (before = 1) | 1 | 0.72 | |
+| the pinned baseline, `embedded`, idle with updater (before = 1) | 1 | 0.73 | |
+| CG and CDO `symbols` (no dependency text: the control) | — | — | within noise |
 | CG root 1 build peak (`cg-embedded-base`) | 297.2 | 297.2 | 0 |
-| CDO build peak (`cdo-embedded-base`) | 408.1 | 410.5 | +2.4 |
+| the pinned baseline, build peak (before = 1) | 1 | 1.01 | |
 | CG roots 2-7 build peak, relative to the live heap before each (`cg-embedded-base`) | 24.8-25.2 | 134.2-134.6 | +109.4 |
 | CG build time, roots 1-7 alike (0.1 s resolution) | 0.9-1.0 s (root 1: 2.8-3.0 s) | 1.2-1.3 s (root 1: 3.1-3.3 s) | +0.3 s |
 
 Where the −99.0 comes from (drop deltas, measured, `cg-embedded-base`): the dependency source
 roots freed 109.45 MiB (108.33 MiB of it text bytes), the old `dep_texts` map 1.29 MiB, and the
-new `dep_lines` costs **11.69 MiB** (CDO 12.44 MiB): −109.45 − 1.29 + 11.69 = −99.05.
+new `dep_lines` costs **11.69 MiB**: −109.45 − 1.29 + 11.69 = −99.05.
 
 **The cost:** with no root holding the extracted text, `DepCache::source` (which keeps it only
 weakly) cannot share it, so each later root extracts it again while it builds and drops it at
 publish. The phase trace shows it: root 2's `1.snapshot` phase ends 0.0 MiB above its start
 before and 109.5 MiB after, and stays there until `9.publish_snapshot` (`cg-embedded-base`
 lines 21-30). A rung-3 rebuild does the same by the code; no run measures it. The +0.3 s is
-indicative only: root 1, which re-extracts nothing, slowed by 0.3 s too, and identical CDO
-builds swung by 0.9 s between runs.
+indicative only: root 1, which re-extracts nothing, slowed as much, and identical
+builds of the pinned baseline swung between runs too.
 
 **Process heap peak** (by arithmetic, never measured: the probe reports relative build peaks
 and settled live heaps): live heap before root 7 plus its build peak, 285.6 + 25.2 ≈ **311 MiB
@@ -130,5 +130,5 @@ is already live with its line index (S10.1b, owner's call).
 
 - Every LSP position is byte-identical: the handler tests, `lsp_incremental_parity`, and T2's
   four-points test.
-- CDO workspace 0 unknown / 23 ambiguous, dependency bodies 0 / 459.
+- CDO workspace and dependency bodies: the unknown and ambiguous counts unchanged.
 - No golden moves (the LSP surface owns none).

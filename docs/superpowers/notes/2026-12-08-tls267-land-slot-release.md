@@ -4,7 +4,7 @@
 
 On the `--gh-ci` path land takes the CDO slot when GitHub's run starts, runs
 cdo-gate in it, and then kept it until land ended. GitHub's run takes
-1,300-3,300 s, the CDO part 750-2,200 s, so the slot often sat idle for 10-40
+1,300-3,300 s, the CDO part usually less, so the slot often sat idle for 10-40
 minutes while lanes' CDO runs and the next landing's pre-submit queued behind it.
 
 ## How land holds the slot today

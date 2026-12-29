@@ -49,25 +49,25 @@ recursively. **Fold** = turning call-site uncertainty kinds into `partial` cover
 - No daemon. The incremental host (step 13) is scoped only to its acceptance test.
 - The L4 store's dependency-leaf contract stays (`capability_cone.rs:3534-3548`).
 - No salsa adoption (pinned `=0.28.5`, `Cargo.toml:125`; step 13 adopts or removes).
-- `al-call-hierarchy --project` (LIGHT, ~1 s, no model) stays outside batch.
+- `al-call-hierarchy --project` (LIGHT, fast, no model) stays outside batch.
 - No byte compatibility with schema-3 snapshots; diff refuses a mixed pair.
 
 ## 3. Background and measurements
 
-CDO (`U:/Git/DO-cdo-baseline/Cloud` at `bc3ccb18`), `release-fast`, loaded dev machine,
-noise about ±8 % (probe P5).
+The pinned baseline (`$CDO_WS`), `release-fast`, loaded dev machine, noise about ±8 %
+(probe P5). Means of two runs, analyze = 1; the full measurements are kept privately.
 
-| Command | Wall s (run 1 / 2) | Peak WS MB | Output |
-|---|---:|---:|---:|
-| analyze (sarif) | 43.6 / 37.5 | 2846 / 2831 | 9.7 MB |
-| digest (`--diff`) | 66.8 / 63.7 | 2838 / 2843 | 227 KB |
-| fingerprint (json) | 7.5 / 7.0 | 1385 / 1384 | 129 MB |
+| Command | Wall | Peak WS |
+|---|---:|---:|
+| analyze (sarif) | 1 | 1 |
+| digest (`--diff`) | 1.61 | 1.00 |
+| fingerprint (json) | 0.18 | 0.49 |
 
-Analyze's 36.1 s (traced): snapshot + parse ~2.0 s; resolve ~3.0 s; model assembly ~8.7 s
-(`attach_program_calls` 6.0 s, of which the span-join adapter `b3.adapter` 4.8 s); detector
-context 21.6 s (`context.capability_cones` 20.9 s, 60 %); detectors ~0.2 s; gate ~0.4 s.
+Analyze's wall (traced) = 1: snapshot + parse 0.06; resolve 0.08; model assembly 0.24
+(`attach_program_calls` 0.17, of which the span-join adapter `b3.adapter` 0.13); detector
+context 0.60 (`context.capability_cones` 0.58); detectors 0.01; gate 0.01.
 
-Duplicate work today (probe P5): digest builds the 21 s context **twice**
+Duplicate work today (probe P5): digest builds the detector context **twice**
 (`src/engine/l5/digest_cli.rs:1655-1660` for diagnostics; `:534-560` for the tx map, which
 reads only `transaction_spans`). A cross-app digest builds the combined graph 5 times and
 runs the v2 solve 4 times and the cone 3 times (counted at the top-level call sites, child
@@ -77,21 +77,21 @@ Every diagnostics run parses the workspace a second time
 (`src/engine/gate/workspace_diagnostics.rs:119-129`). prove computes digest effects for
 every routine though it answers one root (`prove.rs:961`).
 
-Inside the 22.6–22.9 s cone (`scratchpad/cone-timing/census1.sarif.err`): recursive BFS
-10.0–10.5 s, one call per recursive member (**the timer also covers `emit_picks`'s per-pick fold**,
-`capability_cone.rs:2551-2580`, finding G-3); singleton walk 5.7 s, one call per other routine
-(scan 3.1 s, fold 1.8 s); compose remainder 4.0–4.8 s untimed, containing
-`pd_solve::solve` (`:2447`); SCC fact-cone composition 1.6–1.7 s; graph,
-Tarjan, dedup, coverage, emit < 0.25 s. Populations: one large recursive SCC;
-`cone_entries` 15.07 M (**includes own producer entries**, `:1856-1857`); producer solve
-3.53 M states, 4.94 M links, 3.53 M entries, 525 MiB. After the span 98 MB stays
-(`ConeDerivedStore` 62 MB). The process peak (2,847 MB) is reached in
+Inside the cone, its time = 1 (`scratchpad/cone-timing/census1.sarif.err`): recursive BFS
+0.44–0.46, one call per recursive member (**the timer also covers `emit_picks`'s per-pick fold**,
+`capability_cone.rs:2551-2580`, finding G-3); singleton walk 0.25, one call per other routine
+(scan 0.14, fold 0.08); compose remainder 0.18–0.21 untimed, containing
+`pd_solve::solve` (`:2447`); SCC fact-cone composition 0.07; graph,
+Tarjan, dedup, coverage, emit about 0.01. Populations: a large recursive SCC;
+a large `cone_entries` (**includes own producer entries**, `:1856-1857`); a large producer solve.
+After the span only a small part of its memory stays
+(most of it `ConeDerivedStore`). The process peak is reached in
 `crossapp.attach_program_calls` (`cone-timing/spans.txt:6`), before the drop at
-`program_calls.rs:669-676` (−1,512 MB); every later span keeps that number.
+`program_calls.rs:669-676` (about half of the peak); every later span keeps that number.
 
 What the probe falsified in the original ask (P6): sharing the model alone saves 13 %,
 inside noise; sharing the context and default run saves 54 %; removing digest's duplicate
-context alone saves ~21 s; byte identity between separate runs holds only with
+context alone saves about a third of digest's wall; byte identity between separate runs holds only with
 `--deterministic` or SARIF.
 
 ## 4. Root cause
@@ -128,7 +128,7 @@ the `NestedApps::Walk` list with `rel_posix`, `abs_path`, `nested_app` and
 on it as today, the diagnostics warn from the slot with the same text); `driver_version`;
 `model_instance_id: Option<String>`. Every disk read after the semantic build takes
 `&InputSet`. The second workspace parse becomes a per-file `has_object` bit from the first
-parse. **Size: the `.al` text is 5.09 MB on CDO and grows with the workspace;
+parse. **Size: the `.al` text on CDO is far more than a few KB and grows with the workspace;
 it lives for the process (step 1b census, finding G-6).**
 
 ### 5.2 Retained resolved program (`src/program/resolved.rs`, step 1b)
@@ -273,10 +273,10 @@ ordering bits per row, keyed on `op` alone with `map_op`'s vocabulary (Decision 
 **The `pd` arena, one copy, view identity** (Decision 42, re-scoped by G-1/G-4): `pd_solve`
 emits the link graph (`states`, `links: (StateIx, EdgeIx)`, `by_routine`) with `RoutineIx`,
 `EdgeIx` into `rel.typed` and `DirectFactIx` into the view's direct-fact table; about 24 B
-per state plus 8–16 B per link (≈150 MB on CDO's full graph against 525 MiB raw today).
+per state plus 8–16 B per link (on CDO's full graph under a third of today's raw size).
 **The witness pass also needs the solve's resolved own entries** (`own_entries(m)`,
 `capability_cone.rs:2448`, read at `:2559` and `:2571`; `ResolvedEntry<'g>` borrows the
-graph, `pd_solve.rs:89`): either `caps` retains them in view identity (3.53 M entries,
+graph, `pd_solve.rs:89`): either `caps` retains them in view identity (many entries,
 budgeted) or the pass re-solves. **The step 6 child spec decides, with the step 0
 `pd_solve` counter and timer as its instrument** (carried finding G-1). The arena lands
 with step 6, not step 11, because `EdgeIx` and `DirectFactIx` first exist there (G-4).
@@ -441,9 +441,9 @@ exit-code table (`exit_code.rs:3-9`, plus the write-failure row), diagnostic sou
 
 Every peak bound is **two numbers, both relative**: the process peak and the
 **post-attach phase peak** (max RSS from the end of the attach drop, `b3.ctx_drop`, to
-exit), each ≤ the parent-commit interleaved median + the peak noise band (3 %, about
-85 MB on CDO). 2.85 GB is a reported ceiling, never a bound (Decisions 22, 33). The process
-peak is set in attach (2,847 MB) about 1.3 GB above the live set that follows, so it alone
+exit), each ≤ the parent-commit interleaved median + the peak noise band
+(3 %). The absolute peak is a reported ceiling, never a bound (Decisions 22, 33). The process
+peak is set in attach, far above the live set that follows, so it alone
 cannot fail a late retention. Steps with a peak bound: 1b, 2, 4, 6, 9, 10, 12 (step 4,
 amended there: three single-app bounds, `analyze`, `policy check` and `events fanout`
 `--single-app`, for the single-app SCC's longer life in `Cell::Rel`; cross-app `analyze`
@@ -565,7 +565,7 @@ reopens them without new evidence. Numbers are stable across rounds.
 19. `from_order` is a recorded field (d17, `d17.rs:96-104`).
 20. A bound's baseline is its parent commit, measured in the same session.
 21. The build-counter table has a column per universe; the SCC counter sits at the top-level call sites, never inside `tarjan_scc`.
-22. Every peak bound is relative (parent + 3 %); 2.85 GB reported.
+22. Every peak bound is relative (parent + 3 %); the absolute peak is reported.
 23. The ordering cell fills right after the pass; subjects = reportable roots carrying an ingredient.
 24. One copy of every inherited fact (`Arc<[CapabilityFact]>` per subject; one `ViewTree`).
 25. Interim key = the model's string id until step 11 (the re-keying is 11b since 2026-10-21, Decision 57).
@@ -588,7 +588,7 @@ reopens them without new evidence. Numbers are stable across rounds.
 42. One `pd` arena, in view identity, read only by the effects cells, released at item 6 — **re-scoped by G-1 (the resolved own entries) and G-4 (lands at step 6)**; the step 6 child spec closes it.
 43. `rel.typed` keeps today's concatenation order; sorting is the adjacency's and the serializer's job.
 44. Every wall bound is a saving against a parent-commit sub-phase median; the one absolute line is `bfs` ≤ 1 s — **the bfs timer is split into walk and fold at step 0 (G-3); 7a's bound reads the walk half** (child spec of 7a).
-45. Step 10's bound reads the `b3.adapter.join` sub-span; step 11 carries `by_decl`. (Second half withdrawn 2026-10-21 by Decision 58: step 11 deletes the `by_decl` sub-phase, so I6 reads its saving off the analyze wall minus that wall's band, which makes the bound vacuous; step 11 is non-speed, as step 0 recommends, `docs/measurements/2026-10-18-issue-160-step0.md:98-102`.)
+45. Step 10's bound reads the `b3.adapter.join` sub-span; step 11 carries `by_decl`. (Second half withdrawn 2026-10-21 by Decision 58: step 11 deletes the `by_decl` sub-phase, so I6 reads its saving off the analyze wall minus that wall's band, which makes the bound vacuous; step 11 is non-speed, as step 0 recommends, `docs/measurements/2026-10-18-issue-160-step0.md`, "Steps 10 and 11 (I6)".)
 46. `analysisGaps` is its own key class (reachability, both directions).
 47. Policy's rule engine is an item 8 projection off `det`; `l4` released at item 9. From step 6 on. Before step 6 it runs after `det` and `l4` are released, off the command-local `SUMMARIES | RAW_INHERITED_FACTS` build (Decision 50; child spec §4.4.4; round 9).
 48. The superset-mask parity test compares the whole `DetectorOutput` — **all four fields, `d1_cohort_index` included** (R6-2; `registry.rs:255-271`).
@@ -601,7 +601,7 @@ reopens them without new evidence. Numbers are stable across rounds.
 55. **(round 6) `edges`/`dependency_body_edges` are named for what they hold, and the concatenation order is kept because the `graph` projection's tie rule is order-sensitive** (R6-5; `project.rs:277-291`).
 56. **(round 6) At step 2, digest and prove compose their snapshot AFTER `det` is released**, so the snapshot never meets `det` (G-2, step-2 half; child spec §4.4). Amended in Round 13: `l4` (bundle, SCC) does overlap the composition, since the bundle is read after it (`DbTempStates`); that overlap is new for digest and prove, is sized by the `l4` bucket and is bounded by the step-2 peak bound (child spec §4.4.4).
 57. **(2026-10-21, owner decision the same day on proposal R1 of Fable's #160 speed-up analysis) Step 11 splits into 11a and 11b, and steps 10 and 11a land as ONE claim**: one child spec, one panel, one bench, one PR. 11a is identity, the J2/J5 joins and the collision census, output-neutral; 11b is the re-keying (the `ExecRelation` carrier split M1/M2, per-`RoutineIx` stores) and the one collided-id rule (Decision 6). The split is amendment 11-A1 of the step-11 pre-draft (2026-10-21, to be committed as step 10 + 11a's child spec). Reason: 10 and 11a edit the same seam, `adapter()` / `Converter` (`program_calls.rs:1011-1300`), and 11a must rebase on 10 anyway; one claim removes the coordination instead of managing it, and saves one architectural flow overhead (≈ 1 h 50: spec panel ≈ 35 min, final panel ≈ 45, full set ≈ 12, CI and merge ≈ 15, a bench's fixed part ≈ 8). The two deletions stay proved by separate gates that do not overlap (10: `losses() == []`; 11a: the J2/J5 oracles). The boundary agreed between the step-10 and step-11 pre-drafts (2026-10-21; the step-10 pre-draft's "Boundary with step 11") holds inside the claim: step 10 mints `FileIx` (one table, keyed `(AppRef, virtual_path)`) and keeps `caller_mismatch`; 11a reuses that `FileIx`, mints no second file table, and replaces `caller_mismatch` with its `RowNodes`. 11b stays its own claim: 207 `edges_by_from` sites in 40 files make a large, mechanical diff.
-58. **(2026-10-21, owner decision the same day on proposal R3 of Fable's #160 speed-up analysis) Non-speed steps run no bench; "reported, no bound" bench parts run 3 rounds of the touched commands only** (I6). The non-speed steps are 11a/11b (I6's deleted-sub-phase rule makes the `by_decl` bound vacuous, pre-draft amendment 11-A2; Decision 45 amended), 5, 8 and 13 (their rows carry no wall or peak bound, and none is in §5.12's peak list). Each keeps `cdo-gate` and the CDO identity check (SARIF at both scopes, histogram SHA); where a row's own acceptance expects a move (step 5's coverage, 11b's collision groups), the difference is read as that row already says (the conductor's reading of R3, not stated in R3's text). A reported number is not a bound, so no acceptance changes. Saves ≈ 15 min per non-speed step and ≈ 7 min per speed step (7a's part 3 was 923 s, `policy check` alone 85 s a run).
+58. **(2026-10-21, owner decision the same day on proposal R3 of Fable's #160 speed-up analysis) Non-speed steps run no bench; "reported, no bound" bench parts run 3 rounds of the touched commands only** (I6). The non-speed steps are 11a/11b (I6's deleted-sub-phase rule makes the `by_decl` bound vacuous, pre-draft amendment 11-A2; Decision 45 amended), 5, 8 and 13 (their rows carry no wall or peak bound, and none is in §5.12's peak list). Each keeps `cdo-gate` and the CDO identity check (SARIF at both scopes, histogram SHA); where a row's own acceptance expects a move (step 5's coverage, 11b's collision groups), the difference is read as that row already says (the conductor's reading of R3, not stated in R3's text). A reported number is not a bound, so no acceptance changes. Saves ≈ 15 min per non-speed step and ≈ 7 min per speed step.
 
 ## 9. Delivery order
 
@@ -625,10 +625,10 @@ contract. Later steps are contract only.
 | **0** Measurement | timers (`pd_solve`; BFS walk/fold split; singleton cone/own/open entry split per class; `solve_bytes` link-graph/working-set split; `b3.adapter.*` sub-spans), build counters (`build_combined_graph`, `compose_cone_over_graph`, `compute_summaries_v2*`, top-level `graph_scc`, `pd_solve`, `detector_context`) readable from the trace, `peak.post_attach`, a byte census (program parts, `InputSet`, model, base, context parts, snapshot, arena), the full-graph snapshot timings for step 6's stop rule, per-timer medians AND noise bands, the ordering counters | numbers file under `docs/`; outputs byte-identical census on/off; a `tests/cli` counter test pins today's counts per command and universe | CDO SARIF compared census on/off; one discrimination per counter | none |
 | **1** Frozen inputs | `InputSet`; every post-build disk read takes it; `has_object` replaces the second parse; one stdout/file/stderr writer with one text on every command (analyze exits 2, the eleven other sites keep exit 1; Decision 49) | 8 golden targets + lib byte-identical; CDO histogram SHA unchanged; disk-edit-after-read tests, one per input class; closed-pipe test | one discrimination per restored disk read | none |
 | **1b** `ResolvedProgram` | retained program, two edge sets apart, `graph` reads it, `export_workspace`'s private build deleted; body released at today's point | `alsem graph` byte golden; the body dropped at today's `b3.ctx_drop` span (`program_calls.rs:674-676`; `body.is_none()` after a `take()` is true by construction and pins nothing, child spec A1b.2 / review A7) with the post-attach peak as the measurement; both peaks ≤ parent + band on CDO analyze and digest; `InputSet` bytes in the census | drop `dependency_body_edges` / `site_facts` from the projection input → `graph_export_covers_dependencies` fails | none |
-| **2** Owned artifacts, borrowed context, one context per command | `DetectorArtifacts` + `L4Analysis` + borrowed `DetectorContext<'v>`; driver-owned `View` with `prepare`/`release`, `!in_detector_loop()` at `prepare`; ordering cell; `det` at the union of masks (policy's RAW build a command-local, not a cell, until step 6: I5, Decision 50), parity test over the whole `DetectorOutput`; digest/prove/events/policy/query reuse; prove `Some(root)`; analyze's failure classification; the warning on `l4` | counters read the child spec's table exactly; goldens byte-identical; CDO digest saving ≥ parent median of the deleted context's span (`digest.tx_context_map`, step 0) − its band − band(digest wall) (I6; the saving is read off two whole-command walls, so their noise is subtracted too; ≈ 21 s on P5, indicative only); both peaks ≤ parent + band for analyze, digest and prove; cell census at the first run | one discrimination per counter; `Some(root)` moves no cli-b prove golden | none |
-| **3** Fold from uncertainty edges | per-routine scan replaces the snapshot's fold solve; still only where the fold applies today, over the cut graph | r3a3, cli-b, r4f byte-identical on stdout; −1 `compute_summaries_v2*`, −1 `graph_scc` per snapshot; stderr: one non-convergence line fewer on a capped SCC, stated | oracle old == new on r0, gap, CDO with all four kinds in an SCC and a singleton; two discriminations (old kind list; new scan's kind list against hand-stated records). As delivered (2026-10-20): the gap half was substituted by the 32 fixture dirs plus hand-stated inline fixtures, since `tests/gap`'s inline scenarios cannot reach a test-only lib oracle (see the CHANGELOG's #160 step 3 entry) | none |
+| **2** Owned artifacts, borrowed context, one context per command | `DetectorArtifacts` + `L4Analysis` + borrowed `DetectorContext<'v>`; driver-owned `View` with `prepare`/`release`, `!in_detector_loop()` at `prepare`; ordering cell; `det` at the union of masks (policy's RAW build a command-local, not a cell, until step 6: I5, Decision 50), parity test over the whole `DetectorOutput`; digest/prove/events/policy/query reuse; prove `Some(root)`; analyze's failure classification; the warning on `l4` | counters read the child spec's table exactly; goldens byte-identical; digest saving ≥ parent median of the deleted context's span (`digest.tx_context_map`, step 0) − its band − band(digest wall) (I6; the saving is read off two whole-command walls, so their noise is subtracted too); both peaks ≤ parent + band for analyze, digest and prove; cell census at the first run | one discrimination per counter; `Some(root)` moves no cli-b prove golden | none |
+| **3** Fold from uncertainty edges | per-routine scan replaces the snapshot's fold solve; still only where the fold applies today, over the cut graph | r3a3, cli-b, r4f byte-identical on stdout; −1 `compute_summaries_v2*`, −1 `graph_scc` per snapshot; stderr: one non-convergence line fewer on a capped SCC, stated | oracle old == new on r0, gap and the baseline with all four kinds in an SCC and a singleton; two discriminations (old kind list; new scan's kind list against hand-stated records). As delivered (2026-10-20): the gap half was substituted by the 32 fixture dirs plus hand-stated inline fixtures, since `tests/gap`'s inline scenarios cannot reach a test-only lib oracle (see the CHANGELOG's #160 step 3 entry) | none |
 | **4** `ExecRelation` | `Transfer::{Cone, Primary}`, two payloads, eager adjacency/SCC; base, context, r3a5, L4 read §5.5's table; snapshot on `LegacyCut`; dependency uncertainty edges kept | byte-identical everywhere; CDO detector baseline identical; counters: `build_combined_graph` 1, `graph_scc` 2 per view (+ snapshot's own until step 6). Amended at step 4 (child spec §9): **M4**, the counters read as the child spec §4.9 rule: `bcg` = one per constructed relation + one per legacy-cut graph; `scc` = one per constructed relation + one per cone composition (query 1, policy 3, `diff` without `--strict` 1 per side; not "2 per view"). **M9**, "snapshot on `LegacyCut`" is a name, not a type: the snapshot path is unchanged and its docs call its graph the legacy cut until step 6 deletes it | dependency-publisher fixture (span, temp proof, reverse callers unchanged; discrimination "Primary callers only"); two-caller `from_order` fixture (reverse it; d17's sample flips) | none |
-| **7a** Membership: one inherited set per SCC | `DerivedOnly` reads one set per Cone-SCC; old path test-only until CDO passes | goldens unchanged; `bfs.walk` ≤ 1 s on CDO (absolute floor; expected ≈ 0) **and** cone saving ≥ parent `bfs.walk` median − 1 s − band(bfs.walk); retained ≤ 98 MB. The fold half (`bfs.fold`, G-3) is NOT in 7a's bound unless `fold_row` moves into 7a; the child spec states which | derived-row oracle on r0, gap, r4, CDO; scaling fixtures (chain, fan-out, 479-SCC, guard-heavy, producer blow-up); stop rule from step 0's SCC distribution | none |
+| **7a** Membership: one inherited set per SCC | `DerivedOnly` reads one set per Cone-SCC; old path test-only until the baseline passes | goldens unchanged; `bfs.walk` ≤ 1 s on the pinned baseline (absolute floor; expected ≈ 0) **and** cone saving ≥ parent `bfs.walk` median − 1 s − band(bfs.walk); retained bytes bounded (amendment 7A-2: head ≤ parent). The fold half (`bfs.fold`, G-3) is NOT in 7a's bound unless `fold_row` moves into 7a; the child spec states which | derived-row oracle on r0, gap, r4 and the baseline; scaling fixtures (chain, fan-out, 479-SCC, guard-heavy, producer blow-up); stop rule from step 0's SCC distribution | none |
 | **7b** Membership: closed-class sets, fold memo | `FactKeyInterner`, hash-consed `SetArena`, closed/open split, per-`SetId` memo, `fold_row` | goldens unchanged; (scan + fold + set-building) saving ≥ X − band and cone saving ≥ X − band, X re-derived at step 0 from the cone/own split and written down before code; X ≥ 2 × band or the step is dropped | 7a's oracle; a shared-callee-set fixture where the census counts one fold (disable the memo → two) | none |
 | **10** `SiteIx`, delete the span join | `SiteIx` on edges, call sites, ops; join by key with the span as a debug assertion; then delete J1, `texts`, J4. Mints `FileIx` (one table) and keeps `caller_mismatch` for 11a. **One claim with 11a** (Decision 57) | `losses() == []` both universes on r0 + CDO; `edge_order_is_call_sites_then_triggers` green; attach saving ≥ parent `b3.adapter.join` − band(join) (only if join's step 0 median ≥ 2 × band, else a non-speed step); both peaks ≤ parent + band | debug span assertion on the whole suite before deletion; mis-pair one dependency site → the loss gate fails | none |
 | **11a** `RoutineIx`: identity, joins, census (amended 2026-10-21, Decision 57: row 11 split, pre-draft 11-A1; **one claim with 10**) | `RoutineIx`, dependency rows included; `RowNodes` at assembly (replaces `caller_mismatch`); J2, J5 deleted; reuses step 10's `FileIx`; the collision census; output-neutral, no rule change | byte-identical. Non-speed (Decision 58): no bench, no bound. **The `pd` arena is NOT this step's** (G-4) | the hand-stated collision fixture written against today's three rules (passes on 11a unchanged); J2/J5 old-vs-new oracles | none |
@@ -695,7 +695,7 @@ complete.
 | G-3 | important | r4 F2, r5 G3, Decision 44 | `BFS_NANOS` covers `emit_picks`'s per-pick fold (`:2551-2580`, `:2080-2084`); 7a cannot bring it to ≈ 0 without `fold_row`; the bound does not name its command | **Step 0** splits `bfs` into walk and fold with picks per call (child spec §4.1); **step 7a**'s spec sets its bound from the walk half and names the command |
 | G-4 | important | Decision 42 | The view-identity arena needs `rel.typed`'s `EdgeIx` and `ViewTree.direct`'s `DirectFactIx`, which first exist at step 6; step 11 precedes step 6 | **Epic**: the arena moves to step 6 (§5.6, step table); step 6's stop rule counts its cost |
 | G-5 | important | Decisions 34, 44 | The noise band is defined only for step 2; sub-phase bounds for 7a, 7b, 10, 11 can pass with no saving | **Epic** I6 + Decision 54; **step 0** records per-timer medians and bands (child spec §6); steps 7a/7b/10/11 apply the ≥ 2 × band rule in their specs |
-| G-6 | minor | — | `ProgramMeta` holds `InputSet.al_files[].text`, 5.09 MB on CDO, not "a few KB"; not in the census | **Step 1b** (child spec §4.3): size stated, `InputSet` in the census |
+| G-6 | minor | — | `ProgramMeta` holds `InputSet.al_files[].text`, on CDO far more than "a few KB"; not in the census | **Step 1b** (child spec §4.3): size stated, `InputSet` in the census |
 | R6-2 | minor | Decision 48 | `DetectorOutput` has a fourth field `d1_cohort_index` (`registry.rs:265-270`, lifted at `:682-684`) the widened parity test must compare | **Step 2** (child spec §4.4, §8): compare all four fields; `D1CohortIndex` gains `PartialEq` |
 | R6-3 | minor | Decision 29 | The "no-id → no build" row is not today's behaviour: the cross-app failure path's single-app rerun builds first (`run.rs:387` → `:285-291`), then checks the id (`:296-307`); `fresh` is defined by that build | **Step 2** (child spec §4.4): the no-id row keeps one build; `fresh` is its `Result`; a test pins the text |
 | R6-4 | minor | — | "One row per `rel.typed` edge at the same index" omits the rows `derive_typed_edges` drops (`snapshot.rs:1395-1501`) and the `PD_EDGE_UNMAPPED` links (`:1580-1590`) | **Step 6**: serialization filter and link rule stated, anchorless-edge fixture |
@@ -853,7 +853,7 @@ fallout, guard needles, spawned-process tests).
 findings, 15 distinct, all held in source, none refuted. Epic amendments: §4 names the
 two causes apart (lifetime for #160; per-consumer relation and fold for #161); the step-2
 row and E15 bound digest's saving on the parent median of the deleted context's span
-(`digest.tx_context_map`) minus its band, per I6, not on the P5 "21 s"; the step-2 peak
+(`digest.tx_context_map`) minus its band, per I6, not on P5's absolute time; the step-2 peak
 bound adds prove (its `l4` now lives through snapshot composition); open question 15
 records that `InputSet` carries request inputs, for step 12. The rest is child-local.
 

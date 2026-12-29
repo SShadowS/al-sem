@@ -157,10 +157,10 @@ Each value also built the `perf_bounds` test binary (`cargo test --release --no-
 builds shared no artifacts with the ones above: each rebuilt all 255 dependency units. The
 `perf_bounds` runs were not made, because the decision was already taken.
 
-**Runtime noise (A/A control).** `scripts/cdo-speed /work/src/cdo-baseline/Cloud --base-exe
+**Runtime noise (A/A control).** `scripts/cdo-speed $CDO_WS --base-exe
 <cu1 alsem> --head-exe <a byte copy of it> --rounds 5`: the same binary on both sides, so any
 ratio away from 1.00 is noise. 2026-11-12 13:20-13:25 UTC, load 5.9 at the start and 7.3 at the
-end, 55 GB free. Raw: `gate-release-build/b/speed-aa.json` and `speed-aa.log`.
+end, 55 GB free. The full measurements are kept privately.
 
 | Call | Median CPU ratio | Per-round CPU ratios |
 |---|---:|---|

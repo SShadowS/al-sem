@@ -2,11 +2,11 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Make `alsem analyze` complete on real BC workspaces (CDO currently never finishes in 10+ min) by eliminating dead ordering-facts work on the default path, and parallelizing the per-root digest query for runs that DO need ordering facts.
+**Goal:** Make `alsem analyze` complete on real BC workspaces (CDO currently never finishes) by eliminating dead ordering-facts work on the default path, and parallelizing the per-root digest query for runs that DO need ordering facts.
 
 **Architecture:** Two independent fixes ordered algorithmic-first, per the investigation
-(`.superpowers/sdd/alsem-parallel/investigation.md`): (1) `compute_ordering_facts` — 43.6 s
-for about a fifth of the roots, never completing for all of them — runs EAGERLY in `build_detector_context`
+(`.superpowers/sdd/alsem-parallel/investigation.md`): (1) `compute_ordering_facts` — slow
+for a part of the roots, never completing for all of them — runs EAGERLY in `build_detector_context`
 but its ONLY consumers (d47/d49/d51) are opt-in detectors absent from the default set; make
 it lazy (`OnceLock`), restoring al-sem's own documented lazy semantics (`ctx.getOrderingFacts()`,
 memoized — see the field doc in `detector_context.rs:146-153`). (2) `digest_query`'s per-root
@@ -24,7 +24,7 @@ d47/d48/d49.
 - `cargo clippy --all-targets --all-features` clean per task.
 - CHANGELOG.md updated per code task (Keep a Changelog; group under Fixed/Changed).
 - Commits: stage only intended paths (never `git add -A`; never stage `.panel/`, `finish-cleanup.ps1`, `finish-t1-cleanup.ps1`, `scripts/peak_rss.py`). Trailer: `Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>`.
-- Measurement workspace: `<a second private workspace>` (CDO). Baseline: default `analyze --format json` DNF (>10 min, 1 thread 100% CPU); phase profile in `.superpowers/sdd/alsem-parallel/investigation.md`.
+- Measurement workspace: `<a second private workspace>` (CDO). Baseline: default `analyze --format json` DNF (1 thread 100% CPU); phase profile in `.superpowers/sdd/alsem-parallel/investigation.md`.
 
 ---
 
@@ -102,7 +102,7 @@ In `src/engine/l5/detector_context.rs`:
     /// keyed by `StableRoutineId`. Computed LAZILY on first `get_ordering_facts()`
     /// access and memoized — exactly al-sem's `ctx.getOrderingFacts()` semantics.
     /// Only d47/d49/d51 (opt-in detectors) read it, so a default `analyze` run
-    /// never pays the snapshot→digest→ordering cost (measured 43.6 s+ on CDO —
+    /// never pays the snapshot→digest→ordering cost (measured on CDO —
     /// the "alsem never completes" hang; see
     /// `.superpowers/sdd/alsem-parallel/investigation.md`).
     pub ordering_facts:
@@ -174,7 +174,7 @@ Run (PowerShell):
 cargo build --release --bin alsem
 $sw=[System.Diagnostics.Stopwatch]::StartNew(); .\target\release\alsem.exe analyze '<a second private workspace>' --format json 1>$env:TEMP\alsem-t1.json 2>$null; $sw.Stop(); "exit=$LASTEXITCODE elapsed=$($sw.Elapsed.TotalSeconds)s"
 ```
-Expected: completes, elapsed ≈ 5–10 s (investigation predicts ~5 s: assemble 1 s + ctx ~1 s + detectors ~4 s). Record the number for Task 3. If it still hangs, STOP — something else is eager; re-instrument, do not proceed.
+Expected: completes, in seconds, not minutes (investigation: the detectors are most of it, assemble and ctx the rest). Record the number for Task 3. If it still hangs, STOP — something else is eager; re-instrument, do not proceed.
 
 - [ ] **Step 7: rustfmt, CHANGELOG, commit**
 
@@ -183,12 +183,12 @@ rustfmt src/engine/l5/detector_context.rs
 ```
 CHANGELOG.md under `Fixed`:
 ```markdown
-- `alsem analyze` no longer hangs (10+ min, single core pegged) on large workspaces: the
-  L4.5 ordering-facts pass (43.6 s+ on CDO, superlinear witness reconstruction) ran eagerly
+- `alsem analyze` no longer hangs (single core pegged) on large workspaces: the
+  L4.5 ordering-facts pass (slow on CDO, superlinear witness reconstruction) ran eagerly
   in `build_detector_context` although only the OPT-IN d47/d49/d51 detectors read it. It is
   now computed lazily on first `get_ordering_facts()` access (al-sem's own memoized
   `ctx.getOrderingFacts()` semantics), so the default detector set never pays it. Default
-  `analyze` on CDO: never-completes → ~<measured> s. Output byte-identical.
+  `analyze` on CDO: never-completes → completes. Output byte-identical.
 ```
 (fill `<measured>` from Step 6)
 
@@ -361,14 +361,14 @@ Content (fill real numbers):
 ## 11. alsem `analyze` hang fix + digest parallelization (2026-07-14)
 
 Investigation: `.superpowers/sdd/alsem-parallel/investigation.md`. Root cause of the
-"never completes" hang: `compute_ordering_facts` (43.6 s for about a fifth of the roots on CDO;
+"never completes" hang: `compute_ordering_facts` (slow for a part of the roots on CDO;
 witness reconstruction is ~O(cone²) on top-of-graph Page roots) ran EAGERLY in
 `build_detector_context` although only opt-in d47/d49/d51 read it — pure dead work for
 the default detector set.
 
 | Command (CDO) | Before | After |
 |---|---|---|
-| `analyze --format json` (default set) | DNF (>10 min) | <X> s |
+| `analyze --format json` (default set) | DNF | <X> |
 | `analyze --preset transaction-integrity` | <Y or DNF> | <Z> |
 
 Fixes: (1) lazy `OnceLock` ordering facts (al-sem parity semantics restored); (2) rayon
@@ -378,9 +378,9 @@ Residual backlog (measured, deliberately deferred):
 - `reconstruct_witness_paths` redundancy: per-(root,fact) BFS with no sharing across a
   root's facts or overlapping cones — the algorithmic cut if transaction-integrity is
   still too slow (share the reverse-BFS `valid_nodes` set, digest.rs:940).
-- `compose_snapshot` 2.6–12 s one-time on the ordering path (parallelizable per-routine).
-- `d1-db-op-in-loop` 3.37 s — the largest remaining default-set cost.
-- Per-detector fan-out in `run_each` (~1.5–2× on 3.9 s; bounded by d1) — low priority.
+- `compose_snapshot` one-time on the ordering path (parallelizable per-routine).
+- `d1-db-op-in-loop` — the largest remaining default-set cost.
+- Per-detector fan-out in `run_each` (~1.5–2×; bounded by d1) — low priority.
 ```
 
 - [ ] **Step 3: Commit**

@@ -47,7 +47,7 @@ shape matters for correctness and for any later partial start.
    the engine's use, `start_runs_trigger` only ever sees those, and its member-level rule
    rejects data-item triggers. The lifecycle also holds UI triggers such as a request page
    field's `OnLookup`, which that rule would reject too, and the user may start them on
-   the shown page. They are kept (found on CDO's Report 25, 2026-11-14). Everything else
+   the shown page. They are kept (found on Base Application Report 25, 2026-11-14). Everything else
    in the object's lifecycle is kept as it is: the parts and pages it opens, its own
    platform events, and its app's callbacks hub when it is symbol-only. Each of these may still run during the request
    page, and keeping them can only over-select, never hide. (A report has no `tables`
@@ -123,7 +123,7 @@ shape matters for correctness and for any later partial start.
     fails.
 - A test that a full start never makes a start node. Discrimination: make every start
   method partial.
-- The CDO graph before and after: only the edges from the `RunRequestPage` sites move,
+- The pinned baseline's graph before and after: only the edges from the `RunRequestPage` sites move,
   and each moved one points at a start node.
   **As built (2026-11-14):** of the grep's hits only one is a static run that reaches the
   export, Base Application Report 25 from "Financial Report Schedule".`EditCustomFilters`.

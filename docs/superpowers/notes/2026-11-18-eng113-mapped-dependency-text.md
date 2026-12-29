@@ -9,7 +9,7 @@ keeps the first valid entry.
 ## Goal and bar
 
 Every engine process holds each package's AL source text on its own heap: the census bucket
-`bodies: source text + paths + provenance` is 120.37 MiB per process on CDO (ENG-107). The gate runs
+`bodies: source text + paths + provenance` is kept once per process (ENG-107). The gate runs
 several engine processes at once. Mapping the text from a read-only file lets the page cache hold
 it once for all of them.
 
@@ -113,8 +113,7 @@ RSS; the CHANGELOG says so.
 Identity: goldens, `cdo-before-after`, refresh verify in both modes, `cdo-gate --only
 harness,l4,output`. Memory: the census pair (the bucket, the new mapped line); the blob's own
 `/proc/<pid>/smaps` entry and `smaps_rollup` Pss of two concurrent `alsem engine-host` processes on a
-warm cache, before and after; cold-miss peak RSS (owned and mapped text coexist for a moment, about
-+114 MiB). Speed: cdo-speed twice (the hash and UTF-8 passes add one read of ~114 MB per load; a
+warm cache, before and after; cold-miss peak RSS (owned and mapped text coexist for a moment). Speed: cdo-speed twice (the hash and UTF-8 passes add one read of the text per load; a
 callers-context answer, which re-read every package's JSON before, should get faster), and a refresh
 timing (the row cache's fast path). Major faults under memory pressure (mapped pages can be evicted
 and read back).

@@ -13,32 +13,31 @@ peak memory, and the resident server inside `cdo-speed`'s 1.10 memory ratio or t
 line, the gate's `output_cdo` ratchets and CI. The resident engine (`alsem mcp`, `engine-host`)
 keeps walking one root at a time. That is the same split TLS-22 made for the literal pass (owner
 decision q-20261112T032637-1269d8fc): the resident engine answers heavy asks one at a time and
-its 8 GiB budget has about 3 % headroom left after two impacts in a row. This change adds no
+its 8 GiB budget has little headroom left after two impacts in a row. This change adds no
 resident setting, flag or policy. A resident revision passes "serial" and nothing can change that
 short of a new change with its own measurement.
 
 ## 1. Where the time goes (step 0, measured)
 
 One traced one-shot `alsem impact --diff` on the pinned baseline workspace (the TLS-16 input:
-`bc3ccb18~5..bc3ccb18`, many roots), `release-fast` of master `4f2459a6` plus trace spans in
+`HEAD~5..HEAD`, many roots), `release-fast` of master `4f2459a6` plus trace spans in
 `up::up`, 2026-11-12 13:43-13:46 UTC. The host was busy with other work (load 305 at the start,
-18 at the end), so the absolute times are high; the split is the point.
+18 at the end); the split is the point. The full measurements are kept privately.
 
-| Part of `job.0.impact-up` | Time | Share |
-|---|---:|---:|
-| the per-root walks (`walk_one` / `walk_multi`) | 42.7 s | 93 % |
-| the per-root summaries (`summary`, `callers_json`, ancestors) | 3.0 s | 6 % |
-| the union walk (every root's nodes at once) | 0.085 s | 0.2 % |
-| the union summary | 0.005 s | 0 % |
-| caption parses (inside the summaries) | 0.08 s | 0.2 % |
-| the whole up part | 46.0 s | |
+| Part of `job.0.impact-up` | Share of its time |
+|---|---:|
+| the per-root walks (`walk_one` / `walk_multi`) | 93 % |
+| the per-root summaries (`summary`, `callers_json`, ancestors) | 6 % |
+| the union walk (every root's nodes at once) | 0.2 % |
+| the union summary | 0 % |
+| caption parses (inside the summaries) | 0.2 % |
 
 The up part runs on the process's main thread (trace thread 1), after the main part, so a pool
 of its own does not compete with other work in the same process. The walk itself uses no rayon.
 
 So the work to spread is the per-root walk plus its summary. The union walk stays serial after
 them: it is one walk whose answer (the best tier per node over all roots) cannot be split, and it
-costs 0.1 s.
+costs almost nothing.
 
 ## 2. Today's code (master `4f2459a6`)
 
@@ -259,7 +258,7 @@ It can also hold chosen tasks. Every hold waits for a condition with a timeout (
 
 ## 5. Measurement (CDO, release-fast, a quiet slot from the orchestrator)
 
-- One-shot `alsem impact --diff` (the TLS-16 input) and `--base bc3ccb18~5`:
+- One-shot `alsem impact --diff` (the TLS-16 input) and `--base HEAD~5`:
   - with `AL_SEM_REACH_WORKERS` 1, 2, 4, 8 and 16;
   - recorded: from a traced run, the `impact.up.roots` span and `job.0.impact-up`; from an
     untraced run, the whole wall, CPU and peak RSS;
@@ -281,8 +280,9 @@ It can also hold chosen tasks. Every hold waits for a condition with a timeout (
   `--part up` on the same roots: the outside reference on real data.
 - `cdo-speed` (base master, head this branch): the resident engine runs the reorganised code
   serially, and its ratio must show about 1.00.
-- Results, scripts and raw rows go in a note,
-  `docs/superpowers/notes/2026-11-12-parallel-up-walk.md`, and in CHANGELOG.
+- Results and scripts go in a note,
+  `docs/superpowers/notes/2026-11-12-parallel-up-walk.md`, and in CHANGELOG; the full measurements
+  are kept privately.
 
 **Keep or drop.** The change stays only if:
 - the up part at 8 is clearly faster than at 1;
@@ -296,5 +296,5 @@ setting; that would need its own decision.
 ## 6. Not in this change
 
 - Any parallelism in the resident engine (see the top).
-- The union walk in parallel (0.1 s).
+- The union walk in parallel (it costs almost nothing).
 - Splitting one root's walk.

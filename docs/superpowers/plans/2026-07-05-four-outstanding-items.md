@@ -16,7 +16,7 @@
 - All destructive git operations (worktree remove --force, branch -D, stash drop) execute ONLY after the user's explicit go for that step group.
 - `U:\Git\al-sem` is frozen: never write into it; test-time reads are what Item 3 eliminates. One-time read-only copies OUT of it for fixture vendoring are permitted.
 - All in-repo golden directories are Rust-owned live baselines — Item 3 deletes NONE of them.
-- Item 3 gates per task: `cargo test --workspace` green, `cargo clippy --release --all-features --all-targets -- -D warnings` clean, CDO frozen-baseline byte-identical (aldump JSON SHA-256 `67910e99…913f4f`, L3 digest `b545ae11…64f9`, real-unknown 0/18108, ambiguousResolved 0, genuine_wrong 0, recoveredFiles 0).
+- Item 3 gates per task: `cargo test --workspace` green, `cargo clippy --release --all-features --all-targets -- -D warnings` clean, CDO frozen-baseline byte-identical (aldump JSON SHA-256 and L3 digest equal to the recorded hashes; real-unknown, ambiguousResolved, genuine_wrong and recoveredFiles do not move).
 - `rustfmt <file>` per file, never `cargo fmt`. CHANGELOG.md updated per behavior-affecting task.
 
 ---
@@ -215,7 +215,7 @@ rm /u/Git/al-call-hierarchy/docs/superpowers/plans/2026-03-28-test-coverage-impr
 
 **Commit discipline:** one commit per concern (cache-analyzer decouple / driver_version rename / VERSION001 comment / cache-env rename / dump-model removal) so each is independently reviewable, not one tangled mega-commit.
 
-**Gate:** full suite green; clippy; CDO byte-identical (display/cache-env plumbing, disjoint from the call-graph harness — the aldump stats JSON SHA-256 `67910e99…913f4f` must NOT move; if it does, stop). Cache goldens byte-identical (decouple keeps `0.0.12`); display goldens byte-identical (sentinels unchanged).
+**Gate:** full suite green; clippy; CDO byte-identical (display/cache-env plumbing, disjoint from the call-graph harness — the recorded aldump stats JSON SHA-256 must NOT move; if it does, stop). Cache goldens byte-identical (decouple keeps `0.0.12`); display goldens byte-identical (sentinels unchanged).
 
 ### Task 3.3 — ✅ DONE 2026-07-05 (5 commits, review PASS, suite green with no al-sem on disk) — Vendor the live-read corpora in-repo (witness-diffed)
 

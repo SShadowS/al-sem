@@ -99,7 +99,7 @@ P6 shows both shapes compile). Section 4 keeps every segment and lets the resolv
 ### 2.4 Symbol-only dependencies DO carry declarations (finding r1-3)
 
 `SymbolReference.json` keeps declaration properties as text. Measured on the Base Application
-28.1 symbols in the CDO `.alpackages`: `SourceExpression` 39,518, `TableRelation` 8,960,
+28.1 symbols: `SourceExpression` 39,518, `TableRelation` 8,960,
 `CalcFormula` 2,094, `RunPageLink` 1,820, `SubPageLink` 627. Probes P5 and P7: the text is as
 written (`Rec.Code`, `Format(Rec.Amount)`, `field(upperlimit(filter(…)))`), one build, no `#if`.
 `symbol_reference.rs` `parse_field` reads only `CalcFormula` and `FieldClass` of a field today.
@@ -108,34 +108,34 @@ Symbols lack nothing this spec needs; reading them needs a text parser (section 
 ## 3. Census on the pinned CDO baseline
 
 A text scan (comments removed; property values read to the closing `;`) over
-`/work/src/cdo-baseline/Cloud` and over the source the 11 dependency `.app`s embed (Base
-Application included). Shares only: each `…` row is a share of the kind above it. The scan is a
+`$CDO_WS` and over the source the dependency `.app`s embed (Base
+Application included). In words only: each `…` row is a part of the kind above it. The scan is a
 heuristic; the engine census (section 9) gives the authoritative numbers and every difference is
-explained there. DO (`/work/src/DO`, `b3b4459`) gives nearly the same workspace shares.
+explained there. DO (the live private workspace) gives nearly the same workspace shares.
 
 ### 3.1 First-landing kinds
 
 | Kind | CDO workspace | CDO dependency source |
 |---|---:|---:|
 | Page + page-extension columns | yes | yes |
-| … `Rec.F` | 18 % | 78 % |
-| … bare name | 74 % | 9 % |
-| … `V.F` on another variable | 1 % | 3 % |
-| … a call | 6 % (few with a `Rec.` member in it) | 1 % (half) |
-| … other expression | under 1 % (few with a `Rec.` member) | 9 % (1 % of them) |
+| … `Rec.F` | some | most |
+| … bare name | most | some |
+| … `V.F` on another variable | few | few |
+| … a call | few (few with a `Rec.` member in it) | few (some with one) |
+| … other expression | few (few with a `Rec.` member) | some (few with one) |
 | Request-page columns | yes | yes |
-| `CalcFormula` | lookup 65 %, count 31 %, exist 4 % | lookup 40 %, sum 30 %, count 16 %, exist 11 %, max 1 %, min 1 %, average under 1 % |
-| … target segments 1 / 2 / ≥3 | 35 % / 65 % / none | 27 % / 73 % / under 1 % |
-| … `where` `field(Y)` / `field(filter(Y))` / `field(upperlimit(Y))` | all / none / none | 98 % / 2 % / under 1 % |
-| … `where` `const` / literal `filter` | all / none | 81 % / 19 % |
+| `CalcFormula` | mostly lookup, then count, few exist | mostly lookup and sum, then count and exist, few max, min, average |
+| … target segments 1 / 2 / ≥3 | mostly 1 or 2 | some / most / few |
+| … `where` `field(Y)` / `field(filter(Y))` / `field(upperlimit(Y))` | mostly `field(Y)` | most / few / few |
+| … `where` `const` / literal `filter` | mostly `const` | most / some |
 | `TableRelation` on table fields | yes | yes |
-| … conditional / if-branches each | 12 % / 2.0 | 9 % / 2.6 |
-| … target segments 1 / 2 / ≥3 | 57 % / 43 % / none | 60 % / 39 % / under 1 % |
-| … `where` `field(Y)` / `const` / literal `filter` | 23 % / 66 % / 11 % | 25 % / 70 % / 5 % |
+| … conditional | some | some |
+| … target segments 1 / 2 / ≥3 | mostly 1 or 2 | most / some / few |
+| … `where` `field(Y)` / `const` / literal `filter` | some / most / some | some / most / few |
 | `TableRelation` on page / request-page controls | few | yes |
-| Table-extension `modify(F)` with `TableRelation` / `CalcFormula` | none | few |
-| `SubPageLink`: `field(Y)` refs per property | 1.3 | 1.8 (`field(filter(Y))` once) |
-| `RunPageLink`: `field(Y)` refs per property | 1.3 | 1.6 (`field(filter(Y))` under 1 %) |
+| Table-extension `modify(F)` with `TableRelation` / `CalcFormula` | rare | few |
+| `SubPageLink`: `field(Y)` refs per property | one or more | one or more (`field(filter(Y))` rare) |
+| `RunPageLink`: `field(Y)` refs per property | one or more | one or more (`field(filter(Y))` rare) |
 
 A one-segment target is a table (`count`/`exist`, or a relation to a table's primary key). A
 two-segment target is `T.F` or `Ns.T` by text alone: the resolver decides (rule 4.2.2). Kinds that
@@ -242,8 +242,8 @@ RefTarget =
      column name gives **no row**: it never binds to `Rec` (P1e: a bare field name is AL0118, a
      bare name equal to a global binds the global). Without the key the rules above apply.
      Reading it avoids a false row at the cost of one manifest key. The code walk is not
-     changed here: card F4 applies the same reading there. None of CDO, DO Cloud or the 11 CDO
-     dependency manifests declares it, so CDO moves nothing.
+     changed here: card F4 applies the same reading there. A workspace whose
+     manifests do not declare it moves nothing.
 
    This is NOT the code walk's rule: `ir_walk.rs` `declared_names` lets every global and
    procedure shadow the field. alc says the field beats a same-named global in a page's code, a
@@ -434,8 +434,8 @@ They carry the declarations as text (2.4). The first landing does not parse them
 in `notSearched` as `symbol-only-dependency-declarations` with the app count and the sentence
 "their symbols carry these properties as text; not parsed yet". Card F2 adds ONE engine-side text
 parser for `CalcFormula` / `TableRelation` / link values, which `flow_fields::calc_formula_table`
-then also uses (r1's Q5 folded into F2: one home for the formula grammar). The baseline has one
-symbol-only app (0 `.al` files, 18 KiB), so CDO loses little; other workspaces may lose more,
+then also uses (r1's Q5 folded into F2: one home for the formula grammar). The baseline has hardly
+any symbol-only code, so CDO loses little; other workspaces may lose more,
 which is why it is labelled, not silent (principle 6).
 
 ### 4.7 Self-audit matrix (review sol r10, r11, r12; Fable r12 adversarial pass)
@@ -614,8 +614,8 @@ Round 15 (Fable r15, `adv-r15/i1.al`; the CDO census sample):
   header's state; bare calls read it too now), and a report's rows, all in its request page,
   read the request page's own state (`ObjectDecl::request_page_implicit_with_off`) joined with
   the report's: on when either is on.
-- **Moved tables** (the census: 99 % of the dependency `namespace-not-decided` rows, none
-  from a missing package). Base Application keeps a `ObsoleteState = Moved` copy of each table
+- **Moved tables** (the census: the main cause of the dependency `namespace-not-decided`
+  rows). Base Application keeps a `ObsoleteState = Moved` copy of each table
   it moved to Business Foundation, its file inside `#if not CLEANSCHEMA27`, so the copy's
   namespace is not known and every relation to the name was uncertain. The lookups now apply
   the resolver's own "gone" rule before the namespace tiers (one definition,
@@ -625,8 +625,8 @@ Round 15 (Fable r15, `adv-r15/i1.al`; the CDO census sample):
   only one of its name but whose namespace is not known because its declaration (its namespace
   line, or the whole object) sits in an `#if not CLEAN…` arm stays `namespace-not-decided`, even
   with every package loaded: in the other build the object may not exist, so the single hit is
-  not proof. On the CDO baseline this is 8 dependency rows after r15 (Microsoft source: 5
-  CalcFormula, 2 TableRelation, 1 RunPageLink).
+  not proof. On the CDO baseline this is a few dependency rows after r15 (Microsoft source:
+  CalcFormula, TableRelation, RunPageLink).
 - **System fields are fields** (found by the census: the moved-table fix turned 2 relations
   `"Reason Code".SystemId` from candidates into "names no field"). The tables' field lists do
   not carry the AL system fields every table has; a reference to one (`SystemId`,
@@ -643,7 +643,7 @@ Separate from runtime uses everywhere: its own JSON object, its own human block,
 ```text
 payload.declaredReferences = {
   "statement": "declared references are metadata (page columns, CalcFormula, TableRelation, page links): not runtime reads or writes",
-  "searched": {"workspaceObjects": {"page": 197, ...}, "dependencyObjects": {...}, "kinds": [...]},
+  "searched": {"workspaceObjects": {"page": n, ...}, "dependencyObjects": {...}, "kinds": [...]},
   "notSearched": [ ... the declaration entries of payload.search.notSearched, below ... ],
   "counts": {"references": n, "candidates": m, "byKind": {...}, "candidatesByReason": {...},
              "objects": k, "notRead": r},
@@ -689,7 +689,7 @@ A new block after the code consumers, folded to 10 rows per object and 30 in all
     Page "Y List": column "Amount Text" ws:src/YList.al:31 [in a call argument]
     Table "Y Ledger": FlowField "Balance" CalcFormula sum source ws:src/YLedger.al:40
     Table "Y Line": field "No." TableRelation target, branch 2 of 3 (if Type = const(Item)) ws:src/YLine.al:18
-  declared references searched: <n> workspace pages and page extensions, <n> tables and table extensions, <n> report request pages, dependency source of 10 apps; not searched: 1 symbol-only dependency (its symbols carry these properties as text; not parsed yet), report/query/XMLport columns and links, table views, field groups, SumIndexFields, CaptionClass
+  declared references searched: <n> workspace pages and page extensions, <n> tables and table extensions, <n> report request pages, dependency source of <n> apps; not searched: <n> symbol-only dependencies (their symbols carry these properties as text; not parsed yet), report/query/XMLport columns and links, table views, field groups, SumIndexFields, CaptionClass
 ```
 
 The bracket says how a column names the field: `[Rec]` (`Rec.F`), `[bare name]`, `[variable
@@ -731,14 +731,13 @@ No change; none answers a per-field question.
 
 Estimates here are for planning only; the numbers that decide are measured (principle 4).
 
-- **Rows.** First-landing kinds: the dependency source has about 33 times the rows of the CDO
-  workspace. In the workspace about two thirds are columns; in the dependency source about half
-  are, and the rest are mostly relations and `where` rows.
+- **Rows.** First-landing kinds: the dependency source has many times the rows of the CDO
+  workspace. In both, columns are the largest kind, and the rest are mostly relations and
+  `where` rows.
 - **Stage A pays most of the dependency cost (finding r1-1).** The lowerer runs on every
   dependency file, and `FULL` keeps every dependency tree, so under `FULL` the dependency rows sit
   in the kept trees **and** in the model copy; they also enlarge the ENG-110 IR cache on disk. The
-  estimate is about 20–30 MB in a cross-app resident model of about
-  6.0 GB. This is measured before the task is submitted (section 9): `aldump --snapshot-memory`
+  estimate is under 1 % of a cross-app resident model. This is measured before the task is submitted (section 9): `aldump --snapshot-memory`
   before and after, the cdo-speed memory ratio, the IR cache's size on disk, and model build
   instructions.
 - **Stop rule (my call).** If the resident CDO model grows by more than 1 % or the cdo-speed

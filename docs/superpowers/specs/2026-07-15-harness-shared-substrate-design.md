@@ -6,11 +6,11 @@
 ## Problem
 
 `scripts/cdo-gate`'s first leg (`cargo test --release --test program_resolve_harness
--- --test-threads=1`) takes ~97 s. Profiling (nextest per-test timings,
+-- --test-threads=1`) is slow. Profiling (nextest per-test timings,
 single-threaded, release, real CDO workspace) shows 177 of 187 tests are
-milliseconds; **10 CDO-gated tests account for ~89 s**, and each one
+milliseconds; **10 CDO-gated tests account for about 92 % of the time**, and each one
 independently rebuilds the same substrate (snapshot → parse → program graph →
-full resolve, ~3-7 s per build on CDO) because every library entry point takes
+full resolve, seconds per build on CDO) because every library entry point takes
 `&Path`:
 
 | Entry point | Redundancy |
@@ -106,11 +106,11 @@ data — peak RSS is flat or lower.
 3. Fixture-only tests and all other suites unaffected: full `cargo nextest run`
    green (2447).
 4. `cargo clippy --release --all-targets --all-features` clean.
-5. Measurement: gate leg-1 wall time before (~97 s) vs after, same machine,
+5. Measurement: gate leg-1 wall time before vs after, same machine,
    plain cargo, release.
 
 ## Expected outcome
 
-~10-14 redundant CDO builds collapse to 1 shared build (~5-7 s) + per-test
+~10-14 redundant CDO builds collapse to 1 shared build + per-test
 residual work (golden loads, HMAC verification, assertions). Gate leg-1
-estimated at ~30-45 s from ~97 s.
+estimated at x0.31-x0.46.

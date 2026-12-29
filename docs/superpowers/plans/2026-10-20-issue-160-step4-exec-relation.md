@@ -19,7 +19,7 @@ in any commit**. Counter rows move only in the commit whose code moves them (Tas
   ledger's discrimination-proof table and Timeline lines the task names).
 - Environment: `export TREE_SITTER_AL_PATH=U:/Git/al-call-hierarchy/tree-sitter-al`.
   CDO only through a per-command prefix:
-  `CDO_WS=U:/Git/DO-cdo-baseline/Cloud cargo test --profile cdo -p al-sem --lib <filter>`.
+  `CDO_WS=<CDO workspace> cargo test --profile cdo -p al-sem --lib <filter>`.
   Never export `CDO_WS`.
 - Tests are written red first where the behaviour is new; byte pins of today's behaviour
   are written green on the BASE code first (Task 1), as spec §5.2 requires.
@@ -126,7 +126,7 @@ exec_relation;`).
      `EventSymbol` with `isolated == Some(true)` and an `EventEdge` on it; fails, never
      skips, if absent.
 4. Green: implement `new`. Run the fixtures test, then the CDO half:
-   `CDO_WS=U:/Git/DO-cdo-baseline/Cloud cargo test --profile cdo -p al-sem --lib relation_equals_the_legacy_base_on_cdo`.
+   `CDO_WS=<CDO workspace> cargo test --profile cdo -p al-sem --lib relation_equals_the_legacy_base_on_cdo`.
 5. Proofs (on this commit, the independent one): in the COPIED `assemble`, (i) sort each
    `edges_by_from` list by `to` instead of `edge_sort_key` → `edges_by_from` fails;
    (ii) set every `DispatchMeta.isolated` to `false` → `edges_by_from` fails on
@@ -308,16 +308,16 @@ placeholders).
    `python U:/Git/al-call-hierarchy/.claude/skills/cdo-measure/scripts/measure.py run --bin <before> --label before --out <m>`,
    the same for `after`, then `measure.py comp --out <m>`. Required: no detector changed
    at `--scope primary` or `--scope all`; fingerprints added 0, removed 0; both `meta.json`
-   name `bc3ccb18` with the same dirty count. A non-zero delta fails the step: stop and
+   name the same commit with the same dirty count. A non-zero delta fails the step: stop and
    report.
-3. Histogram: `<bin>/aldump.exe --program-call-graph-stats U:/Git/DO-cdo-baseline/Cloud`
+3. Histogram: `<bin>/aldump.exe --program-call-graph-stats $CDO_WS`
    per side, SHA-256 of the JSON equal.
-4. Census: `ALSEM_RETAINED_CENSUS=1 <bin>/alsem.exe analyze U:/Git/DO-cdo-baseline/Cloud --format sarif`
+4. Census: `ALSEM_RETAINED_CENSUS=1 <bin>/alsem.exe analyze $CDO_WS --format sarif`
    and the same with `--single-app`, per side; list every changed bucket with its bytes
    (spec §4.8).
 5. Peak bench (prepare; the conductor runs): write into the numbers file the exact
    command, e.g.
-   `python scripts/bench_ab.py run --out <dir> --a parent=<before>/alsem.exe --b head=<after>/alsem.exe --rounds 5 --cmd as='analyze U:/Git/DO-cdo-baseline/Cloud --single-app --format sarif' --cmd ps='policy check U:/Git/DO-cdo-baseline/Cloud --single-app --policy U:/Git/al-sem-issue-160-a7/tests/fixtures/cli-c-policy/ws-policy-custom/al-sem.policy.yaml --format json --deterministic' --cmd es='events fanout U:/Git/DO-cdo-baseline/Cloud --single-app --format json --deterministic' --cmd ax='analyze U:/Git/DO-cdo-baseline/Cloud --format sarif' --cmd dx='digest U:/Git/DO-cdo-baseline/Cloud --diff <the diff file docs/measurements/2026-10-19-issue-160-step2.md used> --deterministic'`
+   `python scripts/bench_ab.py run --out <dir> --a parent=<before>/alsem.exe --b head=<after>/alsem.exe --rounds 5 --cmd as="analyze $CDO_WS --single-app --format sarif" --cmd ps="policy check $CDO_WS --single-app --policy U:/Git/al-sem-issue-160-a7/tests/fixtures/cli-c-policy/ws-policy-custom/al-sem.policy.yaml --format json --deterministic" --cmd es="events fanout $CDO_WS --single-app --format json --deterministic" --cmd ax="analyze $CDO_WS --format sarif" --cmd dx="digest $CDO_WS --diff <the diff file docs/measurements/2026-10-19-issue-160-step2.md used> --deterministic"`
    (use the owner's CDO policy instead of the fixture policy if one exists; say which).
    Bounds table for `as`, `ps`, `es`: process peak and post-attach peak, head median ≤
    parent median + 3 % of that command's parent median (bands written from the parent runs

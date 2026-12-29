@@ -115,7 +115,7 @@ memoized==fresh unit test + goldens + DO diff."
 
 Runbook (foreground short runs; the orchestrator handles the long detached 8020 full-default):
 - [ ] slice-5400 full-default via peak_rss.py — baseline 292.6-304.2 s, d1 157.9 s of it. Expect d1 to collapse toward the distinct-callee count's cost.
-- [ ] 8020 3-det (baseline 40.9-45.3 s) + DO (baseline 9.0-9.5 s) — regression guards.
+- [ ] 8020 3-det (baseline 40.9-45.3 s) + DO — regression guards.
 - [ ] Report numbers to `.superpowers/sdd/w2c-payoff.md`; orchestrator launches the detached 8020 full-default (the FINISH bar — first time ever if it lands).
 
 ---

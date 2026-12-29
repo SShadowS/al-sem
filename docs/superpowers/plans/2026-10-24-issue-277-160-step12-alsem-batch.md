@@ -184,7 +184,7 @@ implement.
   - **P-N9** (quiet slot): 3 rounds each of `d`, `h`, `p` with `ALSEM_RETAINED_CENSUS=1`: peaks,
     `witness.members`, `witness.raw_bytes`. Assert from the run ids that `d`'s and `h`'s subjects are
     primary routines (so the union of `U` is policy's set).
-  - **P-N7** (**exclusive slot**, ≈ 12.6 GB): 3 rounds of four concurrent `d` at `RAYON_NUM_THREADS=5`
+  - **P-N7** (**exclusive slot**): 3 rounds of four concurrent `d` at `RAYON_NUM_THREADS=5`
     (Σ `VmHWM`, wall = start to last exit), one `d` at 5, one `d` unset. **No exclusive slot free:** record
     P-N7 as pending; Tasks 2-4 may proceed; Task 5 waits until the conductor schedules the slot (F19).
 - [ ] **Step 7: STOP reading** (ledger, with the numbers). Each line passes, or the claim **STOPS at
@@ -194,10 +194,10 @@ implement.
     (else B1a is likely void at Task 12; not a STOP).
   - **B1b projected**: `ADF′ = AD′ + f`; pass iff `ADF′ + bd + bf < (a − ba) + (d − bd) + (f − bf)`.
   - **B2u projected**: `U′ = p_peak + (h_peak − d_peak) + extra`, `extra` = 0 when `d`'s and `h`'s
-    subjects ⊆ policy's set, else `h`'s `witness.raw_bytes`; pass iff `U′ ≤ 9,576,561 KiB`. A miss goes
+    subjects ⊆ policy's set, else `h`'s `witness.raw_bytes`; pass iff `U′ ≤ 1.15 × p_peak`. A miss goes
     through F13 first: (a) entries kept past their last reader or (b) a tree past its read are design
     defects to remove before re-projecting; (c) neither → **STOP**.
-  - **B2o projected**: `h_peak + 130 MB ≤ 4,036,601 KiB`.
+  - **B2o projected**: `h_peak + f's held output ≤ 1.15 × h_peak`.
   - **B5 projected**: four-`d` Σ ≤ 29,360,128 KiB. **B6 projected**: `W4′ + b ≤ 1.25 × (one-at-5 − b)`.
     **B7 projected**: `W4′ + b ≤ 4 × (one-unset − b)`. A B6/B7 miss with 1-min load > 22 during the
     round: one re-run in a fresh slot (F10), then STOP on a second miss.
@@ -582,16 +582,16 @@ in `admission.rs`; `CHANGELOG.md`.
 - [ ] **Step 1: provisional rows** (quiet slot, one run at a time, release-fast, 3 rounds each through
   `maxrss.py`): events fanout (x, s), query touches (x, s), graph, prove (case A), `diff $WS $WS`, policy
   check single-app, digest single-app. Ledger rows; Task 12's Part 4b replaces them. (Needed so T17's
-  committed-table case, `U−p` ×4 → `W` 4, does not fall back to the largest row for events and query.)
+  committed-table case, `U−p` ×4, does not fall back to the largest row for events and query.)
 - [ ] **Step 2: tests, red**: **T17** lib over an injected table (`⌊budget/P⌋` = 0, 1, 3, ≥ 4 → 1, 1, 3, 4
-  without policy, 1, 1, 2, 2 with); lib over the committed table (`AD`, `ADF`, `U−p`, `O` ×4 → 4; `U` ×4 →
-  2); cli with 1, 3, 5 batches and 3 batches with one `policy check` → `batch.workers` 1, 3, 4, 2, never
+  without policy, 1, 1, 2, 2 with); lib over the committed table (`AD`, `ADF`, `U−p`, `O` and `U`, ×4
+  each: the `W` that the heaviest member's row allows); cli with 1, 3, 5 batches and 3 batches with one `policy check` → `batch.workers` 1, 3, 4, 2, never
   more than `W` children alive. **T8** spawned with `RAYON_NUM_THREADS=2` in the child's environment →
   `pool.threads` 2. **T10** two `--diff -` digests in one batch and split over two batches → both get the
   diff. **`batch_worker_killed`** (Review Focus 4).
 - [ ] **Step 3:** implement.
 - [ ] **Step 4: proofs**: drop the policy cap → 3; drop `max(1, …)` → 0; charge `U`'s peak to every kind
-  → `ADF` gets 3 (T17); `.num_threads(available_parallelism)` (T8); read stdin per job → the second sees an
+  → `ADF` gets too few (T17); `.num_threads(available_parallelism)` (T8); read stdin per job → the second sees an
   empty diff (T10); treat a missing line as exit 0 (`batch_worker_killed`).
 - [ ] **Step 5:** gate, commit (`#277 Task 10: workers under the E16 budget; the peak table; pool.threads`), `check-diff`.
 

@@ -21,11 +21,11 @@ NOT a dep — use `RwLock<Arc<LspSnapshot>>`). Engine changes strictly additive.
 
 ## Global Constraints (every task inherits these)
 
-- **Frozen CDO SHA:** `aldump --program-call-graph-stats <a second private workspace>`
-  output SHA-256 must equal `0a3b85bc832ff0a3e77acee118d203edbf62827dc37617c8d9315fe52d5cb7d0` after every
+- **Frozen CDO SHA:** `aldump --program-call-graph-stats <the private workspace>`
+  output SHA-256 must equal the recorded hash after every
   engine-touching task (Tasks 5, 6 and the capstone; other tasks run it only if they touched `src/program/`
   or `src/snapshot/`). Command:
-  `./target/release/aldump.exe --program-call-graph-stats <a second private workspace> | sha256sum`
+  `./target/release/aldump.exe --program-call-graph-stats <the private workspace> | sha256sum`
 - **Fail closed:** an unprovable edge/answer is Unknown/absent, never guessed.
 - Clippy bar: `cargo clippy --all-targets --all-features -- -D warnings` clean.
 - Format per-file `rustfmt <file>` (NEVER `cargo fmt`); stage only named paths (NEVER `git add -A`).
@@ -40,7 +40,8 @@ NOT a dep — use `RwLock<Arc<LspSnapshot>>`). Engine changes strictly additive.
 
 ## Key verified facts (2026-07-12, master `e147264`)
 
-- Full pipeline on CDO: **~5.3–5.6s** (release, warm dep cache; 20 deps; 43,375 edges).
+- Full pipeline on CDO: measured (release, warm dep cache, dependencies included); the figure is
+  kept privately.
 - `resolve_full_program(workspace_root: &Path) -> Option<ProgramReport>` — `src/program/resolve/full.rs:831`;
   `build_context` returns `ProgramContext { snap, graph, parsed, primary_app_ref, ws_file_set }` (`full.rs:834-839`).
 - `resolve_full_program_from_parts(graph, parsed, primary_app_ref, ws_file_set) -> (Vec<ClassifiedEdge>, Coverage, BuiltinDispatchAudit)`
@@ -97,7 +98,7 @@ NOT a dep — use `RwLock<Arc<LspSnapshot>>`). Engine changes strictly additive.
 
 - [ ] **Step 1:** `git checkout -b feat/t3-lsp-migration e147264` (or current master tip — record it).
 - [ ] **Step 2:** Build release (`cargo build --release`), run the CDO stats command from Global
-  Constraints, record: engine commit SHA, output SHA-256 (must be `0a3b85bc…`), wall-clock, and
+  Constraints, record: engine commit SHA, output SHA-256 (must be the recorded hash), wall-clock, and
   `cargo test --release -q 2>&1 | tail -5` summary into `.superpowers/sdd/t3-baseline.md`.
 - [ ] **Step 3:** Commit: `git add .superpowers/sdd/t3-baseline.md && git commit -m "chore(t3): freeze arc baseline"`.
 
@@ -236,7 +237,7 @@ fn utf16_conversion_danish_and_emoji() {
   `perf_support` module path trick).
 - [ ] **Step 2:** CDO timing: a `#[test]` + `#[ignore]` fn (or a small `--timings` addition NOWHERE —
   do NOT touch aldump; use an ignored test) gated on `CDO_WS`, printing per-stage wall-clock.
-  Run: `CDO_WS=<a second private workspace> cargo test --release stage_split -- --ignored --nocapture`.
+  Run: `CDO_WS=<the private workspace> cargo test --release stage_split -- --ignored --nocapture`.
 - [ ] **Step 3:** Record results + derived budgets in `.superpowers/sdd/t3-stage-split.md`:
   rung-1 budget = parse(1 file) + fingerprint + resolve-single-file + ResolveIndex/BodyMap rebuild (if
   needed) + incoming rebuild — state whether <100ms holds on CDO scale; rung-2 = everything minus
@@ -315,7 +316,7 @@ pub fn build_program_graph(snap: &AppSetSnapshot, abi_cache: &AbiCache) -> Progr
   `&parsed` into graph building (kills the `build.rs:39` double-parse). Keep `build_program_graph`'s
   public signature working (wrapper).
 - [ ] **Step 3:** `cargo test` full suite green; `REGEN_TEMP_GOLDENS` NOT used (nothing may move).
-- [ ] **Step 4:** Commit (before gate). Release build; CDO SHA gate → byte-identical `0a3b85bc…`.
+- [ ] **Step 4:** Commit (before gate). Release build; CDO SHA gate → the recorded hash.
   Record wall-clock delta in the task report (double-parse removal should SHAVE time — a free win; if
   it doesn't, investigate before proceeding).
 - [ ] **Step 5:** Clippy, rustfmt, CHANGELOG (`Changed`: single-parse pipeline, additive layered build).
@@ -506,7 +507,7 @@ pub fn spawn_updater(shared: Arc<SharedSnapshot>, rx: Receiver<ChangeEvent>,
   `DepsChanged`/`Overflow` ⇒ **rung 3**: `LspSnapshot::build_full`. ANY doubt (parse error on F, missing
   prev entry, fingerprint of a file that didn't exist) ⇒ escalate one rung — fail closed, never guess.
   **Contingency (from Task 3's measurement — now MANDATORY, not conditional):** Task 3 MEASURED
-  ResolveIndex+BodyMap rebuild at ~240–340ms on CDO scale (8–11x over the 30ms threshold; red-flag
+  ResolveIndex+BodyMap rebuild on CDO scale at many times the 30ms threshold (red-flag
   rule fired), so the transient-rebuild default is dead: keep BOTH as an updater-owned cache keyed by
   `generation`, rebuilt on rung 2/3
   only, and rung 1 swaps F's parsed unit into the cached BodyMap's source set BEFORE resolving (the
@@ -527,7 +528,7 @@ pub fn spawn_updater(shared: Arc<SharedSnapshot>, rx: Receiver<ChangeEvent>,
 - [ ] **Step 3:** Debounce/coalesce test on `spawn_updater`: 5 rapid saves of one file → exactly 1
   `apply_changes` call (inject a counting wrapper).
 - [ ] **Step 3b: RE-MEASURE rung 2 with the REAL workspace-layer path** (Task-3 review escalation):
-  Task 3's 1.9s rung-2 pin includes 926ms of `build_program_graph` over the WHOLE snapshot (deps
+  About half of Task 3's rung-2 pin is `build_program_graph` over the WHOLE snapshot (deps
   included) because `assemble_program_graph` didn't exist yet — it is an UPPER BOUND, not the number.
   Re-run the CDO stage-split ignored test's methodology against the actual rung-2 path
   (ws-parse + `assemble_program_graph` + index/bodymap + full re-resolve), record the measured number
@@ -759,7 +760,7 @@ impl DiagnosticsState { pub fn diff(&mut self, new: HashMap<String, Vec<Diagnost
   prepare/incoming/outgoing < 3ms each (3× 1ms) — keep the SEMANTIC asserts (999-way fan-in count
   survives as an incoming-length assert against the new backend); rung-1 `apply_changes` (body edit)
   < 300ms (3× 100ms); rung-2 (signature edit) < 3× the Task-9-RE-MEASURED rung-2 number from
-  `.superpowers/sdd/t3-stage-split.md` (Task 3's 1.9s figure is a whole-snapshot-build UPPER BOUND —
+  `.superpowers/sdd/t3-stage-split.md` (Task 3's figure is a whole-snapshot-build UPPER BOUND —
   do NOT bake it; Task-3 review escalation).
 - [ ] **Step 2:** `benches/lsp_pipeline.rs` mirrored onto the same operations (Criterion rows renamed
   to match the new table in CLAUDE.md — Task 17 updates the doc).
@@ -793,7 +794,7 @@ impl DiagnosticsState { pub fn diff(&mut self, new: HashMap<String, Vec<Diagnost
   two consumers: LSP surface + CLI/aldump); perf table replaced with Task 16's rows + measured numbers;
   Key Modules updated (graph/indexer/parser removed, src/lsp/* added); README checked. CHANGELOG.
 - [ ] **Step 4:** Final gates, in order: full suite; release build; CDO SHA byte-identical
-  (`0a3b85bc…`); Task-10 incremental gate; `scripts/cdo-gate <a second private workspace>`
+  (the recorded hash); Task-10 incremental gate; `scripts/cdo-gate <the private workspace>`
   (the full CDO-gated suite). Commit-before-gate law applies.
 - [ ] **Step 5:** Whole-branch Opus review (refute-by-default), fix wave if needed, then present the
   finishing-a-development-branch menu — merge to master ONLY on the user's explicit "1".

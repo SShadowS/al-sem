@@ -73,12 +73,11 @@ without updaters).
 | CG roots 2-7 `1.snapshot` end-live (`cg-embedded-base`) | 109.5 | 0.0 |
 | CG root 1 build peak (`cg-embedded-base`) | 297.2 | 297.2 |
 | CG 7 roots live / idle with updaters (`cg-embedded-updaters`) | 193.8 / 228.4 | 193.9 / 228.4 |
-| CDO retained / idle with updater (`cdo-embedded-*`) | 275.7 / 287.9 | 275.7 / 288.0 |
+| the pinned baseline, retained / idle with updater (S10.1 = 1) | 1 / 1 | 1.00 / 1.00 |
 | `symbols` mode, every build-peak / retained / live / idle cell (the control: no text to defer) | — | ±0.1 |
 
 (`symbols` phase-level figures swing more, e.g. root 1's `1.snapshot` in-phase peak 41.0 ↔ 43.7;
-`runs-s10-base/` shows the same noise.) CDO retained / live / idle cells are within ±0.2
-(`cdo-embedded-updaters` "ALL 1 ROOTS LIVE" 279.2 → 279.4).
+`runs-s10-base/` shows the same noise.) CDO retained / live / idle cells did not move beyond the noise.
 
 The pre-S10.1 base (`runs-s10-base/`) had roots 2-7 at 24.8-25.2, so the re-extraction cost is
 gone entirely: the 109.4 MiB drop equals the 109.5 MiB the snapshot phase used to hold until

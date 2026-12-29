@@ -139,8 +139,8 @@ caches the loader also reads. Minimal correct change: make `derive_inputs` read 
   caches above it. That contradicts the stated "stops at the first directory with `.git`"
   contract of the loader, the closure digest and this fingerprint. Fix it once in that helper:
   if `project_root.join(".git").exists()`, do not ascend. This changes the LOADER for a
-  repository-root workspace that has an `.alpackages` folder above it (a pre-existing bug; CDO is
-  unaffected, since `Cloud/` has no `.git` [D9]). CHANGELOG `### Fixed`. Tests 2c and 2g cover a
+  repository-root workspace that has an `.alpackages` folder above it (a pre-existing bug; the
+  pinned baseline is unaffected [D9]). CHANGELOG `### Fixed`. Tests 2c and 2g cover a
   repository-root and a nested workspace, with `.git` as a directory and as a worktree file.
 - Why not append the literal `closure-v2:` string as an extra input (the issue's wording):
   redundant with the `dep-package` rows, and it moves all 171 golden files (plus every
@@ -210,7 +210,7 @@ dispatch inserts (already true today [E6]).
 
 ## False-positive and failure shapes
 
-- Events cross-app on CDO will list many Base Application events with Continia subscribers that
+- Events cross-app can list many Base Application events with dependency subscribers that
   were invisible: these are true events, not noise; `--scope primary` keeps only events touching
   a workspace routine.
 - Policy cross-app may add findings (dependency table names now match `except` clauses or rule
@@ -227,20 +227,20 @@ dispatch inserts (already true today [E6]).
   `.git` boundary is ignored (same as the loader, after the R1-06 fix).
 - The git-boundary fix changes which packages the LOADER reads for a repository-root workspace
   with an `.alpackages` above it. Those packages were never part of the project per the stated
-  contract. No golden or CDO input has that layout [D8-D9].
+  contract. No golden has that layout [D8].
 
 ## Measurement plan
 
-CDO = `U:/Git/DO-cdo-baseline/Cloud` (pinned, detached `bc3ccb18`), `release-fast`, warm, best
+On `$CDO_WS` (pinned), `release-fast`, warm, best
 of 3, wall time + peak working set; before = master `b77025e4`.
 
 | What | Before | After | Expect |
 |---|---|---|---|
-| `events fanout` (json, primary / all) | time, MB, `totalEvents`, entries | default + `--single-app` | single-app byte-equal to before; cross-app ~base cost (≈18.5 s + context, ~2.8 GB like #66), more entries |
+| `events fanout` (json, primary / all) | time, MB, `totalEvents`, entries | default + `--single-app` | single-app byte-equal to before; cross-app ~base cost (plus context, memory like #66), more entries |
 | `events chains` (json, primary / all) | same | same | same |
 | `policy check` (json, default policy) | time, MB, findings by rule | default + `--single-app` | single-app byte-equal; cross-app findings delta, every new one triaged |
-| `prove`, `fingerprint --format json`, `diff ws ws` | output sha | output sha | byte-identical (they stay single-app; fingerprint unchanged because CDO's closure is its own folder [D9]) |
-| `digest --file` on Codeunit "CDO Issue Document" | json sha, time | after leaf change | equal unless CDO has a workspace→dependency-publisher call; report the count of such call edges (the population) |
+| `prove`, `fingerprint --format json`, `diff ws ws` | output sha | output sha | byte-identical (they stay single-app; fingerprint unchanged [D9]) |
+| `digest --file` on one codeunit | json sha, time | after leaf change | equal unless the baseline has a workspace→dependency-publisher call; report the count of such call edges (the population) |
 | `alsem analyze` (default, cross-app) | findings count by detector, time | after leaf change | equal unless that population is non-zero |
 | `aldump --program-call-graph-stats` | histogram sha | | byte-identical (resolution untouched) |
 | `scripts/cdo-gate` | | green | |

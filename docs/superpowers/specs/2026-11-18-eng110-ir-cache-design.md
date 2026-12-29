@@ -13,7 +13,7 @@ files this spec cites (checked: `git diff --stat c80f1391 bbec5165` over `dep_su
 
 ## Goal, gain and bar
 
-Every engine process parses and lowers every dependency file again: about 24 CPU-s per process on
+Every engine process parses and lowers every dependency file again: about 42 % of a process's CPU time on
 CDO. A cache hit replaces that with a read, a hash and a decode.
 
 **Where the gain lands.** The key is the running binary (Key, below), so one binary fills its
@@ -39,34 +39,34 @@ with a new head. The CHANGELOG says the same once this lands.
   trip, Design 3); the cache off at most +1 %. Every new binary pays (c) once. Peak RSS of a cold
   miss, alone and four at once, is reported.
 
-## Measured ceiling (server1, CDO baseline `bc3ccb18`, master `a73b4bf6`)
+## Measured ceiling (server1, CDO baseline, master `a73b4bf6`)
 
-- **One-shot `alsem analyze`** spends 25.4-25.5 CPU-s of 57 in `al_syntax::parse` (parse plus
-  lower): 44.7-45.0 % in two samply profiles.
-- **Dependencies** are 96 % of the source bytes, 115.5 of 120.4 MiB, in
-  11 packages (`probe3.log`). So dependency parsing is ≈24 CPU-s a process.
+- **One-shot `alsem analyze`** spends 44.7-45.0 % of its CPU time in `al_syntax::parse` (parse plus
+  lower), in two samply profiles.
+- **Dependencies** are nearly all of the source bytes
+  (`probe3.log`). So nearly all of that parsing is dependency parsing.
 - **In instructions:** the parser and lowerer symbols' self shares in ENG-112's `perf record` are
   ≈39 % of user instructions combined; a lower bound.
 - **The prototype**, single thread, in `/work/.al-sem/profiles/2026-11-18-eng110`:
-  parse+lower 11.4-12.9 CPU-s; encode 0.27-0.29; decode 0.32-0.37 (2.6-3.2 % of parse+lower);
-  143.9 MiB postcard, 1.25× the source bytes. A codec-cost estimate only. **The 30 % end-to-end
+  encode costs less CPU than decode, and decode 2.6-3.2 % of parse+lower;
+  the postcard is 1.25× the source bytes. A codec-cost estimate only. **The 30 % end-to-end
   claim is unproven until the one-shot protocol measures it.**
-- **Heap:** 476.5 MiB in 4.66 M allocations after a decode, against 498.3 MiB in 4.31 M after a
+- **Heap:** after a decode x0.96 the bytes, in x1.08 the allocations, of the heap after a
   parse (counting allocator in the probe).
 - **The binary hash:** the `release-fast` `alsem` is 48.6 MB; sha256 over it takes about 0.06 s
   warm (Fable r4). blake3 is measured in step 1.
 - **Measured in step 1** (2026-11-21, release-fast, single thread, the probe on the landed IR
   derives; note `/work/.al-sem/engine-notes/eng110-step1-measures.md`):
-  - parse+lower 12.69 CPU-s; encode 0.31; decode 0.50; 144.1 MiB encoded. Every file's round
+  - encode is 2.4 % of parse+lower's CPU time, decode 3.9 %. Every file's round
     trip held.
-  - **The publish round trip** (decode + `==` + re-encode + byte compare): 0.84 CPU-s for all of
-    CDO, 6.6 % of parse+lower (Fable r5 estimated ~0.35). A cold miss pays it once per package.
+  - **The publish round trip** (decode + `==` + re-encode + byte compare): for all of
+    CDO, 6.6 % of parse+lower (Fable r5 estimated under half of that). A cold miss pays it once per package.
   - **The largest entry:** Base Application, 128.2 MB encoded (122.3 MiB), under the 1 GiB cap;
-    its text 105.1 MB. The CDO key folder: ~144 MiB.
+    its text 105.1 MB. It is most of the CDO key folder.
   - **The image hash:** blake3 of the 49.7 MB release-fast `alsem`, 1 MiB reads: 0.043 CPU-s
     (0.061 s wall) with the file out of the page cache, 0.027-0.028 warm.
   - **The small-package table:** a hit (read + blake3 + decode) costs 0.026-0.046 of the
-    package's parse+lower at every size, down to CDO's smallest package (25 KB): the
+    package's parse+lower at every size, down to CDO's smallest package: the
     cache wins by more than 20x everywhere. `SMALL_PACKAGE_MIN_FILES = 8`, below every CDO
     package, keeps only one-to-seven-file packages (not measured) from making tiny entries.
   - **nextest honours `[env]`** (cargo-nextest 0.9.152): the test and its child saw the
@@ -256,7 +256,7 @@ and a `Recovered` fixture (proof: remove the clear, red).
 8. **Disk:** 1 GiB per entry is a cap. The total under `ir/` has a 4 GiB **soft target**; cleanup is
    best effort (next item). If this process's own key folder alone passes 4 GiB it publishes nothing
    more and warns once. **On a lane host the 4 GiB will sit full** (Fable r5): every lane rebuild
-   that runs `output_cdo` or a CDO one-shot adds a ~144 MiB key folder, so the folder is pruned to
+   that runs `output_cdo` or a CDO one-shot adds a key folder, so the folder is pruned to
    the target, not below it, most of the time.
 9. **Locks and cleanup, best effort:**
    - **Per-entry publish lock, non-blocking** (orchestrator, rev. 7): a writer takes the entry's lock
@@ -453,7 +453,7 @@ amplification: one entry per package. No lock spans a gate's start. Measured in 
 ## Acceptance
 
 The judgment rules are fixed before any run. Every record carries the master and head SHAs, the
-workspace SHA (`bc3ccb18`), the `.app` closure stamp (`dependency_closure_sha256`) and the keys; a
+workspace SHA, the `.app` closure stamp (`dependency_closure_sha256`) and the keys; a
 change in any voids the run. All timed and identity runs are on Linux.
 
 **A first-ever run on a host needs three runs before a warm sample:** the first fills ENG-113's text

@@ -14,7 +14,7 @@ each scoping report records how:
 ## What the scoping changed about the premise
 
 1. **The routine-id collision is a live production defect, not a parked nicety.**
-   ~1 in 5 routines: on the live private workspace x0.239 **erased**, 8020 16,906 of 100,941
+   On the live private workspace many routines are **erased**; 8020 16,906 of 100,941
    (16.7%), largest group 100 routines on one id. `cone_derived.rs:323-324` calls this
    "a handful of routines per workspace" — off by three orders of magnitude, and that
    wrong number is why it was parked as small.
@@ -22,7 +22,7 @@ each scoping report records how:
    (the real program at ~12 KB/routine). A default-preset run peaks at **11,825 MB**,
    set by `d1` (~4.3 GB), not by L3. Realistic outcome: **~11.8 GB → ~5–6 GB**.
 3. **`ReverseEffectIndex` is incomplete, not merely unwired.** Its up-query is
-   workspace-global — a median of about a tenth of that workspace's routines per table, a haystack. The
+   workspace-global — many of that workspace's routines per table, a haystack. The
    ancestor-scoped query its own header calls mandatory was never implemented.
 
 ## Global Constraints (bind every task)
@@ -96,7 +96,7 @@ Re-measure 8020 (d8-only shape) and report the span table before/after.
 
 `L3Routine.enclosing_member` (`l3_workspace.rs:421`, from `al_syntax`
 `RoutineDecl.enclosing_member`) is already populated at every `compute_routine_id` call
-site and is **measurably sufficient**: DO residual collisions **0**, 8020 residual 15
+site and is **measurably sufficient**: 8020 residual 15
 groups / 19 routines (0.019%, all preproc union-read + XMLport nesting — record both as
 the honest residual).
 
@@ -118,10 +118,9 @@ id-shaped. Any movement that is not id-shaped is a defect. Differential stays 17
 ## Task 4 — (a3) the discriminator on the STABLE id + fingerprints
 
 Without this, two sibling `OnAction` findings still hash to one fingerprint and one
-baseline entry still suppresses both — demonstrated on DO today
-(`b2d1b142f0577a38`, `47500c86760f3f93`).
+baseline entry still suppresses both — demonstrated on DO today.
 
-Measured user cost: **x0.034 of the live private workspace's fingerprints move**; the other x0.966 of a
+Measured user cost: **few of the live private workspace's fingerprints move**; the rest of a
 user's baseline keeps matching. Licensed by this project's standing rule — pre-1.0,
 correctness over compatibility, all downstream consumers are ours to change.
 
@@ -149,8 +148,8 @@ Share them (engine-internal API only). Expect ~700 MB.
 > `docs/OUTSTANDING.md` with a wake condition.
 >
 > **Every factor in this section is corpus-shaped and must be quoted with its corpus.**
-> Re-measured on the real CDO/DO workspace: **16.8×** (record variables **20.2×**), so
-> the fractional payload recovered there is ~9% against 8020's ~25%. Artifacts:
+> Re-measured on the real CDO/DO workspace the factor is lower, so
+> a smaller share of the payload is recovered there than 8020's ~25%. Artifacts:
 > `census-t5fix-{8020,cdo}.txt`, reproduced byte-identically on a fresh run.
 
 **Gate:** goldens + DO byte-identical. Re-measure; L-3 changes the slack term, so any
@@ -176,9 +175,9 @@ later sizing must be redone after it.
    way** (walking `SummaryBundle::db_effects` directly). Its 7 self-consistency tests are
    not evidence for something that has never run on real data.
 6. **Fix the four defects** the scoping found: the untested dense `PostingList` branch
-   (real data hits it — x0.07 of the live private workspace's table postings exceed the 256 threshold),
+   (real data hits it),
    `touches_effect`'s doc-vs-implementation asymptotics mismatch, and the
-   `"unknown"` `table_id` bucket (there the largest posting of all; decide
+   `"unknown"` `table_id` bucket (decide
    and state what it means rather than returning it as a table).
 
 **Gate:** goldens + DO byte-identical (the index is additive and demand-gated); the

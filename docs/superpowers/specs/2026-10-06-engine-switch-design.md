@@ -15,8 +15,8 @@ resolution entry point survives under another name (an adapter that still contai
 resolver is not completion); every regeneration path (goldens, builtin catalog, minted
 fixtures) runs.
 
-Trigger: #57. On the pinned baseline workspace the detectors' event graph (built by L3, source-only) has nearly
-every subscriber edge `unknown` because the publisher is in a dependency, and the event
+Trigger: #57. In the detectors' event graph (built by L3, source-only) a subscriber edge is
+`unknown` whenever the publisher is in a dependency, and the event
 index keeps only `resolved` edges (`event_flow.rs:206`).
 
 ## What exists (census, 2026-10-06)
@@ -249,10 +249,10 @@ zero unexplained differences, zero regressions, written golden triage.
   `calls_for` builders); a dependency or platform publisher is a symbol with
   `publisher_routine_id: None` and a `PublisherRef`; platform field/action events are one
   event per element; `ambiguous` is a new unproven resolution. S4.3a/b: both engines
-  dropped subscriptions that name the event as an identifier (about a third of those in the pinned baseline workspace) or the
-  publisher by number (a few); both now parse and bind. The baseline: all bound (was 4 % of those
-  seen); findings unchanged — d44's co-subscribed events write only via
-  dependency calls (S7/S8), temporary records, or different tables. Element filter and
+  dropped subscriptions that name the event as an identifier or the
+  publisher by number; both now parse and bind. On the baseline the findings are unchanged:
+  d44 does not see writes made only via
+  dependency calls (S7/S8), to temporary records, or to different tables. Element filter and
   conditions are on the program `Subscription`, not yet on the detector `EventEdge` (no
   consumer). The d45 decision is listed under Decisions (owner) as open.
 - **S5 — Coverage, roots, ledger** (G9, G10, G14), including real dependency-role
@@ -307,11 +307,11 @@ zero unexplained differences, zero regressions, written golden triage.
   merged model on every fixture and CDO). S7.3 the adapter and event graph over every
   model app; symbol-only routines join their ABI rows by program id. S7.4+S7.5 one
   cross-app base and the R3a-4 artifacts from that model; `build_dep_artifact_l4`,
-  `recover_dep_retained` and the stabilizer's re-parse deleted; CDO peak 7.2 -> 6.0 GB.
+  `recover_dep_retained` and the stabilizer's re-parse deleted; memory peak x0.83.
   Decisions taken: the world is the workspace plus its REQUIRED dependencies (an app
   that depends on the workspace is out); a dependency's own edges reach the cone only
-  as admitted intra-app edges (all program edges grew CDO's r3a5 output 329 MB ->
-  9.8 GB: S8's to decide). S7.6 the cross-app detector context gets its call-site
+  as admitted intra-app edges (all program edges made the r3a5 output much
+  larger: S8's to decide). S7.6 the cross-app detector context gets its call-site
   index, roots and ordering facts; with no dependency, cross-app == single-app on 195
   fixtures. Triage of every cross-app-specific move on CDO/DO against source fixed
   d44 (anchoring), d43 (early exit), d61 (guard polarity), the `Temp Blob`
@@ -324,13 +324,13 @@ zero unexplained differences, zero regressions, written golden triage.
   subscriber never reaches the raiser). d43/d45 decisions implemented here. Measure
   cold/warm peak, retained memory, allocations and old/new coexistence separately.
   **As built (2026-10-07, branch `engine-switch/s8-phase-c`):**
-  - S8.0 profiled the cross-app run. Stable-id rewrite made linear (55 s -> 0.1 s);
+  - S8.0 profiled the cross-app run. Stable-id rewrite made linear (x0.002 time);
     ordering roots are primary-only.
   - S8.2 demand (`program::resolve::demand`): forward from primary routines over
     every edge, and reverse from subscribed dependency events to their raisers. CDO
-    104 s / 7.2 GB -> 42 s / 3.0 GB with equal findings.
+    x0.40 time, x0.42 memory with equal findings.
   - S8.1 one detector-context builder (`CrossAppInputs`).
-  - S8.3 `alsem analyze` cross-app by default, `--single-app`. CDO 21 s / 2.95 GB.
+  - S8.3 `alsem analyze` cross-app by default, `--single-app`.
   - S8.4 d45 roots a dependency publisher when a primary routine subscribes.
   - S8.5 the triage fixes: d3 (virtual tables, nothing to trim, non-fields, record
     escape), the virtual-table gate, d13 friends, and d17 to opt-in.
@@ -339,7 +339,7 @@ zero unexplained differences, zero regressions, written golden triage.
     - constant-argument guards in the cone (`param_guard`);
     - d8/d9 read the writes pending at the Commit (`pending_writes`), and d8
       moved to opt-in.
-  - S8.6 the cone follows every resolved dependency call: +1 s, no memory.
+  - S8.6 the cone follows every resolved dependency call: a little more time, no memory.
   - Event-edge temp substitution and the `local`-event closed-world proof.
   - d45 moved to opt-in: its dominant cause is an argument read from a database
     row, which no sound static rule decides.

@@ -2,7 +2,7 @@
 
 **Status:** decided (§8), implemented. **Date:** 2026-11-25.
 **Based on:** master `c6f61f04d`. **Task:** ENG-167 (from the owner's DO session, 2026-11-20: a
-negative answer for 18 tables took a hand search per table).
+negative answer for many tables took a hand search per table).
 
 ## 1. The question
 
@@ -16,7 +16,7 @@ Fixture: a scratch workspace (3 tables, a table extension, 4 table-event subscri
 `EventSubscriberInstance = Manual` subscriber, two `"Global Triggers"` subscribers whose
 `GetDatabaseTableTriggerSetup` enables `OnDatabaseInsert` for one table by a literal
 `TableId = Database::"T Lone"` test, a writer codeunit; compiles clean with alc 18.0.41). CDO:
-`/work/src/cdo-baseline/Cloud`, counts only (§2.3).
+`$CDO_WS`, counts only (§2.3).
 
 | Command | What it answers about a table's trigger events | Gap |
 |---------|-------------------------------------------|-----|
@@ -49,8 +49,8 @@ Fixture: a scratch workspace (3 tables, a table extension, 4 table-event subscri
 ### 2.2 What the engine cannot see (today, for any command)
 
 1. **Subscribers in apps loaded from symbols only**: ABI ingestion gives a symbol-only routine
-   no subscriptions (`abi_ingest.rs`: `event_subscribers: vec![]`). On CDO that is
-   `Microsoft_Application` only (no code of its own); elsewhere it can be the Base Application.
+   no subscriptions (`abi_ingest.rs`: `event_subscribers: vec![]`). That can be
+   `Microsoft_Application` (no code of its own), or the Base Application.
 2. **Apps not loaded at all**: apps that depend on the workspace (downstream extensions), other
    extensions installed in a tenant, missing or encrypted packages.
 3. **Global triggers** (`"Global Triggers"` 2000000002: `GetDatabaseTableTriggerSetup`,
@@ -67,16 +67,11 @@ Fixture: a scratch workspace (3 tables, a table extension, 4 table-event subscri
 
 Master `c6f61f04d`, release-fast, in the CDO slot (`/work/.al-sem/tools-notes/eng167/`):
 
-- `events fanout --scope all`: 93 % of the events have no subscriber, 0.2 % are hot, 1 % partial;
-  **none** is a table event (`On{Before,After}{Insert,Modify,Delete,Rename,Validate}Event`)
-  and none a global-trigger event. `events chains --scope all`: the same set as roots.
-- Source text (regex, one-line attributes only, so lower bounds): the workspace has some
-  `[EventSubscriber(ObjectType::Table, …)]`, 29 % of them on insert/modify/delete/rename
-  events, none on global triggers, and few `EventSubscriberInstance = Manual` codeunits. Source
-  dependencies: many insert/modify/delete/rename table-event subscribers and
-  14 subscribers to `"Global Triggers"`/codeunit 49, all 14 in the Base Application. One
-  package has no source (symbols only).
-- So today a CDO user gets no table-event row from `events`, and the 14 global-trigger
+- `events fanout --scope all` and `events chains --scope all` list neither table events
+  (`On{Before,After}{Insert,Modify,Delete,Rename,Validate}Event`) nor global-trigger events.
+- Source text (regex, one-line attributes only, so lower bounds): the Base Application has
+  14 subscribers to `"Global Triggers"`/codeunit 49.
+- So today a user with the Base Application loaded gets no table-event row from `events`, and the 14 global-trigger
   subscribers decide how noisy §7 Q3 (a) would be.
 
 ## 3. Decision: a new per-table report
@@ -110,8 +105,8 @@ alsem events table <ws> --table <T> [--table <T2> ...] [--format human|json] [--
   apps by name; missing/encrypted packages by name; apps not loaded (downstream/tenant
   extensions); global-trigger enablement if not decided). With any `may match`, the answer is
   `unknown`, never `none`.
-- A header line per table: `T: insert 2, modify 0, delete 1, rename none observed` so 18 tables
-  read in 18 lines; details below (folded by default; `--detail`).
+- A header line per table: `T: insert 2, modify 0, delete 1, rename none observed`, so many tables
+  read in one line each; details below (folded by default; `--detail`).
 - JSON: schema `al-sem.table-events/1`: `tables[] { selector, table{id,name,number,app},
   operations{insert|modify|delete|rename: {answer: "subscribers"|"none-observed"|"unknown",
   subscribers[], triggers[], globalTriggers[], mayMatch[]}}, searched[], notSearched[] }`, plus
@@ -142,11 +137,11 @@ alsem events table <ws> --table <T> [--table <T2> ...] [--format human|json] [--
    a section in `query touches --table` (one table per call; touches' output is already long).
 2. **Validate events.** Include `OnBefore/OnAfterValidateEvent` per field (many rows per table)
    by default, behind `--validate`, or not at all (the owner's ask was insert/delete/rename).
-3. **Global triggers.** On CDO 14 Base Application subscribers exist, so this decides whether
-   every CDO table reads `unknown`. (a) Under every table, a separate `global triggers` line:
+3. **Global triggers.** With the Base Application loaded 14 subscribers exist, so this decides whether
+   every table reads `unknown`. (a) Under every table, a separate `global triggers` line:
    `N subscribers may run for any table GetDatabaseTableTriggerSetup enables (not decided per
    table)`; the table-event answer stays `none observed` but the operation's overall answer is
-   `unknown` (principle 5) — honest, and on CDO every table then says unknown. (b) Decide per
+   `unknown` (principle 5) — honest, and every table then says unknown. (b) Decide per
    table from the setup subscribers' bodies when they test `TableId` against literals (the
    fixture's shape; a setup subscriber that decides from data read at run time stays
    `unknown`; how many of the 14 do is not measured yet).
@@ -159,7 +154,7 @@ alsem events table <ws> --table <T> [--table <T2> ...] [--format human|json] [--
 
 1. **`alsem events table <ws> --table T [--table T2 …]`**, human and JSON
    (`al-sem.table-events/1`), cross-app by default, MCP tool `alsem_events_table`.
-   `query touches` takes one table per call; the owner needed 18. (Principles 13, 14.)
+   `query touches` takes one table per call; the owner needed many. (Principles 13, 14.)
 2. **Validate events are included by default**, grouped under their field, with the field
    `OnValidate` triggers and extension `OnBefore/OnAfterValidate`. (Principle 17: keep every
    fact.)
@@ -185,7 +180,7 @@ alsem events table <ws> --table <T> [--table <T2> ...] [--format human|json] [--
    no local methods, measured with alc 18.0.41), and the apps are named under "not searched".
 6. **A conditional global trigger is one labelled section per answer** (owner, design-mantra
    17 extended 2026-11-25: a conditional fact is followed, kept as its own labelled class and
-   shown once per answer). On CDO every table and operation has the same `Conditional`
+   shown once per answer). Many tables and operations can share the same `Conditional`
    verdict; an operation's answer is its own code's, with a reference to the section
    ("Conditional — may run depending on runtime setup"; JSON `conditional`,
    `al-sem.table-events/2`). An `On` global trigger still counts as `runs` per operation, and

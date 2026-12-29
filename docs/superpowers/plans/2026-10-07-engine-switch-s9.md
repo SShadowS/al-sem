@@ -46,43 +46,43 @@ Branch: `engine-switch/s9-delete-l3`, from master `78466762` (S8 merged).
   - **S9.0c status (2026-10-07): the four workspace PROGRAM BUG causes are fixed**
     (`docs/s9-oracle/cdo-workspace-triage.md`): RunTrigger (`2e7ca179`, S8+S10),
     parens-less calls in expressions (`0eae46f0`, S1), ternary/`is`/`as`/list lowering
-    (`ca1e8b0d`, S3). Workspace oracle after: 6,878 pairs agree, 167 compiler-only,
-    258 program-only; every residual pair is a COMPILER LIMIT or MAPPING shape.
+    (`ca1e8b0d`, S3). Workspace oracle after: nearly all pairs agree, a few are
+    compiler-only or program-only; every residual pair is a COMPILER LIMIT or MAPPING shape.
     **Open, found by `--all-apps`:** dependency bodies resolved from their own app
-    (`resolve_dependency_bodies`, what cross-app analyze reads) carry ~8,000 `Unknown`
-    routes in 431,248 edges on CDO (UntrackedReceiver ~2,600, CatalogMiss ~3,340,
-    CompoundReceiver ~930, MemberNotFound ~615, ObjectNotInGraph 134,
-    AccessFilteredOverload 77, ...). `realUnknownRate` never measures them: it covers
+    (`resolve_dependency_bodies`, what cross-app analyze reads) carry many `Unknown`
+    routes on CDO (by size: CatalogMiss, UntrackedReceiver,
+    CompoundReceiver, MemberNotFound, ObjectNotInGraph,
+    AccessFilteredOverload, ...). `realUnknownRate` never measures them: it covers
     workspace and publisher edges only. Most dependency-wide oracle disagreements are
     these.
 - **S9.0e Dependency-body unknowns to zero** (owner decision 2026-10-07: part of S9).
-  Baseline on CDO: 6,315 unknown edges of 431,248 (7,880 unknown routes:
-  catalogMiss 3,341, untrackedReceiver 2,617, compoundReceiver 929, memberNotFound
-  615, objectNotInGraph 134, reportRecExcluded 87, accessFilteredOverload 77,
-  overloadAmbiguous 41, receiverOutOfClosure 33, arityMismatch 3,
-  internalNotVisible 3). Measured with `aldump --dependency-bodies-stats --sites`;
+  Baseline on CDO: a small share of the edges is unknown (the unknown routes by size:
+  catalogMiss, untrackedReceiver, compoundReceiver, memberNotFound,
+  objectNotInGraph, reportRecExcluded, accessFilteredOverload,
+  overloadAmbiguous, receiverOutOfClosure, arityMismatch,
+  internalNotVisible). Measured with `aldump --dependency-bodies-stats --sites`;
   held by the `dependency_body_unknown_ceiling_on_cdo` ratchet, lowered with every
   fix. One family per commit, each root-caused against real source.
-  - **Status 2026-10-07 (HEAD `a51126c1`): 6,315 -> 4.** Merged to master once at
-    643 (`d389d984`, local, not pushed). Every rule since carries an alc 18.0.41.45789
+  - **Status 2026-10-07 (HEAD `a51126c1`): nearly done.** Merged to master once on the
+    way (`d389d984`, local, not pushed). Every rule since carries an alc 18.0.41.45789
     probe (control fails with AL0122/AL0118/AL0133) and a discrimination proof; see
-    CHANGELOG `### Fixed` top entries. Workspace stayed 0 unknown / 23
-    `ambiguousResolved` throughout; dependency `ambiguousResolved` 863 -> 710.
-  - **The 4 left** (`target/cdo/aldump.exe --dependency-bodies-stats --sites
-    U:/Git/DO-cdo-baseline/Cloud`):
-    1. FIXED (4 -> 3): arityMismatch `MfgCalculateBOMTree.Codeunit.al:207` (Base
+    CHANGELOG `### Fixed` top entries. The workspace's own counts held
+    throughout; dependency `ambiguousResolved` fell.
+  - **The last ones** (`target/cdo/aldump.exe --dependency-bodies-stats --sites
+    $CDO_WS`):
+    1. FIXED: arityMismatch `MfgCalculateBOMTree.Codeunit.al:207` (Base
        App), a procedure header split across `#if not CLEAN27` / `#else`. Each arm is
        now its own routine, its body lowered with the symbols its condition decides.
-       It raised dependency `ambiguousResolved` 710 -> 716 (calls seeing both arms
-       of one routine, in the Base App and in one other dependency). FIXED (716 -> 710): overload
+       It raised dependency `ambiguousResolved` a little (calls seeing both arms
+       of one routine, for example in the Base App). FIXED (back to the old count): overload
        selection now drops candidates outside the call's build (its `#if` branches
-       and its routine's arm), and a ratchet pins dependency ambiguous <= 710.
-    2-3. FIXED (3 -> 1): compoundReceiver `ReconcileCustandVendAccs.Report.al:507/535`,
+       and its routine's arm), and a ratchet pins dependency ambiguous at that count.
+    2-3. FIXED: compoundReceiver `ReconcileCustandVendAccs.Report.al:507/535`,
        `QueryVar.EntryType.AsInteger()`. A plain query column (no `Method`) now types
        as its source field.
-    4. FIXED (1 -> 0): untrackedReceiver `ImportExportWorkflow.XmlPort.al:226`,
+    4. FIXED: untrackedReceiver `ImportExportWorkflow.XmlPort.al:226`,
        `EventConditions.AddText(..)`. XmlPort text nodes are now `Text`/`BigText`
-       xmlport globals. **S9.0e is done: 0 dependency-body unknown edges on CDO.**
+       xmlport globals. **S9.0e is done.**
   - Answered: no S9.0e lowerer fix needs a cache-version bump. The only cache this
     engine writes is `snapshot/cache.rs` (raw extracted `.al` text, keyed by the
     `.app`'s blake3, before parsing). The R3a-4 dependency-cache artifacts that
@@ -91,9 +91,9 @@ Branch: `engine-switch/s9-delete-l3`, from master `78466762` (S8 merged).
     with the extension version); the in-repo fixture golden too. `l3_mint` is then
     unused and goes with L3 in S9.6.
   - **S9.0d done (2026-10-08).** `scripts/compiler-graph` + `mint-goldens
-    --compiler-graph` write `cdo-compiler-anon.json` (7,045 pairs) and
+    --compiler-graph` write `cdo-compiler-anon.json` and
     `fixture-compiler-anon.json`. The CDO audit pins every disagreement by rule
-    (`compiler_golden::Verdict`): 6,878 agree, 369 explained, 0 unexplained. The
+    (`compiler_golden::Verdict`). The
     L3-minted goldens, the adjudication overlay and their audits are deleted.
 
 - **S9.1 Cut the production legacy calls.** Remove the adapter's L3 trigger

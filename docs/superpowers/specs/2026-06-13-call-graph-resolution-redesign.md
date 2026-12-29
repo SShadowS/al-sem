@@ -1,25 +1,24 @@
 # Call-Graph Resolution Redesign — Typed Receiver Model
 
 **Status:** Spec (pre-implementation). Author: engine team + external review (Gemini 3.1 Pro).
-**Goal:** Make whole-program call-graph resolution precise — the engine's moat. Drive the real-`unknown` edge rate on real BC apps from ~47% to low single digits, where the residual is provably dynamic, WITHOUT triggering a false-positive explosion in the L5 detectors.
+**Goal:** Make whole-program call-graph resolution precise — the engine's moat. Drive the real-`unknown` edge rate on real BC apps from a large share to low single digits, where the residual is provably dynamic, WITHOUT triggering a false-positive explosion in the L5 detectors.
 
 ---
 
 ## 1. Why (measured diagnosis)
 
-On the pinned baseline workspace, a real BC app, `aldump --l3-call-graph`:
-- **13971 call edges, 6541 unresolved (47%).**
-- 6541 = 5934 `unknown` + 528 `external-target` + 58 `member-not-found` + 21 `ambiguous`.
+On a real BC app, `aldump --l3-call-graph` leaves too many call edges unresolved: `unknown`,
+`external-target`, `member-not-found` or `ambiguous`.
 
-The 5934 `unknown` are almost all **member calls** (`receiver.method()`), by receiver declared type:
+The `unknown` ones are mainly **member calls** (`receiver.method()`), by receiver declared type:
 
-| Receiver type | count | nature |
+| Receiver type | how many | nature |
 |---|---|---|
-| Record | 2299 | ~1507 record **built-ins** (FieldNo/GetView/SetRecFilter/Mark/…) misclassified as unknown; ~792 genuine **table procedures** (resolvable, real FN) |
-| Codeunit | 3852 | mostly resolve today; tail → external-target |
-| `<unknown-var>` (receiver not in routine.variables) | 1124 | object globals, CurrPage/CurrReport, chained `a.b.M()` |
-| RecordRef | 670 | dynamic / runtime table |
-| Framework (JsonObject 142, TextBuilder 62, Dialog 48, List/Dict/Stream…) | few hundred | should be `builtin` |
+| Record | many | mostly record **built-ins** (FieldNo/GetView/SetRecFilter/Mark/…) misclassified as unknown; the rest genuine **table procedures** (resolvable, real FN) |
+| Codeunit | many | mostly resolve today; tail → external-target |
+| `<unknown-var>` (receiver not in routine.variables) | many | object globals, CurrPage/CurrReport, chained `a.b.M()` |
+| RecordRef | some | dynamic / runtime table |
+| Framework (JsonObject, TextBuilder, Dialog, List/Dict/Stream…) | some | should be `builtin` |
 
 **Root cause:** the member resolver is a string-keyed step ladder — `simple_receiver_name` → find in `routine.variables` → `parse_object_type_ref(declared_type)` (returns `None` for Record, RecordRef, all framework types) → object dispatch. Everything off that path returns `unknown`. There is **no model of what a receiver IS**, no type inference beyond a local/param's declared-type string, and built-in recognition exists **only** on the bare-call path (`call_resolver.rs:404`), never on the member path.
 
@@ -27,7 +26,7 @@ The 5934 `unknown` are almost all **member calls** (`receiver.method()`), by rec
 - **L3 never consults receiver scope.** `L3Routine` carries no scope frames. The L2 `scope_frames` are *control-flow* frames (branch/loop/try terminates), NOT receiver-type scopes. The WITH-receiver / implicit-Rec *type* context lives only in body_walk's transient `implicit_receiver_stack` and is **never persisted past L2**. So a bare/member call inside `WITH CustVar DO` or on the implicit trigger `Rec` cannot be resolved against that receiver.
 - Bare path (`call_resolver.rs:390`) resolves against the routine's **own object only**, then builtin, then unknown.
 - `parse_object_type_ref` (`type_ref.rs:67`) accepts only Codeunit/Page/Report/Query/XmlPort/Interface/Enum — Record/RecordRef/framework → `None` → unknown.
-- Dependency symbols ARE fully ingested (CDO preflight `opaque_apps = []`). **This is not a missing-symbol problem — it's that the resolver never uses the loaded symbols for member/Record dispatch.**
+- Dependency symbols ARE ingested. **This is not a missing-symbol problem — it's that the resolver never uses the loaded symbols for member/Record dispatch.**
 
 ---
 
@@ -114,7 +113,7 @@ Only after this split is "perfect graph walking" measurable.
 
 ## 7. The false-positive explosion (central risk, NOT a footnote)
 
-Today's clean result on the pinned baseline workspace (heavily triaged) is **partly an artifact** of a graph that can't see through 47% of calls. Driving `unknown`→0 grows the capability cone and WILL surface latent transitive FPs (e.g. `db-op-in-loop` now tracing a benign loop 6 codeunits deep to a `Record.Find`).
+Today's clean result on the pinned baseline workspace (heavily triaged) is **partly an artifact** of a graph that can't see through many of the calls. Driving `unknown`→0 grows the capability cone and WILL surface latent transitive FPs (e.g. `db-op-in-loop` now tracing a benign loop 6 codeunits deep to a `Record.Find`).
 
 **Decision (do NOT make the cone path-sensitive):** over the SCC condensation, path count is unbounded → fixpoint/memory blowup. Instead:
 - **Guard-predicate edge annotations.** At L2/L3, walk dominating control-flow guards of each call/op and tag the edge with a minimal high-impact guard set: `GuiAllowed`, `IsTemporary`, `HasFilter`, (extend as needed). Cheap, local.
@@ -140,8 +139,8 @@ Today's clean result on the pinned baseline workspace (heavily triaged) is **par
 ## 9. Build sequence (ground-truth before inference)
 
 1. **Taxonomy split** (`builtin`/`dynamic`/`external`/`unknown`) — make the metric honest.
-2. **Intrinsic catalog** (`phf`) for Record/RecordRef/FieldRef/KeyRef + framework types → the ~1500 misclassified built-ins become `builtin`.
-3. **`ReceiverType` lattice + Phase A/B**; route the **existing object path** through it first (goldens stable — proves the refactor sound), then add **Record-receiver dispatch** (the ~792 real table-procedure edges).
+2. **Intrinsic catalog** (`phf`) for Record/RecordRef/FieldRef/KeyRef + framework types → the misclassified built-ins become `builtin`.
+3. **`ReceiverType` lattice + Phase A/B**; route the **existing object path** through it first (goldens stable — proves the refactor sound), then add **Record-receiver dispatch** (the real table-procedure edges).
 4. **Receiver-type scope** (§3): WITH + implicit-Rec consultation; **globals + return-type** inference.
 5. **Intra-procedural TableID/Enum constant-prop** (§5) → dynamic→static.
 6. **Guard-predicate edge annotations + L5 guard-intersection suppression** (§7), paired with CDO re-triage.

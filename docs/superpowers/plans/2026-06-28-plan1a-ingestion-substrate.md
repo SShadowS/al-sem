@@ -50,14 +50,14 @@ mod tests {
     #[test]
     fn app_id_equality_is_field_wise() {
         let a = AppId {
-            guid: "4b915d7e-c02a-435f-85ab-649086c1e002".into(),
-            name: "Continia Core".into(),
-            publisher: "Continia Software".into(),
-            version: "29.0.0.0".into(),
+            guid: "11111111-2222-3333-4444-555555555555".into(),
+            name: "Vendor Core".into(),
+            publisher: "Vendor".into(),
+            version: "1.0.0.0".into(),
         };
         let b = a.clone();
         assert_eq!(a, b);
-        assert_eq!(a.short(), "Continia Software/Continia Core@29.0.0.0");
+        assert_eq!(a.short(), "Vendor/Vendor Core@1.0.0.0");
     }
 
     #[test]
@@ -340,8 +340,8 @@ mod tests {
     use crate::snapshot::identity::{AppId, TrustTier};
 
     fn dummy_app() -> AppId {
-        AppId { guid: "g".into(), name: "Continia Document Output".into(),
-                publisher: "Continia Software".into(), version: "29.0.0.0".into() }
+        AppId { guid: "g".into(), name: "Vendor App".into(),
+                publisher: "Vendor".into(), version: "1.0.0.0".into() }
     }
 
     #[test]
@@ -710,12 +710,12 @@ mod tests {
             .filter(|p| p.exists()) else { return; };
         let snap = SnapshotBuilder { workspace_root: ws, local_providers: vec![] }
             .build().expect("snapshot");
-        // workspace + 10 deps
-        assert!(snap.apps.len() >= 10, "got {}", snap.apps.len());
-        // 9/10 deps ship source -> at least 9 units have source
+        // workspace + its deps; N_MIN: set from the measured count
+        assert!(snap.apps.len() >= N_MIN, "got {}", snap.apps.len());
+        // units with source; N_SRC_MIN: set from the measured count
         let with_src = snap.apps.iter().filter(|u| u.source.is_some()).count();
-        assert!(with_src >= 9, "expected >=9 source units, got {with_src}");
-        // exactly one symbol-only (Microsoft_Application)
+        assert!(with_src >= N_SRC_MIN, "expected >= {N_SRC_MIN} source units, got {with_src}");
+        // symbol-only (Microsoft_Application)
         let sym_only = snap.apps.iter().filter(|u| u.source.is_none()).count();
         assert!(sym_only >= 1);
     }
@@ -735,7 +735,7 @@ Wire all field/type names exactly as declared in the Interfaces blocks above (ru
 - [ ] **Step 4: Run test to verify it passes**
 
 Run: `CDO_WS="<a second private workspace>" cargo test -p al-call-hierarchy snapshot::snapshot 2>&1 | tail -12`
-Expected: PASS — snapshot has ≥10 apps, ≥9 with source, ≥1 symbol-only.
+Expected: PASS — the test's lower bounds on apps, units with source and symbol-only units hold.
 
 - [ ] **Step 5: Format, lint, commit**
 
@@ -794,7 +794,7 @@ In `src/snapshot/parse.rs`: iterate `snap.apps`, for each unit with `Some(source
 - [ ] **Step 4: Run test to verify it passes**
 
 Run: `CDO_WS="<a second private workspace>" cargo test -p al-call-hierarchy snapshot::parse 2>&1 | tail -10`
-Expected: PASS (parses >1000 files across the source units).
+Expected: PASS (parses the files of all source units).
 
 - [ ] **Step 5: Format, lint, commit**
 
