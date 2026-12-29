@@ -34,9 +34,9 @@
 >    gate (a hand-adjudicated CDO delta sample + the semantic-audit DIVERGENCE count must stay flat-or-down)
 >    on top of the aggregate ratchet.
 
-**Goal:** Drive the CDO primary real-`unknown` rate below its current 6.46% by SOUNDLY resolving the
-three receiver-typing gaps, fix the lookup-precedence root cause behind the 42 `builtin-catalog-fp-collision`
-divergences, and convert that 42-entry `genuine_wrong` manifest from an *unconfirmed* whitelist into a
+**Goal:** Drive the CDO primary real-`unknown` rate below its current level by SOUNDLY resolving the
+three receiver-typing gaps, fix the lookup-precedence root cause behind the `builtin-catalog-fp-collision`
+divergences, and convert that `genuine_wrong` manifest from an *unconfirmed* whitelist into a
 *precedence-adjudicated, source-identity-verified* verdict overlay — **adding zero false-`Source`/`builtin`
 claims** (the cardinal sin; charter §6, §8).
 
@@ -66,12 +66,12 @@ enforced by a new grep-guard test).
   (`src/program/resolve/edge.rs:233-247`); `classify_obligation` (`edge.rs:250-286`); `real_unknown_rate`
   (`edge.rs:291-300`); `Histogram::of_edges` (`edge.rs:339-384`).
 - CDO ceiling test: `cdo_full_program_coverage_and_self_reported_metric` (`tests/program_resolve_harness.rs:1101`),
-  live recompute, asserts `primary_rate <= 0.07` (`:1179`); recorded baseline **6.46%** (`:1177`).
+  live recompute, asserts a ceiling on `primary_rate` (`:1179`); recorded baseline is below it (`:1177`).
 - Semantic-audit divergence/completeness: `run_cdo_semantic_audit` (`src/program/resolve/semantic_golden.rs:1921`),
-  `FRESH_MISSING_CEILING = 191` (`tests/program_resolve_harness.rs:1666`) = page_rec=115 + codeunit_implicit_rec=24
-  + trigger=38 + other=14 (compound ≈47 in a separate counter). `fresh_wrong`/`genuine_wrong` = fresh-vs-golden
+  `FRESH_MISSING_CEILING` (`tests/program_resolve_harness.rs:1666`) = page_rec (the largest part) + trigger
+  + codeunit_implicit_rec + other (compound in a separate counter). `fresh_wrong`/`genuine_wrong` = fresh-vs-golden
   divergence (the soundness signal to keep flat-or-down).
-- Env: `CDO_WS="<a second private workspace>"`; `ENFORCE_CDO_WS=1` hard-fails on
+- Env: `CDO_WS="<the private workspace>"`; `ENFORCE_CDO_WS=1` hard-fails on
   missing workspace/golden/zero-comparison (`cdo_ws_or_enforce()` `tests/program_resolve_harness.rs:1222`).
 
 **Lookup precedence + builtin catalog (Tasks 1, 3):**
@@ -86,12 +86,12 @@ enforced by a new grep-guard test).
   receiver-kind), fail-closed.
 
 **genuine_wrong manifest (Task 3):**
-- `tests/goldens/semantic-edges/known-genuine-divergences.json` — exactly 42 entries, shape
+- `tests/goldens/semantic-edges/known-genuine-divergences.json` — a fixed number of entries, shape
   `{unit, line, callee_fp, fresh_builtin, cause}`, **all** `cause = "builtin-catalog-fp-collision"`. The file's
   own `description` admits directionality is UNCONFIRMED. Split predicate `is_fresh_ahead_dispatch_anon`
   (`semantic_golden.rs:1095-1149`) is **symmetric by design** — it cannot say who is right.
 - Gates: set-membership `cdo_l3_semantic_audit_no_fresh_wrong` (`tests/program_resolve_harness.rs:1617-1632`);
-  unconditional `committed_goldens_metadata_is_valid` (`:1855`, `assert_eq!(manifest_entries.len(), 42)` `:1928`).
+  unconditional `committed_goldens_metadata_is_valid` (`:1855`, an `assert_eq!` on `manifest_entries.len()` `:1928`).
 - Frozen golden `tests/goldens/semantic-edges/cdo-anon.json` encodes **L3's** per-site target. Minted by the
   dev-only `src/bin/mint-goldens.rs` + `src/program/l3_mint.rs` (sole sanctioned L3 consumer; `REGEN_TEMP_GOLDENS`-gated).
 
@@ -182,7 +182,7 @@ enforced by a new grep-guard test).
 ### Task 1: Lookup precedence (Source shadows Catalog) + structural builtin-catalog match
 
 **Files:** Modify `src/program/resolve/resolver.rs` (member + bare resolution order), `src/program/resolve/builtins.rs`
-(structural match); Test `tests/r0-corpus/ws-builtin-shadow/` + no-CDO harness. **Root-cause fix behind the 42
+(structural match); Test `tests/r0-corpus/ws-builtin-shadow/` + no-CDO harness. **Root-cause fix behind the
 `builtin-catalog-fp-collision` divergences; precedes adjudication (Task 3).**
 
 - [ ] **Step 1: Write failing fixtures** — `tests/r0-corpus/ws-builtin-shadow/`: (a) a Table `Acme` with a
@@ -215,7 +215,7 @@ enforced by a new grep-guard test).
   + `run_cdo_semantic_audit`. Acceptance (gpt round-2 — structural validation may correctly turn a previously
   false `Catalog` into honest `Unknown`, so the rate MAY rise as a soundness correction): **(i)** the
   divergence/false-confidence count must NOT rise (the precedence fix should REDUCE false-`builtin` divergences —
-  some of the 42 resolve to Source now); **(ii)** the genuine-builtin regression fixtures (Step 1c) stay `Catalog`;
+  some of them resolve to Source now); **(ii)** the genuine-builtin regression fixtures (Step 1c) stay `Catalog`;
   **(iii)** any real-`unknown` increase must be explained as false-`Catalog` → honest-`Unknown` and is ratcheted as
   the justified new floor in Task 8 (NOT a regression). Record the delta with its justification.
 - [ ] **Step 6: rustfmt + clippy + (no-CDO) `cargo test --workspace` + commit** — `fix(resolve): source shadows
@@ -254,7 +254,7 @@ arg-type DISPATCH stays out of scope — this only prevents a confident-wrong `S
 
 ---
 
-### Task 3: Source-adjudicate `genuine_wrong=42` via a precedence-checked OVERLAY (no golden mutation)
+### Task 3: Source-adjudicate `genuine_wrong` via a precedence-checked OVERLAY (no golden mutation)
 
 **Files:** Create `tests/goldens/semantic-edges/adjudicated-overrides.json`; modify
 `tests/goldens/semantic-edges/known-genuine-divergences.json` (verdict + evidence), `src/program/resolve/semantic_golden.rs`
@@ -290,7 +290,7 @@ Tasks 1–2), `needs_manual_review` (any dimension unavailable — fail closed, 
   `adjudicated-overrides.json` in-memory (override the L3 target for adjudicated sites), then diff fresh against the
   OVERLAID oracle. An adjudicated site now passes only if fresh matches the ADJUDICATED expected (independent), not
   merely "fresh == fresh". Sites still genuinely divergent stay in `genuine_wrong` and must be ⊆ the (shrunk) manifest.
-- [ ] **Step 5: Manifest invariants** — replace the bare `assert_eq!(len, 42)` (`tests/program_resolve_harness.rs:1928`)
+- [ ] **Step 5: Manifest invariants** — replace the bare length `assert_eq!` (`tests/program_resolve_harness.rs:1928`)
   with: every entry has `verdict` + `callee_text` + `source_sha`; no duplicate site keys; every `l3_error_intrinsic`
   has a matching `adjudicated-overrides.json` entry; count asserted as the new adjudicated total (with a comment
   recording the split N intrinsic / M false-builtin-fixed-by-Tasks-1-2 / 0 manual).
@@ -317,7 +317,7 @@ Tasks 1–2), `needs_manual_review` (any dimension unavailable — fail closed, 
   kind: PageControlKind /* Part | SystemPart | UserControl */, pub target: ObjectRef }` — Page/PageExt, document order.
 - `ResolveIndex.objects_by_id: HashMap<(ObjectKind, i64), ObjectNodeId>` (gemini round-2) — an O(1) numeric-id
   index respecting the SAME dependency-topology/closure scope as the existing `(kind, name_lc)` index, so
-  `ObjectRef::Id(36)` resolves without an O(N) scan across 11k+ nodes (charter §E4).
+  `ObjectRef::Id(36)` resolves without an O(N) scan across all nodes (charter §E4).
 - **`resolve_object_ref(from: ObjectNodeId, kind: ObjectKind, r: &ObjectRef) -> ObjectRefResolution`** (gpt round-2,
   the ONE shared helper Tasks 5–7 call) where
   `pub enum ObjectRefResolution { Unique(ObjectNodeId), Ambiguous, OutOfClosure, Unresolved }`. **Exact contract:**
@@ -353,7 +353,7 @@ Tasks 1–2), `needs_manual_review` (any dimension unavailable — fail closed, 
 
 ---
 
-### Task 5: `regression_page_rec` — Page/PageExt implicit `Rec` via `SourceTable` (fail-closed, ≈115)
+### Task 5: `regression_page_rec` — Page/PageExt implicit `Rec` via `SourceTable` (fail-closed, the largest gap)
 
 **Files:** Modify `src/program/resolve/receiver.rs` (`infer_implicit_rec`); Test `tests/r0-corpus/ws-page-rec/`
 + CDO correctness gate. **Page/PageExtension ONLY — Reports are EXCLUDED (nested dataitem scope; stay honest
@@ -375,7 +375,7 @@ Tasks 1–2), `needs_manual_review` (any dimension unavailable — fail closed, 
   comment why). Keep the `var Rec` shadow check (step 2) ahead of this.
 - [ ] **Step 4: Run — pass** (incl. all negatives). Then the CDO correctness gate (WITH `CDO_WS`):
   `cdo_full_program_coverage_and_self_reported_metric` + `run_cdo_semantic_audit` — real-`unknown` rate drops,
-  `page_rec` `fresh_missing` drops (target 115 → near 0), **divergence count flat-or-down**, AND hand-adjudicate a
+  `page_rec` `fresh_missing` drops (target near 0), **divergence count flat-or-down**, AND hand-adjudicate a
   sample of the newly-`Resolved` page-rec sites (open the CDO source, confirm the target table+method is correct).
   Deterministic across two runs.
 - [ ] **Step 5: rustfmt + clippy + (no-CDO) test + commit** — `feat(resolve): resolve Page implicit-Rec via
@@ -427,7 +427,7 @@ implementer picks the cleaner architecture.
   UNEXPECTEDLY is a finding, not a rebaseline.
 - [ ] **Step 5: CDO re-measure** (WITH `CDO_WS`, single tests): `cdo_full_program_coverage_and_self_reported_metric`
   (expect a LARGE real-`unknown` rate DROP — the PageExt sites + more) AND `cdo_l3_semantic_audit_no_fresh_wrong`
-  (expect `fresh_missing` to DROP SHARPLY from 176 as fresh converges to L3's already-Base-App-wired
+  (expect `fresh_missing` to DROP SHARPLY as fresh converges to L3's already-Base-App-wired
   resolution; `genuine_wrong` MUST stay 0 — fresh converging toward L3, never diverging; a NEW
   `genuine_wrong` would mean a wrong cross-app resolution → a REAL bug, fix it, do not whitelist).
   Hand-adjudicate a sample of newly-`Resolved` cross-MS-layer sites. Deterministic across two runs.
@@ -436,7 +436,7 @@ implementer picks the cleaner architecture.
 
 ---
 
-### Task 6: `regression_codeunit_implicit_rec` — Codeunit `TableNo` implicit `Rec` (fail-closed, ≈24)
+### Task 6: `regression_codeunit_implicit_rec` — Codeunit `TableNo` implicit `Rec` (fail-closed)
 
 **Files:** Modify `src/program/resolve/receiver.rs`; Test `tests/r0-corpus/ws-codeunit-rec/` + CDO correctness gate.
 
@@ -450,14 +450,14 @@ implementer picks the cleaner architecture.
   **TestRunner** (`Subtype = TestRunner`): no static implicit-Rec table — leave honest `Unknown`/`Dynamic`, document
   the decline. Never fabricate.
 - [ ] **Step 4: Run — pass** (incl. negatives). CDO correctness gate (WITH `CDO_WS`): `codeunit_implicit_rec` drop
-  (target 24 → near 0 minus genuine TestRunner residual), rate down, divergence flat-or-down, sample hand-adjudicated,
+  (target near 0 minus genuine TestRunner residual), rate down, divergence flat-or-down, sample hand-adjudicated,
   deterministic.
 - [ ] **Step 5: rustfmt + clippy + (no-CDO) test + commit** — `feat(resolve): resolve Codeunit implicit-Rec via
   ObjectNode.table_no, fail-closed; TestRunner honest-declined (regression_codeunit_implicit_rec) (beyond-1B.3b Task 6)`.
 
 ---
 
-### Task 7: `regression_compound_receiver` — `CurrPage.<part>.Page` subpage instance (control-aware, ≈47)
+### Task 7: `regression_compound_receiver` — `CurrPage.<part>.Page` subpage instance (control-aware)
 
 **Files:** Modify `src/program/resolve/receiver.rs` (Step 0 in `infer_receiver_type`); Test
 `tests/r0-corpus/ws-compound-receiver/` + CDO correctness gate. **Resolve ONLY the subpage-instance shape
@@ -484,7 +484,7 @@ implementer picks the cleaner architecture.
   `UserControl`, more than one remaining segment, an unknown part, or a non-`Unique` `target` → fall through to honest
   `Unknown` (do NOT fabricate a Page/Framework route).
 - [ ] **Step 4: Run — pass** (incl. ALL negatives). CDO correctness gate (WITH `CDO_WS`): compound bucket drop
-  (target ≈47 → near 0 for the single-segment `.page` shape), rate down, divergence flat-or-down, sample
+  (target near 0 for the single-segment `.page` shape), rate down, divergence flat-or-down, sample
   hand-adjudicated, deterministic.
 - [ ] **Step 5: rustfmt + clippy + (no-CDO) test + commit** — `feat(resolve): resolve CurrPage.<part>.Page subpage
   receivers (control-aware, fail-closed) (regression_compound_receiver) (beyond-1B.3b Task 7)`.
@@ -498,7 +498,7 @@ implementer picks the cleaner architecture.
 - [ ] **Step 1: Full re-measure** (WITH `CDO_WS` + `ENFORCE_CDO_WS=1`): record the NEW primary real-`unknown` rate +
   `unknown` COUNT, `fresh_missing` count + per-bucket residual (page_rec/codeunit_rec/compound/trigger/other), and the
   `genuine_wrong`/divergence count. Capture the `aldump --program-call-graph-stats` histograms for the CHANGELOG.
-- [ ] **Step 2: Tighten ratchets (counts, not just a float)** — lower `primary_rate <=` from `0.07`
+- [ ] **Step 2: Tighten ratchets (counts, not just a float)** — lower `primary_rate <=` from today's ceiling
   (`tests/program_resolve_harness.rs:1179`) to the new value + a tiny deterministic margin AND add a workspace
   real-`unknown` COUNT ceiling; lower `FRESH_MISSING_CEILING` (`:1666`) to the new residual with per-bucket
   breakdown; add a divergence-count ceiling (`genuine_wrong`/`fresh_wrong` must not exceed the post-adjudication
@@ -510,16 +510,16 @@ implementer picks the cleaner architecture.
   gates green under the tightened ratchets, deterministic, `checked_sites > 0`.
 - [ ] **Step 5: CHANGELOG (honest)** — Fixed: Task 1 lookup-precedence (Source shadows Catalog) + structural catalog
   match; Task 2 fail-closed overload guard; Task 3 precedence-adjudicated `genuine_wrong` via overlay (L3 golden
-  untouched; manifest 42 → K). Added/Changed: Tasks 4–7 closed page_rec/codeunit_rec/compound via charter §3 node
-  fidelity, with before/after real-`unknown` rate (6.46% → X%) + count, `fresh_missing` (191 → Y). State plainly what
+  untouched; manifest shrinks to K). Added/Changed: Tasks 4–7 closed page_rec/codeunit_rec/compound via charter §3 node
+  fidelity, with before/after real-`unknown` rate + count, `fresh_missing`. State plainly what
   stays honest (Report Rec, TestRunner, deep compound chains, cross-app-ambiguous tables) and that overload DISPATCH +
   `fresh⊆l3` recall are the next plan. No `engine::l3` import added (grep-guarded).
 - [ ] **Step 6: Charter memory** — append a beyond-1B.3b entry to the charter memory
   (`C:\Users\SShadowS\.claude\projects\U--Git-al-call-hierarchy\memory\semantic-intelligence-charter.md`): real-`unknown`
-  6.46% → X%, lookup-precedence fixed, genuine_wrong adjudicated via overlay, receiver-gaps closed fail-closed,
+  before → after, lookup-precedence fixed, genuine_wrong adjudicated via overlay, receiver-gaps closed fail-closed,
   overload-dispatch + Report-Rec the next plan. Update `MEMORY.md` pointer if needed.
 - [ ] **Step 7: Commit** — `docs(resolve): beyond-1B.3b complete — precedence + receiver-gaps closed, genuine_wrong
-  adjudicated; real-unknown 6.46%→X% (beyond-1B.3b Task 8)`.
+  adjudicated; real-unknown before→after (beyond-1B.3b Task 8)`.
 
 ---
 

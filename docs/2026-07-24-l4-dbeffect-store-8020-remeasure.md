@@ -9,14 +9,14 @@ All measurements per-process (working set via `K32GetProcessMemoryInfo(GetCurren
 
 `cdo_whole_program_v2_parity` (`tests/l4_summary_differential.rs`) — v2 (the new interned
 columnar EffectStore, all of A1–A4) vs the retained OLD Jacobi solver, complete-`RoutineSummary`
-parity for **every** routine on the real Continia Document Output workspace.
+parity for **every** routine on a real private workspace.
 
 ```
 CDO_WS=<a second private workspace> ENFORCE_CDO_WS=1 \
   cargo test --release --test l4_summary_differential cdo_whole_program_v2_parity -- --nocapture
 ```
 Result: **PASS** (`ENFORCE_CDO_WS=1`, so genuinely ran — not skipped). v2 is byte-identical to old
-on real cross-app AL source. (Modest scale — the DO app workspace; the 8020 synthetic corpus below
+on real cross-app AL source. (Modest scale; the 8020 synthetic corpus below
 is the perf-scale proof.)
 
 ## 8020 synthetic corpus — full `alsem analyze` (Step 2)

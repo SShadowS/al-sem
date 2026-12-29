@@ -17,6 +17,8 @@ open: the design points both reviewers share, the two "path cannot run" answers 
 and the compact tests shape. Owner decisions (2026-11-08): **build both engine items (E1, E2)**
 and **bump the tests schema in this round (T1)**.
 
+Names and numbers in the samples are invented.
+
 Item ids: A = astra, F = Fable; P/top-10/cross numbers are theirs. To avoid a clash with this
 spec's E1/E2, astra's round-3 deferred engine items are called **D1–D3** here.
 
@@ -28,7 +30,7 @@ spec's E1/E2, astra's round-3 deferred engine items are called **D1–D3** here.
 |---|---|---|
 | E1 | Literal list includes `Var::Member` on an Option/Enum-typed variable; Integer/Option compare with labels by ordinal after AL's conversion; Enum compares by (enum id, ordinal); value sets with an explicit unknown; unresolved labels and `else`; full "never assigned" rule; E2 values bind callees | A 1–5, F 1–5 |
 | E2 | Statement order, joins, loop widening before any read in the loop; tracked variables listed; publisher rule = every possibly-invoked subscriber proven not to modify, per universe; guards kept when not evaluated; conservative cost fallback | A, F 1–4 |
-| T1 | Problem statement corrected; exact 3→2 rebuild; one-line `reaches` objects; size target 38.8 KB measured; `relation` semantics; L3's candidate field in the shape | A, F |
+| T1 | Problem statement corrected; exact 3→2 rebuild; one-line `reaches` objects; size target; `relation` semantics; L3's candidate field in the shape | A, F |
 | H2, H3, H4, H5, H7 | Narrowed as each reviewer asked | A, F |
 | L3, L4 | Machine representation; measurement and boundary tests | A |
 | §5 | A P6, P10, P12, F top-9, F cross-8 rationales corrected; new §5.2 for open points astra listed | A |
@@ -41,10 +43,10 @@ spec's E1/E2, astra's round-3 deferred engine items are called **D1–D3** here.
 ### E1 — Integer, Enum and Option values (fixes n10)
 
 **Problem.** The literal reach (`src/engine/l5/literal_reach.rs`) binds Boolean parameters and
-RecordRef tables, not Integer, Enum or Option values. n10: `DocSave` passes
-an option label (`Act::Save`) into `RunReportID`'s **Integer** parameter (here `ActInt`); the
-labels are members of a **global Option variable** (as `Act: Option Print,Open,,,Save`),
-used as `case ActInt of Act::Print …` and `if ActInt = Act::Save`. So n10 counts tables and
+RecordRef tables, not Integer, Enum or Option values. n10: an option value
+that crosses a call as a plain **Integer** has to keep its meaning in the callee, also when its
+labels belong to a **global Option variable**; otherwise the branches that the value rules out
+stay in the answer. So n10 counts tables and
 commit sites that only other branches reach, while its own detail says "no listed workspace
 route runs with these literal arguments".
 
@@ -89,11 +91,9 @@ extension member. One discrimination proof per rule.
 
 ### E2 — Within-routine values and publisher `var` parameters (fixes n01)
 
-**Problem.** After E1, n01's commit in Codeunit "CDO Mail Management" still looks
-reachable: a Boolean (`A`) is reassigned (`if B then A := true`), passed `var` to
-a publisher, and a second one is derived from it (`P := not A`).
-The witness condition "guarded-by-IsHandled" leaves out the real guards (`if P`,
-`if Modal`).
+**Problem.** After E1, n01's commit still looks reachable: a guard's value is not
+followed when it is derived from another Boolean that can change on the way.
+The witness condition "guarded-by-IsHandled" leaves out the real guards.
 
 **Flow rules.**
 - **Tracked:** locals; by-value parameters; `var` parameters from their first in-routine
@@ -120,8 +120,8 @@ corresponding parameter**, directly or transitively: a subscriber that assigns i
 `var` (to a helper or a nested publisher), passes it to an unknown callee, or writes it with
 `Evaluate`/`Clear` counts as modifying; an unresolved callee, an unavailable subscriber body or
 an uncertain parameter mapping prevents keeping the value. With several subscribers, all must
-pass; order does not matter. The subscriber inventory is **per universe** (the Test app
-subscribes to `OnBeforeCreateAndSendMailV2` with `var UseSMTP`, so the test universe keeps
+pass; order does not matter. The subscriber inventory is **per universe** (when a test app
+subscribes to `OnBeforeSendLetter` with `var UseDraft`, the test universe keeps
 nothing there). The loaded-subscribers assumption is stated in the human text and in
 structured output wherever it decides a route, naming the universe's subscribers considered.
 It never strengthens a tool's default negative proof beyond that tool's existing policy.
@@ -146,7 +146,7 @@ rule.
 
 ## 2. Tests schema 3 (T1, both reviewers)
 
-**Problem.** c21 is 52 KB. Each `runFirst` row carries `reaches` (every reached changed
+**Problem.** c21 is over the inline cap. Each `runFirst` row carries `reaches` (every reached changed
 routine's stable id), `reachesHops` (a positionally parallel array of hop counts) and
 `reachesByNavigationOnly` (the subset of those ids reached only by UI navigation).
 
@@ -159,7 +159,7 @@ routine's stable id), `reachesHops` (a positionally parallel array of hop counts
   reaches that routine, `UI navigation` only when every path is navigation (schema 2's
   `reachesByNavigationOnly` meaning).
 - **Each `reaches` object is printed on one line** in the pretty output (measured on the
-  round-3-final c21: one key per line 44,028 B, over the cap; one line per object 38,828 B).
+  round-3-final c21: one key per line is over the cap; one line per object is under it).
 - `reachesHops` and `reachesByNavigationOnly` leave. `reachesComplete`, the returned-tests
   `runTarget` (B1) and every other field stay as they are.
 
@@ -173,8 +173,8 @@ Tests: mixed code/navigation targets, an empty result, a partial inventory
 (`reachesComplete: false`), a non-trivial changed set, and a binary-level rebuild test like
 `every_v4_document_is_rebuilt_from_v5`.
 
-**Target.** c21 ≤ 38.8 KB, inline, measured on the complete schema 3 (§5.2's selectors
-included; the 38,828 B figure was measured without them). If the complete answer exceeds the
+**Target.** c21 fits inline and is no larger than the one-line-per-object form measured above, on the complete
+schema 3 (§5.2's selectors included; the measurement above was made without them). If the complete answer exceeds the
 inline cap, it stays a file: reach information is never cut to meet the target. CHANGELOG
 consumer notice (bc-dev-mcp reads the tests output).
 
@@ -198,7 +198,7 @@ consumer notice (bc-dev-mcp reads the tests output).
 
 | id | Change | Shows on |
 |---|---|---|
-| L1 | A table extension's keys attach to the table it extends in the model, with the extension named; added secondary keys stay distinct from the base primary key. | fixture (the CDO Customer extension declares no keys, so n03 does not change) |
+| L1 | A table extension's keys attach to the table it extends in the model, with the extension named; added secondary keys stay distinct from the base primary key. | fixture (n03 does not change) |
 | L2 | `runs:` prints one set of parentheses: `Codeunit "Base Poster" (70100), Run at :15`. | fixture |
 | L3 | A page step that is only a candidate (a runtime `Editable(...)` setter can make the page editable) keeps relation `UI navigation` and carries `candidate: "runtime-editable"` on reach and nearest records (T1's shape; schema 2 drops it). Human text: `UI navigation (candidate)`; explain marks such pages `(may be read-only at runtime)`. It applies to mutation-dependent edges only, not to opening the page or its lifecycle. Impact never promotes the same edge to established, and prefers an established route when one exists. | fixture; m03 |
 | L4 | Measure the per-routine reach walk (warm, release-fast, median of 3, the test-selection phase alone) at 32, 64 and 128 changed routines on CDO; raise the limit to the largest size under 2 s. When capped, the output names the limit and the routines not expanded, says `reachesComplete: false`, and never turns "not expanded" into "no modeled path"; the spread over changed routines does not treat incomplete reach sets as complete. Boundary tests at the limit and limit+1. | synthetic multi-root fixture |
@@ -288,7 +288,7 @@ the rows' `relation`. (On `fix/r4-tests-relation`; this states the review condit
 | R1 | F2, A1 | **Publisher assumptions in words.** Wherever E2's loaded-subscribers assumption decides a route, print one sentence stating the closure assumption: with no subscriber, `assumes <publisher> has no loaded subscriber, so <parameter> keeps its value (<universe>; no additional subscribers assumed)`; with subscribers, `assumes no subscribers beyond those considered in <universe> (<names>), none of which changes <parameter>`; then `rules out <site>` or `rules out <n> sites (first: <site>)`. One template for prove's assumptions line, explain's commits line and digest. Structured: the existing `assumes` strings stay as they are, and a separate `assumptionRecords` list carries `{publisher, parameter, universe, subscribersConsidered: [names], rulesOut: [sites]}` (additive; the 4.0.0 adapter drops it). Never the bare token `loaded-subscribers`. | p05, n01, p09, c25 |
 | R2 | F3, A5 | **Lookup failures give the ready call again.** **Ambiguous:** the inline digest (H5) keeps `summary.next` with the complete `alsem_digest` call over every resolved candidate, and the human text ends with `complete call: …` and `differs in: …` (as explain's c26). **Not found:** a labelled nearest-name suggestion (`did you mean: …` with the corrected call), or no correction when none is near; never a call with an empty target and never every approximate match treated as an overload. A regression test pins both on the inline path. | n08, m01, p02, p07 |
 | R3 | F8, A3 | **Dependency witnesses name the terminal operation's own site.** A callers'-context or prove witness that ends in dependency code prints the operation and its own location (`Modify on "T" at dep:…:N`) before the entry (`entered at …`); callers'-context witnesses keep the enclosing-call and later-call locations c06 shows. | p09, m04, c06 |
-| R4 | F7, A10 | **`starts by:` keeps what matters.** It ends at a statement boundary and keeps literal arguments (`RunReportID(…, OutputAction::SaveAsPDF)`); above about 200 characters it is cut at an argument boundary with `… (+k arguments)`, never inside an argument. It is omitted only when the retained lines already carry the same information, literal arguments included (a bare `calls: RunReport` does not). It stays labelled a start, not a summary. | n10, p09, c06, m07 |
+| R4 | F7, A10 | **`starts by:` keeps what matters.** It ends at a statement boundary and keeps literal arguments (`PrintLetter(…, LetterMode::Save)`); above about 200 characters it is cut at an argument boundary with `… (+k arguments)`, never inside an argument. It is omitted only when the retained lines already carry the same information, literal arguments included (a bare `calls: RunReport` does not). It stays labelled a start, not a summary. | n10, p09, c06, m07 |
 | R5 | F4, A4 | **Error answers state their boundary.** A `yes` to throws-error whose witness ends beyond a dependency entry says `guards beyond the dependency entry: not analyzed` only when they were not analyzed; guards that were analyzed but not decided keep their expressions and polarity as `not evaluated` / `unresolved`, and `N guards` counts the analyzed part of the route only (`N guards on the analyzed route`). An error question about a subscriber adds `whether it escapes <publisher>: not established` (the caller-interception follow-up stays). Explain's `(conditional)` / `(error-path)` tags stay as class labels only where no route was replayed; otherwise explain uses the shared guard form, as prove and digest do. | m04, n04, p08 |
 | R6 | F5, A9 | **Touches lead with the operations the task asks about.** With `opFamily: "write"` (and in the write follow-up the answers offer), write sites are ordered persistent → caller-dependent → temporary state not resolved → temporary, Insert before Modify before Delete, and the heading states the split (`record writes: <n> sites — persistent <n>, caller-dependent <n>, not resolved <n>, temporary <n>`). Without a mode, the neutral family sampler stays; c30's key mode keeps its key-relevant order. In field mode, in-memory assignments and validations stay apart from record persistence and do not take the record-write heading. | p03, n03, m09, c30 |
 

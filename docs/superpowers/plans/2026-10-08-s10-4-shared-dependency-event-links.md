@@ -63,7 +63,7 @@ Counted heap, MiB. The probe walks the shared part once as `dep_events.*` and dr
 `publisher_fanout` now hold the workspace part only; the event-class line counts the merged
 view (one edge per publisher, as before). The shape line's `event_edges N` is now
 `event_edges()`, which lists a split publisher once per part, so it is not comparable across the
-two runs (the pinned baseline workspace reads x1.01: the split publishers).
+two runs (the pinned baseline workspace reads a little more: the split publishers).
 
 | Cell (file) | S10.3 | S10.4 |
 |---|---:|---:|
@@ -81,9 +81,9 @@ with the tier. Root 1 is unchanged: its dependency links moved into the tier at 
 The event classes are unchanged (2,230 dependency-only links per root; after the change the
 same set in every root by construction, one `Arc`). CG has no mixed publisher
 (`dep publisher w/ ws subscriber 0`), so CG never exercises the split; the pinned baseline
-workspace does (it has mixed publishers, under a third of them split): its event structures went from 3.97 + 1.54 + 0.32 = 5.83 MiB to
-0.13 + 0.84 + 0.01 per root plus 4.92 shared = 5.90 MiB (+0.07, the split parts' duplicated
-edge headers), inside the ±0.2 row. RSS (one run, context only): peak working set CG 389.5 → 409.0, CDO 487.3 → 478.2.
+workspace does (it has mixed publishers, some of them split): its event structures, now mostly in the
+shared set, are x1.01 of their old size together (the split parts' duplicated
+edge headers), inside the ±0.2 row. RSS (one run, context only): peak working set CG 389.5 → 409.0, CDO x0.98.
 Residual after the roots and the cache drop: 0.22 MiB.
 
 **Numeric ids re-priced (the original S10.4).** `RoutineNodeId` copies over the 7 roots fell from

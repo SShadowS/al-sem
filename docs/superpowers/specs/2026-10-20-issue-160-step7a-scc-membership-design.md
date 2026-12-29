@@ -43,8 +43,8 @@ For a member of a recursive Cone-SCC, the derived row is folded from **one set p
 SCC**, not from a breadth-first walk per member. Today each recursive member
 on CDO cross-app `analyze` runs its own walk over the whole SCC and pulls every successor
 cone (`inherited_facts_by_bfs`, `capability_cone.rs:1979-2088`); the largest SCC has many
-members, so the same work is repeated once per member. The walk is the `bfs.walk` timer:
-8,627.5 ms median on CDO `analyze`, band 223.6 ms
+members, so the same work is repeated once per member. The walk is the `bfs.walk` timer,
+a large part of the cone's time on CDO `analyze`
 (`docs/measurements/2026-10-18-issue-160-step0.md`, §4.1.1 table).
 
 After 7a, under `ConeOutput::DerivedOnly` the cone runs no per-member walk. Each
@@ -56,8 +56,8 @@ equals today's row exactly (§4.1). No output byte moves (epic I2).
 - **No `fold_row`, no interner, no hash-consed sets, no fold memo.** Those are step 7b
   (epic §9 row 7b). 7a's per-member fold stays one `fold_fact` per fact (§4.4, D7a-2).
 - **The singleton path is unchanged** (`inherited_facts_for_singleton`,
-  `capability_cone.rs:1741-1958`): its scan and fold (`scan_cone` 2,669 ms, `fold`
-  1,810 ms on CDO) are 7b's target.
+  `capability_cone.rs:1741-1958`): its scan and fold (`scan_cone`, `fold`)
+  are 7b's target.
 - **The raw path is unchanged.** `RawOnly` and the raw half of `Both` still walk each
   recursive member. The `RawOnly` callers: r3a5 (`compose_cone_over_graph`,
   `capability_cone.rs:3840-3846`), the snapshot (`compose_cone_over_graph`, `:4279-4285`)
@@ -88,9 +88,9 @@ runs `inherited_facts_by_bfs` (`:2588-2604`, timed as `BFS_WALK_NANOS`), which:
 Then `emit_picks` folds every pick (`:2093-2113`, timed as `BFS_FOLD_NANOS`), and the
 self half folds m's raw direct facts (`:2641-2650`).
 
-The census numbers for cross-app `analyze` on the pinned baseline workspace (step 0 numbers file, §4.1.1): one BFS
-call and about 6,085 picks per recursive member,
-`bfs_walk` 8,627.5 ms (band 223.6), `bfs_fold` 1,029.3 ms (band 31.8). The largest
+The census for cross-app `analyze` on the pinned baseline workspace (step 0 numbers file, §4.1.1): one BFS
+call and very many picks per recursive member;
+`bfs_walk` takes about eight times as long as `bfs_fold`. The largest
 SCC is a Base Application hub that issue #96's implicit-trigger edges joined
 (`.agent/issue-96/ledger.md:96`: Gen. Journal Line `OnInsert` → approvals → workflow
 `ExecuteResponse` → posting).
@@ -211,11 +211,11 @@ the witness engine, epic §5.7). Until then the CDO oracle (§5.8) runs in every
 
 Epic row 7a requires this spec to say whether `fold_row` moves into 7a. **It does not.**
 Per member, 7a folds every entry of the SCC set with `fold_fact`: about the same number
-of calls as today's picks, so `bfs.fold` stays about where it is (1,029 ms on step 0).
+of calls as today's picks, so `bfs.fold` stays about where it is.
 Reasons:
 
-1. **The walk is the cost.** On step 0, `bfs_walk` is 8,628 ms of the 9,657 ms the
-   recursive branch spends (89 %). The walk's cost is the queue and the `seen` map,
+1. **The walk is the cost.** On step 0, `bfs_walk` is 89 % of the time the
+   recursive branch spends. The walk's cost is the queue and the `seen` map,
    which allocates one `String` per newly seen key (`:2061-2063`), not the fold.
 2. **`fold_row` is step 7b's primitive.** 7b brings the interner, the set arena and the
    per-set memo; `fold_row` folds a memoized set's row. A narrower "seed the scratch
@@ -224,8 +224,7 @@ Reasons:
 3. **The bound stays clean.** With the fold outside 7a, the `bfs.walk` timer measures
    only what 7a removes, and `bfs.fold` is reported, not bounded (§8 part 2).
 
-Consequence, stated: 7a's expected cone saving is the walk alone (≈ 8.6 s on step 0's
-machine), not walk + fold.
+Consequence, stated: 7a's expected cone saving is the walk alone, not walk + fold.
 
 ### 4.5 Timers and counters
 
@@ -317,10 +316,8 @@ second permanent reader. **7a does not land it.** Reasons:
 1. **7a adds no second reader.** The SCC set is built inside `compose_inherited_cones`
    from the SCC that `compose_cone_over_graph` already computes (`:2844-2849`). The only
    other reader 7a adds is the test-only oracle (§4.3), which composes its own.
-2. **7a cannot reuse `rel.scc()`.** That is the Primary SCC (`exec_relation.rs:83-88`):
-   on CDO it has no SCC larger than one member (step 0 numbers file, "SCC
-   distribution"), while the Cone graph's largest has many. They are different graphs:
-   the Cone payload adds the dependency callers' typed edges (child 4 §4.2).
+2. **7a cannot reuse `rel.scc()`.** That is the Primary SCC (`exec_relation.rs:83-88`),
+   and the Cone graph is a different graph: the Cone payload adds the dependency callers' typed edges (child 4 §4.2).
 3. **Holding the pair in the relation lengthens its life with no reader to pay for
    it.** The typed graph and the Cone SCC would live from the det cone through every
    run (child 4 §9 M3), and every view that builds no cone (query; `analyze --detector
@@ -589,7 +586,7 @@ Over the production entry `compose_cone_over_graph`:
   stale, so the test says so). Runs in `scripts/cdo-gate`. **Cost:** it builds the
   CDO cross-app and single-app models once and composes each twice (new path, then the
   oracle). No committed number gives its time in the `cdo` profile; step 4's CDO parity
-  test took 24.6 s for its two cases (step 4 numbers file, A4.11). T8 prints its wall,
+  test was timed for its two cases (step 4 numbers file, A4.11). T8 prints its wall,
   and the numbers file records it and the cdo-gate total before/after.
   **Break:** the T3 second break (skip own entries) → CDO differs if any recursive member
   reaches a producer only through its own entries; if that breaks nothing on CDO, the
@@ -619,7 +616,7 @@ the new path. No `--lib` test is rewritten.
 
 Epic row 7a says "stop rule from step 0's SCC distribution". Step 0 recorded the
 distribution of the PRIMARY SCC (`scc_stats`, emitted by `build_l4`,
-`analysis.rs:184-224`): max 1, one self-recursive routine. Of the Cone graph it recorded
+`analysis.rs:184-224`). Of the Cone graph it recorded
 only `max_scc_members` and `BFS_CALLS` (amendment 7A-3). So plan Task 1 adds the
 Cone-SCC census (§4.5) with no behaviour change, and takes ONE reading set before any
 switch code. Every threshold below is computed from this reading, on server1, in one
@@ -736,9 +733,9 @@ roots, whose set 7a must build, and about noise.
 | A7a.1 | `DerivedOnly` reads one set per Cone-SCC | §4.2; T5 and T9 (`member_walks == 0`, one set per SCC); T6 |
 | A7a.2 | Old path test-only until CDO passes | `RecursiveMembership::PerMemberWalk` is `cfg(test)` (§4.3); T8 green in `scripts/cdo-gate`; deletion point stated (§4.3) |
 | A7a.3 | Goldens unchanged | the 8 golden targets (`scripts/check-goldens`) and `cargo test -p al-sem --lib` byte-identical; CDO `aldump --program-call-graph-stats` SHA-256 unchanged; CDO SARIF byte-identical at `--scope primary` and `--scope all` (§8 part 1) |
-| A7a.4 | `bfs.walk` ≤ 1 s on CDO (absolute floor) | head median of `bfs_walk` over 5 census-ON `analyze` rounds ≤ 1,000 ms (§8 part 2, run `c`) |
+| A7a.4 | `bfs.walk` ≤ 1 s (absolute floor) | head median of `bfs_walk` over 5 census-ON `analyze` rounds ≤ 1,000 ms (§8 part 2, run `c`) |
 | A7a.5 | Cone saving ≥ parent `bfs.walk` − 1 s − band | parent median − head median of `context.capability_cones` (census OFF, run `a`) ≥ P(bfs.walk) − 1,000 ms − band(bfs.walk) − band(context.capability_cones) (amendment 7A-1); both from 7a's own parent runs (Decision 20). **Void check first:** the bound counts only if `Pw − 1000 − Bw ≥ 2 × Bc` on those parent runs; a void bound BLOCKS the speed claim (A7a.4 and A7a.5 are reported "void", the step fails its speed acceptance and goes back to the panel), it never passes |
-| A7a.6 | Retained ≤ 98 MB | restated (amendment 7A-2): `context.cone_derived` + `context.summaries` bytes, head ≤ parent, one `ALSEM_RETAINED_CENSUS=1` run per side (§8 part 1) |
+| A7a.6 | Retained bytes bounded | restated (amendment 7A-2): `context.cone_derived` + `context.summaries` bytes, head ≤ parent, one `ALSEM_RETAINED_CENSUS=1` run per side (§8 part 1) |
 | A7a.7 | `fold_row` / `bfs.fold` in or out | OUT (D7a-2, §4.4); `bfs.fold` reported per side, no bound |
 | A7a.8 | Derived-row oracle on r0, gap, r4, CDO | T7 (r0 = r4's corpus, cross-app dirs; gap deviation stated), T8 |
 | A7a.9 | Scaling fixtures: chain, fan-out, 479-SCC, guard-heavy, producer blow-up | T6 (chain, fan-out), T5 (479), T4 (guard-heavy), T3b (producer blow-up); plus T3 (members differ), T11 (emission filter) |
@@ -748,12 +745,12 @@ roots, whose set 7a must build, and about noise.
 
 **I6 for every bound.**
 
-| Bound | Timer | Step-0 median | Step-0 band | Median ≥ 2 × band | Re-checked |
-|---|---|--:|--:|---|---|
-| A7a.4 `bfs.walk` ≤ 1 s | `BFS_WALK_NANOS` (census ON) | 8,627.5 ms | 223.6 ms | yes (38.6×) | on 7a's parent runs: `Pw ≥ 2 × Bw`, else void |
-| A7a.5 cone saving | `context.capability_cones` span (census OFF) against `bfs.walk` | 22,193.1 ms (parent) | 1,126.3 ms (but 7.2 s and 12.3 s at steps 1 and 1b on a loaded machine) | the margin, not the median, is what can be noise: `Pw − 1000 − Bw ≥ 2 × Bc` (step 0: 7,403.9 ≥ 2,252.6, yes) | on 7a's parent runs, and before code at §6 S3; void BLOCKS the claim |
-| A7a.6 retained | census bytes (deterministic) | 103,011,037 B | 0 (exact counts) | n/a: a deterministic count, bound as head ≤ parent | equal expected |
-| — `bfs.fold` (reported) | `BFS_FOLD_NANOS` | 1,029.3 ms | 31.8 ms | yes, but unbounded by D7a-2 | — |
+| Bound | Timer | Step-0 median ≥ 2 × band | Re-checked |
+|---|---|---|---|
+| A7a.4 `bfs.walk` ≤ 1 s | `BFS_WALK_NANOS` (census ON) | yes, by far | on 7a's parent runs: `Pw ≥ 2 × Bw`, else void |
+| A7a.5 cone saving | `context.capability_cones` span (census OFF) against `bfs.walk` | the margin, not the median, is what can be noise: `Pw − 1000 − Bw ≥ 2 × Bc` (step 0: yes; the band was x6 and x11 as wide at steps 1 and 1b on a loaded machine) | on 7a's parent runs, and before code at §6 S3; void BLOCKS the claim |
+| A7a.6 retained | census bytes (deterministic) | n/a: a deterministic count (band 0), bound as head ≤ parent | equal expected |
+| — `bfs.fold` (reported) | `BFS_FOLD_NANOS` | yes, but unbounded by D7a-2 | — |
 
 Step 0's timer bands are head-only (the parent had no such timer then); 7a's parent has
 them, so 7a reads every band from its own parent runs. Step 0 ran on Windows; server1 is
@@ -769,8 +766,8 @@ One CDO bench, run ONCE after the final panel, by the conductor through
 `agentflow run --name bench --timeout 45 -- <cmd>`, split in three parts so each fits
 45 minutes. No cargo build runs during parts 2 and 3 (`EXCLUSIVE_GATES`,
 `scripts/agentflow/cli.py:201-204`). Paths below are server1's; `B=/work/bench/160-7a`,
-`WS` = the pinned CDO workspace, read from `cdo_ws` in the main checkout's `.agent/config.json`
-(at `bc3ccb18`, clean: `git -C "$WS" status --porcelain` empty, checked 2026-10-20; the path
+`WS` = the pinned baseline, read from `cdo_ws` in the main checkout's `.agent/config.json`
+(clean: `git -C "$WS" status --porcelain` empty, checked 2026-10-20; the path
 itself is kept out of git, as `agentflow sanitize` requires). `P` = the branch base `d37e8634`; `H` =
 the branch head the bench runs, passed to Part 1 as its one argument
 (`bash part1.sh <H>`); Part 1 refuses any other commit and records both shas in
@@ -947,8 +944,7 @@ python3 scripts/bench_ab.py summary $B/bench-r/runs.jsonl > $B/bench-r-summary.t
 # the part's exit status is check's, not summary's: summary returns 0 on any input
 ```
 
-`as`: single-app has one self-loop on CDO (step 0, fingerprint `max_scc_members` 1;
-BFS calls 2 over two cones), so no change is expected. `px`: cross-app policy check runs
+`as`: no change is expected. `px`: cross-app policy check runs
 the det cone (DerivedOnly: saves the walk) and the RAW build (Both: still walks, now
 also folds the SCC set), so it shows both directions. Walls and stdout SHA reported.
 Peaks: on Linux `perf_trace::read_rss` is a stub returning `None`
@@ -989,26 +985,25 @@ table of step 4's numbers file (machine, commits, profile, harness, commands, ev
   saving off `context.capability_cones` (a different timer from `bfs.walk`) but
   subtracts only `bfs.walk`'s band. I6 subtracts the reading timer's own band whenever a
   saving is read off a timer other than the deleted sub-phase's (step 2's digest bound,
-  P1-7). The cone span's band (1,126 ms parent, 2,042 ms head on step 0) is five to nine
-  times `bfs.walk`'s, so without it the bound can fail on noise alone. Step-0 numbers:
-  required saving 6,277.6 ms (amended) against 7,403.9 ms (literal), expected ≈ 8,600 ms.
-  Both are computed; the amended one decides. Because subtracting `Bc` can leave a
-  bound near zero (the cone span's band was 7.2 s and 12.3 s at steps 1 and 1b,
-  `docs/measurements/2026-10-19-issue-160-step1.md:82`,
-  `docs/measurements/2026-10-19-issue-160-step1b.md:104`), the bound comes with its void
+  P1-7). The cone span's band on step 0 is five to nine
+  times `bfs.walk`'s, so without it the bound can fail on noise alone. On step 0's numbers
+  the amended required saving is a little below the literal one, and the expected saving is above
+  both. Both are computed; the amended one decides. Because subtracting `Bc` can leave a
+  bound near zero (the cone span's band was many times wider at steps 1 and 1b,
+  `docs/measurements/2026-10-19-issue-160-step1.md` and
+  `docs/measurements/2026-10-19-issue-160-step1b.md`, their "analyze" tables), the bound comes with its void
   check, `Pw − 1000 − Bw ≥ 2 × Bc`, read before code (§6 S3) and on the bench's parent
   runs; a void bound blocks the speed claim.
-- **7A-2, "retained ≤ 98 MB" becomes "head ≤ parent".** The 98 matches
-  `context.cone_derived` (65,308,148 B) + `context.summaries` (37,702,889 B) =
-  103,011,037 B = 98.24 MiB (step 0 census), which is above 98 in MiB and 103 in MB: read
-  literally, today's code fails it. The epic's source (`scratchpad/cone-timing/`) is not
+- **7A-2, the bound on retained bytes becomes "head ≤ parent".** The bound covers
+  `context.cone_derived` + `context.summaries` (step 0 census).
+  The epic's source (`scratchpad/cone-timing/`) is not
   in the repository. A relative bound is what I6 and Decision 22 ask for, and 7a
   changes no row, so equality is expected.
 - **7A-3, the stop rule reads the Cone-SCC distribution.** Step 0's recorded SCC
-  distribution is the Primary SCC's (`scc_stats`), which has no multi-member SCC on CDO;
+  distribution is the Primary SCC's (`scc_stats`);
   the stop rule needs the Cone graph's, which Task 1 adds (§6). This also explains step
-  0's recorded "disagreement" (max 1 against many): two different graphs. Its other
-  oddity, slightly more `nodes` than `sccs` with no multi-member SCC, is two colliding
+  0's recorded "disagreement": two different graphs. Its other
+  oddity, more `nodes` than the SCC sizes explain, comes from colliding
   routine ids (gap G-18): `nodes` counts `graph.nodes`, which repeats a colliding id
   (`detector_context.rs:1190` builds `nodes` from every routine; step 3's CDO oracle
   counted distinct cross-app routines and matched `sccs`, CHANGELOG #160 step 3).
@@ -1029,5 +1024,5 @@ table of step 4's numbers file (machine, commits, profile, harness, commands, ev
    singleton path's output first; if a trace is wrong, the test fails on the
    precondition (never passes vacuously), and the fixture is corrected with the reason
    recorded.
-5. **The Task-1 reading costs one bench slot** (§6: 2 × 3 rounds × 2 runs of CDO
-   `analyze`, about 25 minutes at step 0's walls) before any switch code.
+5. **The Task-1 reading costs one bench slot** (§6: 2 × 3 rounds × 2 runs of
+   `analyze`) before any switch code.

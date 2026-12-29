@@ -79,7 +79,7 @@ of the claim is the allocation count.
 
 ## Gates
 
-DO `f022f677d2650b2399fc3aa5a7625bc6c078d90dd51cdb80e1e3705808fee3ea` and 8020
+A private workspace `f022f677d2650b2399fc3aa5a7625bc6c078d90dd51cdb80e1e3705808fee3ea` and 8020
 `36151bf67e17620724abb6b2cdbad55bcf8f97ffe3c3237782a0cf4c25ecc5fb`, both exact
 (8020 reproduced on all 6 A/B runs). `scripts/check-goldens` green with zero files
 under `tests/` moved, clippy clean, 1,716 lib tests green.

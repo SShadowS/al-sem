@@ -4,8 +4,8 @@
 master `447e98c2` (the review notes are §7), owner decisions recorded below.
 
 **Owner decisions (2026-11-03):**
-- **P (stage 6, the declaration pack): not done.** Its measured ceiling is ~0.8–1.0 s of a
-  ~34 s cold start (§2 P). The number is recorded; the pack spec stays as written for later.
+- **P (stage 6, the declaration pack): not done.** Its measured ceiling is 2–3 % of a
+  cold start (§2 P). The number is recorded; the pack spec stays as written for later.
 - **S (the finer dependency re-resolution rule): done**, behind the recording facade and its
   tripwire test (§2 S), in place of P.
 - **L6 (lazy raw emission for primary subjects): done**, as a recorded amendment to the
@@ -27,40 +27,43 @@ Line numbers below are from master `447e98c2`.
 
 ## 0. Where we are
 
-Measured on CDO (cross-app, release-fast, quiet machine), stage 5b (spec §6.11 as-built):
+Measured on the pinned baseline (cross-app, release-fast, quiet machine), stage 5b (spec §6.11
+as-built). Times with the cold refresh = 1; the full measurements are kept privately:
 
 | After | refresh | fold | L4 | tree base | explain | prove | digest | query |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| cold | 18.0–18.8 s | 14.3–14.9 s | 0.58 s | 1.47 s | 6.1–6.3 s | 5.7–6.1 s | 3.2–3.4 s | 40 ms |
-| B edit | 3.1–3.3 s | 2.16–2.25 s | 0.60–0.67 s | 1.45 s | 6.0–6.1 s | 5.8–6.3 s | 3.5 s | 37 ms |
-| S edit | 10.4–11.2 s | 2.27–2.33 s | 0.64 s | 1.46–1.55 s | 6.3 s | 5.9–6.2 s | 3.3–3.8 s | 36 ms |
-| P change | 19.5 s | 15.2 s | 0.58 s | 1.50 s | 6.2 s | 5.9 s | 3.5 s | 40 ms |
+| cold | 1 | 0.79 | 0.03 | 0.08 | 0.34 | 0.32 | 0.18 | <0.01 |
+| B edit | 0.17–0.18 | 0.12 | 0.03–0.04 | 0.08 | 0.33 | 0.32–0.34 | 0.19 | <0.01 |
+| S edit | 0.57–0.61 | 0.12–0.13 | 0.03 | 0.08 | 0.34 | 0.32–0.34 | 0.18–0.21 | <0.01 |
+| P change | 1.06 | 0.83 | 0.03 | 0.08 | 0.34 | 0.32 | 0.19 | <0.01 |
 
-Memory: default ~6.0 GB RSS after a B edit (budget now 8 GiB); `--low-mem` ~4.8 GB.
+Memory after a B edit: the default stays within its budget; `--low-mem` takes about x0.8 of the
+default's RSS.
 
-Added by this review (cold one-shot `alsem` on CDO, this binary's Oct 31 release-fast build,
-22 cores, two rounds each, `ALSEM_TRACE=1`): `digest.fingerprint_indexes` **93–101 ms**,
-`digest.roots` 2.80–2.98 s (one root, `IssueReminder`), `snapshot.derive` 2.48–2.58 s (one
-whole tree), `context.capability_cones` 5.5–6.9 s, model build (`crossapp.base_total`)
-13.5–13.8 s, whole run 26–28 s, peak RSS 3.4 GB.
+Added by this review (cold one-shot `alsem`, this binary's Oct 31 release-fast build,
+22 cores, two rounds each, `ALSEM_TRACE=1`), as shares of the whole run:
+`digest.fingerprint_indexes` **under 0.01**, `digest.roots` 0.10–0.11 (one root),
+`snapshot.derive` 0.09–0.10 (one whole tree), `context.capability_cones` 0.20–0.26, model build
+(`crossapp.base_total`) about half.
 
 Where the remaining time goes:
 
-- **Per heavy answer:** root witnesses (`digest.roots`) 2.8–3.2 s, recomputed by explain, prove
-  and digest for the same root; explain's own render ~0.75–0.9 s (the spec's "`explain.indexes`
-  0.9 s" and the cold run's whole `job.0.explain` 0.74 s disagree, so split them before acting);
-  prove's post-root work 0.70–0.74 s (`prove.literal_reach`, `prove.group_paths`,
-  `prove.reach_effects`); prove's det harvest and run ~1.5 s, **paid once per revision** (they are
-  `Det`/`Run` artifacts), not per answer; per-view tree work 0.65 s (evidence indexes and
-  capability facts) + 0.85–0.92 s (pd projection), paid once per distinct subject set per
-  revision.
-- **Per edit ("analysis prepared"):** fold 2.2 s (`pd.solve` ~1 s, of which the canonical
-  finalize 0.58–0.74 s; `cone.direct` 0.33 s; row copies 0.19 s), L4 0.6 s, tree base 1.45 s
-  (typed edges 0.52 s, call-site resolutions 0.48 s, order frames 0.22 s). S adds ~4.5 s of
-  whole dependency re-resolution.
-- **Cold start and P:** model build ~12–14 s, fold ~15 s (the one-shot composition is 5.5–6.9 s;
-  the difference is mostly the eager raw emission for every primary subject, spec §6.10),
-  so ~34 s to the first heavy answer.
+- **Per heavy answer:** root witnesses (`digest.roots`), about half of an explain or prove and most
+  of a digest, recomputed by explain, prove and digest for the same root; explain's own render,
+  0.12–0.15 of an explain (the spec's figure for `explain.indexes` is above the cold run's for the
+  whole `job.0.explain`, so split them before acting);
+  prove's post-root work, 0.12–0.13 of a prove (`prove.literal_reach`, `prove.group_paths`,
+  `prove.reach_effects`); prove's det harvest and run, about a quarter of a prove, **paid once per
+  revision** (they are `Det`/`Run` artifacts), not per answer; per-view tree work, about a quarter
+  of an explain (evidence indexes and capability facts, and the larger pd projection), paid once
+  per distinct subject set per revision.
+- **Per edit ("analysis prepared"):** the fold (`pd.solve` about 0.45 of it, the canonical
+  finalize 0.26–0.34; `cone.direct` 0.15; row copies 0.09), L4 0.27 of the fold, tree base 0.66 of
+  the fold (typed edges 0.36 of the tree base, call-site resolutions 0.33, order frames 0.15). S
+  adds the whole dependency re-resolution, about 0.4 of its refresh.
+- **Cold start and P:** of the time to the first heavy answer, the model build is 0.35–0.41 and the
+  fold about 0.44 (the one-shot composition is x0.37–x0.46 of that fold;
+  the difference is mostly the eager raw emission for every primary subject, spec §6.10).
 
 ## 1. What the code says (answers to the open questions)
 
@@ -113,8 +116,8 @@ own `Tree(scope)` (its scope always contains the request's roots, `needs_of`,
 - `pd_solution` (`derive_pd_arena`, `:2780–2920`): does **not** qualify as a per-key section;
   its states index positions in the view's `capability_facts` and `typed_edges`, and its kept
   set is the subjects' closure. But most of its cost is view independent: `edge_ix` over every
-  typed edge (`:2828–2844`), `direct_fact_ix` over every fact (`:2846–2851`), and a scan of all
-  2.8 M states (`:2855`). Those move to the per-revision tree base.
+  typed edge (`:2828–2844`), `direct_fact_ix` over every fact (`:2846–2851`), and a scan of
+  all states (`:2855`). Those move to the per-revision tree base.
 
 So the first step for L4 is not the spec's cross-revision rule at all: it is hoisting
 view-independent work out of the per-view derivation into `TreeBase` (per revision). See L4a.
@@ -124,7 +127,7 @@ not the tree store. `ArtifactKey::Ordering` is filled by `dc::fill_ordering(mode
 (`revision.rs:573`) → `compute_ordering_facts` (`src/engine/l5/detector_context.rs:1196–1210`,
 `ordering_facts.rs:218`) → `compute_digest_effects_for_ordering_with` → **`compose_snapshot(resolved)`**
 (`digest.rs:4806–4809`), the whole composition with raw for every primary subject
-(`snapshot.rs:1569`; its doc records 46 GB / 60 s on cross-app CDO before the cone-memory fix).
+(`snapshot.rs:1569`; its doc records a very large peak on cross-app CDO before the cone-memory fix).
 `ORDERING_RELEVANT` is at `digest.rs:3966–3977` (the issue's `~3921–3932` has drifted). **But no
 served command ever fills it:** d47/d49/d51 are opt-in detectors (`src/engine/l5/detectors/
 mod.rs:1976–2040`, `opt_in_detectors`), prove and digest run `default_detectors()`
@@ -132,9 +135,9 @@ mod.rs:1976–2040`, `opt_in_detectors`), prove and digest run `default_detector
 and query run none. #367 is therefore an `alsem analyze` item, not a context-server latency
 item. Its saving also has a better shape than fact kinds: `ordering_kept_roots` (`digest.rs:4874`)
 drops roots without an IO/UI ingredient *after* the snapshot is built; on single-app CDO
-`roots_kept` is about a quarter of `ordering.roots_all`
-(`docs/measurements/2026-10-18-issue-160-step0.md:325`), so emitting raw only for kept roots
-removes ~75 % of the subjects before any kind filter.
+`roots_kept` is a small part of `ordering.roots_all`
+(`docs/measurements/2026-10-18-issue-160-step0.md`, "`ordering.*` on a d47 run"), so emitting raw only for kept roots
+removes most of the subjects before any kind filter.
 
 **Q5. Is W safe to build before L4?** Yes. W keys on the root (Q2) and depends on the Tree
 artifact only as a prerequisite and as the input of its fill. L4a changes how a view's tree is
@@ -147,8 +150,8 @@ Two more facts the plan relied on and that need correcting:
   (view, `BoundaryMode`). They hold borrows into the snapshot (`FingerprintIndexes<'a>`,
   `digest.rs:184–220`; `HopCache` keyed by edge address, `:1243`; `CarrierCache<'i>` of `&'i str`),
   so storing them beside an `Arc<CapabilitySnapshot>` needs an owned, index-based rewrite. The
-  measured cost they would save is **0.1 s per answer** (`digest.fingerprint_indexes`
-  93–101 ms). Not worth it; dropped.
+  measured cost they would save is **at most about 3 % of an answer**
+  (`digest.fingerprint_indexes`). Not worth it; dropped.
 - `digest_effects_each` **mutates** the entries after the root pass: prove's literal-reach pass
   sets `literal_unreachable`, `dead_group_resources`, `group_resource_paths` and prunes
   `via_paths` (`digest_cli.rs:1330–1375`), and `run_digest_query_full_from_entries` moves group
@@ -165,7 +168,7 @@ plus the spans named. No item may move a golden.
 ### W — a per-revision memo of root witnesses (new; not in the spec)
 
 **Problem.** Each of explain, prove and digest about the same routine rebuilds that root's
-`DigestEntryResult` (`digest.roots` 2.8–3.2 s on CDO, single-threaded for one root). An agent
+`DigestEntryResult` (`digest.roots`, single-threaded for one root). An agent
 that edits a routine and then asks all three pays it three times per edit.
 
 **Design.**
@@ -186,7 +189,7 @@ that edits a routine and then asks all three pays it three times per edit.
    options (`return_summaries` none, `ordering_witness_only` false) so a future caller with other
    options cannot alias the key.
 3. *Batch fill.* The store fills claimed keys one at a time (`store.rs:560–590`), and each fill
-   would rebuild the indexes (0.1 s) and lose the per-root parallelism of `digest_query_with`
+   would rebuild the indexes and lose the per-root parallelism of `digest_query_with`
    (`digest.rs:3524`). So the fill closure in `serve_plan` (`revision.rs:967–977`) captures a
    request-local `Mutex<BTreeMap<ArtifactKey, Arc<Option<DigestEntryResult>>>>`. The first
    `Witness` fill of a request computes `root_entries` for **every** root of the request's tree
@@ -233,14 +236,14 @@ that edits a routine and then asks all three pays it three times per edit.
   byte test).
 
 **Measurement and target.** Per answer: `digest.roots` + a new `witness.hit`/`witness.miss`
-counter in `status`. Expected on CDO for the second and third heavy answer on the same root:
-digest 3.4 s → ~0.4 s; prove 5.9 s → ~2.9 s (first prove in a revision still pays det+run
-1.5 s; a later one ~1.3 s); explain 6.1 s → ~3.1 s. Memory: measure the bytes of one entry
-(`IssueReminder` and a hub root); expect KB to a few MB per root.
+counter in `status`. Expected for the second and third heavy answer on the same root:
+digest to ~x0.12; prove to ~x0.49 (first prove in a revision still pays det+run;
+a later one ~x0.22); explain to ~x0.51. Memory: measure the bytes of one entry
+(an ordinary root and a hub root); expect KB to a few MB per root.
 
 **W2 (optional, measured first).** Explain's own post-root work: split `explain.indexes` from
-`explain.cards`/render on the resident (the cold run shows 0.74 s for all of it, the spec's
-note 0.9 s for the indexes alone). If `Indexes::new(model)` + `CrossRules::new(model)`
+`explain.cards`/render on the resident (the cold run shows less for all of it than the spec's
+note gives for the indexes alone). If `Indexes::new(model)` + `CrossRules::new(model)`
 (`explain.rs:703–707`) are ≥ 0.4 s, they are a function of the model alone and belong in a
 per-revision artifact; both borrow the model (`Indexes<'m>`, `explain.rs:471`;
 `CrossRules<'m>`, `cross_rules.rs:214`), so that needs an owned form (row indices and owned
@@ -250,11 +253,11 @@ strings) — a contained refactor, done only if the number justifies it.
 
 **Problem (corrected).** `det_cone_inputs_over` (`src/engine/l5/detector_context.rs:1353–1393`)
 computes `direct_facts_for_routine` for every routine of the model in a **serial** loop
-(`:1374`), every fold: `cone.direct` 0.33 s after every edit, and on cold start.
+(`:1374`), every fold: `cone.direct` is 0.15 of the fold after every edit, and runs on cold start.
 
 **Design.** Step 1: `par_iter` over the routines with an order-preserving collect (each call is
 pure over the row, its publisher events and its uncertainty reasons); the merge per id
-(`projection::merge_per_id`) is unchanged. Expect ~0.05 s on many cores. Step 2 only if step 1
+(`projection::merge_per_id`) is unchanged. Expect ~x0.15 of it on many cores. Step 2 only if step 1
 leaves > 0.1 s: memoize per routine across folds keyed by `(row digest, publisher-events
 digest)`; `pd_input_digests` (`capability_cone.rs:3825`) already hashes the rows per id, so the
 row half of the key exists. The plan's "function of one routine's row" was incomplete: the
@@ -267,8 +270,8 @@ parallel paths on CDO; goldens; discrimination: reverse the collected order → 
 
 ### L1 — per-producer merge instead of the global canonical re-sort
 
-**Problem (sharpened).** `pd.finalize` (`src/engine/l4/pd_solve.rs:394–523`) is 0.58–0.74 s of
-a B-edit fold. It sorts all producers, all edges and all ~2.8 M states, then runs one pass that
+**Problem (sharpened).** `pd.finalize` (`src/engine/l4/pd_solve.rs:394–523`) is 0.26–0.34 of
+a B-edit fold. It sorts all producers, all edges and all states, then runs one pass that
 remaps links, sorts and dedups each state's links, and rebuilds `by_routine` and the resolved
 entries (`:470–521`). Only the state sort is what a merge removes; the pass stays.
 
@@ -304,12 +307,12 @@ derivation into `TreeBase` (`snapshot.rs:1836`, `derive_tree_base` `:1900`):
 
 The view's output must stay byte-equal to today's (`compose_tree_over` is the oracle; keep the
 old path behind a test-only flag until the equality test on CDO passes, then delete it).
-Expected: the per-view 0.65 + 0.9 s falls to the subjects' own work (tens of ms for one root);
-the tree base grows by what moved in (measure `tree.base`; the per-edit cost may rise by
-~0.1–0.3 s, but it is paid once per revision instead of once per view).
+Expected: the per-view cost falls to the subjects' own work (a small part of it for one root);
+the tree base grows by what moved in (measure `tree.base`; the per-edit cost may rise
+a little, but it is paid once per revision instead of once per view).
 
 **L3 (with L4a; same construction sites).** Share the whole sections as `Arc`s inside a view's
-tree instead of cloning them (65 ms per view; a revision with one view holds them twice).
+tree instead of cloning them (paid per view; a revision with one view holds them twice).
 Remaining `Vec` fields of `CapabilitySnapshot` (`snapshot.rs:1176–1200`): `typed_edges`,
 `callsite_resolutions`, `analysis_gaps`, `event_declarations`, `root_classifications`,
 `routine_order_frames` (`identities` and `coverage` are `Arc` already). 27 struct-literal
@@ -318,7 +321,7 @@ with the census (`snapshot.*` buckets) before and after.
 
 **L4b (across revisions, per key; only if measured to matter).** The spec's §6.11 rule, applied
 to the per-row candidates of L4a and to the per-row halves of the tree base's whole sections
-(typed edges 0.52 s, call-site resolutions 0.48 s, order frames 0.22 s per edit): carry each
+(typed edges, call-site resolutions, order frames; shares in §0): carry each
 id's candidate rows keyed by its row digest, rebuild the id's rows when its file is in Δ_files,
 its row digest moved, or it is in Δ_pd_output (the "full row including anchors" rule). The
 whole sections' global sorts stay whole. Decide after L4a's numbers.
@@ -330,14 +333,14 @@ differs from cold.
 
 ### L2 — parallel fresh-producer solving (cold and P)
 
-**Problem.** Cold `pd.solve` 3.7–4.2 s (every producer fresh); P the same.
+**Problem.** Cold `pd.solve` is 0.25–0.29 of the cold fold (every producer fresh); P the same.
 
 **Design.** The BFS per producer is independent: the state key includes the producer
 (`pd_solve.rs:776`), links join states of one producer only, and `finalize` re-ranks everything
 afterwards. Shared pieces today are the name interner, the edge interner (`edge_ix`) and
 `arena.states` used as the queue (`:905–985`). Solve each fresh producer on its own worker into
 local `(states, raw_links, edges-by-address)` with local indices; concatenate; dedup edges by
-address; `finalize` as today. Expected on 22 cores: ~3 s → well under 1 s; also cuts the P
+address; `finalize` as today. Expected on 22 cores: well under a third of today's time; also cuts the P
 refresh.
 
 **Tests.** Equality of the finalized arena to the serial solve (CDO and fixtures); shuffle
@@ -347,7 +350,7 @@ independence; discrimination: drop the edge dedup → duplicate edges → `final
 ### S — the finer dependency re-resolution rule (stage 6's other half; new in this plan)
 
 **Problem.** An S edit (a signature or declaration change — the most common edit after a body
-edit when an agent adds a procedure) costs 10.4–11.2 s of refresh, of which **4.0–4.7 s** is
+edit when an agent adds a procedure) costs about x3.4 of a B edit's refresh, of which **about 0.4** is
 re-resolving every dependency body whole (spec §6.6; stage 4 as-built). The spec defers a
 finer, object-level rule to stage 6 behind "a tripwire test proving no read bypasses its
 recording facade". The plan omitted it; it is worth more than the pack.
@@ -367,7 +370,7 @@ and tripwire are what make it safe.
 model; no served command fills it; the issue's line references have drifted.
 
 **Design.** (1) Measure `context.ordering_facts` and its `ordering.compose_snapshot` span in
-`alsem analyze` with d47/d49/d51 enabled, cross-app on CDO, after the cone-memory fix (facts are
+`alsem analyze` with d47/d49/d51 enabled, cross-app on the pinned baseline, after the cone-memory fix (facts are
 ~10 bytes each now), with `ordering.roots_all`/`roots_kept`. (2) If it pays, the first lever is
 **subjects, not kinds**: compute the kept-root ingredient test from the direct facts and cone
 products (the same ops `effect_type_of` grades) before raw emission, and emit raw only for kept
@@ -385,11 +388,11 @@ kept root → a finding disappears. Or close #367 with the numbers.
 
 **Problem (corrected).** The pack persists declaration products and `RoutineMeta` per app; bodies
 are re-parsed and resolutions never persisted (pack spec §6, context spec §6.4). What it replaces
-is the dependency layer: `preflight.dep_layer` **0.93–0.99 s** of a 13.5–13.8 s cold model build
-(this review's runs; spec §1.2: 0.98–1.17 s), minus the pack load (the format gate measured
-~70–110 ms for Base Application's pack, `docs/2026-08-07-dep-pack-gate-measurement.md`). Parse
-(1.2–1.4 s) and dependency-body resolution (4.1–4.5 s) stay. **Ceiling ≈ 0.8–1.0 s per cold
-start or P change**, against a ~34 s cold start. On the resident, B/S/F never rebuild the tier.
+is the dependency layer: `preflight.dep_layer`, **0.07** of a cold model build
+(this review's runs), minus the pack load (measured by the format gate,
+`docs/2026-08-07-dep-pack-gate-measurement.md`). Parse
+(0.09–0.10) and dependency-body resolution (0.30–0.33) stay. **Ceiling ≈ 2–3 % of a cold
+start or P change.** On the resident, B/S/F never rebuild the tier.
 
 **Design (if the owner wants it).** Pack spec §14 steps 4–6: `EXTRACTION_FINGERPRINT` and its
 canary (§8), the seam in `build_dep_layer_cached` (`src/program/build.rs:118`) as a third route
@@ -404,18 +407,18 @@ stop if it is under ~0.5 s.
 
 ### L6 — candidate: lazy raw emission for primary subjects (cold start and P; owner's call)
 
-The resident's cold fold is 14.3–14.9 s where the one-shot composition for one root is
-5.5–6.9 s; the spec's census attributes the difference largely to the eager raw emission for
+The one-shot composition for one root takes x0.38–x0.47 of the resident's cold fold;
+the spec's census attributes the difference largely to the eager raw emission for
 every primary subject (§6.10 "Raw emission for primary subjects eagerly"; singleton walks
-6.7 s with raw scans 2.5 s and emission 2.4 s). Emitting a primary subject's raw on demand (as
-dependency subjects already are, `Raw(scope)`) would cut cold start and P by several seconds at
-the price of a per-subject emission on a root's first ask (ms for a primary routine). It changes
+0.46 of the fold, with raw scans 0.17 and emission 0.16). Emitting a primary subject's raw on
+demand (as dependency subjects already are, `Raw(scope)`) would clearly cut cold start and P at
+the price of a per-subject emission on a root's first ask (short for a primary routine). It changes
 a design decision and the T-order fill expectations, so it is listed for the owner, not
 scheduled. Measure the eager emission's share of the cold fold first (`cone.walk` and the raw
 spans on a cold refresh).
 
-*Done (branch `ctxsrv/l6-lazy-raw`): the share was 6.7–7.5 s; cold fold 11.3–13.1 s → 5.0–5.3 s,
-P 12.2–12.5 s → 5.2–5.5 s, the on-demand emission 13.6 ms per root. See the design's L6 as-built
+*Done (branch `ctxsrv/l6-lazy-raw`): the share was over half of the cold fold; cold fold to
+x0.42, P to x0.43, the on-demand emission a tiny part of an answer. See the design's L6 as-built
 note (§6.11).*
 
 ## 3. Order and dependencies
@@ -431,7 +434,7 @@ note (§6.11).*
 5. **S** — owner's call; measurement and the facade audit first.
 6. **I** — `alsem analyze` only; can run in parallel with anything above (it stays out of
    `src/engine/resident/`).
-7. **P** — owner's call; last, because its ceiling is ~1 s.
+7. **P** — owner's call; last, because its ceiling is small.
 8. **L6** — owner's call after the cold-fold measurement.
 
 Items 1–4 touch `src/engine/resident/` and `src/engine/l4`/`l5`; run W, then L5/L1, then
@@ -440,20 +443,20 @@ L4a/L3 one at a time; L2 may run beside L4a. Each item lands on master through
 
 ## 4. Targets after the plan (hypotheses, to be measured)
 
-| Measure | Now | After |
-|---|---:|---:|
-| 2nd/3rd heavy answer on the same root (same revision) | digest 3.4 s / prove 5.9 s / explain 6.1 s | ~0.4 s / ~1.3–2.9 s / ~3.1 s (W) |
-| first heavy answer on a new root (same revision) | ~6 s | ~4.5 s (L4a: per-view tree work from 1.55 s to ≈ 0.1 s) |
-| analysis prepared after a B edit | fold 2.2 s + L4 0.6 s + tree base 1.45 s | fold ~1.6–1.9 s (L5, L1) + 0.6 s + tree base ~1.5–1.7 s (L4a moves work in) |
-| S refresh | 10.4–11.2 s | ~6–7 s (S, if the finer rule lands) |
-| cold start to first heavy answer | ~34 s | minus ~3 s (L2), minus ~1 s (P), minus several s (L6) — measured |
+| Measure | After (now = 1) |
+|---|---:|
+| 2nd/3rd heavy answer on the same root (same revision) | digest ~0.12 / prove ~0.22–0.49 / explain ~0.51 (W) |
+| first heavy answer on a new root (same revision) | ~0.75 (L4a: per-view tree work almost gone) |
+| analysis prepared after a B edit | fold ~0.73–0.86 (L5, L1), L4 1, tree base ~1.03–1.17 (L4a moves work in) |
+| S refresh | ~0.56–0.65 (S, if the finer rule lands) |
+| cold start to first heavy answer | minus ~0.09 (L2), minus ~0.03 (P), minus a larger part (L6) — measured |
 
 ## 5. Measurement protocol additions
 
 `aldump --session-refresh <copy> --verify` (every step equal to cold) with `ALSEM_TRACE=1`,
 reading: `digest.roots`, `digest.fingerprint_indexes`, new `witness.hit`/`witness.miss` counters
 and `fill_counts()["witness"]`; `digest.coverage_graph` and `digest.unresolved_cones` per answer
-(unmeasured today; this review's binary shows them under 20 ms or absent); `explain.indexes`
+(unmeasured today; this review's binary shows them tiny or absent); `explain.indexes`
 against `explain.cards`; `pd.finalize.sort`/`pd.finalize.build`; `cone.direct`; `tree.*` per
 section before and after L4a; peak and resident RSS per step in both modes (default 8 GiB,
 `--low-mem` 6 GiB). Quote numbers only from release-fast on a quiet machine; never from the
@@ -479,22 +482,22 @@ section before and after L4a; peak and resident RSS per step in both modes (defa
 
 - **W:** removed the view and the revision generation from the key (Q1, Q2: the root's entry is
   view independent, pinned by two existing tests; the store is per revision). Removed the
-  proposal to memoize the indexes (they borrow the snapshot; they cost 0.1 s, measured here).
+  proposal to memoize the indexes (they borrow the snapshot; they cost little, measured here).
   Added the pure/impure split of `digest_effects_each`, the clone rule (prove mutates entries),
   `Option` values for roots with no entry, the batch fill (the store fills one key at a time),
   phase 3, the eviction/reclaim/budget wiring, and four discrimination proofs that can each be
-  seen to fail. Gave per-command targets instead of "~3 s".
+  seen to fail. Gave per-command targets instead of one for all.
 - **I:** corrected the problem statement: d47/d49/d51 are opt-in, no served command fills the
   ordering cell, the private snapshot is `compose_snapshot` of the whole model, the line
-  references drifted. Re-shaped the fix as a subject restriction first (75 % of roots are not
+  references drifted. Re-shaped the fix as a subject restriction first (most roots are not
   kept on CDO), kinds second; re-homed the item to `alsem analyze`.
-- **P:** stated the measured ceiling (~1 s of a ~34 s cold start) so the owner can decide
+- **P:** stated the measured ceiling (2–3 % of a cold start) so the owner can decide
   before any work; kept the spec's steps for the case it is wanted.
-- **Added S** (the finer dependency re-resolution rule, 4.0–4.7 s per S refresh): stage 6's
+- **Added S** (the finer dependency re-resolution rule, about 0.4 of an S refresh): stage 6's
   other half, omitted by the draft and worth more than P.
 - **L4:** answered Q3 from the derivers; split into L4a (hoist view-independent work into the
   tree base; no cross-revision rule needed) and L4b (the spec's per-key carry), because most of
-  the per-view 1.55 s is view-independent work redone per view (`compute_routine_order` for
+  the per-view time is view-independent work redone per view (`compute_routine_order` for
   every routine, `edge_ix`, `direct_fact_ix`, re-interning every direct row). Folded L3 into L4a.
 - **L5:** the loop is serial; parallelize before memoizing; the input set was incomplete.
 - **L1:** the finalize span is sort + build pass; measure the split first; explained why copied
@@ -503,9 +506,7 @@ section before and after L4a; peak and resident RSS per step in both modes (defa
 - **Added L6** as a candidate for the owner (the eager primary raw emission dominates the cold
   fold).
 - **Order:** W, L5/L1, L4a+L3, L2, then the owner's calls (S, P, L6) and I in parallel.
-- **Measurements added by this review:** cold one-shot on CDO, two rounds each of explain, prove,
-  digest (`/tmp/fable-measure/*.json`): `digest.fingerprint_indexes` 93–101 ms, `digest.roots`
-  2.80–2.98 s, `snapshot.derive` 2.48–2.58 s, `preflight.dep_layer` 0.93–0.99 s, model build
-  13.5–13.8 s, wall 26–28 s, peak 3.4 GB. The binary is the Oct 31 release-fast build (before
+- **Measurements added by this review:** cold one-shot on the pinned baseline, two rounds each of
+  explain, prove, digest (`/tmp/fable-measure/*.json`); the results are in §0 and §2 P. The binary is the Oct 31 release-fast build (before
   stage 5b), so these are one-shot numbers, used only for the per-answer proportions the resident
   shares.

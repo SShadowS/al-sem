@@ -16,7 +16,7 @@ in place rather than quietly dropped — see §7 (the `CompilationContext` ratio
 
 `alsem analyze` fully parses and lowers every dependency source file on every run. On DO
 that is thousands of files, most of them Base Application's, costing
-`preflight.parse_snapshot` 1,139.2 ms plus `preflight.dep_layer` 141.9 ms ≈ **1,280 ms**.
+`preflight.parse_snapshot` (89 %) plus `preflight.dep_layer` (11 %): **the headline cost** below.
 
 **Only declarations are ever consumed from dependencies.** Verified at three sites:
 
@@ -57,7 +57,7 @@ falsifying it, rather than as a surprise.
 the extracted declaration products, wired in as a third ingestion route.
 
 **Out:** persisting any classified edge (unsound, §4); packs for symbol-only apps (the ABI
-route is a slice of `dep_layer`'s 141.9 ms, not of the 1,139 ms parse — de-scoped in the
+route is a slice of `dep_layer`, not of the parse — de-scoped in the
 prior spec and still de-scoped); pack pruning (§10); the resident daemon (§11).
 
 ## §4 — The purity boundary
@@ -218,7 +218,7 @@ This deliberately excludes `src/engine/` **apart from `src/engine/deps/` above**
 mandatory check when adding any field to a packed type: locate where its type is DEFINED,
 and confirm that path is inside the closure. `SubtypeTag` sits two directories away from
 every other packed type and was missed exactly once by a directory-shaped reading.
-Over-invalidation costs one ~1,280 ms reparse per base version; a stale pack costs
+Over-invalidation costs one reparse per base version; a stale pack costs
 correctness.
 
 **Canary** — a golden test that runs `extract_nodes` + `RoutineMeta::from_decl` over a pinned
@@ -229,7 +229,7 @@ loudly and forces a fingerprint review. Both mechanisms ship; neither alone is s
 ## §9 — Storage discipline
 
 One file per key under `<os-cache>/alsem/dep-pack-v1/` — **a default, not a law.** §13's
-falsified-parallelism note explains why: with one app holding 84 % of the population, the
+falsified-parallelism note explains why: with one app holding most of the population, the
 per-app granularity this line fixes IS the critical path, and sharding that app across several
 independently-hashed files is the highest-leverage change available. Treat "one file per key"
 as the shape to start from and to depart from deliberately, not as a constraint.
@@ -257,7 +257,7 @@ app's source is never read.
 
 Three reasons this is a prerequisite rather than a nice-to-have:
 
-1. **Without it the saving is not realized.** `preflight.snapshot_build` is 458.8 ms on DO,
+1. **Without it the saving is not realized.** `preflight.snapshot_build` is x0.36 of the headline cost on DO,
    most of it loading dependency source texts a hit never parses.
 2. **It structurally enforces the declarations-only invariant.** "Only declarations are
    consumed" is true today and unenforced. On a hit the dependency's `ParsedFile`s simply do
@@ -345,7 +345,7 @@ shared-string-table design stays in reserve.
 **The evidence for this choice, stated honestly.** The review first argued the format is safe
 because `assemble_program_graph` already clones the whole population per run
 (`build.rs:179-180`) inside a measured span. That span attribution was wrong — the clone sits
-in `preflight.assemble_graph` (116.4 ms), not `preflight.dep_layer` (141.9 ms); the two are
+in `preflight.assemble_graph`, not in the slightly longer `preflight.dep_layer`; the two are
 disjoint (`full.rs:1119-1122` and `:1136-1139`). Corrected, the bound is tighter, but the
 analogy still does not hold: a decode additionally does file I/O, varint parsing, UTF-8
 validation on every string, enum discriminant decoding and the guid→`AppRef` re-intern, none
@@ -362,42 +362,42 @@ bench had to build its own `par_iter` over pack paths
 (`benches/dep_pack_roundtrip.rs:437-441`); the seam will have to do the same.
 
 > **FALSIFIED BY THE MEASUREMENT — do not build on this paragraph.** The gate showed
-> parallelism buys almost nothing here. Base Application is 84 % of the routines, in ONE
+> parallelism buys almost nothing here. Base Application is most of the routines, in ONE
 > serial decode unit and accounted for 89–99 % of every logged round's wall time; the ledger
 > concludes outright that "more cores will not help … the critical path is effectively serial"
-> (`docs/2026-08-07-dep-pack-gate-measurement.md:239-250`). The serial-decode ESTIMATE above
+> (`docs/2026-08-07-dep-pack-gate-measurement.md`, "Where the time goes"). The serial-decode ESTIMATE above
 > was right; the MECHANISM this spec leaned on was not. The verdict survives on margin —
 > ~12× against the same-corpus saving — not on the stated mechanism.
 >
 > **The real lever is intra-app SHARDING, and this spec structurally excluded it** by fixing
 > "one file per key" (§9) with key = app (§7), so the choice was framed as
 > postcard-versus-string-table when the load-bearing variable was artifact granularity. Split
-> the Base Application pack into N independently-hashed shards and the 68–111 ms critical path
-> falls toward the ~7–11 ms the other eight packs already demonstrate. Three measured facts say
+> the Base Application pack into N independently-hashed shards and the critical path
+> falls toward the x0.1 the other packs already demonstrate. Three measured facts say
 > this is cheap: a pack is already a `Vec<PackedFile>` (`src/program/pack/mod.rs:113`), so a
-> shard boundary is a file-subset boundary needing NO schema change; shape A's 7,416 per-file
-> frames cost 0.42 MB and decoded FASTER than shape B in all six logged runs, so finer framing
-> is free or better; and integrity is ~3 ms per round, so per-shard hashing is noise.
+> shard boundary is a file-subset boundary needing NO schema change; shape A's per-file
+> frames cost little space and decoded FASTER than shape B in all six logged runs, so finer framing
+> is free or better; and integrity is a few percent of a round, so per-shard hashing is noise.
 >
 > **This changes what belongs in reserve.** The string table attacks the parse, not the shape
 > of the serial unit — so it does not address the one risk the ledger names, that the number
 > scales one-for-one with Base Application growth. Sharding retires that risk; re-measuring
 > against a switch line does not. Hold sharding as the intended response, and record an
-> archived/zero-copy format (rkyv-shaped, load ≈ read + verify ≈ 10–16 ms) as the other
-> reserve: the string table attacks ~3 ms and the allocation count, an archived format attacks
-> the whole ~85 ms. It was a defensible economy not to ask that at 12× margin — the owned node
+> archived/zero-copy format (rkyv-shaped, load ≈ read + verify, x0.12–x0.19 of the decode) as the other
+> reserve: the string table attacks x0.04 of it and the allocation count, an archived format attacks
+> the whole decode. It was a defensible economy not to ask that at 12× margin — the owned node
 > types would need borrowing twins — but it should be on the table by name, not absent.
 
 **The gate therefore measures the hit-path shape, not a micro-benchmark:** per-app packs,
 parallel decode, guid re-intern included, from a cold OS file cache at least once. Under
 ~200 ms proceed; approaching ~600 ms switch to the string-table format and re-measure. Note
 the 600 ms line is a product-quality choice, not a soundness line — even a 300 ms load
-against 1,280 ms saved is a net win.
+against the headline cost saved is a net win.
 
 **Unclaimed upside:** on a hit the dependency `AlFile` arenas are never allocated, so
-`preflight.ctx_drop` (248.7 ms) shrinks too. The true saving exceeds the 1,280 ms headline.
+`preflight.ctx_drop` (x0.19 of the headline cost) shrinks too. The true saving exceeds the headline.
 
-**Honest ceiling:** `assemble_graph`'s 116.4 ms clone and re-sort survive untouched on every
+**Honest ceiling:** `assemble_graph`'s clone and re-sort (x0.09 of the headline cost) survive untouched on every
 run. Packs never make dependency cost proportional to workspace size.
 
 ## §14 — Build order
@@ -530,8 +530,8 @@ first analysis of any new base version) and every workspace file still pay it on
 
 **Measured and closed (TLS-67, 2026-11-15): no gain of 1% shown, not landed.** A throwaway probe on the CDO
 baseline's workspace files (`release-fast`, one thread, 3 rounds, load average ~21 from
-other work): `Parser::new` + `set_language` took ~0.15-0.2 µs
-a file, against about 1.2 ms for parse + lower, so 0.011-0.016% of it. A reused parser's run
+other work): `Parser::new` + `set_language` took 0.011-0.016%
+of a file's parse + lower. A reused parser's run
 was within the noise (about ±7%) of the fresh one. What warm internal buffers
 (the parse stack and subtree pools a fresh parser regrows) save was then measured directly: a
 thread-local parser in `al_syntax::parse` against a parser per file, 12 interleaved rounds per
@@ -539,8 +539,8 @@ run, load average 9-21. Wall-time median ratio 0.94 (another session's build ove
 that run), then 1.06 (rounds 0.85-1.57); thread CPU time median 0.987 (rounds 0.86-1.15, 7 of
 12 faster). In both wall-time runs the side calling `parse()` was ~6% slower whichever parser
 it used, so wall time was confounded by the code path and could not isolate reuse. The bar was 1%; no run reached it
-reliably, and the change was dropped. At ~0.2 µs a file, the
-dependency files add ~2 ms. The probe was deleted after the run.
+reliably, and the change was dropped. The
+dependency files add next to nothing. The probe was deleted after the run.
 
 **Checked and found clean while hunting** — recorded so the sweep is not repeated: the
 grammar pin is genuinely v3.2.0; the goldens table's "30 golden directories / 9 test targets"

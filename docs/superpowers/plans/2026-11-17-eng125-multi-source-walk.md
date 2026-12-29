@@ -189,7 +189,7 @@ Per chunk's traversal (bitset widths rounded to whole words):
 
 **This is an estimate, not a bound** (both reviews). Task 1 measures the peak records per level
 on CDO. Task 2 has a memory go/no-go: the whole up pass's added peak against cdo-speed's 1.10 of
-the one-shot's 3.5 GB, which leaves about 350 MiB.
+the one-shot's peak.
 
 ---
 
@@ -200,9 +200,9 @@ the one-shot's 3.5 GB, which leaves about 350 MiB.
 - [ ] **Step 2:** Leave out a round with sys > 30 s or host pressure above 15 %.
 - [ ] **Step 3:** From all clean rounds (1, 4 and the new ones), report the means and ranges of
   default − skip and noop − skip. **Stop and report** if default − skip is under 8 %.
-  - **Done 2026-11-17.** Rounds 5-7 were all clean (sys ≤ 27 s, host pressure avg10 ≤ 2.3 %).
+  - **Done 2026-11-17.** Rounds 5-7 were all clean (all under step 2's limits).
     default − skip was 17.8 %, 16.3 % and 16.4 %. Over the five clean rounds (1, 4, 5, 6, 7) the
-    mean is 63.8 s, 15.6 % of impact's CPU; the per-root pass is above the 8 % threshold.
+    mean is 15.6 % of impact's CPU; the per-root pass is above the 8 % threshold.
   - The visitor-only share (default − noop) stays noisy, from −2 % to 8.2 %. Raw:
     `/work/.al-sem/profiles/2026-11-17-eng125/e125-proto.log`.
 
@@ -293,7 +293,7 @@ the one-shot's 3.5 GB, which leaves about 350 MiB.
     - the per-root pass's CPU minus the estimated two-pass cost is under 5 % of impact's CPU. The
       estimate is 2 × this time and is labelled an estimate: pass 2 has slot work pass 1 lacks,
       and it is re-checked after Task 3; or
-    - the added peak exceeds about 350 MiB.
+    - the added peak exceeds what that 1.10 limit leaves.
 - [ ] **Step 6b:** A lib test with more than 64 roots (`tests/fixtures/test-universe`, every
   routine a root), run at chunk sizes 1, 64 and all. Every row is equal across the chunkings and
   to the oracle.

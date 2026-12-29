@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Resolve `Member` call sites (`Receiver.Method(...)`) by inferring the receiver's static type (a clean-room receiver-type lattice) and dispatching the method — emitting real evidenced routes — proven against L3 (the ORACLE) on Member sites. Opens with the overload discriminator that closes the 17 systematic Phase-2 divergences.
+**Goal:** Resolve `Member` call sites (`Receiver.Method(...)`) by inferring the receiver's static type (a clean-room receiver-type lattice) and dispatching the method — emitting real evidenced routes — proven against L3 (the ORACLE) on Member sites. Opens with the overload discriminator that closes the systematic Phase-2 divergences.
 
 **Architecture:** Builds on Phase 2's `src/program/resolve/` resolver. Adds an arity discriminant to `RoutineNodeId` (Task 0), a `ReceiverType` lattice + Phase-A inference (`receiver.rs`), a clean-room member-builtin catalog (`member_catalog.rs`), and Phase-B dispatch staged by receiver type (Framework → Object → Record), gated incrementally vs L3. Interface/Enum fan-out is DEFERRED to Phase 4.
 
@@ -12,14 +12,14 @@
 
 ## Key facts grounding this plan (from the Phase-3 L3 receiver-lattice map)
 
-- **Overload gap:** `RoutineNodeId{object, name_lc, enclosing_member_lc}` collapses AL overloads (same name, different arity) to one node. L3 disambiguates by PRIMARY arity (`m.parameters.len() == arg_count`, `call_resolver.rs:301-348`), SECONDARY arg-type (`disambiguate_by_arg_types`, `call_resolver.rs:267-296`). Adding `params_count: usize` to `RoutineNodeId` matches L3's primary key + closes the 17 Cat-D divergences (different-arity overloads in warehouse/email-template pages).
+- **Overload gap:** `RoutineNodeId{object, name_lc, enclosing_member_lc}` collapses AL overloads (same name, different arity) to one node. L3 disambiguates by PRIMARY arity (`m.parameters.len() == arg_count`, `call_resolver.rs:301-348`), SECONDARY arg-type (`disambiguate_by_arg_types`, `call_resolver.rs:267-296`). Adding `params_count: usize` to `RoutineNodeId` matches L3's primary key + closes the Cat-D divergences (different-arity overloads).
 - **L3 `ReceiverType` lattice** (`receiver_type.rs:62-110`): `Object{kind,name}` / `Interface{name}` / `Enum{name}` / `Record{table_object_id}` / `SelfObject` / `RecordRef` / `FieldRef` / `KeyRef` / `Framework{ReceiverBuiltinKind}` / `Primitive` / `Dynamic` / `Unknown{reason}`.
 - **Phase A** `infer_receiver_type` (`receiver_type.rs:165-426`): variable lookup (params→locals→object globals) → declared type text → `classify_receiver` (`member_builtins.rs:187-259`) maps type-text to a `ReceiverBuiltinKind`/Record/Object; singletons (CurrPage→`Framework{PageInstance}`, Session/NavApp/Database/etc.) hardcoded; `parse_object_type_ref` for `Codeunit X`/`Page X`/`Interface X`/`Enum X`. Fresh data: `RoutineDecl.params`/`locals` (each `ty: Option<String>`), `return_type`, `ObjectDecl.globals`.
 - **Phase B** `dispatch` (`receiver_type.rs:997-1068`): per-variant. PHASE-3 arms (single-dispatch): `Record` (catalog-first, then table+extensions via `resolve_by_name_and_arity_multi`), `Object{Codeunit/Page/Report/Query/XmlPort}` (`dispatch_object`→resolve_by_name_and_arity; Codeunit.Run→OnRun), `SelfObject` (own object), `RecordRef`/`FieldRef`/`KeyRef`/`Framework{*}` (catalog-only `dispatch_framework`), `Enum`/`Primitive`/`Dynamic` (non-resolution). PHASE-4 (DEFER): `Interface` fan-out.
 - **Member catalog:** `member_builtin_disposition(kind, method_lc) -> Option<Disposition{Builtin|FlowsType}>` (`member_builtins.rs:263-332`), 57 `ReceiverBuiltinKind`s. Authoritative source = `tools/gen-al-builtins/out/member_builtins.json` (97 type→methods entries). Clean-room: fresh catalog sources membership from that JSON, owns its disposition logic.
 - **L3 member-edge dispatch kinds** (`receiver_type.rs`): `dispatch_object`/`dispatch_record`(non-builtin) → `DispatchKind::Method`; `dispatch_framework`/`dispatch_record`(catalog) → `DispatchKind::Builtin`; `<CU>.Run` → `CodeunitRun`. **Gate in-scope** = fresh `CalleeShape::Member` sites vs L3 edges from a `PCallee::Member` origin with `dispatch_kind ∈ {method, builtin, codeunit-run}`.
 - **NOT Member-scope:** record-op calls (SetRange/FindSet/etc. on records) are `CalleeShape::RecordOp` → implicit-trigger (Phase 1/2). Member-scope Record calls = `Rec.UserDefinedProcedure()` (table procedures), not record-op builtins.
-- **The `missing_site`** (Phase-2 deferred Member sites) breakdown estimate, largest first: Record table-procedures (about half, the mass); Codeunit-var member calls; framework; CurrPage compound (a few percent).
+- **The `missing_site`** (Phase-2 deferred Member sites) breakdown estimate, largest first: Record table-procedures (the mass); Codeunit-var member calls; framework; CurrPage compound (few).
 
 ## Global Constraints
 
@@ -49,7 +49,7 @@
 
 **Files:**
 - Modify: `src/program/node.rs`, `src/program/node_extract.rs`, `src/program/resolve/{stub.rs, body_map.rs, resolver.rs, index.rs}`
-- Test: `src/program/resolve/resolver.rs` + the Phase-2 gate (the 17 divergences shrink)
+- Test: `src/program/resolve/resolver.rs` + the Phase-2 gate (the divergences shrink)
 
 **Interfaces:**
 - Produces: `RoutineNodeId { object, name_lc, enclosing_member_lc, params_count: usize }`. Every constructor gains the field.
@@ -67,7 +67,7 @@ fn overloads_distinct_by_arity_and_resolved_by_arity() {
 
 - [ ] **Step 2: Run to verify it fails** — `cargo test -p al-call-hierarchy program::resolve::resolver::tests::overloads_distinct_by_arity_and_resolved_by_arity`. Currently both overloads collapse to one `RoutineNodeId`.
 - [ ] **Step 3: Implement** — add `pub params_count: usize` to `RoutineNodeId` (`node.rs:91-96`, keep all derives). Populate from `r.params.len()` at: `node_extract.rs:73-80`, `stub.rs:57-64`, `body_map.rs:57-68`. Build `--tests` to find every other construction site (the compiler lists them: `resolver.rs`/`index.rs`/`edge.rs` test helpers → `params_count: 0` for synthetics, or the right arity where the test cares). In `resolve_in_object` (`resolver.rs:140-199`): now that overloads are distinct `RoutineNodeId`s in `index.routines_in_object`, find the candidate whose `params_count == arity` (deterministic, lowest NodeId on tie). Remove the `candidates.len() > 1` first-candidate fallback's reliance on collapsed ids; if NO arity matches → Unknown (the Phase-2 Task-4 behavior). If MULTIPLE same-arity (overloads differing only by type) → first deterministically + a TODO noting `disambiguate_by_arg_types`-equivalent is deferred.
-- [ ] **Step 4: Run to verify it passes** + run the Phase-2 gate WITH CDO (`CDO_WS=... cargo test -p al-call-hierarchy --test program_resolve_harness phase2 -- --nocapture`): confirm `regression_unexplained == 0` STILL holds and `divergence` DROPS (the 17 Cat-D should mostly resolve). Print the new divergence count; if some Cat-D remain (same-arity overloads), note them.
+- [ ] **Step 4: Run to verify it passes** + run the Phase-2 gate WITH CDO (`CDO_WS=... cargo test -p al-call-hierarchy --test program_resolve_harness phase2 -- --nocapture`): confirm `regression_unexplained == 0` STILL holds and `divergence` DROPS (the Cat-D ones should mostly resolve). Print the new divergence count; if some Cat-D remain (same-arity overloads), note them.
 - [ ] **Step 5: Format, lint, full gate, commit**
 
 ```bash

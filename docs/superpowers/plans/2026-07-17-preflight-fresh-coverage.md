@@ -742,8 +742,8 @@ target/release-fast/alsem.exe analyze "<a second private workspace>" --format js
 cat do-stderr.txt
 ```
 
-Expected: NO `analysis coverage degraded` line (DO fresh-resolves unknown=0, its
-deps carry embedded source), exit 0/1 per findings; `totalFindings` in the JSON
+Expected: NO `analysis coverage degraded` line (a clean fresh resolve, with
+embedded source in the deps, prints none), exit 0/1 per findings; `totalFindings` in the JSON
 unchanged vs the recorded baseline (`jq .payload.summary.totalFindings NUL_out.json`).
 Any warning present → STOP, root-cause (opaque closure or recovered files on DO?),
 do not ship.
@@ -751,7 +751,7 @@ do not ship.
 - [ ] **Step 3: North-star guard**
 
 Run: `target/release-fast/aldump.exe --program-call-graph-stats "<a second private workspace>" | sha256sum`
-Expected: `0a3b85bc832ff0a3e77acee118d203edbf62827dc37617c8d9315fe52d5cb7d0`
+Expected: the recorded hash
 (build aldump with the same profile first: `cargo build --profile release-fast --bin aldump`).
 This change is read-only over resolution — any hash drift = STOP.
 
@@ -771,7 +771,7 @@ This change is read-only over resolution — any hash drift = STOP.
   snapshot's closure-scoped symbol-only deps. Wording: "unresolved callsite(s)"
   → "unknown resolution edge(s)"; clean message "dependency coverage complete"
   → "resolution coverage verified". Costs one fresh resolve per analyze
-  (~+3.8 s on the largest real workspace, sequenced so both engines' models are
+  (sequenced so both engines' models are
   never resident together).
 ```
 

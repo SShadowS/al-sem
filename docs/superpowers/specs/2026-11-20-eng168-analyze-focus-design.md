@@ -5,8 +5,8 @@ Owner request 2026-11-20.
 
 ## 1. The problem
 
-An agent used `alsem analyze` on DO to investigate behaviour (what a change does to data,
-transactions and events). It got many findings, 29 % of them in the relevant files. Most were
+An agent used `alsem analyze` on a private workspace to investigate behaviour (what a change does to data,
+transactions and events). It got many findings, only some of them in the relevant files. Most were
 performance findings: database calls in loops, missing `SetLoadFields`. They answer "is this
 fast?", not "what does this do?". The agent had to sort the noise from the signal by hand.
 
@@ -188,7 +188,7 @@ three golden families); hand-stated rows plus an existing workspace:
 - **Formats:** the tally in json and sarif; the line in terminal, `--group-by`, pr-summary and
   html, including when focus hides every finding; the no-model case.
 - **Preset:** `--preset transaction-integrity --focus behaviour` hides d48 and counts it.
-- **Measured on DO** (the owner's case, `--scope primary`): findings shown and hidden per
+- **Measured on that workspace** (the owner's case, `--scope primary`): findings shown and hidden per
   concern, against the unfocused run; the shown findings' fingerprints equal.
 
 CHANGELOG entry.

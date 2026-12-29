@@ -2,17 +2,12 @@
 
 Every pair of caller and target on which the two graphs disagreed (object runs left out) was opened
 at its source line. This page keeps what was learned: the shapes, their causes in our code and the
-rules for the comparison. The AL lines are examples with the shape of the real ones.
+rules for the comparison.
 
 ## Verdicts
 
-| Verdict | Share of the pairs |
-|---|---:|
-| PROGRAM BUG | 15 % |
-| COMPILER LIMIT | 47 % |
-| MAPPING (the two graphs name the same fact differently) | 38 % |
-
-No pair was left unverified.
+Each pair got one of three verdicts: PROGRAM BUG, COMPILER LIMIT, or MAPPING (the two graphs
+name the same fact differently).
 
 | Shape | Verdict | Class | Side |
 |---|---|---|---|
@@ -36,13 +31,8 @@ No pair was left unverified.
 ### S1 — parens-less zero-argument call used inside an expression (Call, compiler-only)
 
 AL allows a zero-argument call without `()`. When such a call sits inside an expression
-(an argument, an `if` condition, `not X.M`, `exit(M)`), the program makes no call site:
-
-```al
-Dimensions.Add('Area', Facade.GetSetup);   // an argument
-if Setup.IsEnabled then                     // a condition
-exit(WasSent);                              // a bare name, no receiver
-```
+(an argument, an `if` condition, `not X.M`, `exit(M)`), the program makes no call site. This holds
+for a call on a receiver and for a bare procedure name without one.
 
 Cause in our code: `collect_calls_v2` emits a site only for `ExprKind::Call`. Its
 `ExprKind::Member` arm only recurses into the receiver (`src/program/resolve/extract.rs:699-702`),
@@ -53,16 +43,13 @@ call only when `M` resolves to a procedure and not a field/property of `X`'s typ
 
 ### S3 — call inside a ternary expression (Call, compiler-only)
 
-```al
-Kind := Feature.IsOn() ? Kind::New : Kind::Old;          // a call in the condition
-Dispatcher := UseNew ? Factory.CreateNew() : Factory.CreateOld();   // calls in the arms
-```
+A call in the condition of a ternary, or in one of its two arms, gets no call site.
 
 Cause: the lowerer turns a ternary into `ExprKind::Unknown`. It lowers the children into the
 arena but does not link them (`crates/al-syntax/src/lower/mod.rs:1975-1982`, comment names
 "ternary"), and `collect_calls_v2` does not descend into `Unknown`. The same comment lists
 `in`/`is`/`as` expressions and list literals as unlinked containers, so calls inside those are
-lost the same way (no instance in this diff). The fix is an IR `Ternary {cond, then, else}`
+lost the same way. The fix is an IR `Ternary {cond, then, else}`
 variant (or linking the children of `Unknown`).
 
 ### S8 — `DeleteAll(true)` does not fire OnDelete in the program (Trigger, compiler-only)
@@ -76,8 +63,6 @@ because the compiler also misses implicit-Rec ops (see S11).
 ### S10 — `Insert()` / `Modify()` without RunTrigger treated as firing the trigger (Trigger, program-only)
 
 AL's RunTrigger parameter defaults to **false**. `Modify();` and `INSERT;` do not run OnModify/OnInsert.
-Most of the pairs were small setter procedures of one table that end in a bare `Modify();`; the rest
-were page procedures that insert into their (temporary) source table.
 
 Cause: `TriggerSiteRule::of` (`src/program/resolve/applicability.rs:172-178`) reads a literal
 only for `modify`/`delete`, and maps "no argument" to `None` = may fire; `Insert`'s slot is never
@@ -85,8 +70,8 @@ read, so even `Insert(false)` fires. Correct rule: no argument ⇒ `false`; read
 `insert`/`modify`/`delete`/`deleteall` and slot 2 for `modifyall`; a non-literal ⇒ may fire.
 Note: the same bug also produces **hidden agreements** — for qualified `X.Insert()`,
 `X.Insert(false)`, `X.Modify()`, `X.Delete()` the compiler over-approximates too (S9), so both
-graphs carry the same wrong edge and the diff cannot see it. There are several times as many of
-those as there are S10 pairs; the program fix turns them into new compiler-only pairs that are S9.
+graphs carry the same wrong edge and the diff cannot see it. The program fix
+turns such pairs into new compiler-only pairs that are S9.
 
 ---
 
@@ -102,8 +87,8 @@ Program is right (the real edge is publisher → subscriber, class Event, which 
 
 ### S9 — trigger edge emitted although RunTrigger is absent or false (Trigger, compiler-only)
 
-The compiler's `Trigger` edges are `OverApprox` and ignore the RunTrigger argument. The shapes seen,
-none of which runs the trigger: `DeleteAll()` with no argument (most of them), `Modify(false)`, and
+The compiler's `Trigger` edges are `OverApprox` and ignore the RunTrigger argument. The shapes,
+none of which runs the trigger: `DeleteAll()` with no argument, `Modify(false)`, and
 `ModifyAll(Field, Value)` with no third argument.
 
 Program is right in all of them (it reads the literal `false`; it has no `deleteall`/`modifyall` rule,
@@ -111,24 +96,22 @@ which happens to be right for the no-`true` form).
 
 ### S11 — unqualified (implicit `Rec`) `Insert(true)` / `Delete(true)` has no trigger edge (Trigger, program-only)
 
-Across all workspace callers the compiler's `Trigger` edges come only from qualified receivers
-(`X.Insert…`); there are zero from an unqualified call. The program is right. The callers were
-pages acting on their source table and table procedures acting on their own record.
+The compiler's `Trigger` edges come only from qualified receivers (`X.Insert…`), never from an
+unqualified call. The program is right.
 
 ### S12 — `Validate(Field, …)` does not produce an OnValidate edge (Trigger, program-only)
 
-The compiler graph has **zero** `Trigger` edges into any `OnValidate` (it only records
+The compiler graph gives no `Trigger` edge into an `OnValidate` (it only records
 `BuiltIn Table # Validate`). The program's rule is field-precise (`TriggerSiteRule::admits`,
 `applicability.rs:199-206`), and spot checks confirm the validated field has an OnValidate, for
 example table 133 "File Extension" (BaseApp `IncomingDocumentAttachment.Table.al:57`),
 table 700 "Record ID" (`ErrorMessage.Table.al:24`) and table 472 "Object ID to Run"
-(`JobQueueEntry.Table.al:102`), and fields of the workspace's own tables.
+(`JobQueueEntry.Table.al:102`).
 
 ### S13 — built-in page trigger event `OnOpenPageEvent` (Event, program-only)
 
-A subscriber such as `[EventSubscriber(ObjectType::Page, Page::"My List", OnOpenPageEvent, …)]`.
-The compiler graph has no publisher node for platform trigger events and no `Event` edge into these
-subscribers (only the subscriber's own self-reference). Program is right.
+The shape is a subscriber to the built-in `OnOpenPageEvent` of a page. The compiler graph has no
+publisher node for platform trigger events and no `Event` edge into these subscribers (only the subscriber's own self-reference). Program is right.
 
 ---
 
@@ -144,18 +127,17 @@ dispatch-table facts, not calls. The program models the same thing as call-site 
 
 Program emits caller → `OnOpenPage` / `OnRun` / `OnPreReport` of the variable's object; the compiler
 records only `BuiltIn Page # RunModal` / `BuiltIn <codeunit> # Run`. These are object runs, which the
-brief excludes, but the comparison only classes static `Page.Run(Page::X)` as `Run`. The variables were
-pages, codeunits and reports, the target sometimes a Base App object.
+brief excludes, but the comparison only classes static `Page.Run(Page::X)` as `Run`.
 
 ### S7 — call inside an inactive `#if` arm (Call, program-only)
 
-A call inside `#if <symbol>`, where `app.json` defines no `preprocessorSymbols`, so the compiler
-builds the `#else` arm. The program union-reads all arms by design. Both are right for their own
+A call inside `#if <symbol>`, where an app's `preprocessorSymbols` do not define the symbol, so the
+compiler builds the `#else` arm. The program union-reads all arms by design. Both are right for their own
 policy.
 
 ---
 
-## PROGRAM BUG causes, ranked by pairs
+## PROGRAM BUG causes
 
 1. **Missing RunTrigger argument is read as "may fire"; `Insert`'s slot is never read** (S10).
    AL construct: `Rec.Modify()`, `Modify;`, `Insert()`, `INSERT;` (RunTrigger defaults to false).
@@ -178,9 +160,9 @@ policy.
    `.Run`/`.RunModal`/`.RunRequestPage` call on a Page/Codeunit/Report/XmlPort **variable**, not only from
    static `Page.Run(Page::X)`. (S6)
 3. Drop program call sites that lie inside an `#if` arm that is inactive for the app's
-   `preprocessorSymbols` (here: none defined). (S7)
+   `preprocessorSymbols`. (S7)
 4. Key targets by object **type + number**, not number alone: a codeunit and a table extension can
-   share a number. No false match was found in this run, but the key can collide.
+   share a number, so a key by number alone can collide.
 
 ## COMPILER LIMIT rules (filter or annotate compiler edges)
 

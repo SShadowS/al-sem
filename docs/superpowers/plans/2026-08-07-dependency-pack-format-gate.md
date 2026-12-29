@@ -26,7 +26,7 @@
 
 **Deliberately NOT in this plan:**
 
-- **Spec step 1 (light snapshot)** is independently valuable and independently shippable — it cuts `preflight.snapshot_build` (458.8 ms on DO) for the already-shipped verdict cache regardless of whether packs ever exist. It also carries an unresolved design question found while writing this plan (see below). It gets its own plan and can proceed in parallel; nothing here depends on it.
+- **Spec step 1 (light snapshot)** is independently valuable and independently shippable — it cuts `preflight.snapshot_build` for the already-shipped verdict cache regardless of whether packs ever exist. It also carries an unresolved design question found while writing this plan (see below). It gets its own plan and can proceed in parallel; nothing here depends on it.
 - **Spec steps 4, 5, 6** (fingerprint, pack seam, equivalence gate) are contingent on Task 6's outcome and on a format choice that does not exist until Task 6 runs. Writing them now would be writing against a format the gate may reject.
 
 **The open question for the light-snapshot plan, recorded here so it is not lost:** `EmbeddedAppProvider::try_provide` returns `Ok(None)` when the extracted file list is empty, and that is how a symbol-only app is distinguished from a source-bearing one (`src/snapshot/provider.rs:87-100`). A light path that skips source materialization therefore cannot tell the two apart without opening the `.app`. Resolving this likely means a cheap archive-directory probe that answers "does this `.app` contain source entries?" without reading their text. Do not assume `app_content_hash` answers it — it does not.
@@ -701,7 +701,7 @@ A self-contained module that turns one dependency app's extraction output into b
 Three rejected options and why, so they are not re-proposed:
 
 - **`Origin.kind_text: RawKind` directly** — unsafe. `kind_str()` returns tree-sitter's raw string for ANY node, named or anonymous (`raw/node.rs:30-32`), while `RawKind::from_raw` covers only the 388 named kinds plus `ERROR` and **panics** on anything else (`raw_kind.rs:801-805`; `NAMED_KIND_COUNT` pinned at 388 in `raw/mod.rs:32`). Nothing type-level guarantees `origin_of` is only called on named nodes.
-- **`kind_text: String`** — ~253k extra allocations per load (126,640 routines × 2 `Origin`s), paid on every warm run forever, to encode a value from a closed 389-member set. That is the precise cost the gate exists to price.
+- **`kind_text: String`** — two extra allocations per dependency routine on each load (one per `Origin`), paid on every warm run forever, to encode a value from a closed 389-member set. That is the precise cost the gate exists to price.
 - **Omit `kind_text` from the pack** — `ir/mod.rs:38` documents a live consumer: it is "fed verbatim to anchor `syntax_kind` (parity)", and `syntax_kind: String` is real (`src/engine/deps/dep_artifact_l4.rs:944`). Making `RoutineMeta` lossy on an unaudited field trades a small known cost for an unbounded correctness audit.
 
 **Do this instead:** leave `Origin` unchanged in the IR (its `&'static str` is load-bearing for the parity contract). Add a wire codec that encodes `kind_text` through a new **fallible** `RawKind::try_from_raw`, and decodes via `RawKind::as_str()` (`raw_kind.rs:809`) — which returns `&'static str`, so `Deserialize` is satisfied with **zero allocations** and the wire carries a varint. An encode-side `None` means the app is simply not packed (`PackError::Codec`), which is cold-path and fail-closed, mirroring spec §9. Never panic, and never fail on the read path.
@@ -721,7 +721,7 @@ Three rejected options and why, so they are not re-proposed:
 **`RoutineMeta` IS in `PackedFile`.** An earlier revision of this plan deferred it to spec step 5 and told Task 6 to *estimate* its cost. That was wrong twice over:
 
 - **It is not derivable on a hit.** `RoutineMeta::from_decl` consumes a `RoutineDecl` (`decl_surface.rs:43`), and `DeclSurface::build`/`build_split` obtain those by iterating `ParsedUnit`s (`decl_surface.rs:78-98`, `:115-146`) — which do not exist on a pack hit. Spec §4 says verbatim: "Packs persist nodes **and `RoutineMeta`**." Nothing in `RoutineNode` can reconstruct `virtual_path`, the two `Origin`s, or per-param `ty`/`by_ref`.
-- **It is the exact cost class the gate exists to price.** Per routine it adds 1–3 heap `String`s, a `Vec<ParamMeta>` each with an `Option<String>`, and two `Origin`s. At 126,640 routines that is on the order of 400–600k extra allocations plus UTF-8 validation on every string — precisely what spec §13 identifies as separating decode cost from the clone analogy it rejected.
+- **It is the exact cost class the gate exists to price.** Per routine it adds 1–3 heap `String`s, a `Vec<ParamMeta>` each with an `Option<String>`, and two `Origin`s. Over all dependency routines that is several extra allocations each, plus UTF-8 validation on every string — precisely what spec §13 identifies as separating decode cost from the clone analogy it rejected.
 
 A gate that omits it is not a gate. It would be a lower bound requiring a re-run after the seam lands, and this plan's Goal states the question is "answered by measurement rather than prediction" — an estimate to complete the number contradicts that directly.
 
@@ -1096,7 +1096,7 @@ The decision point. Everything downstream in the spec is contingent on this.
 
 **Gate shape, from spec §13.** Measure the *hit-path shape*, not a micro-benchmark: per-app packs, decoded in parallel on the same pool `parse_snapshot` uses, guid re-intern included, from a cold OS file cache at least once. A serial in-memory `to_vec`/`from_bytes` round trip will sail under 200 ms and tell you nothing about what step 5 builds.
 
-**Thresholds:** under ~200 ms → proceed with postcard. Approaching ~600 ms → switch format and re-measure. The 600 ms line is a product-quality choice, not a soundness line: even a 300 ms load against ~1,280 ms saved is a net win.
+**Thresholds:** under ~200 ms → proceed with postcard. Approaching ~600 ms → switch format and re-measure. The 600 ms line is a product-quality choice, not a soundness line: even a 300 ms load against the parse time saved is a net win.
 
 - [ ] **Step 1: Register the bench**
 
@@ -1322,7 +1322,7 @@ Do not round in the favourable direction and do not report a single round.
 - [ ] **Step 5: Take the decision**
 
 - **Under ~200 ms:** verdict PROCEED. The next plan implements spec steps 4, 5, 6 against this format.
-- **Between 200 and 600 ms:** verdict PROCEED WITH NOTE. Record the reasoning; a 300 ms load against ~1,280 ms saved is still a net win.
+- **Between 200 and 600 ms:** verdict PROCEED WITH NOTE. Record the reasoning; a 300 ms load against the parse time saved is still a net win.
 - **Approaching ~600 ms:** verdict SWITCH. The next plan implements the shared string table format described in spec §13 and re-runs this gate before anything else.
 
 **Take the verdict from the measured number only.** An earlier revision of this step said "unless `RoutineMeta`'s estimated addition pushes it past 600" — an estimate, in a plan whose Goal is to answer this by measurement rather than prediction. `RoutineMeta` is now IN the pack (Task 5), so the measured number is the whole payload and there is nothing left to estimate. If you find yourself wanting to adjust the measured figure by a guess, the gate has been built wrong — stop and say so.

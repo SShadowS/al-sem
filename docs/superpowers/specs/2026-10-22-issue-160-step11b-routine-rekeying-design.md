@@ -32,9 +32,9 @@ Words (the same as 10+11a, plus these):
   (`program_calls.rs:999, :1638, :2155, :2259`; `workspace.rs:1349-1355`).
 - **Twin rows** = two rows of ONE node (an `#if`-split routine). They can share a string id
   (`GetPurchaseHeaderPageID`, `GetSalesHeaderPageID`: a collision group) or have different ids
-  (`GetAccessToken` and `P2`, two split procedures of a dependency codeunit: not a group).
+  (seen in a dependency: not a group).
 - **Alias** = J2 answering node B with a row of a different node A, because the two nodes'
-  declarations share an anchor. CDO has one: `AcquireTokenFromCache`.
+  declarations share an anchor. Seen in a dependency.
 - **Merge point** = a place where two rows of one string id meet in a store keyed by a string
   (§3.2: 22 from P6, plus what the round-1 trace found).
 - **Projection** = the step that turns per-row producer outputs into the per-id values the
@@ -67,7 +67,7 @@ Words (the same as 10+11a, plus these):
    CDO subscriber row has a node, and so does every fixture row). D7 keeps the branch as a
    fail-closed guard and keeps A8 discriminating by setting `None` by hand (§5.5).
 5. Also: the epic row's "byte-identical" survives everywhere except those results (11B-1
-   narrows to that). Q1 (fan-out) has its count: 10 routes (P10). The coverage order exists
+   narrows to that). Q1 (fan-out) has its count (P10). The coverage order exists
    (P8). One fixture, `lsp-diff-deps`, has a J5 gap, and correcting it moves nothing (P2, P4c).
 
 ### 0.1 What spec panel round 1 changed (R1-01 to R1-22; conductor decisions)
@@ -125,8 +125,8 @@ Words (the same as 10+11a, plus these):
 
 | Item (epic row 11b + the 11b discoveries) | Verdict | Evidence (ledger row) |
 |---|---|---|
-| Discovery: `j2_alias_nodes` = 0 and `j5_compat_rows` = 0 on CDO | **feasible**, measured on a prototype | under the stage-C prototype the CDO line reads `j2_alias_nodes=0 j5_compat_rows=0` (P4c) |
-| Discovery: the 5 `caller_mismatch` sites leave R-RESIDUAL | **feasible**, measured | anchor and node checks disagree on exactly those 5 and nowhere else (P4); under C the losses are `shape_mismatch 18, adapter_l3_fallback_sites 18` (P4c, P14) |
+| Discovery: no `j2_alias_nodes` and no `j5_compat_rows` left on CDO | **feasible**, measured on a prototype | under the stage-C prototype the census shows neither kind left (P4c) |
+| Discovery: the `caller_mismatch` sites leave R-RESIDUAL | **feasible**, measured | anchor and node checks disagree on exactly those and nowhere else (P4); under C only `shape_mismatch` and `adapter_l3_fallback_sites` losses are left (P4c, P14) |
 | Discovery: A8 restated, break 8 still fails | **feasible** with a hand-stated `None` (§5.5) | P13: no natural unmapped row exists after C |
 | String ids a projection | **feasible, scoped** (11B-3): producers give per-row outputs, a projection makes the per-id inputs, readers keep their string keys | 208 `edges_by_from` lines in 40 files (P9) are not touched |
 | `ExecRelation` carrier split (M1, M2) | **feasible** | `exec_relation.rs:17-29` reserves it; `.typed_edges` field reads outside the assembly: 56 lines, 10 files (P9) |
@@ -170,7 +170,7 @@ known to be wrong (10+11a §4.7-§4.9).
   `{id}/op{n}` keep their bytes. A collided id stays collided as a string.
 - **No change to resolution.** The program graph, `RoutineNodeId` and the histogram stay as
   they are (SHA equal at every stage, both universes).
-- **The XmlPort table-element discovery is not fixed here.** It covers the 18 `shape_mismatch`
+- **The XmlPort table-element discovery is not fixed here.** It covers the `shape_mismatch`
   sites and has its own issue (F3).
 - **`Role` stays in step 8.** `dep_routine_ids` (69 sites) keeps its string key. Assembly
   asserts that the rows of every collision group have one role (all primary or all of one
@@ -254,7 +254,7 @@ decisions on the round-1 spec gaps:
   snapshot's `callsiteIndex` is class K (each row's copy, sorted by full value) and carries
   no row, so its class P readers (`unresolved_cone.rs`, `digest.rs`, `ordering_engine.rs`)
   pick a collided site's copy by value, not by its LAST owning row. Not changed.
-- Neither limit has a CDO witness: CDO's 2 collision groups have equal facts at every point
+- Neither limit has a CDO witness: CDO's collision groups have equal facts at every point
   (the census and the identity runs). Discoveries are filed for both (carry the owning row or
   anchor in the evidence; per-arm order comparison).
 
@@ -267,26 +267,25 @@ maps. `d1.rs:1993` and `r3a4_projection.rs:71-74` hold identical values (harmles
 
 | Model | rows | ids | groups | aliases | J5 gaps | `caller_mismatch` |
 |---|--:|--:|--:|--:|--:|--:|
-| CDO cross-app | — | two fewer than rows | 2 (one node each; dependency source; Base App `PageManagement`) | 1 | 0 | 5 |
-| CDO single-app | — | as many as rows | 0 | 0 | 0 | 0 |
+| baseline, cross-app | — | — | some (one node each; Base App `PageManagement`) | some | — | some |
+| baseline, single-app | — | — | — | — | — | — |
 | fixtures, 246 dirs × 2 universes | — | — | 1 (`ws-cross-object-chain` cross-app: two symbol-only `OnRun` rows) | 0 | 1 (`lsp-diff-deps` cross-app) | 0 |
 
-The two CDO groups are `GetSalesHeaderPageID` (twin rows at one anchor, 5 and 4 call sites) and
+The baseline's groups, both in Microsoft's source, are `GetSalesHeaderPageID` (twin rows at one anchor, 5 and 4 call sites) and
 `GetPurchaseHeaderPageID` (arms at source lines 325 and 354; the first is `#if not CLEAN26` and
 calls `OnAfterGetPurchaseHeaderPageID`, the `#else` arm does not). Every collided row has 0
-direct facts. The CDO rows are `complete`; the corpus rows are `unknown` / `opaque-dependency`
+direct facts. The baseline's rows are `complete`; the corpus rows are `unknown` / `opaque-dependency`
 (P12).
 
 ### 3.4 R-MOVES: what stage C moves (measured, P3-P5, P4c)
 
 | Correction | Identity | Output move |
 |---|---|---|
-| J2 alias | the 2 routes from dependency row `GetAccessToken` (`…6b4aafd9`, one dependency file: cs4 line 76, cs6 line 85) into node `acquiretokenfromcache`/5 `sig_fp` 8102086367325882817: `to` changes from row `…4f4ac631` to that node's own row `…b353d8a0` | **none in SARIF**: no primary routine reaches row `…6b4aafd9` (P5). J2 sends every call into `getaccesstoken`/0 to its first row `…0eac6119` |
-| Caller check | `GetPurchaseHeaderPageID` first arm, 5 sites (source lines 330, 331, 332 ×2, 351): 5 `Unknown(NoProgramSite)` edges become the program's edges (`RecRef.SetTable`, `IsNullGuid`, `Evaluate`, `GetFilter`, `OnAfterGetPurchaseHeaderPageID`) | **`d9-transaction-span-summary` results only, the same set in each cross-app scope, each "publishes N event(s)" +1**: the spans whose cone reaches `PageManagement` (P5) now count the `OnAfterGetPurchaseHeaderPageID` event that the not-`CLEAN26` arm publishes. Nothing else changes |
-| J5 | no CDO row (`j5_compat_rows=0`); `lsp-diff-deps` cross-app: 1 row | none (P4c: every fixture's SARIF identical) |
+| J2 alias | the routes from a dependency's row into an alias node: `to` changes from another node's row to that node's own row | **none in SARIF**: no primary routine reaches the calling row (P5). J2 sends every call into the calling routine to its first row |
+| Caller check | `GetPurchaseHeaderPageID` first arm (Microsoft's source): its `Unknown(NoProgramSite)` edges become the program's edges (`RecRef.SetTable`, `IsNullGuid`, `Evaluate`, `GetFilter`, `OnAfterGetPurchaseHeaderPageID`) | **`d9-transaction-span-summary` results only, the same set in each cross-app scope, each "publishes N event(s)" +1**: the spans whose cone reaches `PageManagement` (P5) now count the `OnAfterGetPurchaseHeaderPageID` event that the not-`CLEAN26` arm publishes. Nothing else changes |
+| J5 | `lsp-diff-deps` cross-app: 1 row | none (P4c: every fixture's SARIF identical) |
 
-The results are keyed by span root (from the measured diff), for example `RunExportEDocReport`
-or `PostAndHandle`. Measured on the prototype in `probe-final.patch`, which used exactly §4.2's rules.
+The results are keyed by span root (from the measured diff). Measured on the prototype in `probe-final.patch`, which used exactly §4.2's rules.
 
 **Re-measured fail-closed in round 1 (R1-11, R1-21)** with `identity-run.sh` and `idcheck.py`
 (§8), base binary against the prototype: 3,952 analyzer runs (16 CDO, 246 fixture dirs × 2
@@ -305,7 +304,7 @@ IDENTITY: rule id, fingerprint (`fingerprints["al-sem/v1"]` in SARIF, `fingerpri
 and location (file, line, column). The 1,976 reports were regenerated from the saved outputs of
 that run (`idrun-C2/`; no new analyzer run). `idcheck.py pin` wrote
 `/work/bench/160-11b/expect-C-exact.json`: per cross-app baseline report, the exact set of moved
-identities. That is R-MOVES, frozen. In each of the 4 reports they are 41 % of the `d9` results;
+identities. That is R-MOVES, frozen. In each of the 4 reports they are a part of the `d9` results;
 the other `d9` results must NOT move. `accept idrun-C2 expect-C-exact.json`: 1,976 reports, 0
 violations. **Negative substitution** (`neg-subst/`): a right-hand SARIF made from the left one
 with all but one of the pinned moves applied and the last "+1" put on a DIFFERENT `d9` result (another
@@ -317,7 +316,7 @@ pinned one).
 
 Nothing on CDO, in either universe, and nothing in any golden:
 - A reproduces every point's current rule (§4.5), and the per-id computations are unchanged.
-- B changes rules only for collided ids, and on CDO those are the 4 dependency rows of
+- B changes rules only for collided ids, and on CDO those are the dependency rows of
   `PageManagement`. Their direct facts and coverage are equal (P12) and their edges are already
   unioned (class U). They are in no Primary payload's `from`, and the primary-only producers
   (#14 spans, policy, root classification of primary routines, the snapshot's primary
@@ -357,9 +356,9 @@ one starts.
   today `first_at` (`workspace.rs:2183-2185`) keeps only the first row per anchor
   (`entry().or_insert`); C makes it keep every row at the anchor in row order, and the J2 loop
   (`:2212-2225`) picks the first with the node. This equals today's J2 on every node that is not
-  an alias, so the change is exactly the alias set (P3: 2 routes). It is not "the first / last
-  row of the node": on the `GetAccessToken` shape (one node, two ids at one anchor) "last" would
-  move `CallEdge.to` on all 10 routes P10 lists.
+  an alias, so the change is exactly the alias set (P3). It is not "the first / last
+  row of the node": on the shape of one node with two ids at one anchor, "last" would
+  move `CallEdge.to` on all the routes P10 lists.
   **An absent answer** (an alias node with no own row at its anchor) gives what any absent J2
   gives today (`program_calls.rs:1470-1479`): `Target::MissingFromModel` for a primary node (the
   site becomes an honest unknown) and `Target::Outside` for a dependency node (an external
@@ -368,7 +367,7 @@ one starts.
 - **The caller check → node equality.** `row_nodes.node_of[ri].as_ref() != Some(&ce.edge.from)`
   means `caller_mismatch`. The key join has already paired one expression on both sides, and an
   expression belongs to exactly one declaration, whose node is `node_of`. P4: this disagrees
-  with the anchor check on exactly the 5 R-RESIDUAL sites. A row with `node_of == None` now
+  with the anchor check on exactly the `caller_mismatch` sites of R-RESIDUAL. A row with `node_of == None` now
   turns every paired site into `caller_mismatch` (the anchor check could pass one); P4 counts 0
   such pairs on CDO and every fixture (R1-20). `decl_anchor` and its build loop
   (`workspace.rs:2193-2210`) are deleted, and with them `RowNodes::build`'s `edges` and `demand`
@@ -385,7 +384,7 @@ one starts.
   corrected answers and must read 0 on CDO (§8). They are deleted in A, together with the
   fields they compare.
 - **The CDO loss gate.** `adapter_cross_app_losses_on_cdo` (`tests/program_resolve_harness.rs:10707`)
-  asserts R-RESIDUAL minus the 5 `caller_mismatch` sites: 18 `shape_mismatch` and 18
+  asserts R-RESIDUAL minus the `caller_mismatch` sites: only `shape_mismatch` and
   `adapter_l3_fallback_sites` (P4c), or whatever the XmlPort fix leaves (F3).
 
 ### 4.3 Stage A: `RoutineIx`, stored where the producers need it (D3)
@@ -512,7 +511,7 @@ one row is passed through untouched, R1-01):
   physical record in one arm and a temp record in the other is therefore never proven (T1f-neg).
 - **Single-valued (class P): the LAST OWNING row per key (decision 4; R1-04).** For each key,
   the owning rows are the rows of the id that have that key (§ Words). The pick is the last of
-  them in `RoutineIx` order. So `{id}/cs4` on the CDO 5/4 shape comes from the 5-site arm even
+  them in `RoutineIx` order. So `{id}/cs4` on the 5/4 shape comes from the 5-site arm even
   though the 4-site arm is last.
   - **Every piece of one key comes from that one row**: a call site's resolved edge (R9) AND
     its bindings (R5) AND its snapshot anchor and display (#20). Today R9 is FW and R5 is LW, so
@@ -586,10 +585,10 @@ retained additions are `CallEdge.from_ix` and the census counter.
 
 | Item | Lives | Change, CDO cross-app (an estimate; the census reports the real bytes) |
 |---|---|---|
-| `RowNodes.decl_anchor`, `j5_node` (C) | build-local | deleted; `program.row_nodes` is 8,809,976 B today (P11) |
-| `CallEdge.from_ix` (A) | retained with `model.calls` | a `u32` in a `String`-aligned struct: +8 B per edge × 84,717 edges (10+11a P15) ≈ 0.68 MB |
-| transient `rows_of_id` (A) | inside the projection | one key per id (`&str`) + `SmallVec<[RoutineIx; 1]>` + slot, 1-2 MB while the projection runs, then freed |
-| per-row vectors (A) | until the projection consumes them | one `Vec` header (24 B) per row per producer, under 1 MB per producer, transient; the payloads are moved, not copied |
+| `RowNodes.decl_anchor`, `j5_node` (C) | build-local | deleted; `program.row_nodes` shrinks (P11) |
+| `CallEdge.from_ix` (A) | retained with `model.calls` | a `u32` in a `String`-aligned struct: +8 B per edge (10+11a P15), small |
+| transient `rows_of_id` (A) | inside the projection | one key per id (`&str`) + `SmallVec<[RoutineIx; 1]>` + slot, small, while the projection runs, then freed |
+| per-row vectors (A) | until the projection consumes them | one `Vec` header (24 B) per row per producer, small, transient; the payloads are moved, not copied |
 | carrier split | relation | `typed` moved out of the assembled graph, not copied: 0 |
 
 11b has no peak bound (§5.12 does not list it), and no negligible-overhead claim is made: the
@@ -793,7 +792,7 @@ duplicate is passed through untouched (asserted with the same mutation).
 
 ### 5.6 T6: call-site id collisions (R5, R9)
 
-The CDO 5/4 shape, made naturally (decision 4; R1-04): arm A has 5 call sites, arm B (the last
+The 5/4 shape, made naturally (decision 4; R1-04): arm A has 5 call sites, arm B (the last
 row) has 4. `cs0` calls a different routine in each arm (different parameters, so different
 bindings). `cs1` is an interface call with two workspace implementers in both arms. `cs4` exists
 only in arm A. At B:
@@ -830,10 +829,10 @@ d17's two-caller fixture (step 4) plus a collided caller: the projected sequence
 
 ### 5.8 T8: the census after C, and the CDO loss gate
 
-`collision_census_counts_groups` (`program_calls.rs:3197`) is unchanged. C's CDO run prints
-`j2_alias_nodes=0 j5_compat_rows=0` (§8), and then the fields go in A.
-`adapter_cross_app_losses_on_cdo` asserts the residual minus the 5; its discrimination is
-re-recorded (restore the anchor check → the 5 reappear → fails).
+`collision_census_counts_groups` (`program_calls.rs:3197`) is unchanged. C's run must show
+no `j2_alias_nodes` and no `j5_compat_rows` (§8), and then the fields go in A.
+`adapter_cross_app_losses_on_cdo` asserts the residual minus the `caller_mismatch` sites; its
+discrimination is re-recorded (restore the anchor check → they reappear → fails).
 
 ### 5.9 Tests deleted or rewritten with the code they pin (I2's exception)
 
@@ -854,9 +853,9 @@ Each is named in its commit.
 
 | # | Item | Evidence |
 |---|---|---|
-| A11b.1 | J2 alias gone | T3; C's CDO census `j2_alias_nodes=0` |
-| A11b.2 | J5 reads `node_of`, with a fail-closed guard | T5, A8 (both cases); C's CDO census `j5_compat_rows=0` |
-| A11b.3 | The 5 `caller_mismatch` sites leave the residual | T4; the CDO loss gate = 18 / 18 (or F3's set) |
+| A11b.1 | J2 alias gone | T3; C's census shows no `j2_alias_nodes` |
+| A11b.2 | J5 reads `node_of`, with a fail-closed guard | T5, A8 (both cases); C's census shows no `j5_compat_rows` |
+| A11b.3 | The `caller_mismatch` sites leave the residual | T4; the loss gate = the residual without them (or F3's set) |
 | A11b.4 | C moves exactly R-MOVES | C's identity run, `accept` against `expect-C-exact.json` with 0 violations: the cross-app baseline workspace differs at each scope in exactly the pinned identities (rule + fingerprint + location) of §3.4, in SARIF and JSON, each message-only, event count +1, and no other result of any rule; every other report identical; the 8 golden targets and the histogram SHA identical |
 | A11b.5 | `RoutineIx` stored where producers need it; `SolveIx` | §4.3; `CallEdge.from_ix`; `rg -w RoutineIx src/engine/l4` hits only the model's type |
 | A11b.6 | Carrier split (M1, M2) | §4.4; `PrimaryGraph` has no `typed_edges` field |
@@ -1024,14 +1023,14 @@ stays, and the ledger records the reason.
 | # | If | Then (applied without a new panel round; recorded in the ledger) |
 |---|---|---|
 | F1 | The panel refuses 11B-1 (it wants byte identity at C too) | C leaves this claim and is filed as its own issue (the discovery, unchanged); 11b = A + B, both predicted byte-identical (§3.5) |
-| F2 | C's identity run: `accept` with `expect-C-exact.json` reports any violation, or a census value ≠ 0, or the loss gate ≠ the residual minus 5 | A defect: the implementation is not the prototype's rules (`probe-final.patch`). Diff it against those rules, fix, re-run. Not closed in one attempt → stop at the base (nothing merges) |
-| F3 | The XmlPort fix (or any other change to the base) merges before C | Before C starts, the prototype patch is re-applied to the new base and the fail-closed identity run is repeated. **Admissible** (source-based, binding): only results that are `d9-transaction-span-summary`, message-only, whose only change is "publishes N event(s)" +1, and whose span root's cone reaches `PageManagement.GetPurchaseHeaderPageID` (the one call the correction restores is its first arm's `OnAfterGetPurchaseHeaderPageID`, source line 351). `expect-C-exact.json` is then re-pinned (`idcheck.py pin`) from that run only if every moved identity passes the admissibility test above, the root list in §3.4 is updated, and the new R-RESIDUAL (the residual minus the 5) is the loss gate. Any other difference → the base change interacts with C: stop, re-panel C |
+| F2 | C's identity run: `accept` with `expect-C-exact.json` reports any violation, or a census value ≠ 0, or the loss gate ≠ the residual without `caller_mismatch` | A defect: the implementation is not the prototype's rules (`probe-final.patch`). Diff it against those rules, fix, re-run. Not closed in one attempt → stop at the base (nothing merges) |
+| F3 | The XmlPort fix (or any other change to the base) merges before C | Before C starts, the prototype patch is re-applied to the new base and the fail-closed identity run is repeated. **Admissible** (source-based, binding): only results that are `d9-transaction-span-summary`, message-only, whose only change is "publishes N event(s)" +1, and whose span root's cone reaches `PageManagement.GetPurchaseHeaderPageID` (the one call the correction restores is its first arm's `OnAfterGetPurchaseHeaderPageID`, source line 351). `expect-C-exact.json` is then re-pinned (`idcheck.py pin`) from that run only if every moved identity passes the admissibility test above, the root list in §3.4 is updated, and the new R-RESIDUAL (without `caller_mismatch`) is the loss gate. Any other difference → the base change interacts with C: stop, re-panel C |
 | F4 | A's identity run fails (`accept` with `expect-identical.json` reports a violation, or a golden, or a `--lib` outcome outside §5.9) | A compat function is not today's rule. Bisect A's commits to the point, fix that function, re-run. Not closed in one attempt → stop at C's head (C alone may merge: its gate passed) |
 | F5 | B's identity run reports a violation (CDO or a fixture) | §3.5's prediction is wrong for some point. Each moved result is triaged to a §3.2 point and a collided id. **Admissible** (source-based, binding): a move that is exactly the union (S/K) or the LAST owning pick (P) applied to that collided id's rows as read from the AL source, or the propagation of such a move into a caller's result (a result whose subject's cone, witness or callee chain contains the collided id). The triage uses the `golden-diff-triager` agent for a golden, and `cdo-measure` + `triage-findings` for CDO. Every admitted move is listed in the numbers file with its source reading, and `expect-B.json` is written from that list. Anything else is a defect. ONE fix attempt; not closed → stop at A's head (C and A may merge) |
 | F6 | A merge point is found during implementation that §3.2 does not list | It joins the class whose rule fits (union for set-valued, LAST owning for single-valued, or "kept" with its reason), recorded in §3.2 and the ledger without a new round. If it needs a third rule beyond union and LAST owning (or a new "kept" exception), the claim stops and the spec goes back to the panel |
 | F7 | A census bucket grows more than 20 % at any stage | Name it; if a per-row output outlives its projection, make the projection consume it (§4.8); re-run the census once. Still > 20 % → reported in the numbers file and raised to the final panel (not a block: 11b has no peak bound) |
 | F8 | Making a point's producer per-row forces edits in more than 40 reader files | Make the producer per-row only; the readers keep the projected per-id value (11B-3); state it in §3.2 |
-| F9 | (decided, Q1) Twin-node fan-out | Not 11b: 10 routes on CDO (P10), handed to step 6 (§12); D2 stays |
+| F9 | (decided, Q1) Twin-node fan-out | Not 11b: a few routes (P10), handed to step 6 (§12); D2 stays |
 | F10 | (measured: true) No natural collided row differs in facts or coverage, so B has no CDO witness | Recorded as a stated limit: §5's fixtures (every operation of §5.0's table with its mutation, and T2's set-valued swap) are the evidence of the rule |
 | F11 | T6b's single-row case or B's identity run shows that routing `d37` / `compose_roles_only` through `site_pick` changes an answer for a SINGLE-row id (§4.6's equality of "first targeted `CallEdge`" and "first `CombinedEdge`" fails somewhere) | The accessor keeps today's edge choice (the first `CombinedEdge` with that call-site id) for single-row ids and uses the consistent pick only for collided ids. The exception is stated in §4.6 with the differing shape, and a test pins it (that single-row shape through d37 and `compose_roles_only`, today's answer). B's run is repeated once; still not identical → F5 |
 
@@ -1077,7 +1076,7 @@ Recorded in the ledger's `## Discoveries`:
    path, and LAST can prune another arm's commit. The fix keeps requirements per row through the
    per-row cone (with discovery 1).
 3. **Twin-node fan-out** (Q1): an edge into a node whose rows have several string ids
-   (`GetAccessToken` / `P2`, a few routes, P10) goes to one row. Per-row
+   (P10) goes to one row. Per-row
    fan-out is step 6's call-site ledger.
 4. **Class R reader choices** (the trace, §3.2): detector-level first-row picks over a collided
    id's rows (d1 groups / direct ops / terminal sink, d2, d3, d13, d18, d47, d49, d51,

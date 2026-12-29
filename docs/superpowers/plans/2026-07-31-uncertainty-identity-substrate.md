@@ -297,7 +297,7 @@ Delete it; `uncertainties_by_node` holds only set ids, and the records live once
   (its CHANGELOG section names the probe) and record live bytes/allocations for the
   structure before and after.
 - [ ] **Step 2:** Full gate. **Step 3:** Commit with the measured delta, and state
-  plainly that it is a BC-Base-App figure — on DO this whole structure is 2.8 MiB, so
+  plainly that it is a BC-Base-App figure — on DO this whole structure is tiny, so
   this is a "survive Base App" win, not a customer-workspace one (the same caveat the
   parked entry already carries).
 

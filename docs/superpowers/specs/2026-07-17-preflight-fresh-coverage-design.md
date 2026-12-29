@@ -10,8 +10,8 @@ verified against source before adoption)
 ## Problem
 
 `alsem analyze` preflight-warns `analysis coverage degraded — <n> unresolved
-callsite(s)` on the live private workspace, where the AUTHORITATIVE fresh resolver reports
-`unknown = 0`. The warning is doubly wrong:
+callsite(s)` also where the AUTHORITATIVE fresh resolver leaves no call `unknown`.
+The warning is doubly wrong:
 
 1. It comes from the retired-advisory L3 engine, whose `unknown` definition the
    project explicitly de-authorized (CLAUDE.md "Project Direction & The Moat").
@@ -30,8 +30,8 @@ Additionally, the fail-closed early returns (`empty_output_result`,
 ## Decision (user-approved direction)
 
 **Always run the fresh resolver inside `analyze`** and key the preflight on its
-output. Measured cost: ~3.8 s on DO (the largest real workspace; analyze goes
-~6–7 s → ~10–11 s). Accepted.
+output. Measured cost: analyze takes about x1.6 of the time on the largest
+real workspace. Accepted.
 
 ## Design
 

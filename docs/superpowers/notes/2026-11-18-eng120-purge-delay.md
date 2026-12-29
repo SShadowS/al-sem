@@ -10,42 +10,41 @@ All runs: server1, release-fast, a never-landing prototype that reads the delay 
 `AL_SEM_PROTO_PURGE_DELAY` (0 is the shipped value). Outputs were identical across delays for
 every command (stdout without `generatedAt`).
 
-## CDO (baseline `bc3ccb18`), 2026-11-17
+## The pinned baseline, 2026-11-17
 
-One-shot `alsem prove` (`CDO E-Mail Handler::RunReportID`, may-commit), master a3b8f86f, 3
-interleaved rounds, CPU seconds (`/usr/bin/time`):
+One-shot `alsem prove` (one routine, may-commit), master a3b8f86f, 3
+interleaved rounds (`/usr/bin/time`), each figure over delay 0:
 
-| delay | CPU s (min / median / max) | sys s (mean) | peak RSS MB (median) |
-|---:|---|---:|---:|
-| 0 | 72.0 / 74.1 / 78.4 | 4.93 | 2547 |
-| 1 | 68.9 / 70.4 / 72.1 | 3.14 | 2601 (+2.1 %) |
-| 3 | 68.9 / 72.2 / 72.6 | 2.92 | 2608 (+2.4 %) |
-| 10 | 68.7 / 70.0 / 70.2 | 2.65 | 2613 (+2.6 %) |
-| 100 | 67.5 / 69.2 / 74.2 | 2.20 | 2620 (+2.9 %) |
+| delay | CPU (median) | sys (mean) | peak RSS (median) |
+|---:|---:|---:|---:|
+| 0 | x1 | x1 | x1 |
+| 1 | x0.95 | x0.64 | x1.021 |
+| 3 | x0.97 | x0.59 | x1.024 |
+| 10 | x0.94 | x0.54 | x1.026 |
+| 100 | x0.93 | x0.45 | x1.029 |
 
 The clear signal is kernel time (`madvise`, refaults); the total CPU change sits inside the
 host's ±10 % noise. Raw: `/work/.al-sem/profiles/2026-11-17-eng120/purge.tsv`.
 
-## DO (checkout `b3b4459`), 2026-11-18
+## DO (the live private workspace), 2026-11-18
 
 Master 05beebbc. Pinned to the P-cores (`taskset -c 0-11`, perf under it too), 3 rounds with the
 delay order rotated, each run gated on the host's CPU pressure (TLS-76's rule). Counted:
 `cpu_core` user- and kernel-mode instructions (`perf stat`, 100 % enabled), task-clock, peak RSS.
 
-- **(a)** DO as checked out: no `.alpackages`, so workspace-only: the small-model case the
+- **(a)** DO, workspace-only: the small-model case the
   original purge_delay RSS regression came from.
-- **(b)** A copy of DO outside the repositories with the CDO baseline's `.alpackages` (DO's five
-  dependencies at 30.0.0.0 and platform/application 28.0 are satisfied by them), deleted after.
+- **(b)** A copy of DO outside the repositories with its dependencies, deleted after.
 
-Means over 3 runs, delay 0 / 1 / 10 ms:
+Means over 3 runs, delay 1 / 10 ms, each over delay 0:
 
-| run | user instr e9 | kernel instr e9 | task-clock s | peak RSS MB |
+| run | user instr | kernel instr | task-clock | peak RSS |
 |---|---|---|---|---|
-| (a) prove | 86.98 / 86.95 / 86.98 | 0.83 / 0.64 / 0.53 | 8.1 / 8.1 / 8.0 | 407 / 436 / 456 |
-| (a) analyze | 14.66 / 14.67 / 14.66 | 0.66 / 0.52 / 0.41 | 2.7 / 2.7 / 2.6 | 383 / 402 / 415 |
-| (b) prove | 414.5 / 414.6 / 414.5 | 9.9 / 11.0 / 7.7 | 73.1 / 74.3 / 72.1 | 2321 / 2418 / 2427 |
-| (b) analyze | 290.2 / 290.3 / 290.3 | 7.9 / 6.9 / 11.7 | 57.3 / 57.0 / 60.7 | 2316 / 2358 / 2338 |
-| (b) analyze --single-app | 165.7 / 165.7 / 165.7 | 2.03 / 1.70 / 1.50 | 31.1 / 30.0 / 30.5 | 631 / 640 / 649 |
+| (a) prove | x1.00 / x1.00 | x0.77 / x0.64 | x1.00 / x0.99 | x1.07 / x1.12 |
+| (a) analyze | x1.00 / x1.00 | x0.79 / x0.62 | x1.00 / x0.96 | x1.05 / x1.08 |
+| (b) prove | x1.00 / x1.00 | x1.11 / x0.78 | x1.02 / x0.99 | x1.04 / x1.05 |
+| (b) analyze | x1.00 / x1.00 | x0.87 / x1.48 | x0.99 / x1.06 | x1.02 / x1.01 |
+| (b) analyze --single-app | x1.00 / x1.00 | x0.84 / x0.74 | x0.96 / x0.98 | x1.01 / x1.03 |
 
 - **CPU:** user-mode instructions are flat across delays (within 0.03 %): the delay changes
   only kernel work. Kernel instructions fall on the small model, but they are under 5 % of the

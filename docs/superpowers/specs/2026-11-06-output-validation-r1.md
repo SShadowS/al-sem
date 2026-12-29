@@ -6,10 +6,10 @@ revision 3 "with changes", targeted corrections only). No code lands with this f
 **Reviews:** of revision 1, `target/tmp/output-validation/round1/review/spec-review-{fable,astra}.md`;
 of revision 2, `…/spec-r2-review-{fable,astra}.md`; of revision 3, `…/spec-r3-review-{fable,astra}.md`.
 What each item changed: "Revision 4", "Revision 3" and "Revision 2" below.
-**Numbers in sketches:** taken from the round-1 calls (named where used) or marked
-illustrative when they cannot be computed before the fix branches land. Round-2 numeric
+**Names and numbers in the samples** are invented; `<n>` and the like stand for the numbers of the
+round-1 calls (named where used). Round-2 numeric
 expectations are derived after those branches merge (§12.2), not from this file.
-**Input:** 30 MCP calls recorded on the CDO baseline (`bc3ccb18`), each with the task an agent
+**Input:** 30 MCP calls recorded on the CDO baseline, each with the task an agent
 had; a fact check of every claim against the AL source; two independent reviews of the outputs
 against one rubric (Fable and astra). All of it is under
 `target/tmp/output-validation/round1/` (local, not committed): `review/review-bundle.md` (the
@@ -82,7 +82,7 @@ or is marked illustrative.
 | Fable 1 (hub form in §3.1, §3.2) | §3.1 uses `[hub Codeunit.Run of a variable at …]`; §3.2 uses a real c12 hub, `[hub Page.Run of a variable at …]`. §8.1 states where a hub's variable name goes (`[hub <kind> <name>? at <file>:<line>]`) |
 | astra: declared-but-never-run variables are not hubs | `page variable (declared, never run)` removed from the hub list and from every sketch: it is the false `declaredRunnable` edge `fix/reach-and-test-selection` removes, not an uncertain route. §8.1 says so |
 | astra: known targets plus an unresolved remainder | the hub definition (Words) and §8.1's hub row: both print (`interface dispatch: 2 known implementations + open remainder`) |
-| Fable 2, astra (§3.2 counts; fan-out population; "not specific") | §3.2 sketch rebuilt from c12's recorded numbers (ancestors: none local, 84 % via-dependency, 16 % via-hub; entries by kind from the same answer); the code/navigation split is marked illustrative (it needs the relation axis and the fix branch). The single-hub trigger is redefined on a stated population (the hub's forward cone over graph nodes, as `test_select` already measures `overHalfOfGraph`); the folding words are `broad navigation reach; list folded`, never "not specific" |
+| Fable 2, astra (§3.2 counts; fan-out population; "not specific") | §3.2 sketch rebuilt from c12's recorded numbers (ancestors by tier, mostly via-dependency; entries by kind from the same answer); the code/navigation split is marked illustrative (it needs the relation axis and the fix branch). The single-hub trigger is redefined on a stated population (the hub's forward cone over graph nodes, as `test_select` already measures `overHalfOfGraph`); the folding words are `broad navigation reach; list folded`, never "not specific" |
 | Fable 3, astra (entry kinds vs context) | §8.1: entry kinds are routine kinds only (closed list); **execution context** is its own row with its own closed list and counting rule (contexts overlap and are never summed). §3.1, §4.4, §5.1 sketches use `codeunit OnRun [context: job queue]` and `by context: …` |
 | astra: relation describes the whole witness | §8.1: `relation` is `UI navigation` when any edge of the witness is navigation, else `code` |
 | astra: configuration evidence status | §8.1: a `via-configuration` witness is a candidate (the binding lives in data the analysis has not read), counted under `candidates over configuration`, never established |
@@ -196,17 +196,17 @@ declined in part (marked). Where the two reviewers conflict, the decision and it
 The engine's facts in round 1 were mostly right (13 wrong claims in 30 calls, all on fix
 branches). The outputs failed agents in four ways, and both reviewers found the same four:
 
-1. **The same thing has several names.** Overloads print as one name (four identical
-   `CreateSMTPLogEntries` rows); a table's field triggers and a page's actions print as bare
+1. **The same thing has several names.** Overloads print as one name (identical
+   `CreateLetterLogEntries` rows); a table's field triggers and a page's actions print as bare
    `OnValidate` / `OnAction`; dependency routines print as `Codeunit 448::handlerequest`.
 2. **Possibilities look like facts.** A path over a hub is printed as evidence (c02); a very
    broad reach is listed with no tier and no hub named (c12, c20); a conditional write
    is led by "no write" (c01, c23); a filtered "no" hides the sites that do match (c27).
 3. **The answer is not first, and not in the summary.** c06's COMMIT hazard is the third-to-last
-   line; c15's asked-for CDO File verdict is missing from the envelope summary; c17's new
+   line; c15's asked-for Letter File verdict is missing from the envelope summary; c17's new
    information is almost at the very end.
-4. **Size comes from repetition, not content.** query effects JSON 1 MB for one routine; touches
-   `callers` 320 KB with one witness repeated for every caller; digest 1.18 MB for overlapping cones.
+4. **Size comes from repetition, not content.** query effects JSON is far too large for one routine; touches
+   `callers` repeats one witness for every caller; digest repeats overlapping cones.
 
 Plus seven new correctness bugs (§1), each verified in the code.
 
@@ -244,7 +244,7 @@ discrimination proof (break the fix, watch the test fail, revert).
 | F24 | impact exits 2 when the change has no routine (c13), although the accounting is complete. `impact/render.rs:715` | Exit 0 with `outcome: "no-routine-changed"` (see F36) **only when the accounting is complete** (no unmapped line, no file not mapped, no diff line that fails to match the working tree). When no routine resolved because input did not map, the outcome is `input-not-mapped` and the exit stays 2 (no answer) | `cli_impact.rs`: a header-only diff exits 0 with `no-routine-changed`; a diff whose lines do not match the tree exits 2 with `input-not-mapped` (break: restore the `roots.is_empty()` rule; break 2: drop the completeness condition) |
 | F25 | impact without a base says `— signature changed` of a routine the diff adds (c20). `impact/jobs.rs:268-274` sets the status from "a changed line falls on the signature" | Without a base, the status says what the diff shows: `new in this diff (every line added)` when all of the routine's lines are `+` lines, else `signature lines changed in the diff`. "Signature changed" is kept for a base comparison (`delta.pairing == signature`) | the c20 patch shape: an added routine prints `new in this diff` (break: drop the all-added check) |
 | F5 | prove's callers' context answers print `dep:<guid>:path` in human text (c02); the rule is `dep:<app name>:path` (plan 2g, wave-2 §3.8 rule 5). `callers_document` (`prove.rs` ~L2981) never calls `dependencies.readable_locations`, which the effects path calls (`prove.rs:2711`) | Call it in `callers_document`. JSON keeps the guid (the ConTinAI citation reader needs it) | the hygiene test `human_outputs_are_clean_and_within_budget` gains a callers' context answer and asserts no `dep:<36-char guid>:` in human text (break: remove the call) |
-| F9 | tests paths print two overloads alike: `Codeunit CDO E-Mail::Send → Codeunit CDO E-Mail::Send` (c28). Agent-tasks §12.1 requires an overload handle in every path; `test_select/render.rs` has none | Print the handle (`Send/1` → `Send/2`) through the same `RollupCx::handle` rule impact uses; after V3, the signature form of §2.1 | a fixture test whose path passes two same-name overloads: the two hops differ (break: print the bare display) |
+| F9 | tests paths print two overloads alike: `Codeunit Letter::Send → Codeunit Letter::Send` (c28). Agent-tasks §12.1 requires an overload handle in every path; `test_select/render.rs` has none | Print the handle (`Send/1` → `Send/2`) through the same `RollupCx::handle` rule impact uses; after V3, the signature form of §2.1 | a fixture test whose path passes two same-name overloads: the two hops differ (break: print the bare display) |
 | F39 | The touches `callers` input says "without their witnesses" (`tools.rs:485`, `:460`); every caller line carries one (c17) | V1 corrects the description to what is printed ("each with its first touch"). V5 (§7.1) changes both together to "each caller once; its first touch only when it differs from the shared one" | `descriptions_name_exactly_the_inputs_the_schemas_take` gains a check that the `callers` text matches the output's row shape on the fixture (break: revert the text) |
 
 ---
@@ -254,30 +254,30 @@ discrimination proof (break the fix, watch the test fail, revert).
 ### 2.1 One display form for a routine (F1, F2, F3)
 
 **Current** (quotes):
-- c15 summary: four rows, each `"routine": "Codeunit CDO Log Management::CreateSMTPLogEntries"`.
-- c01: `--- Table CDO E-Mail Job::OnValidate ---` (the table has several `OnValidate` triggers).
-- c05: `Page CDO E-Mail Templates::OnAction`; c12: `PageExtension CDOSalesInvoiceExt::OnAction/0#1`;
-  c05 again: `page action ExportTemplateAction on Page CDO E-Mail Templates (caption "Export Template")`.
+- c15 summary: several rows, each `"routine": "Codeunit Letter Archive Management::CreateLetterLogEntries"`.
+- c01: `--- Table Letter Job::OnValidate ---` (the table has several `OnValidate` triggers).
+- c05: `Page Letter Templates::OnAction`; c12: `PageExtension LetterInvoiceExt::OnAction/0#1`;
+  c05 again: `page action ExportLayoutAction on Page Letter Templates (caption "Export Layout")`.
 
 **New:** one canonical display, used in every header, list row, path hop and JSON `display`:
 
 ```
-Table "CDO E-Mail Job"."Table No."::OnValidate
-Page "CDO E-Mail Templates".action(ExportTemplateAction "Export Template")::OnAction
-PageExtension CDOSalesInvoiceExt.action(CDOOpenEMail "Open Email (Draft)")::OnAction
-Codeunit "CDO Log Management"::CreateSMTPLogEntries(Record "CDO E-Mail Template Line", RecordRef, Variant, Text, Text, Text, Text, Boolean, Boolean)
+Table "Letter Job"."Table No."::OnValidate
+Page "Letter Templates".action(ExportLayoutAction "Export Layout")::OnAction
+PageExtension LetterInvoiceExt.action(OpenLetter "Open Letter (Draft)")::OnAction
+Codeunit "Letter Archive Management"::CreateLetterLogEntries(Record "Letter Template Line", RecordRef, Text, Boolean)
 ```
 
 Rules:
 - **Overloads:** the parameter list prints on **every occurrence** of a name that is overloaded in
   its object — header, list row, path hop, summary row — and never on a name that is not (the rest
   stay short). This replaces wave-2 §3.8 rule 6 (hop neighbours only), which leaves a lone
-  `SendMail` hop and c17's list rows ambiguous. Parameter modifiers (`var`, `temporary`) and full
+  `SendLetter` hop and c17's list rows ambiguous. Parameter modifiers (`var`, `temporary`) and full
   types are kept.
 - **Members:** the member (field, action, data item) prints for every trigger that has one. The
   caption prints in headers and legends only, not on every path hop (astra: noise).
 - **Quoting:** an object, field or action name is quoted when AL would need quotes (a space or a
-  reserved character), and only then: `Codeunit "CDO Log Management"`, `PageExtension CDOSalesInvoiceExt`.
+  reserved character), and only then: `Codeunit "Letter Archive Management"`, `PageExtension LetterInvoiceExt`.
 - **Apps:** two loaded objects with one name keep today's app disambiguation (`routine_rollup.rs`).
 - **JSON:** gains `signature` (the parameter types), `member` (`{kind, name, caption}`) and
   `selector` (below) beside `display` and `stableId`. The `/0#1` handle stays in JSON as `handle` only.
@@ -307,7 +307,7 @@ Where the data is: workspace routines have the member in the model; graph nodes 
 ### 2.2 Dependency routines by name (F4)
 
 **Current** (c02, c12): `Codeunit 448::handlerequest`, `Table 110::applies-to doc. no.::onlookup`,
-`Codeunit 50100::dowork`. **New:** `Codeunit "Job Queue Dispatcher" (448)::HandleRequest`,
+`Codeunit 50300::runjob`. **New:** `Codeunit "Job Queue Dispatcher" (448)::HandleRequest`,
 `Table "Sales Invoice Header" (110)."Applies-to Doc. No."::OnLookup` — the declared case, the name
 first, the number in brackets. Read from the graph node's `objectName`/`memberName`/`member`, not
 from its id. Same files as §2.1.
@@ -316,27 +316,27 @@ from its id. Same files as §2.1.
 
 **New:** prove JSON `payload.result.table: {id, name, app}` for `writes-table`, and
 `payload.result.event` for `publishes-event`; the human answer line names the table as resolved:
-`writes-table:CDO E-Mail Job (table 6175283, this app)`. Prove 2.5.0 (additive). Note: a
+`writes-table:Letter Job (table 50101, this app)`. Prove 2.5.0 (additive). Note: a
 misspelled table already fails (`unknown table '…'`, `prove.rs:2574`); the echo is for a number
 or a name that two apps share.
 
 ### 2.4 Selector failures that help the next call (F7, F8)
 
-**Current** c03: `explain: no routine of the program has the id or name 'SendMailTwice'` (exit 2).
-c26: one 1,000-character line with both overloads.
+**Current** c03: `explain: no routine of the program has the id or name 'SendLetterTwice'` (exit 2).
+c26: one very long line with both overloads.
 
 **New** c03:
 ```
-explain: no routine in the loaded program is named 'SendMailTwice' (exit 2: no answer)
-  nearest names: Codeunit "CDO Send Mail Management"::SendMail (<n> overloads); Codeunit "CDO E-Mail"::Send (…)
+explain: no routine in the loaded program is named 'SendLetterTwice' (exit 2: no answer)
+  nearest names: Codeunit "Send Letter Mgt."::SendLetter (<n> overloads); Codeunit "Letter"::Send (…)
   selector forms: Object::Routine, Object::Routine(<parameter types>), Object."Field"::Trigger,
     Object.action(Name)::OnAction, or a stable id
 ```
 **New** c26:
 ```
-explain: 'Codeunit "CDO E-Mail Template Management"::PrintDocuments' names <n> routines (exit <code>: no answer)
-  1. PrintDocuments(<9 parameter types>)           :1117
-  2. PrintDocuments(<the same 9>, Boolean)          :1122  (+ Boolean)
+explain: 'Codeunit "Letter Template Management"::PrintLetters' names <n> routines (exit <code>: no answer)
+  1. PrintLetters(<parameter types>)              :21
+  2. PrintLetters(<the same types>, Boolean)      :34  (+ Boolean)
   both: routines: ["<complete selector 1>", "<complete selector 2>"]
 ```
 The sketch abbreviates; the real output prints both parameter lists in full and the `both:`
@@ -357,7 +357,7 @@ inline goldens. **Consumers:** ConTinAI and bc-dev-mcp key on `stableId`, not on
 §4.1); no change. Tell al-lsp-for-agents' owner that display strings change (nothing parses them
 today). **Verify (round 2):** c15 and c25 summaries show distinct signatures; c01 and c23 headers
 name the field; c05, c06, c12, c17 name actions; c02, c12 paths name dependency objects; c03
-lists `SendMail`; c26 offers the two-selector value.
+lists `SendLetter`; c26 offers the two-selector value.
 
 ---
 
@@ -368,7 +368,7 @@ lists `SendMail`; c26 offers the two-selector value.
 **Current** c02:
 ```
   evidence: <n> witnesses (nearest first)
-    [non-interactive-entry] Codeunit 448 is started in a background session or task (at dep:…:282) at dep:…:282 (14 hops, onlyOpen)
+    [non-interactive-entry] Codeunit 448 is started in a background session or task (at dep:…:282) at dep:…:282 (<h> hops, onlyOpen)
   non-interactive entries: background-start <n>, install-codeunit <n>, upgrade-codeunit <n>
 ```
 **New:**
@@ -380,12 +380,12 @@ lists `SendMail`; c26 offers the two-selector value.
   established witnesses: none
   candidates over a hub: <n>; by context (contexts may overlap): background session or task <n>, install <n>, upgrade <n>
     [via-hub] codeunit OnRun [context: background session or task (job queue)]: Codeunit "Job Queue Dispatcher" (448)::OnRun → … →
-      [hub Codeunit.Run of a variable at JobQueueStartCodeunit.Codeunit.al:32] → Codeunit "CDO Auto-Send Runner"::OnRun → …
+      [hub Codeunit.Run of a variable at JobQueueStartCodeunit.Codeunit.al:32] → Codeunit "Letter Job Runner"::OnRun → …
 ```
 (Counts are c02's. The upgrade count is inflated by the helper-as-entry bug on
 `fix/explain-callers-counts`; round 2 takes the number after that fix.)
 Rules: the answer line is about the question's own population (here non-interactive routes, not
-all callers: c17 shows SetFiles has many code callers) and names the hub kinds actually on the
+all callers: the same routine can have code callers) and names the hub kinds actually on the
 candidate paths, at most three sites, never a generic list (Fable). "Established" means
 established by the static model, not observed. An answer with only hub-mediated witnesses
 prints `established witnesses: none` before any candidate; every witness line starts with its
@@ -410,8 +410,8 @@ contexts may overlap. The JSON already carries the tier per witness; it gains
     hubs on these paths: [hub Page.Run of a variable at dep:Base Application:<Page 6302's file>:<line>], … (detail: true lists them)
 ```
 The ancestor line is c12's as recorded (`factcheck/c12-impact.json`, `up.ancestors`). The entry
-counts are not: c12 recorded nine **legacy** buckets — page-action 31 %, trigger-page 52 %,
-trigger-table 7 %, event-subscriber 4 %, report-trigger 3 %, onrun-codeunit 2 %, and small ones
+counts are not: c12 recorded nine **legacy** buckets — mostly trigger-page and page-action, then
+trigger-table, event-subscriber, report-trigger, onrun-codeunit, and small ones
 for background-start, install-codeunit and upgrade-codeunit — and they
 overlap (astra: the same `OnAction` is counted under page actions and under page triggers), so
 their total is a sum of buckets, not a count of distinct entries. Mapped to the new kinds, they become
@@ -463,7 +463,7 @@ narrows `declaredRunnable`; the share is measured after it lands.
 ### 3.3 Tests: tier per group, local first (F13)
 
 **Current** c28: groups list `<codeunit>: <n> tests, <h> hops via Page <page> → OnAction → …`
-with no tier; c07: `run first — local path: none; nearest test: … (4 hops, through dependency code)`.
+with no tier; c07: `run first — local path: none; nearest test: … (<h> hops, through dependency code)`.
 **New:** every group and the nearest line carry the tier and the relation. A codeunit group whose
 tests differ in tier shows the distribution (`<n> tests: local 0, via-dependency <n>`) and labels
 its representative path's tier. A witness that needs UI navigation says `this witness requires UI
@@ -495,7 +495,7 @@ code paths lead navigation-only ones; c07 says "not a focused test".
 ```
 **New** (explain, digest human, query effects):
 ```
-  summary — writes: may modify persistent CDO E-Mail Job records (Modify at :24) when Rec is not temporary;
+  summary — writes: may modify persistent Letter Job records (Modify at :24) when Rec is not temporary;
             otherwise it changes a temporary record; no other write (every candidate decided)
 ```
 (c01's analysis is complete, so the absence uses the top level of the §8.1 negative-certainty
@@ -510,7 +510,7 @@ Rules:
   inserted or modified), the condition names `Rec` and adds `(Rec is temporary only when its
   caller's record is)`.
 - **Both classes** (Fable): may-persist writes first, then the conditional ones **on the same
-  summary line** (`writes: CDO Log (Insert); may modify persistent CDO E-Mail Job when Rec is not
+  summary line** (`writes: Letter Archive (Insert); may modify persistent Letter Job when Rec is not
   temporary`), never only under a later heading.
 - Path conditions qualify the line as they do today. An absence uses the §8.1 negative-certainty
   words: `no (every candidate decided)` under a complete analysis, `none observed (searched: …;
@@ -523,12 +523,12 @@ unchanged.
 
 ### 4.2 Field writers: a count with its search (F17)
 
-**Current** c10: `field: CDO Setup.Document Folder (caption "Document Folder"): 0 writer(s)`.
+**Current** c10: `field: Letter Setup.Archive Folder (caption "Archive Folder"): 0 writer(s)`.
 **New:**
 ```
-field: CDO Setup."Document Folder" (field <id>, caption "Document Folder", defined at <file>:<line>)
+field: Letter Setup."Archive Folder" (field <id>, caption "Archive Folder", defined at <file>:<line>)
   confirmed writers: <n>
-    Table "CDO Setup"."Document Folder"::OnValidate — assignment at <file>:<line> (changes the record in memory; persisted by whoever modifies Rec)
+    Table "Letter Setup"."Archive Folder"::OnValidate — assignment at <file>:<line> (changes the record in memory; persisted by whoever modifies Rec)
   references that may write, not confirmed (kinds: RecordRef.Field by number, TransferFields copies): none observed (search below)
   writer kinds searched: assignment, Validate, ModifyAll
   searched: <n> workspace routine bodies and the dependency bodies loaded; not searched: page and report columns, CalcFormula, TableRelation; dynamic field numbers: <n> sites not matched
@@ -549,7 +549,7 @@ helper. The count is fixed on `fix/field-writers-implicit`; this lands after it.
 
 ### 4.3 A filtered negative says what it filtered, and what else matched (F18)
 
-**Current** c27: `answer: no — no reachable site matches … other sites: 3 reachable`.
+**Current** c27: `answer: no — no reachable site matches … other sites: <n> reachable`.
 **New:**
 ```
   answer:   no — no FieldError site is reachable (every candidate decided)
@@ -608,7 +608,7 @@ Rules:
 ### 4.5 Status says how hard it checked (F22)
 
 **Current** c09 and c24 print the same headline: `FRESH: no input changed since generation 1
-(checked just now: <n> files, 11 packages).` — c09 hashed every file, c24 compared size and time.
+(checked just now: <n> files, <n> packages).` — c09 hashed every file, c24 compared size and time.
 **New:** `… FRESH: no input changed since generation 1 (every input hashed just now: <n> inputs)`
 vs `… FRESH: no change seen since generation 1 (size and modification time, just now; verify: true
 hashes every input)`. This edits the agent-tasks §2.3 headline table; `check.strength` is added
@@ -643,7 +643,7 @@ human header, `impact/render.rs`.
 `cli-b-goldens` (prove), `cli-explain-goldens`, `cli-query-goldens`, `cli-output-goldens` incl.
 `cdo/`, impact and tests goldens. **Consumers:** ConTinAI `verify.py` reads `result.answer`,
 `evidence`, `blockedBy`, `assumptions` — unchanged. **Verify (round 2):** c01 and c23 lead with
-the conditional write; c10 prints `confirmed writers: 1` with its search; c27 lists the 2 TestField
+the conditional write; c10 prints `confirmed writers: 1` with its search; c27 lists the TestField
 sites and the Get, and its summary carries the filter; c02, c19 and c29 name their assumption
 inputs with what each removes and print `not established:`; c24's headline says "size and
 modification time"; c30 says "transitively" and shows sites; c20's first line says no
@@ -660,7 +660,7 @@ before/after and that its diff matched.
   own state changes: sets <n> codeunit globals; no record operation
   for adding a COMMIT, an error or UI here (callers' context):
     pending writes: yes — <n> witnesses of an uncommitted write when this runs (<n> from page triggers); first [local]:
-      Page "CDO Sales Invoice Actions"::OnAfterGetCurrRecord → <write> at …:NN, then SetReportSelectionUsage at …:276
+      Page "Letter Invoice Actions"::OnAfterGetCurrRecord → <write> at …:NN, then SetLetterUsage at …:NN
     intercepted errors: unknown (blockers: external callers <n>)
       re-analysis under an assumption: assumeNoDependents: true — removes every blocker of this answer
     non-interactive: unknown (blockers: external callers <n>, background target not resolved <n>,
@@ -770,7 +770,7 @@ more`, `rules: none of its own; inherited: none`, `commits: none` repeated after
 are not printed when the summary line already says it. A section about code the agent did not
 ask about prints as a count, not a line (F81: c05's `telemetry at 1 place: TELEMETRY beyond
 Codeunit Base64 Convert::ToBase64(InStream)` becomes part of the summary's kind counts). Touches
-field mode drops its `note:` that repeats the `searched:` clause (F85). The dependencies line is one form everywhere: `dependencies: 11 apps`
+field mode drops its `note:` that repeats the `searched:` clause (F85). The dependencies line is one form everywhere: `dependencies: <n> apps`
 in the header clause; the full list only with `all`/`detail`; the envelope's `universe` block has
 them (finishing wave-2 Q6, which `finish_human` applied only where a `scope:` line exists).
 
@@ -788,8 +788,8 @@ explain `/4`, tests and impact version 1 gain `result.scope` additively; envelop
 explain/prove/impact/tests is new (MCP side, pinned by `mcp_server.rs`). **Goldens:** every human family (the header); the
 envelope tests in `tests/cli/mcp_*.rs`; `cli-output-goldens/cdo/*.digest-summary.json`.
 **Consumers:** bc-dev-mcp reads digest documents, not the MCP summary; no change. **Verify:**
-c06 leads with pending writes and names a witness; c15's summary carries the CDO File answer on
-each of its four rows; c25's summary has a row per root, each with a signature and a test status, or
+c06 leads with pending writes and names a witness; c15's summary carries the Letter File answer on
+each of its rows; c25's summary has a row per root, each with a signature and a test status, or
 says what it cut; c21's envelope lists the selected tests and the run target; c16's JSON has
 `result.scope`; c09's text is under 600 bytes; c01's and c11's dependency list is a count.
 
@@ -805,7 +805,7 @@ format json` (c13), `--tier dependency lists them` (c07), `The next command buil
 **New:** the MCP front end appends a hidden `--surface=mcp` to the argv it builds. With it, a
 follow-up is a complete call, not a flag fragment (astra): `{tool, arguments}` with the resolved
 selector, the question or filter and the scope inputs already filled, printed as
-`alsem_prove {"routine": "<selector>", "question": "writes-table:CDO File"}` and carried in JSON
+`alsem_prove {"routine": "<selector>", "question": "writes-table:Letter File"}` and carried in JSON
 as `followUps: [{tool, arguments, why}]`. A follow-up keeps the assumptions of the call it came
 from (astra). A call that changes one (`closedWorld`, `assumeNoDependents`) is never an ordinary
 follow-up: it is §4.4's `re-analysis under an assumption:` line, the one label for it, which at
@@ -855,21 +855,21 @@ envelope says `outcome: no-routine-changed`.
 ## 7. Size and dedup of large answers (V5)
 
 V5 restores the MCP default inline cap of 40 KiB that V3 raised to 48 KiB on 2026-11-06
-(the one routine display grew RunReportID's CDO explain card to 45,058 bytes; §7.5 and §7.7's
+(the one routine display grew an explain card past 40 KiB; §7.5 and §7.7's
 path dedup bring it back under).
 
 ### 7.1 Touches `callers: true` (F38)
 
-**Current** c17: 320 KB; every caller line repeats `<n> touches (<n> on persistent
-records, 0 …); first [CalcFields] read at …:740 in Table CDO E-Mail Log::GetEMailFromStorage, through …`.
+**Current** c17: several times the target; every caller line repeats `<n> touches (<n> on persistent
+records, 0 …); first [CalcFields] read at …:NN in Table Letter Log::GetLetterFromStorage, through …`.
 **New:**
 ```
-  up: all <n> transitive callers touch CDO E-Mail Log through other branches (not through SetFiles itself);
+  up: all <n> transitive callers touch Letter Log through other branches (not through SetPages itself);
       shared first touch: [CalcFields] at <file>:<line> (<routine>)
   also, not in the <n>: <n> workspace callers [via-dependency]; <n> [via-configuration] candidates
       (Codeunit "Workflow Response Handling" (1521)::ExecuteResponse); the three populations are disjoint
   callers (<n> routines in N objects), by object, nearest hops first:
-    Codeunit "CDO E-Mail Template Management" (<n>): CreateDocumentsForRecord :… (+<h> hop), CreateDocuments(<list A>) :… (+<h> hops), CreateDocuments(<list B>) :… (+<h> hops), …
+    Codeunit "Letter Template Management" (<n>): CreateLettersForRecord :… (+<h> hop), CreateLetters(<list A>) :… (+<h> hops), CreateLetters(<list B>) :… (+<h> hops), …
 ```
 Every caller stays, each with its identity (§2.1), definition location, hop distance and touch
 classification (the task asked for all of them; every row is a distinct routine, and Fable
@@ -880,7 +880,7 @@ JSON: `up.callers[]` rows refer to a `witnesses` table by id. Query 4.0.0 togeth
 
 ### 7.2 query effects JSON (F40, F43)
 
-**Current** c08: 1,005,860 bytes; `firstHop` and `origin.routine` (display, object,
+**Current** c08: several times the target; `firstHop` and `origin.routine` (display, object,
 stable id, anchor) inlined per row; `via: "inherited"` in every row. **New:** digest 3.0's shape:
 `payload.routines` (`r:<n>` → display, signature, object, definition anchor, stableId) once;
 rows carry `firstHop: "r:12"` and `origin: {routine: "r:40", file, line, column}` — the
@@ -894,7 +894,7 @@ for the routine's identity and definition anchor. Tell its maintainers before me
 
 ### 7.3 Digest with many roots (F41)
 
-**Current** c25: 1,182,595 bytes for the roots of one file, several of them `SendMail` overloads with
+**Current** c25: several times the target for the roots of one file, several of them `SendLetter` overloads with
 largely the same effects. **New:** the intrinsic facts of an effect (site, operation, table, effect type)
 are shared: `payload.effects` holds each once. What can differ by root stays per root (astra):
 each root lists its effects as references with annotations — literal liveness (live / ruled
@@ -921,11 +921,11 @@ outside reader yet (bc-dev-mcp adopts it later, agent-tasks Q10).
 ### 7.5 prove witness paths (F45)
 
 Witnesses that share a tail print it once under a stable segment id: the first witness prints
-`… → [segment S1: 7 workspace hops] → SetFiles` with the hops listed once under `segments:`, and
-later witnesses print `… → [S1] → SetFiles` (astra: "see first witness" breaks when the order
+`… → [segment S1: 7 workspace hops] → SetPages` with the hops listed once under `segments:`, and
+later witnesses print `… → [S1] → SetPages` (astra: "see first witness" breaks when the order
 changes). Hub sites, guard annotations and tiers stay on the hop that has them. A location
 prints once per line (today `(at X) at X`); a `through` clause prints only when it names a
-routine other than the `in` one (F84, c23's `in …::SetMergePDF, through …::SetMergePDF`). Blocker
+routine other than the `in` one (F84, c23's `in …::SetMergeLetters, through …::SetMergeLetters`). Blocker
 kinds print as counts on one line, with the ones that carry an action (an unrecognized guard, a
 missing `roots.config.json`) listed first. The traversal statistic `coverage: the reverse cone,
 <s> states over <n> nodes` (c02, c29) leaves the human text and stays in JSON (F83). Target:
@@ -1032,21 +1032,20 @@ renderer-owned text (a grep over the 30 answers, also kept as an invariant on th
 
 ### 9.1 explain (F55, F56, F67, F48, F72, F80) — F48, F55, F56 land in V2
 
-- **Calls first** (F55): `calls: Codeunit "CDO E-Mail Template Import/Export"::ExportTemplates
-  (:181)`, the direct callees in source order, at most 5 (impact's routine block too), and, for
+- **Calls first** (F55): `calls: Codeunit "Letter Template Import/Export"::ExportLayouts
+  (:21)`, the direct callees in source order, at most 5 (impact's routine block too), and, for
   each effect the card leads with, its short route from the routine (`UI: DownloadFromStream at
-  <file>:<line>, via ExportTemplates → ExportAsXMLDialog`): a
+  <file>:<line>, via ExportLayouts → ExportLayoutDialog`): a
   callee list alone does not explain how the action reaches its effect (astra).
-- **Tables named when few** (F56): `writes: CDO Setup (Modify at :62; the routine assigns <its 3
+- **Tables named when few** (F56): `writes: Letter Setup (Modify at :<line>; the routine assigns <its
   fields>)` when 3 tables or fewer; the field list follows wave-2 2d (the routine's assignments,
   on INSERT/MODIFY/VALIDATE only) and is labelled as the routine's assignments, not as what each
   `Modify` writes; receiver and control-flow qualifications stay (astra). Impact's `may write 1
   table` becomes the same.
 - **Company context** (F75, astra): when the routine's cone calls `ChangeCompany` (a catalogued
   builtin, so the resolved edge is there), each write line it may affect adds `target company:
-  not established by this analysis (ChangeCompany at <file>:<line>)`. c20's subscriber calls
-  `ChangeCompany` on the setup record, so its CDO Setup
-  write prints that line. The analysis tracks no company per record (§10), so the fact is never
+  not established by this analysis (ChangeCompany at <file>:<line>)`. A subscriber that
+  calls `ChangeCompany` on the setup record prints that line on its Letter Setup write. The analysis tracks no company per record (§10), so the fact is never
   inferred and never silently omitted.
 - **Caller rules** (F67): `caller rule: rejects when not <parameter>.IsRecord; checked by <n>
   callers; no equivalent check recognized in <n> analyzed callers` ("skipped" reads like a bypass,
@@ -1055,7 +1054,7 @@ renderer-owned text (a grep over the 30 answers, also kept as an invariant on th
   the declaration; the root's own excerpt starts at its first statement.
 - **Own events vs reached events** (F72): `events raised (<n>, downstream)` and `publishes: none
   of its own` on one line. **Event names** (F80): the distinct event names print when they come
-  from 5 publishers or fewer (`Codeunit "CDO Events": OnBeforeExportTemplate, OnAfter…`), else
+  from 5 publishers or fewer (`Codeunit "Letter Events": OnBeforeExportLayout, OnAfter…`), else
   `detail: true lists them`.
 
 ### 9.2 query effects (F57) — V2
@@ -1069,13 +1068,13 @@ inventoried)`. The counts include every temp class and unresolved-table operatio
 
 **New** (c30):
 ```
---- touches of "CDO E-Mail Template Header" (table 6175283) ---
+--- touches of "Letter Template Header" (table 50102) ---
   workspace sites: <s> in <r> routines — by op: Get <g>, FindSet …, SetRange …, Modify …, Insert …, SetCurrentKey <k>
   dependency sites: <d> in <q> dependency routines (one dependency routine deep), by op: …
-  by object: Codeunit "CDO E-Mail Template Management" <n1> sites, Table "CDO Document Template Line" <n2>, …
+  by object: Codeunit "Letter Template Management" <n1> sites, Table "Letter Document Line" <n2>, …
   transitive: <n> workspace routines reach one of the sites above (workspace or dependency)
   key-relevant (not exhaustive): Get <g> (primary key), SetCurrentKey <k>, SetRange/SetFilter on key fields …
-    [Get] at <file>:<line> in Table "CDO Document Template Line"::…
+    [Get] at <file>:<line> in Table "Letter Document Line"::…
 ```
 The transitive count and the place of the `Get` are c30's (the fact check's sample); the site counts are not in the
 round-1 answer and stay symbolic until §9.3 is built; the by-op counts add up to the site total.
@@ -1110,13 +1109,13 @@ changed property names. The accounting has both line texts.
 ### 9.5 tests (F63, F64, F82) — F63 lands in V2
 
 The answer **starts** with what to run (astra), in the test app's terms:
-`run first (app "Continia Document Output 365 - Test"): codeunits 68960|68934|… — a superset:
+`run first (app "Letters - Test"): codeunits 50110|50120|… — a superset:
 whole codeunits, N tests, for the <n> selected procedures; then the whole suite (selection
 incomplete: <why>)`. When the selection is exact, the procedures are listed instead and the line
 says `exact`. The same run line, scope and fallback appear in impact's tests line and digest's
-test status (§5.2). `test scope:` prints one clause (`1 test app, <n> tests; 4 apps skipped:
+test status (§5.2). `test scope:` prints one clause (`1 test app, <n> tests; <n> apps skipped:
 alsem_status lists why`); the symbol-download paragraph prints once as `missing test-library
-symbols: 7 apps (Library Assert, …) — add them to Test/.alpackages` (agent-tasks §13.3 Q3's
+symbols: <n> apps (Library Assert, …) — add them to the test app's .alpackages` (agent-tasks §13.3 Q3's
 specific next action, shortened). `production bytes: the same in the production and test
 universes` (c07, c28) becomes `test universe: the same production source as the main engine`
 or is dropped when nothing differs (F82).
@@ -1124,7 +1123,7 @@ or is dropped when nothing differs (F82).
 ### 9.6 status (F65)
 
 `inputs` lists every category the check hashed or compared, from the categories themselves
-(astra: not a fixed `appJson: 1`): on c09 `alFiles <n>, packages 11, appJson 1`, which adds up to
+(astra: not a fixed `appJson: 1`): on c09 `alFiles <n>, packages <n>, appJson 1`, which adds up to
 the hashed count.
 
 ### 9.7 prove JSON (F66)
@@ -1134,7 +1133,7 @@ answer.
 
 **Goldens:** `cli-explain-goldens`, `cli-query-goldens`, impact and tests goldens,
 `cli-output-goldens/cdo/`. **Verify:** c05 names the callee, the route to its UI effect and the
-event names; c20 names CDO Setup and the assigned fields; c11 prints `locks: none observed`
+event names; c20 names Letter Setup and the assigned fields; c11 prints `locks: none observed`
 with its scope; c30 and c18 show ops by kind and direct sites; c22 separates the numeric
 candidate and prints `filters:`; c13 says "byte-order mark"; c07 and c28 start with what to run;
 c09's inputs add up.
@@ -1324,15 +1323,15 @@ finding is rejected any more.
 | F35 | Static `next:` lines | c01, c05, c06 | fable | medium | §6.2 |
 | F36 | Exit-code meaning not in the envelope | c03, c13, c26 | fable | low | §6.3 |
 | F37 | No-engine status does not name `singleApp: true` | c14 | both | low | §6.1 |
-| F38 | Touches callers: 320 KB of repeated witnesses (reviewers disagree, §11) | c17 | both | medium | §7.1 |
-| F40 | query effects JSON 1 MB: routine identities per row, constant `via` | c08 | both | medium | §7.2 |
+| F38 | Touches callers: too large, repeated witnesses (reviewers disagree, §11) | c17 | both | medium | §7.1 |
+| F40 | query effects JSON too large: routine identities per row, constant `via` | c08 | both | medium | §7.2 |
 | F41 | Digest repeats overlapping cones per root | c15, c25 | both | medium | §7.3 |
-| F42 | Digest summary: no `tableAnswers`; almost half of the routines with unexplained `countsOnly` | c15, c25 | both | high | §5.2, §7.3 |
+| F42 | Digest summary: no `tableAnswers`; many routines with unexplained `countsOnly` | c15, c25 | both | high | §5.2, §7.3 |
 | F43 | query effects summary: no writes by table | c08 | fable | medium | §5.2 |
-| F44 | Tests JSON: `hidden` reason ×47; null fields; selection not in summary | c21 | both | medium | §7.4 |
+| F44 | Tests JSON: `hidden` reason repeated per node; null fields; selection not in summary | c21 | both | medium | §7.4 |
 | F45 | prove paths: shared tails repeated; blocker counts; `(at X) at X` | c02 | both | medium | §7.5 |
-| F46 | impact detail: 3,000-character lines; whole-change census repeated | c12, c20 | both | medium | §7.6 |
-| F47 | explain caller-rule line 1,900 characters | c06 | both | low | §7.7 |
+| F46 | impact detail: very long lines; whole-change census repeated | c12, c20 | both | medium | §7.6 |
+| F47 | explain caller-rule line very long | c06 | both | low | §7.7 |
 | F49 | "unknown" with five meanings | c05, c08, c11, c18 | both | medium | §8.1 |
 | F50 | "complete"/"coverage"/"reached" without a subject | c09, c21, c25, c28 | astra | high | §8.1 |
 | F51 | "entry point" with two meanings | c05, c06, c11, c12 | astra | medium | §8.1 |
@@ -1364,7 +1363,7 @@ finding is rejected any more.
 | F81 | `telemetry at 1 place … Base64 Convert` is noise for an export action | c05 | fable (spec review) | low | §5.3 |
 | F82 | `production bytes: the same in the production and test universes` unexplained | c07, c28 | fable (spec review) | low | §9.5 |
 | F83 | `coverage: the reverse cone, <s> states over <n> nodes` is a statistic in human text | c02, c29 | fable (spec review) | low | §7.5 |
-| F84 | `in …::SetMergePDF, through …::SetMergePDF` names one routine twice | c23 | fable (spec review) | low | §7.5 |
+| F84 | `in …::SetMergeLetters, through …::SetMergeLetters` names one routine twice | c23 | fable (spec review) | low | §7.5 |
 | F85 | Touches field `note:` repeats the `searched:` clause (also in F31's text) | c22 | fable (spec review) | low | §5.3 |
 
 ### A.4 Handled elsewhere

@@ -17,7 +17,7 @@
 - Edit files with the Edit/Write tools only — no inline python or sed edits.
 - `FULL` output must be byte-identical to today's `master` (goldens, CDO). No golden may move in this plan.
 - Real-unknown rate stays 0 (`scripts/cdo-gate`).
-- Per task: `scripts/ci-steps task` must pass before the commit. Before the final review: `scripts/ci-steps all` and `scripts/cdo-gate U:/Git/DO-cdo-baseline/Cloud`. Never pipe a gate through `| tail`; redirect to a log and grep it.
+- Per task: `scripts/ci-steps task` must pass before the commit. Before the final review: `scripts/ci-steps all` and `scripts/cdo-gate $CDO_WS`. Never pipe a gate through `| tail`; redirect to a log and grep it.
 - Every new or changed test gets a discrimination proof: break the code it guards, watch it fail, revert, watch it pass, and record both outcomes in the commit message. Assert that a scripted break actually applied.
 - `BuildProfile` has NO default and NO `Default` impl. Every call site states its profile.
 - Never delete a fact the `FULL` profile keeps today (spec §2).
@@ -198,7 +198,7 @@ roots.push((shared, tx, handle)); // keep all alive
 
 Wait until the heap stops moving (the probe's existing 0.9 s settle rule), then record "retained, all updaters idle". Report per-root deltas and the total. Afterwards drop every `tx` (each updater returns when its channel closes) and join the handles. If `spawn_updater`'s signature differs from the one above, follow the code, not this plan, and note it in the report.
 
-- [ ] **Step 3: Measure.** Corpora: the CG harness 7-root set the census used (see `census-report.md`'s corpus table) and CDO (`U:/Git/DO-cdo-baseline/Cloud`), both `embedded` and `symbols`. For each: build peak, retained without updaters (must match the census within noise — a sanity check), retained with updaters idle, and the per-root updater share split into `ResolveIndex`, `DeclSurface` and the object map if the probe can reach them (they are `pub(crate)`; if not, report the per-root delta and say so). Also one process RSS reading per run, labelled as context.
+- [ ] **Step 3: Measure.** Corpora: the CG harness 7-root set the census used (see `census-report.md`'s corpus table) and the pinned baseline (`$CDO_WS`), both `embedded` and `symbols`. For each: build peak, retained without updaters (must match the census within noise — a sanity check), retained with updaters idle, and the per-root updater share split into `ResolveIndex`, `DeclSurface` and the object map if the probe can reach them (they are `pub(crate)`; if not, report the per-root delta and say so). Also one process RSS reading per run, labelled as context.
 
 - [ ] **Step 4: Write `docs/2026-10-04-step0-server-census.md`**: conventions header (heap vs RSS, MiB, probe commit), tables, and one paragraph: the true idle baseline and what the shared updater indexes (spec §6) would remove. Then fill spec §11's retained target with the measured number ("snapshots' ~260 MiB plus one shared copy of the dependency updater indexes" becomes a number).
 
@@ -446,7 +446,7 @@ Before replacing the old `build_dep_texts(&graph, &parsed, primary)`, read its b
 
 - [ ] **Step 4: `DepCache::get` no longer needs the LSP tier.** A live entry now always carries `dep_meta` and `recovered`, and `dep_texts` can be built from any snapshot, so `get` returns any live entry: remove the `.filter(|nodes| nodes.lsp.get().is_some())` and update its doc. Update the `dep_cache.rs` tests whose names assert the old rule (`a_shared_tier_hit_parses_only_the_workspace`, `dep_lsp_tier_after_the_first_root_is_dropped_is_fresh_and_correct`, `roots_share_dep_meta_and_dep_texts`) to the new rule, keeping what each test is FOR: a hit parses only the workspace; a fresh tier after the last root drops is correct; roots share `dep_meta` (now via `dep_nodes.dep_meta`) and `dep_texts`.
 
-- [ ] **Step 5: Equality and gates.** `scripts/ci-steps task` rc=0; `scripts/check-goldens`: no golden moved; `scripts/cdo-gate U:/Git/DO-cdo-baseline/Cloud` PASS (this task changes how every resolution reads dependency metadata, so run CDO now, not only at the end). Add one test: on the multi-app fixture, `ctx.decl_surface()` resolves every dependency routine id to the same `RoutineMeta` that `DeclSurface::build(&ctx.graph, <all units parsed>)` did before (build the old surface from a fresh `parse_snapshot` in the test). Discrimination: build `dep_meta` from all units but the last → FAIL; restore → PASS.
+- [ ] **Step 5: Equality and gates.** `scripts/ci-steps task` rc=0; `scripts/check-goldens`: no golden moved; `scripts/cdo-gate $CDO_WS` PASS (this task changes how every resolution reads dependency metadata, so run that gate now, not only at the end). Add one test: on the multi-app fixture, `ctx.decl_surface()` resolves every dependency routine id to the same `RoutineMeta` that `DeclSurface::build(&ctx.graph, <all units parsed>)` did before (build the old surface from a fresh `parse_snapshot` in the test). Discrimination: build `dep_meta` from all units but the last → FAIL; restore → PASS.
 
 - [ ] **Step 6: Commit**
 ```bash
@@ -568,7 +568,7 @@ Notes for the implementer: `extract_nodes` takes the tier from the unit's proven
   5. **Symbols mode (Review Focus 5):** `DependencySource::Symbols` build: `dep_summaries` empty, `dep_meta` empty, nodes equal today's (compare against a `FULL` build).
   6. **Rung 3 (Review Focus 4):** run `cargo test -p al-sem --lib updater` and the `lsp` umbrella; they must pass unchanged — list the rung-3 tests by name in the commit message.
 
-- [ ] **Step 6: Gates.** `scripts/ci-steps task` rc=0; `scripts/check-goldens`: no golden moved; `scripts/cdo-gate U:/Git/DO-cdo-baseline/Cloud` PASS.
+- [ ] **Step 6: Gates.** `scripts/ci-steps task` rc=0; `scripts/check-goldens`: no golden moved; `scripts/cdo-gate $CDO_WS` PASS.
 
 - [ ] **Step 7: Commit**
 ```bash
@@ -585,11 +585,11 @@ git commit -m "perf: summarize each dependency file at parse time; LIGHT drops i
 
 - [ ] **Step 1: CLAUDE.md.** (a) Architecture, "Consumer 2": replace the claim that `src/engine/l4`/`l5` consume the program engine with the truth: `alsem analyze` runs the program engine only for its preflight count (`fresh_coverage`) and runs the detectors on the separate L3 model until spec step 3 (B3). (b) Add under Testing Philosophy, one bullet: "**Build profiles (spec 2026-10-04 §4).** Every graph build states a `BuildProfile`; there is no default. A memory saving is a profile choice, never a deletion: `FULL` keeps every fact. A tool that reads something must declare it." (c) Key Modules: add `src/program/profile.rs` and `src/program/dep_summary.rs`, one line each.
 
-- [ ] **Step 2: Re-run the probe** (`tools/census-probe`, same corpora and modes as Task 2, with and without updaters). Append the after-step-1 tables to the step 0 report. Expected direction: the first root's build peak loses the dependency syntax trees (804 MiB CG / 915 MiB CDO in embedded mode); `fresh_coverage`'s peak falls similarly; retained memory is unchanged within noise. Report what is measured, not the expectation. Run the `measurement-auditor` agent on the appended section.
+- [ ] **Step 2: Re-run the probe** (`tools/census-probe`, same corpora and modes as Task 2, with and without updaters). Append the after-step-1 tables to the step 0 report. Expected direction: the first root's build peak loses the dependency syntax trees (804 MiB on CG, in embedded mode); `fresh_coverage`'s peak falls similarly; retained memory is unchanged within noise. Report what is measured, not the expectation. Run the `measurement-auditor` agent on the appended section.
 
 - [ ] **Step 3: CHANGELOG** under `## [Unreleased]`: `### Changed` — the summary-at-parse change with the measured peaks (before/after, corpus, mode, heap-not-RSS), and `BuildProfile`; `### Added` — `tools/census-probe` and the phase hook. Plain English.
 
-- [ ] **Step 4: Branch gate.** `scripts/ci-steps all` rc=0 and `scripts/cdo-gate U:/Git/DO-cdo-baseline/Cloud` PASS, each to a log file, grepped.
+- [ ] **Step 4: Branch gate.** `scripts/ci-steps all` rc=0 and `scripts/cdo-gate $CDO_WS` PASS, each to a log file, grepped.
 
 - [ ] **Step 5: Commit**
 ```bash

@@ -9,14 +9,14 @@ A = master (`2e041c6`, cache-disabled), B = master + this change with a warm cac
 
 | corpus | `analyze.total` A | `analyze.total` B | per-pair B/A | median |
 |---|---|---|---|---:|
-| **DO** (real customer workspace) | 3,155 / 3,133 / 3,386 ms | 1,003 / 1,031 / 1,052 | 0.318 / 0.329 / 0.311 | **−68.2 %** |
+| **DO** (real customer workspace) | — | — | 0.318 / 0.329 / 0.311 | **−68.2 %** |
 | 8020 (BC Base App) | 39,708 / 39,739 / 40,825 ms | 37,057 / 36,474 / 37,937 | 0.933 / 0.918 / 0.929 | **−7.1 %** |
 
 `preflight.*` total, which is what the change actually targets:
 
 | corpus | A | B | Δ |
 |---|---|---|---:|
-| DO | 2,614 / 2,602 / 2,772 ms | 474 / 476 / 510 | **−82 %** |
+| DO | — | — | **−82 %** |
 | 8020 | 3,719 / 3,669 / 3,661 ms | 487 / 483 / 466 | **−87 %** |
 
 `parse_snapshot`, `dep_layer`, `assemble_graph`, `resolve_full` and `ctx_drop` all
@@ -46,7 +46,7 @@ formatter-visible output (`opaque_apps` flows into the JSON coverage block):
 | corpus | cold | warm | `ALSEM_NO_PREFLIGHT_CACHE=1` |
 |---|---|---|---|
 | 8020 | `36151bf6…` | `36151bf6…` | `36151bf6…` |
-| DO | `f022f677…` | `f022f677…` | `f022f677…` |
+| DO | the recorded hash | the recorded hash | the recorded hash |
 
 All six exact, and equal to the frozen gate hashes. A cold run and a warm run are
 byte-identical, which is the property the whole design rests on.

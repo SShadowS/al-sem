@@ -100,7 +100,7 @@ context comes from the `.app` manifest; for the workspace, from its `app.json` +
 `{ app: AppId, object_kind, object_id, namespace, name }` for objects; `+ member_signature` for
 routines. Snapshot-qualified (so Spec 4/D5 can diff across snapshots). Namespace-aware (BC 24+).
 Interned. **Resolution uses the dependency topology** (an app sees only its declared dependency
-closure), never a flat global name match — this is what makes 11k-file shadowing sound.
+closure), never a flat global name match — this is what makes shadowing across all files sound.
 
 ### 3.5 `Edge` (the 2-axis structure)
 ```
@@ -129,9 +129,9 @@ now because retrofitting them is expensive.)
 
 ## 4. Validation — how we prove Spec 1 works
 
-1. **Deep re-baseline.** On the CDO Cloud workspace (9/10 deps ship source), build the snapshot
+1. **Deep re-baseline.** On the CDO workspace, build the snapshot
    in **deep** mode and re-measure the 2-axis taxonomy. Report stratified: workspace-originated
-   vs dep-source vs symbol-boundary (charter §8). The shallow 0.11% is superseded; we expect a
+   vs dep-source vs symbol-boundary (charter §8). The shallow rate is superseded; we expect a
    far larger, deeper graph (dep internals now visible) with a new honest baseline.
 2. **ABI cross-check green.** Zero `refuted` routes on the corpus (no false `Source`/`Abi`), or
    every refutation is a real, ticketed resolver bug.
@@ -140,7 +140,7 @@ now because retrofitting them is expensive.)
 4. **Determinism.** Two builds of the same snapshot produce byte-identical serialized graph IDs.
 5. **No regression.** The existing differential/golden suite stays green (the workspace-only path
    is unchanged when run in shallow mode).
-6. **Scale.** Full snapshot (~11k files incl. Base App 8020) builds within a sane budget; warm
+6. **Scale.** Full snapshot (incl. Base App's 8020 files) builds within a sane budget; warm
    rebuild hits cache. (Perf targets firm up later; this is the smoke test that the architecture
    isn't O(N²).)
 
@@ -165,7 +165,7 @@ now because retrofitting them is expensive.)
 
 ## 7. Open questions / risks
 
-- **Memory at scale:** 11k files' IR can't all stay resident. Plan: parse → extract node facts +
+- **Memory at scale:** the IR of all files can't stay resident. Plan: parse → extract node facts +
   ranges → release AST; re-parse on demand from cache. Confirm the fact-extraction is
   lossless-enough that queries rarely need re-parse. *(Validate during §4.6.)*
 - **Embedded-source ≠ compiled reality:** the compiler injects members (`Rec.SystemId`, auto-gen

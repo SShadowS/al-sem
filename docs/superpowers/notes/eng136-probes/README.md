@@ -5,7 +5,7 @@ alc 18.0.41.62505 (`/opt/al-tool`, .NET 10.0.15), Linux; Windows confirmation pe
 - `src/Probe.Codeunit.al`: 132 parameterless methods, each named `P<n>x<c>y` with one char `c`
   whose full uppercase is not one char (Unicode 16, as Python lists them), plus `µ`, `İ`, `ı`,
   `ſ` and the 27 chars ENG-131's fold changed, and an ASCII control.
-- Compile: `/opt/al-tool/al compile /project:<this folder> /packagecachepath:<CDO .alpackages>
+- Compile: `/opt/al-tool/al compile /project:<this folder> /packagecachepath:<symbols>
   /out:probe.app`. 12 AL0586 warnings (invalid identifier chars: the ligatures), no error.
 - Read the ids: `SymbolReference.json` in `probe.app` (a zip), `Codeunits[0].Methods[].Id`.
 - `up.cs`: .NET's `ToUpperInvariant` of each name (`dotnet run up.cs -- names.txt`).

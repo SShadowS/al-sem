@@ -35,13 +35,13 @@ in the tree.
 | 680 Multi-root follow-ups | keep | unchanged (`server.rs:1352`, `watcher.rs:19`) |
 | 784 L-3 globals sharing | keep, text out of date | mechanism moved to `program/body/ir_walk.rs:3607` and `program/model/workspace.rs:2099/2190`; the wake "next L3-substrate pass" no longer exists |
 | 860 FindingConfidence carries ids | keep, text out of date | `UncertaintyTable` is deleted; a d1 confidence bucket would go in `ALSEM_RETAINED_CENSUS` |
-| 882 Residual duplicate-id groups | keep, text out of date | "0 on DO" holds for the workspace; the CDO cross-app model has 2 preproc-arm groups in Base App `PageManagement` (CHANGELOG 2.x); `compute_routine_id` is in `program/body/scope.rs:161` |
+| 882 Residual duplicate-id groups | keep, text out of date | the claim about the workspace still holds; the cross-app model has preproc-arm groups in Base App `PageManagement` (CHANGELOG 2.x); `compute_routine_id` is in `program/body/scope.rs:161` |
 | 1038 d55 rootCauseKey | keep | code at `d55.rs:72/75` |
 | 1054 Preflight shared parse | **close (obsolete)** | L3 is gone; `analyze` parses once through the program context |
 | 1069 FreshCoverage reporting | keep, text out of date | ABI-error and missing-dependency reporting exist (`dependency_ledger`, FW2, test `abi_ingest.rs:1765`); open: the serde-default-empty exemption (`full.rs:3579`) |
 | 1074 Number-less object identity | **close (fixed by #83, 2.0.2)** | ids take `ir_object_key`; residual: an empty object name, a table number that does not parse |
-| 1084 ProvenAbsent | keep | undecided (needs the CDO call-graph stats) |
-| 1085 Implicit conversions | **close (built)** | implemented with `implicit_conversions_follow_the_compiler`; `ambiguousResolved` is 0 for CDO primary but up to 459 in dependency bodies (`program_resolve_harness`), so the wake as written is already met |
+| 1084 ProvenAbsent | keep | undecided (needs the call-graph stats) |
+| 1085 Implicit conversions | **close (built)** | implemented with `implicit_conversions_follow_the_compiler`; for what is left see `ambiguousResolved` in `program_resolve_harness`; the wake as written is already met |
 | 1086 Full ParseStatus gate | keep | unchanged |
 | 1087 Protected `Variables[]` | **close (fixed by ENG-26)** | residual is ENG-63 |
 | 1088 Preproc-symbol fidelity | keep | owned by ENG-53 |

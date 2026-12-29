@@ -10,37 +10,35 @@ parallel raw half would pay. It would pay little. The orchestrator stopped the t
 
 Setup:
 - binary: master `2564958b` (TLS-29 landed), release-fast;
-- workspace: the pinned CDO baseline;
+- workspace: the pinned baseline;
 - one traced run each, with `ALSEM_CONES_CENSUS=1`;
-- inputs: the TLS-28 diff (`bc3ccb18~5..bc3ccb18`);
+- inputs: the TLS-28 diff (`HEAD~5..HEAD` in the pinned baseline);
 - host: MemAvailable ≥ 35 GiB and load < 10 at the start, under outside load.
+
+Times, with each command's `cone.walk` span = 1 (the full measurements are kept privately):
 
 | | `impact --diff` | `digest --diff` |
 |---|---:|---:|
-| wall | 161.0 s | 80.0 s |
-| peak RSS | 3,568 MiB | 6,452 MiB |
-| `cone.walk` span (one walk; the serial loop) | 7,238 ms (4.5%) | 6,109 ms (7.6%) |
-| `context.capability_cones` (with `pd.solve`) | 8,913 ms | 7,552 ms |
-| SCC times summed | 7,218 ms | 6,088 ms |
-| critical path (the bound for any scheduler) | 1,488 ms | 1,410 ms |
-| slowest SCC (the big recursive one) | 1,209 ms | 1,168 ms |
-| raw BFS member walks | 30, 821 ms | 30, 812 ms |
-| singleton raw scan + emission | 158 + 147 ms | 136 + 122 ms |
+| `cone.walk` span (one walk; the serial loop) | 1 (4.5% of the wall) | 1 (7.6% of the wall) |
+| `context.capability_cones` (with `pd.solve`) | 1.23 | 1.24 |
+| SCC times summed | 1.00 | 1.00 |
+| critical path (the bound for any scheduler) | 0.21 | 0.23 |
+| slowest SCC (the one with the raw walks) | 0.17 | 0.19 |
+| raw BFS member walks | 0.11 | 0.13 |
+| singleton raw scan + emission | 0.02 + 0.02 | 0.02 + 0.02 |
 
-Each command composes cones once. The raw half itself is small: about 1.1 s in impact, about
-1.07 s in digest.
+Each command composes cones once. The raw half itself is small: x0.16 of the walk in impact,
+x0.18 in digest.
 
 ## The finding: the raw walks sit in one SCC
 
-All 30 raw BFS member walks fall in the big recursive SCC, the roots' cycle in CDO's
-call graph. That one SCC therefore takes 1.2 s in these commands, against 122 ms in `analyze`.
-It sets the critical path at 1.41-1.49 s, against 0.38 s for analyze.
+The raw BFS member walks fall in one recursive SCC. That one SCC therefore takes
+nearly ten times as long in these commands as in `analyze`. It sets the critical path at x3.7-x3.9 of analyze's.
 
-A parallel walk like TLS-29's would take the walk from about 7.2 s to about 1.7 s at 8 workers.
-- That saves about 5.5 s per `impact` (−3.4%) and about 4.5 s per `digest` (−5.6%).
-- cdo-gate's impact phase (344 s in TLS-29's landing gate, five `impact` processes) might drop by
-  10-20 s.
-- Running the big SCC's member walks on several workers would save about another second.
+A parallel walk like TLS-29's would take the walk to about x0.24 at 8 workers.
+- That saves about 3.4% of an `impact`'s wall and about 5.6% of a `digest`'s.
+- cdo-gate's impact phase (five `impact` processes) might drop by 3-6%.
+- Running that SCC's member walks on several workers would save a little more.
 
 ## What would make it worth revisiting
 
@@ -48,7 +46,7 @@ A parallel walk like TLS-29's would take the walk from about 7.2 s to about 1.7 
   get hundreds of roots, or roots spread over many SCCs. The census line `cone_scc:` …
   `member_walks=` and `walk_total=` shows it.
 - **A walk that becomes a large share of the wall:** for example after `digest`'s batches
-  (70 s of impact) get faster. The walk's 7 s would then weigh more.
+  (about x0.43 of impact) get faster. The walk would then weigh more.
 - **The resident engine's walk going parallel** (the TLS-22 rule: `cdo-speed` passes, memory
   within 1.10). Its raw emission would need the same task-local raw sink.
 
@@ -63,5 +61,5 @@ A parallel walk like TLS-29's would take the walk from about 7.2 s to about 1.7 
 - **Why the output would not change:** each subject's refs are sorted by content (`cmp_joined`
   over the rep's and hop's fields), and a subject is emitted by one task. So a different table
   order changes no output.
-- **Also needed:** split the big SCC's member walks across workers, then the guards and the
+- **Also needed:** split that SCC's member walks across workers, then the guards and the
   review.

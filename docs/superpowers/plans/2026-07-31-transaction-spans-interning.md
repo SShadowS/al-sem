@@ -73,8 +73,8 @@ cd "$WT"
 ```
 
 `corpus-8020` = BC Base App, 8,020 `.al` files / 100,941 routines (the corpus that
-actually exercises this code path). `DO_WS` = the real Continia customer workspace —
-small, fast (~10 s), and the byte-identity oracle.
+actually exercises this code path). `DO_WS` = the second private workspace —
+fast, and the byte-identity oracle.
 
 ## File Structure
 
@@ -588,7 +588,7 @@ bash scripts/check-goldens > logs/r1-goldens.log 2>&1; echo "EXIT=$?"
 git status --short tests/ | head
 ```
 
-Expected: SHA equals `f022f677d2650b2399fc3aa5a7625bc6c078d90dd51cdb80e1e3705808fee3ea`,
+Expected: SHA equals the recorded hash,
 `check-goldens` EXIT=0, zero files under `tests/` modified.
 
 - [ ] **Step 6: Measure and commit**

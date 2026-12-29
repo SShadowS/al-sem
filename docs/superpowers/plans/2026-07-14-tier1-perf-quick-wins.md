@@ -2,9 +2,9 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Land the three review-verified Tier-1 items from the 2026-07-14 investigation synthesis: (1) make `handlers::incoming` O(refs) instead of O(refs²), (2) delete the redundant `LspSnapshot.dep_decl_by_id` and serve dependency decl lookups from the existing `dep_meta` frozen tier (~103 MB RSS + ~150-200 ms cold start), (3) close the rung-1 measurement blind spot by benching/gating the production scoped-context path.
+**Goal:** Land the three review-verified Tier-1 items from the 2026-07-14 investigation synthesis: (1) make `handlers::incoming` O(refs) instead of O(refs²), (2) delete the redundant `LspSnapshot.dep_decl_by_id` and serve dependency decl lookups from the existing `dep_meta` frozen tier (saves RSS and cold start), (3) close the rung-1 measurement blind spot by benching/gating the production scoped-context path.
 
-**Architecture:** All three changes are behaviour-preserving. Item 1 restructures one query handler's loop (output byte-identical — ordering is fixed by existing sorts). Item 2 unifies the two per-dep-routine maps onto `dep_meta` via a new borrowed `DeclView<'_>` served by `LspSnapshot::decl_and_text`, deleting `build_dep_indexes`'s O(127k) decl loop and the ~103 MB duplicate map. Item 3 extracts `spawn_updater`'s hot-loop context construction into a public `Rung1Context` type used by BOTH production and the new bench/gate, so the gate measures the path users actually run.
+**Architecture:** All three changes are behaviour-preserving. Item 1 restructures one query handler's loop (output byte-identical — ordering is fixed by existing sorts). Item 2 unifies the two per-dep-routine maps onto `dep_meta` via a new borrowed `DeclView<'_>` served by `LspSnapshot::decl_and_text`, deleting `build_dep_indexes`'s loop over every dependency decl and the duplicate map. Item 3 extracts `spawn_updater`'s hot-loop context construction into a public `Rung1Context` type used by BOTH production and the new bench/gate, so the gate measures the path users actually run.
 
 **Tech Stack:** Rust; criterion (`benches/lsp_pipeline.rs`); existing parity gate (`tests/lsp_incremental_parity.rs`); release perf gate (`tests/perf_bounds.rs`).
 
@@ -240,7 +240,7 @@ In `src/lsp/snapshot.rs`:
 /// data — the common shape of a workspace [`DeclEntry`] and a dependency
 /// [`RoutineMeta`] (`dep_meta` tier), so [`LspSnapshot::decl_and_text`] can
 /// serve BOTH without materializing a second owned map for dependencies
-/// (the old `dep_decl_by_id` duplicated ~103 MB of `dep_meta`'s data on a
+/// (the old `dep_decl_by_id` duplicated much of `dep_meta`'s data on a
 /// CDO-scale workspace, plus an O(all-dep-decls) build pass at every rung-3).
 #[derive(Clone, Copy, Debug)]
 pub struct DeclView<'a> {
@@ -362,9 +362,9 @@ CHANGELOG.md under `[Unreleased] > Changed`:
 ```markdown
 - Deleted `LspSnapshot.dep_decl_by_id` — dependency decl lookups
   (`decl_and_text`) are now served directly from the `dep_meta` frozen tier
-  via a borrowed `DeclView`, removing a fully redundant ~126k-entry map
-  (~103 MB steady-state RSS on a CDO-scale workspace) and the O(all-dep-decls)
-  `build_dep_indexes` decl pass (~150-200 ms of every cold start / rung-3
+  via a borrowed `DeclView`, removing a fully redundant map
+  (less steady-state RSS on a CDO-scale workspace) and the O(all-dep-decls)
+  `build_dep_indexes` decl pass (part of every cold start / rung-3
   rebuild). LSP responses are byte-identical (both maps were built from the
   same frozen `RoutineMeta` source).
 ```
@@ -549,11 +549,11 @@ Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>"
 
 - [ ] **Step 1: Measure LSP steady-state RSS + cold start (AFTER only)**
 
-Workspace: a second private workspace. Methodology: EXACTLY §8's (scratch raw-stdio LSP client, documented in `.superpowers/sdd/owned-decl-surface/task-4-report.md` §4 — spawn release binary, `initialize` (percent-encoded rootUri), `initialized`, `didOpen` one workspace file, `prepareCallHierarchy`, RSS via psutil at first response and +30s; ≥4 fresh-process trials, exclude the disk-cold first, report the median of the rest). BEFORE baselines (do NOT re-measure): steady-state RSS ~726-750 MB, cold start ~2.82 s (perf doc §8, measured at the cold-start fix). Expected AFTER: RSS down ~100 MB (the dep_decl_by_id deletion), cold start down ~150-200 ms. Delete the scratch driver afterwards — never commit it.
+Workspace: a second private workspace. Methodology: EXACTLY §8's (scratch raw-stdio LSP client, documented in `.superpowers/sdd/owned-decl-surface/task-4-report.md` §4 — spawn release binary, `initialize` (percent-encoded rootUri), `initialized`, `didOpen` one workspace file, `prepareCallHierarchy`, RSS via psutil at first response and +30s; ≥4 fresh-process trials, exclude the disk-cold first, report the median of the rest). BEFORE baselines (do NOT re-measure): steady-state RSS and cold start from perf doc §8 (measured at the cold-start fix). Expected AFTER: RSS about x0.86 (the dep_decl_by_id deletion), cold start about x0.94. Delete the scratch driver afterwards — never commit it.
 
 - [ ] **Step 2: Append §10 to `docs/perf-regression-t3-vs-0.9.3.md`**
 
-Following §6/§8's close-out format: a before/after table (RSS, cold start, `incoming` bench median, both rung-1 medians), what changed (the three items, one line each), and honest notes (if RSS lands off the ~100 MB prediction, say so and why — the attribution report predicts 102.8 MB of net heap, but allocator slack means RSS moves less than heap).
+Following §6/§8's close-out format: a before/after table (RSS, cold start, `incoming` bench median, both rung-1 medians), what changed (the three items, one line each), and honest notes (if RSS lands off the prediction, say so and why — the attribution report predicts net heap, but allocator slack means RSS moves less than heap).
 
 - [ ] **Step 3: Validate + commit**
 

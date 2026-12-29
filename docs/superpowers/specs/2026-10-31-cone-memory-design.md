@@ -13,20 +13,21 @@ Dates: revision 1 2026-10-31 (`aa33ed62`); revision 2 2026-10-31.
 | astra round 1 | GPT (astra) | Approve with changes; eight findings (row size, circular oracle, recursive selection described wrongly, sort tests, estimates, kind needs, missed readers, policy test cases). All accepted. |
 | Fable r2 | Claude | 16-byte snapshot handle; frozen old-emission oracle; first-seen BFS stated; hop interning by content; DEFER on kind needs; readers and empties added. |
 | astra round 2 | GPT | Approve with changes; seven findings (subject-construction contract, frozen `candidate_wins`, hop mutation, retained-rep measurement, step-0 label, `literal_reach` and mutation-style tests, pd arena in the CDO proof). All accepted. Step 0 may start. |
-| Fable r3 = this revision | Claude | Subject contract, retained-rep census (27,477 entries, 18 MB), oracle audit, CDO pd-arena comparison. |
+| Fable r3 = this revision | Claude | Subject contract, retained-rep census, oracle audit, CDO pd-arena comparison. |
 
 ## 0. Summary
 
-`compose_snapshot` over the cross-app CDO model peaks at **46.4 GB RSS** (37.6 GiB of
-live heap). Almost all of it is one thing stored twice: every routine's **inherited
+`compose_snapshot` over the cross-app model of a large workspace has a very high memory peak. (Sizes
+and times measured on it are given as ratios in this document. The full measurements are
+kept privately.) Almost all of it is one thing stored twice: every routine's **inherited
 capability facts** (the effects a routine gets from the code it calls). There are
-**17.0 million** of them. The cone stores each as a full owned copy of the callee's fact
-(713 bytes on average), and the snapshot then makes a second, larger owned copy
-(883 bytes), plus a sort-key string and a flatten copy. Everything that is not an
-inherited fact costs 3.0 GiB live (4.85 GB RSS).
+**a great many** of them. The cone stores each as a full owned copy of the callee's fact,
+and the snapshot then makes a second owned copy (x1.24 the size), plus a sort-key string
+and a flatten copy. Everything that is not an inherited fact costs x0.08 of the live peak
+(x0.10 of the RSS peak).
 
 Each inherited fact is "callee fact X, reached through my first-hop edge Y". There are
-only 27,477 distinct callee facts that win anywhere and 38,081 distinct first hops. This
+far fewer distinct callee facts that win anywhere, and far fewer distinct first hops. This
 revision stores an inherited fact once, as **two `u32` indexes (8 bytes)** into two
 small shared tables, and lets every reader see the full fact through a borrowed view
 whose accessors apply `retag`'s rules. The snapshot keeps `Vec<SnapshotCapabilityFact>`,
@@ -36,10 +37,10 @@ subject contains `|`, which is checked; a global exact sort otherwise), sorted p
 subject in parallel inside one pre-sized vector. Every output stays byte-identical; no
 golden is regenerated.
 
-Targets (kept until measured): cross-app full-model `compose_snapshot` **≤ 6 GB RSS**
-(from 46.4), cross-app `alsem policy check` **≤ 3.5 GB** (from 9.49), single-app no
+Targets (kept until measured): cross-app full-model `compose_snapshot` **≤ 6 GB RSS**,
+cross-app `alsem policy check` **≤ 3.5 GB**, single-app no
 regression. Step 1 also fixes a **live** cost: `policy check` holds the same owned
-copies for its primary routines (7.0 GB of its 9.49 GB peak).
+copies for its primary routines (about three quarters of its peak).
 
 ## 1. Terms
 
@@ -61,7 +62,7 @@ copies for its primary routines (7.0 GB of its 9.49 GB peak).
   (`build_cross_app_base_from`, `capability_cone.rs:4065`) moves the dependency routines'
   own calls out of `model.calls`, so a snapshot over it sees only workspace callers (the
   "cut"). `program_calls::assemble_and_resolve_cross_app_program` returns the model
-  **before** that split (the "full" graph). The 46 GB peak needs the full model.
+  **before** that split (the "full" graph). The high peak needs the full model.
 
 ## 2. The measured problem
 
@@ -78,7 +79,7 @@ their sizes. Built with the `release-fast` settings (thin LTO, 4 codegen units).
 snapshot phase. Two further temporary censuses (revision 2, reverted) counted the
 distinct representatives and first hops the raw emission makes.
 
-Commands (workspace `CDO_WS = /home/sshadows/Projects/DO-cdo-baseline/Cloud`, `bc3ccb18`):
+Commands (`$CDO_WS` is the pinned baseline):
 
 ```
 /usr/bin/time -v cone-probe single $CDO_WS --stats
@@ -92,72 +93,75 @@ ALSEM_RETAINED_CENSUS=1 alsem policy check ...                  # for witness.ra
 
 ### 2.2 Baseline: whole runs
 
-| Run | Peak RSS | Wall |
-|---|--:|--:|
-| probe, single-app (model + `compose_snapshot`) | 0.93 GB | 9.0 s |
-| probe, cross-app full model (model + `compose_snapshot`) | **46.4 GB** (45.3 GB at the end of the snapshot) | 137 s with `--stats`, 104 s without |
-| probe, cross-app full model, cone raw scope `None` (no inherited facts at all) | 4.85 GB | 34 s |
-| `alsem analyze --preset transaction-integrity`, cross-app (production: the cut) | 5.18 GB | 66 s |
-| `alsem policy check`, cross-app (production) | **9.49 GB** | 41 s |
+| Run | Peak RSS (cross-app full model = 1) |
+|---|--:|
+| probe, single-app (model + `compose_snapshot`) | 0.02 |
+| probe, cross-app full model (model + `compose_snapshot`) | **1** (0.98 at the end of the snapshot) |
+| probe, cross-app full model, cone raw scope `None` (no inherited facts at all) | 0.10 |
+| `alsem analyze --preset transaction-integrity`, cross-app (production: the cut) | 0.11 |
+| `alsem policy check`, cross-app (production) | **0.20** |
 
-The production analyze run confirms the 45 GB case is latent: the ordering cell
+Without inherited facts the full-model run also takes x0.33 of the wall time. `--stats`
+adds about a third to a run.
+
+The production analyze run confirms the high peak is latent: the ordering cell
 (d47/d49/d51) does call `compose_snapshot` on the cross-app model, but on the cut, where
 it is cheap.
 
 ### 2.3 Breakdown: cross-app full model (live heap, counting allocator)
 
-| Phase / part | Live heap | Time |
-|---|--:|--:|
-| Model (`assemble_and_resolve_cross_app_program`) | 0.86 GiB retained, 2.75 GiB phase peak | 19 s |
-| `build_r3a3_source_only_base` (graph + direct facts + cone) | +12.4 GiB retained | 43 s |
-| — of which **raw inherited facts** | **11.3 GiB** (17,017,608 facts, **713 B/fact**) | |
-| — clone of `ws_routines` / pd solution / graph / calls / direct + coverage / rest | 0.51 / 0.32 / 0.08 / 0.07 / 0.09 / 0.02 GiB | |
-| — same base with raw scope `None` | 1.10 GiB retained; peak only 0.25 GiB above it | **7.4 s** |
-| `compose_snapshot_from_base` | +14.9 GiB retained, **37.6 GiB live peak** | 32–41 s |
-| — `snapshot.capability_facts` | **14.0 GiB** (17,057,037 facts, **883 B/fact**) | |
-| — every other snapshot field | 0.86 GiB | ~5 s |
+All values are shares of the live peak (= 1).
+
+| Phase / part | Live heap |
+|---|--:|
+| Model (`assemble_and_resolve_cross_app_program`) | 0.02 retained, 0.07 phase peak |
+| `build_r3a3_source_only_base` (graph + direct facts + cone) | +0.33 retained |
+| — of which **raw inherited facts** | **0.30** |
+| — clone of `ws_routines`, pd solution, graph, calls, direct + coverage, rest | 0.03 together, the first two most of it |
+| — same base with raw scope `None` | 0.03 retained; peak only 0.01 above it; **x0.17 of the time** |
+| `compose_snapshot_from_base` | +0.40 retained, **1 live peak** |
+| — `snapshot.capability_facts` | **0.37** (x1.24 the bytes per fact of raw) |
+| — every other snapshot field | 0.02 |
 
 Inside `derive_capability_facts` (`src/engine/l5/snapshot.rs:1812`), live heap at the marks:
 
 | Mark | Live | Peak since last mark |
 |---|--:|--:|
-| start | 13.3 GiB | |
-| per-routine `Vec`s built (parallel) | 31.5 GiB | 31.6 GiB |
-| flattened into one `Vec` | 27.3 GiB | **36.7 GiB** (the per-routine Vecs and the growing flat Vec are both alive) |
-| sorted (`sort_by_cached_key`) | 27.3 GiB | 33.0 GiB (one key `String` per fact: +5.7 GiB) |
+| start | 0.35 | |
+| per-routine `Vec`s built (parallel) | 0.84 | 0.84 |
+| flattened into one `Vec` | 0.73 | **0.98** (the per-routine Vecs and the growing flat Vec are both alive) |
+| sorted (`sort_by_cached_key`) | 0.73 | 0.88 (one key `String` per fact: +0.15) |
 
-So at the peak the heap holds: model 0.9 + base without raw 1.1 + **raw 11.3** +
-**snapshot facts in per-routine Vecs ~18 (with growth slack)** + **flat Vec being
-filled ~5**. The cone's own working set is small: with raw off, the base phase peaks
-only 0.25 GiB above what it keeps. RSS is 1.2× the live heap here (45.3 GB against
-37.6 GiB): glibc keeps freed pages.
+So at the peak the heap holds: model 0.02 + base without raw 0.03 + **raw 0.30** +
+**snapshot facts in per-routine Vecs ~0.5 (with growth slack)** + **flat Vec being
+filled ~0.1**. The cone's own working set is small: with raw off, the base phase peaks
+only a little above what it keeps. RSS is 1.2× the live heap here: glibc keeps freed
+pages.
 
 ### 2.4 The facts themselves
 
 From `cone-probe cross --stats`:
 
-- **Per routine**: 53 % inherit nothing; p50 0, p90 68,
-  **p99 9,402, p99.9 9,675, max 10,027**. The graph has a giant core: a routine
-  that reaches it inherits about 9,400 facts.
-- **Sharing**: 25,048 distinct callee facts (the fact without subject, provenance and
-  the four first-hop fields) and 38,081 distinct first hops (subject, via, call site,
-  op, event). Every one of the 17.0 M facts is a distinct (callee fact, first hop) pair.
-- **Strings**: the top-level strings alone are 264 B/fact (4.2 GiB); the rest is the
-  416-byte struct and the strings inside `extra` and `resource_arg_source`.
-- **Kinds**: **78 % are event `publish` facts** (13.3 M); then table read 1.55 M, insert
-  0.87 M, delete 0.52 M, modify 0.47 M, lock 0.18 M; everything else under 0.01 M each.
-- **Roots**: the reportable roots hold 9.78 M facts, **57.4 %**.
-- **Serialized**: `snapshot.capability_facts` as compact JSON is **8.8 GiB** (544 B/fact).
-- **Single-app** for scale: 162,651 inherited facts, raw 114 MiB (737 B/fact), snapshot
-  facts 160 MiB (1,000 B/fact).
-- Direct facts: 39,429. Snapshot rows: 17,057,037.
+- **Per routine**: very uneven. A routine that reaches a large core of the graph
+  inherits very many facts.
+- **Sharing**: few distinct callee facts (the fact without subject, provenance and
+  the four first-hop fields) and few distinct first hops (subject, via, call site,
+  op, event). Every one of the facts is a distinct (callee fact, first hop) pair.
+- **Strings**: the top-level strings alone are over a third of a fact's bytes; the rest is
+  the 416-byte struct and the strings inside `extra` and `resource_arg_source`.
+- **Kinds**: event `publish` facts are a large part.
+- **Roots**: the reportable roots hold **most** of the facts.
+- **Serialized**: `snapshot.capability_facts` as compact JSON is x0.62 of its size in memory.
+- **Single-app** for scale: far fewer inherited facts; raw and snapshot facts take about
+  x0.01 of the cross-app size each, at slightly more bytes per fact.
+- Snapshot rows: the inherited facts plus the far fewer direct facts.
 
 ### 2.5 The same representation in a live command
 
-`alsem policy check` cross-app on CDO composes raw for every primary routine
+`alsem policy check` cross-app composes raw for every primary routine
 (`WitnessRequest::primary`, `src/engine/session.rs:166`). The census prints
-`witness.members=<n> witness.raw_bytes=6966269866` (7.0 GB, a lower bound) against a
-9.49 GB process peak. That is the 9.78 M root facts above in the same 713-byte form.
+`witness.members=<n> witness.raw_bytes=<n>`: about three quarters (a lower bound) of the
+process peak. That is the root facts above in the same owned form.
 
 ### 2.6 Layout sizes (revision 2; `rustc -O`, x86-64)
 
@@ -174,10 +178,10 @@ From `cone-probe cross --stats`:
 
 ### 2.7 First-hop identities (revision 2)
 
-Over the 17,017,608 emitted facts: 38,846 first hops distinct by edge address (the same
+Over the emitted facts there are slightly more first hops distinct by edge address (the same
 with the subject added, since each edge is owned by one caller's outgoing vector,
-`capability_cone.rs:1359-1372`) against **38,081** by content (subject, via, call site,
-op id, event id). The 765 extra edges differ only in their target, which `retag` never
+`capability_cone.rs:1359-1372`) than by content (subject, via, call site,
+op id, event id). The extra edges differ only in their target, which `retag` never
 reads. So hops are interned by content, never by address.
 
 ### 2.8 Retained representatives (revision 2)
@@ -187,16 +191,14 @@ full content including its own subject), hashing on every record so a reused add
 with new content counts as a new identity, and classified a rep as a **producer
 variant** when its address was seen in a producer-solve (`own`) loop.
 
-| Count | Value |
-|---|--:|
-| retained identities (address, content) | 27,868 |
-| direct reps by address (today the owned `direct` copy and the cone's `Arc` copy count apart) | 25,450 |
-| **direct reps by content** (what the design keeps once `dedup_direct` mints the one `Arc`) | **25,059**, 16.2 MB with strings |
-| **producer variants** `(producer, TempState)` that win somewhere | **2,418**, 1.8 MB |
-| distinct addresses / address reuses observed | 22,466 / 5,402 |
-| producer-solve `Arc`s seen (winning or not) | 4,069 |
+- Direct reps by address (today the owned `direct` copy and the cone's `Arc` copy count apart)
+  are slightly more than **direct reps by content** (what the design keeps once `dedup_direct`
+  mints the one `Arc`).
+- **Producer variants** `(producer, TempState)` that win somewhere are a small part of the reps.
+- Many addresses were reused.
 
-The design's rep table holds **27,477 entries, about 18 MB**. Address reuse is real,
+The design's rep table holds the direct reps by content and the producer variants, and is
+**small**. Address reuse is real,
 so the table must hold a strong `Arc` per entry (§5).
 
 ## 3. Who reads inherited facts, and which fields
@@ -341,8 +343,8 @@ from the caller's lookup key. A drain (`take_subjects`) moves whole
 and a table owner until the tree has projected them. Indexes come from
 `u32::try_from(len).expect(..)` and additionally reject `u32::MAX`.
 
-Sizes on CDO cross-app: 17.0 M × 8 B = **136 MB** for the refs (from 11.3 GiB); the
-tables ~25 MB (§2.7–2.8). Policy's 9.78 M root facts: 78 MB (from 7.0 GB).
+Sizes, cross-app: 8 B a fact for the refs, about **1 %** of today's owned copy; the
+tables are smaller still (§2.7–2.8). Policy's root facts shrink by the same factor.
 
 ### 4.2 How readers see a fact
 
@@ -387,7 +389,7 @@ rules; test T1 pins that the two agree, with the old `retag` kept as a `#[cfg(te
 oracle. Policy's `FieldEvalContext.fact` becomes `Option<FactRef<'a>>`; the predicate
 field reads and `emit_match_finding` go through accessors; nothing in policy
 materializes (its loop is rule-outer, so per-subject materialization would clone up to
-9.78 M facts per rule).
+every root fact per rule).
 
 ### 4.3 The snapshot row: a 16-byte handle, subjects from the emitting routine
 
@@ -447,9 +449,9 @@ lifetime-carrying view threads through ~30 digest signatures, the pd arena,
 fingerprint, test coverage, CBOR and every test that builds a snapshot; the handle
 changes field reads to method calls and nothing else, at the same 16 B per row.
 
-Size on CDO cross-app: 17.06 M × 16 B = **273 MB** (from 14.0 GiB), plus `SnapRep`s
-(27,477 inherited reps + 39,429 direct facts ≈ 67 k rows ≈ 40 MB with strings),
-`SnapHop`s (38,081 × ~150 B ≈ 6 MB), subjects (33 k).
+Size, cross-app: 16 B a row, about **2 %** of today's owned row, plus the much smaller
+`SnapRep`s (inherited reps and direct facts, with strings), `SnapHop`s (~150 B each) and
+subjects.
 
 ### 4.4 The sort, preserved exactly
 
@@ -464,11 +466,11 @@ the snapshot sort, `sort_inherited` and policy's `fact_sort_key`; all three stay
 `subject + "|"` is prefix-free across distinct subjects, so comparing keys equals
 comparing `(subject + "|", rest)` lexicographically. Then: (1) each emission group is
 one unit; groups whose subject strings are equal (two internal ids with one stable id)
-are concatenated in emission order; (2) sort the units by `subject + "|"` (33 k `String`
-compares); (3) allocate ONE `Vec<SnapshotCapabilityFact>` of the exact total and fill
+are concatenated in emission order; (2) sort the units by `subject + "|"` (one `String`
+per subject); (3) allocate ONE `Vec<SnapshotCapabilityFact>` of the exact total and fill
 each unit's slice in parallel (no per-routine Vecs survive, no flatten); (4) stable-sort
 each slice by `cmp_joined` over the seven remaining fields through the accessors; slices
-are ≤ 10,027 rows and sort in parallel. Fallback: the emitted subject strings are
+are short and sort in parallel. Fallback: the emitted subject strings are
 scanned first; if any contains `|`, one global stable sort with `cmp_joined` over all
 eight fields runs instead.
 
@@ -515,8 +517,8 @@ read. Keep the explicit per-routine list, compact.
 
 ## 6. Fact-kind needs: deferred
 
-Should consumers declare which inherited fact **kinds** they need (78 % are event
-`publish` facts)?
+Should consumers declare which inherited fact **kinds** they need (event `publish`
+facts are a large part)?
 
 | Reader | Kinds it acts on |
 |---|---|
@@ -550,28 +552,29 @@ their numbers drop, and that is recorded with the change.
 ## 7. Targets and expectations
 
 Targets (commitments, measured with the probe and the commands of §2.1 on release-fast,
-pinned CDO baseline):
+pinned baseline):
 
-| Run | Today | Target |
-|---|--:|--:|
-| cross-app full-model `compose_snapshot` (probe) | 46.4 GB RSS / 37.6 GiB live | **≤ 6 GB RSS, ≤ 4.5 GiB live** |
-| `alsem policy check` cross-app | 9.49 GB | **≤ 3.5 GB** |
-| single-app `compose_snapshot` (probe) | 0.93 GB | no regression (≤ 0.95 GB) |
-| `alsem analyze --preset transaction-integrity` cross-app | 5.18 GB, 66 s | no regression |
-| full-model `compose_snapshot` wall (probe, no `--stats`) | 104 s | ≤ 60 s (goal) |
+| Run | Target |
+|---|--:|
+| cross-app full-model `compose_snapshot` (probe) | **≤ 6 GB RSS, ≤ 4.5 GiB live** |
+| `alsem policy check` cross-app | **≤ 3.5 GB** |
+| single-app `compose_snapshot` (probe) | no regression |
+| `alsem analyze --preset transaction-integrity` cross-app | no regression |
+| full-model `compose_snapshot` wall (probe, no `--stats`) | ≤ 60 s (goal) |
 
 Expectations (not commitments), with their arithmetic:
 
-- Full-model snapshot live heap ≈ floor 3.0 GiB + refs 0.14 + rows 0.27 + `SnapRep`s
-  ~0.04 + hops/subjects ~0.01 + `InheritedTables` ~0.02 ≈ **3.5 GiB**; RSS at the floor
-  run's ratio (4.85 GB for 3.0 GiB) about 5.0–5.5 GB. Retained heap and peak RSS are
-  measured separately.
-- Policy check: the 7.0 GB `witness.raw_bytes` is a live-census bucket, not a peak
-  component; refs for 9.78 M facts are 78 MB and the tables ~25 MB; expectation about
-  2.7–3.0 GB, to be measured.
+- Full-model snapshot live heap ≈ the floor (the run without inherited facts) + refs + rows
+  + `SnapRep`s + hops/subjects + `InheritedTables`. The rows are the largest addition, the
+  refs the next; all additions together are less than a fifth of the floor. RSS at the
+  floor run's ratio stays under the target. Retained heap and peak RSS are measured
+  separately.
+- Policy check: `witness.raw_bytes` is a live-census bucket, not a peak
+  component; the refs are about 1 % of it and the tables less; expectation about
+  x0.3 of today's peak, to be measured.
 - Step 0 alone (the sort and the flatten): the **capability-row phase footprint** from
-  §2.3's marks is base 13.3 + rows 14.0 = 27.3 GiB; with the other retained snapshot
-  fields (0.86 GiB) about **28.2 GiB retained**. Transient allocations and RSS are not
+  §2.3's marks is base 0.35 + rows 0.37 of the live peak; with the other retained snapshot
+  fields about **0.75 retained**. Transient allocations and RSS are not
   predicted; they are measured when step 0 lands.
 
 ## 8. Migration steps, in order (each merged alone; outputs byte-identical after each)
@@ -713,7 +716,7 @@ comparison of the in-memory parts the document omits: `pd_solution` (states as
 ## 10. Candidates considered (revision 1) and where revision 2 differs
 
 Revision 1 measured four candidates: **A** scope + drain + cheaper sort (symptom only,
-~14 GB), **B** a 16-byte `(Arc<CapabilityFact>, HopIx)` pair in the cone, **C** = B plus
+about x0.3 of today's peak), **B** a 16-byte `(Arc<CapabilityFact>, HopIx)` pair in the cone, **C** = B plus
 a `FactTable` of 16-byte rows with a borrowed `FactView<'_>` in the snapshot
 (recommended), **D** lazy facts from kept cones (rejected). Revision 2 keeps C's shape
 and goals and differs in: `(u32, u32)` refs into shared tables (half the bytes, one
@@ -731,7 +734,7 @@ no golden regenerated; no declared-needs change; the sort trap and
 ## 11. Risks
 
 - **Identity interning of reps.** Safe because the table holds the `Arc` on first sight
-  (§2.8 shows 5,402 address reuses without it); T7 pins the sharing. Hops intern by
+  (§2.8 shows address reuses without it); T7 pins the sharing. Hops intern by
   content, so no address assumption there.
 - **Subject construction.** The contract of §4.1/§4.3 with its debug assertions, T7(ii)
   and T8.
@@ -739,7 +742,7 @@ no golden regenerated; no declared-needs change; the sort trap and
   kind; T1 and T3 pin it, including the dynamic serialized key order.
 - **First-seen BFS semantics.** The walk's control flow is untouched; T3b and the frozen
   oracle catch a "simplification".
-- **Refcount traffic.** 17 M `Arc` clones and drops of the table handle; measured by the
+- **Refcount traffic.** One `Arc` clone and drop of the table handle per row; measured by the
   probe, not assumed.
 - **Churn.** ~60 row literals gain `.into()`, a few mutation-style fixtures go through
   `fields()`, ~30 digest signatures keep their type; the oracle copy is deleted in step 3.
@@ -775,21 +778,19 @@ target/release-fast/aldump --snapshot-memory $CDO_WS --hash                  # h
 target/release-fast/aldump --snapshot-memory $CDO_WS --single-app
 ```
 
-Reference values (master `93634d11`, after step 3; CDO `bc3ccb18`; release-fast; Linux,
-22 cores; 2026-10-31):
+Reference values (master `93634d11`, after step 3; release-fast; Linux,
+22 cores; 2026-10-31). The cross-app run is inside the target of §7 and far below the peak
+in §2.2, the same as the step-2 probe.
 
-| Run | Peak RSS | Wall | Facts |
-|---|--:|--:|---|
-| cross-app | **5.29 GB** (the step-2 probe: 5.28 GB) | 54 s | 17,017,608 inherited + 39,429 direct = 17,057,037 rows |
-| cross-app `--hash` | 5.36 GB (hashing adds ~0.07 GB; take peak RSS from the run without it) | 110 s | same |
-| single-app | 0.82 GB | 6.3 s | 162,651 inherited + 4,717 direct |
+| Run | Peak RSS (cross-app = 1) | Wall (cross-app = 1) |
+|---|--:|--:|
+| cross-app | **1** | 1 |
+| cross-app `--hash` | 1.01 (take peak RSS from the run without it) | 2.04 |
+| single-app | 0.16 | 0.12 |
 
-Cross-app tables: `InheritedTables` one subject per routine, 27,477 reps, 38,081 hops; snapshot
-tables the same subjects, 66,906 reps, 38,081 hops; pd arena 2,822,661 states, 3,928,044
-links. Hashes, equal to the step-2 probe's:
-
-- document (9,463,055,195 bytes): `3b480fbf53066d4d071422ee4b9390f768da655687600860937e95c2c2a2ddaf`
-- pd arena: `76fd29acd662d9bbae6fc899876c94b0ff05e951b288610403e6f52c238b8c98`
+Cross-app tables: `InheritedTables` has one subject per routine; the snapshot
+tables have the same subjects and hops, and more reps (the direct facts).
+The document and pd-arena hashes equal the step-2 probe's (the recorded hashes).
 
 The pd-arena hash includes `Debug` forms (`TempStateKind`, ranges, the sorted
 `by_routine` map), so compare it only across changes that keep those types.

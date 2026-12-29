@@ -86,12 +86,12 @@ move any figure below (audited).
 | CG 7 roots idle with updaters (`cg-embedded-updaters`) | 228.4 | 186.0 |
 | CG root 1 build peak (`cg-embedded-base`) | 297.2 | 274.8 |
 | CG roots 2-7 build peak (`cg-embedded-base`) | 24.8-25.1 | 19.2-19.6 |
-| CDO retained / idle with updater (`cdo-embedded-base` / `-updaters`) | 275.7 / 288.0 | 231.7 / 243.0 |
-| CDO build peak (`cdo-embedded-base`) | 410.5 | 363.6 |
+| the pinned baseline, retained / idle with updater (S10.1b = 1) | 1 / 1 | 0.84 / 0.84 |
+| the pinned baseline, build peak (S10.1b = 1) | 1 | 0.89 |
 | CG `symbols` live / idle (`cg-symbols-base` / `-updaters`) | 71.6 / 106.0 | 62.0 / 91.4 |
 | CG `symbols` build peak, root 1 / roots 2-7 (`cg-symbols-base`) | 138.9 / 15.8-16.2 | 126.4 / 12.0-12.6 |
-| CDO `symbols` retained / idle (`cdo-symbols-base` / `-updaters`) | 148.7 / 161.2 | 134.0 / 145.3 |
-| CDO `symbols` build peak (`cdo-symbols-base`) | 194.5 | 183.1 |
+| the pinned baseline, `symbols` retained / idle (S10.1b = 1) | 1 / 1 | 0.90 / 0.90 |
+| the pinned baseline, `symbols` build peak (S10.1b = 1) | 1 | 0.94 |
 | CG live allocations, 7 roots (`cg-embedded-base`) | 1,658,289 | 595,730 |
 
 Where the CG live drop (−37.2) comes from, from the walk's own sections (`cg-embedded-base`,
@@ -110,7 +110,7 @@ fields still `String` (largest: event-link `witness.file` 23,871 for 583 texts a
 `dep_lines` keys. The 1.06 M fewer allocations also remove allocator overhead the counter does
 not include (estimated at 24 B each in the spec, about 24 MiB; not measured, and not part of
 any figure above). RSS (one run each, context only): peak working set CG 430.5 → 430.3, CDO
-522.6 → 496.6 (`*-embedded-updaters`). Build times are not a result (CG roots 2-7 0.9-1.0 s
+x0.95 (`*-embedded-updaters`). Build times are not a result (CG roots 2-7 0.9-1.0 s
 against 1.0-1.2 s; root 1, identical work, went 3.8 → 3.1 s in `cg-embedded-base`).
 Residual after the roots and the cache drop: 0.14 MiB in 65 allocations, as in S10.1b
 (another run of the same code read 0.29; run-to-run range 0.14-0.29).

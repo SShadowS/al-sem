@@ -29,7 +29,7 @@ Expected after A + B (7 roots): shared ≈ dep nodes 34 + packages 24 MiB once; 
 
 ## Global Constraints
 
-- **Behaviour-preserving.** Every golden family (`scripts/check-goldens`) and the CDO gate (`scripts/cdo-gate`, `CDO_WS=U:/Git/DO-cdo-baseline/Cloud`) must stay byte-identical. Iteration order of `graph.objects`/`graph.routines` must equal the old sorted-`Vec` order exactly, ties included.
+- **Behaviour-preserving.** Every golden family (`scripts/check-goldens`) and the CDO gate (`scripts/cdo-gate`, `CDO_WS=<CDO workspace>`) must stay byte-identical. Iteration order of `graph.objects`/`graph.routines` must equal the old sorted-`Vec` order exactly, ties included.
 - Format with `rustfmt <file>` per file, never `cargo fmt`. Lint bar: `scripts/ci-steps clippy`.
 - Every new test gets a discrimination proof (break the code, see it fail, revert) recorded in the commit message.
 - Run `df -h /u` before each full build/gate run; clean stale `target/` profiles (user's standing rule, 2026-10-03).
@@ -449,7 +449,7 @@ and the `ProgramGraph { .. }` literal takes `objects, routines` directly. `injec
 
 - [ ] **Step 4: Run** the new test → PASS; `cargo test -p al-sem --lib` green; `cargo test -p al-sem --lib updater` green (rung-2 `Arc::ptr_eq` tests, updater.rs:2051-2096).
 - [ ] **Step 5: Discrimination proof:** in `assemble_program_graph` replace `Arc::clone(&dep.dep_routines)` with `Arc::new(dep.dep_routines.as_ref().clone())` → the new test FAILS on the `ptr_eq` asserts. Revert.
-- [ ] **Step 6: Behaviour gate.** `df -h /u`; `scripts/check-goldens` (no golden moves), `CDO_WS=U:/Git/DO-cdo-baseline/Cloud scripts/cdo-gate` (byte-identical metric JSON SHA in its output).
+- [ ] **Step 6: Behaviour gate.** `df -h /u`; `scripts/check-goldens` (no golden moves), `CDO_WS=<CDO workspace> scripts/cdo-gate` (byte-identical metric JSON SHA in its output).
 - [ ] **Step 7: Measure** with the census probe (scratch `probe/`, `CARGO_TARGET_DIR` outside the repo): one root, symbols. Expected: `graph` ≈ workspace-only (≪ 36 MiB); record before/after in the commit message.
 - [ ] **Step 8: Commit** `perf(program): the program graph shares the dependency tier instead of copying it`.
 

@@ -25,8 +25,8 @@ Words (7a's, plus):
   domain condition**: the key writes `resource_id` as `as_deref().unwrap_or("")`, so `None`
   and `Some("")` share a key while `fold_fact` treats them differently (`None` returns
   before any id is pushed). The design therefore assumes no fact has `resource_id ==
-  Some("")`. Measured: 0 such facts among the closed, open and own entries the memo path
-  folds on CDO (ledger P20). The shared classifier `Scratch::add` carries a `debug_assert!` on
+  Some("")`. Checked for the closed, open and own entries the memo path
+  folds on the pinned baseline (ledger P20). The shared classifier `Scratch::add` carries a `debug_assert!` on
   it, so every fold checks it (§4.2).
 - **Closed entry** = a cone entry with no guard (`frame_bound(e)` is false,
   `capability_cone.rs:1537-1539`). **Open entry** = a frame-bound (guarded) one; it is
@@ -38,9 +38,11 @@ Words (7a's, plus):
 
 Epic row 7b: X is derived before code, and the step is dropped unless X ≥ 2 × band.
 
-**X = 4,382.1 ms.** It is a PROJECTION, not a measurement of the head: a throwaway census
-patch at this base (ledger P15) ran the complete new derived path beside the real one on
-CDO cross-app `analyze` (release-fast, census ON, 5 interleaved rounds against the
+**X = 0.83 of the base's Q.** Times in this document are ratios: the base's median Q in the
+table below = 1. The full measurements are kept privately. X itself is a fixed time, written
+down before code. It is a PROJECTION, not a measurement of the head: a throwaway census
+patch at this base (ledger P15) ran the complete new derived path beside the real one in a
+cross-app `analyze` (release-fast, census ON, 5 interleaved rounds against the
 unpatched base, exclusive bench slot, load avg 1.5-3.9). The patch placed the new path
 before the real one in each member loop, as the head will run it. One timer, `sgl_full`,
 wrapped the whole singleton replacement region:
@@ -54,21 +56,21 @@ fold plus each member's `fold_row` and own-entry fold.
 
 | Run (round) | Base Q = `singleton + bfs_fold` | Projected head Q = `sgl_full + drop + rec` |
 |---|--:|--:|
-| 1 | 5,279.5 | 892.4 |
-| 2 | 5,372.5 | 1,063.5 |
-| 3 | 5,238.4 | 873.4 |
-| 4 | 5,219.4 | 897.4 |
-| 5 | 5,376.8 | 952.4 |
-| **median** | **5,279.5** | **897.4** |
+| 1 | 1.00 | 0.17 |
+| 2 | 1.02 | 0.20 |
+| 3 | 0.99 | 0.17 |
+| 4 | 0.99 | 0.17 |
+| 5 | 1.02 | 0.18 |
+| **median** | **1** | **0.17** |
 
-X = 5,279.5 − 897.4 = **4,382.1 ms**.
+X = 1 − 0.17 = **0.83**.
 
 What the projection leaves out:
 - **The head's own call overhead.** The projected side does not include the head's
   function call or the census adds the head keeps.
 - **Finalisation.** The self-half fold and `finish_routine` sit in `DERIVED_NANOS` on both
   sides, outside Q, and are reported only. The probe's finalisation for singletons is
-  116.8-122.5 ms.
+  about 0.02.
 - **Census adds inside the probe.** The probe's regions contain census `add` calls, which
   inflate the projected side a little.
 - **A pre-warm the head will not have (opus N1).** For each singleton, probe 2 ran two
@@ -77,10 +79,10 @@ What the projection leaves out:
   - the `own_keys` pass reads every own rep;
   - the `hash` pass reads every closed entry of each cone read for the first time.
   So the memo builds and the own fold inside `sgl_full` may have run partly warm. The
-  evidence says the effect is small: probe 2's memo sub-timer (median 585.9 ms) is not
-  below probe 1's (median 510.3 ms), and probe 1 had neither pass. It is not quantified.
+  evidence says the effect is small: probe 2's memo sub-timer (median 0.11) is not
+  below probe 1's (median 0.10), and probe 1 had neither pass. It is not quantified.
 
-The first probe round (P5) summed sub-timers instead of one region and gave 3,828.9 ms. It
+The first probe round (P5) summed sub-timers instead of one region and gave 0.73. It
 is kept in the ledger as history; it no longer enters any rule.
 
 **Bands at spec time** (they decide only this feasibility check; §8's bounds take bands
@@ -88,17 +90,17 @@ ONLY from the final bench's parent runs, and nothing from P2/P3/P15 enters a bou
 
 | Reading | Q band (census ON) | Cone-span band (census OFF) |
 |---|--:|--:|
-| P2/P3 reading 1, 5 runs | 4,241.6 (one disturbed run) | 1,502.2 (one disturbed run) |
-| P3 reading 2, 6 runs (base twice, a baseline-band reading, no saving measured) | 472.1 | — |
-| P15 reading 3, 5 runs | 157.4 | — |
+| P2/P3 reading 1, 5 runs | 0.80 (one disturbed run) | 0.28 (one disturbed run) |
+| P3 reading 2, 6 runs (base twice, a baseline-band reading, no saving measured) | 0.09 | — |
+| P15 reading 3, 5 runs | 0.03 | — |
 
-The disturbed run of reading 1 had `bfs_fold` 1,352.4 ms (about 3.5× typical) and the
-other timers 1.6-2.2× (`singleton` 7,856.1, `fact_cone` 2,940.8, `pd_solve` 5,857.2,
+The disturbed run of reading 1 had `bfs_fold` about 3.5× typical and the
+other timers 1.6-2.2× (`singleton`, `fact_cone`, and `pd_solve`,
 which 7b does not touch). The cause is not proven; server1 is shared.
 
-**Verdict: X ≥ 2 × band holds on every reading but one.** 4,382.1 ≥ 3,004.4 (2 × the cone
-span band, disturbed run included), ≥ 944.2 and ≥ 314.8 (2 × Q band, readings 2 and 3).
-It fails only against reading 1's Q band with the disturbed run (8,483.2). 7b is NOT
+**Verdict: X ≥ 2 × band holds on every reading but one.** 0.83 ≥ 0.57 (2 × the cone
+span band, disturbed run included), ≥ 0.18 and ≥ 0.06 (2 × Q band, readings 2 and 3).
+It fails only against reading 1's Q band with the disturbed run (1.61). 7b is NOT
 dropped at spec time. The bench repeats the check on its own parent runs, and there a
 failure is binding (§8).
 
@@ -108,10 +110,10 @@ A singleton's derived row is folded from **memoized rows of its callees' closed 
 not from one `fold_fact` per surviving key. A recursive member's SCC set is folded **once
 per SCC**, not once per member. Today, under `ConeOutput::DerivedOnly`,
 `inherited_facts_for_singleton` (`capability_cone.rs:1741-1958`) builds a `best` map over
-every cone entry of every out-edge (12,610,531 closed entries scanned on CDO, as a
-`BTreeMap<&str, Best>` keyed by string) only to fold its 10,584,764 survivors, and the
+every cone entry of every out-edge (as a
+`BTreeMap<&str, Best>` keyed by string) only to fold its survivors, and the
 witness it keeps per key (dist, first hop) is never read in that mode. 7a's recursive
-branch folds the same SCC set for each of an SCC's members (about 64 folds for each
+branch folds the same SCC set for each of an SCC's members (many folds for each
 distinct set entry).
 
 After 7b the derived row of every routine is
@@ -127,16 +129,16 @@ recursive member. Both equal today's row exactly (§4.1). No output byte moves (
   (singletons) and walk per member (recursive): the raw facts carry a per-key witness
   (first hop, distance) that a row cannot give. `inherited_facts_by_bfs`, `emit_picks` and
   the `best` scan stay production code for those modes.
-- **No change to `fact_cone_for_scc`** (1,564.8 ms), to `pd_solve` (step 6), to
+- **No change to `fact_cone_for_scc`**, to `pd_solve` (step 6), to
   the coverage cone, or to which routines get a row.
 - **No ordering bits.** The derived row holds five presence bits (`cone_derived.rs:111-123`);
   Decision 38's ordering bits live in step 2's ordering cell (`detector_context.rs:1044`).
   7b neither reads nor adds them (P13).
 - **No seeding of a callee memo row from a recursive SCC's set row.** The closed set of a
   non-root recursive SCC equals its SCC set (every guard is `None` there, 7a §4.1 point 4),
-  so the row could be shared; the duplicate fold it saves is at most 67,491 entries. Not
+  so the row could be shared; the duplicate fold it saves is small. Not
   worth a second code path.
-- **No peak bound.** The epic lists none for 7b. The memo peaks at about 4 MB (P11),
+- **No peak bound.** The epic lists none for 7b. The memo's peak is small (P11),
   reported.
 
 ## 3. Background: what the singleton path does today
@@ -144,7 +146,7 @@ recursive member. Both equal today's row exactly (§4.1). No output byte moves (
 Per non-recursive member m (`capability_cone.rs:1741-1958`):
 
 1. `subst` (`:1771-1800`): for every out-edge, every OPEN entry of the callee cone goes
-   through `substitute_entry` into m's frame (152,230 on CDO).
+   through `substitute_entry` into m's frame.
 2. `own_keys` (`:1805`): `inherited_fact_key` of each own (producer-solve) entry — one
    `String` per entry, untimed by any sub-timer.
 3. `scan_cone` (`:1814-1858`): every CLOSED entry of every cone-bearing out-edge, plus the
@@ -154,9 +156,9 @@ Per non-recursive member m (`capability_cone.rs:1741-1958`):
 
 Under `DerivedOnly` steps 2-5 compute a witness nobody reads: the fold is a function of the
 key (F), and `best` holds exactly one entry per key of (closed ∪ substituted open ∪ own).
-CDO census at base (ledger P4): `scan_cone + scan_own + fold` 4,269.3 ms median; 49 % of
-singletons read no cone, 25 % one, 26 % two or more; 51,095 cone-bearing edges, of which
-8,183 repeat a (subject, callee SCC) pair already read (P12).
+CDO census at base (ledger P4): `scan_cone + scan_own + fold` is most of Q; many
+singletons read no cone, the others one, two or more; some cone-bearing edges
+repeat a (subject, callee SCC) pair already read (P12).
 
 The recursive branch (7a §4.2) folds `fact_cones[i]` (or a root's local set) entry by entry
 for each member, then the member's own entries (`capability_cone.rs` member loop, timed
@@ -230,7 +232,7 @@ impl ConeDerivedBuilder {
 
 `Scratch::add`, the one classifier behind `fold_fact` and `fold_set`, carries
 `debug_assert!(f.resource_id.as_deref() != Some(""))` for each fact (the Words domain condition;
-0 such facts on CDO, P20), so the memo path, the open and own entries and the oracle all check
+checked on the pinned baseline, P20), so the memo path, the open and own entries and the oracle all check
 it. A debug build of any fixture that breaks it fails loudly instead of folding a row that
 differs from the old path. (Final panel round 1 moved it here from `fold_set`;
 `fold_fact_refuses_an_empty_resource_id` pins it.)
@@ -261,10 +263,9 @@ ids is unchanged (every closed entry's rid was a key winner's rid before), so th
 `mode.wants_derived()`, after `subst` (unchanged, it feeds both halves):
 
 1. J(m): the distinct callee SCCs of the cone-bearing out-edges, in out-edge order (a
-   `Vec<usize>`, `contains` before push). Measured on CDO (P19): the largest singleton
-   out-degree is 292 and the largest J(m) is 156. Each edge's `contains` scans at most
-   the 156 entries collected so far, so the worst subject does at most
-   292 × 156 = 45,552 comparisons; that is a bound, not a count. The probe's whole region,
+   `Vec<usize>`, `contains` before push). Each edge's `contains` scans at most
+   the entries collected so far, so the worst subject does at most out-degree × |J(m)|
+   comparisons, which is small on CDO (P19); that is a bound, not a count. The probe's whole region,
    J collection included, is in X. A set-backed dedup is not needed.
 2. For each j in J(m): `memo.entry(j).or_insert_with(|| derived.fold_set(closed entries
    of cones[j]))`, then `derived.fold_row(&memo[j])`.
@@ -282,10 +283,10 @@ to `fact_cones` (`capability_cone.rs:2545`).
 
 - A memo row of j is built at its first read and removed in the refcount-free loop at the
   same point as `fact_cones[j]` (`fact_cones.remove(y)` in the loop after the member loop).
-  It never outlives its cone. CDO: at most ≈ 4 MB live (P11).
+  It never outlives its cone. CDO: little is live at once (P11).
 - The leak `debug_assert!` after the SCC walk (`fact_cones.is_empty() &&
   cov_cones.is_empty()`) gains `&& memo.is_empty()`, with its message naming the memo.
-  Memo destruction is measured: 2.5-2.7 ms per run (P15 `drop`), included in X.
+  Memo destruction is measured: next to nothing (P15 `drop`), included in X.
 - A recursive SCC's set row is a local of the member loop, dropped after it.
 - Nothing new reaches `CapabilityAnalysis`, `ConeDerivedStore` or any cell. `FoldedRow`
   is `pub(crate)` and never stored in the store.
@@ -380,15 +381,15 @@ pin (`assert_physical_writes_equal_naive_union`,
 
 **Memory plan.** Resident at once:
 - the universe's model;
-- the `DerivedOnly` store (`context.cone_derived`, 65.3 MB on CDO, 7a's census);
+- the `DerivedOnly` store (`context.cone_derived`, 7a's census);
 - an oracle store of the same size;
 - the `RawOnly` composition's working set (the same cones and `pd_solve` state as a
   `DerivedOnly` compose);
 - ONE subject's raw `Vec`.
-No raw `Vec` of all routines is ever held (the 14.8 M-fact / 10 GB shape step 0 measured
+No raw `Vec` of all routines is ever held (the far too large shape step 0 measured
 for the full graph). Cross-app and single-app run one after the other, each model dropped
 before the next, as T8 does today. The peak should be T8's (two `DerivedOnly` composes)
-plus about 65 MB.
+plus about one store.
 
 The commit that introduces T8' records its max RSS in the ledger (run alone,
 `/usr/bin/time -v`, `cdo` profile), next to T8's measured at the commit before. The rule is
@@ -439,7 +440,7 @@ no test asserts it.
 
 One new census line after `singleton pop:`:
 `[cones-census]   closed: memo_builds=… memo_reads=… memo_entries=… scc_set_folds=… singleton_scans=… memo_live_max=…`.
-Expected on CDO cross-app `analyze`: 1.7 reads per build, one set fold per recursive SCC
+Expected on CDO cross-app `analyze`: more reads than builds, one set fold per recursive SCC
 and no singleton scan (P5, P11, P12, unchanged in P15). The `singleton:` line drops `fold=` and gains `memo= row= open= own=`; no test
 pins that line (P14). The build counters (`build.cone`, …) do not move (I1).
 
@@ -493,7 +494,7 @@ discrimination proofs, breaks made with Edit and asserted to apply).
   - the `PerMemberWalk` side: `closed_memo_builds == 0` and `closed_memo_reads == 0` (the
     oracle shares no memo, opus I1).
   **Breaks:**
-  - skip the own-entry fold in the singleton path → CDO differs (1,681,935 own entries,
+  - skip the own-entry fold in the singleton path → CDO differs (it has own entries,
     P5);
   - T2's break (memo rows over every entry, frame-bound ones included), re-run against T8
     alone (`cargo test --profile cdo -p al-sem --lib scc_set_matches_member_walk_on_cdo`).
@@ -524,15 +525,15 @@ or rewritten.
 
 | # | Epic row 7b item | Evidence |
 |---|---|---|
-| A7b.1 | `FactKeyInterner`, hash-consed `SetArena` | **not deliverable as named, because** the measured gain is small: duplicate memo builds cost 304.1-403.3 ms (median 314.4) gross, and hashing the sets to find them costs 182.1-198.6 ms (median 183.4), so the net is about 131 ms, below 2 × every Q band measured (P17). A key interner would cut the hashing cost, at a cost of its own. Amendment 7B-1 replaces both by a memo keyed on the callee Cone-SCC |
+| A7b.1 | `FactKeyInterner`, hash-consed `SetArena` | **not deliverable as named, because** the measured gain is small: duplicate memo builds cost 0.06-0.08 (median 0.06) gross, and hashing the sets to find them costs 0.03-0.04 (median 0.03), so the net is about 0.02, below 2 × every Q band measured (P17). A key interner would cut the hashing cost, at a cost of its own. Amendment 7B-1 replaces both by a memo keyed on the callee Cone-SCC |
 | A7b.2 | closed/open split | §4.3: closed → memo rows, open → `substitute_entry` + `fold_fact`; T2 |
 | A7b.3 | per-`SetId` memo (SetId = callee Cone-SCC, 7B-1) | §4.3-4.4; T1 (one fold per shared callee; memo off → two), T3, T6 |
 | A7b.4 | `fold_row` | §4.2; T1, T4; recursive sets folded once (T4) |
 | A7b.5 | goldens unchanged | the 8 golden targets (`scripts/check-goldens`) and `cargo test -p al-sem --lib` outcomes unchanged; CDO `aldump --program-call-graph-stats` SHA-256 unchanged; CDO SARIF byte-identical at `--scope primary` and `--scope all` (§8 part 1) |
 | A7b.6 | 7a's oracle | T7/T8 widened (§4.7), green in the recorded `cdo-gate` run at the commit before the deletion; then T7'/T8' (`DerivedOnly` vs streamed `RawOnly` fold, survives step 6) |
-| A7b.7 | X re-derived and written before code; X ≥ 2 × band or drop | "Feasibility first" above and ledger P15: X = 4,382.1 ms (a projection of the complete new region); met at spec time, re-checked bindingly at the bench (§8) |
-| A7b.8 | (scan + fold + set-building) saving ≥ X − band | B1 (§8): Pq − Hq ≥ 4,382.1 − Bq on Q = `singleton + bfs_fold` (amendment 7B-2) |
-| A7b.9 | cone saving ≥ X − band | B2 (§8): Pc − Hc ≥ 4,382.1 − Bq − Bc (amendment 7B-3); the literal epic form Pc − Hc ≥ 4,382.1 − Bc is reported beside it |
+| A7b.7 | X re-derived and written before code; X ≥ 2 × band or drop | "Feasibility first" above and ledger P15: X = 0.83 (a projection of the complete new region); met at spec time, re-checked bindingly at the bench (§8) |
+| A7b.8 | (scan + fold + set-building) saving ≥ X − band | B1 (§8): Pq − Hq ≥ X − Bq on Q = `singleton + bfs_fold` (amendment 7B-2) |
+| A7b.9 | cone saving ≥ X − band | B2 (§8): Pc − Hc ≥ X − Bq − Bc (amendment 7B-3); the literal epic form Pc − Hc ≥ X − Bc is reported beside it |
 | A7b.10 | `PerMemberWalk` deleted | 7b's last commit, only after the recorded `cdo-gate` run (§4.7) |
 | A7b.11 | E14 CDO ratchets | `scripts/cdo-gate` green |
 | A7b.12 | retained bytes | `context.cone_derived` + `context.summaries`, head ≤ parent (expected equal, §4.2) |
@@ -556,13 +557,13 @@ I10 (A7b.11). I3, I4, I5, I8, I11 untouched.
 - **Interning order leaks into output**: I2 goldens and CDO SARIF identity (§8 part 1).
 - **A noise-only pass or fail**: the void checks in §8. A void bound never passes.
 - **A `resource_id` of `Some("")`** (a key that hides two reps F tells apart): the
-  `debug_assert!` in `Scratch::add`, so every fold (§4.2); 0 on CDO (P20).
+  `debug_assert!` in `Scratch::add`, so every fold (§4.2); checked on the pinned baseline (P20).
 - **The oracle runs out of memory in `cdo-gate`**: T8' streams per subject (§4.7, memory
   plan, with a recorded RSS rule).
 - **The `Both` mode pays twice** (scan for raw plus memo for derived): reported in §8
   part 3 (cross-app `policy check` wall), as 7a did. Expected neutral or better: the
-  deleted fold of `best` (1,105-2,484 ms per base run) outweighs the memo builds
-  (503.5-701.8 ms per probe run).
+  deleted fold of `best` (0.21-0.47 per base run) outweighs the memo builds
+  (0.10-0.13 per probe run).
 
 ## 8. Measurement plan
 
@@ -599,14 +600,14 @@ X is fixed above, before code.
 
 | Bound | Reading | Rule | Void check (read first) |
 |---|---|---|---|
-| B1 (A7b.8) | Q = `singleton + bfs_fold`, census ON | `Pq − Hq ≥ 4,382.1 − Bq` | `4,382.1 ≥ 2 × Bq` |
-| B2 (A7b.9) | span `context.capability_cones`, census OFF | `Pc − Hc ≥ 4,382.1 − Bq − Bc` | `4,382.1 − Bq ≥ 2 × Bc` (7a's margin rule) |
+| B1 (A7b.8) | Q = `singleton + bfs_fold`, census ON | `Pq − Hq ≥ X − Bq` | `X ≥ 2 × Bq` |
+| B2 (A7b.9) | span `context.capability_cones`, census OFF | `Pc − Hc ≥ X − Bq − Bc` | `X − Bq ≥ 2 × Bc` (7a's margin rule) |
 
-Reported beside B2, deciding nothing: the literal epic form `Pc − Hc ≥ 4,382.1 − Bc`, as
+Reported beside B2, deciding nothing: the literal epic form `Pc − Hc ≥ X − Bc`, as
 7a did (7a measurement doc, Part 2).
 
-Expected (P15): Hq ≈ 0.9-1.1 s against Pq ≈ 5.3 s, a saving of ≈ 4.2-4.4 s. The span
-should fall by about the same.
+Expected (P15): Hq ≈ 0.17-0.20 of Pq, a saving of ≈ 0.80-0.83 of Pq. The span
+should fall by about the same time.
 
 **A void bound (pre-stated, binding).** A void bound never passes.
 - If either check is void, **re-run Part 2 once** (fresh 5 rounds per side, same exclusive
@@ -643,17 +644,17 @@ class of the differing rows. There are three outcomes, and every one ends in a d
 ## 9. Amendments this spec asks the epic to take
 
 - **7B-1, no `FactKeyInterner` / `SetArena`: the memo key is the callee Cone-SCC.** The
-  epic named hash-consed sets so that equal sets share one fold. On CDO 57 % of the closed sets
-  that are read are distinct.
+  epic named hash-consed sets so that equal sets share one fold. Only some of the closed sets
+  that are read are duplicates.
   Measured, entry-weighted (P17):
-  - the duplicate builds fold 52.8 % of the memo entries;
-  - those builds cost 304.1-403.3 ms (median 314.4);
+  - the duplicate builds fold many of the memo entries;
+  - those builds cost 0.06-0.08 (median 0.06);
   - hashing each new closed set to find the duplicates (`DefaultHasher` over the key
-    strings) costs 182.1-198.6 ms (median 183.4).
-  Hash-consing would therefore save about 131 ms net, below 2 × any Q band measured (314.8
+    strings) costs 0.03-0.04 (median 0.03).
+  Hash-consing would therefore save about 0.02 net, below 2 × any Q band measured (0.06
   at the quietest reading). It would need a key interner to hash more cheaply, and that
-  interner has a cost of its own. Per-singleton union sets (49 % distinct) would
-  save part of `fold_row`, which costs 5.6-6.0 ms in total. A cone is already an
+  interner has a cost of its own. Per-singleton union sets (many not distinct) would
+  save part of `fold_row`, which costs about 0.001 in total. A cone is already an
   immutable, uniquely numbered set while it lives (§4.1 point 4), so its index is a valid
   SetId.
 - **7B-2, the bounded timer is Q = `singleton` + `bfs_fold`.** The row says "(scan + fold
@@ -664,9 +665,8 @@ class of the differing rows. There are three outcomes, and every one ends in a d
 - **7B-3, the cone bound subtracts both bands** (7a's 7A-1 rule): B2 reads a different
   timer from the one X came from.
 - **7B-4, X is derived at this step's base, not at step 0.** Step 0 did record the
-  population split: `SGL_CLOSED_ENTRIES` / `SGL_OPEN_ENTRIES` / `SGL_OWN_ENTRIES`
-  12,498,190 / 151,140 / 2,420,676, and `scan_cone` 2,669.3 ms
-  (`docs/measurements/2026-10-18-issue-160-step0.md:118`, `:137`). X needs more than that,
+  population split: `SGL_CLOSED_ENTRIES` / `SGL_OPEN_ENTRIES` / `SGL_OWN_ENTRIES`, and `scan_cone`
+  (`docs/measurements/2026-10-18-issue-160-step0.md`, "§4.1.1 cone-census timers"). X needs more than that,
   for three reasons:
   - X is old cost minus NEW cost. The new cost (memo builds per distinct callee cone,
     `fold_row`, the projected region) depends on how many distinct callee SCCs are read and
@@ -679,8 +679,8 @@ class of the differing rows. There are three outcomes, and every one ends in a d
 
 ## 10. Risks and open questions
 
-1. **Server1 is shared.** One disturbed run raised a band 5.76-fold (Q band 735.9 →
-   4,241.6, P3). Under §8 a void bound is re-run once and then fails. A disturbed bench can
+1. **Server1 is shared.** One disturbed run raised a band 5.76-fold (Q band,
+   P3). Under §8 a void bound is re-run once and then fails. A disturbed bench can
    therefore drop a correct step; the epic's rule accepts that cost.
 2. **X is a projection, and B1's margin is the band.** The probe placed the new path before
    the real one in each member loop, as the head runs it; it is not a "cold" reading. X now
@@ -690,12 +690,12 @@ class of the differing rows. There are three outcomes, and every one ends in a d
    - cache effects that differ with the old path gone;
    - probe 2's pre-warm: its `own_keys` and `hash` passes ran just before `sgl_full` and
      read the same data, which the head will not do (opus N1). Probe 2's memo sub-timer
-     (median 585.9 ms) is not below probe 1's (510.3 ms), which had no such passes, so the
+     (median 0.11) is not below probe 1's (0.10), which had no such passes, so the
      effect looks small. It is not quantified.
    Things that can make it faster:
    - the census `add` calls inside the probe's regions.
-   X already credits the old path's untimed remainder (382.2-742.3 ms per base run, P4):
-   `own_keys` (301.5-380.7 ms measured alone, P18), dropping `best`, and loop overhead. That
+   X already credits the old path's untimed remainder (0.07-0.14 per base run, P4):
+   `own_keys` (0.06-0.07 measured alone, P18), dropping `best`, and loop overhead. That
    remainder is inside the parent's Q, and the projected head side (`sgl_full`) holds none of
    it, so it adds no extra margin.
 3. **T2 needs a guard fixture.** It reuses the helpers 7a's T4 and `param_guard`'s tests

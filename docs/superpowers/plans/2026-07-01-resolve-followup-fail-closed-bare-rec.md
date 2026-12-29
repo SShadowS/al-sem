@@ -34,7 +34,7 @@
 
 **Goal:** Eliminate the last pick-first false-`Source` vector (I1, at the root) AND close the bare-call implicit-`Rec`
 gap (`resolve_bare` Step 3) with airtight fail-closed guards — **adding zero false-`Source` claims**, with the actual
-`fresh_missing`/rate delta MEASURED, never assumed (the "82" is unverified).
+`fresh_missing`/rate delta MEASURED, never assumed (the earlier estimate is unverified).
 
 **Architecture:** I1 first (Task 1) — the root pick-first fix + its fail-closed `resolve_object_ref` is REUSED by Step 3.
 Task 2 makes the `resolve_member` Record-arm scope search visibility-scoped and extracts it to a shared helper
@@ -46,7 +46,7 @@ BEHAVIOR reference, never a correctness ORACLE; new semantic rules get compiler-
 `src/program/resolve` (grep-guarded by `resolve_module_has_no_stray_engine_l3_l2_imports`, beyond-1B.3b Task 8).
 
 **Source of truth:** the two grounding reports (this session, file:line-verified) + master `7aaa778`. The `.superpowers/sdd/task-8-report.md`
-"82/102" is UNVERIFIED (deleted throwaway diagnostic + coarse different-object heuristic + ONE hand-checked site) —
+estimate is UNVERIFIED (deleted throwaway diagnostic + coarse different-object heuristic + ONE hand-checked site) —
 a signal, not a target.
 
 ## Key facts grounding this plan (all file:line verified on master `7aaa778`)
@@ -92,9 +92,9 @@ a signal, not a target.
   AFTER own-object shadow; Fallback-1.5 (implicit Rec) sits BEFORE Fallback-2 (builtin). **This ordering is L3's choice,
   NOT proven-correct — Task 3 fixtures must compiler-verify it, and fail closed on any table-proc↔builtin/intrinsic collision.**
 
-**Metric surface:** `cdo_full_program_coverage_and_self_reported_metric` (primary `<= 0.030`, measured 2.81%);
-`cdo_l3_semantic_audit_no_fresh_wrong` (`genuine_wrong == 0` hard gate, `FRESH_MISSING_CEILING = 110`, measured 102).
-`CDO_WS="<a second private workspace>"`.
+**Metric surface:** `cdo_full_program_coverage_and_self_reported_metric` (primary rate ceiling, set just above the measured rate);
+`cdo_l3_semantic_audit_no_fresh_wrong` (`genuine_wrong == 0` hard gate, `FRESH_MISSING_CEILING`).
+`CDO_WS="<the private workspace>"`.
 
 ## Global Constraints
 
@@ -109,7 +109,7 @@ a signal, not a target.
   that L3 shares). Correctness is proven by compiler-backed / hand-verified SYNTHETIC fixtures for each new semantic rule.
 - **Measure, don't assume.** Each resolution-changing task RE-MEASURES the CDO `fresh_missing`/rate delta and reports the
   ACTUAL number + a sample of newly-resolved sites ACROSS object kinds (not just the one known example). Resolving FEWER
-  than 82 is fine; resolving a WRONG one is fatal.
+  than estimated is fine; resolving a WRONG one is fatal.
 - Determinism (charter §C8): the shared helper orders any candidate vector by stable `ObjectNodeId`; no hash-iteration
   order in serialized output. No `engine::l3`/`engine::l2` import in `src/program/resolve` except `builtins.rs::global_builtins`.
 - **Out of scope (next plans):** Codeunit-`TableNo` `OnRun` implicit-`Rec` (safe to leave `Unknown`; a clean guarded
@@ -168,7 +168,7 @@ test — synthetic same-name-across-deps, since same-name tables in ONE closure 
   (vi) Extend the `resolve_module_has_no_stray_engine_l3_l2_imports` grep-guard family (or add a sibling) to FORBID new
   semantic uses of the pick-first base functions from `src/program/resolve/**` (assert the known-good caller set).
 - [ ] **Step 5: Run — pass.** (WITH `CDO_WS`, single tests) `cdo_l3_semantic_audit_no_fresh_wrong` (`genuine_wrong` stays
-  0 — I1 is dormant on CDO) + `cdo_full_program_coverage_and_self_reported_metric` (rate unchanged). Confirm no regression.
+  0) + `cdo_full_program_coverage_and_self_reported_metric` (rate unchanged). Confirm no regression.
 - [ ] **Step 6: rustfmt + clippy + (no-CDO) test + commit** — `fix(resolve): fail-closed object resolution at the root
   (resolve_object/object_by_number ambiguity-aware) + Id-arm own-app-shadow + shape-preserving declared-var; delete
   pick-first resolve_table_id (I1)`.
@@ -272,9 +272,9 @@ surfaced); Test `tests/r0-corpus/ws-bare-implicit-rec/` + no-CDO harness + CDO g
   = Source or honest-ambiguous `Unknown`; `None` → fall through). Own-object (Steps 1–2) already shadowed. Everything
   fail-closed.
 - [ ] **Step 5: Run — pass** (ALL incl. negatives). CDO gate (WITH `CDO_WS`, single tests): `cdo_full_program_coverage_and_self_reported_metric`
-  (record the ACTUAL rate drop from 2.81%) + `cdo_l3_semantic_audit_no_fresh_wrong` (`fresh_missing` — record the ACTUAL
-  drop from 102; `genuine_wrong` MUST stay 0). Hand-adjudicate a SAMPLE across object kinds (incl. the report's `Page
-  6175272` bare procedure call→table 6175283). Report the measured delta — do NOT expect 82. Deterministic.
+  (record the ACTUAL rate drop) + `cdo_l3_semantic_audit_no_fresh_wrong` (`fresh_missing` — record the ACTUAL
+  drop; `genuine_wrong` MUST stay 0). Hand-adjudicate a SAMPLE across object kinds (incl. the report's
+  page→table bare procedure call). Report the measured delta — do NOT expect the estimate. Deterministic.
 - [ ] **Step 6: rustfmt + clippy + (no-CDO) test + commit** — `feat(resolve): resolve bare implicit-Rec calls
   (resolve_bare Step 3, with-guarded + builtin-collision-fail-closed, visibility-scoped) (bare-implicit-rec)`.
 
@@ -286,8 +286,8 @@ surfaced); Test `tests/r0-corpus/ws-bare-implicit-rec/` + no-CDO harness + CDO g
 
 - [ ] **Step 1: Full re-measure** (WITH `CDO_WS` + `ENFORCE_CDO_WS=1`, single tests): record FINAL primary/whole-program
   rate + `unknown` count + `fresh_missing` + per-bucket residual + `genuine_wrong`. Capture `aldump --program-call-graph-stats`.
-- [ ] **Step 2: Tighten ratchets to the measured floor** (never loosen): lower `primary_rate <=` (0.030) if dropped; lower
-  the `unknown` COUNT ceilings (520); lower `FRESH_MISSING_CEILING` (110) to the new residual + margin; keep `genuine_wrong
+- [ ] **Step 2: Tighten ratchets to the measured floor** (never loosen): lower the `primary_rate` ceiling if dropped; lower
+  the `unknown` COUNT ceilings; lower `FRESH_MISSING_CEILING` to the new residual + margin; keep `genuine_wrong
   == 0` + the `fresh_wrong` ceiling. Dated comments.
 - [ ] **Step 3: Run** — (no CDO) green incl. grep-guards; (WITH `CDO_WS`) all gates green under tightened ratchets,
   deterministic, `checked_sites > 0`.
@@ -297,10 +297,10 @@ surfaced); Test `tests/r0-corpus/ws-bare-implicit-rec/` + no-CDO harness + CDO g
   (with-scope resolution, Codeunit-`TableNo`, table↔builtin precedence pending compiler proof, SAME_OBJECT/MIXED buckets).
   No `engine::l3` import (grep-guarded).
 - [ ] **Step 5: Charter memory** — append a concise entry to `C:\Users\SShadowS\.claude\projects\U--Git-al-call-hierarchy\memory\semantic-intelligence-charter.md`
-  (I1 closed at root; bare implicit-`Rec` resolved fail-closed; real-`unknown` 2.81%→[measured]%; next: with-scope,
+  (I1 closed at root; bare implicit-`Rec` resolved fail-closed; real-`unknown` [before]→[after]; next: with-scope,
   Codeunit-`TableNo`, table/builtin precedence proof, SAME_OBJECT/MIXED). Update `MEMORY.md` pointer if warranted.
 - [ ] **Step 6: Commit** — `docs(resolve): follow-up complete — I1 root fail-closed + bare implicit-Rec; real-unknown
-  2.81%→[measured]% (follow-up Task 4)`.
+  [before]→[after] (follow-up Task 4)`.
 
 ---
 
@@ -308,6 +308,6 @@ surfaced); Test `tests/r0-corpus/ws-bare-implicit-rec/` + no-CDO harness + CDO g
 
 Codeunit-`TableNo` `OnRun` implicit-`Rec` (guarded to the OnRun trigger); `with`-scope RESOLUTION (bind bare calls to the
 `with` record var, not just guard); a compiler-verified table-proc↔builtin PRECEDENCE (relax the fail-closed collision
-guard once proven); the SAME_OBJECT (12) + MIXED (8) `fresh_missing` buckets; same-arity-type overload DISPATCH; Report
+guard once proven); the SAME_OBJECT + MIXED `fresh_missing` buckets; same-arity-type overload DISPATCH; Report
 implicit-`Rec` (dataitem block-scope); the span line-offset. North-star (charter §8): drive workspace-originated
 real-`unknown` to its provably-dynamic residual.

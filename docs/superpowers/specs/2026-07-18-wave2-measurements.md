@@ -674,7 +674,7 @@ runbook, plus the post-fix instrumented 8020 run,
 | — d12-dead-integration-event | 424.83 s | 0.07 s |
 | — d1-db-op-in-loop | 448.35 s | 157.88 s (2.8×; still 87.7% of the loop, 55% of total wall) |
 | 8020, 3-detector (d61/d62/d64) | 90.3 s (findings doc §7b, Wave-1 outcome) | **40.9 s** (2.2×) |
-| DO, default set | ~10.7 s baseline | 9.02 s (no regression) |
+| DO, default set | baseline | x0.84 (no regression) |
 | 8020, full-default | DNF, 2.5h cap / 49.1 GB peak (§4) | **STILL DNF** — 2h cap / 45.2 GB peak; d1 alone ~93 min, never finished |
 
 **Honest conclusion: T1/T2 annihilated the fingerprint quadratic and bought
@@ -759,13 +759,13 @@ exactly — the discovered fresh-side mapping gates only explicit
 (quoted-field normalization guard tests). Zero golden movement (independently
 triaged: the committed fixture corpus contains only well-formed trigger
 patterns — the pathology is Base-App-density-only). DO findings
-byte-identical; d13/d16 `candidatesConsidered` dropped 7361→7296 (65
+byte-identical; d13/d16 `candidatesConsidered` dropped slightly (a few
 over-approximated edges pruned; telemetry-only).
 
 **The §2 performance hypothesis is FALSIFIED.** 8020 anatomy before→after:
 max_scc 846→797 (−5.8%), intra_edges 2610→2378, implicit-trigger intra
 1077→954. Timings flat: slice-5400 full-default 304.2→292.6 s (noise), 8020
-3-detector 40.9→45.3 s (noise), DO 9.0→9.5 s (noise). The long 8020
+3-detector 40.9→45.3 s (noise), DO x1.06 (noise). The long 8020
 full-default confirmation run was deliberately skipped — with d1's walk graph
 essentially unchanged there is no mechanism for a different outcome.
 
@@ -777,7 +777,7 @@ direct (1067) and method (262) call cycles. The field-collapse fix splits the
 per-table super-hub NODE but not the component.
 
 Disposition: the fix STANDS on precision/parity grounds (honest advisory
-graph; per-field witness targeting; 65 pruned even on DO). Its performance
+graph; per-field witness targeting; some pruned even on DO). Its performance
 claim is retired. The perf queue re-ranks: (1) the §7 flow-insensitive
 d1-walker redesign is now the top lever — d1 remains the sole full-default
 blocker at 8020 scale; (2) B1/B2 for summary mass and the Jacobi plateau.
@@ -796,7 +796,7 @@ from O(in-loop-callsites) to O(distinct callees).
 killed at the 2 h cap (peak 51.9 GB). Attribution is honest-blind: the
 instrumentation was swept pre-merge, and this measurement batch ran under
 ~55% ambient machine load (Defender/WMI/WSL) that inflated even non-d1
-control runs (8020 3-det 41→92 s, DO 9.0→10.3 s) — the short-run numbers
+control runs (8020 3-det 41→92 s, DO x1.14) — the short-run numbers
 from this batch are NOT usable as evidence in either direction.
 
 Open follow-up (needs a quiet machine + a probed build): re-run the 8020

@@ -9,9 +9,9 @@
 
 After the perf safe-wins branch (Arc-shared text + single parse + manifest-first
 dedup), the LSP server still retains every dependency file's parsed `AlFile`
-arena (~10,700 files, ~99 MB Base App alone — the perf doc's §3.1 item A1) in
+arena (thousands of files, ~99 MB Base App alone — the perf doc's §3.1 item A1) in
 `Updater.parsed: Vec<ParsedUnit>` for its entire lifetime. Steady-state LSP RSS
-remains ~2 GB against the ~82 MB v0.9.3 baseline.
+remains about 24 times the v0.9.3 baseline.
 
 The retention driver is `BodyMap<'a>` (`src/program/resolve/body_map.rs`):
 
@@ -25,7 +25,7 @@ The retention driver is `BodyMap<'a>` (`src/program/resolve/body_map.rs`):
   dropping dep parses would turn every workspace→dep edge into an `Unknown`
   and destroy the north-star metric.
 - Its borrowed lifetime also forces a full `BodyMap::build` over ALL parses
-  (~200–350 ms on CDO scale) on **every rung-1 save** — a documented
+  (slow on CDO scale) on **every rung-1 save** — a documented
   architectural frustration (`src/lsp/updater.rs` module doc, ~lines 23–68:
   caching the map across rung-1 calls is impossible because the borrow chain
   would be invalidated by `splice_file`).
@@ -99,7 +99,7 @@ walks live in `extract.rs` against parsed files directly).
   workspace unit + the frozen dep tier. Cold-start peak still pays the parse;
   steady state does not.
 - **Rung 1 (body edit):** workspace tier rebuilt from workspace-only
-  `self.parsed`; dep tier `Arc::clone`. (Side-effect win: the ~200–350 ms
+  `self.parsed`; dep tier `Arc::clone`. (Side-effect win: the
   all-units `BodyMap::build` per save disappears.)
 - **Rung 2 (signature change):** fresh graph assembled from the cloned
   `DepLayer` (AppRefs stable) → workspace tier rebuilt; dep tier,
@@ -164,6 +164,6 @@ walks live in `extract.rs` against parsed files directly).
 7. **Memory acceptance (the point of the exercise):** real stdio LSP session
    (perf doc §5 repro commands) against
    a second private workspace, steady-state RSS
-   before/after. Expectation per §3.3: from ~2,000 MB to ~150–300 MB
+   before/after. Expectation per §3.3: to x0.08–x0.15
    (one shared text copy + graph + indexes). Measured numbers get appended to
    `docs/perf-regression-t3-vs-0.9.3.md` as a §7 close-out.

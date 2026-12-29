@@ -49,8 +49,8 @@ Fixture routines:
 | no-dependency contract test to copy | `tests/cli/cli_digest_query_dependencies.rs::without_dependencies_cross_app_equals_single_app`: every digest + query golden argv, both formats, cross vs `--single-app`, `"mode": "singleApp"`→`crossApp` then byte-equal; `compared >= 58` floor | `cli_digest_query_dependencies.rs:376-433` |
 | dependency fixture helper | `crate::symbol_app::write_source_app(path, guid, name, ver, symbols, sources, extra)` | `tests/common/symbol_app.rs:14` |
 | schema bumps | digest 1.3.0→1.4.0 (now 1.6.0), query 1.0.0→1.1.0 | commit `851e4ae1` |
-| #66 CDO cost (the reference numbers) | digest 8.4 s/2112 MB → 27.1 s/2828 MB cross-app; query touches 4.1 s → 17.2 s; base 18.5 s | `CHANGELOG.md:494-510` |
-| CDO single-app costs of the five commands (the "default detector set" entry) | prove ~7.9 s/2070 MB, fingerprint ~7.3 s/1360 MB, events fanout/chains ~4.5 s/575 MB, policy ~4.5 s/575 MB | `CHANGELOG.md:359-375` |
+| #66 cost (the reference numbers) | cross-app against single-app: digest x3.2 time, x1.34 memory; query touches x4.2 time | `CHANGELOG.md:494-510` |
+| Single-app costs of the five commands (the "default detector set" entry) | time/memory with prove = 1: fingerprint x0.92/x0.66, events fanout/chains x0.57/x0.28, policy x0.57/x0.28 | `CHANGELOG.md:359-375` |
 
 ## C. Soundness probes (cross-app snapshot path)
 
@@ -74,7 +74,7 @@ Fixture routines:
 | consumers of `workspaceFingerprint` | digest, prove, fingerprint query JSON, full snapshot + shard manifest. **No in-repo cache keys on it** (grep of `src/`: only those emitters) | `grep -rn workspaceFingerprint src` |
 | goldens pinning a value | **171 files**: `tests/cli-b-goldens/{snapshot 66+4, fingerprint 46+2, digest 21, prove 19, diff/snapshots 12}`, `tests/cli/*` 1 | `grep -rl workspaceFingerprint tests` |
 | do any of those fixtures have dependencies | no `dep-package` input in any `tests/cli-b-goldens` file; no `.alpackages` at `tests/`, `tests/r0-corpus/` or the repo root; the walk stops at the repo root (`.git` is a file in a worktree, `exists()` is true) | `grep -rln dep-package tests/cli-b-goldens` (empty); `find tests -name .alpackages` |
-| CDO | `Cloud/.alpackages` is the workspace's own (10 apps); `U:/Git/DO-cdo-baseline` has `.git` and no `.alpackages` → the CDO fingerprint covers its whole closure already | `ls` of both dirs |
+| CDO | `$CDO_WS/.alpackages` is the workspace's own; `$CDO_WS/..` has `.git` and no `.alpackages` → the CDO fingerprint covers its whole closure already | `ls` of both dirs |
 
 ## E. `leaf_summaries`
 

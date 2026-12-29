@@ -18,13 +18,11 @@ Branch: `engine-switch/s8-phase-c`, from master `fb3f9631` (S7 merged).
   `build_detector_context_cross_app` (over `R3a5CrossAppBase`, builds every
   substrate). On dependency-free workspaces they agree on every finding (S7.6
   contract test).
-- Baseline, release-fast, 2026-10-06: single-app `analyze` CDO 632 MiB / 6 s, DO
-  613 MiB / 6 s. Cross-app findings (`aldump --r4-findings-cross-app`) CDO ~6.0 GB /
-  ~120 s, DO ~143 s.
+- Baseline, release-fast, 2026-10-06: single-app `analyze` costs about
+  the same on CDO and DO. Cross-app findings (`aldump --r4-findings-cross-app`) take
+  about x10 the memory and x20 the time on CDO, and a little more time on DO.
 - Cross-app-only false positives triaged in S7 (bindings correct, detector limits):
-  most in d43 (a subscriber that replaces Base App `Send` for one channel), a few in d35 (a
-  Commit on an inactive-app branch behind a UI hook) and d44 (a write only for another
-  notification id).
+  d43, d35 and d44.
 - A dependency's own edges reach the cone only as admitted intra-app edges;
   `CODEUNIT.Run`, triggers and cross-dependency events inside dependencies are not
   followed.

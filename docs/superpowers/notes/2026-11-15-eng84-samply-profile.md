@@ -4,8 +4,8 @@ Recorded 2026-11-15 on server1 (master `9059eda0`), the pinned CDO baseline, und
 The first profile of this build that samples every thread: `samply record --save-only
 --unstable-presymbolicate` around one resident model build (a scratch probe running
 `WorkspaceInputs::read` → `WorkspaceSession` → `build_target`, the engine child's path; `release`
-with line tables, mimalloc). Build wall 15.0 s, **62.6 s of thread CPU** (samples weighted by each
-thread's CPU delta). ENG-82's pprof profile kept only a quarter of its samples, mostly the main
+with line tables, mimalloc). Samples are weighted by each
+thread's CPU delta. ENG-82's pprof profile kept only a quarter of its samples, mostly the main
 thread's; this one does not have that bias.
 
 **Read the self shares; distrust the inclusive ones.** The binaries have no frame pointers, so
@@ -45,7 +45,7 @@ Measure the result with `cdo-speed` (CPU ratio), not this profile.
 ## Second profile, with frame pointers (the inclusive shares are real)
 
 The same probe rebuilt with `RUSTFLAGS='-C force-frame-pointers=yes'` (own target dir), recorded
-the same way: build wall 19.3 s, **67.3 s of thread CPU**. Inclusive shares from
+the same way. Inclusive shares from
 `tools/census-probe/runs-eng84/samply-shares.py` (each needle: the largest inclusive share of any
 name containing it):
 

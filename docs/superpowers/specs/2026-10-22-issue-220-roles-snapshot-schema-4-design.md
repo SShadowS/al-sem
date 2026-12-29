@@ -37,8 +37,8 @@ Words:
 
 ## 0. What the probes changed in the pre-draft
 
-1. **F9 fires (P6).** The snapshot is still built on the cut (step 6 has not merged). On CDO,
-   only 1.6 % of the dependency rows reachable over the cone are reachable over the cut. Reach must be
+1. **F9 fires (P6).** The snapshot is still built on the cut (step 6 has not merged). Dependency
+   rows reachable over the cone can be unreachable over the cut. Reach must be
    computed from `rel.cone()`, which the caller passes in (D2). The pre-draft took it from step
    6's snapshot graph.
 2. **8A-5 is withdrawn (P5).** Body-less dependency rows are exactly the ABI rows of symbol-only
@@ -53,20 +53,17 @@ Words:
    RESOLVED into a body-less dependency row is ledgered so too. T5 asserts the gap alone; step 6
    adds the ledger half (§12).
 4. **P1 found a third role rule:** 11b's `projection::role_of` (`program/model/projection.rs:97-111`)
-   reads a row's `source_unit_id` (`ws:` = primary). It agrees with the app-guid rule on every
-   CDO and fixture row (P1c). It is kept (§2). Round 1 found a fourth (O1, §3.1: d1's map).
-5. **P3, letter falsified, design unchanged.** A single-app CDO snapshot names 5 dependency apps
+   reads a row's `source_unit_id` (`ws:` = primary). It agrees with the app-guid rule
+   (P1c). It is kept (§2). Round 1 found a fourth (O1, §3.1: d1's map).
+5. **P3, letter falsified, design unchanged.** A single-app snapshot names dependency apps
    outside `inputs`, but only in `eventDeclarations[].eventId` and `.binding.publisherObject`
    (primary subscribers of dependency events). `identities` holds the primary app only, so
    single-app `apps[]` stays the primary row.
-6. **CDO has nothing to gap (P5).** Every CDO dependency has source: 0 body-less rows, 0
-   parse-incomplete rows, `opaque_apps` 0. The gap filter and the gap half of the key classes
-   have no CDO witness. `tests/r2-5b-fixtures/cross-app-resolution` is the witness (2
-   symbol-only apps, 8 body-less rows, only app `dddd…0001` reachable).
+6. **The gap filter and the gap half of the key classes need a fixture (P5).**
+   `tests/r2-5b-fixtures/cross-app-resolution` is the witness.
 7. **The other assumptions hold:** the stable-id prefix, the object-id guid, `dep_routine_ids`
-   and the registry map all agree with the app-guid rule on the pinned baseline workspace (P1b: every row and
-   object, no disagreement; P8: every key, none). 11b's role-homogeneity assertion holds there too
-   (P7). The allow-list's decoder reads all 86 cli-b CBOR files equal to their raw JSON (P4b).
+   and the registry map all agree with the app-guid rule (P1b: rows and objects; P8: keys). 11b's
+   role-homogeneity assertion holds too (P7). The allow-list's decoder reads all 86 cli-b CBOR files equal to their raw JSON (P4b).
 8. **New discovery (P9):** a FATAL diff preflight exits 0, even under `--fail-on`
    (`gate/diff/mod.rs:145-153`, `diff/cli.rs:299-307`). Taken in scope (D5.5).
 
@@ -286,7 +283,7 @@ pub fn role_of_stable_id(primary: Option<&str>, stable_id: &str) -> Role;
   extraction as loop 2, compared case-insensitively).
 - **`reach`** = BFS over `rel.cone()` (`TypedEdge.from` → `to`, internal ids) from **every
   primary routine of the model** (Q4; I4: output never depends on which jobs share a view).
-  Built once per cross-app serialization. P6: 17 ms on CDO (release-fast, indicative).
+  Built once per cross-app serialization. P6: cheap on CDO (release-fast, indicative).
 - **Opaque means source-less (O16).** In the cross-app serialization, where
   `dependency_apps[].has_source` is at hand, a `debug_assert!` checks that the app of every
   `symbol-only-boundary` gap has `has_source == false`. P5 shows it holds today; the assertion
@@ -367,8 +364,8 @@ pub const NON_REFERENCE_FIELDS: &[&str] = &[ /* list below */ ];
 vectors leaves every other in-memory snapshot unfiltered (I8). The three model-derived keys
 (`derive_contracts`, `derive_schema`, `derive_permissions`, `:92-95`) skip dependency rows by
 `object_role`/`routine_role` while deriving. Why this and not a filter over the finished
-`CborValue` map: on the pinned baseline workspace cross-app 83 % of the routines are dependency rows (P6), and the
-single-app fingerprint is already 129 MB at the base (P3); building their CBOR only to drop it
+`CborValue` map: cross-app, dependency rows can be most of the routines (P6), and a
+single-app fingerprint can already be large (P3); building their CBOR only to drop it
 would load step 9's cross-app peak bound for nothing. Step 6 (scoped composition) must produce
 exactly what this filter produces; T9 and T10 are its oracle.
 
@@ -599,8 +596,8 @@ Untouched: I1 (no build counter moves; the BFS is not one), I3, I5, I6, I7, I11.
 - **A collided string id with two roles:** 11b's assertion (`projection.rs:48`), green on CDO (P7).
 - **Demand churn as a false gap or false behaviour row:** T3's negative arm; T9a/b.
 - **A gap hidden by over-filtering (later a false PROVEN):** T3's positive arm, T4c, T5.
-- **Reach computed over the cut instead of the cone:** T4c (on CDO the cut reaches 1.6 % of
-  the rows, P6).
+- **Reach computed over the cut instead of the cone:** T4c (the cut reaches fewer
+  rows, P6).
 - **A false opaque boundary for an app with source:** the D2 assertion (F21).
 - **Reach from the job's subjects:** D2's roots take no job input (the composition has no
   subject parameter at step 8), so this shape cannot arise yet; step 12's batch contract test
@@ -646,8 +643,8 @@ written into a file.
   primary routine `P` vs `H` identical (the converted `effect_query_cli` site). `bash
   scripts/cdo-gate` green.
 - **Part 2, reported only.** `alsem fingerprint <WS> --format json --deterministic` `P` vs `H`
-  through `allowlist.py` (single-app CDO: header and `apps[0].role` only; 129 MB at `P`). The
-  cross-app gap census is 0 on CDO by P5; reported as such, not re-run.
+  through `allowlist.py` (single-app CDO: header and `apps[0].role` only). The
+  cross-app gap census is P5's; reported as such, not re-run.
 
 ## 9. Amendments this spec asks the epic to take
 

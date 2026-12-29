@@ -26,7 +26,7 @@ postings — decide at Step 4 by measurement; a plain bitmap is the fallback).
   solver. Any divergence is a bug, never a rebaseline.
 - **Old solver stays as the differential oracle through all of Part A.** Do NOT touch/retire it until
   Part B.
-- **CDO differential leg** (`CDO_WS`-gated, ~729s/40GB on old) is opt-in per step but **MANDATORY
+- **CDO differential leg** (`CDO_WS`-gated, slow and memory-hungry on old) is opt-in per step but **MANDATORY
   before Part B** (a step gated on fixtures only is not proven).
 - **Goldens byte-identical** (`scripts/check-goldens`, no regen) + **DO byte-identical** at every step.
 - **Never reassign EffectIds.** Storage is EffectId-keyed; OUTPUT order is a frozen `key_rank`. No remap.

@@ -72,5 +72,5 @@ with `scripts/ci-steps clippy`, and never regenerate one golden family on its ow
 
 ## Resolution coverage
 
-See [resolution.md](resolution.md) for the outcome taxonomy, the current numbers, and how
-to reproduce them.
+See [resolution.md](resolution.md) for the outcome taxonomy, the current result, and how
+to reproduce it.

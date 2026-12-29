@@ -23,7 +23,7 @@ findings). So an update loses every fingerprint its view left out:
 | `--detector a,b` / `--preset P` | every other detector's findings |
 | `--limit N` | every finding after the first N (in detector order) |
 | `--scope primary` (the default) | every finding the primary scope excludes |
-| `--single-app` | every finding only the cross-app model finds (review, Fable: the event detectors give none single-app on CDO, but many cross-app) |
+| `--single-app` | every finding only the cross-app model finds (review, Fable: the event detectors can give none single-app and many cross-app) |
 | a detector that errors | all of its findings (it contributes none: `registry.rs` 697-736; review, sol) |
 | degraded coverage | findings the run could not reach; it still writes (review, sol) |
 | `--focus` (ENG-168, not yet on master) | refused there |
@@ -52,8 +52,8 @@ of the run's COMPLETE output, before any filter, and needs only F's detector:
     in the registry, and a detector lists none only when it has none;
   - the run's universe and primary app are the ones the file records;
   - the run's inputs were whole: no unreadable or encrypted dependency, no recovered (parse
-    error) file, no failed coverage check. Unknown call edges do NOT stop pruning: DO's every
-    run reports many of them, so a rule that stopped on any `degraded` preflight would never
+    error) file, no failed coverage check. Unknown call edges do NOT stop pruning: every run on
+    a real workspace reports many of them, so a rule that stopped on any `degraded` preflight would never
     prune on real workspaces and decay into keeping everything (review r2, Fable);
   - the entry's scope is inside the run's scope: a primary-scope run (the default) prunes only
     entries recorded as primary; dependency entries are pruned only by a `--scope all` run
@@ -94,8 +94,8 @@ reader of the JSON (decision 2026-11-20).
 }
 ```
 
-- `entries` is sorted by (fingerprint, detector, scope) and deduped (several findings share a
-  fingerprint: 0.3 % fewer fingerprints than findings on CDO). `scope` is `primary` or
+- `entries` is sorted by (fingerprint, detector, scope) and deduped (several findings can share a
+  fingerprint; on real workspaces a few do). `scope` is `primary` or
   `dependency`, decided by the registry's own primary predicate (one shared function), never a
   second reading of the object role.
 - `fingerprints` is what suppression reads, so a version-1 reader still works. A fingerprint

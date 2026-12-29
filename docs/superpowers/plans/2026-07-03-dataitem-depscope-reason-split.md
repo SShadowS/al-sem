@@ -5,34 +5,34 @@
 > Status: **v3** (round 2: gemini GO, gpt GO-WITH-CHANGES — surviving items folded below. **USER CORRECTION (BINDING,
 > 2026-07-03): the former Task 1 (skip `.dependencies/` in ingestion) is DELETED — `.dependencies/` folders are NORMAL AL
 > source (old CAL→AL conversion naming), no special meaning; excluding them would drop real source. All T1 text below is
-> VOID; the MemberNotFound sites there are honest workspace reality. Tasks renumbered: T1=dataitem receivers,
+> VOID; a MemberNotFound site in such a folder is an honest one. Tasks renumbered: T1=dataitem receivers,
 > T2=reason-split, T3=measure/close.** Round-2 folds still binding: scrub — `UndeclaredExternalTarget` is DROPPED
 > (uniform `ObjectNotInGraph`); the access-narrowed label IS `AccessFilteredOverload` (decided); the dataset-vs-requestpage
 > context must be an EXPLICIT additive IR field/flag (named in Task files; never repurpose existing semantics);
 > `receiver_tier` is additive/nullable (no renames/reorders — BC-Brain consumes); ONE centralized quote-token helper shared
 > by `receiver.rs` + `full.rs`, escape-aware, len>2 (the `""` empty-quote guard), unsupported forms fail closed;
-> retained-site adjudication discipline from the old T1 addenda applies to any golden movement generally.) Seventh resolution arc (master `4921746`, CDO primary real-`unknown` 0.99% /
-> `unknown=180`: CompoundReceiver 61, OverloadAmbiguous 56, UntrackedReceiver 37, MemberNotFound 25,
-> BuiltinPrecedenceCollision 1; `genuine_wrong=0`; harness 128/128). Grounding (two reports, this session) RESHAPED the
+> retained-site adjudication discipline from the old T1 addenda applies to any golden movement generally.) Seventh resolution arc (master `4921746`; the
+> real-`unknown` reasons, in alphabetical order: BuiltinPrecedenceCollision, CompoundReceiver,
+> MemberNotFound, OverloadAmbiguous, UntrackedReceiver; harness 128/128). Grounding (two reports, this session) RESHAPED the
 > original intent: the OverloadAmbiguous/MemberNotFound → charter-§5 reclassification is NOT a relabeling exercise —
 > OverloadAmbiguous conflates 4 emission shapes (only one genuinely ambiguous; candidate identities are DISCARDED before
-> the route is built); MemberNotFound sampled none honestly-reclassifiable (about a third = a real `.dependencies/` ingestion-scope
-> bug polluting the graph with a stray decompiled cache at Workspace tier; over a quarter = an UNDECLARED out-of-snapshot app —
-> open-world per charter A1, misclassified as proven absence; rest = dead references to absent objects). SO THIS PLAN:
-> 1. **Fix the `.dependencies/` ingestion-scope bug** (a stray non-app folder ingested as Workspace tier — version-drift
->    noise in the denominator AND numerator).
+> the route is built); MemberNotFound is no honest candidate either (it can come from a `.dependencies/` ingestion-scope
+> bug, where a stray decompiled cache enters the graph at Workspace tier; from an UNDECLARED out-of-snapshot app —
+> open-world per charter A1, misclassified as proven absence; or from dead references to absent objects). SO THIS PLAN:
+> 1. **Fix the `.dependencies/` ingestion-scope bug** (a stray non-app folder can be ingested as Workspace tier —
+>    version-drift noise in the denominator AND numerator).
 > 2. **Model report-dataitem receivers** (the last real modeling lever; the IR already carries everything) +
->    fix two pre-existing defects it exposes: the naive dot-substring quote guard (about a third of the real dataitem names have embedded
+>    fix two pre-existing defects it exposes: the naive dot-substring quote guard (a dataitem name can have embedded
 >    periods) and the ReportExtension `modify()` lowerer gap.
 > 3. **Reason-SPLIT the conflated buckets** (diagnostic, count-preserving — the landed UnknownReason pattern): the data
 >    that makes any FUTURE outcome-reclassification honest.
 > 4. **DEFER the outcome-reclassification proper** (new ObligationOutcome + candidate-carrying routes) to its own plan,
->    now with real data — the genuinely-reclassifiable population is small and the design is heavy (Polymorphic is
+>    now with real data — the design is heavy (Polymorphic is
 >    semantically WRONG for compile-time overloads; HonestEmpty structurally can't fire; a new variant needs its own
 >    review). No metric-definition change in this plan.
 
 **Goal:** Remove the ingestion pollution, resolve the report-dataitem population, and stratify the conflated Unknown
-reasons — driving CDO real-`unknown` down honestly (~180 → ~140s, measured not promised) with zero false-`Source`/`Catalog`
+reasons — driving CDO real-`unknown` down honestly (measured not promised) with zero false-`Source`/`Catalog`
 (`genuine_wrong` stays 0) and no metric-definition change.
 
 **Tech Stack:** Rust (edition 2024). No new dependency. No `engine::l3`/`engine::l2` import in `src/program/resolve`
@@ -44,10 +44,9 @@ reasons — driving CDO real-`unknown` down honestly (~180 → ~140s, measured n
 
 **T1 — `.dependencies/` ingestion-scope bug:**
 - `walk_al_source` (`src/snapshot/provider.rs:27-42`) skips only `.alpackages`/`.snapshots`/`node_modules` — NOT
-  `.dependencies`. The CDO workspace contains `Al/.dependencies/CDO/**` — a stray DECOMPILED reference cache (older,
-  differently-numbered object ids, e.g. `Table 6175320` vs live `Table 6175275`) ingested as WORKSPACE tier and resolved
-  against the live graph → version-drift noise: about a third of the MemberNotFound sites live there; other buckets may also be polluted;
-  the DENOMINATOR (18104) includes its obligations.
+  `.dependencies`. When a workspace has such a folder, its files are ingested as WORKSPACE tier and resolved
+  against the live graph → version-drift noise in MemberNotFound and possibly in other buckets;
+  the DENOMINATOR includes its obligations.
 - Fix: skip `.dependencies` in the walker (a dot-directory convention skip is defensible: skip ALL dot-directories, or add
   the literal name — decide by what the walker's contract claims). MEASURE the full before/after on CDO: denominator,
   every bucket, `genuine_wrong` (the frozen golden's site keys may reference removed sites — adjudicate; `fresh_missing`
@@ -68,7 +67,7 @@ reasons — driving CDO real-`unknown` down honestly (~180 → ~140s, measured n
   `receiver.rs:1609-1624`).
 - TWO pre-existing defects to fix WITH it (grounding-verified): (a) **the naive dot-substring quote guard** — `receiver.rs:643`
   (+ the mirrored guards at `:718`/`:794` and `full.rs:371`) uses `!receiver_lc.contains('.')`, so a QUOTED identifier with
-  an embedded period (`"Sales Cr.Memo Header Filter"` — about a third of CDO's real dataitem names and of their uses) never reaches the
+  an embedded period (`"My Cr.Memo Filter"`) never reaches the
   atomic-token lookups and is mislabeled CompoundReceiver. Fix: quote-aware atomic-token check (a leading-quote token that
   closes at the end is ONE identifier regardless of interior dots) BEFORE the raw dot-scan. This also closes plan-6's
   "dot-quoted names" roadmap note — and it may re-bucket some of the CompoundReceiver sites into resolvable paths.
@@ -77,8 +76,7 @@ reasons — driving CDO real-`unknown` down honestly (~180 → ~140s, measured n
   inside `modify(ExistingDataItem)` with `enclosing_member=None` AND `dataitem_source_table=None`. Fix in the lowerer
   (read `Target`), or a resolve-time fallback (look up `enclosing_member` against the merged dataitem list) — prefer the
   lowerer root-fix; note the al-syntax crate boundary (dual consumers: L2 features may shift — run the full suite).
-- CDO population: dataitem declarations in a few report files; the quoted-name receiver uses are mostly in Report
-  6175283; the engine-measured "dataitem-named" UntrackedReceiver subpopulation. XmlPort/Query: NOT IR-modeled and ZERO on CDO —
+- Population to measure: the "dataitem-named" part of UntrackedReceiver. XmlPort/Query: NOT IR-modeled —
   explicitly out of scope (roadmap).
 
 **T3 — reason-SPLIT (diagnostic, count-preserving — the landed `UnknownReason` pattern from the soundness+strat plan):**
@@ -88,10 +86,10 @@ reasons — driving CDO real-`unknown` down honestly (~180 → ~140s, measured n
   `AccessNarrowedAmbiguous` (decide in review — it IS a candidate-set ambiguity where access can't legally pick); (3)
   `routine_is_collapse_marked` (`:375-377`) → NEW reason `AbiCollapsedOverload` (an ingestion-fidelity admission, not a
   candidate set); (4) the genuine `>1 visible same-arity distinct RoutineNodeIds` (`:380`) → stays `OverloadAmbiguous`
-  (the textbook case — verified live: a call `Mgt.Fetch(InStr, Url)` vs two real 2-arg source overloads).
+  (the textbook case: a call with two arguments where the source has two 2-parameter overloads).
 - MemberNotFound conflates 2 shapes: (A) **object-not-found** (`resolve_object_run` `:1191-1202`; `resolve_member` Object
   arm `:1582-1586` — the receiver OBJECT is absent from the graph) → NEW reason(s): `ObjectNotInGraph`, and where the
-  target names an app/page provably outside the declared snapshot (the CTS-CDN case — charter A1 open-world) →
+  target names an app/page provably outside the declared snapshot (the undeclared-app case — charter A1 open-world) →
   `UndeclaredExternalTarget`; (B) **member-absent-on-a-resolved-surface** (`resolve_bare` Step-5 `:955/:1105-1106`;
   `resolve_member` post-`resolve_in_object`-None `:1663/:1681`; interface per-implementer `:1733/:1739`) → stays
   `MemberNotFound`, and additionally tag the receiver's TIER in the diagnostic (only source-complete tiers could ever
@@ -105,8 +103,8 @@ reasons — driving CDO real-`unknown` down honestly (~180 → ~140s, measured n
   `ConditionalResolved`/`fires_by_default` precedent, NOT Polymorphic which overstates reachability) + any HonestEmpty-like
   treatment for tier-proven member absence. Its own plan + review.
 
-**Metric gates:** metric gate (ceilings 0.00995/180 — will be RE-DERIVED after T1's denominator change + T2's drops, each
-dated); audit gate (`genuine_wrong==0`, `FRESH_MISSING_CEILING=3`, `FRESH_WRONG_CEILING=149` — T1 may shift these,
+**Metric gates:** metric gate (rate and count ceilings — will be RE-DERIVED after T1's denominator change + T2's drops, each
+dated); audit gate (`genuine_wrong==0`, `FRESH_MISSING_CEILING`, `FRESH_WRONG_CEILING` — T1 may shift these,
 adjudicate); both applicability gates + the preflight; `sum==unknown`.
 `CDO_WS="<a second private workspace>"`, SINGLE tests, FOREGROUND cargo ALWAYS (no background
 runs/monitors — they idle agents).
@@ -184,7 +182,7 @@ and T3's reason movement as one combined diff.
   (and a control: a normal subfolder still is). Decide + document the rule (skip all dot-directories vs the literal name —
   match the walker's documented contract; prefer all-dot-dirs as the convention, note it).
 - [ ] Step 2: run — fail. Step 3: implement the skip. Step 4: FULL CDO re-measure — denominator, every bucket,
-  `genuine_wrong`/`fresh_missing`/`fresh_wrong`, applicability. ADJUDICATE every delta (expect: MemberNotFound down by about a third;
+  `genuine_wrong`/`fresh_missing`/`fresh_wrong`, applicability. ADJUDICATE every delta (expect: MemberNotFound down;
   possible drops in other buckets; denominator shrink; the frozen golden may need Rust-owned regen for removed sites —
   inspect the diff). Re-derive ratchets, dated. Step 5: gates + commit
   `fix(snapshot): exclude .dependencies (stray decompiled caches) from source ingestion (Task 1)`.
@@ -222,10 +220,10 @@ aldump/graphify strings, harness invariants.
 - [ ] Full re-measure (all gates); adjudication sign-off (T1 deltas + T2 flips == bucket drops); ratchets at the measured
   floor, dated; CHANGELOG (honest, scoped — incl. the DEFERRED reclassification design rationale + the grounding's
   sampled-bucket data as the next-plan roadmap); charter memory + MEMORY.md. Commit
-  `docs(resolve): dataitem receivers + depscope fix + reason-split complete — real-unknown 0.99%→X% (Task 4)`.
+  `docs(resolve): dataitem receivers + depscope fix + reason-split complete — real-unknown before→after (Task 4)`.
 
 ## Roadmap — beyond this plan
 The outcome-reclassification proper (candidate-carrying routes + a new ObligationOutcome for genuine overload ambiguity —
 the ConditionalResolved/fires_by_default precedent; tier-proven member absence) — its own plan + review, now data-driven;
-XmlPort/Query dataitem modeling (zero on CDO); unquoted bare implicit-Rec fields; Sender param-TYPE validation; protected
+XmlPort/Query dataitem modeling; unquoted bare implicit-Rec fields; Sender param-TYPE validation; protected
 Variables[]; preprocessor symbols for dep parsing (`compilation.rs:26-32` — relevant to any "proven absence" claim).

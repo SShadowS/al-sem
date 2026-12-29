@@ -33,7 +33,7 @@ cargo test --release --test program_resolve_harness -- --test-threads=1 --nocapt
   Out-File .superpowers\sdd\harness-substrate\baseline-metrics.txt -Encoding utf8
 Select-String -Path .superpowers\sdd\harness-substrate\baseline-metrics.txt -Pattern 'test result'
 ```
-Expected: `ok. 187 passed`. Record the wall time (prior measurement: ~97 s). This file is the metric-identity oracle for Task 5 — do not lose it. (It lives under the gitignored `.superpowers/` tree; no commit.)
+Expected: `ok. 187 passed`. Record the wall time. This file is the metric-identity oracle for Task 5 — do not lose it. (It lives under the gitignored `.superpowers/` tree; no commit.)
 
 ### Task 1: `full.rs` — public `ProgramContext` + `resolve_full_program_with`
 
@@ -293,7 +293,7 @@ Compare-Object $b $a
 ```
 Expected: NO differences (empty output). ANY metric drift = STOP, root-cause before proceeding (a `_on` core leaked behavior).
 - [ ] **Step 2 (whole repo):** `cargo nextest run` (expect 2448: 2447 + the Task 1 equivalence test) and `cargo clippy --release --all-targets --all-features` clean.
-- [ ] **Step 3 (measure):** record leg-1 wall time from Step 1's run (plain cargo, release, single-threaded) vs Task 0 baseline (~97 s). Expected: ~30-45 s.
+- [ ] **Step 3 (measure):** record leg-1 wall time from Step 1's run (plain cargo, release, single-threaded) vs Task 0 baseline. Expected: about a third to a half of it.
 - [ ] **Step 4 (docs):** CHANGELOG `### Changed` entry (substrate sharing, the `_on` API additions, the audit2-determinism scope note, measured numbers); short addendum in `docs/perf-regression-t3-vs-0.9.3.md` (gate leg-1 before/after + methodology); ledger section in `.superpowers/sdd/progress.md`.
 - [ ] **Step 5: Commit** — `git add CHANGELOG.md docs\perf-regression-t3-vs-0.9.3.md`; message `docs: harness shared-substrate measured results`.
 

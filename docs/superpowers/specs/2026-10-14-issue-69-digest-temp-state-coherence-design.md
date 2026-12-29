@@ -232,7 +232,7 @@ Expected to move:
 
 Must NOT move: `tests/l4-summary-baseline/`, `tests/goldens/semantic-edges/`, `tests/r0-goldens/`, `tests/r2*`, `tests/ir-l2-goldens/`.
 
-CDO (`scripts/cdo-gate U:/Git/DO-cdo-baseline/Cloud`, branch gate):
+CDO (`scripts/cdo-gate $CDO_WS`, branch gate):
 - `aldump --program-call-graph-stats`: byte-identical.
 - `alsem analyze` (cross-app default), `--scope primary` and `--scope all`: per-detector added, removed, changed and cap-substituted findings, each triaged against source.
 - `temp-state-incoherent` count over every reportable root (a one-off probe through `run_digest_pipeline`), by reason, together with the number of DB_* effects checked. Target 0; every residual is explained.

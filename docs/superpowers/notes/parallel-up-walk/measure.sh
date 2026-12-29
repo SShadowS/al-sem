@@ -3,7 +3,7 @@
 # release-fast binaries. Each run is one process at a time.
 #   diff  <counts...>  composite `impact --diff` (TLS-16 input): a traced run (spans, walk
 #                      window) and an untraced timeit run (wall, CPU, process peak) per count
-#   base  <counts...>  composite `impact --base bc3ccb18~5 --no-tests`, the same two runs
+#   base  <counts...>  composite `impact --base HEAD~5 --no-tests`, the same two runs
 #   partup <counts...> `impact --part up` over the roots of the count-1 diff run, traced and
 #                      untraced; stdout kept for the byte comparison with master
 #   master             master's `--part up` over the same roots (the outside reference)
@@ -17,7 +17,7 @@ WS=$TOP/Cloud
 O=$S/m
 mkdir -p "$O"
 [ -f "$S/range.diff" ] || git -C "$TOP" diff --no-color --no-ext-diff --diff-algorithm=histogram \
-  --src-prefix=a/ --dst-prefix=b/ bc3ccb18~5 bc3ccb18 -- Cloud > "$S/range.diff"
+  --src-prefix=a/ --dst-prefix=b/ HEAD~5 HEAD -- Cloud > "$S/range.diff"
 env_line() { { date +%T; uptime; grep MemAvailable /proc/meminfo; } | tr '\n' ' '; echo; }
 # The orchestrator's rule: at least 35 GB available before each run (waits up to 10 min).
 # Also waits (up to 10 min) for the 1-minute load to fall below 10: the traced runs have no
@@ -39,7 +39,7 @@ mem_ok() {
 composite() { # kind count
   local kind=$1 n=$2 args
   if [ "$kind" = diff ]; then args="--diff - --diff-root $TOP --format json"
-  else args="--base bc3ccb18~5 --no-tests --format json"; fi
+  else args="--base HEAD~5 --no-tests --format json"; fi
   mem_ok; echo "$kind-w$n traced $(env_line)" >> "$O/env.log"
   local cache; cache=$(mktemp -d "$O/base-cache.XXXX")
   AL_SEM_REACH_WORKERS=$n AL_SEM_IMPACT_BASE_CACHE=$cache ALSEM_TRACE=1 AL_SEM_UP_WALK_WINDOW=1 \

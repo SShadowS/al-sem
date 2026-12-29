@@ -4,9 +4,9 @@ Date: 2026-10-18. Owner: Torben Leth. Status: design, awaiting approval.
 
 ## Why
 
-One merged issue spends 15–30 minutes in `post-merge` re-running the four gates on a
-cold, disposable worktree (incident log: #103 ≈ 15 min, #80 ≈ 15.5 min, #23 ≈ 28 min),
-right after the same gates passed on the same code. Cold builds of three profiles
+Every merged issue spends a long time in `post-merge` re-running the four gates on a
+cold, disposable worktree (incident log: #103, #80, #23; the slowest took nearly twice the
+fastest), right after the same gates passed on the same code. Cold builds of three profiles
 (dev, release with full LTO, `cdo`) are also what drove free memory to 2 GB on
 2026-10-18, when Claude Code killed the gate run and the post-merge twice while a
 second session was building.

@@ -2,17 +2,17 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Cut a real rung-1 keystroke-save from ~23 ms to ~2 ms (incremental
-`decl_by_id`/`incoming` patch + rung-scoped diagnostics), take ~100–150 ms off
+**Goal:** Cut a real rung-1 keystroke-save to about a tenth of its time (incremental
+`decl_by_id`/`incoming` patch + rung-scoped diagnostics), take a little off
 cold start and every north-star run (parallel per-file resolve), and reclaim
-~49 MB steady-state RSS (drop the duplicated dep node Vecs, rebuild on rung-2).
+some steady-state RSS (to about x0.92; drop the duplicated dep node Vecs, rebuild on rung-2).
 
 **Architecture:** Four independent-gate changes to the LSP incremental pipeline
 (`src/lsp/updater.rs`, `src/lsp/snapshot.rs`, `src/lsp/diagnostics.rs`,
 `src/server.rs`) plus the whole-program resolver's Phase-1 loop
 (`src/program/resolve/full.rs`). Every task carries its own byte-parity gate;
 the shared anchor is the CDO north-star JSON SHA-256
-`0a3b85bc832ff0a3e77acee118d203edbf62827dc37617c8d9315fe52d5cb7d0`.
+(the recorded hash, kept privately).
 
 **Tech Stack:** Rust, rayon, existing test harnesses (`tests/lsp_incremental_parity.rs`,
 `benches/lsp_pipeline.rs`, `tests/perf_bounds.rs`).
@@ -25,7 +25,7 @@ before starting any task).
 
 - Branch: `feat/tier2-latency-wave` off `master` @ `4a3da07`.
 - **North-star parity**: after EVERY code task, `aldump --program-call-graph-stats <CDO_WS>`
-  JSON must hash to SHA-256 `0a3b85bc832ff0a3e77acee118d203edbf62827dc37617c8d9315fe52d5cb7d0`
+  JSON must hash (SHA-256) to the recorded hash
   (`CDO_WS = <a second private workspace>`). Command:
   `cargo run --release --bin aldump -- --program-call-graph-stats <a second private workspace> > $env:TEMP\ns.json; (Get-FileHash $env:TEMP\ns.json -Algorithm SHA256).Hash`
   (verify against the CLAUDE.md-documented invocation shape first; if the dump
@@ -40,8 +40,8 @@ before starting any task).
 - Never `git add -A`; never stage `.panel/`, `demo-out/`, `finish-*.ps1`,
   `scripts/peak_rss.py`.
 - Measured baselines to beat (CDO, best-of-7 unless noted): rung-1
-  `apply_batch_scoped` 11.4 ms; `compute_all` 11.4 ms; cold start ~2.79 s;
-  steady-state RSS ~630 MB.
+  `apply_batch_scoped` and `compute_all` (about equal); cold start;
+  steady-state RSS.
 - H-10 law amendment: `src/lsp/snapshot.rs:18-22` documents `incoming`/
   `decl_by_id` as "always rebuilt WHOLESALE" — Task 1 amends that contract; the
   doc comment MUST be rewritten to state the new rung-1-local patch rule and
@@ -144,8 +144,8 @@ before starting any task).
   clippy, north-star SHA check per Global Constraints.
 - [ ] **Step 5: Measure.** Re-run the investigation's rung-1 probe methodology
   (best-of-7 `apply_batch_scoped` on CDO with a `FileSaved` on an unmodified
-  file, `big_stack` — see investigation.md "Method") — record before (11.4 ms)
-  / after (< 1 ms expected). Also re-run `cargo bench --bench lsp_pipeline`
+  file, `big_stack` — see investigation.md "Method") — record before
+  / after (less than a tenth expected). Also re-run `cargo bench --bench lsp_pipeline`
   rung-1 rows and `cargo test --release --test perf_bounds`.
 - [ ] **Step 6: Commit** `perf(lsp): incremental rung-1 decl_by_id/incoming patch + Arc<str> EdgeRef` — stage only the touched src/test files + CHANGELOG.md.
 
@@ -200,7 +200,7 @@ before starting any task).
 - [ ] **Step 4: Full validation.** `cargo test`, clippy, north-star SHA (should
   be trivially unaffected — no resolver change — but the gate is cheap).
 - [ ] **Step 5: Measure.** Instrument a CDO rung-1 save end-to-end (rung-1 apply
-  + diagnostics publish): expect ~23 ms → ~2 ms total. Record numbers.
+  + diagnostics publish): expect about a tenth in total. Record numbers.
 - [ ] **Step 6: Commit** `perf(lsp): rung-scoped diagnostics recompute on rung-1 swaps`.
 
 ---
@@ -235,7 +235,7 @@ before starting any task).
   is reached from `resolve_file_obligations` (the compiler enforces this via
   `Sync` bounds — a compile success plus the determinism tests is the proof).
 - Apply the same pattern to `from_context`'s and `apply_rung2`'s
-  `recompute_file` loops (same immutability argument; rung-2 drops ~150 ms
+  `recompute_file` loops (same immutability argument; rung-2 drops
   proportionally).
 
 **Steps:**
@@ -244,11 +244,11 @@ before starting any task).
   `cargo test --test program_resolve_harness` (needs CDO_WS for full coverage;
   at minimum the in-repo fixtures) + the three named tests. Expect PASS.
 - [ ] **Step 2: North-star SHA gate** (Global Constraints) — MUST be
-  `0a3b85bc…`. Any drift = ordering bug; fix, never rebaseline.
+  the recorded hash. Any drift = ordering bug; fix, never rebaseline.
 - [ ] **Step 3: Parallelize `from_context` + `apply_rung2` loops**; `cargo test`
   full; clippy.
 - [ ] **Step 4: Measure.** Cold start on CDO (docs §9/§10 methodology) before/
-  after — expect ~100–150 ms off ~2.79 s; `aldump --program-call-graph-stats`
+  after — expect about x0.95; `aldump --program-call-graph-stats`
   wall time before/after. `cargo bench --bench lsp_pipeline` build_full rows +
   `cargo test --release --test perf_bounds`.
 - [ ] **Step 5: Commit** `perf(resolve): parallelize per-file resolve loops (ordered collect)`.
@@ -265,7 +265,7 @@ before starting any task).
 
 **Design (investigation's cheaper sound variant — binding; the three-segment
 façade is explicitly REJECTED for this arc):**
-- `dep_layer.dep_routines` (126,640 nodes) + `dep_objects` (11,165) are 96%
+- `dep_layer.dep_routines` + `dep_objects` are almost wholly
   duplicated inside `graph.routines`/`graph.objects` and retained on EVERY
   snapshot solely so `apply_rung2` can call
   `assemble_program_graph(&cur.dep_layer, …)`. Stop retaining them: after
@@ -274,7 +274,7 @@ façade is explicitly REJECTED for this arc):**
   `assemble_program_graph` reads besides the node Vecs — read `build.rs`'s
   `DepLayer` struct and `assemble_program_graph`'s body and enumerate) and the
   inputs needed to REBUILD the node Vecs on demand (the investigation names the
-  retained `AbiCache`/dep `ParsedUnit`s path via `build_dep_layer` ≈ 225 ms —
+  retained `AbiCache`/dep `ParsedUnit`s path via `build_dep_layer` —
   verify what `build_dep_layer` actually consumes and what is already retained
   on `LspSnapshot`/`Updater`; `snap: Arc<AppSetSnapshot>` is already there).
 - On rung-2: rebuild the dep node Vecs (`build_dep_layer`-equivalent), assemble
@@ -288,8 +288,8 @@ façade is explicitly REJECTED for this arc):**
 - **Reconstruction-by-filtering `graph` is UNSOUND** (synthetic platform
   publishers are dep-attributed and would double-inject —
   build.rs:400-473). Rebuild from source inputs only.
-- If measurement shows `build_dep_layer` rebuild meaningfully regresses rung-2
-  beyond ~150 ms + ~225 ms ≈ 375 ms, that is the accepted trade (rung-2 =
+- If measurement shows `build_dep_layer` rebuild meaningfully regresses rung-2,
+  up to about x2.5 of today's, that is the accepted trade (rung-2 =
   infrequent signature-change saves); record it honestly in the CHANGELOG and
   docs. If it regresses MORE than that, stop and investigate before committing.
 
@@ -305,12 +305,12 @@ façade is explicitly REJECTED for this arc):**
   the latter if `lsp_incremental_parity` already has that harness).
 - [ ] **Step 2: Implement** `DepLayerSlim` + rung-2 rebuild path.
 - [ ] **Step 3: Full validation.** `cargo test` (zero goldens), clippy,
-  north-star SHA `0a3b85bc…` (the resolver consumes the assembled graph — the
+  north-star SHA (the recorded hash; the resolver consumes the assembled graph — the
   strongest gate this task has).
-- [ ] **Step 4: Measure on CDO.** Steady-state RSS before/after (expect ~630 →
-  ~580 MB); rung-2 latency before/after (expect ~150 ms → ~375 ms, the accepted
+- [ ] **Step 4: Measure on CDO.** Steady-state RSS before/after (expect about
+  x0.92); rung-2 latency before/after (expect about x2.5, the accepted
   trade); rung-1 unaffected. `cargo test --release --test perf_bounds`.
-- [ ] **Step 5: Commit** `perf(lsp): drop duplicated dep node Vecs; rung-2 rebuilds dep layer (~49 MB RSS)`.
+- [ ] **Step 5: Commit** `perf(lsp): drop duplicated dep node Vecs; rung-2 rebuilds dep layer`.
 
 ---
 
@@ -328,7 +328,7 @@ façade is explicitly REJECTED for this arc):**
   per-save diagnostics cost. Final north-star SHA check.
 - [ ] **Step 2: Append §13** with the journey table (baselines from Global
   Constraints vs final), per-task attribution, the honest re-scope note (Tier-2
-  relabelled: latency wave + one RSS task; C NO-GO at 18.7 MB measured vs 40-80
+  relabelled: latency wave + one RSS task; C NO-GO: measured less than half of what was
   claimed; F2 deferred), and remaining backlog (A-façade variant dead, M4
   dep-layer cache interaction note: Task 4's `DepLayerSlim` is a step TOWARD
   M4's serialization boundary).

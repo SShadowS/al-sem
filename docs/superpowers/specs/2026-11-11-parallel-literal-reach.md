@@ -7,9 +7,10 @@ first design and both reviewers' findings, for ENG-18 and TLS-22 to build on. Ow
 
 ## 1. Problem, measured
 
-TLS-16 traced one-shot runs on the pinned CDO baseline (`docs/superpowers/notes/2026-11-11-cdo-gate-time.md`,
-"Traced"; `cdo` profile, master `4a3caaaa`). `digest.unresolved_cones` took 33.2 s of a many-root
-`impact --diff` (315 s) and 66.9 s of `impact --base` (520 s), on one thread.
+TLS-16 traced one-shot runs on the pinned baseline (`docs/superpowers/notes/2026-11-11-cdo-gate-time.md`,
+"Traced"; `cdo` profile, master `4a3caaaa`). `digest.unresolved_cones` took 0.11 of a many-root
+`impact --diff`'s wall and 0.13 of `impact --base`'s, on one thread. The full measurements are kept
+privately.
 
 `unresolved_cone(snap, root)` (`src/engine/l5/unresolved_cone.rs:98`) builds four indexes over the
 WHOLE snapshot before its small breadth-first search from `root`:
@@ -93,9 +94,9 @@ cone for every root" break below needs it to fail).
 ## 5. Measurement
 
 Release-fast `alsem` before and after, on CDO, one job at a time: `ALSEM_TRACE=1` of the gate's
-`impact --diff` (histogram) and `impact --base bc3ccb18~5 --no-tests --format json`: the
-`digest.unresolved_cones` span, wall, and peak RSS. Expected: the span falls from 33 s (diff) and
-67 s (base) to a few seconds, if the index builds dominate it; if most of what is left is
+`impact --diff` (histogram) and `impact --base HEAD~5 --no-tests --format json`: the
+`digest.unresolved_cones` span, wall, and peak RSS. Expected: the span falls to a small part of
+today's in both calls, if the index builds dominate it; if most of what is left is
 `count_gaps_in_cone` (`digest_cli.rs:1683`, one scan of the visited set per gap subject, per root),
 that is the next step, reported, not part of this one. A smaller gain than expected is reported as
 a finding.
@@ -109,8 +110,8 @@ the read); measured.
 ## 7. The rejected first design, and what a parallel reach needs (for ENG-18 and TLS-22)
 
 The first draft proposed running `literal_reach_entries` (`digest_cli.rs:2358`,
-`prove.reach_effects`: 108.8 s of the diff call, 196.8 s of the base call, 5.5 s of a one-root
-prove) in parallel over roots, one `SuffixCache` per worker, on the claim that every cached value is
+`prove.reach_effects`: 0.35 of the diff call's wall, 0.38 of the base call's, 0.14 of a one-root
+prove's) in parallel over roots, one `SuffixCache` per worker, on the claim that every cached value is
 a pure function of its key. Both reviewers (sol and Opus) said DO NOT APPROVE, and the code confirms
 them:
 
@@ -174,8 +175,8 @@ The STRUCTURE is not: `eval` is still a `RefCell` field that each evaluation ove
 
 ### 8.2 Goal
 
-Run `literal_reach_entries`' per-root loop (`digest_cli.rs:2396`, `prove.reach_effects`: 108.8 s of
-the gate's `impact --diff`, 196.8 s of `impact --base`, traced before TLS-17) over the roots of a
+Run `literal_reach_entries`' per-root loop (`digest_cli.rs:2396`, `prove.reach_effects`: 0.35 of
+the gate's `impact --diff`, 0.38 of `impact --base`, traced before TLS-17) over the roots of a
 batch in parallel, with output **byte-identical in any thread count**, peak memory measured and
 bounded independently of the machine's core count.
 
@@ -377,7 +378,7 @@ barrier before the call cannot force a double miss (round 1, both).
 
 Release-fast `alsem` on CDO, alone on the machine, through the orchestrator:
 
-- `ALSEM_TRACE=1` `impact --diff` (the gate's) and `impact --base bc3ccb18~5 --no-tests --format
+- `ALSEM_TRACE=1` `impact --diff` (the gate's) and `impact --base HEAD~5 --no-tests --format
   json`, at workers 1, 2, 4, 8, 16: `prove.reach_effects` span, wall, peak RSS (`/usr/bin/time`
   is missing here: `/proc/<pid>/status` VmHWM via the cdo-speed sampler), suffix builds,
   duplicate builds, evictions, `flow_cache` lock wait (a temporary trace counter, removed before
@@ -407,16 +408,16 @@ Release-fast `alsem` on CDO, alone on the machine, through the orchestrator:
 
 Code review (sol: do not approve, no Critical; Opus: approve with changes; reviews
 `.agent/tls22/{pi-sol,opus}-code-r1.md` in the main checkout). Owner decision (kraken, from the
-design mantra, q-20261112T022816-833a1bd9): two concurrent asks had about 1 % memory headroom at 8
+design mantra, q-20261112T022816-833a1bd9): two concurrent asks had too little memory headroom at 8
 workers, so keep 8 for a lone ask, and lower the count while two or more run so a concurrent pair
-keeps the old ~3 % (principle 21: no crash, then low memory, then speed).
+keeps the old headroom (principle 21: no crash, then low memory, then speed).
 
 - **Concurrent asks: built, measured, removed.** A first version gave `ReachWorkers` a counter of
   the passes running and stopped every worker but the first while another pass ran. Measured on
-  CDO it never fired: the MCP pool sends every call for one (workspace, universe) to one engine
+  the pinned baseline it never fired: the MCP pool sends every call for one (workspace, universe) to one engine
   child, which runs heavy asks one at a time, so two passes never run at once there (and one-shot
-  CLI reads are separate processes). The second of two impacts peaked at 8,030 MiB (2 %) with 8
-  workers against 7,929 (3 %) serially: its own pass on top of the first's retained state.
+  CLI reads are separate processes). With 8 workers, the second of two impacts
+  peaked at x1.01 of its serial peak: its own pass on top of the first's retained state.
 - **Second owner decision (q-20261112T032637-1269d8fc): the resident engine runs the pass
   serially**; one-shot CLI reads keep `REACH_WORKERS`. Revisions default to `ReachWorkers::SERIAL`
   (default mode and `--low-mem`), and with no parallel pass in the resident engine its admission
@@ -426,7 +427,7 @@ keeps the old ~3 % (principle 21: no crash, then low memory, then speed).
 - **The acceptance criterion of 8.4a/8.7, revised.** The per-root allocation trace was not built.
   It mattered for the resident budget, which the serial resident engine no longer stresses; a
   one-shot read has no budget. The one-shot pass's extra memory was measured directly at every
-  worker count (+153 MiB at 8 for the many-root diff, from whole-pass peaks), not from the largest
+  worker count (+5 % at 8 for the many-root diff, from whole-pass peaks), not from the largest
   root's working set; on a workspace with much larger roots it grows with them.
 - **Not observed by a test:** the one-shot CLI route's worker count (`session.rs` `read_tree` and
   the streamed one-shot `EffectsStream`). It guards speed only; the goldens and the CDO tests
