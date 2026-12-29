@@ -40789,29 +40789,24 @@ shared base (its adapter step, 6.8 s, is the largest part).
 
 ### Fixed - multi-root memory: roots now build lazily
 
-A many-root VS Code workspace (a real customer report: Continia Banking) drove
-`al-call-hierarchy.exe` to a **17 GB peak / 4.7 GB resident** with nothing opened.
+A many-root VS Code workspace (a real customer report) drove
+`al-call-hierarchy.exe` to a **very high peak and resident memory** with nothing opened.
 `build_workspace` built a full program snapshot for EVERY configured root at
 `initialize`, and each snapshot independently retains its root's whole dependency
 closure — including every dependency app's source text (`AppSetSnapshot`) — with
 no sharing between roots. Many roots whose dependency closures are nearly
-identical (Base Application, System Application, the product's own base app) meant
-as many copies of the same data. The session never opened a file.
+identical (Base Application, System Application) meant as many copies of the same
+data. The session never opened a file.
 
 Roots are now built on the FIRST request that routes to them, and cached
 thereafter (`RootState::state`). Failures are cached too, so a broken root is
 diagnosed once rather than on every request, and a root's file watcher is started
 when that root is built rather than for every configured root up front.
 
-Measured with 8 roots of a real AL project, nothing opened:
+Measured with several roots of a real AL project, nothing opened: no unsolicited
+`publishDiagnostics` any more, working set **x0.007**, peak working set **x0.006**.
 
-| | before | after |
-|---|---|---|
-| unsolicited `publishDiagnostics` | 72 | **0** |
-| working set | 3643 MB | **26 MB** |
-| peak working set | 4063 MB | **26 MB** |
-
-Touching one root then builds only that root (1.9 s, real code lenses returned).
+Touching one root then builds only that root (real code lenses returned).
 Per-root cost is unchanged — this makes you pay for the roots you use instead of
 every root you configured; sharing the dependency layer ACROSS roots is the
 follow-up that would cut the remaining per-root duplication.
@@ -41048,8 +41043,8 @@ with no golden moved (the rename touches no golden bytes — `driver_version` re
 
 ### Changed - README rewritten for the audience that actually installs this (BC developers), and two false claims in it fixed
 
-The old README opened with a metrics table written in resolver vocabulary — "0.0000%
-unresolved call edges", "honest taxonomy", µs latencies — followed by a features table,
+The old README opened with a metrics table written in resolver vocabulary — a rate of
+unresolved call edges, "honest taxonomy", µs latencies — followed by a features table,
 an architecture diagram and a bucket taxonomy. All of it is true and none of it helps a
 Business Central developer decide in thirty seconds whether to install the thing. It also
 documented **one of the nine `alsem` subcommands** (`analyze`) and none of the main
@@ -41129,7 +41124,7 @@ without it would make the gate a lower bound rather than a decision.
 
 `Origin.kind_text` is a `&'static str` (fed verbatim to anchor `syntax_kind` for
 parity) and so cannot `Deserialize`. Rather than changing the IR type, widening it
-to `String` (~253k extra allocations per load, forever, to carry a value from a
+to `String` (an extra allocation per value on every load, forever, to carry a value from a
 closed 389-member set) or dropping it (an unaudited lossy field), the wire encodes
 it as a `RawKind` discriminant through a new fallible `RawKind::try_from_raw`;
 decode goes through `RawKind::as_str()`, which returns `&'static str`, so loading an
@@ -41172,8 +41167,7 @@ invariant instead of an assumed one.
 `is_human_readable()`. It exists for JavaScript LSP clients (JSON numbers are exact
 only to 2^53) and is load-bearing THERE, but on the binary wire a `u64` is exact by
 construction, so the detour cost a `to_string` per encode and a `String` +
-`parse::<u64>()` per decode on every routine — ~253k allocations per load at the
-scale a pack is built for. Off the ENVELOPE-ONLY build it takes a further 3 % off
+`parse::<u64>()` per decode on every routine. Off the ENVELOPE-ONLY build it takes a further 3 % off
 decode (448 µs → 434 µs) and 4.3 % off the wire (220,703 → 211,253 bytes). That wire
 figure is arithmetic, not a lone measurement, and it is fixture-specific: the
 harness gives every routine `sig_fp = 2^53 + 1`, which is 16 decimal digits (17
@@ -41190,24 +41184,22 @@ tested.
 
 The measurement that decides the pack cache's artifact format, per
 `docs/superpowers/specs/2026-08-07-dependency-pack-cache-design.md` §13. **Verdict:
-PROCEED with postcard** — worst round **110.2 ms** in a logged 36-round sample on DO
-(10,662 dependency objects / 119,773 routines / 119,773 `RoutineMeta`, a 33.25 MB
-artifact; range 66.2–110.2 ms, median 85.0, mean 83.8) against a ~200 ms proceed line and
-~600 ms switch line, to save a **measured 1,204–1,336 ms on the same corpus**. The shared
-string-table alternative stays in reserve. Ledger:
+PROCEED with postcard** — the worst round in a logged 36-round sample on DO stayed well
+under the ~200 ms proceed line (the switch line is ~600 ms), to save a **measured more than
+ten times that round on the same corpus**. The shared string-table alternative stays in reserve. Ledger:
 `docs/2026-08-07-dep-pack-gate-measurement.md`; its timings are transcribed from the raw
 stdout of all six runs, kept outside the repository.
 
-**110.2 ms is a sample maximum on a shared machine, not a bound — treat it as ±20 %.** An
+**The worst round is a sample maximum on a shared machine, not a bound — treat it as ±20 %.** An
 independent reviewer re-running the prior commit's binary on the same workspace got a
-worse worst round, **121.1 ms**, which is recorded in the ledger rather than discarded:
-an external reproduction that came in worse and still cleared by 1.65× is stronger
+worse worst round, which is recorded in the ledger rather than discarded:
+an external reproduction that came in worse and still cleared the line is stronger
 evidence for PROCEED than our own numbers. The spread is most likely concurrent load on a
 shared machine, but no isolating probe was run and that attribution is not established.
 
 The saving is measured on the SAME corpus rather than quoted across corpora: the bench
 now times `parse_snapshot` + `build_dep_layer` (what a hit replaces) in every run. Spec
-§13's ~1,280 ms comes from `docs/2026-08-02-dep-parse-sizing.md`, whose workspace root is
+§13's figure comes from `docs/2026-08-02-dep-parse-sizing.md`, whose workspace root is
 unrecorded and which no root in this checkout reproduces, so a ratio against it would mix
 populations.
 
@@ -41222,40 +41214,40 @@ measures anything — without that tier a pack is roughly a third of the real by
 run would be a floor, not a decision.
 
 Both artifact shapes are built and timed and the verdict takes the worst round of either:
-one `PackedFile` per source file (spec §6's shape, 7,416 frames, 33.25 MB) and one
-synthetic frame per app (32.83 MB). Per-file framing measured at 59 bytes per frame and
+one `PackedFile` per source file (spec §6's shape) and one
+synthetic frame per app. Per-file framing measured at 59 bytes per frame and
 cost no time — the per-file shape decoded faster in all six logged runs — so nothing here
 is adjusted by an estimate of what framing would have cost.
 
 Three findings worth carrying into spec step 5:
 
-- **The wall time is one pack.** Base Application is 100,944 of the 119,773 routines and
+- **The wall time is one pack.** Base Application holds most of the routines and
   accounted for 89–99 % of each round across the logged sample (the reviewer's re-run saw
   one shape at 75 %, so it is high but variable). The parallelism the spec leaned on to
-  carry postcard is nearly exhausted at nine packs of very unequal size, so more cores
+  carry postcard is nearly exhausted at packs of very unequal size, so more cores
   will not help and the figure scales with Base Application rather than with workspace
   size. Re-run this gate on a major BC version bump.
-- **Integrity is ~3 ms of an ~85 ms round**, which also bounds what a format switch could
+- **Integrity is a small part of a round**, which also bounds what a format switch could
   win: a string table changes the parse, not the blake3 pass and not the read.
-- **Rebuilding `Arc<DepMetaMap>` from the packed tier costs a further 67.9–74.0 ms** (86.0
-  in the reviewer's re-run) and is deliberately NOT in the gate number — a pack stores
+- **Rebuilding `Arc<DepMetaMap>` from the packed tier costs further time, somewhat less than the
+  load itself**, and is deliberately NOT in the gate number — a pack stores
   that tier as a `Vec` and `DeclSurface` needs a `HashMap`. Excluded because the format
   choice does not turn on it (a string table would not make a `HashMap` build faster), but
-  step 5 must budget it: the worst genuinely observed single run pairs 121.1 ms of load
-  with 86.0 ms of map build for 207.1 ms all-in, against ~1,262 ms saved.
+  step 5 must budget it: in the worst genuinely observed single run, load and map build
+  together came to x0.16 of the time saved.
 
 Two limits are recorded in the ledger rather than smoothed over. **Spec §13's "cold OS
 file cache at least once" is NOT met** — the bench writes the packs moments before the
 rounds, so their pages are resident and no ordering change can make round 0 cold; a
-`FILE_FLAG_NO_BUFFERING` read is the route if the sub-13 ms read share is ever worth
+`FILE_FLAG_NO_BUFFERING` read is the route if the small read share is ever worth
 unsafe FFI in a bench. No substitute figure is offered, and an earlier revision's derived
-"~4 ms cold penalty" is withdrawn as unsupported. Second, the DO population came in 5–9 %
+cold penalty is withdrawn as unsupported. Second, the DO population came in somewhat
 below the figures `docs/2026-08-02-dep-parse-sizing.md` quoted; unzipping `.alpackages`
-directly confirms the snapshot ingests **all 10,800** embedded `.al` files, app for app,
+directly confirms the snapshot ingests **every** embedded `.al` file, app for app,
 so nothing is dropped — but the CAUSE is not established. An earlier claim that the
 `.alpackages` contents had changed is withdrawn (every `.app` there predates the sizing
-run), and neither of this checkout's two dependency-bearing DO roots reproduces the
-sizing doc's triple.
+run), and no dependency-bearing DO root of this checkout reproduces the
+sizing doc's figures.
 
 ### Added - `RawKind::try_from_raw` and `RawKind::ALL` (generated)
 
@@ -41469,13 +41461,13 @@ comparison isolates the detector loop:**
 | corpus | `detectors.total` A | B | per-pair B/A | median |
 |---|---|---|---|---:|
 | 8020 | 7,464 / 6,615 / 7,983 ms | 4,204 / 3,377 / 4,001 | 0.563 / 0.510 / 0.501 | **-49.0 %** |
-| DO | 89 / 86 / 68 ms | 29 / 31 / 27 | 0.328 / 0.359 / 0.400 | -64.1 % |
+| DO | - | - | 0.328 / 0.359 / 0.400 | -64.1 % |
 
 Close to the theoretical floor: d1 alone is 3,538 ms, so ~3.4-4.2 s is about as
 far as this goes without making d1 itself faster. Whole-run 8020 is **~-10 %**
 (per-pair 0.920 / 0.891 on the two clean pairs; a third pair is discarded as a
 machine artifact - its A run measured 92.2 s against its own 35 s median).
-**Peak RSS moved +1 MB on 8020 and +0 MB on DO** - the obvious risk of running 54
+**Peak RSS moved +1 MB on 8020 and not measurably on DO** - the obvious risk of running 54
 detectors at once did not materialize. DO's whole run is unchanged (+0.2 %):
 detectors are ~2 % of it.
 
@@ -41512,8 +41504,8 @@ lib tests green, clippy clean.
 
 ### Added - preflight verdict cache (DO -68 %, and the first lever worth more on a real workspace than on 8020)
 
-`preflight.fresh_coverage` builds, resolves and destroys a whole-program model of
-~11,600 files - ~95 % of them dependency source unchanged since the last run - to
+`preflight.fresh_coverage` builds, resolves and destroys a whole-program model -
+on DO nearly all of it dependency source unchanged since the last run - to
 produce four scalars. It is **83.4 % of a DO run** and 10.8 % of 8020. `alsem` now
 caches that verdict on disk under a content-complete key.
 
@@ -41522,12 +41514,12 @@ B = warm cache):
 
 | corpus | A | B | per-pair B/A | median |
 |---|---|---|---|---:|
-| **DO** (real customer workspace) | 3,155 / 3,133 / 3,386 ms | 1,003 / 1,031 / 1,052 | 0.318 / 0.329 / 0.311 | **-68.2 %** |
+| **DO** (real customer workspace) | - | - | 0.318 / 0.329 / 0.311 | **-68.2 %** |
 | 8020 (BC Base App) | 39,708 / 39,739 / 40,825 ms | 37,057 / 36,474 / 37,937 | 0.933 / 0.918 / 0.929 | **-7.1 %** |
 
-`preflight.*` itself: DO 2,663 -> 476 ms (**-82 %**), 8020 3,683 -> 483 (**-87 %**);
-`parse_snapshot`/`dep_layer`/`assemble_graph`/`resolve_full`/`ctx_drop` all reach
-**0 ms** on a hit. The residual is `snapshot_build`, an accepted floor: the sound
+`preflight.*` itself: DO **-82 %**, 8020 3,683 -> 483 (**-87 %**);
+`parse_snapshot`/`dep_layer`/`assemble_graph`/`resolve_full`/`ctx_drop` all drop
+out on a hit. The residual is `snapshot_build`, an accepted floor: the sound
 key is derived FROM the snapshot, and a cheaper pre-snapshot key would mean a
 second discovery implementation that can drift from the real one - exactly what
 `compute_gate_model_instance_id` already demonstrates (it hashes file PATHS, never
@@ -41577,31 +41569,29 @@ lib tests green (16 new), clippy clean.
 
 `src/program/` — the fresh resolver, the moat — carried **zero** `pt::span` calls, so
 the largest never-examined span was one opaque number. Six spans added inside
-`build_context_res`/`fresh_coverage`; its own self time goes to **0.7 ms (DO) / 3.0 ms
-(8020)**. Attribution only, no fix.
+`build_context_res`/`fresh_coverage`; its own self time goes to **nearly nothing on DO and
+3.0 ms on 8020**. Attribution only, no fix.
 
-**On DO, the real customer workspace, the preflight is 2,642 ms of a 3,171 ms run —
-83.4 %.** `parse_snapshot` **1,139.2 ms (35.9 % of the whole run)**, `resolve_full`
-535.6, `snapshot_build` 458.8, `ctx_drop` 248.7, `dep_layer` 141.9, `assemble_graph`
-116.4. On 8020 it is 3,503 ms of 32.4 s (10.8 %) and the ORDER INVERTS: `resolve_full`
-1,838.4 leads, `parse_snapshot` is 786.4, `dep_layer` is **zero**.
+**On DO, the real customer workspace, the preflight is 83.4 % of the run.**
+`parse_snapshot` leads (**35.9 % of the whole run**), then `resolve_full`,
+`snapshot_build`, `ctx_drop`, `dep_layer`, `assemble_graph`. On 8020 it is 3,503 ms of 32.4 s (10.8 %) and
+the ORDER INVERTS: `resolve_full` 1,838.4 leads, `parse_snapshot` is 786.4, `dep_layer` is **zero**.
 
-**The two corpora have opposite shapes, so this was never one lever.** DO has a small
-app of its own and **11 dependency `.app` packages** (Base App, System App,
-Business Foundation, 5× Continia); 8020 has 8,020 files and **no** dependencies.
+**The two corpora have opposite shapes, so this was never one lever.** The customer workspace
+has an app of its own and **dependency `.app` packages** (Microsoft's among them);
+8020 has 8,020 files and **no** dependencies.
 `parse_snapshot` parses every source-bearing app including deps, and BC 24+ `.app`s
-ship embedded source. 8020 parses 8,020 files in 786.4 ms — 0.098 ms/file — so DO's
-1,139.2 ms is on the order of **11,600 parses, few of them of its own source**: roughly
-**95 % of DO's preflight parse is dependency source, re-parsed from scratch every
-run.**
+ship embedded source. 8020 parses 8,020 files in 786.4 ms — 0.098 ms/file — so the other's
+time is far too long for its own source alone: **nearly all of its preflight parse is
+dependency source, re-parsed from scratch every run.**
 
 **This falsifies the sizing on the parked "Preflight shared parse" item**, which put
 the primary app's duplicated parse at a "sub-second saving" on DO. At the measured
-rate the primary app's files are **under 0.1 s**. Re-labelled, not built.
+rate the primary app's files take **far less than that**. Re-labelled, not built.
 
 The preflight returns FOUR SCALARS and then destroys the whole model
-(`preflight.ctx_drop`), so on DO the CLI spends 2.64 s of a 3.17 s run building,
-resolving and discarding a whole-program model of ~11,600 mostly-unchanged dependency
+(`preflight.ctx_drop`), so on DO the CLI spends most of its run building,
+resolving and discarding a whole-program model of mostly-unchanged dependency
 files to produce four numbers. The ceiling is therefore in not redoing the work, not in
 making it faster: dependency-PARSE caching across runs, or caching `FreshCoverage`
 itself on a workspace+dependency CONTENT hash (an identical-input-rerun win only —
@@ -41677,7 +41667,7 @@ from one tree and run ALTERNATELY, 4 pairs on 8020 and 5 on DO:**
 | corpus | `analyze.total` per-pair | median | peak RSS |
 |---|---|---:|---|
 | 8020 | 0.605 / 0.637 / 0.571 / 0.563 | **−41.2 %** | 5,312 → 4,961 MB (**−6.6 %**) |
-| DO | 0.733 / 0.720 / 0.762 / 0.794 / 0.775 | **−23.8 %** | 1,603 → 1,580 MB (**−1.4 %**) |
+| DO | 0.733 / 0.720 / 0.762 / 0.794 / 0.775 | **−23.8 %** | **−1.4 %** |
 
 Every pair negative on both corpora. The two pure-`free()` spans move most, which is
 the prediction the attribution made and the closest thing to a control an allocator
@@ -41685,9 +41675,9 @@ swap can have: `gate.teardown` −87.0 %, `context.ctx_drop` −81.6 %.
 
 **`purge_delay = 0` is load-bearing, not tuning.** mimalloc's default 10 ms page-hold
 amortizes at Base App scale and does NOT at customer scale: plain mimalloc is a
-peak-RSS REGRESSION on DO (1,598 → 1,717 MB, +7.4 %). Shipping that would have
-repeated this repo's own recorded failure (the uncertainty substrate's silent DO
-+0.4 MiB) at 300× the size. Immediate purging gives back ~7–9 % of the wall win and
+peak-RSS REGRESSION on DO (+7.4 %). Shipping that would have
+repeated this repo's own recorded failure (the uncertainty substrate's silent growth
+on DO) at a far larger size. Immediate purging gives back ~7–9 % of the wall win and
 buys a configuration that regresses neither axis on either corpus. `libmimalloc-sys`
 exports no constant for the option (its lower neighbour is behind that crate's `v2`
 feature), so the index is derived from `mi_option_use_numa_nodes` and pinned by a
@@ -41818,7 +41808,7 @@ measured the same span at 10,781.6 / 8,877.8 / 8,012.8 ms):
 932.5 (−53.5 %) · its edge loop 2,017.9 → 1,534.9 (−23.9 %) · `out_assemble` 458.1
 → 17.5 (**−96.2 %**). **`roles`, a phase this branch does not touch, moved −3.9 %** —
 that is the noise floor these deltas stand above. DO does not regress: its whole
-span went 130.0 → 96.7 ms and `shared_clone_elems` reached 0.
+span went to x0.74 and no shared element is cloned any more.
 
 **Change 2 was a REGRESSION before it was a win, and the allocation count did not
 reveal it.** Its first `cmp_uncertainty_key` compared two chained byte iterators;
@@ -41856,9 +41846,9 @@ per run, for an output of 27,037 nodes over 19,311 distinct values.
 
 **Two hypotheses the census FALSIFIED before any fix was written.** (1) The
 workspace-sized `settled.clone()` in `solve_scc_db_effects`'s multi-sibling general path
-**never executes** — `multi_eff_sccs=0` on 8020 AND on DO; every Tarjan SCC decomposes
+**never executes** — `multi_eff_sccs=0` on 8020, and none on DO; every Tarjan SCC decomposes
 into exactly one effective SCC. (2) The surviving roles JACOBI fixpoint is **9.8 %**, not
-the cost. DO's shape is different again (whole span 130 ms; `roles` 42.2 % EXCEEDS
+the cost. DO's shape is different again (`roles` 42.2 % EXCEEDS
 `db_solver` 40.1 %, `side_facts` 12.6 %), so anything built here is a survive-Base-App
 item whose DO effect must not be negative.
 
@@ -41906,11 +41896,11 @@ uncertainties again through the subscriber walk.
 **Measured** (`ALSEM_UNCERTAINTY_CENSUS=1`, which prices both shapes from one run rather
 than quoting a deleted shape from a previous arc's differently-accounted census):
 
-| substrate | 8020 | DO |
-|---|---:|---:|
-| now | **17.4 MiB** | 0.8 MiB |
-| same sets priced as records | 74.5 MiB | 0.4 MiB |
-| delta | **−57.2 MiB** | **+0.4 MiB** |
+| substrate | 8020 |
+|---|---:|
+| now | **17.4 MiB** |
+| same sets priced as records | 74.5 MiB |
+| delta | **−57.2 MiB** |
 
 The 8020 populations match the uncertainty-substrate arc's independently recorded figures
 exactly, which cross-checks the census against a number it did not produce.
@@ -41919,7 +41909,7 @@ exactly, which cross-checks the census against a number it did not produce.
 allocation-tracking baseline (allocator bytes, `Arc` headers, rounding over 10,112
 buffers) while this census is a by-hand byte count pricing the same data at 74.5 MiB — so
 the real saving exceeds −57.2 MiB, but −88 MiB is not claimed as delivered. And **on a
-small workspace the substrate costs MORE**: DO regresses by 0.4 MiB, because its few distinct
+small workspace the substrate costs MORE**: DO regresses a little, because its few distinct
 sets over few nodes leave nothing to amortize. This is a "survive BC Base App" change
 with a small negative on customer-sized workspaces, not a universal win.
 
@@ -41942,7 +41932,7 @@ to `interning_equal_sets_yields_one_set_id_and_one_element_window`).
 **Three probe shapes, never compared.** (1) an `ALSEM_TXSPAN_CENSUS=1` population census —
 counts only, no timing, no noise band; (2) an `ALSEM_TRACE=1 ALSEM_TRACE_DETAIL=hot` whole
 run, span totals aggregated from the B/E records; (3) `--deterministic` byte comparison.
-Corpora: 8020 = BC Base App (8,020 `.al` / 100,941 routines), DO = the real Continia
+Corpora: 8020 = BC Base App (8,020 `.al` / 100,941 routines), the other = a private
 customer workspace.
 
 **The census came first, and it falsified two of the three cost centres this work was
@@ -42040,10 +42030,9 @@ peak is reached. The governing rule is the one the preceding arc already wrote d
 only retained reductions convert 1:1.
 
 **This is a "survive BC Base App" fix, not a customer-workspace one.** On the real DO
-workspace the whole structure is **2.8 MiB** (1,808 nodes / 13,489 records) before and
-0.5 MiB after this task alone (no DO census artifact survives this run to corroborate
-it byte-for-byte; scoping's own pre-implementation estimate for BOTH substrate tasks
-combined was ~0.7 MiB — low-stakes either way, since the DO figure exists only to
+workspace the whole structure is **small** before this task and smaller
+after it (no DO census artifact survives this run to corroborate
+it byte-for-byte — low-stakes either way, since the DO measurement exists only to
 deflate the arc's claim, not to support it). The blow-up is super-linear in SCC
 structure, not workspace size: the L4 solver broadcasts an SCC's whole uncertainty
 union to every member, and Base App has one enormous SCC.
@@ -42055,7 +42044,7 @@ same map a second time. Draining makes the loop id-SENSITIVE, and internal routi
 are not unique (15 collision groups / 19 routines on 8020), so a `processed` guard runs
 each DISTINCT id once — without it the second routine of a colliding pair overwrites the
 first's full `summary ∪ edges` union with an edges-only subset. Neither the golden suite
-(8020 is not a golden corpus) nor a DO byte-identity run (zero collision groups there)
+(8020 is not a golden corpus) nor a DO byte-identity run (no collision groups there)
 could have caught that; `colliding_ids_keep_the_full_summary_union_not_just_the_edges`
 pins it, and `equal_uncertainty_sets_are_hash_consed_to_one_allocation` pins the sharing
 with an `Arc::ptr_eq` no golden can see. And d2's `sub_summary_uncertainties` returns a
@@ -42167,7 +42156,7 @@ uncertainties, the same witnesses, no cap and no sampling. `scripts/check-golden
 passes with **zero golden files touched** and **zero files under `tests/` changed by
 the whole task**; both `alsem analyze --format json --deterministic` runs are
 byte-identical to before: DO
-(`f022f677d2650b2399fc3aa5a7625bc6c078d90dd51cdb80e1e3705808fee3ea`, 3,858,637 B)
+(`f022f677d2650b2399fc3aa5a7625bc6c078d90dd51cdb80e1e3705808fee3ea`)
 and Base App 8020, the corpus that actually exercises these fields
 (`36151bf67e17620724abb6b2cdbad55bcf8f97ffe3c3237782a0cf4c25ecc5fb`, 251,169,091 B).
 
@@ -42382,7 +42371,7 @@ value; `StableEvidence` materialises it back with `to_string`, so the projected
 `String`s are byte-for-byte the ones the producer built. `scripts/check-goldens`
 passes with **zero golden files touched**, and both `alsem analyze --format json
 --deterministic` runs are byte-identical: DO
-(`f022f677d2650b2399fc3aa5a7625bc6c078d90dd51cdb80e1e3705808fee3ea`, 3,858,637 B) and
+(`f022f677d2650b2399fc3aa5a7625bc6c078d90dd51cdb80e1e3705808fee3ea`) and
 Base App 8020, the corpus that actually exercises the field with 14,395 evidence-
 bearing findings (`36151bf67e17620724abb6b2cdbad55bcf8f97ffe3c3237782a0cf4c25ecc5fb`,
 251,169,091 B).
@@ -42441,12 +42430,12 @@ preset) and the cone substrate — a separate arc. Note also that a default-pres
 run is a larger number than the d8-only probe above; the two shapes are never
 comparable.
 
-Correctness, not just memory: the `compute_routine_id` collision that erased routines,
-**23.9% of DO's** and **16,906 of 100,941 on 8020 (16.7%)**
+Correctness, not just memory: the `compute_routine_id` collision that erased routines
+on DO and **16,906 of 100,941 on 8020 (16.7%)**
 is closed — DO has no collision group left, 8020 3,058 -> 15 (0.019%, preproc `#if`
 alternatives and XMLport same-name nesting, recorded as the honest residual).
 That recovered real findings on real code and moved only a few of the DO fingerprints,
-leaving 97.16% of a user's baseline matching.
+leaving most of a user's baseline matching.
 
 
 ### Added
@@ -42466,8 +42455,8 @@ leaving 97.16% of a user's baseline matching.
   - **The ancestor-scoped up-query is new code, not new wiring.**
     `reverse_index.rs`'s own module header had called it mandatory
     (`GraphSccIx` reverse-DAG BFS) since A4 and it had never been implemented, so
-    the only up-direction that existed was `up_table` — workspace-global, a DO
-    median of a tenth of the routines per table. `DbEffectQuery::ancestors_touching`
+    the only up-direction that existed was `up_table` — workspace-global.
+    `DbEffectQuery::ancestors_touching`
     builds the reverse condensation once, BFSes it for depth, and filters by
     `touches_table`, holding the notion discipline the two newtypes exist for:
     steps 1-2 walk the ORIGINAL Tarjan condensation (`GraphSccIx`, where
@@ -42476,14 +42465,14 @@ leaving 97.16% of a user's baseline matching.
     does NOT touch X — the payload says which case it is instead of presenting a
     restatement as a finding.
   - **Witnesses come from the bundle, membership from the index.** The posting
-    lists drop `ViaRank` and 98.8 % of real memberships are `inherited`, so every
+    lists drop `ViaRank` and most real memberships are `inherited`, so every
     hit is re-read from `SummaryBundle::db_effects` to recover `via` / `op` /
     `tempState`, then joined to the routine + record operation that actually
     performs it — a `via: inherited` answer anchors at the callee's own
     `Cust.Modify()`, not at the routine asked about.
   - **`"unknown"` is a labelled bucket, never a table.** `summary_runner` writes
     the literal sentinel `"unknown"` when a record operation's target table cannot
-    be determined, and on DO that is the LARGEST posting of all.
+    be determined, and that posting can be the LARGEST of all.
     It stays queryable (`--table unknown`) and every rendering flags it
     (`isUnknownBucket`, `tableName: null`); name resolution can never fall through
     to it.
@@ -42515,8 +42504,8 @@ leaving 97.16% of a user's baseline matching.
 - **`ReverseEffectIndex` build allocated 2 table-id `String`s per membership**
   (`src/engine/l4/reverse_index.rs`). The transpose passes cloned
   `universe.identity(eid).table_id` twice per (class, effect) pair — 2·B
-  allocations, where B is Σ-over-distinct-classes of base cardinality: ~131 k on
-  DO and an extrapolated ~4 M (~190 MB of churn, in peak RSS) at 8020 scale,
+  allocations, where B is Σ-over-distinct-classes of base cardinality:
+  an extrapolated ~4 M (~190 MB of churn, in peak RSS) at 8020 scale,
   inside an arc whose point was killing a 24 GB allocation. The working maps now
   key on `&str` borrowed from the frozen universe (which outlives the build), so
   the only table-id `String`s minted are the `<= n_tables` surviving map keys.
@@ -42853,14 +42842,14 @@ leaving 97.16% of a user's baseline matching.
   the new severity against `detect_d1`'s REAL post-merge output directly (keyed
   by `(terminal routine, terminal op)`, folding both sides' per-loop severities
   to their max — the same reduction `merge_by_terminal` itself performs), and
-  prints both partitioned diffs. Run against Continia's DO workspace: all
-  oracles PASS (zero divergence) with nearly twice the old keys — almost half of the new
-  keys found ONLY by the new pipeline (`new-coverage`, i.e. terminals the old
-  500-node budget starved on this dense real workspace), 1.9 % of the old keys where the
+  prints both partitioned diffs. Run against a private workspace: all
+  oracles PASS (no divergence) with more keys than the old walker — some
+  found ONLY by the new pipeline (`new-coverage`, i.e. terminals the old
+  500-node budget starved on this dense real workspace), some old keys where the
   new severity is a strict upgrade over the MAX-baseline (`severity-upgrade`),
-  the rest unchanged, and — the more accurate figure — `vs-actual`: 7.4 % upgraded,
-  the rest unchanged, `regressed=0` against `detect_d1`'s ACTUAL current post-merge
-  output; x1.10 the `rootCauseKey`s. Confirms Tasks 1-3 are a strict
+  the rest unchanged, and — the more accurate comparison — `vs-actual`: some upgraded,
+  the rest unchanged, none regressed against `detect_d1`'s ACTUAL current post-merge
+  output, with more `rootCauseKey`s. Confirms Tasks 1-3 are a strict
   improvement over the still-live walker with no regressions, on both the
   fixture corpus and a real workspace.
 - **`d1_reach` — product-state reachability search + per-(loop, terminal-op)
@@ -42933,10 +42922,10 @@ leaving 97.16% of a user's baseline matching.
   in at all — vs. the current disabled-path binary; NOT env-off vs. env-absent
   on the SAME binary, which both hit the identical `Config::from_reader` ⇒
   `None` branch and would only measure process noise): 5 interleaved real
-  `alsem analyze` runs each on the DO workspace gave medians 10.283 s
-  (current, disabled) vs. 10.380 s (pre-branch baseline) — a **-0.93%** delta
+  `alsem analyze` runs each on the DO workspace gave, median (current, disabled)
+  vs. median (pre-branch baseline), a **-0.93%** delta
   (current trends faster, well under the 1% pipeline-level guard and inside
-  the historical 9.0-10.7 s DO band).
+  the historical DO band).
 - **perf_trace Jacobi + Hot detail tiers** (`ALSEM_TRACE_DETAIL=jacobi|hot`) —
   the instrumentation that makes the decisive d1-only cut-explosion experiment
   measurable (spec `docs/superpowers/specs/2026-07-18-tracing-infra.md`).
@@ -43076,21 +43065,19 @@ leaving 97.16% of a user's baseline matching.
   skips the later occurrence (`let Some(direct) = direct else { continue; }`),
   so the real summary and its matching folded derived row both survive; the
   `remove()` drain is KEPT, so no clone is reintroduced (a `get()` would clone
-  every routine's direct facts, including the ~80 % that never collide — 79.66
+  every routine's direct facts, including those that never collide — 79.66
   MB of pure duplicate on 8020, exactly what the C1 arc removed).
   **Measured, not assumed.** The collapse of routines is not rare:
-  23.9 % of DO's and 16 906 of 100 941 on 8020 (16.7 %) are erased by
+  routines on a private workspace and 16 906 of 100 941 on 8020 (16.7 %) are erased by
   it. `alsem analyze <DO> --format json --deterministic`, release-fast, before
-  vs after: **0.1 % more findings — a few new `d8-commit-in-transaction`, one
-  `d9-transaction-span-summary` withdrawn, some d8 and d9 findings changed in
-  place**; no other detector of the 43 in the run moved by a single byte.
-  Each of the new findings was verified against real AL source (a real
-  mid-transaction `Commit()` behind a page action on pages carrying two or
-  more colliding `trigger OnAction()` bodies). The withdrawn d9 is an uncertainty
+  vs after: **a few more findings — new `d8-commit-in-transaction`, some d8 and
+  d9 findings changed in place, withdrawals only in `d9-transaction-span-summary`**; no other detector of the 43 in the run moved by a single byte.
+  Each of the new findings was verified against real AL source.
+  A withdrawn d9 is an uncertainty
   RESOLUTION, not a lost true positive: it was emitted only because
-  `!coverage_complete` (its span writes 1 table, below d9's 2-table bar), and
+  `!coverage_complete` (its span is otherwise too small for d9), and
   its span's coverage was incomplete solely because a colliding
-  `trigger OnAssistEdit()` caller carried the degenerate summary.
+  trigger caller carried the degenerate summary.
   `ConeDerivedStore::forget` is **deleted** — its only caller was the arm above
   and no path can reach it again (a store is produced only by
   `ConeDerivedBuilder::finish`, `Default`, and `l5::test_support::cone_store_of`,
@@ -43117,7 +43104,7 @@ leaving 97.16% of a user's baseline matching.
   DO spans, so `digest`'s `factId` and `prove`'s output move with them; the
   opt-in `d50-checked-run-implicit-commit` is a second `transaction_spans`
   consumer outside the 43 and was not measured. `d48` also reads
-  `capability_facts_direct` but measured zero DO delta — it found nothing
+  `capability_facts_direct` but measured no DO delta — it found nothing
   IO-shaped in a colliding trigger's direct facts, not because it is immune to
   the change.
 - **Post-merge review fix wave on `chore/l4-post-merge-minors`**
@@ -43209,17 +43196,17 @@ leaving 97.16% of a user's baseline matching.
   `cohortContexts[].witness`, again flattened at the top-level `evidencePath`
   (the winner's witness), and again in `additionalPaths` (the non-winner
   cohorts' witnesses) — measured on `aldump --r4-findings` over DO,
-  `evidencePath`+`additionalPaths` were ~5.6MB of a d1 finding's ~14.6MB
-  (~38%), 100% reconstructable from `cohortContexts` via `flatten_witness`.
+  `evidencePath`+`additionalPaths` were a large part of the d1 findings' bytes,
+  100% reconstructable from `cohortContexts` via `flatten_witness`.
   `project_finding` now emits `evidencePath: []`/omits `additionalPaths` when
   `cohort_contexts` is present (d1's ONLY today); every other detector is
-  unaffected. Net measured on DO's `aldump --r4-findings` dump (all detectors):
-  27.1MB → 18.3MB (−32%), `alsem analyze <DO> --format json` (the GATE path,
+  unaffected. Net measured on DO, the `aldump --r4-findings` dump (all detectors)
+  is much smaller; `alsem analyze <DO> --format json` (the GATE path,
   which never serialized witness/cohort data to begin with) stayed
-  byte-identical (payload-for-payload; only `generatedAt` differs) at 3,877,862
-  bytes, runtime 8.9s → 6.2s. Decompressed `(loop, terminal, verdict,
+  byte-identical (payload-for-payload; only `generatedAt` differs),
+  runtime x0.70. Decompressed `(loop, terminal, verdict,
   depth_bucket, uncertain, reachable_verdicts)` tuples proven UNCHANGED: the same
-  tuples before and after on DO, zero mismatches; all identity fields
+  tuples before and after on DO, no mismatch; all identity fields
   (`fingerprint`/`severity`/`rootCause`/`confidence`/`affectedObjects`/
   `affectedTables`/`primaryLocation`/`rootCauseKey`) byte-identical across all
   d1 findings. Goldens: only `tests/r4-goldens/ws-d1*.r4.golden.json`
@@ -43251,10 +43238,10 @@ leaving 97.16% of a user's baseline matching.
   `verdict.contains(g)` directly. Verified byte-identical: `aldump
   --r4-findings <DO>` (the format that serializes `cohortContexts[]` —
   `reachable_verdicts`/`loopSet`/witness — the exact surface this touches) is
-  **byte-for-byte identical** before/after (`cmp` exit 0, 18,341,807 bytes
-  both runs); `alsem analyze <DO> --format json` (the GATE path) is also
+  **byte-for-byte identical** before/after (`cmp` exit 0);
+  `alsem analyze <DO> --format json` (the GATE path) is also
   byte-identical (d1 findings included, whole `payload.findings` list equal,
-  3,877,862 bytes both runs, only `generatedAt` differs). `scripts/check-goldens`
+  only `generatedAt` differs). `scripts/check-goldens`
   (no regen) green — 0 files moved, all five families byte-stable.
 - **`d1_dataflow::solve_batch` SCORING-phase blowup — O(lanes × all-nodes) with a
   per-lane fact re-scan, now proportional to reached terminal facts
@@ -43323,8 +43310,8 @@ leaving 97.16% of a user's baseline matching.
 - **perf_trace Jacobi-tier per-pass counters were silently coupled to the
   per-SCC span's `ALSEM_TRACE_SCC_MIN` size gate** (`src/engine/l4/summary_runner.rs`
   `run_one_scc`) — found running Task 4's real-DO `ALSEM_TRACE_DETAIL=jacobi`
-  acceptance run: DO's largest SCC has exactly 1 member (self-recursion; a few such
-  recursive singletons), so at the default `SCC_MIN=100` BOTH the span AND the
+  acceptance run: when every recursive SCC is below the gate, at the
+  default `SCC_MIN=100` BOTH the span AND the
   `jacobi.pass` per-pass counters were absent, not just the span — contradicting
   the spec's stated guarantee that Jacobi-tier population data ("the population
   instrumentation already lands with Detail::Jacobi") is available from any
@@ -43378,15 +43365,15 @@ leaving 97.16% of a user's baseline matching.
   routines only.
   **Measured user cost on DO** (`alsem analyze <DO> --format json
   --deterministic`, `--profile release-fast` at `207db0d` vs this commit):
-  **3.00 % of the output gets a new identity; 97.16 % of the
-  baseline fingerprints still match** — against the scoping doc's
-  prediction of 3.4 % made before Tasks 1/3 moved the population.
-  **Zero findings appeared or disappeared** (the total and every detector count
+  **a small part of the output gets a new identity; most
+  baseline fingerprints still match** — a little less movement than the scoping doc's
+  prediction made before Tasks 1/3 moved the population.
+  **No finding appeared or disappeared** (the total and every detector count
   identical) — this task changes identity, not detection.
-  **Duplicate-fingerprint excess more than halved**, closing two thirds of the groups: all of those
-  were two sibling `OnAction` bodies of one page
-  (`d1`, `d3`, `d5`, `d10`), including both groups the scoping doc named
-  (`b2d1b142f0577a38`, `47500c86760f3f93`). The residual ones are
+  **Duplicate-fingerprint excess fell**: the closed groups
+  were sibling `OnAction` bodies of one page
+  (`d1`, `d3`, `d5`, `d10`), including the groups the scoping doc
+  named. The residual ones are
   `d55-event-publish-in-loop` findings *inside one routine* — same internal id,
   different call sites — because `d55`'s `rootCauseKey` is
   `d55/{routine.id}/{loop.id}` and omits the callsite; that is a detector-key
@@ -43428,7 +43415,7 @@ leaving 97.16% of a user's baseline matching.
   The residual member-blind cases are unchanged from Task 3's: 15 groups / 19
   routines on BC Base App (13 XMLport same-name `fieldelement` members at
   different nesting paths — wake condition for a path-qualified member if a
-  consumer ever needs one — plus 2 preproc `#if`/`#else` alternatives), 0 on DO.
+  consumer ever needs one — plus 2 preproc `#if`/`#else` alternatives), none on DO.
 - **The internal routine id gains a CONDITIONAL enclosing-member discriminator —
   same-name member triggers in one object no longer collide**
   (`feat/l3-substrate-and-parked-items` Task 3;
@@ -43442,7 +43429,7 @@ leaving 97.16% of a user's baseline matching.
   bodies of one page — ordinary in real BC — hashed to ONE internal routine id,
   and so did every id derived from it (`{rid}/csN`, `{rid}/opN`,
   `{rid}/loopN`, `{rid}/rv/<name>`). Measured, of all routines:
-  **23.9 % of DO's and 16 906 of 100 941 on 8020 (16.7 %)** were erased by the
+  **some on DO and 16 906 of 100 941 on 8020 (16.7 %)** were erased by the
   collapse; largest group 100 (8020). Task 1 stopped the destructive
   drain that erased the survivors' summaries; this closes the id itself.
   `CanonicalRoutineKey` gains `enclosing_member: Option<String>` and
@@ -43489,21 +43476,17 @@ leaving 97.16% of a user's baseline matching.
   `tests/l2_ir/{encoder_vectors,ir_robustness}.rs` — `git diff --stat -- tests/`
   therefore reports 22 files; those two are Rust, not goldens, and their changes
   are not id-only.) On DO, `alsem analyze --format json
-  --deterministic` gives 0.8 % fewer findings: **mostly `d34-commit-in-loop` gone,
+  --deterministic` gives fewer findings: **mostly `d34-commit-in-loop` gone,
   then `d45-event-transitive-table-exposure`, `d8-commit-in-transaction` and
   `d9-transaction-span-summary`** (cone shrink — a colliding id's cone was
   `(one sibling's direct facts) ∪ (cone over ALL siblings' callees)`, so
-  de-colliding removes cross-body splices: the d34 findings claimed
-  "OnAction's repeat loop calls <an e-mail procedure>" on bodies whose loop calls
-  something else entirely) and **a few new `d1-db-op-in-loop` and
+  de-colliding removes cross-body splices: the d34 findings named
+  a call that the body's own loop does not make) and **a few new `d1-db-op-in-loop` and
   `d3-missing-setloadfields`** (NOT cone growth — previously unaddressable
-  sibling BODIES becoming real routines: two
-  field `OnValidate`s of one table now both exist and both fire). The
+  sibling BODIES becoming real routines). The
   d8/d9 misattribution Task 1's report called out by hand is
-  visibly fixed: it anchored on a page action that writes
-  nothing, claiming the writes of its sibling; it now anchors on the
-  sibling action, which owns the `Commit()`, with only its own
-  tables — below d8's threshold, which is why d8 correctly stops firing.
+  visibly fixed: a body no longer claims the writes of its sibling,
+  only its own tables — which is why d8 correctly stops firing there.
   **Not fixed here (still parked):** the **stable** id carries no discriminator,
   so two sibling triggers' findings still share a fingerprint — DO's
   duplicate-fingerprint excess grows, because recovering a previously
@@ -43541,12 +43524,12 @@ leaving 97.16% of a user's baseline matching.
     `scripts/cdo-gate` gained `--test l4_summary_differential` — the CDO L4
     frozen digest had been on no runner at all.
   - **CDO whole-program L4 digest re-frozen**, `d3fc4f0e…` → `d9eac0c7…`
-    (nearly a third more routines), as a consequence of the id-schema change. Not a blind
+    (more routines), as a consequence of the id-schema change. Not a blind
     regen: disabling the conditional key-part append alone reproduces the OLD
     digest byte-for-byte, an exact single-variable attribution. Population
-    decomposes as 67 % ids unchanged / 33 % minted, the old member-bearing ones replaced
+    decomposes into ids unchanged and ids minted, the old member-bearing ones replaced
     (the growth matching `detector_context.rs`'s independently-measured figure
-    exactly); zero id-shape, struct-shape or value-domain movement. Evidence
+    exactly); no id-shape, struct-shape or value-domain movement. Evidence
     table in `tests/l4-summary-baseline/README.md`'s new re-freeze log.
   - **Corrections to claims this branch falsified**: "22 goldens moved" → **20**
     (the 22 counted two hand-edited test sources); the id-only mask argument now
@@ -43574,8 +43557,8 @@ leaving 97.16% of a user's baseline matching.
   distinct `(object, name)` pairs — a 56.4x replication costing ~443 MB of
   payload per workspace** on the 8020 corpus (`.superpowers/sdd/scope-l3-substrate.md`
   §3.3). **That factor is corpus-shaped, not a constant**: re-measured on the real
-  CDO/DO workspace it is **16.8x** (record variables 20.2x vs 8020's 65.4x), so the
-  fractional payload recovered there is ~9% against the 8020 headline's ~25%
+  CDO/DO workspace it is **much smaller** (for record variables too), so the
+  fractional payload recovered there is below the 8020 headline's ~25%
   (§8, dated re-measure). Quote the 8020 figure only with the corpus named.
   This is the L4 "replicate the parent's data into every child" pattern
   recurring in L3. The globals are byte-identical for every routine of an object
@@ -43872,7 +43855,7 @@ leaving 97.16% of a user's baseline matching.
   d1-db-op-in-loop reachability redesign; `src/engine/l5/d1_reach.rs`,
   `feat/d1-reachability`). Task 6 measured d1-only Base App 28.0 (8,020 files)
   running for >4 hours still inside `search_loops`, never finishing, while DO
-  ran in 5.23 s: root cause is `search_loops` running ONE product-state BFS
+  ran within seconds: root cause is `search_loops` running ONE product-state BFS
   per loop group, SERIALLY, each with a fresh per-group `seen` map — on Base
   App's dense 797-member SCC, thousands of loop groups each re-traverse the
   same overlapping closure. Groups are independent (`process_group`'s only
@@ -43906,10 +43889,10 @@ leaving 97.16% of a user's baseline matching.
   (budget-free coverage); **D-B** — DFS-order-accidental verdicts,
   canonical-loop merge accidents and the best-confidence-across-loops mismatch
   (severity AND confidence now come from the SAME winning context). DO
-  semantic-diff vs the old pipeline (fingerprint-keyed): nearly a tenth more findings
+  semantic-diff vs the old pipeline (fingerprint-keyed): more findings
   (budget-free new terminals), some severity UPGRADES (realizable deeper
-  witnesses), **0 downgrades, 0 vanished rootCauseKeys**; runtime 5.2 s (no
-  blowup). Goldens rebaselined + triaged (id migration + new `contexts`/
+  witnesses), **no downgrade, no vanished rootCauseKey**; no runtime
+  blowup. Goldens rebaselined + triaged (id migration + new `contexts`/
   `additionalPaths` shape only — no severity downgrade, no vanished key). The
   d1 Hot-tier trace is now the `d1.reach` census
   (`nodes/edges/seeds/direct_ops/aggregates`).
@@ -43919,7 +43902,7 @@ leaving 97.16% of a user's baseline matching.
   plan `docs/superpowers/plans/2026-07-18-engine-memory-speed-wave1.md`).
   Base App 28.0 (8,020 files), 3-detector selection: **DNF at 90 min /
   35.8 GB peak → 90 s / 6.1 GB**; slice-5400: 236 s / 9.8 GB → 58 s /
-  3.4 GB; DO default run unchanged (~10.7 s, byte-identical output). The
+  3.4 GB; DO default run unchanged (byte-identical output). The
   pieces: demand-driven detector substrate (detectors declare required
   substrates — cones/core-summaries/spans/closed-world-temp built only when
   a selected detector demands them, enforced by a per-detector
@@ -43960,7 +43943,7 @@ leaving 97.16% of a user's baseline matching.
   `implicit_trigger_route_applicable` (`src/program/resolve/
   applicability.rs`) with data the L2 walk already captures. Advisory-graph
   precision fix: zero golden movement (committed fixtures never exercised
-  the field-collapse), DO findings byte-identical with 65 over-approximated
+  the field-collapse), DO findings byte-identical with over-approximated
   edges pruned (telemetry-only). The hoped-for SCC/perf win did NOT
   materialize (8020 max-SCC 846→797; timings flat) — honestly recorded in
   the measurements doc §7; the fix ships on precision grounds. Fresh
@@ -43983,7 +43966,7 @@ leaving 97.16% of a user's baseline matching.
   full-default: 2,608 s → 304.2 s (**8.6×**; `d19` 988 s → 0.23 s, `d12`
   425 s → 0.07 s, `d1` 448 s → 157.9 s). Base App 28.0 3-detector
   (d61/d62/d64): 90.3 s → 40.9 s (**2.2×**). DO default run unchanged
-  (9.0 s, no regression). Golden fixtures and the DO differential byte-
+  (no regression). Golden fixtures and the DO differential byte-
   stable throughout. (The full-54-detector Base-App run still does not
   finish within a 2-hour cap — `d1`'s bounded evidence walk over the
   846-member SCC is now measurably limited by the walk GRAPH's size, not
@@ -47933,7 +47916,7 @@ Everything below this heading is the cumulative pre-1.0 history.
     variable lookup had no arm at all for an implicit-self TABLE field
     referenced by a BARE UNQUOTED name (`Attachment.CreateInStream(X)`
     inside the table's own procedure, no `Rec.` prefix) — only the QUOTED
-    form (`"File Blob".CreateInStream(...)`) was wired, from an earlier
+    form (`"My Blob".CreateInStream(...)`) was wired, from an earlier
     task.
   - **Lowerer fix (cross-crate, al-syntax):** `RoutineDecl` gains
     `return_name: Option<String>`, captured from the grammar's
@@ -52351,9 +52334,8 @@ so this is the first published v3-compliant build.)
   `preproc_conditional_{option_members,labels,rendering}`, `analysisviews_section`,
   `ternary_expression`, `preproc_split_if_then_begin_else_shared`). Unwrapped code parses
   byte-identically, so engine queries needed no change. Cross-app resolution is unchanged
-  on CDO (4 unknown / 13689 = 0.029%) and resolves slightly MORE on DC (resolved
-  18791→19103, unknown flat at 83 / 0.252%). All cli-a detector findings/evidence/factIds
-  and the (source-only) workspace fingerprint are unaffected by the grammar.
+  on CDO and resolves slightly MORE on DC (unknown flat). All cli-a detector
+  findings/evidence/factIds and the (source-only) workspace fingerprint are unaffected by the grammar.
 
 ### Fixed
 - **Implicitly-invoked procedures no longer flagged `unused-procedure`**
@@ -52369,8 +52351,8 @@ so this is the first published v3-compliant build.)
   apps that aren't loaded). `[InternalEvent]` publishers stay flagged when
   orphaned — they can only be subscribed within the same app, so an unused one is
   genuine dead code. Tracked per file in a new `implicitly_invoked` set cleared in
-  `remove_file` alongside the definitions. Validated on real Document Output
-  source: removes the false-positive public event publishers in one app while
+  `remove_file` alongside the definitions. Validated on real
+  source: removes the false-positive public event publishers while
   still flagging real dead procedures.
 - **`.gitattributes`: force `eol=lf` on `tests/**/*.md` goldens.** The gate PR-summary
   (`*.prsummary.md`) and r0 goldens are byte-compared, but `*.md` lacked the `eol=lf` rule
@@ -52404,7 +52386,7 @@ so this is the first published v3-compliant build.)
   such a global (`NoSeriesMgt.GetNextNo(...)`) degraded to `Unknown{UntrackedReceiver}`. A new
   `var_section_declarations` helper descends through the preprocessor wrappers; same-name branches
   are de-duplicated first-wins (mutually exclusive at compile time). DC deps-loaded:
-  realUnknownRate 0.304% → 0.252% (unknown 100→83).
+  lower realUnknownRate.
 
 ### Added
 - **`Version`/`File` static receivers + `CompanyProperty`/`SessionInformation` singletons.**
@@ -52412,14 +52394,14 @@ so this is the first published v3-compliant build.)
   interception (File/Version value-type catalogs); `CompanyProperty.DisplayName()` and
   `SessionInformation.*` resolve via the Step-2c singleton interception (new `CompanyProperty`
   framework kind with its 3-method catalog; `SessionInformation` kind already existed). DC
-  deps-loaded: realUnknownRate 0.337% → 0.304% (unknown 111→100).
+  deps-loaded: lower realUnknownRate.
 - **`this.OwnMethod()` self-instance calls resolve.** A bare `this` receiver (the modern-AL
   self-instance qualifier, e.g. `this.DoWork(...)` in a PageExtension) now
   types as the new `ReceiverType::SelfObject` and dispatches the method among the CALLER routine's
   own object's procedures (by `object_id`) — so it resolves for ANY object kind, including
   PageExtension/TableExtension that have no `ObjectKind` variant. The object-dispatch resolution
   tail was factored into a shared `resolve_method_in_object` helper. DC deps-loaded:
-  realUnknownRate 0.36% → 0.337% (unknown 118→111).
+  lower realUnknownRate.
 - **Enum/option VALUE references (`::`) resolve as enum receivers.** An enum member-access
   expression used as a receiver — `Rec."Document Type"::Order.AsInteger()`,
   `Enum::"Entry Kind"::Item.AsInteger().ToText()`, `LogEntry."Source Kind"::Customer.AsInteger()`
@@ -52433,7 +52415,7 @@ so this is the first published v3-compliant build.)
   used as a receiver — `"My Enum".FromInteger(x)`, `MyEnum.Names()` — now types as
   `Framework{Enum}` (resolved via a symbol-table `object_by_type_name("Enum", …)` lookup), so its
   static methods classify `builtin`. A real variable of the same name shadows it. CDO deps-loaded:
-  untracked-receiver 2→1, realUnknownRate 0.044% → 0.037%.
+  fewer untracked-receiver unknowns, lower realUnknownRate.
 - **Text/Code table fields resolve as Text receivers; field-kind resolution unified.** A
   Text/Code-typed table field used as a member receiver — `"My Text".Trim()`
   (implicit Rec), `MyRec."My Text".Contains(...)` (declared record) —
@@ -52441,33 +52423,33 @@ so this is the first published v3-compliant build.)
   mapping (blob/media/enum/option/text/code) is now a single shared `field_receiver_kind` helper
   used by BOTH the declared-record (`compound_field_receiver_kind`, renamed from
   `compound_blob_media_field_kind`) and implicit-Rec (`implicit_rec_field_builtin_kind`) paths,
-  so they can no longer drift. CDO deps-loaded: compound-receiver 4→3, untracked-receiver 3→2,
-  realUnknownRate 0.058% → 0.044%.
+  so they can no longer drift. CDO deps-loaded: fewer compound-receiver and untracked-receiver unknowns,
+  lower realUnknownRate.
 - **`Enum::"X"` static-type receivers.** `Enum::"My Enum".Ordinals()` / `.Names()` —
   a static enum TYPE reference via the generic `Enum::` qualifier — now types as `Framework{Enum}`
   so its static methods classify `builtin` via the EnumType catalog (and `Ordinals`/`Names` chain
   to List). Only the literal `Enum::` form matches; a value reference `SomeEnum::Value` is left
-  untouched. CDO deps-loaded: compound-receiver 6→4, realUnknownRate 0.073% → 0.058%.
+  untouched. CDO deps-loaded: fewer compound-receiver unknowns, lower realUnknownRate.
 - **`System` pseudo-singleton receiver.** `System.GetCollectedErrors()`, `System.Today()`, and
   the other qualified forms of AL's global runtime functions now classify `builtin` via a new
   `System` framework singleton (75-method catalog from the compiler `System` surface), wired
   into the Step-2c singleton interception alongside `Session`/`Database`/`NavApp`. CDO
-  deps-loaded: untracked-receiver 5→3, realUnknownRate 0.088% → 0.073%.
+  deps-loaded: fewer untracked-receiver unknowns, lower realUnknownRate.
 - **`Text`/`Code`/`Label` static receivers + `this.<member>` self-qualifier.** Two Phase-A
   receiver-typing additions: (1) the static-type-receiver interception (previously Xml-only) now
   also covers `Text`/`Code`/`Label`, so `Text.CopyStr(...)` and the other Text data-type static
   methods classify `builtin` via the Text catalog when no variable shadows the bare type name;
   (2) a `this.<member>` receiver (the AL self-instance qualifier) strips the `this.` prefix and
   re-infers on the remainder, so `this.MyDialog.Open()` resolves via the `MyDialog`
-  object global (Dialog). CDO deps-loaded: compound-receiver 8→6, untracked-receiver 9→5,
-  realUnknownRate 0.131% → 0.088%.
+  object global (Dialog). CDO deps-loaded: fewer compound-receiver and untracked-receiver
+  unknowns, lower realUnknownRate.
 - **`ControlAddIn`-typed variables resolve as control-add-in receivers.** A variable or
-  parameter declared `ControlAddIn "X"` (e.g. `Editor: ControlAddIn "My AddIn"`) now classifies as the `ControlAddIn` framework
-  receiver, so its member calls (`Editor.Load(...)`, page-callback methods) classify
+  parameter declared `ControlAddIn "X"` (e.g. `Editor: ControlAddIn "My AddIn"`) now classifies as the
+  `ControlAddIn` framework receiver, so its member calls (`Editor.Load(...)`, page-callback methods) classify
   `builtin` — JS-side platform invocations with no in-AL target — instead of
   `Unknown{NonObjectReceiverType}`. Same honest classification already applied to page
-  UserControl receivers. CDO deps-loaded: non-object-receiver-type 6→0, realUnknownRate
-  0.175% → 0.131%.
+  UserControl receivers. CDO deps-loaded: no non-object-receiver-type unknown left, lower
+  realUnknownRate.
 
 ### Fixed
 - **Quoted identifiers containing `(`/`[`/`.` parse as simple receiver names.**
@@ -52477,15 +52459,15 @@ so this is the first published v3-compliant build.)
   and friends fell to `Unknown{CompoundReceiver}`. Those characters are LEGAL inside an AL quoted
   identifier; only an embedded `"` (e.g. `"A"."B"`) signals a real compound. Now resolves the
   member call on the quoted field (Blob/stream intrinsics, etc.). CDO deps-loaded:
-  compound-receiver 17→8, realUnknownRate 0.241% → 0.175%.
+  fewer compound-receiver unknowns, lower realUnknownRate.
 - **Compound framework chains accept RecordRef/FieldRef/KeyRef bases.** The single-hop
   framework-chain resolver (`compound_framework_property_kind`) only matched a
-  `Framework{kind}` base, so `RecRef.Field(n).SetRange(...)` and `SourceRecRef.KeyIndex(1).M()`
+  `Framework{kind}` base, so `RecRef.Field(n).SetRange(...)` and `RecRef.KeyIndex(n).M()`
   — whose base `RecRef` infers to the DEDICATED `ReceiverType::RecordRef` variant, not
   `Framework{RecordRef}` — fell to `Unknown{CompoundReceiver}`. A new `framework_kind_of` helper
   maps the dedicated `RecordRef`/`FieldRef`/`KeyRef` receiver-type variants to their catalog
   kind, so the chain resolves (`RecRef.Field(n)` → FieldRef → `SetRange`/`SetFilter` builtin).
-  CDO deps-loaded: compound-receiver 22→17, realUnknownRate 0.278% → 0.241%.
+  CDO deps-loaded: fewer compound-receiver unknowns, lower realUnknownRate.
 
 ### Added
 - **Enum/Option table fields resolve as enum-value receivers.** An Enum/Option-typed table
@@ -52497,7 +52479,7 @@ so this is the first published v3-compliant build.)
   blob/media-only, now recognizes enum/option fields via first-token data-type matching (covers
   native `Enum "X"` and dep-ABI `format_type` output). `framework_method_return_type` maps Enum
   `Names`/`Ordinals` → List, so the chained `Rec."My Enum Field".Ordinals().Count()` resolves.
-  CDO deps-loaded: compound-receiver 31→22, realUnknownRate 0.343% → 0.278%.
+  CDO deps-loaded: fewer compound-receiver unknowns, lower realUnknownRate.
 - **Xml framework type names resolve as static receivers.** `XmlElement.Create(...)`,
   `XmlDocument.ReadFrom(...)`, `XmlDeclaration.Create(...)`, `XmlText.Create(...)` invoke STATIC
   factory/utility methods on the framework type itself. When the bare type name has no declared
@@ -52505,15 +52487,15 @@ so this is the first published v3-compliant build.)
   value types — EXCLUDES `XmlPort`, an AL object type), so Phase B classifies the static method
   via the shared Xml builtin catalog. `framework_method_return_type` also maps the Xml `Create*`
   factories → Xml, so chained `XmlElement.Create(Name).AsXmlNode()` resolves. CDO deps-loaded:
-  untracked-receiver 17→9, compound-receiver 35→31, realUnknownRate 0.431% → 0.343%.
+  fewer untracked-receiver and compound-receiver unknowns, lower realUnknownRate.
 - **Named return values are tracked as in-scope variables.** A procedure with a NAMED return
   value — `procedure CreateDefaultEntry() Entry: Record "My Entry"` — exposes
   that name as a usable variable inside the body (`Entry.Insert()`, `Entry.GetX()`). The
   routine scope projection now seeds the named return as a record variable (when record-typed)
   AND a general scalar variable (any type: `Codeunit`/`Interface`/framework), mirroring a local
   declaration. Member calls on a named return now resolve instead of falling to
-  `Unknown{UntrackedReceiver}`. CDO deps-loaded: untracked-receiver 28→17, realUnknownRate
-  0.511% → 0.431%.
+  `Unknown{UntrackedReceiver}`. CDO deps-loaded: fewer untracked-receiver unknowns, lower
+  realUnknownRate.
 - **`ALDUMP_DEBUG_UNKNOWN` diagnostic** — `--l3-unknown-breakdown-cross-app` now honors the
   `ALDUMP_DEBUG_UNKNOWN` env var (set to `1` for all, or a substring to filter by receiver
   shape) to dump each residual unknown edge's owning object/routine + receiver shape + method
@@ -52526,8 +52508,8 @@ so this is the first published v3-compliant build.)
   projection now seeds EVERY dataitem's name as a record variable typed to its source table
   (`record_types` pass-1 resolves the `table_id` by name). Distinct from the per-dataitem
   implicit `Rec` of a dataitem trigger. Member calls on dataitem-named records now classify
-  `builtin` instead of `Unknown{UntrackedReceiver}`. CDO deps-loaded: untracked-receiver 57→28,
-  realUnknownRate 0.723% → 0.511%.
+  `builtin` instead of `Unknown{UntrackedReceiver}`. CDO deps-loaded: fewer untracked-receiver
+  unknowns, lower realUnknownRate.
 
 ### Changed
 - **Codeunit `TableNo` seeds an implicit `Rec`.** A codeunit with a `TableNo` property runs
@@ -52535,9 +52517,8 @@ so this is the first published v3-compliant build.)
   unqualified inside the codeunit), so `Rec.<proc>()` / `Rec.<field>` in such a codeunit now
   resolve instead of falling to `Unknown{UntrackedReceiver}`. `TableNo` is read in the routine
   projection (NAME or NUMBER) and set as the seeded `Rec`'s `table_name`; `record_types` pass-1
-  now resolves either form via `resolve_table_ref_to_id`. CDO untracked-receiver 81→57,
-  realUnknownRate 0.898% → 0.723%; DC untracked 153→85, 1.71% → 1.49% (DC has many TableNo
-  processing codeunits).
+  now resolves either form via `resolve_table_ref_to_id`. CDO and DC: fewer
+  untracked-receiver unknowns, lower realUnknownRate.
 
 ### Added
 - **Framework method/property return chains** — extends the single-hop framework-property
@@ -52548,7 +52529,7 @@ so this is the first published v3-compliant build.)
   `Unknown{CompoundReceiver}`. New `framework_method_return_type` map; `compound_framework_property_kind`
   now handles both the property and method-call form of `<prop>`. These AL framework conversions
   are deterministic (the return type never varies), so resolution is precise. CDO deps-loaded:
-  compound-receiver 53→35, realUnknownRate 1.03% → 0.898%.
+  fewer compound-receiver unknowns, lower realUnknownRate.
 - **Single-hop call-result compound receivers** (Feature C2, engine-d22). A
   compound receiver `Func().Method(...)` — a member call ON THE RESULT of a bare
   own-object procedure with a KNOWN return type — now types the receiver as that
@@ -52606,12 +52587,11 @@ so this is the first published v3-compliant build.)
 ### Fixed
 - **Quoted scalar variable names strip their quotes** (consistency with parameter and
   record-variable extraction). `extract_variables` (locals) and `extract_object_globals` keyed
-  a `quoted_identifier` variable by its raw text INCLUDING quotes (`"file blob"`), but
-  `simple_receiver_name` returns the inner unquoted name (`file blob`), so a member call on a
+  a `quoted_identifier` variable by its raw text INCLUDING quotes (`"my var"`), but
+  `simple_receiver_name` returns the inner unquoted name (`my var`), so a member call on a
   quoted scalar variable `"My Var".M()` missed the variable lookup → `Unknown{UntrackedReceiver}`.
   New `decl_name_lc` helper strips quotes on both scalar sites, matching the param/record-var
-  treatment. (No metric change on CDO — its residual untracked names are Blob FIELDS, not
-  quoted variables — but removes the latent asymmetry.)
+  treatment. (No metric change on CDO, but removes the latent asymmetry.)
 - **Grouped multi-name variable declarations capture every name.** The AL grammar's
   `variable_declaration` multi-name arm (`A, B, C : Type;`) emits one `name` field per
   variable, but `scope.rs` read only `child_by_field_name("name")` (the FIRST), silently
@@ -52619,17 +52599,17 @@ so this is the first published v3-compliant build.)
   vars, object-global record vars). Trailing names in a group were therefore untyped →
   `Unknown{UntrackedReceiver}` on any member call (and invisible to L5 detectors). New
   `decl_name_nodes` helper iterates `children_by_field_name("name", …)`; each declared name
-  becomes its own symbol. CDO deps-loaded: untracked-receiver 147→136, realUnknownRate
-  4.4941% → 4.4182%. No fixture uses grouped decls, so all goldens stay byte-stable.
+  becomes its own symbol. CDO deps-loaded: fewer untracked-receiver unknowns, lower
+  realUnknownRate. No fixture uses grouped decls, so all goldens stay byte-stable.
 - **Dependency symbols: recurse `Namespaces[]`** — the single biggest cross-app resolution
   hole. `engine::deps::symbol_reference::parse_symbol_reference` read only TOP-LEVEL object
   arrays (`Pages`, `Codeunits`, `Tables`, …). BC 24+ apps (every modern Microsoft + ISV
   `.app`) nest objects under `Namespaces[]` nodes, so the parser dropped almost the entire
   dependency object/routine/table set (Microsoft Base Application 28.0: top-level Pages = 10,
   recursive = 2609 — ~99% lost). `raw_objects` now recurses every `Namespaces[]` level via
-  `collect_raw_objects`. Combined with the three resolution fixes below, drove CDO
-  deps-loaded realUnknownRate **6.6767% → 4.4941%** (unknown 933→628, resolved 7390→7952,
-  external 304→15, record-table-procedure 296→0). Flat (pre-BC24) `.app`s are unaffected
+  `collect_raw_objects`. Combined with the three resolution fixes below, drove CDO's
+  deps-loaded realUnknownRate **down** (fewer unknown and external, more resolved,
+  no record-table-procedure unknown left). Flat (pre-BC24) `.app`s are unaffected
   (no `Namespaces` node → no recursion), so all existing goldens stay byte-stable.
 
 ### Changed
@@ -52639,20 +52619,20 @@ so this is the first published v3-compliant build.)
   classifies the field intrinsic as `builtin` instead of `Unknown{CompoundReceiver}`.
   `infer_receiver_type` splits on the LAST `.`, resolves the base record's table, and looks up
   the field — reusing the Blob/Media catalogs. Deeper chains (`CurrPage.<Part>.Page`) still
-  decline (the base is itself compound). CDO deps-loaded: compound-receiver 243→170,
-  realUnknownRate 2.88% → 2.34%.
+  decline (the base is itself compound). CDO deps-loaded: fewer compound-receiver
+  unknowns, lower realUnknownRate.
 - **Table procedures (not just triggers) seed the implicit `Rec`.** `implicit_base_receiver`
   only registered the implicit current record for table/tableextension TRIGGERS, but AL exposes
   the table's fields and procedures unqualified inside ANY of its methods. Broadened to table
   procedures, so (a) bare record-builtin calls (`Modify()`, `SetRange()`, …) in a table
   procedure are correctly captured as RECORD OPERATIONS on `Rec` instead of phantom
   global-builtin call edges; (b) explicit `Rec.<proc>()` and bare field accesses resolve. CDO
-  deps-loaded: untracked-receiver 136→81, realUnknownRate 3.208% → 2.88% (266 phantom builtin
+  deps-loaded: fewer untracked-receiver unknowns, lower realUnknownRate (phantom builtin
   call edges reclassified to record operations — a more accurate call graph, not lost edges).
   Regenerated `ws-d40` r1a/r2a goldens (the one fixture with a table procedure) — adds its
   implicit `Rec` record variable; no call-graph/coverage/detector golden changed.
 - **Blob / Media field receivers resolve to field intrinsics.** A `Blob`/`Media`/`MediaSet`
-  table FIELD used as a member receiver — bare on the implicit `Rec` (`"File Blob".CreateInStream(...)`)
+  table FIELD used as a member receiver — bare on the implicit `Rec` (`"My Blob".CreateInStream(...)`)
   or as a declared `Blob` variable — now classifies the field intrinsic
   (`CreateInStream`/`CreateOutStream`/`HasValue`/`Length`; media import/export/query) as
   `builtin`. New `ReceiverBuiltinKind::Blob`/`Media` + catalogs; `classify_receiver` maps the
@@ -52667,7 +52647,7 @@ so this is the first published v3-compliant build.)
   base) ∪ its TableExtensions via `resolve_by_name_and_arity_multi`. Own-object procedures are
   still tried FIRST so they shadow a same-named table procedure. New
   `implicit_rec_table_object_id` helper (NAME- or NUMBER-form table ref). CDO deps-loaded:
-  bare-unresolved 169→0, realUnknownRate 4.4182% → 3.208% (resolved +170). The fallback only
+  no bare-unresolved unknown left, lower realUnknownRate (more resolved). The fallback only
   binds to a REAL name+arity match, so it cannot invent edges.
 - **Record member dispatch searches base table ∪ its TableExtensions.** A `TableExtension`
   procedure is globally callable on the base record in AL but lives under the extension's own
@@ -52675,7 +52655,7 @@ so this is the first published v3-compliant build.)
   Added `SymbolTable::table_extension_object_ids` (TableExtensions indexed by extends-target
   name AND number) + `resolve_by_name_and_arity_multi` (one candidate pool over a set of
   object ids); `dispatch_record` now unions the base table with every TableExtension extending
-  it. Resolves e.g. a `Rec.OpenMessage()` shape (defined in a CDO `TableExtension` on a base
+  it. Resolves e.g. a `Rec.OpenMessage()` shape (defined in a `TableExtension` on a base
   BC table).
 - **Numeric `SourceTable` / extends-target resolution.** Dependency `.app` symbols encode a
   page's `SourceTable` and an extension's extends target as the table's object NUMBER (e.g.
@@ -52705,8 +52685,8 @@ so this is the first published v3-compliant build.)
     receiver's method by name+arity — object-run is Codeunit-gated, so this is a plain procedure
     lookup).
   - `CurrPage.<UserControl>.<m>()` → a control-add-in `builtin` edge (below).
-  CDO deps-loaded: compound-receiver 170→62, realUnknownRate **2.336% → 1.548%** (resolved +63,
-  builtin +37; total edges unchanged). No fixture exercises page controls, so all goldens stay
+  CDO deps-loaded: fewer compound-receiver unknowns, **lower realUnknownRate** (more resolved
+  and builtin; total edges unchanged). No fixture exercises page controls, so all goldens stay
   byte-stable.
 - **`CurrPage.<UserControl>.<method>()` resolves to a control-add-in `builtin` edge.**
   A page `usercontrol(Body; "Some AddIn")` accessed as `CurrPage.Body.SetContent(...)`
@@ -52722,8 +52702,8 @@ so this is the first published v3-compliant build.)
   object, the resolver now falls back to the EXTENDS-TARGET base object's procedures before
   emitting `Unknown{BareUnresolved}`. Order: own-object → extends-target base → global
   builtin → `BareUnresolved`. Adds `SymbolTable::object_by_id` (exact-id index) and
-  `extends_base_object` helper in `call_resolver.rs`. CDO cross-app (deps-loaded): unknown
-  943 → 933 (−10 bare-unresolved edges now resolved); source-only: unchanged (CDO base
+  `extends_base_object` helper in `call_resolver.rs`. CDO cross-app (deps-loaded): fewer
+  unknown (bare-unresolved edges now resolved); source-only: unchanged (base
   pages are dep objects, only visible when `.alpackages` are loaded).
 - `aldump --l3-unknown-breakdown-cross-app <workspace>`: the DEPS-LOADED, PRIMARY-scoped
   unknown breakdown — the north-star work-list. Same merged-model + primary-edge scoping as
@@ -52738,20 +52718,21 @@ so this is the first published v3-compliant build.)
   `from` routine is NOT a dep routine (`dep_routine_ids = {r | r.app_guid ∈
   fetched_app_guids}`). Same JSON shape as `--l3-call-graph-stats` plus `depAppsLoaded`.
   This is the honest whole-program real-`unknown` rate (dep symbols present for resolution;
-  dep-internal call sites excluded from the denominator). CDO baseline (10 dep apps loaded):
-  source-only 6.88% → deps-loaded primary 6.75% (resolved 7120→7380 +260; unknown 961→943
-  -18; external reclassified from unknown 558→304 with cross-app resolution active).
+  dep-internal call sites excluded from the denominator). CDO baseline (dep apps loaded):
+  the deps-loaded primary rate is slightly below the source-only one (more resolved, fewer
+  unknown and external with cross-app resolution active).
 
 ### Changed
 - L3 member dispatch: a `Variant`-typed receiver now classifies `dynamic` (spec §6
   honest taxonomy — the held type is runtime-determined) instead of real-`unknown`.
   `ReceiverType::Dynamic` + `dynamic_method` emit a `dispatch_kind = Dynamic` edge. CDO:
-  non-object-receiver-type 70→68, realUnknownRate 6.89%→6.88% (no new resolved edges).
+  slightly fewer non-object-receiver-type unknowns, slightly lower realUnknownRate (no new
+  resolved edges).
 
 ### Fixed
 - **Witness reachability via reverse-BFS valid-node set** in `reconstruct_witness_paths`
   (Case C inherited-fact BFS): the per-edge `can_reach` memoized check (which scanned
-  the full direct-∪-inherited capability cone per node, calling `fact_equivalent` ~750k
+  the full direct-∪-inherited capability cone per node, calling `fact_equivalent` very many
   times per root on the CDO app) is replaced by a **one-shot reverse-BFS** computed once
   per `reconstruct_witness_paths` call. Carrier nodes (those with a direct fact equivalent
   to the target) are found by scanning `direct_facts_by_routine` (far fewer facts than the
@@ -52762,7 +52743,7 @@ so this is the first published v3-compliant build.)
   Correctness: `facts_by_routine[N].any(equiv fact)` ≡ "N is an ancestor-of-or-equal-to
   some carrier in the forward graph" ≡ "N ∈ reverse-BFS from carriers" — the valid set is
   identical. All goldens and contracts remain byte-stable. CDO `alsem analyze` wall time
-  ~20 min → < 1 min.
+  falls to about x0.05 or less.
 - **Skip non-ordering witness reconstruction** in `compute_digest_effects_for_ordering`:
   the ordering engine only grades `DB_INSERT / DB_MODIFY / DB_DELETE / COMMIT / HTTP /
   FILE / UI_CONFIRM / UI_MESSAGE / UI_WINDOW_OPEN / ERROR_THROW`; for all other effect
@@ -52779,19 +52760,19 @@ so this is the first published v3-compliant build.)
   O(depth) via a `Vec<String>` parent-chain walk (one allocation per *popped* node, shared
   across all out-edge checks for that node). Path materialisation walks parents on
   completion only (rare). Eliminates the `O(depth * out_degree)` per-expansion clone of
-  both the `HashSet<String>` and the `Vec<WitnessHop>` that dominated the per-state cost
-  (~46 µs/state). Eliminates per-expansion allocation overhead; all existing goldens and
+  both the `HashSet<String>` and the `Vec<WitnessHop>` that dominated the per-state cost.
+  Eliminates per-expansion allocation overhead; all existing goldens and
   contracts remain byte-identical. (CDO `analyze` wall time is dominated by the total
   number of `(root, fact)` BFS invocations on large workspaces, which this change does not
   address — see next milestone.)
 - L5 ordering/digest witness reconstruction no longer blows up on dense call graphs
   (the Record-table-procedure + implicit-Rec dispatch edges densified out-degree, which
-  made `alsem analyze` effectively non-terminating on the CDO app — 15k+ CPU-s). Three
+  made `alsem analyze` effectively non-terminating on the CDO app). Three
   behavior-preserving fixes (all `*.l3*`/r4f/digest/cli-b goldens byte-stable): (1)
   **reachability-directed pruning** in `reconstruct_witness_paths` — a frontier edge whose
   target cannot reach the target fact (per the already-computed `facts_by_routine` cone)
-  is skipped, discarding the dead-end subtrees that exhausted the 25k-state budget (was
-  ~83% of calls hitting the cap → 0%); (2) out-edges **pre-sorted once** at index build
+  is skipped, discarding the dead-end subtrees that exhausted the 25k-state budget (most
+  calls hit the cap before, none now); (2) out-edges **pre-sorted once** at index build
   instead of cloned+sorted per BFS state; (3) `compute_ordering_facts` restricted to roots
   whose cone carries an IO/UI effect (the only roots that can yield an ordering label),
   via the new `compute_digest_effects_for_ordering` — skipped roots produce empty ordering
@@ -52810,10 +52791,8 @@ so this is the first published v3-compliant build.)
   catalog miss → `Unknown { FrameworkMethodNotInCatalog }` (honest gap). The
   variables-first check (Step 2) is preserved — a user variable named `Session` correctly
   shadows the singleton. 6 new tests in `tests/l3cg_singleton_static_dispatch.rs`.
-  CDO (13,971 total edges): `unknown` 1,093 → 963 (−130),
-  `builtin` 5,079 → 5,209 (+130), `resolved` UNCHANGED at 7,120 (pure reclassification);
-  `realUnknownRate` 7.82% → 6.89% (−0.93 pp). Breakdown: `page` −50, `isolatedstorage`
-  −38, `report` −16, `session` −13, `navapp` −9, `taskscheduler` −4.
+  CDO: fewer `unknown`, as many more `builtin`, `resolved` UNCHANGED (pure
+  reclassification); lower `realUnknownRate`.
 - **Name residual unknowns in `--l3-unknown-breakdown`** (`src/engine/l3/call_resolver.rs`,
   `src/engine/l3/receiver_type.rs`, `src/engine/l3/resolution_class.rs`, `src/bin/aldump.rs`):
   the `BareUnresolved` path now threads the lowercased call name onto `CallEdge::unknown_method_name`
@@ -52823,12 +52802,12 @@ so this is the first published v3-compliant build.)
   shapes embed the receiver expression (truncated to 120 chars), so `receiverShapeDetail`
   surfaces concrete identifiers. `unknown_breakdown` returns a 4-tuple (adding `bareCallDetail`
   split from the framework-method detail); `aldump` emits the new field. **Purely diagnostic —
-  zero resolution/classification changes, zero golden changes.** On CDO (13,971 edges, 1,093
-  true unknowns): 188 `bare-unresolved` names are now named; all 188 are user-defined
+  zero resolution/classification changes, zero golden changes.** On CDO
+  the `bare-unresolved` names are now named; all are user-defined
   application procedures (none are genuine platform globals — confirmed against the AL 18.0
-  compiler DLL's ClassDocumentationResources); the untracked-receiver `other` bucket (252
-  edges) now shows concrete names including `IsolatedStorage` (38), `Page` (50), `Report`
-  (16), `Session` (13), `NavApp` (9), `TaskScheduler` (4) — a road-map for future typed-
+  compiler DLL's ClassDocumentationResources); the untracked-receiver `other` bucket
+  now shows concrete names including `IsolatedStorage`, `Page`, `Report`,
+  `Session`, `NavApp`, `TaskScheduler` — a road-map for future typed-
   receiver static-method resolution.
 
 - **Task 6a — Implicit Rec/xRec receiver resolution** (`src/engine/l3/receiver_type.rs`):
@@ -52861,11 +52840,11 @@ so this is the first published v3-compliant build.)
   falls back to parsing the declared type via `record_types::record_table_name_of`, then calls
   `resolve_by_name_and_arity` with full arity/overload disambiguation. Edges become
   `resolution=resolved`, `dispatchKind=method`, `to=<routine-id>`. CDO
-  impact: `record-table-procedure` unknown edges 806 → 66 (−740), `resolved` 6358 → 7098
-  (+740), `realUnknownRate` 15.68% → 10.39% (−5.29 pp). Residual 66 unknowns are genuine
+  impact: far fewer `record-table-procedure` unknown edges, as many more `resolved`,
+  lower `realUnknownRate`. Residual unknowns are genuine
   non-resolvable cases: implicit `Rec` in table triggers (deferred to Task 6 — the implicit
   `Rec` is NOT in `routine.variables` so Step 2 returns UntrackedReceiver before Phase 3
-  fires), plus calls on record vars from unindexed external tables. Detector delta vs 1867
+  fires), plus calls on record vars from unindexed external tables. Detector delta vs the
   baseline: PENDING (analysis in progress; no new golden failures; oracle invariants pass).
   Contract oracle (Invariant 2: every resolved `to` exists in the symbol table) verified.
   Deferred: implicit-Rec table-trigger dispatch (requires Task 6 ReceiverType lattice).
@@ -52877,8 +52856,8 @@ so this is the first published v3-compliant build.)
   resolved), and a genuine non-global bare miss STILL classifies `unknown` (the catalog
   never swallows a real hole). Locks the clean-reclassification baseline before the
   graph-expansion phases. CDO cumulative after Tasks 1-3:
-  `realUnknownRate` 23.6% → 15.68%, unknown 3295 → 2191, builtin 3639 → 4743, resolved
-  unchanged at 6360 (pure reclassification, zero new resolved edges); `alsem analyze`
+  lower `realUnknownRate`, fewer unknown, as many more builtin, resolved
+  unchanged (pure reclassification, no new resolved edges); `alsem analyze`
   findings recorded (detector baseline for the graph-expansion FP checks).
 - Generated AL global-builtin catalog (`src/engine/l3/global_builtins.rs`): offline
   generator (`tools/gen-al-builtins/`) extracts all 785 distinct compiler-intrinsic method
@@ -52888,8 +52867,8 @@ so this is the first published v3-compliant build.)
   offline/manual (not in CI). Bare calls not resolved to the caller's own object whose
   name matches any catalog entry are reclassified from `unknown` (BareUnresolved) to
   `builtin` — a pure reclassification (no new resolved-to-routine edges). CDO impact,
-  as measured: bare-unresolved dropped 1247 → 188 (−1059), unknown total
-  3295 → 2236, `realUnknownRate` 23.6% → 16.0%; resolved count unchanged at 6360.
+  as measured: far fewer bare-unresolved, so fewer unknown in total and a
+  lower `realUnknownRate`; resolved count unchanged.
 - L3 call-graph: intrinsic built-in catalog (`src/engine/l3/member_builtins.rs`, `phf`
   perfect-hash) for Record / RecordRef / FieldRef / KeyRef + framework types (Json*,
   Http*, In/OutStream, TextBuilder, Dialog, List, Dictionary, Xml*). AL's
@@ -52904,17 +52883,13 @@ so this is the first published v3-compliant build.)
   (bare-unresolved / record-table-procedure / untracked-receiver / compound-receiver
   / framework-method-not-in-catalog / non-object-receiver-type / enum-static /
   callee-unknown / interface-no-impl). The work-list for the typed-resolution phases.
-  Measured on CDO (3295 unknown): bare-unresolved 1247, untracked-receiver 881,
-  record-table-procedure 812, compound-receiver 243, non-object-receiver-type 70,
-  framework-method-not-in-catalog 39, interface-no-impl 2, enum-static 1.
 - `aldump --l3-unknown-breakdown` now includes `"frameworkMethodDetail"` in the JSON
   output: a per-`(KindName::method)` breakdown of `framework-method-not-in-catalog`
   edges, sourced from the new `CallEdge.unknown_method_name` diagnostic field. Helps
   identify specific catalog gaps without full call-graph inspection.
 - Member-builtin catalog expanded from compiler JSON (`member_builtins.json`) closing
-  all 18 `framework-method-not-in-catalog` unknown edges on the CDO workspace (from 39
-  pre-global-builtin reclassification). Key additions: RecordRef `setrecfilter` + 26
-  new Builtin entries; Record 14 new methods (arefieldsloaded, currentcompany,
+  every `framework-method-not-in-catalog` unknown edge on a private workspace. Key additions:
+  RecordRef `setrecfilter` + 26 new Builtin entries; Record 14 new methods (arefieldsloaded, currentcompany,
   fullyqualifiedname, istemporary, readconsistency, readisolation, recordlevellocking,
   relation, securityfiltering, setascending, setbaseloadfields, tablename, truncate,
   loadfields); FieldRef 11 new enum-reflection methods; Json* types 35+ methods
@@ -52922,8 +52897,8 @@ so this is the first published v3-compliant build.)
   types expanded with certificate, cookie, secret-URI support; TextBuilder capacity
   methods; Dialog confirm/error/message/strmenu; XML types full union of all Xml*
   compiler types (60+ net-new entries). Pure reclassification — resolved count
-  unchanged. CDO after: `framework-method-not-in-catalog` = 0, unknown 2209→2191,
-  realUnknownRate 15.8%→15.7%.
+  unchanged. CDO after: no `framework-method-not-in-catalog` left, slightly
+  lower realUnknownRate.
 - **CurrPage / CurrReport receiver resolution → Page / Report-instance builtins**
   (`src/engine/l3/member_builtins.rs`, `src/engine/l3/receiver_type.rs`): the two
   AL language singletons `CurrPage` and `CurrReport` — which are not declared variables
@@ -52937,9 +52912,9 @@ so this is the first published v3-compliant build.)
   `"ReportInstance"` arrays. Phase B's Framework arm dispatches via the catalog: a
   hit emits `builtin`; a miss emits `Unknown { FrameworkMethodNotInCatalog }` (an
   honest catalog gap, not a regression). Pure reclassification — `resolved` count
-  unchanged. CDO after: `untracked-receiver::currpage` 319 → 0,
-  `untracked-receiver::currreport` 15 → 0, builtin 4745 → 5079 (+334), unknown
-  1427 → 1093 (−334), `realUnknownRate` 10.21% → 7.82% (−2.39 pp). Four new tests
+  unchanged. CDO after: no `untracked-receiver::currpage` and
+  no `untracked-receiver::currreport` left, more builtin, as many fewer unknown,
+  lower `realUnknownRate`. Four new tests
   in `tests/l3cg_currpage_dispatch.rs`.
 
 ### Changed
@@ -52954,8 +52929,8 @@ so this is the first published v3-compliant build.)
   Record arm, preserving the catalog-builtin-FIRST ordering (a Record intrinsic like `SetRange`
   stays `builtin` even when the receiver's table is out-of-source). Strangler-Fig Phase A/B:
   wiring only — no new inference sources. Behavior-preserving (ZERO golden changes; CDO
-  unchanged at resolved 7098 / builtin 4743 / unknown 1451 /
-  realUnknownRate 10.39%). New direct unit tests on `infer_receiver_type` prove each lattice
+  unchanged in resolved, builtin, unknown and
+  realUnknownRate). New direct unit tests on `infer_receiver_type` prove each lattice
   variant is inferred for a representative declared type.
 - L3 taxonomy refactor: replaced the stringly-typed `CallEdge.dispatch_kind: String` /
   `resolution: String` (a TS-port hangover) with strict Rust enums `DispatchKind` /
@@ -53232,8 +53207,7 @@ so this is the first published v3-compliant build.)
 - G-7 (docs/engine-gaps.md): `d1-db-op-in-loop` findings whose EVERY path root routine is
   provably dead are now DOWN-CONFIDENCED — confidence drops one notch (likely → possible)
   and the rootCause gains "(looping routine appears unreachable from any entry point; see
-  d14-dead-routine)" (found on a routine whose only
-  caller is commented out). Deliberately NOT suppression: d14's dead-determination has its
+  d14-dead-routine)". Deliberately NOT suppression: d14's dead-determination has its
   own open-world false positives (the engine is source-only — reflection-style invocation,
   unmodeled dispatch), so the finding KEEPS FIRING at the same severity, id, rootCauseKey,
   and fingerprint (the fingerprint hashes the rootCauseKey, not the rootCause text or
@@ -53256,8 +53230,8 @@ so this is the first published v3-compliant build.)
   say so explicitly. The rootCause names the terminal routine and attributes the loop to
   the ancestor: `"A loop in X reaches <Op> on <Table> in Z, which has no loop of its own —
   the operation runs once per iteration of that loop."` (previously the terminal routine
-  was never named, so the text read as if the op's own routine looped — CDO triage
-  batches 7, 10). WORDING ONLY, deliberately NOT suppression: these findings are
+  was never named, so the text read as if the op's own routine looped — CDO
+  triage). WORDING ONLY, deliberately NOT suppression: these findings are
   genuinely real (the op runs once per ancestor iteration — real SQL cost), so presence,
   severity, confidence, ids, rootCauseKeys, and fingerprints are all unchanged; a direct
   in-loop op and a transitive terminal op sitting inside the CALLEE's own loop keep the
@@ -53293,7 +53267,7 @@ so this is the first published v3-compliant build.)
   the consolidated gap-fix rebaseline task.
 - G-3 (docs/engine-gaps.md): `d33-unfiltered-bulk-write` no longer fires on a
   `DeleteAll`/`ModifyAll` whose receiver was provably filtered by a helper procedure call
-  earlier in the routine (CDO triage — `ApplyHeaderFilter(Rec)`,
+  earlier in the routine (`ApplyHeaderFilter(Rec)`,
   `ApplyLineFilter(Rec)`-style helpers). Implemented as
   `record_filtered_by_call_before` (`src/engine/l5/detectors/mod.rs`), the filter analog of
   G-10's load gate, consulted by d33 after its intraprocedural `was_filtered_before` scan.
@@ -53369,7 +53343,7 @@ so this is the first published v3-compliant build.)
   contains an IsTemporary guard); the real-app (CDO) rebaseline remains with the
   consolidated gap-fix rebaseline task.
 - G-12 (docs/engine-gaps.md): `d3-missing-setloadfields` no longer fires on four clean FP
-  sub-classes from the CDO triage (batches 1, 8, 10/12). The "unloaded fields accessed"
+  sub-classes. The "unloaded fields accessed"
   computation now (1) excludes the table's PRIMARY-KEY fields (first key — `L3Table.keys[0]`
   member names; the PK is always loaded regardless of SetLoadFields), (2) excludes
   **FlowField** fields (`field_class == "FlowField"` — an uncovered FlowField read needs
@@ -53396,8 +53370,8 @@ so this is the first published v3-compliant build.)
   `Object Metadata`, `Table Metadata`, `Page Metadata`, `Codeunit Metadata`,
   `Report Metadata`, `Database Locks`, `Session`, `Active Session`, `Integer`, `Date`) —
   these have NO physical SQL backing (they read the platform's in-memory metadata store),
-  so an in-loop read of one is never a SQL round-trip (CDO triage:
-  `AllObjWithCaption`/`Field` reads in loops flagged "type not loaded"). The suppression is
+  so an in-loop read of one is never a SQL round-trip (triage:
+  such reads in loops flagged "type not loaded"). The suppression is
   a shared exact-name gate (`VIRTUAL_SYSTEM_TABLES` allowlist + `is_virtual_system_table` +
   `op_targets_virtual_system_table` in `src/engine/l5/detectors/mod.rs`, same pattern as
   G-9's `is_platform_loaded_trigger_rec`): the op's type did NOT resolve to a workspace
@@ -53418,7 +53392,7 @@ so this is the first published v3-compliant build.)
   thing after an unconditional `exit(...)`/`Error(...)`/`CurrReport.Quit` is comment or
   pragma trivia — `exit(0); // note` (trailing inline comment), an own-line comment after
   the exit, and the comment-trailed single-line / conditional-fall-through exit shapes from
-  the CDO triage (batches 4/7/11/12) all stop firing. Root cause: the L2
+  the CDO triage all stop firing. Root cause: the L2
   unreachable-after-exit scan (`src/engine/l2/body_walk.rs`, code_block entry) collected
   `named_children` as "statements", and in the V2 grammar `comment` / `multiline_comment` /
   `pragma` nodes are named children of `code_block` — so a comment was flagged as the "next
@@ -53438,7 +53412,7 @@ so this is the first published v3-compliant build.)
 - G-1 (docs/engine-gaps.md): `d1-db-op-in-loop` no longer fires on the `Next()` that IS the
   `until <var>.Next() = 0` terminator of the very loop being iterated — that `Next()` is the
   loop's own per-iteration cursor advancement (removing it breaks the loop), never an
-  actionable db op (the single largest crit/high FP class in the CDO triage). The
+  actionable db op (a common FP class). The
   suppression is an exact structural proof: the L2 body walk now marks a record op whose node
   sits inside the `condition` field of its NEAREST enclosing `repeat_statement`
   (`PRecordOperation.in_until_condition`, serde-skipped so every feature-level golden stays
@@ -53461,8 +53435,8 @@ so this is the first published v3-compliant build.)
   (`OnValidate`, `OnAction`, `OnAfterGetRecord`, `OnDrillDown`, `OnAfterGetCurrRecord`) or
   table field `OnValidate` triggers — the AL platform has already loaded `Rec` before those
   triggers run, and a field `OnValidate` calling `Validate(...)` on a sibling field is normal
-  field-chain validation whose persistence is the caller's job (the single largest medium/low
-  FP class in the CDO triage). The suppression is an exact structural gate
+  field-chain validation whose persistence is the caller's job (a common
+  FP class). The suppression is an exact structural gate
   (`is_platform_loaded_trigger_rec` in `src/engine/l5/detectors/mod.rs`): routine
   `kind == "trigger"` + owning object type Page/PageExtension (page trigger-name set) or
   Table/TableExtension (`OnValidate`) + op receiver `Rec` (case-insensitive); anything
