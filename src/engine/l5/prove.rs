@@ -3218,7 +3218,7 @@ pub fn project_prove_document(args: ProveDocumentArgs<'_>) -> String {
         && !indices.is_empty()
     {
         // Prove's own serializer (W2-2, design §4.7): the 2.x effect shape
-        // ConTinAI's verify.py reads; a write resolved through a caller says
+        // another program that reads the output needs; a write resolved through a caller says
         // which (G25).
         let ev: Vec<serde_json::Value> = indices
             .iter()
@@ -4935,8 +4935,8 @@ pub(crate) fn prove_pipeline_with(
 
 /// One evidence row of prove's JSON (W2-2, design §4.7, A9/F8): prove's own
 /// 2.x contract, started as a copy of the digest 2.x effect serializer so a
-/// change to the digest document never moves prove's. ConTinAI's `verify.py`
-/// reads `evidence.{file, line}`; prove's additive fields go on top.
+/// change to the digest document never moves prove's. Another program that
+/// reads the output needs `evidence.{file, line}`; prove's additive fields go on top.
 pub(crate) fn evidence_value(eff: &DigestEffectFull) -> serde_json::Value {
     use crate::engine::l5::digest_cli::{anchor_to_value, scoped_guarantee_to_value};
     let mut m = serde_json::Map::new();

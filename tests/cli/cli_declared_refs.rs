@@ -4516,8 +4516,8 @@ fn review_r14_probes() {
     assert_eq!(by_holder(&p), [hc("C1")], "{p}");
 }
 
-/// The CDO census shape (r15 sample: 604 of 612 `namespace-not-decided`
-/// rows): a table Microsoft moved (Base Application's `"No. Series"`,
+/// The shape behind most `namespace-not-decided` rows in real code (r15
+/// sample): a table Microsoft moved (Base Application's `"No. Series"`,
 /// `ObsoleteState = Moved`, its file inside `#if not CLEANSCHEMA27`, so its
 /// namespace is not known) beside the live copy in Business Foundation. App
 /// `M` holds the moved copy, app `L` the live one in the same namespace; the
@@ -4839,7 +4839,7 @@ fn review_r17_access() {
     );
 }
 
-/// The r17 CDO census (3 rows, Microsoft's Base Application naming System
+/// The r17 census (Microsoft's Base Application naming System
 /// Application's internal `Plan` table in a `TableRelation` and a
 /// `CalcFormula`) and its alc probe (`r17-meta-probe.sh`): there alc names
 /// another app's `Access = Internal` table with warning AL0602 only, so the

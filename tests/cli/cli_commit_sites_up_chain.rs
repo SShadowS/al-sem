@@ -1,21 +1,19 @@
 //! Commit sites are not dropped going up the call chain (fact 1 of the
 //! 2026-11-05 MCP output review).
 //!
-//! On Continia DO, `CDO File::CalcSalesDisc` (a local table procedure) runs
-//! `Sales-Calc. Discount` and then commits, inside an `if`. From
-//! `CalcSalesDisc`, `prove may-commit` listed both commits; from
-//! `RunReportID`, seven hops up, it listed neither: a nearer `Commit()` reached
-//! through another callee was the only row, and `explain` printed
-//! "1 site in workspace code; 0 commit-bearing entry points" as an exact count.
+//! A routine that commits, itself and through dependency code, had both commits
+//! in `prove may-commit`'s answer; a caller several hops up had neither: a
+//! nearer `Commit()` reached through another callee was the only row, and
+//! `explain` printed its count as exact.
 //! The cone keeps ONE inherited fact per key, and for a COMMIT that is one per
 //! root (the nearest); its witness reached only the nearest carrier. The digest
 //! now lists every commit site the root reaches, and every crossing into
 //! dependency code behind which a commit lies (`digest::SITE_ENUMERATED`).
 //!
-//! The minimized shape: `Root` calls `Near` (commits, one hop) and `Middle`,
-//! which calls the table's `CreateDocument`, which calls the local
-//! `CalcDisc`, which runs the dependency codeunit `Dep Calc` (its `OnRun`
-//! commits) and then commits under an `if`.
+//! The program: `Morning` calls `VisitBeds`, which calls the table's `Tend`,
+//! which calls the local `OpenTap`, which commits under an `if` and then runs
+//! the dependency codeunit `Tap Driver` (its `OnRun` commits). After that
+//! `Morning` calls `SignIn`, which commits one hop away.
 //!
 //! With one row per site, a site is also judged by itself under literal
 //! arguments (`literal_reach::unreachable_effects`'s `per_site`), and
@@ -29,9 +27,9 @@ use serde_json::Value;
 
 const DEP_GUID: &str = "c0c00001-0000-4000-8000-0000000000c1";
 
-const DEP_SYMBOLS: &str = r#"{"RuntimeVersion":"13.0","Codeunits":[{"Id":50400,"Name":"Dep Calc","Methods":[]}],"AppId":"c0c00001-0000-4000-8000-0000000000c1","Name":"DepCalc","Publisher":"probe","Version":"1.0.0.0"}"#;
+const DEP_SYMBOLS: &str = r#"{"RuntimeVersion":"13.0","Codeunits":[{"Id":50400,"Name":"Tap Driver","Methods":[]}],"AppId":"c0c00001-0000-4000-8000-0000000000c1","Name":"TapDriver","Publisher":"probe","Version":"1.0.0.0"}"#;
 
-const DEP_SOURCE: &str = r#"codeunit 50400 "Dep Calc"
+const DEP_SOURCE: &str = r#"codeunit 50400 "Tap Driver"
 {
     trigger OnRun()
     begin
@@ -40,52 +38,49 @@ const DEP_SOURCE: &str = r#"codeunit 50400 "Dep Calc"
 }
 "#;
 
-/// Line 20 is `CalcDisc`'s `Codeunit.Run`, line 21 its `Commit()`.
-const WS_TABLE: &str = r#"table 50410 "Chain Doc"
+/// Line 13 is `OpenTap`'s `Commit()`, line 14 its `Codeunit.Run`.
+const WS_TABLE: &str = r#"table 50410 "Flower Bed"
 {
     fields
     {
-        field(1; "No."; Code[20]) { }
+        field(1; "Bed Code"; Code[10]) { }
+        field(2; "Dry Area"; Decimal) { }
     }
-    keys
-    {
-        key(PK; "No.") { Clustered = true; }
-    }
+    keys { key(PK; "Bed Code") { } }
 
-    procedure CreateDocument()
+    local procedure OpenTap()
     begin
-        CalcDisc();
+        if Rec."Dry Area" > 0 then
+            Commit();
+        Codeunit.Run(Codeunit::"Tap Driver");
     end;
 
-    local procedure CalcDisc()
+    procedure Tend()
     begin
-        if Rec."No." <> '' then begin
-            Codeunit.Run(Codeunit::"Dep Calc");
-            Commit();
-        end;
+        OpenTap();
     end;
 }
 "#;
 
-/// Line 11 is `Near`'s `Commit()`.
-const WS_CODEUNIT: &str = r#"codeunit 50411 "Chain Mgt"
+/// Line 18 is `SignIn`'s `Commit()`.
+const WS_CODEUNIT: &str = r#"codeunit 50411 "Garden Round"
 {
-    procedure Root()
+    local procedure VisitBeds()
+    var
+        Bed: Record "Flower Bed";
     begin
-        Near();
-        Middle();
+        Bed.Tend();
     end;
 
-    local procedure Near()
+    procedure Morning()
+    begin
+        VisitBeds();
+        SignIn();
+    end;
+
+    local procedure SignIn()
     begin
         Commit();
-    end;
-
-    local procedure Middle()
-    var
-        Doc: Record "Chain Doc";
-    begin
-        Doc.CreateDocument();
     end;
 }
 "#;
@@ -96,20 +91,20 @@ fn workspace(root: &Path) -> std::path::PathBuf {
     std::fs::write(
         ws.join("app.json"),
         format!(
-            r#"{{"id":"c0c00002-0000-4000-8000-0000000000c2","name":"Chain","publisher":"t","version":"1.0.0.0",
-            "dependencies":[{{"id":"{DEP_GUID}","name":"DepCalc","publisher":"probe","version":"1.0.0.0"}}]}}"#
+            r#"{{"id":"c0c00002-0000-4000-8000-0000000000c2","name":"Garden","publisher":"t","version":"1.0.0.0",
+            "dependencies":[{{"id":"{DEP_GUID}","name":"TapDriver","publisher":"probe","version":"1.0.0.0"}}]}}"#
         ),
     )
     .unwrap();
-    std::fs::write(ws.join("src/ChainDoc.Table.al"), WS_TABLE).unwrap();
-    std::fs::write(ws.join("src/ChainMgt.Codeunit.al"), WS_CODEUNIT).unwrap();
+    std::fs::write(ws.join("src/FlowerBed.Table.al"), WS_TABLE).unwrap();
+    std::fs::write(ws.join("src/GardenRound.Codeunit.al"), WS_CODEUNIT).unwrap();
     crate::symbol_app::write_source_app(
-        &ws.join(".alpackages/probe_DepCalc_1.0.0.0.app"),
+        &ws.join(".alpackages/probe_TapDriver_1.0.0.0.app"),
         DEP_GUID,
-        "DepCalc",
+        "TapDriver",
         "1.0.0.0",
         DEP_SYMBOLS,
-        &[("src/DepCalc.Codeunit.al", DEP_SOURCE)],
+        &[("src/TapDriver.Codeunit.al", DEP_SOURCE)],
         "",
     );
     ws
@@ -159,9 +154,9 @@ fn places_of(v: &Value) -> Vec<String> {
     places
 }
 
-const CALC_DISC_COMMIT: &str = "ws:src/ChainDoc.Table.al:21";
-const NEAR_COMMIT: &str = "ws:src/ChainMgt.Codeunit.al:11";
-const BEYOND_DEP: &str = "beyond Codeunit Dep Calc::OnRun";
+const OPEN_TAP_COMMIT: &str = "ws:src/FlowerBed.Table.al:13";
+const SIGN_IN_COMMIT: &str = "ws:src/GardenRound.Codeunit.al:18";
+const BEYOND_DEP: &str = "beyond Codeunit Tap Driver::OnRun";
 
 /// The precondition: from the table procedure itself, both of its commits.
 #[test]
@@ -169,27 +164,27 @@ fn the_table_procedure_lists_its_own_commit_and_the_dependency_one() {
     let t = tempfile::tempdir().unwrap();
     let ws = workspace(t.path());
     assert_eq!(
-        commit_places(&ws, "Chain Doc::CalcDisc"),
-        vec![BEYOND_DEP.to_string(), CALC_DISC_COMMIT.to_string()]
+        commit_places(&ws, "Flower Bed::OpenTap"),
+        vec![BEYOND_DEP.to_string(), OPEN_TAP_COMMIT.to_string()]
     );
 }
 
-/// The bug: two hops above `CalcDisc` (three from `Root`), with a nearer
-/// commit through `Near`, every commit is still a row.
+/// The bug: two hops above `OpenTap` (three from `Morning`), with a nearer
+/// commit through `SignIn`, every commit is still a row.
 #[test]
 fn a_root_above_a_nearer_commit_lists_every_commit_site() {
     let t = tempfile::tempdir().unwrap();
     let ws = workspace(t.path());
     let all = vec![
         BEYOND_DEP.to_string(),
-        CALC_DISC_COMMIT.to_string(),
-        NEAR_COMMIT.to_string(),
+        OPEN_TAP_COMMIT.to_string(),
+        SIGN_IN_COMMIT.to_string(),
     ];
-    assert_eq!(commit_places(&ws, "Chain Mgt::Root"), all);
+    assert_eq!(commit_places(&ws, "Garden Round::Morning"), all);
     // Two hops above the table procedure, with no nearer commit.
     assert_eq!(
-        commit_places(&ws, "Chain Mgt::Middle"),
-        vec![BEYOND_DEP.to_string(), CALC_DISC_COMMIT.to_string()]
+        commit_places(&ws, "Garden Round::VisitBeds"),
+        vec![BEYOND_DEP.to_string(), OPEN_TAP_COMMIT.to_string()]
     );
 }
 
@@ -202,10 +197,10 @@ fn explain_counts_every_commit_site_and_entry_point() {
         "explain",
         ws.to_str().unwrap(),
         "--routine",
-        "Chain Mgt::Root",
+        "Garden Round::Morning",
     ]);
     assert_eq!(code, Some(0), "{stdout}");
-    // `yes`: `Near` commits unconditionally.
+    // `yes`: `SignIn` commits unconditionally.
     assert!(
         stdout.contains("commits: yes (2 sites; 1 dependency routine entered that commits)"),
         "{stdout}"
@@ -219,16 +214,16 @@ fn explain_counts_every_commit_site_and_entry_point() {
     // r3 §7 R5: a replayed route's guards, as prove prints them.
     assert!(
         stdout
-            .contains("COMMIT at ws:src/ChainDoc.Table.al:21 (1 guard on the route, 0 evaluated)"),
+            .contains("COMMIT at ws:src/FlowerBed.Table.al:13 (1 guard on the route, 0 evaluated)"),
         "{stdout}"
     );
     assert!(
-        stdout.contains("COMMIT at ws:src/ChainMgt.Codeunit.al:11"),
+        stdout.contains("COMMIT at ws:src/GardenRound.Codeunit.al:18"),
         "{stdout}"
     );
     assert!(
         stdout.contains(
-            "Codeunit \"Dep Calc\" (50400)::OnRun, entered at ws:src/ChainDoc.Table.al:20"
+            "Codeunit \"Tap Driver\" (50400)::OnRun, entered at ws:src/FlowerBed.Table.al:14"
         ),
         "{stdout}"
     );

@@ -330,7 +330,7 @@ fn possible_bit(g: &SitedGraph, site: SiteIx) -> u8 {
 }
 
 /// A node's printed name: the one routine display (output validation V3,
-/// §2.1, §2.2: `Codeunit "CDO Telemetry"::UpdateLastUpload`, a field
+/// §2.1, §2.2: `Codeunit "Tide Table"::ReadLevel`, a field
 /// trigger with its field, an overloaded name with its parameter types, a
 /// dependency object by name with its number), from the graph node's
 /// declared names; the graph's key otherwise.
@@ -1262,14 +1262,14 @@ mod tests {
     use al_syntax::ir::ObjectKind;
 
     /// A control add-in's event trigger is not reachable from a test (round-1
-    /// c21): a test drives page `Ed` (a `TestPage` variable), whose `Body`
-    /// add-in raises `EditorInitialized`, which calls `GetBody`; a `TestPage`
-    /// hosts no add-in, so the selection walk from `GetBody` reaches no test.
+    /// c21): a test drives page `Ed` (a `TestPage` variable), whose `Hall`
+    /// add-in raises `SeatsDrawn`, which calls `LoadSeats`; a `TestPage`
+    /// hosts no add-in, so the selection walk from `LoadSeats` reaches no test.
     /// The page's action trigger, reached over the same page run, still is.
     /// Every fact is stated by hand.
     ///
     /// DISCRIMINATION (2026-11-06): removing `Sel::step` (the default follows
-    /// every site) fails "no test reaches GetBody"; projecting the add-in
+    /// every site) fails "no test reaches LoadSeats"; projecting the add-in
     /// trigger with `via: "lifecycle"` (the `usercontrol_names` check made
     /// false) fails the precondition.
     #[test]
@@ -1281,26 +1281,26 @@ mod tests {
         let tests = w.obj(a, ObjectKind::Codeunit, 3, "Tests", TrustTier::Workspace);
         w.object_mut(&page).page_controls = vec![PageControlNode {
             hidden: false,
-            name_lc: "body".into(),
+            name_lc: "hall".into(),
             kind: PageControlKind::UserControl,
             target: ObjectRef::Name {
-                raw: "CDO.Editor".into(),
-                normalized_lc: "cdo.editor".into(),
+                raw: "Demo.Seats".into(),
+                normalized_lc: "demo.seats".into(),
                 namespace: None,
             },
         }];
-        let get_body = w.rtn(&mgt, "GetBody");
-        let send = w.rtn(&mgt, "Send");
-        let init = w.rtn_with(&page, "EditorInitialized", |r| {
+        let load_seats = w.rtn(&mgt, "LoadSeats");
+        let book = w.rtn(&mgt, "Book");
+        let drawn = w.rtn_with(&page, "SeatsDrawn", |r| {
             r.is_trigger = true;
-            r.id.enclosing_member_lc = Some("body".into());
+            r.id.enclosing_member_lc = Some("hall".into());
         });
         let action = w.rtn_with(&page, "OnAction", |r| {
             r.is_trigger = true;
-            r.id.enclosing_member_lc = Some("send".into());
+            r.id.enclosing_member_lc = Some("book".into());
         });
-        w.call(&init, &get_body, 1);
-        w.call(&action, &send, 2);
+        w.call(&drawn, &load_seats, 1);
+        w.call(&action, &book, 2);
         let t = w.rtn(&tests, "TestIt");
         w.facts.routines.insert(
             t.clone(),
@@ -1312,13 +1312,13 @@ mod tests {
         );
         let g = sited_of(&w, a, &[]);
         let ix = |r| g.routine_node(r).expect("a node");
-        let into_init: Vec<&str> = g
-            .sites_into(ix(&init))
+        let into_drawn: Vec<&str> = g
+            .sites_into(ix(&drawn))
             .iter()
             .map(|&s| g.sites()[s as usize].via())
             .collect();
         assert_eq!(
-            into_init,
+            into_drawn,
             vec!["clientEvent"],
             "precondition: the page run's site"
         );
@@ -1333,10 +1333,10 @@ mod tests {
             );
             sel.tests.keys().copied().collect::<Vec<_>>()
         };
-        assert_eq!(tests_from(ix(&send)), vec![ix(&t)], "the action is reached");
+        assert_eq!(tests_from(ix(&book)), vec![ix(&t)], "the action is reached");
         assert!(
-            tests_from(ix(&get_body)).is_empty(),
-            "no test reaches GetBody"
+            tests_from(ix(&load_seats)).is_empty(),
+            "no test reaches LoadSeats"
         );
     }
 
@@ -1354,8 +1354,8 @@ mod tests {
             name_lc: "requestpage".into(),
             kind: PageControlKind::UserControl,
             target: ObjectRef::Name {
-                raw: "CDO.Editor".into(),
-                normalized_lc: "cdo.editor".into(),
+                raw: "Demo.Seats".into(),
+                normalized_lc: "demo.seats".into(),
                 namespace: None,
             },
         }];

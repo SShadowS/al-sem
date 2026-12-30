@@ -1,12 +1,9 @@
 //! r3 E1: Integer, Option, Enum, built-in option, Text and Code values in the
 //! literal reach (n10; ENG-30).
 //!
-//! Continia DO's `DocSave` passes `OutputAction::SaveAsPDF` into `RunReport`'s
-//! Integer parameter `OutputActionInt`, which `RunReportID` reads as `case
-//! OutputActionInt of OutputAction::Print: … OutputAction::SaveAsPDF: …`, the
-//! labels being members of a global `Option` variable. Only the `SaveAsPDF`
-//! arm can run from `DocSave`, so the effects only the other arms reach are
-//! not `DocSave`'s.
+//! A `case` over a parameter runs only the arm of the value passed, so the
+//! effects only the other arms reach are not that caller's. The value and the
+//! labels may have different types: an `Option` member passed as an Integer.
 //!
 //! **Value domain.** A bound parameter holds a finite set of concrete values
 //! ([`VSet`]); a parameter with no entry in the bindings is UNKNOWN. Each

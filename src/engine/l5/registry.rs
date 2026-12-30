@@ -882,7 +882,7 @@ pub(crate) fn finish_run(
         note.message
             .push_str(&missing_apps_hint(&resolved.dependency_diagnostics));
     }
-    // ENG-28: the site ids this run's detectors fingerprinted as written (none on any fixture or on CDO).
+    // ENG-28: the site ids this run's detectors fingerprinted as written (none on any fixture).
     diagnostics.extend(ctx.fingerprint_index.unmapped().diagnostic());
     diagnostics.extend(binding_note);
     let Scoped {

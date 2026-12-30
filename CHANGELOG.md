@@ -33096,7 +33096,7 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
   rules (`path_live`) and dropped when a hop's guard contradicts what the call chain
   binds. When that leaves an effect with no listed path, `viaPathsTruncated` is set,
   because a live path exists that was not listed. Test: `cli_prove_dead_paths`
-  `DocBoth` (fails with the replay off, and with the truncation flag off).
+  `WaterThenPick` (fails with the replay off, and with the truncation flag off).
 - **Calls into Microsoft's `Base64Convert` platform codeunit have known behaviour.**
   `Base64Convert` (codeunit 2000000024 of the `System` symbol package) is `[Native]`:
   there is no AL body, so a call was an `unfetched-dependency`, an opaque cone. The

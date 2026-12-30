@@ -248,8 +248,8 @@ pub fn detect_d45(
         for (table, writer_set) in &writer_subs_by_table {
             // For a dependency publisher, only a table a PRIMARY subscriber writes is
             // the workspace's exposure; another dependency's subscriber writing its
-            // own tables is not the workspace's to act on (most CDO findings
-            // before were on Continia Core's own tables).
+            // own tables is not the workspace's to act on (findings in real code
+            // before were on such tables).
             if primary_anchor.is_some()
                 && !writer_set.iter().any(|w| ix.primary_routines.contains(w))
             {

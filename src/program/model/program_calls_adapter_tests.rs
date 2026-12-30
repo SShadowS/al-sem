@@ -1806,8 +1806,8 @@ fn cross_app_census_has_no_losses_with_a_dependency_body() {
 
 /// ENG-691: a workspace `Round(x)` whose only `GetDefaultRoundingPrecision` subscriber is in a
 /// source dependency. The single-app model holds no dependency body, so the subscriber is outside
-/// it: no edge and no loss, counted in `adapter_platform_event_dependency_routes` (CDO's 318 such
-/// routes, all System Application subscribers, failed the CDO loss gate). The cross-app model
+/// it: no edge and no loss, counted in `adapter_platform_event_dependency_routes` (such
+/// routes, all to System Application subscribers, failed the loss gate). The cross-app model
 /// holds the subscriber, so its route converts and nothing is counted.
 ///
 /// Discrimination (2026-12-19): counting the outside subscriber as `adapter_routes_dropped`

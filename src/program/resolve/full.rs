@@ -3646,7 +3646,7 @@ fn resolve_call_site_obligation(
             // `is_atomic_receiver_token` (dataitem-receivers plan, Task 1)
             // replaces the naive `receiver_lc.contains('.')` check here: a
             // QUOTED receiver with an EMBEDDED period
-            // (`"Sales Cr.Memo Header Filter"`) is a single ATOMIC identifier,
+            // (`"Stock Adj.Line Range"`) is a single ATOMIC identifier,
             // not a compound chain, so it must NOT be relabeled
             // `CompoundReceiver` — the naive check mislabeled it before this
             // fix, hiding a real dataitem-name receiver behind the wrong

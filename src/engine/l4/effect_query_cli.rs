@@ -1614,8 +1614,8 @@ impl<'a> OperationJoin<'a> {
     /// retained dependency leaf's own effect) — render the id, invent nothing.
     /// Operation ids embed the owning routine's id, so only the rows of a
     /// collided id share one; then the LAST owning row's operation is the
-    /// anchor (#160 step 11b §4.6, class P), never an ambiguity: ConTinAI
-    /// reads `origin` directly.
+    /// anchor (#160 step 11b §4.6, class P), never an ambiguity: another
+    /// program that reads the output takes `origin` directly.
     pub fn get(&self, operation_id: &str, routines: &RoutineJoin<'_>) -> Option<OperationRef> {
         let (r, op) = self.index.last_record_operation(operation_id)?;
         Some(OperationRef {
@@ -5662,7 +5662,8 @@ fn render_query_effects_body(
     };
 
     // Rows: every field unchanged, plus `firstHop` (or why none) on a row
-    // that is not the routine's own (ConTinAI reads `via == "direct"`), and
+    // that is not the routine's own (another program that reads the output
+    // tests `via == "direct"`), and
     // (step 1b, additive) `literalRoute` on a row the cone judges.
     let rows: Vec<Value> = effects
         .iter()

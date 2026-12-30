@@ -65,9 +65,7 @@ NOT implemented as stated:**
   `HttpContent` (first token `"httpcontent"`) — there is no name-collision risk.
 - The real shape, a call on the content that a `Codeunit "Http Response Message"` returns,
   was **already resolved by the prior plan v2.1 Task
-  3 cross-object-chain fix** — see `tests/program_resolve_harness.rs`'s
-  `cdo_full_program_coverage_and_self_reported_metric` ceiling-comment history,
-  which documents the exact adjudication (System Application
+  3 cross-object-chain fix**: it reaches the codeunit's own method (System Application
   id 2356/2354, confirmed against the System App's embedded source directly).
 
 Per this project's fail-closed cardinal rule and "uncertain OMITTED" policy (`framework_returns.rs`

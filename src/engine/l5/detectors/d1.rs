@@ -1179,14 +1179,14 @@ pub(crate) fn detect_d1_premerge(resolved: &Model, ctx: &DetectorContext) -> Vec
             // collided too and `edges_by_from[{rid}]` mixed BOTH bodies' edges
             // under one key. Task 3 gave `compute_routine_id` a conditional
             // enclosing-member discriminator, which closes that collision for
-            // every member trigger (DO: no group left). This guard is KEPT
+            // every member trigger. This guard is KEPT
             // deliberately: a small residual still collides by construction
             // (8020: 15 groups — XMLport same-name elements at different nesting
             // paths, and preproc `#if` alternatives), and it is fail-closed for
             // any future id-schema regression.
             // Picking the sibling body's edge for THIS body's in-loop call site
-            // attributed the loop to a call chain it is not on (the CDO batch-7
-            // `eDocumentsConfigExists` false positive). The edge's TARGET must
+            // attributed the loop to a call chain it is not on (a false
+            // positive seen in real code). The edge's TARGET must
             // also match this call site's own callee name — see
             // `edge_target_matches_callsite_callee` for why this can never
             // reject a genuinely-own edge.

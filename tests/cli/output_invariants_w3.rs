@@ -845,8 +845,8 @@ fn explain_groups_list_what_they_count() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// T-W2-21: the fields the ConTinAI pipeline reads (`effects.py` from query
-/// effects, `verify.py` from prove; spec §8.3) are present with their types,
+/// T-W2-21: the fields another program that reads the output needs (from query
+/// effects and from prove; spec §8.3) are present with their types,
 /// on the fixture: query effects rows (`via` `direct` exactly when the
 /// operation is the queried routine's own, `operationId`, `origin.routine`
 /// → `payload.routines.{stableId, objectDisplay, display}`, `origin.{file,

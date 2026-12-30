@@ -41,7 +41,7 @@
 //!   analogue; L3 keeps these as operation sites, code map A6);
 //! - a call or run with an L3 operation site at the same key:
 //!   `op_shape_mismatch` (L3 says record op, the program says call; until
-//!   engine-switch S3.5 the bare implicit-`Rec` op; none on CDO now).
+//!   engine-switch S3.5 the bare implicit-`Rec` op).
 //!   No L3 call site is involved, but the adapter takes implicit-trigger
 //!   edges from the program, so these would get none;
 //! - otherwise `program_only_site`.
@@ -108,7 +108,7 @@
 //! edge gets one `Unknown(NoProgramSite)` edge. A trigger-capable record op
 //! with no matched program `ImplicitTrigger` edge gets no edge, and is counted
 //! in `adapter_l3_trigger_ops`. Since S3.5 the program engine classifies
-//! bare implicit-receiver ops as record ops too, so on CDO both counts are 0.
+//! bare implicit-receiver ops as record ops too, so both counts should be 0.
 //!
 //! **Order** is the legacy resolver's: call sites in routine order, then the
 //! trigger edges in routine/op order (`edge_order_is_call_sites_then_triggers`).

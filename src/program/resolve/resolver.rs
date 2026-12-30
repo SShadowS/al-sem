@@ -2542,7 +2542,7 @@ pub(crate) fn page_has_no_source_table(
 /// alc proved have NO bare global form (S9.0e), each probed in a codeunit:
 /// - `createtask` (`TaskScheduler.CreateTask` only): a bare `CreateTask()`
 ///   fails AL0118, and in a report dataitem trigger it binds the dataitem
-///   table's own `CreateTask` (alc 18.0.41.45789; CDO `SalesQuoteGB`).
+///   table's own `CreateTask` (alc 18.0.41.45789).
 ///
 /// Unlike [`INSTANCE_ONLY_NEVER_BARE`], none of these is a page-instance
 /// method, so Step 4a never binds them either. Add a name only with a probe.
@@ -2568,8 +2568,8 @@ pub(crate) static NO_BARE_GLOBAL_FORM: phf::Set<&'static str> = phf_set! {
 /// "global or page-intrinsic" reading AT ALL, so there is no collision to
 /// detect: the table-scope candidate simply wins (Step 3's caller returns
 /// its routes directly, never reaching this guard's `Unknown` branch). This
-/// is the fix for the real CDO site (`Page "CDO E-Mail Jobs"`'s bare
-/// `Run()` vs `Table "CDO E-Mail Job"`'s `procedure Run()`): `run` ∈
+/// is the fix for a site in real code (a page's bare `Run()` beside its
+/// source table's own `procedure Run()`): `run` ∈
 /// `PAGE_INSTANCE` ∧ ∈ `GLOBAL_BUILTIN_METHODS`, but is compiler-grounded to
 /// have NO bare form anywhere — the table's own procedure was always the
 /// only real candidate.
@@ -2581,7 +2581,7 @@ pub(crate) static NO_BARE_GLOBAL_FORM: phf::Set<&'static str> = phf_set! {
 /// `resolve_member`'s `Record` arm (see the comment there) deliberately lets
 /// a visible source/ABI table candidate SHADOW a same-named `Record` catalog
 /// builtin with NO collision guard — that is corpus-validated correct AL
-/// precedence (42 real CDO `builtin-catalog-fp-collision` instances, e.g.
+/// precedence (`builtin-catalog-fp-collision` sites in real code, e.g.
 /// `Record::fieldno`, `Record::setrecfilter`; see
 /// `resolve_member_record_source_proc_shadows_same_named_builtin`). This
 /// function's collision set is exactly the TWO catalogs (`Global`,
@@ -4061,7 +4061,7 @@ fn entry_trigger_name(kind: ObjectKind) -> &'static str {
 /// `OnAfterGetRecord` or `OnQueryClosePage` runs in every `RunModal`, and a
 /// report's dataitem triggers in every run. Only `OnOpenPage` was followed, so
 /// a `no` could miss a write in `OnAfterGetRecord`, and a page declaring only
-/// `OnQueryClosePage` (Continia DO's `CDO To Language PromptDialog`) left the
+/// `OnQueryClosePage` (a prompt dialog, say) left the
 /// run unresolved. The set is may-run: several triggers depend on the data
 /// (`OnAfterGetRecord` needs a record). `OnNewRecord` is one of them: it runs
 /// when a new record is initialized, which a run does by itself when an
@@ -5628,8 +5628,8 @@ fn member_dynamic_open_route() -> (DispatchShape, Vec<Route>) {
 /// Complete-vs-Partial completeness semantics (the interface fan-out is
 /// `SetCompleteness::Partial{ReverseDependentImplementers}`, open-world; a
 /// nested `AmbiguousOverload` candidate set is `Complete`, closed-world — the
-/// two must never merge) and the per-implementer grouping (BC-Brain expects
-/// one route per implementer, not a variable-width nested fan-out). A genuine
+/// two must never merge) and the per-implementer grouping (another program that reads
+/// the output expects one route per implementer, not a variable-width nested fan-out). A genuine
 /// `DispatchShape::AmbiguousOverload` result collapses back to exactly the
 /// single `Unresolved(OverloadAmbiguous)` route this per-implementer slot
 /// always emitted for a same-object ambiguity BEFORE Task 4 existed — see the
@@ -5886,8 +5886,8 @@ pub(crate) fn resolve_member_with_args(
             // Record method (Catalog), and this arm is DELIBERATELY NOT
             // collision-guarded the way Step 3's bare-call probe is —
             // same-receiver Source-shadows-Catalog is corpus-validated
-            // correct AL precedence (42 real CDO `builtin-catalog-fp-
-            // collision` instances; see
+            // correct AL precedence (`builtin-catalog-fp-collision` sites
+            // in real code; see
             // `resolve_member_record_source_proc_shadows_same_named_builtin`).
             // Adding a collision guard here would regress that fix back into
             // a false `Unknown` — do not "fix" this. Gather every visible
@@ -6687,7 +6687,7 @@ pub fn emit_event_flow_edges(graph: &ProgramGraph, surface: &DeclSurface) -> Vec
                 // in `graph.routines` order. The list is sorted by
                 // `RoutineNodeId`, so that is the head of the id's run (two
                 // binary searches), not a scan of every routine per route (the
-                // scan cost 0.7-0.9 s per build on CDO). Aliased routines share
+                // scan was slow on a large workspace). Aliased routines share
                 // an id: the run's head is the one a scan from the front finds.
                 let sub_tier = graph
                     .routines
@@ -6759,7 +6759,7 @@ mod tests {
 
     /// The WIRING, not the catalog: `ObjectKind::Query` must map to a framework
     /// kind, or a `V: Query "X"; V.Open()` site resolves its receiver and then
-    /// has no catalog to look the member up in — which is exactly how 3 CDO
+    /// has no catalog to look the member up in — which is exactly how real
     /// sites became `Unknown(MemberNotFound)` and held the north-star metric
     /// off zero (found 2026-09-13).
     ///
@@ -7171,8 +7171,8 @@ codeunit 50101 "CallerCU"
     // pageext-merge-and-final-residual plan, Task 2: the GLOBAL suppression
     // of compiler-grounded instance-only names (`INSTANCE_ONLY_NEVER_BARE`)
     // from the bare-call builtin candidate set — both the Step 3 collision
-    // guard and the Step 4 plain catalog fallback. Real site:
-    // `Page "CDO E-Mail Jobs"`'s bare `Run()` vs `Table "CDO E-Mail Job"`'s
+    // guard and the Step 4 plain catalog fallback. Seen in
+    // real code: a page's bare `Run()` beside its source table's own
     // `procedure Run()`.
     // -----------------------------------------------------------------------
 
@@ -7186,7 +7186,7 @@ codeunit 50101 "CallerCU"
     #[test]
     fn bare_run_on_page_resolves_to_sourcetable_procedure() {
         let src_table: &'static str = r#"
-table 50900 "EMailJob"
+table 50900 "KilnBake"
 {
     procedure Run()
     begin
@@ -7194,9 +7194,9 @@ table 50900 "EMailJob"
 }
 "#;
         let src_page: &'static str = r#"
-page 50901 "EMailJobsPage"
+page 50901 "KilnBakesPage"
 {
-    SourceTable = EMailJob;
+    SourceTable = KilnBake;
 
     procedure Test()
     begin
@@ -7205,14 +7205,14 @@ page 50901 "EMailJobsPage"
 }
 "#;
         let app_id = make_app_id("TestApp");
-        let unit_table = make_unit(app_id.clone(), "EMailJob.al", src_table);
-        let unit_page = make_unit(app_id, "EMailJobsPage.al", src_page);
+        let unit_table = make_unit(app_id.clone(), "KilnBake.al", src_table);
+        let unit_page = make_unit(app_id, "KilnBakesPage.al", src_page);
         let units = [unit_table, unit_page];
         let graph = build_graph(&units, None);
         let index = ResolveIndex::build(&graph);
         let surface = DeclSurface::build(&graph, &units);
 
-        let from_obj = find_obj(&graph, "EMailJobsPage");
+        let from_obj = find_obj(&graph, "KilnBakesPage");
         let (shape, routes) = resolve_bare(
             from_obj,
             "run",
@@ -7294,8 +7294,7 @@ page 50911 "BazPage"
     }
 
     /// S9.0e: `this.X()` in a report extension reaches the base report's
-    /// `protected` procedure, as a bare call does (CDO's
-    /// `MfgGetOutboundSourceDocs` `this.GetLocation(..)`); a base `local`
+    /// `protected` procedure, as a bare call does; a base `local`
     /// procedure stays invisible.
     #[test]
     fn this_call_in_an_extension_reaches_the_base_object() {
@@ -8418,8 +8417,8 @@ pageextension 52911 "ExtA" extends BasePage
 
     /// Control: the IDENTICAL fixture shape, but UNMARKED — proves the new
     /// guard does not over-decline a genuinely trustworthy sole ABI
-    /// candidate (the CDO-neutrality-critical property: 0 marked routines
-    /// on CDO means this guard is dormant there by construction).
+    /// candidate (the guard acts on marked routines only, so a workspace
+    /// without any resolves as before).
     #[test]
     fn plain_dispatch_resolves_unmarked_candidate_normally() {
         use crate::program::resolve::receiver::ReceiverType;
@@ -10343,14 +10342,14 @@ codeunit 50300 "OverloadCU"
         let (graph, index, surface, from_obj) = minimal_resolve_member_fixtures();
 
         let receiver = ReceiverType::ControlAddIn {
-            name_lc: "cdo.editor".into(),
+            name_lc: "demo.seats".into(),
             surface: ControlAddInSurface::Declared {
-                procedures: vec![("initeditor".to_string(), 2), ("gethtml".to_string(), 0)],
+                procedures: vec![("paintseats".to_string(), 2), ("getseat".to_string(), 0)],
             },
         };
         let (shape, routes) = resolve_member(
             &receiver,
-            "initeditor",
+            "paintseats",
             2,
             &from_obj,
             &graph,
@@ -10361,13 +10360,13 @@ codeunit 50300 "OverloadCU"
         assert_eq!(routes.len(), 1);
         assert_eq!(routes[0].evidence, Evidence::Catalog);
         if let RouteTarget::Builtin(ref bid) = routes[0].target {
-            assert_eq!(bid.0, "ControlAddIn::initeditor");
+            assert_eq!(bid.0, "ControlAddIn::paintseats");
         } else {
             panic!("expected Builtin route, got {:?}", routes[0].target);
         }
     }
 
-    /// A zero-arg declared procedure (`GetHTML()`) also resolves — the arity
+    /// A zero-arg declared procedure (`GetSeat()`) also resolves — the arity
     /// gate is `==`, not just "name found somewhere".
     #[test]
     fn resolve_member_controladdin_declared_zero_arity_matching_call_is_catalog() {
@@ -10375,13 +10374,13 @@ codeunit 50300 "OverloadCU"
         let (graph, index, surface, from_obj) = minimal_resolve_member_fixtures();
 
         let receiver = ReceiverType::ControlAddIn {
-            name_lc: "cdo.editor".into(),
+            name_lc: "demo.seats".into(),
             surface: ControlAddInSurface::Declared {
-                procedures: vec![("initeditor".to_string(), 2), ("gethtml".to_string(), 0)],
+                procedures: vec![("paintseats".to_string(), 2), ("getseat".to_string(), 0)],
             },
         };
         let (_, routes) =
-            resolve_member(&receiver, "gethtml", 0, &from_obj, &graph, &index, &surface);
+            resolve_member(&receiver, "getseat", 0, &from_obj, &graph, &index, &surface);
         assert_eq!(routes[0].evidence, Evidence::Catalog);
     }
 
@@ -10394,14 +10393,14 @@ codeunit 50300 "OverloadCU"
         let (graph, index, surface, from_obj) = minimal_resolve_member_fixtures();
 
         let receiver = ReceiverType::ControlAddIn {
-            name_lc: "cdo.editor".into(),
+            name_lc: "demo.seats".into(),
             surface: ControlAddInSurface::Declared {
-                procedures: vec![("initeditor".to_string(), 2)],
+                procedures: vec![("paintseats".to_string(), 2)],
             },
         };
         let (_, routes) = resolve_member(
             &receiver,
-            "inteditor",
+            "painseats",
             2,
             &from_obj,
             &graph,
@@ -10425,14 +10424,14 @@ codeunit 50300 "OverloadCU"
         let (graph, index, surface, from_obj) = minimal_resolve_member_fixtures();
 
         let receiver = ReceiverType::ControlAddIn {
-            name_lc: "cdo.editor".into(),
+            name_lc: "demo.seats".into(),
             surface: ControlAddInSurface::Declared {
-                procedures: vec![("initeditor".to_string(), 2)],
+                procedures: vec![("paintseats".to_string(), 2)],
             },
         };
         let (_, routes) = resolve_member(
             &receiver,
-            "initeditor",
+            "paintseats",
             1,
             &from_obj,
             &graph,
@@ -10455,14 +10454,14 @@ codeunit 50300 "OverloadCU"
         let (graph, index, surface, from_obj) = minimal_resolve_member_fixtures();
 
         let receiver = ReceiverType::ControlAddIn {
-            name_lc: "cdo.editor".into(),
+            name_lc: "demo.seats".into(),
             surface: ControlAddInSurface::Declared {
-                procedures: vec![("initeditor".to_string(), 2)],
+                procedures: vec![("paintseats".to_string(), 2)],
             },
         };
         let (_, routes) = resolve_member(
             &receiver,
-            "onsavehtml",
+            "onseatpick",
             1,
             &from_obj,
             &graph,
@@ -10477,8 +10476,7 @@ codeunit 50300 "OverloadCU"
 
     /// POSITIVE — `TruePlatform` open-accepts ANY method/arity — mirrors the
     /// pre-Task-1 universal-accept policy, now scoped to just the platform
-    /// allowlist (grounded in the real CDO `WebPageViewer.SetContent(...)`
-    /// call sites).
+    /// allowlist (such as `WebPageViewer.SetContent(...)`).
     #[test]
     fn resolve_member_controladdin_true_platform_any_method_is_catalog() {
         use crate::program::resolve::receiver::{ControlAddInSurface, ReceiverType};
@@ -10535,9 +10533,9 @@ codeunit 50300 "OverloadCU"
         let (graph, index, surface, from_obj) = minimal_resolve_member_fixtures();
 
         let receiver = ReceiverType::ControlAddIn {
-            name_lc: "cdo.editor".into(),
+            name_lc: "demo.seats".into(),
             surface: ControlAddInSurface::Declared {
-                procedures: vec![("initeditor".to_string(), 2)],
+                procedures: vec![("paintseats".to_string(), 2)],
             },
         };
         for candidate in ["visible", "editable", "enabled", "update", "caption"] {
@@ -11275,8 +11273,8 @@ codeunit 51101 "NotFoundCaller"
 
     // (f) A user table procedure whose NAME+ARITY matches a genuine Record
     // builtin (`FieldNo`) must SHADOW the catalog: resolves to the local
-    // Source, not `builtin`. This is the exact shape of the 42 real CDO
-    // `builtin-catalog-fp-collision` divergences (e.g. `Record::fieldno`,
+    // Source, not `builtin`. This is the shape of the
+    // `builtin-catalog-fp-collision` divergences in real code (e.g. `Record::fieldno`,
     // `Record::setrecfilter`).
     #[test]
     fn resolve_member_record_source_proc_shadows_same_named_builtin() {
@@ -13836,8 +13834,8 @@ codeunit 51499 "IfaceCaller2"
 
     /// S9.0e: a source implementer's same-arity overloads are picked by
     /// argument type, as on any object receiver. The fan-out used to decline
-    /// every >1 same-arity set without trying (`Http.Authorize(HttpClient)` /
-    /// `Authorize(WebClient)` stayed Unknown on CDO). An Integer literal binds
+    /// every >1 same-arity set without trying, so such calls stayed Unknown in
+    /// real code. An Integer literal binds
     /// `Bar(p: Integer)`, never the `Text` sibling.
     #[test]
     fn resolve_member_interface_implementer_overload_picked_by_argument_type() {
@@ -15145,14 +15143,13 @@ pageextension 53921 "ProtXBaseExt" extends ProtXBase
     // Task 1 (pageext-merge-and-final-residual plan): PageExtension routine
     // merge into base-Page member resolution. `ReceiverType::Object{kind:
     // Page}` must reach a method declared ONLY in a closure-visible
-    // PageExtension, not just the base page's own procedures — the CDO
-    // grounding's `eCandidates` sites (`GetOutputProfile`/
-    // `OnlyVendorsAreHandled`/`OnlyCustomersAreHandled`, all `internal`,
-    // same-app). See `resolve_in_page_scope`'s doc for the full design.
+    // PageExtension, not just the base page's own procedures (seen in real
+    // code with `internal` procedures of the same app). See
+    // `resolve_in_page_scope`'s doc for the full design.
     // -----------------------------------------------------------------------
 
     // (T1-pos-1) base-Page receiver, PageExtension-declared `internal`
-    // procedure, same app — must resolve to Source (those sites' exact shape).
+    // procedure, same app — must resolve to Source.
     #[test]
     fn resolve_member_object_page_merge_same_app_internal_extension_resolves_to_source() {
         use crate::program::resolve::receiver::ReceiverType;
@@ -16515,8 +16512,8 @@ codeunit 53951 "IntNCaller"
     // -----------------------------------------------------------------------
     // Task 1.5 (feat/resolve-access-uniform-and-compound-receiver, inserted
     // after Task 1): `internalsVisibleTo` friend apps. Task 1 correctly fails
-    // closed on cross-app `internal`, but 100% of the resulting
-    // `InternalNotVisible` bucket measured against CDO turned out to be
+    // closed on cross-app `internal`, but in real code the resulting
+    // `InternalNotVisible` bucket turned out to be
     // AL-LEGAL friend calls (the declaring app's manifest explicitly lists
     // the caller app in `<InternalsVisibleTo>`). `internal_visible_across`
     // (above) models the friend exception; these fixtures pin the full

@@ -1,13 +1,12 @@
 //! r3 E2 (spec `2026-11-08-output-validation-r3.md` §1 E2): values inside a
 //! routine, and `var` parameters passed to an event publisher (n01).
 //!
-//! Continia DO's `CreateAndSendMail` takes `UseSMTP` by value, may set it
-//! (`if UseHandleDoc then UseSMTP := true`), passes it `var` to the publisher
-//! `OnBeforeCreateAndSendMailV2` and derives `IsEmailPreview := not UseSMTP`;
-//! the COMMIT in `OpenDOMail` runs only under `if IsEmailPreview`. A caller
-//! passing `UseSMTP = true` cannot reach it, unless a subscriber of the
-//! publisher changes `UseSMTP`. [`literal_values`](super::values) binds only
-//! parameters that never change, so it could not see this.
+//! An effect can hang on a value that the routine computes from a parameter it
+//! also changes or passes `var` to an event publisher. The caller's literal
+//! then decides the effect, unless a subscriber of that publisher changes the
+//! value.
+//! [`literal_values`](super::values) binds only parameters that never change,
+//! so it could not see this.
 //!
 //! **Tracked variables** ([`FlowProgram`]): the routine's locals and by-value
 //! parameters of type Boolean, Integer, BigInteger, Option or Enum, and its

@@ -27,18 +27,18 @@
 //! while a true order-of-magnitude regression still trips the gate). The two
 //! incremental-update bounds (rung 1 / rung 2) are NEW to this rewrite —
 //! their absolute targets (100ms / ~1.5s) come from the T3 Task 9 Step-3b
-//! RE-MEASUREMENT against the real `Updater` code path on the real CDO
+//! RE-MEASUREMENT against the real `Updater` code path on a large
 //! workspace (`.superpowers/sdd/t3-stage-split.md`'s addendum), which
-//! REPLACES Task 3's earlier ~1.9s algebraic upper-bound estimate for rung 2
+//! REPLACES Task 3's earlier algebraic upper-bound estimate for rung 2
 //! (that estimate predated `Updater`/`assemble_program_graph` entirely —
 //! see the addendum for why the real number came in lower).
 //!
 //! # Rung rows carry TWO bounds each (t3.16 review fix-wave)
 //!
 //! Applied against the much smaller SYNTHETIC 1000-file corpus (no
-//! dependencies), the CDO-scale absolute bounds above carry 15-30x headroom
+//! dependencies), the large-workspace absolute bounds above carry 15-30x headroom
 //! by construction (measured ~20ms/~150ms on this corpus vs. 300ms/4.5s
-//! bounds) — generous for CDO-scale behavior, but loose enough that a
+//! bounds) — generous for behavior at that scale, but loose enough that a
 //! genuine 10x regression ON THIS CORPUS ALONE would sail through
 //! unnoticed, silently breaking this file's own "3x margin, but a real
 //! order-of-magnitude regression still trips it" promise for these two rows
@@ -46,8 +46,8 @@
 //! actually runs on this corpus). `RUNG1_SYNTHETIC_BOUND`/
 //! `RUNG2_SYNTHETIC_BOUND` close that gap: 5x today's measured
 //! synthetic-corpus baseline, asserted IN ADDITION TO (never instead of) the
-//! CDO-anchored bound. Two independent regression classes are guarded: the
-//! absolute bound catches CDO-scale behavior regressing below what was
+//! absolute bound. Two independent regression classes are guarded: the
+//! absolute bound catches behavior on a large workspace regressing below what was
 //! measured there; the synthetic bound catches THIS corpus's own
 //! performance regressing an order of magnitude, which the absolute bound's
 //! necessary headroom cannot see.
@@ -214,26 +214,26 @@ mod release_checks {
     // set to 25ms (an editor-imperceptible latency for a "who calls this"
     // panel) with the SAME 3x-bound convention as everywhere else in this file.
     const INCOMING_HIGH_FANIN_BOUND: Duration = Duration::from_millis(75); // target: ~25ms
-    // T3 Task 9 Step-3b CDO re-measurement (~10.5ms warm-context) vs. the
-    // 100ms target — see module doc.
+    // T3 Task 9 Step-3b re-measurement on a large workspace (warm context):
+    // about a tenth of the 100ms target — see module doc.
     const RUNG1_BOUND: Duration = Duration::from_millis(300); // target: 100ms
-    // T3 Task 9 Step-3b CDO re-measurement (~1.464s) vs. Task 3's superseded
-    // ~1.9s algebraic upper-bound estimate — see module doc.
+    // T3 Task 9 Step-3b re-measurement on a large workspace, in place of Task
+    // 3's superseded algebraic upper-bound estimate — see module doc.
     const RUNG2_BOUND: Duration = Duration::from_millis(4500); // target: ~1.5s
 
     // CORPUS-RELATIVE bounds (t3.16 review fix-wave), asserted IN ADDITION TO
-    // the CDO-anchored absolute bounds above, not instead of them. The
+    // the absolute bounds above, not instead of them. The
     // absolute bounds carry 15-30x headroom against THIS SYNTHETIC corpus's
     // own measured cost (~20ms/~150ms vs. 300ms/4.5s — see the task report's
-    // measured-numbers table), because their targets come from the real CDO
-    // workspace, a much larger scale. That headroom means a genuine 10x
+    // measured-numbers table), because their targets come from a real
+    // workspace of a much larger scale. That headroom means a genuine 10x
     // regression on THIS corpus alone (e.g. ~20ms -> ~200ms) would sail
     // through the absolute bound unnoticed, silently breaking this file's
     // own "3x margin, but a real order-of-magnitude regression still trips
     // it" promise for the two rung rows specifically (every other row's
     // bound is already sized relative to what runs ON this corpus). These
     // two constants close that gap: 5x today's measured synthetic-corpus
-    // baseline. The absolute bound guards CDO-scale behavior from
+    // baseline. The absolute bound guards behavior at that scale from
     // regressing below what was measured there; this one guards THIS
     // corpus's OWN performance from regressing an order of magnitude, which
     // the absolute bound alone cannot catch at synthetic-corpus scale.
@@ -254,11 +254,11 @@ mod release_checks {
     // O(decls * event_edges) scan inside `effective_incoming_count`
     // (`src/lsp/lens.rs`) a real quadratic blocker — see
     // `LspSnapshot::publisher_fanout`'s doc for the fix. This is a GENUINELY
-    // NEW gate (no prior CDO re-measurement exists for it), so
+    // NEW gate (it was not measured on a large workspace before), so
     // `COMPUTE_ALL_BOUND`'s target is a deliberately chosen, reasoned
-    // ARCHITECTURAL one rather than a CDO-anchored one: a diagnostics
+    // ARCHITECTURAL one rather than a measured one: a diagnostics
     // recompute should complete in a small fraction of rung-1's own 100ms
-    // CDO-anchored budget, since it runs ON TOP of that cost after every
+    // budget, since it runs ON TOP of that cost after every
     // swap.
     //
     // There USED TO BE a third, tighter magnitude bound here —
@@ -1460,8 +1460,8 @@ mod release_checks {
     /// build. It asked, for every job and every other job's write, whether the
     /// job's workspace read takes that file, and recomputed the workspace's
     /// package scope (file-system path resolution) for each pair: n² of those
-    /// calls. 800 `query effects` jobs on Continia DO spent ~25 s in it, 5,488
-    /// over ten minutes. Each distinct workspace is now resolved once.
+    /// calls, minutes for a large batch on a large workspace. Each distinct
+    /// workspace is now resolved once.
     ///
     /// TLS-163: this asserts the SCALING, not a time. It was a 1 s bound,
     /// said to be one that "cannot flake on a loaded runner"; it failed on

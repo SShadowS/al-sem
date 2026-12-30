@@ -2828,8 +2828,8 @@ fn writes_arguments(cs: &PCallSite) -> bool {
 /// read as a call that may rebind its arguments. They are still platform
 /// methods, which cannot rebind a RecordRef or Variant passed to them (the
 /// object's triggers get their own record); [`RecRefFlow::new`] reads them as
-/// builtins. Losing that cost Continia DO's `IssueReminder` most of its
-/// literal pruning (`explain`: x2.1 as many tables written).
+/// builtins. Losing that costs a routine that saves or prints reports most of
+/// its literal pruning (`explain` then lists tables it cannot write).
 /// (`Report.Run(Id)` and `Xmlport.Import(…)`, object runs from the start,
 /// keep their own reading.)
 fn is_platform_run_site(cs: &PCallSite) -> bool {
@@ -3182,8 +3182,8 @@ fn facts_of(
         if f.tracked.contains_key(&x) {
             let at = (site.anchor.start_line, site.anchor.start_column);
             // A `Get` whose record ID's sources the routine names moves the shared handle to
-            // one of their tables, for every member of the class alike (Continia DO's
-            // `RunReportID` hands its RecRef to a Variant before its `Get` of a saved ID).
+            // one of their tables, for every member of the class alike (real code
+            // hands its RecRef to a Variant before its `Get` of a saved ID).
             let parts = match (site.how, site.call) {
                 (RecRefBind::Get, None) => get_id_sources(r, site, own_id_tables)
                     .map(|xs| xs.into_iter().map(Part::Copy).collect::<Vec<_>>()),

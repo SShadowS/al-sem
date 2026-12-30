@@ -599,14 +599,14 @@ fn configured_dispatch_answers_equal_cold_after_b_and_s() {
             &ws,
             "src/Callers.al",
             "codeunit 52808 \"CF Outer\"",
-            "codeunit 52893 \"CF Buttons\"\n{\n    procedure QueueNow()\n    begin\n        Handle(true);\n    end;\n\n    local procedure Handle(UseQueue: Boolean)\n    var\n        Handling: Codeunit \"Workflow Response Handling\";\n        StepInstance: Record \"Workflow Step Instance\";\n        V: Variant;\n    begin\n        if not UseQueue then\n            Handling.ExecuteResponse(V, StepInstance, V);\n    end;\n}\n\ncodeunit 52808 \"CF Outer\"",
+            "codeunit 52893 \"CF Buttons\"\n{\n    procedure HoldNow()\n    begin\n        Route(true);\n    end;\n\n    local procedure Route(OnHold: Boolean)\n    var\n        Handling: Codeunit \"Workflow Response Handling\";\n        StepInstance: Record \"Workflow Step Instance\";\n        V: Variant;\n    begin\n        if OnHold then\n            Clear(V)\n        else\n            Handling.ExecuteResponse(V, StepInstance, V);\n    end;\n}\n\ncodeunit 52808 \"CF Outer\"",
         );
-        let check = |step: &str, class: Option<ChangeClass>, commits: bool, queues: bool| {
+        let check = |step: &str, class: Option<ChangeClass>, commits: bool, holds: bool| {
             let rev = pin(&s);
             if let Some(class) = class {
                 assert_eq!(s.last_refresh().expect("a report").class, class, "{step}");
             }
-            assert_answers_equal_cold(step, &rev, &ws, &["Approve", "Mixed", "QueueNow"]);
+            assert_answers_equal_cold(step, &rev, &ws, &["Approve", "Mixed", "HoldNow"]);
             let mut says = vec![
                 // The arm is deeper than the index reads, so the cone's totals alone say it.
                 (
@@ -618,7 +618,7 @@ fn configured_dispatch_answers_equal_cold_after_b_and_s() {
                 (Cmd::Explain, "Approve", "\"conditional\":[{", true),
                 (Cmd::Digest, "Approve", "\"conditional\":[{", true),
                 // Its literal decides whether it reaches the dispatch at all.
-                (Cmd::Digest, "QueueNow", "\"conditional\":[{", !queues),
+                (Cmd::Digest, "HoldNow", "\"conditional\":[{", !holds),
             ];
             if commits {
                 says.push((Cmd::Prove, "Approve", "\"configured-dispatch\"", true));
@@ -654,7 +654,7 @@ fn configured_dispatch_answers_equal_cold_after_b_and_s() {
             "procedure CallTarget(X: Integer)",
         );
         check("signature edit", Some(ChangeClass::Declaration), true, true);
-        edit(&ws, "src/Callers.al", "Handle(true);", "Handle(false);");
+        edit(&ws, "src/Callers.al", "Route(true);", "Route(false);");
         check("the flag's edit", Some(ChangeClass::BodyOnly), true, false);
     }
 }
@@ -880,9 +880,9 @@ mod budget {
     /// request's compute, the retained floor is the whole RSS (nothing a
     /// reclaim could evict), so a reservation that would fit above the floor
     /// of free artifacts is impossible at once and evicts nothing. (Counted
-    /// as room, a 699-root impact on CDO holding 2.1 GB of its own tree and
-    /// raw facts read a floor of 3.5 GB: its reclaim evicted the session's
-    /// dependency rows and was refused anyway.)
+    /// as room, a large impact on a large workspace that held its own tree
+    /// and raw facts read a floor that was too low: its reclaim evicted the
+    /// session's dependency rows and was refused anyway.)
     ///
     /// DISCRIMINATION (2026-11-05): the floor from `evictable_bytes` (every
     /// evictable artifact, held or not) fails "a held artifact is no room"
