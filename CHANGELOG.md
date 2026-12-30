@@ -356,6 +356,23 @@ line says so where it was not asked, or where it answered right.
 - One that is `local` in one build and `internal` in the other can count as callable from other apps. The answer is then
   `unknown` where one that is always `internal` can get `no` (ENG-1178).
 
+### Fixed (ENG-1323: a wrong `no` for the error of a configured workflow's commit)
+
+- A `Commit()` that runs under `[CommitBehavior(CommitBehavior::Error)]` raises an error. Where only a configured workflow
+  gets there, `prove` says `unknown` for `throws-error`. It said `no` when the asked procedure also reached an ordinary
+  `Commit()` without a workflow: the two commits were taken for one, and the error went with it. The answer is `unknown`
+  there too now, and the error stands in the list `conditional` of `explain` and `digest`. `impact` and `fingerprint` have
+  it too, and `query effects` names the family `errors` in `summary.conditional.wholeCone`. The fault came with ENG-762 and
+  was never released.
+- al-sem doesn't ask which commit a declaration applies to: one `CommitBehavior::Error` on any procedure that the asked one
+  reaches, by code or through the workflow, is enough for the `unknown`. So is one on another procedure of the same name
+  in the object, which may be the copy that another build has.
+- `CommitBehavior::Ignore` raises no error. Where every declaration on the procedures that the asked one reaches is
+  `Ignore` in every build, a configured workflow's `Commit()` no longer counts as a possible error: the row for it goes
+  from `explain`, `digest`, `query effects`, `impact` and `fingerprint`, and `throws-error` can say `no` where it said
+  `unknown`. An `Error` in one build only keeps the row, and so does an `Ignore` that stands in an `#if` of its own. Where
+  a procedure's code can't be read and al-sem doesn't know what it does, the answer stays `unknown`.
+
 ### Fixed (ENG-1315: a table that moved to another app keeps its number)
 
 - A check such as `if R.Number <> Database::Mill.Basket then exit;` compares table numbers. A table that moved to another

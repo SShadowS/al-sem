@@ -4714,7 +4714,8 @@ impl ConditionalEffect {
 /// ENG-762 stage (e): the literal pass's last step over `entry`: each effect that the root's
 /// arms AND its code hold (`ConditionalSet::also_code`) becomes a conditional row, with its
 /// witness, when the pass ruled every code row of it out (no literal route runs it, or a trap
-/// catches it on every code route); otherwise the code row answers and it is dropped. So
+/// catches it on every code route); otherwise the code row answers and it is dropped, but for
+/// the error an arm's commit may be ([`commit_error_of_arms`]). So
 /// prove, digest and explain read one final list: subtracted before the pass alone, such an
 /// effect was in neither class, a false `no`. `escapes`: the error types caught on every code
 /// route but not through an arm; each is conditional, also when no arm holds an error of its
@@ -4843,14 +4844,37 @@ pub(crate) fn promote_conditional<'t>(
             promoted.kinds |= 1 << i;
         }
     }
-    if promoted == Default::default() {
+    // ENG-1323: a commit that code answers for says nothing of the error the arms' one may be. A
+    // promoted commit brings that row itself.
+    let error = also.flags & MAY_COMMIT & !promoted.flags != 0
+        && !snap.commit_scopes.may_raise().is_empty();
+    if promoted == Default::default() && !error {
         return;
     }
     let idx = idx.get_or_init(|| build_fingerprint_indexes(snap));
     let mut more = conditional_effects(snap, &entry.routine_id, &promoted, idx);
     // The arms' one is no news where the code has one too.
     more.retain(|c| !some_in_code.get() || c.resource_id.as_deref() != Some(CALL_MAY_RAISE));
+    if error {
+        more.extend(commit_error_of_arms(snap, &entry.routine_id, idx));
+    }
     entry.conditional.extend(more);
+}
+
+/// ENG-1323: the error that a `Commit()` of `rid`'s arms may be under `[CommitBehavior(Error)]`,
+/// where code commits too: the set names the commit as one of both, so no row of its own holds it.
+fn commit_error_of_arms(
+    snap: &CapabilitySnapshot,
+    rid: &str,
+    idx: &FingerprintIndexes,
+) -> Option<ConditionalEffect> {
+    let commit = crate::engine::l5::snapshot::ConditionalSet {
+        flags: crate::engine::l4::cone_derived::MAY_COMMIT,
+        ..Default::default()
+    };
+    conditional_effects(snap, rid, &commit, idx)
+        .into_iter()
+        .find(|c| c.effect_type == "ERROR_IMPLICIT")
 }
 
 /// ENG-762 stage (f): the conditional effects of each of `roots` that has any, by root, as
@@ -4871,6 +4895,12 @@ pub(crate) fn conditional_by_root<'r>(
         .map(|(r, set)| {
             let mut rows = conditional_effects(snap, r, set, &idx);
             rows.extend(known_error_by_arms_only(snap, r, set, &idx));
+            let also = set.also_code.as_deref().map_or(0, |a| a.flags);
+            if also & crate::engine::l4::cone_derived::MAY_COMMIT != 0
+                && !snap.commit_scopes.may_raise().is_empty()
+            {
+                rows.extend(commit_error_of_arms(snap, r, &idx));
+            }
             (r, rows)
         })
         .collect()
@@ -4982,10 +5012,12 @@ fn conditional_effects(
     }
     // sol r2 #1: a `[CommitBehavior(Error)]` on a route may turn the arm's `Commit()` into an
     // error, as it splits a code row. Kept below only when the walk from `rid` (the arms'
-    // routes included) meets a routine that declares a behavior: one anywhere on them may
-    // apply, so the row may over-claim (it only ever blocks a `no`).
+    // routes included) meets a routine that declares a behavior other than `Ignore`, which raises
+    // no error, or a namesake of one (`CommitScopes::may_raise`): one anywhere on them may apply,
+    // so the row may over-claim (it only ever blocks a `no`).
+    let may_raise = snap.commit_scopes.may_raise();
     let commit_error_row =
-        (set.flags & MAY_COMMIT != 0 && !snap.commit_scopes.is_empty()).then_some(rows.len());
+        (set.flags & MAY_COMMIT != 0 && !may_raise.is_empty()).then_some(rows.len());
     if commit_error_row.is_some() {
         rows.push((
             "ERROR_IMPLICIT",
@@ -5057,9 +5089,7 @@ fn conditional_effects(
         }
     }
     if let Some(i) = commit_error_row
-        && !order
-            .iter()
-            .any(|&(r, _)| snap.commit_scopes.get(r).is_some())
+        && !order.iter().any(|&(r, _)| may_raise.contains(r))
     {
         drop(rows.remove(i));
     }

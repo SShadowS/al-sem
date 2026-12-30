@@ -471,6 +471,10 @@ pub struct CommitScopes {
     /// The row ([`Self::arms`] index) that holds each site of those ids,
     /// with its routine id (internal site id → (stable id, row)).
     site_arm: HashMap<String, (String, usize)>,
+    /// ENG-1323: the routines (stable id) that declare a behavior which is not `Ignore` in every
+    /// build, themselves or by another procedure of the name in the object: a call reaches one of a
+    /// procedure's `#if` copies, and copies that return different types have different ids.
+    may_raise: std::collections::HashSet<String>,
 }
 
 impl CommitScopes {
@@ -483,6 +487,7 @@ impl CommitScopes {
         model: &Model,
         dependency_calls: &[crate::program::model::calls::CallEdge],
     ) -> CommitScopes {
+        use al_syntax::IdentifierFoldExt as _;
         let ws = &model.workspace;
         // Engine limits B2 (per-arm ids): an object or a routine declared in
         // two `#if` arms is one row per arm under one id. Each build runs one
@@ -537,6 +542,15 @@ impl CommitScopes {
         if by_routine.is_empty() {
             return CommitScopes::default();
         }
+        let name = |r: &ModelRoutine| (r.object_id.clone(), r.name.fold_identifier());
+        let raising: std::collections::HashSet<_> = (ws.routines.iter())
+            .filter(|r| (by_routine.get(&r.stable_routine_id)).is_some_and(|d| d.states != I))
+            .map(name)
+            .collect();
+        let may_raise = (ws.routines.iter())
+            .filter(|r| raising.contains(&name(r)))
+            .map(|r| r.stable_routine_id.clone())
+            .collect();
         // The rows of a declaring id declared more than once, when they
         // disagree: each its own node in the graph.
         let mut arms: HashMap<String, Vec<u8>> = HashMap::new();
@@ -564,7 +578,14 @@ impl CommitScopes {
             runs: object_runs(model, dependency_calls),
             arms,
             site_arm,
+            may_raise,
         }
+    }
+
+    /// ENG-1323: the routines a commit under which may be an error, for all that is known.
+    #[must_use]
+    pub fn may_raise(&self) -> &std::collections::HashSet<String> {
+        &self.may_raise
     }
 
     /// The row of routine `routine` that holds `site`, when the routine is

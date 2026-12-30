@@ -160,7 +160,10 @@ use crate::program::model::workspace::{Model, ModelRoutine};
 /// another method hid is read too, and a routine may gain the key `HTTP|`.
 /// 49 (ENG-1315): a check on a `RecordRef`'s table compares numbers, so an effect behind one that was
 /// taken for dead may stay.
-pub const SUMMARY_SCHEMA: u32 = 49;
+/// 50 (ENG-1323): the error that a configured workflow's `Commit()` is under `CommitBehavior::Error`
+/// stands beside a commit of the code, and `Ignore` alone is none, so a routine may gain or lose the
+/// key `ERROR_IMPLICIT||configured`.
+pub const SUMMARY_SCHEMA: u32 = 50;
 
 /// One own site of a key.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -1393,6 +1393,245 @@ fn a_commit_under_commit_behavior_error_only_in_an_arm_blocks_no_on_throws_error
     let (by_code, by_dispatch) = ask("Empty.ErrCommit();", "DoNothing();", ERROR);
     assert_ne!(by_code, "no", "by code");
     assert!(!by_dispatch, "by code");
+    // ENG-1323: an ordinary commit in the code says nothing of the arm's error.
+    assert_eq!(
+        ask("Commit();", "Empty.ErrCommit();", ERROR),
+        ("unknown".to_string(), true),
+        "the code commits too"
+    );
+    for (arm, attribute) in [("Empty.ErrCommit();", ""), ("DoNothing();", ERROR)] {
+        assert_eq!(
+            ask("Commit();", arm, attribute),
+            ("no".to_string(), false),
+            "the code commits too: {arm} {attribute}"
+        );
+    }
+}
+
+/// ENG-1323: a call reaches one of a procedure's `#if` copies. Copies that return different types
+/// have different ids, so the other copy's `CommitBehavior::Error` counts by the name.
+#[test]
+fn a_commit_behavior_of_another_builds_copy_may_be_an_error() {
+    const ERROR: &str = "    [CommitBehavior(CommitBehavior::Error)]\n";
+    const IGNORE: &str = "    [CommitBehavior(CommitBehavior::Ignore)]\n";
+    for (one, other, want) in [
+        (ERROR, "", "unknown"),
+        (ERROR, IGNORE, "unknown"),
+        (
+            "    [CommitBehavior(CommitBehavior::\"Error\")]\n",
+            "",
+            "unknown",
+        ),
+        (
+            "    [CommitBehavior(commitbehavior::ERROR)]\n",
+            "",
+            "unknown",
+        ),
+        (
+            "    [CommitBehavior(\"CommitBehavior\"::Error)]\n",
+            "",
+            "unknown",
+        ),
+        ("", IGNORE, "no"),
+        ("", "", "no"),
+    ] {
+        let copies = format!(
+            "#if NIGHT\n{one}    procedure Twice(): Boolean\n    begin\n        Commit();\n    end;\n#else\n{other}    procedure Twice()\n    begin\n        Commit();\n    end;\n#endif\n\n    [IntegrationEvent(false, false)]\n    procedure OnKind()"
+        );
+        for code in ["", "Commit();"] {
+            let t = code_and_arm_with(
+                code,
+                "Empty.Twice();",
+                &[(
+                    DEP,
+                    "    [IntegrationEvent(false, false)]\n    procedure OnKind()",
+                    &copies,
+                )],
+            );
+            let v = prove(
+                &t.path().join("ws"),
+                "CF Approver.Approve",
+                "throws-error",
+                None,
+            );
+            let kinds = blocker_kinds(&v);
+            assert_eq!(answer(&v), want, "{one}/{other}/{code}: {kinds:?}");
+        }
+    }
+}
+
+/// ENG-1323: `CommitBehavior::Ignore` raises no error, so an arm's commit that is ignored in every
+/// build is no way to one. Any other declaration on the way keeps `unknown`, whichever is the
+/// outer one; so does an error that is none of the commit's. An `Error` elsewhere counts nowhere.
+#[test]
+fn an_ignored_commit_in_an_arm_is_no_error() {
+    const IGNORE: &str = "    [CommitBehavior(CommitBehavior::Ignore)]\n";
+    const ERROR: &str = "    [CommitBehavior(CommitBehavior::Error)]\n";
+    let build = |then: &str, other: &str| format!("#if NIGHT\n{then}#else\n{other}#endif\n");
+    let elsewhere = format!(
+        "codeunit 52805 \"CF Direct\"\n{{\n{ERROR}    procedure Elsewhere()\n    begin\n        Commit();\n    end;\n\n"
+    );
+    let run = "Empty.Outer();";
+    let mut wrong = Vec::new();
+    for (name, outer, inner, arm, want) in [
+        ("ignored", "", IGNORE, run, "no"),
+        ("ignored twice", IGNORE, IGNORE, run, "no"),
+        ("error outside", ERROR, IGNORE, run, "unknown"),
+        ("error inside", IGNORE, ERROR, run, "unknown"),
+        ("one build ignores", "", &build(IGNORE, ""), run, "unknown"),
+        (
+            "a value per build",
+            "",
+            &build(ERROR, IGNORE),
+            run,
+            "unknown",
+        ),
+        (
+            "another error behind it",
+            "",
+            IGNORE,
+            "Empty.Shut();",
+            "unknown",
+        ),
+        (
+            "a write, no run",
+            "",
+            IGNORE,
+            "if ArmLog.Insert() then; Empty.Outer();",
+            "no",
+        ),
+        (
+            "a checked run",
+            "",
+            IGNORE,
+            "if ArmLog.Insert() then; Empty.Outer(); if Codeunit.Run(Codeunit::\"WF Empty\") then;",
+            "unknown",
+        ),
+    ] {
+        let procedures = format!(
+            "{outer}    procedure Outer()\n    begin\n        Inner();\n    end;\n\n{inner}    procedure Inner()\n    begin\n        Commit();\n    end;\n\n{IGNORE}    procedure Shut()\n    begin\n        Commit();\n        Error('Shut');\n    end;\n\n    [IntegrationEvent(false, false)]\n    procedure OnKind()"
+        );
+        for code in ["", "Commit();"] {
+            let t = code_and_arm_with(
+                code,
+                arm,
+                &[
+                    (
+                        DEP,
+                        "    [IntegrationEvent(false, false)]\n    procedure OnKind()",
+                        &procedures,
+                    ),
+                    (
+                        "ws/src/Callers.al",
+                        "codeunit 52805 \"CF Direct\"\n{\n",
+                        &elsewhere,
+                    ),
+                ],
+            );
+            let v = prove(
+                &t.path().join("ws"),
+                "CF Approver.Approve",
+                "throws-error",
+                None,
+            );
+            if answer(&v) != want {
+                wrong.push(format!(
+                    "{name}, code {code:?}: {} {:?}",
+                    answer(&v),
+                    blocker_kinds(&v)
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// ENG-1323: an arm's ignored commit is no error, but a procedure without a body in the same arm
+/// (its app has symbols only) may raise one.
+#[test]
+fn a_procedure_without_a_body_beside_an_ignored_commit_may_raise() {
+    use crate::engine::l5::test_support::write_fixture_symbol_only_dep;
+    use crate::program::model::calls::CallTarget;
+    for (call, want) in [("", "no"), ("Lib.Write();", "unknown")] {
+        let subscriber = format!(
+            "codeunit 52805 \"CF Direct\"\n{{\n    [EventSubscriber(ObjectType::Codeunit, Codeunit::\"WF Empty\", 'OnKind', '', false, false)]\n    local procedure HandleKind()\n    var\n        Lib: Codeunit \"Dep Rec Lib\";\n    begin\n        {call}\n    end;\n\n    [CommitBehavior(CommitBehavior::Error)]\n    procedure Elsewhere()\n    begin\n        Commit();\n    end;\n\n"
+        );
+        let t = code_and_arm_with(
+            "",
+            "Empty.Ignored();",
+            &[
+                (
+                    DEP,
+                    "    [IntegrationEvent(false, false)]\n    procedure OnKind()",
+                    "    [CommitBehavior(CommitBehavior::Ignore)]\n    procedure Ignored()\n    begin\n        Commit();\n        OnKind();\n    end;\n\n    [IntegrationEvent(false, false)]\n    procedure OnKind()",
+                ),
+                (
+                    "ws/src/Callers.al",
+                    "codeunit 52805 \"CF Direct\"\n{\n",
+                    &subscriber,
+                ),
+                (
+                    "ws/app.json",
+                    "\"dependencies\": [",
+                    "\"dependencies\": [{\"id\": \"bbbb1604-0000-0000-0000-000000000160\", \"name\": \"XRec\", \"publisher\": \"probe\", \"version\": \"1.0.0.0\"},",
+                ),
+            ],
+        );
+        let ws = t.path().join("ws");
+        let other = tempfile::tempdir().unwrap();
+        write_fixture_symbol_only_dep(other.path());
+        let package = ".alpackages/probe_XRec_1.0.0.0.app";
+        std::fs::create_dir_all(ws.join(".alpackages")).unwrap();
+        std::fs::copy(other.path().join(package), ws.join(package)).unwrap();
+        let v = prove(&ws, "CF Approver.Approve", "throws-error", None);
+        let kinds = blocker_kinds(&v);
+        assert_eq!(answer(&v), want, "{call}: {kinds:?}");
+        // The called procedure is known, only its body is not: else this would test a lost call.
+        let base = super::build_cross_app_base(&WorkspaceInputs::read(&ws, &Default::default()))
+            .unwrap_or_else(|_| panic!("cross-app base"));
+        let model = &base.resolved;
+        let write = (model.workspace.routines.iter()).find(|r| r.name == "Write");
+        let write = write.expect("Write is a row of the model");
+        assert!(!write.body_available);
+        let to = CallTarget::One(write.id.clone());
+        let calls = model.calls.kept_edges();
+        let calls = calls.iter().filter(|e| e.target == to).count();
+        assert_eq!(calls, usize::from(!call.is_empty()), "{call}");
+    }
+}
+
+/// ENG-1323: the arm's commit that `[CommitBehavior(CommitBehavior::Error)]` turns into an error
+/// is one conditional row, whether the code does not commit, commits, or commits where it is
+/// ignored. `fingerprint` too. The arm's other error has its own row where code has none.
+#[test]
+fn the_error_of_an_arms_commit_is_one_row_whatever_the_code_commits() {
+    const PROCEDURES: &str = "    [CommitBehavior(CommitBehavior::Error)]\n    procedure ErrCommit()\n    begin\n        Commit();\n    end;\n\n    [CommitBehavior(CommitBehavior::Ignore)]\n    procedure Ignored()\n    begin\n        Commit();\n    end;\n\n    [IntegrationEvent(false, false)]\n    procedure OnKind()";
+    for (arm, want) in [
+        ("Empty.ErrCommit();", 1),
+        ("Empty.ErrCommit(); ArmLog.Get(1);", 2),
+    ] {
+        for code in ["", "Commit();", "Empty.Ignored();"] {
+            let t = code_and_arm_with(
+                code,
+                arm,
+                &[(
+                    DEP,
+                    "    [IntegrationEvent(false, false)]\n    procedure OnKind()",
+                    PROCEDURES,
+                )],
+            );
+            let (base, entries) = digest(&t.path().join("ws"), &["Approve"]);
+            let e = entry(&base, &entries, "Approve");
+            assert_eq!(cond(e, "ERROR_IMPLICIT").len(), want, "{code} / {arm}");
+            let rid = e.routine_id.as_str();
+            let by_fingerprint = super::configured_tree_tests::of_tree(&base, |tree| {
+                let rows = crate::engine::l5::digest::conditional_by_root(tree, [rid].into_iter());
+                let rows = rows.get(rid).into_iter().flatten();
+                rows.filter(|c| c.effect_type == "ERROR_IMPLICIT").count()
+            });
+            assert_eq!(by_fingerprint, want, "fingerprint: {code} / {arm}");
+        }
+    }
 }
 
 /// The unedited fixture with `code` run by the dispatcher before its `case`, and `arm` in its
