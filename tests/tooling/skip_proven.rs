@@ -3455,7 +3455,7 @@ echo "cdo-speed: PASS"
     assert_eq!(proof, want, "{}", r.text);
 
     // ⟨TLS-516⟩ The caller's own smaller number of jobs counts, a larger or unclear one does
-    // not, and the summary says each build's (cdo-speed takes the entry's for its own).
+    // not, and the summary says each build's.
     for (mine, used) in [("1", 1), ("9", 2), ("default", 2)] {
         let (r, order, _) = gate("aarch64", &[], &[("CARGO_BUILD_JOBS", mine)]);
         let r = r.ok();
@@ -3465,7 +3465,7 @@ echo "cdo-speed: PASS"
             r.text
         );
         let said = format!(
-            "build jobs: the test build {used} (1 for large test programs other than the lib's), the speed build 2\n"
+            "build jobs: the test build {used} (1 for large test programs other than the lib's), the speed build {used}\n"
         );
         assert!(r.text.contains(&said), "{mine}: {}", r.text);
     }

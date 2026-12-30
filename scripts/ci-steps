@@ -687,8 +687,8 @@ laptop_judged() { # <want> <where, for the verdict> [<headers, one a line>]
 
 # The whole suite, ONCE, with the CDO workspace switched off. The CDO-gated tests
 # skip when `CDO_WS` is unset; with it set they run against the real workspace
-# in DEBUG mode, which cost ~6 minutes per run (`abi_ingestion_integrity_cdo_gate`
-# alone took 243 s) and doubled again in `check-goldens`. `scripts/cdo-gate` is the
+# in DEBUG mode, which cost minutes per run (most of it in one test,
+# `abi_ingestion_integrity_cdo_gate`) and doubled again in `check-goldens`. `scripts/cdo-gate` is the
 # one runner for them (optimized build, `ENFORCE_CDO_WS=1`), so unsetting here
 # loses no coverage. Every rewrite switch (`REGEN_*`, `REMINT_*`) is cleared at
 # this script's entry (TLS-199, clear_rewrite_switches): a regen run passes
