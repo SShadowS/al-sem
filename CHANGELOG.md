@@ -277,9 +277,15 @@ line says so where it was not asked, or where it answered right.
 
 **A wrong `no` that 3.1.0 gives too:**
 
-- On a page with `SourceTableTemporary = true`, a procedure has its `var` section and its `begin` in the arms of an
-  `#if`, and declares its own stored `Rec` there. `prove` takes `Rec.Insert()` in it for a write to the page's temporary
-  record and says `no` (ENG-848).
+- A procedure has its `var` section and its `begin` in the arms of an `#if`, and declares a record there with the name
+  of a global, or of the page's `Rec`, on another table. al-sem doesn't read that declaration, so `prove` says `no` for
+  the table that is written. For the other one it can say a wrong `yes` (ENG-1295).
+- A table's or a page's procedure declares `Rec` or `xRec` inside an `#if`, so in some builds only, as a temporary
+  record or one of another table. In the other builds the name means the object's own record, but `prove` takes it for
+  the declared one everywhere and says `no` for the object's table (ENG-1307).
+- In a table or on a page a variable, parameter or return value `xRec` is no record but a `RecordRef`. `prove` takes it
+  for the object's own record before the change, so it can say `no` for the table that `xRec.Insert()` writes
+  (ENG-1307).
 - A table field with `Access = Protected` or `Local` has the name of a record method, such as `Insert`, and code that
   can't see the field writes `if C.Insert then;` without parentheses. That inserts, but `prove` takes it for the field
   and says `no` (ENG-1278).
@@ -363,6 +369,23 @@ line says so where it was not asked, or where it answered right.
   branch that some build has. Before, al-sem took them from the first, so `prove` could say `yes` for a name or a
   base that no build has. This holds for a header that stands in `#if` as a whole, too.
 - `PACK_SCHEMA` goes from 42 to 45 (44 is this change, 45 ENG-1243), the IR cache's format to 19 and `impact`'s base cache to 14.
+
+### Fixed (ENG-848: a `Rec` that a procedure may declare itself)
+
+- When a procedure or trigger has its `var` section and its `begin` in the arms of an `#if`, an `#if` inside another one
+  in its `var` section, or a parameter or return value in only one arm, al-sem doesn't read every declaration, so `Rec`
+  may be a stored record of its own. `prove` took `Rec` for the temporary record all the same and said `no` for
+  `Rec.Insert()`; now it is `unknown`. This holds in a page with `SourceTableTemporary = true`, in a table's code that
+  runs on a temporary record, and in a report or XMLport for a data item or table element with `UseTemporary = true`, by
+  its own name. 3.1.0 said `no` too.
+- The same for a `Rec` that the trigger of such a data item declares itself. Here 3.1.0 said a right `yes` where this
+  version said `no` until now.
+- It is `unknown` now, too, whether such a `Rec.Insert()` on a page runs a subscriber that starts with
+  `if Rec.IsTemporary() then exit;`. `prove` left the subscriber out and said `no` for what it writes. So did 3.1.0.
+- In such code of a table, a temporary page or a temporary data item a right `no` for `Insert()` without `Rec.`, or for
+  the page's own save, becomes `unknown` too. So does a right `no` where the hidden `Rec` is itself a temporary record,
+  and a right `yes` in such code of a table that runs on a stored record.
+- `impact`'s base cache is rebuilt once.
 
 ### Fixed (ENG-1155, ENG-1156, ENG-1227: code that leaves at once for a temporary record)
 

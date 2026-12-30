@@ -3031,6 +3031,10 @@ fn project_ir(
             // take precedence over any same-named promoted global.
             // ENG-246: the implicit row is the one `ir_record_variables` seeded (`is_implicit`), named `Rec` or, where
             // a param, local or global `Rec` shadows it, a reserved name (`ir_walk::implicit_rec_name`).
+            // ENG-848: in a page's routine, a declaration the lowerer did not read may be another `Rec`, temporary or
+            // not. `resolve_routine_record_types` takes the mark back where the page isn't temporary.
+            let rec_may_be_hidden = (object_type == "Page" || object_type == "PageExtension")
+                && !crate::program::body::ir_walk::lists_own_declarations(&ir_file.ir, ir_routine);
             let mut record_variables: Vec<std::sync::Arc<ModelRecordVariable>> = features
                 .record_variables
                 .iter()
@@ -3044,7 +3048,11 @@ fn project_ir(
                     table_id: None,
                     is_parameter: rv.is_parameter,
                     parameter_index: rv.parameter_index,
-                    temp_state: rv.temp_state.clone(),
+                    temp_state: if rv.is_implicit && rec_may_be_hidden {
+                        UNKNOWN_TEMP.clone()
+                    } else {
+                        rv.temp_state.clone()
+                    },
                     scope: rv.scope.as_deref().map(VarScope::from),
                     is_receiver: rv.is_receiver,
                     is_implicit_rec: rv.is_implicit,
