@@ -1751,9 +1751,9 @@ fn before_after_compares_without_seconds_off_x86_64() {
 }
 
 /// ⟨TLS-323⟩ On a machine off x86-64 with an entry in master's scripts/timed-hosts, every
-/// build uses the entry's number of jobs (⟨TLS-516⟩ cdo-before-after's also a smaller one of the
-/// caller's), and cdo-speed starts none beside another run's hold (exit 69); cdo-before-after
-/// still times nothing. On x86-64 neither is so.
+/// build uses the entry's number of jobs (⟨TLS-516⟩ or a smaller one of the caller's), and
+/// cdo-speed starts none beside another run's hold (exit 69); cdo-before-after still times
+/// nothing. On x86-64 neither is so.
 #[test]
 fn laptop_builds_use_the_entrys_jobs_and_never_start_beside_a_hold() {
     let t = Ba::new();
@@ -1782,8 +1782,8 @@ fn laptop_builds_use_the_entrys_jobs_and_never_start_beside_a_hold() {
         ("KRAKEN_TARGET", "host:test"),
     ];
     // `cdo-speed --warm <c3>` with cdo-before-after's environment.
-    let warm = |machine: &str| {
-        let like = t.cmd(machine, "repo", &[], &env);
+    let warm_with = |machine: &str, more: &[(&str, &str)]| {
+        let like = t.cmd(machine, "repo", &[], &[&env[..], more].concat());
         let mut cmd = crate::clean_env::command("python3");
         for (k, v) in like.get_envs() {
             match v {
@@ -1801,6 +1801,7 @@ fn laptop_builds_use_the_entrys_jobs_and_never_start_beside_a_hold() {
             + &String::from_utf8_lossy(&out.stderr);
         (out.status.code(), text)
     };
+    let warm = |machine: &str| warm_with(machine, &[]);
 
     let hold = Hold::new(&t, "");
     let (code, text) = warm("aarch64");
@@ -1815,6 +1816,18 @@ fn laptop_builds_use_the_entrys_jobs_and_never_start_beside_a_hold() {
     });
     assert_eq!(code, Some(0), "{text}");
     assert_eq!(jobs(), ["build 2"], "{text}");
+    // ⟨TLS-516⟩ The caller's own smaller number counts; a larger or unclear one does not.
+    for (mine, want) in [
+        ("1", "build 1"),
+        ("9", "build 2"),
+        ("0", "build 2"),
+        ("default", "build 2"),
+    ] {
+        t.forget_cached();
+        let (code, text) = warm_with("aarch64", &[("CARGO_BUILD_JOBS", mine)]);
+        assert_eq!(code, Some(0), "{mine}: {text}");
+        assert_eq!(jobs(), [want], "{mine}: {text}");
+    }
 
     let out = t.out("out");
     let args = ["--out", &out, &t.c1, &t.c2];
