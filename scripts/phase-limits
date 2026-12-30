@@ -1,0 +1,23 @@
+# cdo-slot-guard: none
+# ⟨TLS-524⟩ How long a gate phase may take on a machine before cdo-gate's summary and land's
+# PASS line say `SLOW`. A warning only: a busy machine can cause it too.
+# THE LIMITS ARE FIXED, never worked out from the last runs: a slowdown would become the new
+# normal after a few of them. Raising one needs its reason in the commit text.
+# Set on 2026-12-30, each to about 1.5 times the median of earlier runs; a phase of a few
+# seconds gets some seconds more. `build` has no earlier runs in its present order: a build
+# with nothing kept took 677 s, a landing's is reckoned at about 550 s. After three landings,
+# set it to 1.25 times their median, and not below a build from nothing if they start so.
+# A line is `<machine> <phase> <seconds>`: the machine is its KRAKEN_TARGET, the phase a
+# `<phase>.status` of cdo-gate's log folder, or `land-<step>` for a step of scripts/land.
+# `land-gh-ci` counts from the dispatch, GitHub's own queue included. land's total is left out
+# on purpose: it includes the wait for another lane's CDO slot.
+host:snapdragon speed_build 310
+host:snapdragon build 750
+host:snapdragon speed 510
+host:snapdragon output_cdo 335
+host:snapdragon output_cdo_impact 350
+host:snapdragon program_resolve_harness 60
+host:snapdragon lsp 20
+host:snapdragon l4_summary_differential 40
+host:snapdragon lib_cdo 455
+host:snapdragon land-gh-ci 1850

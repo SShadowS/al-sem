@@ -2045,6 +2045,16 @@ All of these are in 3.1.0 too.
   1, no `roots` list), `alsem policy check` now stops with exit code 1 and names the reason. Such a file used to be
   ignored without a word. Without a file, and with `--no-policy`, nothing changes.
 
+### Fixed (TLS-524: a slow test build, and a slowdown nobody was told about)
+
+- In a small container (under 24 GB) `cdo-gate` builds the library's own test program last and alone, with the usual
+  number of jobs. Since TLS-516 it had one job, and one job also means that the compiler generates its code on one
+  thread: that program took 645 s to build, and takes 262 s now. There are still never two large compilers at once.
+- `cdo-gate`'s summary says `SLOW <phase>: <s> s, limit <s> s` when a phase takes longer than its fixed limit for this
+  machine in the new `scripts/phase-limits`, and `land` repeats it in its last PASS line. It is a warning, not a failure:
+  a busy machine can cause it too. The speed check's waits for a free machine don't count, and a phase that failed, was
+  skipped or that the host slept through isn't judged. `land` judges its GitHub run the same way.
+
 ### Changed (TLS-512: the GitHub workflows build with one named grammar commit)
 
 The file `tree-sitter-al.commit` names the tree-sitter-al commit, and every workflow that builds takes it from there, no
