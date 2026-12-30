@@ -4419,8 +4419,9 @@ enum 50232 "AA Shade" { value(0; Amber) { } value(1; Teal) { } }
 /// `ambiguousResolved`, each with one reading only:
 /// - an empty text literal where the rival takes an `Integer`: the C6 gate
 ///   guards a Text/Code choice, and an Integer cannot take `''`. The
-///   parameters both overloads share get option values and another `''`,
-///   which must not blur the choice;
+///   parameters both overloads share get option values (one option has a blank
+///   member), a RecordRef and another `''`, which must not blur the choice;
+///   nor must the chosen parameter's name, which is that of the type `Variant`;
 /// - a table's own field named bare, as an argument to another table's
 ///   procedure, over `Enum` / `var Record` (Base Application's Gen. Journal
 ///   Line passes its `"Document Type"` so);
@@ -4461,15 +4462,15 @@ table 50210 "LE Flower Bed"
     {
         field(1; "Bed No."; Integer) { }
         field(2; Season; Option) { OptionMembers = Autumn,Spring; }
-        field(3; "Open Side"; Option) { OptionMembers = East,West; }
+        field(3; "Open Side"; Option) { OptionMembers = " ",West; }
     }
     keys { key(PK; "Bed No.") { } }
 
     procedure MakeRoom(var Neighbour: Record "LE Flower Bed"; InSun: Boolean) begin end;
     procedure MakeRoom(Tint: Enum "LE Petal Tint"; InSun: Boolean) begin end;
 
-    procedure Sow(Depth: Decimal; When: Integer; Row: Code[10]; Spacing: Integer; Side: Integer; Hint: Text) begin end;
-    procedure Sow(Depth: Decimal; When: Integer; Row: Code[10]; Soil: Code[20]; Side: Integer; Hint: Text) begin end;
+    procedure Sow(Depth: Decimal; When: Integer; Row: Code[10]; Spacing: Integer; Side: Integer; Seeds: RecordRef; Hint: Text) begin end;
+    procedure Sow(Depth: Decimal; When: Integer; Row: Code[10]; Variant: Code[20]; Side: Integer; Seeds: RecordRef; Hint: Text) begin end;
 }
 
 table 50212 "LE Doc"
@@ -4494,8 +4495,9 @@ codeunit 50211 "LE Caller"
     procedure TextLiteral()
     var
         Bed: Record "LE Flower Bed";
+        SeedRef: RecordRef;
     begin
-        Bed.Sow(2.5, Bed.Season::Spring, '', '', Bed."Open Side"::West, 'water well');
+        Bed.Sow(2.5, Bed.Season::Spring, '', '', Bed."Open Side"::West, SeedRef, 'water well');
     end;
 
     procedure RefNumber()
@@ -4518,7 +4520,7 @@ codeunit 50211 "LE Caller"
     )
     .expect("write probe");
     let report = resolve_full_program(tmp.path()).expect("resolve");
-    assert_binds_param(&report, tmp.path(), "textliteral", "soil: code[20]");
+    assert_binds_param(&report, tmp.path(), "textliteral", "variant: code[20]");
     assert_binds_param(&report, tmp.path(), "ownfieldothertable", "tint: enum");
     assert_binds_param(&report, tmp.path(), "refnumber", "storey: integer");
     assert_binds_param(&report, tmp.path(), "callrefnumber", "storey: integer");
@@ -10248,12 +10250,14 @@ fn adapter_loses_nothing_cross_app_on_the_fixtures() {
 
 /// #160 T2 (§5.2, 10A-3): the cross-app loss gate on the pinned workspace. No
 /// call may get lost between the resolver's edges and the model's calls, in
-/// dependency code too. Two shapes were once lost here, both in XmlPorts: a
+/// dependency code too. Three shapes were once lost here. Two are XmlPorts': a
 /// table element named as a receiver (Base Application's
 /// `ICOutboxImpExp.XmlPort.al`, `ICOutboxTrans.Insert()`), which is a record
 /// operation, and an XmlPort run that reaches several triggers, which is a
-/// multicast. Empty since 2026-10-28; any loss now fails. Skips without
-/// `CDO_WS`; fails under `ENFORCE_CDO_WS=1`.
+/// multicast. The third is a call in the first arm of an `#if` (Base
+/// Application's `PageManagement.GetPurchaseHeaderPageID`). Empty since
+/// 2026-10-28; any loss now fails. Skips without `CDO_WS`; fails under
+/// `ENFORCE_CDO_WS=1`.
 #[test]
 fn adapter_cross_app_losses_on_cdo() {
     let Some(ws) = cdo_ws_or_enforce() else {

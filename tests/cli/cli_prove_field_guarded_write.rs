@@ -202,6 +202,25 @@ codeunit 50403 "FG Mgt"
             TopUpOil(Machine);
     end;
 
+    // An exit on the RecordRef's own number stands before the field guard.
+    procedure ScrapMachine(var Machine: RecordRef)
+    begin
+        if Machine.Number = 0 then
+            exit;
+        if not Machine.FieldExist(50) then
+            exit;
+        Machine.Delete();
+    end;
+
+    // The RecordRef gets its table from a Variant.
+    procedure ScrapAnything(Scrap: Variant)
+    var
+        Machine: RecordRef;
+    begin
+        Machine.GetTable(Scrap);
+        ScrapMachine(Machine);
+    end;
+
     procedure Unguarded(var R: RecordRef)
     begin
         R.Modify();
@@ -791,6 +810,11 @@ fn a_field_guarded_recordref_write_writes_only_tables_with_the_field() {
     assert_eq!(answer("TopUpOil", "50402"), "no");
     // Through the caller that hands it the RecordRef.
     assert_eq!(answer("ServiceFirstMachine", "FG Log"), "no");
+    // The same guard behind an exit on the RecordRef's number, and from a
+    // caller whose RecordRef gets its table from a Variant.
+    assert_eq!(answer("ScrapMachine", "FG Doc"), "yes");
+    assert_eq!(answer("ScrapMachine", "FG Log"), "no");
+    assert_eq!(answer("ScrapAnything", "FG Log"), "no");
     // Controls: no guard, or a guard the RecordRef is rebound past.
     assert_eq!(answer("Unguarded", "FG Log"), "unknown");
     assert_eq!(answer("Rebound", "FG Log"), "unknown");

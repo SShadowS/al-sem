@@ -51,8 +51,10 @@ codeunit 50902 "CRP Callers"
 
     // Top-level, before the call: the check runs first.
     procedure TopLevel(Pool: Record "CRP Pool")
+    var
+        Safe: Boolean;
     begin
-        Lifeguard.WaterIsSafe(Pool);
+        Safe := Lifeguard.WaterIsSafe(Pool);
         Lifeguard.AdmitSwimmer(Pool);
     end;
 
@@ -62,6 +64,17 @@ codeunit 50902 "CRP Callers"
     begin
         if Pool.Heated then begin
             Lifeguard.WaterIsSafe(Pool);
+            Lifeguard.AdmitSwimmer(Pool);
+        end;
+    end;
+
+    // The same, with the check inside an assignment.
+    procedure AssignedInBranch(Pool: Record "CRP Pool")
+    var
+        Safe: Boolean;
+    begin
+        if Pool.Heated then begin
+            Safe := Lifeguard.WaterIsSafe(Pool);
             Lifeguard.AdmitSwimmer(Pool);
         end;
     end;
@@ -84,9 +97,11 @@ codeunit 50902 "CRP Callers"
 
     // In the other branch: it stands above the call, but does not run before it.
     procedure OtherBranch(Pool: Record "CRP Pool")
+    var
+        Safe: Boolean;
     begin
         if Pool.Heated then
-            Lifeguard.WaterIsSafe(Pool)
+            Safe := Lifeguard.WaterIsSafe(Pool)
         else
             Lifeguard.AdmitSwimmer(Pool);
     end;

@@ -479,8 +479,10 @@ mod tests {
     /// listing gives the hops back exactly.
     #[test]
     fn a_shared_run_prints_once_and_expands_back() {
-        let tail = "Table \"Plant Bed\"::CheckFrost → Codeunit \"Greenhouse Night\"::CloseRoof → \
-                    Page \"Heater Panel\"::PickHeater → Page \"Heater Panel\"::RaiseHeat";
+        // The second hop is an object without a member, after a hop in another object.
+        let tail = "Table \"Plant Bed\"::CheckFrost → Codeunit \"Greenhouse Night\" → \
+                    Codeunit \"Greenhouse Night\"::OnRun → Page \"Heater Panel\"::PickHeater → \
+                    Page \"Heater Panel\"::RaiseHeat";
         let lines = vec![
             "  witnesses:".to_string(),
             "    [via-hub] codeunit OnRun: A".to_string(),
@@ -494,7 +496,7 @@ mod tests {
         let before = lines.join("\n");
         let out = segment(lines);
         let text = out.join("\n");
-        assert!(text.contains("[segment S1: 4 hops] → LogReading"), "{text}");
+        assert!(text.contains("[segment S1: 5 hops] → LogReading"), "{text}");
         assert!(text.contains("B::Start → [S1] → LogReading"), "{text}");
         assert!(
             text.contains(&format!("  {LISTING}\n    S1: {tail}")),

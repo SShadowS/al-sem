@@ -40,7 +40,7 @@ the deleted re-derivation.** A capstone that leads with a speed number is wrong.
 
 - **Byte-identical output at every task boundary.** Gate: `scripts/check-goldens` (zero
   files under `tests/` moved) PLUS both corpora `--deterministic`:
-  DO the hash recorded before the first task,
+  DO the same hash as a run of the commit before the first task,
   8020 `36151bf67e17620724abb6b2cdbad55bcf8f97ffe3c3237782a0cf4c25ecc5fb`.
 - **Task 0 is a HARD precondition, not a warm-up.** See below.
 - Build with `export TREE_SITTER_AL_PATH=U:/Git/al-call-hierarchy/tree-sitter-al` — a

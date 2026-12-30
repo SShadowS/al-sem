@@ -475,15 +475,17 @@ fn inherited_rules_follow_order_conditionality_and_literals() {
 /// `tests/fixtures/caller-rule-paths/App`: `AdmitSwimmer`'s callers call
 /// `WaterIsSafe`, whose `RequireWaterTest` (two calls deep) errors when the
 /// water was not tested. The check counts top-level before the call, in the
-/// call's own branch before it, in the condition of the branch around it, and
-/// in the condition of a nested branch around it; not in the other branch,
-/// nor after the call. The human line names both sides.
+/// call's own branch before it (as a statement of its own or inside an
+/// assignment), in the condition of the branch around it, and in the
+/// condition of a nested branch around it; not in the other branch, nor
+/// after the call. The human line names both sides.
 ///
-/// DISCRIMINATION (2026-12-29): taking top-level steps only again
-/// (`on_every_path` returning `s.top_level`) drops `SameBranch` and
-/// `NestedCondition` from `appliedBy` (a call in an outermost `if`
-/// condition is already top-level, so `InCondition` stays): fails at
-/// "every path"; restored, passes.
+/// DISCRIMINATION (2026-12-30): taking top-level steps only again
+/// (`on_every_path` returning `s.top_level`) drops `SameBranch`,
+/// `AssignedInBranch` and `NestedCondition` from `appliedBy` (a call in an
+/// outermost `if` condition is already top-level, so `InCondition` stays);
+/// `evaluates` not looking into `condition_leaves` drops only
+/// `AssignedInBranch`. Each fails at "every path"; restored, passes.
 #[test]
 fn caller_rules_count_a_check_on_every_path_to_the_call() {
     let ws = repo_root().join("tests/fixtures/caller-rule-paths/App");
@@ -510,6 +512,7 @@ fn caller_rules_count_a_check_on_every_path_to_the_call() {
         serde_json::json!([
             "Codeunit \"CRP Callers\"::TopLevel",
             "Codeunit \"CRP Callers\"::SameBranch",
+            "Codeunit \"CRP Callers\"::AssignedInBranch",
             "Codeunit \"CRP Callers\"::InCondition",
             "Codeunit \"CRP Callers\"::NestedCondition"
         ]),
@@ -529,7 +532,7 @@ fn caller_rules_count_a_check_on_every_path_to_the_call() {
     );
     let human = run("human");
     assert!(
-        human.contains("caller rule (checked by 4 callers: "),
+        human.contains("caller rule (checked by 5 callers: "),
         "{human}"
     );
     assert!(

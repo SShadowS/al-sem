@@ -65,13 +65,14 @@ fn d39_rows() -> Vec<String> {
     rows
 }
 
-/// Seven shapes are skipped: `GuardOnCleanValue` (the guard leaves only when the
+/// Nine shapes are skipped: `GuardOnCleanValue` (the guard leaves only when the
 /// callee left the record clean), `PlainHelper`, `ReceiverCall` (a call on the
 /// record to a table procedure), `NestedHelper` (a helper persisting through its
 /// own helper), `ThreeLevels` (three helper levels), `PreservingHelper` (a helper
-/// between that provably leaves the record be) and `GuardWithCleanHelper` (a
-/// guard whose callee's helper provably makes no dirt). Each of the other 29
-/// reports; the fixture says why. Without the `helperPersists` skip all 36 report.
+/// between that provably leaves the record be), `GuardWithCleanHelper` (a
+/// guard whose callee's helper provably makes no dirt), and `InsertingHelper`
+/// and `InsertInCondition` (the save is an `Insert`). Each of the other 31
+/// reports; the fixture says why. Without the `helperPersists` skip all 40 report.
 #[test]
 fn d39_counts_a_helper_that_persists_on_every_path() {
     let mut expected = vec![
@@ -85,6 +86,7 @@ fn d39_counts_a_helper_that_persists_on_every_path() {
         "GuardOnDirtyValue\tL143",
         "ExitWithCall\tL153",
         "LoopGuard\tL163",
+        "RepeatGuard\tL613",
         "GuardNeverClean\tL181",
         "ReceiverInClean\tL218",
         "WrappedReceiverInClean\tL242",
@@ -106,6 +108,7 @@ fn d39_counts_a_helper_that_persists_on_every_path() {
         "IndirectReplace\tL534",
         "AssignFromCall\tL548",
         "ReassignInLoop\tL560",
+        "ReassignInRepeat\tL626",
         "GlobalTouch\tL572",
         "OnAfterInsert\tL24", // HExt.al
     ];

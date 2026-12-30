@@ -270,23 +270,25 @@ codeunit 50462 "LN Roots"
 "#;
 
 /// A table whose trigger passes its own `Rec` to a `Variant` (p01):
-/// `OnInsert` calls `Moor`, which calls `MustBeRow(Rec)` in an `if` condition,
-/// whose `Error` runs only when the argument is not a record; `PaintName`
-/// passes a Text.
+/// `OnInsert` assigns the result of `Moor`, which calls `MustBeRow(Rec)` in an
+/// `if` condition, whose `Error` runs only when the argument is not a record
+/// and which gives its answer in a named return value; `PaintName` passes a
+/// Text, and so does `KeepName`, which assigns the result.
 const P01: &str = r#"table 50450 "LR Boat"
 {
-    fields { field(1; "Berth No."; Integer) { } }
+    fields { field(1; "Berth No."; Integer) { } field(2; Moored; Boolean) { } }
     keys { key(PK; "Berth No.") { } }
 
     trigger OnInsert()
     begin
-        Moor();
+        Moored := Moor();
     end;
 
-    local procedure Moor()
+    local procedure Moor(): Boolean
     begin
         if MustBeRow(Rec) then
             "Berth No." += 1;
+        exit("Berth No." > 0);
     end;
 
     procedure PaintName()
@@ -297,11 +299,18 @@ const P01: &str = r#"table 50450 "LR Boat"
             "Berth No." += 1;
     end;
 
-    local procedure MustBeRow(Cargo: Variant): Boolean
+    procedure KeepName()
+    var
+        BoatName: Text;
+    begin
+        Moored := MustBeRow(BoatName);
+    end;
+
+    local procedure MustBeRow(Cargo: Variant) Fits: Boolean
     begin
         if not Cargo.IsRecord then
             Error('A berth is kept for a boat from the harbour list.');
-        exit("Berth No." < 40);
+        Fits := "Berth No." < 40;
     end;
 }
 "#;
@@ -603,10 +612,12 @@ fn p01_a_record_argument_rules_out_the_not_a_record_error() {
         "no inherited rule: {insert}"
     );
     assert!(!insert.contains("ERROR_THROW"), "no error: {insert}");
-    let text = ws.explain_human("Table \"LR Boat\"::PaintName");
-    assert!(
-        text.contains("rejects when not Cargo.IsRecord"),
-        "a Text keeps the rule: {text}"
-    );
-    assert!(text.contains("ERROR_THROW"), "and the error: {text}");
+    for caller in ["PaintName", "KeepName"] {
+        let text = ws.explain_human(&format!("Table \"LR Boat\"::{caller}"));
+        assert!(
+            text.contains("rejects when not Cargo.IsRecord"),
+            "a Text keeps the rule: {text}"
+        );
+        assert!(text.contains("ERROR_THROW"), "and the error: {text}");
+    }
 }

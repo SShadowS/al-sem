@@ -183,10 +183,10 @@ codeunit 50343 "H Boathouse"
         Store(Canoe);
     end;
 
-    // Returns false: only reads ran, a built-in one and a helper that makes no dirt.
+    // Returns false: only reads ran, two built-in ones and a helper that makes no dirt.
     local procedure RepaintRed(var Canoe: Record "H Canoe"): Boolean
     begin
-        if (Canoe.TableCaption() = '') or not IsRed(Canoe) then
+        if Canoe.IsEmpty() or (Canoe.TableCaption() = '') or not IsRed(Canoe) then
             exit(false);
         Canoe.Validate(Color, 'dark red');
         exit(true);
@@ -572,6 +572,61 @@ codeunit 50343 "H Boathouse"
         Paint(SharedCanoe);
         ReplaceShared();
         Store(SharedCanoe);
+    end;
+
+    // ---- a save that inserts --------------------------------------------------
+
+    local procedure AddToRack(var Canoe: Record "H Canoe")
+    begin
+        Canoe.Insert();
+    end;
+
+    procedure InsertingHelper()              // no d39 (an insert saves the record too)
+    var
+        Canoe: Record "H Canoe";
+    begin
+        Paint(Canoe);
+        AddToRack(Canoe);
+    end;
+
+    // The insert is the condition of an `if` with nothing after `then`.
+    local procedure TryRack(var Canoe: Record "H Canoe")
+    begin
+        if Canoe.Insert(true) then;
+    end;
+
+    procedure InsertInCondition()            // no d39
+    var
+        Canoe: Record "H Canoe";
+    begin
+        Paint(Canoe);
+        TryRack(Canoe);
+    end;
+
+    // ---- `repeat` loops -------------------------------------------------------
+
+    procedure RepeatGuard()                  // d39 (as LoopGuard: a later pass leaves with the first one's write)
+    var
+        Canoe: Record "H Canoe";
+    begin
+        repeat
+            if HasColor(Canoe) then
+                exit;
+        until Canoe."No." <> '';
+        Store(Canoe);
+    end;
+
+    procedure ReassignInRepeat(Spare: Record "H Canoe") // d39 (as ReassignInLoop)
+    var
+        Canoe: Record "H Canoe";
+        Coat: Integer;
+    begin
+        repeat
+            Canoe := Spare;
+            Paint(Canoe);
+            Coat += 1;
+        until Coat = 2;
+        Store(Canoe);
     end;
 
     // ---- called by the table extension ----------------------------------------

@@ -51,7 +51,7 @@ page 52802 "E27 Real Page"
     SourceTable = "E27 Plant";
     layout { area(Content) { repeater(G) { field(Pot; Rec.Pot) { } } } }
 
-    // The first copy is only looked at; the Modify writes the second.
+    // The first copy is only looked at; the Modify writes the second, in the same `if` arm.
     procedure WaterDryPlants()
     var
         Plant: Record "E27 Plant";
@@ -62,9 +62,11 @@ page 52802 "E27 Real Page"
             repeat
                 Watered := Plant;
                 Watered.TestField(Species);
-                Watered := Plant;
-                Watered."Dry Days" := 0;
-                Watered.Modify();
+                if Watered."Dry Days" < 30 then begin
+                    Watered := Plant;
+                    Watered."Dry Days" := 0;
+                    Watered.Modify();
+                end;
             until Plant.Next() = 0;
     end;
 }
@@ -112,6 +114,23 @@ codeunit 52805 "E27 Overwrite"
                     Copy := TempBuf;
                     Copy.Modify();
                 end;
+            until Src.Next() = 0;
+    end;
+
+    // The temp copy and the write in a NESTED loop: it overwrites the outer copy.
+    procedure InnerBuffer()
+    var
+        Src: Record "E27 Row";
+        TempBuf: Record "E27 Row" temporary;
+        Copy: Record "E27 Row";
+    begin
+        if Src.FindSet() then
+            repeat
+                Copy := Src;
+                repeat
+                    Copy := TempBuf;
+                    Copy.Modify();
+                until true;
             until Src.Next() = 0;
     end;
 }
@@ -281,15 +300,16 @@ fn of<'a>(fs: &'a [serde_json::Value], detector: &str, object: &str) -> Vec<&'a 
 /// An earlier copy that a later one overwrites before the write is not what
 /// the write writes: `Copy := Src; Copy := TempBuf; Copy.Modify()` writes the
 /// temporary copy, so nothing is reported.
-/// Breaks (2026-11-13; the first two again 2026-12-29): drop the target-temp
-/// skip in `detect_d56` -> "E27 Temp Page" reports; drop the overwritten-copy skip -> "E27 Overwrite"
-/// reports ("E27 Real Page" stays at 1: the per-write map keeps the copy
+/// Breaks (2026-11-13; the first two and Round 3 again 2026-12-30): drop the target-temp
+/// skip in `detect_d56` -> "E27 Temp Page" and "E27 Temp Local" report; drop the
+/// overwritten-copy skip -> "E27 Overwrite" reports ("E27 Real Page" stays at 1: the per-write map keeps the copy
 /// nearest the write). Round 2: count a field write as an overwrite -> `FieldNamed` is
 /// lost; count an inner loop's copy -> `Nested` is lost. Round 3: count only
-/// copies in the copy's own innermost loop -> `NestedWrite` reports twice.
+/// copies in the copy's own innermost loop -> `InnerBuffer` ("E27 Overwrite")
+/// reports (`NestedWrite` stays at 1 since the per-write map).
 /// Round 4: drop `unconditional_before` from the overwrite check ->
-/// `Conditional` is lost; make every copy conditional -> `SameBranch` ("E27
-/// Overwrite") reports. Round 5: drop the per-write map -> `CondPersist`
+/// `Conditional` is lost; make every copy conditional -> "E27 Overwrite"
+/// reports. Round 5: drop the per-write map -> `CondPersist`
 /// reports twice. Each fails; restored, it passes.
 #[test]
 fn d56_skips_a_temporary_target_and_reports_one_finding_per_write() {

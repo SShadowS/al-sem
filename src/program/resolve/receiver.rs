@@ -9253,8 +9253,8 @@ codeunit 50100 "C"
         (graph, app)
     }
 
-    /// POSITIVE: `Booking."Booked By"::Guest.AsInteger()`
-    /// — an enum-VALUE-literal chain (`ExprKind::QualifiedEnum` whose
+    /// POSITIVE: `Booking."Booked By"::Customer.AsInteger()`, a value with the
+    /// name of a table — an enum-VALUE-literal chain (`ExprKind::QualifiedEnum` whose
     /// `enum_type` is the field-access `Booking."Booked By"`, NOT the
     /// literal `Enum` keyword). By grammar construction this is always
     /// enum-VALUE-typed, regardless of whether the field's declared type can
@@ -9271,14 +9271,14 @@ codeunit 50100 "C"
         Booking: Record Customer;
         N: Integer;
     begin
-        N := Booking."Booked By"::Guest.AsInteger();
+        N := Booking."Booked By"::Customer.AsInteger();
     end;
 }
 "#;
         let (file, receiver_text, receiver_id) = parse_member_site(src, "asinteger");
         assert_eq!(
             receiver_text.to_ascii_lowercase(),
-            "booking.\"booked by\"::guest"
+            "booking.\"booked by\"::customer"
         );
 
         let (mut graph, app) = build_test_graph();

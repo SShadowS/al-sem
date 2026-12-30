@@ -537,7 +537,7 @@ codeunit 50331 "FV Subscribers"
 codeunit 50332 "FV Ferry"
 {
     [IntegrationEvent(false, false)]
-    local procedure OnApproachPier(var IsHandled: Boolean; var Foggy: Boolean)
+    local procedure OnApproachPier(var IsHandled: Boolean; Knots: Integer; var Foggy: Boolean)
     begin
     end;
 
@@ -548,7 +548,7 @@ codeunit 50332 "FV Ferry"
         MayDock: Boolean;
         IsHandled: Boolean;
     begin
-        OnApproachPier(IsHandled, Foggy);
+        OnApproachPier(IsHandled, 3, Foggy);
         if IsHandled then
             exit;
         MayDock := not Foggy;
@@ -576,6 +576,52 @@ codeunit 50332 "FV Ferry"
     procedure SailInFog()
     begin
         CallAtPier(true);
+    end;
+}
+codeunit 50333 "FV Kiln"
+{
+    [IntegrationEvent(false, false)]
+    local procedure OnPotPlaced(var Raw: Boolean)
+    begin
+    end;
+
+    // The by-value flag may change under a condition before a publisher takes it `var`.
+    local procedure PlacePot(Raw: Boolean; Soaked: Boolean)
+    begin
+        if Soaked then
+            Raw := true;
+        OnPotPlaced(Raw);
+        if not Raw then
+            Commit();
+    end;
+
+    procedure PlaceDryPot()
+    begin
+        PlacePot(false, false);
+    end;
+
+    procedure PlaceSoakedPot()
+    begin
+        PlacePot(false, true);
+    end;
+
+    // The guard is a parameter, and its argument is the result of a call.
+    procedure StampNextPot()
+    begin
+        StampPot(PotOnShelf());
+    end;
+
+    local procedure StampPot(Ready: Boolean)
+    begin
+        if Ready then
+            Commit();
+    end;
+
+    local procedure PotOnShelf(): Boolean
+    var
+        Pot: Record "FV T26";
+    begin
+        exit(Pot.FindLast());
     end;
 }
 "#;
@@ -881,6 +927,36 @@ fn n01_the_guarded_commit_follows_the_publishers_var_parameter() {
     assert!(
         fog_text.contains("OnApproachPier has no loaded subscriber, so Foggy keeps its value"),
         "{fog_text}"
+    );
+}
+
+/// The flag a publisher takes `var` was set again under a condition just
+/// before: the publisher starts from the new value, not from the caller's.
+#[test]
+fn a_flag_set_before_the_publisher_reaches_the_guard_behind_it() {
+    let ws = Ws::new();
+    let soaked = ws.prove("PlaceSoakedPot", "may-commit");
+    assert_eq!(soaked["answer"], "no", "{soaked:#}");
+    assert_eq!(
+        soaked["assumptions"],
+        serde_json::json!(["loaded-subscribers"]),
+        "{soaked:#}"
+    );
+    let dry = ws.prove("PlaceDryPot", "may-commit");
+    assert_eq!(dry["answer"], "yes", "{dry:#}");
+}
+
+/// A guard on a parameter whose argument is a call the flow cannot evaluate
+/// is named by the parameter, as not evaluated.
+#[test]
+fn a_parameter_bound_to_an_unknown_call_result_is_not_evaluated() {
+    let ws = Ws::new();
+    let stamp = ws.prove("StampNextPot", "may-commit");
+    assert_eq!(stamp["answer"], "yes", "{stamp:#}");
+    let text = ws.prove_human("StampNextPot", "may-commit");
+    assert!(
+        text.contains("Ready: must be true, not evaluated"),
+        "{text}"
     );
 }
 

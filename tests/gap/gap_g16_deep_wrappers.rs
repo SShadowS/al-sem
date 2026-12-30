@@ -172,6 +172,37 @@ codeunit 50162 "G16 GetOrInsert"
     );
 }
 
+/// The same facade with the insert in the arm of `if not Get`: after the arm
+/// both paths meet, with the row found or inserted. NO d11.
+#[test]
+fn insert_in_a_not_get_arm_suppresses_d11() {
+    let cu_src = r#"
+codeunit 50179 "G16 InsertInArm"
+{
+    local procedure HangUpLantern(var Lantern: Record "G16 Item")
+    begin
+        if not Lantern.Get('LANTERN') then begin
+            Lantern.Init();
+            Lantern.Insert();
+        end;
+    end;
+
+    procedure ModifyLantern()
+    var Lantern: Record "G16 Item";
+    begin
+        HangUpLantern(Lantern);
+        Lantern.Modify();
+    end;
+}
+"#;
+    let findings = run_g16_detectors(&[al("G16Item", TABLE_SRC), al("G16InsertInArm", cu_src)]);
+    assert!(
+        findings.is_empty(),
+        "both paths of `if not Get then begin Init; Insert; end` leave the record \
+         loaded or inserted — d11 must not fire. findings: {findings:#?}"
+    );
+}
+
 /// Boolean facade loader forwarded one extra hop:
 /// `GetSetupRec(var R): Boolean` -> `GetSetupRecInner(var R)` -> `R.Get`.
 /// NO d11/d21.

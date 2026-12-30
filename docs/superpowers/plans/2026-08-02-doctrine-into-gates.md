@@ -16,7 +16,7 @@ Every task's requirements implicitly include this section.
 - **Never `git add -A` / `git add .`** — stage only intended paths.
 - **Lint bar is CI's:** `cargo clippy --release --all-targets --all-features -- -D warnings`.
 - **Byte-identity gates**, exact, for any change that can reach engine output:
-  - DO: the hash recorded before the first task
+  - DO: the same hash as a run of the commit before the first task
   - 8020 `36151bf67e17620724abb6b2cdbad55bcf8f97ffe3c3237782a0cf4c25ecc5fb`
 - **`scripts/check-goldens` green with ZERO files under `tests/` moved.**
 - **A test must pin the USE, not the helper; hand-state its precondition; and carry a recorded discrimination proof** (break it, watch it fail, revert, watch it pass, record both). A proof that passes is evidence about the TEST, not the code.
@@ -372,7 +372,7 @@ cargo build --profile release-fast --bin alsem > /tmp/b.log 2>&1; echo "build=$?
   --format json --deterministic 2>/dev/null | sha256sum
 ```
 
-Expected: the hash recorded before the first task.
+Expected: the same hash as a run of the commit before the first task.
 
 - [ ] **Step 7: Commit**
 

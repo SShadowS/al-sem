@@ -8614,12 +8614,21 @@ controladdin "Floor.Plan"
     procedure StartWidget(firstText: Text; secondText: Text)
 
     event PlanClosed();
+
+    procedure ClosePlan()
 }
 "#;
         let af = parse(src);
         assert_eq!(af.objects.len(), 1);
         let obj = &af.objects[0];
-        assert_eq!(obj.routines.len(), 2, "two procedures, zero events");
+        assert_eq!(obj.routines.len(), 3, "three procedures, zero events");
+        // No parameters, no `;`, and only the object's `}` after it.
+        assert!(
+            obj.routines
+                .iter()
+                .any(|r| r.name.eq_ignore_ascii_case("ClosePlan") && r.params.is_empty()),
+            "ClosePlan must be lowered"
+        );
         let init = obj
             .routines
             .iter()
@@ -9084,7 +9093,7 @@ codeunit 50104 T
                 Heat();
             20:
 #else
-            20, 30:
+            20, 40:
 #endif
                 Shared();
         end;
@@ -9097,7 +9106,7 @@ codeunit 50104 T
             7:
                 Heat();
 #else
-            8:
+            7:
                 Cool();
 #endif
             9:
