@@ -237,6 +237,8 @@ line says so where it was not asked, or where it answered right.
 - `callers-have-pending-writes` can say a WRONG `yes` when a page extension's own `OnOpenPage` trigger first leaves with
   `if Rec.IsTemporary() then exit` and the table declares a procedure `IsTemporary` of its own. al-sem doesn't read which
   way that procedure decides; `unknown` would be right. 3.1.0 does the same (ENG-1290).
+- An HTTP method can be shown as only "possible" although nothing but an `Error` can stop the procedure before the call.
+  "Certain" would be right there (ENG-1320).
 - When code writes a single row (`Insert`, `Modify`, `Delete`, `Rename`), `callers-have-pending-writes` can say `yes` in
   code that runs before Business Central opens that write: a subscriber of the `OnBefore…` event, the table's own
   trigger, a table extension's `OnBefore…` or `On…` trigger (such as `OnBeforeModify` and `OnModify`), and what these
