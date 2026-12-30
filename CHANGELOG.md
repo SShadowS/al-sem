@@ -234,6 +234,8 @@ line says so where it was not asked, or where it answered right.
   request is a POST. To catch these calls too, let the rule name `Send` as well (ENG-1292).
 - `writes-table` says `yes` for a write in a subscriber whose codeunit is bound by hand
   (`EventSubscriberInstance = Manual`), also where no code binds it (ENG-563).
+- An HTTP method can be shown as only "possible" although nothing but an `Error` can stop the procedure before the call.
+  "Certain" would be right there (ENG-1320).
 - When code writes a single row (`Insert`, `Modify`, `Delete`, `Rename`), `callers-have-pending-writes` can say `yes` in
   code that runs before Business Central opens that write: a subscriber of the `OnBefore…` event, the table's own
   trigger, a table extension's `OnBefore…` or `On…` trigger (such as `OnBeforeModify` and `OnModify`), and what these
