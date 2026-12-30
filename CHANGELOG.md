@@ -373,6 +373,14 @@ line says so where it was not asked, or where it answered right.
   `unknown`. An `Error` in one build only keeps the row, and so does an `Ignore` that stands in an `#if` of its own. Where
   a procedure's code can't be read and al-sem doesn't know what it does, the answer stays `unknown`.
 
+### Fixed (ENG-1328: a virtual table written with its namespace)
+
+- `d1-db-op-in-loop`, `d2-event-fanout-in-loop` and `d4-repeated-lookup-in-loop` leave out virtual tables such as `Field`,
+  `Date` and `AllObjWithCaption`, since reading them costs no database call. A variable declared with the namespace, such as
+  `Record System.Reflection.Field`, was reported all the same, as in 3.1.0. It is now left out like one declared as
+  `Record Field`. In Microsoft's Base Application the finding on `InsertRecordBuffer` of table `Record Buffer` goes away.
+  A variable of a table `Field` in another namespace, such as `Record Mill.Field`, is still reported.
+
 ### Fixed (ENG-1315: a table that moved to another app keeps its number)
 
 - A check such as `if R.Number <> Database::Mill.Basket then exit;` compares table numbers. A table that moved to another

@@ -1,6 +1,6 @@
 //! Gap G-6 (docs/engine-gaps.md): BC system/virtual tables flagged as DB ops.
 //!
-//! `d1-db-op-in-loop` (and d4-repeated-lookup-in-loop) must NOT fire on reads of
+//! `d1-db-op-in-loop` (and d2-event-fanout-in-loop, d4-repeated-lookup-in-loop) must NOT fire on reads of
 //! BC VIRTUAL/system tables (`AllObjWithCaption`, `Field`, `Integer`, …) — these
 //! have no physical SQL backing (they read the platform's in-memory metadata
 //! store), so an in-loop read of one is never a SQL round-trip. The engine
@@ -8,7 +8,8 @@
 //!
 //! Suppression signal (exact, structural): the op's type did NOT resolve to a
 //! workspace table AND the receiving record variable's DECLARED type name is on
-//! the `VIRTUAL_SYSTEM_TABLES` allowlist (exact name, case-insensitive).
+//! the `VIRTUAL_SYSTEM_TABLES` allowlist (exact name, case-insensitive; a written
+//! namespace must be `System` or start with `System.`).
 //! Everything else keeps firing (control cases below): a loaded physical table,
 //! and a NOT-loaded table whose name is not on the allowlist (the conservative
 //! "type not loaded" behavior is preserved for normal tables).
@@ -23,18 +24,23 @@ use al_sem::program::model::program_calls::assemble_and_resolve_inline_program_d
 
 const APP_GUID: &str = "11111111-0000-0000-0000-0000000g6abc";
 
-/// Run d1 + d4 over an inline workspace and return all emitted findings.
+const DETECTORS: [&str; 3] = [
+    "d1-db-op-in-loop",
+    "d2-event-fanout-in-loop",
+    "d4-repeated-lookup-in-loop",
+];
+
+/// Run d1, d2 and d4 over an inline workspace and return all emitted findings.
 fn run_g6_detectors(files: &[(String, String)]) -> Vec<Finding> {
     let resolved = assemble_and_resolve_inline_program_default(files, APP_GUID);
-    let wanted = ["d1-db-op-in-loop", "d4-repeated-lookup-in-loop"];
     let detectors: Vec<_> = registered_detectors()
         .into_iter()
-        .filter(|d| wanted.contains(&d.name.as_str()))
+        .filter(|d| DETECTORS.contains(&d.name.as_str()))
         .collect();
     assert_eq!(
         detectors.len(),
-        2,
-        "d1/d4 must each be registered exactly once"
+        DETECTORS.len(),
+        "d1/d2/d4 must each be registered exactly once"
     );
     run_detectors(&resolved, &detectors).findings
 }
@@ -227,6 +233,112 @@ codeunit 50164 "G6 Repeated Virtual"
         d4.is_empty(),
         "repeated lookups on a BC virtual table must not fire d4. findings: {d4:#?}"
     );
+}
+
+// --- (d) the table's name written with its namespace (ENG-1328) ------------------
+
+/// The platform's tables stand in `System` and below, so with such a namespace written the table is
+/// still virtual. Another namespace's `Field` is a normal table.
+#[test]
+fn a_virtual_table_may_be_written_with_its_namespace() {
+    for (table, is_virtual) in [
+        ("AllObjWithCaption", true),
+        ("System.Reflection.AllObjWithCaption", true),
+        ("system.Reflection.\"Field\"", true),
+        ("System.Utilities.Date", true),
+        ("System.\"Field\"", true),
+        ("Mill.\"Field\"", false),
+        ("Systems.\"Field\"", false),
+        ("Mill.System.\"Field\"", false),
+        ("System.Reflection.\"Some Vendor\"", false),
+    ] {
+        let publisher = format!(
+            r#"
+codeunit 50166 "G6 Written Namespace"
+{{
+    procedure RepeatWritten()
+    var
+        Obj: Record {table};
+        I: Integer;
+    begin
+        repeat
+            Obj.Get('X');
+            Obj.Get('X');
+            OnRound(I);
+            I := I + 1;
+        until I > 10;
+    end;
+
+    [IntegrationEvent(false, false)]
+    procedure OnRound(Round: Integer)
+    begin
+    end;
+}}
+"#
+        );
+        let subscriber = format!(
+            r#"
+codeunit 50167 "G6 Written Listener"
+{{
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"G6 Written Namespace", 'OnRound', '', true, true)]
+    local procedure Listen(Round: Integer)
+    var
+        Obj: Record {table};
+    begin
+        Obj.Get('X');
+    end;
+}}
+"#
+        );
+        let findings = run_g6_detectors(&[
+            al("G6WrittenNamespace", &publisher),
+            al("G6WrittenListener", &subscriber),
+        ]);
+        for detector in DETECTORS {
+            let found = findings.iter().any(|f| f.detector == detector);
+            assert_eq!(found, !is_virtual, "{table} {detector}: {findings:#?}");
+        }
+    }
+}
+
+/// The loop stands in one procedure of a table, the read in another one that the loop calls twice in
+/// an expression. No finding is left.
+#[test]
+fn a_loop_that_reaches_only_a_virtual_table_written_with_its_namespace_is_no_finding() {
+    for (table, is_virtual) in [
+        ("System.Reflection.\"Field\"", true),
+        ("Mill.\"Field\"", false),
+    ] {
+        let src = format!(
+            r#"
+table 50168 "G6 Label"
+{{
+    fields {{ field(1; "No."; Integer) {{ }} field(2; Title; Text[250]) {{ }} }}
+
+    procedure Compose(TableNo: Integer; Parts: Integer)
+    var
+        Part: Integer;
+    begin
+        for Part := 1 to Parts do
+            if Part = 1 then
+                Title := StrSubstNo('%1', Describe(TableNo, Part))
+            else
+                Title := StrSubstNo('%1, %2', Title, Describe(TableNo, Part));
+    end;
+
+    procedure Describe(TableNo: Integer; Part: Integer): Text
+    var
+        Known: Record {table};
+    begin
+        Known.Get(TableNo, Part);
+        exit(Format(Part));
+    end;
+}}
+"#
+        );
+        let findings = run_g6_detectors(&[al("G6Label", &src)]);
+        assert_eq!(findings.is_empty(), is_virtual, "{table}: {findings:#?}");
+    }
 }
 
 /// CONTROL: the same repeated-lookup shape on a NOT-loaded NORMAL table → d4
