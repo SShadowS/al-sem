@@ -472,19 +472,20 @@ fn inherited_rules_follow_order_conditionality_and_literals() {
 
 /// Round-2 c06: a caller's checking call counts before its call when it runs
 /// on every path to it, not only when it is top-level. Fixture
-/// `tests/fixtures/caller-rule-paths/App`: `SetUsage`'s callers call
-/// `HasRecipients`, whose `FindLine` (two calls deep, as CDO's
-/// `HasRecipients → FindEMailTemplateLine`) errors on an empty number. The
-/// check counts top-level before the call, in the call's own branch before
-/// it, in the condition of the branch around it, and in the condition of a
-/// nested branch around it; not in the other branch, nor after the call.
-/// The human line names both sides.
+/// `tests/fixtures/caller-rule-paths/App`: `AdmitSwimmer`'s callers call
+/// `WaterIsSafe`, whose `RequireWaterTest` (two calls deep) errors when the
+/// water was not tested. The check counts top-level before the call, in the
+/// call's own branch before it (as a statement of its own or inside an
+/// assignment), in the condition of the branch around it, and in the
+/// condition of a nested branch around it; not in the other branch, nor
+/// after the call. The human line names both sides.
 ///
-/// DISCRIMINATION (2026-11-06): taking top-level steps only again
-/// (`on_every_path` returning `s.top_level`) drops `SameBranch` and
-/// `NestedCondition` from `appliedBy` (a call in an outermost `if`
-/// condition is already top-level, so `InCondition` stays): fails at
-/// "every path"; restored, passes.
+/// DISCRIMINATION (2026-12-30): taking top-level steps only again
+/// (`on_every_path` returning `s.top_level`) drops `SameBranch`,
+/// `AssignedInBranch` and `NestedCondition` from `appliedBy` (a call in an
+/// outermost `if` condition is already top-level, so `InCondition` stays);
+/// `evaluates` not looking into `condition_leaves` drops only
+/// `AssignedInBranch`. Each fails at "every path"; restored, passes.
 #[test]
 fn caller_rules_count_a_check_on_every_path_to_the_call() {
     let ws = repo_root().join("tests/fixtures/caller-rule-paths/App");
@@ -492,7 +493,12 @@ fn caller_rules_count_a_check_on_every_path_to_the_call() {
         let out = Command::new(env!("CARGO_BIN_EXE_alsem"))
             .arg("explain")
             .arg(&ws)
-            .args(["--routine", "CRP Handler::SetUsage", "--format", format])
+            .args([
+                "--routine",
+                "CRP Lifeguard::AdmitSwimmer",
+                "--format",
+                format,
+            ])
             .output()
             .expect("spawn alsem");
         assert_eq!(out.status.code(), Some(0), "{out:?}");
@@ -500,12 +506,13 @@ fn caller_rules_count_a_check_on_every_path_to_the_call() {
     };
     let doc: serde_json::Value = serde_json::from_str(&run("json")).unwrap();
     let callers = &doc["cards"][0]["rules"]["callers"];
-    let rule = rule_with(callers, "The order has no number.");
+    let rule = rule_with(callers, "The water was not tested today.");
     assert_eq!(
         rule["appliedBy"],
         serde_json::json!([
             "Codeunit \"CRP Callers\"::TopLevel",
             "Codeunit \"CRP Callers\"::SameBranch",
+            "Codeunit \"CRP Callers\"::AssignedInBranch",
             "Codeunit \"CRP Callers\"::InCondition",
             "Codeunit \"CRP Callers\"::NestedCondition"
         ]),
@@ -521,11 +528,11 @@ fn caller_rules_count_a_check_on_every_path_to_the_call() {
     );
     assert_eq!(
         rule["via"],
-        serde_json::json!(["HasRecipients", "FindLine"])
+        serde_json::json!(["WaterIsSafe", "RequireWaterTest"])
     );
     let human = run("human");
     assert!(
-        human.contains("caller rule (checked by 4 callers: "),
+        human.contains("caller rule (checked by 5 callers: "),
         "{human}"
     );
     assert!(

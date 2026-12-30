@@ -4,8 +4,8 @@
 //! demanded, so a dependency interface's `declaration_only_routines` is empty
 //! there; d19 reads `ModelObject::interface_members` (all of them) instead. The
 //! control `Other` (no interface declares it) is still flagged, so a dependency
-//! interface does not silence its implementer's other methods. Found measuring
-//! on CDO: System Application's "Default Email Connector v2" (`Send`,
+//! interface does not silence its implementer's other methods. The shape in
+//! real code: System Application's "Default Email Connector v2" (`Send`,
 //! `GetAccounts`) implements "Email Connector v2/v3/v4", which extend "Email
 //! Connector", all System Application's.
 //!

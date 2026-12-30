@@ -672,7 +672,7 @@ mod tests {
     fn identifier_event_name_and_element_parse() {
         let src = r#"codeunit 50106 Sub
 {
-    [EventSubscriber(ObjectType::Page, Page::"Pub Page", OnAfterValidateEvent, EnabledFeature, true, true)]
+    [EventSubscriber(ObjectType::Page, Page::"Pub Page", OnAfterValidateEvent, MooringFee, true, true)]
     local procedure A()
     begin
     end;
@@ -702,7 +702,7 @@ mod tests {
             vec![
                 (
                     "onaftervalidateevent".to_string(),
-                    Some("enabledfeature".to_string())
+                    Some("mooringfee".to_string())
                 ),
                 ("onopenpageevent".to_string(), None),
                 ("on after x".to_string(), Some("my field".to_string())),

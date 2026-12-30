@@ -271,9 +271,8 @@ pub(super) fn pd_and_cold(
 /// TLS-22, owner decision 2026-11-12 (q-20261112T032637-1269d8fc): the
 /// resident engine runs the literal pass serially, in the default mode and
 /// under `--low-mem`, while a one-shot CLI read runs the default worker
-/// count. Measured on CDO: two 699-root impacts in a row peaked at 8,030 MiB
-/// with 8 workers (2 % under the 8 GiB budget), 7,929 MiB serially (3 %).
-/// (That each route obeys its revision's count:
+/// count: two large impacts in a row peak closer to the memory budget with
+/// 8 workers than serially. (That each route obeys its revision's count:
 /// `every_route_runs_the_pass_with_its_revisions_worker_count`.)
 ///
 /// DISCRIMINATION (2026-11-12): a revision defaulting to

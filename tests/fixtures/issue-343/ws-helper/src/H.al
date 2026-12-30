@@ -1,591 +1,643 @@
-table 50343 "H Job"
+table 50343 "H Canoe"
 {
     fields
     {
         field(1; "No."; Code[20]) { }
-        field(2; Name; Text[100]) { }
+        field(2; Color; Text[100]) { }
+        field(3; Seats; Integer) { }
     }
     keys { key(PK; "No.") { } }
 
-    procedure SaveMe()                       // persists the receiver on every path
+    // Saves the receiver in every arm.
+    // One arm leaves right after its save.
+    procedure StoreSelf()
     begin
-        if Name = '' then begin
-            Insert(true);
-            exit;
+        case Seats of
+            2:
+                begin
+                    Modify(true);
+                    exit;
+                end;
+            else
+                Modify();
         end;
-        if Insert(true) then;
     end;
 }
 
-codeunit 50343 "H Mgt"
+codeunit 50343 "H Boathouse"
 {
-    // ---- dirtying callees -------------------------------------------------
-
-    // Clean on every exit(false), dirty only through exit(true).
-    local procedure InitJob(var Job: Record "H Job"): Boolean
-    begin
-        if Job.IsEmpty() then
-            exit(false);
-        Job.Init();
-        Job.Validate(Name, 'x');
-        exit(true);
-    end;
-
-    // Dirty on an exit(false) too: no return value is clean.
-    local procedure InitJobDirtyOnFalse(var Job: Record "H Job"): Boolean
-    begin
-        Job.Validate(Name, 'x');
-        if Job.IsEmpty() then
-            exit(false);
-        exit(true);
-    end;
-
-    local procedure Dirt(var Job: Record "H Job")
-    begin
-        Job.Validate(Name, 'x');
-    end;
-
-    // ---- persisting helpers -----------------------------------------------
-
-    // Persists on every path: the Insert sits in the second `if` condition.
-    local procedure InsertJob(var Job: Record "H Job"; OnHold: Boolean)
-    begin
-        if OnHold then begin
-            Job.Insert(true);
-            exit;
-        end;
-        if Job.Insert(true) then;
-    end;
-
-    // Persists on one path only.
-    local procedure MaybeInsertJob(var Job: Record "H Job"; OnHold: Boolean)
-    begin
-        if OnHold then
-            Job.Insert(true);
-    end;
-
-    // Persists on every path through a helper of its own.
-    local procedure InsertJobViaHelper(var Job: Record "H Job")
-    begin
-        InsertJob(Job, false);
-    end;
-
-    // ---- callers ------------------------------------------------------------
-
-    procedure CdoShape()                     // A1: no d39 (guard exit is the clean path)
     var
-        Job: Record "H Job";
+        SharedCanoe: Record "H Canoe";
+        SharedSpare: Record "H Canoe";
+
+    // ---- the plain helpers --------------------------------------------------
+
+    // Leaves the record dirty.
+    local procedure Paint(var Canoe: Record "H Canoe")
     begin
-        if not InitJob(Job) then
-            exit;
-        Job."No." := 'A';
-        InsertJob(Job, false);
+        Canoe.Validate(Color, 'red');
     end;
 
-    procedure ExitBeforeHelper(Flag: Boolean) // A2: d39 (exit on the call's own path)
-    var
-        Job: Record "H Job";
+    // Saves in both arms; the second save sits in an `if` condition.
+    local procedure Store(var Canoe: Record "H Canoe")
     begin
-        if Flag then begin
-            Dirt(Job);
-            exit;
-        end;
-        InsertJob(Job, false);
-    end;
-
-    procedure ExitWithCall(Flag: Boolean): Boolean // A3: d39 (the call is the exit value)
-    var
-        Job: Record "H Job";
-    begin
-        if Flag then
-            exit(InitJob(Job));
-        InsertJob(Job, false);
-    end;
-
-    procedure PlainHelper()                  // A4: no d39
-    var
-        Job: Record "H Job";
-    begin
-        Dirt(Job);
-        InsertJob(Job, true);
-    end;
-
-    procedure HelperOnOnePath()              // A5: d39 (helper persists on one path only)
-    var
-        Job: Record "H Job";
-    begin
-        Dirt(Job);
-        MaybeInsertJob(Job, true);
-    end;
-
-    procedure ReceiverCall()                 // A6: no d39 (table procedure persists Rec)
-    var
-        Job: Record "H Job";
-    begin
-        Dirt(Job);
-        Job.SaveMe();
-    end;
-
-    procedure GuardOnDirtyValue()            // A7: d39 (exit when the callee returned true)
-    var
-        Job: Record "H Job";
-    begin
-        if InitJob(Job) then
-            exit;
-        InsertJob(Job, false);
-    end;
-
-    procedure GuardDirtyOnFalse()            // A8: d39 (callee dirty on exit(false) too)
-    var
-        Job: Record "H Job";
-    begin
-        if not InitJobDirtyOnFalse(Job) then
-            exit;
-        InsertJob(Job, false);
-    end;
-
-    procedure NestedHelper()                 // A9: no d39 (helper persists through its own helper)
-    var
-        Job: Record "H Job";
-    begin
-        Dirt(Job);
-        InsertJobViaHelper(Job);
-    end;
-
-    procedure PersistInOtherArm(Flag: Boolean) // A10: d39 (persist only in the other arm)
-    var
-        Job: Record "H Job";
-    begin
-        if Flag then
-            Dirt(Job)
+        if Canoe.Seats > 2 then
+            Canoe.Modify(true)
         else
-            InsertJob(Job, false);
-    end;
-
-    // ---- revision 2: fail-closed shapes (spec round 1) ----------------------
-
-    // Persists on every path, but Init drops the caller's write first (OP1).
-    local procedure InitAndInsert(var Job: Record "H Job")
-    begin
-        Job.Init();
-        Job."No." := 'X';
-        Job.Insert();
-    end;
-
-    procedure HelperReinits()                // A11: d39 (helper Init before its Insert)
-    var
-        Job: Record "H Job";
-    begin
-        Dirt(Job);
-        InitAndInsert(Job);
-    end;
-
-    procedure CallerReloads()                // A12: d39 (caller reloads before the helper)
-    var
-        Job: Record "H Job";
-    begin
-        Dirt(Job);
-        if Job.Get('A') then;
-        InsertJob(Job, false);
-    end;
-
-    // Already 'x': returns false, untouched. Else validates Name to 'x', returns true.
-    local procedure MaybeDirty(var Job: Record "H Job"): Boolean
-    begin
-        if Job.Name = 'x' then
-            exit(false);
-        Job.Validate(Name, 'x');
-        exit(true);
-    end;
-
-    procedure LoopGuard()                    // A13: d39 (pass 1 dirties, pass 2 exits on false)
-    var
-        Job: Record "H Job";
-    begin
-        // Pass 1: '' -> validated to 'x', true; "No." stays '', so pass 2: false -> exit.
-        Job.Name := '';
-        repeat
-            if not MaybeDirty(Job) then
-                exit;
-        until Job."No." <> '';
-        InsertJob(Job, false);
-    end;
-
-    local procedure SaveAndCount(var Job: Record "H Job"): Integer
-    begin
-        Job.Insert();
-        exit(1);
-    end;
-
-    procedure ForHeader()                    // A14: d39 (the `for` bound runs once, before the body)
-    var
-        Job: Record "H Job";
-        I: Integer;
-    begin
-        for I := 1 to SaveAndCount(Job) do
-            Dirt(Job);
-    end;
-
-    procedure AssertErrorShape()             // A15: d39 (a caught error: the path goes on)
-    var
-        Job: Record "H Job";
-    begin
-        Dirt(Job);
-        asserterror Error('expected');
-    end;
-
-    procedure TernaryShape(Flag: Boolean)    // A16: d39 (only one ternary alternative runs)
-    var
-        Job: Record "H Job";
-        I: Integer;
-    begin
-        Dirt(Job);
-        I := Flag ? SaveAndCount(Job) : 0;
-    end;
-
-    [IntegrationEvent(false, false)]
-    local procedure OnBeforeInsertJob(var Job: Record "H Job"; var IsHandled: Boolean)
-    begin
-    end;
-
-    local procedure InsertJobHandled(var Job: Record "H Job")
-    var
-        IsHandled: Boolean;
-    begin
-        OnBeforeInsertJob(Job, IsHandled);
-        if IsHandled then
-            exit;
-        Job.Insert();
-    end;
-
-    procedure IsHandledHelper()              // A17: d39 (helper may exit before its Insert)
-    var
-        Job: Record "H Job";
-    begin
-        Dirt(Job);
-        InsertJobHandled(Job);
-    end;
-
-    // Dirty on exit(false) through a call on the record (OP2a / S4).
-    local procedure InitViaReceiver(var Job: Record "H Job"; Stop: Boolean): Boolean
-    begin
-        Job.DirtyMe();
-        if Stop then
-            exit(false);
-        Job.Validate(Name, 'y');
-        exit(true);
-    end;
-
-    procedure ReceiverInClean(Stop: Boolean) // A18: d39 (Stop = true: dirty via DirtyMe, then exit(false))
-    var
-        Job: Record "H Job";
-    begin
-        if not InitViaReceiver(Job, Stop) then
-            exit;
-        InsertJob(Job, false);
-    end;
-
-    [IntegrationEvent(false, false)]
-    local procedure OnBeforeInitJob(var Job: Record "H Job"; var IsHandled: Boolean)
-    begin
-    end;
-
-    // Dirty on exit(false) through a subscriber of a `var` publisher (OP2b).
-    local procedure InitWithEvent(var Job: Record "H Job"): Boolean
-    var
-        IsHandled: Boolean;
-    begin
-        OnBeforeInitJob(Job, IsHandled);
-        if IsHandled then
-            exit(false);
-        Job.Validate(Name, 'z');
-        exit(true);
-    end;
-
-    procedure PublisherInClean()             // A19: d39
-    var
-        Job: Record "H Job";
-    begin
-        if not InitWithEvent(Job) then
-            exit;
-        InsertJob(Job, false);
-    end;
-
-    local procedure Lvl0(var Job: Record "H Job")
-    begin
-        Lvl1(Job);
-    end;
-
-    local procedure Lvl1(var Job: Record "H Job")
-    begin
-        Lvl2(Job);
-    end;
-
-    local procedure Lvl2(var Job: Record "H Job")
-    begin
-        Lvl3(Job);
-    end;
-
-    local procedure Lvl3(var Job: Record "H Job")
-    begin
-        Job.Insert();
-    end;
-
-    procedure ThreeLevels()                  // A20: no d39 (persist 3 helpers down)
-    var
-        Job: Record "H Job";
-    begin
-        Dirt(Job);
-        Lvl1(Job);
-    end;
-
-    procedure FourLevels()                   // A21: d39 (4 helpers down: past the bound)
-    var
-        Job: Record "H Job";
-    begin
-        Dirt(Job);
-        Lvl0(Job);
-    end;
-
-    // ---- revision 3 (spec round 2) ------------------------------------------
-
-    procedure ReassignInLoop(Template: Record "H Job") // A22: d39 (pass 2's `Job := Template` drops pass 1's write)
-    var
-        Job: Record "H Job";
-    begin
-        repeat
-            Job := Template;
-            Dirt(Job);
-        until Job."No." <> '';
-        InsertJob(Job, false);
-    end;
-
-    local procedure Replace(var Job: Record "H Job"; Other: Record "H Job")
-    begin
-        Job := Other;
-    end;
-
-    procedure IndirectReplace(Other: Record "H Job") // A23: d39 (a helper replaces the record)
-    var
-        Job: Record "H Job";
-    begin
-        Dirt(Job);
-        Replace(Job, Other);
-        InsertJob(Job, false);
-    end;
-
-    local procedure Wrapper(var Job: Record "H Job")
-    begin
-        Job.DirtyMe();
-    end;
-
-    // Dirty on exit(false) through a wrapper around a call on the record.
-    local procedure InitViaWrapper(var Job: Record "H Job"; Stop: Boolean): Boolean
-    begin
-        Wrapper(Job);
-        if Stop then
-            exit(false);
-        Job.Validate(Name, 'w');
-        exit(true);
-    end;
-
-    procedure WrappedReceiverInClean(Stop: Boolean) // A24: d39 (Stop = true: dirty via Wrapper, then exit(false))
-    var
-        Job: Record "H Job";
-    begin
-        if not InitViaWrapper(Job, Stop) then
-            exit;
-        InsertJob(Job, false);
-    end;
-
-    local procedure InsertWithEvent(var Job: Record "H Job")
-    var
-        IsHandled: Boolean;
-    begin
-        OnBeforeInsertJob(Job, IsHandled);
-        Job.Insert();
-    end;
-
-    procedure PublisherBeforePersist()       // A25: d39 (a `var` publisher before the Insert, F5)
-    var
-        Job: Record "H Job";
-    begin
-        Dirt(Job);
-        InsertWithEvent(Job);
+            if not Canoe.Modify() then Error('the rack is full');
     end;
 
     // Reads the record only.
-    local procedure Touch(var Job: Record "H Job"): Boolean
+    local procedure IsRed(var Canoe: Record "H Canoe"): Boolean
     begin
-        exit(Job.Name <> '');
+        exit(Canoe.Color = 'red');
     end;
 
-    procedure PreservingHelper()             // A26: no d39 (the helper between provably leaves the record be)
+    // ---- which paths of the caller reach the save ---------------------------
+
+    procedure PlainHelper()                  // no d39 (a field assignment between changes nothing)
     var
-        Job: Record "H Job";
+        Canoe: Record "H Canoe";
     begin
-        Dirt(Job);
-        if Touch(Job) then;
-        InsertJob(Job, false);
+        Paint(Canoe);
+        Canoe.Seats := 3;
+        Store(Canoe);
     end;
 
-    // Clean on exit(false): the helper before it provably makes no dirt.
-    local procedure InitViaCleanHelper(var Job: Record "H Job"): Boolean
+    procedure ExitBeforeHelper(Closed: Boolean) // d39 (one path leaves before the save)
+    var
+        Canoe: Record "H Canoe";
     begin
-        if not Touch(Job) then
+        Paint(Canoe);
+        if Closed then
+            exit;
+        Store(Canoe);
+    end;
+
+    procedure SaveInOtherArm(Rainy: Boolean) // d39 (the save runs only when the call did not)
+    var
+        Canoe: Record "H Canoe";
+    begin
+        if not Rainy then
+            Paint(Canoe)
+        else
+            Store(Canoe);
+    end;
+
+    local procedure StoreAndCount(var Canoe: Record "H Canoe"): Integer
+    begin
+        Canoe.Modify();
+        exit(2);
+    end;
+
+    procedure ForHeader()                    // d39 (the `for` bound runs once, before the body)
+    var
+        Canoe: Record "H Canoe";
+        Coat: Integer;
+    begin
+        for Coat := 1 to StoreAndCount(Canoe) do
+            Paint(Canoe);
+    end;
+
+    procedure TernaryShape(Rainy: Boolean)   // d39 (only one ternary alternative runs)
+    var
+        Canoe: Record "H Canoe";
+        Stored: Integer;
+    begin
+        Paint(Canoe);
+        Stored := Rainy ? 0 : StoreAndCount(Canoe);
+    end;
+
+    procedure AssertErrorShape()             // d39 (a caught error: the path goes on)
+    var
+        Canoe: Record "H Canoe";
+    begin
+        Paint(Canoe);
+        asserterror Error('the river is closed');
+    end;
+
+    // ---- a guard on the value the dirtying call returned ----------------------
+
+    // Returns true: untouched. Returns false: painted.
+    local procedure HasColor(var Canoe: Record "H Canoe"): Boolean
+    begin
+        if Canoe.Color <> '' then
+            exit(true);
+        Canoe.Validate(Color, 'blue');
+        exit(false);
+    end;
+
+    procedure GuardOnCleanValue()            // no d39 (it leaves only when the callee left the record clean)
+    var
+        Canoe: Record "H Canoe";
+    begin
+        if HasColor(Canoe) then
+            exit;
+        Store(Canoe);
+    end;
+
+    procedure GuardOnDirtyValue()            // d39 (it leaves when the callee painted)
+    var
+        Canoe: Record "H Canoe";
+    begin
+        if not HasColor(Canoe) then
+            exit;
+        Store(Canoe);
+    end;
+
+    procedure ExitWithCall(Closed: Boolean): Boolean // d39 (the call is the exit value)
+    var
+        Canoe: Record "H Canoe";
+    begin
+        if Closed then
+            exit(HasColor(Canoe));
+        Store(Canoe);
+    end;
+
+    // Pass 1 paints (false); "No." stays blank, so pass 2 gets true and leaves with pass 1's write.
+    procedure LoopGuard()                    // d39
+    var
+        Canoe: Record "H Canoe";
+    begin
+        while Canoe."No." = '' do
+            if HasColor(Canoe) then
+                exit;
+        Store(Canoe);
+    end;
+
+    // Painted whatever it returns: no value is the clean one.
+    local procedure PaintThenAnswer(var Canoe: Record "H Canoe"): Boolean
+    begin
+        Canoe.Validate(Color, 'green');
+        if Canoe.Seats > 2 then
+            exit(true);
+        exit(false);
+    end;
+
+    procedure GuardNeverClean()              // d39
+    var
+        Canoe: Record "H Canoe";
+    begin
+        if PaintThenAnswer(Canoe) then
+            exit;
+        Store(Canoe);
+    end;
+
+    // Returns false: only reads ran, two built-in ones and a helper that makes no dirt.
+    local procedure RepaintRed(var Canoe: Record "H Canoe"): Boolean
+    begin
+        if Canoe.IsEmpty() or (Canoe.TableCaption() = '') or not IsRed(Canoe) then
             exit(false);
-        Job.Validate(Name, 'c');
+        Canoe.Validate(Color, 'dark red');
         exit(true);
     end;
 
-    procedure GuardWithCleanHelper()         // A27: no d39
+    procedure GuardWithCleanHelper()         // no d39
     var
-        Job: Record "H Job";
+        Canoe: Record "H Canoe";
     begin
-        if not InitViaCleanHelper(Job) then
+        if not RepaintRed(Canoe) then
             exit;
-        InsertJob(Job, false);
+        Store(Canoe);
     end;
 
-    // ---- final panel round 1 ------------------------------------------------
-
-    [TryFunction]
-    local procedure TrySave(var Job: Record "H Job")
+    // Returns true after a call on the record that painted it.
+    local procedure PaintByReceiver(var Canoe: Record "H Canoe"; OneCoat: Boolean): Boolean
     begin
-        Job.Insert();
+        Canoe.PaintSelf();
+        if OneCoat then
+            exit(true);
+        Canoe.Validate(Color, 'white');
+        exit(false);
     end;
 
-    procedure TryHelperShape()               // A28: d39 (a [TryFunction] helper: its errors are caught)
+    procedure ReceiverInClean(OneCoat: Boolean) // d39 (OneCoat = true: painted by PaintSelf, then exit)
     var
-        Job: Record "H Job";
+        Canoe: Record "H Canoe";
     begin
-        Dirt(Job);
-        if TrySave(Job) then;
+        if PaintByReceiver(Canoe, OneCoat) then
+            exit;
+        Store(Canoe);
     end;
 
-    local procedure GetTemplate() Result: Record "H Job"
+    local procedure AskToPaintSelf(var Canoe: Record "H Canoe")
     begin
-        Result."No." := 'T';
+        Canoe.PaintSelf();
     end;
 
-    procedure AssignFromCall()               // A29: d39 (`Job := <call>` replaces the record)
+    // The same, with the call on the record inside a wrapper.
+    local procedure PaintByWrapper(var Canoe: Record "H Canoe"; OneCoat: Boolean): Boolean
+    begin
+        AskToPaintSelf(Canoe);
+        if OneCoat then
+            exit(true);
+        Canoe.Validate(Color, 'grey');
+        exit(false);
+    end;
+
+    procedure WrappedReceiverInClean(OneCoat: Boolean) // d39
     var
-        Job: Record "H Job";
+        Canoe: Record "H Canoe";
     begin
-        Dirt(Job);
-        Job := GetTemplate();
-        InsertJob(Job, false);
+        if PaintByWrapper(Canoe, OneCoat) then
+            exit;
+        Store(Canoe);
     end;
 
+    [IntegrationEvent(false, false)]
+    local procedure OnBeforePaint(var Canoe: Record "H Canoe"; var IsHandled: Boolean)
+    begin
+    end;
+
+    // Returns false after a `var` publisher, whose subscriber may have painted.
+    local procedure PaintUnlessHandled(var Canoe: Record "H Canoe"): Boolean
     var
-        GJob: Record "H Job";
-        GTemplate: Record "H Job";
-
-    local procedure ResetGlobal()
+        IsHandled: Boolean;
     begin
-        GJob := GTemplate;
+        OnBeforePaint(Canoe, IsHandled);
+        if IsHandled then
+            exit(false);
+        Canoe.Validate(Color, 'yellow');
+        exit(true);
     end;
 
-    procedure GlobalTouch()                  // A30: d39 (a call that does not pass the global still reaches it)
-    begin
-        Dirt(GJob);
-        ResetGlobal();
-        InsertJob(GJob, false);
-    end;
-
-    local procedure CopyIn(var Job: Record "H Job")
+    procedure PublisherInClean()             // d39
     var
-        Other: Record "H Job";
+        Canoe: Record "H Canoe";
     begin
-        Other.Validate(Name, 'lost');
-        Job := Other;
+        if not PaintUnlessHandled(Canoe) then
+            exit;
+        Store(Canoe);
     end;
 
-    // Dirty on exit(false) through a helper that replaces the record.
-    local procedure InitViaAssign(var Job: Record "H Job"; Stop: Boolean): Boolean
+    local procedure SwapForPainted(var Canoe: Record "H Canoe")
+    var
+        Painted: Record "H Canoe";
     begin
-        if Stop then begin
-            CopyIn(Job);
+        Painted.Validate(Color, 'black');
+        Canoe := Painted;
+    end;
+
+    // Returns false after a helper replaced the record with a dirty one.
+    local procedure PaintOrSwap(var Canoe: Record "H Canoe"; Swap: Boolean): Boolean
+    begin
+        if Swap then begin
+            SwapForPainted(Canoe);
             exit(false);
         end;
-        Job.Validate(Name, 'a');
+        Canoe.Validate(Color, 'brown');
         exit(true);
     end;
 
-    procedure AssignInHelperClean(Stop: Boolean) // A31: d39
+    procedure AssignInHelperClean(Swap: Boolean) // d39
     var
-        Job: Record "H Job";
+        Canoe: Record "H Canoe";
     begin
-        if not InitViaAssign(Job, Stop) then
+        if not PaintOrSwap(Canoe, Swap) then
             exit;
-        InsertJob(Job, false);
+        Store(Canoe);
     end;
 
-    // Dirty on exit(false) through a direct whole-record assignment.
-    local procedure InitAssignDirect(var Job: Record "H Job"; Other: Record "H Job"; Stop: Boolean): Boolean
+    // Returns false after a whole-record assignment of its own.
+    local procedure PaintOrTake(var Canoe: Record "H Canoe"; Spare: Record "H Canoe"; Take: Boolean): Boolean
     begin
-        if Stop then begin
-            Job := Other;
+        if Take then begin
+            Canoe := Spare;
             exit(false);
         end;
-        Job.Validate(Name, 'd');
+        Canoe.Validate(Color, 'pink');
         exit(true);
     end;
 
-    procedure AssignDirectClean(Other: Record "H Job"; Stop: Boolean) // A32: d39
+    procedure AssignDirectClean(Spare: Record "H Canoe"; Take: Boolean) // d39
     var
-        Job: Record "H Job";
+        Canoe: Record "H Canoe";
     begin
-        if not InitAssignDirect(Job, Other, Stop) then
+        if not PaintOrTake(Canoe, Spare, Take) then
             exit;
-        InsertJob(Job, false);
+        Store(Canoe);
     end;
 
-    local procedure TouchAssert(var Job: Record "H Job"): Boolean
+    // ---- what the saving helper does ----------------------------------------
+
+    // Saves on one path only.
+    local procedure StoreWhenAsked(var Canoe: Record "H Canoe"; Asked: Boolean)
     begin
-        asserterror Error('expected');
-        exit(Job.Name <> '');
+        if Asked then
+            Canoe.Modify();
     end;
 
-    procedure AssertInHelper()               // A33: d39 (the helper between holds an asserterror)
+    procedure HelperOnOnePath()              // d39
     var
-        Job: Record "H Job";
+        Canoe: Record "H Canoe";
     begin
-        Dirt(Job);
-        if TouchAssert(Job) then;
-        InsertJob(Job, false);
+        Paint(Canoe);
+        StoreWhenAsked(Canoe, true);
     end;
 
-    local procedure InsertJobUnless(var Job: Record "H Job"; Skip: Boolean)
+    // Leaves before its save on one path; no publisher in it.
+    local procedure StoreUnlessTold(var Canoe: Record "H Canoe"; Skip: Boolean)
     begin
         if Skip then
             exit;
-        Job.Insert();
+        Canoe.Modify();
     end;
 
-    procedure EarlyExitHelper(Skip: Boolean) // A34: d39 (the helper may exit before its Insert; no publisher)
+    procedure EarlyExitHelper(Skip: Boolean) // d39
     var
-        Job: Record "H Job";
+        Canoe: Record "H Canoe";
     begin
-        Dirt(Job);
-        InsertJobUnless(Job, Skip);
+        Paint(Canoe);
+        StoreUnlessTold(Canoe, Skip);
     end;
 
-    procedure AliasSave(Template: Record "H Job") // A35: d39 (the receiver is also passed by var)
+    [IntegrationEvent(false, false)]
+    local procedure OnBeforeStore(var Canoe: Record "H Canoe"; var IsHandled: Boolean)
+    begin
+    end;
+
+    local procedure StoreUnlessHandled(var Canoe: Record "H Canoe")
     var
-        Job: Record "H Job";
+        IsHandled: Boolean;
     begin
-        Dirt(Job);
-        Job.SaveAlias(Job, Template);
+        OnBeforeStore(Canoe, IsHandled);
+        if IsHandled then
+            exit;
+        Canoe.Modify();
     end;
 
-    procedure DirtPublic(var Job: Record "H Job")
+    procedure IsHandledHelper()              // d39 (a subscriber may skip the save)
+    var
+        Canoe: Record "H Canoe";
     begin
-        Job.Validate(Name, 'p');
+        Paint(Canoe);
+        StoreUnlessHandled(Canoe);
     end;
 
-    procedure SaveRec(var Job: Record "H Job")
+    local procedure StoreAfterEvent(var Canoe: Record "H Canoe")
+    var
+        IsHandled: Boolean;
     begin
-        Job.Insert();
+        OnBeforeStore(Canoe, IsHandled);
+        Canoe.Modify();
+    end;
+
+    procedure PublisherBeforeSave()          // d39 (a subscriber may reload or replace the record, F5)
+    var
+        Canoe: Record "H Canoe";
+    begin
+        Paint(Canoe);
+        StoreAfterEvent(Canoe);
+    end;
+
+    // Saves on every path, but Init drops the caller's write first (OP1).
+    local procedure BlankAndStore(var Canoe: Record "H Canoe")
+    begin
+        Canoe.Init();
+        Canoe.Insert();
+    end;
+
+    procedure HelperReinits()                // d39
+    var
+        Canoe: Record "H Canoe";
+    begin
+        Paint(Canoe);
+        BlankAndStore(Canoe);
+    end;
+
+    [TryFunction]
+    local procedure TryStore(var Canoe: Record "H Canoe")
+    begin
+        Canoe.Modify();
+    end;
+
+    procedure TryHelperShape()               // d39 (the errors of a [TryFunction] helper are caught)
+    var
+        Canoe: Record "H Canoe";
+    begin
+        Paint(Canoe);
+        if TryStore(Canoe) then;
+    end;
+
+    procedure ReceiverCall()                 // no d39 (a table procedure saves its Rec)
+    var
+        Canoe: Record "H Canoe";
+    begin
+        Paint(Canoe);
+        Canoe.StoreSelf();
+    end;
+
+    procedure AliasSave(Spare: Record "H Canoe") // d39 (the receiver is also passed by var)
+    var
+        Canoe: Record "H Canoe";
+    begin
+        Paint(Canoe);
+        Canoe.StoreAlias(Canoe, Spare);
+    end;
+
+    // ---- how deep the saving helper is ----------------------------------------
+
+    // Saves on every path through a helper of its own.
+    local procedure StoreQuietly(var Canoe: Record "H Canoe")
+    begin
+        Store(Canoe);
+    end;
+
+    procedure NestedHelper()                 // no d39
+    var
+        Canoe: Record "H Canoe";
+    begin
+        Paint(Canoe);
+        StoreQuietly(Canoe);
+    end;
+
+    local procedure StoreOneDown(var Canoe: Record "H Canoe")
+    begin
+        Canoe.Modify();
+    end;
+
+    local procedure StoreTwoDown(var Canoe: Record "H Canoe")
+    begin
+        StoreOneDown(Canoe);
+    end;
+
+    local procedure StoreThreeDown(var Canoe: Record "H Canoe")
+    begin
+        StoreTwoDown(Canoe);
+    end;
+
+    local procedure StoreFourDown(var Canoe: Record "H Canoe")
+    begin
+        StoreThreeDown(Canoe);
+    end;
+
+    procedure ThreeLevels()                  // no d39 (the save is 3 helpers down)
+    var
+        Canoe: Record "H Canoe";
+    begin
+        Paint(Canoe);
+        StoreThreeDown(Canoe);
+    end;
+
+    procedure FourLevels()                   // d39 (4 helpers down: past the bound)
+    var
+        Canoe: Record "H Canoe";
+    begin
+        Paint(Canoe);
+        StoreFourDown(Canoe);
+    end;
+
+    // ---- what happens between the call and the save ---------------------------
+
+    procedure PreservingHelper()             // no d39 (the helper between provably leaves the record be)
+    var
+        Canoe: Record "H Canoe";
+    begin
+        Paint(Canoe);
+        if IsRed(Canoe) then;
+        Store(Canoe);
+    end;
+
+    local procedure IsRedAfterCaughtError(var Canoe: Record "H Canoe"): Boolean
+    begin
+        asserterror Error('no paint left');
+        exit(Canoe.Color = 'red');
+    end;
+
+    procedure AssertInHelper()               // d39 (the helper between holds an asserterror)
+    var
+        Canoe: Record "H Canoe";
+    begin
+        Paint(Canoe);
+        if IsRedAfterCaughtError(Canoe) then;
+        Store(Canoe);
+    end;
+
+    procedure CallerReloads()                // d39 (the caller reloads before the helper saves)
+    var
+        Canoe: Record "H Canoe";
+    begin
+        Paint(Canoe);
+        if Canoe.FindLast() then;
+        Store(Canoe);
+    end;
+
+    local procedure TakeOver(var Canoe: Record "H Canoe"; Spare: Record "H Canoe")
+    begin
+        Canoe := Spare;
+    end;
+
+    procedure IndirectReplace(Spare: Record "H Canoe") // d39 (a helper replaces the record)
+    var
+        Canoe: Record "H Canoe";
+    begin
+        Paint(Canoe);
+        TakeOver(Canoe, Spare);
+        Store(Canoe);
+    end;
+
+    local procedure NewCanoe() Result: Record "H Canoe"
+    begin
+        Result.Seats := 1;
+    end;
+
+    procedure AssignFromCall()               // d39 (`Canoe := <call>` replaces the record)
+    var
+        Canoe: Record "H Canoe";
+    begin
+        Paint(Canoe);
+        Canoe := NewCanoe();
+        Store(Canoe);
+    end;
+
+    procedure ReassignInLoop(Spare: Record "H Canoe") // d39 (pass 2's `Canoe := Spare` drops pass 1's write)
+    var
+        Canoe: Record "H Canoe";
+        Coat: Integer;
+    begin
+        for Coat := 1 to 2 do begin
+            Canoe := Spare;
+            Paint(Canoe);
+        end;
+        Store(Canoe);
+    end;
+
+    local procedure ReplaceShared()
+    begin
+        SharedCanoe := SharedSpare;
+    end;
+
+    procedure GlobalTouch()                  // d39 (a call that does not pass the global still reaches it)
+    begin
+        Paint(SharedCanoe);
+        ReplaceShared();
+        Store(SharedCanoe);
+    end;
+
+    // ---- a save that inserts --------------------------------------------------
+
+    local procedure AddToRack(var Canoe: Record "H Canoe")
+    begin
+        Canoe.Insert();
+    end;
+
+    procedure InsertingHelper()              // no d39 (an insert saves the record too)
+    var
+        Canoe: Record "H Canoe";
+    begin
+        Paint(Canoe);
+        AddToRack(Canoe);
+    end;
+
+    // The insert is the condition of an `if` with nothing after `then`.
+    local procedure TryRack(var Canoe: Record "H Canoe")
+    begin
+        if Canoe.Insert(true) then;
+    end;
+
+    procedure InsertInCondition()            // no d39
+    var
+        Canoe: Record "H Canoe";
+    begin
+        Paint(Canoe);
+        TryRack(Canoe);
+    end;
+
+    // ---- `repeat` loops -------------------------------------------------------
+
+    procedure RepeatGuard()                  // d39 (as LoopGuard: a later pass leaves with the first one's write)
+    var
+        Canoe: Record "H Canoe";
+    begin
+        repeat
+            if HasColor(Canoe) then
+                exit;
+        until Canoe."No." <> '';
+        Store(Canoe);
+    end;
+
+    procedure ReassignInRepeat(Spare: Record "H Canoe") // d39 (as ReassignInLoop)
+    var
+        Canoe: Record "H Canoe";
+        Coat: Integer;
+    begin
+        repeat
+            Canoe := Spare;
+            Paint(Canoe);
+            Coat += 1;
+        until Coat = 2;
+        Store(Canoe);
+    end;
+
+    // ---- called by the table extension ----------------------------------------
+
+    procedure StoreRow(var Canoe: Record "H Canoe")
+    begin
+        Canoe.Modify();
+    end;
+
+    procedure PaintRow(var Canoe: Record "H Canoe")
+    begin
+        Canoe.Validate(Color, 'orange');
     end;
 }

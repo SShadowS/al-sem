@@ -1,12 +1,12 @@
 //! d40 must not blame a caller whose record is loaded by a helper, nor a routine
 //! that only forwards its own parameter.
 //!
-//! On CDO the B3 resolution exposed both shapes: `EMailTemplateLine.GetV2Line(Line)`
-//! loads `Line` with `Line.Get(...)` before the call d40 flagged, and obsolete
-//! forwarders pass their own `var Line` parameter to the next overload. The load
-//! is the caller's job there, and the L4 walker composes the callee's entry
-//! requirement into the forwarder's parameter role, so d40 judges the forwarder's
-//! callers instead. Drives the REGISTERED d40 over inline workspaces.
+//! The B3 resolution exposed both shapes in real code: a helper loads the record
+//! before the call d40 flagged, and a forwarder passes its own `var` parameter on
+//! to another routine. The load is the caller's job there, and the L4 walker
+//! composes the callee's entry requirement into the forwarder's parameter role,
+//! so d40 judges the forwarder's callers instead. Drives the REGISTERED d40
+//! over inline workspaces.
 
 use al_sem::engine::l5::detectors::registered_detectors;
 use al_sem::engine::l5::finding::Finding;
@@ -57,7 +57,7 @@ const READER: &str = r#"
     end;
 "#;
 
-/// The CDO `GetV2Line` shape: a helper loads the record through its `var`
+/// A helper loads the record through its `var`
 /// parameter before the call.
 #[test]
 fn record_loaded_by_helper_is_not_flagged() {
@@ -188,7 +188,7 @@ fn helper_loading_on_one_path_counts_like_an_own_branch_load() {
     assert_eq!(blamed(&own_branch), Vec::<String>::new());
 }
 
-/// The CDO forwarder shape: `Forward` passes its own `var` parameter on. The
+/// A forwarder: `Forward` passes its own `var` parameter on. The
 /// owner that loads is clean; the owner that does not is blamed, not `Forward`.
 #[test]
 fn forwarder_of_its_var_parameter_defers_to_the_owner() {
@@ -319,8 +319,7 @@ fn by_value_parameter_loaded_by_var_helper_needs_no_load_at_entry() {
 /// A forwarder passing its own `var` record to a callee with no role for that
 /// parameter (a `var Variant`) takes L4's opaque branch: every composed fact,
 /// `loads_from_db_param` / `initialises_param` included, becomes Unknown (not
-/// Yes, so d40 does not count it as a load). Dormant on CDO (no such site in the
-/// digest graph: zero `copies_into_param: Unknown` before and after).
+/// Yes, so d40 does not count it as a load).
 #[test]
 fn forwarding_to_an_opaque_callee_makes_load_facts_unknown() {
     use al_sem::engine::l4::effect_lattice::EffectPresence;

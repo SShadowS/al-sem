@@ -67,11 +67,8 @@ impl fails the direct `Run` check; skipping the objects' pass first PASSED (the 
 repeated object-field text), so the fixture gained a table with two `Code[20]` fields, after
 which the same break fails; skipping the `dep_meta` values' pass fails the cross-file `Run`
 check. CDO: after each task's commit the two JSON files were `cmp`-identical to the ones the
-S10.1b binary wrote just before T1 (SHA-256 `--program-call-graph-stats`
-`2009fab1ca0849ab5c065759b873806e585b429e5b45c3cbdee178302e343c25`,
-`--dependency-bodies-stats --sites`
-`659e744a8fa0a5f3f748679e069ed97637f4a7b2c106cab4f68d51bece16f1cd`; the JSON files themselves
-were not kept). No golden moved.
+S10.1b binary wrote just before T1 (`--program-call-graph-stats` and
+`--dependency-bodies-stats --sites`; the JSON files themselves were not kept). No golden moved.
 
 ## Result (T4, 2026-10-08; `tools/census-probe/runs-s10-2/` vs `runs-s10-1b/`)
 

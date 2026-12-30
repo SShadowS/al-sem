@@ -4,8 +4,7 @@
 //! dependency (its own paths end at the dependency boundary, rule B) was proved
 //! by a workspace parameter-bound producer's path instead: `F.Insert()` on a
 //! `var Record` parameter became its evidence, and `prove`'s
-//! `unknown-table-write` blocker pointed at that typed insert (Continia DO:
-//! three such blockers anchored at a typed `CDO File` insert).
+//! `unknown-table-write` blocker pointed at that typed insert.
 //!
 //! Proved at its own operation, the write is a dependency boundary group's,
 //! and a group listed only the resources its facts name: a write with none

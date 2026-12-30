@@ -5,7 +5,7 @@
 //! directory's disk full, those writes failed, the dependency loader took the
 //! failure for an unreadable `.app`, and the dependency silently vanished: same
 //! binary, same input, exit 0, different call graph and different `analyze`
-//! output (seen on CDO, 2026-10-04: 504 unknown edges instead of 0).
+//! output (seen on a large workspace, 2026-10-04, as new unknown edges).
 //!
 //! The precondition is stated by the environment, not produced by the engine:
 //! the child's temp directory is an existing regular FILE, so no temp file can

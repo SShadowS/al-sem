@@ -274,7 +274,7 @@ codeunit 50305 "B7 More"
     end;
 
     // B7 review: a Commit before the run in the same loop iteration ends
-    // the writes of earlier iterations too (CDO's SendQueue shape).
+    // the writes of earlier iterations too.
     procedure LoopCommitRun()
     var
         R: Record "B7 Rec";
@@ -614,8 +614,8 @@ fn error_collection_is_stated_and_the_error_kept() {
 
 /// Errors beyond a call into dependency code are one boundary group per
 /// crossing (cross-app mode): the group is caught when every route to its
-/// crossing crosses a trap. CDO's `SendQueue` had many such groups behind its
-/// checked `Codeunit.Run`.
+/// crossing crosses a trap. In real code one checked `Codeunit.Run` can have
+/// many such groups behind it.
 const DEP_TRAP_AL: &str = r#"codeunit 50190 "Ws Trap Runner"
 {
     trigger OnRun()

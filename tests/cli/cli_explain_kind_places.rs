@@ -1,10 +1,9 @@
 //! Engine limits wave 0 (B8): explain's kind lines (`errors at N places`,
 //! `background tasks at N places`, …) name the dependency routines a group of
 //! places enters ONCE, and list where they are entered, keeping every place
-//! and every count. On CDO `CDO Update Handled Sales::SetHandled` (an event
-//! with several subscribers raised at many `ModifyAll` sites) the lines repeated
-//! every subscriber's name once per site, about 5 KB, and never showed the
-//! sites.
+//! and every count. Before, where one event with several subscribers was raised
+//! at many sites, the lines repeated every subscriber's name once per site and
+//! never showed the sites.
 //!
 //! The shape: `Grp Caller.Run` calls the dependency's `Grp Dep.Make` at three
 //! call sites (lines 7, 8 and 9); `Make`'s `T.Insert()` is an implicit error.

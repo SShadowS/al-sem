@@ -1,8 +1,8 @@
 //! A Variant's own type tests (`V.IsRecord()`, `V.IsGuid()`, …) are platform
 //! built-ins with no AL code behind them, so they resolve; any other member of
 //! a Variant stays dynamic. They were open dynamic calls, so `prove` blocked on
-//! them (Continia DO: `RecVariant.IsRecord`, `ReferenceVariant.IsGuid`,
-//! `FilteringVariant.IsRecordRef` across 7 claims).
+//! them (in Microsoft's code: `RecVariant.IsRecord`, `ReferenceVariant.IsGuid`,
+//! `FilteringVariant.IsRecordRef`).
 
 use std::path::Path;
 use std::process::Command;

@@ -275,7 +275,7 @@ codeunit 50720 "E Checks"
         exit(Total);
     end;
 
-    // Triage (CDO): the loop re-filters its own record; FindFirst and FindSet are not shown
+    // Triage: the loop re-filters its own record; FindFirst and FindSet are not shown
     // equivalent, so d69 stays quiet (skip `loopRepositions`).
     procedure RefilterInLoop(): Integer
     var
@@ -416,7 +416,7 @@ fn d68_fires_on_existence_checks_never_read() {
 /// green: `LoopNotWholeBranch`'s extra statement precedes the loop); the same-record check off
 /// fires `OtherRecordLoop`; `FindSet` accepted fires `FindSetLoop`; the temp skip off fires
 /// `TempLoop`; the loop-repositions guard's member-call arm off fires `RefilterInLoop` (the
-/// CDO triage's false positive: `SetRecFilter` mid-loop). Not broken here: "the loop exhausts its record" is `PLoop::exhausting_advance`,
+/// triage's false positive: `SetRecFilter` mid-loop). Not broken here: "the loop exhausts its record" is `PLoop::exhausting_advance`,
 /// pinned by the body walk's own tests (#49/#50), and pairing by line was never written.
 #[test]
 fn d69_fires_on_findfirst_paired_with_its_loop() {

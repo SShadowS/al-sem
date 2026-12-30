@@ -1,14 +1,13 @@
 //! G36: a RecordRef write behind `if not R.FieldExist(N) then exit;` writes
 //! only a table that has field `N`.
 //!
-//! Continia DO's `UpdateHandledFields(var FilterRecord: RecordRef)` modifies
-//! whatever table the RecordRef holds, after `if not
-//! FilterRecord.FieldExist(6175274) then exit;`. Every `writes-table` question
-//! got an `unknown-table-write`; only tables a DO extension gives that field
-//! (Sales Header, …) can be written there.
+//! `R` is a parameter, so nothing in the routine names its table, and every
+//! `writes-table` question got an `unknown-table-write`. But for a
+//! table without the field the routine returns at the guard: only one that
+//! has it, in its own declaration or from a tableextension, can be written.
 //!
 //! The fixture also has a real table sharing its number with the extension
-//! (`FG Other` 50400 / `FG Doc Ext` 50400, as DO's 6175275): the model's
+//! (`FG Other` 50400 / `FG Doc Ext` 50400): the model's
 //! extension-field merge looked the extension's stub up by that id and took
 //! the table instead, so `FG Doc` never got field 50.
 
@@ -18,7 +17,7 @@ use std::process::Command;
 /// the last row of that id.
 const SOURCE: &str = r#"tableextension 50400 "FG Doc Ext" extends "FG Doc"
 {
-    fields { field(50; Handled; Boolean) { } }
+    fields { field(50; "Oil Level"; Integer) { } }
 }
 table 50400 "FG Other"
 {
@@ -179,25 +178,47 @@ codeunit 50403 "FG Mgt"
     var
         G: RecordRef;
 
-    procedure SetHandled(V: Variant)
+    procedure TopUpOil(var Machine: RecordRef)
     var
-        RecRef: RecordRef;
+        OilLevel: FieldRef;
     begin
-        RecRef.GetTable(V);
-        Update(RecRef);
+        // No service on Sundays: an exit before the guard leaves the guard as it is.
+        if Date2DWY(Today(), 1) = 7 then
+            exit;
+        if not Machine.FieldExist(50) then
+            exit;
+        OilLevel := Machine.Field(50);
+        OilLevel.Value := 5;
+        Machine.Modify();
     end;
 
-    procedure Update(var R: RecordRef)
+    // The caller's number picks the table: nothing here names it either.
+    procedure ServiceFirstMachine(TableNo: Integer)
     var
-        F: FieldRef;
+        Machine: RecordRef;
     begin
-        if R.Number = 0 then
+        Machine.Open(TableNo);
+        if Machine.FindFirst() then
+            TopUpOil(Machine);
+    end;
+
+    // An exit on the RecordRef's own number stands before the field guard.
+    procedure ScrapMachine(var Machine: RecordRef)
+    begin
+        if Machine.Number = 0 then
             exit;
-        if not R.FieldExist(50) then
+        if not Machine.FieldExist(50) then
             exit;
-        F := R.Field(50);
-        F.Value := true;
-        R.Modify();
+        Machine.Delete();
+    end;
+
+    // The RecordRef gets its table from a Variant.
+    procedure ScrapAnything(Scrap: Variant)
+    var
+        Machine: RecordRef;
+    begin
+        Machine.GetTable(Scrap);
+        ScrapMachine(Machine);
     end;
 
     procedure Unguarded(var R: RecordRef)
@@ -780,15 +801,20 @@ fn a_field_guarded_recordref_write_writes_only_tables_with_the_field() {
     };
     // The extension gives `FG Doc` field 50; nothing gives it `FG Log` or
     // `FG Other` (whose number the extension shares).
-    assert_eq!(answer("Update", "FG Doc"), "yes");
-    assert_eq!(answer("Update", "FG Log"), "no");
-    assert_eq!(answer("Update", "FG Other"), "no");
+    assert_eq!(answer("TopUpOil", "FG Doc"), "yes");
+    assert_eq!(answer("TopUpOil", "FG Log"), "no");
+    assert_eq!(answer("TopUpOil", "FG Other"), "no");
     // Asked by number, the same answers (G40: by number the guard was not
     // read, and `FG Log` answered `unknown`).
-    assert_eq!(answer("Update", "50401"), "yes");
-    assert_eq!(answer("Update", "50402"), "no");
+    assert_eq!(answer("TopUpOil", "50401"), "yes");
+    assert_eq!(answer("TopUpOil", "50402"), "no");
     // Through the caller that hands it the RecordRef.
-    assert_eq!(answer("SetHandled", "FG Log"), "no");
+    assert_eq!(answer("ServiceFirstMachine", "FG Log"), "no");
+    // The same guard behind an exit on the RecordRef's number, and from a
+    // caller whose RecordRef gets its table from a Variant.
+    assert_eq!(answer("ScrapMachine", "FG Doc"), "yes");
+    assert_eq!(answer("ScrapMachine", "FG Log"), "no");
+    assert_eq!(answer("ScrapAnything", "FG Log"), "no");
     // Controls: no guard, or a guard the RecordRef is rebound past.
     assert_eq!(answer("Unguarded", "FG Log"), "unknown");
     assert_eq!(answer("Rebound", "FG Log"), "unknown");

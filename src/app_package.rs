@@ -412,7 +412,7 @@ fn parse_manifest_xml(content: &str) -> Result<AppMetadata> {
     // `internal` visibility, so a stray `<Module>` elsewhere in the manifest
     // must never be picked up as a spurious friend (a latent false-`Source`
     // vector). Behavior-preserving on real manifests — verified against a
-    // real CTS-CDN manifest where `<Module>` appears exclusively under
+    // real manifest where `<Module>` appears exclusively under
     // `<InternalsVisibleTo>`.
     let internals_visible_to = doc
         .descendants()
@@ -717,17 +717,17 @@ mod tests {
     // Task 1.5: `<InternalsVisibleTo>` friend-app parsing (`parse_manifest_xml`)
     // -----------------------------------------------------------------------
 
-    /// Minimal manifest matching the shape confirmed against a real CTS-CDN
-    /// `.app` (`<InternalsVisibleTo><Module Id Name Publisher/></...>`).
+    /// Minimal invented manifest in the shape alc writes
+    /// (`<InternalsVisibleTo><Module Id Name Publisher/></...>`).
     const MANIFEST_WITH_FRIENDS: &str = r#"<?xml version="1.0" encoding="utf-8"?>
 <Package xmlns="http://schemas.microsoft.com/navx/2015/manifest">
-  <App Id="0745e76d-0b72-4641-87c2-ee45db5d2c32" Name="Continia Delivery Network" Publisher="Continia Software" Version="29.0.0.101335" Runtime="17.0" Platform="28.0.0.0" Application="28.0.0.0" />
+  <App Id="5505cbe0-79af-4502-ac24-0e000ade1e40" Name="Harbour Timetable Network" Publisher="Blue Lantern Labs" Version="14.2.0.104417" Runtime="17.0" Platform="28.0.0.0" Application="28.0.0.0" />
   <Dependencies>
-    <Dependency Id="e4b442d0-e8e3-4210-bfca-f1e66686caa0" Name="Continia System Application" Publisher="Continia Software" MinVersion="29.0.0.0" />
+    <Dependency Id="318d51ff-fde3-40c4-8a14-7dd74adf43c6" Name="Harbour Utility Application" Publisher="Blue Lantern Labs" MinVersion="14.0.0.0" />
   </Dependencies>
   <InternalsVisibleTo>
-    <Module Id="f4b69b55-c90d-4937-8f53-2742898fa948" Name="Continia Document Output" Publisher="Continia Software" />
-    <Module Id="d3b95842-4a61-4d42-96f2-839a6e3b907c" Name="Continia Delivery Network Utility" Publisher="Continia Software" />
+    <Module Id="3117ec20-ec8d-4d9a-952a-ee5f0db30383" Name="Harbour Passenger Notice" Publisher="Blue Lantern Labs" />
+    <Module Id="08f05350-9c01-468b-ba23-5cc849d9feb6" Name="Harbour Timetable Network Utility" Publisher="Blue Lantern Labs" />
   </InternalsVisibleTo>
 </Package>
 "#;
@@ -735,20 +735,20 @@ mod tests {
     #[test]
     fn parse_manifest_xml_extracts_internals_visible_to_friends() {
         let meta = parse_manifest_xml(MANIFEST_WITH_FRIENDS).expect("parse manifest");
-        assert_eq!(meta.app_id, "0745e76d-0b72-4641-87c2-ee45db5d2c32");
+        assert_eq!(meta.app_id, "5505cbe0-79af-4502-ac24-0e000ade1e40");
         assert_eq!(meta.dependencies.len(), 1, "Dependency parsing unaffected");
         assert_eq!(
             meta.internals_visible_to.len(),
             2,
             "expected 2 <Module> friend entries"
         );
-        let cdo = meta
+        let friend = meta
             .internals_visible_to
             .iter()
-            .find(|f| f.name == "Continia Document Output")
-            .expect("CDO friend entry present");
-        assert_eq!(cdo.app_id, "f4b69b55-c90d-4937-8f53-2742898fa948");
-        assert_eq!(cdo.publisher, "Continia Software");
+            .find(|f| f.name == "Harbour Passenger Notice")
+            .expect("friend entry present");
+        assert_eq!(friend.app_id, "3117ec20-ec8d-4d9a-952a-ee5f0db30383");
+        assert_eq!(friend.publisher, "Blue Lantern Labs");
     }
 
     #[test]
@@ -762,12 +762,12 @@ mod tests {
         // snapshot.
         let manifest = r#"<?xml version="1.0" encoding="utf-8"?>
 <Package xmlns="http://schemas.microsoft.com/navx/2015/manifest">
-  <App Id="0745e76d-0b72-4641-87c2-ee45db5d2c32" Name="Continia Delivery Network" Publisher="Continia Software" Version="29.0.0.101335" Runtime="17.0" Platform="28.0.0.0" Application="28.0.0.0" />
+  <App Id="5505cbe0-79af-4502-ac24-0e000ade1e40" Name="Harbour Timetable Network" Publisher="Blue Lantern Labs" Version="14.2.0.104417" Runtime="17.0" Platform="28.0.0.0" Application="28.0.0.0" />
   <Dependencies>
-    <Dependency Id="e4b442d0-e8e3-4210-bfca-f1e66686caa0" Name="Continia System Application" Publisher="Continia Software" MinVersion="29.0.0.0" />
+    <Dependency Id="318d51ff-fde3-40c4-8a14-7dd74adf43c6" Name="Harbour Utility Application" Publisher="Blue Lantern Labs" MinVersion="14.0.0.0" />
   </Dependencies>
   <InternalsVisibleTo>
-    <Module Id="f4b69b55-c90d-4937-8f53-2742898fa948" Name="Continia Document Output" Publisher="Continia Software" />
+    <Module Id="3117ec20-ec8d-4d9a-952a-ee5f0db30383" Name="Harbour Passenger Notice" Publisher="Blue Lantern Labs" />
   </InternalsVisibleTo>
   <SomeOtherSection>
     <Module Id="stray-guid" Name="Stray Impostor" Publisher="Nobody" />
@@ -785,7 +785,7 @@ mod tests {
             .iter()
             .map(|f| f.app_id.as_str())
             .collect();
-        assert_eq!(ids, vec!["f4b69b55-c90d-4937-8f53-2742898fa948"]);
+        assert_eq!(ids, vec!["3117ec20-ec8d-4d9a-952a-ee5f0db30383"]);
         assert!(
             !ids.contains(&"stray-guid"),
             "stray <Module> outside <InternalsVisibleTo> must not be treated as a friend"

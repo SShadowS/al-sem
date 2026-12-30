@@ -5,8 +5,8 @@
 //! helper leaves it Validate-dirty, the forwarder's own parameter is dirty at
 //! exit too (the L4 walker composes var-to-var calls), so the dirt is not
 //! discarded in the forwarder: d39 judges it one level up, at the routine that
-//! owns the record. On CDO the B3 resolution of the obsolete `NewMail` /
-//! `CreateAndSendMail` forwarders exposed this as false d39 findings.
+//! owns the record. Once the B3 resolution bound calls to such forwarders in
+//! real code, d39 gave false findings on them.
 //!
 //! The forwarder still fires when it discards the dirt itself (reloads the
 //! record after the call), because then its own parameter is not dirty at exit.
@@ -60,7 +60,7 @@ const LEAF: &str = r#"
     end;
 "#;
 
-/// The CDO shape: `Forward` only passes its `var` record through; `Outer`
+/// The plain case: `Forward` only passes its `var` record through; `Outer`
 /// owns the record and persists it. Nothing is discarded anywhere.
 #[test]
 fn passthrough_var_param_is_not_flagged() {
@@ -142,8 +142,7 @@ fn forwarder_writing_its_var_record_defers_to_the_owner() {
     assert_eq!(blamed(&body), vec!["OuterDrops".to_string()]);
 }
 
-/// The helper persists on one path only, so it is dirty at exit on the other
-/// (the CDO `NewMail` shape: `Insert` inside a loop that may not run). The
+/// The helper persists on one path only, so it is dirty at exit on the other. The
 /// forwarder's own parameter must inherit that dirt; it used to come out clean,
 /// which blamed the forwarder and hid the owner.
 #[test]
@@ -171,9 +170,8 @@ fn passthrough_of_helper_that_persists_on_one_path_blames_the_owner() {
     assert_eq!(blamed(body), vec!["Outer".to_string()]);
 }
 
-/// The forwarder calls the helper inside `exit(...)` (the CDO
-/// `CreateAndSendMail` shape). The walker must apply that call before it
-/// records the exit state; it used to record the state from before the call.
+/// The forwarder calls the helper inside `exit(...)`. The walker must apply that
+/// call before it records the exit state; it used to record the state from before the call.
 #[test]
 fn passthrough_inside_exit_expression_blames_the_owner() {
     let body = r#"
@@ -338,7 +336,7 @@ const LOADER: &str = r#"
     end;
 "#;
 
-/// The CDO `CreateAndSendMail` shape: the call sits in one arm of an `if` and the
+/// The call sits in one arm of an `if` and the
 /// helper that loads the record sits in the other arm. Only one of them runs, so
 /// the helper does not drop the call's dirt: the dirt goes back to the caller and
 /// the forwarder is not blamed. The owner that persists stays clean.

@@ -265,9 +265,9 @@ fn member_displays_paste_back_with_and_without_caption() {
     assert!(actions > 0, "the fixture holds page actions");
 }
 
-/// The CDO round trip (run by `output_cdo::cdo_selectors_round_trip`, so
-/// `scripts/cdo-gate` runs it). One resolution per selector over ~20,000
-/// routines is quadratic, so every workspace routine's selector and display
+/// The `CDO_WS` round trip (run by `output_cdo::cdo_selectors_round_trip`, so
+/// `scripts/cdo-gate` runs it). One resolution per selector is quadratic on a
+/// large workspace, so every workspace routine's selector and display
 /// go through ONE batched resolution (no diagnostic, and the roots are
 /// exactly the routines: a selector that named no routine, two, or a
 /// routine no other selector names shows), and each member trigger and each

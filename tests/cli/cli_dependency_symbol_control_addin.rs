@@ -104,8 +104,8 @@ fn a_dependency_usercontrol_resolves_against_its_symbol_only_addin() {
 /// The add-in's procedures map back to the raw ABI. The graph holds them as
 /// SymbolOnly routines of a dependency WITH source; the ABI integrity check's
 /// raw index re-read only symbol-only dependencies, so each was an unmapped
-/// "ingestion bug" (on the pinned CDO baseline: the 9 procedures of the System
-/// Application's legacy `Microsoft.Dynamics.Nav.Client.WebPageViewer`).
+/// "ingestion bug" (for example the procedures of the System Application's
+/// legacy `Microsoft.Dynamics.Nav.Client.WebPageViewer`).
 #[test]
 fn a_source_dependency_symbol_addin_maps_back_to_the_raw_abi() {
     let t = tempfile::tempdir().unwrap();

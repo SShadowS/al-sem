@@ -5,8 +5,8 @@
 //! own writes as its caller's, writes after the Commit, writes in a sibling
 //! branch that never reaches it, and a checked `Codeunit.Run`'s writes, which
 //! run in their own transaction. d8 called a routine a transaction "manager"
-//! from that count, and every one of its cross-app findings on CDO/DO was a
-//! false positive.
+//! from that count, and its cross-app findings in real code were
+//! false positives.
 //!
 //! Here a span member's pending writes are the effects of the sites that MAY
 //! RUN BEFORE its call toward the Commit (for the Commit routine: before the
@@ -853,8 +853,8 @@ impl<'a> PendingCtx<'a> {
 /// writes nor the cone of a routine called from outside the group (a checked
 /// run's target included) explain. That catches a cone fact with no edge
 /// behind it; it subtracts by table, so such a fact on a table a run also
-/// writes is still dropped (no such fact is known; on CDO the residue was empty
-/// for every routine checked).
+/// writes is still dropped (no such fact is known; on a large workspace the
+/// residue was empty for every routine checked).
 pub(crate) struct RunCleanCones<'a> {
     /// The routines walked: they reach a checked run over `fwd`, have a
     /// summary and one row (a collided id's edges are read through one row
@@ -1196,7 +1196,7 @@ impl<'a> RunCleanCones<'a> {
             arm_tables.extend(out.tables.difference(&code).copied());
             out.tables = code;
         }
-        // The walk follows forward sites the cone does not (on CDO some
+        // The walk follows forward sites the cone does not (in real code some
         // routines' sites reach writes their cone leaves out): keep only the
         // cone's, so leaving the runs out can remove a write, never add one.
         let mut cone = Effects::default();
@@ -2927,8 +2927,7 @@ fn walk_node(
         // An earlier iteration ran the whole body. Then this iteration runs
         // the body's statements before the one that holds `t`: a `Commit()`
         // among them ends everything before it, earlier iterations included
-        // (B7 review: CDO's `SendQueue` commits before its checked
-        // `Codeunit.Run` inside a `repeat` loop).
+        // (B7 review: a loop that commits before its checked `Codeunit.Run`).
         "for" | "foreach" | "while" | "repeat" => {
             // sol r2 P1: the first pass of a `repeat` runs nothing of the loop before `t`.
             let first = repeat.then(|| (may.open.clone(), may.cleared, out.clone()));
@@ -3444,8 +3443,7 @@ mod tests {
         ]);
         assert!(!before_committed(&in_branch, "T").1);
         // A Commit in a loop on the way to T in the same iteration ends what
-        // ran before, earlier iterations included (B7 review: CDO's
-        // `SendQueue` commits before its checked run inside `repeat`).
+        // ran before, earlier iterations included (B7 review).
         let in_loop = b(vec![
             op("a"),
             with("while", vec![op("w"), op("C"), op("T"), op("z")], None),

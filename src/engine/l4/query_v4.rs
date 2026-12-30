@@ -6,7 +6,8 @@
 //!   `payload.routines` (`r:<n>` → display, signature, object, definition
 //!   anchor, stableId, selector), and the row carries `"r:<n>"`. An
 //!   operation's own place stays on its row: `origin` is `{routine: "r:<n>",
-//!   file, line, column}` (ConTinAI reads `origin.line`, no join needed).
+//!   file, line, column}` (another program that reads the output needs
+//!   `origin.line` with no join).
 //! - **`via`** (§7.2): its most common value is `payload.defaults.via`; a row
 //!   carries `via` only when it differs.
 //! - **Touch witnesses** (§7.1, F38): a caller row of `up.callers[]` refers to

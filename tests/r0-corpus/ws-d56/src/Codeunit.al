@@ -51,7 +51,7 @@ codeunit 50926 "D56 Demo"
 
     // NOT FLAGGED: the SOURCE cursor is a temporary in-memory buffer being
     // materialized into a persisted record — a different row, and the copy is a
-    // SQL-free struct copy (the DO false-positive shape: temp-buffer → persisted).
+    // SQL-free struct copy, so a finding here would be a false positive.
     procedure MaterializeBuffer()
     var
         TempBuf: Record "D56 Customer" temporary;
@@ -82,10 +82,10 @@ codeunit 50926 "D56 Demo"
     end;
 
     // NOT FLAGGED: the clone reassigns the SOURCE cursor's CURRENT KEY field (set
-    // via SetCurrentKey, not the table's declared PK) before the write — the
-    // real-world MoveEmailLog shape (Continia's `EmailLog2 := EmailLog;
-    // EmailLog2."Record ID" := ...; EmailLog2.Modify()` inside a loop, keyed on
-    // SetCurrentKey's "Record ID", not the PK).
+    // via SetCurrentKey, not the table's declared PK) before the write. The rule
+    // must read the key the cursor walks, not only the primary key: a clone that
+    // changes that key field is meant to differ from the cursor's row, so it is
+    // no redundant second write.
     procedure CloneAndRemapCurrentKey()
     var
         Cust: Record "D56 Customer";

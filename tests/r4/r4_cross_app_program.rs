@@ -221,7 +221,7 @@ fn hidden_call_evidence(dir: &Path) -> String {
 
 /// The workspace's own app.json `internalsVisibleTo` is read: its friend resolves
 /// the call, a non-friend is refused. Before S7.1 the workspace unit's friend list
-/// was always empty, so DO's test app had many `InternalNotVisible` call sites.
+/// was always empty, so a test app's friend calls were `InternalNotVisible`.
 ///
 /// Discrimination (2026-10-06): restoring `internals_visible_to: Vec::new()` for
 /// the workspace unit in `SnapshotBuilder` makes the friend case come back
@@ -478,8 +478,8 @@ fn d13_count(dir: &Path) -> usize {
 
 /// d13 and calls into a dependency's `internal` procedure, end to end through the
 /// cross-app base. A FRIEND (named in the dependency's `<InternalsVisibleTo>`) was
-/// let in on purpose: no finding (engine-switch S8.5; all such cross-app
-/// findings on CDO/DO were friend calls). A stranger's call cannot compile: the
+/// let in on purpose: no finding (engine-switch S8.5; in real code such
+/// findings were friend calls). A stranger's call cannot compile: the
 /// program resolver refuses it (`InternalNotVisible`), so there is no edge to flag.
 /// d13's remaining positive is the `[InternalProc]` shape (`ws-d13-internal-call`'s
 /// golden).
@@ -552,8 +552,8 @@ fn table(number: u32, name: &str) -> String {
 
 /// S7.4: the cross-app model holds dependency OBJECTS, and an object-anchored
 /// finding (d64 names its page) is scoped by the object's app: a dependency's API
-/// page is not reported, the workspace's is. On DO, three Microsoft "System
-/// Application Test Library" mock API pages were reported before this.
+/// page is not reported, the workspace's is. Before this, mock API pages of
+/// Microsoft's "System Application Test Library" were reported.
 ///
 /// Discrimination (2026-10-06): dropping the object entries from
 /// `run_detectors_cross_app`'s role map reports the dependency page too
@@ -658,8 +658,8 @@ fn d43_confidence(dir: &Path) -> Vec<String> {
 /// S7.4 triage fix: d43 reaches a dependency caller that skips its write on
 /// IsHandled. A subscriber that sets IsHandled unconditionally is "confirmed"; one
 /// that can `exit` before the setter sets it on some paths only, so "likely" —
-/// `classify_subscriber` called every top-level setter "always sets" (CDO's eDocs
-/// Sending Profile subscriber, several findings on CDO and DO).
+/// `classify_subscriber` called every top-level setter "always sets" (seen in real
+/// code).
 ///
 /// Discrimination (2026-10-06): removing the `exit_before` condition in
 /// `classify_subscriber` makes the early-exit case "confirmed"; restored, it passes.
@@ -734,9 +734,9 @@ fn d43_follows_a_codeunit_variable_call_to_a_dependency_publisher() {
 }
 
 /// S7.4: the cross-app world is the workspace and the dependencies it requires. An
-/// app that depends ON the workspace — a test app — is loaded by the snapshot (DO's
-/// ancestor `.alpackages` holds one) but is not one of them; its subscribers made
-/// two d45 false positives and hid four dead-event d12 findings on DO.
+/// app that depends ON the workspace — a test app — is loaded by the snapshot (an
+/// ancestor `.alpackages` can hold one) but is not one of them; its subscribers made
+/// false d45 findings and hid true dead-event d12 findings.
 ///
 /// Discrimination (2026-10-06): making `ProgramContext::is_required_dependency`
 /// accept every app but the workspace puts the test app's routine in the model and
@@ -807,8 +807,8 @@ fn shared_subscribers_workspace(dir: &Path) {
 
 /// S7.4 triage fix: d44 anchors a finding on a WORKSPACE subscriber when the event
 /// has one. It took the first subscriber in id order, which in cross-app mode can
-/// be a dependency's; the scope filter then dropped the finding (some were lost on CDO and
-/// DO for OnRegisterManualSetup).
+/// be a dependency's; the scope filter then dropped the finding (seen in real
+/// code for OnRegisterManualSetup).
 ///
 /// Since ENG-757 each workspace subscriber has its own finding; here there is one.
 #[test]
@@ -880,7 +880,7 @@ fn without_dependencies_cross_app_mode_reports_what_single_app_mode_does() {
 /// workspace's `TempBlob.CreateOutStream` nor the dependency's own
 /// `TempBlobImpl.CreateOutStream` (on a `Codeunit "Temp Blob Impl."`) gets a
 /// FILE fact. S7.6 first stopped the substring match that took `Temp Blob Impl.`
-/// for `Temp Blob` (CDO's d47 reported one stream twice); the r2 fact check
+/// for `Temp Blob` (d47 reported one stream twice); the r2 fact check
 /// (n10, c25) then found the workspace's own `Temp Blob` call reported as file
 /// access, and `capability::io::is_file_write_call` dropped the `Temp Blob` arm.
 /// A `File` write is still one (the positive control).
@@ -968,7 +968,7 @@ fn d61_count(dir: &Path) -> usize {
 
 /// S7.6 triage fix: d61 flags a write the flag can SKIP, never one that runs
 /// because the subscriber set it. `if IsHandled then Log.Modify()` is the
-/// "a result was produced" shape (CDO/DO `OnSelectReportLayout`, 5 false
+/// "a result was produced" shape (Microsoft's `OnSelectReportLayout`, false
 /// positives once the Base Application subscriber was in view); `if not IsHandled
 /// then` and `if IsHandled then exit else` are the bypass. A compound guard
 /// (`ws-event-ishandled-nested-guard`) stays flagged.

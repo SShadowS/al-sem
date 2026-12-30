@@ -263,7 +263,7 @@ codeunit 50810 "K Loops"
             until R.Next() = 0;
     end;
 
-    // Triage (CDO): a `while` loop's own advance is its condition's Next; Delete is safe.
+    // Triage: a `while` loop's own advance is its condition's Next; Delete is safe.
     procedure SafeWhileDelete()
     var
         R: Record "K Row";

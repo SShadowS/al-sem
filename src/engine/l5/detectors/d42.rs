@@ -282,7 +282,7 @@ pub fn detect_d42(
                     }
                     Some(Narrow::Known(fields)) => fields,
                 };
-                // Compare normalized names: a `SetLoadFields("CDO Send Code")` argument keeps
+                // Compare normalized names: a quoted `SetLoadFields` argument keeps
                 // its quotes, the callee's required field does not (ENG-750: every quoted
                 // field read as missing).
                 let loaded_keys: HashSet<String> =

@@ -6,7 +6,7 @@
 //! call-site ids (`{rid}/cs{n}`) collide too and `edges_by_from[{rid}]` mixes BOTH
 //! bodies' edges under one key. d1's root-edge lookup (`find(callsite_id == cs.id)`)
 //! can then pick the SIBLING body's edge for THIS body's in-loop call site — walking
-//! a chain the loop is not on (the CDO batch-7 `eDocumentsConfigExists` shape).
+//! a chain the loop is not on (a false finding seen in real code).
 //!
 //! The fix: the picked edge's TARGET must match the call site's own callee name
 //! (the resolver resolves by name, so a genuinely-own edge ALWAYS matches — the

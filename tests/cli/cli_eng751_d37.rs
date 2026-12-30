@@ -57,22 +57,22 @@ page 50761 "D37 Card Reset"
         Rec.Init();
     end;
 }
-page 50752 "D37 Dialog"
+page 50752 "D37 Picker"
 {
     PageType = StandardDialog;
 
     var
-        DataRecord: Record "D37 Item";
+        PickedItem: Record "D37 Item";
 
-    // info: GetDataRecord hands DataRecord to its caller.
+    // info: GetPickedItem hands PickedItem to its caller.
     trigger OnOpenPage()
     begin
-        DataRecord.Validate(Name, 'Dialog');
+        PickedItem.Validate(Name, 'Picked');
     end;
 
-    procedure GetDataRecord(var R: Record "D37 Item")
+    procedure GetPickedItem(var R: Record "D37 Item")
     begin
-        R := DataRecord;
+        R := PickedItem;
     end;
 }
 codeunit 50753 "D37 Exit Global"
@@ -711,7 +711,7 @@ fn d37_skips_page_persisted_rec_and_downgrades_handed_out_globals() {
     let mut want: Vec<(String, String, String, Option<String>)> = [
         ("OnOpenPage", "Rec", "medium", None),
         ("OnNewRecord", "Rec", "medium", None),
-        ("OnOpenPage", "DataRecord", "info", Some("GetDataRecord")),
+        ("OnOpenPage", "PickedItem", "info", Some("GetPickedItem")),
         ("ValidateExit", "G", "info", Some("GetG")),
         ("ValidateTransfer", "G", "info", Some("TransferOut")),
         ("ValidatePersisted", "G", "info", Some("OnRun")),

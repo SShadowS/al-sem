@@ -29,8 +29,8 @@ use crate::snapshot::{AppSetSnapshot, ParsedUnit, TrustTier, parse_snapshot};
 /// updater's "rung 2" (rebuild only the workspace layer, over an UNCHANGED
 /// dep layer — see [`assemble_program_graph`]) reuses one `DepLayer` across
 /// many workspace edits without re-parsing or re-extracting a single
-/// dependency file (T3 Task 3 measured dep-parse alone at ~1.19s on CDO —
-/// the cost this primitive exists to stop paying on every keystroke).
+/// dependency file (parsing them is the cost this primitive exists to stop
+/// paying on every keystroke).
 ///
 /// Built by [`build_dep_layer`]; merged with a freshly-extracted primary
 /// [`ParsedUnit`] by [`assemble_program_graph`].
@@ -1001,7 +1001,7 @@ pub(crate) fn sets_own_symbols(text: &str) -> bool {
 /// the `LookupPageId` values it and the loaded table extensions of it declare
 /// (`ObjectNode::lookup_pages`). An extension whose base table does not
 /// resolve to a table with source adds nothing. A dependency's table counts
-/// as the workspace's does: in Continia DO a zero-id `Page.Run` on
+/// as the workspace's does: in real code a zero-id `Page.Run` on
 /// Base Application's `Service Document Log` (`LookupPageID = "Service
 /// Document Log"`) was an unresolved dynamic run.
 fn source_lookup_pages(graph: &ProgramGraph) -> HashMap<ObjectNodeId, Vec<String>> {
@@ -2321,9 +2321,9 @@ codeunit 50100 "Ws2 Cu"
 
     /// Pin the post-Task-2 `source_overload_aliased` collision-guard-marked
     /// GROUP count on CDO (sigfp-and-ambiguous-reclassification plan, Task 2,
-    /// T1-review fold-in). Pre-Task-2 (source `sig_fp` always `0`), CDO
-    /// had ALIASED groups, about 2 % of them primary — every genuine
-    /// same-name/same-arity overload pair, since none had distinct ids.
+    /// T1-review fold-in). Pre-Task-2 (source `sig_fp` always `0`), every
+    /// genuine same-name/same-arity overload pair was an ALIASED group,
+    /// since none had distinct ids.
     /// Post-Task-2, a real overload pair gets a real distinct `sig_fp` and no
     /// longer reaches the guard at all; a NONZERO count here now means a
     /// genuine `sig_fp` NORMALIZATION COLLISION survived — a threshold
@@ -2599,8 +2599,8 @@ codeunit 50100 "Ws2 Cu"
     }
 
     /// A SINGLE ABI routine (no collision at all) must NEVER be marked —
-    /// this is the `GetContent`-shaped real-world case (CDO's 2 real
-    /// resolved chain edges) that must keep resolving after this fix.
+    /// this is the shape of a real chained call on a dependency's
+    /// procedure, which must keep resolving after this fix.
     #[test]
     fn abi_single_routine_never_marked_collapsed() {
         let app = AppRef(0);

@@ -49,7 +49,7 @@ nonetheless large enough to matter to the seam's own budget.
 | CPU | AMD Ryzen 9 9950X3D, 16 cores / 32 threads |
 | RAM | 93.7 GB |
 | OS | Windows 11 Enterprise 10.0.26200 |
-| Artifact volume | `C:\Users\SShadowS\AppData\Local\Temp` |
+| Artifact volume | the system drive's temp folder |
 | Profile | `release-fast` (thin LTO, `codegen-units = 4`) — never a debug build |
 | Pool | `big_stack::big_stack_pool()`, the same constructor and sizing `snapshot::parse::parse_snapshot` uses (`src/snapshot/parse.rs:86`), not rayon's global pool |
 | Date | 2026-08-07 |
@@ -63,8 +63,8 @@ would sit at the bottom of each range rather than the top.
 
 ## Workspace and population
 
-`PACK_BENCH_WS` named a second private workspace ("DO" below): the primary app
-plus its dependencies.
+`PACK_BENCH_WS` named a large private workspace: the primary app plus its
+dependencies.
 
 The gate measures the dependency source files, the dependency objects
 (`DepLayer::dep_objects`), the dependency routines (`DepLayer::dep_routines`) and the
@@ -74,18 +74,18 @@ Per app, as the gate prints it:
 
 | app | version | files | objects | routines |
 |---|---|---:|---:|---:|
-| Continia Document Output *(the analyzed app — never packed)* | — | — | — | — |
+| the analyzed app *(never packed)* | — | — | — | — |
 | Base Application | 28.1.49838.50268 | 8,073 | 7,990 | 100,944 |
 | System Application | 28.1.49838.50268 | 1,319 | 1,299 | 8,738 |
 | System | 28.0.50197.0 | 361 | 332 | 290 |
 | Business Foundation | 28.1.49838.50268 | 96 | 96 | 379 |
-| Other apps of the publisher | — | — | — | — |
+| other dependencies | — | — | — | — |
 | Application *(symbol-only: ABI nodes, no `RoutineMeta`)* | 28.1.49838.50268 | 0 | 0 | 0 |
 
 ### The population is a little below the figures the plan quoted. What is established, and what is not.
 
 `docs/2026-08-02-dep-parse-sizing.md` sized dependency files, `dep_objects` and
-`dep_routines` on "DO" — the same three metrics, read from the same
+`dep_routines` on a private workspace — the same three metrics, read from the same
 `DepLayer` fields. This run measures a little less on all three.
 
 **Established, and this is the part that matters for the gate:** the snapshot sees
@@ -97,7 +97,7 @@ matching the snapshot's dependency file count. Nothing is dropped.
 `.alpackages` contents had changed since August 2. That is contradicted by the
 packages' own dates, and the assertion is withdrawn. What the record actually supports:
 
-- `docs/2026-08-02-dep-parse-sizing.md` names no workspace path, only "DO".
+- `docs/2026-08-02-dep-parse-sizing.md` names no workspace path.
 - Another root of the checkout, measured with this same bench, gives more on all three
   metrics.
 - **Neither root reproduces the sizing doc's triple.** The other root is a better fit on

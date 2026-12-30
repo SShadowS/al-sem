@@ -845,8 +845,8 @@ fn explain_groups_list_what_they_count() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// T-W2-21: the fields the ConTinAI pipeline reads (`effects.py` from query
-/// effects, `verify.py` from prove; spec §8.3) are present with their types,
+/// T-W2-21: the fields another program that reads the output needs (from query
+/// effects and from prove; spec §8.3) are present with their types,
 /// on the fixture: query effects rows (`via` `direct` exactly when the
 /// operation is the queried routine's own, `operationId`, `origin.routine`
 /// → `payload.routines.{stableId, objectDisplay, display}`, `origin.{file,
@@ -1712,7 +1712,7 @@ pub(crate) fn cdo_round2_size_ratchets() {
             // loaded-subscriber assumption it rests on (`assumes`, ~4 KB).
             // 391_000 -> 398_000 on 2026-12-19 (ENG-691, measured 394,082 B):
             // new conditional platform-event crossings into the System App's
-            // `Filter Tokens Impl.` and into CTS-CDN code add entries
+            // `Filter Tokens Impl.` and into another app's code add entries
             // (orchestrator's yes, ~1 % margin).
             // 398_000 -> 415_000 on 2026-12-25 (ENG-345, orchestrator's yes, 1 % margin,
             // measured 410,749 B): the errors a platform call raises for some values only, each

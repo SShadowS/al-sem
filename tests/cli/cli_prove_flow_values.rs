@@ -1,12 +1,13 @@
 //! r3 E2 (spec `2026-11-08-output-validation-r3.md` §1 E2): values inside a
 //! routine and `var` parameters passed to an event publisher (n01).
 //!
-//! Continia DO's `CreateAndSendMail` takes `UseSMTP` by value, may set it,
-//! passes it `var` to the publisher `OnBeforeCreateAndSendMailV2`, derives
-//! `IsEmailPreview := not UseSMTP`, and reaches a COMMIT only under `if
-//! IsEmailPreview`. `FV Mail` is that shape. Each other case states its
-//! precondition in `SOURCE` and asks `prove … writes-table:<T>` (one table per
-//! guarded write); the controls keep every write that can still run a `yes`.
+//! A value passed `var` to a publisher that no loaded subscriber listens to
+//! keeps its value, so a COMMIT behind its negation is ruled out. In `FV
+//! Ferry`, `CallAtPier` takes `Foggy` by value, passes it `var` to the
+//! publisher `OnApproachPier`, derives `MayDock := not Foggy`, and reaches a
+//! COMMIT only under `if MayDock`. Each other case states its precondition in
+//! `SOURCE` and asks `prove … writes-table:<T>` (one table per guarded
+//! write); the controls keep every write that can still run a `yes`.
 
 use std::path::Path;
 use std::process::Command;
@@ -55,27 +56,27 @@ codeunit 50330 "FV Flow"
     // ---- a value derived with `not` from a reassigned parameter (n01) ----
     procedure NotFromTrue()
     begin
-        Derived(true, false);
+        Derived(true, true);
     end;
 
     procedure NotFromFalse()
     begin
+        Derived(true, false);
+    end;
+
+    procedure NotFromBranch()
+    begin
         Derived(false, false);
     end;
 
-    procedure NotFromHandle()
-    begin
-        Derived(false, true);
-    end;
-
-    local procedure Derived(UseSmtp: Boolean; Handle: Boolean)
+    local procedure Derived(Windy: Boolean; Sheltered: Boolean)
     var
-        Preview: Boolean;
+        Rough: Boolean;
     begin
-        if Handle then
-            UseSmtp := true;
-        Preview := not UseSmtp;
-        if Preview then
+        if not Windy then
+            Sheltered := true;
+        Rough := not Sheltered;
+        if Rough then
             W(2);
     end;
 
@@ -332,12 +333,12 @@ codeunit 50330 "FV Flow"
         ExitGuard(true);
     end;
 
-    local procedure ExitGuard(Smtp: Boolean)
+    local procedure ExitGuard(Anchored: Boolean)
     var
-        Preview: Boolean;
+        Drifting: Boolean;
     begin
-        Preview := not Smtp;
-        if not Preview then
+        Drifting := not Anchored;
+        if not Drifting then
             exit;
         W(24);
     end;
@@ -533,51 +534,94 @@ codeunit 50331 "FV Subscribers"
             T.Insert();
     end;
 }
-codeunit 50332 "FV Mail"
+codeunit 50332 "FV Ferry"
 {
-    // n01's shape: the COMMIT runs only in the preview branch, and a caller
-    // passing UseSMTP = true cannot reach it unless a subscriber changes it.
-    procedure SendNow()
+    [IntegrationEvent(false, false)]
+    local procedure OnApproachPier(var IsHandled: Boolean; Knots: Integer; var Foggy: Boolean)
     begin
-        CreateAndSend(true, false);
     end;
 
-    procedure SendPreview()
-    begin
-        CreateAndSend(false, false);
-    end;
-
-    local procedure CreateAndSend(UseSMTP: Boolean; UseHandleDoc: Boolean)
+    // The COMMIT runs only when the ferry may dock, and a caller passing
+    // Foggy = true cannot reach it unless a subscriber changes Foggy.
+    local procedure CallAtPier(Foggy: Boolean)
     var
+        MayDock: Boolean;
         IsHandled: Boolean;
-        IsEmailPreview: Boolean;
     begin
-        if UseHandleDoc then
-            UseSMTP := true;
-        OnBeforeCreateAndSend(UseSMTP, UseHandleDoc, IsHandled);
+        OnApproachPier(IsHandled, 3, Foggy);
         if IsHandled then
             exit;
-        IsEmailPreview := not UseSMTP;
-        if IsEmailPreview then
-            OpenMail(Unknown());
+        MayDock := not Foggy;
+        if MayDock then
+            BoardCars();
     end;
 
-    local procedure OpenMail(Modal: Boolean)
+    // The last guard stands in a called routine: the condition line collects
+    // guards across the call.
+    local procedure BoardCars()
+    var
+        Car: Record "FV T26";
+        CarsWaiting: Boolean;
     begin
-        if Modal then
+        CarsWaiting := Car.FindFirst();
+        if CarsWaiting then
             Commit();
     end;
 
-    local procedure Unknown(): Boolean
-    var
-        T: Record "FV T26";
+    procedure SailClear()
     begin
-        exit(T.FindFirst());
+        CallAtPier(false);
     end;
 
-    [IntegrationEvent(false, false)]
-    local procedure OnBeforeCreateAndSend(var UseSMTP: Boolean; UseHandleDoc: Boolean; var IsHandled: Boolean)
+    procedure SailInFog()
     begin
+        CallAtPier(true);
+    end;
+}
+codeunit 50333 "FV Kiln"
+{
+    [IntegrationEvent(false, false)]
+    local procedure OnPotPlaced(var Raw: Boolean)
+    begin
+    end;
+
+    // The by-value flag may change under a condition before a publisher takes it `var`.
+    local procedure PlacePot(Raw: Boolean; Soaked: Boolean)
+    begin
+        if Soaked then
+            Raw := true;
+        OnPotPlaced(Raw);
+        if not Raw then
+            Commit();
+    end;
+
+    procedure PlaceDryPot()
+    begin
+        PlacePot(false, false);
+    end;
+
+    procedure PlaceSoakedPot()
+    begin
+        PlacePot(false, true);
+    end;
+
+    // The guard is a parameter, and its argument is the result of a call.
+    procedure StampNextPot()
+    begin
+        StampPot(PotOnShelf());
+    end;
+
+    local procedure StampPot(Ready: Boolean)
+    begin
+        if Ready then
+            Commit();
+    end;
+
+    local procedure PotOnShelf(): Boolean
+    var
+        Pot: Record "FV T26";
+    begin
+        exit(Pot.FindLast());
     end;
 }
 "#;
@@ -701,16 +745,16 @@ fn a_literal_assigned_to_a_local_decides_its_branch() {
     ws.expect(&[("LitDead", "FV T1", "no")]);
 }
 
-/// n01's derivation: `Preview := not UseSmtp` after `if Handle then UseSmtp
-/// := true` (a by-value parameter that changes, which E1 cannot bind).
-/// Break: `not` evaluated as the identity.
+/// A derived value: `Rough := not Sheltered` after `if not Windy then
+/// Sheltered := true` (a by-value parameter that changes, which E1 cannot
+/// bind). Break: `not` evaluated as the identity.
 #[test]
 fn a_value_derived_with_not_follows_a_reassigned_parameter() {
     let ws = Ws::new();
     ws.expect(&[
         ("NotFromTrue", "FV T2", "no"),
         ("NotFromFalse", "FV T2", "yes"),
-        ("NotFromHandle", "FV T2", "no"),
+        ("NotFromBranch", "FV T2", "no"),
     ]);
 }
 
@@ -840,31 +884,31 @@ fn evaluate_an_unresolved_call_and_a_for_counter_write_a_value() {
     ]);
 }
 
-/// `if not Preview then exit;` on a derived value guards what follows.
+/// `if not Drifting then exit;` on a derived value guards what follows.
 #[test]
 fn an_exit_guard_on_a_derived_value_prunes_what_follows() {
     let ws = Ws::new();
     ws.expect(&[("ExitGuardTrue", "FV T24", "no")]);
 }
 
-/// n01: the COMMIT behind `if IsEmailPreview` cannot run from `SendNow`
-/// (UseSMTP = true, no loaded subscriber of the publisher), and the answer
-/// names the assumption; from `SendPreview` it can, and its condition names
-/// the route's guards: the evaluated ones by value, the others not evaluated
-/// (never the `IsHandled pattern` class label).
+/// n01: the COMMIT behind `if MayDock` cannot run from `SailInFog` (Foggy =
+/// true, no loaded subscriber of the publisher), and the answer names the
+/// assumption; from `SailClear` it can, and its condition names the route's
+/// guards: the evaluated ones by value, the others not evaluated (never the
+/// `IsHandled pattern` class label).
 #[test]
-fn n01_the_preview_commit_follows_the_publishers_var_parameter() {
+fn n01_the_guarded_commit_follows_the_publishers_var_parameter() {
     let ws = Ws::new();
-    let now = ws.prove("SendNow", "may-commit");
-    assert_eq!(now["answer"], "no", "{now:#}");
+    let fog = ws.prove("SailInFog", "may-commit");
+    assert_eq!(fog["answer"], "no", "{fog:#}");
     assert_eq!(
-        now["assumptions"],
+        fog["assumptions"],
         serde_json::json!(["loaded-subscribers"]),
-        "{now:#}"
+        "{fog:#}"
     );
-    let preview = ws.prove("SendPreview", "may-commit");
-    assert_eq!(preview["answer"], "yes", "{preview:#}");
-    let text = ws.prove_human("SendPreview", "may-commit");
+    let clear = ws.prove("SailClear", "may-commit");
+    assert_eq!(clear["answer"], "yes", "{clear:#}");
+    let text = ws.prove_human("SailClear", "may-commit");
     let cond = text
         .lines()
         .find(|l| l.trim_start().starts_with("condition:"))
@@ -873,17 +917,46 @@ fn n01_the_preview_commit_follows_the_publishers_var_parameter() {
     // changes: still `false`.
     for want in [
         "IsHandled: false, evaluated",
-        "IsEmailPreview: true, evaluated",
-        "Modal: must be true, not evaluated",
+        "MayDock: true, evaluated",
+        "CarsWaiting: must be true, not evaluated",
     ] {
         assert!(cond.contains(want), "{want}: {cond}");
     }
     assert!(!cond.contains("IsHandled pattern"), "{cond}");
-    let now_text = ws.prove_human("SendNow", "may-commit");
+    let fog_text = ws.prove_human("SailInFog", "may-commit");
     assert!(
-        now_text
-            .contains("OnBeforeCreateAndSend has no loaded subscriber, so UseSMTP keeps its value"),
-        "{now_text}"
+        fog_text.contains("OnApproachPier has no loaded subscriber, so Foggy keeps its value"),
+        "{fog_text}"
+    );
+}
+
+/// The flag a publisher takes `var` was set again under a condition just
+/// before: the publisher starts from the new value, not from the caller's.
+#[test]
+fn a_flag_set_before_the_publisher_reaches_the_guard_behind_it() {
+    let ws = Ws::new();
+    let soaked = ws.prove("PlaceSoakedPot", "may-commit");
+    assert_eq!(soaked["answer"], "no", "{soaked:#}");
+    assert_eq!(
+        soaked["assumptions"],
+        serde_json::json!(["loaded-subscribers"]),
+        "{soaked:#}"
+    );
+    let dry = ws.prove("PlaceDryPot", "may-commit");
+    assert_eq!(dry["answer"], "yes", "{dry:#}");
+}
+
+/// A guard on a parameter whose argument is a call the flow cannot evaluate
+/// is named by the parameter, as not evaluated.
+#[test]
+fn a_parameter_bound_to_an_unknown_call_result_is_not_evaluated() {
+    let ws = Ws::new();
+    let stamp = ws.prove("StampNextPot", "may-commit");
+    assert_eq!(stamp["answer"], "yes", "{stamp:#}");
+    let text = ws.prove_human("StampNextPot", "may-commit");
+    assert!(
+        text.contains("Ready: must be true, not evaluated"),
+        "{text}"
     );
 }
 

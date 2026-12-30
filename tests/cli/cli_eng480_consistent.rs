@@ -647,7 +647,7 @@ fn d50_counts_each_span_once() {
 /// Row I (a checked run of a codeunit that may END with a table marked raises at the run,
 /// measured on BC 28.4) is NOT reported: it reads as on master (orchestrator 2026-12-10). The
 /// mark's reach does not follow an argument's value into the callee's branch (ENG-564: Sequence
-/// No. Mgt.'s `SetPreviewMode(PreviewMode)`), which gave false findings on CDO and DO; row I comes
+/// No. Mgt.'s `SetPreviewMode(PreviewMode)`), which gave false findings in real code; row I comes
 /// back on top of that fix (ENG-562). So neither
 /// d50 nor the trap search says anything of these runs, whose targets end marked (RowI, RowExit,
 /// RowMarkErr), clear (RowJ) or only checked-run the marker (RowWrap, RowAssertWrap): master

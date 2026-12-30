@@ -8,8 +8,7 @@
 //! object. If every such raise is resolved and passes a `temporary` record for
 //! that parameter, each subscriber's same-named parameter (AL binds subscriber
 //! parameters by NAME) is temporary, if only this event runs the subscriber.
-//! Continia Core's `OnRequestAppFeatureInformation` is this shape: one raise, a
-//! `TempAppFeature` buffer.
+//! The shape is seen in real code: one raise, with a temporary buffer.
 //!
 //! The proof is a model fact, so it is written into the model: the
 //! subscriber's parameter record variable, its record operations, and the call

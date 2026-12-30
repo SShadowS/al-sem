@@ -3656,8 +3656,8 @@ mod tests {
     /// leaves a ruled-out arm out of the compiled app and the manifest records
     /// every symbol it compiled with, `/define` ones included (alc 18.0.41,
     /// `/work/.al-sem/engine-notes/eng618/define-probe/`). Without them it is a
-    /// subscription of some builds, which never fires by default. Hand-stated:
-    /// CDO/DO have no "listed" case (their four hits are all ruled out).
+    /// subscription of some builds, which never fires by default. Hand-stated,
+    /// so that the "listed" case is covered too.
     ///
     /// DISCRIMINATION: `some_builds` ignoring `compiled_symbols` (known = false)
     /// -> row 1 keeps a `SomeBuilds` subscriber, not none; reading a guarded
@@ -4819,7 +4819,7 @@ mod tests {
 
     /// An event declared in a table or page EXTENSION is published on the base
     /// object, so a subscriber that names the base binds to the extension's
-    /// publisher. The CDO shape: table "Error Message" lives in System
+    /// publisher. The shape: table "Error Message" lives in System
     /// Application (`sys`); Base Application (`base`, depends on `sys`) adds
     /// `OnDrillDownSource` in a tableextension and subscribes to it as
     /// `ObjectType::Table, Database::"Error Message"`. A third app (`other`,

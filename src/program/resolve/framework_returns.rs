@@ -178,13 +178,10 @@ pub fn framework_return_kind(
         // `member_catalog.rs`'s `XML` phf set (ms-dynamics-smb.al-18.0.2293710):
         // every member name below is present.
         //
-        // Real CDO sites (Task 4 gate adjudication, `Codeunit 6175323 "CDO
-        // Xml Document"` / `Codeunit 6175324 "CDO Xml Node"` / `Codeunit
-        // 6175326 "CDO Xml Management"`): `XmlElement.Create(Name).
-        // AsXmlNode()` (arity 1), `XmlElement.Create(Name, '', InnerText).
-        // AsXmlNode()` (arity 3), `Node.AsXmlElement().GetChildNodes()`,
-        // `Node.AsXmlElement().Add(...)` (×3 sites), `ChildNode.AsXmlText().
-        // Value := ...`.
+        // The shapes real code needed first: `Create` with one and with three
+        // arguments, each followed by `AsXmlNode()`; `GetChildNodes()` and
+        // `Add(...)` after `AsXmlElement()`; `Value` after `AsXmlText()`
+        // (`Add` and `Value` end the chain: `member_catalog` has them).
         // ---------------------------------------------------------------
 
         // `XmlElement.Create(Text)` / `Create(Text, Text)` / `Create(Text,
@@ -194,7 +191,7 @@ pub fn framework_return_kind(
         // set, only arg count/type varies. `XmlText.Create(Text)` (arity 1,
         // methods-auto/xmltext "Static methods") also returns `XmlText`
         // (Xml) — same table row, no conflict (both collapse to `Xml`).
-        // Arity 1 and 3 are REAL CDO call shapes (confirmed above); arity 2
+        // Arity 1 and 3 are the shapes real code needed (above); arity 2
         // and 4 are the same validated overload family (fixed-prefix +
         // variadic `Any,...`) included for completeness. Arity 0 has no
         // overload (every `Create` requires at least the element/text
@@ -213,8 +210,8 @@ pub fn framework_return_kind(
         // symmetric zero-arg XmlNode<->sub-type conversion family, all
         // deterministic (the operation FAILS at runtime rather than
         // returning a different kind — never a return-kind ambiguity for
-        // this table). `AsXmlElement`/`AsXmlText`/`AsXmlNode` are the real
-        // CDO shapes (confirmed above); the remaining 7 siblings are the
+        // this table). `AsXmlElement`/`AsXmlText`/`AsXmlNode` are the
+        // shapes real code needed (above); the remaining 7 siblings are the
         // same validated, unambiguous conversion pattern, included for
         // completeness.
         (Xml, "asxmlnode", true, 0) => Some(Xml),
@@ -233,8 +230,8 @@ pub fn framework_return_kind(
         // row, unlike the sibling `GetChildElements`/`GetDescendantElements`
         // methods which DO have filtered `(Text)`/`(Text, Text)` overloads —
         // deliberately NOT tabled here, unvalidated for this task) — returns
-        // an `XmlNodeList`, which also collapses to `Xml`. Real CDO site
-        // (confirmed above): `Node.AsXmlElement().GetChildNodes()`.
+        // an `XmlNodeList`, which also collapses to `Xml`. Real code calls it
+        // after `AsXmlElement()` (above).
         (Xml, "getchildnodes", true, 0) => Some(Xml),
 
         // ---------------------------------------------------------------
@@ -259,9 +256,9 @@ pub fn framework_return_kind(
         //
         // The Dictionary's VALUE-type parameter (`[Text, Text]`) is NOT
         // tracked by `FrameworkKind::Dictionary` (a bare, non-generic
-        // variant) — deliberately: the real CDO sites this closes
-        // (`ErrInfo.CustomDimensions.ContainsKey(K)` /
-        // `ErrInfo.CustomDimensions.Get(K)`) never need to chain PAST the
+        // variant) — deliberately: the real calls this closes
+        // (`ContainsKey(K)` / `Get(K)` straight on
+        // `CustomDimensions`) never need to chain PAST the
         // `ContainsKey`/`Get` call itself (per the Task 2 report's
         // representability analysis — those calls are the LEAF edge,
         // dispatched by `member_catalog`'s `DICTIONARY` phf set, which
@@ -281,7 +278,7 @@ pub fn framework_return_kind(
         (ErrorInfo, "fieldno" | "tableid" | "pageno", true, 0) => Some(Scalar),
 
         // ---------------------------------------------------------------
-        // S9.0e (CDO dependency bodies: Base/System Application chains).
+        // S9.0e (dependency bodies: Base/System Application chains).
         //
         // Text instance methods (methods-auto/text): every overload of each
         // name has the same return, so any arity matches. Boolean and Integer
@@ -406,9 +403,9 @@ pub(crate) fn record_builtin_return_keyword(member_lc: &str, arity: usize) -> Op
 // ---------------------------------------------------------------------------
 
 /// EnumType-as-chain-base: `Ordinals()` / `Names()` invoked on an Enum VALUE
-/// receiver (`ReceiverType::EnumType` — e.g. a `Rec."Doc Status"` record-field
+/// receiver (`ReceiverType::EnumType` — e.g. a `Rec."Kite Colour"` record-field
 /// chain, once typed via `ResolveIndex::field_in_table`) both return `List of
-/// [...]`, chainable, so a deeper hop (`Rec."eSeal Service".Ordinals().
+/// [...]`, chainable, so a deeper hop (`Rec."Kite Colour".Ordinals().
 /// Count()`) types correctly via the existing `Framework(List)` machinery.
 /// DISTINCT from [`framework_return_kind`]'s table: `EnumType` is not a
 /// [`FrameworkKind`] variant (it is its own `ReceiverType` lattice value), so
@@ -420,7 +417,7 @@ pub(crate) fn record_builtin_return_keyword(member_lc: &str, arity: usize) -> Op
 /// `AsInteger` returns a primitive `Integer` (no further AL chain target —
 /// nothing for this table to add) and `FromInteger` returns the Enum type
 /// itself, not `List` (out of this table's List-only contract; no measured
-/// CDO need for it as a chain base).
+/// need for it as a chain base).
 ///
 /// Provenance: MS Learn methods-auto/enum (fetched 2026-07-02) — `Ordinals()`
 /// "Gets a list of the ordinal values of the enum" returns `List of
@@ -430,9 +427,8 @@ pub(crate) fn record_builtin_return_keyword(member_lc: &str, arity: usize) -> Op
 /// value receiver, confirming real-world membership independent of this
 /// table (the SAME `ENUM_VALUE` set the existing `ReceiverType::EnumType`
 /// LEAF dispatch in `resolver.rs` already consults for
-/// `AsInteger`/`FromInteger`/`Names`/`Ordinals`). Real CDO grounding:
-/// `Codeunit 6175455 "CDO E-Seal Setup Wizard"`,
-/// `Rec."eSeal Service".Ordinals().Count()`.
+/// `AsInteger`/`FromInteger`/`Names`/`Ordinals`). Real code has the
+/// shape: `Ordinals().Count()` on an Enum field of `Rec`.
 pub fn enum_chain_return_kind(
     member_lc: &str,
     is_method: bool,
@@ -562,7 +558,7 @@ mod tests {
         );
     }
 
-    /// The real CDO chain shapes: `XmlElement.Create(...).AsXmlNode()`,
+    /// Common chain shapes: `XmlElement.Create(...).AsXmlNode()`,
     /// `Node.AsXmlElement().GetChildNodes()`, `ChildNode.AsXmlText().Value`.
     #[test]
     fn xml_conversion_chains_resolve() {
@@ -585,7 +581,7 @@ mod tests {
     }
 
     /// The full symmetric `AsXmlXxx()` conversion family — every sibling
-    /// resolves, not just the 3 real CDO shapes.
+    /// resolves, not just the common ones.
     #[test]
     fn xml_full_asxmlxxx_family_resolves() {
         for member in [
@@ -680,7 +676,7 @@ mod tests {
         );
     }
 
-    /// `ErrorInfo.CustomDimensions()` (Task 2, the 4 ErrorInfo sites) —
+    /// `ErrorInfo.CustomDimensions()` (Task 2) —
     /// arity-0 GETTER resolves to `Dictionary`; the arity-1 SETTER form has
     /// no chainable return and must NOT resolve (same shape as
     /// `HttpRequestMessage.Content`/`Content(HttpContent)` above).

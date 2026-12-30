@@ -5,10 +5,9 @@
 //! Log.FieldNo(SystemCreatedAt))` has two 2-parameter overloads, `(Integer,
 //! Integer)` and `(Integer, JsonArray)`. Argument typing knew record
 //! built-ins only as `Text`/`RecordId`/`Guid`/`DateTime`, so the call stayed
-//! `ambiguousResolved` (Continia DO: 12 such dependency sites). Likewise a
-//! framework method's Integer result: `GetIntegrationTableMapping(Mapping,
-//! RecordID.TableNo())` over `(…, RecordId)` / `(…, Integer)`, and a List's
-//! `Count()`.
+//! `ambiguousResolved`. Likewise a framework method's Integer result:
+//! `GetIntegrationTableMapping(Mapping, RecordID.TableNo())` over
+//! `(…, RecordId)` / `(…, Integer)`, and a List's `Count()`.
 
 use std::process::Command;
 

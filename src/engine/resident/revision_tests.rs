@@ -779,71 +779,73 @@ fn concurrent_requests_and_evictions_answer_the_cold_bytes() {
 // The witness memo (plan 2026-11-03, item W).
 // ---------------------------------------------------------------------------
 
-/// The witness fixture: G23's dead path listed first (`DocBoth`: prove's
-/// literal reach prunes a listed witness path, so its pass MUTATES the
-/// entry), a root with a table read (`ReadThenQueue`: `--include-reads`
+/// The witness fixture: G23's dead path listed first (`WaterThenPick`:
+/// prove's literal reach prunes a listed witness path, so its pass MUTATES
+/// the entry), a root with a table read (`PickWhenEmpty`: `--include-reads`
 /// changes its entry) and a third root, single-app.
-const WITNESS_SOURCE: &str = r#"table 50230 "W Queue"
+const WITNESS_SOURCE: &str = r#"table 50230 "W Basket"
 {
-    fields { field(1; Code; Code[20]) { } }
-    keys { key(PK; Code) { } }
+    fields { field(1; Crop; Code[20]) { } field(2; Kilos; Decimal) { } }
+    keys { key(PK; Crop) { } }
 }
-codeunit 50231 "W Handler"
+codeunit 50231 "W Garden"
 {
-    procedure DocBoth()
-    begin
-        RunReportRec(false, 0);
-        Hop1();
-    end;
-
-    local procedure Hop1()
-    begin
-        Hop2();
-    end;
-
-    local procedure Hop2()
-    begin
-        Hop3();
-    end;
-
-    local procedure Hop3()
-    begin
-        RunReportRec(true, 0);
-    end;
-
-    local procedure RunReportRec(UseQueue: Boolean; Depth: Integer)
-    begin
-        RunReportIDRec(UseQueue, Depth);
-    end;
-
-    local procedure RunReportIDRec(UseQueue: Boolean; Depth: Integer)
-    begin
-        if Depth < 3 then
-            RunReportRec(UseQueue, Depth + 1);
-        if UseQueue then
-            QueueMail();
-    end;
-
-    procedure ReadThenQueue()
+    local procedure CarryToShed()
     var
-        Q: Record "W Queue";
+        Basket: Record "W Basket";
     begin
-        if Q.Get('A') then
-            QueueMail();
+        Basket.Crop := 'LEEK';
+        Basket.Kilos := 2;
+        Basket.Insert();
     end;
 
-    procedure QueueTwice()
+    procedure PickTwoLeeks()
     begin
-        QueueMail();
-        QueueMail();
+        CarryToShed();
+        CarryToShed();
     end;
 
-    local procedure QueueMail()
+    procedure PickWhenEmpty()
     var
-        Q: Record "W Queue";
+        Basket: Record "W Basket";
     begin
-        Q.Code := 'X';
-        Q.Insert();
+        if not Basket.FindLast() then
+            CarryToShed();
+    end;
+
+    // Three routines in a ring, one round per bed.
+    local procedure WalkGarden(BedsLeft: Integer; PickNow: Boolean)
+    begin
+        TendBed(PickNow, BedsLeft);
+    end;
+
+    local procedure TendBed(PickNow: Boolean; BedsLeft: Integer)
+    begin
+        if PickNow then
+            CarryToShed();
+        NextBed(BedsLeft, PickNow);
+    end;
+
+    local procedure NextBed(BedsLeft: Integer; PickNow: Boolean)
+    begin
+        if BedsLeft > 1 then
+            WalkGarden(BedsLeft - 1, PickNow);
+    end;
+
+    procedure WaterThenPick()
+    begin
+        RestInShade();
+        WalkGarden(4, false);
+    end;
+
+    local procedure RestInShade()
+    begin
+        ReturnToBeds();
+    end;
+
+    local procedure ReturnToBeds()
+    begin
+        WalkGarden(4, true);
     end;
 }
 "#;
@@ -900,17 +902,17 @@ fn tree_keys(rev: &Revision) -> u64 {
 fn every_order_of_the_heavy_commands_shares_one_witness() {
     use Cmd::*;
     let fixtures = [
-        witness_ws("DocBoth"),
-        witness_ws("ReadThenQueue"),
+        witness_ws("WaterThenPick"),
+        witness_ws("PickWhenEmpty"),
         r0("ws-d37", "ForwardedAfterValidate"),
         rule_b("WriteThenCommit"),
         rule_b("DepWriteThenCommit"),
     ];
-    let reads = witness_ws("ReadThenQueue");
+    let reads = witness_ws("PickWhenEmpty");
     assert_ne!(
         cold(Digest, &reads),
         cold(DigestReads, &reads),
-        "precondition: --include-reads changes ReadThenQueue's digest"
+        "precondition: --include-reads changes PickWhenEmpty's digest"
     );
     for f in &fixtures {
         let orders: [[Cmd; 3]; 6] = [
@@ -952,11 +954,11 @@ fn every_order_of_the_heavy_commands_shares_one_witness() {
 /// W2-1b the revision memoizes the entry AFTER it
 /// (`digest_cli::passed_root_entries`), once per root, so a warm ask pays
 /// nothing for it. The test pins that the digest is pruned as prove is (the
-/// dead `RunReportRec(false, …)` path is gone) and that both answers equal
+/// dead `WalkGarden(4, false)` path is gone) and that both answers equal
 /// their cold runs in this order, with one witness fill.
 #[test]
 fn a_digest_after_a_prove_answers_as_a_cold_digest() {
-    let f = witness_ws("DocBoth");
+    let f = witness_ws("WaterThenPick");
     let digest = cold(Cmd::Digest, &f);
     let text = String::from_utf8_lossy(match &digest.actions[..] {
         [crate::engine::batch::output::WriteAction::Stdout(b), ..] => b,
@@ -964,10 +966,10 @@ fn a_digest_after_a_prove_answers_as_a_cold_digest() {
     })
     .into_owned();
     // W2-1: the digest is pruned as prove is: every listed path ran through
-    // the dead `RunReportRec(false, …)` call, so none is left (the effect
-    // stays, its paths marked truncated). Since the final CDO review (item
-    // 2) the row carries its searched witness instead: the live route
-    // through `Hop1`, never the dead first call.
+    // the dead `WalkGarden(4, false)` call, so none is left (the effect
+    // stays, its paths marked truncated). The row carries its searched
+    // witness instead: the live route through `RestInShade`, never the dead
+    // call.
     // Digest 4.0.0 (§7.3): the rows read back into their 3.x shape.
     let doc =
         crate::engine::l5::digest_v4::document_to_v3(crate::engine::l5::digest_v5::document_to_v4(
@@ -979,7 +981,7 @@ fn a_digest_after_a_prove_answers_as_a_cold_digest() {
             es.iter()
                 .find(|e| e["type"] == "DB_INSERT" && e.get("crossing").is_none())
         })
-        .unwrap_or_else(|| panic!("precondition: DocBoth's insert row: {text}"));
+        .unwrap_or_else(|| panic!("precondition: WaterThenPick's insert row: {text}"));
     assert_eq!(row["pathsKept"], 0, "no listed path is left: {row}");
     assert_eq!(
         row["paths"][0]["searched"], true,
@@ -989,8 +991,8 @@ fn a_digest_after_a_prove_answers_as_a_cold_digest() {
     assert!(
         doc["payload"]["routines"][first]["display"]
             .as_str()
-            .is_some_and(|d| d.ends_with("::Hop1")),
-        "precondition: DocBoth's digest lists no dead path: {text}"
+            .is_some_and(|d| d.ends_with("::RestInShade")),
+        "precondition: WaterThenPick's digest lists no dead path: {text}"
     );
     let rev = revision(&f);
     assert_eq!(answer(&rev, Cmd::Prove, &f), cold(Cmd::Prove, &f), "prove");
@@ -1009,8 +1011,8 @@ fn a_digest_after_a_prove_answers_as_a_cold_digest() {
 /// passes, each its own index build); reverted, it passes.
 #[test]
 fn one_pass_computes_a_requests_witnesses_and_another_view_finds_them() {
-    let f = witness_ws("ReadThenQueue");
-    let roots = ["DocBoth", "QueueTwice", "ReadThenQueue"];
+    let f = witness_ws("PickWhenEmpty");
+    let roots = ["WaterThenPick", "PickTwoLeeks", "PickWhenEmpty"];
     let rev = revision(&f);
     let explain = explain_many(&f, &roots);
     let warm = rev.answer(&*explain, &Control::unreserved()).unwrap();
@@ -1036,9 +1038,9 @@ fn one_pass_computes_a_requests_witnesses_and_another_view_finds_them() {
 /// their witnesses in its first witness fill, and its two later witness
 /// fills are lookups in the request's scratch that reserve nothing. (Each
 /// reserving again, at the case's estimate, which is the batch's observed
-/// peak once observed, refused a 699-root diff on CDO: 2042 MiB per root
-/// over a 7.4 GB RSS, after the batch itself had fitted.) Every other
-/// fill still reserves, and the answer is its cold run's.
+/// peak once observed, refuses a diff over many roots after the batch itself
+/// had fitted.) Every other fill still reserves, and the answer is its cold
+/// run's.
 ///
 /// DISCRIMINATION (2026-11-05): `serve_plan` handing the store the
 /// request's own `ctl` (no in-hand check) fails "one witness reservation"
@@ -1046,8 +1048,8 @@ fn one_pass_computes_a_requests_witnesses_and_another_view_finds_them() {
 #[test]
 fn a_requests_witness_batch_reserves_once() {
     use std::sync::Mutex;
-    let f = witness_ws("ReadThenQueue");
-    let roots = ["DocBoth", "QueueTwice", "ReadThenQueue"];
+    let f = witness_ws("PickWhenEmpty");
+    let roots = ["WaterThenPick", "PickTwoLeeks", "PickWhenEmpty"];
     let rev = revision(&f);
     let kinds: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
     let reserve = |kind: &'static str,
@@ -1078,10 +1080,9 @@ fn a_requests_witness_batch_reserves_once() {
 /// A request's trees' reservation can reclaim kind after kind: the request
 /// lets its ready snapshot go before it reserves, so the reclaim's first
 /// eviction (an earlier request's witness) leaves the earlier request's
-/// tree with one owner, and the tree goes too. Found on CDO (output
-/// validation round 4, p09): 33 earlier trees (2.5 GB) stayed resident
-/// through every reclaim, the floor read the whole RSS and an explain was
-/// refused as impossible. The answer is still its cold run's.
+/// tree with one owner, and the tree goes too. Otherwise the earlier trees
+/// stay resident through every reclaim, the floor reads the whole RSS and an
+/// explain is refused as impossible. The answer is still its cold run's.
 ///
 /// DISCRIMINATION (2026-11-08): keeping the ready snapshot through the
 /// trees' reservation (no `drop(snap)` before it) fails "the earlier tree
@@ -1089,9 +1090,9 @@ fn a_requests_witness_batch_reserves_once() {
 #[test]
 fn a_requests_trees_reclaim_evicts_an_earlier_requests_tree() {
     use std::sync::Mutex;
-    let f = witness_ws("ReadThenQueue");
+    let f = witness_ws("PickWhenEmpty");
     let rev = revision(&f);
-    let first = explain_many(&f, &["DocBoth"]);
+    let first = explain_many(&f, &["WaterThenPick"]);
     rev.answer(&*first, &Control::unreserved()).unwrap();
     let held = |kind: &str| rev.keys_where(|k| k.kind() == kind).len();
     assert_eq!(held("tree"), 1, "precondition: the first request's tree");
@@ -1113,7 +1114,7 @@ fn a_requests_trees_reclaim_evicts_an_earlier_requests_tree() {
         stop: &|| None,
         reserve: &reserve,
     };
-    let second = explain_many(&f, &["QueueTwice"]);
+    let second = explain_many(&f, &["PickTwoLeeks"]);
     let warm = rev.answer(&*second, &ctl).unwrap();
     assert_eq!(warm, crate::engine::batch::standalone_output(&*second));
     let evicted = evicted.into_inner().unwrap();
@@ -1137,14 +1138,14 @@ fn a_streamed_impact_reserves_one_batch_and_holds_it_through_compute() {
     use crate::engine::impact::jobs::{MainAsk, MainJob};
     use crate::engine::l5::digest_cli::STREAM_BATCHES;
     use std::sync::Mutex;
-    let f = witness_ws("ReadThenQueue");
+    let f = witness_ws("PickWhenEmpty");
     let rev = revision(&f);
     fn main(hand: &crate::engine::batch::job::HandOff, root_batch: Option<usize>) -> MainJob<'_> {
         MainJob {
             inputs: hand,
             single_app: true,
             ask: MainAsk::Routines(
-                ["DocBoth", "QueueTwice", "ReadThenQueue"]
+                ["WaterThenPick", "PickTwoLeeks", "PickWhenEmpty"]
                     .iter()
                     .map(|r| r.to_string())
                     .collect(),
@@ -1212,20 +1213,20 @@ fn a_streamed_impact_reserves_one_batch_and_holds_it_through_compute() {
 
 /// An effects read over more roots than the memo's cap memoizes none: it
 /// computes its entries itself, publishes no witness, and answers its cold
-/// run's bytes; a read within the cap still memoizes. (CDO: a 699-root
-/// impact held 2+ GB of witnesses, twice over with its clones, and its
-/// trees' reservation was refused.) The cap is lowered to 2 to reach it on
-/// the fixture's three roots.
+/// run's bytes; a read within the cap still memoizes. (Without the cap an
+/// impact over many roots holds all their witnesses, twice over with its
+/// clones, and its trees' reservation is refused.) The cap is lowered to 2 to
+/// reach it on the fixture's three roots.
 ///
 /// DISCRIMINATION (2026-11-05): `witness_groups` without its cap filter (the
 /// tree read's own check kept) fails "no witness is filled" (3 fills);
 /// restored, passes.
 #[test]
 fn a_read_over_more_roots_than_the_cap_memoizes_no_witness() {
-    let f = witness_ws("ReadThenQueue");
+    let f = witness_ws("PickWhenEmpty");
     let rev = revision(&f);
     rev.set_witness_memo_max(2);
-    let explain = explain_many(&f, &["DocBoth", "QueueTwice", "ReadThenQueue"]);
+    let explain = explain_many(&f, &["WaterThenPick", "PickTwoLeeks", "PickWhenEmpty"]);
     let warm = rev.answer(&*explain, &Control::unreserved()).unwrap();
     assert_eq!(warm.exit, 0, "precondition: {}", warm.message());
     assert_eq!(warm, crate::engine::batch::standalone_output(&*explain));
@@ -1241,7 +1242,7 @@ fn a_read_over_more_roots_than_the_cap_memoizes_no_witness() {
         "none is published"
     );
     // Within the cap the memo serves as before.
-    let two = explain_many(&f, &["DocBoth", "QueueTwice"]);
+    let two = explain_many(&f, &["WaterThenPick", "PickTwoLeeks"]);
     let warm = rev.answer(&*two, &Control::unreserved()).unwrap();
     assert_eq!(warm, crate::engine::batch::standalone_output(&*two));
     assert_eq!(rev.fill_counts().get("witness"), Some(&2));
@@ -1259,8 +1260,8 @@ fn a_read_over_more_roots_than_the_cap_memoizes_no_witness() {
 #[test]
 fn every_route_runs_the_pass_with_its_revisions_worker_count() {
     use crate::engine::l5::digest_cli::ReachWorkers;
-    let roots = ["DocBoth", "QueueTwice", "ReadThenQueue"];
-    let f = witness_ws("ReadThenQueue");
+    let roots = ["WaterThenPick", "PickTwoLeeks", "PickWhenEmpty"];
+    let f = witness_ws("PickWhenEmpty");
     let held = |rev: &Revision, n: usize| {
         *rev.reach_probe().first_wave.lock().unwrap() =
             Some((n, std::time::Duration::from_secs(10)));
@@ -1428,7 +1429,7 @@ fn the_resident_up_walk_runs_on_the_revisions_count() {
 /// test sees the error where it expects the answer); reverted, it passes.
 #[test]
 fn a_witness_reads_the_requests_own_tree() {
-    let f = witness_ws("DocBoth");
+    let f = witness_ws("WaterThenPick");
     let rev = revision(&f);
     let out = rev.answer(&*job(Cmd::Digest, &f), &Control::unreserved());
     match out {
@@ -1462,7 +1463,7 @@ fn a_witness_reads_the_requests_own_tree() {
 /// plan" (the batch skips keys the snapshot holds); restored, it passes.
 #[test]
 fn a_witness_fill_returns_the_entry_its_snapshot_already_holds() {
-    let f = witness_ws("DocBoth");
+    let f = witness_ws("WaterThenPick");
     let rev = revision(&f);
     let out = rev
         .answer(&*job(Cmd::Digest, &f), &Control::unreserved())
@@ -1531,7 +1532,7 @@ fn explain_field<'a>(f: &'a Fixture, table: &str, field: &str) -> Box<dyn Job + 
 /// reverted, it passes.
 #[test]
 fn explain_indexes_are_built_once_per_revision_and_refilled_after_eviction() {
-    let f = witness_ws("DocBoth");
+    let f = witness_ws("WaterThenPick");
     // The `--table/--field` explain reads the declared references (ENG-163):
     // a revision a front end widened for it.
     let rev = revision_with(
@@ -1550,10 +1551,10 @@ fn explain_indexes_are_built_once_per_revision_and_refilled_after_eviction() {
         "no other command reads them"
     );
     let jobs = [
-        explain_many(&f, &["DocBoth"]),
-        explain_many(&f, &["ReadThenQueue"]),
-        explain_many(&f, &["DocBoth", "QueueTwice", "ReadThenQueue"]),
-        explain_field(&f, "W Queue", "Code"),
+        explain_many(&f, &["WaterThenPick"]),
+        explain_many(&f, &["PickWhenEmpty"]),
+        explain_many(&f, &["WaterThenPick", "PickTwoLeeks", "PickWhenEmpty"]),
+        explain_field(&f, "W Basket", "Crop"),
     ];
     for job in &jobs {
         let warm = rev.answer(&**job, &Control::unreserved()).unwrap();
@@ -1561,7 +1562,7 @@ fn explain_indexes_are_built_once_per_revision_and_refilled_after_eviction() {
         assert_eq!(warm.exit, 0, "precondition: {}", warm.message());
     }
     assert!(
-        stdout(&crate::engine::batch::standalone_output(&*jobs[3])).contains("QueueMail"),
+        stdout(&crate::engine::batch::standalone_output(&*jobs[3])).contains("CarryToShed"),
         "precondition: the field has a writer"
     );
     assert_eq!(
@@ -1907,8 +1908,8 @@ fn retained_emission_equals_a_composition_for_every_routine() {
 ///
 /// TLS-35: compared as one digest per subject, with the fold and every other
 /// evictable artifact dropped before the cold composition, so the two sides are
-/// never held at once: peak RSS 18,541-18,717 MiB -> 4,444-4,501 MiB (one test
-/// per process, `cdo` profile, 2026-11-15).
+/// never held at once: peak memory fell to about a quarter (one test per
+/// process, `cdo` profile, 2026-11-15).
 ///
 /// DISCRIMINATION (2026-11-15): `emit_raw` skipping its 100th emitted subject
 /// -> fails, naming exactly that subject; reverted, green.
@@ -1966,7 +1967,8 @@ fn retained_emission_equals_a_composition_on_cdo() {
         assert!(report.emitted as usize > primary, "{report:?}");
         // TLS-35: per-subject digests, then the warm side's fold, cones and
         // emission are dropped before the cold composition, so the two are never
-        // held at once (the test peaked at ~18,600 MiB with both, and both as text).
+        // held at once (with both, and both as text, the test peaked about four
+        // times higher).
         let warm_digests = raw_digests(&warm);
         drop(warm);
         drop(snap);
@@ -2056,24 +2058,27 @@ fn raw_digests(raw: &InheritedFacts) -> BTreeMap<String, blake3::Hash> {
 /// answers; after the raw and the tree are evicted, the next request
 /// re-emits and still equals cold; a tree refilled over a published `Raw`
 /// emits nothing; a wider view adopts the published subject's entry and
-/// emits only the new one. Singleton roots, a recursive member (`RunReportRec`)
+/// emits only the new one. Singleton roots, a recursive member (`WalkGarden`)
 /// and the cross-app rule-B fixture.
 ///
-/// DISCRIMINATION (break with Edit, run, revert, run; 2026-11-03): (c) the
+/// DISCRIMINATION (break, run, revert, run; 2026-12-29): (c) the
 /// emission skipped (`emit_raw` recording no entry for an emitted subject)
-/// fails `["DocBoth", "RunReportRec"]: first` (bytes differ from cold: the
+/// fails `["WaterThenPick", "WalkGarden"]: first` (bytes differ from cold: the
 /// root's tree has no inherited facts); reverted, green.
 #[test]
 fn a_primary_root_gets_its_raw_facts_on_demand() {
     let cases: [(Fixture, &[&str]); 3] = [
-        (witness_ws("DocBoth"), &["DocBoth", "RunReportRec"]),
+        (
+            witness_ws("WaterThenPick"),
+            &["WaterThenPick", "WalkGarden"],
+        ),
         (
             rule_b("WriteThenCommit"),
             &["WriteThenCommit", "FillAndPost"],
         ),
         (
-            witness_ws("ReadThenQueue"),
-            &["ReadThenQueue", "QueueTwice"],
+            witness_ws("PickWhenEmpty"),
+            &["PickWhenEmpty", "PickTwoLeeks"],
         ),
     ];
     for (f, roots) in &cases {

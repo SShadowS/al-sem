@@ -2,9 +2,9 @@
 //! the per-refresh RSS creep): its live heap after a run of body-only (B) and
 //! declaration (S) refreshes, each followed by the four served asks (query,
 //! explain, prove, digest), stays within a small bound of its live heap after
-//! the first refresh, in both memory modes. On CDO the creep was measured to
-//! be the allocator's (the live heap flat within 1 MiB over 30 refreshes,
-//! `tools/census-probe refresh-seq`); this pins that no revision, row-cache
+//! the first refresh, in both memory modes. On a large workspace the creep was
+//! measured to be the allocator's, with a flat live heap
+//! (`tools/census-probe refresh-seq`); this pins that no revision, row-cache
 //! entry, dependency text, generation or other per-refresh state is kept, so
 //! a retention that comes back fails here before it costs RSS.
 //!

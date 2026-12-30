@@ -1,9 +1,9 @@
 //! G20: `alsem prove … throws-error` sees implicit runtime errors.
 //!
 //! A record lookup whose Boolean is discarded raises an error when no record
-//! matches, and `TestField` / `FieldError` raise one when they fail: Continia
-//! DO's `CDO E-Mail.Init` does an unguarded `DOSetup.Get();`, and `throws-error`
-//! answered `no` with no evidence. They are now `error-implicit` facts
+//! matches, and `TestField` / `FieldError` raise one when they fail. For a
+//! routine with only such a statement (`T.Get('A');`), `throws-error` answered
+//! `no` with no evidence. They are now `error-implicit` facts
 //! (`ERROR_IMPLICIT` effects), counted by `throws-error` only: the ordering
 //! engine and the detectors keep reading `error-throw` as an explicit `Error`.
 //!
@@ -98,12 +98,12 @@ codeunit 50181 "G20 Errors"
         Json.ReadFrom(JsonText);
     end;
 
-    // G52: an Evaluate that provably cannot fail raises nothing. Continia DO's
-    // `CDO Conflict Notific. Handler` reads a notification id this way.
+    // G52: an Evaluate that provably cannot fail raises nothing: the text is
+    // constant (no translation changes it) and parses for the target's type.
     procedure EvaluateLockedGuidLabel(): Guid
     var
         Id: Guid;
-        IdTok: Label '{a7c3e1b4-9d2f-4a8e-b5c6-d7e8f9a0b1c2}', Locked = true;
+        IdTok: Label '{457b9abe-1a23-4971-b2eb-7ec91a699cb1}', Locked = true;
     begin
         Evaluate(Id, IdTok);
         exit(Id);
@@ -113,7 +113,7 @@ codeunit 50181 "G20 Errors"
     var
         Id: Guid;
     begin
-        Evaluate(Id, '{A7C3E1B4-9D2F-4A8E-B5C6-D7E8F9A0B1C2}');
+        Evaluate(Id, '{457B9ABE-1A23-4971-B2EB-7EC91A699CB1}');
         exit(Id);
     end;
 
@@ -139,7 +139,7 @@ codeunit 50181 "G20 Errors"
     // A global target declared Guid in one arm and Integer in the other.
     procedure EvaluateIntoPreprocGlobal()
     begin
-        Evaluate(PreprocId, '{a7c3e1b4-9d2f-4a8e-b5c6-d7e8f9a0b1c2}');
+        Evaluate(PreprocId, '{457b9abe-1a23-4971-b2eb-7ec91a699cb1}');
     end;
 
     // A locked local declared in one arm only: in the other arm the name is
@@ -148,7 +148,7 @@ codeunit 50181 "G20 Errors"
     var
         Id: Guid;
 #if CLEAN99
-        ShadowTok: Label '{a7c3e1b4-9d2f-4a8e-b5c6-d7e8f9a0b1c2}', Locked = true;
+        ShadowTok: Label '{457b9abe-1a23-4971-b2eb-7ec91a699cb1}', Locked = true;
 #endif
     begin
         Evaluate(Id, ShadowTok);
@@ -158,7 +158,7 @@ codeunit 50181 "G20 Errors"
     procedure EvaluateUnlockedGuidLabel(): Guid
     var
         Id: Guid;
-        IdTxt: Label '{a7c3e1b4-9d2f-4a8e-b5c6-d7e8f9a0b1c2}';
+        IdTxt: Label '{457b9abe-1a23-4971-b2eb-7ec91a699cb1}';
     begin
         Evaluate(Id, IdTxt);
         exit(Id);
@@ -177,7 +177,7 @@ codeunit 50181 "G20 Errors"
     var
         Id: Guid;
     begin
-        Evaluate(Id, 'a7c3e1b4-9d2f-4a8e-b5c6-d7e8f9a0b1c2');
+        Evaluate(Id, '457b9abe-1a23-4971-b2eb-7ec91a699cb1');
         exit(Id);
     end;
 
@@ -201,7 +201,7 @@ codeunit 50181 "G20 Errors"
     var
         Id: Guid;
 #if CLEAN99
-        IdTok: Label '{a7c3e1b4-9d2f-4a8e-b5c6-d7e8f9a0b1c2}', Locked = true;
+        IdTok: Label '{457b9abe-1a23-4971-b2eb-7ec91a699cb1}', Locked = true;
 #else
         IdTok: Label 'not-a-guid', Locked = true;
 #endif
@@ -212,7 +212,7 @@ codeunit 50181 "G20 Errors"
 
     var
         SevenTok: Label '7', Locked = true;
-        ShadowTok: Label '{a7c3e1b4-9d2f-4a8e-b5c6-d7e8f9a0b1c2}';
+        ShadowTok: Label '{457b9abe-1a23-4971-b2eb-7ec91a699cb1}';
 #if CLEAN99
         PreprocId: Guid;
 #else
@@ -238,9 +238,8 @@ fn alsem(cwd: &Path, args: &[&str]) -> serde_json::Value {
 
 /// The record writes and `Find` in statement position, as `Get` above: AL's
 /// `[Ok :=] Rec.Modify()` raises an error when it fails and its Boolean is
-/// not consumed. Continia DO's c01 edit added a bare `Modify();` to a table
-/// field's OnValidate (`CDO E-Mail Job`), and digest said "UI and errors: none
-/// observed". The implicit-`Rec` shape (`TableTrigger`) is that edit's.
+/// not consumed. The field trigger's bare `Modify();` is the same write on the
+/// implicit `Rec`: it raises an error too, though it names no record.
 const WRITES_SOURCE: &str = r#"table 50190 "G20W T"
 {
     fields

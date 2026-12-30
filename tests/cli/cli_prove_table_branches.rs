@@ -5,8 +5,8 @@
 //! Base Application's `ApprovalsMgmt.PreventDeletingRecordWithOpenApprovalEntry`
 //! has this shape: called from a Requisition Line's `OnDelete` with its own
 //! `Rec`, its `Gen. Journal Batch` branch (into the workflow engine) cannot run,
-//! and on Continia DO every chain from `Sales-Calc. Discount` to a `Cust. Ledger
-//! Entry` write went through it.
+//! and chains from `Sales-Calc. Discount` to a `Cust. Ledger Entry` write go
+//! through it.
 
 use std::path::Path;
 use std::process::Command;
@@ -319,8 +319,7 @@ table 12 "Dep Batch"
 /// run is dropped whole, its event and COMMIT facts included, not only its
 /// table resources. The workspace calls `Dep Lib.Outer()` (which raises
 /// `OnDepEvent` and commits) only past `if RecRef.Number <> Database::Customer
-/// then exit;` (Continia DO: `CDO File.CalcSalesDisc`'s `Sales-Calc. Discount`
-/// run, reached with a posted service document, PRNT-QUEU-006.c8).
+/// then exit;`, which a record of another table never gets past.
 #[test]
 fn a_boundary_group_behind_a_dead_crossing_is_dropped_whole() {
     const LIB: &str = r#"codeunit 10 "Dep Lib"

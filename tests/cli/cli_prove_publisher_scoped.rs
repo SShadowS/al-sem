@@ -2,8 +2,8 @@
 //! registered by `OnRegisterTelemetryLogger` subscribers, so an unloaded app's
 //! logger is an unloaded subscriber. prove's default world assumes no
 //! subscriber beyond the loaded ones, so a call on it dispatches only to the
-//! loaded implementations. On Continia DO this was the sole blocker of 8
-//! claims (`TelemetryLogger.LogMessage`).
+//! loaded implementations. In real code this can be a claim's only blocker
+//! (`TelemetryLogger.LogMessage`).
 //!
 //! The assumption must be visible and narrow:
 //! - an answer that holds only under it carries

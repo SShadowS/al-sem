@@ -43,7 +43,7 @@ codeunit 50934 "D60 Upgrade"
 
     // NOT FLAGGED: the loop body COMPUTES the value under a parenthesized,
     // quoted-field `if` — a conditional DataTransfer cannot express. The parens +
-    // quoted field mirror the real DO shape that the identifier-only
+    // quoted field are common in real code and are what the identifier-only
     // condition_references collection misses; the structural statement-tree walk
     // still catches it.
     procedure UpgradeWithConditional()
@@ -61,7 +61,7 @@ codeunit 50934 "D60 Upgrade"
     end;
 
     // NOT FLAGGED: the loop body branches on a `case` over a quoted field — same
-    // structural reason (mirrors the DO UpgradeSendCode shape).
+    // structural reason: a loop that branches is no DataTransfer candidate.
     procedure UpgradeWithCase()
     var
         Item: Record "D60 Item";

@@ -48,8 +48,8 @@ mod tests {
     fn app(v: &str) -> AppId {
         AppId {
             guid: "g".into(),
-            name: "Core".into(),
-            publisher: "Continia".into(),
+            name: "Harbour Core".into(),
+            publisher: "Example Software".into(),
             version: v.into(),
         }
     }

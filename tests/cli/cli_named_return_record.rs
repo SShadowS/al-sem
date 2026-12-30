@@ -2,10 +2,9 @@
 //! Record T`) is a record variable of that routine, like a local. The body pass
 //! took only globals, parameters and locals as record receivers, so
 //! `Ret.Get(…)` and `Ret.Insert()` were not record operations: `query touches`
-//! left them out (round-2 fact check c30: CDO's
-//! `GetEmailTemplateFromRecord`'s `EMailTemplateHeader.Get`, and two
-//! `SendCode.Get` sites on CDO Send Code), and `digest` / `explain` saw no write
-//! on the returned record. The resolver already typed the receiver.
+//! left them out (found by a fact check of its answers), and `digest` /
+//! `explain` saw no write on the returned record. The resolver already typed
+//! the receiver.
 //!
 //! Pinned through the shipped binary, so the body walk, the model's record
 //! typing and the query and digest projections are all on the path.

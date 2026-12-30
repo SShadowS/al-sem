@@ -296,7 +296,7 @@ codeunit 51370 "PW Shapes"
     end;
 
     // The same inside a recursive SCC, where the cone keeps no guard and `literal_reach`'s own
-    // guard frames decide (as G23's `DocSaveRecursive`).
+    // guard frames decide (as G23's `WaterWholeGarden`).
     procedure ArmRecRoot()
     begin
         ArmRecPass(false, 0);

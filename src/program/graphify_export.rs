@@ -101,7 +101,7 @@ pub struct GEdge {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unknown_reason: Option<&'static str>,
     /// Reason-split Task 2, ADDITIVE key (appended last — never reorders the
-    /// fields above; BC-Brain consumes this export): the diagnostic
+    /// fields above; another program reads the output): the diagnostic
     /// [`crate::snapshot::TrustTier`] of the resolved receiver object for a
     /// `memberNotFound`-reason edge (see [`crate::program::resolve::edge::
     /// Route::receiver_tier`]'s doc). `None` on every other edge, INCLUDING
@@ -110,7 +110,7 @@ pub struct GEdge {
     pub unknown_receiver_tier: Option<&'static str>,
     /// Task 3, ADDITIVE key (appended last — never reorders the fields
     /// above): the explicit may-fire signal for [`Condition::AmbiguousDispatch`]
-    /// routes (BC-Brain contract — see [`may_fire_str`]'s doc). `Some(true)`
+    /// routes (a contract with another program that reads the output — see [`may_fire_str`]'s doc). `Some(true)`
     /// on a route one of an `AmbiguousOverload` candidate set; `None`
     /// (omitted) on every other edge, so pre-Task-3 exports stay
     /// byte-identical. NEVER `Some(false)`.
@@ -428,7 +428,7 @@ fn project_edge(
         // one graphify edge per candidate route, same per-route shape as the
         // `Resolved` arm above, but distinctly labelled `ambiguous_resolved`/
         // `ambiguous_overload` and carrying the explicit `may_fire` signal so
-        // BC-Brain never reads these as dead code (round-2 closer #3 —
+        // another program that reads the output never takes these for dead code (round-2 closer #3 —
         // BINDING). INFERRED, not AMBIGUOUS: the candidate set is a proven,
         // closed enumeration (unlike `Unknown`'s true failure) — exactly one
         // of these WILL run, this engine just cannot name which.
@@ -915,8 +915,8 @@ fn condition_str(conditions: &[Condition]) -> Option<&'static str> {
 }
 
 /// `Condition::AmbiguousDispatch` MAY-FIRE projection (Task 3 round-2 closer
-/// #3, BINDING): `graphify_export` must never let BC-Brain read
-/// `fires_by_default:false`-shaped output as dead code for these routes —
+/// #3, BINDING): `graphify_export` must never let another program that reads the
+/// output take `fires_by_default:false`-shaped output for dead code for these routes —
 /// exactly one candidate of an `AmbiguousOverload` set WILL run at runtime.
 /// ENG-707: also a `SomeBuilds` route (ENG-618's subscriber only some builds have, a two-reading
 /// call's procedure or platform method), which MAY run: no candidate is promised there.
@@ -1393,7 +1393,7 @@ mod tests {
             .collect();
         assert_eq!(amb.len(), 1);
         assert_eq!(amb[0].obligation, Some("unknown"));
-        // The raw per-route decline reason rides along for BC-Brain.
+        // The raw per-route decline reason rides along for another program that reads the output.
         assert_eq!(amb[0].unknown_reason, Some("unclassifiedCallee"));
         // Target node must exist (graphify prunes dangling edges).
         let tgt = &amb[0].target;
@@ -1531,8 +1531,8 @@ mod tests {
 
     /// One GEdge per candidate route; `dispatch_shape`/`condition`/`obligation`
     /// carry the new taxonomy strings, and EVERY `AmbiguousDispatch` route
-    /// carries the explicit `may_fire: true` signal so BC-Brain cannot read
-    /// `fires_by_default:false`-shaped output as dead code (exactly one
+    /// carries the explicit `may_fire: true` signal so another program that reads
+    /// the output cannot take `fires_by_default:false`-shaped output for dead code (exactly one
     /// candidate IS guaranteed to run). `confidence: "INFERRED"`, never
     /// `"AMBIGUOUS"` — that tier is reserved for `Unknown`'s TRUE failure
     /// (see `project_edge`'s `ObligationOutcome::Unknown` arm doc); a closed,

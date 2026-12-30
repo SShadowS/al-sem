@@ -319,18 +319,18 @@ table 50905 "ORC Blob Tab"
     fields
     {
         field(1; "No."; Code[20]) { }
-        field(2; "File Blob"; Blob) { }
+        field(2; "Pen Drawing"; Blob) { }
     }
     keys { key(PK; "No.") { } }
 }
 
 codeunit 50905 "ORC Blob"
 {
-    procedure LoadFiles()
+    procedure DrawSketches()
     var Rec: Record "ORC Blob Tab"; i: Integer;
     begin
         for i := 1 to 10 do
-            Rec.CalcFields("File Blob");
+            Rec.CalcFields("Pen Drawing");
     end;
 }
 "#;
@@ -346,20 +346,20 @@ table 50907 "ORC Flow Tab"
     fields
     {
         field(1; "No."; Code[20]) { }
-        field(3; "Amount"; Decimal) { FieldClass = FlowField; CalcFormula = sum("ORC Flow Ledger".Amount where("File No." = field("No."))); }
+        field(3; "Amount"; Decimal) { FieldClass = FlowField; CalcFormula = sum("ORC Flow Ledger".Amount where("Sketch No." = field("No."))); }
     }
     keys { key(PK; "No.") { } }
 }
 
 table 50908 "ORC Flow Ledger"
 {
-    fields { field(1; "File No."; Code[20]) { } field(2; Amount; Decimal) { } }
-    keys { key(PK; "File No.") { } }
+    fields { field(1; "Sketch No."; Code[20]) { } field(2; Amount; Decimal) { } }
+    keys { key(PK; "Sketch No.") { } }
 }
 
 codeunit 50907 "ORC Flow"
 {
-    procedure SumFiles()
+    procedure SumSketches()
     var Rec: Record "ORC Flow Tab"; i: Integer;
     begin
         for i := 1 to 10 do

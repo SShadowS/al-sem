@@ -937,7 +937,7 @@ identity. The analyze JSON's `generatedAt` is the one field ignored, and only fo
 - the negative substitution fails with the two expected violations.
 
 For each stage boundary (base → C, C → A, A → B), each side:
-1. `aldump --program-call-graph-stats $WS` JSON: byte-equal (SHA `c032c8db…a1594ef` at every
+1. `aldump --program-call-graph-stats $WS` JSON: byte-equal (the same SHA at every
    stage).
 2. `analyze $WS` at `--scope primary` and `--scope all`, cross-app and `--single-app`, in
    `--format sarif` AND `--format json` (R1-21).

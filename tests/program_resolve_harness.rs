@@ -938,8 +938,7 @@ fn abi_ingestion_integrity_cdo_gate() {
     );
     // When abi_routes_total == 0, abi_unmapped == 0 holds vacuously: the
     // workspace's deps all ship EmbeddedSource/ShowMyCode, so they resolve to
-    // Source routes rather than AbiSymbol.  The 2 true SymbolOnly deps in CDO
-    // are trivial (permissionset/translation apps) with no public routines.
+    // Source routes rather than AbiSymbol, or have no public routines.
     // ABI ingestion-path correctness is validated by the in-repo fixture tests
     // (Tests 12-14), NOT by this CDO run.  This note exists so a maintainer
     // reading a passing test output does not mistake "vacuous pass" for
@@ -1417,13 +1416,8 @@ fn dropped_obligation_is_caught_by_coverage_contract() {
 ///   - Deterministic (two consecutive runs produce identical histogram)
 ///   - `real_unknown_rate` ≤ recorded ceiling (regression guard)
 ///
-/// The ratchet notes inside cite `genuine_wrong`,
-/// `cdo_genuine_wrong_is_precedence_adjudicated` and
-/// `cdo_l3_semantic_audit_no_fresh_wrong`. Those were the CDO correctness gates
-/// when each note was written; they compared fresh against an L3-minted golden
-/// keyed by (unit, line, callee_fp). Engine-switch S9.0d (`c7194570`) deleted
-/// both with that golden, so read the citations as history. The CDO
-/// correctness gate now is `cdo_compiler_audit_explains_every_disagreement`:
+/// Whether the resolved targets are the RIGHT ones is another gate's job,
+/// `cdo_compiler_audit_explains_every_disagreement`:
 /// it compares the program's (caller, class, target) pairs, and each pair's
 /// first line (#28), with the AL compiler's call graph.
 #[test]
@@ -1455,128 +1449,25 @@ fn cdo_full_program_coverage_and_self_reported_metric() {
         report.abi_integrity().abi_unmapped_sites
     );
 
-    // ── ParseStatus::Recovered diagnostic (Task 3, preproc foundations
-    // plan) ───────────────────────────────────────────────────────────────
-    // MEASURED 2026-07-04: NOT empty at introduction — this new diagnostic
-    // immediately proved its worth by surfacing TWO real, previously-
-    // invisible tree-sitter-al grammar defects, both confined to DEPENDENCY
-    // (embedded ShowMyCode) source, NEVER the CDO primary workspace itself:
+    // ── ParseStatus::Recovered diagnostic ────────────────────────────────────
+    // No file of the pinned closure (the workspace and its dependencies'
+    // embedded source) may be only half parsed: after an ERROR recovery part
+    // of the file, such as one arm of an `#if`, is silently missing from the
+    // graph (see `recovered_file_paths`'s doc). When this check was new it
+    // found two tree-sitter-al gaps, both in dependency source and both fixed
+    // in the grammar (2026-07-04, `6d87aee`):
+    // 1. `OptionMembers = TableData,...`: the keyword as the FIRST option
+    //    member was read as the start of a permission list (Microsoft's
+    //    `Object.Table.al`, `NAVAppObjectPrerequisites.Table.al` and
+    //    `DatabaseLocks.Table.al`);
+    // 2. `# pragma ...`, with a space after the `#`.
+    // One file can be listed twice: the check runs over the parsed units
+    // before `build_program_graph` drops an app that came in both as a package
+    // and as an injected Microsoft dependency.
     //
-    // 1. `OptionMembers = TableData,...` (bare, unquoted, case-insensitive
-    //    `tabledata`) as the FIRST member immediately after `=` collided
-    //    with the `tabledata` keyword that also starts the
-    //    `tabledata_permission_list` alternative of `_property_value` —
-    //    tree-sitter dropped the first token as an ERROR and resumed
-    //    `option_member_list` from the second member onward. Reproduced
-    //    minimally: `OptionMembers = TableData,Table,Report;` errored;
-    //    `OptionMembers = Foo,TableData,Bar;` (same keyword, non-first
-    //    position) parsed clean — confirmed this was a first-position-only
-    //    ambiguity, not a general keyword-as-option-member gap (the grammar
-    //    already special-cased several OTHER keywords, e.g. `local`/
-    //    `internal`/`protected`, as valid `option_member`s). Hit the
-    //    Microsoft `System` app's `Object.Table.al` (field `Type: Option`),
-    //    `NAVAppObjectPrerequisites.Table.al` (same shape), and
-    //    `DatabaseLocks.Table.al` (same shape) — all three are variants of
-    //    the platform's standard NAV-object-type option list.
-    // 2. `# pragma warning disable LC0088` (a SPACE between `#` and
-    //    `pragma`) was not recognized as a pragma directive at all — only
-    //    `#pragma` (no space) was. Hit one
-    //    dependency file (one stray `# pragma` amid otherwise-consistent
-    //    `#pragma` usage in the same file).
-    //
-    // FIXED 2026-07-04 (grammar-defects-and-repin plan, Task 1) — both were
-    // genuine `tree-sitter-al` grammar gaps (this project owns that
-    // grammar); fixed at the grammar source and repinned (submodule
-    // `f150581` -> `6d87aee`, engine tag v3.1.0):
-    //   1. A hidden `_tabledata_keyword` rule referenced both by
-    //      `tabledata_permission` (unchanged shape) and a new
-    //      `alias($._tabledata_keyword, $.identifier)` arm in
-    //      `option_member` (mirrors the existing `table_keyword`-via-
-    //      `keyword_as_identifier` precedent for the same keyword-as-
-    //      option-member class). No new visible node kind — `gen-syntax`
-    //      re-run confirmed a byte-for-byte identical RawKind vocabulary
-    //      (388 named kinds / 73 fields / 388 typed structs / 13 union
-    //      enums); after the spaced-if revert `node-types.json` is
-    //      byte-identical to the pre-plan baseline, so the whole generated
-    //      directory (hash included) is unchanged.
-    //   2. `pragma`/`preproc_region`/`preproc_endregion` tightened from zero-
-    //      tolerance / `\s*` to `[ \t]*` (horizontal-only — `\s*` would let
-    //      the extras token span a newline and silently swallow the next
-    //      line's real source; confirmed pre-fix via a scratch fixture that
-    //      `preproc_region` already had this exact cross-line hazard, closed
-    //      in the same pass).
-    // A THIRD, preventive fix — `# if`/`# elif` (single space) as literal
-    // variants mirroring the existing `# else`/`# endif` precedent — was
-    // drafted (zero corpus instances) but DROPPED after review found it
-    // introduced genuine GLR non-determinism (the pre-existing
-    // `preproc_split_if_then_begin_else_shared` construct, given a spaced
-    // open, produced two mutually-exclusive stable parses across process
-    // states for byte-identical input — `tree-sitter test`'s own pass count
-    // flapped 1453<->1463 with zero source change) plus a silent shape defect
-    // under `#if`-nesting (the literal-variant token doesn't participate in
-    // the scanner's depth counter, so a nested spaced `# if` undercounted
-    // depth and lost its enclosing `begin_keyword`/`end_keyword` naming).
-    // Current, intentional behavior: a spaced `# if`/`# elif` is NOT
-    // recognized — the file Recovers (this diagnostic's designed detection
-    // path) rather than parsing silently wrong or non-deterministically. See
-    // `tree-sitter-al`'s CHANGELOG.md ("Not supported") and
-    // `test/corpus/preproc_if_elif_whitespace_not_recognized_test.txt`.
-    //
-    // RESOLVED 2026-07-05 (roadmap-closure plan, Task 4, grammar v3.2.0,
-    // submodule `307dc39` -> `14bd55c`) — the scanner-exclusive route this
-    // comment's "future fix" pointer called for has landed:
-    // `PREPROC_OPEN`/`PREPROC_CLOSE` now consume optional horizontal
-    // whitespace between `#` and the keyword as PART OF the token (never
-    // skipped, never a bare `\s`/`isspace()` that could span a newline), so a
-    // spaced `# if`/`# endif` participates in the scanner's depth counter
-    // exactly like the unspaced form. Critically this is NOT the reverted
-    // literal-variant approach — `preproc_if`/`preproc_endif` carry ONLY
-    // `$.preproc_open`/`$.preproc_close` (every grammar-literal alternative,
-    // spaced and unspaced, is REMOVED), so there is exactly one route to
-    // either token and nothing for GLR to fork on; the non-determinism class
-    // described above does not reproduce (proven via 5x clean-cache
-    // `tree-sitter test` runs plus 5x clean-cache re-parses of the exact
-    // `preproc_split_if_then_begin_else_shared`-with-spaced-open repro, all
-    // identical). `preproc_elif` (no scanner token, no depth interaction)
-    // separately gained spaced literal variants mirroring the pre-existing,
-    // safe `preproc_else` pattern. CDO has zero spaced-preproc source, so
-    // this is inert here (`recovered_files` stays empty, confirmed below) —
-    // see `tree-sitter-al`'s CHANGELOG.md `[3.2.0]` entry and
-    // `test/corpus/preproc_if_elif_whitespace_tolerance_test.txt` (renamed
-    // from `..._not_recognized_test.txt`) for the full fix and fixtures.
-    //
-    // Both `tools/tree-harness.sh` (CDO source; BC.History,
-    // 16,898 files — CORRECTED 2026-07-05, Task 5: this checkout's actual
-    // BC.History corpus size at the time Task 4 ran the harness, per its own
-    // report; "15,358" was a stale figure inherited from this repo's
-    // CLAUDE.md, which predates the corpus's growth and was never
-    // re-measured before being quoted here) confirm byte-identical parse
-    // trees before/after outside the 4 previously-Recovered dependency
-    // files — zero blast radius beyond the targeted constructs. Per this
-    // diagnostic's own documented
-    // invariant (see `recovered_file_paths`'s doc), these 4 files' `#if`
-    // union-reads are no longer silently incomplete — any PRIOR
-    // absence/`ProvenAbsent`-shaped caveat about `System::Object`/
-    // `NAVAppObjectPrerequisites`/`DatabaseLocks` or `Continia System
-    // Application::Http` is retired along with the ERROR recovery that
-    // motivated it. `genuine_wrong=0` unaffected throughout (measured below).
-    //
-    // Each distinct file previously appeared TWICE — a PRE-EXISTING,
-    // unrelated artifact: `parse_snapshot` parses per `AppUnit`, and
-    // `build_program_graph`'s own Step-4 dedup comment already documents
-    // that the same app can appear as both a `.alpackages` entry and an
-    // implicitly-injected MS-tier dependency in one snapshot (`build.rs`'s
-    // "Same app can appear as both a workspace source and an embedded dep"
-    // comment) — `recovered_file_paths` runs over the PRE-dedup
-    // `ParsedUnit`s. That duplication artifact is now moot (both copies of
-    // all 4 files parse clean).
-    //
-    // RETIGHTENED 2026-07-04 (grammar-defects-and-repin plan, Task 1):
-    // 8 -> 0 (empty). Measured EMPTY on the repinned grammar (`6d87aee`) —
-    // pinned exact as a threshold alert (any FUTURE non-empty value means
-    // either the grammar regressed or a NEW recoverable construct appeared
-    // in a CDO dependency; investigate, don't silently re-pin without
-    // understanding why).
+    // The list is pinned empty. An entry means that the grammar regressed or
+    // that a dependency holds a new construct: find out which before you
+    // change the pin.
     let mut recovered = report.recovered_files.clone();
     recovered.sort();
     let expected_recovered: Vec<String> = vec![];
@@ -1641,15 +1532,14 @@ fn cdo_full_program_coverage_and_self_reported_metric() {
     // (soundness completion plan v2.1, Task 4 Step 2). The fixture-scoped test
     // `unknown_reason_breakdown_over_real_fixtures_sums_and_spans_reasons`
     // already pins this over 6 curated `ws-*` corpora; this asserts the SAME
-    // exhaustive-stratification invariant over the REAL CDO corpus (the
+    // exhaustive-stratification invariant over a large real workspace (the
     // production input `aldump --program-call-graph-stats`'s `unknownByReason`
     // serves), so a future decline site that produces `ObligationOutcome::
     // Unknown` without tagging an `Evidence::Unknown(UnknownReason)` route
     // (e.g. an empty-routes non-fanout edge, or a `RouteTarget::Unresolved`
     // route carrying non-`Unknown` evidence) cannot silently understate the
     // breakdown while `unknown` itself climbs undetected. Gated here (not just
-    // fixtures) because CDO is the only corpus large/diverse enough to have
-    // caught the real +10 Task-1.5 soundness correction in the first place.
+    // fixtures) because real code holds shapes that no fixture has.
     use al_sem::program::resolve::edge::unknown_reason_breakdown;
     let whole_by_reason = unknown_reason_breakdown(report.edges.iter().map(|ce| &ce.edge));
     let whole_by_reason_sum: usize = whole_by_reason.values().sum();
@@ -1682,1273 +1572,61 @@ fn cdo_full_program_coverage_and_self_reported_metric() {
     );
 
     // ── Regression guard: primary real_unknown_rate ≤ recorded ceiling ───────
-    // Ceiling history: 6.46% (2026-06-30, 1B.3a) → 0.07 (~8% headroom) →
-    // 0.030 (beyond-1B.3b Tasks 1-7 + 5.5, recorded 2.81%) → 0.022 (follow-up
-    // plan v2.1 Task 3, recorded 1.91%) → 0.021 (follow-up plan v2.1 Task 4,
-    // FINAL arc capstone, RE-CONFIRMED 1.91% by an independent re-run on
-    // 2026-07-01: primary unknown=346/18104; whole-program 0.81%,
-    // unknown=346/42843 — byte-identical, no drift).
-    //
-    // RAISED 2026-07-02 (uniform-access-and-compound-receiver plan, Task 1):
-    // 0.021 → 0.023, measured 0.0225 (2.25%). A SOUNDNESS CORRECTION, not a
-    // regression — "soundness beats the metric" (plan v2.1 Task 1's own
-    // charter). Task 1 makes `resolve_in_object` PER-CANDIDATE access-aware
-    // (it previously did ZERO access filtering): the `ReceiverType::Object`
-    // arm (`resolve_member`, gap D) and both `Interface`-impl fan-out
-    // delegates (gap F/G) could false-resolve a cross-app `internal` member
-    // to `Source`. This was a TRANSIENT over-decline, not the final honest
-    // rate — see the next entry.
-    //
-    // TIGHTENED 2026-07-02 (uniform-access-and-compound-receiver plan,
-    // Task 1.5, inserted immediately after Task 1): 0.023 → 0.020, measured
-    // 0.0188 (1.88%) — BELOW every prior recorded floor, including the
-    // pre-Task-1 1.91%. The combined Task-1+1.5 story: Task 1 correctly
-    // fails closed on cross-app `internal` (no exceptions modeled yet); Task
-    // 1.5 models AL's `InternalsVisibleTo` friend-app exception, so a
-    // cross-app `internal` member is visible when the declaring app's own
-    // manifest lists the caller's app as a friend, in ADDITION to the
-    // same-app case. Measuring CDO's `InternalNotVisible` bucket proved
-    // 100% of it (every site Task 1 declined, cross-app-internal-wise) was
-    // CDO calling `internal` members of its CTS-CDN dependency, whose
-    // manifest explicitly names CDO a friend — i.e. every one of those calls
-    // is AL-LEGAL, and Task 1 alone was an OVER-DECLINE, not a soundness
-    // ceiling. Task 1.5 restores them to `Source`, and — as a documented
-    // side effect of `object_has_visible_member_candidate` being the SAME
-    // shared helper `resolve_bare`'s Step 2 (extension-base) already used
-    // pre-Task-1.5 — also sidesteps a known `resolve_bare` reason-overwrite
-    // imprecision for a further 7 sites that were mislabeled
-    // `ReceiverOutOfClosure` instead of `InternalNotVisible` (see the
-    // `unknown` COUNT ceiling below). Net result: the TRUE honest rate for
-    // this codebase is LOWER than any prior measurement, because the
-    // over-decline was never real soundness — declining an AL-LEGAL friend
-    // call was itself the bug.
-    //
-    // TIGHTENED 2026-07-02 (uniform-access-and-compound-receiver plan, Task
-    // 4): 0.020 → 0.019, measured 0.0182 (1.82%). Task 4 resolves the
-    // `<Framework>.<Prop|Method()>` compound-receiver subset of the
-    // `CompoundReceiver` bucket via a versioned, per-entry-provenanced
-    // return-type table (`src/program/resolve/framework_returns.rs`) plus
-    // `this.<rest>` self-scoped stripping (`infer_this_member`, object-globals-
-    // only per AL's documented `this.` semantics). Measured CDO delta:
-    // `CompoundReceiver` 167→156 (-11), every other bucket BYTE-IDENTICAL
-    // (`UntrackedReceiver`=91, `OverloadAmbiguous`=56,
-    // `BuiltinPrecedenceCollision`=1, `MemberNotFound`=25 — unchanged). All 11
-    // newly-`Catalog` sites were EXHAUSTIVELY hand-adjudicated against real
-    // CDO source (not a sample — see `.superpowers/sdd/task-4-report.md`): 2
-    // `this.DialogWindow.Open`/`.Close()` sites in `Page 6175313 "CDO
-    // eDocuments Setup Wizard"` (a genuine object-level `Dialog` global,
-    // confirmed by reading its `var` section) resolving to the `Dialog`
-    // catalog, and 9 `<JsonToken var>.AsValue().AsText()`/`.AsInteger()`
-    // chains across `Codeunit 6175274`/`6175322`/`6175347`, `Page 6175389`
-    // (×3), and `Table 6175273` (×3) resolving to the `JsonValue` catalog —
-    // every base variable's declared type and every leaf member independently
-    // confirmed against the real source. A round-2 self-review during this
-    // adjudication caught and fixed a quote-parity bug (a QUOTED field name
-    // that merely unquotes to text starting with a framework keyword, e.g.
-    // Table "CDO File"'s own `"File Blob"` Blob field colliding with the
-    // `File` framework type) BEFORE it could land as a false `Catalog` route —
-    // see `infer_receiver_type_for_expr`'s doc and the
-    // `quoted_identifier_never_collides_with_framework_keyword_via_recursion`
-    // regression test. 0.019 gave a small deterministic margin above the
-    // measured 0.0182.
-    //
-    // TIGHTENED 2026-07-02 (plan v2.1 Task 3): 0.019→0.0182, measured 0.0181.
-    // Task 3 resolves the `Var.Method().X()` cross-object call-result chain
-    // subset of `CompoundReceiver` via a PURE `resolve_member` type-query on
-    // the base's static type (`infer_cross_object_chain_receiver`, `src/
-    // program/resolve/receiver.rs`) — `CompoundReceiver` 156→154, every
-    // other bucket byte-identical. Both newly-resolved sites EXHAUSTIVELY
-    // hand-adjudicated correct against real System Application embedded
-    // source (see `.superpowers/sdd/task-3-report.md`): `Codeunit 6175364
-    // "CDO Universign E-Seal Service"`'s `ProcessSealResponse`,
-    // `Response.GetContent().AsText()`/`.AsBlob()` where `Response:
-    // Codeunit "Http Response Message"` (System App id 2356) declares
-    // `GetContent(): Codeunit "Http Content"` (id 2354), which declares
-    // `AsText(): Text`/`AsBlob(): Codeunit "Temp Blob"` — confirmed by
-    // reading the System Application `.app`'s embedded source directly
-    // (`src/Rest Client/src/HttpResponseMessage.Codeunit.al`/
-    // `HttpContent.Codeunit.al`). `genuine_wrong` stays 0.
-    //
-    // TIGHTENED 2026-07-02 (chain-tables plan, Task 4): 0.0182→0.0176,
-    // measured 0.0175 (1.75%). Task 4 resolves the Xml framework chain
-    // subset of `CompoundReceiver` (new entries in `framework_return_kind`,
-    // `src/program/resolve/framework_returns.rs`) plus a NEW,
-    // distinct-family typed-return table for the `RecordRef`/`FieldRef`/
-    // `KeyRef` handle family (`recordref_family_return_kind`, `src/
-    // program/resolve/recordref_returns.rs`) + the matching
-    // `ReceiverType::{RecordRef,FieldRef,KeyRef}` arm in
-    // `infer_compound_member_receiver` — `CompoundReceiver` 154→144, every
-    // other bucket byte-identical. All 10 newly-resolved sites EXHAUSTIVELY
-    // hand-adjudicated correct by diffing the full edge dump before/after
-    // (not a sample — see `tests/r0-corpus/ws-chain-tables/PROOF.md`): 4
-    // `RecordRef.Field(n).<Leaf>()` chains (`Codeunit 6175309 "CDO Legacy
-    // eDoc Dispatcher"`, `Codeunit 6175372 "CDO eDocs Send Code
-    // Migration"`), 1 `RecordRef.KeyIndex(1).FieldIndex(1)`
-    // chain (`"CDO Data Delete Handler"`), and five
-    // `Node.AsXmlElement().<Add|GetChildNodes>()` chains (`Codeunit 6175324
-    // "CDO Xml Node"`). `genuine_wrong` stays 0.
-    // This task ALSO found and fixed a genuine PRE-EXISTING fail-open bug in
-    // Step 4 (`classify_type_text`'s `starts_with("xml")` catch-all firing
-    // on a COMPOUND receiver text, not just a bare identifier — see
-    // `receiver.rs`'s Step-4 doc and `PROOF.md`'s "Step-4 bare-identifier
-    // guard fix"); the fix is why several `XmlElement.Create(...).
-    // AsXmlNode()`-shaped sites do NOT additionally appear in the diffed
-    // "newly resolved" set above despite being genuinely exercised by the
-    // new `create`/`asxmlnode` table entries — they were ALREADY (wrongly)
-    // resolving pre-fix via the bug, and the new validated table entries
-    // are what keeps them CORRECTLY resolving post-fix instead of
-    // regressing to `Unknown`.
-    //
-    // TIGHTENED 2026-07-02 (plan v2.1 Task 5, FINAL — arc capstone): 0.0176→
-    // 0.01751, RE-CONFIRMED 1.75% (exact raw value 317/18104=0.017509942…) by
-    // an independent single-threaded re-run under `ENFORCE_CDO_WS=1`
-    // (byte-identical to Task 4's own measurement, no drift — Task 5 makes no
-    // resolver changes, only closes the plan). Ceiling pinned to a tiny
-    // deterministic margin (0.01751, five decimal places) above the exact
-    // measured raw rate — `0.0175` alone would sit BELOW the true value
-    // (317/18104 rounds to "1.75%" at 2 decimals but is not exactly 0.0175)
-    // and spuriously trip; this is the plan's FINAL floor: 1.82%→1.75% over
-    // the whole T1-T4 arc (T1/T2 CDO-neutral soundness+plumbing, T3
-    // cross-object chains -2 edges, T4 Xml/RecordRef tables -10 edges). See
-    // CHANGELOG.md for the full arc summary.
-    //
-    // TIGHTENED 2026-07-03 (applicability-param-subtype-recfield plan v2.1,
-    // Task 3): 0.01751→0.01293, measured 1.29% (exact raw value
-    // 234/18104=0.012925…). Task 3 adds the table-field type index
-    // (`FieldNode` on `ObjectNode` + `ResolveIndex::field_in_table`,
-    // visibility-scoped, unique-or-decline) and the non-method
-    // `Member{object, member}` record-field arm in
-    // `infer_compound_member_receiver` (`Rec."Field".X()` and every other
-    // `Var."Field".X()` member-qualified record-field chain — the arm keys
-    // on the base typing `Record{table: Some}`, not on the receiver being
-    // literally `Rec`), plus the EnumType-as-chain-base entry
-    // (`enum_chain_return_kind`: `Ordinals()`/`Names()` → `Framework(List)`).
-    // Measured CDO delta: `CompoundReceiver` 144→61 (−83), every other
-    // bucket BYTE-IDENTICAL (`UntrackedReceiver`=91, `OverloadAmbiguous`=56,
-    // `BuiltinPrecedenceCollision`=1, `MemberNotFound`=25). All 83
-    // newly-resolved edges EXHAUSTIVELY adjudicated via a full before/after
-    // edge-dump diff (83 added / 83 removed — the SAME 83 sites flipping
-    // `Unknown(CompoundReceiver)`→`Catalog`, zero collateral changes): 68
-    // Blob-catalog edges (every field verified `Blob` in its declaring
-    // table's real source — `"File Blob"`/`"File Blob Password Protected"`
-    // on Table 6175301, `"Error Message"`/`"E-Mail"` on Table 6175273,
-    // `"PDF Sign Certificate"` on 6175283, `"Statement PDF"` on 6175287,
-    // `Blob` on 6175296 "CDO Temp Blob", `Template` on 6175330), 7
-    // `Enum::asinteger` (verified Enum fields on 6175283/6175284),
-    // 1 `Enum::ordinals` + 1 `List::count` (the multi-level
-    // `Rec."eSeal Service".Ordinals().Count()` on Page 6175455, field
-    // verified `Enum CDOESealService` on Table 6175329 "CDO eSeal Setup"),
-    // 5 `Media::hasvalue` (`"Media Reference"; Media` on the PLATFORM ABI
-    // table "Media Resources", verified from the Microsoft System .app's
-    // SymbolReference.json — proves the ABI-tier field index live and
-    // classify-strict: a Media field routes to the MEDIA catalog, never
-    // falsely Blob), and 1 `Text::contains` (`"Additional Information";
-    // Text[250]` on Base App "Error Message", verified from embedded
-    // source). `genuine_wrong` stays 0 (companion audit gate).
-    //
-    // TIGHTENED 2026-07-03 (applicability-param-subtype-recfield plan v2.1,
-    // Task 4): 0.01293→0.00995, measured 0.99% (exact raw value
-    // 180/18104=0.009943…). Task 4 adds `infer_receiver_type`'s Step 3a —
-    // bare implicit-Rec QUOTED-field receivers (`"Field".X()` with NO
-    // `Rec.` prefix, inside a Table/TableExtension's own procedure means
-    // exactly `Rec."Field".X()`; mirrors `resolve_bare`'s Step-3
-    // implicit-Rec precedent, `WithState::NoWithProven`-gated) — plus a
-    // Step-2 quote-parity fix (a QUOTED identifier naming a real local var
-    // now correctly matches Step 2's var lookup, which always wins over a
-    // field — was previously silently unmatched since `VarDecl` names are
-    // stored unquoted while the top-level `receiver_lc` retains quotes) and
-    // a round-2 soundness correction (`ResolveIndex::table_scope_has_
-    // routine`: AL's parens are optional on a zero-argument call, so a bare
-    // `Member`/quoted-bare-receiver shape is ambiguous between a field and
-    // a parens-less procedure-call chain — a same-named routine anywhere in
-    // the visibility-scoped table surface now blocks field-typing, applied
-    // to BOTH the new Step 3a arm and Task 3's existing `Rec."Field".X()`
-    // arm). Measured CDO delta: `UntrackedReceiver` 91→37 (−54), every
-    // other bucket BYTE-IDENTICAL (`CompoundReceiver`=61,
-    // `OverloadAmbiguous`=56, `BuiltinPrecedenceCollision`=1,
-    // `MemberNotFound`=25 — confirming the routine-shadow guard caused ZERO
-    // CDO delta to Task 3's already-landed arm, as predicted). All 54
-    // newly-resolved edges EXHAUSTIVELY adjudicated via a full before/after
-    // edge-dump diff (54 added / 54 removed, IDENTICAL `(from, span)` key
-    // sets — a pure re-resolution of the same 54 sites, zero site
-    // additions/removals/collateral changes): 53 Blob-catalog edges
-    // (`Blob::createinstream`/`createoutstream`/`hasvalue`, every field
-    // spot-verified `Blob` in its declaring table's real source, across
-    // several tables — e.g. `"To BLOB"`/`"Cc BLOB"`/`"Bcc BLOB"` on Table
-    // 6175273, `"HTML E-Mail Template"`/`"Plain Text E-Mail Template"`/
-    // `"Request Page (xml)"` on Table 6175284, `"Request Page (XML)"` on
-    // Table 6175282) and 1 `Text::trim` (Table 6175281 "CDO Setup",
-    // a `Text[250]` field's own
-    // `OnValidate` trigger — this ONE site was also `genuine_wrong` against
-    // the frozen L3 golden until adjudicated: L3's golden misattributes
-    // this callee_fp to an UNRELATED procedure `CheckAzureContainerPerCompany`
-    // called from a DIFFERENT field's `OnValidate` trigger 8-31 lines away
-    // — the SAME L3 line/routine-key misattribution bug already documented
-    // for the sibling `CopyStr`/`MaxStrLen` calls on this exact line
-    // [`known-genuine-divergences.json` entries 39-40]; `Text::trim`
-    // independently verified a genuine catalog member and the field
-    // genuinely `Text[250]`, so entry 52 is `l3_error_intrinsic` — see
-    // `cdo_l3_semantic_audit_no_fresh_wrong`). `genuine_wrong` stays 0
-    // (companion audit gate). Quote-parity's OWN independent CDO yield is
-    // MEASURED ZERO (no site in the diff flipped via the var-lookup path
-    // alone — every one of the 54 flips is Step 3a's field arm) — framed
-    // honestly as defensive/soundness plumbing (like Task 2's ABI fix),
-    // proven correct by dedicated unit + r0-corpus fixtures instead.
-    //
-    // RE-CONFIRMED 2026-07-03 (applicability-param-subtype-recfield plan
-    // v2.1, Task 5, FINAL — arc capstone): byte-identical 0.99%
-    // (180/18104=0.009943…) by an independent single-threaded re-run under
-    // `ENFORCE_CDO_WS=1` (`unknownByReason`={CompoundReceiver: 61,
-    // UntrackedReceiver: 37, OverloadAmbiguous: 56,
-    // BuiltinPrecedenceCollision: 1, MemberNotFound: 25}, sum==180). Task 5
-    // makes no resolver changes — this ceiling is already at the plan's
-    // FINAL floor, no further tightening. Net across the whole T1-T4 arc:
-    // 1.75% (317) → 0.99% (180), sub-1% for the first time.
-    //
-    // TIGHTENED 2026-07-03 (dataitem-receivers plan, Task 1): 0.00995→0.00879,
-    // measured 0.88% (exact raw value 159/18104=0.008782…). Task 1 adds
-    // report-dataitem receivers: `infer_receiver_type`'s new Step 2b
-    // (dataitem-NAME receiver lookup), the routine-contextual Report/
-    // ReportExtension arm of `infer_implicit_rec` (`RoutineDecl.
-    // dataitem_source_table` threaded from the lowerer), the centralized
-    // quote-aware `is_atomic_receiver_token` guard (replaces the naive
-    // dot-substring check that mislabeled a dot-bearing quoted dataitem name
-    // `CompoundReceiver`), and the additive `modify()` lowerer fix + its
-    // resolve-time dataset-context fallback. Measured CDO delta:
-    // `UntrackedReceiver` 37→17 (−20), `CompoundReceiver` 61→60 (−1), every
-    // other bucket BYTE-IDENTICAL (`OverloadAmbiguous`=56,
-    // `BuiltinPrecedenceCollision`=1, `MemberNotFound`=25 — confirming this
-    // task's changes are surgically scoped to the receiver/dataitem paths,
-    // zero collateral effect). `genuine_wrong` stays 0 and `fresh_wrong`
-    // stays 149 (companion audit gate, byte-identical) — the drop is smaller
-    // than the plan's "~27" dataitem-named-site estimate because several of
-    // those sites correctly stay `Unknown` under the fail-closed collision/
-    // requestpage-isolation/var-shadow guards, per design (see
-    // `.superpowers/sdd/task-1-report.md`).
-    //
-    // TIGHTENED 2026-07-03 (Task 1 review fix, 5b1bb94): 0.00879→0.008341,
-    // measured 0.83% (151/18104=0.0083407 — 6 decimals needed; 0.00834 sits
-    // BELOW the raw value). The review-fix restored 8 real
-    // quoted-paren Blob-field sites the naive `contains('(')` pre-check had
-    // regressed (Catalog→Unknown, masked by bucket netting) + 1 diagnostic
-    // relabel; ALL 18,586 routes diffed — exactly 9 changes. NOTE: the
-    // paragraph above's "zero collateral" and "correctly stay Unknown under
-    // guards" claims were WRONG (see the CHANGELOG correction) — the true
-    // accounting: 19 pre-fix dataitem UntrackedReceiver sites, all 29 real
-    // dataitem uses resolve, the residual contains zero dataitem sites.
-    //
-    // UNCHANGED 2026-07-03 (dataitem-depscope-reason-split plan, Task 2 —
-    // DIAGNOSTIC-ONLY reason-split): rate/count BYTE-IDENTICAL — Task 2 adds
-    // NO new resolution, only new `UnknownReason` diagnostic labels
-    // (`ArityMismatch`/`AbiCollapsedOverload`/`AccessFilteredOverload` split
-    // out of `OverloadAmbiguous`; `ObjectNotInGraph` split out of
-    // `MemberNotFound`; the additive nullable `receiver_tier` field on
-    // `MemberNotFound` routes). Measured on CDO (release, single-threaded):
-    // `unknownByReason` (both primary AND whole-program) =
-    // {CompoundReceiver: 51, UntrackedReceiver: 18, OverloadAmbiguous: 56,
-    // BuiltinPrecedenceCollision: 1, MemberNotFound: 25} — ZERO edges moved
-    // into any of the four new reason buckets. This is a real, measured
-    // finding, not an implementation gap: CDO's current 151-site residual
-    // happens to be homogeneous per shape family — every `OverloadAmbiguous`
-    // site is a GENUINE >1-visible-candidate ambiguity (none is a bare
-    // arity-zero-match, an ABI-collapse-marked survivor [the collapse-marker
-    // guard is dormant on CDO by construction — 0 `abi_overload_collapsed`
-    // routines], or an access-narrowed-to-1 decline), and every
-    // `MemberNotFound` site is a genuine member-absent-on-a-resolved-surface
-    // (none is a `resolve_object_run`/`resolve_member`-Object-arm absent-
-    // RECEIVER-OBJECT case) — verified via 6 new collision-free unit
-    // fixtures in `resolver.rs`/`edge.rs` that DO exercise each new bucket
-    // independently of CDO's specific population (`resolve_in_object`'s
-    // source-tier same-arity-different-type overloads alias one
-    // `RoutineNodeId` — see
-    // `resolve_member_object_two_distinct_sig_fp_overloads_access_narrowed_
-    // to_one_resolves`'s doc for why the `AccessFilteredOverload` fixture
-    // manually constructs distinct `sig_fp`s rather than reusing AL source
-    // text; S9.0e removed that reason — the lone visible survivor now
-    // resolves, as the compiler does). The `receiver_tier` diagnostic (new, additive) stratifies the 25
-    // `MemberNotFound` sites further — see `aldump --program-call-graph-
-    // stats`'s new `unknownReceiverTier` key for the live breakdown; not
-    // re-pinned here (diagnostic-only, no gate). `genuine_wrong` stays 0
-    // (companion audit gate); every applicability gate green; per-site
-    // bijection holds by construction (only `Evidence::Unknown`'s reason
-    // payload / `Route::receiver_tier` differ — `Evidence::kind()`, route
-    // targets, and every non-`Unknown` bucket are untouched by this task).
-    // TIGHTENED 2026-07-03 (sigfp-and-ambiguous-reclassification plan, Task
-    // 4 — the metric-definition change): 0.008341 → 0.005248, measured
-    // 0.0052475 (95/18104). The full 56-site same-object `OverloadAmbiguous`
-    // population (100% of it — Step 0 partitioned all 56 to
-    // `resolve_in_object`'s own genuine-ambiguity arm via 3 non-nested,
-    // same-object call sites: `resolve_member`'s `Object` receiver 41,
-    // `resolve_bare`'s Step 1 own-object 13, `resolve_bare`'s Step 3
-    // implicit-Rec single-winning-table-scope-object 2 — ZERO from the
-    // cross-object table-scope `Ambiguous` outcome, ZERO from the interface
-    // per-implementer `matching!=1` arm, ZERO nested under an interface
-    // delegate) reclassifies `ObligationOutcome::AmbiguousResolved` — a
-    // proven-closed candidate set, not a resolution gap; see the
-    // `unknownByReason` comment below and the charter §5/§8 metric-definition
-    // addendum. `ambiguousResolved` 0→56 (both scopes). This is a
-    // metric-DEFINITION change, not a resolver soundness fix — THIS IS WHY
-    // `Histogram::legacy_unknown_rate_including_ambiguous()` exists: computed
-    // on the SAME run, it reads UNCHANGED at 0.008341 (151/18104,
-    // byte-identical to this ratchet's pre-Task-4 value), proving the
-    // reclassification is a pure relabeling, never a stat-juke. CDO semantic
-    // audit (informational, not gated by this ratchet): `genuine_wrong`
-    // stays 0 (HARD GATE, unchanged); `fresh_wrong`/`fresh_ahead_dispatch`
-    // stays byte-identical at 149/149 and `fresh_missing` stays 3 — ALL 56
-    // reclassified sites landed `fresh_extra` (4968→5024, +56) because the
-    // frozen L3 golden was EMPTY for every one of them (acceptance-matrix
-    // rule 1 — ungated); `matches` 6257→6201 (-56, the mirror movement);
-    // digest moved (fresh's projected non-empty targets for these 56 sites
-    // are new content). `FRESH_WRONG_CEILING`/`FRESH_MISSING_CEILING` need NO
-    // motion (see `cdo_l3_semantic_audit_no_fresh_wrong`, unchanged). Full
-    // 160-test CDO-gated harness green (`--test-threads=1`).
-    //
-    // TIGHTENED 2026-07-03 (argtype-dispatch-and-page-catalog plan, Task 1):
-    // 0.005248 → 0.004254, measured 0.43% (77/18104=0.0042532). The Page/Report
-    // instance-catalog completion (SetTableView/SetRecord/GetRecord/
-    // SetSelectionFilter on Page vars; SetTableView on Report vars; SaveRecord
-    // stays CurrPage-only) resolved 18 MemberNotFound sites (25→7); the 7
-    // remaining are the eCandidates verified-real absences (honest Unknown).
-    //
-    // UNCHANGED 2026-07-03 (argtype-dispatch-and-page-catalog plan v2.1, Task
-    // 2 — fail-closed arg-type dispatch): byte-identical 0.43%
-    // [77/18104=0.0042532] — Task 2 disambiguates `AmbiguousResolved`
-    // candidate sets (56→12, later 56→13 after the 2026-07-04 review fix —
-    // see the `ambiguous_resolved` ratchet below), a DIFFERENT histogram
-    // bucket entirely; it never touches `Unknown`. This ceiling's
-    // re-measurement on the identical CDO snapshot is the direct
-    // confirmation of that non-interaction (re-confirmed again after the
-    // review fix).
-    //
-    // TIGHTENED 2026-07-04 (receiver-closure-and-arg-increments plan, Task 1
-    // — CurrPage UserControl / direct-var ControlAddIn closed-if-known
-    // gating): 0.43% → 0.22%, measured 0.22% [40/18104=0.0022095].
-    // `CompoundReceiver` 51→14 (-37 — all 37 `CurrPage.<usercontrol>.
-    // Method(...)`/`CurrPage.<usercontrol>.SetContent(...)` sites: 30 on
-    // source-declared `CDO.Editor`/`CDO.PrintService` resolve via the
-    // closed-if-known declared-procedure+arity gate, 7 on platform
-    // `WebPageViewer` [no reachable declaration under its bare, unqualified
-    // AL reference — see `TRUE_PLATFORM_CONTROL_ADDINS`'s doc] via the
-    // `TruePlatform` open-accept). Every one of the 30 declared-addin calls
-    // was exhaustively hand-verified against the real `.al` declarations
-    // (the source of the two add-ins, `CDO.Editor` and
-    // `CDO.PrintService`) to call a REAL declared
-    // procedure at the REAL declared arity — zero Typos, zero arity
-    // mismatches, zero events called — so all 37 sites landed `Resolved`
-    // (Catalog), none in `MemberNotFound`/`UntrackedReceiver` (both
-    // byte-identical: `UntrackedReceiver`=18, `MemberNotFound`=7,
-    // `BuiltinPrecedenceCollision`=1 — unchanged). Direct-var `var X:
-    // ControlAddIn "Foo"` retrofit: ZERO CDO impact (grepped — no direct-var
-    // `ControlAddIn`-typed declaration anywhere in the real CDO corpus), a
-    // pure soundness fix validated by unit tests only.
-    // `unknownByReason`={CompoundReceiver: 14, UntrackedReceiver: 18,
-    // BuiltinPrecedenceCollision: 1, MemberNotFound: 7}, sum==40.
-    // `genuine_wrong` stays 0 (companion audit gate); `ambiguous_resolved`
-    // stays 13 (untouched bucket).
-    //
-    // TIGHTENED 2026-07-04 (receiver-closure-and-arg-increments plan, Task 2
-    // — parens-optional zero-arg framework members + ErrorInfo.CustomDimensions
-    // rows): 0.22% → 0.15%, measured 0.15% [27/18104=0.0014914].
-    // `CompoundReceiver` 14→1 (-13): 9 parens-less zero-arg framework-member
-    // chain sites (all in `Codeunit 6175322 "CDO Http Management"` —
-    // `HttpClient.DefaultRequestHeaders.{Contains,Remove,Add}` ×4 and
-    // `Response/ResponseMsg.Content.ReadAs` ×5, the zero-arg getter written
-    // WITHOUT parens, legal AL — resolved via the new `zero_arg_aware_lookup`
-    // property-row→zero-arg-method-row fallback in `receiver.rs`) + 4
-    // `ErrorInfo.CustomDimensions.{ContainsKey,Get}` sites (Codeunits
-    // 6175309/6175376 — the new `(ErrorInfo, "customdimensions", true, 0) →
-    // Dictionary` row in `framework_returns.rs`; the Dictionary VALUE-type
-    // generic is untracked but irrelevant — the leaf `ContainsKey`/`Get`
-    // calls are the edges, dispatched by `member_catalog`'s DICTIONARY set).
-    // The remaining `CompoundReceiver`=1 is the (D) enum-chain site deferred
-    // to Task 4. Every other bucket byte-identical (`UntrackedReceiver`=18,
-    // `MemberNotFound`=7, `BuiltinPrecedenceCollision`=1). L3 semantic
-    // audit: matches 6158→6145 (-13) / fresh_extra 5069→5082 (+13) — the
-    // frozen L3 golden held these 13 leaf sites unresolved too, so fresh is
-    // now AHEAD of the retired reference (fresh_extra_verified per-site, see
-    // `.superpowers/sdd/task-2-report.md`); fresh_missing stays 1,
-    // fresh_wrong stays 149/149 adjudicated, `genuine_wrong` stays 0;
-    // `ambiguous_resolved` stays 13 (untouched bucket).
-    //
-    // TIGHTENED 2026-07-04 (receiver-closure-and-arg-increments plan, Task 3
-    // — named-return-value bindings + implicit-self table fields): 0.15% →
-    // 0.072%, measured 0.0718% [13/18104=0.0007181]. `UntrackedReceiver`
-    // 18→4 (-14): 11 named-return-binding receiver sites (a bare reference
-    // to a routine's own `procedure X() Ret: Type` binding, e.g. `Codeunit
-    // 6175279 "CDO Module Manager"`'s `GetAvailableModules() ModuleList:
-    // List of [Enum "CDO Module Type"]` body's `ModuleList.Add(...)`) + 3
-    // implicit-self Table/TableExtension field sites (the SAME `field_in_
-    // table` machinery Step 3a already used for quoted names, widened to
-    // also accept unquoted bare field names — `table_scope_has_routine`
-    // routine-shadow guard unchanged) now resolve via the new `caller_scope_
-    // symbol` shared helper's named-return tier / the widened Step 3a arm.
-    // The residual 4 are ALL confirmed out-of-scope-for-this-task via
-    // `task3_dump_untracked_receiver_sites_on_cdo` (a one-off `#[ignore]`d
-    // diagnostic, kept alongside the sibling Task-2 dump) + direct source
-    // read: 2 are `Enum::"Type".
-    // Ordinals()` static enum-type calls (category F, `Codeunit 6175279`
-    // + `Codeunit "CDO Core Event Handler"`), one is a
-    // bare enum-type-name receiver `"CDO Send on Posting".FromInteger(...)`
-    // (category G, `Codeunit 6175288 "CDO Data Upgrade"`) — both
-    // categories explicitly deferred to Task 4 (enum-shape receivers) — and
-    // 1 is a Page's own `CalcFields`+bare-quoted-field reference to its
-    // SourceTable's field (`"View (Blob)".CreateInStream(...)` in
-    // the page default filters page) —
-    // Step 3a is Table/TableExtension-only BY DESIGN (module doc, unchanged
-    // by this task); a Page's implicit-Rec bare-field shorthand is a
-    // separately-tracked, explicitly out-of-scope gap ("Page-with-
-    // SourceTable NOT in scope" — plan v2.1), not a regression. `Compound
-    // Receiver` stays 1 (the (D) enum-value-chain site, also deferred to
-    // Task 4); `BuiltinPrecedenceCollision` stays 1; `MemberNotFound` stays
-    // 7 (the honest eCandidates absences). `unknownByReason`={CompoundReceiver:
-    // 1, UntrackedReceiver: 4, BuiltinPrecedenceCollision: 1,
-    // MemberNotFound: 7}, sum==13. `genuine_wrong` stays 0
-    // (`cdo_genuine_wrong_is_precedence_adjudicated`, unchanged); the L3
-    // semantic audit stays clean (`cdo_l3_semantic_audit_no_fresh_wrong`,
-    // unchanged — its own ceilings needed no motion, all 14 newly-resolved
-    // sites' frozen L3 golden was already empty for them, so fresh is simply
-    // further ahead of the retired reference). See `ambiguous_resolved`'s
-    // ratchet below for the SIBLING #9/#10 flip (13→11) this same task
-    // produced in a disjoint histogram bucket.
-    //
-    // TIGHTENED 2026-07-04 (receiver-closure-and-arg-increments plan, Task 4
-    // — enum-shape receivers + member-field arg dispatch + comment-aware
-    // with scan): 0.072% → 0.05%, measured 0.0497% [9/18104=0.0004971].
-    // `CompoundReceiver` 1→0 (the (D) enum-value-literal-chain site,
-    // `EMailLog."Linked to Table"::Customer.AsInteger()` in `Codeunit
-    // 6175403 "CDO Auto-Send Log Runner"`, now resolves via the new
-    // `QualifiedEnum` receiver arm's VALUE-instance branch). `UntrackedReceiver`
-    // 4→1 (-3): the 2 `Enum::"Type".Ordinals()` static enum-type-reference
-    // sites (category F, `Codeunit 6175279 "CDO Module Manager"` +
-    // `Codeunit 6175317 "CDO Core Event Handler"`) resolve via the
-    // new `QualifiedEnum` receiver arm's TYPE-static branch
-    // (`ReceiverType::EnumTypeStatic`, existence-checked against the real
-    // `Enum "CDO Module Type"` object); the bare enum-type-name receiver
-    // `"CDO Send on Posting".FromInteger(...)` (category G, `Codeunit
-    // 6175288 "CDO Data Upgrade"`) resolves via the new Step 4b
-    // bare-enum-type-name gate (unique `Enum "CDO Send on Posting"` match,
-    // zero same-name non-Enum objects anywhere, no routine/value-symbol
-    // shadow). The residual `UntrackedReceiver`=1 is the HONEST Page-gap
-    // (`"View (Blob)".CreateInStream(...)` in
-    // the page default filters page —
-    // Step 3a is Table/TableExtension-only by design, explicitly out of this
-    // plan's scope). `BuiltinPrecedenceCollision` stays 1;
-    // `MemberNotFound` stays 7 (the honest eCandidates absences).
-    // `unknownByReason`={UntrackedReceiver: 1, BuiltinPrecedenceCollision: 1,
-    // MemberNotFound: 7}, sum==9 (`CompoundReceiver` no longer appears —
-    // zero sites). `genuine_wrong` stays 0
-    // (`cdo_genuine_wrong_is_precedence_adjudicated`, re-run and green); the
-    // L3 semantic audit stays clean (`cdo_l3_semantic_audit_no_fresh_wrong`,
-    // re-run and green — all 4 newly-resolved sites' frozen L3 golden was
-    // already empty for them). See `ambiguous_resolved`'s ratchet below for
-    // the 4 SIBLING member-field-arg + with-scan flips (11→7) this same task
-    // produced in a disjoint histogram bucket, each individually adjudicated
-    // compiler-correct against real CDO field declarations (see that
-    // ratchet's comment).
-    //
-    // TIGHTENED 2026-07-04 (pageext-merge-and-final-residual plan, Task 2):
-    // 0.000111 → 0.0, measured 0.0000% (0/18104). Both Task-2 targets closed:
-    // (a) the Page implicit-Rec field arm (Step 3a widened Table|TableExtension
-    // -> also Page|PageExtension via `resolver::implicit_rec_table_id`) resolved
-    // the honest Page-gap `"View (Blob)".CreateInStream(...)` (in
-    // the page default filters page) to `Framework(Blob)`'s Catalog
-    // route via the page's SourceTable's own field, closing `UntrackedReceiver`
-    // 1->0; (b) the GLOBAL compiler-grounded suppression
-    // (`resolver::INSTANCE_ONLY_NEVER_BARE` — 19 `PAGE_INSTANCE` names, MS
-    // Learn-cited, proven to have NO bare-call form anywhere in AL) removed
-    // `run` from the bare-call builtin candidate set, so the real CDO site
-    // (the e-mail jobs page's bare `Run()` vs table `"CDO E-Mail Job"`'s
-    // `procedure Run()`) resolves to the table's own procedure instead of
-    // colliding, closing `BuiltinPrecedenceCollision` 1->0. `unknownByReason`=
-    // {} (EMPTY on both primary and whole-program — first time ANY `Unknown`
-    // reason bucket exists at all). CDO real-unknown rate reaches the FLOOR:
-    // 0.0000% (0/18104). `genuine_wrong` stays 0 (the manifest's stale
-    // entry for that page's bare `Run()` — pre-dating the
-    // collision-detection code, adjudicated when fresh's OWN disposition there
-    // WAS `Catalog`/Builtin(`run`) — was CORRECTED IN PLACE to the new
-    // `SameAppSourceProcedure` shape, not removed; see
-    // `known-genuine-divergences.json`'s entry-9 description and
-    // `cdo_l3_semantic_audit_no_fresh_wrong`'s doc comment for the full
-    // adjudication). `ambiguousResolved` stays 7 (unaffected — a disjoint
-    // histogram bucket).
-    //
-    // TIGHTENED 2026-07-04 (pageext-merge-and-final-residual plan, Task 1):
-    // 0.000498 → 0.000111, measured 0.011% (2/18104=0.0001105). The
-    // Page/PageExtension routine merge (the missing resolve_in_table_scope
-    // analog) resolved all 7 MemberNotFound sites — CDO's own pageextension
-    // declares the members (the "verified-real absences" premise falsified);
-    // residual 2 = UntrackedReceiver 1 (the honest Page-gap) +
-    // BuiltinPrecedenceCollision 1 (both Task-2 targets).
-    //
-    // RE-CONFIRMED 2026-07-04 (pageext-merge-and-final-residual plan, Task 4,
-    // FINAL — arc capstone): byte-identical 0.0000% (0/18108) by an
-    // independent single-threaded re-run under `ENFORCE_CDO_WS=1`.
-    // `unknownByReason`={} (empty, both scopes) — unchanged since Task 2.
-    // `total` grew 18104→18108 (Task 3's `in_expression` lowerer completeness
-    // fix; the numerator stays 0, so the ceiling needs no motion). Task 4
-    // makes no resolver changes — this is already THE FLOOR: every
-    // statically-resolvable call obligation on CDO resolves. Full honest-
-    // taxonomy composition and the companion-gate re-confirmation (`genuine_
-    // wrong`=0, `fresh_missing`=0, `fresh_wrong`=149 all `fresh_ahead_
-    // dispatch`, applicability 0 violations/non-vacuous, `recoveredFiles`=8)
-    // are recorded in CHANGELOG.md's arc-capstone entry and
-    // `.superpowers/sdd/task-4-report-close.md`. See the `ambiguous_resolved`
-    // ratchet below for the SAME arc's other half — `ambiguousResolved`
-    // reaching 0 (Task 3) — confirmed unchanged by this task's re-run.
+    // The limit is zero: every call in the workspace that has a static target
+    // is resolved. A correction that turns a wrong target into an honest
+    // `Unknown` may raise it; that is no regression, and the limit must not
+    // block it once each new site is checked against source.
     let primary_rate = ph.real_unknown_rate();
     assert!(
         primary_rate <= 0.0,
-        "primary real_unknown_rate {primary_rate:.6} exceeds ceiling 0.0 \
-         (recorded 2026-07-04 post pageext-merge-and-final-residual Task 2: \
-         0.0000% [0/18104], the Page implicit-Rec field arm + the GLOBAL \
-         compiler-grounded bare-call suppression; was 0.011% \
-         [2/18104=0.0001105] post Task 1, the PageExtension routine merge; \
-         was \
-         0.0497% post receiver-closure-and-arg-increments plan \
-         Task 4: 0.0497% [9/18104=0.0004971], enum-shape receivers + \
-         member-field arg dispatch + comment-aware with scan; was 0.072% \
-         [13/18104=0.0007181] post Task 3, named-return-value bindings + \
-         implicit-self table fields; was 0.15% [27/18104=0.0014914] post \
-         Task 2, parens-optional zero-arg framework members + \
-         ErrorInfo.CustomDimensions rows; was 0.22% \
-         [40/18104=0.0022095] post Task 1, CurrPage UserControl / \
-         direct-var ControlAddIn closed-if-known gating; was 0.43% \
-         [77/18104=0.0042532] post argtype-dispatch-and-page-catalog Task 1, \
-         Page/Report instance-catalog completion; was 0.52% post \
-         sigfp-and-ambiguous-reclassification plan Task 4 — the \
-         metric-definition change: 0.52% [95/18104=0.0052475], \
-         the full 56-site same-object OverloadAmbiguous population \
-         reclassified AmbiguousResolved; was 0.83% \
-         [151/18104=0.008341] post dataitem-receivers Task 1 review fix, \
-         0.88% post dataitem-receivers Task 1, 0.99% post \
-         applicability-param-subtype-recfield Task 4/5, 1.29% post Task 3, \
-         1.75% post plan v2.1 Task 5 FINAL, 1.81% post plan v2.1 Task 3, \
-         1.82% post uniform-access-and-compound-receiver Task 4, 1.88% \
-         post-Task-1.5, 2.25% post-Task-1-only [a transient over-decline], \
-         1.91% pre-Task-1, 2.81% pre-follow-up, 6.46% pre-beyond-1B.3b) — \
-         engine regressed; investigate before raising the ceiling. NOTE: use \
-         `Histogram::legacy_unknown_rate_including_ambiguous()` (should stay \
-         0.008341) to distinguish a genuine regression from a producer that \
-         stopped emitting AmbiguousResolved."
+        "primary real_unknown_rate {primary_rate:.6} exceeds ceiling 0.0 — \
+         engine regressed; investigate before raising the ceiling. NOTE: \
+         `OverloadAmbiguous` in unknownByReason above may mean a producer \
+         that stopped emitting AmbiguousResolved."
     );
 
     // ── Regression guard: primary real-`unknown` COUNT ceiling ───────────────
     // A ratio ceiling alone can hide a regression if `total` also shifts (a
     // denominator change masking a numerator increase) — pin the absolute
-    // `unknown` COUNT too. Re-confirmed 2026-07-01 (follow-up plan v2.1
-    // Task 4, arc capstone): primary `unknown`=346, which (empirically, for
-    // CDO — not an architectural guarantee) equals whole-program
-    // `unknown`=346: every current `Unknown` route happens to originate from
-    // a workspace (primary) routine; a dependency-internal `Unknown` would
-    // inflate whole-program above primary without this count catching it,
-    // hence the separate whole-program ceiling below.
-    //
-    // RAISED 2026-07-01 (soundness completion plan v2.1, Task 1.5): 346→356
-    // (+10), a SOUNDNESS CORRECTION, not a regression — the ratchet must not
-    // block a false-`Source`→honest-`Unknown` fix (plan: "soundness beats the
-    // metric"). Task 1.5 access-filters `resolve_bare`'s Step 2
-    // ("extension base") the same way Task 1 filtered `resolve_in_table_scope`;
-    // pre-fix, Step 2 had ZERO access filtering. All +10 were spot-check
-    // VERIFIED on CDO: every one is a bare call from
-    // the eCandidates page extension
-    // (PageExtension 6175296, app "Continia Document Output") to
-    // `internal procedure` `GetIsSingleConnect`/`GeteCandidatesFiltered`/
-    // `GetIsVendor`, all declared on the base Page `"CTS-CDN Connect
-    // eCandidates"` (id 6252183) in app "Continia Delivery Network"
-    // (GUID `0745e76d-...`, a genuinely DIFFERENT app from CDO's
-    // `f4b69b55-...`, per `app.json`'s `dependencies`) — confirmed by
-    // extracting that dependency's embedded ShowMyCode source directly (the
-    // 3 procedures ARE `internal`, cross-app, was false `Source` pre-fix).
-    //
-    // RAISED AGAIN 2026-07-02 (uniform-access-and-compound-receiver plan,
-    // Task 1): 356→407 (+51). At the time this was recorded as "ANOTHER
-    // SOUNDNESS CORRECTION" — that framing was INCOMPLETE (corrected below):
-    // Task 1 closed a real gap (`resolve_in_object` did zero access
-    // filtering for the `ReceiverType::Object` arm and the `Interface`-impl
-    // fan-out), but ALL +51 landed in `InternalNotVisible` for calls that
-    // turned out to be AL-LEGAL friend calls (see Task 1.5 immediately
-    // below) — so the +51 was a TRANSIENT OVER-DECLINE, not a durable
-    // soundness floor. Every other `unknownByReason` bucket
-    // (`CompoundReceiver`=167, `UntrackedReceiver`=91, `OverloadAmbiguous`=56,
-    // `BuiltinPrecedenceCollision`=1, `MemberNotFound`=25) was BYTE-IDENTICAL
-    // before/after Task 1, confirming that fix itself was surgically scoped
-    // to cross-app `internal` access exclusion with zero collateral effect
-    // — the OVER-decline was specifically in the `internal`-access rule
-    // being too strict (same-app-only), not in the per-candidate filtering
-    // mechanism itself.
-    //
-    // TIGHTENED 2026-07-02 (uniform-access-and-compound-receiver plan,
-    // Task 1.5, inserted immediately after Task 1): 407→348. Task 1.5 models
-    // AL's `InternalsVisibleTo` friend-app exception (`internal_visible_
-    // across` in `src/program/resolve/resolver.rs`): a cross-app `internal`
-    // member is visible when the declaring app's manifest lists the
-    // caller's app as a friend, not ONLY same-app. Measured CDO delta:
-    // primary/whole `unknown` 407→340 (a drop of 67, not merely the 60
-    // `InternalNotVisible` sites originally measured) — the `InternalNotVisible`
-    // bucket dropped to EXACTLY 0 (every real CDO cross-app-internal site was
-    // friend-authorized, none was a true stranger), AND, as a documented side
-    // effect, `ReceiverOutOfClosure` also dropped from 7 to 0 (CORRECTED
-    // 2026-07-02, Task 5: this comment previously said "10 to 0" — the
-    // arithmetic only works out to the measured 67-site total drop as
-    // 60 (`InternalNotVisible`) + 7 (`ReceiverOutOfClosure`); "10" would
-    // over-count the drop by 3). Those 7 sites are the SAME bare
-    // `GetIsSingleConnect`/`GeteCandidatesFiltered`/
-    // `GetIsVendor` calls from the eCandidates page extension (extending
-    // base Page `"CTS-CDN Connect eCandidates"`, id 6252183, all 3 procedures
-    // declared `internal`) that `resolve_bare`'s Step 2 (extension-base) now
-    // resolves directly via the SAME `object_has_visible_member_candidate`
-    // helper Task 1.5 extended — previously Step 2 declined (access-excluded)
-    // and execution fell through to Step 3's implicit-Rec fallback, which
-    // ALSO failed and OVERWROTE the more-specific `InternalNotVisible` reason
-    // with the generic `ReceiverOutOfClosure` (a known, documented
-    // reason-overwrite imprecision — see the plan's "Out of scope" list); now
-    // that Step 2 succeeds outright, that overwrite path is never reached for
-    // these 7 sites. Spot-check VERIFIED against real CDO/CTS-CDN source
-    // (both `.app`s extracted directly): the base page
-    // declares `internal procedure GetIsSingleConnect`/
-    // `GeteCandidatesFiltered`/`GetIsVendor`; `IPrePostValidator.Validate`'s
-    // TWO implementers (both codeunits of the
-    // interface's own app) both declare `internal
-    // procedure Validate`; CTS-CDN's `NavxManifest.xml` `<InternalsVisibleTo>`
-    // explicitly lists `<Module Id="f4b69b55-..." Name="Continia Document
-    // Output" .../>` — every restored edge targets the CORRECT, real
-    // `internal` member its declaring app explicitly authorized CDO to call.
-    // `genuine_wrong` stays 0 (companion gate). The combined Task-1+1.5
-    // story: Task 1 declines cross-app `internal` (fail closed, no exception
-    // modeled yet); Task 1.5 restores the subset that AL itself declares
-    // legal via `InternalsVisibleTo`; only a TRUE stranger (no friend
-    // declaration in either direction) stays `Unknown`.
-    //
-    // UNCHANGED 2026-07-02 (uniform-access-and-compound-receiver plan, Task
-    // 3): implemented `Func().Method()` compound-receiver resolution (a bare
-    // SAME-OBJECT function call's result typed via `resolve_bare` + the new
-    // `RoutineNode.return_type`, see `infer_call_result_receiver` in
-    // `src/program/resolve/receiver.rs`) — 12 new fixture tests over
-    // `ws-compound-call-result` prove it end-to-end (positive Record/
-    // Codeunit/Interface-return shapes + 9 fail-closed negatives: overloaded/
-    // arity-mismatched/absent prefix, scalar return, Rec/builtin-shadow
-    // collision, local-var-shadow, cross-app-ambiguous return, the deferred
-    // cross-object-chain and string-literal-dot-arg guards). Measured on CDO:
-    // BYTE-IDENTICAL to the pre-Task-3 baseline — `unknown`=340/340 (primary/
-    // whole), `unknownByReason`={CompoundReceiver: 167, UntrackedReceiver: 91,
-    // OverloadAmbiguous: 56, BuiltinPrecedenceCollision: 1, MemberNotFound:
-    // 25} on BOTH sides, zero newly-`Resolved` call-result edges to
-    // adjudicate. Root cause (exhaustively grepped, not sampled): CDO's
-    // source tree contains ZERO occurrences of a BARE (non-member-qualified)
-    // `Func().Method()` chain anywhere. Every real chained-call-result idiom
-    // found is `Var.Method().Method()` — a MEMBER-qualified prefix, i.e.
-    // Task 4's scope, not Task 3's bare-function shape.
-    //
-    // TIGHTENED 2026-07-02 (uniform-access-and-compound-receiver plan, Task
-    // 4): 348→337, measured 329/329 (primary/whole). Task 4 resolves the
-    // `<Framework>.<Prop|Method()>` subset of `CompoundReceiver` via a
-    // versioned return-type table (`framework_returns.rs`) + `this.<rest>`
-    // stripping — `CompoundReceiver` 167→156, every other bucket
-    // byte-identical. All 11 newly-resolved sites EXHAUSTIVELY hand-
-    // adjudicated (see the rate-ceiling comment above and
-    // `.superpowers/sdd/task-4-report.md`); `genuine_wrong` stays 0. 337
-    // gave a small deterministic margin above the measured 329.
-    //
-    // TIGHTENED 2026-07-02 (plan v2.1 Task 3): 337→330, measured 327/327
-    // (primary/whole). See the rate-ceiling comment above for the full
-    // adjudication of the 2 newly-resolved sites.
-    //
-    // TIGHTENED 2026-07-02 (chain-tables plan, Task 4): 330→320, measured
-    // 317/317 (primary/whole). See the rate-ceiling comment above for the
-    // full exhaustive-diff adjudication of the 10 newly-resolved sites (4
-    // `RecordRef.Field(n)` chains, 1 `RecordRef.KeyIndex(1).FieldIndex(1)`
-    // chain, 5 Xml `AsXmlElement()`→`Add`/`GetChildNodes` chains) and the
-    // Step-4 bare-identifier bug fix this task also made.
-    //
-    // TIGHTENED 2026-07-02 (plan v2.1 Task 5, FINAL — arc capstone): 320→317,
-    // RE-CONFIRMED 317/317 (primary/whole) by an independent single-threaded
-    // re-run under `ENFORCE_CDO_WS=1`, byte-identical to Task 4's own
-    // measurement (`unknownByReason`={CompoundReceiver: 144,
-    // UntrackedReceiver: 91, OverloadAmbiguous: 56,
-    // BuiltinPrecedenceCollision: 1, MemberNotFound: 25}, sum==317). Ceiling
-    // pinned to the exact measured value — the plan's FINAL floor.
-    //
-    // TIGHTENED 2026-07-03 (applicability-param-subtype-recfield plan v2.1,
-    // Task 3): 317→234, measured 234/234 (primary/whole) — the record-field
-    // chain arm (see the rate-ceiling comment above for the full delta and
-    // the exhaustive 83-edge adjudication). `unknownByReason`=
-    // {CompoundReceiver: 61, UntrackedReceiver: 91, OverloadAmbiguous: 56,
-    // BuiltinPrecedenceCollision: 1, MemberNotFound: 25}, sum==234.
-    //
-    // TIGHTENED 2026-07-03 (applicability-param-subtype-recfield plan v2.1,
-    // Task 4): 234→180, measured 180/180 (primary/whole) — bare
-    // implicit-Rec quoted-field receivers + the routine-shadow guard (see
-    // the rate-ceiling comment above for the full delta and the exhaustive
-    // 54-edge adjudication). `unknownByReason`={CompoundReceiver: 61,
-    // UntrackedReceiver: 37, OverloadAmbiguous: 56,
-    // BuiltinPrecedenceCollision: 1, MemberNotFound: 25}, sum==180.
-    //
-    // RE-CONFIRMED 2026-07-03 (applicability-param-subtype-recfield plan
-    // v2.1, Task 5, FINAL — arc capstone): byte-identical 180/180
-    // (primary/whole), no resolver changes this task — already at the
-    // plan's FINAL floor.
-    //
-    // TIGHTENED 2026-07-03 (dataitem-receivers plan, Task 1): 180→159,
-    // measured 159/159 (primary/whole) — report-dataitem receivers (see the
-    // rate-ceiling comment above for the full delta and adjudication
-    // summary). `unknownByReason`={CompoundReceiver: 60, UntrackedReceiver:
-    // 17, OverloadAmbiguous: 56, BuiltinPrecedenceCollision: 1,
-    // MemberNotFound: 25}, sum==159.
-    // TIGHTENED 2026-07-03 (Task 1 review fix, 5b1bb94): 159→151 — the
-    // quoted-paren guard fix restored 8 Catalog sites (+1 relabel);
-    // `unknownByReason`={CompoundReceiver: 51, UntrackedReceiver: 18,
-    // OverloadAmbiguous: 56, BuiltinPrecedenceCollision: 1,
-    // MemberNotFound: 25}, sum==151.
-    //
-    // UNCHANGED 2026-07-03 (dataitem-depscope-reason-split plan, Task 2):
-    // count stays 151 — diagnostic-only reason-split, see the rate-ceiling
-    // comment above for the full measured (zero-movement) breakdown.
-    //
-    // TIGHTENED 2026-07-03 (sigfp-and-ambiguous-reclassification plan, Task
-    // 4 — the metric-definition change): 151→95, measured 95/95
-    // (primary/whole). See the rate-ceiling comment above for the full
-    // partition + adjudication (all 56 `OverloadAmbiguous` sites
-    // reclassified `AmbiguousResolved`; `unknownByReason`={CompoundReceiver:
-    // 51, UntrackedReceiver: 18, BuiltinPrecedenceCollision: 1,
-    // MemberNotFound: 25}, sum==95 — `OverloadAmbiguous` no longer appears).
-    // TIGHTENED 2026-07-03 (argtype-dispatch-and-page-catalog Task 1): 95→77 —
-    // the instance-catalog completion; `unknownByReason`={CompoundReceiver:
-    // 51, UntrackedReceiver: 18, BuiltinPrecedenceCollision: 1,
-    // MemberNotFound: 7}, sum==77.
-    // UNCHANGED 2026-07-03 (argtype-dispatch-and-page-catalog plan v2.1, Task
-    // 2): byte-identical 77 — the arg-type dispatch pick moves
-    // `AmbiguousResolved` sites to `Resolved`, never touches `Unknown`.
-    //
-    // TIGHTENED 2026-07-04 (receiver-closure-and-arg-increments plan, Task 1):
-    // 77→40 — see the rate-ceiling comment above for the full delta and
-    // adjudication (all 37 `CurrPage.<usercontrol>` sites resolved,
-    // `unknownByReason`={CompoundReceiver: 14, UntrackedReceiver: 18,
-    // BuiltinPrecedenceCollision: 1, MemberNotFound: 7}, sum==40).
-    //
-    // TIGHTENED 2026-07-04 (receiver-closure-and-arg-increments plan, Task 2):
-    // 40→27 — see the rate-ceiling comment above for the full delta and
-    // adjudication (9 parens-less framework-member sites + 4
-    // ErrorInfo.CustomDimensions sites resolved, `unknownByReason`=
-    // {CompoundReceiver: 1, UntrackedReceiver: 18,
-    // BuiltinPrecedenceCollision: 1, MemberNotFound: 7}, sum==27).
-    //
-    // TIGHTENED 2026-07-04 (receiver-closure-and-arg-increments plan, Task 4
-    // — enum-shape receivers): 27→9 — see the rate-ceiling comment above for
-    // the full delta and adjudication (the (D)/(F)/(G) enum-shape sites all
-    // resolve, `unknownByReason`={UntrackedReceiver: 1,
-    // BuiltinPrecedenceCollision: 1, MemberNotFound: 7}, sum==9 —
-    // `CompoundReceiver` no longer appears).
-    // TIGHTENED 2026-07-04 (pageext-merge-and-final-residual, Task 1): 9→2 —
-    // the PageExtension routine merge closed all 7 MemberNotFound sites;
-    // `unknownByReason`={UntrackedReceiver: 1, BuiltinPrecedenceCollision: 1},
-    // sum==2 — `MemberNotFound` no longer appears.
-    // TIGHTENED 2026-07-04 (pageext-merge-and-final-residual, Task 2): 2→0 —
-    // the Page implicit-Rec field arm + the GLOBAL compiler-grounded bare-call
-    // suppression closed BOTH residual sites; `unknownByReason`={} (EMPTY) —
-    // the FLOOR. See the rate-ceiling comment above for the full adjudication.
-    //
-    // RE-CONFIRMED 2026-07-04 (pageext-merge-and-final-residual, Task 4,
-    // FINAL — arc capstone): byte-identical 0 (`total`=18108, grown from
-    // 18104 by Task 3's `in_expression` fix; numerator unaffected). No
-    // resolver changes this task — already the floor.
+    // `unknown` COUNT too. A dependency-internal `Unknown` would raise the
+    // whole-program count but not this one, hence the separate whole-program
+    // ceiling below.
     assert!(
         ph.unknown == 0,
-        "primary unknown count {} exceeds ceiling 0 (recorded 2026-07-04 \
-         post pageext-merge-and-final-residual Task 2: 0, the Page \
-         implicit-Rec field arm + the GLOBAL bare-call suppression; was 2 \
-         post Task 1, the PageExtension routine merge; was 9 post \
-         receiver-closure-and-arg-increments plan Task 4: 9, \
-         enum-shape receivers + member-field arg dispatch + comment-aware \
-         with scan; was 27 post Task 2, parens-optional zero-arg framework \
-         members + ErrorInfo.CustomDimensions rows; was 40 post Task 1, \
-         CurrPage UserControl / direct-var ControlAddIn closed-if-known \
-         gating; was 77 post argtype-dispatch-and-page-catalog Task 1, the \
-         Page/Report instance-catalog completion; was 95 post \
-         sigfp-and-ambiguous-reclassification plan Task 4 — the \
-         metric-definition change: 95, the full 56-site same-object \
-         OverloadAmbiguous population reclassified AmbiguousResolved; was \
-         151 post dataitem-receivers Task 1 + review fix, 159 post Task 1 \
-         alone, 180 post applicability-param-subtype-recfield Task 4/5, 234 \
-         post Task 3, 317 post plan v2.1 Task 5 FINAL, 327 post plan v2.1 \
-         Task 3, 329 post uniform-access-and-compound-receiver Task 4, 340 \
-         post Task 1.5/3, 407 post Task 1 alone [transient over-decline], \
-         356 post soundness completion plan v2.1 Task 1.5, 346 post \
-         follow-up plan v2.1 Task 4, 508 pre-follow-up) — engine regressed; \
+        "primary unknown count {} exceeds ceiling 0 — engine regressed; \
          investigate before raising the ceiling",
         ph.unknown,
     );
     // Defense-in-depth companion: whole-program `unknown` COUNT, in case a
     // future regression lands in a dependency-internal (non-primary) routine
     // — the primary-scoped count above would not catch that on its own.
-    // TIGHTENED 2026-07-02 alongside the primary ceiling above (same plan
-    // v2.1 Task 3 fix; whole-program `unknown`=327, same value as primary
-    // then).
-    //
-    // TIGHTENED 2026-07-02 (chain-tables plan, Task 4): 330→320, alongside
-    // the primary ceiling above; whole-program `unknown`=317, same value as
-    // primary today.
-    //
-    // TIGHTENED 2026-07-02 (plan v2.1 Task 5, FINAL — arc capstone): 320→317,
-    // alongside the primary ceiling above; whole-program `unknown`=317,
-    // byte-identical re-confirm, same value as primary today.
-    //
-    // TIGHTENED 2026-07-03 (applicability-param-subtype-recfield plan v2.1,
-    // Task 3): 317→234, alongside the primary ceiling above; whole-program
-    // `unknown`=234, same value as primary today.
-    //
-    // TIGHTENED 2026-07-03 (applicability-param-subtype-recfield plan v2.1,
-    // Task 4): 234→180, alongside the primary ceiling above; whole-program
-    // `unknown`=180, same value as primary today.
-    //
-    // RE-CONFIRMED 2026-07-03 (applicability-param-subtype-recfield plan
-    // v2.1, Task 5, FINAL — arc capstone): byte-identical 180, no resolver
-    // changes this task.
-    //
-    // TIGHTENED 2026-07-03 (dataitem-receivers plan, Task 1): 180→159,
-    // alongside the primary ceiling above; whole-program `unknown`=159,
-    // same value as primary today.
-    //
-    // TIGHTENED 2026-07-03 (Task 1 review fix, 5b1bb94): 159→151, alongside
-    // the primary ceiling above (quoted-paren restoration).
-    //
-    // UNCHANGED 2026-07-03 (dataitem-depscope-reason-split plan, Task 2):
-    // count stays 151, alongside the primary ceiling above (diagnostic-only
-    // reason-split, zero-movement measured breakdown).
-    //
-    // TIGHTENED 2026-07-03 (sigfp-and-ambiguous-reclassification plan, Task
-    // 4 — the metric-definition change): 151→95, alongside the primary
-    // ceiling above; whole-program `unknown`=95, same value as primary
-    // today (every reclassified site originates in the workspace/primary
-    // scope).
-    // TIGHTENED 2026-07-03 (argtype-dispatch-and-page-catalog Task 1): 95→77,
-    // alongside the primary ceiling above.
-    // UNCHANGED 2026-07-03 (argtype-dispatch-and-page-catalog plan v2.1, Task
-    // 2): byte-identical 77, alongside the primary ceiling above.
-    //
-    // TIGHTENED 2026-07-04 (receiver-closure-and-arg-increments plan, Task
-    // 1): 77→40, alongside the primary ceiling above; whole-program
-    // `unknown`=40, same value as primary today.
-    //
-    // TIGHTENED 2026-07-04 (receiver-closure-and-arg-increments plan, Task
-    // 2): 40→27, alongside the primary ceiling above; whole-program
-    // `unknown`=27, same value as primary today.
-    //
-    // TIGHTENED 2026-07-04 (receiver-closure-and-arg-increments plan, Task
-    // 4): 27→9, alongside the primary ceiling above; whole-program
-    // `unknown`=9, same value as primary today.
-    //
-    // TIGHTENED 2026-07-04 (pageext-merge-and-final-residual, Task 1): 9→2,
-    // alongside the primary ceiling above; whole-program `unknown`=2, same
-    // value as primary today.
-    //
-    // TIGHTENED 2026-07-04 (pageext-merge-and-final-residual, Task 2): 2→0,
-    // alongside the primary ceiling above; whole-program `unknown`=0, the
-    // FLOOR (same value as primary today — every closed site originates in
-    // the workspace/primary scope).
-    //
-    // RE-CONFIRMED 2026-07-04 (pageext-merge-and-final-residual, Task 4,
-    // FINAL — arc capstone): byte-identical 0 (`total`=43408, grown from
-    // 43404 by Task 3's `in_expression` fix). No resolver changes this task.
     assert!(
         h.unknown == 0,
-        "whole-program unknown count {} exceeds ceiling 0 (recorded \
-         2026-07-04 post pageext-merge-and-final-residual Task 2: 0, the \
-         Page implicit-Rec field arm + the GLOBAL bare-call suppression; was \
-         2 post Task 1, the PageExtension routine merge; was 9 post \
-         receiver-closure-and-arg-increments plan Task 4: 9, \
-         enum-shape receivers + member-field arg dispatch + comment-aware \
-         with scan; was 27 post Task 2, parens-optional zero-arg framework \
-         members + ErrorInfo.CustomDimensions rows; was 40 post Task 1, \
-         CurrPage UserControl / direct-var ControlAddIn closed-if-known \
-         gating; was 77 post argtype-dispatch-and-page-catalog Task 1; was 95 \
-         post sigfp-and-ambiguous-reclassification plan Task 4 — see the \
-         primary-scoped ceiling comment above for the full history and \
-         adjudication) — engine regressed; investigate before raising the \
-         ceiling",
+        "whole-program unknown count {} exceeds ceiling 0 — engine regressed; \
+         investigate before raising the ceiling",
         h.unknown,
     );
 
-    // ── `ambiguous_resolved` ratchet (round-1 addendum: "ambiguous_resolved
-    // gets its own histogram count + ratchet") ───────────────────────────────
-    // NEW 2026-07-03 (sigfp-and-ambiguous-reclassification plan, Task 4): 56,
-    // the full measured CDO same-object same-arity ambiguity population.
-    //
-    // TIGHTENED 2026-07-03 (argtype-dispatch-and-page-catalog plan v2.1,
-    // Task 2 — fail-closed arg-type dispatch): 56 -> 12 (44 flips to
-    // `Resolved`). This is now a DOWNWARD-moving count as arg-type dispatch
-    // coverage improves — no longer a pure "producer regressed" floor the
-    // way it was under Task 4's metric-definition change alone. A further
-    // DROP is expected as future increments (Enum::Value / `Rec.Field` /
-    // call-result argument typing — see the plan's roadmap) disambiguate
-    // more of the residual 12; investigate before RAISING this pin (a rise
-    // means the pick regressed — a producer bug silently degrading a
-    // formerly-picked site back to ambiguous, or fewer candidates
-    // recognized) or before an UNEXPECTED further drop not attributable to a
-    // known increment (verify `genuine_wrong` stays 0 first).
-    //
-    // 44-flip per-site adjudication (see `.superpowers/sdd/task-2-report.md`
-    // for the full table; `task2_dump_argtype_dispatch_flips_on_cdo`, an
-    // `#[ignore]`d one-off diagnostic below, reproduces the raw dump):
-    // overwhelmingly Object/Record EXACT-IDENTITY eliminations (a `Record
-    // "CDO Send Code"`-typed local can never bind a `Code[20]` parameter, or
-    // vice versa — two disjoint AL runtime representations, the SOUNDEST
-    // elimination category in the whole design) — e.g. `CheckAndSetHandled`
-    // (Record-typed overloads), `PrintPDFFile` (Record-
-    // typed overloads too), `RunPrePostValidation` (`Record "Sales
-    // Header"` vs `Record "Service Header"`), the obsoleted
-    // `SendElectronicDocument` shim family (4 arities all funnel through a
-    // local `Record "CDO Send Code"` var into the one Record-typed 7-arg
-    // overload, elimination against the sibling `Code[20]`-typed overload).
-    // A smaller set are cross-family Base eliminations (Text vs Integer/
-    // InStream/JsonObject — e.g. `GetJsonAttribute`'s 3-overload family,
-    // hand-traced: a `var returnValue: Text` argument eliminates BOTH the
-    // `Text`-first-param overload [position 0 mismatch] AND the `var
-    // Integer`-typed overload [position 2 mismatch], leaving the
-    // `(JsonObject, Text, var Text)` overload as the sole survivor). Every
-    // hand-traced site is a case an AL compiler would resolve identically —
-    // and NONE touch the "undecided" text-ish/numeric soft-family gate (no
-    // Text-vs-Code or Integer-vs-Decimal pick fired on CDO). `genuine_wrong`
-    // stays 0 (`cdo_genuine_wrong_is_precedence_adjudicated`, unchanged) and
-    // the L3 semantic audit stays clean (`cdo_l3_semantic_audit_no_fresh_
-    // wrong`, unchanged) — both HARD gates, both re-run and green on this
-    // exact CDO snapshot.
-    //
-    // TIGHTENED AGAIN 2026-07-04 (Task 2 REVIEW FIX, Finding 1 — `with`-scope
-    // gate for bare-identifier arg typing): 12 -> 13 (one of the 44 Task-2
-    // picks reverts to `AmbiguousResolved`). INVESTIGATED per this ratchet's
-    // own "a rise means the pick regressed — verify before updating"
-    // instruction, using a diff of `task2_dump_argtype_dispatch_flips_on_cdo`
-    // run before vs. after the review fix (isolated via `git stash` against
-    // the SAME warm CDO snapshot, not two separate measurements): exactly ONE
-    // site dropped, `UseContiniaAuthorization` (`Codeunit 6175322 "CDO Http
-    // Management"`, calling an authorization codeunit with `(HttpClient,
-    // false)`) — no site was added. Root cause: this routine's own body
-    // contains NO real `with` block (the AST-depth signal is correctly 0),
-    // but its LEADING COMMENT (prose about how callers must share one
-    // instance of the codeunit) contains a standalone word "with" —
-    // `extract::routine_has_with_token`'s raw-text scan is BY DESIGN
-    // comment-blind (see that fn's doc: "a `with` token inside a ... comment
-    // still trips this ... over-skip is always safe, a false negative is
-    // fatal"), so the two with-detection signals DISAGREE and
-    // `WithCtx::state()` resolves to `WithState::Unknown` for this ENTIRE
-    // routine. This is NOT a new heuristic gap introduced by the review fix —
-    // `resolve_bare`'s pre-existing Step 3 (implicit-Rec) has ALWAYS skipped
-    // on this exact `Unknown` signal for any bare call in this routine; the
-    // review fix's `arg_dispatch::type_one_arg` with-scope gate (module doc)
-    // deliberately mirrors that SAME established, already-tested, and already
-    // load-bearing precedent for arg typing too — the finding explicitly
-    // required "mirror Step 3's existing gate exactly," and this single-site
-    // count movement is the direct, EXPECTED, and CORRECT consequence of
-    // doing so faithfully rather than adding a narrower (and inconsistent)
-    // gate that special-cases this call site. `unknown`/`real_unknown_rate`
-    // stay BYTE-IDENTICAL (a disjoint histogram bucket — this call site was
-    // already `Source`-resolved via a DIFFERENT route before Task 2 ever
-    // existed; it merely stops being a Task-2 CONFIDENT PICK, falling back to
-    // the pre-Task-2 honest `AmbiguousResolved` shape for its 2-candidate
-    // `Authorize` overload set) — re-confirmed byte-identical below.
-    //
-    // TIGHTENED 2026-07-04 (receiver-closure-and-arg-increments plan, Task 3
-    // — the #9/#10 named-return-binding arg-typing flip): 13 -> 11 (2 of the
-    // 43 undecided sites become confident picks, 43->45 — reproduced via a
-    // diff of `task2_dump_argtype_dispatch_flips_on_cdo`'s dump before/after
-    // this task on the SAME warm CDO snapshot). BOTH flips are in `Page
-    // 6175389 "CDO Local Print Service Part"`'s 3-overload `GetJsonAttribute`
-    // family (`(Text,Text,var Text)` / `(JsonObject,Text,var Text)` /
-    // `(JsonObject,Text,var Integer)`):
-    //   - `GetErrorMessageFromResponse(response: Text) ReturnValue: Text`
-    //     calls `GetJsonAttribute(<object>, <name>, ReturnValue)`
-    //     — `ReturnValue` is this routine's OWN named-return
-    //     binding (type `Text`, never a param/local/global before this task
-    //     existed a way to type it at all); typing it now exact-matches the
-    //     `(JsonObject, Text, var Text)` overload's 3rd `var` param and
-    //     provably eliminates the sibling `var Integer` overload (disjoint
-    //     canonical types, C5's ByRef-exact rule) — a clean pick.
-    //   - `GetStatusCodeFromResponse(response: Text) ReturnValue: Integer`
-    //     calls `GetJsonAttribute(<object>, <name>,
-    //     ReturnValue)` — the SAME shape, `ReturnValue: Integer`
-    //     (assigned earlier in the body — a live "used-before- AND
-    //     after-assignment" real-world confirmation the engine is correctly
-    //     flow-INsensitive) — exact-matches the sibling `var Integer`
-    //     overload, eliminating `var Text`.
-    // Both are cases a real AL compiler resolves identically (a `var`
-    // parameter requires the EXACT declared type; a named return value's
-    // type is exactly as concrete as an explicit local's) — adjudicated
-    // compiler-correct, not a guess. A THIRD `getjsonattribute`-family entry
-    // in the same dump (the `(Text,Text,var Text)` overload's own body
-    // calling the `(JsonObject,...)` overload via its OWN `var returnValue:
-    // Text` PARAMETER, not a named-return binding) was ALREADY one of the
-    // pre-Task-3 43 picks — unaffected by this task, confirmed by its
-    // presence being independent of `RoutineDecl.return_name`. `unknown`/
-    // `real_unknown_rate` are UNCHANGED by this flip (a disjoint histogram
-    // bucket, exactly like the Task-2-review-fix precedent above) —
-    // `genuine_wrong` stays 0, the L3 semantic audit stays clean (both
-    // re-run and green on this exact CDO snapshot).
-    //
-    // TIGHTENED 2026-07-04 (receiver-closure-and-arg-increments plan, Task 4
-    // — member-field arg dispatch + comment-aware with scan): 11 -> 7 (4 of
-    // the 45 undecided sites become confident picks, 45->49 — reproduced via
-    // a `git stash`-isolated diff of `task2_dump_argtype_dispatch_flips_on_cdo`'s
-    // dump before/after this task on the SAME warm CDO snapshot; ZERO
-    // previously-picked site regressed — `comm -23`/`comm -13` on the sorted
-    // `caller/span/target` keys confirmed 45 held byte-identical, only 4
-    // additions). All 4 individually adjudicated against the real CDO field
-    // declarations (source-verified, not merely plausible):
-    //   - `CreateReportUsingTemplateLineReports` (`Codeunit 6175296 "CDO
-    //     E-Mail Template Management"`) calls
-    //     `DOFile.CreateDocumentFromReport(EMailTemplLineReport."Output
-    //     Format", EMailTemplLineReport."Report-ID", ReportLayout,
-    //     EMailTemplLineReport."Report Layout Name",
-    //     EMailTemplLineReport."Report Layout AppID", ...)` against a
-    //     2-overload family differing ONLY in their first param
-    //     (`DocumentType: Integer` vs `OutputFormat: Enum "CDO Report Output
-    //     Format"`) — position 0's field `"Output Format"` IS declared `Enum
-    //     "CDO Report Output Format"` on `Table 6175307 "CDO E-Mail Templ.
-    //     Line Report"` (source-verified) — the SAME enum object
-    //     the candidate param names, exact Object-identity match, provably
-    //     eliminating the Integer-first-param sibling (disjoint canonical
-    //     families). Positions 1/3/4 (`"Report-ID"`/`"Report Layout
-    //     Name"`/`"Report Layout AppID"`, Integer/Text[250]/Guid
-    //     respectively, source-verified identical on both overloads) are
-    //     non-discriminating but MUST type too (the module doc's "ALL args
-    //     typed" call-level degradation) — the new Member arm supplies
-    //     exactly that.
-    //   - `CreateReportUsingReportSelection` (same codeunit) calls
-    //     the SAME overload family with `DocumentType: Integer` (a bare local
-    //     var — pre-existing typing, unaffected) discriminating at position
-    //     0, but positions 3/4
-    //     (`EMailTemplateLine."Report Layout Name"`/`"Report Layout
-    //     AppID"`, Text[250]/Guid on `Table 6175284 "CDO E-Mail Template
-    //     Line"`, source-verified identical to the param types) were
-    //     PREVIOUSLY untyped member-field args blocking the whole call —
-    //     the new Member arm unblocks it.
-    //   - `PrintPDFFile`'s own 1-arg overload body (`Page 6175389 "CDO Local
-    //     Print Service Part"`) calls `PrintPDFFile(DOPrintDocument,
-    //     DOPrintDocument.Printername)` against a 2-overload family
-    //     (`DOFile: Record "CDO File"` vs `DOPrintDocument: Record "CDO
-    //     Print document"`, BOTH with `PrinterName: Text` at position 1) —
-    //     position 0 (`DOPrintDocument`, a declared Record var — pre-existing
-    //     typing) already discriminates via Record-object identity;
-    //     `Printername` IS declared as a long `Text` on that same table
-    //     (source-verified) — matches `PrinterName: Text` on BOTH
-    //     overloads (non-discriminating, but the new Member arm's typing of
-    //     it is what unblocks the previously-degraded whole call).
-    //   - `UseContiniaAuthorization` (`Codeunit 6175322 "CDO Http
-    //     Management"`) calls an authorization codeunit with `(HttpClient,
-    //     false)` — this is NOT a member-field flip at all: `HttpClient` is
-    //     the codeunit's OWN object-level global (bare identifier, ordinary
-    //     pre-existing typing), and this is the RESTORATION the comment-aware
-    //     with-scan fixes — the routine's own leading comment
-    //     (prose about sharing one instance of the codeunit)
-    //     contains a standalone "with" that the OLD
-    //     comment-blind scan mis-flagged as `scan_hit=true`, forcing
-    //     `WithState::Unknown` for the whole routine and blocking the
-    //     bare-identifier arg-typing gate; the new comment-aware scan
-    //     correctly excludes it, restoring `WithState::NoWithProven` and
-    //     un-blocking the (already-typeable) `HttpClient` argument. This is
-    //     the SAME site the Task-2-review-fix ratchet (above) originally
-    //     documented losing this exact pick to the comment-blind scan —
-    //     Task 4 is its intended restoration, not a new mechanism.
-    // Every pick is a case a real AL compiler resolves identically —
-    // adjudicated compiler-correct, not a guess. `genuine_wrong` stays 0
-    // (`cdo_genuine_wrong_is_precedence_adjudicated`, re-run and green); the
-    // L3 semantic audit stays clean (`cdo_l3_semantic_audit_no_fresh_wrong`,
-    // re-run and green).
-    //
-    // TIGHTENED 2026-07-04 (pageext-merge-and-final-residual plan, Task 3 —
-    // call-result + boolean argument typing): 7 -> 0, a FULL closure — every
-    // remaining candidate flipped, not the "~4-5" the plan's grounding
-    // predicted (its "3 sites are SymbolOnly-receiver-blocked" premise was
-    // FALSIFIED by measurement: CDO's dependencies ship embedded/ShowMyCode
-    // source, so their receivers resolve as ordinary `RouteTarget::Routine`
-    // candidates, never `AbiSymbol`/SymbolOnly — the tier gate this task's
-    // brief expected to block 3 sites never actually applied to any of
-    // them). Located via the new `task3_dump_remaining_ambiguous_resolved_
-    // sites_on_cdo` diagnostic (a `git stash`-isolated before/after dump on
-    // the SAME warm CDO snapshot — 7 sites before, 0 after) and INDIVIDUALLY
-    // hand-adjudicated against the real embedded/workspace source (a mix of
-    // direct grep over `.alpackages`-embedded `.app` zip source and a
-    // Microsoft ALAppExtensions checkout present alongside this workspace):
-    //   - `PrintPDFFile`, twice (`Page "CDO Local Print Service Part"`):
-    //     a member call result and a plain `Text`
-    //     argument against the 3-overload family (`Record "CDO
-    //     File"`/`Record "CDO Print document"`/`(fileAsBase64: Text;
-    //     printerName: Text)`). `"CDO Temp Blob".ToBase64String() Base64String:
-    //     Text` (source-verified, `Table 6175296`) — a Member-
-    //     function call-result, `arg_dispatch::type_one_arg`'s new `Call{
-    //     function: Member{..}}` arm — types `Text`, exact-matching the
-    //     `(Text, Text)` overload and PROVABLY eliminating both Record-typed
-    //     siblings (disjoint `Object` vs `Base` canonical shapes — no soft
-    //     family crosses that boundary). The EXACT PrintPDFFile shape this
-    //     task's grounding named.
-    //   - `SendElectronicDocument` (`Codeunit 6175296 "CDO E-Mail Template
-    //     Management"`): the caller's own `SendCode` local is
-    //     declared `Record "CDO Send Code"` (source-verified — used
-    //     elsewhere in the SAME call's arg list via `SendCode.EmailEDoc()`/
-    //     `SendCode."Fallback to Email"`, both real members of that table) —
-    //     exact-matches the `internal` 7-param overload's `SendCode: Record
-    //     "CDO Send Code"` and eliminates the public wrapper's `EDocCode:
-    //     Code[20]` (disjoint canonical shapes). This flip needed NO new
-    //     Task 3 typing arm at all (position 1 is an ordinary declared-var
-    //     Member-field/bare-identifier arg, Task 2's own machinery) — it was
-    //     blocked purely by an untyped position ELSEWHERE in the same call
-    //     before Task 3's Boolean-Binary arm landed (positions 3/4 are
-    //     `and`/`or`/`not`-composed Boolean expressions —
-    //     `(TempFile.IsEmpty() and not IsForEmailPreview)` and similar —
-    //     which the module doc's call-level degradation rule required ALL
-    //     positions typed; Task 3's unconditional Eq/Ne/.../And/Or/Xor/In ->
-    //     Boolean rule is what unblocks the whole call).
-    //   - `LogMessage` (`Codeunit 6225926 "CTS-SYS Telemetry"`, a Continia
-    //     dependency — embedded source extracted directly from `.alpackages/
-    //     Continia Software_Continia System Application_29.0.0.100291.app`):
-    //     `LogMessage('0086', StrSubstNo(...), 'Platform')` against a
-    //     2-overload family differing ONLY at position 2 (`var
-    //     CustomDimensions: Codeunit "CTS-SYS Telemetry Dictionary"` vs the
-    //     `[Obsolete]`-marked `FunctionalArea: Text`). Position 1
-    //     (`StrSubstNo(...)`, a bare GLOBAL BUILTIN call-result) types via
-    //     the new passive builtin-return catalog (part c: `strsubstno ->
-    //     text`, gated on `resolve_bare` positively reporting
-    //     `RouteTarget::Builtin` for this exact name) — non-discriminating
-    //     (both candidates take `Text` there). Position 2 (`'Platform'`, a
-    //     Text literal — pre-existing typing) exact-matches the
-    //     `FunctionalArea: Text` overload and is PROVABLY incompatible with
-    //     the `var Codeunit` overload (a Text literal can neither bind a
-    //     `var` parameter nor an unrelated Object type). The `#if not
-    //     CLEAN29`/`[Obsolete]` wrapping on the picked overload is a
-    //     versioning annotation, not a resolution-relevant fact — a real AL
-    //     compiler resolves this identically regardless of which `#if`
-    //     branch a given build target keeps (the OTHER candidate could
-    //     never bind a Text literal at position 2 either way).
-    //   - 2× `AddUserMessage` (`Codeunit 6175366 "CDO Email Translate Mgt."`,
-    //     `AdjustTone`/`Translate`): `AOAIChatMessages.AddUserMessage(ConfigCU.
-    //     BuildUserMessageForWording(HTML, Tone))` /
-    //     `AddUserMessage(ConfigCU.BuildUserMessage(HTML, Language))` — both
-    //     inner calls are declared `BuildUserMessage(HTML: Text; Language:
-    //     Text): Text` / `BuildUserMessageForWording(HTML: Text; Tone: Text):
-    //     Text` on the WORKSPACE'S OWN `Codeunit 6175367 "CDO Email
-    //     Translate Config"` (source-verified) — a Member-
-    //     function call-result (Step-6-mirroring arm,
-    //     `type_call_result_arg_member` — `ConfigCU.Method(...)` is a
-    //     `Member{object, member}` call, not a bare `Identifier`) types
-    //     `Text`. The OUTER receiver `AOAIChatMessages: Codeunit "AOAI Chat Messages"`
-    //     is Microsoft's REAL System Application object (id 7763; found as
-    //     genuine embedded source in the `.alpackages`-packaged `.app`, NOT
-    //     an ABI/SymbolOnly stub) declaring FOUR `AddUserMessage` overloads;
-    //     the arity-1 pair is `(NewMessage: Text)` vs `(AOAIUserMessage:
-    //     Codeunit "AOAI User Message")` — `Text` exact-matches the FIRST and
-    //     is PROVABLY incompatible with the second (an unrelated Object
-    //     type, not the `SecretText` this task's grounding speculated —
-    //     ground-truth checked directly against the real MS source, both
-    //     independently by a research sub-agent and by direct `.app`-zip
-    //     extraction).
-    //   - `AddAttachment` (`Codeunit 6175335 "CDO Send Mail Management"`):
-    //     a call with a field, an empty text and a member call result
-    //     — position 2 is the SAME `"CDO Temp Blob".
-    //     ToBase64String(): Text` Member-call-result as the PrintPDFFile
-    //     sites — exact-matches Microsoft's real `Email Message`
-    //     (`Codeunit 8904`) `AddAttachment(AttachmentName: Text[250];
-    //     ContentType: Text[250]; AttachmentBase64: Text)` overload and
-    //     eliminates the sibling `AttachmentInStream: InStream` overload
-    //     (Text vs InStream — disjoint runtime representations).
-    // Every one of the 7 is individually hand-traced against REAL source
-    // (never guessed, never merely plausible) — a case a real AL compiler
-    // resolves identically. `real_unknown_rate`/`unknown` COUNT are
-    // UNCHANGED (a disjoint histogram bucket; both stay 0, the floor).
-    // `genuine_wrong` stays 0 (`cdo_genuine_wrong_is_precedence_adjudicated`,
-    // re-run and green); the L3 semantic audit stays clean
-    // (`cdo_l3_semantic_audit_no_fresh_wrong`, re-run and green). Coverage
-    // (`total`) grows 18104->18108 primary / 43404->43408 whole-program — an
-    // HONEST, ADDITIVE side effect of a genuine `al-syntax` lowerer
-    // completeness fix this task ALSO made (`in_expression` — `X in [..]` —
-    // now lowers to `ExprKind::Binary{op: BinaryOp::In, ..}` like the other
-    // four comparison/logical `RawKind`s, instead of an unreachable
-    // `ExprKind::Unknown` whose registered-but-orphaned children a tree
-    // walker starting from the statement root could never reach — e.g.
-    // `Session.CurrentClientType() in [ClientType::Web, ..]` in `Codeunit
-    // 6175362 "CDO Telemetry"` previously hid its own nested
-    // `CurrentClientType()` call obligation entirely); `coverage.holds`
-    // stays `true` (no orphaned obligation), confirmed by the determinism
-    // re-run below.
-    //
-    // RE-CONFIRMED 2026-07-04 (pageext-merge-and-final-residual plan, Task 4,
-    // FINAL — arc capstone): byte-identical 0 (both scopes) by an
-    // independent single-threaded re-run under `ENFORCE_CDO_WS=1`. Task 4
-    // makes no resolver changes. Combined with the `real_unknown_rate`/
-    // `unknown`-COUNT ceilings above (also confirmed at 0), the
-    // **legacy-inclusive** rate (`(unknown + ambiguous_resolved) / total`,
-    // the pre-sigfp-reclassification-plan metric definition --
-    // `Histogram::legacy_unknown_rate_including_ambiguous()`) was ALSO exactly
-    // 0.0000% on the 2026-07-04 workspace.
-    //
-    // STALE AS WRITTEN, corrected 2026-09-14 (caught by gpt-5.6-sol in review):
-    // that sentence sat directly above a ratchet now pinned at ambiguousResolved
-    // = 67, which is arithmetically incompatible with it. On the pinned
-    // `bc3ccb18` baseline the legacy-inclusive rate is (0 + 67) / 20897 =
-    // **0.3206%**, not 0. `real_unknown_rate` alone is still exactly 0.0000% --
-    // the two definitions have diverged again, which is precisely the situation
-    // the dual-metric reporting exists to keep visible rather than average away.
-    // RE-DERIVED 2026-09-14 for the pinned `bc3ccb18` baseline: 0 -> 67.
-    //
-    // The 0 was measured on 2026-07-04 against a workspace whose mint SHA
-    // (`64643a2f`) exists in no checkout any more, so it could only be inherited,
-    // never reproduced. This number is RE-DERIVED, not relaxed:
-    //
-    // - NOT a regression. 67 measures IDENTICALLY on pre-grammar-bump master
-    //   (`4f20f2c5`) built against the v4.0.1 grammar, and identically with and
-    //   without the Query-catalog fix. No engine change moved it; it is a property
-    //   of this workspace.
-    // - NOT holes. `ambiguousResolved` is a CLOSED candidate set — the engine names
-    //   every candidate and declines to pick one. `realUnknownRate` is still
-    //   0.0000%, so nothing became unresolvable.
-    // - The shape: 66 of the 67 carry exactly 2 candidates, 1 carries 3. Every pair
-    //   is the same routine name at the same arity, separable only by parameter
-    //   TYPES (`createedoclogentries/4`, `logmessage/3`, ...), and several callees
-    //   live in dependency ABI — the newer 30.0.0.0 Continia symbols expose overload
-    //   pairs the previous baseline's package set did not.
-    //
-    // Driving this back down is real precision work (arg-type dispatch once took an
-    // earlier population to 0) and is tracked separately. It is NOT a reason to keep
-    // a ratchet pinned to a number nobody can reproduce.
-    //
-    // 67 -> 23 on 2026-10-05 (b3 phase A, Task 5a), measured on the same pinned
-    // `bc3ccb18` baseline with `aldump --program-call-graph-stats`: both scopes
-    // ambiguousResolved 67 -> 23, resolvedSource +44 (9533 -> 9577 primary,
-    // 11416 -> 11460 whole-program), unknown 0 -> 0, total unchanged.
-    // `arg_dispatch::pick_candidate` now judges only DISCRIMINATING argument
-    // positions; an untyped or inexact argument where every overload declares
-    // the identical parameter no longer blocks the pick. All 44 new picks
-    // were hand-checked against source: each separates its overloads by a
-    // Record table, Codeunit-vs-Text, or Integer-vs-Code[20] parameter
-    // (`createedoclogentries/4`, `logmessage/3`, `insertmergefields/6`,
-    // `getvalue/5`, `initnewentry/14`, ...). To rebuild the list: diff the
-    // `task2_dump_argtype_dispatch_flips_on_cdo` dump at 39290e63 against
-    // a4a25894 on the SAME warm CDO snapshot (as for the Task 3 note above).
-    //
-    // 23 -> 0 on 2026-10-31, same pinned baseline, both scopes; unknown 0 -> 0.
-    // b582bf82 (an undeclared `Rec`/`xRec` argument is the object's implicit
-    // record) bound 20 of the 23: each passes `Rec`/`xRec` from a table to an
-    // overload pair that differs only by its record parameter (`SetTemplateFilter`,
-    // `SetEMailTemplateLineFilter`, `GetDocumentFolder`, `CreateReports`,
-    // `CreateAndSendMail`/7 and /8, `PrintDoc`, `SaveDoc`, `CreateDocuments`,
-    // `TemplLineReportLookup{Custom,Report}Layout`), and every pick is the overload
-    // whose record is the caller's own table: the only one AL accepts, since a
-    // record argument must be of the parameter's table. The last 3 bound in the
-    // argument-typing commits between e18f5053 and f8d6ff71: CDN's
-    // `IsPurchaseDocument`/`IsSalesDocument(DocHeaderRecRef.Number)` pick the
-    // `Integer` overload (over `Codeunit` and `Variant`), and
-    // `EMailLog.InitNewEntry(.., '', ..)` the one whose 5th parameter is
-    // `Code[20]` (over `Integer`). All 23 checked against the source: the
-    // `task3_dump_remaining_ambiguous_resolved_sites_on_cdo` list at 2a34ae70,
-    // then each site's route at 2efe7b6a. The compiler golden cannot check
-    // them: its pairs name a routine, not an overload.
+    // ── `ambiguous_resolved` ratchet ────────────────────────────────────────
+    // In the pinned workspace no call stays ambiguous: argument types choose
+    // one overload everywhere. This is a count of its own because an ambiguous
+    // call is a CLOSED candidate set, not a resolution hole, so `unknown` does
+    // not show it. A moved workspace or package set can raise it too, so
+    // measure master on the same workspace before blaming a pick;
+    // `task3_dump_remaining_ambiguous_resolved_sites_on_cdo` lists the sites.
+    // The compiler golden cannot check the picks: its pairs name a routine,
+    // not an overload.
     const CDO_AMBIGUOUS_RESOLVED: usize = 0;
     assert_eq!(
         ph.ambiguous_resolved, CDO_AMBIGUOUS_RESOLVED,
-        "primary ambiguousResolved count {} != the re-derived 2026-09-14 value {}          for the pinned bc3ccb18 baseline (was 0 on the unreproducible 2026-07-04          workspace) — these are closed same-arity overload candidate sets, not          resolution holes; investigate before updating this ratchet",
+        "primary ambiguousResolved count {} != {}: a pick between overloads regressed; \
+         investigate before updating this ratchet",
         ph.ambiguous_resolved, CDO_AMBIGUOUS_RESOLVED,
     );
     assert_eq!(
         h.ambiguous_resolved, CDO_AMBIGUOUS_RESOLVED,
-        "whole-program ambiguousResolved count {} != the re-derived 2026-09-14          value {} — same value as primary today, as it has always been (every          ambiguous site is workspace-scoped). See the primary assertion above for          why this moved off 0.",
+        "whole-program ambiguousResolved count {} != {}: a pick between overloads regressed; \
+         investigate before updating this ratchet",
         h.ambiguous_resolved, CDO_AMBIGUOUS_RESOLVED,
     );
 
@@ -3826,24 +2504,12 @@ codeunit 50031 Sub
 
 // ---------------------------------------------------------------------------
 // Test 15c (CDO env-gated, IGNORED — one-off diagnostic dump only, no gate):
-// argtype-dispatch-and-page-catalog plan, Task 2 — lists every CDO call site
-// where the fail-closed arg-type pick fired (a same-name/same-arity SOURCE
-// overload set that Task 2's `resolve_in_object`'s `_` arm picked down to a
-// single confident `Source` route) — the per-site adjudication basis for the
-// Task 2 CDO gate's `ambiguousResolved` 56->13 movement (43 net flips after
-// the 2026-07-04 with-scope review fix reverted one). Mirrors
-// the "observed via a one-off `--ignored` dump — see git history — then
-// pinned here" convention already used elsewhere in this file (see
-// `unknown_reason_breakdown_over_real_fixtures_sums_and_spans_reasons`'s
-// doc). Run with `CDO_WS=... cargo test --release --test
+// lists every call site of the workspace where the argument types chose one
+// overload out of several with the same name and arity. Diff the dump before
+// and after a change to argument typing to see which picks it moved, then check
+// each one against the source. Run with `CDO_WS=... cargo test --release --test
 // program_resolve_harness task2_dump_argtype_dispatch_flips_on_cdo --
 // --ignored --nocapture`.
-//
-// 2026-07-04 (Task 2 review fix, Finding 1): this SAME dump, diffed
-// before/after the with-scope arg-typing gate, is what identified the
-// single site (`UseContiniaAuthorization`) behind the `ambiguous_resolved`
-// ratchet's 12->13 move — see that ratchet's comment for the full root
-// cause. The dump now reports 43, not 44.
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -3925,12 +2591,9 @@ fn task2_dump_argtype_dispatch_flips_on_cdo() {
 /// SAME "dump before/after via a worktree diff" technique
 /// `task2_dump_argtype_dispatch_flips_on_cdo` established: every edge whose
 /// `ObligationOutcome` is `Unknown` with `UnknownReason::UntrackedReceiver`,
-/// span-located (`caller`/`routine`/`unit:line:col`, 0-based). Used to
-/// identify the exact 14 sites Task 3 moved out of this bucket (18→4) and
-/// confirm the residual 4 are the F/G enum-shape receivers (deferred to Task
-/// 4) + one Page-SourceTable implicit-field gap (explicitly out of Task 3's
-/// Table/TableExtension-only scope) — see the `unknown` count ceiling's
-/// comment above for the full adjudication. `#[ignore]`d (not part of the
+/// span-located (`caller`/`routine`/`unit:line:col`, 0-based). Use it to see
+/// which sites a change moved out of this bucket and what the remaining ones
+/// have in common. `#[ignore]`d (not part of the
 /// gated CDO suite; a one-off investigation aid kept for future tasks that
 /// touch this bucket, mirroring the sibling dump's precedent).
 #[test]
@@ -4507,8 +3170,8 @@ fn fan_out_applicability_zero_violations() {
 // table method whose name+arity matched a genuine Record builtin was
 // mis-classified `Catalog` instead of the local `Source`). AL semantics: a
 // visible source/ABI routine of matching name+arity SHADOWS a same-named
-// intrinsic. This is the exact shape behind the 42 real CDO
-// `builtin-catalog-fp-collision` divergences.
+// intrinsic. Real code had this shape: the `builtin-catalog-fp-collision`
+// divergences.
 // ---------------------------------------------------------------------------
 
 /// Loads `tests/r0-corpus/ws-builtin-shadow` and returns the full
@@ -5754,12 +4417,14 @@ enum 50232 "AA Shade" { value(0; Amber) { } value(1; Teal) { } }
 
 /// Three argument shapes that left a same-arity overload pair
 /// `ambiguousResolved`, each with one reading only:
-/// - a text literal where the rival takes an `Integer` (Continia DO's
-///   `EMailLog.InitNewEntry(…, '', …)`): the C6 gate guards a Text/Code
-///   choice, and an Integer cannot take `''`;
-/// - a table's own field named bare (Base Application's
-///   `Cust.CheckBlockedCustOnJnls(Cust, "Document Type", false)` in Gen.
-///   Journal Line, over `Enum` / `var Record`);
+/// - an empty text literal where the rival takes an `Integer`: the C6 gate
+///   guards a Text/Code choice, and an Integer cannot take `''`. The
+///   parameters both overloads share get option values (one option has a blank
+///   member), a RecordRef and another `''`, which must not blur the choice;
+///   nor must the chosen parameter's name, which is that of the type `Variant`;
+/// - a table's own field named bare, as an argument to another table's
+///   procedure, over `Enum` / `var Record` (Base Application's Gen. Journal
+///   Line passes its `"Document Type"` so);
 /// - a RecordRef's `Number`, on a variable or a call result
 ///   (`StackOn(Ref.Number)` / `StackOn(Kettle.Lid().Number)`, over `Integer` /
 ///   a record).
@@ -5776,32 +4441,43 @@ fn literals_own_fields_and_ref_members_pick_overloads() {
     .expect("write app.json");
     std::fs::write(
         src.join("Probe.al"),
-        r#"table 50210 "LE Log"
+        r#"enum 50213 "LE Petal Tint" { value(0; Coral) { } value(1; Lilac) { } }
+
+table 50216 "LE Tulip"
 {
-    fields { field(1; K; Integer) { } field(2; Type; Option) { OptionMembers = A,Skip; } field(3; "Linked to Table"; Option) { OptionMembers = " ",Customer; } }
-    keys { key(PK; K) { } }
+    fields { field(1; "Bulb No."; Integer) { } field(2; "Petal Tint"; Enum "LE Petal Tint") { } }
+    keys { key(PK; "Bulb No.") { } }
 
-    procedure InitNewEntry(NewType: Integer; SentWith: Integer; Code1: Code[20]; Lang: Code[10]; TemplateLineNo: Integer; ReportID: Integer; RecRef: RecordRef; LinkedToTable: Integer; LinkedToCode: Code[20]; Recipients: Text; CC: Text; BCC: Text; Filename: Text; NewSubject: Text) begin end;
-    procedure InitNewEntry(NewType: Integer; SentWith: Integer; Code1: Code[20]; Lang: Code[10]; Variant: Code[20]; ReportID: Integer; RecRef: RecordRef; LinkedToTable: Integer; LinkedToCode: Code[20]; Recipients: Text; CC: Text; BCC: Text; Filename: Text; NewSubject: Text) begin end;
+    procedure OwnFieldOtherTable()
+    var
+        Bed: Record "LE Flower Bed";
+    begin
+        Bed.MakeRoom("Petal Tint", true);
+    end;
+}
 
-    procedure CheckBlocked(DocType: Enum "LE Doc Type"; Transaction: Boolean) begin end;
-    procedure CheckBlocked(var Other: Record "LE Log"; Transaction: Boolean) begin end;
+table 50210 "LE Flower Bed"
+{
+    fields
+    {
+        field(1; "Bed No."; Integer) { }
+        field(2; Season; Option) { OptionMembers = Autumn,Spring; }
+        field(3; "Open Side"; Option) { OptionMembers = " ",West; }
+    }
+    keys { key(PK; "Bed No.") { } }
+
+    procedure MakeRoom(var Neighbour: Record "LE Flower Bed"; InSun: Boolean) begin end;
+    procedure MakeRoom(Tint: Enum "LE Petal Tint"; InSun: Boolean) begin end;
+
+    procedure Sow(Depth: Decimal; When: Integer; Row: Code[10]; Spacing: Integer; Side: Integer; Seeds: RecordRef; Hint: Text) begin end;
+    procedure Sow(Depth: Decimal; When: Integer; Row: Code[10]; Variant: Code[20]; Side: Integer; Seeds: RecordRef; Hint: Text) begin end;
 }
 
 table 50212 "LE Doc"
 {
-    fields { field(1; K; Integer) { } field(2; "Document Type"; Enum "LE Doc Type") { } }
-    keys { key(PK; K) { } }
-
-    procedure OwnFieldOtherTable()
-    var
-        L: Record "LE Log";
-    begin
-        L.CheckBlocked("Document Type", false);
-    end;
+    fields { field(1; "Page Count"; Integer) { } }
+    keys { key(PK; "Page Count") { } }
 }
-
-enum 50213 "LE Doc Type" { value(0; Invoice) { } }
 
 codeunit 50214 "LE Kettle"
 {
@@ -5818,12 +4494,10 @@ codeunit 50211 "LE Caller"
 {
     procedure TextLiteral()
     var
-        L: Record "LE Log";
-        RecRef: RecordRef;
-        SendCode: Code[20];
-        CustomerNo: Code[20];
+        Bed: Record "LE Flower Bed";
+        SeedRef: RecordRef;
     begin
-        L.InitNewEntry(L.Type::Skip, 0, SendCode, '', '', 0, RecRef, L."Linked to Table"::Customer, CustomerNo, '', '', '', '', '');
+        Bed.Sow(2.5, Bed.Season::Spring, '', '', Bed."Open Side"::West, SeedRef, 'water well');
     end;
 
     procedure RefNumber()
@@ -5847,7 +4521,7 @@ codeunit 50211 "LE Caller"
     .expect("write probe");
     let report = resolve_full_program(tmp.path()).expect("resolve");
     assert_binds_param(&report, tmp.path(), "textliteral", "variant: code[20]");
-    assert_binds_param(&report, tmp.path(), "ownfieldothertable", "doctype: enum");
+    assert_binds_param(&report, tmp.path(), "ownfieldothertable", "tint: enum");
     assert_binds_param(&report, tmp.path(), "refnumber", "storey: integer");
     assert_binds_param(&report, tmp.path(), "callrefnumber", "storey: integer");
 }
@@ -6076,8 +4750,8 @@ codeunit 50183 "MI Caller"
     // quoted: the grammar takes no negative attribute argument.
     assert_binds_param(&report, tmp.path(), "byiddeclared", "declared");
     // A `[TryFunction]` declaring no return value hashes a `Boolean` return:
-    // -248270644 is the id Continia Core's compiled C# calls System
-    // Application's `Uri.IsValidUri(Text)` by.
+    // -248270644 is the id a compiled app calls System Application's
+    // `Uri.IsValidUri(Text)` by.
     assert_binds_param(&report, tmp.path(), "byidtryfunction", "isvaliduri");
     let edge = &outer_call_edge(&report, "byidnone").edge;
     assert!(
@@ -6128,8 +4802,8 @@ fn ws_overload_field_discriminator_picks_integer_overload_via_member_field_arg()
     );
 }
 
-/// The CDO `InitNewEntry` shape (b3 phase A, Task 5a): two overloads that
-/// differ ONLY at one position (`Integer` vs `Code[20]`), called with
+/// Arguments that cannot tell two overloads apart do not block the choice (b3
+/// phase A, Task 5a): two overloads that differ ONLY at one position (`Integer` vs `Code[20]`), called with
 /// arguments that cannot be typed (an option value `Log.Kind::A`) or that do
 /// not EXACTLY match (an Option var into an `Integer` param) at positions
 /// where both overloads declare the SAME parameter. Those positions cannot
@@ -6285,8 +4959,7 @@ fn assert_picks_init_new(
     );
 }
 
-/// CDO codeunit "CDO Log Management": an `Integer` field of a
-/// record PARAMETER at the discriminating position picks the `Integer`
+/// An `Integer` field of a record PARAMETER at the discriminating position picks the `Integer`
 /// overload (AL has no implicit Integer -> Code conversion), even though an
 /// untyped option value sits at a shared position.
 #[test]
@@ -6545,7 +5218,7 @@ fn ws_overload_pageext_callresult_two_extensions_stays_ambiguous_resolved() {
 // `arg_dispatch::type_one_arg` never used to consult `WithState`, so a bare-
 // identifier argument inside a `with X do` block was typed from CALLER scope
 // even though AL rebinds it to the WITH-receiver's member — a constructible
-// WRONG PICK (dormant on CDO, which has zero `with` blocks).
+// WRONG PICK (no known real case).
 // `tests/r0-corpus/ws-overload-with-scope/`: `SomeField` is BOTH a table
 // field (Decimal, on "WS With Scope Table") and a global var (Text, on the
 // caller codeunit); `Target.Foo` overloads on `(Decimal)`/`(Text)`.
@@ -9453,9 +8126,8 @@ fn ws_compound_framework_record_field_resolves_framework_blob() {
 // (beyond-1B.3b) built for `<Framework>.<Prop|Method()>` receivers now also
 // carries (a) Xml entries in `framework_return_kind` and (b) a NEW, distinct
 // `recordref_family_return_kind` table for the `RecordRef`/`FieldRef`/
-// `KeyRef` unit-variant family. See `PROOF.md` for the real-CDO-source
-// grounding of every positive fixture and the HTTPCONTENT investigation
-// finding (fixture n8).
+// `KeyRef` unit-variant family. See `PROOF.md` for why each positive fixture
+// is here and for the HTTPCONTENT investigation finding (fixture n8).
 // ---------------------------------------------------------------------------
 
 /// Loads `tests/r0-corpus/ws-chain-tables` and returns the full
@@ -9481,7 +8153,7 @@ fn ws_chain_tables_xml_create_arity1_as_xml_node_resolves_catalog() {
 }
 
 /// Fixture (a2, POSITIVE): `XmlElement.Create('root', '', 'InnerText').
-/// AsXmlNode()` — arity-3 `Create` (the REAL CDO arity) chain-types to `Xml`
+/// AsXmlNode()` — arity-3 `Create` (the arity real code uses) chain-types to `Xml`
 /// exactly like arity-1.
 #[test]
 fn ws_chain_tables_xml_create_arity3_as_xml_node_resolves_catalog() {
@@ -9553,7 +8225,7 @@ fn ws_chain_tables_recordref_field_caption_resolves_catalog() {
 
 /// Fixture (n1) REBASELINE (S9.0e): `Node.Attributes().Count()` —
 /// `XmlElement.Attributes()` returns an `XmlAttributeCollection` (`Xml`), now
-/// chain-tabled (19 real sites in CDO's dependency bodies), so the outer
+/// chain-tabled (dependency code uses the chain), so the outer
 /// `Count()` resolves to the Xml catalog. It was the "un-tabled member" negative
 /// while no site needed the row; `framework_returns`'s unit test keeps a
 /// genuinely un-tabled member negative.
@@ -9652,9 +8324,8 @@ fn ws_chain_tables_fieldref_value_chain_decline_stays_unknown() {
 
 /// Fixture (n7) REBASELINE (S9.0e): `FRef.Record().Number()` —
 /// `FieldRef.Record()` (MS Learn: returns `RecordRef`) was held out of the
-/// table until a real site needed it; CDO's dependency bodies have 43
-/// (`SourceFieldRef.Record().Number()`). The outer `Number()` now resolves to
-/// the RecordRef catalog.
+/// table until a real site needed it; dependency code uses the chain. The
+/// outer `Number()` now resolves to the RecordRef catalog.
 #[test]
 fn ws_chain_tables_fieldref_record_chain_resolves_catalog() {
     let report = ws_chain_tables_report();
@@ -10422,8 +9093,8 @@ fn ws_cross_object_chain_object_run_collapsed_trigger_declines() {
 // new arm, `enum_chain_return_kind` (`src/program/resolve/
 // framework_returns.rs`), types `Ordinals()`/`Names()` on an Enum-field-
 // typed base as `Framework(List)`, enabling the multi-level chain. See
-// `tests/r0-corpus/ws-record-field-chain/PROOF.md` for the real-CDO-source
-// grounding of every positive fixture.
+// `tests/r0-corpus/ws-record-field-chain/PROOF.md` for why each positive
+// fixture is here.
 // ---------------------------------------------------------------------------
 
 /// Loads `tests/r0-corpus/ws-record-field-chain` and returns the full
@@ -10585,7 +9256,7 @@ fn ws_record_field_chain_var_shadows_field_name_non_field_wins() {
 // AL's parens are optional on a zero-argument call, so a bare quoted name is
 // structurally ambiguous between a field reference and a parens-less
 // procedure-call chain. See `tests/r0-corpus/ws-bare-implicit-rec-field/
-// PROOF.md` for the real-CDO-source grounding.
+// PROOF.md` for what each fixture covers.
 // ---------------------------------------------------------------------------
 
 /// Loads `tests/r0-corpus/ws-bare-implicit-rec-field` and returns the full
@@ -10597,7 +9268,7 @@ fn ws_bare_implicit_rec_field_report() -> ProgramReport {
         .expect("resolve_full_program must succeed on ws-bare-implicit-rec-field")
 }
 
-/// Test 34a (fixture a, POSITIVE): `"File Blob".CreateInStream(S)` inside
+/// Test 34a (fixture a, POSITIVE): `"File Scan".CreateInStream(S)` inside
 /// the TABLE's own procedure (no `Rec.` prefix at all) — the implicit-Rec
 /// field types `Framework(Blob)`, resolving the Blob catalog leaf.
 #[test]
@@ -10612,8 +9283,7 @@ fn ws_bare_implicit_rec_field_blob_resolves_catalog() {
 }
 
 /// Extra positive: a bare Text field — `.Trim()` is a real Text catalog
-/// member (the measured "~1 Text[250] `.Trim()`" population from the plan's
-/// grounding).
+/// member.
 #[test]
 fn ws_bare_implicit_rec_field_text_resolves_catalog() {
     let report = ws_bare_implicit_rec_field_report();
@@ -10639,7 +9309,7 @@ fn ws_bare_implicit_rec_field_tableext_own_field_resolves_catalog() {
 }
 
 /// Test 34b (fixture b, POSITIVE — TableExtension scope, base field folded):
-/// `"File Blob".CreateInStream(S)` inside the TableExtension's own procedure
+/// `"File Scan".CreateInStream(S)` inside the TableExtension's own procedure
 /// — the BASE table's field, visible via `field_in_table`'s extension
 /// folding.
 #[test]
@@ -10700,7 +9370,7 @@ fn ws_bare_implicit_rec_field_routine_shadow_stays_unknown() {
 
 /// Test 34e (fixture e, NEGATIVE): a quoted-field-shaped bare receiver in a
 /// NON-Table/TableExtension object (a Codeunit) — Step 3a's `ObjectKind`
-/// guard declines, even though "File Blob" is a real field name on "RBF
+/// guard declines, even though "File Scan" is a real field name on "RBF
 /// Base" elsewhere in this same app (proving the OBJECT-KIND gate, not
 /// merely "no such field").
 #[test]
@@ -10713,8 +9383,8 @@ fn ws_bare_implicit_rec_field_non_table_scope_stays_unknown() {
 
 // ---------------------------------------------------------------------------
 // Dataitem-receivers plan, Task 1: report-dataitem receivers end to end,
-// over `ws-report-dataitem/`. See that fixture's `PROOF.md` for the full
-// real-CDO-source grounding of every positive fixture.
+// over `ws-report-dataitem/`. See that fixture's `PROOF.md` for why each
+// positive fixture is here.
 //
 // Root features: `infer_receiver_type`'s new Step 2b (dataitem-NAME
 // receiver, `src/program/resolve/receiver.rs`); the routine-contextual
@@ -11076,19 +9746,17 @@ fn ws_builtin_dispatch_audit_sites_produce_entry_trigger_run_edges() {
 }
 
 /// T1.3 CDO ratchet (gated — no `CDO_WS`, silently skips): the flagged
-/// population on the real CDO workspace is PINNED to
-/// `CDO_ENTRY_DISPATCH_FLAGGED_PIN`. T0.3 pinned this at 94 (both
-/// classifier gaps still open); T1.3 (deep-review-remediation plan) closed
+/// population on the pinned workspace must equal
+/// `CDO_ENTRY_DISPATCH_FLAGGED_PIN`, zero: no call that starts an object is
+/// taken for a builtin. T1.3 (deep-review-remediation plan) closed
 /// BOTH populations the audit covers — the keyword-receiver shape
 /// (`extract::classify_call`'s Check 2 now also accepts `runmodal` for
 /// Page/Report) AND the declared-variable shape (`resolve_member_with_args`'s
 /// `ReceiverType::Object` arm now dispatches Page/Report `Run`/`RunModal` to
 /// the entry trigger via the shared `dispatch_entry_trigger`, not just
-/// Codeunit.Run) — MEASURED at 0, exactly as this doc predicted for the
-/// both-populations-fixed case. A DIFFERENT number in EITHER direction from a
-/// re-measurement that was not an intentional classifier change is a
-/// regression: either a resolver change silently started/stopped landing
-/// sites in the flagged catalog, or this audit's own logic drifted.
+/// Codeunit.Run). Any other number is a regression: either a resolver change
+/// silently started landing sites in the flagged catalog, or this audit's own
+/// logic drifted.
 #[test]
 fn cdo_builtin_dispatch_audit_flagged_count_is_pinned() {
     let Some(shared) = cdo_shared() else {
@@ -11580,21 +10248,16 @@ fn adapter_loses_nothing_cross_app_on_the_fixtures() {
     );
 }
 
-/// #160 T2 (§5.2, 10A-3): the cross-app loss gate on the pinned CDO workspace.
-/// It held R-RESIDUAL (spec §3.5) minus the 5 `caller_mismatch` sites of the
-/// first `#if` arm of `PageManagement.GetPurchaseHeaderPageID`, which step
-/// 11b's node-equality caller check pairs (11b spec §4.2, §5.8, A11b.3): 18
-/// `shape_mismatch` sites (XmlPort table-element record ops the body walk
-/// missed, Base Application `ICOutboxImpExp.XmlPort.al` lines 656-725) with
-/// their 18 `adapter_l3_fallback_sites`.
-///
-/// Empty since 2026-10-28 (measured: 18+18 at 2a34ae70, `[]` at c252ddc8 and
-/// 2efe7b6a). 8f738ecf made an xmlport table element named as a receiver
-/// (`ICOutboxTrans.Insert()`) a record operation, which is the shape the 18
-/// lacked. On the way, 354f4618 had raised them to 25+25 plus 1
-/// `adapter_multi_route_sites` (an XmlPort run reaching several triggers was
-/// an Exact edge with several routes); 8fec884e made such a run a multicast.
-/// Any loss now fails. Skips without `CDO_WS`; fails under `ENFORCE_CDO_WS=1`.
+/// #160 T2 (§5.2, 10A-3): the cross-app loss gate on the pinned workspace. No
+/// call may get lost between the resolver's edges and the model's calls, in
+/// dependency code too. Three shapes were once lost here. Two are XmlPorts': a
+/// table element named as a receiver (Base Application's
+/// `ICOutboxImpExp.XmlPort.al`, `ICOutboxTrans.Insert()`), which is a record
+/// operation, and an XmlPort run that reaches several triggers, which is a
+/// multicast. The third is a call in the first arm of an `#if` (Base
+/// Application's `PageManagement.GetPurchaseHeaderPageID`). Empty since
+/// 2026-10-28; any loss now fails. Skips without `CDO_WS`; fails under
+/// `ENFORCE_CDO_WS=1`.
 #[test]
 fn adapter_cross_app_losses_on_cdo() {
     let Some(ws) = cdo_ws_or_enforce() else {
@@ -11618,40 +10281,13 @@ fn adapter_cross_app_losses_on_cdo() {
 /// Engine-switch S9.0e: dependency bodies, resolved from their own app (what
 /// cross-app `alsem analyze` reads; `ProgramContext::resolve_dependency_bodies`),
 /// are not in `realUnknownRate`, which counts workspace and publisher edges only.
-/// This ceiling holds their `unknown` edge count; it only ever moves DOWN. Measure
-/// with `aldump --dependency-bodies-stats [--sites] <workspace>`.
-///
-/// 6315 on 2026-10-07 (pinned `bc3ccb18` baseline), of 431,248 edges. 2979 after
-/// the catalogMiss family (DotNet leaves, scalar `ToText`, report-dataitem bare
-/// fields, the split-`if` phantom call). 1790 after the XmlPort family (table
-/// elements, `currXMLport`, XmlPort runs) and `ProductName`. 1273 after array
-/// elements, protected variables, the enum-name collision rule, `CurrQuery` /
-/// `RequestOptionsPage`, split-header object kinds and codeunit-only implementers.
-/// 680 after `this.Func()` chains, .NET value chains and enum value literals. 643
-/// after the with-context reaches nested bare names in a chain. 393 after the
-/// chain return tables (Text, Dictionary, Json, Xml, record methods, built-ins).
-/// 222 after namespace-qualified type names. 136 after report dataitem triggers'
-/// bare calls reach the dataitem table. 59 after a lone visible overload
-/// survivor binds (the compiler excludes inaccessible overloads, `AL0133`). 40
-/// after an interface implementer's same-arity overloads are picked by
-/// argument type. 37 after the proven `Variant` overload precedence. 35 after
-/// `Rec.RecordId` and implicit-`Rec` member arguments are typed. 24 after a
-/// `List`/`Dictionary` element is typed from the collection's declared type.
-/// 19 after a page's bare instance-method calls bind the page (`Update()`). 14
-/// after operator results type their receiver (`(A - B).ToText()`). 12 after
-/// `ErrorInfo`'s getters and same-return overload sets type their chain. 10
-/// after namespace-qualified enum type names (`Microsoft.Foundation."X"`). 8
-/// after a `#pragma` inside an argument list stops counting as an argument. 6
-/// after `CreateTask` (no bare global form) and SourceTable-less pages. 5 after
-/// `this.X()` in an extension reaches the base object. 4 after a
-/// `this.Global.Method()` argument types by its return. 3 after a procedure
-/// header split across `#if` arms lowers to one routine per arm. 1 after a
-/// query's plain column types as its source field. 0 after an XmlPort's text
-/// nodes became `Text`/`BigText` xmlport globals.
+/// This ceiling holds their `unknown` edge count, and it is zero: dependency code
+/// has no unresolved call.
+/// Measure with `aldump --dependency-bodies-stats [--sites] <workspace>`.
 #[test]
 fn dependency_body_unknown_ceiling_on_cdo() {
     // The shared substrate is the same `build_context(&ws)` this test built
-    // for itself; sharing it saves one CDO build (2.3 GB, 9 s alone).
+    // for itself; sharing it saves one build of the whole workspace.
     let Some(shared) = cdo_shared() else {
         return;
     };
@@ -11701,8 +10337,9 @@ fn dependency_body_unknown_ceiling_on_cdo() {
 /// rows. Measured 2026-10-24 on branch 200d679c, the pinned CDO baseline
 /// (`/work/bench/264/cdo-after/REPORT.md`, M2): 12 of 318 interface sites, every
 /// one source-checked:
-/// - CDO's pre- and post-validation codeunit (`CTS-CDN IPrePostValidator`
-///   over `CTS-CDN PrePost Valid. Type`, an own call with a named return);
+/// - a codeunit of the workspace itself
+///   (a dependency interface over a dependency enum,
+///   an own call with a named return);
 /// - document codeunits of a dependency
 ///   (a dependency interface over a dependency enum,
 ///   a parameter of the enum type);
@@ -11753,8 +10390,8 @@ fn cdo_i264_closed_interface_site_census() {
     // The snapshot (prove/digest's view) must say the same. Its call-site rows
     // alone: the same rows `compose_snapshot` emits (pinned by the lib test
     // `callsite_resolutions_alone_equal_the_snapshot_rows`) without its cone,
-    // which on this cross-app model peaked at 46 GB and took 60 s of the
-    // test's 83 s (measured 2026-10-31, `cdo` profile, Linux).
+    // which on this cross-app model took most of the test's memory and about
+    // 70 % of its time (measured 2026-10-31).
     let snapshot_closed = al_sem::engine::l5::snapshot::compose_callsite_resolutions(&model)
         .iter()
         .filter(|r| r.status == "polymorphic" && r.open_world == Some(false))
@@ -11778,13 +10415,13 @@ fn cdo_i264_closed_interface_site_census() {
     );
 }
 
-/// ENG-90: no two nodes of CDO's sited graph (the `alsem graph` / impact
-/// graph) share a StableRoutineId: every reader that joins on the id would
+/// ENG-90: no two nodes of a large workspace's sited graph (the `alsem graph` /
+/// impact graph) share a StableRoutineId: every reader that joins on the id would
 /// answer the two as one routine. The corpus and a probe of the ASCII
 /// near-collision shapes are checked in the lib (`impact_graph::stable_id_tests`);
 /// since ENG-131 the id and the node id fold alike, so names differing only in
 /// `İ` or a word-final `Σ` no longer share one either. Measured
-/// 2026-11-18: 23,253 routine nodes, none shared.
+/// 2026-11-18: none shared.
 #[test]
 fn cdo_sited_graph_stable_ids_are_unique() {
     let Some(ws) = cdo_ws_or_enforce() else {
