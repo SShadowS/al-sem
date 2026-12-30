@@ -667,7 +667,7 @@ codeunit 50121 "R Calls"
 }
 "#;
 
-/// CDO's presubmit (`cdo_entry_point_counts_agree`): a `Rec.SetFilter` raise is keyed by its
+/// Found by `cdo_entry_point_counts_agree`: a `Rec.SetFilter` raise is keyed by its
 /// record operation's id, and the digest placed a crossing's site through the call-site index
 /// only, so the crossing into a dependency subscriber printed `entered at` with no place (and
 /// the scope's site count named a site no line showed). Its site is the `SetFilter` line.

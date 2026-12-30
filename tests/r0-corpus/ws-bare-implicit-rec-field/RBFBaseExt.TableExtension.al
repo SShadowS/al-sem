@@ -22,6 +22,6 @@ tableextension 51521 "RBF Base Ext" extends "RBF Base"
     var
         S: InStream;
     begin
-        "File Blob".CreateInStream(S);
+        "File Scan".CreateInStream(S);
     end;
 }

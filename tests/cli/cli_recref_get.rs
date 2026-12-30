@@ -245,39 +245,110 @@ codeunit 50434 "GE Mgt"
         L.Insert();
     end;
 
-    // ENG-160: `Id := R.RecordId; …; R.Get(Id)` moves R back to the table the ID was taken from
-    // (Continia DO's `RunReportID`): here an Entry, so the guard holds.
+    // ENG-160: `Id := R.RecordId; …; R.Get(Id)` moves R back to the table the ID was taken from:
+    // here from a detour over GE Other to an Entry, never to a Doc, so the guard holds.
     procedure OwnIdRoot()
     var
+        Start: Record "GE Entry";
+        Detour: Record "GE Other";
+        WayBack: RecordId;
         R: RecordRef;
-        F: RecordRef;
-        E: Record "GE Entry";
-        Id: RecordId;
     begin
-        R.GetTable(E);
-        F.GetTable(E);
-        Id := R.RecordId;
-        R := F.Duplicate();
-        R.Get(Id);
+        R.GetTable(Start);
+        WayBack := R.RecordId;
+        R.GetTable(Detour);
+        R.Get(WayBack);
         Guarded(R);
     end;
 
-    // The same with R handed to a Variant first (one handle, so one alias class), as
-    // RunReportID does: the class takes the ID's sources too.
+    // The same with a Variant that holds R (one handle, so one alias class): the class takes the
+    // ID's sources too.
     procedure OwnIdAliasedRoot()
     var
+        Start: Record "GE Entry";
+        Detour: Record "GE Other";
+        WayBack: RecordId;
+        Holder: Variant;
         R: RecordRef;
-        F: RecordRef;
-        E: Record "GE Entry";
-        V: Variant;
-        Id: RecordId;
     begin
-        R.GetTable(E);
-        F.GetTable(E);
-        V := R;
-        Id := R.RecordId;
-        R := F.Duplicate();
-        R.Get(Id);
+        R.GetTable(Start);
+        WayBack := R.RecordId;
+        Holder := R;
+        R.GetTable(Detour);
+        R.Get(WayBack);
+        Guarded(R);
+    end;
+
+    // Between taking the ID and the Get the whole RecordRef is assigned, from another one on
+    // GE Other.
+    procedure OwnIdAssignedRoot()
+    var
+        Start: Record "GE Entry";
+        Another: Record "GE Other";
+        Elsewhere: RecordRef;
+        WayBack: RecordId;
+        R: RecordRef;
+    begin
+        Elsewhere.GetTable(Another);
+        R.GetTable(Start);
+        WayBack := R.RecordId;
+        R := Elsewhere;
+        R.Get(WayBack);
+        Guarded(R);
+    end;
+
+    // The same assignment with a Variant that holds R.
+    procedure OwnIdAssignedAliasRoot()
+    var
+        Start: Record "GE Entry";
+        Another: Record "GE Other";
+        Elsewhere: RecordRef;
+        WayBack: RecordId;
+        Holder: Variant;
+        R: RecordRef;
+    begin
+        Elsewhere.GetTable(Another);
+        R.GetTable(Start);
+        WayBack := R.RecordId;
+        Holder := R;
+        R := Elsewhere;
+        R.Get(WayBack);
+        Guarded(R);
+    end;
+
+    // What is assigned is a `Duplicate()` of the other RecordRef.
+    procedure OwnIdDuplicateRoot()
+    var
+        Start: Record "GE Entry";
+        Another: Record "GE Other";
+        Elsewhere: RecordRef;
+        WayBack: RecordId;
+        R: RecordRef;
+    begin
+        Elsewhere.GetTable(Another);
+        R.GetTable(Start);
+        WayBack := R.RecordId;
+        R := Elsewhere.Duplicate();
+        R.Get(WayBack);
+        Guarded(R);
+    end;
+
+    // The same `Duplicate()` with a Variant that holds R.
+    procedure OwnIdDuplicateAliasRoot()
+    var
+        Start: Record "GE Entry";
+        Another: Record "GE Other";
+        Elsewhere: RecordRef;
+        WayBack: RecordId;
+        Holder: Variant;
+        R: RecordRef;
+    begin
+        Elsewhere.GetTable(Another);
+        R.GetTable(Start);
+        WayBack := R.RecordId;
+        Holder := R;
+        R := Elsewhere.Duplicate();
+        R.Get(WayBack);
         Guarded(R);
     end;
 
@@ -1351,6 +1422,10 @@ fn a_recordref_get_moves_the_table_for_every_reader() {
     // call or a function writes, or an alias in between, may move it anywhere.
     assert_eq!(answer("OwnIdRoot", "GE Log"), "no");
     assert_eq!(answer("OwnIdAliasedRoot", "GE Log"), "no");
+    assert_eq!(answer("OwnIdAssignedRoot", "GE Log"), "no");
+    assert_eq!(answer("OwnIdAssignedAliasRoot", "GE Log"), "no");
+    assert_eq!(answer("OwnIdDuplicateRoot", "GE Log"), "no");
+    assert_eq!(answer("OwnIdDuplicateAliasRoot", "GE Log"), "no");
     assert_eq!(answer("OwnIdRecordRoot", "GE Log"), "no");
     // ENG-1056: the ID is an ordinary field's content: nothing names a Doc, so no firm `yes`.
     assert_eq!(answer("OwnIdFieldRoot", "GE Log"), "unknown");

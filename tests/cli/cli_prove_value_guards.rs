@@ -1,12 +1,12 @@
 //! r3 E1 (spec `2026-11-08-output-validation-r3.md` §1): Integer, Option and
 //! Enum literal values in the literal reach (n10).
 //!
-//! Continia DO's `DocSave` passes `OutputAction::SaveAsPDF` (a member of a
-//! GLOBAL `Option` variable with blank members) into `RunReport`'s Integer
-//! parameter, which `RunReportID` reads as `case OutputActionInt of
-//! OutputAction::Print: … OutputAction::SaveAsPDF: …`. `EH Handler` is that
-//! shape: the arms write different tables, so `prove … writes-table:<T>`
-//! says which arms a root can run.
+//! An option label passed to an Integer parameter decides which `case` arms
+//! run. In `EH Greenhouse`, `PotInBloom` passes `Stage::Bloom` (a member of a
+//! GLOBAL `Option` variable with blank members) into `Tend`'s Integer
+//! parameter, which `Repot` reads as `case StageNo of Stage::Bloom: …
+//! Stage::Seed: …`. The arms write different tables, so `prove …
+//! writes-table:<T>` says which arms a root can run.
 //!
 //! Each test states its precondition in `SOURCE` (literal arguments, the
 //! parameter's type and uses) and asks `prove`; the controls keep every
@@ -15,10 +15,10 @@
 use std::path::Path;
 use std::process::Command;
 
-const SOURCE: &str = r#"table 50240 "EH Print" { fields { field(1; Code; Code[20]) { } } keys { key(PK; Code) { } } }
-table 50241 "EH Save" { fields { field(1; Code; Code[20]) { } } keys { key(PK; Code) { } } }
+const SOURCE: &str = r#"table 50240 "EH Seed" { fields { field(1; Code; Code[20]) { } } keys { key(PK; Code) { } } }
+table 50241 "EH Bloom" { fields { field(1; Code; Code[20]) { } } keys { key(PK; Code) { } } }
 table 50242 "EH Else" { fields { field(1; Code; Code[20]) { } } keys { key(PK; Code) { } } }
-table 50243 "EH Not Print" { fields { field(1; Code; Code[20]) { } } keys { key(PK; Code) { } } }
+table 50243 "EH Not Seed" { fields { field(1; Code; Code[20]) { } } keys { key(PK; Code) { } } }
 table 50244 "EH In List" { fields { field(1; Code; Code[20]) { } } keys { key(PK; Code) { } } }
 table 50245 "EH Exit Guarded" { fields { field(1; Code; Code[20]) { } } keys { key(PK; Code) { } } }
 table 50246 "EH Range" { fields { field(1; Code; Code[20]) { } } keys { key(PK; Code) { } } }
@@ -51,99 +51,99 @@ enum 50263 "EH Other"
     value(0; Alpha) { }
     value(1; Beta) { }
 }
-codeunit 50264 "EH Handler"
+codeunit 50264 "EH Greenhouse"
 {
     var
-        OutputAction: Option Print,EMailOpen,,,SaveAsPDF;
+        Stage: Option Seed,,,Sprout,,Bloom;
 
     // ---- an Integer parameter against a global Option's labels (n10) ----
-    procedure DocSave()
+    local procedure Tend(StageNo: Integer)
     begin
-        RunReport(OutputAction::SaveAsPDF);
-    end;
-
-    procedure DocPrint()
-    begin
-        RunReport(OutputAction::Print);
-    end;
-
-    procedure DocEMail()
-    begin
-        RunReport(OutputAction::EMailOpen);
-    end;
-
-    // 4 is SaveAsPDF's ordinal only when the two blank members count.
-    procedure DocFour()
-    begin
-        RunReport(4);
-    end;
-
-    procedure DocEither(A: Integer)
-    begin
-        RunReport(A);
-    end;
-
-    // Two routes into RunReport: a literal one and an unknown one.
-    procedure DocJoin(A: Integer)
-    begin
-        RunReport(OutputAction::SaveAsPDF);
-        RunReport(A);
-    end;
-
-    procedure DocComputed()
-    begin
-        RunReport(ComputeAction());
-    end;
-
-    local procedure ComputeAction(): Integer
-    begin
-        exit(OutputAction::Print);
-    end;
-
-    local procedure RunReport(OutputActionInt: Integer)
-    begin
-        RunReportID(OutputActionInt);
-    end;
-
-    local procedure RunReportID(OutputActionInt: Integer)
-    begin
-        case OutputActionInt of
-            OutputAction::Print:
-                WriteT(1);
-            OutputAction::SaveAsPDF:
-                WriteT(2);
-            else
-                WriteT(3);
-        end;
-        if OutputActionInt <> OutputAction::Print then
-            WriteT(4);
-        if OutputActionInt in [OutputAction::Print, OutputAction::EMailOpen] then
+        if StageNo in [Stage::Sprout, Stage::Seed] then
             WriteT(5);
-        RunExitGuard(OutputActionInt);
+        CoverSeedTray(StageNo);
+        if StageNo <> Stage::Seed then
+            WriteT(4);
+        Repot(StageNo);
     end;
 
-    local procedure RunExitGuard(P: Integer)
+    local procedure CoverSeedTray(TrayStage: Integer)
     begin
-        if P <> OutputAction::Print then
+        if TrayStage <> Stage::Seed then
             exit;
         WriteT(6);
     end;
 
-    // ---- an unresolved label keeps its arm and the else live ----
-    procedure RangePrint()
+    local procedure Repot(StageNo: Integer)
     begin
-        RunRange(OutputAction::Print);
+        case StageNo of
+            Stage::Bloom:
+                WriteT(2);
+            Stage::Seed:
+                WriteT(1);
+            else
+                WriteT(3);
+        end;
     end;
 
-    procedure RangeSave()
+    procedure PotSeeded()
     begin
-        RunRange(OutputAction::SaveAsPDF);
+        Tend(Stage::Seed);
+    end;
+
+    procedure PotSprouted()
+    begin
+        Tend(Stage::Sprout);
+    end;
+
+    procedure PotInBloom()
+    begin
+        Tend(Stage::Bloom);
+    end;
+
+    // 5 is Bloom's ordinal only when the three blank members count.
+    procedure PotFive()
+    begin
+        Tend(5);
+    end;
+
+    procedure PotAnyStage(Found: Integer)
+    begin
+        Tend(Found);
+    end;
+
+    // Two routes into Tend: a literal one and an unknown one.
+    procedure PotsOnShelf(Found: Integer)
+    begin
+        Tend(Stage::Bloom);
+        Tend(Found);
+    end;
+
+    procedure PotComputed()
+    begin
+        Tend(FirstStage());
+    end;
+
+    local procedure FirstStage(): Integer
+    begin
+        exit(Stage::Seed);
+    end;
+
+    // ---- an unresolved label keeps its arm and the else live ----
+    procedure RangeSeed()
+    begin
+        RunRange(Stage::Seed);
+    end;
+
+    procedure RangeBloom()
+    begin
+        RunRange(Stage::Bloom);
     end;
 
     local procedure RunRange(P: Integer)
     begin
         case P of
-            OutputAction::Print:
+            Stage::Seed:
                 WriteT(8);
             10 .. 12:
                 WriteT(7);
@@ -292,10 +292,10 @@ codeunit 50264 "EH Handler"
 
     local procedure WriteT(Which: Integer)
     var
-        TPrint: Record "EH Print";
-        TSave: Record "EH Save";
+        TSeed: Record "EH Seed";
+        TBloom: Record "EH Bloom";
         TElse: Record "EH Else";
-        TNotPrint: Record "EH Not Print";
+        TNotSeed: Record "EH Not Seed";
         TInList: Record "EH In List";
         TExit: Record "EH Exit Guarded";
         TRange: Record "EH Range";
@@ -316,13 +316,13 @@ codeunit 50264 "EH Handler"
     begin
         case Which of
             1:
-                TPrint.Insert();
+                TSeed.Insert();
             2:
-                TSave.Insert();
+                TBloom.Insert();
             3:
                 TElse.Insert();
             4:
-                TNotPrint.Insert();
+                TNotSeed.Insert();
             5:
                 TInList.Insert();
             6:
@@ -1166,40 +1166,40 @@ impl Ws {
     }
 }
 
-/// n10's shape: an Integer parameter, bound from a global Option's label,
-/// prunes the `case` arms it does not match, and a forwarded parameter keeps
-/// the value (`RunReport` → `RunReportID`). Break: dropping the arm
-/// requirement (`DocSave` reaches `EH Print`).
+/// n10: an Integer parameter, bound from a global Option's label, prunes the
+/// `case` arms it does not match, and a forwarded parameter keeps the value
+/// (`Tend` → `Repot`). Break: dropping the arm requirement (`PotInBloom`
+/// reaches `EH Seed`).
 #[test]
 fn case_arms_follow_an_option_label_through_an_integer_parameter() {
     let ws = Ws::new();
     ws.expect(&[
-        ("DocSave", "EH Print", "no"),
-        ("DocSave", "EH Save", "yes"),
-        ("DocPrint", "EH Print", "yes"),
-        ("DocPrint", "EH Save", "no"),
+        ("PotInBloom", "EH Seed", "no"),
+        ("PotInBloom", "EH Bloom", "yes"),
+        ("PotSeeded", "EH Seed", "yes"),
+        ("PotSeeded", "EH Bloom", "no"),
     ]);
 }
 
-/// Option ordinals count blank members: `OutputAction::SaveAsPDF` is 4 (two
-/// blank members before it), so the integer literal 4 runs the `SaveAsPDF`
-/// arm. Break: skipping blank members (SaveAsPDF becomes 2).
+/// Option ordinals count blank members: `Stage::Bloom` is 5 (three blank
+/// members before it), so the integer literal 5 runs the `Bloom` arm. Break:
+/// skipping blank members (Bloom becomes 2).
 #[test]
 fn an_option_ordinal_counts_blank_members() {
     let ws = Ws::new();
-    ws.expect(&[("DocFour", "EH Save", "yes"), ("DocFour", "EH Print", "no")]);
+    ws.expect(&[("PotFive", "EH Bloom", "yes"), ("PotFive", "EH Seed", "no")]);
 }
 
 /// The `else` is dead only when every bound value matches a resolved label
-/// of some arm. Break: no requirement on the `else` (`DocSave` reaches
+/// of some arm. Break: no requirement on the `else` (`PotInBloom` reaches
 /// `EH Else`).
 #[test]
 fn case_else_runs_only_for_an_unlisted_value() {
     let ws = Ws::new();
     ws.expect(&[
-        ("DocSave", "EH Else", "no"),
-        ("DocPrint", "EH Else", "no"),
-        ("DocEMail", "EH Else", "yes"),
+        ("PotInBloom", "EH Else", "no"),
+        ("PotSeeded", "EH Else", "no"),
+        ("PotSprouted", "EH Else", "yes"),
     ]);
 }
 
@@ -1209,35 +1209,35 @@ fn case_else_runs_only_for_an_unlisted_value() {
 fn if_comparisons_and_an_exit_guard_prune() {
     let ws = Ws::new();
     ws.expect(&[
-        ("DocSave", "EH Not Print", "yes"),
-        ("DocPrint", "EH Not Print", "no"),
-        ("DocSave", "EH In List", "no"),
-        ("DocEMail", "EH In List", "yes"),
-        ("DocPrint", "EH In List", "yes"),
-        ("DocSave", "EH Exit Guarded", "no"),
-        ("DocPrint", "EH Exit Guarded", "yes"),
+        ("PotInBloom", "EH Not Seed", "yes"),
+        ("PotSeeded", "EH Not Seed", "no"),
+        ("PotInBloom", "EH In List", "no"),
+        ("PotSprouted", "EH In List", "yes"),
+        ("PotSeeded", "EH In List", "yes"),
+        ("PotInBloom", "EH Exit Guarded", "no"),
+        ("PotSeeded", "EH Exit Guarded", "yes"),
     ]);
 }
 
 /// A label the engine cannot resolve (a range) keeps its arm AND the `else`
 /// live, even for a value a resolved arm matches; a resolved arm that does not
 /// match is still dead. Break: taking the `else` requirement from the resolved
-/// arms only (`RangePrint` loses `EH Range Else`).
+/// arms only (`RangeSeed` loses `EH Range Else`).
 #[test]
 fn an_unresolved_label_keeps_its_arm_and_the_else_live() {
     let ws = Ws::new();
     ws.expect(&[
-        ("RangePrint", "EH Range First", "yes"),
-        ("RangePrint", "EH Range", "yes"),
-        ("RangePrint", "EH Range Else", "yes"),
-        ("RangeSave", "EH Range First", "no"),
-        ("RangeSave", "EH Range", "yes"),
-        ("RangeSave", "EH Range Else", "yes"),
+        ("RangeSeed", "EH Range First", "yes"),
+        ("RangeSeed", "EH Range", "yes"),
+        ("RangeSeed", "EH Range Else", "yes"),
+        ("RangeBloom", "EH Range First", "no"),
+        ("RangeBloom", "EH Range", "yes"),
+        ("RangeBloom", "EH Range Else", "yes"),
     ]);
 }
 
-/// Each route keeps its own binding: `DocJoin` reaches `RunReport` with the
-/// `SaveAsPDF` literal and with its own unknown parameter, so the Print arm
+/// Each route keeps its own binding: `PotsOnShelf` reaches `Tend` with the
+/// `Bloom` literal and with its own unknown parameter, so the Seed arm
 /// stays live through the second route; an unknown root parameter or a
 /// computed argument binds nothing. Break: keying the search's states by
 /// routine only (the unknown route is folded into the literal one).
@@ -1245,9 +1245,9 @@ fn an_unresolved_label_keeps_its_arm_and_the_else_live() {
 fn an_unknown_route_never_inherits_another_routes_literal() {
     let ws = Ws::new();
     ws.expect(&[
-        ("DocJoin", "EH Print", "yes"),
-        ("DocEither", "EH Print", "yes"),
-        ("DocComputed", "EH Print", "yes"),
+        ("PotsOnShelf", "EH Seed", "yes"),
+        ("PotAnyStage", "EH Seed", "yes"),
+        ("PotComputed", "EH Seed", "yes"),
     ]);
 }
 
@@ -1439,8 +1439,7 @@ fn a_parameter_whose_value_may_change_binds_nothing() {
 /// is dropped: the row's empty path is not a zero-hop one. `EvRoot` raises
 /// `OnEhSomething` four calls down (the two-call route is literal-dead);
 /// `EvDirect` raises it itself. Break: reading an empty path as zero hops
-/// (`EvRoot` lists the extension point, the CDO IssueReminder explain grew by
-/// 60 such lines).
+/// (`EvRoot` lists the extension point).
 #[test]
 fn an_event_whose_listed_paths_were_dropped_is_no_extension_point() {
     let ws = Ws::new();

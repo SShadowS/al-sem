@@ -179,9 +179,9 @@ codeunit 51201 "CT Caller"
     // Content"` (`System.RestClient`); the real call
     // on that codeunit
     // was ALREADY resolved by the prior
-    // plan v2.1 Task 3 cross-object-chain fix — see this harness's own
-    // `cdo_full_program_coverage_and_self_reported_metric` ceiling-comment
-    // history. This fixture regression-pins that the FRAMEWORK catalog is
+    // plan v2.1 Task 3 cross-object-chain fix: it reaches the codeunit's
+    // own method, not a framework one.
+    // This fixture regression-pins that the FRAMEWORK catalog is
     // NOT extended with a fabricated entry.
     procedure TestHttpContentAsTextStaysUnknown()
     var

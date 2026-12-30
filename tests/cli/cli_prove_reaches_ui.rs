@@ -1,8 +1,7 @@
 //! G15: `alsem prove <ws> <routine> reaches-ui` on every way AL code opens UI.
 //!
-//! It answered `no` with full coverage claimed for Continia DO's
-//! `CDO Signature FactBox` field trigger `OnDrillDown`, whose body is a
-//! `Page.Run(Page::"…", Signature)`: `prove` counted only `UI_MESSAGE`,
+//! It answered `no` with full coverage claimed for a field trigger that only
+//! runs a page (`Page.Run(Page::"…", Rec)`): `prove` counted only `UI_MESSAGE`,
 //! `UI_CONFIRM` and `UI_ERROR`, so the `UI_WINDOW_OPEN` effect the digest had
 //! was ignored. A `Run()` on a Page-typed variable produced no effect at all,
 //! and `Hyperlink` was typed `FILE`. A confident wrong `no` is the worst answer
@@ -98,7 +97,7 @@ codeunit 50152 "G15 Shapes"
         Window.Update(1, 'x');
     end;
 
-    // DO's shape: a field trigger reaching the dialog through a helper.
+    // A field trigger reaching the dialog through a helper.
     procedure ImportWithDialog()
     begin
         UploadBare();

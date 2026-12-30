@@ -104,9 +104,9 @@
 //! `top-level`, or, by the routine's statement tree, evaluated in a
 //! statement before the one holding the site in the same block or a block
 //! around it, or in the condition of a branch around the site (round-2 c06:
-//! `if A then begin R := HasRecipients(..); SetReportSelectionUsage(..)`
-//! applies `HasRecipients`' rules to the second call; before, only a
-//! `top-level` step counted, so four callers' check was missed). The depth
+//! of two calls in a row inside one `if`, the first one's rules apply to the
+//! second; before, only a `top-level` step counted, so such a check was
+//! missed). The depth
 //! across calls is unchanged and unbounded but for [`MAX_DEPTH`]: `all` of
 //! the step's target follows its `top-level` calls, and theirs.
 //!
@@ -412,9 +412,8 @@ fn evaluates(n: &crate::program::body::features::PCFNNode, id: LeafId<'_>) -> bo
 /// code: the block that holds `site`, or one enclosing it, evaluates `id`
 /// in a statement before the one that holds `site`, or a branching
 /// statement around `site` evaluates it in its own condition). Round-2 c06:
-/// `if A then begin X := HasRecipients(..); SetReportSelectionUsage(..)`
-/// runs `HasRecipients` before the call on every path, though neither is
-/// top-level.
+/// of two calls in a row inside one `if`, the first runs before the second on
+/// every path, though neither is top-level.
 fn runs_before(
     nodes: &[crate::program::body::features::PCFNNode],
     id: LeafId<'_>,

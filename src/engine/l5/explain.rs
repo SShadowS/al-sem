@@ -6558,7 +6558,7 @@ codeunit 50100 Handler
     /// many arguments are left out; a short one stays whole.
     #[test]
     fn starts_by_cuts_at_an_argument_boundary() {
-        let short = "RunReport(false, VariantRec, OutputAction::SaveAsPDF, false)";
+        let short = "StartWash(Towels, Cycle::QuickRinse, true)";
         assert_eq!(cut_at_argument(short, 200), short);
         let long = "Run('a, b', Second, Third, Fourth)";
         assert_eq!(

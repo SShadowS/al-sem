@@ -255,7 +255,7 @@ const COMMENT_KINDS: [&str; 2] = ["comment", "multiline_comment"];
 /// Every named `comment` / `multiline_comment` node of the tree `root`, in document
 /// order: what a walk of the whole tree finds (`descendants_of_kinds`, kept as
 /// [`scan_oracle_disagreements`]'s reference), without the walk (ENG-119: the walk was
-/// ~2.8 % of a cache-off one-shot `analyze` on CDO).
+/// ~2.8 % of a cache-off one-shot `analyze` on a large workspace).
 ///
 /// Both kinds are tokens that start with `//` or `/*` (grammar `comment`,
 /// `multiline_comment`, and the scanner's `_directive_cr_comment` aliased to
@@ -615,7 +615,7 @@ fn object_header_at(groups: &[(usize, usize)], at: usize) -> usize {
 /// a pragma's words ignoring case and spacing; `implicit with` as two words is
 /// another, unknown pragma, AL0628; `r22-pragma-probe.sh`). A byte scan, so the
 /// walk above, which visits every node, runs only in the few files that need
-/// it (ENG-163 speed: the walk cost ~0.5 s of CPU per lowering of CDO).
+/// it (ENG-163 speed: the walk cost a noticeable share of the lowering).
 fn mentions_implicit_with(source: &str) -> bool {
     source
         .as_bytes()
@@ -1546,9 +1546,8 @@ fn collect_enum_values(node: RawNode, source: &str, out: &mut Vec<crate::ir::Enu
 /// case). A property is kept when its folded name is `runobject`; the fold maps no
 /// non-ASCII char onto ASCII and every char to one char, so that name's own text is
 /// `runobject` in some ASCII case, and it lies inside the property and every node above
-/// it. Every other subtree holds no such property. Most objects hold none at all (on
-/// CDO's dependencies 8.2 % of the files say `runobject`). The full walk was ~1.7 % of
-/// a cache-off one-shot `analyze` on CDO.
+/// it. Every other subtree holds no such property. Most objects hold none at all.
+/// The full walk was ~1.7 % of a cache-off one-shot `analyze` on a large workspace.
 fn collect_run_objects(node: RawNode, source: &str, out: &mut Vec<String>) {
     const NAME: &str = "runobject";
     let start = node.byte_range().start;
@@ -2154,7 +2153,7 @@ fn lower_field(node: RawNode, source: &str) -> crate::ir::FieldDecl {
     // consumers pull opposite ways (d1 wants "may be FlowField", d3/d22/d42
     // "surely FlowField"), so the honest model carries every arm and each
     // consumer picks any/all -- add that when a real workspace has the shape
-    // (0 in CDO and DO when #62 was fixed).
+    // (no known real code had it when #62 was fixed).
     let classes: Vec<&str> = values_of("fieldclass")
         .iter()
         .map(|v| {
@@ -2755,7 +2754,7 @@ fn collect_routines<'t>(
                 // procedure declaration — no body, no access modifier — used by BOTH
                 // `interface_body` and `controladdin_body` (the same grammar rule; a
                 // controladdin's AL-callable procedures are declared this way, e.g.
-                // `procedure InitEditor(x: Text)` with no trailing `begin/end` or even a
+                // `procedure ShowDesk(x: Text)` with no trailing `begin/end` or even a
                 // semicolon). Previously UNHANDLED here — silently invisible to
                 // `RoutineDecl`/`RoutineNode` extraction (fell into the `_` catch-all
                 // below, which never emits a routine) — meaning a controladdin's declared
@@ -5814,8 +5813,8 @@ fn lower_unmodelled_stmt(
     // `If` puts a statement under a condition some build does not have
     // (`#if X if C then #endif Stmt`: without X, `Stmt` runs whatever `C` is), and the
     // leftovers sit in one sequence across builds: fail closed. Any other node
-    // reaching here (a `statement_block` after a comment in a case `else`, CDO's
-    // `CDOLogAttachment::DeleteAttachment`) is a real sequence.
+    // reaching here (a `statement_block` after a comment in a case `else`) is a
+    // real sequence.
     match (reconstructed_if, items.is_empty()) {
         (Some(if_kind), _) => {
             let if_id = ir.add_stmt(Stmt {
@@ -5956,8 +5955,8 @@ fn preproc_ranges(root: RawNode, source: &str) -> Vec<(usize, usize)> {
 /// (the scanner's `#[ \t]*if` opener, grammar `(?i)#[ \t]*(elif|else|endif)`), the
 /// condition expressions inside them, the wrappers and split constructs around them,
 /// and the scanner's split `begin`/`end` tokens, which it emits only before such a
-/// directive. So a source without one has no build-varying node (ENG-119: on CDO's
-/// dependencies 23.8 % of the files hold a `#`, 7.9 % such a directive). A file
+/// directive. So a source without one has no build-varying node (ENG-119:
+/// most files in real code hold no such directive). A file
 /// with parse errors never reads the ranges (`PREPROC_WALK`).
 pub fn has_conditional_directive(source: &str) -> bool {
     let bytes = source.as_bytes();
@@ -8605,20 +8604,31 @@ codeunit 50205 "Unbalanced"
     #[test]
     fn controladdin_procedures_are_lowered_as_routines() {
         let src = r#"
-controladdin "CDO.Editor"
+controladdin "Floor.Plan"
 {
-    RequestedHeight = 500;
+    RequestedHeight = 320;
 
-    event StartupCompleted();
+    event PlanReady();
 
+    procedure CountDesks()
     procedure StartWidget(firstText: Text; secondText: Text)
-    procedure GetHTML()
+
+    event PlanClosed();
+
+    procedure ClosePlan()
 }
 "#;
         let af = parse(src);
         assert_eq!(af.objects.len(), 1);
         let obj = &af.objects[0];
-        assert_eq!(obj.routines.len(), 2, "two procedures, zero events");
+        assert_eq!(obj.routines.len(), 3, "three procedures, zero events");
+        // No parameters, no `;`, and only the object's `}` after it.
+        assert!(
+            obj.routines
+                .iter()
+                .any(|r| r.name.eq_ignore_ascii_case("ClosePlan") && r.params.is_empty()),
+            "ClosePlan must be lowered"
+        );
         let init = obj
             .routines
             .iter()
@@ -8627,12 +8637,12 @@ controladdin "CDO.Editor"
         assert_eq!(init.params.len(), 2, "arity must be captured");
         assert!(init.body.is_none(), "a signature has no body");
         assert!(!init.parse_incomplete);
-        let get_html = obj
+        let count_desks = obj
             .routines
             .iter()
-            .find(|r| r.name.eq_ignore_ascii_case("GetHTML"))
-            .expect("GetHTML must be lowered");
-        assert_eq!(get_html.params.len(), 0);
+            .find(|r| r.name.eq_ignore_ascii_case("CountDesks"))
+            .expect("CountDesks must be lowered");
+        assert_eq!(count_desks.params.len(), 0);
     }
 
     /// An `event` declaration inside a controladdin is NEVER lowered as a
@@ -8641,10 +8651,10 @@ controladdin "CDO.Editor"
     #[test]
     fn controladdin_events_are_never_lowered_as_routines() {
         let src = r#"
-controladdin "CDO.Editor"
+controladdin "Floor.Plan"
 {
-    event OnSaveHTML(htmlString: Text);
-    procedure SetHTML(html: Text)
+    event OnDeskMoved(deskNo: Text);
+    procedure ShowDesk(desk: Text)
 }
 "#;
         let af = parse(src);
@@ -8652,7 +8662,7 @@ controladdin "CDO.Editor"
         assert!(
             obj.routines
                 .iter()
-                .all(|r| !r.name.eq_ignore_ascii_case("OnSaveHTML")),
+                .all(|r| !r.name.eq_ignore_ascii_case("OnDeskMoved")),
             "an event must never surface as a RoutineDecl: {:?}",
             obj.routines.iter().map(|r| &r.name).collect::<Vec<_>>()
         );
@@ -9078,12 +9088,12 @@ codeunit 50104 T
     procedure Cased(X: Integer)
     begin
         case X of
-#if DOSMTP
-            1:
-                InSmtp();
-            2:
+#if WINTER
+            40:
+                Heat();
+            20:
 #else
-            2, 1:
+            20, 40:
 #endif
                 Shared();
         end;
@@ -9092,14 +9102,14 @@ codeunit 50104 T
     procedure Arms(X: Integer)
     begin
         case X of
-#if DOSMTP
-            1:
-                InSmtp();
+#if WINTER
+            7:
+                Heat();
 #else
-            1:
-                NotSmtp();
+            7:
+                Cool();
 #endif
-            2:
+            9:
                 Shared();
         end;
     end;
@@ -9165,7 +9175,7 @@ codeunit 50104 T
         assert_eq!(at(4, "InY"), s(&[("Y", true)]));
         assert_eq!(at(4, "InNotY"), s(&[("Y", false)]));
         // A `case` split across `#if` arms: an arm's own branch carries the arm's
-        // symbols, the shared branch none (as in `Codeunit "CDO E-Mail"`).
+        // symbols, the shared branch none.
         let case_branches = |r: usize, name: &str| -> Vec<(String, bool)> {
             let StmtKind::Case { branches, .. } = &af
                 .ir
@@ -9185,12 +9195,12 @@ codeunit 50104 T
                 .map(|e| af.ir.preproc_context(e).to_vec())
                 .unwrap_or_else(|| panic!("no branch calls {name}"))
         };
-        assert_eq!(case_branches(5, "InSmtp"), s(&[("DOSMTP", true)]));
+        assert_eq!(case_branches(5, "Heat"), s(&[("WINTER", true)]));
         assert_eq!(case_branches(5, "Shared"), Vec::new());
         // Whole branches under `#if` arms (`preproc_conditional_case`): each arm's
         // branches carry that arm's symbols.
-        assert_eq!(case_branches(6, "InSmtp"), s(&[("DOSMTP", true)]));
-        assert_eq!(case_branches(6, "NotSmtp"), s(&[("DOSMTP", false)]));
+        assert_eq!(case_branches(6, "Heat"), s(&[("WINTER", true)]));
+        assert_eq!(case_branches(6, "Cool"), s(&[("WINTER", false)]));
         assert_eq!(case_branches(6, "Shared"), Vec::new());
     }
 
@@ -12237,9 +12247,9 @@ codeunit 50102 D2
     /// a routine header is a `preproc_pragma_only` child of the preamble or the
     /// var block, and the lowerer descends through it: the var section after it
     /// still gives the routine its locals. On 5.1.0 the first shape ERRORed and
-    /// lost `V`; the second kept only `V`. 0 production sites in CDO, its
-    /// dependencies and this repo's fixtures (all trees identical across the
-    /// bump); these are the grammar's own fixture cases.
+    /// lost `V`; the second kept only `V`. No known real
+    /// code and none of this repo's fixtures has it (all trees identical across
+    /// the bump); these are the grammar's own fixture cases.
     #[test]
     fn an_empty_group_after_a_routine_header_keeps_the_var_section() {
         let preamble = "codeunit 50100 D\n{\n#if A\n    procedure P()\n#if B\n#endif\n    var\n        V: Integer;\n#else\n    procedure P(I: Integer)\n#endif\n    begin\n    end;\n}\n";
@@ -12736,7 +12746,7 @@ codeunit 50100 C
 
     procedure P()
     var
-        A: Label '{a7c3e1b4-9d2f-4a8e-b5c6-d7e8f9a0b1c2}', Locked = true;
+        A: Label '{3e91d07c-58ab-4c26-9f14-60b2c8d75ea3}', Locked = true;
         B: Label 'b', Comment = 'c';
         C: Label 'c', Locked = false;
         D: Label 'd', Locked = true, Locked = false;
@@ -12763,7 +12773,7 @@ codeunit 50100 C
         assert_eq!(
             labels,
             vec![
-                ("A", lv("{a7c3e1b4-9d2f-4a8e-b5c6-d7e8f9a0b1c2}", true)),
+                ("A", lv("{3e91d07c-58ab-4c26-9f14-60b2c8d75ea3}", true)),
                 ("B", lv("b", false)),
                 ("C", lv("c", false)),
                 ("D", lv("d", false)),

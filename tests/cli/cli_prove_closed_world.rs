@@ -1,8 +1,8 @@
 //! G24: `alsem prove … --closed-world` assumes the loaded world is all there
 //! is. An interface call then dispatches only to the loaded implementations,
 //! which the cone already follows, so its open-world row stops blocking a
-//! `no`. On Continia DO most undecided claims were blocked by interface
-//! dispatch alone (`TelemetryLogger.LogMessage`, `CurrLineWithPrice.*`).
+//! `no`. In real code interface dispatch alone often blocks a claim
+//! (Microsoft's `TelemetryLogger.LogMessage`, `CurrLineWithPrice.*`).
 //!
 //! The assumption must be visible and narrow:
 //! - an answer that holds only under it carries `assumptions: ["closed-world"]`

@@ -373,6 +373,12 @@ line says so where it was not asked, or where it answered right.
 - Known limit: the publisher in an `[EventSubscriber]` attribute is still read by its last name alone, as in 3.1.0, so a
   subscriber of `Database::Mill.Crate` counts for our own `Crate` too (ENG-1206, ENG-1209).
 
+### Changed (TLS-521: `alsem_status` before the first question)
+
+- **With dependencies included, `alsem_status` gives no time any more for a workspace that has no engine running.** It says
+  that the analysis call that builds one "can take a while on a large workspace": how long depends on the workspace and
+  the machine.
+
 ### Changed (ENG-1237: grammar tree-sitter-al `main` at `8abd83e3`, package still v5.4.0)
 
 - The grammar now parses an object whose header has only a part in `#if`: the name, the number and the name, `extends`
@@ -16055,8 +16061,8 @@ landing (the first run on each workspace is a cold build of both).
   step equals a cold build. Refresh peak +1.4 % (means, inside base's
   own 3.3 % spread). `aldump --snapshot-memory` peak: warm +0.6 % (means),
   cold +2.4 % (means; one head run is an
-  outlier); the parse phase grows too (the kept dependency trees' rows). ENG-110 IR cache on
-  disk +3.5 %. What is left is the kept trees' own copy
+  outlier); the parse phase grows too (the kept dependency trees' rows). The ENG-110 IR cache is
+  a little larger on disk. What is left is the kept trees' own copy
   (`FULL` keeps every dependency tree). **Both stop-rule lines are passed:** the resident set
   (refresh noop +1.06 % in round 2; noop +1.14 % and body edit +1.38 % in round 3, against 1 %)
   and the cdo-speed peak-memory ratio (x1.026 against the spec's x1.01; one run, CLOCK-labelled,
@@ -23187,7 +23193,7 @@ No CDO answer moves.
   declaration, unreadable event subscribers reported as gaps, literal values through interfaces.
 - **Grammar:** tree-sitter-al v5.2.0 (`f8c6d8b6`).
 - **Speed:** the unresolved cones build their indexes once per read (`digest.unresolved_cones`
-  30-42 s to 4 s on CDO); the CDO gate skips its speed check when a diff touches no product code
+  about x0.1 of the time on CDO); the CDO gate skips its speed check when a diff touches no product code
   and builds the speed check's base right after each landing.
 
 ### Changed (GRM-02: tree-sitter-al 5.2.0, main `f8c6d8b6`)
@@ -23209,8 +23215,8 @@ No CDO answer moves.
     lowered routines. The grammar's own 61 item-102 inputs: 14 go `Recovered` -> `Clean`, 4 of
     them gain a local the error had swallowed, none regress.
   - Tests: the whole suite passes on 5.2.0 with no golden regenerated (5,812 tests).
-  - CDO (`DO-cdo-baseline/Cloud`, `cdo` profile): `aldump --program-call-graph-stats`
-    is byte-identical (46,426 edges, 0 unknown, the same recovered files).
+  - CDO (`cdo` profile): `aldump --program-call-graph-stats` is byte-identical (no unknown
+    call).
   - Build: an `al-syntax` rebuild (release, its build script compiles `parser.c`) took
     9.9-12.4 s on 5.1.0 and 8.6-9.9 s on 5.2.0 (3 runs each, machine shared).
 
@@ -23231,7 +23237,7 @@ No CDO answer moves.
 
 - **`scripts/cdo-gate` runs the two impact ratchets as their own lane, also in serial mode**
   (TLS-19, owner approval 2026-11-11). `output_cdo::cdo_impact_ratchets` and
-  `cdo_impact_base_ratchets` (one-shot `alsem impact` processes, 4-7 min each on about 3 cores) held
+  `cdo_impact_base_ratchets` (one-shot `alsem impact` processes) held
   `output_cdo` open 470-700 s after its other tests. They now run as the phase `output_cdo_impact`,
   started in the background before the test lanes; `output_cdo` runs the rest. Together the two
   phases run every `output_cdo::` test, and each is summarized and counted. The gate now samples the
@@ -23272,11 +23278,11 @@ No CDO answer moves.
 
 - **A multi-root digest, prove or impact no longer rebuilds the snapshot's indexes for every
   root's unresolved cone.** `unresolved_cone` built four indexes over the whole snapshot (identities,
-  the call-site index, the typed edges with sorted buckets, the ledger) before each root's search:
-  699 times for a 699-root impact. They are now built once per read (`ConeIndexes`, in a `OnceLock`
+  the call-site index, the typed edges with sorted buckets, the ledger) before each root's search,
+  so once per root of an impact. They are now built once per read (`ConeIndexes`, in a `OnceLock`
   on `FinishCx`) and looked up by every root's search. Output is unchanged byte for byte (every
   golden; the CDO runs below). Measured on CDO (release-fast, TLS-16's note): the
-  `digest.unresolved_cones` span 30.4 -> 3.6 s on `impact --diff` and 41.8 -> 4.0 s on
+  `digest.unresolved_cones` span x0.12 on `impact --diff` and x0.10 on
   `impact --base`; peak RSS unchanged within noise. Tests: the old function kept verbatim as a
   test-only oracle, compared through `FinishCx::finish` on every r0 dir and the dependency
   fixtures, a hand-built visit-cap case for the bucket order, and a one-build-per-read counter, each
@@ -23307,17 +23313,17 @@ No CDO answer moves.
   answer left); which request-page triggers one call runs is not read from the call (`RunModal(X,
   false)` still reaches `OnOpenPage`, safe).
 - No fixture golden moved: no fixture runs a report that has a request page.
-- CDO (`DO-cdo-baseline/Cloud`, master `faddbbd4` against the branch, `cdo` profile):
-  `aldump --program-call-graph-stats` is byte-identical, and so are `alsem graph`'s 58,609 edges
+- CDO (master `faddbbd4` against the branch, `cdo` profile):
+  `aldump --program-call-graph-stats` is byte-identical, and so are `alsem graph`'s edges
   and its nodes: those count call sites and objects, and every run site already resolved. The
-  graph header's `dependencyBodies` histogram moves: 3 call sites in the loaded Base App code go
+  graph header's `dependencyBodies` histogram moves: call sites in the loaded Base App code go
   from `honestEmpty` to `resolvedSource` (report runs that read "runs no AL code" now reach
   their request-page triggers). Two CDO pins moved (the landing gate found them; each was
   attributed by switching off only the request-page names, which reproduces the old value):
   - The compiler audit's program-only `ObjectRun` pairs grow: `Report.RunModal`s in page actions
     now reach a request page's `OnOpenPage`. altool has no run edges at all
     (`docs/al-compiler-callgraph-holes.md`, A1).
-  - The L4 whole-program digest, `a0ce2366…` -> `f9c5d1e1…`: such `OnAction`s gain the
+  - The L4 whole-program digest changed: such `OnAction`s gain the
     `opaque-callee` uncertainties of that request page's `OnOpenPage` cone; no `db_effects`
     change (`tests/l4-summary-baseline/README.md`, re-freeze log).
 - Tests: `tests/cli/cli_eng07_request_page.rs` (6 tests; discrimination proofs: dropping the
@@ -23339,24 +23345,23 @@ No CDO answer moves.
   evaluation now starts from a fresh state (its own budget, depth, memo and final marks) that is
   dropped afterwards, and its answer is kept by its key (routine, input tables, globals), so an
   answer depends on its key alone. Found by TLS-17's spec review.
-- Measured on CDO before the fix (2 of 15 chunks of the workspace's files, one digest read
-  each, 362k top-level evaluations): no depth cutoff, no budget cutoff, no unsettled
-  evaluation, under 1,000 of the budget used per read; on those two chunks the fixed and the
-  old binary give byte-identical digests. Time on the same chunks, alternating which runs
+- Measured on CDO before the fix (digest reads of a part of the workspace's files): no depth
+  cutoff, no budget cutoff, no unsettled evaluation, and only a small share of the budget used
+  per read; on that part the fixed and the
+  old binary give byte-identical digests. Time on the same files, alternating which runs
   first: +1.8% and +2% (one earlier pair, fixed second, read +37%; it did not reproduce). Peak
-  RSS equal (7.0 and 8.4 GB). Landing gate speed phase: prove x0.99, model build x1.12.
+  RSS equal. Landing gate speed phase: prove x0.99, model build x1.12.
 - **The history dependence does fire on CDO, without any cutoff.** In one
   `prove … writes-table`, a probe build of the old
   code that also computed every top-level evaluation's key from fresh state found
   evaluations whose answer differed: every one of the differing
   variables was "anything" in the shared state and a precise table set fresh (none the other
   way). The old answer is reproduced asked alone, so it is the read's own earlier evaluations,
-  not a batch of questions. With the fix that `prove`'s answer is unchanged and one witness row
-  takes another route (through
-  Base App's `Workflow Management::ExecuteResponses`).
+  not a batch of questions. With the fix that `prove`'s answer is unchanged and a witness row
+  takes another route.
 - Limits (panel review: gpt-6-astra, Fable): the budget is per top-level key, so the worst
   case per read is no longer bounded by one 200,000 (a shape where many keys share a deep
-  sensitive subtree recomputes it per key; CDO shows no such shape); inside one evaluation a key
+  sensitive subtree recomputes it per key; none was seen so far); inside one evaluation a key
   reached first past the cutoff and later shallower still answers by call-edge order (stable,
   and sound: it over-approximates); the test pins depth contamination in both orders, not budget
   exhaustion. The old shared `done` marks and the `touched` sets are gone (dead with fresh
@@ -23534,7 +23539,7 @@ Spec `docs/superpowers/specs/2026-11-10-issue-363-absolute-paths.md` (panel-appr
 ### Outside consumers (wave 2)
 
 One list of every field and value wave 2 changed for a program that reads al-sem's output
-(bc-dev-mcp, ConTinAI, saved baselines). The sections below describe each change as it was
+(bc-dev-mcp, another such program, saved baselines). The sections below describe each change as it was
 made; where they name an older value or mechanism, this list is the current one. Field names
 are as they appear in the JSON. "Additive" means the old shape still holds.
 
@@ -23591,7 +23596,7 @@ are as they appear in the JSON. "Additive" means the old shape still holds.
   - prove, explain, digest headers: the longer `assumptions:` sentence
     (`traps::entry_assumption`).
   - explain: the compact card's wording (section "compact explain card" below), including
-    `no table-event subscriber loaded` and `lines 351, 623 (…)`.
+    `no table-event subscriber loaded` and `lines N, M (…)`.
   - query effects: `[CalcFields] on … through FlowField "…"`.
 - **`alsem graph`** (schema `al-sem.callgraph`, major version still 1):
   - additive optional node field `otherDeclarations`, `[{sourcePath, line, endLine}]`: the other
@@ -23715,7 +23720,7 @@ Terms used in the wave-2 sections below:
 
 - **`scripts/cdo-speed` fails when a timed call fails.** Given a wrong workspace, every call
   exited 1 in about 0.01 s on both sides, and the speed phase still printed `PASS` on the
-  ratios of those failures (2026-11-10, `DO-cdo-baseline` for its `Cloud` folder). A
+  ratios of those failures (2026-11-10, a parent folder given as the workspace). A
   call that exits non-zero, or fails in the engine, on either side now stops the run at once
   with exit 1, naming the round, the call, the side, the exit code and the call's first stderr
   lines; nothing is judged on a failed call. Every call exits 0 on CDO (the gate's runs of
@@ -23791,8 +23796,8 @@ Terms used in the wave-2 sections below:
   touches` as `analysis partial`. A subscriber with an unreadable subscription has
   `hiddenCallers: unboundSubscriber` in `alsem graph` even when another subscription of
   its binds, so the callers' questions say `unknown`.
-- Real code: **0 of 3,629** `[EventSubscriber]` attributes in the CDO baseline and its
-  dependencies are unreadable (`aldump --program-call-graph-stats`, every parsed attribute
+- Real code: **no** `[EventSubscriber]` attribute in the CDO baseline and its
+  dependencies is unreadable (`aldump --program-call-graph-stats`, every parsed attribute
   counted, 2026-11-10), so no answer on CDO moved; the guards are for shapes nothing has
   shown yet.
 - `PACK_SCHEMA` 16 (entries for unreadable attributes), `SUMMARY_SCHEMA` 8 (at this round; the
@@ -24220,17 +24225,13 @@ Terms used in the wave-2 sections below:
   `summarySchema` read `4`): a base cached before holds the old ids and readings. `alsem graph` may gain
   subscription edges (a subscriber declared in a second file). No snapshot schema bump
   (its shape did not change). No golden moved.
-- **CDO** (`bc3ccb18`, counted from source, not run): the workspace declares no object
-  twice. Dependencies: Continia System Application declares a few object numbers in two
-  files each (codeunits and an enum): one
-  of each pair is a whole object under a compile switch (an `#if`
-  around it), the other an unconditional object with ANOTHER name. The ids key on
-  the number, so the join reads them as alternatives; their routine ids collide only
-  where the two objects share a routine signature. No app declares
+- **CDO** (read from source, not run): the ids key on
+  the object number, so the join reads two objects with one number as alternatives; their
+  routine ids collide only where the two objects share a routine signature. No app declares
   one object twice in one file (Microsoft System Application's codeunit 8998 and enum
   8889 split only their header by `#if`: one declaration each). The wave 2 per-arm
-  census on the cross-app model found 2 collision groups, both in one file (Base App
-  `PageManagement`, routine arms). The CDO run is left to the branch gate.
+  census on the cross-app model found collision groups only in one file of Base App
+  (`PageManagement`, routine arms). The CDO run is left to the branch gate.
 - Tests: CLI `cli_b2_alternative_declarations.rs`, from the reviewers' probes, each
   stating its precondition in its source and testing both file orders:
   `a_try_function_one_declaration_lacks_traps_nothing_for_certain` (one file
@@ -24284,26 +24285,26 @@ Terms used in the wave-2 sections below:
   caught by a trap, the dataset tables, more gaps) had pushed the card of
   one large routine over the MCP inline cap's margin. No
   place, count or reason is dropped; repeated text is said once:
-  - places in one file print the file once: `ERROR_IMPLICIT at ws:a.al:29 (…), line 43
-    (…)`, and places that also share their note print `lines 351, 623 (…)`. This holds
+  - places in one file print the file once: `ERROR_IMPLICIT at ws:a.al:<line> (…), line N
+    (…)`, and places that also share their note print `lines N, M (…)`. This holds
     for the kind-family lines (UI, HTTP, errors, …), the errors caught by a trap and
-    every `entered at` site list (`ws:a.al lines 204, 228, 308`);
+    every `entered at` site list (`ws:a.al lines N, M, …`);
   - a trap in the error's own file is named by its line (`by the TryFunction with its
-    result used at line 234`), and the caught-errors line now says that `--detail`
+    result used at line N`), and the caught-errors line now says that `--detail`
     (`detail: true`) lists the places it folds;
   - a route's guard words with earlier exits give both counts first:
-    `9 guards, 3 earlier exits on the route; none evaluated` (was `9 guards on the
-    route, 0 evaluated; 3 earlier exits, 0 evaluated`), or `…; 1 exit evaluated`,
+    `N guards, M earlier exits on the route; none evaluated` (was `N guards on the
+    route, 0 evaluated; M earlier exits, 0 evaluated`), or `…; 1 exit evaluated`,
     `…; 1 guard and 1 exit evaluated`. prove and digest print the same words;
   - workspace gaps that say the same thing in one file share a line: `gap:
     unresolved-call (callee Report.SaveAs, status dynamic-target) at
-    ws:src/Example.Table.al lines 10, 12, 14`;
+    ws:src/Example.Table.al lines N, M, …`;
   - a write with no table-event subscriber says `no table-event subscriber loaded` (was
     `table-event subscribers: none in the loaded program`);
   - a `writes beyond dependency calls` entry whose effect types are the entry above's
-    says `also the same 15 effect types as the routine above` when that is shorter.
+    says `also the same N effect types as the routine above` when that is shorter.
 
-  Measured on two large routines: their cards take x0.93 and x0.94 of the bytes, under
+  Measured on two large routines: their cards are a little shorter, under
   the 40 KiB inline cap.
 
 ### Fixed (engine limits wave 2, B2 per-arm ids: the readers that look a site up)
@@ -24350,10 +24351,10 @@ Terms used in the wave-2 sections below:
     `closed_world_temp` still refuses to prove a routine with several rows. Two FILES
     that declared one id still shared site ids here; the final review above numbers
     them apart.
-  - **CDO** (`bc3ccb18`, release-fast, against the `integrate/w2` run): `alsem analyze`
+  - **CDO** (release-fast, against the `integrate/w2` run): `alsem analyze`
     has the same findings, byte for byte; only d43's `skipped.other` grows
     (the two `PageManagement` arms' dispatch sites are now read, then skipped). The
-    three `output_cdo` routines' explain, digest and prove answers are byte-identical,
+    `output_cdo` routines' explain, digest and prove answers are byte-identical,
     so the CDO goldens are not expected to move. No golden moved.
   - **No snapshot schema bump.** `SNAPSHOT_SCHEMA_VERSION` versions the snapshot's
     shape, which did not change. A baseline saved before holds the second arm's facts
@@ -24471,12 +24472,11 @@ Terms used in the wave-2 sections below:
   segments (`fingerprint::ROUTINE_SITE_TAGS`), so baselines do not move; `alsem graph`
   takes its sites from the program graph, not these ids, so it does not move. Routine
   ids and stable ids do not change. No golden moved.
-- **CDO** (`bc3ccb18`, release-fast, measured 2026-11-10): the cross-app model has 2
-  collision groups, both in one file of a dependency (Base App `PageManagement`:
-  `GetSalesHeaderPageID`, `GetPurchaseHeaderPageID`; census `groups_one_file=2`); the
-  workspace has none. Against an `integrate/w2` build, `alsem analyze` (cross-app JSON)
-  and `explain` (human and JSON), `digest` and `prove may-commit` for the
-  `output_cdo` routines are
+- **CDO** (release-fast, measured 2026-11-10): Base App's
+  `PageManagement` has such collisions
+  (`GetSalesHeaderPageID`, `GetPurchaseHeaderPageID`). Against an `integrate/w2` build,
+  `alsem analyze` (cross-app JSON) and `explain` (human and JSON), `digest` and
+  `prove may-commit` for the `output_cdo` routines are
   byte-identical but for the timestamp, so the CDO goldens are not expected to move.
 - **The impact-base cache's summary schema was 3 at this round**
   (`impact::keys::SUMMARY_SCHEMA`): a base cached before could cite the other arm's line
@@ -24885,7 +24885,7 @@ Terms used in the wave-2 sections below:
   preview). The filtered `prove --site/--match` slice applies the same rule.
 - **`InherentCommitBehavior` is not on Microsoft Learn.** It is read as *may* apply: the
   commit stays possible and, under `Error`, a possible error is added, so no definite `no`
-  rests on it. CDO and its dependencies have 0 uses.
+  rests on it. No use was seen in the code measured.
 - **Output (additive):** prove JSON `result.suppressedCommits` and digest JSON entry
   `suppressedCommits` (`behavior`, `file`, `line`, `beyond`, `reason`), only when present;
   an `ERROR_IMPLICIT` row's `detail.commitBehavior`. Outputs move only where a declaring
@@ -25235,8 +25235,8 @@ Terms used in the wave-2 sections below:
   the caller answers `yes`, but the callee's own answer (`--from` the callee) can still
   be `no`, because it depends on what its caller set. Linking these needs the resolved
   calls with their record arguments, which L3 resolve does not have; a `SetAutoCalcFields`
-  is not a record operation, so a read cannot be placed at it. CDO has no such
-  `SetAutoCalcFields` case; the filter case was not counted. The same holds for a
+  is not a record operation, so a read cannot be placed at it. No such
+  `SetAutoCalcFields` case was seen in the code measured; the filter case was not counted. The same holds for a
   FieldRef or RecordRef received from a caller: its table and field are not known here
   (a `CalcField` or, since round 4, a filter on it answers `unknown`). (3)
   `Record.GetBySystemId` is not a record operation at all (engine limits L35), so a
@@ -25579,7 +25579,7 @@ Terms used in the wave-2 sections below:
     target in the body, or in a loop that does not hold it, still ends nothing. This walk also
     serves the transaction spans and the callers' questions; on CDO `alsem analyze --preset
     transaction-integrity` is byte-identical before and after, and no golden moved.
-  - CDO after the review fixes (release-fast): that loop's answer is unchanged from the first version
+  - Real code after the review fixes (release-fast): that loop's answer is unchanged from the first version
     (its run commits first), and its `no`/`unknown` answers now carry the callers' precondition.
     One explain names fewer error places as caught than in the
     first version: a site behind `exit(<try call>)`
@@ -25745,7 +25745,7 @@ Terms used in the wave-2 sections below:
 - **The whole `cdo-gate` on this tree** (2026-11-09, Linux, 22 cores, test build already
   fresh): PASS in ~935 s. `speed` 178 s against the merge base `4129eb52` (model build CPU
   x1.003 and wall x0.998, test universe x0.999 and x0.989, prove x0.946, round total
-  x0.961, peak memory 9,530 → 9,545 MiB x1.002), then the lanes: output_cdo 756 s;
+  x0.961, peak memory x1.002), then the lanes: output_cdo 756 s;
   program_resolve_harness 143 s, lsp 19 s, l4_summary_differential 57 s, lib_cdo 391 s.
 
 ### Changed (engine limits wave 1, L14: a CDO speed and memory gate)
@@ -25774,42 +25774,42 @@ Terms used in the wave-2 sections below:
   load; CPU time (user + system of the server and its engine children, from `/proc`)
   cancels more, since a single-threaded answer's CPU time does not grow while it waits
   for a core. Wall time is judged too, with wider limits. The rounds' calls run on about
-  one thread (prove 12.56 s CPU in 12.63 s wall), so a change that loses parallelism
-  (same CPU, more wall) shows in the warm-up's wall time: the model build (~160 s CPU in
-  ~36 s wall) and the test universe (~135 s in ~18 s) are the parallel parts. The base binary is built from
+  one thread (prove's CPU time is x0.99 its wall time), so a change that loses parallelism
+  (same CPU, more wall) shows in the warm-up's wall time: the model build (CPU about x4.4 its
+  wall time) and the test universe (about x7.5) are the parallel parts. The base binary is built from
   `git archive <sha>` once per commit and cached under `~/.cache/al-sem/cdo-speed/`
   (every worktree shares it), beside the test build.
 - **Measured noise: the same binary against itself** (master `4129eb52`, release-fast,
-  2026-11-09; the median of the per-round ratios of the rounds' prove, which is ~11-20 s
-  per routine; and the single-sample warm-up):
+  2026-11-09; the median of the per-round ratios of the rounds' prove;
+  and the single-sample warm-up):
   - quiet (load 7-9), two runs: prove CPU x0.94 and x1.06 (single rounds 0.92-1.19),
     round total x1.01 and x1.03; model build CPU x1.01 and x0.96; test universe CPU x1.02 and x1.07;
     peak memory x1.006 and x0.976.
   - beside a release-fast build of master (all 22 cores; this run `58d0c94e` against
-    itself): prove x0.97 (single rounds 0.78-1.07); model build CPU x1.09 but its wall x1.32; a 4 s warm-up prove x1.19.
+    itself): prove x0.97 (single rounds 0.78-1.07); model build CPU x1.09 but its wall x1.32; the short warm-up prove x1.19.
   - beside 22 busy loops (load ~45 on 22 cores): prove x1.12 (5 rounds: 1.12, 1.12, 1.68,
     1.25, 0.98), round total x1.07, model build CPU x0.95, test universe CPU x1.08,
     wall x1.31; the timing took 505 s instead of 220-300 s.
 - **The limits that follow** (head over base): the rounds' median CPU ratio at most 1.20
   and wall ratio at most 1.30, per call whose base CPU is at least 2 s (prove) and for the
   round total; the warm-up's model build and test universe (single samples, base CPU at
-  least 20 s) at most 1.30 in CPU and 1.60 in wall time; the 1-5 s calls are reported only (single samples
+  least 20 s) at most 1.30 in CPU and 1.60 in wall time; the short calls are reported only (single samples
   of them swung to x1.19 under load), and count in the round total; peak memory (every
-  server process's VmHWM, summed: ~9.1-9.8 GB, the base engine, the test universe and the
+  server process's VmHWM, summed: the base engine, the test universe and the
   front end) at most 1.10. When the rounds disagree about a call (some ratios over its
   limit, some not), up to 5 rounds run and the median decides.
 - **The must-catch proof.** `1127e74e` (the c25 fix without `df5c8fe7`) against
   `58d0c94e` (with it), an earlier draft of the script that ran 5 rounds: prove x1.77
-  (rounds 2.52, 2.25, 1.77, 1.45, 1.09; median 14.8 s → 33.3 s), round total x1.62, FAIL.
+  (rounds 2.52, 2.25, 1.77, 1.45, 1.09), round total x1.62, FAIL.
   Against master `4129eb52` with the final routines and round limits (the warm-up rule
-  was still an earlier one that judged the 4 s warm-up prove too; the round verdicts
+  was still an earlier one that judged the short warm-up prove too; the round verdicts
   below do not depend on it): prove x2.13 CPU and
   x2.12 wall, round total x1.88, exit 1. Master against itself, same script:
   prove x1.06, round total x1.03, memory x0.98, PASS, 231 s.
 - **What it adds to the branch gate:** the timing, 178-301 s on a quiet machine; the
   working tree's release-fast build (a cold one took 233 s; after an edit, the al-sem
   crates only); the base build, ~245 s once per master commit, beside the test build.
-  Peak memory: two engines and two test universes, ~19 GB, before the test lanes start.
+  Peak memory: two engines and two test universes, before the test lanes start.
   The whole `cdo-gate` on this branch's final tree: PASS in ~1,300 s (test build 243 s,
   its release-fast build already fresh, `speed` 203 s with prove x0.96 and round total
   x0.98 against master, then the lanes 853 s), against 834-910 s before.
@@ -25825,11 +25825,11 @@ Terms used in the wave-2 sections below:
     17-18 s (25), `cli output_cdo` 780-808 s (24), `--lib` 290-317 s (3,214).
   - Where the time went: `output_cdo`'s two impact ratchets. They ran their one-shot
     `alsem impact` calls one after another, each building the CDO model and computing
-    the large private change: measured alone, `impact --diff` JSON 275 s, human 263 s,
-    `--routine` 65 s (603 s in a row); `impact --base` JSON 428 s, then human 275 s (703 s).
+    the large private change (`impact --diff` JSON, human and `--routine` in one test,
+    `impact --base` JSON and human in the other).
     Every other `output_cdo` test was done by 205-240 s; the impact tests ran on for
     another ~550 s using about 5 of the 22 cores. Inside one `impact --diff` run (traced),
-    127 s of its 215 s is the main part, 120 s of that the digest's stream batches over
+    x0.59 of its time is the main part, x0.94 of that the digest's stream batches over
     all its roots. The shared MCP server's 42 calls (`cdo_answers`) took ~205 s with the
     model build; the engine child answers explain, prove and digest on one heavy worker,
     so asking it concurrently would not help. Of the lib's 3,214 tests, 15 read `CDO_WS`;
@@ -25842,8 +25842,8 @@ Terms used in the wave-2 sections below:
     `cdo_impact_base_ratchets` at 886 s; lane 2 took 736 s at `nice 10` (harness 159 s,
     lsp 31 s, l4 46 s, lib 500 s). The gate is CPU-bound on this shared machine (11,000
     CPU-seconds against 9,400 before, at load averages up to 150 in its first 5
-    minutes), so the impact calls run slower side by side than alone (275 s alone, up to
-    ~650 s here); on an idle machine the gain is larger. Test counts: `program_resolve_harness` 210, `lsp` 2,
+    minutes), so the impact calls run slower side by side than alone (up to about x2.4);
+    on an idle machine the gain is larger. Test counts: `program_resolve_harness` 210, `lsp` 2,
     `l4_summary_differential` 25, `output_cdo` 24 — unchanged; the lib phase 17 (the 15
     CDO tests and the 2 new guard tests; 3 ignored wall-clock probes as before).
   - What changed: (1) every phase's target is built once (`cargo test --no-run`), then
@@ -25904,7 +25904,7 @@ Terms used in the wave-2 sections below:
   revision's fills), later ones 4 ms; RSS 52.0 MB before, 52.8 MB after. Not measured
   on CDO: there the first filtered ask pays one model rebuild of class `needs` (every
   row projected again, the parses reused) and the new revision's fills, and the session
-  then keeps the guard arms (5.6 MB on CDO by the E1 measurement). A session that never
+  then keeps the guard arms. A session that never
   gets a filtered prove pays nothing.
 
 ### Fixed (engine limits wave 0, B3)
@@ -26005,7 +26005,7 @@ Five small wrong outputs from `docs/engine-limits.md` §1, B8.
   sites, that was several KB. Calls into the same routines are now one item, named
   once, with their place count and the call sites (`… beyond <routines> (N places,
   entered at …)`). Every place and every count is kept; a folded group counts all of
-  its places in `+N places`. One CDO explain golden is expected to move.
+  its places in `+N places`. A CDO explain golden is expected to move.
 - **Test-app discovery no longer stops at 64 `app.json` files for a workspace inside a
   repository with fixture folders.** The walk from the git top level entered folders
   marked as project collections (`.al-sem-projects`, such as this repository's
@@ -26037,8 +26037,8 @@ Five small wrong outputs from `docs/engine-limits.md` §1, B8.
 ### Fixed (output validation round 4 final, c05: route guard counts)
 
 - **"N guards on the route" is the route's full count, the one `prove --site` uses.**
-  Explain printed `Example.Codeunit.al:10 (8 guards on the route, 0
-  evaluated)` where `prove --site …:10` lists "8 of 11 enclosing conditions". The 8 was
+  Explain printed `Example.Codeunit.al:10 (N guards on the route, 0
+  evaluated)` where `prove --site …:10` lists more than N enclosing conditions. The N was
   no display cap: it was a different population. The words counted the `if`/`case`/
   `while` conditions plus the earlier `if … then exit` checks, but no `for`, `foreach`
   or `repeat`, and they lost the guards of the effect's own site when that site is a
@@ -26050,11 +26050,11 @@ Five small wrong outputs from `docs/engine-limits.md` §1, B8.
     (the call at the operation's position).
   - `N guards on the route, k evaluated` counts the enclosing conditions only, the
     population of prove's "of M enclosing conditions"; the earlier exits are counted
-    apart: `(11 guards on the route, 0 evaluated; 6 earlier exits, 0 evaluated)`. One
+    apart: `(N guards on the route, 0 evaluated; M earlier exits, 0 evaluated)`. One
     function (`literal_reach::route_guard_counts`) counts for explain, digest and prove.
   - A `condition:` line that lists only some guards says how many, in prove's words:
-    `… shown (4 of 18 enclosing conditions and 10 earlier exits)` (was `… +21 guards
-    (25 guards in all)`). An exit reads `earlier exit if <condition>: must be false`.
+    `… shown (4 of N enclosing conditions and M earlier exits)` (was `… +N guards
+    (M guards in all)`). An exit reads `earlier exit if <condition>: must be false`.
   - JSON `routeGuards`: a loop's `kind` is `for`, `foreach` or `repeat`; an earlier exit's
     is `exit` (was `if` with `mustBe: false`).
   - Rows whose route has only loops or exits now print the guard form instead of the
@@ -26102,7 +26102,7 @@ Five small wrong outputs from `docs/engine-limits.md` §1, B8.
   - The literal reach now judges which keeps a ruling depends on over the whole search:
     it reruns the search following only some keeps (a new keep mask beside "all" and
     "none") and keeps a smallest set that still rules the row out, every member needed.
-    The searches are shared by the rows of one root. Measured on the five affected CDO
+    The searches are shared by the rows of one root. Measured on the affected CDO
     calls: no slowdown.
   - Every consumer reads the same set: the rows' `assumes` / `literalAssumes` strings,
     prove's `assumptionRecords` and `subscriberAssumptions`, digest 5.x
@@ -26173,7 +26173,7 @@ Five small wrong outputs from `docs/engine-limits.md` §1, B8.
   primary app with its loaded dependencies (`Continia Document Output with its loaded
   dependencies` on CDO), or the app alone. A `no` that rests on the loaded subscribers of
   the events its cone raises (p05, which printed only `assumptions: loaded-subscribers`)
-  says which events (`the table events of its record operations, 1 event publication`);
+  says which events (`the table events of its record operations, N event publications`);
   a `commits: no` that an assumption decided now says so too. The JSON labels
   (`assumptions: ["loaded-subscribers"]`), `subscriberAssumptions`, `literalAssumes`,
   `commits.literalDead.assumes` and the digest rows' `assumes` strings are unchanged;
@@ -26184,11 +26184,11 @@ Five small wrong outputs from `docs/engine-limits.md` §1, B8.
   cut at an argument boundary of its first call with `… (+k arguments)`, never inside an
   argument (a quoted string's comma included), and a long `if`/`case`/loop prints its head
   up to the statement inside it. Up to four statements are named while their text stays
-  within about 200 characters (m07 now shows three of four). It is never omitted: no
+  within about 200 characters. It is never omitted: no
   other line of the card carries a statement's literal arguments.
 - **R5: error answers state their boundary** (m04, n04, p08, n01). A witness that ends in
   dependency code counts the guards of the route the analysis replayed through the
-  dependency entry to the operation, with their expressions and polarity (such as `4 guards
+  dependency entry to the operation, with their expressions and polarity (such as `N guards
   on the route, 0 evaluated`; it printed
   `condition not resolved`). When the guards beyond the entry were not analyzed (a routine
   on the route without a statement tree, or no witness through the entry), it says `N
@@ -26208,10 +26208,10 @@ Five small wrong outputs from `docs/engine-limits.md` §1, B8.
   reached through an event, a trigger or an object run** (round-4 p09). The site search
   followed resolved calls only, so p09's `Insert on "My Notifications" (1518)` printed no
   location; it now also searches the sited graph's may-execute edges, entering only
-  routines whose cone performs the write (unguided, the search passed 20,000 nodes on
+  routines whose cone performs the write (unguided, the search visited far too many nodes on
   CDO): `Insert on "My Notifications" (1518) at dep:Base Application:src/Modules/System/
-  Notifications/MyNotifications.Table.al:160, inside the call CreateInventoryPick at …:70,
-  before the call at …:76`. c06's witness is unchanged. A prove witness ending in
+  Notifications/MyNotifications.Table.al:160, inside the call CreateInventoryPick at …:<line>,
+  before the call at …:<line>`. c06's witness is unchanged. A prove witness ending in
   dependency code named its terminal operation and site before `entered at` only for a
   group's own witness (m04); a `writes-table` answer printed `DB_MODIFY beyond …,
   entered at …` with no site. It now names the asked table's witness's site (`DB_MODIFY
@@ -26236,11 +26236,11 @@ Five small wrong outputs from `docs/engine-limits.md` §1, B8.
 - **An ask is no longer refused as "impossible" while other asks' trees fill the memory
   budget.** Round 4 of output validation ran 60 calls through one `alsem mcp` on CDO;
   call 59 (an `explain` with `callersContext`) failed with `the witness fill needs about
-  89 MiB; budget 8192 MiB, resident 8220 MiB, ... retained floor 8220 MiB`. It was not a
+  ... MiB; budget 8192 MiB, resident ... MiB, ... retained floor ... MiB`. It was not a
   regression of the r3 work: a binary built from `275bdb2d` fails at the same call
   (round 3 ran only the first 50). Each ask keeps the tree of its own roots (one per
-  distinct root set, about 40 MiB, up to 290 MiB for a large one); after 58 calls the
-  cross-app child held 33 trees, 2.5 GB of measured, evictable bytes. A request held
+  distinct root set); by then the cross-app child held many trees, all of them
+  measured, evictable bytes. A request held
   its whole store snapshot while it reserved memory for a fill (and its ready snapshot
   while it reserved for its trees). The reclaim that reservation ran evicts by owner
   count, and its first eviction (the witnesses) published a new snapshot, so the held
@@ -26249,9 +26249,8 @@ Five small wrong outputs from `docs/engine-limits.md` §1, B8.
   reserves before it loads the snapshot a fill reads, and a request lets its ready
   snapshot go before its trees' reservation (its needs stay pinned and it loads the
   snapshot again). Measured (release-fast, the 60 calls on one server): before, the
-  cross-app child rose to 8.24 GB and call 59 was refused; after, every call answers,
-  call 59's reclaim evicts 50 entries (2.3 GB measured) and the RSS falls from 8.30 GB
-  to 5.89 GB; the peak after a call is 8.02 GB, the end 5.89 GB. Answers are
+  cross-app child grew until call 59 was refused; after, every call answers,
+  call 59's reclaim evicts entries and the RSS falls to x0.71. Answers are
   byte-identical to before (every call, `generatedAt` aside). The child's
   `status.memory` now also reports `stored`: the published revision's artifacts by
   kind, with their entries and measured bytes.
@@ -26280,7 +26279,7 @@ Five small wrong outputs from `docs/engine-limits.md` §1, B8.
     best UI-navigation reach beside each code reach (`navigation`) for this. A test outside
     the pick (a via-dependency test counted apart) is judged on its own tier. Without
     this, n02 (a field trigger reached from tests only by opening pages on a local path)
-    turned into "6 tests by code calls" whose code paths all ran through hubs.
+    turned into tests "by code calls" whose code paths all ran through hubs.
   - `path` stays the test's shortest. When it opens a page while the test counts as code,
     the row says so (`pathRelation: "UI navigation"`) and carries the code path the
     per-root walk found (`codePath`, `codePathHops`, `codePathTier`; additive, all
@@ -26329,14 +26328,14 @@ Five small wrong outputs from `docs/engine-limits.md` §1, B8.
 ### Fixed (round-4 n10: commit entries counted per routine)
 
 - **"dependency routines entered that commit" now counts routines, not crossings**
-  (round-4 fact check n10). For a routine that enters `Sales-Calc. Discount`::OnRun
-  once and another committing dependency routine twice, `explain` said
-  "3 dependency routines entered that commit": they are 2 routines
-  at 3 call sites. The ruled-out part ("… dependency routines entered more under literal
+  (round-4 fact check n10). For a routine that enters a committing dependency routine
+  more than once, `explain` said
+  "M dependency routines entered that commit": they are N routines
+  at M call sites. The ruled-out part ("… dependency routines entered more under literal
   arguments that cannot run") was worse: it counted COMMIT rows, so one crossing with two
   ruled-out COMMIT rows counted twice. Both now count distinct routines and add the call
-  sites when there are more of them than routines: `commits: may (1 site; 2 dependency
-  routines that commit, entered at 3 call sites; …)`. The parts of that clause are now
+  sites when there are more of them than routines: `commits: may (1 site; N dependency
+  routines that commit, entered at M call sites; …)`. The parts of that clause are now
   separated by `; `, because a part can hold a comma. A crossing with a live COMMIT row is
   a live entry only, never also a ruled-out one. A count can also go UP: one crossing
   into two routines (an insert into `Incoming Document Attachment`
@@ -26349,9 +26348,9 @@ Five small wrong outputs from `docs/engine-limits.md` §1, B8.
   "dependency routines entered" (impact, query effects, the writes-beyond sections, the
   scope line) already counted distinct routines; checked, unchanged.
 - **Checked, no change: "owned by this app" already means the table's declaring app.**
-  The same fact check read "N tables (M owned by this app, …)" as counting Base App
-  `Incoming Document Attachment` as owned. It does not: the M are the workspace's own
-  tables. `Incoming Document Attachment` is listed under
+  The same fact check read "N tables (M owned by this app, …)" as counting a Base App
+  table as owned. It does not: the M are the workspace's own
+  tables. A dependency's table is listed under
   "writes in workspace code" because workspace code inserts it, and counts under dependencies. A new
   test pins that ownership follows the table's app id, not where the write runs.
 
@@ -26430,7 +26429,7 @@ rows gain `literalAssumes`, explain's `commits.literalDead` gains `assumes`, and
   - A call binds it from an integer literal, an option or enum label (`Enum::"X"::Y`,
     `V::Y` on an Option- or Enum-typed parameter, local or global, `Rec.Field::Y` on an
     Enum field), or the caller's own bound parameter. Option labels are ordinals that
-    count blank members (`Print,EMailOpen,,,SaveAsPDF`: SaveAsPDF is 4).
+    count blank members (`Open,Preview,,,Export`: Export is 4).
   - Each route keeps its own binding; an effect is ruled out only when no route can
     run it.
   - `case P of` arms, the `else`, `if P = L`, `if P <> L`, `if P in [..]` and an `if …
@@ -26462,7 +26461,7 @@ Spec `docs/superpowers/specs/2026-11-08-output-validation-r3.md` §3 (H1-H7) and
   Witnesses rank workspace first, then the least restrictive condition (unconditional before
   conditional, a condition not resolved last), then the shortest path; a witness the literal
   analysis rules out is never one. A group row names its terminal operation and site before
-  the boundary (`Insert (implicit error) at dep:…:514, beyond …, entered at …`, `[COMMIT] at
+  the boundary (`Insert (implicit error) at dep:…:<line>, beyond …, entered at …`, `[COMMIT] at
   dep:…, beyond …`), folded rows included. The IsHandled class prints `condition: not
   evaluated (IsHandled pattern)` (in parentheses `IsHandled pattern, not evaluated`), never `guarded-by-IsHandled` (now a replaced word).
 - **One negative form for effect questions (H3).** An existing-effects `no` reads `no — no
@@ -26491,7 +26490,7 @@ Spec `docs/superpowers/specs/2026-11-08-output-validation-r3.md` §3 (H1-H7) and
   top-level statements, read from its statement tree and its own file, labelled `a start, not
   a summary` (not with `showSource`, whose excerpt shows the first statement).
 - **Touches offer the complete write-only call (A P3)** when the record writes are folded:
-  `every record-write site (16): alsem_query_touches {"table": "…", "opFamily": "write"}`.
+  `every record-write site (N): alsem_query_touches {"table": "…", "opFamily": "write"}`.
 - **Vocabulary (§5.2).** A field's write is a `field assignment` in touches field mode; the
   table-mode read family is `other reads` (`Get` counts under key-relevant); a digest summary
   row's commits say `none observed` / `no (every candidate decided)` (never `no observed`).
@@ -26507,7 +26506,8 @@ Spec `docs/superpowers/specs/2026-11-08-output-validation-r3.md` §3 (H1-H7) and
   test status most rows share once (`testStatus`) and a listed row only where it differs;
   index rows' `summary` names `dependencyCalls`.
 
-**Consumer notice (query 5.0.0 and digest 5.0.0, both unreleased; bc-dev-mcp, ConTinAI):**
+**Consumer notice (query 5.0.0 and digest 5.0.0, both unreleased; bc-dev-mcp and another
+program that reads the output):**
 - `dependencyClosure` is renamed `dependencyFingerprint` (H6). Its value is unchanged:
   `apps-v1:` and the first 16 hex digits of the blake3 hash of the dependency apps'
   `appId@version` (appId lower case), sorted and joined with `\n`. It identifies an app set;
@@ -26555,13 +26555,13 @@ Spec `docs/superpowers/specs/2026-11-08-output-validation-r3.md` §2 (T1), §4 (
   routine: limit 128 routines; not expanded: …`, and the header's `limits:`), their
   tests counted only where they are the nearest changed routine, and their status still
   comes from a walk of their own, so "not expanded" never reads as "no modeled path".
-  Measured on CDO (warm, `release-fast`, the select phase alone, median of 3): before,
-  32 roots took 2,116 ms, 64 4,466 ms and 128 7,275 ms (about 65 ms per root walk, and
-  each dependency entry's forward cone measured again for every root); now the per-root
-  walks run on up to 8 threads and each cone is measured once per call: 32 roots 830
-  ms, 64 568 ms, 128 1,083 ms (a shared, loaded machine; noisy). `ALSEM_SELECT_TIMING=1`
+  Before, each root was walked in turn and
+  each dependency entry's forward cone was measured again for every root; now the per-root
+  walks run on up to 8 threads and each cone is measured once per call. Measured on CDO
+  (warm, `release-fast`, the select phase alone, median of 3): 32 roots x0.39, 64 x0.13,
+  128 x0.15 (a shared, loaded machine; noisy). `ALSEM_SELECT_TIMING=1`
   prints the select phase's own time to stderr.
-- **c21 on schema 3: 40,297 bytes** (was 52,390), selectors included (the spec's 38.8 KB
+- **c21 on schema 3 is clearly shorter than before**, selectors included (the spec's
   target was measured without them; selectors win). It is under the 40 KiB inline cap,
   so it comes back inline.
 - **Candidate page paths are marked** (L3). A test whose every UI path to a changed
@@ -26594,7 +26594,7 @@ Spec `docs/superpowers/specs/2026-11-08-output-validation-r3.md` §2 (T1), §4 (
 - **The tests left out of the pick are not "not in this filter".** Impact's `tests:`
   line said the tests with a modeled path only via dependency code or a hub "are not
   in this filter", but the filter runs whole codeunits, so a left-out test in the
-  same codeunit as a picked one runs too (c20: both nearest tests are in one
+  same codeunit as a picked one runs too (c20: the nearest tests share a
   test codeunit). It now says they are `outside this pick` and, when there is a
   codeunit filter, `the whole-codeunit filter may still run some of them`. The
   block lists the left-out tests by count only, so the overlap is stated, not
@@ -26616,8 +26616,8 @@ Spec `docs/superpowers/specs/2026-11-08-output-validation-r3.md` §2 (T1), §4 (
 Round-3 fact check n09 and m03. A page's lifecycle site into its source table's record
 triggers and table events (a user inserting, modifying, renaming, deleting or editing a field
 in the page) was added whatever the page declared. So a page with
-`DeleteAllowed = false` was an established UI route to a Customer `OnAfterDeleteEvent`
-subscriber (n09's nearest UI entry, `established: true`), and a `TestPage` on a page with
+`DeleteAllowed = false` was an established UI route to a delete-event
+subscriber (`established: true`), and a `TestPage` on a page with
 `InsertAllowed = false` selected tests for its table's
 `OnInsert` (m03). New module `program::page_ui`:
 
@@ -26643,14 +26643,12 @@ subscriber (n09's nearest UI entry, `established: true`), and a `TestPage` on a 
   tests, the call-graph export, explain's callers' context) and the model
   (`Model::page_ui_blocked`, explain's potential UI surfaces of a table trigger or a field's
   `OnValidate`) both call it.
-- Measured on CDO (`bc3ccb18`): n09's nearest UI entry is now an action
-  whose `RunObject` opens Base Application's `Customer
+- Measured on CDO: n09's nearest UI entry now leads to Base Application's `Customer
   Card`, where a user can delete; the UI-navigation population is unchanged
   (Customer List and Card allow delete), over a hub it shrinks slightly.
-  m03 selects 5% fewer tests: one test codeunit is gone, a similar one stays (its
-  wizard's `Insert(true)`). The call-graph export loses 3,224 edges and gains none: nearly all
+  m03 selects slightly fewer tests. The call-graph export loses edges and gains none: nearly all
   are page lifecycle edges (most into `OnValidate`), the rest edges of the
-  nodes it now prunes. Every runtime `Editable(…)` setter in the CDO program resolves to a
+  nodes it now prunes. Every runtime `Editable(…)` setter seen there resolves to a
   page, so `Editable = false` blocks stay certain everywhere else (`Customer List` loses
   its insert, modify, rename and validate edges and keeps delete).
 
@@ -26707,8 +26705,8 @@ subscriber (n09's nearest UI entry, `established: true`), and a `TestPage` on a 
   routine (code before navigation, then tier, hops), so a code test is
   returned instead of a UI test (UI navigation only).
 - **The capped run target is the returned tests' (round-3 B1).** The envelope summary's
-  `runTarget.codeunits` listed the full selection's codeunits (15 on c21) while the 10
-  returned tests come from 4. It now lists the returned tests' codeunits, with
+  `runTarget.codeunits` listed the full selection's codeunits while the
+  returned tests come from fewer of them (c21). It now lists the returned tests' codeunits, with
   `runTarget.supersetOf: "returnedTests"` (whole codeunits: a superset of them); under a cap
   the full selection's codeunits move to `selectionRunTarget` (`supersetOf:
   "selectedTests"`, with `tests`). **Consumer notice** (bc-dev-mcp and any reader of
@@ -26716,7 +26714,7 @@ subscriber (n09's nearest UI entry, `established: true`), and a `TestPage` on a 
   returned tests"; read `selectionRunTarget` for the old value. Uncapped answers are
   unchanged.
 - **"Effectively the suite's posting tests" (c07, n02, m03)** came from a cone-size rule,
-  not from the tests: on c07 only 6% are in posting codeunits. The line now says
+  not from the tests: on c07 few of them are in posting codeunits. The line now says
   what the rule measured: `[via-dependency] N tests in M codeunits of the suite's K,
   not listed at this tier — a broad set: each one's path enters dependency code that may run
   more than half of the program; nearest: … ; tier: "dependency" lists them`. The MCP tool
@@ -26740,7 +26738,7 @@ subscriber (n09's nearest UI entry, `established: true`), and a `TestPage` on a 
 - **c17, touches callers.** "first touch not the shared one" listed callers whose first
   touch was the shared one, reached through an event subscriber. The callers are now
   grouped by the touch's site; one that reaches the shared touch another way is on its
-  own line, `the shared first touch, reached another way (3 callers): … (through an
+  own line, `the shared first touch, reached another way (N callers): … (through an
   event subscriber)`.
 - **c18, the reason of an unresolved RecordRef.** The reason named the first `Open` or
   `GetTable` anywhere in the routine. It now names the origins that reach the operation
@@ -26750,7 +26748,7 @@ subscriber (n09's nearest UI entry, `established: true`), and a `TestPage` on a 
   not resolved`).
 - **m10, a page run.** explain's `calls:` line showed `Page.RunModal(Page::"X")` as one
   of the page's trigger edges (`Page "X"::OnClosePage`). Object runs are now on their
-  own line, `runs: Page "X" (RunModal at :105)` (impact's
+  own line, `runs: Page "X" (RunModal at :<line>)` (impact's
   `runsLine` beside `callsLine`).
 - **m04, prove's headline on a dependency group** names the operation the witness ends
   at and where (`Insert (implicit error) at dep:…, beyond <routine>,
@@ -26762,7 +26760,7 @@ subscriber (n09's nearest UI entry, `established: true`), and a `TestPage` on a 
   table or path cap.
 - **c02 wording.** "unknown because of N callers that reach it only over a hub"; the
   callers' answer line says "unknown because of"; a fold note says what `detail` adds
-  (`--detail lists 2 more; 12 only counted`).
+  (`--detail lists N more; M only counted`).
 - **c10, explain `--field`'s scope** names whose cone the depth clause is about (`the
   writer card's effects: dependency code: none reached`); the field search itself reads
   dependency bodies and says so on its `searched:` line.
@@ -26774,7 +26772,7 @@ G24-G38, and §R2.4 item 9). Output only: no engine fact changes. The schema bre
 query 5.0.0 and digest 5.0.0 (not released yet; consumer notice below, under W4's).
 
 - **G24, explain with `callersContext`** leads with the callers: `answer:` is the three
-  callers' answers (`pending writes: yes (8 witnesses); intercepted errors: unknown;
+  callers' answers (`pending writes: yes (N witnesses); intercepted errors: unknown;
   non-interactive: unknown`); then own state changes, each answer with what was found
   among a computed population (`none found among N analyzed direct callers; unknown
   because M routines other apps may call`; JSON `directCallersAnalyzed`, also on prove's
@@ -26789,7 +26787,7 @@ query 5.0.0 and digest 5.0.0 (not released yet; consumer notice below, under W4'
   before the per-object list; status's `not checked:` line under a no-engine headline goes;
   `detail: true lists every list in full`. A callers' `unknown` no longer repeats the `to
   narrow it:` examples on its `blocked by:` line.
-- **G26**: an excerpt that starts at the first statement says so (`first statement at :183`).
+- **G26**: an excerpt that starts at the first statement says so (`first statement at :<line>`).
 - **G27**: query touches down says `dependency code: none reached` when the cone stays in
   workspace code.
 - **G28**: tests' `test scope:` line carries `selection incomplete: N unresolved test
@@ -26805,7 +26803,7 @@ query 5.0.0 and digest 5.0.0 (not released yet; consumer notice below, under W4'
   so shared runs print once (prove's segments).
 - **G33**: a callers' question prints one candidate (`detail: true` lists every kept one),
   and a path elides the repeated object and file on consecutive hops (`OnRun (called at
-  :22)`); `path_segments::expand` rebuilds every hop.
+  :<line>)`); `path_segments::expand` rebuilds every hop.
 - **G34**: query 5.0.0 rows name their table and file through `payload.tables` (`t:<n>`:
   `{id, name}`) and `payload.files` (`f:<n>`: `{file, display}`, absorbing `fileDisplay`);
   a routine's `qualifiedDisplay` is left out when derivable (its selector, else object, a
@@ -26827,10 +26825,9 @@ query 5.0.0 and digest 5.0.0 (not released yet; consumer notice below, under W4'
 - **§R2.4 item 9 (n09)**: `raised by:` does not name a publisher the code population's
   nearest line already names; `the changed routine is an event subscriber`.
 - **Impact** effect lines quote table names (`may write "Customer"`).
-- **Sizes on CDO** (`bc3ccb18`, release-fast, the round-2 arguments; ratchets in
-  `output_invariants_w3::cdo_round2_size_ratchets`): n10 41,189 → 4,947 B (§5 ~5 KB); c02
-  7,399 → 4,065 B (3.5 KB); c08 788,752 → 600,333 B (~480 KB); c17 72,701 → 62,552 B
-  (< 60 KB); c20 10,014 → 6,056 B (~4.6 KB); c25 638,308 → 372,752 B (~290 KB). Only n10
+- **Sizes on CDO** (release-fast, the round-2 arguments; ratchets in
+  `output_invariants_w3::cdo_round2_size_ratchets`), after against before: n10 is much
+  shorter, c02, c08, c20 and c25 are clearly shorter, c17 a little. Only n10
   meets its §5 value; the others are pinned at the measured size after every cut the
   design names.
 
@@ -26840,8 +26837,8 @@ Milestone W4 of `docs/superpowers/specs/2026-11-07-output-validation-r2.md` (§4
 §4.6). Output only: no engine fact, digest payload fact or resolution changes.
 
 - **"writes" means a record write** (G39, c10, c25): a field's writers are named by the new
-  words — `answer: the field is assigned or validated by 1 routine`, `confirmed field writers
-  (assignment or validation): 1` (was `confirmed writers`). A caller-dependent write prints
+  words — `answer: the field is assigned or validated by N routines`, `confirmed field writers
+  (assignment or validation): N` (was `confirmed writers`). A caller-dependent write prints
   its operation's own verb: `may delete persistent … records (Delete at …)`, `may insert`,
   `may modify`, `may rename`, and `may change` when the kinds mix (was always `may modify`).
 - **not-found and ambiguous answers** (G40, c03, c26, n06, n08): a lookup miss prints its
@@ -26851,7 +26848,7 @@ Milestone W4 of `docs/superpowers/specs/2026-11-07-output-validation-r2.md` (§4
   member's name, so n06 offers `MyAction` first (it ranked by the trigger name
   every action shares). An ambiguity lists its candidates in source order, says what tells
   them apart (`differs in: a trailing Boolean`, `parameter 3 (Integer or Text)`, `the
-  object`, `the number of parameters (7, 9, 11)`) and ends with a complete call in the
+  object`, `the number of parameters (2, 3, 4)`) and ends with a complete call in the
   surface's words (`complete call: alsem_explain {"routines": [<both selectors>]}`; prove
   and query effects, which take one routine, print `call 1:`, `call 2:` …), in place of the
   `both: routines: [...]` value. Ambiguity never picks a routine (exit 2, `outcome:
@@ -26866,8 +26863,8 @@ Milestone W4 of `docs/superpowers/specs/2026-11-07-output-validation-r2.md` (§4
   (`may write Table "Y"`, was `Table <number> (app <id>)`,
   c06), impact's action entry (`Page "P".action(A)::OnAction`,
   was `Page "P" action A`, n09), the tests JSON root `display`,
-  and the `calls:` line (`calls: Codeunit "X"::A (called at :184); ::B (called at :190)`,
-  was `Codeunit "X": A (:184); this object: B (:190)`, c05, n09). A query document's
+  and the `calls:` line (`calls: Codeunit "X"::A (called at :<line>); ::B (called at :<line>)`,
+  was `Codeunit "X": A (:<line>); this object: B (:<line>)`, c05, n09). A query document's
   `firstHop` routine carries its `selector` (c08's two routines without one). Selector
   matching still reads the unquoted owner key, so an unquoted selector resolves as before.
 - **one JSON shape per field** (G42, c15, c16): digest `tableAnswers[].tableRef` is prove's
@@ -26884,9 +26881,9 @@ Milestone W4 of `docs/superpowers/specs/2026-11-07-output-validation-r2.md` (§4
   beside `deterministic` (`[]` under `--deterministic`, which pins it). Prove 2.11.0
   (filtered 2.12.0), additive.
 - **a location says its role** (G45, c29, c30): a witness path's hop location reads
-  `(called at …:345)` (`raised at` for an event hop, `operation at` for a table trigger
-  hop), was `(…:345)`; query touches' transitive list and `callers: true` list read
-  `(defined at …:243)`, was `— …:243`.
+  `(called at …:<line>)` (`raised at` for an event hop, `operation at` for a table trigger
+  hop), was `(…:<line>)`; query touches' transitive list and `callers: true` list read
+  `(defined at …:<line>)`, was `— …:<line>`.
 
 #### Schema majors (consumer notice)
 
@@ -26926,7 +26923,7 @@ binary on the fixture).
   `effectCounts` beside `effectsByType`.
 - **Unchanged**: prove's shapes (2.11.0 / 2.12.0 add `volatile` only), explain
   `al-sem.explain/4`, impact version 1, `al-sem.tests/2`, `alsem graph`.
-- **Who must move**: ConTinAI `work/scripts/effects.py` (query rows): read
+- **Who must move**: another program that reads the output (query rows): read
   `summary.beyondDependencyCalls[].dependencyCall` and `summary.beyondWrites.dependencyCalls`
   (were `beyondEntryPoints[].entryPoint`, `beyondWrites.entryPoints`), resolve
   `effects[].table` and `origin.file` through `payload.tables` / `payload.files` (W5), and
@@ -26979,12 +26976,12 @@ table-event edges for the write lines (no engine fact changes).
   resolved, caller-dependent writes on … table (only when the caller's record is not
   temporary); commits: may; UI 2; …; analysis partial (…)`); an answer two rows share is in
   `shared`. Signature, stable id, the full answer and the totals are in the index row. c25's
-  rows now all fit (7.9 KB of 8 KiB, was 30% of them); the overflow contract
+  rows now all fit in the 8 KiB (only some did); the overflow contract
   (`summaryTruncated`, the complete index) stays.
 - **a capped test selection spreads over the changed routines** (G11, c21): under
   `maxTests` each changed routine takes its nearest test first (a test counts once), then
   the global rank fills the rest; the run line describes the returned tests (`codeunits … —
-  for the 10 returned tests (144 selected in all)`), the totals stay the full selection's.
+  for the 10 returned tests (N selected in all)`), the totals stay the full selection's.
 - **large inline JSON gets the summary too** (G12, c21): an inline JSON answer over 8 KiB
   carries the envelope `summary` a file answer carries (no index file: the result is
   inline).
@@ -27006,16 +27003,16 @@ table-event edges for the write lines (no engine fact changes).
   other page trigger says it runs while a user works in the page. The `callers:` line stays
   beside it.
 - **prove** (G16, G17, n01, n04): a `yes` names its first witness on the answer line (`yes —
-  COMMIT at …:229 (in a loop), and 10 more`), workspace sites before dependency ones; an
-  implicit error names its operation (`Get (implicit error) at …:50 (in a loop)`); on
+  COMMIT at …:<line> (in a loop), and N more`), workspace sites before dependency ones; an
+  implicit error names its operation (`Get (implicit error) at …:<line> (in a loop)`); on
   `throws-error` a TryFunction root says `declared TryFunction; interception depends on how
   the caller invokes it`, and every such answer gives `whether a caller traps it: alsem_prove
   {…, "question": "callers-intercept-errors"}`.
 - **tests and explain follow-ups** (G18, G20, G23, G60, G62): `then the whole suite: app "…",
-  1,844 tests`; the posting-tests line says which input gives their codeunit filter; prove's
+  N tests`; the posting-tests line says which input gives their codeunit filter; prove's
   callers'-context answers print `to narrow it:` (the unrecognized guard's site, the
   roots.config.json) before the other blockers; explain's field answer is the field card
-  only (`field 60 declared at …`, reference candidates counted per kind, no `no rule`
+  only (`field N declared at …`, reference candidates counted per kind, no `no rule`
   lines, complete calls for the field's OnValidate, the writers' cards and the touches
   query); explain's tests line gives the complete `alsem_tests {"routines": […]}` call; a
   query effects answer with no operation says `scope: record operations only; not
@@ -27043,15 +27040,14 @@ part). Replaces W1's interim "relation not recorded" population.
   share of the program's entries; from 90% it says `program-wide: <p>% …` and folds the
   counts; when only the populations together pass 90%, one line says so. `external:` is
   back, for the code population only. A limited walk claims no share and no absence.
-  Measured on CDO: c12 reaches no code, and by UI navigation 25% of the
+  Measured on CDO: c12 reaches no code, and by UI navigation only a part of the
   program's entries (so not program-wide); c20's subscriber is reached by code from
   Report "Copy Company" and Page Companies' action, and by navigation from the role
-  centers; its second routine has 1 code ancestor and no entry. n09's subscriber exits when
-  `RunTrigger` is false, and no code deletes a Customer with `RunTrigger` true: its code
+  centers. n09's code
   population is the publisher alone, and the deletes come from pages (UI navigation).
 - **Cost** (§2.1 targets, the up walk alone, release-fast, CDO): states 1.96× on c12,
-  2.60× on c20, 2.61× on n09 (target 2×); walk time 2.6×, 3.3×, 3.5× (target 1.5×; 52 →
-  134 ms on c12); scratch and visitor memory about 2.4× (a few MB); process peak memory
+  2.60× on c20, 2.61× on n09 (target 2×); walk time 2.6×, 3.3×, 3.5× (target 1.5×);
+  scratch and visitor memory about 2.4× (a few MB); process peak memory
   roughly stable. The review (§R2.4, option A) accepted the cost and replaced the relative
   targets with an absolute bar: the whole up part (`walkMs`) at most 250 ms per changed
   routine on c12. Pruning is a later register item.
@@ -27089,10 +27085,10 @@ Milestone W1 of `docs/superpowers/specs/2026-11-07-output-validation-r2.md` (§2
 
 - **impact's reach has no relation, and says so** (G1, c12, c20, n09): the reverse walk
   does not record whether a path is a code call, UI navigation, configuration or a hub, but
-  the reach printed under tier brackets that read like code paths (`via-dependency 16,749`).
-  It now prints as one population: `reached beyond it: 22,378 ancestors by code calls, UI
+  the reach printed under tier brackets that read like code paths (`via-dependency N`).
+  It now prints as one population: `reached beyond it: N ancestors by code calls, UI
   navigation, configuration or a hub (relation not recorded by this walk): within the
-  workspace 0, through a dependency 16,749, over a hub 5,629`. No bracketed tier on that
+  workspace N, through a dependency N, over a hub N`. No bracketed tier on that
   population (the first entry per kind moves behind `detail`, tagged `[relation not
   recorded]`; the ancestor publishers print the plain words). JSON adds
   `relationRecorded: false` and `population` per walk, and the envelope summary's routine
@@ -27101,10 +27097,10 @@ Milestone W1 of `docs/superpowers/specs/2026-11-07-output-validation-r2.md` (§2
   distinct count. It now counts the reached nodes whose root kinds hold an entry kind
   against the program's nodes passing the same test, the changed routines left out of both
   (JSON `declaredEntries`: `reached <= program` by construction). From 90% it prints
-  `these ancestors hold 99% of the program's declared entries (n of N; pages run by an
+  `these ancestors hold <p>% of the program's declared entries (n of N; pages run by an
   action's RunObject, background targets and roots.config entries are counted on neither
   side); counts by kind folded`; from 50% `broad reach (…; list folded)`; below 50% the
-  same `these ancestors hold …` line without the fold (c12, c20 and n09 measure 30% on
+  same `these ancestors hold …` line without the fold (c12, c20 and n09 are below it on
   CDO, so the share would otherwise never print there). A limited walk prints no share.
 - **impact, smaller W1 items** (G1, G15): the changed routine is no longer listed as its
   own entry (JSON `rootEntryKinds`, `rootUserOrJob` keep its kinds for the ranking); the
@@ -27142,18 +27138,18 @@ n09) found answers whose count or label did not match their own facts.
 - **impact, first entry per kind** (c12, c20): a kind's count adds every legacy bucket of
   that kind (codeunit OnRun = `onrun-codeunit` + `background-start` + …), but its "first"
   witness was the first bucket's first witness: `first codeunit OnRun: Codeunit "Check Gen.
-  Jnl. Line. Backgr." (9081) (21 hops)` beside an OnRun bucket that held one at 3 hops. The
+  Jnl. Line. Backgr." (9081) (N hops)` beside an OnRun bucket that held a nearer one. The
   witness is now the nearest over the same buckets (no open site first, then hops).
-- **impact, run first** (c20): `codeunits 69000 — a superset: whole codeunits, for the 678
+- **impact, run first** (c20): `codeunits … — a superset: whole codeunits, for the N
   tests with a modeled path` claimed the codeunits cover every test with a modeled path.
   They cover the tests `runFirst` picked (local paths by default). The line now says
-  `a superset of the 1 test picked on a local path; 677 tests have a modeled path only via
-  dependency code (446) or via a hub (231) and are not in this filter`. With no local test
+  `a superset of the N tests picked on a local path; N tests have a modeled path only via
+  dependency code (N) or via a hub (N) and are not in this filter`. With no local test
   it no longer says "no test with a modeled path" when some reach it through dependency
   code or a hub.
 - **"dependency routines entered" counts routines** (c11): one entry point that raises an
-  event into three subscribers printed `through 1 dependency routine entered` beside the
-  three routines' names. Every line that says "dependency routines entered" (explain,
+  event into several subscribers printed `through 1 dependency routine entered` beside the
+  routines' names. Every line that says "dependency routines entered" (explain,
   digest and query's `writes beyond dependency calls`, the scope line, the header's depth,
   query's answer and touches) now counts distinct routines; JSON adds
   `entryPoints.routines` / `withWritesRoutines` (digest, explain, impact) and
@@ -27163,7 +27159,7 @@ n09) found answers whose count or label did not match their own facts.
   routine itself (JSON `eventPublishers.direct`, additive), and the ancestor count prints as
   `event publishers among its ancestors: N`.
 - **impact, completeness** (n09): impact said `analysis complete` where explain on the same
-  routine said `analysis partial (interface-open-world; … 8 interface calls open world)`.
+  routine said `analysis partial (interface-open-world; … N interface calls open world)`.
   Impact's header read only whether the reverse walk ran. Each root's effects now carry
   their digest entry's completeness (`effects.analysis`, the same function explain and
   digest use), the routine's effects line names it, and the header is partial when any
@@ -27184,8 +27180,8 @@ n09) found answers whose count or label did not match their own facts.
   `result_header::outcome_of_kinds`), impact already did, and the envelope takes it from
   there (`outcome_of_answer`); the words stay only for an answer with no structured outcome.
 - **query effects, completeness from its families** (astra M1, c08): `result.scope.analysis`
-  said `complete` beside `families.beyondDependencyCalls.blockers {callNotResolved: 21,
-  interfaceDispatchOpenWorld: 267}`. A document that reports families is now `partial`
+  said `complete` beside `families.beyondDependencyCalls.blockers {callNotResolved: N,
+  interfaceDispatchOpenWorld: N}`. A document that reports families is now `partial`
   whenever one has an unresolved call or an open-world dispatch, with one reason per blocker
   set naming its families (`Analysis::of_families`, applied in the shared
   `Header::scope_json`); the human header says the same. The per-family fields stay.
@@ -27218,7 +27214,7 @@ and digest counted one under `kinds.file`.
 - Population (static count): `Temp Blob` `CreateOutStream` calls,
   nearly all of them in dependency source (most in Base Application and System
   Application); each was a FILE effect. The renderings moved
-  only where a Temp Blob was the whole FILE story: in two routines the FILE effects fall, and
+  only where a Temp Blob was the whole FILE story: there the FILE effects fall, and
   `file at N places` with them (the `Data Compression` and Temp Blob
   entries drop out, with their entry points). On the fact-check calls,
   n10's `file at N places` now counts only real `File` I/O (in Base Application's
@@ -27248,10 +27244,7 @@ an `Insert()` on a named return was no write at all.
   or local's name (a compile error) is declined, as `receiver::caller_scope_symbol`
   declines it; a `Rec` return in an object with an implicit `Rec` keeps the implicit row
   (#299).
-- Population (static count over the CDO baseline `bc3ccb18` and its dependency source):
-  workspace and dependency routines have a record-typed named return; most hold operations on it
-  (Get, Insert), some only pass it as a `var` receiver. `aldump --program-call-graph-stats`
-  on CDO: edges unchanged (whole program 46,426, primary 21,014), `unknown` 0 → 0.
+- `aldump --program-call-graph-stats` on CDO: edges unchanged, no unknown call.
 - The CDO L4 frozen digests moved (re-frozen on `integrate/r2-fixes`, see
   `tests/l4-summary-baseline/README.md`). This fix's part: some routines gain the new
   operations through their cones (`Get`s and `Insert`s on named returns), and some `Get`s go from temp state unknown to
@@ -27292,9 +27285,9 @@ n09, n10; `target/tmp/output-validation/round2/factcheck/`).
   stays only through a user's delete on a `SourceTableTemporary` page, which the page
   lifecycle still allows although the page says `DeleteAllowed = false`), and n10's Office
   Document Handler commit witness. The CDO renderings move with it:
-  one `writes-table:Data Exch.` answer was a false `yes` through `Reminder-Issue`'s
+  a `writes-table:Data Exch.` answer was a false `yes` through `Reminder-Issue`'s
   `TempGenJnlLine` insert into the same Workflow subscriber and is now `unknown` (its
-  ratchet rises to 3.4 KB for the folded blockers), and its cone loses the tables only
+  ratchet rises for the folded blockers), and its cone loses the tables only
   that path wrote. The call-graph JSONL (`alsem graph`)
   keeps the may-execute edge: one publisher node serves every raising site.
 - **A local RecordRef bound only to one literal table is that table**
@@ -27303,16 +27296,16 @@ n09, n10; `target/tmp/output-validation/round2/factcheck/`).
   `R.Modify()` is T's operation, firing T's triggers by its RunTrigger and T's table
   events, and writing T, instead of the open record hub that reached every table's
   `OnModify` (c02: `UpgradeBaseApp.Codeunit.al:2100` was printed as a hub into `Table "CAL
-  Test Line"::OnModify`). CDO: 3 more resolved dependency obligations (table events of
-  RecordRef operations now typed), `unknown` stays 0. `derived_only_matches_raw_fold_on_cdo`'s
-  pinned recursive-member count goes to 0.95 of it (the raw-fold oracle agrees; subscriber self-loops
-  to 0.48, recursive SCCs to 0.67): a guarded subscriber no longer re-raises its own table's
+  Test Line"::OnModify`). CDO: more resolved dependency obligations (table events of
+  RecordRef operations now typed), still no unknown call. `derived_only_matches_raw_fold_on_cdo`'s
+  pinned recursive-member count falls (the raw-fold oracle agrees), and so do the subscriber
+  self-loops and the recursive SCCs: a guarded subscriber no longer re-raises its own table's
   event for a temporary record.
 - **The CDO L4 frozen digests moved** with this fix and the named-return fix above
-  (whole program `b696264e…` → `46c002a2…`, reverse index `9576f2c0…` → `ce2b1abf…`;
+  (whole program and reverse index;
   attributed per branch in `tests/l4-summary-baseline/README.md`). This fix's
   part: a RecordRef opened from a table's own record is typed to that table instead
-  of `unknown`, and the routines that reach a page's temporary `DeleteAll()` lose the effects of the two
+  of `unknown`, and the routines that reach a page's temporary `DeleteAll()` lose the effects of the
   guarded Customer `OnAfterDeleteEvent` subscribers.
 
 ### Changed (size and dedup: query 4.0.0, digest 4.0.0, tests version 2; output validation V5)
@@ -27333,7 +27326,7 @@ reader needs is dropped.
   with: …)` line.
 - **prove, callers' context** (§7.5, F45, F83): `blocked by:` is one line of counts, the
   kinds that carry an action first, each with its first example (`guard not recognized 1
-  (… at …:1433)`, `publication data not loaded 1 (no roots.config.json …)`); `detail`
+  (… at …:<line>)`, `publication data not loaded 1 (no roots.config.json …)`); `detail`
   lists examples of each kind below it. A hop that enters a hub no longer prints the site
   the hub's `at` already names. The `coverage: the reverse cone, N states over M nodes`
   line left the human text (JSON `states`, `nodes` keep it).
@@ -27349,7 +27342,7 @@ reader needs is dropped.
 - **explain caller rules** (§7.7, F47): more than three callers without the equivalent check
   print as counts by object kind (`no equivalent check recognized in N analyzed callers:
   M page extensions, K pages — detail: true lists them`). In `most actions`, a tie the fold
-  would cut prints as one count (`6 page objects with 5 each`).
+  would cut prints as one count (`N page objects with M each`).
 - **impact detail** (§7.6, F46): `detail` is an evidence budget per routine, not ten items
   per list: the direct callers and event publishers with call sites (three each), and the
   nearest entry per tier, each on its own line. The hubs stay three, counted. The
@@ -27396,7 +27389,7 @@ documents ship in the same major, so a reader sees one break.
   version 1 tests block inside `al-sem.impact/1` until impact's next major.
 - **Unchanged**: `alsem graph` JSONL (`al-sem.callgraph`), prove 2.10.0 / 2.11.0, explain
   `al-sem.explain/4`, impact version 1, the result index `al-sem.result-index/1`.
-- **Who must move**: ConTinAI `work/scripts/effects.py` reads query rows' `via`,
+- **Who must move**: another program that reads the output takes query rows' `via`,
   `origin.routine.{stableId, objectDisplay, display}`, `origin.anchor.{file, line}`,
   `tableName`, `isUnknownBucket`, `tempState == "known(true)"`: in 4.0.0 read
   `origin.{file, line}`, join `origin.routine` with `payload.routines`, take `via` from the
@@ -27414,14 +27407,13 @@ documents ship in the same major, so a reader sees one break.
   expand_to_every_hop` checks a prove witness's hops through its segment. Each has a
   discrimination proof.
 
-§7 size targets on CDO (`bc3ccb18`, release-fast, round-1 argv; before → after). Met:
-a large routine's explain card x0.83 of the bytes (inline under 40 KiB); a large digest
-x0.92 (budget kept); c21 `hidden`
+§7 size targets on CDO (release-fast, round-1 argv; after against before). Met:
+a large routine's explain card is clearly shorter (inline under 40 KiB); a large digest
+a little shorter (budget kept); c21 `hidden`
 by class; c23 no repeated `through`; c29 no traversal statistic. Missed, open for the
-round-2 reviewers: c17 348,928 → 72,599 B (target 60 KB, all callers listed); c08
-1,306,333 → 728,567 B (200 KB); c25 1,259,622 → 643,176 B (300 KB); c02 10,502 → 6,711 B
-(3 KB); c20 14,246 → 6,964 B (4 KB). The explain line ratchets rose to 145 / 160 and the byte
-ratchets fell to 34,000 / 39,000 (owner decision 2026-11-06: the segment listing adds lines
+round-2 reviewers, though all clearly shorter: c17 (the most; all callers listed), c08, c25,
+c02, c20. The explain line ratchets rose and the byte
+ratchets fell (owner decision 2026-11-06: the segment listing adds lines
 while removing bytes).
 
 ### Changed (counting units and per-tool items, output validation V6)
@@ -27431,7 +27423,7 @@ Output validation round 1, milestone V6 (spec
 rule §8.3). Every count names its unit, and each tool's remaining items land:
 
 - **Count units** (F53, F54): touches field mode counts confirmed sites and candidates apart
-  (`consumers: 3 sites, 1 candidate (4 sites in …)`) and names each breakdown's unit;
+  (`consumers: N sites, M candidates (… sites in …)`) and names each breakdown's unit;
   caller rows print `+1 hop` / `+3 hops`; query effects' MCP summary adds `counts` (operations
   one routine deep vs the whole-cone write tables); `writes beyond dependency calls` with no
   writing call is one absence verdict (`no (every candidate decided; …)`, or `none observed
@@ -27551,7 +27543,7 @@ Output validation round 1 (spec `docs/superpowers/specs/2026-11-06-output-valida
   sites outside the filter with how to see their routes; JSON `result.filter`,
   `result.otherSites[]`, and the summary carries the filter.
 - **A conditional write leads** (F14): explain, digest and query effects summaries say
-  "may modify persistent T records (Modify at :24) when Rec is not temporary; otherwise
+  "may modify persistent T records (Modify at :<line>) when Rec is not temporary; otherwise
   it changes a temporary record; no other write (every candidate decided)". Tables are
   named when 3 or fewer (F56).
 - **explain**: the direct callees in source order and the route to the UI effect lead the
@@ -27582,7 +27574,7 @@ Output validation round 1 (spec `docs/superpowers/specs/2026-11-06-output-valida
   focused test". JSON `runFirst[].relation`, `runFirst[].pathTier`, `groups[].tiers`,
   `changed[].testStatus`.
 - **status** (F22): the headline says how hard it checked (`every input hashed just now:
-  594 inputs` vs `size and modification time, just now`); `check.strength`.
+  N inputs` vs `size and modification time, just now`); `check.strength`.
 - **digest**: the envelope summary rows carry `tableAnswers` for `writesTables` (F42),
   counts-only or not; a change mode says what was computed (F27).
 - Schemas: prove 2.8.0 unfiltered / 2.9.0 filtered, query 3.8.0, explain `al-sem.explain/4`
@@ -27644,10 +27636,10 @@ Output validation round 1 (spec `docs/superpowers/specs/2026-11-06-output-valida
 
 ### Fixed (tests no longer fill /tmp: a cached temp folder was never deleted)
 
-`output_cdo::cdo_answers` kept its CDO dependency-source dump (~12,000 files) in a
+`output_cdo::cdo_answers` kept its CDO dependency-source dump in a
 `tempfile::TempDir` inside a `static OnceLock`. A `static` is never dropped, so the folder
 was never deleted: every `scripts/cdo-gate` run left one in the system temp folder. On
-2026-11-06 85 of them had used all of /tmp's inodes (a tmpfs, 1,048,576), and every gate
+2026-11-06 they had used all of /tmp's inodes (a tmpfs, 1,048,576), and every gate
 that created a temp file failed with "No space left on device". `cli_implicit_trigger_cone`
 leaked a small fixture the same way (1,284 left). Both now use `process_scratch` (the `cli`
 test crate's `main.rs`): a folder per process under `CARGO_TARGET_TMPDIR`, which removes
@@ -27674,25 +27666,22 @@ validation round 1, calls c06 and c02):
   (`run_triggers`), shared through `impact_graph::reverse::run_reaches_trigger`, the
   rule the sited graph's `object_run_reaches` already used. An action reached through
   several triggers counts once. That routine now shows far more callers
-  and page actions: the new actions are the ones above, mostly
-  Base App actions (role centers, Customer Card/List)
-  opening pages whose extensions'
-  `OnAfterGetCurrRecord` call it.
+  and page actions: the new actions are the ones above.
 - **Every routine of an Install or Upgrade codeunit was an entry.** Only the triggers the
   platform runs are now: `OnInstallAppPerCompany`/`PerDatabase`, and
   `OnCheckPreconditions…`, `OnUpgrade…`, `OnValidateUpgrade…` (per company and per
   database). A helper procedure is reached through the trigger that calls it (c02: a
-  `local procedure` was reported as an "upgrade-codeunit entry"; its only call is
-  commented out, so it never runs. c02's witnesses go to x0.30, upgrade entries to
-  x0.11, install to x0.33; the answer stays `unknown`). `analyze` on CDO, both
+  `local procedure` that no trigger calls was reported as an "upgrade-codeunit entry".
+  c02's witnesses, upgrade entries and install entries fall clearly;
+  the answer stays `unknown`). `analyze` on CDO, both
   scopes, and `--program-call-graph-stats` are unchanged.
 - **`prove`'s unrecognized GuiAllowed guard printed the guarded call's line** with wording
-  that names the condition (c02: `:1434`, the condition is at `:1433`). It prints the
+  that names the condition (c02: `:<line>` was the call's, not the condition's). It prints the
   condition's own line now.
 
 ### Fixed (impact reach and test selection: four over-claims from output-validation round 1)
 
-Measured on the CDO baseline (`bc3ccb18`, release-fast, before = master `6e577c24`).
+Measured on the CDO baseline (release-fast, before = master `6e577c24`).
 
 - **A declared `Page`/`Report`/`XmlPort`/`Query` variable no longer runs its object (c12).**
   The may-execute graph's rule 2 gave every routine of an object a `declaredRunnable` run
@@ -27703,10 +27692,10 @@ Measured on the CDO baseline (`bc3ccb18`, release-fast, before = master `6e577c2
   is a site: a typed `.Run()`/`.RunModal()` was already an engine `run` edge, and a call whose
   route is a dispatching builtin that runs an object of kind K (`ReportVar.SaveAsPdf()`,
   `QueryVar.Open()`) on a receiver typed as object X of kind K gets the `declaredRunnable`
-  edge to X, from that routine, at that line (`project::Builder::receiver_run`). c12's
-  ancestors: x0.76; its first codeunit OnRun is now one of the workspace's
-  own, not a Base App `onrun`. `alsem graph` on CDO: x0.80 the nodes,
-  78,678 → 56,780 edges, `declaredRunnable` 4,690 → 6 (the rest leave by pruning).
+  edge to X, from that routine, at that line (`project::Builder::receiver_run`). c12 has
+  fewer ancestors, and its first codeunit OnRun is now one of the workspace's
+  own, not a Base App `onrun`. `alsem graph` on CDO: fewer nodes and
+  edges, nearly every `declaredRunnable` edge gone (the rest leave by pruning).
   **bc-dev-mcp:** no schema change; fewer edges.
 - **An open-site (hub) witness says so in impact's human answer (c20).** `reached from`
   printed `Report.RunModal(<id from Report Selections>)` → `run:report` hub witnesses (JSON
@@ -27722,7 +27711,7 @@ Measured on the CDO baseline (`bc3ccb18`, release-fast, before = master `6e577c2
   `via: "clientEvent"`: only the add-in's JavaScript raises it, so `alsem tests` (and
   impact's test part) does not walk it, while impact keeps it (a real client fires it).
   c21's run-first tests no longer go through that trigger (now through an action of
-  the page, the labelled over-approximation c28 accepted); c28: 5% fewer
+  the page, the labelled over-approximation c28 accepted); c28: slightly fewer
   tests. **bc-dev-mcp:** a new, additive `via` value; a test walk over the export
   should skip it (spec 2026-10-13 rule 1).
 - **`digest --tests` no longer says "complete" / "no-path" with no test considered (c25).**
@@ -27731,8 +27720,7 @@ Measured on the CDO baseline (`bc3ccb18`, release-fast, before = master `6e577c2
   (the agent-tasks spec names no single test universe for digest); the sibling test apps the
   same discovery as `alsem tests` finds are named in `testAppsNotLoaded` and add reason
   `test-apps-not-loaded`, in JSON and in the human line. c25 on CDO: `complete` /
-  `no-path` → `partial: no-test-code, test-apps-not-loaded`, naming `Continia Document
-  Output 365 - Test`.
+  `no-path` → `partial: no-test-code, test-apps-not-loaded`, naming the sibling test app.
 
 ### Fixed (output validation V1: wrong statements in tool outputs)
 
@@ -27742,8 +27730,8 @@ on a hand-stated fixture and a discrimination proof.
 - **`query effects` counted reads as writes (F15).** `bucket()` sent every row of a
   caller-dependent temp state to "caller-dependent writes", and every row on a temporary
   record to "temporary records", before it looked at the operation. A `Get` on the
-  caller's record was counted as a write (c11: `caller-dependent writes 2 on 1 table` for
-  one `Get` and one `Modify`). Both classes are now split by operation family the way the
+  caller's record was counted as a write (c11: a `Get` in the count of
+  `caller-dependent writes`). Both classes are now split by operation family the way the
   physical class is: only a write is a caller-dependent or temporary-record write; a read
   joins `reads` with a note (`Get 2; 1 caller-dependent, 1 on temporary records`), a lock
   joins `locks`, and so on. JSON: those rows leave `summary.callerDependent`,
@@ -27797,11 +27785,10 @@ that writer.
 - One definition: `ModelRoutine::field_access_sites()` (qualified then bare accesses) is what
   both `query touches --field` and `field_writes` iterate, so explain's writers and the
   touches' `write` sites are the same sites.
-- d65 (opt-in) gains findings, at both `--scope primary` and `--scope all`, on a bare
-  field assignment in a table procedure where the other writers go through `Validate`.
-  Triaged against source: the skip is real and
-  deliberate, an exception d65 is meant to surface, not a bug. The default `alsem analyze` findings did
-  not move, at either scope.
+- d65 (opt-in) gains findings, at both `--scope primary` and `--scope all`, on bare
+  field assignments.
+  Triaged against source: an exception d65 is meant to surface, not a bug.
+  The default `alsem analyze` findings did not move, at either scope.
 - Test: `tests/cli/cli_field_writers.rs` on the new fixture `tests/fixtures/field-writers-implicit`
   (a table trigger, a table procedure, a table extension, a page action, a qualified write;
   a bare read, a shadowing local and another field as controls), through the binary; it also
@@ -27875,9 +27862,9 @@ the caller's transaction: `Insert` (`OnBefore/OnAfterInsertEvent`), `Modify`/`Mo
 (`…ModifyEvent`), `Delete`/`DeleteAll` (`…DeleteEvent`), `Rename` (`…RenameEvent`) and
 `Validate(F)` (`…ValidateEvent` of `F`), whatever the RunTrigger argument says and on
 temporary records too. The engine never followed them: a record operation reached only the
-table's own triggers, and none at all for `RunTrigger = false`. So on the CDO baseline
-`alsem prove OnAfterCopyPurchaseDocument writes-table:"Purch. Inv. Entity Aggregate"`
-answered `no` with complete coverage, though its `Modify(false)` raises Purchase Header
+table's own triggers, and none at all for `RunTrigger = false`. So
+`alsem prove … writes-table:"Purch. Inv. Entity Aggregate"`
+answered `no` with complete coverage for a routine that modifies a Purchase Header, though that raises
 `OnAfterModifyEvent` and the Base Application subscriber `PurchInvAggregator` locks and
 writes that table (output validation 2026-11-06, call c11). It was the known gap F1 of the
 call-graph export spec, flagged `unraisedPublisher`, not a choice for cost; `prove`'s
@@ -27909,49 +27896,45 @@ call-graph export spec, flagged `unraisedPublisher`, not a choice for cost; `pro
   F8), table-extension `OnBefore/OnAfter<Op>` triggers (F5), d2/d7 rules for table events, and
   dependency subscribers in a single-app model (no edge, as for dependency triggers).
 
-**Measured on CDO** (`bc3ccb18`, release-fast, before = master `6e577c24`):
+**Measured on CDO** (release-fast, before = master `6e577c24`):
 
-- `aldump --program-call-graph-stats`: 98 new `TableEvent` edges, all `resolvedSource`
-  (primary 20,916 → 21,014; whole program 46,328 → 46,426); `unknown` 0 → 0.
-  `--dependency-bodies-stats`: 431,379 → 437,511 (+6,132, Base Application +5,859);
-  `unknown` 0 → 0.
-- c11 (`query effects OnAfterCopyPurchaseDocument --all`) now lists writes beyond the
-  dependency entry point on 3 tables (Purch. Cr. Memo Entity Buffer, Purch. Inv. Entity
-  Aggregate, Purchase Order Entity Buffer) through the three `OnAfterModifyPurchaseHeader`
+- `aldump --program-call-graph-stats`: new `TableEvent` edges, all `resolvedSource`, and
+  no unknown call. `--dependency-bodies-stats`: more edges, nearly all in Base Application,
+  and no unknown call.
+- c11 (`query effects … --all`) now lists writes beyond the
+  dependency entry point (such as `Purch. Inv. Entity Aggregate`) through the `OnAfterModifyPurchaseHeader`
   subscribers. `prove … writes-table:"Purch. Inv.
   Entity Aggregate"`: `yes` (Insert at `PurchInvAggregator.Codeunit.al:519`, Modify at `:517`).
-  One `prove --closed-world … writes-table`
+  A `prove --closed-world … writes-table`
   question is `yes` through a subscriber; its coverage is now
-  incomplete (the cone reaches Customer's other subscribers and their open calls).
-- `alsem analyze --scope primary`: slightly more findings. d44 grows, nearly all on
-  `OnCompanyOpenCompleted` subscribers that restart a job queue entry, whose
-  event subscribers may write the same tables as another such subscriber (path checked,
-  true may-path); one new d44 finding re-enters its own
+  incomplete (the cone reaches the table's other subscribers and their open calls).
+- `alsem analyze --scope primary`: slightly more findings. d44 grows: path checked,
+  true may-paths, except a finding that re-enters its own
   subscriber and is false for d44's intent. d9: the same findings with more
   tables.
-- `alsem analyze --scope all`: x1.037 (few gone). All new findings but the
+- `alsem analyze --scope all`: slightly more findings (few gone). All new findings but the
   primary ones above are in dependency code the cross-app model now demands (the subscribers
   of table events the workspace raises and their cones): most in d14, then d44, d43, d35,
   d3 and d1, smaller others. The d44 findings gone are displaced by the
   per-event cap of 32 (`onafterlogin`, `apisetup` and `oncompanyinitialize`
   now reach it).
-- One `explain` and one `prove` (OnAfterCopyPurchaseDocument), three alternating rounds on a
-  host at load 30-340 on 22 cores: user CPU median explain 133 → 131 s, prove 141 → 142 s
-  (unchanged within the noise); peak RSS median explain 3.14 → 3.20 GB, prove 2.99 → 3.16 GB;
-  wall times too noisy to compare (explain 38-99 s before, 29-49 s after).
+- An `explain` and a `prove`, three alternating rounds on a
+  host at load 30-340 on 22 cores: user CPU median explain x0.98, prove x1.01
+  (unchanged within the noise); peak RSS median explain x1.02, prove x1.06;
+  wall times too noisy to compare.
 - **A new `Witness::Platform`**: the route to a synthetic publisher has no declaration to
-  cite; the route-applicability contract (CDO: `route_applicability_zero_violations`, 124
-  violations with `Witness::None`) accepts it with `Source`/`Abi` evidence and a `Routine`
+  cite; the route-applicability contract (CDO: `route_applicability_zero_violations`, which
+  fails with `Witness::None`) accepts it with `Source`/`Abi` evidence and a `Routine`
   target only.
 - **CDO ratchets moved, re-minted through their documented `REGEN_TEMP_GOLDENS=1` path**:
   the L4 frozen digests (`tests/l4-summary-baseline/cdo-*-digest.txt`: the cone now holds the
   subscribers' effects); the CDO rendering goldens (`tests/cli-output-goldens/cdo/`: e.g.
-  one `writes-table:Data Exch.` question goes from `unknown` to `yes` through Reminder-Issue
+  a `writes-table:Data Exch.` question goes from `unknown` to `yes` through Reminder-Issue
   → Gen. Journal Line `OnAfterInsertEvent` → Workflow's subscriber → its responses, a may-path
-  through the workflow engine; one may-commit answer gains an effect through Incoming
-  Document Attachment's subscribers); C-9's "through dependency code" test count x1.98;
-  `derived_only_matches_raw_fold_on_cdo`'s pinned recursive-member count x1.31 (the
-  raw-fold oracle agrees; recursive SCCs x1.51: subscribers that write the table they
+  through the workflow engine; a may-commit answer gains an effect through Incoming
+  Document Attachment's subscribers); C-9's "through dependency code" test count rises;
+  `derived_only_matches_raw_fold_on_cdo`'s pinned recursive-member count rises (the
+  raw-fold oracle agrees; so do the recursive SCCs: subscribers that write the table they
   subscribe to re-raise its events); the digest size budget (owner's ratchet T-W2-15) raised, confirmed by the
   owner on 2026-11-06.
 
@@ -28042,7 +28025,7 @@ Design: `docs/superpowers/specs/2026-11-06-dependency-callers-design.md` (revisi
   `up.relation`, `transitiveCallers` and every other field are unchanged; no detector, summary,
   solver or prove answer reads the walk.
 - The MCP `alsem_query_touches` description says so (no parameter changed).
-- CDO: the three rendering goldens of `query touches` (human) gain the block; one lists
+- CDO: the rendering goldens of `query touches` (human) gain the block; one lists
   its code callers, so its size ratchet in `output_cdo` is higher.
 
 ### Added (callers through dependency code, v1: explain)
@@ -28055,30 +28038,28 @@ Design: `docs/superpowers/specs/2026-11-06-dependency-callers-design.md` (revisi
   sited graph and is unchanged (M0's lazy rule, and an answer never depends on whether a
   resident engine happens to hold the graph).
 
-### Measured (callers through dependency code v1, CDO baseline `bc3ccb18`, release-fast)
+### Measured (callers through dependency code v1, CDO baseline, release-fast)
 
 Base `master` `5c05092b` against this branch, same machine, loaded (load average 5-97, so wall
 times are noisy).
 
 - For one workspace routine (`query touches … --direction up --callers`),
   `up.throughDependency` lists the **code
-  callers**, page actions that reach it through `Document Sending Profile::Send`
-  and its `OnBeforeSend` event; and the **configured
-  callers**, every one through a workflow response that posts the document. Catalog
+  callers** and the **configured
+  callers**, every one through a workflow response. Catalog
   1 matched (Base Application 28.1.49838.50268). Every other byte of the answer equals the base's
   (`up.transitiveCallers` = the workspace routines + the dependency publishers in the solve
-  graph: `Document Sending Profile::OnBeforeSend`, `Service-Post::OnAfterPostServiceDoc`,
-  `Sales-Post::OnAfterFinalizePosting`; its `--callers` list is as long on both sides).
+  graph; its `--callers` list is as long on both sides).
 - Unchanged: `alsem analyze --deterministic --format json` byte-identical at `--scope primary`
   and `--scope all`; `aldump --program-call-graph-stats` byte-identical; the prove answers
   (`may-commit`, `reaches-ui`, `throws-error`, `writes-table` and the
   callers' context questions) byte-identical. `alsem graph`:
   some edges gain `configuredDispatch` and nothing else changes.
-- Cost: the one-shot `query touches` up above 15.6 s wall / 101 s user / 3.19 GB peak RSS,
-  against 17.7 s / 111 s / 3.15 GB on the base (the sited graph adds about 40 MB; time within
-  noise). `explain --callers-context` 25.7 s / 3.21 GB against 27.1 s / 3.23 GB (the graph was
+- Cost: the one-shot `query touches` up above takes x0.88 wall, x0.91 user, x1.01 peak RSS
+  against the base (the sited graph is the added memory; time within
+  noise). `explain --callers-context` x0.95 wall, x0.99 peak RSS (the graph was
   already built there; the walk is not measurable). `aldump --configured-dispatch-candidates`:
-  10.3 s, 2.27 GB; 47 cases with at least 12 call-making arms, `ExecuteResponse` the only one
+  of the cases with at least 12 call-making arms, `ExecuteResponse` is the only one
   catalogued.
 
 ### Fixed (impact follow-ups: a warm large range, the `--base` answer's size, overload names)
@@ -28086,8 +28067,8 @@ times are noisy).
 Spec: `docs/superpowers/specs/2026-11-05-agent-tasks-design.md` §8.12.
 
 - **A warm repeat of a large impact range was refused by the memory budget.** The main part read
-  every root's effects at once: a root's witnesses are 5.6-7.9 MiB on CDO, so a large range
-  (`bc3ccb18~5..bc3ccb18`) peaked at 4.1 GB of trees over a 5.6 GB resident child,
+  every root's effects at once, so on CDO the trees of a large range
+  over the resident child went
   past the 8 GiB budget. The main part now STREAMS its effects read (`TreeDemand::stream`,
   `EffectsStream`, `digest_effects_chunks`) above 64 roots, in batches of 32 (`ROOT_BATCH`): one
   batch's witnesses alive at a time, each root's totals and summary kept, its entry dropped. The
@@ -28096,27 +28077,26 @@ Spec: `docs/superpowers/specs/2026-11-05-agent-tasks-design.md` §8.12.
   revision reserves the trees for one batch and holds that reservation through compute, where the
   batches are read; a one-shot run keeps the tree until compute. Each root's effects equal the
   whole read's (`streamed_effects_equal_one_read`, every r0 dir and the dependency fixtures). CDO
-  (`release-fast`, load 25-60): before, the warm repeat was refused (`the trees needs about 4123
-  MiB … resident 5549 MiB`); after, cold 238 s, warm 123 s twice (main part 100 s), the window
-  peak during the warm range 6.74-6.78 GB (+0.75 GB over the resident child), RSS after 5.99-6.04
-  GB, nothing evicted, the one-routine impact 1.1 s and a digest 0.25 s after it.
+  (`release-fast`, load 25-60): before, the warm repeat was refused (`the trees needs about …
+  MiB … resident … MiB`); after, it answers, twice, in x0.52 of the cold run's time, the window
+  peak during the warm range stays under the budget, and nothing is evicted.
 - **The retained floor counted a request's own artifacts as room.** `update_floor` read every
   evictable artifact (`evictable_bytes`); now only what a reclaim could evict now
   (`Revision::reclaimable_bytes`: not pinned by a request, held by no older snapshot). The
-  refused range above held 2.1 GB of its own tree and raw facts, read a floor of 3.5 GB, so the
-  reservation was "possible": the reclaim evicted the session's dependency rows (10,881 entries,
-  unmeasured, which the next build makes again), the RSS fell only 0.18 GB, and it was refused
+  refused range above held its own tree and raw facts, read a floor that left them out, so the
+  reservation was "possible": the reclaim evicted the session's dependency rows
+  (unmeasured, which the next build makes again), the RSS fell only a little, and it was refused
   anyway. That was the "eviction does not lower the RSS" of the warm fix: not the allocator, but a
   reclaim that could reach nothing the request did not hold. Such a reservation is now
   impossible at once and evicts nothing.
 - **A reclaim hands freed memory back** (`release_alloc::collect_freed`: a forced `mi_collect` on
   every global rayon thread and the caller's, after each artifact kind it evicts;
   `ALSEM_RECLAIM_COLLECT=0` turns it off). Measured on CDO under `--memory-budget 6.5G`: a reclaim
-  evicting 871 MB (measured) of unheld artifacts lowered the RSS 0.86 GB by itself and 0.13 GB more
-  with the collect (259 ms); without it 861 MB → 0.856 GB. `status` reports the last reclaim
+  evicting unheld artifacts lowered the RSS by x0.99 of their measured bytes by itself and by x0.15 of
+  them more with the collect; without it by x0.99. `status` reports the last reclaim
   (`lastReclaim`: entries, measured bytes, RSS before, after the evictions, after the collect).
-- **The human answer with `--base` was not bounded** (46.5 KB on CDO with `--no-tests`, over the
-  MCP tool's 40 KiB inline cap; one before/after clause alone listed 7 KB of added sites). A
+- **The human answer with `--base` was not bounded** (on CDO with `--no-tests` it passed the
+  MCP tool's 40 KiB inline cap; a before/after clause listed every added site). A
   count change lists its first two sites and counts the rest (`… +N`; every one with `--detail`),
   and the default answer is kept under 38 KiB (`HUMAN_BUDGET`): fewer than `--max-roots`
   routines are shown when their blocks would pass it, the fold saying `… +N routines (the answer
@@ -28277,8 +28257,9 @@ honesty parts). Multiple routes (E2) are not in this milestone.
   each start's `ObligationId::Background` edge; the model's edges still never follow a start. The
   digest JSON carries it as the effect's `detail.starts` (CLI layer only, like `tempState`: no
   `factId`, dedupe key or fingerprint moves).
-- **CDO** (release-fast, 2026-11-05): the workspace has no background start; `alsem analyze` findings
-  identical at `--scope primary` and `--scope all`, call-graph statistics as above.
+- **CDO** (release-fast, 2026-11-05): `alsem analyze` findings
+  identical at `--scope primary` and `--scope all`, call-graph statistics as above (this run
+  does not exercise the change).
 
 ### Fixed (an integer object id runs its object)
 
@@ -28293,11 +28274,9 @@ honesty parts). Multiple routes (E2) are not in this milestone.
   still opens the table's lookup page. The body facts' `ObjectRun` target (`ir_walk`) reads the
   same shapes, so the model names the same object. Transpiled dependency bodies write runs this
   way. (`Query` has no run method, so these four kinds are every run.)
-- **CDO** (`DO-cdo-baseline/Cloud`, release-fast, 2026-11-05): the workspace
-  has no integer run (`--program-call-graph-stats` unchanged: 46,328 edges, 16 `honestDynamic`, 0
-  unknown). Dependency bodies: `honestDynamic` 263 → 258, `resolvedSource` 191,142 → 191,147, 0
-  unknown before and after; all are in one dependency
-  codeunit (the shape `Codeunit.Run(<number>, Header)`, each now the
+- **CDO** (release-fast, 2026-11-05): `--program-call-graph-stats` unchanged, no
+  unknown call. Dependency bodies: some runs move from `honestDynamic` to `resolvedSource`, no
+  unknown call before or after (the shape `Codeunit.Run(<number>, Header)`, each now the
   `OnRun` of the codeunit with that id). `alsem analyze`: findings at
   `--scope primary` and at `--scope all` identical before and after.
 
@@ -28341,13 +28320,12 @@ Spec: `docs/superpowers/specs/2026-10-13-callgraph-export-design.md` §9 (F3) an
   the edge either. explain's `callers:` line does not count a starter (`direct_callers`); the
   reverse walks (tests and page actions that reach a routine) do pass through it.
 - The compiler-graph oracle leaves the start's edge out (altool has none, holes doc A21).
-- **CDO** (`DO-cdo-baseline/Cloud`, release-fast, 2026-11-05): the workspace
-  has no background start, so `--program-call-graph-stats` is unchanged (46,328 edges, 0 unknown,
-  coverage holds). Dependency bodies: 431,321 → 431,379 edges (+58, all `resolvedSource`), 0
-  unknown before and after. `alsem analyze`: at `--scope primary` and at
-  `--scope all`, the same fingerprints before and after. `alsem graph`: 0.66 of the callers of
-  `h:run:codeunit`, 21 `backgroundStart` edges after pruning; 0.995 of the nodes and 78,936 →
-  78,665 edges (the hub no longer keeps every codeunit on a path).
+- **CDO** (release-fast, 2026-11-05): `--program-call-graph-stats` is unchanged (no unknown
+  call, coverage holds). Dependency bodies: new edges, all `resolvedSource`, no
+  unknown call before or after. `alsem analyze`: at `--scope primary` and at
+  `--scope all`, the same fingerprints before and after. `alsem graph`: fewer callers of
+  `h:run:codeunit`, new `backgroundStart` edges after pruning; slightly fewer nodes and
+  edges (the hub no longer keeps every codeunit on a path).
 
 ### Added (agent tasks, milestone A: adding an effect)
 
@@ -28415,7 +28393,7 @@ Spec: `docs/superpowers/specs/2026-11-05-agent-tasks-design.md` §6 (revision 2;
 - **`alsem explain --callers-context`** (MCP `callersContext: true`): each card gains a "callers'
   context" section with the three answers in one line each (before `next:`), and its JSON a
   `callersContext` object. **Only when asked**: the section needs the sited graph, which M0 made
-  lazy (about a second per refresh on CDO cross-app), and the detector run's summaries, which a
+  lazy (building it costs time at every refresh), and the detector run's summaries, which a
   default explain does not run; printing it whenever a resident revision happens to hold the graph
   would make a resident answer differ from the CLI's.
 - `engine::resident::guards::site_guards_cached` with a `GuardCache`: the units' pinned texts and
@@ -28483,7 +28461,7 @@ Spec: `docs/superpowers/specs/2026-11-05-agent-tasks-design.md` §6 (revision 2;
   field-naming argument (`TestField(F)`, `SetRange(F, …)`'s first) is not one. A
   `TransferFields`' source record is kept as `ModelRecordOperation::transfer_fields_source`.
   `aldump --field-census <ws> [--single-app]` counts the field facts by role (on CDO, cross-app:
-  the implicit accesses take 5.3 MB, against 16.9 MB for the existing field accesses). The
+  the implicit accesses take x0.31 of the memory of the existing field accesses). The
   findings and scope decisions are in the agent-tasks design §7.3a.
 
 ### Added (caller relations)
@@ -28503,7 +28481,7 @@ Spec: `docs/superpowers/specs/2026-11-05-agent-tasks-design.md` §6 (revision 2;
   local callers exactly on the routines compared.
   The rest of the gap is the solve graph's documented cut at dependency code (it holds workspace
   callers' calls only): some workspace routines reach another by code calls only through
-  Base Application code (nearly all by `Sales-Post`'s `OnAfterFinalizePosting`), plus open sites and
+  Base Application code, plus open sites and
   bodiless dependency routines.
 - **`query touches` up names its relation**: JSON `up.relation: "code-calls"` and a human
   `callers:` line saying what it follows and what it does not (a page a caller opens, a path
@@ -28538,42 +28516,41 @@ its own test and discrimination proof:
 
 - **`alsem impact`'s parts never used the resident engine.** `impact --part main` and
   `--part up` were not in `SERVED_COMMANDS`, so the engine child ran each through the one-shot
-  job path over its inputs: a whole program build per part on every call, warm or not (CDO
-  before: main 34-50 s, up 13-43 s per call, no fill and no eviction counted). They are now
+  job path over its inputs: a whole program build per part on every call, warm or not (on CDO
+  no fill and no eviction was counted). They are now
   answered off the revision: the main part from its retained artifacts (digest's plan), the up
   part from its sited graph.
 - **The first question that read the sited graph threw the revision's artifacts away.**
   `pin_sited` rebuilt the session to add the graph, publishing a new revision with an empty
-  store, so the next digest or explain filled everything again (CDO: 9.1 s of fills for the
-  digest after the first impact). The graph is now added to the published revision, built from
+  store, so the next digest or explain filled everything again.
+  The graph is now added to the published revision, built from
   a program over that revision's own read (the workspace session's, reusing every parse;
   single-app, the cold builder's): no workspace read, no new revision, every filled artifact
   kept. A cancelled request leaves the revision without the graph and is answered `stopped`.
 - **A request's witness batch reserved once per root.** The first witness fill computes every
   witness of the request; the later ones are lookups, but each reserved the case's estimate
-  again (the batch's observed peak once observed): a 699-root diff was refused at 2042 MiB per
-  root over a 7.4 GB RSS. A witness fill whose batch has run reserves nothing.
-- **Large reads memoized every root's witness.** A witness is 5.6-7.9 MiB per root on CDO and
-  the tree read clones the ones it reads, so a 699-root impact held them twice and its trees'
+  again (the batch's observed peak once observed): a diff with many roots was refused.
+  A witness fill whose batch has run reserves nothing.
+- **Large reads memoized every root's witness.** A witness takes MiBs per root and
+  the tree read clones the ones it reads, so an impact of many roots held them twice and its trees'
   reservation was refused. A read over more than `WITNESS_MEMO_MAX_ROOTS` (64) roots computes
   its entries itself, as a one-shot run does, and publishes none.
 - **One large request's peak became every request's estimate.** The budget's estimate of a
   case was the largest of its last three observed peaks whatever the work's size, so after the
-  range (trees peak 4174 MiB) every one-routine ask was refused over a 5.7 GB RSS. Estimates
+  range every one-routine ask was refused. Estimates
   and observations are now kept per size class (the work's roots, one class per factor of 4:
   `budget::size_class`); a small request reads its own class, or the table.
 
 After (CDO, `release-fast`, machine load 25-110, so upper bounds): a repeated `alsem_impact`
-on one routine 0.44-0.53 s (before 47-63 s), `alsem_digest` 0.27-0.34 s after impact and tests
-(before 9.5 s once, then 0.3-0.4 s), `alsem_explain` 0.46-0.81 s, `alsem_tests` 0.07 s; the
-first impact of a session 17.4 s (its up part 2.3 s adds the sited graph; the test engine's
-cold start 14.4 s). After the large range the one-routine calls stay there (digest 1.2-1.3 s
-with a refill of what the range's reclaim evicted, impact 0.44-0.46 s). Production child 5.4-
-5.6 GB, test child 2.2 GB. **Still open, measured:** the range itself answers cold (152 s;
-before 314-319 s, warm or cold) but a warm repeat is refused by the budget: its main part's
-trees peak at 4.1 GB over a 5.6 GB resident child (9.7 GB against 8 GiB), and an eviction does
-not lower the RSS the admission reads (10,882 entries evicted, RSS 5.79 → 5.62 GB, the retained
-floor 3.5 GB). Not fixed by raising the budget; computing the per-root totals in chunks would
+on one routine takes about x0.01 of the time, the first `alsem_digest` after impact and tests
+about x0.03; the
+first impact of a session is slower (its up part adds the sited graph; the test engine
+starts cold). After the large range the one-routine calls stay fast (the digest is slower,
+with a refill of what the range's reclaim evicted).
+**Still open, measured:** the range itself answers cold (about x0.5 of the time
+before, warm or cold) but a warm repeat is refused by the budget: its main part's
+trees over the resident child pass the 8 GiB, and an eviction hardly
+lowers the RSS the admission reads. Not fixed by raising the budget; computing the per-root totals in chunks would
 bound that peak.
 
 ### Added (agent tasks, milestone B1: impact on the current revision)
@@ -28630,8 +28607,8 @@ The blast radius of a change, current effects only. Spec:
   universes, `--no-dependents` the external callers. Spec §12.1's refusals: exactly one mode;
   `--base` with `--diff` is B2's delta; `--diff-root` goes with `--diff`. Goldens:
   `tests/cli-output-goldens/impact/`.
-- The diff check ignores a byte-order mark (found on CDO: 0.57 of the files of a large range added
-  one, and read as mismatched before).
+- The diff check ignores a byte-order mark (found on CDO: a file that added
+  one read as mismatched before).
 - **MCP tool `alsem_impact`** (B-8, B-10): `routines` | `files` | `diff` (+ `diffRoot`) | `base`,
   with `testApps`, `tests` (default true), `maxRoots`, `detail`, `assumeNoDependents`, `format`
   (human by default). The front end resolves the comparison tuple (`base`: git, read only) before
@@ -28666,7 +28643,7 @@ The blast radius of a change, current effects only. Spec:
     or a site the tree does not hold) the old stop rule holds.
 - digest's transaction context names a Commit's span `span-has-known-writes` from the physical
   writes pending at it (`pending_physical_tables`), not from everything the span can reach.
-- On CDO (`bc3ccb18`, `--scope primary` and `--scope all` alike) some d9 findings move and no
+- On CDO (`--scope primary` and `--scope all` alike) some d9 findings move and no
   other detector's: a few drop (their only gap comes after their
   Commit or their call),
   most change their routine count (callers that
@@ -28785,7 +28762,7 @@ Which tests to run first for a change, as a first-class answer. Spec:
   alsem tests)`, `tests: none in the workspace; test app discovery incomplete`, or (with
   workspace tests) `tests: none of N loaded; also …`; "no test code loaded" stays only when the
   discovery finished and found none (or `testApps: []`). JSON cards: `summary.testApps
-  {discovered, discoveryComplete}`. The three CDO explain rendering goldens move by that clause.
+  {discovered, discoveryComplete}`. The CDO explain rendering goldens move by that clause.
 - **A client's cancel of `alsem_tests` reaches every part.** Its parts are sub-requests with ids
   of their own, so `notifications/cancelled` for the call's id found no flag: the running part ran
   to its end and the next parts still ran. `Pool::run_tests` now registers the call's cancel flag
@@ -28826,7 +28803,7 @@ Which tests to run first for a change, as a first-class answer. Spec:
   triggers) every routine that runs that object; not an event's publisher, a test's handler list,
   a hub or a page's triggers. A test checks every workspace routine of `test-selection-graph`:
   explain's `callers` count equals the cone's. **explain keeps reading the model's adjacency**
-  (M0's lazy-graph decision: the sited graph costs each edit 0.93-1.19 s and 45 MiB on CDO; only
+  (M0's lazy-graph decision: the sited graph costs each edit time and memory; only
   `alsem tests` builds a graph, and only in its test universes).
 - **The sited graph names local routines** in their source spelling (`SitedGraph::local_name`:
   object, routine, file) and lists the platform table-event publishers
@@ -28869,16 +28846,15 @@ Which tests to run first for a change, as a first-class answer. Spec:
   (`OnDrillDownSource` in `tableextension "Error Message Extension"`, `OnOpenRelatedRecord` in
   `pageextension "Error Messages Extension"`, `OnAfterSetIsDocumentArchiveTable` in
   `pageextension "Reten. Pol. Setup Lines Ext."`). On CDO `--program-call-graph-stats`
-  `wholeProgram` moves 3 edges from `honestEmpty` to `resolvedSource` (28256 → 28253, 11639 →
-  11642); `primaryScoped`, `--dependency-bodies-stats`, `alsem analyze` at both scopes and every
+  `wholeProgram` moves their edges from `honestEmpty` to `resolvedSource`; `primaryScoped`, `--dependency-bodies-stats`, `alsem analyze` at both scopes and every
   `--switch-dump` file (event graph and findings included) are unchanged. The IncludeSender
   preflight diagnostic and the semantic-golden event check read the same extension facts (the
   check accepts the declaring object or its base as the named publisher).
 - Not changed, and honest: a dependency's subscriptions to codeunit `"Hybrid Cloud
   Management"` and page `"Cloud Migration Management"` stay `ObjectUnresolved` ("target object
   not in indexed source"). Both objects are in Microsoft's Intelligent Cloud Base app, which is
-  in no loaded package, and all of the attributes sit under `#if BCONLINE`, a symbol the shipped
-  build of that dependency does not define. The engine reads
+  in no loaded package, and all of the attributes sit under an `#if` symbol the shipped
+  build does not define. The engine reads
   every `#if` arm (the union read of `al-syntax`'s lowerer), so it still sees them.
 
 ### Fixed
@@ -28951,8 +28927,8 @@ Which tests to run first for a change, as a first-class answer. Spec:
   commit builtin, `member_catalog::is_commit_builtin`) instead of the callee text `Commit`, so a
   disagreement between the walk and the resolver (a `Database` field of another object that only
   the resolver sees) is a census loss, never silent. Tests: `cli_database_commit` and the adapter
-  test `every_commit_spelling_is_an_operation_site_and_a_shadowed_database_is_not`. The CDO
-  baseline has no `Database.Commit` in workspace or dependency source, so no CDO answer moves.
+  test `every_commit_spelling_is_an_operation_site_and_a_shadowed_database_is_not`. No CDO
+  answer moves (that run does not exercise the change).
 
 ### Fixed (commit sites dropped up the call chain)
 
@@ -29026,8 +29002,8 @@ milestones C, A and B1. Spec: `docs/superpowers/specs/2026-11-05-agent-tasks-des
   own walk option.
 - **The sited graph's node table** now holds each source routine's StableRoutineId (interned;
   `SitedGraph::nodes_with_stable_id` is the test universe's lookup of a production routine), its
-  root kinds, flag bits and a reverse index. On CDO cross-app the graph is 57.0 MB by its own
-  estimate (`bytes()`), up from about 48 MB.
+  root kinds, flag bits and a reverse index. On CDO cross-app the graph grows to about x1.2 by its
+  own estimate (`bytes()`).
 - `aldump --reverse-cone <ws> (--routine <Object::Routine|stableId>)... [--roots-file F] [--multi]
   [--no-dependents]` measures walks. The walks equal the design's
   walks over the export, except for a hidden node whose every out-edge the export prunes. A walk
@@ -29076,15 +29052,15 @@ Spec: `docs/superpowers/specs/2026-11-05-agent-tasks-design.md` §2.
   is `queued` until a later call shows its outcome.
 - **Measured on a copy of the CDO baseline** (cross-app,
   `release-fast`, 2026-11-05; the machine was shared, load average 187-215, so these are upper
-  bounds). Idle: a cached check took 2.6-4.7 ms, and the status answer arrived 4.0-6.5 ms after the
-  call (ten runs; the spec's bar is 10 ms). A `verify` check hashed every file in 40 ms or less (answer
-  40-42 ms). While a heavy `alsem_explain` ran on the same engine: 3.2-4.2 ms cached, 36 ms verify,
-  and a `ping` sent during the check answered in 0.05-0.16 ms. After a body edit: STALE, 1 file
-  hashed, category `al-file`, class `BodyOnly|Declaration`. With one source dependency of 579
-  `.al` files: a cached check took 46 ms at most (it stats every file) and hashed none of them; the edit
+  bounds). Idle: with a cached check the status answer arrived within the spec's bar of 10 ms
+  (ten runs). A `verify` check hashed every file and took about x10 of a cached one.
+  While a heavy `alsem_explain` ran on the same engine: no slower, cached or verify,
+  and a `ping` sent during the check answered at once. After a body edit: STALE, 1 file
+  hashed, category `al-file`, class `BodyOnly|Declaration`. With a source dependency:
+  a cached check stats every file of it, hashed none and could take longer than the bar; the edit
   of one dependency file hashed exactly that file and was reported as `source-dependency` with its
-  path and class `Package`; `verify` hashed every file in 190-330 ms. Before this milestone every
-  cached check read and hashed all 579 dependency files.
+  path and class `Package`; `verify` hashed every file. Before this milestone every
+  cached check read and hashed all the dependency's files.
 - **`alsem_refresh` says what it did**: `did` is `rebuilt` (with `class`, `files`, `durationMs`,
   `generation`), `already-fresh`, or `queued` (`wait: false`). The child's `session/refresh`
   answer carries `built`, `class` and `changedFiles`.
@@ -29117,20 +29093,19 @@ test selection, adding an effect, impact) build on. Spec:
   conditions, the line is the minimum), so the export is byte-identical. The finer boundaries the
   spec names (checked against unchecked `Codeunit.Run`, background sessions and tasks, a
   trigger's temporary state) are body facts the program edges do not carry; R0 and A refine a
-  `Run` or `TriggerOf` site by its anchor. Measured on CDO cross-app:
-  48 MB resident.
+  `Run` or `TriggerOf` site by its anchor.
 - **The sited graph as a revision artifact** (`ArtifactKey::Sited`). It can only be built where the
   program exists, so it is built inside the revision's build (the workspace session lends the
   program between its build and the model's, `refresh_lending`; single-app through
   `build_single_app_model_lending`) and seeded into the store before the revision publishes; it is
   never filled afterwards and never evicted. Under `--low-mem` its source facts parse the
   dependency trees again, as the model assembly does. **Built only when a question needs it**
-  (owner decision, agent-tasks §13.3 answer 1): on CDO cross-app its build costs 0.93-1.19 s per
-  body or declaration edit (CPU time equal to wall time: one thread), 0.84 s cold, and 45 MiB
-  resident (`aldump --session-refresh --sited`, 2026-11-05), over the 300 ms bar. Under
-  `--low-mem` it costs 2.1-2.4 s wall (about 26 s of CPU) per B or S edit, because its source facts
-  parse the 10,881 dependency files again. `alsem graph` on CDO is byte-identical before and after
-  (27.4 MB). `ResidentSession::pin_sited` pins as usual; when the revision has no graph it turns
+  (owner decision, agent-tasks §13.3 answer 1): on CDO cross-app its build at a
+  body or declaration edit (CPU time equal to wall time: one thread) is
+  over the 300 ms bar (`aldump --session-refresh --sited`, 2026-11-05). Under
+  `--low-mem` it costs about x2 of that wall time per B or S edit, because its source facts
+  parse the dependency files again. `alsem graph` on CDO is byte-identical before and after.
+  `ResidentSession::pin_sited` pins as usual; when the revision has no graph it turns
   the graph on for every later revision and rebuilds once for this request
   (`Pinned::rebuilt_for: "sited"`). `alsem engine-host --graph` turns it on from the start. The
   request's cancellation stops that graph's build (polled every 4,096 sites): the revision is then
@@ -29159,7 +29134,7 @@ test selection, adding an effect, impact) build on. Spec:
   its reason. No command needs more than the default (`ViewNeeds::EXPLAIN`) today; this makes the
   next gated need safe.
 - **Admission for the sited graph.** A build that makes the sited graph reserves its estimate
-  (`Case::Fill("sited")`, 120 MiB: 46 MiB measured resident on CDO plus its build's working set,
+  (`Case::Fill("sited")`: its measured resident size plus its build's working set,
   not measured apart) on top of the build's own.
 - **The input descriptor** (`session/descriptor`, `ResidentSession::descriptor`,
   `Pool::descriptor`): a published state's generation, inputs stamp, universe and manifest, every
@@ -29232,7 +29207,7 @@ test selection, adding an effect, impact) build on. Spec:
 - **`query effects` showed routes the root's literal arguments rule out, unmarked.** One routine
   listed a table through a route that explain shows cannot run with
   its literal arguments. Rows
-  are still all kept and `via` is unchanged (ConTinAI reads them); each row the cone can judge now
+  are still all kept and `via` is unchanged (another program reads them); each row the cone can judge now
   carries `literalRoute` (`ruledOut`: an effect it originates from is literal-dead; `notInCone`:
   the cone keeps no live write of that kind on that table; `otherRoute`: the cone keeps no live
   route through the row's first hop, and names the first hop its live route takes; `coneRoute`),
@@ -29248,8 +29223,8 @@ test selection, adding an effect, impact) build on. Spec:
   `Owner::Routine(Integer, Text)`, by types (a length, `var` and AL quotes optional, or the type
   word alone) or by parameter names (`name: type` too). The tool descriptions and the server
   instructions say so.
-- **"tests: none reach it" read the same with and without test code.** CDO holds no `[Test]`
-  procedure, yet every explain said `tests: none reach it`, as if the routine were untested in a
+- **"tests: none reach it" read the same with and without test code.** On a workspace with no `[Test]`
+  procedure every explain said `tests: none reach it`, as if the routine were untested in a
   tested app. Explain now says `tests: no test code loaded (0 [Test] procedures in the workspace
   app); that is not a reason to skip tests` or `tests: N [Test] procedures loaded; none reaches it
   (not a reason to skip tests)`; the summary says `tests: none (no test code loaded)` or `tests:
@@ -29268,8 +29243,8 @@ test selection, adding an effect, impact) build on. Spec:
   now grouped by kind (in the order the kinds first appear), each kind with its count split by
   where the call site is (this workspace, dependency code, not placed) and its first 3 items,
   workspace ones first, since those are the ones the user can act on; the rest are counted on one
-  line. `--detail` (MCP `detail: true`, new on `prove`) lists every blocker. The case is now 22
-  lines and 2,076 bytes. The JSON `blockedBy` is unchanged and always complete. The coverage,
+  line. `--detail` (MCP `detail: true`, new on `prove`) lists every blocker. The case is now
+  short and inline. The JSON `blockedBy` is unchanged and always complete. The coverage,
   assumptions and limits lines stay always visible.
 - **A write in workspace code printed no path and no reason.** One routine's
   insert printed its anchor and nothing else. Root cause:
@@ -29312,7 +29287,7 @@ test selection, adding an effect, impact) build on. Spec:
   reports is on its line of explain's card (M2); every prove evidence row names its place or says
   `unavailable` (T-W2-17); every crossing prints its target's qualified display (T-W2-18);
   explain's groups list what they count and event groups carry only their count (T-W2-7); the
-  fields the ConTinAI pipeline reads (T-W2-21); page actions folded to at most 3 lines, the
+  fields another program reads (T-W2-21); page actions folded to at most 3 lines, the
   grouped counts adding up to the listed actions (T-W2-14); every folded `… +N <unit>` line
   states its full count (T-W2-3, CDO); two budgets per `tools/call` result, the client's
   `structuredContent` and the whole wire (T-W2-23), with a hand-stated workspace whose card
@@ -29320,7 +29295,7 @@ test selection, adding an effect, impact) build on. Spec:
   routines' default explain cards stay inline with at least 1 KiB of the cap to spare.
 - **CDO rendering goldens** (`tests/cli-output-goldens/cdo/`, `output_cdo::cdo_rendering_goldens`):
   the explain card, query effects, query touches, prove may-commit and writes-table (human) and the
-  digest summary of three routines, byte-compared under
+  digest summary of a few routines, byte-compared under
   `scripts/cdo-gate`, with `STAMP.json` holding the workspace's git sha, dirty flag and dependency
   closure (drift fails under `ENFORCE_CDO_WS=1`). Regenerate with `REGEN_TEMP_GOLDENS=1` and
   `CDO_WS` set for that one command.
@@ -29352,8 +29327,7 @@ test selection, adding an effect, impact) build on. Spec:
   `no`, `unknown`, "no matching effect observed", `coverage`, `assumptions`, `limits`, temporary
   records and caller-dependent writes mean. Each command tool's description says what its default
   prints, how to ask for more (every input it takes, in backticks), the line base, typical sizes
-  (measured on CDO: explain human 30-40 KB, query effects human 20-25 KB, digest JSON up to
-  ~1 MB), its dependency depth and one next step; digest names `files`/`diff` as the change modes.
+  (measured on CDO), its dependency depth and one next step; digest names `files`/`diff` as the change modes.
   `alsem_refresh` says when to use it. A test pins that every input a description names is in the
   tool's schema and every schema input is named
   (`output_invariants_w3::descriptions_name_exactly_the_inputs_the_schemas_take`).
@@ -29396,7 +29370,7 @@ test selection, adding an effect, impact) build on. Spec:
   reserved `summary.byTable[].beyond` and touches' `down.beyond` are filled (`{entryPoint, sites,
   ops}`), `summary.beyondEntryPoints` and `summary.beyondWrites` are new, `summary.scope` reads
   `operations-one-routine-deep; writes-beyond-entry-points-full-cone`, and the MCP summary counts
-  the writes beyond. Every per-operation row, `via` and L4 count is unchanged (ConTinAI reads
+  the writes beyond. Every per-operation row, `via` and L4 count is unchanged (another program reads
   them). Tables beyond the entry points show
   (were invisible to query). Cost: cold CLI `query effects` x1.6 of the time at the same peak
   RSS; on the resident engine the first query builds what the first explain did, and a
@@ -29521,9 +29495,9 @@ test selection, adding an effect, impact) build on. Spec:
   `factId` within one entry (a collision merged two rows' data there), and `alsem diff` keys its
   capabilities `op|resourceKind|resourceId`.
 - Two large routines now have fewer rows, all distinct, none without a path. Pinned by `cdo_i369_no_path_rows_and_fact_ids`.
-- **One prove verdict moves:** one `writes-table:Data Exch.` question goes from `yes` to
+- **A prove verdict moves:** a `writes-table:Data Exch.` question goes from `yes` to
   `unknown`. The `yes` rested only on a no-path row. Its write is now in groups
-  on two crossings, both `literal-dead`: a guard on the RecordRef's table rules them out for
+  on more than one crossing, all `literal-dead`: a guard on the RecordRef's table rules them out for
   this root, checked by hand in the source. The other prove questions checked
   keep their verdict.
 
@@ -29673,8 +29647,8 @@ Design: `docs/superpowers/specs/2026-11-04-mcp-output-wave2-design.md` (revision
 
 - **The `up` answer no longer builds every caller's witnesses.** Before, `query touches --from R`
   read every witness of every transitive caller that touches the table and printed one line per
-  witness. One routine and table gave tens of MB of text and
-  a JSON document of hundreds of MB. Now, when R touches the
+  witness. One routine and table gave a huge text and
+  a far larger JSON document. Now, when R touches the
   table itself (the trivial case: every caller then touches it through R), each caller is only
   probed — "has a summary row?" first, then "touches the table?" — and `up` is one line:
   `N transitive callers: N touch it, 0 do not, 0 unknown — through this routine; not a
@@ -29696,7 +29670,7 @@ Design: `docs/superpowers/specs/2026-11-04-mcp-output-wave2-design.md` (revision
   folded in the default human form (8, or all when there are at most 10; the workspace-global
   list 12, or all up to 15).
 - Measured (release-fast, one batch per binary, model built once): the same question is
-  now a dozen human lines and a far smaller JSON document, at x0.02 of the time and with no
+  now a short human answer and a far smaller JSON document, at x0.02 of the time and with no
   measurable memory on top of the model.
 - **Query JSON 3.0.0** (`query touches` and `query effects`; the spec gives W2-2's `query
   effects` changes the same major). `query touches`: `up` drops `witnesses` by default (only
@@ -29747,13 +29721,13 @@ Design: `docs/superpowers/specs/2026-11-04-mcp-output-wave2-design.md` (revision
   kept, and the group prints `resourcesOriginalCount`. A resource not established is never
   dropped. Before, the literal pass judged a resource at the root only: a write live through one
   crossing (or any other route) kept it in every group that listed it.
-- **One verdict moves**, checked by hand: one `prove …
+- **A verdict moves**, checked by hand: a `prove …
   writes-table:"Email Connector Logo"` goes from `yes` to `unknown`. Its only evidence was the
   `DB_INSERT` group beyond `Codeunit Email Account::IsAnyAccountRegistered`; System Application's
   `IsAnyAccountRegistered` calls `GetAllAccounts(false, …)`, which inserts the logo only `if
   LoadLogos then`, so the write cannot run there. With no evidence left, prove's open-world
   obligations (interface calls in that code) block an absence proof, so the answer is `unknown`,
-  not `no`. The other answers and both digests are byte-identical to step 1. No fixture
+  not `no`. The other answers and the digests are byte-identical to step 1. No fixture
   golden moved.
 
 ### Added (MCP output wave 2, W2-0c step 1: a group resource's status beyond its own crossing)
@@ -29773,7 +29747,7 @@ Design: `docs/superpowers/specs/2026-11-04-mcp-output-wave2-design.md` (revision
 - **The group path reads the same candidates** (W2-0b used the representatives only).
   One group beyond `Codeunit Sales-Calc. Discount::OnRun` had
   `groupPathUnavailable: "no-witness"`; it now has a path that passes the crossing and comes
-  back through a workspace subscriber of `Sales-Post` (checked in the
+  back through workspace code (checked in the
   source). Verdicts and evidence rows are unchanged.
 - **Raw versus refined (design §3.1).** A prove group whose refined membership is shorter than its
   raw one (today: G33's literal-dead resources) now describes the list it prints:
@@ -29812,13 +29786,13 @@ Design: `docs/superpowers/specs/2026-11-04-mcp-output-wave2-design.md` (revision
   membership: through the crossing it is an ordinary witness, otherwise it is labelled
   `throughEntryPoint: false`. Cancellation is checked every 4,096 states (production reads pass
   "never": a shared fill is not cancelled by a request).
-- Event crossings: the CDO baseline has none (only call-site and operation crossings;
-  `cdo_crossing_census`); they are handled by the same code, fixtured only by hand.
+- Event crossings are handled by the same code, but fixtured only by hand
+  (`cdo_crossing_census` counts the kinds).
 - Cost on CDO (`release-fast`; the machine was under heavy outside load, load average 100–400, so
   wall times are not comparable and the in-process spans are quoted): prove's group-path work
   (`prove.reach_effects`) takes x0.21 and x0.05 of the time on two `writes-table` questions and
   the same on a `may-commit` question (the old search scanned the root tree per resource; the new one looks a
-  resource's owner up in an index per tree). Peak RSS 3.10–3.13 GB before and after. Over every
+  resource's owner up in an index per tree). Peak RSS is unchanged. Over every
   group resource of two large routines the cache evicted nothing.
 
 ### Fixed (the context-server store refilled a key that was already published)
@@ -29841,7 +29815,7 @@ Design: `docs/superpowers/specs/2026-11-04-mcp-output-wave2-design.md` (revision
   the fix 0 of 200. Stress: 200 runs of the `engine::resident` tests with every core busy
   (22 busy loops, machine load average ~150): 200 passed, none hung.
 - **Checked, not changed: the `TreeBase` fill builds a fresh `big_stack_pool()` each time.**
-  Building the 22-worker pool costs ~0.9 ms against a ~1.5 s `tree.base` on CDO (~0.06%),
+  Building the 22-worker pool costs under 0.1% of a `tree.base` on CDO,
   and a dropped pool's threads end within 50 ms, so an idle engine holds none. A
   process-wide pool would keep 22 big-stack threads for the process's life for a saving
   below the noise. The reason is now written on `big_stack_pool`.
@@ -29931,10 +29905,9 @@ Design: `docs/superpowers/specs/2026-11-04-mcp-output-wave2-design.md` (revision
   shorter; one parameterized writer called with a temporary and a persistent record; two overloads
   with one display; collided rows for the operation index. Each has a recorded discrimination
   proof (spec §11).
-- Cost on the CDO baseline (`release-fast`, two runs each, before → after): digest IR 20.3–20.8 s
-  / 3.10–3.11 GB → 20.9–21.0 s / 3.12–3.13 GB; digest RR 20.2–20.7 s / 3.14–3.17 GB → 20.6–20.8 s /
-  3.12–3.15 GB; prove IR `writes-table` 21.5–22.0 s → 21.4–21.6 s; query effects IR 11.1–11.4 s →
-  11.3 s. Within run-to-run noise; outputs byte-identical (timestamps aside).
+- Cost on the CDO baseline (`release-fast`, two runs each, after against before): digest x1.02 of
+  the time at x1.01 of the memory on one routine, x1.01 at x0.99 on another;
+  prove `writes-table` x0.99; query effects x1.00. Within run-to-run noise; outputs byte-identical (timestamps aside).
 
 ### Fixed (a context-server store deadlock, and the flaky test that hid it)
 
@@ -29976,7 +29949,7 @@ Design: `docs/superpowers/specs/2026-11-04-mcp-output-wave2-design.md` (revision
 ### Added (MCP output plan 1e: a summary on every spilled answer)
 
 - **An explain, query or prove answer that goes to a file carries a summary** (plan item 1e;
-  review E2). Only digest had one; an 80 KB explain card arrived as `{path, bytes, sha256}`. The
+  review E2). Only digest had one; a large explain card arrived as `{path, bytes, sha256}`. The
   renderer builds it from its own data (`ExplainRunResult`, `QueryRunResult`, `ProveRunResult`
   gain `summary`): explain, each card's header line and the length of its lists (own rules,
   writes, events, UI, callers, tests, gaps) and its commit verdict; query effects, the effects
@@ -30001,8 +29974,8 @@ Design: `docs/superpowers/specs/2026-11-04-mcp-output-wave2-design.md` (revision
 
 - **An MCP answer carries its stdout once in what the client reads** (plan item 1c; review P3,
   E1, E6). Measured through Claude Code first, as the plan asked: with `structuredContent`
-  present the client reads and size-checks that field alone (a result with 46,167 characters of
-  text blocks and 83,840 of `structuredContent` was reported as 82,195 characters and filed). So
+  present the client reads and size-checks that field alone (a result with short enough
+  text blocks was filed for the size of its `structuredContent`). So
   `structuredContent` now holds the answer exactly once: the parsed `output` without
   `stdoutText` for an inline JSON stdout, else `stdoutText`; before, a JSON answer was there
   twice (and three times counting the text block). The first text block drops the
@@ -30016,7 +29989,7 @@ Design: `docs/superpowers/specs/2026-11-04-mcp-output-wave2-design.md` (revision
 
 - **`alsem_digest`'s summary no longer embeds every unresolved call site, says what decides
   whether to open the file, and is bounded** (plan item 1b; review D1, D2, E3). The server built
-  it by parsing the stdout and copied each root's whole `unresolved` array into it: hundreds of KB
+  it by parsing the stdout and copied each root's whole `unresolved` array into it: far too much
   for one large routine, which Claude Code moved out of the conversation, and it was
   added after the frame bound. Now the renderer builds it from its own data
   (`digest_cli::digest_summary`, carried as `WriteAction::Summary` → the wire's
@@ -30045,16 +30018,16 @@ Design: `docs/superpowers/specs/2026-11-04-mcp-output-wave2-design.md` (revision
   command answer carries `lineBase: 1`. The aldump R4-F projections keep the model's rows,
   except the snapshot projection, which is the snapshot's own serializer.
   **Readers to update with this change:** bc-dev-mcp's risk join (`src/core/risk.ts:99-110`,
-  `:158-169`) adds 1 to a digest routine anchor and must drop the `+ 1`; the ConTinAI citation
-  consumer and the editor extension (file:line links relayed by the LSP) read the new base.
+  `:158-169`) adds 1 to a digest routine anchor and must drop the `+ 1`; another program that reads
+  the citations and the editor extension (file:line links relayed by the LSP) read the new base.
 
 ### Added (MCP output plan 1a: output invariants)
 
 - **`tests/cli/output_invariants.rs`** (always on, the wave-0 fixture) and
   **`tests/cli/output_cdo.rs`** (the first CDO-gated `cli` member, now run by `scripts/cdo-gate`
-  on three routines off one `alsem mcp` server): every
+  on a few routines off one `alsem mcp` server): every
   `file:line` a human output prints opens to the line it describes (the anchor source-check;
-  `dep:` anchors through `aldump --dump-dependency-source`; a sample of 50 on CDO), and every
+  `dep:` anchors through `aldump --dump-dependency-source`; a sample on CDO), and every
   JSON document and MCP envelope states `lineBase: 1`.
 
 ### Added (MCP output plan, wave 0: the cross-app output fixture)
@@ -30097,14 +30070,14 @@ Design: `docs/superpowers/specs/2026-11-04-mcp-output-wave2-design.md` (revision
   build): adding a procedure, a
   signature change and adding a file re-resolve no file (no answer changed); a new
   implementer of a dependency interface re-resolves only the files whose recorded answer changed. The
-  query check costs ~30 ms and the digests ~40 ms per S. Timed on CDO (release-fast, quiet
-  machine, two rounds each, master `7b97a134` beside it): the resident S refresh
-  (`census-probe incr`, uncounted, a procedure added) 7.2-8.0 s → 3.09-3.16 s; the model refresh
-  (`aldump --session-refresh`) for a procedure added 6.65-7.21 s → 2.43-2.70 s, a signature change
-  2.47-2.67 s, a file added 6.97-7.31 s → 3.50-3.81 s (every dependency file renumbered, so the
-  kept edges are copied to re-stamp them), the new implementer 3.67-3.85 s. The recording's cost
-  on a cold build: program 7.27-7.56 s → 7.80-8.20 s, resident cold refresh 11.5-12.0 s →
-  12.1-12.6 s, P unchanged within noise (12.9 s); peak RSS of the cold step 3.48 → 3.71 GB.
+  query check and the digests are a small part of an S. Timed on CDO (release-fast, quiet
+  machine, two rounds each, against master `7b97a134` beside it): the resident S refresh
+  (`census-probe incr`, uncounted, a procedure added) x0.41; the model refresh
+  (`aldump --session-refresh`) for a procedure added x0.37 (a signature change costs
+  about the same), a file added x0.51 (every dependency file renumbered, so the
+  kept edges are copied to re-stamp them; a new implementer costs about as much). The recording's cost
+  on a cold build: program x1.08, resident cold refresh x1.05,
+  P unchanged within noise; peak RSS of the cold step x1.07.
   New session tests (both memory modes):
   a first workspace implementer of a dependency interface (a negative lookup), an implementer's
   method arity and access changed under an unchanged `implements` list (a read through a returned
@@ -30131,8 +30104,8 @@ Design: `docs/superpowers/specs/2026-11-04-mcp-output-wave2-design.md` (revision
   recording scope but outside a recorder method; `reads::tests` resolves every file of every
   r0-corpus workspace and two dependency fixtures through recorders and asserts zero such
   reads and an unchanged resolution, and a CDO-gated test does the same over every CDO
-  dependency file. Passing the plain graph instead of the recorder fails it (13,313 bypassing
-  reads in 292 files), and so does one recorder method reading without its guard (8,364).
+  dependency file. Passing the plain graph instead of the recorder fails it,
+  and so does one recorder method reading without its guard.
 
 ### Changed (context server: raw facts emitted on demand for every view)
 
@@ -30140,22 +30113,22 @@ Design: `docs/superpowers/specs/2026-11-04-mcp-output-wave2-design.md` (revision
   `docs/superpowers/plans/2026-11-03-context-server-remaining.md`, item L6; an owner-approved
   amendment to the context-server design's §6.10 eager emission; `src/engine/l4/capability_cone.rs`,
   `src/engine/l4/pd_solve.rs`, `src/engine/resident/revision.rs`). Measured first: the eager
-  emission was 6.7-7.5 s of the 11.3-13.1 s cold fold. The fold's cone store now keeps what a
+  emission was more than half of the cold fold. The fold's cone store now keeps what a
   subject's emission reads (the typed-edge graph, its SCCs and successors, the non-root fact cones
   by SCC index, the guard frames, the members it re-folded), and every view's `Raw(scope)`
   artifact, primary or dependency, is emitted from it (`ConeStore::emit_raw`; the producer
   entries are read back from the arena by `finalize`'s rule). A subject another view already
   emitted is adopted, and so is one the previous revision emitted when the fold did not re-fold
   its rows (stage 5b's rule). The one-shot CLI path is unchanged; no golden moves. Measured on
-  CDO (release-fast probe, mimalloc, uncounted, master beside it): cold fold 11.3-13.1 s →
-  5.0-5.3 s, P fold 12.2-12.5 s → 5.2-5.5 s, cold refresh to first explain 29.2 s → 22.4-23.3 s,
-  B and S folds unchanged (1.45-1.51 s); the first answer on a never-emitted primary root pays
-  13.6 ms of emission (2.7 ms when adopted after B). Memory: the fold's raw map (77.7 MiB) is gone,
-  the cone store grew 52.7 MiB; RSS 5.89 → 5.84-5.86 GB cold, peak unchanged. T-order fill counts
+  CDO (release-fast probe, mimalloc, uncounted, master beside it): cold fold x0.42,
+  P fold x0.43, cold refresh to first explain x0.78,
+  B and S folds unchanged; the first answer on a never-emitted primary root pays
+  its own emission (x0.2 of that when adopted after B). Memory: the fold's raw map is gone,
+  the cone store grew by less; RSS x0.99 cold, peak unchanged. T-order fill counts
   amended (one `raw` fill per view, primary roots included); the raw fill's budget estimate is
-  60 MiB (was 600, sized for the former raw-only composition). Tests: the retained emission equals
+  a tenth of the old one (sized for the former raw-only composition). Tests: the retained emission equals
   a composition for every routine of every r0 app and three fixtures, and on CDO (every primary
-  routine, 200 dependency routines); on-demand, eviction, adoption and cross-revision
+  routine, a sample of dependency routines); on-demand, eviction, adoption and cross-revision
   re-emission tests, each with a discrimination proof; a `--verify` run after cold, B, S and P
   gave every answer equal to cold.
 
@@ -30172,17 +30145,17 @@ Design: `docs/superpowers/specs/2026-11-04-mcp-output-wave2-design.md` (revision
   serial walk's. `finalize` also runs its sorts, link pass and first hops on rayon and files
   `by_routine` and the resolved entries per routine rank instead of hashing a routine string per
   state. Measured on CDO (cross-app, release-fast probe, mimalloc, uncounted, three rounds each,
-  same machine and day): `pd.solve` cold 3.31-3.42 s → 0.76-0.83 s, after P 3.51-3.78 s →
-  0.77-0.83 s, after B 1.07-1.15 s → 0.70-0.78 s, after S 1.07-1.11 s → 0.72-0.74 s (the walk
-  alone 2.5-2.6 s → 0.23-0.25 s; the concatenation 0.13-0.14 s; `pd.finalize` 0.77-0.82 s →
-  0.37-0.41 s). The fold: cold 13.7-14.0 s → 11.1-11.7 s, after P 15.0-15.6 s → 12.6-12.7 s,
-  after B 1.81-1.92 s → 1.46-1.56 s, after S 1.84-1.93 s → 1.51-1.53 s. Peak RSS unchanged
-  (counted run: cold high-water 5.92 → 6.00 GB, whole run 6.24 → 6.30 GB). Proof: under
+  same machine and day): `pd.solve` cold x0.24, after P x0.22,
+  after B x0.67, after S x0.67 (the walk
+  alone x0.09; `pd.finalize` x0.49).
+  The fold: cold x0.82, after P x0.83,
+  after B x0.81, after S x0.81. Peak RSS unchanged
+  (counted run: x1.01, cold and over the whole run). Proof: under
   `cfg(test)` a `test_serial` guard makes every solve also run the pre-L2 walk and finalize and
   assert `==` (the arena types now derive `PartialEq`), on every r0 app and the eight dependency
   fixtures (each also with its producers permuted), the seeded and hand-stated solves, and the
   cross-app CDO model (`parallel_solve_equals_the_serial_walk_on_cdo`); the CDO arena dump
-  (`aldump --snapshot-memory --pd-dump`, 2,851,161 lines) is byte-identical to master's; a
+  (`aldump --snapshot-memory --pd-dump`) is byte-identical to master's; a
   `--verify` run after cold, B, S and P gave every answer equal to its cold run. Discrimination:
   mis-offsetting a producer's local indices fails the fixture test; dropping the edge dedup
   fires `finalize`'s new debug assertion (without it the arena stays equal, since `finalize`
@@ -30209,10 +30182,10 @@ Design: `docs/superpowers/specs/2026-11-04-mcp-output-wave2-design.md` (revision
   view), every covered routine's direct facts interned and sorted per subject, and the pd
   arena's edge and producer maps; a view adds only its subjects' raw rows and walks only their
   state closure (`src/engine/l5/snapshot_view.rs`). Measured on CDO (release-fast probe,
-  mimalloc, uncounted): per-view tree (`snapshot.derive`) 1.32-1.48 s → 0.18-0.24 s; the tree
-  base 1.15-1.29 s → 1.28-1.46 s; the first heavy answer on a root (explain) 5.0-5.8 s →
-  4.1-4.6 s; explain over three roots 4.5-4.7 s → 3.4-3.7 s. Proof: the whole per-view derivation
-  was kept as a test-only oracle until 1,508 fixture views and six cross-app CDO views were equal
+  mimalloc, uncounted): per-view tree (`snapshot.derive`) x0.15; the tree
+  base x1.12; the first heavy answer on a root (explain) x0.81;
+  explain over three roots x0.77. Proof: the whole per-view derivation
+  was kept as a test-only oracle until 1,508 fixture views and some cross-app CDO views were equal
   section by section, then deleted; a `--verify` run after cold, B, S and P gave every answer
   equal to its cold run. Tests: `a_site_only_a_subjects_inherited_fact_names_is_in_its_view`
   (hand-stated: no real view adds an evidence id beyond the base); discrimination: dropping a
@@ -30223,13 +30196,13 @@ Design: `docs/superpowers/specs/2026-11-04-mcp-output-wave2-design.md` (revision
   edges, call-site resolutions, analysis gaps, event declarations, root classifications and
   routine order frames are `Arc`s, as identities and coverage were; writers go through
   `Arc::make_mut`. Memory on CDO (counted, four views per revision, `PROBE_TREE_BYTES=1`, a new
-  `census-probe` measure): the trees 1,607 → 992 MiB, the base 185 → 286 MiB (L4a's tables), so
-  1,792 → 1,278 MiB per revision; RSS 7.12-7.27 → 6.60-6.78 GB, peak 7.51-7.62 → 6.99-7.13 GB.
-  With one view per revision the RSS is unchanged (default peak 6.27 GB, `--low-mem` 5.89-5.90
-  GB). Test: `views_over_one_base_share_its_whole_sections`; discrimination: deep-cloning the
+  `census-probe` measure): the trees x0.62, the base x1.55 (L4a's tables), so
+  x0.71 per revision; RSS x0.93, peak x0.93.
+  With one view per revision the RSS is unchanged (default and `--low-mem`).
+  Test: `views_over_one_base_share_its_whole_sections`; discrimination: deep-cloning the
   typed edges for a shared base fails it; restored, green.
-- **L4b is not recommended**: what a view still pays is mostly the pd projection (~0.15 s over
-  ~916,000 kept states), which per-key carry does not touch.
+- **L4b is not recommended**: what a view still pays is mostly the pd projection
+  over the kept states, which per-key carry does not touch.
 
 ### Changed (context server: direct facts in parallel; the finalize split measured)
 
@@ -30239,8 +30212,8 @@ Design: `docs/superpowers/specs/2026-11-04-mcp-output-wave2-design.md` (revision
   and on cold start. Each row's extraction is a pure function of the row, its publisher events
   and its uncertainty reasons, so the rows now run on rayon with an order-preserving collect;
   the per-id merge is unchanged. Measured on CDO (release-fast probe, mimalloc, uncounted):
-  `cone.direct` 0.28-0.31 s → 0.058-0.068 s on every fold; the fold after a body edit 2.03-2.07
-  s → 1.79-1.92 s; "analysis prepared" after a body edit 3.88-3.91 s → 3.59-3.69 s. Step 2 (a
+  `cone.direct` x0.21 on every fold; the fold after a body edit
+  x0.90; "analysis prepared" after a body edit x0.93. Step 2 (a
   per-routine memo) is not built: step 1 leaves well under the plan's 0.1 s bar. A `--verify`
   run after cold, B, S and P: every answer equal to its cold run. Tests: `direct_full` and
   `coverage_in` equal (as maps and as a key-ordered digest) to a serial oracle on all 274
@@ -30248,12 +30221,12 @@ Design: `docs/superpowers/specs/2026-11-04-mcp-output-wave2-design.md` (revision
   parallel collect's order moves both digests on CDO and on the fixtures and fails both tests;
   restored, both pass.
 - **`pd.finalize` now has two spans, `pd.finalize.sort` and `pd.finalize.build`** (item L1's
-  measurement). On CDO the sort half is 0.20-0.24 s (cold, B, S and P alike) and the build
-  pass 0.45-0.61 s, so L1's per-producer merge (gate: sort ≥ 0.3 s) is not built; the build
-  pass is the larger half.
+  measurement). On CDO the sort half is below the gate (cold, B, S and P alike),
+  so L1's per-producer merge (gate: sort ≥ 0.3 s) is not built; the build
+  pass is the larger half (about x2.4 of the sort).
 - **`census-probe`: `PROBE_NO_COUNT=1` turns the counting allocator off.** Its three shared
-  atomics per allocation serialize parallel passes: the parallel `cone.direct` measured 0.55 s
-  counted against 0.06 s uncounted. Time parallel code uncounted.
+  atomics per allocation serialize parallel passes: the parallel `cone.direct` measured about x9
+  counted against uncounted. Time parallel code uncounted.
 
 ### Added (context server: explain's indexes kept per revision)
 
@@ -30267,14 +30240,14 @@ Design: `docs/superpowers/specs/2026-11-04-mcp-output-wave2-design.md` (revision
   the expansion budget and the stop flag belong to one walk per run, so an answer never depends
   on earlier requests. `explain --table/--field` reuses the index
   (`RulesIndex::build_where_over`). The one-shot CLI builds the same owned form per run, so no
-  output moves. The artifact is evicted after the det, freed at a refresh, and budgeted at 30
-  MiB. Tests: explain over a too-deep call chain then over a plain routine (and back) equals
+  output moves. The artifact is evicted after the det, freed at a refresh, and has a budget
+  estimate. Tests: explain over a too-deep call chain then over a plain routine (and back) equals
   cold; one fill for several explains; evict and refill equal cold; explain after B, S, a file
   added and removed, and P equals cold. Discrimination proofs (each seen to fail, then pass):
   a stop flag shared across requests; the artifact not retained; the served view without it; a
   stale cross-revision artifact; a kind-name drift. Measured on CDO (release-fast): an explain
-  whose root witness is warm takes 0.20-0.22 s instead of 1.16-1.17 s, explain over three roots
-  5.2-5.4 s instead of 6.3-6.4 s; the artifact holds 25.7 MiB; resident memory is unchanged.
+  whose root witness is warm takes x0.18 of the time, explain over three roots
+  x0.83; resident memory is unchanged.
   `census-probe incr --witness` now also measures the indexes. Design note: §6.11 of
   `docs/superpowers/specs/2026-11-01-context-server-design.md`.
 
@@ -30300,11 +30273,11 @@ Design: `docs/superpowers/specs/2026-11-04-mcp-output-wave2-design.md` (revision
   two heavy requests on one root while witnesses are evicted. Discrimination proofs (each seen
   to fail, then pass): the key without `include_reads`; memoizing the post-prove entry; no
   `Tree` prerequisite; no batch. Measured on CDO (release-fast, quiet machine): explain, then
-  prove and digest on the same root now take 5.8-6.1 s, 2.55-2.63 s and 0.15-0.16 s, against
-  5.9-6.1 s, 5.6-6.0 s and 3.2-3.6 s on master; with the view's tree warm, a hit against a miss
-  is explain 1.1-1.2 s against 4.3-4.5 s, prove 0.86-0.92 s against 3.8-4.2 s, digest 0.15 s
-  against 3.1-3.4 s. A witness holds 5.6-7.9 MiB; resident memory is unchanged (5.8-6.0 GB).
-  What an explain hit still pays is `explain.indexes` (0.87-1.14 s), above the 0.4 s bar for
+  prove and digest on the same root now take x0.99, x0.45 and x0.05 of the time
+  on master; with the view's tree warm, a hit against a miss
+  is explain x0.26, prove x0.22, digest x0.05.
+  Resident memory is unchanged.
+  What an explain hit still pays is `explain.indexes`, above the 0.4 s bar for
   the plan's W2. Design note: `docs/superpowers/specs/2026-11-01-context-server-design.md` §6.11.
 
 ### Added (a guard on the ordering cell, #367)
@@ -30316,20 +30289,20 @@ Design: `docs/superpowers/specs/2026-11-04-mcp-output-wave2-design.md` (revision
   snapshot of the whole model; its doc now says a served command that needs it must first
   get a fill over the revision's fold and a tree of the kept roots. Discrimination: giving
   `digest_plan` `own: ORDERING_FACTS` fails the test; reverting passes.
-- **#367 closed as not worth it, with numbers** (cross-app CDO, `alsem analyze --detector
-  d47,d49,d51`, release-fast, both scopes): the cell's private snapshot holds 246,708
-  facts (207,279 inherited), not the 17.0 M of the cross-app cone graph, because it is
-  composed over the cut graph. It costs ~2.4 s and ~30 MB of peak in a ~45–50 s, 5.1–6.0 GB
-  run. The kept roots (27 % of all) already hold 187,102 of the inherited facts (90 %),
-  and event-publish facts are 66,645 of those. The cell's real cost is the per-root witness
-  work (`digest.roots`, ~30 s, ~2.1 GB of peak), which neither a subject nor a fact-kind
+- **#367 closed as not worth it, measured** (cross-app CDO, `alsem analyze --detector
+  d47,d49,d51`, release-fast, both scopes): the cell's private snapshot holds far fewer
+  facts than the cross-app cone graph, because it is
+  composed over the cut graph. It costs about x0.05 of the run's time and next to nothing of its
+  peak. The kept roots already hold most of the inherited facts.
+  The cell's real cost is the per-root witness
+  work (`digest.roots`), which neither a subject nor a fact-kind
   restriction of the snapshot touches.
 
 ### Changed (the default cross-app memory budget is 8 GiB)
 
 - **`--memory-budget` now defaults to 8 GiB for a cross-app engine child (was 6 GiB).**
-  Stage 5b's cone and tree stores raised the default mode's resident set on CDO to about
-  6.0 GB after a body edit (peak 6.34 GB), right at the old 6 GiB, so a revision's trees
+  Stage 5b's cone and tree stores raised the default mode's resident set on CDO, so at
+  the old 6 GiB a revision's trees
   were evicted under normal use. `--low-mem` keeps its 6 GiB and single-app its 2 GiB
   (`engine::resident::budget::DEFAULT_BUDGET_CROSS_APP`). Owner decision, 2026-11-03.
 
@@ -30362,8 +30335,8 @@ Design: `docs/superpowers/specs/2026-11-04-mcp-output-wave2-design.md` (revision
   fact changed; every other producer's states, links and distances are
   copied from the previous arena and the whole is finalized in the canonical
   order (stage 1b), so the arena equals a full solve's. On CDO after a body
-  edit: 2,590 of 2,634 producers copied (2.73 M states), `pd.solve`
-  **4.0 s -> 1.4 s** (copy 0.37 s, canonical finalize 0.86 s). Tests
+  edit: nearly every producer copied, `pd.solve`
+  **x0.35** (most of it the canonical finalize). Tests
   `reused_producer_states_equal_a_full_solve` (hand-stated graphs: a caller's
   argument from physical to temporary, a new caller, a removed edge, no
   edit) and `fold_reuses_untouched_producers_and_equals_cold` (the rule-B
@@ -30387,11 +30360,11 @@ Design: `docs/superpowers/specs/2026-11-04-mcp-output-wave2-design.md` (revision
   **Δ_pd_output**: a member whose own producer-solve entries changed (states
   of re-solved or vanished producers, compared per routine) has its derived
   row and raw entry re-folded even inside a reused SCC. CDO, body edit:
-  0.03 % of the SCCs re-folded (all cut off), the other rows copied; the fold
-  is **12.0 s -> 2.2 s** and every answer equals its cold run (`census-probe
-  incr --verify`, B, B, S). The store holds 4.73 M cone entries: resident
-  RSS after a B edit 4.8 -> 5.4 GB, peak 5.6 -> 6.2 GB (default; `--low-mem`
-  4.3 / 5.1 GB). A cold or P fold pays about +0.4 s for the digests and
+  very few of the SCCs re-folded (all cut off), the other rows copied; the fold
+  is **x0.18** and every answer equals its cold run (`census-probe
+  incr --verify`, B, B, S). The store costs memory: resident
+  RSS after a B edit x1.13, peak x1.11 (default; `--low-mem` holds less in all).
+  A cold or P fold pays a little more for the digests and
   fingerprints. Tests in `resident::session::cone_tests` (hand-stated, each
   cold-equal on every step, with discrimination proofs): the renamed
   subscriber parameter behind an event guard (transfer digest), an equal
@@ -30403,7 +30376,7 @@ Design: `docs/superpowers/specs/2026-11-04-mcp-output-wave2-design.md` (revision
   `cone.finish`, `revision.fold`, `revision.seed_release`, and one
   `tree.*` span per tree section (`tree.base` for the whole sections,
   `snapshot.derive` for a view). They account for the whole fold: the
-  "untimed remainder" was the SCC walk itself (10.1 s of the 12.0 s fold
+  "untimed remainder" was the SCC walk itself (x0.84 of the fold
   after a body edit). `census-probe incr` prints the cone report and the
   census per step.
 - **The tree store: heavy answers share their revision's trees** (design
@@ -30420,9 +30393,9 @@ Design: `docs/superpowers/specs/2026-11-04-mcp-output-wave2-design.md` (revision
   frees the published revision's trees before it builds. A one-shot tree is
   unchanged (`compose_tree` = the base derived and moved into one view).
   CDO after a body edit, explain then prove then digest on one routine:
-  explain **7.8 s -> 6.1 s** (its view's tree 1.6 s instead of a whole tree
-  2.9-3.0 s), prove **9.1 s -> 5.8 s** and digest **6.5 s -> 3.5 s** (they
-  read explain's tree); the whole sections cost 1.4-1.5 s once per revision.
+  explain **x0.78** (its view's tree x0.54 of a whole tree),
+  prove **x0.64** and digest **x0.54** (they
+  read explain's tree); the whole sections are paid once per revision.
   Every answer equals its cold run (`census-probe incr --verify`, B and S).
   `census-probe incr` prepares and times the tree base apart. Tests:
   `heavy_answers_share_trees_that_equal_cold_trees_after_each_edit` (one
@@ -30444,9 +30417,9 @@ Design: `docs/superpowers/specs/2026-11-04-mcp-output-wave2-design.md` (revision
 
 - **The L4 solve's row digests are hashed in parallel.** Every resident `L4`
   fill (seeded or not) digested the `Debug` text of every routine row
-  serially; on CDO that was about 1.8 s of a 2.2-2.4 s fill. Hashed per id on
-  the rayon pool (each id reads only its own rows): the fill is **0.57-0.60 s**
-  (cold and seeded; the seeded solve itself re-solves 115 of 33,285 SCCs after
+  serially; on CDO that was most of a fill. Hashed per id on
+  the rayon pool (each id reads only its own rows): the fill is **x0.25**
+  (cold and seeded; the seeded solve itself re-solves few SCCs after
   a body edit). Same digests, so the same seeding decisions.
 
 ### Added (context server: the LSP front end)
@@ -30481,11 +30454,11 @@ Design: `docs/superpowers/specs/2026-11-04-mcp-output-wave2-design.md` (revision
   `maxChildren`; read at the first engine request. Output files go to
   `~/.al-sem/lsp-out/<instance>/`.
 - **Measured on CDO** (release-fast, one large routine, a heavily loaded shared
-  machine): the LSP's RSS 6.0 MiB idle, 8.2 MiB after the first engine
-  request, 8.5 MiB after nine (the engine's memory is the child's: 3.96 GB
-  after the first explain, 4.1–4.3 GB after the warm asks). First explain
-  37–40 s (cold child and build), warm explain 7.7–8.5 s, warm query
-  0.04–0.16 s. Tests `tests/lsp/lsp_engine.rs`: transcript equal to the CLI
+  machine): the LSP's RSS is x1.37 of its idle size after the first engine
+  request, x1.42 after nine (the engine's memory is the child's, which grows
+  a little over the warm asks). Against the first explain
+  (cold child and build) a warm explain takes x0.21, a warm query
+  under x0.01. Tests `tests/lsp/lsp_engine.rs`: transcript equal to the CLI
   byte for byte; call hierarchy answered while a 4 s engine request runs;
   `$/cancelRequest` reaches the engine; `didSave` and the watcher make an
   answer fresh after a size- and time-preserving edit; the engine starts on
@@ -30523,7 +30496,7 @@ fixes below; the rest needs a real Windows run, scripted in
   (Linux: dropping the `dup2` fails it with a `protocol` answer).
 - **Windows answers over 64 KiB failed.** With no output directory (Windows
   fails closed, design §10), a stdout over the ask's inline cap was a
-  `protocol` failure, so a CDO digest larger than 64 KiB could not be
+  `protocol` failure, so a digest larger than 64 KiB could not be
   delivered at all. The child now answers inline-only: the cap rises to
   4 MiB, and a larger stdout is answered `refusedPath` as §10 states. New
   hook `no-output-dir` takes this path on any platform, in the child and in
@@ -30557,8 +30530,8 @@ fixes below; the rest needs a real Windows run, scripted in
   `Arc<str>` texts, so only the lists are extra. Measured on CDO
   (release-fast, one large routine, one `alsem engine-host` child through
   `census-probe front-seq`, six B refreshes per run, two runs interleaved with
-  the old binary): B refresh median **2.76 s -> 2.61 s** (2.67-2.81 s before,
-  2.50-2.70 s after); S unchanged within noise (6.9-7.5 s). Test
+  the old binary): B refresh median **x0.95**;
+  S unchanged within noise. Test
   `dependency_text_is_extracted_once_per_package` (both modes, every step
   cold-equal): one extraction for the cold refresh, none for a B or an S,
   one for a changed package, none for the B after it. Discrimination:
@@ -30569,20 +30542,20 @@ fixes below; the rest needs a real Windows run, scripted in
   a counting allocator over mimalloc; and `front-seq`: a real `alsem
   engine-host` child; CDO copy, one large routine, each refresh followed by
   query, explain, prove and digest). **Not a leak:** the live heap after the
-  asks stays within 2 MiB over 20 B and 10 S refreshes in both modes (default
-  3,701-3,703 MiB, `--low-mem` 2,894-2,895 MiB, flat after ten refreshes).
-  Not glibc (C code holds 2.9 MiB), not freed pages a thread keeps (a
+  asks stays the same over 20 B and 10 S refreshes in both modes
+  (flat after ten refreshes).
+  Not glibc (C code holds next to nothing), not freed pages a thread keeps (a
   `mi_collect(true)` on every thread frees nothing), not the per-call
   big-stack pools (one persistent pool creeps the same). **It is mimalloc
   page fragmentation**, made worse by transparent huge pages: each refresh
   builds the next revision while the published one is alive and then frees
   the old one, and a freed block stays resident inside any page that still
-  holds a live block (mimalloc's bytes beyond its blocks in use: 451 MiB after
-  the cold build, 835 MiB after 3 B and 3 S refreshes; pages 39.1 K -> 42.3 K).
+  holds a live block (mimalloc's bytes beyond its blocks in use: x1.85 of the
+  cold build's after 3 B and 3 S refreshes; pages x1.08).
   It converges: before the fix, over 40 B then 20 S refreshes, the child's
-  RSS went 4.81 GB cold, 5.06 GB after the first refresh, then flattened at
-  5.22-5.25 GB (B, by about the 30th) and 5.44-5.46 GB (S, by about the
-  12th): a band of 0.40 GB over the first refresh.
+  RSS went to x1.05 of cold after the first refresh, then flattened at
+  x1.09 (B, by about the 30th) and x1.13 (S, by about the
+  12th). The band is the most it grows over the first refresh.
   *The fix* (`al_sem::release_alloc`, the `alsem` binary's allocator):
   `alsem engine-host` hands the interior of every freed block of 16-512 KiB
   back to the OS (`madvise(MADV_DONTNEED)` on the whole 4 KiB pages after its
@@ -30590,25 +30563,24 @@ fixes below; the rest needs a real Windows run, scripted in
   a `--low-mem` child also turns transparent huge pages off for itself
   (`PR_SET_THP_DISABLE`: with them on, `khugepaged` collapses part of the
   released pages back into huge pages). Every other command keeps plain
-  mimalloc. Linux only. Same 60 refreshes (RSS cold / after the first
+  mimalloc. Linux only. Same 60 refreshes, against before (RSS cold / after the first
   refresh / at most / band over the first):
-  default mode **4.58 / 4.78 / 5.07 GB, band 0.29 GB** (before 4.81 / 5.06 /
-  5.46, band 0.40), flat after about ten refreshes of each kind, 0.39 GB less
-  at the end; with huge pages off as well, 4.24 / 4.44 / 4.66 GB, band
-  0.22 GB (retained floor at the end 3.93 against 4.72 GB). `--low-mem` (20 B
-  then 10 S, huge pages off): **3.50 / 3.73 / 3.95 GB, band 0.22 GB** (before
-  3.81 / 4.03 / 4.37, band 0.34). Speed (two interleaved runs of 6 B and
-  2 S each, one child): the four asks 36.0 s before, 36.6 s with the release
-  (+1.7 %), 38.2 s with huge pages off as well (+6 %); B refresh 2.74 s
-  before, 2.67 s with the release (the dependency-text fix above included),
-  2.84 s with huge pages off as well. So the default mode, kept the fastest
+  default mode **x0.95 / x0.94 / x0.93, band x0.73**,
+  flat after about ten refreshes of each kind;
+  with huge pages off as well, x0.88 / x0.88 / x0.85, band
+  x0.55 (retained floor at the end x0.83). `--low-mem` (20 B
+  then 10 S, huge pages off): **x0.92 / x0.93 / x0.90, band x0.65**.
+  Speed (two interleaved runs of 6 B and
+  2 S each, one child): the four asks x1.02 with the release,
+  x1.06 with huge pages off as well; B refresh
+  x0.97 with the release (the dependency-text fix above included),
+  x1.04 with huge pages off as well. So the default mode, kept the fastest
   by the owner's decision, releases with huge pages on; `--low-mem` trades
-  about 4 % on the asks for about 0.4 GB. `status.memory` reports `releaseFromBytes`,
+  about 4 % on the asks for less memory. `status.memory` reports `releaseFromBytes`,
   `releasedBlocks`, `releasedBytes` and `thpDisabled`; `ALSEM_RELEASE_MIN`
   (bytes, `0` = both off) is for measurement. Threshold by measurement (6 B
-  + 2 S, huge pages on): RSS 4.86 GB at 16 KiB, 5.00 GB at 64 KiB, 5.15 GB
-  off; 8 KiB released no more than 16 KiB with twice the calls (about 50,000
-  per B refresh at 16 KiB).
+  + 2 S, huge pages on): RSS x0.94 at 16 KiB and x0.97 at 64 KiB, against
+  off; 8 KiB released no more than 16 KiB with twice the calls.
 - Tests: `release_alloc::tests::freed_large_blocks_are_released_only_when_on`
   (mincore: a freed block's interior stays resident when off, is discarded
   on `dealloc` and on a moving `realloc` when on; contents kept, zeroed
@@ -30635,8 +30607,8 @@ fixes below; the rest needs a real Windows run, scripted in
 
 ### Added (context server: `--low-mem`, no dependency syntax trees kept between revisions)
 
-- **Owner decision (2026-11-02):** the default keeps everything (fastest); about
-  4.6 GB resident on CDO is the accepted default target, replacing the design's
+- **Owner decision (2026-11-02):** the default keeps everything (fastest); what
+  that takes on CDO is accepted, above the design's target of
   3 GB. `--low-mem` is the opt-in for less memory.
 - `alsem engine-host --low-mem` and `alsem mcp --low-mem` (passed to each
   child): the cross-app workspace session builds with the new profile
@@ -30661,21 +30633,21 @@ fixes below; the rest needs a real Windows run, scripted in
 - `aldump --session-refresh --low-mem`; `census-probe resident <ws> [routine]
   --low-mem`; `RefreshReport.dependency_files_parsed` and
   `RowCacheStats.dependency_parsed` count the re-parses.
-- Measured on CDO (release-fast, one large routine, one child over the protocol):
-  RSS after query, explain, prove, digest **3.72 GB** low-mem against **4.70 GB**
-  default (retained floor 2.95-2.97 against 3.90-3.91 GB), peak 4.56 against
-  5.56 GB; live heap (census-probe) 2,903 against 3,711 MiB (the dependency
-  trees were 925 MiB, of which 117 MiB text, now kept alone). Warm asks
-  unchanged (query 0.04 s, explain 6.3-6.4 s, prove 6.1-6.4 s, digest
-  5.4-5.7 s, both modes). Refresh per change type (`aldump --session-refresh
-  --verify` on a copy, every step equal to cold): B **2.29-2.37 s** low-mem
-  against 2.52-2.86 s default (low-mem extracts no dependency text again);
-  S/F **8.0-8.5 s** against 6.8-7.2 s (+1.2-1.4 s: 10,881 dependency files
-  parsed); P 11.9-12.5 s against 12.3-13.1 s. After a B, an S and an S edit,
-  each followed by the four asks: RSS 4.39 GB low-mem against 5.36 GB default.
-- The low-mem default budget stays **6 GiB**, by measurement: at 4.5 GiB the
-  asks after the first S were refused, at 5 GiB the second S was refused as
-  impossible (the floor creeps 0.2-0.3 GB per refresh in both modes); at 6 GiB
+- Measured on CDO (release-fast, one large routine, one child over the protocol),
+  low-mem against default: RSS after query, explain, prove, digest **x0.79**
+  (retained floor x0.76), peak x0.82;
+  live heap (census-probe) x0.78 (of the dependency
+  trees only the text is kept). Warm asks
+  unchanged (query, explain, prove, digest).
+  Refresh per change type (`aldump --session-refresh
+  --verify` on a copy, every step equal to cold): B **x0.87**
+  (low-mem extracts no dependency text again);
+  S/F **x1.18** (the dependency files are
+  parsed); P x0.96. After a B, an S and an S edit,
+  each followed by the four asks: RSS x0.82.
+- The low-mem default budget stays **6 GiB**, by measurement: with smaller
+  budgets asks or refreshes after an S were refused
+  (the floor creeps up with each refresh in both modes); at 6 GiB
   nothing was refused or evicted.
 - Tests: every session cold-oracle test runs in both modes
   (`program::session::workspace::tests::{default_mode,low_mem}`);
@@ -30710,7 +30682,7 @@ fixes below; the rest needs a real Windows run, scripted in
   what a request reads (found on CDO: a request's own fold was evicted by its trees'
   reservation).
 - `alsem engine-host --memory-budget` (default **6 GiB** cross-app, 2 GiB
-  single-app: the design's 4 GiB is below what CDO retains after one build) and
+  single-app: the design's 4 GiB proved too small on CDO) and
   `--idle-timeout` (600 s: the child announces `engine/idleExit` and ends after a
   grace; the front end starts a new child on its next call, no death counted).
   `status.memory` reports the budget's counters.
@@ -30723,10 +30695,10 @@ fixes below; the rest needs a real Windows run, scripted in
   `--total-budget`. `alsem_status` shows each child's memory, idle timeout and
   retirements.
 - Measured on CDO (release-fast, cross-app, one large routine): with the default
-  budget no refusal, RSS after query+explain+prove+digest 4.59 GB, retained floor
-  3.90 GB; with `--memory-budget 5G` the explain's trees reclaimed the dependency
-  rows (10,881 files) and every answer was given, RSS 4.34 GB, peak 5.10 GB; with
-  4.5G explain is refused `budget` (the floor 3.75 GB plus the trees' 0.9 GB).
+  budget no refusal over query+explain+prove+digest;
+  with a smaller `--memory-budget` the explain's trees reclaimed the dependency
+  rows and every answer was given, at x0.95 of the RSS; with
+  a still smaller one explain is refused `budget` (the floor plus the trees).
 
 ### Changed (context-server stage 3: the resident engine keeps less)
 
@@ -30734,12 +30706,12 @@ fixes below; the rest needs a real Windows run, scripted in
   resident <ws> [routine]` mode (counting allocator, drop deltas) builds a
   workspace session and a revision as `alsem engine-host` does, asks query,
   explain, prove and digest twice, then drops every retained part in order.
-  On CDO (master `e5b515be`), live heap after the build 3,522 MiB and after
-  the four asks 4,441 MiB: the workspace session 2,635 MiB (dependency body
-  parses 1,121, dependency rows 691, dependency resolution 595, workspace rows
-  70, the rest 158), the model and cross-app base 888 MiB (routine rows 576),
-  the artifacts 918 MiB (fold 602, det 191, l4 79, run 46). The child's RSS is
-  about 0.7 GB above its live heap (28 M live allocations); `mi_collect`
+  On CDO (master `e5b515be`), the live heap after
+  the four asks (x1.26 of that after the build) is mostly the workspace session
+  (dependency body parses, dependency rows, dependency resolution); then
+  the model and cross-app base (routine rows) and
+  the artifacts (fold, det, l4, run). The child's RSS is
+  above its live heap; `mi_collect`
   after each ask frees none of it.
 - **Spare capacity is no longer retained.** Each parse's arenas
   (`al_syntax::ir::exact_size`, a move into an exact allocation: mimalloc
@@ -30747,10 +30719,10 @@ fixes below; the rest needs a real Windows run, scripted in
   and their route vectors, and the session's kept dependency rows (a clone
   is kept, not the push-built original) are exactly sized; a routine's
   `statement_tree` is behind an `Arc`, one exact copy shared by the kept rows
-  and every revision's model. CDO live heap after the build 2,792 MiB (was
-  3,522), after the four asks 3,711 MiB (was 4,441); child RSS after the
-  build 3.69 GB (was 4.26), after the four asks 4.55 GB (was 5.14), peak
-  5.37 GB (was 5.98). Answers unchanged (every golden and T-order test).
+  and every revision's model. CDO live heap after the build x0.79,
+  after the four asks x0.84; child RSS after the
+  build x0.87, after the four asks x0.89, peak
+  x0.90. Answers unchanged (every golden and T-order test).
 
 ### Fixed (`alsem mcp` help and README described the engine as not yet resident)
 
@@ -30765,22 +30737,22 @@ fixes below; the rest needs a real Windows run, scripted in
 
 - CDO baseline, release-fast, one `alsem engine-host` driven over the
   protocol, cross-app, one large routine; every stdout byte-equal to the CLI's
-  (sha256 compared). Wall per ask, child RSS after it, against a cold CLI run:
-  first ask `query effects` **16.2 s** (build 13.6 s + solve 2.5 s; RSS
-  4.28 GB) vs CLI 12.0 s; warm `query effects` **0.04 s**; `explain
-  --routine --format json` **21.8 s** (the first composition with every
-  primary routine's raw facts 14.9 s, then the tree and card 6.9 s; RSS
-  4.95 GB) vs 25.9 s; `prove may-commit` **7.4 s** (det 0.8 s, tree + prove
-  6.6 s) vs 27.2 s; `digest --routine` **5.9 s** vs 26.8 s. Resident RSS
-  after all five **5.16 GB**, peak 5.98 GB (CLI peaks 3.35–3.40 GB): above
+  (sha256 compared). Wall per ask, against a cold CLI run:
+  first ask `query effects` **x1.35** (build + solve);
+  warm `query effects` **under x0.01**; `explain
+  --routine --format json` **x0.84** (mostly the first composition with every
+  primary routine's raw facts, then the tree and card);
+  `prove may-commit` **x0.27** (det, tree + prove);
+  `digest --routine` **x0.22**. The peak
+  is x1.77 of the CLI's, and the resident RSS after all five is above
   the design's 3 GB resident target, which stage 3's T-mem owns. The
-  per-ask freshness check took 1.4 ms.
+  per-ask freshness check is negligible.
 - One body edit on a temp copy (a statement added to that routine): the
-  next ask refreshed the revision (class B, 3.0 s, 1 file parsed and
-  resolved, dependency bodies reused) and answered `query` in **5.5 s** in all
-  (the L4 solve is not seeded yet: 2.2 s); the following `digest` took
-  21.5 s (the composition is refolded whole until stage 5's cone store:
-  15.4 s) vs CLI 26.6 s. Both byte-equal to the CLI on the edited copy.
+  next ask refreshed the revision (class B, 1 file parsed and
+  resolved, dependency bodies reused) and answered `query` in **x0.46** of the CLI's time
+  for the first ask above (the L4 solve is not seeded yet); the following `digest` took
+  x0.81 of the CLI's `digest` (the composition is refolded whole until stage 5's cone store).
+  Both byte-equal to the CLI on the edited copy.
 
 ### Added (context-server stage 2: the resident engine child and the completed protocol)
 
@@ -30929,10 +30901,10 @@ fixes below; the rest needs a real Windows run, scripted in
   recorded discrimination proof.
 - Measured on the CDO baseline (release-fast, cross-app, one `tools/call`
   per tool through one `alsem mcp` vs the CLI run right after it; one
-  shared machine): every stdout, stderr and exit equal. Wall, MCP / CLI:
-  explain 27.7 / 28.0 s (81 KB human card, to a file over 64 KiB), prove
-  26.2 / 27.8 s, digest 26.5 / 22.7 s (35 KB, file), query effects
-  13.2 / 13.6 s, query touches 13.5 / 13.8 s. One engine child served all
+  shared machine): every stdout, stderr and exit equal. Wall, MCP against CLI:
+  explain x0.99 (its human card went to a file), prove
+  x0.94, digest x1.17 (a file), query effects
+  x0.97, query touches x0.98. One engine child served all
   five (5 asks, 5 workspace reads): the child is still one-shot, so every
   call is a cold build and the front end adds no measurable cost; a
   resident child will make the later calls warm with no front-end change.
@@ -30941,26 +30913,25 @@ fixes below; the rest needs a real Windows run, scripted in
 
 - On a temp copy of the CDO baseline (release-fast, `aldump --session-refresh
   --verify`, the same shared machine, run back to back): every step's model
-  equals the cold build's. `revision.refresh` before (master 6c463893) →
-  after: **B 5.7–6.0 s → 2.43–2.53 s** (program 1.6–2.1 → 0.70–0.76 s;
-  model assembly ~2.5–3.0 → ~0.65 s; attach ~0.9–1.0 s unchanged, whole by
-  design); **S/F 10.1–11.4 s → 7.0–7.35 s** (dependency re-resolution
-  4.1–4.7 s of it, unchanged); P 13.9–14.1 s → 12.2–13.6 s (the cold model
-  build 11.7–12.4 s on the same binary). What remains of a B refresh, by
-  span: `preflight.snapshot_build` 0.35–0.39 s, `preflight.resolve_full`
-  0.19 s (`resolve.event_flow` 64–88 ms), `crossapp.demand` 0.17 s,
-  `l3.dependency_rows` 0.25 s (cloning the kept rows), `l3.finish_resolved`
-  0.27–0.30 s, `l3.row_nodes` 0.08 s, `crossapp.attach_program_calls`
-  0.90–1.0 s. `model.copied_bytes` per B unchanged at 15.5 MB (it counts
+  equals the cold build's. `revision.refresh` against before (master 6c463893):
+  **B x0.42** (program x0.39;
+  model assembly x0.24; attach unchanged, whole by
+  design); **S/F x0.67** (dependency re-resolution
+  unchanged); P x0.92. What remains of a B refresh, by
+  span: `preflight.snapshot_build`, `preflight.resolve_full`
+  (with `resolve.event_flow`), `crossapp.demand`,
+  `l3.dependency_rows` (cloning the kept rows), `l3.finish_resolved`,
+  `l3.row_nodes`, and most of all `crossapp.attach_program_calls`.
+  `model.copied_bytes` per B unchanged (it counts
   the program's reused resolutions, not the row copies). Peak RSS of the
-  whole driver run (session plus verifying cold builds) 5.46 → 6.50 GB:
+  whole driver run (session plus verifying cold builds) x1.19:
   the kept raw rows.
 
 ### Fixed (graph assembly: platform publisher injection; stage-4 follow-ups)
 
 - **`inject_platform_event_publishers` scanned every routine of the graph
   once per platform-event subscriber** to decide whether the table already
-  has a real publisher of that name (0.31–0.33 s of the 0.33–0.35 s
+  has a real publisher of that name (nearly all of
   `preflight.assemble_graph` on CDO, every build and every session
   revision; `graph.platform_publishers`). It now reads the run of
   `(table, event)` in the sorted routine list (`NodeSet::run_by`; the id's
@@ -30971,18 +30942,18 @@ fixes below; the rest needs a real Windows run, scripted in
   non-publisher does not, a publisher on another table does not); break:
   key the run on the table alone → it fails ("not a publisher").
   With this the graph reassembly the design's `DeclSemantics` /
-  `DeclLocations` split was to avoid costs ~20 ms per revision
-  (`graph.extract` 8–12 ms, `graph.layer_index` 3–5 ms), so the split is
+  `DeclLocations` split was to avoid costs next to nothing per revision
+  (`graph.extract`, `graph.layer_index`), so the split is
   not built: rebuilding is exact and cheaper than keeping the parts.
 - **The session keeps each dependency file's routine ids**
   (`RowCache::dependency_ids`, a pure function of the app and the parse,
   checked by parse identity): the demanded slice and the rows' nodes are
   looked up instead of hashing every dependency routine's id again each
-  revision (10,881 files on CDO). The cold assembly is unchanged. Break:
+  revision. The cold assembly is unchanged. Break:
   the slice from the ids ignores the demand → 10 session tests fail on
   model equality.
 - **The event-flow edges stay whole** (design §6.5), now that they cost
-  64–75 ms per revision on CDO (they were 0.73–0.94 s, see the subscriber
+  x0.08 of what they did per revision on CDO (see the subscriber
   tier fix below). No finer rule: a body-only edit above a workspace
   subscriber changes the edge of an unchanged DEPENDENCY publisher (its
   route witness is the subscriber's span), so neither reusing the edges
@@ -31005,8 +30976,8 @@ fixes below; the rest needs a real Windows run, scripted in
   the source unit. The `FileIx` is kept symbolically: `project_ir` writes it
   only into each routine row's `file`, so a reused copy is re-stamped with
   the current index (a file add shifts every later file's, the dependency
-  files' included, which would otherwise reproject all 10,881 CDO dependency
-  files). The ABI block is kept with the
+  files' included, which would otherwise reproject every dependency
+  file). The ABI block is kept with the
   required-dependency list, the apps' `AppRef`s and the needs; the session
   drops all kept rows on a P change, so a block never outlives its packages.
   Row order, `RowNodes`, `finish_resolved`, the adapter, the event graph and
@@ -31035,8 +31006,8 @@ fixes below; the rest needs a real Windows run, scripted in
 ### Fixed (event-flow edges: subscriber tier lookup)
 
 - `emit_event_flow_edges` found each subscriber route's tier by scanning
-  every routine of the graph from the front, once per route (0.7–0.9 s per
-  build on CDO; `resolve.event_flow`). It now takes the head of the
+  every routine of the graph from the front, once per route (on CDO most of
+  `resolve.event_flow`). It now takes the head of the
   subscriber id's run in the sorted routine list (`NodeSet::run_by`), the
   same routine the scan found (on an aliased id, the first in merged order).
   Behaviour-preserving: every golden unchanged.
@@ -31044,8 +31015,8 @@ fixes below; the rest needs a real Windows run, scripted in
 ### Changed (the ABI-integrity check is a declared need)
 
 - **Only the readers of the ABI-integrity check compute it.** It re-reads
-  every dependency's SymbolReference after the resolve (0.85 s on the CDO
-  baseline), and every cold cross-app command paid for it in
+  every dependency's SymbolReference after the resolve,
+  and every cold cross-app command paid for it in
   `ResolvedProgram::build`, which then dropped it. Now
   `full::resolve_full_program_with` takes `abi_check::AbiIntegrity::{Check,
   Skip}` with no default. Its readers declare `Check`: `aldump
@@ -31070,13 +31041,12 @@ fixes below; the rest needs a real Windows run, scripted in
   with `Check` fails 15 session tests. Each passes again after the revert.
 - **Measured on CDO** (release-fast, `/usr/bin/time -v`, 3 alternating
   rounds, shared machine with load around 7): the `resolve.abi_integrity`
-  span (0.85 s) is gone and `preflight.resolve_full` drops from 1.87 s to
-  1.00 s (`ALSEM_TRACE`, `analyze`). Wall time, before / after (median of 3):
-  `analyze` 23.5 / 21.7 s, `prove … may-commit` 30.5 / 29.1 s,
-  `explain --routine …` 31.5 / 26.0 s. These are noisy (one
-  before round ran 5 s slow on every command); the span is the exact saving.
-  Peak RSS is unchanged within noise (3.42–3.49 GB on both sides; `explain`
-  about 20 MB lower). Every command's stdout is byte-identical before and
+  span is gone and `preflight.resolve_full` drops to x0.53
+  (`ALSEM_TRACE`, `analyze`). Wall time, after against before (median of 3):
+  `analyze` x0.92, `prove … may-commit` x0.95,
+  `explain --routine …` x0.83. These are noisy (one
+  before round ran slow on every command); the span is the exact saving.
+  Peak RSS is unchanged within noise. Every command's stdout is byte-identical before and
   after.
 
 ### Fixed (flaky `engine_ask_prints_what_the_cli_prints`: a broken pipe in the test)
@@ -31127,23 +31097,22 @@ fixes below; the rest needs a real Windows run, scripted in
   only when a witness into a moved workspace declaration must change
   (`full::witnesses_current`, then `Arc::make_mut` + re-materialization);
   `RefreshReport.dependency_edges_copied` says which. On CDO
-  `model.copied_bytes` per B revision drops from 310 MB to 15.5 MB.
+  `model.copied_bytes` per B revision drops to x0.05.
 - The session skips the ABI-integrity check, whose one consumer on its path
   (`ResolvedProgram::from_parts`) drops it, as the cold `ResolvedProgram::build`
-  does (0.8–1.0 s on CDO); every other caller computes it as before.
+  does; every other caller computes it as before.
 - New spans inside the resolve: `resolve.decl_surface`, `resolve.index`,
   `resolve.files`, `resolve.event_flow`, `resolve.abi_integrity`.
 - **Measured on a temp copy of the CDO baseline** (release-fast,
   `aldump --session-refresh --verify`, shared machine): every one of the 12
   steps' models equals the cold build's (`equalToCold: true`). `revision.refresh`
-  per class: P (first build) 14.0 s, P (`app.json`) 12.5–12.7 s against a cold
-  model build of 13.3–15.8 s; S/F 9.5–10.8 s (dependency re-resolution
-  4.1–4.6 s of it); B 5.1–5.9 s (program 1.6–1.8 s; model assembly 2.4–2.9 s,
-  attach 0.9–1.0 s, demand 0.15–0.2 s; one noisy 9.1 s no-op). Per-file
-  resolution under B is 20–40 ms; `resolve.event_flow` is 0.73–0.94 s every
-  revision (the design assumed milliseconds). `model.copied_bytes`: 15.5 MB
-  per B, 0 for S/P. Peak RSS of the whole driver run (session plus the
-  verifying cold builds) 5.55 GB.
+  per class, against a cold
+  model build: P (`app.json`) x0.87; S/F x0.70 (dependency re-resolution
+  is x0.43 of it); B x0.38 (model assembly first, then program,
+  attach and demand; one noisy no-op). Per-file
+  resolution under B is a very small part; `resolve.event_flow` is x0.15 of a B in every
+  revision (the design assumed milliseconds). `model.copied_bytes`: only
+  under B, none for S/P.
 
 ### Added (context-server stage 4: the workspace session, retained parse and resolutions)
 
@@ -31228,9 +31197,9 @@ fixes below; the rest needs a real Windows run, scripted in
   `object_id → rows` index built once (context-server design §6.8 L8).
   Behaviour-preserving: same rows, pure predicate; every golden unchanged.
   Measured on the CDO baseline (release-fast, `query touches`, three runs
-  each, interleaved): `attach.event_param_temps` 1,160–1,514 ms before (one
-  noisy 5,120 ms outlier) → 356–388 ms after; `crossapp.attach_program_calls`
-  1,984–2,583 → 1,148–1,393 ms. Output bytes identical. New test
+  each, interleaved): `attach.event_param_temps` x0.28 (without one
+  noisy outlier before); `crossapp.attach_program_calls`
+  x0.56. Output bytes identical. New test
   `complete_reads_only_the_publishers_object` pins the per-object scope
   (break: one bucket for all rows → fails); the existing
   `event_param_temp_unresolved_sibling_raise_is_not_proven` fails when the
@@ -31253,9 +31222,9 @@ fixes below; the rest needs a real Windows run, scripted in
 - **One witness selection moves on CDO, none on the fixtures.** Of a
   routine's own entries that tie for one fact (one key, `dist` and first hop),
   the cone keeps the first; it is now the most precise `t` rather than the
-  first discovered. On CDO (`bc3ccb18`) 12 of 581,584 tie groups now keep
+  first discovered. On CDO very few tie groups now keep
   `Known(false)` instead of `Unknown` of the same producer (the
-  `capabilityFacts` section moves; 224 more groups change to a state with the
+  `capabilityFacts` section moves; some more groups change to a state with the
   same rep, which moves nothing). Ranking that last tie by discovery instead
   reproduces every snapshot section byte for byte, so the rest of the change
   is a pure reordering: on every `r0-corpus` fixture and on CDO the arena's
@@ -31410,7 +31379,7 @@ fixes below; the rest needs a real Windows run, scripted in
   deadline and a child that does not skip an oversized line each fail their
   test.
 - Measured on a large workspace (release-fast, `/usr/bin/time -v`, the peak includes the
-  child): one `digest` of three routines (`--include-reads --deterministic`, a large JSON
+  child): one `digest` of a few routines (`--include-reads --deterministic`, a large JSON
   delivered as `stdoutFile`) and one `prove … may-commit` through `engine-ask` →
   `engine-host` take the same time and peak memory as the CLI
   in interleaved runs. The process boundary, framing and spill are inside run-to-run noise;
@@ -31459,7 +31428,7 @@ fixes below; the rest needs a real Windows run, scripted in
   path fails the first two; a check of before against after alone fails the
   in-place test; a second build that skips the hash check fails the third.
 - Measured on a large workspace (release-fast, `/usr/bin/time -v`,
-  interleaved runs): `prove … may-commit` and a `digest` of three routines
+  interleaved runs): `prove … may-commit` and a `digest` of a few routines
   (`--include-reads --deterministic`) take the same time and peak memory as
   master `f009afc7`. Output byte-identical (prove apart
   from its `generatedAt`).
@@ -31492,16 +31461,12 @@ fixes below; the rest needs a real Windows run, scripted in
   (prove and the dependency-body histogram, with the dependency as a source
   folder and as a source `.app`, single-app, a page extension, and the
   no-argument call staying on `OnRun`).
-- CDO (`DO-cdo-baseline/Cloud`, master `212e5f82` vs this fix): unchanged.
-  `--program-call-graph-stats` is byte-identical (wholeProgram 46328 edges:
-  resolvedSource 11639, resolvedCatalog 6151, conditionalResolved 266,
-  honestDynamic 16, honestEmpty 28256, unknown 0; primaryScoped 20916:
-  resolvedSource 9530, resolvedCatalog 6151, honestDynamic 16, honestEmpty
-  5219, unknown 0), `--dependency-bodies-stats` is byte-identical (431321
-  sites, honestEmpty 125067, unknown 0), and the `alsem graph` export of the
-  cross-app model is byte-identical (110202 lines), so no demanded dependency
-  routine changes. No CDO call site has the shape: the System Application
-  procedures above are not called with one argument in source the build reads.
+- CDO (master `212e5f82` vs this fix): unchanged.
+  `--program-call-graph-stats` is byte-identical (no unknown call),
+  `--dependency-bodies-stats` is byte-identical (no unknown call),
+  and the `alsem graph` export of the
+  cross-app model is byte-identical, so no demanded dependency
+  routine changes. That run does not exercise the fix; the tests do.
 
 ### Changed (routine ids no longer depend on the file list)
 
@@ -31563,7 +31528,7 @@ fixes below; the rest needs a real Windows run, scripted in
   (`r0`, `r1a`, `r1d`, `r2-5a` ×2, `r3a3`) swap the old prefix for the app scope
   and drop the `modelInstanceId` inputs. No gate SARIF, `r0`, `r2c`, `r2d`, `r3a1`,
   `r3a2`, `r3a4`, `l4-summary-baseline` or semantic-edges golden moved.
-- **CDO** (the pinned `bc3ccb18` baseline). The two frozen L4 digests
+- **CDO** (the pinned baseline). The two frozen L4 digests
   (`tests/l4-summary-baseline/cdo-*-digest.txt`) moved and are re-pinned: with
   the scope temporarily forced back to the old `"r0"` prefix, both tests
   reproduce the old digests byte for byte (README re-freeze log). A
@@ -31608,11 +31573,11 @@ fixes below; the rest needs a real Windows run, scripted in
   `deps.layer_consume`, `deps.extract` (on the parsed-tree path) and the counter
   `deps.extract_cpu_ns` (inside the build-time parallel parse, where no
   wall-clock span can hold the extraction alone). On CDO (cross-app explain,
-  load ≈ 20): `pd.solve` 3.7–4.2 s of a 6.3–9.0 s composition,
-  `attach.event_param_temps` 1.2–1.4 s, `l3.finish_resolved` 0.30–0.40 s,
-  `deps.layer_consume` 0.21–0.42 s, `attach.settle_dead_marks` 0.013 s,
-  `attach.settle_rules` 0.010 s (0 without rules), `resolve.close_holder_sites`
-  under 1 ms, extraction 0.36–0.43 s CPU.
+  load ≈ 20): `pd.solve` is about half of the composition;
+  `attach.event_param_temps` is the next largest of these, `l3.finish_resolved`,
+  `deps.layer_consume` and the extraction are small, and `attach.settle_dead_marks`,
+  `attach.settle_rules` and `resolve.close_holder_sites`
+  cost next to nothing.
 - **Tests** (`engine::session::phase_tests`): mixed-order sequences over one
   prepared state (query→digest, digest→query, explain→prove, prove→explain;
   ws-d37 single-app, rule B cross-app) answer byte-equal to cold standalone
@@ -31692,21 +31657,21 @@ fixes below; the rest needs a real Windows run, scripted in
   `digest.coverage_graph`; for explain's render: `explain.indexes` (the
   `Indexes` and `CrossRules` builds), `explain.reaching_tests`, `explain.cards`.
 - **Measured on a large workspace** (cross-app,
-  release-fast, `/usr/bin/time -v`), ten routines:
-  ONE multi-root call takes x0.11 of the time of ten separate runs of the
+  release-fast, `/usr/bin/time -v`), several routines:
+  ONE multi-root call takes x0.11 of the time of separate runs of the
   parent binary, at the same peak memory; a batch of the
-  ten single-routine jobs takes x0.57 of the time it took before (one
-  `snapshot.derive` and one coverage graph instead of ten), at the same peak.
+  single-routine jobs takes x0.57 of the time it took before (one
+  `snapshot.derive` and one coverage graph instead of one per job), at the same peak.
   The multi-root call's per-request work past the composition is inside the
   design's hypothesis; the composition and the model are per
-  view. Equality: the multi-root document's ten cards equal the ten separate
+  view. Equality: the multi-root document's cards equal the separate
   runs' cards, and every job's stdout of both batches equals its separate run
   byte for byte. In the new batch each job still pays its own
-  `explain.indexes` (10 × 0.8 s).
+  `explain.indexes`.
 - **Card render is not parallelized** (a deviation from r3 §6.12's "renders in
-  parallel", measured): on CDO cross-app, 9 cards cost `explain.cards` 28.6 ms
-  in total, while the per-job `explain.indexes` (one `Indexes::new` plus one
-  `CrossRules::new`) cost 792 ms. The "≈0.85 s per card" the design read from
+  parallel", measured): on CDO cross-app, all the cards of a run cost
+  `explain.cards` x0.04 of the per-job `explain.indexes` (one `Indexes::new` plus one
+  `CrossRules::new`). The cost per card that the design read from
   the spec's traces is that per-job build, paid once per explain job, not per
   card; a multi-root explain pays it once. `CrossRules` also carries a run-wide
   expansion budget and memo shared by the cards, so a parallel render would
@@ -31784,9 +31749,9 @@ fixes below; the rest needs a real Windows run, scripted in
   document and of the pd arena. Live heap is left to `tools/census-probe`: a
   counting allocator would have been the global allocator of every `aldump` run.
   New public accessor `SnapshotCapabilityFact::table_lens`. Measured on CDO
-  (`bc3ccb18`, release-fast): cross-app peak RSS 5.29 GB (the step-2 probe:
-  5.28 GB), document BLAKE3 `3b480fbf…2ddaf` and pd arena `76fd29ac…8c98`, both
-  equal to the step-2 probe's; single-app 0.82 GB. Command and reference values:
+  (release-fast): cross-app peak RSS x1.00 of the step-2 probe's,
+  document BLAKE3 and pd arena hash both
+  equal to the step-2 probe's. Command and reference values:
   `docs/superpowers/specs/2026-10-31-cone-memory-design.md` §13. Tests:
   `tests/cli/cli_snapshot_memory.rs` (the JSON shape, rows = inherited + direct,
   `--hash` equal across two processes).
@@ -31802,7 +31767,7 @@ fixes below; the rest needs a real Windows run, scripted in
   the user's New. It stays in the set: other members already depend on the data
   (`OnAfterGetRecord` needs a record), leaving it out would let `prove` say `no`
   about a write in it, and `alsem graph`'s lifecycle rule and d39 already treat
-  it as a page trigger. On CDO it accounts for 0.022 of the object-run audit
+  it as a page trigger. On CDO it accounts for few of the object-run audit
   pairs. Doc comment only; no behaviour change.
 
 ### Removed (cone-memory step 3, the frozen emission oracle)
@@ -31851,31 +31816,30 @@ fixes below; the rest needs a real Windows run, scripted in
   `fields()` and convert back, never touching shared tables. The
   `snapshot.capability_facts` census bucket now counts the rows plus each table
   set once (it counted only the row buffer before: 456 B per row).
-- Measured on the pinned CDO baseline (`bc3ccb18`, Linux, 22 cores, 93 GB,
-  `release-fast`, `/usr/bin/time -v`; before = step 1 `bf2de5ad`): the
-  full-model cross-app `compose_snapshot` probe peak RSS **20.4 GB -> 5.28 GB**
-  (target <= 6 GB), live-heap peak 16.1 GiB -> **3.41 GiB** (target <= 4.5 GiB),
-  `snapshot.capability_facts` 13.0 GiB -> 342 MiB for 17,057,037 rows (21 B per
-  row with the tables), compose phase 17.6 s -> 7.7 s, whole probe 72 s -> 67 s;
-  single-app probe 0.80 GB -> 0.78 GB (target <= 0.95 GB). Commands, before ->
-  after: cross-app `alsem policy check` 3.44 GB -> 3.44 GB (33.6 s -> 29.3 s; the
-  ordinary policy reads raw facts, not snapshot rows), single-app 0.77 -> 0.77
-  GB; `alsem analyze --preset transaction-integrity` cross-app 6.46 / 5.39 GB ->
-  5.85 / 6.39 GB (two runs each, 56-58 s both; the production cut builds few
-  rows), single-app 4.44 / 4.32 GB -> 3.99 / 5.24 GB. That RSS spread is the
+- Measured on the pinned CDO baseline (Linux, 22 cores, 93 GB,
+  `release-fast`, `/usr/bin/time -v`; against step 1 `bf2de5ad`): the
+  full-model cross-app `compose_snapshot` probe peak RSS **x0.26**
+  (target met), live-heap peak **x0.21** (target met),
+  `snapshot.capability_facts` x0.03,
+  compose phase x0.44 of the time, whole probe x0.93;
+  single-app probe x0.98 of the RSS (target met). Commands:
+  cross-app `alsem policy check` RSS x1.00 (time x0.87; the
+  ordinary policy reads raw facts, not snapshot rows), single-app x1.00;
+  `alsem analyze --preset transaction-integrity` cross-app x1.03
+  (mean of two runs each, same time; the production cut builds few
+  rows), single-app x1.05. The runs' RSS spread is wider than that and is the
   allocator's, so the live heap was measured too (a scratch `alsem` build whose
   global allocator counts the bytes requested from mimalloc; not committed):
-  analyze single-app peak live heap 4.17 GB -> **3.10 GB**, cross-app 5.20 GB ->
-  **4.64 GB**, outputs byte-equal.
+  analyze single-app peak live heap **x0.74**, cross-app
+  **x0.89**, outputs byte-equal.
 - Equality: no golden regenerated; `scripts/check-goldens` green. On CDO the
-  full-model snapshot document hashes as in steps 0 and 1 (BLAKE3
-  `3b480fbf53066d4d071422ee4b9390f768da655687600860937e95c2c2a2ddaf`,
-  9,463,055,195 bytes) and so does the pd arena (`76fd29ac…c98`, 2,822,661
-  states). Byte-equal (`cmp`, `--deterministic`) with step 1's recorded outputs:
+  full-model snapshot document hashes as in steps 0 and 1 (BLAKE3)
+  and so does the pd arena.
+  Byte-equal (`cmp`, `--deterministic`) with step 1's recorded outputs:
   `policy check` cross-app and `--single-app` with the bundled policy and with
-  the inherited-facts policy (cross-app output 8,059,019,869 bytes), `analyze
-  --preset transaction-integrity` both modes (two runs each), `digest` over three
-  files and the two `prove` questions, cross-app; the bundled-policy and analyze
+  the inherited-facts policy, `analyze
+  --preset transaction-integrity` both modes (two runs each), `digest` over a few
+  files and the `prove` questions, cross-app; the bundled-policy and analyze
   runs also against fresh `bf2de5ad` runs.
 - Tests (each break made with Edit, run, reverted with Edit, run green):
   `snapshot::cone_memory_step2_tests` T0 (16 bytes; direct rows report
@@ -31928,31 +31892,29 @@ fixes below; the rest needs a real Windows run, scripted in
   sort, `emit_match_finding`; nothing in policy materializes), the snapshot's
   capability rows and both evidence indexes, `derive_permissions` /
   `make_required_perm`, the `witness.raw_bytes` census (now refs + tables: on CDO
-  cross-app policy 6,966,269,866 -> 90,300,386 bytes); `project_r3a3` /
+  cross-app policy x0.01 of the bytes); `project_r3a3` /
   `project_r3a5_from_parts` materialize per subject. The snapshot row type is
   unchanged (that is step 2); its rows are built from the accessors, not from a
   materialized fact.
-- Measured on the pinned CDO baseline (`bc3ccb18`, Linux, 22 cores, 93 GB,
-  `release-fast`, `/usr/bin/time -v`, quiet machine; before = step 0 `cb280c58`):
-  cross-app `alsem policy check` (bundled policy) peak RSS **9.49 GB -> 3.44 GB**
-  (target <= 3.5 GB; 32 s -> 30 s); single-app policy 0.78 GB -> 0.78 GB; `alsem
-  analyze --preset transaction-integrity` cross-app 6.01 / 5.92 GB -> 5.30 / 5.58 GB
-  (two runs each, no regression), single-app 4.01-4.46 GB -> 4.18-4.62 GB over four
+- Measured on the pinned CDO baseline (Linux, 22 cores, 93 GB,
+  `release-fast`, `/usr/bin/time -v`, quiet machine; against step 0 `cb280c58`):
+  cross-app `alsem policy check` (bundled policy) peak RSS **x0.36**
+  (target met; time x0.94); single-app policy x1.00; `alsem
+  analyze --preset transaction-integrity` cross-app x0.91
+  (two runs each, no regression), single-app x1.04 over four
   runs each (glibc noise; this path builds no raw). The full-model
-  `compose_snapshot` probe: peak RSS 33.4 GB -> 20.4 GB, the base phase's retained
-  heap 12.70 GiB -> 1.29 GiB (17,017,608 inherited facts: raw freed 163 MiB, about
-  10 B per fact with the tables: 27,477 reps, 38,081 hops, 33,285 subjects, exactly
-  the design's census); the snapshot rows (13.3 GiB) are step 2's. Single-app probe
-  0.80 GB (target <= 0.95 GB).
+  `compose_snapshot` probe: peak RSS x0.61, the base phase's retained
+  heap x0.10 (the reps, hops and subjects are exactly
+  the design's census); the snapshot rows are step 2's. The single-app probe
+  meets its target.
 - Equality proofs: no golden regenerated, `scripts/check-goldens` green (forced
-  run). On CDO the full-model snapshot document hashes the same as step 0 (BLAKE3
-  `3b480fbf53066d4d071422ee4b9390f768da655687600860937e95c2c2a2ddaf`, 9,463,055,195
-  bytes), and so does the pd arena (`76fd29ac…c98`, 2,822,661 states). Byte-equal
+  run). On CDO the full-model snapshot document hashes the same as step 0 (BLAKE3),
+  and so does the pd arena. Byte-equal
   (`cmp`) before/after with `--deterministic`: `policy check` cross-app and
   `--single-app` with the bundled policy and with a policy whose four rules read
-  inherited facts (cross-app output 8,059,019,869 bytes,
-  evidence steps included), `analyze --preset transaction-integrity` both modes, `digest`
-  over three files, and two `prove` questions, all cross-app.
+  inherited facts (evidence
+  steps included), `analyze --preset transaction-integrity` both modes, `digest`
+  over a few files, and some `prove` questions, all cross-app.
 - Tests (each break made with Edit, run, reverted with Edit, run green):
   `capability_cone::cone_memory_step1_tests` T0 (index sentinel: drop the `NO_HOP`
   assert -> fails), T1 (`materialize` = the frozen `retag` over call / trigger /
@@ -31988,11 +31950,11 @@ fixes below; the rest needs a real Windows run, scripted in
 
 - **The capability snapshot's sort no longer builds a key `String` per row or a
   flattened copy of the rows; the output is byte-identical.** Cross-app CDO
-  `compose_snapshot` (the CDO baseline at `bc3ccb18`, clean; Linux, 22 cores, 93 GB,
+  `compose_snapshot` (the CDO baseline, clean; Linux, 22 cores, 93 GB,
   `release`-thin-LTO probe = `release-fast`, `/usr/bin/time -v`, one run each, quiet
-  machine): peak RSS **46.8 GB -> 33.4 GB**, whole run 101 s -> 79 s; the
-  `compose_snapshot_from_base` phase 32.8 s -> 18.0 s, its live-heap peak
-  37.6 GiB -> 27.9 GiB (transient over the result 8.8 GiB -> 0.09 GiB).
+  machine): peak RSS **x0.71**, whole run x0.78; the
+  `compose_snapshot_from_base` phase x0.55, its live-heap peak
+  x0.74 (transient over the result x0.01).
   `derive_capability_facts` (`src/engine/l5/snapshot.rs`) now orders the emitted
   routines by `subject + "|"`, projects each one's rows straight into its slice of
   ONE pre-sized Vec (in parallel; a drained raw Vec drops as its slice is written),
@@ -32005,10 +31967,9 @@ fixes below; the rest needs a real Windows run, scripted in
   `a`/`ab` join to `a|…`/`ab|…`, and `ab` sorts first). The cone's `sort_inherited`
   and policy's fact sort use it too, still stable.
   Proof: the whole serialized snapshot document of the cross-app FULL model on CDO
-  (9,463,055,195 bytes of JSON, every field of the `project_r4f_snapshot` envelope)
-  hashes the same with BLAKE3 before and after
-  (`3b480fbf53066d4d071422ee4b9390f768da655687600860937e95c2c2a2ddaf`), and so does the
-  pd arena `derive_pd_arena` builds on it (2,822,661 states, 3,928,044 links, producer
+  (JSON, every field of the `project_r4f_snapshot` envelope)
+  hashes the same with BLAKE3 before and after, and so does the
+  pd arena `derive_pd_arena` builds on it (states, links and producer
   indexes included). No golden was regenerated.
   Tests: `joined_key::tests::t2_*` (named cases and all 46,656 pairs of three-field
   keys over `{"", a, ab, |, a|, b}` against `join("|")`); `snapshot::step0_sort_tests`
@@ -32027,23 +31988,22 @@ fixes below; the rest needs a real Windows run, scripted in
 
 ### Changed (cdo-gate memory)
 
-- **`scripts/cdo-gate` peaks at 10.5 GB, not 46.9 GB, and runs in ~3 min instead of
+- **`scripts/cdo-gate` peaks at x0.22 of the memory, and runs in ~3 min instead of
   ~4.7.** Measured 2026-10-31 on Linux (22 cores, 93 GB), `cdo` profile, warm, as the
-  summed RSS of the processes (the whole gate after: 10.5 GB, 184 s, exit 0). The whole 46.9 GB came from one test,
+  summed RSS of the processes (the whole gate after: 184 s, exit 0). The whole peak came from one test,
   `cdo_i264_closed_interface_site_census` (`program_resolve_harness`): it composed a
   whole capability snapshot of the cross-app CDO model (`compose_snapshot`, whose
-  cone keeps every routine's raw inherited facts: 45.8 GB and 83 s with the test
-  alone) to read only the snapshot's call-site rows. New
+  cone keeps every routine's raw inherited facts) to read only the snapshot's call-site rows. New
   `engine::l5::snapshot::compose_callsite_resolutions` derives those rows without
-  the cone (the test: 3.1 GB, 19 s). The typed-edge and call-site derivers now take
+  the cone (the test alone: x0.07 of the memory, x0.23 of the time). The typed-edge and call-site derivers now take
   a cone-free `Ledger`, so the compiler keeps the two paths the same; the lib test
   `callsite_resolutions_alone_equal_the_snapshot_rows` checks it on every
   `tests/r0-corpus` and `tests/fixtures` app, single-app and cross-app.
   `dependency_body_unknown_ceiling_on_cdo` reads the harness's shared CDO context
-  instead of building the same one again. Per phase, before -> after: harness
-  46.9 GB / 123 s -> 8.6 GB / 42 s; lsp 2.6 GB / 7 s -> 2.6 GB / 6 s;
-  l4_summary_differential 1.9 GB / 19 s -> 1.8 GB / 16 s; `--lib` 10.4 GB / 131 s ->
-  9.9 GB / 121 s. No assertion changed; the counts are the same (lib +1, the new test).
+  instead of building the same one again. Per phase, memory, and time before -> after: harness
+  x0.18, 123 s -> 42 s; lsp x1.00, 7 s -> 6 s;
+  l4_summary_differential x0.95, 19 s -> 16 s; `--lib` x0.95, 131 s ->
+  121 s. No assertion changed; the counts are the same (lib +1, the new test).
 
 ### Added (intent evidence)
 
@@ -32224,10 +32184,9 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
     root-class summary and the `calls.*` explain goldens (line shifts and the new
     caller rules); `explain.field-status` gains `ReopenAll` (its `ModifyAll`) and
     the rules per write. `FIXTURE_ROOTS` r0-corpus 220 -> 221.
-  - Triage (`docs/detector-audit.md`): on the Continia DO workspace d65 gives 0
-    findings at `--scope primary` and `--scope all` (23% of the written fields have
-    at least 3 writers, none with a majority rule that a writer skips). At looser
-    thresholds (N = 2, p = 0.5) it would give a few, all deliberate import/upgrade
+  - Triage (`docs/detector-audit.md`): on a large workspace d65 gives no
+    finding at `--scope primary` or `--scope all`. At looser
+    thresholds (N = 2, p = 0.5) it would give some, all deliberate
     writes, so N = 3, p = 0.75 stay. The CDO-baseline triage is still owed; d65
     stays opt-in.
 - **Step 7: pin a rule in the policy** (spec
@@ -32270,7 +32229,7 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
   d65 at `--scope primary` and `--scope all` (JSON and terminal). It writes
   logs, reports and a `summary.txt` into one folder (default
   `target/intent-cdo-check/`) and exits 1 only when the gate fails or a d65 run
-  gives no report. Trial-run on Continia DO: d65 0 findings at both scopes.
+  gives no report. Trial-run on a large workspace: no d65 finding at either scope.
 
 ### Fixed (CDO gate, 2026-10-31)
 
@@ -32280,31 +32239,30 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
   check's independent raw index re-read only symbol-only dependencies, so each
   of their procedures was an "unmapped" key. On the pinned CDO baseline that
   was the System Application's legacy `Microsoft.Dynamics.Nav.Client.
-  WebPageViewer` (9 procedures; its source declares `WebPageViewer`): 9 -> 0
-  unmapped, 9 mapped. `abi_check::build_raw_abi_index_from_snapshot` now also
+  WebPageViewer` (its source declares `WebPageViewer`): every procedure
+  of it is mapped now. `abi_check::build_raw_abi_index_from_snapshot` now also
   re-reads the add-ins of every non-workspace app with source. Test
   `cli_dependency_symbol_control_addin::a_source_dependency_symbol_addin_maps_back_to_the_raw_abi`.
 - **CDO ratchets re-pinned to the 2026-10-28 engine changes, each movement
-  checked.** `scripts/cdo-gate` had failed 8 tests since the `continai-gaps`
+  checked.** `scripts/cdo-gate` had failed 8 tests since an earlier branch's
   merge. Measured against the last green commit (2a34ae70) on the pinned
   baseline:
-  - primary/whole `ambiguousResolved` 23 -> 0: 20 sites pass `Rec`/`xRec` to an
+  - primary/whole `ambiguousResolved`: none left. The sites pass `Rec`/`xRec` to an
     overload pair that differs only by record type (b582bf82 types them as the
-    caller's table); 3 bind by argument type (CDN `IsSalesDocument`/
-    `IsPurchaseDocument(RecRef.Number)` -> `Integer`, `InitNewEntry(.., '', ..)` ->
-    `Code[20]`). All 23 picks checked against the source.
-  - compiler audit `ObjectRun` 147 -> 409 (262 new run pairs, 0 gone: lifecycle
+    caller's table) or bind by argument type (`RecRef.Number` -> `Integer`,
+    `''` -> `Code[20]`). Every pick checked against the source.
+  - compiler audit `ObjectRun` grows (new run pairs, none gone: lifecycle
     triggers, 354f4618; `Page.Run(0, Rec)` lookup pages, 1176934a/cb4e95b3),
-    `ValidateTrigger` 40 -> 41 and `UnqualifiedRecordOp` 8 -> 10 (G41's report
+    `ValidateTrigger` and `UnqualifiedRecordOp` grow a little (G41's report
     dataitem `Rec`, 3cb3d4ea). `docs/al-compiler-callgraph-holes.md` A1 updated.
-  - cross-app adapter losses 18+18 -> none (8f738ecf: xmlport table elements are
+  - cross-app adapter losses: none left (8f738ecf: xmlport table elements are
     record operations).
-  - #264 closed interface sites grow (x2.4, x1.06): the run lifecycle demands
+  - #264 closed interface sites grow: the run lifecycle demands
     more Base Application code; the new closed sites are all `IC Data
-    Exchange` over a non-extensible enum, 0 sites changed state.
+    Exchange` over a non-extensible enum, and no site changed state.
   - the CDO L4 whole-program and reverse-index digests re-frozen (log in
     `tests/l4-summary-baseline/README.md`), and the capability-cone raw-fold
-    oracle's recursive-member pin grows x1.10.
+    oracle's recursive-member pin grows.
 
 ### Fixed (G52)
 
@@ -32351,7 +32309,7 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
   only a bare identifier argument to the caller's parameter). Extraction
   scheme 7. A message behind a
   Boolean parameter is now pruned where the caller passes
-  `false`, so two `reaches-ui` questions whose right answer is `no`
+  `false`, so some `reaches-ui` questions whose right answer is `no`
   move from a wrong `yes` to `unknown` (coverage partial: open-world
   dispatches in dependency code). Tests
   `cli_prove_transpiled_guard` (a literal `false` through a forwarding routine
@@ -32430,7 +32388,7 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
   modelled. In a routine that exits unless the RecordRef holds one of two
   tables, what follows the exit cannot run for a third table. The
   contradicted questions of this shape, whose right answer is `no`,
-  now answer `unknown`; one whose right answer is `yes` still proves
+  now answer `unknown`; a question whose right answer is `yes` still proves
   `yes`. Test `cli_prove_recref_guard` (set guard, a live and a dead table).
 - **`prove` on a routine selector that matches nothing says so** (G42). Its
   `unknown` answer had no blocker and no message, so a mistyped id or a
@@ -32484,8 +32442,8 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
     does not reach the caller. The exception is a callee that rebinds a
     RecordRef the Variant holds through an alias, directly or further down
     (`alias_shared`).
-  On real code the requisition-batch route the HandledState triage traced
-  for two questions is now cut. Both still
+  On real code the requisition-batch route an earlier triage traced
+  for some questions is now cut. They still
   answer `yes`, through the customer-credit-limit workflow event, which hands
   `PostDocument` the Sales Header itself. Whether that runs depends on
   workflow setup data and on Sales-Post refusing a quote: a stated limit.
@@ -32552,7 +32510,7 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
   limits: a local RecordRef only, bound by one `GetTable` of a by-value `Variant`
   nothing assigns; a call passing either on must sit inside that `case`, which must
   be in no loop. Dependency writes grouped at a boundary drop a resource whose every
-  originating operation cannot run (`dead_group_resources`). On Continia DO,
+  originating operation cannot run (`dead_group_resources`). On real code,
   `ApprovalsMgmt.PreventDeletingRecordWithOpenApprovalEntry`'s `Gen. Journal Batch`
   branch no longer reaches the workflow engine from a Requisition Line delete; its
   `Requisition Wksh. Name` branch, which that caller does pass, still does, so the
@@ -32565,7 +32523,7 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
   and its witness paths follow the code to each effect of every kind (writes,
   commits, events, …) in every app. It got no effect at all: the reportable roots
   leave every dependency routine out (`digest::reportable_roots`), and rule B ended
-  every fact at the root. On Continia DO, from `Sales-Calc. Discount.OnRun`, the
+  every fact at the root. In Base Application, from `Sales-Calc. Discount.OnRun`, the
   `Cust. Ledger Entry` write runs through `ApprovalsMgmt` → the workflow engine's
   `ExecuteResponse` (every response) → `GenJournalLine.ClearCustVendApplnEntry`.
   Test `cli_dependency_roots`.
@@ -32604,8 +32562,8 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
     (`calls::PUBLISHER_SCOPED_INTERFACES`) keys on the declaring app's GUID, not the
     name.
 
-  On Continia DO: x1.02 proven (the claims the Telemetry Logger alone
-  blocked); 39% of the proven `no` answers carry the label, the rest raise no
+  On real code a few more claims are proven (those the Telemetry Logger alone
+  blocked); some of the proven `no` answers carry the label, the rest raise no
   subscribable event. Tests `cli_prove_loaded_subscribers`, `cli_prove_publisher_scoped`.
 - **An internal interface with every friend loaded is a closed dispatch site** (G28).
   Only the declaring app and the apps its manifest lists in `internalsVisibleTo` can
@@ -32644,11 +32602,11 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
   A table method called by id on a record variable binds too
   (`resolve_in_extendable_scope`, by id across the table and its extensions). The
   embedded-source cache file is now `<hash>.s<EXTRACTION_SCHEME>.json` (scheme 2), so
-  an earlier "no source" entry is not reused. On Continia's Core 29.0 the
+  an earlier "no source" entry is not reused. On a real package the
   synthesized files and routines all parse clean, with a few statements
-  untranslated. On Continia DO: `unknown` edges 19 → 7 (`realUnknownRate` 0.091% →
-  0.033%); the calls into Core's ABI now resolve to its synthesized source; prove
-  claims x1.01 proven, and 82% of all with `--closed-world` (some labelled), with no
+  untranslated. On a real workspace: fewer `unknown` edges;
+  the calls into that package's ABI now resolve to its synthesized source; a few more prove
+  claims are proven, more with `--closed-world` (some labelled), with no
   new contradiction. Tests: the `cs`, `translate` and `synth` units (hand-written C# in
   the transpiler's shape), the extraction hook (`a_package_with_only_transpiled_cs_
   yields_synthesized_al`, which fails with the hook off; shipped `.al` wins), and the
@@ -32662,7 +32620,7 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
   signature: FNV-1a of the upper-cased name, combined with the return type's and each
   parameter's type kind, `var` flag and, for an overloadable routine with an object
   parameter, each parameter's subtype. It matches 16 of 16 ids alc 18.0.43 gave a
-  probe app and all 1715 computable methods of Continia's Core 29.0. A signature with a
+  probe app and every computable method of a real package. A signature with a
   generic (`List`, `Dictionary`) or `DotNet` parameter whose subtype counts has no id,
   so a call to it stays unresolved. The resolver binds a member call named
   `__alsem_mid_<n>` (what synthesized source will emit for a call the C# names only by
@@ -32711,15 +32669,15 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
   is watched from the next start). A config that cannot be honoured (unreadable or
   unknown keys, a missing folder, no or invalid `app.json`, a folder inside the
   workspace, two folders with one app id, the workspace app itself) fails the build
-  with the reason. Measured on Continia DO 29.0 with BC.History w1-29 (Base
+  with the reason. Measured on a large workspace with BC.History w1-29 (Base
   Application, System Application, Business Foundation, Application):
-  `primaryScoped` unknown edges 726 → 283 (real-unknown rate 3.46 % → 1.35 %);
-  `alsem analyze` 1.9 s / 0.7 GB peak → 21.5 s / 3.5 GB peak. Their tiers are not
+  far fewer `primaryScoped` unknown edges;
+  `alsem analyze` about x11 of the time and x5 of the peak memory. Their tiers are not
   shared through the dependency cache (no `.app` stamp), so an LSP root rebuild parses
   them again.
 
-- **Runtime (`.NEA`) `.app` packages are read, not reported as encrypted** (branch
-  `continai-gaps`, Continia's public 29.0 release as the sample set). These are BC
+- **Runtime (`.NEA`) `.app` packages are read, not reported as encrypted**
+  (publicly released packages as the sample set). These are BC
   runtime packages — the same `.NEA` form BC has shipped for years, scrambled with a
   fixed, public RC4 key (community-documented: hougaard.com, `SimonOfHH/D365BCAppHelper`,
   `businessdev.ALbuild`), not encrypted. `engine::deps::app_package_zip` now detects the
@@ -32727,8 +32685,8 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
   the declared stream length), and opens the plain zip: manifest, `SymbolReference.json`
   and embedded source read through the same public readers as a plain package, so the
   dependency loader, ABI ingest, LSP embedded-source and L4 artifacts get the real app
-  (measured end-to-end on the 36-file CDN workspace: coverage holds, 22,188 classified
-  edges, unknown 542/2.4%, ABI 383/383 mapped). `EncryptedApp` remains as the failure
+  (measured end-to-end on a real workspace: coverage holds, every ABI routine
+  mapped, some calls still unknown). `EncryptedApp` remains as the failure
   channel: a `.NEA` package whose stream cannot be descrambled (truncated, over the cap,
   not a zip) is named in `payload.summary.encryptedPackages` and counted unreadable for
   that stated reason — a future key or format change surfaces loudly, not as silent
@@ -32740,9 +32698,9 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
   (`attempt to add with overflow`), release would wrap to 0 and admit every subscriber
   as a Sender match. The two `params_count + 1` comparisons in `resolve::index` use
   `checked_add` for the same reason. Exposed by the runtime-package read (dep routines
-  with `parameters_known == false` now reach the event wiring); measured on the 10
-  Continia packages, zero real occurrences of the panicking shape (an unknown-arity
-  publisher with `IncludeSender: true`), so behavior changes nowhere real.
+  with `parameters_known == false` now reach the event wiring); measured on real
+  packages, no occurrence of the panicking shape (an unknown-arity
+  publisher with `IncludeSender: true`), so behavior changes nowhere in them.
 
 - **The test runners refuse a zero `RLIMIT_RTTIME`** (`scripts/require-rttime`, called by
   `ci-steps` test/task-affected/perf-bounds, `check-goldens` (so the pre-commit hook)
@@ -32798,14 +32756,12 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
   types"; with both methods `internal`, the same binding with or without
   `internalsVisibleTo`). From a third app that sees both, it is error AL0196
   "The call is ambiguous", which stays ambiguous. Tables only; page and report
-  extensions are unchanged (not measured). Found by loading Continia Approvals
-  (29.2.0.242622, from the Continia catalogue with `continia deps download`)
-  next to Continia DO: its page extensions call a method
+  extensions are unchanged (not measured). Found on real code: page extensions
+  that call a method
   that both a base table (of another dependency) and
-  Approvals' own table extension declare. With Approvals loaded, DO's
-  dependency code resolves completely: 432,906 call edges, 0 unknown, 0
-  ambiguous (the one unknown left before, Online Connector calling into
-  Approvals, resolves). Test `cli_own_table_extension_method`.
+  their app's own table extension declare. With that app loaded, the
+  dependency code there resolves completely: no unknown and no
+  ambiguous call. Test `cli_own_table_extension_method`.
 
 - **An object declared `ObsoleteState = Moved` (or `Removed`) binds no reference
   while another of its name or number is visible.** Base Application keeps
@@ -32816,8 +32772,8 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
   Application's own references bound to its stub through the own-app shadow.
   The index now drops such an object wherever an alternative exists
   (`ObjectNode::obsolete_gone`, pack schema 12; a symbol-only object's state is
-  not read yet). Continia DO's dependency-body `ambiguousResolved`: 17 → 15
-  (CDN calls that pass a `Record "No. Series"`). Test
+  not read yet). On real code some dependency calls that pass a
+  `Record "No. Series"` are no longer `ambiguousResolved`. Test
   `cli_moved_table_resolution`.
 
 - **Overload selection: a DotNet argument picks the DotNet `var` overload, and
@@ -32835,8 +32791,8 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
   first argument is an untyped DotNet member. An object-id reference
   (`Database::Contact`, `Page::"…"`, `Codeunit::"…"`) and an enum value's
   `AsInteger()` type as Integer (`GetIntegrationTableMapping(Mapping,
-  DATABASE::Contact)`, `IsValidConnector(Connector.AsInteger())`). Continia DO's
-  dependency-body `ambiguousResolved`: 59 → 21. Tests
+  DATABASE::Contact)`, `IsValidConnector(Connector.AsInteger())`). On real code
+  the dependency-body `ambiguousResolved` count falls clearly. Tests
   `cli_dotnet_var_overload`, `cli_record_integer_builtin_arg`,
   `cli_object_ref_integer_arg`.
 
@@ -32850,7 +32806,7 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
   `Get(..)` argument now types as its declared value type
   (`HttpContent.SetHeader(Key, Headers.Get(Key))` over `(Text, Text)` / `(Text,
   SecretText)`), and an element of a declared array as the element type
-  (Continia code of the shape `Client.AddHeader(Pairs[i, 1], Pairs[i,
+  (code of the shape `Client.AddHeader(Pairs[i, 1], Pairs[i,
   2])`), and a field-qualified enum value `Rec."Field"::Value` as the field's
   enum (Base Application's `CheckBlockedCustOnJnls(Customer,
   GenJournalLine."Document Type"::Payment, true)` over `(…; Enum …; …)` /
@@ -32860,23 +32816,23 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
   its source table (`ReservMgt.SetReservSource("Prod. Order Component")` over
   `(Variant)` / `(RecordRef)`), and a `+` with a Text literal operand as a
   Text (`AddHeader('Authorization', 'Bearer ' + AccessToken)` over `(Text,
-  Text)` / `(Text, SecretText)`). Continia DO's dependency-body
-  `ambiguousResolved`: 21 → 17 (→ 11 with the Moved-object fix). Tests
+  Text)` / `(Text, SecretText)`). On real code the dependency-body
+  `ambiguousResolved` count falls again. Tests
   `cli_secrettext_arg`, `cli_array_param_overload`,
   `cli_object_ref_integer_arg`, `cli_dataitem_name_arg`.
 
-- **The last 11 overload ambiguities in Continia DO's dependency code bind,
+- **The last overload ambiguities in a real workspace's dependency code bind,
   each checked with the AL compiler (alc 18.0.43).** A Text-family argument
   (Text, Code, Label, a text literal) binds an unbounded `Text` parameter over a
   `SecretText` one. This is the one conversion ranking the engine now applies:
   probes whose overloads return different types, with a control assignment
-  failing (AL0122), prove it. It settles `AddHeader(Label, Label)` ×2,
+  failing (AL0122), prove it. It settles `AddHeader(Label, Label)`,
   `UrlEncode(Label)` and `VerifyData(Text, Text, …)` over `(Text; SecretText;
   …)` / `(SecretText; SecretText; …)`. Six more fixes:
   - A Variant argument is never proven incompatible (it converts into every
     parameter type probed, by value and `var`). A Variant next to typed
     arguments now decides by elimination instead of declining:
-    `WordTemplates.Merge(DataVariant, SplitDocuments, …)` ×2. Before, a Variant
+    `WordTemplates.Merge(DataVariant, SplitDocuments, …)`. Before, a Variant
     into a `Dictionary` parameter counted as incompatible, which was wrong.
   - A DotNet value is proven apart, both ways, only from AL objects (Record,
     Codeunit, Interface) and AL's wrapper types (Xml*, Json*, Http*, List,
@@ -32891,8 +32847,8 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
   - An interface method's result is its declared return type:
     `SetFunctionAsToolChoice(Function.GetName())`.
   - `CreateGuid()` is a Guid: `Convert.ToBase64(CreateGuid())`.
-  Continia DO's dependency-body `ambiguousResolved`: 11 → 0, `resolvedSource`
-  +11, no other count moved. Test `cli_overload_last_ambiguities`.
+  In that workspace's dependency bodies no `ambiguousResolved` call is left (they are
+  `resolvedSource` now), and no other count moved. Test `cli_overload_last_ambiguities`.
 
 - **A RecordRef write behind `if not R.FieldExist(N) then exit;` writes only a
   table that has field `N`** (G36). A routine that
@@ -32904,7 +32860,7 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
   field `no` (a dependency's table keeps the blocker: an extension of it in
   another loaded app may not be in the model). The guard must be a top-level
   statement and the RecordRef not rebound after it (`GetTable`, `Open`,
-  `Copy`, `Close`, passed on, assigned). Some of the HandledState slice's
+  `Copy`, `Close`, passed on, assigned). Some of our questions'
   unknowns decide (`engine::l5::field_guard`). Test
   `cli_prove_field_guarded_write`.
 
@@ -32918,8 +32874,8 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
   table. Pinned by `cli_prove_field_guarded_write`.
 
 - **`Page.Run(0, Rec)` on a dependency's table runs that table's lookup page**
-  (G37). Only a workspace table's `LookupPageId` was known, so Continia DO's
-  `Page.Run(0, TempServDocLog)` on Base Application's `Service Document Log`
+  (G37). Only a workspace table's `LookupPageId` was known, so a
+  `Page.Run(0, Rec)` on Base Application's `Service Document Log`
   (`LookupPageID = "Service Document Log"`) was a dynamic run and `prove`'s
   `unresolved-callsite`. Every table with source now carries its
   `LookupPageId` (`ObjectNode::lookup_pages`, pack schema 11), joined with the
@@ -32945,12 +32901,12 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
   selection.** Base Application's `AddAllowedTable(Database::"…",
   Log.FieldNo(SystemCreatedAt))` over `(Integer, Integer)` / `(Integer,
   JsonArray)` stayed ambiguous. Test `cli_record_integer_builtin_arg`. With the
-  array fix, Continia DO's dependency-body `ambiguousResolved`: 86 → 59.
+  array fix, the dependency-body `ambiguousResolved` count on real code falls.
 
 - **A dependency page's `CurrPage.<usercontrol>` call resolves against an add-in
-  its package declares only in symbols.** Continia's CDN embeds
-  one (the shape `usercontrol(MyTimer; "My Timer")`) and calls
-  `CurrPage.MyTimer.Start(..)`, but ships no `controladdin` `.al`. A
+  its package declares only in symbols.** A package may embed
+  one (the shape `usercontrol(MyTimer; "My Timer")`) and call
+  `CurrPage.MyTimer.Start(..)`, but ship no `controladdin` `.al`. A
   dependency with source took no objects from its symbols, so the add-in was
   missing (`compoundReceiver`). It now takes the control add-ins its source
   lacks (an add-in has no AL body, so its symbols say all source would). And a
@@ -32963,12 +32919,12 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
   `Parameters` key (BC 29's Base Application: 7211 methods so, one
   `"Parameters": []`). Ingestion read the missing key as an unknown arity, which
   no call matches: every 0-argument call into a symbol-only package was an
-  `arityMismatch` unknown, and those methods had no symbol method id. Continia
-  DO's dependency-body unknowns: 41 → 2 (the 38 `arityMismatch` calls into
+  `arityMismatch` unknown, and those methods had no symbol method id. Nearly all
+  dependency-body unknowns on real code are gone (the `arityMismatch` calls into
   Microsoft's `System` package, e.g. `AgentUtilities.
   BlockPageFromBeingOpenedByAgent()`, and the `compoundReceiver` `.Get` on
   `IndexManagement.GetSupportedOptimizedTextSearchLanguages()`). Earlier notes
-  called these 38 a platform version skew; the symbols declare every one. Test
+  called these calls a platform version skew; the symbols declare every one. Test
   `cli_parameterless_symbol_method`.
 
 - **A write with no known table is never hidden in a dependency group, nor shown
@@ -32990,8 +32946,8 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
 - **Framework and RecordRef call results type an argument.** A framework method's
   call result (`Token.AsValue()`) types as the kind it returns, and so does a
   framework call on one (`Token.AsValue().AsText()`); a `RecordRef`/`FieldRef`
-  method with parentheses (`RecRef.Number()`) as its parens-less form. Continia
-  CDN calls of the shapes `SetLevel(Token.AsValue().AsText())` and
+  method with parentheses (`RecRef.Number()`) as its parens-less form.
+  Calls of the shapes `SetLevel(Token.AsValue().AsText())` and
   `IsMyDocument(RecRef.Number())` no longer stay `ambiguousResolved`. Test
   `record_builtin_and_enum_list_results_pick_overloads`.
 - **An XmlPort's `Export`/`Import`/`Run` is a multicast over every trigger it
@@ -33011,8 +32967,7 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
   receivers, so `"Job Ledger Entry".Modify()` from a nested dataitem's trigger, or
   `ICOutboxTrans.Insert()` on a table element, became a call the model could not
   type: `digest` listed it `unresolved-receiver-type` and `prove` blocked on it
-  (Base Application's Update Job Item Cost; IC Outbox Imp/Exp: such rows on one
-  Continia DO claim, now none). A dataitem's `UseTemporary = true` is now read
+  (Base Application's Update Job Item Cost; IC Outbox Imp/Exp). A dataitem's `UseTemporary = true` is now read
   (`ObjectDecl::temporary_dataitems`), so its record is temporary. A quoted
   receiver (`"My Rec".Insert()`) missed its record variable in the record typing,
   which compared the raw text with the logical name, so its table and temp state
@@ -33028,8 +32983,8 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
   that app's manifest lists is loaded; before, only the workspace's own did.
   A dependency's internal interfaces,
   held in locals filled from a getter's result, were
-  dispatched open-world from its own code (one path
-  stays open: its enum is extensible). An object's
+  dispatched open-world from its own code (a path
+  over an extensible enum stays open). An object's
   `Access = Internal` is now `ObjectNode::internal`; `PACK_SCHEMA` 9. Test
   `a_dependencys_internal_interface_with_every_friend_loaded_is_closed`.
 - **Three more argument shapes pick an overload.** The C6 literal gate degraded a
@@ -33045,8 +33000,8 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
   give.** A dependency's source routine now takes the id its app's
   `SymbolReference.json` declares (`RoutineNode::abi_method_id`), matched by
   object, name and arity, then by parameter types among overloads. A
-  `Dictionary`/`List` parameter's part of the id cannot be computed (Continia
-  Core's calls to a procedure of another dependency
+  `Dictionary`/`List` parameter's part of the id cannot be computed (calls
+  to a procedure of another dependency
   with a `var Dictionary of [Text, Text]` parameter). A `[TryFunction]` that declares
   no return value hashes a `Boolean` return, as the compiler does (System
   Application's `Uri.IsValidUri(Text)`, `TryInitializeFromCurrentApp()`).
@@ -33060,8 +33015,8 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
   (`NavDictionary<NavText, NavText>`) split the scope's locals and the call's
   arguments, so a Dictionary local was declared `Text`. `ALLoadFrom` is
   `HttpContent.WriteFrom`, and an option's `Names()`/`Ordinals()` chain reads only
-  metadata. Extraction scheme 5. Continia DO's dependency-body unknown call edges:
-  91 → 44 (with the method-id fix above; 38 of the 44 are the System Application
+  metadata. Extraction scheme 5. Fewer dependency-body call edges are unknown
+  on real code (with the method-id fix above; most of the rest are the System Application
   source/symbols version gap). Test `keeps_generic_types_and_member_paths`.
 - **Two more argument shapes pick an overload.** A value of a built-in option type
   (`TextEncoding::UTF8`, `Verbosity::Normal`; `arg_dispatch::BUILTIN_OPTION_TYPES`)
@@ -33087,7 +33042,7 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
   got its signature from C# types, where an enum parameter shows as `NavOption`
   (declared `Integer`), so its computed id was wrong and every `"__alsem_mid_<n>"`
   call to it stayed unresolved. Extraction scheme 3 (`EXTRACTION_SCHEME`). On real code
-  the unknown dependency-body call edges fall to x0.43. Tests
+  the unknown dependency-body call edges fall clearly. Tests
   `synthesized_calls_bind_by_method_id`, `method_id_attribute_is_the_declared_id`.
 - **`Page.Run(0, Rec)` runs the lookup page of `Rec`'s table.** Page `0` is the
   table's `LookupPageId` (or one a table extension sets); with none, the platform
@@ -33100,8 +33055,7 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
 - **A Variant's type tests resolve.** `V.IsRecord()`, `V.IsGuid()` and the other `Is…`
   methods of the AL `Variant` type are platform built-ins with no AL code behind
   them, whatever the Variant holds; a Variant receiver made every member call an open
-  dynamic site, so `prove` blocked on them (Continia DO: `RecVariant.IsRecord`,
-  `ReferenceVariant.IsGuid`, … across some claims). They are now catalog members
+  dynamic site, so `prove` blocked on them. They are now catalog members
   (`resolver::VARIANT_TYPE_TESTS`); any other member stays dynamic. Test
   `cli_variant_type_tests`.
 - **`publishes-event` evidence cites the publish call** (G32). An event publication is
@@ -33140,8 +33094,8 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
   edits) stays under `platformEntryPointsNotModelled`, as do page parts. A run of an
   object whose source is loaded and declares none of these runs no AL code: the
   model's edge is `Builtin`, still naming the object (it was `Opaque`, an unresolved
-  run that `prove` and every cone blocked on). One such page is
-  a PromptDialog declaring only `OnQueryClosePage`.
+  run that `prove` and every cone blocked on). An example is
+  a PromptDialog that declares only `OnQueryClosePage`.
 - **A computed `Page.RunModal(<n>)` (keyword member form) makes the cone partial.**
   The combined graph turned only the `Codeunit.Run(<n>)` callee shape into an
   unresolved object run; `Page.RunModal(<n>)`, `Report.Run(<n>)` were skipped, so a
@@ -33153,8 +33107,8 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
   the same operation whose resource is unknown as the carrier of an inherited fact
   that names a table (`fact_equivalent`'s one-sided leniency). Such an ordinary fact
   never becomes one naming a table at a caller (only the producer solve binds one),
-  so it was a false witness: on Continia DO a temporary `RecRef.Insert` was shown
-  writing many tables, among them `Cust. Ledger Entry`, that dependency boundaries
+  so it was a false witness: on real code a temporary `RecRef.Insert` was shown
+  writing tables, such as `Cust. Ledger Entry`, that dependency boundaries
   below it write. Each effect is now witnessed by its own producer or boundary.
   Test `cli_digest_include_reads` (its G-1 fixture had relied on the shared witness).
 - **A local RecordRef opened only temporary is temporary in a routine that branches.**
@@ -33173,7 +33127,7 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
   `Rec.Field`, but not `this.X`, which names an object global only. A call
   overloaded on that argument stayed an ambiguous pair: a dependency's call of the shape
   `this.Attic.Hoist(this.Lantern)` (overloaded on
-  a codeunit against another type) blocked many cone rows of DO claims. Several `#if`
+  a codeunit against another type) blocked cone rows of some claims. Several `#if`
   declarations of the global leave it untyped. Test `cli_this_argument`.
 - **One routine id and declared line bases across `graph`, `fingerprint` and
   `prove`** (G13), so a consumer can join their outputs.
@@ -33181,7 +33135,7 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
     every routine with source. It is minted from the graph's own declaration data
     (the same `RoutineDecl` fields the model mints it from), so the export builds no
     model. It matches the model's id for every routine of Continia DO. Omitted on
-    symbol-only and synthetic nodes; the 5 `OnOpenPageEvent` nodes with no
+    symbol-only and synthetic nodes; the `OnOpenPageEvent` nodes with no
     `sourcePath` are platform publishers the engine synthesizes (`synthetic: true`),
     so they have no declaration and no location by design.
   - `routineInventory` rows carry `arity` and `sourceAnchor`, the same anchor `prove`
@@ -33215,7 +33169,7 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
   rules (`path_live`) and dropped when a hop's guard contradicts what the call chain
   binds. When that leaves an effect with no listed path, `viaPathsTruncated` is set,
   because a live path exists that was not listed. Test: `cli_prove_dead_paths`
-  `DocBoth` (fails with the replay off, and with the truncation flag off).
+  `WaterThenPick` (fails with the replay off, and with the truncation flag off).
 - **Calls into Microsoft's `Base64Convert` platform codeunit have known behaviour.**
   `Base64Convert` (codeunit 2000000024 of the `System` symbol package) is `[Native]`:
   there is no AL body, so a call was an `unfetched-dependency`, an opaque cone. The
@@ -33229,7 +33183,7 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
   serves all four places that saw the routine as opaque: its direct facts in the cone,
   its call sites (`resolved`, not `unfetched-dependency`), the gap derivation, and the
   gap count's app-prefix match. On DO with BC 29's `System` symbols added to
-  `.alpackages`, 49% of the claims a Base64 call blocked now answer `no`, all as
+  `.alpackages`, some of the claims a Base64 call blocked now answer `no`, all as
   expected. Test: `cli_prove_platform_natives` (an uncataloged native stays opaque; it
   fails with an empty catalog, and with the gap exemption off).
 - **`prove` follows literal Boolean arguments through recursive SCCs** (G23). The
@@ -33257,7 +33211,7 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
   unshadowed `"X"::V` was typed, so BaseApp's
   `PriceSourceList.Add(SourceType::"All Customers")` (`SourceType: Enum "Price Source
   Type"`, overloads `Add(Enum)` / `Add(Record "Price Source")`) stayed
-  `ambiguous`. That was unresolved rows in a few of Continia DO's prove claims, all gone
+  `ambiguous`. That was unresolved rows in a few prove claims on real code, all gone
   (the claims still have other blockers). The same `K::V` shape now also closes an
   interface site over a closed enum (`closed_enum::value_enum`). An Option variable's
   `K::A` stays an option value (untyped), as before. Tests: the S9.5c enum-value
@@ -33271,8 +33225,8 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
   `ui-file-dialog` / `ui-progress`, effects `UI_FILE_DIALOG` / `UI_PROGRESS`. One
   classifier (`ui_dialog_call`) serves the body extractor and the capability cone. They
   are their own types, so the ordering engine's `UI_WINDOW_OPEN` grading does not
-  change. One of our `reaches-ui` questions moved
-  (`no` → `yes` through `UploadIntoStream`) and none contradicts
+  change. Our `reaches-ui` questions moved only
+  from `no` to `yes` through `UploadIntoStream`, and none contradicts
   its expectation. Test: `cli_prove_reaches_ui` (bare, `File.`, `Dialog`, transitive,
   and an `Update` on a codeunit variable as control). It fails when the cone drops the
   facts, and when the `Dialog` receiver check is dropped.
@@ -33321,7 +33275,7 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
   fact); the R3a-3 manifest gains the 146 facts (127 direct, 19 inherited); the policy
   facts oracle, whose recorder is gone, was re-recorded through the new
   `REMINT_POLICY_FACTS_ORACLE=1` (118 of 446 cases gain facts, none loses one).
-  DO: all four claims now `yes`, with the lookup or `TestField` as evidence. Test:
+  DO: the claims this hit are now `yes`, with the lookup or `TestField` as evidence. Test:
   `cli_prove_throws_error::throws_error_sees_implicit_runtime_errors` (guarded lookups
   and `HttpClient.Get` are controls).
 - **`Rename` is a table write in the digest and `prove`** (G19). The capability
@@ -33330,7 +33284,7 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
   a table's `OnRename` that renames another record.
   It is now a `DB_MODIFY` (a rename rewrites the row's key; the evidence keeps the
   `.Rename`), so it also gets the temp-state rule (G17) and the ordering engine's
-  write handling. No golden moved; both DO claims now `yes` with the rename as
+  write handling. No golden moved; the DO claims this hit are now `yes` with the rename as
   evidence. Test: `cli_prove_temp_writes` (a persistent and a temporary rename).
 - **`prove … writes-table` does not count temporary records** (G17, G17b). It matched
   every DB write by table, so a write to a record declared `temporary` or on a
@@ -33340,7 +33294,7 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
   caller's (`parameter-dependent`, nothing known persistent) answers `unknown` with
   the new blocker `temp-state-depends-on-caller` when nothing else decides it, while
   a caller passing a temporary record sees `known(true)` and gets `no`. On Continia
-  DO, of the claims this contradicted 25% are now `no` as claimed, the rest `unknown` (other
+  DO, of the claims this contradicted some are now `no` as claimed, the rest `unknown` (other
   open blockers), none `yes`. Tests: `cli_prove_temp_writes::writes_table_skips_temporary_records`
   (each rule removed alone fails it); `cli_implicit_trigger_cone::a3_temporary_receiver_stays_non_physical`
   now pins `no` (it pinned `yes` with the temporary write as evidence).
@@ -33350,8 +33304,8 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
   Application was missing: calls such as `ConfirmManagement.GetResponseOrDefault`,
   `NoSeries.GetNextNo` and `FeatureTelemetry.LogUsage` stayed `objectNotInGraph`. The
   folder is now walked whole, like the workspace; test apps sit beside the app's
-  folder. On Continia DO with the four BC.History roots, `primaryScoped` unknown edges
-  283 → 19 (real-unknown rate 1.35 % → 0.09 %; 726 with no sources). Test:
+  folder. On a large workspace with the four BC.History roots, nearly all of the remaining
+  `primaryScoped` unknown edges are gone. Test:
   `cli_source_dependencies::a_source_folder_dependency_resolves_with_its_modules_not_its_tests`
   (BC.History's layout: a module inside the app folder, a test app beside it), which
   fails with the old walk.
@@ -33359,14 +33313,14 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
   Every tree job on a view composed its own tree in the view's one `prepare`, and
   each tree is a whole-program snapshot: a derive per job, and each job's result
   kept its own copy of the tree's identity table and coverage until the job ran.
-  Over Continia DO with Base Application's source (G4), 408 `prove` jobs passed 40 GB
-  with no output after ten minutes. Now consecutive `Effects` readers with the same
-  flags (not `--tests`) share ONE tree over the union of their roots, answered by ONE
-  digest query (`digest_effects_each`), and share the two tables (`DigestEffects`
+  Over a large workspace with Base Application's source (G4), a batch of many `prove` jobs
+  took far too much memory and still had no output after several minutes. Now consecutive
+  `Effects` readers with the same flags (not `--tests`) share ONE tree over the union of
+  their roots, answered by ONE digest query (`digest_effects_each`), and share the two tables (`DigestEffects`
   holds them by `Arc`). A root's entries and cones are those of its own tree
   (`prove_scoped_equals_unscoped`). Measured on that workspace (release-fast,
-  `reaches-ui` jobs): 10 jobs 45 s / 4.4 GB → 28 s / 3.5 GB, 40 jobs 175 s / 10.1 GB →
-  33 s / 4.2 GB peak, every output byte-identical to the old binary's. Test:
+  `reaches-ui` jobs): 10 jobs x0.62 of the time and x0.80 of the peak memory, 40 jobs
+  x0.19 and x0.42, every output byte-identical to the old binary's. Test:
   `cli_batch_plan::batch_prove_jobs_share_one_tree` (one tree, each job equal to its
   standalone run; without the grouping it builds two). `batch_counters_one_per_view`'s
   second digest now shares the first's tree (snap 2 → 1).
@@ -33389,9 +33343,9 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
   a new `AbiEventKind::Internal`) left an internal event a plain "procedure", after
   the retired al-sem reference. The program engine's own event binding already knew
   better, but the model's event graph, `events fanout` and every detector that reads
-  the kind did not: on Continia DO `events fanout` reported 0.96 of the publishers
-  the source has (DO's and CDN's `[InternalEvent(false)]` events were missing), and
-  d19 reported every parameter of DO's internal events as unused (all false
+  the kind did not: `events fanout` left out publishers
+  the source has (`[InternalEvent(false)]` events were missing), and
+  d19 reported every parameter of internal events as unused (all false
   positives, triaged against the source; no other finding moved). The event graph now
   gives them event kind `internal` and reads `[InternalEvent(IncludeSender, Isolated)]`'s
   `Isolated` (index 1). Goldens: `ws-r0-canon-stress`'s internal event (its fixture
@@ -33405,16 +33359,16 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
   check that runs before any build (`check_write_sets`) asked, for every job and every
   other job's write, whether the job's workspace read takes that file, and redid the
   workspace's package scope (file-system path resolution) for each pair. 800
-  `query effects` jobs on Continia DO spent ~25 s there and one per routine ran over ten
-  minutes before the first job. Each distinct workspace is now resolved once, each
+  `query effects` jobs on a large workspace spent most of their time there and one per routine ran
+  for minutes before the first job. Each distinct workspace is now resolved once, each
   pair of a workspace and a write asked once, and the read and write-write checks
   look targets up instead of scanning every pair; the first clash reported is the
-  pair scan's. Measured on DO (release-fast): 200 jobs 3.1 → 1.7 s, 800 jobs 29.8 →
-  4.7 s, one job per routine in one manifest 29.4 s (the workaround of small batches on four
-  processes: 30 s), every output file byte-identical to the old
+  pair scan's. Measured there (release-fast): 200 jobs x0.55 of the time, 800 jobs x0.16,
+  one job per routine in one manifest x0.98 of the workaround of small batches on four
+  processes, every output file byte-identical to the old
   binary's. A view's demands also no longer each get copies of all later demands'
   reads (`ViewCx::later_cells`/`later_runs`, another O(n²)): one last-reader table per
-  view answers the same question (about 2 s of that largest run, one run each).
+  view answers the same question (a small part of that largest run, one run each).
   Guard: `perf_bounds::batch_write_check_is_not_quadratic` (2,000 jobs under 1 s;
   8.8 ms now, 162.6 s with the old check).
 - **A failed program build now says why.** `build_context_with` and the
@@ -33432,8 +33386,7 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
 - **A UTF-8 BOM in `app.json` no longer empties the program.** VS Code on Windows
   often writes one and the AL compiler accepts it, but `serde_json` rejected it: the
   root `app.json` failed to parse, the snapshot build returned nothing, and
-  `--analyze` said only "the program snapshot could not be built" (Continia DO 29.0's
-  `app.json` has a BOM). Every `app.json` read now goes through
+  `--analyze` said only "the program snapshot could not be built". Every `app.json` read now goes through
   `source_text::parse_app_json`, which drops a leading BOM: the workspace inputs, the
   root app id, the model instance id's version, the dependency list
   (`dependencies::parse_app_json`), the compiler golden's `preprocessorSymbols` and
@@ -33570,8 +33523,8 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
     its own temp state, so d3 and d39 report it as they would any physical record. The
     model marks the implicit row (`ModelRecordVariable.is_implicit_rec`).
 
-  Both #302 entries, measured on the pinned CDO workspace (whose page-bearing dependencies
-  all embed source), final code against the base: the same findings at `--scope primary` and
+  Both #302 entries, measured on the pinned CDO workspace (a run that does not exercise
+  the symbol path), final code against the base: the same findings at `--scope primary` and
   at `--scope all` on both sides, no fingerprint moved, and both JSON payloads
   byte-identical. Neither entry moves a CDO finding. No ABI vector or golden needed an
   update: no golden or ABI vector that existed before this change carries the page
@@ -33601,8 +33554,7 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
   call at all, because the whole body was an ERROR. Measured old against new: per-test
   outcomes identical (4,439 run, all pass, 8 skipped, on both sides), zero goldens moved
   (`check-goldens --regen` wrote nothing), and CDO `--program-call-graph-stats`
-  byte-identical (0 unknown edges, 0 recovered files on both sides). The pinned CDO code
-  does not use these shapes.
+  byte-identical. The evidence for these shapes is the lowerer test.
 
 - **d11 and d37 no longer report `Rec` in a table or table extension routine** (#299).
   There `Rec` is the receiver: the record the caller called the method on (`Cust.Foo()`),
@@ -33620,8 +33572,8 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
   (`PRecordVariable.is_receiver`, not serialized), so a `TableType = Temporary` table or an
   `IsTemporary` entry guard does not hide it. New stats key `callerOwnedRec` on both
   detectors. Measured on this branch (release-fast, findings removed, 0 added, no other
-  detector moved): Base App single-app scope all, d11 2321 → 1101 and d37 1400 → 550; CDO
-  primary, d11 to 0.13 and d37 to 0.25; CDO all, d11 to 0.34 and d37 to 0.19. Every
+  detector moved): Base App single-app scope all, d11 2321 → 1101 and d37 1400 → 550; on
+  CDO both fall clearly too, in scope primary and in scope all. Every
   removed finding is a d11/d37 finding on table `Rec` on the base; triage samples were all
   false positives (Base App d11 18/18, d37 18/18, field `OnLookup` 6/6; CDO primary d37
   and d11 all of them). The table field `OnLookup` case relies on a write that was measured as
@@ -33787,7 +33739,7 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
   and dependency-boundary rules as writes. A read reached only through a
   dependency call is a boundary group that stops at the first dependency
   routine. Reads get `detail.tempState` through the same L4 join as writes,
-  where L4 holds the operation (about 7% of reads on CDO; see below). A
+  where L4 holds the operation (only a small part of the reads on CDO; see below). A
   `DB_READ`'s `factId` key also names its table, so reads of two tables
   witnessed at one operation keep distinct ids. The document gets `payload.includeReads: true`. Without the flag the
   output is byte-identical (no golden moved). `schemaVersion` did not move for
@@ -33805,35 +33757,35 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
     - `DB_READ` is **not ordering-graded**: its `guarantees` and
       `scopedGuarantees` are always empty, meaning "not graded", not "no
       label applies". The other effects' guarantees do not change.
-  - **Cost on CDO** (pinned `bc3ccb18`, release-fast, `VmHWM`, median of 3,
-    flag on against off; full table in
+  - **Cost on CDO** (release-fast, `VmHWM`, median of 3,
+    flag on against off; more in
     `docs/measurements/2026-10-25-issue-246-digest-include-reads.md`):
 
-    | shape | CPU-s | peak (KiB) | output bytes |
-    |---|---|---|---|
-    | `d` (`--file $F`) | 127.5 vs 125.5 (+1.6%) | 3,155,088 vs 3,163,188 (−0.3%) | +22% |
-    | `h` (a `--file` with many roots) | 493.4 vs 423.4 (+16.5%) | 3,663,632 vs 3,412,092 (+7.4%) | +21% |
-    | `ds` (single-app) | 30.5 vs 30.5 | 732,292 vs 722,476 (+1.4%) | +25% |
-    | `Up` batch `[a, d, h, ev, qt]` | 486.0 vs 442.3 (+9.9%) | 4,062,196 vs 3,729,108 (+8.9%) | +21% (d+h) |
+    | shape | CPU | peak |
+    |---|---|---|
+    | `d` (`--file $F`) | +1.6% | −0.3% |
+    | `h` (a `--file` with many roots) | +16.5% | +7.4% |
+    | `ds` (single-app) | unchanged | +1.4% |
+    | `Up` batch `[a, d, h, ev, qt]` | +9.9% | +8.9% |
 
-    Walls were measured under host load 5–24, so CPU-seconds are the cost
-    figure (wall `d` 27.5 vs 27.4 s, `h` 58.4 vs 47.8 s, `Up` 61.0 vs 56.1 s).
+    The output grows too. Walls were measured under host load 5–24, so CPU-seconds are the
+    cost figure (wall `d` x1.00, `h` x1.22, `Up` x1.09).
     The `Up` peak passed the batch admission row, so a digest job with
     `--include-reads` is its own kind, `("digest reads", X)` at
     16 × 256 MiB = 4,194,304 KiB (`("digest reads", S)` at 3 × 256 MiB, from
     `ds`). A plain digest keeps `("digest", X)` at 15. The worker count does
     not change for any measured shape.
-  - **Known `tempState` gap:** on CDO, 93% of `d`'s reads (and of
+  - **Known `tempState` gap:** on CDO, most of `d`'s reads (and of
     `h`'s) have no `tempState` and a `temp-state-incoherent`
     (`no-l4-row`) diagnostic. This is not read-specific: the default output
     already carries write effects with the same diagnostic. The
     capability cone reaches operations that the root's L4 summary does not
     hold.
-    - Almost all of them (99% on `d`) are witnessed at one RecordRef
+    - Many of them are witnessed at a RecordRef
       `FindFirst` with no resolved table. Such a fact matches a read of any
       table (`fact_equivalent`), so for those effects the evidence line is
       not where the table is read.
-    - The count is also inflated by that one RecordRef site.
+    - The count is also inflated by such RecordRef reads.
 
 - **Hidden `--l4-host` LSP flag: an incremental L4 host (#222).** Off by default and
   hidden from `--help`. With the flag, each workspace root, once built, gets a
@@ -33942,13 +33894,10 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
   (graph's missing-`id` error names the job's own).
   `KIND_PEAK_KIB` holds the step-12 CDO bench's measured rows
   (`docs/measurements/2026-10-25-issue-277-160-step12.md` Part 4b), one per command and
-  universe, rounded up to 256 MiB: cross-app 13 steps (3.25 GiB) for analyze, fingerprint,
-  prove, events fanout/chains and query touches/effects, 15 (3.75 GiB) for digest, 39
-  (9.75 GiB) for policy check, 10 (2.5 GiB) for graph; single-app 3 (0.75 GiB), and 6
-  (1.5 GiB) for fingerprint and diff. A manifest without `policy check` derives `W` = 4,
+  universe, rounded up to 256 MiB. A manifest without `policy check` derives `W` = 4,
   with it 2. Stated limits (spec 12A-19): a batch whose view holds `policy check` and
   other cross-app jobs peaks at about 1.22 × the policy job alone (the union of the jobs'
-  requests; measured 10,056,180 KiB against `policy check`'s 8,273,244), above the 1.15 ×
+  requests), above the 1.15 ×
   bound, reported and not gating; and a manifest path or stream directory that is not
   UTF-8 still fails, because a run's job lines and its worker stream names are JSON
   strings.
@@ -34110,8 +34059,8 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
   error-recovery trees of broken input, and a cache minted from those must not be reused.
   Measured old vs new: per-test outcomes identical (3,988 run, all pass, on both sides),
   zero goldens moved, the stamp kept its length so `dry-run.txt` did not move, CDO
-  `--program-call-graph-stats` byte-identical, and zero recovered files and zero
-  `parseIncomplete` routines on CDO on both sides.
+  `--program-call-graph-stats` byte-identical, and no recovered file and no
+  `parseIncomplete` routine on CDO on either side.
 - `alsem diff`: rename normalization is one hop, as a rule. A `--renames` target, or
   a paired signature change's new id, is never looked up again as an old id. With a
   user entry `X→T` and an old `T` paired to new `U`, `X`'s facts stay on `T` and old
@@ -34225,7 +34174,7 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
   followed by a call that hands `Rec` to an unresolved, ambiguous or arity-mismatched
   callee is now suppressed as unknown, exactly as for a local record. In cross-app mode
   this also suppresses d37 for dependency callers, whose calls have no callee edge in
-  the workspace graph (CDO `--scope all`: d37 to 0.47; primary unchanged; measured on
+  the workspace graph (CDO `--scope all`: fewer d37 findings; primary unchanged; measured on
   the final code, identical to the design prototype by fingerprint).
 - **d11, d21 and d33 now see helper loads and filters on `Rec`** (#272): a `var` helper
   that loads (d11, d21) or filters (d33) the implicit `Rec` now counts, as it does for a
@@ -34253,7 +34202,7 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
 - **`digest` is no longer several times slower since #160 step 6** (#289). Step 6's
   proof cap (count distinct candidates after the boundary cut) made the proof walk
   hash each crossed partial path's full candidate key (the projected hops' JSON) on
-  every pop, hundreds of millions of times on CDO. The walk now gives each distinct
+  every pop, far too many times on CDO. The walk now gives each distinct
   key a small number once, when it first meets it, and a pop checks that number in a
   list. The walk's order, its limits and its output are unchanged, and so is the
   cap's rule. A new unit test counts the key hashes on a CDO-shaped fixture (2, where
@@ -34446,10 +34395,8 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
   counts the asserts of both arms. A root-app call to a routine that a nested app also
   declares with the same object type and number (and signature) is credited to the
   root app's routine: the graph merges the two (program-graph identity, #250).
-  On the CDO Test app: 5% of the tests
-  with no own assert and 3% with none reachable, 72% of the `AreEqual`-family calls
-  with a literal expected value. JSON run time, median of 15 runs, release-fast: 183 ms
-  before, 193 ms after. Text and CSV do no extra work.
+  JSON run time on a private test app, median of 15 runs, release-fast: x1.05. Text and
+  CSV do no extra work.
 - `alsem analyze --format json`: every finding gains `looseFingerprint` (#247), a key
   that stays equal when the same problem moves to another routine of the same object.
   `fingerprint` is byte-identical: it is still the same problem in the same routine, and
@@ -34488,8 +34435,8 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
   Confidence, ids, fingerprints and loose fingerprints are unchanged, so baselines and
   suppressions keep matching. Such findings no longer trip `analyze --fail-on high` or
   show under `--min-severity high`; SARIF reports them as warnings. `alsem policy check`
-  is unchanged. On the pinned CDO workspace, 0.79 of the d35 findings (primary scope; 0.51
-  at `--scope all`) move to medium; primary `bySeverity.high` drops to 0.93.
+  is unchanged. On the pinned CDO workspace, many of the d35 findings move to
+  medium, in primary scope and at `--scope all`, and primary `bySeverity.high` drops.
   This supersedes #148's note that the unknown answer keeps severity high.
 
 ### Fixed
@@ -34735,7 +34682,7 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
     subscriber row to its node (J5's span map is gone). The first
     `#if` arm of the Base Application's `GetPurchaseHeaderPageID` now gets its 5 program
     edges (they were `Unknown(NoProgramSite)`), and one of them raises
-    `OnAfterGetPurchaseHeaderPageID`: that is the 14 `d9` moves. `RowNodes.decl_anchor`,
+    `OnAfterGetPurchaseHeaderPageID`: those are the `d9` moves. `RowNodes.decl_anchor`,
     `j5_node` and `RowNodes::build`'s `edges`/`demand` parameters are deleted.
   - **The re-keying (stage A, byte-neutral).** `RoutineIx` (a row's position) is stored in
     `CallEdge.from_ix`; the L4 interner's index is renamed `SolveIx`. The carrier is split:
@@ -34796,8 +34743,8 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
     filed for step 6); the detectors that pick their own row (class R: d1
     reach/dataflow/cohort, d2, d3, d13, d18, d47, d49, d51 and the gate's `kept_ids`); the
     cone, the solve, the event graph and the spans stay per string id. Census counters of
-    the event graph count per (id, node). Two stated limits, neither with a CDO witness (CDO's
-    2 collision groups have equal facts at every point): within one collided id, order and
+    the event graph count per (id, node). Two stated limits, neither with a CDO witness (collision
+    groups there have equal facts at every point): within one collided id, order and
     position comparisons between entries of different arms (the dependency order index's
     `order_id`s, the snapshot's operation index) are not meaningful; and readers of the
     snapshot's call-site evidence (`unresolved_cone`, `digest`, `ordering_engine`) pick a
@@ -34813,13 +34760,13 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
   `CACHE_VERSION_GRAMMAR` is now `tree-sitter-al-v4.4.1-960ed312-native`. Measured old vs
   new: per-test outcomes identical apart from the two new lowerer tests (3,597 -> 3,599, all
   pass), zero goldens moved, the stamp kept its length so `dry-run.txt` did not move, CDO
-  `--program-call-graph-stats` byte-identical (SHA-256 `c032c8db…94ef`, as at `4d75846c`).
+  `--program-call-graph-stats` byte-identical (also to the output at `4d75846c`).
 - #160 steps 10 + 11a: the adapter pairs call sites by key, and routine identity is recorded
   once at assembly (part of #160). Output is unchanged: no golden moved, and on CDO the SARIF
   (both scopes, cross-app and single-app) and the call-graph histogram are byte-identical.
-  Measured on CDO (server1, `release-fast`, 5 runs a side): cross-app `analyze` drops from
-  26.9 s to 18.6 s, the join span `b3.adapter.join` from 8,381.6 ms to 90.3 ms, and the kernel
-  peak from 3,219 MB to 3,070 MB; single-app is unchanged within noise. Numbers and bounds:
+  Measured on CDO (server1, `release-fast`, 5 runs a side): cross-app `analyze` drops to
+  x0.69, the join span `b3.adapter.join` to x0.011, and the kernel
+  peak to x0.95; single-app is unchanged within noise. Method and bounds:
   `docs/measurements/2026-10-22-issue-160-steps10-11a.md`.
   - **The key join (step 10).** A model call site and a program edge now pair by
     `SiteIx = (FileIx, expression index)`: the resolver stamps it on each call-site edge
@@ -34841,7 +34788,7 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
   - **The cross-app census counts only callers the model holds** (10A-2): a dependency
     routine the workspace does not demand is no longer a lost site. The cross-app loss gate
     on CDO is exactly the known residual (XmlPort record ops the body walk misses,
-    `caller_mismatch` sites of one `#if`-split routine, their fallback sites).
+    `caller_mismatch` sites of `#if`-split code, their fallback sites).
   - **Census.** A `[retained-census] collision …` line per model (rows sharing a string id,
     split by node and role, plus `j2_alias_nodes` and `j5_compat_rows`: event-subscriber
     rows whose recorded J5 answer is not their true node), and four new
@@ -34879,9 +34826,9 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
   - This holds in every mode that wants derived rows. The raw output (`RawOnly`, and the raw half
     of `Both`) is unchanged, and no golden moved.
   - Amendments to the epic: 7B-1, the memo key is the callee Cone-SCC, and there is no
-    `FactKeyInterner` or hash-consed `SetArena` (measured net gain about 131 ms); 7B-2, the
+    `FactKeyInterner` or hash-consed `SetArena` (the measured net gain is small); 7B-2, the
     bounded timer is `singleton + bfs_fold`; 7B-3, the cone-span bound subtracts both bands;
-    7B-4, X is derived at this step's base, `afd5d88f` (X = 4,382.1 ms, a projection).
+    7B-4, X is derived at this step's base, `afd5d88f` (a projection).
   - Census (`ALSEM_CONES_CENSUS=1`): the `singleton:` line drops `fold=` and gains
     `memo= row= open= own=`. A new `closed:` line carries `memo_builds`, `memo_reads`,
     `memo_entries`, `scc_set_folds`, `singleton_scans` and `memo_live_max`. The
@@ -34891,10 +34838,10 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
     step. T7'/T8' replace T7/T8 and compare `DerivedOnly` with the fold of a streamed `RawOnly`
     composition, so they survive step 6's removal of `Both`.
   - Measured on CDO (`docs/measurements/2026-10-21-issue-160-step7b.md`): `singleton + bfs_fold`
-    5,473.8 → 1,056.7 ms; `context.capability_cones` 11,601.5 → 6,365.4 ms (medians of 5
+    x0.19; `context.capability_cones` x0.55 (medians of 5
     interleaved rounds, parent `fd77939d`, head `f3ccb89c`). Both bounds are met and neither
-    is void. SARIF is byte-identical in both scopes and the histogram SHA is equal. Cross-app
-    `policy check` is 13.3 s faster (107.1 → 93.8 s).
+    is void. SARIF is byte-identical in both scopes and so is the histogram. Cross-app
+    `policy check` is faster (x0.88).
 - `/issue` (flow speed-ups, P1): findings-register marks are scoped to what changed. Each
   entry carries an `anchor` (the file and lines, or the fix commit, its fix lives in) and an
   `anchor_hash`; an edit resets only the marks of entries whose anchor lines changed, plus
@@ -34988,8 +34935,8 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
   Fixed). `CACHE_VERSION_GRAMMAR` is now `tree-sitter-al-v4.4.1-4d75846c-native`. Measured
   old vs new at the bump: per-test outcomes identical apart from the two new lowerer tests
   (3,584 -> 3,586, all pass), zero goldens moved (the stamp kept its length, so
-  `dry-run.txt` did not move), CDO `--program-call-graph-stats` byte-identical (SHA-256
-  `c032c8db…94ef`). Limits: only a `call_statement` named `else` is skipped. In a file that
+  `dry-run.txt` did not move), CDO `--program-call-graph-stats` byte-identical.
+  Limits: only a `call_statement` named `else` is skipped. In a file that
   already has an ERROR, a name the parser recovers in statement position may now be a
   `call_statement`, and is lowered as a call; so is a half-typed name before `end`
   (`begin Fo end`) and a misread or recovered `begin`/`end` (grammar deferred item 43).
@@ -35006,14 +34953,13 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
   D7a-2). Spec: `docs/superpowers/specs/2026-10-20-issue-160-step7a-scc-membership-design.md`.
   - **Headline.** On CDO (`cdo_ws`, cross-app `analyze`, server1, `release-fast`,
     parent `d37e8634` against head `7bb9f90c`, 5 interleaved rounds per side) the cone
-    span `context.capability_cones` drops from 18.8 s to 10.1 s (median 18,782.9 →
-    10,104.4 ms, −8,678.5 ms, head lower in 5/5), and the per-member walk no longer
-    runs (`bfs_walk` 8.3 s → 0).
+    span `context.capability_cones` drops to x0.54 (median, head lower in 5/5), and the
+    per-member walk no longer runs.
   - **Byte identity.** No golden moved in any commit. On CDO the SARIF is
     byte-identical at `--scope primary` and `--scope all`, the
-    `--program-call-graph-stats` SHA-256 is `c032c8db…` on both sides (as at step 4),
-    and the retained `context.cone_derived` (65,273,122 B) and `context.summaries`
-    (36,400,882 B) are equal on both sides. Numbers:
+    `--program-call-graph-stats` output is byte-identical on both sides (as at step 4),
+    and the retained `context.cone_derived` and `context.summaries`
+    are equal in size on both sides. Method:
     `docs/measurements/2026-10-20-issue-160-step7a.md`.
   - **The old path is test-only.** `RecursiveMembership::PerMemberWalk` is
     `#[cfg(test)]`; it is the oracle of T7 (fixtures) and T8 (CDO, in
@@ -35034,7 +34980,7 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
   - **M3 deferred to step 6.** The Cone pair joins `ExecRelation` at step 6, its
     second permanent reader (spec §4.6).
   - **Coverage limits.** CDO has no recursive ROOT SCC, so the root-set build never
-    runs on CDO: root recursive SCCs are not oracle-checked on CDO (roots 0). The
+    runs on CDO: root recursive SCCs are not oracle-checked on CDO. The
     build is covered by the hand graphs, whose recursive SCCs are roots in T1, T2,
     T3, T3b, T4, T5, T6(a), T10 and T11 (T2's break, an empty root set, is the one
     that targets it), by T7's 4 fixture roots per mode, and by the census CLI test
@@ -35047,14 +34993,13 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
     Tarjan starts only from `nodes`, so an SCC with no member in `nodes` is always
     reached from outside and is never a root.
     `scc_set_none_for_an_scc_with_no_emitted_member` pins the non-root case instead.
-  - **Speed.** The stop rule (§6) passed on server1 before the switch. A7a.4 met: head
-    `bfs_walk` median 0.0 ms ≤ 1,000 ms. A7a.5 met and not void (void check 6,745.7 ≥
-    1,808.6): the cone saving 8,678.5 ms ≥ 5,841.4 ms (amendment 7A-1), and ≥ 6,745.7
-    ms in the literal form. `bfs_fold` (reported) 747.1 → 394.4 ms. Reported, no bound:
-    `analyze --single-app` wall 3.8 s on both sides (+0.1 s, inside the 0.5 s band);
-    cross-app `policy check` (`Both`, which folds the set and still walks) 85.0 → 76.9 s,
-    head lower in 5/5, so `Both` has no regression. Polled RSS unchanged within the band
-    (693.3 / 699.1 MB and 13,806.9 / 13,816.1 MB).
+  - **Speed.** The stop rule (§6) passed on server1 before the switch. A7a.4 met: the
+    head's `bfs_walk` median is under its bound. A7a.5 met and not void: the cone saving
+    is above its bound, as amended (amendment 7A-1) and
+    in the literal form. `bfs_fold` (reported) x0.53. Reported, no bound:
+    `analyze --single-app` wall unchanged (inside the 0.5 s band);
+    cross-app `policy check` (`Both`, which folds the set and still walks) x0.90,
+    head lower in 5/5, so `Both` has no regression. Polled RSS unchanged within the band.
 - #160 step 4: one execution relation per view. `ExecRelation`
   (`src/engine/l4/exec_relation.rs`) is built once from one split of the calls:
   workspace callers' calls plus every event dispatch (the Primary payload, in
@@ -35070,10 +35015,10 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
   payload). The r3a5 projection reads the relation and the model's own event graph.
   The snapshot stays on its own legacy-cut graph until step 6.
   - **Byte identity.** No golden moved. The CDO detector baseline and the
-    `--program-call-graph-stats` histogram are unchanged (CDO `bc3ccb18`, parent
+    `--program-call-graph-stats` histogram are unchanged (parent
     `c554b704` against head `0729f7f7`, `release-fast`): the same findings at
     `--scope primary` and at `--scope all`, no detector changed,
-    no fingerprint added or removed; histogram SHA-256 `c032c8db…` on both
+    no fingerprint added or removed; histogram byte-identical on both
     sides; SARIF byte-identical in both universes. Numbers:
     `docs/measurements/2026-10-20-issue-160-step4.md`.
   - **Dependency uncertainty kept.** The dependency half's uncertainty edges,
@@ -35098,22 +35043,21 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
     `crossapp.field_index` / `crossapp.base_facts`. Census buckets `rel.graph`,
     `rel.scc`, `rel.dependency_uncertainty` replace `base.graph`,
     `base.combined_scc`, `base.event_graph`, `base.nodes`, `context.graph` and
-    `l4.scc`. On CDO the renamed graph and SCC buckets keep their bytes
-    (cross-app 26 294 162 B and 4 590 120 B, single-app 6 349 073 B and
-    794 455 B); `base.event_graph` (2 830 824 B) and `base.nodes` (3 324 090 B)
-    are gone and `rel.dependency_uncertainty` is new (77 904 B cross-app, 0
-    single-app), −6 077 010 B net cross-app. The `view.release` trace instant names `Rel` where it
+    `l4.scc`. On CDO the renamed graph and SCC buckets keep their bytes;
+    `base.event_graph` and `base.nodes`
+    are gone and `rel.dependency_uncertainty` is new (cross-app only, and far
+    smaller), a net saving cross-app. The `view.release` trace instant names `Rel` where it
     named `Graph`.
   - **Single-app SCC lifetime.** The single-app SCC is now built before the det
     fill's cone and lives in `Cell::Rel` until it is released, longer than `l4`
     held it (through the cone walk; in `events --single-app` and `policy check
-    --single-app` until their last release). About 0.8 MB on CDO, bounded by three
+    --single-app` until their last release). Little memory on CDO, bounded by three
     single-app peak bounds, all met on CDO (5 interleaved rounds, band 3 % of
-    each metric's parent median): `analyze --single-app` process 578 → 577 MiB,
-    post-attach 297 → 296; `policy check --single-app` 576 → 577, 455 → 458;
-    `events fanout --single-app` 575 → 576, 297 → 294; stdout equal. Reported
-    cross-app peaks are flat or lower: `analyze` 2835 → 2834 / 2139 → 2136,
-    `digest` 2837 → 2835 / 2160 → 2118 (post-attach lower in 5/5; the deleted
+    each metric's parent median): the process and post-attach peaks of
+    `analyze --single-app`, `policy check --single-app` and
+    `events fanout --single-app` stay within about 1 %; stdout equal. Reported
+    cross-app peaks are flat or lower: `analyze` x1.00 / x1.00,
+    `digest` x1.00 / x0.98 (post-attach lower in 5/5; the deleted
     transient copies of the calls, not in the retained census).
   - **Tests.** New: three behaviour pins on the base code (a dependency caller of
     a dependency publisher stays out of the subscriber's reverse graph and commit
@@ -35152,15 +35096,7 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
     dependency routines with bodies), plus an inline fixture, a forced roles cap,
     and CDO in both modes (single-app and cross-app). The inline
     fixture puts each kind in a non-recursive routine, a self-loop and a
-    two-member cycle, because the inputs miss those cells. On CDO every recursive
-    cell is 0 single-app, and only a few are not 0 cross-app:
-
-    | kind | single-app: non-recursive | self-loop | multi-member | cross-app: non-recursive | self-loop | multi-member |
-    |---|--:|--:|--:|--:|--:|--:|
-    | ambiguous-overload | some | 0 | 0 | some | some | some |
-    | external-target | some | 0 | 0 | some | 0 | 0 |
-    | interface-open-world | some | 0 | 0 | some | 0 | some |
-    | member-not-found | 0 | 0 | 0 | 0 | 0 | 0 |
+    two-member cycle, because the inputs miss those cells.
 
   - **Gap deviation.** `tests/gap` keeps its scenarios as inline AL strings inside
     the integration crate, which a lib test cannot reach, and an integration test
@@ -35239,7 +35175,7 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
   - nextest starts the slow `r3`, `cli` and `r4` binaries first (`priority = 50`), so
     the suite no longer ends on a tail of a few long tests.
   - `scripts/cdo-gate` runs `program_resolve_harness` on 4 threads instead of 1
-    (measured on CDO: 17-18 s against 36-38 s; the harness shares one CDO context
+    (measured on CDO: about half the time; the harness shares one CDO context
     and writes nothing outside regen mode or its own tempdir).
   - CI caches cargo builds (`Swatinem/rust-cache@v2` in `ci.yml`).
   - agentflow: a `bench` run (`agentflow run --name bench -- python scripts/bench_ab.py …`)
@@ -35266,13 +35202,13 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
     - Cross-app, the context shares the base's graph and SCC instead of building its own.
   - **No output byte moves.** The CDO SARIF, digest, prove, query, fingerprint, histogram and detector baseline are identical.
   - **CDO numbers** (`docs/measurements/2026-10-19-issue-160-step2.md`):
-    - `digest` takes 33.8 s instead of 52.7 s: its second, all-detector context is gone.
-    - `prove`'s peak is 575 MiB instead of 2235 MiB, and it takes 4.2 s instead of 6.9 s.
-      - The peak and 1.7 s of the time come from computing effects for its one root, not for every root.
-      - 0.3 s comes from the deleted context.
-      - About 0.7 s comes from the deleted private bundle solve; that part has no span, so it is not isolated.
-    - analyze's post-attach peak is 99 MiB lower, digest's 380 MiB lower. Their process peak is set during attach (about 2835 MiB) and does not move.
-    - `digest --single-app`'s post-attach peak is 11 MiB higher, inside its 3 % bound. The solve's retained output (`l4.bundle` + `l4.scc`, 2.2 MB on CDO) now stays alive through snapshot composition; the rest of the 11 MiB is not attributed.
+    - `digest` takes x0.64 of the time: its second, all-detector context is gone.
+    - `prove`'s peak is x0.26, and it takes x0.61 of the time.
+      - The peak and most of the time come from computing effects for its one root, not for every root.
+      - A small part comes from the deleted context.
+      - Some comes from the deleted private bundle solve; that part has no span, so it is not isolated.
+    - analyze's and digest's post-attach peaks are lower. Their process peak is set during attach and does not move.
+    - `digest --single-app`'s post-attach peak is a little higher, inside its 3 % bound. The solve's retained output (`l4.bundle` + `l4.scc`) now stays alive through snapshot composition; the rest of the rise is not attributed.
   - **Commands.**
     - `digest`, `prove` and `events fanout|chains` no longer build a second context with every substrate.
     - `digest`, `prove` and `query` no longer run a private bundle solve.
@@ -35298,8 +35234,8 @@ Spec: `docs/superpowers/specs/2026-10-29-intent-evidence-design.md` (rev 3).
   - **Library API.**
     - `build_detector_context` returns an `OwnedContext`; read the context with `.ctx()`.
     - `assemble_and_resolve_cross_app_program` returns `Result<_, CrossAppFailure>` instead of `Option`.
-    - `R3a5CrossAppBase.graph` / `.combined_scc` are `Arc`s, and its `injected_typed_edges` field is gone. Those edges were a second copy of what `graph` holds, about 16 MB on CDO.
-    - `R3a5CrossAppBase.upgraded_bindings` is gone: it was a second copy of `resolved.calls.upgraded_bindings`, about 15.5 MB on CDO. A cross-app `build_l4` reads the base's `field_index` (through `CrossAppInputs`) instead of building its own.
+    - `R3a5CrossAppBase.graph` / `.combined_scc` are `Arc`s, and its `injected_typed_edges` field is gone. Those edges were a second copy of what `graph` holds.
+    - `R3a5CrossAppBase.upgraded_bindings` is gone: it was a second copy of `resolved.calls.upgraded_bindings`. A cross-app `build_l4` reads the base's `field_index` (through `CrossAppInputs`) instead of building its own.
     - `DetectorOutput` derives `Debug, PartialEq, Eq`; the superset-mask parity test compares the whole output.
 
 ### Removed
@@ -35629,7 +35565,7 @@ A major version, because some changes break existing users. Each one is describe
   `&ProgramReport`; `cross_app_demand` and `Histogram::of_edges` take any iterator of
   edges instead of a slice. A `ResolvedProgram`'s meta and body are read through
   `meta()` / `body()` only, so one build's meta cannot be swapped onto another's body. The retained census gains an `inputs` bucket (the
-  command's `InputSet`, 5.30 MB on CDO), `program.snapshot_texts` now counts the
+  command's `InputSet`), `program.snapshot_texts` now counts the
   dependency units only, and `program.report` still counts the coverage contract's
   `missing`/`extra` and the recovered files. No output byte moves. The CDO numbers:
   `docs/measurements/2026-10-19-issue-160-step1b.md`.
@@ -35734,7 +35670,7 @@ A major version, because some changes break existing users. Each one is describe
   - A user policy matching capability `op: read` matches fewer facts.
   - d44 (event multi-subscriber overlap) loses a read-after-write finding when the
     reader subscriber's only read of that table was a `TestField`. Measured on CDO:
-    one removed at `--scope all` (Sales Header on `OnBeforePostSalesDoc`), none at
+    it happens at `--scope all`, not at
     `--scope primary`; some required `TableData R` rows removed.
   - d1/d2 prune a callee whose cone no longer touches a table; a callee that only did
     `TestField` is now pruned, which can free walk budget and ADD a d2 finding that
@@ -35791,17 +35727,15 @@ A major version, because some changes break existing users. Each one is describe
   dependency routines only. A workspace without `app.json` fails in both modes with
   `could not compute modelInstanceId`; any other failure to build the cross-app model names
   `--single-app`.
-  CDO (`U:/Git/DO-cdo-baseline/Cloud`, release-fast, before = single-app): `events fanout`
-  4.5 s → 22.8 s and x1.32 the events (a few hot or with partial coverage); `events chains`
-  4.2 s → 22.2 s, x1.32 the roots; `policy check` 4.2 s → 24.2 s, x2.6 the results
-  (most new ones `no-commit-in-event-subscribers`, then `no-http-from-table-triggers` and
-  `install-codeunit-no-business-data-writes`; `routinesEvaluated` unchanged, every
-  workspace routine). Of the new or changed policy findings, 56 % were triaged real and 44 %
-  false positives, none from the cross-app plumbing: most come from existing reachability and
-  transaction-boundary limits (mostly a Guided Experience commit that runs only for
-  `IsPrimarySetup = true`, else a commit an early exit makes unreachable or a commit inside a page
-  started non-modally), and the rest from the `* Setup` table-name exemption, which does not cover a
-  feature-flag table. `--single-app` output is identical to the old default apart from the
+  CDO (release-fast, before = single-app): `events fanout` takes x5.1 the time and reports
+  more events, `events chains` x5.3 with more roots, and `policy check` x5.8 with more
+  results (`routinesEvaluated` unchanged, every
+  workspace routine). The new or changed policy findings were triaged: some are real and some
+  false positives, none of these from the cross-app plumbing. They come from existing reachability and
+  transaction-boundary limits (a commit that runs only for one parameter
+  value, a commit an early exit makes unreachable or a commit inside a page
+  started non-modally) and from the `* Setup` table-name exemption, which covers
+  only tables named so. `--single-app` output is identical to the old default apart from the
   `dependencies` key. `alsem analyze` findings, `--program-call-graph-stats` and the CDO
   fingerprint are byte-identical before and after this change.
 - `CapabilitySnapshot.pd_solution` (not serialized): the producer solve as an arena of
@@ -35887,13 +35821,12 @@ A major version, because some changes break existing users. Each one is describe
   (`pd_solve::ConeArena`: producers, states, links and a per-routine index; #69 D1).
   A link indexes the arena's table of distinct edges, and a resolved entry borrows its
   first-hop edge from the graph, instead of each owning a clone of the edge and its five
-  strings: on CDO `alsem analyze`, 984,412 links share 15,172 edges, and the solve holds
-  119.2 MiB (counted at capacity, with `Vec` slack and table overhead). The analyzer drops the
+  strings: on CDO `alsem analyze`, a great many links share each edge. The analyzer drops the
   arena once the cone is built.
 - `alsem digest` frees the snapshot (with its solve arena), the ordering entries and the L4
   store as soon as the digest query is done, before the envelope's detector run and the
-  JSON projection. CDO digest probe (the first 200 files) peak RSS: 6446..6488 MiB before
-  #69, 5297..5333 MiB now; output byte-identical (#69 D1.4).
+  JSON projection. CDO digest probe (part of the files) peak RSS: x0.82 with
+  #69; output byte-identical (#69 D1.4).
 - `viaPathsTruncated` now also means a non-empty path set is not known to be complete: a
   state or depth limit cut the witness enumeration (BFS or proofs). Such effects can move
   from `conditional` to `unknown` conditionality, ordering chains report `capped`, and
@@ -35920,17 +35853,17 @@ A major version, because some changes break existing users. Each one is describe
   show `temp-state-incoherent`, and it does not count it as an incomplete witness: the
   diagnostic is about the rendered `tempState`, which no prove obligation reads (prove still
   treats only `evidence-unavailable`, and `viaPathsTruncated`, as an incomplete witness).
-- Measured on the CDO baseline (`bc3ccb18`, release-fast, against master before #69), #69 as
-  a whole: `aldump --program-call-graph-stats` is byte-identical (unknown 0). Detectors only
-  lose tables, never gain a write: `alsem analyze` cross-app default findings move by under 0.1 %
-  at `--scope primary` and by -0.6 % at `--scope all` (mostly d43, then d44; d9, d8 and
-  d50 `affectedTables` shrink; the opt-in set shrinks by 1.3 % / 1.2 %, in d45 and d49).
+- Measured on the CDO baseline (release-fast, against master before #69), #69 as
+  a whole: `aldump --program-call-graph-stats` is byte-identical. Detectors only
+  lose tables, never gain a write: `alsem analyze` cross-app default findings hardly move
+  at `--scope primary` and fall a little at `--scope all` (in d43 and d44; d9, d8 and
+  d50 `affectedTables` shrink; the opt-in set shrinks a little, in d45 and d49).
   Every change is a `Validate`/`Copy`/`TransferFields` no longer counted as a write, a
   write now known temporary, or d45's per-publisher cap letting a hidden table in.
-  `temp-state-incoherent`: 0 over the DB_INSERT/DB_MODIFY/DB_DELETE effects of every root.
-  Cost: peak RSS of `alsem analyze` unchanged (2827..2838 MiB before, 2830..2835 now), the
-  digest probe 6446..6488 -> 5297..5333 MiB, wall time +6.5% (analyze) and +4.3% (digest);
-  the solve holds 119.2 MiB (analyze) and 186.7 MiB (digest probe), 4.2% and 2.9% of peak.
+  No `temp-state-incoherent` over the DB_INSERT/DB_MODIFY/DB_DELETE effects of every root.
+  Cost: peak RSS of `alsem analyze` unchanged, the
+  digest probe x0.82, wall time +6.5% (analyze) and +4.3% (digest);
+  the solve holds 4.2% (analyze) and 2.9% (digest probe) of peak.
 - `alsem digest --file` / `--diff` find changed roots by routine declaration SPAN: the
   first attached attribute line through the header, `var` section, body and `end;`. Before,
   a routine was matched only through the start lines of the operations and call sites the
@@ -36337,7 +36270,7 @@ A major version, because some changes break existing users. Each one is describe
   - The differential route verifier now checks every declaration with the subscriber's full routine id, not just the first one with the same name and arity. It accepts the second arm's route. It still rejects a route that only a sibling overload declares. It now also rejects a route whose id names an existing routine with a wrong signature fingerprint. It still accepts a route when the object or routine name cannot be found at all.
   - The model event graph now emits each edge once per subscriber routine id, not once per `#if` row. It used to give such a routine every edge twice. The `EventCensus` per-subscription counters now count per routine id. `unmapped_subscribers` no longer counts a row whose routine id another row mapped, so a dependency's `#if` duplicate does not read as a lost subscription.
   - A verifier test that built its subscriber id with a wrong literal `sig_fp` is fixed, and gains a twin that would catch the same mistake again.
-  - No golden moved. On CDO, the `--program-call-graph-stats` output is byte-identical: no CDO routine has differing event facts across `#if` arms (measured: 28 same-signature groups, all in dependencies).
+  - No golden moved. On CDO, the `--program-call-graph-stats` output is byte-identical: no CDO routine has differing event facts across `#if` arms (measured).
 - A write that a publisher routine inherits from its event subscribers now has a witness path through the subscriber (#98). Before this fix, `digest` of the publisher procedure, and a fingerprint witness of it, showed such a write with `viaPaths: []`, `sourceKind: unavailable`, and a `first-hop-not-found` witness diagnostic. The cause: an inherited fact names its first hop by the edge's call site, or since #96 by its trigger op, and an `event-dispatch` edge has neither. The cone, `prove` and `fingerprint` all saw the write; only the witness was missing. A routine that RAISES the event already had the path, because there the event edge is the second hop.
   - The new `witness_first_hop_event_id` field is set from the first hop's event id, the same way the trigger op is set, and is written as `witnessFirstHopEventId`. Like the op, it appears on the snapshot fact, in the CBOR, in a permission row's `derivedFromCapability`, and in the projected fact, where it uses the stable event form.
   - One helper (`fact_first_hop`) now decides the first hop for all four places that need it: the first-hop match, the proof filter, the "no first hop" check and the proof early return.
@@ -36362,7 +36295,7 @@ A major version, because some changes break existing users. Each one is describe
 
   CDO's `--program-call-graph-stats` is unchanged. The goldens moved only by the predicted shapes, triaged line by line: r1a, ir-l2, r3a1, r3a2 and r3a3; the r3a1/r3a3 manifest matrices; the synthetic l4 collision fixture, rewritten to the real trigger shape. A trigger-first inherited fact now carries `witnessFirstHopOperationId`, in the JSON and the CBOR snapshot alike, and so does the `derivedFromCapability` of a permission row derived from one.
 
-  **Cost on CDO** (`release-fast`, cross-app, mean of two runs on the final code): `alsem analyze` wall time roughly doubles (24.5 s → 49.8 s at `--scope all`, 23.0 s → 47.0 s at `--scope primary`); a digest goes 32.3 s → 80.2 s; fingerprint is unchanged (5.5 s → 5.8 s, noise); peak memory is flat (about 2.84 GB). The cause is that the cone now follows Base Application trigger hubs (Gen. Journal Line `OnInsert` → approvals → workflow → posting), which grows the largest SCC nearly fourfold. Every such path is a real may-execute path. d43 findings at `--scope all` grow more than fivefold (real trigger paths, mostly from one Base Application site), and fall by over three quarters at `--scope primary`.
+  **Cost on CDO** (`release-fast`, cross-app, mean of two runs on the final code): `alsem analyze` wall time roughly doubles (x2.03 at `--scope all`, x2.04 at `--scope primary`); a digest takes x2.5; fingerprint is unchanged within noise; peak memory is flat. The cause is that the cone now follows Base Application trigger hubs (Gen. Journal Line `OnInsert` → approvals → workflow → posting), which grows the largest SCC a lot. Every such path is a real may-execute path. d43 findings at `--scope all` grow (real trigger paths), and fall at `--scope primary`.
 
 - `alsem analyze --format sarif` now describes every detector in `tool.driver.rules`
   (#87). The list was written by hand and held only 21 of the 54 detectors, so a finding
@@ -36478,16 +36411,16 @@ A major version, because some changes break existing users. Each one is describe
   are hashed) and the end-to-end
   `tests/cli/cli_attribute_trivia.rs` (`alsem digest` sees `COMMIT` through every separator
   kind). #71's two "#80 limit" tests now assert the attribute is claimed: a comment-separated
-  attribute starts its routine's declaration span. CDO (`U:/Git/DO-cdo-baseline/Cloud`), before → after: `primaryScoped` byte-identical,
+  attribute starts its routine's declaration span. CDO, before → after: `primaryScoped` byte-identical,
   `--dependency-bodies-stats` byte-identical, and `alsem analyze` findings byte-identical at `--scope primary`
-  and `--scope all`. `wholeProgram` total 46317 → 46328,
-  `honestEmpty` 28249 → 28258, `resolvedSource` 11566 → 11568, `unknown` 0 → 0. Every moved edge
+  and `--scope all`. In `wholeProgram` the total, `honestEmpty` and `resolvedSource` rise a little, and
+  there is still no `unknown` edge. Every moved edge
   is traced in a `--graphify-export` diff. Some dependency procedures regain `[IntegrationEvent]`
-  (Base Application and System Application among them), each adding one
-  event-flow edge, and a few regain `[EventSubscriber]`. Two of those subscribers give a
-  previously-empty publisher its first subscriber (System `OnCompanyOpen` →
+  (Base Application and System Application among them), each adding an
+  event-flow edge, and some regain `[EventSubscriber]`. Some of those subscribers give a
+  previously-empty publisher its first subscriber (such as System `OnCompanyOpen` →
   `System Initialization Impl.Init`, and the `OpenRoleBasedSetupExperience` event →
-  `Guided Experience Impl.OpenRoleBasedSetupExperience`), which moves 2 edges from `honestEmpty` to
+  `Guided Experience Impl.OpenRoleBasedSetupExperience`), which moves those edges from `honestEmpty` to
   `resolvedSource`.
 - `alsem digest --diff`: a hunk header that is not a valid `@@ -a,b +c,d @@` line (e.g.
   `@@ garbage @@`, `@@ -8,3 @@`, a combined-diff `@@@` header) was silently ignored, so the
@@ -36612,16 +36545,12 @@ A major version, because some changes break existing users. Each one is describe
   single-app). Diagnostics output is unchanged on every golden (zero bytes moved in all 8
   `scripts/check-goldens` targets), and the output of the five commands (six invocations:
   events has fanout and chains) on CDO is byte-identical
-  before and after. Cost on CDO (`U:/Git/DO-cdo-baseline/Cloud`, release-fast, 2 runs each,
-  wall time / peak working set, before → after): digest (cross-app) 31.3 / 24.8 s → 28.3 /
-  25.0 s, 2836 / 2828 → 2830 / 2831 MB; prove 7.9 / 7.7 → 8.0 / 7.9 s, ~2070 MB both;
-  fingerprint 7.3 / 7.3 → 7.5 / 6.9 s, ~1360 MB both; events fanout 4.7 / 4.6 → 4.4 / 5.3 s,
-  events chains 4.3 / 4.8 → 4.4 / 5.5 s, policy check 4.5 / 4.4 → 4.6 / 4.6 s, all ~575 MB.
-  Paired time deltas (after − before, run 1 / run 2): digest −3.0 / +0.2 s, prove +0.1 / +0.2 s,
-  fingerprint +0.2 / −0.4 s, events fanout −0.3 / +0.7 s, events chains +0.1 / +0.7 s, policy
-  check +0.1 / +0.2 s. Two runs per side are too few to call any of these a regression or a gain
-  (digest's own before-runs differed by 6.5 s), so the time result is inconclusive. Peak memory
-  moved by 6 MB or less (#68).
+  before and after. Cost on CDO (release-fast, 2 runs each,
+  wall time, after / before, run 1 and run 2): digest (cross-app) x0.90 and x1.01, prove x1.01
+  and x1.03, fingerprint x1.03 and x0.95, events fanout x0.94 and x1.15, events chains x1.02
+  and x1.15, policy check x1.02 and x1.05. Two runs per side are too few to call any of these a
+  regression or a gain (digest's own before-runs differed by more than that), so the time result
+  is inconclusive. Peak memory moved by about 1 % or less (#68).
 
 ## [1.7.1] - 2026-10-14
 
@@ -36681,7 +36610,7 @@ A major version, because some changes break existing users. Each one is describe
   single-app, `cross_app_db_effect_bundle` cross-app (#66). Digest's detector
   context already solves one (`ctx.db_effect_bundle`), but it is not built the
   way `query effects` builds its own, so the two are not guaranteed to be
-  equal. Measured cost on CDO (single-app, before #66): about 0.1 s warm.
+  equal. Measured cost on CDO (single-app, before #66): small, warm.
   `cli_digest_temp_state` checks digest against `query effects` in both
   modes. LIMIT: its workspace has no dependency, so it cannot tell the two
   stores apart.
@@ -36736,31 +36665,31 @@ A major version, because some changes break existing users. Each one is describe
   are reported as ambiguous with every candidate, never narrowed silently. A
   `tableextension` stub's number is not a table number and never matches.
 
-Cost, measured 2026-10-13 on the pinned CDO baseline (`U:/Git/DO-cdo-baseline/Cloud`,
-`release-fast`, warm, best of 3, peak working set; before = master `c057313c`):
+Cost, measured 2026-10-13 on the pinned CDO baseline
+(`release-fast`, warm, best of 3, time and peak working set against master `c057313c`):
 
-| Command | Before | After (default, cross-app) | After `--single-app` |
-|---------|-------:|---------------------------:|---------------------:|
-| `digest --file <one CDO codeunit>` | 8.4 s, 2112 MB | 27.1 s, 2828 MB | 6.6 s, 576 MB |
-| `query touches --table Customer` | 4.1 s, 577 MB (unmatched) | 17.2 s, 2830 MB (resolved) | 4.2 s, 575 MB |
+| Command | After (default, cross-app) | After `--single-app` |
+|---------|---------------------------:|---------------------:|
+| `digest --file <one codeunit>` | x3.2, peak x1.34 | x0.79, peak x0.27 |
+| `query touches --table Customer` | x4.2, peak x4.9 (resolved; unmatched before) | x1.02, peak x1.00 |
 
-The cross-app time is the shared base `alsem analyze` already pays (18.5 s of
-the digest run: program build 3.1 s, dependency bodies 3.0 s, model assembly
-2.4 s, adapter 6.8 s), the snapshot over it (3.5 s) and, for digest, the
-cross-app detector context behind the envelope diagnostics (4.7 s, 3.9 s of it
+The cross-app time is the shared base `alsem analyze` already pays (most of
+the digest run: program build, dependency bodies, model assembly,
+adapter), the snapshot over it and, for digest, the
+cross-app detector context behind the envelope diagnostics (mostly
 capability cones). The peak is the base's, the same as analyze's. Digest's own
-per-root pass fell from 1.47 s to 0.04 s (changed roots only), which is why
+per-root pass fell to x0.03 (changed roots only), which is why
 `--single-app` digest is faster than before. A faster shared base speeds up
 analyze, graph, digest and query together; that is the lever, not a lighter
 second cross-app path.
 
-The 3.4x default for `digest` is a deliberate cost, not an oversight. Use
+The slower default for `digest` is a deliberate cost, not an oversight. Use
 `--single-app` only when the caller needs workspace tables alone; it is then
 faster than before. bc-dev-mcp's three uses named in #66 (test-order polluter
 prediction, the record-write watch's static writer set, risk ranking) all join
 on dependency tables such as Customer, so none of them can switch to
 `--single-app` without losing this fix. Their speed-up has to come from the
-shared base (its adapter step, 6.8 s, is the largest part).
+shared base (its adapter step is the largest part).
 
 ## [1.6.1] - 2026-10-13
 
@@ -36782,7 +36711,7 @@ shared base (its adapter step, 6.8 s, is the largest part).
     with one key, and `SemanticGolden::validate` refuses a golden that lists a
     site twice. The old column-free reason (L3 counted UTF-16 columns) no
     longer applies: both sides are the fresh resolver. On CDO the span key is
-    unique over all 46,317 resolved edges, where 1,703 (caller, line) groups
+    unique over all resolved edges, where some (caller, line) groups
     hold more than one site. Golden moved: `implicit-trigger-fixture.json`
     (each of its 3 sites gains `col`/`end_line`/`end_col` and loses `callee_fp`;
     targets unchanged).
@@ -36818,7 +36747,7 @@ shared base (its adapter step, 6.8 s, is the largest part).
     ONE line, or among later calls to a callee called earlier, leaves the
     compiler's pairs and first lines unchanged, so no check against this oracle
     can see it. CDO has (caller, class, line) groups where more than one
-    target first appears on one line (93 % of them with 2 targets).
+    target first appears on one line.
 
 ## [1.6.0] - 2026-10-13
 
@@ -36845,8 +36774,7 @@ shared base (its adapter step, 6.8 s, is the largest part).
   `tests/fixtures/test-selection-graph/`; tests `cli_graph_export::` and
   `impact_graph::`; golden `tests/cli-query-goldens/graph.test-selection-graph.jsonl`.
   On the bc-dev-mcp acceptance fixture the `Codeunit.Run`-only `ApplyDecay` now
-  reaches its test with no coverage map. DO (release-fast): 9-10 s, 2.1 GB peak,
-  24 MB, 31,827 nodes / 79,860 edges.
+  reaches its test with no coverage map.
 - **`SiteFacts::open`**: what an open call site may reach (`OpenBound`: a
   procedure name and arity, an object kind, a record-trigger family, or anything),
   set by the resolver for unknown routes, `DynamicOpen` sites, record operations on
@@ -36947,10 +36875,9 @@ shared base (its adapter step, 6.8 s, is the largest part).
     `Code[30]` into `TC(Text | Code[20])` to Text). Those calls stay ambiguous,
     never guessed.
   - L3 had resolved `ws-overload-negatives`' `CallVariant`; the switch had lost
-    it. CDO: dependency `ambiguousResolved` 679 -> 459; all 220 sites checked
-    against the compiler graph (178 at the exact line, 42 repeat calls on an
-    overload the compiler binds from that file), 0 wrong. Workspace unchanged
-    (0 unknown / 23).
+    it. CDO: dependency `ambiguousResolved` falls; every moved site was checked
+    against the compiler graph (at the exact line, or as a repeat call on an
+    overload the compiler binds from that file), none wrong. Workspace unchanged.
 
 - **An enum value argument binds its enum overload** (engine-switch S9.5c).
   `T.P("Probe Kind"::Open)` over `P(Enum "Probe Kind")`/`P(InStream)` stayed
@@ -36961,10 +36888,9 @@ shared base (its adapter step, 6.8 s, is the largest part).
   `K::A`, and a local option variable named like the enum, which the
   compiler lets shadow it) binds `Integer`, so it stays untyped. L3 had
   resolved `ws-overload-enum-discriminator`; the switch to the program model
-  had lost it. CDO: dependency `ambiguousResolved` 710 -> 679 (20 of the 31
-  sites checked against the compiler graph, all on the Enum overload; the
-  other 11 repeat a call the graph records once). Workspace unchanged (0
-  unknown / 23).
+  had lost it. CDO: dependency `ambiguousResolved` falls a little (the moved
+  sites were checked against the compiler graph, all on the Enum overload, except
+  those that repeat a call the graph records once). Workspace unchanged.
 
 ### Added
 
@@ -37015,8 +36941,8 @@ shared base (its adapter step, 6.8 s, is the largest part).
 - **Dependency-body unknowns are measured and ratcheted** (engine-switch S9.0e).
   `aldump --dependency-bodies-stats --sites` lists every unknown route in dependency
   code resolved from its own app, with its source line. The CDO test
-  `dependency_body_unknown_ceiling_on_cdo` holds their count (6,315 of 431,248 edges on
-  2026-10-07) and only moves down. `realUnknownRate` never counted these.
+  `dependency_body_unknown_ceiling_on_cdo` holds their count and only moves down.
+  `realUnknownRate` never counted these.
 
 - **The AL compiler's call graph as an independent oracle** (engine-switch
   S9.0b). The AL extension ships `altool graph`
@@ -37030,17 +36956,17 @@ shared base (its adapter step, 6.8 s, is the largest part).
   - **Not compared:** built-in methods, self-recursion, interface declarations
     (implementations are compared), and object runs (the compiler graph has
     none). Instance runs (`CU.Run()`) are recognised as runs.
-  - **CDO:** extracting the 11-app corpus takes about 2 minutes and is
-    byte-deterministic. Workspace callers: 6,968 pairs agree, 77 are
-    compiler-only, 277 program-only. Whole program: 152,004 agree.
-  - **Triage of the workspace disagreements** (240 pairs):
-    - 37 are program-resolver bugs, fixed next in S9.0c. Triggers fire for
+  - **CDO:** extracting the corpus is
+    byte-deterministic. Most pairs agree; some are
+    compiler-only and some program-only.
+  - **Triage of the workspace disagreements:**
+    - Some are program-resolver bugs, fixed next in S9.0c. Triggers fire for
       argument-less writes; parens-less calls inside expressions are missed;
       `DeleteAll(true)`/`ModifyAll` raise no triggers; ternary/`in`/`is`/`as`
       expressions are opaque to call extraction.
-    - 113 are compiler-graph limits: subscriber attributes recorded as calls,
+    - Some are compiler-graph limits: subscriber attributes recorded as calls,
       `RunTrigger` ignored, no `Validate` edges.
-    - 90 are mapping differences, now handled by the comparison.
+    - The rest are mapping differences, now handled by the comparison.
   - This is the reference that replaces the L3 oracle for minting the
     semantic-edges goldens (S9.0d); the product never depends on it.
 
@@ -37065,34 +36991,32 @@ shared base (its adapter step, 6.8 s, is the largest part).
     publisher and its raisers, which then continue forward.
 
   A dependency file keeps every object but only the demanded routines. Measured:
-  - CDO 104 s / 7.2 GB -> 42 s / 3.0 GB, DO 153 s -> 63 s / 3.1 GB.
+  - CDO x0.40 the time and x0.42 the memory, DO x0.41 the time.
   - Findings equal the full run on both. Only d1's loop-catalog numbering differs,
     because loops of routines no longer in the model drop out of the catalog;
     dereferenced, every finding is identical.
-  - CDO's r3a5 summary went >2 GB -> 1.39 GB.
+  - CDO's r3a5 summary got much smaller.
 
   One S7.3 test fixture now raises its dependency event from the workspace: the
   subscriber of an event no demanded routine raises is, rightly, not in the model.
 
 - **Cross-app run profiled; two output-identical speedups** (engine-switch S8.0).
   Spans cover every cross-app phase (`crossapp.*`). CDO `--r4-findings-cross-app`
-  went 180 s -> 104 s, findings byte-identical on CDO and DO.
+  went to x0.58 of the time, findings byte-identical on CDO and DO.
   - The stable-id rewrite (`make_stable_finding_id_fn`) tried every routine id at
-    every character of every finding string. A cross-app model holds over 100k
-    routines, so that took 55 s; it now looks up one substring per distinct id
-    length (0.1 s). The longest-first rule is unchanged.
+    every character of every finding string. A cross-app model holds very many
+    routines, so that was slow; it now looks up one substring per distinct id
+    length (x0.002 of its time). The longest-first rule is unchanged.
   - Ordering facts and digests take only primary-app roots: a dependency routine's
     root yields no finding the scope filter keeps. `reportable_roots` had the
     primary test implicit, because the model used to hold the workspace only.
 
-  Remaining CDO cost (S8.2's target):
-  - ordering facts 44 s, over a snapshot of every routine;
-  - artifacts and direct facts 14 s;
-  - context 9 s;
-  - dropping the base 9 s;
-  - model assembly 9 s.
-
-  Peak is 7.2 GB. Single-app `analyze` is 632 MiB / 6 s.
+  Remaining CDO cost (S8.2's target), largest first:
+  - ordering facts, over a snapshot of every routine;
+  - artifacts and direct facts;
+  - context;
+  - dropping the base;
+  - model assembly.
 
 - **The cross-app detector context is complete** (engine-switch S7.6). It got no
   call-site index, root classifications or ordering facts, so d40/d41/d42/d47/d49/
@@ -37105,9 +37029,8 @@ shared base (its adapter step, 6.8 s, is the largest part).
   Contract test: on all 195 r0 fixtures without dependencies, cross-app mode reports
   exactly what single-app mode reports (18 differed with the empty index).
 
-  On CDO/DO the unblinded detectors match single-app except some d33 findings (true
-  positives: Base Application writes with no filter, which single-app cannot see)
-  and a few correct d40/d42 drops (the dependency body shows the load). The run also
+  On CDO/DO the unblinded detectors match single-app except some d33 findings that
+  single-app cannot see and a few d40/d42 drops. The run also
   found a few false positives from engine and detector bugs (see Fixed).
 
 - **The cross-app base and the dependency artifacts read the program engine**
@@ -37128,7 +37051,7 @@ shared base (its adapter step, 6.8 s, is the largest part).
   - The combined graph takes workspace callers' calls only. A dependency's own edges
     reach the cone only as the artifact's admitted edges (direct, resolved method,
     interface). The program engine resolves far more inside a dependency; feeding
-    all of it to the cone grew CDO's r3a5 projection from 329 MB to 9.8 GB, a growth
+    all of it to the cone grew CDO's r3a5 projection many times over, a growth
     that is S8's to decide.
 
   d17 reads the workspace's declared dependencies (implicit Microsoft tier included)
@@ -37144,27 +37067,23 @@ shared base (its adapter step, 6.8 s, is the largest part).
 
   The cross-app world is the workspace plus the dependencies it requires (its
   declared closure, `ProgramContext::is_required_dependency`). An app that depends ON
-  the workspace is loaded by the snapshot but left out: DO's test app, in an ancestor
+  the workspace is loaded by the snapshot but left out: on DO such an app, in an ancestor
   `.alpackages`, made d45 false positives and hid dead-event d12 findings.
 
   CDO cross-app findings (`--r4-findings-cross-app`, old path s7-0 -> new) went up
-  5.6 %, with peak memory 7,200 -> 5,978 MiB. DO went up 0.5 %.
+  a little, with peak memory x0.83. DO's hardly moved.
   - Most moves equal the single-app engine switch already triaged in S3-S6: d1, d14,
     d34, d46, d48, d54, d8 and d9 now match the single-app counts.
   - The cross-app-specific moves were triaged against source. Findings now lost: a few
     d45 on CDO and DO, all correct drops (unreachable writes).
   - New true positives:
-    - d16: a 3-text-argument `LogMessage` lands on its `[Obsolete]` overload.
-    - d44: Guided Experience writes, which dependency bodies reveal for
-      OnRegisterAssistedSetup/ManualSetup, and Job Queue Entry writers on
-      OnCompanyOpenCompleted.
+    - d16.
+    - d44: writes that dependency bodies reveal.
   - New false positives, all with correct bindings; these are detector limits that
     dependency bodies now reach (OUTSTANDING):
-    - d43: one subscriber that replaces Base App `Send` for one channel;
-      confidence now "likely", see Fixed.
-    - d35: a Commit on an inactive-app activation branch behind a UI hook.
-    - d44: table 1518, reached through a handler that writes only for another
-      notification id.
+    - d43: confidence now "likely", see Fixed.
+    - d35.
+    - d44.
   - Fixed by this step, see Fixed: lost d44 findings and d64 false positives.
 
 - **Cross-app calls and events from the program engine** (engine-switch S7.3).
@@ -37208,15 +37127,14 @@ shared base (its adapter step, 6.8 s, is the largest part).
   s6-0 vs s7-1: 0 of 218 corpora differ). `resolve_file_obligations` takes the caller's
   app instead of assuming the primary app; `workspace_object_map` is now
   `app_object_map`. `aldump --dependency-bodies-stats <workspace>` prints the taxonomy
-  per app. CDO: 430,735 dependency call sites, 6,307 unknown (1.46%; Base Application
-  4,557, mostly `untrackedReceiver` and `catalogMiss`), in ~5 s. DO: 460,980, 6,676
-  unknown.
+  per app. On CDO and DO a small part of the dependency call sites is unknown (in Base
+  Application mostly `untrackedReceiver` and `catalogMiss`).
 
 - **`aldump --r4-findings-cross-app <workspace>`** (engine-switch S7.0): every registered
   detector in cross-app mode (`project_r4_findings_cross_app`), the before/after surface
   for replacing the L3 cross-app pipeline. The old path's baselines on CDO and DO
   hold d13, d16 and d17 findings (`alsem analyze` reports none of these three, its single-app
-  model holds no dependency routines). ~2 minutes each.
+  model holds no dependency routines).
 
 - **Dependency ledger** (engine-switch S5.2a, spec G14). `FreshCoverage::ledger` lists
   every dependency in the primary app's reachable declared closure: who declared it, the
@@ -37232,8 +37150,8 @@ shared base (its adapter step, 6.8 s, is the largest part).
   output do not change yet (S5.2b decides the policy). The switch dump gains a `ledger`
   file.
 
-  Measured: CDO's ledger has 11 dependencies and DO's 10, all found, none unreadable,
-  none below the declared version. Fixtures: 25 lack the two Platform-tier apps their
+  Measured: on CDO and DO every dependency in the ledger is found, none is unreadable,
+  none is below the declared version. Fixtures: 25 lack the two Platform-tier apps their
   app.json's `platform` field implies (no `.alpackages`), 3 lack an explicit
   dependency (`ws-d1-dep-terminal`, `ws-preflight-missingdep`, `ws-r2b-opaque`).
 
@@ -37270,7 +37188,7 @@ shared base (its adapter step, 6.8 s, is the largest part).
   `links_keep_every_edge_and_qualify_by_app` hand-states a duplicated edge and a
   same-span edge in another app. Discrimination: keeping only the first edge fails it.
   Harness: `s2b5` and `s2b6` byte-identical on all 218 corpora. CDO has no duplicate
-  spans today (`duplicate_program_span: 0`), so this is structure for S3, not a fix
+  spans today (`duplicate_program_span`), so this is structure for S3, not a fix
   that moves anything now.
 
 - **Dependency target registry with body states** (engine-switch S2b.5).
@@ -37285,8 +37203,8 @@ shared base (its adapter step, 6.8 s, is the largest part).
   Only `AnalyzedClean` may read an empty fact set as "no effects"
   (`BodyState::proves_absence`). The registry is separate from the detector model's
   routines, so describing a dependency does not make the detectors analyse it. Today
-  no dependency body is analysed: CDO has 121,613 dependency routines and DO 127,201,
-  all `NotAnalyzed`.
+  no dependency body is analysed: on CDO and DO every dependency routine is
+  `NotAnalyzed`.
 
   To support it, ingestion now keeps parameter names and the `temporary` marker. Before,
   `AbiParamRetained` dropped both, and the source-side `ParamMeta` had no name. Both are
@@ -37347,7 +37265,7 @@ shared base (its adapter step, 6.8 s, is the largest part).
   and reordering both count. `scripts/switch-baseline dump|compare <label>` does this
   for CDO, DO and all 216 `r0-corpus` fixtures. Dumps live outside the repo, so a
   baseline taken while L3 existed stays comparable after it is deleted. The frozen
-  pre-switch baseline is `s0-legacy`: 218 corpora in 29 s, 196 MB; on CDO 8 s, with
+  pre-switch baseline is `s0-legacy`: 218 corpora, each with
   all its routines and findings. Two dumps of CDO, of DO and of every fixture are
   identical.
 
@@ -37374,7 +37292,7 @@ shared base (its adapter step, 6.8 s, is the largest part).
   now `tree-sitter-al-v4.4.1-8682cb5f-native`. Measured old vs new: per-test outcomes
   identical apart from the five new lowerer tests, zero goldens moved (the stamp kept its
   length, so `dry-run.txt` did not move), CDO `--program-call-graph-stats` byte-identical
-  (SHA-256 `2009fab1…3c25`, `recoveredFiles` 0 on both).
+  (no recovered file on either side).
 
 - **The LSP server keeps no dependency source text** (engine-switch S10.1, compact-graph
   spec §8 item 5, built first by the owner's biggest-first decision). It used the text only to
@@ -37383,9 +37301,9 @@ shared base (its adapter step, 6.8 s, is the largest part).
   answers `LineTable::col_out` exactly, both encodings). The shared tier holds `dep_lines`
   instead of `dep_texts`, and the retained snapshot drops dependency `SourceRoot.files`
   (`source` stays `Some`). Counted heap (`tools/census-probe/runs-s10-base/` →
-  `runs-s10-1/`): CG, 7 roots idle with updaters, 327.5 → 228.4 MiB; CDO 393.7 → 287.9 MiB;
-  `symbols` mode unchanged. The text freed was 109.45 MiB; the line indexes cost 11.69 MiB
-  (CDO 12.44). Cost: each later root re-extracts the text while it builds, because
+  `runs-s10-1/`): CG, 7 roots idle with updaters, 327.5 → 228.4 MiB; CDO x0.73;
+  `symbols` mode unchanged. On CG the text freed was 109.45 MiB; the line indexes cost 11.69 MiB.
+  Cost: each later root re-extracts the text while it builds, because
   `DepCache::source` keeps it only weakly (CG roots 2-7: build peak +109 MiB; a rung-3 rebuild
   likewise by the code, not measured). By arithmetic the build-time heap peak at root 7 goes
   from about 311 to about 321 MiB; with updaters running the idle heap was already 327.5 MiB
@@ -37425,11 +37343,11 @@ shared base (its adapter step, 6.8 s, is the largest part).
   publisher id, built per root, clones its subscriber's text. Workspace strings are not pooled.
   `ObjectRef` stays `String`: the resolver builds one per lookup, and the stored ones total
   0.24 MiB on CG. No output moved: no golden, and the CDO `--program-call-graph-stats` and
-  `--dependency-bodies-stats --sites` JSON are byte-identical to the S10.1b binary's (SHA-256
-  `2009fab1…3c25` and `659e744a…f1cd`). Counted heap (`tools/census-probe/runs-s10-1b/` →
-  `runs-s10-2/`): idle with updaters, CG 7 roots 228.4 → 186.0 MiB, CDO 288.0 → 243.0, and in
-  `symbols` mode CG 106.0 → 91.4, CDO 161.2 → 145.3; build peak CG root 1 297.2 → 274.8,
-  roots 2-7 24.8-25.1 → 19.2-19.6, CDO 410.5 → 363.6 (`embedded`). Live allocations at 7 CG
+  `--dependency-bodies-stats --sites` JSON are byte-identical to the S10.1b binary's.
+  Counted heap (`tools/census-probe/runs-s10-1b/` →
+  `runs-s10-2/`): idle with updaters, CG 7 roots 228.4 → 186.0 MiB, CDO x0.84, and in
+  `symbols` mode CG 106.0 → 91.4, CDO x0.90; build peak CG root 1 297.2 → 274.8,
+  roots 2-7 24.8-25.1 → 19.2-19.6, CDO x0.89 (`embedded`). Live allocations at 7 CG
   roots 1,658,289 → 595,730. Where it comes from (CG, all roots live, the probe's string walk):
   1,151,282 strings with 27.63 MiB of text, each its own allocation before (all `String`), are
   now held in 239,224 allocations (7.90 MiB); the smaller fields shrink every struct that holds
@@ -37442,15 +37360,15 @@ shared base (its adapter step, 6.8 s, is the largest part).
   RoutineMeta>`: the metas in id order, each pointing at the first tier row with its id, so the
   tier holds neither a second copy of each id nor a hash table. It answers exactly as the map
   built from the same entries (a same-id collision keeps the last); an entry whose id matches no
-  row is kept in a small `orphans` map (0 on CG and CDO). No output moved: no golden, and both
+  row is kept in a small `orphans` map (empty on CG and CDO). No output moved: no golden, and both
   CDO stats JSON files (`--program-call-graph-stats`, `--dependency-bodies-stats --sites`) are
   byte-identical. Counted heap (`tools/census-probe/runs-s10-2/` → `runs-s10-3/`): idle with
-  updaters, CG 7 roots 186.0 → 174.1 MiB, CDO 243.0 → 201.5; the dependency-layer phase peak
-  (which repeats exactly between runs) CG root 1 274.8 → 269.8, CDO 363.6 → 339.9, though the
+  updaters, CG 7 roots 186.0 → 174.1 MiB, CDO x0.83; the dependency-layer phase peak
+  (which repeats exactly between runs) CG root 1 274.8 → 269.8, CDO x0.93, though the
   overall build peak can now be set by the parse phase, which varies between runs of identical
-  code (CG 268.0-275.4, CDO 333.8-349.1); `symbols` mode unchanged. CDO gains more because its
-  table was under-filled (arithmetic, matched by the drop steps to 0.01 MiB: 121,075 entries in
-  262,144 slots by hashbrown's power-of-two sizing; CG 111,637 in 131,072). Pinned by
+  code (CG 268.0-275.4); `symbols` mode unchanged. CDO gains more because its
+  table was under-filled (arithmetic, matched by the drop steps:
+  hashbrown's power-of-two sizing). Pinned by
   `dep_meta_answers_as_the_map_it_replaces` (with a discrimination proof) and the existing
   sibling-app test, which now also checks no orphans. Packing `RoutineMeta`'s two `Origin`s is
   priced, not built: about 4 MiB, owner's call.
@@ -37482,8 +37400,8 @@ shared base (its adapter step, 6.8 s, is the largest part).
   `LspEdge::obligation_id()` recomputes the resolver's identity (checked by a debug assertion
   at projection). No golden moved; CDO stats JSON byte-identical to the S10.1b binary's.
   Counted heap (`tools/census-probe/runs-s10-4/` → `runs-s10-5/`): CDO idle with updaters
-  201.5 → 184.7 MiB (`edges_by_file` 17.44 → 3.67, shared dependency links 4.92 → 1.82;
-  `symbols` mode 145.4 → 131.7); CG 7 roots idle with updaters 145.3 → 142.0 (shared links
+  x0.92 (`edges_by_file` x0.21, shared dependency links x0.37;
+  `symbols` mode x0.91); CG 7 roots idle with updaters 145.3 → 142.0 (shared links
   4.82 → 1.80). Build peaks cannot move (they are set before the projection runs); one CG run
   read 272.5 against 269.8, the parse phase's run-to-run noise. Pinned by
   `project_keeps_the_routine_and_abi_targets_and_counts_every_route` and
@@ -37596,28 +37514,28 @@ shared base (its adapter step, 6.8 s, is the largest part).
 - **The semantic-edges golden is minted from the AL compiler, not from L3**
   (engine-switch S9.0d, owner decision R1).
   - `scripts/compiler-graph <workspace> <out>` extracts the dependency sources
-    and runs the newest installed AL extension's `altool graph extract-whole`
-    (about a minute on CDO). `mint-goldens --compiler-graph <graph.jsonl>
+    and runs the newest installed AL extension's `altool graph extract-whole`.
+    `mint-goldens --compiler-graph <graph.jsonl>
     --compiler <extension>` writes `tests/goldens/semantic-edges/cdo-compiler-anon.json`:
     every (caller, class, callee) pair whose caller is in the workspace,
     anonymized (`anon::PAIR_DOMAIN_V1`), stamped with the workspace's git sha,
-    dirty flag, dependency closure and the AL extension. CDO: 7,045 pairs,
-    `ms-dynamics-smb.al-18.0.2732683`. `--fixture` mints
+    dirty flag, dependency closure and the AL extension
+    (`ms-dynamics-smb.al-18.0.2732683`). `--fixture` mints
     `fixture-compiler-anon.json` for the in-repo fixture.
   - `cdo_compiler_audit_explains_every_disagreement` compares the program
-    resolver with it pair by pair: 6,878 agree. Every disagreeing pair must
+    resolver with it pair by pair. Every disagreeing pair must
     match a rule over the program's own facts (`compiler_golden::Verdict`), and
     the count per (side, class, rule) is pinned: subscriber attributes the
-    compiler records as calls (22), `RunTrigger` false (145), object runs (147),
-    field `OnValidate` triggers (40), receiver-less record operations (8),
-    platform page events (5), calls under an `#if` arm the workspace does not
-    build (2). Zero unexplained.
+    compiler records as calls, `RunTrigger` false, object runs,
+    field `OnValidate` triggers, receiver-less record operations,
+    platform page events, calls under an `#if` arm the workspace does not
+    build. None is unexplained.
   - `fixture_agrees_with_the_compiler_graph` replaces the L3-minted fixture
     check; `committed_goldens_metadata_is_valid` now checks the compiler goldens.
   - A `#if` around `case` branches (`preproc_conditional_case`,
     `preproc_split_case_extended`) now records each arm's build context and
     prunes a decided-false arm, like other `#if` shapes. The `#if` rule above
-    needed it for two calls.
+    needed it.
   - Removed: the L3-minted `cdo-anon.json`, `cdo-trigger-anon.json`,
     `cdo-event-anon.json`, `fixture.json`, the adjudication overlay
     (`adjudicated-overrides.json`, `known-genuine-divergences.json`), their
@@ -37625,18 +37543,18 @@ shared base (its adapter step, 6.8 s, is the largest part).
     no caller left; it goes with L3 in S9.6. The anonymization domains of
     those goldens (`site:v1`, `target:v1`, `trigger-op:v1`, `event-pair:v1`)
     are retired; the salt and scheme are unchanged.
-  - A pair's `line` is for reading only. It is 0 for the 30 CDO pairs that
+  - A pair's `line` is for reading only. It is 0 for the pairs that
     come only from the compiler's `Interface` and `Event` edges, which carry
     no line.
 
 - **d45 moves from DEFAULT to OPT-IN** (engine-switch S8, 2026-10-07; the owner
   asked for the best solution).
-  - **The evidence:** the S8.4 sample was half true and half false. Of the S8.6
-    additions, all the verified ones (75 %) were false.
-  - **Why it is not fixed at the root:** the dominant cause explains 75 % of the
-    S8.6 findings. A subscriber exits unless an event argument equals its
-    own app id, and the raiser reads that argument from a DATABASE ROW (Guided
-    Experience `"Extension ID"`). No sound static rule decides it, so field-value
+  - **The evidence:** the S8.4 sample held many false findings. Of the S8.6
+    additions, all the verified ones were false.
+  - **Why it is not fixed at the root:** the dominant cause of the
+    S8.6 findings is a guard on run-time data. A subscriber exits unless an event argument
+    equals a value it knows, and the raiser reads that argument from a DATABASE ROW.
+    No sound static rule decides it, so field-value
     tracking would not reach the 30% bar. The trackable cause (a field left
     blank after `Init()`) explains the rest.
   - The default set is now 40 detectors and the opt-in set 14 (d45 after d8).
@@ -37653,12 +37571,12 @@ shared base (its adapter step, 6.8 s, is the largest part).
   callers' resolved calls). Event dispatch was already followed. The R3a-4
   artifact keeps its own admit rule; only the cone input changed.
   - **Cost:** S8.2's demand keeps the model to the dependency code the workspace
-    needs, so this measured +1 s and no extra memory on CDO and DO (46k
-    dependency edges). S7 had to stay narrow because the whole dependency world
-    took CDO's r3a5 projection to 9.8 GB.
+    needs, so this measured little extra time and no extra memory on CDO and DO.
+    S7 had to stay narrow because the whole dependency world
+    made CDO's r3a5 projection far too large.
   - **Findings:** new d43, d44 and d45 findings on CDO and DO; none removed.
     A triage of all of them found every newly followed edge to be a real call, with
-    d43 100 % real, d44 82 % real and d45 0 % real. The false
+    the d43 findings real, the d44 ones mostly real and the d45 ones false. The false
     positives come from modelling gaps this change exposes; they are tracked in
     `OUTSTANDING.md`.
   - **Tests:** pinned by `the_cone_follows_every_dependency_call` (a
@@ -37666,10 +37584,9 @@ shared base (its adapter step, 6.8 s, is the largest part).
     app). Injecting only the old admitted edges, or none, fails both cases.
 
 - **d8 moves from DEFAULT to OPT-IN** (engine-switch S8, owner decision
-  2026-10-07). S8 gap 3 cut d8 by 75 % on CDO and by 72 % on
-  DO. The re-triage of the survivors still finds more than 30% false positives
-  among the verifiable ones, and the real findings are small, intended Commits
-  (setup wizard Finish, migration batches, `LogUsage`). The default set is now
+  2026-10-07). S8 gap 3 cut d8 a lot on CDO and on
+  DO. The re-triage of the survivors still finds more false positives than the 30% limit
+  allows, and the real findings are small, intended Commits. The default set is now
   41 detectors and the opt-in set 13; d8 sits after d17 in the opt-in order. The
   remaining causes and the wake condition are in `OUTSTANDING.md` ("d8 after S8
   gap 3"). Goldens moved:
@@ -37683,7 +37600,7 @@ shared base (its adapter step, 6.8 s, is the largest part).
   - **d45** now roots a DEPENDENCY event publisher when a primary routine
     subscribes to it (owner decision 2026-10-06). The finding anchors on that
     primary subscriber. It is reported only for tables a primary subscriber
-    writes. The triage sample was half true, half false positives; the false ones
+    writes. The triage sample held true and false positives; the false ones
     come from engine gaps fixed later in S8 (constant-argument
     guards, temp var parameters).
   - **Virtual-table gate** (`op_targets_virtual_system_table`): a resolved
@@ -37692,7 +37609,7 @@ shared base (its adapter step, 6.8 s, is the largest part).
     cross-app model now resolves `Field`, `AllObjWithCaption` and similar, so
     "it resolved" no longer means "it is a user table". This removed all the
     sampled d1 false positives.
-  - **d3** (61.5% false positives on the sample) emits no finding when:
+  - **d3** (many false positives on the sample) emits no finding when:
     (A) the table is a virtual system table; (B) every loadable field is read
     anyway, so there is nothing to trim; (C) the member read is not a field of
     the table (a parens-less method call such as `Field.Count`); or (D) the
@@ -37703,7 +37620,7 @@ shared base (its adapter step, 6.8 s, is the largest part).
     `DetectorContext.friends`. All the sampled findings were friend calls.
   - **d17** compares `major.minor` only, and moves from DEFAULT to OPT-IN
     (owner decision 2026-10-06). It needs MinVersion symbols the model rarely
-    has: 100% of the sample were false positives. The default set is now 42
+    has: the sample held only false positives. The default set is now 42
     detectors and the opt-in set is 12.
   - Fixtures: `ws-inline-suppress`'s table gains an unread field (`City`), so
     its d3 stays genuine under fix B. `ws-d13-member-call`'s dependency drops
@@ -37722,9 +37639,9 @@ shared base (its adapter step, 6.8 s, is the largest part).
   - **Scope.** `--scope primary` drops dependency-anchored findings in the cross-app
     runner (routine, object, `dep:` location); `--scope all` keeps them.
   - **Coverage** counts the primary app's routines only (`project_coverage`).
-  - **Measured (release-fast, default preset).** CDO: about a fifth more findings in 21 s at a
-    2.95 GB peak, against 5 s at 634 MiB with `--single-app`. DO: x1.22 in
-    22 s / 3.06 GB, against 5 s / 614 MiB.
+  - **Measured (release-fast, default preset).** CDO: more findings, in about x4 the time and at
+    about x5 the peak of `--single-app`. DO: more findings, in about x4 the time and at
+    about x5 the peak.
   - **Goldens.** No golden moved: no golden fixture with dependencies goes through
     `alsem analyze`. A test pins the default (d13 on `ws-d13-internal-call`) and
     `--single-app` (none).
@@ -37743,7 +37660,7 @@ shared base (its adapter step, 6.8 s, is the largest part).
   census's L3 trigger comparison, which goes with the B3 harness in S9.
 
   Measured (harness `s5-4` -> `s6-0`): only `calls.edges` changes, in `receiver_type`;
-  findings and program stats unchanged. CDO 365 edges / DO 353: L3 called an implicit
+  findings and program stats unchanged. On CDO and DO L3 called an implicit
   page/table `Rec` `Record rec` (the variable's own name); it is now the real table
   (`Record "Service Header"`, …); a `TableNo` receiver `Record <number>` now names the
   table; page parts are quoted (`Page "My Part"`). Fixtures:
@@ -37855,7 +37772,7 @@ shared base (its adapter step, 6.8 s, is the largest part).
   kind and `SourceTable` through `node_extract::singular_object_ref_text`: a value
   that differs between `#if` branches is `None`, as in the resolver, instead of the
   first branch's (no corpus has one). After: the census reports no disagreement
-  anywhere; findings, calls, events and every golden unchanged; the 7 extension
+  anywhere; findings, calls, events and every golden unchanged; those extension
   objects' model rows gain their `extends` target.
   `model_object_facts_match_the_program_derivation` (tests/cli) states a conflicting
   `#if SourceTable` and a report extension; discrimination: first-branch `SourceTable`
@@ -37920,10 +37837,10 @@ shared base (its adapter step, 6.8 s, is the largest part).
   An unresolved numbered publisher's sentinel event id carries the number
   (`unknown/codeunit/0:50/event/onfoo`), so two different numbers stay two events.
 
-  Measured: CDO's analyze event graph now binds every subscription (`subscribers_
-  without_subscription` is now 0); `--program-call-graph-stats` whole-program
-  `resolvedSource` 11,695 -> 11,699, `honestEmpty` 28,043 -> 28,039, primary unchanged,
-  real-unknown 0. Findings unchanged on CDO, DO and every fixture; `ws-d19`, `ws-d29`
+  Measured: CDO's analyze event graph now binds every subscription; in
+  `--program-call-graph-stats` some whole-program edges move from
+  `honestEmpty` to `resolvedSource`, primary unchanged,
+  no real unknown. Findings unchanged on CDO, DO and every fixture; `ws-d19`, `ws-d29`
   and `ws-d35` gain `unknown` edges for their `Codeunit, 50` subscribers (no codeunit 50
   there), which d38 now counts as `unresolved`. Golden move:
   `tests/cli-a-goldens/json/ws-d35.{default,all}.json` gain d38 `skipped.unresolved: 3`.
@@ -37938,19 +37855,19 @@ shared base (its adapter step, 6.8 s, is the largest part).
 - **Event subscribers that name the event as an identifier now bind** (engine-switch
   S4.3a, spec G7). AL accepts `[EventSubscriber(ObjectType::Page, Page::"X",
   OnOpenPageEvent, '', true, true)]` as well as the `'OnOpenPageEvent'` text form, and
-  an identifier element (`OnAfterValidateEvent, EnabledFeature`). Both engines read only
-  the text form, so 36 % of CDO's subscriptions were dropped before resolution (neither
+  an identifier element (`OnAfterValidateEvent, MyField`). Both engines read only
+  the text form, so many of CDO's subscriptions were dropped before resolution (neither
   bound nor recorded). `parse_event_subscriber_ir` now reads both forms.
 
-  Measured on CDO: the analyze event graph binds 96 % of the model's subscriptions
-  (was 59 %; the new ones are to dependency or platform events); the rest name the event's owner by
-  number (`Codeunit, 50`), next step. `--program-call-graph-stats`: real-unknown stays
-  0; whole program 46,150 -> 46,302 obligations (new platform publishers on dependency
-  tables), `resolvedSource` 11,470 -> 11,695, `conditionalResolved` 189 -> 266,
-  `honestEmpty` 28,193 -> 28,043; primary scope `resolvedSource` 9,587 -> 9,592. The
-  dependency registry gains the same 147 synthetic publishers. Findings unchanged on CDO,
-  DO and every fixture; the new CDO co-subscriber pairs (Customer `OnAfterDeleteEvent`,
-  `OnRoleCenterOpen`) write different tables or none, read in source.
+  Measured: the analyze event graph binds most of the model's subscriptions, many more
+  than before (the new ones are to dependency or platform events); the rest name the event's owner by
+  number (`Codeunit, 50`), next step. `--program-call-graph-stats`: there is still no real
+  unknown; the whole program gains obligations (new platform publishers on dependency
+  tables), `resolvedSource` and `conditionalResolved` rise and
+  `honestEmpty` falls; primary scope `resolvedSource` rises a little. The
+  dependency registry gains the same synthetic publishers. Findings unchanged on CDO,
+  DO and every fixture; the new CDO co-subscriber pairs
+  write different tables or none, read in source.
 
   `identifier_event_name_and_element_parse` (the parser) and the r4 dependency-event test
   (one subscriber now uses the identifier form, so the production path is pinned) both
@@ -37960,7 +37877,7 @@ shared base (its adapter step, 6.8 s, is the largest part).
   spec G7, issue #57). L3 built the detectors' event graph from the workspace symbol
   table alone, so a subscriber to a dependency publisher was an `unknown` edge, and the
   event-flow indexes keep only `resolved` edges: d43/d44/d45 never saw it. On CDO that
-  was 96 % of the subscriptions. `program::model::events::program_event_graph` now builds
+  was most of the subscriptions. `program::model::events::program_event_graph` now builds
   the graph from `SubscriberIndex::subscriptions()`; `attach_program_calls` stores it in
   `L3Resolved::precomputed_events`, and the four builders that read `calls_for` read it
   through `event_graph::events_for` (detector context, ordering-facts base,
@@ -37983,9 +37900,9 @@ shared base (its adapter step, 6.8 s, is the largest part).
 
   Measured (harness `s3-6` -> `s4-2`, CDO): the subscriptions are all bound (most to
   dependency publishers), none unmapped; findings unchanged. d44 still finds
-  nothing on CDO: the events with two subscribers write only through dependency
-  calls (not analysed before S7/S8) or temporary records. d38's skip reason for the non-workspace ones
-  moves from `unresolved` to `noPublisherRoutine`. Fixtures: one new finding, `ws-d29`
+  nothing on CDO, partly because writes through dependency calls are not analysed before S7/S8.
+  d38's skip reason for the non-workspace ones moves from `unresolved` to `noPublisherRoutine`.
+  Fixtures: one new finding, `ws-d29`
   d44-rw (Customer `OnAfterModifyEvent`: one subscriber modifies Customer, another reads
   it), correct by d44's definition; no golden moves (the r4 golden keeps only d29's own
   findings). `--program-call-graph-stats` on CDO is byte-identical.
@@ -38025,8 +37942,8 @@ shared base (its adapter step, 6.8 s, is the largest part).
   not reach the converted calls whole (join misses, L3 fallbacks, dropped, cut or
   filtered routes). `adapter_loses_no_site_or_route_on_the_fixtures` (every single-app
   r0 fixture) and `adapter_loses_no_site_or_route_on_cdo` (`CDO_WS`) assert it is
-  empty. CDO census: `adapter_routes_dropped` 49 → 0, now
-  `adapter_trigger_dependency_routes` 44 and `adapter_ambiguous_dependency_candidates` 5.
+  empty. CDO census: `adapter_routes_dropped` is empty; its routes now count in
+  `adapter_trigger_dependency_routes` and `adapter_ambiguous_dependency_candidates`.
 
   Downstream selection audit. The detector context keeps one targeted edge per call
   site (`first_resolved_edge_per_callsite`, now a named function with the policy in its
@@ -38037,7 +37954,7 @@ shared base (its adapter step, 6.8 s, is the largest part).
   every implementer is recorded in `docs/OUTSTANDING.md`.
 
   Harness `s3-5` → `s3-6`: only `calls.external_targets` moved, on 3 of 218 corpora
-  (CDO +49, DO +46 trigger routes, `ws-cross-object-chain` +4 candidates). No edge,
+  (more trigger routes; `ws-cross-object-chain` +4 candidates). No edge,
   model row or finding moved. Goldens: none moved.
 
   Tests: `implicit_trigger_to_dependency_has_no_edge` (the target is recorded, bodyless),
@@ -38045,7 +37962,7 @@ shared base (its adapter step, 6.8 s, is the largest part).
   `multi_route_call_keeps_every_route` (a second route added by assignment),
   `the_first_targeted_edge_represents_a_call_site`. Discrimination: dropping the
   trigger or candidate routes again, keeping the first route, and letting the last edge
-  win each fail a test; dropping trigger routes fails the CDO gate (44 losses), and
+  win each fail a test; dropping trigger routes fails the CDO gate, and
   inverting S3.5's procedure-name check fails the fixture gate.
 
 - **Bare record operations are record operations in the program engine too**
@@ -38059,17 +37976,16 @@ shared base (its adapter step, 6.8 s, is the largest part).
   by its receiver when that is a record variable and by nothing when it is not. A bare
   name that is also one of the object's own routines stays a call. The adapter's
   per-operation L3 fallback is removed; an operation with no program edge now gets no
-  edge (`adapter_l3_trigger_ops`, 0 on CDO).
+  edge (`adapter_l3_trigger_ops`, none on CDO).
 
   Program engine (north star, CDO): the bare operations move out of
-  `resolvedCatalog` (primary 6,727 → 6,156). 490 become `honestEmpty` (operations with
-  no trigger, or a trigger that cannot fire) and 81 `resolvedSource` (their triggers):
-  primary 4,522 → 5,012 and 9,506 → 9,587; whole program 27,703 → 28,193 and 11,389 →
-  11,470. Totals and real-unknown (0) are unchanged. Adapter census on CDO:
-  `op_shape_mismatch` drops to zero, program trigger operations grow by about a third, L3 trigger
-  operations drop to zero. The program gives the same trigger targets L3 did
-  (`adapter_trigger_edges_beyond_l3` stays 3, `_l3_only` stays 0); 3 more routes reach
-  dependency triggers and are dropped (`adapter_routes_dropped` 46 → 49, S3.6).
+  `resolvedCatalog`. Most become `honestEmpty` (operations with
+  no trigger, or a trigger that cannot fire), the others `resolvedSource` (their triggers).
+  Totals are unchanged, and there is still no real unknown. Adapter census on CDO:
+  no `op_shape_mismatch` is left, program trigger operations grow, and no L3 trigger
+  operation is left. The program gives the same trigger targets L3 did
+  (`adapter_trigger_edges_beyond_l3` unchanged, `_l3_only` still empty); some more routes reach
+  dependency triggers and are dropped (`adapter_routes_dropped`, S3.6).
   Detector model: the harness shows `s3-4` and `s3-5` byte-identical on all 218 corpora.
 
   Tests: `bare_record_ops_follow_the_implicit_receiver` (table `Rec`, a record `with`,
@@ -38088,12 +38004,11 @@ shared base (its adapter step, 6.8 s, is the largest part).
   - a `Validate` fires only its own field's `OnValidate`.
 
   The adapter's check is now only an agreement counter (`adapter_trigger_routes_filtered`).
-  It is 0 on CDO and DO, so the two derivations agree on every site.
+  It counts nothing on CDO and DO, so the two derivations agree on every site.
 
-  Program engine (north star, CDO): 71 edges move from `resolvedSource` to
-  `honestEmpty` in both scopes (primary 9,577 → 9,506 / 4,451 → 4,522; whole program
-  11,460 → 11,389 / 27,632 → 27,703). These are trigger sites where nothing can fire.
-  Real-unknown stays 0. Detector model: the harness shows `s3-3` and `s3-4`
+  Program engine (north star, CDO): some edges move from `resolvedSource` to
+  `honestEmpty`, the same in both scopes. These are trigger sites where nothing can fire.
+  There is still no real unknown. Detector model: the harness shows `s3-3` and `s3-4`
   byte-identical on all 218 corpora (the filter moved, nothing else did). Goldens: none
   moved.
 
@@ -38113,12 +38028,11 @@ shared base (its adapter step, 6.8 s, is the largest part).
   the dependency registry. That is the identity S7/S8 need, and an explicit statement
   that no detector may read its empty facts as "no effects". This covers both exact
   dependency callees and interface implementers in dependencies. The registry now
-  indexes routines by id, so a lookup no longer scans the whole graph (121k routines on
-  CDO).
+  indexes routines by id, so a lookup no longer scans the whole graph.
 
-  CDO: 99 % of the targets `NotAnalyzed`, the rest with no graph node. All the rest are a run into a
-  Base/System Application page that declares no `OnOpenPage` (the resolver's
-  placeholder entry-trigger key): there is no routine to describe. DO: the same share and
+  CDO: almost all targets are `NotAnalyzed`, the rest have no graph node. The rest are all a run into a
+  dependency page that declares no `OnOpenPage` (the resolver's
+  placeholder entry-trigger key): there is no routine to describe. DO:
   the same shape. Harness: nothing moved except the new `calls.external_targets` dump
   file.
 
@@ -38142,7 +38056,7 @@ shared base (its adapter step, 6.8 s, is the largest part).
 
   Measured with the switch harness on all 218 corpora: **no finding moved**. Call edges
   moved on 4 corpora and coverage on 2, all triaged (`.agent/golden-triage.md`):
-  - One dependency interface was `InterfaceNoImpl` with no
+  - A dependency interface was `InterfaceNoImpl` with no
     implementers. It now has its dependency implementers; the interface lives in a
     dependency, so "no implementer" was false.
   - A few more sites now carry the
@@ -38150,8 +38064,7 @@ shared base (its adapter step, 6.8 s, is the largest part).
   - A compound-receiver site (`GetIFoo().Bar`) gets its interface name, which L3 could
     not infer.
   - A protected dependency implementer is counted and listed as unresolved.
-  - Coverage's unresolved call-site multiset grows by one entry per new dependency edge
-    (CDO +3, DO +6).
+  - Coverage's unresolved call-site multiset grows by one entry per new dependency edge.
 
   Golden moved: the B3 triage table `docs/b3-triage/r0-corpus.md` (two fixture sites).
   Tests: `interface_with_workspace_and_dependency_implementers` (symbol-only
@@ -38244,12 +38157,12 @@ shared base (its adapter step, 6.8 s, is the largest part).
 
   Measured on CDO with `release-fast`, warm, 3–4 runs per side using `ALSEM_TRACE`
   spans:
-  - `l3.assemble_resolve` fell from 99–129 ms to 46–53 ms. The second parse (about
-    68 ms) is gone; selecting the files plus projecting them takes about 32 ms.
-  - Peak working set fell from 603–606 MB to 594–599 MB.
-  - End-to-end wall clock did not measurably improve: 3.18–3.44 s before, 3.38–3.51 s
-    after. Unchanged stages (`preflight.fresh_program`) drifted by about 200 ms
-    between the two batches, which is more than the saving. This step's value is
+  - `l3.assemble_resolve` fell to about x0.43. The second parse
+    is gone; what is left is mostly selecting the files and projecting them.
+  - Peak working set fell to x0.99.
+  - End-to-end wall clock did not measurably improve.
+    Unchanged stages (`preflight.fresh_program`) drifted
+    between the two batches by more than the saving. This step's value is
     structural: the model now rests on the program engine's parse, as S2b requires.
 
 - **The program engine no longer imports the legacy engine** (engine-switch S1). Shared
@@ -38394,9 +38307,9 @@ shared base (its adapter step, 6.8 s, is the largest part).
 
 - **An object run reaches the entry triggers the source declares, and every
   page/report extension's** (engine-switch S9.0d, found by the compiler-oracle
-  triage). CDO: `resolvedAbiExternal` 62 -> 0 in the workspace and 1,294 -> 0
-  in dependency bodies; still 0 unknown and 23 `ambiguousResolved`; oracle
-  program-only pairs 258 -> 202.
+  triage). CDO: no `resolvedAbiExternal` is left in the workspace or
+  in dependency bodies; still no unknown, `ambiguousResolved` unchanged; fewer
+  program-only pairs against the oracle.
   - A run of an object whose source declares no entry trigger (a workspace
     page with no triggers, run by `Foo.RunModal()`)
     got an Opaque `onopenpage` boundary route: a callee that does not exist,
@@ -38414,7 +38327,7 @@ shared base (its adapter step, 6.8 s, is the largest part).
     object (a dependency object; the resolver now records it as
     `SiteFacts::run_target`), and a run reaching several triggers becomes one
     resolved edge per trigger, never an ambiguous candidate set. CDO
-    `alsem analyze` (both scopes) is unchanged except 3 `d9` transaction spans
+    `alsem analyze` (both scopes) is unchanged except some `d9` transaction spans
     that now count one more published event (an extension `OnOpenPage` raises
     it). The adapter no longer records the invented dependency `onopenpage`
     routine as a call target.
@@ -38427,8 +38340,8 @@ shared base (its adapter step, 6.8 s, is the largest part).
     dropping the closed-empty rule, converting a multi-route run as its first
     route, or ignoring the run target each fails one of them.
 - **Overload selection sees the call's build** (engine-switch S9.0e). CDO's
-  dependency `ambiguousResolved` 716 -> 710 and `resolvedSource` +6; unknown
-  edges stay 0; workspace metrics unchanged (0 unknown, 23 ambiguous).
+  dependency `ambiguousResolved` falls a little and `resolvedSource` rises by as much; still
+  no unknown edge; workspace metrics unchanged.
   - An overload that exists only under a `#if` arm is a candidate only for a
     call in a build where that arm compiles. Base App's
     `OnBeforeUpdateColumnCaptions` is two arms (`array[15] of Text[80]` under
@@ -38458,8 +38371,8 @@ shared base (its adapter step, 6.8 s, is the largest part).
     (`preproc_split_if_statement`, ...) mix arm and shared parts of one
     statement; their calls carry only the enclosing context, so they are
     narrowed less, never wrongly.
-  - Dependency pack schema 6. New ratchet: dependency `ambiguousResolved` <=
-    710 (`dependency_body_unknown_ceiling_on_cdo`).
+  - Dependency pack schema 6. New ratchet on dependency `ambiguousResolved`
+    (`dependency_body_unknown_ceiling_on_cdo`).
   - Tests `overload_candidates_are_narrowed_to_the_call_sites_build`,
     `a_collapsed_same_signature_arm_pair_exists_in_both_builds` and
     `build_contexts_are_recorded_on_routines_and_expressions`. Each of these
@@ -38468,10 +38381,10 @@ shared base (its adapter step, 6.8 s, is the largest part).
     complete body's arms no symbols, and keeping the first collapsed arm's
     context.
 - **An XmlPort's text nodes are xmlport variables** (engine-switch S9.0e).
-  CDO's dependency-body unknown edges 1 -> 0 (from 6,315 at the start of
-  S9.0e); workspace metrics unchanged. `EventConditions.AddText(..)` stayed
-  `untrackedReceiver`: `textattribute(EventConditions)` was no variable at
-  all. alc 18.0.41.45789 makes each `textelement`/`textattribute` a variable
+  CDO's dependency bodies have no unknown edge left; workspace metrics unchanged.
+  `EventConditions.AddText(..)` stayed `untrackedReceiver`:
+  `textattribute(EventConditions)` was no variable at all.
+  alc 18.0.41.45789 makes each `textelement`/`textattribute` a variable
   of the whole xmlport, read from its triggers and its procedures alike:
   `Text` by default, `BigText` with `TextType = BigText` (assigning one to a
   `Date` fails AL0122 naming `Text` / `BigText`). The lowerer now adds them
@@ -38479,7 +38392,7 @@ shared base (its adapter step, 6.8 s, is the largest part).
   `xmlport_text_nodes_are_globals` and `xmlport_text_node_receivers_resolve`;
   disabling the collection fails both.
 - **A query column types as its source field** (engine-switch S9.0e). CDO's
-  dependency-body unknown edges 3 -> 1; workspace metrics unchanged.
+  dependency-body unknown edges fall; workspace metrics unchanged.
   `ReconCustPostingGrSum.EntryType.AsInteger()` stayed `compoundReceiver`:
   query columns were not modelled. alc 18.0.41.45789 types a plain
   `column(EntryType; "Entry Type")` as the field (assigning it to a `Date`
@@ -38495,8 +38408,8 @@ shared base (its adapter step, 6.8 s, is the largest part).
   `query_plain_columns_are_lowered_with_their_dataitem_table`); making the arm
   match another object kind fails it.
 - **A procedure header split across `#if` arms is one routine per arm**
-  (engine-switch S9.0e). CDO's dependency-body unknown edges 4 -> 3;
-  workspace metrics unchanged (0 unknown, 23 `ambiguousResolved`).
+  (engine-switch S9.0e). CDO's dependency-body unknown edges fall;
+  workspace metrics unchanged.
   - Base App's `CalcRoutingLineCosts` declares 6 parameters under
     `#if not CLEAN27` and 5 under `#else`. The lowerer read only the first
     header, so the `#else` call (5 arguments) was an `arityMismatch`. Each arm
@@ -38509,10 +38422,10 @@ shared base (its adapter step, 6.8 s, is the largest part).
     `#if` branch that this decides false is left out; everything undecided
     still union-reads. Without this, the `#else` arm (`CLEAN27` defined) kept
     two `sender.RunOn..()` calls from `#if not CLEAN27` blocks, and `sender`
-    is a parameter only the first arm declares (2 new `untrackedReceiver`).
+    is a parameter only the first arm declares (new `untrackedReceiver`).
     Symbols match by exact text, so a case-folding compiler only means less
     pruning.
-  - Known cost: dependency `ambiguousResolved` 710 -> 716. Three call sites
+  - Known cost: dependency `ambiguousResolved` rises a little. Some call sites
     now see both arms of one routine where the arms differ only in a type the
     argument typer cannot split (`array[15] of Text[80]` vs `of Text`;
     `SecretText` vs `Text`). Each call sits in a build that has only one of
@@ -38526,8 +38439,8 @@ shared base (its adapter step, 6.8 s, is the largest part).
   - `aldump --dependency-bodies-stats --sites` also lists `ambiguousSites`
     (file, line, candidates as `name/arity`).
 - **A `this.Global.Method()` argument types by its return** (engine-switch
-  S9.0e). CDO's dependency-body unknown edges 5 -> 4 and dependency
-  `ambiguousResolved` 723 -> 710; workspace metrics unchanged. The
+  S9.0e). CDO's dependency-body unknown edges and dependency
+  `ambiguousResolved` fall; workspace metrics unchanged. The
   call-result argument typer read only a bare variable base, so
   `Wk.F(this.H.GetInt())` left its
   discriminating positions untyped. A `this.X` base now reads the object
@@ -38535,7 +38448,7 @@ shared base (its adapter step, 6.8 s, is the largest part).
   `this_global_call_result_argument_picks_an_overload`; disabling the arm
   leaves the call an `AmbiguousOverload`.
 - **`this.X()` in an extension reaches the base object** (engine-switch
-  S9.0e). CDO's dependency-body unknown edges 6 -> 5; workspace metrics
+  S9.0e). CDO's dependency-body unknown edges fall; workspace metrics
   unchanged. A report extension's `this.GetLocation(..)` targets the base
   report's `protected` procedure. A bare `GetLocation(..)` already reached it
   (Step 2), but the `this` receiver searched only the extension itself. The
@@ -38545,7 +38458,7 @@ shared base (its adapter step, 6.8 s, is the largest part).
   skip the base fails it.
 - **`CreateTask` has no bare global form; a page with no `SourceTable` has
   no implicit `Rec`** (engine-switch S9.0e). CDO's dependency-body unknown
-  edges 8 -> 6; workspace metrics unchanged.
+  edges fall; workspace metrics unchanged.
   - A bare `CreateTask()` in a report dataitem trigger was a
     `BuiltinPrecedenceCollision`, because `GLOBAL_BUILTIN_METHODS` (the union
     of every type's methods) lists `TaskScheduler.CreateTask`. alc
@@ -38559,7 +38472,7 @@ shared base (its adapter step, 6.8 s, is the largest part).
   - Test `grounded_bare_calls_bind_the_table_or_the_page`; undoing either
     change fails it.
 - **A `#pragma` inside an argument list is no argument** (engine-switch
-  S9.0e). CDO's dependency-body unknown edges 10 -> 8; workspace metrics
+  S9.0e). CDO's dependency-body unknown edges fall; workspace metrics
   unchanged. The grammar keeps a `#pragma warning disable` line that sits
   between two arguments inside `argument_list`. `lower_arguments` lowered it
   as an argument, so a dependency's call with 6 arguments
@@ -38568,7 +38481,7 @@ shared base (its adapter step, 6.8 s, is the largest part).
   lowerer already did. Test `pragma_inside_an_argument_list_is_no_argument`;
   removing the `Pragma` arm fails it (5 arguments read).
 - **A namespace-qualified enum type name types as the enum** (engine-switch
-  S9.0e). CDO's dependency-body unknown edges 12 -> 10; workspace metrics
+  S9.0e). CDO's dependency-body unknown edges fall; workspace metrics
   unchanged. `Microsoft.Foundation.Enums."Supply Document Type".FromInteger(..)`
   stayed `compoundReceiver`. The grammar parses
   `Enum::Microsoft.Manufacturing.Document."X"` as member hops on
@@ -38580,7 +38493,7 @@ shared base (its adapter step, 6.8 s, is the largest part).
   `namespace_qualified_enum_type_receivers_resolve` (both spellings, plus a
   non-enum that stays Unknown); disabling the rule fails it.
 - **`ErrorInfo` getters and same-return overload sets type their chain**
-  (engine-switch S9.0e). CDO's dependency-body unknown edges 14 -> 12;
+  (engine-switch S9.0e). CDO's dependency-body unknown edges fall;
   workspace metrics unchanged.
   - `ErrorInfo.RecordId.GetRecord()` stayed `compoundReceiver`: the chain
     table had only `CustomDimensions`. It now also has `RecordId`, `SystemId`,
@@ -38594,7 +38507,7 @@ shared base (its adapter step, 6.8 s, is the largest part).
     and new rows in `builtin_and_record_chain_receivers_resolve`. Disabling
     the rule, or the `recordid` row, fails them.
 - **An operator result types its receiver** (engine-switch S9.0e). CDO's
-  dependency-body unknown edges 19 -> 14; workspace metrics unchanged.
+  dependency-body unknown edges fall; workspace metrics unchanged.
   `(TotalDaysToPay / TotalNoOfInv).ToText()` and `(WorkDate() - "Posting
   Date").ToText()` stayed `compoundReceiver`: the expression typer had no arm
   for parentheses or operators. Parentheses now pass their inner type
@@ -38604,7 +38517,7 @@ shared base (its adapter step, 6.8 s, is the largest part).
   operand mix declines (a Text `+`, `Date + Integer`). Test
   `operator_result_receivers_resolve`; disabling the arithmetic arm fails it.
 - **A bare page-instance call in a page binds the page** (engine-switch
-  S9.0e). CDO's dependency-body unknown edges 24 -> 19; workspace metrics
+  S9.0e). CDO's dependency-body unknown edges fall; workspace metrics
   unchanged. `INSTANCE_ONLY_NEVER_BARE` claimed its 19 names (`Update`,
   `SetSelectionFilter`, `Caption`, `Run`, ...) have no bare form anywhere in AL.
   That claim was read from MS Learn, and alc 18.0.41.45789 disproves it for
@@ -38621,7 +38534,7 @@ shared base (its adapter step, 6.8 s, is the largest part).
   `bare_update_binds_the_page_instance_in_a_pageextension_not_a_table`;
   narrowing Step 4a's kinds fails both.
 - **A `List`/`Dictionary` element types its chain** (engine-switch S9.0e).
-  CDO's dependency-body unknown edges 35 -> 24; workspace metrics unchanged.
+  CDO's dependency-body unknown edges fall; workspace metrics unchanged.
   `ReceiverType::Framework(List)` carries no element type, so
   `X.Split(',').Get(2).TrimEnd(..)` and `Dict.Get(k).Split(..)` stayed
   `compoundReceiver`. The receiver typer now reads the element from the
@@ -38632,8 +38545,8 @@ shared base (its adapter step, 6.8 s, is the largest part).
   `collection_element_receivers_resolve`; disabling the arm fails all five
   lines.
 - **Record built-ins and the implicit `Rec` type as overload arguments**
-  (engine-switch S9.0e). CDO's dependency-body unknown edges 37 -> 35 and
-  dependency `ambiguousResolved` 764 -> 723; workspace metrics unchanged. The
+  (engine-switch S9.0e). CDO's dependency-body unknown edges and
+  dependency `ambiguousResolved` fall; workspace metrics unchanged. The
   member-argument typer read only declared fields of a declared record var.
   It now also types an undeclared `Rec`/`xRec` through the receiver typer's
   implicit-record rule (`receiver::infer_implicit_rec`), and a member that is no
@@ -38645,7 +38558,7 @@ shared base (its adapter step, 6.8 s, is the largest part).
   arm fails its test.
 - **Overloads with a `Variant` parameter are picked by the compiler's
   precedence** (engine-switch S9.0e). CDO's dependency-body unknown edges
-  40 -> 37 and dependency `ambiguousResolved` 863 -> 764; workspace metrics
+  and dependency `ambiguousResolved` fall; workspace metrics
   unchanged. `pick_candidate` declined every call where one same-arity
   overload took a `Variant`. An alc 18.0.41.45789 probe proved two rules, each
   control failing with `AL0122`: an argument that exactly matches a
@@ -38656,7 +38569,7 @@ shared base (its adapter step, 6.8 s, is the largest part).
   and `pick_candidate_variant_argument_binds_variant_overload`; restoring the
   blanket gate fails both.
 - **An interface call picks an implementer's overload by argument type**
-  (engine-switch S9.0e). CDO's dependency-body unknown edges 59 -> 40. The
+  (engine-switch S9.0e). CDO's dependency-body unknown edges fall. The
   interface fan-out sent a source implementer with more than one same-arity
   overload straight to `OverloadAmbiguous`, without the argument-type
   dispatch every object receiver gets (`IFoo.Bar(Integer)`
@@ -38665,7 +38578,7 @@ shared base (its adapter step, 6.8 s, is the largest part).
   `resolve_member_interface_implementer_overload_picked_by_argument_type`;
   restoring the decline fails it.
 - **A lone visible overload survivor binds** (engine-switch S9.0e). CDO's
-  dependency-body unknown edges 136 -> 59; workspace metrics unchanged. When
+  dependency-body unknown edges fall; workspace metrics unchanged. When
   access filtering left exactly one overload, `resolve_in_object` declined with
   `AccessFilteredOverload` unless the pre-filter set was also one. The AL
   compiler (alc 18.0.41.45789) excludes an inaccessible overload from overload
@@ -38676,8 +38589,8 @@ shared base (its adapter step, 6.8 s, is the largest part).
   and `tests/r0-corpus/ws-object-interface-visibility/PROOF.md` row D-neg-3
   (now D-pos-4) were rebaselined; restoring the guard fails both tests.
 - **A bare call in a report dataitem trigger reaches the dataitem table**
-  (engine-switch S9.0e). CDO's dependency-body unknown edges 222 -> 136
-  (reportRecExcluded 87 -> 0); workspace metrics unchanged. The AL compiler
+  (engine-switch S9.0e). CDO's dependency-body unknown edges fall
+  (no `reportRecExcluded` left); workspace metrics unchanged. The AL compiler
   (alc 18.0.41.45789) binds a bare call in a dataitem trigger to the dataitem
   table's procedure, and rejects the same call from a report procedure with
   `AL0118: The name 'IsSpecial' does not exist in the current context`.
@@ -38689,20 +38602,20 @@ shared base (its adapter step, 6.8 s, is the largest part).
   rebaselined; the Codeunit+TableNo half is unchanged.
 
 - **Namespace-qualified type names** (engine-switch S9.0e). CDO's dependency-body
-  unknown edges 393 -> 222 (objectNotInGraph 134 -> 0); workspace metrics unchanged.
+  unknown edges fall (no `objectNotInGraph` left); workspace metrics unchanged.
   Dependency code declares `Codeunit System.Telemetry."Feature Telemetry"` and
   `Record Microsoft.Sales.Document."Sales Line"`, and the whole dotted path was taken
   as the object name. `receiver::strip_namespace` takes the segment after the last
   `.` outside quotes, in `classify_type_text` (object, record, interface and enum
   types) and for `SourceTable`/`TableNo`. Not applied to control-add-in names, which
   are themselves dotted (`Microsoft.Dynamics.Nav.Client.WebPageViewer`; stripping
-  them moved CDO's workspace `unknown` 0 -> 64 during development), nor to
+  them gave CDO's workspace `unknown` edges during development), nor to
   dataitem tables, which are stored unquoted. Same-named objects in different
   namespaces resolve as ambiguous.
 
 - **Dependency bodies: chain return tables** (engine-switch S9.0e). CDO's
-  dependency-body unknown edges 643 -> 393 (compoundReceiver 277 -> 27); dependency
-  `ambiguousResolved` 870 -> 865; workspace metrics unchanged.
+  dependency-body unknown edges fall (mostly `compoundReceiver`), dependency
+  `ambiguousResolved` a little too; workspace metrics unchanged.
   - `framework_return_kind` rows (MS Learn): Text methods (`Trim`, `Replace`,
     `ToLower`, ... -> Text; `Split` -> List; `Contains`, `IndexOf`, ... -> Scalar),
     `TextBuilder.ToText`, `SecretText.Unwrap`, `Dictionary.Keys/Values`,
@@ -38724,7 +38637,7 @@ shared base (its adapter step, 6.8 s, is the largest part).
     `DT2Time`. The nested-chain path (`Format(X).Trim().ToLower()`) uses Step 5 too.
 
 - **Dependency bodies: compound receivers, first part** (engine-switch S9.0e). CDO's
-  dependency-body unknown edges 1,273 -> 680 (compoundReceiver 909 -> 312); workspace
+  dependency-body unknown edges fall (mostly `compoundReceiver`); workspace
   metrics unchanged.
   - `this.Func().M()` types by `Func`'s return, like any `Var.Func().M()` chain (it
     declined as "deferred").
@@ -38732,17 +38645,17 @@ shared base (its adapter step, 6.8 s, is the largest part).
   - `"Type"::Value.AsInteger()`: when `"Type"` types as nothing in scope but names a
     unique Enum, the literal is an enum value. An option value takes the scalar
     surface (the compiler types it `Integer`).
-  - 4 sites moved from compoundReceiver to overloadAmbiguous: they now reach their
+  - Some sites moved from compoundReceiver to overloadAmbiguous: they now reach their
     target and stop at an overload choice.
   - The expression typer (`infer_receiver_type_for_expr`) takes the site's full
     with-context (`bare_ctx`), not only its surface, so a nested bare name reaches the
     implicit-`Rec` field and enum-type steps: `"Account Type"::Customer.AsInteger()` in
-    a table types `"Account Type"` as its enum field. 680 -> 643.
+    a table types `"Account Type"` as its enum field.
 
 - **Dependency bodies: the rest of untrackedReceiver** (engine-switch S9.0e). CDO's
-  dependency-body unknown edges 1,790 -> 1,273 (untrackedReceiver 483 -> 3,
-  memberNotFound 28 -> 6); workspace metrics unchanged.
-  - `X[i].M()` on a declared `array[..] of T` types the receiver as `T` (368 sites).
+  dependency-body unknown edges fall (`untrackedReceiver` nearly gone,
+  `memberNotFound` down too); workspace metrics unchanged.
+  - `X[i].M()` on a declared `array[..] of T` types the receiver as `T`.
   - **Protected variables.** A table, page or report extension reads its base
     object's `protected var` globals. The lowerer records them
     (`ObjectDecl.protected_globals`), `ObjectNode.protected_vars` carries them across
@@ -38769,8 +38682,8 @@ shared base (its adapter step, 6.8 s, is the largest part).
     split header. Both corrected.
 
 - **Dependency bodies: XmlPort and `ProductName`** (engine-switch S9.0e). CDO's
-  dependency-body unknown edges 2,933 -> 1,790 (untrackedReceiver 1,527 -> 483,
-  memberNotFound 123 -> 28); workspace metrics unchanged.
+  dependency-body unknown edges fall (`untrackedReceiver` most,
+  `memberNotFound` too); workspace metrics unchanged.
   - An XmlPort `tableelement(Name; Table)` is a named record like a report dataitem: the
     lowerer collects it (`ObjectDecl.dataitems`, renamed from `report_dataitems`), and
     it types receivers (Step 2b) and seeds the body walk's record variables.
@@ -38786,11 +38699,11 @@ shared base (its adapter step, 6.8 s, is the largest part).
     counts (it listed every unknown-evidence route, including `honestDynamic` edges).
 
 - **Dependency bodies: the catalogMiss family** (engine-switch S9.0e). CDO's
-  dependency-body unknown edges 6,315 -> 2,979 (catalogMiss 3,341 -> 0); workspace
+  dependency-body unknown edges fall a lot (no `catalogMiss` left); workspace
   metrics unchanged.
   - A `DotNet <Alias>` receiver is `ReceiverType::DotNet`, and a member call on it is a
     catalog leaf `DotNet::<alias>::<member>`: the AL compiler binds it against the
-    alias's declared assembly, and no AL routine exists to reach (3,331 sites).
+    alias's declared assembly, and no AL routine exists to reach.
   - `Integer`, `BigInteger`, `Decimal`, `Boolean` and `Byte` are
     `FrameworkKind::Scalar`, whose only instance method is `ToText` (MS Learn).
   - Inside a report dataitem trigger, a bare field receiver (`"Entry Type".AsInteger()`)
@@ -38804,7 +38717,7 @@ shared base (its adapter step, 6.8 s, is the largest part).
     from compoundReceiver to catalogMiss (still unknown).
 
 - **Calls inside a ternary, an `in` list, or an `is`/`as` operand are calls**
-  (engine-switch S9.0c, found by the compiler oracle: 3 pairs on CDO). The lowerer made
+  (engine-switch S9.0c, found by the compiler oracle on CDO). The lowerer made
   `c ? a : b`, `x is T`, `x as T` and `[a, b]` an opaque `ExprKind::Unknown`: it lowered
   the children into the arena but linked none of them, so every call inside had no
   edge and no body call site. They are now `ExprKind::Ternary`, `ExprKind::TypeOp`
@@ -38812,12 +38725,12 @@ shared base (its adapter step, 6.8 s, is the largest part).
   `ExprKind::children()`. The extractors, the body walk (call sites, condition
   references, the control-flow tree) and the complexity metric descend into them; a
   ternary adds one to cyclomatic complexity, like `and`/`or`.
-  - CDO oracle: the 3 S3 pairs agree; no new disagreement.
-  - The frozen CDO L4 digest moved (0.04 % of the routines; see
+  - CDO oracle: the S3 pairs agree; no new disagreement.
+  - The frozen CDO L4 digest moved (for very few routines; see
     `tests/l4-summary-baseline/README.md`). No other golden moved.
 
 - **A parens-less call inside an expression is a call** (engine-switch S9.0c, found
-  by the compiler oracle: 10 pairs on CDO). AL lets a zero-argument call drop its
+  by the compiler oracle on CDO). AL lets a zero-argument call drop its
   `()`, also as a value: `if IsOn then`, `exit(GetSetup)`, `Foo(X.Bar)`. Syntax
   cannot tell such a read from a variable or field read, so the extractor makes a
   candidate site for every bare `M` or `X.M` read as a value (`RawSiteV2::parenless`),
@@ -38830,10 +38743,10 @@ shared base (its adapter step, 6.8 s, is the largest part).
   - `adapter_census_for_workspace` (and the adapter tests) now measure the
     production model (`assemble_and_resolve_workspace_from_program`), not L3's disk
     model.
-  - CDO oracle: all 10 S1 pairs agree; no new Call disagreement. CDO histogram:
-    `unknown` 0, `ambiguousResolved` 23 (its pin), unchanged. No golden moved.
+  - CDO oracle: all S1 pairs agree; no new Call disagreement. CDO histogram:
+    no `unknown`, `ambiguousResolved` at its pin, unchanged. No golden moved.
   - The route-applicability checker's op table lacked `modifyall`/`deleteall` (the
-    resolver gained them in the previous entry): false violations on CDO, now 0.
+    resolver gained them in the previous entry): false violations on CDO, now none.
 
 - **A table write fires its trigger only when it asks to** (engine-switch S9.0c,
   found by the compiler oracle). Measured on BC 28: `Insert()`, `Modify()` and
@@ -38848,8 +38761,8 @@ shared base (its adapter step, 6.8 s, is the largest part).
     (6 -> 4 effects: `TempCust.Insert()` no longer inherits `OnInsert`'s writes),
     `docs/b3-triage/r0-corpus.md` (+1 program-only trigger row).
   - The CDO trigger audit's `fresh_missing` ceiling went up. The L3-minted
-    golden is wrong at those sites: every one is an argless or `false` write
-    (three quarters are inserts, the rest deletes and modifies). S9.0d re-mints it.
+    golden is wrong at those sites: every one is an argless or `false` write.
+    S9.0d re-mints it.
 
 - **A record passed to an event keeps its temp state through the subscriber**
   (engine-switch S8, S8.6 triage cause 5). AL binds an event subscriber's
@@ -38905,7 +38818,7 @@ shared base (its adapter step, 6.8 s, is the largest part).
   - **d8's "manager" test** reads the member's own pending count. d9 reads the
     span's pending tables and events, and its text now says "before it". The
     old cone-union fields stay for d50, digest and prove.
-  - **CDO/DO cross-app:** d8 -75 % and -72 %; d9 -11 % and unchanged.
+  - **CDO/DO cross-app:** far fewer d8 findings on both; fewer d9 on CDO, unchanged on DO.
     Wall time and memory are unchanged.
   - **Still open:** the remaining d8 findings are mostly small intended Commits,
     and their known false-positive causes are in `OUTSTANDING.md`.
@@ -38931,13 +38844,11 @@ shared base (its adapter step, 6.8 s, is the largest part).
   - Only a non-recursive singleton's cone keeps guards; anywhere else they are
     dropped, and the fact is unconditional as before. The cone key carries the
     guard, so a guarded copy never hides an unguarded one.
-  - CDO cross-app: d44 -50 %, d45 -37 %. DO: d44 -50 %, d45 -39 %.
-    The removed findings are the Core activation, access-token and consent
-    tables (written only when such a parameter is `true`), and the
-    document-sending writes behind a send call with a literal `true`: with
-    that value the mail is only queued. Some d45 findings (on CDO and DO)
+  - CDO and DO cross-app: fewer d44 and d45 findings.
+    The removed findings are writes that run only when such a parameter
+    has the value the caller does not pass. Some d45 findings (on CDO and DO)
     are new; they were hidden by the 16-per-publisher cap before. Wall time and
-    peak memory did not change (CDO 15-16 s, 2.9 GB).
+    peak memory did not change.
   - d35 does not move. Its triaged false positives need a guard on one conjunct
     (`IsPrimarySetup and (...)`) and data-state reasoning (`OUTSTANDING.md`).
   - Pinned by `a_dependency_write_behind_a_false_literal_is_not_reached` (seven
@@ -38959,7 +38870,7 @@ shared base (its adapter step, 6.8 s, is the largest part).
   `Known(false)`: the platform invokes them, and no call site carries their
   receiver. The CDO whole-program L4 digest
   (`tests/l4-summary-baseline/cdo-whole-program-digest.txt`) is re-frozen for
-  this change: about one routine in sixteen moves, all of them effects inside table
+  this change: some routines move, all of them effects inside table
   methods that were `Known(false)` (log in that directory's README). A `var` parameter that is written, or forwarded once more, was
   already substituted correctly. Pinned by
   `a_dependency_write_to_a_temporary_argument_is_not_physical`, with a
@@ -38969,7 +38880,7 @@ shared base (its adapter step, 6.8 s, is the largest part).
   classifier took any type containing "temp blob", so `Codeunit "Temp Blob
   Impl."` counted too. Once dependency bodies were analysed, the System
   Application's own `Temp Blob.CreateOutStream` got a FILE effect and d47 reported
-  CDO's stream twice. There was one copy of the predicate in
+  the same stream twice. There was one copy of the predicate in
   `program::body::capability::io` and one in `capability_cone`; it is now one
   definition.
 - **d61 no longer flags a write that runs because the flag is set.** `if IsHandled
@@ -38990,19 +38901,19 @@ shared base (its adapter step, 6.8 s, is the largest part).
   S7.4). `run_detectors_cross_app` roled findings by their routine only. An
   object-anchored finding (d64 names its page) carries the object id there, so it
   defaulted to "primary". Now that the cross-app model holds dependency objects,
-  three Microsoft test-library API pages were reported on DO. Objects are now roled
+  Microsoft test-library API pages were reported on DO. Objects are now roled
   by their app.
 - **d43 no longer calls a setter after an early `exit` certain.**
   `classify_subscriber` labelled every top-level `IsHandled := true` "always sets"
   (`MustSetTrue`, confidence "confirmed"), even when an `exit` before it can leave
-  first. It is now `MaySetTrue` ("likely"). Found triaging CDO's eDocs Sending
-  Profile subscriber (cross-app findings).
+  first. It is now `MaySetTrue` ("likely"). Found triaging
+  cross-app findings.
 
 - **The workspace's own `internalsVisibleTo` is read** (engine-switch S7.1). The
   snapshot gave the workspace app an empty friend list (only dependency manifests were
   read), so a dependency that the workspace names as a friend — a test app — could not
-  see the workspace's `internal` members: DO's test app had many `InternalNotVisible`
-  call sites, now 0. Also, a friend entry's GUID now matches case-insensitively (it
+  see the workspace's `internal` members: on DO such call sites were `InternalNotVisible`,
+  and none is now. Also, a friend entry's GUID now matches case-insensitively (it
   was `==`; a stale name then lost the name+publisher fallback too). Workspace call
   sites are unaffected: only another app's call into the workspace reads it.
 
@@ -39037,12 +38948,12 @@ shared base (its adapter step, 6.8 s, is the largest part).
   replaces `advance_discipline_holds` for d5/d60; d1/d2's `is_terminator_next` is
   unchanged. Fixtures cover compound, wrong-polarity and twice-set-flag loops (silent)
   and reversed and flag forms (reported); every earlier true positive is kept. **On
-  CDO:** d5 is down one, a batch that deliberately stops every 1,000 rows to
-  commit (a false positive); d60 unchanged.
+  CDO:** d5 loses only false positives (loops that deliberately stop early);
+  d60 unchanged.
 - **`FieldClass` inside `#if` is read** (#62). It was read from the field body's direct
   children only, so a `#if`-wrapped `FieldClass = FlowField` lowered as `Normal`. It now
   goes through `collect_properties`; arms that disagree keep `Normal` (consumers want
-  opposite answers there, and the shape occurs 0 times in CDO and DO).
+  opposite answers there, and the shape does not occur in CDO or DO).
 - **No TableData permission is required for a provably temporary record** (#13, #20).
   Microsoft documents that temporary tables need no permissions on the underlying table,
   but both permission producers -- the full snapshot's `permissionFacts` and
@@ -39054,8 +38965,8 @@ shared base (its adapter step, 6.8 s, is the largest part).
   real permissions. Unknown and parameter-dependent temp state still require.
   New fixture `ws-perm-temp` pins temp-only (none), mixed (the physical row survives
   although the temp op comes first) and parameter-dependent (required); both guards
-  were broken to prove the goldens catch it. **On CDO:** required TableData rows
-  drop by 10 % (none added; a few
+  were broken to prove the goldens catch it. **On CDO:** some required TableData rows
+  are gone (none added; a few
   rows keep their right but now cite the physical witness). Every removed row is backed
   only by known-temp facts and every kept row by at least one non-temp fact.
 - **d60 no longer recommends DataTransfer for a loop that renames or validates its
@@ -39162,13 +39073,13 @@ shared base (its adapter step, 6.8 s, is the largest part).
   findings equal the harness's new side (`tests/cli/cli_analyze_program_calls.rs`, first
   named `cli_b3_calls.rs` after the removed flag). Measured
   on CDO with the flag (`--profile release-fast`, no preflight cache, default detectors, median of 3):
-  wall 3.2 s off / 3.1 s on; peak working set 511 MB off / 603 MB on (+92 MB: the L3
-  workspace and the adapter output sit on top of the ~365 MB program context and ~27 MB
-  report); peak commit ~1.0 GB both. With every detector and no inline suppression the
-  counts equal the harness (off and on), but the flagged run takes 34 s and peaks
-  at 1.8 GB (off: 4.8 s, 508 MB), all of it in `context.ordering_facts`: fixed in task 7b
-  (see Changed). The 34 s here and the 54.0 s quoted in Changed are the same binary
-  measured in different sessions; task 7b's three runs of it gave 45.8-54.2 s (the machine
+  wall x0.97 with the flag on; peak working set x1.18 (the L3
+  workspace and the adapter output sit on top of the program context and
+  report); peak commit the same. With every detector and no inline suppression the
+  counts equal the harness (off and on), but the flagged run takes x7 the time and x3.6 the
+  peak, all of it in `context.ordering_facts`: fixed in task 7b
+  (see Changed). The time here and the "before" of Changed are the same binary
+  measured in different sessions (the machine
   was busier then), so read the 7b "before" as a range, not a point.
 - **`aldump --b3 <workspace>`: join census between L3 call sites and the program engine's
   call-site edges** (B3 Phase A, task 1; `src/engine/l3/program_calls.rs`). It pairs sites
@@ -39191,7 +39102,7 @@ shared base (its adapter step, 6.8 s, is the largest part).
   record receivers, where L3 said `RecordTableProcedure` and the confidence cap now
   changes; object receivers, same as L3; a run through an object variable into a
   workspace object with no entry trigger, e.g. `PageVar.RunModal()`, is `Opaque` with the
-  run dispatch kind, counted as `workspace-run-no-entry`: 56 % of them on CDO
+  run dispatch kind, counted as `workspace-run-no-entry`: many of them on CDO
   formerly `ExternalTarget`). CDO: every call site comes from the
   program engine; bare trigger-capable record ops keep L3's trigger logic.
   **Stage 2** (task 6): a new `upgrade_dependency_bindings` parameter (production `true`)
@@ -39232,8 +39143,8 @@ shared base (its adapter step, 6.8 s, is the largest part).
   `tree-sitter-al-v4.4.1-bf72a2d0-native`: it names the commit, because the version alone
   no longer identifies the grammar. Measured old vs new: per-test outcomes identical apart
   from the new lowerer tests (see Fixed) and the cache `dry-run.txt` size line (the longer
-  stamp); CDO `--program-call-graph-stats` and `recoveredFiles` unchanged (CDO uses none of
-  the new shapes).
+  stamp); CDO `--program-call-graph-stats` and `recoveredFiles` unchanged. The evidence for
+  the new shapes is the lowerer tests.
 
 - **`alsem` and `aldump` print warnings on stderr** (B3 final fix wave FW3;
   `src/bin/alsem.rs`, `src/bin/aldump.rs`). Neither binary installed a logger, so every
@@ -39257,10 +39168,10 @@ shared base (its adapter step, 6.8 s, is the largest part).
   only warned that coverage could not be verified. This is deliberate: a partial file set
   would be analyzed as if it were the whole app. An unreadable workspace still gives the
   could-not-verify output. **Default output moves:** with the default detector set (what
-  a plain `alsem analyze` runs), CDO output grows by 5 % (`t7-results.csv`
-  in the B3 SDD folder). Triage, over every detector with no inline suppression (up
-  7 %): 98 % of the difference rows on CDO are fixes, the rest opt-in d40 stated limits, 0
-  regressions, 0 unexplained (`docs/b3-triage/cdo-verdicts.md`). The DO runs (same counts)
+  a plain `alsem analyze` runs), CDO output grows a little (`t7-results.csv`
+  in the B3 SDD folder). Triage, over every detector with no inline suppression:
+  most of the difference rows on CDO are fixes, the rest opt-in d40 stated limits, no
+  regression, none unexplained (`docs/b3-triage/cdo-verdicts.md`). The DO runs (same counts)
   are NOT independent evidence: the DO checkout measured was at the same commit as the
   pinned CDO baseline, so the switching bar's DO leg is in effect a second CDO run.
   The r4/r4f detector goldens run on the same path (`attach_program_calls`, shared with
@@ -39284,9 +39195,9 @@ shared base (its adapter step, 6.8 s, is the largest part).
   `ordering_facts.rs`, `ordering_inter.rs`). Root cause: the witness BFS enumerates up to
   256 simple paths per (root, inherited fact), and the code around it paid per path and
   per root. With `--b3-calls` on CDO the program engine's extra resolved calls (mostly
-  method calls) raise the roots that need ordering x2.9, the BFS calls from
-  3.2 k to 22.5 k, the found paths from 28 k to 874 k and the BFS pushes from 105 k to
-  21.2 M. Every found path cloned all its hops and built two whole-path JSON strings
+  method calls) raise the roots that need ordering, the BFS calls,
+  and most of all the found paths and the BFS
+  pushes. Every found path cloned all its hops and built two whole-path JSON strings
   (sort, then merge); every root rebuilt the ordering engine's snapshot maps and scanned
   the operation and callsite indexes once per effect; every BFS call re-ran the reverse
   reachability walk; and every root's digest entries were all held until the end. Now:
@@ -39298,9 +39209,9 @@ shared base (its adapter step, 6.8 s, is the largest part).
   facts on the worker that built it. Behaviour-preserving: all-54-detector and
   default-detector findings on CDO and DO byte-identical to before, flag on and off; no
   golden moved. CDO, every detector, no inline suppression (`--profile release-fast`,
-  median of 3): flagged 54.0 s / 1817 MB peak working set → 6.5 s / 603 MB; unflagged
-  6.4 s → 5.0 s, 511 → 510 MB. The flagged peak now equals the default-detector flagged
-  peak (603 MB, set by the program model and L3 workspace overlap from task 7). Tests:
+  median of 3): flagged x0.12 time, x0.33 peak working set; unflagged
+  x0.78 time, the same peak. The flagged peak now equals the default-detector flagged
+  peak (set by the program model and L3 workspace overlap from task 7). Tests:
   `witness_bfs_matches_reference_*` (paths in whole-JSON order, projections equal
   `project_path`, shared caches equal fresh ones; r0 corpus plus two hand-made fixtures),
   `merge_normalize_matches_the_json_reference_on_non_adjacent_duplicates`.
@@ -39314,8 +39225,8 @@ shared base (its adapter step, 6.8 s, is the largest part).
   stored an entry nothing used. `full::build_program_with_coverage` is now the one
   preflight build and always computes. **Cost on a repeated run** (the cache used to skip
   the program build when nothing changed; `--profile release-fast`, default detectors,
-  median of 3, task 7 measurements): CDO 1.1 s / 279 MB peak working set → 3.2 s / 602 MB;
-  DO 1.0 s → 3.0 s. A first (cold) run does not change. `ALSEM_NO_PREFLIGHT_CACHE` and
+  median of 3, task 7 measurements): CDO x2.9 time and x2.2 peak working set;
+  DO x3.0 time. A first (cold) run does not change. `ALSEM_NO_PREFLIGHT_CACHE` and
   `ALSEM_PREFLIGHT_CACHE_DIR` are now ignored. Entries an older build left in
   `<os-cache>/alsem/preflight-v1/` (on Windows `%LOCALAPPDATA%\alsem\preflight-v1`) are no
   longer read or written; `alsem cache prune` never managed that directory, so delete it by
@@ -39386,7 +39297,7 @@ shared base (its adapter step, 6.8 s, is the largest part).
   that write failed, the dependency loader took the failure for an unreadable `.app` and
   dropped the dependency, with only a log warning that `alsem` and `aldump` never print. Same
   binary, same input, exit 0, different results: on the pinned CDO workspace with the temp
-  directory unusable, 1073 unknown edges instead of none and slightly fewer all-detector findings
+  directory unusable, many unknown edges instead of none and slightly fewer all-detector findings
   (the same loss seen once on 2026-10-04 with C: full). A temp-file failure is now its own error
   (`CapReadError::TempStorage`, apart from a bad input) and both readers
   (`app_package_zip::read_large_entry`, `open_app_file`) then read the entry into memory
@@ -39404,8 +39315,7 @@ shared base (its adapter step, 6.8 s, is the largest part).
   L4 dependency artifacts, inline suppressions, the LSP updater and `fieldProperties`/
   `actionProperties` re-reads, and the `--analyze` metrics path (which skipped such files).
   Side effect: the program engine no longer keeps a BOM, so in a BOM file line-0 columns
-  now match L2/L3 and the editor (CDO has BOM workspace files; their first line holds only object
-  headers there, and the CDO goldens key sites by line). Pinned by
+  now match L2/L3 and the editor (the CDO goldens key sites by line). Pinned by
   `tests/cli/cli_workspace_source.rs` and two census tests in `program_calls.rs`.
 - **The program engine and L2/L3 pick the same workspace `.al` files** (one walk,
   `source_text::discover_al_files`; also used by the LSP's path checks, the watcher and the
@@ -39443,7 +39353,7 @@ shared base (its adapter step, 6.8 s, is the largest part).
   holds the call (outside loops; `branch_exclusive`). CDO: default `alsem analyze`
   unchanged. B3 harness: public obsolete forwarders with no workspace caller fire d40 again
   (new-only rows); some old-side d40 rows vanish on the new side, where the new
-  resolution finds their callers; d39 rows stay at 0. r0 triage summary 386 -> 390.
+  resolution finds their callers; there are still no d39 rows. r0 triage summary 386 -> 390.
 - **d39's owner-decides skip now judges the call site, not the whole routine**
   (`d39.rs`). A forwarder doing `Leaf(Cust); Cust.Get(..); Cust.Validate(..)` loses
   `Leaf`'s write at the reload, but its parameter is still dirty at exit (its own later
@@ -39462,10 +39372,11 @@ shared base (its adapter step, 6.8 s, is the largest part).
   counts too. (b) A routine that forwards its own record parameter: the walker composes the
   callee's entry requirement into that parameter's role, so d40 now skips it there and
   judges the routine's callers (the d39 owner-decides rule). The caller-side check stays
-  lexical and branch-blind, as before. CDO: B3 harness d40 new-only rows -92 %; old-path
-  `alsem --detector d40` -64 %. The L4 change re-freezes the CDO digest (loads facts
-  only, plus one entry requirement that drops correctly). Default `alsem analyze` findings
-  are unchanged; one d42 skip counter moves (`calleeRequiresNone` +1, `callerFull` -1).
+  lexical and branch-blind, as before. CDO: far fewer B3 harness d40 new-only rows, and
+  fewer findings from the old-path `alsem --detector d40`. The L4 change re-freezes the
+  CDO digest (loads facts only, apart from entry requirements that drop correctly).
+  Default `alsem analyze` findings are unchanged; the d42 skip counters move
+  (`calleeRequiresNone` up, `callerFull` down).
 - **d39 (record left dirty across chain) no longer blames a routine that only passes
   its own `var` record through** (`d39.rs`, `cfg_walker.rs`). A `var` parameter hands the
   record back to the caller's caller, so the dirt is not discarded there. d39 now skips a
@@ -39475,15 +39386,15 @@ shared base (its adapter step, 6.8 s, is the largest part).
   the L4 walker now passes a callee's `dirty_at_exit = yes` on to the caller's `var`
   argument. Before, a callee that validated and persisted only on some paths came out
   clean in the caller, because `Persisted` blocked the `validates` rule. On CDO this
-  removes two thirds of the d39 rows the B3 resolution
+  removes most of the d39 rows the B3 resolution
   added. Default `alsem analyze`
   output is unchanged.
 - **The L4 walker now applies the calls inside `exit(...)`** (`cfg_walker.rs`). It recorded
   the exit state from BEFORE the expression, so `exit(Helper(Rec))` lost every effect of
-  `Helper` on `Rec`: dirt, loads, and entry requirements. This removes the last third of
+  `Helper` on `Rec`: dirt, loads, and entry requirements. This removes the rest of
   those d39 rows. It also lets opt-in
   d40 see entry requirements through such forwarders: on CDO the B3 harness gains d40
-  rows, 85 % of them on the new side, all forwarders whose record is loaded by a
+  rows, most of them on the new side, all forwarders whose record is loaded by a
   helper on another record (`LoadLine`) or passed through a parameter, the d40 limit
   triage-E already reports. Default `alsem analyze` findings are unchanged; only d42 skip
   counters move.
@@ -39492,9 +39403,9 @@ shared base (its adapter step, 6.8 s, is the largest part).
   known table(s)", the span's temp-INCLUSIVE `writes_tables`, so a span whose writes went
   only to temporary records still counted as an interesting transaction. That is the
   issue-23 bug class: gates read the physical count, witness sets the inclusive one.
-  `affectedTables` stays the inclusive witness. CDO default `alsem analyze`: 9 % fewer d9
-  findings and no other move (all in a customer statement codeunit: each
-  span writes several tables but fewer than two physically), and more d9 root causes print a
+  `affectedTables` stays the inclusive witness. CDO default `alsem analyze`: fewer d9
+  findings and no other move (each removed
+  span writes fewer than two tables physically), and more d9 root causes print a
   lower physical table count.
 - **A write into a caller's temporary record through a `var` parameter no longer counts as a
   physical table write** (B3 Phase A, task 5c; `substitute_pd_entry` in
@@ -39516,13 +39427,12 @@ shared base (its adapter step, 6.8 s, is the largest part).
   overloads apart** (B3 Phase A, task 5a; `pick_candidate` in
   `src/program/resolve/arg_dispatch.rs`). It used to need every argument typed and an exact
   match at every position. So one argument it could not type (an option value like
-  `Rec.Type::"E-Doc"`), or one that was not an exact match (a `Label` passed to a `Text`
+  `Rec.Type::"My Type"`), or one that was not an exact match (a `Label` passed to a `Text`
   parameter), left the call ambiguous, even where every overload declares the same
   parameter at that position. Now only the positions where the overloads differ decide;
-  the rules there are unchanged. CDO: an overloaded call in a log codeunit
-  (`Integer` vs `Code[20]` at parameter 5) now
-  resolves to the `Integer` overload, as L3 does. `ambiguousResolved` 67 -> 23 in both
-  scopes, `resolvedSource` +44, `unknown` stays 0.
+  the rules there are unchanged. CDO: such overloaded calls now
+  resolve to one overload, as in L3. `ambiguousResolved` falls in both
+  scopes, `resolvedSource` rises by as much, and there is still no `unknown`.
 
 ## [1.3.5] - 2026-10-04
 
@@ -39536,7 +39446,7 @@ shared base (its adapter step, 6.8 s, is the largest part).
   - The LSP snapshot keeps only event links that have routes (24,527 down to 2,033 per
     root, CG embedded). The program report still keeps all of them.
   - The subscriber maps moved out of the resolver index into the one function that reads
-    them (about 1.8 MiB per root in embedded mode on both corpora; near zero in symbols
+    them (about 1.8 MiB per root in embedded mode on the CG corpus; near zero in symbols
     mode).
   - The per-routine map `routines_by_obj_name` is gone; `routines_in_object` binary-searches
     the sorted routine list (50.03 of 56.81 MiB per idle updater, CG embedded).
@@ -39544,8 +39454,8 @@ shared base (its adapter step, 6.8 s, is the largest part).
     310.6 MiB; one updater 57.45 to 4.94 MiB; snapshots only 361.4 to 275.9 MiB; first
     root's build peak 317.8 to 287.1 MiB. The peak now sits on the dependency layer, which
     step 2 did not touch, so further index or event-link cuts will not lower it. CDO
-    (1 root), embedded: idle with updaters 449.9 to 380.2 MiB; one updater 66.35 to 8.48
-    MiB. `symbols` mode, CG: idle 375.4 to 100.2 MiB. RSS and the process peak were not
+    (1 root), embedded: idle with updaters x0.85; one updater x0.13.
+    `symbols` mode, CG: idle 375.4 to 100.2 MiB. RSS and the process peak were not
     measured. No golden moved.
   - API changes (the crate is only used by this repo):
     - New `SubscriberIndex`. `subscribers_of`, `ambiguous_subscriptions` and
@@ -39573,12 +39483,12 @@ shared base (its adapter step, 6.8 s, is the largest part).
   parse time. The LSP build profile (`BuildProfile::LIGHT`) keeps the summary and drops
   the tree; `FULL` keeps every tree, shared in the dependency tier. Measured with
   `tools/census-probe` (heap bytes, not RSS; one run per cell): the first root's build
-  peak fell from 1,120.7 to 317.8 MiB on the 7-root CG set and from 1,324.0 to
-  449.1 MiB on CDO, both in `embedded` mode. In `symbols` mode CG fell from 143.6 to
-  130.0 MiB and CDO stayed at 200.5; that fall is not the tree drop (no dependency
+  peak fell from 1,120.7 to 317.8 MiB on the 7-root CG set and to
+  x0.34 on CDO, both in `embedded` mode. In `symbols` mode CG fell from 143.6 to
+  130.0 MiB and CDO did not move; that fall is not the tree drop (no dependency
   source is parsed in that mode) but the routine dedup no longer cloning every
-  survivor. Retained heap did not fall: unchanged in `symbols` mode, 0.9-1.0 MiB higher
-  in `embedded` mode (CG +0.9, CDO +1.0) (spare buffer capacity in the shared tier's routines, because the
+  survivor. Retained heap did not fall: unchanged in `symbols` mode, slightly higher
+  in `embedded` mode (CG +0.9 MiB) (spare buffer capacity in the shared tier's routines, because the
   dedup now moves survivors instead of cloning them; accepted, since trimming would
   add a copy of every routine during the build, which is the peak this change lowers).
 - **Every graph build now states a `BuildProfile`** (`LIGHT` for the LSP, an explicit
@@ -39731,7 +39641,7 @@ shared base (its adapter step, 6.8 s, is the largest part).
     read rejects is retried the old way, through a `Value`.
   - A section that still fails is skipped. A `Namespaces` that is not an array, or an
     entry in it that is not an object, is skipped. A non-object file gives an empty ABI.
-  On all 11 dependency `.app`s of the CDO workspace the new and the old parser give equal
+  On all dependency `.app`s of the CDO workspace the new and the old parser give equal
   results. Measured on BC 28.4 symbols-only: 1,102 MB → 222 MB peak (taken before the
   check pass was added; that pass allocates nothing, but it reads the file once more).
   All 50 existing symbol-reference/ABI tests unchanged; goldens and the CDO gate
@@ -39789,7 +39699,7 @@ shared base (its adapter step, 6.8 s, is the largest part).
   | 50232 C | both, on one span | mixed → `any` short-circuits | `medium` |
 
   **A and B are one-line twins** — `PostDoc` and `RunChecked` are byte-identical in both objects
-  (their shared signature hashes `b8c7e48f…`/`c46296213e…` pin the SIGNATURES; body identity is a
+  (their shared signature hashes pin the SIGNATURES; body identity is a
   diffed prose claim, not a hashed one) and, below the object header, the only delta is one line
   of three tokens: the committer's declaration. That is what makes each direction observable on
   its own: a cap-2 break flips B `info`→`medium`, a span-machinery break flips A `medium`→`info`.
@@ -39894,13 +39804,12 @@ shared base (its adapter step, 6.8 s, is the largest part).
   accident as an explicit decision. Both gates carry their own discriminating tests (removing the
   kind from either list fails that list's rows and no others).
 
-  MEASURED on the pinned CDO baseline (`U:/Git/DO-cdo-baseline/Cloud`, detached `bc3ccb18`) --
+  MEASURED on the pinned CDO baseline --
   the issue's "measured on a real workspace, not assumed" acceptance item: d50/d51 output is
-  BYTE-IDENTICAL before and after, in both `--scope primary` and `--scope all` (a few d50 findings,
-  medium and info, and 0 d51). The full default detector run is
+  BYTE-IDENTICAL before and after, in both `--scope primary` and `--scope all`. The full default detector run is
   byte-identical too. Read that honestly: the trust change
-  is DORMANT on this workspace, not exercised there -- none of the d50 chains roots at an
-  `OnRun`. What proves the new verdict is the unit rows above, not the workspace run.
+  is DORMANT on this workspace, not exercised there.
+  What proves the new verdict is the unit rows above, not the workspace run.
 
   One further surface, verified rather than assumed: in cross-app mode `build_cross_app_l3_r4`
   extends `ws.routines` with dependency routines BEFORE `compute_root_classifications` runs
@@ -40210,11 +40119,11 @@ shared base (its adapter step, 6.8 s, is the largest part).
   soundness precondition (every inherited fact has a SAME-CLASS direct producer).
 
   Measured on the pinned CDO baseline before implementing, **cross-app scope**: of the mixed
-  keys, **just over half had the known-temp fact winning and a physical one
-  hidden — 17 % of those WRITES, and 83 % of them READS**. The read set
-  is the bigger mover, by roughly 5x. **Source-only scope** (the scope `alsem analyze` runs
-  in): 45 % of the mixed keys hidden, 11 % of those writes and 89 % reads. Cost: +2.0% cone entries
-  cross-app (+5.2% source-only), inside the run-to-run noise band on both wall time and peak
+  keys, **many had the known-temp fact winning and a physical one
+  hidden, most of them READS, the rest WRITES**. The read set
+  is the bigger mover. **Source-only scope** (the scope `alsem analyze` runs
+  in): the same picture. Cost: slightly more cone entries
+  in both scopes, inside the run-to-run noise band on both wall time and peak
   RSS across three paired runs. (`.agent/runs/20260920-110144-f4ce12/measure-33.md`.)
 
   **The honest framing: this is conservative for the physical-write AND physical-read SETS,
@@ -40227,9 +40136,9 @@ shared base (its adapter step, 6.8 s, is the largest part).
 
   **Real-workspace triage: partially discharged, and the limits matter.** On the pinned CDO
   baseline (source-only, the default detectors) **no findings appeared, none
-  vanished and none changed severity**; a few d8 findings changed content only, all triaged against
-  source and all correct (0% FP). But d43/d44/d45 had a ZERO candidate population there —
-  CDO's publishers and subscribers live in sibling apps and `alsem analyze` does not ingest
+  vanished and none changed severity**; some d8 findings changed content only, all triaged against
+  source and all correct. But d43/d44/d45 had no candidate there —
+  `alsem analyze` does not ingest
   dependencies — so the two hazard directions above are **untested, not clean**. And
   `physical_table_reads_of` has exactly one consumer anywhere (d44), so the LARGER half of
   what this unmasks was not observable in that run at all. A cross-app triage is still owed.
@@ -40297,7 +40206,7 @@ shared base (its adapter step, 6.8 s, is the largest part).
     now distinct. A committed `alsem` baseline covering that shape must be re-minted.
   - **No golden family moves and the CDO gate is dormant for this change.** Scanned: no `.al`
     or `.rs` under the repo contains an action modification of any kind, and the pinned CDO
-    baseline's action-`modify` blocks contain zero triggers or procedures. The dependency
+    baseline has no trigger or procedure in an action-`modify` block. The dependency
     ABI paths cannot be affected at all — `deps/projection.rs` and `deps/cross_app_l3.rs`
     hardcode `enclosing_member: None` and never run the lowerer.
   - **A zero-width `target` now degrades to no member, for both kinds.** A malformed
@@ -40527,14 +40436,14 @@ shared base (its adapter step, 6.8 s, is the largest part).
   directory anywhere on disk carrying that prefix was one command away from
   deletion. It now also requires the path to sit in the checkout's own parent —
   the two-conjunct rule `recovery._refuse_unowned_path` already states for its
-  own removers, for the reason stated there: `U:/Git` holds ~230 sibling
+  own removers, for the reason stated there: `U:/Git` holds many sibling
   directories, nearly all of them git repositories, so neither a location nor a
   name is ownership on its own.
 
 - **`cleanup`'s `rm -rf` was aimed by argv with no ownership proof.** Its only
   path guard was "is a direct child of the repo root's parent" — on this machine
-  `U:/Git`, which holds 230 sibling directories, essentially all of them git
-  repositories, the pinned `DO-cdo-baseline` among them. Neither of the other
+  `U:/Git`, which holds many sibling directories, essentially all of them git
+  repositories, the pinned CDO baseline among them. Neither of the other
   two checks covers the path: the cleanliness probe asks about the tree's
   CONTENT, which a clean sibling checkout passes, and `git diff --quiet <branch>
   <merge-sha>` runs in the MAIN repo and is satisfiable by its own argument. One
@@ -40669,7 +40578,7 @@ shared base (its adapter step, 6.8 s, is the largest part).
     fails `dual_attribute_routine_books_the_subscriber_counter` with
     `left: "event-publisher"` — which is what the test actually pins.
 - **The CDO baseline was unreproducible, and that had silently disabled the semantic
-  audit.** The committed goldens recorded `workspace_git_sha: 64643a2f`,
+  audit.** The committed goldens recorded a `workspace_git_sha` with
   `workspace_dirty: true` — a commit present in NO checkout on the machine. The tree they
   were minted from was copied out of its git repo afterwards, losing `.git`, so nobody
   could reconstruct the input. When a CDO test failed there was no way to tell "the engine
@@ -40677,10 +40586,10 @@ shared base (its adapter step, 6.8 s, is the largest part).
   - **The concrete cost:** `cdo_l3_semantic_audit_no_fresh_wrong` was pairing ZERO sites
     against that golden and still reporting a pass. `genuine_wrong == 0` over an empty
     population is vacuous, and it read as a green correctness gate for two months.
-  - **New baseline:** `U:\Git\DO-cdo-baseline\Cloud`, a git worktree of the DO repo
-    parked detached at `bc3ccb18` with a clean tree. Re-minted from it: `dirty=false`, so
+  - **New baseline:** a git worktree of the DO repo
+    parked detached at a fixed commit with a clean tree. Re-minted from it: `dirty=false`, so
     drift warnings mean something again. The audit now does pair sites, with
-    `fresh_missing = 0`, and `realUnknownRate` stays 0.0000%.
+    no `fresh_missing`, and there is still no real unknown.
   - **`.alpackages` is now PARTLY pinned.** git state covers only TRACKED files, and the
     symbol closure is gitignored — so a workspace could report `dirty: false` while the
     dependency symbols the resolver reads were swapped wholesale. `MintMetadata` gained
@@ -40713,8 +40622,8 @@ shared base (its adapter step, 6.8 s, is the largest part).
   - Overrides must now actually CHANGE a target (`OverlayOutcome::no_op_sites`) and must
     match a real golden site (`unmatched_sites`). The committed overlay already contained
     one no-op — a `Run()` entry rewriting the target the golden already had.
-  - Discrimination proof, all three directions with real output recorded: stale 54-entry
-    overlay -> FAILS naming all 54 as correcting nothing; empty overlay with no
+  - Discrimination proof, all three directions with real output recorded: the stale
+    overlay -> FAILS naming every entry as correcting nothing; empty overlay with no
     divergences -> PASSES; empty overlay with 20 manufactured DISTINCT-KEY divergences ->
     FAILS naming them.
     **This does NOT make the guard complete, and an earlier draft of this entry wrongly
@@ -40726,17 +40635,17 @@ shared base (its adapter step, 6.8 s, is the largest part).
     used distinct keys and never touched that class. It is a pre-existing property of the
     site key rather than something this change introduced — the old assertion was equally
     blind — but it bounds what the new guard proves. Tracked as a follow-up.
-  - Three hard-coded `54`s removed from the unconditional metadata test. A count was never
+  - The hard-coded entry counts are removed from the unconditional metadata test. A count was never
     checkable there — that test cannot see the workspace. It now asserts shape and the
     manifest/overlay 1:1 invariant, which hold at any population including zero.
-- **`ambiguousResolved` ratchet re-derived 0 -> 67** for the pinned baseline, with the
-  reasoning recorded at the assertion site. NOT INTRODUCED BY THE CHANGES TESTED: 67
+- **`ambiguousResolved` ratchet re-derived, now above zero,** for the pinned baseline, with the
+  reasoning recorded at the assertion site. NOT INTRODUCED BY THE CHANGES TESTED: it
   measures identically on pre-grammar-bump master (`4f20f2c5`) built against the v4.0.1
   grammar, and identically with and without the Query-catalog fix. That rules those
-  changes out; it does not prove no engine change ever moved it, nor that all 67 candidate
+  changes out; it does not prove no engine change ever moved it, nor that all the candidate
   sets are benign — the engine's own docs call such sites practically unresolved
   (`edge.rs:716-726`). Carried as visible precision debt, not as an all-clear. These are CLOSED
-  same-arity overload candidate sets (66 with 2 candidates, 1 with 3), separable only by
+  same-arity overload candidate sets, separable only by
   parameter types, several in dependency ABI — not resolution holes. Driving them down is
   tracked separately.
 - The two frozen l4 digests rebaselined for the new workspace. Cross-checked: the
@@ -40749,12 +40658,12 @@ shared base (its adapter step, 6.8 s, is the largest part).
   resolved correctly to the workspace Query object and then had nothing to look the
   member up in. Added `FrameworkKind::QueryInstance` plus the `QUERY_INSTANCE`
   catalog (the 15 instance methods MS Learn documents for the Query data type).
-  - **This was the entire residual of the north-star metric.** On CDO it was a few sites,
-    all in one routine (`Foo.Open()` / `.Read()` / `.Close()` on a Query variable), and
-    `primary real_unknown_rate` goes **0.0144% -> 0.0000%** with
-    `unknownByReason` now empty in both scopes. `resolvedCatalog` moves 6728 -> 6731:
+  - **This was the entire residual of the north-star metric.** On CDO it was a few sites
+    (`Foo.Open()` / `.Read()` / `.Close()` on a Query variable), and
+    no real unknown is left, with
+    `unknownByReason` now empty in both scopes. `resolvedCatalog` rises by
     exactly those calls, nothing else.
-  - Not a regression — the construct is new CDO code, so nothing had exercised the
+  - Not a regression — the construct is new to the ratchet's input, so nothing had exercised the
     gap before. The same defect class was already fixed once for Page/Report
     (`is_metadata_sensitive_instance_method`'s history note): a member EXCLUSION that
     is correct for one purpose being read as a reason to withhold the catalog
@@ -40778,8 +40687,8 @@ shared base (its adapter step, 6.8 s, is the largest part).
 - **tree-sitter-al pin v4.3.0 -> v4.4.0** — the grammar release that fixes two REAL parse
   failures in Microsoft's own Base Application (grammar issues #24/#25, filed from this
   repo's evidence).
-  - **How they were found:** the CDO `recovered_files` ratchet moved from a pinned 0 to 5
-    once BC 28.1 symbols were downloaded into `CDO_WS`. All 5 were Base Application files,
+  - **How they were found:** the `recovered_files` ratchet failed
+    once BC 28.1 symbols were downloaded. All 5 files were Base Application files,
     so this was shipped Microsoft source failing to parse, not an edge case. Both defects
     were reduced to minimal repros with controls differing only by the directive:
     (a) a mid-expression `#if` where the binary operator DANGLES before the directive and
@@ -40862,29 +40771,24 @@ shared base (its adapter step, 6.8 s, is the largest part).
 
 ### Fixed - multi-root memory: roots now build lazily
 
-A many-root VS Code workspace (a real customer report: Continia Banking) drove
-`al-call-hierarchy.exe` to a **17 GB peak / 4.7 GB resident** with nothing opened.
+A many-root VS Code workspace (a real customer report) drove
+`al-call-hierarchy.exe` to a **very high peak and resident memory** with nothing opened.
 `build_workspace` built a full program snapshot for EVERY configured root at
 `initialize`, and each snapshot independently retains its root's whole dependency
 closure — including every dependency app's source text (`AppSetSnapshot`) — with
 no sharing between roots. Many roots whose dependency closures are nearly
-identical (Base Application, System Application, the product's own base app) meant
-as many copies of the same data. The session never opened a file.
+identical (Base Application, System Application) meant as many copies of the same
+data. The session never opened a file.
 
 Roots are now built on the FIRST request that routes to them, and cached
 thereafter (`RootState::state`). Failures are cached too, so a broken root is
 diagnosed once rather than on every request, and a root's file watcher is started
 when that root is built rather than for every configured root up front.
 
-Measured with 8 roots of a real AL project, nothing opened:
+Measured with several roots of a real AL project, nothing opened: no unsolicited
+`publishDiagnostics` any more, working set **x0.007**, peak working set **x0.006**.
 
-| | before | after |
-|---|---|---|
-| unsolicited `publishDiagnostics` | 72 | **0** |
-| working set | 3643 MB | **26 MB** |
-| peak working set | 4063 MB | **26 MB** |
-
-Touching one root then builds only that root (1.9 s, real code lenses returned).
+Touching one root then builds only that root (real code lenses returned).
 Per-root cost is unchanged — this makes you pay for the roots you use instead of
 every root you configured; sharing the dependency layer ACROSS roots is the
 follow-up that would cut the remaining per-root duplication.
@@ -41121,8 +41025,8 @@ with no golden moved (the rename touches no golden bytes — `driver_version` re
 
 ### Changed - README rewritten for the audience that actually installs this (BC developers), and two false claims in it fixed
 
-The old README opened with a metrics table written in resolver vocabulary — "0.0000%
-unresolved call edges", "honest taxonomy", µs latencies — followed by a features table,
+The old README opened with a metrics table written in resolver vocabulary — a rate of
+unresolved call edges, "honest taxonomy", µs latencies — followed by a features table,
 an architecture diagram and a bucket taxonomy. All of it is true and none of it helps a
 Business Central developer decide in thirty seconds whether to install the thing. It also
 documented **one of the nine `alsem` subcommands** (`analyze`) and none of the main
@@ -41202,7 +41106,7 @@ without it would make the gate a lower bound rather than a decision.
 
 `Origin.kind_text` is a `&'static str` (fed verbatim to anchor `syntax_kind` for
 parity) and so cannot `Deserialize`. Rather than changing the IR type, widening it
-to `String` (~253k extra allocations per load, forever, to carry a value from a
+to `String` (an extra allocation per value on every load, forever, to carry a value from a
 closed 389-member set) or dropping it (an unaudited lossy field), the wire encodes
 it as a `RawKind` discriminant through a new fallible `RawKind::try_from_raw`;
 decode goes through `RawKind::as_str()`, which returns `&'static str`, so loading an
@@ -41245,8 +41149,7 @@ invariant instead of an assumed one.
 `is_human_readable()`. It exists for JavaScript LSP clients (JSON numbers are exact
 only to 2^53) and is load-bearing THERE, but on the binary wire a `u64` is exact by
 construction, so the detour cost a `to_string` per encode and a `String` +
-`parse::<u64>()` per decode on every routine — ~253k allocations per load at the
-scale a pack is built for. Off the ENVELOPE-ONLY build it takes a further 3 % off
+`parse::<u64>()` per decode on every routine. Off the ENVELOPE-ONLY build it takes a further 3 % off
 decode (448 µs → 434 µs) and 4.3 % off the wire (220,703 → 211,253 bytes). That wire
 figure is arithmetic, not a lone measurement, and it is fixture-specific: the
 harness gives every routine `sig_fp = 2^53 + 1`, which is 16 decimal digits (17
@@ -41263,24 +41166,22 @@ tested.
 
 The measurement that decides the pack cache's artifact format, per
 `docs/superpowers/specs/2026-08-07-dependency-pack-cache-design.md` §13. **Verdict:
-PROCEED with postcard** — worst round **110.2 ms** in a logged 36-round sample on DO
-(10,662 dependency objects / 119,773 routines / 119,773 `RoutineMeta`, a 33.25 MB
-artifact; range 66.2–110.2 ms, median 85.0, mean 83.8) against a ~200 ms proceed line and
-~600 ms switch line, to save a **measured 1,204–1,336 ms on the same corpus**. The shared
-string-table alternative stays in reserve. Ledger:
+PROCEED with postcard** — the worst round in a logged 36-round sample on DO stayed well
+under the ~200 ms proceed line (the switch line is ~600 ms), to save a **measured more than
+ten times that round on the same corpus**. The shared string-table alternative stays in reserve. Ledger:
 `docs/2026-08-07-dep-pack-gate-measurement.md`; its timings are transcribed from the raw
 stdout of all six runs, kept outside the repository.
 
-**110.2 ms is a sample maximum on a shared machine, not a bound — treat it as ±20 %.** An
+**The worst round is a sample maximum on a shared machine, not a bound — treat it as ±20 %.** An
 independent reviewer re-running the prior commit's binary on the same workspace got a
-worse worst round, **121.1 ms**, which is recorded in the ledger rather than discarded:
-an external reproduction that came in worse and still cleared by 1.65× is stronger
+worse worst round, which is recorded in the ledger rather than discarded:
+an external reproduction that came in worse and still cleared the line is stronger
 evidence for PROCEED than our own numbers. The spread is most likely concurrent load on a
 shared machine, but no isolating probe was run and that attribution is not established.
 
 The saving is measured on the SAME corpus rather than quoted across corpora: the bench
 now times `parse_snapshot` + `build_dep_layer` (what a hit replaces) in every run. Spec
-§13's ~1,280 ms comes from `docs/2026-08-02-dep-parse-sizing.md`, whose workspace root is
+§13's figure comes from `docs/2026-08-02-dep-parse-sizing.md`, whose workspace root is
 unrecorded and which no root in this checkout reproduces, so a ratio against it would mix
 populations.
 
@@ -41295,40 +41196,40 @@ measures anything — without that tier a pack is roughly a third of the real by
 run would be a floor, not a decision.
 
 Both artifact shapes are built and timed and the verdict takes the worst round of either:
-one `PackedFile` per source file (spec §6's shape, 7,416 frames, 33.25 MB) and one
-synthetic frame per app (32.83 MB). Per-file framing measured at 59 bytes per frame and
+one `PackedFile` per source file (spec §6's shape) and one
+synthetic frame per app. Per-file framing measured at 59 bytes per frame and
 cost no time — the per-file shape decoded faster in all six logged runs — so nothing here
 is adjusted by an estimate of what framing would have cost.
 
 Three findings worth carrying into spec step 5:
 
-- **The wall time is one pack.** Base Application is 100,944 of the 119,773 routines and
+- **The wall time is one pack.** Base Application holds most of the routines and
   accounted for 89–99 % of each round across the logged sample (the reviewer's re-run saw
   one shape at 75 %, so it is high but variable). The parallelism the spec leaned on to
-  carry postcard is nearly exhausted at nine packs of very unequal size, so more cores
+  carry postcard is nearly exhausted at packs of very unequal size, so more cores
   will not help and the figure scales with Base Application rather than with workspace
   size. Re-run this gate on a major BC version bump.
-- **Integrity is ~3 ms of an ~85 ms round**, which also bounds what a format switch could
+- **Integrity is a small part of a round**, which also bounds what a format switch could
   win: a string table changes the parse, not the blake3 pass and not the read.
-- **Rebuilding `Arc<DepMetaMap>` from the packed tier costs a further 67.9–74.0 ms** (86.0
-  in the reviewer's re-run) and is deliberately NOT in the gate number — a pack stores
+- **Rebuilding `Arc<DepMetaMap>` from the packed tier costs further time, somewhat less than the
+  load itself**, and is deliberately NOT in the gate number — a pack stores
   that tier as a `Vec` and `DeclSurface` needs a `HashMap`. Excluded because the format
   choice does not turn on it (a string table would not make a `HashMap` build faster), but
-  step 5 must budget it: the worst genuinely observed single run pairs 121.1 ms of load
-  with 86.0 ms of map build for 207.1 ms all-in, against ~1,262 ms saved.
+  step 5 must budget it: in the worst genuinely observed single run, load and map build
+  together came to x0.16 of the time saved.
 
 Two limits are recorded in the ledger rather than smoothed over. **Spec §13's "cold OS
 file cache at least once" is NOT met** — the bench writes the packs moments before the
 rounds, so their pages are resident and no ordering change can make round 0 cold; a
-`FILE_FLAG_NO_BUFFERING` read is the route if the sub-13 ms read share is ever worth
+`FILE_FLAG_NO_BUFFERING` read is the route if the small read share is ever worth
 unsafe FFI in a bench. No substitute figure is offered, and an earlier revision's derived
-"~4 ms cold penalty" is withdrawn as unsupported. Second, the DO population came in 5–9 %
+cold penalty is withdrawn as unsupported. Second, the DO population came in somewhat
 below the figures `docs/2026-08-02-dep-parse-sizing.md` quoted; unzipping `.alpackages`
-directly confirms the snapshot ingests **all 10,800** embedded `.al` files, app for app,
+directly confirms the snapshot ingests **every** embedded `.al` file, app for app,
 so nothing is dropped — but the CAUSE is not established. An earlier claim that the
 `.alpackages` contents had changed is withdrawn (every `.app` there predates the sizing
-run), and neither of this checkout's two dependency-bearing DO roots reproduces the
-sizing doc's triple.
+run), and no dependency-bearing DO root of this checkout reproduces the
+sizing doc's figures.
 
 ### Added - `RawKind::try_from_raw` and `RawKind::ALL` (generated)
 
@@ -41542,13 +41443,13 @@ comparison isolates the detector loop:**
 | corpus | `detectors.total` A | B | per-pair B/A | median |
 |---|---|---|---|---:|
 | 8020 | 7,464 / 6,615 / 7,983 ms | 4,204 / 3,377 / 4,001 | 0.563 / 0.510 / 0.501 | **-49.0 %** |
-| DO | 89 / 86 / 68 ms | 29 / 31 / 27 | 0.328 / 0.359 / 0.400 | -64.1 % |
+| DO | - | - | 0.328 / 0.359 / 0.400 | -64.1 % |
 
 Close to the theoretical floor: d1 alone is 3,538 ms, so ~3.4-4.2 s is about as
 far as this goes without making d1 itself faster. Whole-run 8020 is **~-10 %**
 (per-pair 0.920 / 0.891 on the two clean pairs; a third pair is discarded as a
 machine artifact - its A run measured 92.2 s against its own 35 s median).
-**Peak RSS moved +1 MB on 8020 and +0 MB on DO** - the obvious risk of running 54
+**Peak RSS moved +1 MB on 8020 and not measurably on DO** - the obvious risk of running 54
 detectors at once did not materialize. DO's whole run is unchanged (+0.2 %):
 detectors are ~2 % of it.
 
@@ -41579,14 +41480,14 @@ longer meaningful and its wall floor is the slowest detector, not the sum. The
 `detector.result` instant moved into the sequential fold so its trace position
 stays deterministic.
 
-Byte-identical on both corpora (8020 `36151bf6...`, DO `f022f677...`).
+Byte-identical on both corpora (8020 `36151bf6...`; DO).
 `scripts/check-goldens` green (9 targets, zero files under `tests/` moved), 1,733
 lib tests green, clippy clean.
 
 ### Added - preflight verdict cache (DO -68 %, and the first lever worth more on a real workspace than on 8020)
 
-`preflight.fresh_coverage` builds, resolves and destroys a whole-program model of
-~11,600 files - ~95 % of them dependency source unchanged since the last run - to
+`preflight.fresh_coverage` builds, resolves and destroys a whole-program model -
+on DO nearly all of it dependency source unchanged since the last run - to
 produce four scalars. It is **83.4 % of a DO run** and 10.8 % of 8020. `alsem` now
 caches that verdict on disk under a content-complete key.
 
@@ -41595,12 +41496,12 @@ B = warm cache):
 
 | corpus | A | B | per-pair B/A | median |
 |---|---|---|---|---:|
-| **DO** (real customer workspace) | 3,155 / 3,133 / 3,386 ms | 1,003 / 1,031 / 1,052 | 0.318 / 0.329 / 0.311 | **-68.2 %** |
+| **DO** (real customer workspace) | - | - | 0.318 / 0.329 / 0.311 | **-68.2 %** |
 | 8020 (BC Base App) | 39,708 / 39,739 / 40,825 ms | 37,057 / 36,474 / 37,937 | 0.933 / 0.918 / 0.929 | **-7.1 %** |
 
-`preflight.*` itself: DO 2,663 -> 476 ms (**-82 %**), 8020 3,683 -> 483 (**-87 %**);
-`parse_snapshot`/`dep_layer`/`assemble_graph`/`resolve_full`/`ctx_drop` all reach
-**0 ms** on a hit. The residual is `snapshot_build`, an accepted floor: the sound
+`preflight.*` itself: DO **-82 %**, 8020 3,683 -> 483 (**-87 %**);
+`parse_snapshot`/`dep_layer`/`assemble_graph`/`resolve_full`/`ctx_drop` all drop
+out on a hit. The residual is `snapshot_build`, an accepted floor: the sound
 key is derived FROM the snapshot, and a cheaper pre-snapshot key would mean a
 second discovery implementation that can drift from the real one - exactly what
 `compute_gate_model_instance_id` already demonstrates (it hashes file PATHS, never
@@ -41628,8 +41529,8 @@ exports `ALSEM_NO_PREFLIGHT_CACHE=1` so the north-star ratchets can never measur
 a warm replay of themselves.
 
 **Byte identity, cold AND warm AND disabled** - a new required gate form, since
-`opaque_apps` is formatter-visible output: all six runs exact (8020 `36151bf6...`,
-DO `f022f677...`).
+`opaque_apps` is formatter-visible output: all six runs exact (8020 `36151bf6...`;
+DO).
 
 **The discrimination proofs killed three of their own tests before passing.** The
 first run came back GREEN-WHEN-BROKEN on 3 of 5, and a passing proof is evidence
@@ -41650,31 +41551,29 @@ lib tests green (16 new), clippy clean.
 
 `src/program/` — the fresh resolver, the moat — carried **zero** `pt::span` calls, so
 the largest never-examined span was one opaque number. Six spans added inside
-`build_context_res`/`fresh_coverage`; its own self time goes to **0.7 ms (DO) / 3.0 ms
-(8020)**. Attribution only, no fix.
+`build_context_res`/`fresh_coverage`; its own self time goes to **nearly nothing on DO and
+3.0 ms on 8020**. Attribution only, no fix.
 
-**On DO, the real customer workspace, the preflight is 2,642 ms of a 3,171 ms run —
-83.4 %.** `parse_snapshot` **1,139.2 ms (35.9 % of the whole run)**, `resolve_full`
-535.6, `snapshot_build` 458.8, `ctx_drop` 248.7, `dep_layer` 141.9, `assemble_graph`
-116.4. On 8020 it is 3,503 ms of 32.4 s (10.8 %) and the ORDER INVERTS: `resolve_full`
-1,838.4 leads, `parse_snapshot` is 786.4, `dep_layer` is **zero**.
+**On DO, the real customer workspace, the preflight is 83.4 % of the run.**
+`parse_snapshot` leads (**35.9 % of the whole run**), then `resolve_full`,
+`snapshot_build`, `ctx_drop`, `dep_layer`, `assemble_graph`. On 8020 it is 3,503 ms of 32.4 s (10.8 %) and
+the ORDER INVERTS: `resolve_full` 1,838.4 leads, `parse_snapshot` is 786.4, `dep_layer` is **zero**.
 
-**The two corpora have opposite shapes, so this was never one lever.** DO has a small
-app of its own and **11 dependency `.app` packages** (Base App, System App,
-Business Foundation, 5× Continia); 8020 has 8,020 files and **no** dependencies.
+**The two corpora have opposite shapes, so this was never one lever.** The customer workspace
+has an app of its own and **dependency `.app` packages** (Microsoft's among them);
+8020 has 8,020 files and **no** dependencies.
 `parse_snapshot` parses every source-bearing app including deps, and BC 24+ `.app`s
-ship embedded source. 8020 parses 8,020 files in 786.4 ms — 0.098 ms/file — so DO's
-1,139.2 ms is on the order of **11,600 parses, few of them of its own source**: roughly
-**95 % of DO's preflight parse is dependency source, re-parsed from scratch every
-run.**
+ship embedded source. 8020 parses 8,020 files in 786.4 ms — 0.098 ms/file — so the other's
+time is far too long for its own source alone: **nearly all of its preflight parse is
+dependency source, re-parsed from scratch every run.**
 
 **This falsifies the sizing on the parked "Preflight shared parse" item**, which put
 the primary app's duplicated parse at a "sub-second saving" on DO. At the measured
-rate the primary app's files are **under 0.1 s**. Re-labelled, not built.
+rate the primary app's files take **far less than that**. Re-labelled, not built.
 
 The preflight returns FOUR SCALARS and then destroys the whole model
-(`preflight.ctx_drop`), so on DO the CLI spends 2.64 s of a 3.17 s run building,
-resolving and discarding a whole-program model of ~11,600 mostly-unchanged dependency
+(`preflight.ctx_drop`), so on DO the CLI spends most of its run building,
+resolving and discarding a whole-program model of mostly-unchanged dependency
 files to produce four numbers. The ceiling is therefore in not redoing the work, not in
 making it faster: dependency-PARSE caching across runs, or caching `FreshCoverage`
 itself on a workspace+dependency CONTENT hash (an identical-input-rerun win only —
@@ -41691,8 +41590,8 @@ stale verdict after any edit. The house pattern to copy is `src/snapshot/cache.r
 a live content-addressed on-disk cache (blake3 of the whole `.app`) that already
 caches dep source EXTRACTION across runs — the parse of that text is what repeats.
 
-Ledger: `docs/2026-07-31-preflight-census.md`. Byte-identical on both corpora (DO
-`f022f677…`, 8020 `36151bf6…`), `scripts/check-goldens` green (9 targets, zero files
+Ledger: `docs/2026-07-31-preflight-census.md`. Byte-identical on both corpora
+(8020 `36151bf6…`), `scripts/check-goldens` green (9 targets, zero files
 under `tests/` moved), clippy clean.
 
 ### Changed — cone fact keys are shared, not copied 6.4 M times per run
@@ -41732,8 +41631,8 @@ and therefore harder to see — is demonstrated one commit later on the very nex
 pre-mimalloc profile would have shown. The allocation COUNT remains the noise-free part
 of the claim, and is now the only part that stays legible.
 
-Ledger: `docs/2026-07-31-cone-arc-keys.md`. Byte-identical on both corpora (DO
-`f022f677…`, 8020 `36151bf6…`), `scripts/check-goldens` green (9 targets, zero files
+Ledger: `docs/2026-07-31-cone-arc-keys.md`. Byte-identical on both corpora
+(8020 `36151bf6…`), `scripts/check-goldens` green (9 targets, zero files
 under `tests/` moved), 1,716 lib tests green, clippy clean.
 
 ### Changed — `alsem` swaps its global allocator (8020 −41 %, DO −24 %, peak down on both)
@@ -41750,7 +41649,7 @@ from one tree and run ALTERNATELY, 4 pairs on 8020 and 5 on DO:**
 | corpus | `analyze.total` per-pair | median | peak RSS |
 |---|---|---:|---|
 | 8020 | 0.605 / 0.637 / 0.571 / 0.563 | **−41.2 %** | 5,312 → 4,961 MB (**−6.6 %**) |
-| DO | 0.733 / 0.720 / 0.762 / 0.794 / 0.775 | **−23.8 %** | 1,603 → 1,580 MB (**−1.4 %**) |
+| DO | 0.733 / 0.720 / 0.762 / 0.794 / 0.775 | **−23.8 %** | **−1.4 %** |
 
 Every pair negative on both corpora. The two pure-`free()` spans move most, which is
 the prediction the attribution made and the closest thing to a control an allocator
@@ -41758,9 +41657,9 @@ swap can have: `gate.teardown` −87.0 %, `context.ctx_drop` −81.6 %.
 
 **`purge_delay = 0` is load-bearing, not tuning.** mimalloc's default 10 ms page-hold
 amortizes at Base App scale and does NOT at customer scale: plain mimalloc is a
-peak-RSS REGRESSION on DO (1,598 → 1,717 MB, +7.4 %). Shipping that would have
-repeated this repo's own recorded failure (the uncertainty substrate's silent DO
-+0.4 MiB) at 300× the size. Immediate purging gives back ~7–9 % of the wall win and
+peak-RSS REGRESSION on DO (+7.4 %). Shipping that would have
+repeated this repo's own recorded failure (the uncertainty substrate's silent growth
+on DO) at a far larger size. Immediate purging gives back ~7–9 % of the wall win and
 buys a configuration that regresses neither axis on either corpus. `libmimalloc-sys`
 exports no constant for the option (its lower neighbour is behind that crate's `v2`
 feature), so the index is derived from `mi_option_use_numa_nodes` and pinned by a
@@ -41779,8 +41678,8 @@ rather than dropped: `l3.discover_read` +0.9 % (disk-bound, flat) and
 `detector.d33-unfiltered-bulk-write` +10.5 % on ratios 1.14/1.13/2.29/0.87 — a 291 ms
 span with one wild outlier, i.e. noise at that size.
 
-Ledger: `docs/2026-07-31-allocator-swap.md`. Byte-identical on both corpora (DO
-`f022f677…`, 8020 `36151bf6…`) — the strong form of "an allocator cannot change
+Ledger: `docs/2026-07-31-allocator-swap.md`. Byte-identical on both corpora (DO;
+8020 `36151bf6…`) — the strong form of "an allocator cannot change
 output", checked rather than assumed. `scripts/check-goldens` green (9 targets, zero
 files under `tests/` moved), 1,716 lib tests green, clippy clean.
 
@@ -41819,8 +41718,8 @@ measured against a profile taken before the d1 interning fix — it is **1.8 %**
 Absolute wall on this machine is worthless for this corpus (four runs of the SAME
 binary: 56.5 / 63.5 / 88.9 / 91.6 s), so only same-run shares are claimed; every
 share above held within about a point across all runs. Ledger:
-`docs/2026-07-31-profile-attribution.md`. Byte-identical on both corpora (DO
-`f022f677…`, 8020 `36151bf6…`), `scripts/check-goldens` green with zero files
+`docs/2026-07-31-profile-attribution.md`. Byte-identical on both corpora
+(8020 `36151bf6…`), `scripts/check-goldens` green with zero files
 under `tests/` moved, clippy clean.
 
 ### Changed — the cone singleton walk stops cloning its keys (−14.8 %)
@@ -41853,7 +41752,7 @@ order) would cover 4,158,131 of the 12.17 M scanned entries; and the fold's
 shape the uncertainty substrate fixed one layer up. Ledger:
 `docs/2026-07-31-cone-singleton-census.md`.
 
-Byte-identical on both corpora (DO `f022f677…`, 8020 `36151bf6…`, the latter across
+Byte-identical on both corpora (DO; 8020 `36151bf6…`, the latter across
 all 6 A/B runs), goldens green with zero `tests/` movement, clippy clean.
 
 ### Changed — `solve_side_facts` stops allocating: `context.compute_summaries` −32 %
@@ -41891,7 +41790,7 @@ measured the same span at 10,781.6 / 8,877.8 / 8,012.8 ms):
 932.5 (−53.5 %) · its edge loop 2,017.9 → 1,534.9 (−23.9 %) · `out_assemble` 458.1
 → 17.5 (**−96.2 %**). **`roles`, a phase this branch does not touch, moved −3.9 %** —
 that is the noise floor these deltas stand above. DO does not regress: its whole
-span went 130.0 → 96.7 ms and `shared_clone_elems` reached 0.
+span went to x0.74 and no shared element is cloned any more.
 
 **Change 2 was a REGRESSION before it was a win, and the allocation count did not
 reveal it.** Its first `cmp_uncertainty_key` compared two chained byte iterators;
@@ -41901,7 +41800,7 @@ as a `memcmp`-backed slice compare with a single boundary byte, an isolating A/B
 (same tree, only `dedupe_uncertainties` swapped) prices it at **−33.9 %** on the
 assemble loop against two controls at +0.4 % and +1.4 %.
 
-Byte-identical on both corpora with the final binary (DO `f022f677…`, 8020
+Byte-identical on both corpora with the final binary (DO; 8020
 `36151bf6…`; 8020 additionally reproduced across all 12 A/B runs), goldens green
 with zero files under `tests/` moved, clippy clean, 1,716 lib tests green. Ledger:
 `docs/2026-07-31-compute-summaries-census.md` Part 2.
@@ -41929,9 +41828,9 @@ per run, for an output of 27,037 nodes over 19,311 distinct values.
 
 **Two hypotheses the census FALSIFIED before any fix was written.** (1) The
 workspace-sized `settled.clone()` in `solve_scc_db_effects`'s multi-sibling general path
-**never executes** — `multi_eff_sccs=0` on 8020 AND on DO; every Tarjan SCC decomposes
+**never executes** — `multi_eff_sccs=0` on 8020, and none on DO; every Tarjan SCC decomposes
 into exactly one effective SCC. (2) The surviving roles JACOBI fixpoint is **9.8 %**, not
-the cost. DO's shape is different again (whole span 130 ms; `roles` 42.2 % EXCEEDS
+the cost. DO's shape is different again (`roles` 42.2 % EXCEEDS
 `db_solver` 40.1 %, `side_facts` 12.6 %), so anything built here is a survive-Base-App
 item whose DO effect must not be negative.
 
@@ -41940,7 +41839,7 @@ population is accumulated in plain locals folded into the atomics ONCE per call,
 per-edge atomic exists on the hot path — the distortion `cones_census` measured on itself.
 Verified not to distort: a census-OFF control run measured the span at 10.22 s against
 8.14 s census-ON, with every other span moving by the same ~1.25 × machine factor. Byte
-identity held on both gates (DO `f022f677…`, 8020 `36151bf6…`), `scripts/check-goldens`
+identity held on both gates (DO; 8020 `36151bf6…`), `scripts/check-goldens`
 green with zero files under `tests/` moved. Full ledger:
 `docs/2026-07-31-compute-summaries-census.md`.
 
@@ -41979,11 +41878,11 @@ uncertainties again through the subscriber walk.
 **Measured** (`ALSEM_UNCERTAINTY_CENSUS=1`, which prices both shapes from one run rather
 than quoting a deleted shape from a previous arc's differently-accounted census):
 
-| substrate | 8020 | DO |
-|---|---:|---:|
-| now | **17.4 MiB** | 0.8 MiB |
-| same sets priced as records | 74.5 MiB | 0.4 MiB |
-| delta | **−57.2 MiB** | **+0.4 MiB** |
+| substrate | 8020 |
+|---|---:|
+| now | **17.4 MiB** |
+| same sets priced as records | 74.5 MiB |
+| delta | **−57.2 MiB** |
 
 The 8020 populations match the uncertainty-substrate arc's independently recorded figures
 exactly, which cross-checks the census against a number it did not produce.
@@ -41992,14 +41891,14 @@ exactly, which cross-checks the census against a number it did not produce.
 allocation-tracking baseline (allocator bytes, `Arc` headers, rounding over 10,112
 buffers) while this census is a by-hand byte count pricing the same data at 74.5 MiB — so
 the real saving exceeds −57.2 MiB, but −88 MiB is not claimed as delivered. And **on a
-small workspace the substrate costs MORE**: DO regresses by 0.4 MiB, because its few distinct
+small workspace the substrate costs MORE**: DO regresses a little, because its few distinct
 sets over few nodes leave nothing to amortize. This is a "survive BC Base App" change
 with a small negative on customer-sized workspaces, not a universal win.
 
 **Not a speed change** and not claimed as one: `d1.cohort/scoring` moved 1.11 s → 1.03 s
 and `detector.d1` 4.40 s → 4.26 s, both inside this corpus's noise band.
 
-Output byte-identical on BOTH corpora at every task — DO `f022f677…`, 8020 `36151bf6…` —
+Output byte-identical on BOTH corpora at every task — DO and 8020 (`36151bf6…`) —
 `scripts/check-goldens` green with zero files under `tests/` moved, clippy clean. Two
 tests were RETIRED rather than rewritten, each with its reason recorded in place: the
 mis-paired-table panic test (with one context-owned table, "another table" is not
@@ -42015,7 +41914,7 @@ to `interning_equal_sets_yields_one_set_id_and_one_element_window`).
 **Three probe shapes, never compared.** (1) an `ALSEM_TXSPAN_CENSUS=1` population census —
 counts only, no timing, no noise band; (2) an `ALSEM_TRACE=1 ALSEM_TRACE_DETAIL=hot` whole
 run, span totals aggregated from the B/E records; (3) `--deterministic` byte comparison.
-Corpora: 8020 = BC Base App (8,020 `.al` / 100,941 routines), DO = the real Continia
+Corpora: 8020 = BC Base App (8,020 `.al` / 100,941 routines), the other = a private
 customer workspace.
 
 **The census came first, and it falsified two of the three cost centres this work was
@@ -42058,7 +41957,7 @@ a gigabyte of RSS on a span that retains 73 MB. `ResBitset`'s doc comment record
 the obvious-but-wrong first move is not made later.
 
 **Output is byte-identical on BOTH corpora, each matching a hash recorded independently by
-the preceding arc**: DO `f022f677…` and 8020 `36151bf6…` (251,169,091 bytes). The two
+the preceding arc**: DO and 8020 `36151bf6…` (251,169,091 bytes). The two
 non-deterministic 8020 runs differ in exactly 6 bytes, all inside the `generatedAt`
 timestamp. `scripts/check-goldens` green with zero files under `tests/` moved. Four
 discrimination proofs are recorded in the commit (each break run, failure observed,
@@ -42113,10 +42012,9 @@ peak is reached. The governing rule is the one the preceding arc already wrote d
 only retained reductions convert 1:1.
 
 **This is a "survive BC Base App" fix, not a customer-workspace one.** On the real DO
-workspace the whole structure is **2.8 MiB** (1,808 nodes / 13,489 records) before and
-0.5 MiB after this task alone (no DO census artifact survives this run to corroborate
-it byte-for-byte; scoping's own pre-implementation estimate for BOTH substrate tasks
-combined was ~0.7 MiB — low-stakes either way, since the DO figure exists only to
+workspace the whole structure is **small** before this task and smaller
+after it (no DO census artifact survives this run to corroborate
+it byte-for-byte — low-stakes either way, since the DO measurement exists only to
 deflate the arc's claim, not to support it). The blow-up is super-linear in SCC
 structure, not workspace size: the L4 solver broadcasts an SCC's whole uncertainty
 union to every member, and Base App has one enormous SCC.
@@ -42128,7 +42026,7 @@ same map a second time. Draining makes the loop id-SENSITIVE, and internal routi
 are not unique (15 collision groups / 19 routines on 8020), so a `processed` guard runs
 each DISTINCT id once — without it the second routine of a colliding pair overwrites the
 first's full `summary ∪ edges` union with an edges-only subset. Neither the golden suite
-(8020 is not a golden corpus) nor a DO byte-identity run (zero collision groups there)
+(8020 is not a golden corpus) nor a DO byte-identity run (no collision groups there)
 could have caught that; `colliding_ids_keep_the_full_summary_union_not_just_the_edges`
 pins it, and `equal_uncertainty_sets_are_hash_consed_to_one_allocation` pins the sharing
 with an `Arc::ptr_eq` no golden can see. And d2's `sub_summary_uncertainties` returns a
@@ -42136,7 +42034,7 @@ borrow instead of deep-cloning a `Vec` for its one caller to re-clone element by
 
 Output is byte-identical: `scripts/check-goldens` green with zero files under `tests/`
 moved, plus `--deterministic` runs matching SHA-256 on **both** corpora — DO
-(`f022f677…`) and 8020 (`36151bf6…`, 251,169,091 bytes, the corpus that actually
+and 8020 (`36151bf6…`, 251,169,091 bytes, the corpus that actually
 exercises the 3.7 M-record substrate and the collision groups).
 
 Also corrected in passing: `docs/OUTSTANDING.md` and `d1_cohort.rs`'s `UncertaintyTable`
@@ -42240,7 +42138,6 @@ uncertainties, the same witnesses, no cap and no sampling. `scripts/check-golden
 passes with **zero golden files touched** and **zero files under `tests/` changed by
 the whole task**; both `alsem analyze --format json --deterministic` runs are
 byte-identical to before: DO
-(`f022f677d2650b2399fc3aa5a7625bc6c078d90dd51cdb80e1e3705808fee3ea`, 3,858,637 B)
 and Base App 8020, the corpus that actually exercises these fields
 (`36151bf67e17620724abb6b2cdbad55bcf8f97ffe3c3237782a0cf4c25ecc5fb`, 251,169,091 B).
 
@@ -42365,8 +42262,7 @@ with the same de-duplication: `UncertaintyTable::intern` is keyed by the FULL va
 `UncertaintyTable::dedupe` reproduces `dedupe_uncertainties`' `uncertainty_key`
 ordering and last-write-wins collision rule. No cap, no sampling, no truncation.
 `scripts/check-goldens` passes with zero golden files touched and a DO-workspace
-`alsem analyze --format json --deterministic` run is byte-identical
-(SHA-256 `f022f677d2650b2399fc3aa5a7625bc6c078d90dd51cdb80e1e3705808fee3ea`).
+`alsem analyze --format json --deterministic` run is byte-identical.
 
 The substitution is safe because the confidence mapper's projection and the de-dup
 key read the same pair of fields: `uncertainty_key(u)` is
@@ -42454,8 +42350,7 @@ expression with the SAME arguments, moved from once-per-record to once-per-disti
 value; `StableEvidence` materialises it back with `to_string`, so the projected
 `String`s are byte-for-byte the ones the producer built. `scripts/check-goldens`
 passes with **zero golden files touched**, and both `alsem analyze --format json
---deterministic` runs are byte-identical: DO
-(`f022f677d2650b2399fc3aa5a7625bc6c078d90dd51cdb80e1e3705808fee3ea`, 3,858,637 B) and
+--deterministic` runs are byte-identical: DO and
 Base App 8020, the corpus that actually exercises the field with 14,395 evidence-
 bearing findings (`36151bf67e17620724abb6b2cdbad55bcf8f97ffe3c3237782a0cf4c25ecc5fb`,
 251,169,091 B).
@@ -42514,12 +42409,12 @@ preset) and the cone substrate — a separate arc. Note also that a default-pres
 run is a larger number than the d8-only probe above; the two shapes are never
 comparable.
 
-Correctness, not just memory: the `compute_routine_id` collision that erased routines,
-**23.9% of DO's** and **16,906 of 100,941 on 8020 (16.7%)**
+Correctness, not just memory: the `compute_routine_id` collision that erased routines
+on DO and **16,906 of 100,941 on 8020 (16.7%)**
 is closed — DO has no collision group left, 8020 3,058 -> 15 (0.019%, preproc `#if`
 alternatives and XMLport same-name nesting, recorded as the honest residual).
 That recovered real findings on real code and moved only a few of the DO fingerprints,
-leaving 97.16% of a user's baseline matching.
+leaving most of a user's baseline matching.
 
 
 ### Added
@@ -42539,8 +42434,8 @@ leaving 97.16% of a user's baseline matching.
   - **The ancestor-scoped up-query is new code, not new wiring.**
     `reverse_index.rs`'s own module header had called it mandatory
     (`GraphSccIx` reverse-DAG BFS) since A4 and it had never been implemented, so
-    the only up-direction that existed was `up_table` — workspace-global, a DO
-    median of a tenth of the routines per table. `DbEffectQuery::ancestors_touching`
+    the only up-direction that existed was `up_table` — workspace-global.
+    `DbEffectQuery::ancestors_touching`
     builds the reverse condensation once, BFSes it for depth, and filters by
     `touches_table`, holding the notion discipline the two newtypes exist for:
     steps 1-2 walk the ORIGINAL Tarjan condensation (`GraphSccIx`, where
@@ -42549,14 +42444,14 @@ leaving 97.16% of a user's baseline matching.
     does NOT touch X — the payload says which case it is instead of presenting a
     restatement as a finding.
   - **Witnesses come from the bundle, membership from the index.** The posting
-    lists drop `ViaRank` and 98.8 % of real memberships are `inherited`, so every
+    lists drop `ViaRank` and most real memberships are `inherited`, so every
     hit is re-read from `SummaryBundle::db_effects` to recover `via` / `op` /
     `tempState`, then joined to the routine + record operation that actually
     performs it — a `via: inherited` answer anchors at the callee's own
     `Cust.Modify()`, not at the routine asked about.
   - **`"unknown"` is a labelled bucket, never a table.** `summary_runner` writes
     the literal sentinel `"unknown"` when a record operation's target table cannot
-    be determined, and on DO that is the LARGEST posting of all.
+    be determined, and that posting can be the LARGEST of all.
     It stays queryable (`--table unknown`) and every rendering flags it
     (`isUnknownBucket`, `tableName: null`); name resolution can never fall through
     to it.
@@ -42588,8 +42483,8 @@ leaving 97.16% of a user's baseline matching.
 - **`ReverseEffectIndex` build allocated 2 table-id `String`s per membership**
   (`src/engine/l4/reverse_index.rs`). The transpose passes cloned
   `universe.identity(eid).table_id` twice per (class, effect) pair — 2·B
-  allocations, where B is Σ-over-distinct-classes of base cardinality: ~131 k on
-  DO and an extrapolated ~4 M (~190 MB of churn, in peak RSS) at 8020 scale,
+  allocations, where B is Σ-over-distinct-classes of base cardinality:
+  an extrapolated ~4 M (~190 MB of churn, in peak RSS) at 8020 scale,
   inside an arc whose point was killing a 24 GB allocation. The working maps now
   key on `&str` borrowed from the frozen universe (which outlives the build), so
   the only table-id `String`s minted are the `<= n_tables` surviving map keys.
@@ -42926,14 +42821,14 @@ leaving 97.16% of a user's baseline matching.
   the new severity against `detect_d1`'s REAL post-merge output directly (keyed
   by `(terminal routine, terminal op)`, folding both sides' per-loop severities
   to their max — the same reduction `merge_by_terminal` itself performs), and
-  prints both partitioned diffs. Run against Continia's DO workspace: all
-  oracles PASS (zero divergence) with nearly twice the old keys — almost half of the new
-  keys found ONLY by the new pipeline (`new-coverage`, i.e. terminals the old
-  500-node budget starved on this dense real workspace), 1.9 % of the old keys where the
+  prints both partitioned diffs. Run against a private workspace: all
+  oracles PASS (no divergence) with more keys than the old walker — some
+  found ONLY by the new pipeline (`new-coverage`, i.e. terminals the old
+  500-node budget starved on this dense real workspace), some old keys where the
   new severity is a strict upgrade over the MAX-baseline (`severity-upgrade`),
-  the rest unchanged, and — the more accurate figure — `vs-actual`: 7.4 % upgraded,
-  the rest unchanged, `regressed=0` against `detect_d1`'s ACTUAL current post-merge
-  output; x1.10 the `rootCauseKey`s. Confirms Tasks 1-3 are a strict
+  the rest unchanged, and — the more accurate comparison — `vs-actual`: some upgraded,
+  the rest unchanged, none regressed against `detect_d1`'s ACTUAL current post-merge
+  output, with more `rootCauseKey`s. Confirms Tasks 1-3 are a strict
   improvement over the still-live walker with no regressions, on both the
   fixture corpus and a real workspace.
 - **`d1_reach` — product-state reachability search + per-(loop, terminal-op)
@@ -43006,10 +42901,10 @@ leaving 97.16% of a user's baseline matching.
   in at all — vs. the current disabled-path binary; NOT env-off vs. env-absent
   on the SAME binary, which both hit the identical `Config::from_reader` ⇒
   `None` branch and would only measure process noise): 5 interleaved real
-  `alsem analyze` runs each on the DO workspace gave medians 10.283 s
-  (current, disabled) vs. 10.380 s (pre-branch baseline) — a **-0.93%** delta
+  `alsem analyze` runs each on the DO workspace gave, median (current, disabled)
+  vs. median (pre-branch baseline), a **-0.93%** delta
   (current trends faster, well under the 1% pipeline-level guard and inside
-  the historical 9.0-10.7 s DO band).
+  the historical DO band).
 - **perf_trace Jacobi + Hot detail tiers** (`ALSEM_TRACE_DETAIL=jacobi|hot`) —
   the instrumentation that makes the decisive d1-only cut-explosion experiment
   measurable (spec `docs/superpowers/specs/2026-07-18-tracing-infra.md`).
@@ -43149,21 +43044,19 @@ leaving 97.16% of a user's baseline matching.
   skips the later occurrence (`let Some(direct) = direct else { continue; }`),
   so the real summary and its matching folded derived row both survive; the
   `remove()` drain is KEPT, so no clone is reintroduced (a `get()` would clone
-  every routine's direct facts, including the ~80 % that never collide — 79.66
+  every routine's direct facts, including those that never collide — 79.66
   MB of pure duplicate on 8020, exactly what the C1 arc removed).
   **Measured, not assumed.** The collapse of routines is not rare:
-  23.9 % of DO's and 16 906 of 100 941 on 8020 (16.7 %) are erased by
+  routines on a private workspace and 16 906 of 100 941 on 8020 (16.7 %) are erased by
   it. `alsem analyze <DO> --format json --deterministic`, release-fast, before
-  vs after: **0.1 % more findings — a few new `d8-commit-in-transaction`, one
-  `d9-transaction-span-summary` withdrawn, some d8 and d9 findings changed in
-  place**; no other detector of the 43 in the run moved by a single byte.
-  Each of the new findings was verified against real AL source (a real
-  mid-transaction `Commit()` behind a page action on pages carrying two or
-  more colliding `trigger OnAction()` bodies). The withdrawn d9 is an uncertainty
+  vs after: **a few more findings — new `d8-commit-in-transaction`, some d8 and
+  d9 findings changed in place, withdrawals only in `d9-transaction-span-summary`**; no other detector of the 43 in the run moved by a single byte.
+  Each of the new findings was verified against real AL source.
+  A withdrawn d9 is an uncertainty
   RESOLUTION, not a lost true positive: it was emitted only because
-  `!coverage_complete` (its span writes 1 table, below d9's 2-table bar), and
+  `!coverage_complete` (its span is otherwise too small for d9), and
   its span's coverage was incomplete solely because a colliding
-  `trigger OnAssistEdit()` caller carried the degenerate summary.
+  trigger caller carried the degenerate summary.
   `ConeDerivedStore::forget` is **deleted** — its only caller was the arm above
   and no path can reach it again (a store is produced only by
   `ConeDerivedBuilder::finish`, `Default`, and `l5::test_support::cone_store_of`,
@@ -43190,7 +43083,7 @@ leaving 97.16% of a user's baseline matching.
   DO spans, so `digest`'s `factId` and `prove`'s output move with them; the
   opt-in `d50-checked-run-implicit-commit` is a second `transaction_spans`
   consumer outside the 43 and was not measured. `d48` also reads
-  `capability_facts_direct` but measured zero DO delta — it found nothing
+  `capability_facts_direct` but measured no DO delta — it found nothing
   IO-shaped in a colliding trigger's direct facts, not because it is immune to
   the change.
 - **Post-merge review fix wave on `chore/l4-post-merge-minors`**
@@ -43282,17 +43175,17 @@ leaving 97.16% of a user's baseline matching.
   `cohortContexts[].witness`, again flattened at the top-level `evidencePath`
   (the winner's witness), and again in `additionalPaths` (the non-winner
   cohorts' witnesses) — measured on `aldump --r4-findings` over DO,
-  `evidencePath`+`additionalPaths` were ~5.6MB of a d1 finding's ~14.6MB
-  (~38%), 100% reconstructable from `cohortContexts` via `flatten_witness`.
+  `evidencePath`+`additionalPaths` were a large part of the d1 findings' bytes,
+  100% reconstructable from `cohortContexts` via `flatten_witness`.
   `project_finding` now emits `evidencePath: []`/omits `additionalPaths` when
   `cohort_contexts` is present (d1's ONLY today); every other detector is
-  unaffected. Net measured on DO's `aldump --r4-findings` dump (all detectors):
-  27.1MB → 18.3MB (−32%), `alsem analyze <DO> --format json` (the GATE path,
+  unaffected. Net measured on DO, the `aldump --r4-findings` dump (all detectors)
+  is much smaller; `alsem analyze <DO> --format json` (the GATE path,
   which never serialized witness/cohort data to begin with) stayed
-  byte-identical (payload-for-payload; only `generatedAt` differs) at 3,877,862
-  bytes, runtime 8.9s → 6.2s. Decompressed `(loop, terminal, verdict,
+  byte-identical (payload-for-payload; only `generatedAt` differs),
+  runtime x0.70. Decompressed `(loop, terminal, verdict,
   depth_bucket, uncertain, reachable_verdicts)` tuples proven UNCHANGED: the same
-  tuples before and after on DO, zero mismatches; all identity fields
+  tuples before and after on DO, no mismatch; all identity fields
   (`fingerprint`/`severity`/`rootCause`/`confidence`/`affectedObjects`/
   `affectedTables`/`primaryLocation`/`rootCauseKey`) byte-identical across all
   d1 findings. Goldens: only `tests/r4-goldens/ws-d1*.r4.golden.json`
@@ -43324,10 +43217,10 @@ leaving 97.16% of a user's baseline matching.
   `verdict.contains(g)` directly. Verified byte-identical: `aldump
   --r4-findings <DO>` (the format that serializes `cohortContexts[]` —
   `reachable_verdicts`/`loopSet`/witness — the exact surface this touches) is
-  **byte-for-byte identical** before/after (`cmp` exit 0, 18,341,807 bytes
-  both runs); `alsem analyze <DO> --format json` (the GATE path) is also
+  **byte-for-byte identical** before/after (`cmp` exit 0);
+  `alsem analyze <DO> --format json` (the GATE path) is also
   byte-identical (d1 findings included, whole `payload.findings` list equal,
-  3,877,862 bytes both runs, only `generatedAt` differs). `scripts/check-goldens`
+  only `generatedAt` differs). `scripts/check-goldens`
   (no regen) green — 0 files moved, all five families byte-stable.
 - **`d1_dataflow::solve_batch` SCORING-phase blowup — O(lanes × all-nodes) with a
   per-lane fact re-scan, now proportional to reached terminal facts
@@ -43396,8 +43289,8 @@ leaving 97.16% of a user's baseline matching.
 - **perf_trace Jacobi-tier per-pass counters were silently coupled to the
   per-SCC span's `ALSEM_TRACE_SCC_MIN` size gate** (`src/engine/l4/summary_runner.rs`
   `run_one_scc`) — found running Task 4's real-DO `ALSEM_TRACE_DETAIL=jacobi`
-  acceptance run: DO's largest SCC has exactly 1 member (self-recursion; a few such
-  recursive singletons), so at the default `SCC_MIN=100` BOTH the span AND the
+  acceptance run: when every recursive SCC is below the gate, at the
+  default `SCC_MIN=100` BOTH the span AND the
   `jacobi.pass` per-pass counters were absent, not just the span — contradicting
   the spec's stated guarantee that Jacobi-tier population data ("the population
   instrumentation already lands with Detail::Jacobi") is available from any
@@ -43451,15 +43344,15 @@ leaving 97.16% of a user's baseline matching.
   routines only.
   **Measured user cost on DO** (`alsem analyze <DO> --format json
   --deterministic`, `--profile release-fast` at `207db0d` vs this commit):
-  **3.00 % of the output gets a new identity; 97.16 % of the
-  baseline fingerprints still match** — against the scoping doc's
-  prediction of 3.4 % made before Tasks 1/3 moved the population.
-  **Zero findings appeared or disappeared** (the total and every detector count
+  **a small part of the output gets a new identity; most
+  baseline fingerprints still match** — a little less movement than the scoping doc's
+  prediction made before Tasks 1/3 moved the population.
+  **No finding appeared or disappeared** (the total and every detector count
   identical) — this task changes identity, not detection.
-  **Duplicate-fingerprint excess more than halved**, closing two thirds of the groups: all of those
-  were two sibling `OnAction` bodies of one page
-  (`d1`, `d3`, `d5`, `d10`), including both groups the scoping doc named
-  (`b2d1b142f0577a38`, `47500c86760f3f93`). The residual ones are
+  **Duplicate-fingerprint excess fell**: the closed groups
+  were sibling `OnAction` bodies of one page
+  (`d1`, `d3`, `d5`, `d10`), including the groups the scoping doc
+  named. The residual ones are
   `d55-event-publish-in-loop` findings *inside one routine* — same internal id,
   different call sites — because `d55`'s `rootCauseKey` is
   `d55/{routine.id}/{loop.id}` and omits the callsite; that is a detector-key
@@ -43501,7 +43394,7 @@ leaving 97.16% of a user's baseline matching.
   The residual member-blind cases are unchanged from Task 3's: 15 groups / 19
   routines on BC Base App (13 XMLport same-name `fieldelement` members at
   different nesting paths — wake condition for a path-qualified member if a
-  consumer ever needs one — plus 2 preproc `#if`/`#else` alternatives), 0 on DO.
+  consumer ever needs one — plus 2 preproc `#if`/`#else` alternatives), none on DO.
 - **The internal routine id gains a CONDITIONAL enclosing-member discriminator —
   same-name member triggers in one object no longer collide**
   (`feat/l3-substrate-and-parked-items` Task 3;
@@ -43515,7 +43408,7 @@ leaving 97.16% of a user's baseline matching.
   bodies of one page — ordinary in real BC — hashed to ONE internal routine id,
   and so did every id derived from it (`{rid}/csN`, `{rid}/opN`,
   `{rid}/loopN`, `{rid}/rv/<name>`). Measured, of all routines:
-  **23.9 % of DO's and 16 906 of 100 941 on 8020 (16.7 %)** were erased by the
+  **some on DO and 16 906 of 100 941 on 8020 (16.7 %)** were erased by the
   collapse; largest group 100 (8020). Task 1 stopped the destructive
   drain that erased the survivors' summaries; this closes the id itself.
   `CanonicalRoutineKey` gains `enclosing_member: Option<String>` and
@@ -43562,21 +43455,17 @@ leaving 97.16% of a user's baseline matching.
   `tests/l2_ir/{encoder_vectors,ir_robustness}.rs` — `git diff --stat -- tests/`
   therefore reports 22 files; those two are Rust, not goldens, and their changes
   are not id-only.) On DO, `alsem analyze --format json
-  --deterministic` gives 0.8 % fewer findings: **mostly `d34-commit-in-loop` gone,
+  --deterministic` gives fewer findings: **mostly `d34-commit-in-loop` gone,
   then `d45-event-transitive-table-exposure`, `d8-commit-in-transaction` and
   `d9-transaction-span-summary`** (cone shrink — a colliding id's cone was
   `(one sibling's direct facts) ∪ (cone over ALL siblings' callees)`, so
-  de-colliding removes cross-body splices: the d34 findings claimed
-  "OnAction's repeat loop calls <an e-mail procedure>" on bodies whose loop calls
-  something else entirely) and **a few new `d1-db-op-in-loop` and
+  de-colliding removes cross-body splices: the d34 findings named
+  a call that the body's own loop does not make) and **a few new `d1-db-op-in-loop` and
   `d3-missing-setloadfields`** (NOT cone growth — previously unaddressable
-  sibling BODIES becoming real routines: two
-  field `OnValidate`s of one table now both exist and both fire). The
+  sibling BODIES becoming real routines). The
   d8/d9 misattribution Task 1's report called out by hand is
-  visibly fixed: it anchored on a page action that writes
-  nothing, claiming the writes of its sibling; it now anchors on the
-  sibling action, which owns the `Commit()`, with only its own
-  tables — below d8's threshold, which is why d8 correctly stops firing.
+  visibly fixed: a body no longer claims the writes of its sibling,
+  only its own tables — which is why d8 correctly stops firing there.
   **Not fixed here (still parked):** the **stable** id carries no discriminator,
   so two sibling triggers' findings still share a fingerprint — DO's
   duplicate-fingerprint excess grows, because recovering a previously
@@ -43613,13 +43502,13 @@ leaving 97.16% of a user's baseline matching.
     `crates/al-syntax/src/`, every golden and vector dir, and the fixture roots.
     `scripts/cdo-gate` gained `--test l4_summary_differential` — the CDO L4
     frozen digest had been on no runner at all.
-  - **CDO whole-program L4 digest re-frozen**, `d3fc4f0e…` → `d9eac0c7…`
-    (nearly a third more routines), as a consequence of the id-schema change. Not a blind
+  - **CDO whole-program L4 digest re-frozen**: it changed
+    (more routines), as a consequence of the id-schema change. Not a blind
     regen: disabling the conditional key-part append alone reproduces the OLD
     digest byte-for-byte, an exact single-variable attribution. Population
-    decomposes as 67 % ids unchanged / 33 % minted, the old member-bearing ones replaced
+    decomposes into ids unchanged and ids minted, the old member-bearing ones replaced
     (the growth matching `detector_context.rs`'s independently-measured figure
-    exactly); zero id-shape, struct-shape or value-domain movement. Evidence
+    exactly); no id-shape, struct-shape or value-domain movement. Evidence
     table in `tests/l4-summary-baseline/README.md`'s new re-freeze log.
   - **Corrections to claims this branch falsified**: "22 goldens moved" → **20**
     (the 22 counted two hand-edited test sources); the id-only mask argument now
@@ -43647,8 +43536,8 @@ leaving 97.16% of a user's baseline matching.
   distinct `(object, name)` pairs — a 56.4x replication costing ~443 MB of
   payload per workspace** on the 8020 corpus (`.superpowers/sdd/scope-l3-substrate.md`
   §3.3). **That factor is corpus-shaped, not a constant**: re-measured on the real
-  CDO/DO workspace it is **16.8x** (record variables 20.2x vs 8020's 65.4x), so the
-  fractional payload recovered there is ~9% against the 8020 headline's ~25%
+  CDO/DO workspace it is **much smaller** (for record variables too), so the
+  fractional payload recovered there is below the 8020 headline's ~25%
   (§8, dated re-measure). Quote the 8020 figure only with the corpus named.
   This is the L4 "replicate the parent's data into every child" pattern
   recurring in L3. The globals are byte-identical for every routine of an object
@@ -43688,8 +43577,7 @@ leaving 97.16% of a user's baseline matching.
   `l3.resolve` rss **2,782/2,797 → 2,258 MB**; `gate.coverage` rss
   **3,498/3,534 → 2,857/2,883 MB**. Representation only: the DO workspace's
   `analyze --format json --deterministic` output is byte-identical
-  (SHA-256 `f022f677d2650b2399fc3aa5a7625bc6c078d90dd51cdb80e1e3705808fee3ea`
-  on both sides), the 8020 run's own output is byte-identical, and all 29 golden
+  on both sides, the 8020 run's own output is byte-identical, and all 29 golden
   directories across 9 targets pass with zero files moved.
   ⟨final-branch-review-l3.md M-6⟩ **This number rests on one inference, not a
   dedicated single-variable re-measurement**: the 5,674/5,685 MB "before" figure
@@ -43795,10 +43683,8 @@ leaving 97.16% of a user's baseline matching.
   whole-process RSS re-measure is not in this entry). **Output-neutral
   throughout**: all five golden families byte-identical with zero golden files
   touched at every task, the l4 summary differential 17/17, and DO-workspace
-  `alsem analyze --format json --deterministic` (sha256
-  `a674dae34cf10f1388ae6d5310fe90f537ae36f4e045e474158d5c673d3bbf3f`) plus
-  `alsem policy check --format json --deterministic` (sha256
-  `6a6cff4245245e627b5fbf6f322879ef7996787d12d305d73ac45c1ee60d4586`)
+  `alsem analyze --format json --deterministic` plus
+  `alsem policy check --format json --deterministic`
   byte-identical, stdout and stderr, from before Task 1 through Task 4.
   **Review fix-wave** (`.superpowers/sdd/task-4-review.md`): added
   `debug_assert_ne!`/`debug_assert!` at all four `fact_cones`/`cov_cones` read
@@ -43945,7 +43831,7 @@ leaving 97.16% of a user's baseline matching.
   d1-db-op-in-loop reachability redesign; `src/engine/l5/d1_reach.rs`,
   `feat/d1-reachability`). Task 6 measured d1-only Base App 28.0 (8,020 files)
   running for >4 hours still inside `search_loops`, never finishing, while DO
-  ran in 5.23 s: root cause is `search_loops` running ONE product-state BFS
+  ran within seconds: root cause is `search_loops` running ONE product-state BFS
   per loop group, SERIALLY, each with a fresh per-group `seen` map — on Base
   App's dense 797-member SCC, thousands of loop groups each re-traverse the
   same overlapping closure. Groups are independent (`process_group`'s only
@@ -43979,10 +43865,10 @@ leaving 97.16% of a user's baseline matching.
   (budget-free coverage); **D-B** — DFS-order-accidental verdicts,
   canonical-loop merge accidents and the best-confidence-across-loops mismatch
   (severity AND confidence now come from the SAME winning context). DO
-  semantic-diff vs the old pipeline (fingerprint-keyed): nearly a tenth more findings
+  semantic-diff vs the old pipeline (fingerprint-keyed): more findings
   (budget-free new terminals), some severity UPGRADES (realizable deeper
-  witnesses), **0 downgrades, 0 vanished rootCauseKeys**; runtime 5.2 s (no
-  blowup). Goldens rebaselined + triaged (id migration + new `contexts`/
+  witnesses), **no downgrade, no vanished rootCauseKey**; no runtime
+  blowup. Goldens rebaselined + triaged (id migration + new `contexts`/
   `additionalPaths` shape only — no severity downgrade, no vanished key). The
   d1 Hot-tier trace is now the `d1.reach` census
   (`nodes/edges/seeds/direct_ops/aggregates`).
@@ -43992,7 +43878,7 @@ leaving 97.16% of a user's baseline matching.
   plan `docs/superpowers/plans/2026-07-18-engine-memory-speed-wave1.md`).
   Base App 28.0 (8,020 files), 3-detector selection: **DNF at 90 min /
   35.8 GB peak → 90 s / 6.1 GB**; slice-5400: 236 s / 9.8 GB → 58 s /
-  3.4 GB; DO default run unchanged (~10.7 s, byte-identical output). The
+  3.4 GB; DO default run unchanged (byte-identical output). The
   pieces: demand-driven detector substrate (detectors declare required
   substrates — cones/core-summaries/spans/closed-world-temp built only when
   a selected detector demands them, enforced by a per-detector
@@ -44033,11 +43919,11 @@ leaving 97.16% of a user's baseline matching.
   `implicit_trigger_route_applicable` (`src/program/resolve/
   applicability.rs`) with data the L2 walk already captures. Advisory-graph
   precision fix: zero golden movement (committed fixtures never exercised
-  the field-collapse), DO findings byte-identical with 65 over-approximated
+  the field-collapse), DO findings byte-identical with over-approximated
   edges pruned (telemetry-only). The hoped-for SCC/perf win did NOT
   materialize (8020 max-SCC 846→797; timings flat) — honestly recorded in
   the measurements doc §7; the fix ships on precision grounds. Fresh
-  resolver untouched (north-star SHA unaffected).
+  resolver untouched (north-star output unaffected).
 - **Engine memory/speed Wave 2a** — two byte-stable detector-loop fixes,
   from the measured root-cause analysis in
   `docs/superpowers/specs/2026-07-18-wave2-measurements.md` §4a/§6 (plan
@@ -44056,7 +43942,7 @@ leaving 97.16% of a user's baseline matching.
   full-default: 2,608 s → 304.2 s (**8.6×**; `d19` 988 s → 0.23 s, `d12`
   425 s → 0.07 s, `d1` 448 s → 157.9 s). Base App 28.0 3-detector
   (d61/d62/d64): 90.3 s → 40.9 s (**2.2×**). DO default run unchanged
-  (9.0 s, no regression). Golden fixtures and the DO differential byte-
+  (no regression). Golden fixtures and the DO differential byte-
   stable throughout. (The full-54-detector Base-App run still does not
   finish within a 2-hour cap — `d1`'s bounded evidence walk over the
   846-member SCC is now measurably limited by the walk GRAPH's size, not
@@ -44067,7 +43953,7 @@ leaving 97.16% of a user's baseline matching.
 ## [1.0.0] - 2026-07-18
 
 First release. Highlights of the state this version locks in: whole-program
-call-graph resolution at 0.0000% real-unknown on the reference BC workspace
+call-graph resolution with no real-unknown call on the reference BC workspace
 (honest taxonomy, instrument-hardened); a 54-detector code-quality analyzer
 false-positive-triaged against real Microsoft Base/System Application source;
 the LSP surface migrated onto the program engine (immutable Arc-swapped
@@ -44108,14 +43994,14 @@ Everything below this heading is the cumulative pre-1.0 history.
   see the module doc); the notification is now logged loudly instead of
   silently swallowed, and the gap is tracked in `docs/OUTSTANDING.md`.
 - d52-bulk-write-param-no-temp-guard detector (BCQuality guard-bulk-operations-with-istemporary): DeleteAll/ModifyAll on a var record parameter without temp proof or local filter.
-- d53-ignored-tryfunction-result detector: statement-position TryFunction calls silently swallow errors. Skips a callee that is ALSO consumed elsewhere in the same routine — a deliberate best-effort fallback (`if not TryX(a) then TryX(b);`), not an accidental swallow (this cleared a DO false positive).
+- d53-ignored-tryfunction-result detector: statement-position TryFunction calls silently swallow errors. Skips a callee that is ALSO consumed elsewhere in the same routine — a deliberate best-effort fallback (`if not TryX(a) then TryX(b);`), not an accidental swallow (such a call was a false positive).
 - d54-publish-in-tryfunction-cone detector: events published under a [TryFunction] silence subscriber errors (call-graph transitive).
 - d55-event-publish-in-loop detector (BCQuality do-not-publish-events-inside-loops).
 - d56-clone-before-write-in-loop detector (opt-in; BCQuality avoid-cloning-records-before-modify-delete-in-loops). Skips a `temporary` copy SOURCE — a temp buffer being materialized into a persisted record is not the redundant cursor re-write the rule targets. Opt-in because a persisted-source key-remap residual (needs primary-key-reassignment analysis) is not yet handled.
 - d57-singleinstance-growing-state detector: unbounded global collection/temp-record growth in SingleInstance subscribers.
 - d58-query-filter-after-open detector (BCQuality set-query-filters-before-open).
 - d59-integrationevent-var-boolean-guard detector (BCQuality integrationevent-var-parameter-bypasses-security-guards).
-- d60-upgrade-loop-should-be-datatransfer detector (BCQuality datatransfer-for-bulk-init). Fires only on a DataTransfer-shaped loop body — no per-row call, no op on another record, no if/case computing the value; a body doing per-row work legitimately needs the loop. Branch detection is structural (walks the control-flow tree for if/case nodes within the loop), so it catches conditions of any shape — parenthesized, quoted-field scrutinee — that the identifier-only `condition_references` collection misses. Cleared every DO false positive (bodies with a codeunit call / cross-table `.Get` / a `case` / a paren-wrapped quoted-field `if`).
+- d60-upgrade-loop-should-be-datatransfer detector (BCQuality datatransfer-for-bulk-init). Fires only on a DataTransfer-shaped loop body — no per-row call, no op on another record, no if/case computing the value; a body doing per-row work legitimately needs the loop. Branch detection is structural (walks the control-flow tree for if/case nodes within the loop), so it catches conditions of any shape — parenthesized, quoted-field scrutinee — that the identifier-only `condition_references` collection misses. Cleared every false positive measured on a private workspace.
 - d61-ishandled-bypasses-critical-write detector (opt-in; BCQuality do-not-bypass-critical-operations-with-ishandled).
 - d62-telemetry-before-success detector (opt-in; BCQuality feature-usage-only-after-success).
 - d63-html-concat-injection detector (opt-in heuristic; BCQuality al-has-no-built-in-htmlencode).
@@ -44225,9 +44111,8 @@ Everything below this heading is the cumulative pre-1.0 history.
   identifier. New choke point: `al_syntax::{fold_identifier, eq_fold_identifier,
   IdentifierFoldExt}` (`crates/al-syntax/src/casing.rs`) — `is_ascii()`-guarded,
   so behavior is **byte-identical to today's `to_ascii_lowercase` for every
-  all-ASCII identifier** (measured: DO's entire primary source tree is 100%
-  ASCII, so the frozen CDO north-star SHA is unchanged — verified,
-  `0a3b85bc832ff…`); the non-ASCII branch is a per-char simple 1:1 fold
+  all-ASCII identifier** (by that guard; the CDO north-star output did not change);
+  the non-ASCII branch is a per-char simple 1:1 fold
   (`char::to_lowercase(c).next()`, empirically the sole Unicode codepoint
   with a multi-char `to_lowercase()` result is Turkish `İ`, U+0130 — so this
   is a true 1:1 fold everywhere, deliberately never `str::to_lowercase()`'s
@@ -44290,13 +44175,13 @@ Everything below this heading is the cumulative pre-1.0 history.
   Ambiguous/MemberNotFound/ExternalTarget), adds coverage-contract / recovered-file
   / symbol-only-dependency clauses, and gains a first-class "coverage could not be
   verified" state. CI-visible: `--require-dependencies` exit-4 semantics moved —
-  previously-degraded workspaces (e.g. DO's false "unresolved callsite(s)" count)
+  previously-degraded workspaces (e.g. by a false "unresolved callsite(s)" count)
   now pass clean; fail-closed workspaces newly warn and exit 4 under the flag
   (was silent clean, exit 0); formatter `opaqueApps` now reports the fresh
   snapshot's closure-scoped symbol-only deps. Wording: "unresolved callsite(s)"
   → "unknown resolution edge(s)"; clean message "dependency coverage complete"
   → "resolution coverage verified". Costs one fresh resolve per analyze
-  (~+3.8 s on the largest real workspace, sequenced so both engines' models are
+  (sequenced so both engines' models are
   never resident together). Symbol-only dependencies with an EMPTY ABI surface
   (zero objects — e.g. Microsoft's "Application" umbrella app) are exempt from
   the opaque-apps clause: they provably hide nothing.
@@ -44325,7 +44210,7 @@ Everything below this heading is the cumulative pre-1.0 history.
   determinism test. Metric identity verified: every printed north-star
   digest/histogram/coverage line is byte-identical to the pre-refactor
   baseline capture. Measured (CDO gate leg 1, release, `--test-threads=1`,
-  plain `cargo test`): **98.23 s → 25.44 s (−74%)**, 188 passed (187 + the
+  plain `cargo test`): **−74% wall time**, 188 passed (187 + the
   new equivalence test).
 - Consolidated the 151 top-level `tests/*.rs` integration-test crates into 9
   umbrella crates (`tests/{gap,cli,l3,l2_ir,temp_state,r25_abi,r3,r4,lsp}/main.rs`,
@@ -44378,30 +44263,29 @@ Everything below this heading is the cumulative pre-1.0 history.
   assumed unchanged, since an unrelated identity sharing the same `dedupe_key`
   may have mutated it in between. Byte-identical on CDO (fc-verified); previously
   this was corpus luck, not a proven invariant. transaction-integrity preset:
-  ~24.7 s → ~24.9 s (no measurable regression from the fix).
-- `alsem analyze` no longer hangs (10+ min, single core pegged) on large workspaces: the
-  L4.5 ordering-facts pass (43.6 s+ on CDO, superlinear witness reconstruction) ran eagerly
+  no measurable regression from the fix.
+- `alsem analyze` no longer hangs (single core pegged) on large workspaces: the
+  L4.5 ordering-facts pass (superlinear witness reconstruction) ran eagerly
   in `build_detector_context` although only the OPT-IN d47/d49/d51 detectors read it. It is
   now computed lazily on first `get_ordering_facts()` access (al-sem's own memoized
   `ctx.getOrderingFacts()` semantics), so the default detector set never pays it. Default
-  `analyze` on CDO: never-completes → ~6.3 s. Output byte-identical.
+  `analyze` on CDO, which never completed, now completes. Output byte-identical.
 
 ### Changed
 - **Tier-2 latency wave close-out** (docs `docs/perf-regression-t3-vs-0.9.3.md`
   §13): final independent median-of-5 CDO measurement pass confirms the
   per-task numbers below hold together as a whole — rung-1 save end-to-end
-  (apply + diagnostics) ≈5.37 ms, rung-2 641.7 ms (unaffected by this wave,
-  within noise of the arc-start baseline), cold start 3.069 s, `aldump`
-  wall time 3.511 s, steady-state peak RSS ~1,584 MB (unchanged — this wave
-  landed zero RSS movement, see below). North-star SHA-256
-  `0a3b85bc832ff0a3e77acee118d203edbf62827dc37617c8d9315fe52d5cb7d0` held
-  byte-identical across all 5 trials. Item A (dep-node RSS, ~49 MB) is
+  (apply + diagnostics), rung-2 (unaffected by this wave,
+  within noise of the arc-start baseline), cold start, `aldump`
+  wall time, steady-state peak RSS (unchanged — this wave
+  landed zero RSS movement, see below). The north-star output held
+  byte-identical across all 5 trials. Item A (dep-node RSS) is
   **deferred** under both of its known designs: the investigation's original
   three-segment-façade variant (too invasive to the north-star resolver
-  core) and Task 4's drop-and-rebuild variant (measured ~1.49 s added to
-  rung-2, ~4× the brief's own regression ceiling — see Task 4's report,
+  core) and Task 4's drop-and-rebuild variant (measured cost added to
+  rung-2: ~4× the brief's own regression ceiling — see Task 4's report,
   no code committed). Item C (`RoutineNodeId` interning) confirmed NO-GO
-  standalone (18.7 MB measured, not the originally-claimed 40-80 MB). Tier-2
+  standalone (it saves less than originally claimed). Tier-2
   is re-labelled the **incremental-latency wave** (Tasks 1-3); the RSS work
   (item A) is carried forward as its own future arc — see docs §13.5 for the
   two candidate future routes (widening the frozen `DeclSurface` tier, or an
@@ -44425,10 +44309,9 @@ Everything below this heading is the cumulative pre-1.0 history.
   hazard `snapshot::parse::parse_snapshot` already guards against for the
   lowerer. Measured on CDO
   (a private workspace, best of 3 runs):
-  CLI cold start (`al-call-hierarchy --project`) 3.36 s → 3.00 s (−11%);
-  `aldump --program-call-graph-stats` wall time 3.73 s → 3.42 s (−8%).
-  North-star JSON on CDO remains byte-identical, SHA-256
-  `0a3b85bc832ff0a3e77acee118d203edbf62827dc37617c8d9315fe52d5cb7d0` (fc-verified,
+  CLI cold start (`al-call-hierarchy --project`) −11%;
+  `aldump --program-call-graph-stats` wall time −8%.
+  North-star JSON on CDO remains byte-identical (fc-verified,
   no resolver change). `cargo bench --bench lsp_pipeline`'s synthetic corpus:
   `build_full/100_files` −6.3%, `build_full/1000_files` −22.0%.
 - `src/lsp/diagnostics.rs`/`src/lsp/updater.rs`/`src/server.rs`: diagnostics recompute
@@ -44452,15 +44335,13 @@ Everything below this heading is the cumulative pre-1.0 history.
   `apply_batch_scoped` without reaching into a private field. Measured on CDO
   (a private workspace, median of 3 runs, new
   `rung1_diagnostics_wall_clock_on_cdo` test): per-save diagnostics cost `compute_all`
-  11.8 ms → `rung1_cover` + `compute_for_files` 0.21 ms (−98%). End-to-end rung-1 save
+  → `rung1_cover` + `compute_for_files` −98%. End-to-end rung-1 save
   (apply + diagnostics), measured through this task's own harness (`apply_batch_scoped`,
   which pays real `classify`/fs-read/re-parse overhead Task 1's own direct-call harness
-  bypassed): apply 11.35 ms + diagnostics 11.8 ms ≈ 23.15 ms → apply 11.35 ms +
-  diagnostics 0.21 ms ≈ 11.56 ms (measured 11.73 ms). Combined with Task 1's own
-  warm-context apply number (4.83 ms, `rung1_rung2_wall_clock_on_cdo`): ≈16.6 ms →
-  ≈5.04 ms end-to-end, matching this arc's original ~5-6 ms target. North-star
-  `aldump --program-call-graph-stats` JSON on CDO remains byte-identical, SHA-256
-  `0a3b85bc832ff0a3e77acee118d203edbf62827dc37617c8d9315fe52d5cb7d0` (no resolver
+  bypassed): x0.50. Combined with Task 1's own
+  warm-context apply number (`rung1_rung2_wall_clock_on_cdo`): x0.30
+  end-to-end, matching this arc's original target. North-star
+  `aldump --program-call-graph-stats` JSON on CDO remains byte-identical (no resolver
   change).
 - Rung-1 (`apply_rung1_core`, `src/lsp/updater.rs`) no longer rebuilds `decl_by_id` and
   `incoming` wholesale on every 1-file body-only edit. Both are now patched
@@ -44481,40 +44362,39 @@ Everything below this heading is the cumulative pre-1.0 history.
   rung 2/3/`build_full`, but patched in place at rung 1.
   Measured on CDO (a private workspace, median of 3
   runs via `rung1_rung2_wall_clock_on_cdo`): rung 1 (warm context, swap excluded)
-  21.19 ms → 4.83 ms. `cargo bench --bench lsp_pipeline` corroborates on the synthetic
+  x0.23. `cargo bench --bench lsp_pipeline` corroborates on the synthetic
   1000-file corpus: `rung1_body_edit_scoped_1000_files` 6.35–6.72 ms (−63–66%),
   `rung1_body_edit_1000_files` (full `apply_batch`) 26.9–28.3 ms (−26–31%). Rung 2 is
-  unaffected (~760 ms before/after — `apply_rung2` still rebuilds `decl_multiplicity`
+  unaffected (`apply_rung2` still rebuilds `decl_multiplicity`
   wholesale, as documented). North-star `aldump --program-call-graph-stats` JSON on CDO
-  remains byte-identical, SHA-256
-  `0a3b85bc832ff0a3e77acee118d203edbf62827dc37617c8d9315fe52d5cb7d0`.
-- digest per-root loop now skips duplicate effect facts (merge-identity dedup, measured
-  ~2.3× duplication on CDO): a fact identical in every consumed field to an earlier one
+  remains byte-identical.
+- digest per-root loop now skips duplicate effect facts (merge-identity dedup):
+  a fact identical in every consumed field to an earlier one
   contributes a provable no-op to the effect map, so its witness BFS + projection +
   merge are skipped entirely. Byte-identical (fc-verified). transaction-integrity
-  preset: 63.6 s → 24.7 s.
+  preset: x0.39 wall time.
 - digest per-root merge loop de-quadratized: O(1) HashMap index over the insertion-ordered
   effect map (was an O(F) scan per fact → O(F²) on fact-heavy Page roots) + `query_hops_json`
   memoized per path instead of re-serialized on every merge sort/dedupe. Byte-identical
-  (fc-verified on CDO). transaction-integrity preset: 94.1 s → 63.6 s.
+  (fc-verified on CDO). transaction-integrity preset: x0.68 wall time.
 - `digest_query` (the L5 witness/ordering digest behind `--preset transaction-integrity`'s
   d47/d48/d49 and the digest CLI) now processes roots in parallel (rayon). Each root's
   witness reconstruction + ordering pass reads only immutable inputs (`snap`/`idx`/context
   maps) and is fully independent; the existing final sort by `routineId` keeps output
   byte-identical regardless of scheduling order. CDO `transaction-integrity` preset:
-  ~1061 s (sequential, Task-1 commit `f71b8d1`) → ~88.7 s (parallel, this commit) — ~12x.
+  sequential (Task-1 commit `f71b8d1`) → parallel (this commit) — ~12x faster.
   Verified byte-identical JSON output aside from the (expected, non-deterministic)
   `generatedAt` timestamp.
 - `compose_snapshot`'s capability-fact materialization parallelized per routine and its
   canonical sort switched to `sort_by_cached_key` (key built once per fact instead of per
-  comparison; ~128k facts on CDO). Byte-identical (fc-verified). Full CDO
-  transaction-integrity preset: 24.88 s → 23.09 s.
+  comparison). Byte-identical (fc-verified). Full CDO
+  transaction-integrity preset: x0.93 wall time.
 - witness/digest optimization close-out (`docs/perf-regression-t3-vs-0.9.3.md` §12):
-  final CDO measurement at branch tip, `transaction-integrity` preset 94.12 s → 22.90 s
-  (median of 3 fresh-process runs), default `analyze` unchanged (7.31 s → 6.53 s, within
+  final CDO measurement at branch tip, `transaction-integrity` preset x0.24 wall time
+  (median of 3 fresh-process runs), default `analyze` unchanged (within
   noise). Byte-identical (fc-verified vs the pre-branch `--deterministic` baseline).
-  Candidate F (inner-root parallelism over the giant Page roots) is a NO-GO: the <30 s
-  target was met with ~7 s of headroom, so its added complexity isn't justified; it
+  Candidate F (inner-root parallelism over the giant Page roots) is a NO-GO: the
+  target was met with headroom, so its added complexity isn't justified; it
   remains a documented backlog lever if a future workload regresses the preset.
 - The rung-1 bench + release perf gate now also measure the PRODUCTION
   scoped-context path (`Rung1Context` + `Updater::apply_batch_scoped`,
@@ -44522,19 +44402,19 @@ Everything below this heading is the cumulative pre-1.0 history.
   code path); the old `apply_batch` bench remains as the worst-case.
 - Deleted `LspSnapshot.dep_decl_by_id` — dependency decl lookups
   (`decl_and_text`) are now served directly from the `dep_meta` frozen tier
-  via a borrowed `DeclView`, removing a fully redundant ~126k-entry map
-  (~103 MB steady-state RSS on a CDO-scale workspace) and the O(all-dep-decls)
-  `build_dep_indexes` decl pass (~150-200 ms of every cold start / rung-3
+  via a borrowed `DeclView`, removing a fully redundant map
+  (and its steady-state RSS) and the O(all-dep-decls)
+  `build_dep_indexes` decl pass (part of every cold start / rung-3
   rebuild). LSP responses are byte-identical (both maps were built from the
   same frozen `RoutineMeta` source).
 - `callHierarchy/incomingCalls` now groups call sites by caller in a single
   pass (previously O(refs²) re-filtering with a string-hashed edge lookup per
   caller×ref pair) — measured ~21.46 ms → ~4.02 ms on the 999-way fan-in
   bench; output unchanged.
-- Cold-start regression from the owned-DeclSurface arena drop DIAGNOSED and FIXED (docs/perf-regression-t3-vs-0.9.3.md §9): phase instrumentation attributed the +0.5s to the SYNCHRONOUS drop of the ~10,727 dependency parse arenas on the critical path (~500ms — the old pipeline retained them, never dropping at startup) plus back-to-back build+freeze_dep_tier of ~127k entries (~305ms). Fix: (1) drop the dependency arenas on a detached background thread off the critical path (~500ms -> ~50µs handoff); (2) fuse DeclSurface::build+freeze_dep_tier into single-pass DeclSurface::build_split (~305ms -> ~190ms). Same-session A/B: LSP cold start 3.44s -> 2.82s (-18%), restoring the pre-branch base (~2.78s); steady-state RSS unchanged (~750 MB). Zero goldens; parity suite green.
+- Cold-start regression from the owned-DeclSurface arena drop DIAGNOSED and FIXED (docs/perf-regression-t3-vs-0.9.3.md §9): phase instrumentation attributed it to the SYNCHRONOUS drop of the dependency parse arenas on the critical path (the old pipeline retained them, never dropping at startup) plus back-to-back build+freeze_dep_tier. Fix: (1) drop the dependency arenas on a detached background thread off the critical path; (2) fuse DeclSurface::build+freeze_dep_tier into single-pass DeclSurface::build_split (x0.62). Same-session A/B: LSP cold start -18%, restoring the pre-branch base; steady-state RSS unchanged. Zero goldens; parity suite green.
 - LSP steady state no longer retains dependency parse arenas: the updater keeps only the workspace ParsedUnit; the frozen dep DeclSurface tier, dep_decl_by_id and dep_texts are Arc-forwarded across rungs 1/2 and rebuilt only at rung 3.
 - Resolution decl lookups migrated from the borrowed BodyMap<'a> to the owned DeclSurface; BodyMap deleted. No behavioral change (goldens unchanged).
-- Measured impact of the owned-DeclSurface arena drop (docs/perf-regression-t3-vs-0.9.3.md §8): LSP steady-state RSS -54% (1,584 MB -> ~726 MB) on a private workspace, at the cost of a +19% cold-start regression (2.87s -> 3.42s) initially hypothesized as the eager RoutineMeta projection build; rung2_signature_edit bench -25% (~149.93ms -> ~113ms), rung1_body_edit flat after accounting for machine variance. (The cold-start regression was later re-attributed to the synchronous dep-arena drop and FIXED — see §9 and the top Changed bullet.)
+- Measured impact of the owned-DeclSurface arena drop (docs/perf-regression-t3-vs-0.9.3.md §8): LSP steady-state RSS -54% on a private workspace, at the cost of a +19% cold-start regression initially hypothesized as the eager RoutineMeta projection build; rung2_signature_edit bench -25% (~149.93ms -> ~113ms), rung1_body_edit flat after accounting for machine variance. (The cold-start regression was later re-attributed to the synchronous dep-arena drop and FIXED — see §9 and the top Changed bullet.)
 
 ### Added
 - DeclSurface: owned two-tier routine-decl metadata surface (workspace tier +
@@ -44647,8 +44527,7 @@ Everything below this heading is the cumulative pre-1.0 history.
   hypothesis that didn't reproduce; the fixture is kept as the permanent
   falsification record (and a regression guard for the 4 shapes it proves
   correct). Some of the CDO layer-2's findings may be genuinely
-  DIFFERENT, unexplained phenomena (e.g. a plain-procedure caller like
-  `gethtml`/`getplaintext`) not covered by either class here — flagged for
+  DIFFERENT, unexplained phenomena (e.g. a plain-procedure caller) not covered by either class here — flagged for
   the controller's own individual investigation, not stretched into an
   existing predicate.
   **CDO layer-2b fix-wave** (the controller confirmed a concrete repro for
@@ -44707,8 +44586,7 @@ Everything below this heading is the cumulative pre-1.0 history.
   helper previously assumed a call's span always starts exactly at the
   callee identifier (true for bare calls, per layer-2b) — real CDO data
   showed a member call's span covers the WHOLE reference expression
-  INCLUDING the receiver (`DocRec.IsNew()`'s span was 14 columns, not
-  just `IsNew()`'s 5). `call_site_receiver` now parses the site's own
+  INCLUDING the receiver. `call_site_receiver` now parses the site's own
   text directly rather than inferring shape from what precedes it,
   correctly handling both shapes without needing to know which one a
   given site is in advance; `ImplicitRecResolved`'s bare-call check was
@@ -44733,7 +44611,7 @@ Everything below this heading is the cumulative pre-1.0 history.
   there is no double-classification). Also independently confirmed (via a
   temporary probe, BEFORE writing any layer-4 code) that a `var`
   Codeunit-typed variable's `.Run()` dispatching to `OnRun` — the
-  controller's 4th flagged row, a new caller of a codeunit's `OnRun`
+  controller's other flagged row, a new caller of a codeunit's `OnRun`
   — needed NO dedicated `EdgeKind::Run` handling at all:
   `resolve_member`'s `Run`-on-Codeunit special case
   (`src/program/resolve/resolver.rs`) produces an ordinary `EdgeKind::Call`/
@@ -44749,26 +44627,26 @@ Everything below this heading is the cumulative pre-1.0 history.
   restoring the old cross-object restriction reproduced exactly those 3 as
   `NewUnexplained`, nothing more or less.
   **CDO GATE HOLDS (capstone)**: the controller re-ran the full suite on
-  the real Continia (CDO) workspace at commit `ebad1b9` (the
+  the real CDO workspace at commit `ebad1b9` (the
   layer-4 generalization above) — **8/8 differential tests green,
-  `REGRESSION=0`, `NEW_UNEXPLAINED=0`, H-10 edit scenario green.** This is
+  no `REGRESSION`, no `NEW_UNEXPLAINED`, H-10 edit scenario green.** This is
   the deletion license Task 14 exists to produce: every one of the
   findings on a real production BC workspace is either an exact
-  `Match` (21.9%) or mechanically justified by a named, fixture-proven
-  class — `UnqualifiedCallResolved` (67.0% — legacy's blanket
+  `Match` or mechanically justified by a named, fixture-proven
+  class — `UnqualifiedCallResolved` (legacy's blanket
   `"(local)"` placeholder for every unqualified call, i.e. legacy never
-  even attempts resolution for these), `VariableReceiverResolved` (3.9%
-  — calls through a variable/parameter receiver legacy's
-  `variable_bindings` never bound), `LegacyIdentityCollapse` (2.9% —
-  legacy's bare name-only keying collides same-named routines across
+  even attempts resolution for these), `VariableReceiverResolved`
+  (calls through a variable/parameter receiver legacy's
+  `variable_bindings` never bound), `LegacyIdentityCollapse`
+  (legacy's bare name-only keying collides same-named routines across
   different objects into ONE slot, producing WRONG answers, not just
-  missing ones), `ImplicitTriggerEdge` (1.8%), `ImplicitRecResolved`
-  (1.4%), `OutgoingCardinality` (0.8%), `R2Precision` (0.1%),
-  `EventDirectionMoved` (0.1%), `R6InterfaceExclusion` (<0.1%),
-  `CaseFoldHit`/`CrossAppTarget`/`DepSourceSpan` (<0.1% each), with
-  `AbiSymbolShape` and `ObjectIdAdditive` both confirmed at 0. All
+  missing ones), `ImplicitTriggerEdge`, `ImplicitRecResolved`,
+  `OutgoingCardinality`, `R2Precision`,
+  `EventDirectionMoved`, `R6InterfaceExclusion`,
+  `CaseFoldHit`/`CrossAppTarget`/`DepSourceSpan`, with
+  `AbiSymbolShape` and `ObjectIdAdditive` both confirmed empty. All
   `CDO_PINS` entries in `cdo_workspace_has_zero_regressions_and_zero_unexplained`
-  are now exact ratchets (`Some(n)`, no `None` left) at these values — a
+  are now exact ratchets (`Some(n)`, no `None` left) at the measured values — a
   future change moving any of them must be explained, never
   blind-updated.
   **Review fix-wave (Opus adversarial audit, 6 required fixes + 3 LOW +
@@ -44845,11 +44723,11 @@ Everything below this heading is the cumulative pre-1.0 history.
   `NewUnexplained`/would-be `R2Precision`, when they're actually
   `LegacyIdentityCollapse` (legacy's collapsed (object, name) identity
   credits a genuinely-unused declaration with a COLLIDING sibling
-  declaration's real callers, staying silent) — two confirmed
+  declaration's real callers, staying silent) — confirmed
   sub-shapes: a page and a codeunit
   sharing a display name (only the codeunit's procedures are really
-  called), and two
-  overloads (only one really called). Fix: `classify_diagnostics` now
+  called), and
+  overloads (not all really called). Fix: `classify_diagnostics` now
   consults `Sweep::is_legacy_identity_collision` FIRST, before the
   `[EventSubscriber]`-gated `R2Precision` check, via a new
   `routine_legacy_identity_collision` helper. Two new fixture arms
@@ -44875,8 +44753,7 @@ Everything below this heading is the cumulative pre-1.0 history.
   full-pipeline integration test using the exact same-file-caller-plus-
   cross-file-caller shape the CDO finding needed,
   `case_mismatched_no_op_save_does_not_duplicate_incoming_edges` (which,
-  before the fix, reproduced the CDO report's exact numeric shape:
-  `parsed.len()` 3 vs. 2). Fixed `classify_path` to match
+  before the fix, reproduced the shape of the CDO report). Fixed `classify_path` to match
   `resolve_virtual_path`'s existing case-insensitive-fallback pattern —
   an engine fix (Task 9), not a test change. Both new tests added to
   `src/lsp/updater.rs`'s own test module. CDO pins deliberately left
@@ -44884,8 +44761,7 @@ Everything below this heading is the cumulative pre-1.0 history.
   **CDO re-run: final residual (8/9 green)** — after Findings A/B landed,
   the controller's H-10 test PASSED for real on CDO (confirming the
   `classify_path` engine fix) and the diagnostics-axis collapse closed;
-  ONE residual remained: new-only OUTGOING items at a single site
-  (a call that validates a field with its own value) — the
+  a residual remained: new-only OUTGOING items at a field `Validate` call — the
   engine's implicit-trigger machinery fans a same-field `Validate` call
   out to a MULTICAST candidate set (several field-scoped `OnValidate`
   routines across the base table and its extensions, all legitimately
@@ -44916,32 +44792,26 @@ Everything below this heading is the cumulative pre-1.0 history.
   the controller re-runs CDO and, if green, hands back the FINAL pin
   numbers for every class.
   **CDO GATE HOLDS — FINAL (t3.14 closes)**: the controller's final
-  re-run, at commit `f5e441e`, held `REGRESSION=0`/`NEW_UNEXPLAINED=0`
+  re-run, at commit `f5e441e`, found no `REGRESSION` and no `NEW_UNEXPLAINED`
   under the FULLY HARDENED predicates (positive-evidence gates, not
   blanket fallbacks — the whole point of the Opus adversarial review).
-  **21.7% identical answers; 78.3% mechanically-justified divergences
-  (every one a documented legacy defect); ZERO regressions; ZERO
-  unexplained** — final shares: `Match` 21.7%,
-  `UnqualifiedCallResolved` 65.4%, `VariableReceiverResolved` 4.1%,
-  `ImplicitTriggerEdge` 3.6%, `LegacyIdentityCollapse` 3.0%,
-  `ImplicitRecResolved` 1.5%, `OutgoingCardinality` 0.6%,
-  `EventDirectionMoved` 0.1%, `R2Precision` 0.1%, `R6InterfaceExclusion` <0.1%,
-  `CaseFoldHit`/`CrossAppTarget`/`DepSourceSpan` <0.1% each,
-  `AbiSymbolShape`/`ObjectIdAdditive` both 0. Deltas vs. the
+  **Identical answers or mechanically-justified divergences
+  (every one a documented legacy defect); NO regressions; NOTHING
+  unexplained** — `AbiSymbolShape`/`ObjectIdAdditive` stay empty. Deltas vs. the
   pre-hardening capstone (`ebad1b9`), with cause — this audit trail
   proves the hardening changed REAL classifications, not just prose:
-  `Match` +1.6% (the `classify_path` engine fix restoring
+  `Match` rises (the `classify_path` engine fix restoring
   correctly-attributed edges + the `classify_incoming` multimap fix
   restoring comparisons the old `.insert()` had silently dropped);
-  `R2Precision` −43% (the `[EventSubscriber]`-positive gate plus
+  `R2Precision` falls (the `[EventSubscriber]`-positive gate plus
   the new diagnostics-axis `LegacyIdentityCollapse` check moved these —
   those findings had been LAUNDERED by the blanket fallback the review
-  flagged); `LegacyIdentityCollapse` +4.6% (the diagnostics
-  axis, new); `ImplicitTriggerEdge` x2.06 (the outgoing
-  axis, new); `OutgoingCardinality` −22% (target-SET comparison
-  replaced the raw-count-plus-positional-zip check); `ImplicitRecResolved`
-  +6.0%, `VariableReceiverResolved` +7.2%, `UnqualifiedCallResolved`
-  +0.3% (real workspace re-attribution from the same review
+  flagged); `LegacyIdentityCollapse` rises (the diagnostics
+  axis, new); `ImplicitTriggerEdge` rises (the outgoing
+  axis, new); `OutgoingCardinality` falls (target-SET comparison
+  replaced the raw-count-plus-positional-zip check); `ImplicitRecResolved`,
+  `VariableReceiverResolved` and `UnqualifiedCallResolved`
+  rise (real workspace re-attribution from the same review
   fix-wave's other tightenings, MED-1/MED-2); `EventDirectionMoved`/
   `R6InterfaceExclusion`/`CaseFoldHit`/`CrossAppTarget`/`DepSourceSpan`
   unchanged (untouched by this fix-wave). **Two REAL bugs this harness
@@ -44952,7 +44822,7 @@ Everything below this heading is the cumulative pre-1.0 history.
   genuine hole in THIS harness's own deletion-license evidence, closed
   before it could hide a real divergence. All `CDO_PINS` entries in
   `cdo_workspace_has_zero_regressions_and_zero_unexplained` are exact
-  ratchets at these FINAL values. Task 14 is DONE.
+  ratchets at the FINAL measured values. Task 14 is DONE.
 - **`tests/lsp_incremental_parity.rs`: dep-bearing fixture arm (T3
   LSP-migration arc, Task 14 Step 5, plan-amended)** —
   `tests/fixtures/lsp-diff-deps/` exercises the incremental-vs-batch gate
@@ -45223,7 +45093,7 @@ Everything below this heading is the cumulative pre-1.0 history.
   thread wrapper: 100ms debounce, per-path last-wins coalescing, apply,
   swap, `on_swap` notify hook for a future diagnostics consumer). Implements
   the plan's now-MANDATORY contingency from Task 3's CDO measurement
-  (`ResolveIndex`+`BodyMap` cost 200-350ms — 2-3.5x rung 1's entire 100ms
+  (`ResolveIndex`+`BodyMap` cost more than rung 1's entire 100ms
   budget): `spawn_updater`'s loop builds a `ResolveIndex`/`BodyMap`/
   `obj_node_map` context ONCE right after each swap and REUSES it across
   every consecutive rung-1 batch, rebuilding only when a rung-2/3 event
@@ -45289,9 +45159,9 @@ Everything below this heading is the cumulative pre-1.0 history.
   REAL code path on CDO (`.superpowers/sdd/t3-stage-split.md` addendum,
   `apply_rung1_core`/`Updater::apply_rung2` exercised directly with
   in-memory-only `ParsedFile`s — zero disk mutation to the real workspace):
-  rung 1 measures ~10.5ms (10x under the 100ms budget, holding the
-  cached-context design's whole point) and rung 2 measures ~1.46s — FASTER
-  than Task 3's ~1.9s pre-implementation upper-bound estimate, because the
+  rung 1 measures well under the 100ms budget (holding the
+  cached-context design's whole point) and rung 2 measures FASTER
+  than Task 3's pre-implementation upper-bound estimate, because the
   real rung 2 only re-parses the changed file(s), never the whole workspace.
   Also fixes a Task 8 review carry-over: `build_incoming` could push a
   duplicate `EdgeRef` when one edge's `routes` named the same target more
@@ -45309,7 +45179,7 @@ Everything below this heading is the cumulative pre-1.0 history.
   graph; corrected a narrative overclaim in the Step 3b write-up (`Updater::
   apply_rung2`'s snapshot-copy construction redundantly re-parses every
   workspace file, not just the touched one — included in the measured
-  ~1.46s, flagged as a deferred `Arc<AlFile>`-sharing optimization rather
+  time, flagged as a deferred `Arc<AlFile>`-sharing optimization rather
   than fixed now).
 - **`src/lsp/snapshot.rs`: `LspSnapshot`, the immutable batch-built
   program-engine snapshot the migrated LSP server will serve queries from
@@ -45418,12 +45288,9 @@ Everything below this heading is the cumulative pre-1.0 history.
   --nocapture`), placed as a `#[cfg(test)] mod` inside `full.rs` itself
   (not under `tests/`) specifically so it can see the private inner-loop
   fn with zero visibility widening. On the real CDO workspace (median of 3
-  runs, release binary): snapshot 727ms, parse 1.23s (of which ~1.19s is
-  dependency-app source — only ~44ms is the workspace's own files),
-  `build_program_graph` graph-build-only ~926ms, `ResolveIndex::build`
-  153ms, `BodyMap::build` 185ms, resolve inner loop ~582ms. **`ResolveIndex
-  ::build` + `BodyMap::build` together measure ~240-340ms on CDO scale —
-  an order of magnitude over the ~30ms threshold the T3 plan's Task 9
+  runs, release binary) every stage was timed. **`ResolveIndex
+  ::build` + `BodyMap::build` together measure, on CDO scale,
+  far over the ~30ms threshold the T3 plan's Task 9
   documents a contingency for** (an incremental single-file "rung 1" update
   cannot afford to rebuild both transiently within its 100ms budget; Task 9
   must take the cached/keyed-by-generation branch, not the transient
@@ -45491,8 +45358,7 @@ Everything below this heading is the cumulative pre-1.0 history.
   (`full.rs`) asserting per-file output equals the full run's Phase-1 edges
   filtered to that file, AND that concatenating every file's output in file
   order equals the full run's Phase-1 edge list exactly (order included).
-  CDO SHA gate re-verified byte-identical
-  (`0a3b85bc832ff0a3e77acee118d203edbf62827dc37617c8d9315fe52d5cb7d0`).
+  CDO SHA gate re-verified byte-identical.
 
 ### Removed
 - **The legacy tree-sitter-only LSP pipeline — `src/graph.rs` (2477 lines),
@@ -45512,12 +45378,12 @@ Everything below this heading is the cumulative pre-1.0 history.
   **Deletion license:** `tests/lsp_differential.rs` (the adjudicated
   legacy-vs-new differential parity harness, Task 14 — also deleted here,
   a scaffolding test that structurally cannot compile once one of the two
-  engines it drove is gone) proved, on real CDO source: 21.7% identical
-  answers across `prepare`/`incoming`/`outgoing`/`codeLens`/
-  `unused-procedure` diagnostics, the other divergences every one
+  engines it drove is gone) proved, on real CDO source, for
+  `prepare`/`incoming`/`outgoing`/`codeLens`/
+  `unused-procedure` diagnostics: every answer identical, or a divergence
   mechanically classified into a named, justified `NewBetter` class (never
-  a bare "different, who knows why"), `Regression = 0` and
-  `NewUnexplained = 0` held across five escalating CDO fix-wave layers
+  a bare "different, who knows why"), with no `Regression` and
+  no `NewUnexplained` held across five escalating CDO fix-wave layers
   (`LegacyIdentityCollapse`, `ImplicitTriggerEdge`, `ImplicitRecResolved`,
   `VariableReceiverResolved` generalized off object identity, and a widened
   `DepSourceSpan` predicate), plus a real H-10 edit-scenario regression
@@ -45602,12 +45468,12 @@ Everything below this heading is the cumulative pre-1.0 history.
     candidates ranked below IT are reported as dedup drops.
 - **Embedded/workspace source text is now ONE shared `Arc<str>` allocation per
   file across the whole snapshot/parse/LSP pipeline (perf safe-wins plan,
-  Task 1)** — kills the ~228 MB duplicate-text overhead on the reference
+  Task 1)** — kills the duplicate-text overhead on the reference
   workspace documented in `docs/perf-regression-t3-vs-0.9.3.md` §3.1, where
   `AppSetSnapshot`'s `SourceFile.text`, `ParsedFile.text` (previously cloned
   in `parse_snapshot`), and `LspSnapshot::dep_texts` (previously a fresh copy
   built in `build_dep_indexes`) each held an independent copy of the same
-  embedded dependency source (~114 MB on a real BC workspace, tripled).
+  embedded dependency source (so it was held three times).
   `SourceFile.text`/`ParsedFile.text`/`ParsedFileEntry.text` are now
   `std::sync::Arc<str>`, and `dep_texts` shares that SAME allocation via
   `Arc::clone` instead of copying it; `Arc<str>` derefs to `&str` so almost
@@ -45626,9 +45492,9 @@ Everything below this heading is the cumulative pre-1.0 history.
   <500ms/<2s CLAUDE.md targets as the old `initial_index` rows), and TWO NEW
   incremental-update rows — rung-1 body-edit `apply_batch` (<100ms target, 3x
   CI bound 300ms) and rung-2 signature-edit `apply_batch` (~1.5s target, 3x CI
-  bound 4.5s; both targets are the T3 Task 9 Step-3b RE-MEASUREMENT against the
+  bound 4.5s; both targets follow the T3 Task 9 Step-3b RE-MEASUREMENT against the
   real `Updater` on the real CDO workspace — `.superpowers/sdd/t3-stage-split.md`'s
-  addendum — which REPLACES Task 3's earlier ~1.9s algebraic upper-bound
+  addendum — which REPLACES Task 3's earlier algebraic upper-bound
   estimate for rung 2, since that estimate predated `Updater`/
   `assemble_program_graph` entirely). `incomingCalls` under this corpus's
   deliberate 999-way real fan-in gets its OWN, separately-reasoned CI bound
@@ -45697,8 +45563,8 @@ Everything below this heading is the cumulative pre-1.0 history.
   snapshot's own `ParsedFileEntry` copy; both now `Arc::clone` the already-
   parsed file instead — rung 2 used to re-parse EVERY workspace file on
   every signature-change edit and now re-parses none. Per
-  `docs/perf-regression-t3-vs-0.9.3.md` §2.3/§3.2, this eliminates roughly
-  1s of duplicate cold-start parsing plus one whole extra dependency
+  `docs/perf-regression-t3-vs-0.9.3.md` §2.3/§3.2, this eliminates
+  the duplicate cold-start parsing plus one whole extra dependency
   text+IR-arena set held in memory on the reference workspace. Zero LSP-served
   data changed: `tests/lsp_incremental_parity.rs` (the permanent
   incremental-vs-batch differential gate) passes unmodified plus a new
@@ -45791,7 +45657,7 @@ Everything below this heading is the cumulative pre-1.0 history.
   primitive a future incremental LSP updater's "rung 2" needs: rebuild only
   the workspace layer over an UNCHANGED dep layer, without re-parsing or
   re-extracting a single dependency file. Also kills a real production
-  double-parse T3 Task 3 measured on CDO (~1.19s dependency-parse alone):
+  double-parse T3 Task 3 measured on CDO:
   `resolve::full::build_context` used to call `build_program_graph` (which
   parses the whole snapshot internally) AND separately run its own
   standalone `parse_snapshot` for the resolver's body-walk; it now parses
@@ -45803,8 +45669,7 @@ Everything below this heading is the cumulative pre-1.0 history.
   unaffected — the public signature and output are unchanged; verified via a
   new characterization test (`build.rs`) proving the split composes to the
   identical graph field-by-field, plus the frozen CDO SHA-256 gate
-  (`0a3b85bc832ff0a3e77acee118d203edbf62827dc37617c8d9315fe52d5cb7d0`,
-  byte-identical).
+  (byte-identical).
 - **L5 detectors now return `Result<DetectorOutput, DetectorError>` instead of
   `DetectorOutput` — the abort-safe detector-isolation contract (Task T2.3, Tier-2
   crash/DoS arc).** `[profile.release] panic = "abort"` makes `catch_unwind`
@@ -45894,13 +45759,13 @@ Everything below this heading is the cumulative pre-1.0 history.
     about it). `CapReadError` implements `std::error::Error`, so `?` composes
     into every call site's existing `anyhow::Result` unchanged.
   - **Six sites capped**, each ceiling grounded in a real size measured
-    against the CDO reference workspace (10 real BC apps incl. Microsoft
+    against the CDO reference workspace (real BC apps incl. Microsoft
     BaseApp/System Application) and given generous headroom — see
     `src/capped_io.rs` for the per-cap justification comments:
     `SYMBOL_REFERENCE_JSON_CAP` (512 MB; BaseApp measures ~58.3 MB),
     `NAVX_MANIFEST_XML_CAP` (4 MB; BaseApp measures ~6.3 KB),
-    `EMBEDDED_AL_SOURCE_CAP` (16 MB; the largest real `.al` entry observed is
-    ~789 KB), `SNAPSHOT_GZ_CAP` (1 GB; reasoned, not directly measured — see
+    `EMBEDDED_AL_SOURCE_CAP` (16 MB; far above the largest real `.al` entry
+    observed), `SNAPSHOT_GZ_CAP` (1 GB; reasoned, not directly measured — see
     the module doc). Wired into `app_package::{parse_manifest,parse_symbols}`,
     `program::abi_ingest::read_symbol_reference_from_app`,
     `snapshot::embedded::extract_embedded_source`,
@@ -46038,9 +45903,8 @@ Everything below this heading is the cumulative pre-1.0 history.
     qualify as the wrap/truncate/corrupt shape this sweep targets.
   - `scripts/cdo-gate` PASS (`program_resolve_harness` 187/187,
     `program_graph` + `snapshot_robustness` 2/2, `--release`,
-    `ENFORCE_CDO_WS=1`); CDO's `--program-call-graph-stats` SHA-256
-    re-confirmed BYTE-IDENTICAL to the frozen baseline
-    (`0a3b85bc832ff0a3e77acee118d203edbf62827dc37617c8d9315fe52d5cb7d0`) —
+    `ENFORCE_CDO_WS=1`); CDO's `--program-call-graph-stats` output
+    re-confirmed BYTE-IDENTICAL to the frozen baseline —
     all four fixes are pathological-input paths real CDO source never hits.
     `cargo test --workspace` (160 binaries) and
     `cargo clippy --all-targets --all-features -D warnings` both clean.
@@ -46260,10 +46124,9 @@ Everything below this heading is the cumulative pre-1.0 history.
     task), so this change is purely additive for all existing content.
     `cargo clippy --all-targets --all-features` clean.
   - CDO verification (`aldump --program-call-graph-stats`): `primaryScoped`
-    moved `total` 18108→18113 (+5), all five landing in `resolvedSource`
-    (8279→8284); `wholeProgram` moved `total` 43408→43414 (+6: +5
-    `resolvedSource`, +1 `honestEmpty`). `unknown` held at 0/0 and
-    `ambiguousResolved` held at 0 in both scopes throughout — the move is
+    `total` rises, all of it landing in `resolvedSource`; `wholeProgram`
+    `total` rises too, in `resolvedSource` and `honestEmpty`. `unknown` and
+    `ambiguousResolved` stay empty in both scopes throughout — the move is
     entirely NEW resolved edges, never a regression. Fully attributed: a
     `preproc_split_case_extended` (an `#if` inside a
     `case`) whose extra branch and shared body were
@@ -46346,7 +46209,7 @@ Everything below this heading is the cumulative pre-1.0 history.
   binaries); `REGEN_TEMP_GOLDENS=1` regen touched exactly one Rust-owned
   golden family with a real content diff — see the T1.1 report for the full
   blast-radius table. CDO verification: `aldump --program-call-graph-stats`
-  SHA unchanged (`67910e99...13f4f`, byte-identical — this fix touches L4
+  output byte-identical (this fix touches L4
   dataflow, not call resolution) and `scripts/cdo-gate` green.
 
 ### Added
@@ -46434,7 +46297,7 @@ Everything below this heading is the cumulative pre-1.0 history.
   from data already in scope (the resolved `ReceiverType` + the call's raw
   argument expressions) — no change to `Route`/`Edge`/`CalleeShape`, no change
   to any resolution outcome or histogram (CDO `aldump
-  --program-call-graph-stats` SHA-256 confirmed byte-identical to the frozen
+  --program-call-graph-stats` output confirmed byte-identical to the frozen
   baseline). Fail-closed: a flagged method whose target cannot be PROVEN
   static (e.g. a runtime-variable `RunModal` argument) is reported separately
   as `indeterminate`, never guessed into `flagged`. `extract::classify_call`'s
@@ -46447,7 +46310,7 @@ Everything below this heading is the cumulative pre-1.0 history.
   `cdo_builtin_dispatch_audit_flagged_count_is_pinned` (via the shared
   `cdo::cdo_ws_or_enforce()` helper) pins the measured real population —
   **flagged and indeterminate sites alike** — as a binding, user-decided
-  pinned-baseline ratchet (mirrors the `ambiguousResolved=56` precedent): the
+  pinned-baseline ratchet (mirrors the `ambiguousResolved` precedent): the
   pin holds the gate green until Task T1.3 lands the classifier fix, at which
   point it drops (verified stable across 2 consecutive CDO runs, byte-identical
   flagged-site lists both times).
@@ -46519,7 +46382,7 @@ Everything below this heading is the cumulative pre-1.0 history.
   legitimately carry two tiers at once) picks correctly when both sides are
   complete, and declines on the ABI side alone when it is not (the
   no-filtering rule). Full CDO harness BYTE-IDENTICAL to the frozen
-  `.superpowers/sdd/cdo-baseline-plan13.md` baseline — CDO has ZERO
+  `.superpowers/sdd/cdo-baseline-plan13.md` baseline — CDO has no
   SymbolOnly routines with retained ABI parameters exercised by this path,
   so the lift is fixture-proven but CDO-dormant, exactly as the plan
   predicted.
@@ -46556,10 +46419,8 @@ Everything below this heading is the cumulative pre-1.0 history.
   honest taxonomy (`resolvedSource`/`resolvedCatalog`/`resolvedAbiExternal`/
   `conditionalResolved`/`honestDynamic`/`honestEmpty`/`unknown`/
   `ambiguousResolved`) and the CDO numbers last measured immediately after the
-  Tier-1 merge (commit `f171d0f`; both scopes `unknown`=0, `ambiguousResolved`=0,
-  `realUnknownRate`=0.0000%; JSON SHA-256
-  `0a3b85bc832ff0a3e77acee118d203edbf62827dc37617c8d9315fe52d5cb7d0` — sourced
-  from the coordinating session's own post-merge measurement, not
+  Tier-1 merge (commit `f171d0f`; no `unknown` and no `ambiguousResolved` in either
+  scope — sourced from the coordinating session's own post-merge measurement, not
   independently re-run in this worktree, which lacks `CDO_WS` access); the two
   distinct "legacy" metric axes (engine axis: fresh resolver vs. legacy L3;
   definition axis: `realUnknownRate` vs.
@@ -46603,8 +46464,8 @@ Everything below this heading is the cumulative pre-1.0 history.
   `realUnknownRate` (grepped every file type), so no golden regen was needed.
   Gates: `cargo test` full workspace green (0 failed); `cargo clippy
   --all-targets --all-features -- -D warnings` clean; CDO's
-  `--program-call-graph-stats` SHA-256 confirmed BYTE-IDENTICAL to the frozen
-  baseline (`67910e992777b6bdef07b3b0046d1077c96cc03f581743d6404ee93d49913f4f`);
+  `--program-call-graph-stats` output confirmed BYTE-IDENTICAL to the frozen
+  baseline;
   `rg -n '"realUnknownRate"' src/` afterward shows exactly 2 hits, both inside
   `program_call_graph_stats`'s `wholeProgram`/`primaryScoped` blocks — the only
   emission sites left.
@@ -46673,9 +46534,8 @@ Everything below this heading is the cumulative pre-1.0 history.
   paths are env-gated (inert under a normal `cargo test`) and were each
   verified to reproduce their committed golden byte-for-byte (`git diff`
   empty after a `REGEN_TEMP_GOLDENS=1` run). `cargo test --release
-  --workspace` stays green; CDO's `--program-call-graph-stats` SHA-256 is
-  unchanged
-  (`67910e992777b6bdef07b3b0046d1077c96cc03f581743d6404ee93d49913f4f`).
+  --workspace` stays green; CDO's `--program-call-graph-stats` output is
+  byte-identical.
 - **Vendored the 5 live-al-sem-read test files' inputs in-repo (Task 3.3,
   al-sem parity retirement arc) — tests are now self-contained.**
   `tests/aldump_smoke.rs`, `tests/al2dump_smoke.rs`,
@@ -46711,8 +46571,7 @@ Everything below this heading is the cumulative pre-1.0 history.
   al-sem-shelling `#[ignore]` refresh tests are deleted (dead code once
   `REGEN_TEMP_GOLDENS` is the regen mechanism). Gate: all 5 files pass with
   `AL_SEM_DIR` pointed at a nonexistent path and no al-sem checkout anywhere
-  on disk; CDO's `--program-call-graph-stats` SHA-256 is unchanged
-  (`67910e992777b6bdef07b3b0046d1077c96cc03f581743d6404ee93d49913f4f`).
+  on disk; CDO's `--program-call-graph-stats` output is byte-identical.
 - **Retired the src-side al-sem parity shims (Task 3.2, al-sem parity
   retirement arc).** `alsem_version()` is renamed `driver_version()` and its
   default is now this crate's own `CARGO_PKG_VERSION` instead of the pinned
@@ -46779,8 +46638,7 @@ Everything below this heading is the cumulative pre-1.0 history.
   byte-match, forbidden-field scans, anti-degenerate/coverage matrices, oracle
   cross-checks — is untouched. `cargo test --release --workspace` stays fully
   green (159 test-result blocks, 0 failed); CDO's
-  `--program-call-graph-stats` SHA-256 is unchanged
-  (`67910e992777b6bdef07b3b0046d1077c96cc03f581743d6404ee93d49913f4f`).
+  `--program-call-graph-stats` output is byte-identical.
 - **`analyze --dump-model`.** A hidden flag that only ever rejected itself
   with a CONFIG_ERROR pointing at "the TS CLI" — a tool that no longer
   exists. Removed outright; an invocation now gets clap's own
@@ -46790,19 +46648,18 @@ Everything below this heading is the cumulative pre-1.0 history.
 - **CDO re-measure + harness rebaseline for the H-1/H-2/H-3 dependency-ingest
   trio (Tier-1 remediation Task T1.2).** `aldump --program-call-graph-stats`
   on the frozen CDO workspace: `primaryScoped` (workspace-only edges) is
-  BYTE-IDENTICAL before/after all three fixes (`total` 18108, `unknown` 0,
-  `realUnknownRate` 0.0 — the north-star zero holds exactly). The only
-  `wholeProgram`-scope delta is `total`/`honestEmpty` 43408 → 43369 (-39),
+  BYTE-IDENTICAL before/after all three fixes (still no `unknown` —
+  the north-star zero holds exactly). The only
+  `wholeProgram`-scope delta is that `total`/`honestEmpty` fall,
   attributed ENTIRELY to H-2 by incremental per-commit measurement (H-1 alone:
   byte-identical; H-1+H-2: exactly this delta; H-1+H-2+H-3: no further
-  change). Root cause: CDO's workspace root has its OWN `.alpackages`, and
-  its ANCESTOR folder (`find_all_alpackages_folders` scans both by design)
-  has a SECOND `.alpackages` caching the SAME 12 real dependency apps — 10
-  byte-identical duplicates plus 2 genuinely stale extra copies (`Continia
-  Document Output` 28.0.0.227530, `Continia Connector App` 28.0.0.225760),
+  change). Root cause: a workspace root can have its OWN `.alpackages` while
+  an ANCESTOR folder (`find_all_alpackages_folders` scans both by design)
+  has another `.alpackages` caching the SAME dependency apps, as
+  byte-identical duplicates or as stale extra copies —
   confirmed real-world instances of exactly the scenario H-2 fixes (pinned in
   a new CDO-gated `cdo_dedup_names_the_real_dropped_duplicates` test).
-  Removing the 12 duplicate AppUnits eliminated 39 duplicate call-site
+  Removing the duplicate AppUnits eliminated duplicate call-site
   obligations that were being double-counted in the `wholeProgram` (not
   `primaryScoped`) `honestEmpty` bucket — H-1 (event-subscriber orphan fix)
   and H-3 (NUL-tolerant parse) are CONFIRMED CDO-DORMANT: `abiIntegrity`
@@ -46811,7 +46668,7 @@ Everything below this heading is the cumulative pre-1.0 history.
   dependency file exists in CDO's real `.alpackages`, and no `local`/
   `internal` publisher in CDO's real deps gained a NEW subscriber binding
   (dormancy here is the documented "fine, honest answer," not a fix that
-  didn't work). `genuine_wrong` stayed 0 throughout every measurement.
+  didn't work). `genuine_wrong` stayed empty throughout every measurement.
   One pre-existing test asserted the OLD buggy H-1 behavior as correct:
   `program_resolve_harness.rs`'s `ws_protected_abi_internal_and_local_still_absent`
   expected an `internal`/`local` ABI member to resolve `Unknown(MemberNotFound)`
@@ -46950,7 +46807,7 @@ Everything below this heading is the cumulative pre-1.0 history.
   for generality; the field-vs-singleton precedence case; and the `this`
   shadow case. `cargo test` full suite green (1347+ lib tests, all
   integration suites); CDO impact EXPECTED dormant (real-`unknown` rate
-  0.0000% unchanged) per the brief's prediction — the lane's own CDO gate
+  unchanged) per the brief's prediction — the lane's own CDO gate
   never completed; the merge-time combined re-measure is the binding
   confirmation.
 - **`Page.RunModal(Page::"X")` / `Report.RunModal(...)` and declared
@@ -46973,7 +46830,7 @@ Everything below this heading is the cumulative pre-1.0 history.
   be proven statically (a runtime variable) keeps its pre-existing honest
   `DynamicOpen`/`HonestDynamic` handling — mirrors `Codeunit.Run(SomeVar)`
   exactly, never `Unknown`. The T0.3 `builtin_dispatch_audit`'s CDO
-  regression pin (`CDO_ENTRY_DISPATCH_FLAGGED_PIN`) dropped from 94 to 0 —
+  regression pin (`CDO_ENTRY_DISPATCH_FLAGGED_PIN`) dropped to nothing —
   every previously-flagged site now resolves the fix's Run edge. Two
   pre-existing unit tests that had encoded the bug as expected behavior
   (`resolve_member_page_runmodal_emits_catalog_route`,
@@ -47028,9 +46885,8 @@ Everything below this heading is the cumulative pre-1.0 history.
   headline `pick_candidate_dictionary_generic_spacing_variance_resolves_
   var_overload_never_wrong_pick` (old-wrong-pick reproduced, then fixed) and
   2 rewritten member-field-arg tests; `cargo test`/clippy green throughout.
-  CDO re-measure: SHA byte-identical to the frozen baseline
-  (`67910e992777b6bdef07b3b0046d1077c96cc03f581743d6404ee93d49913f4f`,
-  master `5046266`) — `ambiguousResolved`/`unknown` both stayed `0` in
+  CDO re-measure: byte-identical to the frozen baseline
+  (master `5046266`) — `ambiguousResolved`/`unknown` both stayed empty in
   `primaryScoped` and `wholeProgram`, `genuine_wrong` held throughout; arg
   dispatch fires only on same-object overload sets surviving earlier gates,
   and CDO carries no Dictionary/List-generic-typed overload set for this
@@ -47119,8 +46975,7 @@ Everything below this heading is the cumulative pre-1.0 history.
   newly wired + 4 pre-existing) panic loudly naming themselves; the 3
   `#[ignore]`d dumps panic the same way when run with `--ignored`. Gate 3
   (real `CDO_WS`, `ENFORCE_CDO_WS=1`, via the new `scripts/cdo-gate`): PASS,
-  and CDO's `--program-call-graph-stats` SHA-256 is unchanged
-  (`67910e992777b6bdef07b3b0046d1077c96cc03f581743d6404ee93d49913f4f`),
+  and CDO's `--program-call-graph-stats` output is byte-identical,
   confirming R5 — behavior with a valid `CDO_WS` is byte-identical. A broader
   `rg -n 'var_os("CDO_WS")' tests/ src/` sweep also found 6 more bare gates
   embedded as `#[cfg(test)]` unit tests inside `src/{snapshot/snapshot.rs,
@@ -47228,9 +47083,8 @@ Everything below this heading is the cumulative pre-1.0 history.
   auto-detect candidate is always `workspace.join("al-sem.policy.yaml")`, so
   its relative form is exactly the bare filename); every other byte in both
   goldens is unchanged. Full CDO harness and the aldump `--program-call-graph-
-  stats` JSON SHA-256 stay byte-identical to `.superpowers/sdd/cdo-baseline-
-  plan13.md` (`67910e992777b6bdef07b3b0046d1077c96cc03f581743d6404ee93d49913f4f`)
-  — the policy gate is disjoint from the call-graph harness.
+  stats` JSON stay byte-identical to `.superpowers/sdd/cdo-baseline-
+  plan13.md` — the policy gate is disjoint from the call-graph harness.
 - **`abi_param_canonical` falls back to `type_text` identity — the
   `already_quoted` shape now participates in a pick (Task 2 review fix,
   roadmap-closure plan).** Task 2's ABI-aware canonicalization reached PAST
@@ -47258,7 +47112,7 @@ Everything below this heading is the cumulative pre-1.0 history.
   wiring the SAME invariant into the CDO-gated `route_applicability_zero_
   violations` harness test over the real graph. Full CDO harness
   BYTE-IDENTICAL to `.superpowers/sdd/cdo-baseline-plan13.md` — CDO carries
-  zero `abi_overload_collapsed` routines, so this fix is fixture-proven but
+  no `abi_overload_collapsed` routines, so this fix is fixture-proven but
   CDO-dormant, same as Task 2 itself.
 - **Step 4b (bare enum-type-name receiver) with-scope symmetry (Task 3,
   roadmap-closure plan).** `infer_receiver_type`'s Step 4b
@@ -47336,9 +47190,9 @@ Everything below this heading is the cumulative pre-1.0 history.
     resolution time) can present a real mismatch this engine does not model.
     Wake condition: a real corpus with a stale/version-drifted symbol
     closure demanding drift analysis.
-  - **Protected `Variables[]`: DEFERRED-WITH-DESIGN, not retired.** 3 real
-    CDO declarations exist (dependency page/table variables with an explicit
-    access modifier), zero consuming extension sites currently reference
+  - **Protected `Variables[]`: DEFERRED-WITH-DESIGN, not retired.** Real
+    declarations exist (dependency page/table variables with an explicit
+    access modifier), but no consuming extension sites currently reference
     them — population-less on CDO today, so building the machinery now
     would be unverifiable. The 3-layer lift is documented for whenever a
     real consumer appears: (1) `VarDecl`'s access-modifier field (the
@@ -47389,7 +47243,7 @@ Everything below this heading is the cumulative pre-1.0 history.
   pre-existing, safe `preproc_else` pattern. This also retires a latent bug
   the old `'# endif'` literal fallback carried since its introduction: it
   bypassed the scanner's depth counter entirely (zero corpus hits ever fired
-  it, but the bug was real). Inert on CDO (zero spaced-preproc source; full
+  it, but the bug was real). Inert on CDO (no spaced-preproc source; full
   CDO harness BYTE-IDENTICAL to `.superpowers/sdd/cdo-baseline-plan13.md` on
   every metric, including `aldump --program-call-graph-stats`'s JSON SHA-256).
   `gen-syntax` re-run: zero NAMED-kind vocabulary change (388 named kinds
@@ -47408,11 +47262,11 @@ Everything below this heading is the cumulative pre-1.0 history.
   honest state; every zero-metric held byte-identical through all 4 build tasks (Task 5, FINAL,
   roadmap-closure plan).** Full re-measure at HEAD `e994d7b` against the frozen
   `.superpowers/sdd/cdo-baseline-plan13.md` baseline (engine `858e663` / grammar `307dc39`):
-  BYTE-IDENTICAL on every tracked row — CDO harness 179 passed / 0 failed / 3 ignored; primary
-  `unknown` 0/18108 (0.0000%), whole `unknown` 0/43408; `ambiguousResolved` 0 both scopes;
-  `unknownByReason` `{}` both scopes; `recoveredFiles` 0; `genuine_wrong` 0 (54/54 adjudicated); the
+  BYTE-IDENTICAL on every tracked row — CDO harness 179 passed / 0 failed / 3 ignored; no
+  `unknown` and no `ambiguousResolved` in either scope;
+  `unknownByReason` `{}` both scopes; no `recoveredFiles`; every divergence adjudicated, no `genuine_wrong`; the
   L3 semantic-audit digest and `aldump --program-call-graph-stats` JSON SHA-256 both byte-for-byte
-  identical to the baseline; `route_applicability`/`fan_out_applicability` both 0 violations
+  identical to the baseline; `route_applicability`/`fan_out_applicability` both without a violation
   (non-vacuous `routes_checked`); `cargo test --workspace` 159 blocks ok, 0 failures; clippy/fmt
   clean.
   - **BUILT (4):** the Report/ReportExtension routine merge via `resolve_in_extendable_scope`
@@ -47422,7 +47276,7 @@ Everything below this heading is the cumulative pre-1.0 history.
     `# elif`/`# endif` scanner-EXCLUSIVE route, `tree-sitter-al` v3.1.0 -> v3.2.0 (Task 4), which
     also root-caused and fixed a real latent depth-counter bug in the old `'# endif'` literal
     fallback. All four are fixture-proven and CDO-population-less by grounding (Tasks 1-3 measure
-    zero live CDO population; Task 4 is inert on CDO source) — exactly the outcome the plan
+    no live CDO population; Task 4 is inert on CDO source) — exactly the outcome the plan
     predicted; "byte-identical CDO" was the acceptance bar throughout, never a metric mover.
   - **RETIRED (2):** QueryExtension — NOT an AL object keyword. This plan's own round-2 addendum
     asserted `queryextension` "EXISTS as an AL object type" and narrowed the retirement to "no
@@ -47433,7 +47287,8 @@ Everything below this heading is the cumulative pre-1.0 history.
     positive control. Disposition reverts to the ORIGINAL pre-round-2 wording: RETIRED (nonexistent
     construct). Wake: a future AL compiler version ever adding the keyword (re-probe before
     re-asserting either way — see the plan doc's dated correction, added this task). The
-    `.dependencies`/CDO same-slug "double-include" framing — already retired 2026-07-05 per the
+    same-slug "double-include" framing of a source folder with an old naming convention —
+    already retired 2026-07-05 per the
     permanent law (`.dependencies` folders are ordinary source, confirmed CLEAN by two EARLIER
     plans' Task-0 preflight audits — dataitem-depscope-reason-split and
     sigfp-and-ambiguous-reclassification — before this plan even started); recorded here for the
@@ -47462,7 +47317,7 @@ Everything below this heading is the cumulative pre-1.0 history.
     4's own measurement); the plan doc
     (`docs/superpowers/plans/2026-07-05-roadmap-closure.md`) gets a dated, append-only correction
     note on its own round-2 QueryExtension addendum, pointing at the Task 3 probe finding above.
-  - Product backlog (BC-Brain integration work) stays SEPARATE from this call-graph roadmap, per
+  - Product backlog (work for another program that reads the output) stays SEPARATE from this call-graph roadmap, per
     the plan's own binding rule — never folded into the doctrine-deferred list above.
   - Grammar + engine local-only state at close: `tree-sitter-al` v3.2.0 local commit `14bd55c`
     (submodule pin, not pushed); the engine's `feat/roadmap-closure` HEAD carries the submodule
@@ -47512,13 +47367,13 @@ Everything below this heading is the cumulative pre-1.0 history.
   5 as completeness/non-regression controls mirroring the Page suite's own
   established pattern. Full CDO harness BYTE-IDENTICAL to the frozen
   `.superpowers/sdd/cdo-baseline-plan13.md` baseline (179 passed / 0 failed
-  / 3 ignored; primary/whole `unknown`=0; `ambiguousResolved`=0;
-  `unknownByReason`={} both scopes; `recoveredFiles`=0; `genuine_wrong`=0; L3
+  / 3 ignored; no `unknown` and no `ambiguousResolved` in either scope;
+  `unknownByReason`={} both scopes; no `recoveredFiles`; no `genuine_wrong`; L3
   semantic-audit digest and `aldump --program-call-graph-stats` JSON SHA-256
-  both byte-for-byte identical) — Report cross-extension population is
-  confirmed ZERO on CDO, so this machinery is fixture-proven but currently
+  both byte-for-byte identical) — CDO is confirmed to have no
+  Report cross-extension population, so this machinery is fixture-proven but currently
   dormant there, exactly as the grounding predicted.
-- **Call-result + boolean argument typing — `ambiguousResolved` 7→0, a FULL
+- **Call-result + boolean argument typing — no `ambiguousResolved` left, a FULL
   closure (Task 3, pageext-merge-and-final-residual plan).** Extends
   `arg_dispatch::type_one_arg` with three new arms so an argument that is
   itself a CALL or a comparison/logical expression can now be typed, feeding
@@ -47587,35 +47442,34 @@ Everything below this heading is the cumulative pre-1.0 history.
     `ws-overload-callexpr-discriminator` bank is now WIRED to its positive
     outcome (documented rebaseline, not a regression — "rename, don't just
     flip").
-  - Full CDO harness (single-threaded): `ambiguousResolved` 7→0 — EVERY
-    remaining site flipped, exceeding the plan's own "~4-5" grounding
-    estimate. That estimate's "3 sites are SymbolOnly-receiver-blocked"
-    premise was FALSIFIED by measurement (CDO's dependencies ship embedded/
+  - Full CDO harness (single-threaded): no `ambiguousResolved` left — EVERY
+    remaining site flipped, exceeding the plan's own grounding
+    estimate. That estimate's premise that some sites are SymbolOnly-receiver-blocked
+    was FALSIFIED by measurement (CDO's dependencies ship embedded/
     ShowMyCode source, so their receivers are ordinary `RouteTarget::Routine`
     candidates, never `AbiSymbol`) — all sites individually hand-traced
-    against real embedded/workspace source (among them `AddUserMessage`
-    against Microsoft's real `AOAI Chat Messages` System Application object
-    and `AddAttachment` against Microsoft's real `Email Message` object); see
+    against real embedded/workspace source (among them methods of
+    Microsoft's); see
     `cdo_full_program_coverage_and_self_reported_metric`'s updated ratchet
     comment for the full per-site adjudication. `real_unknown_rate`/`unknown`
-    stay at the floor (0), `genuine_wrong`=0 throughout
+    stay at the floor, no `genuine_wrong` throughout
     (`cdo_genuine_wrong_is_precedence_adjudicated` +
     `cdo_l3_semantic_audit_no_fresh_wrong`, both re-run and green). Coverage
-    (`total`) grows 18104→18108 (primary) / 43404→43408 (whole-program) — an
+    (`total`) grows (primary and whole-program) — an
     honest, additive side effect of the `in_expression` lowerer completeness
     fix surfacing previously-invisible nested call obligations;
     `coverage.holds` stays `true` throughout (no orphaned obligation).
 
 ### Fixed
-- **`tree-sitter-al` repinned to `v3.1.0` (local, pre-publish) — `recoveredFiles` 8→0, zero-metric strictness held
+- **`tree-sitter-al` repinned to `v3.1.0` (local, pre-publish) — no `recoveredFiles` left, zero-metric strictness held
   (grammar-defects-and-repin plan, Task 1).** The `ParseStatus::Recovered` diagnostic (introduced in the preproc
   foundations plan's Task 3) surfaced two genuine `tree-sitter-al` grammar gaps, both confined to dependency
   (embedded ShowMyCode) source — this task fixes them at the grammar source rather than filing them as a caveat:
   - **`OptionMembers = TableData,...` first-position collision** (bare, unquoted, case-insensitive `tabledata` as
     the FIRST option member lexically collided with the `tabledata` keyword — hit MS `System`'s `Object.Table.al`,
     `NAVAppObjectPrerequisites.Table.al`, `DatabaseLocks.Table.al`) and **`# pragma` whitespace intolerance** (a
-    single space between `#` and `pragma` was rejected outright — hit one file
-    of a dependency). Grammar fix: a hidden `_tabledata_keyword` rule aliased to `identifier` in `option_member`
+    single space between `#` and `pragma` was rejected outright — hit
+    a dependency). Grammar fix: a hidden `_tabledata_keyword` rule aliased to `identifier` in `option_member`
     (no new visible node kind); `pragma`/`preproc_region`/`preproc_endregion` tightened to `[ \t]*` (horizontal-only
     — an audit found `preproc_region`/`preproc_endregion` shared the identical `\s*` cross-line hazard, closed in
     the same pass).
@@ -47635,7 +47489,7 @@ Everything below this heading is the cumulative pre-1.0 history.
   - **Validation, LOCAL only (grammar submodule `f150581`→`6d87aee`, not yet pushed):** `tree-sitter test`
     1463/1463 (1448 pre-existing + 15 new, incl. cross-line LF negatives and the `# if`/`# elif`
     documented-non-support fixtures); `tools/tree-harness.sh` byte-identical before/after on CDO source
-    and BC.History (this checkout's corpus, 15,358 files) — zero shape change outside the 4 previously-Recovered
+    and BC.History (this checkout's corpus, 15,358 files) — zero shape change outside the previously-Recovered
     dependency files, and manifest-identical with vs. without the reverted `# if`/`# elif` variants (proving the
     revert changed zero previously-parsed trees); `parse-al-parallel.sh` re-run on the same BC.History corpus:
     15358/15358, 0 errors, 100.0% success; `cargo run -p xtask -- gen-syntax` produced a byte-for-byte identical
@@ -47694,8 +47548,9 @@ Everything below this heading is the cumulative pre-1.0 history.
     retention (SymbolOnly dispatch — now the ONLY remaining `ambiguousResolved` lever, population-less on CDO today);
     Report/ReportExtension routine-merge (mechanically cheap per Task 1's index inspection, zero measured population
     motivating it); the 2 pinned `tree-sitter-al` grammar defects (`OptionMembers=TableData,...` keyword collision,
-    `# pragma` with a stray space); the `.dependencies/CDO` same-slug double-include root cause; implicit-conversion
-    modeling; protected `Variables[]`; `Sender` parameter-TYPE validation; Step-4b `WithState` symmetry (opus A).
+    `# pragma` with a stray space); the same-slug double-include root cause of a source folder with an old
+    naming convention; implicit-conversion modeling; protected `Variables[]`; `Sender` parameter-TYPE validation;
+    Step-4b `WithState` symmetry (opus A).
 - **PageExtension routine merge into base-Page member resolution — real-`unknown`
   falls, `MemberNotFound` is closed (Task 1, pageext-merge-and-final-residual
   plan).** Closes the engine gap the plan's grounding report identified on
@@ -47790,7 +47645,7 @@ Everything below this heading is the cumulative pre-1.0 history.
   fallback — never `resolve_member` (the qualified path is structurally
   untouched: only 2 `global_builtin_id` call sites exist in `resolver.rs`,
   both inside `resolve_bare`). Fixes the real site
-  of a CDO page's bare `Run()` (previously an unproven
+  of a page's bare `Run()` (previously an unproven
   `Unknown(BuiltinPrecedenceCollision)` against its source table's
   `procedure Run()`) to resolve correctly to the table's own procedure; a
   bare call to one of the 19 names with NO source candidate anywhere now
@@ -47818,7 +47673,7 @@ Everything below this heading is the cumulative pre-1.0 history.
   bucket (`ambiguousResolved`, `resolved_catalog`, `resolved_source`)
   byte-identical, no `genuine_wrong` throughout (the one stale entry
   corrected, not newly failing). A dedicated blast-radius sweep of the
-  entire CDO workspace (both `Al/` and `.dependencies/` folders) for every
+  entire CDO workspace for every
   bare occurrence of the 19 suppressed names confirmed these are the only
   real behavior-changing sites in the whole corpus. Both `unknown`
   count-ceiling ratchets and the rate ceiling re-derived and tightened to
@@ -47918,7 +47773,7 @@ Everything below this heading is the cumulative pre-1.0 history.
     field arm (the residual above); builtin/member call-result argument
     typing; ABI parameter retention (SymbolOnly dispatch); the 2 pinned
     tree-sitter-al grammar defects (`OptionMembers=TableData,...` keyword
-    collision, `# pragma` with a stray space); the `.dependencies/CDO`
+    collision, `# pragma` with a stray space); the
     same-slug double-include root cause; implicit-conversion modeling;
     protected `Variables[]`; `Sender` parameter-TYPE validation.
 - **Qualified-value bases are now verified Enum-typed before VALUE-instance
@@ -48002,7 +47857,7 @@ Everything below this heading is the cumulative pre-1.0 history.
     `ambiguousResolved` falls: member-field-arg flips
     (an enum-typed field as the discriminator beside
     fields that don't discriminate) plus the
-    restoration of one call (the with-scan
+    restoration of a call (the with-scan
     comment-blindness fix) — every flip individually adjudicated against
     real field declarations (source-verified, not merely plausible; see
     the harness ratchet comment and `.superpowers/sdd/task-4-report.md`).
@@ -48023,7 +47878,7 @@ Everything below this heading is the cumulative pre-1.0 history.
     variable lookup had no arm at all for an implicit-self TABLE field
     referenced by a BARE UNQUOTED name (`Attachment.CreateInStream(X)`
     inside the table's own procedure, no `Rec.` prefix) — only the QUOTED
-    form (`"File Blob".CreateInStream(...)`) was wired, from an earlier
+    form (`"My Blob".CreateInStream(...)`) was wired, from an earlier
     task.
   - **Lowerer fix (cross-crate, al-syntax):** `RoutineDecl` gains
     `return_name: Option<String>`, captured from the grammar's
@@ -48221,7 +48076,7 @@ Everything below this heading is the cumulative pre-1.0 history.
   - **Measured on a real workspace**: `CompoundReceiver` falls (every
     site individually source-adjudicated: all calls
     on source-declared control add-ins match a real declared procedure at
-    the real declared arity — zero typos, zero arity mismatches, zero events
+    the real declared arity — no typos, no arity mismatches, no events
     called — and all `WebPageViewer` calls hit the open `TruePlatform`
     path), primary `unknown` falls with it — every other bucket
     byte-identical. `ambiguousResolved` is untouched. No `genuine_wrong`
@@ -48276,11 +48131,11 @@ Everything below this heading is the cumulative pre-1.0 history.
     wrong-pick vector (a `with`-scope gate mirroring `resolve_bare`'s
     existing Step 3 guard, since arg typing had no visibility into
     `with`-block identifier rebinding) and, in doing so, honestly reverted
-    ONE pick (in a `WithState::Unknown`
+    a pick (in a `WithState::Unknown`
     routine whose comment-vs-AST with-detection signals disagree) back to
     `AmbiguousResolved`; every remaining pick is fail-closed-
     guarded and individually adjudicated against the real CDO source (see
-    `.superpowers/sdd/task-2-report.md`). `genuine_wrong` stayed 0 throughout.
+    `.superpowers/sdd/task-2-report.md`). `genuine_wrong` stayed empty throughout.
   - **The preprocessor foundations** (Task 3): the `#if` union-read verified
     TRUE for objects/routines/globals and PINNED; two flat-loop gaps found
     and dispositioned (a real, previously-silent property-drop bug fixed via
@@ -48293,9 +48148,9 @@ Everything below this heading is the cumulative pre-1.0 history.
     confined to dependency (embedded) source — an `OptionMembers =
     TableData,...` first-position keyword collision (Microsoft `System`'s
     `Object`/`NAVAppObjectPrerequisites`/`DatabaseLocks` tables) and a
-    `# pragma` (space after `#`) not recognized (one file
-    of a dependency) — both out of this plan's scope, filed
-    for a future dedicated grammar task. All CDO-inert (zero live conditional
+    `# pragma` (space after `#`) not recognized (in
+    a dependency) — both out of this plan's scope, filed
+    for a future dedicated grammar task. All CDO-inert (no live conditional
     `SourceTable`/`TableNo`/`implements` on this corpus) except the new
     diagnostic itself.
   - **This task's own review-nit fixes** (cheap, mechanical, no resolution
@@ -48398,23 +48253,22 @@ Everything below this heading is the cumulative pre-1.0 history.
     Microsoft `System`'s `Object`/`NAVAppObjectPrerequisites`/
     `DatabaseLocks` tables; (2) `# pragma warning disable LC0088` (a space
     between `#` and `pragma`) is not recognized, only `#pragma` (no space)
-    is, in one file of a dependency. Both are
+    is, in a dependency. Both are
     confined to DEPENDENCY (embedded) source, never CDO's own primary
     workspace code, and are filed as a dated note for a future dedicated
     `tree-sitter-al` grammar task — fixing them is out of this plan's scope.
     Pinned exact in `tests/program_resolve_harness.rs`
-    (`cdo_full_program_coverage_and_self_reported_metric`): 8 entries (4
-    distinct files, each doubled by a pre-existing, unrelated
+    (`cdo_full_program_coverage_and_self_reported_metric`), with entries
+    repeated by a pre-existing, unrelated
     app-duplication artifact in `parse_snapshot`'s per-`AppUnit` parsing).
   - **CDO harness** (`CDO_WS`, `ENFORCE_CDO_WS=1`, release,
     `--test-threads=1`, full 174-test suite, twice): BYTE-IDENTICAL
-    resolution — `unknown`=77 (primary/whole), `real_unknown_rate`=0.43%,
-    `unknownByReason`={CompoundReceiver: 51, UntrackedReceiver: 18,
-    BuiltinPrecedenceCollision: 1, MemberNotFound: 7}, `genuine_wrong`=0 —
-    CDO's dependency closure contains zero live `#if`-conditional
+    resolution — `unknown` (primary/whole), `real_unknown_rate`,
+    `unknownByReason`, no `genuine_wrong` —
+    CDO's dependency closure contains no live `#if`-conditional
     `SourceTable`/`TableNo`/`implements` declarations, so the fixes are
     correctness-complete but inert on this corpus; the only CDO-visible
-    change is the new `recoveredFiles` diagnostic itself (0→8, both grammar
+    change is the new `recoveredFiles` diagnostic itself (both grammar
     defects above, confirmed as recorded, not silently masked). Full
     workspace suite (`cargo test --workspace`, no CDO_WS): 159 green
     `test result: ok` blocks, zero failures, zero golden movement anywhere.
@@ -48439,7 +48293,7 @@ Everything below this heading is the cumulative pre-1.0 history.
   fail-closed-PICK the wrong overload (e.g. `with Rec do
   Target.Foo(SomeField)` where a table field's Decimal shadows a same-named
   global Text across a `(Decimal)`/`(Text)` overload pair). Dormant on CDO
-  (zero `with` blocks in the corpus — no flip tainted). Fixed by mirroring
+  (no `with` blocks in the corpus — no flip tainted). Fixed by mirroring
   `resolve_bare`'s existing Step 3 with-guard exactly: a bare-identifier arg
   now yields `ArgDispatchInfo::untyped()` (degrading the whole call — no
   pick, stays `AmbiguousResolved`) unless `with_state ==
@@ -48457,14 +48311,14 @@ Everything below this heading is the cumulative pre-1.0 history.
     tests (`candidate_param_infos_degrades_on_parse_incomplete` +
     parse-complete control).
   - **CDO harness re-run** (`CDO_WS`, `ENFORCE_CDO_WS=1`, release,
-    `--test-threads=1`): `unknown`/`real_unknown_rate` stay byte-identical at
-    77/0.43% (a disjoint histogram bucket) and `genuine_wrong=0` holds, but
-    `ambiguousResolved` moves **12 → 13** — INVESTIGATED (a rise is this
+    `--test-threads=1`): `unknown`/`real_unknown_rate` stay byte-identical
+    (a disjoint histogram bucket) and there is still no `genuine_wrong`, but
+    `ambiguousResolved` rises — INVESTIGATED (a rise is this
     ratchet's own documented "verify before updating" trigger), root-caused
-    to exactly ONE site via a before/after diff of
+    via a before/after diff of
     `task2_dump_argtype_dispatch_flips_on_cdo` (`git stash`-isolated against
-    the identical snapshot): one routine's pick reverts to
-    `AmbiguousResolved`. Its body has no real `with` block (AST
+    the identical snapshot): a routine's pick reverts to
+    `AmbiguousResolved` when its body has no real `with` block (AST
     depth 0), but a LEADING COMMENT contains the standalone word "with" —
     `extract::routine_has_with_token`'s raw-text scan is deliberately
     comment-blind by design, so the two with-detection signals disagree and
@@ -48473,7 +48327,7 @@ Everything below this heading is the cumulative pre-1.0 history.
     `Unknown` signal for this routine; the review fix's with-scope gate
     faithfully mirrors that same established precedent into arg typing, as
     the finding required, rather than adding an inconsistent narrower gate.
-    Ratchet re-pinned 12→13 in `tests/program_resolve_harness.rs` with the
+    Ratchet re-pinned in `tests/program_resolve_harness.rs` with the
     full root-cause writeup inline.
   - See also `.superpowers/sdd/argtype-dispatch-task-2-report.md` §8 and the
     `### Added` section below (Task 2, "Fail-closed argument-type overload
@@ -48499,32 +48353,32 @@ Everything below this heading is the cumulative pre-1.0 history.
   `Framework(PageInstance)` receiver arm (the CurrPage-origin distinction is
   structural — a different `ReceiverType` variant entirely — never inferred
   from a resolved page id/type, per round-2 review). Primary real-`unknown`
-  moves 0.52%→0.43% (`unknown` 95→77, `MemberNotFound` 25→7): 18 CDO sites
-  (10 `Page.SetTableView`, 4 `Report.SetTableView`, 1 `Page.SetRecord`, 3
-  `Page.GetRecord` including the `CurrPage.<part>.Page` subpage-instance
+  falls, all of it in `MemberNotFound`: CDO sites
+  (`Page.SetTableView`, `Report.SetTableView`, `Page.SetRecord` and
+  `Page.GetRecord`, including the `CurrPage.<part>.Page` subpage-instance
   chain) move from `Unknown(MemberNotFound)` to `Resolved`/`Catalog`; the
   remaining `MemberNotFound` sites (calls on a dependency's page)
   stay honest `Unknown` — independently verified ABSENT from the installed
   dependency's page source at any visibility, the future `ProvenAbsent`
   prototype population.
-  - **Adjudication:** all 18 flips' targets were cross-checked against the
-    frozen L3-validated semantic golden. 16/18 land cleanly in `matches`. 2
-    sites (of the shape `LookupPage.SetTableView(Field)`, on different CDO
-    pages) surfaced a PRE-EXISTING L3 golden site-collision defect —
-    both pages declare TWO field controls with their own same-named `trigger
+  - **Adjudication:** all the flips' targets were cross-checked against the
+    frozen L3-validated semantic golden. Most land cleanly in `matches`. The
+    others (of the shape `LookupPage.SetTableView(Field)`)
+    surfaced a PRE-EXISTING L3 golden site-collision defect —
+    a page can declare more than one field control with its own `trigger
     OnAssistEdit()`, and L3's frozen `(unit, line, callee_fp)` golden key
     carries no per-control qualifier, so it mis-pairs the site with the
     OTHER same-named trigger's unrelated call. Fresh's `RoutineNodeId`
     (which carries `enclosing_member_lc`) disambiguates correctly; this is
-    the same `builtin-catalog-fp-collision` class already documented for 43
-    prior sites, now with a duplicate-trigger-name variant. Added 2 entries
-    to `known-genuine-divergences.json`/`adjudicated-overrides.json` (42→54
-    total; a new `receiver_kind: "PageInstanceVar"` shape, extending
+    the same `builtin-catalog-fp-collision` class already documented for
+    prior sites, now with a duplicate-trigger-name variant. Added entries
+    to `known-genuine-divergences.json`/`adjudicated-overrides.json`
+    (a new `receiver_kind: "PageInstanceVar"` shape, extending
     `tests/program_resolve_harness.rs`'s independent source-adjudication
     harness to verify a declared-Page-variable receiver via a `<name>: Page
     ...` source-text scan, as opposed to the fixed `CurrPage`/`Page`
     singleton token the pre-existing `"PageInstance"` shape checks).
-    `genuine_wrong=0` held throughout.
+    No `genuine_wrong` throughout.
 
 ### Added
 - **Fail-closed argument-type overload dispatch (Task 2, argtype-dispatch-
@@ -48593,39 +48447,36 @@ Everything below this heading is the cumulative pre-1.0 history.
     argument) proving the pick does not over-fire when there is genuinely no
     evidence.
   - **CDO measurement** (`CDO_WS`, `ENFORCE_CDO_WS=1`, release,
-    `--test-threads=1`): `ambiguousResolved` 56→**12** (44 sites flip to
-    `Resolved`) — a MAJORITY, not the "minority" the plan anticipated;
-    `unknown`/`real_unknown_rate` byte-identical at 77/0.43% (a DIFFERENT
+    `--test-threads=1`): `ambiguousResolved` falls (sites flip to
+    `Resolved`), by more than the plan anticipated;
+    `unknown`/`real_unknown_rate` byte-identical (a DIFFERENT
     histogram bucket; arg-type dispatch never touches `Unknown`).
     **Adjudication** (`.superpowers/sdd/argtype-dispatch-task-2-report.md`
     has the full table + a review-fix correction section (§8);
     `task2_dump_argtype_dispatch_flips_on_cdo`, a new `#[ignore]`d
-    diagnostic, reproduces the raw dump): reviewer-reproduced breakdown of
-    the 44 (corrects an earlier draft of this entry's "~34 object-record /
-    ~7 cross-family / ~3 unreadable" estimate, which had the unreadable
-    share off by an order of magnitude) — **25/44 (57%) have
+    diagnostic, reproduces the raw dump): reviewer-reproduced breakdown
+    (corrects an earlier draft of this entry's estimate, which had the
+    unreadable share far too low) — **many have
     `picked_decl=[<unreadable>]`** (the diagnostic's naive path-join can't
     resolve dependency/base-app source paths; not independently re-verified
-    this task); of the 19/44 with readable decl text, the majority are
-    Object/Record EXACT-IDENTITY eliminations — real code very
-    commonly overloads a procedure BY RECORD TYPE — the SOUNDEST
+    this task); of those with readable decl text, the majority are
+    Object/Record EXACT-IDENTITY eliminations — the SOUNDEST
     elimination category in the whole design (two different AL record types
     are never assignment-compatible without an explicit `RecordRef`/
-    `Variant` detour); a 3-overload family is the ONLY
-    hand-traced cross-family Base elimination (a `var` Text
+    `Variant` detour); a cross-family Base elimination was hand-traced too (a `var` Text
     argument eliminates both a `Text`-first-param sibling and a `var
     Integer`-typed sibling by two INDEPENDENT discriminating positions) — no
     other cross-family pick was independently traced. The pick
-    PRECONDITIONS held identically for all 44 regardless of decl
+    PRECONDITIONS held identically for all of them regardless of decl
     readability (the ABI/BodyMap carries full candidate parameter
     TYPE+MODE metadata even when the diagnostic can't render the winning
     decl's source text), and the frozen-L3 semantic audit gate
     (`cdo_l3_semantic_audit_no_fresh_wrong`, green throughout) corroborates
-    the WHOLE population, not just the hand-traced subset. NONE of the 44
+    the WHOLE population, not just the hand-traced subset. NONE of them
     touch the "undecided" soft-family gate (no Text-vs-Code or
-    Integer-vs-Decimal pick fired on real CDO code). `genuine_wrong=0` and
+    Integer-vs-Decimal pick fired on real CDO code). No `genuine_wrong` and
     the L3 semantic audit both HARD gates, both re-run green on the
-    identical snapshot. `ambiguous_resolved` ratchet re-pinned 56→12 (both
+    identical snapshot. `ambiguous_resolved` ratchet re-pinned (both
     scopes); `unknown`/`real_unknown_rate` ceilings unchanged.
   - **Out of scope (deferred, documented in the plan's roadmap):**
     Enum::Value / call-result / `Rec.Field` argument typing; ABI-tier
@@ -48634,9 +48485,8 @@ Everything below this heading is the cumulative pre-1.0 history.
 ### Added
 - **Source `sig_fp` identity + `AmbiguousResolved` reclassification — arc
   complete (Task 5 FINAL, sigfp-and-ambiguous-reclassification plan). Primary
-  real-`unknown` moves 0.83%→0.52% (`unknown` 151→95, `realUnknownRate`
-  0.008340698188245692→0.0052474591250552365) by a DOCUMENTED
-  metric-definition change, not a resolution improvement: 56 genuine
+  real-`unknown` falls by a DOCUMENTED
+  metric-definition change, not a resolution improvement: the genuine
   same-object overload-ambiguity call sites, which the engine already proved
   it could enumerate exhaustively and completely (a closed candidate set,
   not an open-world guess), move from `Unknown` to a new
@@ -48646,9 +48496,8 @@ Everything below this heading is the cumulative pre-1.0 history.
   runtime from the tooling's perspective (nothing picks a winner) — the
   both-ways `Histogram::legacy_unknown_rate_including_ambiguous()` /
   `realUnknownRateLegacyIncludingAmbiguous` reads BYTE-IDENTICAL to the
-  pre-change `realUnknownRate` at both scopes (0.008340698188245692 primary
-  / 0.003478942032992351 whole), proving the move is a pure relabeling, not
-  a stat-juke.
+  pre-change `realUnknownRate` at both scopes, proving the move is a pure
+  relabeling, not a stat-juke.
   - **The sequencing (T1→T4) that makes the relabeling honest.** A candidate
     set deduped on an ALIASED id would silently collapse a genuine 2-overload
     ambiguity into a false-appears-resolved single route — the exact footgun
@@ -48658,7 +48507,7 @@ Everything below this heading is the cumulative pre-1.0 history.
     ABI `abi_overload_collapsed` pattern) plus a dual-publisher
     `emit_event_flow_edges` SKIP guard (never a synthetic zero-span) for the
     one case an aliased id's corrupted last-write-wins span could otherwise
-    leak — measured `eventFlowDualPublisherAliasSkips=0` on CDO throughout
+    leak — `eventFlowDualPublisherAliasSkips` stays empty on CDO throughout
     (the guard never had to fire; none of the primary or whole-program
     aliased groups had ≥2 publisher siblings). **Task 2** then gave source
     overloads REAL identity: one shared `source_routine_node_id` constructor
@@ -48672,13 +48521,13 @@ Everything below this heading is the cumulative pre-1.0 history.
     — post-fix, all 5 live sites (one of the original 5 was dead code,
     deleted rather than migrated) are unified on the one constructor, closing
     a real applicability-gate regression the narrower fixture set couldn't
-    catch (measured pre-fix: `interface_applicability_violations=24`,
-    `implicit_trigger_violations=324`, both silently green). The
+    catch (measured pre-fix: `interface_applicability_violations` and
+    `implicit_trigger_violations` both nonzero, both silently green). The
     `source_overload_aliased` marker's role flips post-Task-2 from "fires for
     every genuine overload pair" to a pure **residual-collision guard**:
     `source_overload_alias_collision_guard_group_count_pinned_on_cdo` pins
-    the post-fix marked-GROUP count at **0 primary / 0 whole-program** on CDO
-    (down from a nonzero pre-Task-2 baseline — every real overload now
+    that **no marked GROUP is left, primary or whole-program,** on CDO
+    (there were some before Task 2 — every real overload now
     gets its own distinct id and never reaches the guard at all; a nonzero
     reading in future would mean a genuine `sig_fp` normalization collision,
     a threshold alert to investigate, never to silently mask). **Task 3**
@@ -48701,46 +48550,41 @@ Everything below this heading is the cumulative pre-1.0 history.
     `indexer.rs`, `main.rs`) plus every other `dependencies`-adjacent hit
     (the `app.json` manifest field, the unrelated `.alpackages`
     external-dependency machinery, doc mentions, frozen goldens): **CLEAN —
-    no walker anywhere special-cases a `.dependencies` folder**; it is a
-    normal old CAL→AL decompiled-source naming convention, already parsed,
+    no walker anywhere special-cases a `.dependencies` folder**; a source
+    folder with an old naming convention is already parsed,
     resolved, and represented in the committed goldens (confirmed by real
-    resolved edges under `.dependencies/CDO/**` in
+    resolved edges in
     `tests/goldens/semantic-edges/*.json`). No fix was needed; the CDO
     baselines this whole arc measured against required no re-derivation.
   - **Full re-measurement (Task 5, this entry, `--test-threads=1`, full
     160-test `program_resolve_harness` + the separate CDO-gated
     `source_overload_alias_collision_guard_group_count_pinned_on_cdo` lib
     test): every number reproduced BYTE-IDENTICAL to Task 4's post-change
-    baseline** — `unknown`=95 (primary=whole), `realUnknownRate`=0.5247%
-    primary / 0.2189% whole, `ambiguousResolved`=56 both scopes (ratchet
-    pinned, `assert_eq!`), `unknownByReason`={CompoundReceiver: 51,
-    UntrackedReceiver: 18, BuiltinPrecedenceCollision: 1, MemberNotFound: 25}
-    (sums to 95, both scopes), `genuine_wrong`=0 (HARD GATE), `fresh_missing`=3,
-    `fresh_wrong`=149 (all 149 adjudicated `fresh_ahead_dispatch`, never
-    `genuine_wrong`), `fresh_extra`=5024, `matches`=6201, audit digest
-    `b7b7407c71c19191feed4ca255614615154921427c0291b630cac88e6c6b08ac`; both
+    baseline** — `unknown` and `realUnknownRate` in both scopes,
+    `ambiguousResolved` in both scopes (ratchet
+    pinned, `assert_eq!`), `unknownByReason` (CompoundReceiver,
+    UntrackedReceiver, BuiltinPrecedenceCollision and MemberNotFound
+    sum to `unknown`, both scopes), no `genuine_wrong` (HARD GATE), `fresh_missing`,
+    `fresh_wrong` (every one adjudicated `fresh_ahead_dispatch`, never
+    `genuine_wrong`), `fresh_extra`, `matches`, the audit digest; both
     applicability gates green and NON-VACUOUS
-    (`route_applicability`: `total_routes=18663 violations=0 abi_unmapped=0`;
-    `fan_out_applicability`: all 4 violation kinds 0,
-    `routes_checked[interface=28 instance_builtin=463 implicit_trigger=1183
-    event=3404]`, all > 0); frozen `cdo_event_audit_frozen_load` /
-    `cdo_trigger_audit_frozen_load` digests unmoved
-    (`728d9bb6a5c...8281ac` / `a250f70896...39c28`); the T1 dual-publisher
-    guard fired 0 times (`eventFlowDualPublisherAliasSkips=0`); the T2
-    residual-collision guard pinned 0/0 (primary/whole-program marked
-    groups). All 160/160 harness tests + the collision-guard lib test pass,
+    (`route_applicability`: no violation, no `abi_unmapped`;
+    `fan_out_applicability`: none of the 4 violation kinds,
+    `routes_checked` for interface, instance_builtin, implicit_trigger and
+    event all > 0); frozen `cdo_event_audit_frozen_load` /
+    `cdo_trigger_audit_frozen_load` digests unmoved; the T1 dual-publisher
+    guard never fired (`eventFlowDualPublisherAliasSkips`); the T2
+    residual-collision guard pinned no marked group (primary or
+    whole-program). All 160/160 harness tests + the collision-guard lib test pass,
     single-threaded, foreground, `CDO_WS`+`ENFORCE_CDO_WS=1`.
   - **Candidate-distribution correction (a review-caught undercount in the
     Task 4 entry below, fixed here with the real `--graphify-export`
-    breakdown):** the 56 reclassified sites are **52 unique
-    (caller, target-method) pairs** — 39 with 2 candidate overloads, 12 with
-    3, and exactly 1 with 9 (`Codeunit "Http Content"`, System Application id
-    2354, `.Create` — a genuinely 9-way-overloaded platform method) — summing
-    to **123 unique (caller, candidate-target) routes**; 10 of those 123
+    breakdown):** the reclassified sites have two or more candidate overloads; some
+    (caller, candidate-target)
     pairs have a second call site inside the SAME caller reaching the SAME
     candidate set, contributing a second `GEdge` each, which is where the
-    previously-reported **133 total `GEdge`s** (123 + 10) actually comes
-    from — not a uniform "2-3 candidates each" as originally stated.
+    previously-reported higher `GEdge` total actually comes
+    from — not the uniform candidate count originally stated.
   - **Doc fixes (review nits):** `full.rs`'s `CalleeShape::Commit` arm comment
     corrected from "the vanishingly rare case" to "structurally impossible in
     valid AL" — `Commit` is a reserved statement keyword, so no compiling AL
@@ -48752,13 +48596,13 @@ Everything below this heading is the cumulative pre-1.0 history.
     today's live call-site count is 5, since one of the original 5 was dead
     code deleted rather than migrated — the 6 names the audit's total reach).
   - **DEFERRED** (recorded, not started this arc — the plan's own
-    out-of-scope list plus the roadmap beyond it): the 13 workspace-tier
+    out-of-scope list plus the roadmap beyond it): the workspace-tier
     `MemberNotFound` sites (need genuinely new proven-absent machinery; the
     preprocessor union-read favors absence proofs but needs its own
     confirming fixture first); **arg-type dispatch** — now the natural NEXT
-    lever, since the 56 `AmbiguousResolved` edges already CARRY their full
+    lever, since the `AmbiguousResolved` edges already CARRY their full
     candidate set and only need a picker; the cross-object table-scope +
-    interface per-implementer ambiguity populations (measured 0/56 on CDO
+    interface per-implementer ambiguity populations (none on CDO
     this arc, so out of scope by measurement, not by fiat); unquoted bare
     implicit-`Rec` fields; protected `Variables[]`; `Sender` param-TYPE.
 - **Candidate-carrying `AmbiguousResolved` for same-object overload ambiguity —
@@ -48773,15 +48617,15 @@ Everything below this heading is the cumulative pre-1.0 history.
   Opaque+`AbiSymbol` for SymbolOnly, via the existing `make_routine_route`),
   each tagged `Condition::AmbiguousDispatch` — the taxonomy Task 3 built as
   inert mechanics is now WIRED. Step 0 measurement (CDO, throwaway
-  instrumentation, deleted before commit) partitioned the 56 `OverloadAmbiguous`
-  sites by emission call site: **100% (56/56) emit from `resolve_in_object`'s
+  instrumentation, deleted before commit) partitioned the `OverloadAmbiguous`
+  sites by emission call site: **every one emits from `resolve_in_object`'s
   own arm via 3 non-nested, same-object call sites** (`resolve_member`'s
-  `Object` receiver 41, `resolve_bare`'s Step 1 own-object 13,
-  `resolve_bare`'s Step 3 implicit-Rec single-winning-table-scope-object 2) —
-  ZERO from the cross-object table-scope `Ambiguous` outcome, ZERO from the
-  interface per-implementer `matching!=1` arm, ZERO nested under an
+  `Object` receiver, `resolve_bare`'s Step 1 own-object,
+  `resolve_bare`'s Step 3 implicit-Rec single-winning-table-scope-object) —
+  NONE from the cross-object table-scope `Ambiguous` outcome, NONE from the
+  interface per-implementer `matching!=1` arm, NONE nested under an
   interface's SymbolOnly/source-tier delegate. The reclassification scope is
-  therefore the FULL 56-site population, with no site scoped out.
+  therefore the FULL population, with no site scoped out.
   `resolve_in_object`'s signature is now `Option<(DispatchShape, Vec<Route>)>`
   (the file's own tuple convention) — all 7 call sites updated. `resolve_bare`
   (public API) is now `(DispatchShape, Vec<Route>)` too, so
@@ -48789,7 +48633,7 @@ Everything below this heading is the cumulative pre-1.0 history.
   through instead of hardcoding `Exact` (behavior-preserving for every other
   case: `completeness_for_shape` maps both `Exact` and `AmbiguousOverload` to
   `Complete`). **Interface nesting OUT OF SCOPE (round-1 addendum, honored
-  even though CDO measured zero live nested cases):** a new
+  even though CDO has no live nested case):** a new
   `interface_delegate_route` helper collapses a per-implementer
   `AmbiguousOverload` result back to the single pre-Task-4
   `Unresolved(OverloadAmbiguous)` route rather than extending the
@@ -48824,32 +48668,28 @@ Everything below this heading is the cumulative pre-1.0 history.
   over_real_fixtures_sums_and_spans_reasons` dropped `OverloadAmbiguous` from
   its expected-reasons list (its sole source in that corpus reclassified).
   CDO (measured, `--test-threads=1`, full 160-test harness, ALL GREEN):
-  primary+whole `unknown` 151→95 (the full 56-site same-object population
-  reclassified, `unknownByReason.overloadAmbiguous` 56→0, every other reason
-  byte-identical), `ambiguousResolved` 0→56 in both scopes, `realUnknownRate`
-  0.8341%→0.5247% (primary, 95/18104), 0.3479%→0.2189% (whole, 95/43404);
+  primary+whole `unknown` falls (the full same-object population
+  reclassified, `unknownByReason.overloadAmbiguous` is now empty, every other reason
+  byte-identical), `ambiguousResolved` rises by the same sites in both scopes;
   `realUnknownRateLegacyIncludingAmbiguous` byte-identical to the pre-Task-4
-  `realUnknownRate` at both scopes (0.008340698188245692 primary /
-  0.003478942032992351 whole — the both-ways proof the reclassification is a
-  pure relabeling, never a stat-juke). `--graphify-export` on CDO: 133
+  `realUnknownRate` at both scopes (the both-ways proof the reclassification is a
+  pure relabeling, never a stat-juke). `--graphify-export` on CDO gives
   `GEdge`s with `obligation:"ambiguous_resolved"` + `dispatch_shape:
-  "ambiguous_overload"` + `may_fire:true` — 52 unique caller-target pairs (39
-  with 2 candidates, 12 with 3, and 1 with 9 — `Codeunit "Http Content"
-  .Create`, System Application id 2354) summing to 123 unique
-  (caller, candidate-target) routes, with 10 of those pairs contributing a
-  second `GEdge` for a repeat call site in the same caller (123 + 10 = 133
-  total `GEdge`s) — real end-to-end confirmation of the Task 3 DTO mapping,
-  not just the unit fixture. `genuine_wrong=0` (HARD GATE, unchanged); every
-  one of the 56 reclassified sites landed `fresh_extra` (L3's frozen golden
+  "ambiguous_overload"` + `may_fire:true`, one per
+  (caller, candidate-target) route, with a
+  second `GEdge` for a repeat call site in the same caller
+  — real end-to-end confirmation of the Task 3 DTO mapping,
+  not just the unit fixture. No `genuine_wrong` (HARD GATE, unchanged); every
+  one of the reclassified sites landed `fresh_extra` (L3's frozen golden
   was EMPTY for all of them — acceptance-matrix rule 1, ungated): `fresh_extra`
-  4968→5024 (+56), `matches` 6257→6201 (-56, the mirror movement),
+  rises, `matches` falls (the mirror movement),
   `fresh_wrong`/`fresh_missing`/`fresh_ahead_dispatch` counts BYTE-IDENTICAL
-  (149/3/149) to the pre-Task-4 baseline (`genuine_wrong` stays 0 in that
-  count too) — `FRESH_WRONG_CEILING`/`FRESH_MISSING_CEILING` need no motion;
-  the audit digest moved (expected — fresh's projected targets for these 56
+  to the pre-Task-4 baseline
+  — `FRESH_WRONG_CEILING`/`FRESH_MISSING_CEILING` need no motion;
+  the audit digest moved (expected — fresh's projected targets for these
   sites are new non-empty content). Ratchets re-derived (dated 2026-07-03) to
-  the new floor (`unknown<=95`, `real_unknown_rate<=0.005248`,
-  `ambiguous_resolved==56` new ratchet); `.superpowers/sdd/task-4-report.md`
+  the new floor (`unknown`, `real_unknown_rate` and a new
+  `ambiguous_resolved` ratchet); `.superpowers/sdd/task-4-report.md`
   has the full partition + exhaustive adjudication.
 - **`AmbiguousDispatch`/`AmbiguousOverload`/`AmbiguousResolved` taxonomy trio —
   inert mechanics (Task 3, sigfp-and-ambiguous-reclassification plan).** Lays
@@ -48887,8 +48727,8 @@ Everything below this heading is the cumulative pre-1.0 history.
   `dispatch_shape:"ambiguous_overload"`, `condition:"ambiguous_dispatch"`,
   `confidence:"INFERRED"` — never `"AMBIGUOUS"`, which is reserved for
   `Unknown`'s true failure) plus an ADDITIVE, additive-only `GEdge.may_fire`
-  field: `Some(true)` on every `AmbiguousDispatch` route so BC-Brain can
-  never read the `fires_by_default:false` shape as dead code (exactly one
+  field: `Some(true)` on every `AmbiguousDispatch` route so another program that
+  reads the output can never read the `fires_by_default:false` shape as dead code (exactly one
   candidate IS guaranteed to run) — pinned with an export fixture NOW even
   though no producer constructs these shapes yet (Task 4). `aldump`'s
   hand-built `--program-call-graph-stats` JSON (the one NON-compiler-forced
@@ -48899,10 +48739,10 @@ Everything below this heading is the cumulative pre-1.0 history.
   assumed — an `AmbiguousOverload` `Call` edge matches neither the
   `Polymorphic` nor `Multicast` fan-out arms). **Inert by construction**:
   nothing in the resolver constructs `AmbiguousOverload`/`AmbiguousDispatch`
-  yet, so this is mechanics only — CDO-confirmed byte-identical (primary
-  `unknown=151`, `realUnknownRate=0.83%`, `genuine_wrong=0`,
-  `ambiguousResolved=0` in both scopes, the `--graphify-export` output
-  contains zero occurrences of `may_fire`/`ambiguous_overload`/
+  yet, so this is mechanics only — CDO-confirmed byte-identical (no
+  `genuine_wrong`, no
+  `ambiguousResolved` in either scope, the `--graphify-export` output
+  contains no `may_fire`/`ambiguous_overload`/
   `ambiguous_dispatch`/`ambiguous_resolved`) and the full 160-test CDO-gated
   harness green.
 - **Real source `sig_fp` via ONE shared `RoutineNodeId` constructor — distinct
@@ -48950,18 +48790,18 @@ Everything below this heading is the cumulative pre-1.0 history.
   `distinct_sig_fp_publishers_both_emit_correct_spans` — each publisher
   overload now emits its OWN EventFlow edge with its OWN `name_origin` span,
   the exact fidelity fix this plan targeted; the Task 1 skip guard no longer
-  fires for them). **Pinned:** the post-Task-2 collision-guard-marked group
-  count on CDO is asserted at 0/0 (primary/whole-program) by the new
+  fires for them). **Pinned:** that no collision-guard-marked group is left
+  after that (primary or whole-program) is asserted by the new
   CDO-gated `source_overload_alias_collision_guard_group_count_pinned_on_cdo`
   — any future nonzero = a normalization collision to investigate, never
   mask. CDO re-measure (CDO_WS, single-threaded): dispatch outcomes
-  UNCHANGED — primary `unknown`=151, `real_unknown_rate`=0.8341%,
-  `unknownByReason` byte-identical, `coverage.holds`=true, `genuine_wrong`=0;
+  UNCHANGED — primary `unknown`, `real_unknown_rate` and
+  `unknownByReason` byte-identical, `coverage.holds`=true, no `genuine_wrong`;
   semantic goldens unmoved (site keys never encode `sig_fp`); frozen
-  event/trigger digests byte-identical (CDO's aliased pairs carry zero
+  event/trigger digests byte-identical (CDO's aliased pairs carry no
   dual-publishers, so no publisher span actually corrected on CDO — the
   span fix is proven by the in-repo fixture instead);
-  `eventFlowDualPublisherAliasSkips`=0. `cargo test --workspace` green.
+  `eventFlowDualPublisherAliasSkips` stays empty. `cargo test --workspace` green.
 - **`.dependencies` folder special-casing preflight audit — CLEAN (Task 0,
   sigfp-and-ambiguous-reclassification plan).** Read-only sweep of every
   source walker for `.dependencies` folder-name special-casing, requested by
@@ -48977,8 +48817,8 @@ Everything below this heading is the cumulative pre-1.0 history.
   `.alpackages` external-dependency-resolution machinery (`src/
   dependencies.rs`, `indexer.rs::index_dependencies`). Confirmed positively:
   the frozen semantic goldens (`tests/goldens/semantic-edges/*.json`) already
-  carry real resolved call-graph edges for CDO's own `.dependencies/CDO/**`
-  source files, proving they are ingested and resolved as normal AL source,
+  carry real resolved call-graph edges for source files in a source folder
+  with an old naming convention, proving they are ingested and resolved as normal AL source,
   not excluded. No script/doc claims otherwise (a sibling plan's now-VOID T1
   proposal to skip `.dependencies` was deleted before implementation — see
   `docs/superpowers/plans/2026-07-03-dataitem-depscope-reason-split.md`'s
@@ -49024,24 +48864,23 @@ Everything below this heading is the cumulative pre-1.0 history.
   full workspace suite green; `cargo fmt --check` and `cargo clippy --release
   --all-features -- -D warnings` both clean.
 - **Report-dataitem receivers + Unknown reason-split complete — real-`unknown`
-  0.99%→0.83% (dataitem-depscope-reason-split plan, Task 3, FINAL — arc capstone).**
+  falls (dataitem-depscope-reason-split plan, Task 3, FINAL — arc capstone).**
   Full re-measure on CDO (`CDO_WS`, `ENFORCE_CDO_WS=1`, single-threaded, `--release`,
-  combined 156/156-test `program_resolve_harness` run): primary `real_unknown_rate`
-  **0.83%** (raw 151/18104=0.008341), whole-program rate 0.35% (151/43404),
-  primary/whole `unknown`=151/151, `unknownByReason`={`compoundReceiver`: 51,
-  `untrackedReceiver`: 18, `overloadAmbiguous`: 56, `builtinPrecedenceCollision`: 1,
-  `memberNotFound`: 25} (sum=151, verified both scopes via `aldump
+  combined 156/156-test `program_resolve_harness` run): the `unknownByReason` buckets
+  (`compoundReceiver`, `untrackedReceiver`, `overloadAmbiguous`,
+  `builtinPrecedenceCollision`, `memberNotFound`)
+  sum to `unknown` (verified both scopes via `aldump
   --program-call-graph-stats` directly against `CDO_WS`), `unknownReceiverTier`
-  splits the 25 `memberNotFound` sites `embedded_source: 12` / `workspace: 13`.
-  `genuine_wrong`=0, `fresh_missing`=3, `fresh_wrong`=149 (all `fresh_ahead_dispatch`).
+  splits the `memberNotFound` sites into `embedded_source` and `workspace`.
+  No `genuine_wrong`, every `fresh_wrong` is `fresh_ahead_dispatch`.
   All 9 CDO gates green (metric, audit, ABI integrity, both applicability teeth
-  non-vacuous — interface=28/instance_builtin=463/implicit_trigger=1183/event=3404 —
+  non-vacuous for interface, instance_builtin, implicit_trigger and event,
   the Sender+1 preflight, both frozen trigger/event audits byte-identical digests, the
-  precedence-adjudicated `genuine_wrong` breakdown `l3_error_intrinsic`=52/
-  `fresh_false_builtin`=0/`needs_manual_review`=0). `cargo test --workspace`: 2031
+  precedence-adjudicated `genuine_wrong` breakdown: every one `l3_error_intrinsic`, no
+  `fresh_false_builtin`, no `needs_manual_review`). `cargo test --workspace`: 2031
   passed, 0 failed; `cargo fmt --check` and `cargo clippy --release --all-features -- -D
-  warnings` both clean. **Net across the T1-T2 arc (this plan): 0.99% (180) → 0.83%
-  (151), −29 count / −0.16pp, `genuine_wrong` stays 0 through both tasks.** Trajectory:
+  warnings` both clean. **Net across the T1-T2 arc (this plan): `unknown` falls,
+  no `genuine_wrong` through both tasks.** Trajectory:
   **T1** (report-dataitem receivers) modeled `ObjectDecl.report_dataitems`/
   `RoutineDecl.dataitem_source_table` as first-class receiver-typing inputs — a new
   Step 2b dataitem-name lookup in `infer_receiver_type`, a routine-contextual
@@ -49050,53 +48889,53 @@ Everything below this heading is the cumulative pre-1.0 history.
   mislabeled quoted dataitem names with embedded periods `CompoundReceiver`), and an
   additive `modify()` lowerer fix (`RawKind::ModifyModification` carries `Target`, not
   `Name` — `collect_routines`'s Name-based gate never saw it). Landed in TWO commits:
-  the initial implementation (`78ff3e4`, 180→159) then a review-fix (`5b1bb94`,
-  159→151) that caught and corrected its OWN regression — the centralized guard's
+  the initial implementation (`78ff3e4`) then a review-fix (`5b1bb94`)
+  that caught and corrected its OWN regression — the centralized guard's
   unquoted-branch `(`-exclusion ran before its quote-parity check, so a QUOTED field
   name containing an interior paren (`"Filter (Blob)"`, `"Settings (XML)"`, common BC
   shapes) wrongly fell to `Unknown(CompoundReceiver)`. The corrected accounting: the
   dataitem mechanism's real, unmasked yield is distinct dataitem-name receivers
-  resolving across 29 total call-site edges (spanning both the `UntrackedReceiver` and
+  resolving (spanning both the `UntrackedReceiver` and
   the quote-fix-enabled `CompoundReceiver` paths), netted against the review-fix's own
-  8 site restorations (`Unknown(CompoundReceiver)`→`Catalog`, `Blob::createinstream`/
-  `createoutstream`) + 1 relabel (`CompoundReceiver`→`UntrackedReceiver`, genuinely
+  site restorations (`Unknown(CompoundReceiver)`→`Catalog`, `Blob::createinstream`/
+  `createoutstream`) and a relabel (`CompoundReceiver`→`UntrackedReceiver`, genuinely
   `Unknown` before and after) — reconciling exactly to the measured bucket movement
-  `CompoundReceiver` 61→51 (−10) / `UntrackedReceiver` 37→18 (−19) = −29 = 180−151.
-  Exhaustive pre/post edge-dump diffs (all 18,586 CDO routes, not a sample) back both
-  the initial implementation and the review-fix; `genuine_wrong`=0 held throughout.
+  in `CompoundReceiver` and `UntrackedReceiver`.
+  Exhaustive pre/post edge-dump diffs (all CDO routes, not a sample) back both
+  the initial implementation and the review-fix; no `genuine_wrong` throughout.
   **T2** (Unknown reason-split, diagnostic-only) split `OverloadAmbiguous` into its 4
   conflated emission shapes (`ArityMismatch`, `AbiCollapsedOverload`,
   `AccessFilteredOverload`, and the residual genuine `>1`-visible-candidate case) and
   `MemberNotFound` into `ObjectNotInGraph` (receiver object itself absent) vs.
   `MemberNotFound` (member absent on a resolved surface, now tagged with an additive
   `Route::receiver_tier`) — count-preserving by construction, verified
-  **zero-movement**: every one of CDO's 151 residual sites landed in the SAME reason
-  bucket before and after (0 `ArityMismatch`, 0 `AbiCollapsedOverload`, 0
-  `AccessFilteredOverload`, 0 `ObjectNotInGraph`). **What the zero-movement result
+  **zero-movement**: every one of CDO's residual sites landed in the SAME reason
+  bucket before and after (no `ArityMismatch`, `AbiCollapsedOverload`,
+  `AccessFilteredOverload` or `ObjectNotInGraph`). **What the zero-movement result
   MEANS** (the actual deliverable, not a null result): CDO's residual `OverloadAmbiguous`
-  population (56 sites) is uniformly the textbook case — genuine multi-candidate,
+  population is uniformly the textbook case — genuine multi-candidate,
   same-arity, visible-to-the-caller ambiguity (e.g. `Helper.Fetch(Target,
-  Address)` vs. two real 2-arg source overloads) — which VALIDATES the deferred
+  Address)` vs. several same-arity source overloads) — which VALIDATES the deferred
   outcome-reclassification plan's `OverloadAmbiguous`-targeting design (a
   candidate-carrying, non-default-reachable `ObligationOutcome`, the
   `ConditionalResolved`/`fires_by_default` precedent) as aimed at the right population;
   it is not chasing a phantom. And the new `receiver_tier` diagnostic's `memberNotFound`
-  split (`embedded_source: 12` / `workspace: 13`) tier-PROVES the 13 `workspace`-tier
+  split (`embedded_source` / `workspace`) tier-PROVES the `workspace`-tier
   sites are honest-empty candidates (only a source-complete tier can ever prove member
   absence — `SymbolOnly` never can), a data-backed target for that same future plan.
-  **The plan's original `.dependencies/` ingestion-scope task was DELETED before this
+  **The plan's original ingestion-scope task was DELETED before this
   arc started** (binding user correction, recorded in the plan header 2026-07-03):
-  `.dependencies/` folders in the CDO workspace are normal AL source (an old CAL→AL
-  conversion naming convention), not a stray decompiled cache — excluding them would
+  a source folder with an old naming convention is normal AL source,
+  not a stray decompiled cache — excluding it would
   have dropped real source from the graph. No code in this arc touches the ingestion
-  walker; the 9/25 `.dependencies/`-resident `MemberNotFound` sites documented in the
+  walker; the `MemberNotFound` sites in such a folder documented in the
   plan's grounding report are honest workspace reality, not a bug. Ratchets confirmed
-  AT the measured floor (rate ceiling `0.008341`, primary/whole `unknown` ceiling `151`
+  AT the measured floor (rate ceiling, primary/whole `unknown` ceiling
   — tightened in `bd5d900`, re-confirmed byte-identical this task, no further
-  tightening needed); `fresh_missing`/`fresh_wrong` ceilings (3/149) unchanged.
+  tightening needed); `fresh_missing`/`fresh_wrong` ceilings unchanged.
   **DEFERRED (next plan, now data-backed):** the outcome-reclassification proper (a new
   `ObligationOutcome` for genuine `OverloadAmbiguous`, candidate-carrying;
-  tier-proven-empty treatment for the 13 `workspace`-tier `MemberNotFound` sites) — its
+  tier-proven-empty treatment for the `workspace`-tier `MemberNotFound` sites) — its
   own plan + review; report-dataitem leftovers (none — all real CDO dataitem uses
   now resolve); unquoted bare implicit-Rec fields (still deferred, unrelated to
   dataitems); the source-tier `sig_fp=0` overload-identity degeneracy (two
@@ -49142,7 +48981,7 @@ Everything below this heading is the cumulative pre-1.0 history.
   wired additively into `aldump --program-call-graph-stats`'s new `unknownReceiverTier`
   JSON key (sibling of `unknownByReason`, both `wholeProgram`/`primaryScoped` scopes) and
   `graphify_export`'s `GEdge.unknown_receiver_tier` field (appended last, never reorders
-  existing keys — BC-Brain consumes this export). Diagnostic-only by construction: no
+  existing keys — another program that reads the output consumes this export). Diagnostic-only by construction: no
   `ObligationOutcome`/`classify_obligation` change, `Evidence::kind()`'s projection
   untouched, committed semantic goldens byte-identical (no regen needed), per-site
   bijection holds (every pre-Task-2 `Unknown` site maps 1:1 to a post-Task-2 `Unknown`
@@ -49158,17 +48997,17 @@ Everything below this heading is the cumulative pre-1.0 history.
   pre-existing tests instead of adding new ones) plus 2 new `edge.rs` unit tests (`as_str()` key uniqueness,
   `unknown_receiver_tier_breakdown`'s sum/stratification invariants). Measured on CDO
   (`CDO_WS`, single-threaded, `--release`): `real_unknown_rate`/`unknown` count BYTE-
-  IDENTICAL at 0.83% / 151 (both primary and whole-program) — a genuine, measured
-  zero-movement result: CDO's current 151-site residual happens to be homogeneous per
+  IDENTICAL (both primary and whole-program) — a genuine, measured
+  zero-movement result: CDO's current residual happens to be homogeneous per
   shape family (every `OverloadAmbiguous` site is a genuine >1-visible ambiguity, every
   `MemberNotFound` site is a resolved-surface member-miss; the collapse-marker guard is
-  dormant on CDO by construction — 0 `abi_overload_collapsed` routines). The NEW
-  `unknownReceiverTier` diagnostic DOES surface new information: the 25
-  `memberNotFound` sites split `embedded_source: 12` / `workspace: 13` (verified via
-  `aldump --program-call-graph-stats` directly against `CDO_WS`). `genuine_wrong`=0 and
+  dormant on CDO by construction — no `abi_overload_collapsed` routine). The NEW
+  `unknownReceiverTier` diagnostic DOES surface new information: the
+  `memberNotFound` sites split into `embedded_source` and `workspace` (verified via
+  `aldump --program-call-graph-stats` directly against `CDO_WS`). No `genuine_wrong` and
   every applicability/preflight/audit gate green (156/156 harness tests, full CDO run).
 - **Report-dataitem receivers + trigger implicit-Rec + quote-aware token guard + additive
-  `modify()` lowering — real-`unknown` 0.99%→0.88% (dataitem-receivers plan, Task 1).**
+  `modify()` lowering — real-`unknown` falls (dataitem-receivers plan, Task 1).**
   Models `al_syntax::ir::ObjectDecl.report_dataitems`/`RoutineDecl.dataitem_source_table`
   as first-class receiver-typing inputs in the fresh engine (previously consumed only by
   the legacy L2 engine): `node_extract::DataitemNode` on `ObjectNode` (Report/
@@ -49203,27 +49042,26 @@ Everything below this heading is the cumulative pre-1.0 history.
   fixture's `Rec.GetDisplayName()` (previously an intentional NEGATIVE, per the old
   per-dataitem-scoping gap) now correctly resolves `Evidence::Source` — updated, not a
   regression. CDO (`CDO_WS`, single-threaded, `--release`): primary `real_unknown_rate`
-  0.99%→0.88% (raw 159/18104=0.008782), primary/whole `unknown` 180→159,
-  `unknownByReason` delta `UntrackedReceiver` 37→17 (−20) + `CompoundReceiver` 61→60
-  (−1), every other bucket byte-identical (`OverloadAmbiguous`=56,
-  `BuiltinPrecedenceCollision`=1, `MemberNotFound`=25); `genuine_wrong`=0 and
-  `fresh_wrong`=149 both UNCHANGED (companion audit gates); `fresh_missing`=3 unchanged.
+  and primary/whole `unknown` fall,
+  in `unknownByReason` through `UntrackedReceiver` and `CompoundReceiver`,
+  every other bucket byte-identical; no `genuine_wrong`,
+  `fresh_wrong` UNCHANGED (companion audit gates); `fresh_missing` unchanged.
   All 9 CDO gates green: metric, audit, ABI integrity, both applicability teeth
-  (interface/instance_builtin/implicit_trigger/event all 0 violations, non-vacuous route
+  (interface/instance_builtin/implicit_trigger/event all without a violation, non-vacuous route
   counts), the include-Sender preflight, the trigger/event frozen audits, and the
-  genuine-wrong precedence adjudication. Grounded in real source: the dot-bearing
-  `"My Doc. Filter".GetView()`/`.GetFilters()` pattern in a
-  report spot-verified — both are platform `Record`
+  genuine-wrong precedence adjudication. The dot-bearing
+  `"My Doc. Filter".GetView()`/`.GetFilters()` pattern was
+  spot-verified — both are platform `Record`
   catalog methods, so once Step 2b types the receiver, the pre-existing builtin-catalog
   dispatch (untouched by this task) resolves them safely regardless of table identity.
-  Metric/count ratchets tightened (0.00995→0.00879 / 180→159, dated 2026-07-03); the
+  Metric/count ratchets tightened (dated 2026-07-03); the
   `FRESH_MISSING_CEILING`/`FRESH_WRONG_CEILING` audit ratchets are unchanged (measured
   values didn't move). Out of scope (deferred, per the plan): unquoted bare
-  implicit-Rec dataitem-name fields; XmlPort/Query dataitem modeling (zero on CDO).
-  **Correction (Task 1 review fix, below):** the `CompoundReceiver` 61→60 (−1) delta
+  implicit-Rec dataitem-name fields; XmlPort/Query dataitem modeling (none on CDO).
+  **Correction (Task 1 review fix, below):** the `CompoundReceiver` delta
   reported above was NOT a clean, isolated movement — it silently netted a genuine
-  −10 dataitem win against a +9 regression this same task introduced in
-  `is_atomic_receiver_token` (8 sites false-demoted to `Unknown`, +1 relabel). See the
+  dataitem win against a regression this same task introduced in
+  `is_atomic_receiver_token` (sites false-demoted to `Unknown`, and a relabel). See the
   Fixed entry for the corrected accounting and final post-fix numbers.
 
 ### Fixed
@@ -49255,11 +49093,11 @@ Everything below this heading is the cumulative pre-1.0 history.
   resolve non-`Unknown` — proven failing before the fix (constructed
   `AmbiguousOverload` with two identical `Routine(...)` routes) and passing
   after. **Inert on CDO**: `source_overload_alias_collision_guard_group_count_
-  pinned_on_cdo` measures 0/0 marked groups on the real workspace, so this
+  pinned_on_cdo` finds no marked group on the real workspace, so this
   fix cannot move any CDO number — independently re-confirmed: full 160-test
-  `program_resolve_harness` byte-identical (`unknown` 95/95,
-  `realUnknownRate` 0.52%, `ambiguousResolved` 56/56 exact-pinned,
-  `genuine_wrong=0`). Also rewrote the now-stale "source `sig_fp` is always
+  `program_resolve_harness` byte-identical (`unknown`,
+  `realUnknownRate`, `ambiguousResolved` exact-pinned,
+  no `genuine_wrong`). Also rewrote the now-stale "source `sig_fp` is always
   `0`, so two distinct SOURCE declarations never collide" doc comments (both
   the module-level doc and `resolve_in_object`'s own arity-match comment,
   F2, MEDIUM) — the exact false reasoning that masked F1 — to describe the
@@ -49282,8 +49120,8 @@ Everything below this heading is the cumulative pre-1.0 history.
   `route_applicability` for any caller with ≥1 parameter (real `sig_fp` on
   one side, hardcoded `0` on the other), silently falling into the
   fail-closed `None` branch and flagging every such route a VIOLATION on
-  CDO: `interface_applicability_violations=24`,
-  `implicit_trigger_violations=324` — both gates (`route_applicability_
+  CDO (in `interface_applicability_violations` and
+  `implicit_trigger_violations`) — both gates (`route_applicability_
   zero_violations`, `fan_out_applicability_zero_violations`) were broken
   while still reporting green, because the in-repo `fanout-applicability`
   fixture's only caller (`Go()`) happened to be zero-param, where a
@@ -49295,14 +49133,14 @@ Everything below this heading is the cumulative pre-1.0 history.
   callers are now PARAMETERIZED (`Go(Dummy: Integer)`), forcing the map
   lookup to depend on a genuinely non-zero, correctly-agreeing `sig_fp` —
   this fixture change reproduces the bug (proven failing before the fix,
-  passing after). CDO re-verified post-fix: both applicability gates at 0
-  violations with NON-VACUOUS route counts
-  (`interface_routes_checked=28`, `implicit_trigger_routes_checked=1183`,
-  `instance_builtin_routes_checked=463`, `event_routes_checked=3404`);
-  `cdo_full_program_coverage_and_self_reported_metric` unchanged
-  (`unknown=151` / `real_unknown_rate=0.0083`); `genuine_wrong=0`; frozen
-  event/trigger digests byte-identical; the pinned source-overload
-  collision-guard group count unchanged at 0/0. Also updated `build.rs`'s
+  passing after). CDO re-verified post-fix: both applicability gates without
+  a violation, with NON-VACUOUS route counts
+  (`interface_routes_checked`, `implicit_trigger_routes_checked`,
+  `instance_builtin_routes_checked`, `event_routes_checked`);
+  `cdo_full_program_coverage_and_self_reported_metric` unchanged;
+  no `genuine_wrong`; frozen
+  event/trigger digests byte-identical; still no source-overload
+  collision-guard group. Also updated `build.rs`'s
   now-stale "source `sig_fp` is always `0`" doc comments (present-tense,
   written before Task 2 landed) to describe the post-Task-2 reality: `sig_fp`
   is now a real parameter-type fingerprint, and a same-id survivor run means
@@ -49312,7 +49150,7 @@ Everything below this heading is the cumulative pre-1.0 history.
   open question whether AL itself treats a var-only-differing parameter list
   as a legal distinct overload.
 - **`is_atomic_receiver_token` judged a well-formed QUOTED receiver token on its
-  UNQUOTED-branch `(` call-shape exclusion before its own quote-parity check — 8
+  UNQUOTED-branch `(` call-shape exclusion before its own quote-parity check —
   real-field CDO sites false-demoted to `Unknown` (dataitem-receivers plan, Task 1
   review fix).** Task 1's centralization of the atomic-receiver-token guard (above)
   applied the unquoted branch's `if s.contains('(') { return false; }` BEFORE checking
@@ -49321,12 +49159,12 @@ Everything below this heading is the cumulative pre-1.0 history.
   wrongly classified COMPOUND instead of ATOMIC, and Step 3a's bare implicit-Rec
   quoted-field lookup never engaged for it. Confirmed by exhaustive pre/post edge-dump
   diff over all routes (zero collateral elsewhere): **the
-  regressed sites**, Blob fields of several tables,
+  regressed sites**, on Blob fields,
   restored from `Unknown(CompoundReceiver)` back to `Catalog`
   (`Blob::createoutstream`/`Blob::createinstream`, matching the SAME field shapes Task
   4 (applicability-param-subtype-recfield plan v2.1) had already independently
-  confirmed resolved via this exact Blob-catalog path before Task 1 ever ran); **one
-  site relabeled** (a `CalcFields` on a Blob field) from `Unknown(CompoundReceiver)` to
+  confirmed resolved via this exact Blob-catalog path before Task 1 ever ran); **a
+  relabel** (a `CalcFields` on a Blob field) from `Unknown(CompoundReceiver)` to
   `Unknown(UntrackedReceiver)` — genuinely `Unknown` before AND after, a diagnostic
   reason-bucket correction only, not a resolution change. Fixed: the quoted branch of
   `is_atomic_receiver_token` is now judged PURELY on quote-parity (`len() > 2`, starts
@@ -49347,51 +49185,49 @@ Everything below this heading is the cumulative pre-1.0 history.
   lowerer test (confirms `enclosing_member` populates for a TableExtension field
   `modify()` trigger while `in_dataset_modify_context` correctly stays `false`, since
   `dataset_ctx` is only ever forced `true` descending into a report `DatasetSection`/
-  `ReportDataitem`) — inert on CDO (verified: zero TableExtension `modify()` sites
-  exercise the resolver's dataset fallback). CDO re-measure (`CDO_WS`,
-  single-threaded, `--release`): primary/whole `unknown` **159→151**, primary
-  `real_unknown_rate` **0.88%→0.83%** (raw 151/18104=0.008340); `unknownByReason`
-  `CompoundReceiver` 60→**51** (−9 = the 8 restorations + the 1 relabel-away),
-  `UntrackedReceiver` 17→**18** (+1 = the relabel-in), `OverloadAmbiguous`=56,
-  `BuiltinPrecedenceCollision`=1, `MemberNotFound`=25 all byte-identical;
-  `genuine_wrong`=0 and `fresh_wrong`=149 both UNCHANGED; `fresh_missing`=3 unchanged;
+  `ReportDataitem`) — inert on CDO (verified: no TableExtension `modify()` site
+  exercises the resolver's dataset fallback). CDO re-measure (`CDO_WS`,
+  single-threaded, `--release`): primary/whole `unknown` and primary
+  `real_unknown_rate` fall; in `unknownByReason`
+  `CompoundReceiver` falls (the restorations and the relabel-away),
+  `UntrackedReceiver` rises (the relabel-in), `OverloadAmbiguous`,
+  `BuiltinPrecedenceCollision` and `MemberNotFound` all byte-identical;
+  no `genuine_wrong`, `fresh_wrong` and `fresh_missing` UNCHANGED;
   trigger/event frozen-audit digests UNCHANGED; fan-out non-vacuity counts
-  (interface=28, instance_builtin=463, implicit_trigger=1183, event=3404) UNCHANGED.
-  All 9 CDO gates green. Metric/count ratchets tightened (0.00879→0.00834 /
-  159→151, dated 2026-07-03).
+  (interface, instance_builtin, implicit_trigger, event) UNCHANGED.
+  All 9 CDO gates green. Metric/count ratchets tightened (dated 2026-07-03).
 
 - **Applicability-checker fix + ABI param-Subtype fidelity + record-field chains complete
-  — real-`unknown` 1.75%→0.99%, SUB-1% for the first time (applicability-param-subtype-
+  — real-`unknown` falls (applicability-param-subtype-
   recfield plan v2.1, Task 5, FINAL — arc capstone).** Closes the plan Task 1 opened.
   Full re-measure on CDO (`CDO_WS`, `ENFORCE_CDO_WS=1`, single-threaded, `--release`),
-  byte-identical to Task 4's own measurement (Task 5 makes no resolver changes): primary
-  `real_unknown_rate`=0.99% (raw 180/18104=0.009943), whole-program rate=0.41%
-  (180/43404), primary/whole `unknown`=180/180, `genuine_wrong`=0, `fresh_missing`=3,
-  `fresh_wrong`=149 (all `fresh_ahead_dispatch`), `unknownByReason`={CompoundReceiver: 61,
-  UntrackedReceiver: 37, OverloadAmbiguous: 56, BuiltinPrecedenceCollision: 1,
-  MemberNotFound: 25} (sum=180=`unknown`, verified both scopes). Full 7-gate CDO harness
+  byte-identical to Task 4's own measurement (Task 5 makes no resolver changes): no
+  `genuine_wrong`, every `fresh_wrong` is `fresh_ahead_dispatch`, and the
+  `unknownByReason` buckets (CompoundReceiver,
+  UntrackedReceiver, OverloadAmbiguous, BuiltinPrecedenceCollision,
+  MemberNotFound) sum to `unknown` (verified both scopes). Full 7-gate CDO harness
   green in one combined process: `cdo_full_program_coverage_and_self_reported_metric`,
   `cdo_l3_semantic_audit_no_fresh_wrong`, `fan_out_applicability_zero_violations`
-  (event_violations=0, non-vacuity interface=28/instance_builtin=463/
-  implicit_trigger=1183/event=3404), `route_applicability_zero_violations`
-  (violations=0, abi_unmapped=0), `cdo_unknown_include_sender_plus1_subscribers_
-  preflight_is_zero` (count=0), `cdo_genuine_wrong_is_precedence_adjudicated`
-  (`l3_error_intrinsic`=52, `fresh_false_builtin`=0, `needs_manual_review`=0),
-  `committed_goldens_metadata_is_valid` (52/52). **Net across the whole T1-T4 arc:
-  1.75% (317) → 0.99% (180), −137 count / −0.76pp, `genuine_wrong` stays 0 through every
-  task.** Trajectory: **T1** — the pre-existing broken `event_violations=200` applicability
+  (no event violation, non-vacuous for interface, instance_builtin,
+  implicit_trigger and event), `route_applicability_zero_violations`
+  (no violation, no `abi_unmapped`), `cdo_unknown_include_sender_plus1_subscribers_
+  preflight_is_zero`, `cdo_genuine_wrong_is_precedence_adjudicated`
+  (every one `l3_error_intrinsic`, no `fresh_false_builtin`, no `needs_manual_review`),
+  `committed_goldens_metadata_is_valid`. **Net across the whole T1-T4 arc:
+  `unknown` falls, no `genuine_wrong` through every
+  task.** Trajectory: **T1** — the pre-existing broken `event_violations` applicability
   gate root-caused to `ae35e90`'s Sender-tolerant `+1` wiring predating the checker's
   still-strict arity invariant (a synchronized-wrongness risk closed by making the
   tolerance CONDITIONAL on the publisher's actual `IncludeSender` attribute value, never a
   blanket `+1`, via one shared `event::subscriber_arity_bound` helper consumed by both
-  wiring and checker) — `event_violations` 200→0, CDO byte-identical (both gates were
-  dormant on real over-wired routes; the 200 were exactly the legitimately-wired
+  wiring and checker) — no `event_violations` left, CDO byte-identical (both gates were
+  dormant on real over-wired routes; the violations were exactly the legitimately-wired
   `IncludeSender=true` population), full CDO harness 126/128→128/128. **T2** — ABI
   param/field Subtype fidelity (`parse_method`/`parse_field` carrying the full
   `Codeunit "Dep A"`-shaped text instead of the bare outer keyword, plus a
   discriminator-bearing `param_type_fp` closing the Id-only-subtype collapse sliver, plus
   a plain-dispatch collapse-marker guard) — **CDO-DORMANT plumbing, not a metric mover**:
-  every CDO dependency is `EmbeddedSource`, never `SymbolOnly`, so zero routines are ever
+  every CDO dependency is `EmbeddedSource`, never `SymbolOnly`, so no routine is ever
   collapse-marked on this corpus; proven exclusively by fixtures against a real
   no-embedded-source probe `.app`, exactly like the prior plan's Task 1 protected-ABI fix.
   A same-task review fix extended the marker guard to all five route-construction sites
@@ -49400,12 +49236,12 @@ Everything below this heading is the cumulative pre-1.0 history.
   `AbiField`) + the non-method `Member{object, member}` record-field arm in
   `infer_compound_member_receiver` (`Rec."Field".X()` and any `Record`-typed base, not
   only literal `Rec`) + EnumType-as-chain-base (`Ordinals()`/`Names()` → `Framework(List)`)
-  — the largest single-task drop of the arc: `CompoundReceiver` 144→61 (−83), rate
-  1.75%→1.29%. **T4** — bare implicit-Rec QUOTED-field receivers (`"Field".X()` with no
-  `Rec.` prefix inside a Table/TableExtension's own procedure) + a Step-2 quote-parity
+  — the largest single-task drop of the arc, all in `CompoundReceiver`. **T4** — bare
+  implicit-Rec QUOTED-field receivers (`"Field".X()` with no `Rec.` prefix inside a
+  Table/TableExtension's own procedure) + a Step-2 quote-parity
   fix (a quoted identifier naming a real local var previously never matched the
   already-unquoted `VarDecl` name and silently fell through) — `UntrackedReceiver`
-  91→37 (−54), rate 1.29%→0.99%. **The round-2 proc-shadow guard correction**
+  falls. **The round-2 proc-shadow guard correction**
   (`ResolveIndex::table_scope_has_routine`, applied to both T3's and T4's field arms):
   AL's parens are optional on a zero-argument procedure call (`Rec.Insert;` compiles —
   Code Cop AA0008 flags the missing parens as a STYLE issue, not a compile error), so a
@@ -49413,27 +49249,27 @@ Everything below this heading is the cumulative pre-1.0 history.
   — is structurally AMBIGUOUS between a field/property access and a parens-less
   procedure-call chain; a same-named routine anywhere in the visibility-scoped table
   surface now declines field-typing rather than guessing. Measured CDO delta from the
-  guard alone: zero (the exhaustive edge-diffs for both T3 and T4 showed no site
+  guard alone: none (the exhaustive edge-diffs for both T3 and T4 showed no site
   regressed) — a soundness correction that happened to cost nothing on this corpus, not a
   metric-neutral no-op by construction. **Exhaustive adjudication sign-off (re-confirmed,
-  not re-sampled):** T3's 83 newly-`Catalog` edges and T4's 54 newly-`Catalog` edges were
+  not re-sampled):** T3's and T4's newly-`Catalog` edges were
   each hand-adjudicated against real CDO source during their own task (full before/after
-  edge-dump diffs, zero site additions/removals/collateral changes — see
-  `.superpowers/sdd/task-3-report.md` and `task-4-report.md`); 83+54=137 equals the exact
-  net `unknown` count drop (317→180) and the exact sum of the two bucket drops
-  (`CompoundReceiver` −83, `UntrackedReceiver` −54); no dataitem/var was mis-typed as a
+  edge-dump diffs, no site additions/removals/collateral changes — see
+  `.superpowers/sdd/task-3-report.md` and `task-4-report.md`); together they equal the exact
+  net `unknown` count drop and the exact sum of the two bucket drops
+  (`CompoundReceiver`, `UntrackedReceiver`); no dataitem/var was mis-typed as a
   field anywhere (the var/param/global lookup and the routine-shadow guard both run and
   win BEFORE any field lookup, per fixture). **Ratchets:** already at the measured floor
-  from Task 4 (rate ceiling `0.00995` vs. measured `0.009943`; count ceilings `180` vs.
-  measured `180` exactly) — re-confirmed byte-identical this task, no further tightening
-  needed; `fresh_missing`/`fresh_wrong` ceilings (5/149) likewise unchanged and
+  from Task 4 (rate and count ceilings)
+  — re-confirmed byte-identical this task, no further tightening
+  needed; `fresh_missing`/`fresh_wrong` ceilings likewise unchanged and
   re-confirmed. **Two review-doc fixes folded in:** (1) `tests/r0-corpus/
   ws-bare-implicit-rec-field/PROOF.md` and the `quote_parity_quoted_var_receiver_resolves_
   as_var` test doc comment previously claimed its receiver name was merely a naming
   convention echoing a Report dataitem, not an actual one — CORRECTED: the shape is a real
   dataitem in production code; the fixture only
   exercises the name-agnostic quote-parity mechanism, and real sites like it
-  sit honestly unresolved in the 37-site `UntrackedReceiver` residual because Report
+  sit honestly unresolved in the `UntrackedReceiver` residual because Report
   objects are excluded from Step 3a's `Table | TableExtension` gate (sound, not a gap);
   report-dataitem receiver modeling is now documented as a real roadmap lever. (2) Added
   a `sig_fp` stability doc note on `RoutineNodeId` (`src/program/node.rs`): ABI node
@@ -49446,14 +49282,13 @@ Everything below this heading is the cumulative pre-1.0 history.
   covered by any quoted-field arm); unquoted bare field receivers (`MyBlob.
   CreateInStream()`-shaped, deliberately deferred by both T3 and T4); the remaining
   `UntrackedReceiver` non-field residual; honest-taxonomy reclassification of
-  `OverloadAmbiguous`=56/`MemberNotFound`=25 into charter §5 sub-states; protected
+  `OverloadAmbiguous`/`MemberNotFound` into charter §5 sub-states; protected
   `Variables[]` (dependency page/table variables, once var-access modelling exists);
   deeper cross-object chains; risk-weighted centrality reporting (charter §8).
 - **Bare implicit-Rec quoted-field receivers + var-lookup quote parity, fail-closed
   (applicability-param-subtype-recfield plan v2.1, Task 4).** CDO primary real-`unknown`
-  **1.29% (234) → 0.99% (180)**, `UntrackedReceiver` **91→37 (−54)**, every other
-  `unknownByReason` bucket BYTE-IDENTICAL (`CompoundReceiver`=61, `OverloadAmbiguous`=56,
-  `BuiltinPrecedenceCollision`=1, `MemberNotFound`=25), `genuine_wrong` stays **0**. Three
+  falls, all in `UntrackedReceiver`, every other
+  `unknownByReason` bucket BYTE-IDENTICAL, still no `genuine_wrong`. Three
   pieces: (1) **Step 2 quote-parity fix** (`infer_receiver_type`,
   `src/program/resolve/receiver.rs`) — the pre-existing var/param/global lookup compared
   the RAW quote-retaining receiver text against `VarDecl`/`Param` names, which are stored
@@ -49461,7 +49296,7 @@ Everything below this heading is the cumulative pre-1.0 history.
   identifier naming a real local var could therefore never match and silently fell
   through. Now unquotes (via the existing `unquote_identifier` helper) before comparing,
   gated on the same bare-identifier shape the static-framework-name step already uses.
-  MEASURED CDO YIELD ZERO on this corpus (no site in the exhaustive edge-diff resolved via
+  NO CDO YIELD on this corpus (no site in the exhaustive edge-diff resolved via
   this path alone — every flip is the new Step 3a arm below) — framed honestly as
   necessary soundness/precedence plumbing, like the earlier ABI param-Subtype fix,
   verified correct by dedicated unit + r0-corpus fixtures instead. (2) **Step 3a — bare
@@ -49482,20 +49317,17 @@ Everything below this heading is the cumulative pre-1.0 history.
   is structurally ambiguous between a field/property access and a parens-less
   procedure-call chain. A same-named routine anywhere in the same visibility-scoped table
   surface now declines field-typing rather than guessing. Measured CDO delta from the
-  guard alone: **zero** (confirmed by the exhaustive edge-diff — no Task-3 site regressed).
+  guard alone: **none** (confirmed by the exhaustive edge-diff — no Task-3 site regressed).
   **Exhaustive adjudication (not a sample):** a full before/after CDO edge-dump diff
-  showed exactly 54 changed route-lines — the SAME 54 sites flipping
-  `Unknown(UntrackedReceiver)`→`Catalog`, IDENTICAL `(from, span)` key sets (zero site
+  showed only sites flipping
+  `Unknown(UntrackedReceiver)`→`Catalog`, IDENTICAL `(from, span)` key sets (no site
   additions/removals/collateral changes): Blob-catalog edges (`Blob::createinstream`/
-  `createoutstream`/`hasvalue`, fields spot-verified `Blob` across several tables) and
-  one `Text::trim` (in a Text field's own `OnValidate`
-  trigger). The `Text::trim` site was ALSO `genuine_wrong` against the frozen L3 golden
+  `createoutstream`/`hasvalue`, fields spot-verified `Blob`) and
+  `Text::trim`. The `Text::trim` site was ALSO `genuine_wrong` against the frozen L3 golden
   until adjudicated: L3's golden misattributes this callee_fp to an unrelated procedure
-  (called from a DIFFERENT field's `OnValidate` trigger
-  a few lines away) — the SAME L3 line/routine-key misattribution bug already documented
-  for the sibling `CopyStr`/`MaxStrLen` calls on this exact line
-  (`known-genuine-divergences.json` entries 39-40); independently re-verified `Text::trim`
-  a genuine catalog member and the field genuinely `Text[250]`, added as entry 52
+  — the SAME L3 line/routine-key misattribution bug already documented
+  in `known-genuine-divergences.json`; independently re-verified `Text::trim`
+  a genuine catalog member and the field genuinely a Text, added as an entry
   (`l3_error_intrinsic`) — the independent-verification harness
   (`cdo_genuine_wrong_is_precedence_adjudicated`) gained a new `receiver_kind: "Framework"`
   case (reuses `classify_type_text` — the SAME classifier the resolver itself uses — to
@@ -49517,23 +49349,22 @@ Everything below this heading is the cumulative pre-1.0 history.
   fixtures in `receiver.rs` (Step 2 quote parity, Step 3a positive/negative/with-guard/
   bare_ctx-optionality, routine-shadow for both arms) + `ResolveIndex::table_scope_has_
   routine` unit fixtures (base/extension/out-of-closure/absent) in `index.rs`. Ratchets
-  tightened (dated 2026-07-03): primary rate ceiling 0.01293→0.00995, primary/whole
-  `unknown` count ceilings 234→180, `fresh_missing` ceiling 10→5 (measured 3); `fresh_wrong`
-  ceiling unchanged at 149 (re-confirmed byte-identical — the new divergence is overlaid
+  tightened (dated 2026-07-03): the primary rate ceiling, the primary/whole
+  `unknown` count ceilings and the `fresh_missing` ceiling; `fresh_wrong`
+  ceiling unchanged (re-confirmed byte-identical — the new divergence is overlaid
   before the diff runs).
 - **`--graphify-export` edges carry `unknown_reason`.** For an `unknown`-obligation
   edge, the export now emits its first unresolved route's diagnostic reason
   (`compoundReceiver`, `catalogMiss`, `memberNotFound`, …) via `UnknownReason::as_str`,
-  so the BC-Brain consumption layer can surface the "why" behind each unresolved edge,
+  so another program that reads the output can surface the "why" behind each unresolved edge,
   not merely that it is unknown. Additive and `skip_serializing_if` None on every
   non-unknown edge — existing goldens unaffected.
 - **Table-field type index + `Rec."Field".X()` record-field chains + EnumType chain
   base, fail-closed (applicability-param-subtype-recfield plan v2.1, Task 3).** The
   largest single-task real-`unknown` drop since the arc began: CDO primary
-  real-`unknown` **1.75% (317) → 1.29% (234)**, `CompoundReceiver` **144→61 (−83)**,
-  every other `unknownByReason` bucket BYTE-IDENTICAL (`UntrackedReceiver`=91,
-  `OverloadAmbiguous`=56, `BuiltinPrecedenceCollision`=1, `MemberNotFound`=25),
-  `genuine_wrong` stays **0**. Four pieces: (1) **`FieldNode{name_lc, type_text}` on
+  real-`unknown` falls, all in `CompoundReceiver`,
+  every other `unknownByReason` bucket BYTE-IDENTICAL,
+  still no `genuine_wrong`. Four pieces: (1) **`FieldNode{name_lc, type_text}` on
   `ObjectNode`** (`src/program/node_extract.rs`) — the table-field surface, populated
   from source `FieldDecl` (`extract_nodes`; `FieldDecl` previously had zero consumers
   under `src/`) AND from ABI `AbiTable`/`AbiField` (`abi_ingest::ingest_abi` via the
@@ -49562,9 +49393,9 @@ Everything below this heading is the cumulative pre-1.0 history.
   2026-07-02: both return `List of [...]`; `AsInteger`/`FromInteger` deliberately
   excluded — primitive/Enum returns, nothing to chain), enabling the multi-level
   `Rec."My Enum Field".Ordinals().Count()`. **Exhaustive adjudication (not a
-  sample):** a full before/after CDO edge-dump diff showed exactly 83 changed
-  route-lines — the SAME 83 sites flipping `Unknown(CompoundReceiver)`→`Catalog`,
-  zero site additions/removals, zero collateral changes: Blob-catalog edges
+  sample):** a full before/after CDO edge-dump diff showed only
+  sites flipping `Unknown(CompoundReceiver)`→`Catalog`,
+  no site additions/removals, no collateral changes: Blob-catalog edges
   (every field verified `Blob` in its declaring table's real source),
   `Enum::asinteger` (on verified Enum fields), `Enum::ordinals` +
   `List::count` (the multi-level chain on an Enum field),
@@ -49582,33 +49413,32 @@ Everything below this heading is the cumulative pre-1.0 history.
   `ws-compound-framework` fixture (j) (`Rec.BlobField.CreateOutStream()`,
   previously a DEFERRED-shape negative) now correctly resolves
   `Blob::createoutstream` — rebaselined as a positive with its history documented.
-  Ratchets tightened (dated 2026-07-03): primary rate ceiling 0.01751→0.01293,
-  primary/whole `unknown` count ceilings 317→234. Found-and-documented (out of
+  Ratchets tightened (dated 2026-07-03): the primary rate ceiling and the
+  primary/whole `unknown` count ceilings. Found-and-documented (out of
   scope, `ws-record-field-chain/PROOF.md`): a pre-existing, Task-3-independent gap
   where a QUOTED bare identifier referencing a local variable never matches Step
   2's variable lookup (quote-parity asymmetry) — noted for a future task.
 - **cross-object chains + protected-ABI plan v2.1, Task 5 (FINAL): re-measure,
   exhaustive-adjudication sign-off, ratchet finalization — arc capstone**
   (`tests/program_resolve_harness.rs`). Closes the plan Task 1 opened. Full re-measure
-  on CDO (`CDO_WS`, `ENFORCE_CDO_WS=1`, single tests, `--release`): primary/whole
-  `unknown`=317, `real_unknown_rate`=1.75% (raw 317/18104=0.017510), `genuine_wrong`=0,
-  `fresh_missing`=4, `fresh_wrong`=149 (all `fresh_ahead_dispatch`),
-  `unknownByReason`={CompoundReceiver: 144, UntrackedReceiver: 91, OverloadAmbiguous: 56,
-  BuiltinPrecedenceCollision: 1, MemberNotFound: 25} (sum=317=`unknown`, verified both
-  primary and whole scopes). **Net across the whole plan: 1.82%(329)→1.75%(317), −12
-  count / −0.07pp, `genuine_wrong` stays 0 through every task.** Trajectory: Task 1
-  protected-ABI soundness fix — CDO-DORMANT (its only true SymbolOnly unit exposes zero
-  public routines; both metric gates byte-identical 1.82%/329), proven exclusively by 9
+  on CDO (`CDO_WS`, `ENFORCE_CDO_WS=1`, single tests, `--release`): no `genuine_wrong`,
+  every `fresh_wrong` is `fresh_ahead_dispatch`, and the
+  `unknownByReason` buckets (CompoundReceiver, UntrackedReceiver, OverloadAmbiguous,
+  BuiltinPrecedenceCollision, MemberNotFound) sum to `unknown` (verified both
+  primary and whole scopes). **Net across the whole plan: `unknown` falls,
+  no `genuine_wrong` through every task.** Trajectory: Task 1
+  protected-ABI soundness fix — DORMANT on a private workspace (nothing there exposes a public
+  SymbolOnly routine; both metric gates byte-identical), proven exclusively by 9
   new in-repo fixtures against a real no-embedded-source probe `.app`; Task 2 structured
   ABI return-type plumbing — resolution-NEUTRAL by construction (nothing consumed
-  `RoutineNode.return_type` yet), byte-identical 1.82%/329; Task 3 cross-object
+  `RoutineNode.return_type` yet), byte-identical; Task 3 cross-object
   call-result chains (`Var.Method().X()` via a pure `resolve_member` type-query) —
-  329→327 (`CompoundReceiver` 156→154, −2), 1.82%→1.81%, plus a same-task review fix
-  (collapsed-ABI-overload-survivor decline) that stayed byte-identical (327/1.81%,
-  0 collapse-marked routines in the whole CDO graph); Task 4 Xml + `RecordRef`-family
+  `CompoundReceiver` falls, plus a same-task review fix
+  (collapsed-ABI-overload-survivor decline) that stayed byte-identical (no
+  collapse-marked routine in the whole graph); Task 4 Xml + `RecordRef`-family
   typed-return tables plus the HTTPCONTENT-catalog-was-never-stale course-correction and
-  a genuine pre-existing Step-4 fail-open bugfix — 327→317 (`CompoundReceiver` 154→144,
-  −10), 1.81%→1.75%. **Exhaustive-adjudication sign-off (re-confirmed, not re-sampled):**
+  a genuine pre-existing Step-4 fail-open bugfix — `CompoundReceiver`
+  falls again. **Exhaustive-adjudication sign-off (re-confirmed, not re-sampled):**
   Task 3's newly-resolved edges (calls on the content of a
   `Codeunit "Http Response Message"`) and Task 4's
   newly-`Catalog` edges (chains from a RecordRef or an Xml node)
@@ -49620,35 +49450,35 @@ Everything below this heading is the cumulative pre-1.0 history.
   4 new-table BuiltinId prefixes — no other code path could possibly have changed)
   before/after edge set, so a changed TARGET/EVIDENCE on a pre-existing edge would have
   surfaced as a removed+added pair, not just a net-new addition; both diffs showed only
-  additions, zero removals. **Protected-ABI dependency check:** none of the 12
+  additions, no removals. **Protected-ABI dependency check:** none of the
   adjudicated edges depends on a mislabeled-protected ABI member — impossible by
-  construction, not merely by inspection: Task 3's 2 edges resolve through the System
+  construction, not merely by inspection: Task 3's edges resolve through the System
   Application's `EmbeddedSource` tier (not SymbolOnly at all) via `resolve_in_object`'s
   uniform per-candidate-visibility discipline (identical for every tier since Task 1);
-  Task 4's 10 edges resolve entirely through the compiled-in `Catalog`/builtin dispatch
+  Task 4's edges resolve entirely through the compiled-in `Catalog`/builtin dispatch
   tables (`framework_returns.rs`/`recordref_returns.rs` → `member_catalog.rs`), which
   never reads `AbiRoutine`/`Access` data at all. **Ratchet finalization:**
-  `real_unknown_rate` ceiling tightened `0.0176`→`0.01751` (a 5-decimal margin above the
-  exact raw measured value 0.017510, since the 4-decimal `0.0175` display value alone
+  `real_unknown_rate` ceiling tightened (a 5-decimal margin above the
+  exact raw measured value, since the 4-decimal display value alone
   sits BELOW the true raw rate and would spuriously trip); primary/whole `unknown` COUNT
-  ceilings tightened `320`→`317` (exact measured floor, no margin needed for an integer
-  count). `fresh_wrong`/`fresh_missing` ceilings (149 exact / 10 with margin over
-  measured 4) are UNCHANGED — neither moved across T3/T4, kept per the plan's own
+  ceilings tightened (exact measured floor, no margin needed for an integer
+  count). `fresh_wrong`/`fresh_missing` ceilings (one exact, one with margin)
+  are UNCHANGED — neither moved across T3/T4, kept per the plan's own
   "keep, don't re-tighten what this plan didn't touch" scope. **Pre-existing-failure
   investigation:** `fan_out_applicability_zero_violations` and
-  `route_applicability_zero_violations` (both `EventFlow soundness violated on CDO_WS`,
-  `event=200` vs expected `0`) were flagged during Task 3/4 as failing before this plan
+  `route_applicability_zero_violations` (both `EventFlow soundness violated on CDO_WS`)
+  were flagged during Task 3/4 as failing before this plan
   started. Probed via a clean `git checkout` of master's base commit `8a484d4` (working
   tree was fully clean of tracked changes) + a full release rebuild + an
   `ENFORCE_CDO_WS=1` re-run: **both tests fail identically on master** (same
-  `event=200`/`0` assertion, same panic site) — confirmed PRE-EXISTING, unrelated to this
+  assertion, same panic site) — confirmed PRE-EXISTING, unrelated to this
   plan (no event-flow/fan-out code touched by any of Tasks 1-5), likely graphify-era per
   the Task-3 report's own hypothesis. Documented here as known-broken-on-master, left
   open for a future plan to root-cause; NOT a regression introduced by this work.
   **DEFERRED (next plan, see the plan doc's "Roadmap — beyond this plan" section):**
   record-field chains (`Rec."Field".X()` — needs a table-field type index on
-  `ObjectNode`, `FieldDecl` already parsed with zero consumers); `UntrackedReceiver`=91;
-  honest-taxonomy reclassification of `OverloadAmbiguous`=56/`MemberNotFound`=25 into
+  `ObjectNode`, `FieldDecl` already parsed with zero consumers); `UntrackedReceiver`;
+  honest-taxonomy reclassification of `OverloadAmbiguous`/`MemberNotFound` into
   charter §5 sub-states; the ABI param-fingerprint `Subtype` degradation
   (`param_type_fp`/`AbiParameter`, incl. recovering the collapse-marked safe subset once
   fixed); protected `Variables[]` (dependency page/table variables, relevant once
@@ -49686,9 +49516,9 @@ Everything below this heading is the cumulative pre-1.0 history.
   and 8 negatives (un-tabled member, wrong form, wrong arity, same-named member on a
   non-family receiver, the `FieldRef.Value` chain-decline, an unvalidated/omitted
   entry, and an HTTPCONTENT regression pin — see below). CDO gate: `CompoundReceiver`
-  154→144 (-10), primary/whole `unknown` 327→317, `real_unknown_rate` 1.81%→1.75%;
-  all 10 newly-resolved edges EXHAUSTIVELY hand-adjudicated correct via a full
-  before/after edge-dump diff (not a sample); `genuine_wrong` stays 0.
+  and so primary/whole `unknown` fall;
+  all newly-resolved edges EXHAUSTIVELY hand-adjudicated correct via a full
+  before/after edge-dump diff (not a sample); still no `genuine_wrong`.
 - **Investigation finding, NOT implemented (course correction on this task's original
   brief): the `HttpContent` framework catalog was never stale.** The brief called for
   adding `AsText`/`AsBlob`/`AsInStream`/`AsJson*` to `member_catalog.rs`'s `HTTPCONTENT`
@@ -49699,7 +49529,7 @@ Everything below this heading is the cumulative pre-1.0 history.
   match with the existing catalog. The methods named `AsText`/`AsBlob`/`AsInStream` are
   real, but belong to the UNRELATED System Application `Codeunit "Http Content"`
   (`System.RestClient`), resolved via ordinary object/procedure resolution, not the
-  framework catalog; its one real CDO call site was already resolved by the prior plan
+  framework catalog; its real CDO use was already resolved by the prior plan
   v2.1 Task 3 cross-object-chain fix. Adding those members to the framework catalog
   would have been a fabricated entry that could never fire correctly — not implemented.
   `tests/r0-corpus/ws-chain-tables/src/CTCaller.Codeunit.al`'s
@@ -49741,16 +49571,16 @@ Everything below this heading is the cumulative pre-1.0 history.
   red against the pre-fix code, then green). 8 new resolver-level unit tests (marked +
   unmarked control pairs for all four sites) round out the coverage the review specifically
   asked for. CDO: both gates byte-identical to the pre-existing baseline
-  (`real_unknown_rate`=1.75%/317, `genuine_wrong`=0, `fresh_missing`=4, `fresh_wrong`=149
-  all `fresh_ahead_dispatch`) — every CDO dependency is `EmbeddedSource`, structurally
+  (no `genuine_wrong`, every `fresh_wrong`
+  `fresh_ahead_dispatch`) — every CDO dependency is `EmbeddedSource`, structurally
   never `SymbolOnly`, so `abi_overload_collapsed` is never set there and all four newly
   guarded sites are dormant on CDO by construction, exactly like the original Task 2
   guard.
-- **Event-applicability checker fix — the pre-existing `event_violations=200` broken gate
+- **Event-applicability checker fix — the pre-existing `event_violations` broken gate
   root-caused and closed (applicability-param-subtype-recfield plan v2.1, Task 1).**
   `verify_event_subscriber_route`'s strict arity invariant (`differential.rs`) predated
   `ae35e90`'s Sender-tolerant `+1` wiring (`index.rs`) — the checker still flagged every
-  route the wiring had just correctly started admitting (the 200 `event_violations` on
+  route the wiring had just correctly started admitting (the `event_violations` on
   master were EXACTLY the `IncludeSender` subscribers `ae35e90` wired). Root cause:
   `ae35e90`'s wiring applied a BLANKET `+1` to every `[IntegrationEvent]`/
   `[BusinessEvent]`/`[InternalEvent]` publisher regardless of whether the publisher
@@ -49775,12 +49605,11 @@ Everything below this heading is the cumulative pre-1.0 history.
   prints all six `ApplicabilityReport::is_clean()` counters (previously only
   `witness_contract_violations`/`abi_unmapped` — a genuine observability gap that hid
   which family actually failed). Residual (documented, not closed): Sender param-TYPE
-  compatibility is not validated, arity-only. CDO: `event_violations` 200→0 on both
+  compatibility is not validated, arity-only. CDO: no `event_violations` left on both
   gates; `cdo_full_program_coverage_and_self_reported_metric` +
   `cdo_l3_semantic_audit_no_fresh_wrong` byte-identical to the pre-existing baseline
-  (`real_unknown_rate`=1.75%/317, `genuine_wrong`=0, `fresh_missing`=4, `fresh_wrong`=149)
-  — confirms the 200 were exactly the `ae35e90` IncludeSender-true population, zero
-  non-IncludeSender over-wired routes existed to correct. Full CDO harness 128/128 (was
+  — confirms the violations were exactly the `ae35e90` IncludeSender-true population, no
+  non-IncludeSender over-wired route existed to correct. Full CDO harness 128/128 (was
   126/128 on master). 6 new regression units (2 wiring-level in `index.rs`, 2
   checker-level in `semantic_golden.rs`, plus `event.rs`'s ingestion-level parsing +
   bound-arithmetic units) prove BOTH directions: IncludeSender=true admits the `+1`;
@@ -49836,8 +49665,8 @@ Everything below this heading is the cumulative pre-1.0 history.
   routines sitting at exactly `publisher_arity + 1` whose resolved publisher's
   `IncludeSender` is UNKNOWN (the population the fail-closed no-`+1`-without-evidence
   policy silently orphans); a new CDO gate
-  (`cdo_unknown_include_sender_plus1_subscribers_preflight_is_zero`) asserts `0`.
-  **CDO: byte-identical (1.75%/317, `genuine_wrong`=0, 0 `abi_overload_collapsed`
+  (`cdo_unknown_include_sender_plus1_subscribers_preflight_is_zero`) asserts there is none.
+  **CDO: byte-identical (no `genuine_wrong`, no `abi_overload_collapsed`
   before AND after — all CDO deps are `EmbeddedSource`, so this fix is dormant on CDO
   by construction; the fixed N11 probe-`.app` pair (`tests/r0-corpus/
   ws-cross-object-chain`) now ingests as two DISTINCT, un-collapsed candidates that
@@ -49880,9 +49709,9 @@ Everything below this heading is the cumulative pre-1.0 history.
   (polymorphic interface prefix, builtin-only prefix, wrong-arity source/ABI prefix, ABI
   same-name overloads with different returns, scalar/no return type, cross-app-ambiguous
   return, Name+Id mismatch, the deferred record-field/property form, and a 3-level chain
-  whose middle hop fails to type). CDO: primary/whole `unknown` 329→327 (`CompoundReceiver`
-  156→154, every other bucket byte-identical), `real_unknown_rate` 1.82%→1.81%,
-  `genuine_wrong` stays 0 — both newly-resolved sites exhaustively hand-adjudicated correct
+  whose middle hop fails to type). CDO: primary/whole `unknown` falls (all in `CompoundReceiver`,
+  every other bucket byte-identical), still
+  no `genuine_wrong` — the newly-resolved sites exhaustively hand-adjudicated correct
   against the Microsoft System Application's real embedded source
   (`Codeunit "Http Response Message"` declares
   `GetContent(): Codeunit "Http Content"`, which declares
@@ -49911,7 +49740,7 @@ Everything below this heading is the cumulative pre-1.0 history.
   `return_type_id` are now populated from this reconstruction (replacing the prior
   deliberate `None` hard-set); `RoutineNode.return_type` stays non-serialized. **Nothing
   consumes `RoutineNode.return_type` for an ABI-tier routine yet (Task 3 does)** — CDO's
-  self-reported metric stays BYTE-IDENTICAL (1.82% / `unknown=329`, `genuine_wrong=0`).
+  self-reported metric stays BYTE-IDENTICAL, with no `genuine_wrong`.
   Fold-in from Task 1's review: `routine_candidate_is_visible` now DELEGATES to
   `object_access_visible_from` instead of duplicating its per-`Access` rule (one predicate,
   no drift vector), and a new fixture
@@ -49937,7 +49766,7 @@ Everything below this heading is the cumulative pre-1.0 history.
   (`Get(X: Codeunit A)` vs `Get(X: Codeunit B)`) hash-collide onto ONE `RoutineNodeId`.
   Task 3's chain arm reads the survivor's `return_type` — if a collapsed sibling had a
   different object-typed return, that mis-types the chain receiver → potential false
-  `Source` (the cardinal sin). 77 such collapsed pairs exist in CDO's real dependency ABIs
+  `Source` (the cardinal sin). Such collapsed pairs exist in real dependency ABIs
   (3 in Microsoft Base App also differing in RETURN type); previously unmanifested only
   because the observed differing returns were scalar/None (the scalar-decline saved it
   incidentally). Fix, narrowly scoped and fail-closed (no param-`Subtype` modeling — that is
@@ -49960,9 +49789,8 @@ Everything below this heading is the cumulative pre-1.0 history.
   unmarked). Also folded in review finding 2: `receiver_from_routine_node`'s Name+Id
   cross-validation object lookup now uses `binary_search_by` over the id-sorted
   `graph.objects` (new `object_by_id` helper) instead of an O(n) linear scan. CDO:
-  byte-identical — primary/whole `unknown`=327, 1.81%, `CompoundReceiver`=154,
-  `genuine_wrong`=0; direct probe confirmed ZERO collapse-marked routines in the whole CDO
-  graph (all real deps ship embedded source) and all 5 `GetContent` nodes un-marked — the 2
+  byte-identical, no `genuine_wrong`; direct probe confirmed NO collapse-marked routine in the whole CDO
+  graph (all real deps ship embedded source) and every `GetContent` node un-marked — the
   real resolved chain edges survive.
 - **Protected-ABI soundness: `IsProtected` is now parsed from `SymbolReference.json`,
   carried as `Access::Protected` (not dropped, not hardcoded `Public`), and the three
@@ -50004,11 +49832,11 @@ Everything below this heading is the cumulative pre-1.0 history.
   60000 "Dep Page"`) never bleeds identity into the real ABI base. Verified ABI `Variables[]`
   is not parsed or ingested anywhere in the codebase (grep-confirmed zero occurrences) — the
   deferred `protected` table/page VARIABLE modifier is a genuine no-op today, not a silent
-  soundness gap. **Empirically CDO-neutral**: CDO's only true SymbolOnly unit ships zero
-  public routines (all real deps ship EmbeddedSource/ShowMyCode), confirmed by a new
+  soundness gap. **Empirically CDO-neutral**: no SymbolOnly unit there ships a
+  public routine (all real deps ship EmbeddedSource/ShowMyCode), confirmed by a new
   diagnostic (`abi_ingestion_integrity_cdo_gate`) enumerating non-empty SymbolOnly objects —
-  0 found — so both CDO metric gates stay BYTE-IDENTICAL (1.82% / `unknown=329`,
-  `genuine_wrong=0`); the fix is proven exclusively by the new in-repo fixtures.
+  none found — so both CDO metric gates stay BYTE-IDENTICAL
+  (no `genuine_wrong`); the fix is proven exclusively by the new in-repo fixtures.
 - **`internalsVisibleTo` friend-app parsing (`parse_manifest_xml`) is now scoped to
   `<InternalsVisibleTo>`, not a whole-document `<Module>` scan** (`src/app_package.rs`,
   whole-branch review M1). The friend-app scan previously used
@@ -50021,8 +49849,8 @@ Everything below this heading is the cumulative pre-1.0 history.
   latent false-`Source` vector. Fixed by finding the `<InternalsVisibleTo>` element first
   and iterating only its `<Module>` children (empty friend list if the section is absent).
   Behavior-preserving on real manifests (their `<Module>` entries are already under
-  `<InternalsVisibleTo>`) — CDO's self-reported metric is unchanged at 1.82% (329
-  `unknown`/18104), `genuine_wrong=0`. New unit test
+  `<InternalsVisibleTo>`) — CDO's self-reported metric is unchanged,
+  with no `genuine_wrong`. New unit test
   `parse_manifest_xml_ignores_stray_module_outside_internals_visible_to` asserts a stray
   `<Module>` outside the section is excluded from the friend list.
 - **uniform-access-and-compound-receiver plan Task 1: `resolve_in_object` is now PER-CANDIDATE
@@ -50056,17 +49884,15 @@ Everything below this heading is the cumulative pre-1.0 history.
   resolves, and a user-defined member literally named `Run` with arity 2 proving the
   `Codeunit.Run` exemption is scoped to arity≤1, not name-based) — TDD-verified against the
   pre-fix code (temporarily neutralized `routine_candidate_is_visible`, confirmed the exact wrong
-  `Source` routes the fix corrects, then restored). CDO (`CDO_WS`): `genuine_wrong` stays 0;
-  primary/whole `unknown` count rose 356→407 (+51, ALL in the `InternalNotVisible` bucket — every
-  other `unknownByReason` bucket byte-identical), `real_unknown_rate` 1.97%→2.25%. Spot-checked
-  against real source (e.g. interface fan-out calls and a
-  page's Object-receiver call, both targeting the same
-  dependency app). The companion `cdo_l3_semantic_audit_no_fresh_wrong`
-  gate IMPROVED alongside this fix: `matches` against the L3 golden rose 6460→6510 and `fresh_wrong`
-  fell 149→148 (ceiling tightened to match), `fresh_missing` unchanged at 4. **Narrative correction
-  (Task 1.5, below): this +51/2.25% was reported here as an unqualified "soundness correction" —**
+  `Source` routes the fix corrects, then restored). CDO (`CDO_WS`): no `genuine_wrong`;
+  primary/whole `unknown` count rose (ALL in the `InternalNotVisible` bucket — every
+  other `unknownByReason` bucket byte-identical). Spot-checked
+  against real source. The companion `cdo_l3_semantic_audit_no_fresh_wrong`
+  gate IMPROVED alongside this fix: `matches` against the L3 golden rose and `fresh_wrong`
+  fell (ceiling tightened to match), `fresh_missing` unchanged. **Narrative correction
+  (Task 1.5, below): this rise was reported here as an unqualified "soundness correction" —**
   **that was INCOMPLETE.** It correctly failed closed on cross-app `internal` (no friend exception
-  modeled yet), but every one of the resulting 60 `InternalNotVisible` sites (the +51 here plus 9
+  modeled yet), but every one of the resulting `InternalNotVisible` sites (the new ones here plus the
   pre-existing) turned out to be AL-LEGAL calls the declaring app's own manifest explicitly
   authorizes via `<InternalsVisibleTo>`. See Task 1.5 immediately below for the restoration and the
   corrected combined story.
@@ -50093,7 +49919,7 @@ Everything below this heading is the cumulative pre-1.0 history.
   `==` in BOTH `routine_candidate_is_visible` and `object_has_visible_member_candidate`'s
   `Access::Internal` arms (plus `access_exclusion_reason`'s matching arm, so the diagnostic stays
   consistent with the visibility predicate). A welcome unplanned side effect: because
-  `object_has_visible_member_candidate` also gates `resolve_bare`'s Step 2 (extension-base), 7
+  `object_has_visible_member_candidate` also gates `resolve_bare`'s Step 2 (extension-base),
   further sites that a documented `resolve_bare` reason-overwrite gap had mislabeled
   `ReceiverOutOfClosure` instead of `InternalNotVisible` now resolve directly too (Step 2 succeeds
   outright and never reaches the overwrite path). 4 new unit tests in
@@ -50101,22 +49927,21 @@ Everything below this heading is the cumulative pre-1.0 history.
   declines; DIRECTIONALITY — A trusting B doesn't imply B trusts A back; same-app unaffected), TDD
   RED-verified by temporarily hardcoding the same-app-only rule and confirming the exact 2
   friend-dependent tests fail while the control/same-app tests stay green. New fixtures under
-  `tests/r0-corpus/ws-friend-app-internal/`. CDO (`CDO_WS`): `genuine_wrong` stays 0;
-  `InternalNotVisible` bucket dropped to exactly 0; primary/whole `unknown` 407→340 (a drop of 67 —
-  the 60 originally measured plus the 7 `ReceiverOutOfClosure` side-effect sites above; CORRECTED
+  `tests/r0-corpus/ws-friend-app-internal/`. CDO (`CDO_WS`): no `genuine_wrong`;
+  the `InternalNotVisible` bucket is now empty; primary/whole `unknown` falls (by
+  the sites originally measured plus the `ReceiverOutOfClosure` side-effect sites above; CORRECTED
   2026-07-02, Task 5 — this entry and the mirroring ratchet comment in
-  `tests/program_resolve_harness.rs` previously said "10", which doesn't sum to the measured 67),
-  `real_unknown_rate` 2.25%→1.88% — BELOW every prior recorded floor, including the pre-Task-1
-  1.91%, confirming the Task-1-alone number was never the true honest floor. Adjudicated a sample
-  of restored edges against real source (both `.app`s extracted directly): the base
-  Page's `internal` procedures, an interface's implementers declaring
-  the procedure `internal`, and the dependency's manifest listing the calling app's `AppId` as a
-  friend — every sampled edge targets the correct member. `cdo_l3_semantic_audit_no_fresh_wrong`:
-  `fresh_wrong` rose 148→149 (ratchet retightened to the exact measured value) because the retired
-  L3/al-sem TS reference never modeled `InternalsVisibleTo` either, so one of the 67 restored sites
+  `tests/program_resolve_harness.rs` previously gave a side-effect count that doesn't sum to the
+  measured drop),
+  BELOW every prior recorded floor, including the pre-Task-1
+  one, confirming the Task-1-alone number was never the true honest floor. Adjudicated a sample
+  of restored edges against real source (both `.app`s extracted directly):
+  every sampled edge targets the correct member. `cdo_l3_semantic_audit_no_fresh_wrong`:
+  `fresh_wrong` rose (ratchet retightened to the exact measured value) because the retired
+  L3/al-sem TS reference never modeled `InternalsVisibleTo` either, so a restored site
   now diverges from the (equally naive, frozen) golden rather than matching it — adjudicated
   `fresh_ahead_dispatch`, not `genuine_wrong`, per this project's "no byte-parity with al-sem, fresh
-  is Rust-owned" charter. `fresh_missing` unchanged at 4.
+  is Rust-owned" charter. `fresh_missing` unchanged.
 - **soundness-completion plan Task 2: shape-preserving object-typed declared-var resolution
   (`ParsedType::Object` → `ObjectRef`) — mirrors I1's `Record` fix for the `Object` sibling**
   (`src/program/resolve/receiver.rs`). `ParsedType::Object { kind, name: String }` collapsed a
@@ -50143,7 +49968,7 @@ Everything below this heading is the cumulative pre-1.0 history.
   (`Evidence::Source`, id 50100), where pre-fix it collapsed to id 80 and produced a false
   `Unknown` (id-80's `RealById` has no `P()`). TDD-verified: the end-to-end fixture failed
   against the unmodified code with the exact predicted `Unknown` route before the fix landed.
-  CDO (`CDO_WS`): `genuine_wrong` stays 0; `real_unknown_rate` and every other CDO metric
+  CDO (`CDO_WS`): no `genuine_wrong`; `real_unknown_rate` and every other CDO metric
   UNCHANGED (dormant, like I1 — digit-named AL objects are ~never seen in real Business
   Central).
 - **soundness-completion plan Task 1: caller-identity-aware member visibility — closes two
@@ -50169,8 +49994,8 @@ Everything below this heading is the cumulative pre-1.0 history.
   the Item-4 explanatory comment (`is_bare_builtin_or_page_intrinsic` + `resolve_member`'s
   `Record`/`RecordRef` arms): the Record-receiver source-shadows-catalog precedent is
   deliberately NOT collision-guarded — corpus-validated correct AL precedence, not a bug. CDO
-  (`CDO_WS`): `genuine_wrong` stays 0; `real_unknown_rate` unchanged at 1.91% (346 unknown) —
-  this soundness fix has zero measurable footprint on the CDO corpus (the affected pattern is
+  (`CDO_WS`): no `genuine_wrong`; `real_unknown_rate` unchanged —
+  this soundness fix has no measurable footprint on the CDO corpus (the affected pattern is
   rare/absent there), consistent with the task brief's prediction.
 - **soundness-completion plan Task 1.5: access-filter `resolve_bare`'s Step 2
   ("extension base") — closes a false-`Source` `resolve_in_object` left unfiltered**
@@ -50193,11 +50018,11 @@ Everything below this heading is the cumulative pre-1.0 history.
   `internal`-excluded, PageExtension `local`-excluded + `Public` control), TDD-verified against
   the pre-fix code (temporarily reverted, confirmed the exact wrong routes — false `Source` to
   the base's `local`/cross-app-`internal` member — then restored). On real code
-  `genuine_wrong` stays 0; `unknown` rose a little — spot-check VERIFIED as a genuine
+  still no `genuine_wrong`; `unknown` rose a little — spot-check VERIFIED as a genuine
   correction, not an
-  over-decline: every new edge is a bare call in a page extension
+  over-decline: a bare call in a page extension no longer resolves
   to an `internal procedure` declared on the base Page in
-  a genuinely different app (confirmed via `app.json` dependency
+  a genuinely different app (friend apps are not modeled yet here; that the app differs was confirmed via `app.json` dependency
   GUIDs and by extracting that dependency's embedded ShowMyCode source directly). The `unknown`
   COUNT ceilings were raised (soundness beats the metric; the rate ceiling was not
   tripped, left unchanged).
@@ -50236,7 +50061,7 @@ Everything below this heading is the cumulative pre-1.0 history.
   `infer_receiver_type` still returns the pre-existing `Unknown` (neutral); full `cargo test
   --workspace` green (no golden moved — `git status` on `tests/goldens/` clean); CDO
   (`CDO_WS`) `cdo_l3_semantic_audit_no_fresh_wrong` + `cdo_full_program_coverage_and_self_reported_metric`
-  UNCHANGED at real-`unknown` 1.88% / 340 (the post-Task-1.5 baseline; this task adds zero resolution
+  UNCHANGED from the post-Task-1.5 baseline (this task adds zero resolution
   behavior — pure carry + field populate).
 - **uniform-access-and-compound-receiver plan Task 3: resolve `Func().Method()` compound
   receivers via `resolve_bare`-typed prefix return type, fail-closed** (`src/program/resolve/
@@ -50278,20 +50103,19 @@ Everything below this heading is the cumulative pre-1.0 history.
   Each fixture routine surfaces TWO call obligations (the inner `Func()` bare call, resolved
   independently and unrelated to this task, plus the outer `.Method()` member call Step 5
   actually types) — the test helper selects the outer (widest-span) edge. CDO (`CDO_WS`):
-  `genuine_wrong` stays 0 (companion gate unchanged: `fresh_wrong=149`/`fresh_missing=4`); primary
-  and whole-program `unknown` BYTE-IDENTICAL to the pre-Task-3 baseline — 340/340,
-  `unknownByReason={CompoundReceiver: 167, UntrackedReceiver: 91, OverloadAmbiguous: 56,
-  BuiltinPrecedenceCollision: 1, MemberNotFound: 25}` on both sides, ZERO newly-`Resolved`
-  call-result edges to adjudicate. Root cause (exhaustively grepped, not sampled — see
+  no `genuine_wrong` (companion gate unchanged); primary
+  and whole-program `unknown` and `unknownByReason` BYTE-IDENTICAL to the pre-Task-3 baseline,
+  NO newly-`Resolved`
+  call-result edge to adjudicate. Root cause (exhaustively grepped, not sampled — see
   `tests/program_resolve_harness.rs`'s `cdo_full_program_coverage_and_self_reported_metric` for
-  the exact command): CDO's source tree contains ZERO occurrences of a BARE (non-member-qualified)
-  `Func().Method()` chain; every real chained-call-result idiom present (`JsonToken.AsValue()
-  .AsText()`, `XmlElement.Create(Name).AsXmlNode()`, `Response.GetContent().AsText()`, …) is
-  `Var.Method().Method()` — the DEFERRED cross-object-chain shape (Task 4's scope), not this
+  the exact command): the BARE (non-member-qualified)
+  `Func().Method()` chain does not occur in this measurement; the member-qualified shape
+  (`JsonToken.AsValue().AsText()`, `XmlElement.Create(Name).AsXmlNode()`, …),
+  `Var.Method().Method()`, is the DEFERRED cross-object-chain shape (Task 4's scope), not this
   task's bare-function shape. Not a soundness or implementation gap — the `ws-compound-call-
   result` fixtures independently prove Step 5 fires and resolves correctly when the bare shape
-  IS present; this real corpus simply doesn't write AL that way. Ceiling NOT re-tightened
-  (nothing moved to tighten it against); left at 348/0.020 pending Task 4.
+  IS present. Ceiling NOT re-tightened
+  (nothing moved to tighten it against); left as it was pending Task 4.
 - **uniform-access-and-compound-receiver plan Task 4: resolve `<Framework>.<Prop|Method()>`
   compound receivers via a versioned return-type table, plus `this.<rest>` self-scoped
   stripping, fail-closed** (new `src/program/resolve/framework_returns.rs`; modified
@@ -50454,9 +50278,9 @@ Everything below this heading is the cumulative pre-1.0 history.
   over 6 real `ws-*`/fixture workspaces via `resolve_full_program` (spans 5 distinct reasons).
   `aldump --program-call-graph-stats` gained an `unknownByReason` object (camelCase keys via
   `UnknownReason::as_str()`, never `Debug`) on both the `wholeProgram` and `primaryScoped`
-  histograms. CDO (`CDO_WS`): `real_unknown_rate`/`unknown` COUNT UNCHANGED (primary 1.97%,
-  356 both whole-program and primary-scoped — byte-identical to the pre-Task-3 measurement);
-  `cdo_l3_semantic_audit_no_fresh_wrong` still `genuine_wrong=0` with the goldens untouched.
+  histograms. CDO (`CDO_WS`): `real_unknown_rate`/`unknown` COUNT UNCHANGED (both
+  whole-program and primary-scoped — byte-identical to the pre-Task-3 measurement);
+  `cdo_l3_semantic_audit_no_fresh_wrong` still finds no `genuine_wrong`, with the goldens untouched.
 - **soundness-completion plan Task 4 (FINAL, CAPSTONE): re-measured, the residual
   stratified breakdown pinned as the next plan's roadmap, the stratification invariant
   now gated on CDO — the plan is closed** (`tests/program_resolve_harness.rs`; no
@@ -50464,42 +50288,31 @@ Everything below this heading is the cumulative pre-1.0 history.
   soundness-completion arc (Tasks 1, 1.5, 2, 3, all already individually logged above
   in this same `[Unreleased]` section). **Stated plainly: this plan HARDENED soundness
   and STRATIFIED the residual; it did NOT reduce the real-`unknown` count** — the count
-  ROSE 346→356 as a direct, verified consequence of Task 1.5's soundness correction (a
+  ROSE as a direct, verified consequence of Task 1.5's soundness correction (a
   false-`Source`→honest-`Unknown` fix); burning the residual down is the NEXT,
   data-driven plan this task's breakdown table exists to prioritize.
   - **Re-measured 2026-07-01, byte-identical to Task 3's own CDO run** (independent
-    single-threaded release re-run against the live `CDO_WS` workspace): primary
-    real-`unknown` rate **1.97%** (`unknown=356/18104`, exact `realUnknownRate=
-    0.019664162615996465`); whole-program **0.83%** (`unknown=356/42843`, exact
-    `0.008309408771561283`). Coverage holds (`parsed_obligations==classified_edges==
-    42843`), `abi_unmapped=0`. `cdo_l3_semantic_audit_no_fresh_wrong`: `genuine_wrong=0`,
-    `fresh_missing=4`, `fresh_wrong=149` (all 149 adjudicated `fresh_ahead_dispatch`,
-    51/51 `l3_error_intrinsic` overlay entries applied) — all EXACTLY matching Task
+    single-threaded release re-run against the live `CDO_WS` workspace), primary and
+    whole-program. Coverage holds (`parsed_obligations==classified_edges`),
+    no `abi_unmapped`. `cdo_l3_semantic_audit_no_fresh_wrong`: no `genuine_wrong`,
+    every `fresh_wrong` adjudicated `fresh_ahead_dispatch`,
+    every `l3_error_intrinsic` overlay entry applied — all EXACTLY matching Task
     1.5/Task 3's own recorded numbers, no drift.
-  - **The 356 residual by `UnknownReason` (the measured deliverable this task exists to
-    record):**
+  - **The residual by `UnknownReason` (the measured deliverable this task exists to
+    record):** `compoundReceiver`, `untrackedReceiver`, `overloadAmbiguous`,
+    `memberNotFound`, `receiverOutOfClosure`, `internalNotVisible` and
+    `builtinPrecedenceCollision` hold sites; the other 8 `UnknownReason` variants
+    stay empty.
 
-    | Reason | Count | % of 356 |
-    |---|---|---|
-    | `compoundReceiver` | 167 | 46.9% |
-    | `untrackedReceiver` | 91 | 25.6% |
-    | `overloadAmbiguous` | 56 | 15.7% |
-    | `memberNotFound` | 25 | 7.0% |
-    | `receiverOutOfClosure` | 10 | 2.8% |
-    | `internalNotVisible` | 6 | 1.7% |
-    | `builtinPrecedenceCollision` | 1 | 0.3% |
-    | (all other 8 `UnknownReason` variants) | 0 | — |
-
-    **Next-plan levers, ranked:** `compoundReceiver` + `untrackedReceiver` = 258/356
-    (73%) — genuine RESOLUTION gaps (chained/subpage receivers, untracked
+    **Next-plan levers, ranked:** `compoundReceiver` + `untrackedReceiver`
+    — genuine RESOLUTION gaps (chained/subpage receivers, untracked
     variable/singleton receivers), the biggest burndown opportunity.
-    `overloadAmbiguous` + `memberNotFound` + `receiverOutOfClosure` = 91/356 (26%) —
+    `overloadAmbiguous` + `memberNotFound` + `receiverOutOfClosure` —
     charter §5 candidates for honest-sub-state RECLASSIFICATION (routing genuinely-honest
     outcomes like overload-ambiguity or a genuinely-absent member out of real-`unknown`
     into a distinct `ObligationOutcome`, pending a fresh external review per the plan's
-    own roadmap — proven per-route genuine, never laundered). `internalNotVisible` (6) is
-    Task 1.5's own correction, already root-caused. `builtinPrecedenceCollision` (1) is a
-    single residual site.
+    own roadmap — proven per-route genuine, never laundered). `internalNotVisible` is
+    Task 1.5's own correction, already root-caused.
   - **Stratification invariant now GATED on CDO, not just fixtures**: `sum(unknownByReason)
     == unknown` — and, structurally (by `Evidence::Unknown(UnknownReason)`'s payload being
     REQUIRED at construction, never `Option`), "every `Unknown` obligation carries a
@@ -50512,13 +50325,13 @@ Everything below this heading is the cumulative pre-1.0 history.
     non-fanout edge, or an `Unresolved`-target route carrying non-`Unknown` evidence)
     could silently understate `aldump`'s `unknownByReason` while `unknown` itself climbed
     undetected — CDO is the only corpus large/diverse enough to have caught this class of
-    gap historically (it is exactly how Task 1.5's own +10 was found).
+    gap historically (it is exactly how Task 1.5's own rise was found).
   - **Ratchets: unchanged, all still hold with margin** (never loosened; Task 1.5 already
     raised these with a soundness justification, this task only re-confirms):
-    `primary_rate <= 0.021` (measured 0.0197); primary + whole-program `unknown` COUNT
-    `<= 365` (measured 356, the same ~9-count margin Task 1.5 left); `FRESH_MISSING_CEILING
-    = 10` (measured 4); `FRESH_WRONG_CEILING = 149` (measured 149, exact, zero margin);
-    `genuine_wrong == 0` hard gate (measured 0).
+    `primary_rate`; primary + whole-program `unknown` COUNT
+    (the same margin Task 1.5 left); `FRESH_MISSING_CEILING`;
+    `FRESH_WRONG_CEILING` (exact, no margin);
+    `genuine_wrong == 0` hard gate (none measured).
   - **Gates**: `cargo clippy --release --all-features -- -D warnings` clean (no `--tests`);
     `cargo fmt --check` clean; `cargo test --workspace` green (no `CDO_WS`, 159 test
     binaries incl. doctests, including the fixture-scoped stratification invariant and
@@ -50571,8 +50384,8 @@ Everything below this heading is the cumulative pre-1.0 history.
     excluded — was previously whole-snapshot, `WorldMode::AnalyzedSnapshot`) and
     `Access`-filtered (a cross-app `Internal`/`Local` candidate is excluded — was
     previously counted despite being AL-invisible). A false `Source` route is the
-    cardinal sin this closes. CDO: 6 sites moved `fresh_extra`→`matches` (both now
-    correctly decline); `genuine_wrong` stayed 0; zero collateral movement on
+    cardinal sin this closes. CDO: sites moved `fresh_extra`→`matches` (both now
+    correctly decline); still no `genuine_wrong`; no collateral movement on
     `fresh_missing`/`fresh_wrong`.
   - **Task 3 (`resolve_bare` Step 3 — bare implicit-`Rec`)**: implemented the
     previously-empty `// 3. Implicit-Rec (deferred)` TODO — a bare (unqualified) call
@@ -50586,40 +50399,39 @@ Everything below this heading is the cumulative pre-1.0 history.
     EXPLICIT `Rec.Foo()` case; Task 2's `resolve_in_table_scope` reused unchanged for the
     visibility-scoped search; builtin/`PageInstance`-intrinsic collision PROBE-THEN-DECIDE
     (a table-scope hit whose name ALSO matches a global builtin or page intrinsic fails
-    closed to `Unknown`, never assumes precedence). Surfaced and root-caused 7 NEW
-    `genuine_wrong` sites on the first CDO run — all one shape, a `Navigate` action's bare
-    `Navigate();` call newly resolving via Step 3 to 7 distinct real Microsoft Base
-    Application posted-document-header tables' own genuine `procedure Navigate()`,
-    independently re-verified against Base App's embedded ShowMyCode source table by
-    table — adjudicated via the established `CrossAppSourceProcedure` overlay mechanism
+    closed to `Unknown`, never assumes precedence). Surfaced and root-caused NEW
+    `genuine_wrong` sites on the first run on a private workspace — a bare call can newly resolve
+    via Step 3 to a real Microsoft Base Application table's own genuine procedure
+    of the same name,
+    independently re-verified against Base App's embedded ShowMyCode source
+    — adjudicated via the established `CrossAppSourceProcedure` overlay mechanism
     (extended to accept a BARE, not just qualified-member, callee shape), never
-    whitelisted; `known-genuine-divergences.json`/`adjudicated-overrides.json` grew
-    44→51, re-confirmed by the independent `cdo_genuine_wrong_is_precedence_adjudicated`
+    whitelisted; `known-genuine-divergences.json`/`adjudicated-overrides.json` grew,
+    re-confirmed by the independent `cdo_genuine_wrong_is_precedence_adjudicated`
     re-derivation test. 13 new fixtures in `tests/r0-corpus/ws-bare-implicit-rec/`
     (11 original + 2 from a review fix pass closing a `TableExtension`/`PageExtension`
     caller coverage gap), exercised via `resolve_full_program` end-to-end.
   - **Net result** (CDO `CDO_WS`, RE-MEASURED and CONFIRMED byte-identical 2026-07-01 for
     this Task 4 closing report — reproduced independently against the live workspace,
     once by Task 3 and once again here, both single-threaded release runs matching to
-    the exact float): primary real-`unknown` rate **2.81%→1.91%** (`unknown` 346/18104,
-    exact `realUnknownRate=0.0191118` per `aldump --program-call-graph-stats`);
-    whole-program **1.19%→0.81%** (`unknown` 346/42843, exact `0.0080760`). L3 semantic
-    audit `fresh_missing` **102→4** — closes the dominant bare-call-implicit-
-    SourceTable-dispatch bucket the beyond-1B.3b Task 8 characterization identified
-    (82/102), plus almost all of the residual 12+8 (not individually re-characterized
+    the exact float): primary and whole-program real-`unknown` fall
+    (`aldump --program-call-graph-stats`). L3 semantic
+    audit `fresh_missing` falls — closes the dominant bare-call-implicit-
+    SourceTable-dispatch bucket the beyond-1B.3b Task 8 characterization identified,
+    plus almost all of the rest (not individually re-characterized
     site-by-site this arc — an honest open item, not a specific root cause claim).
-    `fresh_wrong` 139→149 (all 149 adjudicated `fresh_ahead_dispatch` — fresh REFINES L3,
+    `fresh_wrong` rises (every one adjudicated `fresh_ahead_dispatch` — fresh REFINES L3,
     expected collateral movement from closing a real completeness gap, not a
-    divergence). `genuine_wrong` stays exactly **0** throughout the whole arc (the 7
+    divergence). No `genuine_wrong` throughout the whole arc (the
     newly-surfaced Task-3 sites were root-caused and adjudicated, never whitelisted).
-    Coverage holds (`parsed_obligations==classified_edges==42843`), ABI integrity clean
-    (`abi_unmapped=0`, `abi_routes_total=4`), deterministic across repeated runs (two
+    Coverage holds (`parsed_obligations==classified_edges`), ABI integrity clean
+    (no `abi_unmapped`), deterministic across repeated runs (two
     independent full single-threaded CDO runs this task, in addition to Task 3's own
     determinism checks, produced identical histograms/digests).
   - **What stays honestly `Unknown`** (unchanged by this arc; the residual is
     CHARACTERIZED, not fixed — fixing it is future work; see
     `docs/superpowers/plans/2026-07-01-resolve-followup-fail-closed-bare-rec.md`'s
-    "Roadmap — beyond this plan"): the 4-site `fresh_missing` residual (not individually
+    "Roadmap — beyond this plan"): the `fresh_missing` residual (not individually
     re-diagnosed this arc); `with`-scope RESOLUTION (Step 3's guard only SKIPS inside a
     `with` block today — it does not yet BIND a bare call to the `with` record variable,
     so a genuinely-resolvable call inside `with` still honestly declines rather than
@@ -50637,14 +50449,14 @@ Everything below this heading is the cumulative pre-1.0 history.
     object-level — excluded since beyond-1B.3b Task 5).
   - **Ratchets tightened** (`tests/program_resolve_harness.rs`,
     `cdo_full_program_coverage_and_self_reported_metric` +
-    `cdo_l3_semantic_audit_no_fresh_wrong`; a ratchet never loosens): `primary_rate <=`
-    **0.030 → 0.022 (Task 3) → 0.021** (measured 0.0191, dated 2026-07-01); primary
-    `unknown` COUNT ceiling **520 → 360 (Task 3) → 355** (measured 346); companion
-    whole-program `unknown` COUNT ceiling, same trajectory and same measured value;
-    `FRESH_MISSING_CEILING` **110 → 15 (Task 3) → 10** (measured 4, breakdown comment
+    `cdo_l3_semantic_audit_no_fresh_wrong`; a ratchet never loosens): `primary_rate`
+    (dated 2026-07-01); primary
+    `unknown` COUNT ceiling; companion
+    whole-program `unknown` COUNT ceiling;
+    `FRESH_MISSING_CEILING` (breakdown comment
     updated to note this task's byte-identical re-confirmation); `genuine_wrong == 0`
     stays the pre-existing HARD gate (unchanged, still exact-zero); `FRESH_WRONG_CEILING`
-    **150 → 152 (Task 3) → 149** (measured 149, now EXACT — zero margin, matching
+    (now EXACT — no margin, matching
     `genuine_wrong`'s own zero-tolerance philosophy, so even ONE new `fresh_wrong` site
     trips a manual review rather than passing inside slack).
   - No `engine::l3`/`engine::l2` import exists anywhere under `src/program/resolve`
@@ -50656,9 +50468,8 @@ Everything below this heading is the cumulative pre-1.0 history.
     `program_resolve_harness.rs` tests plus the full workspace suite); full
     `program_resolve_harness.rs` suite (65 tests) green under `CDO_WS` +
     `ENFORCE_CDO_WS=1`, single-threaded, release, against the tightened ratchets above,
-    including the non-vacuity route-count checks (`fan_out_applicability_zero_violations`
-    routes_checked interface=28/instance_builtin=455/implicit_trigger=1183/event=2464,
-    `route_applicability_zero_violations` total_routes=17646).
+    including the non-vacuity route-count checks (`fan_out_applicability_zero_violations`,
+    `route_applicability_zero_violations`).
 
 ### Added
 - **(export) incremental graphify fragments + content-hash manifest — `aldump --graphify-export-fragments` (P3)**
@@ -50673,8 +50484,8 @@ Everything below this heading is the cumulative pre-1.0 history.
   that matters for AL (whole-program resolution is already cheap, so the win is
   skipping downstream vault/vector work, not extraction). Verified: manifest is
   run-stable (unit test); editing a fixture leaves unchanged objects hash-identical
-  and surfaces the new object as ADDED; scales to the real workspace (11,718
-  fragments + manifest, partition totals reconcile with the flat document). New
+  and surfaces the new object as ADDED; scales to a real workspace
+  (partition totals reconcile with the flat document). New
   test `fragments_partition_by_object_with_stable_manifest`. 812 lib tests.
 - **(export) integration-points report — `aldump --integration-points` + `program::integration_report`**
   (`src/program/integration_report.rs`, `src/bin/aldump.rs`) — a dedicated
@@ -50695,8 +50506,7 @@ Everything below this heading is the cumulative pre-1.0 history.
   (`{id, label, kind:"event_group", nodes:[pub, sub1, …]}`), and (2) **interface
   families** — one interface + its ≥2 implementers (`kind:"interface_group"`).
   graphify renders each as a shaded region and preserves them in `graph.json`.
-  Measured on the private workspace: **86% of the hyperedges** are event groups,
-  the rest interface families; zero dangling node refs, all of them
+  Measured on the private workspace: both kinds occur; no dangling node refs, all of them
   round-trip through graphify `attach_hyperedges`. New test
   `event_with_multiple_subscribers_emits_hyperedge`.
 - **(resolve) platform PAGE-event subscriber wiring (extends the table-event synthesis)**
@@ -50707,7 +50517,7 @@ Everything below this heading is the cumulative pre-1.0 history.
   RecordEvent`, `On{Before,After}ValidateEvent`, `On{Before,After}ActionEvent`),
   routed by the subscriber's `ObjectType::Page`. Page record/lifecycle/action
   subscriptions were the dominant residual after the table-event + `Sender` fixes.
-  Measured on the private workspace: orphaned subscribers **down 96%** (99.8% of all
+  Measured on the private workspace: orphaned subscribers fall (nearly all
   subscribers now wired); the residual ones are individual Base App / test-lib
   edge cases. Coverage holds; real-unknown unchanged. 809 lib tests (new
   `platform_page_event_subscriber_wires_via_synthetic_publisher`).
@@ -50724,7 +50534,7 @@ Everything below this heading is the cumulative pre-1.0 history.
   `sub_params <= params_count + 1` (never rejects a valid subscriber); overload
   disambiguation prefers an exact-arity match and only falls back to the `+1`
   (Sender) match, so genuine ambiguity is still recorded. Measured on
-  the private workspace: orphaned subscribers **down 58%**, **all
+  the private workspace: orphaned subscribers fall, **all
   workspace-app subscribers now bound (no orphans)**; the residual ones are
   base-application-internal. Coverage holds; real-unknown unchanged. 808 lib tests
   (new `subscribers_of_include_sender_publisher_binds_arity_one_subscriber`).
@@ -50738,8 +50548,8 @@ Everything below this heading is the cumulative pre-1.0 history.
   **no publisher routine in source**, so the resolve index (which binds a
   subscriber to a `publisher_kind`-bearing routine) found no candidate and the
   subscriber **orphaned** — its integration edge ("this fires when X is deleted",
-  the charter's data-is-control-flow wiring) silently lost. On a real BC app this
-  orphaned ~27% of all subscribers (946/3410). `build_program_graph` now injects a
+  the charter's data-is-control-flow wiring) silently lost. A real BC app has
+  such subscribers. `build_program_graph` now injects a
   synthetic `PublisherKind::Platform` publisher routine on the table for each
   subscribed `(table, event)` (the 8 CRUD `OnBefore/After{Insert,Modify,Delete,
   Rename}Event` + `OnBefore/AfterValidateEvent`), collapsing per-field granularity
@@ -50747,10 +50557,10 @@ Everything below this heading is the cumulative pre-1.0 history.
   publisher; never shadows a real source publisher. Everything downstream — index
   match, `emit_event_flow_edges`, obligation coverage, graphify export (new
   `platform_event` routine kind) — flows through the existing publisher machinery
-  unchanged. Measured on the private workspace (+ Continia/MS deps): orphaned
-  subscribers **down by almost two thirds**, real publisher→subscriber wiring **up by about a quarter**,
+  unchanged. Measured on the private workspace (+ dependencies): orphaned
+  subscribers fall, real publisher→subscriber wiring rises,
   platform publishers injected, obligation coverage still holds,
-  real-unknown unchanged (0.81%). The residual ones are a distinct category (Codeunit
+  real-unknown unchanged. The residual ones are a distinct category (Codeunit
   integration-event matching misses), not table events. 807 lib + 65 harness tests
   green.
 - **(export) graphify adapter — `aldump --graphify-export <workspace>` + `program::graphify_export`**
@@ -50775,7 +50585,7 @@ Everything below this heading is the cumulative pre-1.0 history.
   reproduces the engine's `--program-call-graph-stats` obligation histogram
   (anti-laundering). `resolve_full_program` refactored to share a `build_context`
   helper with the new `resolve_full_program_for_export` (behaviour-preserving; the
-  65-test program-resolve harness is unchanged). Mapping spec: `U:\Git\graphify\adapter.md`.
+  65-test program-resolve harness is unchanged). The mapping spec is kept with graphify.
 - **(resolve) `resolve_bare` Step 3 — bare implicit-`Rec` dispatch, `with`-guarded + builtin-collision-fail-closed, visibility-scoped (follow-up plan v2.1 Task 3)**
   (`src/program/resolve/resolver.rs`, `src/program/resolve/extract.rs`,
   `src/program/resolve/receiver.rs`) — implements `resolve_bare`'s Step 3,
@@ -50834,37 +50644,32 @@ Everything below this heading is the cumulative pre-1.0 history.
   global builtin `GetName` (an XmlNode/Media intrinsic), correctly forcing
   the collision path to `Unknown` — renamed to `GetDisplayText` for a clean
   positive case.
-  **CDO gate (measured 2026-07-01, `CDO_WS`)**: primary real-`unknown` rate
-  2.81%→**1.91%** (unknown 508→346/18104), whole-program 1.19%→**0.81%**
-  (unknown 508→346/42843) — `cdo_full_program_coverage_and_self_reported_metric`
-  ceilings tightened accordingly (0.030→0.022, 520→360). `fresh_missing`
-  102→**4** (FRESH_MISSING_CEILING 110→15) — closes the dominant
-  bare-call-implicit-SourceTable-dispatch bucket (82/102) the beyond-1B.3b
-  Task 8 characterization identified, plus most of the residual. 7 NEW
-  `genuine_wrong` sites surfaced (all 7 the SAME shape: a `Navigate` action's
-  bare `Navigate();` call, newly resolving via Step 3 to each Page's
-  `SourceTable`'s own `procedure Navigate()` — a REAL, ordinary Base
-  Application procedure on 7 distinct posted-document-header tables,
+  **CDO gate (measured 2026-07-01, `CDO_WS`)**: primary and whole-program
+  real-`unknown` fall — `cdo_full_program_coverage_and_self_reported_metric`
+  ceilings tightened accordingly. `fresh_missing`
+  falls (FRESH_MISSING_CEILING tightened) — closes the dominant
+  bare-call-implicit-SourceTable-dispatch bucket the beyond-1B.3b
+  Task 8 characterization identified, plus most of the residual. NEW
+  `genuine_wrong` sites surfaced (a bare call in a Page can newly resolve
+  via Step 3 to its `SourceTable`'s own procedure of the same name — a REAL,
+  ordinary Base Application procedure,
   independently re-verified against Base App's own embedded ShowMyCode
-  source: `Return Receipt Header`/`Issued Fin. Charge Memo
-  Header`/`Service Cr.Memo Header`/`Service Invoice Header`/`Sales
-  Cr.Memo Header`/`Sales Shipment Header`/`Service Shipment Header`).
+  source).
   Root-caused (not whitelisted): fresh's new target is objectively correct
   per real BC semantics; L3's frozen golden simply predates bare-implicit-Rec
   dispatch and never modeled the shape. Extended
   `verify_cross_app_source_procedure_override`
   (`tests/program_resolve_harness.rs`) to accept a BARE `callee_text` (in
   addition to the existing qualified-member-call shape) for the
-  `CrossAppSourceProcedure` adjudication path, then added all 7 as
+  `CrossAppSourceProcedure` adjudication path, then added them all as
   independently-source-verified `l3_error_intrinsic` entries to
-  `adjudicated-overrides.json` + `known-genuine-divergences.json` (both
-  42+2→**51** now), re-confirmed by the independent
+  `adjudicated-overrides.json` + `known-genuine-divergences.json`,
+  re-confirmed by the independent
   `cdo_genuine_wrong_is_precedence_adjudicated` re-derivation test.
-  `genuine_wrong` stays exactly **0**. `fresh_wrong` 139→149 (all
+  Still no `genuine_wrong`. `fresh_wrong` rises (all
   `fresh_ahead_dispatch`, expected collateral movement from closing a real
-  completeness gap; FRESH_WRONG_CEILING tightened 150→152). Hand-adjudicated
-  a sample across object kinds including the report's own worked example
-  (a page's bare calls → its source table) — all confirmed
+  completeness gap; FRESH_WRONG_CEILING re-pinned). Hand-adjudicated
+  a sample across object kinds — all confirmed
   correct.
 
 ### Fixed
@@ -50909,10 +50714,10 @@ Everything below this heading is the cumulative pre-1.0 history.
   `Public` method → still resolves (regression guard, proves the filter
   doesn't over-exclude). Confirmed the bug pre-fix by re-running the new
   tests against the unmodified code: 4 of 6 failed exactly as predicted, each
-  resolving a false `Source` route. CDO gate: `genuine_wrong` stays `0`;
-  on the real CDO semantic audit, 6 sites move from `fresh_extra` (fresh
+  resolving a false `Source` route. CDO gate: still no `genuine_wrong`;
+  on the real CDO semantic audit, sites move from `fresh_extra` (fresh
   falsely "ahead" of the L3 reference) into `matches` (both now correctly
-  decline) — a quantified, isolated soundness correction with zero
+  decline) — an isolated soundness correction with no
   collateral movement on `fresh_missing`/`fresh_wrong`/`genuine_wrong`.
 - **(resolve) Fail-closed object resolution at the root — `resolve_object`/
   `object_by_number` are now ambiguity-aware; `resolve_object_ref`'s `Id` arm
@@ -50955,8 +50760,8 @@ Everything below this heading is the cumulative pre-1.0 history.
   audited PRODUCTION caller set of `resolve_object`/`object_by_number` in
   `src/program/resolve/*.rs` so a future new call site must be deliberately
   classified rather than silently inheriting pick-first-shaped assumptions.
-  CDO gate: `genuine_wrong` stays `0` and `real_unknown_rate` stays `2.81%`
-  (unchanged) — I1 is dormant on CDO since same-name tables across a real
+  CDO gate: still no `genuine_wrong`, and `real_unknown_rate` is
+  unchanged — I1 is dormant on CDO since same-name tables across a real
   compile closure are AL-illegal, so no CDO app exercises the cross-app
   collision path; the fix is validated by new unit/e2e tests instead
   (synthetic multi-app graphs, since a real buildable `.app` fixture cannot
@@ -50995,24 +50800,23 @@ Everything below this heading is the cumulative pre-1.0 history.
   array (verified against real Base Application source: two Warehouse pages
   carry zero `Methods` entries) for ANY BC app, so this was never a real
   ingestion bug; `is_entry_trigger_boundary_key` now exempts this exact key
-  shape. (2) Base App ships full embedded (ShowMyCode) AL source, so two
-  newly-reachable calls (`SalesInvHeader.SendRecords()`,
-  `CustomerConsentMgt.ConfirmUserConsent()`) resolved correctly with
+  shape. (2) Base App ships full embedded (ShowMyCode) AL source, so
+  newly-reachable calls (such as `SalesInvHeader.SendRecords()`) resolved correctly with
   `Evidence::Source` to real Base App procedures — independently verified by
   extracting and reading Base App's actual embedded source — while L3's frozen
-  golden paired the same two sites with unrelated targets (a collapsed nested-
-  event-subscriber set for the first; a different call's target entirely for
-  the second, an L3 site/line-bookkeeping defect). Both are genuine L3-golden
+  golden paired the same sites with unrelated targets (a collapsed nested-
+  event-subscriber set, or a different call's target entirely,
+  an L3 site/line-bookkeeping defect). They are genuine L3-golden
   defects, not fresh bugs, and are adjudicated via the SAME `adjudicated-
   overrides.json` mechanism beyond-1B.3b Task 3 established (a new
   `CrossAppSourceProcedure` target shape alongside the existing
-  builtin-catalog shape; `known-genuine-divergences.json` grows from 42→44
-  entries, independently re-verified at test time against Base App's real
-  source, never against a fresh-computed edge). CDO (`CDO_WS`): primary
-  real-`unknown` rate 6.50%→3.30% (whole-program 2.75%→1.39%) — a LARGE drop,
-  as expected; `fresh_missing` 176→174 (workspace-internal buckets Tasks
+  builtin-catalog shape; the new `known-genuine-divergences.json`
+  entries are independently re-verified at test time against Base App's real
+  source, never against a fresh-computed edge). CDO (`CDO_WS`): the
+  real-`unknown` rate falls (primary and whole-program) — a LARGE drop,
+  as expected; `fresh_missing` barely moves (workspace-internal buckets Tasks
   4-7 own; Base App closure's effect is almost entirely on the rate, not this
-  narrower L3-paired-completeness metric); `genuine_wrong` stays 0 (adjudicated,
+  narrower L3-paired-completeness metric); still no `genuine_wrong` (adjudicated,
   not whitelisted — every new divergence was independently source-verified
   fresh-correct before adjudication). 3 new `dependencies.rs` unit tests + 3
   new `snapshot.rs` `AppUnit`-level tests + 1 new `abi_check.rs` exemption
@@ -51039,7 +50843,7 @@ Everything below this heading is the cumulative pre-1.0 history.
     raw entry instead of dropping one, and >1 arity-matched candidates fails
     closed to `Unresolved` (mirrors the interface fan-out `>1 → Unresolved`
     rule) rather than guessing.
-  - **Task 3**: PRECEDENCE-ADJUDICATED `genuine_wrong=42` via a source-identity
+  - **Task 3**: PRECEDENCE-ADJUDICATED every `genuine_wrong` via a source-identity
     overlay (`adjudicated-overrides.json`) — the frozen L3 golden stays
     UNTOUCHED (never edited/rebaselined); at audit time the adjudicated
     target is substituted in-memory before diffing, so fresh matches by
@@ -51064,8 +50868,8 @@ Everything below this heading is the cumulative pre-1.0 history.
     the closure builder read only the latter, so Base App (and every
     cross-Microsoft-layer call into it: PageExtensions, `Record`/`Codeunit`
     vars typed at a Base App object, …) was systematically unreachable,
-    resolving an honest but wrong `Unknown`. This ONE fix moved the primary
-    real-`unknown` rate **6.50%→3.30%** (whole-program 2.75%→1.39%) — by far
+    resolving an honest but wrong `Unknown`. This ONE fix lowered the
+    real-`unknown` rate, primary and whole-program — by far
     the largest single jump in the arc, confirming the north-star hypothesis
     that most residual `unknown` was a missing-dependency-edge problem, not a
     resolution-logic problem.
@@ -51075,51 +50879,42 @@ Everything below this heading is the cumulative pre-1.0 history.
     subpage-instance compound receivers (Task 7, control-vs-subpage-instance
     distinction preserved, `SystemPart`/`UserControl` deliberately excluded).
   - **Net result** (CDO `CDO_WS`, RE-MEASURED and CONFIRMED 2026-07-01 for
-    this Task 8 closing report — every number below independently reproduced
+    this Task 8 closing report — every result below independently reproduced
     against the live workspace, not merely carried forward):
-    primary real-`unknown` rate **6.46%→2.81%** (`unknown` 508/18104);
-    whole-program **1.19%** (`unknown` 508/42843) — the whole-program arc
-    trajectory, chained from each task's own logged before/after (Task 2's
-    soundness correction 2.73%→2.80%, Task 3/4 unchanged at 2.80%, Task 5.5
-    2.75%→1.39% — the small 2.80%→2.75% step is Task 5's own contribution,
-    Task 6 1.39%→1.34%, Task 7 1.34%→1.19%); no isolated whole-program figure
-    was separately logged for Task 1 alone, so "whole-program pre-arc" is not
-    cited as a single round number here — only primary's 6.46% carries that
-    role (the number the original `<= 0.07` ceiling was set against). L3
+    primary and whole-program real-`unknown` fall over the arc (Task 2's
+    soundness correction raised it a little, Tasks 3/4 left it unchanged,
+    Tasks 5, 5.5, 6 and 7 each lowered it). L3
     semantic audit `fresh_missing`
-    **191→102**; the `genuine_wrong` CANDIDATE set stayed exactly constant
-    across Tasks 1–2 (42→42, "no new divergence", per Task 2's own
+    falls; the `genuine_wrong` CANDIDATE set stayed exactly constant
+    across Tasks 1–2 ("no new divergence", per Task 2's own
     before/after) — no task ever introduced a NEW disjoint divergence beyond
-    the 1B.3a-era 42 — and from Task 3's precedence-adjudication overlay
-    onward the AUDIT's reported `genuine_wrong_count` is exactly **0** (the
-    42 sites are adjudicated `l3_error_intrinsic` L3-golden defects, matched
+    the 1B.3a-era ones — and from Task 3's precedence-adjudication overlay
+    onward the AUDIT reports no `genuine_wrong` (the
+    sites are adjudicated `l3_error_intrinsic` L3-golden defects, matched
     by construction against the overlaid target) through every subsequent
-    task including this one; Task 5.5 grew the manifest 42→44 (2 NEW
+    task including this one; Task 5.5 grew the manifest (NEW
     `CrossAppSourceProcedure` L3-golden defects it surfaced), independently
     source-verified against real Base App source, never whitelisted —
-    `genuine_wrong_count` stayed 0 after that growth too. `fresh_wrong=139`
-    (all 139 adjudicated `fresh_ahead_dispatch` — fresh REFINES L3, not a
-    divergence).
+    still no `genuine_wrong` after that growth too. Every `fresh_wrong`
+    is adjudicated `fresh_ahead_dispatch` — fresh REFINES L3, not a
+    divergence.
   - **What stays honestly `Unknown`** (unchanged by this task; the residual
     is CHARACTERIZED here, not fixed — fixing it is the next plan): Task 8
-    live-minted the L3-validated golden and diffed the 102-site
+    live-minted the L3-validated golden and diffed the
     `fresh_missing` residual site-by-site (throwaway diagnostic, not
     committed — see `.superpowers/sdd/task-8-report.md`) and source-verified
-    the dominant pattern directly against real source: **most sites**
-    are a BARE (unqualified) call inside a Page/Report trigger that should
+    the shapes behind it directly against real source: a **BARE (unqualified)
+    call** inside a Page/Report trigger should
     implicitly dispatch to the object's own `SourceTable`'s global
-    procedures when no local/extension-base/builtin match exists — e.g.
-    a page's `OnAfterGetRecord` calls bare
-    procedures of its `SourceTable`. This is
+    procedures when no local/extension-base/builtin match exists. This is
     `resolve_bare`'s own documented `// 3. Implicit-Rec (deferred)` TODO
     (`src/program/resolve/resolver.rs`) — a DIFFERENT, never-built gap from
     the `Rec.Method()` explicit MEMBER-call implicit-Rec Tasks 5/6 already
-    closed. **Others** are a bare call to a procedure on the caller's
-    OWN object from a NESTED field-level trigger (e.g. a field's `OnValidate` calls
-    a bare `internal procedure` on the
-    SAME table's top level) — root cause not yet isolated, a candidate being
+    closed. **Another shape** is a bare call to a procedure on the caller's
+    OWN object from a NESTED field-level trigger — root cause not yet
+    isolated, a candidate being
     the TableExtension-arm fail-closed consistency pass (next plan, below).
-    The rest are overload sets mixing a same-object and a cross-object
+    A further one is an overload set mixing a same-object and a cross-object
     candidate. Also still honestly `Unknown`/deferred, unchanged from prior
     tasks: Report/ReportExtension implicit `Rec` (dataitem block-scope, not
     object-level — Task 5 explicitly excluded it); `TestRunner` Codeunit
@@ -51135,20 +50930,20 @@ Everything below this heading is the cumulative pre-1.0 history.
   - **Ratchets tightened** (`tests/program_resolve_harness.rs`,
     `cdo_full_program_coverage_and_self_reported_metric` +
     `cdo_l3_semantic_audit_no_fresh_wrong`; a ratchet never loosens):
-    `primary_rate <=` **0.07 → 0.030** (measured 0.0281, dated comment); NEW
-    primary `unknown` COUNT ceiling **`ph.unknown <= 520`** (measured 508) —
+    `primary_rate` (dated comment); NEW
+    primary `unknown` COUNT ceiling (`ph.unknown`) —
     a ratio ceiling alone can hide a regression if `total` also shifts, a
     count catches it; NEW companion whole-program `unknown` COUNT ceiling
-    **`h.unknown <= 520`** (measured 508, defense-in-depth for a future
+    (`h.unknown`, defense-in-depth for a future
     dependency-internal regression the primary-scoped count alone would
-    miss); `FRESH_MISSING_CEILING` **191 → 110** (measured 102, breakdown
-    comment rewritten with the 82/12/8 source-verified characterization
-    above, superseding the stale 1B.3a-era `page_rec=115+
-    codeunit_implicit_rec=24+trigger=38+other=14` breakdown that Tasks 5–7
+    miss); `FRESH_MISSING_CEILING` (breakdown
+    comment rewritten with the source-verified characterization
+    above, superseding the stale 1B.3a-era `page_rec`/
+    `codeunit_implicit_rec`/`trigger`/`other` breakdown that Tasks 5–7
     had already substantially drained); NEW divergence ratchet:
     `genuine_wrong == 0` stays the pre-existing HARD gate (unchanged, still
     exact-zero, never "still-acceptable known wrongness"), plus a NEW
-    `fresh_wrong` COUNT ceiling **`<= 150`** (measured 139) — `genuine_wrong`
+    `fresh_wrong` COUNT ceiling — `genuine_wrong`
     alone cannot see a new confidently-wrong edge that happens to also pass
     the (heuristic) `fresh_ahead_dispatch` refinement test; pinning the
     `fresh_wrong` total is defense-in-depth so such a site still trips a
@@ -51178,19 +50973,18 @@ Everything below this heading is the cumulative pre-1.0 history.
     CDO gates green + deterministic under the tightened ratchets:
     `cdo_full_program_coverage_and_self_reported_metric`,
     `cdo_l3_semantic_audit_no_fresh_wrong`, `cdo_trigger_audit_frozen_load`
-    (`matches=185`, `fresh_wrong=0`, unchanged), `cdo_event_audit_frozen_load`
-    (`matched_pairs=2`, unchanged), `route_applicability_zero_violations`
-    (`total_routes=17646`, `violations=0`), `fan_out_applicability_zero_violations`
-    (all four violation counters `0`, non-vacuous
-    `routes_checked[interface=28 instance_builtin=455 implicit_trigger=1183
-    event=2464]`), `cdo_genuine_wrong_is_precedence_adjudicated`
-    (`l3_error_intrinsic=44`, `fresh_false_builtin=0`, `needs_manual_review=0`).
+    (no `fresh_wrong`, unchanged), `cdo_event_audit_frozen_load`
+    (unchanged), `route_applicability_zero_violations`
+    (no violation), `fan_out_applicability_zero_violations`
+    (all four violation counters empty, non-vacuous
+    `routes_checked`), `cdo_genuine_wrong_is_precedence_adjudicated`
+    (every one `l3_error_intrinsic`, no `fresh_false_builtin`, no `needs_manual_review`).
   - **Next plan** (unchanged scope from the roadmap, now with the Task 8
     residual characterization sharpening it): the BARE-call implicit-Rec
-    dispatch (`resolve_bare` Step 3 — the now-dominant 82/102 residual
+    dispatch (`resolve_bare` Step 3 — the now-dominant residual
     bucket), full same-arity-TYPE overload DISPATCH, Report implicit-`Rec`
     with dataitem block-scope context, and a TableExtension-arm fail-closed
-    consistency pass (candidate root cause for the 12/102 same-object nested-
+    consistency pass (candidate root cause for the same-object nested-
     trigger residual).
 
 - **(resolve) `CurrPage.<part>.Page` subpage-instance receivers, control-aware
@@ -51199,8 +50993,8 @@ Everything below this heading is the cumulative pre-1.0 history.
   `tests/r0-corpus/ws-compound-receiver/` NEW, `tests/program_resolve_harness.rs`)
   — `infer_receiver_type` matched the WHOLE lowercased receiver text against its
   arms, so a compound receiver like `"currpage.lines.page"` never matched
-  anything and fell through to `Unknown` (the `compound_receiver` bucket, ≈47
-  CDO sites). A new Step 0 recognizes EXACTLY the `<part>.Page` shape (one
+  anything and fell through to `Unknown` (the `compound_receiver` bucket).
+  A new Step 0 recognizes EXACTLY the `<part>.Page` shape (one
   control segment + one trailing `.Page` accessor, quoted or unquoted, via a
   new `parse_currpage_dot_page_segment` parser): a `Part` control's `target`
   resolves through the fail-closed `ResolveIndex::resolve_object_ref` (Task 4)
@@ -51227,21 +51021,16 @@ Everything below this heading is the cumulative pre-1.0 history.
   end-to-end `tests/r0-corpus/ws-compound-receiver/` fixture (9 call
   obligations in one routine: 1 positive + 8 negatives covering every
   declined shape) asserting the exact positive route and that all 8 negatives
-  stay `Unknown`. CDO (`CDO_WS`): primary real-`unknown` rate 3.17%→2.81%
-  (whole-program 1.34%→1.19%, `unknown` 573→508, a 65-site drop); the L3
-  semantic audit's `fresh_missing` drops 150→102 with `genuine_wrong` staying
-  `0` before and after (soundness backstop unaffected, `matches` 6324→6360).
-  Sample-adjudicated real CDO sites (one `Actions.Page.HideAll` shape across
-  many PageExtensions incl. a PageExtension-owned Part control;
-  `Lines.Page.SetCaption` shapes on template lines and on a user
-  setup subpage; a configuration part's
-  load, import and temp-table calls resolving CROSS-APP into a
-  dependency's Page object; a merge field part;
-  a conflict subform) hand-verified line-for-line against
+  stay `Unknown`. CDO (`CDO_WS`): the real-`unknown` rate falls, primary and
+  whole-program; the L3
+  semantic audit's `fresh_missing` drops with no `genuine_wrong`
+  before or after (soundness backstop unaffected, `matches` rises).
+  Sample-adjudicated real CDO sites (a PageExtension-owned Part control and a
+  call resolving CROSS-APP into a
+  dependency's Page object among them) hand-verified line-for-line against
   the real CDO source and the target pages' declared procedures, plus a
-  qualitative check that CDO's abundant bare-control/`UserControl` sites
-  (`CurrPage.Editor.SetText(...)`, `CurrPage.Printer.Setup(...)`,
-  `CurrPage.WebPageViewer.SetContent(...)`, etc. — no `.Page`) do not appear
+  qualitative check that bare-control/`UserControl` sites
+  (no `.Page`) do not appear
   among the newly-resolved routes. Deterministic across two runs (`cargo test
   --workspace`, no `CDO_WS`, stays fully green) — the `ReceiverType::Object`
   field addition rippled to ~15 existing test constructions (all updated to
@@ -51271,11 +51060,11 @@ Everything below this heading is the cumulative pre-1.0 history.
   `tests/r0-corpus/ws-codeunit-rec/` fixtures covering the positive case,
   three negatives (no `TableNo`; `Subtype = TestRunner`; cross-app ambiguous
   `TableNo` across two dependency apps sharing a table name), and a
-  local-`var`-shadow case. CDO (`CDO_WS`): primary real-`unknown` rate
-  3.30%→3.17% (whole-program 1.39%→1.34%); the L3 semantic audit's
-  `fresh_missing` drops 174→150 (a 24-site drop, matching the
-  `codeunit_implicit_rec` bucket size exactly) with `genuine_wrong` staying
-  `0` before and after (soundness backstop unaffected) — a sample
+  local-`var`-shadow case. CDO (`CDO_WS`): the real-`unknown` rate
+  falls, primary and whole-program; the L3 semantic audit's
+  `fresh_missing` drops (matching the
+  `codeunit_implicit_rec` bucket size exactly) with no `genuine_wrong`
+  before or after (soundness backstop unaffected) — a sample
   across distinct Codeunit/Table pairs hand-verified against real
   source, all
   confirmed correct. Deterministic across two runs (`cargo test --workspace`,
@@ -51310,11 +51099,11 @@ Everything below this heading is the cumulative pre-1.0 history.
   end-to-end `tests/r0-corpus/ws-page-rec/` fixtures covering the positive
   case, both negatives (no `SourceTable`; cross-app ambiguous `SourceTable`
   across two dependency apps sharing a table name), a local-`var`-shadow case,
-  and the Report exclusion. CDO (`CDO_WS`): primary real-`unknown` rate
-  6.62%→6.50% (22 sites flip `Unknown`→`Source`, all hand-verified against the
-  real CDO source incl. one genuine cross-app resolution); the L3 semantic
-  audit's `fresh_missing` drops 191→176 with `genuine_wrong` staying `0` both
-  before and after (soundness backstop unaffected) — deterministic across two
+  and the Report exclusion. CDO (`CDO_WS`): the primary real-`unknown` rate
+  falls (sites flip `Unknown`→`Source`, all hand-verified against the
+  real CDO source incl. a genuine cross-app resolution); the L3 semantic
+  audit's `fresh_missing` drops with no `genuine_wrong` either
+  before or after (soundness backstop unaffected) — deterministic across two
   runs (`cargo test --workspace`, no `CDO_WS`, stays fully green).
 - **(resolve) Object node fidelity (`SourceTable`/`TableNo`/page-controls/
   `is_temporary`) + `objects_by_id` index + fail-closed `resolve_object_ref`
@@ -51358,12 +51147,12 @@ Everything below this heading is the cumulative pre-1.0 history.
   — no existing test's assertions changed.
 
 ### Fixed
-- **(resolve) Precedence-adjudicate `genuine_wrong=42` via a source-identity
+- **(resolve) Precedence-adjudicate every `genuine_wrong` via a source-identity
   overlay — L3 golden UNTOUCHED (beyond-1B.3b Task 3)**
   (`tests/goldens/semantic-edges/adjudicated-overrides.json` NEW,
   `tests/goldens/semantic-edges/known-genuine-divergences.json`,
   `src/program/resolve/semantic_golden.rs`, `tests/program_resolve_harness.rs`) —
-  the 42 CDO `genuine_wrong` sites (fresh classifies the call a platform
+  the CDO `genuine_wrong` sites (fresh classifies the call a platform
   `builtin`; the frozen L3 golden `cdo-anon.json` emits a source-procedure
   target for the same callee) were adjudicated by DIRECTIONALITY, INDEPENDENTLY
   of fresh's output: for each site, open the CDO source at `(unit, line)`, read
@@ -51371,26 +51160,25 @@ Everything below this heading is the cumulative pre-1.0 history.
   real member of the STRUCTURAL builtin catalog (`builtins::is_global_builtin` /
   `member_catalog::member_builtin`), and grep the SAME unit for a competing local
   `procedure <name>(` declaration (the Task-1 lookup-precedence shadow check).
-  Result: all 42 are `l3_error_intrinsic` (fresh is CORRECT — a genuine
-  intrinsic that L3 mis-resolved to a coincidentally-named source routine); ZERO
-  `fresh_false_builtin`, ZERO `needs_manual_review`. Corrections live in a NEW
+  Result: all of them are `l3_error_intrinsic` (fresh is CORRECT — a genuine
+  intrinsic that L3 mis-resolved to a coincidentally-named source routine); NO
+  `fresh_false_builtin`, NO `needs_manual_review`. Corrections live in a NEW
   SEPARATE overlay `adjudicated-overrides.json` (canonical catalog keys
   name+arity+receiver-kind + a `source_sha256` per unit + a human note — NEVER a
   serialized fresh edge/route/graph-node id); `cdo-anon.json` is left byte-for-byte
   UNTOUCHED. `run_cdo_semantic_audit` now loads `cdo-anon.json`, applies the
   overlay IN-MEMORY (`apply_adjudicated_overrides` — replaces the L3 target of
   each `l3_error_intrinsic` site with the adjudicated `Builtin` catalog target),
-  then diffs fresh against the OVERLAID oracle: `genuine_wrong` drops 42→0
-  (`fresh_wrong=132`, all `fresh_ahead_dispatch`), with the resolver's own output
-  UNCHANGED (whole-program `real_unknown_rate=2.80%`, primary `6.62%`,
-  `resolved_source=8607`, `unknown=1199` — identical to the Task-2 baseline;
-  `fresh_missing=191` ceiling holds; audit deterministic, `paired=11377>0`). New
+  then diffs fresh against the OVERLAID oracle: no `genuine_wrong` is left
+  (every `fresh_wrong` is `fresh_ahead_dispatch`), with the resolver's own output
+  UNCHANGED (identical to the Task-2 baseline;
+  `fresh_missing` ceiling holds; audit deterministic, `paired>0`). New
   CDO-gated test `cdo_genuine_wrong_is_precedence_adjudicated` RE-DERIVES every
   verdict from LIVE source + the catalog at test time (never from fresh, never
   from the overlay's own committed fields), FAILS LOUDLY on any `source_sha256`
-  drift (CDO_WS is a dirty live workspace), and asserts 0 `fresh_false_builtin` /
-  0 `needs_manual_review` (fail-closed — an unresolved dimension is never
-  auto-passed). The bare `assert_eq!(manifest_len, 42)` was replaced with full
+  drift (CDO_WS is a dirty live workspace), and asserts no `fresh_false_builtin` and
+  no `needs_manual_review` (fail-closed — an unresolved dimension is never
+  auto-passed). The bare `assert_eq!` on `manifest_len` was replaced with full
   manifest+overlay invariants (per-entry `verdict`/`callee_text`/`source_sha256`,
   no dup site keys, every `l3_error_intrinsic` has a matching overlay entry and
   vice-versa, and a testable non-circularity guard: overlay entries carry NO
@@ -51433,13 +51221,13 @@ Everything below this heading is the cumulative pre-1.0 history.
   `Source`), both raw overloads survive the graph build (`graph.routines`
   contains 2 `resolve` entries, not 1), and the control case still resolves
   cleanly. CDO re-measurement (`CDO_WS`, isolated single-test runs, before/after
-  diffed via a temporary revert): a clean, isolated correction of exactly 30
+  diffed via a temporary revert): a clean, isolated correction of
   previously-confident pick-first `Source` edges → honest `Unknown`
-  (`resolved_source` whole-program 8637→8607, `unknown` 1169→1199; primary
-  `real_unknown_rate` 6.46%→6.62%, still inside the existing 0.07 regression
-  ceiling) with **zero** change to every other histogram bucket, to
-  `genuine_wrong` (42→42, exact manifest match, no new divergence), or to the
-  `fresh_missing` completeness ceiling (191→191) — a pure soundness
+  (`resolved_source` falls and `unknown` rises by the same edges, the rate
+  still inside the existing regression ceiling) with **no** change to any other
+  histogram bucket, to
+  `genuine_wrong` (exact manifest match, no new divergence), or to the
+  `fresh_missing` completeness ceiling — a pure soundness
   correction, not a regression.
   **Review-fix pass (compound object-duplication × overload dedup):** review
   found `dedup_routines_preserving_genuine_overloads` was binary per
@@ -51475,8 +51263,7 @@ Everything below this heading is the cumulative pre-1.0 history.
   where it was previously mis-flagged ambiguous with `candidate_count=4`;
   both assertions confirmed failing against the pre-fix code before the fix
   landed. CDO re-run (`CDO_WS`, single isolated test) shows the original
-  Task 2 correction preserved exactly, byte-for-byte: `resolved_source=8607`,
-  `unknown=1199`, primary `real_unknown_rate=6.62%` — no new drift.
+  Task 2 correction preserved exactly, byte-for-byte — no new drift.
 - **(resolve) Source shadows builtin — lookup-precedence soundness fix +
   structural builtin-catalog match (beyond-1B.3b Task 1, incl. review-fix
   pass)**
@@ -51489,7 +51276,7 @@ Everything below this heading is the cumulative pre-1.0 history.
   `FieldNo`, `SetRecFilter`) was mis-classified `Evidence::Catalog` instead of
   the correct `Evidence::Source` — AL semantics say a visible source/ABI
   routine SHADOWS a same-named intrinsic. This was the root cause behind the
-  42 `builtin-catalog-fp-collision` semantic-audit divergences. Fixed by
+  `builtin-catalog-fp-collision` semantic-audit divergences. Fixed by
   gathering every visible source/ABI candidate across the base table AND its
   TableExtensions FIRST, with explicit cardinality semantics: exactly one
   candidate → `Source`/`Abi`/`Opaque`; **more than one → honest ambiguous
@@ -51555,7 +51342,7 @@ Everything below this heading is the cumulative pre-1.0 history.
   (`cdo-event-anon.json`) — keyed by per-site target identity, which is the
   source of COMPLETENESS evidence; the CDO-scale floor is active on the
   gated/internal runner that has the CDO workspace, public CI validates the
-  goldens' metadata (schema version, non-empty, `genuine_wrong==42` against
+  goldens' metadata (schema version, non-empty, `genuine_wrong` against
   the committed manifest) without needing the workspace; (b) the
   **L3-independent contracts** — `coverage_holds`, `evidence_overclaim`,
   `abi_unmapped` (`abi_ingestion_integrity`), and `route_applicability`
@@ -51599,19 +51386,18 @@ Everything below this heading is the cumulative pre-1.0 history.
   cannot run in parallel — unrelated pre-existing constraint) against the
   real, currently-dirty CDO workspace with `CDO_WS` +
   `ENFORCE_CDO_WS=1`, all green and deterministic: `cdo_l3_semantic_audit_no_fresh_wrong`
-  (`genuine_wrong=42` exact manifest match, `paired=11377` checked sites,
-  `fresh_wrong=174`→`fresh_ahead_dispatch=132`+`genuine_wrong=42`);
-  `cdo_trigger_audit_frozen_load` (`matches=185`, `fresh_wrong=0`);
-  `cdo_event_audit_frozen_load` (`matched_pairs=2`, `pair_l3_only=0`);
-  `route_applicability_zero_violations` (`total_routes=17241`,
-  `violations=0`, `abi_unmapped=0`); `fan_out_applicability_zero_violations`
-  (all four fan-out violation counters `0`, non-vacuous
-  `routes_checked[interface=28 instance_builtin=449 implicit_trigger=958
-  event=2284]`). No workspace-SHA drift warning printed on this run.
+  (`genuine_wrong` exact manifest match,
+  every other `fresh_wrong` is `fresh_ahead_dispatch`);
+  `cdo_trigger_audit_frozen_load` (no `fresh_wrong`);
+  `cdo_event_audit_frozen_load` (no `pair_l3_only`);
+  `route_applicability_zero_violations` (no violation,
+  no `abi_unmapped`); `fan_out_applicability_zero_violations`
+  (all four fan-out violation counters empty, non-vacuous
+  `routes_checked`). No workspace-SHA drift warning printed on this run.
   **Out of scope for 1B.3b** (explicitly deferred, tracked in the roadmap):
-  `genuine_wrong=42` underlying disambiguation (mostly L3-error-on-builtins);
+  `genuine_wrong` underlying disambiguation (mostly L3-error-on-builtins);
   full `fresh⊆l3` partial-recall validation; the same-arity-type overload
-  DISPATCH (Cat-D, 17 divergences); the snapshot double-include root cause;
+  DISPATCH (Cat-D divergences); the snapshot double-include root cause;
   table/page/database trigger-events as EventFlow; `BindSubscription`
   activation; the receiver-gap buckets; a workspace-pinning operational doc.
   **The fresh engine now stands alone**: it validates itself, at run time,
@@ -51653,9 +51439,8 @@ Everything below this heading is the cumulative pre-1.0 history.
   `tests/fixtures/fanout-applicability/` exercises all four dispatch kinds
   end-to-end through `resolve_full_program` (Test 20,
   `fan_out_applicability_zero_violations`): `violations==0` on the fixture AND
-  (env-gated) on the real CDO workspace — `total_routes=17241`, `violations=0`,
-  `routes_checked interface=28/instance_builtin=449/implicit_trigger=958/event=2284`
-  (non-vacuous), deterministic. `differential.rs`/`applicability.rs` untouched
+  (env-gated) on the real CDO workspace — `routes_checked`
+  non-vacuous for all four kinds, deterministic. `differential.rs`/`applicability.rs` untouched
   (every predicate needed was already `pub`); `project_l3*` and the dual-run
   gates stay intact for Task 3.
 
@@ -51695,7 +51480,7 @@ Everything below this heading is the cumulative pre-1.0 history.
   missing/invalid frozen golden, or a zero-site audit PANIC on the
   gated/internal runner instead of silently skipping — no fail-open. A new
   unconditional, no-`CDO_WS`-needed test validates the three committed
-  goldens' metadata (schema version, non-empty, `genuine_wrong==42` via the
+  goldens' metadata (schema version, non-empty, `genuine_wrong` via the
   pre-existing `known-genuine-divergences.json` manifest) for public CI. The
   always-run `event_fixture_two_stage_join` fixture test and a new
   `implicit_trigger_fixture_resolves_exact_target_set` fixture test both
@@ -51703,8 +51488,8 @@ Everything below this heading is the cumulative pre-1.0 history.
   `mint_fresh_golden_for_kind` are pure fresh-side, no `engine::l3` build) —
   the always-run, L3-INDEPENDENT semantic coverage these two dispatch kinds
   keep after L3 retirement. Verified frozen==live against the real CDO
-  workspace: `genuine_wrong=42` (exact manifest match), EventFlow
-  `matched_pairs=2`/`pair_l3_only=0` (matches the documented thin-oracle
+  workspace: `genuine_wrong` (exact manifest match), EventFlow
+  (matches the documented thin-oracle
   baseline), both audits deterministic across reruns.
 
 - **Plan 1B.3a Task 4 (CAPSTONE): L3-validated semantic edge golden + CDO audit + route-applicability contract**
@@ -51725,8 +51510,8 @@ Everything below this heading is the cumulative pre-1.0 history.
   Three new tests: Test 14 (in-repo fixture golden: fresh_wrong=0 and
   fresh_missing=0, regenerable via `REGEN_TEMP_GOLDENS=1`), Test 15
   (route-applicability: violations=0 and abi_unmapped=0 on fixture + env-gated
-  CDO), Test 16 (CDO/L3 semantic audit: fresh_wrong ≤ 200 ceiling recorded
-  2026-06-30 as 174 — Method/Interface dispatch divergences; deterministic
+  CDO), Test 16 (CDO/L3 semantic audit: a `fresh_wrong` ceiling recorded
+  2026-06-30 — Method/Interface dispatch divergences; deterministic
   SHA-256 digest committed as CDO audit fingerprint).
 
 - **Plan 1B.3a Task 3: Obligation-coverage inventory + `resolve_full_program` + taxonomy'd self-reported metric**
@@ -51743,7 +51528,7 @@ Everything below this heading is the cumulative pre-1.0 history.
   primary-scoped taxonomy'd histograms + coverage + ABI integrity as JSON.
   Three new tests: Test 11 (fixture, 3 call sites + 1 publisher, all buckets
   checked), Test 12 (contract unit: dropped/extra obligation caught), Test 13
-  (env-gated CDO gate: coverage holds, `abi_unmapped==0`, primary rate ≤ 7%,
+  (env-gated gate: coverage holds, `abi_unmapped==0`, a primary rate ceiling,
   deterministic across two runs).
 
 ### Removed
@@ -51788,22 +51573,22 @@ Everything below this heading is the cumulative pre-1.0 history.
 - **(resolve) Split CDO/L3 semantic-audit `fresh_wrong` into adjudicated classes**
   (`src/program/resolve/semantic_golden.rs`, `src/program/resolve/differential.rs`,
   `tests/program_resolve_harness.rs`, `tests/goldens/semantic-edges/known-genuine-divergences.json`) —
-  The old `fresh_wrong ≤ 200` ceiling conflated two fundamentally different classes.
+  The old `fresh_wrong` ceiling conflated two fundamentally different classes.
   Three-case adjudication in `is_fresh_ahead_dispatch`:
   (1) `l3 ⊆ fresh` — fresh is a superset, more precise;
   (2) all L3 targets are Interface (kind=11) and all fresh targets implement them;
   (3) `fresh ⊆ l3` — fresh partially resolved a compound call (partial-correct, not wrong).
-  Result on CDO: `fresh_wrong=174 → fresh_ahead_dispatch=132 genuine_wrong=42`.
-  The 42 genuine_wrong are `fresh=builtin (kind=255)` vs `L3=source-routine` **disjoint**
+  Result on a private workspace: `fresh_wrong` splits into `fresh_ahead_dispatch` and `genuine_wrong`.
+  The genuine_wrong are `fresh=builtin (kind=255)` vs `L3=source-routine` **disjoint**
   disagreements on the same callee text — and since the callees are genuine AL builtins
   (`message`/`confirm`/`clear`/`strlen`/`copystr`, `PageInstance::*`/`Record::*`), for most
   of them fresh is **likely correct and L3 is the side in error**; the audit treats L3 as
   the floor by construction, so they land in `genuine_wrong` regardless of which side is
-  right (an UPPER bound on fresh errors — confirming the direction is 1B.3b work). All 42
-  are enumerated in the committed manifest. Hard gate: `genuine_wrong_count ≤ manifest_count`
-  (42) — any NEW disjoint divergence not in the manifest fails CI. fresh_ahead_dispatch (132)
+  right (an UPPER bound on fresh errors — confirming the direction is 1B.3b work). They
+  are all enumerated in the committed manifest. Hard gate: `genuine_wrong_count ≤ manifest_count`
+  — any NEW disjoint divergence not in the manifest fails CI. fresh_ahead_dispatch
   is always ALLOWED. NOT a clean win.
-  `fresh_missing=191` characterization: page_rec=115 codeunit_implicit_rec=24 trigger=38 other=14.
+  `fresh_missing` is characterized as page_rec, codeunit_implicit_rec, trigger and other.
 - **(resolve) `witness_contract_holds` made `pub(crate)` in `differential.rs`**;
   duplicate `route_witness_contract_holds` in `semantic_golden.rs` removed — now delegates
   to the single canonical implementation.
@@ -51812,7 +51597,7 @@ Everything below this heading is the cumulative pre-1.0 history.
   the "target not found in any indexed app" arm was constructing an
   `AbiSymbol { app: caller_app_ref, … }` route.  Because the raw ABI index
   only contains dep-app entries (not the workspace app), this caused
-  `abi_ingestion_integrity` to report 30 "unmapped" routes.  Fixed to emit
+  `abi_ingestion_integrity` to report "unmapped" routes.  Fixed to emit
   `RouteTarget::Unresolved + Evidence::Unknown` (honest resolution failure).
 - **`build_program_graph` deduplicates `objects` and `routines` after sorting**
   (`src/program/build.rs`) —
@@ -51820,7 +51605,7 @@ Everything below this heading is the cumulative pre-1.0 history.
   `.alpackages`, the same source files could be parsed twice (once as
   workspace app, once as embedded dep), producing duplicate `RoutineNodeId`
   entries.  `emit_event_flow_edges` then emitted duplicate publisher edges,
-  inflating `histogram.total` by ~60% above the obligation count while coverage
+  inflating `histogram.total` above the obligation count while coverage
   still held (HashSet de-dup).  Fixed by adding `dedup_by` after `sort_by` for
   both vectors.
 
@@ -51875,11 +51660,11 @@ Everything below this heading is the cumulative pre-1.0 history.
   would still say PASS — the function demonstrably reads from raw IR.
 
   **Honest framing (the CDO workspace):** on CDO,
-  `l3_event_row_count=2` in-scope resolved event rows (CDO is an extension app —
-  L3 resolves an event pair only when BOTH publisher and subscriber are
+  `l3_event_row_count` counts very few in-scope resolved event rows
+  (L3 resolves an event pair only when BOTH publisher and subscriber are
   workspace-indexed source routines; base-app publishers arrive via
   SymbolReference as `AbiSymbol` routes and are not L3-"resolved"). Fresh matched
-  both (100% recall of a thin in-scope oracle). The STRUCTURAL coverage —
+  them all (full recall of a thin in-scope oracle). The STRUCTURAL coverage —
   arity-FP reconciliation, multiple `[EventSubscriber]` attrs, dispatch conditions
   (Manual/SkipLicense), InternalEvent non-shipping — is carried by the in-repo
   `tests/fixtures/events/` fixture workspace, not the CDO dual-run. `Manual`
@@ -51923,7 +51708,7 @@ Everything below this heading is the cumulative pre-1.0 history.
   Interface) and the implicit-trigger harness (ImplicitTrigger Multicast) and asserts
   all six zero-tolerance conditions simultaneously: `regression_unexplained=0`,
   `evidence_overclaim=0`, `unverified_extra=0` on each harness, plus the adjudicated
-  member divergence cap (≤56).  Prints a unified breakdown separating what Phase 4
+  member divergence cap.  Prints a unified breakdown separating what Phase 4
   closed from what is explicitly deferred.
 
   **Phase 4 closes (scoped sub-phase, NOT full spec-§7 whole-program completion):**
@@ -51931,16 +51716,16 @@ Everything below this heading is the cumulative pre-1.0 history.
     implementers; every Routine route is applicability-gated via
     `interface_route_applicable` (method/trigger/kind-level, IR-anchored);
     wrong-overload routes fail → `unverified_extra`; ambiguous overloads →
-    `Route{Unresolved, Unknown}` (no guessed route).  `regression_interface=0`
-    (drained), `fresh_ahead_interface` routes gate-proven.
+    `Route{Unresolved, Unknown}` (no guessed route).  `regression_interface`
+    is drained, `fresh_ahead_interface` routes gate-proven.
   - *ImplicitTrigger Multicast* — `resolve_implicit_trigger` gated vs L3
-    `DispatchKind::ImplicitTrigger` oracle; `matched=167`,
+    `DispatchKind::ImplicitTrigger` oracle;
     `fresh_ahead_trigger` + `fresh_ahead_validate_fanout` routes applicability-proven;
     empty-target sites → `extra_site` (no triggers on table, benign).
   - *Object/Enum instance-builtins* — CurrPage/CurrReport framework singletons and
     typed-variable Page/Report receivers gated via `instance_builtin_route_applicable`;
-    Enum-static dispatch gated via `member_builtin`; `fresh_ahead_instance_builtin=243`,
-    `fresh_ahead_enum_static` routes gate-proven; `unverified_extra=0`.
+    Enum-static dispatch gated via `member_builtin`; `fresh_ahead_instance_builtin` and
+    `fresh_ahead_enum_static` routes gate-proven; no `unverified_extra`.
 
   **Explicitly excluded (honest scope — not claimed as closed):**
   - *EventFlow (Phase 4b)* — deferred: oracle qualification, `ManualBinding`
@@ -51950,14 +51735,12 @@ Everything below this heading is the cumulative pre-1.0 history.
   - *Deferred to 1B.3*: `regression_page_rec` (Page/PageExt implicit-Rec
     source-table gap), `regression_compound_receiver` (chained receiver type
     propagation), `regression_codeunit_implicit_rec` (Codeunit TableNo/TestRunner
-    implicit-Rec), `trigger.missing_site=78` (L3 ImplicitTrigger sites with no fresh
-    peer), and 17 Cat-D divergences (same-object different-procedure overload
+    implicit-Rec), `trigger.missing_site` (L3 ImplicitTrigger sites with no fresh
+    peer), and the Cat-D divergences (same-object different-procedure overload
     disambiguation).
 
-  Paired-subset results on the CDO workspace:
-  Member — `matched=7178`, `regression_unexplained=0`, `unverified_extra=0`,
-  `verified_win=2790`, `fresh_ahead_instance_builtin=243`, `divergence=56` (cap);
-  Trigger — `matched=167`, `regression_unexplained=0`, `unverified_extra=0`.
+  Paired-subset results on the CDO workspace, for both Member and Trigger:
+  no `regression_unexplained`, no `unverified_extra`; Member's `divergence` is at its cap.
 
 - **Phase-4 Task 3: ImplicitTrigger Multicast gating** (`src/program/resolve/differential.rs`,
   `tests/program_resolve_harness.rs`) — adds `run_implicit_trigger_harness` comparing fresh
@@ -51970,7 +51753,7 @@ Everything below this heading is the cumulative pre-1.0 history.
   check → `fresh_ahead_validate_fanout`; Insert/Modify/Delete routes gate via
   `implicit_trigger_route_applicable` → `fresh_ahead_trigger`; empty-target sites (no triggers
   on table) → `extra_site` (benign).  Result on the CDO workspace:
-  `matched=167`, `regression_unexplained=0`, `evidence_overclaim=0`, `unverified_extra=0`.
+  no `regression_unexplained`, no `evidence_overclaim`, no `unverified_extra`.
 - **Phase-4 Task 2: Interface Polymorphic fan-out** (`src/program/resolve/resolver.rs`,
   `src/program/resolve/differential.rs`) — `resolve_member` now implements the
   `ReceiverType::Interface { name_lc }` arm: fans out to all known implementers via
@@ -51983,9 +51766,9 @@ Everything below this heading is the cumulative pre-1.0 history.
   filter; extended `fresh_combined` to carry site arity and original routes; wired
   `interface_route_applicable` in the FreshOnly handler so every Routine route emitted for
   an interface call is applicability-checked (`fresh_ahead_interface` or `unverified_extra`).
-  Result on the CDO workspace: `regression_interface=0` (drained),
-  `unverified_extra=0`, `regression_unexplained=0`, `divergence=56` (cap raised from 45;
-  11 new divergences are fan-out sites where fresh emits N targets and L3 emits 1).
+  Result on a private workspace: `regression_interface` drained,
+  no `unverified_extra`, no `regression_unexplained`, `divergence` cap raised (the
+  new divergences are fan-out sites where fresh emits N targets and L3 emits 1).
 
 ### Fixed
 - **Phase-4 Task 1: FreshOnly gate discriminator bug** (`src/program/resolve/differential.rs`) —
@@ -51993,7 +51776,7 @@ Everything below this heading is the cumulative pre-1.0 history.
   `instance_builtin_route_applicable` predicate to ALL FreshOnly sites with non-empty targets,
   not just instance-builtin fan-out routes.  Direct single-dispatch routes (Routine/AbiSymbol
   targets from `resolve_in_object`) were misclassified as `unverified_extra` instead of
-  `extra_site`, producing 1223 false `unverified_extra` entries on CDO.  Fix: discriminate
+  `extra_site`, producing false `unverified_extra` entries on CDO.  Fix: discriminate
   FreshOnly sites by their canonical target type — routes with `CanonicalTarget::kind=255`
   (Builtin) and `"PageInstance::"` / `"ReportInstance::"` prefix are instance-builtin fan-out
   routes (gate via `instance_builtin_route_applicable` with kind derived from the BuiltinId
@@ -52001,9 +51784,9 @@ Everything below this heading is the cumulative pre-1.0 history.
   all other non-empty routes are direct single-dispatch and go to `extra_site`.  Additionally
   handles `Framework(PageInstance/ReportInstance)` receivers (CurrPage/CurrReport singletons)
   by deriving `ObjectKind` from the BuiltinId prefix rather than from the receiver type.
-  CDO gate result: `unverified_extra=0`, `fresh_ahead_instance_builtin=243` (3 typed-var
-  Object + 240 Framework/CurrPage singletons), `extra_site=1229`, `regression_unexplained=0`,
-  `evidence_overclaim=0`, `missing_site=0`, deterministic.
+  CDO gate result: no `unverified_extra`, `fresh_ahead_instance_builtin` holds typed-var
+  Object receivers and Framework/CurrPage singletons, no `regression_unexplained`,
+  no `evidence_overclaim`, no `missing_site`, deterministic.
 
 ### Added
 - **Phase-3 Task 5: Member-resolution gate vs L3** (`src/program/resolve/differential.rs`,
@@ -52015,12 +51798,12 @@ Everything below this heading is the cumulative pre-1.0 history.
   fan-out), `regression_enum_static` (enum-static deferred), `regression_page_rec`
   (`Record{None}` — Page/PageExt implicit-Rec table gap), `regression_scalar` (Primitive
   by-design), two new named deferral buckets: `regression_compound_receiver` (chained dotted
-  receiver e.g. `CurrPage.SubPage.Page` — Phase-4; 47 on CDO) and
+  receiver e.g. `CurrPage.SubPage.Page` — Phase-4) and
   `regression_codeunit_implicit_rec` (Codeunit with `TableNo`/`Subtype=TestRunner` implicit
-  `Rec` parameter not captured in IR; 24 on CDO).  CDO gate result (honest paired-subset):
-  `regression_unexplained=0`, `evidence_overclaim=0`, `verified_win=2744` (fresh resolved
-  2744 sites L3 left empty), `matched=7164`, `missing_site=0` (vs Phase-2 baseline of 3397
-  — the capstone metric showing Phase-3 coverage), `divergence=45` (adjudicated: fresh more
+  `Rec` parameter not captured in IR).  Gate result on a private workspace (honest paired-subset):
+  no `regression_unexplained`, no `evidence_overclaim`, `verified_win` holds sites that fresh
+  resolved and L3 left empty, no `missing_site` left (Phase 2 still had some
+  — the capstone metric showing Phase-3 coverage), every `divergence` adjudicated (fresh more
   precise than L3 on resolved targets).  Determinism asserted by two consecutive runs.
   `MemberResolutionReport` has 18 fields.
 - **Phase-3 Task 3: Object/SelfObject member dispatch** (`src/program/resolve/resolver.rs`) —
@@ -52031,7 +51814,7 @@ Everything below this heading is the cumulative pre-1.0 history.
   semantics).  SelfObject dispatch: `resolve_in_object` on the calling object itself.
   Both arms produce `Exact` shape with `Source`/`Abi`/`Unknown` evidence matching the target
   tier; OnRun-absent → Opaque boundary route.  Five new unit tests cover all branches.
-  Addresses ~800–1200 previously-Unknown member sites.
+  Addresses previously-Unknown member sites.
 - **Phase-2 Bare/Run resolution gate vs L3** (`src/program/resolve/differential.rs`,
   `src/program/resolve/resolver.rs`, `src/program/resolve/extract.rs`,
   `tests/program_resolve_harness.rs`, Phase 2 Task 6) — `run_resolution_harness(&Path)
@@ -52051,16 +51834,16 @@ Everything below this heading is the cumulative pre-1.0 history.
   Also added `target_is_name: bool` to `CalleeShape::ObjectRun` and updated `classify_call`
   to use `ExprKind::DatabaseReference` for static ObjectRun target extraction. New
   `is_cross_app_regression` helper documents the dep-boundary SymbolReference gap. CDO
-  gate (honest paired-subset result): `regression_unexplained=0`, `evidence_overclaim=0`,
-  `unverified_extra=0`, `verified_win=1827`, `divergence=38` (all adjudicated — see
-  task-6-report.md), `regression_implicit_rec=90` (Phase 3 deferred). The raw rates
-  `fresh_unknown=4.5%` vs `l3_unknown=65.1%` are NOT comparable: denominators differ
-  (fresh=4795 in-scope Bare/Run sites vs L3=8196 in-scope edges; `missing_site=3397`
+  gate (honest paired-subset result): no `regression_unexplained`, no `evidence_overclaim`,
+  no `unverified_extra`, every `divergence` adjudicated (see
+  task-6-report.md), `regression_implicit_rec` left (Phase 3 deferred). The raw rates
+  `fresh_unknown` and `l3_unknown` are NOT comparable: denominators differ
+  (fresh counts in-scope Bare/Run sites, L3 in-scope edges; `missing_site`
   are L3 Direct/Member-dispatch sites fresh defers to Phase 3) and fresh emits Builtin
-  targets while L3 builtin edges carry `to=None`. Honest result: on the paired subset
-  (`matched=4304`), fresh has 0 unexplained regressions and 1827 verified wins over L3.
+  targets while L3 builtin edges carry `to=None`. Honest result: on the paired subset,
+  fresh has no unexplained regression and has verified wins over L3.
   Whole-branch fix wave added: symmetric paired-subset assertion
-  (`total_regressions <= verified_win`), bounded divergence cap (`divergence <= 38`),
+  (`total_regressions <= verified_win`), bounded divergence cap,
   permanent divergence summary print, and honesty comments on `unverified_extra` and
   `is_implicit_rec_regression`. Determinism asserted by two consecutive runs.
 - **L3 PCallSite projection + Phase-1 site-parity gate** (`src/program/resolve/differential.rs`,
@@ -52071,11 +51854,11 @@ Everything below this heading is the cumulative pre-1.0 history.
   `extra_recordop` / `extra_commit` / `extra_implicit_rec` / `extra_unexplained`.
   `extract_sites_for_routine` added to `extract.rs` (per-routine scoping to prevent double-
   counting when multiple same-named triggers exist in one object). Three root causes
-  investigated and fixed on the CDO workspace: (1) ancestor `.alpackages` CDO dep with
+  investigated and fixed: (1) a dependency in an ancestor `.alpackages` with
   identical `AppId` polluted fresh set → `ws_file_set` filter; (2) multi-same-name-trigger
   double-counting → per-routine extraction; (3) report-dataitem-trigger implicit-Rec
-  approximation → `dataitem_source_table.is_some()` guard. CDO gate: `matched=13431`,
-  `missing_site=0`, `unaligned=0`, `extra_unexplained=0`, `extra_recordop>0`; determinism
+  approximation → `dataitem_source_table.is_some()` guard. CDO gate:
+  no `missing_site`, no `unaligned`, no `extra_unexplained`, `extra_recordop>0`; determinism
   asserted by two consecutive runs.
 - **Dual-run differential harness + `aldump --program-call-graph-stats`**
   (`src/program/resolve/differential.rs`, `src/bin/aldump.rs`, Phase 0 Task 7) —
@@ -52086,7 +51869,7 @@ Everything below this heading is the cumulative pre-1.0 history.
   `regression`, `missing_site`, `extra_site`, `unaligned`. Phase-0 baseline:
   stub resolves nothing → `regression == matched` (all paired sites regress); this
   is the gap Phases 1–4 will close. `aldump --program-call-graph-stats <workspace>`
-  prints the `DiffReport` as JSON. CDO gate: `matched > 1000` and `unaligned < 5%`
+  prints the `DiffReport` as JSON. CDO gate: a floor on `matched` and a ceiling on `unaligned`
   confirm the Tasks 4–6 key encodings align on real data; determinism asserted by
   two consecutive runs.
 - **L3 → canonical oracle adapter** (`src/program/resolve/differential.rs`,
@@ -52097,12 +51880,12 @@ Everything below this heading is the cumulative pre-1.0 history.
   columns are UTF-16 vs byte (documented in the function doc, handled by the
   matcher).  Shared helpers extracted: `callee_fp`, `object_kind_str_to_tag`,
   `make_canonical_key` — both projections call these so encodings cannot drift.
-  CDO-gated test confirms >1000 edges projected and every site has a real span.
-- **CDO whole-program node-graph robustness + app-qualification gate** (`tests/program_graph.rs`) —
-  integration test (`CDO_WS`-guarded) that runs `build_program_graph` over the real CDO
+  CDO-gated test confirms that edges are projected and every site has a real span.
+- **Whole-program node-graph robustness + app-qualification gate** (`tests/program_graph.rs`) —
+  integration test (env-guarded) that runs `build_program_graph` over a real private
   dependency snapshot, asserts panic-free completion, and verifies the resulting graph is
-  deep (>500 objects, >2000 routines) and app-qualified (nodes span ≥2 apps) with objects
-  deterministically sorted by `NodeId`. On CDO the graph spans the workspace and its
+  deep (floors on objects and routines) and app-qualified (nodes span ≥2 apps) with objects
+  deterministically sorted by `NodeId`. There the graph spans the workspace and its
   dependency apps. Capstone gate for Plan 1B.1.
 - **`ProgramGraph` + topology-scoped object index** (`src/program/graph.rs`,
   `src/program/build.rs`) — `build_program_graph(&AppSetSnapshot)` interns all
@@ -52121,7 +51904,7 @@ Everything below this heading is the cumulative pre-1.0 history.
   now routes through the cache. `SourceFile` gains `Serialize`/`Deserialize`.
 - **Snapshot robustness gate** (`tests/snapshot_robustness.rs`) — `cdo_snapshot_deep_parse_is_panic_free`:
   env-guarded (`CDO_WS`) integration test that builds the full CDO app-set snapshot
-  and deep-parses it; asserts no panic and >1000 files parsed (Plan 1A §3.7 gate).
+  and deep-parses it; asserts no panic and a floor on the files parsed (Plan 1A §3.7 gate).
 - **App-set snapshot ingestion substrate** (`src/snapshot/`) — per-app source
   acquisition with identity verification + trust tiers (Spec 1 / Plan 1A).
 - **`snapshot::parse_snapshot`** — deep-parse of snapshot source into the owned
@@ -52511,9 +52294,8 @@ so this is the first published v3-compliant build.)
   `preproc_conditional_{option_members,labels,rendering}`, `analysisviews_section`,
   `ternary_expression`, `preproc_split_if_then_begin_else_shared`). Unwrapped code parses
   byte-identically, so engine queries needed no change. Cross-app resolution is unchanged
-  on CDO (4 unknown / 13689 = 0.029%) and resolves slightly MORE on DC (resolved
-  18791→19103, unknown flat at 83 / 0.252%). All cli-a detector findings/evidence/factIds
-  and the (source-only) workspace fingerprint are unaffected by the grammar.
+  on CDO and resolves slightly MORE on DC (unknown flat). All cli-a detector
+  findings/evidence/factIds and the (source-only) workspace fingerprint are unaffected by the grammar.
 
 ### Fixed
 - **Implicitly-invoked procedures no longer flagged `unused-procedure`**
@@ -52529,8 +52311,8 @@ so this is the first published v3-compliant build.)
   apps that aren't loaded). `[InternalEvent]` publishers stay flagged when
   orphaned — they can only be subscribed within the same app, so an unused one is
   genuine dead code. Tracked per file in a new `implicitly_invoked` set cleared in
-  `remove_file` alongside the definitions. Validated on real Document Output
-  source: removes the false-positive public event publishers in one app while
+  `remove_file` alongside the definitions. Validated on real
+  source: removes the false-positive public event publishers while
   still flagging real dead procedures.
 - **`.gitattributes`: force `eol=lf` on `tests/**/*.md` goldens.** The gate PR-summary
   (`*.prsummary.md`) and r0 goldens are byte-compared, but `*.md` lacked the `eol=lf` rule
@@ -52564,7 +52346,7 @@ so this is the first published v3-compliant build.)
   such a global (`NoSeriesMgt.GetNextNo(...)`) degraded to `Unknown{UntrackedReceiver}`. A new
   `var_section_declarations` helper descends through the preprocessor wrappers; same-name branches
   are de-duplicated first-wins (mutually exclusive at compile time). DC deps-loaded:
-  realUnknownRate 0.304% → 0.252% (unknown 100→83).
+  lower realUnknownRate.
 
 ### Added
 - **`Version`/`File` static receivers + `CompanyProperty`/`SessionInformation` singletons.**
@@ -52572,14 +52354,14 @@ so this is the first published v3-compliant build.)
   interception (File/Version value-type catalogs); `CompanyProperty.DisplayName()` and
   `SessionInformation.*` resolve via the Step-2c singleton interception (new `CompanyProperty`
   framework kind with its 3-method catalog; `SessionInformation` kind already existed). DC
-  deps-loaded: realUnknownRate 0.337% → 0.304% (unknown 111→100).
+  deps-loaded: lower realUnknownRate.
 - **`this.OwnMethod()` self-instance calls resolve.** A bare `this` receiver (the modern-AL
   self-instance qualifier, e.g. `this.DoWork(...)` in a PageExtension) now
   types as the new `ReceiverType::SelfObject` and dispatches the method among the CALLER routine's
   own object's procedures (by `object_id`) — so it resolves for ANY object kind, including
   PageExtension/TableExtension that have no `ObjectKind` variant. The object-dispatch resolution
   tail was factored into a shared `resolve_method_in_object` helper. DC deps-loaded:
-  realUnknownRate 0.36% → 0.337% (unknown 118→111).
+  lower realUnknownRate.
 - **Enum/option VALUE references (`::`) resolve as enum receivers.** An enum member-access
   expression used as a receiver — `Rec."Document Type"::Order.AsInteger()`,
   `Enum::"Entry Kind"::Item.AsInteger().ToText()`, `LogEntry."Source Kind"::Customer.AsInteger()`
@@ -52593,7 +52375,7 @@ so this is the first published v3-compliant build.)
   used as a receiver — `"My Enum".FromInteger(x)`, `MyEnum.Names()` — now types as
   `Framework{Enum}` (resolved via a symbol-table `object_by_type_name("Enum", …)` lookup), so its
   static methods classify `builtin`. A real variable of the same name shadows it. CDO deps-loaded:
-  untracked-receiver 2→1, realUnknownRate 0.044% → 0.037%.
+  fewer untracked-receiver unknowns, lower realUnknownRate.
 - **Text/Code table fields resolve as Text receivers; field-kind resolution unified.** A
   Text/Code-typed table field used as a member receiver — `"My Text".Trim()`
   (implicit Rec), `MyRec."My Text".Contains(...)` (declared record) —
@@ -52601,33 +52383,33 @@ so this is the first published v3-compliant build.)
   mapping (blob/media/enum/option/text/code) is now a single shared `field_receiver_kind` helper
   used by BOTH the declared-record (`compound_field_receiver_kind`, renamed from
   `compound_blob_media_field_kind`) and implicit-Rec (`implicit_rec_field_builtin_kind`) paths,
-  so they can no longer drift. CDO deps-loaded: compound-receiver 4→3, untracked-receiver 3→2,
-  realUnknownRate 0.058% → 0.044%.
+  so they can no longer drift. CDO deps-loaded: fewer compound-receiver and untracked-receiver unknowns,
+  lower realUnknownRate.
 - **`Enum::"X"` static-type receivers.** `Enum::"My Enum".Ordinals()` / `.Names()` —
   a static enum TYPE reference via the generic `Enum::` qualifier — now types as `Framework{Enum}`
   so its static methods classify `builtin` via the EnumType catalog (and `Ordinals`/`Names` chain
   to List). Only the literal `Enum::` form matches; a value reference `SomeEnum::Value` is left
-  untouched. CDO deps-loaded: compound-receiver 6→4, realUnknownRate 0.073% → 0.058%.
+  untouched. CDO deps-loaded: fewer compound-receiver unknowns, lower realUnknownRate.
 - **`System` pseudo-singleton receiver.** `System.GetCollectedErrors()`, `System.Today()`, and
   the other qualified forms of AL's global runtime functions now classify `builtin` via a new
   `System` framework singleton (75-method catalog from the compiler `System` surface), wired
   into the Step-2c singleton interception alongside `Session`/`Database`/`NavApp`. CDO
-  deps-loaded: untracked-receiver 5→3, realUnknownRate 0.088% → 0.073%.
+  deps-loaded: fewer untracked-receiver unknowns, lower realUnknownRate.
 - **`Text`/`Code`/`Label` static receivers + `this.<member>` self-qualifier.** Two Phase-A
   receiver-typing additions: (1) the static-type-receiver interception (previously Xml-only) now
   also covers `Text`/`Code`/`Label`, so `Text.CopyStr(...)` and the other Text data-type static
   methods classify `builtin` via the Text catalog when no variable shadows the bare type name;
   (2) a `this.<member>` receiver (the AL self-instance qualifier) strips the `this.` prefix and
   re-infers on the remainder, so `this.MyDialog.Open()` resolves via the `MyDialog`
-  object global (Dialog). CDO deps-loaded: compound-receiver 8→6, untracked-receiver 9→5,
-  realUnknownRate 0.131% → 0.088%.
+  object global (Dialog). CDO deps-loaded: fewer compound-receiver and untracked-receiver
+  unknowns, lower realUnknownRate.
 - **`ControlAddIn`-typed variables resolve as control-add-in receivers.** A variable or
-  parameter declared `ControlAddIn "X"` (e.g. `Editor: ControlAddIn "My AddIn"`) now classifies as the `ControlAddIn` framework
-  receiver, so its member calls (`Editor.Load(...)`, page-callback methods) classify
+  parameter declared `ControlAddIn "X"` (e.g. `Editor: ControlAddIn "My AddIn"`) now classifies as the
+  `ControlAddIn` framework receiver, so its member calls (`Editor.Load(...)`, page-callback methods) classify
   `builtin` — JS-side platform invocations with no in-AL target — instead of
   `Unknown{NonObjectReceiverType}`. Same honest classification already applied to page
-  UserControl receivers. CDO deps-loaded: non-object-receiver-type 6→0, realUnknownRate
-  0.175% → 0.131%.
+  UserControl receivers. CDO deps-loaded: no non-object-receiver-type unknown left, lower
+  realUnknownRate.
 
 ### Fixed
 - **Quoted identifiers containing `(`/`[`/`.` parse as simple receiver names.**
@@ -52637,15 +52419,15 @@ so this is the first published v3-compliant build.)
   and friends fell to `Unknown{CompoundReceiver}`. Those characters are LEGAL inside an AL quoted
   identifier; only an embedded `"` (e.g. `"A"."B"`) signals a real compound. Now resolves the
   member call on the quoted field (Blob/stream intrinsics, etc.). CDO deps-loaded:
-  compound-receiver 17→8, realUnknownRate 0.241% → 0.175%.
+  fewer compound-receiver unknowns, lower realUnknownRate.
 - **Compound framework chains accept RecordRef/FieldRef/KeyRef bases.** The single-hop
   framework-chain resolver (`compound_framework_property_kind`) only matched a
-  `Framework{kind}` base, so `RecRef.Field(n).SetRange(...)` and `SourceRecRef.KeyIndex(1).M()`
+  `Framework{kind}` base, so `RecRef.Field(n).SetRange(...)` and `RecRef.KeyIndex(n).M()`
   — whose base `RecRef` infers to the DEDICATED `ReceiverType::RecordRef` variant, not
   `Framework{RecordRef}` — fell to `Unknown{CompoundReceiver}`. A new `framework_kind_of` helper
   maps the dedicated `RecordRef`/`FieldRef`/`KeyRef` receiver-type variants to their catalog
   kind, so the chain resolves (`RecRef.Field(n)` → FieldRef → `SetRange`/`SetFilter` builtin).
-  CDO deps-loaded: compound-receiver 22→17, realUnknownRate 0.278% → 0.241%.
+  CDO deps-loaded: fewer compound-receiver unknowns, lower realUnknownRate.
 
 ### Added
 - **Enum/Option table fields resolve as enum-value receivers.** An Enum/Option-typed table
@@ -52657,7 +52439,7 @@ so this is the first published v3-compliant build.)
   blob/media-only, now recognizes enum/option fields via first-token data-type matching (covers
   native `Enum "X"` and dep-ABI `format_type` output). `framework_method_return_type` maps Enum
   `Names`/`Ordinals` → List, so the chained `Rec."My Enum Field".Ordinals().Count()` resolves.
-  CDO deps-loaded: compound-receiver 31→22, realUnknownRate 0.343% → 0.278%.
+  CDO deps-loaded: fewer compound-receiver unknowns, lower realUnknownRate.
 - **Xml framework type names resolve as static receivers.** `XmlElement.Create(...)`,
   `XmlDocument.ReadFrom(...)`, `XmlDeclaration.Create(...)`, `XmlText.Create(...)` invoke STATIC
   factory/utility methods on the framework type itself. When the bare type name has no declared
@@ -52665,15 +52447,15 @@ so this is the first published v3-compliant build.)
   value types — EXCLUDES `XmlPort`, an AL object type), so Phase B classifies the static method
   via the shared Xml builtin catalog. `framework_method_return_type` also maps the Xml `Create*`
   factories → Xml, so chained `XmlElement.Create(Name).AsXmlNode()` resolves. CDO deps-loaded:
-  untracked-receiver 17→9, compound-receiver 35→31, realUnknownRate 0.431% → 0.343%.
+  fewer untracked-receiver and compound-receiver unknowns, lower realUnknownRate.
 - **Named return values are tracked as in-scope variables.** A procedure with a NAMED return
   value — `procedure CreateDefaultEntry() Entry: Record "My Entry"` — exposes
   that name as a usable variable inside the body (`Entry.Insert()`, `Entry.GetX()`). The
   routine scope projection now seeds the named return as a record variable (when record-typed)
   AND a general scalar variable (any type: `Codeunit`/`Interface`/framework), mirroring a local
   declaration. Member calls on a named return now resolve instead of falling to
-  `Unknown{UntrackedReceiver}`. CDO deps-loaded: untracked-receiver 28→17, realUnknownRate
-  0.511% → 0.431%.
+  `Unknown{UntrackedReceiver}`. CDO deps-loaded: fewer untracked-receiver unknowns, lower
+  realUnknownRate.
 - **`ALDUMP_DEBUG_UNKNOWN` diagnostic** — `--l3-unknown-breakdown-cross-app` now honors the
   `ALDUMP_DEBUG_UNKNOWN` env var (set to `1` for all, or a substring to filter by receiver
   shape) to dump each residual unknown edge's owning object/routine + receiver shape + method
@@ -52686,8 +52468,8 @@ so this is the first published v3-compliant build.)
   projection now seeds EVERY dataitem's name as a record variable typed to its source table
   (`record_types` pass-1 resolves the `table_id` by name). Distinct from the per-dataitem
   implicit `Rec` of a dataitem trigger. Member calls on dataitem-named records now classify
-  `builtin` instead of `Unknown{UntrackedReceiver}`. CDO deps-loaded: untracked-receiver 57→28,
-  realUnknownRate 0.723% → 0.511%.
+  `builtin` instead of `Unknown{UntrackedReceiver}`. CDO deps-loaded: fewer untracked-receiver
+  unknowns, lower realUnknownRate.
 
 ### Changed
 - **Codeunit `TableNo` seeds an implicit `Rec`.** A codeunit with a `TableNo` property runs
@@ -52695,9 +52477,8 @@ so this is the first published v3-compliant build.)
   unqualified inside the codeunit), so `Rec.<proc>()` / `Rec.<field>` in such a codeunit now
   resolve instead of falling to `Unknown{UntrackedReceiver}`. `TableNo` is read in the routine
   projection (NAME or NUMBER) and set as the seeded `Rec`'s `table_name`; `record_types` pass-1
-  now resolves either form via `resolve_table_ref_to_id`. CDO untracked-receiver 81→57,
-  realUnknownRate 0.898% → 0.723%; DC untracked 153→85, 1.71% → 1.49% (DC has many TableNo
-  processing codeunits).
+  now resolves either form via `resolve_table_ref_to_id`. CDO and DC: fewer
+  untracked-receiver unknowns, lower realUnknownRate.
 
 ### Added
 - **Framework method/property return chains** — extends the single-hop framework-property
@@ -52708,7 +52489,7 @@ so this is the first published v3-compliant build.)
   `Unknown{CompoundReceiver}`. New `framework_method_return_type` map; `compound_framework_property_kind`
   now handles both the property and method-call form of `<prop>`. These AL framework conversions
   are deterministic (the return type never varies), so resolution is precise. CDO deps-loaded:
-  compound-receiver 53→35, realUnknownRate 1.03% → 0.898%.
+  fewer compound-receiver unknowns, lower realUnknownRate.
 - **Single-hop call-result compound receivers** (Feature C2, engine-d22). A
   compound receiver `Func().Method(...)` — a member call ON THE RESULT of a bare
   own-object procedure with a KNOWN return type — now types the receiver as that
@@ -52766,12 +52547,11 @@ so this is the first published v3-compliant build.)
 ### Fixed
 - **Quoted scalar variable names strip their quotes** (consistency with parameter and
   record-variable extraction). `extract_variables` (locals) and `extract_object_globals` keyed
-  a `quoted_identifier` variable by its raw text INCLUDING quotes (`"file blob"`), but
-  `simple_receiver_name` returns the inner unquoted name (`file blob`), so a member call on a
+  a `quoted_identifier` variable by its raw text INCLUDING quotes (`"my var"`), but
+  `simple_receiver_name` returns the inner unquoted name (`my var`), so a member call on a
   quoted scalar variable `"My Var".M()` missed the variable lookup → `Unknown{UntrackedReceiver}`.
   New `decl_name_lc` helper strips quotes on both scalar sites, matching the param/record-var
-  treatment. (No metric change on CDO — its residual untracked names are Blob FIELDS, not
-  quoted variables — but removes the latent asymmetry.)
+  treatment. (No metric change on CDO, but removes the latent asymmetry.)
 - **Grouped multi-name variable declarations capture every name.** The AL grammar's
   `variable_declaration` multi-name arm (`A, B, C : Type;`) emits one `name` field per
   variable, but `scope.rs` read only `child_by_field_name("name")` (the FIRST), silently
@@ -52779,17 +52559,17 @@ so this is the first published v3-compliant build.)
   vars, object-global record vars). Trailing names in a group were therefore untyped →
   `Unknown{UntrackedReceiver}` on any member call (and invisible to L5 detectors). New
   `decl_name_nodes` helper iterates `children_by_field_name("name", …)`; each declared name
-  becomes its own symbol. CDO deps-loaded: untracked-receiver 147→136, realUnknownRate
-  4.4941% → 4.4182%. No fixture uses grouped decls, so all goldens stay byte-stable.
+  becomes its own symbol. CDO deps-loaded: fewer untracked-receiver unknowns, lower
+  realUnknownRate. No fixture uses grouped decls, so all goldens stay byte-stable.
 - **Dependency symbols: recurse `Namespaces[]`** — the single biggest cross-app resolution
   hole. `engine::deps::symbol_reference::parse_symbol_reference` read only TOP-LEVEL object
   arrays (`Pages`, `Codeunits`, `Tables`, …). BC 24+ apps (every modern Microsoft + ISV
   `.app`) nest objects under `Namespaces[]` nodes, so the parser dropped almost the entire
   dependency object/routine/table set (Microsoft Base Application 28.0: top-level Pages = 10,
   recursive = 2609 — ~99% lost). `raw_objects` now recurses every `Namespaces[]` level via
-  `collect_raw_objects`. Combined with the three resolution fixes below, drove CDO
-  deps-loaded realUnknownRate **6.6767% → 4.4941%** (unknown 933→628, resolved 7390→7952,
-  external 304→15, record-table-procedure 296→0). Flat (pre-BC24) `.app`s are unaffected
+  `collect_raw_objects`. Combined with the three resolution fixes below, drove CDO's
+  deps-loaded realUnknownRate **down** (fewer unknown and external, more resolved,
+  no record-table-procedure unknown left). Flat (pre-BC24) `.app`s are unaffected
   (no `Namespaces` node → no recursion), so all existing goldens stay byte-stable.
 
 ### Changed
@@ -52799,20 +52579,20 @@ so this is the first published v3-compliant build.)
   classifies the field intrinsic as `builtin` instead of `Unknown{CompoundReceiver}`.
   `infer_receiver_type` splits on the LAST `.`, resolves the base record's table, and looks up
   the field — reusing the Blob/Media catalogs. Deeper chains (`CurrPage.<Part>.Page`) still
-  decline (the base is itself compound). CDO deps-loaded: compound-receiver 243→170,
-  realUnknownRate 2.88% → 2.34%.
+  decline (the base is itself compound). CDO deps-loaded: fewer compound-receiver
+  unknowns, lower realUnknownRate.
 - **Table procedures (not just triggers) seed the implicit `Rec`.** `implicit_base_receiver`
   only registered the implicit current record for table/tableextension TRIGGERS, but AL exposes
   the table's fields and procedures unqualified inside ANY of its methods. Broadened to table
   procedures, so (a) bare record-builtin calls (`Modify()`, `SetRange()`, …) in a table
   procedure are correctly captured as RECORD OPERATIONS on `Rec` instead of phantom
   global-builtin call edges; (b) explicit `Rec.<proc>()` and bare field accesses resolve. CDO
-  deps-loaded: untracked-receiver 136→81, realUnknownRate 3.208% → 2.88% (266 phantom builtin
+  deps-loaded: fewer untracked-receiver unknowns, lower realUnknownRate (phantom builtin
   call edges reclassified to record operations — a more accurate call graph, not lost edges).
   Regenerated `ws-d40` r1a/r2a goldens (the one fixture with a table procedure) — adds its
   implicit `Rec` record variable; no call-graph/coverage/detector golden changed.
 - **Blob / Media field receivers resolve to field intrinsics.** A `Blob`/`Media`/`MediaSet`
-  table FIELD used as a member receiver — bare on the implicit `Rec` (`"File Blob".CreateInStream(...)`)
+  table FIELD used as a member receiver — bare on the implicit `Rec` (`"My Blob".CreateInStream(...)`)
   or as a declared `Blob` variable — now classifies the field intrinsic
   (`CreateInStream`/`CreateOutStream`/`HasValue`/`Length`; media import/export/query) as
   `builtin`. New `ReceiverBuiltinKind::Blob`/`Media` + catalogs; `classify_receiver` maps the
@@ -52827,7 +52607,7 @@ so this is the first published v3-compliant build.)
   base) ∪ its TableExtensions via `resolve_by_name_and_arity_multi`. Own-object procedures are
   still tried FIRST so they shadow a same-named table procedure. New
   `implicit_rec_table_object_id` helper (NAME- or NUMBER-form table ref). CDO deps-loaded:
-  bare-unresolved 169→0, realUnknownRate 4.4182% → 3.208% (resolved +170). The fallback only
+  no bare-unresolved unknown left, lower realUnknownRate (more resolved). The fallback only
   binds to a REAL name+arity match, so it cannot invent edges.
 - **Record member dispatch searches base table ∪ its TableExtensions.** A `TableExtension`
   procedure is globally callable on the base record in AL but lives under the extension's own
@@ -52835,7 +52615,7 @@ so this is the first published v3-compliant build.)
   Added `SymbolTable::table_extension_object_ids` (TableExtensions indexed by extends-target
   name AND number) + `resolve_by_name_and_arity_multi` (one candidate pool over a set of
   object ids); `dispatch_record` now unions the base table with every TableExtension extending
-  it. Resolves e.g. a `Rec.OpenMessage()` shape (defined in a CDO `TableExtension` on a base
+  it. Resolves e.g. a `Rec.OpenMessage()` shape (defined in a `TableExtension` on a base
   BC table).
 - **Numeric `SourceTable` / extends-target resolution.** Dependency `.app` symbols encode a
   page's `SourceTable` and an extension's extends target as the table's object NUMBER (e.g.
@@ -52865,8 +52645,8 @@ so this is the first published v3-compliant build.)
     receiver's method by name+arity — object-run is Codeunit-gated, so this is a plain procedure
     lookup).
   - `CurrPage.<UserControl>.<m>()` → a control-add-in `builtin` edge (below).
-  CDO deps-loaded: compound-receiver 170→62, realUnknownRate **2.336% → 1.548%** (resolved +63,
-  builtin +37; total edges unchanged). No fixture exercises page controls, so all goldens stay
+  CDO deps-loaded: fewer compound-receiver unknowns, **lower realUnknownRate** (more resolved
+  and builtin; total edges unchanged). No fixture exercises page controls, so all goldens stay
   byte-stable.
 - **`CurrPage.<UserControl>.<method>()` resolves to a control-add-in `builtin` edge.**
   A page `usercontrol(Body; "Some AddIn")` accessed as `CurrPage.Body.SetContent(...)`
@@ -52882,8 +52662,8 @@ so this is the first published v3-compliant build.)
   object, the resolver now falls back to the EXTENDS-TARGET base object's procedures before
   emitting `Unknown{BareUnresolved}`. Order: own-object → extends-target base → global
   builtin → `BareUnresolved`. Adds `SymbolTable::object_by_id` (exact-id index) and
-  `extends_base_object` helper in `call_resolver.rs`. CDO cross-app (deps-loaded): unknown
-  943 → 933 (−10 bare-unresolved edges now resolved); source-only: unchanged (CDO base
+  `extends_base_object` helper in `call_resolver.rs`. CDO cross-app (deps-loaded): fewer
+  unknown (bare-unresolved edges now resolved); source-only: unchanged (base
   pages are dep objects, only visible when `.alpackages` are loaded).
 - `aldump --l3-unknown-breakdown-cross-app <workspace>`: the DEPS-LOADED, PRIMARY-scoped
   unknown breakdown — the north-star work-list. Same merged-model + primary-edge scoping as
@@ -52898,20 +52678,21 @@ so this is the first published v3-compliant build.)
   `from` routine is NOT a dep routine (`dep_routine_ids = {r | r.app_guid ∈
   fetched_app_guids}`). Same JSON shape as `--l3-call-graph-stats` plus `depAppsLoaded`.
   This is the honest whole-program real-`unknown` rate (dep symbols present for resolution;
-  dep-internal call sites excluded from the denominator). CDO baseline (10 dep apps loaded):
-  source-only 6.88% → deps-loaded primary 6.75% (resolved 7120→7380 +260; unknown 961→943
-  -18; external reclassified from unknown 558→304 with cross-app resolution active).
+  dep-internal call sites excluded from the denominator). CDO baseline (dep apps loaded):
+  the deps-loaded primary rate is slightly below the source-only one (more resolved, fewer
+  unknown and external with cross-app resolution active).
 
 ### Changed
 - L3 member dispatch: a `Variant`-typed receiver now classifies `dynamic` (spec §6
   honest taxonomy — the held type is runtime-determined) instead of real-`unknown`.
   `ReceiverType::Dynamic` + `dynamic_method` emit a `dispatch_kind = Dynamic` edge. CDO:
-  non-object-receiver-type 70→68, realUnknownRate 6.89%→6.88% (no new resolved edges).
+  slightly fewer non-object-receiver-type unknowns, slightly lower realUnknownRate (no new
+  resolved edges).
 
 ### Fixed
 - **Witness reachability via reverse-BFS valid-node set** in `reconstruct_witness_paths`
   (Case C inherited-fact BFS): the per-edge `can_reach` memoized check (which scanned
-  the full direct-∪-inherited capability cone per node, calling `fact_equivalent` ~750k
+  the full direct-∪-inherited capability cone per node, calling `fact_equivalent` very many
   times per root on the CDO app) is replaced by a **one-shot reverse-BFS** computed once
   per `reconstruct_witness_paths` call. Carrier nodes (those with a direct fact equivalent
   to the target) are found by scanning `direct_facts_by_routine` (far fewer facts than the
@@ -52922,7 +52703,7 @@ so this is the first published v3-compliant build.)
   Correctness: `facts_by_routine[N].any(equiv fact)` ≡ "N is an ancestor-of-or-equal-to
   some carrier in the forward graph" ≡ "N ∈ reverse-BFS from carriers" — the valid set is
   identical. All goldens and contracts remain byte-stable. CDO `alsem analyze` wall time
-  ~20 min → < 1 min.
+  falls to about x0.05 or less.
 - **Skip non-ordering witness reconstruction** in `compute_digest_effects_for_ordering`:
   the ordering engine only grades `DB_INSERT / DB_MODIFY / DB_DELETE / COMMIT / HTTP /
   FILE / UI_CONFIRM / UI_MESSAGE / UI_WINDOW_OPEN / ERROR_THROW`; for all other effect
@@ -52939,19 +52720,19 @@ so this is the first published v3-compliant build.)
   O(depth) via a `Vec<String>` parent-chain walk (one allocation per *popped* node, shared
   across all out-edge checks for that node). Path materialisation walks parents on
   completion only (rare). Eliminates the `O(depth * out_degree)` per-expansion clone of
-  both the `HashSet<String>` and the `Vec<WitnessHop>` that dominated the per-state cost
-  (~46 µs/state). Eliminates per-expansion allocation overhead; all existing goldens and
+  both the `HashSet<String>` and the `Vec<WitnessHop>` that dominated the per-state cost.
+  Eliminates per-expansion allocation overhead; all existing goldens and
   contracts remain byte-identical. (CDO `analyze` wall time is dominated by the total
   number of `(root, fact)` BFS invocations on large workspaces, which this change does not
   address — see next milestone.)
 - L5 ordering/digest witness reconstruction no longer blows up on dense call graphs
   (the Record-table-procedure + implicit-Rec dispatch edges densified out-degree, which
-  made `alsem analyze` effectively non-terminating on the CDO app — 15k+ CPU-s). Three
+  made `alsem analyze` effectively non-terminating on the CDO app). Three
   behavior-preserving fixes (all `*.l3*`/r4f/digest/cli-b goldens byte-stable): (1)
   **reachability-directed pruning** in `reconstruct_witness_paths` — a frontier edge whose
   target cannot reach the target fact (per the already-computed `facts_by_routine` cone)
-  is skipped, discarding the dead-end subtrees that exhausted the 25k-state budget (was
-  ~83% of calls hitting the cap → 0%); (2) out-edges **pre-sorted once** at index build
+  is skipped, discarding the dead-end subtrees that exhausted the 25k-state budget (most
+  calls hit the cap before, none now); (2) out-edges **pre-sorted once** at index build
   instead of cloned+sorted per BFS state; (3) `compute_ordering_facts` restricted to roots
   whose cone carries an IO/UI effect (the only roots that can yield an ordering label),
   via the new `compute_digest_effects_for_ordering` — skipped roots produce empty ordering
@@ -52970,10 +52751,8 @@ so this is the first published v3-compliant build.)
   catalog miss → `Unknown { FrameworkMethodNotInCatalog }` (honest gap). The
   variables-first check (Step 2) is preserved — a user variable named `Session` correctly
   shadows the singleton. 6 new tests in `tests/l3cg_singleton_static_dispatch.rs`.
-  CDO (13,971 total edges): `unknown` 1,093 → 963 (−130),
-  `builtin` 5,079 → 5,209 (+130), `resolved` UNCHANGED at 7,120 (pure reclassification);
-  `realUnknownRate` 7.82% → 6.89% (−0.93 pp). Breakdown: `page` −50, `isolatedstorage`
-  −38, `report` −16, `session` −13, `navapp` −9, `taskscheduler` −4.
+  CDO: fewer `unknown`, as many more `builtin`, `resolved` UNCHANGED (pure
+  reclassification); lower `realUnknownRate`.
 - **Name residual unknowns in `--l3-unknown-breakdown`** (`src/engine/l3/call_resolver.rs`,
   `src/engine/l3/receiver_type.rs`, `src/engine/l3/resolution_class.rs`, `src/bin/aldump.rs`):
   the `BareUnresolved` path now threads the lowercased call name onto `CallEdge::unknown_method_name`
@@ -52983,12 +52762,12 @@ so this is the first published v3-compliant build.)
   shapes embed the receiver expression (truncated to 120 chars), so `receiverShapeDetail`
   surfaces concrete identifiers. `unknown_breakdown` returns a 4-tuple (adding `bareCallDetail`
   split from the framework-method detail); `aldump` emits the new field. **Purely diagnostic —
-  zero resolution/classification changes, zero golden changes.** On CDO (13,971 edges, 1,093
-  true unknowns): 188 `bare-unresolved` names are now named; all 188 are user-defined
+  zero resolution/classification changes, zero golden changes.** On CDO
+  the `bare-unresolved` names are now named; all are user-defined
   application procedures (none are genuine platform globals — confirmed against the AL 18.0
-  compiler DLL's ClassDocumentationResources); the untracked-receiver `other` bucket (252
-  edges) now shows concrete names including `IsolatedStorage` (38), `Page` (50), `Report`
-  (16), `Session` (13), `NavApp` (9), `TaskScheduler` (4) — a road-map for future typed-
+  compiler DLL's ClassDocumentationResources); the untracked-receiver `other` bucket
+  now shows concrete names including `IsolatedStorage`, `Page`, `Report`,
+  `Session`, `NavApp`, `TaskScheduler` — a road-map for future typed-
   receiver static-method resolution.
 
 - **Task 6a — Implicit Rec/xRec receiver resolution** (`src/engine/l3/receiver_type.rs`):
@@ -53021,11 +52800,11 @@ so this is the first published v3-compliant build.)
   falls back to parsing the declared type via `record_types::record_table_name_of`, then calls
   `resolve_by_name_and_arity` with full arity/overload disambiguation. Edges become
   `resolution=resolved`, `dispatchKind=method`, `to=<routine-id>`. CDO
-  impact: `record-table-procedure` unknown edges 806 → 66 (−740), `resolved` 6358 → 7098
-  (+740), `realUnknownRate` 15.68% → 10.39% (−5.29 pp). Residual 66 unknowns are genuine
+  impact: far fewer `record-table-procedure` unknown edges, as many more `resolved`,
+  lower `realUnknownRate`. Residual unknowns are genuine
   non-resolvable cases: implicit `Rec` in table triggers (deferred to Task 6 — the implicit
   `Rec` is NOT in `routine.variables` so Step 2 returns UntrackedReceiver before Phase 3
-  fires), plus calls on record vars from unindexed external tables. Detector delta vs 1867
+  fires), plus calls on record vars from unindexed external tables. Detector delta vs the
   baseline: PENDING (analysis in progress; no new golden failures; oracle invariants pass).
   Contract oracle (Invariant 2: every resolved `to` exists in the symbol table) verified.
   Deferred: implicit-Rec table-trigger dispatch (requires Task 6 ReceiverType lattice).
@@ -53037,8 +52816,8 @@ so this is the first published v3-compliant build.)
   resolved), and a genuine non-global bare miss STILL classifies `unknown` (the catalog
   never swallows a real hole). Locks the clean-reclassification baseline before the
   graph-expansion phases. CDO cumulative after Tasks 1-3:
-  `realUnknownRate` 23.6% → 15.68%, unknown 3295 → 2191, builtin 3639 → 4743, resolved
-  unchanged at 6360 (pure reclassification, zero new resolved edges); `alsem analyze`
+  lower `realUnknownRate`, fewer unknown, as many more builtin, resolved
+  unchanged (pure reclassification, no new resolved edges); `alsem analyze`
   findings recorded (detector baseline for the graph-expansion FP checks).
 - Generated AL global-builtin catalog (`src/engine/l3/global_builtins.rs`): offline
   generator (`tools/gen-al-builtins/`) extracts all 785 distinct compiler-intrinsic method
@@ -53048,8 +52827,8 @@ so this is the first published v3-compliant build.)
   offline/manual (not in CI). Bare calls not resolved to the caller's own object whose
   name matches any catalog entry are reclassified from `unknown` (BareUnresolved) to
   `builtin` — a pure reclassification (no new resolved-to-routine edges). CDO impact,
-  as measured: bare-unresolved dropped 1247 → 188 (−1059), unknown total
-  3295 → 2236, `realUnknownRate` 23.6% → 16.0%; resolved count unchanged at 6360.
+  as measured: far fewer bare-unresolved, so fewer unknown in total and a
+  lower `realUnknownRate`; resolved count unchanged.
 - L3 call-graph: intrinsic built-in catalog (`src/engine/l3/member_builtins.rs`, `phf`
   perfect-hash) for Record / RecordRef / FieldRef / KeyRef + framework types (Json*,
   Http*, In/OutStream, TextBuilder, Dialog, List, Dictionary, Xml*). AL's
@@ -53064,17 +52843,13 @@ so this is the first published v3-compliant build.)
   (bare-unresolved / record-table-procedure / untracked-receiver / compound-receiver
   / framework-method-not-in-catalog / non-object-receiver-type / enum-static /
   callee-unknown / interface-no-impl). The work-list for the typed-resolution phases.
-  Measured on CDO (3295 unknown): bare-unresolved 1247, untracked-receiver 881,
-  record-table-procedure 812, compound-receiver 243, non-object-receiver-type 70,
-  framework-method-not-in-catalog 39, interface-no-impl 2, enum-static 1.
 - `aldump --l3-unknown-breakdown` now includes `"frameworkMethodDetail"` in the JSON
   output: a per-`(KindName::method)` breakdown of `framework-method-not-in-catalog`
   edges, sourced from the new `CallEdge.unknown_method_name` diagnostic field. Helps
   identify specific catalog gaps without full call-graph inspection.
 - Member-builtin catalog expanded from compiler JSON (`member_builtins.json`) closing
-  all 18 `framework-method-not-in-catalog` unknown edges on the CDO workspace (from 39
-  pre-global-builtin reclassification). Key additions: RecordRef `setrecfilter` + 26
-  new Builtin entries; Record 14 new methods (arefieldsloaded, currentcompany,
+  every `framework-method-not-in-catalog` unknown edge on a private workspace. Key additions:
+  RecordRef `setrecfilter` + 26 new Builtin entries; Record 14 new methods (arefieldsloaded, currentcompany,
   fullyqualifiedname, istemporary, readconsistency, readisolation, recordlevellocking,
   relation, securityfiltering, setascending, setbaseloadfields, tablename, truncate,
   loadfields); FieldRef 11 new enum-reflection methods; Json* types 35+ methods
@@ -53082,8 +52857,8 @@ so this is the first published v3-compliant build.)
   types expanded with certificate, cookie, secret-URI support; TextBuilder capacity
   methods; Dialog confirm/error/message/strmenu; XML types full union of all Xml*
   compiler types (60+ net-new entries). Pure reclassification — resolved count
-  unchanged. CDO after: `framework-method-not-in-catalog` = 0, unknown 2209→2191,
-  realUnknownRate 15.8%→15.7%.
+  unchanged. CDO after: no `framework-method-not-in-catalog` left, slightly
+  lower realUnknownRate.
 - **CurrPage / CurrReport receiver resolution → Page / Report-instance builtins**
   (`src/engine/l3/member_builtins.rs`, `src/engine/l3/receiver_type.rs`): the two
   AL language singletons `CurrPage` and `CurrReport` — which are not declared variables
@@ -53097,9 +52872,9 @@ so this is the first published v3-compliant build.)
   `"ReportInstance"` arrays. Phase B's Framework arm dispatches via the catalog: a
   hit emits `builtin`; a miss emits `Unknown { FrameworkMethodNotInCatalog }` (an
   honest catalog gap, not a regression). Pure reclassification — `resolved` count
-  unchanged. CDO after: `untracked-receiver::currpage` 319 → 0,
-  `untracked-receiver::currreport` 15 → 0, builtin 4745 → 5079 (+334), unknown
-  1427 → 1093 (−334), `realUnknownRate` 10.21% → 7.82% (−2.39 pp). Four new tests
+  unchanged. CDO after: no `untracked-receiver::currpage` and
+  no `untracked-receiver::currreport` left, more builtin, as many fewer unknown,
+  lower `realUnknownRate`. Four new tests
   in `tests/l3cg_currpage_dispatch.rs`.
 
 ### Changed
@@ -53114,8 +52889,8 @@ so this is the first published v3-compliant build.)
   Record arm, preserving the catalog-builtin-FIRST ordering (a Record intrinsic like `SetRange`
   stays `builtin` even when the receiver's table is out-of-source). Strangler-Fig Phase A/B:
   wiring only — no new inference sources. Behavior-preserving (ZERO golden changes; CDO
-  unchanged at resolved 7098 / builtin 4743 / unknown 1451 /
-  realUnknownRate 10.39%). New direct unit tests on `infer_receiver_type` prove each lattice
+  unchanged in resolved, builtin, unknown and
+  realUnknownRate). New direct unit tests on `infer_receiver_type` prove each lattice
   variant is inferred for a representative declared type.
 - L3 taxonomy refactor: replaced the stringly-typed `CallEdge.dispatch_kind: String` /
   `resolution: String` (a TS-port hangover) with strict Rust enums `DispatchKind` /
@@ -53392,8 +53167,7 @@ so this is the first published v3-compliant build.)
 - G-7 (docs/engine-gaps.md): `d1-db-op-in-loop` findings whose EVERY path root routine is
   provably dead are now DOWN-CONFIDENCED — confidence drops one notch (likely → possible)
   and the rootCause gains "(looping routine appears unreachable from any entry point; see
-  d14-dead-routine)" (found on a routine whose only
-  caller is commented out). Deliberately NOT suppression: d14's dead-determination has its
+  d14-dead-routine)". Deliberately NOT suppression: d14's dead-determination has its
   own open-world false positives (the engine is source-only — reflection-style invocation,
   unmodeled dispatch), so the finding KEEPS FIRING at the same severity, id, rootCauseKey,
   and fingerprint (the fingerprint hashes the rootCauseKey, not the rootCause text or
@@ -53416,8 +53190,8 @@ so this is the first published v3-compliant build.)
   say so explicitly. The rootCause names the terminal routine and attributes the loop to
   the ancestor: `"A loop in X reaches <Op> on <Table> in Z, which has no loop of its own —
   the operation runs once per iteration of that loop."` (previously the terminal routine
-  was never named, so the text read as if the op's own routine looped — CDO triage
-  batches 7, 10). WORDING ONLY, deliberately NOT suppression: these findings are
+  was never named, so the text read as if the op's own routine looped — CDO
+  triage). WORDING ONLY, deliberately NOT suppression: these findings are
   genuinely real (the op runs once per ancestor iteration — real SQL cost), so presence,
   severity, confidence, ids, rootCauseKeys, and fingerprints are all unchanged; a direct
   in-loop op and a transitive terminal op sitting inside the CALLEE's own loop keep the
@@ -53453,7 +53227,7 @@ so this is the first published v3-compliant build.)
   the consolidated gap-fix rebaseline task.
 - G-3 (docs/engine-gaps.md): `d33-unfiltered-bulk-write` no longer fires on a
   `DeleteAll`/`ModifyAll` whose receiver was provably filtered by a helper procedure call
-  earlier in the routine (CDO triage — `ApplyHeaderFilter(Rec)`,
+  earlier in the routine (`ApplyHeaderFilter(Rec)`,
   `ApplyLineFilter(Rec)`-style helpers). Implemented as
   `record_filtered_by_call_before` (`src/engine/l5/detectors/mod.rs`), the filter analog of
   G-10's load gate, consulted by d33 after its intraprocedural `was_filtered_before` scan.
@@ -53529,7 +53303,7 @@ so this is the first published v3-compliant build.)
   contains an IsTemporary guard); the real-app (CDO) rebaseline remains with the
   consolidated gap-fix rebaseline task.
 - G-12 (docs/engine-gaps.md): `d3-missing-setloadfields` no longer fires on four clean FP
-  sub-classes from the CDO triage (batches 1, 8, 10/12). The "unloaded fields accessed"
+  sub-classes. The "unloaded fields accessed"
   computation now (1) excludes the table's PRIMARY-KEY fields (first key — `L3Table.keys[0]`
   member names; the PK is always loaded regardless of SetLoadFields), (2) excludes
   **FlowField** fields (`field_class == "FlowField"` — an uncovered FlowField read needs
@@ -53556,8 +53330,8 @@ so this is the first published v3-compliant build.)
   `Object Metadata`, `Table Metadata`, `Page Metadata`, `Codeunit Metadata`,
   `Report Metadata`, `Database Locks`, `Session`, `Active Session`, `Integer`, `Date`) —
   these have NO physical SQL backing (they read the platform's in-memory metadata store),
-  so an in-loop read of one is never a SQL round-trip (CDO triage:
-  `AllObjWithCaption`/`Field` reads in loops flagged "type not loaded"). The suppression is
+  so an in-loop read of one is never a SQL round-trip (triage:
+  such reads in loops flagged "type not loaded"). The suppression is
   a shared exact-name gate (`VIRTUAL_SYSTEM_TABLES` allowlist + `is_virtual_system_table` +
   `op_targets_virtual_system_table` in `src/engine/l5/detectors/mod.rs`, same pattern as
   G-9's `is_platform_loaded_trigger_rec`): the op's type did NOT resolve to a workspace
@@ -53578,7 +53352,7 @@ so this is the first published v3-compliant build.)
   thing after an unconditional `exit(...)`/`Error(...)`/`CurrReport.Quit` is comment or
   pragma trivia — `exit(0); // note` (trailing inline comment), an own-line comment after
   the exit, and the comment-trailed single-line / conditional-fall-through exit shapes from
-  the CDO triage (batches 4/7/11/12) all stop firing. Root cause: the L2
+  the CDO triage all stop firing. Root cause: the L2
   unreachable-after-exit scan (`src/engine/l2/body_walk.rs`, code_block entry) collected
   `named_children` as "statements", and in the V2 grammar `comment` / `multiline_comment` /
   `pragma` nodes are named children of `code_block` — so a comment was flagged as the "next
@@ -53598,7 +53372,7 @@ so this is the first published v3-compliant build.)
 - G-1 (docs/engine-gaps.md): `d1-db-op-in-loop` no longer fires on the `Next()` that IS the
   `until <var>.Next() = 0` terminator of the very loop being iterated — that `Next()` is the
   loop's own per-iteration cursor advancement (removing it breaks the loop), never an
-  actionable db op (the single largest crit/high FP class in the CDO triage). The
+  actionable db op (a common FP class). The
   suppression is an exact structural proof: the L2 body walk now marks a record op whose node
   sits inside the `condition` field of its NEAREST enclosing `repeat_statement`
   (`PRecordOperation.in_until_condition`, serde-skipped so every feature-level golden stays
@@ -53621,8 +53395,8 @@ so this is the first published v3-compliant build.)
   (`OnValidate`, `OnAction`, `OnAfterGetRecord`, `OnDrillDown`, `OnAfterGetCurrRecord`) or
   table field `OnValidate` triggers — the AL platform has already loaded `Rec` before those
   triggers run, and a field `OnValidate` calling `Validate(...)` on a sibling field is normal
-  field-chain validation whose persistence is the caller's job (the single largest medium/low
-  FP class in the CDO triage). The suppression is an exact structural gate
+  field-chain validation whose persistence is the caller's job (a common
+  FP class). The suppression is an exact structural gate
   (`is_platform_loaded_trigger_rec` in `src/engine/l5/detectors/mod.rs`): routine
   `kind == "trigger"` + owning object type Page/PageExtension (page trigger-name set) or
   Table/TableExtension (`OnValidate`) + op receiver `Rec` (case-insensitive); anything

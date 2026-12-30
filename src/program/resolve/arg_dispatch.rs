@@ -1076,10 +1076,9 @@ fn type_one_arg(
                 }
             }
         }
-        // An element of a declared array (`RequestHeaders[i, 1]`): the
-        // array's element type, and a variable (it binds a `var` parameter).
-        // Continia's `Http.AddRequestHeader(RequestHeaders[i, 1],
-        // RequestHeaders[i, 2])` over `(Text, Text)` / `(Text, SecretText)`
+        // An element of a declared array: the array's element type, and a
+        // variable (it binds a `var` parameter). Without it, a call with two
+        // elements of a Text array over `(Text, Text)` / `(Text, SecretText)`
         // stayed ambiguous. Indexing anything else (a Text's Char) stays
         // untyped.
         ExprKind::Index { base, .. } => {
@@ -1229,7 +1228,7 @@ fn type_one_arg(
         //   ("AL requires a VARIABLE for a `var` argument... a field
         //   expression is never itself a variable") and shipped `false` with
         //   an explicit "No investigation" note. Live-probed this task
-        //   (`al.exe` v18.0.37.11445, CDO's `.alpackages` cache, platform/
+        //   (`al.exe` v18.0.37.11445, platform/
         //   application `28.0.0.0`): a `var Code[20]` parameter called with
         //   a plain table field (`Cust."No."`), a FlowField (`Cust."Balance
         //   (LCY)"`), and a field of a `temporary` record (`TempCust."No."`)
@@ -1952,8 +1951,8 @@ fn type_call_result_arg_member(
     // (`record_builtin_return_kind`), as the parens-less `Rec.RecordId` arm
     // types it. Business Foundation's `AddAction(ErrorInfo, Line.RecordId(),
     // …)` over `RecordId` / `Code[20]` stayed ambiguous.
-    // A RecordRef's/FieldRef's (`RecRef.Number()`, Continia CDN's
-    // `IsSalesDocument(RecordRef.Number())`), as the parens-less form.
+    // A RecordRef's/FieldRef's (`RecRef.Number()` as a call's argument), as
+    // the parens-less form.
     if matches!(route.target, RouteTarget::Builtin(_)) {
         match &base_receiver {
             // A framework method (`Token.AsValue()`): the kind it returns.
@@ -2851,7 +2850,7 @@ pub(crate) fn pick_candidate_with(
     // not. Judging it anyway made one untyped or inexactly-typed argument
     // there (an option value `Rec.Type::X`, an Option var into an Integer
     // param) block a pick the real discriminating position proves (b3 phase
-    // A, Task 5a: CDO's `EMailLog.InitNewEntry`). The comparison is computed
+    // A, Task 5a: seen in real code). The comparison is computed
     // from the FULL candidate set BEFORE any compatibility filtering (I9).
     let discriminating: Vec<usize> = (0..args.len())
         .filter(|&pos| candidates.windows(2).any(|w| w[0][pos] != w[1][pos]))
@@ -2880,9 +2879,9 @@ pub(crate) fn pick_candidate_with(
         // whole call while another candidate could still take the literal
         // there. When every other candidate is proven unable to (a text
         // literal against `Integer`), the gate has no choice to guard and rule
-        // (B) decides: Continia DO's `EMailLog.InitNewEntry(…, '', …)` over
-        // `TemplateLineNo: Integer` / `TemplateVariantValueCode: Code[20]`
-        // binds the `Code[20]` overload. A candidate another position already
+        // (B) decides: an empty text literal over an `Integer` and a
+        // `Code[20]` parameter at the same position binds the `Code[20]`
+        // overload. A candidate another position already
         // rules out is no choice either: System Application's
         // `AddBlobPutContentHeaders(…, BlobType::AppendBlob, 0, …)` over
         // `(…; var InStream; Enum; …)` / `(…; Text; Enum; …)` / `(…; Enum;
@@ -3476,8 +3475,8 @@ mod tests {
     }
 
     /// S9.0e, alc-proven: an argument that exactly matches a non-Variant
-    /// overload binds it over the Variant sibling (CDO's
-    /// `DataArchiveProvider.SaveRecord(RecordRef)`), for a var and a literal.
+    /// overload binds it over the Variant sibling (a RecordRef over
+    /// `RecordRef` / `Variant`), for a var and a literal.
     #[test]
     fn pick_candidate_exact_non_variant_beats_variant() {
         let candidates = vec![
@@ -3502,7 +3501,7 @@ mod tests {
     }
 
     /// S9.0e, alc-proven: a Variant argument binds the Variant overload
-    /// (CDO's `DataArchiveProvider.SaveRecord(RecordVariant)`).
+    /// over its `RecordRef` sibling.
     #[test]
     fn pick_candidate_variant_argument_binds_variant_overload() {
         let candidates = vec![
@@ -3526,7 +3525,7 @@ mod tests {
 
     /// An untyped argument at a NON-discriminating position (every candidate
     /// declares the identical parameter there) does not block the pick the
-    /// discriminating position makes — the CDO `InitNewEntry` shape.
+    /// discriminating position makes.
     #[test]
     fn pick_candidate_skips_untyped_argument_at_non_discriminating_position() {
         let args = vec![ArgDispatchInfo::untyped(), base_arg("integer")];
@@ -4291,9 +4290,9 @@ mod tests {
         assert!(!info.var_passable);
     }
 
-    /// THE #9/#10 AMBIGUOUS-FLIP SHAPE (T3): a `GetJsonAttribute(.., \
-    /// ReturnValue)`-style 2-overload call where the SECOND arg is the
-    /// caller routine's OWN named-return binding. Before this task the
+    /// THE #9/#10 AMBIGUOUS-FLIP SHAPE (T3): a call with two overloads
+    /// where the SECOND arg is the caller routine's OWN named-return
+    /// binding, which gives the argument its type. Before this task the
     /// binding could never be found in caller scope (no `return_name` field
     /// existed at all), so this position was always untyped and
     /// `pick_candidate` could never pick — this fixture proves the fix

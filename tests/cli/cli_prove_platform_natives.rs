@@ -1,7 +1,7 @@
 //! A call into a cataloged platform native (`Base64Convert`, Microsoft's `System`
 //! symbol package) has known behaviour.
 //!
-//! Continia DO reaches `Base64Convert.ToBase64`/`FromBase64` through System
+//! AL code reaches `Base64Convert.ToBase64`/`FromBase64` through System
 //! Application's `Base64 Convert Impl.`. They are `[Native]`: the `System`
 //! package has no AL body, so each call was an `unfetched-dependency` (an
 //! opaque cone), and the package brought its `symbol-only-boundary` gap, so

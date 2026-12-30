@@ -474,38 +474,39 @@ mod tests {
         format!("    path: {hops}")
     }
 
-    /// The witness paths of §7.5's sketch: a shared tail prints once, the
-    /// first use names it, later ones refer to it, each keeps its own last
-    /// hop, and the listing gives the hops back exactly.
+    /// Two witness paths with a common tail: it prints once, the first use
+    /// names it, later ones refer to it, each keeps its own last hop, and the
+    /// listing gives the hops back exactly.
     #[test]
     fn a_shared_run_prints_once_and_expands_back() {
-        let tail = "Codeunit \"Auto-Send Runner\" → Codeunit \"Auto-Send Runner\"::OnRun → \
-                    Codeunit \"E-Mail Handler\"::DocHandle → Codeunit \"E-Mail Handler\"::RunReport → \
-                    Codeunit \"E-Mail Handler\"::RunReportID";
+        // The second hop is an object without a member, after a hop in another object.
+        let tail = "Table \"Plant Bed\"::CheckFrost → Codeunit \"Greenhouse Night\" → \
+                    Codeunit \"Greenhouse Night\"::OnRun → Page \"Heater Panel\"::PickHeater → \
+                    Page \"Heater Panel\"::RaiseHeat";
         let lines = vec![
             "  witnesses:".to_string(),
             "    [via-hub] codeunit OnRun: A".to_string(),
             p(&format!(
-                "A → A::OnRun → [hub Codeunit.Run of a variable at a.al:4] → {tail} → SetFiles"
+                "A → A::OnRun → [hub Codeunit.Run of a variable at a.al:4] → {tail} → LogReading"
             )),
             "    [via-hub] codeunit OnRun: B".to_string(),
-            p(&format!("B → B::OnRun → B::Start → {tail} → SetFiles")),
+            p(&format!("B → B::OnRun → B::Start → {tail} → LogReading")),
             "  stopped: 1 path".to_string(),
         ];
         let before = lines.join("\n");
         let out = segment(lines);
         let text = out.join("\n");
-        assert!(text.contains("[segment S1: 5 hops] → SetFiles"), "{text}");
-        assert!(text.contains("B::Start → [S1] → SetFiles"), "{text}");
+        assert!(text.contains("[segment S1: 5 hops] → LogReading"), "{text}");
+        assert!(text.contains("B::Start → [S1] → LogReading"), "{text}");
         assert!(
             text.contains(&format!("  {LISTING}\n    S1: {tail}")),
             "{text}"
         );
         // Round-2 G33: `expand` also restores an elided object (a bare
-        // `SetFiles` after a hop in `Codeunit "E-Mail Handler"`).
+        // `LogReading` after a hop in `Page "Heater Panel"`).
         let want = before.replace(
-            "RunReportID → SetFiles",
-            "RunReportID → Codeunit \"E-Mail Handler\"::SetFiles",
+            "RaiseHeat → LogReading",
+            "RaiseHeat → Page \"Heater Panel\"::LogReading",
         );
         assert_eq!(expand(&text), want);
     }
@@ -527,7 +528,7 @@ mod tests {
             "Codeunit \"Job Queue\" (448)::After (called at dep:Base:src/JQ.al:120)",
             "[event] Codeunit Subs::OnAfter (raised at ws:src/S.al:7)",
             "Codeunit Subs::Work (called at ws:src/S.al:9)",
-            "Table \"CDO File\".\"Name\"::OnValidate",
+            "Table \"Seed Bag\".\"Name\"::OnValidate",
         ];
         let line = p(&hops.join(SEP));
         let elided = elide(vec![line.clone()]);

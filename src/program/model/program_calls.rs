@@ -41,7 +41,7 @@
 //!   analogue; L3 keeps these as operation sites, code map A6);
 //! - a call or run with an L3 operation site at the same key:
 //!   `op_shape_mismatch` (L3 says record op, the program says call; until
-//!   engine-switch S3.5 the bare implicit-`Rec` op; none on CDO now).
+//!   engine-switch S3.5 the bare implicit-`Rec` op).
 //!   No L3 call site is involved, but the adapter takes implicit-trigger
 //!   edges from the program, so these would get none;
 //! - otherwise `program_only_site`.
@@ -108,7 +108,7 @@
 //! edge gets one `Unknown(NoProgramSite)` edge. A trigger-capable record op
 //! with no matched program `ImplicitTrigger` edge gets no edge, and is counted
 //! in `adapter_l3_trigger_ops`. Since S3.5 the program engine classifies
-//! bare implicit-receiver ops as record ops too, so on CDO both counts are 0.
+//! bare implicit-receiver ops as record ops too, so both counts should be 0.
 //!
 //! **Order** is the legacy resolver's: call sites in routine order, then the
 //! trigger edges in routine/op order (`edge_order_is_call_sites_then_triggers`).
@@ -5757,8 +5757,8 @@ mod tests {
     }
 
     /// A bare implicit-`Rec` record op in a table: both engines make it a
-    /// record op (S3.5; before, the program engine made it a bare call, the
-    /// `op_shape_mismatch` sites on CDO).
+    /// record op (S3.5; before, the program engine made it a bare call, an
+    /// `op_shape_mismatch` site).
     #[test]
     fn bare_implicit_rec_op_is_a_record_op_in_both_engines() {
         let table = "table 50100 \"T\"\n{\n    fields\n    {\n        field(1; Code; Code[20]) { }\n    }\n    trigger OnModify()\n    begin\n    end;\n\n    procedure P()\n    begin\n        Modify();\n    end;\n}\n";

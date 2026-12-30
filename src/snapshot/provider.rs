@@ -249,9 +249,9 @@ mod tests {
     fn dummy_app() -> AppId {
         AppId {
             guid: "g".into(),
-            name: "Continia Document Output".into(),
-            publisher: "Continia Software".into(),
-            version: "29.0.0.0".into(),
+            name: "Harbour Core".into(),
+            publisher: "Example Software".into(),
+            version: "3.1.0.0".into(),
         }
     }
 

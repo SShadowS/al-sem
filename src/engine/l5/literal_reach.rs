@@ -5,11 +5,9 @@
 //! path binds `P` to the opposite literal ([`crate::engine::l4::param_guard`]),
 //! but only through non-recursive singleton SCCs: a recursive SCC shares one
 //! cone across its members, so a requirement on one member's parameter has
-//! nowhere to live. On Continia DO, `DocSave` calls `RunReport(false, …)`, which
-//! passes `UseQueue` on to `RunReportID`, where `if UseQueue then QueueMail`
-//! inserts a `CDO Queue Entry`; `RunReport` and `RunReportID` sit in one large
-//! recursive SCC, so the write reached `DocSave`'s cone and `prove … writes-table`
-//! answered `yes` for a path that cannot run.
+//! nowhere to live. A literal passed through such an SCC would leave the effect
+//! in the caller's cone, and `prove` would answer `yes` for a path that cannot
+//! run.
 //!
 //! G33: a routine that takes a record as a `Variant`, reads its table with
 //! `RecRef.GetTable(Variant)` and branches on `case RecRef.Number of

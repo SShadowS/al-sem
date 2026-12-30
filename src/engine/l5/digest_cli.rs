@@ -3586,9 +3586,9 @@ fn literal_reach_entries(pass: &LiteralPass<'_>, entries: &mut [DigestEntryResul
         // literal-dead), so find it: the root's guarded search to the first
         // live state owning one of the row's own operations, its evidence
         // operation first. Before, such a row printed its anchor with no
-        // `path:` and no reason (CDO: IssueReminder's `CDO Queue Entry`
-        // Insert, whose three listed paths all pass a call its literal
-        // arguments rule out). A row of the root's own body needs no search.
+        // `path:` and no reason (an insert whose listed paths all pass a call
+        // that literal arguments rule out). A row of the root's own body needs
+        // no search.
         // Rows with no source position (`unavailable`) are the no-path
         // section's (§4.1 section 13), and known-temporary rows print no
         // path; neither is searched.
@@ -6714,7 +6714,7 @@ pub(crate) mod tests {
         let scope = serde_json::json!({
             "status": "partial", "reasons": ["no-test-code", "test-apps-not-loaded"],
             "testProceduresConsidered": 0,
-            "testAppsNotLoaded": ["Continia Document Output 365 - Test"],
+            "testAppsNotLoaded": ["Harbour Crane Planning Board - Test"],
             "next": {"tool": "alsem_tests", "arguments": {"files": ["src/Messages/Order/Posting/OutgoingMessageRouter.Codeunit.al"]},
                      "why": "selects the tests of the sibling test apps this engine does not load", "kind": "ordinary"},
         });
@@ -7918,11 +7918,10 @@ pub(crate) mod tests {
 
     /// Round-4 n10 (bug 1 as reported): "owned by this app" is the table's
     /// DECLARING app, never where the write runs. Hand-stated: workspace code
-    /// inserts the dependency tables `dep/table/133` and `dep/table/130` (as
-    /// CDO's `CDOElectronicDocumentMgt` inserts Base App `Incoming Document
-    /// Attachment`), and a dependency routine entered at a crossing modifies
-    /// the workspace table `ws/table/7` (as CDO's `CDO Output Profile
-    /// Conflict` is written only beyond `Sales-Calc. Discount`::OnRun).
+    /// inserts the dependency tables `dep/table/133` and `dep/table/130` (Base
+    /// App's `Incoming Document Attachment` and `Incoming Document`), and a
+    /// dependency routine entered at a crossing modifies the workspace table
+    /// `ws/table/7`, which only dependency code writes.
     /// Expected by hand: 1 owned (`ws/table/7`), 2 by dependencies.
     ///
     /// DISCRIMINATION (2026-11-08): deciding ownership by where the write
@@ -7949,7 +7948,7 @@ pub(crate) mod tests {
         let own = own_insert("dep/table/133", "Incoming Document Attachment", 181);
         let own2 = own_insert("dep/table/130", "Incoming Document", 190);
         let mut beyond = crossing_row("DB_MODIFY", "cs:p", &["dep:Calc"], ("ws:src/F.al", 124));
-        beyond.group_resources = vec![("ws/table/7".to_string(), "Conflict".to_string())];
+        beyond.group_resources = vec![("ws/table/7".to_string(), "Tide Row".to_string())];
         let mut e = entry_with(vec![]);
         e.effects = vec![own, own2, beyond];
         let model = ws_model();

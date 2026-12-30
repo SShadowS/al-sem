@@ -678,7 +678,7 @@ fn d50_sees_the_variable_form_and_the_guarded_commit() {
     let guarded = line_of("Codeunit.Run(", "procedure GuardedCommitThenRun(");
     assert!(lines.contains(&var_run), "{lines:?} want {var_run}: {out}");
     assert!(!lines.contains(&guarded), "{lines:?} not {guarded}");
-    // ENG-22 (CDO's send-on-posting): a helper whose only write is inside its
+    // ENG-22: a helper whose only write is inside its
     // own checked run leaves nothing pending; one that writes after its run
     // does.
     let isolated = line_of(

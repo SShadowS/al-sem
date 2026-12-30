@@ -2736,7 +2736,7 @@ impl RoutineRollup {
                 c.rows.push(i);
                 // Round-4 literal routes: only a live row's path (a dead
                 // row's kept witness passes code the literals rule out, as
-                // c15's `HasAccessToModule` prefix did); a crossing with only
+                // c15's prefix did); a crossing with only
                 // dead rows has none.
                 if !e.literal_unreachable
                     && c.prefix_row
@@ -3541,8 +3541,8 @@ fn crossing_name(c: &CrossingView) -> &str {
 /// routines entered (a crossing with no known target by its id) and the
 /// distinct call sites (a crossing with no site by its id). One routine
 /// entered at two sites is one routine and two call sites; the crossings are
-/// never the routine count (CDO DocSave: `CSC Core`::IsAppActiveOrAskToActivate
-/// entered twice counted twice in "dependency routines entered that commit").
+/// never the routine count (a routine entered twice was counted twice in
+/// "dependency routines entered that commit").
 #[must_use]
 pub fn crossing_counts<'c>(crossings: impl IntoIterator<Item = &'c CrossingView>) -> EntryCount {
     let mut points: BTreeSet<&str> = BTreeSet::new();

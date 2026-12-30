@@ -378,7 +378,7 @@ mod tests {
 
     #[test]
     fn evaluate_cannot_fail_only_on_a_constant_that_parses() {
-        const G: &str = "{a7c3e1b4-9d2f-4a8e-b5c6-d7e8f9a0b1c2}";
+        const G: &str = "{457b9abe-1a23-4971-b2eb-7ec91a699cb1}";
         let fixed = |c: Option<&str>| {
             Some(FixedLocal {
                 constant: c.map(str::to_string),
@@ -407,7 +407,7 @@ mod tests {
         assert!(ok(&[ident("Id"), ident("Tok")]));
         assert!(ok(&[
             ident("Id"),
-            lit("'{A7C3E1B4-9D2F-4A8E-B5C6-D7E8F9A0B1C2}'")
+            lit("'{457B9ABE-1A23-4971-B2EB-7EC91A699CB1}'")
         ]));
         assert!(ok(&[ident("N"), ident("Seven")]));
         assert!(ok(&[ident("N"), lit("'-2147483647'")]));
@@ -429,11 +429,11 @@ mod tests {
         assert!(!ok(&[ident("N"), lit("''")]));
         assert!(!ok(&[
             ident("Id"),
-            lit("'a7c3e1b4-9d2f-4a8e-b5c6-d7e8f9a0b1c2'")
+            lit("'457b9abe-1a23-4971-b2eb-7ec91a699cb1'")
         ]));
         assert!(!ok(&[
             ident("Id"),
-            lit("'{a7c3e1b4-9d2f-4a8e-b5c6-d7e8f9a0b1cg}'")
+            lit("'{457b9abe-1a23-4971-b2eb-7ec91a699cbg}'")
         ]));
         assert!(!ok(&[ident("D"), lit("'2020-01-01'")]), "Date unsupported");
         assert!(!ok(&[ident("Unknown"), ident("Tok")]), "no such variable");

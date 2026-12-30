@@ -14,7 +14,7 @@
 //! - two existing joins keep the one claim they always took, through their own
 //!   named accessor: `query effects`' `origin` takes the LAST claiming row
 //!   ([`OperationIndex::last_record_operation`], #160 step 11b §4.6, class P;
-//!   ConTinAI reads `origin` directly), and explain takes the FIRST
+//!   another program that reads the output takes `origin` directly), and explain takes the FIRST
 //!   ([`OperationIndex::first_record_operation_row`]).
 //!
 //! An operation id names a record operation (`Insert`, `Modify`, …, which is

@@ -24,7 +24,7 @@ codeunit 50500 "CatDCuA"
 codeunit 50501 "CatDCuB"
 {
     // Same name, same arity as CatDCuA.SharedProc.
-    // In a real CDO workspace both codeunits are in scope from the caller,
+    // In a real workspace both codeunits are in scope from the caller,
     // creating the ambiguity that causes Cat-D genuine_wrong.
     procedure SharedProc()
     begin
@@ -37,7 +37,7 @@ codeunit 50502 "CatDCuC"
     procedure Caller()
     begin
         // Bare call: fresh resolves to CatDCuA.SharedProc (first-in-scope wins).
-        // In CDO, if L3 used a different scope-ordering heuristic and picked
+        // In real code, if L3 used a different scope-ordering heuristic and picked
         // CatDCuB.SharedProc, this becomes a Cat-D genuine_wrong site.
         SharedProc();
     end;

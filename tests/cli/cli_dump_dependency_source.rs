@@ -1,8 +1,8 @@
 //! `aldump --dump-dependency-source <ws> <out>` writes the AL the engine reads
 //! from inside each dependency `.app` to `<out>/<app guid>/<virtual path>`, the
 //! path a dependency citation `dep:<guid>:<path>` names, with the same text.
-//! Asked by the CONtinAI pipeline, so citations into Continia Core's
-//! synthesized AL resolve to a file and line.
+//! So a citation into a dependency's AL, synthesized AL included, resolves to
+//! a file and line.
 
 use std::process::Command;
 

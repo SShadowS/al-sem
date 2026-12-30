@@ -2,9 +2,9 @@
 //!
 //! Under rule B a witness path ends where it enters dependency code, and a
 //! boundary group lists every table that code reaches. A `prove` answer on such
-//! a group named the boundary only: Continia DO's `writes-table:CDO E-Mail Log`
-//! was `yes` through `Base Application.CalcInvDiscForHeader`, with no way to
-//! see how Base Application code reaches a DO table.
+//! a group named the boundary only: a `writes-table` question on a workspace
+//! table was `yes` through a Base Application routine, with no way to see how
+//! Base Application code reaches that table.
 //!
 //! The path comes from the guarded search G23/G33 already run over the same
 //! graph the cone was built over ([`LiteralReach::live_tree`]): from the root,
@@ -20,8 +20,7 @@
 //! group's crossing. Before, it was the first state in the root's search
 //! order owning the operation, so a shorter workspace route to the same
 //! operation won and a group "beyond `Codeunit X::Y`" was shown a path that
-//! never entered `X::Y` (Continia DO: `RunReportID`'s `CDO E-Mail Log` beyond
-//! `Codeunit Sales-Calc. Discount::OnRun`). Now the path is the root's
+//! never entered `X::Y`. Now the path is the root's
 //! search up to one of the crossing's typed edges, then the search from that
 //! entry with the bindings it had ([`LiteralReach::group_witness`]). The
 //! `hops` strings keep their shape; [`GroupPath`] adds the structured

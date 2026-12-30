@@ -1,11 +1,11 @@
 //! Task 3 (temp-state) — object-global record-var PROMOTION + SHADOWING.
 //!
-//! # What is being fixed (the CDO false-critical class)
+//! # What is being fixed (a class of false criticals)
 //!
 //! A codeunit MEMBER (object-global) record var such as
-//! `Files: Record "CDO File" temporary;` was never seen by the L2 body walk
+//! `Buf: Record "Bar" temporary;` was never seen by the L2 body walk
 //! (which only extracts a routine's params + locals). So a member-var op like
-//! `Files.DeleteAll()` carried `tempState = Unknown`, firing a false critical and
+//! `Buf.DeleteAll()` carried `tempState = Unknown`, firing a false critical and
 //! causing d1 to stamp "(temp state uncertain)".
 //!
 //! Task 3 promotes object-global RECORD vars into EACH routine's
@@ -36,7 +36,7 @@ table 50900 Bar
     fields { field(1; "No."; Code[20]) { } }
 }
 
-codeunit 50902 "CdoProbe"
+codeunit 50902 "TempProbe"
 {
     var
         Buf: Record "Bar" temporary;
@@ -71,12 +71,12 @@ codeunit 50902 "CdoProbe"
     );
 
     // The member-var OP must resolve its temp_state from the promoted global —
-    // the CDO false-critical fix (was Unknown before promotion).
+    // the false-critical fix (was Unknown before promotion).
     assert_eq!(
         routine.first_record_op_temp_known("Buf"),
         Some(true),
         "`Buf.DeleteAll()` must resolve temp_state Known(true) from the promoted \
-         object-global temporary record var (the CDO false-critical root-cause fix)",
+         object-global temporary record var (the false-critical root-cause fix)",
     );
 }
 
@@ -97,7 +97,7 @@ table 50901 Baz
     fields { field(1; "No."; Code[20]) { } }
 }
 
-codeunit 50902 "CdoProbe"
+codeunit 50902 "TempProbe"
 {
     var
         Buf: Record "Bar" temporary;

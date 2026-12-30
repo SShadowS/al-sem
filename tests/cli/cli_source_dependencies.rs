@@ -1,8 +1,8 @@
 //! G4: a dependency app given as a SOURCE FOLDER (its own `app.json` and `.al`
 //! files, no `.app`), named in the workspace's `al-sem.dependencies.json`.
 //!
-//! Every test runs a real binary over a temp tree laid out like the case that
-//! motivated it (Continia DO against a BC.History checkout): the workspace `ws/`,
+//! Every test runs a real binary over a temp tree laid out like a workspace that
+//! reads Microsoft's apps from a BC.History checkout: the workspace `ws/`,
 //! and BESIDE it `deps/D/` in BC.History's shape. The app's own folder is
 //! `deps/D/Source/D`, which holds a MODULE folder with an `app.json` of its own
 //! (System Application has 110 of them, compiled into the one app); its test

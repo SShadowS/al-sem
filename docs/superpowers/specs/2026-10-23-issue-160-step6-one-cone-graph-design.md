@@ -1190,8 +1190,8 @@ quadratic in time. Fix, byte-equal by construction:
   occurrence id to ALL its (group, position) pairs: the old scan matched an edge between any two occurrences with
   those ids, so the on-demand test answers true when any pair of positions does.
 - each group's ops are built once and shared (`Arc<[OrderedOp]>`) by its occurrences.
-Measured (prototype): CDO `o` SARIF byte-identical (`--scope all`, `--scope primary`, `--single-app`; hash
-`60708358…`, the parent's); the cut digest JSON byte-identical to the DAG-only build; `d`'s per-root ordering pass
+Measured (prototype): CDO `o` SARIF byte-identical (`--scope all`, `--scope primary`, `--single-app`; the
+parent's hash); the cut digest JSON byte-identical to the DAG-only build; `d`'s per-root ordering pass
 x0.08 in CPU.
 
 `ordered_before` is asymmetric (`a.order_id < b.order_id` is required, `ordering.rs:117-120`), so for `i > j` the

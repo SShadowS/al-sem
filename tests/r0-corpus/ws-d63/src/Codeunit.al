@@ -20,8 +20,8 @@ codeunit 50940 "D63 Demo"
 
     // NOT FLAGGED: a multi-line HTML template joined with `+` where every operand
     // is a static literal — dynamic values enter via StrSubstNo %n placeholders,
-    // not via concatenation (the DO false-positive shape: the StrSubstNo call
-    // site's template argument is pure-literal concat; %1/%2 are placeholders).
+    // not via concatenation. A constant template is no unsafe concatenation: the
+    // StrSubstNo call's template argument is pure-literal concat.
     procedure BuildTemplate(Name: Text): Text
     begin
         exit(StrSubstNo(

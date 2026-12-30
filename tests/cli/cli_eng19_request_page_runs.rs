@@ -252,7 +252,7 @@ fn run_request_page_runs_the_request_page_only() {
     }
 }
 
-/// CDO's shape (Fable round 1): a run-time report id is an open run, so a
+/// Fable round 1: a run-time report id is an open run, so a
 /// commit in some report's request page may run: `unknown`, never `no`
 /// (master `1bd755fc` answered `no`: the call was a plain built-in).
 /// Break (2026-11-13): drop `"runrequestpage"` from `dataset::starts_object`

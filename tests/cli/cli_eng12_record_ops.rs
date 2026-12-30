@@ -551,7 +551,7 @@ fn the_review_shapes() {
     assert!(a.starts_with("answer: yes"), "ThisModifyTrue: {a}");
     let a = tc("ThisRead", "E12 Row");
     assert!(a.starts_with("answer: down: yes"), "ThisRead: {a}");
-    // ... with the global's own temp state (CDO's are `this.TempX`).
+    // ... with the global's own temp state.
     let a = tc("ThisTemp", "E12 Row");
     assert!(a.contains("1 on temporary records"), "ThisTemp: {a}");
     // Review round 3: a quoted global; a same-named local of any type (the

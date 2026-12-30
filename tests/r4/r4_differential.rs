@@ -1509,8 +1509,8 @@ fn finding_subset(golden: &Value, names: &BTreeSet<String>) -> Vec<Value> {
 
 /// ⟨ENG-101⟩ Two DIFFERENT findings never share a fingerprint: a baseline or a
 /// suppression keyed by fingerprint would treat them as one (suppressing one
-/// suppressed all; a new member was invisible). On CDO d54 (one TryFunction's 5
-/// publishers), d55 (several publishes in one loop) and d22 (several reads of
+/// suppressed all; a new member was invisible). d54 (several publishers in one
+/// TryFunction), d55 (several publishes in one loop) and d22 (several reads of
 /// one FlowField) did; the fixtures `ws-d54`, `ws-d55` and `ws-d22` hold those
 /// shapes. Checked on every fixture's real output, for every detector, before
 /// any regen.

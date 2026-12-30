@@ -3,7 +3,7 @@
 //! every such friend is loaded, no app outside the program can implement it,
 //! so a call on it dispatches only to the implementers the program holds. The
 //! site is then closed in the OPEN world too: `prove` answers `no` with no
-//! assumption label (on Continia DO: `CDO Module License`).
+//! assumption label.
 //!
 //! It stays open when the interface is public, or when the manifest names a
 //! friend that is not loaded (that friend could implement it).
@@ -20,23 +20,23 @@ fn source(access: &str) -> String {
     fields {{ field(1; Code; Code[20]) {{ }} }}
     keys {{ key(PK; Code) {{ }} }}
 }}
-interface "G28 License"
+interface "G28 Weather"
 {{
     {access}
-    procedure IsActive(): Boolean;
+    procedure IsSunny(): Boolean;
 }}
-codeunit 50281 "G28 Real License" implements "G28 License"
+codeunit 50281 "G28 Real Weather" implements "G28 Weather"
 {{
-    procedure IsActive(): Boolean
+    procedure IsSunny(): Boolean
     begin
         exit(true);
     end;
 }}
 codeunit 50282 "G28 Caller"
 {{
-    procedure Check(License: Interface "G28 License"): Boolean
+    procedure Check(Weather: Interface "G28 Weather"): Boolean
     begin
-        exit(License.IsActive());
+        exit(Weather.IsSunny());
     end;
 }}
 "#

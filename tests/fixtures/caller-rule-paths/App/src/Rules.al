@@ -1,110 +1,115 @@
-// Round-2 c06: which callers run a check before their call to SetUsage.
-// The check sits two calls deep (HasRecipients ->
-// FindLine). The app sits one folder down
-// (App/) so the ids parent-baseline record, which covers every fixture with
-// a root app.json, does not take it in.
-table 50900 "CRP Order"
+// Round-2 c06: which callers run a check before their call to AdmitSwimmer.
+// The check sits two calls deep (WaterIsSafe -> RequireWaterTest). The app sits
+// one folder down (App/) so the ids parent-baseline record, which covers every
+// fixture with a root app.json, does not take it in.
+table 50900 "CRP Pool"
 {
     fields
     {
-        field(1; "No."; Code[20])
+        field(1; Name; Text[50])
         {
         }
-        field(2; Blocked; Boolean)
+        field(2; "Water Tests Today"; Integer)
+        {
+        }
+        field(3; "Chlorine Level"; Decimal)
+        {
+        }
+        field(4; Heated; Boolean)
+        {
+        }
+        field(5; "Swimmers Inside"; Integer)
         {
         }
     }
 }
 
-codeunit 50901 "CRP Handler"
+codeunit 50901 "CRP Lifeguard"
 {
-    var
-        GlobalUsage: Integer;
-
-    procedure SetUsage(Usage: Integer)
+    procedure WaterIsSafe(Pool: Record "CRP Pool"): Boolean
     begin
-        GlobalUsage := Usage;
+        RequireWaterTest(Pool);
+        exit(Pool."Chlorine Level" >= 0.5);
     end;
 
-    procedure HasRecipients(var Order: Record "CRP Order"): Boolean
+    local procedure RequireWaterTest(Pool: Record "CRP Pool")
     begin
-        if FindLine(Order) then
-            exit(true);
-        exit(false);
+        if Pool."Water Tests Today" < 1 then
+            Error('The water was not tested today.');
     end;
 
-    procedure FindLine(var Order: Record "CRP Order"): Boolean
+    procedure AdmitSwimmer(var Pool: Record "CRP Pool")
     begin
-        if Order."No." = '' then
-            Error('The order has no number.');
-        exit(not Order.Blocked);
+        Pool."Swimmers Inside" += 1;
     end;
 }
 
 codeunit 50902 "CRP Callers"
 {
-    // Top-level, before the call: the check runs first.
-    procedure TopLevel(var Order: Record "CRP Order")
     var
-        Handler: Codeunit "CRP Handler";
-        Enabled: Boolean;
+        Lifeguard: Codeunit "CRP Lifeguard";
+
+    // Top-level, before the call: the check runs first.
+    procedure TopLevel(Pool: Record "CRP Pool")
+    var
+        Safe: Boolean;
     begin
-        Enabled := Handler.HasRecipients(Order);
-        Handler.SetUsage(89);
+        Safe := Lifeguard.WaterIsSafe(Pool);
+        Lifeguard.AdmitSwimmer(Pool);
     end;
 
     // In the call's own branch, before it: the check runs first on every
     // path to the call, though neither call is top-level.
-    procedure SameBranch(var Order: Record "CRP Order"; Active: Boolean)
-    var
-        Handler: Codeunit "CRP Handler";
-        Enabled: Boolean;
+    procedure SameBranch(Pool: Record "CRP Pool")
     begin
-        if Active then begin
-            Enabled := Handler.HasRecipients(Order);
-            Handler.SetUsage(89);
+        if Pool.Heated then begin
+            Lifeguard.WaterIsSafe(Pool);
+            Lifeguard.AdmitSwimmer(Pool);
+        end;
+    end;
+
+    // The same, with the check inside an assignment.
+    procedure AssignedInBranch(Pool: Record "CRP Pool")
+    var
+        Safe: Boolean;
+    begin
+        if Pool.Heated then begin
+            Safe := Lifeguard.WaterIsSafe(Pool);
+            Lifeguard.AdmitSwimmer(Pool);
         end;
     end;
 
     // In the condition of the branch around the call: it runs first.
-    procedure InCondition(var Order: Record "CRP Order")
-    var
-        Handler: Codeunit "CRP Handler";
+    procedure InCondition(Pool: Record "CRP Pool")
     begin
-        if Handler.HasRecipients(Order) then
-            Handler.SetUsage(89);
+        if Lifeguard.WaterIsSafe(Pool) then
+            Lifeguard.AdmitSwimmer(Pool);
     end;
 
     // In the condition of a nested branch around the call: it runs first,
     // though it is not top-level.
-    procedure NestedCondition(var Order: Record "CRP Order"; Active: Boolean)
-    var
-        Handler: Codeunit "CRP Handler";
+    procedure NestedCondition(Pool: Record "CRP Pool")
     begin
-        if Active then
-            if Handler.HasRecipients(Order) then
-                Handler.SetUsage(89);
+        if Pool.Heated then
+            if Lifeguard.WaterIsSafe(Pool) then
+                Lifeguard.AdmitSwimmer(Pool);
     end;
 
-    // In the other branch: it does not run before the call.
-    procedure OtherBranch(var Order: Record "CRP Order"; Active: Boolean)
+    // In the other branch: it stands above the call, but does not run before it.
+    procedure OtherBranch(Pool: Record "CRP Pool")
     var
-        Handler: Codeunit "CRP Handler";
-        Enabled: Boolean;
+        Safe: Boolean;
     begin
-        if Active then
-            Enabled := Handler.HasRecipients(Order)
+        if Pool.Heated then
+            Safe := Lifeguard.WaterIsSafe(Pool)
         else
-            Handler.SetUsage(89);
+            Lifeguard.AdmitSwimmer(Pool);
     end;
 
     // After the call: it does not run before it.
-    procedure After(var Order: Record "CRP Order")
-    var
-        Handler: Codeunit "CRP Handler";
-        Enabled: Boolean;
+    procedure After(Pool: Record "CRP Pool")
     begin
-        Handler.SetUsage(89);
-        Enabled := Handler.HasRecipients(Order);
+        Lifeguard.AdmitSwimmer(Pool);
+        Lifeguard.WaterIsSafe(Pool);
     end;
 }

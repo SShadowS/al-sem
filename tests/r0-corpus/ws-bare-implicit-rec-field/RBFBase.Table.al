@@ -12,10 +12,10 @@ table 51520 "RBF Base"
     {
         field(1; "No."; Code[20]) { }
 
-        // (a) POSITIVE: Blob field, bare (implicit Rec) — "File Blob".
+        // (a) POSITIVE: Blob field, bare (implicit Rec) — "File Scan".
         // CreateInStream(S) inside this table's own procedure must type
         // Framework(Blob) and resolve the Blob catalog leaf.
-        field(2; "File Blob"; Blob) { }
+        field(2; "File Scan"; Blob) { }
 
         // Extra POSITIVE: a Text field — the measured Text `.Trim()`
         // population from the plan.
@@ -47,14 +47,14 @@ table 51520 "RBF Base"
 
     // ---- POSITIVES -----------------------------------------------------
 
-    // (a) `"File Blob".CreateInStream(S)` — bare implicit-Rec Blob field.
+    // (a) `"File Scan".CreateInStream(S)` — bare implicit-Rec Blob field.
     // There is no `Rec.` prefix:
     // it is the implicit Rec's field.
     procedure TestBareBlobField()
     var
         S: InStream;
     begin
-        "File Blob".CreateInStream(S);
+        "File Scan".CreateInStream(S);
     end;
 
     // Extra positive: a bare Text field — `.Trim()` is a real Text catalog
@@ -76,7 +76,7 @@ table 51520 "RBF Base"
     end;
 
     // (c)+(d) QUOTE-PARITY + PRECEDENCE: a LOCAL var declared with the SAME
-    // quoted name as a real field ("File Blob" is a genuine Blob field,
+    // quoted name as a real field ("File Scan" is a genuine Blob field,
     // declared above) — the var must win outright (AL scoping: vars always
     // shadow fields), resolving as `Framework(Text)` (`.Trim()`), never
     // `Framework(Blob)`. Pre-quote-parity-fix, the raw quote-retaining
@@ -86,10 +86,10 @@ table 51520 "RBF Base"
     // fix exists to prevent.
     procedure TestBareVarShadowsFieldQuoteParity()
     var
-        "File Blob": Text[100];
+        "File Scan": Text[100];
         Result: Text[100];
     begin
-        Result := "File Blob".Trim();
+        Result := "File Scan".Trim();
     end;
 
     // Round-2 soundness correction: a same-named ROUTINE ("Shadowed Field",

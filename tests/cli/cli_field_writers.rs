@@ -5,9 +5,9 @@
 //! Through the shipped binary, so the production use is pinned, not the
 //! helper. The fixture is `tests/fixtures/field-writers-implicit` (its header
 //! holds the hand count; each writer's line carries `// writer`). The bug it
-//! guards: Continia DO's `CDO Setup."Document Folder"` answered "0 writers"
-//! while its own OnValidate assigns `"Document Folder" := … + '\'`, a site
-//! `query touches` listed as an `implicit-access` write.
+//! guards: a field that only bare assignments in its own table write answered
+//! "0 writers", while `query touches` listed the same site as an
+//! `implicit-access` write.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;

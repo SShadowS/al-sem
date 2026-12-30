@@ -1,7 +1,7 @@
 //! G17 / G17b: `alsem prove … writes-table:<T>` and temporary records.
 //!
 //! A write to a temporary record writes no table. `prove` matched every DB write
-//! by table alone, so Continia DO's `TempEntry.Insert()` (declared `temporary`)
+//! by table alone, so an `Insert()` on a record variable declared `temporary`
 //! and `Rec.Modify()` on a `SourceTableTemporary` page answered `yes`, a
 //! confident contradiction of a correct "writes no table" claim. The digest
 //! already carries each write's `tempState` (#65), joined in the ROOT's frame, so

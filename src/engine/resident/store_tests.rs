@@ -697,12 +697,11 @@ fn an_empty_eviction_publishes_nothing() {
 
 /// A reclaim run by a fill's own reservation can evict kind after kind:
 /// the request holds no snapshot while it reserves, so the first eviction's
-/// new snapshot leaves every other unpinned value with one owner. Found on
-/// CDO (output validation round 4, p09): with 33 other requests' trees
-/// (2.5 GB) resident, a witness fill's reclaim evicted the witnesses, then
-/// found every tree held twice (the request's snapshot and the one the
-/// eviction published), freed nothing, read the floor as the whole RSS and
-/// refused as impossible.
+/// new snapshot leaves every other unpinned value with one owner. Before,
+/// with many other requests' trees resident, a witness fill's reclaim
+/// evicted the witnesses, then found every tree held twice (the request's
+/// snapshot and the one the eviction published), freed nothing, read the
+/// floor as the whole RSS and refused as impossible.
 ///
 /// DISCRIMINATION (2026-11-08): loading the fill's snapshot before the
 /// reservation (as before the fix) fails "then Y goes too" (0 evicted).
@@ -803,7 +802,7 @@ fn a_reclaim_never_evicts_a_value_cloned_beside_it() {
 
 /// A reclaim evicts only what no request holds: a value in a ready
 /// snapshot a request still computes over stays (evicting it would free
-/// nothing until the request ends); once released it goes. Found on CDO:
+/// nothing until the request ends); once released it goes. Before,
 /// a request's own fold was evicted by its trees' reservation, which then
 /// read the floor as the whole RSS and refused as impossible.
 ///

@@ -76,14 +76,14 @@ mod tests {
     #[test]
     fn app_id_equality_is_field_wise() {
         let a = AppId {
-            guid: "4b915d7e-c02a-435f-85ab-649086c1e002".into(),
-            name: "Continia Core".into(),
-            publisher: "Continia Software".into(),
-            version: "29.0.0.0".into(),
+            guid: "11111111-2222-4333-8444-555555555555".into(),
+            name: "Harbour Core".into(),
+            publisher: "Example Software".into(),
+            version: "3.1.0.0".into(),
         };
         let b = a.clone();
         assert_eq!(a, b);
-        assert_eq!(a.short(), "Continia Software/Continia Core@29.0.0.0");
+        assert_eq!(a.short(), "Example Software/Harbour Core@3.1.0.0");
     }
 
     #[test]

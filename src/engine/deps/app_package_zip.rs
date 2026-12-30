@@ -575,7 +575,7 @@ pub(crate) mod test_apps {
     ///
     /// The stream length at offset 28 counts from the mark's END (offset 48),
     /// not from the header's end — the community-documented layout, verified
-    /// against every sample file of a Continia release.
+    /// against real runtime packages.
     pub(crate) fn wrap_runtime(inner_zip: &[u8]) -> Vec<u8> {
         let scrambled = super::rc4_descramble_stream(inner_zip);
         let mut out = Vec::with_capacity(48 + scrambled.len() + 10);
@@ -696,7 +696,7 @@ mod tests {
         let inner_zip = strip_app_header(&plain);
         let runtime = test_apps::wrap_runtime(inner_zip);
 
-        let image = AppImage::from_bytes("Continia_Runtime_29.0.213759.app", runtime);
+        let image = AppImage::from_bytes("Sample_Runtime_1.0.0.0.app", runtime);
 
         assert!(is_encrypted_app_image(&image));
         let mut archive = open_app_image(&image).unwrap().expect("a zip");

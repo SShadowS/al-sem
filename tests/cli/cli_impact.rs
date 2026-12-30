@@ -1281,8 +1281,8 @@ fn impact_names_the_tables_fields_and_company() {
 /// publisher either way: `eventPublishers` holds `OnFirst` and `OnSecond`.
 ///
 /// The shape needs a publisher with a body, which the AL compiler refuses (AL0286 "The event
-/// can't contain code", AL0287, measured with al-tool 18.0.41 on BC 28.4 symbols), and CDO has
-/// none (0 of 649 event-dispatch callers has another edge, `alsem graph`). The engine reads
+/// can't contain code", AL0287, measured with al-tool 18.0.41 on BC 28.4 symbols), and none
+/// was found in real code (`alsem graph`). The engine reads
 /// source that need not compile (a workspace mid-edit), so the rule holds there too.
 /// DISCRIMINATION: counting publishers only on the first arrival (the pre-ENG-128 rule) leaves
 /// `OnSecond` out when the call is met first.

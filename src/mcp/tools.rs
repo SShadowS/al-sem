@@ -162,12 +162,11 @@ pub enum ToolCall {
 /// default (64 KiB) still serves the LSP front end.
 ///
 /// It was 48 KiB from output validation V3 until V5 (owner decision
-/// 2026-11-06: the one routine display grew RunReportID's CDO explain card
-/// to 45,374 bytes). V5's path segments (spec 2026-11-06 §7.5/§7.7: a shared
-/// run of hops prints once, under a segment id) brought the card back under
-/// 40 KiB, so the cap was 40 KiB again. 43 KiB since 2026-12-21 (owner
-/// question q-20261221T072653-44376bc2, ENG-762): RunReportID's CDO explain
-/// card is 42,621 bytes over MCP, its structuredContent 43,506 characters;
+/// 2026-11-06: the one routine display grew the largest explain card the CDO
+/// tests check past 40 KiB). V5's path segments (spec 2026-11-06 §7.5/§7.7: a
+/// shared run of hops prints once, under a segment id) brought the card back
+/// under 40 KiB, so the cap was 40 KiB again. 43 KiB since 2026-12-21 (owner
+/// question q-20261221T072653-44376bc2, ENG-762): the card grew again, and
 /// the cap is the smallest multiple of 1 KiB at least 1 KiB above the card.
 pub const MCP_DEFAULT_INLINE_BYTES: u64 = 43 * 1024;
 

@@ -1,4 +1,4 @@
-//! The last overload ambiguities in Continia DO's dependency code, each a call
+//! The last overload ambiguities seen in real dependency code, each a call
 //! the compiler binds one way (alc 18.0.43 compiles every fixture below with
 //! no AL0196) and the engine left `ambiguousResolved`.
 //!

@@ -213,7 +213,7 @@ Spec §7, §8, §10, A5-A9. Depends on Task 1's commit.
      `capabilityComposition` per event.
   5. `policy check`, bundled (byte-identical required, A9) and `ws-policy-custom`, both
      universes. Report the deltas of findings and `routinesSkippedCoverage`.
-  6. `aldump --program-call-graph-stats`: SHA equal to `c032c8db…` (A6).
+  6. `aldump --program-call-graph-stats`: SHA equal to the parent's (A6).
   Every number that differs from the prototype's (spec §0) is explained before going on.
 - [ ] **Step 3: The span probe** (spec §8 step 4).
   - Write a CDO-gated `#[ignore]` lib test in `/work/bench/160-5/head-wt` only (never on the

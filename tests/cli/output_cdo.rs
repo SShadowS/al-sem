@@ -4,12 +4,11 @@
 //! umbrella. Skipped unless `CDO_WS` names the workspace (`crate::cdo`); run by
 //! `scripts/cdo-gate`, never by the debug suites.
 //!
-//! The routine set (owner decision 4): `CDO Issue Document::IssueReminder` (the routine
-//! of the review), `CDO E-Mail Handler::RunReportID` (a hub, the stage-5 and W
-//! measurements' routine) and `CDO Telemetry::UpdateLastUpload` (small and plain: one
-//! `DOSetup.Modify`, no dependency call, coverage complete; chosen in wave 0).
+//! The routine set ([`ROUTINES`], owner decision 4): the routine of the review, a hub
+//! (the stage-5 and W measurements' routine) and a small, plain routine with complete
+//! coverage (chosen in wave 0).
 //!
-//! Every answer comes from ONE `alsem mcp` server (one resident build of CDO), so the
+//! Every answer comes from ONE `alsem mcp` server (one resident build of the workspace), so the
 //! checks also read what an agent reads: the envelope, and the stdout byte for byte
 //! (inline or the spilled file). The answers are collected once per test process.
 
@@ -123,7 +122,7 @@ fn calls(
             "alsem_query_touches",
             json!({"table": table, "from": qsel, "deterministic": true}),
         ),
-        // Wave 3a: the `CDO Log Attachment` case (design §1 item 9, §12).
+        // Wave 3a: the write-agreement case (design §1 item 9, §12).
         (
             "prove writes-table log-attachment json",
             "alsem_prove",
@@ -202,7 +201,7 @@ fn cdo_query_effects_writes_agree_with_the_cone() {
     for (label, ..) in ROUTINES {
         let explain = doc(label, "explain json");
         let query = doc(label, "query effects json");
-        // TLS-49: the token states the scope line's fact; UpdateLastUpload
+        // TLS-49: the token states the scope line's fact: one for a routine that
         // enters no dependency code (its reads/locks lines say "the whole cone").
         let want = if *label == "UpdateLastUpload" {
             "whole-cone"
@@ -324,9 +323,9 @@ fn cdo_query_effects_writes_agree_with_the_cone() {
 }
 
 /// TLS-75: the tests that ask the CDO model, one server for all of them. Each
-/// `alsem mcp` server builds its own engine child (~5.9 GB on CDO): `output_cdo`
-/// held three servers' models plus one-shot `alsem tests` calls at once (census
-/// 2026-11-15: 21.3 GB in `alsem` processes at the phase's peak). Every user is
+/// `alsem mcp` server builds its own engine child, with a whole model in memory:
+/// `output_cdo` held three servers' models plus one-shot `alsem tests` calls at
+/// once (census 2026-11-15), the phase's memory peak. Every user is
 /// in [`CDO_SERVER_USERS`] and calls [`release_cdo_server`] once when done; the
 /// last release closes the server and checks it exits cleanly. Under a filter that
 /// runs fewer users the server closes at process exit, unchecked.
@@ -490,7 +489,7 @@ pub(crate) fn cdo_answers() -> Option<&'static CdoAnswers> {
 ///
 /// Discrimination (2026-11-04, cdo profile): printing the 0-based row again in
 /// explain's `anchor_human`, digest's `ev_line` and query's `origin_human` fails this
-/// test with 49 of the 50 sampled anchors one line early; restored, it passes.
+/// test with nearly every sampled anchor one line early; restored, it passes.
 #[test]
 fn cdo_anchor_source_check() {
     let Some(a) = cdo_answers() else { return };
@@ -562,10 +561,10 @@ fn cdo_documents_and_envelopes_state_line_base_1() {
 /// 1b): each routine's digest answer (JSON and human) carries the renderer's
 /// summary, at most 8 KiB, listing its one routine in full (not degraded to
 /// counts), and the whole serialized `tools/call` result stays under 40,000
-/// characters, however large the digest file is (5.6 MB for `IssueReminder`).
+/// characters, however large the digest file is.
 ///
 /// Discrimination: re-embedding the unresolved call sites in the entry summary
-/// (the D1 defect) makes `IssueReminder`'s summary exceed the cap, which drops
+/// (the D1 defect) makes a large routine's summary exceed the cap, which drops
 /// its routine (`routinesListed` 0): see `digest_cli`'s
 /// `digest_summary_counts_and_names_without_the_unresolved_items` for the unit
 /// proof of the same break.
@@ -605,10 +604,10 @@ fn cdo_digest_summary_is_small_and_lists_the_routine() {
 /// holds the stdout at most once (`output` XOR `stdoutText`).
 ///
 /// Discrimination (2026-11-04): restoring the triple copy (pre-1c) is what
-/// this catches: `RunReportID`'s writes-table JSON answer measured 103,764
-/// characters of `structuredContent` then (hands-on run). A STATED LIMIT:
+/// this catches: a hub's writes-table JSON answer was then far over the limit
+/// (hands-on run). A STATED LIMIT:
 /// raising the default cap back to 64 KiB does NOT fail it (cdo profile run:
-/// pass), because none of the then 30 answers has a stdout between 40 and 64
+/// pass), because none of the answers then had a stdout between 40 and 64
 /// KiB (a JSON one is re-serialized compactly as `output`, smaller than its
 /// text). Since item T the pool bounds the escaped answer itself
 /// (`tools::MCP_CLIENT_BUDGET_CHARS`), proven on the fixture by
@@ -671,8 +670,8 @@ fn cdo_boundary_groups_name_their_owner_and_every_resource() {
 }
 
 /// Item T, "a summary on every spill" on CDO (plan 1e, E2): every answer that
-/// went to a file (IssueReminder's 80 KB explain card, its query
-/// answers, RunReportID's 194 KB card, ...) carries the renderer's summary, at
+/// went to a file (a large explain card, a query
+/// answer, ...) carries the renderer's summary, at
 /// most 8 KiB, in a `tools/call` result under 40,000 characters. The fixture
 /// test `output_invariants::every_spilled_answer_carries_a_summary` carries the
 /// discrimination proof.
@@ -724,7 +723,7 @@ fn cdo_every_spilled_answer_carries_a_small_summary() {
 /// Core raised 2026-12-19 (ENG-691, the AL a builtin hands over) from 820,000:
 /// new conditional platform-event crossings into the System App's `Filter
 /// Tokens Impl.` (`DoMake*Filter`, from workspace `SetFilter` calls whose text
-/// is unseen) and into CTS-CDN code (its `Round` and `SetFilter` calls) add
+/// is unseen) and into another app's code (its `Round` and `SetFilter` calls) add
 /// entries; IssueReminder's core measured 817,815 -> 831,513 (+1.67 %), whole
 /// 886,319. Approved by the orchestrator (2026-12-19), ~1 % margin.
 ///
@@ -1221,10 +1220,8 @@ fn cdo_every_effect_kind_is_in_the_card() {
 /// says `unavailable`; every digest crossing prints its target's qualified
 /// display or names every target, and every row's crossing is listed. The
 /// fixture tests carry the proofs. Red before item T's fix (2026-11-05, cdo
-/// profile): five crossings per root entered an overload
-/// (`CTS-CDN Network Doc. Mgt.::SendNetworkDocument` twice, `Email
-/// Message::AddAttachment`, `CTS-SYS Telemetry::LogMessage`, `Regex::Match`)
-/// and printed the bare name while the routine table printed the
+/// profile): a crossing that entered an overload (such as Microsoft's `Email
+/// Message::AddAttachment` and `Regex::Match`) printed the bare name while the routine table printed the
 /// parameters, so two entry points read alike; the crossing's name now reads
 /// its targets' qualified displays (`RoutineRollup::build`).
 #[test]
@@ -1260,10 +1257,9 @@ fn cdo_evidence_and_crossings_name_their_places_and_targets() {
 /// owner assigns, events by publisher, top dependency callees.
 ///
 /// Discrimination (2026-11-05, cdo profile): `Folded::count_note` returning
-/// "" fails at "IssueReminder digest human: … +2 publishers with no full
-/// count" (and the callees lines); restored, passes. Before the fix this
-/// test also failed on the fields lines (`… +4 fields`), which now state
-/// `(not operation-specific; 10 fields)`.
+/// "" fails on a publishers line "with no full count" (and on the callees
+/// lines); restored, passes. Before the fix this test also failed on the
+/// fields lines, which now state `(not operation-specific; M fields)`.
 #[test]
 fn cdo_folded_lines_state_their_full_count() {
     let Some(a) = cdo_answers() else { return };
@@ -1308,7 +1304,7 @@ fn cdo_folded_lines_state_their_full_count() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// T-W2-14 on CDO: RunReportID is reached from hundreds of page actions;
+/// T-W2-14 on CDO: a hub is reached from many page actions;
 /// its card gives them at most 3 lines (the count on the `callers:` line,
 /// `by caption`, `most actions`), and the grouped counts add up to the
 /// actions the JSON lists. The fixture test
@@ -1495,14 +1491,14 @@ fn cdo_write_lines_have_a_path_or_a_reason() {
 ///
 /// Discrimination (2026-11-05, cdo profile): restoring the old totals
 /// (`entry_points` = the writing crossings, `crossing_sites` their summed
-/// sites) fails at "IssueReminder: scope says <n> entry points, the sections
+/// sites) fails at "scope says <n> entry points, the sections
 /// <n> + <n>"; restored, passes.
 ///
 /// Round-2 c11 (2026-11-07): the lines say "dependency routines entered",
 /// so the counts are distinct routines (a multi-target entry point enters
 /// several). Discrimination (cdo profile): counting entry points again
 /// (`EntryCount::routines` = the points, `routines_entered` = the entry
-/// points) fails here at "IssueReminder: scope says <n> routines entered at
+/// points) fails here at "scope says <n> routines entered at
 /// <n> sites; the --detail lines enter <n> distinct routines at <n> distinct
 /// sites" (and `cdo_rendering_goldens` at the query answer's "through <n>
 /// dependency routines entered", one more now); restored, passes.
@@ -1578,8 +1574,8 @@ fn cdo_round2_size_ratchets() {
 ///
 /// ENG-154 (design r3, test 2c): the same run, with every registered detector (the opt-in ones too), holds no two
 /// findings of one detector with one `fingerprint` and different `affectedTables`: the fingerprint no longer hashes
-/// the tables, so such a pair would share one baseline entry. (Findings sharing a fingerprint WITH equal tables,
-/// d22's and d14's few, are one problem reported twice and allowed.) Census 2 found zero on CDO.
+/// the tables, so such a pair would share one baseline entry. (Findings sharing a fingerprint WITH equal tables
+/// are one problem reported twice and allowed.)
 #[test]
 fn cdo_every_finding_site_id_has_a_stable_key() {
     let Some(ws) = crate::cdo::cdo_ws_or_enforce() else {
@@ -1606,8 +1602,8 @@ fn cdo_every_finding_site_id_has_a_stable_key() {
     });
     let findings = v["payload"]["findings"].as_array().map_or(0, Vec::len);
     // A floor against an empty run, well below the real number: a detector fix must not trip it.
-    // Was 30_000: ENG-753 stopped d14 from judging dependency routines.
-    // Was 10_000: ENG-746 made d43 report once per call site and subscriber, not once per table.
+    // Lowered when ENG-753 stopped d14 from judging dependency routines, and when
+    // ENG-746 made d43 report once per call site and subscriber, not once per table.
     assert!(
         findings > 5_000,
         "precondition: CDO's findings at all scopes ({findings})"

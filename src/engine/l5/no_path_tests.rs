@@ -395,15 +395,13 @@ fn an_unresolved_write_is_never_witnessed_by_a_typed_one() {
     assert_eq!(ids.len(), effects.len(), "one factId per row");
 }
 
-/// The issue's probe as a CDO ratchet (`CDO_WS`): IssueReminder (IR) and
-/// RunReportID (RR) keep no own row without a witness, and no two rows of an
-/// entry share a `factId`. Measured on the baseline before #369: IR 275 rows,
-/// 222 distinct ids, 57 no-path rows over 5 ids; RR 227, 210, 20 over 4. All
-/// 78 facts behind those rows were producer writes (a `var` record parameter)
-/// in dependency code whose proof walk hit `state-limit-exceeded`; the two
-/// other collisions were unresolved dependency inserts witnessed at a typed
-/// workspace insert. After: IR 220 rows, RR 206, every id distinct. On a
-/// failure the probe's lines say, per fact, what the witness saw.
+/// The issue's probe as a ratchet on a large workspace (`CDO_WS`): two entry
+/// routines keep no own row without a witness, and no two rows of an entry
+/// share a `factId`. Before #369 such rows came from producer writes (a `var`
+/// record parameter) in dependency code whose proof walk hit
+/// `state-limit-exceeded`, and unresolved dependency inserts witnessed at a
+/// typed workspace insert. On a failure the probe's lines say, per fact, what
+/// the witness saw.
 #[test]
 fn cdo_i369_no_path_rows_and_fact_ids() {
     let Some(ws) = crate::cdo::cdo_ws_or_enforce() else {

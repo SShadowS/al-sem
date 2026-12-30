@@ -1,7 +1,7 @@
 // (e) NEGATIVE: a quoted-field-shaped bare receiver in a NON-Table/
 // TableExtension object — a Codeunit has no implicit-Rec FIELD surface
 // reachable this way (Step 3a's `ObjectKind` guard), even though "File
-// Blob" happens to be a real field name on "RBF Base" elsewhere in this
+// Scan" happens to be a real field name on "RBF Base" elsewhere in this
 // same app. Proves the OBJECT-KIND gate, not merely "no such field".
 codeunit 51522 "RBF Caller"
 {
@@ -9,6 +9,6 @@ codeunit 51522 "RBF Caller"
     var
         S: InStream;
     begin
-        "File Blob".CreateInStream(S);
+        "File Scan".CreateInStream(S);
     end;
 }

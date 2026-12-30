@@ -1,13 +1,11 @@
 //! G36: a RecordRef write behind `if not R.FieldExist(N) then exit;` writes a
 //! table that has field `N`.
 //!
-//! Continia DO's `CDO Handled Fields Management.UpdateHandledFields(var
-//! FilterRecord: RecordRef)` modifies whatever table the RecordRef holds, so
-//! `prove … writes-table:T` had an `unknown-table-write` for every `T`. But it
-//! returns first unless `FilterRecord.FieldExist(6175274)`: the write reaches
-//! only a table with field 6175274, which only DO's own table extensions add
-//! (to Sales Header and the other documents). `CDO E-Mail Log` has no such
-//! field, so it is not written there.
+//! A routine that modifies whatever table its RecordRef parameter holds gave
+//! `prove … writes-table:T` an `unknown-table-write` for every `T`. But when it
+//! returns first unless `FieldExist(N)`, the write reaches only a table with
+//! field `N`, which in real code only an app's own table extensions may add. A
+//! table with no such field is not written there.
 //!
 //! The guard must be a statement of the routine's own top-level block (so it
 //! runs before every later statement), and `R` must not be rebound after it
@@ -260,9 +258,8 @@ pub(crate) fn resolve_field_guarded_writes(
     }
     let tables = &model.workspace.tables;
     // Every table of that name or number (a name or number can repeat across
-    // apps), as `prove`'s own match allows: asked by number, Continia DO's
-    // HAND-CORE-002.c5 (`writes-table:6175300`, CDO Send Code) answered
-    // `unknown` where the same table by name answered `no`.
+    // apps), as `prove`'s own match allows: asked by number, a question
+    // answered `unknown` where the same table by name answered `no`.
     let asked: Vec<&crate::program::model::workspace::ModelTable> = tables
         .iter()
         .filter(|t| {

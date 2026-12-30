@@ -1922,7 +1922,7 @@ fn an_isolated_storage_write_is_a_pending_write() {
 /// trap row fails.
 /// The import has no "ok" Boolean of its own (it returns a Guid or nothing and writes a fresh
 /// media id), so a bare import statement, `D.ImportPic`'s included, raises no G20 implicit
-/// error: CDO's System Application `Email Account Impl.ImportLogo` gained a false
+/// error: System Application's `Email Account Impl.ImportLogo` gained a false
 /// `ERROR_IMPLICIT` through it. Break: `media_import_operation` copies the call site's
 /// `in_statement_position` -> each routine's `throws-error` evidence holds an `ERROR_IMPLICIT`
 /// at the import.

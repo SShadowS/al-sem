@@ -870,13 +870,13 @@ pub fn infer_receiver_type(
     // QUOTE-PARITY FIX (record-field chains plan, Task 4 round-2 addendum):
     // `receiver_lc` is sliced from RAW SOURCE TEXT (`full.rs`'s
     // `receiver_text.fold_identifier()`) and so RETAINS AL quote
-    // characters for a quoted identifier (e.g. `"\"file blob\""`), while
+    // characters for a quoted identifier (e.g. `"\"file scan\""`), while
     // `Param`/`VarDecl` names are stored ALREADY UNQUOTED — `ident_text`
     // (`al_syntax::lower`) strips the wrapping quotes at lowering time.
     // Comparing the two directly, as this step did before this fix, meant a
     // QUOTED identifier naming a real local/param/global var (e.g. a var
     // declared `"Order Rows": Record "Sales Header"`, or a helper
-    // local shadowing a field-like name, `"File Blob": Text[100]`) could
+    // local shadowing a field-like name, `"File Scan": Text[100]`) could
     // NEVER match here — it silently fell through past Step 2 instead, an
     // AL-scoping violation (a var/param/global ALWAYS shadows a same-named
     // field) that would have been unsound once Step 3a's field lookup
@@ -1403,8 +1403,8 @@ fn declared_value_steps(
     //
     // `lookup_lc` is the SAME quote-aware unquoted lookup key Step 2 just
     // computed, so a dot-bearing QUOTED dataitem name
-    // (`"Sales Cr.Memo Header Filter"`, 31 % of a real CDO report's dataitem
-    // names) matches correctly here too — the naive dot-substring guard this
+    // (`"Stock Adj.Line Range"`, a shape seen in real reports)
+    // matches correctly here too — the naive dot-substring guard this
     // task's `is_atomic_receiver_token` replaces mislabeled it
     // `CompoundReceiver` before it could ever reach this step. A dataitem
     // name is in scope as a record var across ALL the report's routines (not
@@ -1448,9 +1448,9 @@ fn declared_value_steps(
     //
     // AL lets a Table/TableExtension procedure reference the implicit
     // `Rec`'s OWN field by BARE NAME with no `Rec.` prefix at all —
-    // `"File Blob".CreateInStream(Stream)` (quoted) or
+    // `"File Scan".CreateInStream(Stream)` (quoted) or
     // `Attachment.CreateInStream(Stream)` (unquoted) inside a Table's
-    // procedure means exactly `Rec."File Blob"`/`Rec.Attachment...`. This
+    // procedure means exactly `Rec."File Scan"`/`Rec.Attachment...`. This
     // mirrors `resolver.rs`'s `resolve_bare` Step 3 implicit-Rec precedent for
     // BARE CALLS: the same STRICT `ObjectKind` guard, the same `with_state`
     // with-guard, and (as of pageext-merge-and-final-residual plan, Task 2)
@@ -1459,11 +1459,9 @@ fn declared_value_steps(
     // the page's own `SourceTable` (Codeunit/Report(Extension) remain
     // excluded, exactly like `resolve_bare`'s Step 3 — a Codeunit's
     // `TableNo`/a Report's dataitems are a DIFFERENT mechanism, out of this
-    // step's scope). The known real site:
-    // `"View (Blob)".CreateInStream(ReadStream)` in a procedure of
-    // `Page "CDO Page - Default Filters"`, `"View (Blob)"` being a
-    // Blob field on the page's SourceTable
-    // (`Table "CDO Page - Default filter"`).
+    // step's scope). Seen in real code: a page procedure that calls
+    // `CreateInStream` on a bare quoted name, a Blob field of the page's
+    // SourceTable.
     //
     // The with-guard requires the same `WithState::NoWithProven` proof
     // `resolve_bare`'s Step 3 requires — a bare reference inside an
@@ -1694,8 +1692,7 @@ fn infer_receiver_type_after_values(
     // Compiler-probed (`al.exe` 18.0.37.11445, `alc` backend, against real
     // `Microsoft_System_28.0.48590.0`/`Microsoft_Application`/`Microsoft_Base
     // Application`/`Microsoft_System Application`/`Microsoft_Business
-    // Foundation_28.0.46665.48632` packages — the CDO workspace's own
-    // `.alpackages`):
+    // Foundation_28.0.46665.48632` packages):
     //   - `var Session: Codeunit "Probe Shadow Target"` + `Session.DoWork()`
     //     (a real member of the DECLARED type, not of the platform `Session`
     //     singleton) compiles clean and dispatches to the declared
@@ -1794,7 +1791,7 @@ fn infer_receiver_type_after_values(
 
     // -----------------------------------------------------------------------
     // Step 4b — bare enum-type-name receiver (Task 4, receiver-closure-and-
-    // arg-increments plan — site (G): `"CDO Send on Posting".FromInteger(...)`).
+    // arg-increments plan: a quoted enum name as in `"Room Size".FromInteger(...)`).
     //
     // AL lets an Enum TYPE be referenced by its bare name (quoted or not, no
     // `Enum::` prefix) as a receiver for the TYPE-static surface
@@ -2099,10 +2096,10 @@ use crate::record_ops::array_element_type;
 ///   seen for the same site — concretely, Step 4's naive first-whitespace-
 ///   token match (`classify_type_text`) can then spuriously match a quoted
 ///   FIELD name that merely STARTS WITH a framework keyword word (e.g. a
-///   `Blob` field literally named `"File Blob"` unquotes to `"file blob"`,
+///   `Blob` field literally named `"File Scan"` unquotes to `"file scan"`,
 ///   whose first token `"file"` collides with the `File` framework type —
-///   verified as a REAL CDO false-positive during this task's CDO gate: the
-///   table's own implicit-Rec field `"File Blob"` was mis-typed
+///   verified as a REAL false positive in real code during this task: a
+///   table's own implicit-Rec field of such a name was mis-typed
 ///   `Framework(File)` and `.CreateInStream`/`.CreateOutStream` false-
 ///   resolved to the `File` catalog instead of staying the honest
 ///   `Unknown` a Blob FIELD reference correctly is — the cardinal sin this
@@ -2252,7 +2249,7 @@ fn infer_receiver_type_for_expr(
             }
         }
         // `Enum::Value` / `Enum::"Type"` (Task 4, receiver-closure-and-arg-
-        // increments plan — sites (D)/(F)). By AL grammar construction
+        // increments plan). By AL grammar construction
         // (`qualified_enum_value` in tree-sitter-al's grammar.js), the ONLY
         // legitimate uses of `X::Y` outside the dedicated `database_reference`
         // rule (Database/Page/Report/Codeunit/XmlPort/Query — a SEPARATE
@@ -2649,14 +2646,14 @@ fn infer_compound_member_receiver(
 
     // EnumTypeStatic-as-chain-base (Task 4, receiver-closure-and-arg-
     // increments plan): `Ordinals()`/`Names()` invoked on the enum TYPE
-    // reference itself (`Enum::"Type".Ordinals()`, real CDO sites (F)) return
+    // reference itself (`Enum::"Type".Ordinals()`, seen in real code) return
     // the SAME `List of [...]` shape as the VALUE-instance chain just above —
     // reuses the identical `enum_chain_return_kind` table (both surfaces agree
     // on Ordinals/Names; only `AsInteger`/`FromInteger` differ between the two
     // — see `member_catalog.rs`'s split). `FromInteger`'s own chain-return
     // (the type itself) stays OUT of this table by the SAME deliberate
     // exclusion `enum_chain_return_kind`'s doc already documents for the
-    // VALUE-instance case — no measured CDO need to chain PAST it.
+    // VALUE-instance case — no measured need to chain PAST it.
     if let ReceiverType::EnumTypeStatic { .. } = &base_ty {
         if let Some(returned) = zero_arg_aware_lookup(is_method, arity, |m, a| {
             enum_chain_return_kind(&member_lc, m, a)
@@ -4071,9 +4068,9 @@ pub(crate) fn parsed_type_to_receiver(
 /// declaration for the name is reachable from the caller (Task 1's
 /// `ControlAddInSurface::TruePlatform` outcome).
 ///
-/// Currently just `webpageviewer`. Grounded empirically against the real CDO
-/// corpus (`grep -rn "usercontrol(" **/*.al`): every one of its 7
-/// `CurrPage.<control>.SetContent(...)` sites declares
+/// Currently just `webpageviewer`. Grounded empirically in real code
+/// (`grep -rn "usercontrol(" **/*.al`): the pages that call
+/// `CurrPage.<control>.SetContent(...)` declare
 /// `usercontrol(<name>; WebPageViewer)` — the BARE, unqualified identifier `WebPageViewer`, not
 /// the fully-qualified name Microsoft's System Application actually ships
 /// the object under
@@ -4086,7 +4083,7 @@ pub(crate) fn parsed_type_to_receiver(
 /// reference genuinely has ZERO reachable candidate from this engine's
 /// point of view — `Unresolved`, not `Unique` — even though the real AL
 /// compiler accepts it. `"microsoft.dynamics.nav.client.webpageviewer"` is
-/// ALSO listed, defensively, for the (currently unobserved in CDO) case
+/// ALSO listed, defensively, for the (currently unobserved) case
 /// where a caller writes the fully-qualified quoted name AND that
 /// dependency's SymbolReference somehow still isn't ingested/reachable —
 /// harmless to list twice, since a NAME THAT DOES resolve
@@ -4283,9 +4280,10 @@ pub(crate) fn parse_object_kind_type(kind: ObjectKind, name_rest: &str) -> Parse
 ///
 /// Replaces the naive `!s.contains('.')` check those call sites used before
 /// this task: a QUOTED identifier may legally contain an EMBEDDED period
-/// (`"Sales Cr.Memo Header Filter"` — 31 % of a real CDO report's dataitem
-/// names), and the naive check mislabeled it compound, since the interior dot
-/// sits inside quotes and is therefore NOT a segment separator at all.
+/// (`"Stock Adj.Line Range"` — a shape seen among the dataitem
+/// names of real reports), and the naive check mislabeled it compound, since
+/// the interior dot sits inside quotes and is therefore NOT a segment
+/// separator at all.
 ///
 /// Two atomic shapes:
 /// - **Unquoted**: no `.` and no `(` anywhere (unchanged from before). The
@@ -4301,11 +4299,11 @@ pub(crate) fn parse_object_kind_type(kind: ObjectKind, name_rest: &str) -> Parse
 ///   quoted span is just a character of the identifier, never a call-shape
 ///   signal (a quoted span can never itself be a call target, so there is
 ///   nothing for a paren guard to protect against there). Real BC field
-///   names routinely contain parens — `"View (Blob)"`, `"Request Page
-///   (XML)"` — and MUST classify atomic (Task 1 review-fix: the prior
+///   names routinely contain parens — `"Logo (Image)"`, `"Weight
+///   (Net)"` — and MUST classify atomic (Task 1 review-fix: the prior
 ///   version applied the unquoted branch's `(` exclusion BEFORE the
 ///   quote-parity check, so any well-formed quoted token containing a paren
-///   wrongly fell to COMPOUND — a regression on CDO, since fixed).
+///   wrongly fell to COMPOUND — a regression in real code, since fixed).
 ///   `"A.B".C` and `"A.B"."C.D"` both have an UNQUOTED `.` after/between the
 ///   quoted span(s) — a real segment separator — and so correctly stay
 ///   COMPOUND (caught by the quoted branch's `ends_with('"')`/exactly-2-quotes
@@ -6669,19 +6667,15 @@ mod tests {
     }
 
     /// POSITIVE (Step 2b, quoted + embedded period — the naive dot-guard
-    /// fix): a QUOTED dataitem name containing an embedded period resolves,
-    /// exactly like the real CDO `"Sales Cr.Memo Header Filter"` shape.
+    /// fix): a QUOTED dataitem name containing an embedded period is one
+    /// token and resolves.
     #[test]
     fn infer_receiver_type_step2b_dot_bearing_quoted_dataitem_name_resolves() {
         let (graph, w) = build_page_rec_fixture();
         let index = ResolveIndex::build(&graph);
         let routine = build_test_routine();
         let mut report = make_object_node(w, ObjectKind::Report, "SomeReport", Some(50226), None);
-        report.dataitems = vec![dataitem(
-            "Sales Cr.Memo Header Filter",
-            "customer",
-            "Customer",
-        )];
+        report.dataitems = vec![dataitem("Stock Adj.Line Range", "customer", "Customer")];
         let customer_id = graph
             .resolve_object(w, ObjectKind::Table, "Customer")
             .unwrap()
@@ -6689,7 +6683,7 @@ mod tests {
             .clone();
 
         let result = infer_receiver_type(
-            "\"sales cr.memo header filter\"",
+            "\"stock adj.line range\"",
             &routine,
             &[],
             &report,
@@ -6863,9 +6857,9 @@ mod tests {
     #[test]
     fn is_atomic_receiver_token_cases() {
         assert!(is_atomic_receiver_token("cust"), "plain unquoted");
-        assert!(is_atomic_receiver_token("\"file blob\""), "quoted, no dot");
+        assert!(is_atomic_receiver_token("\"file scan\""), "quoted, no dot");
         assert!(
-            is_atomic_receiver_token("\"sales cr.memo header filter\""),
+            is_atomic_receiver_token("\"stock adj.line range\""),
             "quoted, embedded dot"
         );
         assert!(!is_atomic_receiver_token("a.b"), "unquoted compound");
@@ -6886,23 +6880,21 @@ mod tests {
     }
 
     /// Task 1 review-fix regression guard: a well-formed QUOTED identifier
-    /// containing an interior paren is a real BC field-name shape (`"View
-    /// (Blob)"`, `"Request Page (XML)"`) and MUST classify atomic — the
+    /// containing an interior paren is a real BC field-name shape (`"Logo
+    /// (Image)"`, `"Weight (Net)"`) and MUST classify atomic — the
     /// paren-exclusion is a CALL-SHAPE guard that only applies to the
     /// UNQUOTED branch (`foo(1)` is a call; a quoted span never is). The
     /// pre-fix version applied the unquoted branch's `contains('(')` check
     /// before the quote-parity check and wrongly failed these to COMPOUND —
-    /// a regression on CDO (Table 6175282,
-    /// Table 6175284, Table 6175307 and
-    /// `Table "CDO Page - Default filter"`), since fixed.
+    /// a regression in real code, since fixed.
     #[test]
     fn is_atomic_receiver_token_quoted_paren_is_atomic() {
         assert!(
-            is_atomic_receiver_token("\"view (blob)\""),
+            is_atomic_receiver_token("\"logo (image)\""),
             "quoted identifier with interior paren must stay atomic"
         );
         assert!(
-            is_atomic_receiver_token("\"request page (xml)\""),
+            is_atomic_receiver_token("\"weight (net)\""),
             "quoted identifier with interior paren must stay atomic"
         );
     }
@@ -7828,9 +7820,9 @@ mod tests {
     // `controladdin "Shared.Addin"` — the cross-app AMBIGUOUS collision case)
     // with Page "AddinHost" (id 50320) with SIX usercontrol/systempart
     // controls:
-    // - `Editor` -> "CDO.Editor" (source-declared IN `w`: `InitEditor(2
-    //   params)` / `GetHTML(0 params)` — mirrors the real CDO.Editor
-    //   controladdin exactly; an `OnSaveHTML` EVENT is deliberately absent
+    // - `Plan` -> "Floor.Plan" (source-declared IN `w`: `PlaceDesk(2
+    //   params)` / `CountDesks(0 params)` — one procedure with parameters
+    //   and one without; an EVENT is deliberately absent
     //   from the declared-routine list here, modeling
     //   `al_syntax::lower::collect_routines`'s structural exclusion of
     //   `event_declaration` nodes — see the al-syntax lowering tests for
@@ -7840,7 +7832,7 @@ mod tests {
     // - `Shared` -> "Shared.Addin" (declared in BOTH `Dep1` AND `Dep2` — the
     //   Ambiguous case).
     // - `Viewer` -> `WebPageViewer` (no declaration anywhere — the
-    //   TruePlatform allowlist case, grounded in the real CDO corpus).
+    //   TruePlatform allowlist case, seen in real code).
     // - `Nope` -> "Totally.Unknown" (no declaration anywhere, NOT on the
     //   allowlist — genuinely-absent-and-non-platform).
     // - `SysPart` (SystemPart kind — OUT of the arm entirely, regardless of
@@ -7872,9 +7864,9 @@ mod tests {
         host.page_controls = vec![
             PageControlNode {
                 hidden: false,
-                name_lc: "editor".into(),
+                name_lc: "plan".into(),
                 kind: PageControlKind::UserControl,
-                target: mk_target("CDO.Editor"),
+                target: mk_target("Floor.Plan"),
             },
             PageControlNode {
                 hidden: false,
@@ -7908,7 +7900,7 @@ mod tests {
             },
         ];
 
-        let editor = make_object_node(w, ObjectKind::ControlAddIn, "CDO.Editor", None, None);
+        let plan = make_object_node(w, ObjectKind::ControlAddIn, "Floor.Plan", None, None);
         let mut broken = make_object_node(w, ObjectKind::ControlAddIn, "Broken.Addin", None, None);
         broken.parse_incomplete = true;
         let shared_dep1 =
@@ -7917,14 +7909,14 @@ mod tests {
             make_object_node(dep2, ObjectKind::ControlAddIn, "Shared.Addin", None, None);
 
         let mut routines = vec![
-            control_addin_routine(editor.id.clone(), "InitEditor", 2),
-            control_addin_routine(editor.id.clone(), "GetHTML", 0),
+            control_addin_routine(plan.id.clone(), "PlaceDesk", 2),
+            control_addin_routine(plan.id.clone(), "CountDesks", 0),
             control_addin_routine(broken.id.clone(), "Foo", 0),
         ];
         // `NodeSet` lookups need a sorted list (the hand-built order was not).
         routines.sort_by(|a, b| a.id.cmp(&b.id));
 
-        let mut objects = vec![host, editor, broken, shared_dep1, shared_dep2];
+        let mut objects = vec![host, plan, broken, shared_dep1, shared_dep2];
         objects.sort_by(|a, b| a.id.cmp(&b.id));
         let obj_index = ObjectIndex::build(&objects);
 
@@ -7941,7 +7933,7 @@ mod tests {
 
     /// Minimal `RoutineNode` builder with a configurable arity — mirrors
     /// `make_routine_node` (below) but that helper hardcodes `params_count: 0`,
-    /// which the ControlAddIn fixture's `InitEditor(2 params)` needs to defeat.
+    /// which the ControlAddIn fixture's `PlaceDesk(2 params)` needs to defeat.
     fn control_addin_routine(obj_id: ObjectNodeId, name: &str, params_count: usize) -> RoutineNode {
         RoutineNode {
             id: RoutineNodeId {
@@ -7996,7 +7988,7 @@ mod tests {
         let host = control_addin_host(&graph);
 
         let result = infer_receiver_type(
-            "currpage.editor",
+            "currpage.plan",
             &routine,
             &[],
             &host,
@@ -8007,13 +7999,13 @@ mod tests {
         );
         match result {
             ReceiverType::ControlAddIn { name_lc, surface } => {
-                assert_eq!(name_lc, "cdo.editor");
+                assert_eq!(name_lc, "floor.plan");
                 match surface {
                     ControlAddInSurface::Declared { mut procedures } => {
                         procedures.sort();
                         assert_eq!(
                             procedures,
-                            vec![("gethtml".to_string(), 0), ("initeditor".to_string(), 2)]
+                            vec![("countdesks".to_string(), 0), ("placedesk".to_string(), 2)]
                         );
                     }
                     other => panic!("expected Declared, got {other:?}"),
@@ -8164,14 +8156,14 @@ mod tests {
     #[test]
     fn classify_controladdin_quoted_name() {
         assert_eq!(
-            classify_type_text("ControlAddIn \"CDO.Editor\""),
+            classify_type_text("ControlAddIn \"Floor.Plan\""),
             ParsedType::ControlAddIn {
-                name: "cdo.editor".into()
+                name: "floor.plan".into()
             }
         );
     }
 
-    /// POSITIVE — direct-var Resolved: `var X: ControlAddIn "CDO.Editor"`
+    /// POSITIVE — direct-var Resolved: `var X: ControlAddIn "Floor.Plan"`
     /// (unquoted variable name aside — only the TYPE TEXT matters here)
     /// gates identically to the `CurrPage.<usercontrol>` path — same
     /// `Declared` surface, same procedures.
@@ -8181,11 +8173,11 @@ mod tests {
         let index = ResolveIndex::build(&graph);
         let host = control_addin_host(&graph);
 
-        let parsed = classify_type_text("ControlAddIn \"CDO.Editor\"");
+        let parsed = classify_type_text("ControlAddIn \"Floor.Plan\"");
         let result = parsed_type_to_receiver(parsed, &host, &graph, &index);
         match result {
             ReceiverType::ControlAddIn { name_lc, surface } => {
-                assert_eq!(name_lc, "cdo.editor");
+                assert_eq!(name_lc, "floor.plan");
                 assert!(matches!(surface, ControlAddInSurface::Declared { .. }));
             }
             other => panic!("expected ControlAddIn, got {other:?}"),
@@ -8193,7 +8185,7 @@ mod tests {
     }
 
     /// NEGATIVE, end-to-end — the direct-var retrofit's actual point: a
-    /// typo'd method call on `var X: ControlAddIn "CDO.Editor"` must decline,
+    /// typo'd method call on `var X: ControlAddIn "Floor.Plan"` must decline,
     /// not silently open-accept the way the pre-Task-1 `FrameworkKind::ControlAddIn`
     /// blanket policy would have. Chains the FULL pipeline this fixture
     /// proves each stage of individually: `classify_type_text` ->
@@ -8208,11 +8200,10 @@ mod tests {
         let host = control_addin_host(&graph);
         let surface = crate::program::resolve::decl_surface::DeclSurface::build(&graph, &[]);
 
-        let parsed = classify_type_text("ControlAddIn \"CDO.Editor\"");
+        let parsed = classify_type_text("ControlAddIn \"Floor.Plan\"");
         let receiver = parsed_type_to_receiver(parsed, &host, &graph, &index);
 
-        let (_, routes) =
-            resolve_member(&receiver, "inteditor", 2, &host, &graph, &index, &surface);
+        let (_, routes) = resolve_member(&receiver, "placdesk", 2, &host, &graph, &index, &surface);
         assert_eq!(routes.len(), 1);
         assert_eq!(
             routes[0].evidence,
@@ -9030,14 +9021,14 @@ codeunit 50100 "C"
         assert_eq!(result, ReceiverType::Unknown);
     }
 
-    /// REGRESSION (round-2, found via the CDO gate's EXHAUSTIVE adjudication —
+    /// REGRESSION (round-2, found by judging every site of a large workspace —
     /// see `.superpowers/sdd/task-4-report.md`): a QUOTED identifier whose
     /// UNQUOTED text merely STARTS WITH a framework keyword word must NOT
     /// collide with that framework type via Step 4's naive first-whitespace-
-    /// token match. Real CDO: Table "CDO File"'s OWN `Blob` field
-    /// `"File Blob"`, accessed bare (implicit Rec, inside the table's own
-    /// procedure) as `"File Blob".CreateInStream(...)`, was FALSELY typed
-    /// `Framework(File)` (unquoting "File Blob" → "file blob" → Step 4 matches
+    /// token match. Such a `Blob` field, here
+    /// `"File Scan"`, accessed bare (implicit Rec, inside its table's own
+    /// procedure) as `"File Scan".CreateInStream(...)`, was FALSELY typed
+    /// `Framework(File)` (unquoting "File Scan" → "file scan" → Step 4 matches
     /// the leading "file" token) and false-resolved `.CreateInStream`/
     /// `.CreateOutStream` to the `File` catalog instead of staying the honest
     /// `Unknown` a Blob FIELD reference correctly is — the quote-parity guard
@@ -9053,12 +9044,12 @@ codeunit 50100 "C"
     var
         Foo: InStream;
     begin
-        "File Blob".CreateInStream(Foo);
+        "File Scan".CreateInStream(Foo);
     end;
 }
 "#;
         let (file, receiver_text, receiver_id) = parse_member_site(src, "createinstream");
-        assert_eq!(receiver_text.to_ascii_lowercase(), "\"file blob\"");
+        assert_eq!(receiver_text.to_ascii_lowercase(), "\"file scan\"");
 
         let (graph, app) = build_test_graph();
         let index = ResolveIndex::build(&graph);
@@ -9068,7 +9059,7 @@ codeunit 50100 "C"
         let result = infer_receiver_type(
             &receiver_text.to_ascii_lowercase(),
             &routine,
-            &[], // "File Blob" is NOT a declared var/param/global (mirrors a table field)
+            &[], // "File Scan" is NOT a declared var/param/global (mirrors a table field)
             &from_obj,
             &graph,
             &index,
@@ -9079,7 +9070,7 @@ codeunit 50100 "C"
             result,
             ReceiverType::Unknown,
             "a quoted name that merely unquotes to text starting with a framework \
-             keyword (\"File Blob\" -> \"file blob\" -> \"File\") must never be \
+             keyword (\"File Scan\" -> \"file scan\" -> \"File\") must never be \
              mis-typed as that framework type"
         );
     }
@@ -9188,9 +9179,7 @@ codeunit 50100 "C"
     /// field → the record-field arm types it `EnumType{name_lc: "ds"}`;
     /// `.Ordinals()` on that base is the NEW `enum_chain_return_kind` arm →
     /// `Framework(List)` — proving the two new arms compose (field arm feeds
-    /// the enum-chain-base arm one hop up), exactly the real CDO shape
-    /// (`Codeunit 6175455 "CDO E-Seal Setup Wizard"`,
-    /// `Rec."eSeal Service".Ordinals().Count()`).
+    /// the enum-chain-base arm one hop up), a shape seen in real code.
     #[test]
     fn framework_chain_enum_field_ordinals_resolves_framework_list() {
         let src = r#"
@@ -9247,8 +9236,8 @@ codeunit 50100 "C"
     }
 
     // -----------------------------------------------------------------------
-    // Task 4 (receiver-closure-and-arg-increments plan): enum-shape receivers
-    // — sites (D)/(F)/(G).
+    // Task 4 (receiver-closure-and-arg-increments plan): enum-shape receivers:
+    // an enum value literal, an `Enum::"Type"` reference, a bare enum type name.
     // -----------------------------------------------------------------------
 
     /// Extends `build_test_graph`'s graph with extra objects (Task 4's
@@ -9264,9 +9253,9 @@ codeunit 50100 "C"
         (graph, app)
     }
 
-    /// POSITIVE, site (D) shape: `EMailLog."Linked to Table"::Customer.AsInteger()`
-    /// — an enum-VALUE-literal chain (`ExprKind::QualifiedEnum` whose
-    /// `enum_type` is the field-access `EMailLog."Linked to Table"`, NOT the
+    /// POSITIVE: `Booking."Booked By"::Customer.AsInteger()`, a value with the
+    /// name of a table — an enum-VALUE-literal chain (`ExprKind::QualifiedEnum` whose
+    /// `enum_type` is the field-access `Booking."Booked By"`, NOT the
     /// literal `Enum` keyword). By grammar construction this is always
     /// enum-VALUE-typed, regardless of whether the field's declared type can
     /// be further resolved — `infer_receiver_type_for_expr`'s new
@@ -9279,17 +9268,17 @@ codeunit 50100 "C"
 {
     procedure Run()
     var
-        EMailLog: Record Customer;
+        Booking: Record Customer;
         N: Integer;
     begin
-        N := EMailLog."Linked to Table"::Customer.AsInteger();
+        N := Booking."Booked By"::Customer.AsInteger();
     end;
 }
 "#;
         let (file, receiver_text, receiver_id) = parse_member_site(src, "asinteger");
         assert_eq!(
             receiver_text.to_ascii_lowercase(),
-            "emaillog.\"linked to table\"::customer"
+            "booking.\"booked by\"::customer"
         );
 
         let (mut graph, app) = build_test_graph();
@@ -9299,8 +9288,8 @@ codeunit 50100 "C"
             .position(|o| o.name == "Customer")
             .expect("Customer table must exist in build_test_graph");
         graph.objects[customer_idx].fields.push(FieldNode {
-            name_lc: "linked to table".into(),
-            type_text: "Enum \"Linked To Table Type\"".into(),
+            name_lc: "booked by".into(),
+            type_text: "Enum \"Booker Kind\"".into(),
             number: None,
             conditional: false,
             access: Some(Access::Public),
@@ -9309,7 +9298,7 @@ codeunit 50100 "C"
         });
         let index = ResolveIndex::build(&graph);
         let routine = routine_with_locals(vec![
-            var_decl("EMailLog", "Record Customer"),
+            var_decl("Booking", "Record Customer"),
             var_decl("N", "Integer"),
         ]);
         let from_obj = make_object_node(app, ObjectKind::Codeunit, "CallerCu", Some(999), None);
@@ -9332,7 +9321,7 @@ codeunit 50100 "C"
         );
     }
 
-    /// NEGATIVE (Task 4 review fix): `EMailLog."Legacy Status"::Open.AsInteger()`
+    /// NEGATIVE (Task 4 review fix): `Booking."Legacy Status"::Open.AsInteger()`
     /// where `"Legacy Status"` is an **Option**-typed field, NOT an Enum —
     /// common legacy AL. Pre-fix, the `QualifiedEnum` arm accepted ANY
     /// non-`Enum::"Type"` qualified-value base as enum-VALUE-typed
@@ -9353,17 +9342,17 @@ codeunit 50100 "C"
 {
     procedure Run()
     var
-        EMailLog: Record Customer;
+        Booking: Record Customer;
         N: Integer;
     begin
-        N := EMailLog."Legacy Status"::Open.AsInteger();
+        N := Booking."Legacy Status"::Open.AsInteger();
     end;
 }
 "#;
         let (file, receiver_text, receiver_id) = parse_member_site(src, "asinteger");
         assert_eq!(
             receiver_text.to_ascii_lowercase(),
-            "emaillog.\"legacy status\"::open"
+            "booking.\"legacy status\"::open"
         );
 
         let (mut graph, app) = build_test_graph();
@@ -9383,7 +9372,7 @@ codeunit 50100 "C"
         });
         let index = ResolveIndex::build(&graph);
         let routine = routine_with_locals(vec![
-            var_decl("EMailLog", "Record Customer"),
+            var_decl("Booking", "Record Customer"),
             var_decl("N", "Integer"),
         ]);
         let from_obj = make_object_node(app, ObjectKind::Codeunit, "CallerCu", Some(999), None);
@@ -9401,7 +9390,7 @@ codeunit 50100 "C"
         assert_eq!(result, ReceiverType::Unknown);
     }
 
-    /// NEGATIVE (Task 4 review fix): `EMailLog."No Such Field"::Open.AsInteger()`
+    /// NEGATIVE (Task 4 review fix): `Booking."No Such Field"::Open.AsInteger()`
     /// where `"No Such Field"` does not exist on the base table (`Customer`)
     /// at all — the `enum_type` base itself fails to type at all (falls
     /// through `infer_compound_member_receiver`'s record-field arm, no field
@@ -9416,23 +9405,23 @@ codeunit 50100 "C"
 {
     procedure Run()
     var
-        EMailLog: Record Customer;
+        Booking: Record Customer;
         N: Integer;
     begin
-        N := EMailLog."No Such Field"::Open.AsInteger();
+        N := Booking."No Such Field"::Open.AsInteger();
     end;
 }
 "#;
         let (file, receiver_text, receiver_id) = parse_member_site(src, "asinteger");
         assert_eq!(
             receiver_text.to_ascii_lowercase(),
-            "emaillog.\"no such field\"::open"
+            "booking.\"no such field\"::open"
         );
 
         let (graph, app) = build_test_graph();
         let index = ResolveIndex::build(&graph);
         let routine = routine_with_locals(vec![
-            var_decl("EMailLog", "Record Customer"),
+            var_decl("Booking", "Record Customer"),
             var_decl("N", "Integer"),
         ]);
         let from_obj = make_object_node(app, ObjectKind::Codeunit, "CallerCu", Some(999), None);
@@ -9450,7 +9439,7 @@ codeunit 50100 "C"
         assert_eq!(result, ReceiverType::Unknown);
     }
 
-    /// POSITIVE, site (F) shape: `Enum::"CDO Module Type".Ordinals()` — the
+    /// POSITIVE: `Enum::"CDO Module Type".Ordinals()` — the
     /// `Enum::"Type"` TYPE-reference receiver, existence-checked against a
     /// real `Enum` object in the graph.
     #[test]
@@ -9501,7 +9490,7 @@ codeunit 50100 "C"
         );
     }
 
-    /// NEGATIVE, site (F) shape: `Enum::"No Such Enum".Ordinals()` where NO
+    /// NEGATIVE: `Enum::"No Such Enum".Ordinals()` where NO
     /// `Enum` object anywhere matches the name — the fail-closed existence
     /// check declines rather than trust the raw quoted string blind.
     #[test]
@@ -9537,7 +9526,7 @@ codeunit 50100 "C"
         assert_eq!(result, ReceiverType::Unknown);
     }
 
-    /// POSITIVE, site (G) shape: a bare QUOTED enum-type-name receiver,
+    /// POSITIVE: a bare QUOTED enum-type-name receiver,
     /// `"CDO Send on Posting".FromInteger(...)` — unique Enum match, zero
     /// same-name objects of any other kind, no routine shadow. Reduces to a
     /// single atomic token, so this is tested directly through
@@ -9579,7 +9568,7 @@ codeunit 50100 "C"
         );
     }
 
-    /// POSITIVE, site (G) shape with an UNQUOTED bare name (no spaces) — the
+    /// POSITIVE: the same with an UNQUOTED bare name (no spaces) — the
     /// gate accepts either spelling identically.
     #[test]
     fn bare_unquoted_enum_type_name_resolves_enum_type_static() {
@@ -9923,7 +9912,7 @@ codeunit 50100 "C"
     /// AND a table field on the SAME object — the var MUST win (AL scoping:
     /// vars/params/globals always shadow a field). `from_object` is the
     /// Customer TABLE itself (Step 3a's field arm would otherwise engage),
-    /// with a genuine `"File Blob"` Blob field declared — but a LOCAL var
+    /// with a genuine `"File Scan"` Blob field declared — but a LOCAL var
     /// of the identical quoted name shadows it, so the result must be the
     /// var's declared type (`Record Customer`), never `Framework(Blob)`.
     #[test]
@@ -9935,7 +9924,7 @@ codeunit 50100 "C"
             .position(|o| o.name == "Customer")
             .unwrap();
         graph.objects[customer_idx].fields.push(FieldNode {
-            name_lc: "file blob".into(),
+            name_lc: "file scan".into(),
             type_text: "Blob".into(),
             number: None,
             conditional: false,
@@ -9947,12 +9936,12 @@ codeunit 50100 "C"
         let index = ResolveIndex::build(&graph);
         // See the sibling test above for why `var_decl`'s argument here is
         // UNQUOTED.
-        let routine = routine_with_locals(vec![var_decl("File Blob", "Record Customer")]);
+        let routine = routine_with_locals(vec![var_decl("File Scan", "Record Customer")]);
         let from_obj = graph.objects[customer_idx].clone();
         let surface = DeclSurface::build(&graph, &[]);
 
         let result = infer_receiver_type(
-            "\"file blob\"",
+            "\"file scan\"",
             &routine,
             &[],
             &from_obj,
@@ -9975,7 +9964,7 @@ codeunit 50100 "C"
     // Task 4: Step 3a — bare implicit-Rec quoted-field receiver.
     // -----------------------------------------------------------------------
 
-    /// POSITIVE (a): `"File Blob".CreateInStream(S)` inside a Table's own
+    /// POSITIVE (a): `"File Scan".CreateInStream(S)` inside a Table's own
     /// procedure — the implicit-Rec field types `Framework(Blob)`.
     #[test]
     fn step3a_bare_quoted_field_in_table_scope_resolves_blob() {
@@ -9986,7 +9975,7 @@ codeunit 50100 "C"
             .position(|o| o.name == "Customer")
             .unwrap();
         graph.objects[customer_idx].fields.push(FieldNode {
-            name_lc: "file blob".into(),
+            name_lc: "file scan".into(),
             type_text: "Blob".into(),
             number: None,
             conditional: false,
@@ -10001,7 +9990,7 @@ codeunit 50100 "C"
         let _ = app;
 
         let result = infer_receiver_type(
-            "\"file blob\"",
+            "\"file scan\"",
             &routine,
             &[],
             &from_obj,
@@ -10014,11 +10003,8 @@ codeunit 50100 "C"
     }
 
     /// Task 1 review-fix regression guard: the SAME Step 3a shape as above,
-    /// but the quoted field name carries an INTERIOR PAREN — mirrors the
-    /// real CDO shape (Table 6175282 "CDO Update Output Profile Line",
-    /// field `"Request Page (XML)"`; also Table 6175284,
-    /// Table 6175307 and the `.dependencies` copy of
-    /// `Table "CDO Page - Default filter"`). The dataitem-receivers
+    /// but the quoted field name carries an INTERIOR PAREN, as field names
+    /// in real code do. The dataitem-receivers
     /// plan Task 1 centralized this step's quote guard into
     /// `is_atomic_receiver_token`, which (pre-fix) applied the UNQUOTED
     /// branch's `contains('(')` call-shape exclusion BEFORE the quote-parity
@@ -10149,11 +10135,9 @@ codeunit 50100 "C"
     // pageext-merge-and-final-residual plan, Task 2: Step 3a widened to
     // Page/PageExtension via `resolver::implicit_rec_table_id` — the SAME
     // bare-field-chain machinery Table/TableExtension already had, now
-    // reachable through a Page's/PageExtension's own `SourceTable`. Real
-    // site: `"View (Blob)".CreateInStream(ReadStream)` in a procedure of
-    // `Page "CDO Page - Default Filters"`,
-    // `"View (Blob)"` being a Blob field on the page's SourceTable
-    // (`Table "CDO Page - Default filter"`).
+    // reachable through a Page's/PageExtension's own `SourceTable`. The
+    // tests use `"Logo (Image)"`, a Blob field of the page's SourceTable
+    // that a page procedure reads by its bare name.
     // -----------------------------------------------------------------------
 
     /// POSITIVE: a Page's own procedure references its SourceTable's Blob
@@ -10167,7 +10151,7 @@ codeunit 50100 "C"
             .position(|o| o.name == "Customer")
             .unwrap();
         graph.objects[customer_idx].fields.push(FieldNode {
-            name_lc: "view (blob)".into(),
+            name_lc: "logo (image)".into(),
             type_text: "Blob".into(),
             number: None,
             conditional: false,
@@ -10179,13 +10163,7 @@ codeunit 50100 "C"
         let routine = routine_with_locals(vec![]);
         let surface = DeclSurface::build(&graph, &[]);
 
-        let mut page = make_object_node(
-            w,
-            ObjectKind::Page,
-            "DefaultFiltersPage",
-            Some(6175411),
-            None,
-        );
+        let mut page = make_object_node(w, ObjectKind::Page, "Meadow Page", Some(50412), None);
         page.source_table = Some(ObjectRef::Name {
             raw: "Customer".into(),
             normalized_lc: "customer".into(),
@@ -10193,7 +10171,7 @@ codeunit 50100 "C"
         });
 
         let result = infer_receiver_type(
-            "\"view (blob)\"",
+            "\"logo (image)\"",
             &routine,
             &[],
             &page,
@@ -10218,7 +10196,7 @@ codeunit 50100 "C"
             .position(|o| o.name == "Customer")
             .unwrap();
         graph.objects[customer_idx].fields.push(FieldNode {
-            name_lc: "view (blob)".into(),
+            name_lc: "logo (image)".into(),
             type_text: "Blob".into(),
             number: None,
             conditional: false,
@@ -10243,7 +10221,7 @@ codeunit 50100 "C"
         );
 
         let result = infer_receiver_type(
-            "\"view (blob)\"",
+            "\"logo (image)\"",
             &routine,
             &[],
             &page_ext,
@@ -10268,7 +10246,7 @@ codeunit 50100 "C"
         let page = make_object_node(w, ObjectKind::Page, "NoSourcePage", Some(50299), None);
 
         let result = infer_receiver_type(
-            "\"view (blob)\"",
+            "\"logo (image)\"",
             &routine,
             &[],
             &page,
@@ -10292,7 +10270,7 @@ codeunit 50100 "C"
             .position(|o| o.name == "Customer")
             .unwrap();
         graph.objects[customer_idx].fields.push(FieldNode {
-            name_lc: "view (blob)".into(),
+            name_lc: "logo (image)".into(),
             type_text: "Blob".into(),
             number: None,
             conditional: false,
@@ -10304,13 +10282,7 @@ codeunit 50100 "C"
         let routine = routine_with_locals(vec![]);
         let surface = DeclSurface::build(&graph, &[]);
 
-        let mut page = make_object_node(
-            w,
-            ObjectKind::Page,
-            "DefaultFiltersPage",
-            Some(6175411),
-            None,
-        );
+        let mut page = make_object_node(w, ObjectKind::Page, "Meadow Page", Some(50412), None);
         page.source_table = Some(ObjectRef::Name {
             raw: "Customer".into(),
             normalized_lc: "customer".into(),
@@ -10319,7 +10291,7 @@ codeunit 50100 "C"
 
         for ws in [WithState::InsideWith, WithState::Unknown] {
             let result = infer_receiver_type(
-                "\"view (blob)\"",
+                "\"logo (image)\"",
                 &routine,
                 &[],
                 &page,
@@ -10349,7 +10321,7 @@ codeunit 50100 "C"
             .position(|o| o.name == "Customer")
             .unwrap();
         graph.objects[customer_idx].fields.push(FieldNode {
-            name_lc: "view (blob)".into(),
+            name_lc: "logo (image)".into(),
             type_text: "Blob".into(),
             number: None,
             conditional: false,
@@ -10360,19 +10332,13 @@ codeunit 50100 "C"
         let customer_id = graph.objects[customer_idx].id.clone();
         graph
             .routines
-            .push(make_routine_node(customer_id, "View (Blob)"));
+            .push(make_routine_node(customer_id, "Logo (Image)"));
         graph.routines.sort_by(|x, y| x.id.cmp(&y.id));
         let index = ResolveIndex::build(&graph);
         let routine = routine_with_locals(vec![]);
         let surface = DeclSurface::build(&graph, &[]);
 
-        let mut page = make_object_node(
-            w,
-            ObjectKind::Page,
-            "DefaultFiltersPage",
-            Some(6175411),
-            None,
-        );
+        let mut page = make_object_node(w, ObjectKind::Page, "Meadow Page", Some(50412), None);
         page.source_table = Some(ObjectRef::Name {
             raw: "Customer".into(),
             normalized_lc: "customer".into(),
@@ -10380,7 +10346,7 @@ codeunit 50100 "C"
         });
 
         let result = infer_receiver_type(
-            "\"view (blob)\"",
+            "\"logo (image)\"",
             &routine,
             &[],
             &page,
@@ -10412,7 +10378,7 @@ codeunit 50100 "C"
             .position(|o| o.name == "Customer")
             .unwrap();
         graph.objects[customer_idx].fields.push(FieldNode {
-            name_lc: "view (blob)".into(),
+            name_lc: "logo (image)".into(),
             type_text: "Blob".into(),
             number: None,
             conditional: false,
@@ -10420,13 +10386,7 @@ codeunit 50100 "C"
             key_or_flow: false,
             plain_validate: false,
         });
-        let mut page = make_object_node(
-            w,
-            ObjectKind::Page,
-            "DefaultFiltersPage",
-            Some(6175411),
-            None,
-        );
+        let mut page = make_object_node(w, ObjectKind::Page, "Meadow Page", Some(50412), None);
         page.source_table = Some(ObjectRef::Name {
             raw: "Customer".into(),
             normalized_lc: "customer".into(),
@@ -10434,14 +10394,14 @@ codeunit 50100 "C"
         });
         graph
             .routines
-            .push(make_routine_node(page.id.clone(), "View (Blob)"));
+            .push(make_routine_node(page.id.clone(), "Logo (Image)"));
         graph.routines.sort_by(|x, y| x.id.cmp(&y.id));
         let index = ResolveIndex::build(&graph);
         let routine = routine_with_locals(vec![]);
         let surface = DeclSurface::build(&graph, &[]);
 
         let result = infer_receiver_type(
-            "\"view (blob)\"",
+            "\"logo (image)\"",
             &routine,
             &[],
             &page,
@@ -10472,7 +10432,7 @@ codeunit 50100 "C"
         let surface = DeclSurface::build(&graph, &[]);
 
         let result = infer_receiver_type(
-            "\"file blob\"",
+            "\"file scan\"",
             &routine,
             &[],
             &from_obj,
@@ -10525,7 +10485,7 @@ codeunit 50100 "C"
             .position(|o| o.name == "Customer")
             .unwrap();
         graph.objects[customer_idx].fields.push(FieldNode {
-            name_lc: "file blob".into(),
+            name_lc: "file scan".into(),
             type_text: "Blob".into(),
             number: None,
             conditional: false,
@@ -10540,7 +10500,7 @@ codeunit 50100 "C"
 
         for ws in [WithState::InsideWith, WithState::Unknown] {
             let result = infer_receiver_type(
-                "\"file blob\"",
+                "\"file scan\"",
                 &routine,
                 &[],
                 &from_obj,
@@ -10569,7 +10529,7 @@ codeunit 50100 "C"
             .position(|o| o.name == "Customer")
             .unwrap();
         graph.objects[customer_idx].fields.push(FieldNode {
-            name_lc: "file blob".into(),
+            name_lc: "file scan".into(),
             type_text: "Blob".into(),
             number: None,
             conditional: false,
@@ -10582,7 +10542,7 @@ codeunit 50100 "C"
         let from_obj = graph.objects[customer_idx].clone();
 
         let result = infer_receiver_type(
-            "\"file blob\"",
+            "\"file scan\"",
             &routine,
             &[],
             &from_obj,
@@ -10603,7 +10563,7 @@ codeunit 50100 "C"
 
     /// Step 3a must decline (never type as a field) when a same-named
     /// ROUTINE exists anywhere in the visibility-scoped table surface —
-    /// `"File Blob"` is BOTH a genuine `Blob` field AND a declared
+    /// `"File Scan"` is BOTH a genuine `Blob` field AND a declared
     /// procedure on the same table; the ambiguity must fail closed.
     #[test]
     fn step3a_declines_when_same_named_routine_exists() {
@@ -10614,7 +10574,7 @@ codeunit 50100 "C"
             .position(|o| o.name == "Customer")
             .unwrap();
         graph.objects[customer_idx].fields.push(FieldNode {
-            name_lc: "file blob".into(),
+            name_lc: "file scan".into(),
             type_text: "Blob".into(),
             number: None,
             conditional: false,
@@ -10628,7 +10588,7 @@ codeunit 50100 "C"
         // so `name_lc` genuinely matches `field_lc`'s unquoted lookup key.
         graph
             .routines
-            .push(make_routine_node(customer_id, "File Blob"));
+            .push(make_routine_node(customer_id, "File Scan"));
         graph.routines.sort_by(|x, y| x.id.cmp(&y.id));
         let index = ResolveIndex::build(&graph);
         let routine = routine_with_locals(vec![]);
@@ -10636,7 +10596,7 @@ codeunit 50100 "C"
         let surface = DeclSurface::build(&graph, &[]);
 
         let result = infer_receiver_type(
-            "\"file blob\"",
+            "\"file scan\"",
             &routine,
             &[],
             &from_obj,
@@ -11361,7 +11321,7 @@ codeunit 50100 "C"
     }
 
     /// The pre-existing QUOTED path is UNCHANGED after the widening —
-    /// `"View (Blob)".CreateInStream` still resolves via Step 3a exactly as
+    /// `"Logo (Image)".CreateInStream` still resolves via Step 3a exactly as
     /// before this task.
     #[test]
     fn step3a_quoted_field_with_space_and_parens_still_resolves_after_widening() {
@@ -11372,7 +11332,7 @@ codeunit 50100 "C"
             .position(|o| o.name == "Customer")
             .unwrap();
         graph.objects[customer_idx].fields.push(FieldNode {
-            name_lc: "view (blob)".into(),
+            name_lc: "logo (image)".into(),
             type_text: "Blob".into(),
             number: None,
             conditional: false,
@@ -11386,7 +11346,7 @@ codeunit 50100 "C"
         let surface = DeclSurface::build(&graph, &[]);
 
         let result = infer_receiver_type(
-            "\"view (blob)\"",
+            "\"logo (image)\"",
             &routine,
             &[],
             &from_obj,

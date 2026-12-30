@@ -1,13 +1,13 @@
 //! G23: `prove … writes-table` on a write behind `if P then` that every call
 //! path binds `P` to `false`.
 //!
-//! Continia DO's `DocSave` calls `RunReport(false, …)`, which passes `UseQueue`
-//! on to `RunReportID`, where `QueueMail` (the `CDO Queue Entry` insert) sits
-//! under `if UseQueue then`. Outside a recursive SCC the cone's
-//! `param_guard` already drops it (`DocSave` here); inside one it did not,
-//! because a recursive SCC shares one cone (`DocSaveRecursive`, where
-//! `RunReportRec` and `RunReportIDRec` call each other, as DO's one large
-//! SCC does): `literal_reach` follows the literals per root.
+//! `WaterRow` calls `TendRow(false)`, which passes `PickNow` on to `TendPlant`,
+//! where `CarryToShed` (the `G23 Basket` insert) sits under `if PickNow then`.
+//! Outside a recursive SCC (a group of routines that call each other) the
+//! cone's `param_guard` drops the insert (`WaterRow`). A recursive SCC shares
+//! one cone, which keeps no guard (`WaterWholeGarden`, where `WalkGarden`,
+//! `TendBed` and `NextBed` call each other in a ring): there `literal_reach`
+//! follows the literals per root.
 //!
 //! The controls keep every case that can still run a `yes`: a literal `true`
 //! (also in the recursive SCC), the root's own parameter, a reassigned
@@ -16,121 +16,129 @@
 use std::path::Path;
 use std::process::Command;
 
-const SOURCE: &str = r#"table 50230 "G23 Queue"
+/// `query effects` names the first callee in the order of the routines' ids (a
+/// hash over app, object, name and signature): `WalkGarden` sorts before
+/// `RestInShade`, which `WaterThenPick`'s `otherRoute` row needs. Renaming or
+/// renumbering can turn the order round.
+const SOURCE: &str = r#"table 50230 "G23 Basket"
 {
-    fields { field(1; Code; Code[20]) { } }
-    keys { key(PK; Code) { } }
+    fields { field(1; Crop; Code[20]) { } field(2; Kilos; Decimal) { } }
+    keys { key(PK; Crop) { } }
 }
-codeunit 50231 "G23 Handler"
+codeunit 50231 "G23 Garden"
 {
-    procedure DocSave()
-    begin
-        RunReport(false);
-    end;
-
-    // As on DO: through a recursive SCC (where the cone keeps no guard), the
-    // dead path is short and the live one long, so the witness search lists
-    // the dead one first.
-    procedure DocBoth()
-    begin
-        RunReportRec(false, 0); // the dead call
-        Hop1();
-    end;
-
-    local procedure Hop1()
-    begin
-        Hop2();
-    end;
-
-    local procedure Hop2()
-    begin
-        Hop3();
-    end;
-
-    local procedure Hop3()
-    begin
-        RunReportRec(true, 0);
-    end;
-
-    procedure DocSaveRecursive()
-    begin
-        RunReportRec(false, 0);
-    end;
-
-    procedure DocQueueRecursive()
-    begin
-        RunReportRec(true, 0);
-    end;
-
-    local procedure RunReportRec(UseQueue: Boolean; Depth: Integer)
-    begin
-        RunReportIDRec(UseQueue, Depth);
-    end;
-
-    local procedure RunReportIDRec(UseQueue: Boolean; Depth: Integer)
-    begin
-        if Depth < 3 then
-            RunReportRec(UseQueue, Depth + 1);
-        if UseQueue then
-            QueueMail();
-    end;
-
-    procedure DocQueue()
-    begin
-        RunReport(true);
-    end;
-
-    procedure DocEither(UseQueue: Boolean)
-    begin
-        RunReport(UseQueue);
-    end;
-
-    procedure DocReassigned()
-    begin
-        RunReportReassigning(false);
-    end;
-
-    procedure DocVarPassed()
-    begin
-        RunReportVarPassing(false);
-    end;
-
-    local procedure RunReport(UseQueue: Boolean)
-    begin
-        RunReportID(UseQueue);
-    end;
-
-    local procedure RunReportID(UseQueue: Boolean)
-    begin
-        if UseQueue then
-            QueueMail();
-    end;
-
-    local procedure RunReportReassigning(UseQueue: Boolean)
-    begin
-        UseQueue := true;
-        if UseQueue then
-            QueueMail();
-    end;
-
-    local procedure RunReportVarPassing(UseQueue: Boolean)
-    begin
-        Flip(UseQueue);
-        if UseQueue then
-            QueueMail();
-    end;
-
-    local procedure Flip(var B: Boolean)
-    begin
-        B := not B;
-    end;
-
-    local procedure QueueMail()
+    local procedure CarryToShed()
     var
-        Q: Record "G23 Queue";
+        Basket: Record "G23 Basket";
     begin
-        Q.Code := 'X';
-        Q.Insert();
+        Basket.Crop := 'LEEK';
+        Basket.Kilos := 2;
+        Basket.Insert();
+    end;
+
+    // One row: no routine here is recursive.
+    local procedure TendPlant(PickNow: Boolean)
+    begin
+        if PickNow then
+            CarryToShed();
+    end;
+
+    local procedure TendRow(PickNow: Boolean)
+    begin
+        TendPlant(PickNow);
+    end;
+
+    procedure WaterRow()
+    begin
+        TendRow(false);
+    end;
+
+    procedure PickRow()
+    begin
+        TendRow(true);
+    end;
+
+    procedure TendRowAsAsked(PickNow: Boolean)
+    begin
+        TendRow(PickNow);
+    end;
+
+    // The whole garden: three routines in a ring, one round per bed.
+    local procedure WalkGarden(BedsLeft: Integer; PickNow: Boolean)
+    begin
+        TendBed(PickNow, BedsLeft);
+    end;
+
+    local procedure TendBed(PickNow: Boolean; BedsLeft: Integer)
+    begin
+        if PickNow then
+            CarryToShed();
+        NextBed(BedsLeft, PickNow);
+    end;
+
+    local procedure NextBed(BedsLeft: Integer; PickNow: Boolean)
+    begin
+        if BedsLeft > 1 then
+            WalkGarden(BedsLeft - 1, PickNow);
+    end;
+
+    procedure WaterWholeGarden()
+    begin
+        WalkGarden(4, false);
+    end;
+
+    procedure PickWholeGarden()
+    begin
+        WalkGarden(4, true);
+    end;
+
+    // Both through the ring (where the cone keeps no guard): the watering
+    // round is the short way to the basket and never fills it, the picking
+    // round is the long way, so the witness search lists the dead way first.
+    procedure WaterThenPick()
+    begin
+        RestInShade();
+        WalkGarden(4, false); // the dead call
+    end;
+
+    local procedure RestInShade()
+    begin
+        ReturnToBeds();
+    end;
+
+    local procedure ReturnToBeds()
+    begin
+        WalkGarden(4, true);
+    end;
+
+    // The flag does not keep the caller's value.
+    procedure PickAfterAll()
+    begin
+        TendRowAfterRain(false);
+    end;
+
+    local procedure TendRowAfterRain(PickNow: Boolean)
+    begin
+        PickNow := true;
+        if PickNow then
+            CarryToShed();
+    end;
+
+    procedure PickOnAdvice()
+    begin
+        TendRowWithGardener(false);
+    end;
+
+    local procedure TendRowWithGardener(PickNow: Boolean)
+    begin
+        AskGardener(PickNow);
+        if PickNow then
+            CarryToShed();
+    end;
+
+    local procedure AskGardener(var Advice: Boolean)
+    begin
+        Advice := not Advice;
     end;
 }
 "#;
@@ -156,18 +164,18 @@ fn a_write_behind_a_literal_false_guard_is_not_a_write() {
 }
 
 /// TLS-43: the same answers when the flag carries a non-ASCII capital
-/// (`ÆUseQueue`). The literal-value pass (`literal_values::fold`) and the cone's
+/// (`ÆPickNow`). The literal-value pass (`literal_values::fold`) and the cone's
 /// `param_guard` match the parameter's name against the L2 rows (guards,
 /// assignments, argument bindings), which fold with `fold_identifier`.
 ///
-/// Discrimination (2026-11-13): `literal_values::fold` back on
-/// `to_ascii_lowercase` fails this test (`DocVarPassed` answers a wrong `no`);
-/// restored, it passes. **Limit:** `param_guard::frame_guards`' two compares
+/// Discrimination (2026-12-29): `literal_values::fold` back on
+/// `to_ascii_lowercase` fails this test (`PickOnAdvice` answers a wrong `no`);
+/// restored, it passes. **Limit** (2026-11-13): `param_guard::frame_guards`' two compares
 /// back on the ASCII fold, alone, still pass: on these shapes the literal-value
 /// pass decides the same answers. Both broken together fail as above.
 #[test]
 fn a_write_behind_a_nordic_flag_is_read_alike() {
-    let nordic = SOURCE.replace("UseQueue", "ÆUseQueue");
+    let nordic = SOURCE.replace("PickNow", "ÆPickNow");
     assert_ne!(nordic, SOURCE, "precondition: the names were renamed");
     dead_path_answers(&nordic);
 }
@@ -271,38 +279,38 @@ fn dead_path_answers(source: &str) {
                 "prove",
                 "ws",
                 &id_of(name),
-                "writes-table:G23 Queue",
+                "writes-table:G23 Basket",
                 "--deterministic",
             ],
         )["payload"]["result"]
             .clone()
     };
 
-    for routine in ["DocSave", "DocSaveRecursive"] {
+    for routine in ["WaterRow", "WaterWholeGarden"] {
         let r = prove(routine);
         assert_eq!(r["answer"], "no", "{routine}: the only path is dead: {r}");
         assert_eq!(r["obligations"]["coverageComplete"], true, "{r}");
     }
 
     for routine in [
-        "DocQueue",
-        "DocQueueRecursive",
-        "DocEither",
-        "DocReassigned",
-        "DocVarPassed",
+        "PickRow",
+        "PickWholeGarden",
+        "TendRowAsAsked",
+        "PickAfterAll",
+        "PickOnAdvice",
     ] {
         let r = prove(routine);
         assert_eq!(r["answer"], "yes", "{routine}: the path can run: {r}");
     }
 
     // The evidence lists only paths that can run, never one through the dead
-    // `RunReportRec(false, 0)` call; with the live path left unlisted (the
+    // `WalkGarden(4, false)` call; with the live path left unlisted (the
     // witness search took the short dead one), it says so (`viaPathsTruncated`).
     let dead_line = source
         .lines()
         .position(|l| l.contains("// the dead call"))
         .expect("the dead call is in SOURCE");
-    let both = prove("DocBoth");
+    let both = prove("WaterThenPick");
     assert_eq!(both["answer"], "yes", "{both}");
     let evidence = both["evidence"]
         .as_array()
@@ -327,9 +335,9 @@ fn dead_path_answers(source: &str) {
 
 /// MCP output wave 2, W2-1 (design §3.1): digest reads its effects after
 /// the same literal pass as prove, and keeps a literal-dead row (raw) marked
-/// `literalUnreachable` (refined): the `G23 Queue` insert of
-/// `DocSaveRecursive` (prove: `no`) is listed, marked, and is no table its
-/// 1b summary counts; `DocQueueRecursive`'s live one is unmarked.
+/// `literalUnreachable` (refined): the `G23 Basket` insert of
+/// `WaterWholeGarden` (prove: `no`) is listed, marked, and is no table its
+/// 1b summary counts; `PickWholeGarden`'s live one is unmarked.
 /// Break: dropping the pass from digest's read (the row loses its mark).
 #[test]
 fn digest_marks_a_literal_dead_write_as_prove_judges_it() {
@@ -359,22 +367,22 @@ fn digest_marks_a_literal_dead_write_as_prove_judges_it() {
             ],
         )
     };
-    let queue_inserts = |d: &serde_json::Value| -> Vec<serde_json::Value> {
+    let basket_inserts = |d: &serde_json::Value| -> Vec<serde_json::Value> {
         d["payload"]["entries"][0]["effects"]
             .as_array()
             .unwrap()
             .iter()
-            .filter(|e| e["type"] == "DB_INSERT" && e["detail"]["resourceDisplay"] == "G23 Queue")
+            .filter(|e| e["type"] == "DB_INSERT" && e["detail"]["resourceDisplay"] == "G23 Basket")
             .cloned()
             .collect()
     };
-    let dead = queue_inserts(&digest("DocSaveRecursive"));
+    let dead = basket_inserts(&digest("WaterWholeGarden"));
     assert!(!dead.is_empty(), "precondition: the cone lists the insert");
     assert!(
         dead.iter().all(|e| e["literalUnreachable"] == true),
         "every listed insert is marked: {dead:?}"
     );
-    let live = queue_inserts(&digest("DocQueueRecursive"));
+    let live = basket_inserts(&digest("PickWholeGarden"));
     assert!(!live.is_empty(), "precondition");
     assert!(
         live.iter().all(|e| e.get("literalUnreachable").is_none()),
@@ -383,22 +391,22 @@ fn digest_marks_a_literal_dead_write_as_prove_judges_it() {
 }
 
 /// Output step 1b (astra top 5): `query effects` keeps every L4 row and its
-/// `via` (spec §12.2; ConTinAI reads them), and marks each row's route as
+/// `via` (spec §12.2; another program reads them), and marks each row's route as
 /// the cone judges it after the literal pass (`literalRoute`):
-/// - `DocSaveRecursive`: the insert is literal-dead in the cone (recursive
+/// - `WaterWholeGarden`: the insert is literal-dead in the cone (recursive
 ///   SCC, `literal_reach`): `ruledOut`;
-/// - `DocSave`: the cone's parameter guard drops it (singleton SCCs), so no
+/// - `WaterRow`: the cone's parameter guard drops it (singleton SCCs), so no
 ///   cone effect originates from it: `notInCone`;
-/// - `DocBoth`: the index's first hop is the dead `RunReportRec(false, 0)`
-///   call, the cone's live route enters through `Hop1`: `otherRoute`;
-/// - `DocQueue`, `DocQueueRecursive`, `DocEither`: the cone's route enters
+/// - `WaterThenPick`: the index's first hop is the dead `WalkGarden(4, false)`
+///   call, the cone's live route enters through `RestInShade`: `otherRoute`;
+/// - `PickRow`, `PickWholeGarden`, `TendRowAsAsked`: the cone's route enters
 ///   through the row's first hop: `coneRoute`, no human mark.
 ///
-/// Discrimination (2026-11-05), each break in `ConeRoutes::judge`, each
+/// Discrimination (2026-12-29), each break in `ConeRoutes::judge`, each
 /// restored: dropping the `literal_unreachable` check fails at
-/// `DocSaveRecursive` (`coneRoute`); dropping the `NotInCone` check fails at
-/// `DocSave` (not judged, `null`); comparing the witness's first step as
-/// always equal fails at `DocBoth` (`coneRoute`).
+/// `WaterWholeGarden` (`coneRoute`); dropping the `NotInCone` check fails at
+/// `WaterRow` (not judged, `null`); comparing the witness's first step as
+/// always equal fails at `WaterThenPick` (`coneRoute`).
 #[test]
 fn query_effects_marks_routes_the_literal_arguments_rule_out() {
     let t = tempfile::tempdir().unwrap();
@@ -435,17 +443,17 @@ fn query_effects_marks_routes_the_literal_arguments_rule_out() {
         String::from_utf8_lossy(&out.stdout).into_owned()
     };
     for (routine, status, hop, cone_hop) in [
-        ("DocSaveRecursive", "ruledOut", "RunReportRec", None),
-        ("DocSave", "notInCone", "RunReport", None),
+        ("WaterWholeGarden", "ruledOut", "WalkGarden", None),
+        ("WaterRow", "notInCone", "TendRow", None),
         (
-            "DocBoth",
+            "WaterThenPick",
             "otherRoute",
-            "RunReportRec",
-            Some("Codeunit \"G23 Handler\"::Hop1"),
+            "WalkGarden",
+            Some("Codeunit \"G23 Garden\"::RestInShade"),
         ),
-        ("DocQueue", "coneRoute", "RunReport", None),
-        ("DocQueueRecursive", "coneRoute", "RunReportRec", None),
-        ("DocEither", "coneRoute", "RunReport", None),
+        ("PickRow", "coneRoute", "TendRow", None),
+        ("PickWholeGarden", "coneRoute", "WalkGarden", None),
+        ("TendRowAsAsked", "coneRoute", "TendRow", None),
     ] {
         let p = query(routine);
         let rows = p["effects"].as_array().unwrap();
