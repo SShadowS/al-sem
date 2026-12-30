@@ -39,7 +39,8 @@
 							"varName": "response"
 						},
 						"kind": "http",
-						"method": "Get"
+						"method": "Get",
+						"possible": true
 					}
 				}
 			],

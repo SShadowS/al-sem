@@ -118,6 +118,8 @@ pub struct RuleRunSummary {
     pub rule_id: String,
     pub routines_evaluated: usize,
     pub routines_matched: usize,
+    /// ENG-809: how many of `routines_matched` only MAY break the rule.
+    pub routines_matched_possible: usize,
     pub routines_skipped_coverage: usize,
     pub routines_skipped_unknown: usize,
     pub routines_passed: usize,

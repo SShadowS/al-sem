@@ -59,8 +59,8 @@
 //! folds its own RAW direct facts.
 //!
 //! **The dedup asymmetry.** The cone dedups inherited facts by
-//! `inherited_fact_key = op|resource_kind|resource_id|confidence|tempClass`, so
-//! the fold runs over ONE representative per key, not over every reachable
+//! `inherited_fact_key = op|resource_kind|resource_id or HTTP
+//! method|confidence|tempClass`, so the fold runs over ONE representative per key, not over every reachable
 //! fact. The self half is the mirror image: `capability_facts_direct` is stored
 //! RAW (un-deduped) and the reachable sequence scans every one of them, so the
 //! self half folds the raw Vec, not the key-deduped `direct` map.

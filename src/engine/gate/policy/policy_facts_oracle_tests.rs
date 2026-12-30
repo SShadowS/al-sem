@@ -139,6 +139,11 @@
 //! record goes from known temporary to depending on the caller.
 //!
 //! ENG-1091, ENG-1092, ENG-581 (2026-12-25): only `impactSummarySchema` moved, 33 to 34; no case did.
+//!
+//! Re-recorded (2026-12-30, ENG-809: an HTTP fact says whether its method is only possible) with
+//! `REMINT_POLICY_FACTS_ORACLE=1`: only the `sha256` of 56 cases moved, no count. With `possible`
+//! left out of the hashed text where it is false, 52 of them hash as before; the other four are
+//! `ws-order-branch-error` and `ws-order-branch-exit` (cross and single), whose `Get` is under an `if`.
 
 use super::*;
 use crate::engine::batch::job::{

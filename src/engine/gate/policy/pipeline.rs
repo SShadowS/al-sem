@@ -418,6 +418,7 @@ impl PolicyJob<'_> {
                 policy_version: 0,
                 rule_summaries: Vec::new(),
                 findings: Vec::new(),
+                workflow: Default::default(),
                 diagnostics: Vec::new(),
             },
             Some(policy) => {
@@ -490,6 +491,7 @@ impl PolicyJob<'_> {
                     policy_version: policy.version,
                     rule_summaries: out.rule_summaries,
                     findings: out.findings,
+                    workflow: out.workflow,
                     diagnostics: out.diagnostics,
                 }
             }
