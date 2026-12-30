@@ -293,6 +293,10 @@ line says so where it was not asked, or where it answered right.
 - A table's or a page's procedure declares `Rec` or `xRec` inside an `#if`, so in some builds only, as a temporary
   record or one of another table. In the other builds the name means the object's own record, but `prove` takes it for
   the declared one everywhere and says `no` for the object's table (ENG-1307).
+- A procedure of a report extension declares a stored record with the name of a temporary data item, or of a temporary
+  `protected` variable, of the base report, and al-sem doesn't read that declaration, because the procedure has its
+  `var` section and its `begin` in the arms of an `#if`, or one `#if` inside another in its `var` section. `prove` takes
+  the name for the base report's record and says `no` for the table (ENG-1307).
 - In a table or on a page a variable, parameter or return value `xRec` is no record but a `RecordRef`. `prove` takes it
   for the object's own record before the change, so it can say `no` for the table that `xRec.Insert()` writes
   (ENG-1307).
@@ -415,7 +419,9 @@ line says so where it was not asked, or where it answered right.
 - A page with `SourceTableTemporary = true` calls a procedure of its table on its own record (`Rec.Fill()`), and `Fill`
   writes that record. Only the temporary copy changes, but `prove` said that the page writes the table. It says `no`
   now, also in an extension of the page, and `digest`, `explain`, `impact` and `query effects` no longer count that
-  write. d1 no longer reports a loop over such a call. 3.1.0 said `yes` too.
+  write. 3.1.0 said `yes` too.
+- A d1 finding whose named operations were all on such a temporary record goes, also where its loop does other database
+  work (ENG-1310).
 - What `Fill` writes elsewhere still counts: through a parameter without `var` (that is a stored copy, also of a
   temporary record), through a stored record of its own, in the table's `OnInsert`, or in a subscriber to its events. So
   does a write on a page that is temporary in only some builds.
