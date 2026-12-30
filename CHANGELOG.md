@@ -75,8 +75,8 @@ exit code 2 (ENG-268). A build that reads the violations of `policy check` can f
 |---|---|---|
 | `analyze` / with `--with-evidence` | 1.0.0 / 2.0.0 | **3.0.0 / 3.1.0** |
 | `prove` / with a filter | 2.11.0 / 2.12.0 | 2.34.0 / 2.35.0 |
-| `query` (`--schema 4`, `3`) | 5.0.0 (4.0.0, 3.12.0) | 5.2.0 (4.3.0, 3.16.0) |
-| `digest` (`--schema 4`, `3`, `2`) | 5.0.0 (4.0.0, 3.3.0, 2.3.0) | 5.3.0 (4.4.0, 3.7.0, 2.6.0) |
+| `query` (`--schema 4`, `3`) | 5.0.0 (4.0.0, 3.12.0) | 5.3.0 (4.4.0, 3.17.0) |
+| `digest` (`--schema 4`, `3`, `2`) | 5.0.0 (4.0.0, 3.3.0, 2.3.0) | 5.4.0 (4.5.0, 3.8.0, 2.7.0) |
 | `explain` | `al-sem.explain/4` | `al-sem.explain/5` |
 | `fingerprint --routine` | 2.0.0 | 2.1.0 |
 | snapshot file (`payload.snapshotSchemaVersion`) | 5 | 6 (5 is still read) |
