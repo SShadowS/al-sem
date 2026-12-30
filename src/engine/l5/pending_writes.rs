@@ -2195,6 +2195,18 @@ fn effects(
         sites.contains(w)
             || statement_site(w) != w && sites.contains(statement_site(w)) && !targets.contains(w)
     };
+    // Built once: a body may have hundreds of calls, and every site below asks for one.
+    let calls: std::cell::OnceCell<HashMap<&str, &PCallSite>> = std::cell::OnceCell::new();
+    let call_at = |site: &str| {
+        let calls = calls.get_or_init(|| {
+            let mut first = HashMap::new();
+            for c in &r.call_sites {
+                first.entry(c.id.as_str()).or_insert(c);
+            }
+            first
+        });
+        calls.get(site).copied()
+    };
     let mut out = Pending::default();
     // ENG-24: unknown code before the target (a call no edge resolves): it may
     // write. A call into a routine that may reach unknown code (not through a
@@ -2214,7 +2226,7 @@ fn effects(
             }
             // A call site, or a record operation whose trigger or table
             // event's subscriber reaches unknown code (Fable round 2).
-            let text = match r.call_sites.iter().find(|c| c.id == site) {
+            let text = match call_at(site) {
                 Some(cs) if is_checked_run(cs, routines.get(to).copied()) => continue,
                 Some(cs) => cs.callee_text.clone(),
                 None => match r.record_operations.iter().find(|o| o.id == site) {
@@ -2297,7 +2309,7 @@ fn effects(
         if !before(site) {
             continue;
         }
-        let cs = r.call_sites.iter().find(|c| c.id == *site);
+        let cs = call_at(site);
         let row = routines.get(*to).copied();
         if cs.is_some_and(|cs| is_checked_run(cs, row)) {
             continue;
