@@ -57,20 +57,40 @@ fn alsem_json(args: &[&str]) -> serde_json::Value {
         .unwrap_or_else(|e| panic!("{args:?}: {e}: {}", String::from_utf8_lossy(&out.stderr)))
 }
 
+/// [`SOURCE`] as an app whose app.json also has `more`.
+fn workspace(more: &str) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("src")).unwrap();
+    std::fs::write(
+        dir.path().join("app.json"),
+        format!(
+            r#"{{ "id": "10470000-0000-0000-0000-000000000001", "name": "TT", "publisher": "Test",
+            "version": "1.0.0.0", {more} "runtime": "14.0" }}"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("src/a.al"), SOURCE).unwrap();
+    dir
+}
+
+/// ENG-1315: the platform's package isn't loaded here. Right is `no`, but al-sem doesn't know every app
+/// then, and one of them may have a stored table of the name.
+#[test]
+fn without_the_platforms_package_a_temporary_table_may_be_written() {
+    let ws = workspace(r#""platform": "26.0.0.0","#);
+    for question in ["writes-table:TT Buf", "writes-table:50760"] {
+        let ws = ws.path().to_str().unwrap();
+        let v = alsem_json(&["prove", ws, "TT Use::UnknownRef", question]);
+        let answer = &v["payload"]["result"]["answer"];
+        assert_eq!(answer, "unknown", "{question}: {v}");
+    }
+}
+
 /// `prove`, and `explain` and `digest` with `--writes-table`.
 #[test]
 fn a_table_that_is_always_temporary_is_never_written() {
-    let dir = tempfile::tempdir().unwrap();
-    let ws = dir.path().join("ws");
-    std::fs::create_dir_all(ws.join("src")).unwrap();
-    std::fs::write(
-        ws.join("app.json"),
-        r#"{ "id": "10470000-0000-0000-0000-000000000001", "name": "TT", "publisher": "Test",
-            "version": "1.0.0.0", "platform": "26.0.0.0", "runtime": "14.0" }"#,
-    )
-    .unwrap();
-    std::fs::write(ws.join("src/a.al"), SOURCE).unwrap();
-    let ws = ws.to_str().unwrap();
+    let dir = workspace("");
+    let ws = dir.path().to_str().unwrap();
 
     let mut wrong = Vec::new();
     let mut check = |what: String, got: &serde_json::Value, want: &str| {

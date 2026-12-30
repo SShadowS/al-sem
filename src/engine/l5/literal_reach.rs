@@ -59,7 +59,7 @@ use crate::engine::l5::commit_scope::CbGraph;
 use crate::engine::l5::digest::{Crossing, CrossingSite, DigestEffectResult};
 pub(crate) use crate::engine::l5::recref_flow::KeptElsewhere;
 use crate::engine::l5::recref_flow::{
-    Atom, Atoms, RecRefFlow, RelevantGlobals, RelevantParams, TSet, eval, may_pass,
+    Atom, Atoms, RecRefFlow, RelevantGlobals, RelevantParams, TSet, TableNumbers, eval, may_pass,
 };
 use crate::engine::l5::snapshot::{CapabilitySnapshot, SnapshotGraphEdge};
 use crate::engine::l5::terminal_facts::TerminalFacts;
@@ -872,21 +872,21 @@ fn contradicts(reqs: &[Req], b: &Bindings) -> bool {
 
 /// Whether no table of `held` meets a requirement that it be (or not be) in `set`. A table that
 /// may be one of `set` meets both (ENG-1302).
-fn violates(held: &TSet, must_be_in: bool, set: &[String]) -> bool {
-    !held.iter().any(|t| may_pass(t, must_be_in, set))
+fn violates(held: &TSet, must_be_in: bool, set: &[String], numbers: &TableNumbers) -> bool {
+    !(held.iter()).any(|t| may_pass(t, must_be_in, set, numbers))
 }
 
-fn contradicts_tables(reqs: &[TableReq], b: &Bindings) -> bool {
+fn contradicts_tables(reqs: &[TableReq], b: &Bindings, numbers: &TableNumbers) -> bool {
     reqs.iter().any(|(i, must_be_in, set)| {
         b.tables
             .iter()
-            .any(|(j, t)| j == i && violates(t, *must_be_in, set))
+            .any(|(j, t)| j == i && violates(t, *must_be_in, set, numbers))
     })
 }
 
-fn contradicts_atoms(reqs: &[AtomReq], b: &Bindings) -> bool {
+fn contradicts_atoms(reqs: &[AtomReq], b: &Bindings, numbers: &TableNumbers) -> bool {
     reqs.iter().any(|(atoms, set)| {
-        eval(atoms, &b.tables, &b.globals).is_some_and(|held| violates(&held, true, set))
+        eval(atoms, &b.tables, &b.globals).is_some_and(|held| violates(&held, true, set, numbers))
     })
 }
 
@@ -2805,7 +2805,12 @@ impl<'a> ReachBase<'a> {
         builtin_sites.extend(tree.builtin_callsites());
         let tables_by_id =
             crate::program::model::workspace::table_by_id_preferring_real(&model.workspace.tables);
-        let table_numbers = values::table_numbers(&model.workspace.tables);
+        // ENG-1315: while an app is missing, `Database::Crate` may be its table (a `using`): any value.
+        let table_numbers = if model.has_every_app() {
+            values::table_numbers(&model.workspace.tables)
+        } else {
+            values::TableNumbers::default()
+        };
         let mut frames = FxHashMap::default();
         let mut tables = HashMap::new();
         let mut value_frames = FxHashMap::default();
@@ -3164,13 +3169,13 @@ impl<'a> LiteralReach<'a> {
     /// (r3 E2, [`lflow`]).
     fn dead_at_m(&self, routine: &str, site: &str, b: &Bindings, keep: &Keeps) -> bool {
         contradicts(self.reqs_at(routine, site), b)
-            || contradicts_tables(self.table_reqs_at(routine, site), b)
+            || contradicts_tables(self.table_reqs_at(routine, site), b, self.flow.numbers())
             || values::contradicts(self.value_reqs_at(routine, site), b)
             || self
                 .guards
                 .get(routine)
                 .and_then(|g| g.get(site))
-                .is_some_and(|reqs| contradicts_atoms(reqs, b))
+                .is_some_and(|reqs| contradicts_atoms(reqs, b, self.flow.numbers()))
             || self.flow_progs.get(routine).is_some_and(|p| {
                 self.flow_eval(routine, b, keep)
                     .is_some_and(|ev| p.dead(&ev, site))

@@ -202,6 +202,9 @@ fn the_key_holds_every_part() {
     }
     // The AL made for a runtime package is part of the base: a new scheme never reads an old one.
     let scheme = crate::snapshot::cache::EXTRACTION_SCHEME;
-    assert_eq!(base.key_with(scheme), k);
-    assert_ne!(base.key_with(scheme - 1), k);
+    let summary = crate::engine::impact::keys::SUMMARY_SCHEMA;
+    assert_eq!(base.key_with(scheme, summary), k);
+    assert_ne!(base.key_with(scheme - 1, summary), k);
+    // A base kept with other summaries' effects is not read.
+    assert_ne!(base.key_with(scheme, summary - 1), k);
 }

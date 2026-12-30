@@ -1069,6 +1069,10 @@ fn tables_named<'a>(
 /// ENG-1047: whether every table `question` asks about is `TableType = Temporary` wherever it is
 /// declared, in every build: it has no rows in the database, so nothing writes it, whatever else
 /// may run.
+///
+/// ENG-1315: an app that the model doesn't hold may have a stored table of the same name, or of the
+/// same number when ours has moved there. So this needs every app, and a table that no build marks as
+/// moved or removed: the app it moved to may need ours, and then nothing here says that it is missing.
 fn asks_only_temporary_tables(
     model: &crate::program::model::workspace::Model,
     question: &ProveQuestion,
@@ -1076,8 +1080,12 @@ fn asks_only_temporary_tables(
     let ProveQuestion::WritesTable { table } = question else {
         return false;
     };
+    let scope = model.table_scope.as_deref();
+    let stays = |id: &str| scope.is_none_or(|s| !s.may_be_gone(id));
     let mut tables = tables_named(model, table).peekable();
-    tables.peek().is_some() && tables.all(|t| t.is_temporary)
+    tables.peek().is_some()
+        && tables.all(|t| t.is_temporary && stays(&t.id))
+        && model.has_every_app()
 }
 
 /// Case-insensitive match of `query` against the resourceDisplay or the
